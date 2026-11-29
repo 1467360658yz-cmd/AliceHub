@@ -295,8 +295,38 @@ struct SaveSyncChecks {
         } == SaveSync.Summary(pushed: 1))
         check(get(cancellingRemote, "a.sav") == "first" && get(cancellingRemote, "b.sav") == nil)
 
+        // Failed folder replacement restores the previous bookmark, folder ID, and sync history.
+        try SaveSyncFolder.set(cloud)
+        let rollbackGame = "rollback-game"
+        try put(documents, "Saves/\(rollbackGame)/slot.sav", "synced-copy", 60)
+        check(try SaveSyncFolder.sync(game: rollbackGame, documents: documents, support: support)! == SaveSync.Summary(pushed: 1))
+        let previousConfig = SaveSyncFolder.snapshot()
+        check(previousConfig.bookmark != nil && previousConfig.folderID != nil)
+
+        let badReplacement = cloudRoot.appendingPathComponent("iCloud Drive/BadReplacement")
+        try files.createDirectory(at: badReplacement, withIntermediateDirectories: true)
+        try files.createSymbolicLink(
+            at: badReplacement.appendingPathComponent(rollbackGame),
+            withDestinationURL: cloud
+        )
+        do {
+            _ = try SaveSyncFolder.replaceAndSyncAll(with: badReplacement, documents: documents, support: support)
+            preconditionFailure("replacement with unsafe symlink must fail")
+        } catch SaveSync.Failure.unsafePath {}
+        check(SaveSyncFolder.snapshot() == previousConfig)
+        check(SaveSyncFolder.displayName == "AliceHub")
+        check(try SaveSyncFolder.sync(game: rollbackGame, documents: documents, support: support)! == SaveSync.Summary())
+
+        // Failed initial folder setup with no prior folder restores unconfigured state.
+        SaveSyncFolder.clear()
+        do {
+            _ = try SaveSyncFolder.replaceAndSyncAll(with: badReplacement, documents: documents, support: support)
+            preconditionFailure("initial setup with unsafe symlink must fail")
+        } catch SaveSync.Failure.unsafePath {}
+        check(!SaveSyncFolder.isConfigured && SaveSyncFolder.displayName == nil)
+
         SaveSyncFolder.clear()
         check(!SaveSyncFolder.isConfigured)
-        print("PASS: pull/push, upload only, unchanged rewrite, restores, conflicts, hidden skip, backups, idempotence, placeholder safety, sync-all, symlink roots, /private paths, target/source rechecks, upload cancellation")
+        print("PASS: pull/push, upload only, unchanged rewrite, restores, conflicts, hidden skip, backups, idempotence, placeholder safety, sync-all, symlink roots, /private paths, target/source rechecks, upload cancellation, transactional replace rollback")
     }
 }

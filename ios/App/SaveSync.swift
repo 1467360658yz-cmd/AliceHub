@@ -482,6 +482,49 @@ enum SaveSyncFolder {
         UserDefaults.standard.removeObject(forKey: folderIDKey)
     }
 
+    struct ConfigurationSnapshot: Equatable {
+        let bookmark: Data?
+        let folderID: String?
+    }
+
+    static func snapshot(defaults: UserDefaults = .standard) -> ConfigurationSnapshot {
+        ConfigurationSnapshot(
+            bookmark: defaults.data(forKey: SaveSync.bookmarkKey),
+            folderID: defaults.string(forKey: folderIDKey)
+        )
+    }
+
+    static func restore(_ snapshot: ConfigurationSnapshot, defaults: UserDefaults = .standard) {
+        if let bookmark = snapshot.bookmark {
+            defaults.set(bookmark, forKey: SaveSync.bookmarkKey)
+        } else {
+            defaults.removeObject(forKey: SaveSync.bookmarkKey)
+        }
+        if let folderID = snapshot.folderID {
+            defaults.set(folderID, forKey: folderIDKey)
+        } else {
+            defaults.removeObject(forKey: folderIDKey)
+        }
+    }
+
+    /// Replaces the sync folder and uploads existing local saves, restoring the previous
+    /// bookmark and folder ID if saving the replacement or running the initial upload fails.
+    @discardableResult
+    static func replaceAndSyncAll(
+        with folder: URL,
+        documents: URL? = nil,
+        support: URL? = nil
+    ) throws -> SaveSync.Summary? {
+        let previous = snapshot()
+        do {
+            try set(folder)
+            return try syncAll(documents: documents, support: support)
+        } catch {
+            restore(previous)
+            throw error
+        }
+    }
+
     /// Last synced versions, kept per folder so picking a new folder starts fresh.
     private static func state(game: String, support: URL?) -> URL {
         let id = UserDefaults.standard.string(forKey: folderIDKey) ?? "default"

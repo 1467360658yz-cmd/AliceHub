@@ -2,8 +2,13 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct LauncherView: View {
+    @Binding var pendingOpenURL: URL?
     @StateObject private var library = GameLibrary()
     @StateObject private var onlineDownload = OnlineGameDownloadModel()
+
+    init(pendingOpenURL: Binding<URL?> = .constant(nil)) {
+        _pendingOpenURL = pendingOpenURL
+    }
     @State private var importPresented = false
     @State private var folderPresented = false
     @State private var archivePresented = false
@@ -120,9 +125,8 @@ struct LauncherView: View {
         .sheet(isPresented: $archivePresented) {
             FolderPicker(contentTypes: ArchivePicker.contentTypes) { library.importArchive($0) }
         }
-        .onOpenURL { url in
-            if url.isFileURL && ArchiveExtractor.isSupportedArchiveName(url.lastPathComponent) { library.importArchive(url) }
-        }
+        .onAppear { consumePendingOpenURL() }
+        .onChange(of: pendingOpenURL) { _ in consumePendingOpenURL() }
         .alert("操作失败", isPresented: Binding(get: { library.error != nil }, set: { if !$0 { library.error = nil } })) {
             Button("错误报告") {
                 reportMessage = library.error
@@ -145,6 +149,14 @@ struct LauncherView: View {
                 }
 #endif
             }
+        }
+    }
+
+    private func consumePendingOpenURL() {
+        guard let url = pendingOpenURL else { return }
+        pendingOpenURL = nil
+        if url.isFileURL && ArchiveExtractor.isSupportedArchiveName(url.lastPathComponent) {
+            library.importArchive(url)
         }
     }
 
