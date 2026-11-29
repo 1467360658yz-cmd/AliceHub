@@ -42,10 +42,10 @@ struct OnboardingView: View {
                                     .transition(pageTransition)
                             }
                         }
-                        .frame(maxWidth: 620)
-                        .frame(maxWidth: .infinity, minHeight: proxy.size.height, alignment: .center)
                         .padding(.horizontal, 24)
                         .padding(.vertical, 20)
+                        .frame(maxWidth: 620)
+                        .frame(maxWidth: .infinity, minHeight: proxy.size.height, alignment: .center)
                     }
                     .onChange(of: flow.step) { newStep in
                         scrollProxy.scrollTo("onboardingTop", anchor: .top)

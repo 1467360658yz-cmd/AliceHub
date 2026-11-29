@@ -96,6 +96,11 @@ class OnboardingChecks(unittest.TestCase):
         self.assertIn("OnboardingSyncNotice.warning(", view_swift)
         self.assertIn("func replaceAndSyncAll(", save_sync)
         self.assertIn("restore(previous)", save_sync)
+        # Keep scroll padding inside minHeight so fitting pages do not overflow vertically on small iPhones.
+        self.assertLess(
+            view_swift.index(".padding(.vertical, 20)"),
+            view_swift.index("minHeight: proxy.size.height"),
+        )
 
 
 if __name__ == "__main__":
