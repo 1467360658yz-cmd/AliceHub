@@ -135,8 +135,6 @@ static int s_last_observed_summary_mode = -1;
 
 extern const struct ex *main_ex_get_file(void);
 
-void vm_call_method_1(int fno, int struct_page, int value);
-
 /* Shift-JIS global/member names for Evenicle (Evenicle.ain v6) */
 /* NOTE: split hex escapes before [0-9a-fA-F] so C doesn't fold them into >0xFF. */
 #define EV_G_CHARA_DATA   "g_a\x83L\x83\x83\x83\x89\x83" "f\x81[\x83^"
@@ -4382,13 +4380,34 @@ static char *vm_dd_get_field_utf8(struct page *page, const char *name1, const ch
 	return vm_dd_read_utf8(v->i);
 }
 
+static void vm_mod_discard_return(int fno, int32_t saved_sp)
+{
+	if (!ain || fno < 0 || fno >= ain->nr_functions)
+		return;
+	const struct ain_type *ret_type = &ain->functions[fno].return_type;
+	int ret_w = ain_return_type_width(ret_type);
+	if (ret_w > 0 && stack_ptr >= saved_sp + ret_w) {
+		union vm_value ret[4] = {0};
+		for (int i = ret_w - 1; i >= 0; i--) {
+			union vm_value v = stack_pop();
+			if (i < 4)
+				ret[i] = v;
+		}
+		elem_value_fini(ret, ret_type, true);
+	}
+	if (stack_ptr != saved_sp)
+		stack_ptr = saved_sp;
+}
+
 static void vm_dd_call_void_0(int fno, int struct_slot)
 {
 	if (fno < 0 || !page_index_valid(struct_slot))
 		return;
+	int32_t saved_sp = stack_ptr;
 	bool saved_dg = dg_callbegin_pending;
 	dg_callbegin_pending = false;
 	vm_call(fno, struct_slot);
+	vm_mod_discard_return(fno, saved_sp);
 	dg_callbegin_pending = saved_dg;
 }
 
@@ -4396,10 +4415,12 @@ static void vm_dd_call_void_1i(int fno, int struct_slot, int32_t arg0)
 {
 	if (fno < 0 || !page_index_valid(struct_slot))
 		return;
+	int32_t saved_sp = stack_ptr;
 	bool saved_dg = dg_callbegin_pending;
 	dg_callbegin_pending = false;
 	stack_push(arg0);
 	vm_call(fno, struct_slot);
+	vm_mod_discard_return(fno, saved_sp);
 	dg_callbegin_pending = saved_dg;
 }
 
@@ -4447,11 +4468,13 @@ static void vm_dd_call_void_1s_gbk(int fno, int struct_slot, const char *gbk_str
 {
 	if (fno < 0 || !page_index_valid(struct_slot) || !gbk_str)
 		return;
+	int32_t saved_sp = stack_ptr;
 	bool saved_dg = dg_callbegin_pending;
 	dg_callbegin_pending = false;
 	int ss = heap_alloc_string(make_string(gbk_str, strlen(gbk_str)));
 	stack_push((int32_t)ss);
 	vm_call(fno, struct_slot);
+	vm_mod_discard_return(fno, saved_sp);
 	dg_callbegin_pending = saved_dg;
 }
 
@@ -4459,12 +4482,14 @@ static void vm_dd_call_void_si_gbk(int fno, int struct_slot, const char *gbk_str
 {
 	if (fno < 0 || !page_index_valid(struct_slot) || !gbk_str)
 		return;
+	int32_t saved_sp = stack_ptr;
 	bool saved_dg = dg_callbegin_pending;
 	dg_callbegin_pending = false;
 	int ss = heap_alloc_string(make_string(gbk_str, strlen(gbk_str)));
 	stack_push((int32_t)ss);
 	stack_push(arg1);
 	vm_call(fno, struct_slot);
+	vm_mod_discard_return(fno, saved_sp);
 	dg_callbegin_pending = saved_dg;
 }
 
@@ -5631,9 +5656,14 @@ static void vm_ev_set_money(int32_t val)
 	/* Also update the HUD money plate widget when in a live VM call frame. */
 	if (call_stack_ptr > 0 && s_ev_fno_set_money >= 0 &&
 	    s_ev_glob_party_menu >= 0 && vm_get_global_page_idx(s_ev_glob_party_menu)) {
+		int32_t saved_sp = stack_ptr;
+		bool saved_dg = dg_callbegin_pending;
+		dg_callbegin_pending = false;
 		stack_push(clamped);
 		stack_push(0);
 		vm_call(s_ev_fno_set_money, -1);
+		vm_mod_discard_return(s_ev_fno_set_money, saved_sp);
+		dg_callbegin_pending = saved_dg;
 	}
 }
 
@@ -6869,11 +6899,13 @@ static void r01_clear_all_bad_conditions(int p_slot, struct page *p)
 		struct string *id_s = heap_get_string(entry->values[0].i);
 		if (!id_s) break;
 		int prev_n = bc->nr_vars;
+		int32_t saved_sp = stack_ptr;
 		bool saved_dg = dg_callbegin_pending;
 		dg_callbegin_pending = false;
 		int ss = heap_alloc_string(make_string(id_s->text, id_s->size));
 		stack_push(ss);
 		vm_call(s_r01_fn_clear_bad, p_slot);
+		vm_mod_discard_return(s_r01_fn_clear_bad, saved_sp);
 		dg_callbegin_pending = saved_dg;
 		p = r01_get_player(NULL);
 		struct page *bc_after = p ? r03_checked_page(p->values[12].i, ARRAY_PAGE, AIN_ARRAY_STRUCT, 0) : NULL;
@@ -8026,8 +8058,10 @@ static void r01_unlock_all_gallery(void)
 					struct string *st = heap_get_string(str_slot);
 					if (!st || !st->size) continue;
 					int copy = heap_alloc_string(make_string(st->text, st->size));
+					int32_t saved_sp = stack_ptr;
 					stack_push(copy);
 					vm_call(s_r01_fn_reg_cg, -1);
+					vm_mod_discard_return(s_r01_fn_reg_cg, saved_sp);
 				}
 			}
 			dg_callbegin_pending = saved_dg;
@@ -8046,8 +8080,10 @@ static void r01_unlock_all_gallery(void)
 				struct string *st = heap_get_string(fn_slot);
 				if (!st || !st->size) continue;
 				int copy = heap_alloc_string(make_string(st->text, st->size));
+				int32_t saved_sp = stack_ptr;
 				stack_push(copy);
 				vm_call(s_r01_fn_add_replay, -1);
+				vm_mod_discard_return(s_r01_fn_add_replay, saved_sp);
 			}
 			dg_callbegin_pending = saved_dg;
 		}

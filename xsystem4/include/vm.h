@@ -115,6 +115,7 @@ union vm_value vm_copy(union vm_value v, enum ain_data_type type);
 
 int vm_execute_ain(struct ain *program);
 void vm_call(int fno, int struct_page);
+void vm_call_method_1(int fno, int struct_page, int value);
 int vm_time(void);
 void vm_sleep(int ms);
 
