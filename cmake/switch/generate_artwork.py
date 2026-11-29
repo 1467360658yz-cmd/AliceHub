@@ -47,7 +47,8 @@ def artwork_index(android, icons):
 def render(source, destination, size, padding):
     with Image.open(source) as image:
         image = image.convert("RGBA")
-    image.thumbnail((size[0] - padding * 2, size[1] - padding * 2), Image.Resampling.LANCZOS)
+    lanczos = getattr(Image, "Resampling", Image).LANCZOS
+    image.thumbnail((size[0] - padding * 2, size[1] - padding * 2), lanczos)
     canvas = Image.new("RGB", size, (25, 24, 33))
     canvas.paste(image, ((size[0] - image.width) // 2, (size[1] - image.height) // 2), image)
     canvas.save(destination, quality=86, optimize=True)

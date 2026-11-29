@@ -742,11 +742,34 @@ static const char *validate_engine_target(HubEngine engine, const char *game_dir
         : "Missing or invalid System 3 scenario disk (ADISK.DAT, GDISK.DAT, or AGAME.DAT)";
 }
 
+static bool dir_has_file_icase(const char *dir_path, const char *filename)
+{
+    DIR *dir = opendir(dir_path);
+    if (!dir)
+        return false;
+    bool found = false;
+    for (struct dirent *ent; (ent = readdir(dir)); ) {
+        if (strcasecmp(ent->d_name, filename) == 0) {
+            found = true;
+            break;
+        }
+    }
+    closedir(dir);
+    return found;
+}
+
 static void migrate_xsystem35_legacy_saves(const char *game_dir, const char *save_dir)
 {
+    char marker[HUB_PATH_SIZE];
+    if ((size_t)snprintf(marker, sizeof(marker), "%s/.alicehub-legacy-saves-migrated", game_dir) >= sizeof(marker))
+        return;
+    if (access(marker, F_OK) == 0)
+        return;
+
     DIR *dir = opendir(game_dir);
     if (!dir)
         return;
+    bool all_ok = true;
     for (struct dirent *ent; (ent = readdir(dir)); ) {
         const char *name = ent->d_name;
         if (strlen(name) != 10 || !isalpha((unsigned char)name[0]) ||
@@ -760,15 +783,21 @@ static void migrate_xsystem35_legacy_saves(const char *game_dir, const char *sav
         char lower_name[12];
         snprintf(lower_name, sizeof(lower_name), "%csleep.asd",
                  (char)tolower((unsigned char)name[0]));
-        if ((size_t)snprintf(dst, sizeof(dst), "%s/%s", save_dir, lower_name) >= sizeof(dst) ||
-            access(dst, F_OK) == 0)
+        if ((size_t)snprintf(dst, sizeof(dst), "%s/%s", save_dir, lower_name) >= sizeof(dst)) {
+            all_ok = false;
+            continue;
+        }
+        if (dir_has_file_icase(save_dir, lower_name))
             continue;
         FILE *in = fopen(src, "rb");
-        if (!in)
+        if (!in) {
+            all_ok = false;
             continue;
+        }
         FILE *out = fopen(dst, "wb");
         if (!out) {
             fclose(in);
+            all_ok = false;
             continue;
         }
         unsigned char buf[8192];
@@ -785,10 +814,18 @@ static void migrate_xsystem35_legacy_saves(const char *game_dir, const char *sav
         fclose(in);
         if (fclose(out) != 0)
             ok = false;
-        if (!ok)
+        if (!ok) {
             unlink(dst);
+            all_ok = false;
+        }
     }
     closedir(dir);
+
+    if (all_ok) {
+        FILE *mf = fopen(marker, "wb");
+        if (mf)
+            fclose(mf);
+    }
 }
 
 static bool find_xsystem35_descriptor(const char *game_dir, char out[256])
