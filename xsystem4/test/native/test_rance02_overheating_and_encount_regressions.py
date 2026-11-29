@@ -263,18 +263,31 @@ static SDL_Color gfx_get_pixel(struct texture *t, int x, int y) {
 """ + dirty_m.group(0) + "\n" + fn_rect + "\n" + fn_pt + r"""
 
 int main(void) {
-    /* 1. Opaque sprite: skips gfx_get_pixel completely! */
+    /* 1. Initially-opaque RGBA texture modified by FillAMap (dirty without clearing opaque flag):
+     *    must still sample alpha (not blindly return true) while caching stationary lookups! */
     struct sact_sprite opaque_sp;
     memset(&opaque_sp, 0, sizeof(opaque_sp));
     opaque_sp.rect = (Rectangle){ 100, 200, 64, 32 };
     opaque_sp.texture = (struct texture){ .handle = 1, .w = 64, .h = 32, .opaque = true, .ctx_gen = 1 };
+    g_pixel_alpha = 255;
     assert(!sprite_is_point_in(&opaque_sp, 99, 200));
     assert(sprite_is_point_in(&opaque_sp, 110, 210));
-    assert(sprite_is_point_in(&opaque_sp, 163, 231));
+    assert(g_get_pixel_calls == 1);
+    for (int i = 0; i < 50; i++)
+        assert(sprite_is_point_in(&opaque_sp, 110, 210));
+    assert(g_get_pixel_calls == 1); /* stationary hit stays cached */
+    /* FillAMap clears alpha to 0 and marks sprite dirty while texture.opaque stays true! */
+    g_pixel_alpha = 0;
+    sprite_dirty(&opaque_sp);
+    assert(!sprite_is_point_in(&opaque_sp, 110, 210));
+    assert(g_get_pixel_calls == 2);
+    assert(!sprite_is_point_in(&opaque_sp, 110, 210));
+    assert(g_get_pixel_calls == 2);
     assert(!sprite_is_point_in(&opaque_sp, 164, 231));
-    assert(g_get_pixel_calls == 0);
+    assert(g_get_pixel_calls == 2);
 
     /* 2. Transparent sprite: single gfx_get_pixel while stationary, invalidated on move/dirty/ctx_gen. */
+    g_get_pixel_calls = 0;
     struct sact_sprite btn;
     memset(&btn, 0, sizeof(btn));
     btn.rect = (Rectangle){ 10, 20, 50, 40 };
@@ -319,6 +332,7 @@ int main(void) {
         fn_action = extract_function("src/modifier.c", "vm_execute_r02_action")
         fn_live = extract_function("src/modifier.c", "vm_r02_populate_live_state_json")
         fn_before = extract_function("src/modifier.c", "modifier_before_method")
+        fn_after = extract_function("src/modifier.c", "modifier_after_method_return")
 
         # Static check: modifier_before_method must check f->fno before locking g_mod_mutex in R02 block.
         r02_block = fn_before[fn_before.index("if (s_r02_compatible"):fn_before.index("if (s_r08_compatible")]
@@ -328,11 +342,16 @@ int main(void) {
             "R02 modifier_before_method must filter fno before acquiring g_mod_mutex",
         )
 
-        # Static check: r02_on_ain_init must include both SJIS and GBK fallbacks for ランダムエンカウント.
+        # Static check: r02_on_ain_init must include SJIS+GBK for ランダムエンカウント plus FRG/RND/Y4.
         fn_init = extract_function("src/modifier.c", "r02_on_ain_init")
         self.assertIn(r"\x83\x89\x83\x93\x83\x5f\x83\x80\x83\x47\x83\x93\x83\x4a\x83\x45\x83\x93\x83\x67", fn_init)
         self.assertIn(r"\xa5\xe9\xa5\xf3\xa5\xc0\xa5\xe0\xa5\xa8\xa5\xf3\xa5\xab\xa5\xa6\xa5\xf3\xa5\xc8", fn_init)
         self.assertIn('ain_get_global(ain, "FRG")', fn_init)
+        self.assertIn('ain_get_global(ain, "RND")', fn_init)
+        self.assertIn('ain_get_function(ain, "Y4")', fn_init)
+
+        # Extract the exact R02 branch from modifier_after_method_return.
+        r02_after_body = fn_after[fn_after.index("if (s_r02_compatible)"):fn_after.index("if (s_r09_compatible")]
 
         source = r"""
 #include <assert.h>
@@ -352,6 +371,8 @@ enum {
 };
 enum { STRUCT_PAGE = 1, ARRAY_PAGE = 2, AIN_ARRAY_INT = 3 };
 struct page { int type; int nr_vars; struct { int rank; } array; union { int i; } values[16]; };
+struct function_call { int fno; };
+union vm_value { int i; };
 
 static struct page g_globals = { ARRAY_PAGE, 16, {1}, {{0}} };
 static struct page g_cd = { ARRAY_PAGE, 2, {1}, {{0}, {1}} };
@@ -361,13 +382,21 @@ static struct page g_st = { ARRAY_PAGE, 3, {1}, {{0}, {20}, {20}} };
 static struct page g_ab = { ARRAY_PAGE, 7, {1}, {{0}, {10}, {10}, {20}, {20}, {10}, {10}} };
 static struct page g_frg = { ARRAY_PAGE, 100, {1}, {{0}, {2}} };
 static struct { struct page *page; } heap[1] = { { &g_globals } };
+static struct function_call call_stack[8];
+static int call_stack_ptr = 0;
+static union vm_value vm_stack[8];
+static int stack_ptr = 0;
+static union vm_value stack_peek(int n) { return vm_stack[stack_ptr - 1 - n]; }
+static void stack_set(int n, int v) { vm_stack[stack_ptr - 1 - n].i = v; }
 
 static pthread_mutex_t g_mod_mutex = PTHREAD_MUTEX_INITIALIZER;
 static bool s_r02_compatible = true, s_r02_applying = false, g_has_r02_lock_mask_init = false;
 static int g_r02_lock_mask = 0, g_live_lock_mask = 0, g_r02_encount_rate = 100;
 static int s_r02_encount_accum = 0, s_r02_held_frg1 = 0;
+static bool s_r02_encount_trigger_once = false, s_r02_encount_force_rnd = false;
 static int s_r02_chara_type = 10;
 static int s_r02_gold_glob = -1, s_r02_karma_glob = -1, s_r02_battle_glob = -1;
+static int s_r02_rnd_glob = 5, s_r02_fn_rand_encount = 2543, s_r02_fn_y4 = 2673;
 static int s_r02_item_world = -1, s_r02_item_tree = -1, s_r02_item_potion = -1;
 static int s_r02_item_candy = -1, s_r02_item_light = -1, s_r02_item_rope = -1;
 
@@ -391,19 +420,38 @@ static int vm_dd_clamp(double n, int low, int high) { return n < low ? low : n >
 
 """ + fn_on_enc + "\n" + fn_locks + "\n" + fn_action + "\n" + fn_live + r"""
 
-/* Simulate one call to Rance 02's ランダムエンカウント with worst-case max roll (RND == FRG[1]). */
+static void r02_after_return_hook(void) {
+""" + r02_after_body + r"""
+}
+
+/* Simulate one call to Rance 02's ランダムエンカウント -> Y4(FRG[1]) -> if (RND >= 5). */
 static bool simulate_step(bool force_max_roll) {
+    call_stack[0].fno = s_r02_fn_rand_encount;
+    call_stack_ptr = 1;
     r02_on_rand_encount();
     assert(g_frg.values[1].i >= 1); /* FRG[1] must NEVER drop <= 0 (RAND() error)! */
     g_frg.values[1].i += 1;
     int max_rnd = g_frg.values[1].i;
     assert(max_rnd >= 2);
     int rnd = force_max_roll ? max_rnd : 1;
+    /* Simulate Y4(FRG[1]): writes global RND and returns it on VM stack. */
+    call_stack[1].fno = s_r02_fn_y4;
+    call_stack_ptr = 2;
+    g_globals.values[s_r02_rnd_glob].i = rnd;
+    vm_stack[0].i = rnd;
+    stack_ptr = 1;
+    r02_after_return_hook();
+    call_stack_ptr = 1;
+    rnd = g_globals.values[s_r02_rnd_glob].i;
+    bool triggered = false;
     if (rnd >= 5) {
         g_frg.values[1].i = 2;
-        return true;
+        triggered = true;
     }
-    return false;
+    r02_after_return_hook();
+    call_stack_ptr = 0;
+    stack_ptr = 0;
+    return triggered;
 }
 
 int main(void) {
@@ -448,10 +496,29 @@ int main(void) {
     assert(!simulate_step(true) && g_frg.values[1].i == 4 && s_r02_held_frg1 == 5);
     assert(!simulate_step(false) && g_frg.values[1].i == 6 && s_r02_held_frg1 == 0);
 
-    /* 5. r02EncountTrigger works on the VERY NEXT step even while rate == 25%! */
+    /* 5. r02EncountTrigger deterministically triggers on the VERY NEXT step even on a minimum
+     *    roll (RND=1), even at 0% rate, AND even while LOCK_R02_NO_ENCOUNT is active! */
     vm_execute_r02_action("{\"r02EncountTrigger\":true}");
-    assert(g_frg.values[1].i == 9999);
-    assert(simulate_step(true) && g_frg.values[1].i == 2);
+    assert(g_frg.values[1].i == 9999 && s_r02_encount_trigger_once);
+    assert(simulate_step(false) && g_frg.values[1].i == 2); /* low roll RND=1 forced to 5! */
+    assert(!s_r02_encount_trigger_once && !s_r02_encount_force_rnd);
+
+    /* 5b. Trigger while rate == 0% (lock off) -> triggers once even on low roll, then resumes 0%. */
+    vm_execute_r02_action("{\"r02EncountRate\":0}");
+    vm_execute_r02_action("{\"r02EncountTrigger\":true}");
+    assert(simulate_step(false) && g_frg.values[1].i == 2);
+    assert(!simulate_step(true) && g_frg.values[1].i == 2);
+
+    /* 5c. Trigger while LOCK_R02_NO_ENCOUNT is ON -> survives vm_enforce_r02_locks(), triggers once
+     *     even on low roll, then resumes no-encounters lock on the following step! */
+    g_r02_lock_mask = LOCK_R02_NO_ENCOUNT;
+    vm_execute_r02_action("{\"r02EncountRate\":100}");
+    vm_execute_r02_action("{\"r02EncountTrigger\":true}");
+    vm_enforce_r02_locks(LOCK_R02_NO_ENCOUNT);
+    assert(g_frg.values[1].i == 9999 && s_r02_encount_trigger_once);
+    assert(simulate_step(false) && g_frg.values[1].i == 2);
+    assert(!simulate_step(true) && g_frg.values[1].i == 2);
+    g_r02_lock_mask = 0;
 
     /* 6. r02EncountClear resets FRG[1] = 2 and clears held state. */
     g_frg.values[1].i = 10;

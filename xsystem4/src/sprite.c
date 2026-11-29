@@ -595,8 +595,6 @@ bool sprite_is_point_in(struct sact_sprite *sp, int x, int y)
 	int ly = y - sp->rect.y;
 	if (lx < 0 || ly < 0 || lx >= t->w || ly >= t->h)
 		return false;
-	if (t->opaque)
-		return true;
 
 	if (sp->hit_cache.valid &&
 	    sp->hit_cache.handle == t->handle &&

@@ -1553,6 +1553,37 @@ class TouchDragRegressionTests(unittest.TestCase):
     sim_finger_event(1, 602, 420.0f / 1280.0f, 280.0f / 720.0f, true);
     assert(nr_active_touch_fingers == 1 && !multi_touch_active);
     assert(nr_deferred_synthetic_mouse_events == 1);
+
+    // Case 3: Two-finger right-click tap where finger A lifts last and SDL queues
+    // synthetic SDL_MOUSEBUTTONUP(SDL_TOUCH_MOUSEID) BEFORE finger A's SDL_FINGERUP
+    // (with SDL_GetNumTouchFingers() already at 0). Must NOT cancel the right-click!
+    reset_test_state();
+    fake_num_touch_fingers = 1;
+    sim_touch_down(300, 300);
+    sim_finger_event(1, 701, 300.0f / 1280.0f, 300.0f / 720.0f, true);
+    fake_ticks += 20;
+    fake_num_touch_fingers = 2;
+    sim_finger_event(1, 702, 500.0f / 1280.0f, 300.0f / 720.0f, true);
+    assert(multi_touch_active && two_finger_tap_candidate);
+
+    // Finger B lifts first.
+    fake_ticks += 30;
+    fake_num_touch_fingers = 1;
+    sim_finger_event(1, 702, 500.0f / 1280.0f, 300.0f / 720.0f, false);
+    assert(multi_touch_active && two_finger_tap_candidate);
+
+    // Finger A lifts last: SDL removes finger A from its live touch table first, then
+    // sends synthetic SDL_MOUSEBUTTONUP before SDL_FINGERUP(701).
+    fake_ticks += 10;
+    fake_num_touch_fingers = 0;
+    sim_touch_up(300, 300);
+    assert(multi_touch_active && two_finger_tap_candidate);
+    sim_finger_event(1, 701, 300.0f / 1280.0f, 300.0f / 720.0f, false);
+    assert(nr_deferred_synthetic_mouse_events == 2); // queued VK_RBUTTON press + release!
+    assert(deferred_synthetic_mouse_events[0].button == SDL_BUTTON_RIGHT);
+    assert(deferred_synthetic_mouse_events[0].state == SDL_PRESSED);
+    assert(deferred_synthetic_mouse_events[1].button == SDL_BUTTON_RIGHT);
+    assert(deferred_synthetic_mouse_events[1].state == SDL_RELEASED);
 """)
         compile_and_run(c_code)
 

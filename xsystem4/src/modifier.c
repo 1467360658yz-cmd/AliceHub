@@ -6924,21 +6924,27 @@ static int s_r02_item_world = -1, s_r02_item_tree = -1, s_r02_item_potion = -1;
 static int s_r02_item_candy = -1, s_r02_item_light = -1, s_r02_item_rope = -1;
 static int s_r02_battle_glob = -1, s_r02_cgdoc_glob = -1;
 static int s_r02_stat_sprites_glob = -1;
-static int s_r02_frg_glob = -1;
+static int s_r02_frg_glob = -1, s_r02_rnd_glob = -1;
 static int s_r02_fn_enemy_dmg = -1, s_r02_fn_ally_dmg = -1, s_r02_fn_heal_all = -1;
 static int s_r02_fn_disp_stat = -1, s_r02_fn_reg_cg = -1, s_r02_fn_reg_rem = -1;
-static int s_r02_fn_rand_encount = -1;
+static int s_r02_fn_rand_encount = -1, s_r02_fn_y4 = -1;
 static int s_r02_encount_accum = 0;
 static int s_r02_held_frg1 = 0;
+static bool s_r02_encount_trigger_once = false;
+static bool s_r02_encount_force_rnd = false;
 
 static void r02_on_ain_init(void)
 {
 	s_r02_compatible = false;
 	s_r02_applying = false;
 	s_r02_frg_glob = -1;
+	s_r02_rnd_glob = -1;
 	s_r02_fn_rand_encount = -1;
+	s_r02_fn_y4 = -1;
 	s_r02_encount_accum = 0;
 	s_r02_held_frg1 = 0;
+	s_r02_encount_trigger_once = false;
+	s_r02_encount_force_rnd = false;
 	pthread_mutex_lock(&g_mod_mutex);
 	g_r02_encount_rate = 100;
 	pthread_mutex_unlock(&g_mod_mutex);
@@ -6960,6 +6966,7 @@ static void r02_on_ain_init(void)
 	s_r02_battle_glob = ain_get_global(ain, "\x90\xed\x93\xac\x92\x86");
 	s_r02_cgdoc_glob  = ain_get_global(ain, "_g_CgModeDocument");
 	s_r02_frg_glob    = ain_get_global(ain, "FRG");
+	s_r02_rnd_glob    = ain_get_global(ain, "RND");
 	s_r02_fn_enemy_dmg = ain_get_function(ain, "\x93\x47\x83\x5f\x83\x81\x81[\x83\x57\x8f\x88\x97\x9d");
 	s_r02_fn_ally_dmg  = ain_get_function(ain, "\x96\xa1\x95\xfb\x83\x5f\x83\x81\x81[\x83\x57\x8f\x88\x97\x9d");
 	s_r02_fn_heal_all  = ain_get_function(ain, "\x91\x53\x89\xf1\x95\x9c");
@@ -6970,6 +6977,7 @@ static void r02_on_ain_init(void)
 	s_r02_fn_rand_encount = ain_get_function(ain, "\x83\x89\x83\x93\x83\x5f\x83\x80\x83\x47\x83\x93\x83\x4a\x83\x45\x83\x93\x83\x67");
 	if (s_r02_fn_rand_encount < 0)
 		s_r02_fn_rand_encount = ain_get_function(ain, "\xa5\xe9\xa5\xf3\xa5\xc0\xa5\xe0\xa5\xa8\xa5\xf3\xa5\xab\xa5\xa6\xa5\xf3\xa5\xc8");
+	s_r02_fn_y4        = ain_get_function(ain, "Y4");
 	if (s_r02_chara_type < 0 || s_r02_enemy_type < 0 || s_r02_cd_glob < 0 || s_r02_gold_glob < 0)
 		return;
 	struct ain_struct *sc = &ain->structures[s_r02_chara_type];
@@ -7000,6 +7008,15 @@ static void r02_on_rand_encount(void)
 	struct page *frg = r02_get_frg_page();
 	if (!frg)
 		return;
+	if (s_r02_encount_trigger_once) {
+		s_r02_encount_trigger_once = false;
+		s_r02_encount_force_rnd = true;
+		s_r02_held_frg1 = 0;
+		s_r02_encount_accum = 0;
+		frg->values[1].i = 9999;
+		return;
+	}
+	s_r02_encount_force_rnd = false;
 	pthread_mutex_lock(&g_mod_mutex);
 	int enabled = g_r02_lock_mask;
 	int rate = g_r02_encount_rate;
@@ -7375,8 +7392,23 @@ void modifier_after_method_return(void)
 		}
 		return;
 	}
-	if (s_r02_compatible)
+	if (s_r02_compatible) {
+		if (s_r02_encount_force_rnd && !s_r02_applying) {
+			struct function_call *f = &call_stack[call_stack_ptr - 1];
+			if (s_r02_fn_y4 >= 0 && f->fno == s_r02_fn_y4) {
+				s_r02_encount_force_rnd = false;
+				if (s_r02_rnd_glob >= 0 && vm_globals_ready() &&
+				    heap[0].page->values[s_r02_rnd_glob].i < 5) {
+					heap[0].page->values[s_r02_rnd_glob].i = 5;
+				}
+				if (stack_ptr > 0 && stack_peek(0).i < 5)
+					stack_set(0, 5);
+			} else if (f->fno == s_r02_fn_rand_encount) {
+				s_r02_encount_force_rnd = false;
+			}
+		}
 		return;
+	}
 	if (s_r09_compatible && !s_r09_applying) {
 		struct function_call *f = &call_stack[call_stack_ptr - 1];
 		int enabled = r03_current_mask_ptr(&g_r09_lock_mask);
@@ -8385,7 +8417,7 @@ static bool vm_enforce_r02_locks(int r02_mask)
 		if (s_r02_item_rope >= 0 && heap[0].page->values[s_r02_item_rope].i < 9)
 			heap[0].page->values[s_r02_item_rope].i = 9;
 	}
-	if (r02_mask & LOCK_R02_NO_ENCOUNT) {
+	if ((r02_mask & LOCK_R02_NO_ENCOUNT) && !s_r02_encount_trigger_once) {
 		struct page *frg = r02_get_frg_page();
 		if (frg && frg->values[1].i != 1)
 			frg->values[1].i = 1;
@@ -8489,6 +8521,8 @@ static bool vm_execute_r02_action(const char *json_str)
 			s_r02_encount_accum = 0;
 			s_r02_held_frg1 = 0;
 			if (rate == 0) {
+				s_r02_encount_trigger_once = false;
+				s_r02_encount_force_rnd = false;
 				struct page *frg = r02_get_frg_page();
 				if (frg)
 					frg->values[1].i = 1;
@@ -8505,6 +8539,8 @@ static bool vm_execute_r02_action(const char *json_str)
 				frg->values[1].i = 2;
 			s_r02_encount_accum = 0;
 			s_r02_held_frg1 = 0;
+			s_r02_encount_trigger_once = false;
+			s_r02_encount_force_rnd = false;
 		}
 		if ((it = cJSON_GetObjectItem(act, "r02EncountTrigger")) && cJSON_IsTrue(it)) {
 			struct page *frg = r02_get_frg_page();
@@ -8512,6 +8548,7 @@ static bool vm_execute_r02_action(const char *json_str)
 				frg->values[1].i = 9999;
 			s_r02_held_frg1 = 0;
 			s_r02_encount_accum = 100;
+			s_r02_encount_trigger_once = true;
 		}
 		if ((it = cJSON_GetObjectItem(act, "r02AddGold")) && cJSON_IsNumber(it) && s_r02_gold_glob >= 0) {
 			int32_t cur = heap[0].page->values[s_r02_gold_glob].i;

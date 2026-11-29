@@ -3281,7 +3281,7 @@ static void handle_touch_mouse_button(SDL_MouseButtonEvent *btn)
 		has_last_touch_down_pos = false;
 		return;
 	}
-	if (multi_touch_active)
+	if (multi_touch_active && btn->state == SDL_PRESSED)
 		reconcile_stale_touch_fingers();
 	if (multi_touch_active) {
 		has_last_touch_down_pos = false;

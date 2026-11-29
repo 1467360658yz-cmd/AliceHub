@@ -25,6 +25,7 @@ static pthread_mutex_t g_mod_mutex = PTHREAD_MUTEX_INITIALIZER;
 static bool s_r02_compatible = true, s_r02_applying, g_has_r02_lock_mask_init;
 static int g_r02_lock_mask, g_live_lock_mask, s_r02_chara_type;
 static int g_r02_encount_rate = 100, s_r02_encount_accum = 0, s_r02_held_frg1 = 0;
+static bool s_r02_encount_trigger_once = false, s_r02_encount_force_rnd = false;
 static int s_r02_gold_glob = -1, s_r02_karma_glob = -1;
 static int s_r02_item_world = -1, s_r02_item_tree = -1, s_r02_item_potion = -1;
 static int s_r02_item_candy = -1, s_r02_item_light = -1, s_r02_item_rope = -1;
