@@ -1024,3 +1024,22 @@
 "• 存档仅保存在本机“文件”的 AliceHub 文件夹中\n• 卸载或更换签名重装应用会删除本地存档\n• 之后随时可在设置中开启存档同步" = "• Saves are stored only in AliceHub’s local Files folder\n• Uninstalling or reinstalling with a different signature deletes local saves\n• You can enable Save Sync anytime in Settings";
 "正在同步本地存档…" = "Syncing local saves…";
 "直接在 AliceHub 中下载游戏与更新，之后可在设置中开启或关闭。" = "Download games and updates directly from AliceHub. You can enable or disable this anytime in Settings.";
+
+"锁定满忠诚与人气" = "Lock Max Loyalty and Popularity";
+"全员体力强化 999" = "Boost All Unit HP to 999";
+"忠诚与人气拉满" = "Max Loyalty and Popularity";
+"区域治安最佳" = "Max District Security";
+"解锁全部特殊道具" = "Unlock All Special Items";
+
+"确认高危修改" = "Confirm High-Risk Change";
+"确认批量修改" = "Confirm Batch Change";
+"确认保存高危修改" = "Confirm High-Risk Save";
+"确认执行" = "Confirm";
+"确认保存" = "Save Anyway";
+"即将执行「%@」。此操作会大幅修改当前游戏进度或批量角色/资源数值，生效后难以还原，建议先手动保存或备份存档。确定继续吗？" = "Run “%@”? This makes major changes to live game progress or batch character/resource values that are hard to undo. Save or back up your game first. Continue?";
+"即将执行「%@」。此操作会写入全局解锁或鉴赏存档，影响范围较大且通常无法直接撤销，建议先备份存档。确定继续吗？" = "Run “%@”? This writes to the global unlock or gallery save and is usually irreversible. Back up your saves first. Continue?";
+"即将执行「%@」。此操作会同时开启宝箱掉落锁定并修改本局持续生效的宝箱掉落与幸运参数，生效后难以还原。确定继续吗？" = "Run “%@”? This enables the 100% chest drop lock and modifies persistent chest drop and luck parameters for this playthrough, which is hard to undo. Continue?";
+"即将对「%@」执行「%@」。此操作会大幅修改当前游戏数值，生效后难以还原，建议先手动保存或备份存档。确定继续吗？" = "Run “%2$@” on “%1$@”? This significantly modifies live game values and is hard to undo. Save or back up your game first. Continue?";
+"即将对「%@」批量应用 %lld 项修改，生效后难以还原，建议先手动保存或备份存档。确定继续吗？" = "Apply %2$lld batch changes to “%1$@”? These changes are hard to undo once applied. Save or back up your game first. Continue?";
+"本次保存包含全卡牌或全角色批量修改字段（%@），将直接改写 %@。写入前会自动备份为 .mod.bak，确定继续保存吗？" = "This save includes batch card/character fields (%1$@) and will overwrite %2$@. A .mod.bak backup will be created automatically first. Continue saving?";
+"本次保存包含高危全局字段（%@），会批量修改全角色/继承卡或图鉴通关标志。写入前会自动备份，确定继续保存吗？" = "This save modifies high-risk global fields (%@) affecting all characters, carryover cards, or gallery/completion flags. A backup will be created automatically first. Continue saving?";

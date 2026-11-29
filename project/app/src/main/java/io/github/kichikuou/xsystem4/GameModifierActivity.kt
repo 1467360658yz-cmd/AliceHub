@@ -97,6 +97,23 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
     companion object {
         const val EXTRA_DIR_NAME = "EXTRA_DIR_NAME"
         const val EXTRA_GAME_ID = "EXTRA_GAME_ID"
+
+        private val HIGH_RISK_GLOBAL_SAVE_KEYS = setOf(
+            "setAllCharRank",
+            "setTakeOverCardCount",
+            "CollectionClearB",
+            "OpenMonsterpedia",
+            "TrophyComplete",
+            "CardComplete"
+        )
+
+        @JvmStatic
+        fun hasHighRiskGlobalSaveChanges(changes: Map<String, Any?>): Boolean =
+            changes.entries.any { (key, value) ->
+                key in HIGH_RISK_GLOBAL_SAVE_KEYS &&
+                    value != null &&
+                    (value !is String || value.isNotBlank())
+            }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -163,6 +180,20 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
 
     private fun dp(v: Int): Int =
         (v * resources.displayMetrics.density).toInt()
+
+    private fun confirmHighRiskSaveAction(
+        actionLabel: String,
+        detail: String,
+        onConfirm: () -> Unit
+    ) {
+        if (isFinishing || isDestroyed) return
+        dialogBuilder()
+            .setTitle(tr("确认高危存档修改", "高リスクセーブ変更の確認", "Confirm High-Risk Save Edit"))
+            .setMessage("$actionLabel\n\n$detail")
+            .setPositiveButton(tr("确认执行", "実行する", "Confirm")) { _, _ -> onConfirm() }
+            .setNegativeButton(tr("取消", "キャンセル", "Cancel"), null)
+            .show()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -925,17 +956,35 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
             .setTitle(tr("全解锁存档", "全解放セーブ", "Full Unlock Save"))
             .setItems(options.toTypedArray()) { _, which ->
                 if (which == 0) {
-                    val count = GameModifierBridge.installFullUnlockSaves(this, saveDir)
-                    refreshList()
-                    Toast.makeText(
-                        this,
-                        tr("已写入全解锁存档 · $count 个文件", "全解放セーブを適用しました", "Installed $count unlock files"),
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    confirmHighRiskSaveAction(
+                        actionLabel = options[0],
+                        detail = tr(
+                            "将批量覆写全局/图鉴/CG/BGM 存档文件（首次写入前会自动备份原文件）。",
+                            "全体・図鑑・CG・BGMセーブを一括上書きします（初回適用前に元ファイルを自動バックアップします）。",
+                            "This will overwrite global, collection, CG, and BGM save files on disk (original files are backed up automatically before the first install)."
+                        )
+                    ) {
+                        val count = GameModifierBridge.installFullUnlockSaves(this, saveDir)
+                        refreshList()
+                        Toast.makeText(
+                            this,
+                            tr("已写入全解锁存档 · $count 个文件", "全解放セーブを適用しました", "Installed $count unlock files"),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 } else if (which == 1 && hasBak) {
-                    val restored = GameModifierBridge.restoreFullUnlockBackup(saveDir)
-                    refreshList()
-                    Toast.makeText(this, tr("已恢复 $restored 个备份文件", "$restored 個のファイルを復元しました", "Restored $restored files"), Toast.LENGTH_SHORT).show()
+                    confirmHighRiskSaveAction(
+                        actionLabel = options[1],
+                        detail = tr(
+                            "将使用解锁前备份覆写当前全局/图鉴/CG/BGM 存档并移除备份文件，当前进度中的改动将丢失。",
+                            "解放前バックアップで現在の全体・図鑑セーブを上書きし、バックアップファイルを削除します。現在の進行変更は失われます。",
+                            "This will overwrite current global/collection save files with the pre-unlock backup and remove the backup files."
+                        )
+                    ) {
+                        val restored = GameModifierBridge.restoreFullUnlockBackup(saveDir)
+                        refreshList()
+                        Toast.makeText(this, tr("已恢复 $restored 个备份文件", "$restored 個のファイルを復元しました", "Restored $restored files"), Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
             .setNegativeButton(R.string.cancel, null)
@@ -1013,13 +1062,31 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                             put("trophyExpBonus", 9999)
                             put("trophyStatusMaxPer", 999)
                         }
-                        applyGlobalSaveMod(mod)
+                        confirmHighRiskSaveAction(
+                            actionLabel = options[0],
+                            detail = tr(
+                                "将批量覆写全局存档中的 CP、勋章、通关记录、图鉴/卡牌解锁与全角色阶级（修改前会自动备份原文件）。",
+                                "全体セーブのCP・メダル・クリア記録・図鑑/カード解放・全キャラランクを一括上書きします（変更前に自動バックアップします）。",
+                                "This will bulk-overwrite CP, medals, clear counts, gallery/card unlocks, and all character ranks in global save files (backed up automatically before writing)."
+                            )
+                        ) {
+                            applyGlobalSaveMod(mod)
+                        }
                     }
                     1 -> showGlobalSaveCustomDialog(info)
-                    2 -> {
-                        if (GameModifierBridge.restoreGlobalSaveModBackup(saveDir)) {
-                            refreshList()
-                            Toast.makeText(this, tr("已恢复备份", "復元しました", "Backup restored"), Toast.LENGTH_SHORT).show()
+                    2 -> if (hasBak) {
+                        confirmHighRiskSaveAction(
+                            actionLabel = options[2],
+                            detail = tr(
+                                "将使用修改前备份覆写当前全局存档文件，当前的全局存档进度与改动将被覆盖。",
+                                "バックアップで現在の全体セーブを上書きします。現在の全体セーブの変更は失われます。",
+                                "This will overwrite current global save files with the backup, discarding current global save changes."
+                            )
+                        ) {
+                            if (GameModifierBridge.restoreGlobalSaveModBackup(saveDir)) {
+                                refreshList()
+                                Toast.makeText(this, tr("已恢复备份", "復元しました", "Backup restored"), Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 }
@@ -1129,6 +1196,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
             .setView(scroll)
             .setPositiveButton(R.string.ok) { _, _ ->
                 val mod = JSONObject()
+                val changedFields = LinkedHashMap<String, Any>()
                 for ((spec, et) in inputs) {
                     val raw = et.text.toString().trim()
                     if (raw.isEmpty()) continue
@@ -1139,16 +1207,49 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                             Toast.makeText(this, tr("解锁标记只能为 0 或 1", "解放フラグは 0 または 1", "Unlock flags must be 0 or 1"), Toast.LENGTH_SHORT).show()
                             return@setPositiveButton
                         }
-                        if (flag != null) mod.put(spec.key, flag)
+                        if (flag != null) {
+                            mod.put(spec.key, flag)
+                            if (flag != spec.initialText.toIntOrNull()) {
+                                changedFields[spec.key] = flag
+                            }
+                        }
                     } else if (spec.isDecimal) {
                         val d = raw.toDoubleOrNull()
-                        if (d != null && d.isFinite()) mod.put(spec.key, d)
+                        if (d != null && d.isFinite()) {
+                            mod.put(spec.key, d)
+                            if (d != spec.initialText.toDoubleOrNull()) {
+                                changedFields[spec.key] = d
+                            }
+                        }
                     } else {
                         val v = raw.toIntOrNull()
-                        if (v != null) mod.put(spec.key, v)
+                        if (v != null) {
+                            mod.put(spec.key, v)
+                            if (v != spec.initialText.toIntOrNull()) {
+                                changedFields[spec.key] = v
+                            }
+                        }
                     }
                 }
-                applyGlobalSaveMod(mod)
+                if (mod.length() == 0) return@setPositiveButton
+                if (hasHighRiskGlobalSaveChanges(changedFields)) {
+                    val triggeredLabels = inputs.keys
+                        .filter { it.key in changedFields && it.key in HIGH_RISK_GLOBAL_SAVE_KEYS }
+                        .map { it.label }
+                    val itemSummary = triggeredLabels.joinToString(tr("、", "・", ", "))
+                    confirmHighRiskSaveAction(
+                        actionLabel = tr("自定义全局存档（含批量 / 解锁项）", "全体セーブ編集（一括・解放項目あり）", "Edit Global Save (Batch / Unlock)"),
+                        detail = tr(
+                            "本次修改包含高危项：$itemSummary。将覆写磁盘上的全局存档文件（修改前会自动备份原文件）。",
+                            "今回の変更には高リスク項目（$itemSummary）が含まれます。ディスク上の全体セーブを上書きします（変更前に自動バックアップします）。",
+                            "Includes high-risk fields: $itemSummary. This will overwrite global save files on disk (backed up automatically before writing)."
+                        )
+                    ) {
+                        applyGlobalSaveMod(mod)
+                    }
+                } else {
+                    applyGlobalSaveMod(mod)
+                }
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
@@ -1451,9 +1552,27 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                             put("partyAtk", 99999)
                             put("allStatusPer", 999)
                         }
-                        applyLocalSaveMod(entry, mod)
+                        confirmHighRiskSaveAction(
+                            actionLabel = "${entry.file.name} · ${options[0]}",
+                            detail = tr(
+                                "将批量覆写该存档中的难度、资源、经验与部队属性（修改前会自动备份原存档）。",
+                                "このセーブの難易度・リソース・経験値・部隊ステータスを一括上書きします（変更前に自動バックアップします）。",
+                                "This will bulk-overwrite difficulty, resources, EXP, and party stats in ${entry.file.name} (backed up automatically before writing)."
+                            )
+                        ) {
+                            applyLocalSaveMod(entry, mod)
+                        }
                     }
-                    1 -> applyLocalSaveMod(entry, GameModifierBridge.createTreasure100ActionJson())
+                    1 -> confirmHighRiskSaveAction(
+                        actionLabel = "${entry.file.name} · ${options[1]}",
+                        detail = tr(
+                            "将覆写该存档中的宝箱掉落率与保底/稀有运参数（修改前会自动备份原存档）。",
+                            "このセーブの宝箱ドロップ率・レア運パラメータを上書きします（変更前に自動バックアップします）。",
+                            "This will overwrite treasure drop rate, pity count, and rare luck in ${entry.file.name} (backed up automatically before writing)."
+                        )
+                    ) {
+                        applyLocalSaveMod(entry, GameModifierBridge.createTreasure100ActionJson())
+                    }
                     2 -> {
                         val mod = JSONObject().apply {
                             put("setCardCount", 99)
@@ -1462,7 +1581,16 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                             put("setCharStar", 5)
                             put("setCharExp", 999999)
                         }
-                        applyLocalSaveMod(entry, mod)
+                        confirmHighRiskSaveAction(
+                            actionLabel = "${entry.file.name} · ${options[2]}",
+                            detail = tr(
+                                "将批量覆写该存档中全部卡牌叠数/加成与全部角色星级/经验（修改前会自动备份原存档）。",
+                                "このセーブの全カード枚数・加算と全キャラ★・経験値を一括上書きします（変更前に自動バックアップします）。",
+                                "This will bulk-overwrite all card counts/bonuses and all character stars/EXP in ${entry.file.name} (backed up automatically before writing)."
+                            )
+                        ) {
+                            applyLocalSaveMod(entry, mod)
+                        }
                     }
                     3 -> {
                         val mod = JSONObject().apply {
@@ -1491,16 +1619,34 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                             put("subGeneral", 99999)
                             put("subHanny", 99999)
                         }
-                        applyLocalSaveMod(entry, mod)
+                        confirmHighRiskSaveAction(
+                            actionLabel = "${entry.file.name} · ${options[3]}",
+                            detail = tr(
+                                "将批量覆写该存档中的人类人口、大诅咒、四国状态与各方兵力（修改前会自动备份原存档）。",
+                                "このセーブの人類人口・大呪い・四国状態・各勢力兵力を一括上書きします（変更前に自動バックアップします）。",
+                                "This will bulk-overwrite human population, curse turns, four-nation states, and all armies in ${entry.file.name} (backed up automatically before writing)."
+                            )
+                        ) {
+                            applyLocalSaveMod(entry, mod)
+                        }
                     }
                     4 -> showLocalSaveResourcesDialog(entry, info)
                     5 -> showLocalSavePartyDialog(entry, info)
                     6 -> showLocalSaveWorldDialog(entry, info)
                     7 -> showLocalSaveCardsDialog(entry)
-                    8 -> {
-                        if (GameModifierBridge.restoreModBackup(entry.file)) {
-                            refreshList()
-                            Toast.makeText(this, tr("已恢复备份", "バックアップを復元しました", "Backup restored"), Toast.LENGTH_SHORT).show()
+                    8 -> if (hasBak) {
+                        confirmHighRiskSaveAction(
+                            actionLabel = "${entry.file.name} · ${options[8]}",
+                            detail = tr(
+                                "将使用修改前备份覆写 ${entry.file.name}，当前该槽位中的进度与改动将被覆盖。",
+                                "バックアップで ${entry.file.name} を上書きします。現在の進行と変更は失われます。",
+                                "This will overwrite ${entry.file.name} with its backup, discarding current progress in this slot."
+                            )
+                        ) {
+                            if (GameModifierBridge.restoreModBackup(entry.file)) {
+                                refreshList()
+                                Toast.makeText(this, tr("已恢复备份", "バックアップを復元しました", "Backup restored"), Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 }
@@ -1578,8 +1724,19 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
             Triple("setCharStar", tr("全角色星级 1~5", "全キャラ★ 1~5", "All Chars Star 1~5"), 5),
             Triple("setCharExp", tr("全角色经验值", "全キャラ経験値", "All Chars EXP"), 999999)
         )
-        showNumberEditDialog("${entry.file.name} - ${tr("卡牌与角色", "カード・キャラ", "Cards & Chars")}", fields) { mod ->
-            applyLocalSaveMod(entry, mod)
+        val dialogTitle = "${entry.file.name} - ${tr("卡牌与角色", "カード・キャラ", "Cards & Chars")}"
+        showNumberEditDialog(dialogTitle, fields) { mod ->
+            if (mod.length() == 0) return@showNumberEditDialog
+            confirmHighRiskSaveAction(
+                actionLabel = dialogTitle,
+                detail = tr(
+                    "将批量覆写 ${entry.file.name} 中全部卡牌与全部角色数值（修改前会自动备份原存档）。",
+                    "${entry.file.name} の全カード・全キャラ数値を一括上書きします（変更前に自動バックアップします）。",
+                    "This will bulk-overwrite all cards and all character stats in ${entry.file.name} (backed up automatically before writing)."
+                )
+            ) {
+                applyLocalSaveMod(entry, mod)
+            }
         }
     }
 

@@ -104,6 +104,15 @@ typedef enum {
     SCAN, LOAD, APPLY, RESTORE_EDIT, INSTALL, RESTORE_UNLOCK
 } SaveJob;
 
+typedef enum {
+    CONFIRM_NONE,
+    CONFIRM_INSTALL,
+    CONFIRM_RESTORE_UNLOCK,
+    CONFIRM_RESTORE_EDIT,
+    CONFIRM_APPLY_EDITS,
+    CONFIRM_APPLY_PRESET
+} ConfirmKind;
+
 static struct {
     HubSavePath dir, game_dir, local;
     HubSaveSlots slots;
@@ -111,8 +120,10 @@ static struct {
     bool busy, exit_locked;
     atomic_bool done;
     pthread_t thread;
-    SaveJob job, confirmation;
-    cJSON *summary, *pending;
+    SaveJob job;
+    ConfirmKind confirm_kind;
+    cJSON *summary, *pending, *preset_pending;
+    const char *preset_label;
     const char *notice;
 } editor;
 
@@ -315,10 +326,53 @@ static void draw_menu(HubApp *app, size_t *focus, const HubGame *game)
     hub_hints(app, editor.supported && editor.scan_ok ? "Open" : NULL, "Back", NULL);
 }
 
-static bool confirm(HubApp *app, SaveJob job)
+static void clear_confirm_state(void)
 {
-    editor.confirmation = job;
-    return hub_push(app, "save-editor.confirm", NULL);
+    cJSON_Delete(editor.preset_pending);
+    editor.preset_pending = NULL;
+    editor.preset_label = NULL;
+    editor.confirm_kind = CONFIRM_NONE;
+}
+
+static bool confirm(HubApp *app, ConfirmKind kind)
+{
+    editor.confirm_kind = kind;
+    if (!hub_push(app, "save-editor.confirm", NULL)) {
+        clear_confirm_state();
+        return false;
+    }
+    return true;
+}
+
+static bool field_is_high_risk(const Field *field)
+{
+    if (!field)
+        return false;
+    if (field->type == BULK)
+        return true;
+    return !strcmp(field->key, "CollectionClearB") ||
+           !strcmp(field->key, "OpenMonsterpedia") ||
+           !strcmp(field->key, "TrophyComplete") ||
+           !strcmp(field->key, "CardComplete");
+}
+
+static bool has_high_risk_pending_edits(const cJSON *pending)
+{
+    if (!pending)
+        return false;
+    const cJSON *change;
+    cJSON_ArrayForEach(change, pending) {
+        if (!change->string)
+            continue;
+        for (size_t i = 0; i < ARRAY_COUNT(fields); ++i) {
+            if (!strcmp(fields[i].key, change->string)) {
+                if (field_is_high_risk(&fields[i]))
+                    return true;
+                break;
+            }
+        }
+    }
+    return false;
 }
 
 static bool input_menu(HubApp *app, size_t *focus, const HubGame *game, HubInput input)
@@ -335,9 +389,9 @@ static bool input_menu(HubApp *app, size_t *focus, const HubGame *game, HubInput
     size_t count = FIRST_SLOT - !editor.unlock_backup + editor.slots.count;
     if (input == HUB_CONFIRM && *focus < count) {
         if (*focus == INSTALL_UNLOCK)
-            return confirm(app, INSTALL);
+            return confirm(app, CONFIRM_INSTALL);
         if (*focus == RESTORE_UNLOCK_ROW && editor.unlock_backup)
-            return confirm(app, RESTORE_UNLOCK);
+            return confirm(app, CONFIRM_RESTORE_UNLOCK);
         editor.global = *focus == OPEN_GLOBAL;
         if (editor.global || hub_save_join(editor.local, editor.dir,
                 editor.slots.paths[*focus - FIRST_SLOT + !editor.unlock_backup])) {
@@ -500,12 +554,15 @@ static bool input_fields(HubApp *app, size_t *focus, const HubGame *game, HubInp
     if (editor.busy)
         return true;
     if (input == HUB_BACK) {
+        clear_confirm_state();
         cJSON_Delete(editor.summary);
         cJSON_Delete(editor.pending);
         editor.summary = editor.pending = NULL;
         return false;
     }
     if (input == HUB_ACTION && editor.pending && editor.pending->child) {
+        if (has_high_risk_pending_edits(editor.pending))
+            return confirm(app, CONFIRM_APPLY_EDITS);
         start(app, APPLY);
         return true;
     }
@@ -521,7 +578,7 @@ static bool input_fields(HubApp *app, size_t *focus, const HubGame *game, HubInp
             return hub_push(app, "save-editor.presets", game);
         }
         if (editor.edit_backup && index-- == 0)
-            return confirm(app, RESTORE_EDIT);
+            return confirm(app, CONFIRM_RESTORE_EDIT);
         edit_field(app, get_field(index));
         return true;
     }
@@ -539,9 +596,9 @@ static void draw_presets(HubApp *app, size_t *focus, const HubGame *game)
     (void)game;
     if (*focus == (size_t)-1)
         *focus = 0;
-    hub_heading(app, "Save presets", "A applies the preset now and backs up your save.");
+    hub_heading(app, "Save presets", "Select a preset to confirm before overwriting your save.");
     hub_list(app, hub_save_preset_count(editor.global), *focus, preset_item, NULL);
-    hub_hints_extra(app, "Apply", "Back", NULL, NULL, false);
+    hub_hints_extra(app, "Select", "Back", NULL, NULL, false);
 }
 
 static bool input_presets(HubApp *app, size_t *focus, const HubGame *game, HubInput input)
@@ -554,14 +611,11 @@ static bool input_presets(HubApp *app, size_t *focus, const HubGame *game, HubIn
             hub_dialog(app, "Save presets", "Could not prepare this preset for the selected save.");
             return true;
         }
-        cJSON_Delete(editor.pending);
-        editor.pending = changes;
-        if (start(app, APPLY))
-            hub_pop(app);
-        else {
-            cJSON_Delete(editor.pending);
-            editor.pending = NULL;
-        }
+        clear_confirm_state();
+        editor.preset_pending = changes;
+        editor.preset_label = hub_save_preset_label(editor.global, *focus);
+        if (!confirm(app, CONFIRM_APPLY_PRESET))
+            clear_confirm_state();
         return true;
     }
     return hub_move_focus(focus, count, 1, 5, input);
@@ -572,9 +626,15 @@ static HubItem confirm_item(const void *unused, size_t index)
     (void)unused;
     if (index == 0)
         return (HubItem){"Cancel", NULL};
-    const char *label = editor.confirmation == INSTALL ? "Install full unlock" :
-        editor.confirmation == RESTORE_UNLOCK ? "Restore pre-unlock saves" : "Restore previous save";
-    return (HubItem){label, NULL};
+    switch (editor.confirm_kind) {
+    case CONFIRM_INSTALL: return (HubItem){"Install full unlock", NULL};
+    case CONFIRM_RESTORE_UNLOCK: return (HubItem){"Restore pre-unlock saves", NULL};
+    case CONFIRM_RESTORE_EDIT: return (HubItem){"Restore previous save", NULL};
+    case CONFIRM_APPLY_EDITS: return (HubItem){"Save edits", NULL};
+    case CONFIRM_APPLY_PRESET: return (HubItem){"Apply preset", editor.preset_label};
+    case CONFIRM_NONE: break;
+    }
+    return (HubItem){"Confirm", NULL};
 }
 
 static void draw_confirm(HubApp *app, size_t *focus, const HubGame *game)
@@ -582,9 +642,26 @@ static void draw_confirm(HubApp *app, size_t *focus, const HubGame *game)
     (void)game;
     if (*focus == (size_t)-1)
         *focus = 0;
-    hub_heading(app, "Confirm save change", editor.confirmation == INSTALL ?
-        "Gallery and global progress will be replaced. Existing files are backed up." :
-        "This replaces the current data with the backup.");
+    char detail[192];
+    const char *subtitle;
+    switch (editor.confirm_kind) {
+    case CONFIRM_INSTALL:
+        subtitle = "Gallery and global progress will be replaced. Existing files are backed up.";
+        break;
+    case CONFIRM_APPLY_PRESET:
+        snprintf(detail, sizeof(detail),
+                 "\"%s\" will bulk-overwrite this save. A pre-edit backup is created first.",
+                 editor.preset_label ? editor.preset_label : "Selected preset");
+        subtitle = detail;
+        break;
+    case CONFIRM_APPLY_EDITS:
+        subtitle = "Bulk card/character or completion edits will overwrite this save. A backup is created first.";
+        break;
+    default:
+        subtitle = "This replaces the current data with the backup.";
+        break;
+    }
+    hub_heading(app, "Confirm save change", subtitle);
     hub_list(app, 2, *focus, confirm_item, NULL);
     hub_hints(app, "Select", "Back", NULL);
 }
@@ -592,11 +669,41 @@ static void draw_confirm(HubApp *app, size_t *focus, const HubGame *game)
 static bool input_confirm(HubApp *app, size_t *focus, const HubGame *game, HubInput input)
 {
     (void)game;
+    if (input == HUB_BACK) {
+        clear_confirm_state();
+        hub_pop(app);
+        return true;
+    }
     if (input == HUB_CONFIRM && *focus < 2) {
         bool accepted = *focus == 1;
+        ConfirmKind kind = editor.confirm_kind;
+        cJSON *preset_changes = editor.preset_pending;
+        editor.preset_pending = NULL;
+        editor.preset_label = NULL;
+        editor.confirm_kind = CONFIRM_NONE;
         hub_pop(app);
-        if (accepted)
-            start(app, editor.confirmation);
+        if (!accepted) {
+            cJSON_Delete(preset_changes);
+            return true;
+        }
+        if (kind == CONFIRM_APPLY_PRESET) {
+            cJSON_Delete(editor.pending);
+            editor.pending = preset_changes;
+            if (start(app, APPLY))
+                hub_pop(app);
+            else {
+                cJSON_Delete(editor.pending);
+                editor.pending = NULL;
+            }
+        } else if (kind != CONFIRM_NONE) {
+            cJSON_Delete(preset_changes);
+            SaveJob job = kind == CONFIRM_INSTALL ? INSTALL :
+                kind == CONFIRM_RESTORE_UNLOCK ? RESTORE_UNLOCK :
+                kind == CONFIRM_RESTORE_EDIT ? RESTORE_EDIT : APPLY;
+            start(app, job);
+        } else {
+            cJSON_Delete(preset_changes);
+        }
         return true;
     }
     return hub_move_focus(focus, 2, 1, 5, input);

@@ -1,6 +1,12 @@
 import SwiftUI
 
 struct GlobalSaveEditorView: View {
+    static let highRiskGlobalKeys: Set<String> = ModifierBridge.highRiskGlobalSaveKeys
+
+    static func hasHighRiskChanges(_ changes: [String: Any]) -> Bool {
+        ModifierBridge.hasHighRiskGlobalSaveChanges(changes)
+    }
+
     private struct Field: Identifiable {
         let id: String
         let title: String
@@ -11,13 +17,37 @@ struct GlobalSaveEditorView: View {
         var flag = false
     }
 
-    private enum Action: String, Identifiable {
-        case unlock = "写入全解锁存档"
-        case maximize = "一键拉满数值"
-        case restoreEdit = "恢复修改前存档"
-        case restoreUnlock = "恢复解锁前存档"
+    private enum Action: Identifiable {
+        case unlock
+        case maximize
+        case restoreEdit
+        case restoreUnlock
+        case saveHighRisk([String: Double])
 
-        var id: String { rawValue }
+        var id: String {
+            switch self {
+            case .unlock: return "unlock"
+            case .maximize: return "maximize"
+            case .restoreEdit: return "restoreEdit"
+            case .restoreUnlock: return "restoreUnlock"
+            case .saveHighRisk: return "saveHighRisk"
+            }
+        }
+
+        var titleKey: String {
+            switch self {
+            case .unlock: return "写入全解锁存档"
+            case .maximize: return "一键拉满数值"
+            case .restoreEdit: return "恢复修改前存档"
+            case .restoreUnlock: return "恢复解锁前存档"
+            case .saveHighRisk: return "确认保存高危修改"
+            }
+        }
+
+        var isSaveHighRisk: Bool {
+            if case .saveHighRisk = self { return true }
+            return false
+        }
     }
 
     private static let fields: [Field] = [
@@ -59,10 +89,10 @@ struct GlobalSaveEditorView: View {
     var body: some View {
         Form {
             Section {
-                Button(localized(Action.unlock.rawValue)) { action = .unlock }
-                if !fields.isEmpty { Button(localized(Action.maximize.rawValue)) { action = .maximize } }
-                if editBackup { Button(localized(Action.restoreEdit.rawValue)) { action = .restoreEdit } }
-                if unlockBackup { Button(localized(Action.restoreUnlock.rawValue)) { action = .restoreUnlock } }
+                Button(localized(Action.unlock.titleKey)) { action = .unlock }
+                if !fields.isEmpty { Button(localized(Action.maximize.titleKey)) { action = .maximize } }
+                if editBackup { Button(localized(Action.restoreEdit.titleKey)) { action = .restoreEdit } }
+                if unlockBackup { Button(localized(Action.restoreUnlock.titleKey)) { action = .restoreUnlock } }
                 if let message { Text(message) }
             }.listRowBackground(HubTheme.surface)
             if fields.isEmpty {
@@ -88,12 +118,37 @@ struct GlobalSaveEditorView: View {
             Button("保存", action: save).disabled(values == original)
         } }
         .onAppear(perform: load)
-        .alert(action.map { localized($0.rawValue) } ?? "", isPresented: Binding(get: { action != nil }, set: { if !$0 { action = nil } }), presenting: action) { item in
-            Button("确定") { perform(item) }
+        .alert(action.map { localized($0.titleKey) } ?? "",
+               isPresented: Binding(get: { action != nil }, set: { if !$0 { action = nil } }),
+               presenting: action) { item in
+            if item.isSaveHighRisk {
+                Button("确认保存", role: .destructive) { perform(item) }
+            } else {
+                Button("确定") { perform(item) }
+            }
             Button("取消", role: .cancel) {}
         } message: { item in
-            Text(localized(item == .unlock ? "将替换全局解锁进度，不影响进度存档。" : "此操作仅修改全局存档。"))
+            Text(alertMessage(for: item))
         }
+    }
+
+    private func alertMessage(for item: Action) -> String {
+        switch item {
+        case .unlock:
+            return localized("将替换全局解锁进度，不影响进度存档。")
+        case .saveHighRisk(let changes):
+            return localized("本次保存包含高危全局字段（%@），会批量修改全角色/继承卡或图鉴通关标志。写入前会自动备份，确定继续保存吗？", highRiskFieldNames(for: changes))
+        case .maximize, .restoreEdit, .restoreUnlock:
+            return localized("此操作仅修改全局存档。")
+        }
+    }
+
+    private func highRiskFieldNames(for changes: [String: Double]) -> String {
+        let titles = fields
+            .filter { Self.highRiskGlobalKeys.contains($0.id) && changes[$0.id] != nil }
+            .map { localized($0.title) }
+        if !titles.isEmpty { return titles.joined(separator: ", ") }
+        return changes.keys.filter { Self.highRiskGlobalKeys.contains($0) }.sorted().joined(separator: ", ")
     }
 
     private func load() {
@@ -132,7 +187,11 @@ struct GlobalSaveEditorView: View {
             }
         }
         guard !changes.isEmpty else { return }
-        update("已保存") { try edit(changes) }
+        if Self.hasHighRiskChanges(changes) {
+            action = .saveHighRisk(changes)
+        } else {
+            update("已保存") { try edit(changes) }
+        }
     }
 
     private func perform(_ action: Action) {
@@ -146,6 +205,8 @@ struct GlobalSaveEditorView: View {
             update("已拉满数值") { try edit(changes) }
         case .restoreEdit: update("已恢复存档") { try editor.restore(.edit) }
         case .restoreUnlock: update("已恢复存档") { try editor.restore(.unlock) }
+        case .saveHighRisk(let changes):
+            update("已保存") { try edit(changes) }
         }
     }
 

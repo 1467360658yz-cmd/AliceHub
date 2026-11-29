@@ -5,6 +5,7 @@ struct ModifierCharacter: Identifiable {
     let name: String
     let state: [String: Any]
     var id: [String: Int] { target }
+    var isAllTargets: Bool { target["target"] == -1 || target["charIdx"] == -1 }
 }
 
 struct ModifierCharacters {
@@ -42,10 +43,25 @@ struct ModifierCharacters {
     }
 }
 
+struct System35ModifierAction: Identifiable {
+    let label: String
+    let action: String
+    let highRisk: Bool
+    let isGlobalSave: Bool
+    var id: String { action }
+
+    init(_ label: String, _ action: String, highRisk: Bool = false, isGlobalSave: Bool = false) {
+        self.label = label
+        self.action = action
+        self.highRisk = highRisk
+        self.isGlobalSave = isGlobalSave
+    }
+}
+
 struct System35ModifierPanel {
     let game: ModifierGame
     let fields: [(String, String)]
-    let actions: [(String, String)]
+    let actions: [System35ModifierAction]
 }
 
 struct ModifierGamePanel {
@@ -70,8 +86,10 @@ struct ModifierGamePanel {
         titles.enumerated().map { ModifierLock(bit: 1 << $0.offset, title: $0.element) }
     }
 
-    private static func cheat(_ title: String, _ action: [String: Any], amount: Int? = nil) -> ModifierCheat {
-        ModifierCheat(title: title, action: action, done: "已提交修改", amount: amount)
+    private static func cheat(_ title: String, _ action: [String: Any], amount: Int? = nil,
+                              highRisk: Bool = false, isGlobalSave: Bool = false) -> ModifierCheat {
+        ModifierCheat(title: title, action: action, done: "已提交修改", amount: amount,
+                      highRisk: highRisk, isGlobalSave: isGlobalSave)
     }
 
     private static func resource(_ key: String, _ label: String, _ stateKey: String) -> ModifierField {
@@ -80,12 +98,12 @@ struct ModifierGamePanel {
 
     private static func goldCheats(_ prefix: String, max: Int, add: [Int] = [10_000, 100_000]) -> [ModifierCheat] {
         add.map { cheat("金钱 +%lld 万", ["\(prefix)AddGold": $0], amount: $0 / 10_000) }
-            + [cheat("金钱设为 %lld", ["\(prefix)Gold": max], amount: max)]
+            + [cheat("金钱设为 %lld", ["\(prefix)Gold": max], amount: max, highRisk: true)]
     }
 
     private static func boostAll(_ characters: ModifierCharacters) -> ModifierCheat {
         let party = ModifierCharacter(target: ["target": -1], name: "", state: [:])
-        return cheat("全员一键强化", characters.action(for: party, values: characters.boost))
+        return cheat("全员一键强化", characters.action(for: party, values: characters.boost), highRisk: true)
     }
 
     private static let hp = [ModifierField("hp", "当前 HP"), ModifierField("hpMax", "最大 HP")]
@@ -119,7 +137,7 @@ struct ModifierGamePanel {
 
     private static func exGoldCheats(max: Int = 9_999_999, add: [Int] = [100_000]) -> [ModifierCheat] {
         add.map { cheat("金钱 +%lld 万", ["addGold": $0], amount: $0 / 10_000) }
-            + [cheat("金钱设为 %lld", ["gold": max], amount: max)]
+            + [cheat("金钱设为 %lld", ["gold": max], amount: max, highRisk: true)]
     }
 
     private static let exR06 = ModifierCharacters(prefix: "ex", fields: [
@@ -202,7 +220,7 @@ struct ModifierGamePanel {
             cheats: exGoldCheats(max: 99_999_999) + [
                 cheat("恢复满 HP", ["cheat": "fullHeal"]),
                 cheat("敌方 HP 设为 1", ["cheat": "enemy1Hp"]),
-                cheat("补满消耗品", ["cheat": "maxItems"]),
+                cheat("补满消耗品", ["cheat": "maxItems"], highRisk: true),
                 boostAll(exEv2),
             ],
             resources: [ModifierField("gold", "所持金")], characters: exEv2)
@@ -224,7 +242,7 @@ struct ModifierGamePanel {
             cheats: exGoldCheats() + [
                 cheat("恢复满 HP", ["cheat": "fullHeal"]),
                 cheat("敌方 HP 设为 1", ["cheat": "enemy1Hp"]),
-                cheat("补满消耗品", ["cheat": "maxItems"]),
+                cheat("补满消耗品", ["cheat": "maxItems"], highRisk: true),
                 boostAll(exR06),
             ],
             resources: [ModifierField("gold", "金钱"), ModifierField("luck", "幸运")], characters: exR06),
@@ -242,9 +260,9 @@ struct ModifierGamePanel {
             cheats: [
                 cheat("资源 +10 万", ["addResource": 100_000]),
                 cheat("技术 +10 万", ["addTechnology": 100_000]),
-                cheat("资源与技术拉满", ["resource": 9_999_999, "technology": 9_999_999]),
+                cheat("资源与技术拉满", ["resource": 9_999_999, "technology": 9_999_999], highRisk: true),
                 cheat("全员满血并重置行动", ["cheat": "fullHeal"]),
-                cheat("解锁全部战舰", ["cheat": "unlockShips"]),
+                cheat("解锁全部战舰", ["cheat": "unlockShips"], highRisk: true),
                 boostAll(exDt),
             ],
             resources: [ModifierField("resource", "资源"), ModifierField("technology", "技术")], characters: exDt),
@@ -252,7 +270,7 @@ struct ModifierGamePanel {
             locks: ["无限金钱", "敌方 1 HP", "100% 掉落", "禁止随机遇敌", "无限消耗品"],
             cheats: exGoldCheats() + [
                 cheat("敌方 HP 设为 1", ["cheat": "enemy1Hp"]),
-                cheat("补满消耗品", ["cheat": "maxItems"]),
+                cheat("补满消耗品", ["cheat": "maxItems"], highRisk: true),
                 boostAll(exGz),
             ],
             resources: [ModifierField("gold", "金钱"), ModifierField("exp", "经验")], characters: exGz),
@@ -261,8 +279,8 @@ struct ModifierGamePanel {
             cheats: exGoldCheats() + [
                 cheat("恢复满 HP", ["cheat": "fullHeal"]),
                 cheat("敌方 HP 设为 1", ["cheat": "enemy1Hp"]),
-                cheat("补满消耗品", ["cheat": "maxItems"]),
-                cheat("全能力强化", ["cheat": "boostAll"]),
+                cheat("补满消耗品", ["cheat": "maxItems"], highRisk: true),
+                cheat("全能力强化", ["cheat": "boostAll"], highRisk: true),
             ],
             resources: [
                 ModifierField("gold", "金钱"), level, .init("hp", "当前 HP"), .init("hpMax", "最大 HP"),
@@ -286,7 +304,7 @@ struct ModifierGamePanel {
         ModifierGamePanel("waidonyo", "猫娘大冒险",
             locks: ["我方满 HP", "无限金钱", "敌方 1 HP"],
             cheats: [
-                cheat("金钱设为 %lld", ["gold": 9_999_999], amount: 9_999_999),
+                cheat("金钱设为 %lld", ["gold": 9_999_999], amount: 9_999_999, highRisk: true),
                 cheat("恢复满 HP", ["cheat": "fullHeal"]),
                 cheat("敌方 HP 设为 1", ["cheat": "enemy1Hp"]),
                 boostAll(exWd),
@@ -296,7 +314,7 @@ struct ModifierGamePanel {
             locks: ["无限金钱", "我方满 HP", "最高幸运", "无限消耗品"],
             cheats: exGoldCheats() + [
                 cheat("恢复满 HP", ["cheat": "fullHeal"]),
-                cheat("补满消耗品", ["cheat": "maxItems"]),
+                cheat("补满消耗品", ["cheat": "maxItems"], highRisk: true),
                 boostAll(exSb),
             ],
             resources: [ModifierField("gold", "金钱"), ModifierField("luck", "幸运")], characters: exSb),
@@ -309,9 +327,9 @@ struct ModifierGamePanel {
         ModifierGamePanel("haruurare", "春风物语",
             locks: ["无限金钱", "我方满 HP", "最高信用度"],
             cheats: exGoldCheats() + [
-                cheat("上缴额度清零", ["quota": 0]),
+                cheat("上缴额度清零", ["quota": 0], highRisk: true),
                 cheat("恢复满 HP", ["cheat": "fullHeal"]),
-                cheat("解锁全部商品", ["cheat": "unlockItems"]),
+                cheat("解锁全部商品", ["cheat": "unlockItems"], highRisk: true),
                 boostAll(exHu),
             ],
             resources: [
@@ -328,7 +346,7 @@ struct ModifierGamePanel {
             cheats: exGoldCheats() + [
                 cheat("全员回满 HP 与 SP", ["cheat": "fullHeal"]),
                 cheat("情敌精力清零", ["cheat": "weakenEnemy"]),
-                cheat("补满消耗品", ["cheat": "maxItems"]),
+                cheat("补满消耗品", ["cheat": "maxItems"], highRisk: true),
             ],
             resources: [
                 ModifierField("gold", "金钱"), .init("hp", "当前 HP"), .init("hpMax", "最大 HP"),
@@ -341,7 +359,7 @@ struct ModifierGamePanel {
             cheats: [
                 cheat("和平点 +50000", ["addPeace": 50_000]),
                 cheat("Libido 全满", ["cheat": "fullHeal"]),
-                cheat("全能力强化", ["cheat": "boostAll"]),
+                cheat("全能力强化", ["cheat": "boostAll"], highRisk: true),
             ],
             resources: [
                 .init("peace", "和平度"), .init("love", "爱情度"), .init("libido", "Libido"),
@@ -351,9 +369,9 @@ struct ModifierGamePanel {
         ModifierGamePanel("ixseal", "超昂神骑",
             locks: ["我方满 HP", "清除污染度", "锁定高爱情度", "无限魔石板"],
             cheats: [
-                cheat("魔石板拉满 (12)", ["gold": 12]),
+                cheat("魔石板拉满 (12)", ["gold": 12], highRisk: true),
                 cheat("恢复满 HP", ["cheat": "fullHeal"]),
-                cheat("补满消耗品", ["cheat": "maxItems"]),
+                cheat("补满消耗品", ["cheat": "maxItems"], highRisk: true),
                 boostAll(exIx),
             ],
             resources: [ModifierField("gold", "魔石板"), ModifierField("energy", "能量")], characters: exIx),
@@ -361,7 +379,7 @@ struct ModifierGamePanel {
             locks: ["无限金钱", "无限行动次数", "我方满 HP 与 SP", "锁定高爱情度", "无限消耗品"],
             cheats: exGoldCheats() + [
                 cheat("全员回满 HP 与 SP", ["cheat": "fullHeal"]),
-                cheat("补满消耗品", ["cheat": "maxItems"]),
+                cheat("补满消耗品", ["cheat": "maxItems"], highRisk: true),
                 boostAll(exP3),
             ],
             resources: [ModifierField("gold", "金钱"), ModifierField("ap", "行动点")], characters: exP3),
@@ -369,7 +387,7 @@ struct ModifierGamePanel {
             locks: ["无限行动次数", "满精神与恢复点", "免消耗与经验加成", "解除时段限制"],
             cheats: [
                 cheat("补满行动次数", ["cheat": "fullHeal"]),
-                cheat("全能力强化", ["cheat": "boostAll"]),
+                cheat("全能力强化", ["cheat": "boostAll"], highRisk: true),
             ],
             resources: [
                 .init("ap", "行动点"), level, experience,
@@ -379,15 +397,15 @@ struct ModifierGamePanel {
             locks: ["无限金钱", "无限精力", "清除情敌痕迹", "无限消耗品"],
             cheats: exGoldCheats() + [
                 cheat("回满精力并清除情敌", ["cheat": "fullHeal"]),
-                cheat("补满消耗品", ["cheat": "maxItems"]),
+                cheat("补满消耗品", ["cheat": "maxItems"], highRisk: true),
                 boostAll(exT3g),
             ],
             resources: [ModifierField("gold", "金钱"), ModifierField("energy", "精力")], characters: exT3g),
         ModifierGamePanel("maman", "再婚妈妈",
             locks: ["无限道具", "满野性与心情", "锁定高爱情度"],
             cheats: [
-                cheat("补满消耗品", ["cheat": "fullHeal"]),
-                cheat("全能力强化", ["cheat": "boostAll"]),
+                cheat("补满消耗品", ["cheat": "fullHeal"], highRisk: true),
+                cheat("全能力强化", ["cheat": "boostAll"], highRisk: true),
             ],
             resources: [
                 .init("condom", "道具数"), .init("wild", "野性度"),
@@ -401,9 +419,11 @@ struct ModifierGamePanel {
         ModifierGamePanel("sengokurance", "战国兰斯", MODIFIER_LOCK_SENGOKURANCE,
             locks: ["无限金钱", "无限行动次数", "最大满足度", "我方满兵力与技数", "敌方 1 兵", "我方无限行动"],
             cheats: goldCheats("sr", max: 999999, add: [100_000, 1_000_000]) + [
-                cheat("补满行动次数", ["srRefillAp": true]), cheat("行动次数设为 9", ["srApMax": 9, "srAp": 9]),
-                cheat("满足度设为 999", ["srSatisfaction": 999]), cheat("兵数上限设为 9999", ["srTroopLimit": 9999]),
-                srResetActions, srHealTroops, cheat("全军一键强化", ["srBoostAllParty": true]),
+                cheat("补满行动次数", ["srRefillAp": true]),
+                cheat("行动次数设为 9", ["srApMax": 9, "srAp": 9], highRisk: true),
+                cheat("满足度设为 999", ["srSatisfaction": 999], highRisk: true),
+                cheat("兵数上限设为 9999", ["srTroopLimit": 9999], highRisk: true),
+                srResetActions, srHealTroops, cheat("全军一键强化", ["srBoostAllParty": true], highRisk: true),
             ], resourceTitle: "资源与行动", resources: [
                 resource("srGold", "金钱", "gold"), resource("srAp", "行动次数", "ap"),
                 resource("srApMax", "行动上限", "apMax"), resource("srSatisfaction", "满足度", "satisfaction"),
@@ -412,29 +432,32 @@ struct ModifierGamePanel {
         ModifierGamePanel("rance01", "Rance 01", MODIFIER_LOCK_RANCE01,
             locks: ["锁定满 HP", "敌方 1 HP", "无限金钱", "100% 掉落", "免疫异常状态"],
             cheats: goldCheats("r01", max: 999999) + [
-                cheat("恢复满 HP", ["r01HealFull": true]), cheat("最大芯片容量", ["r01MaxChipCap": true]),
-                cheat("兰斯一键强化", ["r01MaxLevelCap": 999, "r01Level": 50, "r01MaxHp": 999, "r01Hp": 999, "r01Luck": 99]),
-                cheat("解锁鉴赏", ["r01UnlockGallery": true]),
+                cheat("恢复满 HP", ["r01HealFull": true]),
+                cheat("最大芯片容量", ["r01MaxChipCap": true], highRisk: true),
+                cheat("兰斯一键强化", ["r01MaxLevelCap": 999, "r01Level": 50, "r01MaxHp": 999, "r01Hp": 999, "r01Luck": 99], highRisk: true),
+                cheat("解锁鉴赏", ["r01UnlockGallery": true], highRisk: true, isGlobalSave: true),
             ], resourceTitle: "数值与芯片", resources: [
                 resource("r01Gold", "金钱", "gold"), resource("r01Level", "等级", "level"),
                 resource("r01MaxLevelCap", "等级上限", "maxLevel"), resource("r01Exp", "经验", "exp"),
                 resource("r01Hp", "当前 HP", "hp"), resource("r01MaxHp", "最大 HP", "maxHp"), resource("r01Luck", "幸运", "luck"),
-            ], resourceAction: cheat("扩充芯片并回满 HP", ["r01MaxChipCap": true, "r01HealFull": true])),
+            ], resourceAction: cheat("扩充芯片并回满 HP", ["r01MaxChipCap": true, "r01HealFull": true], highRisk: true)),
         ModifierGamePanel("rance02", "Rance 02", MODIFIER_LOCK_RANCE02,
             locks: ["我方满 HP 与 SP", "敌方一击必杀", "无限金钱", "无限消耗品", "禁止随机遇敌"],
             cheats: goldCheats("r02", max: 999999, add: [10_000]) + [
-                cheat("补满消耗品", ["r02SupplyItems": true]), cheat("全员回满 HP 与 SP", ["r02HealAll": true]),
+                cheat("补满消耗品", ["r02SupplyItems": true], highRisk: true), cheat("全员回满 HP 与 SP", ["r02HealAll": true]),
                 cheat("遇敌率 25%", ["r02EncountRate": 25]), cheat("遇敌率 50%", ["r02EncountRate": 50]),
                 cheat("遇敌率 100%", ["r02EncountRate": 100]), cheat("遇敌率 200%", ["r02EncountRate": 200]),
                 cheat("清空遇敌计数", ["r02EncountClear": true]), cheat("下步立即遇敌", ["r02EncountTrigger": true]),
-                boostAll(r02), cheat("解锁鉴赏", ["r02UnlockGallery": true]),
+                boostAll(r02), cheat("解锁鉴赏", ["r02UnlockGallery": true], highRisk: true, isGlobalSave: true),
             ], resourceTitle: "金币与因果律", resources: [
                 resource("r02Gold", "金钱", "gold"), resource("r02Karma", "因果律", "karma"),
-            ], resourceAction: cheat("补满道具并回血", ["r02SupplyItems": true, "r02HealAll": true]), characters: r02),
+            ], resourceAction: cheat("补满道具并回血", ["r02SupplyItems": true, "r02HealAll": true], highRisk: true), characters: r02),
         ModifierGamePanel("rance03", "Rance 03", MODIFIER_LOCK_RANCE03,
             locks: ["无限体力", "技能零冷却", "无限道具", "100% 掉落", "敌方一击必杀"],
             cheats: goldCheats("r03", max: 9999999) + [
-                cheat("全员回血并清除冷却", ["r03HealAllParty": true]), cheat("全员满经验", ["r03MaxAllExp": true]), boostAll(r03),
+                cheat("全员回血并清除冷却", ["r03HealAllParty": true]),
+                cheat("全员满经验", ["r03MaxAllExp": true], highRisk: true),
+                boostAll(r03),
             ], resourceTitle: "所持金", resources: [resource("r03Gold", "金钱", "gold")], characters: r03),
         ModifierGamePanel("rance08", "Rance 08", MODIFIER_LOCK_RANCE08,
             locks: ["我方满 HP", "敌方一击必杀", "无限技能次数", "魔剑满蓄力", "无限金钱"],
@@ -446,9 +469,9 @@ struct ModifierGamePanel {
         ModifierGamePanel("rance09", "Rance 09", MODIFIER_LOCK_RANCE09,
             locks: ["我方无伤满 HP", "敌方一击必杀", "无限行动", "金币必掉", "无限资源"],
             cheats: goldCheats("r09", max: 999999, add: [10_000]) + [
-                cheat("圣魔点 9999 · 圣魔石 999", ["r09SeimaPoint": 9999, "r09SeimaStone": 999]),
+                cheat("圣魔点 9999 · 圣魔石 999", ["r09SeimaPoint": 9999, "r09SeimaStone": 999], highRisk: true),
                 cheat("全员回满 HP 与护盾", ["r09HealAllParty": true]),
-                cheat("全员技能强化拉满", ["r09MaxAllSkillUp": true]), boostAll(r09),
+                cheat("全员技能强化拉满", ["r09MaxAllSkillUp": true], highRisk: true), boostAll(r09),
             ], resources: [
                 resource("r09Gold", "军资金", "gold"), resource("r09SeimaPoint", "圣魔点", "seimaPoint"),
                 resource("r09SeimaStone", "圣魔石", "seimaStone"),
@@ -464,11 +487,11 @@ struct ModifierGamePanel {
     static let escalayer = ModifierGame(id: "escalayer", name: "超昂天使", lockGame: nil,
         locks: locks(["锁定满 HP", "锁定满 Libido", "敌方 1 HP", "锁定高爱情度"]),
         cheats: [], supportsCheatCodes: false)
-    static let escalayerActions = [
-        ("恢复满 HP", "esc_heal"), ("Libido 全满", "esc_libido_max"), ("敌方 HP 设为 1", "esc_enemy_onehit"),
-        ("全能力强化", "esc_stats_boost"), ("攻击 +100", "esc_atk_add=100"), ("防御 +100", "esc_def_add=100"),
-        ("反应 +50", "esc_rsp_add=50"), ("清除 D2 污染", "esc_d2_set=0"), ("和平度设为 100", "esc_peace_100"),
-        ("爱情与调教强化", "esc_love_max"), ("解锁鉴赏", "esc_unlock_gallery"),
+    static let escalayerActions: [System35ModifierAction] = [
+        .init("恢复满 HP", "esc_heal"), .init("Libido 全满", "esc_libido_max"), .init("敌方 HP 设为 1", "esc_enemy_onehit"),
+        .init("全能力强化", "esc_stats_boost", highRisk: true), .init("攻击 +100", "esc_atk_add=100"), .init("防御 +100", "esc_def_add=100"),
+        .init("反应 +50", "esc_rsp_add=50"), .init("清除 D2 污染", "esc_d2_set=0"), .init("和平度设为 100", "esc_peace_100", highRisk: true),
+        .init("爱情与调教强化", "esc_love_max", highRisk: true), .init("解锁鉴赏", "esc_unlock_gallery", highRisk: true, isGlobalSave: true),
     ]
 
     static let system35Panels: [System35ModifierPanel] = [
@@ -484,10 +507,10 @@ struct ModifierGamePanel {
                 cheats: [], supportsCheatCodes: false),
             fields: [("gold", "金钱"), ("debt", "债务"), ("subsidy", "补助金"), ("popular", "人气"), ("hp", "当前 HP")],
             actions: [
-                ("资金 +10000", "da_gold_add=10000"), ("资金拉满", "da_gold_max"),
-                ("债务清零", "da_debt_zero"), ("全员体力强化 999", "da_hp_boost"),
-                ("忠诚与人气拉满", "da_love_max"), ("区域治安最佳", "da_security_max"),
-                ("解锁全部特殊道具", "da_items_unlock"),
+                .init("资金 +10000", "da_gold_add=10000"), .init("资金拉满", "da_gold_max", highRisk: true),
+                .init("债务清零", "da_debt_zero", highRisk: true), .init("全员体力强化 999", "da_hp_boost", highRisk: true),
+                .init("忠诚与人气拉满", "da_love_max", highRisk: true), .init("区域治安最佳", "da_security_max", highRisk: true),
+                .init("解锁全部特殊道具", "da_items_unlock", highRisk: true),
             ]
         ),
         System35ModifierPanel(
@@ -496,9 +519,9 @@ struct ModifierGamePanel {
                 cheats: [], supportsCheatCodes: false),
             fields: [("hp", "当前 HP"), ("hpMax", "最大 HP"), ("ap", "行动次数"), ("gold", "金块"), ("expOrb", "经验玉")],
             actions: [
-                ("恢复满 HP", "r5d_heal"), ("全能力强化", "r5d_stats_boost"),
-                ("补满金块与经验玉", "r5d_gold_exp"), ("女主好感度全满", "r5d_love_max"),
-                ("补满道具耐久", "r5d_durability"),
+                .init("恢复满 HP", "r5d_heal"), .init("全能力强化", "r5d_stats_boost", highRisk: true),
+                .init("补满金块与经验玉", "r5d_gold_exp", highRisk: true), .init("女主好感度全满", "r5d_love_max", highRisk: true),
+                .init("补满道具耐久", "r5d_durability", highRisk: true),
             ]
         ),
         System35ModifierPanel(
@@ -507,8 +530,8 @@ struct ModifierGamePanel {
                 cheats: [], supportsCheatCodes: false),
             fields: [("stamina", "耐久力"), ("lv", "等级"), ("exp", "经验"), ("kanaeLv", "香苗等级"), ("chihoLv", "千穗等级")],
             actions: [
-                ("耐久力设为 999", "tm1_stamina_max"), ("技巧等级全满", "tm1_tech_max"),
-                ("女主等级全满", "tm1_heroine_max"), ("经验 +500", "tm1_exp_add=500"),
+                .init("耐久力设为 999", "tm1_stamina_max", highRisk: true), .init("技巧等级全满", "tm1_tech_max", highRisk: true),
+                .init("女主等级全满", "tm1_heroine_max", highRisk: true), .init("经验 +500", "tm1_exp_add=500"),
             ]
         ),
         System35ModifierPanel(
@@ -517,8 +540,8 @@ struct ModifierGamePanel {
                 cheats: [], supportsCheatCodes: false),
             fields: [("gold", "金钱"), ("month", "月份"), ("week", "周")],
             actions: [
-                ("资金 +1000", "kr_gold_add=1000"), ("资金拉满", "kr_gold_max"),
-                ("重置我方行动", "kr_reset_actions"),
+                .init("资金 +1000", "kr_gold_add=1000"), .init("资金拉满", "kr_gold_max", highRisk: true),
+                .init("重置我方行动", "kr_reset_actions"),
             ]
         ),
         System35ModifierPanel(
@@ -527,8 +550,8 @@ struct ModifierGamePanel {
                 cheats: [], supportsCheatCodes: false),
             fields: [("gold", "金钱"), ("ropes", "捕获绳")],
             actions: [
-                ("资金 +10000", "kn_gold_add=10000"), ("资金拉满", "kn_gold_max"),
-                ("补满消耗品", "kn_items_max"),
+                .init("资金 +10000", "kn_gold_add=10000"), .init("资金拉满", "kn_gold_max", highRisk: true),
+                .init("补满消耗品", "kn_items_max", highRisk: true),
             ]
         ),
     ]
