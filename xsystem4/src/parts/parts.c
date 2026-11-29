@@ -1559,21 +1559,23 @@ static void parts_common_recalculate_hitbox(struct parts *parts, struct parts_co
 		common->hitbox.x += x + common->origin_offset.x;
 		common->hitbox.y += y + common->origin_offset.y;
 	} else {
-		// In PartsEngine v2 (AIN v12+), low-level (non-widget) FLAT animations such
-		// as Rance 10's RankUpBase::CardEffect author their timelines around (0, 0)
-		// even when the FLAT header records a non-zero editor stage size (e.g.
-		// 960x540) and PACT sets origin_mode = 5. Widget/scrollbar/panel/message-box
-		// skins still use hdr.width x hdr.height for origin alignment.
-		bool unboxed_v2_flat = false;
-		if (parts_v2 && !parts->widget && !parts->panel && !parts->scrollbar && !parts->message_box) {
+		// In PartsEngine v2 (AIN v12+), some low-level effect FLATs (e.g. Rance 10's
+		// RankUpBase::CardEffect / 卡牌发光.flat) record a non-zero editor stage size
+		// (960x540) in the header even though all root graphic timelines are already
+		// center-anchored at (0, 0). When centered (origin_mode == 5), applying
+		// (-hdr.width/2, -hdr.height/2) double-shifts the effect away from its anchor.
+		bool origin_centered_v2_flat = false;
+		if (parts_v2 && ain && ain->version >= 12 && parts->origin_mode == 5 &&
+				!parts->widget && !parts->panel && !parts->scrollbar && !parts->message_box) {
 			for (int i = 0; i < PARTS_NR_STATES; i++) {
 				if (common == &parts->states[i].common) {
-					unboxed_v2_flat = (parts->states[i].type == PARTS_FLAT);
+					origin_centered_v2_flat = (parts->states[i].type == PARTS_FLAT &&
+						parts_flat_is_origin_centered(&parts->states[i].flat));
 					break;
 				}
 			}
 		}
-		common->origin_offset = unboxed_v2_flat
+		common->origin_offset = origin_centered_v2_flat
 			? (Point){ 0, 0 }
 			: calculate_offset(parts->origin_mode, common->w, common->h);
 		common->hitbox = (Rectangle) {

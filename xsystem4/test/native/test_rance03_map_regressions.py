@@ -158,10 +158,13 @@ struct parts {
 };
 
 static struct { int view_width, view_height; } config = { 1024, 768 };
+static struct { int version; } *ain = NULL;
 static bool parts_v2 = false;
 static uint64_t parts_render_gen = 1;
 static int dirty_calls = 0;
 static int warning_calls = 0;
+
+static bool parts_flat_is_origin_centered(const struct parts_flat *f) { (void)f; return false; }
 
 #define WARNING(...) do { warning_calls++; } while (0)
 
