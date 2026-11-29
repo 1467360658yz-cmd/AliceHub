@@ -152,6 +152,11 @@ struct OnboardingFlowState: Equatable {
         step = .onlineInstall
     }
 
+    mutating func advanceAfterSyncNotice() {
+        guard step == .saveSync && !isSyncing else { return }
+        step = .onlineInstall
+    }
+
     mutating func requestOnlineInstall(_ enabled: Bool) {
         if !enabled {
             onlineInstallEnabled = false
@@ -169,6 +174,31 @@ struct OnboardingFlowState: Equatable {
     mutating func cancelOnlineDisclaimer() {
         onlineInstallEnabled = false
         showingOnlineDisclaimer = false
+    }
+}
+
+enum OnboardingSyncNotice {
+    /// Returns a localized warning message when an initial save upload encounters
+    /// conflicting or skipped files, or `nil` when everything synced cleanly.
+    static func warning(
+        pushed: Int,
+        conflicts: Int,
+        skipped: Int,
+        language: HubLanguage = .current,
+        bundle: Bundle = .main
+    ) -> String? {
+        guard conflicts > 0 || skipped > 0 else { return nil }
+        var lines: [String] = []
+        if pushed > 0 {
+            lines.append(language.text("同步完成：上传 %lld 个文件。", arguments: [pushed], bundle: bundle))
+        }
+        if conflicts > 0 {
+            lines.append(language.text("%lld 个文件两边都有不同修改，已保持不变。", arguments: [conflicts], bundle: bundle))
+        }
+        if skipped > 0 {
+            lines.append(language.text("%lld 个文件正在修改，已跳过。", arguments: [skipped], bundle: bundle))
+        }
+        return lines.joined(separator: "\n")
     }
 }
 

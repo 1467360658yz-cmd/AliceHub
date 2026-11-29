@@ -65,6 +65,12 @@ enum OnboardingChecks {
         precondition(flow.step == .saveSync)
         precondition(flow.syncFolderName == "AliceHubSaves")
 
+        // Sync notice holds on saveSync until dismissed, then advances cleanly.
+        flow.advanceAfterSyncNotice()
+        precondition(flow.step == .onlineInstall)
+        precondition(flow.goBack())
+        precondition(flow.step == .saveSync)
+
         // Confirming with an already-selected sync folder advances directly.
         precondition(flow.handlePrimaryAction() == .advance(to: .onlineInstall))
         precondition(flow.step == .onlineInstall)
@@ -113,6 +119,14 @@ enum OnboardingChecks {
         existing.requestOnlineInstall(true)
         precondition(existing.onlineInstallEnabled)
         precondition(!existing.showingOnlineDisclaimer)
+
+        // Sync notices stay silent for clean uploads and warn on conflicts or skipped files.
+        precondition(OnboardingSyncNotice.warning(pushed: 0, conflicts: 0, skipped: 0, language: .chinese) == nil)
+        precondition(OnboardingSyncNotice.warning(pushed: 3, conflicts: 0, skipped: 0, language: .chinese) == nil)
+        let conflictOnly = OnboardingSyncNotice.warning(pushed: 0, conflicts: 2, skipped: 0, language: .chinese)
+        precondition(conflictOnly != nil && conflictOnly!.contains("2"))
+        let mixed = OnboardingSyncNotice.warning(pushed: 1, conflicts: 2, skipped: 3, language: .chinese)
+        precondition(mixed != nil && mixed!.contains("1") && mixed!.contains("2") && mixed!.contains("3"))
     }
 
     private static func checkWelcomeTimeline() {

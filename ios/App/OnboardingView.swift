@@ -16,7 +16,8 @@ struct OnboardingView: View {
     @State private var welcomeRunToken = 0
     @State private var showingSyncPicker = false
     @State private var pickerAdvancesOnSuccess = true
-    @State private var syncError: String?
+    @State private var syncAlertMessage: String?
+    @State private var advanceAfterSyncAlert = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -104,11 +105,11 @@ struct OnboardingView: View {
         }
         .alert(
             "存档同步",
-            isPresented: Binding(get: { syncError != nil }, set: { if !$0 { syncError = nil } })
+            isPresented: Binding(get: { syncAlertMessage != nil }, set: { if !$0 { dismissSyncAlert() } })
         ) {
-            Button("好", role: .cancel) { syncError = nil }
+            Button("好", role: .cancel) { dismissSyncAlert() }
         } message: {
-            Text(syncError ?? "")
+            Text(syncAlertMessage ?? "")
         }
     }
 
@@ -439,31 +440,57 @@ struct OnboardingView: View {
     }
 
     private func configureSyncFolder(_ folder: URL, advanceOnSuccess: Bool) {
-        let hadPreviousFolder = flow.syncFolderName != nil
+        let activeLanguage = localized.language
         flow.beginSync()
         SaveSyncFolder.enqueue {
             let errorMessage: String?
+            let summary: SaveSync.Summary?
             do {
-                try SaveSyncFolder.set(folder)
-                _ = try SaveSyncFolder.syncAll()
+                summary = try SaveSyncFolder.replaceAndSyncAll(with: folder)
                 errorMessage = nil
             } catch {
-                if !hadPreviousFolder {
-                    SaveSyncFolder.clear()
-                }
+                summary = nil
                 errorMessage = error.localizedDescription
             }
             let name = SaveSyncFolder.displayName ?? (errorMessage == nil ? folder.lastPathComponent : nil)
+            let warning = errorMessage == nil
+                ? summary.flatMap {
+                    OnboardingSyncNotice.warning(
+                        pushed: $0.pushed,
+                        conflicts: $0.conflicts,
+                        skipped: $0.skipped,
+                        language: activeLanguage
+                    )
+                }
+                : nil
             DispatchQueue.main.async {
                 if let errorMessage {
                     flow.failSync(folderName: name)
-                    syncError = errorMessage
+                    advanceAfterSyncAlert = false
+                    syncAlertMessage = errorMessage
+                } else if let warning {
+                    flow.completeSync(folderName: name, advance: false)
+                    advanceAfterSyncAlert = advanceOnSuccess
+                    syncAlertMessage = warning
                 } else {
                     navigatingBackward = false
+                    advanceAfterSyncAlert = false
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
                         flow.completeSync(folderName: name, advance: advanceOnSuccess)
                     }
                 }
+            }
+        }
+    }
+
+    private func dismissSyncAlert() {
+        let shouldAdvance = advanceAfterSyncAlert
+        advanceAfterSyncAlert = false
+        syncAlertMessage = nil
+        if shouldAdvance {
+            navigatingBackward = false
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                flow.advanceAfterSyncNotice()
             }
         }
     }

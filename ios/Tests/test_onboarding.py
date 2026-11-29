@@ -45,7 +45,7 @@ class OnboardingChecks(unittest.TestCase):
 
     def test_onboarding_swift_files_are_localized_across_all_languages(self):
         keys = set.intersection(*(localization.localized_keys(lang) for lang in localization.LANGUAGES))
-        for filename in ("OnboardingState.swift", "OnboardingView.swift", "AliceHubApp.swift", "LauncherView.swift", "HubSettingsView.swift"):
+        for filename in ("OnboardingState.swift", "OnboardingView.swift", "AliceHubApp.swift", "LauncherView.swift", "HubSettingsView.swift", "SaveSync.swift"):
             path = APP / filename
             failures = list(localization.unlocalized_literals(path, path.read_text(encoding="utf-8"), keys))
             self.assertEqual(failures, [], f"{filename} has unlocalized UI strings:\n" + "\n".join(failures))
@@ -88,6 +88,14 @@ class OnboardingChecks(unittest.TestCase):
         runner = (IOS / "Tests" / "run-library-checks.sh").read_text(encoding="utf-8")
         self.assertIn("ios/App/OnboardingState.swift", runner)
         self.assertIn("ios/Tests/OnboardingChecks.swift", runner)
+
+    def test_onboarding_uses_transactional_sync_replace_and_conflict_notice(self):
+        view_swift = (APP / "OnboardingView.swift").read_text(encoding="utf-8")
+        save_sync = (APP / "SaveSync.swift").read_text(encoding="utf-8")
+        self.assertIn("SaveSyncFolder.replaceAndSyncAll(", view_swift)
+        self.assertIn("OnboardingSyncNotice.warning(", view_swift)
+        self.assertIn("func replaceAndSyncAll(", save_sync)
+        self.assertIn("restore(previous)", save_sync)
 
 
 if __name__ == "__main__":
