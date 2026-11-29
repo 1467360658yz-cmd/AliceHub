@@ -373,5 +373,11 @@ HubInstanceResult hub_instance_delete(const char *root, const HubGame *game, boo
     for (size_t i = 0; i < sizeof(saves) / sizeof(*saves); ++i)
         if (*saves[i] && ((i < 2 && !hub_save_recover(saves[i])) || !walk_tree(saves[i], NULL, NULL, false, 0)))
             return HUB_INSTANCE_SAVE_DELETE_FAILED;
+    if (checked.engine == HUB_XSYSTEM35 && delete_saves) {
+        char marker[TREE_PATH_SIZE];
+        if ((size_t)snprintf(marker, sizeof(marker), "%s/xsystem35/.legacy-save-migrated/%s",
+                             root, checked.name) < sizeof(marker))
+            unlink(marker);
+    }
     return HUB_INSTANCE_OK;
 }

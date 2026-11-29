@@ -81,7 +81,7 @@ alicehub_patch_replace(patched_makofm_h
 		return data[offset] | data[offset + 1] << 8;
 	}]=]
   "MakoFM::GetWord bounds check")
-file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fm/makofm.h" CONTENT "${patched_makofm_h}" @ONLY)
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fm/makofm.h" CONTENT "#include <stddef.h>\n${patched_makofm_h}" @ONLY)
 
 foreach(_ymfm_file mako_ymfm.h mako_ymfm.cpp)
   set(_ymfm_src "${src}/fm/${_ymfm_file}")
