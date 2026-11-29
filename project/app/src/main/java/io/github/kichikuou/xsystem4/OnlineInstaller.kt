@@ -726,7 +726,7 @@ object OnlineInstaller {
         return s
     }
 
-    private val modVersionNumberRegex = Regex("""v?(\d+\.\d+(?:\.\d+)?[a-zA-Z]?)""", RegexOption.IGNORE_CASE)
+    private val modVersionNumberRegex = Regex("""v?(\d+\.\d+(?:\.\d+)?(?:\.?[a-zA-Z](?![a-zA-Z0-9]))?)""", RegexOption.IGNORE_CASE)
     private val patchSeqRegex = Regex("""(?:补丁|patch|hotfix)\s*(\d+)""", RegexOption.IGNORE_CASE)
 
     internal fun resolveModVersionIniFile(gameDir: File): File? {
@@ -930,7 +930,9 @@ object OnlineInstaller {
                     if ((n.startsWith("rance10cgbfyy") || n.startsWith("rance10flatbfyy")) && n.endsWith(".afa")) {
                         return MOD_GROUP_BFYY
                     }
-                    if ((n.startsWith("rance10modcg") || n.startsWith("rance10modflat")) && n.endsWith(".afa")) {
+                    if (((n.startsWith("rance10modcg") || n.startsWith("rance10modflat")) && n.endsWith(".afa")) ||
+                        n == "rance10amsicons.afa"
+                    ) {
                         return MOD_GROUP_RIBULUO
                     }
                     if (n == "daisengoku.ain" || n == "daisengokugm.ald" || n == "daisengokubm.ald" ||
