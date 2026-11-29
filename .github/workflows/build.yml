@@ -241,6 +241,9 @@ jobs:
     runs-on: ubuntu-latest
     container: ubuntu:22.04
     timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Install Ubuntu 22.04 build dependencies
         run: |

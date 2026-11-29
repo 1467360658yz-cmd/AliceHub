@@ -632,6 +632,10 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 		break;
 
 	case SDL_EVENT_JOYSTICK_HAT_MOTION:
+#ifdef ALICEHUB_LINUX
+		if (gc && js && SDL_JoystickInstanceID(js) == e->jhat.which)
+			break;
+#endif
 		joyinfo &= ~(SYS35KEY_UP | SYS35KEY_DOWN | SYS35KEY_LEFT | SYS35KEY_RIGHT);
 		switch (e->jhat.value) {
 		case SDL_HAT_UP:        joyinfo |= SYS35KEY_UP;    break;
@@ -648,6 +652,10 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 	case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
 	case SDL_EVENT_JOYSTICK_BUTTON_UP:
 		{
+#ifdef ALICEHUB_LINUX
+			if (gc && js && SDL_JoystickInstanceID(js) == e->jbutton.which)
+				break;
+#endif
 #if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 			if (switch_controls_remapping()) {
 				if (js && SDL_JoystickInstanceID(js) == e->jbutton.which) {
@@ -822,15 +830,18 @@ void event_clear_wheel(void) {
 
 int event_get_joy(void) {
 	get_event();
-#if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
-	if (switch_controls_remapping()) {
 #ifdef ALICEHUB_LINUX
-		uint32_t physical = gc ? switch_controls_gamecontroller(gc) : switch_joy_buttons;
-		return joyinfo | (switch_controls_buttons(physical) & 0xff);
-#else
-		return joyinfo | (switch_controls_buttons(switch_joy_buttons) & 0xff);
-#endif
+	if (gc) {
+		uint32_t physical = switch_controls_gamecontroller(gc);
+		uint32_t mapped = switch_controls_remapping()
+			? switch_controls_buttons(physical)
+			: physical;
+		return joyinfo | (mapped & 0xff);
 	}
+#endif
+#if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
+	if (switch_controls_remapping())
+		return joyinfo | (switch_controls_buttons(switch_joy_buttons) & 0xff);
 #endif
 	return joyinfo;
 }

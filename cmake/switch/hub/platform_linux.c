@@ -109,18 +109,138 @@ static bool get_appimage_dir(char out[HUB_PATH_SIZE])
 
 static pthread_once_t root_once = PTHREAD_ONCE_INIT;
 static char resolved_root[HUB_PATH_SIZE];
+static bool root_resolve_failed;
+
+static bool normalize_abs_path(const char *raw, char out[HUB_PATH_SIZE])
+{
+    if (!raw || raw[0] != '/')
+        return false;
+    const char *segs[256];
+    size_t lens[256];
+    size_t depth = 0;
+    const char *p = raw;
+    while (*p) {
+        while (*p == '/')
+            ++p;
+        if (!*p)
+            break;
+        const char *start = p;
+        while (*p && *p != '/')
+            ++p;
+        size_t len = (size_t)(p - start);
+        if (len == 1 && start[0] == '.')
+            continue;
+        if (len == 2 && start[0] == '.' && start[1] == '.') {
+            if (depth > 0)
+                --depth;
+            continue;
+        }
+        if (depth >= sizeof(segs) / sizeof(*segs))
+            return false;
+        segs[depth] = start;
+        lens[depth] = len;
+        ++depth;
+    }
+    if (depth == 0) {
+        out[0] = '/';
+        out[1] = '\0';
+        return true;
+    }
+    size_t pos = 0;
+    for (size_t i = 0; i < depth; ++i) {
+        if (pos + 1 + lens[i] >= HUB_PATH_SIZE)
+            return false;
+        out[pos++] = '/';
+        memcpy(out + pos, segs[i], lens[i]);
+        pos += lens[i];
+    }
+    out[pos] = '\0';
+    return true;
+}
+
+static bool resolve_absolute_path(const char *input, char out[HUB_PATH_SIZE])
+{
+    if (!input || !*input)
+        return false;
+    char raw[PATH_MAX];
+    if (input[0] == '/') {
+        if ((size_t)snprintf(raw, sizeof(raw), "%s", input) >= sizeof(raw))
+            return false;
+    } else {
+        char cwd[PATH_MAX];
+        if (!getcwd(cwd, sizeof(cwd)))
+            return false;
+        if ((size_t)snprintf(raw, sizeof(raw), "%s/%s", cwd, input) >= sizeof(raw))
+            return false;
+    }
+    char real[PATH_MAX];
+    if (realpath(raw, real) && strlen(real) < HUB_PATH_SIZE) {
+        strcpy(out, real);
+        trim_trailing_slashes(out);
+        return true;
+    }
+    return normalize_abs_path(raw, out);
+}
+
+static bool is_owned_private_dir(const char *path, uid_t uid)
+{
+    struct stat st;
+    if (lstat(path, &st) != 0)
+        return false;
+    if (!S_ISDIR(st.st_mode) || st.st_uid != uid)
+        return false;
+    return chmod(path, 0700) == 0;
+}
+
+static bool resolve_private_tmp_root(char out[HUB_PATH_SIZE])
+{
+    uid_t uid = getuid();
+    char candidate[HUB_PATH_SIZE];
+    const char *runtime_dir = getenv("XDG_RUNTIME_DIR");
+    if (runtime_dir && runtime_dir[0] == '/') {
+        struct stat st;
+        if (lstat(runtime_dir, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == uid &&
+            (size_t)snprintf(candidate, sizeof(candidate), "%s/AliceHub", runtime_dir) < sizeof(candidate)) {
+            (void)mkdir(candidate, 0700);
+            if (is_owned_private_dir(candidate, uid)) {
+                strcpy(out, candidate);
+                return true;
+            }
+        }
+    }
+    if ((size_t)snprintf(candidate, sizeof(candidate), "/tmp/AliceHub-%lu", (unsigned long)uid) < sizeof(candidate)) {
+        (void)mkdir(candidate, 0700);
+        if (is_owned_private_dir(candidate, uid)) {
+            strcpy(out, candidate);
+            return true;
+        }
+    }
+    char tmpl[] = "/tmp/AliceHub-XXXXXX";
+    char *created = mkdtemp(tmpl);
+    if (created && strlen(created) < HUB_PATH_SIZE) {
+        (void)chmod(created, 0700);
+        strcpy(out, created);
+        return true;
+    }
+    return false;
+}
 
 static void resolve_root_once(void)
 {
     const char *env_data = getenv("ALICEHUB_DATA_DIR");
     const char *env_root = getenv("ALICEHUB_ROOT");
+    const char *override = (env_data && *env_data) ? env_data
+                         : (env_root && *env_root) ? env_root : NULL;
     char candidate[HUB_PATH_SIZE];
     char dir[HUB_PATH_SIZE];
 
-    if (env_data && *env_data && strlen(env_data) < sizeof(resolved_root)) {
-        strcpy(resolved_root, env_data);
-    } else if (env_root && *env_root && strlen(env_root) < sizeof(resolved_root)) {
-        strcpy(resolved_root, env_root);
+    if (override) {
+        if (!resolve_absolute_path(override, resolved_root)) {
+            root_resolve_failed = true;
+            fprintf(stderr, "AliceHub: failed to resolve data directory override '%s'\n", override);
+            strcpy(resolved_root, "/nonexistent-alicehub-root");
+            return;
+        }
     } else if (get_appimage_dir(dir) &&
                (size_t)snprintf(candidate, sizeof(candidate), "%s/AliceHub-data", dir) < sizeof(candidate) &&
                is_dir(candidate)) {
@@ -138,8 +258,11 @@ static void resolve_root_once(void)
         } else if (home && home[0] == '/' &&
                    (size_t)snprintf(candidate, sizeof(candidate), "%s/.local/share/AliceHub", home) < sizeof(candidate)) {
             strcpy(resolved_root, candidate);
-        } else {
-            strcpy(resolved_root, "/tmp/AliceHub");
+        } else if (!resolve_private_tmp_root(resolved_root)) {
+            root_resolve_failed = true;
+            fprintf(stderr, "AliceHub: failed to create a private temporary data directory\n");
+            strcpy(resolved_root, "/nonexistent-alicehub-root");
+            return;
         }
     }
     trim_trailing_slashes(resolved_root);
@@ -161,10 +284,9 @@ static void resolve_asset_dir_once(void)
     char exe_dir[HUB_PATH_SIZE];
     char candidate[HUB_PATH_SIZE];
 
-    if (env_assets && *env_assets && strlen(env_assets) < sizeof(resolved_asset_dir)) {
-        strcpy(resolved_asset_dir, env_assets);
-        trim_trailing_slashes(resolved_asset_dir);
-        return;
+    if (env_assets && *env_assets) {
+        if (resolve_absolute_path(env_assets, resolved_asset_dir))
+            return;
     }
     if (get_exe_dir(exe_dir)) {
         if ((size_t)snprintf(candidate, sizeof(candidate), "%s/../share/alicehub", exe_dir) < sizeof(candidate) &&
@@ -620,6 +742,78 @@ static const char *validate_engine_target(HubEngine engine, const char *game_dir
         : "Missing or invalid System 3 scenario disk (ADISK.DAT, GDISK.DAT, or AGAME.DAT)";
 }
 
+static void migrate_xsystem35_legacy_saves(const char *game_dir, const char *save_dir)
+{
+    DIR *dir = opendir(game_dir);
+    if (!dir)
+        return;
+    for (struct dirent *ent; (ent = readdir(dir)); ) {
+        const char *name = ent->d_name;
+        if (strlen(name) != 10 || !isalpha((unsigned char)name[0]) ||
+            strcasecmp(name + 1, "sleep.asd") != 0)
+            continue;
+        char src[HUB_PATH_SIZE], dst[HUB_PATH_SIZE];
+        struct stat st;
+        if ((size_t)snprintf(src, sizeof(src), "%s/%s", game_dir, name) >= sizeof(src) ||
+            stat(src, &st) != 0 || !S_ISREG(st.st_mode))
+            continue;
+        char lower_name[12];
+        snprintf(lower_name, sizeof(lower_name), "%csleep.asd",
+                 (char)tolower((unsigned char)name[0]));
+        if ((size_t)snprintf(dst, sizeof(dst), "%s/%s", save_dir, lower_name) >= sizeof(dst) ||
+            access(dst, F_OK) == 0)
+            continue;
+        FILE *in = fopen(src, "rb");
+        if (!in)
+            continue;
+        FILE *out = fopen(dst, "wb");
+        if (!out) {
+            fclose(in);
+            continue;
+        }
+        unsigned char buf[8192];
+        size_t n;
+        bool ok = true;
+        while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+            if (fwrite(buf, 1, n, out) != n) {
+                ok = false;
+                break;
+            }
+        }
+        if (ferror(in))
+            ok = false;
+        fclose(in);
+        if (fclose(out) != 0)
+            ok = false;
+        if (!ok)
+            unlink(dst);
+    }
+    closedir(dir);
+}
+
+static bool find_xsystem35_descriptor(const char *game_dir, char out[256])
+{
+    DIR *dir = opendir(game_dir);
+    if (!dir)
+        return false;
+    bool found = false;
+    for (struct dirent *ent; (ent = readdir(dir)); ) {
+        if (strcasecmp(ent->d_name, "xsystem35.gr") != 0)
+            continue;
+        char path[HUB_PATH_SIZE];
+        struct stat st;
+        if ((size_t)snprintf(path, sizeof(path), "%s/%s", game_dir, ent->d_name) < sizeof(path) &&
+            stat(path, &st) == 0 && S_ISREG(st.st_mode) &&
+            (size_t)snprintf(out, 256, "%s", ent->d_name) < 256) {
+            found = true;
+            if (strcmp(ent->d_name, "xsystem35.gr") == 0)
+                break;
+        }
+    }
+    closedir(dir);
+    return found;
+}
+
 static bool prepare_linux_save(const HubGame *game, const char *game_dir, const char *target,
                                char save[HUB_PATH_SIZE])
 {
@@ -634,7 +828,11 @@ static bool prepare_linux_save(const HubGame *game, const char *game_dir, const 
     if ((size_t)snprintf(save, HUB_PATH_SIZE, "%s/%s/saves/%s",
                          hub_root(), hub_engines[game->engine].id, key) >= HUB_PATH_SIZE)
         return false;
-    return mkdir_p(save) && hub_save_recover(save) && mkdir_p(save);
+    if (!mkdir_p(save) || !hub_save_recover(save) || !mkdir_p(save))
+        return false;
+    if (game->engine == HUB_XSYSTEM35)
+        migrate_xsystem35_legacy_saves(game_dir, save);
+    return true;
 }
 
 static bool contains_icase(const char *hay, const char *needle)
@@ -796,6 +994,11 @@ static void write_child_exec_error(const char *err_file, const char *msg)
 bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
 {
     error[0] = '\0';
+    (void)hub_root();
+    if (root_resolve_failed) {
+        snprintf(error, 160, "Failed to resolve AliceHub data directory");
+        return false;
+    }
     char engine_bin[HUB_PATH_SIZE];
     if (!hub_engine_path(engine_bin, game->engine) || access(engine_bin, X_OK) != 0) {
         snprintf(error, 160, "Engine executable not found: %.120s",
@@ -820,8 +1023,10 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
 
     char err_file[HUB_PATH_SIZE];
     if ((size_t)snprintf(err_file, sizeof(err_file), "%s/.launch-error-%ld",
-                         hub_root(), (long)getpid()) >= sizeof(err_file))
-        snprintf(err_file, sizeof(err_file), "/tmp/alicehub-launch-error-%ld", (long)getpid());
+                         hub_root(), (long)getpid()) >= sizeof(err_file)) {
+        snprintf(error, 160, "Data directory path is too long");
+        return false;
+    }
     unlink(err_file);
 
     char xs4_home[HUB_PATH_SIZE];
@@ -860,7 +1065,8 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
 
     char literal_save[HUB_PATH_SIZE + 2];
     snprintf(literal_save, sizeof(literal_save), "%s/", save);
-    char *argv_buf[8] = {0};
+    char xs35_gr_name[256] = {0};
+    char *argv_buf[10] = {0};
     if (game->engine == HUB_XSYSTEM4) {
         argv_buf[0] = engine_bin;
         argv_buf[1] = "--save-folder";
@@ -870,12 +1076,17 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
         argv_buf[5] = target;
         argv_buf[6] = NULL;
     } else if (game->engine == HUB_XSYSTEM35) {
-        argv_buf[0] = engine_bin;
-        argv_buf[1] = "-gamedir";
-        argv_buf[2] = target;
-        argv_buf[3] = "-savedir";
-        argv_buf[4] = save;
-        argv_buf[5] = NULL;
+        int argc_out = 0;
+        argv_buf[argc_out++] = engine_bin;
+        argv_buf[argc_out++] = "-gamedir";
+        argv_buf[argc_out++] = target;
+        argv_buf[argc_out++] = "-savedir";
+        argv_buf[argc_out++] = save;
+        if (find_xsystem35_descriptor(game_dir, xs35_gr_name)) {
+            argv_buf[argc_out++] = "-gamefile";
+            argv_buf[argc_out++] = xs35_gr_name;
+        }
+        argv_buf[argc_out] = NULL;
     } else {
         argv_buf[0] = engine_bin;
         argv_buf[1] = "-gamedir";
@@ -905,11 +1116,49 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
     free_child_envp(child_envp);
 
     int status = 0;
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR) {
-            status = -1;
+    bool terminated_by_hub = false;
+    for (;;) {
+        if (hub_platform_quit_requested()) {
+            terminated_by_hub = true;
+            kill(pid, SIGTERM);
+            bool reaped = false;
+            for (int i = 0; i < 40; ++i) {
+                pid_t wr = waitpid(pid, &status, WNOHANG);
+                if (wr == pid) {
+                    reaped = true;
+                    break;
+                }
+                if (wr < 0 && errno != EINTR) {
+                    status = -1;
+                    reaped = true;
+                    break;
+                }
+                struct timespec ts = {0, 50 * 1000 * 1000};
+                nanosleep(&ts, NULL);
+            }
+            if (!reaped) {
+                kill(pid, SIGKILL);
+                while (waitpid(pid, &status, 0) < 0) {
+                    if (errno != EINTR) {
+                        status = -1;
+                        break;
+                    }
+                }
+            }
             break;
         }
+        pid_t r = waitpid(pid, &status, 0);
+        if (r == pid)
+            break;
+        if (r < 0 && errno == EINTR)
+            continue;
+        status = -1;
+        break;
+    }
+
+    if (terminated_by_hub) {
+        unlink(err_file);
+        return true;
     }
 
     hub_app_resume_from_child(app);

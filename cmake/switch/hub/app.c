@@ -597,20 +597,28 @@ static bool modal_append_utf8(char *buf, size_t cap, const char *text, bool nume
     if (!text || !*text)
         return false;
     size_t len = strlen(buf);
+    if (numeric) {
+        const unsigned char *start = (const unsigned char *)text;
+        while (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n')
+            ++start;
+        const unsigned char *end = start + strlen((const char *)start);
+        while (end > start &&
+               (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r' || end[-1] == '\n'))
+            --end;
+        size_t chunk_len = (size_t)(end - start);
+        if (!chunk_len || len + chunk_len >= cap)
+            return false;
+        for (const unsigned char *p = start; p < end; ++p) {
+            if (!((*p >= '0' && *p <= '9') || *p == '.' || *p == '-'))
+                return false;
+        }
+        memcpy(buf + len, start, chunk_len);
+        buf[len + chunk_len] = '\0';
+        return true;
+    }
     bool changed = false;
     for (const unsigned char *p = (const unsigned char *)text; *p; ) {
         if (*p == '\r' || *p == '\n') {
-            ++p;
-            continue;
-        }
-        if (numeric) {
-            if ((*p >= '0' && *p <= '9') || *p == '.' || *p == '-') {
-                if (len + 1 < cap) {
-                    buf[len++] = (char)*p;
-                    buf[len] = '\0';
-                    changed = true;
-                }
-            }
             ++p;
             continue;
         }

@@ -155,6 +155,23 @@ static void initGameResourceFromDir_test(void) {
 		}
 	}
 	{
+		const char *files[] = {
+			"ADISK.ALD",
+			NULL
+		};
+		const char **dir = files;
+		GameResource gr;
+		ASSERT_TRUE(initGameResourceFromDir(&gr, (DIR *)&dir, "~/save", mockReaddir));
+		ASSERT_EQUAL(gr.cnt[DRIFILE_SCO], 1);
+		ASSERT_STRCMP(gr.game_fname[DRIFILE_SCO][0], "ADISK.ALD");
+		for (int i = 0; i < 26; i++) {
+			char buf[64];
+			sprintf(buf, "/home/kichikuou/save/%csleep.asd", 'a' + i);
+			ASSERT_STRCMP(gr.save_fname[i], buf);
+		}
+		ASSERT_STRCMP(gr.save_path, "/home/kichikuou/save");
+	}
+	{
 		// Unnumbered dDemo.alk must take precedence over backup dDemo0.alk regardless of directory order.
 		const char *files1[] = {"foosa.ald", "dDemo.alk", "dDemo0.alk", NULL};
 		const char **dir1 = files1;
