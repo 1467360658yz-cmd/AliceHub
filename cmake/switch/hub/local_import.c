@@ -397,6 +397,7 @@ static bool unpack(const char *source, const char *dest, const ImportCallbacks *
 {
     if (import_suffix(source, ".zip")) return import_zip(source, dest, cb);
     if (import_suffix(source, ".iso") || import_suffix(source, ".mdf")) return import_iso(source, dest, cb);
+    if (import_is_pc98_image(source)) return import_fdi(source, dest, cb);
     return false;
 }
 
@@ -473,7 +474,8 @@ static bool find_images(const char *dir, DiscImage *images, size_t *count, unsig
                 ok = false;
                 break;
             }
-        } else if (S_ISREG(st.st_mode) && (import_suffix(name, ".iso") || import_suffix(name, ".mdf"))) {
+        } else if (S_ISREG(st.st_mode) &&
+                   (import_suffix(name, ".iso") || import_suffix(name, ".mdf") || import_is_pc98_image(name))) {
             char stem[HUB_NAME_SIZE], key[HUB_NAME_SIZE];
             unsigned number;
             snprintf(stem, sizeof(stem), "%.*s", (int)strlen(name) - 4, name);
@@ -514,7 +516,9 @@ static bool extract_images(const char *search, const char *images_dir, const Imp
                 break;
             }
             ok = import_leaf(image->name) && import_path(path, images_dir, image->name) &&
-                 !mkdir(path, 0777) && import_iso(image->path, path, cb);
+                 !mkdir(path, 0777) &&
+                 (import_is_pc98_image(image->path) ? import_fdi(image->path, path, cb)
+                                                    : import_iso(image->path, path, cb));
         }
     }
     free(images);
@@ -540,6 +544,8 @@ static bool compatible(const Markers *primary, Markers *other)
                     return true;
         return false;
     }
+    if (primary->engine == HUB_SYSTEM3)
+        return other->engine == HUB_ENGINE_COUNT && !other->ini && !*other->code && !*other->scenario;
     if (other->ini || *other->code || other->dat) return false;
     if (!*other->scenario) return true;
     char wanted[HUB_NAME_SIZE];
@@ -560,6 +566,8 @@ static bool disc_asset(const Markers *primary, const char *name)
         }
         return false;
     }
+    if (primary->engine == HUB_SYSTEM3)
+        return import_suffix(name, ".dat") || import_suffix(name, ".bmp") || import_suffix(name, ".ini");
     static const char *const extensions[] = {".ald", ".bgi", ".wai", ".alk", ".s3l", ".ini", ".ain", ".gr", ".tbl"};
     for (size_t i = 0; i < sizeof(extensions) / sizeof(*extensions); ++i)
         if (import_suffix(name, extensions[i])) return true;
@@ -630,7 +638,6 @@ static bool merge_disc(const char *dir, const char *dest, const Markers *main, b
 static bool merge_discs(const char *parent, const char *member, const char *key, const GameRoot *main,
                         const char *dest, bool move, const ImportCallbacks *cb)
 {
-    if (main->markers.engine == HUB_SYSTEM3) return true;
     DIR *d = opendir(parent);
     if (!d) return false;
     bool ok = true;
@@ -656,11 +663,62 @@ static bool merge_discs(const char *parent, const char *member, const char *key,
     return ok;
 }
 
+static bool copy_companion_pc98_font(const char *dir, const char *dest, unsigned depth, unsigned max_depth,
+                                     const ImportCallbacks *cb)
+{
+    if (depth > max_depth) return true;
+    bool exists = false;
+    if (!already_present(dest, "FONT.bmp", &exists) || exists)
+        return true;
+    DIR *d = opendir(dir);
+    if (!d) return true;
+    bool copied = false;
+    for (struct dirent *e; !copied && (e = readdir(d)); ) {
+        const char *name = e->d_name;
+        if (!import_leaf(name)) continue;
+        char path[HUB_PATH_SIZE];
+        struct stat st;
+        if (!import_path(path, dir, name) || lstat(path, &st)) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (depth < max_depth && strcmp(path, dest) != 0)
+                copy_companion_pc98_font(path, dest, depth + 1, max_depth, cb);
+            if (already_present(dest, "FONT.bmp", &exists) && exists)
+                copied = true;
+        } else if (S_ISREG(st.st_mode) && !strcasecmp(name, "FONT.bmp") && st.st_size >= 62 + 256 * 2048) {
+            unsigned char hdr[34];
+            FILE *f = fopen(path, "rb");
+            bool valid = f && fread(hdr, 1, sizeof(hdr), f) == sizeof(hdr) &&
+                         hdr[0] == 'B' && hdr[1] == 'M' &&
+                         import_le32(hdr + 14) >= 40 &&
+                         import_le32(hdr + 18) == 2048 &&
+                         import_le16(hdr + 26) == 1 &&
+                         import_le16(hdr + 28) == 1 &&
+                         import_le32(hdr + 30) == 0;
+            if (f) fclose(f);
+            char out[HUB_PATH_SIZE];
+            if (valid && import_path(out, dest, "FONT.bmp"))
+                copied = copy_file(path, out, cb, st.st_size);
+        }
+    }
+    closedir(d);
+    return true;
+}
+
 static bool verify_stage(const char *stage, void *data)
 {
     const HubGame *game = data;
     Markers m;
     return markers(stage, &m) && m.engine == game->engine;
+}
+
+static bool is_generated_part_dir(const char *name)
+{
+    if (strncasecmp(name, "part", 4) || !isdigit((unsigned char)name[4]))
+        return false;
+    for (const char *p = name + 5; *p; ++p)
+        if (!isdigit((unsigned char)*p))
+            return false;
+    return true;
 }
 
 bool hub_local_import(const char *root, const char *source, const ImportCallbacks *cb,
@@ -684,7 +742,7 @@ bool hub_local_import(const char *root, const char *source, const ImportCallback
     char set[HUB_NAME_SIZE], image_parent[HUB_PATH_SIZE];
     unsigned number;
     bool direct_set = false;
-    if (!folder && (import_suffix(source, ".iso") || import_suffix(source, ".mdf")) &&
+    if (!folder && (import_suffix(source, ".iso") || import_suffix(source, ".mdf") || import_is_pc98_image(source)) &&
         import_leaf(leaf(source))) {
         const char *base = leaf(source);
         char stem[HUB_NAME_SIZE];
@@ -732,8 +790,23 @@ bool hub_local_import(const char *root, const char *source, const ImportCallback
     char parent[HUB_PATH_SIZE], member[HUB_NAME_SIZE], key[HUB_NAME_SIZE];
     unsigned disc_number;
     bool disc = disc_ancestor(search, primary.path, parent, member, key, &disc_number);
-    bool use_source = !primary.depth || (disc && !*key && (!strcmp(search, parent) || search == images_dir));
-    const char *label = use_source ? leaf(source) : disc ? (*key ? key : leaf(parent)) : leaf(primary.path);
+    bool generated_part = is_generated_part_dir(leaf(primary.path));
+    bool use_source = !primary.depth || (generated_part && primary.depth == 1) ||
+                      (disc && !*key && (!strcmp(search, parent) || search == images_dir));
+    char part_parent[HUB_PATH_SIZE];
+    const char *part_label = NULL;
+    if (generated_part && primary.depth > 1 && !disc && strlen(primary.path) < sizeof(part_parent)) {
+        strcpy(part_parent, primary.path);
+        char *slash = strrchr(part_parent, '/');
+        if (slash && slash > part_parent) {
+            *slash = 0;
+            part_label = leaf(part_parent);
+        }
+    }
+    const char *label = use_source ? leaf(source)
+                      : disc ? (*key ? key : leaf(parent))
+                      : part_label ? part_label
+                      : leaf(primary.path);
     if (strlen(label) >= sizeof(name)) goto done;
     strcpy(name, label);
     if (!folder && use_source) {
@@ -759,6 +832,17 @@ bool hub_local_import(const char *root, const char *source, const ImportCallback
         goto done;
     if (disc && !merge_discs(parent, member, key, &primary, payload, move, cb))
         goto done;
+    if (primary.markers.engine == HUB_SYSTEM3) {
+        copy_companion_pc98_font(folder ? source : work, payload, 0, 4, cb);
+        if (!folder && import_is_pc98_image(source)) {
+            const char *base = leaf(source);
+            char source_parent[HUB_PATH_SIZE];
+            int n = base == source ? snprintf(source_parent, sizeof(source_parent), ".")
+                                   : snprintf(source_parent, sizeof(source_parent), "%.*s", (int)(base - source), source);
+            if (n > 0 && n < (int)sizeof(source_parent))
+                copy_companion_pc98_font(source_parent, payload, 0, 0, cb);
+        }
+    }
     why = "Could not publish the game to the library.";
     if (!import_update(cb, "Adding game to the library", 1, 1) ||
         !hub_install_verify(tx, verify_stage, game) || !lstat(dest, &st) ||

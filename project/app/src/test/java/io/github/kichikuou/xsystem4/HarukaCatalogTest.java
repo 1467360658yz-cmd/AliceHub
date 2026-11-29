@@ -306,7 +306,7 @@ public class HarukaCatalogTest {
         );
 
         List<String> order = GameCatalog.builtInSelectOrder();
-        assertEquals(170, order.size());
+        assertEquals(173, order.size());
         int ixIdx = order.indexOf(GameCatalog.ID_IXSEAL);
         int harukaIdx = order.indexOf(GameCatalog.ID_HARUKA);
         assertTrue(ixIdx >= 0);

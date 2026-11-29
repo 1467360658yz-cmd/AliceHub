@@ -216,6 +216,9 @@ object GameCatalog {
     const val ID_DPSSG3RABBIT = "dpssg3rabbit"
     const val ID_DPSSG3SHINKON = "dpssg3shinkon"
     const val ID_DPSSG3SOTSUGYOU = "dpssg3sotsugyou"
+    const val ID_FUKEI = "fukei"
+    const val ID_BUNKASAI = "bunkasai"
+    const val ID_NINGYO = "ningyo"
     const val PREFIX_CUSTOM = "custom:"
     const val GITHUB_URL = "https://github.com/TomorrowX6/AliceHub"
 
@@ -286,7 +289,10 @@ object GameCatalog {
         val children = dir.listFiles().orEmpty()
         val files = children.filter { it.isFile }
         val hasCnAssetDir = children.any { it.isDirectory && it.name.equals("NSPic", ignoreCase = true) }
-        return hasCnAssetDir || hasLocalChineseMarkers(files.map { it.name }) || files.any(::isHarukaChineseScript)
+        return hasCnAssetDir ||
+            hasLocalChineseMarkers(files.map { it.name }) ||
+            files.any(::isHarukaChineseScript) ||
+            files.any { it.name.equals("FONT.bmp", true) && Pc98FloppyExtractor.isChinesePc98FontBmp(it) }
     }
 
     private fun isHarukaChineseScript(file: File): Boolean {
@@ -1003,6 +1009,15 @@ object GameCatalog {
         }
         if (isTenguGameFiles(fileNames, readSmallFile)) {
             return ID_TENGU
+        }
+        if (isFukeiGameFiles(fileNames, readSmallFile)) {
+            return ID_FUKEI
+        }
+        if (isBunkasaiGameFiles(fileNames, readSmallFile)) {
+            return ID_BUNKASAI
+        }
+        if (isNingyoGameFiles(fileNames, readSmallFile)) {
+            return ID_NINGYO
         }
         if (isDpsGameFiles(fileNames, readSmallFile)) {
             return ID_DPS
@@ -3345,6 +3360,9 @@ object GameCatalog {
     private val INTRUDER_ADISK_CRC32S = setOf(0xa7520fb2L)
     private val CRESCENT_ADISK_CRC32S = setOf(0x42351f2cL)
     private val TENGU_ADISK_CRC32S = setOf(0xc942ff58L)
+    private val FUKEI_ADISK_CRC32S = setOf(0x026de326L)
+    private val BUNKASAI_ADISK_CRC32S = setOf(0xc80f99b8L)
+    private val NINGYO_ADISK_CRC32S = setOf(0xd491e7abL, 0x00b218b3L)
     private val DPS_ADISK_CRC32S = setOf(0x69ea4865L)
     private val DPSSG1_BASE_ADISK_CRC32S = setOf(0xab4cda48L)
     private val DPSSG3_BASE_ADISK_CRC32S = setOf(0xb77ae133L)
@@ -6122,6 +6140,7 @@ object GameCatalog {
 
     fun isRance3ClassicAlias(raw: String): Boolean {
         if (raw.isBlank()) return false
+        if (isBunkasaiAlias(raw)) return false
         val n = nfkcLower(raw)
         if (n.contains("rance03") || n.contains("rance 03") || n.contains("兰斯03") || n.contains("ランス03")) return false
         return n.contains("rance3classic") || n.contains("rance3_classic") || n.contains("rance 3 classic") ||
@@ -6545,6 +6564,101 @@ object GameCatalog {
     }
 
     fun isTenguGameDir(dir: File?): Boolean = dir?.isDirectory == true && isTenguGameFiles(dir.listFiles()?.filter { it.isFile }?.map { it.name }.orEmpty()) { readLegacyDiskPrefix(dir, it) }
+
+    fun isFukeiAlias(raw: String): Boolean {
+        if (raw.isBlank()) return false
+        val n = nfkcLower(raw)
+        return n.contains("fukei-san") || n.contains("fukeisan") || n.contains("fukei_san") ||
+            n == "fukei" || Regex("(?<![a-z0-9])fukei(?![a-z0-9])").containsMatchIn(n) ||
+            n.contains("婦警さん") || n.contains("妇警小姐") || n.contains("婦警小姐") ||
+            n.contains("女警小姐") || n.contains("女警vx") || n.contains("policewoman vx")
+    }
+
+    @JvmOverloads
+    fun isFukeiGameFiles(fileNames: Collection<String>, readSmallFile: ((String) -> ByteArray?)? = null): Boolean {
+        if (!isLegacySystem3GameFiles(fileNames)) return false
+        val iniName = fileNames.firstOrNull { it.equals("system3.ini", true) }
+        if (iniName != null && readSmallFile != null) {
+            val raw = runCatching { readSmallFile(iniName) }.getOrNull()
+            val game = legacySystem3GameId(raw)
+            if (game == "fukei") return true
+            if (game != null) return false
+            val title = legacySystem3Title(raw)
+            if (!title.isNullOrBlank() && isFukeiAlias(title)) return true
+        }
+        val adiskName = fileNames.firstOrNull { it.equals("ADISK.DAT", true) }
+        if (adiskName != null && readSmallFile != null) {
+            val crc = legacyAdiskCrc32(runCatching { readSmallFile(adiskName) }.getOrNull())
+            if (crc != null && crc in FUKEI_ADISK_CRC32S) return true
+        }
+        return false
+    }
+
+    fun isFukeiGameDir(dir: File?): Boolean = dir?.isDirectory == true && isFukeiGameFiles(dir.listFiles()?.filter { it.isFile }?.map { it.name }.orEmpty()) { readLegacyDiskPrefix(dir, it) }
+
+    fun isBunkasaiAlias(raw: String): Boolean {
+        if (raw.isBlank()) return false
+        val n = nfkcLower(raw)
+        return n.contains("abunai bunkasai") || n.contains("abunaibunkasai") || n.contains("abunai_bunkasai") ||
+            n.contains("bunkasai zenya") || n.contains("bunkasaizenya") || n.contains("bunkasai_zenya") ||
+            n == "bunkasai" || Regex("(?<![a-z0-9])bunkasai(?![a-z0-9])").containsMatchIn(n) ||
+            n.contains("あぶない文化祭") || n.contains("あぶないぶんかさい") || n.contains("文化祭前夜") ||
+            n.contains("危险的文化祭") || n.contains("危險的文化祭") || n.contains("危险文化祭") || n.contains("危險文化祭")
+    }
+
+    @JvmOverloads
+    fun isBunkasaiGameFiles(fileNames: Collection<String>, readSmallFile: ((String) -> ByteArray?)? = null): Boolean {
+        if (!isLegacySystem3GameFiles(fileNames)) return false
+        val iniName = fileNames.firstOrNull { it.equals("system3.ini", true) }
+        if (iniName != null && readSmallFile != null) {
+            val raw = runCatching { readSmallFile(iniName) }.getOrNull()
+            val game = legacySystem3GameId(raw)
+            if (game == "bunkasai" || game == "abunai_bunkasai") return true
+            if (game != null) return false
+            val title = legacySystem3Title(raw)
+            if (!title.isNullOrBlank() && isBunkasaiAlias(title)) return true
+        }
+        val adiskName = fileNames.firstOrNull { it.equals("ADISK.DAT", true) }
+        if (adiskName != null && readSmallFile != null) {
+            val crc = legacyAdiskCrc32(runCatching { readSmallFile(adiskName) }.getOrNull())
+            if (crc != null && crc in BUNKASAI_ADISK_CRC32S) return true
+        }
+        return false
+    }
+
+    fun isBunkasaiGameDir(dir: File?): Boolean = dir?.isDirectory == true && isBunkasaiGameFiles(dir.listFiles()?.filter { it.isFile }?.map { it.name }.orEmpty()) { readLegacyDiskPrefix(dir, it) }
+
+    fun isNingyoAlias(raw: String): Boolean {
+        if (raw.isBlank()) return false
+        val n = nfkcLower(raw)
+        return n.contains("ningyotsutako") || n.contains("ningyo_tsutako") || n.contains("ningyo-tsutako") ||
+            n.contains("ningyo_pc98") || n.contains("tsutako") || n.contains("tutako") ||
+            n == "ningyo" || Regex("(?<![a-z0-9])ningyo(?![a-z0-9])").containsMatchIn(n) ||
+            n.contains("人魚") && (n.contains("蘿子") || n.contains("萝子")) ||
+            n.contains("人鱼") && (n.contains("萝子") || n.contains("蘿子"))
+    }
+
+    @JvmOverloads
+    fun isNingyoGameFiles(fileNames: Collection<String>, readSmallFile: ((String) -> ByteArray?)? = null): Boolean {
+        if (!isLegacySystem3GameFiles(fileNames)) return false
+        val iniName = fileNames.firstOrNull { it.equals("system3.ini", true) }
+        if (iniName != null && readSmallFile != null) {
+            val raw = runCatching { readSmallFile(iniName) }.getOrNull()
+            val game = legacySystem3GameId(raw)
+            if (game == "ningyo" || game == "ningyo_pc98" || game == "ningyo_tsutako") return true
+            if (game != null) return false
+            val title = legacySystem3Title(raw)
+            if (!title.isNullOrBlank() && isNingyoAlias(title)) return true
+        }
+        val adiskName = fileNames.firstOrNull { it.equals("ADISK.DAT", true) }
+        if (adiskName != null && readSmallFile != null) {
+            val crc = legacyAdiskCrc32(runCatching { readSmallFile(adiskName) }.getOrNull())
+            if (crc != null && crc in NINGYO_ADISK_CRC32S) return true
+        }
+        return false
+    }
+
+    fun isNingyoGameDir(dir: File?): Boolean = dir?.isDirectory == true && isNingyoGameFiles(dir.listFiles()?.filter { it.isFile }?.map { it.name }.orEmpty()) { readLegacyDiskPrefix(dir, it) }
 
     fun isDpsAlias(raw: String): Boolean {
         if (raw.isBlank()) return false
@@ -7897,6 +8011,15 @@ object GameCatalog {
         if (isDpsSg3SotsugyouAlias(dirName)) {
             return ID_DPSSG3SOTSUGYOU
         }
+        if (isFukeiAlias(dirName)) {
+            return ID_FUKEI
+        }
+        if (isBunkasaiAlias(dirName)) {
+            return ID_BUNKASAI
+        }
+        if (isNingyoAlias(dirName)) {
+            return ID_NINGYO
+        }
         if (isOyakorankanAlias(dirName)) {
             return ID_OYAKORANKAN
         }
@@ -8348,6 +8471,15 @@ object GameCatalog {
         }
         if (!displayName.isNullOrBlank() && isDpsSg3SotsugyouAlias(displayName)) {
             return ID_DPSSG3SOTSUGYOU
+        }
+        if (!displayName.isNullOrBlank() && isFukeiAlias(displayName)) {
+            return ID_FUKEI
+        }
+        if (!displayName.isNullOrBlank() && isBunkasaiAlias(displayName)) {
+            return ID_BUNKASAI
+        }
+        if (!displayName.isNullOrBlank() && isNingyoAlias(displayName)) {
+            return ID_NINGYO
         }
         if (!displayName.isNullOrBlank() && isOyakorankanAlias(displayName)) {
             return ID_OYAKORANKAN
@@ -11104,6 +11236,52 @@ object GameCatalog {
                 supportsLocalMod = false,
                 isRance10 = false
             )
+            ID_FUKEI -> GameDescriptor(
+                id = ID_FUKEI,
+                title = stringResolver(R.string.game_fukei_title),
+                defaultDirName = "FukeiSanVX",
+                expectedAinName = null,
+                iconRes = R.drawable.ic_game_fukei,
+                accentColor = 0xFF1565C0.toInt(),
+                accentBorderColor = 0x6664B5F6,
+                iconFrameColor = 0xFF0D213B.toInt(),
+                supportsOnlineBaseInstall = true,
+                onlineBaseCdnUrl = OnlineInstaller.FUKEI_CDN_URL,
+                supportsOnlineMod = false,
+                supportsLocalMod = false,
+                isRance10 = false,
+                hasChinese = true
+            )
+            ID_BUNKASAI -> GameDescriptor(
+                id = ID_BUNKASAI,
+                title = stringResolver(R.string.game_bunkasai_title),
+                defaultDirName = "AbunaiBunkasai",
+                expectedAinName = null,
+                iconRes = R.drawable.ic_game_bunkasai,
+                accentColor = 0xFFAD1457.toInt(),
+                accentBorderColor = 0x66F48FB1,
+                iconFrameColor = 0xFF311125.toInt(),
+                supportsOnlineBaseInstall = true,
+                onlineBaseCdnUrl = OnlineInstaller.BUNKASAI_CDN_URL,
+                supportsOnlineMod = false,
+                supportsLocalMod = false,
+                isRance10 = false
+            )
+            ID_NINGYO -> GameDescriptor(
+                id = ID_NINGYO,
+                title = stringResolver(R.string.game_ningyo_title),
+                defaultDirName = "NingyoTsutako",
+                expectedAinName = null,
+                iconRes = R.drawable.ic_game_ningyo,
+                accentColor = 0xFF4527A0.toInt(),
+                accentBorderColor = 0x66B39DDB,
+                iconFrameColor = 0xFF1A1438.toInt(),
+                supportsOnlineBaseInstall = true,
+                onlineBaseCdnUrl = OnlineInstaller.NINGYO_CDN_URL,
+                supportsOnlineMod = false,
+                supportsLocalMod = false,
+                isRance10 = false
+            )
             else -> {
                 val customDir = gameId.removePrefix(PREFIX_CUSTOM).ifBlank { "Game" }
                 val matched = gameList?.let { list ->
@@ -11299,7 +11477,10 @@ object GameCatalog {
         ID_DPSSG2AKAI,
         ID_DPSSG3RABBIT,
         ID_DPSSG3SHINKON,
-        ID_DPSSG3SOTSUGYOU
+        ID_DPSSG3SOTSUGYOU,
+        ID_FUKEI,
+        ID_BUNKASAI,
+        ID_NINGYO
     )
 
     private val BUILT_IN_SELECT_ORDER_SET: Set<String> = BUILT_IN_SELECT_ORDER.toHashSet()
