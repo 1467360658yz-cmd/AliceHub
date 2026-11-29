@@ -3656,7 +3656,10 @@ void handle_events(void)
 		case SDL_FINGERMOTION:
 			if ((long_touch_armed || long_touch_ctrl_down) &&
 			    e.tfinger.fingerId == single_touch_finger_id &&
-			    !SDL_PointInFRect(&(SDL_FPoint){ e.tfinger.x, e.tfinger.y }, &long_touch_finger_rect)) {
+			    !(e.tfinger.x >= long_touch_finger_rect.x &&
+			      e.tfinger.x < long_touch_finger_rect.x + long_touch_finger_rect.w &&
+			      e.tfinger.y >= long_touch_finger_rect.y &&
+			      e.tfinger.y < long_touch_finger_rect.y + long_touch_finger_rect.h)) {
 				release_long_touch_ctrl();
 			}
 			if (single_touch_down && e.tfinger.fingerId == single_touch_finger_id && movie_touch_hold_eligible) {

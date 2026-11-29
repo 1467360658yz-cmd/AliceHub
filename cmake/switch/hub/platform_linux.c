@@ -742,26 +742,33 @@ static const char *validate_engine_target(HubEngine engine, const char *game_dir
         : "Missing or invalid System 3 scenario disk (ADISK.DAT, GDISK.DAT, or AGAME.DAT)";
 }
 
-static bool dir_has_file_icase(const char *dir_path, const char *filename)
+/* Returns 1 if found, 0 if definitely absent, -1 if directory could not be enumerated. */
+static int dir_has_file_icase(const char *dir_path, const char *filename)
 {
     DIR *dir = opendir(dir_path);
     if (!dir)
-        return false;
-    bool found = false;
+        return -1;
+    int found = 0;
+    errno = 0;
     for (struct dirent *ent; (ent = readdir(dir)); ) {
         if (strcasecmp(ent->d_name, filename) == 0) {
-            found = true;
+            found = 1;
             break;
         }
     }
+    if (!found && errno != 0)
+        found = -1;
     closedir(dir);
     return found;
 }
 
-static void migrate_xsystem35_legacy_saves(const char *game_dir, const char *save_dir)
+static void migrate_xsystem35_legacy_saves(const char *game_name, const char *game_dir,
+                                           const char *save_dir)
 {
-    char marker[HUB_PATH_SIZE];
-    if ((size_t)snprintf(marker, sizeof(marker), "%s/.alicehub-legacy-saves-migrated", game_dir) >= sizeof(marker))
+    char marker_dir[HUB_PATH_SIZE], marker[HUB_PATH_SIZE];
+    if ((size_t)snprintf(marker_dir, sizeof(marker_dir), "%s/xsystem35/.legacy-save-migrated",
+                         hub_root()) >= sizeof(marker_dir) ||
+        (size_t)snprintf(marker, sizeof(marker), "%s/%s", marker_dir, game_name) >= sizeof(marker))
         return;
     if (access(marker, F_OK) == 0)
         return;
@@ -787,15 +794,30 @@ static void migrate_xsystem35_legacy_saves(const char *game_dir, const char *sav
             all_ok = false;
             continue;
         }
-        if (dir_has_file_icase(save_dir, lower_name))
+        int exists = dir_has_file_icase(save_dir, lower_name);
+        if (exists > 0)
             continue;
+        if (exists < 0) {
+            all_ok = false;
+            continue;
+        }
         FILE *in = fopen(src, "rb");
         if (!in) {
             all_ok = false;
             continue;
         }
-        FILE *out = fopen(dst, "wb");
+        int fd = open(dst, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (fd < 0) {
+            int open_err = errno;
+            fclose(in);
+            if (open_err != EEXIST)
+                all_ok = false;
+            continue;
+        }
+        FILE *out = fdopen(fd, "wb");
         if (!out) {
+            close(fd);
+            unlink(dst);
             fclose(in);
             all_ok = false;
             continue;
@@ -821,7 +843,7 @@ static void migrate_xsystem35_legacy_saves(const char *game_dir, const char *sav
     }
     closedir(dir);
 
-    if (all_ok) {
+    if (all_ok && mkdir_p(marker_dir)) {
         FILE *mf = fopen(marker, "wb");
         if (mf)
             fclose(mf);
@@ -868,7 +890,7 @@ static bool prepare_linux_save(const HubGame *game, const char *game_dir, const 
     if (!mkdir_p(save) || !hub_save_recover(save) || !mkdir_p(save))
         return false;
     if (game->engine == HUB_XSYSTEM35)
-        migrate_xsystem35_legacy_saves(game_dir, save);
+        migrate_xsystem35_legacy_saves(key, game_dir, save);
     return true;
 }
 

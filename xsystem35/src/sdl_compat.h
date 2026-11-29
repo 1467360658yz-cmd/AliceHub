@@ -169,7 +169,7 @@ static inline bool SDL_TextInputActive(SDL_Window *window) {
 static inline bool SDL_SetTextInputArea(SDL_Window *window, const SDL_Rect *rect, int cursor) {
 	(void)window;
 	(void)cursor;
-	SDL_SetTextInputRect(rect);
+	SDL_SetTextInputRect((SDL_Rect *)rect);
 	return true;
 }
 
