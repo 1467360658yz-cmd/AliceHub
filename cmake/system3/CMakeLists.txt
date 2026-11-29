@@ -37,7 +37,6 @@ list(REMOVE_ITEM vm_sources
   "${src}/sys/nact_sys3.cpp"
   "${src}/sys/ags.cpp"
   "${src}/sys/ags_text.cpp"
-  "${src}/sys/game_id.cpp"
   "${src}/sys/nact_input.cpp")
 
 function(alicehub_patch_replace var orig repl desc)
@@ -49,7 +48,7 @@ function(alicehub_patch_replace var orig repl desc)
   set(${var} "${_after}" PARENT_SCOPE)
 endfunction()
 
-# --- Patch sys/game_id.cpp (register PC-9801 Ningyo -Tsutako- CRC32) ---
+# --- Patch sys/game_id.cpp (register PC-9801 Ningyo -Tsutako- CRC32 + GDISK.DAT / AGAME.DAT auto-detection) ---
 set(orig_game_id_cpp "${src}/sys/game_id.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_game_id_cpp}")
 file(READ "${orig_game_id_cpp}" patched_game_id_cpp)
@@ -63,6 +62,27 @@ alicehub_patch_replace(patched_game_id_cpp
   [=[	{GameId::NINGYO, "ningyo", 3, "人魚 -蘿子-", JAPANESE, CRC32_NINGYO},
 	{GameId::NINGYO, "ningyo_pc98", 3, "人魚 -蘿子-", JAPANESE, CRC32_NINGYO_PC98},]=]
   "GameId CRC32_NINGYO_PC98 table entry")
+alicehub_patch_replace(patched_game_id_cpp
+  [=[		uint32_t crc32_a = calc_crc32("ADISK.DAT");
+		uint32_t crc32_b = calc_crc32("BDISK.DAT");
+		entry = lookup(crc32_a, crc32_b);]=]
+  [=[		uint32_t crc32_a = calc_crc32("ADISK.DAT");
+		uint32_t crc32_b = calc_crc32("BDISK.DAT");
+		entry = lookup(crc32_a, crc32_b);
+		if (!crc32_a && !entry) {
+			uint32_t gdisk_crc = calc_crc32("GDISK.DAT");
+			if (gdisk_crc) {
+				crc32_a = gdisk_crc;
+				entry = lookup(crc32_a, 0);
+			} else {
+				uint32_t agame_crc = calc_crc32("AGAME.DAT");
+				if (agame_crc) {
+					crc32_a = agame_crc;
+					entry = lookup(crc32_a, 0);
+				}
+			}
+		}]=]
+  "game_id.cpp GDISK.DAT and AGAME.DAT CRC auto-detection")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/game_id.cpp" CONTENT "${patched_game_id_cpp}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/game_id.cpp")
 
@@ -1168,34 +1188,6 @@ alicehub_patch_replace(patched_config_cpp
   "config.cpp strip inline comments on game and encoding")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/config.cpp" CONTENT "${patched_config_cpp}" @ONLY)
 
-# --- Patch sys/game_id.cpp (auto-detect GDISK.DAT / AGAME.DAT when ADISK.DAT is absent) ---
-set(orig_game_id_cpp "${src}/sys/game_id.cpp")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_game_id_cpp}")
-file(READ "${orig_game_id_cpp}" patched_game_id_cpp)
-alicehub_patch_replace(patched_game_id_cpp
-  [=[		uint32_t crc32_a = calc_crc32("ADISK.DAT");
-		uint32_t crc32_b = calc_crc32("BDISK.DAT");
-		entry = lookup(crc32_a, crc32_b);]=]
-  [=[		uint32_t crc32_a = calc_crc32("ADISK.DAT");
-		uint32_t crc32_b = calc_crc32("BDISK.DAT");
-		entry = lookup(crc32_a, crc32_b);
-		if (!crc32_a && !entry) {
-			uint32_t gdisk_crc = calc_crc32("GDISK.DAT");
-			if (gdisk_crc) {
-				crc32_a = gdisk_crc;
-				entry = lookup(crc32_a, 0);
-			} else {
-				uint32_t agame_crc = calc_crc32("AGAME.DAT");
-				if (agame_crc) {
-					crc32_a = agame_crc;
-					entry = lookup(crc32_a, 0);
-				}
-			}
-		}]=]
-  "game_id.cpp GDISK.DAT and AGAME.DAT CRC auto-detection")
-file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/game_id.cpp" CONTENT "${patched_game_id_cpp}" @ONLY)
-list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/game_id.cpp")
-
 # --- Patch fileio.cpp (support LF-only and CRLF AG00.DAT lines) ---
 set(orig_fileio_cpp "${src}/fileio.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_fileio_cpp}")
@@ -1674,6 +1666,62 @@ alicehub_patch_replace(patched_nact_sys3
 			RND = (game_id.is(GameId::YAKATA3_CD) || game_id.is(GameId::YAKATA3_FD) || game_id.is(GameId::NINGYO) || ((game_id.is(GameId::PROG_CD) || game_id.is(GameId::MUGEN)) && mako->is_cd_available())) ? 1 : 0;
 			break;]=]
   "System 3 Prostudent G CD-DA Y254 patch")
+alicehub_patch_replace(patched_nact_sys3
+  [=[		case 3:
+			if(param == 10000) {
+				wait_keydown = false;
+			} else if(param == 10001) {
+				wait_keydown = true;
+			} else {
+				Uint32 dwTime = SDL_GetTicks() + param * 1000 / 60;
+				for(;;) {
+					if(terminate) {
+						return;
+					}
+					RND = get_key();
+					if(RND && wait_keydown) {
+						break;
+					}
+					if(dwTime <= SDL_GetTicks()) {
+						break;
+					}
+					sys_sleep(16);
+				}
+			}
+			break;]=]
+  [=[		case 3:
+			if(param == 10000) {
+				wait_keydown = false;
+			} else if(param == 10001) {
+				wait_keydown = true;
+			} else {
+				Uint32 wait_ms = static_cast<Uint32>(param) * 1000 / 60;
+				Uint32 dwTime = SDL_GetTicks() + wait_ms;
+				uint8 latched_key = 0;
+				for(;;) {
+					if(terminate) {
+						return;
+					}
+					RND = get_key();
+					if(RND) {
+						latched_key = RND;
+						if(wait_keydown) {
+							break;
+						}
+					}
+					Uint32 now = SDL_GetTicks();
+					if(SDL_TICKS_PASSED(now, dwTime)) {
+						if(!RND && param <= 2) {
+							RND = latched_key;
+						}
+						break;
+					}
+					Uint32 remaining = dwTime - now;
+					sys_sleep(remaining < 16 ? static_cast<int>(remaining) : 16);
+				}
+			}
+			break;]=]
+  "System 3 Y 3 accurate wait, wrap safety, and short-poll tap latching")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/nact_sys3.cpp" CONTENT "${patched_nact_sys3}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact_sys3.cpp")
 
@@ -2197,8 +2245,74 @@ alicehub_patch_replace(patched_ags_cpp
 		dirty_rect = {};
 	}]=]
   "AGS::update_screen texture resize and lock check")
+alicehub_patch_replace(patched_ags_cpp
+  [=[void AGS::fade_out(int duration_ms, bool white)
+{
+	if (fade_level)
+		return;
 
-# --- Patch sys/nact_input.cpp (common state reset; Switch patches layer on top below) ---
+	fade_color = white ? 255 : 0;
+
+	Uint32 dwStart = SDL_GetTicks();
+	while (fade_level < 255) {
+		g_nact->sys_sleep(16);
+		int t = SDL_GetTicks() - dwStart;
+		fade_level = t >= duration_ms ? 255 : t * 255 / duration_ms;
+	}
+	update_screen();
+}
+
+void AGS::fade_in(int duration_ms)
+{
+	if (fade_level == 0)
+		return;
+
+	Uint32 dwStart = SDL_GetTicks();
+	while (fade_level > 0) {
+		g_nact->sys_sleep(16);
+		int t = SDL_GetTicks() - dwStart;
+		fade_level = t >= duration_ms ? 0 : (duration_ms - t) * 255 / duration_ms;
+	}
+	update_screen();
+}]=]
+  [=[void AGS::fade_out(int duration_ms, bool white)
+{
+	if (fade_level)
+		return;
+
+	fade_color = white ? 255 : 0;
+
+	Uint32 dwStart = SDL_GetTicks();
+	while (fade_level < 255) {
+		if (g_nact->is_terminating())
+			return;
+		g_nact->sys_sleep(16);
+		Uint32 t = SDL_GetTicks() - dwStart;
+		fade_level = (duration_ms <= 0 || t >= static_cast<Uint32>(duration_ms))
+			? 255 : static_cast<int>((static_cast<uint64_t>(t) * 255u) / static_cast<uint64_t>(duration_ms));
+	}
+	update_screen();
+}
+
+void AGS::fade_in(int duration_ms)
+{
+	if (fade_level == 0)
+		return;
+
+	Uint32 dwStart = SDL_GetTicks();
+	while (fade_level > 0) {
+		if (g_nact->is_terminating())
+			return;
+		g_nact->sys_sleep(16);
+		Uint32 t = SDL_GetTicks() - dwStart;
+		fade_level = (duration_ms <= 0 || t >= static_cast<Uint32>(duration_ms))
+			? 0 : static_cast<int>((static_cast<uint64_t>(static_cast<Uint32>(duration_ms) - t) * 255u) / static_cast<uint64_t>(duration_ms));
+	}
+	update_screen();
+}]=]
+  "AGS::fade_out and fade_in terminate and zero-duration guards")
+
+# --- Patch sys/nact_input.cpp (common state reset, stuck-touch & short-tap fixes; Switch patches layer on top below) ---
 set(orig_nact_input "${src}/sys/nact_input.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_nact_input}")
 file(READ "${orig_nact_input}" patched_nact_input)
@@ -2207,6 +2321,8 @@ alicehub_patch_replace(patched_nact_input
 static TouchState touch_state = TOUCH_NONE;]=]
   [=[static int mousex, mousey, wheel;
 static TouchState touch_state = TOUCH_NONE;
+static TouchState pending_touch_tap = TOUCH_NONE;
+static Uint32 pending_touch_tap_tick = 0;
 
 void system3_reset_input_state()
 {
@@ -2214,8 +2330,121 @@ void system3_reset_input_state()
 	mousey = 0;
 	wheel = 0;
 	touch_state = TOUCH_NONE;
+	pending_touch_tap = TOUCH_NONE;
+	pending_touch_tap_tick = 0;
 }]=]
   "nact_input system3_reset_input_state")
+alicehub_patch_replace(patched_nact_input
+  [=[void NACT::handle_event(SDL_Event e)
+{
+	if (handle_platform_event(e))
+		return;]=]
+  [=[void NACT::handle_event(SDL_Event e)
+{
+	if (e.type == SDL_APP_WILLENTERBACKGROUND ||
+	    e.type == SDL_APP_DIDENTERBACKGROUND ||
+	    e.type == SDL_APP_DIDENTERFOREGROUND ||
+	    (e.type == SDL_WINDOWEVENT &&
+	     (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
+	      e.window.event == SDL_WINDOWEVENT_MINIMIZED ||
+	      e.window.event == SDL_WINDOWEVENT_LEAVE))) {
+		touch_state = TOUCH_NONE;
+		pending_touch_tap = TOUCH_NONE;
+	}
+	if (handle_platform_event(e))
+		return;]=]
+  "nact_input clear touch_state on background and focus loss")
+alicehub_patch_replace(patched_nact_input
+  [=[	case SDL_FINGERDOWN:
+	case SDL_FINGERUP:
+	case SDL_FINGERMOTION:
+		mousex = e.tfinger.x * ags->screen_width;
+		mousey = e.tfinger.y * ags->screen_height;
+		switch (SDL_GetNumTouchFingers(e.tfinger.touchId)) {
+		case 0:
+			touch_state = TOUCH_NONE;
+			break;
+		case 1:
+			// A touch outside of the viewport (SDL clamps it to 0.0-1.0) is
+			// a right-click.
+			if (e.tfinger.x == 0.0f || e.tfinger.x == 1.0f ||
+				e.tfinger.y == 0.0f || e.tfinger.y == 1.0f) {
+				touch_state = TOUCH_RBUTTON;
+			} else {
+				touch_state = TOUCH_LBUTTON;
+			}
+			break;
+		case 2:
+			// Two-finger touch is a right-click.
+			touch_state = TOUCH_RBUTTON;
+			break;
+		}
+		break;]=]
+  [=[	case SDL_FINGERDOWN:
+	case SDL_FINGERUP:
+	case SDL_FINGERMOTION:
+		mousex = e.tfinger.x * ags->screen_width;
+		mousey = e.tfinger.y * ags->screen_height;
+		{
+			const bool is_edge = e.tfinger.x == 0.0f || e.tfinger.x == 1.0f ||
+				e.tfinger.y == 0.0f || e.tfinger.y == 1.0f;
+			const TouchState single_touch = is_edge ? TOUCH_RBUTTON : TOUCH_LBUTTON;
+			switch (SDL_GetNumTouchFingers(e.tfinger.touchId)) {
+			case 0:
+				touch_state = TOUCH_NONE;
+				if (e.type == SDL_FINGERDOWN) {
+					pending_touch_tap = single_touch;
+					pending_touch_tap_tick = SDL_GetTicks();
+				}
+				break;
+			case 1:
+				// A touch outside of the viewport (SDL clamps it to 0.0-1.0) is
+				// a right-click.
+				touch_state = single_touch;
+				if (e.type == SDL_FINGERDOWN) {
+					pending_touch_tap = single_touch;
+					pending_touch_tap_tick = SDL_GetTicks();
+				}
+				break;
+			case 2:
+				// Two-finger touch is a right-click.
+				touch_state = TOUCH_RBUTTON;
+				if (e.type == SDL_FINGERDOWN) {
+					pending_touch_tap = TOUCH_RBUTTON;
+					pending_touch_tap_tick = SDL_GetTicks();
+				}
+				break;
+			default:
+				touch_state = TOUCH_NONE;
+				pending_touch_tap = TOUCH_NONE;
+				break;
+			}
+		}
+		break;]=]
+  "nact_input latch quick finger taps and clear multi-finger touch_state")
+alicehub_patch_replace(patched_nact_input
+  [=[	if(key[SDL_SCANCODE_RETURN] || mouse & SDL_BUTTON_LMASK || touch_state == TOUCH_LBUTTON) val |= 0x10;
+	if(key[SDL_SCANCODE_SPACE ] || mouse & SDL_BUTTON_RMASK || touch_state == TOUCH_RBUTTON) val |= 0x20;]=]
+  [=[	TouchState active_touch = touch_state;
+	if (active_touch == TOUCH_NONE && pending_touch_tap != TOUCH_NONE &&
+	    static_cast<Uint32>(SDL_GetTicks() - pending_touch_tap_tick) <= 250u) {
+		active_touch = pending_touch_tap;
+	}
+	pending_touch_tap = TOUCH_NONE;
+	if(key[SDL_SCANCODE_RETURN] || mouse & SDL_BUTTON_LMASK || active_touch == TOUCH_LBUTTON) val |= 0x10;
+	if(key[SDL_SCANCODE_SPACE ] || mouse & SDL_BUTTON_RMASK || active_touch == TOUCH_RBUTTON) val |= 0x20;]=]
+  "nact_input consume pending_touch_tap in get_key")
+alicehub_patch_replace(patched_nact_input
+  [=[void NACT::wait_key_release(uint8_t mask) {
+	while (!terminate && (get_key() & mask))
+		sys_sleep(16);
+}]=]
+  [=[void NACT::wait_key_release(uint8_t mask) {
+	pending_touch_tap = TOUCH_NONE;
+	while (!terminate && (get_key() & mask))
+		sys_sleep(16);
+}]=]
+  "nact_input clear pending_touch_tap in wait_key_release")
 
 if(NOT NINTENDO_SWITCH)
   file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ags.cpp" CONTENT "${patched_ags_cpp}" @ONLY)
@@ -2445,7 +2674,7 @@ elseif(NINTENDO_SWITCH)
     message(FATAL_ERROR "Could not apply System 3 Switch runtime menu patch")
   endif()
   string(REPLACE "${input_pump}"
-    "${input_pump}\tif (switch_menu_system3_poll(ags, msgskip)) {\n\t\ttouch_state = TOUCH_NONE;\n\t\twheel = 0;\n\t}\n"
+    "${input_pump}\tif (switch_menu_system3_poll(ags, msgskip)) {\n\t\ttouch_state = TOUCH_NONE;\n\t\tpending_touch_tap = TOUCH_NONE;\n\t\twheel = 0;\n\t}\n"
     switch_input "${switch_input}")
   file(CONFIGURE OUTPUT nact_input.cpp CONTENT "#include \"controller.h\"\n#include \"hub/controller_runtime.h\"\nclass AGS;\nclass MsgSkip;\nbool switch_menu_system3_poll(AGS *, MsgSkip *);\n${switch_input}" @ONLY)
   list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact_input.cpp")
