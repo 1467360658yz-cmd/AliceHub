@@ -198,12 +198,23 @@ enum Iso9660Extractor {
 
 enum Pc98FloppyExtractor {
     private static let maxHeaderBytes: Int64 = 65536
-    private static let maxFloppyBytes: Int64 = 32 * 1024 * 1024
+    private static let maxDiskBytes: Int64 = 512 * 1024 * 1024
+    private static let maxHdmBytes: Int64 = 32 * 1024 * 1024
+    private static let maxDirBytes: Int64 = 4 * 1024 * 1024
+    private static let maxFatBytes: Int64 = 512 * 1024
     private static let maxDepth = 16
-    private static let dosBootFiles: Set<String> = ["io.sys", "msdos.sys", "command.com", "autoexec.bat", "config.sys"]
+    private static let dosBootFiles: Set<String> = [
+        "io.sys", "msdos.sys", "command.com", "autoexec.bat", "config.sys",
+        "dblspace.bin", "drvspace.bin"
+    ]
+    static let diskExtensions: Set<String> = ["fdi", "hdm", "hdi"]
+
+    static func isDiskImageExtension(_ ext: String) -> Bool {
+        diskExtensions.contains(ext.lowercased())
+    }
 
     private struct Volume {
-        let headerSize: Int64
+        let volumeOffset: Int64
         let fddSize: Int64
         let bps: Int
         let spc: Int
@@ -249,35 +260,100 @@ enum Pc98FloppyExtractor {
         (try? Int64(file.seekToEnd())) ?? 0
     }
 
-    private static func openVolume(_ file: FileHandle) -> Volume? {
+    private static func openVolumes(_ file: FileHandle) -> [Volume] {
         let totalSize = fileSize(file)
-        guard totalSize >= 512, let hdr = readExact(file, offset: 0, count: 32) else { return nil }
-        let zero = le32(hdr, 0)
-        let fddType = le32(hdr, 4)
-        let headerSize = le32(hdr, 8)
-        let fddSize = le32(hdr, 12)
-        let sectorSize = le32(hdr, 16)
-        let sectors = le32(hdr, 20)
-        let heads = le32(hdr, 24)
-        let cyls = le32(hdr, 28)
+        guard totalSize >= 512 else { return [] }
 
-        guard zero == 0, fddType > 0, fddType <= 0xFF,
-              headerSize >= 32, headerSize <= maxHeaderBytes,
-              fddSize > 0, fddSize <= maxFloppyBytes,
-              headerSize + fddSize <= totalSize,
-              [256, 512, 1024].contains(sectorSize),
-              (1...64).contains(sectors), (1...2).contains(heads), (1...256).contains(cyls) else { return nil }
-        let geom = sectorSize * sectors * heads * cyls
-        guard geom > 0, geom <= fddSize,
-              let boot = readExact(file, offset: headerSize, count: 64) else { return nil }
+        // 1. Anex86 .fdi floppy or .hdi hard disk image
+        if let hdr = readExact(file, offset: 0, count: 32) {
+            let zero = le32(hdr, 0)
+            let diskType = le32(hdr, 4)
+            let headerSize = le32(hdr, 8)
+            let dataSize = le32(hdr, 12)
+            let sectorSize = le32(hdr, 16)
+            let sectors = le32(hdr, 20)
+            let heads = le32(hdr, 24)
+            let cyls = le32(hdr, 28)
 
+            let validAnex = zero == 0 && diskType <= 0xFFFF &&
+                headerSize >= 32 && headerSize <= maxHeaderBytes &&
+                dataSize > 0 && dataSize <= maxDiskBytes &&
+                headerSize + dataSize <= totalSize &&
+                [256, 512, 1024].contains(sectorSize) &&
+                (1...255).contains(sectors) && (1...255).contains(heads) && (1...65535).contains(cyls)
+            if validAnex {
+                let geom = sectorSize * sectors * heads * cyls
+                if geom > 0 && geom <= dataSize {
+                    if let direct = parseFatVolume(file, volumeOffset: headerSize, volumeSize: dataSize, strictRaw: false) {
+                        return [direct]
+                    }
+                    var found: [Volume] = []
+                    var seenOffsets = Set<Int64>()
+                    let ptOffset = headerSize + sectorSize
+                    let ptLen = Int(min(Int64(512), (headerSize + dataSize) - ptOffset))
+                    if ptLen >= 32, let pt = readExact(file, offset: ptOffset, count: ptLen) {
+                        for i in 0..<(pt.count / 32) {
+                            let off = i * 32
+                            if pt[off] == 0 && pt[off + 1] == 0 { continue }
+                            let stS = Int64(pt[off + 8])
+                            let stH = Int64(pt[off + 9])
+                            let stC = Int64(le16(pt, off + 10))
+                            let startLba = (stC * heads + stH) * sectors + stS
+                            let partOffset = headerSize + startLba * sectorSize
+                            guard partOffset > headerSize, partOffset < headerSize + dataSize,
+                                  seenOffsets.insert(partOffset).inserted else { continue }
+                            let rem = (headerSize + dataSize) - partOffset
+                            if let vol = parseFatVolume(file, volumeOffset: partOffset, volumeSize: rem, strictRaw: false) {
+                                found.append(vol)
+                            }
+                        }
+                    }
+                    if !found.isEmpty { return found }
+
+                    // IBM PC MBR partition table fallback
+                    if dataSize >= 512, let ipl = readExact(file, offset: headerSize, count: 512),
+                       ipl[510] == 0x55, ipl[511] == 0xAA {
+                        for i in 0..<4 {
+                            let off = 446 + i * 16
+                            if ipl[off + 4] == 0 { continue }
+                            let lbaStart = le32(ipl, off + 8)
+                            guard lbaStart > 0 else { continue }
+                            let partOffset = headerSize + lbaStart * sectorSize
+                            guard partOffset > headerSize, partOffset < headerSize + dataSize,
+                                  seenOffsets.insert(partOffset).inserted else { continue }
+                            let rem = (headerSize + dataSize) - partOffset
+                            if let vol = parseFatVolume(file, volumeOffset: partOffset, volumeSize: rem, strictRaw: false) {
+                                found.append(vol)
+                            }
+                        }
+                    }
+                    if !found.isEmpty { return found }
+                }
+            }
+        }
+
+        // 2. Raw headerless PC-98 .hdm floppy image
+        if totalSize <= maxHdmBytes,
+           let raw = parseFatVolume(file, volumeOffset: 0, volumeSize: totalSize, strictRaw: true) {
+            return [raw]
+        }
+        return []
+    }
+
+    private static func parseFatVolume(_ file: FileHandle, volumeOffset: Int64, volumeSize: Int64, strictRaw: Bool) -> Volume? {
+        guard volumeSize >= 512, let boot = readExact(file, offset: volumeOffset, count: 64) else { return nil }
+
+        let b0 = boot[0]
         let bps = le16(boot, 11)
         let spc = Int(boot[13])
         let rsv = le16(boot, 14)
         let nfats = Int(boot[16])
         let rootEnt = le16(boot, 17)
         let tot16 = le16(boot, 19)
+        let media = boot[21]
         let spf = le16(boot, 22)
+        let spt = le16(boot, 24)
+        let heads = le16(boot, 26)
         let tot32 = le32(boot, 32)
 
         guard [256, 512, 1024].contains(bps),
@@ -285,22 +361,35 @@ enum Pc98FloppyExtractor {
               rsv >= 1, (1...2).contains(nfats), rootEnt >= 1, spf >= 1 else { return nil }
 
         let totSectors = tot16 != 0 ? Int64(tot16) : tot32
-        guard totSectors > 0, totSectors * Int64(bps) <= fddSize else { return nil }
+        guard totSectors > 0, totSectors * Int64(bps) <= volumeSize else { return nil }
 
-        let fatOffset = headerSize + Int64(rsv * bps)
-        let fatBytes = spf * bps
-        let rootOffset = fatOffset + Int64(nfats * fatBytes)
+        if strictRaw {
+            guard b0 == 0xEB || b0 == 0xE9,
+                  rsv <= 32, rootEnt >= 16, (rootEnt * 32) % bps == 0,
+                  media >= 0xF0, (1...64).contains(spt), (1...2).contains(heads),
+                  totSectors * Int64(bps) == volumeSize else { return nil }
+        }
+
+        let fatOffset = volumeOffset + Int64(rsv) * Int64(bps)
+        let fatBytes64 = Int64(spf) * Int64(bps)
+        guard fatBytes64 > 0, fatBytes64 <= maxFatBytes else { return nil }
+        let fatBytes = Int(fatBytes64)
+        let rootOffset = fatOffset + Int64(nfats) * fatBytes64
         let rootBytes = rootEnt * 32
         let rootSecs = (rootBytes + bps - 1) / bps
-        let dataOffset = rootOffset + Int64(rootSecs * bps)
+        let dataOffset = rootOffset + Int64(rootSecs) * Int64(bps)
         let nonData = Int64(rsv + nfats * spf + rootSecs)
-        guard totSectors > nonData, dataOffset < headerSize + fddSize else { return nil }
+        guard totSectors > nonData, dataOffset < volumeOffset + volumeSize else { return nil }
         let totalClusters = Int((totSectors - nonData) / Int64(spc))
         guard totalClusters >= 2, totalClusters < 65525,
               let fat = readExact(file, offset: fatOffset, count: fatBytes) else { return nil }
 
+        if strictRaw {
+            guard fat.count >= 3, fat[0] >= 0xF0, fat[1] == 0xFF, fat[2] == 0xFF else { return nil }
+        }
+
         return Volume(
-            headerSize: headerSize, fddSize: fddSize, bps: bps, spc: spc,
+            volumeOffset: volumeOffset, fddSize: totSectors * Int64(bps), bps: bps, spc: spc,
             rootOffset: rootOffset, rootBytes: rootBytes, dataOffset: dataOffset,
             totalClusters: totalClusters, isFat16: totalClusters >= 4085, fat: fat
         )
@@ -309,33 +398,36 @@ enum Pc98FloppyExtractor {
     static func isFloppyImage(_ source: URL) -> Bool {
         guard let file = try? FileHandle(forReadingFrom: source) else { return false }
         defer { try? file.close() }
-        return openVolume(file) != nil
+        return !openVolumes(file).isEmpty
     }
 
     static func containsGameRoot(_ source: URL) -> Bool {
         guard let file = try? FileHandle(forReadingFrom: source) else { return false }
         defer { try? file.close() }
-        guard let vol = openVolume(file),
-              let rootBytes = readExact(file, offset: vol.rootOffset, count: vol.rootBytes) else { return false }
-        var queue: [(Data, Int)] = [(rootBytes, 0)]
-        var visited = Set<Int>()
-        var idx = 0
-        while idx < queue.count {
-            let (dirBytes, depth) = queue[idx]
-            idx += 1
-            let entries = parseDirectory(dirBytes)
-            let names = entries.filter { !$0.isDir }.map { $0.name.lowercased() }
-            if names.contains("adisk.dat") && names.contains(where: { $0.hasPrefix("acg") && $0.hasSuffix(".dat") }) {
-                return true
-            }
-            if names.contains(where: GameLibrary.isSystem35Scenario) {
-                return true
-            }
-            if depth < maxDepth {
-                for e in entries where e.isDir && e.startCluster >= 2 {
-                    if visited.insert(e.startCluster).inserted,
-                       let sub = try? readChain(file, vol, start: e.startCluster, limit: nil, checkCancelled: {}) {
-                        queue.append((sub, depth + 1))
+        let volumes = openVolumes(file)
+        guard !volumes.isEmpty else { return false }
+        for vol in volumes {
+            guard let rootBytes = readExact(file, offset: vol.rootOffset, count: vol.rootBytes) else { continue }
+            var queue: [(Data, Int)] = [(rootBytes, 0)]
+            var visited = Set<Int>()
+            var idx = 0
+            while idx < queue.count {
+                let (dirBytes, depth) = queue[idx]
+                idx += 1
+                let entries = parseDirectory(dirBytes)
+                let names = entries.filter { !$0.isDir }.map { $0.name.lowercased() }
+                if names.contains("adisk.dat") && names.contains(where: { $0.hasPrefix("acg") && $0.hasSuffix(".dat") }) {
+                    return true
+                }
+                if names.contains(where: GameLibrary.isSystem35Scenario) {
+                    return true
+                }
+                if depth < maxDepth {
+                    for e in entries where e.isDir && e.startCluster >= 2 {
+                        if visited.insert(e.startCluster).inserted,
+                           let sub = try? readChain(file, vol, start: e.startCluster, limit: nil, checkCancelled: {}) {
+                            queue.append((sub, depth + 1))
+                        }
                     }
                 }
             }
@@ -433,7 +525,7 @@ enum Pc98FloppyExtractor {
     private static func readChain(_ file: FileHandle, _ vol: Volume, start: Int, limit: Int64?,
                                   checkCancelled: () throws -> Void) throws -> Data {
         let clusterBytes = vol.spc * vol.bps
-        let maxBytes = limit ?? vol.fddSize
+        let maxBytes = limit ?? min(vol.fddSize, maxDirBytes)
         let eof = vol.isFat16 ? 0xFFF8 : 0x0FF8
         var out = Data()
         var visited = Set<Int>()
@@ -492,43 +584,52 @@ enum Pc98FloppyExtractor {
                         onProgress: (Int64, String) -> Void = { _, _ in }) throws -> Int {
         let file = try FileHandle(forReadingFrom: source)
         defer { try? file.close() }
-        guard let vol = openVolume(file),
-              let rootBytes = readExact(file, offset: vol.rootOffset, count: vol.rootBytes) else {
+        let volumes = openVolumes(file)
+        guard !volumes.isEmpty else {
             throw ArchiveError.invalidImage
         }
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-        var tasks: [(String, URL, FatEntry)] = []
+        var tasks: [(Volume, String, URL, FatEntry)] = []
         var total: Int64 = 0
-        var visitedDirs = Set<Int>()
+        let maxTotalExtract = min(volumes.reduce(Int64(0)) { $0 + $1.fddSize }, maxDiskBytes) * 2
 
-        func walk(_ dirBytes: Data, prefix: String, depth: Int) throws {
-            guard depth <= maxDepth else { throw ArchiveError.invalidImage }
-            for entry in parseDirectory(dirBytes) {
-                try checkCancelled()
-                let relative = prefix.isEmpty ? entry.name : prefix + "/" + entry.name
-                if !entry.isDir && depth == 0 && dosBootFiles.contains(entry.name.lowercased()) { continue }
-                let path = try ArchiveExtractor.outputPath(relative + (entry.isDir ? "/" : ""),
-                                                           size: entry.isDir ? 0 : entry.size,
-                                                           root: destination, shouldSkip: shouldSkip)
-                if entry.isDir {
-                    if !shouldSkip(relative) && entry.startCluster >= 2 {
-                        guard visitedDirs.insert(entry.startCluster).inserted else { throw ArchiveError.invalidImage }
-                        let sub = try readChain(file, vol, start: entry.startCluster, limit: nil, checkCancelled: checkCancelled)
-                        try walk(sub, prefix: relative, depth: depth + 1)
+        for (volIdx, vol) in volumes.enumerated() {
+            guard let rootBytes = readExact(file, offset: vol.rootOffset, count: vol.rootBytes) else {
+                throw ArchiveError.invalidImage
+            }
+            let volPrefix = volumes.count > 1 ? "part\(volIdx)" : ""
+            var visitedDirs = Set<Int>()
+
+            func walk(_ dirBytes: Data, prefix: String, depth: Int) throws {
+                guard depth <= maxDepth else { throw ArchiveError.invalidImage }
+                for entry in parseDirectory(dirBytes) {
+                    try checkCancelled()
+                    let relative = prefix.isEmpty ? entry.name : prefix + "/" + entry.name
+                    if !entry.isDir && depth == 0 && dosBootFiles.contains(entry.name.lowercased()) { continue }
+                    let path = try ArchiveExtractor.outputPath(relative + (entry.isDir ? "/" : ""),
+                                                               size: entry.isDir ? 0 : entry.size,
+                                                               root: destination, shouldSkip: shouldSkip)
+                    if entry.isDir {
+                        if !shouldSkip(relative) && entry.startCluster >= 2 {
+                            guard visitedDirs.insert(entry.startCluster).inserted else { throw ArchiveError.invalidImage }
+                            let sub = try readChain(file, vol, start: entry.startCluster, limit: nil, checkCancelled: checkCancelled)
+                            try walk(sub, prefix: relative, depth: depth + 1)
+                        }
+                    } else if let path {
+                        guard entry.size <= vol.fddSize else { throw ArchiveError.invalidImage }
+                        total += entry.size
+                        guard total <= maxTotalExtract else { throw ArchiveError.invalidImage }
+                        tasks.append((vol, relative, path, entry))
                     }
-                } else if let path {
-                    guard entry.size <= vol.fddSize else { throw ArchiveError.invalidImage }
-                    total += entry.size
-                    guard total <= vol.fddSize * 2 else { throw ArchiveError.invalidImage }
-                    tasks.append((relative, path, entry))
                 }
             }
+
+            try walk(rootBytes, prefix: volPrefix, depth: 0)
         }
 
-        try walk(rootBytes, prefix: "", depth: 0)
         try ArchiveExtractor.checkSpace(total, at: destination)
         var done: Int64 = 0
-        for (name, path, entry) in tasks {
+        for (vol, name, path, entry) in tasks {
             try checkCancelled()
             let payload: Data
             if entry.size == 0 {

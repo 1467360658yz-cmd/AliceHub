@@ -223,7 +223,7 @@ enum LocalGameImport {
         if primary == nil {
             let fdiCandidates = try directories(source, forGameDiscovery: true)
                 .flatMap { try entries($0) }
-                .filter { !directory($0) && $0.pathExtension.lowercased() == "fdi" }
+                .filter { !directory($0) && Pc98FloppyExtractor.isDiskImageExtension($0.pathExtension) }
                 .sorted { $0.path < $1.path }
             if !fdiCandidates.isEmpty {
                 let scratch = files.temporaryDirectory.appendingPathComponent("alicehub-fdi-folder-\(UUID().uuidString)", isDirectory: true)
@@ -334,7 +334,7 @@ enum LocalGameImport {
         let dir = primaryArchive.deletingLastPathComponent()
         let siblings = (try? entries(dir))?.filter {
             !directory($0) &&
-                $0.pathExtension.lowercased() == "fdi" &&
+                Pc98FloppyExtractor.isDiskImageExtension($0.pathExtension) &&
                 $0.standardizedFileURL.path != primaryArchive.standardizedFileURL.path &&
                 !Pc98FloppyExtractor.containsGameRoot($0)
         } ?? []
@@ -396,7 +396,7 @@ enum LocalGameImport {
             }.map(\.url)
             let discs = candidates.filter {
                 (["iso", "mdf"].contains($0.pathExtension.lowercased()) && (try? Iso9660Extractor.containsGameRoot($0)) == true) ||
-                    ($0.pathExtension.lowercased() == "fdi" && Pc98FloppyExtractor.containsGameRoot($0))
+                    (Pc98FloppyExtractor.isDiskImageExtension($0.pathExtension) && Pc98FloppyExtractor.containsGameRoot($0))
             }
             for archive in discs + candidates.filter({ !discs.contains($0) }) {
                 let nested = work.appendingPathComponent("stage-\(UUID().uuidString)")
@@ -409,7 +409,7 @@ enum LocalGameImport {
                     continue
                 }
                 if let found = try find(nested, depth: depth + 1) {
-                    if archive.pathExtension.lowercased() == "fdi",
+                    if Pc98FloppyExtractor.isDiskImageExtension(archive.pathExtension),
                        (try? GameLibrary.launchInfo(found.0).engine) == .legacySystem3 {
                         try mergeSiblingFloppyVolumes(primaryArchive: archive, into: found.0, work: work)
                     }

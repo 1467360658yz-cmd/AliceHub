@@ -60,7 +60,9 @@ object ArchiveExtractor {
             lower.endsWith(".txz") ||
             lower.endsWith(".iso") ||
             lower.endsWith(".mdf") ||
-            lower.endsWith(".fdi")
+            lower.endsWith(".fdi") ||
+            lower.endsWith(".hdm") ||
+            lower.endsWith(".hdi")
     }
 
     fun decodeBestCjkText(rawBytes: ByteArray, preferGbkOnTie: Boolean = true): String {

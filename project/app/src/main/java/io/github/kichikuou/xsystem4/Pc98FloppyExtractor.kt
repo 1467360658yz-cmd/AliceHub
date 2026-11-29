@@ -14,12 +14,18 @@ import java.nio.charset.Charset
 import java.util.Locale
 
 /**
- * Pure-Kotlin reader/extractor for PC-98 Anex86 `.fdi` floppy disk images (FAT12/FAT16)
+ * Pure-Kotlin reader/extractor for PC-98 disk images (FAT12/FAT16):
+ * - Anex86 `.fdi` floppy images
+ * - Raw headerless PC-98 `.hdm` floppy images
+ * - Anex86 `.hdi` hard disk images (superfloppy, PC-98 partition table, or MBR)
  * and companion PC-98 2048x2048 1bpp `FONT.bmp` bitmap fonts.
  */
 object Pc98FloppyExtractor {
     private const val MAX_FDI_HEADER_BYTES = 65536
-    private const val MAX_FLOPPY_DATA_BYTES = 32L * 1024L * 1024L
+    private const val MAX_DISK_DATA_BYTES = 512L * 1024L * 1024L
+    private const val MAX_HDM_BYTES = 32L * 1024L * 1024L
+    private const val MAX_DIR_BYTES = 4L * 1024L * 1024L
+    private const val MAX_FAT_BYTES = 512 * 1024
     private const val MAX_DIR_DEPTH = 16
     private const val MIN_FREE_HEADROOM_BYTES = 16L * 1024L * 1024L
 
@@ -28,11 +34,12 @@ object Pc98FloppyExtractor {
     }
 
     private val DOS_BOOT_SYSTEM_FILES = setOf(
-        "io.sys", "msdos.sys", "command.com", "autoexec.bat", "config.sys"
+        "io.sys", "msdos.sys", "command.com", "autoexec.bat", "config.sys",
+        "dblspace.bin", "drvspace.bin"
     )
 
     private data class FloppyVolume(
-        val headerSize: Long,
+        val volumeOffset: Long,
         val fddSize: Long,
         val bps: Int,
         val spc: Int,
@@ -53,21 +60,24 @@ object Pc98FloppyExtractor {
         val size: Long
     )
 
+    private fun hasPc98DiskExtension(lower: String): Boolean =
+        lower.endsWith(".fdi") || lower.endsWith(".hdm") || lower.endsWith(".hdi")
+
     fun isFdiName(fileName: String): Boolean {
         var lower = fileName.lowercase(Locale.ROOT)
-        if (lower.endsWith(".fdi")) return true
+        if (hasPc98DiskExtension(lower)) return true
         var strippedTemp = false
         while (lower.endsWith(".part") || lower.endsWith(".tmp")) {
             lower = lower.substringBeforeLast('.')
             strippedTemp = true
         }
         if (!strippedTemp) return false
-        if (lower.endsWith(".fdi")) return true
+        if (hasPc98DiskExtension(lower)) return true
         val lastDot = lower.lastIndexOf('.')
         if (lastDot > 0) {
             val tag = lower.substring(lastDot + 1)
             if (tag.isNotEmpty() && tag.all { it in '0'..'9' || it in 'a'..'f' }) {
-                if (lower.substring(0, lastDot).endsWith(".fdi")) return true
+                if (hasPc98DiskExtension(lower.substring(0, lastDot))) return true
             }
         }
         return false
@@ -84,7 +94,7 @@ object Pc98FloppyExtractor {
 
     fun isFdiChannel(ch: FileChannel): Boolean {
         return try {
-            openVolume(ch) != null
+            openVolumes(ch).isNotEmpty()
         } catch (_: Throwable) {
             false
         }
@@ -211,58 +221,61 @@ object Pc98FloppyExtractor {
             checkCancelled?.invoke()
             FileInputStream(file).use { fis ->
                 val ch = fis.channel
-                val vol = openVolume(ch) ?: return false
-                val queue = ArrayDeque<Pair<ByteArray, Int>>()
-                val visitedDirClusters = HashSet<Int>()
-                val rootBytes = readExact(ch, vol.rootOffset, vol.rootBytes) ?: return false
-                queue.add(rootBytes to 0)
-                while (queue.isNotEmpty()) {
-                    checkCancelled?.invoke()
-                    val (dirBytes, depth) = queue.removeFirst()
-                    val entries = parseDirectory(dirBytes)
-                    val dirFileNames = ArrayList<String>()
-                    val entryByLower = HashMap<String, FatEntry>()
-                    for (e in entries) {
+                val volumes = openVolumes(ch)
+                if (volumes.isEmpty()) return false
+                for (vol in volumes) {
+                    val queue = ArrayDeque<Pair<ByteArray, Int>>()
+                    val visitedDirClusters = HashSet<Int>()
+                    val rootBytes = readExact(ch, vol.rootOffset, vol.rootBytes) ?: continue
+                    queue.add(rootBytes to 0)
+                    while (queue.isNotEmpty()) {
                         checkCancelled?.invoke()
-                        if (e.isDir) {
-                            if (depth < MAX_DIR_DEPTH && e.startCluster >= 2 && visitedDirClusters.add(e.startCluster)) {
-                                val sub = readClusterChain(ch, vol, e.startCluster, null, checkCancelled)
-                                queue.add(sub to (depth + 1))
-                            }
-                        } else if (!e.name.startsWith('.')) {
-                            dirFileNames.add(e.name)
-                            entryByLower[e.name.lowercase(Locale.ROOT)] = e
-                        }
-                    }
-                    val hasLegacy = GameCatalog.isLegacySystem3GameFiles(dirFileNames)
-                    val hasSys35 = dirFileNames.any { GameCatalog.isSystem35Scenario(it) }
-                    if (hasLegacy || hasSys35) {
-                        if (!expectedAinName.isNullOrBlank()) {
-                            if (dirFileNames.none { it.equals(expectedAinName, ignoreCase = true) }) {
-                                continue
-                            }
-                        }
-                        if (targetGameId.isNullOrBlank() || targetGameId.startsWith(GameCatalog.PREFIX_CUSTOM)) {
-                            return true
-                        }
-                        val readSmall: (String) -> ByteArray? = { name ->
-                            entryByLower[name.lowercase(Locale.ROOT)]?.let { fe ->
-                                val cap = if (name.equals("ADISK.DAT", true) || name.equals("BDISK.DAT", true)) {
-                                    256L
-                                } else {
-                                    minOf(fe.size, 65536L)
+                        val (dirBytes, depth) = queue.removeFirst()
+                        val entries = parseDirectory(dirBytes)
+                        val dirFileNames = ArrayList<String>()
+                        val entryByLower = HashMap<String, FatEntry>()
+                        for (e in entries) {
+                            checkCancelled?.invoke()
+                            if (e.isDir) {
+                                if (depth < MAX_DIR_DEPTH && e.startCluster >= 2 && visitedDirClusters.add(e.startCluster)) {
+                                    val sub = readClusterChain(ch, vol, e.startCluster, null, checkCancelled)
+                                    queue.add(sub to (depth + 1))
                                 }
-                                readClusterChain(ch, vol, fe.startCluster, minOf(fe.size, cap), checkCancelled)
+                            } else if (!e.name.startsWith('.')) {
+                                dirFileNames.add(e.name)
+                                entryByLower[e.name.lowercase(Locale.ROOT)] = e
                             }
                         }
-                        if (GameCatalog.matchesTargetGameFiles(
-                                targetGameId = targetGameId,
-                                fileNames = dirFileNames,
-                                bgmFileNames = emptyList(),
-                                readSmallFile = readSmall
-                            )
-                        ) {
-                            return true
+                        val hasLegacy = GameCatalog.isLegacySystem3GameFiles(dirFileNames)
+                        val hasSys35 = dirFileNames.any { GameCatalog.isSystem35Scenario(it) }
+                        if (hasLegacy || hasSys35) {
+                            if (!expectedAinName.isNullOrBlank()) {
+                                if (dirFileNames.none { it.equals(expectedAinName, ignoreCase = true) }) {
+                                    continue
+                                }
+                            }
+                            if (targetGameId.isNullOrBlank() || targetGameId.startsWith(GameCatalog.PREFIX_CUSTOM)) {
+                                return true
+                            }
+                            val readSmall: (String) -> ByteArray? = { name ->
+                                entryByLower[name.lowercase(Locale.ROOT)]?.let { fe ->
+                                    val cap = if (name.equals("ADISK.DAT", true) || name.equals("BDISK.DAT", true)) {
+                                        256L
+                                    } else {
+                                        minOf(fe.size, 65536L)
+                                    }
+                                    readClusterChain(ch, vol, fe.startCluster, minOf(fe.size, cap), checkCancelled)
+                                }
+                            }
+                            if (GameCatalog.matchesTargetGameFiles(
+                                    targetGameId = targetGameId,
+                                    fileNames = dirFileNames,
+                                    bgmFileNames = emptyList(),
+                                    readSmallFile = readSmall
+                                )
+                            ) {
+                                return true
+                            }
                         }
                     }
                 }
@@ -373,51 +386,56 @@ object Pc98FloppyExtractor {
         onEntryAccepted: ((File, String) -> Unit)?,
         onProgress: ((Long, String) -> Unit)?
     ): Int {
-        val vol = openVolume(ch) ?: throw IOException("Not a valid PC-98 FDI floppy image")
-        val maxTotalExtract = vol.fddSize * 2L
+        val volumes = openVolumes(ch)
+        if (volumes.isEmpty()) throw IOException("Not a valid PC-98 FDI/HDM/HDI disk image")
+        val maxTotalExtract = volumes.sumOf { it.fddSize }.coerceAtMost(MAX_DISK_DATA_BYTES) * 2L
 
-        data class ExtractTask(val relPath: String, val target: File, val entry: FatEntry)
+        data class ExtractTask(val vol: FloppyVolume, val relPath: String, val target: File, val entry: FatEntry)
 
         val tasks = ArrayList<ExtractTask>()
         var plannedBytes = 0L
-        val visitedDirClusters = HashSet<Int>()
 
-        fun walk(dirBytes: ByteArray, prefix: String, depth: Int) {
-            if (depth > MAX_DIR_DEPTH) throw IOException("FDI directory nesting too deep")
-            val entries = parseDirectory(dirBytes)
-            for (e in entries) {
-                checkCancelled?.invoke()
-                val rel = if (prefix.isEmpty()) e.name else "$prefix/${e.name}"
-                if (!e.isDir && depth == 0 && e.name.lowercase(Locale.ROOT) in DOS_BOOT_SYSTEM_FILES) {
-                    continue
-                }
-                if (shouldSkip(rel)) continue
-                val target = Iso9660Extractor.resolveSafeExtractTarget(outCanonical, rel, e.isDir)
-                if (e.isDir) {
-                    target.mkdirs()
-                    if (e.startCluster >= 2) {
-                        if (!visitedDirClusters.add(e.startCluster)) {
-                            throw IOException("Cyclic directory cluster in FDI image: ${e.startCluster}")
+        for ((volIdx, vol) in volumes.withIndex()) {
+            val volPrefix = if (volumes.size > 1) "part$volIdx" else ""
+            val visitedDirClusters = HashSet<Int>()
+
+            fun walk(dirBytes: ByteArray, prefix: String, depth: Int) {
+                if (depth > MAX_DIR_DEPTH) throw IOException("PC-98 image directory nesting too deep")
+                val entries = parseDirectory(dirBytes)
+                for (e in entries) {
+                    checkCancelled?.invoke()
+                    val rel = if (prefix.isEmpty()) e.name else "$prefix/${e.name}"
+                    if (!e.isDir && depth == 0 && e.name.lowercase(Locale.ROOT) in DOS_BOOT_SYSTEM_FILES) {
+                        continue
+                    }
+                    if (shouldSkip(rel)) continue
+                    val target = Iso9660Extractor.resolveSafeExtractTarget(outCanonical, rel, e.isDir)
+                    if (e.isDir) {
+                        target.mkdirs()
+                        if (e.startCluster >= 2) {
+                            if (!visitedDirClusters.add(e.startCluster)) {
+                                throw IOException("Cyclic directory cluster in PC-98 disk image: ${e.startCluster}")
+                            }
+                            val sub = readClusterChain(ch, vol, e.startCluster, null, checkCancelled)
+                            walk(sub, rel, depth + 1)
                         }
-                        val sub = readClusterChain(ch, vol, e.startCluster, null, checkCancelled)
-                        walk(sub, rel, depth + 1)
+                    } else {
+                        if (e.size > vol.fddSize) {
+                            throw IOException("PC-98 disk entry size exceeds volume capacity: $rel (${e.size})")
+                        }
+                        plannedBytes = Iso9660Extractor.addBytesChecked(plannedBytes, e.size)
+                        if (plannedBytes > maxTotalExtract) {
+                            throw IOException("PC-98 disk total extracted size exceeds safety cap")
+                        }
+                        tasks.add(ExtractTask(vol, rel, target, e))
                     }
-                } else {
-                    if (e.size > vol.fddSize) {
-                        throw IOException("FDI entry size exceeds floppy capacity: $rel (${e.size})")
-                    }
-                    plannedBytes = Iso9660Extractor.addBytesChecked(plannedBytes, e.size)
-                    if (plannedBytes > maxTotalExtract) {
-                        throw IOException("FDI total extracted size exceeds safety cap")
-                    }
-                    tasks.add(ExtractTask(rel, target, e))
                 }
             }
-        }
 
-        val rootBytes = readExact(ch, vol.rootOffset, vol.rootBytes)
-            ?: throw IOException("Failed to read FDI root directory")
-        walk(rootBytes, "", 0)
+            val rootBytes = readExact(ch, vol.rootOffset, vol.rootBytes)
+                ?: throw IOException("Failed to read PC-98 disk root directory")
+            walk(rootBytes, volPrefix, 0)
+        }
 
         if (plannedBytes > 0L) {
             val available = runCatching { StatFs(outCanonical.path).availableBytes }.getOrDefault(Long.MAX_VALUE)
@@ -425,7 +443,7 @@ object Pc98FloppyExtractor {
                 if (throwInstallFailureOnNoSpace) {
                     throw GameList.InstallFailureException(R.string.import_no_space)
                 }
-                throw IOException("Insufficient space to extract FDI image")
+                throw IOException("Insufficient space to extract PC-98 disk image")
             }
         }
 
@@ -439,12 +457,12 @@ object Pc98FloppyExtractor {
                 ByteArray(0)
             } else {
                 if (task.entry.startCluster < 2) {
-                    throw IOException("Invalid starting cluster for FDI file: ${task.relPath}")
+                    throw IOException("Invalid starting cluster for PC-98 disk file: ${task.relPath}")
                 }
-                val bytes = readClusterChain(ch, vol, task.entry.startCluster, task.entry.size, checkCancelled)
+                val bytes = readClusterChain(ch, task.vol, task.entry.startCluster, task.entry.size, checkCancelled)
                 if (bytes.size.toLong() != task.entry.size) {
                     throw IOException(
-                        "Truncated FAT cluster chain for FDI file: ${task.relPath} (${bytes.size}/${task.entry.size})"
+                        "Truncated FAT cluster chain for PC-98 disk file: ${task.relPath} (${bytes.size}/${task.entry.size})"
                     )
                 }
                 bytes
@@ -469,36 +487,113 @@ object Pc98FloppyExtractor {
         return extractedCount
     }
 
-    private fun openVolume(ch: FileChannel): FloppyVolume? {
+    private fun openVolumes(ch: FileChannel): List<FloppyVolume> {
         val fileSize = ch.size()
-        if (fileSize < 512L) return null
-        val hdr = readExact(ch, 0L, 32) ?: return null
-        val zero = le32(hdr, 0)
-        val fddType = le32(hdr, 4)
-        val headerSize = le32(hdr, 8)
-        val fddSize = le32(hdr, 12)
-        val sectorSize = le32(hdr, 16)
-        val sectors = le32(hdr, 20)
-        val heads = le32(hdr, 24)
-        val cylinders = le32(hdr, 28)
+        if (fileSize < 512L) return emptyList()
 
-        if (zero != 0L || fddType == 0L || fddType > 0xFFL) return null
-        if (headerSize < 32L || headerSize > MAX_FDI_HEADER_BYTES.toLong()) return null
-        if (fddSize <= 0L || fddSize > MAX_FLOPPY_DATA_BYTES) return null
-        if (headerSize + fddSize > fileSize) return null
-        if (sectorSize != 256L && sectorSize != 512L && sectorSize != 1024L) return null
-        if (sectors !in 1L..64L || heads !in 1L..2L || cylinders !in 1L..256L) return null
-        val geomBytes = sectorSize * sectors * heads * cylinders
-        if (geomBytes <= 0L || geomBytes > fddSize) return null
+        // 1. Anex86 .fdi floppy or .hdi hard disk image (32-byte header at offset 0)
+        val hdr = readExact(ch, 0L, 32)
+        if (hdr != null) {
+            val zero = le32(hdr, 0)
+            val diskType = le32(hdr, 4)
+            val headerSize = le32(hdr, 8)
+            val dataSize = le32(hdr, 12)
+            val sectorSize = le32(hdr, 16)
+            val sectors = le32(hdr, 20)
+            val heads = le32(hdr, 24)
+            val cylinders = le32(hdr, 28)
 
-        val boot = readExact(ch, headerSize, 64) ?: return null
+            val validAnex = zero == 0L &&
+                diskType <= 0xFFFFL &&
+                headerSize in 32L..MAX_FDI_HEADER_BYTES.toLong() &&
+                dataSize in 1L..MAX_DISK_DATA_BYTES &&
+                headerSize + dataSize <= fileSize &&
+                (sectorSize == 256L || sectorSize == 512L || sectorSize == 1024L) &&
+                sectors in 1L..255L && heads in 1L..255L && cylinders in 1L..65535L
+            if (validAnex) {
+                val geomBytes = sectorSize * sectors * heads * cylinders
+                if (geomBytes in 1L..dataSize) {
+                    // Direct FAT volume (.fdi floppy or unpartitioned superfloppy .hdi)
+                    parseFatVolume(ch, headerSize, dataSize, strictRaw = false)?.let {
+                        return listOf(it)
+                    }
+                    // PC-98 partition table at sector 1 (headerSize + sectorSize)
+                    val found = ArrayList<FloppyVolume>()
+                    val seenOffsets = HashSet<Long>()
+                    val ptOffset = headerSize + sectorSize
+                    val ptBytes = minOf(512L, (headerSize + dataSize) - ptOffset).toInt()
+                    if (ptBytes >= 32) {
+                        val pt = readExact(ch, ptOffset, ptBytes)
+                        if (pt != null) {
+                            val maxEntries = pt.size / 32
+                            for (i in 0 until maxEntries) {
+                                val off = i * 32
+                                val mid = pt[off].toInt() and 0xFF
+                                val sid = pt[off + 1].toInt() and 0xFF
+                                if (mid == 0 && sid == 0) continue
+                                val stS = pt[off + 8].toInt() and 0xFF
+                                val stH = pt[off + 9].toInt() and 0xFF
+                                val stC = le16(pt, off + 10)
+                                val startLba = (stC.toLong() * heads + stH.toLong()) * sectors + stS.toLong()
+                                val partOffset = headerSize + startLba * sectorSize
+                                if (partOffset <= headerSize || partOffset >= headerSize + dataSize) continue
+                                if (!seenOffsets.add(partOffset)) continue
+                                val rem = (headerSize + dataSize) - partOffset
+                                parseFatVolume(ch, partOffset, rem, strictRaw = false)?.let { found.add(it) }
+                            }
+                        }
+                    }
+                    if (found.isNotEmpty()) return found
+
+                    // IBM PC MBR partition table fallback (at headerSize + 446)
+                    if (dataSize >= 512L) {
+                        val ipl = readExact(ch, headerSize, 512)
+                        if (ipl != null && (ipl[510].toInt() and 0xFF) == 0x55 && (ipl[511].toInt() and 0xFF) == 0xAA) {
+                            for (i in 0 until 4) {
+                                val off = 446 + i * 16
+                                val ptype = ipl[off + 4].toInt() and 0xFF
+                                if (ptype == 0) continue
+                                val lbaStart = le32(ipl, off + 8)
+                                if (lbaStart <= 0L) continue
+                                val partOffset = headerSize + lbaStart * sectorSize
+                                if (partOffset <= headerSize || partOffset >= headerSize + dataSize) continue
+                                if (!seenOffsets.add(partOffset)) continue
+                                val rem = (headerSize + dataSize) - partOffset
+                                parseFatVolume(ch, partOffset, rem, strictRaw = false)?.let { found.add(it) }
+                            }
+                        }
+                    }
+                    if (found.isNotEmpty()) return found
+                }
+            }
+        }
+
+        // 2. Raw headerless PC-98 .hdm floppy image (FAT12/FAT16 BPB at offset 0)
+        if (fileSize <= MAX_HDM_BYTES) {
+            parseFatVolume(ch, 0L, fileSize, strictRaw = true)?.let { return listOf(it) }
+        }
+        return emptyList()
+    }
+
+    private fun parseFatVolume(
+        ch: FileChannel,
+        volumeOffset: Long,
+        volumeSize: Long,
+        strictRaw: Boolean
+    ): FloppyVolume? {
+        if (volumeSize < 512L) return null
+        val boot = readExact(ch, volumeOffset, 64) ?: return null
+        val b0 = boot[0].toInt() and 0xFF
         val bps = le16(boot, 11)
         val spc = boot[13].toInt() and 0xFF
         val rsv = le16(boot, 14)
         val nfats = boot[16].toInt() and 0xFF
         val rootEnt = le16(boot, 17)
         val tot16 = le16(boot, 19)
+        val media = boot[21].toInt() and 0xFF
         val spf = le16(boot, 22)
+        val spt = le16(boot, 24)
+        val heads = le16(boot, 26)
         val tot32 = le32(boot, 32)
 
         if (bps != 256 && bps != 512 && bps != 1024) return null
@@ -506,11 +601,20 @@ object Pc98FloppyExtractor {
         if (rsv < 1 || nfats !in 1..2 || rootEnt < 1 || spf < 1) return null
 
         val totSectors = if (tot16 != 0) tot16.toLong() else tot32
-        if (totSectors <= 0L || totSectors * bps.toLong() > fddSize) return null
+        if (totSectors <= 0L || totSectors * bps.toLong() > volumeSize) return null
 
-        val fatOffset = headerSize + rsv.toLong() * bps.toLong()
-        val fatBytes = spf * bps
-        val rootOffset = fatOffset + nfats.toLong() * fatBytes.toLong()
+        if (strictRaw) {
+            if (b0 != 0xEB && b0 != 0xE9) return null
+            if (rsv > 32 || rootEnt < 16 || (rootEnt * 32) % bps != 0) return null
+            if (media < 0xF0 || spt !in 1..64 || heads !in 1..2) return null
+            if (totSectors * bps.toLong() != volumeSize) return null
+        }
+
+        val fatOffset = volumeOffset + rsv.toLong() * bps.toLong()
+        val fatBytesLong = spf.toLong() * bps.toLong()
+        if (fatBytesLong <= 0L || fatBytesLong > MAX_FAT_BYTES.toLong()) return null
+        val fatBytes = fatBytesLong.toInt()
+        val rootOffset = fatOffset + nfats.toLong() * fatBytesLong
         val rootBytes = rootEnt * 32
         val rootSecs = (rootBytes + bps - 1) / bps
         val dataOffset = rootOffset + rootSecs.toLong() * bps.toLong()
@@ -518,12 +622,21 @@ object Pc98FloppyExtractor {
         if (totSectors <= nonDataSecs) return null
         val totalClustersLong = (totSectors - nonDataSecs) / spc.toLong()
         if (totalClustersLong < 2L || totalClustersLong >= 65525L) return null
-        if (dataOffset >= headerSize + fddSize) return null
+        if (dataOffset >= volumeOffset + volumeSize) return null
         val fat = readExact(ch, fatOffset, fatBytes) ?: return null
+        if (strictRaw) {
+            if (fat.size < 3 ||
+                (fat[0].toInt() and 0xFF) < 0xF0 ||
+                (fat[1].toInt() and 0xFF) != 0xFF ||
+                (fat[2].toInt() and 0xFF) != 0xFF
+            ) {
+                return null
+            }
+        }
 
         return FloppyVolume(
-            headerSize = headerSize,
-            fddSize = fddSize,
+            volumeOffset = volumeOffset,
+            fddSize = totSectors * bps.toLong(),
             bps = bps,
             spc = spc,
             fatOffset = fatOffset,
@@ -560,7 +673,7 @@ object Pc98FloppyExtractor {
         checkCancelled: (() -> Unit)?
     ): ByteArray {
         val clusterBytes = vol.spc * vol.bps
-        val maxBytes = limitBytes ?: vol.fddSize
+        val maxBytes = limitBytes ?: minOf(vol.fddSize, MAX_DIR_BYTES)
         val eofThreshold = if (vol.isFat16) 0xFFF8 else 0x0FF8
         val out = ByteArrayOutputStream(minOf(maxBytes, 65536L).toInt().coerceAtLeast(0))
         val visited = HashSet<Int>()

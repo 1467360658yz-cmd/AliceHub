@@ -438,6 +438,9 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                 id == GameCatalog.ID_DPSSG3RABBIT ||
                 id == GameCatalog.ID_DPSSG3SHINKON ||
                 id == GameCatalog.ID_DPSSG3SOTSUGYOU ||
+                id == GameCatalog.ID_FUKEI ||
+                id == GameCatalog.ID_BUNKASAI ||
+                id == GameCatalog.ID_NINGYO ||
                 id.startsWith(GameCatalog.PREFIX_CUSTOM)
             )
     }

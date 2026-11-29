@@ -28,6 +28,8 @@
         <string>com.rarlab.rar-archive</string>
         <string>public.disk-image</string>
         <string>io.github.alicehub.pc98-fdi</string>
+        <string>io.github.alicehub.pc98-hdm</string>
+        <string>io.github.alicehub.pc98-hdi</string>
       </array>
     </dict>
   </array>
@@ -44,6 +46,32 @@
       <key>UTTypeTagSpecification</key>
       <dict>
         <key>public.filename-extension</key><string>fdi</string>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.alicehub.pc98-hdm</string>
+      <key>UTTypeDescription</key><string>PC-98 Raw Floppy Disk Image</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.data</string>
+        <string>public.disk-image</string>
+      </array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key><string>hdm</string>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.alicehub.pc98-hdi</string>
+      <key>UTTypeDescription</key><string>PC-98 Hard Disk Image</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.data</string>
+        <string>public.disk-image</string>
+      </array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key><string>hdi</string>
       </dict>
     </dict>
     <dict>

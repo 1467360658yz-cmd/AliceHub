@@ -187,7 +187,7 @@ public class FukeiPc98FloppyTest {
     @Test
     public void fukeiCatalogMetadataAliasesAndClassificationWork() throws Exception {
         List<String> order = GameCatalog.builtInSelectOrder();
-        assertEquals(171, order.size());
+        assertEquals(173, order.size());
         assertTrue(order.contains(GameCatalog.ID_FUKEI));
 
         GameDescriptor desc = GameCatalog.INSTANCE.descriptorForWithResolver(GameCatalog.ID_FUKEI, null, resId -> "fukei");
@@ -291,5 +291,214 @@ public class FukeiPc98FloppyTest {
         } catch (java.io.IOException expected) {
             assertTrue(expected.getMessage().contains("Invalid starting cluster"));
         }
+    }
+
+    /** Builds a synthetic raw headerless PC-98 2HD .hdm floppy image (1,261,568 bytes). */
+    private static byte[] buildSyntheticHdm(byte[] adiskData, byte[] acgData) {
+        final int bps = 1024;
+        final int totSectors = 1232;
+        byte[] raw = new byte[bps * totSectors];
+        raw[0] = (byte) 0xEB;
+        raw[1] = 0x1C;
+        raw[2] = (byte) 0x90;
+        System.arraycopy("NEC 2.00".getBytes(StandardCharsets.US_ASCII), 0, raw, 3, 8);
+        ByteBuffer bpb = ByteBuffer.wrap(raw, 11, 20).order(ByteOrder.LITTLE_ENDIAN);
+        bpb.putShort((short) bps);        // +11 bps
+        bpb.put((byte) 1);                // +13 spc
+        bpb.putShort((short) 1);          // +14 rsv
+        bpb.put((byte) 2);                // +16 nfats
+        bpb.putShort((short) 192);        // +17 rootEnt
+        bpb.putShort((short) totSectors); // +19 tot16
+        bpb.put((byte) 0xFE);             // +21 media
+        bpb.putShort((short) 2);          // +22 spf
+        bpb.putShort((short) 8);          // +24 spt
+        bpb.putShort((short) 2);          // +26 heads
+
+        int fatOff = bps;
+        int rootOff = 5 * bps;
+        int dataOff = 11 * bps;
+        raw[fatOff] = (byte) 0xFE;
+        raw[fatOff + 1] = (byte) 0xFF;
+        raw[fatOff + 2] = (byte) 0xFF;
+        setFat12(raw, fatOff, 2, 0xFFF);
+        setFat12(raw, fatOff, 3, 0xFFF);
+        setFat12(raw, fatOff, 4, 0xFFF);
+
+        writeDirEntry(raw, rootOff, "COMMAND", "COM", 0x20, 2, 16);
+        writeDirEntry(raw, rootOff + 32, "ADISK", "DAT", 0x20, 3, adiskData.length);
+        writeDirEntry(raw, rootOff + 64, "ACG", "DAT", 0x20, 4, acgData.length);
+        System.arraycopy(adiskData, 0, raw, dataOff + (3 - 2) * bps, adiskData.length);
+        System.arraycopy(acgData, 0, raw, dataOff + (4 - 2) * bps, acgData.length);
+        return raw;
+    }
+
+    /** Builds a synthetic Anex86 .hdi hard disk image with a PC-98 partition table at sector 1. */
+    private static byte[] buildSyntheticPartitionedHdi(byte[] adiskData, byte[] acgData) {
+        final int hdrSize = 4096;
+        final int secSize = 512;
+        final int spt = 17;
+        final int heads = 4;
+        final int cyls = 40;
+        final int hddSize = secSize * spt * heads * cyls;
+        byte[] hdi = new byte[hdrSize + hddSize];
+        ByteBuffer hdr = ByteBuffer.wrap(hdi, 0, 32).order(ByteOrder.LITTLE_ENDIAN);
+        hdr.putInt(0);        // zero
+        hdr.putInt(5);        // hddType
+        hdr.putInt(hdrSize);
+        hdr.putInt(hddSize);
+        hdr.putInt(secSize);
+        hdr.putInt(spt);
+        hdr.putInt(heads);
+        hdr.putInt(cyls);
+
+        // PC-98 partition entry 0 at headerSize + secSize: starts at cylinder 1, head 0, sector 0 (LBA 68)
+        int ptOff = hdrSize + secSize;
+        hdi[ptOff] = 0x20;              // mid (MS-DOS)
+        hdi[ptOff + 1] = (byte) 0x81;   // sid (active)
+        hdi[ptOff + 8] = 0;             // st_s
+        hdi[ptOff + 9] = 0;             // st_h
+        hdi[ptOff + 10] = 1;            // st_c lo
+        hdi[ptOff + 11] = 0;            // st_c hi
+        int startLba = 1 * heads * spt; // 68
+        int partOff = hdrSize + startLba * secSize;
+
+        final int bps = 1024;
+        final int spc = 2;
+        final int totSectors = 1000;
+        hdi[partOff] = (byte) 0xEB;
+        hdi[partOff + 1] = 0x45;
+        hdi[partOff + 2] = (byte) 0x90;
+        ByteBuffer bpb = ByteBuffer.wrap(hdi, partOff + 11, 20).order(ByteOrder.LITTLE_ENDIAN);
+        bpb.putShort((short) bps);        // +11 bps
+        bpb.put((byte) spc);              // +13 spc
+        bpb.putShort((short) 1);          // +14 rsv
+        bpb.put((byte) 2);                // +16 nfats
+        bpb.putShort((short) 512);        // +17 rootEnt
+        bpb.putShort((short) totSectors); // +19 tot16
+        bpb.put((byte) 0xF8);             // +21 media
+        bpb.putShort((short) 4);          // +22 spf
+
+        int fatOff = partOff + bps;
+        int rootOff = partOff + (1 + 2 * 4) * bps;
+        int dataOff = rootOff + (512 * 32);
+        hdi[fatOff] = (byte) 0xFE;
+        hdi[fatOff + 1] = (byte) 0xFF;
+        hdi[fatOff + 2] = (byte) 0xFF;
+        setFat12(hdi, fatOff, 2, 0xFFF);
+        setFat12(hdi, fatOff, 3, 0xFFF);
+        setFat12(hdi, fatOff, 4, 0xFFF);
+
+        writeDirEntry(hdi, rootOff, "DBLSPACE", "BIN", 0x27, 2, 64);
+        writeDirEntry(hdi, rootOff + 32, "ADISK", "DAT", 0x20, 3, adiskData.length);
+        writeDirEntry(hdi, rootOff + 64, "ACG", "DAT", 0x20, 4, acgData.length);
+        int clusterBytes = spc * bps;
+        System.arraycopy(adiskData, 0, hdi, dataOff + (3 - 2) * clusterBytes, adiskData.length);
+        System.arraycopy(acgData, 0, hdi, dataOff + (4 - 2) * clusterBytes, acgData.length);
+        return hdi;
+    }
+
+    @Test
+    public void bunkasaiAndNingyoCatalogMetadataAliasesAndCrcClassificationWork() throws Exception {
+        List<String> order = GameCatalog.builtInSelectOrder();
+        assertEquals(173, order.size());
+        assertTrue(order.contains(GameCatalog.ID_BUNKASAI));
+        assertTrue(order.contains(GameCatalog.ID_NINGYO));
+
+        // Bunkasai descriptor, sort info, aliases, and Rance III Option Set disambiguation
+        GameDescriptor bunkasaiDesc = GameCatalog.INSTANCE.descriptorForWithResolver(GameCatalog.ID_BUNKASAI, null, resId -> "bunkasai");
+        assertEquals("AbunaiBunkasai", bunkasaiDesc.getDefaultDirName());
+        assertFalse(bunkasaiDesc.getSupportsOnlineBaseInstall());
+        assertFalse(bunkasaiDesc.getHasChinese());
+        assertTrue(GameModifierBridge.INSTANCE.isNonModifierBuiltInGameDir(null, bunkasaiDesc.getDefaultDirName(), null));
+        GameSortInfo bunkasaiSort = GameSortMetadata.INSTANCE.forGame(GameCatalog.ID_BUNKASAI);
+        assertNotNull(bunkasaiSort);
+        assertEquals("1992-02-10", bunkasaiSort.getReleaseDate());
+        assertNull(bunkasaiSort.getRating());
+
+        assertTrue(GameCatalog.INSTANCE.isBunkasaiAlias("Abunai Bunkasai Zenya"));
+        assertTrue(GameCatalog.INSTANCE.isBunkasaiAlias("あぶない文化祭前夜"));
+        assertTrue(GameCatalog.INSTANCE.isBunkasaiAlias("危险的文化祭前夜"));
+        assertTrue(GameCatalog.INSTANCE.isBunkasaiAlias("Rance III (Option Set) (Abunai Bunkasai Zenya)"));
+        assertFalse(GameCatalog.INSTANCE.isRance3ClassicAlias("Rance III (Option Set) (Abunai Bunkasai Zenya)"));
+
+        File bunkasaiDir = tmp.newFolder("OpaqueBunkasai");
+        Files.write(new File(bunkasaiDir, "ADISK.DAT").toPath(), make256BytesWithCrc32(0xc80f99b8L));
+        Files.write(new File(bunkasaiDir, "ACG.DAT").toPath(), new byte[32]);
+        assertEquals(GameCatalog.ID_BUNKASAI, GameCatalog.INSTANCE.classifyDirectory(bunkasaiDir, "OpaqueBunkasai", null, "OpaqueBunkasai"));
+
+        // Ningyo descriptor, sort info, aliases, and both CD (0xd491e7ab) & PC-9801 (0x00b218b3) CRCs
+        GameDescriptor ningyoDesc = GameCatalog.INSTANCE.descriptorForWithResolver(GameCatalog.ID_NINGYO, null, resId -> "ningyo");
+        assertEquals("NingyoTsutako", ningyoDesc.getDefaultDirName());
+        assertFalse(ningyoDesc.getSupportsOnlineBaseInstall());
+        assertFalse(ningyoDesc.getHasChinese());
+        assertTrue(GameModifierBridge.INSTANCE.isNonModifierBuiltInGameDir(null, ningyoDesc.getDefaultDirName(), null));
+        GameSortInfo ningyoSort = GameSortMetadata.INSTANCE.forGame(GameCatalog.ID_NINGYO);
+        assertNotNull(ningyoSort);
+        assertEquals("1996-10-01", ningyoSort.getReleaseDate());
+        assertNull(ningyoSort.getRating());
+
+        assertTrue(GameCatalog.INSTANCE.isNingyoAlias("Ningyo -Tsutako-"));
+        assertTrue(GameCatalog.INSTANCE.isNingyoAlias("人魚－蘿子－"));
+        assertTrue(GameCatalog.INSTANCE.isNingyoAlias("人鱼 -萝子-"));
+        assertFalse(GameCatalog.INSTANCE.isNingyoAlias("Ningen Gari"));
+
+        File ningyoPc98Dir = tmp.newFolder("OpaqueNingyoPc98");
+        Files.write(new File(ningyoPc98Dir, "ADISK.DAT").toPath(), make256BytesWithCrc32(0x00b218b3L));
+        Files.write(new File(ningyoPc98Dir, "ACG.DAT").toPath(), new byte[32]);
+        assertEquals(GameCatalog.ID_NINGYO, GameCatalog.INSTANCE.classifyDirectory(ningyoPc98Dir, "OpaqueNingyoPc98", null, "OpaqueNingyoPc98"));
+
+        File ningyoCdDir = tmp.newFolder("OpaqueNingyoCd");
+        Files.write(new File(ningyoCdDir, "ADISK.DAT").toPath(), make256BytesWithCrc32(0xd491e7abL));
+        Files.write(new File(ningyoCdDir, "ACG.DAT").toPath(), new byte[32]);
+        assertEquals(GameCatalog.ID_NINGYO, GameCatalog.INSTANCE.classifyDirectory(ningyoCdDir, "OpaqueNingyoCd", null, "OpaqueNingyoCd"));
+    }
+
+    @Test
+    public void pc98ExtractorSupportsRawHdmAndPartitionedHdiAndRejectsNonFat() throws Exception {
+        // 1. Raw headerless .hdm (Abunai Bunkasai Zenya)
+        byte[] bunkasaiAdisk = make256BytesWithCrc32(0xc80f99b8L);
+        byte[] bunkasaiAcg = "BUNKASAI_VSP_DATA".getBytes(StandardCharsets.US_ASCII);
+        File hdmFile = tmp.newFile("AbunaiBunkasai.hdm");
+        Files.write(hdmFile.toPath(), buildSyntheticHdm(bunkasaiAdisk, bunkasaiAcg));
+
+        assertTrue(ArchiveExtractor.INSTANCE.isSupportedArchiveName("AbunaiBunkasai.hdm"));
+        assertTrue(Pc98FloppyExtractor.INSTANCE.isFdiName("AbunaiBunkasai.hdm"));
+        assertTrue(Pc98FloppyExtractor.INSTANCE.isFdiFile(hdmFile));
+        assertTrue(Pc98FloppyExtractor.INSTANCE.containsGameRoot(hdmFile, null, GameCatalog.ID_BUNKASAI));
+        assertFalse(Pc98FloppyExtractor.INSTANCE.containsGameRoot(hdmFile, null, GameCatalog.ID_NINGYO));
+
+        File hdmOut = tmp.newFolder("hdm_out");
+        assertEquals(2, Pc98FloppyExtractor.INSTANCE.extractFileToDirectory(hdmFile, hdmOut, rel -> false, false, null, null, null));
+        assertFalse("COMMAND.COM should be skipped", new File(hdmOut, "COMMAND.COM").exists());
+        assertArrayEquals(bunkasaiAdisk, Files.readAllBytes(new File(hdmOut, "ADISK.DAT").toPath()));
+        assertArrayEquals(bunkasaiAcg, Files.readAllBytes(new File(hdmOut, "ACG.DAT").toPath()));
+
+        // 2. Partitioned Anex86 .hdi (Ningyo -Tsutako- PC-9801)
+        byte[] ningyoAdisk = make256BytesWithCrc32(0x00b218b3L);
+        byte[] ningyoAcg = "NINGYO_VSP_DATA".getBytes(StandardCharsets.US_ASCII);
+        File hdiFile = tmp.newFile("Ningyo.hdi");
+        Files.write(hdiFile.toPath(), buildSyntheticPartitionedHdi(ningyoAdisk, ningyoAcg));
+
+        assertTrue(ArchiveExtractor.INSTANCE.isSupportedArchiveName("Ningyo.hdi"));
+        assertTrue(Pc98FloppyExtractor.INSTANCE.isFdiName("Ningyo.hdi"));
+        assertTrue(Pc98FloppyExtractor.INSTANCE.isFdiFile(hdiFile));
+        assertTrue(Pc98FloppyExtractor.INSTANCE.containsGameRoot(hdiFile, null, GameCatalog.ID_NINGYO));
+        assertFalse(Pc98FloppyExtractor.INSTANCE.containsGameRoot(hdiFile, null, GameCatalog.ID_BUNKASAI));
+
+        File hdiOut = tmp.newFolder("hdi_out");
+        assertEquals(2, Pc98FloppyExtractor.INSTANCE.extractFileToDirectory(hdiFile, hdiOut, rel -> false, false, null, null, null));
+        assertFalse("DBLSPACE.BIN should be skipped", new File(hdiOut, "DBLSPACE.BIN").exists());
+        assertArrayEquals(ningyoAdisk, Files.readAllBytes(new File(hdiOut, "ADISK.DAT").toPath()));
+        assertArrayEquals(ningyoAcg, Files.readAllBytes(new File(hdiOut, "ACG.DAT").toPath()));
+
+        // 3. Random / ZIP-header binary must NOT be falsely recognized as a raw .hdm
+        File fakeZip = tmp.newFile("not_a_disk.bin");
+        byte[] zipBytes = new byte[4096];
+        zipBytes[0] = 'P';
+        zipBytes[1] = 'K';
+        zipBytes[2] = 3;
+        zipBytes[3] = 4;
+        Files.write(fakeZip.toPath(), zipBytes);
+        assertFalse(Pc98FloppyExtractor.INSTANCE.isFdiFile(fakeZip));
     }
 }

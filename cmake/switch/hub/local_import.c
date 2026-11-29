@@ -373,7 +373,7 @@ static bool unpack(const char *source, const char *dest, const ImportCallbacks *
 {
     if (import_suffix(source, ".zip")) return import_zip(source, dest, cb);
     if (import_suffix(source, ".iso") || import_suffix(source, ".mdf")) return import_iso(source, dest, cb);
-    if (import_suffix(source, ".fdi")) return import_fdi(source, dest, cb);
+    if (import_is_pc98_image(source)) return import_fdi(source, dest, cb);
     return false;
 }
 
@@ -451,7 +451,7 @@ static bool find_images(const char *dir, DiscImage *images, size_t *count, unsig
                 break;
             }
         } else if (S_ISREG(st.st_mode) &&
-                   (import_suffix(name, ".iso") || import_suffix(name, ".mdf") || import_suffix(name, ".fdi"))) {
+                   (import_suffix(name, ".iso") || import_suffix(name, ".mdf") || import_is_pc98_image(name))) {
             char stem[HUB_NAME_SIZE], key[HUB_NAME_SIZE];
             unsigned number;
             snprintf(stem, sizeof(stem), "%.*s", (int)strlen(name) - 4, name);
@@ -493,7 +493,7 @@ static bool extract_images(const char *search, const char *images_dir, const Imp
             }
             ok = import_leaf(image->name) && import_path(path, images_dir, image->name) &&
                  !mkdir(path, 0777) &&
-                 (import_suffix(image->path, ".fdi") ? import_fdi(image->path, path, cb)
+                 (import_is_pc98_image(image->path) ? import_fdi(image->path, path, cb)
                                                     : import_iso(image->path, path, cb));
         }
     }
@@ -697,7 +697,7 @@ bool hub_local_import(const char *root, const char *source, const ImportCallback
     char set[HUB_NAME_SIZE], image_parent[HUB_PATH_SIZE];
     unsigned number;
     bool direct_set = false;
-    if (!folder && (import_suffix(source, ".iso") || import_suffix(source, ".mdf") || import_suffix(source, ".fdi")) &&
+    if (!folder && (import_suffix(source, ".iso") || import_suffix(source, ".mdf") || import_is_pc98_image(source)) &&
         import_leaf(leaf(source))) {
         const char *base = leaf(source);
         char stem[HUB_NAME_SIZE];
@@ -774,7 +774,7 @@ bool hub_local_import(const char *root, const char *source, const ImportCallback
         goto done;
     if (primary.markers.engine == HUB_SYSTEM3) {
         copy_companion_pc98_font(folder ? source : work, payload, 0, 4, cb);
-        if (!folder && import_suffix(source, ".fdi")) {
+        if (!folder && import_is_pc98_image(source)) {
             const char *base = leaf(source);
             char source_parent[HUB_PATH_SIZE];
             int n = base == source ? snprintf(source_parent, sizeof(source_parent), ".")

@@ -1957,6 +1957,8 @@ class GameList(activity: Activity) {
                 classifiedId == GameCatalog.ID_DPSSG3SHINKON -> "DpsSg3Shinkon"
                 classifiedId == GameCatalog.ID_DPSSG3SOTSUGYOU -> "DpsSg3Sotsugyou"
                 classifiedId == GameCatalog.ID_FUKEI -> "FukeiSanVX"
+                classifiedId == GameCatalog.ID_BUNKASAI -> "AbunaiBunkasai"
+                classifiedId == GameCatalog.ID_NINGYO -> "NingyoTsutako"
                 classifiedId == GameCatalog.ID_RANCE5D -> "Rance5D"
                 classifiedId == GameCatalog.ID_RANCE06 -> "Rance06"
                 classifiedId == GameCatalog.ID_GALZOO -> "GALZOO"

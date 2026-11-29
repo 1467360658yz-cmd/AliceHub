@@ -402,3 +402,93 @@ int main(int argc, char **argv)
         corrupt_path = self.sd / "corrupt_zero_cluster.fdi"
         corrupt_path.write_bytes(bytes(corrupt))
         self.run_import(corrupt_path, result=1)
+
+    def test_pc98_hdm_and_partitioned_hdi_import(self):
+        import struct
+        # 1. Raw headerless PC-98 2HD .hdm inside ZIP (Bunkasai pattern)
+        bps = 1024
+        tot_secs = 1232
+        hdm = bytearray(bps * tot_secs)
+        hdm[0:11] = b"\xeb\x1c\x90NEC 2.00"
+        struct.pack_into("<HBHBHHBHHH", hdm, 11, bps, 1, 1, 2, 192, tot_secs, 0xFE, 2, 8, 2)
+        fat_off = bps
+        root_off = 5 * bps
+        data_off = 11 * bps
+        hdm[fat_off:fat_off + 3] = b"\xfe\xff\xff"
+
+        def set_fat12(buf, foff, c, val):
+            off = foff + (c * 3) // 2
+            cur = buf[off] | (buf[off + 1] << 8)
+            cur = ((cur & 0x000F) | ((val & 0x0FFF) << 4)) if (c & 1) else ((cur & 0xF000) | (val & 0x0FFF))
+            buf[off] = cur & 0xFF
+            buf[off + 1] = (cur >> 8) & 0xFF
+
+        def dir_ent(buf, off, name8, ext3, attr, clus, size):
+            buf[off:off + 8] = name8.ljust(8, b" ")
+            buf[off + 8:off + 11] = ext3.ljust(3, b" ")
+            buf[off + 11] = attr
+            struct.pack_into("<HI", buf, off + 26, clus, size)
+
+        adisk_b = struct.pack("<HH", 2, 3) + b"BUNKASAI" + b"\x00" * 1012
+        acg_b = b"BUNKASAI_CG" + b"\x00" * 21
+        for c in (2, 3, 4):
+            set_fat12(hdm, fat_off, c, 0xFFF)
+        dir_ent(hdm, root_off, b"COMMAND", b"COM", 0x20, 2, 16)
+        dir_ent(hdm, root_off + 32, b"ADISK", b"DAT", 0x20, 3, len(adisk_b))
+        dir_ent(hdm, root_off + 64, b"ACG", b"DAT", 0x20, 4, len(acg_b))
+        hdm[data_off + (3 - 2) * bps:data_off + (3 - 2) * bps + len(adisk_b)] = adisk_b
+        hdm[data_off + (4 - 2) * bps:data_off + (4 - 2) * bps + len(acg_b)] = acg_b
+
+        hdm_zip = self.sd / "AbunaiBunkasai.zip"
+        with zipfile.ZipFile(hdm_zip, "w") as archive:
+            archive.writestr("AbunaiBunkasai.hdm", bytes(hdm))
+        self.assertEqual(self.run_import(hdm_zip), "local:system3:AbunaiBunkasai")
+        b_inst = self.library / "system3/games/AbunaiBunkasai"
+        self.assertEqual((b_inst / "ADISK.DAT").read_bytes(), adisk_b)
+        self.assertEqual((b_inst / "ACG.DAT").read_bytes(), acg_b)
+        self.assertFalse((b_inst / "COMMAND.COM").exists())
+
+        # 2. Partitioned Anex86 .hdi directly (Ningyo PC-9801 pattern)
+        hdr_size = 4096
+        sec_size = 512
+        spt = 17
+        heads = 4
+        cyls = 40
+        hdd_size = sec_size * spt * heads * cyls
+        hdi = bytearray(hdr_size + hdd_size)
+        struct.pack_into("<8I", hdi, 0, 0, 5, hdr_size, hdd_size, sec_size, spt, heads, cyls)
+        pt_off = hdr_size + sec_size
+        hdi[pt_off] = 0x20
+        hdi[pt_off + 1] = 0x81
+        hdi[pt_off + 8] = 0
+        hdi[pt_off + 9] = 0
+        struct.pack_into("<H", hdi, pt_off + 10, 1)
+        part_off = hdr_size + (1 * heads * spt) * sec_size
+        hdi[part_off:part_off + 3] = b"\xeb\x45\x90"
+        struct.pack_into("<HBHBHHBH", hdi, part_off + 11, 1024, 2, 1, 2, 512, 1000, 0xF8, 4)
+        p_fat = part_off + 1024
+        p_root = part_off + 9 * 1024
+        p_data = p_root + 512 * 32
+        hdi[p_fat:p_fat + 3] = b"\xfe\xff\xff"
+        adisk_n = struct.pack("<HH", 2, 3) + b"NINGYO98" + b"\x00" * 1012
+        acg_n = b"NINGYO_CG" + b"\x00" * 23
+        for c in (2, 3, 4):
+            set_fat12(hdi, p_fat, c, 0xFFF)
+        dir_ent(hdi, p_root, b"DBLSPACE", b"BIN", 0x27, 2, 32)
+        dir_ent(hdi, p_root + 32, b"ADISK", b"DAT", 0x20, 3, len(adisk_n))
+        dir_ent(hdi, p_root + 64, b"ACG", b"DAT", 0x20, 4, len(acg_n))
+        hdi[p_data + (3 - 2) * 2048:p_data + (3 - 2) * 2048 + len(adisk_n)] = adisk_n
+        hdi[p_data + (4 - 2) * 2048:p_data + (4 - 2) * 2048 + len(acg_n)] = acg_n
+
+        hdi_path = self.sd / "NingyoTsutako.hdi"
+        hdi_path.write_bytes(bytes(hdi))
+        self.assertEqual(self.run_import(hdi_path), "local:system3:NingyoTsutako")
+        n_inst = self.library / "system3/games/NingyoTsutako"
+        self.assertEqual((n_inst / "ADISK.DAT").read_bytes(), adisk_n)
+        self.assertEqual((n_inst / "ACG.DAT").read_bytes(), acg_n)
+        self.assertFalse((n_inst / "DBLSPACE.BIN").exists())
+
+        # 3. Non-FAT garbage named .hdm must fail cleanly
+        bad_hdm = self.sd / "not_a_disk.hdm"
+        bad_hdm.write_bytes(b"PK\x03\x04" + b"\x00" * 4092)
+        self.run_import(bad_hdm, result=1)

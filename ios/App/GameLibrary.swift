@@ -319,6 +319,8 @@ final class GameLibrary: ObservableObject {
         ("crescent", ["crescentmoongirl", "crescentmoon", "クレセントムーン", "新月少女"]),
         ("tengu", ["abunaitengu", "あぶないてんぐ", "あぶない天狗", "危险的天狗", "危險的天狗"]),
         ("fukei", ["fukeisanvx", "fukeisan", "fukei", "婦警さんvx", "婦警さん", "妇警小姐vx", "妇警小姐", "女警小姐vx", "女警小姐", "女警vx"]),
+        ("bunkasai", ["abunaibunkasai", "bunkasaizenya", "bunkasai", "あぶない文化祭", "あぶないぶんかさい", "文化祭前夜", "危险的文化祭", "危險的文化祭", "危险文化祭", "危險文化祭"]),
+        ("ningyo", ["ningyotsutako", "ningyo", "tsutako", "人魚蘿子", "人魚-蘿子-", "人魚－蘿子－", "人鱼萝子", "人鱼-萝子-", "人鱼－萝子－"]),
         ("nisenaguri", ["nisenaguri", "にせなぐり", "偽殴打", "伪殴打"]),
         ("carol", ["キャロル", "聖なる鐘が響く夜", "卡萝尔", "圣钟鸣响之夜"]),
         ("othellot", ["othellot", "おせろっと", "黑白棋娘"]),
@@ -620,6 +622,8 @@ final class GameLibrary: ObservableObject {
         let crescent = engine == .legacySystem3 && (legacyId == "crescent" || (legacyId == nil && adiskCrc == 0x42351f2c))
         let tengu = engine == .legacySystem3 && ((legacyId == "tengu" || legacyId == "abunai_tengu") || (legacyId == nil && adiskCrc == 0xc942ff58))
         let fukei = engine == .legacySystem3 && (legacyId == "fukei" || (legacyId == nil && adiskCrc == 0x026de326))
+        let bunkasai = engine == .legacySystem3 && ((legacyId == "bunkasai" || legacyId == "abunai_bunkasai") || (legacyId == nil && adiskCrc == 0xc80f99b8))
+        let ningyo = engine == .legacySystem3 && ((legacyId == "ningyo" || legacyId == "ningyo_pc98" || legacyId == "ningyo_tsutako") || (legacyId == nil && (adiskCrc == 0xd491e7ab || adiskCrc == 0x00b218b3)))
         let dps = engine == .legacySystem3 && (legacyId == "dps" || (legacyId == nil && adiskCrc == 0x69ea4865))
         let sdpsTono = engine == .legacySystem3 && ((legacyId == "sdps_tono" || legacyId == "sdpstono") || (legacyId == nil && adiskCrc == 0xc7a20cdf && bdiskCrc == 0xbb1edff1))
         let sdpsKaizoku = engine == .legacySystem3 && ((legacyId == "sdps_kaizoku" || legacyId == "sdpskaizoku") || (legacyId == nil && adiskCrc == 0xc7a20cdf && bdiskCrc == 0xf81829e3))
@@ -668,6 +672,8 @@ final class GameLibrary: ObservableObject {
         else if crescent { displayName = "新月少女" }
         else if tengu { displayName = "危险的天狗传说" }
         else if fukei { displayName = "妇警小姐VX" }
+        else if bunkasai { displayName = "危险的文化祭前夜" }
+        else if ningyo { displayName = "人鱼 -萝子-" }
         else if dps { displayName = "D.P.S. 梦幻程序系统" }
         else if sdpsTono { displayName = "Super D.P.S 远野之森" }
         else if sdpsKaizoku { displayName = "Super D.P.S 欢乐海盗生涯" }
@@ -720,6 +726,8 @@ final class GameLibrary: ObservableObject {
         let isDpsDir = engine == .legacySystem3 && dirLower == "dps"
         let isTenguDir = engine == .legacySystem3 && dirLower == "tengu"
         let isFukeiDir = engine == .legacySystem3 && (dirLower == "fukei" || dirLower == "fukeisanvx")
+        let isBunkasaiDir = engine == .legacySystem3 && (dirLower == "bunkasai" || dirLower == "abunaibunkasai")
+        let isNingyoDir = engine == .legacySystem3 && (dirLower == "ningyo" || dirLower == "ningyotsutako")
 
         let detectedArtworkID: String?
         if isRance10 { detectedArtworkID = "rance10" }
@@ -747,6 +755,8 @@ final class GameLibrary: ObservableObject {
         else if crescent { detectedArtworkID = "crescent" }
         else if tengu { detectedArtworkID = "tengu" }
         else if fukei { detectedArtworkID = "fukei" }
+        else if bunkasai { detectedArtworkID = "bunkasai" }
+        else if ningyo { detectedArtworkID = "ningyo" }
         else if dps { detectedArtworkID = "dps" }
         else if sdpsTono { detectedArtworkID = "sdpstono" }
         else if sdpsKaizoku { detectedArtworkID = "sdpskaizoku" }
@@ -775,6 +785,8 @@ final class GameLibrary: ObservableObject {
         else if isDpsDir { detectedArtworkID = "dps" }
         else if isTenguDir { detectedArtworkID = "tengu" }
         else if isFukeiDir { detectedArtworkID = "fukei" }
+        else if isBunkasaiDir { detectedArtworkID = "bunkasai" }
+        else if isNingyoDir { detectedArtworkID = "ningyo" }
         else { detectedArtworkID = nil }
 
         let artworkKey: String?

@@ -22,7 +22,7 @@ enum ArchiveExtractor {
     private static let cp932 = CFStringConvertEncodingToNSStringEncoding(CFStringConvertWindowsCodepageToEncoding(932))
 
     static func isSupportedArchiveName(_ name: String) -> Bool {
-        [".zip", ".rar", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".iso", ".mdf", ".fdi"]
+        [".zip", ".rar", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".iso", ".mdf", ".fdi", ".hdm", ".hdi"]
             .contains { name.lowercased().hasSuffix($0) }
     }
 

@@ -418,6 +418,8 @@
     <string name="game_dpssg3shinkon_title">D.P.S. SG set3 - Shinkon-san Monogatari</string>
     <string name="game_dpssg3sotsugyou_title">D.P.S. SG set3 - Sotsugyou</string>
     <string name="game_fukei_title">Fukei-san VX</string>
+    <string name="game_bunkasai_title">Abunai Bunkasai Zenya</string>
+    <string name="game_ningyo_title">Ningyo -Tsutako-</string>
     <string name="game_status_not_installed">Not Installed</string>
     <string name="game_status_installed">Installed</string>
     <string name="game_translation_cn">Chinese</string>

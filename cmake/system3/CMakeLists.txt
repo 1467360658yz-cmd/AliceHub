@@ -27,6 +27,7 @@ set(src "${system3_source_SOURCE_DIR}/src")
 file(GLOB vm_sources "${src}/sys/*.cpp")
 list(REMOVE_ITEM vm_sources
   "${src}/sys/mako_midi.cpp"
+  "${src}/sys/game_id.cpp"
   "${src}/sys/scenario.cpp"
   "${src}/sys/msgskip.cpp"
   "${src}/sys/nact_sys1.cpp"
@@ -46,6 +47,23 @@ function(alicehub_patch_replace var orig repl desc)
   endif()
   set(${var} "${_after}" PARENT_SCOPE)
 endfunction()
+
+# --- Patch sys/game_id.cpp (register PC-9801 Ningyo -Tsutako- CRC32) ---
+set(orig_game_id_cpp "${src}/sys/game_id.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_game_id_cpp}")
+file(READ "${orig_game_id_cpp}" patched_game_id_cpp)
+alicehub_patch_replace(patched_game_id_cpp
+  [=[#define CRC32_NINGYO		0xd491e7ab	// 人魚 -蘿子-]=]
+  [=[#define CRC32_NINGYO		0xd491e7ab	// 人魚 -蘿子-
+#define CRC32_NINGYO_PC98	0x00b218b3	// 人魚 -蘿子- (PC-9801)]=]
+  "GameId CRC32_NINGYO_PC98 define")
+alicehub_patch_replace(patched_game_id_cpp
+  [=[	{GameId::NINGYO, "ningyo", 3, "人魚 -蘿子-", JAPANESE, CRC32_NINGYO},]=]
+  [=[	{GameId::NINGYO, "ningyo", 3, "人魚 -蘿子-", JAPANESE, CRC32_NINGYO},
+	{GameId::NINGYO, "ningyo_pc98", 3, "人魚 -蘿子-", JAPANESE, CRC32_NINGYO_PC98},]=]
+  "GameId CRC32_NINGYO_PC98 table entry")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/game_id.cpp" CONTENT "${patched_game_id_cpp}" @ONLY)
+list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/game_id.cpp")
 
 # --- Patch fm/makofm.h, fm/makofm.cpp, and copy fm/mako_ymfm.{h,cpp} so #include "makofm.h" picks patched header ---
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fm")

@@ -85,7 +85,7 @@ public class TranslationBadgeTest {
     @Test
     public void builtInCatalogMatchesVerifiedChineseAndRawClassification() {
         List<String> order = GameCatalog.builtInSelectOrder();
-        assertEquals(171, order.size());
+        assertEquals(173, order.size());
         assertEquals(54, EXPECTED_CHINESE_IDS.size());
 
         int cnCount = 0;
@@ -102,7 +102,7 @@ public class TranslationBadgeTest {
             }
         }
         assertEquals(54, cnCount);
-        assertEquals(117, rawCount);
+        assertEquals(119, rawCount);
 
         // Spot-check titles whose raw vs CN status is non-obvious
         assertFalse(GameCatalog.INSTANCE.descriptorForWithResolver(GameCatalog.ID_ESCALAYER, null, r -> "escalayer").getHasChinese());

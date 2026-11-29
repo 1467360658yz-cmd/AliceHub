@@ -323,7 +323,9 @@ private class GameSelectAdapter(
             (desc.id == GameCatalog.ID_DPSSG3RABBIT && GameCatalog.isDpsSg3RabbitAlias(q)) ||
             (desc.id == GameCatalog.ID_DPSSG3SHINKON && GameCatalog.isDpsSg3ShinkonAlias(q)) ||
             (desc.id == GameCatalog.ID_DPSSG3SOTSUGYOU && GameCatalog.isDpsSg3SotsugyouAlias(q)) ||
-            (desc.id == GameCatalog.ID_FUKEI && GameCatalog.isFukeiAlias(q))
+            (desc.id == GameCatalog.ID_FUKEI && GameCatalog.isFukeiAlias(q)) ||
+            (desc.id == GameCatalog.ID_BUNKASAI && GameCatalog.isBunkasaiAlias(q)) ||
+            (desc.id == GameCatalog.ID_NINGYO && GameCatalog.isNingyoAlias(q))
         ) {
             return true
         }
