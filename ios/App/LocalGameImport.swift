@@ -14,7 +14,7 @@ enum LocalGameImport {
         guard let leaf = parts.last else { return false }
         if parts.contains(where: { ["android-port", "savedata", "directx"].contains($0) }) ||
             parts.dropLast().contains(where: { $0.hasPrefix(".") }) ||
-            (leaf.hasPrefix(".") && leaf != ".xsys35rc") {
+            (leaf.hasPrefix(".") && leaf != ".xsys35rc" && leaf != ".xsys4rc") {
             return true
         }
         return ["opensavefolder.exe", "resetconfig.exe", "uninstaller.exe"].contains(leaf) ||
@@ -184,6 +184,7 @@ enum LocalGameImport {
 
     static func stageFolder(_ source: URL, to output: URL) throws {
         var primary: (url: URL, engine: GameEngine, names: Set<String>)?
+        var weakSystem4Candidates = [(url: URL, names: Set<String>)]()
         var sources = [(url: URL, data: Bool, engine: GameEngine?, names: Set<String>)]()
         var patches = [URL]()
         var pending = [(source, 0)]
@@ -195,8 +196,8 @@ enum LocalGameImport {
             let local = Set(children.filter { !directory($0) }.map(leaf))
             let launch = try? GameLibrary.launchInfo(root)
             let engine = launch?.engine
-            if let engine, depth == 0 ||
-                (engine == .system4 && (hasSystem4Root(local) || launch?.target.pathExtension.lowercased() == "ini")) ||
+            let strongSystem4 = engine == .system4 && (hasSystem4Root(local) || launch?.target.pathExtension.lowercased() == "ini")
+            if let engine, depth == 0 || strongSystem4 ||
                 (engine == .system3 && local.contains(where: GameLibrary.isSystem35Scenario)) ||
                 engine == .legacySystem3 {
                 if primary == nil {
@@ -210,6 +211,9 @@ enum LocalGameImport {
                 if engine == .system4 { patches += children.filter { directory($0) && leaf($0) == "patchcn" } }
                 if depth == 0 { break }
             } else {
+                if engine == .system4 && !system4Code(local).isEmpty {
+                    weakSystem4Candidates.append((root, local))
+                }
                 if depth > 0 && isCompanionData(root, names: local) {
                     sources.append((root, true, engine, local))
                 } else if depth > 0 && local.contains(where: { ["ald", "bgi", "alk"].contains(($0 as NSString).pathExtension) }) {
@@ -220,7 +224,64 @@ enum LocalGameImport {
                 }
             }
         }
+        if primary == nil, let first = weakSystem4Candidates.first {
+            primary = (first.url, .system4, first.names)
+        }
+        if primary == nil {
+            let fdiCandidates = try directories(source, forGameDiscovery: true)
+                .flatMap { try entries($0) }
+                .filter { !directory($0) && Pc98FloppyExtractor.isDiskImageExtension($0.pathExtension) }
+                .sorted { $0.path < $1.path }
+            if !fdiCandidates.isEmpty {
+                let scratch = files.temporaryDirectory.appendingPathComponent("alicehub-fdi-folder-\(UUID().uuidString)", isDirectory: true)
+                try files.createDirectory(at: scratch, withIntermediateDirectories: true)
+                defer { try? files.removeItem(at: scratch) }
+                let preferred = fdiCandidates.filter { Pc98FloppyExtractor.containsGameRoot($0) }
+                let ordered = preferred + fdiCandidates.filter { !preferred.contains($0) }
+                var foundRoot: URL?
+                var winningFdi: URL?
+                for fdi in ordered {
+                    let stage = scratch.appendingPathComponent("stage-\(UUID().uuidString)", isDirectory: true)
+                    do {
+                        try ArchiveExtractor.extract(fdi, to: stage, shouldSkip: skipArchive)
+                    } catch ArchiveError.noSpace {
+                        throw ArchiveError.noSpace
+                    } catch {
+                        try? files.removeItem(at: stage)
+                        continue
+                    }
+                    let dirs = try directories(stage, forGameDiscovery: true)
+                    if let root = dirs.first(where: isArchiveGameRoot) ?? dirs.first(where: GameLibrary.isGame) {
+                        foundRoot = root
+                        winningFdi = fdi
+                        break
+                    }
+                    try? files.removeItem(at: stage)
+                }
+                guard let root = foundRoot else { throw LibraryError.notGame }
+                if let winningFdi, (try? GameLibrary.launchInfo(root).engine) == .legacySystem3 {
+                    try mergeSiblingFloppyVolumes(primaryArchive: winningFdi, into: root, work: scratch)
+                }
+                let rules = try LocalImportCleanup(root: root)
+                try merge(root, into: output, exclude: rules.skip)
+                try GameLibrary.normalizeRance06DungeonData(output)
+                if (try? GameLibrary.launchInfo(output).engine) == .legacySystem3 {
+                    Pc98FloppyExtractor.copyCompanionFontIfNeeded(searchRoot: scratch, into: output)
+                    Pc98FloppyExtractor.copyCompanionFontIfNeeded(searchRoot: source, into: output)
+                }
+                guard GameLibrary.isGame(output) else { throw LibraryError.notGame }
+                return
+            }
+        }
         guard let primary else { throw LibraryError.notGame }
+        if primary.engine == .system4 {
+            for candidate in weakSystem4Candidates where candidate.url.path != primary.url.path {
+                if matchesDisc(engine: .system4, names: candidate.names, primaryEngine: primary.engine,
+                               primaryNames: primary.names) {
+                    sources.append((candidate.url, false, .system4, candidate.names))
+                }
+            }
+        }
         let rules = try LocalImportCleanup(root: primary.url)
         if rules.game == .ixseal {
             for patch in patches {
@@ -252,6 +313,9 @@ enum LocalGameImport {
             try mergeInstallData(output, searchRoot: output, all: directories(output), rules: rules)
         }
         try GameLibrary.normalizeRance06DungeonData(output)
+        if primary.engine == .legacySystem3 {
+            Pc98FloppyExtractor.copyCompanionFontIfNeeded(searchRoot: source, into: output)
+        }
         guard GameLibrary.isGame(output) else { throw LibraryError.notGame }
     }
 
@@ -275,9 +339,39 @@ enum LocalGameImport {
         switch launch.engine {
         case .system4:
             guard let local = try? names(url) else { return false }
-            return hasSystem4Root(local) || launch.target.pathExtension.lowercased() == "ini" || !system4Code(local).isEmpty
+            return hasSystem4Root(local) || launch.target.pathExtension.lowercased() == "ini"
         case .system3, .legacySystem3:
             return true
+        }
+    }
+
+    private static func mergeSiblingFloppyVolumes(primaryArchive: URL, into root: URL, work: URL) throws {
+        let dir = primaryArchive.deletingLastPathComponent()
+        let siblings = (try? entries(dir))?.filter {
+            !directory($0) &&
+                Pc98FloppyExtractor.isDiskImageExtension($0.pathExtension) &&
+                $0.standardizedFileURL.path != primaryArchive.standardizedFileURL.path &&
+                !Pc98FloppyExtractor.containsGameRoot($0)
+        } ?? []
+        let allowedExts: Set<String> = ["dat", "bmp", "ini"]
+        for (idx, sibling) in siblings.enumerated() {
+            let sibStage = work.appendingPathComponent("fdi-sibling-\(idx)-\(UUID().uuidString)", isDirectory: true)
+            do {
+                try ArchiveExtractor.extract(sibling, to: sibStage, shouldSkip: skipArchive)
+            } catch ArchiveError.noSpace {
+                throw ArchiveError.noSpace
+            } catch {
+                try? files.removeItem(at: sibStage)
+                continue
+            }
+            defer { try? files.removeItem(at: sibStage) }
+            let sibDirs = (try? directories(sibStage, forGameDiscovery: true)) ?? [sibStage]
+            for sibDir in sibDirs {
+                if let local = try? names(sibDir), local.contains("adisk.dat") { continue }
+                try merge(sibDir, into: root, overwrite: false, move: true, exclude: { name, isDir in
+                    isDir || !allowedExts.contains((name as NSString).pathExtension.lowercased())
+                })
+            }
         }
     }
 
@@ -316,7 +410,8 @@ enum LocalGameImport {
                 $0.size == $1.size ? $0.url.path < $1.url.path : $0.size > $1.size
             }.map(\.url)
             let discs = candidates.filter {
-                ["iso", "mdf"].contains($0.pathExtension.lowercased()) && (try? Iso9660Extractor.containsGameRoot($0)) == true
+                (["iso", "mdf"].contains($0.pathExtension.lowercased()) && (try? Iso9660Extractor.containsGameRoot($0)) == true) ||
+                    (Pc98FloppyExtractor.isDiskImageExtension($0.pathExtension) && Pc98FloppyExtractor.containsGameRoot($0))
             }
             for archive in discs + candidates.filter({ !discs.contains($0) }) {
                 let nested = work.appendingPathComponent("stage-\(UUID().uuidString)")
@@ -328,7 +423,13 @@ enum LocalGameImport {
                     try? files.removeItem(at: nested)
                     continue
                 }
-                if let found = try find(nested, depth: depth + 1) { return found }
+                if let found = try find(nested, depth: depth + 1) {
+                    if Pc98FloppyExtractor.isDiskImageExtension(archive.pathExtension),
+                       (try? GameLibrary.launchInfo(found.0).engine) == .legacySystem3 {
+                        try mergeSiblingFloppyVolumes(primaryArchive: archive, into: found.0, work: work)
+                    }
+                    return found
+                }
                 try files.removeItem(at: nested)
             }
             return nil
@@ -336,10 +437,18 @@ enum LocalGameImport {
         let initial = work.appendingPathComponent("stage0")
         try extract(source, to: initial)
         guard let (root, stage) = try find(initial, depth: 0) else { throw LibraryError.archiveNotGame }
-        let name = root.path == stage.path ? archiveBaseName(source) : root.lastPathComponent
+        let isGeneratedPartition = root.deletingLastPathComponent().standardizedFileURL.path == stage.standardizedFileURL.path &&
+            isGeneratedPartitionDir(root.lastPathComponent)
+        let name = (root.path == stage.path || isGeneratedPartition) ? archiveBaseName(source) : root.lastPathComponent
         try finishArchive(root, work: work)
         guard GameLibrary.isGame(root) else { throw LibraryError.archiveNotGame }
         return (root, name)
+    }
+
+    private static func isGeneratedPartitionDir(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        guard lower.hasPrefix("part"), lower.count > 4 else { return false }
+        return lower.dropFirst(4).allSatisfy { $0.isASCII && $0.isNumber }
     }
 
     private static func finishArchive(_ root: URL, work: URL) throws {
@@ -365,7 +474,7 @@ enum LocalGameImport {
                 })
             }
         }
-        let ain = try names(root).sorted().first { $0.hasSuffix(".ain") }
+        let ains = Set(try names(root).filter { $0.hasSuffix(".ain") && $0 != "system39.ain" })
         let gameDepth = root.resolvingSymlinksInPath().pathComponents.count
         for patch in all where leaf(patch) == "commonfiles" {
             let inGame = contains(patch, in: root)
@@ -373,7 +482,8 @@ enum LocalGameImport {
                 .dropFirst(gameDepth).map { $0.lowercased() }
             if inGame && patchPath != ["updatefiles", "files", "commonfiles"] { continue }
             let local = try names(patch)
-            if let ain, local.contains(where: { $0.hasSuffix(".ain") }), !local.contains(ain) { continue }
+            let patchAins = local.filter { $0.hasSuffix(".ain") && $0 != "system39.ain" }
+            if !ains.isEmpty && !patchAins.isEmpty && ains.isDisjoint(with: patchAins) { continue }
             try merge(patch, into: root, overwrite: true, exclude: { relative, _ in
                 inGame && patchPath.starts(with: relative.lowercased().split(separator: "/").map(String.init))
             })
@@ -388,6 +498,9 @@ enum LocalGameImport {
             }
         }
         try GameLibrary.normalizeRance06DungeonData(root)
+        if (try? GameLibrary.launchInfo(root).engine) == .legacySystem3 {
+            Pc98FloppyExtractor.copyCompanionFontIfNeeded(searchRoot: work, into: root)
+        }
         try prune(root, rules: LocalImportCleanup(root: root))
     }
 

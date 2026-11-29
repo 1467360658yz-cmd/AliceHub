@@ -153,7 +153,7 @@ struct HubSettingsView: View {
     }
 }
 
-private struct SyncFolderPicker: UIViewControllerRepresentable {
+struct SyncFolderPicker: UIViewControllerRepresentable {
     let picked: (URL?) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(picked: picked) }
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {

@@ -416,6 +416,9 @@
     <string name="game_dpssg3rabbit_title">D.P.S. SG set3 －Rabbit P4P－</string>
     <string name="game_dpssg3shinkon_title">D.P.S. SG set3 －しんこんさんものがたり－</string>
     <string name="game_dpssg3sotsugyou_title">D.P.S. SG set3 －卒業－</string>
+    <string name="game_fukei_title">婦警さんVX</string>
+    <string name="game_bunkasai_title">あぶない文化祭前夜</string>
+    <string name="game_ningyo_title">人魚 -蘿子-</string>
     <string name="game_status_not_installed">未導入</string>
     <string name="game_status_installed">導入済</string>
     <string name="game_translation_cn">中国語あり</string>

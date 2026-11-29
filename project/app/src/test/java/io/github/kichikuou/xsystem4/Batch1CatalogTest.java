@@ -218,7 +218,7 @@ public class Batch1CatalogTest {
 
     @Test
     public void exposesDescriptorsCdnUrlsDefaultSizesAndVndbSnapshotParity() throws Exception {
-        assertEquals(170, GameCatalog.builtInSelectOrder().size());
+        assertEquals(173, GameCatalog.builtInSelectOrder().size());
 
         Object[][] spec = {
                 {GameCatalog.ID_DAIBANCHOU, R.string.game_daibanchou_title, "Daibanchou", R.drawable.ic_game_daibanchou,

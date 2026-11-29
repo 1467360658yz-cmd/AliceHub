@@ -474,6 +474,9 @@ object OnlineInstaller {
     const val DPSSG3RABBIT_CDN_URL = "https://alicehub.000.moe/dpssg3rabbit"
     const val DPSSG3SHINKON_CDN_URL = "https://alicehub.000.moe/dpssg3shinkon"
     const val DPSSG3SOTSUGYOU_CDN_URL = "https://alicehub.000.moe/dpssg3sotsugyou"
+    const val FUKEI_CDN_URL = "https://alicehub.000.moe/fukei"
+    const val BUNKASAI_CDN_URL = "https://alicehub.000.moe/bunkasai"
+    const val NINGYO_CDN_URL = "https://alicehub.000.moe/ningyo"
     const val DEFAULT_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
@@ -2121,6 +2124,9 @@ object OnlineInstaller {
             classifiedStagedId == GameCatalog.ID_DPSSG3RABBIT -> sanitizedManifestBase.ifEmpty { "DpsSg3Rabbit" }
             classifiedStagedId == GameCatalog.ID_DPSSG3SHINKON -> sanitizedManifestBase.ifEmpty { "DpsSg3Shinkon" }
             classifiedStagedId == GameCatalog.ID_DPSSG3SOTSUGYOU -> sanitizedManifestBase.ifEmpty { "DpsSg3Sotsugyou" }
+            classifiedStagedId == GameCatalog.ID_FUKEI -> sanitizedManifestBase.ifEmpty { "FukeiSanVX" }
+            classifiedStagedId == GameCatalog.ID_BUNKASAI -> sanitizedManifestBase.ifEmpty { "AbunaiBunkasai" }
+            classifiedStagedId == GameCatalog.ID_NINGYO -> sanitizedManifestBase.ifEmpty { "NingyoTsutako" }
             sanitizedManifestBase.isNotEmpty() &&
                 (isSys3x || sanitizedAinBase.isEmpty() || sanitizedAinBase.any { it.code >= 0x80 }) ->
                 sanitizedManifestBase
@@ -3125,6 +3131,9 @@ object OnlineInstaller {
                         lower.contains("sotsugyou") ||
                         lower.contains("卒業") ||
                         lower.contains("毕业")
+                    GameCatalog.ID_FUKEI -> GameCatalog.isFukeiAlias(lower)
+                    GameCatalog.ID_BUNKASAI -> GameCatalog.isBunkasaiAlias(lower)
+                    GameCatalog.ID_NINGYO -> GameCatalog.isNingyoAlias(lower)
                     GameCatalog.ID_TSUMASHIBORI -> lower.contains("tsumashibori") ||
                         lower.contains("tsumasibori") ||
                         lower.contains("妻しぼり") ||

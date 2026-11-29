@@ -1559,7 +1559,25 @@ static void parts_common_recalculate_hitbox(struct parts *parts, struct parts_co
 		common->hitbox.x += x + common->origin_offset.x;
 		common->hitbox.y += y + common->origin_offset.y;
 	} else {
-		common->origin_offset = calculate_offset(parts->origin_mode, common->w, common->h);
+		// In PartsEngine v2 (AIN v12+), some low-level effect FLATs (e.g. Rance 10's
+		// RankUpBase::CardEffect / 卡牌发光.flat) record a non-zero editor stage size
+		// (960x540) in the header even though all root graphic timelines are already
+		// center-anchored at (0, 0). When centered (origin_mode == 5), applying
+		// (-hdr.width/2, -hdr.height/2) double-shifts the effect away from its anchor.
+		bool origin_centered_v2_flat = false;
+		if (parts_v2 && ain && ain->version >= 12 && parts->origin_mode == 5 &&
+				!parts->widget && !parts->panel && !parts->scrollbar && !parts->message_box) {
+			for (int i = 0; i < PARTS_NR_STATES; i++) {
+				if (common == &parts->states[i].common) {
+					origin_centered_v2_flat = (parts->states[i].type == PARTS_FLAT &&
+						parts_flat_is_origin_centered(&parts->states[i].flat));
+					break;
+				}
+			}
+		}
+		common->origin_offset = origin_centered_v2_flat
+			? (Point){ 0, 0 }
+			: calculate_offset(parts->origin_mode, common->w, common->h);
 		common->hitbox = (Rectangle) {
 			.x = x + common->origin_offset.x,
 			.y = y + common->origin_offset.y,

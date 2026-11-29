@@ -65,6 +65,7 @@ struct LibraryChecks {
         }
         precondition(!UpdateCheck.isBehind(Data("{}".utf8)))
         try ArchiveChecks.run()
+        OnboardingChecks.run()
         checkGamepadProfiles()
         checkDisplayScales()
         try checkHubTools()

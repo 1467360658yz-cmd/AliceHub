@@ -85,13 +85,13 @@ struct OnlineGameChecks {
         var overflow = original, huge = entry
         huge["size"] = Int64.max; overflow["files"] = [huge, entry]; try rejects(overflow)
         var empty = original; empty["files"] = []; try rejects(empty)
-        precondition(OnlineGame.all.count == 170 && Set(OnlineGame.all.map(\.id)).count == 170)
+        precondition(OnlineGame.all.count == 173 && Set(OnlineGame.all.map(\.id)).count == 173)
         let chineseIds = Set(OnlineGame.all.filter(\.hasChinese).map(\.id))
-        precondition(chineseIds.count == 54)
-        for cnId in ["rance10", "dohnadohna", "evenicle", "evenicle2", "sengokurance", "rance01", "rance09", "escalayerreboot", "galzoo", "ixseal", "haruka", "tsumashibori", "tsumamigui", "tsumamigui2", "tsumamigui3", "darcrows", "sanbiki", "pascha3", "bladebriders", "dorapeko", "haniwapetit"] {
+        precondition(chineseIds.count == 55)
+        for cnId in ["rance10", "dohnadohna", "evenicle", "evenicle2", "sengokurance", "rance01", "rance09", "escalayerreboot", "galzoo", "ixseal", "haruka", "tsumashibori", "tsumamigui", "tsumamigui2", "tsumamigui3", "darcrows", "sanbiki", "pascha3", "bladebriders", "dorapeko", "haniwapetit", "fukei"] {
             precondition(chineseIds.contains(cnId), "Expected Chinese: \(cnId)")
         }
-        for rawId in ["escalayer", "toushin1", "toushin2", "paschacpp", "mamatoto", "mamorigami", "dalkgaiden", "vanishpalm", "yakata456", "ayumilive", "carol", "selfgame", "momoiroguardian", "rance1classic", "rance2classic", "rance3classic", "dpssgfahren", "dpssgkatei", "dpssgnobunaga", "dpssg2antique", "dpssg2ikenai", "dpssg2akai", "dpssg3rabbit", "dpssg3shinkon", "dpssg3sotsugyou"] {
+        for rawId in ["escalayer", "toushin1", "toushin2", "paschacpp", "mamatoto", "mamorigami", "dalkgaiden", "vanishpalm", "yakata456", "ayumilive", "carol", "selfgame", "momoiroguardian", "rance1classic", "rance2classic", "rance3classic", "dpssgfahren", "dpssgkatei", "dpssgnobunaga", "dpssg2antique", "dpssg2ikenai", "dpssg2akai", "dpssg3rabbit", "dpssg3shinkon", "dpssg3sotsugyou", "bunkasai", "ningyo"] {
             precondition(!chineseIds.contains(rawId), "Expected raw: \(rawId)")
         }
         let rance1ClassicEntry = OnlineGame.all.first { $0.id == "rance1classic" }!
@@ -181,6 +181,81 @@ struct OnlineGameChecks {
         let cnRance41 = Game(url: cnRance41Dir)
         precondition(cnRance41.artworkKey == "rance41" && !cnRance41.hasExplicitNonChineseEdition)
         precondition(OnlineGame.hasChinese(for: cnRance41))
+
+        // Multilingual encoding, Traditional Chinese preservation, English catalog & badge checks
+        precondition(ArchiveExtractor.decodeBestCjkText(Data([0x52, 0x61, 0x6E, 0x63, 0x65, 0x92, 0x73, 0x20, 0x51, 0x75, 0x65, 0x73, 0x74, 0x2E, 0x74, 0x78, 0x74])) == "Rance\u{2019}s Quest.txt")
+        precondition(ArchiveExtractor.decodeBestCjkText(Data([0x43, 0x61, 0x66, 0xE9, 0x2E, 0x74, 0x78, 0x74])) == "Caf\u{00E9}.txt")
+        precondition(ArchiveExtractor.decodeBestCjkText(Data([0x47, 0x72, 0x6F, 0xDF, 0x65, 0x20, 0x53, 0x74, 0x72, 0x61, 0xDF, 0x65, 0x2E, 0x74, 0x78, 0x74])) == "Gro\u{00DF}e Stra\u{00DF}e.txt")
+        precondition(ArchiveExtractor.decodeBestCjkText(Data([0x92, 0x6E, 0x2E, 0x61, 0x69, 0x6E]), preferGbkOnTie: false) == "地.ain")
+        precondition(ArchiveExtractor.decodeBestCjkText(Data([0x4D, 0x61, 0x70, 0x92, 0x6E, 0x2E, 0x61, 0x69, 0x6E]), preferGbkOnTie: false) == "Map地.ain")
+        precondition(ArchiveExtractor.decodeBestCjkText(Data([0x4D, 0x61, 0x70, 0xE9, 0x41, 0x2E, 0x61, 0x69, 0x6E]), preferGbkOnTie: false) == "Map顴.ain")
+        precondition(ArchiveExtractor.decodeBestCjkText(Data([0x49, 0x92, 0x6D, 0x20, 0x52, 0x65, 0x61, 0x64, 0x79, 0x2E, 0x74, 0x78, 0x74]), preferGbkOnTie: false) == "I\u{2019}m Ready.txt")
+
+        // Multi-disc bare .ain folder import merges sibling disc assets
+        let bareDiscBundle = root.appendingPathComponent("BareDiscBundle")
+        let bareDisc1 = bareDiscBundle.appendingPathComponent("Disc 1")
+        let bareDisc2 = bareDiscBundle.appendingPathComponent("Disc 2")
+        let bareStaged = root.appendingPathComponent("BareDiscStaged")
+        try files.createDirectory(at: bareDisc1, withIntermediateDirectories: true)
+        try files.createDirectory(at: bareDisc2, withIntermediateDirectories: true)
+        try Data("code".utf8).write(to: bareDisc1.appendingPathComponent("Demo.ain"))
+        try Data("cg".utf8).write(to: bareDisc1.appendingPathComponent("DemoCG.afa"))
+        try Data("code".utf8).write(to: bareDisc2.appendingPathComponent("Demo.ain"))
+        try Data("wa".utf8).write(to: bareDisc2.appendingPathComponent("DemoWA.afa"))
+        try LocalGameImport.stageFolder(bareDiscBundle, to: bareStaged)
+        precondition(files.fileExists(atPath: bareStaged.appendingPathComponent("DemoCG.afa").path))
+        precondition(files.fileExists(atPath: bareStaged.appendingPathComponent("DemoWA.afa").path))
+
+        // Patch folder with bare .ain must NOT displace complete game folder with INI + assets
+        let bundleRoot = root.appendingPathComponent("BundleWithPatch")
+        let patchDir = bundleRoot.appendingPathComponent("English Patch")
+        let fullGameDir = bundleRoot.appendingPathComponent("Game")
+        let stagedOut = root.appendingPathComponent("StagedFromBundle")
+        try files.createDirectory(at: patchDir, withIntermediateDirectories: true)
+        try files.createDirectory(at: fullGameDir, withIntermediateDirectories: true)
+        try Data("patch".utf8).write(to: patchDir.appendingPathComponent("Demo_EN.ain"))
+        try Data("CodeName = \"Demo.ain\"\n".utf8).write(to: fullGameDir.appendingPathComponent("AliceStart.ini"))
+        try Data("base".utf8).write(to: fullGameDir.appendingPathComponent("Demo.ain"))
+        try Data("cg".utf8).write(to: fullGameDir.appendingPathComponent("DemoCG.afa"))
+        try LocalGameImport.stageFolder(bundleRoot, to: stagedOut)
+        precondition(files.fileExists(atPath: stagedOut.appendingPathComponent("AliceStart.ini").path))
+        precondition(files.fileExists(atPath: stagedOut.appendingPathComponent("DemoCG.afa").path))
+        for tcName in ["媽媽.ain", "對戰.ini", "實戰.ini", "搖桿.txt", "寶劍.ain", "兩張.ain"] {
+            precondition(ArchiveExtractor.repairSjisAsGbkMojibake(tcName) == tcName, "Corrupted TC filename: \(tcName)")
+        }
+        precondition(ArchiveExtractor.repairSjisAsGbkMojibake("愴崙儔儞僗.ain") == "戦国ランス.ain")
+        precondition(!LocalGameImport.skip(".xsys4rc"))
+        precondition(GameLibrary.hasLocalChineseMarkers(fileNames: ["Game_cht.ain"]))
+
+        let mgRance6Dir = root.appendingPathComponent("RanceVI_EN")
+        try files.createDirectory(at: mgRance6Dir, withIntermediateDirectories: true)
+        try Data("codename = RanceVI.ain ; comment\nGameName = \"Rance VI - The Collapse of Zeth\"\n".utf8).write(to: mgRance6Dir.appendingPathComponent("System40.ini"))
+        try Data("stub".utf8).write(to: mgRance6Dir.appendingPathComponent("RanceVI.ain"))
+        let mgRance6 = Game(url: mgRance6Dir)
+        precondition(mgRance6.engine == .system4 && mgRance6.artworkKey == "rance06")
+        precondition(mgRance6.hasExplicitNonChineseEdition && !OnlineGame.hasChinese(for: mgRance6))
+
+        let unrelatedRebootDir = root.appendingPathComponent("MyGameReboot")
+        try files.createDirectory(at: unrelatedRebootDir, withIntermediateDirectories: true)
+        try Data("CodeName = \"MyGame.ain\"\n".utf8).write(to: unrelatedRebootDir.appendingPathComponent("System40.ini"))
+        try Data("stub".utf8).write(to: unrelatedRebootDir.appendingPathComponent("MyGame.ain"))
+        precondition(Game(url: unrelatedRebootDir).artworkKey == nil)
+
+        let vampEngDir = root.appendingPathComponent("LittleVampireEN")
+        try files.createDirectory(at: vampEngDir, withIntermediateDirectories: true)
+        try Data().write(to: vampEngDir.appendingPathComponent("ADISK.DAT"))
+        try Data().write(to: vampEngDir.appendingPathComponent("ACG.DAT"))
+        try Data("\u{FEFF}game = little_vampire_eng ; English patch\n".utf8).write(to: vampEngDir.appendingPathComponent("system3.ini"))
+        let vampEng = Game(url: vampEngDir)
+        precondition(vampEng.engine == .legacySystem3 && vampEng.artworkKey == "littlevampire")
+        precondition(vampEng.hasExplicitNonChineseEdition && !OnlineGame.hasChinese(for: vampEng))
+
+        let ixsealJpDir = root.appendingPathComponent("超昂神騎エクシール")
+        try files.createDirectory(at: ixsealJpDir, withIntermediateDirectories: true)
+        try Data("codename = 超昂神騎エクシール.ain\n".utf8).write(to: ixsealJpDir.appendingPathComponent("CustomLaunch.ini"))
+        try Data("stub".utf8).write(to: ixsealJpDir.appendingPathComponent("超昂神騎エクシール.ain"))
+        let ixsealJp = Game(url: ixsealJpDir)
+        precondition(ixsealJp.engine == .system4 && ixsealJp.artworkKey == "ixseal")
         let installed = [engRance41, cnRance41, Game(url: rawCustomDir)]
         let entries = LibraryEntry.build(games: installed, sort: .catalog, includeOnline: true)
         let localEntries = LibraryEntry.build(games: installed, sort: .catalog, includeOnline: false)
