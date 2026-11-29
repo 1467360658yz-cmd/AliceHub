@@ -150,6 +150,8 @@ struct parts {
 	int scroll_links[2];
 	struct parts_scrollbar *scrollbar;
 	struct parts_widget *widget;
+	void *panel;
+	void *message_box;
 	bool reverse_lr;
 	bool reverse_tb;
 	bool pixel_decide;
