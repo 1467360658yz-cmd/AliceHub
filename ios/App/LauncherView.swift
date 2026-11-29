@@ -285,7 +285,7 @@ struct FolderPicker: UIViewControllerRepresentable {
 
 private enum ArchivePicker {
     static let contentTypes: [UTType] = [.zip, .archive, .gzip] +
-        ["7z", "rar", "tar", "tgz", "txz", "xz", "iso", "mdf"].map {
+        ["7z", "rar", "tar", "tgz", "txz", "xz", "iso", "mdf", "fdi", "hdm", "hdi"].map {
             UTType(filenameExtension: $0) ?? .data
         }
 }

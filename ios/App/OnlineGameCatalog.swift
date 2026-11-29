@@ -268,7 +268,10 @@ struct OnlineGame: Identifiable {
         Self(id: "dpssg2akai", title: "D.P.S. SG set2 朱红之夜", directory: "DpsSg2Akai", aliases: ["D.P.S. SG set2 - Akai Yoru", "D.P.S. SG set2 －朱い夜－", "朱い夜", "Akai Yoru"]),
         Self(id: "dpssg3rabbit", title: "D.P.S. SG set3 Rabbit P4P", directory: "DpsSg3Rabbit", aliases: ["D.P.S. SG set3 - Rabbit P4P", "D.P.S. SG set3 －Rabbit P4P－", "Rabbit P4P"]),
         Self(id: "dpssg3shinkon", title: "D.P.S. SG set3 新婚物语", directory: "DpsSg3Shinkon", aliases: ["D.P.S. SG set3 - Shinkon-san Monogatari", "D.P.S. SG set3 －しんこんさんものがたり－", "しんこんさんものがたり", "新婚物語"]),
-        Self(id: "dpssg3sotsugyou", title: "D.P.S. SG set3 毕业", directory: "DpsSg3Sotsugyou", aliases: ["D.P.S. SG set3 - Sotsugyou", "D.P.S. SG set3 －卒業－", "卒業", "Sotsugyou"])
+        Self(id: "dpssg3sotsugyou", title: "D.P.S. SG set3 毕业", directory: "DpsSg3Sotsugyou", aliases: ["D.P.S. SG set3 - Sotsugyou", "D.P.S. SG set3 －卒業－", "卒業", "Sotsugyou"]),
+        Self(id: "fukei", title: "妇警小姐VX", directory: "FukeiSanVX", hasChinese: true, aliases: ["Fukei-san VX", "婦警さんVX", "婦警さん", "妇警小姐", "女警小姐VX", "女警VX"]),
+        Self(id: "bunkasai", title: "危险的文化祭前夜", directory: "AbunaiBunkasai", aliases: ["Abunai Bunkasai Zenya", "あぶない文化祭前夜", "文化祭前夜", "危險的文化祭前夜"]),
+        Self(id: "ningyo", title: "人鱼 -萝子-", directory: "NingyoTsutako", aliases: ["Ningyo -Tsutako-", "人魚 -蘿子-", "人魚－蘿子－", "蘿子", "Tsutako"])
     ]
 }
 

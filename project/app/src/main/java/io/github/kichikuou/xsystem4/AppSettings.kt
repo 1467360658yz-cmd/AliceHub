@@ -219,6 +219,9 @@ object AppSettings {
     internal const val DEFAULT_DPSSG3RABBIT_BYTES = 1313792L
     internal const val DEFAULT_DPSSG3SHINKON_BYTES = 1176832L
     internal const val DEFAULT_DPSSG3SOTSUGYOU_BYTES = 1286656L
+    internal const val DEFAULT_FUKEI_BYTES = 1158741L
+    internal const val DEFAULT_BUNKASAI_BYTES = 722386L
+    internal const val DEFAULT_NINGYO_BYTES = 717056L
 
     private val initialSystemLocale: Locale = try {
         Resources.getSystem()?.configuration?.locales?.takeIf { !it.isEmpty }?.get(0)
@@ -643,6 +646,9 @@ object AppSettings {
             OnlineInstaller.DPSSG3RABBIT_CDN_URL -> DEFAULT_DPSSG3RABBIT_BYTES
             OnlineInstaller.DPSSG3SHINKON_CDN_URL -> DEFAULT_DPSSG3SHINKON_BYTES
             OnlineInstaller.DPSSG3SOTSUGYOU_CDN_URL -> DEFAULT_DPSSG3SOTSUGYOU_BYTES
+            OnlineInstaller.FUKEI_CDN_URL -> DEFAULT_FUKEI_BYTES
+            OnlineInstaller.BUNKASAI_CDN_URL -> DEFAULT_BUNKASAI_BYTES
+            OnlineInstaller.NINGYO_CDN_URL -> DEFAULT_NINGYO_BYTES
             else -> -1L
         }
     }

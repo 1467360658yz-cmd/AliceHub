@@ -180,7 +180,10 @@ object GameSortMetadata {
         GameCatalog.ID_DPSSG2AKAI to GameSortInfo("1991-04-15", 58.1, "https://vndb.org/v8668", "https://vndb.org/v8668"),
         GameCatalog.ID_DPSSG3RABBIT to GameSortInfo("1991-12-15", 59.4, "https://vndb.org/v8669", "https://vndb.org/v8669"),
         GameCatalog.ID_DPSSG3SHINKON to GameSortInfo("1991-12-15", 59.4, "https://vndb.org/v8669", "https://vndb.org/v8669"),
-        GameCatalog.ID_DPSSG3SOTSUGYOU to GameSortInfo("1991-12-15", 59.4, "https://vndb.org/v8669", "https://vndb.org/v8669")
+        GameCatalog.ID_DPSSG3SOTSUGYOU to GameSortInfo("1991-12-15", 59.4, "https://vndb.org/v8669", "https://vndb.org/v8669"),
+        GameCatalog.ID_FUKEI to GameSortInfo("1989-07-15", null, null, "https://vndb.org/v1414"),
+        GameCatalog.ID_BUNKASAI to GameSortInfo("1992-02-10", null, null, "https://vndb.org/v1829"),
+        GameCatalog.ID_NINGYO to GameSortInfo("1996-10-01", null, null, "https://www.alicesoft.com/")
     )
 
     fun forGame(id: String): GameSortInfo? = games[id]
