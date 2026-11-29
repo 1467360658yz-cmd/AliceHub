@@ -89,6 +89,9 @@ class FloatingModifierOverlay(private val activity: Activity) {
             }
         }
 
+    private var pendingDismissOnConfirm: AlertDialog? = null
+    private var highRiskConfirmOpened: Boolean = false
+
     private fun confirmHighRiskAction(
         actionLabel: String,
         detail: String? = null,
@@ -96,6 +99,9 @@ class FloatingModifierOverlay(private val activity: Activity) {
         onConfirm: () -> Unit
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
+        highRiskConfirmOpened = true
+        val parentForm = pendingDismissOnConfirm
+        pendingDismissOnConfirm = null
         val warning = if (isGlobalSave) {
             tr(
                 "此操作将永久写入全局鉴赏 / CG 解锁存档，执行后无法直接撤销。",
@@ -121,7 +127,12 @@ class FloatingModifierOverlay(private val activity: Activity) {
         dialogBuilder()
             .setTitle(tr("确认高危修改", "高リスク変更の確認", "Confirm High-Risk Change"))
             .setMessage(message)
-            .setPositiveButton(tr("确认执行", "実行する", "Confirm")) { _, _ -> onConfirm() }
+            .setPositiveButton(tr("确认执行", "実行する", "Confirm")) { _, _ ->
+                if (parentForm?.isShowing == true) {
+                    parentForm.dismiss()
+                }
+                onConfirm()
+            }
             .setNegativeButton(tr("取消", "キャンセル", "Cancel"), null)
             .show()
     }
@@ -3383,19 +3394,37 @@ class FloatingModifierOverlay(private val activity: Activity) {
         val builder = dialogBuilder()
             .setTitle(title)
             .setView(scroll)
-            .setPositiveButton(R.string.ok) { _, _ ->
-                val out = LinkedHashMap<String, Int>()
-                for ((key, et) in inputs) {
-                    val v = et.text.toString().trim().toIntOrNull()
-                    if (v != null) out[key] = v
-                }
-                onApply(out)
-            }
+            .setPositiveButton(R.string.ok, null)
             .setNegativeButton(R.string.cancel, null)
         if (!neutralActionLabel.isNullOrBlank() && onNeutralAction != null) {
-            builder.setNeutralButton(neutralActionLabel) { _, _ -> onNeutralAction.invoke() }
+            builder.setNeutralButton(neutralActionLabel, null)
         }
-        builder.show()
+        val dlg = builder.show()
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            val out = LinkedHashMap<String, Int>()
+            for ((key, et) in inputs) {
+                val v = et.text.toString().trim().toIntOrNull()
+                if (v != null) out[key] = v
+            }
+            pendingDismissOnConfirm = dlg
+            highRiskConfirmOpened = false
+            onApply(out)
+            if (!highRiskConfirmOpened) {
+                pendingDismissOnConfirm = null
+                dlg.dismiss()
+            }
+        }
+        if (!neutralActionLabel.isNullOrBlank() && onNeutralAction != null) {
+            dlg.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
+                pendingDismissOnConfirm = dlg
+                highRiskConfirmOpened = false
+                onNeutralAction.invoke()
+                if (!highRiskConfirmOpened) {
+                    pendingDismissOnConfirm = null
+                    dlg.dismiss()
+                }
+            }
+        }
     }
 
     private fun showNumberInputDialog(
@@ -3432,27 +3461,34 @@ class FloatingModifierOverlay(private val activity: Activity) {
         }
         scroll.addView(container)
 
-        dialogBuilder()
+        val dlg = dialogBuilder()
             .setTitle(title)
             .setView(scroll)
-            .setPositiveButton(R.string.ok) { _, _ ->
-                val act = JSONObject()
-                for ((key, et) in inputs) {
-                    val v = et.text.toString().trim().toIntOrNull()
-                    if (v != null) act.put(key, v)
-                }
-                if (act.length() == 0) return@setPositiveButton
-                val apply = {
-                    sendAction(act, tr("修改已生效", "適用しました", "Applied"))
-                }
-                if (confirmHighRisk) {
-                    confirmHighRiskAction(title, onConfirm = apply)
-                } else {
-                    apply()
-                }
-            }
+            .setPositiveButton(R.string.ok, null)
             .setNegativeButton(R.string.cancel, null)
             .show()
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            val act = JSONObject()
+            for ((key, et) in inputs) {
+                val v = et.text.toString().trim().toIntOrNull()
+                if (v != null) act.put(key, v)
+            }
+            if (act.length() == 0) {
+                dlg.dismiss()
+                return@setOnClickListener
+            }
+            val apply = {
+                sendAction(act, tr("修改已生效", "適用しました", "Applied"))
+            }
+            if (confirmHighRisk) {
+                pendingDismissOnConfirm = dlg
+                highRiskConfirmOpened = false
+                confirmHighRiskAction(title, onConfirm = apply)
+            } else {
+                dlg.dismiss()
+                apply()
+            }
+        }
     }
 
     private fun showFontScaleDialog() {

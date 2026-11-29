@@ -261,6 +261,8 @@ struct ModifierChecks {
         precondition(!cheat("haruurare", key: "cheat", value: "fullHeal").highRisk)
 
         precondition(cheat("waidonyo", key: "gold").highRisk)
+        precondition(cheat("daibanchou", key: "cheat", value: "fullHeal").highRisk)
+        precondition(cheat("tsumashibori", key: "cheat", value: "fullHeal").highRisk)
         precondition(cheat("ixseal", key: "gold").highRisk)
         precondition(cheat("maman", key: "cheat", value: "fullHeal").highRisk)
         precondition(cheat("maman", key: "cheat", value: "boostAll").highRisk)

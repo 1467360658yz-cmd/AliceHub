@@ -860,7 +860,7 @@ int main(void)
 
     check_sys35_game(s35, "escalayer", 3, 0, 4, (1u << 3));
     check_sys35_game(s35, "daiakuji", 4, 0x0Fu, 4, (1u << 0) | (1u << 1) | (1u << 3));
-    check_sys35_game(s35, "rance5d", 4, (1u << 1) | (1u << 2) | (1u << 3), 4, (1u << 3));
+    check_sys35_game(s35, "rance5d", 4, (1u << 1) | (1u << 2) | (1u << 3), 4, (1u << 2) | (1u << 3));
     check_sys35_game(s35, "tsumamigui", 3, 0x07u, 2, (1u << 0) | (1u << 1));
     check_sys35_game(s35, "kichikuou", 3, (1u << 1), 2, (1u << 0));
     check_sys35_game(s35, "kaerunyo", 3, (1u << 1) | (1u << 2), 2, (1u << 0) | (1u << 1));

@@ -41,7 +41,7 @@ static const Sys35GameSpec sys35_specs[] = {
      {"r5d_heal", "r5d_stats_boost", "r5d_gold_exp", "r5d_love_max"},
      (1u << 1) | (1u << 2) | (1u << 3),
      {"Lock party HP", "Infinite dungeon actions", "Infinite durability", "Max gold & EXP orbs"},
-     (1u << 3)},
+     (1u << 2) | (1u << 3)},
     {"tsumamigui",
      {"Max stamina", "Max technique levels", "Max heroine levels", NULL},
      {"tm1_stamina_max", "tm1_tech_max", "tm1_heroine_max", NULL},

@@ -251,7 +251,7 @@ struct ModifierGamePanel {
         ModifierGamePanel("daibanchou", "大番长",
             locks: ["无限金钱", "部下满体力与精力", "部下满忠诚度", "锁定回合为 1"],
             cheats: exGoldCheats() + [
-                cheat("恢复满 HP", ["cheat": "fullHeal"]),
+                cheat("部下满状态与忠诚", ["cheat": "fullHeal"], highRisk: true),
                 boostAll(exDb),
             ],
             resources: [ModifierField("gold", "金钱"), ModifierField("turn", "回合")], characters: exDb),
@@ -344,7 +344,7 @@ struct ModifierGamePanel {
         ModifierGamePanel("tsumashibori", "榨精人妻",
             locks: ["无限金钱", "我方满 HP 与 SP", "女主满好感零嫉妒", "情敌精力清零", "无限消耗品"],
             cheats: exGoldCheats() + [
-                cheat("全员回满 HP 与 SP", ["cheat": "fullHeal"]),
+                cheat("回满体力精力与好感", ["cheat": "fullHeal"], highRisk: true),
                 cheat("情敌精力清零", ["cheat": "weakenEnemy"]),
                 cheat("补满消耗品", ["cheat": "maxItems"], highRisk: true),
             ],

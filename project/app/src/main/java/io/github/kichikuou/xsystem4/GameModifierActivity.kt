@@ -1191,68 +1191,72 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         }
         scroll.addView(container)
 
-        dialogBuilder()
+        val dlg = dialogBuilder()
             .setTitle(tr("自定义全局存档", "全体セーブ編集", "Edit Global Save"))
             .setView(scroll)
-            .setPositiveButton(R.string.ok) { _, _ ->
-                val mod = JSONObject()
-                val changedFields = LinkedHashMap<String, Any>()
-                for ((spec, et) in inputs) {
-                    val raw = et.text.toString().trim()
-                    if (raw.isEmpty()) continue
-                    if (spec.isFlag) {
-                        val flag = try {
-                            GameModifierBridge.parseGlobalSaveFlagEdit(raw, spec.initialText)
-                        } catch (_: IllegalArgumentException) {
-                            Toast.makeText(this, tr("解锁标记只能为 0 或 1", "解放フラグは 0 または 1", "Unlock flags must be 0 or 1"), Toast.LENGTH_SHORT).show()
-                            return@setPositiveButton
-                        }
-                        if (flag != null) {
-                            mod.put(spec.key, flag)
-                            if (flag != spec.initialText.toIntOrNull()) {
-                                changedFields[spec.key] = flag
-                            }
-                        }
-                    } else if (spec.isDecimal) {
-                        val d = raw.toDoubleOrNull()
-                        if (d != null && d.isFinite()) {
-                            mod.put(spec.key, d)
-                            if (d != spec.initialText.toDoubleOrNull()) {
-                                changedFields[spec.key] = d
-                            }
-                        }
-                    } else {
-                        val v = raw.toIntOrNull()
-                        if (v != null) {
-                            mod.put(spec.key, v)
-                            if (v != spec.initialText.toIntOrNull()) {
-                                changedFields[spec.key] = v
-                            }
-                        }
-                    }
-                }
-                if (mod.length() == 0) return@setPositiveButton
-                if (hasHighRiskGlobalSaveChanges(changedFields)) {
-                    val triggeredLabels = inputs.keys
-                        .filter { it.key in changedFields && it.key in HIGH_RISK_GLOBAL_SAVE_KEYS }
-                        .map { it.label }
-                    val itemSummary = triggeredLabels.joinToString(tr("、", "・", ", "))
-                    confirmHighRiskSaveAction(
-                        actionLabel = tr("自定义全局存档（含批量 / 解锁项）", "全体セーブ編集（一括・解放項目あり）", "Edit Global Save (Batch / Unlock)"),
-                        detail = tr(
-                            "本次修改包含高危项：$itemSummary。将覆写磁盘上的全局存档文件（修改前会自动备份原文件）。",
-                            "今回の変更には高リスク項目（$itemSummary）が含まれます。ディスク上の全体セーブを上書きします（変更前に自動バックアップします）。",
-                            "Includes high-risk fields: $itemSummary. This will overwrite global save files on disk (backed up automatically before writing)."
-                        )
-                    ) {
-                        applyGlobalSaveMod(mod)
-                    }
-                } else {
-                    applyGlobalSaveMod(mod)
-                }
-            }
+            .setPositiveButton(R.string.ok, null)
             .setNegativeButton(R.string.cancel, null)
             .show()
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            val mod = JSONObject()
+            val changedFields = LinkedHashMap<String, Any>()
+            for ((spec, et) in inputs) {
+                val raw = et.text.toString().trim()
+                if (raw.isEmpty()) continue
+                if (spec.isFlag) {
+                    val flag = try {
+                        GameModifierBridge.parseGlobalSaveFlagEdit(raw, spec.initialText)
+                    } catch (_: IllegalArgumentException) {
+                        Toast.makeText(this, tr("解锁标记只能为 0 或 1", "解放フラグは 0 または 1", "Unlock flags must be 0 or 1"), Toast.LENGTH_SHORT).show()
+                        return@setOnClickListener
+                    }
+                    if (flag != null && flag != spec.initialText.toIntOrNull()) {
+                        mod.put(spec.key, flag)
+                        changedFields[spec.key] = flag
+                    }
+                } else if (spec.isDecimal) {
+                    val d = raw.toDoubleOrNull()
+                    if (d != null && d.isFinite()) {
+                        mod.put(spec.key, d)
+                        if (d != spec.initialText.toDoubleOrNull()) {
+                            changedFields[spec.key] = d
+                        }
+                    }
+                } else {
+                    val v = raw.toIntOrNull()
+                    if (v != null) {
+                        mod.put(spec.key, v)
+                        if (v != spec.initialText.toIntOrNull()) {
+                            changedFields[spec.key] = v
+                        }
+                    }
+                }
+            }
+            if (mod.length() == 0) {
+                dlg.dismiss()
+                return@setOnClickListener
+            }
+            if (hasHighRiskGlobalSaveChanges(changedFields)) {
+                val triggeredLabels = inputs.keys
+                    .filter { it.key in changedFields && it.key in HIGH_RISK_GLOBAL_SAVE_KEYS }
+                    .map { it.label }
+                val itemSummary = triggeredLabels.joinToString(tr("、", "・", ", "))
+                confirmHighRiskSaveAction(
+                    actionLabel = tr("自定义全局存档（含批量 / 解锁项）", "全体セーブ編集（一括・解放項目あり）", "Edit Global Save (Batch / Unlock)"),
+                    detail = tr(
+                        "本次修改包含高危项：$itemSummary。将覆写磁盘上的全局存档文件（修改前会自动备份原文件）。",
+                        "今回の変更には高リスク項目（$itemSummary）が含まれます。ディスク上の全体セーブを上書きします（変更前に自動バックアップします）。",
+                        "Includes high-risk fields: $itemSummary. This will overwrite global save files on disk (backed up automatically before writing)."
+                    )
+                ) {
+                    dlg.dismiss()
+                    applyGlobalSaveMod(mod)
+                }
+            } else {
+                dlg.dismiss()
+                applyGlobalSaveMod(mod)
+            }
+        }
     }
 
     private fun applyGlobalSaveMod(mod: JSONObject) {
@@ -1725,18 +1729,17 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
             Triple("setCharExp", tr("全角色经验值", "全キャラ経験値", "All Chars EXP"), 999999)
         )
         val dialogTitle = "${entry.file.name} - ${tr("卡牌与角色", "カード・キャラ", "Cards & Chars")}"
-        showNumberEditDialog(dialogTitle, fields) { mod ->
+        showNumberEditDialog(
+            title = dialogTitle,
+            fields = fields,
+            confirmHighRiskDetail = tr(
+                "将批量覆写 ${entry.file.name} 中全部卡牌与全部角色数值（修改前会自动备份原存档）。",
+                "${entry.file.name} の全カード・全キャラ数値を一括上書きします（変更前に自動バックアップします）。",
+                "This will bulk-overwrite all cards and all character stats in ${entry.file.name} (backed up automatically before writing)."
+            )
+        ) { mod ->
             if (mod.length() == 0) return@showNumberEditDialog
-            confirmHighRiskSaveAction(
-                actionLabel = dialogTitle,
-                detail = tr(
-                    "将批量覆写 ${entry.file.name} 中全部卡牌与全部角色数值（修改前会自动备份原存档）。",
-                    "${entry.file.name} の全カード・全キャラ数値を一括上書きします（変更前に自動バックアップします）。",
-                    "This will bulk-overwrite all cards and all character stats in ${entry.file.name} (backed up automatically before writing)."
-                )
-            ) {
-                applyLocalSaveMod(entry, mod)
-            }
+            applyLocalSaveMod(entry, mod)
         }
     }
 
@@ -1758,6 +1761,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
     private fun showNumberEditDialog(
         title: String,
         fields: List<Triple<String, String, Int>>,
+        confirmHighRiskDetail: String? = null,
         onConfirm: (JSONObject) -> Unit
     ) {
         val scroll = ScrollView(this)
@@ -1795,19 +1799,31 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         }
         scroll.addView(container)
 
-        dialogBuilder()
+        val dlg = dialogBuilder()
             .setTitle(title)
             .setView(scroll)
-            .setPositiveButton(R.string.ok) { _, _ ->
-                val mod = JSONObject()
-                for ((key, et) in inputs) {
-                    val v = et.text.toString().trim().toIntOrNull()
-                    if (v != null) mod.put(key, v)
-                }
-                onConfirm(mod)
-            }
+            .setPositiveButton(R.string.ok, null)
             .setNegativeButton(R.string.cancel, null)
             .show()
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            val mod = JSONObject()
+            for ((key, et) in inputs) {
+                val v = et.text.toString().trim().toIntOrNull()
+                if (v != null) mod.put(key, v)
+            }
+            if (confirmHighRiskDetail != null && mod.length() > 0) {
+                confirmHighRiskSaveAction(
+                    actionLabel = title,
+                    detail = confirmHighRiskDetail
+                ) {
+                    dlg.dismiss()
+                    onConfirm(mod)
+                }
+            } else {
+                dlg.dismiss()
+                onConfirm(mod)
+            }
+        }
     }
 
     // =========================================================================
