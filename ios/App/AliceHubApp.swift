@@ -111,9 +111,42 @@ struct AliceHubApp: App {
 
     var body: some Scene {
         WindowGroup {
-            LauncherView()
+            AliceHubRootView()
                 .environment(\.locale, (HubLanguage(rawValue: language) ?? .system).locale)
                 .modifier(HubAppearanceModifier())
+        }
+    }
+}
+
+private struct AliceHubRootView: View {
+    @AppStorage(OnboardingSettings.completeKey) private var onboardingComplete = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pendingOpenURL: URL?
+
+    private var shouldShowOnboarding: Bool {
+        !onboardingComplete && !OnboardingSettings.shouldBypassForLaunchArguments()
+    }
+
+    var body: some View {
+        Group {
+            if shouldShowOnboarding {
+                OnboardingView { onlineEnabled in
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+                        OnboardingSettings.complete(
+                            onlineInstallEnabled: onlineEnabled,
+                            onlineInstallKey: OnlineInstall.storageKey
+                        )
+                        onboardingComplete = true
+                    }
+                }
+            } else {
+                LauncherView(pendingOpenURL: $pendingOpenURL)
+            }
+        }
+        .onOpenURL { url in
+            if url.isFileURL && ArchiveExtractor.isSupportedArchiveName(url.lastPathComponent) {
+                pendingOpenURL = url
+            }
         }
     }
 }

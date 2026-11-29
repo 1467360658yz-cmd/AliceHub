@@ -998,3 +998,20 @@
 "D.P.S. SG set3 Rabbit P4P" = "D.P.S. SG set3 - Rabbit P4P";
 "D.P.S. SG set3 新婚物语" = "D.P.S. SG set3 - Shinkon-san Monogatari";
 "D.P.S. SG set3 毕业" = "D.P.S. SG set3 - Sotsugyou";
+
+"初始设置 · %lld / %lld" = "SETUP · %lld / %lld";
+"欢迎使用 AliceHub" = "Welcome to AliceHub";
+"在 iOS 设备上游玩 AliceSoft 的游戏。只需几步即可完成设置。" = "Play AliceSoft games on iOS. It only takes a few steps to get set up.";
+"上一步" = "Back";
+"下一步" = "Next";
+"开始使用 AliceHub" = "Start using AliceHub";
+"在“文件”中选择一个同步文件夹（例如 iCloud 云盘），之后也可以在设置中更改。" = "Choose a sync folder in Files (such as iCloud Drive) to protect your saves. You can change this anytime in Settings.";
+"使用同步文件夹" = "Use a sync folder";
+"在“文件”中选择文件夹（如 iCloud 云盘）" = "Pick a folder in Files (e.g. iCloud Drive)";
+"• 卸载或重新签名应用后仍保留存档\n• 通过 iCloud 云盘在多台设备间同步\n• 覆盖本机存档前自动备份，冲突时保留两份" = "• Keep your saves after reinstalling or re-signing the app\n• Sync saves across devices via iCloud Drive\n• Automatically backs up local saves before overwriting and keeps both copies on conflict";
+"更换" = "Change";
+"我想跳过（仅保存在本机）" = "Skip (keep saves on this device only)";
+"无需设置同步文件夹" = "No sync folder required";
+"• 存档仅保存在本机“文件”的 AliceHub 文件夹中\n• 卸载或更换签名重装应用会删除本地存档\n• 之后随时可在设置中开启存档同步" = "• Saves are stored only in AliceHub’s local Files folder\n• Uninstalling or reinstalling with a different signature deletes local saves\n• You can enable Save Sync anytime in Settings";
+"正在同步本地存档…" = "Syncing local saves…";
+"直接在 AliceHub 中下载游戏与更新，之后可在设置中开启或关闭。" = "Download games and updates directly from AliceHub. You can enable or disable this anytime in Settings.";
