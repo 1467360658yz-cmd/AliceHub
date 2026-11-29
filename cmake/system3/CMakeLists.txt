@@ -2319,19 +2319,32 @@ file(READ "${orig_nact_input}" patched_nact_input)
 alicehub_patch_replace(patched_nact_input
   [=[static int mousex, mousey, wheel;
 static TouchState touch_state = TOUCH_NONE;]=]
-  [=[static int mousex, mousey, wheel;
+  [=[#include <algorithm>
+#include <utility>
+#include <vector>
+
+static int mousex, mousey, wheel;
 static TouchState touch_state = TOUCH_NONE;
 static TouchState pending_touch_tap = TOUCH_NONE;
 static Uint32 pending_touch_tap_tick = 0;
+static std::vector<std::pair<SDL_TouchID, SDL_FingerID>> active_touch_fingers;
+static int touch_gesture_max_fingers = 0;
+
+static void clear_touch_tracking()
+{
+	touch_state = TOUCH_NONE;
+	pending_touch_tap = TOUCH_NONE;
+	pending_touch_tap_tick = 0;
+	active_touch_fingers.clear();
+	touch_gesture_max_fingers = 0;
+}
 
 void system3_reset_input_state()
 {
 	mousex = 0;
 	mousey = 0;
 	wheel = 0;
-	touch_state = TOUCH_NONE;
-	pending_touch_tap = TOUCH_NONE;
-	pending_touch_tap_tick = 0;
+	clear_touch_tracking();
 }]=]
   "nact_input system3_reset_input_state")
 alicehub_patch_replace(patched_nact_input
@@ -2348,8 +2361,7 @@ alicehub_patch_replace(patched_nact_input
 	     (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
 	      e.window.event == SDL_WINDOWEVENT_MINIMIZED ||
 	      e.window.event == SDL_WINDOWEVENT_LEAVE))) {
-		touch_state = TOUCH_NONE;
-		pending_touch_tap = TOUCH_NONE;
+		clear_touch_tracking();
 	}
 	if (handle_platform_event(e))
 		return;]=]
@@ -2389,30 +2401,50 @@ alicehub_patch_replace(patched_nact_input
 			const bool is_edge = e.tfinger.x == 0.0f || e.tfinger.x == 1.0f ||
 				e.tfinger.y == 0.0f || e.tfinger.y == 1.0f;
 			const TouchState single_touch = is_edge ? TOUCH_RBUTTON : TOUCH_LBUTTON;
-			switch (SDL_GetNumTouchFingers(e.tfinger.touchId)) {
-			case 0:
-				touch_state = TOUCH_NONE;
-				if (e.type == SDL_FINGERDOWN) {
+			const int live_fingers = SDL_GetNumTouchFingers(e.tfinger.touchId);
+			const std::pair<SDL_TouchID, SDL_FingerID> finger_key(e.tfinger.touchId, e.tfinger.fingerId);
+
+			if (e.type == SDL_FINGERDOWN) {
+				if (std::find(active_touch_fingers.begin(), active_touch_fingers.end(), finger_key) == active_touch_fingers.end()) {
+					if (active_touch_fingers.size() < 16) {
+						active_touch_fingers.push_back(finger_key);
+					}
+				}
+				int active_count = static_cast<int>(active_touch_fingers.size());
+				if (active_count > touch_gesture_max_fingers) {
+					touch_gesture_max_fingers = active_count;
+				}
+				int effective_gesture = std::max(touch_gesture_max_fingers, live_fingers);
+				if (effective_gesture == 1) {
 					pending_touch_tap = single_touch;
 					pending_touch_tap_tick = SDL_GetTicks();
+				} else if (effective_gesture == 2) {
+					pending_touch_tap = TOUCH_RBUTTON;
+					pending_touch_tap_tick = SDL_GetTicks();
+				} else {
+					pending_touch_tap = TOUCH_NONE;
 				}
+			} else if (e.type == SDL_FINGERUP) {
+				active_touch_fingers.erase(
+					std::remove(active_touch_fingers.begin(), active_touch_fingers.end(), finger_key),
+					active_touch_fingers.end());
+				if (active_touch_fingers.empty()) {
+					touch_gesture_max_fingers = 0;
+				}
+			}
+
+			switch (live_fingers) {
+			case 0:
+				touch_state = TOUCH_NONE;
 				break;
 			case 1:
 				// A touch outside of the viewport (SDL clamps it to 0.0-1.0) is
 				// a right-click.
 				touch_state = single_touch;
-				if (e.type == SDL_FINGERDOWN) {
-					pending_touch_tap = single_touch;
-					pending_touch_tap_tick = SDL_GetTicks();
-				}
 				break;
 			case 2:
 				// Two-finger touch is a right-click.
 				touch_state = TOUCH_RBUTTON;
-				if (e.type == SDL_FINGERDOWN) {
-					pending_touch_tap = TOUCH_RBUTTON;
-					pending_touch_tap_tick = SDL_GetTicks();
-				}
 				break;
 			default:
 				touch_state = TOUCH_NONE;
@@ -2674,7 +2706,7 @@ elseif(NINTENDO_SWITCH)
     message(FATAL_ERROR "Could not apply System 3 Switch runtime menu patch")
   endif()
   string(REPLACE "${input_pump}"
-    "${input_pump}\tif (switch_menu_system3_poll(ags, msgskip)) {\n\t\ttouch_state = TOUCH_NONE;\n\t\tpending_touch_tap = TOUCH_NONE;\n\t\twheel = 0;\n\t}\n"
+    "${input_pump}\tif (switch_menu_system3_poll(ags, msgskip)) {\n\t\tclear_touch_tracking();\n\t\twheel = 0;\n\t}\n"
     switch_input "${switch_input}")
   file(CONFIGURE OUTPUT nact_input.cpp CONTENT "#include \"controller.h\"\n#include \"hub/controller_runtime.h\"\nclass AGS;\nclass MsgSkip;\nbool switch_menu_system3_poll(AGS *, MsgSkip *);\n${switch_input}" @ONLY)
   list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact_input.cpp")

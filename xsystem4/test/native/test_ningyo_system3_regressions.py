@@ -343,11 +343,11 @@ struct BareNACT : public NACT {
     uint16 cali() override { return 0; }
 };
 
-static SDL_Event make_finger(Uint32 type, float x, float y) {
+static SDL_Event make_finger(Uint32 type, float x, float y, SDL_FingerID finger_id = 1) {
     SDL_Event e = {};
     e.type = type;
     e.tfinger.touchId = 1;
-    e.tfinger.fingerId = 1;
+    e.tfinger.fingerId = finger_id;
     e.tfinger.x = x;
     e.tfinger.y = y;
     return e;
@@ -380,6 +380,38 @@ int main() {
     g_events.push_back(make_finger(SDL_FINGERDOWN, 0.0f, 0.5f));
     g_events.push_back(make_finger(SDL_FINGERUP, 0.0f, 0.5f));
     assert(nact->call_get_key() == 0x20);
+    assert(nact->call_get_key() == 0);
+
+    // Test 2b (Devin + Codex review): Fast two-finger tap inside viewport where both fingers
+    // lift before polling (live SDL finger count == 0) MUST produce right-click (0x20), NOT 0x10!
+    g_fake_ticks = 1200;
+    g_fake_num_fingers = 0;
+    g_events.push_back(make_finger(SDL_FINGERDOWN, 0.4f, 0.5f, 10));
+    g_events.push_back(make_finger(SDL_FINGERDOWN, 0.6f, 0.5f, 20));
+    g_events.push_back(make_finger(SDL_FINGERUP, 0.4f, 0.5f, 10));
+    g_events.push_back(make_finger(SDL_FINGERUP, 0.6f, 0.5f, 20));
+    assert(nact->call_get_key() == 0x20);
+    assert(nact->call_get_key() == 0);
+
+    // Test 2c: Sequential single-finger taps in one batch remain left-click (0x10), not right-click
+    g_fake_ticks = 1250;
+    g_fake_num_fingers = 0;
+    g_events.push_back(make_finger(SDL_FINGERDOWN, 0.4f, 0.5f, 10));
+    g_events.push_back(make_finger(SDL_FINGERUP, 0.4f, 0.5f, 10));
+    g_events.push_back(make_finger(SDL_FINGERDOWN, 0.6f, 0.5f, 20));
+    g_events.push_back(make_finger(SDL_FINGERUP, 0.6f, 0.5f, 20));
+    assert(nact->call_get_key() == 0x10);
+    assert(nact->call_get_key() == 0);
+
+    // Test 2d: Fast three-finger gesture with all fingers lifted before polling produces no click
+    g_fake_ticks = 1300;
+    g_fake_num_fingers = 0;
+    g_events.push_back(make_finger(SDL_FINGERDOWN, 0.3f, 0.5f, 1));
+    g_events.push_back(make_finger(SDL_FINGERDOWN, 0.5f, 0.5f, 2));
+    g_events.push_back(make_finger(SDL_FINGERDOWN, 0.7f, 0.5f, 3));
+    g_events.push_back(make_finger(SDL_FINGERUP, 0.3f, 0.5f, 1));
+    g_events.push_back(make_finger(SDL_FINGERUP, 0.5f, 0.5f, 2));
+    g_events.push_back(make_finger(SDL_FINGERUP, 0.7f, 0.5f, 3));
     assert(nact->call_get_key() == 0);
 
     // Test 3: Stuck touch_state MUST clear on SDL_APP_WILLENTERBACKGROUND and SDL_APP_DIDENTERFOREGROUND
