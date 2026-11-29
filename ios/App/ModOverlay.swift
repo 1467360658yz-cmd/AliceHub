@@ -208,10 +208,24 @@ enum ModOverlay {
             try ModFiles.replace(backup, original)
         }
     }
+    private static func isDaiSengokuModDir(_ root: URL) -> Bool {
+        ModFiles.children(root).contains { child in
+            guard ModFiles.isFile(child) else { return false }
+            let name = child.lastPathComponent.lowercased()
+            return name == "daisengoku.ain" || name == "daisengokuga.ald" || name == "daisengokugm.ald"
+        }
+    }
+    private static func remapModRelativePath(_ relative: String, isDaiSengokuMod: Bool) -> String {
+        guard isDaiSengokuMod else { return relative }
+        let normalized = relative.replacingOccurrences(of: "\\", with: "/")
+        guard normalized.lowercased().hasPrefix("nspic/") else { return relative }
+        return "NSPicDSR/" + String(normalized.dropFirst("nspic/".count))
+    }
     @discardableResult
     static func applyModStaging(_ staging: URL, to target: URL, cleanReplace: Bool = true, isCnPatch: Bool = false, allowEvenicle2IncrementalDetect: Bool = false, commit: (Bool) throws -> Void = { _ in }) throws -> Bool {
         if isCnPatch && ModGameDescriptor.classifyDirectory(target)?.id == "evenicle2" { try normalizeEvenicle2CnPatchStaging(staging) }
         let root = try findModRootDir(staging, isCnPatch: isCnPatch)
+        let isDaiSengokuMod = isDaiSengokuModDir(root)
         var affected: Set<URL> = [target.appendingPathComponent(journalName), target.appendingPathComponent(journalName + ".tmp"), target.appendingPathComponent(nonVanillaBaselineName), target.appendingPathComponent(nonVanillaBaselineName + ".tmp"), target.appendingPathComponent(InstalledModInfo.metaFileName), target.appendingPathComponent("AsraTest.ini")]
         var reserved: Set<URL> = [target.appendingPathComponent(journalName), target.appendingPathComponent(journalName + ".tmp"), target.appendingPathComponent(nonVanillaBaselineName), target.appendingPathComponent(nonVanillaBaselineName + ".tmp"), target.appendingPathComponent(InstalledModInfo.metaFileName)]
         let before = try ModFiles.walk(target)
@@ -219,8 +233,9 @@ enum ModOverlay {
         let directoryPaths = Set(directories.map(\.path))
         let originalFiles = Set(before.filter(ModFiles.isFile).map { $0.canonicalFileURL.path })
         for file in try ModFiles.walk(root) where ModFiles.isFile(file) {
-            let relative = try ModFiles.relative(file, to: root)
-            if relative.hasPrefix(".") || NativeGameImport.skip(relative) { continue }
+            let rawRelative = try ModFiles.relative(file, to: root)
+            if rawRelative.hasPrefix(".") || NativeGameImport.skip(rawRelative) { continue }
+            let relative = remapModRelativePath(rawRelative, isDaiSengokuMod: isDaiSengokuMod)
             let destination = try resolveCaseInsensitiveDest(target, relative)
             let artifacts = [destination.appendingPathExtension("vanilla.bak"), destination.appendingPathExtension("vanilla.bak.tmp"), destination.deletingLastPathComponent().appendingPathComponent(".mod_apply_" + destination.lastPathComponent + ".tmp")]
             affected.formUnion([destination] + artifacts)
@@ -294,6 +309,7 @@ enum ModOverlay {
         if evenicle2 { try normalizeEvenicle2CnPatchStaging(staging) }
         let root = try findModRootDir(staging, isCnPatch: isCnPatch)
         let full = isStandaloneFullModDir(root)
+        let isDaiSengokuMod = isDaiSengokuModDir(root)
         let files = try ModFiles.walk(root).filter(ModFiles.isFile)
         let clean = evenicle2 && cleanReplace && allowEvenicle2IncrementalDetect ? files.contains(where: { $0.lastPathComponent.lowercased() == "evenicle2cg.afa" }) : cleanReplace
         let nonVanillaBaseline = !isCnPatch && detectInstalledMod(target) && !canRestoreVanilla(target)
@@ -318,8 +334,9 @@ enum ModOverlay {
             if persisted != added { try ModFiles.journal(added, to: journal); persisted = added }
         }
         let accepted = try files.compactMap { file -> (URL, String)? in
-            let relative = try ModFiles.relative(file, to: root)
-            if relative.isEmpty || relative.hasPrefix(".") || relative.contains("..") || relative.hasSuffix(".vanilla.bak") || relative.hasSuffix(".vanilla.bak.tmp") || NativeGameImport.skip(relative) || (evenicle2 && isEvenicle2CnPatchJunkRelPath(relative)) { return nil }
+            let rawRelative = try ModFiles.relative(file, to: root)
+            let relative = remapModRelativePath(rawRelative, isDaiSengokuMod: isDaiSengokuMod)
+            if relative.isEmpty || relative.hasPrefix(".") || relative.contains("..") || relative.hasSuffix(".vanilla.bak") || relative.hasSuffix(".vanilla.bak.tmp") || NativeGameImport.skip(rawRelative) || NativeGameImport.skip(relative) || (evenicle2 && isEvenicle2CnPatchJunkRelPath(relative)) { return nil }
             return (file, relative)
         }
         do {

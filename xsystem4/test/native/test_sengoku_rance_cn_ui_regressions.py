@@ -582,6 +582,342 @@ int main(void) {{
             out = compile_and_run(harness, [*LIBSYS4_CORE, *libsys4_extra], flags)
             self.assertEqual(out.strip(), "OK_NSPIC")
 
+    def test_daisengoku_nspic_isolation_and_dual_boot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+
+            # Distinct CG fixtures (even w, h for make_real_qnt_solid):
+            # Base SR GA.ald CGs
+            base_ga_10111 = make_real_qnt_solid(38, 28, 10, 11, 12)
+            base_ga_10112 = make_real_qnt_solid(40, 30, 13, 14, 15)
+            base_ga_10079 = make_real_qnt_solid(24, 16, 16, 17, 18)
+            base_ga_4592 = make_real_qnt_solid(20, 20, 19, 20, 21)
+
+            # Base SR CN NSPic/*.QNT UI overrides (800x600 scale)
+            base_nspic_10111 = make_real_qnt_solid(38, 28, 101, 102, 103)  # wrong dims for DSR (38x28 vs 60x40)
+            base_nspic_10112 = make_real_qnt_solid(40, 30, 104, 105, 106)  # same dims as DSR, stale art
+            base_nspic_10079 = make_real_qnt_solid(24, 16, 107, 108, 109)  # overwritten by DSR
+            base_nspic_10091 = make_real_qnt_solid(40, 30, 110, 111, 112)  # wrong dims for DSR (40x30 vs 64x36)
+
+            # DSR DaiSengokuGM.ald CGs (1280x720 scale)
+            dsr_gm_10111 = make_real_qnt_solid(60, 40, 201, 202, 203)
+            dsr_gm_10112 = make_real_qnt_solid(40, 30, 204, 205, 206)
+            dsr_gm_10079 = make_real_qnt_solid(24, 16, 207, 208, 209)
+            dsr_gm_10091 = make_real_qnt_solid(64, 36, 210, 211, 212)
+            dsr_gm_4592 = make_real_qnt_solid(20, 20, 213, 214, 215)
+            dsr_gm_15039 = make_real_qnt_solid(20, 20, 216, 217, 218)
+            dsr_gm_18001 = make_real_qnt_solid(20, 20, 219, 220, 221)
+
+            # DSR genuine NSPic overrides
+            dsr_nspic_10079 = make_real_qnt_solid(24, 16, 231, 232, 233)   # same dims as GM
+            dsr_nspic_4592 = make_real_qnt_solid(32, 44, 234, 235, 236)    # intentional different portrait dims
+            dsr_nspic_15039 = make_real_qnt_solid(36, 48, 237, 238, 239)   # intentional different portrait dims (>10711)
+            dsr_nspic_18001 = make_real_qnt_solid(28, 34, 240, 241, 242)   # intentional different portrait dims
+
+            base_ald_bytes = make_ald([
+                (4591, "CG04592.QNT", base_ga_4592),
+                (10078, "CG10079.QNT", base_ga_10079),
+                (10110, "CG10111.QNT", base_ga_10111),
+                (10111, "CG10112.QNT", base_ga_10112),
+            ])
+            dsr_ald_bytes = make_ald([
+                (4591, "CG04592.QNT", dsr_gm_4592),
+                (10078, "CG10079.QNT", dsr_gm_10079),
+                (10090, "CG10091.QNT", dsr_gm_10091),
+                (10110, "CG10111.QNT", dsr_gm_10111),
+                (10111, "CG10112.QNT", dsr_gm_10112),
+                (15038, "CG15039.QNT", dsr_gm_15039),
+                (18000, "CG18001.QNT", dsr_gm_18001),
+            ])
+
+            # Case 1: Isolated NSPicDSR/ + untouched base NSPic/ (supports dual-boot)
+            g_dsr_isolated = td / "dsr_isolated"
+            g_dsr_isolated.mkdir()
+            (g_dsr_isolated / "AliceCN.ain").write_bytes(b"VERS")
+            (g_dsr_isolated / "愴崙儔儞僗GA.ald").write_bytes(base_ald_bytes)
+            (g_dsr_isolated / "DaiSengoku.ain").write_bytes(b"VERS")
+            (g_dsr_isolated / "DaiSengokuGA.ald").write_bytes(dsr_ald_bytes)
+            (g_dsr_isolated / "NSPic").mkdir()
+            (g_dsr_isolated / "NSPic" / "cg10111.QNT").write_bytes(base_nspic_10111)
+            (g_dsr_isolated / "NSPic" / "cg10091.QNT").write_bytes(base_nspic_10091)
+            (g_dsr_isolated / "NSPic" / "cg10079.QNT").write_bytes(base_nspic_10079)
+            (g_dsr_isolated / "NSPicDSR").mkdir()
+            (g_dsr_isolated / "NSPicDSR" / "cg10079.qnt").write_bytes(dsr_nspic_10079)
+            (g_dsr_isolated / "NSPicDSR" / "cg4592.qnt").write_bytes(dsr_nspic_4592)
+
+            # Case 1b: Empty NSPicDSR/ directory still ignores base NSPic/
+            g_dsr_empty_dir = td / "dsr_empty_dir"
+            g_dsr_empty_dir.mkdir()
+            (g_dsr_empty_dir / "DaiSengoku.ain").write_bytes(b"VERS")
+            (g_dsr_empty_dir / "DaiSengokuGA.ald").write_bytes(dsr_ald_bytes)
+            (g_dsr_empty_dir / "NSPic").mkdir()
+            (g_dsr_empty_dir / "NSPic" / "cg10111.QNT").write_bytes(base_nspic_10111)
+            (g_dsr_empty_dir / "NSPicDSR").mkdir()
+
+            # Case 2: Legacy Android/iOS install with .mod_installed_files.txt + mixed NSPic/
+            g_android_legacy = td / "dsr_android_legacy"
+            g_android_legacy.mkdir()
+            (g_android_legacy / "AliceCN.ain").write_bytes(b"VERS")
+            (g_android_legacy / "愴崙儔儞僗GA.ald").write_bytes(base_ald_bytes)
+            (g_android_legacy / "DaiSengoku.ain").write_bytes(b"VERS")
+            (g_android_legacy / "DaiSengokuGA.ald").write_bytes(dsr_ald_bytes)
+            (g_android_legacy / ".mod_installed_files.txt").write_text(
+                "\ufeffDaiSengoku.ain\nDaiSengokuGA.ald\nNSPic/cg4592.qnt\r\nNSPic\\cg18001.qnt\n",
+                encoding="utf-8",
+            )
+            (g_android_legacy / "NSPic").mkdir()
+            (g_android_legacy / "NSPic" / "cg10111.QNT").write_bytes(base_nspic_10111)
+            (g_android_legacy / "NSPic" / "cg10112.QNT").write_bytes(base_nspic_10112)
+            (g_android_legacy / "NSPic" / "cg10079.QNT").write_bytes(dsr_nspic_10079)
+            (g_android_legacy / "NSPic" / "cg10079.QNT.vanilla.bak").write_bytes(base_nspic_10079)
+            (g_android_legacy / "NSPic" / "cg4592.qnt").write_bytes(dsr_nspic_4592)
+            (g_android_legacy / "NSPic" / "cg18001.qnt").write_bytes(dsr_nspic_18001)
+
+            # Case 3: Legacy Switch install with .hub-mod-v1.json + mixed NSPic/
+            g_switch_legacy = td / "dsr_switch_legacy"
+            g_switch_legacy.mkdir()
+            (g_switch_legacy / "AliceCN.ain").write_bytes(b"VERS")
+            (g_switch_legacy / "愴崙儔儞僗GA.ald").write_bytes(base_ald_bytes)
+            (g_switch_legacy / "DaiSengoku.ain").write_bytes(b"VERS")
+            (g_switch_legacy / "DaiSengokuGA.ald").write_bytes(dsr_ald_bytes)
+            (g_switch_legacy / ".hub-mod-v1.json").write_text(
+                '{"version":"v1.0","id":1,"base":0,"files":['
+                '{"path":"System40.ini","original":true},'
+                '{"path":"DaiSengoku.ain","original":false},'
+                '{"path":"DaiSengokuGA.ald","original":false},'
+                '{"original":true,"path":"NSPic\\/cg10079.QNT"},'
+                '{"path":"NSPic/cg4592.qnt","original":false}'
+                ']}',
+                encoding="utf-8",
+            )
+            (g_switch_legacy / "NSPic").mkdir()
+            (g_switch_legacy / "NSPic" / "cg10111.QNT").write_bytes(base_nspic_10111)
+            (g_switch_legacy / "NSPic" / "cg10112.QNT").write_bytes(base_nspic_10112)
+            (g_switch_legacy / "NSPic" / "cg10079.QNT").write_bytes(dsr_nspic_10079)
+            (g_switch_legacy / "NSPic" / "cg10079.QNT.vanilla.bak").write_bytes(base_nspic_10079)
+            (g_switch_legacy / "NSPic" / "cg4592.qnt").write_bytes(dsr_nspic_4592)
+
+            # Case 4a: Manual PC merge (base files coexist, no journal)
+            g_pc_merge = td / "dsr_pc_merge"
+            g_pc_merge.mkdir()
+            (g_pc_merge / "AliceCN.ain").write_bytes(b"VERS")
+            (g_pc_merge / "愴崙儔儞僗GA.ald").write_bytes(base_ald_bytes)
+            (g_pc_merge / "DaiSengoku.ain").write_bytes(b"VERS")
+            (g_pc_merge / "DaiSengokuGA.ald").write_bytes(dsr_ald_bytes)
+            (g_pc_merge / "NSPic").mkdir()
+            (g_pc_merge / "NSPic" / "cg10111.QNT").write_bytes(base_nspic_10111)
+            (g_pc_merge / "NSPic" / "cg10112.QNT").write_bytes(base_nspic_10112)
+            (g_pc_merge / "NSPic" / "cg10079.qnt").write_bytes(dsr_nspic_10079)
+            (g_pc_merge / "NSPic" / "cg4592.qnt").write_bytes(dsr_nspic_4592)
+
+            # Case 4b: Manual PC merge with base files deleted & lowercase stale UI CGs (dimension guard)
+            g_pc_deleted_base = td / "dsr_pc_deleted_base"
+            g_pc_deleted_base.mkdir()
+            (g_pc_deleted_base / "DaiSengoku.ain").write_bytes(b"VERS")
+            (g_pc_deleted_base / "DaiSengokuGA.ald").write_bytes(dsr_ald_bytes)
+            (g_pc_deleted_base / "NSPic").mkdir()
+            (g_pc_deleted_base / "NSPic" / "cg10111.qnt").write_bytes(base_nspic_10111)  # 38x28 vs GM 60x40
+            (g_pc_deleted_base / "NSPic" / "cg10091.qnt").write_bytes(base_nspic_10091)  # 40x30 vs GM 64x36
+            (g_pc_deleted_base / "NSPic" / "cg10079.qnt").write_bytes(dsr_nspic_10079)   # 24x16 == GM 24x16
+            (g_pc_deleted_base / "NSPic" / "cg4592.qnt").write_bytes(dsr_nspic_4592)     # portrait <10001 diff dims
+            (g_pc_deleted_base / "NSPic" / "cg15039.qnt").write_bytes(dsr_nspic_15039)   # portrait >10711 diff dims
+
+            # Case 4c: DSR detected via config.save_dir == SaveDataDSR even with renamed AIN/ALD
+            g_savedir_dsr = td / "dsr_savedir_detect"
+            g_savedir_dsr.mkdir()
+            (g_savedir_dsr / "CustomEntry.ain").write_bytes(b"VERS")
+            (g_savedir_dsr / "CustomEntryGA.ald").write_bytes(dsr_ald_bytes)
+            (g_savedir_dsr / "NSPic").mkdir()
+            (g_savedir_dsr / "NSPic" / "cg10111.qnt").write_bytes(base_nspic_10111)
+            (g_savedir_dsr / "NSPic" / "cg4592.qnt").write_bytes(dsr_nspic_4592)
+
+            harness = f"""
+#include <assert.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "system4.h"
+#include "system4/archive.h"
+#include "system4/cg.h"
+#include "system4/file.h"
+#include "system4/utfsjis.h"
+#include "xsystem4.h"
+#include "asset_manager.h"
+
+void asset_manager_fini(void);
+
+struct config config = {{0}};
+bool dbg_dap = false;
+void dbg_dap_log(const char *log, const char *fmt, va_list ap) {{ (void)log; (void)fmt; (void)ap; }}
+void save_cjk_canon_forms_buf(const char *s, char *b1, size_t s1, char **o1, char *b2, size_t s2, char **o2) {{
+    (void)s; (void)b1; (void)s1; (void)b2; (void)s2; if (o1) *o1 = NULL; if (o2) *o2 = NULL;
+}}
+char *save_transcode_cstr_strict(const char *s, size_t n, bool a, bool b, size_t *out) {{
+    (void)s; (void)n; (void)a; (void)b; (void)out; return NULL;
+}}
+
+static void assert_cg_pixel(int id, int w, int h, uint8_t r, uint8_t g, uint8_t b) {{
+    struct cg_metrics m = {{0}};
+    assert(asset_exists(ASSET_CG, id));
+    assert(asset_cg_get_metrics(id, &m));
+    assert(m.w == w && m.h == h);
+    struct cg *cg = asset_cg_load(id);
+    assert(cg && cg->pixels && cg->metrics.w == w && cg->metrics.h == h);
+    uint8_t *px = cg->pixels;
+    assert(px[0] == r && px[1] == g && px[2] == b);
+    cg_free(cg);
+}}
+
+int main(void) {{
+    sys4_set_text_gbk(true);
+    sys4_set_source_utf8(false);
+
+    // 1. Dai Sengoku with NSPicDSR/ loads ONLY NSPicDSR/ and completely ignores base NSPic/
+    config.game_dir = "{g_dsr_isolated}";
+    config.ain_filename = "DaiSengoku.ain";
+    config.save_dir = NULL;
+    asset_manager_init();
+    assert_cg_pixel(10111, 60, 40, 201, 202, 203); // DaiSengokuGM.ald (ignores base NSPic/cg10111.QNT)
+    assert_cg_pixel(10091, 64, 36, 210, 211, 212); // DaiSengokuGM.ald (ignores base NSPic/cg10091.QNT)
+    assert_cg_pixel(10079, 24, 16, 231, 232, 233); // NSPicDSR/cg10079.qnt
+    assert_cg_pixel(4592,  32, 44, 234, 235, 236); // NSPicDSR/cg4592.qnt (intentional diff dims)
+    asset_manager_fini();
+
+    // 1a. Dual-boot AliceCN.ain in the same NSPicDSR/ folder loads base GA.ald + base NSPic/
+    config.ain_filename = "AliceCN.ain";
+    asset_manager_init();
+    assert_cg_pixel(10111, 38, 28, 101, 102, 103); // base NSPic/cg10111.QNT
+    assert_cg_pixel(10079, 24, 16, 107, 108, 109); // base NSPic/cg10079.QNT
+    assert_cg_pixel(4592,  20, 20,  19,  20,  21); // base GA.ald (ignores NSPicDSR/cg4592.qnt)
+    asset_manager_fini();
+
+    // 1b. Empty NSPicDSR/ still suppresses base NSPic/
+    config.game_dir = "{g_dsr_empty_dir}";
+    config.ain_filename = "DaiSengoku.ain";
+    asset_manager_init();
+    assert_cg_pixel(10111, 60, 40, 201, 202, 203);
+    asset_manager_fini();
+
+    // 2. Legacy Android/iOS install (.mod_installed_files.txt + mixed NSPic/)
+    config.game_dir = "{g_android_legacy}";
+    config.ain_filename = "DaiSengoku.ain";
+    asset_manager_init();
+    assert_cg_pixel(10111, 60, 40, 201, 202, 203); // stale base skipped -> GM.ald
+    assert_cg_pixel(10112, 40, 30, 204, 205, 206); // stale same-dim base skipped -> GM.ald
+    assert_cg_pixel(10079, 24, 16, 231, 232, 233); // overwritten with .vanilla.bak -> DSR NSPic loaded
+    assert_cg_pixel(4592,  32, 44, 234, 235, 236); // in journal -> DSR portrait loaded
+    assert_cg_pixel(18001, 28, 34, 240, 241, 242); // backslash path in journal -> DSR portrait loaded
+    asset_manager_fini();
+
+    // 2b. Legacy dual-boot AliceCN.ain with .mod_installed_files.txt restores vanilla view
+    config.ain_filename = "AliceCN.ain";
+    asset_manager_init();
+    assert_cg_pixel(10111, 38, 28, 101, 102, 103); // untouched vanilla NSPic
+    assert_cg_pixel(10112, 40, 30, 104, 105, 106); // untouched vanilla NSPic
+    assert_cg_pixel(10079, 24, 16, 107, 108, 109); // reads cg10079.QNT.vanilla.bak!
+    assert_cg_pixel(4592,  20, 20,  19,  20,  21); // excludes DSR-added cg4592.qnt -> base GA.ald
+    assert(!asset_exists(ASSET_CG, 18001));        // excludes DSR-added cg18001.qnt
+    asset_manager_fini();
+
+    // 3. Legacy Switch install (.hub-mod-v1.json + mixed NSPic/)
+    config.game_dir = "{g_switch_legacy}";
+    config.ain_filename = "DaiSengoku.ain";
+    asset_manager_init();
+    assert_cg_pixel(10111, 60, 40, 201, 202, 203); // stale base skipped -> GM.ald
+    assert_cg_pixel(10112, 40, 30, 204, 205, 206); // stale same-dim base skipped -> GM.ald
+    assert_cg_pixel(10079, 24, 16, 231, 232, 233); // original:true + .vanilla.bak -> DSR NSPic loaded
+    assert_cg_pixel(4592,  32, 44, 234, 235, 236); // original:false -> DSR portrait loaded
+    asset_manager_fini();
+
+    // 3b. Legacy Switch dual-boot AliceCN.ain with .hub-mod-v1.json restores vanilla view
+    config.ain_filename = "AliceCN.ain";
+    asset_manager_init();
+    assert_cg_pixel(10111, 38, 28, 101, 102, 103);
+    assert_cg_pixel(10112, 40, 30, 104, 105, 106);
+    assert_cg_pixel(10079, 24, 16, 107, 108, 109); // reads cg10079.QNT.vanilla.bak!
+    assert_cg_pixel(4592,  20, 20,  19,  20,  21); // excludes DSR-added cg4592.qnt
+    asset_manager_fini();
+
+    // 4a. Manual PC merge (base files coexist, no journal)
+    config.game_dir = "{g_pc_merge}";
+    config.ain_filename = "DaiSengoku.ain";
+    asset_manager_init();
+    assert_cg_pixel(10111, 60, 40, 201, 202, 203); // uppercase .QNT in 10001..10711 skipped -> GM.ald
+    assert_cg_pixel(10112, 40, 30, 204, 205, 206); // uppercase .QNT in 10001..10711 skipped -> GM.ald
+    assert_cg_pixel(10079, 24, 16, 231, 232, 233); // lowercase .qnt kept
+    assert_cg_pixel(4592,  32, 44, 234, 235, 236); // DSR portrait kept
+    asset_manager_fini();
+
+    // 4b. Manual PC merge with base files deleted & lowercase stale UI CGs -> dimension guard rescues 10001..10711
+    config.game_dir = "{g_pc_deleted_base}";
+    config.ain_filename = "DaiSengoku.ain";
+    asset_manager_init();
+    assert_cg_pixel(10111, 60, 40, 201, 202, 203); // mismatched 38x28 vs 60x40 rejected -> GM.ald
+    assert_cg_pixel(10091, 64, 36, 210, 211, 212); // mismatched 40x30 vs 64x36 rejected -> GM.ald
+    assert_cg_pixel(10079, 24, 16, 231, 232, 233); // matching 24x16 kept
+    assert_cg_pixel(4592,  32, 44, 234, 235, 236); // portrait <10001 diff dims NEVER rejected
+    assert_cg_pixel(15039, 36, 48, 237, 238, 239); // portrait >10711 diff dims NEVER rejected
+    asset_manager_fini();
+
+    // 4c. Detection via SaveDataDSR save_dir even with custom AIN/ALD prefix
+    config.game_dir = "{g_savedir_dsr}";
+    config.ain_filename = "CustomEntry.ain";
+    config.save_dir = "/tmp/saves/SaveDataDSR/";
+    asset_manager_init();
+    assert_cg_pixel(10111, 60, 40, 201, 202, 203); // dim guard active via SaveDataDSR
+    assert_cg_pixel(4592,  32, 44, 234, 235, 236); // portrait outside UI range kept
+    asset_manager_fini();
+
+    puts("OK_DSR_NSPIC");
+    return 0;
+}}
+"""
+            libsys4_extra = [
+                ROOT / "subprojects/libsys4/src/ald.c",
+                ROOT / "subprojects/libsys4/src/ajp.c",
+                ROOT / "subprojects/libsys4/src/cg.c",
+                ROOT / "subprojects/libsys4/src/dcf.c",
+                ROOT / "subprojects/libsys4/src/jpeg.c",
+                ROOT / "subprojects/libsys4/src/pcf.c",
+                ROOT / "subprojects/libsys4/src/pms.c",
+                ROOT / "subprojects/libsys4/src/png.c",
+                ROOT / "subprojects/libsys4/src/qnt.c",
+                ROOT / "subprojects/libsys4/src/rou.c",
+                ROOT / "subprojects/libsys4/src/tga.c",
+                ROOT / "subprojects/libsys4/src/webp.c",
+                ROOT / "src/util.c",
+                ROOT / "src/asset_manager.c",
+            ]
+            ios_shim = td / "ios_shim"
+            (ios_shim / "OpenGLES" / "ES3").mkdir(parents=True)
+            (ios_shim / "OpenGLES" / "ES3" / "gl.h").write_text(
+                "#ifdef __APPLE__\n#include <OpenGL/gl3.h>\n#else\n#include <GLES3/gl3.h>\n#endif\n"
+            )
+            pkg_flags = []
+            try:
+                pc = subprocess.run(
+                    ["pkg-config", "--cflags", "--libs", "libpng", "libturbojpeg", "libwebp"],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                pkg_flags = shlex.split(pc.stdout)
+            except (FileNotFoundError, subprocess.CalledProcessError):
+                pkg_flags = ["-lpng16", "-lturbojpeg", "-lwebp"]
+            flags = [
+                "-DALICEHUB_IOS",
+                f"-I{ios_shim}",
+                "-lz",
+                "-lm",
+                *pkg_flags,
+            ]
+            if sys.platform == "darwin":
+                flags += ["-DGL_SILENCE_DEPRECATION", "-framework", "CoreFoundation"]
+            out = compile_and_run(harness, [*LIBSYS4_CORE, *libsys4_extra], flags)
+            self.assertEqual(out.strip(), "OK_DSR_NSPIC")
+
     def test_ios_freetype_glyph_fallback_on_load_error(self):
         fn_for_char = extract_function("src/font_freetype.c", "ft_font_for_char")
         fn_get_glyph = extract_function("src/font_freetype.c", "ft_font_get_glyph")

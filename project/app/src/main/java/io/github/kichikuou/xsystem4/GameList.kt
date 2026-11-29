@@ -2659,6 +2659,13 @@ internal fun applyModStagingToGameDirInternal(
     }
     val modRoot = findModRootDir(stagingDir, isCnPatch = isCnPatch)
     val isFullStandalone = isStandaloneFullModDir(modRoot)
+    val isDaiSengokuMod = modRoot.listFiles()?.any { child ->
+        child.isFile && (
+            child.name.equals("DaiSengoku.ain", ignoreCase = true) ||
+                child.name.equals("DaiSengokuGA.ald", ignoreCase = true) ||
+                child.name.equals("DaiSengokuGM.ald", ignoreCase = true)
+            )
+    } == true
     val modFiles = modRoot.walkTopDown().filter { it.isFile }.toList()
     val effectiveCleanReplace = if (isEvenicle2Target && cleanReplaceIfStandalone && allowEvenicle2IncrementalDetect) {
         modFiles.any { it.name.equals("Evenicle2CG.afa", ignoreCase = true) }
@@ -2715,12 +2722,18 @@ internal fun applyModStagingToGameDirInternal(
         persistedFiles = addedFiles.toSet()
     }
     val acceptedFiles = modFiles.mapNotNull { srcFile ->
-        val relPath = srcFile.relativeTo(modRoot).path.replace('\\', '/')
+        val rawRelPath = srcFile.relativeTo(modRoot).path.replace('\\', '/')
+        val relPath = if (isDaiSengokuMod && rawRelPath.startsWith("NSPic/", ignoreCase = true)) {
+            "NSPicDSR/" + rawRelPath.substring("NSPic/".length)
+        } else {
+            rawRelPath
+        }
         if (relPath.isEmpty() ||
             relPath.startsWith(".") ||
             relPath.contains("..") ||
             relPath.endsWith(".vanilla.bak") ||
             relPath.endsWith(".vanilla.bak.tmp") ||
+            NativeGameImport.skip(rawRelPath) ||
             NativeGameImport.skip(relPath) ||
             (isEvenicle2Target && isEvenicle2CnPatchJunkRelPath(relPath))
         ) {
