@@ -390,20 +390,23 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 )
             }
         } else if (isRance02) {
+            val encRate = j.optInt("encountRate", 100)
+            val noEnc = (GameModifierBridge.getSavedR02LockMask(activity) and GameModifierBridge.LOCK_R02_NO_ENCOUNT) != 0
+            val encLabel = if (noEnc) "0%" else "${encRate}%"
             if (j.optBoolean("inGame", false)) {
                 val gold = j.optInt("gold", 0)
                 val karma = j.optInt("karma", 0)
                 val cnt = j.optInt("r02CharaCount", 0)
                 tr(
-                    "兰斯02 · 金币$gold · 因果$karma · ${cnt}人 · 锁定$r02LockCount",
-                    "ランス02 · 金$gold · カルマ$karma · ${cnt}人 · ロック$r02LockCount",
-                    "Rance 02 · Gold $gold · Karma $karma · Party:$cnt · Locks:$r02LockCount"
+                    "兰斯02 · 金币$gold · 因果$karma · 遇敌$encLabel · ${cnt}人 · 锁定$r02LockCount",
+                    "ランス02 · 金$gold · カルマ$karma · 遭遇$encLabel · ${cnt}人 · ロック$r02LockCount",
+                    "Rance 02 · Gold $gold · Karma $karma · Enc:$encLabel · Party:$cnt · Locks:$r02LockCount"
                 )
             } else {
                 tr(
-                    "兰斯02 · 标题界面 · 锁定$r02LockCount",
-                    "ランス02 · タイトル画面 · ロック$r02LockCount",
-                    "Rance 02 · Title · Locks:$r02LockCount"
+                    "兰斯02 · 标题界面 · 遇敌$encLabel · 锁定$r02LockCount",
+                    "ランス02 · タイトル画面 · 遭遇$encLabel · ロック$r02LockCount",
+                    "Rance 02 · Title · Enc:$encLabel · Locks:$r02LockCount"
                 )
             }
         } else if (isRance03) {
@@ -533,9 +536,13 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 )
             )
         } else if (isRance02) {
+            val encRate = j.optInt("encountRate", 100)
+            val noEnc = (GameModifierBridge.getSavedR02LockMask(activity) and GameModifierBridge.LOCK_R02_NO_ENCOUNT) != 0
+            val encLabel = if (noEnc) "0%" else "${encRate}%"
             menuEntries.addAll(
                 listOf(
                     tr("实时锁定 · $r02LockCount 项…", "リアルタイムロック · $r02LockCount 項目…", "Live Locks · $r02LockCount…") to { showR02LocksDialog() },
+                    tr("遇敌率调整 · $encLabel…", "エンカウント率 · $encLabel…", "Encounter Rate · $encLabel…") to { showR02EncounterRateDialog() },
                     tr("常用作弊与全CG解锁…", "定番チート・CG解放…", "Common Cheats & CG…") to { showR02CommonCheatsDialog() },
                     tr("金币与因果律…", "所持金・カルマ変更…", "Edit Gold & Karma…") to { showR02EditResourcesDialog() },
                     tr("角色属性…", "キャラ編集…", "Edit Characters…") to { showR02SelectCharDialog() }
@@ -1823,7 +1830,8 @@ class FloatingModifierOverlay(private val activity: Activity) {
             GameModifierBridge.LOCK_R02_ALLY_FULL_HP_SP to tr("我方全员满 HP / 满 SP", "味方HP・SP最大維持", "Party Full HP & SP"),
             GameModifierBridge.LOCK_R02_ONE_HIT_KILL to tr("敌方秒杀 · 一击必杀", "敵一撃撃破", "One-Hit Kill"),
             GameModifierBridge.LOCK_R02_INF_GOLD to tr("无限金钱 · 保底 888888", "所持金888888維持", "Infinite Gold"),
-            GameModifierBridge.LOCK_R02_INF_ITEMS to tr("无限常用消耗道具 (全99/世界药9)", "消耗アイテム補充維持", "Infinite Consumable Items")
+            GameModifierBridge.LOCK_R02_INF_ITEMS to tr("无限常用消耗道具 (全99/世界药9)", "消耗アイテム補充維持", "Infinite Consumable Items"),
+            GameModifierBridge.LOCK_R02_NO_ENCOUNT to tr("禁止随机遇敌", "ランダムエンカウント無効", "Disable Random Encounters")
         )
         showBitmaskLocksDialog(
             lockDefs,
@@ -1831,13 +1839,62 @@ class FloatingModifierOverlay(private val activity: Activity) {
         ) { GameModifierBridge.setSavedR02LockMask(activity, it) }
     }
 
+    private fun showR02EncounterRateDialog() {
+        val j = readLiveJson()
+        val curRate = j.optInt("encountRate", 100)
+        val curStep = j.optInt("encountStep", -1)
+        val noEncLock = (GameModifierBridge.getSavedR02LockMask(activity) and GameModifierBridge.LOCK_R02_NO_ENCOUNT) != 0
+        val title = if (curStep >= 0) {
+            tr(
+                "遇敌率调整 · 当前 ${curRate}% (计数 $curStep)",
+                "エンカウント率 · 現在 ${curRate}% (歩数 $curStep)",
+                "Encounter Rate · ${curRate}% (Step $curStep)"
+            )
+        } else {
+            tr("遇敌率调整 · 当前 ${curRate}%", "エンカウント率 · 現在 ${curRate}%", "Encounter Rate · ${curRate}%")
+        }
+        val items = arrayOf(
+            tr("0% 不遇敌", "0% エンカウントなし", "0% No Encounters"),
+            tr("25% 极低遇敌", "25% 極低エンカウント", "25% Very Low Encounters"),
+            tr("50% 遇敌减半", "50% エンカウント半減", "50% Half Encounters"),
+            tr("100% 原版遇敌", "100% 通常エンカウント", "100% Normal Encounters"),
+            tr("200% 双倍遇敌", "200% エンカウント2倍", "200% Double Encounters"),
+            tr("清空遇敌计数", "エンカウント歩数リセット", "Clear Encounter Counter"),
+            tr("下步立即遇敌", "次の一歩で即エンカウント", "Trigger Encounter Next Step")
+        )
+        val lockHint = if (noEncLock) {
+            tr("（请关闭「禁止随机遇敌」生效）", "（「ランダムエンカウント無効」解除で有効）", " (disable No Encounters lock)")
+        } else {
+            ""
+        }
+        dialogBuilder()
+            .setTitle(title)
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> sendAction(JSONObject().put("r02EncountRate", 0), tr("遇敌率已设为 0%（不遇敌）", "エンカウント率を 0% に設定", "Encounter rate set to 0%"))
+                    1 -> sendAction(JSONObject().put("r02EncountRate", 25), tr("遇敌率已设为 25%$lockHint", "エンカウント率を 25% に設定$lockHint", "Encounter rate set to 25%$lockHint"))
+                    2 -> sendAction(JSONObject().put("r02EncountRate", 50), tr("遇敌率已设为 50%$lockHint", "エンカウント率を 50% に設定$lockHint", "Encounter rate set to 50%$lockHint"))
+                    3 -> sendAction(JSONObject().put("r02EncountRate", 100), tr("遇敌率已恢复 100%$lockHint", "エンカウント率を 100% に設定$lockHint", "Encounter rate set to 100%$lockHint"))
+                    4 -> sendAction(JSONObject().put("r02EncountRate", 200), tr("遇敌率已设为 200%$lockHint", "エンカウント率を 200% に設定$lockHint", "Encounter rate set to 200%$lockHint"))
+                    5 -> sendDohnaInGameAction(JSONObject().put("r02EncountClear", true), tr("遇敌计数已清空", "エンカウント歩数をリセットしました", "Encounter counter cleared"))
+                    6 -> sendDohnaInGameAction(JSONObject().put("r02EncountTrigger", true), tr("下一步移动将立即遇敌$lockHint", "次の一歩でエンカウントします$lockHint", "Instant encounter armed$lockHint"))
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
     private fun showR02CommonCheatsDialog() {
+        val curRate = readLiveJson().optInt("encountRate", 100)
         val items = arrayOf(
             tr("所持金增加 1 万", "所持金 +10,000", "Add 10,000 Gold"),
             tr("所持金设为 999999", "所持金 999999", "Set Gold 999,999"),
             tr("补满回复与冒险道具 (99 / 9)", "消耗アイテム補充 (99 / 9)", "Refill Consumable Items"),
             tr("我方全员满 HP / 满 SP 恢复", "味方全員HP・SP全回復", "Full Heal Party HP & SP"),
             tr("全队超强化 · Lv50 HP999 SP200 全能力500", "全員超強化 · Lv50 能力500", "Super Boost All Party"),
+            tr("遇敌率调整 (当前 ${curRate}%)…", "エンカウント率設定 (現在 ${curRate}%)…", "Encounter Rate (${curRate}%)…"),
+            tr("清空遇敌计数", "エンカウント歩数リセット", "Clear Encounter Counter"),
+            tr("下步立即遇敌", "次の一歩で即エンカウント", "Trigger Encounter Next Step"),
             tr("解锁全 CG / 回想模式", "CG・回想モード全解放", "Unlock All CG & Replay")
         )
         dialogBuilder()
@@ -1860,7 +1917,10 @@ class FloatingModifierOverlay(private val activity: Activity) {
                         ),
                         tr("全队超强化已生效", "全員超強化を適用しました", "Party super boosted")
                     )
-                    5 -> sendAction(
+                    5 -> showR02EncounterRateDialog()
+                    6 -> sendDohnaInGameAction(JSONObject().put("r02EncountClear", true), tr("遇敌计数已清空", "エンカウント歩数をリセットしました", "Encounter counter cleared"))
+                    7 -> sendDohnaInGameAction(JSONObject().put("r02EncountTrigger", true), tr("下一步移动将立即遇敌", "次の一歩でエンカウントします", "Instant encounter armed"))
+                    8 -> sendAction(
                         JSONObject().put("r02UnlockGallery", true),
                         tr("已解锁全 CG 与回想模式（重新进入标题鉴赏生效）", "全CG・回想を解放しました", "Unlocked all CG & Replay")
                     )

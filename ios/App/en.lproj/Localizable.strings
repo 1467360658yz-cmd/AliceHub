@@ -998,3 +998,9 @@
 "D.P.S. SG set3 Rabbit P4P" = "D.P.S. SG set3 - Rabbit P4P";
 "D.P.S. SG set3 新婚物语" = "D.P.S. SG set3 - Shinkon-san Monogatari";
 "D.P.S. SG set3 毕业" = "D.P.S. SG set3 - Sotsugyou";
+"遇敌率 25%" = "Encounter Rate 25%";
+"遇敌率 50%" = "Encounter Rate 50%";
+"遇敌率 100%" = "Encounter Rate 100%";
+"遇敌率 200%" = "Encounter Rate 200%";
+"清空遇敌计数" = "Clear Encounter Counter";
+"下步立即遇敌" = "Trigger Encounter Next Step";

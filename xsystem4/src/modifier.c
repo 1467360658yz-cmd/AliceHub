@@ -132,6 +132,7 @@ static int s_last_observed_summary_mode = -1;
 #define LOCK_R02_ONE_HIT_KILL     (1 << 1)
 #define LOCK_R02_INF_GOLD         (1 << 2)
 #define LOCK_R02_INF_ITEMS        (1 << 3)
+#define LOCK_R02_NO_ENCOUNT       (1 << 4)
 
 extern const struct ex *main_ex_get_file(void);
 
@@ -216,6 +217,7 @@ static int g_r01_lock_mask = 0;
 static bool g_has_r01_lock_mask_init = false;
 static int g_r02_lock_mask = 0;
 static bool g_has_r02_lock_mask_init = false;
+static int g_r02_encount_rate = 100;
 #define EX_MAX_GAMES 32
 static void ex_snapshot_locks_locked(int *out_masks, bool *out_init);
 static bool ex_all_locks_initialized_locked(void);
@@ -6922,13 +6924,24 @@ static int s_r02_item_world = -1, s_r02_item_tree = -1, s_r02_item_potion = -1;
 static int s_r02_item_candy = -1, s_r02_item_light = -1, s_r02_item_rope = -1;
 static int s_r02_battle_glob = -1, s_r02_cgdoc_glob = -1;
 static int s_r02_stat_sprites_glob = -1;
+static int s_r02_frg_glob = -1;
 static int s_r02_fn_enemy_dmg = -1, s_r02_fn_ally_dmg = -1, s_r02_fn_heal_all = -1;
 static int s_r02_fn_disp_stat = -1, s_r02_fn_reg_cg = -1, s_r02_fn_reg_rem = -1;
+static int s_r02_fn_rand_encount = -1;
+static int s_r02_encount_accum = 0;
+static int s_r02_held_frg1 = 0;
 
 static void r02_on_ain_init(void)
 {
 	s_r02_compatible = false;
 	s_r02_applying = false;
+	s_r02_frg_glob = -1;
+	s_r02_fn_rand_encount = -1;
+	s_r02_encount_accum = 0;
+	s_r02_held_frg1 = 0;
+	pthread_mutex_lock(&g_mod_mutex);
+	g_r02_encount_rate = 100;
+	pthread_mutex_unlock(&g_mod_mutex);
 	if (!ain || !game_rance02)
 		return;
 	s_r02_chara_type  = ain_get_struct(ain, "\x83\x4c\x83\x83\x83\x89\x83\x66\x81[\x83\x5e");
@@ -6946,6 +6959,7 @@ static void r02_on_ain_init(void)
 	s_r02_item_rope   = ain_get_global(ain, "\xdb\xb0\xcc\xdf");
 	s_r02_battle_glob = ain_get_global(ain, "\x90\xed\x93\xac\x92\x86");
 	s_r02_cgdoc_glob  = ain_get_global(ain, "_g_CgModeDocument");
+	s_r02_frg_glob    = ain_get_global(ain, "FRG");
 	s_r02_fn_enemy_dmg = ain_get_function(ain, "\x93\x47\x83\x5f\x83\x81\x81[\x83\x57\x8f\x88\x97\x9d");
 	s_r02_fn_ally_dmg  = ain_get_function(ain, "\x96\xa1\x95\xfb\x83\x5f\x83\x81\x81[\x83\x57\x8f\x88\x97\x9d");
 	s_r02_fn_heal_all  = ain_get_function(ain, "\x91\x53\x89\xf1\x95\x9c");
@@ -6953,6 +6967,9 @@ static void r02_on_ain_init(void)
 	s_r02_stat_sprites_glob = ain_get_global(ain, "sp\x82\x6d");
 	s_r02_fn_reg_cg    = ain_get_function(ain, "\x82\x62\x82\x66\x83\x82\x81[\x83\x68\x93\x6f\x98\x5e");
 	s_r02_fn_reg_rem   = ain_get_function(ain, "\x89\xf1\x91\x7a\x93\x6f\x98\x5e");
+	s_r02_fn_rand_encount = ain_get_function(ain, "\x83\x89\x83\x93\x83\x5f\x83\x80\x83\x47\x83\x93\x83\x4a\x83\x45\x83\x93\x83\x67");
+	if (s_r02_fn_rand_encount < 0)
+		s_r02_fn_rand_encount = ain_get_function(ain, "\xa5\xe9\xa5\xf3\xa5\xc0\xa5\xe0\xa5\xa8\xa5\xf3\xa5\xab\xa5\xa6\xa5\xf3\xa5\xc8");
 	if (s_r02_chara_type < 0 || s_r02_enemy_type < 0 || s_r02_cd_glob < 0 || s_r02_gold_glob < 0)
 		return;
 	struct ain_struct *sc = &ain->structures[s_r02_chara_type];
@@ -6968,6 +6985,73 @@ static struct page *r02_get_cd_array(void)
 		return NULL;
 	struct page *p = r03_checked_page(heap[0].page->values[s_r02_cd_glob].i, ARRAY_PAGE, AIN_ARRAY_STRUCT, 0);
 	return (p && p->array.rank == 1 && p->array.struct_type == s_r02_chara_type && p->nr_vars >= 7) ? p : NULL;
+}
+
+static struct page *r02_get_frg_page(void)
+{
+	if (!s_r02_compatible || !vm_globals_ready() || s_r02_frg_glob < 0)
+		return NULL;
+	struct page *p = r03_checked_page(heap[0].page->values[s_r02_frg_glob].i, ARRAY_PAGE, AIN_ARRAY_INT, 2);
+	return (p && p->array.rank == 1 && p->nr_vars > 1) ? p : NULL;
+}
+
+static void r02_on_rand_encount(void)
+{
+	struct page *frg = r02_get_frg_page();
+	if (!frg)
+		return;
+	pthread_mutex_lock(&g_mod_mutex);
+	int enabled = g_r02_lock_mask;
+	int rate = g_r02_encount_rate;
+	pthread_mutex_unlock(&g_mod_mutex);
+
+	if ((enabled & LOCK_R02_NO_ENCOUNT) || rate <= 0) {
+		s_r02_held_frg1 = 0;
+		s_r02_encount_accum = 0;
+		frg->values[1].i = 1;
+		return;
+	}
+
+	/* If a battle or clear action reset FRG[1] to <= 2, discard any held step. */
+	if (frg->values[1].i <= 2)
+		s_r02_held_frg1 = 0;
+
+	if (rate < 100) {
+		s_r02_encount_accum += rate;
+		if (s_r02_encount_accum < 100) {
+			/* Suppress this step so FRG[1]++ cannot reach >= 5 without losing progress. */
+			if (frg->values[1].i >= 4) {
+				if (frg->values[1].i > s_r02_held_frg1)
+					s_r02_held_frg1 = frg->values[1].i;
+				frg->values[1].i = 3;
+			} else if (frg->values[1].i > 1) {
+				frg->values[1].i -= 1;
+			} else {
+				frg->values[1].i = 1;
+			}
+			return;
+		}
+		s_r02_encount_accum -= 100;
+		if (s_r02_held_frg1 > frg->values[1].i)
+			frg->values[1].i = s_r02_held_frg1;
+		s_r02_held_frg1 = 0;
+	} else {
+		if (s_r02_held_frg1 > frg->values[1].i)
+			frg->values[1].i = s_r02_held_frg1;
+		s_r02_held_frg1 = 0;
+		if (rate > 100) {
+			int extra = (rate / 100) - 1;
+			if (extra > 0) {
+				int next = frg->values[1].i + extra;
+				if (next > 9999)
+					next = 9999;
+				frg->values[1].i = next;
+			}
+		}
+	}
+
+	if (frg->values[1].i < 1)
+		frg->values[1].i = 1;
 }
 
 static void ex_hhr_reset_assists(void);
@@ -7055,6 +7139,7 @@ void modifier_end_session(void)
 	g_r01_lock_mask = 0;
 	g_has_r02_lock_mask_init = false;
 	g_r02_lock_mask = 0;
+	g_r02_encount_rate = 100;
 	ex_reset_locks_locked();
 	pthread_cond_broadcast(&g_mod_cond);
 	pthread_mutex_unlock(&g_mod_mutex);
@@ -7131,18 +7216,25 @@ void modifier_before_method(void)
 	}
 	if (s_r02_compatible && !s_r02_applying) {
 		struct function_call *f = &call_stack[call_stack_ptr - 1];
+		int fno = f->fno;
+		if (fno < 0 || (fno != s_r02_fn_enemy_dmg && fno != s_r02_fn_ally_dmg && fno != s_r02_fn_rand_encount))
+			return;
+		if (fno == s_r02_fn_rand_encount) {
+			r02_on_rand_encount();
+			return;
+		}
 		int enabled = r03_current_mask_ptr(&g_r02_lock_mask);
-		struct page *local = r03_checked_page(f->page_slot, LOCAL_PAGE, f->fno, 4);
+		struct page *local = r03_checked_page(f->page_slot, LOCAL_PAGE, fno, 4);
 		if (!local)
 			return;
-		if ((enabled & LOCK_R02_ONE_HIT_KILL) && f->fno == s_r02_fn_enemy_dmg && local->nr_vars >= 4) {
+		if ((enabled & LOCK_R02_ONE_HIT_KILL) && fno == s_r02_fn_enemy_dmg && local->nr_vars >= 4) {
 			struct page *en = r03_checked_page(local->values[3].i, STRUCT_PAGE, s_r02_enemy_type, 16);
 			if (en) {
 				int32_t ehp = en->values[6].i > 0 ? en->values[6].i : 99999;
 				if (local->values[0].i < ehp)
 					local->values[0].i = ehp;
 			}
-		} else if ((enabled & LOCK_R02_ALLY_FULL_HP_SP) && f->fno == s_r02_fn_ally_dmg && local->nr_vars >= 6) {
+		} else if ((enabled & LOCK_R02_ALLY_FULL_HP_SP) && fno == s_r02_fn_ally_dmg && local->nr_vars >= 6) {
 			local->values[1].i = 0;
 			local->values[5].i = 0;
 		}
@@ -8293,6 +8385,13 @@ static bool vm_enforce_r02_locks(int r02_mask)
 		if (s_r02_item_rope >= 0 && heap[0].page->values[s_r02_item_rope].i < 9)
 			heap[0].page->values[s_r02_item_rope].i = 9;
 	}
+	if (r02_mask & LOCK_R02_NO_ENCOUNT) {
+		struct page *frg = r02_get_frg_page();
+		if (frg && frg->values[1].i != 1)
+			frg->values[1].i = 1;
+		s_r02_held_frg1 = 0;
+		s_r02_encount_accum = 0;
+	}
 	if (r02_mask & LOCK_R02_ALLY_FULL_HP_SP) {
 		for (int i = 1; i <= 6 && i < cd->nr_vars; i++) {
 			struct page *c = r03_checked_page(cd->values[i].i, STRUCT_PAGE, s_r02_chara_type, 15);
@@ -8380,10 +8479,40 @@ static bool vm_execute_r02_action(const char *json_str)
 	s_r02_applying = true;
 	if ((it = cJSON_GetObjectItem(act, "r02UnlockGallery")) && cJSON_IsTrue(it))
 		r02_unlock_all_gallery();
+	if ((it = cJSON_GetObjectItem(act, "r02EncountRate"))) {
+		cJSON *val = cJSON_IsObject(it) ? cJSON_GetObjectItem(it, "value") : it;
+		if (val && cJSON_IsNumber(val)) {
+			int rate = vm_dd_clamp(val->valueint, 0, 400);
+			pthread_mutex_lock(&g_mod_mutex);
+			g_r02_encount_rate = rate;
+			pthread_mutex_unlock(&g_mod_mutex);
+			s_r02_encount_accum = 0;
+			s_r02_held_frg1 = 0;
+			if (rate == 0) {
+				struct page *frg = r02_get_frg_page();
+				if (frg)
+					frg->values[1].i = 1;
+			}
+		}
+	}
 
 	struct page *cd = r02_get_cd_array();
 	bool refresh_hud = false;
 	if (r02_is_in_game(cd)) {
+		if ((it = cJSON_GetObjectItem(act, "r02EncountClear")) && cJSON_IsTrue(it)) {
+			struct page *frg = r02_get_frg_page();
+			if (frg)
+				frg->values[1].i = 2;
+			s_r02_encount_accum = 0;
+			s_r02_held_frg1 = 0;
+		}
+		if ((it = cJSON_GetObjectItem(act, "r02EncountTrigger")) && cJSON_IsTrue(it)) {
+			struct page *frg = r02_get_frg_page();
+			if (frg)
+				frg->values[1].i = 9999;
+			s_r02_held_frg1 = 0;
+			s_r02_encount_accum = 100;
+		}
 		if ((it = cJSON_GetObjectItem(act, "r02AddGold")) && cJSON_IsNumber(it) && s_r02_gold_glob >= 0) {
 			int32_t cur = heap[0].page->values[s_r02_gold_glob].i;
 			heap[0].page->values[s_r02_gold_glob].i = vm_dd_clamp((double)cur + it->valuedouble, 0, 99999999);
@@ -8469,12 +8598,20 @@ static bool vm_execute_r02_action(const char *json_str)
 
 static void vm_r02_populate_live_state_json(cJSON *root)
 {
+	pthread_mutex_lock(&g_mod_mutex);
+	int cur_encount_rate = g_r02_encount_rate;
+	pthread_mutex_unlock(&g_mod_mutex);
+	cJSON_AddNumberToObject(root, "encountRate", cur_encount_rate);
+
 	struct page *cd = r02_get_cd_array();
 	if (!s_r02_compatible || !r02_is_in_game(cd)) {
 		cJSON_AddBoolToObject(root, "inGame", false);
+		cJSON_AddNumberToObject(root, "encountStep", -1);
 		return;
 	}
 	cJSON_AddBoolToObject(root, "inGame", true);
+	struct page *frg = r02_get_frg_page();
+	cJSON_AddNumberToObject(root, "encountStep", frg ? frg->values[1].i : -1);
 	cJSON_AddNumberToObject(root, "gold", s_r02_gold_glob >= 0 ? heap[0].page->values[s_r02_gold_glob].i : 0);
 	cJSON_AddNumberToObject(root, "karma", s_r02_karma_glob >= 0 ? heap[0].page->values[s_r02_karma_glob].i : 0);
 	cJSON_AddNumberToObject(root, "worldDrug", s_r02_item_world >= 0 ? heap[0].page->values[s_r02_item_world].i : 0);

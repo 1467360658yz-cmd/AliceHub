@@ -1471,6 +1471,22 @@ void gfx_android_delay(Uint32 ms)
 #endif
 }
 
+void gfx_idle_frame_sleep(Uint32 ms)
+{
+	if (ms > 0)
+		gfx_android_delay(ms);
+#ifdef __ANDROID__
+	/*
+	 * Refresh the ADPF work window after idle frame pacing so accumulated
+	 * idle polling across static dialogue/menus does not make the next
+	 * dirty gfx_swap() report a fake 20ms CPU spike.
+	 */
+	s_work_start_ns = android_monotonic_ns();
+	s_work_cputime_start_ns = android_thread_cputime_ns();
+	s_frame_sleep_ns = 0;
+#endif
+}
+
 void gfx_set_clear_color(int r, int g, int b, int a)
 {
 	clear_color.r = max(0, min(255, r));

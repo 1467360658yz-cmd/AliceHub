@@ -285,7 +285,8 @@ struct ModifierView: View {
                     status = hubText(cheat.done)
                 }.disabled(ModifierGamePanel.all.contains(where: { $0.game.id == game.id })
                            && live["inGame"] as? Bool != true
-                           && cheat.action["r01UnlockGallery"] == nil && cheat.action["r02UnlockGallery"] == nil)
+                           && cheat.action["r01UnlockGallery"] == nil && cheat.action["r02UnlockGallery"] == nil
+                           && cheat.action["r02EncountRate"] == nil)
             }
             if !game.supportsCheatCodes, let status { Text(status).foregroundColor(.secondary) }
         } header: { Text("常用作弊") }

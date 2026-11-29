@@ -421,9 +421,12 @@ struct ModifierGamePanel {
                 resource("r01Hp", "当前 HP", "hp"), resource("r01MaxHp", "最大 HP", "maxHp"), resource("r01Luck", "幸运", "luck"),
             ], resourceAction: cheat("扩充芯片并回满 HP", ["r01MaxChipCap": true, "r01HealFull": true])),
         ModifierGamePanel("rance02", "Rance 02", MODIFIER_LOCK_RANCE02,
-            locks: ["我方满 HP 与 SP", "敌方一击必杀", "无限金钱", "无限消耗品"],
+            locks: ["我方满 HP 与 SP", "敌方一击必杀", "无限金钱", "无限消耗品", "禁止随机遇敌"],
             cheats: goldCheats("r02", max: 999999, add: [10_000]) + [
                 cheat("补满消耗品", ["r02SupplyItems": true]), cheat("全员回满 HP 与 SP", ["r02HealAll": true]),
+                cheat("遇敌率 25%", ["r02EncountRate": 25]), cheat("遇敌率 50%", ["r02EncountRate": 50]),
+                cheat("遇敌率 100%", ["r02EncountRate": 100]), cheat("遇敌率 200%", ["r02EncountRate": 200]),
+                cheat("清空遇敌计数", ["r02EncountClear": true]), cheat("下步立即遇敌", ["r02EncountTrigger": true]),
                 boostAll(r02), cheat("解锁鉴赏", ["r02UnlockGallery": true]),
             ], resourceTitle: "金币与因果律", resources: [
                 resource("r02Gold", "金钱", "gold"), resource("r02Karma", "因果律", "karma"),
