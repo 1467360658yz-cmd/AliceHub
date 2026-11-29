@@ -48,8 +48,12 @@
 #include "modifier.h"
 #include "xsystem4.h"
 #ifdef __SWITCH__
+#include "input.h"
 #include "hub/runtime_menu_engines.h"
 static Texture *switch_menu_surface;
+static uint32_t switch_swap_gen;
+static uint32_t switch_last_scene_swap_tick;
+static bool switch_cursor_swap_in_progress;
 #endif
 #ifdef ALICEHUB_IOS
 #include "EnginePlatform.h"
@@ -85,6 +89,102 @@ static void draw_switch_controls(void)
 	glClearColor(color[0], color[1], color[2], color[3]);
 	if (!enabled)
 		glDisable(GL_SCISSOR_TEST);
+}
+
+static void draw_switch_cursor_span(int width, int height, int x, int y, int w, int h, SDL_Color color)
+{
+	int x0 = max(0, x);
+	int y0 = max(0, y);
+	int x1 = min(width, x + w);
+	int y1 = min(height, y + h);
+	if (x1 <= x0 || y1 <= y0)
+		return;
+	SDL_Rect rect = { x0, y0, x1 - x0, y1 - y0 };
+	draw_switch_rect(&height, &rect, color);
+}
+
+static void draw_switch_cursor(void)
+{
+	float norm_x = 0.0f, norm_y = 0.0f;
+	bool clicking = false;
+	if (!input_get_switch_cursor(&norm_x, &norm_y, &clicking))
+		return;
+	if (!sdl.window || sdl.viewport.w <= 0 || sdl.viewport.h <= 0)
+		return;
+	int width = 0, height = 0;
+	SDL_GL_GetDrawableSize(sdl.window, &width, &height);
+	if (width <= 0 || height <= 0)
+		return;
+	if (norm_x < 0.0f) norm_x = 0.0f;
+	if (norm_x > 1.0f) norm_x = 1.0f;
+	if (norm_y < 0.0f) norm_y = 0.0f;
+	if (norm_y > 1.0f) norm_y = 1.0f;
+	int cx = sdl.viewport.x + (int)(norm_x * max(1, sdl.viewport.w - 1));
+	int cy = sdl.viewport.y + (int)(norm_y * max(1, sdl.viewport.h - 1));
+	int scale = max(1, height / 360);
+	static const uint16_t outline[16] = {
+		0x0001, 0x0003, 0x0007, 0x000f,
+		0x001f, 0x003f, 0x007f, 0x00ff,
+		0x01ff, 0x03ff, 0x07ff, 0x007f,
+		0x00f7, 0x00f3, 0x01e0, 0x00c0,
+	};
+	static const uint16_t fill[16] = {
+		0x0000, 0x0000, 0x0002, 0x0006,
+		0x000e, 0x001e, 0x003e, 0x007e,
+		0x00fe, 0x01fe, 0x003e, 0x0036,
+		0x0062, 0x0060, 0x00c0, 0x0000,
+	};
+	SDL_Color border = { 20, 24, 34, 255 };
+	SDL_Color inner = clicking ? (SDL_Color){ 127, 206, 255, 255 } : (SDL_Color){ 248, 250, 255, 255 };
+	GLint scissor[4];
+	GLfloat color[4];
+	GLboolean enabled = glIsEnabled(GL_SCISSOR_TEST);
+	glGetIntegerv(GL_SCISSOR_BOX, scissor);
+	glGetFloatv(GL_COLOR_CLEAR_VALUE, color);
+	glEnable(GL_SCISSOR_TEST);
+	for (int row = 0; row < 16; row++) {
+		int y = cy + row * scale;
+		uint16_t bits[2] = { outline[row], fill[row] };
+		SDL_Color colors[2] = { border, inner };
+		for (int pass = 0; pass < 2; pass++) {
+			uint16_t mask = bits[pass];
+			int col = 0;
+			while (mask && col < 16) {
+				while (col < 16 && !(mask & (1u << col)))
+					col++;
+				int start = col;
+				while (col < 16 && (mask & (1u << col)))
+					col++;
+				if (col > start)
+					draw_switch_cursor_span(width, height,
+						cx + start * scale, y, (col - start) * scale, scale, colors[pass]);
+				if (col >= 16)
+					break;
+				mask &= (uint16_t)(~((1u << col) - 1u));
+			}
+		}
+	}
+	glScissor(scissor[0], scissor[1], scissor[2], scissor[3]);
+	glClearColor(color[0], color[1], color[2], color[3]);
+	if (!enabled)
+		glDisable(GL_SCISSOR_TEST);
+}
+
+void gfx_switch_present_cursor(void)
+{
+	switch_cursor_swap_in_progress = true;
+	gfx_swap();
+	switch_cursor_swap_in_progress = false;
+}
+
+uint32_t gfx_switch_swap_generation(void)
+{
+	return switch_swap_gen;
+}
+
+uint32_t gfx_switch_last_scene_swap_tick(void)
+{
+	return switch_last_scene_swap_tick;
 }
 #endif
 
@@ -1003,6 +1103,11 @@ int gfx_init(void)
 #ifdef ALICEHUB_IOS
 	SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
 	SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2");
+#endif
+#if defined(ALICEHUB_IOS) || defined(__SWITCH__)
+	// devkitPro's Switch SDL2 touch driver sets SDL_HINT_TOUCH_MOUSE_EVENTS="0"
+	// with SDL_HINT_DEFAULT inside SDL_Init(SDL_INIT_VIDEO). Setting it here at
+	// normal priority preserves single-finger SDL_TOUCH_MOUSEID events for xsystem4.
 	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
 #endif
 
@@ -1598,11 +1703,18 @@ void gfx_swap(void)
 #endif
 
 #ifdef __SWITCH__
-	if (!switch_menu_surface)
+	if (!switch_menu_surface) {
 		draw_switch_controls();
+		draw_switch_cursor();
+	}
 #endif
 	SDL_GL_SwapWindow(sdl.window);
 	last_swap_succeeded = true;
+#ifdef __SWITCH__
+	switch_swap_gen++;
+	if (!switch_cursor_swap_in_progress)
+		switch_last_scene_swap_tick = SDL_GetTicks();
+#endif
 #ifdef __ANDROID__
 	if (trace_swap)
 		trace_resume_gl_state("swap.end");
