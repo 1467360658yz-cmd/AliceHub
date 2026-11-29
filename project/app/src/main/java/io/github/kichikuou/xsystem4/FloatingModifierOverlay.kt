@@ -681,6 +681,20 @@ class FloatingModifierOverlay(private val activity: Activity) {
             menuEntries.add(streamerItemLabel to { triggerDisableStreamerModeInGame(inGame) })
         }
         menuEntries.add(
+            tr("触屏操作说明…", "タッチ操作ガイド…", "Touch Controls Guide…") to {
+                val engine = TouchControlsGuide.resolveEngine(
+                    gameDir = xsAct?.currentGameRoot()?.let { java.io.File(it) },
+                    isSystem3x = isSys3x
+                )
+                TouchControlsGuide.showDialog(
+                    activity = activity,
+                    initialEngine = engine,
+                    accentColor = currentGameAccentColor(),
+                    onDialogCreated = ::trackDialog
+                )
+            }
+        )
+        menuEntries.add(
             ctrlItemLabel to {
                 val nextVisible = !ctrlVisible
                 if (!GameModifierBridge.isCtrlOverlayEnabled(activity) && nextVisible) {

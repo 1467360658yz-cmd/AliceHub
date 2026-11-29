@@ -36,6 +36,13 @@ struct ModifierView: View {
                 Section {
                     HubSectionHeader(title: "局内修改器", subtitle: game.map { localized($0.name) } ?? localized("当前游戏"), symbol: "slider.horizontal.3")
                 }.listRowBackground(HubTheme.surface)
+                Section {
+                    NavigationLink {
+                        TouchControlsGuideView(initialEngine: system35 ? .system35 : .system4)
+                    } label: {
+                        Label("触屏操作说明", systemImage: "hand.tap")
+                    }
+                } header: { Text("操作") }
                 if !system35, let gameID = ModifierBridge.displayScaleGame {
                     Section {
                         GameDisplayScaleRows(gameID: gameID) { scale in editScale(gameID, scale) }

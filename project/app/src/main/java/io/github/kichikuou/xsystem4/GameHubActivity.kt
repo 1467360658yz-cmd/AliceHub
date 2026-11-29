@@ -141,6 +141,18 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         findViewById<View>(R.id.btn_hub_save_manager).setOnClickListener { openSaveManager() }
         findViewById<View>(R.id.btn_hub_game_modifier).setOnClickListener { openGameModifier() }
         findViewById<View>(R.id.btn_hub_gamepad_settings).setOnClickListener { openGamepadSettings() }
+        findViewById<View>(R.id.btn_hub_touch_guide).setOnClickListener {
+            val engine = TouchControlsGuide.resolveEngine(
+                gameDir = selectedItem?.path,
+                gameId = descriptor.id
+            )
+            TouchControlsGuide.showDialog(
+                activity = this,
+                initialEngine = engine,
+                accentColor = descriptor.accentColor,
+                onDialogCreated = { trackDialog(it) }
+            )
+        }
 
         handleRestoreDialogIntent(intent)
         refreshUi()
@@ -502,6 +514,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         UiKit.styleActionRow(findViewById(R.id.btn_hub_save_manager), R.drawable.ic_save, rowAccent)
         UiKit.styleActionRow(findViewById(R.id.btn_hub_game_modifier), R.drawable.ic_tune, rowAccent)
         UiKit.styleActionRow(findViewById(R.id.btn_hub_gamepad_settings), R.drawable.ic_gamepad, rowAccent)
+        UiKit.styleActionRow(findViewById(R.id.btn_hub_touch_guide), R.drawable.ic_touch_guide, rowAccent)
     }
 
     private fun showOtherInstallBusyToast() {
