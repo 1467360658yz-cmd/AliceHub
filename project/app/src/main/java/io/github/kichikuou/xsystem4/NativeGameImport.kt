@@ -861,6 +861,26 @@ object NativeGameImport {
         }
     }
 
+    @JvmStatic
+    fun orderExtractedFloppyGameDirs(
+        extractDir: File,
+        expectedAinName: String?,
+        targetGameId: String?
+    ): List<File> {
+        val candidates = extractDir.walkTopDown()
+            .filter { it.isDirectory }
+            .filter { dir ->
+                val names = dir.listFiles()?.filter { it.isFile }?.map { it.name }.orEmpty()
+                GameCatalog.isLegacySystem3GameFiles(names) || names.any { GameCatalog.isSystem35Scenario(it) }
+            }
+            .toList()
+        if (candidates.size <= 1) return candidates
+        val preferred = candidates.filter {
+            GameCatalog.validateImportedGameDir(it, expectedAinName, targetGameId)
+        }
+        return preferred + candidates.filter { c -> preferred.none { it.canonicalPath == c.canonicalPath } }
+    }
+
     private suspend fun importFloppyBundleFromTree(
         context: Context,
         tree: Uri,
@@ -944,14 +964,10 @@ object NativeGameImport {
                 )
                 progress(context.getString(R.string.import_copy_progress, 0L, chosenFile.name))
 
-                val candidateGameDir = extractDir.walkTopDown()
-                    .filter { it.isDirectory }
-                    .firstOrNull { dir ->
-                        val names = dir.listFiles()?.filter { it.isFile }?.map { it.name }.orEmpty()
-                        GameCatalog.isLegacySystem3GameFiles(names) || names.any { GameCatalog.isSystem35Scenario(it) }
-                    } ?: continue
+                val candidateDirs = orderExtractedFloppyGameDirs(extractDir, expectedAinName, targetGameId)
+                if (candidateDirs.isEmpty()) continue
 
-                val existingLower = candidateGameDir.listFiles()?.map { it.name.lowercase() }?.toMutableSet() ?: mutableSetOf()
+                val extractedSibDirs = mutableListOf<File>()
                 for ((idx, pair) in stagedFdis.withIndex()) {
                     currentCoroutineContext().ensureActive()
                     val (dirKey, sib) = pair
@@ -966,6 +982,19 @@ object NativeGameImport {
                             throwInstallFailureOnNoSpace = true,
                             checkCancelled = checkCancel
                         )
+                        extractedSibDirs.add(sibDir)
+                    } catch (e: GameList.InstallFailureException) {
+                        throw e
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                    }
+                }
+
+                for (candidateGameDir in candidateDirs) {
+                    currentCoroutineContext().ensureActive()
+                    val existingLower = candidateGameDir.listFiles()?.map { it.name.lowercase() }?.toMutableSet() ?: mutableSetOf()
+                    for (sibDir in extractedSibDirs) {
                         sibDir.walkTopDown()
                             .filter { it.isDirectory }
                             .forEach { d ->
@@ -981,19 +1010,15 @@ object NativeGameImport {
                                     existingLower.add(key)
                                 }
                             }
-                    } catch (e: GameList.InstallFailureException) {
-                        throw e
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Throwable) {
+                    }
+
+                    if (GameCatalog.validateImportedGameDir(candidateGameDir, expectedAinName, targetGameId)) {
+                        assembledGameDir = candidateGameDir
+                        assembledExtractDir = extractDir
+                        break
                     }
                 }
-
-                if (GameCatalog.validateImportedGameDir(candidateGameDir, expectedAinName, targetGameId)) {
-                    assembledGameDir = candidateGameDir
-                    assembledExtractDir = extractDir
-                    break
-                }
+                if (assembledGameDir != null) break
             }
 
             val extractedGameDir = assembledGameDir

@@ -676,6 +676,16 @@ static bool verify_stage(const char *stage, void *data)
     return markers(stage, &m) && m.engine == game->engine;
 }
 
+static bool is_generated_part_dir(const char *name)
+{
+    if (strncasecmp(name, "part", 4) || !isdigit((unsigned char)name[4]))
+        return false;
+    for (const char *p = name + 5; *p; ++p)
+        if (!isdigit((unsigned char)*p))
+            return false;
+    return true;
+}
+
 bool hub_local_import(const char *root, const char *source, const ImportCallbacks *cb,
                       HubGame *game, char error[160])
 {
@@ -745,8 +755,23 @@ bool hub_local_import(const char *root, const char *source, const ImportCallback
     char parent[HUB_PATH_SIZE], member[HUB_NAME_SIZE], key[HUB_NAME_SIZE];
     unsigned disc_number;
     bool disc = disc_ancestor(search, primary.path, parent, member, key, &disc_number);
-    bool use_source = !primary.depth || (disc && !*key && (!strcmp(search, parent) || search == images_dir));
-    const char *label = use_source ? leaf(source) : disc ? (*key ? key : leaf(parent)) : leaf(primary.path);
+    bool generated_part = is_generated_part_dir(leaf(primary.path));
+    bool use_source = !primary.depth || (generated_part && primary.depth == 1) ||
+                      (disc && !*key && (!strcmp(search, parent) || search == images_dir));
+    char part_parent[HUB_PATH_SIZE];
+    const char *part_label = NULL;
+    if (generated_part && primary.depth > 1 && !disc && strlen(primary.path) < sizeof(part_parent)) {
+        strcpy(part_parent, primary.path);
+        char *slash = strrchr(part_parent, '/');
+        if (slash && slash > part_parent) {
+            *slash = 0;
+            part_label = leaf(part_parent);
+        }
+    }
+    const char *label = use_source ? leaf(source)
+                      : disc ? (*key ? key : leaf(parent))
+                      : part_label ? part_label
+                      : leaf(primary.path);
     if (strlen(label) >= sizeof(name)) goto done;
     strcpy(name, label);
     if (!folder && use_source) {

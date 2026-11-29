@@ -545,21 +545,52 @@ object Pc98FloppyExtractor {
                     }
                     if (found.isNotEmpty()) return found
 
-                    // IBM PC MBR partition table fallback (at headerSize + 446)
+                    // IBM PC MBR partition table fallback (primary + extended EBR chain)
                     if (dataSize >= 512L) {
+                        val diskEnd = headerSize + dataSize
                         val ipl = readExact(ch, headerSize, 512)
                         if (ipl != null && (ipl[510].toInt() and 0xFF) == 0x55 && (ipl[511].toInt() and 0xFF) == 0xAA) {
+                            fun isExtendedType(t: Int): Boolean = t == 0x05 || t == 0x0F || t == 0x85
+                            val visitedEbrs = HashSet<Long>()
                             for (i in 0 until 4) {
                                 val off = 446 + i * 16
                                 val ptype = ipl[off + 4].toInt() and 0xFF
                                 if (ptype == 0) continue
                                 val lbaStart = le32(ipl, off + 8)
+                                val lbaCount = le32(ipl, off + 12)
                                 if (lbaStart <= 0L) continue
-                                val partOffset = headerSize + lbaStart * sectorSize
-                                if (partOffset <= headerSize || partOffset >= headerSize + dataSize) continue
-                                if (!seenOffsets.add(partOffset)) continue
-                                val rem = (headerSize + dataSize) - partOffset
-                                parseFatVolume(ch, partOffset, rem, strictRaw = false)?.let { found.add(it) }
+                                if (isExtendedType(ptype)) {
+                                    val extBaseLba = lbaStart
+                                    val extEnd = if (lbaCount > 0L) {
+                                        minOf(diskEnd, headerSize + (lbaStart + lbaCount) * sectorSize)
+                                    } else {
+                                        diskEnd
+                                    }
+                                    var curEbrLba = extBaseLba
+                                    for (hop in 0 until 16) {
+                                        val ebrOff = headerSize + curEbrLba * sectorSize
+                                        if (ebrOff <= headerSize || ebrOff + 512L > extEnd || !visitedEbrs.add(ebrOff)) break
+                                        val ebr = readExact(ch, ebrOff, 512) ?: break
+                                        if ((ebr[510].toInt() and 0xFF) != 0x55 || (ebr[511].toInt() and 0xFF) != 0xAA) break
+                                        val logType = ebr[446 + 4].toInt() and 0xFF
+                                        val logRel = le32(ebr, 446 + 8)
+                                        if (logType != 0 && !isExtendedType(logType) && logRel > 0L) {
+                                            val logOff = headerSize + (curEbrLba + logRel) * sectorSize
+                                            if (logOff > ebrOff && logOff < extEnd && seenOffsets.add(logOff)) {
+                                                parseFatVolume(ch, logOff, extEnd - logOff, strictRaw = false)?.let { found.add(it) }
+                                            }
+                                        }
+                                        val nextType = ebr[462 + 4].toInt() and 0xFF
+                                        val nextRel = le32(ebr, 462 + 8)
+                                        if (!isExtendedType(nextType) || nextRel <= 0L) break
+                                        curEbrLba = extBaseLba + nextRel
+                                    }
+                                } else {
+                                    val partOffset = headerSize + lbaStart * sectorSize
+                                    if (partOffset <= headerSize || partOffset >= diskEnd) continue
+                                    if (!seenOffsets.add(partOffset)) continue
+                                    parseFatVolume(ch, partOffset, diskEnd - partOffset, strictRaw = false)?.let { found.add(it) }
+                                }
                             }
                         }
                     }

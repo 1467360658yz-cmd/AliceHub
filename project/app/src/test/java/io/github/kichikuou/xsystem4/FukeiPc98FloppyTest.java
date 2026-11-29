@@ -193,9 +193,10 @@ public class FukeiPc98FloppyTest {
         GameDescriptor desc = GameCatalog.INSTANCE.descriptorForWithResolver(GameCatalog.ID_FUKEI, null, resId -> "fukei");
         assertEquals(GameCatalog.ID_FUKEI, desc.getId());
         assertEquals("FukeiSanVX", desc.getDefaultDirName());
-        assertFalse(desc.getSupportsOnlineBaseInstall());
-        assertNull(desc.getOnlineBaseCdnUrl());
-        assertFalse(desc.getHasChinese());
+        assertTrue(desc.getSupportsOnlineBaseInstall());
+        assertEquals(OnlineInstaller.FUKEI_CDN_URL, desc.getOnlineBaseCdnUrl());
+        assertTrue(desc.getHasChinese());
+        assertEquals(AppSettings.DEFAULT_FUKEI_BYTES, AppSettings.INSTANCE.defaultBaseGameSizeForUrl(OnlineInstaller.FUKEI_CDN_URL));
         assertTrue(GameModifierBridge.INSTANCE.isNonModifierBuiltInGameDir(null, desc.getDefaultDirName(), null));
 
         GameSortInfo sortInfo = GameSortMetadata.INSTANCE.forGame(GameCatalog.ID_FUKEI);
@@ -407,7 +408,9 @@ public class FukeiPc98FloppyTest {
         // Bunkasai descriptor, sort info, aliases, and Rance III Option Set disambiguation
         GameDescriptor bunkasaiDesc = GameCatalog.INSTANCE.descriptorForWithResolver(GameCatalog.ID_BUNKASAI, null, resId -> "bunkasai");
         assertEquals("AbunaiBunkasai", bunkasaiDesc.getDefaultDirName());
-        assertFalse(bunkasaiDesc.getSupportsOnlineBaseInstall());
+        assertTrue(bunkasaiDesc.getSupportsOnlineBaseInstall());
+        assertEquals(OnlineInstaller.BUNKASAI_CDN_URL, bunkasaiDesc.getOnlineBaseCdnUrl());
+        assertEquals(AppSettings.DEFAULT_BUNKASAI_BYTES, AppSettings.INSTANCE.defaultBaseGameSizeForUrl(OnlineInstaller.BUNKASAI_CDN_URL));
         assertFalse(bunkasaiDesc.getHasChinese());
         assertTrue(GameModifierBridge.INSTANCE.isNonModifierBuiltInGameDir(null, bunkasaiDesc.getDefaultDirName(), null));
         GameSortInfo bunkasaiSort = GameSortMetadata.INSTANCE.forGame(GameCatalog.ID_BUNKASAI);
@@ -429,7 +432,9 @@ public class FukeiPc98FloppyTest {
         // Ningyo descriptor, sort info, aliases, and both CD (0xd491e7ab) & PC-9801 (0x00b218b3) CRCs
         GameDescriptor ningyoDesc = GameCatalog.INSTANCE.descriptorForWithResolver(GameCatalog.ID_NINGYO, null, resId -> "ningyo");
         assertEquals("NingyoTsutako", ningyoDesc.getDefaultDirName());
-        assertFalse(ningyoDesc.getSupportsOnlineBaseInstall());
+        assertTrue(ningyoDesc.getSupportsOnlineBaseInstall());
+        assertEquals(OnlineInstaller.NINGYO_CDN_URL, ningyoDesc.getOnlineBaseCdnUrl());
+        assertEquals(AppSettings.DEFAULT_NINGYO_BYTES, AppSettings.INSTANCE.defaultBaseGameSizeForUrl(OnlineInstaller.NINGYO_CDN_URL));
         assertFalse(ningyoDesc.getHasChinese());
         assertTrue(GameModifierBridge.INSTANCE.isNonModifierBuiltInGameDir(null, ningyoDesc.getDefaultDirName(), null));
         GameSortInfo ningyoSort = GameSortMetadata.INSTANCE.forGame(GameCatalog.ID_NINGYO);
@@ -500,5 +505,122 @@ public class FukeiPc98FloppyTest {
         zipBytes[3] = 4;
         Files.write(fakeZip.toPath(), zipBytes);
         assertFalse(Pc98FloppyExtractor.INSTANCE.isFdiFile(fakeZip));
+    }
+
+    /** Writes a minimal valid 1024-byte-sector FAT12 volume at [volOff] inside [img]. */
+    private static void writeFat12Partition(byte[] img, int volOff, int totSectors, byte[] adiskData, byte[] acgData) {
+        final int bps = 1024;
+        final int spc = 2;
+        img[volOff] = (byte) 0xEB;
+        img[volOff + 1] = 0x45;
+        img[volOff + 2] = (byte) 0x90;
+        ByteBuffer bpb = ByteBuffer.wrap(img, volOff + 11, 20).order(ByteOrder.LITTLE_ENDIAN);
+        bpb.putShort((short) bps);
+        bpb.put((byte) spc);
+        bpb.putShort((short) 1);
+        bpb.put((byte) 2);
+        bpb.putShort((short) 64);
+        bpb.putShort((short) totSectors);
+        bpb.put((byte) 0xF8);
+        bpb.putShort((short) 2);
+        int fatOff = volOff + bps;
+        int rootOff = volOff + (1 + 2 * 2) * bps;
+        int dataOff = rootOff + (64 * 32);
+        img[fatOff] = (byte) 0xF8;
+        img[fatOff + 1] = (byte) 0xFF;
+        img[fatOff + 2] = (byte) 0xFF;
+        if (adiskData != null && acgData != null) {
+            setFat12(img, fatOff, 2, 0xFFF);
+            setFat12(img, fatOff, 3, 0xFFF);
+            writeDirEntry(img, rootOff, "ADISK", "DAT", 0x20, 2, adiskData.length);
+            writeDirEntry(img, rootOff + 32, "ACG", "DAT", 0x20, 3, acgData.length);
+            int clusterBytes = spc * bps;
+            System.arraycopy(adiskData, 0, img, dataOff + (2 - 2) * clusterBytes, adiskData.length);
+            System.arraycopy(acgData, 0, img, dataOff + (3 - 2) * clusterBytes, acgData.length);
+        } else {
+            setFat12(img, fatOff, 2, 0xFFF);
+            writeDirEntry(img, rootOff, "COMMAND", "COM", 0x20, 2, 16);
+        }
+    }
+
+    @Test
+    public void mbrExtendedLogicalDriveAndMultiGamePartitionSelectionWork() throws Exception {
+        // Build an MBR-formatted Anex86 .hdi where:
+        // - Primary partition 0 (C:) has Bunkasai
+        // - Extended partition (type 0x05) contains an EBR -> logical drive (D:) with Ningyo
+        final int hdrSize = 4096;
+        final int secSize = 512;
+        final int spt = 17;
+        final int heads = 4;
+        final int cyls = 60;
+        final int hddSize = secSize * spt * heads * cyls;
+        byte[] hdi = new byte[hdrSize + hddSize];
+        ByteBuffer hdr = ByteBuffer.wrap(hdi, 0, 32).order(ByteOrder.LITTLE_ENDIAN);
+        hdr.putInt(0);
+        hdr.putInt(5);
+        hdr.putInt(hdrSize);
+        hdr.putInt(hddSize);
+        hdr.putInt(secSize);
+        hdr.putInt(spt);
+        hdr.putInt(heads);
+        hdr.putInt(cyls);
+
+        // MBR at headerSize (512 bytes)
+        hdi[hdrSize + 510] = 0x55;
+        hdi[hdrSize + 511] = (byte) 0xAA;
+        ByteBuffer mbr = ByteBuffer.wrap(hdi, hdrSize + 446, 32).slice().order(ByteOrder.LITTLE_ENDIAN);
+        // Primary 0: type 0x06, start LBA 64, count 1024
+        mbr.put(4, (byte) 0x06);
+        mbr.putInt(8, 64);
+        mbr.putInt(12, 1024);
+        // Extended 1: type 0x05, start LBA 1200, count 1500
+        mbr.put(16 + 4, (byte) 0x05);
+        mbr.putInt(16 + 8, 1200);
+        mbr.putInt(16 + 12, 1500);
+
+        // EBR at LBA 1200 pointing to logical drive at relative LBA 64 (absolute LBA 1264)
+        int ebrOff = hdrSize + 1200 * secSize;
+        hdi[ebrOff + 510] = 0x55;
+        hdi[ebrOff + 511] = (byte) 0xAA;
+        ByteBuffer ebr = ByteBuffer.wrap(hdi, ebrOff + 446, 16).slice().order(ByteOrder.LITTLE_ENDIAN);
+        ebr.put(4, (byte) 0x06);
+        ebr.putInt(8, 64);
+        ebr.putInt(12, 1024);
+
+        byte[] bunkasaiAdisk = make256BytesWithCrc32(0xc80f99b8L);
+        byte[] bunkasaiAcg = "BUNKASAI_PRIMARY".getBytes(StandardCharsets.US_ASCII);
+        byte[] ningyoAdisk = make256BytesWithCrc32(0x00b218b3L);
+        byte[] ningyoAcg = "NINGYO_LOGICAL".getBytes(StandardCharsets.US_ASCII);
+
+        writeFat12Partition(hdi, hdrSize + 64 * secSize, 400, bunkasaiAdisk, bunkasaiAcg);
+        writeFat12Partition(hdi, hdrSize + 1264 * secSize, 400, ningyoAdisk, ningyoAcg);
+
+        File mbrHdi = tmp.newFile("mbr_multi_logical.hdi");
+        Files.write(mbrHdi.toPath(), hdi);
+
+        assertTrue(Pc98FloppyExtractor.INSTANCE.isFdiFile(mbrHdi));
+        assertTrue(Pc98FloppyExtractor.INSTANCE.containsGameRoot(mbrHdi, null, GameCatalog.ID_BUNKASAI));
+        assertTrue(Pc98FloppyExtractor.INSTANCE.containsGameRoot(mbrHdi, null, GameCatalog.ID_NINGYO));
+
+        File outDir = tmp.newFolder("mbr_out");
+        assertEquals(4, Pc98FloppyExtractor.INSTANCE.extractFileToDirectory(mbrHdi, outDir, rel -> false, false, null, null, null));
+
+        // Verify targeted folder selection picks the matching partition even when another game is in part0!
+        List<File> orderedForNingyo = NativeGameImport.orderExtractedFloppyGameDirs(outDir, null, GameCatalog.ID_NINGYO);
+        assertEquals(2, orderedForNingyo.size());
+        assertEquals(GameCatalog.ID_NINGYO, GameCatalog.INSTANCE.classifyDirectory(orderedForNingyo.get(0), orderedForNingyo.get(0).getName(), null, orderedForNingyo.get(0).getName()));
+        assertArrayEquals(ningyoAcg, Files.readAllBytes(new File(orderedForNingyo.get(0), "ACG.DAT").toPath()));
+
+        List<File> orderedForBunkasai = NativeGameImport.orderExtractedFloppyGameDirs(outDir, null, GameCatalog.ID_BUNKASAI);
+        assertEquals(GameCatalog.ID_BUNKASAI, GameCatalog.INSTANCE.classifyDirectory(orderedForBunkasai.get(0), orderedForBunkasai.get(0).getName(), null, orderedForBunkasai.get(0).getName()));
+
+        // Also test DOS-only primary C: + game ONLY on logical drive D:
+        byte[] logicalOnlyHdi = Arrays.copyOf(hdi, hdi.length);
+        Arrays.fill(logicalOnlyHdi, hdrSize + 64 * secSize, hdrSize + (64 + 800) * secSize, (byte) 0);
+        writeFat12Partition(logicalOnlyHdi, hdrSize + 64 * secSize, 400, null, null);
+        File logicalOnlyFile = tmp.newFile("mbr_logical_only.hdi");
+        Files.write(logicalOnlyFile.toPath(), logicalOnlyHdi);
+        assertTrue(Pc98FloppyExtractor.INSTANCE.containsGameRoot(logicalOnlyFile, null, GameCatalog.ID_NINGYO));
+        assertFalse(Pc98FloppyExtractor.INSTANCE.containsGameRoot(logicalOnlyFile, null, GameCatalog.ID_BUNKASAI));
     }
 }

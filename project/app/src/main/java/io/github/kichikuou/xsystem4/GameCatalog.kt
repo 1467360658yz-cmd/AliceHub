@@ -11047,11 +11047,12 @@ object GameCatalog {
                 accentColor = 0xFF1565C0.toInt(),
                 accentBorderColor = 0x6664B5F6,
                 iconFrameColor = 0xFF0D213B.toInt(),
-                supportsOnlineBaseInstall = false,
-                onlineBaseCdnUrl = null,
+                supportsOnlineBaseInstall = true,
+                onlineBaseCdnUrl = OnlineInstaller.FUKEI_CDN_URL,
                 supportsOnlineMod = false,
                 supportsLocalMod = false,
-                isRance10 = false
+                isRance10 = false,
+                hasChinese = true
             )
             ID_BUNKASAI -> GameDescriptor(
                 id = ID_BUNKASAI,
@@ -11062,8 +11063,8 @@ object GameCatalog {
                 accentColor = 0xFFAD1457.toInt(),
                 accentBorderColor = 0x66F48FB1,
                 iconFrameColor = 0xFF311125.toInt(),
-                supportsOnlineBaseInstall = false,
-                onlineBaseCdnUrl = null,
+                supportsOnlineBaseInstall = true,
+                onlineBaseCdnUrl = OnlineInstaller.BUNKASAI_CDN_URL,
                 supportsOnlineMod = false,
                 supportsLocalMod = false,
                 isRance10 = false
@@ -11077,8 +11078,8 @@ object GameCatalog {
                 accentColor = 0xFF4527A0.toInt(),
                 accentBorderColor = 0x66B39DDB,
                 iconFrameColor = 0xFF1A1438.toInt(),
-                supportsOnlineBaseInstall = false,
-                onlineBaseCdnUrl = null,
+                supportsOnlineBaseInstall = true,
+                onlineBaseCdnUrl = OnlineInstaller.NINGYO_CDN_URL,
                 supportsOnlineMod = false,
                 supportsLocalMod = false,
                 isRance10 = false

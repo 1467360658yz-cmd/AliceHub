@@ -202,22 +202,71 @@ static bool open_volumes(FILE *file, uint64_t file_size, Volume vols[MAX_VOLUMES
                 unsigned char ipl[512];
                 if (data_size >= 512u && read_at(file, file_size, hdr_size, ipl, sizeof(ipl)) &&
                     ipl[510] == 0x55 && ipl[511] == 0xaa) {
+                    uint64_t visited_ebrs[MAX_VOLUMES];
+                    size_t ebr_count = 0;
                     for (size_t i = 0; i < 4u && *out_count < MAX_VOLUMES; ++i) {
                         const unsigned char *ent = ipl + 446u + i * 16u;
-                        if (ent[4] == 0)
+                        unsigned ptype = ent[4];
+                        if (!ptype)
                             continue;
                         uint64_t lba = import_le32(ent + 8);
-                        if (!lba)
+                        uint64_t lba_count = import_le32(ent + 12);
+                        uint64_t total_disk_secs = (uint64_t)data_size / sec_size;
+                        if (!lba || lba >= total_disk_secs)
                             continue;
-                        uint64_t part_off = (uint64_t)hdr_size + lba * sec_size;
-                        if (part_off <= hdr_size || part_off >= disk_end)
-                            continue;
-                        if (has_seen_offset(seen, seen_count, part_off))
-                            continue;
-                        if (seen_count < MAX_VOLUMES)
-                            seen[seen_count++] = part_off;
-                        if (parse_fat_volume(file, file_size, part_off, disk_end - part_off, false, &vols[*out_count]))
-                            (*out_count)++;
+                        if (ptype == 0x05u || ptype == 0x0fu || ptype == 0x85u) {
+                            uint64_t ext_base = lba;
+                            uint64_t ext_end = disk_end;
+                            if (lba_count && lba_count <= total_disk_secs - lba) {
+                                uint64_t cand_end = (uint64_t)hdr_size + (lba + lba_count) * sec_size;
+                                if (cand_end < ext_end)
+                                    ext_end = cand_end;
+                            }
+                            uint64_t cur_ebr = ext_base;
+                            for (size_t hop = 0; hop < MAX_VOLUMES && *out_count < MAX_VOLUMES; ++hop) {
+                                if (cur_ebr >= total_disk_secs)
+                                    break;
+                                uint64_t ebr_off = (uint64_t)hdr_size + cur_ebr * sec_size;
+                                if (ebr_off <= hdr_size || ebr_off + 512u > ext_end ||
+                                    has_seen_offset(visited_ebrs, ebr_count, ebr_off))
+                                    break;
+                                if (ebr_count < MAX_VOLUMES)
+                                    visited_ebrs[ebr_count++] = ebr_off;
+                                unsigned char ebr[512];
+                                if (!read_at(file, file_size, ebr_off, ebr, sizeof(ebr)) ||
+                                    ebr[510] != 0x55 || ebr[511] != 0xaa)
+                                    break;
+                                unsigned log_type = ebr[446u + 4u];
+                                uint64_t log_rel = import_le32(ebr + 446u + 8u);
+                                if (log_type && log_type != 0x05u && log_type != 0x0fu && log_type != 0x85u &&
+                                    log_rel && log_rel < total_disk_secs && cur_ebr < total_disk_secs - log_rel) {
+                                    uint64_t log_off = (uint64_t)hdr_size + (cur_ebr + log_rel) * sec_size;
+                                    if (log_off > ebr_off && log_off < ext_end &&
+                                        !has_seen_offset(seen, seen_count, log_off)) {
+                                        if (seen_count < MAX_VOLUMES)
+                                            seen[seen_count++] = log_off;
+                                        if (parse_fat_volume(file, file_size, log_off, ext_end - log_off, false, &vols[*out_count]))
+                                            (*out_count)++;
+                                    }
+                                }
+                                unsigned next_type = ebr[462u + 4u];
+                                uint64_t next_rel = import_le32(ebr + 462u + 8u);
+                                if ((next_type != 0x05u && next_type != 0x0fu && next_type != 0x85u) ||
+                                    !next_rel || next_rel >= total_disk_secs - ext_base)
+                                    break;
+                                cur_ebr = ext_base + next_rel;
+                            }
+                        } else {
+                            uint64_t part_off = (uint64_t)hdr_size + lba * sec_size;
+                            if (part_off <= hdr_size || part_off >= disk_end)
+                                continue;
+                            if (has_seen_offset(seen, seen_count, part_off))
+                                continue;
+                            if (seen_count < MAX_VOLUMES)
+                                seen[seen_count++] = part_off;
+                            if (parse_fat_volume(file, file_size, part_off, disk_end - part_off, false, &vols[*out_count]))
+                                (*out_count)++;
+                        }
                     }
                 }
                 if (*out_count > 0)

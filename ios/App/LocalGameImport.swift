@@ -422,10 +422,18 @@ enum LocalGameImport {
         let initial = work.appendingPathComponent("stage0")
         try extract(source, to: initial)
         guard let (root, stage) = try find(initial, depth: 0) else { throw LibraryError.archiveNotGame }
-        let name = root.path == stage.path ? archiveBaseName(source) : root.lastPathComponent
+        let isGeneratedPartition = root.deletingLastPathComponent().standardizedFileURL.path == stage.standardizedFileURL.path &&
+            isGeneratedPartitionDir(root.lastPathComponent)
+        let name = (root.path == stage.path || isGeneratedPartition) ? archiveBaseName(source) : root.lastPathComponent
         try finishArchive(root, work: work)
         guard GameLibrary.isGame(root) else { throw LibraryError.archiveNotGame }
         return (root, name)
+    }
+
+    private static func isGeneratedPartitionDir(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        guard lower.hasPrefix("part"), lower.count > 4 else { return false }
+        return lower.dropFirst(4).allSatisfy { $0.isASCII && $0.isNumber }
     }
 
     private static func finishArchive(_ root: URL, work: URL) throws {

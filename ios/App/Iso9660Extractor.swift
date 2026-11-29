@@ -310,20 +310,50 @@ enum Pc98FloppyExtractor {
                     }
                     if !found.isEmpty { return found }
 
-                    // IBM PC MBR partition table fallback
+                    // IBM PC MBR partition table fallback (primary + extended EBR chain)
                     if dataSize >= 512, let ipl = readExact(file, offset: headerSize, count: 512),
                        ipl[510] == 0x55, ipl[511] == 0xAA {
+                        let diskEnd = headerSize + dataSize
+                        func isExtendedType(_ t: UInt8) -> Bool { t == 0x05 || t == 0x0F || t == 0x85 }
+                        var visitedEbrs = Set<Int64>()
                         for i in 0..<4 {
                             let off = 446 + i * 16
-                            if ipl[off + 4] == 0 { continue }
+                            let ptype = ipl[off + 4]
+                            if ptype == 0 { continue }
                             let lbaStart = le32(ipl, off + 8)
+                            let lbaCount = le32(ipl, off + 12)
                             guard lbaStart > 0 else { continue }
-                            let partOffset = headerSize + lbaStart * sectorSize
-                            guard partOffset > headerSize, partOffset < headerSize + dataSize,
-                                  seenOffsets.insert(partOffset).inserted else { continue }
-                            let rem = (headerSize + dataSize) - partOffset
-                            if let vol = parseFatVolume(file, volumeOffset: partOffset, volumeSize: rem, strictRaw: false) {
-                                found.append(vol)
+                            if isExtendedType(ptype) {
+                                let extBaseLba = lbaStart
+                                let extEnd = lbaCount > 0 ? min(diskEnd, headerSize + (lbaStart + lbaCount) * sectorSize) : diskEnd
+                                var curEbrLba = extBaseLba
+                                for _ in 0..<16 {
+                                    let ebrOff = headerSize + curEbrLba * sectorSize
+                                    guard ebrOff > headerSize, ebrOff + 512 <= extEnd,
+                                          visitedEbrs.insert(ebrOff).inserted,
+                                          let ebr = readExact(file, offset: ebrOff, count: 512),
+                                          ebr[510] == 0x55, ebr[511] == 0xAA else { break }
+                                    let logType = ebr[446 + 4]
+                                    let logRel = le32(ebr, 446 + 8)
+                                    if logType != 0, !isExtendedType(logType), logRel > 0 {
+                                        let logOff = headerSize + (curEbrLba + logRel) * sectorSize
+                                        if logOff > ebrOff, logOff < extEnd, seenOffsets.insert(logOff).inserted,
+                                           let vol = parseFatVolume(file, volumeOffset: logOff, volumeSize: extEnd - logOff, strictRaw: false) {
+                                            found.append(vol)
+                                        }
+                                    }
+                                    let nextType = ebr[462 + 4]
+                                    let nextRel = le32(ebr, 462 + 8)
+                                    guard isExtendedType(nextType), nextRel > 0 else { break }
+                                    curEbrLba = extBaseLba + nextRel
+                                }
+                            } else {
+                                let partOffset = headerSize + lbaStart * sectorSize
+                                guard partOffset > headerSize, partOffset < diskEnd,
+                                      seenOffsets.insert(partOffset).inserted else { continue }
+                                if let vol = parseFatVolume(file, volumeOffset: partOffset, volumeSize: diskEnd - partOffset, strictRaw: false) {
+                                    found.append(vol)
+                                }
                             }
                         }
                     }

@@ -492,3 +492,51 @@ int main(int argc, char **argv)
         bad_hdm = self.sd / "not_a_disk.hdm"
         bad_hdm.write_bytes(b"PK\x03\x04" + b"\x00" * 4092)
         self.run_import(bad_hdm, result=1)
+
+        # 4. MBR .hdi with DOS-only primary C: + game ONLY on EBR logical drive D:,
+        #    AND two unrelated multi-partition HDIs must not collide on generated "part0"/"part1" names!
+        def make_mbr_ebr_hdi(adisk_payload, acg_payload):
+            img = bytearray(hdr_size + 512 * 17 * 4 * 60)
+            struct.pack_into("<8I", img, 0, 0, 5, hdr_size, len(img) - hdr_size, 512, 17, 4, 60)
+            img[hdr_size + 510:hdr_size + 512] = b"\x55\xaa"
+            # Primary 0 (DOS-only C:) at LBA 64, Extended (0x05) at LBA 1200
+            img[hdr_size + 446 + 4] = 0x06
+            struct.pack_into("<II", img, hdr_size + 446 + 8, 64, 1024)
+            img[hdr_size + 462 + 4] = 0x05
+            struct.pack_into("<II", img, hdr_size + 462 + 8, 1200, 1500)
+            # EBR at LBA 1200 -> logical D: at relative LBA 64 (abs LBA 1264)
+            ebr_off = hdr_size + 1200 * 512
+            img[ebr_off + 510:ebr_off + 512] = b"\x55\xaa"
+            img[ebr_off + 446 + 4] = 0x06
+            struct.pack_into("<II", img, ebr_off + 446 + 8, 64, 1024)
+
+            def write_fat(vol_off, adisk_p, acg_p):
+                img[vol_off:vol_off + 3] = b"\xeb\x45\x90"
+                struct.pack_into("<HBHBHHBH", img, vol_off + 11, 1024, 2, 1, 2, 64, 400, 0xF8, 2)
+                fo = vol_off + 1024
+                ro = vol_off + 5 * 1024
+                do = ro + 64 * 32
+                img[fo:fo + 3] = b"\xf8\xff\xff"
+                if adisk_p is None:
+                    set_fat12(img, fo, 2, 0xFFF)
+                    dir_ent(img, ro, b"COMMAND", b"COM", 0x20, 2, 16)
+                else:
+                    set_fat12(img, fo, 2, 0xFFF)
+                    set_fat12(img, fo, 3, 0xFFF)
+                    dir_ent(img, ro, b"ADISK", b"DAT", 0x20, 2, len(adisk_p))
+                    dir_ent(img, ro + 32, b"ACG", b"DAT", 0x20, 3, len(acg_p))
+                    img[do:do + len(adisk_p)] = adisk_p
+                    img[do + 2048:do + 2048 + len(acg_p)] = acg_p
+
+            write_fat(hdr_size + 64 * 512, None, None)
+            write_fat(hdr_size + 1264 * 512, adisk_payload, acg_payload)
+            return bytes(img)
+
+        hdi_a = self.sd / "LogicalGameA.hdi"
+        hdi_b = self.sd / "LogicalGameB.hdi"
+        hdi_a.write_bytes(make_mbr_ebr_hdi(adisk_b, acg_b))
+        hdi_b.write_bytes(make_mbr_ebr_hdi(adisk_n, acg_n))
+        self.assertEqual(self.run_import(hdi_a), "local:system3:LogicalGameA")
+        self.assertEqual(self.run_import(hdi_b), "local:system3:LogicalGameB")
+        self.assertEqual((self.library / "system3/games/LogicalGameA/ACG.DAT").read_bytes(), acg_b)
+        self.assertEqual((self.library / "system3/games/LogicalGameB/ACG.DAT").read_bytes(), acg_n)
