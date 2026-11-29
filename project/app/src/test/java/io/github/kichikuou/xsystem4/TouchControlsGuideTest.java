@@ -57,6 +57,19 @@ public class TouchControlsGuideTest {
                 TouchGuideEngine.SYSTEM_4,
                 TouchControlsGuide.INSTANCE.resolveEngine(null, GameCatalog.ID_RANCE10, false, false)
         );
+        assertEquals(
+                TouchGuideEngine.SYSTEM_4,
+                TouchControlsGuide.INSTANCE.resolveEngine(null, GameCatalog.ID_HARUURARE, false, false)
+        );
+        assertEquals(
+                TouchGuideEngine.SYSTEM_4,
+                TouchControlsGuide.INSTANCE.resolveEngine(null, GameCatalog.ID_WAIDONYO, false, false)
+        );
+        // Installed System 4 directory must override any catalog ID fallback
+        assertEquals(
+                TouchGuideEngine.SYSTEM_4,
+                TouchControlsGuide.INSTANCE.resolveEngine(sys4Dir, GameCatalog.ID_KICHIKUOU, false, false)
+        );
     }
 
     @Test

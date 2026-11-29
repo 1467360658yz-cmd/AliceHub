@@ -693,6 +693,109 @@ static void test_10_background_and_stale_finger_cleanup(void) {
     assert(!event_rawkey_down(KEY_MOUSE_RIGHT));
 }
 
+static void test_11_held_finger_plus_second_finger_cancels_left_without_release_edge(void) {
+    reset_env();
+    // Hold finger 1 past the 65ms disambiguation window (100ms) so LEFT pressed,
+    // then tap finger 2 for right-click. Must NOT dispatch AGSEVENT_BUTTON_RELEASE(LEFT)
+    // (which would activate SACT switch controls!), and must deliver right-click cleanly.
+    g_live_fingers = 1;
+    eq_push(mk_finger(SDL_EVENT_FINGER_DOWN, 1, 0.25f, 0.50f));
+    assert(event_get_mouse(NULL) == 0);
+    g_ticks += 100;
+    assert(event_get_mouse(NULL) == SYS35KEY_RET);
+    assert(count_ags(AGSEVENT_BUTTON_PRESS, AGSEVENT_BUTTON_LEFT) == 1);
+
+    // Second finger taps right-click
+    g_ticks += 10;
+    g_live_fingers = 2;
+    eq_push(mk_finger(SDL_EVENT_FINGER_DOWN, 2, 0.75f, 0.50f));
+    g_ticks += 10;
+    g_live_fingers = 1;
+    eq_push(mk_finger(SDL_EVENT_FINGER_UP, 2, 0.75f, 0.50f));
+
+    assert(event_get_mouse(NULL) == SYS35KEY_SPC);
+    assert(!event_rawkey_down(KEY_MOUSE_LEFT));
+    assert(count_ags(AGSEVENT_BUTTON_RELEASE, AGSEVENT_BUTTON_LEFT) == 0);
+    assert(count_ags(AGSEVENT_BUTTON_PRESS, AGSEVENT_BUTTON_RIGHT) == 1);
+
+    g_ticks += 17;
+    assert(event_get_mouse(NULL) == 0);
+    assert(count_ags(AGSEVENT_BUTTON_RELEASE, AGSEVENT_BUTTON_RIGHT) == 1);
+    assert(count_ags(AGSEVENT_BUTTON_RELEASE, AGSEVENT_BUTTON_LEFT) == 0);
+}
+
+static void test_12_quick_single_batch_drag_drops_at_end_position(void) {
+    reset_env();
+    // Down at x=160, motion to x=224, lift at x=256 all drain in one batch!
+    g_live_fingers = 0;
+    eq_push(mk_finger(SDL_EVENT_FINGER_DOWN, 90, 0.25f, 0.25f));
+    eq_push(mk_finger(SDL_EVENT_FINGER_MOTION, 90, 0.35f, 0.25f));
+    eq_push(mk_finger(SDL_EVENT_FINGER_UP, 90, 0.40f, 0.25f));
+
+    SDL_Point p = {0, 0};
+    // Frame 1: hover at start (160, 120)
+    assert(event_get_mouse(&p) == 0);
+    assert(p.x == 160 && p.y == 120);
+
+    // Frame 2 (+20ms): left press fires at start (160, 120)
+    g_ticks += 20;
+    assert(event_get_mouse(&p) == SYS35KEY_RET);
+    assert(p.x == 160 && p.y == 120);
+
+    // Frame 3 (+17ms): release drops at final drag end (256, 120)!
+    g_ticks += 17;
+    assert(event_get_mouse(&p) == 0);
+    assert(p.x == 256 && p.y == 120);
+    assert(count_ags(AGSEVENT_BUTTON_PRESS, AGSEVENT_BUTTON_LEFT) == 1);
+    assert(count_ags(AGSEVENT_BUTTON_RELEASE, AGSEVENT_BUTTON_LEFT) == 1);
+    // Verify the AGSEVENT_BUTTON_RELEASE(LEFT) recorded the drop coordinates (256, 120)
+    int found_release = 0;
+    for (int i = 0; i < g_ags_count; i++) {
+        if ((enum agsevent_type)g_ags_log[i].type == AGSEVENT_BUTTON_RELEASE &&
+            g_ags_log[i].code == AGSEVENT_BUTTON_LEFT) {
+            assert(g_ags_log[i].mousex == 256 && g_ags_log[i].mousey == 120);
+            found_release = 1;
+        }
+    }
+    assert(found_release == 1);
+}
+
+static void test_13_two_finger_right_click_preserves_cursor_position(void) {
+    reset_env();
+    event_set_mouse_internal_location(320, 240);
+    g_ags_count = 0;
+
+    // Simultaneous 2-finger tap: cursor must NEVER jump from (320, 240)
+    g_live_fingers = 0;
+    eq_push(mk_finger(SDL_EVENT_FINGER_DOWN, 1, 0.25f, 0.25f));
+    eq_push(mk_finger(SDL_EVENT_FINGER_DOWN, 2, 0.75f, 0.75f));
+    eq_push(mk_finger(SDL_EVENT_FINGER_UP, 1, 0.25f, 0.25f));
+    eq_push(mk_finger(SDL_EVENT_FINGER_UP, 2, 0.75f, 0.75f));
+
+    SDL_Point p = {0, 0};
+    assert(event_get_mouse(&p) == SYS35KEY_SPC);
+    assert(p.x == 320 && p.y == 240);
+    assert(count_ags(AGSEVENT_MOUSE_MOTION, 0) == 0);
+    g_ticks += 17;
+    assert(event_get_mouse(&p) == 0);
+    assert(p.x == 320 && p.y == 240);
+
+    // Staggered 2-finger tap (finger 2 lands 30ms later): cursor restored to (320, 240)
+    g_ticks += 30;
+    g_live_fingers = 1;
+    eq_push(mk_finger(SDL_EVENT_FINGER_DOWN, 3, 0.15f, 0.20f));
+    assert(event_get_mouse(&p) == 0);
+    g_ticks += 30;
+    g_live_fingers = 2;
+    eq_push(mk_finger(SDL_EVENT_FINGER_DOWN, 4, 0.85f, 0.80f));
+    g_ticks += 10;
+    g_live_fingers = 0;
+    eq_push(mk_finger(SDL_EVENT_FINGER_UP, 3, 0.15f, 0.20f));
+    eq_push(mk_finger(SDL_EVENT_FINGER_UP, 4, 0.85f, 0.80f));
+    assert(event_get_mouse(&p) == SYS35KEY_SPC);
+    assert(p.x == 320 && p.y == 240);
+}
+
 int main(void) {
     event_init();
     test_1_fast_two_finger_tap_when_os_count_is_zero();
@@ -705,8 +808,11 @@ int main(void) {
     test_8_single_finger_drag_commits_immediately();
     test_9_three_finger_tap_opens_menu_without_stuck_fingers();
     test_10_background_and_stale_finger_cleanup();
+    test_11_held_finger_plus_second_finger_cancels_left_without_release_edge();
+    test_12_quick_single_batch_drag_drops_at_end_position();
+    test_13_two_finger_right_click_preserves_cursor_position();
     event_remove();
-    printf("ALL 10 xsystem35 touch right-click ASan/UBSan tests PASSED!\n");
+    printf("ALL 13 xsystem35 touch right-click ASan/UBSan tests PASSED!\n");
     return 0;
 }
 """
@@ -740,7 +846,7 @@ class XSystem35TouchRightClickRegressions(unittest.TestCase):
             ]
             subprocess.run(cmd, check=True)
             res = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
-            self.assertIn("ALL 10 xsystem35 touch right-click ASan/UBSan tests PASSED!", res.stdout)
+            self.assertIn("ALL 13 xsystem35 touch right-click ASan/UBSan tests PASSED!", res.stdout)
 
 
 if __name__ == "__main__":

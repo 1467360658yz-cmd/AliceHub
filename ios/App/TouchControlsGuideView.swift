@@ -258,8 +258,8 @@ struct TouchControlsGuideView: View {
         .navigationTitle(localized("触屏操作说明"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if let onDone {
-                ToolbarItem(placement: .confirmationAction) {
+            ToolbarItem(placement: .confirmationAction) {
+                if let onDone {
                     Button("完成", action: onDone)
                 }
             }

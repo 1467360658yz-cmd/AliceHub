@@ -156,6 +156,10 @@ static struct { int waittype, waitkey; bool zhiding; } sact;
 static struct { bool is_quit; } engine, *nact = &engine;
 struct markinfo { int interval, sp, cg; };
 static bool RawKeyInfo[NUM_KEYCODES], skip, last_down;
+static bool touch_phase_active, touch_phase_observed;
+static int touch_applied_button;
+static int mouse_to_rawkey(int button) { (void)button; return 0; }
+static void reset_touch_input_state(bool emit_release) { (void)emit_release; }
 static int waits, input_polls;
 static bool switch_menu35_ctrl_skip(void) { return skip; }
 static bool msgskip_isSkipping(void) { return false; }
