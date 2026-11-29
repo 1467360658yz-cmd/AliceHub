@@ -46,6 +46,10 @@ static int nr_sprites = 0;
 static int view_mode;
 static bool use_power2_texture;
 static int next_z2 = 0;
+static const struct ain *s_update_view_ain = NULL;
+static bool s_update_view_present = false;
+static uint32_t s_last_update_ms = 0;
+static bool s_has_last_update = false;
 
 static struct sact_sprite *sact_alloc_sprite(int sp)
 {
@@ -179,6 +183,12 @@ void sact_ModuleFini(void)
 {
 	sact_SP_DeleteAll();
 	audio_reset();
+	s_update_view_ain = NULL;
+	s_update_view_present = false;
+	s_last_update_ms = 0;
+	s_has_last_update = false;
+	StoatSpriteEngine_SYSTEM_SetConfigOverFrameRateSleep(true);
+	StoatSpriteEngine_SYSTEM_SetReadMessageSkipping(false);
 }
 
 #ifdef ALICEHUB_IOS
@@ -199,6 +209,12 @@ void sact_end_session(void)
 	engine_type = UNINITIALIZED_SPRITE_ENGINE;
 	view_mode = 0;
 	use_power2_texture = false;
+	s_update_view_ain = NULL;
+	s_update_view_present = false;
+	s_last_update_ms = 0;
+	s_has_last_update = false;
+	StoatSpriteEngine_SYSTEM_SetConfigOverFrameRateSleep(true);
+	StoatSpriteEngine_SYSTEM_SetReadMessageSkipping(false);
 }
 #endif
 
@@ -231,6 +247,18 @@ int sact_GetMainSurfaceNumber(void)
 	return -1;
 }
 
+static bool sact_ain_has_update_view(void)
+{
+	if (!ain)
+		return false;
+	if (ain != s_update_view_ain) {
+		s_update_view_ain = ain;
+		int lib = ain_get_library(ain, "SystemService");
+		s_update_view_present = (lib >= 0 && ain_get_library_function(ain, lib, "UpdateView") >= 0);
+	}
+	return s_update_view_present;
+}
+
 int sact_Update(void)
 {
 	static uint32_t s_last_idle_mod_ms = 0;
@@ -241,13 +269,32 @@ int sact_Update(void)
 		scene_is_dirty = false;
 		gfx_swap();
 		gfx_mark_frame_presented();
-		s_last_idle_mod_ms = SDL_GetTicks();
+		uint32_t now = SDL_GetTicks();
+		s_last_idle_mod_ms = now;
+		s_last_update_ms = now;
+		s_has_last_update = true;
 	} else {
 		gfx_clear_frame_presented();
 		uint32_t now = SDL_GetTicks();
 		if (now - s_last_idle_mod_ms >= 30) {
 			s_last_idle_mod_ms = now;
 			modifier_on_frame();
+			now = SDL_GetTicks();
+		}
+		if (!scene_is_dirty &&
+		    !sact_ain_has_update_view() &&
+		    StoatSpriteEngine_SYSTEM_GetConfigOverFrameRateSleep() &&
+		    !StoatSpriteEngine_SYSTEM_GetReadMessageSkipping() &&
+		    !key_is_down(VK_CONTROL)) {
+			if (s_has_last_update) {
+				uint32_t elapsed = now - s_last_update_ms;
+				if (elapsed < 16) {
+					gfx_idle_frame_sleep(16 - elapsed);
+					now = SDL_GetTicks();
+				}
+			}
+			s_last_update_ms = now;
+			s_has_last_update = true;
 		}
 	}
 	return 1;

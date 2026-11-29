@@ -47,7 +47,7 @@ static const LiveLocks supported_locks[] = {
     {"rance01",
      {"Lock HP", "One-hit defeats", "Infinite gold", "Guaranteed drops", "Block debuffs"}, 0},
     {"rance02",
-     {"Lock ally HP and SP", "One-hit defeats", "Infinite gold", "Infinite items"}, 0},
+     {"Lock ally HP and SP", "One-hit defeats", "Infinite gold", "Infinite items", "No encounters"}, 0},
     {"rance03",
      {"Lock HP", "No cooldowns", "Infinite items", "Guaranteed drops", "One-hit defeats"}, 0},
     {"rance06",

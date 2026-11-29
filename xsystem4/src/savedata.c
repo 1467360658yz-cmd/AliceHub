@@ -1570,6 +1570,8 @@ static union vm_value json_to_vm_value(enum ain_data_type type, enum ain_data_ty
 		if (page)
 			json_load_page(page, json, false);
 		return vm_int(slot);
+	case AIN_DELEGATE:
+		return variable_initval(AIN_DELEGATE);
 	case AIN_REF_TYPE:
 		return vm_int(-1);
 	default:

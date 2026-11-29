@@ -110,7 +110,8 @@ object GameModifierBridge {
     const val LOCK_R02_ONE_HIT_KILL = 1 shl 1
     const val LOCK_R02_INF_GOLD = 1 shl 2
     const val LOCK_R02_INF_ITEMS = 1 shl 3
-    const val LOCK_R02_ALL_MASK = 0x0F
+    const val LOCK_R02_NO_ENCOUNT = 1 shl 4
+    const val LOCK_R02_ALL_MASK = 0x1F
 
     const val LOCK_R03_HP = 1 shl 0
     const val LOCK_R03_NO_CD = 1 shl 1

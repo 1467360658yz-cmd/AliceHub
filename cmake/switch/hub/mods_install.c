@@ -181,6 +181,23 @@ static bool backup_path(char out[HUB_PATH_SIZE], const char *path)
     return (size_t)snprintf(out, HUB_PATH_SIZE, "%s" BACKUP, path) < HUB_PATH_SIZE;
 }
 
+static void prune_empty_parents(const char *stage, const char *file_path)
+{
+    size_t stop_len = strlen(stage);
+    char dir[HUB_PATH_SIZE];
+    if (strlen(file_path) >= sizeof(dir))
+        return;
+    strcpy(dir, file_path);
+    for (;;) {
+        char *slash = strrchr(dir, '/');
+        if (!slash || (size_t)(slash - dir) <= stop_len)
+            break;
+        *slash = '\0';
+        if (rmdir(dir) != 0)
+            break;
+    }
+}
+
 static bool restore(const char *stage, const cJSON *ledger, const ModsCallbacks *cb)
 {
     const cJSON *record;
@@ -196,8 +213,10 @@ static bool restore(const char *stage, const cJSON *ledger, const ModsCallbacks 
             if (!backup_path(backup, path) || !present(backup, &found) || !found ||
                 !remove_file(path) || rename(backup, path))
                 return false;
-        } else if (!remove_file(path)) {
-            return false;
+        } else {
+            if (!remove_file(path))
+                return false;
+            prune_empty_parents(stage, path);
         }
     }
     char path[HUB_PATH_SIZE];
@@ -343,13 +362,22 @@ static bool archive_path(struct archive_entry *entry, char path[HUB_PATH_SIZE])
            !archive_entry_hardlink(entry);
 }
 
-static bool archive_root(const char *source, bool evenicle2, char root[HUB_PATH_SIZE],
-                         const ModsCallbacks *cb)
+static bool is_daisengoku_marker(const char *name)
 {
+    return !strcasecmp(name, "DaiSengoku.ain") ||
+           !strcasecmp(name, "DaiSengokuGA.ald") ||
+           !strcasecmp(name, "DaiSengokuGM.ald");
+}
+
+static bool archive_root(const char *source, bool evenicle2, char root[HUB_PATH_SIZE],
+                         bool *is_daisengoku, const ModsCallbacks *cb)
+{
+    if (is_daisengoku) *is_daisengoku = false;
     struct archive *a = open_archive(source);
     if (!a) return false;
     struct archive_entry *entry;
     unsigned best = IMPORT_DEPTH + 1;
+    bool best_daisengoku = false;
     int rc;
     while ((rc = archive_read_next_header(a, &entry)) == ARCHIVE_OK || rc == ARCHIVE_WARN) {
         if (!update(cb, "Reading archive")) { rc = ARCHIVE_FATAL; break; }
@@ -358,6 +386,8 @@ static bool archive_root(const char *source, bool evenicle2, char root[HUB_PATH_
         if (!archive_path(entry, path)) { rc = ARCHIVE_FATAL; break; }
         if (!safe_overlay_path(path) || !asset(path)) continue;
         char *leaf = strrchr(path, '/');
+        const char *base = leaf ? leaf + 1 : path;
+        bool marker = is_daisengoku_marker(base);
         size_t n = leaf ? (size_t)(leaf - path + 1) : 0;
         if (evenicle2 && n >= 7 && !strncasecmp(path + n - 7, "mai/sc/", 7) &&
             (n == 7 || path[n - 8] == '/'))
@@ -368,9 +398,14 @@ static bool archive_root(const char *source, bool evenicle2, char root[HUB_PATH_
         if (depth < best) {
             best = depth;
             strcpy(root, path);
+            best_daisengoku = marker;
+        } else if (depth == best && !strcmp(root, path) && marker) {
+            best_daisengoku = true;
         }
     }
     archive_read_free(a);
+    if (is_daisengoku && rc == ARCHIVE_EOF && best <= IMPORT_DEPTH)
+        *is_daisengoku = best_daisengoku;
     return rc == ARCHIVE_EOF && best <= IMPORT_DEPTH;
 }
 
@@ -378,7 +413,8 @@ static bool apply_archive(HubInstallTransaction *tx, cJSON *files, const char *s
                           bool evenicle2, const ModsCallbacks *cb)
 {
     char root[HUB_PATH_SIZE];
-    if (!archive_root(source, evenicle2, root, cb)) return false;
+    bool is_daisengoku = false;
+    if (!archive_root(source, evenicle2, root, &is_daisengoku, cb)) return false;
     struct archive *a = open_archive(source);
     if (!a) return false;
     struct archive_entry *entry;
@@ -395,7 +431,13 @@ static bool apply_archive(HubInstallTransaction *tx, cJSON *files, const char *s
         if (evenicle2 && !strncasecmp(start, "mai/sc/", 7) && !strchr(start + 7, '/'))
             start += 7;
         if (!safe_overlay_path(start)) continue;
-        strcpy(relative, start);
+        if (is_daisengoku && !strncasecmp(start, "NSPic/", 6)) {
+            if ((size_t)snprintf(relative, sizeof(relative), "NSPicDSR/%s", start + 6) >= sizeof(relative) ||
+                !safe_overlay_path(relative))
+                break;
+        } else {
+            strcpy(relative, start);
+        }
         if (!overlay_destination(tx, files, relative, path, cb)) break;
         FILE *out = fopen(path, "wb");
         if (!out) break;

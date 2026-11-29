@@ -994,6 +994,167 @@ int main(void)
             )
             subprocess.run([str(Path(tmp) / "test")], cwd=tmp, check=True)
 
+    def test_switch_touch_mouse_hint_enabled_before_sdl_init(self):
+        video = (ENGINE / "src/video.c").read_text(encoding="utf-8")
+        gfx_init = re.search(r"^int gfx_init\(void\)\s*\r?\n\{.*?^\}", video, re.M | re.S)
+        self.assertIsNotNone(gfx_init)
+        body = gfx_init.group()
+        hint_match = re.search(
+            r"#if defined\(ALICEHUB_IOS\) \|\| defined\(__SWITCH__\)\s*"
+            r"(?://[^\n]*\r?\n\s*)*"
+            r'SDL_SetHint\(SDL_HINT_TOUCH_MOUSE_EVENTS,\s*"1"\);',
+            body,
+        )
+        sdl_init_match = re.search(r"SDL_Init\(flags\)", body)
+        self.assertIsNotNone(hint_match, "gfx_init must set SDL_HINT_TOUCH_MOUSE_EVENTS=1 for __SWITCH__")
+        self.assertIsNotNone(sdl_init_match)
+        self.assertLess(hint_match.start(), sdl_init_match.start())
+
+    def test_controller_runtime_gl_touch_event_filters_virtual_button_motion_and_clicks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mock = root / "mock"
+            mock.mkdir()
+            (mock / "SDL.h").write_text(
+                r"""#pragma once
+#include <stdint.h>
+#define SDL_arraysize(a) (sizeof(a) / sizeof((a)[0]))
+#define SDL_MOUSE_TOUCHID ((SDL_TouchID)-1)
+#define SDL_TOUCH_MOUSEID ((uint32_t)-1)
+typedef int32_t SDL_JoystickID;
+typedef int64_t SDL_TouchID;
+typedef int64_t SDL_FingerID;
+typedef struct SDL_Joystick SDL_Joystick;
+typedef struct SDL_GameController SDL_GameController;
+typedef struct SDL_Window { int w, h; } SDL_Window;
+typedef struct SDL_Renderer SDL_Renderer;
+typedef struct { int x, y, w, h; } SDL_Rect;
+typedef struct { uint8_t r, g, b, a; } SDL_Color;
+typedef int SDL_BlendMode;
+enum { SDL_BLENDMODE_BLEND = 1 };
+typedef enum {
+    SDL_CONTROLLER_BUTTON_A = 0, SDL_CONTROLLER_BUTTON_B, SDL_CONTROLLER_BUTTON_X, SDL_CONTROLLER_BUTTON_Y,
+    SDL_CONTROLLER_BUTTON_BACK, SDL_CONTROLLER_BUTTON_GUIDE, SDL_CONTROLLER_BUTTON_START,
+    SDL_CONTROLLER_BUTTON_LEFTSTICK, SDL_CONTROLLER_BUTTON_RIGHTSTICK,
+    SDL_CONTROLLER_BUTTON_LEFTSHOULDER, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,
+    SDL_CONTROLLER_BUTTON_DPAD_UP, SDL_CONTROLLER_BUTTON_DPAD_DOWN,
+    SDL_CONTROLLER_BUTTON_DPAD_LEFT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT
+} SDL_GameControllerButton;
+typedef enum {
+    SDL_CONTROLLER_AXIS_LEFTX = 0, SDL_CONTROLLER_AXIS_LEFTY,
+    SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY,
+    SDL_CONTROLLER_AXIS_TRIGGERLEFT, SDL_CONTROLLER_AXIS_TRIGGERRIGHT
+} SDL_GameControllerAxis;
+enum {
+    SDL_APP_WILLENTERBACKGROUND = 1, SDL_APP_DIDENTERBACKGROUND,
+    SDL_MULTIGESTURE, SDL_FINGERDOWN, SDL_FINGERMOTION, SDL_FINGERUP,
+    SDL_MOUSEBUTTONDOWN, SDL_MOUSEBUTTONUP, SDL_MOUSEMOTION
+};
+typedef struct { SDL_TouchID touchId; SDL_FingerID fingerId; float x, y; } SDL_TouchFingerEvent;
+typedef struct { SDL_TouchID touchId; } SDL_MultiGestureEvent;
+typedef struct { uint32_t which; int x, y; } SDL_MouseButtonEvent;
+typedef struct { uint32_t which; int x, y; } SDL_MouseMotionEvent;
+typedef struct {
+    uint32_t type;
+    SDL_TouchFingerEvent tfinger;
+    SDL_MultiGestureEvent mgesture;
+    SDL_MouseButtonEvent button;
+    SDL_MouseMotionEvent motion;
+} SDL_Event;
+static inline uint8_t SDL_GameControllerGetButton(SDL_GameController *c, SDL_GameControllerButton b) { (void)c; (void)b; return 0; }
+static inline int16_t SDL_GameControllerGetAxis(SDL_GameController *c, SDL_GameControllerAxis a) { (void)c; (void)a; return 0; }
+static inline int SDL_GetNumTouchFingers(SDL_TouchID t) { (void)t; return 0; }
+static inline void SDL_GetWindowSize(SDL_Window *w, int *pw, int *ph) { *pw = w->w; *ph = w->h; }
+static inline void SDL_SetRenderDrawColor(SDL_Renderer *r, uint8_t a, uint8_t b, uint8_t c, uint8_t d) { (void)r;(void)a;(void)b;(void)c;(void)d; }
+static inline void SDL_RenderFillRect(SDL_Renderer *r, const SDL_Rect *rc) { (void)r;(void)rc; }
+static inline void SDL_RenderGetLogicalSize(SDL_Renderer *r, int *w, int *h) { (void)r; *w = 1280; *h = 720; }
+static inline void SDL_GetRendererOutputSize(SDL_Renderer *r, int *w, int *h) { (void)r; *w = 1280; *h = 720; }
+static inline void SDL_GetRenderDrawColor(SDL_Renderer *r, uint8_t *a, uint8_t *b, uint8_t *c, uint8_t *d) { (void)r; *a=*b=*c=*d=0; }
+static inline void SDL_GetRenderDrawBlendMode(SDL_Renderer *r, SDL_BlendMode *m) { (void)r; *m = 0; }
+static inline void SDL_SetRenderDrawBlendMode(SDL_Renderer *r, SDL_BlendMode m) { (void)r; (void)m; }
+""",
+                encoding="utf-8",
+            )
+            (root / "sdmc:/switch/alicehub").mkdir(parents=True)
+            exe = root / "test_gl_touch"
+            subprocess.run(
+                ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                 "-I", str(mock), "-I", str(HUB),
+                 str(HUB / "model.c"), str(HUB / "controller_profile.c"),
+                 str(HUB / "controller_runtime.c"),
+                 "-x", "c", "-", "-o", str(exe)],
+                input=r"""
+#include "controller_runtime.h"
+#include <assert.h>
+
+int main(void)
+{
+    ControllerProfile profile;
+    controller_profile_defaults(&profile);
+    profile.touch_enabled = true;
+    assert(controller_profile_save(HUB_ROOT, NULL, &profile));
+    switch_controls_load("xsystem4", "xsystem4/games/Rance10");
+    assert(switch_controls_touch_enabled());
+
+    SDL_Window win = { .w = 1280, .h = 720 };
+    bool redraw = false;
+
+    // Default CP_A is cell (col=14, row=6) -> pixels [1120..1199] x [480..559] on 1280x720.
+    // 1. SDL2 sends SDL_MOUSEMOTION(SDL_TOUCH_MOUSEID) BEFORE SDL_MOUSEBUTTONDOWN!
+    SDL_Event motion_btn = { .type = SDL_MOUSEMOTION, .motion = { .which = SDL_TOUCH_MOUSEID, .x = 1120, .y = 480 } };
+    assert(switch_controls_gl_touch_event(&motion_btn, &win, &redraw));
+
+    SDL_Event down_btn = { .type = SDL_MOUSEBUTTONDOWN, .button = { .which = SDL_TOUCH_MOUSEID, .x = 1120, .y = 480 } };
+    assert(switch_controls_gl_touch_event(&down_btn, &win, &redraw));
+
+    SDL_Event fdown_btn = { .type = SDL_FINGERDOWN, .tfinger = { .touchId = 0, .fingerId = 1, .x = 1120.5f / 1280.0f, .y = 480.5f / 720.0f } };
+    redraw = false;
+    assert(switch_controls_gl_touch_event(&fdown_btn, &win, &redraw));
+    assert(redraw);
+    assert(switch_controls_buttons(0) & (1u << CP_A));
+
+    // Dragging off the button onto the game area stays suppressed while overlay_mouse is active.
+    SDL_Event drag_off = { .type = SDL_MOUSEMOTION, .motion = { .which = SDL_TOUCH_MOUSEID, .x = 640, .y = 360 } };
+    assert(switch_controls_gl_touch_event(&drag_off, &win, &redraw));
+
+    // Release clears overlay_mouse and consumes the synthetic mouse up.
+    SDL_Event up_btn = { .type = SDL_MOUSEBUTTONUP, .button = { .which = SDL_TOUCH_MOUSEID, .x = 640, .y = 360 } };
+    assert(switch_controls_gl_touch_event(&up_btn, &win, &redraw));
+    SDL_Event fup_btn = { .type = SDL_FINGERUP, .tfinger = { .touchId = 0, .fingerId = 1, .x = 0.5f, .y = 0.5f } };
+    redraw = false;
+    assert(switch_controls_gl_touch_event(&fup_btn, &win, &redraw));
+    assert(redraw);
+
+    // 2. Game-area touch-mouse motion, press, and release pass straight through to xsystem4.
+    SDL_Event motion_game = { .type = SDL_MOUSEMOTION, .motion = { .which = SDL_TOUCH_MOUSEID, .x = 640, .y = 360 } };
+    SDL_Event down_game = { .type = SDL_MOUSEBUTTONDOWN, .button = { .which = SDL_TOUCH_MOUSEID, .x = 640, .y = 360 } };
+    SDL_Event fdown_game = { .type = SDL_FINGERDOWN, .tfinger = { .touchId = 0, .fingerId = 2, .x = 0.5f, .y = 0.5f } };
+    SDL_Event up_game = { .type = SDL_MOUSEBUTTONUP, .button = { .which = SDL_TOUCH_MOUSEID, .x = 640, .y = 360 } };
+    SDL_Event fup_game = { .type = SDL_FINGERUP, .tfinger = { .touchId = 0, .fingerId = 2, .x = 0.5f, .y = 0.5f } };
+    assert(!switch_controls_gl_touch_event(&motion_game, &win, &redraw));
+    assert(!switch_controls_gl_touch_event(&down_game, &win, &redraw));
+    assert(!switch_controls_gl_touch_event(&fdown_game, &win, &redraw));
+    assert(!switch_controls_gl_touch_event(&up_game, &win, &redraw));
+    assert(!switch_controls_gl_touch_event(&fup_game, &win, &redraw));
+
+    // 3. Real mouse events (which != SDL_TOUCH_MOUSEID) are never suppressed.
+    SDL_Event real_motion = { .type = SDL_MOUSEMOTION, .motion = { .which = 0, .x = 1150, .y = 520 } };
+    assert(!switch_controls_gl_touch_event(&real_motion, &win, &redraw));
+
+    // 4. Docked 1080p cell boundaries (col=14 -> [1680..1799], row=6 -> [720..839]).
+    SDL_Window docked = { .w = 1920, .h = 1080 };
+    SDL_Event docked_edge = { .type = SDL_MOUSEMOTION, .motion = { .which = SDL_TOUCH_MOUSEID, .x = 1799, .y = 839 } };
+    SDL_Event docked_outside = { .type = SDL_MOUSEMOTION, .motion = { .which = SDL_TOUCH_MOUSEID, .x = 1800, .y = 839 } };
+    assert(switch_controls_gl_touch_event(&docked_edge, &docked, &redraw));
+    assert(!switch_controls_gl_touch_event(&docked_outside, &docked, &redraw));
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            subprocess.run([str(exe)], cwd=root, check=True)
+
     def test_model_and_handoff(self):
         hub = Path(__file__).resolve().parents[3] / "cmake/switch/hub"
         with tempfile.TemporaryDirectory() as tmp:

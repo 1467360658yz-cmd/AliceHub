@@ -326,9 +326,12 @@ public class MamanAndMultiModTest {
                 "AliceCN.ain",
                 "愴崙儔儞僗GA.ald",
                 "愴崙儔儞僗BA.ald",
-                "NSPic/cg10079.QNT"
+                "NSPic/cg10079.QNT",
+                "NSPic/cg10111.QNT"
         );
         writeText(new File(srGame, "System40.ini"), "GameName = \"战国兰斯中文版 v1.01\"\nCodeName = \"AliceCN.ain\"\nSaveFolder = \"SaveData\"\n");
+        writeText(new File(srGame, "NSPic/cg10079.QNT"), "vanilla-10079");
+        writeText(new File(srGame, "NSPic/cg10111.QNT"), "vanilla-10111");
         assertEquals(GameCatalog.ID_SENGOKU_RANCE, GameCatalog.INSTANCE.classifyGameRootDir(srGame));
         assertFalse(Item.Companion.detectInstalledMod(srGame, null));
 
@@ -345,6 +348,8 @@ public class MamanAndMultiModTest {
         );
         writeText(new File(dsrStage, "System40.ini"),
                 "GameName = \"大战国兰斯 CN Ver. ~ b站 沉生厌绯汉化 ~\"\nCodeName = \"DaiSengoku.ain\"\nSaveFolder = \"SaveDataDSR\"\n");
+        writeText(new File(dsrStage, "NSPic/cg10079.qnt"), "dsr-10079");
+        writeText(new File(dsrStage, "NSPic/new_dsr.qnt"), "dsr-new");
         assertTrue(GameListKt.applyModStagingToGameDirInternal(dsrStage, srGame, true, false, false));
         assertEquals(GameCatalog.ID_SENGOKU_RANCE, GameCatalog.INSTANCE.classifyGameRootDir(srGame));
         assertTrue(Item.Companion.detectInstalledMod(srGame, null));
@@ -353,6 +358,13 @@ public class MamanAndMultiModTest {
         assertTrue(new File(srGame, "DaiSengoku.ain").isFile());
         assertTrue(new File(srGame, "System40.ini.vanilla.bak").isFile());
         assertFalse(new File(srGame, "愴崙儔儞僗GA.ald.vanilla.bak").exists());
+        // Dai Sengoku NSPic files are isolated into NSPicDSR/ without touching base NSPic/
+        assertEquals("dsr-10079", readText(new File(srGame, "NSPicDSR/cg10079.qnt")));
+        assertEquals("dsr-new", readText(new File(srGame, "NSPicDSR/new_dsr.qnt")));
+        assertEquals("vanilla-10079", readText(new File(srGame, "NSPic/cg10079.QNT")));
+        assertEquals("vanilla-10111", readText(new File(srGame, "NSPic/cg10111.QNT")));
+        assertFalse(new File(srGame, "NSPic/cg10079.QNT.vanilla.bak").exists());
+        assertFalse(new File(srGame, "NSPic/new_dsr.qnt").exists());
 
         // Standalone DaiSengoku directory (without vanilla AliceCN.ain) still classifies as SengokuRance
         // and is recognized by the live modifier detector even with an arbitrary folder name and empty save dir.
@@ -365,15 +377,17 @@ public class MamanAndMultiModTest {
         assertTrue(Item.Companion.detectInstalledMod(standaloneDsr, null));
         assertEquals(OnlineInstaller.MOD_GROUP_DAISENGOKU, OnlineInstaller.INSTANCE.inferModGroup("", standaloneDsr));
 
-        // Restoring vanilla removes all DaiSengoku files and restores System40.ini cleanly
+        // Restoring vanilla removes all DaiSengoku files (including NSPicDSR/) and restores System40.ini cleanly
         GameListKt.restoreVanillaFromModDir(srGame);
         assertFalse(new File(srGame, "DaiSengoku.ain").exists());
         assertFalse(new File(srGame, "DaiSengokuGM.ald").exists());
+        assertFalse(new File(srGame, "NSPicDSR").exists());
         assertFalse(new File(srGame, "NSPic/new_dsr.qnt").exists());
         assertFalse(new File(srGame, "movie/1.mpg").exists());
         assertTrue(new File(srGame, "AliceCN.ain").isFile());
         assertTrue(new File(srGame, "愴崙儔儞僗GA.ald").isFile());
-        assertTrue(new File(srGame, "NSPic/cg10079.QNT").isFile());
+        assertEquals("vanilla-10079", readText(new File(srGame, "NSPic/cg10079.QNT")));
+        assertEquals("vanilla-10111", readText(new File(srGame, "NSPic/cg10111.QNT")));
         assertFalse(Item.Companion.detectInstalledMod(srGame, null));
     }
 

@@ -2255,7 +2255,7 @@ static bool delegate_call_hll(struct ain_hll_function *f)
 		}
 	}
 	int slot = stack_pop().i;
-	if (unlikely(!page_index_valid(slot))) {
+	if (unlikely(slot <= 0 || !page_index_valid(slot))) {
 		static unsigned int warn_count = 0;
 		if (!(ain->version >= 14 && slot == -1) && warn_count++ < 64)
 			WARNING("Delegate.%s on invalid delegate slot: %d", f->name, slot);
@@ -2270,7 +2270,7 @@ static bool delegate_call_hll(struct ain_hll_function *f)
 			heap_unref(other_slot);
 		return true;
 	}
-	struct page *page = heap_get_page(slot);
+	struct page *page = heap_get_delegate_page(slot);
 	if (!strcmp(f->name, "Set")) {
 		page = delegate_clear(page);
 		heap_set_page(slot, delegate_append(page, object, fn));
@@ -2281,7 +2281,8 @@ static bool delegate_call_hll(struct ain_hll_function *f)
 	else if (!strcmp(f->name, "Erase")) delegate_erase(page, object, fn);
 	else if (!strcmp(f->name, "Clear")) heap_set_page(slot, delegate_clear(page));
 	else if (!strcmp(f->name, "Equals")) {
-		struct page *other = page_index_valid(other_slot) ? heap_get_page(other_slot) : NULL;
+		struct page *other = (other_slot > 0 && page_index_valid(other_slot))
+			? heap_get_delegate_page(other_slot) : NULL;
 		int n1 = delegate_numof(page), n2 = delegate_numof(other);
 		bool eq = (n1 == n2);
 		for (int i = 0; eq && i < n1; i++) {

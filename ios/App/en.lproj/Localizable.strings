@@ -1001,6 +1001,12 @@
 "妇警小姐VX" = "Fukei-san VX";
 "危险的文化祭前夜" = "Abunai Bunkasai Zenya";
 "人鱼 -萝子-" = "Ningyo -Tsutako-";
+"遇敌率 25%" = "Encounter Rate 25%";
+"遇敌率 50%" = "Encounter Rate 50%";
+"遇敌率 100%" = "Encounter Rate 100%";
+"遇敌率 200%" = "Encounter Rate 200%";
+"清空遇敌计数" = "Clear Encounter Counter";
+"下步立即遇敌" = "Trigger Encounter Next Step";
 
 "初始设置 · %lld / %lld" = "SETUP · %lld / %lld";
 "欢迎使用 AliceHub" = "Welcome to AliceHub";

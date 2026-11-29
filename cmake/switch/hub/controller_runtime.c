@@ -178,6 +178,15 @@ int switch_controls_game_fingers(const SDL_TouchFingerEvent *event)
     return count;
 }
 
+static bool touch_mouse_hit(SDL_Window *window, int x, int y)
+{
+    int w = 0, h = 0;
+    SDL_GetWindowSize(window, &w, &h);
+    if (w <= 0 || h <= 0 || x < 0 || y < 0 || x >= w || y >= h)
+        return false;
+    return touch_hit(((float)x + 0.5f) / (float)w, ((float)y + 0.5f) / (float)h) >= 0;
+}
+
 bool switch_controls_gl_touch_event(const SDL_Event *event, SDL_Window *window, bool *redraw)
 {
     if (!profile.touch_enabled || !window)
@@ -187,12 +196,11 @@ bool switch_controls_gl_touch_event(const SDL_Event *event, SDL_Window *window, 
     *redraw |= held != held_touch_buttons();
     if (handled)
         return true;
-    // SDL sends the first finger's synthetic mouse down before the finger event.
+    // SDL sends the first finger's synthetic mouse motion and down before the finger event.
+    if (event->type == SDL_MOUSEMOTION && event->motion.which == SDL_TOUCH_MOUSEID)
+        return overlay_mouse || touch_mouse_hit(window, event->motion.x, event->motion.y);
     if (event->type == SDL_MOUSEBUTTONDOWN && event->button.which == SDL_TOUCH_MOUSEID) {
-        int w, h;
-        SDL_GetWindowSize(window, &w, &h);
-        overlay_mouse = w > 0 && h > 0 &&
-            touch_hit((float)event->button.x / w, (float)event->button.y / h) >= 0;
+        overlay_mouse = touch_mouse_hit(window, event->button.x, event->button.y);
         return overlay_mouse;
     }
     if (event->type == SDL_MOUSEBUTTONUP && event->button.which == SDL_TOUCH_MOUSEID) {
@@ -200,7 +208,7 @@ bool switch_controls_gl_touch_event(const SDL_Event *event, SDL_Window *window, 
         overlay_mouse = false;
         return was_overlay;
     }
-    return event->type == SDL_MOUSEMOTION && event->motion.which == SDL_TOUCH_MOUSEID && overlay_mouse;
+    return false;
 }
 
 void switch_controls_draw(int width, int height, ControllerDrawRect draw, void *context)
