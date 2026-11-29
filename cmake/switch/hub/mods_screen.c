@@ -1,10 +1,11 @@
 #include "mods.h"
 #include "online_download.h"
+#include "platform.h"
 
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
-#include <switch.h>
 
 #define TASK_ID "mods.overlay"
 
@@ -21,10 +22,10 @@ static struct {
     HubGame game;
     ModsRelease release, base;
     ModJob operation;
-    Thread thread;
+    pthread_t thread;
     bool live, locked, ok;
     atomic_bool canceled, done;
-    AppletHookCookie hook;
+    HubLifecycleNode lifecycle;
 } screen;
 
 static const char *kind_label(ModsKind kind)
@@ -43,7 +44,7 @@ static void clear_catalog(void)
 static void read_state(const HubGame *game)
 {
     char path[HUB_PATH_SIZE];
-    screen.descriptor = hub_game_path(HUB_ROOT, game, path) ? mods_game(path, game->engine) : NULL;
+    screen.descriptor = hub_game_path(hub_root(), game, path) ? mods_game(path, game->engine) : NULL;
     if (!screen.descriptor) return;
     for (ModsKind k = MODS_ARCHIVE; k <= MODS_UNCENSORED; ++k) {
         ModsInstalled *state = &screen.installed[k];
@@ -68,11 +69,11 @@ static bool stopping(void *unused)
 static bool progress(void *unused, const char *detail, uint64_t n, uint64_t total)
 {
     if (stopping(unused)) return false;
-    static u64 last;
-    u64 now = armGetSystemTick();
-    if (armTicksToNs(now - last) < 100000000 && n != total) return true;
+    static uint64_t last;
+    uint64_t now = hub_monotonic_ns();
+    if (now - last < UINT64_C(100000000) && n != total) return true;
     static char previous[160];
-    if (!total && !strcmp(previous, detail) && armTicksToNs(now - last) < 100000000) return true;
+    if (!total && !strcmp(previous, detail) && now - last < UINT64_C(100000000)) return true;
     last = now;
     snprintf(previous, sizeof(previous), "%s", detail);
     HubProgress snapshot = {.id = TASK_ID, .state = HUB_PROGRESS_ACTIVE};
@@ -106,7 +107,7 @@ static bool fetch(void *context, const ModsRelease *release, const char *path)
     return online_fetch_verified_to(release->id, &entry, path, &run->transfer);
 }
 
-static void work(void *unused)
+static void *work(void *unused)
 {
     (void)unused;
     bool online = screen.operation == BROWSE || screen.operation == INSTALL;
@@ -130,7 +131,7 @@ static void work(void *unused)
         if (!screen.ok) strcpy(screen.error, "No valid overlay releases were found.");
     } else {
         const ModsCallbacks cb = {.update = progress, .fetch = fetch, .data = &run};
-        screen.ok = mods_apply(HUB_ROOT, &screen.game, screen.kind,
+        screen.ok = mods_apply(hub_root(), &screen.game, screen.kind,
                                screen.operation == INSTALL ? &screen.release : NULL,
                                screen.base.file_id ? &screen.base : NULL,
                                screen.operation == LOCAL ? screen.local : NULL, &cb, screen.error);
@@ -138,33 +139,32 @@ static void work(void *unused)
     if (socket) hub_socket_release();
     snprintf(screen.network_error, sizeof(screen.network_error), "%s", run.transfer.error);
     atomic_store(&screen.done, true);
+    return NULL;
 }
 
 static void join(void)
 {
-    threadWaitForExit(&screen.thread);
-    threadClose(&screen.thread);
+    pthread_join(screen.thread, NULL);
     screen.live = false;
     hub_progress_remove(TASK_ID);
     if (screen.locked) {
-        appletUnlockExit();
+        hub_exit_unlock();
         screen.locked = false;
     }
 }
 
-static void on_applet(AppletHookType type, void *unused)
+static void on_lifecycle(bool exiting, void *unused)
 {
     (void)unused;
-    if (screen.live && (type == AppletHookType_OnExitRequest ||
-        (type == AppletHookType_OnFocusState && appletGetFocusState() == AppletFocusState_Background))) {
+    if (screen.live) {
         atomic_store(&screen.canceled, true);
-        if (type == AppletHookType_OnExitRequest) join();
+        if (exiting) join();
     }
 }
 
 static void finish(void)
 {
-    appletUnhook(&screen.hook);
+    hub_lifecycle_unregister(&screen.lifecycle);
     if (screen.live) {
         atomic_store(&screen.canceled, true);
         join();
@@ -185,18 +185,21 @@ static bool start(HubApp *app, const HubGame *game, ModJob operation)
     *screen.error = *screen.network_error = 0;
     atomic_store(&screen.canceled, false);
     atomic_store(&screen.done, false);
-    screen.locked = R_SUCCEEDED(appletLockExit());
-    Result rc = threadCreate(&screen.thread, work, NULL, NULL, 512 * 1024, 0x2c, -2);
-    if (R_SUCCEEDED(rc)) {
-        rc = threadStart(&screen.thread);
-        if (R_FAILED(rc)) threadClose(&screen.thread);
+    hub_exit_lock();
+    screen.locked = true;
+    pthread_attr_t attr;
+    bool started = false;
+    if (pthread_attr_init(&attr) == 0) {
+        started = pthread_attr_setstacksize(&attr, 512 * 1024) == 0 &&
+                  pthread_create(&screen.thread, &attr, work, NULL) == 0;
+        pthread_attr_destroy(&attr);
     }
-    if (R_SUCCEEDED(rc)) {
+    if (started) {
         screen.live = true;
         return true;
     }
     if (screen.locked) {
-        appletUnlockExit();
+        hub_exit_unlock();
         screen.locked = false;
     }
     hub_toast(app, "Could not start the overlay worker.");
@@ -326,28 +329,23 @@ static void releases_draw(HubApp *app, size_t *focus, const HubGame *game)
     hub_heading(app, kind_label(screen.kind), screen.installed_text[screen.kind]);
     hub_list(app, count, *focus, release_item, NULL);
     hub_hints_extra(app, screen.catalog.count ? "Select" : "Open", "Back",
-                    screen.kind != MODS_UNCENSORED && screen.state_ok[screen.kind] ? "SD archive" : NULL,
+                    screen.kind != MODS_UNCENSORED && screen.state_ok[screen.kind] ? "Local archive" : NULL,
                     screen.installed[screen.kind].installed ? "Remove" : NULL, count > 5);
 }
 
 static bool get_local_path(HubApp *app)
 {
-    SwkbdConfig keyboard;
-    if (R_FAILED(swkbdCreate(&keyboard, 0))) {
-        hub_toast(app, "Could not open the keyboard.");
+    char header[96], guide[128];
+    snprintf(header, sizeof(header), "Install an overlay from %s", hub_storage_label());
+    snprintf(guide, sizeof(guide), "Enter a ZIP, RAR or 7z path");
+    if (!hub_text_prompt(app, header, guide, hub_browse_root(), false,
+                         screen.local, sizeof(screen.local)))
         return false;
-    }
-    swkbdConfigMakePresetDefault(&keyboard);
-    swkbdConfigSetHeaderText(&keyboard, "Install an overlay from the SD card");
-    swkbdConfigSetGuideText(&keyboard, "Enter a ZIP, RAR or 7z path on the SD card");
-    swkbdConfigSetInitialText(&keyboard, "sdmc:/");
-    swkbdConfigSetStringLenMax(&keyboard, 255);
-    Result rc = swkbdShow(&keyboard, screen.local, sizeof(screen.local));
-    swkbdClose(&keyboard);
-    hub_wait_for_release(app);
-    if (R_FAILED(rc)) return false;
-    if (strncmp(screen.local, "sdmc:/", 6) || !mods_archive_name(screen.local)) {
-        hub_toast(app, "Enter a ZIP, RAR or 7z path starting with sdmc:/.");
+    if (!hub_is_absolute_browse_path(screen.local) || !mods_archive_name(screen.local)) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "Enter a ZIP, RAR or 7z path starting with %s.",
+                 hub_is_absolute_browse_path("/") ? "/" : "sdmc:/");
+        hub_toast(app, msg);
         return false;
     }
     return true;
@@ -440,6 +438,6 @@ void hub_register_mods(HubApp *app)
     for (size_t i = 0; i < sizeof(screens) / sizeof(*screens); ++i)
         hub_register_screen(app, &screens[i]);
     hub_register_action(app, HUB_DETAIL_ACTION, &action);
-    appletHook(&screen.hook, on_applet, NULL);
+    hub_lifecycle_register(&screen.lifecycle, on_lifecycle, NULL);
     atexit(finish);
 }

@@ -217,7 +217,11 @@ static void activate(void *context, int action, int direction, char *status)
             return;
         modifier_api_set_ui_scale(font, scrollbar);
         if (!save_display(font, scrollbar))
+#ifdef ALICEHUB_LINUX
+            snprintf(status, SWITCH_MENU_STATUS, "Applied for this session; couldn't save settings.");
+#else
             snprintf(status, SWITCH_MENU_STATUS, "Applied for this session; couldn't save to SD.");
+#endif
     } else {
         const LiveLocks *locks = current_locks();
         if (locks) {
@@ -228,7 +232,12 @@ static void activate(void *context, int action, int direction, char *status)
 }
 
 static const SwitchMenu menu = {
-    "romfs:/fonts/VL-Gothic-Regular.ttf", "png", gfx_switch_menu_present,
+#ifdef ALICEHUB_LINUX
+    "fonts/VL-Gothic-Regular.ttf",
+#else
+    "romfs:/fonts/VL-Gothic-Regular.ttf",
+#endif
+    "png", gfx_switch_menu_present,
     gfx_switch_menu_capture, options, activate
 };
 

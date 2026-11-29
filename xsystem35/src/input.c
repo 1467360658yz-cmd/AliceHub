@@ -32,14 +32,14 @@
 #include "texthook.h"
 #include "msgskip.h"
 
-#ifdef __SWITCH__
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 #include "hub/runtime_menu_engines.h"
 #endif
 
 #define KEYWAIT_MENU_SKIP 8
 
 static bool menu_skip(void) {
-#ifdef __SWITCH__
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 	return switch_menu35_ctrl_skip();
 #else
 	return false;

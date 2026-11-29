@@ -1,9 +1,9 @@
 #include "support_ui.h"
+#include "platform.h"
 #include "support_files.h"
 #include "support_text.h"
 
 #include <string.h>
-#include <switch.h>
 #include <sys/stat.h>
 
 enum { ENGLISH, CHINESE, JAPANESE };
@@ -68,7 +68,7 @@ static const char *manual_title(void)
 static bool manual_path(const HubGame *game, char out[HUB_PATH_SIZE])
 {
     char folder[HUB_PATH_SIZE];
-    if (!game || !hub_game_path(HUB_ROOT, game, folder))
+    if (!game || !hub_game_path(hub_root(), game, folder))
         return false;
     int n = snprintf(out, HUB_PATH_SIZE, "%s/Manual/index.html", folder);
     struct stat st;
@@ -136,8 +136,14 @@ static void licenses_draw(HubApp *app, size_t *focus, const HubGame *game)
 static bool licenses_input(HubApp *app, size_t *focus, const HubGame *game, HubInput event)
 {
     (void)game;
-    if (event == HUB_CONFIRM && *focus < COUNT(licenses))
-        return show_document(app, licenses[*focus].title, license_paths[*focus], false);
+    if (event == HUB_CONFIRM && *focus < COUNT(licenses)) {
+        char path[HUB_PATH_SIZE];
+        if (!hub_asset_path(path, license_paths[*focus])) {
+            hub_dialog(app, licenses[*focus].title, support_tr("无法读取文件", "ファイルを読み込めません", "Could not read the file"));
+            return true;
+        }
+        return show_document(app, licenses[*focus].title, path, false);
+    }
     return hub_move_focus(focus, COUNT(licenses), 1, 5, event);
 }
 
@@ -161,7 +167,9 @@ static void links_draw(HubApp *app, size_t *focus, const HubGame *game)
     };
     if (*focus >= COUNT(rows))
         *focus = 0;
-    hub_heading(app, links_title(), "AliceHub · Nintendo Switch");
+    char subtitle[64];
+    snprintf(subtitle, sizeof(subtitle), "AliceHub · %s", hub_platform_name());
+    hub_heading(app, links_title(), subtitle);
     hub_list(app, COUNT(rows), *focus, support_item, rows);
     hub_hints(app, *focus < COUNT(links) ? select_hint() : NULL, support_back(), NULL);
 }
@@ -170,12 +178,9 @@ static bool links_input(HubApp *app, size_t *focus, const HubGame *game, HubInpu
 {
     (void)game;
     if (event == HUB_CONFIRM && *focus < COUNT(links)) {
-        WebCommonConfig config;
-        Result rc = webPageCreate(&config, links[*focus]);
-        if (R_SUCCEEDED(rc))
-            rc = webConfigShow(&config, NULL);
+        bool ok = hub_open_url(links[*focus]);
         hub_wait_for_release(app);
-        if (R_FAILED(rc))
+        if (!ok)
             hub_dialog(app, support_tr("浏览器不可用", "ブラウザーを利用できません", "Browser unavailable"), links[*focus]);
         return true;
     }
@@ -187,10 +192,17 @@ static const char *logs_title(void)
     return support_tr("错误报告", "エラーレポート", "Error Reports");
 }
 
+static bool support_file_path(char out[HUB_PATH_SIZE], const char *name)
+{
+    int n = snprintf(out, HUB_PATH_SIZE, "%s/%s", hub_root(), name);
+    return n >= 0 && (size_t)n < HUB_PATH_SIZE;
+}
+
 static bool log_available(void)
 {
+    char path[HUB_PATH_SIZE];
     struct stat st;
-    return !stat(HUB_ROOT "/" HUB_SUPPORT_LOG, &st) && S_ISREG(st.st_mode) && st.st_size > 0;
+    return support_file_path(path, HUB_SUPPORT_LOG) && !stat(path, &st) && S_ISREG(st.st_mode) && st.st_size > 0;
 }
 
 static void logs_draw(HubApp *app, size_t *focus, const HubGame *game)
@@ -205,7 +217,11 @@ static void logs_draw(HubApp *app, size_t *focus, const HubGame *game)
     if (available) {
         const HubItem rows[] = {
             {support_tr("查看日志", "ログを表示", "View log"), NULL},
+#ifdef ALICEHUB_LINUX
+            {support_tr("导出错误报告", "レポートを書き出す", "Export report"), NULL},
+#else
             {support_tr("导出至 SD 卡", "SD カードに書き出す", "Export to SD card"), NULL},
+#endif
         };
         hub_list(app, COUNT(rows), *focus, support_item, rows);
     }
@@ -217,11 +233,16 @@ static bool logs_input(HubApp *app, size_t *focus, const HubGame *game, HubInput
     (void)game;
     if (!log_available())
         return false;
-    if (event == HUB_CONFIRM && *focus == 0)
-        return show_document(app, logs_title(), HUB_ROOT "/" HUB_SUPPORT_LOG, false);
+    if (event == HUB_CONFIRM && *focus == 0) {
+        char log_path[HUB_PATH_SIZE];
+        if (!support_file_path(log_path, HUB_SUPPORT_LOG))
+            return true;
+        return show_document(app, logs_title(), log_path, false);
+    }
     if (event == HUB_CONFIRM && *focus == 1) {
-        if (hub_support_export_error(HUB_ROOT))
-            hub_dialog(app, support_tr("报告已导出", "書き出しました", "Report exported"), HUB_ROOT "/" HUB_SUPPORT_REPORT);
+        char report_path[HUB_PATH_SIZE];
+        if (hub_support_export_error(hub_root()) && support_file_path(report_path, HUB_SUPPORT_REPORT))
+            hub_dialog(app, support_tr("报告已导出", "書き出しました", "Report exported"), report_path);
         else
             hub_dialog(app, logs_title(), support_tr("无法导出报告", "書き出せません", "Could not export the report"));
         return true;
@@ -231,18 +252,8 @@ static bool logs_input(HubApp *app, size_t *focus, const HubGame *game, HubInput
 
 void hub_register_support(HubApp *app)
 {
-    if (R_SUCCEEDED(setInitialize())) {
-        u64 code;
-        SetLanguage system;
-        if (R_SUCCEEDED(setGetSystemLanguage(&code)) && R_SUCCEEDED(setMakeLanguage(code, &system))) {
-            if (system == SetLanguage_JA)
-                language = JAPANESE;
-            else if (system == SetLanguage_ZHCN || system == SetLanguage_ZHTW ||
-                     system == SetLanguage_ZHHANS || system == SetLanguage_ZHHANT)
-                language = CHINESE;
-        }
-        setExit();
-    }
+    int sys_lang = hub_system_language();
+    language = sys_lang == 2 ? CHINESE : sys_lang == 1 ? JAPANESE : ENGLISH;
     static const HubScreen screens[] = {
         {"support.document", document_draw, document_input},
         {"support.manual", manual_draw, manual_input},

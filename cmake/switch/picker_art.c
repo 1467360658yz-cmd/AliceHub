@@ -1,5 +1,8 @@
 #include "picker_art.h"
 #include "hub/online_manifest.h"
+#ifdef ALICEHUB_LINUX
+#include "hub/platform.h"
+#endif
 
 #include <dirent.h>
 #include <setjmp.h>
@@ -419,7 +422,7 @@ static int compare_alias(const void *key, const void *entry)
 }
 #endif
 
-static bool catalog_path(const char *name, char path[192])
+static bool catalog_path(const char *name, char path[HUB_PATH_SIZE])
 {
 #ifdef ALICEHUB_BUNDLED_ARTWORK
     char key[128];
@@ -435,7 +438,15 @@ static bool catalog_path(const char *name, char path[192])
     key[n] = 0;
     const Alias *alias = bsearch(key, aliases, sizeof(aliases) / sizeof(*aliases),
                                  sizeof(*aliases), compare_alias);
-    return alias && (size_t)snprintf(path, 192, "romfs:/artwork/%s.jpg", alias->icon) < 192;
+#ifdef ALICEHUB_LINUX
+    if (!alias)
+        return false;
+    char rel[192];
+    return (size_t)snprintf(rel, sizeof(rel), "artwork/%s.jpg", alias->icon) < sizeof(rel) &&
+           hub_asset_path(path, rel);
+#else
+    return alias && (size_t)snprintf(path, HUB_PATH_SIZE, "romfs:/artwork/%s.jpg", alias->icon) < HUB_PATH_SIZE;
+#endif
 #else
     (void)name;
     (void)path;
@@ -445,7 +456,7 @@ static bool catalog_path(const char *name, char path[192])
 
 uint16_t *picker_art_catalog(const char *name, int width, int height)
 {
-    char path[192];
+    char path[HUB_PATH_SIZE];
     return catalog_path(name, path) ? picker_art_load(path, width, height) : NULL;
 }
 
@@ -469,7 +480,7 @@ static void cache_online_icon(const char *source, const char *dest)
 
 static uint16_t *online_icon(const char *directory, const char *id, int width, int height)
 {
-    char source[192], cache[768];
+    char source[HUB_PATH_SIZE], cache[768];
     if (!catalog_path(id, source))
         return NULL;
     bool cacheable = (size_t)snprintf(cache, sizeof(cache), "%s/" ONLINE_MARKER ".icon.jpg", directory)

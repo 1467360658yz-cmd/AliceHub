@@ -1,13 +1,34 @@
 #ifndef ALICEHUB_PICKER_RENDERER_H
 #define ALICEHUB_PICKER_RENDERER_H
 
+#ifdef ALICEHUB_LINUX
+#include <SDL.h>
+#include <png.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <sys/types.h>
+#include "hub/platform.h"
+#ifndef ALICEHUB_LINUX_U_TYPES
+#define ALICEHUB_LINUX_U_TYPES
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+#endif
+#ifndef RGB565_FROM_RGB8
+#define RGB565_FROM_RGB8(r, g, b) \
+    ((u16)((((unsigned)(r) & 0xf8u) << 8) | (((unsigned)(g) & 0xfcu) << 3) | (((unsigned)(b) & 0xf8u) >> 3)))
+#endif
+#else
 #include <switch.h>
+#endif
 #include <ctype.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include <stdlib.h>
 #include <string.h>
-#ifdef ALICEHUB_PICKER_COMPRESSED_FONT_SIZE
+#if defined(ALICEHUB_PICKER_COMPRESSED_FONT_SIZE) || defined(ALICEHUB_LINUX)
 #include <zlib.h>
 #endif
 
@@ -22,6 +43,106 @@ enum {
     CHIP = 0x2B3568, OUTLINE = 0x383F4F, WARN = 0xFFCB6B,
 };
 
+#ifdef ALICEHUB_LINUX
+enum { PICKER_MAX_FACES = 10 };
+
+typedef struct {
+    SDL_Window *window;
+    SDL_Renderer *renderer;
+    SDL_Texture *texture;
+    uint16_t *staging;
+    bool quit_requested;
+    bool fullscreen;
+    FT_Library library;
+    FT_Face faces[PICKER_MAX_FACES];
+    size_t face_count;
+    unsigned char *fallback_data;
+    int text_size;
+    u16 *pixels;
+    u32 stride;
+} Picker;
+
+static inline ssize_t decode_utf8(u32 *out, const u8 *in)
+{
+    u8 b0 = in[0];
+    if (b0 < 0x80) {
+        *out = b0;
+        return 1;
+    }
+    if ((b0 & 0xe0u) == 0xc0u) {
+        u8 b1 = in[1];
+        if ((b1 & 0xc0u) != 0x80u)
+            return -1;
+        u32 cp = ((u32)(b0 & 0x1fu) << 6) | (u32)(b1 & 0x3fu);
+        if (cp < 0x80u)
+            return -1;
+        *out = cp;
+        return 2;
+    }
+    if ((b0 & 0xf0u) == 0xe0u) {
+        u8 b1 = in[1], b2 = in[2];
+        if ((b1 & 0xc0u) != 0x80u || (b2 & 0xc0u) != 0x80u)
+            return -1;
+        u32 cp = ((u32)(b0 & 0x0fu) << 12) | ((u32)(b1 & 0x3fu) << 6) | (u32)(b2 & 0x3fu);
+        if (cp < 0x800u || (cp >= 0xd800u && cp <= 0xdfffu))
+            return -1;
+        *out = cp;
+        return 3;
+    }
+    if ((b0 & 0xf8u) == 0xf0u) {
+        u8 b1 = in[1], b2 = in[2], b3 = in[3];
+        if ((b1 & 0xc0u) != 0x80u || (b2 & 0xc0u) != 0x80u || (b3 & 0xc0u) != 0x80u)
+            return -1;
+        u32 cp = ((u32)(b0 & 0x07u) << 18) | ((u32)(b1 & 0x3fu) << 12) |
+                 ((u32)(b2 & 0x3fu) << 6) | (u32)(b3 & 0x3fu);
+        if (cp < 0x10000u || cp > 0x10ffffu)
+            return -1;
+        *out = cp;
+        return 4;
+    }
+    return -1;
+}
+
+static inline void picker_add_font_file(Picker *picker, const char *path)
+{
+    if (!path || !*path || picker->face_count >= PICKER_MAX_FACES)
+        return;
+    FT_Face face = NULL;
+    if (!FT_New_Face(picker->library, path, 0, &face)) {
+        FT_Set_Pixel_Sizes(face, 0, (FT_UInt)picker->text_size);
+        picker->faces[picker->face_count++] = face;
+    }
+}
+
+static inline void picker_set_window_icon(SDL_Window *window, const char *path)
+{
+    if (!window || !path)
+        return;
+    FILE *fp = fopen(path, "rb");
+    if (!fp)
+        return;
+    png_image image;
+    memset(&image, 0, sizeof(image));
+    image.version = PNG_IMAGE_VERSION;
+    if (png_image_begin_read_from_stdio(&image, fp) &&
+        image.width > 0 && image.height > 0 && image.width <= 512 && image.height <= 512) {
+        image.format = PNG_FORMAT_RGBA;
+        unsigned char *pixels = malloc(PNG_IMAGE_SIZE(image));
+        if (pixels && png_image_finish_read(&image, NULL, pixels, 0, NULL)) {
+            SDL_Surface *surf = SDL_CreateRGBSurfaceWithFormatFrom(
+                pixels, (int)image.width, (int)image.height, 32,
+                (int)(image.width * 4), SDL_PIXELFORMAT_RGBA32);
+            if (surf) {
+                SDL_SetWindowIcon(window, surf);
+                SDL_FreeSurface(surf);
+            }
+        }
+        free(pixels);
+    }
+    png_image_free(&image);
+    fclose(fp);
+}
+#else
 typedef struct {
     Framebuffer fb;
     FT_Library library;
@@ -34,12 +155,37 @@ typedef struct {
     u16 *pixels;
     u32 stride;
 } Picker;
+#endif
 
 static inline bool picker_load_fonts(Picker *picker)
 {
     picker->text_size = 24;
     if (FT_Init_FreeType(&picker->library))
         return false;
+#ifdef ALICEHUB_LINUX
+    static const char *const bundled_rels[] = {
+        "fonts/VL-Gothic-Regular.ttf",
+        "fonts/HanaMinA.ttf",
+        "fonts/MTLc3m.ttf",
+    };
+    for (size_t i = 0; i < sizeof(bundled_rels) / sizeof(*bundled_rels); ++i) {
+        char path[HUB_PATH_SIZE];
+        if (hub_asset_path(path, bundled_rels[i]))
+            picker_add_font_file(picker, path);
+    }
+    static const char *const system_fonts[] = {
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    };
+    for (size_t i = 0; i < sizeof(system_fonts) / sizeof(*system_fonts); ++i)
+        picker_add_font_file(picker, system_fonts[i]);
+    return picker->face_count > 0;
+#else
 #if defined(ALICEHUB_SWITCH_XSYSTEM4) || defined(ALICEHUB_SWITCH_HUB)
     const char *font = "romfs:/fonts/VL-Gothic-Regular.ttf";
 #else
@@ -67,10 +213,20 @@ static inline bool picker_load_fonts(Picker *picker)
     if (picker->bundled[1])
         FT_Set_Pixel_Sizes(picker->bundled[1], 0, 24);
     return true;
+#endif
 }
 
 static inline FT_GlyphSlot picker_glyph(Picker *picker, u32 codepoint)
 {
+#ifdef ALICEHUB_LINUX
+    for (size_t i = 0; i < picker->face_count; ++i) {
+        FT_Face face = picker->faces[i];
+        if (face && FT_Get_Char_Index(face, codepoint) && !FT_Load_Char(face, codepoint, FT_LOAD_RENDER))
+            return face->glyph;
+    }
+    FT_Face face = picker->face_count ? picker->faces[0] : NULL;
+    return face && !FT_Load_Char(face, '?', FT_LOAD_RENDER) ? face->glyph : NULL;
+#else
     for (size_t i = 0; i < sizeof(picker->bundled) / sizeof(*picker->bundled); ++i) {
         FT_Face face = picker->bundled[i];
         if (face && FT_Get_Char_Index(face, codepoint) && !FT_Load_Char(face, codepoint, FT_LOAD_RENDER))
@@ -95,6 +251,7 @@ static inline FT_GlyphSlot picker_glyph(Picker *picker, u32 codepoint)
     }
     FT_Face face = picker->bundled[0];
     return FT_Load_Char(face, '?', FT_LOAD_RENDER) ? NULL : face->glyph;
+#endif
 }
 
 static inline void picker_font_size(Picker *picker, int size)
@@ -102,12 +259,18 @@ static inline void picker_font_size(Picker *picker, int size)
     if (picker->text_size == size)
         return;
     picker->text_size = size;
+#ifdef ALICEHUB_LINUX
+    for (size_t i = 0; i < picker->face_count; ++i)
+        if (picker->faces[i])
+            FT_Set_Pixel_Sizes(picker->faces[i], 0, (FT_UInt)size);
+#else
     for (size_t i = 0; i < sizeof(picker->bundled) / sizeof(*picker->bundled); ++i)
         if (picker->bundled[i])
             FT_Set_Pixel_Sizes(picker->bundled[i], 0, size);
     for (int i = 0; i < PlSharedFontType_Total; ++i)
         if (picker->shared[i])
             FT_Set_Pixel_Sizes(picker->shared[i], 0, size);
+#endif
 }
 
 static inline u16 picker_rgb(unsigned color)
@@ -169,11 +332,33 @@ static inline void picker_text(Picker *picker, int x, int baseline, int right, u
 
 static inline void picker_begin(Picker *picker, bool clear)
 {
+#ifdef ALICEHUB_LINUX
+    picker->pixels = picker->staging;
+    picker->stride = PICKER_WIDTH;
+    if (clear && picker->pixels)
+        memset(picker->pixels, 0, PICKER_WIDTH * PICKER_HEIGHT * sizeof(*picker->pixels));
+#else
     u32 stride;
     picker->pixels = framebufferBegin(&picker->fb, &stride);
     picker->stride = stride / sizeof(*picker->pixels);
     if (clear)
         memset(picker->pixels, 0, stride * PICKER_HEIGHT);
+#endif
+}
+
+static inline void picker_present(Picker *picker)
+{
+#ifdef ALICEHUB_LINUX
+    if (!picker->renderer || !picker->texture || !picker->staging)
+        return;
+    SDL_UpdateTexture(picker->texture, NULL, picker->staging, PICKER_WIDTH * (int)sizeof(uint16_t));
+    SDL_SetRenderDrawColor(picker->renderer, 0x0e, 0x10, 0x14, 0xff);
+    SDL_RenderClear(picker->renderer);
+    SDL_RenderCopy(picker->renderer, picker->texture, NULL, NULL);
+    SDL_RenderPresent(picker->renderer);
+#else
+    framebufferEnd(&picker->fb);
+#endif
 }
 
 static inline void picker_label(Picker *picker, int x, int baseline, int right, int size, unsigned color, const char *text)
@@ -256,21 +441,81 @@ static inline void picker_hint(Picker *picker, int x, const char *key, const cha
 
 static inline void picker_close(Picker *picker)
 {
+#ifdef ALICEHUB_LINUX
+    free(picker->staging);
+    picker->staging = NULL;
+    if (picker->texture) {
+        SDL_DestroyTexture(picker->texture);
+        picker->texture = NULL;
+    }
+    if (picker->renderer) {
+        SDL_DestroyRenderer(picker->renderer);
+        picker->renderer = NULL;
+    }
+    if (picker->window) {
+        SDL_DestroyWindow(picker->window);
+        picker->window = NULL;
+    }
+    for (size_t i = 0; i < picker->face_count; ++i) {
+        if (picker->faces[i])
+            FT_Done_Face(picker->faces[i]);
+        picker->faces[i] = NULL;
+    }
+    picker->face_count = 0;
+    if (picker->library) {
+        FT_Done_FreeType(picker->library);
+        picker->library = NULL;
+    }
+    free(picker->fallback_data);
+    picker->fallback_data = NULL;
+    SDL_Quit();
+#else
     framebufferClose(&picker->fb);
     if (picker->library)
         FT_Done_FreeType(picker->library);
     free(picker->fallback_data);
     if (picker->shared_open)
         plExit();
+#endif
 }
 
 static inline bool picker_open(Picker *picker)
 {
+#ifdef ALICEHUB_LINUX
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0)
+        return false;
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+    picker->window = SDL_CreateWindow(
+        "AliceHub", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+        PICKER_WIDTH, PICKER_HEIGHT, SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+    if (!picker->window)
+        return false;
+    char icon_path[HUB_PATH_SIZE];
+    if (hub_asset_path(icon_path, "alicehub.png"))
+        picker_set_window_icon(picker->window, icon_path);
+    picker->renderer = SDL_CreateRenderer(
+        picker->window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    if (!picker->renderer)
+        picker->renderer = SDL_CreateRenderer(picker->window, -1, SDL_RENDERER_ACCELERATED);
+    if (!picker->renderer)
+        picker->renderer = SDL_CreateRenderer(picker->window, -1, SDL_RENDERER_SOFTWARE);
+    if (!picker->renderer)
+        return false;
+    SDL_RenderSetLogicalSize(picker->renderer, PICKER_WIDTH, PICKER_HEIGHT);
+    picker->texture = SDL_CreateTexture(
+        picker->renderer, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING,
+        PICKER_WIDTH, PICKER_HEIGHT);
+    picker->staging = calloc(PICKER_WIDTH * PICKER_HEIGHT, sizeof(*picker->staging));
+    if (!picker->texture || !picker->staging)
+        return false;
+    return picker_load_fonts(picker);
+#else
     NWindow *window = nwindowGetDefault();
     return picker_load_fonts(picker) && window &&
         R_SUCCEEDED(nwindowSetDimensions(window, PICKER_WIDTH, PICKER_HEIGHT)) &&
         R_SUCCEEDED(framebufferCreate(&picker->fb, window, PICKER_WIDTH, PICKER_HEIGHT, PIXEL_FORMAT_RGB_565, 2)) &&
         R_SUCCEEDED(framebufferMakeLinear(&picker->fb));
+#endif
 }
 
 #endif

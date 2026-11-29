@@ -165,7 +165,7 @@ bool initGameResourceFromDir(GameResource *gr, DIR *dir, const char *savedir, st
 		const char *dir = savedir ? savedir : "";
 		const char *sep = savedir ? "/" : "";
 		char *buf = malloc(strlen(dir) + strlen(sep) + strlen(basename) + 12);
-#if defined(__ANDROID__) || defined(__EMSCRIPTEN__) || defined(ALICEHUB_IOS) || defined(__SWITCH__)
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__) || defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_LINUX)
 		// Use lowercase 's[a-z].asd' on mobile/console/web platforms for compatibility.
 		basename[strlen(basename) - 1] = 's';
 		int a = 'a';
@@ -176,7 +176,7 @@ bool initGameResourceFromDir(GameResource *gr, DIR *dir, const char *savedir, st
 			sprintf(buf, "%s%s%s%c.asd", dir, sep, basename, a + i);
 			storeSaveName(gr, i, buf);
 		}
-#if defined(__ANDROID__) || defined(__EMSCRIPTEN__) || defined(ALICEHUB_IOS) || defined(__SWITCH__)
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__) || defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_LINUX)
 		basename[strlen(basename) - 1] = '\0';
 		if (basename[0] == '\0') {
 			sprintf(buf, "%s%smsgskip.dat", dir, sep);
@@ -360,7 +360,7 @@ static bool initGameResourceFromFile(GameResource *gr, FILE *fp, const char *gr_
 bool initGameResource(GameResource *gr, const char *gr_fname, const char *savedir) {
 	FILE *fp = fopen(gr_fname, "r");
 	if (fp) {
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ALICEHUB_LINUX)
 		bool result = initGameResourceFromFile(gr, fp, gr_fname, savedir);
 #else
 		bool result = initGameResourceFromFile(gr, fp, gr_fname, NULL);

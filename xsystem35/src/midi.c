@@ -43,7 +43,7 @@ extern mididevice_t midi_emscripten;
 #ifdef __ANDROID__
 extern mididevice_t midi_android;
 #endif
-#if defined(ALICEHUB_IOS) || defined(__SWITCH__)
+#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_LINUX)
 extern mididevice_t midi_tsf;
 #endif
 
@@ -60,7 +60,7 @@ bool midi_init(mididevice_t *midi) {
 
 	switch(default_mode) {
 	case 'e':
-#if defined(ALICEHUB_IOS) || defined(__SWITCH__)
+#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_LINUX)
 		ret = midi_tsf.init(0);
 		memcpy(midi, &midi_tsf, sizeof(mididevice_t));
 #endif

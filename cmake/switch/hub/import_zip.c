@@ -7,7 +7,9 @@
 #include <sys/stat.h>
 #include <zlib.h>
 
-#if defined(__SWITCH__) && (defined(ALICEHUB_SWITCH_HUB) || defined(ALICEHUB_SWITCH_XSYSTEM4))
+#if (defined(__SWITCH__) && (defined(ALICEHUB_SWITCH_HUB) || defined(ALICEHUB_SWITCH_XSYSTEM4))) || \
+    (defined(ALICEHUB_LINUX) && (defined(ALICEHUB_HUB_APP) || defined(ALICEHUB_LINUX_XSYSTEM4)))
+#define ALICEHUB_USE_UTFSJIS 1
 #include "system4/utfsjis.h"
 #elif !defined(__SWITCH__)
 #include <iconv.h>
@@ -193,7 +195,7 @@ static bool cp1252_to_utf8(const unsigned char *s, size_t len, char out[HUB_PATH
 
 static bool cjk_to_utf8(const char *raw, size_t len, bool gbk, char out[HUB_PATH_SIZE])
 {
-#if defined(__SWITCH__) && (defined(ALICEHUB_SWITCH_HUB) || defined(ALICEHUB_SWITCH_XSYSTEM4))
+#ifdef ALICEHUB_USE_UTFSJIS
     bool valid = false;
     char *converted = cjk2utf_strict_buf(raw, len, gbk, out, HUB_PATH_SIZE, &valid);
     if (converted != out) {

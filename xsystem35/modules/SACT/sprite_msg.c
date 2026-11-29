@@ -454,7 +454,7 @@ int smsg_keywait(int wNum1, int wNum2, int msglen) {
 			i++;
 		} 
 		sys_keywait(interval - (sys_get_ticks() - st), KEYWAIT_NONCANCELABLE);
-#ifdef __SWITCH__
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 		if (sact.waitkey == -1 && sact.waittype == KEYWAIT_MESSAGE && sact_wait_skip_level() > 0)
 			sact.waitkey = 0;
 #endif

@@ -120,7 +120,12 @@ static void activate(void *context, int action, int direction, char *status)
 }
 
 static const SwitchMenu menu = {
-    "romfs:/fonts/MTLc3m.ttf", "bmp", present, capture, options, activate
+#ifdef ALICEHUB_LINUX
+    "fonts/MTLc3m.ttf",
+#else
+    "romfs:/fonts/MTLc3m.ttf",
+#endif
+    "bmp", present, capture, options, activate
 };
 
 bool switch_menu35_poll(SDL_Renderer *renderer)

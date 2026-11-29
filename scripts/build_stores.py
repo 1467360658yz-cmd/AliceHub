@@ -879,16 +879,72 @@ def build_hbas_repo(
     }
 
 
+def build_linux_appimage(
+    out_root: Path,
+    base_url: str,
+    github_repo: str,
+    tag: str,
+    published_iso: str,
+    appimage_src: Path,
+) -> dict[str, Any]:
+    linux_dir = out_root / "linux"
+    linux_dir.mkdir(parents=True, exist_ok=True)
+    filename = appimage_src.name
+    dst = linux_dir / filename
+    shutil.copy2(appimage_src, dst)
+
+    size = dst.stat().st_size
+    digest = sha256_file(dst)
+    encoded_name = urllib.parse.quote(filename, safe="")
+    download_url = f"{base_url.rstrip('/')}/linux/{encoded_name}"
+    github_url = f"https://github.com/{github_repo}/releases/download/{urllib.parse.quote(tag, safe='')}/{encoded_name}"
+
+    meta = {
+        "version": tag,
+        "published": published_iso,
+        "arch": "x86_64",
+        "filename": filename,
+        "size": size,
+        "sha256": digest,
+        "downloadUrl": download_url,
+        "githubUrl": github_url,
+    }
+    (linux_dir / "latest.json").write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return meta
+
+
 def write_store_landing(out_root: Path, base_url: str, website_url: str, summary: dict[str, Any]) -> None:
     fd = summary["fdroid"]
     alt = summary["altstore"]
     hb = summary["hbas"]
+    linux = summary.get("linux")
+    title_suffix = "F-Droid / SideStore / HBAS / Linux" if linux else "F-Droid / SideStore / HBAS"
+    sub_platforms = (
+        "Android (F-Droid) · iOS / iPadOS (SideStore / AltStore) · Nintendo Switch (HBAS) · Linux (AppImage)"
+        if linux
+        else "Android (F-Droid) · iOS / iPadOS (SideStore / AltStore) · Nintendo Switch (HBAS)"
+    )
+    linux_section = ""
+    if linux:
+        size_mib = f"{linux['size'] / (1024 * 1024):.1f} MiB"
+        linux_section = f"""
+    <section class="item" id="linux">
+      <h2>Linux (x86_64) · AppImage</h2>
+      <code>{linux['downloadUrl']}</code>
+      <small>大小：{size_mib} · SHA-256：{linux['sha256']}</small>
+      <small>适用于 Ubuntu 22.04+ / Debian 12+ / Arch / Fedora / Steam Deck：下载后执行 <code>chmod +x {linux['filename']} &amp;&amp; ./{linux['filename']}</code>。</small>
+      <a class="btn" href="{linux['downloadUrl']}">下载 AppImage ↗</a>
+      <a class="btn ghost" href="{linux['githubUrl']}">GitHub Release ↗</a>
+    </section>
+"""
     html = f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AliceHub 自建源 · F-Droid / SideStore / HBAS</title>
+  <title>AliceHub 自建源 · {title_suffix}</title>
   <style>
     :root {{ color-scheme: dark; }}
     *, *::before, *::after {{ box-sizing: border-box; }}
@@ -925,7 +981,7 @@ def write_store_landing(out_root: Path, base_url: str, website_url: str, summary
 <body>
   <main>
     <h1>AliceHub 官方自建软件源</h1>
-    <p class="sub">Android (F-Droid) · iOS / iPadOS (SideStore / AltStore) · Nintendo Switch (HBAS)</p>
+    <p class="sub">{sub_platforms}</p>
 
     <section class="item" id="fdroid">
       <h2>Android · F-Droid / Droid-ify / Neo Store</h2>
@@ -947,7 +1003,7 @@ def write_store_landing(out_root: Path, base_url: str, website_url: str, summary
       <small>将仓库加入 SD 卡 <code>/switch/appstore/.get/repos.json</code>，或直接下载现成配置文件。</small>
       <a class="btn ghost" href="{hb['reposJsonUrl']}">下载 repos.json ↗</a>
     </section>
-
+{linux_section}
     <section class="item">
       <a class="btn ghost" href="{website_url}">返回 AliceHub 官网 ↗</a>
     </section>
@@ -965,6 +1021,7 @@ def main() -> int:
     ap.add_argument("--apk", required=True, type=Path, help="Path to signed arm64-v8a APK")
     ap.add_argument("--ipa", required=True, type=Path, help="Path to unsigned iOS IPA")
     ap.add_argument("--switch-zip", required=True, type=Path, help="Path to Switch NRO zip")
+    ap.add_argument("--appimage", type=Path, default=None, help="Optional path to Linux x86_64 AppImage")
     ap.add_argument("--out", required=True, type=Path, help="Output staging directory")
     ap.add_argument("--base-url", default=DEFAULT_BASE_URL, help="Public HTTPS base URL of the store")
     ap.add_argument("--github-repo", default=DEFAULT_GITHUB_REPO)
@@ -1031,6 +1088,16 @@ def main() -> int:
             icon_src=args.icon,
         ),
     }
+
+    if args.appimage is not None:
+        summary["linux"] = build_linux_appimage(
+            out_root=args.out,
+            base_url=args.base_url,
+            github_repo=args.github_repo,
+            tag=args.tag,
+            published_iso=args.published,
+            appimage_src=args.appimage,
+        )
 
     write_store_landing(args.out, args.base_url, args.website_url, summary)
     (args.out / "build-summary.json").write_text(

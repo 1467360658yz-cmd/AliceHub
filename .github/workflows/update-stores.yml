@@ -116,9 +116,17 @@ jobs:
             ls -la "${DL_DIR}"
             exit 1
           fi
+
+          # Optional Linux AppImage asset (non-fatal if absent on older releases)
+          gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" \
+            --pattern '*.AppImage' \
+            --dir "${DL_DIR}" || true
+          APPIMAGE=$(ls -1 "${DL_DIR}"/*.AppImage 2>/dev/null | head -n 1 || true)
+
           echo "apk=${APK}" >> "$GITHUB_OUTPUT"
           echo "ipa=${IPA}" >> "$GITHUB_OUTPUT"
           echo "switch_zip=${SWZIP}" >> "$GITHUB_OUTPUT"
+          echo "appimage=${APPIMAGE}" >> "$GITHUB_OUTPUT"
 
       - name: Build F-Droid, SideStore, and HBAS repositories
         if: steps.rel.outputs.skip != 'true'
@@ -132,12 +140,17 @@ jobs:
           APK_PATH: ${{ steps.assets.outputs.apk }}
           IPA_PATH: ${{ steps.assets.outputs.ipa }}
           SWITCH_ZIP_PATH: ${{ steps.assets.outputs.switch_zip }}
+          APPIMAGE_PATH: ${{ steps.assets.outputs.appimage }}
         run: |
           KS_PATH="${RUNNER_TEMP}/fdroid-repo-keystore.p12"
           printf '%s' "${FDROID_KEYSTORE_BASE64}" | base64 -d > "${KS_PATH}"
           chmod 600 "${KS_PATH}"
 
           NOTES=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("body") or "")' "${RUNNER_TEMP}/release.json")
+          EXTRA_ARGS=()
+          if [ -n "${APPIMAGE_PATH:-}" ] && [ -f "${APPIMAGE_PATH}" ]; then
+            EXTRA_ARGS+=(--appimage "${APPIMAGE_PATH}")
+          fi
           python3 scripts/build_stores.py \
             --tag "${TAG}" \
             --published "${PUBLISHED}" \
@@ -145,6 +158,7 @@ jobs:
             --apk "${APK_PATH}" \
             --ipa "${IPA_PATH}" \
             --switch-zip "${SWITCH_ZIP_PATH}" \
+            "${EXTRA_ARGS[@]}" \
             --fdroid-keystore "${KS_PATH}" \
             --out "${RUNNER_TEMP}/store_out"
 
@@ -165,6 +179,7 @@ jobs:
         if: steps.rel.outputs.skip != 'true'
         env:
           TAG: ${{ steps.rel.outputs.tag }}
+          APPIMAGE_PATH: ${{ steps.assets.outputs.appimage }}
         run: |
           python3 - << 'PY'
           import json, os, time, urllib.request
@@ -189,5 +204,10 @@ jobs:
 
           hb = json.loads(get("/hbas/repo.json"))
           assert hb["packages"][0]["version"] == tag, f"Expected HBAS version {tag}, got {hb['packages'][0]['version']}"
+
+          if os.environ.get("APPIMAGE_PATH"):
+              lx = json.loads(get("/linux/latest.json"))
+              assert lx["version"] == tag, f"Expected Linux version {tag}, got {lx['version']}"
+
           print(f"Verified live https://store.000.moe for release {tag}")
           PY

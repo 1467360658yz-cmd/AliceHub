@@ -1,5 +1,6 @@
 #include "hub.h"
 #include "fs_util.h"
+#include "platform.h"
 #include "save_presets.h"
 #include "save_storage.h"
 #include "cJSON.h"
@@ -11,10 +12,8 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
-#include <switch.h>
 
 #define SAVE_TASK "save-editor"
-#define UNLOCK_ASSETS "romfs:/save-unlock"
 #define ARRAY_COUNT(a) (sizeof(a) / sizeof(*(a)))
 
 typedef enum { LOCAL, GLOBAL, COLLECTION, COMMON } Section;
@@ -121,14 +120,16 @@ static void finish_worker(void)
     pthread_join(editor.thread, NULL);
     editor.busy = false;
     hub_progress_remove(SAVE_TASK);
-    if (editor.exit_locked)
-        appletUnlockExit();
+    if (editor.exit_locked) {
+        hub_exit_unlock();
+        editor.exit_locked = false;
+    }
 }
 
-static void applet_hook(AppletHookType hook, void *unused)
+static void on_lifecycle(bool exiting, void *unused)
 {
     (void)unused;
-    if (hook == AppletHookType_OnExitRequest && editor.busy)
+    if (exiting && editor.busy)
         finish_worker();
 }
 
@@ -191,7 +192,10 @@ static void *worker(void *unused)
         if (editor.supported)
             editor.scan_ok = hub_save_recover(editor.dir) && hub_save_scan(editor.dir, &editor.slots);
     } else if (editor.job == INSTALL) {
-        editor.notice = hub_save_install_unlock(editor.dir, UNLOCK_ASSETS) ?
+        char unlock_assets[HUB_PATH_SIZE];
+        bool ok = hub_asset_path(unlock_assets, "save-unlock") &&
+                  hub_save_install_unlock(editor.dir, unlock_assets);
+        editor.notice = ok ?
             "Full unlock installed" : "Install incomplete; retry or restore the unlock backup";
     } else if (editor.job == RESTORE_UNLOCK) {
         editor.notice = hub_save_restore_set(editor.dir, HUB_SAVE_UNLOCK_BACKUP) ?
@@ -240,13 +244,16 @@ static bool start(HubApp *app, SaveJob job)
     }
     editor.job = job;
     atomic_store(&editor.done, false);
-    editor.exit_locked = R_SUCCEEDED(appletLockExit());
+    hub_exit_lock();
+    editor.exit_locked = true;
     bool ok = !pthread_attr_setstacksize(&attr, 1024 * 1024) &&
         !pthread_create(&editor.thread, &attr, worker, NULL);
     pthread_attr_destroy(&attr);
     if (!ok) {
-        if (editor.exit_locked)
-            appletUnlockExit();
+        if (editor.exit_locked) {
+            hub_exit_unlock();
+            editor.exit_locked = false;
+        }
         hub_dialog(app, "Save editor", "Could not start the save worker.");
         return false;
     }
@@ -295,7 +302,7 @@ static void draw_menu(HubApp *app, size_t *focus, const HubGame *game)
         editor.slots = (HubSaveSlots){0};
         editor.supported = editor.scan_ok = editor.unlock_backup = false;
         char dir[HUB_PATH_SIZE], game_dir[HUB_PATH_SIZE];
-        if (game && hub_game_save_path(HUB_ROOT, game, dir) && hub_game_path(HUB_ROOT, game, game_dir)) {
+        if (game && hub_game_save_path(hub_root(), game, dir) && hub_game_path(hub_root(), game, game_dir)) {
             strcpy(editor.dir, dir);
             strcpy(editor.game_dir, game_dir);
             start(app, SCAN);
@@ -458,21 +465,9 @@ static void edit_field(HubApp *app, const Field *field)
     char value[32] = "";
     if (current)
         format_value(value, sizeof(value), field, current);
-    SwkbdConfig keyboard;
-    if (R_FAILED(swkbdCreate(&keyboard, 0))) {
-        hub_dialog(app, "Save editor", "Could not open the keyboard.");
-        return;
-    }
-    swkbdConfigMakePresetDefault(&keyboard);
-    swkbdConfigSetHeaderText(&keyboard, field->label);
-    swkbdConfigSetSubText(&keyboard, field->type == FLAG ? "Enter 0 or 1" :
-        field->type == DECIMAL ? "Enter a nonnegative number" : "Enter a whole number");
-    swkbdConfigSetInitialText(&keyboard, value);
-    swkbdConfigSetStringLenMax(&keyboard, sizeof(value) - 1);
-    Result result = swkbdShow(&keyboard, value, sizeof(value));
-    swkbdClose(&keyboard);
-    hub_wait_for_release(app);
-    if (R_FAILED(result))
+    const char *guide = field->type == FLAG ? "Enter 0 or 1" :
+        field->type == DECIMAL ? "Enter a nonnegative number" : "Enter a whole number";
+    if (!hub_text_prompt(app, field->label, guide, value, true, value, sizeof(value)))
         return;
     char *end;
     errno = 0;
@@ -609,7 +604,7 @@ static bool available(const HubGame *game)
 
 void hub_register_save_editor(HubApp *app)
 {
-    static AppletHookCookie hook;
+    static HubLifecycleNode lifecycle;
     static const HubScreen menu = {"save-editor.menu", draw_menu, input_menu};
     static const HubScreen fields_screen = {"save-editor.fields", draw_fields, input_fields};
     static const HubScreen presets = {"save-editor.presets", draw_presets, input_presets};
@@ -620,5 +615,5 @@ void hub_register_save_editor(HubApp *app)
     hub_register_screen(app, &presets);
     hub_register_screen(app, &confirmation);
     hub_register_action(app, HUB_DETAIL_ACTION, &action);
-    appletHook(&hook, applet_hook, NULL);
+    hub_lifecycle_register(&lifecycle, on_lifecycle, NULL);
 }

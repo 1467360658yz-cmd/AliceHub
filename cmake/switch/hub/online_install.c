@@ -1,5 +1,6 @@
 #include "online_install.h"
 #include "install_transaction.h"
+#include "platform.h"
 
 #include <archive.h>
 #include <archive_entry.h>
@@ -13,7 +14,6 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 
-#define CACHE_ROOT HUB_ROOT "/.online-v1"
 #define HEADROOM UINT64_C(67108864)
 #define EXPANSION_LIMIT (UINT64_C(8) * 1024 * 1024 * 1024)
 
@@ -28,10 +28,16 @@ static bool join(char path[HUB_PATH_SIZE], const char *base, const char *name)
     return (size_t)snprintf(path, HUB_PATH_SIZE, "%s/%s", base, name) < HUB_PATH_SIZE;
 }
 
+static bool cache_root_path(char path[HUB_PATH_SIZE])
+{
+    return join(path, hub_root(), ".online-v1");
+}
+
 static bool cache_path(const char *id, char path[HUB_PATH_SIZE])
 {
+    char root[HUB_PATH_SIZE];
     return *id && strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789_-") == strlen(id) &&
-           join(path, CACHE_ROOT, id);
+           cache_root_path(root) && join(path, root, id);
 }
 
 static bool ensure_dir(const char *path)
@@ -73,7 +79,7 @@ bool online_clear_cache(const char *id)
 static bool available(uint64_t *bytes)
 {
     struct statvfs st;
-    if (statvfs(HUB_ROOT, &st))
+    if (statvfs(hub_root(), &st))
         return false;
     *bytes = (uint64_t)st.f_bavail * st.f_frsize;
     return true;
@@ -106,8 +112,8 @@ static bool plan_target(const char *id, const OnlineManifest *manifest,
     }
     char path[HUB_PATH_SIZE];
     if (engine == HUB_ENGINE_COUNT || !hub_game_init(&plan->game, engine, manifest->folder) ||
-        !hub_game_path(HUB_ROOT, &plan->game, path))
-        return fail(transfer, "No supported Switch engine or install path in this manifest");
+        !hub_game_path(hub_root(), &plan->game, path))
+        return fail(transfer, "No supported engine or install path in this manifest");
     struct stat st;
     plan->conflict = plan->installed = false;
     if (!lstat(path, &st)) {
@@ -294,8 +300,8 @@ bool online_install(const char *id, const OnlinePlan *expected, OnlineTransfer *
         fail(transfer, "Install target changed or contains a different game; reopen the catalog entry");
         goto done;
     }
-    if (!hub_game_path(HUB_ROOT, &plan.game, target) || !(tx = hub_install_begin(HUB_ROOT, &plan.game))) {
-        fail(transfer, "Could not begin the SD install transaction");
+    if (!hub_game_path(hub_root(), &plan.game, target) || !(tx = hub_install_begin(hub_root(), &plan.game))) {
+        fail(transfer, "Could not begin the install transaction");
         goto done;
     }
     if (!plan_target(id, &manifest, &plan, transfer) || plan.conflict || plan.installed != expected->installed) {
@@ -303,7 +309,8 @@ bool online_install(const char *id, const OnlinePlan *expected, OnlineTransfer *
         goto done;
     }
     reuse = calloc(manifest.count, sizeof(*reuse));
-    if (!reuse || !ensure_dir(CACHE_ROOT) || !ensure_dir(cache)) {
+    char cache_root[HUB_PATH_SIZE];
+    if (!reuse || !cache_root_path(cache_root) || !ensure_dir(cache_root) || !ensure_dir(cache)) {
         fail(transfer, "Could not prepare download cache");
         goto done;
     }

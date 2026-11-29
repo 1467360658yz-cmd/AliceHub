@@ -1,4 +1,5 @@
 #include "hub.h"
+#include "platform.h"
 #include "support_files.h"
 #include "support_ui.h"
 
@@ -13,8 +14,8 @@ static bool running, done, operation_ok;
 static void *storage_job(void *arg)
 {
     bool clear = arg != NULL;
-    bool ok = !clear || hub_support_clear_cache(HUB_ROOT);
-    HubStorage storage = hub_support_storage(HUB_ROOT);
+    bool ok = !clear || hub_support_clear_cache(hub_root());
+    HubStorage storage = hub_support_storage(hub_root());
     pthread_mutex_lock(&mutex);
     result = storage;
     operation_ok = ok;
@@ -88,7 +89,11 @@ static void storage_draw(HubApp *app, size_t *focus, const HubGame *game)
     }
     poll_storage(app);
     hub_heading(app, storage_title(),
+#ifdef ALICEHUB_LINUX
+                running ? support_tr("正在读取存储…", "ストレージを確認中…", "Reading storage…") :
+#else
                 running ? support_tr("正在读取 SD 卡…", "SD カードを確認中…", "Reading SD card…") :
+#endif
                 !display.sizes_ok ? support_tr("部分使用量不可用", "一部の使用量は取得できません", "Some usage figures are unavailable") :
                 support_tr("不会删除游戏、存档或下载数据", "ゲーム・セーブ・ダウンロードは削除されません", "Games, saves and downloads are not deleted"));
     if (running) {
@@ -101,8 +106,13 @@ static void storage_draw(HubApp *app, size_t *focus, const HubGame *game)
         size_label(used[i], values[i]);
     const HubItem rows[] = {
         {support_tr("清理缓存", "キャッシュを削除", "Clear Cache"), used[0]},
+#ifdef ALICEHUB_LINUX
+        {support_tr("可用空间", "空き容量", "Free space"), display.volume_ok ? used[1] : "—"},
+        {support_tr("总容量", "総容量", "Total capacity"), display.volume_ok ? used[2] : "—"},
+#else
         {support_tr("SD 卡可用空间", "SD カードの空き容量", "SD card free space"), display.volume_ok ? used[1] : "—"},
         {support_tr("SD 卡总容量", "SD カードの総容量", "SD card capacity"), display.volume_ok ? used[2] : "—"},
+#endif
         {support_tr("游戏", "ゲーム", "Games"), used[3]},
         {support_tr("存档", "セーブ", "Saves"), used[4]},
     };

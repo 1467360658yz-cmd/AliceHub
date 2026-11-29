@@ -1,4 +1,5 @@
 #include "online_download.h"
+#include "platform.h"
 
 #include <curl/curl.h>
 #include <errno.h>
@@ -6,7 +7,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <switch.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -33,11 +33,16 @@ static CURL *connect_to(const char *url, OnlineTransfer *transfer)
         return NULL;
     }
     curl_easy_setopt(curl, CURLOPT_URL, url);
+#if LIBCURL_VERSION_NUM >= 0x075500
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+#else
     curl_easy_setopt(curl, CURLOPT_PROTOCOLS, (long)CURLPROTO_HTTPS);
+#endif
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "AliceHub");
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+    hub_curl_apply_ca(curl);
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "identity");
     curl_easy_setopt(curl, CURLOPT_HTTP_CONTENT_DECODING, 0L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 8L);
@@ -196,19 +201,19 @@ bool online_verified_file(const char *path, const OnlineEntry *entry, OnlineTran
     FILE *file = fopen(path, "rb");
     if (!file)
         return false;
-    Sha256Context sha;
-    sha256ContextCreate(&sha);
+    HubSha256 sha;
+    hub_sha256_init(&sha);
     unsigned char block[32768], hash[32];
     uint64_t read = 0;
     for (size_t n; !stop(transfer) && (n = fread(block, 1, sizeof(block), file));) {
-        sha256ContextUpdate(&sha, block, n);
+        hub_sha256_update(&sha, block, n);
         read += n;
     }
     bool complete = !ferror(file) && read == entry->size && !stop(transfer);
     fclose(file);
     if (!complete)
         return false;
-    sha256ContextGetHash(&sha, hash);
+    hub_sha256_final(&sha, hash);
     char actual[ONLINE_SHA_SIZE];
     for (size_t i = 0; i < sizeof(hash); ++i)
         snprintf(actual + i * 2, 3, "%02x", hash[i]);

@@ -9329,7 +9329,7 @@ void modifier_on_frame(void)
 }
 
 /* Native runtime UI entry points. */
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_RUNTIME_MENU)
 
 static void set_game_lock_mask(bool *init_flag, int *target, int mask)
 {
@@ -9392,7 +9392,7 @@ bool modifier_api_write_global_save_mod(const char *global_path, const char *col
 }
 #endif
 
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || (defined(__SWITCH__) && !defined(MODIFIER_OFFLINE_ONLY))
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || ((defined(__SWITCH__) || defined(ALICEHUB_RUNTIME_MENU)) && !defined(MODIFIER_OFFLINE_ONLY))
 const char *modifier_api_current_game(void)
 {
 	if (!vm_is_ready())
@@ -9634,7 +9634,7 @@ bool modifier_api_export_pc_save_file(const char *src_path, const char *dst_path
 	return (src_path && dst_path) ? savedata_export_pc_file(src_path, dst_path) : false;
 }
 
-#endif /* __ANDROID__ || ALICEHUB_IOS || __SWITCH__ */
+#endif /* __ANDROID__ || ALICEHUB_IOS || __SWITCH__ || ALICEHUB_RUNTIME_MENU */
 
 #ifdef __ANDROID__
 

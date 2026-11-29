@@ -1,7 +1,8 @@
 #include "hub.h"
+#include "platform.h"
 
+#include <stdint.h>
 #include <string.h>
-#include <switch.h>
 
 static char query[257];
 static char selected_id[HUB_ID_SIZE];
@@ -46,7 +47,7 @@ static HubItem game_item(const void *data, size_t index)
 
 static bool game_artwork(const void *data, size_t index, char key[HUB_PATH_SIZE])
 {
-    return hub_game_path(HUB_ROOT, game_at(data, index), key);
+    return hub_game_path(hub_root(), game_at(data, index), key);
 }
 
 static size_t find_focus(const LibraryView *view, const char *id)
@@ -67,25 +68,11 @@ static size_t find_focus(const LibraryView *view, const char *id)
 
 static void search(HubApp *app, size_t *focus)
 {
-    char text[sizeof(query)] = {0};
-    SwkbdConfig keyboard;
-    Result rc = swkbdCreate(&keyboard, 0);
-    if (R_SUCCEEDED(rc)) {
-        swkbdConfigMakePresetDefault(&keyboard);
-        swkbdConfigSetType(&keyboard, SwkbdType_Normal);
-        swkbdConfigSetHeaderText(&keyboard, "Search your games");
-        swkbdConfigSetGuideText(&keyboard, "Enter part of a game name");
-        swkbdConfigSetInitialText(&keyboard, query);
-        swkbdConfigSetStringLenMax(&keyboard, 64);
-        rc = swkbdShow(&keyboard, text, sizeof(text));
-        swkbdClose(&keyboard);
-    }
-    hub_wait_for_release(app);
-    if (R_SUCCEEDED(rc)) {
-        strcpy(query, text);
+    char text[65] = {0};
+    if (hub_text_prompt(app, "Search your games", "Enter part of a game name",
+                        query, false, text, sizeof(text))) {
+        snprintf(query, sizeof(query), "%s", text);
         *focus = library_view(app).count ? FIRST_GAME : ONLINE_DOWNLOAD;
-    } else if (rc != MAKERESULT(Module_Libnx, LibnxError_LibAppletBadExit)) {
-        hub_toast(app, "Could not open the software keyboard");
     }
 }
 

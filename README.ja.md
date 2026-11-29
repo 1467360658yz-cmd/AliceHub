@@ -11,13 +11,14 @@
     <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Android%20%28arm64--v8a%29-3DDC84.svg" alt="Android arm64-v8a" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-iOS%2015%2B-007AFF.svg" alt="iOS 15+" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Nintendo%20Switch-E60012.svg" alt="Nintendo Switch homebrew" /></a>
+    <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Linux%20%28x86__64%20AppImage%29-FCC624.svg" alt="Linux x86_64 AppImage" /></a>
   </p>
   <p><a href="README.md"><strong>简体中文</strong></a> | <a href="README.en.md"><strong>English</strong></a> | <strong>日本語</strong></p>
 </div>
 
 ---
 
-**AliceHub** は、アリスソフトの **System 1–4** 作品を **Android・iOS / iPadOS・Nintendo Switch（Homebrew）** でネイティブ実行・管理するオープンソースランチャーです。SDL2 でネイティブ動作し、Wine・Winlator・x86 変換は不要です。**ゲームデータは含まれません**。利用権のあるゲームファイルをご用意ください。
+**AliceHub** は、アリスソフトの **System 1–4** 作品を **Android・iOS / iPadOS・Nintendo Switch（Homebrew）・Linux（Steam Deck 対応）** でネイティブ実行・管理するオープンソースランチャーです。SDL2 でネイティブ動作し、Wine・Winlator・x86 変換は不要です。**ゲームデータは含まれません**。利用権のあるゲームファイルをご用意ください。
 
 ## ダウンロード・公式セルフホストストア
 
@@ -28,6 +29,7 @@
 | **Android** | Android 8.0+ · `arm64-v8a` | `*.apk`（そのまま導入） | [F-Droid](https://store.000.moe/#fdroid)：`https://store.000.moe/fdroid/repo` |
 | **iOS / iPadOS** | iOS 15+ · `arm64` | `*.ipa`（未署名・要サイドロード） | [SideStore / AltStore](https://store.000.moe/#sidestore)：`https://store.000.moe/altstore/source.json` |
 | **Nintendo Switch** | Homebrew（アプリモード推奨） | `*.zip`（4つの NRO を `/switch/` へ） | [HBAS](https://store.000.moe/#hbas)：`https://store.000.moe/hbas`（[`repos.json`](https://store.000.moe/hbas/repos.json)） |
+| **Linux** | Ubuntu 22.04+ / Debian 12+ / Arch / Fedora / Steam Deck · `x86_64`（glibc 2.35+） | `*.AppImage`（単一ファイルで直接実行） | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#linux) |
 
 - **F-Droid SHA-256 フィンガープリント**：`48620D9F64F02B26196550D138B7014D24B3C22C2C2DC168F0838ACC454ACDFA`
 - **Switch HBAS**：[`repos.json`](https://store.000.moe/hbas/repos.json) を SD カードの `/switch/appstore/.get/repos.json` へ配置するか、既存ファイルへリポジトリを追加してください。
@@ -45,11 +47,12 @@
 - **Android**：APK を導入し、右上メニューからゲームを取り込んで起動します。設定でアプリ専用／共有フォルダ（`内部ストレージ → AliceHub`）を切り替えられます。
 - **iOS / iPadOS**：SideStore・AltStore・Sideloadly 等で署名してサイドロードし、アプリ内インポートまたは「ファイル」アプリで `AliceHub → Games` へ配置して起動します。
 - **Nintendo Switch**：`AliceHub.nro`・`system3.nro`・`xsystem35.nro`・`xsystem4.nro` を SD カードの `/switch/` に配置し、アプリモードで **AliceHub** を起動。**Y** で設定からローカル取り込み、または `/switch/alicehub/<system3|xsystem35|xsystem4>/games/<ゲーム>/` へ配置します。プレイ中は **L + R**（Joy-Con 横持ち時は **SL + SR**）でメニューを開けます。
+- **Linux（Steam Deck 対応）**：`AliceHub-*.AppImage` をダウンロード後、`chmod +x AliceHub-*.AppImage && ./AliceHub-*.AppImage` で起動します。データは既定で `~/.local/share/AliceHub` に保存されます（環境変数 `ALICEHUB_DATA_DIR` で変更可能）。プレイ中は **F1** またはコントローラーの **LB + RB** でゲーム内メニューを開けます。
 
 > 各プラットフォームとも**オンラインダウンロード**は初期状態で無効です。設定で規約に同意してから有効化できます。
 
 <details>
-<summary><strong>ソースからのビルド（Android / iOS / Nintendo Switch）</strong></summary>
+<summary><strong>ソースからのビルド（Android / iOS / Nintendo Switch / Linux）</strong></summary>
 
 ### Android APK
 
@@ -82,6 +85,17 @@ export PATH="$DEVKITPRO/portlibs/switch/bin:$DEVKITPRO/devkitA64/bin:$DEVKITPRO/
 aarch64-none-elf-cmake -G Ninja -S cmake/switch -B build-switch -DCMAKE_BUILD_TYPE=Release
 cmake --build build-switch --parallel 2
 # 出力：build-switch/artifacts/*.nro
+```
+
+### Linux AppImage
+
+Linux（glibc 2.35+・Steam Deck 互換のため Ubuntu 22.04+ / Debian 12+ 推奨）・CMake 3.18+・Ninja・Python 3（Pillow 含む）・SDL2 / SDL2_mixer / FreeType / libarchive / libcurl / libsndfile / libxml2 / OpenGL ES の開発ライブラリが必要です：
+
+```bash
+cmake -G Ninja -S cmake/linux -B build-linux -DCMAKE_BUILD_TYPE=Release
+cmake --build build-linux --parallel
+./cmake/linux/build-appimage.sh build-linux AliceHub-x86_64.AppImage
+# 出力：AliceHub-x86_64.AppImage
 ```
 
 </details>

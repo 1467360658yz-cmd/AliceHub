@@ -9,7 +9,9 @@
 #include <strings.h>
 #include <sys/stat.h>
 
-#if defined(__SWITCH__) && (defined(ALICEHUB_SWITCH_HUB) || defined(ALICEHUB_SWITCH_XSYSTEM4))
+#if (defined(__SWITCH__) && (defined(ALICEHUB_SWITCH_HUB) || defined(ALICEHUB_SWITCH_XSYSTEM4))) || \
+    (defined(ALICEHUB_LINUX) && (defined(ALICEHUB_HUB_APP) || defined(ALICEHUB_LINUX_XSYSTEM4)))
+#define ALICEHUB_USE_UTFSJIS 1
 #include "system4/utfsjis.h"
 #elif !defined(__SWITCH__)
 #include <iconv.h>
@@ -213,10 +215,10 @@ static bool decoded_path(const char *dir, const char *code, char path[HUB_PATH_S
     strcpy(decoded, code);
     if (configured_path(dir, decoded, path))
         return true;
-#if !defined(__SWITCH__) || defined(ALICEHUB_SWITCH_HUB) || defined(ALICEHUB_SWITCH_XSYSTEM4)
+#if defined(ALICEHUB_USE_UTFSJIS) || !defined(__SWITCH__)
     for (int gbk = 0; gbk <= 1; ++gbk) {
         bool valid = false;
-#ifdef __SWITCH__
+#ifdef ALICEHUB_USE_UTFSJIS
         char *converted = cjk2utf_strict_buf(code, strlen(code), gbk, decoded, sizeof(decoded), &valid);
         bool found = valid && strcmp(code, converted) && configured_path(dir, converted, path);
         if (converted != decoded)

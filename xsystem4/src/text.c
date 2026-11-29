@@ -14,7 +14,9 @@
  * along with this program; if not, see <http://gnu.org/licenses/>.
  */
 
+#include <limits.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -57,15 +59,38 @@ struct font *font_fnl[MAX_FNL_FONTS] = {0};
 // Controls whether edge widths are taken into account during text layout.
 bool gfx_text_advance_edges = false;
 
+static struct font *load_bundled_font(const char *rel_path)
+{
+	const char *data_dir = getenv("XSYS4_DATA_DIR");
+	char path[PATH_MAX];
+	if (data_dir && *data_dir) {
+		int n = snprintf(path, sizeof(path), "%s/%s", data_dir, rel_path);
+		if (n > 0 && (size_t)n < sizeof(path)) {
+			struct font *font = ft_font_load(path);
+			if (font)
+				return font;
+		}
+		n = snprintf(path, sizeof(path), "%s/xsystem4/%s", data_dir, rel_path);
+		if (n > 0 && (size_t)n < sizeof(path)) {
+			struct font *font = ft_font_load(path);
+			if (font)
+				return font;
+		}
+	}
+	int n = snprintf(path, sizeof(path), XSYS4_DATA_DIR "/%s", rel_path);
+	if (n > 0 && (size_t)n < sizeof(path)) {
+		struct font *font = ft_font_load(path);
+		if (font)
+			return font;
+	}
+	return ft_font_load(rel_path);
+}
+
 static struct font *load_font(enum font_face type)
 {
 	static const char *local_font_paths[] = {
 		[FONT_GOTHIC] = DEFAULT_FONT_GOTHIC,
 		[FONT_MINCHO] = DEFAULT_FONT_MINCHO
-	};
-	static const char *default_font_paths[] = {
-		[FONT_GOTHIC] = XSYS4_DATA_DIR "/" DEFAULT_FONT_GOTHIC,
-		[FONT_MINCHO] = XSYS4_DATA_DIR "/" DEFAULT_FONT_MINCHO
 	};
 	static const char *gbk_gothic_paths[] = {
 #ifdef __ANDROID__
@@ -89,7 +114,7 @@ static struct font *load_font(enum font_face type)
 #endif
 	};
 
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX)
 	static const char *const default_font_env[2][2] = {
 		{ [FONT_GOTHIC] = "XSYSTEM4_FONT_GOTHIC", [FONT_MINCHO] = "XSYSTEM4_FONT_MINCHO" },
 		{ [FONT_GOTHIC] = "XSYSTEM4_FONT_GOTHIC_SC", [FONT_MINCHO] = "XSYSTEM4_FONT_MINCHO_SC" },
@@ -101,13 +126,18 @@ static struct font *load_font(enum font_face type)
 	// user specified font
 	if (config.font_paths[type] && (font = ft_font_load(config.font_paths[type])))
 		return font;
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX)
 	// platform default set by the launcher
 	const char *env_font = getenv(default_font_env[use_sc_fonts][type]);
 	if (env_font && *env_font && (font = ft_font_load(env_font))) {
-		struct font *fallback = ft_font_load(default_font_paths[FONT_MINCHO]);
+		struct font *fallback = NULL;
+#ifdef ALICEHUB_LINUX
+		const char *env_fallback = getenv("XSYSTEM4_FONT_FALLBACK");
+		if (env_fallback && *env_fallback && strcmp(env_fallback, env_font) != 0)
+			fallback = ft_font_load(env_fallback);
+#endif
 		if (!fallback)
-			fallback = ft_font_load(local_font_paths[FONT_MINCHO]);
+			fallback = load_bundled_font(local_font_paths[FONT_MINCHO]);
 		ft_font_set_fallback(font, fallback);
 		return font;
 	}
@@ -118,18 +148,27 @@ static struct font *load_font(enum font_face type)
 			? sizeof(gbk_gothic_paths) / sizeof(gbk_gothic_paths[0])
 			: sizeof(gbk_mincho_paths) / sizeof(gbk_mincho_paths[0]);
 		for (size_t i = 0; i < nr_paths; i++) {
-			if ((font = ft_font_load(paths[i])))
+			if ((font = ft_font_load(paths[i]))) {
+#ifdef ALICEHUB_LINUX
+				const char *env_fallback = getenv("XSYSTEM4_FONT_FALLBACK");
+				if (env_fallback && *env_fallback && strcmp(env_fallback, paths[i]) != 0)
+					ft_font_set_fallback(font, ft_font_load(env_fallback));
+#endif
 				return font;
+			}
 		}
-		if ((font = ft_font_load(default_font_paths[FONT_MINCHO]))) return font;
-		if ((font = ft_font_load(local_font_paths[FONT_MINCHO]))) return font;
+		if ((font = load_bundled_font(local_font_paths[FONT_MINCHO])))
+			return font;
 	}
-	// installed default font
-	if ((font = ft_font_load(default_font_paths[type])))
+	// installed / relocatable / local default font
+	if ((font = load_bundled_font(local_font_paths[type]))) {
+#ifdef ALICEHUB_LINUX
+		const char *env_fallback = getenv("XSYSTEM4_FONT_FALLBACK");
+		if (env_fallback && *env_fallback)
+			ft_font_set_fallback(font, ft_font_load(env_fallback));
+#endif
 		return font;
-	// local default font
-	if ((font = ft_font_load(local_font_paths[type])))
-		return font;
+	}
 	ERROR("Failed to load %s font", type == FONT_GOTHIC ? "gothic" : "mincho");
 }
 

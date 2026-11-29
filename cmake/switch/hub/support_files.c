@@ -131,8 +131,13 @@ bool hub_support_record_error(const char *root, const HubGame *game, const char 
     if (!error[0] || (unsigned)game->engine >= HUB_ENGINE_COUNT)
         return false;
     char text[2048];
-    int n = snprintf(text, sizeof(text), "AliceHub / Nintendo Switch\nEngine: %s\nGame: %s\n\n%s\n",
-                     hub_engines[game->engine].label, game->name, error);
+#ifdef ALICEHUB_LINUX
+    const char *platform = "Linux";
+#else
+    const char *platform = "Nintendo Switch";
+#endif
+    int n = snprintf(text, sizeof(text), "AliceHub / %s\nEngine: %s\nGame: %s\n\n%s\n",
+                     platform, hub_engines[game->engine].label, game->name, error);
     return n > 0 && n < (int)sizeof(text) && publish_file(root, HUB_SUPPORT_LOG, text);
 }
 

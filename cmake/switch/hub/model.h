@@ -5,7 +5,18 @@
 #include <stddef.h>
 #include <stdio.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#ifndef HUB_ROOT
+#ifdef ALICEHUB_LINUX
+const char *hub_root(void);
+#define HUB_ROOT (hub_root())
+#else
 #define HUB_ROOT "sdmc:/switch/alicehub"
+#endif
+#endif
 #define HUB_NRO "sdmc:/switch/AliceHub.nro"
 #define HUB_REQUEST_ARG "--alicehub-play"
 #define HUB_RETURN_ARG "--alicehub-return"
@@ -78,5 +89,9 @@ bool hub_handoff_parse(FILE *file, HubHandoff *handoff);
 bool hub_handoff_write(const char *root, bool returning, const HubHandoff *handoff);
 bool hub_handoff_take(const char *root, bool returning, HubHandoff *handoff);
 void hub_handoff_clear(const char *root, bool returning);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

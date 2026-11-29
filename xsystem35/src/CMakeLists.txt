@@ -123,7 +123,7 @@ if (EMSCRIPTEN)
   target_sources(xsystem35 PRIVATE midi.emscripten.c)
 elseif (ANDROID)
   target_sources(xsystem35 PRIVATE midi.android.c)
-elseif (ALICEHUB_IOS OR NINTENDO_SWITCH)
+elseif (ALICEHUB_IOS OR NINTENDO_SWITCH OR ALICEHUB_LINUX)
   target_sources(xsystem35 PRIVATE midi.tsf.c)
 else()
   target_sources(xsystem35 PRIVATE midi.sdlmixer.c)
@@ -212,8 +212,31 @@ elseif (NINTENDO_SWITCH)
   target_link_libraries(xsystem35 PRIVATE freetype2)
   set(romfs "${CMAKE_CURRENT_BINARY_DIR}/romfs")
   file(COPY "${PROJECT_SOURCE_DIR}/fonts" "${PROJECT_SOURCE_DIR}/soundfonts" DESTINATION "${romfs}")
-  target_compile_definitions(xsystem35 PRIVATE ALICEHUB_SWITCH_XSYSTEM35 SDL_MAIN_HANDLED)
+  target_compile_definitions(xsystem35 PRIVATE ALICEHUB_SWITCH_XSYSTEM35 ALICEHUB_RUNTIME_MENU ALICEHUB_CONTROLS SDL_MAIN_HANDLED)
   alicehub_switch_package(xsystem35 "${romfs}")
+
+elseif (ALICEHUB_LINUX)
+  find_package(PNG REQUIRED)
+  find_package(JPEG REQUIRED)
+  find_package(Threads REQUIRED)
+  target_sources(xsystem35 PRIVATE
+    escalayer_modifier.c
+    cJSON.c
+    ../../cmake/switch/hub/runtime_menu_system35.c
+    ../../cmake/switch/hub/runtime_menu.c
+    ../../cmake/switch/hub/runtime_capture.c
+    ../../cmake/switch/hub/controller_profile.c
+    ../../cmake/switch/hub/controller_runtime.c
+    ../../cmake/switch/hub/model.c
+    ../../cmake/switch/hub/platform_linux.c)
+  target_include_directories(xsystem35 PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/switch"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/switch/hub")
+  target_link_libraries(xsystem35 PRIVATE freetype2 PNG::PNG JPEG::JPEG Threads::Threads)
+  install(TARGETS xsystem35 RUNTIME DESTINATION bin)
+  install(DIRECTORY "${PROJECT_SOURCE_DIR}/fonts" "${PROJECT_SOURCE_DIR}/soundfonts"
+    DESTINATION share/alicehub/xsystem35)
 
 else()  # non-emscripten, non-android
   if (TARGET cJSON)
