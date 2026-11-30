@@ -10,7 +10,6 @@ import android.os.Looper
 import android.os.Process
 import android.widget.Toast
 import java.io.File
-import java.security.MessageDigest
 
 data class GameDescriptor @JvmOverloads constructor(
     val id: String,
@@ -291,18 +290,7 @@ object GameCatalog {
         val hasCnAssetDir = children.any { it.isDirectory && it.name.equals("NSPic", ignoreCase = true) }
         return hasCnAssetDir ||
             hasLocalChineseMarkers(files.map { it.name }) ||
-            files.any(::isHarukaChineseScript) ||
             files.any { it.name.equals("FONT.bmp", true) && Pc98FloppyExtractor.isChinesePc98FontBmp(it) }
-    }
-
-    private fun isHarukaChineseScript(file: File): Boolean {
-        // The cloud CN edition keeps the English INI and script filename.
-        if (!file.name.equals("haruka.ain", true) || file.length() != 2759127L) return false
-        return runCatching {
-            MessageDigest.getInstance("SHA-256").digest(file.readBytes())
-                .joinToString("") { "%02x".format(it) } ==
-                "c05bb31b0e46c276c7766dd00a76e90367c65fa5d395d4cc45d11983e03ee576"
-        }.getOrDefault(false)
     }
 
     private val LEGACY_SYSTEM3_ENGLISH_ADISK_CRC32S = setOf(

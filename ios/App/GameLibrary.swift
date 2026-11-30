@@ -1,7 +1,6 @@
 import Foundation
 import Combine
 import CoreText
-import CryptoKit
 import Darwin
 
 enum GameEngine: String {
@@ -141,20 +140,10 @@ final class GameLibrary: ObservableObject {
 
     static func hasLocalChineseMarkers(regularFiles: [URL], directoryContents: [URL] = []) -> Bool {
         hasLocalChineseMarkers(fileNames: regularFiles.map(\.lastPathComponent)) ||
-            regularFiles.contains(where: isHarukaChineseScript) ||
             regularFiles.contains(where: {
                 $0.lastPathComponent.lowercased() == "font.bmp" && Pc98FloppyExtractor.isChinesePc98FontBmp($0)
             }) ||
             hasLocalChineseMarkerDirectories(directoryContents)
-    }
-
-    private static func isHarukaChineseScript(_ file: URL) -> Bool {
-        // The cloud CN edition keeps the English INI and script filename.
-        guard file.lastPathComponent.lowercased() == "haruka.ain",
-              (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) == 2759127,
-              let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return false }
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() ==
-            "c05bb31b0e46c276c7766dd00a76e90367c65fa5d395d4cc45d11983e03ee576"
     }
 
     private static func hasInstalledCnPatch(_ url: URL, regularFiles: [URL]) -> Bool {

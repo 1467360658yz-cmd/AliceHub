@@ -158,6 +158,13 @@ public class HarukaCatalogTest {
         assertFalse(GameCatalog.hasChineseTranslation(desc, new Item("JP", jpDir, jpDir, null, null, null)));
         assertFalse(GameCatalog.hasChineseTranslation(desc, new Item("EN", enDir, enDir, null, null, null)));
         assertTrue(GameCatalog.hasChineseTranslation(desc, new Item("CN", cnRepackDir, cnRepackDir, null, null, null)));
+
+        File uifCnDir = tmp.newFolder("HarukaUifCn");
+        writeFile(new File(uifCnDir, "System40.ini"), sjisIni);
+        writeFile(new File(uifCnDir, "超昂閃忍ハルカ.ain"), new byte[]{0});
+        writeFile(new File(uifCnDir, "uif_config.json"), "{}".getBytes(StandardCharsets.UTF_8));
+        assertTrue(GameCatalog.hasLocalChineseMarkers(uifCnDir));
+        assertTrue(GameCatalog.hasChineseTranslation(desc, new Item("UIF-CN", uifCnDir, uifCnDir, null, null, null)));
     }
 
     @Test
@@ -758,7 +765,7 @@ public class HarukaCatalogTest {
     public void exposesExpectedOnlineCdnUrlBaseSizeAndStagingEviction() throws Exception {
         assertEquals("https://alicehub.000.moe/haruka", OnlineInstaller.HARUKA_CDN_URL);
         assertEquals(
-                1037465188L,
+                3797762308L,
                 AppSettings.INSTANCE.defaultBaseGameSizeForUrl(OnlineInstaller.HARUKA_CDN_URL)
         );
         assertEquals(
