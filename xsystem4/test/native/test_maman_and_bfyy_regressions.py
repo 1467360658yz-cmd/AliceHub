@@ -545,6 +545,8 @@ int main(void) {{
     assert(afa_is_mod_archive("rance10cgbfyy3.afa"));
     assert(afa_is_mod_archive("Rance10MODCG.afa"));
     assert(afa_is_mod_archive("Rance10ModFlat.afa"));
+    assert(afa_is_mod_archive("Rance10AmsIcons.afa"));
+    assert(afa_is_mod_archive("/data/rance10amsicons.afa"));
     assert(!afa_is_mod_archive("Rance10CG.afa"));
     assert(!afa_is_mod_archive("Rance10Flat.afa"));
     assert(!afa_is_mod_archive("MamanCG.afa"));

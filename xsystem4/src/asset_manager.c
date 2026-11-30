@@ -1431,6 +1431,12 @@ static bool afa_is_mod_archive(const char *filepath)
 {
 	const char *base = strrchr(filepath, '/');
 	base = base ? base + 1 : filepath;
+	static const char ams[] = "rance10amsicons.afa";
+	size_t k = 0;
+	while (ams[k] && base[k] && tolower((unsigned char)base[k]) == ams[k])
+		k++;
+	if (ams[k] == '\0' && base[k] == '\0')
+		return true;
 	for (const char *p = base; p[0] && p[1] && p[2]; p++) {
 		if (tolower((unsigned char)p[0]) == 'm' &&
 		    tolower((unsigned char)p[1]) == 'o' &&

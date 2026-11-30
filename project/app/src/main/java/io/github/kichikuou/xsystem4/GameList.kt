@@ -253,6 +253,7 @@ data class Item(val name: String, val path: File, val homedir: File, val savedir
                     if (lower.endsWith(".vanilla.bak") ||
                         (lower.startsWith("rance10modcg") && lower.endsWith(".afa")) ||
                         (lower.startsWith("rance10modflat") && lower.endsWith(".afa")) ||
+                        lower == "rance10amsicons.afa" ||
                         (lower.startsWith("rance10cgbfyy") && lower.endsWith(".afa")) ||
                         (lower.startsWith("rance10flatbfyy") && lower.endsWith(".afa")) ||
                         lower == "daisengoku.ain" ||
