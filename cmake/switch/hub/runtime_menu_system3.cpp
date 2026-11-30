@@ -3,6 +3,7 @@
 #include "msgskip.h"
 
 extern SDL_Renderer *g_renderer;
+extern void ags_request_present();
 
 namespace {
 struct Game {
@@ -53,7 +54,9 @@ bool switch_menu_system3_poll(AGS *ags, MsgSkip *skip)
     Game game{ags, skip};
     if (!switch_menu_poll(&menu, &game))
         return false;
-    if (!switch_menu_lifecycle_pending())
+    if (!switch_menu_lifecycle_pending()) {
+        ags_request_present();
         ags->update_screen();
+    }
     return true;
 }

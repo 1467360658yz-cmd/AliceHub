@@ -5,12 +5,15 @@
 #include "encoding.h"
 
 extern SDL_Window *g_window;
+void system3_clear_touch_tracking();
+void ags_mark_textures_lost();
 
 void NACT::text_dialog()
 {
     if (tvar_index < 1 || tvar_index > MAX_STRVAR)
         return;
 
+    system3_clear_touch_tracking();
     @autoreleasepool {
         SDL_SysWMinfo info = {};
         SDL_VERSION(&info.version);
@@ -56,6 +59,7 @@ void NACT::text_dialog()
         if (result)
             value = encoding->fromUtf8(result.UTF8String);
     }
+    system3_clear_touch_tracking();
 }
 
 void NACT::platform_initialize()
@@ -81,7 +85,12 @@ void NACT::set_skip_menu_state(bool, bool)
 
 bool NACT::handle_platform_event(const SDL_Event &e)
 {
-    if (e.type == SDL_APP_DIDENTERFOREGROUND || e.type == SDL_RENDER_DEVICE_RESET) {
+    if (e.type == SDL_RENDER_DEVICE_RESET || e.type == SDL_RENDER_TARGETS_RESET) {
+        ags_mark_textures_lost();
+        ags->invalidate_screen(0, 0, ags->screen_width, ags->screen_height);
+        return true;
+    }
+    if (e.type == SDL_APP_DIDENTERFOREGROUND) {
         ags->invalidate_screen(0, 0, ags->screen_width, ags->screen_height);
         return true;
     }

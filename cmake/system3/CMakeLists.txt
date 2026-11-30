@@ -27,6 +27,7 @@ set(src "${system3_source_SOURCE_DIR}/src")
 file(GLOB vm_sources "${src}/sys/*.cpp")
 list(REMOVE_ITEM vm_sources
   "${src}/sys/mako_midi.cpp"
+  "${src}/sys/mako_music.cpp"
   "${src}/sys/game_id.cpp"
   "${src}/sys/scenario.cpp"
   "${src}/sys/msgskip.cpp"
@@ -827,6 +828,39 @@ set(orig_mako_cpp "${src}/generic/mako.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_mako_cpp}")
 file(READ "${orig_mako_cpp}" patched_mako_cpp)
 alicehub_patch_replace(patched_mako_cpp
+  [=[void mix_pcm(Uint8* out, int len)
+{
+	while (SDL_AudioStreamAvailable(pcm_stream) < len && !pcm_input_finished) {
+		if (pcm_loops == 0) {
+			SDL_AudioStreamFlush(pcm_stream);
+			pcm_input_finished = true;
+			break;
+		}
+		SDL_AudioStreamPut(pcm_stream, pcm_src.data(), static_cast<int>(pcm_src.size()));
+		if (pcm_loops > 0)
+			pcm_loops--;
+	}]=]
+  [=[void mix_pcm(Uint8* out, int len)
+{
+	while (SDL_AudioStreamAvailable(pcm_stream) < len && !pcm_input_finished) {
+		if (pcm_loops == 0 || pcm_src.empty()) {
+			SDL_AudioStreamFlush(pcm_stream);
+			pcm_input_finished = true;
+			break;
+		}
+		if (SDL_AudioStreamPut(pcm_stream, pcm_src.data(), static_cast<int>(pcm_src.size())) < 0) {
+			pcm_input_finished = true;
+			break;
+		}
+		if (pcm_loops > 0)
+			pcm_loops--;
+	}]=]
+  "MAKO mix_pcm empty/error infinite loop guard")
+alicehub_patch_replace(patched_mako_cpp
+  [=[	want.samples = 4096;]=]
+  [=[	want.samples = 2048;]=]
+  "MAKO lower audio callback buffer to reduce lock stalls")
+alicehub_patch_replace(patched_mako_cpp
   [=[	midi = std::make_unique<MAKOMidi>(config.midi_device);
 	if (!midi->is_available())
 		use_fm = true;]=]
@@ -859,7 +893,105 @@ alicehub_patch_replace(patched_mako_cpp
 			return;
 		auto f = std::make_unique<MakoYmfm>(SAMPLE_RATE, std::move(data));]=]
   "MAKO::play_music non-MAKO data validation")
+alicehub_patch_replace(patched_mako_cpp
+  [=[void MAKO::play_pcm(int page, int loops)
+{
+	stop_pcm();]=]
+  [=[void system3_set_audio_paused(bool paused)
+{
+	if (g_device)
+		SDL_PauseAudioDevice(g_device, paused ? 1 : 0);
+}
+
+void MAKO::play_pcm(int page, int loops)
+{
+	stop_pcm();
+	if (!g_device)
+		return;]=]
+  "MAKO system3_set_audio_paused and play_pcm !g_device guard")
+alicehub_patch_replace(patched_mako_cpp
+  [=[		// AMSE形式 (乙女戦記)
+		data = amse.load(page);
+		if (data.empty())
+			return;
+		uint32_t amse_size = SDL_SwapLE32(*reinterpret_cast<uint32_t*>(&data[8]));
+		// 4-bit PCM -> 8-bit PCM, mono, 8000Hz
+		for (uint32_t i = 12; i < amse_size; i++) {
+			src.push_back(data[i] & 0xf0);
+			src.push_back((data[i] & 0x0f) << 4);
+		}
+		stream = SDL_NewAudioStream(AUDIO_U8, 1, 8000,
+								   g_device_spec.format, g_device_spec.channels, g_device_spec.freq);
+	}
+	if (!stream) {
+		WARNING("SDL_NewAudioStream failed: %s", SDL_GetError());
+		return;
+	}]=]
+  [=[		// AMSE形式 (乙女戦記)
+		data = amse.load(page);
+		if (data.size() < 12)
+			return;
+		uint32_t amse_size = SDL_SwapLE32(*reinterpret_cast<uint32_t*>(&data[8]));
+		if (amse_size > data.size())
+			amse_size = static_cast<uint32_t>(data.size());
+		if (amse_size <= 12)
+			return;
+		// 4-bit PCM -> 8-bit PCM, mono, 8000Hz
+		for (uint32_t i = 12; i < amse_size; i++) {
+			src.push_back(data[i] & 0xf0);
+			src.push_back((data[i] & 0x0f) << 4);
+		}
+		stream = SDL_NewAudioStream(AUDIO_U8, 1, 8000,
+								   g_device_spec.format, g_device_spec.channels, g_device_spec.freq);
+	}
+	if (!stream || src.empty()) {
+		if (stream)
+			SDL_FreeAudioStream(stream);
+		else
+			WARNING("SDL_NewAudioStream failed: %s", SDL_GetError());
+		return;
+	}]=]
+  "MAKO::play_pcm AMSE bounds and non-empty guard")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/mako.cpp" CONTENT "${patched_mako_cpp}" @ONLY)
+
+# --- Patch sys/mako_music.cpp (guard audio callback against consecutive-EOF loop deadlock) ---
+set(orig_mako_music_cpp "${src}/sys/mako_music.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_mako_music_cpp}")
+file(READ "${orig_mako_music_cpp}" patched_mako_music_cpp)
+alicehub_patch_replace(patched_mako_music_cpp
+  [=[	while (SDL_AudioStreamAvailable(stream) < len && !input_finished)
+		decode();]=]
+  [=[	int consecutive_eof = 0;
+	while (SDL_AudioStreamAvailable(stream) < len && !input_finished) {
+		constexpr int CHUNK_FRAMES = 1024;
+		DecodedChunk chunk = decoder->decode(CHUNK_FRAMES);
+		if (chunk.frames == 0) {
+			if (loops_ && --loops_ == 0) {
+				SDL_AudioStreamFlush(stream);
+				input_finished = true;
+				break;
+			}
+			if (++consecutive_eof >= 2) {
+				SDL_AudioStreamFlush(stream);
+				input_finished = true;
+				break;
+			}
+			decoder->seek_start();
+			continue;
+		}
+		consecutive_eof = 0;
+		const SDL_AudioSpec& spec = decoder->spec();
+		int bytes = chunk.frames * SDL_AUDIO_BITSIZE(spec.format) / 8 * spec.channels;
+		if (bytes <= 0 || SDL_AudioStreamPut(stream, chunk.data, bytes) < 0) {
+			WARNING("SDL_AudioStreamPut failed: %s", SDL_GetError());
+			SDL_AudioStreamFlush(stream);
+			input_finished = true;
+			break;
+		}
+	}]=]
+  "MakoMusic::mix consecutive-EOF deadlock guard without resampler false positives")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/mako_music.cpp" CONTENT "${patched_mako_music_cpp}" @ONLY)
+list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/mako_music.cpp")
 
 # --- Patch encoding.cpp ---
 set(orig_encoding_cpp "${src}/encoding.cpp")
@@ -1188,10 +1320,315 @@ alicehub_patch_replace(patched_config_cpp
   "config.cpp strip inline comments on game and encoding")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/config.cpp" CONTENT "${patched_config_cpp}" @ONLY)
 
-# --- Patch fileio.cpp (support LF-only and CRLF AG00.DAT lines) ---
+# --- Patch fileio.cpp (cached case-insensitive lookup + LF/CRLF AG00.DAT lines) ---
 set(orig_fileio_cpp "${src}/fileio.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_fileio_cpp}")
 file(READ "${orig_fileio_cpp}" patched_fileio_cpp)
+alicehub_patch_replace(patched_fileio_cpp
+  [=[#include "fileio.h"
+#include <vector>
+#include <string.h>
+#include <stdlib.h>
+#include <sys/types.h>
+#ifndef _WIN32
+#include <dirent.h>
+#endif]=]
+  [=[#include "fileio.h"
+#include <ctype.h>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+#include <string.h>
+#include <stdlib.h>
+#include <sys/types.h>
+#ifndef _WIN32
+#include <dirent.h>
+#include <unistd.h>
+#endif]=]
+  "fileio.cpp include cache headers")
+alicehub_patch_replace(patched_fileio_cpp
+  [=[std::string FindFile(const std::string& dir, const char* filename) {
+	std::string path = dir + "/" + filename;
+
+#ifndef _WIN32
+	// Case-insensitive search for files in `dir`.
+	DIR* d = opendir(dir.c_str());
+	if (!d)
+		return path;
+
+	while (struct dirent* entry = readdir(d)) {
+		if (strcasecmp(filename, entry->d_name) == 0)
+			path = dir + "/" + entry->d_name;
+	}
+	closedir(d);
+#endif
+	return path;
+}
+
+} // namespace
+
+void FILEIO::set_savedir(const std::string& dir)
+{
+	savedir = dir;
+	while (!savedir.empty() && savedir.back() == '/')
+		savedir.pop_back();
+}
+
+int FILEIO::stat_save(int index, struct stat* buf)
+{
+	return stat(FindFile(savedir, savefile_name(index).c_str()).c_str(), buf);
+}
+
+FILEIO::~FILEIO(void)
+{
+	fclose(fp);
+#ifdef __EMSCRIPTEN__
+	if (mode_ & FILEIO_WRITE_BINARY)
+		EM_ASM( xsystem35.shell.syncfs(); );
+#endif
+}
+
+// static
+std::unique_ptr<FILEIO> FILEIO::open(const char *file_name, int mode)
+{
+	std::string path =
+		FindFile((mode & FILEIO_SAVEDATA) ? savedir : ".", file_name);
+
+	mode &= ~FILEIO_SAVEDATA;
+
+	FILE* fp = NULL;
+	if(mode == FILEIO_READ_BINARY) {
+		fp = fopen(path.c_str(), "rb");
+	} else if(mode == FILEIO_WRITE_BINARY) {
+		fp = fopen(path.c_str(), "wb");
+	}
+	return fp ? std::unique_ptr<FILEIO>(new FILEIO(fp, mode)) : nullptr;
+}]=]
+  [=[#ifndef _WIN32
+struct DirCacheEntry {
+	bool has_stat = false;
+	dev_t dev = 0;
+	ino_t ino = 0;
+	off_t size = 0;
+	time_t mtime_sec = 0;
+	long mtime_nsec = 0;
+	time_t ctime_sec = 0;
+	long ctime_nsec = 0;
+	std::unordered_map<std::string, std::string> lower_to_actual;
+};
+
+std::mutex g_dir_cache_mutex;
+std::unordered_map<std::string, DirCacheEntry> g_dir_cache;
+
+std::string ascii_lower(const char* s) {
+	std::string out;
+	if (!s)
+		return out;
+	out.reserve(strlen(s));
+	for (const unsigned char* p = reinterpret_cast<const unsigned char*>(s); *p; ++p) {
+		unsigned char c = *p;
+		out.push_back(static_cast<char>((c >= 'A' && c <= 'Z') ? (c + ('a' - 'A')) : c));
+	}
+	return out;
+}
+
+std::string make_dir_cache_key(const std::string& dir) {
+	if (!dir.empty() && dir[0] == '/')
+		return dir;
+	char cwd[4096];
+	if (getcwd(cwd, sizeof(cwd)))
+		return std::string(cwd) + "\n" + dir;
+	return dir;
+}
+
+void read_dir_stat(const struct stat& st, DirCacheEntry& out) {
+	out.has_stat = true;
+	out.dev = st.st_dev;
+	out.ino = st.st_ino;
+	out.size = st.st_size;
+#if defined(__APPLE__)
+	out.mtime_sec = st.st_mtimespec.tv_sec;
+	out.mtime_nsec = st.st_mtimespec.tv_nsec;
+	out.ctime_sec = st.st_ctimespec.tv_sec;
+	out.ctime_nsec = st.st_ctimespec.tv_nsec;
+#elif defined(__linux__) || defined(__ANDROID__)
+	out.mtime_sec = st.st_mtim.tv_sec;
+	out.mtime_nsec = st.st_mtim.tv_nsec;
+	out.ctime_sec = st.st_ctim.tv_sec;
+	out.ctime_nsec = st.st_ctim.tv_nsec;
+#else
+	out.mtime_sec = st.st_mtime;
+	out.mtime_nsec = 0;
+	out.ctime_sec = st.st_ctime;
+	out.ctime_nsec = 0;
+#endif
+}
+
+bool dir_stat_matches(const DirCacheEntry& a, const DirCacheEntry& b) {
+	return a.has_stat && b.has_stat &&
+	       a.dev == b.dev &&
+	       a.ino == b.ino &&
+	       a.size == b.size &&
+	       a.mtime_sec == b.mtime_sec &&
+	       a.mtime_nsec == b.mtime_nsec &&
+	       a.ctime_sec == b.ctime_sec &&
+	       a.ctime_nsec == b.ctime_nsec;
+}
+
+std::string FindFileCached(const std::string& dir, const char* filename, bool force_refresh, bool* matched) {
+	if (matched)
+		*matched = false;
+	std::string path = dir + "/" + filename;
+	std::string key = make_dir_cache_key(dir);
+	std::string lower = ascii_lower(filename);
+
+	struct stat st;
+	DirCacheEntry cur_meta;
+	if (stat(dir.c_str(), &st) == 0)
+		read_dir_stat(st, cur_meta);
+
+	std::lock_guard<std::mutex> lock(g_dir_cache_mutex);
+	auto it = g_dir_cache.find(key);
+	bool need_scan = force_refresh || it == g_dir_cache.end() ||
+	                 !dir_stat_matches(it->second, cur_meta);
+	if (need_scan) {
+		if (g_dir_cache.size() >= 16 && it == g_dir_cache.end())
+			g_dir_cache.clear();
+		DirCacheEntry entry = cur_meta;
+		if (DIR* d = opendir(dir.c_str())) {
+			while (struct dirent* de = readdir(d)) {
+				std::string low = ascii_lower(de->d_name);
+				auto existing = entry.lower_to_actual.find(low);
+				if (existing == entry.lower_to_actual.end() ||
+				    strcmp(de->d_name, existing->second.c_str()) < 0) {
+					entry.lower_to_actual[low] = de->d_name;
+				}
+			}
+			closedir(d);
+		}
+		it = g_dir_cache.insert_or_assign(key, std::move(entry)).first;
+	}
+	auto fit = it->second.lower_to_actual.find(lower);
+	if (fit != it->second.lower_to_actual.end()) {
+		if (matched)
+			*matched = true;
+		return dir + "/" + fit->second;
+	}
+	return path;
+}
+
+void RecordCreatedFile(const std::string& dir, const std::string& actual_path) {
+	size_t slash = actual_path.find_last_of('/');
+	std::string base = (slash == std::string::npos) ? actual_path : actual_path.substr(slash + 1);
+	std::string key = make_dir_cache_key(dir);
+	struct stat st;
+	DirCacheEntry cur_meta;
+	if (stat(dir.c_str(), &st) == 0)
+		read_dir_stat(st, cur_meta);
+	std::lock_guard<std::mutex> lock(g_dir_cache_mutex);
+	auto it = g_dir_cache.find(key);
+	if (it != g_dir_cache.end()) {
+		it->second.has_stat = cur_meta.has_stat;
+		it->second.dev = cur_meta.dev;
+		it->second.ino = cur_meta.ino;
+		it->second.size = cur_meta.size;
+		it->second.mtime_sec = cur_meta.mtime_sec;
+		it->second.mtime_nsec = cur_meta.mtime_nsec;
+		it->second.ctime_sec = cur_meta.ctime_sec;
+		it->second.ctime_nsec = cur_meta.ctime_nsec;
+		it->second.lower_to_actual[ascii_lower(base.c_str())] = base;
+	}
+}
+#endif
+
+} // namespace
+
+void fileio_clear_dir_cache()
+{
+#ifndef _WIN32
+	std::lock_guard<std::mutex> lock(g_dir_cache_mutex);
+	g_dir_cache.clear();
+#endif
+}
+
+void FILEIO::set_savedir(const std::string& dir)
+{
+	savedir = dir;
+	while (!savedir.empty() && savedir.back() == '/')
+		savedir.pop_back();
+	fileio_clear_dir_cache();
+}
+
+int FILEIO::stat_save(int index, struct stat* buf)
+{
+	std::string name = savefile_name(index);
+	std::string exact = savedir + "/" + name;
+	if (stat(exact.c_str(), buf) == 0)
+		return 0;
+#ifndef _WIN32
+	bool matched = false;
+	std::string path = FindFileCached(savedir, name.c_str(), false, &matched);
+	if (matched && path != exact) {
+		if (stat(path.c_str(), buf) == 0)
+			return 0;
+		path = FindFileCached(savedir, name.c_str(), true, &matched);
+		if (matched)
+			return stat(path.c_str(), buf);
+	}
+#endif
+	return -1;
+}
+
+FILEIO::~FILEIO(void)
+{
+	fclose(fp);
+#ifdef __EMSCRIPTEN__
+	if (mode_ & FILEIO_WRITE_BINARY)
+		EM_ASM( xsystem35.shell.syncfs(); );
+#endif
+}
+
+// static
+std::unique_ptr<FILEIO> FILEIO::open(const char *file_name, int mode)
+{
+	const std::string dir = (mode & FILEIO_SAVEDATA) ? savedir : ".";
+	mode &= ~FILEIO_SAVEDATA;
+
+	FILE* fp = NULL;
+	if (mode == FILEIO_READ_BINARY) {
+		std::string exact = dir + "/" + file_name;
+		fp = fopen(exact.c_str(), "rb");
+#ifndef _WIN32
+		if (!fp) {
+			bool matched = false;
+			std::string path = FindFileCached(dir, file_name, false, &matched);
+			if (matched && path != exact) {
+				fp = fopen(path.c_str(), "rb");
+				if (!fp) {
+					path = FindFileCached(dir, file_name, true, &matched);
+					if (matched)
+						fp = fopen(path.c_str(), "rb");
+				}
+			}
+		}
+#endif
+	} else if (mode == FILEIO_WRITE_BINARY) {
+		std::string exact = dir + "/" + file_name;
+		std::string path = exact;
+#ifndef _WIN32
+		if (access(exact.c_str(), F_OK) != 0) {
+			path = FindFileCached(dir, file_name, false, nullptr);
+		}
+#endif
+		fp = fopen(path.c_str(), "wb");
+#ifndef _WIN32
+		if (fp)
+			RecordCreatedFile(dir, path);
+#endif
+	}
+	return fp ? std::unique_ptr<FILEIO>(new FILEIO(fp, mode)) : nullptr;
+}]=]
+  "fileio.cpp cached case-insensitive directory lookup")
 alicehub_patch_replace(patched_fileio_cpp
   [=[std::string FILEIO::gets()
 {
@@ -1453,6 +1890,7 @@ alicehub_patch_replace(patched_nact_cpp
   [=[extern SDL_Window* g_window;]=]
   [=[extern SDL_Window* g_window;
 void system3_reset_input_state();
+void fileio_clear_dir_cache();
 bool ags_pc98_font_is_gb2312_for_encoding(const char* encoding);]=]
   "NACT input state reset decl")
 alicehub_patch_replace(patched_nact_cpp
@@ -1468,6 +1906,7 @@ alicehub_patch_replace(patched_nact_cpp
 alicehub_patch_replace(patched_nact_cpp
   [=[	platform_initialize();]=]
   [=[	system3_reset_input_state();
+	fileio_clear_dir_cache();
 	platform_initialize();]=]
   "NACT::NACT reset input state")
 alicehub_patch_replace(patched_nact_cpp
@@ -1744,9 +2183,65 @@ namespace {]=]
 #include "fileio.h"
 #include "texthook.h"
 #include <string.h>
+#include <unordered_map>
 #include <vector>
 
 namespace {
+
+struct CachedTtfGlyph {
+	int w = 0;
+	int h = 0;
+	int miny = 0;
+	int maxy = 0;
+	int advance = 0;
+	std::vector<uint8_t> pixels;
+};
+
+constexpr size_t MAX_TTF_GLYPH_CACHE_ENTRIES = 4096;
+std::unordered_map<uint64_t, CachedTtfGlyph> g_ttf_glyph_cache;
+
+const CachedTtfGlyph& get_cached_ttf_glyph(TTF_Font* font, int font_size, uint32_t code, bool aa)
+{
+	const uint64_t key = (static_cast<uint64_t>(font_size & 0xff) << 33) |
+	                     (static_cast<uint64_t>(aa ? 1 : 0) << 32) |
+	                     static_cast<uint64_t>(code);
+	auto it = g_ttf_glyph_cache.find(key);
+	if (it != g_ttf_glyph_cache.end())
+		return it->second;
+
+	if (g_ttf_glyph_cache.size() >= MAX_TTF_GLYPH_CACHE_ENTRIES)
+		g_ttf_glyph_cache.clear();
+
+	CachedTtfGlyph g;
+	if (font) {
+		SDL_Color white = {0xff, 0xff, 0xff, 0xff};
+		SDL_Color black = {0, 0, 0, 0xff};
+		SDL_Surface* fs = aa
+			? TTF_RenderGlyph32_Shaded(font, code, white, black)
+			: TTF_RenderGlyph32_Solid(font, code, white);
+		if (fs) {
+			if (fs->w > 0 && fs->h > 0 && fs->pixels) {
+				g.w = fs->w;
+				g.h = fs->h;
+				g.pixels.resize(static_cast<size_t>(g.w) * static_cast<size_t>(g.h));
+				for (int y = 0; y < g.h; ++y) {
+					memcpy(g.pixels.data() + static_cast<size_t>(y) * static_cast<size_t>(g.w),
+					       static_cast<const uint8_t*>(fs->pixels) + static_cast<size_t>(fs->pitch) * static_cast<size_t>(y),
+					       static_cast<size_t>(g.w));
+				}
+			}
+			SDL_FreeSurface(fs);
+		}
+		int miny = 0, maxy = 0, advance = 0;
+		if (TTF_GlyphMetrics32(font, code, NULL, NULL, &miny, &maxy, &advance) == 0) {
+			g.miny = miny;
+			g.maxy = maxy;
+			g.advance = advance;
+		}
+	}
+	auto res = g_ttf_glyph_cache.emplace(key, std::move(g));
+	return res.first->second;
+}
 
 struct Pc98BitmapFont {
 	static constexpr int WIDTH = 2048;
@@ -1956,15 +2451,68 @@ alicehub_patch_replace(patched_ags_text
 		return;
 	}
 	TTF_Font* font = hFont16;
+	int effective_font_size = 16;
 	switch (ctx.font_size) {
-	case 16: font = hFont16; break;
-	case 24: font = hFont24; break;
-	case 32: font = hFont32; break;
-	case 48: font = hFont48; break;
-	case 64: font = hFont64; break;
-	default: font = hFont16; break;
+	case 16: font = hFont16; effective_font_size = 16; break;
+	case 24: font = hFont24; effective_font_size = 24; break;
+	case 32: font = hFont32; effective_font_size = 32; break;
+	case 48: font = hFont48; effective_font_size = 48; break;
+	case 64: font = hFont64; effective_font_size = 64; break;
+	default: font = hFont16; effective_font_size = 16; break;
 	}]=]
   "AGS::draw_text PC-98 FONT.bmp path and default font fallback")
+alicehub_patch_replace(patched_ags_text
+  [=[			if (antialias)
+				draw_char_antialias(screen, dest_x, dest_y, code, font, ctx.font_color, antialias_cache);
+			else
+				draw_char(screen, dest_x, dest_y, code, font, ctx.font_color);
+
+			int miny, maxy, advance;
+			TTF_GlyphMetrics(font, code, NULL, NULL, &miny, &maxy, &advance);
+			// Some fonts report incorrect Ascent/Descent value so we need to fix them.
+			if (miny < descent) descent = miny;
+			if (maxy > ascent) ascent = maxy;
+			dest_x += advance;]=]
+  [=[			const CachedTtfGlyph& glyph = get_cached_ttf_glyph(font, effective_font_size, code < 0 ? 0u : static_cast<uint32_t>(code), antialias);
+			if (glyph.w > 0 && glyph.h > 0 && !glyph.pixels.empty()) {
+				const int x0 = std::max(0, -dest_x);
+				if (antialias) {
+					for (int y = std::max(0, -dest_y); y < glyph.h && dest_y + y < 480; y++) {
+						const uint8_t* pattern = glyph.pixels.data() + static_cast<size_t>(glyph.w) * static_cast<size_t>(y);
+						uint8_t* dp = &vram[screen][dest_y + y][dest_x + x0];
+						for (int x = x0; x < glyph.w && dest_x + x < 640; x++, dp++) {
+							uint8 bg = *dp;
+							int alpha = pattern[x] >> 5;
+							if (alpha == 0) {
+							} else if (alpha == 7) {
+								*dp = ctx.font_color;
+							} else if (antialias_cache[bg] & (1 << alpha)) {
+								*dp = antialias_cache[alpha << 8 | bg];
+							} else {
+								antialias_cache[bg] |= 1 << alpha;
+								int c = nearest_color((palR(ctx.font_color) * alpha + palR(bg) * (7 - alpha)) / 7,
+								                      (palG(ctx.font_color) * alpha + palG(bg) * (7 - alpha)) / 7,
+								                      (palB(ctx.font_color) * alpha + palB(bg) * (7 - alpha)) / 7);
+								antialias_cache[alpha << 8 | bg] = c;
+								*dp = c;
+							}
+						}
+					}
+				} else {
+					for (int y = std::max(0, -dest_y); y < glyph.h && dest_y + y < 480; y++) {
+						const uint8_t* pattern = glyph.pixels.data() + static_cast<size_t>(glyph.w) * static_cast<size_t>(y);
+						for (int x = x0; x < glyph.w && dest_x + x < 640; x++) {
+							if (pattern[x] != 0)
+								vram[screen][dest_y + y][dest_x + x] = ctx.font_color;
+						}
+					}
+				}
+			}
+			// Some fonts report incorrect Ascent/Descent value so we need to fix them.
+			if (glyph.miny < descent) descent = glyph.miny;
+			if (glyph.maxy > ascent) ascent = glyph.maxy;
+			dest_x += glyph.advance;]=]
+  "AGS::draw_text cached TTF glyph bitmap & metrics blit")
 alicehub_patch_replace(patched_ags_text
   [=[extern "C" {
 
@@ -1973,7 +2521,12 @@ void EMSCRIPTEN_KEEPALIVE ags_setAntialiasedStringMode(int on) {
 }
 
 }]=]
-  [=[void ags_pc98_font_unload()
+  [=[void ags_ttf_glyph_cache_clear()
+{
+	g_ttf_glyph_cache.clear();
+}
+
+void ags_pc98_font_unload()
 {
 	g_pc98_font.bits.clear();
 	g_pc98_font.bits.shrink_to_fit();
@@ -2094,19 +2647,30 @@ alicehub_patch_replace(patched_ags_text
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ags_text.cpp" CONTENT "${patched_ags_text}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/ags_text.cpp")
 
-# --- Patch sys/ags.cpp (common fixes; Switch overlay patch layers on top below) ---
+# --- Patch sys/ags.cpp (RAM-buffered TTF font, dirty-gated present, mobile guards; Switch/Linux layer on top) ---
 set(orig_ags_cpp "${src}/sys/ags.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_ags_cpp}")
 file(READ "${orig_ags_cpp}" patched_ags_cpp)
 alicehub_patch_replace(patched_ags_cpp
   [=[#include "fileio.h"]=]
   [=[#include "fileio.h"
+#include <vector>
 #ifndef _WIN32
 #include <dirent.h>
 #endif]=]
-  "ags.cpp include <dirent.h>")
+  "ags.cpp include <vector> and <dirent.h>")
 alicehub_patch_replace(patched_ags_cpp
-  [=[	if (!config.font_file.empty()) {
+  [=[	SDL_SetWindowSize(g_window, window_width, window_height);
+	SDL_RenderSetLogicalSize(g_renderer, window_width, window_height);]=]
+  [=[#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS)
+	SDL_SetWindowSize(g_window, window_width, window_height);
+#endif
+	SDL_RenderSetLogicalSize(g_renderer, window_width, window_height);]=]
+  "AGS::AGS skip SDL_SetWindowSize on mobile")
+alicehub_patch_replace(patched_ags_cpp
+  [=[	// フォント
+	TTF_Init();
+	if (!config.font_file.empty()) {
 		rw_font = open_file(config.font_file.c_str());
 		if (!rw_font)
 			sys_error("Cannot open font file %s", config.font_file.c_str());
@@ -2114,15 +2678,41 @@ alicehub_patch_replace(patched_ags_cpp
 		rw_font = open_resource(FONT_RESOURCE_NAME, "fonts");
 		if (!rw_font)
 			sys_error("Cannot open default font");
+	}
+	hFont16 = TTF_OpenFontRW(rw_font, 0, 16);
+	SDL_RWseek(rw_font, 0, SEEK_SET);
+	hFont24 = TTF_OpenFontRW(rw_font, 0, 24);
+	SDL_RWseek(rw_font, 0, SEEK_SET);
+	hFont32 = TTF_OpenFontRW(rw_font, 0, 32);
+	SDL_RWseek(rw_font, 0, SEEK_SET);
+	hFont48 = TTF_OpenFontRW(rw_font, 0, 48);
+	SDL_RWseek(rw_font, 0, SEEK_SET);
+	hFont64 = TTF_OpenFontRW(rw_font, 0, 64);
+	if (!hFont16 || !hFont24 || !hFont32 || !hFont48 || !hFont64) {
+		sys_error("TTF_OpenFontRW failed: %s", TTF_GetError());
 	}]=]
-  [=[	if (!config.font_file.empty()) {
-		rw_font = open_file(config.font_file.c_str());
+  [=[	// フォント: read entire TTF into RAM once so Android AAsset/disk seeks never stall glyph loads
+	ags_ttf_glyph_cache_clear();
+	g_ags_force_present = true;
+	g_ags_backgrounded = false;
+	g_ags_textures_lost = false;
+	g_ags_last_fade_level = -1;
+	g_ags_last_fade_color = -1;
+	g_ags_last_scroll = 0;
+	g_ags_last_scanline = NULL;
+	rw_font = NULL;
+	hFont16 = hFont24 = hFont32 = hFont48 = hFont64 = NULL;
+
+	TTF_Init();
+	SDL_RWops* src_rw = NULL;
+	if (!config.font_file.empty()) {
+		src_rw = open_file(config.font_file.c_str());
 #ifndef _WIN32
-		if (!rw_font && config.font_file.find('/') == std::string::npos) {
+		if (!src_rw && config.font_file.find('/') == std::string::npos) {
 			if (DIR *d = opendir(".")) {
 				while (struct dirent *entry = readdir(d)) {
 					if (strcasecmp(config.font_file.c_str(), entry->d_name) == 0) {
-						rw_font = open_file(entry->d_name);
+						src_rw = open_file(entry->d_name);
 						break;
 					}
 				}
@@ -2130,24 +2720,121 @@ alicehub_patch_replace(patched_ags_cpp
 			}
 		}
 #endif
-		if (!rw_font) {
+		if (!src_rw) {
 			WARNING("Cannot open font file %s, falling back to default font", config.font_file.c_str());
-			rw_font = open_resource(FONT_RESOURCE_NAME, "fonts");
+			src_rw = open_resource(FONT_RESOURCE_NAME, "fonts");
 		}
 	} else {
-		rw_font = open_resource(FONT_RESOURCE_NAME, "fonts");
+		src_rw = open_resource(FONT_RESOURCE_NAME, "fonts");
 	}
-	if (!rw_font)
-		sys_error("Cannot open default font");]=]
-  "AGS::AGS case-insensitive fontfile and default fallback")
+	if (!src_rw) {
+		TTF_Quit();
+		sys_error("Cannot open default font");
+	}
+
+	bool font_loaded = read_rwops_all(src_rw, g_font_data);
+	SDL_RWclose(src_rw);
+	src_rw = NULL;
+	if (!font_loaded) {
+		g_font_data.clear();
+		TTF_Quit();
+		sys_error("Cannot read font data into memory");
+	}
+
+	auto open_mem_font = [&](int ptsize) -> TTF_Font* {
+		SDL_RWops* mem_rw = SDL_RWFromConstMem(g_font_data.data(), static_cast<int>(g_font_data.size()));
+		if (!mem_rw)
+			return NULL;
+		return TTF_OpenFontRW(mem_rw, 1, ptsize);
+	};
+	hFont16 = open_mem_font(16);
+	hFont24 = open_mem_font(24);
+	hFont32 = open_mem_font(32);
+	hFont48 = open_mem_font(48);
+	hFont64 = open_mem_font(64);
+	if (!hFont16 || !hFont24 || !hFont32 || !hFont48 || !hFont64) {
+		std::string err = TTF_GetError();
+		if (hFont16) { TTF_CloseFont(hFont16); hFont16 = NULL; }
+		if (hFont24) { TTF_CloseFont(hFont24); hFont24 = NULL; }
+		if (hFont32) { TTF_CloseFont(hFont32); hFont32 = NULL; }
+		if (hFont48) { TTF_CloseFont(hFont48); hFont48 = NULL; }
+		if (hFont64) { TTF_CloseFont(hFont64); hFont64 = NULL; }
+		g_font_data.clear();
+		g_font_data.shrink_to_fit();
+		TTF_Quit();
+		sys_error("TTF_OpenFontRW failed: %s", err.c_str());
+	}]=]
+  "AGS::AGS RAM-buffered font loading with independent per-size SDL_RWFromConstMem")
 alicehub_patch_replace(patched_ags_cpp
   [=[extern SDL_Window* g_window;
 extern SDL_Renderer* g_renderer;]=]
   [=[extern SDL_Window* g_window;
 extern SDL_Renderer* g_renderer;
 void ags_pc98_font_load();
-void ags_pc98_font_unload();]=]
-  "AGS PC-98 FONT.bmp decls")
+void ags_pc98_font_unload();
+void ags_ttf_glyph_cache_clear();
+
+namespace {
+std::vector<uint8_t> g_font_data;
+bool g_ags_force_present = true;
+bool g_ags_backgrounded = false;
+bool g_ags_textures_lost = false;
+int g_ags_last_fade_level = -1;
+int g_ags_last_fade_color = -1;
+int g_ags_last_scroll = 0;
+SDL_Texture* g_ags_last_scanline = NULL;
+
+bool read_rwops_all(SDL_RWops* rw, std::vector<uint8_t>& out)
+{
+	out.clear();
+	if (!rw)
+		return false;
+	Sint64 sz = SDL_RWsize(rw);
+	if (sz > 0 && sz <= 64 * 1024 * 1024) {
+		out.resize(static_cast<size_t>(sz));
+		size_t total = 0;
+		while (total < out.size()) {
+			size_t got = SDL_RWread(rw, out.data() + total, 1, out.size() - total);
+			if (got == 0)
+				break;
+			total += got;
+		}
+		out.resize(total);
+		return total > 0;
+	}
+	uint8_t chunk[16384];
+	for (;;) {
+		size_t got = SDL_RWread(rw, chunk, 1, sizeof(chunk));
+		if (got == 0)
+			break;
+		if (out.size() + got > 64 * 1024 * 1024) {
+			out.clear();
+			return false;
+		}
+		out.insert(out.end(), chunk, chunk + got);
+	}
+	return !out.empty();
+}
+} // namespace
+
+void ags_set_backgrounded(bool backgrounded)
+{
+	g_ags_backgrounded = backgrounded;
+	if (!backgrounded)
+		g_ags_force_present = true;
+}
+
+void ags_request_present()
+{
+	g_ags_force_present = true;
+}
+
+void ags_mark_textures_lost()
+{
+	g_ags_textures_lost = true;
+	g_ags_force_present = true;
+}]=]
+  "AGS PC-98 FONT.bmp decls, RAM font buffer, and render lifecycle helpers")
 alicehub_patch_replace(patched_ags_cpp
   [=[	fio.reset();
 
@@ -2181,16 +2868,20 @@ alicehub_patch_replace(patched_ags_cpp
 
 	SDL_DestroyTexture(sdlTexture);]=]
   [=[	ags_pc98_font_unload();
-	// フォント開放
+	ags_ttf_glyph_cache_clear();
+	// フォント開放 (close all TTF_Font handles before releasing g_font_data)
+	if (hFont16) { TTF_CloseFont(hFont16); hFont16 = NULL; }
+	if (hFont24) { TTF_CloseFont(hFont24); hFont24 = NULL; }
+	if (hFont32) { TTF_CloseFont(hFont32); hFont32 = NULL; }
+	if (hFont48) { TTF_CloseFont(hFont48); hFont48 = NULL; }
+	if (hFont64) { TTF_CloseFont(hFont64); hFont64 = NULL; }
 	if (rw_font) {
-		TTF_CloseFont(hFont16);
-		TTF_CloseFont(hFont24);
-		TTF_CloseFont(hFont32);
-		TTF_CloseFont(hFont48);
-		TTF_CloseFont(hFont64);
 		SDL_RWclose(rw_font);
+		rw_font = NULL;
 	}
 	TTF_Quit();
+	g_font_data.clear();
+	g_font_data.shrink_to_fit();
 
 	SDL_FreePalette(program_palette);
 
@@ -2205,8 +2896,28 @@ alicehub_patch_replace(patched_ags_cpp
 	if (sdlTexture) {
 		SDL_DestroyTexture(sdlTexture);
 		sdlTexture = NULL;
-	}]=]
-  "AGS::~AGS destroy scanline_texture and TTF_Quit")
+	}
+	g_ags_last_scanline = NULL;
+	g_ags_force_present = true;]=]
+  "AGS::~AGS destroy fonts, RAM buffer, scanline_texture, and TTF_Quit")
+alicehub_patch_replace(patched_ags_cpp
+  [=[void AGS::invalidate_screen(int sx, int sy, int width, int height)
+{
+	SDL_Rect rect = {sx, sy, width, height};
+	SDL_Rect screen_rect = {0, 0, screen_width, screen_height};
+	SDL_IntersectRect(&rect, &screen_rect, &rect);
+	SDL_UnionRect(&dirty_rect, &rect, &dirty_rect);
+}]=]
+  [=[void AGS::invalidate_screen(int sx, int sy, int width, int height)
+{
+	SDL_Rect rect = {sx, sy, width, height};
+	SDL_Rect screen_rect = {0, 0, screen_width, screen_height};
+	SDL_IntersectRect(&rect, &screen_rect, &rect);
+	SDL_UnionRect(&dirty_rect, &rect, &dirty_rect);
+	if (!SDL_RectEmpty(&rect))
+		g_ags_force_present = true;
+}]=]
+  "AGS::invalidate_screen marks present needed")
 alicehub_patch_replace(patched_ags_cpp
   [=[void AGS::update_screen()
 {
@@ -2219,22 +2930,45 @@ alicehub_patch_replace(patched_ags_cpp
 	}]=]
   [=[void AGS::update_screen()
 {
+	if (g_ags_backgrounded || !g_renderer)
+		return;
+
 	int tex_w = 0, tex_h = 0;
-	if (!sdlTexture || SDL_QueryTexture(sdlTexture, NULL, NULL, &tex_w, &tex_h) != 0 ||
+	if (g_ags_textures_lost || !sdlTexture ||
+	    SDL_QueryTexture(sdlTexture, NULL, NULL, &tex_w, &tex_h) != 0 ||
 	    tex_w != screen_width || tex_h != screen_height) {
-		if (sdlTexture)
+		const bool had_scanline = (scanline_texture != NULL);
+		if (sdlTexture) {
 			SDL_DestroyTexture(sdlTexture);
-		SDL_SetWindowSize(g_window, window_width, window_height);
-		SDL_RenderSetLogicalSize(g_renderer, window_width, window_height);
-		sdlTexture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, screen_width, screen_height);
+			sdlTexture = NULL;
+		}
 		if (scanline_texture) {
 			SDL_DestroyTexture(scanline_texture);
+			scanline_texture = NULL;
+		}
+#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS)
+		SDL_SetWindowSize(g_window, window_width, window_height);
+#endif
+		SDL_RenderSetLogicalSize(g_renderer, window_width, window_height);
+		sdlTexture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, screen_width, screen_height);
+		if (had_scanline) {
 			scanline_texture = create_scanline_texture(g_renderer, screen_width, screen_height);
 		}
+		g_ags_textures_lost = false;
 		dirty_rect = {0, 0, screen_width, screen_height};
+		g_ags_force_present = true;
 	}
 
-	if (!SDL_RectEmpty(&dirty_rect)) {
+	const bool has_dirty = !SDL_RectEmpty(&dirty_rect);
+	const bool state_changed = g_ags_force_present || has_dirty ||
+	    fade_level != g_ags_last_fade_level ||
+	    fade_color != g_ags_last_fade_color ||
+	    scroll != g_ags_last_scroll ||
+	    scanline_texture != g_ags_last_scanline;
+	if (!state_changed)
+		return;
+
+	if (has_dirty) {
 		if (!sdlTexture)
 			return;
 		SDL_Surface *sf = NULL;
@@ -2243,8 +2977,13 @@ alicehub_patch_replace(patched_ags_cpp
 		SDL_BlitSurface(hBmpScreen[0], &dirty_rect, sf, NULL);
 		SDL_UnlockTexture(sdlTexture);
 		dirty_rect = {};
-	}]=]
-  "AGS::update_screen texture resize and lock check")
+	}
+	g_ags_force_present = false;
+	g_ags_last_fade_level = fade_level;
+	g_ags_last_fade_color = fade_color;
+	g_ags_last_scroll = scroll;
+	g_ags_last_scanline = scanline_texture;]=]
+  "AGS::update_screen dirty-gated present, background guard, texture resize/reset recovery")
 alicehub_patch_replace(patched_ags_cpp
   [=[void AGS::fade_out(int duration_ms, bool white)
 {
@@ -2312,23 +3051,53 @@ void AGS::fade_in(int duration_ms)
 }]=]
   "AGS::fade_out and fade_in terminate and zero-duration guards")
 
-# --- Patch sys/nact_input.cpp (common state reset, stuck-touch & short-tap fixes; Switch patches layer on top below) ---
+# --- Patch sys/nact_input.cpp (orphan-safe touch tracking, rapid-tap wait_key_release, lifecycle hooks; Switch/Linux layer on top) ---
 set(orig_nact_input "${src}/sys/nact_input.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_nact_input}")
 file(READ "${orig_nact_input}" patched_nact_input)
 alicehub_patch_replace(patched_nact_input
-  [=[static int mousex, mousey, wheel;
+  [=[extern SDL_Window* g_window;
+static int mousex, mousey, wheel;
 static TouchState touch_state = TOUCH_NONE;]=]
   [=[#include <algorithm>
-#include <utility>
 #include <vector>
+
+extern SDL_Window* g_window;
+extern SDL_Renderer* g_renderer;
+void ags_set_backgrounded(bool backgrounded);
+void ags_request_present();
+void ags_mark_textures_lost();
+void system3_set_audio_paused(bool paused);
+
+struct ActiveTouchFinger {
+	SDL_TouchID touch_id;
+	SDL_FingerID finger_id;
+	bool is_edge;
+};
 
 static int mousex, mousey, wheel;
 static TouchState touch_state = TOUCH_NONE;
 static TouchState pending_touch_tap = TOUCH_NONE;
 static Uint32 pending_touch_tap_tick = 0;
-static std::vector<std::pair<SDL_TouchID, SDL_FingerID>> active_touch_fingers;
+static std::vector<ActiveTouchFinger> active_touch_fingers;
 static int touch_gesture_max_fingers = 0;
+static bool ignore_pending_touch_tap = false;
+
+static void recompute_touch_state()
+{
+	const size_t count = active_touch_fingers.size();
+	if (count == 0) {
+		touch_state = TOUCH_NONE;
+		touch_gesture_max_fingers = 0;
+	} else if (count == 1) {
+		touch_state = active_touch_fingers[0].is_edge ? TOUCH_RBUTTON : TOUCH_LBUTTON;
+	} else if (count == 2) {
+		touch_state = TOUCH_RBUTTON;
+	} else {
+		touch_state = TOUCH_NONE;
+		pending_touch_tap = TOUCH_NONE;
+	}
+}
 
 static void clear_touch_tracking()
 {
@@ -2337,6 +3106,40 @@ static void clear_touch_tracking()
 	pending_touch_tap_tick = 0;
 	active_touch_fingers.clear();
 	touch_gesture_max_fingers = 0;
+	ignore_pending_touch_tap = false;
+}
+
+static void reconcile_touch_fingers()
+{
+	if (active_touch_fingers.empty())
+		return;
+	const size_t before = active_touch_fingers.size();
+	active_touch_fingers.erase(
+		std::remove_if(active_touch_fingers.begin(), active_touch_fingers.end(),
+			[](const ActiveTouchFinger& f) {
+				int n = SDL_GetNumTouchFingers(f.touch_id);
+				if (n <= 0)
+					return true;
+				bool any_valid = false;
+				for (int i = 0; i < n; ++i) {
+					SDL_Finger* lf = SDL_GetTouchFinger(f.touch_id, i);
+					if (!lf)
+						continue;
+					any_valid = true;
+					if (lf->id == f.finger_id)
+						return false;
+				}
+				return any_valid;
+			}),
+		active_touch_fingers.end());
+	if (active_touch_fingers.size() != before) {
+		recompute_touch_state();
+	}
+}
+
+void system3_clear_touch_tracking()
+{
+	clear_touch_tracking();
 }
 
 void system3_reset_input_state()
@@ -2346,7 +3149,7 @@ void system3_reset_input_state()
 	wheel = 0;
 	clear_touch_tracking();
 }]=]
-  "nact_input system3_reset_input_state")
+  "nact_input system3_reset_input_state and orphan-pruning touch tracking")
 alicehub_patch_replace(patched_nact_input
   [=[void NACT::handle_event(SDL_Event e)
 {
@@ -2355,17 +3158,39 @@ alicehub_patch_replace(patched_nact_input
   [=[void NACT::handle_event(SDL_Event e)
 {
 	if (e.type == SDL_APP_WILLENTERBACKGROUND ||
-	    e.type == SDL_APP_DIDENTERBACKGROUND ||
-	    e.type == SDL_APP_DIDENTERFOREGROUND ||
-	    (e.type == SDL_WINDOWEVENT &&
-	     (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
-	      e.window.event == SDL_WINDOWEVENT_MINIMIZED ||
-	      e.window.event == SDL_WINDOWEVENT_LEAVE))) {
+	    e.type == SDL_APP_DIDENTERBACKGROUND) {
 		clear_touch_tracking();
+		ags_set_backgrounded(true);
+		system3_set_audio_paused(true);
+		if (e.type == SDL_APP_WILLENTERBACKGROUND && g_renderer) {
+			SDL_RenderFlush(g_renderer);
+		}
+	} else if (e.type == SDL_APP_WILLENTERFOREGROUND ||
+	           e.type == SDL_APP_DIDENTERFOREGROUND) {
+		clear_touch_tracking();
+		ags_set_backgrounded(false);
+		system3_set_audio_paused(false);
+		ags_request_present();
+	} else if (e.type == SDL_RENDER_DEVICE_RESET ||
+	           e.type == SDL_RENDER_TARGETS_RESET) {
+		ags_mark_textures_lost();
+		ags_request_present();
+	} else if (e.type == SDL_WINDOWEVENT) {
+		if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
+		    e.window.event == SDL_WINDOWEVENT_MINIMIZED ||
+		    e.window.event == SDL_WINDOWEVENT_LEAVE) {
+			clear_touch_tracking();
+		}
+		if (e.window.event == SDL_WINDOWEVENT_EXPOSED ||
+		    e.window.event == SDL_WINDOWEVENT_RESIZED ||
+		    e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
+		    e.window.event == SDL_WINDOWEVENT_RESTORED) {
+			ags_request_present();
+		}
 	}
 	if (handle_platform_event(e))
 		return;]=]
-  "nact_input clear touch_state on background and focus loss")
+  "nact_input lifecycle, background pause/flush, render reset, and touch reset")
 alicehub_patch_replace(patched_nact_input
   [=[	case SDL_FINGERDOWN:
 	case SDL_FINGERUP:
@@ -2398,17 +3223,29 @@ alicehub_patch_replace(patched_nact_input
 		mousex = e.tfinger.x * ags->screen_width;
 		mousey = e.tfinger.y * ags->screen_height;
 		{
-			const bool is_edge = e.tfinger.x == 0.0f || e.tfinger.x == 1.0f ||
-				e.tfinger.y == 0.0f || e.tfinger.y == 1.0f;
+			const bool is_edge = e.tfinger.x <= 0.0f || e.tfinger.x >= 1.0f ||
+				e.tfinger.y <= 0.0f || e.tfinger.y >= 1.0f;
 			const TouchState single_touch = is_edge ? TOUCH_RBUTTON : TOUCH_LBUTTON;
 			const int live_fingers = SDL_GetNumTouchFingers(e.tfinger.touchId);
-			const std::pair<SDL_TouchID, SDL_FingerID> finger_key(e.tfinger.touchId, e.tfinger.fingerId);
+			const Uint32 now_ticks = SDL_GetTicks();
+			Uint32 tap_tick = e.tfinger.timestamp;
+			if (tap_tick == 0 || SDL_TICKS_PASSED(tap_tick, now_ticks)) {
+				tap_tick = now_ticks;
+			}
+
+			auto find_finger = [&]() {
+				return std::find_if(active_touch_fingers.begin(), active_touch_fingers.end(),
+					[&](const ActiveTouchFinger& f) {
+						return f.touch_id == e.tfinger.touchId && f.finger_id == e.tfinger.fingerId;
+					});
+			};
 
 			if (e.type == SDL_FINGERDOWN) {
-				if (std::find(active_touch_fingers.begin(), active_touch_fingers.end(), finger_key) == active_touch_fingers.end()) {
-					if (active_touch_fingers.size() < 16) {
-						active_touch_fingers.push_back(finger_key);
-					}
+				auto it = find_finger();
+				if (it != active_touch_fingers.end()) {
+					it->is_edge = is_edge;
+				} else if (active_touch_fingers.size() < 16) {
+					active_touch_fingers.push_back({e.tfinger.touchId, e.tfinger.fingerId, is_edge});
 				}
 				int active_count = static_cast<int>(active_touch_fingers.size());
 				if (active_count > touch_gesture_max_fingers) {
@@ -2417,66 +3254,128 @@ alicehub_patch_replace(patched_nact_input
 				int effective_gesture = std::max(touch_gesture_max_fingers, live_fingers);
 				if (effective_gesture == 1) {
 					pending_touch_tap = single_touch;
-					pending_touch_tap_tick = SDL_GetTicks();
+					pending_touch_tap_tick = tap_tick;
 				} else if (effective_gesture == 2) {
 					pending_touch_tap = TOUCH_RBUTTON;
-					pending_touch_tap_tick = SDL_GetTicks();
+					pending_touch_tap_tick = tap_tick;
 				} else {
 					pending_touch_tap = TOUCH_NONE;
 				}
+			} else if (e.type == SDL_FINGERMOTION) {
+				auto it = find_finger();
+				if (it != active_touch_fingers.end()) {
+					it->is_edge = is_edge;
+				}
 			} else if (e.type == SDL_FINGERUP) {
 				active_touch_fingers.erase(
-					std::remove(active_touch_fingers.begin(), active_touch_fingers.end(), finger_key),
+					std::remove_if(active_touch_fingers.begin(), active_touch_fingers.end(),
+						[&](const ActiveTouchFinger& f) {
+							return f.touch_id == e.tfinger.touchId && f.finger_id == e.tfinger.fingerId;
+						}),
 					active_touch_fingers.end());
 				if (active_touch_fingers.empty()) {
 					touch_gesture_max_fingers = 0;
 				}
 			}
 
-			switch (live_fingers) {
-			case 0:
-				touch_state = TOUCH_NONE;
-				break;
-			case 1:
-				// A touch outside of the viewport (SDL clamps it to 0.0-1.0) is
-				// a right-click.
-				touch_state = single_touch;
-				break;
-			case 2:
-				// Two-finger touch is a right-click.
-				touch_state = TOUCH_RBUTTON;
-				break;
-			default:
+			if (live_fingers >= 3) {
 				touch_state = TOUCH_NONE;
 				pending_touch_tap = TOUCH_NONE;
-				break;
+				if (live_fingers > touch_gesture_max_fingers) {
+					touch_gesture_max_fingers = live_fingers;
+				}
+			} else if (live_fingers == 0) {
+				touch_state = TOUCH_NONE;
+			} else {
+				recompute_touch_state();
+				if (touch_state == TOUCH_NONE && e.type != SDL_FINGERUP) {
+					touch_state = (live_fingers == 2) ? TOUCH_RBUTTON : single_touch;
+				}
 			}
 		}
 		break;]=]
-  "nact_input latch quick finger taps and clear multi-finger touch_state")
+  "nact_input event-timestamp tap latch and orphan-safe finger tracking")
+alicehub_patch_replace(patched_nact_input
+  [=[void NACT::pump_events()
+{
+	SDL_Event e;
+	while (SDL_PollEvent(&e)) {
+		handle_event(std::move(e));
+	}
+}]=]
+  [=[void NACT::pump_events()
+{
+	SDL_Event e;
+	while (SDL_PollEvent(&e)) {
+		handle_event(std::move(e));
+	}
+	reconcile_touch_fingers();
+}]=]
+  "nact_input reconcile orphaned touch fingers after pump_events")
 alicehub_patch_replace(patched_nact_input
   [=[	if(key[SDL_SCANCODE_RETURN] || mouse & SDL_BUTTON_LMASK || touch_state == TOUCH_LBUTTON) val |= 0x10;
 	if(key[SDL_SCANCODE_SPACE ] || mouse & SDL_BUTTON_RMASK || touch_state == TOUCH_RBUTTON) val |= 0x20;]=]
   [=[	TouchState active_touch = touch_state;
-	if (active_touch == TOUCH_NONE && pending_touch_tap != TOUCH_NONE &&
-	    static_cast<Uint32>(SDL_GetTicks() - pending_touch_tap_tick) <= 250u) {
-		active_touch = pending_touch_tap;
+	if (!ignore_pending_touch_tap) {
+		if (active_touch == TOUCH_NONE && pending_touch_tap != TOUCH_NONE &&
+		    static_cast<Uint32>(SDL_GetTicks() - pending_touch_tap_tick) <= 250u) {
+			active_touch = pending_touch_tap;
+		}
+		pending_touch_tap = TOUCH_NONE;
 	}
-	pending_touch_tap = TOUCH_NONE;
 	if(key[SDL_SCANCODE_RETURN] || mouse & SDL_BUTTON_LMASK || active_touch == TOUCH_LBUTTON) val |= 0x10;
 	if(key[SDL_SCANCODE_SPACE ] || mouse & SDL_BUTTON_RMASK || active_touch == TOUCH_RBUTTON) val |= 0x20;]=]
-  "nact_input consume pending_touch_tap in get_key")
+  "nact_input consume pending_touch_tap in get_key unless waiting for release")
 alicehub_patch_replace(patched_nact_input
   [=[void NACT::wait_key_release(uint8_t mask) {
 	while (!terminate && (get_key() & mask))
 		sys_sleep(16);
 }]=]
   [=[void NACT::wait_key_release(uint8_t mask) {
+	struct ScopedIgnorePendingTap {
+		bool prev;
+		ScopedIgnorePendingTap() : prev(ignore_pending_touch_tap) { ignore_pending_touch_tap = true; }
+		~ScopedIgnorePendingTap() { ignore_pending_touch_tap = prev; }
+	};
 	pending_touch_tap = TOUCH_NONE;
-	while (!terminate && (get_key() & mask))
+	ScopedIgnorePendingTap guard;
+	while (!terminate && (get_key(false) & mask))
 		sys_sleep(16);
 }]=]
-  "nact_input clear pending_touch_tap in wait_key_release")
+  "nact_input wait_key_release waits only for held input, never looping on quick taps")
+alicehub_patch_replace(patched_nact_input
+  [=[	int buttonid = 0;
+	if (SDL_ShowMessageBox(&messagebox_data, &buttonid) < 0) {
+		WARNING("error displaying message box");
+		buttonid = 1;
+	}]=]
+  [=[	clear_touch_tracking();
+	int buttonid = 0;
+	if (SDL_ShowMessageBox(&messagebox_data, &buttonid) < 0) {
+		WARNING("error displaying message box");
+		buttonid = 1;
+	}
+	clear_touch_tracking();]=]
+  "nact_input clear touch tracking around quit dialog")
+
+# --- Patch sdlmain.cpp (mobile SDL hints + VSync renderer; platform branches layer on top below) ---
+set(orig_sdlmain_cpp "${src}/sdlmain.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_sdlmain_cpp}")
+file(READ "${orig_sdlmain_cpp}" patched_sdlmain_cpp)
+alicehub_patch_replace(patched_sdlmain_cpp
+  [=[	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");]=]
+  [=[	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
+	SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
+	SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
+	SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE_PAUSEAUDIO, "1");
+	SDL_SetHint(SDL_HINT_RENDER_VSYNC, "1");]=]
+  "sdlmain.cpp mobile hints and vsync")
+alicehub_patch_replace(patched_sdlmain_cpp
+  [=[	g_renderer = SDL_CreateRenderer(g_window, -1, 0);]=]
+  [=[	g_renderer = SDL_CreateRenderer(g_window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+	if (!g_renderer)
+		g_renderer = SDL_CreateRenderer(g_window, -1, 0);]=]
+  "sdlmain.cpp VSync renderer with fallback")
 
 if(NOT NINTENDO_SWITCH AND NOT ALICEHUB_LINUX)
   file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ags.cpp" CONTENT "${patched_ags_cpp}" @ONLY)
@@ -2553,6 +3452,9 @@ static jstring utf8_to_jstring_safe(JNIEnv* env, const std::string& utf8)
 	return env->NewString(utf16.data(), static_cast<jsize>(utf16.size()));
 }
 
+void system3_clear_touch_tracking();
+void ags_mark_textures_lost();
+
 void NACT::text_dialog()
 {
 	if (tvar_index < 1 || tvar_index > MAX_STRVAR)
@@ -2567,8 +3469,10 @@ void NACT::text_dialog()
 		WARNING("Failed to allocate a string");
 		return;
 	}
+	system3_clear_touch_tracking();
 	jmethodID mid = jni.GetMethodID("inputString", "(" STRING "I)" STRING);
 	jstring jnewstr = (jstring)jni.env()->CallObjectMethod(jni.context(), mid, joldstr, tvar_maxlen);
+	system3_clear_touch_tracking();
 	if (!jnewstr)
 		return;
 	const char* newstr_utf8 = jni.env()->GetStringUTFChars(jnewstr, NULL);
@@ -2587,7 +3491,12 @@ void NACT::text_dialog()
 
 bool NACT::handle_platform_event(const SDL_Event& e)
 {
-	if (e.type == SDL_APP_DIDENTERFOREGROUND || e.type == SDL_RENDER_DEVICE_RESET) {
+	if (e.type == SDL_RENDER_DEVICE_RESET || e.type == SDL_RENDER_TARGETS_RESET) {
+		ags_mark_textures_lost();
+		ags->invalidate_screen(0, 0, ags->screen_width, ags->screen_height);
+		return true;
+	}
+	if (e.type == SDL_APP_DIDENTERFOREGROUND) {
 		ags->invalidate_screen(0, 0, ags->screen_width, ags->screen_height);
 		return true;
 	}
@@ -2602,9 +3511,7 @@ elseif(ALICEHUB_IOS)
   enable_language(OBJC OBJCXX)
   add_library(system3 STATIC)
   target_compile_definitions(system3 PRIVATE SDL_MAIN_HANDLED ALICEHUB_IOS)
-  set(orig_sdlmain "${src}/sdlmain.cpp")
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_sdlmain}")
-  file(READ "${orig_sdlmain}" ios_main)
+  set(ios_main "${patched_sdlmain_cpp}")
   alicehub_patch_replace(ios_main
     [=[int main(int argc, char *argv[])
 {]=]
@@ -2706,7 +3613,7 @@ elseif(NINTENDO_SWITCH)
     message(FATAL_ERROR "Could not apply System 3 Switch runtime menu patch")
   endif()
   string(REPLACE "${input_pump}"
-    "${input_pump}\tif (switch_menu_system3_poll(ags, msgskip)) {\n\t\tclear_touch_tracking();\n\t\twheel = 0;\n\t}\n"
+    "${input_pump}\tif (switch_menu_system3_poll(ags, msgskip)) {\n\t\tclear_touch_tracking();\n\t\twheel = 0;\n\t\tags_request_present();\n\t}\n"
     switch_input "${switch_input}")
   file(CONFIGURE OUTPUT nact_input.cpp CONTENT "#include \"controller.h\"\n#include \"hub/controller_runtime.h\"\nclass AGS;\nclass MsgSkip;\nbool switch_menu_system3_poll(AGS *, MsgSkip *);\n${switch_input}" @ONLY)
   list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact_input.cpp")
@@ -2719,9 +3626,7 @@ elseif(NINTENDO_SWITCH)
   string(REPLACE "${present}" "\tswitch_controls_draw_sdl(g_renderer);\n${present}" switch_ags "${switch_ags}")
   file(CONFIGURE OUTPUT ags.cpp CONTENT "#include \"hub/controller_runtime.h\"\n${switch_ags}" @ONLY)
   list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/ags.cpp")
-  set(sdlmain "${src}/sdlmain.cpp")
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${sdlmain}")
-  file(READ "${sdlmain}" switch_main)
+  set(switch_main "${patched_sdlmain_cpp}")
   set(startup_begin "\tGameId game_id(config);")
   set(startup_end "\n\tg_nact.reset(NACT::create(config, game_id));\n")
   set(fatal_dialog "\tSDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, \"system3\", buf, g_window);")
@@ -2780,7 +3685,7 @@ elseif(ALICEHUB_LINUX)
     message(FATAL_ERROR "Could not apply System 3 Linux runtime menu patch")
   endif()
   string(REPLACE "${input_pump}"
-    "${input_pump}\tif (switch_menu_system3_poll(ags, msgskip)) {\n\t\ttouch_state = TOUCH_NONE;\n\t\twheel = 0;\n\t}\n"
+    "${input_pump}\tif (switch_menu_system3_poll(ags, msgskip)) {\n\t\tclear_touch_tracking();\n\t\twheel = 0;\n\t\tags_request_present();\n\t}\n"
     linux_input "${linux_input}")
   file(CONFIGURE OUTPUT nact_input.cpp CONTENT "#include \"hub/controller_runtime.h\"\nclass AGS;\nclass MsgSkip;\nbool switch_menu_system3_poll(AGS *, MsgSkip *);\n${linux_input}" @ONLY)
   list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact_input.cpp")
@@ -2793,9 +3698,7 @@ elseif(ALICEHUB_LINUX)
   string(REPLACE "${present}" "\tswitch_controls_draw_sdl(g_renderer);\n${present}" linux_ags "${linux_ags}")
   file(CONFIGURE OUTPUT ags.cpp CONTENT "#include \"hub/controller_runtime.h\"\n${linux_ags}" @ONLY)
   list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/ags.cpp")
-  set(sdlmain "${src}/sdlmain.cpp")
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${sdlmain}")
-  file(READ "${sdlmain}" linux_main)
+  set(linux_main "${patched_sdlmain_cpp}")
   set(main_entry "int main(int argc, char *argv[])\n{")
   set(fatal_dialog "\tSDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, \"system3\", buf, g_window);")
   foreach(fragment main_entry fatal_dialog)
@@ -2824,7 +3727,8 @@ else()
 endif()
 
 if(NOT DEFINED sdlmain_source)
-  set(sdlmain_source "${src}/sdlmain.cpp")
+  set(sdlmain_source "${CMAKE_CURRENT_BINARY_DIR}/sdlmain.cpp")
+  file(CONFIGURE OUTPUT "${sdlmain_source}" CONTENT "${patched_sdlmain_cpp}" @ONLY)
 endif()
 target_sources(system3 PRIVATE
   platform.cpp
