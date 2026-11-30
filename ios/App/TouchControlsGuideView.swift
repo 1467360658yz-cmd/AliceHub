@@ -302,17 +302,11 @@ struct TouchControlsGuideView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity)
-        .background(
-            item.emphasized
-                ? HubTheme.primaryChipBackground.opacity(colorScheme == .dark ? 0.38 : 0.44)
-                : HubTheme.surface
-        )
+        .background(HubTheme.surface)
         .overlay(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .stroke(
-                    item.emphasized
-                        ? HubTheme.primary.opacity(colorScheme == .dark ? 0.45 : 0.34)
-                        : HubTheme.secondary.opacity(colorScheme == .dark ? 0.14 : 0.10),
+                    HubTheme.secondary.opacity(colorScheme == .dark ? 0.14 : 0.10),
                     lineWidth: 1
                 )
         )

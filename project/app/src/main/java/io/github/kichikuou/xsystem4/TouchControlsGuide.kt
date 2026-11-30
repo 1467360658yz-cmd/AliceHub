@@ -557,11 +557,8 @@ object TouchControlsGuide {
                 setPadding(dp(12), dp(12), dp(12), dp(if (compactHeight) 12 else 18))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(20).toFloat()
-                    setColor(if (item.emphasized) UiKit.withAlpha(accent, if (isDark) 24 else 14) else surfaceBg)
-                    setStroke(
-                        dp(1).coerceAtLeast(1),
-                        if (item.emphasized) UiKit.withAlpha(accent, if (isDark) 115 else 95) else outlineColor
-                    )
+                    setColor(surfaceBg)
+                    setStroke(dp(1).coerceAtLeast(1), outlineColor)
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
