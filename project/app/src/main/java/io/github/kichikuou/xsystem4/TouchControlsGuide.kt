@@ -452,12 +452,40 @@ object TouchControlsGuide {
                 updateNavControls()
             }
         }
-        val dotsRow = LinearLayout(themedCtx).apply {
+        val dotsRow = object : LinearLayout(themedCtx) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val count = childCount
+                if (count > 0 && MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+                    val availWidth = (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight)
+                        .coerceAtLeast(1)
+                    val slotW = minOf(dp(28), availWidth / count).coerceAtLeast(1)
+                    val activeCapW = minOf(dp(20), (slotW - dp(2)).coerceAtLeast(dp(6))).coerceAtMost(slotW)
+                    val inactiveCapW = minOf(dp(6), slotW)
+                    for (i in 0 until count) {
+                        val holder = getChildAt(i)
+                        val hlp = holder.layoutParams
+                        if (hlp != null && hlp.width != slotW) {
+                            hlp.width = slotW
+                        }
+                        if (holder is FrameLayout && holder.childCount > 0) {
+                            val cap = holder.getChildAt(0)
+                            val clp = cap.layoutParams
+                            val wantW = if (holder.isSelected) activeCapW else inactiveCapW
+                            if (clp != null && clp.width != wantW) {
+                                clp.width = wantW
+                            }
+                        }
+                    }
+                }
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }.apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
+                0,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+                1f
             ).apply {
                 marginStart = dp(6)
                 marginEnd = dp(6)
@@ -504,6 +532,7 @@ object TouchControlsGuide {
 
             for ((idx, capsule) in dotCapsules.withIndex()) {
                 val active = (idx == currentPage)
+                dotHolders.getOrNull(idx)?.isSelected = active
                 val lp = capsule.layoutParams as FrameLayout.LayoutParams
                 lp.width = dp(if (active) 20 else 6)
                 lp.height = dp(6)
@@ -512,7 +541,6 @@ object TouchControlsGuide {
                     cornerRadius = dp(3).toFloat()
                     setColor(if (active) accent else UiKit.withAlpha(textSecondary, 72))
                 }
-                dotHolders.getOrNull(idx)?.isSelected = active
             }
         }
 
