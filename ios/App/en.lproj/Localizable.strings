@@ -680,6 +680,8 @@
 "满足度设为 999" = "Set Satisfaction to 999";
 "兵数上限设为 9999" = "Set Troop Cap to 9999";
 "全军一键强化" = "Boost All Forces";
+"解锁二周目与通关奖励" = "Unlock NG+ & Clear Bonuses";
+"解锁全 CG 与 BGM" = "Unlock All CG & BGM";
 "资源与行动" = "Resources and Actions";
 "金钱" = "Money";
 "行动次数" = "Actions Remaining";
@@ -1094,3 +1096,15 @@
 "在宽屏设备上直接点击左右黑边即可单手触发取消 / 右键。" = "Tap the letterbox black bars on either side for quick one-handed right-click/cancel.";
 "右上角关闭按钮" = "Top-Right Close Button";
 "点击屏幕右上角关闭按钮可安全退出当前游戏。" = "Tap the close button at the top-right corner to exit the game safely.";
+"无法写入该文件夹（若是 LiveContainer 请开启 Fix File Picker 或直接个人自签；也可改用“导出/导入全部存档”）。" = "This folder is not writable. If using LiveContainer, enable Fix File Picker or sideload directly with a personal Apple ID, or use Export/Import All Saves (ZIP) below.";
+"暂无可导出的存档。" = "No saves available to export.";
+"压缩包中未找到有效存档文件。" = "No valid save files were found in the archive.";
+"此压缩包不是“导出全部存档”生成的备份（单款游戏存档请在对应游戏的“存档管理”中导入）。" = "This ZIP is not an Export All Saves backup. For a single game's saves, import it from that game's Save Manager instead.";
+"存档压缩包超过 128 MB 上限，请在单款游戏的“存档管理”中分别导出，或前往“文件 → 我的 iPhone → AliceHub → Saves”直接备份。" = "This save backup exceeds the 128 MB limit. Export games individually from each game's Save Manager, or copy Files → On My iPhone → AliceHub → Saves directly.";
+"导出全部存档 (ZIP)" = "Export All Saves (ZIP)";
+"导入全部存档 (ZIP)" = "Import All Saves (ZIP)";
+"继续导入" = "Continue Import";
+"将从 ZIP 压缩包恢复多款游戏的存档。覆盖已存在的游戏存档前会自动备份。" = "Restores saves for multiple games from a ZIP archive. Existing local saves for each game are backed up automatically before overwriting.";
+"已导入 %lld 款游戏的 %lld 个存档文件。" = "Imported %2$lld save files across %1$lld games.";
+"在“文件”中进入或新建一个子文件夹后再点“打开”（不可直接选根目录）。启动游戏前双向同步；手动同步、切到后台和退出游戏时只上传。两边都有不同修改时保留两份，覆盖本机存档前会自动备份。若因 LiveContainer 或签名限制无法选文件夹，请开启 Fix File Picker、改用个人账号直接自签，或使用上方 ZIP 导出/导入与“文件 → 我的 iPhone → AliceHub → Saves”。" = "Enter or create a subfolder in Files before tapping Open (root locations cannot be selected). Launching syncs both ways; manual sync, backgrounding, and exiting upload only. Conflicts keep both copies, and local saves are backed up before overwrite. If LiveContainer or signing restricts folder picking, enable Fix File Picker, sideload directly, or use Export/Import All Saves (ZIP) or Files → On My iPhone → AliceHub → Saves.";
+"在“文件”中进入或新建子文件夹后点“打开”" = "Enter or create a subfolder in Files, then tap Open";

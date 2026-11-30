@@ -8,8 +8,20 @@
 #include "modifier_api.h"
 #include "savedata.h"
 
-enum { CTRL_SKIP, FONT_SCALE, SCROLLBAR_SCALE, LOCK_BASE };
+enum { CTRL_SKIP, FONT_SCALE, SCROLLBAR_SCALE, LOCK_BASE = 100, ACTION_BASE = 200 };
 enum { STREAMER_BIT = 11 };
+
+typedef struct {
+    const char *label;
+    const char *json;
+    const char *status;
+    bool confirm;
+} LiveAction;
+
+typedef struct {
+    const char *game;
+    LiveAction actions[4];
+} LiveGameActions;
 
 typedef struct {
     const char *game;
@@ -136,6 +148,27 @@ static const LiveLocks supported_locks[] = {
      0, (1u << 0) | (1u << 2)},
 };
 
+static const LiveGameActions supported_actions[] = {
+    {"sengokurance",
+     {{"Unlock NG+ & Clear Bonuses", "{\"srUnlockNgPlus\":true}",
+       "Unlocked NG+ & clear bonuses (saved).", true},
+      {"Unlock All CG & BGM", "{\"srUnlockGallery\":true}",
+       "Unlocked all CG & BGM (saved).", true},
+      {NULL, NULL, NULL, false},
+      {NULL, NULL, NULL, false}}},
+};
+
+static const LiveGameActions *find_actions(const char *game)
+{
+    if (!game)
+        return NULL;
+    for (size_t i = 0; i < SDL_arraysize(supported_actions); ++i) {
+        if (!strcmp(game, supported_actions[i].game))
+            return &supported_actions[i];
+    }
+    return NULL;
+}
+
 static const int font_steps[] = {75, 90, 100, 110, 125, 150, 160};
 static const int scrollbar_steps[] = {75, 100, 125, 150, 200, 250, 300};
 static char display_path[1024];
@@ -241,6 +274,19 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
         SDL_strlcpy(rows[count].value, enabled ? "On" : "Off", sizeof(rows[count].value));
         ++count;
     }
+    const LiveGameActions *acts = find_actions(locks->game);
+    for (size_t i = 0; acts && i < SDL_arraysize(acts->actions) && acts->actions[i].label; ++i) {
+        if (count >= SWITCH_MENU_ROWS)
+            break;
+        rows[count] = (SwitchMenuRow){
+            .label = acts->actions[i].label,
+            .action = ACTION_BASE + (int)i,
+            .adjustable = false,
+            .confirm = acts->actions[i].confirm,
+        };
+        SDL_strlcpy(rows[count].value, "Run", sizeof(rows[count].value));
+        ++count;
+    }
     return count;
 }
 
@@ -264,6 +310,15 @@ static void activate(void *context, int action, int direction, char *status)
 #else
             snprintf(status, SWITCH_MENU_STATUS, "Applied for this session; couldn't save to SD.");
 #endif
+    } else if (action >= ACTION_BASE) {
+        const LiveLocks *locks = current_locks();
+        const LiveGameActions *acts = locks ? find_actions(locks->game) : NULL;
+        size_t idx = (size_t)(action - ACTION_BASE);
+        if (acts && idx < SDL_arraysize(acts->actions) && acts->actions[idx].json) {
+            modifier_api_apply_live_action(acts->actions[idx].json);
+            if (acts->actions[idx].status)
+                snprintf(status, SWITCH_MENU_STATUS, "%s", acts->actions[idx].status);
+        }
     } else {
         const LiveLocks *locks = current_locks();
         if (locks) {

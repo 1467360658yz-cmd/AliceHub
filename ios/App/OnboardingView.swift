@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct OnboardingView: View {
     let onComplete: (Bool) -> Void
@@ -90,11 +91,14 @@ struct OnboardingView: View {
                 welcomeFinished = true
             }
         }
-        .sheet(isPresented: $showingSyncPicker) {
-            SyncFolderPicker { url in
-                showingSyncPicker = false
-                guard let url else { return }
+        .fileImporter(isPresented: $showingSyncPicker, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
                 configureSyncFolder(url, advanceOnSuccess: pickerAdvancesOnSuccess)
+            case .failure(let error):
+                advanceAfterSyncAlert = false
+                syncAlertMessage = error.localizedDescription
             }
         }
         .alert("免责声明与使用条款", isPresented: $flow.showingOnlineDisclaimer) {
@@ -233,7 +237,7 @@ struct OnboardingView: View {
                 saveSyncOptionRow(
                     choice: .syncFolder,
                     title: "使用同步文件夹",
-                    subtitle: "在“文件”中选择文件夹（如 iCloud 云盘）",
+                    subtitle: "在“文件”中进入或新建子文件夹后点“打开”",
                     details: "• 卸载或重新签名应用后仍保留存档\n• 通过 iCloud 云盘在多台设备间同步\n• 覆盖本机存档前自动备份，冲突时保留两份"
                 ) {
                     if let folder = flow.syncFolderName {
@@ -441,12 +445,20 @@ struct OnboardingView: View {
 
     private func configureSyncFolder(_ folder: URL, advanceOnSuccess: Bool) {
         let activeLanguage = localized.language
+        let capturedBookmark: Data
+        do {
+            capturedBookmark = try SaveSyncFolder.captureBookmark(for: folder)
+        } catch {
+            advanceAfterSyncAlert = false
+            syncAlertMessage = error.localizedDescription
+            return
+        }
         flow.beginSync()
         SaveSyncFolder.enqueue {
             let errorMessage: String?
             let summary: SaveSync.Summary?
             do {
-                summary = try SaveSyncFolder.replaceAndSyncAll(with: folder)
+                summary = try SaveSyncFolder.replaceAndSyncAll(withBookmark: capturedBookmark)
                 errorMessage = nil
             } catch {
                 summary = nil

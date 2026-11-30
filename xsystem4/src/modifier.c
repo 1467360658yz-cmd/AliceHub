@@ -287,7 +287,44 @@ static void cjson_set_per_game_scale(cJSON *root, const char *map_key, const cha
 	if (pct != default_pct)
 		cJSON_AddNumberToObject(map, game_key, pct);
 }
-static char *g_pending_action_json = NULL;
+#define MOD_PENDING_ACTION_CAP 16
+static char *g_pending_actions[MOD_PENDING_ACTION_CAP];
+static int g_pending_action_head = 0;
+static int g_pending_action_count = 0;
+
+static void modifier_enqueue_action_locked(char *owned_json)
+{
+	if (!owned_json)
+		return;
+	if (g_pending_action_count >= MOD_PENDING_ACTION_CAP) {
+		free(g_pending_actions[g_pending_action_head]);
+		g_pending_actions[g_pending_action_head] = NULL;
+		g_pending_action_head = (g_pending_action_head + 1) % MOD_PENDING_ACTION_CAP;
+		g_pending_action_count--;
+	}
+	int tail = (g_pending_action_head + g_pending_action_count) % MOD_PENDING_ACTION_CAP;
+	g_pending_actions[tail] = owned_json;
+	g_pending_action_count++;
+}
+
+static char *modifier_dequeue_action_locked(void)
+{
+	if (g_pending_action_count <= 0)
+		return NULL;
+	char *item = g_pending_actions[g_pending_action_head];
+	g_pending_actions[g_pending_action_head] = NULL;
+	g_pending_action_head = (g_pending_action_head + 1) % MOD_PENDING_ACTION_CAP;
+	g_pending_action_count--;
+	return item;
+}
+
+static void modifier_clear_actions_locked(void)
+{
+	while (g_pending_action_count > 0)
+		free(modifier_dequeue_action_locked());
+	g_pending_action_head = 0;
+}
+
 static char *g_cached_live_state_json = NULL;
 static char *g_modifier_config_path = NULL;
 static uint32_t g_live_state_req_seq = 0;
@@ -6058,6 +6095,12 @@ static void vm_ev_populate_live_state_json(cJSON *root)
 #define SR_G_TROOP_LIMIT  "\x81\x9f\x95\xba\x90\x94\x90\xa7\x8c\xc0"
 #define SR_G_AP           "\x81\x9f\x83R\x83}\x83\x93\x83h\x8e\xc0\x8ds\x90\x94"
 #define SR_G_AP_MAX       "\x81\x9f\x83R\x83}\x83\x93\x83h\x8e\xc0\x8ds\x90\x94\x8d\xc5\x91\xe5"
+#define SR_G_GM_SJIS      "\x82\x66\x82\x6c"
+#define SR_G_GM_GBK       "\xa3\xc7\xa3\xcd"
+#define SR_G_GSAVE_SJIS   "\x82\x66\x82\x72\x82\x60\x82\x75\x82\x64"
+#define SR_G_GSAVE_GBK    "\xa3\xc7\xa3\xd3\xa3\xc1\xa3\xd6\xa3\xc5"
+#define SR_FN_SAVE_GLOBAL_SJIS "\x8b\xa4\x92\xca\x95\xcf\x90\x94_\x83Z\x81[\x83u"
+#define SR_FN_CLEAR_FLAG_SJIS  "\x83N\x83\x8a\x83\x41\x83t\x83\x89\x83O"
 
 static struct ain *s_sr_inspected_ain = NULL;
 static bool s_sr_compatible = false;
@@ -6071,9 +6114,17 @@ static int s_sr_glob_ap = -1;
 static int s_sr_glob_ap_max = -1;
 static int s_sr_glob_battle = -1;
 static int s_sr_glob_system_bar = -1, s_sr_glob_battle_place = -1;
+static int s_sr_glob_gm = -1, s_sr_glob_gsave = -1;
+static int s_sr_glob_cg_mode = -1, s_sr_glob_music_mode = -1;
+static int s_sr_glob_prolog = -1, s_sr_glob_end_flag = -1;
+static int s_sr_glob_global_data = -1;
 static int s_sr_fn_set_number = -1, s_sr_fn_set_battle_hp = -1, s_sr_fn_get_busho_no = -1;
+static int s_sr_fn_save_global = -1, s_sr_fn_global_data_save = -1, s_sr_fn_clear_flag = -1;
 static int s_sr_st_chara = -1;
 static int s_sr_st_seiryoku = -1;
+static bool s_sr_extra_gm_scanned = false;
+static uint64_t s_sr_extra_gm_lo = 0, s_sr_extra_gm_hi = 0;
+static bool s_sr_saving_global = false;
 
 static int sr_find_member_idx(int st_idx, const char *sjis_name, int fallback)
 {
@@ -6095,6 +6146,19 @@ static void vm_inspect_sr_ain(void)
 		return;
 	s_sr_inspected_ain = ain;
 	s_sr_compatible = false;
+	s_sr_extra_gm_scanned = false;
+	s_sr_extra_gm_lo = 0;
+	s_sr_extra_gm_hi = 0;
+	s_sr_glob_gm = -1;
+	s_sr_glob_gsave = -1;
+	s_sr_glob_cg_mode = -1;
+	s_sr_glob_music_mode = -1;
+	s_sr_glob_prolog = -1;
+	s_sr_glob_end_flag = -1;
+	s_sr_glob_global_data = -1;
+	s_sr_fn_save_global = -1;
+	s_sr_fn_global_data_save = -1;
+	s_sr_fn_clear_flag = -1;
 	if (!game_sengokurance)
 		return;
 	s_sr_glob_seiryoku = vm_find_global_idx(SR_G_SEIRYOKU, NULL);
@@ -6108,6 +6172,13 @@ static void vm_inspect_sr_ain(void)
 	s_sr_glob_battle = vm_find_global_idx("g_sBattle", NULL);
 	s_sr_glob_system_bar = vm_find_global_idx("g_sSystemBar", NULL);
 	s_sr_glob_battle_place = vm_find_global_idx("g_sPlace", NULL);
+	s_sr_glob_gm = vm_find_global_idx(SR_G_GM_SJIS, SR_G_GM_GBK);
+	s_sr_glob_gsave = vm_find_global_idx(SR_G_GSAVE_SJIS, SR_G_GSAVE_GBK);
+	s_sr_glob_cg_mode = vm_find_global_idx("g_anCgMode", NULL);
+	s_sr_glob_music_mode = vm_find_global_idx("g_anMusicMode", NULL);
+	s_sr_glob_prolog = vm_find_global_idx("g_bPrologFlag", NULL);
+	s_sr_glob_end_flag = vm_find_global_idx("g_bEndFlag", NULL);
+	s_sr_glob_global_data = vm_find_global_idx("g_sGlobalData", NULL);
 	s_sr_fn_set_number = vm_find_hud_setter("tagNumber@setValue");
 	s_sr_fn_set_battle_hp = vm_find_hud_setter("tagBattleHp@set");
 	s_sr_fn_get_busho_no = ain_get_function(ain, "tagBattleBusho@getBushoNo");
@@ -6116,6 +6187,15 @@ static void vm_inspect_sr_ain(void)
 		if (f->nr_args != 0 || f->return_type.data != AIN_INT)
 			s_sr_fn_get_busho_no = -1;
 	}
+	s_sr_fn_save_global = ain_get_function(ain, SR_FN_SAVE_GLOBAL_SJIS);
+	if (s_sr_fn_save_global >= 0 && ain->functions[s_sr_fn_save_global].nr_args != 0)
+		s_sr_fn_save_global = -1;
+	s_sr_fn_global_data_save = ain_get_function(ain, "tagGlobalData@save");
+	if (s_sr_fn_global_data_save >= 0 && ain->functions[s_sr_fn_global_data_save].nr_args != 0)
+		s_sr_fn_global_data_save = -1;
+	s_sr_fn_clear_flag = ain_get_function(ain, SR_FN_CLEAR_FLAG_SJIS);
+	if (s_sr_fn_clear_flag >= 0 && ain->functions[s_sr_fn_clear_flag].nr_args != 2)
+		s_sr_fn_clear_flag = -1;
 	s_sr_st_chara = ain_get_struct(ain, "s\x83L\x83\x83\x83\x89");
 	s_sr_st_seiryoku = ain_get_struct(ain, "s\x90\xa8\x97\xcd");
 	if (s_sr_glob_gs >= 0 && s_sr_glob_gold >= 0 && s_sr_glob_ap >= 0 && s_sr_glob_ap_max >= 0
@@ -6123,6 +6203,175 @@ static void vm_inspect_sr_ain(void)
 			&& sr_find_member_idx(s_sr_st_chara, "\x95\xba\x90\x94\x8d\x87\x90\xed", 23) == 23) {
 		s_sr_compatible = true;
 	}
+}
+
+static void sr_record_extra_gm_idx(int32_t idx)
+{
+	if (idx <= 0 || idx >= 128 || idx == 9)
+		return;
+	if (idx < 64)
+		s_sr_extra_gm_lo |= (1ULL << (unsigned)idx);
+	else
+		s_sr_extra_gm_hi |= (1ULL << (unsigned)(idx - 64));
+}
+
+static void sr_scan_extra_gm_flags(void)
+{
+	if (s_sr_extra_gm_scanned)
+		return;
+	s_sr_extra_gm_scanned = true;
+	s_sr_extra_gm_lo = 0;
+	s_sr_extra_gm_hi = 0;
+	if (!ain || !ain->code || !ain->code_size || (s_sr_fn_clear_flag < 0 && s_sr_glob_gm < 0))
+		return;
+	for (int f = 0; f < ain->nr_functions; f++) {
+		size_t start_ip = (size_t)ain->functions[f].address;
+		if (start_ip >= ain->code_size)
+			continue;
+		size_t ip = start_ip;
+		int hist_op[6] = { -1, -1, -1, -1, -1, -1 };
+		int32_t hist_arg[6] = { 0 };
+		while (ip + 2 <= ain->code_size) {
+			enum opcode op = mod_le16(ain->code, ip) & ~OPTYPE_MASK;
+			if (op >= NR_OPCODES)
+				break;
+			if (ip != start_ip && op == FUNC)
+				break;
+			int32_t w = instruction_width(op);
+			if (w <= 0 || ip + (size_t)w > ain->code_size)
+				break;
+			int32_t arg0 = (instructions[op].nr_args >= 1) ? mod_le32(ain->code, ip + 2) : 0;
+
+			if (op == CALLFUNC && s_sr_fn_clear_flag >= 0 && arg0 == s_sr_fn_clear_flag) {
+				if (hist_op[0] == PUSH && hist_arg[0] == 1 && hist_op[1] == PUSH)
+					sr_record_extra_gm_idx(hist_arg[1]);
+			} else if ((op == LI_ASSIGN || op == ASSIGN) && s_sr_glob_gm >= 0) {
+				if (hist_op[0] == PUSH && hist_arg[0] == 1 && hist_op[1] == PUSH) {
+					if (hist_op[2] == SH_GLOBALREF && hist_arg[2] == s_sr_glob_gm) {
+						sr_record_extra_gm_idx(hist_arg[1]);
+					} else if (hist_op[2] == REF && hist_op[3] == PUSH &&
+					           hist_arg[3] == s_sr_glob_gm && hist_op[4] == PUSHGLOBALPAGE) {
+						sr_record_extra_gm_idx(hist_arg[1]);
+					}
+				}
+			}
+
+			if (op == ENDFUNC)
+				break;
+			if (op != ITOLI) {
+				for (int k = 5; k > 0; k--) {
+					hist_op[k] = hist_op[k - 1];
+					hist_arg[k] = hist_arg[k - 1];
+				}
+				hist_op[0] = (int)op;
+				hist_arg[0] = arg0;
+			}
+			ip += (size_t)w;
+		}
+	}
+}
+
+static bool sr_save_global_data(void)
+{
+	if (!vm_globals_ready() || s_sr_saving_global)
+		return false;
+	if (s_sr_fn_save_global >= 0 && !vm_callstack_has_fno(s_sr_fn_save_global)) {
+		s_sr_saving_global = true;
+		bool saved_dg = dg_callbegin_pending;
+		dg_callbegin_pending = false;
+		int32_t saved_sp = stack_ptr;
+		vm_call(s_sr_fn_save_global, -1);
+		vm_mod_discard_return(s_sr_fn_save_global, saved_sp);
+		dg_callbegin_pending = saved_dg;
+		s_sr_saving_global = false;
+		return true;
+	}
+	if (s_sr_fn_global_data_save >= 0 && s_sr_glob_global_data >= 0 &&
+	    !vm_callstack_has_fno(s_sr_fn_global_data_save)) {
+		int gd_slot = global_get(s_sr_glob_global_data).i;
+		if (vm_safe_get_page(gd_slot)) {
+			s_sr_saving_global = true;
+			bool saved_dg = dg_callbegin_pending;
+			dg_callbegin_pending = false;
+			int32_t saved_sp = stack_ptr;
+			vm_call(s_sr_fn_global_data_save, gd_slot);
+			vm_mod_discard_return(s_sr_fn_global_data_save, saved_sp);
+			dg_callbegin_pending = saved_dg;
+			s_sr_saving_global = false;
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool sr_unlock_ng_plus(void)
+{
+	if (!vm_globals_ready() || s_sr_glob_gm < 0)
+		return false;
+	struct page *gm = vm_get_global_page_idx(s_sr_glob_gm);
+	if (!gm || gm->type != ARRAY_PAGE || gm->array.rank != 1 || gm->nr_vars <= 1)
+		return false;
+	// Route clears: Canon (1, master NG+ & National Mode gate), Kenshin (2), Isoroku (3), Ran (4).
+	for (int i = 1; i <= 4 && i < gm->nr_vars; i++)
+		gm->values[i].i = 1;
+	// Clear bonus points (base score); preserve any higher player score.
+	if (gm->nr_vars > 9 && gm->values[9].i < 999)
+		gm->values[9].i = 999;
+	// Faction character bonuses (Takeda 11, Uesugi 12, Mouri 13, Houjou 14, Dokuganryuu 15) & Takeda defeat (16).
+	for (int i = 11; i <= 16 && i < gm->nr_vars; i++)
+		gm->values[i].i = 1;
+	// Starting item bonus unlocks (20, 22..56).
+	if (gm->nr_vars > 20)
+		gm->values[20].i = 1;
+	for (int i = 22; i <= 56 && i < gm->nr_vars; i++)
+		gm->values[i].i = 1;
+	// Dynamically discovered boolean GM clear flags (supports Dai Sengoku Rance Part 2 & mods).
+	sr_scan_extra_gm_flags();
+	for (int i = 1; i < 128 && i < gm->nr_vars; i++) {
+		if (i == 9)
+			continue;
+		bool hit = (i < 64) ? ((s_sr_extra_gm_lo & (1ULL << (unsigned)i)) != 0)
+		                    : ((s_sr_extra_gm_hi & (1ULL << (unsigned)(i - 64))) != 0);
+		if (hit)
+			gm->values[i].i = 1;
+	}
+	if (s_sr_glob_prolog >= 0)
+		heap[0].page->values[s_sr_glob_prolog].i = 1;
+	if (s_sr_glob_end_flag >= 0)
+		heap[0].page->values[s_sr_glob_end_flag].i = 1;
+	sr_save_global_data();
+	return true;
+}
+
+static bool sr_unlock_gallery(void)
+{
+	if (!vm_globals_ready())
+		return false;
+	bool changed = false;
+	if (s_sr_glob_cg_mode >= 0) {
+		struct page *cg = vm_get_global_page_idx(s_sr_glob_cg_mode);
+		if (cg && cg->type == ARRAY_PAGE && cg->array.rank == 1) {
+			for (int i = 0; i < cg->nr_vars; i++)
+				cg->values[i].i = 1;
+			changed = true;
+		}
+	}
+	if (s_sr_glob_music_mode >= 0) {
+		struct page *bgm = vm_get_global_page_idx(s_sr_glob_music_mode);
+		if (bgm && bgm->type == ARRAY_PAGE && bgm->array.rank == 1) {
+			for (int i = 0; i < bgm->nr_vars; i++)
+				bgm->values[i].i = 1;
+			changed = true;
+		}
+	}
+	if (changed) {
+		if (s_sr_glob_prolog >= 0)
+			heap[0].page->values[s_sr_glob_prolog].i = 1;
+		if (s_sr_glob_end_flag >= 0)
+			heap[0].page->values[s_sr_glob_end_flag].i = 1;
+		sr_save_global_data();
+	}
+	return changed;
 }
 
 static struct page *sr_faction_char_array(int faction)
@@ -6396,6 +6645,19 @@ static void vm_execute_sr_action(const char *json_str)
 	if (persist_cfg)
 		persist_modifier_config_from_native(save_r10_mask);
 
+	// Title-screen-safe global unlocks (works in vanilla Sengoku Rance and Dai Sengoku Rance).
+	if ((it = cJSON_GetObjectItem(act, "srUnlockNgPlus")) && cJSON_IsTrue(it))
+		sr_unlock_ng_plus();
+	if ((it = cJSON_GetObjectItem(act, "srUnlockGallery")) && cJSON_IsTrue(it))
+		sr_unlock_gallery();
+	if ((it = cJSON_GetObjectItem(act, "srClearPoints")) && cJSON_IsNumber(it) && s_sr_glob_gm >= 0) {
+		struct page *gm = vm_get_global_page_idx(s_sr_glob_gm);
+		if (gm && gm->type == ARRAY_PAGE && gm->array.rank == 1 && gm->nr_vars > 9) {
+			gm->values[9].i = vm_dd_clamp(it->valueint, 0, 9999);
+			sr_save_global_data();
+		}
+	}
+
 	if (!s_sr_compatible) {
 		cJSON_Delete(act);
 		return;
@@ -6481,6 +6743,12 @@ static void vm_execute_sr_action(const char *json_str)
 static void vm_sr_populate_live_state_json(cJSON *root)
 {
 	vm_inspect_sr_ain();
+	struct page *gm = s_sr_glob_gm >= 0 ? vm_get_global_page_idx(s_sr_glob_gm) : NULL;
+	bool gm_ok = gm && gm->type == ARRAY_PAGE && gm->array.rank == 1;
+	cJSON_AddBoolToObject(root, "ngPlusReady", gm_ok && gm->nr_vars > 1);
+	cJSON_AddBoolToObject(root, "ngPlusUnlocked", gm_ok && gm->nr_vars > 1 && gm->values[1].i != 0);
+	cJSON_AddNumberToObject(root, "clearPoints", (gm_ok && gm->nr_vars > 9) ? gm->values[9].i : 0);
+
 	int pf = sr_detect_player_faction();
 	struct page *row = sr_faction_char_array(pf);
 	int turn = s_sr_glob_turn >= 0 ? global_get(s_sr_glob_turn).i : 0;
@@ -7130,8 +7398,7 @@ void modifier_end_session(void)
 	g_vm_ready_cached = false;
 	free(g_cached_live_state_json);
 	g_cached_live_state_json = NULL;
-	free(g_pending_action_json);
-	g_pending_action_json = NULL;
+	modifier_clear_actions_locked();
 	g_live_state_req_seq = 0;
 	g_live_state_built_seq = 0;
 	g_has_ui_scale_init = false;
@@ -7169,6 +7436,11 @@ void modifier_end_session(void)
 	s_dd_inspected_ain = NULL;
 	s_ev_inspected_ain = NULL;
 	s_sr_inspected_ain = NULL;
+	s_sr_compatible = false;
+	s_sr_extra_gm_scanned = false;
+	s_sr_extra_gm_lo = 0;
+	s_sr_extra_gm_hi = 0;
+	s_sr_saving_global = false;
 	s_r03_inspected_ain = NULL;
 	s_card_org_mdata_slot = -1;
 	s_card_org_pair0_slot = -1;
@@ -8967,8 +9239,7 @@ void modifier_on_frame(void)
 						size_t rd = fread(abuf, 1, (size_t)sz, afp);
 						abuf[rd] = '\0';
 						pthread_mutex_lock(&g_mod_mutex);
-						free(g_pending_action_json);
-						g_pending_action_json = abuf;
+						modifier_enqueue_action_locked(abuf);
 						pthread_mutex_unlock(&g_mod_mutex);
 					}
 				}
@@ -8980,17 +9251,16 @@ void modifier_on_frame(void)
 #endif
 
 	if (!game_rance10) {
-		char *pending = NULL;
-		pthread_mutex_lock(&g_mod_mutex);
-		pending = g_pending_action_json;
-		g_pending_action_json = NULL;
-		pthread_mutex_unlock(&g_mod_mutex);
-
 		bool action_applied = false;
 		bool refresh_r02_hud = false;
 		bool refresh_r08_cards = false;
 		int refresh_r09_hud = 0;
-		if (pending) {
+		for (;;) {
+			pthread_mutex_lock(&g_mod_mutex);
+			char *pending = modifier_dequeue_action_locked();
+			pthread_mutex_unlock(&g_mod_mutex);
+			if (!pending)
+				break;
 			if (game_dohnadohna) {
 				vm_execute_dohna_action(pending);
 				action_applied = true;
@@ -9004,16 +9274,16 @@ void modifier_on_frame(void)
 				vm_execute_r01_action(pending);
 				action_applied = true;
 			} else if (game_rance02) {
-				refresh_r02_hud = vm_execute_r02_action(pending);
+				refresh_r02_hud |= vm_execute_r02_action(pending);
 				action_applied = true;
 			} else if (game_rance03) {
 				vm_execute_r03_action(pending);
 				action_applied = true;
 			} else if (game_rance8) {
-				refresh_r08_cards = vm_execute_r08_action(pending);
+				refresh_r08_cards |= vm_execute_r08_action(pending);
 				action_applied = true;
 			} else if (game_rance9) {
-				refresh_r09_hud = vm_execute_r09_action(pending);
+				refresh_r09_hud |= vm_execute_r09_action(pending);
 				action_applied = true;
 			} else if (ex_is_active_extra_game()) {
 				vm_ex_execute_action(pending);
@@ -9148,8 +9418,6 @@ void modifier_on_frame(void)
 	vm_ensure_card_org_fallback_proc();
 
 	pthread_mutex_lock(&g_mod_mutex);
-	char *pending = g_pending_action_json;
-	g_pending_action_json = NULL;
 	int pending_lock_sm = -1;
 	if (s_game_config_ready) {
 		pending_lock_sm = g_pending_lock_streamer_mode;
@@ -9171,7 +9439,12 @@ void modifier_on_frame(void)
 		persist_modifier_config_from_native(cur_mask);
 		did_streamer_sync = true;
 	}
-	if (pending) {
+	for (;;) {
+		pthread_mutex_lock(&g_mod_mutex);
+		char *pending = modifier_dequeue_action_locked();
+		pthread_mutex_unlock(&g_mod_mutex);
+		if (!pending)
+			break;
 		vm_execute_pending_action(pending);
 		free(pending);
 		did_streamer_sync = true;
@@ -9448,9 +9721,11 @@ void modifier_api_apply_live_action(const char *action_json)
 {
 	if (!action_json)
 		return;
+	char *copy = strdup(action_json);
+	if (!copy)
+		return;
 	pthread_mutex_lock(&g_mod_mutex);
-	free(g_pending_action_json);
-	g_pending_action_json = strdup(action_json);
+	modifier_enqueue_action_locked(copy);
 	pthread_mutex_unlock(&g_mod_mutex);
 }
 

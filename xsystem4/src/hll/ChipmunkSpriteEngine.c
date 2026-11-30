@@ -123,7 +123,7 @@ static void ChipmunkSpriteEngine_Sleep(void)
 	int delta = this_time - prev_time;
 	prev_time = this_time;
 
-	if (delta >= 12)
+	if (delta < 0 || delta >= 12)
 		return;
 	vm_sleep(12 - delta);
 }

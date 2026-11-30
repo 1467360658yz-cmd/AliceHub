@@ -104,9 +104,9 @@ class FloatingModifierOverlay(private val activity: Activity) {
         pendingDismissOnConfirm = null
         val warning = if (isGlobalSave) {
             tr(
-                "此操作将永久写入全局鉴赏 / CG 解锁存档，执行后无法直接撤销。",
-                "この操作は全体のCG・回想解放セーブへ直接書き込みます。実行後は直接元に戻せません。",
-                "This permanently writes global gallery/CG unlock data and cannot be directly undone."
+                "此操作将永久写入全局解锁 / 鉴赏存档，执行后无法直接撤销。",
+                "この操作は全体の解放・鑑賞セーブへ直接書き込みます。実行後は直接元に戻せません。",
+                "This permanently writes global unlock/gallery save data and cannot be directly undone."
             )
         } else {
             tr(
@@ -632,7 +632,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
             menuEntries.addAll(
                 listOf(
                     tr("实时锁定 · $srLockCount 项…", "リアルタイムロック · $srLockCount 項目…", "Live Locks · $srLockCount…") to { showSrLocksDialog() },
-                    tr("常用作弊…", "定番チート…", "Common Cheats…") to { showSrCommonCheatsDialog() },
+                    tr("常用作弊与二周目解锁…", "定番チート・2周目解放…", "Common Cheats & NG+…") to { showSrCommonCheatsDialog() },
                     tr("战斗指令…", "戦闘クイック…", "Battle Actions…") to { showSrBattleQuickDialog() },
                     tr("资源与合战数值…", "資源・行動設定…", "Resources & AP…") to { showSrEditResourcesDialog() },
                     tr("武将属性…", "武将編集…", "Edit Generals…") to { showSrSelectCharDialog() }
@@ -1730,10 +1730,12 @@ class FloatingModifierOverlay(private val activity: Activity) {
             tr("个人兵数上限设为 9999", "個人兵数限界 9999", "Set Troop Limit 9999"),
             tr("重置全阵营角色本回合行动状态", "味方行動済み解除", "Reset All Actions"),
             tr("我方全员兵力与技数补满", "味方全員兵数・技回復", "Heal All Party Troops & Skills"),
-            tr("一键全军超强化 (9999兵/99四维/99好感)", "全武将超強化 (兵9999/全能力99)", "Super Boost All Party Generals")
+            tr("一键全军超强化 (9999兵/99四维/99好感)", "全武将超強化 (兵9999/全能力99)", "Super Boost All Party Generals"),
+            tr("解锁二周目与全部通关奖励 (支持大战国)", "2周目・全クリア特典解放 (大戦国対応)", "Unlock NG+ & All Clear Bonuses (incl. DSR)"),
+            tr("解锁全 CG / 回想与 BGM", "全CG・回想・BGM解放", "Unlock All CG, Replay & BGM")
         )
         dialogBuilder()
-            .setTitle(tr("常用作弊", "定番チート", "Common Cheats"))
+            .setTitle(tr("常用作弊与二周目解锁", "定番チート・2周目解放", "Common Cheats & NG+"))
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> sendDohnaInGameAction(JSONObject().put("srAddGold", 100000), tr("金钱已增加 10 万", "金 +100,000 を適用", "Added 100,000 Gold"))
@@ -1755,6 +1757,26 @@ class FloatingModifierOverlay(private val activity: Activity) {
                     8 -> sendDohnaInGameAction(JSONObject().put("srHealAllTroops", true), tr("已回满全体兵力与技数", "全員の兵数・技を回復しました", "Party troops healed"))
                     9 -> confirmHighRiskAction(items[9]) {
                         sendDohnaInGameAction(JSONObject().put("srBoostAllParty", true), tr("全军超强化已完成", "全武将を強化しました", "All party generals boosted"))
+                    }
+                    10 -> confirmHighRiskAction(
+                        items[10],
+                        detail = tr(
+                            "将在全局系统存档中解锁正史/各路线通关标志、全国版、999 通关点数、全部势力武将与道具奖励及大战国周回标志（开新档即可体验二周目）。",
+                            "共通セーブに各ルートクリア・全国版・999P・全ボーナスおよび大戦国周回フラグを書き込みます（ニューゲームから有効）。",
+                            "Unlocks route clears, National Mode, 999+ bonus points, all faction/item bonuses, and Dai Sengoku NG+ flags in the global system save (takes effect on New Game)."
+                        ),
+                        isGlobalSave = true
+                    ) {
+                        sendAction(
+                            JSONObject().put("srUnlockNgPlus", true),
+                            tr("已解锁二周目与通关奖励并保存，开始新游戏即可生效", "2周目・全クリア特典を解放して保存しました", "Unlocked NG+ & clear bonuses (saved)")
+                        )
+                    }
+                    11 -> confirmHighRiskAction(items[11], isGlobalSave = true) {
+                        sendAction(
+                            JSONObject().put("srUnlockGallery", true),
+                            tr("已解锁全部 CG / 回想与 BGM 并保存", "全CG・回想・BGMを解放して保存しました", "Unlocked all CG, replay & BGM (saved)")
+                        )
                     }
                 }
             }

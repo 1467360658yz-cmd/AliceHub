@@ -189,7 +189,12 @@ struct ModifierChecks {
 
         // Core 6 panels high-risk, global save, and low-risk flags
         for key in ["srGold", "srApMax", "srSatisfaction", "srTroopLimit", "srBoostAllParty"] {
-            precondition(cheat("sengokurance", key: key).highRisk, key)
+            let item = cheat("sengokurance", key: key)
+            precondition(item.highRisk && !item.isGlobalSave, key)
+        }
+        for key in ["srUnlockNgPlus", "srUnlockGallery"] {
+            let item = cheat("sengokurance", key: key)
+            precondition(item.highRisk && item.isGlobalSave, key)
         }
         precondition(cheats("sengokurance", key: "srAddGold").allSatisfy { !$0.highRisk })
         for key in ["srRefillAp", "srResetAllActions", "srHealAllTroops"] {
