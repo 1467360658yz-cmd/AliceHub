@@ -1574,8 +1574,17 @@ static void gfx_create_window_and_context(uint32_t window_flags)
 #endif
 
 	for (;;) {
+		#ifdef __SWITCH__
+		/* libnx presents to the 1280x720 panel without preserving the window
+		 * aspect ratio, which stretched 4:3 titles such as Rance 01/03. Create the
+		 * window at the panel size and let the viewport letterbox instead. */
+		const int switch_panel_w = 1280, switch_panel_h = 720;
+		sdl.window = SDL_CreateWindow("XSystem4", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+				switch_panel_w, switch_panel_h, window_flags);
+#else
 		sdl.window = SDL_CreateWindow("XSystem4", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
 				config.view_width, config.view_height, window_flags);
+#endif
 		if (sdl.window) {
 			set_window_title();
 			sdl.gl.context = SDL_GL_CreateContext(sdl.window);
