@@ -1,6 +1,7 @@
 package io.github.kichikuou.xsystem4;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -26,6 +27,9 @@ import java.nio.file.Files;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
+import java.util.zip.CRC32;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import kotlin.Pair;
 
@@ -178,5 +182,209 @@ public class ErrorReportKitTest {
         Pair<File, Long> pending = ErrorReportKit.INSTANCE.findPendingCrashFile(context);
         assertNotNull(pending);
         assertEquals(legacySys35Crash.getCanonicalPath(), pending.getFirst().getCanonicalPath());
+    }
+
+    @Test
+    public void findLatestErrorLogFilePicksNewestAcrossCrashAndSynthesizedLastError() throws IOException {
+        Context context = RuntimeEnvironment.getApplication();
+        long now = System.currentTimeMillis();
+        long oldTime = now - 60_000L;
+        setSeenMtime(context, now + 60_000L);
+
+        File oldCrash = new File(context.getFilesDir(), "saves/OldGame/crash.log");
+        writeFile(
+                oldCrash,
+                "============================================================\n"
+                        + "AliceHub Crash Report\n"
+                        + "============================================================\n"
+                        + "Timestamp   : " + formatHuman(oldTime) + "\n"
+                        + "Crash Type  : FATAL SIGNAL\n"
+                        + "Error       : old crash\n",
+                oldTime);
+
+        ErrorReportKit.ReportData built = ErrorReportKit.INSTANCE.buildFromGameMessageBox(
+                context,
+                "Script Error",
+                "Null pointer dereference in battle.jaf",
+                null,
+                null,
+                false);
+        assertTrue(built.getDisplayLogText().contains("Null pointer dereference in battle.jaf"));
+
+        File latest = ErrorReportKit.INSTANCE.findLatestErrorLogFile(context);
+        assertNotNull(latest);
+        assertEquals("last_error.log", latest.getName());
+        assertNull(
+                "Persisted last_error.log must not trigger a duplicate pending crash dialog",
+                ErrorReportKit.INSTANCE.findPendingCrashFile(context));
+
+        ErrorReportKit.ReportData reloaded = ErrorReportKit.INSTANCE.buildFromLogFile(context, latest, null);
+        assertEquals("Null pointer dereference in battle.jaf", reloaded.getSummary());
+
+        File extDir = context.getExternalFilesDir(null);
+        assertNotNull(extDir);
+        long newerTime = now + 5_000L;
+        File extCrash = new File(extDir, "crash.log");
+        writeFile(
+                extCrash,
+                "============================================================\n"
+                        + "AliceHub Crash Report\n"
+                        + "============================================================\n"
+                        + "Timestamp   : " + formatHuman(newerTime) + "\n"
+                        + "Crash Type  : FATAL SIGNAL\n"
+                        + "Signal      : 11 - SIGSEGV\n",
+                newerTime);
+
+        File latestAfterExtCrash = ErrorReportKit.INSTANCE.findLatestErrorLogFile(context);
+        assertNotNull(latestAfterExtCrash);
+        assertEquals(extCrash.getCanonicalPath(), latestAfterExtCrash.getCanonicalPath());
+    }
+
+    @Test
+    public void extractSummaryPreservesMessagesStartingWithHeaderWords() throws IOException {
+        Context context = RuntimeEnvironment.getApplication();
+        long now = System.currentTimeMillis();
+        setSeenMtime(context, now + 60_000L);
+
+        ErrorReportKit.ReportData built = ErrorReportKit.INSTANCE.buildFromGameMessageBox(
+                context,
+                "Error",
+                "Game data file not found",
+                null,
+                null,
+                false);
+        assertEquals("Game data file not found", built.getSummary());
+
+        File latest = ErrorReportKit.INSTANCE.findLatestErrorLogFile(context);
+        assertNotNull(latest);
+        ErrorReportKit.ReportData reloaded = ErrorReportKit.INSTANCE.buildFromLogFile(context, latest, null);
+        assertEquals("Game data file not found", reloaded.getSummary());
+
+        File structuredLog = new File(tmp.getRoot(), "structured_crash.log");
+        writeFile(
+                structuredLog,
+                "============================================================\n"
+                        + "AliceHub Crash Report\n"
+                        + "============================================================\n"
+                        + "Timestamp   : " + formatHuman(now) + "\n"
+                        + "Game        : Rance 10\n"
+                        + "App failed to initialize\n",
+                now);
+        ErrorReportKit.ReportData structuredReport = ErrorReportKit.INSTANCE.buildFromLogFile(context, structuredLog, null);
+        assertEquals("App failed to initialize", structuredReport.getSummary());
+    }
+
+    @Test
+    public void restoredSaveBackupWithLegacyTimestamplessCrashDoesNotOutrankNewerError() throws IOException {
+        Context context = RuntimeEnvironment.getApplication();
+        long now = System.currentTimeMillis();
+        long crashTime = now - 60_000L;
+        setSeenMtime(context, now - 30_000L);
+
+        File extDir = context.getExternalFilesDir(null);
+        assertNotNull(extDir);
+        File extCrash = new File(extDir, "crash.log");
+        writeFile(
+                extCrash,
+                "============================================================\n"
+                        + "AliceHub Crash Report\n"
+                        + "============================================================\n"
+                        + "Timestamp   : " + formatHuman(crashTime) + "\n"
+                        + "Crash Type  : FATAL SIGNAL\n"
+                        + "Signal      : 11 - SIGSEGV\n",
+                crashTime);
+
+        File backup = tmp.newFile("legacy_save_backup.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(backup.toPath()))) {
+            byte[] saveBytes = "save-payload".getBytes(StandardCharsets.UTF_8);
+            ZipEntry saveEntry = new ZipEntry("SaveData/slot01.asd");
+            saveEntry.setMethod(ZipEntry.STORED);
+            saveEntry.setSize(saveBytes.length);
+            saveEntry.setCompressedSize(saveBytes.length);
+            CRC32 saveCrc = new CRC32();
+            saveCrc.update(saveBytes);
+            saveEntry.setCrc(saveCrc.getValue());
+            zos.putNextEntry(saveEntry);
+            zos.write(saveBytes);
+            zos.closeEntry();
+
+            byte[] legacyCrashBytes =
+                    "=== XSystem35 Crash Report ===\nReason: ancient crash\nPage: 1 Address: 0x10\n"
+                            .getBytes(StandardCharsets.UTF_8);
+            ZipEntry crashEntry = new ZipEntry("SaveData/crash.log");
+            crashEntry.setMethod(ZipEntry.STORED);
+            crashEntry.setSize(legacyCrashBytes.length);
+            crashEntry.setCompressedSize(legacyCrashBytes.length);
+            CRC32 crashCrc = new CRC32();
+            crashCrc.update(legacyCrashBytes);
+            crashEntry.setCrc(crashCrc.getValue());
+            zos.putNextEntry(crashEntry);
+            zos.write(legacyCrashBytes);
+            zos.closeEntry();
+        }
+
+        File saveDir = new File(context.getFilesDir(), "saves/Kichikuou");
+        int restoredCount = SaveBackupRestore.INSTANCE.restore(backup, saveDir);
+        assertEquals(1, restoredCount);
+        assertTrue(new File(saveDir, "slot01.asd").isFile());
+        assertFalse(new File(saveDir, "crash.log").exists());
+
+        File latest = ErrorReportKit.INSTANCE.findLatestErrorLogFile(context);
+        assertNotNull(latest);
+        assertEquals(extCrash.getCanonicalPath(), latest.getCanonicalPath());
+        assertNull(ErrorReportKit.INSTANCE.findPendingCrashFile(context));
+    }
+
+    @Test
+    public void restoringSavesPreservesLiveTimestamplessCrashWithoutBumpingItsTimestamp() throws IOException {
+        Context context = RuntimeEnvironment.getApplication();
+        long now = System.currentTimeMillis();
+        long oldCrashTime = ((now - 300_000L) / 1000L) * 1000L;
+        long newerCrashTime = ((now - 60_000L) / 1000L) * 1000L;
+        setSeenMtime(context, now - 30_000L);
+
+        File extDir = context.getExternalFilesDir(null);
+        assertNotNull(extDir);
+        File extCrash = new File(extDir, "crash.log");
+        writeFile(
+                extCrash,
+                "============================================================\n"
+                        + "AliceHub Crash Report\n"
+                        + "============================================================\n"
+                        + "Timestamp   : " + formatHuman(newerCrashTime) + "\n"
+                        + "Crash Type  : FATAL SIGNAL\n"
+                        + "Signal      : 11 - SIGSEGV\n",
+                newerCrashTime);
+
+        File saveDir = new File(context.getFilesDir(), "saves/Kichikuou");
+        File liveLegacyCrash = new File(saveDir, "crash.log");
+        writeFile(
+                liveLegacyCrash,
+                "=== XSystem35 Crash Report ===\nReason: old live crash\nPage: 1 Address: 0x10\n",
+                oldCrashTime);
+
+        File backup = tmp.newFile("save_only_backup.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(backup.toPath()))) {
+            byte[] saveBytes = "restored-save".getBytes(StandardCharsets.UTF_8);
+            ZipEntry saveEntry = new ZipEntry("SaveData/slot01.asd");
+            saveEntry.setMethod(ZipEntry.STORED);
+            saveEntry.setSize(saveBytes.length);
+            saveEntry.setCompressedSize(saveBytes.length);
+            CRC32 crc = new CRC32();
+            crc.update(saveBytes);
+            saveEntry.setCrc(crc.getValue());
+            zos.putNextEntry(saveEntry);
+            zos.write(saveBytes);
+            zos.closeEntry();
+        }
+
+        assertEquals(1, SaveBackupRestore.INSTANCE.restore(backup, saveDir));
+        assertTrue(liveLegacyCrash.isFile());
+        assertEquals(oldCrashTime, liveLegacyCrash.lastModified());
+
+        File latest = ErrorReportKit.INSTANCE.findLatestErrorLogFile(context);
+        assertNotNull(latest);
+        assertEquals(extCrash.getCanonicalPath(), latest.getCanonicalPath());
+        assertNull(ErrorReportKit.INSTANCE.findPendingCrashFile(context));
     }
 }

@@ -167,4 +167,102 @@ public class SaveBackupRestoreTest {
                 File::renameTo));
         assertOriginal(live);
     }
+
+    @Test public void restoreSkipsDiagnosticLogsAndPreservesTimestamps() throws IOException {
+        File live = live();
+        long oldTime = ((System.currentTimeMillis() - 3L * 24L * 60L * 60L * 1000L) / 2000L) * 2000L;
+        File zip = temporary.newFile("backup_with_logs.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(zip.toPath()))) {
+            for (String name : new String[]{
+                    "SaveData/new.asd",
+                    "SaveData/crash.log",
+                    "SaveData/crash_history.log",
+                    "SaveData/last_error.log"
+            }) {
+                byte[] bytes = "replacement".getBytes(StandardCharsets.UTF_8);
+                ZipEntry entry = new ZipEntry(name);
+                entry.setMethod(ZipEntry.STORED);
+                entry.setSize(bytes.length);
+                entry.setCompressedSize(bytes.length);
+                entry.setTime(oldTime);
+                CRC32 crc = new CRC32();
+                crc.update(bytes);
+                entry.setCrc(crc.getValue());
+                zos.putNextEntry(entry);
+                zos.write(bytes);
+                zos.closeEntry();
+            }
+        }
+
+        assertEquals(1, restore(zip, live));
+        File restored = new File(live, "new.asd");
+        assertTrue(restored.isFile());
+        assertTrue(Math.abs(restored.lastModified() - oldTime) <= 2000L);
+        assertFalse(new File(live, "crash.log").exists());
+        assertFalse(new File(live, "crash_history.log").exists());
+        assertFalse(new File(live, "last_error.log").exists());
+        assertEquals("hidden", read(new File(live, ".hidden")));
+        assertEquals("settings", read(new File(live, ".settings/config")));
+        assertNoTemporaryDirectories();
+    }
+
+    @Test public void restorePreservesLiveDiagnosticLogsAndModificationTimes() throws IOException {
+        File live = live();
+        long oldLogTime = ((System.currentTimeMillis() - 5L * 24L * 60L * 60L * 1000L) / 1000L) * 1000L;
+        File liveCrash = new File(live, "crash.log");
+        File liveHistory = new File(live, "crash_history.log");
+        File nestedDir = new File(live, "nested");
+        assertTrue(nestedDir.mkdir());
+        File nestedCrash = new File(nestedDir, "crash.log");
+        write(liveCrash, "live-crash");
+        write(liveHistory, "live-history");
+        write(nestedCrash, "nested-live-crash");
+        assertTrue(liveCrash.setLastModified(oldLogTime));
+        assertTrue(liveHistory.setLastModified(oldLogTime));
+        assertTrue(nestedCrash.setLastModified(oldLogTime));
+
+        File zip = archive("SaveData/new.asd", "SaveData/crash.log");
+        assertEquals(1, restore(zip, live));
+
+        assertEquals("replacement", read(new File(live, "new.asd")));
+        assertFalse(new File(live, "original.asd").exists());
+        assertEquals("live-crash", read(liveCrash));
+        assertEquals("live-history", read(liveHistory));
+        assertEquals("nested-live-crash", read(nestedCrash));
+        assertEquals(oldLogTime, liveCrash.lastModified());
+        assertEquals(oldLogTime, liveHistory.lastModified());
+        assertEquals(oldLogTime, nestedCrash.lastModified());
+        assertNoTemporaryDirectories();
+    }
+
+    @Test public void clearSaveFilesPreservesHiddenAndDiagnosticLogs() throws IOException {
+        File live = live();
+        long oldLogTime = ((System.currentTimeMillis() - 4L * 24L * 60L * 60L * 1000L) / 1000L) * 1000L;
+        File history = new File(live, "crash_history.log");
+        write(history, "history-entry");
+        assertTrue(history.setLastModified(oldLogTime));
+
+        File emptySub = new File(live, "emptySub");
+        assertTrue(emptySub.mkdir());
+        write(new File(emptySub, "slot02.asd"), "slot02");
+
+        File logSub = new File(live, "logSub");
+        assertTrue(logSub.mkdir());
+        write(new File(logSub, "slot03.asd"), "slot03");
+        File nestedCrash = new File(logSub, "crash.log");
+        write(nestedCrash, "nested-entry");
+        assertTrue(nestedCrash.setLastModified(oldLogTime));
+
+        SaveBackupRestore.INSTANCE.clearSaveFiles(live);
+
+        assertFalse(new File(live, "original.asd").exists());
+        assertFalse(emptySub.exists());
+        assertFalse(new File(logSub, "slot03.asd").exists());
+        assertEquals("history-entry", read(history));
+        assertEquals(oldLogTime, history.lastModified());
+        assertEquals("nested-entry", read(nestedCrash));
+        assertEquals(oldLogTime, nestedCrash.lastModified());
+        assertEquals("hidden", read(new File(live, ".hidden")));
+        assertEquals("settings", read(new File(live, ".settings/config")));
+    }
 }

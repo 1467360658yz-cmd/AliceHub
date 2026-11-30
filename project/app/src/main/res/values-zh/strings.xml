@@ -21,6 +21,8 @@
     <string name="action_github">GitHub</string>
     <string name="action_licenses">开源许可证</string>
     <string name="action_qq_group">QQ交流群</string>
+    <string name="action_error_log">错误日志</string>
+    <string name="error_log_empty">暂无错误日志</string>
     <string name="qq_group_copy_button">复制 QQ 群号：%1$s</string>
     <string name="qq_group_copied">已复制 QQ 群号：%1$s</string>
     <string name="choose_a_file">选择压缩包</string>

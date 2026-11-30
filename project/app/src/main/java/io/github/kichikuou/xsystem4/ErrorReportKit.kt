@@ -59,6 +59,7 @@ internal object ErrorReportKit {
 
     private const val TAG = "ErrorReportKit"
     private const val SEEN_MTIME_FILE = ".crash_seen_mtime"
+    private const val LAST_ERROR_LOG_FILE = "last_error.log"
     private const val MAX_EXPORT_BYTES = 512 * 1024
     private const val MAX_DISPLAY_CHARS = 64 * 1024
     private const val STALE_SHARE_MS = 24L * 60L * 60L * 1000L
@@ -206,6 +207,50 @@ internal object ErrorReportKit {
         showReportDialog(activity, report)
     }
 
+    fun selectLatestErrorLogFile(candidates: Collection<File>): File? {
+        var newestFile: File? = null
+        var newestEffectiveTime = Long.MIN_VALUE
+        var newestMtime = Long.MIN_VALUE
+        var newestLen = -1L
+        for (f in candidates) {
+            if (!f.isFile || f.length() <= 0L) continue
+            val effective = effectiveCrashTimeMs(f)
+            val mtime = f.lastModified()
+            val len = f.length()
+            if (newestFile == null ||
+                effective > newestEffectiveTime ||
+                (effective == newestEffectiveTime &&
+                    (mtime > newestMtime || (mtime == newestMtime && len > newestLen)))
+            ) {
+                newestFile = f
+                newestEffectiveTime = effective
+                newestMtime = mtime
+                newestLen = len
+            }
+        }
+        return newestFile
+    }
+
+    fun findLatestErrorLogFile(context: Context): File? {
+        val candidates = LinkedHashSet<File>()
+        candidates.add(File(context.filesDir, LAST_ERROR_LOG_FILE))
+        context.getExternalFilesDir(null)?.let { candidates.add(File(it, LAST_ERROR_LOG_FILE)) }
+        candidates.addAll(collectCrashLogCandidates(context))
+        return selectLatestErrorLogFile(candidates)
+    }
+
+    fun showLatestErrorLog(activity: Activity): Dialog? {
+        if (activity.isFinishing || activity.isDestroyed) return null
+        val latest = findLatestErrorLogFile(activity)
+        if (latest == null) {
+            val lctx = AppSettings.wrapThemeContext(activity)
+            Toast.makeText(lctx, R.string.error_log_empty, Toast.LENGTH_SHORT).show()
+            return null
+        }
+        val report = buildFromLogFile(activity, latest)
+        return showReportDialog(activity, report)
+    }
+
     fun showFromFile(activity: Activity, file: File) {
         if (!file.isFile) return
         val report = buildFromLogFile(activity, file)
@@ -299,6 +344,7 @@ internal object ErrorReportKit {
         }
 
         val exportBytes = synthesized.toByteArray(Charsets.UTF_8).size.toLong()
+        writeLastErrorLog(lctx, synthesized)
         val lineCount = synthesized.lineSequence().count().coerceAtLeast(1)
         val summary = extractSummary(cleanedRawMsg, synthesized, lctx.getString(kind.labelRes))
         val subtitle = if (!gameTitle.isNullOrBlank()) "$gameTitle · $tsHuman" else tsHuman
@@ -359,8 +405,8 @@ internal object ErrorReportKit {
         )
     }
 
-    fun showReportDialog(activity: Activity, report: ReportData) {
-        if (activity.isFinishing || activity.isDestroyed) return
+    fun showReportDialog(activity: Activity, report: ReportData): Dialog? {
+        if (activity.isFinishing || activity.isDestroyed) return null
         activeStandaloneDialog?.let { prev ->
             if (prev.isShowing) {
                 try {
@@ -392,6 +438,7 @@ internal object ErrorReportKit {
             }
         )
         activeStandaloneDialog = dlg
+        return dlg
     }
 
     fun showInGameErrorDialog(
@@ -1200,9 +1247,25 @@ internal object ErrorReportKit {
             ?: context.packageName
     }
 
+    private fun writeLastErrorLog(context: Context, text: String) {
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        try {
+            val target = File(context.filesDir, LAST_ERROR_LOG_FILE)
+            val tmp = File(context.filesDir, "$LAST_ERROR_LOG_FILE.tmp")
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(target)) {
+                target.writeBytes(bytes)
+                tmp.delete()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun collectCrashLogCandidates(context: Context): List<File> {
         val out = LinkedHashSet<File>()
         out.add(File(context.filesDir, "crash.log"))
+        context.getExternalFilesDir(null)?.let { out.add(File(it, "crash.log")) }
+        AppStorage.publicRoot(context)?.let { out.add(File(it, "crash.log")) }
         for (savesRoot in AppStorage.saveRoots(context)) {
             savesRoot.listFiles()?.forEach { sub ->
                 if (sub.isDirectory && !sub.name.startsWith(".")) {
@@ -1341,6 +1404,27 @@ internal object ErrorReportKit {
         return out.joinToString("\n")
     }
 
+    private val reportHeaderKeys = setOf(
+        "timestamp",
+        "engine",
+        "platform",
+        "app",
+        "process",
+        "thread",
+        "device",
+        "game",
+        "game root",
+        "pid",
+        "crash type"
+    )
+
+    private fun isReportHeaderLine(line: String): Boolean {
+        val colon = line.indexOf(':')
+        if (colon <= 0) return false
+        val key = line.substring(0, colon).trim().lowercase(Locale.ROOT)
+        return key in reportHeaderKeys
+    }
+
     private fun extractSummary(
         directMessage: String?,
         fullLog: String,
@@ -1366,13 +1450,7 @@ internal object ErrorReportKit {
                     !line.startsWith("[") &&
                     !line.equals("AliceHub Crash Report", ignoreCase = true) &&
                     !line.equals("AliceHub Error Report", ignoreCase = true) &&
-                    !line.startsWith("Timestamp", ignoreCase = true) &&
-                    !line.startsWith("Engine", ignoreCase = true) &&
-                    !line.startsWith("Platform", ignoreCase = true) &&
-                    !line.startsWith("App ", ignoreCase = true) &&
-                    !line.startsWith("Device", ignoreCase = true) &&
-                    !line.startsWith("PID", ignoreCase = true) &&
-                    !line.startsWith("Crash Type", ignoreCase = true)
+                    !isReportHeaderLine(line)
             }
         return sanitizeChromeText(candidate ?: fallbackLabel)
     }
@@ -1404,6 +1482,8 @@ internal object ErrorReportKit {
         if (parent != null &&
             parent.name != "files" &&
             parent.name != "saves" &&
+            parent.name != "games" &&
+            !parent.name.equals("AliceHub", ignoreCase = true) &&
             !parent.name.startsWith(".")
         ) {
             val isSaveFolder = parent.parentFile?.name == "saves"

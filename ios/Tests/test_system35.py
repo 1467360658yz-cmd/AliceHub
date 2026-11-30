@@ -133,6 +133,7 @@ int main(void) {
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <fcntl.h>
 static struct { int current_page, current_addr; } state = {42, 123}, *nact = &state;
@@ -144,7 +145,7 @@ int main(void) {
     setenv("XSYSTEM4_CRASH_LOG_PATH", "crash.log", 1); sys_write_crash_log("test error");
     FILE *file = fopen("crash.log", "r"); assert(file);
     char text[512] = {0}; assert(fread(text, 1, sizeof(text)-1, file)); fclose(file);
-    assert(strstr(text, "test error") && strstr(text, "Page: 42 Address: 0x7b"));
+    assert(strstr(text, "Timestamp   : epoch:") && strstr(text, "test error") && strstr(text, "Page: 42 Address: 0x7b"));
 }
 ''')
 

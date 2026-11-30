@@ -22,6 +22,8 @@
     <string name="action_github">GitHub</string>
     <string name="action_licenses">Open Source Licenses</string>
     <string name="action_qq_group">QQ Group</string>
+    <string name="action_error_log">Error Log</string>
+    <string name="error_log_empty">No error logs yet</string>
     <string name="qq_group_copy_button">Copy QQ Group: %1$s</string>
     <string name="qq_group_copied">Copied QQ Group: %1$s</string>
     <string name="choose_a_file">Select Archive</string>

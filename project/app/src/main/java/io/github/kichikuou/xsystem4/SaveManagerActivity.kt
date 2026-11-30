@@ -275,8 +275,11 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
             }
         }
 
+        private fun isBackupableSaveFile(file: File): Boolean =
+            file.isFile && !file.name.startsWith(".") && !SaveBackupRestore.isDiagnosticLogFile(file.name)
+
         private fun hasExistingSavesInDir(dir: File): Boolean =
-            dir.walkTopDown().any { it.isFile && !it.name.startsWith(".") }
+            dir.walkTopDown().any(::isBackupableSaveFile)
 
         private fun listSaveBackupsFor(context: Context, dirName: String): List<File> =
             AppStorage.backupDir(context, dirName).listFiles()
@@ -290,7 +293,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
          * nothing to back up. Runs on an IO thread without capturing an Activity reference.
          */
         private fun backupSavesInDir(context: Context, saveDir: File, dirName: String): File? {
-            val files = saveDir.walkTopDown().filter { it.isFile && !it.name.startsWith(".") }.toList()
+            val files = saveDir.walkTopDown().filter(::isBackupableSaveFile).toList()
             if (files.isEmpty()) return null
             val dir = AppStorage.backupDir(context, dirName)
             dir.mkdirs()
@@ -300,7 +303,12 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
             try {
                 ZipOutputStream(tmp.outputStream().buffered()).use { zos ->
                     for (f in files) {
-                        zos.putNextEntry(ZipEntry("SaveData/" + f.relativeTo(saveDir).invariantSeparatorsPath))
+                        val zipEntry = ZipEntry("SaveData/" + f.relativeTo(saveDir).invariantSeparatorsPath)
+                        val lastModified = f.lastModified()
+                        if (lastModified > 0L) {
+                            zipEntry.time = lastModified
+                        }
+                        zos.putNextEntry(zipEntry)
                         f.inputStream().buffered().use { it.copyTo(zos) }
                         zos.closeEntry()
                     }
@@ -1079,13 +1087,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                         }
                     }
                     ensureProcessStoppedOnIo(appCtx)
-                    targetDir.listFiles()
-                        ?.filter { !it.name.startsWith(".") }
-                        ?.forEach { child ->
-                            if (!child.deleteRecursively() && child.exists()) {
-                                throw IOException("Failed to delete save file: ${child.name}")
-                            }
-                        }
+                    SaveBackupRestore.clearSaveFiles(targetDir)
                 }
                 onHost {
                     it.dismissProgress()

@@ -21,6 +21,8 @@
     <string name="action_github">GitHub</string>
     <string name="action_licenses">オープンソースライセンス</string>
     <string name="action_qq_group">QQ交流グループ</string>
+    <string name="action_error_log">エラーログ</string>
+    <string name="error_log_empty">エラーログはありません</string>
     <string name="qq_group_copy_button">QQグループ番号をコピー：%1$s</string>
     <string name="qq_group_copied">QQグループ番号をコピーしました：%1$s</string>
     <string name="choose_a_file">アーカイブを選択</string>

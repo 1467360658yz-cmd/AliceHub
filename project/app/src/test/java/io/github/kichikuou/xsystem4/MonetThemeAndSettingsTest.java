@@ -300,6 +300,67 @@ public class MonetThemeAndSettingsTest {
         }
     }
 
+    @Test
+    public void errorLogRowIsOrderedInAboutCardAndOpensLatestErrorLog() throws Exception {
+        try (ActivityController<SettingsActivity> controller =
+                     Robolectric.buildActivity(SettingsActivity.class).setup()) {
+            SettingsActivity activity = controller.get();
+            ViewGroup aboutCard = activity.findViewById(R.id.settings_about_card);
+            int qqIdx = aboutCard.indexOfChild(activity.findViewById(R.id.btn_settings_qq_group));
+            int errIdx = aboutCard.indexOfChild(activity.findViewById(R.id.btn_settings_error_log));
+            int licIdx = aboutCard.indexOfChild(activity.findViewById(R.id.btn_settings_licenses));
+            assertTrue(qqIdx >= 0 && errIdx == qqIdx + 1 && licIdx == errIdx + 1);
+
+            // Clean state: clicking Error Log shows an empty-state toast without opening a dialog.
+            ShadowDialog.reset();
+            activity.findViewById(R.id.btn_settings_error_log).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(
+                    activity.getString(R.string.error_log_empty),
+                    ShadowToast.getTextOfLatestToast());
+            assertTrue(ShadowDialog.getLatestDialog() == null || !ShadowDialog.getLatestDialog().isShowing());
+
+            // Write an older crash log and a newer crash log; Settings must open the newer one.
+            long now = System.currentTimeMillis();
+            java.io.File oldLog = new java.io.File(activity.getFilesDir(), "saves/OldGame/crash.log");
+            oldLog.getParentFile().mkdirs();
+            java.nio.file.Files.write(
+                    oldLog.toPath(),
+                    "AliceHub Crash Report\nError       : OLD_SENTINEL_ERROR\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            assertTrue(oldLog.setLastModified(now - 60_000L));
+
+            java.io.File newLog = new java.io.File(activity.getFilesDir(), "crash.log");
+            java.nio.file.Files.write(
+                    newLog.toPath(),
+                    "AliceHub Crash Report\nError       : LATEST_SENTINEL_ERROR\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            assertTrue(newLog.setLastModified(now));
+
+            activity.findViewById(R.id.btn_settings_error_log).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+            Dialog dialog = ShadowDialog.getLatestDialog();
+            assertNotNull(dialog);
+            assertTrue(dialog.isShowing());
+            View decor = dialog.getWindow().getDecorView();
+            assertNotNull(findTextContaining(decor, "LATEST_SENTINEL_ERROR"));
+            dialog.dismiss();
+        }
+    }
+
+    private static TextView findTextContaining(View root, String needle) {
+        if (root instanceof TextView && ((TextView) root).getText().toString().contains(needle)) {
+            return (TextView) root;
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                TextView found = findTextContaining(vg.getChildAt(i), needle);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
     private static <T extends View> T findFirstView(View root, Class<T> clazz) {
         if (clazz.isInstance(root)) return clazz.cast(root);
         if (root instanceof ViewGroup) {

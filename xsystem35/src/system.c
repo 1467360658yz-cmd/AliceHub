@@ -21,6 +21,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #ifndef __EMSCRIPTEN__
 #include <pthread.h>
 #endif
@@ -94,14 +95,17 @@ void sys_write_crash_log(const char *reason) {
 	if (!path || !*path) return;
 	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (fd < 0) return;
-	dprintf(fd, "=== XSystem35 Crash Report ===\nReason: %s\nPage: %d Address: 0x%x\n",
-		reason ? reason : "(unknown)", nact ? nact->current_page : -1,
+	long long ts = (long long)time(NULL);
+	dprintf(fd, "=== XSystem35 Crash Report ===\nTimestamp   : epoch:%lld\nReason: %s\nPage: %d Address: 0x%x\n",
+		ts, reason ? reason : "(unknown)", nact ? nact->current_page : -1,
 		nact ? nact->current_addr : 0);
 	close(fd);
 #elif defined(__ANDROID__)
+	long long ts = (long long)time(NULL);
 	char buf[1024];
 	int len = snprintf(buf, sizeof(buf),
-		"=== XSystem35 Crash Report ===\nReason: %s\nPage: %d Address: 0x%x\n",
+		"=== XSystem35 Crash Report ===\nTimestamp   : epoch:%lld\nReason: %s\nPage: %d Address: 0x%x\n",
+		ts,
 		reason ? reason : "(unknown)",
 		nact ? nact->current_page : -1,
 		nact ? nact->current_addr : 0);

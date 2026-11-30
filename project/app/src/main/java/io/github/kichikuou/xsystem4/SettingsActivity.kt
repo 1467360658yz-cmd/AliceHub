@@ -128,9 +128,11 @@ class SettingsActivity : ThemedActivity() {
         UiKit.tintSwitch(findViewById(R.id.switch_updates), accent)
 
         val btnQqGroup = findViewById<Button>(R.id.btn_settings_qq_group)
+        val btnErrorLog = findViewById<Button>(R.id.btn_settings_error_log)
         val btnLicenses = findViewById<Button>(R.id.btn_settings_licenses)
         val btnGithub = findViewById<Button>(R.id.btn_settings_github)
         UiKit.styleActionRow(btnQqGroup, R.drawable.ic_qq_group, accent)
+        UiKit.styleActionRow(btnErrorLog, R.drawable.ic_error_report, accent)
         UiKit.styleActionRow(btnLicenses, R.drawable.ic_licenses, accent)
         UiKit.styleActionRow(btnGithub, R.drawable.ic_github, accent)
 
@@ -178,6 +180,9 @@ class SettingsActivity : ThemedActivity() {
         }
         btnQqGroup.setOnClickListener {
             showQqGroupDialog()
+        }
+        btnErrorLog.setOnClickListener {
+            ErrorReportKit.showLatestErrorLog(this)?.let { trackDialog(it) }
         }
         btnLicenses.setOnClickListener {
             startActivity(Intent(this, LicensesMenuActivity::class.java))
