@@ -1,20 +1,39 @@
 package io.github.kichikuou.xsystem4
 
+import android.animation.ValueAnimator
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.ContextThemeWrapper
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.animation.LinearInterpolator
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 enum class TouchGuideEngine {
     SYSTEM_35,
@@ -22,19 +41,28 @@ enum class TouchGuideEngine {
     LEGACY_SYSTEM_3
 }
 
+enum class TouchGestureAnimation(val staticPhase: Float) {
+    TAP_AND_DRAG(0.28f),
+    SINGLE_TAP(0.32f),
+    TWO_FINGER_TAP(0.36f),
+    BLACK_EDGE_RIGHT(0.36f),
+    BLACK_EDGE_CTRL(0.46f),
+    TWO_FINGER_SWIPE(0.46f),
+    THREE_FINGER_TAP(0.44f),
+    FLOATING_TOOLS(0.54f),
+    SYSTEM_BACK(0.50f)
+}
+
 data class TouchControlMapping(
+    val animation: TouchGestureAnimation,
+    val action: String,
     val gesture: String,
-    val replaces: String,
-    val detail: String,
     val emphasized: Boolean = false
 )
 
 data class TouchGuideSection(
     val engine: TouchGuideEngine,
     val tabLabel: String,
-    val subtitle: String,
-    val tipTitle: String,
-    val tipBody: String,
     val items: List<TouchControlMapping>
 )
 
@@ -186,73 +214,38 @@ object TouchControlsGuide {
             TouchGuideEngine.SYSTEM_35 -> TouchGuideSection(
                 engine = engine,
                 tabLabel = "System 3.5",
-                subtitle = t(
-                    "适用于《鬼畜王兰斯》《兰斯 IV》《斗神都市 II》《超昂天使》等 System 3.5 / 3.9 作品",
-                    "『鬼畜王ランス』『ランスIV』『闘神都市II』『超昂天使』などの System 3.5 / 3.9 作品向け",
-                    "For System 3.5 / 3.9 titles such as Kichikuou Rance, Rance IV, Toushin Toshi II, and Escalayer"
-                ),
-                tipTitle = t("右键高频操作技巧", "右クリック多用時のコツ", "Frequent Right-Click Tip"),
-                tipBody = t(
-                    "《鬼畜王兰斯》等需要频繁右击的作品，除了双指轻点外，还可以单手直接点按画面两侧的黑边触发右键，或在悬浮图标中开启「虚拟手柄」使用独立右键按钮。",
-                    "『鬼畜王ランス』など右クリックを多用する作品では、2本指タップのほかに画面端の黒帯をタップして片手で右クリックできます。フローティングメニューから「仮想パッド」で専用ボタンも表示可能です。",
-                    "For right-click-heavy games like Kichikuou Rance, you can tap the black bars on the screen edges with one hand, or enable the Virtual Pad from the floating menu for a dedicated Right-Click button."
-                ),
                 items = listOf(
                     TouchControlMapping(
-                        gesture = t("单指点击 / 拖动", "1本指タップ / ドラッグ", "1-Finger Tap / Drag"),
-                        replaces = t("鼠标左键 / 移动光标", "左クリック / カーソル移動", "Left Click / Move Cursor"),
-                        detail = t(
-                            "点击画面内选项、地图或按钮；按住拖动可连续移动光标或拉动滚动条。",
-                            "画面内の選択肢やボタンを決定します。押したままドラッグでカーソル移動やスクロール操作ができます。",
-                            "Tap choices, maps, or buttons inside the viewport; hold and drag to move the cursor or sliders."
-                        )
+                        animation = TouchGestureAnimation.TAP_AND_DRAG,
+                        action = t("左键", "左クリック", "Left Click"),
+                        gesture = t("单指点拖", "1本指", "1-Finger")
                     ),
                     TouchControlMapping(
-                        gesture = t("双指点击（支持双手）", "2本指タップ（両手対応）", "2-Finger Tap"),
-                        replaces = t("鼠标右键 / 取消 / 返回", "右クリック / キャンセル / 戻る", "Right Click / Cancel / Back"),
-                        detail = t(
-                            "双指轻点画面触发右键。支持双手先后轻点，也可一手按住另一手连续点按来快速连点右键。",
-                            "2本指でタップすると右クリックになります。片手を添えたままもう片方で連打して連続右クリックも可能です。",
-                            "Tap with two fingers for right-click. Slightly staggered two-handed taps and hold-plus-tap rapid repeats are supported."
-                        ),
+                        animation = TouchGestureAnimation.TWO_FINGER_TAP,
+                        action = t("右键", "右クリック", "Right Click"),
+                        gesture = t("双指轻点", "2本指タップ", "2-Finger Tap"),
                         emphasized = true
                     ),
                     TouchControlMapping(
-                        gesture = t("点击画面外黑边", "画面外の黒帯をタップ", "Tap Black Screen Edges"),
-                        replaces = t("鼠标右键 / 取消 / 返回", "右クリック / キャンセル / 戻る", "Right Click / Cancel / Back"),
-                        detail = t(
-                            "直接点按游戏画面四周的黑边即可单手触发右键，且不会移动当前鼠标位置。",
-                            "ゲーム画面外の黒帯部分をタップするだけで片手右クリックでき、カーソル位置も動きません。",
-                            "Tap the letterbox bars outside the game viewport for effortless one-handed right-click without moving the cursor."
-                        ),
+                        animation = TouchGestureAnimation.BLACK_EDGE_RIGHT,
+                        action = t("右键", "右クリック", "Right Click"),
+                        gesture = t("点击黑边", "黒帯タップ", "Tap Edge"),
                         emphasized = true
                     ),
                     TouchControlMapping(
-                        gesture = t("三指点击", "3本指タップ", "3-Finger Tap"),
-                        replaces = t("鼠标中键 / 系统菜单", "中クリック / システムメニュー", "Middle Click / System Menu"),
-                        detail = t(
-                            "打开 System 3.5 内置菜单，可开关文本快进、调节音量、重置或退出游戏。",
-                            "System 3.5 内蔵メニューを開き、メッセージスキップ・音量・リセット・終了を操作できます。",
-                            "Opens the built-in System 3.5 popup menu (Message Skip, Sound Settings, Reset, Quit)."
-                        )
+                        animation = TouchGestureAnimation.THREE_FINGER_TAP,
+                        action = t("菜单", "メニュー", "Menu"),
+                        gesture = t("三指轻点", "3本指タップ", "3-Finger Tap")
                     ),
                     TouchControlMapping(
-                        gesture = t("悬浮图标 / 虚拟手柄", "浮遊アイコン / 仮想パッド", "Floating Icon / Virtual Pad"),
-                        replaces = t("Ctrl 快进 / 独立右键 / 自定义键位", "Ctrl早送り / 専用右クリック / キー配置", "Ctrl Skip / Dedicated Right-Click"),
-                        detail = t(
-                            "点击左上角悬浮图标可显示「Ctrl 快进键」、调节倍速，或开启「虚拟手柄」放置独立右键、方向键和快捷键。",
-                            "左上のフローティングアイコンから「Ctrl早送り」「ゲーム速度」「仮想パッド（専用右クリック・方向キー）」を切り替えられます。",
-                            "Tap the floating icon to show the Ctrl Skip pill, change game speed, or turn on the Virtual Pad with dedicated mouse and keyboard buttons."
-                        )
+                        animation = TouchGestureAnimation.FLOATING_TOOLS,
+                        action = t("虚拟手柄", "仮想パッド", "Virtual Pad"),
+                        gesture = t("悬浮图标", "浮遊アイコン", "Floating Icon")
                     ),
                     TouchControlMapping(
-                        gesture = t("系统返回键", "戻るボタン / 戻るジェスチャー", "Android Back"),
-                        replaces = t("退出游戏确认菜单", "ゲーム終了確認メニュー", "Quit Game Menu"),
-                        detail = t(
-                            "按下系统返回键或侧滑返回可弹出安全退出确认对话框。",
-                            "端末の戻る操作でゲーム終了確認ダイアログを表示します。",
-                            "Opens the quit confirmation dialog cleanly without abruptly closing the game."
-                        )
+                        animation = TouchGestureAnimation.SYSTEM_BACK,
+                        action = t("退出", "終了", "Quit"),
+                        gesture = t("系统返回", "戻る", "Back")
                     )
                 )
             )
@@ -260,72 +253,37 @@ object TouchControlsGuide {
             TouchGuideEngine.SYSTEM_4 -> TouchGuideSection(
                 engine = engine,
                 tabLabel = "System 4",
-                subtitle = t(
-                    "适用于《兰斯 01/02/03/06/战国兰斯/08/09/10》《多娜多娜》《夏娃年代记》等 System 4 作品",
-                    "『ランス01〜10』『ドーナドーナ』『イブニクル』などの System 4 作品向け",
-                    "For System 4 titles such as Rance 01–10, Dohna Dohna, and Evenicle"
-                ),
-                tipTitle = t("常用操作提示", "操作のヒント", "Quick Tip"),
-                tipBody = t(
-                    "在 System 4（Android）中，双指轻点为右键、双指上下滑为滚轮，点按画面外黑边会显示或隐藏「Ctrl 快进键」；也可在悬浮窗开启「虚拟手柄」放置独立右键与滚轮按钮。",
-                    "Android 版 System 4 では2本指タップが右クリック、2本指スワイプがホイール、黒帯タップで「Ctrl早送り」の表示切替になります。フローティングメニューから仮想パッドも利用可能です。",
-                    "In System 4 on Android, two-finger tap is Right-Click, two-finger vertical swipe scrolls the wheel, and tapping the black edges toggles the Ctrl Skip button."
-                ),
                 items = listOf(
                     TouchControlMapping(
-                        gesture = t("单指点击 / 拖动", "1本指タップ / ドラッグ", "1-Finger Tap / Drag"),
-                        replaces = t("鼠标左键 / 移动光标", "左クリック / カーソル移動", "Left Click / Move Cursor"),
-                        detail = t(
-                            "点击按钮、卡牌或选项；拖动可操作滚动条与拖拽界面；播放过场影片时按住屏幕约 1 秒可跳过。",
-                            "ボタンや選択肢を決定します。ドラッグでスクロールや移動、ムービー再生中は約1秒長押しでスキップできます。",
-                            "Tap buttons, cards, or choices; drag sliders and UI elements; hold for ~1 second during movies to skip."
-                        )
+                        animation = TouchGestureAnimation.TAP_AND_DRAG,
+                        action = t("左键", "左クリック", "Left Click"),
+                        gesture = t("单指点拖", "1本指", "1-Finger")
                     ),
                     TouchControlMapping(
-                        gesture = t("双指点击", "2本指タップ", "2-Finger Tap"),
-                        replaces = t("鼠标右键 / 取消 / 隐藏对话", "右クリック / キャンセル / 枠消し", "Right Click / Cancel / Menu"),
-                        detail = t(
-                            "双指同时轻点屏幕（避免大幅滑动）即可触发右键，用于返回上一级、打开右键菜单或隐藏文本框。",
-                            "2本指で軽くタップすると右クリックになり、キャンセル・メニュー表示・メッセージ枠非表示に使えます。",
-                            "Tap with two fingers (without swiping) to trigger right-click for back/cancel, context menus, or hiding text."
-                        ),
+                        animation = TouchGestureAnimation.TWO_FINGER_TAP,
+                        action = t("右键", "右クリック", "Right Click"),
+                        gesture = t("双指轻点", "2本指タップ", "2-Finger Tap"),
                         emphasized = true
                     ),
                     TouchControlMapping(
-                        gesture = t("双指上下滑动", "2本指で上下スワイプ", "2-Finger Vertical Swipe"),
-                        replaces = t("鼠标滚轮上 / 下", "マウスホイール上下", "Mouse Wheel Up / Down"),
-                        detail = t(
-                            "打开并浏览历史对话记录（Backlog），或滚动较长的列表界面。",
-                            "バックログ（会話履歴）の表示・スクロールやリストの移動に使用します。",
-                            "Scrolls the backlog (dialogue history) and scrollable lists."
-                        )
+                        animation = TouchGestureAnimation.TWO_FINGER_SWIPE,
+                        action = t("滚轮", "ホイール", "Scroll"),
+                        gesture = t("双指滑动", "2本指スワイプ", "2-Finger Swipe")
                     ),
                     TouchControlMapping(
-                        gesture = t("点击画面外黑边", "画面外の黒帯をタップ", "Tap Black Screen Edges"),
-                        replaces = t("显示 / 隐藏 Ctrl 快进键", "Ctrl早送りボタンの表示切替", "Toggle Ctrl Skip Button"),
-                        detail = t(
-                            "点按画面两侧的黑边区域，可一键唤出或隐藏屏幕顶部的「Ctrl 快进」悬浮按钮。",
-                            "ゲーム画面外の黒帯をタップすると、画面上の「Ctrl早送り」ボタンの表示/非表示を切り替えられます。",
-                            "Tapping outside the game viewport toggles the on-screen Ctrl Skip pill."
-                        )
+                        animation = TouchGestureAnimation.BLACK_EDGE_CTRL,
+                        action = t("Ctrl 快进", "Ctrl早送り", "Ctrl Skip"),
+                        gesture = t("点击黑边", "黒帯タップ", "Tap Edge")
                     ),
                     TouchControlMapping(
-                        gesture = t("Ctrl 快进键 / 悬浮图标", "Ctrl早送り / 浮遊アイコン", "Ctrl Pill / Floating Icon"),
-                        replaces = t("按住 Ctrl 快进 / 游戏倍速 / 虚拟手柄", "Ctrl長押し早送り / 倍速 / 仮想パッド", "Hold Ctrl Skip / Speed / Virtual Pad"),
-                        detail = t(
-                            "点按「Ctrl 快进」按钮可锁定或解除快进；点击左上角悬浮图标可调整倍速、字体大小或开启「虚拟手柄」。",
-                            "「Ctrl早送り」でスキップを切替でき、左上の浮遊アイコンから倍速・文字サイズ・仮想パッドを開けます。",
-                            "Tap the Ctrl pill to toggle fast-forward, or open the floating icon for Game Speed, Font Scale, and Virtual Pad."
-                        )
+                        animation = TouchGestureAnimation.FLOATING_TOOLS,
+                        action = t("虚拟手柄", "仮想パッド", "Virtual Pad"),
+                        gesture = t("悬浮图标", "浮遊アイコン", "Floating Icon")
                     ),
                     TouchControlMapping(
-                        gesture = t("系统返回键", "戻るボタン / 戻るジェスチャー", "Android Back"),
-                        replaces = t("退出确认对话框", "終了確認ダイアログ", "Quit Confirmation"),
-                        detail = t(
-                            "按下返回键可安全弹出退出确认提示，防止误触退出丢失进度。",
-                            "戻る操作で終了確認ダイアログを表示し、誤終了を防ぎます。",
-                            "Prompts before exiting so you do not lose unsaved progress."
-                        )
+                        animation = TouchGestureAnimation.SYSTEM_BACK,
+                        action = t("退出", "終了", "Quit"),
+                        gesture = t("系统返回", "戻る", "Back")
                     )
                 )
             )
@@ -333,55 +291,28 @@ object TouchControlsGuide {
             TouchGuideEngine.LEGACY_SYSTEM_3 -> TouchGuideSection(
                 engine = engine,
                 tabLabel = "System 1–3",
-                subtitle = t(
-                    "适用于《兰斯 1/2/3（原版）》《斗神都市》《人鱼 -萝子-》《D.P.S.》等早期 System 1–3 作品",
-                    "『ランス1〜3（旧版）』『闘神都市』『人魚 -蘿子-』『D.P.S.』などの System 1–3 作品向け",
-                    "For classic System 1–3 titles such as Rance 1–3, Toushin Toshi, Ningyo, and D.P.S."
-                ),
-                tipTitle = t("早期作品触屏说明", "初期作品のタッチ操作", "Classic Engine Tip"),
-                tipBody = t(
-                    "System 1–3 原生支持纯触屏操控：单指确认、双指或点击黑边取消，界面干净无需额外虚拟按键。",
-                    "System 1〜3 はネイティブタッチ操作に対応しており、1本指で決定、2本指または黒帯タップでキャンセルできます。",
-                    "System 1–3 uses direct native touch controls: single tap to confirm, two-finger tap or black-edge tap to cancel."
-                ),
                 items = listOf(
                     TouchControlMapping(
-                        gesture = t("单指点击", "1本指タップ", "1-Finger Tap"),
-                        replaces = t("鼠标左键 / Enter 确认", "左クリック / Enter 決定", "Left Click / Enter Confirm"),
-                        detail = t(
-                            "推进对话、确认指令或选择画面中的项目。",
-                            "メッセージ送りやコマンドの決定に使用します。",
-                            "Advances dialogue and confirms selections."
-                        )
+                        animation = TouchGestureAnimation.SINGLE_TAP,
+                        action = t("确认", "決定", "Confirm"),
+                        gesture = t("单指轻点", "1本指タップ", "1-Finger Tap")
                     ),
                     TouchControlMapping(
-                        gesture = t("双指点击", "2本指タップ", "2-Finger Tap"),
-                        replaces = t("鼠标右键 / Space 取消", "右クリック / Space キャンセル", "Right Click / Space Cancel"),
-                        detail = t(
-                            "取消当前操作或返回上一级菜单。",
-                            "操作のキャンセルや前のメニューへ戻る際に使用します。",
-                            "Cancels the current action or goes back to the previous menu."
-                        ),
+                        animation = TouchGestureAnimation.TWO_FINGER_TAP,
+                        action = t("右键", "右クリック", "Right Click"),
+                        gesture = t("双指轻点", "2本指タップ", "2-Finger Tap"),
                         emphasized = true
                     ),
                     TouchControlMapping(
-                        gesture = t("点击画面外黑边", "画面外の黒帯をタップ", "Tap Black Screen Edges"),
-                        replaces = t("鼠标右键 / Space 取消", "右クリック / Space キャンセル", "Right Click / Space Cancel"),
-                        detail = t(
-                            "在宽屏设备上直接点击左右黑边即可单手触发取消 / 右键。",
-                            "画面左右の黒帯をタップして片手で右クリック/キャンセルできます。",
-                            "Tap the letterbox black bars on either side for quick one-handed right-click/cancel."
-                        ),
+                        animation = TouchGestureAnimation.BLACK_EDGE_RIGHT,
+                        action = t("右键", "右クリック", "Right Click"),
+                        gesture = t("点击黑边", "黒帯タップ", "Tap Edge"),
                         emphasized = true
                     ),
                     TouchControlMapping(
-                        gesture = t("系统返回键", "戻るボタン / 戻るジェスチャー", "Android Back"),
-                        replaces = t("退出游戏确认", "ゲーム終了確認", "Quit Game Dialog"),
-                        detail = t(
-                            "弹出退出游戏确认窗口。",
-                            "ゲームの終了確認ダイアログを表示します。",
-                            "Shows the quit confirmation dialog."
-                        )
+                        animation = TouchGestureAnimation.SYSTEM_BACK,
+                        action = t("退出", "終了", "Quit"),
+                        gesture = t("系统返回", "戻る", "Back")
                     )
                 )
             )
@@ -390,6 +321,11 @@ object TouchControlsGuide {
 
     fun dialogTitle(isZh: Boolean, isJa: Boolean): String =
         tr(isZh, isJa, "触屏操作说明", "タッチ操作ガイド", "Touch Controls Guide")
+
+    private fun isDarkColor(color: Int): Boolean {
+        val lum = 0.299 * Color.red(color) + 0.587 * Color.green(color) + 0.114 * Color.blue(color)
+        return lum < 128.0
+    }
 
     fun showDialog(
         activity: Activity,
@@ -404,7 +340,8 @@ object TouchControlsGuide {
         val locale = AppSettings.resolveLocale(activity)
         val isZh = locale.language.startsWith("zh")
         val isJa = locale.language.startsWith("ja")
-        val density = themedCtx.resources.displayMetrics.density
+        val dm = themedCtx.resources.displayMetrics
+        val density = dm.density
         fun dp(v: Int): Int = (v * density).toInt()
 
         val rawAccent = accentColor ?: UiKit.primaryColor(themedCtx)
@@ -416,24 +353,37 @@ object TouchControlsGuide {
         val cardTonalBg = UiKit.btnTonalColor(themedCtx)
         val outlineColor = themedCtx.getColor(R.color.ui_outline)
         val dividerColor = themedCtx.getColor(R.color.ui_divider)
+        val isDark = isDarkColor(surfaceBg)
+
+        val screenHeightDp = dm.heightPixels / density
+        val compactHeight = screenHeightDp < 460f
+        val stageHeightPx = dp(if (compactHeight) 142 else 192)
 
         var selectedEngine = initialEngine ?: TouchGuideEngine.SYSTEM_35
+        var currentPage = 0
+        var pageCount = 0
+
         val engines = listOf(
             TouchGuideEngine.SYSTEM_35,
             TouchGuideEngine.SYSTEM_4,
             TouchGuideEngine.LEGACY_SYSTEM_3
         )
 
+        val outerScroll = ScrollView(themedCtx).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+        }
         val root = LinearLayout(themedCtx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(4))
+            setPadding(dp(16), dp(8), dp(16), dp(6))
         }
+        outerScroll.addView(root)
 
-        // Segmented engine switcher row
+        // Compact segmented engine switcher
         val tabBar = LinearLayout(themedCtx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(4), dp(4), dp(4))
+            setPadding(dp(3), dp(3), dp(3), dp(3))
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
                 setColor(cardTonalBg)
@@ -443,25 +393,86 @@ object TouchControlsGuide {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                bottomMargin = dp(10)
+                bottomMargin = dp(if (compactHeight) 10 else 14)
             }
         }
         root.addView(tabBar)
 
-        val scroll = ScrollView(themedCtx).apply {
-            isVerticalScrollBarEnabled = true
+        // Swipeable multi-page hero pager
+        lateinit var updateNavControls: () -> Unit
+        val pager = GestureSnapPager(themedCtx) { pageIdx ->
+            if (currentPage != pageIdx) {
+                currentPage = pageIdx
+                updateNavControls()
+            }
+        }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
-        val contentHost = LinearLayout(themedCtx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(2), 0, dp(6))
-        }
-        scroll.addView(contentHost)
-        root.addView(scroll)
+        root.addView(pager)
 
+        // Minimalist bottom navigation bar: ‹  [dots]  ›
+        val navRow = LinearLayout(themedCtx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(if (compactHeight) 8 else 12)
+                bottomMargin = dp(2)
+            }
+        }
+
+        fun makeNavButton(symbol: String, onTap: () -> Unit): TextView = TextView(themedCtx).apply {
+            text = symbol
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setTextColor(textPrimary)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(cardTonalBg)
+            }
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
+            setOnClickListener { onTap() }
+        }
+
+        val prevBtn = makeNavButton("‹") {
+            if (currentPage > 0) {
+                currentPage -= 1
+                pager.scrollToPage(currentPage, animated = true)
+                updateNavControls()
+            }
+        }
+        val dotsRow = LinearLayout(themedCtx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = dp(14)
+                marginEnd = dp(14)
+            }
+        }
+        val nextBtn = makeNavButton("›") {
+            if (currentPage < pageCount - 1) {
+                currentPage += 1
+                pager.scrollToPage(currentPage, animated = true)
+                updateNavControls()
+            }
+        }
+        navRow.addView(prevBtn)
+        navRow.addView(dotsRow)
+        navRow.addView(nextBtn)
+        root.addView(navRow)
+
+        val dotViews = mutableListOf<View>()
+        val stageViews = mutableListOf<TouchGestureAnimationView>()
         val tabViews = mutableMapOf<TouchGuideEngine, TextView>()
 
         fun styleTabs() {
@@ -476,142 +487,139 @@ object TouchControlsGuide {
             }
         }
 
-        fun renderSection() {
-            contentHost.removeAllViews()
-            val section = sectionFor(selectedEngine, isZh, isJa)
+        updateNavControls = {
+            prevBtn.isEnabled = currentPage > 0
+            prevBtn.alpha = if (currentPage > 0) 1f else 0.28f
+            nextBtn.isEnabled = currentPage < pageCount - 1
+            nextBtn.alpha = if (currentPage < pageCount - 1) 1f else 0.28f
 
-            val subtitleTv = TextView(themedCtx).apply {
-                text = section.subtitle
-                setTextColor(textSecondary)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                setLineSpacing(dp(2).toFloat(), 1f)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = dp(10)
+            for ((idx, stage) in stageViews.withIndex()) {
+                stage.setPageActive(idx == currentPage)
+            }
+
+            for ((idx, dot) in dotViews.withIndex()) {
+                val active = (idx == currentPage)
+                val lp = dot.layoutParams as LinearLayout.LayoutParams
+                lp.width = dp(if (active) 20 else 6)
+                lp.height = dp(6)
+                dot.layoutParams = lp
+                dot.background = GradientDrawable().apply {
+                    cornerRadius = dp(3).toFloat()
+                    setColor(if (active) accent else UiKit.withAlpha(textSecondary, 72))
                 }
             }
-            contentHost.addView(subtitleTv)
+        }
 
-            // Tip banner (prominently explains effortless right-click alternatives)
-            val tipCard = LinearLayout(themedCtx).apply {
+        fun buildPage(item: TouchControlMapping): View {
+            val pageWrap = LinearLayout(themedCtx).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(12), dp(10), dp(12), dp(10))
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(dp(2), 0, dp(2), 0)
+            }
+
+            val card = LinearLayout(themedCtx).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(dp(12), dp(12), dp(12), dp(if (compactHeight) 12 else 18))
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(12).toFloat()
-                    setColor(UiKit.withAlpha(accent, 24))
-                    setStroke(dp(1).coerceAtLeast(1), UiKit.withAlpha(accent, 90))
-                }
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = dp(12)
-                }
-            }
-            tipCard.addView(TextView(themedCtx).apply {
-                text = section.tipTitle
-                setTextColor(accent)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                setTypeface(null, Typeface.BOLD)
-            })
-            tipCard.addView(TextView(themedCtx).apply {
-                text = section.tipBody
-                setTextColor(textPrimary)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                setLineSpacing(dp(2).toFloat(), 1f)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    topMargin = dp(4)
-                }
-            })
-            contentHost.addView(tipCard)
-
-            // Column header hint
-            val headerRow = LinearLayout(themedCtx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(dp(4), 0, dp(4), dp(6))
-            }
-            headerRow.addView(TextView(themedCtx).apply {
-                text = tr(isZh, isJa, "触屏手势 → 替代的基础操作", "タッチ操作 → 対応する基本操作", "Touch Gesture → Basic PC Action")
-                setTextColor(textSecondary)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                setTypeface(null, Typeface.BOLD)
-            })
-            contentHost.addView(headerRow)
-
-            // Mapping cards
-            for ((index, item) in section.items.withIndex()) {
-                val card = LinearLayout(themedCtx).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(12), dp(10), dp(12), dp(10))
-                    background = GradientDrawable().apply {
-                        cornerRadius = dp(12).toFloat()
-                        setColor(if (item.emphasized) UiKit.withAlpha(accent, 16) else surfaceBg)
-                        setStroke(
-                            dp(1).coerceAtLeast(1),
-                            if (item.emphasized) UiKit.withAlpha(accent, 110) else outlineColor
-                        )
-                    }
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply {
-                        if (index > 0) topMargin = dp(8)
-                    }
-                }
-
-                val gesturePill = TextView(themedCtx).apply {
-                    text = item.gesture
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(if (item.emphasized) onAccent else accent)
-                    setPadding(dp(9), dp(3), dp(9), dp(3))
-                    background = GradientDrawable().apply {
-                        cornerRadius = dp(8).toFloat()
-                        setColor(if (item.emphasized) accent else UiKit.withAlpha(accent, 28))
-                    }
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    cornerRadius = dp(20).toFloat()
+                    setColor(if (item.emphasized) UiKit.withAlpha(accent, if (isDark) 24 else 14) else surfaceBg)
+                    setStroke(
+                        dp(1).coerceAtLeast(1),
+                        if (item.emphasized) UiKit.withAlpha(accent, if (isDark) 115 else 95) else outlineColor
                     )
                 }
-                card.addView(gesturePill)
-
-                val replacesTv = TextView(themedCtx).apply {
-                    text = "→  ${item.replaces}"
-                    setTextColor(textPrimary)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                    setTypeface(null, Typeface.BOLD)
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply {
-                        topMargin = dp(6)
-                    }
-                }
-                card.addView(replacesTv)
-
-                val detailTv = TextView(themedCtx).apply {
-                    text = item.detail
-                    setTextColor(textSecondary)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                    setLineSpacing(dp(2).toFloat(), 1f)
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply {
-                        topMargin = dp(4)
-                    }
-                }
-                card.addView(detailTv)
-                contentHost.addView(card)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
             }
 
-            scroll.post { scroll.scrollTo(0, 0) }
+            val stageView = TouchGestureAnimationView(
+                context = themedCtx,
+                kind = item.animation,
+                accentColor = accent,
+                isDark = isDark
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    stageHeightPx
+                )
+            }
+            stageViews.add(stageView)
+            card.addView(stageView)
+
+            val actionTv = TextView(themedCtx).apply {
+                text = item.action
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(textPrimary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, if (compactHeight) 16f else 18f)
+                setTypeface(null, Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = dp(if (compactHeight) 10 else 16)
+                }
+            }
+            card.addView(actionTv)
+
+            val gesturePill = TextView(themedCtx).apply {
+                text = item.gesture
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(if (item.emphasized) accent else textSecondary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTypeface(null, if (item.emphasized) Typeface.BOLD else Typeface.NORMAL)
+                setPadding(dp(12), dp(4), dp(12), dp(4))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(100).toFloat()
+                    setColor(if (item.emphasized) UiKit.withAlpha(accent, if (isDark) 42 else 28) else cardTonalBg)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = dp(if (compactHeight) 6 else 8)
+                }
+            }
+            card.addView(gesturePill)
+
+            pageWrap.addView(card)
+            return pageWrap
+        }
+
+        fun renderSection() {
+            val section = sectionFor(selectedEngine, isZh, isJa)
+            currentPage = 0
+            pageCount = section.items.size
+            stageViews.clear()
+            pager.setPages(section.items.map { buildPage(it) })
+
+            dotsRow.removeAllViews()
+            dotViews.clear()
+            for (idx in section.items.indices) {
+                val dot = View(themedCtx).apply {
+                    isClickable = true
+                    isFocusable = true
+                    layoutParams = LinearLayout.LayoutParams(dp(6), dp(6)).apply {
+                        if (idx > 0) marginStart = dp(6)
+                    }
+                    setOnClickListener {
+                        if (currentPage != idx) {
+                            currentPage = idx
+                            pager.scrollToPage(idx, animated = true)
+                            updateNavControls()
+                        }
+                    }
+                }
+                dotViews.add(dot)
+                dotsRow.addView(dot)
+            }
+            updateNavControls()
         }
 
         for (eng in engines) {
@@ -620,7 +628,7 @@ object TouchControlsGuide {
                 text = sec.tabLabel
                 gravity = Gravity.CENTER
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                setPadding(dp(8), dp(8), dp(8), dp(8))
+                setPadding(dp(6), dp(7), dp(6), dp(7))
                 isClickable = true
                 isFocusable = true
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -641,11 +649,698 @@ object TouchControlsGuide {
 
         val dialog = AlertDialog.Builder(themedCtx)
             .setTitle(dialogTitle(isZh, isJa))
-            .setView(root)
+            .setView(outerScroll)
             .setPositiveButton(R.string.ok, null)
             .show()
         UiKit.tintAlertDialog(dialog, rawAccent)
+        dialog.window?.let { win ->
+            val maxDialogWidth = dp(480)
+            val targetWidth = min((dm.widthPixels * 0.92f).toInt(), maxDialogWidth)
+            win.setLayout(targetWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
         onDialogCreated?.invoke(dialog)
         return dialog
+    }
+}
+
+@SuppressLint("ViewConstructor")
+private class GestureSnapPager(
+    context: Context,
+    private val onPageSelected: (Int) -> Unit
+) : HorizontalScrollView(context) {
+
+    private val track = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+    }
+    private val minFlingVelocity = ViewConfiguration.get(context).scaledMinimumFlingVelocity
+    private var velocityTracker: VelocityTracker? = null
+    private var activePage = 0
+    private var downScrollX = 0
+
+    init {
+        isHorizontalScrollBarEnabled = false
+        overScrollMode = OVER_SCROLL_NEVER
+        addView(
+            track,
+            LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+    }
+
+    fun setPages(pages: List<View>) {
+        track.removeAllViews()
+        activePage = 0
+        val pageWidth = width
+        for (page in pages) {
+            val lp = LinearLayout.LayoutParams(
+                if (pageWidth > 0) pageWidth else ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            track.addView(page, lp)
+        }
+        scrollTo(0, 0)
+        requestLayout()
+    }
+
+    fun scrollToPage(index: Int, animated: Boolean) {
+        val count = track.childCount
+        if (count == 0) return
+        val clamped = index.coerceIn(0, count - 1)
+        activePage = clamped
+        val targetX = clamped * width
+        if (animated) {
+            smoothScrollTo(targetX, 0)
+        } else {
+            scrollTo(targetX, 0)
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val availWidth = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
+        if (availWidth > 0) {
+            for (i in 0 until track.childCount) {
+                val child = track.getChildAt(i)
+                val lp = child.layoutParams
+                if (lp.width != availWidth) {
+                    lp.width = availWidth
+                    child.layoutParams = lp
+                }
+            }
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && w != oldw) {
+            post { scrollTo(activePage * w, 0) }
+        }
+    }
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            downScrollX = scrollX
+        }
+        return super.onInterceptTouchEvent(ev)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(ev: MotionEvent): Boolean {
+        val count = track.childCount
+        if (count <= 1 || width <= 0) return super.onTouchEvent(ev)
+
+        if (velocityTracker == null) {
+            velocityTracker = VelocityTracker.obtain()
+        }
+        velocityTracker?.addMovement(ev)
+
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downScrollX = scrollX
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                velocityTracker?.computeCurrentVelocity(1000)
+                val vx = velocityTracker?.xVelocity ?: 0f
+                velocityTracker?.recycle()
+                velocityTracker = null
+
+                val handled = super.onTouchEvent(ev)
+                val pageW = width
+                val basePage = (downScrollX.toFloat() / pageW).roundToInt().coerceIn(0, count - 1)
+                val deltaX = scrollX - downScrollX
+                val target = when {
+                    abs(vx) >= minFlingVelocity * 1.4f -> if (vx < 0f) basePage + 1 else basePage - 1
+                    abs(deltaX) > pageW * 0.22f -> if (deltaX > 0) basePage + 1 else basePage - 1
+                    else -> (scrollX.toFloat() / pageW).roundToInt()
+                }.coerceIn(0, count - 1)
+
+                activePage = target
+                smoothScrollTo(target * pageW, 0)
+                onPageSelected(target)
+                return handled || true
+            }
+        }
+        return super.onTouchEvent(ev)
+    }
+
+    override fun fling(velocityX: Int) {
+        // Handled cleanly by snap-to-page on ACTION_UP
+    }
+
+    override fun onDetachedFromWindow() {
+        velocityTracker?.recycle()
+        velocityTracker = null
+        super.onDetachedFromWindow()
+    }
+}
+
+private class TouchGestureAnimationView(
+    context: Context,
+    private val kind: TouchGestureAnimation,
+    private val accentColor: Int,
+    private val isDark: Boolean
+) : View(context) {
+
+    private var phase: Float = kind.staticPhase
+    private var animator: ValueAnimator? = null
+    private var pageActive: Boolean = false
+
+    fun setPageActive(active: Boolean) {
+        if (pageActive == active) return
+        pageActive = active
+        if (active && isAttachedToWindow && visibility == VISIBLE) {
+            phase = if (ValueAnimator.areAnimatorsEnabled()) 0f else kind.staticPhase
+            startAnim()
+        } else {
+            stopAnim()
+            phase = kind.staticPhase
+            invalidate()
+        }
+    }
+
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val dashedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+    }
+
+    private var cachedDashUnit = -1f
+    private val stageRect = RectF()
+    private val screenRect = RectF()
+    private val innerRect = RectF()
+    private val tmpRect = RectF()
+    private val subRect = RectF()
+    private val clipPath = Path()
+    private val tmpPath = Path()
+
+    private val stageBg = if (isDark) Color.parseColor("#11141B") else Color.parseColor("#ECEFF6")
+    private val screenFill = if (isDark) Color.parseColor("#1C212F") else Color.parseColor("#FFFFFF")
+    private val screenBorder = if (isDark) Color.argb(46, 255, 255, 255) else Color.argb(28, 20, 26, 42)
+    private val blackBarColor = if (isDark) Color.parseColor("#07090D") else Color.parseColor("#1E2330")
+    private val subtleUi = if (isDark) Color.argb(38, 255, 255, 255) else Color.argb(30, 24, 32, 54)
+    private val subtleUiStrong = if (isDark) Color.argb(80, 255, 255, 255) else Color.argb(66, 24, 32, 54)
+    private val mouseOutline = if (isDark) Color.argb(150, 232, 236, 246) else Color.argb(150, 44, 52, 74)
+    private val mouseBg = if (isDark) Color.argb(215, 22, 26, 36) else Color.argb(235, 255, 255, 255)
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        startAnim()
+    }
+
+    override fun onDetachedFromWindow() {
+        stopAnim()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility == VISIBLE && isAttachedToWindow) {
+            startAnim()
+        } else {
+            stopAnim()
+        }
+    }
+
+    private fun startAnim() {
+        if (!pageActive || !ValueAnimator.areAnimatorsEnabled()) {
+            phase = kind.staticPhase
+            invalidate()
+            return
+        }
+        if (animator?.isRunning == true) return
+        animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 2600L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener { va ->
+                phase = va.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    private fun stopAnim() {
+        animator?.cancel()
+        animator = null
+    }
+
+    private fun clamp01(v: Float): Float = v.coerceIn(0f, 1f)
+    private fun seg(t: Float, start: Float, end: Float): Float =
+        if (end <= start) 0f else clamp01((t - start) / (end - start))
+    private fun easeOut(x: Float): Float = 1f - (1f - clamp01(x)).pow(3)
+    private fun easeInOut(x: Float): Float {
+        val c = clamp01(x)
+        return if (c < 0.5f) 4f * c * c * c else 1f - (-2f * c + 2f).pow(3) / 2f
+    }
+    private fun pulse(t: Float, start: Float, end: Float): Float {
+        val s = seg(t, start, end)
+        return if (s <= 0f || s >= 1f) 0f else sin(s * PI.toFloat())
+    }
+    private fun withAlpha(color: Int, alphaFraction: Float): Int =
+        Color.argb((clamp01(alphaFraction) * 255f).toInt(), Color.red(color), Color.green(color), Color.blue(color))
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        // Unified visual scale so Hero stages stay crisp and balanced across all screen sizes
+        val u = min(w / 180f, h / 112f)
+        if (abs(cachedDashUnit - u) > 0.05f) {
+            cachedDashUnit = u
+            dashedPaint.pathEffect = DashPathEffect(floatArrayOf(3.2f * u, 3.2f * u), 0f)
+        }
+
+        stageRect.set(0f, 0f, w, h)
+        fillPaint.color = stageBg
+        canvas.drawRoundRect(stageRect, 14f * u, 14f * u, fillPaint)
+
+        // Centered 16:10 miniature device screen inside the Hero Stage
+        val targetW = min(w * 0.84f, h * 0.78f * 1.62f)
+        val targetH = targetW / 1.62f
+        val sx = (w - targetW) / 2f
+        val sy = (h - targetH) / 2f
+        screenRect.set(sx, sy, sx + targetW, sy + targetH)
+        val scrR = 9f * u
+        val t = phase
+
+        when (kind) {
+            TouchGestureAnimation.TAP_AND_DRAG -> drawTapAndDrag(canvas, scrR, u, t)
+            TouchGestureAnimation.SINGLE_TAP -> drawSingleTap(canvas, scrR, u, t)
+            TouchGestureAnimation.TWO_FINGER_TAP -> drawTwoFingerTap(canvas, scrR, u, t)
+            TouchGestureAnimation.BLACK_EDGE_RIGHT -> drawBlackEdgeRight(canvas, scrR, u, t)
+            TouchGestureAnimation.BLACK_EDGE_CTRL -> drawBlackEdgeCtrl(canvas, scrR, u, t)
+            TouchGestureAnimation.TWO_FINGER_SWIPE -> drawTwoFingerSwipe(canvas, scrR, u, t)
+            TouchGestureAnimation.THREE_FINGER_TAP -> drawThreeFingerTap(canvas, scrR, u, t)
+            TouchGestureAnimation.FLOATING_TOOLS -> drawFloatingTools(canvas, scrR, u, t)
+            TouchGestureAnimation.SYSTEM_BACK -> drawSystemBack(canvas, scrR, u, t)
+        }
+    }
+
+    private fun drawStandardScreen(canvas: Canvas, scrR: Float, u: Float, drawDialogHint: Boolean = true) {
+        fillPaint.color = screenFill
+        canvas.drawRoundRect(screenRect, scrR, scrR, fillPaint)
+        if (drawDialogHint) {
+            tmpRect.set(
+                screenRect.left + screenRect.width() * 0.08f,
+                screenRect.bottom - screenRect.height() * 0.24f,
+                screenRect.right - screenRect.width() * 0.08f,
+                screenRect.bottom - screenRect.height() * 0.08f
+            )
+            fillPaint.color = subtleUi
+            canvas.drawRoundRect(tmpRect, 3.2f * u, 3.2f * u, fillPaint)
+        }
+        strokePaint.color = screenBorder
+        strokePaint.strokeWidth = 1f * u
+        canvas.drawRoundRect(screenRect, scrR, scrR, strokePaint)
+    }
+
+    private fun drawLetterboxScreen(canvas: Canvas, scrR: Float, u: Float, barGlow: Float): RectF {
+        fillPaint.color = blackBarColor
+        canvas.drawRoundRect(screenRect, scrR, scrR, fillPaint)
+
+        val barW = screenRect.width() * 0.22f
+        innerRect.set(screenRect.left + barW, screenRect.top + 1f * u, screenRect.right - barW, screenRect.bottom - 1f * u)
+        fillPaint.color = screenFill
+        canvas.drawRect(innerRect, fillPaint)
+
+        tmpRect.set(
+            innerRect.left + innerRect.width() * 0.10f,
+            innerRect.bottom - innerRect.height() * 0.25f,
+            innerRect.right - innerRect.width() * 0.10f,
+            innerRect.bottom - innerRect.height() * 0.09f
+        )
+        fillPaint.color = subtleUi
+        canvas.drawRoundRect(tmpRect, 2.8f * u, 2.8f * u, fillPaint)
+
+        if (barGlow > 0.01f) {
+            clipPath.reset()
+            clipPath.addRoundRect(screenRect, scrR, scrR, Path.Direction.CW)
+            canvas.save()
+            canvas.clipPath(clipPath)
+            tmpRect.set(innerRect.right, screenRect.top, screenRect.right, screenRect.bottom)
+            fillPaint.color = withAlpha(accentColor, 0.26f * barGlow)
+            canvas.drawRect(tmpRect, fillPaint)
+            canvas.restore()
+        }
+
+        strokePaint.color = screenBorder
+        strokePaint.strokeWidth = 1f * u
+        canvas.drawRoundRect(screenRect, scrR, scrR, strokePaint)
+        return innerRect
+    }
+
+    private fun drawFinger(canvas: Canvas, x: Float, y: Float, press: Float, ripple: Float, alpha: Float, u: Float) {
+        val a = clamp01(alpha)
+        if (a <= 0.01f) return
+        val p = clamp01(press)
+
+        if (ripple > 0.01f && ripple < 0.99f) {
+            val r = (7f + 16f * easeOut(ripple)) * u
+            val ra = a * 0.68f * (1f - ripple).pow(1.4f)
+            strokePaint.color = withAlpha(accentColor, ra)
+            strokePaint.strokeWidth = (1.8f - 0.9f * ripple) * u
+            canvas.drawCircle(x, y, r, strokePaint)
+        }
+
+        fillPaint.color = withAlpha(accentColor, a * (0.18f + 0.16f * p))
+        canvas.drawCircle(x, y, (11.2f - 1.2f * p) * u, fillPaint)
+
+        val coreR = (6f - 0.8f * p) * u
+        fillPaint.color = withAlpha(accentColor, a * 0.96f)
+        canvas.drawCircle(x, y, coreR, fillPaint)
+        strokePaint.color = withAlpha(Color.WHITE, a * 0.92f)
+        strokePaint.strokeWidth = 1.4f * u
+        canvas.drawCircle(x, y, coreR - 0.6f * u, strokePaint)
+    }
+
+    // highlight: 0=none, 1=left, 2=right, 3=wheel
+    private fun drawMicroMouse(canvas: Canvas, cx: Float, cy: Float, highlight: Int, intensity: Float, u: Float) {
+        val mw = 15f * u
+        val mh = 21.5f * u
+        val mr = 7f * u
+        val left = cx - mw / 2f
+        val top = cy - mh / 2f
+        tmpRect.set(left, top, left + mw, top + mh)
+
+        if (intensity > 0.05f) {
+            fillPaint.color = withAlpha(accentColor, 0.20f * intensity)
+            subRect.set(left - 2.2f * u, top - 2.2f * u, left + mw + 2.2f * u, top + mh + 2.2f * u)
+            canvas.drawRoundRect(subRect, mr + 2.2f * u, mr + 2.2f * u, fillPaint)
+        }
+
+        fillPaint.color = mouseBg
+        canvas.drawRoundRect(tmpRect, mr, mr, fillPaint)
+
+        clipPath.reset()
+        clipPath.addRoundRect(tmpRect, mr, mr, Path.Direction.CW)
+        canvas.save()
+        canvas.clipPath(clipPath)
+        val splitY = top + mh * 0.44f
+        if (highlight == 1) {
+            fillPaint.color = withAlpha(accentColor, 0.30f + 0.70f * intensity)
+            canvas.drawRect(left, top, cx, splitY, fillPaint)
+        } else if (highlight == 2) {
+            fillPaint.color = withAlpha(accentColor, 0.30f + 0.70f * intensity)
+            canvas.drawRect(cx, top, left + mw, splitY, fillPaint)
+        }
+        canvas.restore()
+
+        strokePaint.color = if (intensity > 0.2f) withAlpha(accentColor, 0.65f + 0.35f * intensity) else mouseOutline
+        strokePaint.strokeWidth = 1.2f * u
+        canvas.drawRoundRect(tmpRect, mr, mr, strokePaint)
+        canvas.drawLine(left + 0.5f * u, splitY, left + mw - 0.5f * u, splitY, strokePaint)
+        canvas.drawLine(cx, top + 0.5f * u, cx, splitY, strokePaint)
+
+        if (highlight == 3) {
+            val wheelH = 5.5f * u
+            val wheelW = 3f * u
+            fillPaint.color = withAlpha(accentColor, 0.45f + 0.55f * intensity)
+            subRect.set(cx - wheelW / 2f, top + 2.5f * u, cx + wheelW / 2f, top + 2.5f * u + wheelH)
+            canvas.drawRoundRect(subRect, 1.5f * u, 1.5f * u, fillPaint)
+        }
+    }
+
+    private fun drawTapAndDrag(canvas: Canvas, scrR: Float, u: Float, t: Float) {
+        drawStandardScreen(canvas, scrR, u)
+        val sx = screenRect.left + screenRect.width() * 0.26f
+        val sy = screenRect.top + screenRect.height() * 0.58f
+        val ex = screenRect.left + screenRect.width() * 0.66f
+        val ey = screenRect.top + screenRect.height() * 0.40f
+
+        val move = easeInOut(seg(t, 0.38f, 0.78f))
+        val fx = sx + (ex - sx) * move
+        val fy = sy + (ey - sy) * move - sin(move * PI.toFloat()) * screenRect.height() * 0.08f
+        val alpha = easeOut(seg(t, 0.0f, 0.10f)) * (1f - seg(t, 0.82f, 0.96f))
+        val press = if (t < 0.38f) pulse(t, 0.06f, 0.34f) else 0.75f * (1f - seg(t, 0.78f, 0.88f))
+        val ripple = seg(t, 0.14f, 0.40f)
+        val clickGlow = pulse(t, 0.12f, 0.42f)
+
+        if (move > 0.03f) {
+            dashedPaint.color = withAlpha(accentColor, 0.48f * alpha)
+            dashedPaint.strokeWidth = 2f * u
+            tmpPath.reset()
+            tmpPath.moveTo(sx, sy)
+            val mx = (sx + fx) / 2f
+            val my = (sy + fy) / 2f - sin(move * PI.toFloat()) * screenRect.height() * 0.06f
+            tmpPath.quadTo(mx, my, fx, fy)
+            canvas.drawPath(tmpPath, dashedPaint)
+        }
+
+        drawMicroMouse(canvas, screenRect.right - 15f * u, screenRect.top + 17f * u, 1, clickGlow, u)
+        drawFinger(canvas, fx, fy, press, ripple, alpha, u)
+    }
+
+    private fun drawSingleTap(canvas: Canvas, scrR: Float, u: Float, t: Float) {
+        drawStandardScreen(canvas, scrR, u, drawDialogHint = false)
+        val press = pulse(t, 0.10f, 0.42f)
+        val ripple = seg(t, 0.18f, 0.56f)
+        val alpha = easeOut(seg(t, 0.02f, 0.14f)) * (1f - seg(t, 0.72f, 0.90f))
+
+        val bw = screenRect.width() * 0.42f * (1f - 0.06f * press)
+        val bh = screenRect.height() * 0.24f * (1f - 0.06f * press)
+        val cx = screenRect.left + screenRect.width() * 0.44f
+        val cy = screenRect.top + screenRect.height() * 0.54f
+        tmpRect.set(cx - bw / 2f, cy - bh / 2f, cx + bw / 2f, cy + bh / 2f)
+        fillPaint.color = if (press > 0.1f) withAlpha(accentColor, 0.16f + 0.18f * press) else subtleUi
+        canvas.drawRoundRect(tmpRect, 5.5f * u, 5.5f * u, fillPaint)
+        strokePaint.color = if (press > 0.1f) withAlpha(accentColor, 0.65f * press) else screenBorder
+        strokePaint.strokeWidth = 1f * u
+        canvas.drawRoundRect(tmpRect, 5.5f * u, 5.5f * u, strokePaint)
+
+        drawMicroMouse(canvas, screenRect.right - 15f * u, screenRect.top + 17f * u, 1, press, u)
+        drawFinger(canvas, cx, cy, press, ripple, alpha, u)
+    }
+
+    private fun drawTwoFingerTap(canvas: Canvas, scrR: Float, u: Float, t: Float) {
+        drawStandardScreen(canvas, scrR, u)
+        val alpha = easeOut(seg(t, 0.02f, 0.12f)) * (1f - seg(t, 0.74f, 0.92f))
+        val p1 = pulse(t, 0.08f, 0.46f)
+        val p2 = pulse(t, 0.12f, 0.50f)
+        val r1 = seg(t, 0.16f, 0.56f)
+        val r2 = seg(t, 0.20f, 0.60f)
+        val glow = pulse(t, 0.16f, 0.60f)
+
+        val x1 = screenRect.left + screenRect.width() * 0.34f
+        val y1 = screenRect.top + screenRect.height() * 0.56f
+        val x2 = screenRect.left + screenRect.width() * 0.56f
+        val y2 = screenRect.top + screenRect.height() * 0.46f
+
+        drawMicroMouse(canvas, screenRect.right - 15f * u, screenRect.top + 17f * u, 2, glow, u)
+        drawFinger(canvas, x1, y1, p1, r1, alpha, u)
+        drawFinger(canvas, x2, y2, p2, r2, alpha, u)
+    }
+
+    private fun drawBlackEdgeRight(canvas: Canvas, scrR: Float, u: Float, t: Float) {
+        val glow = pulse(t, 0.16f, 0.60f)
+        val inner = drawLetterboxScreen(canvas, scrR, u, glow)
+        val alpha = easeOut(seg(t, 0.02f, 0.12f)) * (1f - seg(t, 0.74f, 0.92f))
+        val press = pulse(t, 0.10f, 0.46f)
+        val ripple = seg(t, 0.18f, 0.60f)
+
+        val fx = (inner.right + screenRect.right) / 2f
+        val fy = screenRect.centerY() + screenRect.height() * 0.04f
+
+        drawMicroMouse(canvas, inner.right - 14f * u, inner.top + 16f * u, 2, glow, u)
+        drawFinger(canvas, fx, fy, press, ripple, alpha, u)
+    }
+
+    private fun drawBlackEdgeCtrl(canvas: Canvas, scrR: Float, u: Float, t: Float) {
+        val tapGlow = pulse(t, 0.14f, 0.46f)
+        val inner = drawLetterboxScreen(canvas, scrR, u, tapGlow)
+        val alpha = easeOut(seg(t, 0.02f, 0.12f)) * (1f - seg(t, 0.64f, 0.80f))
+        val press = pulse(t, 0.08f, 0.40f)
+        val ripple = seg(t, 0.16f, 0.50f)
+
+        val pillVis = easeOut(seg(t, 0.22f, 0.38f)) * (1f - seg(t, 0.78f, 0.94f))
+        if (pillVis > 0.02f) {
+            val pw = 38f * u
+            val ph = 15f * u
+            val px = inner.left + 6.5f * u
+            val py = inner.top + 6.5f * u - (1f - pillVis) * 4f * u
+            tmpRect.set(px, py, px + pw, py + ph)
+            fillPaint.color = withAlpha(accentColor, 0.92f * pillVis)
+            canvas.drawRoundRect(tmpRect, ph / 2f, ph / 2f, fillPaint)
+            textPaint.color = withAlpha(Color.WHITE, pillVis)
+            textPaint.textSize = 8f * u
+            canvas.drawText("Ctrl ▸▸", tmpRect.centerX(), tmpRect.centerY() + 2.8f * u, textPaint)
+        }
+
+        val fx = (inner.right + screenRect.right) / 2f
+        val fy = screenRect.centerY() + screenRect.height() * 0.04f
+        drawFinger(canvas, fx, fy, press, ripple, alpha, u)
+    }
+
+    private fun drawTwoFingerSwipe(canvas: Canvas, scrR: Float, u: Float, t: Float) {
+        drawStandardScreen(canvas, scrR, u, drawDialogHint = false)
+
+        val up = easeInOut(seg(t, 0.14f, 0.48f))
+        val down = easeInOut(seg(t, 0.52f, 0.84f))
+        val travel = up - down
+        val alpha = easeOut(seg(t, 0.02f, 0.12f)) * (1f - seg(t, 0.86f, 0.97f))
+        val wheelGlow = maxOf(pulse(t, 0.14f, 0.48f), pulse(t, 0.52f, 0.84f))
+
+        clipPath.reset()
+        clipPath.addRoundRect(screenRect, scrR, scrR, Path.Direction.CW)
+        canvas.save()
+        canvas.clipPath(clipPath)
+        val scrollOffset = -travel * 15f * u
+        for (i in 0..4) {
+            val rowY = screenRect.top + (11f + i * 14f) * u + scrollOffset
+            val barW = screenRect.width() * (if (i % 2 == 0) 0.54f else 0.40f)
+            tmpRect.set(screenRect.left + 11f * u, rowY, screenRect.left + 11f * u + barW, rowY + 5.4f * u)
+            fillPaint.color = if (i == 2) withAlpha(accentColor, 0.26f) else subtleUi
+            canvas.drawRoundRect(tmpRect, 2.7f * u, 2.7f * u, fillPaint)
+        }
+        canvas.restore()
+
+        val yStart = screenRect.top + screenRect.height() * 0.68f
+        val yEnd = screenRect.top + screenRect.height() * 0.30f
+        val fy = yStart + (yEnd - yStart) * travel
+        val cx = screenRect.left + screenRect.width() * 0.45f
+        val dx = 12f * u
+
+        strokePaint.color = withAlpha(accentColor, 0.32f * alpha)
+        strokePaint.strokeWidth = 1.7f * u
+        canvas.drawLine(cx - dx, yStart, cx - dx, fy, strokePaint)
+        canvas.drawLine(cx + dx, yStart, cx + dx, fy, strokePaint)
+
+        drawMicroMouse(canvas, screenRect.right - 15f * u, screenRect.top + 17f * u, 3, wheelGlow, u)
+        drawFinger(canvas, cx - dx, fy, 0.7f, 0f, alpha, u)
+        drawFinger(canvas, cx + dx, fy, 0.7f, 0f, alpha, u)
+    }
+
+    private fun drawThreeFingerTap(canvas: Canvas, scrR: Float, u: Float, t: Float) {
+        drawStandardScreen(canvas, scrR, u, drawDialogHint = false)
+        val alpha = easeOut(seg(t, 0.02f, 0.12f)) * (1f - seg(t, 0.76f, 0.92f))
+        val press = pulse(t, 0.08f, 0.38f)
+        val ripple = seg(t, 0.16f, 0.48f)
+
+        val x1 = screenRect.left + screenRect.width() * 0.20f
+        val y1 = screenRect.top + screenRect.height() * 0.60f
+        val x2 = screenRect.left + screenRect.width() * 0.34f
+        val y2 = screenRect.top + screenRect.height() * 0.46f
+        val x3 = screenRect.left + screenRect.width() * 0.48f
+        val y3 = screenRect.top + screenRect.height() * 0.58f
+
+        val menuVis = easeOut(seg(t, 0.24f, 0.42f)) * (1f - seg(t, 0.78f, 0.94f))
+        if (menuVis > 0.02f) {
+            val mw = 38f * u * (0.82f + 0.18f * menuVis)
+            val mh = 38f * u * (0.82f + 0.18f * menuVis)
+            val mx = screenRect.right - 26f * u
+            val my = screenRect.centerY()
+            tmpRect.set(mx - mw / 2f, my - mh / 2f, mx + mw / 2f, my + mh / 2f)
+            fillPaint.color = withAlpha(mouseBg, menuVis)
+            canvas.drawRoundRect(tmpRect, 6.5f * u, 6.5f * u, fillPaint)
+            strokePaint.color = withAlpha(accentColor, 0.72f * menuVis)
+            strokePaint.strokeWidth = 1.2f * u
+            canvas.drawRoundRect(tmpRect, 6.5f * u, 6.5f * u, strokePaint)
+
+            for (i in 0..2) {
+                val ly = tmpRect.top + (9f + i * 10f) * u
+                fillPaint.color = if (i == 0) withAlpha(accentColor, 0.85f * menuVis) else withAlpha(subtleUiStrong, menuVis)
+                subRect.set(tmpRect.left + 6f * u, ly, tmpRect.right - (if (i == 1) 10.5f else 6f) * u, ly + 3.6f * u)
+                canvas.drawRoundRect(subRect, 1.8f * u, 1.8f * u, fillPaint)
+            }
+        }
+
+        drawFinger(canvas, x1, y1, press, ripple, alpha, u)
+        drawFinger(canvas, x2, y2, press, ripple, alpha, u)
+        drawFinger(canvas, x3, y3, press, ripple, alpha, u)
+    }
+
+    private fun drawFloatingTools(canvas: Canvas, scrR: Float, u: Float, t: Float) {
+        drawStandardScreen(canvas, scrR, u, drawDialogHint = false)
+
+        val orbX = screenRect.left + 14f * u
+        val orbY = screenRect.top + 14f * u
+        val tapGlow = pulse(t, 0.10f, 0.42f)
+        fillPaint.color = withAlpha(accentColor, 0.25f + 0.65f * tapGlow)
+        canvas.drawCircle(orbX, orbY, 6.5f * u, fillPaint)
+        strokePaint.color = withAlpha(accentColor, 0.85f)
+        strokePaint.strokeWidth = 1.2f * u
+        canvas.drawCircle(orbX, orbY, 6.5f * u, strokePaint)
+
+        val padVis = easeOut(seg(t, 0.26f, 0.44f)) * (1f - seg(t, 0.80f, 0.94f))
+        if (padVis > 0.02f) {
+            val dCx = screenRect.left + 23f * u
+            val dCy = screenRect.bottom - 19f * u
+            val arm = 9.5f * u * (0.8f + 0.2f * padVis)
+            val thick = 3.6f * u
+            fillPaint.color = withAlpha(subtleUiStrong, padVis)
+            subRect.set(dCx - arm, dCy - thick / 2f, dCx + arm, dCy + thick / 2f)
+            canvas.drawRoundRect(subRect, 1.8f * u, 1.8f * u, fillPaint)
+            subRect.set(dCx - thick / 2f, dCy - arm, dCx + thick / 2f, dCy + arm)
+            canvas.drawRoundRect(subRect, 1.8f * u, 1.8f * u, fillPaint)
+
+            val rCx = screenRect.right - 21f * u
+            val rCy = screenRect.bottom - 19f * u
+            val rRad = 9f * u * (0.8f + 0.2f * padVis)
+            fillPaint.color = withAlpha(accentColor, 0.28f * padVis)
+            canvas.drawCircle(rCx, rCy, rRad, fillPaint)
+            strokePaint.color = withAlpha(accentColor, 0.90f * padVis)
+            strokePaint.strokeWidth = 1.3f * u
+            canvas.drawCircle(rCx, rCy, rRad, strokePaint)
+            textPaint.color = withAlpha(accentColor, padVis)
+            textPaint.textSize = 8.5f * u
+            canvas.drawText("R", rCx, rCy + 3f * u, textPaint)
+        }
+
+        val fingerAlpha = easeOut(seg(t, 0.02f, 0.12f)) * (1f - seg(t, 0.50f, 0.66f))
+        drawFinger(canvas, orbX, orbY, tapGlow, seg(t, 0.16f, 0.48f), fingerAlpha, u)
+    }
+
+    private fun drawSystemBack(canvas: Canvas, scrR: Float, u: Float, t: Float) {
+        drawStandardScreen(canvas, scrR, u, drawDialogHint = false)
+
+        val sweep = easeOut(seg(t, 0.10f, 0.42f))
+        val fingerAlpha = easeOut(seg(t, 0.02f, 0.10f)) * (1f - seg(t, 0.46f, 0.62f))
+        val fx = screenRect.left + 2f * u + sweep * 29f * u
+        val fy = screenRect.centerY()
+
+        val pillAlpha = pulse(t, 0.10f, 0.52f)
+        if (pillAlpha > 0.02f) {
+            val bx = screenRect.left + 11f * u * sweep
+            strokePaint.color = withAlpha(accentColor, 0.90f * pillAlpha)
+            strokePaint.strokeWidth = 2f * u
+            tmpPath.reset()
+            tmpPath.moveTo(bx + 4.5f * u, fy - 5.5f * u)
+            tmpPath.lineTo(bx - 1f * u, fy)
+            tmpPath.lineTo(bx + 4.5f * u, fy + 5.5f * u)
+            canvas.drawPath(tmpPath, strokePaint)
+        }
+
+        val dialogVis = easeOut(seg(t, 0.38f, 0.54f)) * (1f - seg(t, 0.82f, 0.95f))
+        if (dialogVis > 0.02f) {
+            val dw = 54f * u * (0.85f + 0.15f * dialogVis)
+            val dh = 32f * u * (0.85f + 0.15f * dialogVis)
+            val cx = screenRect.centerX() + 8f * u
+            val cy = screenRect.centerY()
+            tmpRect.set(cx - dw / 2f, cy - dh / 2f, cx + dw / 2f, cy + dh / 2f)
+            fillPaint.color = withAlpha(mouseBg, dialogVis)
+            canvas.drawRoundRect(tmpRect, 6.5f * u, 6.5f * u, fillPaint)
+            strokePaint.color = withAlpha(accentColor, 0.68f * dialogVis)
+            strokePaint.strokeWidth = 1.2f * u
+            canvas.drawRoundRect(tmpRect, 6.5f * u, 6.5f * u, strokePaint)
+
+            fillPaint.color = withAlpha(subtleUiStrong, dialogVis)
+            subRect.set(tmpRect.left + 8f * u, tmpRect.top + 7.5f * u, tmpRect.right - 13f * u, tmpRect.top + 11.5f * u)
+            canvas.drawRoundRect(subRect, 2f * u, 2f * u, fillPaint)
+            fillPaint.color = withAlpha(accentColor, 0.85f * dialogVis)
+            subRect.set(tmpRect.right - 22f * u, tmpRect.bottom - 11.5f * u, tmpRect.right - 7f * u, tmpRect.bottom - 5.5f * u)
+            canvas.drawRoundRect(subRect, 2.8f * u, 2.8f * u, fillPaint)
+        }
+
+        drawFinger(canvas, fx, fy, 0.75f, 0f, fingerAlpha, u)
     }
 }
