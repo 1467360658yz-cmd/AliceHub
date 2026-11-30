@@ -1,6 +1,10 @@
 package io.github.kichikuou.xsystem4;
 
 import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.os.Looper;
 import android.view.LayoutInflater;
@@ -24,6 +28,8 @@ import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowAlertDialog;
+import org.robolectric.shadows.ShadowDialog;
+import org.robolectric.shadows.ShadowToast;
 
 import java.util.List;
 
@@ -249,6 +255,48 @@ public class MonetThemeAndSettingsTest {
                     dirInput.getBackgroundTintList().getColorForState(
                             new int[]{android.R.attr.state_focused}, 0));
             createDialog.dismiss();
+        }
+    }
+
+    @Test
+    public void qqGroupSheetShowsCopyButtonAndCopiesGroupNumber() {
+        try (ActivityController<SettingsActivity> controller =
+                     Robolectric.buildActivity(SettingsActivity.class).setup()) {
+            SettingsActivity activity = controller.get();
+            activity.findViewById(R.id.btn_settings_qq_group).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+            Dialog dialog = ShadowDialog.getLatestDialog();
+            assertNotNull(dialog);
+            assertTrue(dialog.isShowing());
+
+            View decor = dialog.getWindow().getDecorView();
+            assertNotNull(findFirstView(decor, ImageView.class));
+            String expectedLabel = activity.getString(R.string.qq_group_copy_button, "383917628");
+            Button copyButton = findButtonWithText(decor, expectedLabel);
+            assertNotNull(copyButton);
+
+            // Constrained split-screen height (220dp) must still measure the full copy button height.
+            int widthPx = UiKit.INSTANCE.dpInt(activity, 360);
+            int shortHeightPx = UiKit.INSTANCE.dpInt(activity, 220);
+            decor.measure(
+                    View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(shortHeightPx, View.MeasureSpec.EXACTLY));
+            decor.layout(0, 0, widthPx, shortHeightPx);
+            assertTrue(copyButton.getMeasuredHeight() >= UiKit.INSTANCE.dpInt(activity, 48));
+
+            copyButton.performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+            ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+            assertNotNull(cm);
+            ClipData clip = cm.getPrimaryClip();
+            assertNotNull(clip);
+            assertEquals("383917628", clip.getItemAt(0).getText().toString());
+            assertEquals(
+                    activity.getString(R.string.qq_group_copied, "383917628"),
+                    ShadowToast.getTextOfLatestToast());
+            dialog.dismiss();
         }
     }
 
