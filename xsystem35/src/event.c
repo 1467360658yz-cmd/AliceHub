@@ -54,6 +54,7 @@
 
 static void get_event(void);
 static void keyEventProsess(SDL_KeyboardEvent *e, bool pressed);
+static void reset_touch_input_state(bool emit_release);
 
 static uint32_t custom_event_type = (uint32_t)-1;
 
@@ -260,9 +261,12 @@ void event_remove(void) {
 		SDL_CloseJoystick(js);
 		js = NULL;
 	}
+	reset_touch_input_state(false);
 #ifdef ALICEHUB_IOS
 	custom_event_type = (uint32_t)-1;
 	memset(RawKeyInfo, 0, sizeof(RawKeyInfo));
+	mouseb = 0;
+	joyinfo = 0;
 #endif
 }
 
@@ -331,37 +335,344 @@ SDL_Point event_get_touch_position(const SDL_TouchFingerEvent *e) {
 	return (SDL_Point){e->x * view_w, e->y * view_h};
 }
 
-// Stores a deferred touch event (valid if .timestamp != 0) to add a delay
-// between mouse pointer movement and mouse button state change caused by a
-// touch event. This prevents the game from processing a button down event
-// before reading the pointer position.
-static SDL_TouchFingerEvent deferred_touch_event;
-static int touch_button = 0;
-#define TOUCH_EVENT_DELAY 20
+// Touch gesture & button state machine.
+//
+// Tracks active touch fingers in event order (so rapid taps whose fingers
+// already lifted before SDL_PollEvent runs are still classified accurately),
+// briefly disambiguates 1-finger vs 2-finger (and 2-finger vs 3-finger) landings
+// so staggered two-handed right-clicks do not emit stray left-clicks, and queues
+// touch press/release edges so consecutive right-clicks always expose a clean
+// pressed -> released -> pressed cycle to event_get_mouse() / RawKeyInfo / SACT.
+#define MAX_TOUCH_FINGERS 16
+#define TOUCH_BTN_QUEUE_CAPACITY 16
+#define TOUCH_HOVER_MIN_MS 20u
+#define TOUCH_LEFT_DISAMBIG_MS 65u
+#define TOUCH_RIGHT_DISAMBIG_MS 35u
+#define TOUCH_MIN_PHASE_MS 16u
+#define TOUCH_PHASE_FALLBACK_MS 45u
+#define TOUCH_LEFT_DRAG_SLOP_SQ (0.025f * 0.025f)
 
-static void defer_touch_event(SDL_TouchFingerEvent *e) {
-	switch (deferred_touch_event.type) {
-	case SDL_EVENT_FINGER_DOWN:
-		mouseb |= 1 << SDL_BUTTON_LEFT;
-		RawKeyInfo[mouse_to_rawkey(SDL_BUTTON_LEFT)] = true;
-		break;
-	case SDL_EVENT_FINGER_UP:
-		mouseb &= ~(1 << SDL_BUTTON_LEFT | 1 << SDL_BUTTON_RIGHT);
-		RawKeyInfo[mouse_to_rawkey(SDL_BUTTON_LEFT)] = false;
-		RawKeyInfo[mouse_to_rawkey(SDL_BUTTON_RIGHT)] = false;
-		break;
-	default:
-		break;
-	}
-	if (e)
-		deferred_touch_event = *e;
-	else
-		deferred_touch_event.timestamp = 0;
+struct active_touch_finger {
+	SDL_TouchID touch_id;
+	SDL_FingerID finger_id;
+};
+
+struct queued_touch_btn {
+	int button;
+	bool pressed;
+	bool has_pos;
+	SDL_Point pos;
+	bool has_ready_tick;
+	uint32_t ready_tick;
+};
+
+static struct active_touch_finger active_touch_fingers[MAX_TOUCH_FINGERS];
+static int nr_active_touch_fingers = 0;
+
+static struct queued_touch_btn touch_btn_queue[TOUCH_BTN_QUEUE_CAPACITY];
+static int nr_touch_btn_queue = 0;
+
+static int touch_applied_button = 0;
+static bool touch_phase_active = false;
+static bool touch_phase_observed = true;
+static uint32_t touch_phase_tick = 0;
+
+static bool touch_gesture_multi = false;
+static bool touch_gesture_edge_right = false;
+static bool touch_gesture_right_down = false;
+static bool touch_gesture_left_down = false;
+
+static bool touch_pending_left = false;
+static SDL_TouchID touch_pending_left_tid = 0;
+static SDL_FingerID touch_pending_left_fid = 0;
+static float touch_pending_left_nx = 0.0f;
+static float touch_pending_left_ny = 0.0f;
+static SDL_Point touch_pending_left_pos = {0, 0};
+static SDL_Point touch_pending_left_prev_pos = {0, 0};
+static bool touch_pending_left_pos_published = false;
+static uint32_t touch_pending_left_tick = 0;
+static bool touch_pending_left_hover_observed = false;
+static bool touch_left_dragged = false;
+static bool touch_drag_has_pending_pos = false;
+static SDL_Point touch_drag_pending_pos = {0, 0};
+
+static bool touch_pending_right = false;
+static uint32_t touch_pending_right_tick = 0;
+
+static bool is_edge_touch(const SDL_TouchFingerEvent *e) {
+	// SDL_RendererEventWatch (SDL2) and gfx_convertEventCoordinates (SDL3)
+	// clamp touches outside the viewport to 0.0-1.0.
+	return e->x == 0.0f || e->x == 1.0f || e->y == 0.0f || e->y == 1.0f;
 }
 
-static void fire_deferred_touch_event(void) {
-	if (deferred_touch_event.timestamp && sdl_TimestampToTicks(deferred_touch_event.timestamp) + TOUCH_EVENT_DELAY < SDL_GetTicks()) {
-		defer_touch_event(NULL);
+static int track_touch_finger_down(SDL_TouchID touch_id, SDL_FingerID finger_id) {
+	for (int i = 0; i < nr_active_touch_fingers; i++) {
+		if (active_touch_fingers[i].touch_id == touch_id &&
+		    active_touch_fingers[i].finger_id == finger_id) {
+			return nr_active_touch_fingers;
+		}
+	}
+	if (nr_active_touch_fingers < MAX_TOUCH_FINGERS) {
+		active_touch_fingers[nr_active_touch_fingers].touch_id = touch_id;
+		active_touch_fingers[nr_active_touch_fingers].finger_id = finger_id;
+		nr_active_touch_fingers++;
+	}
+	return nr_active_touch_fingers;
+}
+
+static int track_touch_finger_up(SDL_TouchID touch_id, SDL_FingerID finger_id) {
+	for (int i = 0; i < nr_active_touch_fingers; i++) {
+		if (active_touch_fingers[i].touch_id == touch_id &&
+		    active_touch_fingers[i].finger_id == finger_id) {
+			active_touch_fingers[i] = active_touch_fingers[--nr_active_touch_fingers];
+			break;
+		}
+	}
+	return nr_active_touch_fingers;
+}
+
+static void apply_touch_button_event(const struct queued_touch_btn *ev, uint32_t now) {
+	if (ev->has_pos) {
+		mouse_pos = ev->pos;
+		send_agsevent(AGSEVENT_MOUSE_MOTION, 0);
+	}
+	if (ev->pressed) {
+		if (touch_applied_button && touch_applied_button != ev->button) {
+			int prev = touch_applied_button;
+			mouseb &= ~(1 << prev);
+			RawKeyInfo[mouse_to_rawkey(prev)] = false;
+			touch_applied_button = 0;
+			send_agsevent(AGSEVENT_BUTTON_RELEASE, mouse_to_agsevent(prev));
+		}
+		mouseb |= (1 << ev->button);
+		RawKeyInfo[mouse_to_rawkey(ev->button)] = true;
+		touch_applied_button = ev->button;
+		touch_phase_active = true;
+		touch_phase_observed = false;
+		touch_phase_tick = now;
+		send_agsevent(AGSEVENT_BUTTON_PRESS, mouse_to_agsevent(ev->button));
+	} else {
+		mouseb &= ~(1 << ev->button);
+		RawKeyInfo[mouse_to_rawkey(ev->button)] = false;
+		if (touch_applied_button == ev->button)
+			touch_applied_button = 0;
+		touch_phase_active = true;
+		touch_phase_observed = false;
+		touch_phase_tick = now;
+		send_agsevent(AGSEVENT_BUTTON_RELEASE, mouse_to_agsevent(ev->button));
+	}
+}
+
+static bool touch_phase_can_advance(uint32_t now) {
+	if (!touch_phase_active)
+		return true;
+	uint32_t elapsed = (uint32_t)(now - touch_phase_tick);
+	return (touch_phase_observed && elapsed >= TOUCH_MIN_PHASE_MS) ||
+		elapsed >= TOUCH_PHASE_FALLBACK_MS;
+}
+
+static void pop_touch_btn_queue(uint32_t now) {
+	if (nr_touch_btn_queue == 0)
+		return;
+	struct queued_touch_btn ev = touch_btn_queue[0];
+	nr_touch_btn_queue--;
+	if (nr_touch_btn_queue > 0) {
+		memmove(&touch_btn_queue[0], &touch_btn_queue[1],
+			(size_t)nr_touch_btn_queue * sizeof(touch_btn_queue[0]));
+	}
+	apply_touch_button_event(&ev, now);
+}
+
+static void enqueue_touch_btn(int button, bool pressed, bool has_pos, SDL_Point pos, uint32_t min_delay_ms) {
+	uint32_t now = (uint32_t)SDL_GetTicks();
+	struct queued_touch_btn ev = {
+		.button = button,
+		.pressed = pressed,
+		.has_pos = has_pos,
+		.pos = pos,
+		.has_ready_tick = min_delay_ms > 0,
+		.ready_tick = now + min_delay_ms,
+	};
+	if (nr_touch_btn_queue == 0 && pressed && min_delay_ms == 0 &&
+	    touch_applied_button == 0 && touch_phase_can_advance(now)) {
+		apply_touch_button_event(&ev, now);
+		return;
+	}
+	if (nr_touch_btn_queue == TOUCH_BTN_QUEUE_CAPACITY) {
+		pop_touch_btn_queue(now);
+	}
+	touch_btn_queue[nr_touch_btn_queue++] = ev;
+}
+
+static bool has_queued_touch_left_press(void) {
+	for (int i = 0; i < nr_touch_btn_queue; i++) {
+		if (touch_btn_queue[i].button == SDL_BUTTON_LEFT && touch_btn_queue[i].pressed)
+			return true;
+	}
+	return false;
+}
+
+static void publish_pending_left_hover_pos(void) {
+	if (touch_pending_left && !touch_pending_left_pos_published) {
+		touch_pending_left_pos_published = true;
+		mouse_pos = touch_pending_left_pos;
+		send_agsevent(AGSEVENT_MOUSE_MOTION, 0);
+	}
+}
+
+static void cancel_touch_left_click(void) {
+	int kept = 0;
+	for (int i = 0; i < nr_touch_btn_queue; i++) {
+		if (touch_btn_queue[i].button != SDL_BUTTON_LEFT) {
+			touch_btn_queue[kept++] = touch_btn_queue[i];
+		}
+	}
+	nr_touch_btn_queue = kept;
+	if (touch_applied_button == SDL_BUTTON_LEFT) {
+		// Clear left-button state without dispatching AGSEVENT_BUTTON_RELEASE,
+		// so SACT switch controls that trigger on left release are canceled
+		// instead of activated when the second finger lands for right-click.
+		mouseb &= ~(1 << SDL_BUTTON_LEFT);
+		RawKeyInfo[mouse_to_rawkey(SDL_BUTTON_LEFT)] = false;
+		touch_applied_button = 0;
+		if (nr_touch_btn_queue == 0) {
+			touch_phase_active = false;
+			touch_phase_observed = true;
+		}
+	}
+	if (!touch_left_dragged && touch_pending_left_pos_published) {
+		mouse_pos = touch_pending_left_prev_pos;
+		send_agsevent(AGSEVENT_MOUSE_MOTION, 0);
+	}
+	touch_pending_left = false;
+	touch_pending_left_pos_published = false;
+	touch_pending_left_hover_observed = false;
+	touch_gesture_left_down = false;
+	touch_left_dragged = false;
+	touch_drag_has_pending_pos = false;
+}
+
+static void commit_pending_left_press(uint32_t now, bool immediate_tap_release) {
+	publish_pending_left_hover_pos();
+	touch_pending_left = false;
+	uint32_t elapsed = (uint32_t)(now - touch_pending_left_tick);
+	uint32_t hover_delay = 0;
+	if (!touch_pending_left_hover_observed && elapsed < TOUCH_HOVER_MIN_MS) {
+		hover_delay = TOUCH_HOVER_MIN_MS - elapsed;
+	}
+	enqueue_touch_btn(SDL_BUTTON_LEFT, true, true, touch_pending_left_pos, hover_delay);
+	if (immediate_tap_release) {
+		enqueue_touch_btn(SDL_BUTTON_LEFT, false, false, (SDL_Point){0, 0}, 0);
+		touch_gesture_left_down = false;
+	} else {
+		touch_gesture_left_down = true;
+	}
+}
+
+static void reset_touch_input_state(bool emit_release) {
+	if (touch_applied_button) {
+		int prev = touch_applied_button;
+		mouseb &= ~(1 << prev);
+		RawKeyInfo[mouse_to_rawkey(prev)] = false;
+		touch_applied_button = 0;
+		if (emit_release && nact)
+			send_agsevent(AGSEVENT_BUTTON_RELEASE, mouse_to_agsevent(prev));
+	}
+	nr_active_touch_fingers = 0;
+	nr_touch_btn_queue = 0;
+	touch_phase_active = false;
+	touch_phase_observed = true;
+	touch_phase_tick = 0;
+	touch_gesture_multi = false;
+	touch_gesture_edge_right = false;
+	touch_gesture_right_down = false;
+	touch_gesture_left_down = false;
+	touch_pending_left = false;
+	touch_pending_left_pos_published = false;
+	touch_pending_left_hover_observed = false;
+	touch_left_dragged = false;
+	touch_drag_has_pending_pos = false;
+	touch_pending_right = false;
+}
+
+static void advance_touch_events(void) {
+	uint32_t now = (uint32_t)SDL_GetTicks();
+
+	if (touch_pending_left) {
+		publish_pending_left_hover_pos();
+		if ((uint32_t)(now - touch_pending_left_tick) >= TOUCH_LEFT_DISAMBIG_MS) {
+			commit_pending_left_press(now, false);
+		}
+	}
+
+	if (touch_pending_right && (uint32_t)(now - touch_pending_right_tick) >= TOUCH_RIGHT_DISAMBIG_MS) {
+		touch_pending_right = false;
+		touch_gesture_right_down = true;
+		enqueue_touch_btn(SDL_BUTTON_RIGHT, true, false, (SDL_Point){0, 0}, 0);
+	}
+
+	if (touch_phase_active && touch_applied_button == 0 && nr_touch_btn_queue == 0 &&
+	    touch_phase_can_advance(now)) {
+		touch_phase_active = false;
+	}
+
+	if (nr_touch_btn_queue > 0 && touch_phase_can_advance(now)) {
+		const struct queued_touch_btn *head = &touch_btn_queue[0];
+		if (!head->has_ready_tick || (int32_t)(now - head->ready_tick) >= 0) {
+			bool was_left_press = (head->button == SDL_BUTTON_LEFT && head->pressed);
+			pop_touch_btn_queue(now);
+			if (was_left_press && touch_drag_has_pending_pos && touch_gesture_left_down) {
+				touch_drag_has_pending_pos = false;
+				mouse_pos = touch_drag_pending_pos;
+				send_agsevent(AGSEVENT_MOUSE_MOTION, 0);
+			}
+		}
+	}
+}
+
+static void reconcile_stale_touch_fingers(void) {
+	if (nr_active_touch_fingers == 0)
+		return;
+	int dst = 0;
+	for (int i = 0; i < nr_active_touch_fingers; i++) {
+		SDL_TouchID tid = active_touch_fingers[i].touch_id;
+#ifdef __SWITCH__
+		SDL_TouchFingerEvent probe;
+		memset(&probe, 0, sizeof(probe));
+		probe.touchId = tid;
+		int live = switch_controls_game_fingers(&probe);
+#else
+		int live = sdl_CountTouchFingersById(tid);
+#endif
+		if (live > 0)
+			active_touch_fingers[dst++] = active_touch_fingers[i];
+	}
+	if (dst == nr_active_touch_fingers)
+		return;
+
+	nr_active_touch_fingers = dst;
+	uint32_t now = (uint32_t)SDL_GetTicks();
+	if (touch_pending_right && nr_active_touch_fingers < 2) {
+		touch_pending_right = false;
+		enqueue_touch_btn(SDL_BUTTON_RIGHT, true, false, (SDL_Point){0, 0}, 0);
+		enqueue_touch_btn(SDL_BUTTON_RIGHT, false, false, (SDL_Point){0, 0}, 0);
+		touch_gesture_right_down = false;
+		touch_gesture_edge_right = false;
+	} else if (touch_gesture_right_down &&
+	           ((touch_gesture_multi && nr_active_touch_fingers < 2) || nr_active_touch_fingers == 0)) {
+		enqueue_touch_btn(SDL_BUTTON_RIGHT, false, false, (SDL_Point){0, 0}, 0);
+		touch_gesture_right_down = false;
+		touch_gesture_edge_right = false;
+	}
+	if (nr_active_touch_fingers == 0) {
+		if (touch_pending_left) {
+			commit_pending_left_press(now, true);
+		} else if (touch_gesture_left_down) {
+			enqueue_touch_btn(SDL_BUTTON_LEFT, false, false, (SDL_Point){0, 0}, 0);
+			touch_gesture_left_down = false;
+		}
+		touch_gesture_multi = false;
+		touch_gesture_edge_right = false;
 	}
 }
 
@@ -393,7 +704,9 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 
 	switch (e->type) {
 	case SDL_EVENT_QUIT:
+		reset_touch_input_state(true);
 		menu_quitmenu_open();
+		reset_touch_input_state(false);
 		break;
 
 #if XSYSTEM35_SDL_VERSION == 2
@@ -403,6 +716,7 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 			gfx_requestRedraw();
 			break;
 		case SDL_WINDOWEVENT_FOCUS_LOST:
+			reset_touch_input_state(true);
 			volume_on_window_focus(false);
 			break;
 		case SDL_WINDOWEVENT_FOCUS_GAINED:
@@ -423,6 +737,7 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 		gfx_requestRedraw();
 		break;
 	case SDL_EVENT_WINDOW_FOCUS_LOST:
+		reset_touch_input_state(true);
 		volume_on_window_focus(false);
 		break;
 	case SDL_EVENT_WINDOW_FOCUS_GAINED:
@@ -435,8 +750,8 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 	case SDL_EVENT_WILL_ENTER_BACKGROUND:
 #ifdef __SWITCH__
 		switch_menu35_release_skip();
-		event_reset_input_state();
 #endif
+		event_reset_input_state();
 #ifdef __ANDROID__
 		gfx_android_on_background();
 		msgskip_syncFile();
@@ -465,7 +780,9 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 		}
 #ifdef __ANDROID__
 		if (sdl_KeyboardEventScancode(&e->key) == SDL_SCANCODE_AC_BACK) {
+			reset_touch_input_state(true);
 			menu_quitmenu_open();
+			reset_touch_input_state(false);
 		}
 #endif
 		break;
@@ -508,64 +825,145 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 		break;
 
 	case SDL_EVENT_FINGER_DOWN: {
-#ifdef __SWITCH__
-		int fingers = switch_controls_game_fingers(&e->tfinger);
-#else
-		int fingers = sdl_CountTouchFingers(&e->tfinger);
-#endif
+		SDL_TouchID tid = sdl_TouchFingerTouchID(&e->tfinger);
+		SDL_FingerID fid = sdl_TouchFingerID(&e->tfinger);
+		int fingers = track_touch_finger_down(tid, fid);
+		uint32_t now = (uint32_t)SDL_GetTicks();
 		alicehub_on_touch_input();
 		if (fingers >= 3) {
-			touch_button = 0;
-			deferred_touch_event.timestamp = 0;
+			cancel_touch_left_click();
+			reset_touch_input_state(false);
 			menu_open();
-		} else if (fingers >= 2) {
-			touch_button = SDL_BUTTON_RIGHT;
-			deferred_touch_event.timestamp = 0;
-			mouseb &= ~(1 << SDL_BUTTON_LEFT);
-			mouseb |= 1 << SDL_BUTTON_RIGHT;
-			RawKeyInfo[mouse_to_rawkey(SDL_BUTTON_LEFT)] = false;
-			RawKeyInfo[mouse_to_rawkey(SDL_BUTTON_RIGHT)] = true;
-			send_agsevent(AGSEVENT_BUTTON_PRESS, AGSEVENT_BUTTON_RIGHT);
-		} else {
-			// SDL_RendererEventWatch clamps touch locations outside of the
-			// viewport to 0.0-1.0. Treat such events as right-clicks.
-			int button;
-			if  (e->tfinger.x == 0.0f || e->tfinger.x == 1.0f || e->tfinger.y == 0.0f || e->tfinger.y == 1.0f) {
-				button = SDL_BUTTON_RIGHT;
-				deferred_touch_event.timestamp = 0;
-				mouseb |= 1 << SDL_BUTTON_RIGHT;
-				RawKeyInfo[mouse_to_rawkey(SDL_BUTTON_RIGHT)] = true;
-			} else {
-				button = SDL_BUTTON_LEFT;
-				mouse_pos = event_get_touch_position(&e->tfinger);
-				send_agsevent(AGSEVENT_MOUSE_MOTION, 0);
-				defer_touch_event(&e->tfinger);
+			reset_touch_input_state(false);
+		} else if (fingers == 2) {
+			touch_gesture_multi = true;
+			if (touch_pending_left || touch_gesture_left_down) {
+				cancel_touch_left_click();
 			}
-			touch_button = button;
-			send_agsevent(AGSEVENT_BUTTON_PRESS, mouse_to_agsevent(button));
+			if (!touch_gesture_edge_right && !touch_gesture_right_down && !touch_pending_right) {
+				touch_pending_right = true;
+				touch_pending_right_tick = now;
+			}
+		} else {
+			touch_gesture_multi = false;
+			touch_pending_right = false;
+			if (is_edge_touch(&e->tfinger)) {
+				touch_gesture_edge_right = true;
+				touch_pending_left = false;
+				if (!touch_gesture_right_down) {
+					touch_gesture_right_down = true;
+					enqueue_touch_btn(SDL_BUTTON_RIGHT, true, false, (SDL_Point){0, 0}, 0);
+				}
+			} else {
+				touch_gesture_edge_right = false;
+				SDL_Point pos = event_get_touch_position(&e->tfinger);
+				// Keep cursor provisional until the poll batch finishes so
+				// simultaneous two-finger right-clicks do not jump mouse_pos.
+				touch_pending_left = true;
+				touch_pending_left_tid = tid;
+				touch_pending_left_fid = fid;
+				touch_pending_left_nx = e->tfinger.x;
+				touch_pending_left_ny = e->tfinger.y;
+				touch_pending_left_pos = pos;
+				touch_pending_left_prev_pos = mouse_pos;
+				touch_pending_left_pos_published = false;
+				touch_pending_left_tick = now;
+				touch_pending_left_hover_observed = false;
+				touch_left_dragged = false;
+				touch_drag_has_pending_pos = false;
+			}
 		}
 		break;
 	}
 
-	case SDL_EVENT_FINGER_UP:
-#ifdef __SWITCH__
-		if (switch_controls_game_fingers(&e->tfinger) == 0) {
-#else
-		if (sdl_CountTouchFingers(&e->tfinger) == 0) {
-#endif
-			int btn = touch_button ? touch_button : ((mouseb & (1 << SDL_BUTTON_LEFT)) ? SDL_BUTTON_LEFT : SDL_BUTTON_RIGHT);
-			touch_button = 0;
-			mouse_pos = event_get_touch_position(&e->tfinger);
-			send_agsevent(AGSEVENT_BUTTON_RELEASE, mouse_to_agsevent(btn));
-			defer_touch_event(&e->tfinger);
+	case SDL_EVENT_FINGER_UP: {
+		SDL_TouchID tid = sdl_TouchFingerTouchID(&e->tfinger);
+		SDL_FingerID fid = sdl_TouchFingerID(&e->tfinger);
+		int rem = track_touch_finger_up(tid, fid);
+		uint32_t now = (uint32_t)SDL_GetTicks();
+
+		if (touch_pending_right && rem < 2) {
+			touch_pending_right = false;
+			enqueue_touch_btn(SDL_BUTTON_RIGHT, true, false, (SDL_Point){0, 0}, 0);
+			enqueue_touch_btn(SDL_BUTTON_RIGHT, false, false, (SDL_Point){0, 0}, 0);
+			touch_gesture_right_down = false;
+			touch_gesture_edge_right = false;
+		} else if (touch_gesture_right_down &&
+		           ((touch_gesture_multi && rem < 2) || rem == 0)) {
+			enqueue_touch_btn(SDL_BUTTON_RIGHT, false, false, (SDL_Point){0, 0}, 0);
+			touch_gesture_right_down = false;
+			touch_gesture_edge_right = false;
+		}
+
+		if (rem == 0) {
+			if (touch_pending_left) {
+				commit_pending_left_press(now, true);
+			} else if (touch_gesture_left_down) {
+				bool has_drop_pos = !is_edge_touch(&e->tfinger);
+				SDL_Point drop_pos = has_drop_pos ? event_get_touch_position(&e->tfinger) : (SDL_Point){0, 0};
+				if (has_queued_touch_left_press()) {
+					// Preserve drag start for the queued press, and replay drop_pos
+					// on release so quick single-batch drags drop at the end point.
+					touch_drag_has_pending_pos = false;
+					enqueue_touch_btn(SDL_BUTTON_LEFT, false, has_drop_pos, drop_pos, 0);
+				} else {
+					if (has_drop_pos) {
+						mouse_pos = drop_pos;
+						send_agsevent(AGSEVENT_MOUSE_MOTION, 0);
+					}
+					enqueue_touch_btn(SDL_BUTTON_LEFT, false, has_drop_pos, drop_pos, 0);
+				}
+				touch_gesture_left_down = false;
+				touch_left_dragged = false;
+			}
+			touch_gesture_multi = false;
+			touch_gesture_edge_right = false;
 		}
 		break;
+	}
 
-	case SDL_EVENT_FINGER_MOTION:
+	case SDL_EVENT_FINGER_MOTION: {
 		alicehub_on_touch_input();
-		mouse_pos = event_get_touch_position(&e->tfinger);
-		send_agsevent(AGSEVENT_MOUSE_MOTION, 0);
+		if (touch_gesture_multi || touch_gesture_edge_right ||
+		    touch_gesture_right_down || touch_pending_right) {
+			break;
+		}
+		if (touch_pending_left) {
+			SDL_TouchID tid = sdl_TouchFingerTouchID(&e->tfinger);
+			SDL_FingerID fid = sdl_TouchFingerID(&e->tfinger);
+			if (tid == touch_pending_left_tid && fid == touch_pending_left_fid) {
+				float dx = e->tfinger.x - touch_pending_left_nx;
+				float dy = e->tfinger.y - touch_pending_left_ny;
+				if (dx * dx + dy * dy >= TOUCH_LEFT_DRAG_SLOP_SQ) {
+					uint32_t now = (uint32_t)SDL_GetTicks();
+					touch_left_dragged = true;
+					commit_pending_left_press(now, false);
+					if (!is_edge_touch(&e->tfinger)) {
+						SDL_Point cur_pos = event_get_touch_position(&e->tfinger);
+						if (has_queued_touch_left_press()) {
+							touch_drag_has_pending_pos = true;
+							touch_drag_pending_pos = cur_pos;
+						} else {
+							mouse_pos = cur_pos;
+							send_agsevent(AGSEVENT_MOUSE_MOTION, 0);
+						}
+					}
+				}
+			}
+			break;
+		}
+		if (touch_gesture_left_down && !is_edge_touch(&e->tfinger)) {
+			SDL_Point cur_pos = event_get_touch_position(&e->tfinger);
+			if (has_queued_touch_left_press()) {
+				touch_drag_has_pending_pos = true;
+				touch_drag_pending_pos = cur_pos;
+			} else {
+				mouse_pos = cur_pos;
+				send_agsevent(AGSEVENT_MOUSE_MOTION, 0);
+			}
+		}
 		break;
+	}
 
 	case SDL_EVENT_JOYSTICK_ADDED:
 		joy_open(e->jdevice.which);
@@ -674,7 +1072,9 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 				dbg_post_command(e->user.data1);
 				break;
 			case VIRTUAL_MENU_COMMAND:
+				reset_touch_input_state(true);
 				menu_open();
+				reset_touch_input_state(false);
 				break;
 #ifdef _WIN32
 			case WIN_MENU_COMMAND:
@@ -699,8 +1099,6 @@ static void get_event(void) {
 #ifdef __SWITCH__
 	if (switch_menu35_poll(gfx_renderer)) {
 		event_reset_input_state();
-		deferred_touch_event.timestamp = 0;
-		touch_button = 0;
 		mouse_wheel_up = mouse_wheel_down = 0;
 		if (!switch_menu_lifecycle_pending()) {
 			gfx_requestRedraw();
@@ -709,7 +1107,7 @@ static void get_event(void) {
 	}
 	escalayer_modifier_tick();
 #endif
-	fire_deferred_touch_event();
+	advance_touch_events();
 	alicehub_pump_events();
 
 	SDL_Event e;
@@ -717,6 +1115,8 @@ static void get_event(void) {
 		scheduler_event = SCHEDULER_EVENT_INPUT_CHECK_HIT;
 		event_handle_event(&e);
 	}
+	reconcile_stale_touch_fingers();
+	advance_touch_events();
 	if (sys_is_quit_requested())
 		nact_quit(false);
 	scheduler_on_event(scheduler_event);
@@ -752,10 +1152,16 @@ bool event_rawkey_down(unsigned code) {
 	if (code == KEY_CTRL && switch_menu35_ctrl_skip())
 		return true;
 #endif
-	return code < NUM_KEYCODES && RawKeyInfo[code];
+	bool down = code < NUM_KEYCODES && RawKeyInfo[code];
+	if (touch_phase_active && touch_applied_button &&
+	    code == (unsigned)mouse_to_rawkey(touch_applied_button) && down) {
+		touch_phase_observed = true;
+	}
+	return down;
 }
 
 void event_reset_input_state(void) {
+	reset_touch_input_state(false);
 	memset(RawKeyInfo, 0, sizeof(RawKeyInfo));
 	mouseb = 0;
 	joyinfo = 0;
@@ -770,6 +1176,11 @@ int event_get_mouse(SDL_Point *p) {
 	if (p) {
 		*p = mouse_pos;
 	}
+
+	if (touch_pending_left)
+		touch_pending_left_hover_observed = true;
+	if (touch_phase_active)
+		touch_phase_observed = true;
 
 	int m1 = mouseb & (1 << 1) ? SYS35KEY_RET : 0;
 	int m2 = mouseb & (1 << 3) ? SYS35KEY_SPC : 0;
