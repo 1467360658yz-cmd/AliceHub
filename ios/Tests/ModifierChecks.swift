@@ -83,6 +83,7 @@ struct ModifierChecks {
         ]])
         precondition(generals.count == 2)
         precondition(generals[0].target == ["charIdx": -1, "factionIdx": 2])
+        precondition(generals[0].isAllTargets && !generals[1].isAllTargets)
         precondition(generals[1].name == "兰斯")
         precondition(srCharacters.action(for: generals[1], values: ["troops": 600])["srCharEdit"] as? [String: Int]
                      == ["charIdx": 9, "factionIdx": 2, "troops": 600])
@@ -96,6 +97,7 @@ struct ModifierChecks {
         for panel in ModifierGamePanel.all.dropFirst().compactMap(\.characters) {
             let rows = panel.rows(in: ["\(panel.prefix)Characters": [["index": 4, "hp": 20]]])
             precondition(rows.map(\.target) == [["target": -1], ["target": 4]])
+            precondition(rows[0].isAllTargets && !rows[1].isAllTargets)
             precondition(panel.action(for: rows[0], values: ["hp": 50])["\(panel.prefix)CharEdit"] as? [String: Int]
                          == ["target": -1, "hp": 50])
         }
@@ -141,6 +143,178 @@ struct ModifierChecks {
         let backup = try Data(contentsOf: save.appendingPathExtension("mod.bak"))
         precondition(backup == Data([1, 2, 3]))
         precondition(writes == ["{\"turn\":9}", "{\"turn\":10}"])
+
+        func gameByID(_ id: String) -> ModifierGame {
+            ModifierBridge.games.first { $0.id == id }!
+        }
+        func cheats(_ gameID: String, key: String) -> [ModifierCheat] {
+            gameByID(gameID).cheats.filter { $0.action[key] != nil }
+        }
+        func cheat(_ gameID: String, key: String) -> ModifierCheat {
+            let matches = cheats(gameID, key: key)
+            precondition(matches.count == 1, "\(gameID).\(key)")
+            return matches[0]
+        }
+        func cheat(_ gameID: String, key: String, value: String) -> ModifierCheat {
+            let matches = gameByID(gameID).cheats.filter { $0.action[key] as? String == value }
+            precondition(matches.count == 1, "\(gameID).\(key)=\(value)")
+            return matches[0]
+        }
+        func s35Action(_ gameID: String, _ action: String) -> System35ModifierAction {
+            ModifierGamePanel.system35Panels.first { $0.game.id == gameID }!.actions.first { $0.action == action }!
+        }
+
+        // Dohna Dohna high-risk vs low-risk cheats
+        for key in ["ddCheatMaxMoney", "ddCheatExpandMansion", "ddCheatHeldItems99", "ddCheatAllItemsBadges99",
+                    "ddCheatPartyLv99", "ddCheatPartySuperBoost", "ddCheatPartyRank6Weapons", "ddCheatWorkersMaxStats"] {
+            let item = cheat("dohnadohna", key: key)
+            precondition(item.highRisk && !item.isGlobalSave, key)
+        }
+        precondition(cheats("dohnadohna", key: "ddCheatAddMoney").count == 2)
+        precondition(cheats("dohnadohna", key: "ddCheatAddMoney").allSatisfy { !$0.highRisk })
+        precondition(!cheat("dohnadohna", key: "ddCheatPartyFullHeal").highRisk)
+        precondition(!cheat("dohnadohna", key: "ddCheatWorkersHeal").highRisk)
+
+        // Evenicle family high-risk vs low-risk cheats
+        for gameID in ["evenicle", "eveniclerance", "eveniclegaiden"] {
+            for key in ["evCheatMaxMoney", "evCheatPartySkillP999", "evCheatPartyBoost"] {
+                precondition(cheat(gameID, key: key).highRisk, "\(gameID).\(key)")
+            }
+            precondition(cheats(gameID, key: "evCheatAddMoney").count == 2)
+            precondition(cheats(gameID, key: "evCheatAddMoney").allSatisfy { !$0.highRisk })
+            for key in ["evCheatPartyFullHeal", "evCheatTriggerEncounter", "evCheatClearEncounter"] {
+                precondition(!cheat(gameID, key: key).highRisk, "\(gameID).\(key)")
+            }
+        }
+
+        // Core 6 panels high-risk, global save, and low-risk flags
+        for key in ["srGold", "srApMax", "srSatisfaction", "srTroopLimit", "srBoostAllParty"] {
+            precondition(cheat("sengokurance", key: key).highRisk, key)
+        }
+        precondition(cheats("sengokurance", key: "srAddGold").allSatisfy { !$0.highRisk })
+        for key in ["srRefillAp", "srResetAllActions", "srHealAllTroops"] {
+            precondition(!cheat("sengokurance", key: key).highRisk, key)
+        }
+        precondition(ModifierGamePanel.srBattleActions.allSatisfy { !$0.highRisk })
+
+        for key in ["r01Gold", "r01MaxChipCap", "r01MaxLevelCap"] {
+            let item = cheat("rance01", key: key)
+            precondition(item.highRisk && !item.isGlobalSave, key)
+        }
+        let r01Gallery = cheat("rance01", key: "r01UnlockGallery")
+        precondition(r01Gallery.highRisk && r01Gallery.isGlobalSave)
+        precondition(cheats("rance01", key: "r01AddGold").allSatisfy { !$0.highRisk })
+        precondition(!cheat("rance01", key: "r01HealFull").highRisk)
+        precondition(ModifierGamePanel.corePanels.first { $0.game.id == "rance01" }!.resourceAction!.highRisk)
+
+        for key in ["r02Gold", "r02SupplyItems", "r02CharEdit"] {
+            let item = cheat("rance02", key: key)
+            precondition(item.highRisk && !item.isGlobalSave, key)
+        }
+        let r02Gallery = cheat("rance02", key: "r02UnlockGallery")
+        precondition(r02Gallery.highRisk && r02Gallery.isGlobalSave)
+        precondition(cheats("rance02", key: "r02AddGold").allSatisfy { !$0.highRisk })
+        precondition(cheats("rance02", key: "r02EncountRate").allSatisfy { !$0.highRisk })
+        for key in ["r02HealAll", "r02EncountClear", "r02EncountTrigger"] {
+            precondition(!cheat("rance02", key: key).highRisk, key)
+        }
+        precondition(ModifierGamePanel.corePanels.first { $0.game.id == "rance02" }!.resourceAction!.highRisk)
+
+        for key in ["r03Gold", "r03MaxAllExp", "r03CharEdit"] {
+            precondition(cheat("rance03", key: key).highRisk, key)
+        }
+        precondition(cheats("rance03", key: "r03AddGold").allSatisfy { !$0.highRisk })
+        precondition(!cheat("rance03", key: "r03HealAllParty").highRisk)
+
+        for key in ["r08Gold", "r08CharEdit"] {
+            precondition(cheat("rance08", key: key).highRisk, key)
+        }
+        precondition(cheats("rance08", key: "r08AddGold").allSatisfy { !$0.highRisk })
+        precondition(!cheat("rance08", key: "r08HealAllParty").highRisk)
+        precondition(!cheat("rance08", key: "r08MagnumMax").highRisk)
+
+        for key in ["r09Gold", "r09SeimaPoint", "r09MaxAllSkillUp", "r09CharEdit"] {
+            precondition(cheat("rance09", key: key).highRisk, key)
+        }
+        precondition(cheats("rance09", key: "r09AddGold").allSatisfy { !$0.highRisk })
+        precondition(!cheat("rance09", key: "r09HealAllParty").highRisk)
+
+        // Extra 23 panels representative high-risk vs low-risk assertions
+        precondition(cheat("rance06", key: "gold").highRisk)
+        precondition(cheat("rance06", key: "cheat", value: "maxItems").highRisk)
+        precondition(cheat("rance06", key: "exCharEdit").highRisk)
+        precondition(cheats("rance06", key: "addGold").allSatisfy { !$0.highRisk })
+        precondition(!cheat("rance06", key: "cheat", value: "fullHeal").highRisk)
+        precondition(!cheat("rance06", key: "cheat", value: "enemy1Hp").highRisk)
+
+        precondition(cheat("daiteikoku", key: "resource").highRisk)
+        precondition(cheat("daiteikoku", key: "cheat", value: "unlockShips").highRisk)
+        precondition(cheat("daiteikoku", key: "exCharEdit").highRisk)
+        precondition(!cheat("daiteikoku", key: "addResource").highRisk)
+        precondition(!cheat("daiteikoku", key: "addTechnology").highRisk)
+        precondition(!cheat("daiteikoku", key: "cheat", value: "fullHeal").highRisk)
+
+        precondition(cheat("haruurare", key: "gold").highRisk)
+        precondition(cheat("haruurare", key: "quota").highRisk)
+        precondition(cheat("haruurare", key: "cheat", value: "unlockItems").highRisk)
+        precondition(cheat("haruurare", key: "exCharEdit").highRisk)
+        precondition(!cheat("haruurare", key: "cheat", value: "fullHeal").highRisk)
+
+        precondition(cheat("waidonyo", key: "gold").highRisk)
+        precondition(cheat("daibanchou", key: "cheat", value: "fullHeal").highRisk)
+        precondition(cheat("tsumashibori", key: "cheat", value: "fullHeal").highRisk)
+        precondition(cheat("ixseal", key: "gold").highRisk)
+        precondition(cheat("maman", key: "cheat", value: "fullHeal").highRisk)
+        precondition(cheat("maman", key: "cheat", value: "boostAll").highRisk)
+        precondition(!cheat("oyakorankan", key: "cheat", value: "fullHeal").highRisk)
+        precondition(!cheat("oyakorankan", key: "cheat", value: "weakenEnemy").highRisk)
+        precondition(!cheat("escalayerreboot", key: "addPeace").highRisk)
+        precondition(!cheat("escalayerreboot", key: "cheat", value: "fullHeal").highRisk)
+        precondition(cheat("escalayerreboot", key: "cheat", value: "boostAll").highRisk)
+        precondition(!cheat("tsumamigui3", key: "cheat", value: "fullHeal").highRisk)
+        precondition(cheat("tsumamigui3", key: "cheat", value: "maxItems").highRisk)
+
+        // System 3.5 panels high-risk, global save, and low-risk flags
+        for action in ["esc_stats_boost", "esc_peace_100", "esc_love_max"] {
+            let item = s35Action("escalayer", action)
+            precondition(item.highRisk && !item.isGlobalSave, action)
+        }
+        let escGallery = s35Action("escalayer", "esc_unlock_gallery")
+        precondition(escGallery.highRisk && escGallery.isGlobalSave)
+        for action in ["esc_heal", "esc_libido_max", "esc_enemy_onehit", "esc_atk_add=100", "esc_def_add=100", "esc_rsp_add=50", "esc_d2_set=0"] {
+            let item = s35Action("escalayer", action)
+            precondition(!item.highRisk && !item.isGlobalSave, action)
+        }
+        for action in ["da_gold_max", "da_debt_zero", "da_hp_boost", "da_love_max", "da_security_max", "da_items_unlock"] {
+            precondition(s35Action("daiakuji", action).highRisk, action)
+        }
+        precondition(!s35Action("daiakuji", "da_gold_add=10000").highRisk)
+        for action in ["r5d_stats_boost", "r5d_gold_exp", "r5d_love_max", "r5d_durability"] {
+            precondition(s35Action("rance5d", action).highRisk, action)
+        }
+        precondition(!s35Action("rance5d", "r5d_heal").highRisk)
+        for action in ["tm1_stamina_max", "tm1_tech_max", "tm1_heroine_max"] {
+            precondition(s35Action("tsumamigui", action).highRisk, action)
+        }
+        precondition(!s35Action("tsumamigui", "tm1_exp_add=500").highRisk)
+        precondition(s35Action("kichikuou", "kr_gold_max").highRisk)
+        precondition(!s35Action("kichikuou", "kr_gold_add=1000").highRisk)
+        precondition(!s35Action("kichikuou", "kr_reset_actions").highRisk)
+        precondition(s35Action("kaerunyo", "kn_gold_max").highRisk)
+        precondition(s35Action("kaerunyo", "kn_items_max").highRisk)
+        precondition(!s35Action("kaerunyo", "kn_gold_add=10000").highRisk)
+
+        // Save-editor high-risk key detection helpers
+        precondition(ModifierBridge.highRiskLocalSaveKeys.isSubset(of: ModifierBridge.writableSaveKeys))
+        precondition(!ModifierBridge.hasHighRiskLocalSaveChanges(["turn": 5, "foodTicket": 20]))
+        for key in ModifierBridge.highRiskLocalSaveKeys {
+            precondition(ModifierBridge.hasHighRiskLocalSaveChanges(["turn": 5, key: 99]), key)
+        }
+        precondition(!ModifierBridge.hasHighRiskGlobalSaveChanges(["totalClearPoint": 100.0, "BestScore": 5000.0]))
+        for key in ModifierBridge.highRiskGlobalSaveKeys {
+            precondition(ModifierBridge.hasHighRiskGlobalSaveChanges(["totalClearPoint": 100.0, key: 1.0]), key)
+        }
+
         print("ModifierChecks passed")
     }
 }

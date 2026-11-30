@@ -15,6 +15,7 @@ typedef struct {
     const char *game;
     const char *labels[12];
     int inverted;
+    unsigned high_risk;
 } LiveLocks;
 
 // In bit order from the engine's modifier lock masks.
@@ -22,83 +23,117 @@ static const LiveLocks supported_locks[] = {
     {"rance10",
      {"Lock party HP", "Infinite AP", "Lock combo", "Lock battle round to 1", "One-hit defeats",
       "Zero enemy attack", "Boost leader critical rate", "Infinite skill uses", "Infinite Zippo",
-      "Max resources", "Guaranteed treasure", "Streamer mode"}, 1 << STREAMER_BIT},
+      "Max resources", "Guaranteed treasure", "Streamer mode"},
+     1 << STREAMER_BIT, (1u << 8) | (1u << 9) | (1u << 10)},
     {"dohnadohna",
      {"Lock party HP", "Lock party MP", "Lock party VP", "One-hit defeats", "Infinite money",
-      "Infinite TP", "Best worker condition", "Freeze work timer"}, 0},
+      "Infinite TP", "Best worker condition", "Freeze work timer"},
+     0, (1u << 4) | (1u << 5) | (1u << 6)},
     {"evenicle",
      {"No encounters", "Lock party HP", "Infinite SP", "Infinite BP", "One-hit defeats",
-      "Infinite money"}, 0},
+      "Infinite money"},
+     0, (1u << 5)},
     {"eveniclerance",
      {"No encounters", "Lock party HP", "Infinite SP", "Infinite BP", "One-hit defeats",
-      "Infinite money"}, 0},
+      "Infinite money"},
+     0, (1u << 5)},
     {"eveniclegaiden",
      {"No encounters", "Lock party HP", "Infinite SP", "Infinite BP", "One-hit defeats",
-      "Infinite money"}, 0},
+      "Infinite money"},
+     0, (1u << 5)},
     {"evenicle2",
      {"No encounters", "Lock party HP", "Infinite SP", "Infinite BP", "One-hit defeats",
-      "Infinite money"}, 0},
+      "Infinite money"},
+     0, (1u << 5)},
     {"evenicle2rance",
      {"No encounters", "Lock party HP", "Infinite SP", "Infinite BP", "One-hit defeats",
-      "Infinite money"}, 0},
+      "Infinite money"},
+     0, (1u << 5)},
     {"sengokurance",
      {"Infinite gold", "Infinite AP", "Max satisfaction", "Lock ally HP", "One-hit defeats",
-      "Unlimited actions"}, 0},
+      "Unlimited actions"},
+     0, (1u << 0) | (1u << 2)},
     {"rance01",
-     {"Lock HP", "One-hit defeats", "Infinite gold", "Guaranteed drops", "Block debuffs"}, 0},
+     {"Lock HP", "One-hit defeats", "Infinite gold", "Guaranteed drops", "Block debuffs"},
+     0, (1u << 2)},
     {"rance02",
-     {"Lock ally HP and SP", "One-hit defeats", "Infinite gold", "Infinite items", "No encounters"}, 0},
+     {"Lock ally HP and SP", "One-hit defeats", "Infinite gold", "Infinite items", "No encounters"},
+     0, (1u << 2) | (1u << 3)},
     {"rance03",
-     {"Lock HP", "No cooldowns", "Infinite items", "Guaranteed drops", "One-hit defeats"}, 0},
+     {"Lock HP", "No cooldowns", "Infinite items", "Guaranteed drops", "One-hit defeats"},
+     0, (1u << 2)},
     {"rance06",
-     {"Infinite gold", "Lock party HP & AP", "One-hit defeats", "Infinite items", "Max luck"}, 0},
+     {"Infinite gold", "Lock party HP & AP", "One-hit defeats", "Infinite items", "Max luck"},
+     0, (1u << 0) | (1u << 3) | (1u << 4)},
     {"rance08",
-     {"Lock ally HP", "One-hit defeats", "Infinite skills", "Max Magnum", "Infinite gold"}, 0},
+     {"Lock ally HP", "One-hit defeats", "Infinite skills", "Max Magnum", "Infinite gold"},
+     0, (1u << 4)},
     {"rance09",
      {"Ally invulnerability", "One-hit defeats", "Infinite actions", "Guaranteed drops",
-      "Infinite resources"}, 0},
+      "Infinite resources"},
+     0, (1u << 4)},
     {"daibanchou",
-     {"Infinite gold", "Lock ally HP & vitality", "Max loyalty", "Freeze turn count"}, 0},
+     {"Infinite gold", "Lock ally HP & vitality", "Max loyalty", "Freeze turn count"},
+     0, (1u << 0) | (1u << 2) | (1u << 3)},
     {"daiteikoku",
      {"Infinite resources", "Infinite technology", "Lock admiral HP", "Unlimited moves",
-      "Max star peace"}, 0},
+      "Max star peace"},
+     0, (1u << 0) | (1u << 1) | (1u << 4)},
     {"galzoo",
-     {"Infinite gold", "One-hit defeats", "100% drop rate", "No encounters", "Infinite items"}, 0},
+     {"Infinite gold", "One-hit defeats", "100% drop rate", "No encounters", "Infinite items"},
+     0, (1u << 0) | (1u << 4)},
     {"toushin3",
-     {"Infinite gold", "Lock HP", "One-hit defeats", "No encounters", "Infinite items"}, 0},
+     {"Infinite gold", "Lock HP", "One-hit defeats", "No encounters", "Infinite items"},
+     0, (1u << 0) | (1u << 4)},
     {"bladebriders",
-     {"Infinite money", "Lock ally HP", "One-hit defeats", "Infinite AP", "Growth bonus"}, 0},
+     {"Infinite money", "Lock ally HP", "One-hit defeats", "Infinite AP", "Growth bonus"},
+     0, (1u << 0) | (1u << 4)},
     {"yorugakuru",
-     {"Infinite money", "Lock party HP", "Block debuffs", "Casual boosts"}, 0},
+     {"Infinite money", "Lock party HP", "Block debuffs", "Casual boosts"},
+     0, (1u << 0) | (1u << 3)},
     {"waidonyo",
-     {"Lock party HP", "Infinite gold", "One-hit defeats"}, 0},
+     {"Lock party HP", "Infinite gold", "One-hit defeats"},
+     0, (1u << 1)},
     {"sanbiki",
-     {"Infinite gold", "Lock party HP", "Max luck", "Infinite items"}, 0},
+     {"Infinite gold", "Lock party HP", "Max luck", "Infinite items"},
+     0, (1u << 0) | (1u << 2) | (1u << 3)},
     {"dorapeko",
-     {"Lock party HP", "Max affection", "Unlimited actions"}, 0},
+     {"Lock party HP", "Max affection", "Unlimited actions"},
+     0, (1u << 1)},
     {"haruurare",
-     {"Infinite money", "Lock girl HP", "Max credit"}, 0},
+     {"Infinite money", "Lock girl HP", "Max credit"},
+     0, (1u << 0) | (1u << 2)},
     {"oyakorankan",
-     {"Lock Love Guard", "Max win stars", "Zero fertilization", "Zero enemy power"}, 0},
+     {"Lock Love Guard", "Max win stars", "Zero fertilization", "Zero enemy power"},
+     0, (1u << 1)},
     {"tsumashibori",
      {"Infinite money", "Lock HP & stamina", "Max affection, zero jealousy",
-      "Weaken rivals", "Infinite items"}, 0},
+      "Weaken rivals", "Infinite items"},
+     0, (1u << 0) | (1u << 2) | (1u << 4)},
     {"okusamajun",
-     {"Infinite money", "Lock HP & MP"}, 0},
+     {"Infinite money", "Lock HP & MP"},
+     0, (1u << 0)},
     {"okusamantr",
-     {"Infinite money", "Lock HP & MP"}, 0},
+     {"Infinite money", "Lock HP & MP"},
+     0, (1u << 0)},
     {"escalayerreboot",
-     {"Lock energy & libido", "Max peace & love", "Always boost", "Max customize stats"}, 0},
+     {"Lock energy & libido", "Max peace & love", "Always boost", "Max customize stats"},
+     0, (1u << 1) | (1u << 3)},
     {"ixseal",
-     {"Lock HP & energy", "Zero pollution", "Max affection", "Infinite magic plates"}, 0},
+     {"Lock HP & energy", "Zero pollution", "Max affection", "Infinite magic plates"},
+     0, (1u << 2) | (1u << 3)},
     {"pascha3",
-     {"Infinite money", "Infinite AP", "Lock unit HP & SP", "Max affection", "Infinite items"}, 0},
+     {"Infinite money", "Infinite AP", "Lock unit HP & SP", "Max affection", "Infinite items"},
+     0, (1u << 0) | (1u << 3) | (1u << 4)},
     {"haharanman",
-     {"Infinite AP", "Lock mental & refresh", "No spend & EXP boost", "Disable restrictions"}, 0},
+     {"Infinite AP", "Lock mental & refresh", "No spend & EXP boost", "Disable restrictions"},
+     0, (1u << 2)},
     {"tsumamigui3",
-     {"Infinite money", "Lock energy", "Zero rival semen", "Infinite items"}, 0},
+     {"Infinite money", "Lock energy", "Zero rival semen", "Infinite items"},
+     0, (1u << 0) | (1u << 3)},
     {"maman",
-     {"Infinite condoms", "Lock wild & humor", "Max fondness"}, 0},
+     {"Infinite condoms", "Lock wild & humor", "Max fondness"},
+     0, (1u << 0) | (1u << 2)},
 };
 
 static const int font_steps[] = {75, 90, 100, 110, 125, 150, 160};
@@ -179,11 +214,11 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
 {
     (void)context;
     if (!modifiers) {
-        rows[0] = (SwitchMenuRow){"Ctrl skip", CTRL_SKIP, true, {0}};
+        rows[0] = (SwitchMenuRow){.label = "Ctrl skip", .action = CTRL_SKIP, .adjustable = true};
         SDL_strlcpy(rows[0].value, modifier_api_get_ctrl_skip() ? "On" : "Off", sizeof(rows[0].value));
-        rows[1] = (SwitchMenuRow){"Text scale (Parts UI)", FONT_SCALE, true, {0}};
+        rows[1] = (SwitchMenuRow){.label = "Text scale (Parts UI)", .action = FONT_SCALE, .adjustable = true};
         snprintf(rows[1].value, sizeof(rows[1].value), "%d%%", modifier_api_get_font_scale());
-        rows[2] = (SwitchMenuRow){"Scrollbar scale (Parts UI)", SCROLLBAR_SCALE, true, {0}};
+        rows[2] = (SwitchMenuRow){.label = "Scrollbar scale (Parts UI)", .action = SCROLLBAR_SCALE, .adjustable = true};
         snprintf(rows[2].value, sizeof(rows[2].value), "%d%%", modifier_api_get_scrollbar_scale());
         return 3;
     }
@@ -195,8 +230,15 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
     for (size_t i = 0; i < SDL_arraysize(locks->labels) && locks->labels[i]; ++i) {
         if (!strcmp(locks->game, "rance10") && i == STREAMER_BIT && !modifier_api_has_streamer_mode())
             continue;
-        rows[count] = (SwitchMenuRow){locks->labels[i], LOCK_BASE + (int)i, true, {0}};
-        SDL_strlcpy(rows[count].value, (mask & (1 << i)) ? "On" : "Off", sizeof(rows[count].value));
+        bool enabled = (mask & (1 << i)) != 0;
+        bool high_risk = (locks->high_risk & (1u << i)) != 0;
+        rows[count] = (SwitchMenuRow){
+            .label = locks->labels[i],
+            .action = LOCK_BASE + (int)i,
+            .adjustable = true,
+            .confirm = high_risk && !enabled,
+        };
+        SDL_strlcpy(rows[count].value, enabled ? "On" : "Off", sizeof(rows[count].value));
         ++count;
     }
     return count;

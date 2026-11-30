@@ -60,12 +60,20 @@ struct SaveEditorView: View {
 }
 
 struct SaveFileEditor: View {
+    static let highRiskBatchKeys: Set<String> = ModifierBridge.highRiskLocalSaveKeys
+
+    static func hasHighRiskChanges(_ changes: [String: Any]) -> Bool {
+        ModifierBridge.hasHighRiskLocalSaveChanges(changes)
+    }
+
     let url: URL
+    @HubLocalizedText private var localized
     @State private var original: [String: Int] = [:]
     @State private var values: [String: String] = [:]
     @State private var keys: [String] = []
     @State private var error: String?
     @State private var message: String?
+    @State private var pendingSave: [String: Int]?
 
     var body: some View {
         Form {
@@ -89,6 +97,21 @@ struct SaveFileEditor: View {
         .navigationTitle(url.lastPathComponent)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("保存", action: save).disabled(error != nil) } }
         .onAppear(perform: load)
+        .alert(
+            localized("确认保存高危修改"),
+            isPresented: Binding(get: { pendingSave != nil }, set: { if !$0 { pendingSave = nil } }),
+            presenting: pendingSave
+        ) { changes in
+            Button("确认保存", role: .destructive) { commitSave(changes) }
+            Button("取消", role: .cancel) {}
+        } message: { changes in
+            Text(highRiskSummary(for: changes))
+        }
+    }
+
+    private func highRiskSummary(for changes: [String: Int]) -> String {
+        let fields = changes.keys.filter { Self.highRiskBatchKeys.contains($0) }.sorted().joined(separator: ", ")
+        return localized("本次保存包含全卡牌或全角色批量修改字段（%@），将直接改写 %@。写入前会自动备份为 .mod.bak，确定继续保存吗？", fields, url.lastPathComponent)
     }
 
     private func load() {
@@ -114,6 +137,14 @@ struct SaveFileEditor: View {
             if value != original[key] { changes[key] = value }
         }
         guard !changes.isEmpty else { message = hubText("没有修改"); return }
+        if Self.hasHighRiskChanges(changes) {
+            pendingSave = changes
+        } else {
+            commitSave(changes)
+        }
+    }
+
+    private func commitSave(_ changes: [String: Int]) {
         do {
             try ModifierBridge.writeLocalSave(url, changes: changes)
             load()

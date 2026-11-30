@@ -3,6 +3,7 @@
 #include "controller_runtime.h"
 
 #include <stdio.h>
+#include <string.h>
 #include <switch.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -17,6 +18,8 @@ typedef struct {
     bool modifiers;
     size_t focus;
     size_t top;
+    bool confirm_armed;
+    int confirm_action;
     char status[SWITCH_MENU_STATUS];
 } MenuPage;
 
@@ -143,8 +146,21 @@ static void text(SDL_Surface *panel, FT_Face face, int x, int y, int limit, int 
     }
 }
 
+static void clear_confirm(MenuPage *page)
+{
+    page->confirm_armed = false;
+    page->confirm_action = 0;
+}
+
+static bool row_is_armed(const MenuPage *page, const SwitchMenuRow *rows, size_t count, size_t index)
+{
+    return page->confirm_armed && index < count && index == page->focus &&
+           rows[index].action == page->confirm_action && rows[index].confirm;
+}
+
 static size_t build_rows(const SwitchMenu *menu, void *context, bool modifiers, SwitchMenuRow *rows)
 {
+    memset(rows, 0, SWITCH_MENU_ROWS * sizeof(*rows));
     if (modifiers)
         return menu->options(context, true, rows);
     size_t n = 0;
@@ -154,6 +170,7 @@ static size_t build_rows(const SwitchMenu *menu, void *context, bool modifiers, 
     size_t count = menu->options(context, false, extra);
     for (size_t i = 0; i < count && n < SWITCH_MENU_ROWS - 1; ++i)
         rows[n++] = extra[i];
+    memset(extra, 0, sizeof(extra));
     if (menu->options(context, true, extra))
         rows[n++] = (SwitchMenuRow){.label = "Live modifiers", .action = MENU_MODIFIERS};
     return n;
@@ -169,9 +186,13 @@ static void draw(SDL_Surface *panel, FT_Face face, const MenuPage *page,
          page->modifiers ? "Live modifiers" : "Game menu");
     for (size_t i = page->top; i < count && i < page->top + VISIBLE_ROWS; ++i) {
         int y = 82 + (int)(i - page->top) * 36;
-        fill(panel, 22, y, 590, 32, i == page->focus ? 0x2a4777 : 0x1a2538);
+        bool armed = row_is_armed(page, rows, count, i);
+        Uint32 bg = armed ? 0x5c3818 : (i == page->focus ? 0x2a4777 : 0x1a2538);
+        const char *val = armed ? "[A] Confirm" : rows[i].value;
+        Uint32 val_color = armed ? 0xffd27d : 0xafcdfd;
+        fill(panel, 22, y, 590, 32, bg);
         text(panel, face, 34, y + 22, 464, 19, 0xf5f7ff, rows[i].label);
-        text(panel, face, 470, y + 22, 600, 17, 0xafcdfd, rows[i].value);
+        text(panel, face, 470, y + 22, 600, 17, val_color, val);
     }
     if (count > VISIBLE_ROWS) {
         int thumb = VISIBLE_ROWS * 212 / (int)count;
@@ -179,8 +200,10 @@ static void draw(SDL_Surface *panel, FT_Face face, const MenuPage *page,
         fill(panel, 619, 82 + (212 - thumb) * (int)page->top / (int)(count - VISIBLE_ROWS),
              3, thumb, 0x8daef0);
     }
-    text(panel, face, 28, 321, 612, 13, 0xb7d5ff, page->status);
+    text(panel, face, 28, 321, 612, 13, page->confirm_armed ? 0xffd27d : 0xb7d5ff, page->status);
     text(panel, face, 28, 346, 612, 15, 0xb7c3d9,
+         page->confirm_armed ?
+         "A: Confirm    B: Cancel    Up/Down: Cancel & Move" :
          "Up/Down: Move    Left/Right: Adjust    A: Select    B: Back");
 }
 
@@ -221,13 +244,17 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
     MenuPage page = {0};
     SwitchMenuRow rows[SWITCH_MENU_ROWS] = {0};
     size_t count = 0, parent_focus = 0, parent_top = 0;
-    bool armed = false, dirty = true, closing = false;
+    bool input_ready = false, dirty = true, closing = false;
     unsigned previous = input.keys;
     while (!switch_menu_lifecycle_pending()) {
         if (dirty && !closing) {
             count = build_rows(menu, context, page.modifiers, rows);
             if (page.focus >= count)
                 page.focus = count ? count - 1 : 0;
+            if (page.confirm_armed && !row_is_armed(&page, rows, count, page.focus)) {
+                clear_confirm(&page);
+                page.status[0] = 0;
+            }
             draw(panel, face, &page, rows, count);
             if (!menu->present(context, panel))
                 break;
@@ -245,8 +272,8 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
                 break;
             continue;
         }
-        if (!armed) {
-            armed = input.neutral;
+        if (!input_ready) {
+            input_ready = input.neutral;
             previous = input.keys;
             continue;
         }
@@ -255,38 +282,76 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
         if (!edge)
             continue;
         if (edge & OPEN) {
+            clear_confirm(&page);
             closing = true;
         } else if (edge & BACK) {
-            if (!page.modifiers)
+            if (page.confirm_armed) {
+                clear_confirm(&page);
+                snprintf(page.status, sizeof(page.status), "Cancelled.");
+                dirty = true;
+            } else if (!page.modifiers) {
                 closing = true;
-            else {
+            } else {
                 page = (MenuPage){.focus = parent_focus, .top = parent_top};
                 dirty = true;
             }
-        } else if ((edge & UP) && page.focus > 0) {
-            if (--page.focus < page.top)
-                --page.top;
-            dirty = true;
-        } else if ((edge & DOWN) && page.focus + 1 < count) {
-            if (++page.focus >= page.top + VISIBLE_ROWS)
-                ++page.top;
-            dirty = true;
-        } else if (count && ((edge & ACCEPT) || ((edge & (LEFT | RIGHT)) && rows[page.focus].adjustable))) {
-            int action = rows[page.focus].action;
-            page.status[0] = 0;
-            if (action == MENU_RESUME) {
-                closing = true;
-            } else if (action == MENU_MODIFIERS) {
-                parent_focus = page.focus;
-                parent_top = page.top;
-                page = (MenuPage){.modifiers = true};
-            } else if (action == MENU_CAPTURE) {
-                if (!switch_menu_capture(menu, context, page.status, sizeof(page.status)))
-                    snprintf(page.status, sizeof(page.status), "Couldn't save screenshot to SD.");
-            } else {
-                menu->activate(context, action, (edge & LEFT) ? -1 : 1, page.status);
+        } else if (edge & UP) {
+            if (page.confirm_armed) {
+                clear_confirm(&page);
+                page.status[0] = 0;
+                dirty = true;
             }
-            dirty = true;
+            if (page.focus > 0) {
+                if (--page.focus < page.top)
+                    --page.top;
+                dirty = true;
+            }
+        } else if (edge & DOWN) {
+            if (page.confirm_armed) {
+                clear_confirm(&page);
+                page.status[0] = 0;
+                dirty = true;
+            }
+            if (page.focus + 1 < count) {
+                if (++page.focus >= page.top + VISIBLE_ROWS)
+                    ++page.top;
+                dirty = true;
+            }
+        } else if (count && ((edge & ACCEPT) || ((edge & (LEFT | RIGHT)) && rows[page.focus].adjustable))) {
+            const SwitchMenuRow *row = &rows[page.focus];
+            if (row->confirm) {
+                if (!row_is_armed(&page, rows, count, page.focus)) {
+                    page.confirm_armed = true;
+                    page.confirm_action = row->action;
+                    snprintf(page.status, sizeof(page.status),
+                             "Confirm: %s? Press A again to apply, B to cancel",
+                             row->label ? row->label : "action");
+                    dirty = true;
+                } else if (edge & ACCEPT) {
+                    int action = row->action;
+                    clear_confirm(&page);
+                    page.status[0] = 0;
+                    menu->activate(context, action, (edge & LEFT) ? -1 : 1, page.status);
+                    dirty = true;
+                }
+            } else {
+                int action = row->action;
+                clear_confirm(&page);
+                page.status[0] = 0;
+                if (action == MENU_RESUME) {
+                    closing = true;
+                } else if (action == MENU_MODIFIERS) {
+                    parent_focus = page.focus;
+                    parent_top = page.top;
+                    page = (MenuPage){.modifiers = true};
+                } else if (action == MENU_CAPTURE) {
+                    if (!switch_menu_capture(menu, context, page.status, sizeof(page.status)))
+                        snprintf(page.status, sizeof(page.status), "Couldn't save screenshot to SD.");
+                } else {
+                    menu->activate(context, action, (edge & LEFT) ? -1 : 1, page.status);
+                }
+                dirty = true;
+            }
         }
     }
     open_held = (input.keys & OPEN) != 0;

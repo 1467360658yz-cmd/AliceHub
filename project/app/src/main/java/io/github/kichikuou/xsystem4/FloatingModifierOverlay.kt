@@ -89,6 +89,54 @@ class FloatingModifierOverlay(private val activity: Activity) {
             }
         }
 
+    private var pendingDismissOnConfirm: AlertDialog? = null
+    private var highRiskConfirmOpened: Boolean = false
+
+    private fun confirmHighRiskAction(
+        actionLabel: String,
+        detail: String? = null,
+        isGlobalSave: Boolean = false,
+        onConfirm: () -> Unit
+    ) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        highRiskConfirmOpened = true
+        val parentForm = pendingDismissOnConfirm
+        pendingDismissOnConfirm = null
+        val warning = if (isGlobalSave) {
+            tr(
+                "此操作将永久写入全局鉴赏 / CG 解锁存档，执行后无法直接撤销。",
+                "この操作は全体のCG・回想解放セーブへ直接書き込みます。実行後は直接元に戻せません。",
+                "This permanently writes global gallery/CG unlock data and cannot be directly undone."
+            )
+        } else {
+            tr(
+                "此高危批量 / 拉满修改会直接改写当前游戏进度状态，执行后无法直接撤销（仅能通过读档恢复）。",
+                "この高リスク一括・最大化変更は現在のゲーム状態を直接書き換えます。実行後はロード以外で元に戻せません。",
+                "This high-risk batch/max modification directly alters live game state and cannot be directly undone without reloading a save."
+            )
+        }
+        val message = buildString {
+            append(actionLabel)
+            if (!detail.isNullOrBlank()) {
+                append("\n\n")
+                append(detail)
+            }
+            append("\n\n")
+            append(warning)
+        }
+        dialogBuilder()
+            .setTitle(tr("确认高危修改", "高リスク変更の確認", "Confirm High-Risk Change"))
+            .setMessage(message)
+            .setPositiveButton(tr("确认执行", "実行する", "Confirm")) { _, _ ->
+                if (parentForm?.isShowing == true) {
+                    parentForm.dismiss()
+                }
+                onConfirm()
+            }
+            .setNegativeButton(tr("取消", "キャンセル", "Cancel"), null)
+            .show()
+    }
+
     private fun currentUiScaleGameKey(): String? =
         (activity as? XSystem4Activity)?.currentUiScaleGameKey()
 
@@ -938,11 +986,18 @@ class FloatingModifierOverlay(private val activity: Activity) {
             .setTitle("${spec.name.resolve(isZh, isJa)} · ${tr("常用作弊", "定番チート", "Common Cheats")}")
             .setItems(labels) { _, which ->
                 val item = spec.cheats[which]
-                try {
-                    val payload = item.s35Action ?: item.toJsonString()
-                    GameModifierBridge.nativeApplyLiveAction(payload)
-                    Toast.makeText(activity, tr("已应用修改", "適用しました", "Applied"), Toast.LENGTH_SHORT).show()
-                } catch (_: Throwable) {
+                val execute = {
+                    try {
+                        val payload = item.s35Action ?: item.toJsonString()
+                        GameModifierBridge.nativeApplyLiveAction(payload)
+                        Toast.makeText(activity, tr("已应用修改", "適用しました", "Applied"), Toast.LENGTH_SHORT).show()
+                    } catch (_: Throwable) {
+                    }
+                }
+                if (item.highRisk) {
+                    confirmHighRiskAction(labels[which], onConfirm = execute)
+                } else {
+                    execute()
                 }
             }
             .setNegativeButton(R.string.cancel, null)
@@ -1005,11 +1060,14 @@ class FloatingModifierOverlay(private val activity: Activity) {
         val fields = spec.charFields.map { f ->
             Triple(f.key, f.label.resolve(isZh, isJa), charObj?.optInt(f.key, 0) ?: 0)
         }
+        val neutralLabel = if (spec.charBoost.isNotEmpty()) tr("一键强化", "一括強化", "Boost") else null
         val boostAction: (() -> Unit)? = if (spec.charBoost.isNotEmpty()) {
             {
-                val ce = JSONObject().put("target", targetIdx)
-                spec.charBoost.forEach { (k, v) -> ce.put(k, v) }
-                sendAction(JSONObject().put("exCharEdit", ce), tr("已强化角色属性", "強化しました", "Character boosted"))
+                confirmHighRiskAction("$label · $neutralLabel") {
+                    val ce = JSONObject().put("target", targetIdx)
+                    spec.charBoost.forEach { (k, v) -> ce.put(k, v) }
+                    sendAction(JSONObject().put("exCharEdit", ce), tr("已强化角色属性", "強化しました", "Character boosted"))
+                }
             }
         } else null
         showDohnaFormDialog(
@@ -1017,13 +1075,20 @@ class FloatingModifierOverlay(private val activity: Activity) {
             summary = null,
             fields = fields,
             prefillValues = !isBatch,
-            neutralActionLabel = if (boostAction != null) tr("一键强化", "一括強化", "Boost") else null,
+            neutralActionLabel = neutralLabel,
             onNeutralAction = boostAction
         ) { edited ->
             if (edited.isEmpty()) return@showDohnaFormDialog
             val ce = JSONObject().put("target", targetIdx)
             edited.forEach { (k, v) -> ce.put(k, v) }
-            sendAction(JSONObject().put("exCharEdit", ce), tr("角色属性已更新", "更新しました", "Updated"))
+            val apply = {
+                sendAction(JSONObject().put("exCharEdit", ce), tr("角色属性已更新", "更新しました", "Updated"))
+            }
+            if (isBatch) {
+                confirmHighRiskAction(label, onConfirm = apply)
+            } else {
+                apply()
+            }
         }
     }
 
@@ -1081,11 +1146,23 @@ class FloatingModifierOverlay(private val activity: Activity) {
         dialogBuilder()
             .setTitle(tr("超昂天使 · 修改选项", "エスカレイヤー · 改造", "Escalayer · Cheats"))
             .setItems(actions.map { it.first }.toTypedArray()) { _, which ->
-                val (_, cmd) = actions[which]
-                try {
-                    GameModifierBridge.nativeApplyLiveAction(cmd)
-                    Toast.makeText(activity, tr("已应用修改", "適用しました", "Applied"), Toast.LENGTH_SHORT).show()
-                } catch (_: Throwable) {
+                val (label, cmd) = actions[which]
+                val execute = {
+                    try {
+                        GameModifierBridge.nativeApplyLiveAction(cmd)
+                        Toast.makeText(activity, tr("已应用修改", "適用しました", "Applied"), Toast.LENGTH_SHORT).show()
+                    } catch (_: Throwable) {
+                    }
+                }
+                val isGlobalUnlock = cmd == "esc_unlock_gallery"
+                val isHighRisk = isGlobalUnlock ||
+                    cmd == "esc_stats_boost" ||
+                    cmd == "esc_peace_100" ||
+                    cmd == "esc_love_max"
+                if (isHighRisk) {
+                    confirmHighRiskAction(label, isGlobalSave = isGlobalUnlock, onConfirm = execute)
+                } else {
+                    execute()
                 }
             }
             .setNegativeButton(R.string.cancel, null)
@@ -1240,7 +1317,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
                         JSONObject().put("cureAndBoostLeaders", true),
                         tr("全员已蓄力必暴并重置技能", "全員強化・スキル回復完了", "Leaders boosted")
                     )
-                    5 -> {
+                    5 -> confirmHighRiskAction(items[5]) {
                         GameModifierBridge.enableLiveLockBit(activity, GameModifierBridge.LOCK_TREASURE_100)
                         sendAction(
                             GameModifierBridge.createTreasure100ActionJson(),
@@ -1267,79 +1344,87 @@ class FloatingModifierOverlay(private val activity: Activity) {
             .setTitle(tr("一键强化", "一括強化", "Quick Boosts"))
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> sendAction(
-                        JSONObject().apply {
-                            put("difficulty", 0)
-                            put("foodTicket", 999)
-                            put("honor", 999)
-                            put("friendPoint", 999)
-                            put("totalExp", 99999999)
-                            put("partyRank", 999)
-                            put("treasureNotGetCount", 99)
-                            put("itemStar", 99)
-                            put("isUsedHannyZippo", 0)
-                            put("hannyZippo", 99)
-                            put("partyBonusMaxPoint", 99)
-                        },
-                        tr("已生效：满资源与满经验", "全リソース最大を適用", "Max resources applied")
-                    )
-                    1 -> {
+                    0 -> confirmHighRiskAction(items[0]) {
+                        sendAction(
+                            JSONObject().apply {
+                                put("difficulty", 0)
+                                put("foodTicket", 999)
+                                put("honor", 999)
+                                put("friendPoint", 999)
+                                put("totalExp", 99999999)
+                                put("partyRank", 999)
+                                put("treasureNotGetCount", 99)
+                                put("itemStar", 99)
+                                put("isUsedHannyZippo", 0)
+                                put("hannyZippo", 99)
+                                put("partyBonusMaxPoint", 99)
+                            },
+                            tr("已生效：满资源与满经验", "全リソース最大を適用", "Max resources applied")
+                        )
+                    }
+                    1 -> confirmHighRiskAction(items[1]) {
                         GameModifierBridge.enableLiveLockBit(activity, GameModifierBridge.LOCK_TREASURE_100)
                         sendAction(
                             GameModifierBridge.createTreasure100ActionJson(),
                             tr("已锁定：宝箱100%掉落", "宝箱100%ドロップをロック", "Locked: 100% Treasure Drop")
                         )
                     }
-                    2 -> sendAction(
-                        JSONObject().apply {
-                            put("partyHp", 999999)
-                            put("partyMaxHp", 999999)
-                            put("partyAvailCount", 9)
-                            put("partyIsFixStatus", 1)
-                            put("partyAtk", 99999)
-                            put("allStatusPer", 999)
-                        },
-                        tr("已生效：部队满血与全属性+999%", "部隊強化を適用", "Party boosted")
-                    )
-                    3 -> sendAction(
-                        JSONObject().apply {
-                            put("setCardCount", 99)
-                            put("cardAtkBonus", 999)
-                            put("cardHpBonus", 999)
-                            put("setCharStar", 5)
-                            put("setCharExp", 999999)
-                        },
-                        tr("已生效：全卡牌99叠卡与全员5星", "全カード99枚・★5を適用", "Cards & chars maxed")
-                    )
-                    4 -> sendAction(
-                        JSONObject().apply {
-                            put("humanCount", 350000)
-                            put("humanDead", 0)
-                            put("humanAlivePer", 100)
-                            put("humanDeadPer", 0)
-                            put("curseTurn", 0)
-                            put("rareLuck", 999)
-                            put("seaPlayerArmy", 99999)
-                            put("seaEnemyArmy", 0)
-                            put("leazasState", 0)
-                            put("helmanState", 0)
-                            put("zethState", 0)
-                            put("freeCitiesState", 0)
-                            put("leazasPArmy", 99999)
-                            put("helmanPArmy", 99999)
-                            put("zethPArmy", 99999)
-                            put("freeCitiesPArmy", 99999)
-                            put("leazasEArmy", 100)
-                            put("helmanEArmy", 100)
-                            put("zethEArmy", 100)
-                            put("freeCitiesEArmy", 100)
-                            put("subRemnant", 99999)
-                            put("subDwarf", 99999)
-                            put("subGeneral", 99999)
-                            put("subHanny", 99999)
-                        },
-                        tr("已生效：四国满兵力与人类零伤亡", "四国兵力最大を適用", "World & armies maxed")
-                    )
+                    2 -> confirmHighRiskAction(items[2]) {
+                        sendAction(
+                            JSONObject().apply {
+                                put("partyHp", 999999)
+                                put("partyMaxHp", 999999)
+                                put("partyAvailCount", 9)
+                                put("partyIsFixStatus", 1)
+                                put("partyAtk", 99999)
+                                put("allStatusPer", 999)
+                            },
+                            tr("已生效：部队满血与全属性+999%", "部隊強化を適用", "Party boosted")
+                        )
+                    }
+                    3 -> confirmHighRiskAction(items[3]) {
+                        sendAction(
+                            JSONObject().apply {
+                                put("setCardCount", 99)
+                                put("cardAtkBonus", 999)
+                                put("cardHpBonus", 999)
+                                put("setCharStar", 5)
+                                put("setCharExp", 999999)
+                            },
+                            tr("已生效：全卡牌99叠卡与全员5星", "全カード99枚・★5を適用", "Cards & chars maxed")
+                        )
+                    }
+                    4 -> confirmHighRiskAction(items[4]) {
+                        sendAction(
+                            JSONObject().apply {
+                                put("humanCount", 350000)
+                                put("humanDead", 0)
+                                put("humanAlivePer", 100)
+                                put("humanDeadPer", 0)
+                                put("curseTurn", 0)
+                                put("rareLuck", 999)
+                                put("seaPlayerArmy", 99999)
+                                put("seaEnemyArmy", 0)
+                                put("leazasState", 0)
+                                put("helmanState", 0)
+                                put("zethState", 0)
+                                put("freeCitiesState", 0)
+                                put("leazasPArmy", 99999)
+                                put("helmanPArmy", 99999)
+                                put("zethPArmy", 99999)
+                                put("freeCitiesPArmy", 99999)
+                                put("leazasEArmy", 100)
+                                put("helmanEArmy", 100)
+                                put("zethEArmy", 100)
+                                put("freeCitiesEArmy", 100)
+                                put("subRemnant", 99999)
+                                put("subDwarf", 99999)
+                                put("subGeneral", 99999)
+                                put("subHanny", 99999)
+                            },
+                            tr("已生效：四国满兵力与人类零伤亡", "四国兵力最大を適用", "World & armies maxed")
+                        )
+                    }
                     5 -> triggerDisableStreamerModeInGame(readLiveJson().optBoolean("inGame", false))
                     6 -> sendAction(
                         JSONObject().put("triggerKey0", true),
@@ -1410,7 +1495,11 @@ class FloatingModifierOverlay(private val activity: Activity) {
             Triple("setCharStar", tr("全角色星级 1~5", "全キャラ★ 1~5", "All Chars Star 1~5"), 5),
             Triple("setCharExp", tr("全角色经验值", "全キャラ経験値", "All Chars EXP"), 999999)
         )
-        showNumberInputDialog(tr("修改卡牌与角色", "カード・キャラ", "Edit Cards & Chars"), fields)
+        showNumberInputDialog(
+            tr("修改卡牌与角色", "カード・キャラ", "Edit Cards & Chars"),
+            fields,
+            confirmHighRisk = true
+        )
     }
 
     private fun dohnaPhaseName(phase: Int): String = when (phase) {
@@ -1534,22 +1623,28 @@ class FloatingModifierOverlay(private val activity: Activity) {
                         JSONObject().put("evCheatAddMoney", 1000000),
                         tr("所持金已增加 100 万", "所持金 +1,000,000 を適用", "Added 1,000,000 Gold")
                     )
-                    2 -> sendDohnaInGameAction(
-                        JSONObject().put("evCheatMaxMoney", true),
-                        tr("所持金已拉满 99999999", "所持金を最大にしました", "Max Gold applied")
-                    )
+                    2 -> confirmHighRiskAction(items[2]) {
+                        sendDohnaInGameAction(
+                            JSONObject().put("evCheatMaxMoney", true),
+                            tr("所持金已拉满 99999999", "所持金を最大にしました", "Max Gold applied")
+                        )
+                    }
                     3 -> sendDohnaInGameAction(
                         JSONObject().put("evCheatPartyFullHeal", true),
                         tr("出战角色已回满 HP 与 BP", "HP・BPを全回復しました", "Party healed & BP filled")
                     )
-                    4 -> sendDohnaInGameAction(
-                        JSONObject().put("evCheatPartySkillP999", true),
-                        tr("出战角色技能点已设为 999", "スキルPを999にしました", "Party SkillP set to 999")
-                    )
-                    5 -> sendDohnaInGameAction(
-                        JSONObject().put("evCheatPartyBoost", true),
-                        tr("出战角色一键强化完成", "出撃キャラを強化しました", "Party boosted")
-                    )
+                    4 -> confirmHighRiskAction(items[4]) {
+                        sendDohnaInGameAction(
+                            JSONObject().put("evCheatPartySkillP999", true),
+                            tr("出战角色技能点已设为 999", "スキルPを999にしました", "Party SkillP set to 999")
+                        )
+                    }
+                    5 -> confirmHighRiskAction(items[5]) {
+                        sendDohnaInGameAction(
+                            JSONObject().put("evCheatPartyBoost", true),
+                            tr("出战角色一键强化完成", "出撃キャラを強化しました", "Party boosted")
+                        )
+                    }
                     6 -> sendDohnaInGameAction(
                         JSONObject().put("evCheatTriggerEncounter", true),
                         tr("下次大地图移动将立即遇敌", "次の移動でエンカウントします", "Instant encounter armed")
@@ -1643,14 +1738,24 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 when (which) {
                     0 -> sendDohnaInGameAction(JSONObject().put("srAddGold", 100000), tr("金钱已增加 10 万", "金 +100,000 を適用", "Added 100,000 Gold"))
                     1 -> sendDohnaInGameAction(JSONObject().put("srAddGold", 1000000), tr("金钱已增加 100 万", "金 +1,000,000 を適用", "Added 1,000,000 Gold"))
-                    2 -> sendDohnaInGameAction(JSONObject().put("srGold", 999999), tr("金钱已设为 999999", "金を999999に設定", "Gold set to 999,999"))
+                    2 -> confirmHighRiskAction(items[2]) {
+                        sendDohnaInGameAction(JSONObject().put("srGold", 999999), tr("金钱已设为 999999", "金を999999に設定", "Gold set to 999,999"))
+                    }
                     3 -> sendDohnaInGameAction(JSONObject().put("srRefillAp", true), tr("行动次数已补满", "行動回数を回復しました", "Actions refilled"))
-                    4 -> sendDohnaInGameAction(JSONObject().put("srApMax", 9).put("srAp", 9), tr("行动上限已设为 9", "最大行動回数を9に設定", "Max AP set to 9"))
-                    5 -> sendDohnaInGameAction(JSONObject().put("srSatisfaction", 999), tr("满足度已设为 999", "満足度を999にしました", "Satisfaction set to 999"))
-                    6 -> sendDohnaInGameAction(JSONObject().put("srTroopLimit", 9999), tr("兵数上限已设为 9999", "兵数限界を9999に設定", "Troop limit set to 9999"))
+                    4 -> confirmHighRiskAction(items[4]) {
+                        sendDohnaInGameAction(JSONObject().put("srApMax", 9).put("srAp", 9), tr("行动上限已设为 9", "最大行動回数を9に設定", "Max AP set to 9"))
+                    }
+                    5 -> confirmHighRiskAction(items[5]) {
+                        sendDohnaInGameAction(JSONObject().put("srSatisfaction", 999), tr("满足度已设为 999", "満足度を999にしました", "Satisfaction set to 999"))
+                    }
+                    6 -> confirmHighRiskAction(items[6]) {
+                        sendDohnaInGameAction(JSONObject().put("srTroopLimit", 9999), tr("兵数上限已设为 9999", "兵数限界を9999に設定", "Troop limit set to 9999"))
+                    }
                     7 -> sendDohnaInGameAction(JSONObject().put("srResetAllActions", true), tr("已重置全员行动状态", "行動済みを解除しました", "All actions reset"))
                     8 -> sendDohnaInGameAction(JSONObject().put("srHealAllTroops", true), tr("已回满全体兵力与技数", "全員の兵数・技を回復しました", "Party troops healed"))
-                    9 -> sendDohnaInGameAction(JSONObject().put("srBoostAllParty", true), tr("全军超强化已完成", "全武将を強化しました", "All party generals boosted"))
+                    9 -> confirmHighRiskAction(items[9]) {
+                        sendDohnaInGameAction(JSONObject().put("srBoostAllParty", true), tr("全军超强化已完成", "全武将を強化しました", "All party generals boosted"))
+                    }
                 }
             }
             .setNegativeButton(R.string.cancel, null)
@@ -1764,6 +1869,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
             Triple("wazaMax", tr("最大技数", "最大技回数", "Max Skill Uses"), c?.optInt("wazaMax", 3) ?: 9),
             Triple("resetAction", tr("重置已行动 (1=清零)", "行動済リセット (1=解除)", "Reset Action (1=Yes)"), 0)
         )
+        val neutralLabel = tr("一键强化", "最大強化", "Max Boost")
         showDohnaFormDialog(
             title = title,
             summary = if (single) {
@@ -1775,24 +1881,26 @@ class FloatingModifierOverlay(private val activity: Activity) {
             fields = fields,
             prefillValues = single,
             blankByDefaultKeys = setOf("resetAction"),
-            neutralActionLabel = tr("一键强化", "最大強化", "Max Boost"),
+            neutralActionLabel = neutralLabel,
             onNeutralAction = {
-                val boost = JSONObject().apply {
-                    put("factionIdx", factionIdx)
-                    put("charIdx", charIdx)
-                    put("troops", 9999)
-                    put("troopsMax", 9999)
-                    put("atk", 99)
-                    put("def", 99)
-                    put("intel", 99)
-                    put("spd", 99)
-                    put("love", 99)
-                    put("resetAction", true)
+                confirmHighRiskAction("$title · $neutralLabel") {
+                    val boost = JSONObject().apply {
+                        put("factionIdx", factionIdx)
+                        put("charIdx", charIdx)
+                        put("troops", 9999)
+                        put("troopsMax", 9999)
+                        put("atk", 99)
+                        put("def", 99)
+                        put("intel", 99)
+                        put("spd", 99)
+                        put("love", 99)
+                        put("resetAction", true)
+                    }
+                    sendDohnaInGameAction(
+                        JSONObject().put("srCharEdit", boost),
+                        tr("武将强化已生效", "武将を強化しました", "General boosted")
+                    )
                 }
-                sendDohnaInGameAction(
-                    JSONObject().put("srCharEdit", boost),
-                    tr("武将强化已生效", "武将を強化しました", "General boosted")
-                )
             }
         ) { vals ->
             if (vals.isEmpty()) return@showDohnaFormDialog
@@ -1804,10 +1912,18 @@ class FloatingModifierOverlay(private val activity: Activity) {
                     ce.put(k, v)
                 }
             }
-            sendDohnaInGameAction(
-                JSONObject().put("srCharEdit", ce),
-                tr("武将属性已更新", "武将ステータスを更新しました", "General updated")
-            )
+            if (ce.length() <= 2) return@showDohnaFormDialog
+            val apply = {
+                sendDohnaInGameAction(
+                    JSONObject().put("srCharEdit", ce),
+                    tr("武将属性已更新", "武将ステータスを更新しました", "General updated")
+                )
+            }
+            if (charIdx < 0) {
+                confirmHighRiskAction(title, onConfirm = apply)
+            } else {
+                apply()
+            }
         }
     }
 
@@ -1841,22 +1957,30 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 when (which) {
                     0 -> sendDohnaInGameAction(JSONObject().put("r01AddGold", 10000), tr("所持金已增加 1 万", "所持金 +10,000 を適用", "Added 10,000 Gold"))
                     1 -> sendDohnaInGameAction(JSONObject().put("r01AddGold", 100000), tr("所持金已增加 10 万", "所持金 +100,000 を適用", "Added 100,000 Gold"))
-                    2 -> sendDohnaInGameAction(JSONObject().put("r01Gold", 999999), tr("所持金已设为 999999", "所持金を999999に設定", "Gold set to 999,999"))
+                    2 -> confirmHighRiskAction(items[2]) {
+                        sendDohnaInGameAction(JSONObject().put("r01Gold", 999999), tr("所持金已设为 999999", "所持金を999999に設定", "Gold set to 999,999"))
+                    }
                     3 -> sendDohnaInGameAction(JSONObject().put("r01HealFull", true), tr("HP 已恢复满值", "HPを全回復しました", "HP fully healed"))
-                    4 -> sendDohnaInGameAction(JSONObject().put("r01MaxChipCap", true), tr("芯片容量上限已拉满", "チップ容量を最大化しました", "Chip capacity maxed"))
-                    5 -> sendDohnaInGameAction(
-                        JSONObject()
-                            .put("r01MaxLevelCap", 999)
-                            .put("r01Level", 50)
-                            .put("r01MaxHp", 999)
-                            .put("r01Hp", 999)
-                            .put("r01Luck", 99),
-                        tr("兰斯超强化已生效", "ランス超強化を適用しました", "Rance super boosted")
-                    )
-                    6 -> sendAction(
-                        JSONObject().put("r01UnlockGallery", true),
-                        tr("已解锁全部 CG 与鉴赏存档（重新进入鉴赏页生效）", "全CG・回想を解放しました", "Unlocked all CG & Gallery")
-                    )
+                    4 -> confirmHighRiskAction(items[4]) {
+                        sendDohnaInGameAction(JSONObject().put("r01MaxChipCap", true), tr("芯片容量上限已拉满", "チップ容量を最大化しました", "Chip capacity maxed"))
+                    }
+                    5 -> confirmHighRiskAction(items[5]) {
+                        sendDohnaInGameAction(
+                            JSONObject()
+                                .put("r01MaxLevelCap", 999)
+                                .put("r01Level", 50)
+                                .put("r01MaxHp", 999)
+                                .put("r01Hp", 999)
+                                .put("r01Luck", 99),
+                            tr("兰斯超强化已生效", "ランス超強化を適用しました", "Rance super boosted")
+                        )
+                    }
+                    6 -> confirmHighRiskAction(items[6], isGlobalSave = true) {
+                        sendAction(
+                            JSONObject().put("r01UnlockGallery", true),
+                            tr("已解锁全部 CG 与鉴赏存档（重新进入鉴赏页生效）", "全CG・回想を解放しました", "Unlocked all CG & Gallery")
+                        )
+                    }
                 }
             }
             .setNegativeButton(R.string.cancel, null)
@@ -1878,6 +2002,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
             Triple("r01MaxHp", tr("最大 HP", "最大 HP", "Max HP"), j.optInt("maxHp", 0)),
             Triple("r01Luck", tr("幸运 Luck", "運 Luck", "Luck"), j.optInt("luck", 0))
         )
+        val neutralLabel = tr("芯片容量拉满并回血", "チップ最大・全回復", "Max Chips & Heal")
         showDohnaFormDialog(
             title = tr("数值与芯片编辑", "能力・チップ編集", "Edit Stats & Chips"),
             summary = tr(
@@ -1887,12 +2012,14 @@ class FloatingModifierOverlay(private val activity: Activity) {
             ),
             fields = fields,
             prefillValues = true,
-            neutralActionLabel = tr("芯片容量拉满并回血", "チップ最大・全回復", "Max Chips & Heal"),
+            neutralActionLabel = neutralLabel,
             onNeutralAction = {
-                sendDohnaInGameAction(
-                    JSONObject().put("r01MaxChipCap", true).put("r01HealFull", true),
-                    tr("芯片上限已扩展并回满 HP", "チップ最大・HP全回復を適用", "Chips maxed & healed")
-                )
+                confirmHighRiskAction(neutralLabel) {
+                    sendDohnaInGameAction(
+                        JSONObject().put("r01MaxChipCap", true).put("r01HealFull", true),
+                        tr("芯片上限已扩展并回满 HP", "チップ最大・HP全回復を適用", "Chips maxed & healed")
+                    )
+                }
             }
         ) { vals ->
             if (vals.isEmpty()) return@showDohnaFormDialog
@@ -1979,28 +2106,36 @@ class FloatingModifierOverlay(private val activity: Activity) {
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> sendDohnaInGameAction(JSONObject().put("r02AddGold", 10000), tr("所持金已增加 1 万", "所持金 +10,000 を適用", "Added 10,000 Gold"))
-                    1 -> sendDohnaInGameAction(JSONObject().put("r02Gold", 999999), tr("所持金已设为 999999", "所持金を999999に設定", "Gold set to 999,999"))
-                    2 -> sendDohnaInGameAction(JSONObject().put("r02SupplyItems", true), tr("冒险道具已补满", "アイテムを補充しました", "Items refilled"))
+                    1 -> confirmHighRiskAction(items[1]) {
+                        sendDohnaInGameAction(JSONObject().put("r02Gold", 999999), tr("所持金已设为 999999", "所持金を999999に設定", "Gold set to 999,999"))
+                    }
+                    2 -> confirmHighRiskAction(items[2]) {
+                        sendDohnaInGameAction(JSONObject().put("r02SupplyItems", true), tr("冒险道具已补满", "アイテムを補充しました", "Items refilled"))
+                    }
                     3 -> sendDohnaInGameAction(JSONObject().put("r02HealAll", true), tr("全员 HP/SP 已回满", "全員全回復しました", "Party healed"))
-                    4 -> sendDohnaInGameAction(
-                        JSONObject().put(
-                            "r02CharEdit",
-                            JSONObject().put("target", -1)
-                                .put("lv", 50).put("hp", 999).put("hpMax", 999)
-                                .put("sp", 200).put("spMax", 200)
-                                .put("atk", 500).put("def", 500).put("know", 500)
-                                .put("hit", 200).put("eva", 100).put("luck", 99)
-                                .put("fullHeal", true)
-                        ),
-                        tr("全队超强化已生效", "全員超強化を適用しました", "Party super boosted")
-                    )
+                    4 -> confirmHighRiskAction(items[4]) {
+                        sendDohnaInGameAction(
+                            JSONObject().put(
+                                "r02CharEdit",
+                                JSONObject().put("target", -1)
+                                    .put("lv", 50).put("hp", 999).put("hpMax", 999)
+                                    .put("sp", 200).put("spMax", 200)
+                                    .put("atk", 500).put("def", 500).put("know", 500)
+                                    .put("hit", 200).put("eva", 100).put("luck", 99)
+                                    .put("fullHeal", true)
+                            ),
+                            tr("全队超强化已生效", "全員超強化を適用しました", "Party super boosted")
+                        )
+                    }
                     5 -> showR02EncounterRateDialog()
                     6 -> sendDohnaInGameAction(JSONObject().put("r02EncountClear", true), tr("遇敌计数已清空", "エンカウント歩数をリセットしました", "Encounter counter cleared"))
                     7 -> sendDohnaInGameAction(JSONObject().put("r02EncountTrigger", true), tr("下一步移动将立即遇敌", "次の一歩でエンカウントします", "Instant encounter armed"))
-                    8 -> sendAction(
-                        JSONObject().put("r02UnlockGallery", true),
-                        tr("已解锁全 CG 与回想模式（重新进入标题鉴赏生效）", "全CG・回想を解放しました", "Unlocked all CG & Replay")
-                    )
+                    8 -> confirmHighRiskAction(items[8], isGlobalSave = true) {
+                        sendAction(
+                            JSONObject().put("r02UnlockGallery", true),
+                            tr("已解锁全 CG 与回想模式（重新进入标题鉴赏生效）", "全CG・回想を解放しました", "Unlocked all CG & Replay")
+                        )
+                    }
                 }
             }
             .setNegativeButton(R.string.cancel, null)
@@ -2017,6 +2152,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
             Triple("r02Gold", tr("所持金 GOLD", "所持金 GOLD", "Gold"), j.optInt("gold", 0)),
             Triple("r02Karma", tr("因果律 Karma", "カルマ Karma", "Karma"), j.optInt("karma", 0))
         )
+        val neutralLabel = tr("补满道具并回血", "アイテム補充・全回復", "Refill Items & Heal")
         showDohnaFormDialog(
             title = tr("金币与因果律", "所持金・カルマ変更", "Gold & Karma"),
             summary = tr(
@@ -2026,12 +2162,14 @@ class FloatingModifierOverlay(private val activity: Activity) {
             ),
             fields = fields,
             prefillValues = true,
-            neutralActionLabel = tr("补满道具并回血", "アイテム補充・全回復", "Refill Items & Heal"),
+            neutralActionLabel = neutralLabel,
             onNeutralAction = {
-                sendDohnaInGameAction(
-                    JSONObject().put("r02SupplyItems", true).put("r02HealAll", true),
-                    tr("道具已补满且全员满状态", "アイテム補充・全回復を適用", "Items refilled & healed")
-                )
+                confirmHighRiskAction(neutralLabel) {
+                    sendDohnaInGameAction(
+                        JSONObject().put("r02SupplyItems", true).put("r02HealAll", true),
+                        tr("道具已补满且全员满状态", "アイテム補充・全回復を適用", "Items refilled & healed")
+                    )
+                }
             }
         ) { vals ->
             if (vals.isEmpty()) return@showDohnaFormDialog
@@ -2092,6 +2230,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
             Triple("eva", tr("回避 Eva", "回避", "Eva"), c?.optInt("eva", 10) ?: 100),
             Triple("luck", tr("幸运 Luck", "運", "Luck"), c?.optInt("luck", 10) ?: 99)
         )
+        val neutralLabel = tr("一键强化并回满", "最大強化・全回復", "Max Boost & Heal")
         showDohnaFormDialog(
             title = title,
             summary = if (c != null) {
@@ -2101,36 +2240,45 @@ class FloatingModifierOverlay(private val activity: Activity) {
             },
             fields = fields,
             prefillValues = single,
-            neutralActionLabel = tr("一键强化并回满", "最大強化・全回復", "Max Boost & Heal"),
+            neutralActionLabel = neutralLabel,
             onNeutralAction = {
-                val boost = JSONObject().apply {
-                    put("target", target)
-                    put("lv", 50)
-                    put("hp", 999)
-                    put("hpMax", 999)
-                    put("sp", 200)
-                    put("spMax", 200)
-                    put("atk", 500)
-                    put("def", 500)
-                    put("know", 500)
-                    put("hit", 200)
-                    put("eva", 100)
-                    put("luck", 99)
-                    put("fullHeal", true)
+                confirmHighRiskAction("$title · $neutralLabel") {
+                    val boost = JSONObject().apply {
+                        put("target", target)
+                        put("lv", 50)
+                        put("hp", 999)
+                        put("hpMax", 999)
+                        put("sp", 200)
+                        put("spMax", 200)
+                        put("atk", 500)
+                        put("def", 500)
+                        put("know", 500)
+                        put("hit", 200)
+                        put("eva", 100)
+                        put("luck", 99)
+                        put("fullHeal", true)
+                    }
+                    sendDohnaInGameAction(
+                        JSONObject().put("r02CharEdit", boost),
+                        tr("角色强化已生效", "キャラを強化しました", "Character boosted")
+                    )
                 }
-                sendDohnaInGameAction(
-                    JSONObject().put("r02CharEdit", boost),
-                    tr("角色强化已生效", "キャラを強化しました", "Character boosted")
-                )
             }
         ) { vals ->
             if (vals.isEmpty()) return@showDohnaFormDialog
             val ce = JSONObject().put("target", target)
             for ((k, v) in vals) ce.put(k, v)
-            sendDohnaInGameAction(
-                JSONObject().put("r02CharEdit", ce),
-                tr("角色属性已更新", "ステータスを更新しました", "Character updated")
-            )
+            val apply = {
+                sendDohnaInGameAction(
+                    JSONObject().put("r02CharEdit", ce),
+                    tr("角色属性已更新", "ステータスを更新しました", "Character updated")
+                )
+            }
+            if (target < 0) {
+                confirmHighRiskAction(title, onConfirm = apply)
+            } else {
+                apply()
+            }
         }
     }
 
@@ -2163,17 +2311,23 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 when (which) {
                     0 -> sendDohnaInGameAction(JSONObject().put("r03AddGold", 10000), tr("所持金已增加 1 万", "所持金 +10,000 を適用", "Added 10,000 Gold"))
                     1 -> sendDohnaInGameAction(JSONObject().put("r03AddGold", 100000), tr("所持金已增加 10 万", "所持金 +100,000 を適用", "Added 100,000 Gold"))
-                    2 -> sendDohnaInGameAction(JSONObject().put("r03Gold", 9999999), tr("所持金已设为 9999999", "所持金を9999999に設定", "Gold set to 9,999,999"))
+                    2 -> confirmHighRiskAction(items[2]) {
+                        sendDohnaInGameAction(JSONObject().put("r03Gold", 9999999), tr("所持金已设为 9999999", "所持金を9999999に設定", "Gold set to 9,999,999"))
+                    }
                     3 -> sendDohnaInGameAction(JSONObject().put("r03HealAllParty", true), tr("已回满 HP 并清零冷却", "全回復・CT0を適用", "Party healed & CDs cleared"))
-                    4 -> sendDohnaInGameAction(JSONObject().put("r03MaxAllExp", true), tr("全员经验值已拉满", "経験値をカンストしました", "Max EXP applied"))
-                    5 -> sendDohnaInGameAction(
-                        JSONObject().put(
-                            "r03CharEdit",
-                            JSONObject().put("target", -1).put("hp", 9999).put("hpMax", 9999)
-                                .put("lv", 99).put("str", 999).put("mind", 999).put("dex", 999)
-                        ),
-                        tr("已入队全员超强化完成", "全員超強化を適用しました", "Party super boosted")
-                    )
+                    4 -> confirmHighRiskAction(items[4]) {
+                        sendDohnaInGameAction(JSONObject().put("r03MaxAllExp", true), tr("全员经验值已拉满", "経験値をカンストしました", "Max EXP applied"))
+                    }
+                    5 -> confirmHighRiskAction(items[5]) {
+                        sendDohnaInGameAction(
+                            JSONObject().put(
+                                "r03CharEdit",
+                                JSONObject().put("target", -1).put("hp", 9999).put("hpMax", 9999)
+                                    .put("lv", 99).put("str", 999).put("mind", 999).put("dex", 999)
+                            ),
+                            tr("已入队全员超强化完成", "全員超強化を適用しました", "Party super boosted")
+                        )
+                    }
                 }
             }
             .setNegativeButton(R.string.cancel, null)
@@ -2246,6 +2400,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
             Triple("mind", tr("魔法 Mind", "魔法 Mind", "MIND"), c?.optInt("mind", 10) ?: 999),
             Triple("dex", tr("灵巧 Dex", "器用 Dex", "DEX"), c?.optInt("dex", 10) ?: 999)
         )
+        val neutralLabel = tr("一键强化", "最大強化", "Max Boost")
         showDohnaFormDialog(
             title = title,
             summary = if (single) {
@@ -2255,30 +2410,39 @@ class FloatingModifierOverlay(private val activity: Activity) {
             },
             fields = fields,
             prefillValues = single,
-            neutralActionLabel = tr("一键强化", "最大強化", "Max Boost"),
+            neutralActionLabel = neutralLabel,
             onNeutralAction = {
-                val boost = JSONObject().apply {
-                    put("target", target)
-                    put("hp", 9999)
-                    put("hpMax", 9999)
-                    put("lv", 99)
-                    put("str", 999)
-                    put("mind", 999)
-                    put("dex", 999)
+                confirmHighRiskAction("$title · $neutralLabel") {
+                    val boost = JSONObject().apply {
+                        put("target", target)
+                        put("hp", 9999)
+                        put("hpMax", 9999)
+                        put("lv", 99)
+                        put("str", 999)
+                        put("mind", 999)
+                        put("dex", 999)
+                    }
+                    sendDohnaInGameAction(
+                        JSONObject().put("r03CharEdit", boost),
+                        tr("角色强化已生效", "キャラを強化しました", "Character boosted")
+                    )
                 }
-                sendDohnaInGameAction(
-                    JSONObject().put("r03CharEdit", boost),
-                    tr("角色强化已生效", "キャラを強化しました", "Character boosted")
-                )
             }
         ) { vals ->
             if (vals.isEmpty()) return@showDohnaFormDialog
             val ce = JSONObject().put("target", target)
             for ((k, v) in vals) ce.put(k, v)
-            sendDohnaInGameAction(
-                JSONObject().put("r03CharEdit", ce),
-                tr("角色属性已更新", "ステータスを更新しました", "Character updated")
-            )
+            val apply = {
+                sendDohnaInGameAction(
+                    JSONObject().put("r03CharEdit", ce),
+                    tr("角色属性已更新", "ステータスを更新しました", "Character updated")
+                )
+            }
+            if (target < 0) {
+                confirmHighRiskAction(title, onConfirm = apply)
+            } else {
+                apply()
+            }
         }
     }
 
@@ -2311,20 +2475,24 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 when (which) {
                     0 -> sendDohnaInGameAction(JSONObject().put("r08AddGold", 10000), tr("所持金已增加 1 万", "所持金 +10,000 を適用", "Added 10,000 Gold"))
                     1 -> sendDohnaInGameAction(JSONObject().put("r08AddGold", 100000), tr("所持金已增加 10 万", "所持金 +100,000 を適用", "Added 100,000 Gold"))
-                    2 -> sendDohnaInGameAction(JSONObject().put("r08Gold", 9999999), tr("所持金已设为 9999999", "所持金を9999999に設定", "Gold set to 9,999,999"))
+                    2 -> confirmHighRiskAction(items[2]) {
+                        sendDohnaInGameAction(JSONObject().put("r08Gold", 9999999), tr("所持金已设为 9999999", "所持金を9999999に設定", "Gold set to 9,999,999"))
+                    }
                     3 -> sendDohnaInGameAction(JSONObject().put("r08HealAllParty", true), tr("全队已回满并刷新技能", "全回復・スキル回復を適用", "Party healed & refreshed"))
                     4 -> sendDohnaInGameAction(JSONObject().put("r08MagnumMax", true), tr("魔剑蓄力已设为最大", "マグナム力を最大にしました", "Magnum Force maxed"))
-                    5 -> sendDohnaInGameAction(
-                        JSONObject().put(
-                            "r08CharEdit",
-                            JSONObject().put("target", -1).put("hp", 9999).put("hpMax", 9999)
-                                .put("lv", 99).put("atk", 999).put("mag", 999)
-                                .put("def", 999).put("res", 999).put("spd", 999)
-                                .put("hit", 999).put("eva", 99).put("crt", 100)
-                                .put("skillPts", 99).put("fullHeal", true)
-                        ),
-                        tr("已入队全员超强化完成", "全員超強化を適用しました", "Party super boosted")
-                    )
+                    5 -> confirmHighRiskAction(items[5]) {
+                        sendDohnaInGameAction(
+                            JSONObject().put(
+                                "r08CharEdit",
+                                JSONObject().put("target", -1).put("hp", 9999).put("hpMax", 9999)
+                                    .put("lv", 99).put("atk", 999).put("mag", 999)
+                                    .put("def", 999).put("res", 999).put("spd", 999)
+                                    .put("hit", 999).put("eva", 99).put("crt", 100)
+                                    .put("skillPts", 99).put("fullHeal", true)
+                            ),
+                            tr("已入队全员超强化完成", "全員超強化を適用しました", "Party super boosted")
+                        )
+                    }
                 }
             }
             .setNegativeButton(R.string.cancel, null)
@@ -2408,6 +2576,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
             Triple("crt", tr("必杀率 CRT", "必殺", "CRT"), c?.optInt("crt", 0) ?: 100),
             Triple("skillPts", tr("技能点 SkillP", "スキルP", "Skill Pts"), c?.optInt("skillPts", 0) ?: 99)
         )
+        val neutralLabel = tr("一键强化并回满", "最大強化・全回復", "Max Boost & Heal")
         showDohnaFormDialog(
             title = title,
             summary = if (single) {
@@ -2417,37 +2586,46 @@ class FloatingModifierOverlay(private val activity: Activity) {
             },
             fields = fields,
             prefillValues = single,
-            neutralActionLabel = tr("一键强化并回满", "最大強化・全回復", "Max Boost & Heal"),
+            neutralActionLabel = neutralLabel,
             onNeutralAction = {
-                val boost = JSONObject().apply {
-                    put("target", target)
-                    put("hp", 9999)
-                    put("hpMax", 9999)
-                    put("lv", 99)
-                    put("atk", 999)
-                    put("mag", 999)
-                    put("def", 999)
-                    put("res", 999)
-                    put("spd", 999)
-                    put("hit", 999)
-                    put("eva", 99)
-                    put("crt", 100)
-                    put("skillPts", 99)
-                    put("fullHeal", true)
+                confirmHighRiskAction("$title · $neutralLabel") {
+                    val boost = JSONObject().apply {
+                        put("target", target)
+                        put("hp", 9999)
+                        put("hpMax", 9999)
+                        put("lv", 99)
+                        put("atk", 999)
+                        put("mag", 999)
+                        put("def", 999)
+                        put("res", 999)
+                        put("spd", 999)
+                        put("hit", 999)
+                        put("eva", 99)
+                        put("crt", 100)
+                        put("skillPts", 99)
+                        put("fullHeal", true)
+                    }
+                    sendDohnaInGameAction(
+                        JSONObject().put("r08CharEdit", boost),
+                        tr("角色强化已生效", "キャラを強化しました", "Character boosted")
+                    )
                 }
-                sendDohnaInGameAction(
-                    JSONObject().put("r08CharEdit", boost),
-                    tr("角色强化已生效", "キャラを強化しました", "Character boosted")
-                )
             }
         ) { vals ->
             if (vals.isEmpty()) return@showDohnaFormDialog
             val ce = JSONObject().put("target", target)
             for ((k, v) in vals) ce.put(k, v)
-            sendDohnaInGameAction(
-                JSONObject().put("r08CharEdit", ce),
-                tr("角色属性已更新", "ステータスを更新しました", "Character updated")
-            )
+            val apply = {
+                sendDohnaInGameAction(
+                    JSONObject().put("r08CharEdit", ce),
+                    tr("角色属性已更新", "ステータスを更新しました", "Character updated")
+                )
+            }
+            if (target < 0) {
+                confirmHighRiskAction(title, onConfirm = apply)
+            } else {
+                apply()
+            }
         }
     }
 
@@ -2479,24 +2657,32 @@ class FloatingModifierOverlay(private val activity: Activity) {
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> sendDohnaInGameAction(JSONObject().put("r09AddGold", 10000), tr("军资金已增加 1 万", "軍資金 +10,000 を適用", "Added 10,000 Gold"))
-                    1 -> sendDohnaInGameAction(JSONObject().put("r09Gold", 999999), tr("军资金已设为 999999", "軍資金を999999に設定", "Gold set to 999,999"))
-                    2 -> sendDohnaInGameAction(
-                        JSONObject().put("r09SeimaPoint", 9999).put("r09SeimaStone", 999),
-                        tr("圣魔点与圣魔石已拉满", "聖魔ポイント・聖魔石を設定しました", "Seima maxed")
-                    )
+                    1 -> confirmHighRiskAction(items[1]) {
+                        sendDohnaInGameAction(JSONObject().put("r09Gold", 999999), tr("军资金已设为 999999", "軍資金を999999に設定", "Gold set to 999,999"))
+                    }
+                    2 -> confirmHighRiskAction(items[2]) {
+                        sendDohnaInGameAction(
+                            JSONObject().put("r09SeimaPoint", 9999).put("r09SeimaStone", 999),
+                            tr("圣魔点与圣魔石已拉满", "聖魔ポイント・聖魔石を設定しました", "Seima maxed")
+                        )
+                    }
                     3 -> sendDohnaInGameAction(JSONObject().put("r09HealAllParty", true), tr("全军生命与护盾已回满", "全員全回復しました", "Party healed"))
-                    4 -> sendDohnaInGameAction(JSONObject().put("r09MaxAllSkillUp", true), tr("全员技能强化已拉满", "全員のスキル強化を最大にしました", "All skill upgrades maxed"))
-                    5 -> sendDohnaInGameAction(
-                        JSONObject().put(
-                            "r09CharEdit",
-                            JSONObject().put("target", -1).put("hp", 9999).put("hpMax", 9999)
-                                .put("atkMin", 5000).put("atkMax", 9999).put("magic", 9999)
-                                .put("resist", 999).put("move", 12).put("critical", 100)
-                                .put("speed", 999).put("evadeMax", 999).put("fendMax", 999)
-                                .put("armoredMax", 999).put("fullHeal", true)
-                        ),
-                        tr("全员超强化完成", "全員超強化を適用しました", "Party super boosted")
-                    )
+                    4 -> confirmHighRiskAction(items[4]) {
+                        sendDohnaInGameAction(JSONObject().put("r09MaxAllSkillUp", true), tr("全员技能强化已拉满", "全員のスキル強化を最大にしました", "All skill upgrades maxed"))
+                    }
+                    5 -> confirmHighRiskAction(items[5]) {
+                        sendDohnaInGameAction(
+                            JSONObject().put(
+                                "r09CharEdit",
+                                JSONObject().put("target", -1).put("hp", 9999).put("hpMax", 9999)
+                                    .put("atkMin", 5000).put("atkMax", 9999).put("magic", 9999)
+                                    .put("resist", 999).put("move", 12).put("critical", 100)
+                                    .put("speed", 999).put("evadeMax", 999).put("fendMax", 999)
+                                    .put("armoredMax", 999).put("fullHeal", true)
+                            ),
+                            tr("全员超强化完成", "全員超強化を適用しました", "Party super boosted")
+                        )
+                    }
                 }
             }
             .setNegativeButton(R.string.cancel, null)
@@ -2579,6 +2765,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
             Triple("armoredMax", tr("装甲计数上限", "装甲上限", "Armored Max"), c?.optInt("armoredMax", 0) ?: 999),
             Triple("skillBonus", tr("技能强化点", "スキル強化P", "Skill Bonus"), c?.optInt("skillBonus", 0) ?: 9999)
         )
+        val neutralLabel = tr("一键强化并回满", "最大強化・全回復", "Max Boost & Heal")
         showDohnaFormDialog(
             title = title,
             summary = if (single) {
@@ -2588,37 +2775,46 @@ class FloatingModifierOverlay(private val activity: Activity) {
             },
             fields = fields,
             prefillValues = single,
-            neutralActionLabel = tr("一键强化并回满", "最大強化・全回復", "Max Boost & Heal"),
+            neutralActionLabel = neutralLabel,
             onNeutralAction = {
-                val boost = JSONObject().apply {
-                    put("target", target)
-                    put("hp", 9999)
-                    put("hpMax", 9999)
-                    put("atkMin", 5000)
-                    put("atkMax", 9999)
-                    put("magic", 9999)
-                    put("resist", 999)
-                    put("move", 12)
-                    put("critical", 100)
-                    put("speed", 999)
-                    put("evadeMax", 999)
-                    put("fendMax", 999)
-                    put("armoredMax", 999)
-                    put("fullHeal", true)
+                confirmHighRiskAction("$title · $neutralLabel") {
+                    val boost = JSONObject().apply {
+                        put("target", target)
+                        put("hp", 9999)
+                        put("hpMax", 9999)
+                        put("atkMin", 5000)
+                        put("atkMax", 9999)
+                        put("magic", 9999)
+                        put("resist", 999)
+                        put("move", 12)
+                        put("critical", 100)
+                        put("speed", 999)
+                        put("evadeMax", 999)
+                        put("fendMax", 999)
+                        put("armoredMax", 999)
+                        put("fullHeal", true)
+                    }
+                    sendDohnaInGameAction(
+                        JSONObject().put("r09CharEdit", boost),
+                        tr("角色强化已生效", "キャラを強化しました", "Character boosted")
+                    )
                 }
-                sendDohnaInGameAction(
-                    JSONObject().put("r09CharEdit", boost),
-                    tr("角色强化已生效", "キャラを強化しました", "Character boosted")
-                )
             }
         ) { vals ->
             if (vals.isEmpty()) return@showDohnaFormDialog
             val ce = JSONObject().put("target", target)
             for ((k, v) in vals) ce.put(k, v)
-            sendDohnaInGameAction(
-                JSONObject().put("r09CharEdit", ce),
-                tr("角色属性已更新", "ステータスを更新しました", "Character updated")
-            )
+            val apply = {
+                sendDohnaInGameAction(
+                    JSONObject().put("r09CharEdit", ce),
+                    tr("角色属性已更新", "ステータスを更新しました", "Character updated")
+                )
+            }
+            if (target < 0) {
+                confirmHighRiskAction(title, onConfirm = apply)
+            } else {
+                apply()
+            }
         }
     }
 
@@ -2678,6 +2874,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
             Triple("bp", tr("斗志 BP 上限5", "BP 上限5", "BP max 5"), c?.optInt("bp", 0) ?: 0),
             Triple("exp", tr("经验值 EXP", "経験値 EXP", "EXP"), c?.optInt("exp", 0) ?: 0)
         )
+        val neutralLabel = if (!isBatch) tr("一键强化并回满", "全回復・強化", "Full Heal & Boost") else null
         showDohnaFormDialog(
             title = title,
             summary = if (isBatch) {
@@ -2689,33 +2886,42 @@ class FloatingModifierOverlay(private val activity: Activity) {
             },
             fields = fields,
             prefillValues = !isBatch,
-            neutralActionLabel = if (!isBatch) tr("一键强化并回满", "全回復・強化", "Full Heal & Boost") else null,
+            neutralActionLabel = neutralLabel,
             onNeutralAction = if (!isBatch) {
                 {
-                    val boost = JSONObject()
-                        .put("target", target)
-                        .put("hp", 9999)
-                        .put("hpMax", 9999)
-                        .put("atk", 999)
-                        .put("mag", 999)
-                        .put("def", 999)
-                        .put("spd", 999)
-                        .put("skillP", 999)
-                        .put("bp", 6)
-                    sendDohnaInGameAction(
-                        JSONObject().put("evCharEdit", boost),
-                        tr("角色已满状态强化", "キャラを強化しました", "Character boosted")
-                    )
+                    confirmHighRiskAction("$title · $neutralLabel") {
+                        val boost = JSONObject()
+                            .put("target", target)
+                            .put("hp", 9999)
+                            .put("hpMax", 9999)
+                            .put("atk", 999)
+                            .put("mag", 999)
+                            .put("def", 999)
+                            .put("spd", 999)
+                            .put("skillP", 999)
+                            .put("bp", 6)
+                        sendDohnaInGameAction(
+                            JSONObject().put("evCharEdit", boost),
+                            tr("角色已满状态强化", "キャラを強化しました", "Character boosted")
+                        )
+                    }
                 }
             } else null
         ) { vals ->
             if (vals.isEmpty()) return@showDohnaFormDialog
             val ce = JSONObject().put("target", target)
             for ((k, v) in vals) ce.put(k, v)
-            sendDohnaInGameAction(
-                JSONObject().put("evCharEdit", ce),
-                tr("角色属性修改已生效", "ステータスを更新しました", "Character updated")
-            )
+            val apply = {
+                sendDohnaInGameAction(
+                    JSONObject().put("evCharEdit", ce),
+                    tr("角色属性修改已生效", "ステータスを更新しました", "Character updated")
+                )
+            }
+            if (isBatch) {
+                confirmHighRiskAction(title, onConfirm = apply)
+            } else {
+                apply()
+            }
         }
     }
 
@@ -2783,46 +2989,62 @@ class FloatingModifierOverlay(private val activity: Activity) {
                         JSONObject().put("ddCheatAddMoney", 10000000),
                         tr("已增加 1000 万资金", "資金 +1000万を適用しました", "Added 10,000,000 Money")
                     )
-                    2 -> sendDohnaInGameAction(
-                        JSONObject().put("ddCheatMaxMoney", true),
-                        tr("资金已拉满并回满调教点", "資金最大・調教P全回復を適用", "Max Money & TP applied")
-                    )
-                    3 -> sendDohnaInGameAction(
-                        JSONObject().put("ddCheatExpandMansion", true),
-                        tr("单间上限已扩至 10 间且调教点上限扩至 10", "部屋枠10・調教P上限10を適用", "Expanded rooms & TP max to 10")
-                    )
-                    4 -> sendDohnaInGameAction(
-                        JSONObject().put("ddCheatHeldItems99", true),
-                        tr("已持有消耗品与徽章已补满 99 个", "所持アイテム・バッジを99個にしました", "Held items & badges set to 99")
-                    )
-                    5 -> sendDohnaInGameAction(
-                        JSONObject().put("ddCheatAllItemsBadges99", true),
-                        tr("已解锁全部消耗品与 31 种正式徽章各 99 个", "全消費アイテム・バッジ99個を解放", "Unlocked all consumables & badges x99")
-                    )
+                    2 -> confirmHighRiskAction(items[2]) {
+                        sendDohnaInGameAction(
+                            JSONObject().put("ddCheatMaxMoney", true),
+                            tr("资金已拉满并回满调教点", "資金最大・調教P全回復を適用", "Max Money & TP applied")
+                        )
+                    }
+                    3 -> confirmHighRiskAction(items[3]) {
+                        sendDohnaInGameAction(
+                            JSONObject().put("ddCheatExpandMansion", true),
+                            tr("单间上限已扩至 10 间且调教点上限扩至 10", "部屋枠10・調教P上限10を適用", "Expanded rooms & TP max to 10")
+                        )
+                    }
+                    4 -> confirmHighRiskAction(items[4]) {
+                        sendDohnaInGameAction(
+                            JSONObject().put("ddCheatHeldItems99", true),
+                            tr("已持有消耗品与徽章已补满 99 个", "所持アイテム・バッジを99個にしました", "Held items & badges set to 99")
+                        )
+                    }
+                    5 -> confirmHighRiskAction(items[5]) {
+                        sendDohnaInGameAction(
+                            JSONObject().put("ddCheatAllItemsBadges99", true),
+                            tr("已解锁全部消耗品与 31 种正式徽章各 99 个", "全消費アイテム・バッジ99個を解放", "Unlocked all consumables & badges x99")
+                        )
+                    }
                     6 -> sendDohnaInGameAction(
                         JSONObject().put("ddCheatPartyFullHeal", true),
                         tr("战斗成员全员状态已回满", "全員全回復しました", "Party fully healed")
                     )
-                    7 -> sendDohnaInGameAction(
-                        JSONObject().put("ddCheatPartyLv99", true),
-                        tr("已入队成员已升至 Lv99", "加入済み全員Lv99を適用", "Joined members set to Lv99")
-                    )
-                    8 -> sendDohnaInGameAction(
-                        JSONObject().put("ddCheatPartySuperBoost", true),
-                        tr("已入队成员全能力与好感度已强化", "加入済み全員の能力・好感度を強化", "Joined members super boosted")
-                    )
-                    9 -> sendDohnaInGameAction(
-                        JSONObject().put("ddCheatPartyRank6Weapons", true),
-                        tr("已为全员装备六阶毕业武器", "全員にランク6武器を装備しました", "Equipped Rank 6 weapons")
-                    )
+                    7 -> confirmHighRiskAction(items[7]) {
+                        sendDohnaInGameAction(
+                            JSONObject().put("ddCheatPartyLv99", true),
+                            tr("已入队成员已升至 Lv99", "加入済み全員Lv99を適用", "Joined members set to Lv99")
+                        )
+                    }
+                    8 -> confirmHighRiskAction(items[8]) {
+                        sendDohnaInGameAction(
+                            JSONObject().put("ddCheatPartySuperBoost", true),
+                            tr("已入队成员全能力与好感度已强化", "加入済み全員の能力・好感度を強化", "Joined members super boosted")
+                        )
+                    }
+                    9 -> confirmHighRiskAction(items[9]) {
+                        sendDohnaInGameAction(
+                            JSONObject().put("ddCheatPartyRank6Weapons", true),
+                            tr("已为全员装备六阶毕业武器", "全員にランク6武器を装備しました", "Equipped Rank 6 weapons")
+                        )
+                    }
                     10 -> sendDohnaInGameAction(
                         JSONObject().put("ddCheatWorkersHeal", true),
                         tr("全体人材精神避孕药已回满并治愈异常状态", "全人材の状態を回復しました", "All workers healed")
                     )
-                    11 -> sendDohnaInGameAction(
-                        JSONObject().put("ddCheatWorkersMaxStats", true),
-                        tr("全体人材已设为 SS 评级·UR 稀有度·四维拉满", "全人材ステータス最大を適用", "All workers maxed")
-                    )
+                    11 -> confirmHighRiskAction(items[11]) {
+                        sendDohnaInGameAction(
+                            JSONObject().put("ddCheatWorkersMaxStats", true),
+                            tr("全体人材已设为 SS 评级·UR 稀有度·四维拉满", "全人材ステータス最大を適用", "All workers maxed")
+                        )
+                    }
                 }
             }
             .setNegativeButton(R.string.cancel, null)
@@ -2950,32 +3172,35 @@ class FloatingModifierOverlay(private val activity: Activity) {
             Triple("feel", tr("感情好感度 0~99999", "好感度 0~99999", "Affection Feel"), p?.optInt("feel", 0) ?: 9999)
         )
 
+        val neutralLabel = tr("一键强化此目标", "この対象を最大強化", "Max Target")
         showDohnaFormDialog(
             title = labelTitle,
             summary = summary,
             fields = fields,
             prefillValues = single,
             blankByDefaultKeys = setOf("addExp"),
-            neutralActionLabel = tr("一键强化此目标", "この対象を最大強化", "Max Target"),
+            neutralActionLabel = neutralLabel,
             onNeutralAction = {
-                val pe = JSONObject().apply {
-                    put("target", target)
-                    put("level", 99)
-                    put("alterPow", 9999)
-                    put("alterTec", 9999)
-                    put("alterSpd", 3000)
-                    put("alterHp", 20000)
-                    put("alterMp", 100)
-                    put("alterVp", 100)
-                    put("hp", 999999)
-                    put("mp", 9999)
-                    put("vp", 9999)
-                    put("feel", 9999)
+                confirmHighRiskAction("$labelTitle · $neutralLabel") {
+                    val pe = JSONObject().apply {
+                        put("target", target)
+                        put("level", 99)
+                        put("alterPow", 9999)
+                        put("alterTec", 9999)
+                        put("alterSpd", 3000)
+                        put("alterHp", 20000)
+                        put("alterMp", 100)
+                        put("alterVp", 100)
+                        put("hp", 999999)
+                        put("mp", 9999)
+                        put("vp", 9999)
+                        put("feel", 9999)
+                    }
+                    sendDohnaInGameAction(
+                        JSONObject().put("ddPlayerEdit", pe),
+                        tr("战斗成员一键强化已生效", "最大強化を適用しました", "Member maxed")
+                    )
                 }
-                sendDohnaInGameAction(
-                    JSONObject().put("ddPlayerEdit", pe),
-                    tr("战斗成员一键强化已生效", "最大強化を適用しました", "Member maxed")
-                )
             },
             onApply = { values ->
                 if (values.isEmpty()) {
@@ -2987,10 +3212,21 @@ class FloatingModifierOverlay(private val activity: Activity) {
                     if (k == "addExp" && v <= 0) continue
                     pe.put(k, v)
                 }
-                sendDohnaInGameAction(
-                    JSONObject().put("ddPlayerEdit", pe),
-                    tr("战斗成员数值修改已生效", "適用しました", "Applied")
-                )
+                if (pe.length() <= 1) {
+                    Toast.makeText(activity, tr("未输入需要修改的数值", "変更する数値が入力されていません", "No values entered"), Toast.LENGTH_SHORT).show()
+                    return@showDohnaFormDialog
+                }
+                val apply = {
+                    sendDohnaInGameAction(
+                        JSONObject().put("ddPlayerEdit", pe),
+                        tr("战斗成员数值修改已生效", "適用しました", "Applied")
+                    )
+                }
+                if (target < 0) {
+                    confirmHighRiskAction(labelTitle, onConfirm = apply)
+                } else {
+                    apply()
+                }
             }
         )
     }
@@ -3067,29 +3303,32 @@ class FloatingModifierOverlay(private val activity: Activity) {
             Triple("insane", tr("精神崩溃 0或1", "精神崩壊 0/1", "Insane 0/1"), if (w?.optBoolean("insane", false) == true) 1 else 0)
         )
 
+        val neutralLabel = tr("一键拉满此目标", "この対象を最大化", "Max Target")
         showDohnaFormDialog(
             title = labelTitle,
             summary = summary,
             fields = fields,
             prefillValues = single,
-            neutralActionLabel = tr("一键拉满此目标", "この対象を最大化", "Max Target"),
+            neutralActionLabel = neutralLabel,
             onNeutralAction = {
-                val we = JSONObject().apply {
-                    put("scope", scope)
-                    put("index", index)
-                    put("rank", 9)
-                    put("rarity", 5)
-                    put("looks", 9999)
-                    put("technic", 9999)
-                    put("mental", 9999)
-                    put("pill", 255)
-                    put("pregnance", 0)
-                    put("insane", 0)
+                confirmHighRiskAction("$labelTitle · $neutralLabel") {
+                    val we = JSONObject().apply {
+                        put("scope", scope)
+                        put("index", index)
+                        put("rank", 9)
+                        put("rarity", 5)
+                        put("looks", 9999)
+                        put("technic", 9999)
+                        put("mental", 9999)
+                        put("pill", 255)
+                        put("pregnance", 0)
+                        put("insane", 0)
+                    }
+                    sendDohnaInGameAction(
+                        JSONObject().put("ddWorkerEdit", we),
+                        tr("春销人材一键拉满已生效", "人材最大化を適用しました", "Worker maxed")
+                    )
                 }
-                sendDohnaInGameAction(
-                    JSONObject().put("ddWorkerEdit", we),
-                    tr("春销人材一键拉满已生效", "人材最大化を適用しました", "Worker maxed")
-                )
             },
             onApply = { values ->
                 if (values.isEmpty()) {
@@ -3100,10 +3339,17 @@ class FloatingModifierOverlay(private val activity: Activity) {
                     .put("scope", scope)
                     .put("index", index)
                 for ((k, v) in values) we.put(k, v)
-                sendDohnaInGameAction(
-                    JSONObject().put("ddWorkerEdit", we),
-                    tr("春销人材数值修改已生效", "適用しました", "Applied")
-                )
+                val apply = {
+                    sendDohnaInGameAction(
+                        JSONObject().put("ddWorkerEdit", we),
+                        tr("春销人材数值修改已生效", "適用しました", "Applied")
+                    )
+                }
+                if (index < 0) {
+                    confirmHighRiskAction(labelTitle, onConfirm = apply)
+                } else {
+                    apply()
+                }
             }
         )
     }
@@ -3162,24 +3408,43 @@ class FloatingModifierOverlay(private val activity: Activity) {
         val builder = dialogBuilder()
             .setTitle(title)
             .setView(scroll)
-            .setPositiveButton(R.string.ok) { _, _ ->
-                val out = LinkedHashMap<String, Int>()
-                for ((key, et) in inputs) {
-                    val v = et.text.toString().trim().toIntOrNull()
-                    if (v != null) out[key] = v
-                }
-                onApply(out)
-            }
+            .setPositiveButton(R.string.ok, null)
             .setNegativeButton(R.string.cancel, null)
         if (!neutralActionLabel.isNullOrBlank() && onNeutralAction != null) {
-            builder.setNeutralButton(neutralActionLabel) { _, _ -> onNeutralAction.invoke() }
+            builder.setNeutralButton(neutralActionLabel, null)
         }
-        builder.show()
+        val dlg = builder.show()
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            val out = LinkedHashMap<String, Int>()
+            for ((key, et) in inputs) {
+                val v = et.text.toString().trim().toIntOrNull()
+                if (v != null) out[key] = v
+            }
+            pendingDismissOnConfirm = dlg
+            highRiskConfirmOpened = false
+            onApply(out)
+            if (!highRiskConfirmOpened) {
+                pendingDismissOnConfirm = null
+                dlg.dismiss()
+            }
+        }
+        if (!neutralActionLabel.isNullOrBlank() && onNeutralAction != null) {
+            dlg.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
+                pendingDismissOnConfirm = dlg
+                highRiskConfirmOpened = false
+                onNeutralAction.invoke()
+                if (!highRiskConfirmOpened) {
+                    pendingDismissOnConfirm = null
+                    dlg.dismiss()
+                }
+            }
+        }
     }
 
     private fun showNumberInputDialog(
         title: String,
-        fields: List<Triple<String, String, Int>>
+        fields: List<Triple<String, String, Int>>,
+        confirmHighRisk: Boolean = false
     ) {
         val scroll = ScrollView(activity)
         val container = LinearLayout(activity).apply {
@@ -3210,19 +3475,34 @@ class FloatingModifierOverlay(private val activity: Activity) {
         }
         scroll.addView(container)
 
-        dialogBuilder()
+        val dlg = dialogBuilder()
             .setTitle(title)
             .setView(scroll)
-            .setPositiveButton(R.string.ok) { _, _ ->
-                val act = JSONObject()
-                for ((key, et) in inputs) {
-                    val v = et.text.toString().trim().toIntOrNull()
-                    if (v != null) act.put(key, v)
-                }
-                sendAction(act, tr("修改已生效", "適用しました", "Applied"))
-            }
+            .setPositiveButton(R.string.ok, null)
             .setNegativeButton(R.string.cancel, null)
             .show()
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            val act = JSONObject()
+            for ((key, et) in inputs) {
+                val v = et.text.toString().trim().toIntOrNull()
+                if (v != null) act.put(key, v)
+            }
+            if (act.length() == 0) {
+                dlg.dismiss()
+                return@setOnClickListener
+            }
+            val apply = {
+                sendAction(act, tr("修改已生效", "適用しました", "Applied"))
+            }
+            if (confirmHighRisk) {
+                pendingDismissOnConfirm = dlg
+                highRiskConfirmOpened = false
+                confirmHighRiskAction(title, onConfirm = apply)
+            } else {
+                dlg.dismiss()
+                apply()
+            }
+        }
     }
 
     private fun showFontScaleDialog() {

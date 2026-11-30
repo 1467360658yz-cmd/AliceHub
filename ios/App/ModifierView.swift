@@ -1,5 +1,11 @@
 import SwiftUI
 
+private struct PendingModifierConfirmation {
+    let title: String
+    let message: String
+    let perform: () -> Void
+}
+
 struct ModifierView: View {
     let dismiss: () -> Void
     let editScale: (String, GameDisplayScale) -> Void
@@ -11,6 +17,7 @@ struct ModifierView: View {
     @State private var status: String?
     @State private var live: [String: Any] = [:]
     @State private var refreshID = 0
+    @State private var pendingConfirmation: PendingModifierConfirmation?
 
     init(dismiss: @escaping () -> Void, editScale: @escaping (String, GameDisplayScale) -> Void) {
         self.dismiss = dismiss
@@ -68,6 +75,16 @@ struct ModifierView: View {
         }
         .navigationViewStyle(.stack)
         .modifier(HubAppearanceModifier())
+        .alert(
+            pendingConfirmation?.title ?? "",
+            isPresented: Binding(get: { pendingConfirmation != nil }, set: { if !$0 { pendingConfirmation = nil } }),
+            presenting: pendingConfirmation
+        ) { item in
+            Button("确认执行", role: .destructive) { item.perform() }
+            Button("取消", role: .cancel) {}
+        } message: { item in
+            Text(item.message)
+        }
         .task(id: refreshID) {
             if system35 {
                 mask = xsystem35_modifier_get_locks()
@@ -127,7 +144,7 @@ struct ModifierView: View {
                 .init("setCharExp", "全角色经验"),
             ], quickAction: ModifierCheat(title: "全卡牌与角色强化", action: [
                 "setCardCount": 99, "cardAtkBonus": 999, "cardHpBonus": 999, "setCharStar": 5, "setCharExp": 999999,
-            ], done: ""))
+            ], done: "", highRisk: true), confirmOnApply: true)
         } header: { Text("实时修改") }
     }
 
@@ -147,8 +164,13 @@ struct ModifierView: View {
                 }.disabled(!inBattle)
                 Button("全员蓄力并重置技能") { ModifierBridge.send(["cureAndBoostLeaders": true]) }.disabled(!inBattle)
                 Button("宝箱 100% 掉落") {
-                    setMask(mask | ModifierBridge.rance10TreasureBit)
-                    ModifierBridge.send(ModifierBridge.rance10TreasureAction)
+                    requestConfirmation(
+                        title: localized("确认高危修改"),
+                        message: localized("即将执行「%@」。此操作会同时开启宝箱掉落锁定并修改本局持续生效的宝箱掉落与幸运参数，生效后难以还原。确定继续吗？", localized("宝箱 100% 掉落"))
+                    ) {
+                        setMask(mask | ModifierBridge.rance10TreasureBit)
+                        ModifierBridge.send(ModifierBridge.rance10TreasureAction)
+                    }
                 }
             }
         }
@@ -158,10 +180,10 @@ struct ModifierView: View {
     }
 
     private func editorLink(_ title: String, fields: [ModifierField], requiresBattle: Bool = false, summary: [String] = [],
-                            quickAction: ModifierCheat? = nil) -> some View {
+                            quickAction: ModifierCheat? = nil, confirmOnApply: Bool = false) -> some View {
         NavigationLink(localized(title)) {
             ModifierEditor(localized(title), fields: fields, state: live, summary: summary,
-                           quickAction: quickAction, apply: ModifierBridge.send)
+                           quickAction: quickAction, confirmOnApply: confirmOnApply, apply: ModifierBridge.send)
         }.disabled(live[requiresBattle ? "inBattle" : "inGame"] as? Bool != true)
     }
 
@@ -216,7 +238,8 @@ struct ModifierView: View {
             ForEach(rows) { character in
                 NavigationLink {
                     ModifierEditor(character.name, fields: characters.fields, state: character.state,
-                                   quickAction: ModifierCheat(title: "一键强化", action: characters.boost, done: "")) {
+                                   quickAction: ModifierCheat(title: "一键强化", action: characters.boost, done: "", highRisk: true),
+                                   confirmOnApply: character.isAllTargets) {
                         ModifierBridge.send(characters.action(for: character, values: $0))
                     }
                 } label: {
@@ -241,8 +264,15 @@ struct ModifierView: View {
                         }
                     }
                     Section {
-                        ForEach(panel.actions, id: \.1) { label, action in
-                            Button(localized(label)) { xsystem35_modifier_apply_action(action) }
+                        ForEach(panel.actions) { item in
+                            Button(localized(item.label)) {
+                                let run = { xsystem35_modifier_apply_action(item.action) }
+                                if item.highRisk {
+                                    confirmHighRiskAction(label: localized(item.label), isGlobalSave: item.isGlobalSave, perform: run)
+                                } else {
+                                    run()
+                                }
+                            }
                         }
                     }
                 }
@@ -288,8 +318,15 @@ struct ModifierView: View {
         Section {
             ForEach(game.cheats) { cheat in
                 Button(cheat.label(in: localized.language)) {
-                    ModifierBridge.send(cheat.action)
-                    status = hubText(cheat.done)
+                    let run = {
+                        ModifierBridge.send(cheat.action)
+                        status = hubText(cheat.done)
+                    }
+                    if cheat.highRisk {
+                        confirmHighRiskAction(label: cheat.label(in: localized.language), isGlobalSave: cheat.isGlobalSave, perform: run)
+                    } else {
+                        run()
+                    }
                 }.disabled(ModifierGamePanel.all.contains(where: { $0.game.id == game.id })
                            && live["inGame"] as? Bool != true
                            && cheat.action["r01UnlockGallery"] == nil && cheat.action["r02UnlockGallery"] == nil
@@ -297,6 +334,17 @@ struct ModifierView: View {
             }
             if !game.supportsCheatCodes, let status { Text(status).foregroundColor(.secondary) }
         } header: { Text("常用作弊") }
+    }
+
+    private func requestConfirmation(title: String, message: String, perform: @escaping () -> Void) {
+        pendingConfirmation = PendingModifierConfirmation(title: title, message: message, perform: perform)
+    }
+
+    private func confirmHighRiskAction(label: String, isGlobalSave: Bool = false, perform: @escaping () -> Void) {
+        let message = isGlobalSave
+            ? localized("即将执行「%@」。此操作会写入全局解锁或鉴赏存档，影响范围较大且通常无法直接撤销，建议先备份存档。确定继续吗？", label)
+            : localized("即将执行「%@」。此操作会大幅修改当前游戏进度或批量角色/资源数值，生效后难以还原，建议先手动保存或备份存档。确定继续吗？", label)
+        requestConfirmation(title: localized("确认高危修改"), message: message, perform: perform)
     }
 
     private var liveSection: some View {
