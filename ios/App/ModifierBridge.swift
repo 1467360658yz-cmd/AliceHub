@@ -11,8 +11,9 @@ struct ModifierCheat: Identifiable {
     let action: [String: Any]
     let done: String
     var amount: Int? = nil
+    var highRisk = false
+    var isGlobalSave = false
     var id: String { amount.map { title + String($0) } ?? title }
-
 }
 
 struct ModifierGame {
@@ -105,16 +106,16 @@ enum ModifierBridge {
         ], cheats: [
             ModifierCheat(title: "资金增加 100 万", action: ["ddCheatAddMoney": 1_000_000], done: "已增加 100 万资金"),
             ModifierCheat(title: "资金增加 1000 万", action: ["ddCheatAddMoney": 10_000_000], done: "已增加 1000 万资金"),
-            ModifierCheat(title: "资金拉满 9.99 亿并回满调教点", action: ["ddCheatMaxMoney": true], done: "资金已拉满并回满调教点"),
-            ModifierCheat(title: "扩建店面单间上限至 10 间并扩充调教点上限", action: ["ddCheatExpandMansion": true], done: "单间上限已扩至 10 间且调教点上限扩至 10"),
-            ModifierCheat(title: "当前已持有消耗品与徽章数量补满 99", action: ["ddCheatHeldItems99": true], done: "已持有消耗品与徽章已补满 99 个"),
-            ModifierCheat(title: "解锁全消耗品与全 31 种正式徽章各 99 个", action: ["ddCheatAllItemsBadges99": true], done: "已解锁全部消耗品与 31 种正式徽章各 99 个"),
+            ModifierCheat(title: "资金拉满 9.99 亿并回满调教点", action: ["ddCheatMaxMoney": true], done: "资金已拉满并回满调教点", highRisk: true),
+            ModifierCheat(title: "扩建店面单间上限至 10 间并扩充调教点上限", action: ["ddCheatExpandMansion": true], done: "单间上限已扩至 10 间且调教点上限扩至 10", highRisk: true),
+            ModifierCheat(title: "当前已持有消耗品与徽章数量补满 99", action: ["ddCheatHeldItems99": true], done: "已持有消耗品与徽章已补满 99 个", highRisk: true),
+            ModifierCheat(title: "解锁全消耗品与全 31 种正式徽章各 99 个", action: ["ddCheatAllItemsBadges99": true], done: "已解锁全部消耗品与 31 种正式徽章各 99 个", highRisk: true),
             ModifierCheat(title: "在籍战斗成员全员 HP·MP·怒气回满", action: ["ddCheatPartyFullHeal": true], done: "战斗成员全员状态已回满"),
-            ModifierCheat(title: "已入队战斗成员一键满级 Lv99", action: ["ddCheatPartyLv99": true], done: "已入队成员已升至 Lv99"),
-            ModifierCheat(title: "已入队成员全能力永久强化并满好感度", action: ["ddCheatPartySuperBoost": true], done: "已入队成员全能力与好感度已强化"),
-            ModifierCheat(title: "全员装备专属六阶毕业武器", action: ["ddCheatPartyRank6Weapons": true], done: "已为全员装备六阶毕业武器"),
+            ModifierCheat(title: "已入队战斗成员一键满级 Lv99", action: ["ddCheatPartyLv99": true], done: "已入队成员已升至 Lv99", highRisk: true),
+            ModifierCheat(title: "已入队成员全能力永久强化并满好感度", action: ["ddCheatPartySuperBoost": true], done: "已入队成员全能力与好感度已强化", highRisk: true),
+            ModifierCheat(title: "全员装备专属六阶毕业武器", action: ["ddCheatPartyRank6Weapons": true], done: "已为全员装备六阶毕业武器", highRisk: true),
             ModifierCheat(title: "全体春销人材精神避孕药回满并治愈崩溃怀孕", action: ["ddCheatWorkersHeal": true], done: "全体人材精神避孕药已回满并治愈异常状态"),
-            ModifierCheat(title: "全体春销人材一键 SS 评级·UR 稀有度·四维拉满", action: ["ddCheatWorkersMaxStats": true], done: "全体人材已设为 SS 评级·UR 稀有度·四维拉满"),
+            ModifierCheat(title: "全体春销人材一键 SS 评级·UR 稀有度·四维拉满", action: ["ddCheatWorkersMaxStats": true], done: "全体人材已设为 SS 评级·UR 稀有度·四维拉满", highRisk: true),
         ], supportsCheatCodes: false),
         ModifierGame(id: "evenicle", name: "イブニクル", lockGame: MODIFIER_LOCK_EVENICLE, locks: evenicleLocks,
                      cheats: evenicleCheats, supportsCheatCodes: false),
@@ -136,10 +137,10 @@ enum ModifierBridge {
     private static let evenicleCheats: [ModifierCheat] = [
         ModifierCheat(title: "所持金增加 10 万", action: ["evCheatAddMoney": 100_000], done: "所持金已增加 10 万"),
         ModifierCheat(title: "所持金增加 100 万", action: ["evCheatAddMoney": 1_000_000], done: "所持金已增加 100 万"),
-        ModifierCheat(title: "所持金拉满 99999999", action: ["evCheatMaxMoney": true], done: "所持金已拉满 99999999"),
+        ModifierCheat(title: "所持金拉满 99999999", action: ["evCheatMaxMoney": true], done: "所持金已拉满 99999999", highRisk: true),
         ModifierCheat(title: "出战角色全员满 HP 与满 5 BP", action: ["evCheatPartyFullHeal": true], done: "出战角色已回满 HP 与 BP"),
-        ModifierCheat(title: "出战角色技能点全部补满 999", action: ["evCheatPartySkillP999": true], done: "出战角色技能点已设为 999"),
-        ModifierCheat(title: "出战角色一键暴走强化 9999 HP 与 999 四维", action: ["evCheatPartyBoost": true], done: "出战角色一键强化完成"),
+        ModifierCheat(title: "出战角色技能点全部补满 999", action: ["evCheatPartySkillP999": true], done: "出战角色技能点已设为 999", highRisk: true),
+        ModifierCheat(title: "出战角色一键暴走强化 9999 HP 与 999 四维", action: ["evCheatPartyBoost": true], done: "出战角色一键强化完成", highRisk: true),
         ModifierCheat(title: "立即触发下次移动遇敌", action: ["evCheatTriggerEncounter": true], done: "下次大地图移动将立即遇敌"),
         ModifierCheat(title: "清空当前遇敌危险度至安全状态", action: ["evCheatClearEncounter": true], done: "遇敌危险度已重置为安全状态"),
     ]
@@ -312,7 +313,7 @@ enum ModifierBridge {
 
     /// Keys `write_local_save_mod_str` in modifier.c applies; other summary fields are read-only.
     static let writableSaveKeys: Set<String> = [
-        "addCardCount", "addPerHit", "atkPerMag", "atkPerPhys", "battleCount", "cardAtkBonus", "cardHpBonus",
+        "addCardCount", "addPerHit", "allStatusPer", "atkPerMag", "atkPerPhys", "battleCount", "cardAtkBonus", "cardHpBonus",
         "chapter", "countryEnemyArmy", "countryPlayerArmy", "countryState", "curseTurn", "decBadCond",
         "defPerMag", "defPerPhys", "difficulty", "foodTicket", "freeCitiesEArmy", "freeCitiesPArmy",
         "freeCitiesState", "friendPoint", "hannyZippo", "helmanEArmy", "helmanPArmy", "helmanState", "honor",
@@ -324,6 +325,23 @@ enum ModifierBridge {
         "subArmy", "subDwarf", "subGeneral", "subHanny", "subRemnant", "totalExp", "treasureNotGetCount",
         "turn", "zethEArmy", "zethPArmy", "zethState",
     ]
+
+    static let highRiskLocalSaveKeys: Set<String> = [
+        "setCardCount", "cardAtkBonus", "cardHpBonus", "setCharStar", "setCharExp",
+    ]
+
+    static let highRiskGlobalSaveKeys: Set<String> = [
+        "setAllCharRank", "setTakeOverCardCount",
+        "CollectionClearB", "OpenMonsterpedia", "TrophyComplete", "CardComplete",
+    ]
+
+    static func hasHighRiskLocalSaveChanges(_ changes: [String: Any]) -> Bool {
+        changes.keys.contains { highRiskLocalSaveKeys.contains($0) }
+    }
+
+    static func hasHighRiskGlobalSaveChanges(_ changes: [String: Any]) -> Bool {
+        changes.keys.contains { highRiskGlobalSaveKeys.contains($0) }
+    }
 
     /// Integer fields of a save summary that the native writer understands, in display order.
     static func editableFields(_ summary: [String: Any]) -> [(key: String, value: Int)] {

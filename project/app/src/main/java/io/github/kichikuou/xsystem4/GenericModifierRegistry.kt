@@ -17,7 +17,8 @@ data class ModFieldSpec(val key: String, val label: TrText)
 data class ModCheatSpec(
     val label: TrText,
     val jsonAction: Map<String, Any>? = null,
-    val s35Action: String? = null
+    val s35Action: String? = null,
+    val highRisk: Boolean = false
 ) {
     fun toJsonString(): String {
         val obj = JSONObject()
@@ -58,15 +59,26 @@ object GenericModifierRegistry {
     private fun field(key: String, zh: String, ja: String, en: String) =
         ModFieldSpec(key, TrText(zh, ja, en))
 
-    private fun cheat(zh: String, ja: String, en: String, vararg pairs: Pair<String, Any>) =
-        ModCheatSpec(TrText(zh, ja, en), jsonAction = linkedMapOf(*pairs))
+    private fun cheat(
+        zh: String,
+        ja: String,
+        en: String,
+        vararg pairs: Pair<String, Any>,
+        highRisk: Boolean = false
+    ) = ModCheatSpec(TrText(zh, ja, en), jsonAction = linkedMapOf(*pairs), highRisk = highRisk)
 
-    private fun s35Cheat(zh: String, ja: String, en: String, cmd: String) =
-        ModCheatSpec(TrText(zh, ja, en), s35Action = cmd)
+    private fun s35Cheat(
+        zh: String,
+        ja: String,
+        en: String,
+        cmd: String,
+        highRisk: Boolean = false
+    ) = ModCheatSpec(TrText(zh, ja, en), s35Action = cmd, highRisk = highRisk)
 
-    private fun boostCheat(boost: Map<String, Any>) = ModCheatSpec(
+    private fun boostCheat(boost: Map<String, Any>, highRisk: Boolean = true) = ModCheatSpec(
         t("全员一键强化", "全員一括強化", "Boost All Characters"),
-        jsonAction = mapOf("exCharEdit" to (mapOf("target" to -1) + boost))
+        jsonAction = mapOf("exCharEdit" to (mapOf("target" to -1) + boost)),
+        highRisk = highRisk
     )
 
     private val fLv = field("lv", "等级", "レベル", "Level")
@@ -109,10 +121,10 @@ object GenericModifierRegistry {
         resources = listOf(fGold),
         cheats = listOf(
             cheat("金钱 +10 万", "所持金 +10万", "Gold +100K", "addGold" to 100_000),
-            cheat("金钱设为 99999999", "所持金 99999999", "Set Gold 99,999,999", "gold" to 99_999_999),
+            cheat("金钱设为 99999999", "所持金 99999999", "Set Gold 99,999,999", "gold" to 99_999_999, highRisk = true),
             cheat("全员回满 HP 与 BP", "全員HP・BP全回復", "Full Heal & BP", "cheat" to "fullHeal"),
             cheat("敌方 HP 设为 1", "敵HPを1にする", "Enemy HP = 1", "cheat" to "enemy1Hp"),
-            cheat("已持有道具补满 99", "所持アイテム99補充", "Refill Held Items to 99", "cheat" to "maxItems"),
+            cheat("已持有道具补满 99", "所持アイテム99補充", "Refill Held Items to 99", "cheat" to "maxItems", highRisk = true),
             boostCheat(evenicle2Boost)
         ),
         charFields = listOf(
@@ -139,7 +151,7 @@ object GenericModifierRegistry {
         resources = listOf(fGold),
         cheats = listOf(
             cheat("金钱 +10 万", "所持金 +10万", "Gold +100K", "addGold" to 100_000),
-            cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999),
+            cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999, highRisk = true),
             cheat("全员回满 HP 与 MP", "全員HP・MP全回復", "Full Heal HP & MP", "cheat" to "fullHeal"),
             boostCheat(okusamaBoost)
         ),
@@ -171,10 +183,10 @@ object GenericModifierRegistry {
                 resources = listOf(fGold, field("luck", "开运值", "開運", "Luck")),
                 cheats = listOf(
                     cheat("金钱 +10 万", "所持金 +10万", "Gold +100K", "addGold" to 100_000),
-                    cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999),
+                    cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999, highRisk = true),
                     cheat("全员回满 HP 与行动力", "全員HP・活動力全回復", "Full Heal Party", "cheat" to "fullHeal"),
                     cheat("敌方 HP 设为 1", "敵HPを1にする", "Enemy HP = 1", "cheat" to "enemy1Hp"),
-                    cheat("持有道具补满 99", "所持アイテム99補充", "Refill Held Items to 99", "cheat" to "maxItems"),
+                    cheat("持有道具补满 99", "所持アイテム99補充", "Refill Held Items to 99", "cheat" to "maxItems", highRisk = true),
                     boostCheat(boost)
                 ),
                 charFields = listOf(fLv, fLvMax, fHp, fHpMax, fAp, fApMax, fExp, fAtk, fDef, fMag, fRes, fHit, fEva),
@@ -201,8 +213,8 @@ object GenericModifierRegistry {
                 resources = listOf(fGold, field("turn", "回合", "ターン", "Turn")),
                 cheats = listOf(
                     cheat("资金 +10 万", "資金 +10万", "Gold +100K", "addGold" to 100_000),
-                    cheat("资金设为 9999999", "資金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999),
-                    cheat("部下满状态与忠诚", "配下全回復・忠誠最大", "Full Heal & Loyalty", "cheat" to "fullHeal"),
+                    cheat("资金设为 9999999", "資金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999, highRisk = true),
+                    cheat("部下满状态与忠诚", "配下全回復・忠誠最大", "Full Heal & Loyalty", "cheat" to "fullHeal", highRisk = true),
                     boostCheat(boost)
                 ),
                 charFields = listOf(
@@ -234,9 +246,9 @@ object GenericModifierRegistry {
                 cheats = listOf(
                     cheat("资源 +10 万", "資源 +10万", "Resource +100K", "addResource" to 100_000),
                     cheat("技术 +10 万", "技術 +10万", "Tech +100K", "addTechnology" to 100_000),
-                    cheat("资源与技术拉满", "資源・技術最大", "Max Resource & Tech", "resource" to 9_999_999, "technology" to 9_999_999),
+                    cheat("资源与技术拉满", "資源・技術最大", "Max Resource & Tech", "resource" to 9_999_999, "technology" to 9_999_999, highRisk = true),
                     cheat("提督回满 HP 并重置行动", "提督全回復・行動リセット", "Heal & Reset Actions", "cheat" to "fullHeal"),
-                    cheat("解锁全部战舰并补满 99", "全艦船解放・99補充", "Unlock All Ships x99", "cheat" to "unlockShips"),
+                    cheat("解锁全部战舰并补满 99", "全艦船解放・99補充", "Unlock All Ships x99", "cheat" to "unlockShips", highRisk = true),
                     boostCheat(boost)
                 ),
                 charFields = listOf(fLv, fExp, fHp, fHpMax, fAtk, field("scout", "索敌", "索敵", "Scout")),
@@ -259,9 +271,9 @@ object GenericModifierRegistry {
                 resources = listOf(fGold, field("exp", "迷宫经验", "迷宮EXP", "Dungeon EXP")),
                 cheats = listOf(
                     cheat("金钱 +10 万", "所持金 +10万", "Gold +100K", "addGold" to 100_000),
-                    cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999),
+                    cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999, highRisk = true),
                     cheat("敌方 HP 设为 1", "敵HPを1にする", "Enemy HP = 1", "cheat" to "enemy1Hp"),
-                    cheat("持有道具补满 99", "所持アイテム99補充", "Refill Held Items to 99", "cheat" to "maxItems"),
+                    cheat("持有道具补满 99", "所持アイテム99補充", "Refill Held Items to 99", "cheat" to "maxItems", highRisk = true),
                     boostCheat(boost)
                 ),
                 charFields = listOf(fLv, fHp, fAtk, fDef, fMag, fRes, fEva, fLove),
@@ -282,11 +294,11 @@ object GenericModifierRegistry {
             resources = listOf(fGold, fLv, fHp, fHpMax, fAtk, fDef, fHit, fEva, fExp),
             cheats = listOf(
                 cheat("金钱 +10 万", "所持金 +10万", "Gold +100K", "addGold" to 100_000),
-                cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999),
+                cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999, highRisk = true),
                 cheat("主角回满 HP", "主人公HP全回復", "Full Heal Hero", "cheat" to "fullHeal"),
                 cheat("敌方 HP 设为 1", "敵HPを1にする", "Enemy HP = 1", "cheat" to "enemy1Hp"),
-                cheat("持有道具补满 99", "所持アイテム99補充", "Refill Held Items to 99", "cheat" to "maxItems"),
-                cheat("主角一键强化", "主人公一括強化", "Boost Hero Stats", "cheat" to "boostAll")
+                cheat("持有道具补满 99", "所持アイテム99補充", "Refill Held Items to 99", "cheat" to "maxItems", highRisk = true),
+                cheat("主角一键强化", "主人公一括強化", "Boost Hero Stats", "cheat" to "boostAll", highRisk = true)
             ),
             summaryFields = listOf("gold" to t("金", "金", "Gold"), "hp" to t("HP", "HP", "HP"))
         ),
@@ -305,7 +317,7 @@ object GenericModifierRegistry {
                 resources = listOf(fGold, fAp),
                 cheats = listOf(
                     cheat("金钱 +10 万", "所持金 +10万", "Gold +100K", "addGold" to 100_000),
-                    cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999),
+                    cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999, highRisk = true),
                     cheat("我方回满 HP", "味方HP全回復", "Full Heal Party", "cheat" to "fullHeal"),
                     cheat("敌方 HP 设为 1", "敵HPを1にする", "Enemy HP = 1", "cheat" to "enemy1Hp"),
                     boostCheat(boost)
@@ -329,7 +341,7 @@ object GenericModifierRegistry {
                 resources = listOf(fGold),
                 cheats = listOf(
                     cheat("金钱 +10 万", "所持金 +10万", "Gold +100K", "addGold" to 100_000),
-                    cheat("金钱设为 999999", "所持金 999999", "Set Gold 999,999", "gold" to 999_999),
+                    cheat("金钱设为 999999", "所持金 999999", "Set Gold 999,999", "gold" to 999_999, highRisk = true),
                     cheat("全员回血并清除异常", "全員全回復・異常解除", "Full Heal & Cure", "cheat" to "fullHeal"),
                     boostCheat(boost)
                 ),
@@ -350,7 +362,7 @@ object GenericModifierRegistry {
                 ),
                 resources = listOf(fGold),
                 cheats = listOf(
-                    cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999),
+                    cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999, highRisk = true),
                     cheat("我方回满 HP", "味方HP全回復", "Full Heal Party", "cheat" to "fullHeal"),
                     cheat("敌方 HP 设为 1", "敵HPを1にする", "Enemy HP = 1", "cheat" to "enemy1Hp"),
                     boostCheat(boost)
@@ -374,9 +386,9 @@ object GenericModifierRegistry {
                 resources = listOf(fGold, field("luck", "幸运", "幸運", "Luck")),
                 cheats = listOf(
                     cheat("金钱 +10 万", "所持金 +10万", "Gold +100K", "addGold" to 100_000),
-                    cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999),
+                    cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999, highRisk = true),
                     cheat("全员回满 HP", "全員HP全回復", "Full Heal Party", "cheat" to "fullHeal"),
-                    cheat("持有道具补满", "所持アイテム補充", "Refill Held Items", "cheat" to "maxItems"),
+                    cheat("持有道具补满", "所持アイテム補充", "Refill Held Items", "cheat" to "maxItems", highRisk = true),
                     boostCheat(boost)
                 ),
                 charFields = listOf(fHp, fHpMax, fAtk, fDef, fMag, fSpd),
@@ -419,10 +431,10 @@ object GenericModifierRegistry {
                 ),
                 cheats = listOf(
                     cheat("金钱 +10 万", "所持金 +10万", "Gold +100K", "addGold" to 100_000),
-                    cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999),
-                    cheat("上缴额度清零", "上納額ゼロ", "Zero Quota", "quota" to 0),
+                    cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999, highRisk = true),
+                    cheat("上缴额度清零", "上納額ゼロ", "Zero Quota", "quota" to 0, highRisk = true),
                     cheat("全员体力回满", "全員体力全回復", "Full Heal Members", "cheat" to "fullHeal"),
-                    cheat("解锁全部商品购买", "全アイテム購入解放", "Unlock All Shop Items", "cheat" to "unlockItems"),
+                    cheat("解锁全部商品购买", "全アイテム購入解放", "Unlock All Shop Items", "cheat" to "unlockItems", highRisk = true),
                     boostCheat(boost)
                 ),
                 charFields = listOf(
@@ -468,10 +480,10 @@ object GenericModifierRegistry {
             resources = listOf(fGold, fHp, fHpMax, fSp, fSpMax, fLv, fExp),
             cheats = listOf(
                 cheat("金钱 +10 万", "所持金 +10万", "Gold +100K", "addGold" to 100_000),
-                cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999),
-                cheat("回满体力精力与好感", "体力・精力・愛情回復", "Full Heal & Love", "cheat" to "fullHeal"),
+                cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999, highRisk = true),
+                cheat("回满体力精力与好感", "体力・精力・愛情回復", "Full Heal & Love", "cheat" to "fullHeal", highRisk = true),
                 cheat("情敌精力与好感清零", "ライバル無力化", "Weaken Rivals", "cheat" to "weakenEnemy"),
-                cheat("持有道具补满 99", "所持アイテム99補充", "Refill Held Items to 99", "cheat" to "maxItems")
+                cheat("持有道具补满 99", "所持アイテム99補充", "Refill Held Items to 99", "cheat" to "maxItems", highRisk = true)
             ),
             summaryFields = listOf("gold" to t("金", "金", "Gold"), "hp" to t("体力", "体力", "HP"))
         ),
@@ -497,7 +509,7 @@ object GenericModifierRegistry {
             cheats = listOf(
                 cheat("和平点 +50000", "ピース +50000", "Peace +50,000", "addPeace" to 50_000),
                 cheat("回满能量并开启 Boost", "エネルギー全快・ブースト", "Full Energy & Boost", "cheat" to "fullHeal"),
-                cheat("全属性一键强化", "全ステータス強化", "Boost All Stats", "cheat" to "boostAll")
+                cheat("全属性一键强化", "全ステータス強化", "Boost All Stats", "cheat" to "boostAll", highRisk = true)
             ),
             summaryFields = listOf("peace" to t("和平", "P", "Peace"), "energy" to t("能量", "EN", "EN"))
         ),
@@ -517,9 +529,9 @@ object GenericModifierRegistry {
                     field("energy", "能源", "エネルギー", "Energy")
                 ),
                 cheats = listOf(
-                    cheat("魔石板拉满 (12)", "マジックプレート最大 (12)", "Max Magic Plates (12)", "gold" to 12),
+                    cheat("魔石板拉满 (12)", "マジックプレート最大 (12)", "Max Magic Plates (12)", "gold" to 12, highRisk = true),
                     cheat("全员回满 HP/能量并清除污染", "全員全回復・汚染除去", "Full Heal & Purify", "cheat" to "fullHeal"),
-                    cheat("补满消耗品", "消費アイテム補充", "Refill Consumables", "cheat" to "maxItems"),
+                    cheat("补满消耗品", "消費アイテム補充", "Refill Consumables", "cheat" to "maxItems", highRisk = true),
                     boostCheat(boost)
                 ),
                 charFields = listOf(
@@ -547,9 +559,9 @@ object GenericModifierRegistry {
                 resources = listOf(fGold, fAp),
                 cheats = listOf(
                     cheat("金钱 +10 万", "所持金 +10万", "Gold +100K", "addGold" to 100_000),
-                    cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999),
+                    cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999, highRisk = true),
                     cheat("全员回满 HP/SP 与 AP", "全員HP・SP・AP全回復", "Full Heal & AP", "cheat" to "fullHeal"),
-                    cheat("持有道具补满 99", "所持アイテム99補充", "Refill Held Items to 99", "cheat" to "maxItems"),
+                    cheat("持有道具补满 99", "所持アイテム99補充", "Refill Held Items to 99", "cheat" to "maxItems", highRisk = true),
                     boostCheat(boost)
                 ),
                 charFields = listOf(fLv, fExp, field("bp", "BP", "BP", "BP"), fHp, fSp),
@@ -574,7 +586,7 @@ object GenericModifierRegistry {
             ),
             cheats = listOf(
                 cheat("回满行动点与精神", "行動P・メンタル全回復", "Full AP & Mental", "cheat" to "fullHeal"),
-                cheat("开启全部官方辅助", "全アシスト機能有効化", "Enable All Assists", "cheat" to "boostAll")
+                cheat("开启全部官方辅助", "全アシスト機能有効化", "Enable All Assists", "cheat" to "boostAll", highRisk = true)
             ),
             summaryFields = listOf("ap" to t("AP", "AP", "AP"), "mental" to t("精神", "心", "Mental"))
         ),
@@ -592,9 +604,9 @@ object GenericModifierRegistry {
                 resources = listOf(fGold, field("energy", "精力", "精力", "Energy")),
                 cheats = listOf(
                     cheat("金钱 +10 万", "所持金 +10万", "Gold +100K", "addGold" to 100_000),
-                    cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999),
+                    cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999, highRisk = true),
                     cheat("回满精力并清除情敌", "精力全快・ライバル除去", "Full Energy & Clear Rival", "cheat" to "fullHeal"),
-                    cheat("持有道具补满 99", "所持アイテム99補充", "Refill Held Items to 99", "cheat" to "maxItems"),
+                    cheat("持有道具补满 99", "所持アイテム99補充", "Refill Held Items to 99", "cheat" to "maxItems", highRisk = true),
                     boostCheat(boost)
                 ),
                 charFields = listOf(
@@ -621,8 +633,8 @@ object GenericModifierRegistry {
                 field("humor", "心情", "機嫌", "Humor")
             ),
             cheats = listOf(
-                cheat("补满道具与心情", "アイテム・機嫌全快", "Refill Items & Humor", "cheat" to "fullHeal"),
-                cheat("全属性与好感强化", "全能力・好感度最大", "Boost All & Fondness", "cheat" to "boostAll")
+                cheat("补满道具与心情", "アイテム・機嫌全快", "Refill Items & Humor", "cheat" to "fullHeal", highRisk = true),
+                cheat("全属性与好感强化", "全能力・好感度最大", "Boost All & Fondness", "cheat" to "boostAll", highRisk = true)
             ),
             summaryFields = listOf("condom" to t("道具", "道具", "Item"), "wild" to t("野性", "W", "Wild"))
         ),
@@ -642,12 +654,12 @@ object GenericModifierRegistry {
             ),
             cheats = listOf(
                 s35Cheat("资金 +10000", "資金 +10000", "Gold +10,000", "da_gold_add=10000"),
-                s35Cheat("资金设为 60000", "資金 60000", "Max Gold (60,000)", "da_gold_max"),
-                s35Cheat("债务清零", "借金ゼロ", "Clear Debt", "da_debt_zero"),
-                s35Cheat("全员体力强化 999", "全員HP999強化", "Boost All HP to 999", "da_hp_boost"),
-                s35Cheat("满忠诚与店铺人气", "忠誠・人気最大", "Max Loyalty & Popularity", "da_love_max"),
-                s35Cheat("区域治安最佳", "地域治安良好", "Best Region Security", "da_security_max"),
-                s35Cheat("解锁全部特殊道具", "特殊アイテム全解放", "Unlock All Special Items", "da_items_unlock")
+                s35Cheat("资金设为 60000", "資金 60000", "Max Gold (60,000)", "da_gold_max", highRisk = true),
+                s35Cheat("债务清零", "借金ゼロ", "Clear Debt", "da_debt_zero", highRisk = true),
+                s35Cheat("全员体力强化 999", "全員HP999強化", "Boost All HP to 999", "da_hp_boost", highRisk = true),
+                s35Cheat("满忠诚与店铺人气", "忠誠・人気最大", "Max Loyalty & Popularity", "da_love_max", highRisk = true),
+                s35Cheat("区域治安最佳", "地域治安良好", "Best Region Security", "da_security_max", highRisk = true),
+                s35Cheat("解锁全部特殊道具", "特殊アイテム全解放", "Unlock All Special Items", "da_items_unlock", highRisk = true)
             ),
             summaryFields = listOf("gold" to t("资金", "金", "Gold"), "debt" to t("债务", "借", "Debt"))
         ),
@@ -663,10 +675,10 @@ object GenericModifierRegistry {
             ),
             cheats = listOf(
                 s35Cheat("全员回满 HP", "全員HP全回復", "Full Heal Party", "r5d_heal"),
-                s35Cheat("全员能力大幅强化", "全員ステータス強化", "Boost All Stats", "r5d_stats_boost"),
-                s35Cheat("金块与经验玉补满 99", "金塊・経験玉99", "99 Gold Bars & EXP Orbs", "r5d_gold_exp"),
-                s35Cheat("全女主好感度 100", "ヒロイン愛P最大", "Max Heroine Affection", "r5d_love_max"),
-                s35Cheat("道具耐久度补满 99", "持ち物耐久99", "Max Item Durability", "r5d_durability")
+                s35Cheat("全员能力大幅强化", "全員ステータス強化", "Boost All Stats", "r5d_stats_boost", highRisk = true),
+                s35Cheat("金块与经验玉补满 99", "金塊・経験玉99", "99 Gold Bars & EXP Orbs", "r5d_gold_exp", highRisk = true),
+                s35Cheat("全女主好感度 100", "ヒロイン愛P最大", "Max Heroine Affection", "r5d_love_max", highRisk = true),
+                s35Cheat("道具耐久度补满 99", "持ち物耐久99", "Max Item Durability", "r5d_durability", highRisk = true)
             ),
             summaryFields = listOf("hp" to t("HP", "HP", "HP"), "ap" to t("行动", "行", "AP"))
         ),
@@ -679,9 +691,9 @@ object GenericModifierRegistry {
                 lock(1, "技巧等级全满", "技巧レベル最大", "Max Tech Levels")
             ),
             cheats = listOf(
-                s35Cheat("耐久力设为 999", "耐久力 999", "Stamina = 999", "tm1_stamina_max"),
-                s35Cheat("全技巧等级设为 10", "全技巧レベル10", "All Tech Lv 10", "tm1_tech_max"),
-                s35Cheat("女主等级设为 10", "ヒロインレベル10", "Heroine Lv 10", "tm1_heroine_max"),
+                s35Cheat("耐久力设为 999", "耐久力 999", "Stamina = 999", "tm1_stamina_max", highRisk = true),
+                s35Cheat("全技巧等级设为 10", "全技巧レベル10", "All Tech Lv 10", "tm1_tech_max", highRisk = true),
+                s35Cheat("女主等级设为 10", "ヒロインレベル10", "Heroine Lv 10", "tm1_heroine_max", highRisk = true),
                 s35Cheat("经验值 +500", "EXP +500", "EXP +500", "tm1_exp_add=500")
             ),
             summaryFields = listOf("stamina" to t("耐久", "耐久", "Sta"), "lv" to t("Lv", "Lv", "Lv"))
@@ -696,7 +708,7 @@ object GenericModifierRegistry {
             ),
             cheats = listOf(
                 s35Cheat("资金 +1000（×10万G）", "資金 +1000", "Gold +1,000", "kr_gold_add=1000"),
-                s35Cheat("资金拉满 60000", "資金最大", "Max Gold", "kr_gold_max"),
+                s35Cheat("资金拉满 60000", "資金最大", "Max Gold", "kr_gold_max", highRisk = true),
                 s35Cheat("重置部队行动", "部隊行動リセット", "Reset Unit Actions", "kr_reset_actions")
             ),
             summaryFields = listOf("gold" to t("资金", "金", "Gold"), "month" to t("月", "月", "M"))
@@ -711,8 +723,8 @@ object GenericModifierRegistry {
             ),
             cheats = listOf(
                 s35Cheat("金钱 +10000", "所持金 +10000", "Gold +10,000", "kn_gold_add=10000"),
-                s35Cheat("金钱拉满 60000", "所持金最大", "Max Gold", "kn_gold_max"),
-                s35Cheat("捕获绳与命中羽补满 99", "ロープ・羽 99補充", "Refill Ropes & Feathers", "kn_items_max")
+                s35Cheat("金钱拉满 60000", "所持金最大", "Max Gold", "kn_gold_max", highRisk = true),
+                s35Cheat("捕获绳与命中羽补满 99", "ロープ・羽 99補充", "Refill Ropes & Feathers", "kn_items_max", highRisk = true)
             ),
             summaryFields = listOf("gold" to t("金", "金", "Gold"), "ropes" to t("绳", "縄", "Ropes"))
         )

@@ -541,15 +541,37 @@ static inline int sdl_MouseWheelEventY(const SDL_MouseWheelEvent *e) {
 #endif
 }
 
-// Returns the number of fingers that touch the device of the event.
-static inline int sdl_CountTouchFingers(const SDL_TouchFingerEvent *e) {
+// Returns the touch device / finger IDs of a touch finger event.
+static inline SDL_TouchID sdl_TouchFingerTouchID(const SDL_TouchFingerEvent *e) {
 #if XSYSTEM35_SDL_VERSION == 2
-	return SDL_GetNumTouchFingers(e->touchId);
+	return e->touchId;
+#else
+	return e->touchID;
+#endif
+}
+
+static inline SDL_FingerID sdl_TouchFingerID(const SDL_TouchFingerEvent *e) {
+#if XSYSTEM35_SDL_VERSION == 2
+	return e->fingerId;
+#else
+	return e->fingerID;
+#endif
+}
+
+// Returns the number of fingers currently touching a touch device.
+static inline int sdl_CountTouchFingersById(SDL_TouchID touch_id) {
+#if XSYSTEM35_SDL_VERSION == 2
+	return SDL_GetNumTouchFingers(touch_id);
 #else
 	int count = 0;
-	SDL_free(SDL_GetTouchFingers(e->touchID, &count));
+	SDL_free(SDL_GetTouchFingers(touch_id, &count));
 	return count;
 #endif
+}
+
+// Returns the number of fingers that touch the device of the event.
+static inline int sdl_CountTouchFingers(const SDL_TouchFingerEvent *e) {
+	return sdl_CountTouchFingersById(sdl_TouchFingerTouchID(e));
 }
 
 // Converts the timestamp of an event to the time scale of SDL_GetTicks().

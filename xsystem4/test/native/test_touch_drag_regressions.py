@@ -2048,5 +2048,54 @@ int main(void)
             subprocess.run([str(exe)], check=True)
 
 
+    def test_rapid_consecutive_two_finger_right_clicks_preserved(self):
+        c_code = build_input_harness("""
+            reset_test_state();
+            // Tap #1: 2-finger tap enqueues RBUTTON press + release
+            fake_num_touch_fingers = 1;
+            sim_touch_down(300, 360);
+            sim_finger_event(1, 10, 0.3f, 0.5f, true);
+            fake_num_touch_fingers = 2;
+            sim_finger_event(1, 11, 0.7f, 0.5f, true);
+            assert(nr_deferred_synthetic_mouse_events == 0);
+            fake_ticks += 25;
+            fake_num_touch_fingers = 1;
+            sim_finger_event(1, 10, 0.3f, 0.5f, false);
+            fake_num_touch_fingers = 0;
+            sim_finger_event(1, 11, 0.7f, 0.5f, false);
+            assert(nr_deferred_synthetic_mouse_events == 2);
+            assert(deferred_synthetic_mouse_events[0].button == SDL_BUTTON_RIGHT);
+            assert(deferred_synthetic_mouse_events[0].state == SDL_PRESSED);
+            assert(deferred_synthetic_mouse_events[1].button == SDL_BUTTON_RIGHT);
+            assert(deferred_synthetic_mouse_events[1].state == SDL_RELEASED);
+
+            // Tap #2 starts 20ms later BEFORE Tap #1 finished popping:
+            // finger 1 enqueues LBUTTON press, then finger 2 cancels LBUTTON
+            // while PRESERVING Tap #1's queued RBUTTON press + release!
+            fake_ticks += 20;
+            fake_num_touch_fingers = 1;
+            sim_touch_down(320, 360);
+            sim_finger_event(1, 12, 0.3f, 0.5f, true);
+            assert(nr_deferred_synthetic_mouse_events == 3);
+            fake_num_touch_fingers = 2;
+            sim_finger_event(1, 13, 0.7f, 0.5f, true);
+            assert(nr_deferred_synthetic_mouse_events == 2);
+            assert(deferred_synthetic_mouse_events[0].button == SDL_BUTTON_RIGHT);
+            assert(deferred_synthetic_mouse_events[1].button == SDL_BUTTON_RIGHT);
+
+            // Tap #2 finishes: now BOTH right-clicks (4 events) are queued cleanly!
+            fake_ticks += 25;
+            fake_num_touch_fingers = 1;
+            sim_finger_event(1, 12, 0.3f, 0.5f, false);
+            fake_num_touch_fingers = 0;
+            sim_finger_event(1, 13, 0.7f, 0.5f, false);
+            assert(nr_deferred_synthetic_mouse_events == 4);
+            for (int i = 0; i < 4; i++) {
+                assert(deferred_synthetic_mouse_events[i].button == SDL_BUTTON_RIGHT);
+            }
+        """)
+        compile_and_run(c_code)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -707,7 +707,7 @@ static bool multi_touch_active = false;
 static bool two_finger_tap_candidate = false;
 static bool two_finger_scrolled = false;
 static uint32_t two_finger_tap_start_tick = 0;
-#define TWO_FINGER_TAP_MAX_MS 300
+#define TWO_FINGER_TAP_MAX_MS 400
 
 static void clear_active_touch_fingers(void)
 {
@@ -752,6 +752,7 @@ static int track_touch_finger_up(SDL_TouchID touch_id, SDL_FingerID finger_id)
 
 static float scroll_gesture_y;
 #define SCROLL_GESTURE_SENSITIVITY 0.02f  // 2% of screen height
+#define SCROLL_GESTURE_START_THRESHOLD 0.045f  // 4.5% to start scroll without killing 2-finger tap
 
 static void reconcile_stale_touch_fingers(void)
 {
@@ -3330,21 +3331,28 @@ static void handle_touch_finger_event(const SDL_TouchFingerEvent *tfinger, bool 
 			}
 			release_long_touch_ctrl();
 			touch_press_id = 0;
-			// Multi-touch gesture: cancel single-finger mouse state and
-			// track 2-finger tap (right-click) vs 2-finger scroll.
+			// Multi-touch gesture: cancel single-finger left-click state and
+			// track 2-finger tap (right-click) vs 2-finger scroll, while
+			// preserving any already-queued right-click from a previous rapid tap.
 			multi_touch_active = true;
 			key_state[VK_LBUTTON] = false;
-			key_state[VK_RBUTTON] = false;
 			sdl_mouse_down[VK_LBUTTON] = false;
-			sdl_mouse_down[VK_RBUTTON] = false;
-			nr_deferred_synthetic_mouse_events = 0;
-			synthetic_mouse_hover_observed = false;
-			synthetic_mouse_down_observed = false;
-			synthetic_mouse_up_observed = true;
-			synthetic_mouse_release_pos_observed = false;
-			synthetic_mouse_release_pos_obs_count = 0;
-			synthetic_mouse_release_queued_before_down_obs = false;
-			synthetic_mouse_warped = false;
+			int kept_deferred = 0;
+			for (int i = 0; i < nr_deferred_synthetic_mouse_events; i++) {
+				if (deferred_synthetic_mouse_events[i].button != SDL_BUTTON_LEFT) {
+					deferred_synthetic_mouse_events[kept_deferred++] = deferred_synthetic_mouse_events[i];
+				}
+			}
+			nr_deferred_synthetic_mouse_events = kept_deferred;
+			if (nr_deferred_synthetic_mouse_events == 0) {
+				synthetic_mouse_hover_observed = false;
+				synthetic_mouse_down_observed = false;
+				synthetic_mouse_up_observed = true;
+				synthetic_mouse_release_pos_observed = false;
+				synthetic_mouse_release_pos_obs_count = 0;
+				synthetic_mouse_release_queued_before_down_obs = false;
+				synthetic_mouse_warped = false;
+			}
 			has_last_touch_down_pos = false;
 			scroll_gesture_y = -1.0f;
 			if (num_fingers == 2) {
@@ -3679,7 +3687,8 @@ void handle_events(void)
 				if (scroll_gesture_y < 0.0f)
 					scroll_gesture_y = e.mgesture.y;
 				float dy = scroll_gesture_y - e.mgesture.y;
-				if (dy * dy > SCROLL_GESTURE_SENSITIVITY * SCROLL_GESTURE_SENSITIVITY) {
+				float threshold = two_finger_scrolled ? SCROLL_GESTURE_SENSITIVITY : SCROLL_GESTURE_START_THRESHOLD;
+				if (dy * dy > threshold * threshold) {
 					wheel_dir = dy < 0 ? 1 : -1;  // Swipe up to scroll down.
 					scroll_gesture_y = e.mgesture.y;
 					two_finger_scrolled = true;

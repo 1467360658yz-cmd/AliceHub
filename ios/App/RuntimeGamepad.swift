@@ -33,6 +33,7 @@ final class RuntimeGamepad: UIView {
     private let virtualToggle = UIButton(type: .system)
     private let physicalToggle = UIButton(type: .system)
     private weak var editor: UIViewController?
+    private weak var guideSheet: UIViewController?
     private let sensitivityLabel = UILabel()
     private let sensitivitySlider = UISlider()
     private let cursorView = UIImageView(image: UIImage(systemName: "cursorarrow.rays"))
@@ -101,6 +102,12 @@ final class RuntimeGamepad: UIView {
         }, for: [.touchUpInside, .touchUpOutside, .touchCancel])
         menuPanel.addArrangedSubview(sensitivityLabel)
         menuPanel.addArrangedSubview(sensitivitySlider)
+        let touchGuide = UIButton(type: .system)
+        touchGuide.setTitle(hubText("触屏操作说明"), for: .normal)
+        touchGuide.tintColor = .white
+        touchGuide.addAction(UIAction { [weak self] _ in self?.openTouchGuide() }, for: .touchUpInside)
+        menuPanel.addArrangedSubview(touchGuide)
+
         let edit = UIButton(type: .system)
         edit.setTitle(padText("Edit Layout"), for: .normal)
         edit.tintColor = .white
@@ -181,7 +188,7 @@ final class RuntimeGamepad: UIView {
     }
 
     private func toggleMenu() {
-        guard !inMovie, editor == nil else { return }
+        guard !inMovie, editor == nil, guideSheet == nil else { return }
         menuPanel.isHidden.toggle()
         refreshVisibility()
     }
@@ -197,11 +204,12 @@ final class RuntimeGamepad: UIView {
     }
 
     private func refreshVisibility() {
-        let hideControls = !profile.virtual.enabled || inMovie || !menuPanel.isHidden || editor != nil
+        let modalOpen = editor != nil || guideSheet != nil
+        let hideControls = !profile.virtual.enabled || inMovie || !menuPanel.isHidden || modalOpen
         if hideControls && controls.contains(where: { !$0.isHidden }) { releaseInputs() }
         controls.forEach { $0.isHidden = hideControls }
-        menuButton.isHidden = inMovie || editor != nil
-        if !menuPanel.isHidden || editor != nil { cursorView.isHidden = true }
+        menuButton.isHidden = inMovie || modalOpen
+        if !menuPanel.isHidden || modalOpen { cursorView.isHidden = true }
     }
 
     @objc private func releaseInputs() {
@@ -218,8 +226,41 @@ final class RuntimeGamepad: UIView {
         _ = file.path.withCString { xsystem35_save_screenshot($0) }
     }
 
+    private func openTouchGuide() {
+        guard !inMovie, editor == nil, guideSheet == nil, let window, let host = window.rootViewController,
+              host.presentedViewController == nil else { return }
+        releaseInputs()
+        menuPanel.isHidden = true
+        let view = NavigationView {
+            TouchControlsGuideView(initialEngine: TouchGuideEngine.from(engine)) { [weak self] in
+                self?.closeTouchGuide()
+            }
+        }
+        .navigationViewStyle(.stack)
+        .modifier(HubAppearanceModifier())
+        .environment(\.locale, HubLanguage.current.locale)
+        let panel = UIHostingController(rootView: view)
+        panel.modalPresentationStyle = .formSheet
+        panel.isModalInPresentation = true
+        guideSheet = panel
+        refreshVisibility()
+        host.present(panel, animated: true)
+    }
+
+    private func closeTouchGuide() {
+        guideSheet?.dismiss(animated: true) { [weak self] in
+            guard let self else { return }
+            self.guideSheet = nil
+            self.window?.makeKeyAndVisible()
+            if let wand = self.window?.rootViewController?.view.viewWithTag(0x4D4F44) {
+                wand.superview?.bringSubviewToFront(wand)
+            }
+            self.refreshVisibility()
+        }
+    }
+
     private func openEditor() {
-        guard !inMovie, editor == nil, let window, let host = window.rootViewController,
+        guard !inMovie, editor == nil, guideSheet == nil, let window, let host = window.rootViewController,
               host.presentedViewController == nil else { return }
         releaseInputs()
         menuPanel.isHidden = true
@@ -244,7 +285,7 @@ final class RuntimeGamepad: UIView {
     }
 
     private func update(x: Float, y: Float, cursor: Bool, movie: Bool, ctrl: Bool) {
-        let showCursor = cursor && menuPanel.isHidden && editor == nil
+        let showCursor = cursor && menuPanel.isHidden && editor == nil && guideSheet == nil
         if cursorView.isHidden == showCursor { cursorView.isHidden = !showCursor }
         if showCursor {
             let position = CGPoint(x: Double(x), y: Double(y))
