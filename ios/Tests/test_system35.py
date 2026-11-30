@@ -173,6 +173,188 @@ int main(void) {
 }
 ''')
 
+    def test_kichikuou_unlimited_actions_and_version_probing(self):
+        modifier = 'xsystem35/src/escalayer_modifier.c'
+        self.compile_and_run(r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef uint16_t vmvar_t;
+typedef enum { DRIFILE_SCO = 0 } DRIFILETYPE;
+typedef struct { int size; char *data; } dridata;
+struct VarRef { int var; int page; int index; };
+struct VarPage { int size; vmvar_t *value; };
+
+static vmvar_t sysVar[4096];
+static struct VarPage varPage[256];
+static vmvar_t page1_mem[2048];
+static bool v102_bound = false;
+static bool mock_has_history = true;
+static uint8_t mock_p13_buf[128];
+static int mock_p13_len = 0;
+static uint8_t mock_p12_buf[64];
+static int mock_p12_len = 0;
+
+static struct {
+    bool kr_probed;
+    int kr_gold, kr_month, kr_week, kr_cmd_base, kr_sub_base;
+} esc_cache;
+
+static bool esc_valid_var(int idx) { return idx >= 0 && idx < 4096; }
+static bool ald_exists(DRIFILETYPE type, int no) {
+    assert(type == DRIFILE_SCO && no == 201);
+    return mock_has_history;
+}
+static dridata *ald_getdata(DRIFILETYPE type, int no) {
+    assert(type == DRIFILE_SCO);
+    dridata *d = calloc(1, sizeof(*d));
+    if (no == 13 && mock_p13_len > 0) {
+        d->data = (char *)mock_p13_buf;
+        d->size = mock_p13_len;
+        return d;
+    }
+    if (no == 12 && mock_p12_len > 0) {
+        d->data = (char *)mock_p12_buf;
+        d->size = mock_p12_len;
+        return d;
+    }
+    free(d);
+    return NULL;
+}
+static void ald_freedata(dridata *d) { free(d); }
+static vmvar_t *v_ref_indexed(int var, int index, struct VarRef *ref) {
+    if (var == 102 && v102_bound) {
+        ref->var = var;
+        ref->page = 1;
+        ref->index = 19 * 52 + index;
+        return varPage[1].value + ref->index;
+    }
+    ref->var = var;
+    ref->page = 0;
+    ref->index = var + index;
+    return sysVar + ref->index;
+}
+static int v_boundSliceSize(const struct VarRef *ref) {
+    return (ref->page == 1 && ref->index == 19 * 52) ? 52 : 0;
+}
+
+''' + function(modifier, 'static bool kr_probe_command_sco(')
+    + function(modifier, 'static bool kr_probe_main_sco(')
+    + function(modifier, 'static void kr_ensure_vars_sdl_thread_locked(')
+    + function(modifier, 'static void kr_reset_actions_locked(') + r'''
+
+static void emit_cmd_init(uint8_t *dst, int cmd_base, int sub_base) {
+    for (int k = 0; k < 7; k++) {
+        int v = cmd_base + k;
+        dst[k * 5 + 0] = 0x21;
+        dst[k * 5 + 1] = (uint8_t)(0xc0 | ((v >> 8) & 0x3f));
+        dst[k * 5 + 2] = (uint8_t)(v & 0xff);
+        dst[k * 5 + 3] = 0x41;
+        dst[k * 5 + 4] = 0x7f;
+    }
+    for (int k = 0; k < 2; k++) {
+        int v = sub_base + k;
+        int off = (7 + k) * 5;
+        dst[off + 0] = 0x21;
+        dst[off + 1] = (uint8_t)(0xc0 | ((v >> 8) & 0x3f));
+        dst[off + 2] = (uint8_t)(v & 0xff);
+        dst[off + 3] = 0x41;
+        dst[off + 4] = 0x7f;
+    }
+}
+
+static void emit_main_gold(uint8_t *dst, int gold_var) {
+    dst[0] = 0x21; dst[1] = 0xc0; dst[2] = 0xa5;
+    dst[3] = (uint8_t)(0xc0 | ((gold_var >> 8) & 0x3f));
+    dst[4] = (uint8_t)(gold_var & 0xff);
+    dst[5] = 0x7f; dst[6] = 0x25; dst[7] = 0x4d; dst[8] = 0x7f;
+}
+
+int main(void) {
+    varPage[1].size = 2048;
+    varPage[1].value = page1_mem;
+
+    /* 1. CN / Reissue bytecode probe -> gold=522, month=546, week=547, cmd=550, sub=687 */
+    memset(&esc_cache, 0, sizeof(esc_cache));
+    mock_has_history = false; /* prove bytecode wins over fallback heuristic */
+    memset(mock_p13_buf, 0x90, 8);
+    emit_cmd_init(mock_p13_buf + 8, 550, 687);
+    mock_p13_len = 8 + 45;
+    memset(mock_p12_buf, 0x00, 4);
+    emit_main_gold(mock_p12_buf + 4, 522);
+    mock_p12_len = 4 + 9;
+    kr_ensure_vars_sdl_thread_locked();
+    assert(esc_cache.kr_gold == 522 && esc_cache.kr_month == 546 && esc_cache.kr_week == 547);
+    assert(esc_cache.kr_cmd_base == 550 && esc_cache.kr_sub_base == 687);
+
+    /* 2. Safe no-op when V102 is not yet bound (title screen before SET.SCO). */
+    v102_bound = false;
+    sysVar[554] = 0;
+    kr_reset_actions_locked();
+    assert(sysVar[554] == 0);
+
+    /* 3. Safe no-op when V102 is bound but no active ally exists yet (all 0). */
+    v102_bound = true;
+    memset(page1_mem, 0, sizeof(page1_mem));
+    kr_reset_actions_locked();
+    assert(sysVar[554] == 0);
+
+    /* 4. Active campaign: flip V102[1..50] 2->1 only, preserve 0/1/slot0/slot51 and V90/V91,
+     *    and reset the 8 TEST.SCO command flags while leaving +3 (帝都建筑) untouched. */
+    int v102 = 19 * 52;
+    int v90 = 12 * 52;
+    int v91 = 13 * 52;
+    page1_mem[v102 + 0] = 2;  /* unused slot 0: must NOT touch */
+    page1_mem[v102 + 1] = 2;  /* Rance acted -> 1 */
+    page1_mem[v102 + 2] = 1;  /* ready -> stays 1 */
+    page1_mem[v102 + 3] = 0;  /* dead/absent -> stays 0 */
+    page1_mem[v102 + 50] = 2; /* mercenary slot 50 acted -> 1 */
+    page1_mem[v102 + 51] = 2; /* temp battle slot 51: must NOT touch */
+    page1_mem[v90 + 1] = 15;  /* Commander HP: must NOT be modified */
+    page1_mem[v91 + 1] = 100;
+    for (int v = 550; v <= 556; v++) sysVar[v] = 0;
+    sysVar[687] = 0;
+    sysVar[688] = 0;
+
+    kr_reset_actions_locked();
+    assert(page1_mem[v102 + 0] == 2);
+    assert(page1_mem[v102 + 1] == 1);
+    assert(page1_mem[v102 + 2] == 1);
+    assert(page1_mem[v102 + 3] == 0);
+    assert(page1_mem[v102 + 50] == 1);
+    assert(page1_mem[v102 + 51] == 2);
+    assert(page1_mem[v90 + 1] == 15 && page1_mem[v91 + 1] == 100);
+    assert(sysVar[550] == 1 && sysVar[551] == 1 && sysVar[552] == 1);
+    assert(sysVar[553] == 0); /* 帝都建筑 omitted intentionally */
+    assert(sysVar[554] == 1 && sysVar[555] == 1 && sysVar[556] == 1);
+    assert(sysVar[687] == 1 && sysVar[688] == 1);
+
+    /* 5. 1996 JP original bytecode probe -> gold=519, month=538, week=539, cmd=542, sub=679 */
+    memset(&esc_cache, 0, sizeof(esc_cache));
+    mock_has_history = true; /* prove bytecode wins */
+    emit_cmd_init(mock_p13_buf, 542, 679);
+    mock_p13_len = 45;
+    emit_main_gold(mock_p12_buf, 519);
+    mock_p12_len = 9;
+    for (int v = 542; v <= 548; v++) sysVar[v] = 0;
+    sysVar[679] = 0;
+    sysVar[680] = 0;
+    page1_mem[v102 + 1] = 2;
+
+    kr_reset_actions_locked();
+    assert(esc_cache.kr_gold == 519 && esc_cache.kr_month == 538 && esc_cache.kr_week == 539);
+    assert(page1_mem[v102 + 1] == 1);
+    assert(sysVar[542] == 1 && sysVar[543] == 1 && sysVar[544] == 1);
+    assert(sysVar[545] == 0);
+    assert(sysVar[546] == 1 && sysVar[547] == 1 && sysVar[548] == 1);
+    assert(sysVar[679] == 1 && sysVar[680] == 1);
+    return 0;
+}
+''')
+
 
 if __name__ == '__main__':
     unittest.main()

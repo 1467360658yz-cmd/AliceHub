@@ -151,9 +151,15 @@ static const LiveLocks supported_locks[] = {
 static const LiveGameActions supported_actions[] = {
     {"sengokurance",
      {{"Unlock NG+ & Clear Bonuses", "{\"srUnlockNgPlus\":true}",
-       "Unlocked NG+ & clear bonuses (saved).", true},
+       "Queued: resume game to save NG+ & clear bonuses.", true},
       {"Unlock All CG & BGM", "{\"srUnlockGallery\":true}",
-       "Unlocked all CG & BGM (saved).", true},
+       "Queued: resume game to save all CG & BGM.", true},
+      {NULL, NULL, NULL, false},
+      {NULL, NULL, NULL, false}}},
+    {"rance02",
+     {{"Unlock All CG & Clear Flags", "{\"r02UnlockGallery\":true}",
+       "Queued: resume game to save unlocked gallery.", true},
+      {NULL, NULL, NULL, false},
       {NULL, NULL, NULL, false},
       {NULL, NULL, NULL, false}}},
 };

@@ -2792,7 +2792,13 @@ internal fun applyModStagingToGameDirInternal(
         child.isFile && (
             child.name.equals("DaiSengoku.ain", ignoreCase = true) ||
                 child.name.equals("DaiSengokuGA.ald", ignoreCase = true) ||
-                child.name.equals("DaiSengokuGM.ald", ignoreCase = true)
+                child.name.equals("DaiSengokuGM.ald", ignoreCase = true) ||
+                child.name.equals("愴崙儔儞僗GM.ald", ignoreCase = true) ||
+                child.name.equals("戦国ランスGM.ald", ignoreCase = true) ||
+                child.name.equals("战国兰斯GM.ald", ignoreCase = true) ||
+                child.name.equals("SengokuRanceGM.ald", ignoreCase = true) ||
+                child.name.equals("Rance7GM.ald", ignoreCase = true) ||
+                child.name.equals("AliceCNGM.ald", ignoreCase = true)
             )
     } == true
     val modFiles = modRoot.walkTopDown().filter { it.isFile }.toList()

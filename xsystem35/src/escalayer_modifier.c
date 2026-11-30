@@ -6,6 +6,7 @@
 
 #include "sdl_compat.h"
 #include "cJSON.h"
+#include "ald_manager.h"
 #include "nact.h"
 #include "utfsjis.h"
 #include "variable.h"
@@ -83,6 +84,9 @@ static struct {
 	int r5d_love_vars[4];
 	/* Tsumamigui */
 	int tm1_stamina, tm1_kanae, tm1_chiho, tm1_aibu, tm1_paizuri, tm1_fera, tm1_honban, tm1_lv, tm1_exp;
+	/* Kichikuou Rance */
+	bool kr_probed;
+	int kr_gold, kr_month, kr_week, kr_cmd_base, kr_sub_base;
 } esc_cache;
 
 static bool str_contains_icase(const char *hay, const char *needle) {
@@ -169,6 +173,9 @@ static void reset_cache_indices_locked(void) {
 	esc_cache.tm1_stamina = esc_cache.tm1_kanae = esc_cache.tm1_chiho = -1;
 	esc_cache.tm1_aibu = esc_cache.tm1_paizuri = esc_cache.tm1_fera = esc_cache.tm1_honban = -1;
 	esc_cache.tm1_lv = esc_cache.tm1_exp = -1;
+	esc_cache.kr_probed = false;
+	esc_cache.kr_gold = esc_cache.kr_month = esc_cache.kr_week = -1;
+	esc_cache.kr_cmd_base = esc_cache.kr_sub_base = -1;
 }
 
 static void refresh_escalayer_cache_locked(void) {
@@ -503,6 +510,145 @@ static void da_unlock_all_items(void) {
 	}
 }
 
+/*
+ * Kichikuou Rance scalar variable indices differ between the 1996 JP original
+ * (201 pages, no HISTORY.SCO: gold=519, month=538, week=539, cmd=542..548, sub=679..680)
+ * and the CN / Reissue build (202 pages: gold=522, month=546, week=547, cmd=550..556, sub=687..688).
+ */
+static bool kr_probe_command_sco(const uint8_t *data, size_t size, int *cmd_base_out, int *sub_base_out) {
+	if (!data || size < 45)
+		return false;
+	for (size_t i = 0; i + 45 <= size; i++) {
+		int vars[9];
+		bool ok = true;
+		for (int k = 0; k < 9; k++) {
+			const uint8_t *p = data + i + (size_t)k * 5;
+			if (p[0] != 0x21 || (p[1] & 0xc0) != 0xc0 || p[3] != 0x41 || p[4] != 0x7f) {
+				ok = false;
+				break;
+			}
+			vars[k] = ((int)(p[1] & 0x3f) << 8) | (int)p[2];
+		}
+		if (!ok)
+			continue;
+		if (vars[0] < 100 || vars[0] >= 4096 || vars[7] <= vars[0] + 50 || vars[7] >= 4096)
+			continue;
+		for (int k = 1; k < 7; k++) {
+			if (vars[k] != vars[0] + k) {
+				ok = false;
+				break;
+			}
+		}
+		if (!ok || vars[8] != vars[7] + 1)
+			continue;
+		if (cmd_base_out) *cmd_base_out = vars[0];
+		if (sub_base_out) *sub_base_out = vars[7];
+		return true;
+	}
+	return false;
+}
+
+static bool kr_probe_main_sco(const uint8_t *data, size_t size, int *gold_out) {
+	if (!data || size < 9)
+		return false;
+	for (size_t i = 0; i + 9 <= size; i++) {
+		const uint8_t *p = data + i;
+		if (p[0] == 0x21 && p[1] == 0xc0 && p[2] == 0xa5 &&
+		    (p[3] & 0xc0) == 0xc0 && p[5] == 0x7f &&
+		    p[6] == 0x25 && p[7] == 0x4d && p[8] == 0x7f) {
+			int v = ((int)(p[3] & 0x3f) << 8) | (int)p[4];
+			if (v >= 100 && v < 4096) {
+				if (gold_out) *gold_out = v;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+/* Must only run on the SDL thread (ald_getdata touches non-thread-safe dri_cache). */
+static void kr_ensure_vars_sdl_thread_locked(void) {
+	if (esc_cache.kr_probed)
+		return;
+	bool has_history = ald_exists(DRIFILE_SCO, 201);
+	esc_cache.kr_gold     = has_history ? 522 : 519;
+	esc_cache.kr_month    = has_history ? 546 : 538;
+	esc_cache.kr_week     = has_history ? 547 : 539;
+	esc_cache.kr_cmd_base = has_history ? 550 : 542;
+	esc_cache.kr_sub_base = has_history ? 687 : 679;
+
+	dridata *p13 = ald_getdata(DRIFILE_SCO, 13);
+	if (p13) {
+		int cmd_base = -1, sub_base = -1;
+		if (p13->data && p13->size > 0 &&
+		    kr_probe_command_sco((const uint8_t *)p13->data, (size_t)p13->size, &cmd_base, &sub_base)) {
+			esc_cache.kr_cmd_base = cmd_base;
+			esc_cache.kr_sub_base = sub_base;
+			esc_cache.kr_month = cmd_base - 4;
+			esc_cache.kr_week = cmd_base - 3;
+		}
+		ald_freedata(p13);
+	}
+
+	dridata *p12 = ald_getdata(DRIFILE_SCO, 12);
+	if (p12) {
+		int gold = -1;
+		if (p12->data && p12->size > 0 &&
+		    kr_probe_main_sco((const uint8_t *)p12->data, (size_t)p12->size, &gold)) {
+			esc_cache.kr_gold = gold;
+		}
+		ald_freedata(p12);
+	}
+
+	esc_cache.kr_probed = true;
+}
+
+/*
+ * Kichikuou Rance unlimited actions:
+ * 1) V102 (bound on varPage[1], slots 1..50) tracks commander acted state:
+ *    0 = absent/dead, 1 = ready, 2 = acted this turn. Only flip 2 -> 1.
+ * 2) Per-turn strategy command flags (matching TEST.SCO "コマンドｦﾓｳ一度"):
+ *    harem (+0), subordinates (+1), controlled city (+2), enemy city invade (+4),
+ *    merchant (+5), dungeon (+6), sub recruit (+0), sub talk (+1).
+ *    Omit +3 (capital construction) which shares a multi-turn build timer.
+ */
+static void kr_reset_actions_locked(void) {
+	kr_ensure_vars_sdl_thread_locked();
+	struct VarRef ref;
+	if (!v_ref_indexed(102, 0, &ref) || ref.page <= 0 || ref.page >= 256 || !varPage[ref.page].value)
+		return;
+	int len = v_boundSliceSize(&ref);
+	if (len <= 1)
+		return;
+	int end = len < 51 ? len : 51; /* slots 1..50 inclusive; skip unused 0 and temp battle slot 51 */
+	bool has_active_ally = false;
+	for (int i = 1; i < end; i++) {
+		vmvar_t v = varPage[ref.page].value[ref.index + i];
+		if (v == 2) {
+			varPage[ref.page].value[ref.index + i] = 1;
+			has_active_ally = true;
+		} else if (v == 1) {
+			has_active_ally = true;
+		}
+	}
+	if (!has_active_ally)
+		return;
+	if (esc_valid_var(esc_cache.kr_cmd_base) && esc_valid_var(esc_cache.kr_cmd_base + 6)) {
+		static const int cmd_offsets[] = { 0, 1, 2, 4, 5, 6 };
+		for (size_t i = 0; i < sizeof(cmd_offsets) / sizeof(cmd_offsets[0]); i++) {
+			int v = esc_cache.kr_cmd_base + cmd_offsets[i];
+			if (sysVar[v] == 0)
+				sysVar[v] = 1;
+		}
+	}
+	if (esc_valid_var(esc_cache.kr_sub_base) && esc_valid_var(esc_cache.kr_sub_base + 1)) {
+		if (sysVar[esc_cache.kr_sub_base] == 0)
+			sysVar[esc_cache.kr_sub_base] = 1;
+		if (sysVar[esc_cache.kr_sub_base + 1] == 0)
+			sysVar[esc_cache.kr_sub_base + 1] = 1;
+	}
+}
+
 static void apply_single_action_locked(const char *spec) {
 	refresh_escalayer_cache_locked();
 	if (esc_cache.game == S35_GAME_NONE || !spec || !spec[0])
@@ -619,12 +765,13 @@ static void apply_single_action_locked(const char *spec) {
 	}
 
 	if (esc_cache.game == S35_GAME_KICHIKUOU) {
-		if (strncmp(spec, "kr_gold_add=", 12) == 0) {
-			sysVar[522] = clamp_u16(sysVar[522] + atoi(spec + 12));
-		} else if (strcmp(spec, "kr_gold_max") == 0) {
-			sysVar[522] = 60000;
+		kr_ensure_vars_sdl_thread_locked();
+		if (strncmp(spec, "kr_gold_add=", 12) == 0 && esc_valid_var(esc_cache.kr_gold)) {
+			sysVar[esc_cache.kr_gold] = clamp_u16(sysVar[esc_cache.kr_gold] + atoi(spec + 12));
+		} else if (strcmp(spec, "kr_gold_max") == 0 && esc_valid_var(esc_cache.kr_gold)) {
+			sysVar[esc_cache.kr_gold] = 60000;
 		} else if (strcmp(spec, "kr_reset_actions") == 0) {
-			s35_copy_array_or_scalar(90, 91);
+			kr_reset_actions_locked();
 		}
 		return;
 	}
@@ -711,10 +858,11 @@ static void apply_escalayer_locks_locked(int locks) {
 			if (esc_valid_var(esc_cache.tm1_honban) && sysVar[esc_cache.tm1_honban] < 10) sysVar[esc_cache.tm1_honban] = 10;
 		}
 	} else if (esc_cache.game == S35_GAME_KICHIKUOU) {
-		if ((locks & (1 << 0)) && sysVar[522] < 5000)
-			sysVar[522] = 5000;
+		kr_ensure_vars_sdl_thread_locked();
+		if ((locks & (1 << 0)) && esc_valid_var(esc_cache.kr_gold) && sysVar[esc_cache.kr_gold] < 5000)
+			sysVar[esc_cache.kr_gold] = 5000;
 		if (locks & (1 << 1))
-			s35_copy_array_or_scalar(90, 91);
+			kr_reset_actions_locked();
 	} else if (esc_cache.game == S35_GAME_KAERUNYO) {
 		if ((locks & (1 << 0)) && sysVar[171] < 50000)
 			sysVar[171] = 50000;
@@ -798,9 +946,10 @@ static void update_live_state_sdl_thread(int locks) {
 		if (esc_valid_var(esc_cache.tm1_kanae)) cJSON_AddNumberToObject(root, "kanaeLv", sysVar[esc_cache.tm1_kanae]);
 		if (esc_valid_var(esc_cache.tm1_chiho)) cJSON_AddNumberToObject(root, "chihoLv", sysVar[esc_cache.tm1_chiho]);
 	} else if (esc_cache.game == S35_GAME_KICHIKUOU) {
-		cJSON_AddNumberToObject(root, "gold", sysVar[522]);
-		cJSON_AddNumberToObject(root, "month", sysVar[546]);
-		cJSON_AddNumberToObject(root, "week", sysVar[547]);
+		kr_ensure_vars_sdl_thread_locked();
+		if (esc_valid_var(esc_cache.kr_gold)) cJSON_AddNumberToObject(root, "gold", sysVar[esc_cache.kr_gold]);
+		if (esc_valid_var(esc_cache.kr_month)) cJSON_AddNumberToObject(root, "month", sysVar[esc_cache.kr_month]);
+		if (esc_valid_var(esc_cache.kr_week)) cJSON_AddNumberToObject(root, "week", sysVar[esc_cache.kr_week]);
 	} else if (esc_cache.game == S35_GAME_KAERUNYO) {
 		cJSON_AddNumberToObject(root, "gold", sysVar[171]);
 		struct VarRef r0;

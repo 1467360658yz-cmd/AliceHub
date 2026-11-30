@@ -366,7 +366,13 @@ static bool is_daisengoku_marker(const char *name)
 {
     return !strcasecmp(name, "DaiSengoku.ain") ||
            !strcasecmp(name, "DaiSengokuGA.ald") ||
-           !strcasecmp(name, "DaiSengokuGM.ald");
+           !strcasecmp(name, "DaiSengokuGM.ald") ||
+           !strcasecmp(name, "愴崙儔儞僗GM.ald") ||
+           !strcasecmp(name, "戦国ランスGM.ald") ||
+           !strcasecmp(name, "战国兰斯GM.ald") ||
+           !strcasecmp(name, "SengokuRanceGM.ald") ||
+           !strcasecmp(name, "Rance7GM.ald") ||
+           !strcasecmp(name, "AliceCNGM.ald");
 }
 
 static bool archive_root(const char *source, bool evenicle2, char root[HUB_PATH_SIZE],

@@ -4463,6 +4463,19 @@ static void vm_dd_call_void_1i(int fno, int struct_slot, int32_t arg0)
 	dg_callbegin_pending = saved_dg;
 }
 
+static void vm_dd_call_free_void_1i(int fno, int32_t arg0)
+{
+	if (fno < 0 || !ain || fno >= ain->nr_functions || ain->functions[fno].nr_args != 1)
+		return;
+	int32_t saved_sp = stack_ptr;
+	bool saved_dg = dg_callbegin_pending;
+	dg_callbegin_pending = false;
+	stack_push(arg0);
+	vm_call(fno, -1);
+	vm_mod_discard_return(fno, saved_sp);
+	dg_callbegin_pending = saved_dg;
+}
+
 static int32_t vm_dd_call_int_0(int fno, int struct_slot, int32_t def_val)
 {
 	if (fno < 0 || !page_index_valid(struct_slot))
@@ -7205,8 +7218,30 @@ static void r02_on_ain_init(void)
 {
 	s_r02_compatible = false;
 	s_r02_applying = false;
+	s_r02_chara_type = -1;
+	s_r02_enemy_type = -1;
+	s_r02_cgdoc_type = -1;
+	s_r02_cgitem_type = -1;
+	s_r02_cd_glob = -1;
+	s_r02_gold_glob = -1;
+	s_r02_karma_glob = -1;
+	s_r02_item_world = -1;
+	s_r02_item_tree = -1;
+	s_r02_item_potion = -1;
+	s_r02_item_candy = -1;
+	s_r02_item_light = -1;
+	s_r02_item_rope = -1;
+	s_r02_battle_glob = -1;
+	s_r02_cgdoc_glob = -1;
+	s_r02_stat_sprites_glob = -1;
 	s_r02_frg_glob = -1;
 	s_r02_rnd_glob = -1;
+	s_r02_fn_enemy_dmg = -1;
+	s_r02_fn_ally_dmg = -1;
+	s_r02_fn_heal_all = -1;
+	s_r02_fn_disp_stat = -1;
+	s_r02_fn_reg_cg = -1;
+	s_r02_fn_reg_rem = -1;
 	s_r02_fn_rand_encount = -1;
 	s_r02_fn_y4 = -1;
 	s_r02_encount_accum = 0;
@@ -7219,7 +7254,11 @@ static void r02_on_ain_init(void)
 	if (!ain || !game_rance02)
 		return;
 	s_r02_chara_type  = ain_get_struct(ain, "\x83\x4c\x83\x83\x83\x89\x83\x66\x81[\x83\x5e");
+	if (s_r02_chara_type < 0)
+		s_r02_chara_type = ain_get_struct(ain, "\xa5\xad\xa5\xe3\xa5\xe9\xa5\xc7\xa9\x60\xa5\xbf");
 	s_r02_enemy_type  = ain_get_struct(ain, "\x93\x47\x83\x66\x81[\x83\x5e");
+	if (s_r02_enemy_type < 0)
+		s_r02_enemy_type = ain_get_struct(ain, "\x94\xb3\xa5\xc7\xa9\x60\xa5\xbf");
 	s_r02_cgdoc_type  = ain_get_struct(ain, "_CCgModeDocument");
 	s_r02_cgitem_type = ain_get_struct(ain, "_CCgModeDocumentItem");
 	s_r02_cd_glob     = ain_get_global(ain, "CD");
@@ -7241,7 +7280,13 @@ static void r02_on_ain_init(void)
 	s_r02_fn_disp_stat = vm_find_hud_setter("\x94\x5c\x97\xcd\x92\x6c\x95\x5c\x8e\xa6");
 	s_r02_stat_sprites_glob = ain_get_global(ain, "sp\x82\x6d");
 	s_r02_fn_reg_cg    = ain_get_function(ain, "\x82\x62\x82\x66\x83\x82\x81[\x83\x68\x93\x6f\x98\x5e");
+	if (s_r02_fn_reg_cg < 0)
+		s_r02_fn_reg_cg = ain_get_function(ain, "\xa3\xc3\xa3\xc7\xa5\xe2\xa9\x60\xa5\xc9\xb5\xc7\xe5\x68");
+	if (s_r02_fn_reg_cg < 0)
+		s_r02_fn_reg_cg = ain_get_function(ain, "SYS_RegistCGNumber");
 	s_r02_fn_reg_rem   = ain_get_function(ain, "\x89\xf1\x91\x7a\x93\x6f\x98\x5e");
+	if (s_r02_fn_reg_rem < 0)
+		s_r02_fn_reg_rem = ain_get_function(ain, "\xbb\xd8\xcf\xeb\xb5\xc7\xe5\x68");
 	s_r02_fn_rand_encount = ain_get_function(ain, "\x83\x89\x83\x93\x83\x5f\x83\x80\x83\x47\x83\x93\x83\x4a\x83\x45\x83\x93\x83\x67");
 	if (s_r02_fn_rand_encount < 0)
 		s_r02_fn_rand_encount = ain_get_function(ain, "\xa5\xe9\xa5\xf3\xa5\xc0\xa5\xe0\xa5\xa8\xa5\xf3\xa5\xab\xa5\xa6\xa5\xf3\xa5\xc8");
@@ -8715,41 +8760,66 @@ static bool vm_enforce_r02_locks(int r02_mask)
 	return refresh_hud;
 }
 
+static bool r02_register_cgitem_row(struct page *row)
+{
+	if (!row || row->array.struct_type != s_r02_cgitem_type)
+		return false;
+	bool did_cg = false;
+	for (int i = 0; i < row->nr_vars; i++) {
+		struct page *item = r03_checked_page(row->values[i].i, STRUCT_PAGE, s_r02_cgitem_type, 5);
+		struct page *list = item ? r03_checked_page(item->values[4].i, ARRAY_PAGE, AIN_ARRAY_INT, 0) : NULL;
+		if (!list)
+			continue;
+		for (int j = 0; j < list->nr_vars; j++) {
+			int cg = list->values[j].i;
+			if (cg > 0) {
+				vm_dd_call_free_void_1i(s_r02_fn_reg_cg, cg);
+				did_cg = true;
+			}
+		}
+	}
+	return did_cg;
+}
+
 static void r02_unlock_all_gallery(void)
 {
 	if (!vm_globals_ready())
 		return;
-	bool saved_dg = dg_callbegin_pending;
-	dg_callbegin_pending = false;
+	passregister_set_batch(true);
 	bool did_cg = false;
 	if (s_r02_fn_reg_cg >= 0 && s_r02_cgdoc_glob >= 0) {
 		struct page *doc = r03_checked_page(heap[0].page->values[s_r02_cgdoc_glob].i, STRUCT_PAGE, s_r02_cgdoc_type, 21);
 		struct page *items = doc ? r03_checked_page(doc->values[9].i, ARRAY_PAGE, AIN_ARRAY_STRUCT, 0) : NULL;
 		if (items && items->array.struct_type == s_r02_cgitem_type) {
-			for (int i = 0; i < items->nr_vars; i++) {
-				struct page *item = r03_checked_page(items->values[i].i, STRUCT_PAGE, s_r02_cgitem_type, 5);
-				struct page *list = item ? r03_checked_page(item->values[4].i, ARRAY_PAGE, AIN_ARRAY_INT, 0) : NULL;
-				if (!list) continue;
-				for (int j = 0; j < list->nr_vars; j++) {
-					int cg = list->values[j].i;
-					if (cg > 0) {
-						vm_dd_call_void_1i(s_r02_fn_reg_cg, -1, cg);
-						did_cg = true;
-					}
+			if (items->array.rank == 2) {
+				for (int p = 0; p < items->nr_vars; p++) {
+					struct page *row = r03_checked_page(items->values[p].i, ARRAY_PAGE, AIN_ARRAY_STRUCT, 0);
+					if (row && row->array.rank == 1)
+						did_cg |= r02_register_cgitem_row(row);
 				}
+			} else if (items->array.rank == 1) {
+				did_cg |= r02_register_cgitem_row(items);
 			}
 		}
 	}
 	if (s_r02_fn_reg_cg >= 0 && !did_cg) {
-		for (int cg = 10001; cg <= 10821; cg += 10)
-			vm_dd_call_void_1i(s_r02_fn_reg_cg, -1, cg);
-		vm_dd_call_void_1i(s_r02_fn_reg_cg, -1, 10182);
+		static const int extra_cgs[] = {
+			10182,
+			1, 11, 12, 21, 22, 23, 32, 33, 41, 42, 51, 52, 61, 71, 81, 82, 91,
+			101, 111, 121, 122, 123, 124, 125, 131, 141, 151, 161, 171, 181, 191,
+			201, 211, 221, 222, 231, 241, 242, 251, 261, 271, 281, 291, 301, 311,
+			321, 331, 363, 373, 400, 405, 410,
+		};
+		for (int cg = 10001; cg <= 10831; cg += 10)
+			vm_dd_call_free_void_1i(s_r02_fn_reg_cg, cg);
+		for (size_t i = 0; i < sizeof(extra_cgs) / sizeof(extra_cgs[0]); i++)
+			vm_dd_call_free_void_1i(s_r02_fn_reg_cg, extra_cgs[i]);
 	}
 	if (s_r02_fn_reg_rem >= 0) {
-		vm_dd_call_void_1i(s_r02_fn_reg_rem, -1, 1);
-		vm_dd_call_void_1i(s_r02_fn_reg_rem, -1, 2);
+		vm_dd_call_free_void_1i(s_r02_fn_reg_rem, 1);
+		vm_dd_call_free_void_1i(s_r02_fn_reg_rem, 2);
 	}
-	dg_callbegin_pending = saved_dg;
+	passregister_set_batch(false);
 }
 
 static bool vm_execute_r02_action(const char *json_str)

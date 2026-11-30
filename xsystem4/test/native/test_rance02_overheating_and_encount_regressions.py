@@ -586,6 +586,306 @@ int main(void) {
         sw_menu = (REPO / "cmake/switch/hub/runtime_menu_system4.c").read_text(encoding="utf-8")
         r02_sw = sw_menu.split('{"rance02",', 1)[1].split('{"rance03",', 1)[0]
         self.assertIn('"No encounters"', r02_sw)
+        self.assertIn('"{\\"r02UnlockGallery\\":true}"', sw_menu)
+
+    def test_r02_unlock_all_gallery_invokes_free_functions_and_2d_cgdoc(self):
+        fn_call_free = extract_function("src/modifier.c", "vm_dd_call_free_void_1i")
+        fn_row = extract_function("src/modifier.c", "r02_register_cgitem_row")
+        fn_unlock = extract_function("src/modifier.c", "r02_unlock_all_gallery")
+        source = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { STRUCT_PAGE = 1, ARRAY_PAGE = 2, AIN_ARRAY_INT = 10, AIN_ARRAY_STRUCT = 17 };
+
+union vm_value { int32_t i; };
+struct page {
+    int type;
+    struct { int rank; int struct_type; } array;
+    int nr_vars;
+    union vm_value values[32];
+};
+struct heap_slot { struct page *page; };
+struct ain_function { int struct_type; int nr_args; };
+struct ain { int nr_functions; struct ain_function functions[8]; };
+
+static struct ain g_ain = {
+    .nr_functions = 4,
+    .functions = {
+        { .struct_type = 0, .nr_args = 1 }, /* 0: reg_cg (runtime ain_open leaves struct_type == 0!) */
+        { .struct_type = 0, .nr_args = 1 }, /* 1: reg_rem (runtime ain_open leaves struct_type == 0!) */
+        { .struct_type = 0, .nr_args = 2 }, /* 2: 2-arg fn (must reject) */
+        { .struct_type = 0, .nr_args = 0 }, /* 3: 0-arg fn (must reject) */
+    }
+};
+static struct ain *ain = &g_ain;
+
+static int s_r02_cgdoc_type = 94, s_r02_cgitem_type = 95;
+static int s_r02_cgdoc_glob = 1;
+static int s_r02_fn_reg_cg = 0, s_r02_fn_reg_rem = 1;
+static bool dg_callbegin_pending = true;
+static int32_t vm_stack[64];
+static int32_t stack_ptr = 0;
+
+static void stack_push(int32_t v) { vm_stack[stack_ptr++] = v; }
+static int32_t stack_pop(void) { return vm_stack[--stack_ptr]; }
+
+static int g_batch_depth = 0;
+static int g_batch_enters = 0, g_batch_exits = 0;
+static void passregister_set_batch(bool enabled) {
+    if (enabled) { assert(g_batch_depth == 0); g_batch_depth = 1; g_batch_enters++; }
+    else { assert(g_batch_depth == 1); g_batch_depth = 0; g_batch_exits++; }
+}
+
+static int g_cg_calls[512];
+static int g_nr_cg_calls = 0;
+static int g_rem_calls[16];
+static int g_nr_rem_calls = 0;
+
+static void vm_call(int fno, int struct_page) {
+    assert(struct_page == -1);
+    assert(g_batch_depth == 1);
+    assert(!dg_callbegin_pending);
+    int32_t arg = stack_pop();
+    if (fno == s_r02_fn_reg_cg) {
+        assert(g_nr_cg_calls < 512);
+        g_cg_calls[g_nr_cg_calls++] = arg;
+    } else if (fno == s_r02_fn_reg_rem) {
+        assert(g_nr_rem_calls < 16);
+        g_rem_calls[g_nr_rem_calls++] = arg;
+    } else {
+        assert(false);
+    }
+}
+static void vm_mod_discard_return(int fno, int32_t saved_sp) {
+    (void)fno;
+    assert(stack_ptr == saved_sp);
+}
+
+static struct page g_globals = { .type = STRUCT_PAGE, .nr_vars = 8 };
+static struct page g_doc = { .type = STRUCT_PAGE, .nr_vars = 21 };
+static struct page g_items_2d = { .type = ARRAY_PAGE, .array = { .rank = 2, .struct_type = 95 }, .nr_vars = 2 };
+static struct page g_row0 = { .type = ARRAY_PAGE, .array = { .rank = 1, .struct_type = 95 }, .nr_vars = 2 };
+static struct page g_row1 = { .type = ARRAY_PAGE, .array = { .rank = 1, .struct_type = 95 }, .nr_vars = 2 };
+static struct page g_item_p1 = { .type = STRUCT_PAGE, .nr_vars = 5 };
+static struct page g_item_p6 = { .type = STRUCT_PAGE, .nr_vars = 5 };
+static struct page g_item_p7_m1 = { .type = STRUCT_PAGE, .nr_vars = 5 };
+static struct page g_item_p7_m2 = { .type = STRUCT_PAGE, .nr_vars = 5 };
+static struct page g_list_p1 = { .type = ARRAY_PAGE, .array = { .rank = 1 }, .nr_vars = 2 };
+static struct page g_list_p6 = { .type = ARRAY_PAGE, .array = { .rank = 1 }, .nr_vars = 1 };
+static struct page g_list_p7_m1 = { .type = ARRAY_PAGE, .array = { .rank = 1 }, .nr_vars = 3 };
+static struct page g_list_p7_m2 = { .type = ARRAY_PAGE, .array = { .rank = 1 }, .nr_vars = 2 };
+
+static struct heap_slot heap[1] = { { .page = &g_globals } };
+static bool vm_globals_ready(void) { return true; }
+
+static struct page *r03_checked_page(int slot, int type, int subtype, int min_vars) {
+    struct page *p = NULL;
+    switch (slot) {
+    case 10: p = &g_doc; break;
+    case 11: p = &g_items_2d; break;
+    case 12: p = &g_row0; break;
+    case 13: p = &g_row1; break;
+    case 20: p = &g_item_p1; break;
+    case 21: p = &g_item_p6; break;
+    case 22: p = &g_item_p7_m1; break;
+    case 23: p = &g_item_p7_m2; break;
+    case 30: p = &g_list_p1; break;
+    case 31: p = &g_list_p6; break;
+    case 32: p = &g_list_p7_m1; break;
+    case 33: p = &g_list_p7_m2; break;
+    default: return NULL;
+    }
+    if (p->type != type || p->nr_vars < min_vars)
+        return NULL;
+    if (type == STRUCT_PAGE && subtype == s_r02_cgdoc_type && slot != 10)
+        return NULL;
+    if (type == STRUCT_PAGE && subtype == s_r02_cgitem_type && (slot < 20 || slot > 23))
+        return NULL;
+    return p;
+}
+
+static bool has_cg(int cg) {
+    for (int i = 0; i < g_nr_cg_calls; i++)
+        if (g_cg_calls[i] == cg) return true;
+    return false;
+}
+
+""" + fn_call_free + "\n" + fn_row + "\n" + fn_unlock + r"""
+
+int main(void) {
+    /* Guard: vm_dd_call_free_void_1i rejects non-1-arg and out-of-range functions. */
+    g_batch_depth = 1;
+    vm_dd_call_free_void_1i(2, 10001);
+    vm_dd_call_free_void_1i(3, 10001);
+    vm_dd_call_free_void_1i(99, 10001);
+    assert(g_nr_cg_calls == 0 && g_nr_rem_calls == 0 && stack_ptr == 0);
+    g_batch_depth = 0;
+
+    /* Case 1: 2D (rank == 2) _g_CgModeDocument._m_item[page][slot].m_CGList traversal. */
+    g_globals.values[1].i = 10;
+    g_doc.values[9].i = 11;
+    g_items_2d.values[0].i = 12;
+    g_items_2d.values[1].i = 13;
+    g_row0.values[0].i = 20;
+    g_row0.values[1].i = 21;
+    g_row1.values[0].i = 22;
+    g_row1.values[1].i = 23;
+    g_item_p1.values[4].i = 30;
+    g_item_p6.values[4].i = 31;
+    g_item_p7_m1.values[4].i = 32;
+    g_item_p7_m2.values[4].i = 33;
+    g_list_p1.values[0].i = 10001; g_list_p1.values[1].i = 10182;
+    g_list_p6.values[0].i = 10831;
+    g_list_p7_m1.values[0].i = 1; g_list_p7_m1.values[1].i = 410; g_list_p7_m1.values[2].i = 0;
+    g_list_p7_m2.values[0].i = 121; g_list_p7_m2.values[1].i = 125;
+
+    r02_unlock_all_gallery();
+    assert(g_batch_enters == 1 && g_batch_exits == 1 && g_batch_depth == 0);
+    assert(dg_callbegin_pending == true);
+    assert(g_nr_cg_calls == 7);
+    assert(has_cg(10001) && has_cg(10182) && has_cg(10831) && has_cg(1) && has_cg(410) && has_cg(121) && has_cg(125));
+    assert(g_nr_rem_calls == 2 && g_rem_calls[0] == 1 && g_rem_calls[1] == 2);
+
+    /* Case 2: Fallback when _g_CgModeDocument is not yet initialized. */
+    g_nr_cg_calls = 0;
+    g_nr_rem_calls = 0;
+    g_globals.values[1].i = 0;
+    r02_unlock_all_gallery();
+    assert(g_batch_enters == 2 && g_batch_exits == 2 && g_batch_depth == 0);
+    assert(has_cg(10001) && has_cg(10821) && has_cg(10831) && has_cg(10182));
+    assert(has_cg(1) && has_cg(121) && has_cg(125) && has_cg(410));
+    assert(g_nr_cg_calls == 84 + 53);
+    assert(g_nr_rem_calls == 2 && g_rem_calls[0] == 1 && g_rem_calls[1] == 2);
+    return 0;
+}
+"""
+        self._compile_and_run(source)
+
+    def test_passregister_batch_defers_disk_writes_until_flush(self):
+        pr_src = (ROOT / "src/hll/PassRegister.c").read_text(encoding="utf-8")
+        self.assertIn("void passregister_set_batch(bool enabled)", pr_src)
+        with tempfile.TemporaryDirectory() as tmp:
+            harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "system4/string.h"
+#include "savedata.h"
+
+static int g_commit_calls = 0;
+static bool g_fail_commit = false;
+static char g_dir[512];
+
+char *savedir_path(const char *filename) {
+    char *out = malloc(1024);
+    snprintf(out, 1024, "%s/%s", g_dir, filename);
+    return out;
+}
+const char *display_utf0(const char *s) { return s ? s : ""; }
+bool save_symbols_equal(const char *a, const char *b) { return strcmp(a, b) == 0; }
+FILE *atomic_save_open(const char *path, const char *mode, char **tmp_path_out) {
+    char *tmp = malloc(strlen(path) + 8);
+    sprintf(tmp, "%s.tmp", path);
+    *tmp_path_out = tmp;
+    return fopen(tmp, mode);
+}
+bool atomic_save_commit(FILE *fp, const char *path, char *tmp_path, bool keep_backup) {
+    (void)keep_backup;
+    g_commit_calls++;
+    fclose(fp);
+    if (g_fail_commit) {
+        remove(tmp_path);
+        free(tmp_path);
+        return false;
+    }
+    bool ok = rename(tmp_path, path) == 0;
+    free(tmp_path);
+    return ok;
+}
+void atomic_save_abort(FILE *fp, char *tmp_path) {
+    fclose(fp);
+    remove(tmp_path);
+    free(tmp_path);
+}
+
+#include "hll/PassRegister.c"
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    snprintf(g_dir, sizeof(g_dir), "%s", argv[1]);
+    struct string *fn0 = make_string("cg.asd", 6);
+    struct string *fn1 = make_string("rem.asd", 7);
+    assert(PassRegister_SetFileName(0, fn0));
+    assert(PassRegister_SetFileName(1, fn1));
+
+    /* First flush fails -> registers stay dirty so retry persists existing in-memory entries. */
+    g_fail_commit = true;
+    passregister_set_batch(true);
+    for (int i = 1; i <= 133; i++)
+        assert(PassRegister_RegistNumber(0, 10000 + i));
+    assert(PassRegister_RegistNumber(1, 1));
+    assert(PassRegister_RegistNumber(1, 2));
+    assert(g_commit_calls == 0);
+    passregister_set_batch(false);
+    assert(g_commit_calls == 2);
+    assert(registers[0].dirty && registers[1].dirty);
+
+    /* Storage recovers -> retrying batch with same already-registered entries flushes cleanly. */
+    g_fail_commit = false;
+    passregister_set_batch(true);
+    for (int i = 1; i <= 133; i++)
+        assert(PassRegister_RegistNumber(0, 10000 + i));
+    assert(PassRegister_RegistNumber(1, 1));
+    assert(PassRegister_RegistNumber(1, 2));
+    assert(g_commit_calls == 2);
+    passregister_set_batch(false);
+    assert(g_commit_calls == 4);
+    assert(!registers[0].dirty && !registers[1].dirty);
+
+    /* Reload from disk and verify all 133 + 2 entries persisted cleanly. */
+    PassRegister_fini();
+    assert(PassRegister_SetFileName(0, fn0));
+    assert(PassRegister_SetFileName(1, fn1));
+    for (int i = 1; i <= 133; i++)
+        assert(PassRegister_ExistNumber(0, 10000 + i));
+    assert(PassRegister_ExistNumber(1, 1) && PassRegister_ExistNumber(1, 2));
+    PassRegister_fini();
+    free_string(fn0);
+    free_string(fn1);
+    return 0;
+}
+"""
+            src = Path(tmp) / "test.c"
+            exe = Path(tmp) / "test"
+            src.write_text(harness, encoding="utf-8")
+            libsys4 = ROOT / "subprojects/libsys4"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-Wno-unused-function",
+                    "-I", str(ROOT / "include"),
+                    "-I", str(ROOT / "src"),
+                    "-I", str(libsys4 / "include"),
+                    str(src),
+                    str(ROOT / "src/cJSON.c"),
+                    str(libsys4 / "src/buffer.c"),
+                    str(libsys4 / "src/file.c"),
+                    str(libsys4 / "src/string.c"),
+                    str(libsys4 / "src/system.c"),
+                    str(libsys4 / "src/utfsjis.c"),
+                    str(libsys4 / "src/zlib.c"),
+                    "-lz", "-o", str(exe),
+                ],
+                check=True,
+            )
+            subprocess.run([str(exe), tmp], check=True)
 
 
 if __name__ == "__main__":

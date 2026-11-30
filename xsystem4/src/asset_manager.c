@@ -364,13 +364,34 @@ struct archive_data *asset_get_by_name(enum asset_type type, const char *name, i
 
 static void localize_sengoku_skip_cg(int id, const struct archive_data *data, struct cg *cg)
 {
-	// CG 10005 contains three 36x20 frames of the Japanese skip button.
-	// Match the original graphic, not just its ID, so translated and modded art wins.
+	// CG 10005 contains three 36x20 frames of the Japanese skip button ("早送り").
+	// Match the exact original graphic (vanilla GA.ald or Dai Sengoku GM.ald),
+	// not just its ID, so translated and modded art always wins.
 	if (id != 10005 || !sys4_text_is_gbk
-			|| data->size != 3451 || crc32(0, data->data, data->size) != 0xdd729ed3
 			|| !cg || !cg->pixels || cg->type != ALCG_QNT
 			|| cg->metrics.w != 108 || cg->metrics.h != 20)
 		return;
+
+	static const uint8_t vanilla_bg[] = { 226, 194, 180 };
+	static const uint8_t vanilla_ink[][3] = {
+		{ 177, 103, 68 }, { 206, 158, 135 }, { 177, 103, 68 }
+	};
+	static const uint8_t dsr_bg[] = { 215, 191, 197 };
+	static const uint8_t dsr_ink[][3] = {
+		{ 144, 81, 97 }, { 186, 148, 157 }, { 144, 81, 97 }
+	};
+
+	const uint8_t *background = NULL;
+	const uint8_t (*ink)[3] = NULL;
+	if (data->size == 3451 && crc32(0, data->data, data->size) == 0xdd729ed3) {
+		background = vanilla_bg;
+		ink = vanilla_ink;
+	} else if (data->size == 3473 && crc32(0, data->data, data->size) == 0x163882dc) {
+		background = dsr_bg;
+		ink = dsr_ink;
+	} else {
+		return;
+	}
 
 	// 快进 rasterized from HanaMinA, with two bits of coverage per pixel.
 	static const uint64_t label[] = {
@@ -379,8 +400,6 @@ static void localize_sengoku_skip_cg(int id, const struct archive_data *data, st
 		0x070c280007c070, 0x070a28001dd070, 0x07027d00747470, 0x6aabd782d01d70,
 		0x7ffe02814002a0,
 	};
-	static const uint8_t background[] = { 226, 194, 180 };
-	static const uint8_t ink[][3] = { { 177, 103, 68 }, { 206, 158, 135 }, { 177, 103, 68 } };
 	uint8_t *pixels = cg->pixels;
 	for (int frame = 0; frame < 3; frame++) {
 		int left = 36 * frame + 2 + (frame == 2);
@@ -648,13 +667,63 @@ static bool path_is_daisengoku_save_dir(const char *path)
 	return false;
 }
 
-static bool has_daisengoku_cg_ald(char **files, int count)
+static bool is_daisengoku_compat_base_nspic_id(int id)
+{
+	// Exact 38 base Sengoku Rance CN NSPic/*.QNT IDs that are byte-identical
+	// in the official Dai Sengoku Rance CN distribution (大战国兰斯汉化版),
+	// including skip/auto/config/back/quit buttons (cg10004..cg10006, cg10082,
+	// cg10083) where GM.ald still contains Japanese graphics.
+	static const int ids[] = {
+		10001, 10002, 10003, 10004, 10005, 10006, 10051, 10052, 10071, 10082,
+		10083, 10090, 10094, 10095, 10096, 10098, 10105, 10107, 10108, 10109,
+		10110, 10119, 10130, 10131, 10138, 10139, 10151, 10155, 10156, 10157,
+		10175, 10199, 10278, 10280, 10295, 10371, 10374, 10381,
+	};
+	size_t lo = 0;
+	size_t hi = sizeof(ids) / sizeof(ids[0]);
+	while (lo < hi) {
+		size_t mid = lo + (hi - lo) / 2;
+		if (ids[mid] == id)
+			return true;
+		if (ids[mid] < id)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return false;
+}
+
+static bool is_daisengoku_gm_ald_name(const char *base)
+{
+	if (!base || !base[0])
+		return false;
+	static const char * const names[] = {
+		"DaiSengokuGM.ald",
+		"愴崙儔儞僗GM.ald",
+		"戦国ランスGM.ald",
+		"战国兰斯GM.ald",
+		"SengokuRanceGM.ald",
+		"Rance7GM.ald",
+		"AliceCNGM.ald",
+	};
+	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		if (!strcasecmp(base, names[i]))
+			return true;
+	}
+	return false;
+}
+
+static bool has_daisengoku_cg_ald(char **files, int count, bool has_base_sengoku_files)
 {
 	for (int i = 0; i < count; i++) {
 		if (!files[i])
 			continue;
 		const char *base = path_basename_const(files[i]);
-		if (!strncasecmp(base, "DaiSengoku", 10))
+		if (!strncasecmp(base, "DaiSengoku", 10) || is_daisengoku_gm_ald_name(base))
+			return true;
+		size_t len = strlen(base);
+		if (has_base_sengoku_files && config.view_width == 1280 && config.view_height == 720 &&
+				len > 6 && !strcasecmp(base + len - 6, "GM.ald"))
 			return true;
 	}
 	return false;
@@ -734,6 +803,7 @@ static void nspic_journal_add_entry(struct nspic_mod_journal *j, const char *raw
 	size_t plen = strlen(p);
 	if (!strchr(p, '/')) {
 		if (!strcasecmp(p, "DaiSengoku.ain") ||
+				is_daisengoku_gm_ald_name(p) ||
 				(!strncasecmp(p, "DaiSengoku", 10) && plen >= 14 &&
 				 !strcasecmp(p + plen - 4, ".ald"))) {
 			j->has_daisengoku = true;
@@ -1242,10 +1312,12 @@ static struct archive *loose_cg_open_dir_filtered(const char *dir_path,
 			if (mod_only) {
 				bool in_added = journal->nspic_added && ht_get(journal->nspic_added, lower, NULL) != NULL;
 				bool in_overwritten = journal->nspic_overwritten && ht_get(journal->nspic_overwritten, lower, NULL) != NULL;
-				keep = in_added || in_overwritten || bak_name != NULL;
+				keep = in_added || in_overwritten || bak_name != NULL ||
+					is_daisengoku_compat_base_nspic_id(id);
 			} else if (skip_base_upper_ui) {
 				if (id >= DAISENGOKU_UI_CG_ID_MIN && id <= DAISENGOKU_UI_CG_ID_MAX &&
-						is_uppercase_qnt_ext(names[i]) && !bak_name)
+						is_uppercase_qnt_ext(names[i]) && !bak_name &&
+						!is_daisengoku_compat_base_nspic_id(id))
 					keep = false;
 			} else if (restore_vanilla_view) {
 				if (bak_name) {
@@ -1280,6 +1352,73 @@ static struct archive *loose_cg_open_dir_filtered(const char *dir_path,
 		ht_free(bak_by_lower_orig);
 	}
 	return ar ? &ar->ar : NULL;
+}
+
+static void loose_cg_merge_daisengoku_base_compat(struct archive **target_ar, const char *base_nspic_dir)
+{
+	UDIR *dir = opendir_utf8(base_nspic_dir);
+	if (!dir)
+		return;
+
+	char **names = NULL;
+	size_t nr_names = 0;
+	size_t cap_names = 0;
+	char *d_name;
+	while ((d_name = readdir_utf8(dir))) {
+		int id = 0;
+		if (d_name[0] == '.' || !parse_loose_cg_id(d_name, &id) ||
+				!is_daisengoku_compat_base_nspic_id(id)) {
+			free(d_name);
+			continue;
+		}
+		char *full_path = path_join(base_nspic_dir, d_name);
+		ustat st;
+		bool is_reg = stat_utf8(full_path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0;
+		free(full_path);
+		if (!is_reg) {
+			free(d_name);
+			continue;
+		}
+		if (nr_names == cap_names) {
+			size_t new_cap = cap_names ? cap_names * 2 : 64;
+			names = xrealloc(names, new_cap * sizeof(*names));
+			cap_names = new_cap;
+		}
+		names[nr_names++] = d_name;
+	}
+	closedir_utf8(dir);
+
+	if (nr_names == 0) {
+		free(names);
+		return;
+	}
+	if (nr_names > 1)
+		qsort(names, nr_names, sizeof(*names), compare_cstr_ptr);
+
+	struct loose_cg_archive *ar = (struct loose_cg_archive *)*target_ar;
+	for (size_t i = 0; i < nr_names; i++) {
+		int id = 0;
+		if (!parse_loose_cg_id(names[i], &id)) {
+			free(names[i]);
+			continue;
+		}
+		if (ar && ht_get_int(ar->by_id, id, NULL) != NULL) {
+			free(names[i]);
+			continue;
+		}
+		if (!ar) {
+			ar = xcalloc(1, sizeof(*ar));
+			ar->ar.ops = &loose_cg_archive_ops;
+			ar->by_id = ht_create(max((size_t)64, nr_names * 2));
+			*target_ar = &ar->ar;
+		}
+		struct loose_cg_entry *entry = xmalloc(sizeof(*entry));
+		entry->path = path_join(base_nspic_dir, names[i]);
+		entry->name = names[i];
+		struct ht_slot *slot = ht_put_int(ar->by_id, id, NULL);
+		slot->value = entry;
+	}
+	free(names);
 }
 
 static uint32_t read_u32_le(const uint8_t *b)
@@ -1337,7 +1476,7 @@ static struct archive_data *ald_get_loose_cg(struct asset_manager_ald *manager, 
 			int loose_w = 0, loose_h = 0, ald_w = 0, ald_h = 0;
 			if (loose_cg_parse_header_dims(data->data, data->size, &loose_w, &loose_h) &&
 					loose_cg_parse_header_dims(ald_data->data, ald_data->size, &ald_w, &ald_h) &&
-					(loose_w != ald_w || loose_h != ald_h)) {
+					(abs(loose_w - ald_w) > 1 || abs(loose_h - ald_h) > 1)) {
 				archive_free_data(data);
 				return ald_data;
 			}
@@ -2544,7 +2683,7 @@ void asset_manager_init(void)
 	free(fallback_alds);
 
 	bool is_daisengoku_game = is_daisengoku_ain || is_daisengoku_savedir ||
-		has_daisengoku_cg_ald(ald_filenames[ASSET_CG], ald_count[ASSET_CG]);
+		has_daisengoku_cg_ald(ald_filenames[ASSET_CG], ald_count[ASSET_CG], has_base_sengoku_files);
 
 	if (!config.bgi_path && !afa_filenames[ASSET_BGM])
 		config.bgi_path = find_ald_audio_metadata(ald_filenames[ASSET_BGM], ald_count[ASSET_BGM], "bgi");
@@ -2623,6 +2762,12 @@ void asset_manager_init(void)
 			if (nspic_dsr_dir && is_directory(nspic_dsr_dir)) {
 				cg_ald->loose_cg_override = loose_cg_open_dir_filtered(
 					nspic_dsr_dir, LOOSE_CG_FILTER_NONE, NULL, false);
+				char *nspic_dir = gamedir_path_icase("NSPic");
+				if (nspic_dir && is_directory(nspic_dir)) {
+					loose_cg_merge_daisengoku_base_compat(
+						&cg_ald->loose_cg_override, nspic_dir);
+				}
+				free(nspic_dir);
 				cg_ald->loose_cg_guard_ui_dims = false;
 			} else {
 				char *nspic_dir = gamedir_path_icase("NSPic");

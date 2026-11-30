@@ -212,7 +212,9 @@ enum ModOverlay {
         ModFiles.children(root).contains { child in
             guard ModFiles.isFile(child) else { return false }
             let name = child.lastPathComponent.lowercased()
-            return name == "daisengoku.ain" || name == "daisengokuga.ald" || name == "daisengokugm.ald"
+            return name == "daisengoku.ain" || name == "daisengokuga.ald" || name == "daisengokugm.ald" ||
+                name == "愴崙儔儞僗gm.ald" || name == "戦国ランスgm.ald" || name == "战国兰斯gm.ald" ||
+                name == "sengokurancegm.ald" || name == "rance7gm.ald" || name == "alicecngm.ald"
         }
     }
     private static func remapModRelativePath(_ relative: String, isDaiSengokuMod: Bool) -> String {
