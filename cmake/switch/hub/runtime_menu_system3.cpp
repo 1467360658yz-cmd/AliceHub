@@ -39,7 +39,11 @@ void activate(void *context, int action, int direction, char *status)
     skip->activate(!skip->is_activated());
 }
 
+#ifdef ALICEHUB_LINUX
+constexpr SwitchMenu menu{"fonts/MTLc3m.ttf", "bmp", present, capture, options, activate};
+#else
 constexpr SwitchMenu menu{"romfs:/fonts/MTLc3m.ttf", "bmp", present, capture, options, activate};
+#endif
 }
 
 bool switch_menu_system3_poll(AGS *ags, MsgSkip *skip)

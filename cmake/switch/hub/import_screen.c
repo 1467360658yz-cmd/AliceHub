@@ -1,15 +1,15 @@
 #include "local_import.h"
+#include "platform.h"
 
 #include <dirent.h>
 #include <errno.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <switch.h>
 #include <sys/stat.h>
 
-#define ROOT "sdmc:/"
 #define TASK_ID "local-import.copy"
 
 typedef struct {
@@ -21,12 +21,21 @@ static struct {
     char dir[HUB_PATH_SIZE], source[HUB_PATH_SIZE], error[160];
     FileItem *files;
     size_t count;
-    Thread thread;
+    pthread_t thread;
     bool running, locked, ok;
     atomic_bool cancel, done;
-    AppletHookCookie hook;
+    HubLifecycleNode lifecycle;
     HubGame game;
 } screen;
+
+static bool at_fs_root(const char *dir)
+{
+#ifdef ALICEHUB_LINUX
+    return !strcmp(dir, "/");
+#else
+    return !strcmp(dir, "sdmc:/");
+#endif
+}
 
 static void clear_files(void)
 {
@@ -107,11 +116,11 @@ static bool update(void *unused, const char *detail, uint64_t current, uint64_t 
     return true;
 }
 
-static void worker(void *unused)
+static void *worker(void *unused)
 {
     (void)unused;
     const ImportCallbacks cb = {.update = update};
-    screen.ok = hub_local_import(HUB_ROOT, screen.source, &cb, &screen.game, screen.error);
+    screen.ok = hub_local_import(hub_root(), screen.source, &cb, &screen.game, screen.error);
     HubProgress progress = {.id = TASK_ID, .title = "Importing local game",
         .permille = screen.ok ? 1000 : 0, .state = screen.ok ? HUB_PROGRESS_DONE : HUB_PROGRESS_FAILED};
     bool rollback_error = !screen.ok && strstr(screen.error, "Could not clean up the install") != NULL;
@@ -120,24 +129,24 @@ static void worker(void *unused)
              atomic_load(&screen.cancel) ? "Import canceled" : screen.error);
     hub_progress_publish(&progress);
     atomic_store(&screen.done, true);
+    return NULL;
 }
 
 static void join_worker(void)
 {
-    threadWaitForExit(&screen.thread);
-    threadClose(&screen.thread);
+    pthread_join(screen.thread, NULL);
     screen.running = false;
     hub_progress_remove(TASK_ID);
     if (screen.locked) {
-        appletUnlockExit();
+        hub_exit_unlock();
         screen.locked = false;
     }
 }
 
-static void on_applet(AppletHookType type, void *unused)
+static void on_lifecycle(bool exiting, void *unused)
 {
     (void)unused;
-    if (type == AppletHookType_OnExitRequest && screen.running) {
+    if (exiting && screen.running) {
         atomic_store(&screen.cancel, true);
         join_worker();
     }
@@ -148,18 +157,21 @@ static void start(HubApp *app, const char *path)
     strcpy(screen.source, path);
     atomic_store(&screen.cancel, false);
     atomic_store(&screen.done, false);
-    screen.locked = R_SUCCEEDED(appletLockExit());
-    Result rc = threadCreate(&screen.thread, worker, NULL, NULL, 0x40000, 0x2c, -2);
-    if (R_SUCCEEDED(rc)) {
-        rc = threadStart(&screen.thread);
-        if (R_FAILED(rc)) threadClose(&screen.thread);
+    hub_exit_lock();
+    screen.locked = true;
+    pthread_attr_t attr;
+    bool started = false;
+    if (pthread_attr_init(&attr) == 0) {
+        started = pthread_attr_setstacksize(&attr, 0x40000) == 0 &&
+                  pthread_create(&screen.thread, &attr, worker, NULL) == 0;
+        pthread_attr_destroy(&attr);
     }
-    if (R_SUCCEEDED(rc)) {
+    if (started) {
         screen.running = true;
         return;
     }
     if (screen.locked) {
-        appletUnlockExit();
+        hub_exit_unlock();
         screen.locked = false;
     }
     hub_dialog(app, "Could not start import", "The background worker could not be started.");
@@ -184,8 +196,8 @@ static void draw(HubApp *app, size_t *focus, const HubGame *unused)
 {
     (void)unused;
     if (*focus == (size_t)-1) {
-        strcpy(screen.dir, ROOT);
-        if (!read_files()) hub_dialog(app, "Could not read the SD card", screen.dir);
+        snprintf(screen.dir, sizeof(screen.dir), "%s", hub_browse_root());
+        if (!read_files()) hub_dialog(app, "Could not read folder", screen.dir);
         *focus = 0;
     }
     if (screen.running && atomic_load(&screen.done)) {
@@ -196,7 +208,11 @@ static void draw(HubApp *app, size_t *focus, const HubGame *unused)
             else
                 hub_dialog(app, "Game imported", "Could not refresh the library. Reopen AliceHub to see it.");
         } else if (strstr(screen.error, "Could not clean up the install")) {
+#ifdef ALICEHUB_LINUX
+            hub_dialog(app, "Install recovery needed", screen.error);
+#else
             hub_dialog(app, "SD recovery needed", screen.error);
+#endif
         } else if (atomic_load(&screen.cancel)) {
             hub_toast(app, "Import canceled");
         } else {
@@ -207,7 +223,7 @@ static void draw(HubApp *app, size_t *focus, const HubGame *unused)
         hub_heading(app, "Import local game", screen.dir);
         hub_list(app, screen.count ? screen.count : 1, *focus, file_item, NULL);
         hub_hints_extra(app, screen.count ? (screen.files[*focus].folder ? "Open" : "Import") : NULL,
-                        "Back", strcmp(screen.dir, ROOT) ? "Import folder" : NULL, NULL, screen.count > 5);
+                        "Back", !at_fs_root(screen.dir) ? "Import folder" : NULL, NULL, screen.count > 5);
         return;
     }
     HubProgress progress[16];
@@ -236,18 +252,25 @@ static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput ev
         return true;
     }
     if (event == HUB_BACK) {
-        if (!strcmp(screen.dir, ROOT)) {
+        if (at_fs_root(screen.dir)) {
             clear_files();
             return false;
         }
         char *slash = strrchr(screen.dir, '/');
         *focus = 0;
-        if (slash == screen.dir + sizeof(ROOT) - 2) ++slash;
-        *slash = 0;
+#ifdef ALICEHUB_LINUX
+        if (slash == screen.dir)
+            slash[1] = 0;
+        else if (slash)
+            *slash = 0;
+#else
+        if (slash == screen.dir + 5) ++slash;
+        if (slash) *slash = 0;
+#endif
         if (!read_files()) hub_dialog(app, "Could not open folder", screen.dir);
         return true;
     }
-    if (event == HUB_ACTION && strcmp(screen.dir, ROOT)) {
+    if (event == HUB_ACTION && !at_fs_root(screen.dir)) {
         start(app, screen.dir);
         return true;
     }
@@ -255,7 +278,7 @@ static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput ev
         const FileItem *item = &screen.files[*focus];
         char path[HUB_PATH_SIZE];
         if (!import_path(path, screen.dir, item->name)) {
-            hub_dialog(app, "Path is too long", "Move the game closer to the root of your SD card.");
+            hub_dialog(app, "Path is too long", "Move the game to a shorter path.");
         } else if (item->folder) {
             strcpy(screen.dir, path);
             *focus = 0;
@@ -274,6 +297,6 @@ void hub_register_local_import(HubApp *app)
     static const HubActionEntry settings = {"Import local game", "local-import.files", NULL};
     if (hub_register_screen(app, &page)) {
         hub_register_action(app, HUB_SETTING_ENTRY, &settings);
-        appletHook(&screen.hook, on_applet, NULL);
+        hub_lifecycle_register(&screen.lifecycle, on_lifecycle, NULL);
     }
 }

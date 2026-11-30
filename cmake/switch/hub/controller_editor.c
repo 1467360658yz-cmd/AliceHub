@@ -1,5 +1,6 @@
 #include "controller_profile.h"
 #include "hub.h"
+#include "platform.h"
 
 #define PROFILE_SCREEN "controller.profile"
 #define TOUCH_SCREEN "controller.touch"
@@ -29,8 +30,8 @@ static const char *scope_name(void)
 
 static void save(HubApp *app, const HubGame *game, ControllerProfile next)
 {
-    if (!controller_profile_save(HUB_ROOT, game, &next)) {
-        hub_dialog(app, "Could not save controls", "Check that the SD card is writable.");
+    if (!controller_profile_save(hub_root(), game, &next)) {
+        hub_dialog(app, "Could not save controls", "Check that storage is writable.");
         return;
     }
     profile = next;
@@ -57,7 +58,7 @@ static void profile_draw(HubApp *app, size_t *focus, const HubGame *game)
 {
     if (*focus >= PROFILE_ITEMS) {
         *focus = FIRST_BINDING;
-        scope = controller_profile_load(HUB_ROOT, game, &profile);
+        scope = controller_profile_load(hub_root(), game, &profile);
     }
     hub_heading(app, "Controller profile", game ? game->name : "Global controls");
     hub_list(app, PROFILE_ITEMS, *focus, profile_item, game);
@@ -78,11 +79,11 @@ static bool profile_input(HubApp *app, size_t *focus, const HubGame *game, HubIn
     if (input == HUB_ACTION || (input == HUB_CONFIRM && *focus == EDIT_TOUCH))
         return hub_push(app, TOUCH_SCREEN, game);
     if (input == HUB_CONFIRM && *focus == RESET_PROFILE) {
-        if (controller_profile_reset(HUB_ROOT, game)) {
-            scope = controller_profile_load(HUB_ROOT, game, &profile);
+        if (controller_profile_reset(hub_root(), game)) {
+            scope = controller_profile_load(hub_root(), game, &profile);
             hub_toast(app, game ? "Using global controls" : "Using standard controls");
         } else {
-            hub_dialog(app, "Could not reset controls", "Check that the SD card is writable.");
+            hub_dialog(app, "Could not reset controls", "Check that storage is writable.");
         }
         return true;
     }

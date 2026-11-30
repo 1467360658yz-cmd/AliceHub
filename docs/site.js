@@ -17,6 +17,10 @@ const RELEASE = {
       size: '85.9 MiB',
       url: 'https://github.com/TomorrowX6/AliceHub/releases/download/f0810b6/AliceHub-f0810b6-switch.zip',
     },
+    linux: {
+      size: '—',
+      url: 'https://github.com/TomorrowX6/AliceHub/releases/latest',
+    },
   },
 };
 
@@ -116,6 +120,7 @@ const I18N = {
     'dl.android': 'Android 8.0+ · 直接安装',
     'dl.ios': 'iOS 15+ · 自签侧载',
     'dl.switch': 'Homebrew · 解压至 /switch/',
+    'dl.linux': 'glibc 2.35+ / Steam Deck · 便携运行',
     'dl.qq': 'QQ 交流群',
     'toast.qq': '已复制 QQ 群号：383917628',
     'toast.fdroid': '已复制 F-Droid 源地址：store.000.moe/fdroid/repo',
@@ -133,6 +138,7 @@ const I18N = {
     'dl.android': 'Android 8.0+ · Direct install',
     'dl.ios': 'iOS 15+ · Sideload IPA',
     'dl.switch': 'Homebrew · Extract to /switch/',
+    'dl.linux': 'glibc 2.35+ / Steam Deck · Portable AppImage',
     'dl.qq': 'QQ Group',
     'toast.qq': 'Copied QQ Group: 383917628',
     'toast.fdroid': 'Copied F-Droid repo URL: store.000.moe/fdroid/repo',
@@ -150,6 +156,7 @@ const I18N = {
     'dl.android': 'Android 8.0+ · 直接導入',
     'dl.ios': 'iOS 15+ · 署名して導入',
     'dl.switch': 'Homebrew · /switch/ へ展開',
+    'dl.linux': 'glibc 2.35+ / Steam Deck · ポータブル実行',
     'dl.qq': 'QQ グループ',
     'toast.qq': 'QQ 番号をコピーしました：383917628',
     'toast.fdroid': 'F-Droid リポジトリ URL をコピーしました',
@@ -625,8 +632,9 @@ function applyReleaseUI() {
   const dv = document.getElementById('dl-release-tag');
   if (hv) hv.textContent = RELEASE.tag;
   if (dv) dv.textContent = RELEASE.tag;
-  for (const k of ['android', 'ios', 'switch']) {
+  for (const k of ['android', 'ios', 'switch', 'linux']) {
     const a = RELEASE.assets[k];
+    if (!a) continue;
     const row = document.getElementById(`dl-card-${k}`);
     const size = document.getElementById(`dl-size-${k}`);
     if (row) row.href = a.url;
@@ -648,6 +656,7 @@ function fetchLatestRelease() {
         if (n.endsWith('.apk')) RELEASE.assets.android = { size: fmt(a.size), url: a.browser_download_url };
         else if (n.endsWith('.ipa')) RELEASE.assets.ios = { size: fmt(a.size), url: a.browser_download_url };
         else if (n.includes('switch') && n.endsWith('.zip')) RELEASE.assets.switch = { size: fmt(a.size), url: a.browser_download_url };
+        else if (n.endsWith('.appimage')) RELEASE.assets.linux = { size: fmt(a.size), url: a.browser_download_url };
       }
       applyReleaseUI();
     })

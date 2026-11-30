@@ -1,4 +1,5 @@
 #include "hub.h"
+#include "platform.h"
 
 enum { SORT, RESCAN, SETTING_ENTRIES };
 
@@ -8,7 +9,7 @@ static HubItem item(const void *data, size_t index)
     if (index == SORT)
         return (HubItem){"Library sort order", hub_settings(app)->sort == HUB_SORT_ENGINE ? "By engine" : "By name"};
     if (index == RESCAN)
-        return (HubItem){"Rescan game folders", "SD card"};
+        return (HubItem){"Rescan game folders", hub_storage_label()};
     const HubActionEntry *entry = hub_action_entry(app, HUB_SETTING_ENTRY, NULL, index - SETTING_ENTRIES);
     return (HubItem){entry->label, NULL};
 }
@@ -41,9 +42,9 @@ static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput ev
         HubSettings next = *hub_settings(app);
         next.sort = next.sort == HUB_SORT_ENGINE ? HUB_SORT_NAME : HUB_SORT_ENGINE;
         if (!hub_apply_settings(app, &next))
-            hub_dialog(app, "Could not save settings", "Check that the SD card is writable.");
+            hub_dialog(app, "Could not save settings", "Check that storage is writable.");
     } else if (*focus == RESCAN) {
-        hub_toast(app, hub_refresh_library(app) ? "Game library refreshed" : "Could not scan the SD card library");
+        hub_toast(app, hub_refresh_library(app) ? "Game library refreshed" : "Could not scan the game library");
     } else {
         const HubActionEntry *entry = hub_action_entry(app, HUB_SETTING_ENTRY, NULL, *focus - SETTING_ENTRIES);
         if (entry)

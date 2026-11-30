@@ -1,9 +1,9 @@
 #include "hub.h"
+#include "platform.h"
 #include "save_store.h"
 
 #include <pthread.h>
 #include <string.h>
-#include <switch.h>
 
 #define SAVE_SCREEN "saves.manager"
 #define SAVE_CONFIRM "saves.confirm"
@@ -27,7 +27,7 @@ static struct {
     HubGame game;
     HubSaveOp op;
     pthread_t thread;
-    AppletHookCookie hook;
+    HubLifecycleNode lifecycle;
     atomic_bool cancel, done;
     bool running, exit_locked;
 } job;
@@ -38,10 +38,10 @@ static void *work(void *unused)
     (void)unused;
     HubProgress progress = {.id = SAVE_PROGRESS, .state = HUB_PROGRESS_ACTIVE};
     snprintf(progress.title, sizeof(progress.title), "%s", actions[job.op].label);
-    snprintf(progress.detail, sizeof(progress.detail), "Working on the SD card...");
+    snprintf(progress.detail, sizeof(progress.detail), "Working on %s...", hub_storage_label());
     hub_progress_publish(&progress);
     HubSaveResult result;
-    bool ok = hub_save_run(HUB_ROOT, &job.game, job.op, &job.cancel, &result);
+    bool ok = hub_save_run(hub_root(), &job.game, job.op, &job.cancel, &result);
     progress.state = ok ? HUB_PROGRESS_DONE : HUB_PROGRESS_FAILED;
     progress.permille = ok ? 1000 : 0;
     if (!ok)
@@ -66,15 +66,15 @@ static void join_work(void)
     pthread_join(job.thread, NULL);
     job.running = false;
     if (job.exit_locked) {
-        appletUnlockExit();
+        hub_exit_unlock();
         job.exit_locked = false;
     }
 }
 
-static void save_applet_hook(AppletHookType event, void *unused)
+static void save_lifecycle_hook(bool exiting, void *unused)
 {
     (void)unused;
-    if (event == AppletHookType_OnExitRequest && job.running) {
+    if (exiting && job.running) {
         atomic_store(&job.cancel, true);
         join_work();
         hub_progress_remove(SAVE_PROGRESS);
@@ -92,12 +92,13 @@ static void start_work(HubApp *app, const HubGame *game, HubSaveOp op)
         atomic_store(&job.done, false);
         error = pthread_attr_setstacksize(&attr, 512 * 1024);
         if (!error) {
-            job.exit_locked = R_SUCCEEDED(appletLockExit());
+            hub_exit_lock();
+            job.exit_locked = true;
             error = pthread_create(&job.thread, &attr, work, NULL);
             if (!error) {
                 job.running = true;
             } else if (job.exit_locked) {
-                appletUnlockExit();
+                hub_exit_unlock();
                 job.exit_locked = false;
             }
         }
@@ -186,7 +187,7 @@ static bool input(HubApp *app, size_t *focus, const HubGame *game, HubInput even
     }
     if (event == HUB_ACTION) {
         char path[HUB_PATH_SIZE];
-        if (hub_game_save_manager_path(HUB_ROOT, game, path))
+        if (hub_game_save_manager_path(hub_root(), game, path))
             hub_dialog(app, "Save manager folder", path);
         return true;
     }
@@ -232,5 +233,5 @@ void hub_register_save_manager(HubApp *app)
     hub_register_screen(app, &confirm);
     hub_register_action(app, HUB_DETAIL_ACTION, &entry);
     hub_register_action(app, HUB_SETTING_ENTRY, &entry);
-    appletHook(&job.hook, save_applet_hook, NULL);
+    hub_lifecycle_register(&job.lifecycle, save_lifecycle_hook, NULL);
 }

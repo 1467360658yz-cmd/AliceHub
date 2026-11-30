@@ -44,8 +44,10 @@
 #include "volume.h"
 #include "mixer.h"
 #include "alicehub_bridge.h"
-#ifdef __SWITCH__
+#if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 #include "hub/controller_runtime.h"
+#endif
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 #include "hub/runtime_menu.h"
 #include "hub/runtime_menu_engines.h"
 #include "escalayer_modifier.h"
@@ -197,7 +199,10 @@ static int keytable[SDL_SCANCODE_COUNT] = {
 
 static int joy_device_index = -1;
 static SDL_Joystick *js;
-#ifdef __SWITCH__
+#ifdef ALICEHUB_LINUX
+static SDL_GameController *gc;
+#endif
+#if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 static uint32_t switch_joy_buttons;
 #endif
 
@@ -207,12 +212,25 @@ static bool joy_open(int id) {
 		return false;
 
 #if XSYSTEM35_SDL_VERSION == 2
+#ifdef ALICEHUB_LINUX
+	if (SDL_IsGameController(id))
+		gc = SDL_GameControllerOpen(id);
+	js = gc ? SDL_GameControllerGetJoystick(gc) : SDL_JoystickOpen(id);
+#else
 	js = SDL_JoystickOpen(id);
+#endif
 #else
 	js = SDL_OpenJoystick(id);
 #endif
-	if (!js)
+	if (!js) {
+#ifdef ALICEHUB_LINUX
+		if (gc) {
+			SDL_GameControllerClose(gc);
+			gc = NULL;
+		}
+#endif
 		return false;
+	}
 
 	const char *name = SDL_GetJoystickName(js);
 	int axes = SDL_GetNumJoystickAxes(js);
@@ -223,7 +241,11 @@ static bool joy_open(int id) {
 }
 
 static bool joy_init(void) {
+#ifdef ALICEHUB_LINUX
+	SDL_Init(SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER);
+#else
 	SDL_Init(SDL_INIT_JOYSTICK);
+#endif
 
 #if XSYSTEM35_SDL_VERSION == 2
 	if (joy_device_index >= 0)
@@ -257,6 +279,13 @@ void event_init(void) {
 }
 
 void event_remove(void) {
+#ifdef ALICEHUB_LINUX
+	if (gc) {
+		SDL_GameControllerClose(gc);
+		gc = NULL;
+		js = NULL;
+	} else
+#endif
 	if (js) {
 		SDL_CloseJoystick(js);
 		js = NULL;
@@ -636,7 +665,7 @@ static void reconcile_stale_touch_fingers(void) {
 	int dst = 0;
 	for (int i = 0; i < nr_active_touch_fingers; i++) {
 		SDL_TouchID tid = active_touch_fingers[i].touch_id;
-#ifdef __SWITCH__
+#if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 		SDL_TouchFingerEvent probe;
 		memset(&probe, 0, sizeof(probe));
 		probe.touchId = tid;
@@ -694,6 +723,8 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 		nact_quit(false);
 		return;
 	}
+#endif
+#if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 	if (switch_controls_touch(e)) {
 		gfx_requestRedraw();
 		return;
@@ -748,7 +779,7 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 		break;
 #endif
 	case SDL_EVENT_WILL_ENTER_BACKGROUND:
-#ifdef __SWITCH__
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 		switch_menu35_release_skip();
 #endif
 		event_reset_input_state();
@@ -969,7 +1000,7 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 		joy_open(e->jdevice.which);
 		break;
 
-#ifdef __SWITCH__
+#if (defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)) && XSYSTEM35_SDL_VERSION == 2
 	case SDL_JOYDEVICEREMOVED:
 		if (js && SDL_JoystickInstanceID(js) == e->jdevice.which) {
 			event_remove();
@@ -981,7 +1012,7 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 #endif
 
 	case SDL_EVENT_JOYSTICK_AXIS_MOTION:
-#ifdef __SWITCH__
+#if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 		if (e->jaxis.axis > 1)
 			break;
 		joyinfo &= e->jaxis.axis == 0 ? ~0xc : ~3;
@@ -999,6 +1030,10 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 		break;
 
 	case SDL_EVENT_JOYSTICK_HAT_MOTION:
+#ifdef ALICEHUB_LINUX
+		if (gc && js && SDL_JoystickInstanceID(js) == e->jhat.which)
+			break;
+#endif
 		joyinfo &= ~(SYS35KEY_UP | SYS35KEY_DOWN | SYS35KEY_LEFT | SYS35KEY_RIGHT);
 		switch (e->jhat.value) {
 		case SDL_HAT_UP:        joyinfo |= SYS35KEY_UP;    break;
@@ -1015,7 +1050,11 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 	case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
 	case SDL_EVENT_JOYSTICK_BUTTON_UP:
 		{
-#ifdef __SWITCH__
+#ifdef ALICEHUB_LINUX
+			if (gc && js && SDL_JoystickInstanceID(js) == e->jbutton.which)
+				break;
+#endif
+#if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 			if (switch_controls_remapping()) {
 				if (js && SDL_JoystickInstanceID(js) == e->jbutton.which) {
 					uint32_t button = switch_controls_joystick_button(e->jbutton.button);
@@ -1096,7 +1135,7 @@ void event_handle_event(SDL_Event *e) {
 static void get_event(void) {
 	enum scheduler_event scheduler_event = SCHEDULER_EVENT_INPUT_CHECK_MISS;
 
-#ifdef __SWITCH__
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 	if (switch_menu35_poll(gfx_renderer)) {
 		event_reset_input_state();
 		mouse_wheel_up = mouse_wheel_down = 0;
@@ -1148,7 +1187,7 @@ int event_get_key(void) {
 }
 
 bool event_rawkey_down(unsigned code) {
-#ifdef __SWITCH__
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 	if (code == KEY_CTRL && switch_menu35_ctrl_skip())
 		return true;
 #endif
@@ -1165,7 +1204,7 @@ void event_reset_input_state(void) {
 	memset(RawKeyInfo, 0, sizeof(RawKeyInfo));
 	mouseb = 0;
 	joyinfo = 0;
-#ifdef __SWITCH__
+#if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 	switch_joy_buttons = 0;
 #endif
 }
@@ -1202,7 +1241,16 @@ void event_clear_wheel(void) {
 
 int event_get_joy(void) {
 	get_event();
-#ifdef __SWITCH__
+#ifdef ALICEHUB_LINUX
+	if (gc) {
+		uint32_t physical = switch_controls_gamecontroller(gc);
+		uint32_t mapped = switch_controls_remapping()
+			? switch_controls_buttons(physical)
+			: physical;
+		return joyinfo | (mapped & 0xff);
+	}
+#endif
+#if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 	if (switch_controls_remapping())
 		return joyinfo | (switch_controls_buttons(switch_joy_buttons) & 0xff);
 #endif

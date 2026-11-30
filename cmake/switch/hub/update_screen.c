@@ -1,17 +1,18 @@
 #include "update_screen.h"
+#include "platform.h"
 #include "support_ui.h"
 #include "update_check.h"
 
 #include <curl/curl.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
-#include <switch.h>
 
 #define RELEASE_URL "https://github.com/TomorrowX6/AliceHub/releases/tag/"
 #define MAX_RESPONSE (256 * 1024)
 
-static Thread worker;
+static pthread_t worker;
 static bool running, enabled;
 static atomic_bool done, stop;
 static char result[HUB_UPDATE_TAG_SIZE], available[HUB_UPDATE_TAG_SIZE];
@@ -61,6 +62,7 @@ static void fetch_release(void)
         curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, interrupted);
         curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, receive);
         curl_easy_setopt(curl, CURLOPT_WRITEDATA, body);
+        hub_curl_apply_ca(curl);
         char tag[HUB_UPDATE_TAG_SIZE], url[HUB_UPDATE_COMPARE_URL_SIZE];
         if (fetch_json(curl, body, HUB_UPDATE_API "/releases/latest") &&
             hub_update_release_tag(body->data, tag) &&
@@ -73,7 +75,7 @@ static void fetch_release(void)
     free(body);
 }
 
-static void work(void *unused)
+static void *work(void *unused)
 {
     (void)unused;
     if (hub_socket_acquire()) {
@@ -81,17 +83,19 @@ static void work(void *unused)
         hub_socket_release();
     }
     atomic_store(&done, true);
+    return NULL;
 }
 
 void hub_start_update_check(void)
 {
-    enabled = hub_update_enabled(HUB_ROOT);
+    enabled = hub_update_enabled(hub_root());
     if (!enabled || !hub_https_ready() || !hub_update_valid_commit(ALICEHUB_GIT_COMMIT))
         return;
-    if (R_SUCCEEDED(threadCreate(&worker, work, NULL, NULL, 128 * 1024, 0x2c, -2))) {
-        running = R_SUCCEEDED(threadStart(&worker));
-        if (!running)
-            threadClose(&worker);
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) == 0) {
+        running = pthread_attr_setstacksize(&attr, 128 * 1024) == 0 &&
+                  pthread_create(&worker, &attr, work, NULL) == 0;
+        pthread_attr_destroy(&attr);
     }
 }
 
@@ -100,8 +104,7 @@ void hub_stop_update_check(void)
     if (!running)
         return;
     atomic_store(&stop, true);
-    threadWaitForExit(&worker);
-    threadClose(&worker);
+    pthread_join(worker, NULL);
     running = false;
 }
 
@@ -151,7 +154,7 @@ static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput ev
 {
     (void)focus; (void)unused;
     if (event == HUB_CONFIRM) {
-        if (hub_update_set_enabled(HUB_ROOT, !enabled)) {
+        if (hub_update_set_enabled(hub_root(), !enabled)) {
             enabled = !enabled;
             if (!enabled) {
                 *available = 0;
@@ -165,15 +168,9 @@ static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput ev
     if (event == HUB_ACTION && *available) {
         char url[sizeof(RELEASE_URL) + HUB_UPDATE_TAG_SIZE];
         release_url(url);
-        WebCommonConfig config;
-        WebCommonReply reply;
-        WebExitReason reason;
-        Result rc = webPageCreate(&config, url);
-        if (R_SUCCEEDED(rc))
-            rc = webConfigShow(&config, &reply);
+        bool ok = hub_open_url(url);
         hub_wait_for_release(app);
-        if (R_FAILED(rc) || R_FAILED(webReplyGetExitReason(&reply, &reason)) ||
-            reason == WebExitReason_ErrorDialog)
+        if (!ok)
             hub_dialog(app, title(), url);
         return true;
     }
@@ -182,7 +179,7 @@ static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput ev
 
 void hub_register_update_check(HubApp *app)
 {
-    enabled = hub_update_enabled(HUB_ROOT);
+    enabled = hub_update_enabled(hub_root());
     static const HubScreen screen = {"update-check", draw, input};
     static HubActionEntry entry = {.screen_id = "update-check"};
     entry.label = title();

@@ -1157,6 +1157,7 @@ void swkbdClose(SwkbdConfig *c);
                  "-x", "c", "-", "-lpthread", "-lm", "-o", str(exe)],
                 input=r"""
 #include "hub.h"
+#include "platform.h"
 #include "save_presets.h"
 #include "save_storage.h"
 #include "modifier_api.h"
@@ -1210,6 +1211,25 @@ Result swkbdShow(SwkbdConfig *c, char *out, size_t out_size)
     return 0;
 }
 void swkbdClose(SwkbdConfig *c) { (void)c; }
+
+const char *hub_root(void) { return "/tmp/alicehub-save-editor-test"; }
+bool hub_asset_path(char out[HUB_PATH_SIZE], const char *rel)
+{
+    return (size_t)snprintf(out, HUB_PATH_SIZE, "romfs:/%s", rel ? rel : "") < HUB_PATH_SIZE;
+}
+void hub_exit_lock(void) {}
+void hub_exit_unlock(void) {}
+void hub_lifecycle_register(HubLifecycleNode *node, HubLifecycleCallback cb, void *userdata)
+{
+    (void)node; (void)cb; (void)userdata;
+}
+bool hub_text_prompt(HubApp *app, const char *header, const char *guide,
+                     const char *initial, bool numeric, char *out, size_t cap)
+{
+    (void)app; (void)header; (void)guide; (void)initial; (void)numeric;
+    snprintf(out, cap, "%s", swkbd_next_value);
+    return true;
+}
 
 bool hub_register_screen(HubApp *app, const HubScreen *s)
 {

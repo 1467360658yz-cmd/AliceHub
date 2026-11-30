@@ -2,11 +2,11 @@
 #include "install_transaction.h"
 #include "instances.h"
 #include "online_download.h"
+#include "platform.h"
 
 #include <pthread.h>
 #include <stdatomic.h>
 #include <string.h>
-#include <switch.h>
 
 #define PROGRESS_ID "instances.operation"
 #define COPY_SCREEN "instances.copy"
@@ -51,8 +51,8 @@ static void *perform_operation(void *unused)
     (void)unused;
     OperationKind kind = operation.kind;
     operation.result = kind == COPY
-        ? hub_instance_copy(HUB_ROOT, &operation.game, operation.name, copy_cancelled)
-        : hub_instance_delete(HUB_ROOT, &operation.game, kind == DELETE_WITH_SAVES);
+        ? hub_instance_copy(hub_root(), &operation.game, operation.name, copy_cancelled)
+        : hub_instance_delete(hub_root(), &operation.game, kind == DELETE_WITH_SAVES);
     HubProgress progress = {
         .id = PROGRESS_ID,
         .permille = operation.result == HUB_INSTANCE_OK ? 1000 : 0,
@@ -73,14 +73,16 @@ static void stop_worker(void)
     pthread_join(operation.thread, NULL);
     operation.running = false;
     hub_progress_remove(PROGRESS_ID);
-    if (operation.exit_locked)
-        appletUnlockExit();
+    if (operation.exit_locked) {
+        hub_exit_unlock();
+        operation.exit_locked = false;
+    }
 }
 
-static void applet_hook(AppletHookType hook, void *unused)
+static void on_lifecycle(bool exiting, void *unused)
 {
     (void)unused;
-    if (hook == AppletHookType_OnExitRequest)
+    if (exiting)
         stop_worker();
 }
 
@@ -92,14 +94,14 @@ static bool start_worker(HubApp *app, const HubGame *game, OperationKind kind, c
     }
     if (kind == COPY && name) {
         HubGame dest;
-        if (hub_game_init(&dest, game->engine, name) && hub_install_pending(HUB_ROOT, &dest)) {
+        if (hub_game_init(&dest, game->engine, name) && hub_install_pending(hub_root(), &dest)) {
             hub_toast(app, "Wait for active downloads or installs to finish.");
             return false;
         }
     }
     HubProgress progress = {.id = PROGRESS_ID, .state = HUB_PROGRESS_ACTIVE};
     snprintf(progress.title, sizeof(progress.title), "%s", kind == COPY ? "Copying game..." : "Deleting game...");
-    snprintf(progress.detail, sizeof(progress.detail), "Please wait. Do not remove the SD card.");
+    snprintf(progress.detail, sizeof(progress.detail), "Please wait...");
     if (!hub_progress_publish(&progress)) {
         hub_toast(app, "Too many operations are running.");
         return false;
@@ -111,16 +113,19 @@ static bool start_worker(HubApp *app, const HubGame *game, OperationKind kind, c
     atomic_store(&operation.cancelled, false);
     pthread_attr_t attr;
     bool initialized = !pthread_attr_init(&attr);
-    operation.exit_locked = R_SUCCEEDED(appletLockExit());
+    hub_exit_lock();
+    operation.exit_locked = true;
     operation.running = initialized && !pthread_attr_setstacksize(&attr, 256 * 1024) &&
                         !pthread_create(&operation.thread, &attr, perform_operation, NULL);
     if (initialized)
         pthread_attr_destroy(&attr);
     if (!operation.running) {
-        if (operation.exit_locked)
-            appletUnlockExit();
+        if (operation.exit_locked) {
+            hub_exit_unlock();
+            operation.exit_locked = false;
+        }
         hub_progress_remove(PROGRESS_ID);
-        hub_toast(app, "Could not start the SD card operation.");
+        hub_toast(app, "Could not start the storage operation.");
     }
     return operation.running;
 }
@@ -196,33 +201,20 @@ static bool copy_input(HubApp *app, size_t *focus, const HubGame *game, HubInput
         return operation_input(app, input);
     if (input != HUB_CONFIRM)
         return hub_move_focus(focus, 2, 1, 5, input);
-    char suggestion[HUB_NAME_SIZE], name[HUB_NAME_SIZE];
-    if (!hub_instance_suggest(HUB_ROOT, game, suggestion)) {
-        hub_dialog(app, "Cannot make a copy", "Could not find a free name on the SD card.");
+    char suggestion[HUB_NAME_SIZE], name[HUB_NAME_SIZE] = {0};
+    if (!hub_instance_suggest(hub_root(), game, suggestion)) {
+        hub_dialog(app, "Cannot make a copy", "Could not find a free folder name.");
         return true;
     }
     if (*focus != 1) {
         start_worker(app, game, COPY, suggestion);
         return true;
     }
-    SwkbdConfig keyboard;
-    if (R_FAILED(swkbdCreate(&keyboard, 0))) {
-        hub_dialog(app, "Cannot name copy", "Could not open the on-screen keyboard.");
-        return true;
-    }
-    swkbdConfigMakePresetDefault(&keyboard);
-    swkbdConfigSetHeaderText(&keyboard, "Name this copy");
-    swkbdConfigSetSubText(&keyboard, "This name identifies its game and save folders.");
-    swkbdConfigSetInitialText(&keyboard, suggestion);
-    swkbdConfigSetStringLenMax(&keyboard, 80);
-    swkbdConfigSetStringLenMin(&keyboard, 1);
-    Result rc = swkbdShow(&keyboard, name, sizeof(name));
-    swkbdClose(&keyboard);
-    hub_wait_for_release(app);
-    if (R_SUCCEEDED(rc))
+    if (hub_text_prompt(app, "Name this copy",
+                        "This name identifies its game and save folders.",
+                        suggestion, false, name, 81) && name[0]) {
         start_worker(app, game, COPY, name);
-    else if (rc != MAKERESULT(Module_Libnx, LibnxError_LibAppletBadExit))
-        hub_toast(app, "Could not open the software keyboard.");
+    }
     return true;
 }
 
@@ -269,7 +261,7 @@ static bool installed_game(const HubGame *game)
 
 void hub_register_instances(HubApp *app)
 {
-    static AppletHookCookie hook;
+    static HubLifecycleNode lifecycle;
     static const HubScreen copy = {COPY_SCREEN, draw_copy, copy_input};
     static const HubScreen delete = {DELETE_SCREEN, draw_delete, delete_input};
     static const HubScreen saves = {SAVES_SCREEN, draw_saves, saves_input};
@@ -280,5 +272,5 @@ void hub_register_instances(HubApp *app)
     hub_register_screen(app, &saves);
     hub_register_action(app, HUB_DETAIL_ACTION, &copy_action);
     hub_register_action(app, HUB_DETAIL_ACTION, &delete_action);
-    appletHook(&hook, applet_hook, NULL);
+    hub_lifecycle_register(&lifecycle, on_lifecycle, NULL);
 }

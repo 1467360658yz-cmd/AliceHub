@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=AliceHub
+Comment=Native AliceSoft System 1-4 game launcher
+Exec=AliceHub
+Icon=alicehub
+Terminal=false
+Categories=Game;Emulator;
+Keywords=AliceSoft;Rance;xsystem4;xsystem35;system3;
+StartupWMClass=AliceHub

@@ -1,6 +1,6 @@
 #include <SDL.h>
 #include <string>
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_LINUX)
 #include <cstdlib>
 #endif
 
@@ -29,11 +29,31 @@ SDL_RWops *open_resource(const char *name, const char *type)
 #if defined(__SWITCH__)
     path = "romfs:/";
 #elif !defined(__ANDROID__)
+#ifdef ALICEHUB_LINUX
+    const char *env_dir = std::getenv("ALICEHUB_SYSTEM3_DATA_DIR");
+    if (env_dir && *env_dir) {
+        std::string env_path = env_dir;
+        if (env_path.back() != '/')
+            env_path += '/';
+        if (SDL_RWops *rw = SDL_RWFromFile((env_path + type + "/" + name).c_str(), "rb"))
+            return rw;
+        if (SDL_RWops *rw = SDL_RWFromFile((env_path + "system3/" + type + "/" + name).c_str(), "rb"))
+            return rw;
+    }
+#endif
     char *base = SDL_GetBasePath();
     if (!base)
         return nullptr;
     path = base;
     SDL_free(base);
+#ifdef ALICEHUB_LINUX
+    if (SDL_RWops *rw = SDL_RWFromFile((path + type + "/" + name).c_str(), "rb"))
+        return rw;
+    if (SDL_RWops *rw = SDL_RWFromFile((path + "../share/alicehub/system3/" + type + "/" + name).c_str(), "rb"))
+        return rw;
+    if (SDL_RWops *rw = SDL_RWFromFile((path + "../share/system3/" + type + "/" + name).c_str(), "rb"))
+        return rw;
+#endif
 #endif
 #ifdef ALICEHUB_IOS
     if (std::string(type) == "fonts")

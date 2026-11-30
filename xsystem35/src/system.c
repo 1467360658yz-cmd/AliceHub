@@ -47,6 +47,9 @@
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #endif
+#ifdef ALICEHUB_LINUX
+#include "launcher.h"
+#endif
 
 #ifdef DEBUG
 #define DEBUGLEVEL 2
@@ -146,7 +149,14 @@ void sys_error(char *format, ...) {
 	vsnprintf(buf, sizeof buf, format, args);
 	va_end(args);
 	sys_write_crash_log(buf);
+#ifdef ALICEHUB_LINUX
+	alicehub_switch_set_launch_error(buf);
+	const char *err_file = getenv("ALICEHUB_ERROR_FILE");
+	if (!err_file || !*err_file)
+		sys_show_message_box(MESSAGEBOX_ERROR, "xsystem35", buf);
+#else
 	sys_show_message_box(MESSAGEBOX_ERROR, "xsystem35", buf);
+#endif
 
 	sys_exit(1);
 }

@@ -42,7 +42,11 @@
 #include "debugger.h"
 #ifdef __SWITCH__
 #include "controller.h"
+#endif
+#if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 #include "hub/controller_runtime.h"
+#endif
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 #include "hub/runtime_menu.h"
 #include "hub/runtime_menu_engines.h"
 #endif
@@ -759,7 +763,7 @@ static void reconcile_stale_touch_fingers(void)
 		SDL_TouchID tid = active_touch_fingers[i].touch_id;
 		int live = SDL_GetNumTouchFingers(tid);
 		bool still_live = live > 0;
-#ifdef __SWITCH__
+#if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 		if (still_live) {
 			still_live = false;
 			for (int k = 0; k < live; k++) {
@@ -2243,7 +2247,7 @@ static void process_gamepad_frame(void)
 	float phys_lt = 0.0f, phys_rt = 0.0f;
 	bool has_sdl_pad = false;
 	bool has_android_pad = false;
-#ifdef __SWITCH__
+#if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 	static const int switch_slots[CP_BUTTONS] = {
 		PAD_SLOT_DPAD_UP, PAD_SLOT_DPAD_DOWN, PAD_SLOT_DPAD_LEFT, PAD_SLOT_DPAD_RIGHT,
 		PAD_SLOT_A, PAD_SLOT_B, PAD_SLOT_X, PAD_SLOT_Y,
@@ -2272,7 +2276,7 @@ static void process_gamepad_frame(void)
 		if (pad_slots[i].hat_dir[1]) raw_phys[PAD_SLOT_DPAD_DOWN] = true;
 		if (pad_slots[i].hat_dir[2]) raw_phys[PAD_SLOT_DPAD_LEFT] = true;
 		if (pad_slots[i].hat_dir[3]) raw_phys[PAD_SLOT_DPAD_RIGHT] = true;
-#ifdef __SWITCH__
+#if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 		if (use_switch_profile) {
 			if (pad_slots[i].is_game_controller) {
 				switch_physical |= switch_controls_gamecontroller(pad_slots[i].ctrl);
@@ -2350,7 +2354,7 @@ static void process_gamepad_frame(void)
 	memcpy(vddir, vpad_dpad_dir, sizeof(vddir));
 	pthread_mutex_unlock(&gp_mutex);
 
-#ifdef __SWITCH__
+#if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 	if (use_switch_profile) {
 		uint32_t mapped = switch_controls_buttons(switch_physical);
 		has_sdl_pad |= mapped != 0;
@@ -3492,7 +3496,7 @@ void handle_window_events(void)
 
 void handle_events(void)
 {
-#ifdef __SWITCH__
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 	// Keep the video clock running normally; do not park the VM in a modal
 	// while a movie is using the game's input/render loop.
 	if (!movie_has_active_playback() && switch_menu4_poll()) {
@@ -3533,12 +3537,12 @@ void handle_events(void)
 
 	bool did_swap = false;
 	bool returned_foreground = false;
-#ifdef __SWITCH__
+#if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 	bool redraw_switch_controls = false;
 #endif
 	SDL_Event e;
 	while (SDL_PollEvent(&e)) {
-#ifdef __SWITCH__
+#if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 		if (switch_controls_gl_touch_event(&e, sdl.window, &redraw_switch_controls))
 			continue;
 #endif
@@ -3660,7 +3664,10 @@ void handle_events(void)
 		case SDL_FINGERMOTION:
 			if ((long_touch_armed || long_touch_ctrl_down) &&
 			    e.tfinger.fingerId == single_touch_finger_id &&
-			    !SDL_PointInFRect(&(SDL_FPoint){ e.tfinger.x, e.tfinger.y }, &long_touch_finger_rect)) {
+			    !(e.tfinger.x >= long_touch_finger_rect.x &&
+			      e.tfinger.x < long_touch_finger_rect.x + long_touch_finger_rect.w &&
+			      e.tfinger.y >= long_touch_finger_rect.y &&
+			      e.tfinger.y < long_touch_finger_rect.y + long_touch_finger_rect.h)) {
 				release_long_touch_ctrl();
 			}
 			if (single_touch_down && e.tfinger.fingerId == single_touch_finger_id && movie_touch_hold_eligible) {
@@ -3751,7 +3758,7 @@ void handle_events(void)
 			break;
 		}
 	}
-#ifdef __SWITCH__
+#if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 	if (redraw_switch_controls) {
 		gfx_swap();
 		did_swap = true;

@@ -1,6 +1,7 @@
 #include "hub.h"
 #include "install_transaction.h"
 #include "instances.h"
+#include "platform.h"
 #include "support_files.h"
 #include "update_screen.h"
 #include "../picker_art.h"
@@ -10,6 +11,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -25,6 +27,39 @@ typedef struct {
     u16 *image;
     bool cover;
 } ArtworkSlot;
+
+#ifdef ALICEHUB_LINUX
+typedef enum {
+    HIT_NONE,
+    HIT_ONLINE_BANNER,
+    HIT_GRID_CARD,
+    HIT_LIST_ROW,
+    HIT_HINT,
+    HIT_DIALOG_DISMISS
+} HitKind;
+
+typedef struct {
+    int x, y, w, h;
+    HitKind kind;
+    size_t index;
+    HubInput input;
+} HitRect;
+
+enum { MAX_HITS = 32, MAX_CONTROLLERS = 8 };
+
+enum {
+    PAD_UP        = 1u << 0,
+    PAD_DOWN      = 1u << 1,
+    PAD_LEFT      = 1u << 2,
+    PAD_RIGHT     = 1u << 3,
+    PAD_CONFIRM   = 1u << 4,
+    PAD_BACK      = 1u << 5,
+    PAD_ACTION    = 1u << 6,
+    PAD_SECONDARY = 1u << 7,
+    PAD_PREV      = 1u << 8,
+    PAD_NEXT      = 1u << 9,
+};
+#endif
 
 struct HubApp {
     Picker picker;
@@ -42,31 +77,157 @@ struct HubApp {
     bool latch_release, running;
     char dialog_title[128], dialog_detail[512], toast[256];
     unsigned toast_frames;
+#ifdef ALICEHUB_LINUX
+    HitRect hits[MAX_HITS];
+    size_t hit_count;
+    SDL_GameController *controllers[MAX_CONTROLLERS];
+    u64 prev_pad;
+    u64 repeat_dir;
+    unsigned repeat_timer;
+#endif
 };
 
 static bool https_ready;
-static pthread_mutex_t socket_lock = PTHREAD_MUTEX_INITIALIZER;
-static unsigned socket_users;
 
 bool hub_https_ready(void) { return https_ready; }
 
-bool hub_socket_acquire(void)
+#ifdef ALICEHUB_LINUX
+static void add_hit(HubApp *app, int x, int y, int w, int h, HitKind kind, size_t index, HubInput input)
 {
-    pthread_mutex_lock(&socket_lock);
-    bool ready = socket_users || R_SUCCEEDED(socketInitializeDefault());
-    if (ready)
-        socket_users++;
-    pthread_mutex_unlock(&socket_lock);
-    return ready;
+    if (app->hit_count < MAX_HITS)
+        app->hits[app->hit_count++] = (HitRect){x, y, w, h, kind, index, input};
 }
 
-void hub_socket_release(void)
+static const HitRect *find_hit(const HubApp *app, int x, int y)
 {
-    pthread_mutex_lock(&socket_lock);
-    if (!--socket_users)
-        socketExit();
-    pthread_mutex_unlock(&socket_lock);
+    for (size_t i = app->hit_count; i-- > 0; ) {
+        const HitRect *h = &app->hits[i];
+        if (x >= h->x && x < h->x + h->w && y >= h->y && y < h->y + h->h)
+            return h;
+    }
+    return NULL;
 }
+
+static void open_controller_device(HubApp *app, int device_index)
+{
+    if (!SDL_IsGameController(device_index))
+        return;
+    SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(device_index);
+    for (size_t i = 0; i < MAX_CONTROLLERS; ++i) {
+        if (app->controllers[i]) {
+            SDL_Joystick *joy = SDL_GameControllerGetJoystick(app->controllers[i]);
+            if (joy && SDL_JoystickInstanceID(joy) == id)
+                return;
+        }
+    }
+    for (size_t i = 0; i < MAX_CONTROLLERS; ++i) {
+        if (!app->controllers[i]) {
+            app->controllers[i] = SDL_GameControllerOpen(device_index);
+            return;
+        }
+    }
+}
+
+static void close_controller_id(HubApp *app, SDL_JoystickID id)
+{
+    for (size_t i = 0; i < MAX_CONTROLLERS; ++i) {
+        if (!app->controllers[i])
+            continue;
+        SDL_Joystick *joy = SDL_GameControllerGetJoystick(app->controllers[i]);
+        if (joy && SDL_JoystickInstanceID(joy) == id) {
+            SDL_GameControllerClose(app->controllers[i]);
+            app->controllers[i] = NULL;
+        }
+    }
+}
+
+static void open_all_controllers(HubApp *app)
+{
+    int count = SDL_NumJoysticks();
+    for (int i = 0; i < count; ++i)
+        open_controller_device(app, i);
+}
+
+static void close_all_controllers(HubApp *app)
+{
+    for (size_t i = 0; i < MAX_CONTROLLERS; ++i) {
+        if (app->controllers[i]) {
+            SDL_GameControllerClose(app->controllers[i]);
+            app->controllers[i] = NULL;
+        }
+    }
+}
+
+static u64 poll_controllers_mask(const HubApp *app)
+{
+    u64 mask = 0;
+    const int deadzone = 16384;
+    for (size_t i = 0; i < MAX_CONTROLLERS; ++i) {
+        SDL_GameController *c = app->controllers[i];
+        if (!c || !SDL_GameControllerGetAttached(c))
+            continue;
+        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_UP) ||
+            SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY) < -deadzone)
+            mask |= PAD_UP;
+        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_DOWN) ||
+            SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY) > deadzone)
+            mask |= PAD_DOWN;
+        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_LEFT) ||
+            SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX) < -deadzone)
+            mask |= PAD_LEFT;
+        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_RIGHT) ||
+            SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX) > deadzone)
+            mask |= PAD_RIGHT;
+        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_A))
+            mask |= PAD_CONFIRM;
+        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_B) ||
+            SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_START))
+            mask |= PAD_BACK;
+        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_X))
+            mask |= PAD_ACTION;
+        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_Y))
+            mask |= PAD_SECONDARY;
+        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSHOULDER))
+            mask |= PAD_PREV;
+        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER))
+            mask |= PAD_NEXT;
+    }
+    return mask;
+}
+
+static void toggle_fullscreen(HubApp *app)
+{
+    if (!app->picker.window)
+        return;
+    app->picker.fullscreen = !app->picker.fullscreen;
+    SDL_SetWindowFullscreen(app->picker.window,
+                            app->picker.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+}
+
+void hub_app_suspend_for_child(HubApp *app)
+{
+    close_all_controllers(app);
+    if (app->picker.window) {
+        SDL_HideWindow(app->picker.window);
+        SDL_PumpEvents();
+    }
+}
+
+void hub_app_resume_from_child(HubApp *app)
+{
+    if (app->picker.window) {
+        SDL_ShowWindow(app->picker.window);
+        SDL_RaiseWindow(app->picker.window);
+    }
+    SDL_PumpEvents();
+    SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+    open_all_controllers(app);
+    app->prev_pad = poll_controllers_mask(app);
+    app->repeat_dir = 0;
+    app->repeat_timer = 0;
+    hub_wait_for_release(app);
+}
+#endif
 
 static void clear_artwork(HubApp *app)
 {
@@ -164,14 +325,15 @@ bool hub_pop(HubApp *app)
 }
 
 void hub_wait_for_release(HubApp *app) { app->latch_release = true; }
+void hub_request_quit(HubApp *app) { app->running = false; }
 const HubLibrary *hub_library(const HubApp *app) { return &app->library; }
 bool hub_refresh_library(HubApp *app)
 {
-    if (!hub_library_scan(&app->library, HUB_ROOT))
+    if (!hub_library_scan(&app->library, hub_root()))
         return false;
     size_t count = 0;
     for (size_t i = 0; i < app->library.count; ++i)
-        if (!hub_install_pending(HUB_ROOT, &app->library.games[i]))
+        if (!hub_install_pending(hub_root(), &app->library.games[i]))
             app->library.games[count++] = app->library.games[i];
     app->library.count = count;
     hub_library_sort(&app->library, app->settings.sort);
@@ -183,7 +345,7 @@ bool hub_refresh_library(HubApp *app)
 HubSettings *hub_settings(HubApp *app) { return &app->settings; }
 bool hub_apply_settings(HubApp *app, const HubSettings *settings)
 {
-    if (!hub_settings_save(HUB_ROOT, settings))
+    if (!hub_settings_save(hub_root(), settings))
         return false;
     app->settings = *settings;
     hub_library_sort(&app->library, settings->sort);
@@ -206,35 +368,17 @@ void hub_toast(HubApp *app, const char *message)
 
 static void launch_error(HubApp *app, const HubGame *game, const char *title, const char *detail)
 {
-    hub_support_record_error(HUB_ROOT, game, detail);
+    hub_support_record_error(hub_root(), game, detail);
     hub_dialog(app, title, detail);
 }
 
 void hub_launch(HubApp *app, const HubGame *game)
 {
-    if (!envHasNextLoad()) {
-        launch_error(app, game, "Cannot start game", "This loader does not support launching another NRO.");
-        return;
+    char error[160] = {0};
+    if (!hub_launch_game(app, game, error)) {
+        launch_error(app, game, "Cannot start game",
+                     *error ? error : "Engine launch failed.");
     }
-    const char *nro = hub_engines[game->engine].nro;
-    if (access(nro, R_OK) != 0) {
-        launch_error(app, game, "Engine NRO not found", nro);
-        return;
-    }
-    HubHandoff request = {.game = *game};
-    hub_handoff_clear(HUB_ROOT, true);
-    if (!hub_handoff_write(HUB_ROOT, false, &request)) {
-        launch_error(app, game, "Cannot start game", "Could not write the launch request to the SD card.");
-        return;
-    }
-    char args[128];
-    snprintf(args, sizeof(args), "%s %s", nro, HUB_REQUEST_ARG);
-    if (R_FAILED(envSetNextLoad(nro, args))) {
-        hub_handoff_clear(HUB_ROOT, false);
-        launch_error(app, game, "Cannot start game", "The loader rejected the engine launch.");
-        return;
-    }
-    app->running = false;
 }
 
 bool hub_move_focus(size_t *focus, size_t count, size_t columns, size_t page, HubInput event)
@@ -272,6 +416,9 @@ void hub_library_heading(HubApp *app, const char *subtitle, bool online_focused)
     picker_label(p, 948, 159, 1192, 20, PRIMARY, "Browse the catalog  >");
     picker_label(p, 64, 226, 370, 36, INK, "Your games");
     picker_label(p, 375, 223, 1030, 18, PRIMARY, subtitle);
+#ifdef ALICEHUB_LINUX
+    add_hit(app, 64, 122, 1152, 58, HIT_ONLINE_BANNER, 0, HUB_CONFIRM);
+#endif
 }
 
 void hub_link_card(HubApp *app, const char *detail, const char *url)
@@ -305,6 +452,20 @@ void hub_hints_extra(HubApp *app, const char *confirm, const char *back, const c
         picker_hint(p, 900, "A", confirm, true);
     if (back)
         picker_hint(p, 1094, "B", back, false);
+#ifdef ALICEHUB_LINUX
+    if (paging) {
+        add_hit(app, 64, 646, 220, 48, HIT_HINT, 0, HUB_PREV_PAGE);
+        add_hit(app, 296, 646, 200, 48, HIT_HINT, 0, HUB_NEXT_PAGE);
+    }
+    if (secondary)
+        add_hit(app, 506, 646, 180, 48, HIT_HINT, 0, HUB_SECONDARY);
+    if (action)
+        add_hit(app, 692, 646, 200, 48, HIT_HINT, 0, HUB_ACTION);
+    if (confirm)
+        add_hit(app, 900, 646, 188, 48, HIT_HINT, 0, HUB_CONFIRM);
+    if (back)
+        add_hit(app, 1094, 646, 160, 48, HIT_HINT, 0, HUB_BACK);
+#endif
 }
 
 void hub_empty(HubApp *app, const char *title, const char *detail)
@@ -319,7 +480,10 @@ void hub_grid_art(HubApp *app, size_t count, size_t focus, HubItems items, HubAr
 {
     Picker *p = &app->picker;
     if (!count) {
-        hub_empty(app, "No games to show", "Add a game to its engine's games folder on the SD card.");
+        char empty_detail[160];
+        snprintf(empty_detail, sizeof(empty_detail),
+                 "Add a game to its engine's games folder (%s).", hub_storage_label());
+        hub_empty(app, "No games to show", empty_detail);
         return;
     }
     size_t first = focus < count ? focus / CARD_COUNT * CARD_COUNT : 0;
@@ -337,6 +501,9 @@ void hub_grid_art(HubApp *app, size_t count, size_t focus, HubItems items, HubAr
         picker_label(p, x + 17, 494, x + CARD_WIDTH - 17, 24, INK, item.title);
         if (item.subtitle)
             picker_label(p, x + 17, 550, x + CARD_WIDTH - 17, 18, MUTED, item.subtitle);
+#ifdef ALICEHUB_LINUX
+        add_hit(app, x, 242, CARD_WIDTH, 334, HIT_GRID_CARD, i, HUB_CONFIRM);
+#endif
     }
     char position[52];
     if (focus < count)
@@ -366,6 +533,9 @@ void hub_list_art(HubApp *app, size_t count, size_t focus, HubItems items, HubAr
         picker_label(p, artwork ? 138 : 88, y + 38, 850, 26, INK, item.title);
         if (item.subtitle)
             picker_label(p, 870, y + 38, 1190, 21, MUTED, item.subtitle);
+#ifdef ALICEHUB_LINUX
+        add_hit(app, 64, y, 1152, 60, HIT_LIST_ROW, i, HUB_CONFIRM);
+#endif
     }
 }
 
@@ -374,9 +544,12 @@ void hub_list(HubApp *app, size_t count, size_t focus, HubItems items, const voi
     hub_list_art(app, count, focus, items, NULL, data);
 }
 
-static void draw_frame(HubApp *app)
+static void draw_frame_contents(HubApp *app)
 {
     app->loaded_artwork = false;
+#ifdef ALICEHUB_LINUX
+    app->hit_count = 0;
+#endif
     Picker *p = &app->picker;
     picker_begin(p, false);
     for (int y = 0; y < PICKER_HEIGHT; ++y)
@@ -386,7 +559,7 @@ static void draw_frame(HubApp *app)
         picker_image(p, 64, 24, 58, 58, 16, app->logo);
     picker_label(p, 141, 69, 800, 40, INK, "AliceHub");
     picker_panel(p, 1028, 32, 188, 42, 21, CHIP);
-    picker_label(p, 1055, 60, 1196, 21, PRIMARY, "SWITCH HUB");
+    picker_label(p, 1055, 60, 1196, 21, PRIMARY, hub_platform_badge());
     Frame *top = &app->stack[app->depth - 1];
     top->screen->draw(app, &top->focus, top->has_game ? &top->game : NULL);
     if (app->toast_frames) {
@@ -406,9 +579,236 @@ static void draw_frame(HubApp *app)
         picker_label(p, 260, 365, 1020, 22, INK, app->dialog_detail);
         picker_panel(p, 260, 401, 164, 45, 16, PRIMARY);
         picker_label(p, 278, 431, 415, 20, ON_PRIMARY, "A   Dismiss");
+#ifdef ALICEHUB_LINUX
+        add_hit(app, 222, 242, 836, 240, HIT_DIALOG_DISMISS, 0, HUB_CONFIRM);
+#endif
     }
-    framebufferEnd(&p->fb);
 }
+
+static void draw_frame(HubApp *app)
+{
+    draw_frame_contents(app);
+    picker_present(&app->picker);
+}
+
+#ifdef ALICEHUB_LINUX
+static bool modal_append_utf8(char *buf, size_t cap, const char *text, bool numeric)
+{
+    if (!text || !*text)
+        return false;
+    size_t len = strlen(buf);
+    if (numeric) {
+        const unsigned char *start = (const unsigned char *)text;
+        while (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n')
+            ++start;
+        const unsigned char *end = start + strlen((const char *)start);
+        while (end > start &&
+               (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r' || end[-1] == '\n'))
+            --end;
+        size_t chunk_len = (size_t)(end - start);
+        if (!chunk_len || len + chunk_len >= cap)
+            return false;
+        for (const unsigned char *p = start; p < end; ++p) {
+            if (!((*p >= '0' && *p <= '9') || *p == '.' || *p == '-'))
+                return false;
+        }
+        memcpy(buf + len, start, chunk_len);
+        buf[len + chunk_len] = '\0';
+        return true;
+    }
+    bool changed = false;
+    for (const unsigned char *p = (const unsigned char *)text; *p; ) {
+        if (*p == '\r' || *p == '\n') {
+            ++p;
+            continue;
+        }
+        if (*p < 0x20 || *p == 0x7f) {
+            ++p;
+            continue;
+        }
+        u32 cp = 0;
+        ssize_t n = decode_utf8(&cp, p);
+        if (n <= 0) {
+            ++p;
+            continue;
+        }
+        if (len + (size_t)n < cap) {
+            memcpy(buf + len, p, (size_t)n);
+            len += (size_t)n;
+            buf[len] = '\0';
+            changed = true;
+        }
+        p += n;
+    }
+    return changed;
+}
+
+static void modal_backspace_utf8(char *buf)
+{
+    size_t len = strlen(buf);
+    if (!len)
+        return;
+    --len;
+    while (len > 0 && ((unsigned char)buf[len] & 0xc0u) == 0x80u)
+        --len;
+    buf[len] = '\0';
+}
+
+bool hub_app_text_prompt_modal(HubApp *app, const char *header, const char *guide,
+                               const char *initial, bool numeric, char *out, size_t cap)
+{
+    if (!app || !out || cap < 2)
+        return false;
+    char *buf = calloc(cap, 1);
+    if (!buf)
+        return false;
+    if (initial && *initial)
+        snprintf(buf, cap, "%s", initial);
+
+    char composition[128] = {0};
+    SDL_Rect input_rect = {246, 314, 788, 56};
+    SDL_SetTextInputRect(&input_rect);
+    SDL_StartTextInput();
+
+    bool accepted = false;
+    bool active = true;
+    u64 prev_pad = poll_controllers_mask(app);
+    unsigned tick = 0;
+
+    while (active && app->running && !hub_platform_quit_requested()) {
+        Uint32 frame_start = SDL_GetTicks();
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+            switch (ev.type) {
+            case SDL_QUIT:
+                app->running = false;
+                active = false;
+                break;
+            case SDL_CONTROLLERDEVICEADDED:
+                open_controller_device(app, ev.cdevice.which);
+                break;
+            case SDL_CONTROLLERDEVICEREMOVED:
+                close_controller_id(app, ev.cdevice.which);
+                break;
+            case SDL_TEXTINPUT:
+                composition[0] = '\0';
+                modal_append_utf8(buf, cap, ev.text.text, numeric);
+                break;
+            case SDL_TEXTEDITING:
+                snprintf(composition, sizeof(composition), "%s", ev.edit.text);
+                break;
+            case SDL_KEYDOWN: {
+                SDL_Keycode sym = ev.key.keysym.sym;
+                SDL_Keymod mod = (SDL_Keymod)ev.key.keysym.mod;
+                bool ctrl = (mod & KMOD_CTRL) != 0;
+                if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) {
+                    if (!composition[0]) {
+                        accepted = true;
+                        active = false;
+                    }
+                } else if (sym == SDLK_ESCAPE) {
+                    active = false;
+                } else if (sym == SDLK_BACKSPACE) {
+                    if (!composition[0]) {
+                        if (ctrl)
+                            buf[0] = '\0';
+                        else
+                            modal_backspace_utf8(buf);
+                    }
+                } else if (ctrl && sym == SDLK_v) {
+                    char *clip = SDL_GetClipboardText();
+                    if (clip) {
+                        composition[0] = '\0';
+                        modal_append_utf8(buf, cap, clip, numeric);
+                        SDL_free(clip);
+                    }
+                } else if (ctrl && sym == SDLK_u) {
+                    composition[0] = '\0';
+                    buf[0] = '\0';
+                } else if (ctrl && sym == SDLK_q) {
+                    app->running = false;
+                    active = false;
+                }
+                break;
+            }
+            case SDL_MOUSEBUTTONDOWN:
+                if (ev.button.button == SDL_BUTTON_RIGHT) {
+                    active = false;
+                } else if (ev.button.button == SDL_BUTTON_LEFT) {
+                    int mx = ev.button.x, my = ev.button.y;
+                    /* Confirm button: {246, 412, 184, 46} */
+                    if (mx >= 246 && mx < 430 && my >= 412 && my < 458) {
+                        accepted = true;
+                        active = false;
+                    /* Cancel button: {450, 412, 168, 46} */
+                    } else if (mx >= 450 && mx < 618 && my >= 412 && my < 458) {
+                        active = false;
+                    }
+                }
+                break;
+            default:
+                break;
+            }
+        }
+
+        u64 pad = poll_controllers_mask(app);
+        u64 edge = pad & ~prev_pad;
+        prev_pad = pad;
+        if (edge & PAD_CONFIRM) {
+            accepted = true;
+            active = false;
+        } else if (edge & PAD_BACK) {
+            active = false;
+        }
+
+        if (!active)
+            break;
+
+        draw_frame_contents(app);
+        Picker *p = &app->picker;
+        for (int y = 0; y < PICKER_HEIGHT; ++y)
+            for (int x = 0; x < PICKER_WIDTH; ++x) {
+                u16 *pixel = p->pixels + y * p->stride + x;
+                *pixel = (*pixel & 0xf7de) >> 1;
+            }
+        picker_panel(p, 210, 198, 860, 294, 22, OUTLINE);
+        picker_panel(p, 212, 200, 856, 290, 20, VARIANT);
+        picker_label(p, 246, 250, 1034, 30, INK, header && *header ? header : "Enter text");
+        if (guide && *guide)
+            picker_label(p, 246, 286, 1034, 19, MUTED, guide);
+        picker_panel(p, 244, 312, 792, 60, 14, PRIMARY);
+        picker_panel(p, 246, 314, 788, 56, 12, SURFACE);
+
+        char display[1024];
+        const char *cursor = ((tick / 30) & 1) ? "" : "|";
+        if (composition[0])
+            snprintf(display, sizeof(display), "%s[%s]%s", buf, composition, cursor);
+        else
+            snprintf(display, sizeof(display), "%s%s", buf, cursor);
+        picker_label(p, 264, 351, 1018, 24, INK, display);
+
+        picker_panel(p, 246, 412, 184, 46, 16, PRIMARY);
+        picker_label(p, 266, 442, 418, 20, ON_PRIMARY, "Enter  Confirm");
+        picker_panel(p, 450, 412, 168, 46, 16, CHIP);
+        picker_label(p, 474, 442, 608, 20, INK, "Esc  Cancel");
+        picker_label(p, 646, 442, 1034, 17, MUTED, "Ctrl+V Paste   Ctrl+U Clear");
+        picker_present(p);
+
+        ++tick;
+        Uint32 elapsed = SDL_GetTicks() - frame_start;
+        if (elapsed < 16)
+            SDL_Delay(16 - elapsed);
+    }
+
+    SDL_StopTextInput();
+    if (accepted)
+        snprintf(out, cap, "%s", buf);
+    free(buf);
+    app->prev_pad = poll_controllers_mask(app);
+    hub_wait_for_release(app);
+    return accepted;
+}
+#endif
 
 static void dispatch(HubApp *app, HubInput input)
 {
@@ -429,8 +829,12 @@ static void dispatch(HubApp *app, HubInput input)
 
 int main(int argc, char **argv)
 {
+#ifndef ALICEHUB_LINUX
     if (R_FAILED(romfsInit()))
         return 1;
+#else
+    hub_platform_install_signals();
+#endif
     static HubApp app;
     int status = 1;
     if (!picker_open(&app.picker))
@@ -438,25 +842,29 @@ int main(int argc, char **argv)
     https_ready = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
     if (https_ready)
         atexit(curl_global_cleanup);
-    app.logo = picker_art_load("romfs:/alicehub.png", 58, 58);
+    char logo_path[HUB_PATH_SIZE];
+    app.logo = hub_asset_path(logo_path, "alicehub.png") ? picker_art_load(logo_path, 58, 58) : NULL;
     hub_register_features(&app);
     if (!hub_push(&app, "library", NULL))
         goto finish;
-    if (!hub_settings_load(HUB_ROOT, &app.settings))
+    if (!hub_settings_load(hub_root(), &app.settings))
         hub_toast(&app, "Unsupported or damaged settings; using defaults");
-    bool root_ok = !mkdir(HUB_ROOT, 0777) || errno == EEXIST;
+    bool root_ok = !mkdir(hub_root(), 0777) || errno == EEXIST;
     bool recovered = false;
     if (root_ok) {
-        bool installs_ok = hub_install_recover(HUB_ROOT);
+        bool installs_ok = hub_install_recover(hub_root());
         bool copies_ok = hub_instance_recover(HUB_ROOT);
         recovered = installs_ok && copies_ok;
     }
-    if (!root_ok || !hub_refresh_library(&app))
-        hub_toast(&app, "Could not scan the SD card library");
-    else if (!recovered)
+    if (!root_ok || !hub_refresh_library(&app)) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "Could not scan the %s library", hub_storage_label());
+        hub_toast(&app, msg);
+    } else if (!recovered) {
         hub_toast(&app, "Some interrupted installs could not be recovered.");
+    }
     if (argc == 2 && !strcmp(argv[1], HUB_RETURN_ARG)) {
-        if (!hub_handoff_take(HUB_ROOT, true, &app.returned))
+        if (!hub_handoff_take(hub_root(), true, &app.returned))
             hub_toast(&app, "Could not read the engine result");
         else if (*app.returned.error)
             launch_error(&app, &app.returned.game, app.returned.game.name, app.returned.error);
@@ -464,6 +872,169 @@ int main(int argc, char **argv)
         hub_start_update_check();
     }
 
+    app.running = true;
+#ifdef ALICEHUB_LINUX
+    open_all_controllers(&app);
+    const u64 directions = PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT;
+    const struct { u64 button; HubInput event; } pad_inputs[] = {
+        {PAD_BACK, HUB_BACK}, {PAD_CONFIRM, HUB_CONFIRM},
+        {PAD_ACTION, HUB_ACTION}, {PAD_SECONDARY, HUB_SECONDARY},
+        {PAD_PREV, HUB_PREV_PAGE}, {PAD_NEXT, HUB_NEXT_PAGE},
+        {PAD_UP, HUB_UP}, {PAD_DOWN, HUB_DOWN},
+        {PAD_LEFT, HUB_LEFT}, {PAD_RIGHT, HUB_RIGHT},
+    };
+    while (app.running && !hub_platform_quit_requested()) {
+        Uint32 frame_start = SDL_GetTicks();
+        SDL_Event ev;
+        while (app.running && SDL_PollEvent(&ev)) {
+            switch (ev.type) {
+            case SDL_QUIT:
+                app.running = false;
+                break;
+            case SDL_CONTROLLERDEVICEADDED:
+                open_controller_device(&app, ev.cdevice.which);
+                break;
+            case SDL_CONTROLLERDEVICEREMOVED:
+                close_controller_id(&app, ev.cdevice.which);
+                break;
+            case SDL_KEYDOWN: {
+                SDL_Keycode sym = ev.key.keysym.sym;
+                SDL_Keymod mod = (SDL_Keymod)ev.key.keysym.mod;
+                bool ctrl = (mod & KMOD_CTRL) != 0;
+                bool alt = (mod & KMOD_ALT) != 0;
+                bool rep = ev.key.repeat != 0;
+                if ((sym == SDLK_F11 && !rep) || (alt && (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) && !rep)) {
+                    toggle_fullscreen(&app);
+                } else if (ctrl && sym == SDLK_q && !rep) {
+                    app.running = false;
+                } else if (ctrl && sym == SDLK_f && !rep) {
+                    dispatch(&app, HUB_ACTION);
+                } else if (!ctrl && !alt) {
+                    switch (sym) {
+                    case SDLK_UP: case SDLK_w: dispatch(&app, HUB_UP); break;
+                    case SDLK_DOWN: case SDLK_s: dispatch(&app, HUB_DOWN); break;
+                    case SDLK_LEFT: case SDLK_a: dispatch(&app, HUB_LEFT); break;
+                    case SDLK_RIGHT: case SDLK_d: dispatch(&app, HUB_RIGHT); break;
+                    case SDLK_PAGEUP: case SDLK_q: dispatch(&app, HUB_PREV_PAGE); break;
+                    case SDLK_PAGEDOWN: case SDLK_e: dispatch(&app, HUB_NEXT_PAGE); break;
+                    case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE:
+                        if (!rep) dispatch(&app, HUB_CONFIRM);
+                        break;
+                    case SDLK_ESCAPE: case SDLK_BACKSPACE:
+                        if (!rep) dispatch(&app, HUB_BACK);
+                        break;
+                    case SDLK_x:
+                        if (!rep) dispatch(&app, HUB_ACTION);
+                        break;
+                    case SDLK_y: case SDLK_TAB:
+                        if (!rep) dispatch(&app, HUB_SECONDARY);
+                        break;
+                    default:
+                        break;
+                    }
+                }
+                break;
+            }
+            case SDL_MOUSEMOTION: {
+                if (*app.dialog_title || app.depth == 0)
+                    break;
+                const HitRect *hit = find_hit(&app, ev.motion.x, ev.motion.y);
+                if (!hit)
+                    break;
+                Frame *top = &app.stack[app.depth - 1];
+                if (hit->kind == HIT_ONLINE_BANNER) {
+                    top->focus = 0;
+                } else if (hit->kind == HIT_GRID_CARD) {
+                    size_t offset = !strcmp(top->screen->id, "library") ? 1 : 0;
+                    top->focus = offset + hit->index;
+                } else if (hit->kind == HIT_LIST_ROW) {
+                    top->focus = hit->index;
+                }
+                break;
+            }
+            case SDL_MOUSEBUTTONDOWN: {
+                if (ev.button.button == SDL_BUTTON_RIGHT) {
+                    dispatch(&app, HUB_BACK);
+                    break;
+                }
+                if (ev.button.button != SDL_BUTTON_LEFT)
+                    break;
+                if (*app.dialog_title) {
+                    dispatch(&app, HUB_CONFIRM);
+                    break;
+                }
+                const HitRect *hit = find_hit(&app, ev.button.x, ev.button.y);
+                if (!hit || app.depth == 0)
+                    break;
+                Frame *top = &app.stack[app.depth - 1];
+                if (hit->kind == HIT_ONLINE_BANNER) {
+                    top->focus = 0;
+                    dispatch(&app, HUB_CONFIRM);
+                } else if (hit->kind == HIT_GRID_CARD) {
+                    size_t offset = !strcmp(top->screen->id, "library") ? 1 : 0;
+                    top->focus = offset + hit->index;
+                    dispatch(&app, HUB_CONFIRM);
+                } else if (hit->kind == HIT_LIST_ROW) {
+                    top->focus = hit->index;
+                    dispatch(&app, HUB_CONFIRM);
+                } else if (hit->kind == HIT_HINT) {
+                    dispatch(&app, hit->input);
+                } else if (hit->kind == HIT_DIALOG_DISMISS) {
+                    dispatch(&app, HUB_CONFIRM);
+                }
+                break;
+            }
+            case SDL_MOUSEWHEEL:
+                if (ev.wheel.y > 0)
+                    dispatch(&app, HUB_UP);
+                else if (ev.wheel.y < 0)
+                    dispatch(&app, HUB_DOWN);
+                break;
+            default:
+                break;
+            }
+        }
+        if (app.running) {
+            u64 held = poll_controllers_mask(&app);
+            if (app.latch_release) {
+                app.blocked = held;
+                app.latch_release = false;
+            }
+            app.blocked &= held;
+            u64 down = (held & ~app.prev_pad) & ~app.blocked;
+            app.prev_pad = held;
+            u64 dir = held & directions & ~app.blocked;
+            u64 repeated = 0;
+            if (dir && dir == app.repeat_dir) {
+                if (app.repeat_timer > 0) {
+                    --app.repeat_timer;
+                } else {
+                    repeated = dir;
+                    app.repeat_timer = 6;
+                }
+            } else {
+                app.repeat_dir = dir;
+                app.repeat_timer = 18;
+            }
+            u64 keys = down | repeated;
+            for (size_t i = 0; i < sizeof(pad_inputs) / sizeof(*pad_inputs); ++i) {
+                if (keys & pad_inputs[i].button) {
+                    dispatch(&app, pad_inputs[i].event);
+                    break;
+                }
+            }
+        }
+        if (app.running) {
+            hub_poll_update_check(&app);
+            draw_frame(&app);
+        }
+        Uint32 elapsed = SDL_GetTicks() - frame_start;
+        if (elapsed < 16)
+            SDL_Delay(16 - elapsed);
+    }
+    hub_lifecycle_notify_exit();
+    close_all_controllers(&app);
+#else
     const u64 directions = HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_Left | HidNpadButton_Right;
     const struct { u64 button; HubInput event; } inputs[] = {
         {HidNpadButton_B | HidNpadButton_Plus, HUB_BACK}, {HidNpadButton_A, HUB_CONFIRM},
@@ -477,7 +1048,6 @@ int main(int argc, char **argv)
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&pad);
     padRepeaterInitialize(&repeat, 18, 6);
-    app.running = true;
     while (app.running && appletMainLoop()) {
         padUpdate(&pad);
         u64 held = padGetButtons(&pad);
@@ -499,6 +1069,7 @@ int main(int argc, char **argv)
         }
         svcSleepThread(16000000);
     }
+#endif
     status = 0;
 finish:
     hub_stop_update_check();
@@ -507,6 +1078,8 @@ finish:
     free(app.logo);
     hub_library_free(&app.library);
     picker_close(&app.picker);
+#ifndef ALICEHUB_LINUX
     romfsExit();
+#endif
     return status;
 }

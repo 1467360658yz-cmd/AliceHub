@@ -423,7 +423,7 @@ static void cb_waitkey_backlog(agsevent_t *e) {
 }
 
 int sact_wait_skip_level(void) {
-#ifdef __SWITCH__
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 	return event_rawkey_down(KEY_CTRL) ? 2 : 0;
 #else
 	return sact.waitskiplv;

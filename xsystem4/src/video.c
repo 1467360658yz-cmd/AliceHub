@@ -21,10 +21,11 @@
 #include <GLES2/gl2ext.h>
 #endif
 #include <cglm/cglm.h>
+#include <stdlib.h>
 #include <string.h>
 #include <errno.h>
 #include <limits.h>
-#ifdef __SWITCH__
+#if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 #include "hub/controller_runtime.h"
 #endif
 #ifdef __ANDROID__
@@ -47,10 +48,12 @@
 #include "icon.h"
 #include "modifier.h"
 #include "xsystem4.h"
-#ifdef __SWITCH__
-#include "input.h"
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 #include "hub/runtime_menu_engines.h"
 static Texture *switch_menu_surface;
+#endif
+#ifdef __SWITCH__
+#include "input.h"
 static uint32_t switch_swap_gen;
 static uint32_t switch_last_scene_swap_tick;
 static bool switch_cursor_swap_in_progress;
@@ -63,7 +66,7 @@ static bool switch_cursor_swap_in_progress;
 
 struct sdl_private sdl;
 
-#ifdef __SWITCH__
+#if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 static void draw_switch_rect(void *context, const SDL_Rect *rect, SDL_Color color)
 {
 	int height = *(int *)context;
@@ -90,7 +93,9 @@ static void draw_switch_controls(void)
 	if (!enabled)
 		glDisable(GL_SCISSOR_TEST);
 }
+#endif
 
+#ifdef __SWITCH__
 static void draw_switch_cursor_span(int width, int height, int x, int y, int w, int h, SDL_Color color)
 {
 	int x0 = max(0, x);
@@ -795,8 +800,29 @@ static GLchar *read_shader_file(const char *path)
 	GLchar *source = SDL_LoadFile(path, NULL);
 	if (!source) {
 		char full_path[PATH_MAX];
-		snprintf(full_path, PATH_MAX, XSYS4_DATA_DIR "/%s", path);
-		source = SDL_LoadFile(full_path, NULL);
+		const char *data_dir = getenv("XSYS4_DATA_DIR");
+		if (data_dir && *data_dir) {
+			snprintf(full_path, PATH_MAX, "%s/%s", data_dir, path);
+			source = SDL_LoadFile(full_path, NULL);
+			if (!source) {
+				snprintf(full_path, PATH_MAX, "%s/xsystem4/%s", data_dir, path);
+				source = SDL_LoadFile(full_path, NULL);
+			}
+		}
+		if (!source) {
+			snprintf(full_path, PATH_MAX, XSYS4_DATA_DIR "/%s", path);
+			source = SDL_LoadFile(full_path, NULL);
+		}
+#ifdef ALICEHUB_LINUX
+		if (!source) {
+			char *base = SDL_GetBasePath();
+			if (base) {
+				snprintf(full_path, PATH_MAX, "%s../share/alicehub/xsystem4/%s", base, path);
+				SDL_free(base);
+				source = SDL_LoadFile(full_path, NULL);
+			}
+		}
+#endif
 		if (!source)
 			ERROR("Failed to load shader file %s", full_path, strerror(errno));
 	}
@@ -1647,7 +1673,7 @@ void gfx_swap(void)
 		.view_transform = wv_transform[0],
 		.data = view
 	};
-#ifdef __SWITCH__
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 	if (switch_menu_surface) {
 		int width, height;
 		SDL_GL_GetDrawableSize(sdl.window, &width, &height);
@@ -1718,10 +1744,17 @@ void gfx_swap(void)
 	}
 #endif
 
-#ifdef __SWITCH__
-	if (!switch_menu_surface) {
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
+	if (!switch_menu_surface)
+#endif
+	{
+#if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 		draw_switch_controls();
+#endif
+#ifdef __SWITCH__
 		draw_switch_cursor();
+#endif
 	}
 #endif
 	SDL_GL_SwapWindow(sdl.window);
@@ -1768,14 +1801,14 @@ void gfx_swap(void)
 	glViewport(0, 0, sdl.w, sdl.h);
 
 	gfx_update_frame_rate_counter();
-#ifdef __SWITCH__
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 	if (switch_menu_surface)
 		return;
 #endif
 	modifier_on_frame();
 }
 
-#ifdef __SWITCH__
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 bool gfx_switch_menu_present(void *context, SDL_Surface *panel)
 {
 	(void)context;

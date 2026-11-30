@@ -1,16 +1,19 @@
 #include "hub.h"
 #include "install_transaction.h"
 #include "online_install.h"
+#include "platform.h"
 
 #include <errno.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#ifdef __SWITCH__
 #include <switch.h>
+#endif
 #include <unistd.h>
 
-#define CONSENT HUB_ROOT "/.online-consent-v1"
 #define TERMS_URL "https://github.com/TomorrowX6/AliceHub/blob/main/docs/online-download-terms.md"
 #define TASK_ID "online.install"
 #define COUNT(array) (sizeof(array) / sizeof(*(array)))
@@ -23,7 +26,7 @@ typedef enum { IDLE, ACTIVE, PAUSED, FAILED, COMPLETED, CANCELED } TaskState;
 enum { RUN, PAUSE, CANCEL };
 
 static struct {
-    Thread thread;
+    pthread_t thread;
     atomic_bool done;
     atomic_int stop;
     bool live, okay, rollback_failed;
@@ -48,8 +51,14 @@ static struct {
 } task;
 
 static bool consent, recovery_ok;
-static AppletHookCookie applet_hook;
+static HubLifecycleNode lifecycle;
 static char query[65];
+
+static bool consent_path(char out[HUB_PATH_SIZE])
+{
+    int n = snprintf(out, HUB_PATH_SIZE, "%s/.online-consent-v1", hub_root());
+    return n >= 0 && (size_t)n < HUB_PATH_SIZE;
+}
 
 bool hub_online_access_enabled(void)
 {
@@ -93,7 +102,7 @@ static void stage(void *arg, const char *name, uint64_t done, uint64_t total)
     InstallRun *run = arg;
     run->base = done;
     run->total = total;
-    run->start = run->last = armGetSystemTick();
+    run->start = run->last = hub_monotonic_ns();
     snprintf(run->step, sizeof(run->step), "%s", name);
     publish(run->step, HUB_PROGRESS_ACTIVE, position(done, total));
 }
@@ -101,17 +110,19 @@ static void stage(void *arg, const char *name, uint64_t done, uint64_t total)
 static void report(void *arg, uint64_t present, uint64_t received)
 {
     InstallRun *run = arg;
-    uint64_t now = armGetSystemTick();
-    if (armTicksToNs(now - run->last) < 200000000)
+    uint64_t now = hub_monotonic_ns();
+    if (now - run->last < UINT64_C(200000000))
         return;
     run->last = now;
-    double elapsed = armTicksToNs(now - run->start) / 1e9;
+    double elapsed = (now - run->start) / 1e9;
+    if (elapsed <= 0.0)
+        elapsed = 0.001;
     char detail[160];
     snprintf(detail, sizeof(detail), "%.105s · %.1f MiB/s", run->step, received / elapsed / 1048576);
     publish(detail, HUB_PROGRESS_ACTIVE, position(run->base + present, run->total));
 }
 
-static void work(void *unused)
+static void *work(void *unused)
 {
     (void)unused;
     InstallRun run = {.transfer = {.stopping = stopping, .report = report}};
@@ -141,14 +152,14 @@ static void work(void *unused)
     snprintf(job.error, sizeof(job.error), "%s", *run.transfer.error ? run.transfer.error :
              job.kind == CLEAR ? "Could not remove the download cache" : "Operation could not finish");
     atomic_store(&job.done, true);
+    return NULL;
 }
 
 static void collect(HubApp *app)
 {
     if (!job.live || !atomic_load(&job.done))
         return;
-    threadWaitForExit(&job.thread);
-    threadClose(&job.thread);
+    pthread_join(job.thread, NULL);
     job.live = false;
     if (job.kind == INSPECT) {
         preview.ready = true;
@@ -208,13 +219,14 @@ static bool start(HubApp *app, JobKind kind, const OnlineGame *game, const Onlin
     job.kind = kind;
     job.game = game;
     job.plan = plan ? *plan : (OnlinePlan){0};
-    Result rc = threadCreate(&job.thread, work, NULL, NULL, 512 * 1024, 0x2c, -2);
-    if (R_SUCCEEDED(rc)) {
-        rc = threadStart(&job.thread);
-        if (R_FAILED(rc))
-            threadClose(&job.thread);
+    pthread_attr_t attr;
+    bool started = false;
+    if (pthread_attr_init(&attr) == 0) {
+        started = pthread_attr_setstacksize(&attr, 512 * 1024) == 0 &&
+                  pthread_create(&job.thread, &attr, work, NULL) == 0;
+        pthread_attr_destroy(&attr);
     }
-    if (R_FAILED(rc)) {
+    if (!started) {
         hub_toast(app, "Could not start the online worker");
         return false;
     }
@@ -237,39 +249,44 @@ static void pause_work(void)
 
 static void finish(void)
 {
-    appletUnhook(&applet_hook);
+    hub_lifecycle_unregister(&lifecycle);
     if (job.live) {
         pause_work();
-        threadWaitForExit(&job.thread);
-        threadClose(&job.thread);
+        pthread_join(job.thread, NULL);
+        job.live = false;
     }
 }
 
-static void applet_event(AppletHookType type, void *unused)
+static void on_lifecycle(bool exiting, void *unused)
 {
+    (void)exiting;
     (void)unused;
-    if (type == AppletHookType_OnExitRequest ||
-        (type == AppletHookType_OnFocusState && appletGetFocusState() == AppletFocusState_Background))
-        pause_work();
+    pause_work();
 }
 
 static bool save_consent(bool enabled)
 {
+    char path[HUB_PATH_SIZE];
+    if (!consent_path(path))
+        return false;
     if (!enabled)
-        return !unlink(CONSENT) || errno == ENOENT;
-    FILE *file = fopen(CONSENT, "wb");
+        return !unlink(path) || errno == ENOENT;
+    FILE *file = fopen(path, "wb");
     if (!file)
         return false;
     bool okay = fputc('1', file) != EOF && !fflush(file) && !fsync(fileno(file));
     okay = !fclose(file) && okay;
     if (!okay)
-        unlink(CONSENT);
+        unlink(path);
     return okay;
 }
 
 static bool load_consent(void)
 {
-    FILE *file = fopen(CONSENT, "rb");
+    char path[HUB_PATH_SIZE];
+    if (!consent_path(path))
+        return false;
+    FILE *file = fopen(path, "rb");
     if (!file)
         return false;
     bool okay = fgetc(file) == '1' && fgetc(file) == EOF && !ferror(file);
@@ -291,6 +308,12 @@ static bool terms_input(HubApp *app, size_t *focus, const HubGame *unused, HubIn
     (void)focus;
     (void)unused;
     if (input == HUB_ACTION) {
+#ifdef ALICEHUB_LINUX
+        bool ok = hub_open_url(TERMS_URL);
+        hub_wait_for_release(app);
+        if (!ok)
+            hub_toast(app, "Browser unavailable. Use another device.");
+#else
         WebCommonConfig config;
         WebCommonReply reply;
         WebExitReason reason;
@@ -301,6 +324,7 @@ static bool terms_input(HubApp *app, size_t *focus, const HubGame *unused, HubIn
         if (R_FAILED(rc) || R_FAILED(webReplyGetExitReason(&reply, &reason)) ||
             reason == WebExitReason_ErrorDialog)
             hub_toast(app, "Browser unavailable. Use another device.");
+#endif
         return true;
     }
     if (input != HUB_CONFIRM)
@@ -401,22 +425,12 @@ static void catalog_draw(HubApp *app, size_t *focus, const HubGame *unused)
 
 static void search(HubApp *app, size_t *focus)
 {
-    SwkbdConfig keyboard;
-    if (R_FAILED(swkbdCreate(&keyboard, 0))) {
-        hub_toast(app, "Could not open the software keyboard");
-        return;
-    }
-    swkbdConfigMakePresetDefault(&keyboard);
-    swkbdConfigSetHeaderText(&keyboard, "Search the online catalog");
-    swkbdConfigSetInitialText(&keyboard, query);
-    swkbdConfigSetStringLenMax(&keyboard, 64);
     char input[sizeof(query)] = {0};
-    if (R_SUCCEEDED(swkbdShow(&keyboard, input, sizeof(input)))) {
+    if (hub_text_prompt(app, "Search the online catalog", "Enter part of a game name",
+                        query, false, input, sizeof(input))) {
         strcpy(query, input);
         *focus = 0;
     }
-    swkbdClose(&keyboard);
-    hub_wait_for_release(app);
 }
 
 static bool catalog_input(HubApp *app, size_t *focus, const HubGame *unused, HubInput input)
@@ -566,7 +580,7 @@ static void tasks_draw(HubApp *app, size_t *focus, const HubGame *unused)
     if (*focus >= view.count)
         *focus = 0;
     bool own = view.count && !strcmp(view.items[*focus].id, TASK_ID);
-    hub_heading(app, "Download tasks", view.count ? view.items[*focus].detail : "Switch Hub");
+    hub_heading(app, "Download tasks", view.count ? view.items[*focus].detail : hub_platform_badge());
     if (view.count)
         hub_list(app, view.count, *focus, task_item, &view);
     else
@@ -632,9 +646,9 @@ void hub_register_online(HubApp *app)
     for (size_t i = 0; i < COUNT(entries); ++i)
         hub_register_action(app, HUB_SETTING_ENTRY, &entries[i]);
     consent = load_consent();
-    recovery_ok = hub_install_recover(HUB_ROOT);
+    recovery_ok = hub_install_recover(hub_root());
     if (!recovery_ok)
-        hub_toast(app, "Some interrupted SD installs could not be recovered");
-    appletHook(&applet_hook, applet_event, NULL);
+        hub_toast(app, "Some interrupted installs could not be recovered");
+    hub_lifecycle_register(&lifecycle, on_lifecycle, NULL);
     atexit(finish);
 }

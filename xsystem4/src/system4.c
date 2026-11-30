@@ -49,8 +49,13 @@
 #if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__)
 #include <setjmp.h>
 #endif
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ALICEHUB_LINUX)
 #include "launcher.h"
+#endif
+#if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
+#include "hub/controller_runtime.h"
+#endif
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 #include "hub/runtime_menu_engines.h"
 #endif
 
@@ -1306,6 +1311,12 @@ static void install_crash_signal_handlers(void)
 
 static void error_handler(const char *msg)
 {
+#ifdef ALICEHUB_LINUX
+	if (msg) {
+		const char *reason = !strncmp(msg, "*ERROR*(", 8) ? strstr(msg, "): ") : NULL;
+		alicehub_switch_set_launch_error(reason ? reason + 3 : msg);
+	}
+#endif
 	char saved_path[PATH_MAX];
 	saved_path[0] = 0;
 	write_crash_report("FATAL ERROR", msg, 0, NULL, NULL, false, saved_path, sizeof(saved_path));
@@ -1335,6 +1346,11 @@ static void error_handler(const char *msg)
 			show_box = false;
 		}
 	}
+#endif
+#ifdef ALICEHUB_LINUX
+	const char *err_file = getenv("ALICEHUB_ERROR_FILE");
+	if (err_file && *err_file)
+		show_box = false;
 #endif
 	if (show_box) {
 #ifndef _WIN32
@@ -1467,6 +1483,13 @@ int main(int argc, char *argv[])
 	sys_error_handler = error_handler;
 #endif
 	sys_warning_handler = warning_handler;
+#ifdef ALICEHUB_LINUX
+	{
+		const char *game_dir = getenv("ALICEHUB_GAME_DIR");
+		if (game_dir && *game_dir)
+			switch_controls_load("xsystem4", game_dir);
+	}
+#endif
 #ifdef HAVE_POSIX_CRASH_HANDLER
 	install_crash_signal_handlers();
 #endif
@@ -1621,7 +1644,7 @@ int main(int argc, char *argv[])
 		}
 	}
 	ainfile = resolve_configured_ain_path(native_ain_path);
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ALICEHUB_LINUX)
 	if (!ainfile || access(ainfile, R_OK) != 0) {
 		free(ainfile);
 		ERROR("Cannot read the AIN named by the game configuration");
@@ -1703,7 +1726,7 @@ int main(int argc, char *argv[])
 		mem_cleanup_registered = true;
 	}
 #endif
-#ifdef __SWITCH__
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 	switch_menu4_load_display(config.save_dir);
 #endif
 	apply_game_specific_hacks(ain);

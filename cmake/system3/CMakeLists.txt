@@ -101,7 +101,7 @@ alicehub_patch_replace(patched_makofm_h
 		return data[offset] | data[offset + 1] << 8;
 	}]=]
   "MakoFM::GetWord bounds check")
-file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fm/makofm.h" CONTENT "${patched_makofm_h}" @ONLY)
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fm/makofm.h" CONTENT "#include <stddef.h>\n${patched_makofm_h}" @ONLY)
 
 foreach(_ymfm_file mako_ymfm.h mako_ymfm.cpp)
   set(_ymfm_src "${src}/fm/${_ymfm_file}")
@@ -2478,7 +2478,7 @@ alicehub_patch_replace(patched_nact_input
 }]=]
   "nact_input clear pending_touch_tap in wait_key_release")
 
-if(NOT NINTENDO_SWITCH)
+if(NOT NINTENDO_SWITCH AND NOT ALICEHUB_LINUX)
   file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ags.cpp" CONTENT "${patched_ags_cpp}" @ONLY)
   list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/ags.cpp")
   file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/nact_input.cpp" CONTENT "${patched_nact_input}" @ONLY)
@@ -2743,7 +2743,82 @@ elseif(NINTENDO_SWITCH)
   file(COPY "${system3_source_SOURCE_DIR}/resources/mda"
             "${system3_source_SOURCE_DIR}/resources/fonts" DESTINATION "${romfs}")
   alicehub_switch_package(system3 "${romfs}")
+  target_compile_definitions(system3 PRIVATE ALICEHUB_RUNTIME_MENU ALICEHUB_CONTROLS)
   target_sources(system3 PRIVATE ../switch/hub/runtime_menu_system3.cpp)
+elseif(ALICEHUB_LINUX)
+  add_executable(system3 "${src}/generic/nact_generic.cpp")
+  target_compile_definitions(system3 PRIVATE
+    _DEFAULT_SOURCE
+    ALICEHUB_LINUX
+    ALICEHUB_RUNTIME_MENU
+    ALICEHUB_CONTROLS
+    ALICEHUB_ENGINE="system3")
+  target_include_directories(system3 PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../switch"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../switch/hub")
+  set(linux_input "${patched_nact_input}")
+  set(touch_dispatch "void NACT::handle_event(SDL_Event e)\n{")
+  set(controller_poll "\tif(sdl_gamecontroller) {")
+  set(return_keys "\treturn val;\n}\n\nvoid NACT::wait_key_release")
+  set(finger_count "SDL_GetNumTouchFingers(e.tfinger.touchId)")
+  foreach(fragment touch_dispatch controller_poll return_keys finger_count)
+    string(FIND "${linux_input}" "${${fragment}}" offset)
+    if(offset EQUAL -1)
+      message(FATAL_ERROR "Could not apply System 3 Linux profile patch: ${fragment}")
+    endif()
+  endforeach()
+  string(REPLACE "${touch_dispatch}" "${touch_dispatch}\n\tif (switch_controls_touch(&e)) {\n\t\tags->invalidate_screen(0, 0, ags->screen_width, ags->screen_height);\n\t\treturn;\n\t}" linux_input "${linux_input}")
+  string(REPLACE "${finger_count}" "switch_controls_game_fingers(&e.tfinger)" linux_input "${linux_input}")
+  string(REPLACE "${controller_poll}" "\tbool use_profile = switch_controls_remapping();\n${controller_poll}" linux_input "${linux_input}")
+  string(REPLACE "if(SDL_GameControllerGetButton(" "if(!use_profile && SDL_GameControllerGetButton(" linux_input "${linux_input}")
+  string(REPLACE "if(!use_profile && SDL_GameControllerGetButton(sdl_gamecontroller, SDL_CONTROLLER_BUTTON_DPAD_" "if((!use_profile && SDL_GameControllerGetButton(sdl_gamecontroller, SDL_CONTROLLER_BUTTON_DPAD_" linux_input "${linux_input}")
+  string(REPLACE ") || SDL_GameControllerGetAxis" ")) || SDL_GameControllerGetAxis" linux_input "${linux_input}")
+  string(REPLACE "${return_keys}" "\tif (use_profile)\n\t\tval |= switch_controls_buttons(switch_controls_gamecontroller(sdl_gamecontroller)) & 0xff;\n${return_keys}" linux_input "${linux_input}")
+  set(input_pump "void NACT::pump_events()\n{\n")
+  string(FIND "${linux_input}" "${input_pump}" pump_offset)
+  if(pump_offset EQUAL -1)
+    message(FATAL_ERROR "Could not apply System 3 Linux runtime menu patch")
+  endif()
+  string(REPLACE "${input_pump}"
+    "${input_pump}\tif (switch_menu_system3_poll(ags, msgskip)) {\n\t\ttouch_state = TOUCH_NONE;\n\t\twheel = 0;\n\t}\n"
+    linux_input "${linux_input}")
+  file(CONFIGURE OUTPUT nact_input.cpp CONTENT "#include \"hub/controller_runtime.h\"\nclass AGS;\nclass MsgSkip;\nbool switch_menu_system3_poll(AGS *, MsgSkip *);\n${linux_input}" @ONLY)
+  list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact_input.cpp")
+  set(linux_ags "${patched_ags_cpp}")
+  set(present "\tSDL_RenderPresent(g_renderer);")
+  string(FIND "${linux_ags}" "${present}" offset)
+  if(offset EQUAL -1)
+    message(FATAL_ERROR "Could not apply System 3 Linux overlay draw patch")
+  endif()
+  string(REPLACE "${present}" "\tswitch_controls_draw_sdl(g_renderer);\n${present}" linux_ags "${linux_ags}")
+  file(CONFIGURE OUTPUT ags.cpp CONTENT "#include \"hub/controller_runtime.h\"\n${linux_ags}" @ONLY)
+  list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/ags.cpp")
+  set(sdlmain "${src}/sdlmain.cpp")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${sdlmain}")
+  file(READ "${sdlmain}" linux_main)
+  set(main_entry "int main(int argc, char *argv[])\n{")
+  set(fatal_dialog "\tSDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, \"system3\", buf, g_window);")
+  foreach(fragment main_entry fatal_dialog)
+    string(FIND "${linux_main}" "${${fragment}}" offset)
+    if(offset EQUAL -1)
+      message(FATAL_ERROR "Could not apply System 3 Linux startup patch: ${fragment}")
+    endif()
+  endforeach()
+  string(REPLACE "${main_entry}" "${main_entry}\n\t{\n\t\tconst char *game_dir = getenv(\"ALICEHUB_GAME_DIR\");\n\t\tif (game_dir && *game_dir)\n\t\t\tswitch_controls_load(\"system3\", game_dir);\n\t}" linux_main "${linux_main}")
+  string(REPLACE "${fatal_dialog}" "\talicehub_switch_set_launch_error(buf);\n\t{\n\t\tconst char *err_file = getenv(\"ALICEHUB_ERROR_FILE\");\n\t\tif (!err_file || !*err_file)\n\t\t\tSDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, \"system3\", buf, g_window);\n\t}" linux_main "${linux_main}")
+  set(sdlmain_source "${CMAKE_CURRENT_BINARY_DIR}/sdlmain.cpp")
+  file(CONFIGURE OUTPUT "${sdlmain_source}" CONTENT "#include <stdlib.h>\n#include \"launcher.h\"\n#include \"hub/controller_runtime.h\"\n${linux_main}" @ONLY)
+  find_package(ZLIB REQUIRED)
+  find_package(Threads REQUIRED)
+  target_sources(system3 PRIVATE
+    ../switch/hub/runtime_menu_system3.cpp
+    ../switch/hub/runtime_menu.c
+    ../switch/hub/runtime_capture.c
+    ../switch/hub/controller_profile.c
+    ../switch/hub/controller_runtime.c
+    ../switch/hub/model.c
+    ../switch/hub/platform_linux.c)
+  target_link_libraries(system3 PRIVATE ZLIB::ZLIB Threads::Threads m)
 else()
   add_executable(system3 "${src}/generic/nact_generic.cpp")
 endif()
@@ -2776,6 +2851,7 @@ set_target_properties(system3 PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILI
 
 install(TARGETS system3)
 install(DIRECTORY "${system3_source_SOURCE_DIR}/resources/mda" DESTINATION share/system3)
+install(DIRECTORY "${system3_source_SOURCE_DIR}/resources/fonts" DESTINATION share/system3)
 install(FILES "${system3_source_SOURCE_DIR}/COPYING.txt" DESTINATION share/system3/licenses RENAME system3-sdl2)
 install(FILES "${ymfm_SOURCE_DIR}/LICENSE" DESTINATION share/system3/licenses RENAME ymfm)
 install(FILES "${sdl2_ttf_SOURCE_DIR}/LICENSE.txt" DESTINATION share/system3/licenses RENAME SDL2_ttf)

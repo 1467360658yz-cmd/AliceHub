@@ -4,11 +4,16 @@
 
 #include <stdio.h>
 #include <string.h>
+#ifdef ALICEHUB_LINUX
+#include "platform.h"
+#include <errno.h>
+#include <sys/stat.h>
+#else
 #include <switch.h>
+#define CAPTURE_DIR "sdmc:/switch/alicehub/" ALICEHUB_ENGINE "/screenshots"
+#endif
 #include <ft2build.h>
 #include FT_FREETYPE_H
-
-#define CAPTURE_DIR "sdmc:/switch/alicehub/" ALICEHUB_ENGINE "/screenshots"
 
 enum { PANEL_W = 640, PANEL_H = 360, VISIBLE_ROWS = 6 };
 enum { MENU_RESUME = -1, MENU_CAPTURE = -2, MENU_MODIFIERS = -3 };
@@ -28,6 +33,106 @@ typedef struct {
     bool neutral;
 } MenuInput;
 
+#ifdef ALICEHUB_LINUX
+static bool poll_linux_controllers(unsigned *keys_out)
+{
+    static SDL_GameController *owned[8];
+    static bool gc_init_tried;
+    if (!gc_init_tried) {
+        gc_init_tried = true;
+        if (!SDL_WasInit(SDL_INIT_GAMECONTROLLER))
+            SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
+    }
+    if (!SDL_WasInit(SDL_INIT_GAMECONTROLLER))
+        return false;
+
+    for (size_t i = 0; i < SDL_arraysize(owned); ++i) {
+        if (owned[i] && !SDL_GameControllerGetAttached(owned[i])) {
+            SDL_GameControllerClose(owned[i]);
+            owned[i] = NULL;
+        }
+    }
+    SDL_GameControllerUpdate();
+
+    int n = SDL_NumJoysticks();
+    const int deadzone = 16384;
+    bool any_held = false;
+    for (int i = 0; i < n; ++i) {
+        if (!SDL_IsGameController(i))
+            continue;
+        SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(i);
+        SDL_GameController *c = SDL_GameControllerFromInstanceID(id);
+        if (!c) {
+            for (size_t s = 0; s < SDL_arraysize(owned); ++s) {
+                if (!owned[s]) {
+                    owned[s] = SDL_GameControllerOpen(i);
+                    c = owned[s];
+                    break;
+                }
+            }
+        }
+        if (!c || !SDL_GameControllerGetAttached(c))
+            continue;
+        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_UP) ||
+            SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY) < -deadzone)
+            *keys_out |= UP;
+        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_DOWN) ||
+            SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY) > deadzone)
+            *keys_out |= DOWN;
+        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_LEFT) ||
+            SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX) < -deadzone)
+            *keys_out |= LEFT;
+        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_RIGHT) ||
+            SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX) > deadzone)
+            *keys_out |= RIGHT;
+        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_A))
+            *keys_out |= ACCEPT;
+        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_B))
+            *keys_out |= BACK;
+        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSHOULDER) &&
+            SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER))
+            *keys_out |= OPEN;
+
+        for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX && !any_held; ++b) {
+            if (SDL_GameControllerGetButton(c, (SDL_GameControllerButton)b))
+                any_held = true;
+        }
+        if (!any_held) {
+            int lx = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX);
+            int ly = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY);
+            if (lx < -deadzone || lx > deadzone || ly < -deadzone || ly > deadzone)
+                any_held = true;
+        }
+    }
+    return any_held;
+}
+
+static MenuInput read_input(bool capture_input)
+{
+    int num_keys = 0;
+    const Uint8 *key = SDL_GetKeyboardState(&num_keys);
+    unsigned keys = 0;
+    bool gc_held = poll_linux_controllers(&keys);
+    if (key) {
+        if (key[SDL_SCANCODE_UP]) keys |= UP;
+        if (key[SDL_SCANCODE_DOWN]) keys |= DOWN;
+        if (key[SDL_SCANCODE_LEFT]) keys |= LEFT;
+        if (key[SDL_SCANCODE_RIGHT]) keys |= RIGHT;
+        if (key[SDL_SCANCODE_RETURN] || key[SDL_SCANCODE_KP_ENTER] || key[SDL_SCANCODE_SPACE])
+            keys |= ACCEPT;
+        if (key[SDL_SCANCODE_ESCAPE] || key[SDL_SCANCODE_BACKSPACE]) keys |= BACK;
+        if (key[SDL_SCANCODE_F1]) keys |= OPEN;
+    }
+    bool neutral = capture_input && !gc_held && !keys && !SDL_GetMouseState(NULL, NULL);
+    if (neutral && key) {
+        for (int i = 0; i < num_keys && neutral; ++i)
+            neutral = !key[i];
+        for (int i = 0, m = SDL_GetNumTouchDevices(); i < m && neutral; ++i)
+            neutral = SDL_GetNumTouchFingers(SDL_GetTouchDevice(i)) <= 0;
+    }
+    return (MenuInput){keys, neutral};
+}
+#else
 static bool has_chord(u64 buttons, u64 chord)
 {
     return (buttons & chord) == chord;
@@ -87,6 +192,7 @@ static MenuInput read_input(bool capture_input)
     }
     return (MenuInput){keys, neutral};
 }
+#endif
 
 static int SDLCALL keep_engine_event(void *unused, SDL_Event *event)
 {
@@ -106,8 +212,19 @@ bool switch_menu_lifecycle_pending(void)
 
 bool switch_menu_capture(const SwitchMenu *menu, void *context, char *filename, size_t size)
 {
+#ifdef ALICEHUB_LINUX
+    char engine_dir[HUB_PATH_SIZE], capture_dir[HUB_PATH_SIZE];
+    if ((size_t)snprintf(engine_dir, sizeof(engine_dir), "%s/%s", hub_root(), ALICEHUB_ENGINE) >= sizeof(engine_dir) ||
+        (size_t)snprintf(capture_dir, sizeof(capture_dir), "%s/screenshots", engine_dir) >= sizeof(capture_dir))
+        return false;
+    if (mkdir(engine_dir, 0777) != 0 && errno != EEXIST)
+        return false;
+    return switch_capture_write(capture_dir, menu->capture_extension, time(NULL),
+                                menu->capture, context, filename, size);
+#else
     return switch_capture_write(CAPTURE_DIR, menu->capture_extension, time(NULL),
                                 menu->capture, context, filename, size);
+#endif
 }
 
 static void fill(SDL_Surface *panel, int x, int y, int w, int h, Uint32 rgb)
@@ -165,7 +282,11 @@ static size_t build_rows(const SwitchMenu *menu, void *context, bool modifiers, 
         return menu->options(context, true, rows);
     size_t n = 0;
     rows[n++] = (SwitchMenuRow){.label = "Resume game", .action = MENU_RESUME};
+#ifdef ALICEHUB_LINUX
+    rows[n++] = (SwitchMenuRow){.label = "Save screenshot", .action = MENU_CAPTURE};
+#else
     rows[n++] = (SwitchMenuRow){.label = "Save screenshot to SD", .action = MENU_CAPTURE};
+#endif
     SwitchMenuRow extra[SWITCH_MENU_ROWS] = {0};
     size_t count = menu->options(context, false, extra);
     for (size_t i = 0; i < count && n < SWITCH_MENU_ROWS - 1; ++i)
@@ -201,10 +322,17 @@ static void draw(SDL_Surface *panel, FT_Face face, const MenuPage *page,
              3, thumb, 0x8daef0);
     }
     text(panel, face, 28, 321, 612, 13, page->confirm_armed ? 0xffd27d : 0xb7d5ff, page->status);
+#ifdef ALICEHUB_LINUX
+    text(panel, face, 28, 346, 612, 14, 0xb7c3d9,
+         page->confirm_armed ?
+         "Enter/A: Confirm   Esc/B: Cancel   Arrows/D-pad: Cancel & Move" :
+         "Arrows/D-pad: Move   Enter/A: Select   Esc/B: Back   F1/L+R: Close");
+#else
     text(panel, face, 28, 346, 612, 15, 0xb7c3d9,
          page->confirm_armed ?
          "A: Confirm    B: Cancel    Up/Down: Cancel & Move" :
          "Up/Down: Move    Left/Right: Adjust    A: Select    B: Back");
+#endif
 }
 
 bool switch_menu_present_sdl(SDL_Renderer *renderer, SDL_Surface *panel)
@@ -229,13 +357,37 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
         return false;
 
     FT_Library library;
-    FT_Face face;
+    FT_Face face = NULL;
     if (FT_Init_FreeType(&library))
         return false;
+#ifdef ALICEHUB_LINUX
+    char font_path[HUB_PATH_SIZE];
+    if (menu->font && hub_asset_path(font_path, menu->font))
+        FT_New_Face(library, font_path, 0, &face);
+    if (!face && hub_asset_path(font_path, "fonts/VL-Gothic-Regular.ttf"))
+        FT_New_Face(library, font_path, 0, &face);
+    if (!face && hub_asset_path(font_path, "fonts/MTLc3m.ttf"))
+        FT_New_Face(library, font_path, 0, &face);
+    if (!face) {
+        static const char *const fallbacks[] = {
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/NotoSansCJK-Regular.ttc",
+        };
+        for (size_t i = 0; !face && i < SDL_arraysize(fallbacks); ++i)
+            FT_New_Face(library, fallbacks[i], 0, &face);
+    }
+    if (!face) {
+        FT_Done_FreeType(library);
+        return false;
+    }
+#else
     if (FT_New_Face(library, menu->font, 0, &face)) {
         FT_Done_FreeType(library);
         return false;
     }
+#endif
     SDL_Surface *panel = SDL_CreateRGBSurfaceWithFormat(0, PANEL_W, PANEL_H, 32, SDL_PIXELFORMAT_RGBA32);
     bool shown = false;
     if (!panel)
@@ -323,9 +475,15 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
                 if (!row_is_armed(&page, rows, count, page.focus)) {
                     page.confirm_armed = true;
                     page.confirm_action = row->action;
+#ifdef ALICEHUB_LINUX
+                    snprintf(page.status, sizeof(page.status),
+                             "Confirm: %s? Press Enter/A again to apply, Esc/B to cancel",
+                             row->label ? row->label : "action");
+#else
                     snprintf(page.status, sizeof(page.status),
                              "Confirm: %s? Press A again to apply, B to cancel",
                              row->label ? row->label : "action");
+#endif
                     dirty = true;
                 } else if (edge & ACCEPT) {
                     int action = row->action;
@@ -346,7 +504,11 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
                     page = (MenuPage){.modifiers = true};
                 } else if (action == MENU_CAPTURE) {
                     if (!switch_menu_capture(menu, context, page.status, sizeof(page.status)))
+#ifdef ALICEHUB_LINUX
+                        snprintf(page.status, sizeof(page.status), "Couldn't save screenshot.");
+#else
                         snprintf(page.status, sizeof(page.status), "Couldn't save screenshot to SD.");
+#endif
                 } else {
                     menu->activate(context, action, (edge & LEFT) ? -1 : 1, page.status);
                 }

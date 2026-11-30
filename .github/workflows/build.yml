@@ -235,3 +235,111 @@ jobs:
           name: AliceHub-ios-unsigned
           path: ios/build/AliceHub-*-ios-unsigned.ipa
           if-no-files-found: error
+
+  linux:
+    name: Build Linux AppImage
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install Ubuntu 22.04 build dependencies
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config bison flex gcc g++ python3 python3-pil \
+            curl file desktop-file-utils zstd \
+            libsdl2-dev libsdl2-mixer-dev libfreetype-dev libpng-dev libjpeg-dev \
+            libturbojpeg0-dev libwebp-dev libxml2-dev libcurl4-openssl-dev \
+            libarchive-dev zlib1g-dev libffi-dev libsndfile1-dev libgles-dev \
+            ca-certificates git
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure and build Linux AppDir
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}" || true
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          if [ -z "${SHORT_SHA}" ]; then
+            SHORT_SHA=$(git rev-parse --short=7 HEAD 2>/dev/null || echo "unknown")
+          fi
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${REF_NAME:-}" ]; then
+            APP_VER="${REF_NAME}"
+          elif [ -n "${REF_NAME:-}" ]; then
+            APP_VER="${REF_NAME}-${SHORT_SHA}"
+          else
+            APP_VER="${SHORT_SHA}"
+          fi
+          cmake -G Ninja -S cmake/linux -B build-linux \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DALICEHUB_APP_VERSION="${APP_VER}"
+          cmake --build build-linux --parallel
+
+      - name: Test Switch/Hub shared native model
+        run: python3 -m unittest discover -s xsystem4/test/native -p test_switch_hub.py
+
+      - name: Headless Linux smoke test
+        run: |
+          set -euo pipefail
+          export SDL_VIDEODRIVER=dummy
+          export SDL_AUDIODRIVER=dummy
+          SMOKE_DATA=$(mktemp -d)
+          trap 'rm -rf "$SMOKE_DATA"' EXIT
+          export ALICEHUB_DATA_DIR="$SMOKE_DATA"
+
+          for bin in AliceHub xsystem4 xsystem35 system3; do
+            BIN_PATH="build-linux/AppDir/usr/bin/${bin}"
+            test -x "${BIN_PATH}"
+            file "${BIN_PATH}"
+            if ldd "${BIN_PATH}" | grep -iq "not found"; then
+              echo "::error::Missing shared library for ${BIN_PATH}"
+              ldd "${BIN_PATH}"
+              exit 1
+            fi
+          done
+
+          run_smoke() {
+            set +e
+            timeout 3 "$@"
+            local rc=$?
+            set -e
+            if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 124 ]; then
+              echo "::error::Smoke test failed for '$*' (exit ${rc})"
+              exit "${rc}"
+            fi
+          }
+
+          run_smoke build-linux/AppDir/usr/bin/xsystem4 --version
+          run_smoke build-linux/AppDir/usr/bin/xsystem35 -version
+          run_smoke build-linux/AppDir/usr/bin/AliceHub
+
+      - name: Cache linuxdeploy
+        uses: actions/cache@v4
+        with:
+          path: .cache/linuxdeploy
+          key: linuxdeploy-x86_64-v1
+
+      - name: Package AppImage
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          if [ -z "${SHORT_SHA}" ]; then
+            SHORT_SHA=$(git rev-parse --short=7 HEAD 2>/dev/null || echo "unknown")
+          fi
+          export LINUXDEPLOY_BIN="${GITHUB_WORKSPACE}/.cache/linuxdeploy/linuxdeploy-x86_64.AppImage"
+          chmod +x cmake/linux/build-appimage.sh
+          ./cmake/linux/build-appimage.sh build-linux "AliceHub-${SHORT_SHA}-x86_64.AppImage"
+
+      - name: Upload Linux AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: AliceHub-linux-x86_64
+          path: AliceHub-*-x86_64.AppImage
+          if-no-files-found: error

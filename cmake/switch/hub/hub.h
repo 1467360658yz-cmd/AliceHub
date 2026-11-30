@@ -36,6 +36,13 @@ HubSettings *hub_settings(HubApp *);
 bool hub_apply_settings(HubApp *, const HubSettings *);
 const char *hub_returned_instance(const HubApp *);
 void hub_launch(HubApp *, const HubGame *);
+void hub_request_quit(HubApp *);
+#ifdef ALICEHUB_LINUX
+bool hub_app_text_prompt_modal(HubApp *app, const char *header, const char *guide,
+                               const char *initial, bool numeric, char *out, size_t cap);
+void hub_app_suspend_for_child(HubApp *app);
+void hub_app_resume_from_child(HubApp *app);
+#endif
 
 typedef struct { const char *title, *subtitle; } HubItem;
 typedef HubItem (*HubItems)(const void *, size_t);
