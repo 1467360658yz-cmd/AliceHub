@@ -182,6 +182,143 @@ int main(void) {
     free(config.game_name);
     ain_free(partial);
 
+    // 5. Pure GBK AIN with many GBK/3 kanji (e.g. 欸/無/剣/書/報 in Rance 02/03)
+    //    MUST detect GBK and MUST NOT falsely set game_has_mixed_gbk_sjis_text!
+    struct ain *gbk_ext = ain_new(6, 0);
+    // GBK: "赶紧把聖剣和聖鎧买回来，欸無書報戦闘"
+    const char *gbk_ext_line = "\xb8\xcf\xbd\xf4\xb0\xd1\xc2\x7d\x84\x87\xba\xcd\xc2\x7d\xe6\x7a"
+                               "\xc2\xf2\xbb\xd8\xc0\xb4\xa3\xac\x9a\x47\x9f\x6f\x95\xf8\x88\xf3\x91\xe9\xea\x4c";
+    add_msgs(gbk_ext, gbk_ext_line, 80);
+    memset(&config, 0, sizeof(config));
+    config.game_name = strdup("Rance03CN");
+    sys4_set_text_gbk(false);
+    apply_game_specific_hacks(gbk_ext);
+    assert(sys4_text_is_gbk == true);
+    assert(game_has_mixed_gbk_sjis_text == false);
+    free(config.game_name);
+    ain_free(gbk_ext);
+
+    // 6. Nearly-100% GBK AIN with tiny (<1%) leftover untranslated SJIS bonus lines
+    //    (like Rance 03's 16/56525 staff-room lines) MUST stay pure GBK (mixed = false).
+    struct ain *gbk_trace_sjis = ain_new(6, 0);
+    add_msgs(gbk_trace_sjis, gbk_line, 600);
+    add_msgs(gbk_trace_sjis, sjis_line, 4);
+    memset(&config, 0, sizeof(config));
+    config.game_name = strdup("Rance03CN");
+    sys4_set_text_gbk(false);
+    apply_game_specific_hacks(gbk_trace_sjis);
+    assert(sys4_text_is_gbk == true);
+    assert(game_has_mixed_gbk_sjis_text == false);
+    free(config.game_name);
+    ain_free(gbk_trace_sjis);
+
+    // 7. Bilingual lines mixing CP932 name ("ランス") + space + GBK ("开始游戏。")
+    //    MUST still detect GBK AND enable game_has_mixed_gbk_sjis_text = true!
+    struct ain *bilingual = ain_new(6, 0);
+    const char *bilingual_line = "\x83\x89\x83\x93\x83\x58 \xbf\xaa\xca\xbc\xd3\xce\xcf\xb7\xa1\xa3";
+    add_msgs(bilingual, bilingual_line, 80);
+    memset(&config, 0, sizeof(config));
+    config.game_name = strdup("BilingualCN");
+    sys4_set_text_gbk(false);
+    apply_game_specific_hacks(bilingual);
+    assert(sys4_text_is_gbk == true);
+    assert(game_has_mixed_gbk_sjis_text == true);
+    // And mixed display text converts the CP932 name while preserving the GBK text.
+    char *bilingual_disp = cjk_mixed_display_to_gbk(bilingual_line, game_has_mixed_gbk_sjis_text);
+    assert(bilingual_disp != NULL);
+    char *bilingual_utf8 = cjk2utf(bilingual_disp, strlen(bilingual_disp), true);
+    assert(bilingual_utf8 != NULL && !strcmp(bilingual_utf8, "\xe3\x83\xa9\xe3\x83\xb3\xe3\x82\xb9 \xe5\xbc\x80\xe5\xa7\x8b\xe6\xb8\xb8\xe6\x88\x8f\xe3\x80\x82"));
+    free(bilingual_utf8);
+    free(bilingual_disp);
+    free(config.game_name);
+    ain_free(bilingual);
+
+    // 8. Partially translated AIN whose untranslated CP932 lines mix half-width
+    //    katakana with full-width kana (e.g. "ｴﾗｰです": B4 D7 B0 82 C5 82 B7)
+    //    MUST preserve the full-width kana evidence and enable mixed mode!
+    struct ain *hw_sjis = ain_new(6, 0);
+    const char *hw_sjis_line = "\xb4\xd7\xb0\x82\xc5\x82\xb7";
+    add_msgs(hw_sjis, gbk_line, 12);
+    add_msgs(hw_sjis, hw_sjis_line, 20);
+    memset(&config, 0, sizeof(config));
+    config.game_name = strdup("HalfWidthPartialCN");
+    sys4_set_text_gbk(false);
+    apply_game_specific_hacks(hw_sjis);
+    assert(sys4_text_is_gbk == true);
+    assert(game_has_mixed_gbk_sjis_text == true);
+    free(config.game_name);
+    ain_free(hw_sjis);
+
+    // 9. Wholly GBK sentences containing kana-shaped traditional Chinese pairs
+    //    (e.g. "正在進行準備儀式。" where 備儀 = 82 E4 83 78 looks like CP932 ゆベ)
+    //    MUST NOT falsely enable mixed mode!
+    struct ain *gbk_trad = ain_new(6, 0);
+    // GBK: "正在進行準備儀式。"
+    const char *gbk_trad_line = "\xd5\xfd\xd4\xda\xdf\x49\xd0\xd0\x9c\xca\x82\xe4\x83\x78\xca\xbd\xa1\xa3";
+    add_msgs(gbk_trad, gbk_trad_line, 40);
+    memset(&config, 0, sizeof(config));
+    config.game_name = strdup("TradGBK");
+    sys4_set_text_gbk(false);
+    apply_game_specific_hacks(gbk_trad);
+    assert(sys4_text_is_gbk == true);
+    assert(game_has_mixed_gbk_sjis_text == false);
+    free(config.game_name);
+    ain_free(gbk_trad);
+
+    // 10. Japanese format strings with ASCII-separated single-kana clauses
+    //     (e.g. "残り：%d / 次へ：%d") MUST combine their kana evidence to enable mixed mode!
+    struct ain *sjis_fmt = ain_new(6, 0);
+    // CP932: "残り：%d / 次へ：%d"
+    const char *sjis_fmt_line = "\x8e\x63\x82\xe8\x81\x46%d / \x8e\x9f\x82\xd6\x81\x46%d";
+    add_msgs(sjis_fmt, gbk_line, 12);
+    add_msgs(sjis_fmt, sjis_fmt_line, 16);
+    memset(&config, 0, sizeof(config));
+    config.game_name = strdup("FmtPartialCN");
+    sys4_set_text_gbk(false);
+    apply_game_specific_hacks(sjis_fmt);
+    assert(sys4_text_is_gbk == true);
+    assert(game_has_mixed_gbk_sjis_text == true);
+    char *fmt_disp = cjk_mixed_display_to_gbk(sjis_fmt_line, game_has_mixed_gbk_sjis_text);
+    assert(fmt_disp != NULL);
+    char *fmt_utf8 = cjk2utf(fmt_disp, strlen(fmt_disp), true);
+    assert(fmt_utf8 != NULL && !strcmp(fmt_utf8, "\xe6\xae\x8b\xe3\x82\x8a\xef\xbc\x9a%d / \xe6\xac\xa1\xe3\x81\xb8\xef\xbc\x9a%d"));
+    free(fmt_utf8);
+    free(fmt_disp);
+    free(config.game_name);
+    ain_free(sjis_fmt);
+
+    // 11. Odd half-width katakana prefix followed by high-trail kana + low-trail kana
+    //     (e.g. "ﾃｽﾄをオン": C3 BD C4 82 F0 83 49 83 93) MUST NOT split 'オ' (83 49)!
+    struct ain *hw_mixed_trail = ain_new(6, 0);
+    const char *hw_on_line = "\xc3\xbd\xc4\x82\xf0\x83\x49\x83\x93";
+    add_msgs(hw_mixed_trail, gbk_line, 12);
+    add_msgs(hw_mixed_trail, hw_on_line, 16);
+    add_msgs(hw_mixed_trail, "\x83\x89\x83\x93\x83\x58", 1); // "ランス"
+    memset(&config, 0, sizeof(config));
+    config.game_name = strdup("HwMixedTrailCN");
+    sys4_set_text_gbk(false);
+    apply_game_specific_hacks(hw_mixed_trail);
+    assert(sys4_text_is_gbk == true);
+    assert(game_has_mixed_gbk_sjis_text == true);
+    free(config.game_name);
+    ain_free(hw_mixed_trail);
+
+    // 12. Bracketed GBK text whose trail byte + ']' looks like CP932 before Chinese text
+    //     (e.g. "[初級]开始游戏。": '[' B3 F5 8F E6 ']' + GBK) MUST still score all Chinese
+    //     GBK pairs so mixed mode enables when paired with separate CP932 messages!
+    struct ain *bracket_gbk = ain_new(6, 0);
+    const char *bracket_gbk_line = "[\xb3\xf5\x8f\xe6]\xbf\xaa\xca\xbc\xd3\xce\xcf\xb7\xa1\xa3";
+    add_msgs(bracket_gbk, bracket_gbk_line, 12);
+    add_msgs(bracket_gbk, "\x83\x89\x83\x93\x83\x58", 11); // "ランス" (33 kana)
+    memset(&config, 0, sizeof(config));
+    config.game_name = strdup("BracketGbkPartialCN");
+    sys4_set_text_gbk(false);
+    apply_game_specific_hacks(bracket_gbk);
+    assert(sys4_text_is_gbk == true);
+    assert(game_has_mixed_gbk_sjis_text == true);
+    free(config.game_name);
+    ain_free(bracket_gbk);
+
     puts("OK");
     return 0;
 }

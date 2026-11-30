@@ -652,6 +652,93 @@ int main(void)
     check("", "呣呣呣", "呣呣呣");
     check("", "「呣呣呣……」", "「呣呣呣……」");
     check("", "装備武器：点击继续。", "装備武器：点击继续。");
+    /* Rance 03 / Rance 01 CMessageTextView char-by-char & short GBK/3+GBK/4 runs must stay GBK. */
+    const char *gbk_single_and_short[] = {
+        "剣", "鎧", "険", "書", "報", "聖", "係", "時", "鎖",
+        "無", "愛", "宮", "欸", "間", "気", "強", "場", "戦", "悪", "変", "楽", "実",
+        "僕", "働", "備", "偽", "両", "乗", "仮", "仏", "丼", "亀", "並", "亜", "亂",
+        "戦闘", "時間", "標準", "強敵", "剣鎧", "準備", "労働", "準備　労働", "係數", "關係欄",
+        "媽係...", "係廳長!", "亂眮z",
+        "戦闘tutorial１", "戦闘３０",
+        "%4d年%2d月%2d日(%s) %2d時%2d分%2d秒 [%s][%s] プレイ%d分",
+        "Ｐ＿ループＣＧ設定(パーツ番号 = %d, 時間 = %d)\n",
+    };
+    for (size_t i = 0; i < sizeof(gbk_single_and_short) / sizeof(*gbk_single_and_short); i++) {
+        char *gbk = utf2cjk(gbk_single_and_short[i], 0, true);
+        assert(parts_prepare_display_text(gbk) == NULL);
+        free(gbk);
+    }
+    /* Multi-token pure CP932 strings with ASCII separators must still convert all Japanese tokens. */
+    check("効果音[%d]ロード失敗", "", "効果音[%d]ロード失敗");
+    check("追加セーブファイル 【 %s 】 の保存に失敗しました", "", "追加セーブファイル 【 %s 】 の保存に失敗しました");
+    check("【 %s 】", "", "【 %s 】");
+    /* Paired CP932 brackets around a GBK-substituted filename must convert both brackets. */
+    {
+        char *p1 = utf2cjk("追加セーブファイル 【 ", 0, false);
+        char *p2 = utf2cjk("存档.asd", 0, true);
+        char *p3 = utf2cjk(" 】 の保存に失敗しました", 0, false);
+        struct string *src = make_string(p1, strlen(p1));
+        string_append_cstr(&src, p2, strlen(p2));
+        string_append_cstr(&src, p3, strlen(p3));
+        check_display(src, "追加セーブファイル 【 存档.asd 】 の保存に失敗しました");
+        free_string(src);
+        free(p1); free(p2); free(p3);
+    }
+    {
+        char *p1 = utf2cjk("『 ", 0, false);
+        char *p2 = utf2cjk("存档.asd", 0, true);
+        char *p3 = utf2cjk(" 』", 0, false);
+        struct string *src = make_string(p1, strlen(p1));
+        string_append_cstr(&src, p2, strlen(p2));
+        string_append_cstr(&src, p3, strlen(p3));
+        check_display(src, "『 存档.asd 』");
+        free_string(src);
+        free(p1); free(p2); free(p3);
+    }
+    /* A single closing 】 must NOT also convert a GBK 亂 (0x81 0x79) inside the enclosed filename! */
+    {
+        char *p1 = utf2cjk("【 ", 0, false);
+        char *p2 = utf2cjk("亂-存档.asd", 0, true);
+        char *p3 = utf2cjk(" 】", 0, false);
+        struct string *src = make_string(p1, strlen(p1));
+        string_append_cstr(&src, p2, strlen(p2));
+        string_append_cstr(&src, p3, strlen(p3));
+        check_display(src, "【 亂-存档.asd 】");
+        free_string(src);
+        free(p1); free(p2); free(p3);
+    }
+    /* Two consecutive bracketed spans each convert their own opener cleanly. */
+    {
+        char *p1 = utf2cjk("【 ", 0, false);
+        char *p2 = utf2cjk("存档1.asd", 0, true);
+        char *p3 = utf2cjk(" 】 【 ", 0, false);
+        char *p4 = utf2cjk("存档2.asd", 0, true);
+        char *p5 = utf2cjk(" 】", 0, false);
+        struct string *src = make_string(p1, strlen(p1));
+        string_append_cstr(&src, p2, strlen(p2));
+        string_append_cstr(&src, p3, strlen(p3));
+        string_append_cstr(&src, p4, strlen(p4));
+        string_append_cstr(&src, p5, strlen(p5));
+        check_display(src, "【 存档1.asd 】 【 存档2.asd 】");
+        free_string(src);
+        free(p1); free(p2); free(p3); free(p4); free(p5);
+    }
+    /* Single-digit CP932 chapter/quantity counters beside GBK text must still convert, while GBK 係數/關係欄 stay GBK. */
+    check("第１章 ", "存档", "第１章 存档");
+    check("第４章 ", "存档", "第４章 存档");
+    check("４章 ", "存档", "４章 存档");
+    check("１章 ", "存档", "１章 存档");
+    check("全４人 ", "存档", "全４人 存档");
+    check("全４個 ", "存档", "全４個 存档");
+    check("４個 ", "存档", "４個 存档");
+    check("４人 ", "存档", "４人 存档");
+    check("４枚 ", "存档", "４枚 存档");
+    check("４台 ", "存档", "４台 存档");
+    /* Short 2-char CP932 labels with JIS Level-1 kanji + 1 kana still convert (while GBK 準備/労働 stay GBK). */
+    check("残り", "", "残り");
+    check("戻る", "", "戻る");
+    check("次へ", "", "次へ");
+    check("太さ = %d", "", "太さ = %d");
     const char *config_labels[] = {
         " 显示示例信息", " 跳过文本中，削除各种演出使其高速化", " 不启用", " ２ｘ", " ４ｘ", " ８ｘ"
     };
