@@ -37,7 +37,7 @@ struct GameDetailView: View {
     }
 
     private enum Destination: String, Identifiable {
-        case saves, gamepad, mods, uncensored, editor, manual
+        case saves, gamepad, touchGuide, mods, uncensored, editor, manual
         var id: String { rawValue }
     }
 
@@ -136,9 +136,9 @@ struct GameDetailView: View {
                     }
                     if active.engine != .legacySystem3 {
                         action("手柄设置", "gamecontroller", .gamepad)
-                    } else {
-                        HubActionLabel(title: "原生触控", symbol: "hand.tap", navigates: false)
+                        Divider()
                     }
+                    action("触屏操作说明", "hand.tap", .touchGuide)
                     if supportsSaveEditor {
                         Divider()
                         action("修改存档", "slider.horizontal.3", .editor)
@@ -216,6 +216,12 @@ struct GameDetailView: View {
                 switch target {
                 case .saves: SaveManagerView(game: active, saveDirectoryName: library.saveDirectoryName(for: active))
                 case .gamepad: GamepadEditor(game: active.id, allowsPhysicalMapping: active.engine == .system4)
+                case .touchGuide:
+                    NavigationView {
+                        TouchControlsGuideView(initialEngine: TouchGuideEngine.from(active.engine)) {
+                            destination = nil
+                        }
+                    }.navigationViewStyle(.stack)
                 case .editor: SaveEditorView(game: active, directory: library.savesDirectory(for: active))
                 case .manual:
                     if let manual { HubManualView(manual: manual) }

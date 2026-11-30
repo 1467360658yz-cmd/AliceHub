@@ -55,6 +55,9 @@ struct HubSettingsView: View {
                     }.pickerStyle(.segmented).padding(.vertical, 8)
                 }.listRowBackground(HubTheme.surface)
                 Section("操作") {
+                    NavigationLink { TouchControlsGuideView(initialEngine: .system35) } label: {
+                        HubActionLabel(title: "触屏操作说明", symbol: "hand.tap", navigates: false)
+                    }
                     Button { gamepad = true } label: {
                         HubActionLabel(title: "手柄设置", symbol: "gamecontroller")
                     }.buttonStyle(.plain)

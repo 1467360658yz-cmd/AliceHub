@@ -236,7 +236,7 @@ private func modInt(_ json: [String: Any], _ key: String, fallback: Int) -> Int 
 }
 
 enum ModCatalog {
-    private static let number = #"v?(\d+\.\d+(?:\.\d+)?[a-zA-Z]?)"#
+    private static let number = #"v?(\d+\.\d+(?:\.\d+)?(?:\.?[a-zA-Z](?![a-zA-Z0-9]))?)"#
     private static func strip(_ raw: String) -> String {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         for ext in [".tar.gz", ".tar.xz", ".rar", ".7z", ".zip", ".tgz", ".txz"] where text.lowercased().hasSuffix(ext) {
@@ -336,7 +336,7 @@ enum ModCatalog {
                 if (n.hasPrefix("rance10cgbfyy") || n.hasPrefix("rance10flatbfyy")) && n.hasSuffix(".afa") {
                     return modGroupBfyy
                 }
-                if (n.hasPrefix("rance10modcg") || n.hasPrefix("rance10modflat")) && n.hasSuffix(".afa") {
+                if ((n.hasPrefix("rance10modcg") || n.hasPrefix("rance10modflat")) && n.hasSuffix(".afa")) || n == "rance10amsicons.afa" {
                     return modGroupRibuluo
                 }
                 if n == "daisengoku.ain" || n == "daisengokugm.ald" || n == "daisengokubm.ald" ||

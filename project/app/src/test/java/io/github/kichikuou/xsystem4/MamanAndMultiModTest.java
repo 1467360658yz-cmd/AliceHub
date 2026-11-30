@@ -227,11 +227,19 @@ public class MamanAndMultiModTest {
         assertNotNull(sameSeriesUpdate);
         assertEquals(Collections.singletonList(ribuluoPatch), sameSeriesUpdate.getSteps());
 
-        // Version key normalization & group inference for BFYY
+        // Version key normalization & group inference for BFYY and Ribuluo 0.491.A + AMS patch
         assertEquals("0.62", OnlineInstaller.INSTANCE.normalizeModVersionKey("R10全系列MOD-V0.62.zip"));
         assertEquals("0.62", OnlineInstaller.INSTANCE.normalizeModVersionKey("v0.62正式版"));
+        assertEquals("v0.491.A正式版", OnlineInstaller.INSTANCE.inferVersionFromFileName("日不落MOD0.491.A更新.rar", false, null));
+        assertEquals("0.491.a", OnlineInstaller.INSTANCE.normalizeModVersionKey("日不落MOD0.491.A更新.rar"));
+        assertEquals("0.491.a", OnlineInstaller.INSTANCE.normalizeModVersionKey("v0.491.A正式版"));
+        assertEquals("V1.02", OnlineInstaller.INSTANCE.inferLocalOverlayVersion("Evenicle2_v1.02.zip", false, null, true));
+        assertEquals("v3.1测试版", OnlineInstaller.INSTANCE.inferVersionFromFileName("兰斯10日不落MOD v3.1beta.zip", false, null));
         assertEquals(OnlineInstaller.MOD_GROUP_BFYY, OnlineInstaller.INSTANCE.inferModGroup("R10全系列MOD-V0.62.zip", null));
         assertEquals(OnlineInstaller.MOD_GROUP_RIBULUO, OnlineInstaller.INSTANCE.inferModGroup("兰斯10日不落MOD v3.1.zip", null));
+        File amsOnlyDir = makeDir("Rance10AmsOnly", "Rance10.ain", "Rance10AmsIcons.afa");
+        assertTrue(Item.Companion.detectInstalledMod(amsOnlyDir, null));
+        assertEquals(OnlineInstaller.MOD_GROUP_RIBULUO, OnlineInstaller.INSTANCE.inferModGroup("", amsOnlyDir));
 
         // BFYY directory detection, full-mod clean replacement, and metadata group persistence
         File r10 = makeDir("Rance10Game", "Rance10.ain", "AliceStart.ini");

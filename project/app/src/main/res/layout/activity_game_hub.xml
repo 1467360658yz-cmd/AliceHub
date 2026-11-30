@@ -245,6 +245,13 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/settings_gamepad" />
+
+            <Button
+                android:id="@+id/btn_hub_touch_guide"
+                style="@style/Widget.Launcher.ActionRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/settings_touch_guide" />
         </LinearLayout>
     </LinearLayout>
 </ScrollView>
