@@ -6,6 +6,8 @@ import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.util.HashSet;
+import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -73,7 +75,7 @@ public class TouchControlsGuideTest {
     }
 
     @Test
-    public void allEnginesAndLanguagesExposeRightClickAndBasicActionMappings() {
+    public void allEnginesAndLanguagesExposeConciseAnimatedCards() {
         boolean[][] locales = new boolean[][]{
                 {true, false},  // zh
                 {false, true},  // ja
@@ -86,15 +88,17 @@ public class TouchControlsGuideTest {
             for (TouchGuideEngine engine : TouchGuideEngine.values()) {
                 TouchGuideSection section = TouchControlsGuide.INSTANCE.sectionFor(engine, isZh, isJa);
                 assertFalse(section.getTabLabel().trim().isEmpty());
-                assertFalse(section.getSubtitle().trim().isEmpty());
-                assertFalse(section.getTipTitle().trim().isEmpty());
-                assertFalse(section.getTipBody().trim().isEmpty());
                 assertTrue(section.getItems().size() >= 4);
                 boolean hasEmphasized = false;
+                Set<TouchGestureAnimation> seenAnimations = new HashSet<>();
                 for (TouchControlMapping item : section.getItems()) {
+                    assertFalse(item.getAction().trim().isEmpty());
                     assertFalse(item.getGesture().trim().isEmpty());
-                    assertFalse(item.getReplaces().trim().isEmpty());
-                    assertFalse(item.getDetail().trim().isEmpty());
+                    // Keep copy ultra-concise (a couple of words max, never paragraphs)
+                    assertTrue(item.getAction().length() <= 14);
+                    assertTrue(item.getGesture().length() <= 16);
+                    assertTrue(item.getAnimation().getStaticPhase() > 0f && item.getAnimation().getStaticPhase() < 1f);
+                    assertTrue(seenAnimations.add(item.getAnimation()));
                     if (item.getEmphasized()) {
                         hasEmphasized = true;
                     }
@@ -105,19 +109,19 @@ public class TouchControlsGuideTest {
     }
 
     @Test
-    public void system35AndSystem4SectionsDocumentExactPlatformGestures() {
+    public void system35AndSystem4SectionsUseExactPlatformGestureAnimations() {
         TouchGuideSection sys35Zh = TouchControlsGuide.INSTANCE.sectionFor(TouchGuideEngine.SYSTEM_35, true, false);
         boolean hasTwoFingerRight = false;
         boolean hasBlackEdgeRight = false;
         boolean hasThreeFingerMenu = false;
         for (TouchControlMapping item : sys35Zh.getItems()) {
-            if (item.getGesture().contains("双指") && item.getReplaces().contains("右键")) {
+            if (item.getAnimation() == TouchGestureAnimation.TWO_FINGER_TAP && item.getAction().contains("右键")) {
                 hasTwoFingerRight = true;
             }
-            if (item.getGesture().contains("黑边") && item.getReplaces().contains("右键")) {
+            if (item.getAnimation() == TouchGestureAnimation.BLACK_EDGE_RIGHT && item.getAction().contains("右键")) {
                 hasBlackEdgeRight = true;
             }
-            if (item.getGesture().contains("三指") && item.getReplaces().contains("菜单")) {
+            if (item.getAnimation() == TouchGestureAnimation.THREE_FINGER_TAP && item.getAction().contains("菜单")) {
                 hasThreeFingerMenu = true;
             }
         }
@@ -130,13 +134,13 @@ public class TouchControlsGuideTest {
         boolean hasSys4Wheel = false;
         boolean hasSys4BlackEdgeCtrl = false;
         for (TouchControlMapping item : sys4Zh.getItems()) {
-            if (item.getGesture().contains("双指点击") && item.getReplaces().contains("右键")) {
+            if (item.getAnimation() == TouchGestureAnimation.TWO_FINGER_TAP && item.getAction().contains("右键")) {
                 hasSys4Right = true;
             }
-            if (item.getGesture().contains("双指上下滑动") && item.getReplaces().contains("滚轮")) {
+            if (item.getAnimation() == TouchGestureAnimation.TWO_FINGER_SWIPE && item.getAction().contains("滚轮")) {
                 hasSys4Wheel = true;
             }
-            if (item.getGesture().contains("黑边") && item.getReplaces().contains("Ctrl")) {
+            if (item.getAnimation() == TouchGestureAnimation.BLACK_EDGE_CTRL && item.getAction().contains("Ctrl")) {
                 hasSys4BlackEdgeCtrl = true;
             }
         }

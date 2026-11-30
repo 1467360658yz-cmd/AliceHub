@@ -1,6 +1,7 @@
-"""Regression checks for the iOS built-in Touch Controls Guide UI & localization."""
+"""Regression checks for the iOS multi-page animated minimalist Touch Controls Guide."""
 
 from pathlib import Path
+import re
 import sys
 import unittest
 
@@ -11,20 +12,45 @@ import test_ui_localization as ui_l10n
 
 
 class TouchControlsGuideChecks(unittest.TestCase):
-    def test_guide_view_covers_all_engines_and_right_click_methods(self):
+    def test_guide_view_uses_multipage_animations_and_covers_all_engines(self):
         src = (APP / "TouchControlsGuideView.swift").read_text(encoding="utf-8")
         for marker in (
             'case system35 = "System 3.5"',
             'case system4 = "System 4"',
             'case legacySystem3 = "System 1–3"',
-            '"双指点击（支持双手）"',
-            '"点击画面外黑边"',
-            '"三指点击"',
-            '"双指上下滑动"',
-            '"鼠标右键 / 取消 / 返回"',
-            '"鼠标左键 / 移动光标"',
+            "enum TouchGestureAnimation",
+            "TimelineView(.animation(",
+            "accessibilityReduceMotion",
+            "TabView(selection: $currentPage)",
+            ".tabViewStyle(.page(indexDisplayMode: .never))",
+            "case tapAndDrag",
+            "case twoFingerTap",
+            "case blackEdgeRight",
+            "case twoFingerSwipe",
+            "case threeFingerTap",
+            "case longPressSkip",
+            "case floatingTools",
+            "case closeCorner",
         ):
             self.assertIn(marker, src)
+
+        # Ensure copy stays ultra-concise (a couple of words max, never paragraphs)
+        for field in ("action", "gesture"):
+            values = re.findall(rf'{field}:\s*"([^"]+)"', src)
+            self.assertTrue(values)
+            for value in values:
+                self.assertLessEqual(len(value), 8, f"Copy too verbose for {field}: {value!r}")
+
+    def test_guide_avoids_ios16_plus_only_swiftui_apis(self):
+        src = (APP / "TouchControlsGuideView.swift").read_text(encoding="utf-8")
+        for pattern in (
+            r"\bNavigationStack\b",
+            r"\.scrollContentBackground\(",
+            r"\.fontWeight\(",
+            r"(?<!LazyV)(?<!LazyH)\bGrid\(",
+            r"\bGridRow\(",
+        ):
+            self.assertIsNone(re.search(pattern, src), f"Forbidden iOS 16+ API matched: {pattern}")
 
     def test_guide_is_wired_into_settings_detail_modifier_and_runtime_gamepad(self):
         self.assertIn("TouchControlsGuideView", (APP / "HubSettingsView.swift").read_text(encoding="utf-8"))
