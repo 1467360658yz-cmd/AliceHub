@@ -1186,6 +1186,11 @@ void vm_system_call(int code)
 		};
 		if (SDL_ShowMessageBox(&mbox, &result)) {
 			WARNING("Error displaying message box");
+#ifdef __SWITCH__
+			/* SDL has no message box backend on Switch. Treat the prompt as
+			 * confirmed so quit/return-to-title buttons keep working. */
+			result = 1;
+#endif
 		}
 		free(utf);
 		heap_unref(stack_pop().i);
@@ -1277,6 +1282,7 @@ void vm_system_call(int code)
 		};
 		if (SDL_ShowMessageBox(&mbox, &result)) {
 			WARNING("Error displaying message box");
+
 		}
 		free(utf);
 		if (result == 1) {
