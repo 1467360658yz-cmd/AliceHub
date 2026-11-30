@@ -306,8 +306,12 @@ int sact_Effect(int type, int time, possibly_unused int key)
 	if (!effect_init(type))
 		return 0;
 	scene_render();
+	scene_is_dirty = false;
 	if (time <= 0) {
 		effect_fini();
+		gfx_clear_frame_presented();
+		gfx_swap();
+		gfx_mark_frame_presented();
 		return 1;
 	}
 
@@ -324,6 +328,9 @@ int sact_Effect(int type, int time, possibly_unused int key)
 	}
 
 	effect_fini();
+	gfx_clear_frame_presented();
+	gfx_swap();
+	gfx_mark_frame_presented();
 	return 1;
 }
 
@@ -1210,14 +1217,24 @@ int sact_TRANS_Begin(int type)
 int sact_TRANS_Update(float rate)
 {
 	sprite_call_plugins();
-	if (scene_is_dirty)
+	if (scene_is_dirty) {
 		scene_render();
+		scene_is_dirty = false;
+	}
 	return effect_update(rate);
 }
 
 int sact_TRANS_End(void)
 {
-	return effect_fini();
+	int r = effect_fini();
+	if (scene_is_dirty) {
+		scene_render();
+		scene_is_dirty = false;
+	}
+	gfx_clear_frame_presented();
+	gfx_swap();
+	gfx_mark_frame_presented();
+	return r;
 }
 
 bool sact_VIEW_SetMode(int mode)

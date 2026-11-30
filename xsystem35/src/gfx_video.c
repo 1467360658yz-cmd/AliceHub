@@ -360,6 +360,8 @@ void gfx_Remove(void) {
 	main_surface = NULL;
 	gfx_renderer = NULL;
 	gfx_window = NULL;
+	view_w = 0;
+	view_h = 0;
 	gfx_integer_scaling = gfx_fullscreen = false;
 #endif
 }

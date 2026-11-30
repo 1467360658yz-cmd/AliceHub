@@ -310,12 +310,13 @@ static void define_sprite(struct parts_flash *f, struct swf_tag_define_sprite *t
 
 bool parts_flash_seek(struct parts_flash *f, int frame)
 {
-	if (!f->swf || f->current_frame == frame)
+	if (!f->swf || frame < 0 || f->current_frame == frame)
 		return false;
 
 	if (f->current_frame > frame) {
 		f->current_frame = 0;
 		f->tag = f->swf->tags;
+		f->has_ended = false;
 		clear_display_list(f);
 	}
 
@@ -333,6 +334,10 @@ bool parts_flash_seek(struct parts_flash *f, int frame)
 			break;
 		case TAG_SHOW_FRAME:
 			f->current_frame++;
+			if (f->has_ended) {
+				f->tag = t->next;
+				return true;
+			}
 			break;
 		case TAG_DEFINE_BITS_LOSSLESS:
 		case TAG_DEFINE_BITS_LOSSLESS2:
@@ -348,9 +353,15 @@ bool parts_flash_seek(struct parts_flash *f, int frame)
 			define_sound(f, (struct swf_tag_define_sound*)t);
 			break;
 		case TAG_DO_ACTION:
-			if ((seek_frame = do_action(f, (struct swf_tag_do_action*)t)) >= 0)
+			if ((seek_frame = do_action(f, (struct swf_tag_do_action*)t)) >= 0) {
+				int target = max(1, seek_frame);
+				if (target == f->current_frame) {
+					f->tag = t->next;
+					return true;
+				}
 				// XXX: ensure one frame is rendered when seeking to start
-				return parts_flash_seek(f, max(1, seek_frame));
+				return parts_flash_seek(f, target);
+			}
 			break;
 		case TAG_PLACE_OBJECT2:
 		case TAG_PLACE_OBJECT3:
@@ -409,9 +420,13 @@ bool PE_IsPartsFlashEnd(int parts_no, int state)
 	if (!parts_state_valid(--state))
 		return false;
 
-	struct parts *parts = parts_get(parts_no);
-	struct parts_flash *f = parts_get_flash(parts, state);
-	return f->swf && f->current_frame == f->swf->frame_count;
+	struct parts *parts = parts_try_get(parts_no);
+	if (!parts || parts->states[state].type != PARTS_FLASH)
+		return true;
+	struct parts_flash *f = &parts->states[state].flash;
+	if (!f->swf)
+		return true;
+	return f->has_ended || f->current_frame >= f->swf->frame_count;
 }
 
 int PE_GetPartsFlashCurrentFrameNumber(int parts_no, int state)
@@ -419,9 +434,10 @@ int PE_GetPartsFlashCurrentFrameNumber(int parts_no, int state)
 	if (!parts_state_valid(--state))
 		return 0;
 
-	struct parts *parts = parts_get(parts_no);
-	struct parts_flash *f = parts_get_flash(parts, state);
-	return f->current_frame;
+	struct parts *parts = parts_try_get(parts_no);
+	if (!parts || parts->states[state].type != PARTS_FLASH)
+		return 0;
+	return parts->states[state].flash.current_frame;
 }
 
 bool PE_BackPartsFlashBeginFrame(int parts_no, int state)
@@ -485,11 +501,15 @@ bool PE_StartPartsFlash(int parts_no, int state)
 	if (!parts_state_valid(--state))
 		return false;
 
-	struct parts *parts = parts_get(parts_no);
-	struct parts_flash *f = parts_get_flash(parts, state);
+	struct parts *parts = parts_try_get(parts_no);
+	if (!parts || parts->states[state].type != PARTS_FLASH)
+		return false;
+	struct parts_flash *f = &parts->states[state].flash;
 	if (!f->swf)
 		return false;
 	f->stopped = false;
+	if (f->current_frame < f->swf->frame_count)
+		f->has_ended = false;
 	return true;
 }
 
@@ -498,10 +518,14 @@ bool PE_GoFramePartsFlash(int parts_no, int frame_no, int state)
 	if (!parts_state_valid(--state))
 		return false;
 
-	struct parts *parts = parts_get(parts_no);
-	struct parts_flash *f = parts_get_flash(parts, state);
+	struct parts *parts = parts_try_get(parts_no);
+	if (!parts || parts->states[state].type != PARTS_FLASH)
+		return false;
+	struct parts_flash *f = &parts->states[state].flash;
 	if (!f->swf)
 		return false;
+	if (frame_no < f->swf->frame_count)
+		f->has_ended = false;
 	if (parts_flash_seek(f, frame_no))
 		parts_dirty(parts);
 	f->elapsed = 0;
@@ -513,8 +537,10 @@ int PE_GetPartsFlashEndFrame(int parts_no, int state)
 	if (!parts_state_valid(--state))
 		return 0;
 
-	struct parts *parts = parts_get(parts_no);
-	struct parts_flash *f = parts_get_flash(parts, state);
+	struct parts *parts = parts_try_get(parts_no);
+	if (!parts || parts->states[state].type != PARTS_FLASH)
+		return 0;
+	struct parts_flash *f = &parts->states[state].flash;
 	if (!f->swf)
 		return 0;
 	return f->swf->frame_count;
