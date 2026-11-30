@@ -17,7 +17,7 @@ final class SaveSync {
         var skipped = 0
     }
     enum Failure: LocalizedError {
-        case folderUnavailable, folderNotWritable, unsafePath, unreadableCloudFile, targetChanged, renameConflict, noSavesToExport, invalidBackupArchive
+        case folderUnavailable, folderNotWritable, unsafePath, unreadableCloudFile, targetChanged, renameConflict, noSavesToExport, invalidBackupArchive, notAllSavesBackup
         var errorDescription: String? {
             switch self {
             case .folderUnavailable: return hubText("无法访问同步文件夹，请在设置中重新选择。")
@@ -28,6 +28,7 @@ final class SaveSync {
             case .renameConflict: return hubText("同步文件夹中的存档不同或已有同名文件，未重命名。")
             case .noSavesToExport: return hubText("暂无可导出的存档。")
             case .invalidBackupArchive: return hubText("压缩包中未找到有效存档文件。")
+            case .notAllSavesBackup: return hubText("此压缩包不是“导出全部存档”生成的备份（单款游戏存档请在对应游戏的“存档管理”中导入）。")
             }
         }
     }
@@ -736,6 +737,14 @@ enum SaveSyncFolder {
         let gameCount: Int
     }
 
+    private struct AllSavesArchiveManifest: Codable {
+        let version: Int
+        let kind: String
+    }
+
+    static let allSavesManifestEntryName = ".alicehub-saves-backup.json"
+    static let maxAllSavesArchiveBytes = 128 * 1024 * 1024
+
     private static func validateRelativeSegments(_ raw: String) -> [String]? {
         let normalized = raw.replacingOccurrences(of: "\\", with: "/")
         guard !normalized.hasPrefix("/") else { return nil }
@@ -783,16 +792,25 @@ enum SaveSyncFolder {
         try visit(saves, [])
         guard !entries.isEmpty else { throw SaveSync.Failure.noSavesToExport }
 
+        let manifestData = try JSONEncoder().encode(AllSavesArchiveManifest(version: 1, kind: "all-saves"))
+        var archiveEntries = [SaveZip.Entry(name: allSavesManifestEntryName, data: manifestData, modified: Date())]
+        archiveEntries.append(contentsOf: entries)
+
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         let zipURL = destination ?? files.temporaryDirectory.appendingPathComponent("AliceHub-Saves-\(formatter.string(from: Date())).zip")
-        try SaveZip.write(entries, to: zipURL)
+        try SaveZip.write(archiveEntries, to: zipURL)
         return ArchiveSummary(url: zipURL, fileCount: entries.count, gameCount: games.count)
     }
 
     /// Imports an all-games saves ZIP into Documents/Saves, backing up each existing game
     /// via SaveManager before overwriting any files.
-    static func importAllSavesZip(from archiveURL: URL, documents: URL? = nil, support: URL? = nil) throws -> ArchiveSummary {
+    static func importAllSavesZip(
+        from archiveURL: URL,
+        documents: URL? = nil,
+        support: URL? = nil,
+        maxArchiveBytes: Int = SaveSyncFolder.maxAllSavesArchiveBytes
+    ) throws -> ArchiveSummary {
         let access = archiveURL.startAccessingSecurityScopedResource()
         defer { if access { archiveURL.stopAccessingSecurityScopedResource() } }
 
@@ -802,14 +820,29 @@ enum SaveSyncFolder {
         var coordError: NSError?
         var readResult: Result<[SaveZip.Entry], Error> = .failure(SaveZip.Failure.invalidArchive)
         NSFileCoordinator().coordinate(readingItemAt: archiveURL, options: [], error: &coordError) { coordinatedURL in
-            readResult = Result { try SaveZip.read(coordinatedURL) }
+            readResult = Result {
+                let fileSize = (try? coordinatedURL.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+                    ?? (try? files.attributesOfItem(atPath: coordinatedURL.path)[.size] as? NSNumber)?.intValue
+                guard let fileSize, fileSize <= maxArchiveBytes else {
+                    throw SaveZip.Failure.unsupportedArchive
+                }
+                return try SaveZip.read(coordinatedURL)
+            }
         }
         if let coordError { throw coordError }
         let entries = try readResult.get()
 
+        var hasValidManifest = false
         var grouped: [String: [(parts: [String], entry: SaveZip.Entry)]] = [:]
         for entry in entries {
             guard !entry.name.hasSuffix("/") else { continue }
+            if entry.name == allSavesManifestEntryName {
+                if let manifest = try? JSONDecoder().decode(AllSavesArchiveManifest.self, from: entry.data),
+                   manifest.version == 1, manifest.kind == "all-saves" {
+                    hasValidManifest = true
+                }
+                continue
+            }
             guard let parts = validateRelativeSegments(entry.name) else {
                 // Ignore harmless metadata directories like __MACOSX or dotfiles; reject traversal.
                 let normalized = entry.name.replacingOccurrences(of: "\\", with: "/")
@@ -821,6 +854,7 @@ enum SaveSyncFolder {
             }
             grouped[parts[0], default: []].append((Array(parts.dropFirst()), entry))
         }
+        guard hasValidManifest else { throw SaveSync.Failure.notAllSavesBackup }
         guard !grouped.isEmpty else { throw SaveSync.Failure.invalidBackupArchive }
 
         try files.createDirectory(at: saves, withIntermediateDirectories: true)

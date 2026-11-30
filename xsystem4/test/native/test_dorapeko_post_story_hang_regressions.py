@@ -162,6 +162,8 @@ static int do_action(struct parts_flash *f, struct swf_tag_do_action *tag) {
     return seek_frame;
 }
 '''
+            + extract_function("xsystem4/src/parts/flash.c", "static bool parts_flash_seek_internal(")
+            + "\n"
             + extract_function("xsystem4/src/parts/flash.c", "bool parts_flash_seek(")
             + "\n"
             + extract_function("xsystem4/src/parts/flash.c", "bool parts_flash_update(")
@@ -210,15 +212,22 @@ int main(void) {
     *f = (struct parts_flash){ .swf = &swf1, .tag = swf1.tags };
     assert(parts_flash_seek(f, 1) == true);
     assert(f->current_frame == 1 && !PE_IsPartsFlashEnd(500001, 1));
-    // Overshoot seek (delta_frame=3 -> target frame 4) stops at frame 2 on ACTION_STOP.
-    assert(parts_flash_seek(f, 4) == true);
+    // Playback update with overshoot (delta_frame=3 -> target frame 4) stops at frame 2 on ACTION_STOP.
+    assert(parts_flash_update(f, 50) == true);
     assert(f->current_frame == 2 && f->has_ended);
     assert(PE_IsPartsFlashEnd(500001, 1) == true);
     assert(parts_flash_update(f, 50) == false);
 
-    // 4. Rewinding via PE_GoFramePartsFlash clears has_ended and resumes playback.
+    // 4. Explicit jump (PE_GoFramePartsFlash / PE_StepPartsFlashFinalFrame / save restore) reaches target past ACTION_STOP
+    //    without leaving an earlier frame's ACTION_STOP stuck on the destination frame.
     assert(PE_GoFramePartsFlash(500001, 1, 1) == true);
     assert(f->current_frame == 1 && !f->has_ended && !PE_IsPartsFlashEnd(500001, 1));
+    assert(parts_flash_seek(f, 4) == true);
+    assert(f->current_frame == 4 && !f->has_ended && !PE_IsPartsFlashEnd(500001, 1));
+    assert(parts_flash_seek(f, 2) == true);
+    assert(f->current_frame == 2 && f->has_ended && PE_IsPartsFlashEnd(500001, 1));
+    assert(PE_GoFramePartsFlash(500001, 1, 1) == true);
+    assert(f->current_frame == 1 && !f->has_ended);
 
     // 5. Self-seeking ACTION_GOTO_FRAME(0 -> max(1,0)=1) on frame 1 advances past TAG_DO_ACTION without stalling.
     struct swf_action_goto_frame a_goto0 = { .base = { .code = ACTION_GOTO_FRAME, .next = &a_end }, .frame = 0 };

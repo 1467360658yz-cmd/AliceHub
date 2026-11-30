@@ -308,7 +308,7 @@ static void define_sprite(struct parts_flash *f, struct swf_tag_define_sprite *t
 	slot->value = obj;
 }
 
-bool parts_flash_seek(struct parts_flash *f, int frame)
+static bool parts_flash_seek_internal(struct parts_flash *f, int frame, bool stop_on_action_stop)
 {
 	if (!f->swf || frame < 0 || f->current_frame == frame)
 		return false;
@@ -335,8 +335,12 @@ bool parts_flash_seek(struct parts_flash *f, int frame)
 		case TAG_SHOW_FRAME:
 			f->current_frame++;
 			if (f->has_ended) {
-				f->tag = t->next;
-				return true;
+				if (stop_on_action_stop) {
+					f->tag = t->next;
+					return true;
+				}
+				if (f->current_frame < frame)
+					f->has_ended = false;
 			}
 			break;
 		case TAG_DEFINE_BITS_LOSSLESS:
@@ -360,7 +364,7 @@ bool parts_flash_seek(struct parts_flash *f, int frame)
 					return true;
 				}
 				// XXX: ensure one frame is rendered when seeking to start
-				return parts_flash_seek(f, target);
+				return parts_flash_seek_internal(f, target, stop_on_action_stop);
 			}
 			break;
 		case TAG_PLACE_OBJECT2:
@@ -381,6 +385,11 @@ bool parts_flash_seek(struct parts_flash *f, int frame)
 	return true;
 }
 
+bool parts_flash_seek(struct parts_flash *f, int frame)
+{
+	return parts_flash_seek_internal(f, frame, false);
+}
+
 bool parts_flash_update(struct parts_flash *f, int passed_time)
 {
 	if (!f->swf || f->has_ended || f->stopped)
@@ -390,7 +399,7 @@ bool parts_flash_update(struct parts_flash *f, int passed_time)
 	if (!delta_frame)
 		return false;
 	f->elapsed -= muldiv(delta_frame, 256000, f->swf->frame_rate);
-	return parts_flash_seek(f, f->current_frame + delta_frame);
+	return parts_flash_seek_internal(f, f->current_frame + delta_frame, true);
 }
 
 bool PE_ExistsFlashFile(struct string *flash_filename)

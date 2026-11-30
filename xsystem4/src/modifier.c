@@ -287,7 +287,44 @@ static void cjson_set_per_game_scale(cJSON *root, const char *map_key, const cha
 	if (pct != default_pct)
 		cJSON_AddNumberToObject(map, game_key, pct);
 }
-static char *g_pending_action_json = NULL;
+#define MOD_PENDING_ACTION_CAP 16
+static char *g_pending_actions[MOD_PENDING_ACTION_CAP];
+static int g_pending_action_head = 0;
+static int g_pending_action_count = 0;
+
+static void modifier_enqueue_action_locked(char *owned_json)
+{
+	if (!owned_json)
+		return;
+	if (g_pending_action_count >= MOD_PENDING_ACTION_CAP) {
+		free(g_pending_actions[g_pending_action_head]);
+		g_pending_actions[g_pending_action_head] = NULL;
+		g_pending_action_head = (g_pending_action_head + 1) % MOD_PENDING_ACTION_CAP;
+		g_pending_action_count--;
+	}
+	int tail = (g_pending_action_head + g_pending_action_count) % MOD_PENDING_ACTION_CAP;
+	g_pending_actions[tail] = owned_json;
+	g_pending_action_count++;
+}
+
+static char *modifier_dequeue_action_locked(void)
+{
+	if (g_pending_action_count <= 0)
+		return NULL;
+	char *item = g_pending_actions[g_pending_action_head];
+	g_pending_actions[g_pending_action_head] = NULL;
+	g_pending_action_head = (g_pending_action_head + 1) % MOD_PENDING_ACTION_CAP;
+	g_pending_action_count--;
+	return item;
+}
+
+static void modifier_clear_actions_locked(void)
+{
+	while (g_pending_action_count > 0)
+		free(modifier_dequeue_action_locked());
+	g_pending_action_head = 0;
+}
+
 static char *g_cached_live_state_json = NULL;
 static char *g_modifier_config_path = NULL;
 static uint32_t g_live_state_req_seq = 0;
@@ -6063,7 +6100,7 @@ static void vm_ev_populate_live_state_json(cJSON *root)
 #define SR_G_GSAVE_SJIS   "\x82\x66\x82\x72\x82\x60\x82\x75\x82\x64"
 #define SR_G_GSAVE_GBK    "\xa3\xc7\xa3\xd3\xa3\xc1\xa3\xd6\xa3\xc5"
 #define SR_FN_SAVE_GLOBAL_SJIS "\x8b\xa4\x92\xca\x95\xcf\x90\x94_\x83Z\x81[\x83u"
-#define SR_FN_CLEAR_FLAG_SJIS  "\x83N\x83\x8a\x83A\x83t\x83\x89\x83O"
+#define SR_FN_CLEAR_FLAG_SJIS  "\x83N\x83\x8a\x83\x41\x83t\x83\x89\x83O"
 
 static struct ain *s_sr_inspected_ain = NULL;
 static bool s_sr_compatible = false;
@@ -7361,8 +7398,7 @@ void modifier_end_session(void)
 	g_vm_ready_cached = false;
 	free(g_cached_live_state_json);
 	g_cached_live_state_json = NULL;
-	free(g_pending_action_json);
-	g_pending_action_json = NULL;
+	modifier_clear_actions_locked();
 	g_live_state_req_seq = 0;
 	g_live_state_built_seq = 0;
 	g_has_ui_scale_init = false;
@@ -9203,8 +9239,7 @@ void modifier_on_frame(void)
 						size_t rd = fread(abuf, 1, (size_t)sz, afp);
 						abuf[rd] = '\0';
 						pthread_mutex_lock(&g_mod_mutex);
-						free(g_pending_action_json);
-						g_pending_action_json = abuf;
+						modifier_enqueue_action_locked(abuf);
 						pthread_mutex_unlock(&g_mod_mutex);
 					}
 				}
@@ -9216,17 +9251,16 @@ void modifier_on_frame(void)
 #endif
 
 	if (!game_rance10) {
-		char *pending = NULL;
-		pthread_mutex_lock(&g_mod_mutex);
-		pending = g_pending_action_json;
-		g_pending_action_json = NULL;
-		pthread_mutex_unlock(&g_mod_mutex);
-
 		bool action_applied = false;
 		bool refresh_r02_hud = false;
 		bool refresh_r08_cards = false;
 		int refresh_r09_hud = 0;
-		if (pending) {
+		for (;;) {
+			pthread_mutex_lock(&g_mod_mutex);
+			char *pending = modifier_dequeue_action_locked();
+			pthread_mutex_unlock(&g_mod_mutex);
+			if (!pending)
+				break;
 			if (game_dohnadohna) {
 				vm_execute_dohna_action(pending);
 				action_applied = true;
@@ -9240,16 +9274,16 @@ void modifier_on_frame(void)
 				vm_execute_r01_action(pending);
 				action_applied = true;
 			} else if (game_rance02) {
-				refresh_r02_hud = vm_execute_r02_action(pending);
+				refresh_r02_hud |= vm_execute_r02_action(pending);
 				action_applied = true;
 			} else if (game_rance03) {
 				vm_execute_r03_action(pending);
 				action_applied = true;
 			} else if (game_rance8) {
-				refresh_r08_cards = vm_execute_r08_action(pending);
+				refresh_r08_cards |= vm_execute_r08_action(pending);
 				action_applied = true;
 			} else if (game_rance9) {
-				refresh_r09_hud = vm_execute_r09_action(pending);
+				refresh_r09_hud |= vm_execute_r09_action(pending);
 				action_applied = true;
 			} else if (ex_is_active_extra_game()) {
 				vm_ex_execute_action(pending);
@@ -9384,8 +9418,6 @@ void modifier_on_frame(void)
 	vm_ensure_card_org_fallback_proc();
 
 	pthread_mutex_lock(&g_mod_mutex);
-	char *pending = g_pending_action_json;
-	g_pending_action_json = NULL;
 	int pending_lock_sm = -1;
 	if (s_game_config_ready) {
 		pending_lock_sm = g_pending_lock_streamer_mode;
@@ -9407,7 +9439,12 @@ void modifier_on_frame(void)
 		persist_modifier_config_from_native(cur_mask);
 		did_streamer_sync = true;
 	}
-	if (pending) {
+	for (;;) {
+		pthread_mutex_lock(&g_mod_mutex);
+		char *pending = modifier_dequeue_action_locked();
+		pthread_mutex_unlock(&g_mod_mutex);
+		if (!pending)
+			break;
 		vm_execute_pending_action(pending);
 		free(pending);
 		did_streamer_sync = true;
@@ -9684,9 +9721,11 @@ void modifier_api_apply_live_action(const char *action_json)
 {
 	if (!action_json)
 		return;
+	char *copy = strdup(action_json);
+	if (!copy)
+		return;
 	pthread_mutex_lock(&g_mod_mutex);
-	free(g_pending_action_json);
-	g_pending_action_json = strdup(action_json);
+	modifier_enqueue_action_locked(copy);
 	pthread_mutex_unlock(&g_mod_mutex);
 }
 

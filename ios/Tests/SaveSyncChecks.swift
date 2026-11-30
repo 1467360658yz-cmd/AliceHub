@@ -369,9 +369,27 @@ struct SaveSyncChecks {
         let srBackups = try SaveManager(game: "SengokuRance", documents: zipImportDocs, support: zipImportSupport) { _, _ in }.backups()
         check(!srBackups.isEmpty)
 
-        // Malicious traversal archive is rejected without writing outside Saves.
+        // Oversized archive is rejected before loading into memory.
+        do {
+            _ = try SaveSyncFolder.importAllSavesZip(from: allZip, documents: zipImportDocs, support: zipImportSupport, maxArchiveBytes: 32)
+            preconditionFailure("oversized archive must be rejected before reading")
+        } catch SaveZip.Failure.unsupportedArchive {}
+
+        // Single-game SaveData export (no all-saves manifest) must be rejected without writing Saves/SaveData.
+        let singleGameZip = root.appendingPathComponent("single-game.zip")
+        try SaveZip.write([SaveZip.Entry(name: "SaveData/GlobalSave.asd", data: Data("single".utf8))], to: singleGameZip)
+        do {
+            _ = try SaveSyncFolder.importAllSavesZip(from: singleGameZip, documents: zipImportDocs, support: zipImportSupport)
+            preconditionFailure("single-game export must be rejected by importAllSavesZip")
+        } catch SaveSync.Failure.notAllSavesBackup {}
+        check(!files.fileExists(atPath: zipImportDocs.appendingPathComponent("Saves/SaveData").path))
+
+        // Malicious traversal archive (even with valid manifest) is rejected without writing outside Saves.
         let evilZip = root.appendingPathComponent("evil.zip")
-        try SaveZip.write([SaveZip.Entry(name: "GameA/../../pwned.sav", data: Data("bad".utf8))], to: evilZip)
+        try SaveZip.write([
+            SaveZip.Entry(name: SaveSyncFolder.allSavesManifestEntryName, data: Data("{\"version\":1,\"kind\":\"all-saves\"}".utf8)),
+            SaveZip.Entry(name: "GameA/../../pwned.sav", data: Data("bad".utf8)),
+        ], to: evilZip)
         do {
             _ = try SaveSyncFolder.importAllSavesZip(from: evilZip, documents: zipImportDocs, support: zipImportSupport)
             preconditionFailure("traversal archive must be rejected")

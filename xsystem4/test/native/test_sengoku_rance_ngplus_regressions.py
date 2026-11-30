@@ -307,5 +307,65 @@ int main(void) {
         self.assertEqual(compile_and_run_c(harness), "OK")
 
 
+    def test_live_action_queue_preserves_multiple_actions_in_one_pause(self):
+        harness = (
+            r'''
+#define _POSIX_C_SOURCE 200809L
+#include <assert.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static pthread_mutex_t g_mod_mutex = PTHREAD_MUTEX_INITIALIZER;
+#define MOD_PENDING_ACTION_CAP 16
+static char *g_pending_actions[MOD_PENDING_ACTION_CAP];
+static int g_pending_action_head = 0;
+static int g_pending_action_count = 0;
+'''
+            + extract_function("xsystem4/src/modifier.c", "static void modifier_enqueue_action_locked(")
+            + "\n"
+            + extract_function("xsystem4/src/modifier.c", "static char *modifier_dequeue_action_locked(")
+            + "\n"
+            + extract_function("xsystem4/src/modifier.c", "static void modifier_clear_actions_locked(")
+            + "\n"
+            + extract_function("xsystem4/src/modifier.c", "void modifier_api_apply_live_action(")
+            + r'''
+int main(void) {
+    // Confirming both Sengoku unlocks in one pause menu must preserve and drain both in FIFO order.
+    modifier_api_apply_live_action("{\"srUnlockNgPlus\":true}");
+    modifier_api_apply_live_action("{\"srUnlockGallery\":true}");
+
+    char *first = modifier_dequeue_action_locked();
+    char *second = modifier_dequeue_action_locked();
+    char *third = modifier_dequeue_action_locked();
+    assert(first && !strcmp(first, "{\"srUnlockNgPlus\":true}"));
+    assert(second && !strcmp(second, "{\"srUnlockGallery\":true}"));
+    assert(third == NULL);
+    free(first);
+    free(second);
+
+    // Overflow drops oldest without leaking and retains newest entries.
+    for (int i = 0; i < 20; i++) {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "{\"seq\":%d}", i);
+        modifier_api_apply_live_action(buf);
+    }
+    assert(g_pending_action_count == MOD_PENDING_ACTION_CAP);
+    char *oldest = modifier_dequeue_action_locked();
+    assert(oldest && !strcmp(oldest, "{\"seq\":4}"));
+    free(oldest);
+    modifier_clear_actions_locked();
+    assert(g_pending_action_count == 0);
+
+    puts("OK");
+    return 0;
+}
+'''
+        )
+        self.assertEqual(compile_and_run_c(harness), "OK")
+
+
 if __name__ == "__main__":
     unittest.main()
