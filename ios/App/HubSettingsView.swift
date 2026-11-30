@@ -14,6 +14,10 @@ struct HubSettingsView: View {
     @State private var onlineDisclaimer = false
     @State private var gamepad = false
     @State private var choosingSyncFolder = false
+    @State private var importingAllSaves = false
+    @State private var confirmImportAllSaves = false
+    @State private var exportedSavesArchive: ExportedSavesArchive?
+    @State private var pendingExportedArchiveURL: URL?
     @State private var syncFolder = SaveSyncFolder.displayName
     @State private var syncing = false
     @State private var syncMessage: String?
@@ -89,10 +93,16 @@ struct HubSettingsView: View {
                             HubActionLabel(title: "选择同步文件夹", symbol: "icloud")
                         }.buttonStyle(.plain).disabled(syncing)
                     }
+                    Button { exportAllSaves() } label: {
+                        HubActionLabel(title: "导出全部存档 (ZIP)", symbol: "square.and.arrow.up", navigates: false)
+                    }.buttonStyle(.plain).disabled(syncing)
+                    Button { confirmImportAllSaves = true } label: {
+                        HubActionLabel(title: "导入全部存档 (ZIP)", symbol: "square.and.arrow.down", navigates: false)
+                    }.buttonStyle(.plain).disabled(syncing)
                 } header: {
                     Text("存档同步")
                 } footer: {
-                    Text("在“文件”中选择一个文件夹（例如 iCloud 云盘）。启动游戏前双向同步；手动同步、切到后台和退出游戏时只上传。两边都有不同修改时保留两份，覆盖本机存档前会自动备份。删除操作不会同步。")
+                    Text("在“文件”中进入或新建一个子文件夹后再点“打开”（不可直接选根目录）。启动游戏前双向同步；手动同步、切到后台和退出游戏时只上传。两边都有不同修改时保留两份，覆盖本机存档前会自动备份。若因 LiveContainer 或签名限制无法选文件夹，请开启 Fix File Picker、改用个人账号直接自签，或使用上方 ZIP 导出/导入与“文件 → 我的 iPhone → AliceHub → Saves”。")
                 }.listRowBackground(HubTheme.surface)
                 Section("工具") {
                     NavigationLink { HubCacheView(games: games, busy: $clearingCache) } label: {
@@ -114,15 +124,39 @@ struct HubSettingsView: View {
             .listStyle(.insetGrouped).modifier(HubListStyle())
             .navigationTitle(localized("设置")).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.disabled(clearingCache) } }
+            .fileImporter(isPresented: $importingAllSaves, allowedContentTypes: [.zip], allowsMultipleSelection: false) { result in
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else { return }
+                    importAllSaves(from: url)
+                case .failure(let error):
+                    syncMessage = error.localizedDescription
+                }
+            }
         }.navigationViewStyle(.stack).modifier(HubAppearanceModifier())
             .interactiveDismissDisabled(clearingCache)
             .sheet(isPresented: $gamepad) { GamepadEditor(game: nil).modifier(HubAppearanceModifier()) }
-            .sheet(isPresented: $choosingSyncFolder) {
-                SyncFolderPicker { url in
-                    choosingSyncFolder = false
-                    guard let url else { return }
+            .fileImporter(isPresented: $choosingSyncFolder, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else { return }
                     syncNow(picking: url)
+                case .failure(let error):
+                    syncMessage = error.localizedDescription
                 }
+            }
+            .sheet(item: $exportedSavesArchive, onDismiss: cleanupExportedArchive) { archive in
+                SaveArchiveExporter(url: archive.url) {
+                    exportedSavesArchive = nil
+                }
+            }
+            .alert("导入全部存档 (ZIP)", isPresented: $confirmImportAllSaves) {
+                Button("取消", role: .cancel) {}
+                Button("继续导入") {
+                    DispatchQueue.main.async { importingAllSaves = true }
+                }
+            } message: {
+                Text("将从 ZIP 压缩包恢复多款游戏的存档。覆盖已存在的游戏存档前会自动备份。")
             }
             .alert("免责声明与使用条款", isPresented: $onlineDisclaimer) {
                 Button("取消", role: .cancel) {}
@@ -134,12 +168,27 @@ struct HubSettingsView: View {
     }
 
     private func syncNow(picking folder: URL? = nil) {
+        let capturedBookmark: Data?
+        if let folder {
+            do {
+                capturedBookmark = try SaveSyncFolder.captureBookmark(for: folder)
+            } catch {
+                syncMessage = error.localizedDescription
+                return
+            }
+        } else {
+            capturedBookmark = nil
+        }
         syncing = true
         SaveSyncFolder.enqueue {
             let message: String
             do {
-                if let folder { try SaveSyncFolder.set(folder) }
-                let summary = try SaveSyncFolder.syncAll()
+                let summary: SaveSync.Summary?
+                if let capturedBookmark {
+                    summary = try SaveSyncFolder.replaceAndSyncAll(withBookmark: capturedBookmark)
+                } else {
+                    summary = try SaveSyncFolder.syncAll()
+                }
                 message = summary.map {
                     hubText("同步完成：上传 %lld 个文件。", $0.pushed)
                         + ($0.conflicts > 0 ? "\n" + hubText("%lld 个文件两边都有不同修改，已保持不变。", $0.conflicts) : "")
@@ -154,22 +203,81 @@ struct HubSettingsView: View {
             }
         }
     }
+
+    private func exportAllSaves() {
+        syncing = true
+        SaveSyncFolder.enqueue {
+            do {
+                let summary = try SaveSyncFolder.exportAllSavesZip()
+                guard let url = summary.url else { throw SaveSync.Failure.noSavesToExport }
+                DispatchQueue.main.async {
+                    syncing = false
+                    pendingExportedArchiveURL = url
+                    exportedSavesArchive = ExportedSavesArchive(url: url)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    syncing = false
+                    syncMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func importAllSaves(from url: URL) {
+        syncing = true
+        let access = url.startAccessingSecurityScopedResource()
+        SaveSyncFolder.enqueue {
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            let message: String
+            do {
+                let summary = try SaveSyncFolder.importAllSavesZip(from: url)
+                message = hubText("已导入 %lld 款游戏的 %lld 个存档文件。", summary.gameCount, summary.fileCount)
+            } catch {
+                message = error.localizedDescription
+            }
+            DispatchQueue.main.async {
+                syncing = false
+                syncMessage = message
+            }
+        }
+    }
+
+    private func cleanupExportedArchive() {
+        if let url = pendingExportedArchiveURL {
+            try? FileManager.default.removeItem(at: url)
+            pendingExportedArchiveURL = nil
+        }
+    }
 }
 
-struct SyncFolderPicker: UIViewControllerRepresentable {
-    let picked: (URL?) -> Void
-    func makeCoordinator() -> Coordinator { Coordinator(picked: picked) }
+private struct ExportedSavesArchive: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+private struct SaveArchiveExporter: UIViewControllerRepresentable {
+    let url: URL
+    let done: () -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(url: url, done: done) }
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder])
+        let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
         picker.delegate = context.coordinator
         return picker
     }
     func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let picked: (URL?) -> Void
-        init(picked: @escaping (URL?) -> Void) { self.picked = picked }
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { picked(urls.first) }
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { picked(nil) }
+        let url: URL
+        let done: () -> Void
+        init(url: URL, done: @escaping () -> Void) { self.url = url; self.done = done }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            try? FileManager.default.removeItem(at: url)
+            done()
+        }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            try? FileManager.default.removeItem(at: url)
+            done()
+        }
     }
 }
 

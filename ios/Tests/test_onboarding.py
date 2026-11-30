@@ -91,11 +91,20 @@ class OnboardingChecks(unittest.TestCase):
 
     def test_onboarding_uses_transactional_sync_replace_and_conflict_notice(self):
         view_swift = (APP / "OnboardingView.swift").read_text(encoding="utf-8")
+        settings_swift = (APP / "HubSettingsView.swift").read_text(encoding="utf-8")
         save_sync = (APP / "SaveSync.swift").read_text(encoding="utf-8")
         self.assertIn("SaveSyncFolder.replaceAndSyncAll(", view_swift)
+        self.assertIn("SaveSyncFolder.captureBookmark(", view_swift)
+        self.assertIn(".fileImporter(", view_swift)
+        self.assertIn("SaveSyncFolder.replaceAndSyncAll(", settings_swift)
+        self.assertIn("SaveSyncFolder.captureBookmark(", settings_swift)
+        self.assertIn(".fileImporter(", settings_swift)
+        self.assertIn("exportAllSavesZip(", settings_swift)
+        self.assertIn("importAllSavesZip(", settings_swift)
         self.assertIn("OnboardingSyncNotice.warning(", view_swift)
         self.assertIn("func replaceAndSyncAll(", save_sync)
         self.assertIn("restore(previous)", save_sync)
+        self.assertIn(".minimalBookmark", save_sync)
         # Keep scroll padding inside minHeight so fitting pages do not overflow vertically on small iPhones.
         self.assertLess(
             view_swift.index(".padding(.vertical, 20)"),

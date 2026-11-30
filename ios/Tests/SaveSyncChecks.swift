@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#endif
 
 @main
 struct SaveSyncChecks {
@@ -325,8 +328,64 @@ struct SaveSyncChecks {
         } catch SaveSync.Failure.unsafePath {}
         check(!SaveSyncFolder.isConfigured && SaveSyncFolder.displayName == nil)
 
+        // Synchronous bookmark capture + replaceAndSyncAll(withBookmark:) works cleanly.
+        let freshCloud = cloudRoot.appendingPathComponent("iCloud Drive/FreshSync")
+        try files.createDirectory(at: freshCloud, withIntermediateDirectories: true)
+        let captured = try SaveSyncFolder.captureBookmark(for: freshCloud)
+        _ = try SaveSyncFolder.replaceAndSyncAll(withBookmark: captured, documents: documents, support: support)
+        check(SaveSyncFolder.isConfigured && SaveSyncFolder.displayName == "FreshSync")
+
+        // Read-only sync folder fails fast with folderNotWritable and preserves previous configuration.
+        if geteuid() != 0 {
+            let readOnlyDir = cloudRoot.appendingPathComponent("iCloud Drive/ReadOnlySync")
+            try files.createDirectory(at: readOnlyDir, withIntermediateDirectories: true)
+            try files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: readOnlyDir.path)
+            defer { try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: readOnlyDir.path) }
+            let beforeRO = SaveSyncFolder.snapshot()
+            do {
+                _ = try SaveSyncFolder.replaceAndSyncAll(with: readOnlyDir, documents: documents, support: support)
+                preconditionFailure("read-only sync folder must be rejected")
+            } catch SaveSync.Failure.folderNotWritable {}
+            check(SaveSyncFolder.snapshot() == beforeRO && SaveSyncFolder.displayName == "FreshSync")
+        }
+
+        // All-saves ZIP export & import fallback round-trips multiple games, backs up existing saves, and blocks traversal.
+        let zipExportDocs = root.appendingPathComponent("zip-export-docs")
+        let zipImportDocs = root.appendingPathComponent("zip-import-docs")
+        let zipImportSupport = root.appendingPathComponent("zip-import-support")
+        try put(zipExportDocs, "Saves/SengokuRance/SaveData/Rance7_Sys.ASD", "sr-ng-plus", 40)
+        try put(zipExportDocs, "Saves/Rance10/GlobalSave.asd", "r10-global", 35)
+        try put(zipExportDocs, "Saves/Rance10/.hidden", "ignore-me", 35)
+        let exportedZip = root.appendingPathComponent("all-saves.zip")
+        let exportSummary = try SaveSyncFolder.exportAllSavesZip(documents: zipExportDocs, to: exportedZip)
+        check(exportSummary.gameCount == 2 && exportSummary.fileCount == 2 && exportSummary.url == exportedZip)
+
+        try put(zipImportDocs, "Saves/SengokuRance/SaveData/Rance7_Sys.ASD", "old-sr", 60)
+        let importSummary = try SaveSyncFolder.importAllSavesZip(from: exportedZip, documents: zipImportDocs, support: zipImportSupport)
+        check(importSummary.gameCount == 2 && importSummary.fileCount == 2)
+        check(get(zipImportDocs, "Saves/SengokuRance/SaveData/Rance7_Sys.ASD") == "sr-ng-plus")
+        check(get(zipImportDocs, "Saves/Rance10/GlobalSave.asd") == "r10-global")
+        check(get(zipImportDocs, "Saves/Rance10/.hidden") == nil)
+        let srBackups = try SaveManager(game: "SengokuRance", documents: zipImportDocs, support: zipImportSupport) { _, _ in }.backups()
+        check(!srBackups.isEmpty)
+
+        // Malicious traversal archive is rejected without writing outside Saves.
+        let evilZip = root.appendingPathComponent("evil.zip")
+        try SaveZip.write([SaveZip.Entry(name: "GameA/../../pwned.sav", data: Data("bad".utf8))], to: evilZip)
+        do {
+            _ = try SaveSyncFolder.importAllSavesZip(from: evilZip, documents: zipImportDocs, support: zipImportSupport)
+            preconditionFailure("traversal archive must be rejected")
+        } catch SaveSync.Failure.unsafePath {}
+
+        // Empty Saves directory throws noSavesToExport.
+        let emptyDocs = root.appendingPathComponent("empty-docs")
+        do {
+            _ = try SaveSyncFolder.exportAllSavesZip(documents: emptyDocs)
+            preconditionFailure("empty saves dir must throw noSavesToExport")
+        } catch SaveSync.Failure.noSavesToExport {}
+
         SaveSyncFolder.clear()
         check(!SaveSyncFolder.isConfigured)
-        print("PASS: pull/push, upload only, unchanged rewrite, restores, conflicts, hidden skip, backups, idempotence, placeholder safety, sync-all, symlink roots, /private paths, target/source rechecks, upload cancellation, transactional replace rollback")
+        print("PASS: pull/push, upload only, unchanged rewrite, restores, conflicts, hidden skip, backups, idempotence, placeholder safety, sync-all, symlink roots, /private paths, target/source rechecks, upload cancellation, transactional replace rollback, bookmark capture, read-only check, all-saves zip fallback")
     }
 }
