@@ -47,6 +47,7 @@ struct TouchControlItem: Identifiable, Equatable {
     let animation: TouchGestureAnimation
     let action: String
     let gesture: String
+    let hint: String?
     let emphasized: Bool
 
     init(
@@ -54,12 +55,14 @@ struct TouchControlItem: Identifiable, Equatable {
         animation: TouchGestureAnimation,
         action: String,
         gesture: String,
+        hint: String? = nil,
         emphasized: Bool = false
     ) {
         self.id = id
         self.animation = animation
         self.action = action
         self.gesture = gesture
+        self.hint = hint
         self.emphasized = emphasized
     }
 }
@@ -134,7 +137,8 @@ enum TouchControlsGuide {
                     id: "s4_long_press",
                     animation: .longPressSkip,
                     action: "快进",
-                    gesture: "长按 1 秒"
+                    gesture: "长按 1 秒",
+                    hint: "设置开启"
                 ),
                 TouchControlItem(
                     id: "s4_virtual_pad",
@@ -272,14 +276,27 @@ struct TouchControlsGuideView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
 
-                Text(LocalizedStringKey(item.gesture))
-                    .font(.caption.weight(item.emphasized ? .semibold : .medium))
-                    .foregroundColor(item.emphasized ? HubTheme.primaryChip : HubTheme.secondary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(item.emphasized ? HubTheme.primaryChipBackground : HubTheme.variant)
-                    .clipShape(Capsule())
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(LocalizedStringKey(item.gesture))
+                        .font(.caption.weight(item.emphasized ? .semibold : .medium))
+                        .foregroundColor(item.emphasized ? HubTheme.primaryChip : HubTheme.secondary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(item.emphasized ? HubTheme.primaryChipBackground : HubTheme.variant)
+                        .clipShape(Capsule())
+                        .lineLimit(1)
+
+                    if let hint = item.hint {
+                        Text(LocalizedStringKey(hint))
+                            .font(.caption2.weight(.medium))
+                            .foregroundColor(HubTheme.secondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(HubTheme.variant.opacity(0.75))
+                            .clipShape(Capsule())
+                            .lineLimit(1)
+                    }
+                }
             }
             .padding(.bottom, compact ? 2 : 4)
         }
@@ -303,7 +320,7 @@ struct TouchControlsGuideView: View {
     }
 
     private func pagerControls(count: Int, current: Int) -> some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 10) {
             Button {
                 guard current > 0 else { return }
                 withAnimation(.easeInOut(duration: 0.25)) {
@@ -313,15 +330,16 @@ struct TouchControlsGuideView: View {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(HubTheme.text)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 36, height: 36)
                     .background(HubTheme.variant)
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
             .opacity(current > 0 ? 1 : 0.28)
             .disabled(current <= 0)
+            .accessibilityLabel(localized("上一页"))
 
-            HStack(spacing: 6) {
+            HStack(spacing: 2) {
                 ForEach(0..<count, id: \.self) { idx in
                     let active = idx == current
                     Button {
@@ -333,8 +351,12 @@ struct TouchControlsGuideView: View {
                             .fill(active ? HubTheme.primary : HubTheme.secondary.opacity(0.32))
                             .frame(width: active ? 20 : 6, height: 6)
                             .animation(.easeInOut(duration: 0.22), value: current)
+                            .frame(minWidth: active ? 28 : 22, minHeight: 36)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(String(format: localized("第 %lld / %lld 页"), Int64(idx + 1), Int64(count)))
+                    .accessibilityAddTraits(active ? .isSelected : [])
                 }
             }
 
@@ -347,13 +369,14 @@ struct TouchControlsGuideView: View {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(HubTheme.text)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 36, height: 36)
                     .background(HubTheme.variant)
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
             .opacity(current < count - 1 ? 1 : 0.28)
             .disabled(current >= count - 1)
+            .accessibilityLabel(localized("下一页"))
         }
     }
 }

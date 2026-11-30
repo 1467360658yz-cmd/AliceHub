@@ -1066,6 +1066,9 @@
 "长按 1 秒" = "Hold 1s";
 "顶部手柄" = "Top Pad";
 "右上角 ×" = "Top-Right ×";
+"设置开启" = "In Settings";
+"下一页" = "Next Page";
+"第 %lld / %lld 页" = "Page %lld of %lld";
 "无法写入该文件夹（若是 LiveContainer 请开启 Fix File Picker 或直接个人自签；也可改用“导出/导入全部存档”）。" = "This folder is not writable. If using LiveContainer, enable Fix File Picker or sideload directly with a personal Apple ID, or use Export/Import All Saves (ZIP) below.";
 "暂无可导出的存档。" = "No saves available to export.";
 "压缩包中未找到有效存档文件。" = "No valid save files were found in the archive.";

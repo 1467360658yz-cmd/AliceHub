@@ -13,6 +13,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.ContextThemeWrapper
@@ -22,7 +23,9 @@ import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.animation.LinearInterpolator
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -272,7 +275,7 @@ object TouchControlsGuide {
                     ),
                     TouchControlMapping(
                         animation = TouchGestureAnimation.BLACK_EDGE_CTRL,
-                        action = t("Ctrl 快进", "Ctrl早送り", "Ctrl Skip"),
+                        action = t("显隐 Ctrl", "Ctrl切替", "Toggle Ctrl"),
                         gesture = t("点击黑边", "黒帯タップ", "Tap Edge")
                     ),
                     TouchControlMapping(
@@ -426,8 +429,9 @@ object TouchControlsGuide {
             }
         }
 
-        fun makeNavButton(symbol: String, onTap: () -> Unit): TextView = TextView(themedCtx).apply {
+        fun makeNavButton(symbol: String, desc: String, onTap: () -> Unit): TextView = TextView(themedCtx).apply {
             text = symbol
+            contentDescription = desc
             gravity = Gravity.CENTER
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             setTextColor(textPrimary)
@@ -437,11 +441,11 @@ object TouchControlsGuide {
             }
             isClickable = true
             isFocusable = true
-            layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
             setOnClickListener { onTap() }
         }
 
-        val prevBtn = makeNavButton("‹") {
+        val prevBtn = makeNavButton("‹", tr(isZh, isJa, "上一页", "前のページ", "Previous Page")) {
             if (currentPage > 0) {
                 currentPage -= 1
                 pager.scrollToPage(currentPage, animated = true)
@@ -455,11 +459,11 @@ object TouchControlsGuide {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                marginStart = dp(14)
-                marginEnd = dp(14)
+                marginStart = dp(6)
+                marginEnd = dp(6)
             }
         }
-        val nextBtn = makeNavButton("›") {
+        val nextBtn = makeNavButton("›", tr(isZh, isJa, "下一页", "次のページ", "Next Page")) {
             if (currentPage < pageCount - 1) {
                 currentPage += 1
                 pager.scrollToPage(currentPage, animated = true)
@@ -471,7 +475,8 @@ object TouchControlsGuide {
         navRow.addView(nextBtn)
         root.addView(navRow)
 
-        val dotViews = mutableListOf<View>()
+        val dotCapsules = mutableListOf<View>()
+        val dotHolders = mutableListOf<FrameLayout>()
         val stageViews = mutableListOf<TouchGestureAnimationView>()
         val tabViews = mutableMapOf<TouchGuideEngine, TextView>()
 
@@ -497,16 +502,17 @@ object TouchControlsGuide {
                 stage.setPageActive(idx == currentPage)
             }
 
-            for ((idx, dot) in dotViews.withIndex()) {
+            for ((idx, capsule) in dotCapsules.withIndex()) {
                 val active = (idx == currentPage)
-                val lp = dot.layoutParams as LinearLayout.LayoutParams
+                val lp = capsule.layoutParams as FrameLayout.LayoutParams
                 lp.width = dp(if (active) 20 else 6)
                 lp.height = dp(6)
-                dot.layoutParams = lp
-                dot.background = GradientDrawable().apply {
+                capsule.layoutParams = lp
+                capsule.background = GradientDrawable().apply {
                     cornerRadius = dp(3).toFloat()
                     setColor(if (active) accent else UiKit.withAlpha(textSecondary, 72))
                 }
+                dotHolders.getOrNull(idx)?.isSelected = active
             }
         }
 
@@ -600,14 +606,25 @@ object TouchControlsGuide {
             pager.setPages(section.items.map { buildPage(it) })
 
             dotsRow.removeAllViews()
-            dotViews.clear()
+            dotCapsules.clear()
+            dotHolders.clear()
+            val totalPages = section.items.size
             for (idx in section.items.indices) {
-                val dot = View(themedCtx).apply {
+                val capsule = View(themedCtx).apply {
+                    layoutParams = FrameLayout.LayoutParams(dp(6), dp(6), Gravity.CENTER)
+                }
+                val holder = FrameLayout(themedCtx).apply {
                     isClickable = true
                     isFocusable = true
-                    layoutParams = LinearLayout.LayoutParams(dp(6), dp(6)).apply {
-                        if (idx > 0) marginStart = dp(6)
-                    }
+                    contentDescription = tr(
+                        isZh,
+                        isJa,
+                        "第 ${idx + 1} / $totalPages 页",
+                        "${idx + 1} / $totalPages ページ",
+                        "Page ${idx + 1} of $totalPages"
+                    )
+                    layoutParams = LinearLayout.LayoutParams(dp(28), dp(44))
+                    addView(capsule)
                     setOnClickListener {
                         if (currentPage != idx) {
                             currentPage = idx
@@ -616,8 +633,9 @@ object TouchControlsGuide {
                         }
                     }
                 }
-                dotViews.add(dot)
-                dotsRow.addView(dot)
+                dotCapsules.add(capsule)
+                dotHolders.add(holder)
+                dotsRow.addView(holder)
             }
             updateNavControls()
         }
@@ -676,6 +694,20 @@ private class GestureSnapPager(
     private var velocityTracker: VelocityTracker? = null
     private var activePage = 0
     private var downScrollX = 0
+    private var isTouching = false
+    private val settleSyncRunnable = Runnable {
+        val count = track.childCount
+        val pageW = width
+        if (count <= 0 || pageW <= 0 || isTouching) return@Runnable
+        val nearest = (scrollX.toFloat() / pageW).roundToInt().coerceIn(0, count - 1)
+        if (scrollX != nearest * pageW) {
+            smoothScrollTo(nearest * pageW, 0)
+        }
+        if (activePage != nearest) {
+            activePage = nearest
+            onPageSelected(nearest)
+        }
+    }
 
     init {
         isHorizontalScrollBarEnabled = false
@@ -687,6 +719,7 @@ private class GestureSnapPager(
     }
 
     fun setPages(pages: List<View>) {
+        removeCallbacks(settleSyncRunnable)
         track.removeAllViews()
         activePage = 0
         val pageWidth = width
@@ -755,9 +788,15 @@ private class GestureSnapPager(
 
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                isTouching = true
+                removeCallbacks(settleSyncRunnable)
                 downScrollX = scrollX
             }
+            MotionEvent.ACTION_MOVE -> {
+                isTouching = true
+            }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                isTouching = false
                 velocityTracker?.computeCurrentVelocity(1000)
                 val vx = velocityTracker?.xVelocity ?: 0f
                 velocityTracker?.recycle()
@@ -782,11 +821,62 @@ private class GestureSnapPager(
         return super.onTouchEvent(ev)
     }
 
+    override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
+        val count = track.childCount
+        if (count > 1 && width > 0) {
+            when (action) {
+                AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> {
+                    val next = (activePage + 1).coerceAtMost(count - 1)
+                    if (next != activePage) {
+                        scrollToPage(next, animated = true)
+                        onPageSelected(next)
+                        return true
+                    }
+                    return false
+                }
+                AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> {
+                    val prev = (activePage - 1).coerceAtLeast(0)
+                    if (prev != activePage) {
+                        scrollToPage(prev, animated = true)
+                        onPageSelected(prev)
+                        return true
+                    }
+                    return false
+                }
+            }
+        }
+        return super.performAccessibilityAction(action, arguments)
+    }
+
+    override fun pageScroll(direction: Int): Boolean {
+        val count = track.childCount
+        if (count > 1 && width > 0) {
+            val delta = if (direction == FOCUS_RIGHT) 1 else -1
+            val target = (activePage + delta).coerceIn(0, count - 1)
+            if (target != activePage) {
+                scrollToPage(target, animated = true)
+                onPageSelected(target)
+                return true
+            }
+            return false
+        }
+        return super.pageScroll(direction)
+    }
+
+    override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+        super.onScrollChanged(l, t, oldl, oldt)
+        if (!isTouching && width > 0 && track.childCount > 1) {
+            removeCallbacks(settleSyncRunnable)
+            postDelayed(settleSyncRunnable, 120L)
+        }
+    }
+
     override fun fling(velocityX: Int) {
         // Handled cleanly by snap-to-page on ACTION_UP
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(settleSyncRunnable)
         velocityTracker?.recycle()
         velocityTracker = null
         super.onDetachedFromWindow()
