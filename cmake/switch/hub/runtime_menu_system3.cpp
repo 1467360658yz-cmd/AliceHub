@@ -53,7 +53,9 @@ bool switch_menu_system3_poll(AGS *ags, MsgSkip *skip)
     Game game{ags, skip};
     if (!switch_menu_poll(&menu, &game))
         return false;
-    if (!switch_menu_lifecycle_pending())
+    if (!switch_menu_lifecycle_pending()) {
+        ags->invalidate_screen(0, 0, ags->screen_width, ags->screen_height);
         ags->update_screen();
+    }
     return true;
 }

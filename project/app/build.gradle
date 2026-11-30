@@ -110,7 +110,7 @@ android {
         checkReleaseBuilds false
     }
     aaptOptions {
-        noCompress 'glsl', 'zip'
+        noCompress 'glsl', 'zip', 'ttf', 'otf'
     }
     packaging {
         jniLibs {

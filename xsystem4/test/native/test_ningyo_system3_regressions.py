@@ -263,16 +263,25 @@ int main() {
 #include <stdio.h>
 #include <string.h>
 #include <deque>
+#include <vector>
 #include <SDL.h>
 
 // Mock SDL input/timing state for deterministic unit testing of patched nact_input.cpp
 static Uint32 g_fake_ticks = 1000;
 static int g_fake_num_fingers = 0;
+static std::vector<SDL_Finger> g_fake_live_fingers;
 static std::deque<SDL_Event> g_events;
 static uint8_t g_keystate[SDL_NUM_SCANCODES] = {{}};
+static bool g_ags_bg = false;
+static int g_ags_present_requests = 0;
+static int g_ags_textures_lost_calls = 0;
+static bool g_audio_paused = false;
+static int g_render_flush_calls = 0;
 
 #define SDL_GetTicks mock_SDL_GetTicks
 #define SDL_GetNumTouchFingers mock_SDL_GetNumTouchFingers
+#define SDL_GetTouchFinger mock_SDL_GetTouchFinger
+#define SDL_RenderFlush mock_SDL_RenderFlush
 #define SDL_PollEvent mock_SDL_PollEvent
 #define SDL_WaitEvent mock_SDL_WaitEvent
 #define SDL_GetKeyboardState mock_SDL_GetKeyboardState
@@ -284,6 +293,11 @@ static uint8_t g_keystate[SDL_NUM_SCANCODES] = {{}};
 
 static Uint32 mock_SDL_GetTicks() {{ return g_fake_ticks; }}
 static int mock_SDL_GetNumTouchFingers(SDL_TouchID) {{ return g_fake_num_fingers; }}
+static SDL_Finger* mock_SDL_GetTouchFinger(SDL_TouchID, int idx) {{
+    if (idx < 0 || static_cast<size_t>(idx) >= g_fake_live_fingers.size()) return nullptr;
+    return &g_fake_live_fingers[static_cast<size_t>(idx)];
+}}
+static int mock_SDL_RenderFlush(SDL_Renderer*) {{ g_render_flush_calls++; return 0; }}
 static int mock_SDL_PollEvent(SDL_Event* e) {{
     if (g_events.empty()) return 0;
     *e = g_events.front();
@@ -300,6 +314,11 @@ static Sint16 mock_SDL_GameControllerGetAxis(SDL_GameController*, SDL_GameContro
 
 // Minimal stubs for NACT / AGS / texthook referenced by nact_input.cpp
 SDL_Window* g_window = nullptr;
+SDL_Renderer* g_renderer = reinterpret_cast<SDL_Renderer*>(0x1);
+void ags_set_backgrounded(bool backgrounded) {{ g_ags_bg = backgrounded; }}
+void ags_request_present() {{ g_ags_present_requests++; }}
+void ags_mark_textures_lost() {{ g_ags_textures_lost_calls++; }}
+void system3_set_audio_paused(bool paused) {{ g_audio_paused = paused; }}
 extern "C" void texthook_keywait(void) {{}}
 void sys_warning(const char*, ...) {{}}
 [[noreturn]] void sys_error(const char*, ...) {{ abort(); }}
@@ -485,12 +504,109 @@ int main() {
     // Test 7: wait_key_release exits immediately after a quick tap
     g_fake_ticks = 6000;
     g_fake_num_fingers = 0;
+    g_fake_live_fingers.clear();
     g_events.push_back(make_finger(SDL_FINGERDOWN, 0.5f, 0.5f));
     g_events.push_back(make_finger(SDL_FINGERUP, 0.5f, 0.5f));
     nact->sys_sleep(16); // pump events without get_key
     g_sleep_calls = 0;
     nact->call_wait_key_release(0x1f);
     assert(g_sleep_calls == 0);
+
+    // Test 8a: Orphaned active_touch_fingers (dropped FINGERUP) MUST reconcile when live_fingers == 0
+    // so subsequent single-finger taps stay left-click (0x10) and never degrade to right-click or dead taps!
+    g_fake_ticks = 7000;
+    g_fake_num_fingers = 1;
+    g_fake_live_fingers.clear();
+    g_events.push_back(make_finger(SDL_FINGERDOWN, 0.5f, 0.5f, 101));
+    assert(nact->call_get_key() == 0x10);
+    g_fake_num_fingers = 2;
+    g_events.push_back(make_finger(SDL_FINGERDOWN, 0.55f, 0.5f, 102));
+    assert(nact->call_get_key() == 0x20);
+    // Both FINGERUP events dropped by OS, live_fingers is now 0
+    g_fake_num_fingers = 0;
+    assert(nact->call_get_key() == 0);
+    // Next single-finger quick tap MUST return 0x10 (not 0x20, not 0x00!)
+    g_fake_ticks = 7050;
+    g_events.push_back(make_finger(SDL_FINGERDOWN, 0.5f, 0.5f, 103));
+    g_events.push_back(make_finger(SDL_FINGERUP, 0.5f, 0.5f, 103));
+    assert(nact->call_get_key() == 0x10);
+    assert(nact->call_get_key() == 0);
+
+    // Test 8b: Orphaned finger pruned even while ANOTHER finger is still physically down!
+    g_fake_ticks = 7200;
+    g_fake_num_fingers = 1;
+    g_fake_live_fingers = { { 201, 0.4f, 0.5f, 1.0f } };
+    g_events.push_back(make_finger(SDL_FINGERDOWN, 0.4f, 0.5f, 201));
+    assert(nact->call_get_key() == 0x10);
+    // Finger 201's FINGERUP is missed, and now finger 202 is the ONLY live finger on screen
+    g_fake_num_fingers = 1;
+    g_fake_live_fingers = { { 202, 0.6f, 0.5f, 1.0f } };
+    g_events.push_back(make_finger(SDL_FINGERDOWN, 0.6f, 0.5f, 202));
+    // Reconcile prunes ghost 201 and keeps 202 -> held touch_state is left-click (0x10), not stuck 2-finger 0x20!
+    assert(nact->call_get_key() == 0x10);
+    // Releasing 202 clears cleanly
+    g_fake_num_fingers = 0;
+    g_fake_live_fingers.clear();
+    g_events.push_back(make_finger(SDL_FINGERUP, 0.6f, 0.5f, 202));
+    assert(nact->call_get_key() == 0);
+
+    // Test 9: Rapid quick tap queued right before/during wait_key_release MUST NOT trap wait_key_release in a loop!
+    g_fake_ticks = 8000;
+    g_fake_num_fingers = 0;
+    g_fake_live_fingers.clear();
+    g_events.push_back(make_finger(SDL_FINGERDOWN, 0.5f, 0.5f, 301));
+    g_events.push_back(make_finger(SDL_FINGERUP, 0.5f, 0.5f, 301));
+    g_sleep_calls = 0;
+    nact->call_wait_key_release(0x1f);
+    assert(g_sleep_calls == 0);
+    // And that queued next quick tap arriving while waiting is preserved for the next get_key()!
+    assert(nact->call_get_key() == 0x10);
+    assert(nact->call_get_key() == 0);
+
+    // Test 10: Stale event-timestamp tap (queued 350ms ago during a stall) expires immediately on poll!
+    g_fake_ticks = 9000;
+    g_fake_num_fingers = 0;
+    {
+        SDL_Event d = make_finger(SDL_FINGERDOWN, 0.5f, 0.5f, 401);
+        SDL_Event u = make_finger(SDL_FINGERUP, 0.5f, 0.5f, 401);
+        d.tfinger.timestamp = 8650;
+        u.tfinger.timestamp = 8660;
+        g_events.push_back(d);
+        g_events.push_back(u);
+    }
+    assert(nact->call_get_key() == 0);
+
+    // Test 11: Background/foreground/render-reset lifecycle hooks
+    g_ags_bg = false;
+    g_audio_paused = false;
+    g_render_flush_calls = 0;
+    g_ags_present_requests = 0;
+    g_ags_textures_lost_calls = 0;
+    {
+        SDL_Event ev = {};
+        ev.type = SDL_APP_WILLENTERBACKGROUND;
+        g_events.push_back(ev);
+    }
+    assert(nact->call_get_key() == 0);
+    assert(g_ags_bg == true);
+    assert(g_audio_paused == true);
+    assert(g_render_flush_calls == 1);
+    {
+        SDL_Event ev = {};
+        ev.type = SDL_APP_DIDENTERFOREGROUND;
+        g_events.push_back(ev);
+    }
+    assert(nact->call_get_key() == 0);
+    assert(g_ags_bg == false);
+    assert(g_audio_paused == false);
+    assert(g_ags_present_requests >= 1);
+    {
+        SDL_Event ev = {};
+        ev.type = SDL_RENDER_DEVICE_RESET;
+        g_events.push_back(ev);
+    }
+    assert(nact->call_get_key() == 0);
+    assert(g_ags_textures_lost_calls == 1);
 
     free(ags_mem);
     free(mem);
@@ -505,6 +621,158 @@ int main() {
             ["-fno-rtti", *_pkg_flags("sdl2", "--cflags")],
         )
         self.assertEqual(out, "OK")
+
+    def test_fileio_cached_case_insensitive_lookup_and_stat_save(self):
+        sys3_build = _resolve_sys3_build()
+        sys3_upstream = _resolve_sys3_upstream(sys3_build)
+        if not sys3_build or not sys3_upstream:
+            self.skipTest("host-build/system3 not available")
+
+        harness = r"""
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "fileio.h"
+
+void fileio_clear_dir_cache();
+
+int main() {
+    char tmpdir[] = "/tmp/sys3_fileio_cache_XXXXXX";
+    assert(mkdtemp(tmpdir) != nullptr);
+    assert(chdir(tmpdir) == 0);
+
+    // Exact-case read
+    {
+        FILE* f = fopen("ADISK.DAT", "wb");
+        assert(f != nullptr);
+        fwrite("EXACT", 1, 5, f);
+        fclose(f);
+        auto fio = FILEIO::open("ADISK.DAT", FILEIO_READ_BINARY);
+        assert(fio != nullptr);
+        char buf[6] = {};
+        assert(fio->read(buf, 5) && memcmp(buf, "EXACT", 5) == 0);
+    }
+
+    // Case-insensitive read (lowercase on disk, uppercase query)
+    {
+        FILE* f = fopen("acg.dat", "wb");
+        assert(f != nullptr);
+        fwrite("LOWER", 1, 5, f);
+        fclose(f);
+        auto fio = FILEIO::open("ACG.DAT", FILEIO_READ_BINARY);
+        assert(fio != nullptr);
+        char buf[6] = {};
+        assert(fio->read(buf, 5) && memcmp(buf, "LOWER", 5) == 0);
+    }
+
+    // Save dir: preserve existing mixed-case save on write and find it via stat_save
+    FILEIO::set_savedir(tmpdir);
+    {
+        FILE* f = fopen("asleep_a.dat", "wb");
+        assert(f != nullptr);
+        fwrite("OLD", 1, 3, f);
+        fclose(f);
+
+        auto wf = FILEIO::open_save(1, FILEIO_WRITE_BINARY);
+        assert(wf != nullptr);
+        assert(wf->write("NEWDATA", 7));
+        wf.reset();
+
+        // Must have overwritten asleep_a.dat, NOT created a duplicate ASLEEP_A.DAT
+        struct stat st = {};
+        assert(stat("ASLEEP_A.DAT", &st) != 0);
+        assert(FILEIO::stat_save(1, &st) == 0);
+        assert(st.st_size == 7);
+
+        auto rf = FILEIO::open_save(1, FILEIO_READ_BINARY);
+        assert(rf != nullptr);
+        char buf[8] = {};
+        assert(rf->read(buf, 7) && memcmp(buf, "NEWDATA", 7) == 0);
+    }
+
+    // New save slot write + immediate stat_save + read
+    {
+        auto wf = FILEIO::open_save(2, FILEIO_WRITE_BINARY);
+        assert(wf != nullptr);
+        assert(wf->write("SLOTB", 5));
+        wf.reset();
+
+        struct stat st = {};
+        assert(FILEIO::stat_save(2, &st) == 0);
+        assert(st.st_size == 5);
+    }
+
+    // External deletion must not leave a stale read hit
+    unlink("acg.dat");
+    assert(FILEIO::open("ACG.DAT", FILEIO_READ_BINARY) == nullptr);
+
+    unlink("ADISK.DAT");
+    unlink("asleep_a.dat");
+    unlink("ASLEEP_B.DAT");
+    fileio_clear_dir_cache();
+    assert(chdir("/tmp") == 0);
+    rmdir(tmpdir);
+    puts("OK");
+    return 0;
+}
+"""
+        out = _compile_and_run_cpp(
+            harness,
+            [sys3_build / "fileio.cpp"],
+            [sys3_build, sys3_upstream, sys3_upstream / "sys"],
+            _pkg_flags("sdl2", "--cflags") + _pkg_flags("sdl2", "--libs"),
+        )
+        self.assertEqual(out, "OK")
+
+    def test_ram_font_glyph_cache_vsync_and_audio_deadlock_guards(self):
+        sys3_build = _resolve_sys3_build()
+        if not sys3_build:
+            self.skipTest("host-build/system3 not available")
+
+        # 1. Android APK build must not DEFLATE-compress .ttf/.otf font assets
+        gradle = (REPO / "project" / "app" / "build.gradle").read_text(encoding="utf-8")
+        self.assertRegex(gradle, r"noCompress[^\n]*'ttf'")
+
+        # 2. ags.cpp loads TTF into RAM once and uses independent per-size SDL_RWFromConstMem
+        ags_code = (sys3_build / "ags.cpp").read_text(encoding="utf-8")
+        self.assertIn("read_rwops_all(src_rw, g_font_data)", ags_code)
+        self.assertIn("SDL_RWFromConstMem(g_font_data.data()", ags_code)
+        self.assertIn("TTF_OpenFontRW(mem_rw, 1, ptsize)", ags_code)
+        self.assertIn("#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS)", ags_code)
+        self.assertIn("if (g_ags_backgrounded || !g_renderer)", ags_code)
+        self.assertIn("if (!state_changed)", ags_code)
+        self.assertIn("g_ags_textures_lost", ags_code)
+
+        # 3. ags_text.cpp uses in-memory TTF glyph bitmap/metrics cache
+        ags_text_code = (sys3_build / "ags_text.cpp").read_text(encoding="utf-8")
+        self.assertIn("get_cached_ttf_glyph(", ags_text_code)
+        self.assertIn("ags_ttf_glyph_cache_clear()", ags_text_code)
+
+        # 4. sdlmain.cpp sets mobile hints & VSync renderer with fallback
+        sdlmain_code = (sys3_build / "sdlmain.cpp").read_text(encoding="utf-8")
+        self.assertIn('SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0")', sdlmain_code)
+        self.assertIn('SDL_SetHint(SDL_HINT_RENDER_VSYNC, "1")', sdlmain_code)
+        self.assertIn("SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC", sdlmain_code)
+
+        # 5. mako.cpp & mako_music.cpp guard audio callbacks against infinite-loop mutex deadlocks
+        mako_code = (sys3_build / "mako.cpp").read_text(encoding="utf-8")
+        self.assertIn("pcm_loops == 0 || pcm_src.empty()", mako_code)
+        self.assertIn("want.samples = 2048;", mako_code)
+        self.assertIn("void system3_set_audio_paused(bool paused)", mako_code)
+
+        mako_music_code = (sys3_build / "mako_music.cpp").read_text(encoding="utf-8")
+        self.assertIn("zero_progress >= 2", mako_music_code)
+
+        # 6. Linux branch clears full touch tracking on runtime menu poll, and runtime menu forces redraw
+        cm_text = SYS3_CMAKE.read_text(encoding="utf-8")
+        self.assertNotIn("switch_menu_system3_poll(ags, msgskip)) {\n\t\ttouch_state = TOUCH_NONE;", cm_text)
+        rm_text = (REPO / "cmake" / "switch" / "hub" / "runtime_menu_system3.cpp").read_text(encoding="utf-8")
+        self.assertIn("ags->invalidate_screen(0, 0, ags->screen_width, ags->screen_height);", rm_text)
+        ios_nact = (REPO / "cmake" / "system3" / "nact.ios.mm").read_text(encoding="utf-8")
+        self.assertIn("system3_clear_touch_tracking();", ios_nact)
+        self.assertIn("ags_mark_textures_lost();", ios_nact)
 
 
 if __name__ == "__main__":
