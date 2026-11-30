@@ -704,6 +704,43 @@ int main() {
         assert(st.st_size == 5);
     }
 
+    // Dual-case save slot (both ASLEEP_C.DAT and asleep_c.dat exist):
+    // reads, writes, and stat_save MUST all agree on exact-case ASLEEP_C.DAT and leave asleep_c.dat untouched!
+    {
+        FILE* f_low = fopen("asleep_c.dat", "wb");
+        assert(f_low != nullptr);
+        fwrite("LOWERCASE", 1, 9, f_low);
+        fclose(f_low);
+        FILE* f_up = fopen("ASLEEP_C.DAT", "wb");
+        assert(f_up != nullptr);
+        fwrite("UPPER", 1, 5, f_up);
+        fclose(f_up);
+        fileio_clear_dir_cache();
+
+        auto wf = FILEIO::open_save(3, FILEIO_WRITE_BINARY);
+        assert(wf != nullptr);
+        assert(wf->write("FRESH_PROG", 10));
+        wf.reset();
+
+        struct stat st = {};
+        assert(FILEIO::stat_save(3, &st) == 0);
+        assert(st.st_size == 10);
+
+        auto rf = FILEIO::open_save(3, FILEIO_READ_BINARY);
+        assert(rf != nullptr);
+        char buf[11] = {};
+        assert(rf->read(buf, 10) && memcmp(buf, "FRESH_PROG", 10) == 0);
+
+        // Lowercase alias MUST remain completely untouched
+        FILE* chk = fopen("asleep_c.dat", "rb");
+        assert(chk != nullptr);
+        char lbuf[10] = {};
+        assert(fread(lbuf, 1, 9, chk) == 9 && memcmp(lbuf, "LOWERCASE", 9) == 0);
+        fclose(chk);
+        unlink("ASLEEP_C.DAT");
+        unlink("asleep_c.dat");
+    }
+
     // External deletion must not leave a stale read hit
     unlink("acg.dat");
     assert(FILEIO::open("ACG.DAT", FILEIO_READ_BINARY) == nullptr);
@@ -722,6 +759,124 @@ int main() {
             harness,
             [sys3_build / "fileio.cpp"],
             [sys3_build, sys3_upstream, sys3_upstream / "sys"],
+            _pkg_flags("sdl2", "--cflags") + _pkg_flags("sdl2", "--libs"),
+        )
+        self.assertEqual(out, "OK")
+
+    def test_mako_music_mix_resampled_loop_and_empty_eof_guard(self):
+        sys3_build = _resolve_sys3_build()
+        sys3_upstream = _resolve_sys3_upstream(sys3_build)
+        if not sys3_build or not sys3_upstream:
+            self.skipTest("host-build/system3 not available")
+
+        harness = r"""
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <vector>
+#include <SDL.h>
+#include "mako_music.h"
+
+void sys_warning(const char*, ...) {}
+
+static void write_le16(std::vector<uint8_t>& out, uint16_t v) {
+    out.push_back(v & 0xff);
+    out.push_back((v >> 8) & 0xff);
+}
+static void write_le32(std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back(v & 0xff);
+    out.push_back((v >> 8) & 0xff);
+    out.push_back((v >> 16) & 0xff);
+    out.push_back((v >> 24) & 0xff);
+}
+static void write_pcm16_wav(const char* path, int sample_rate, int channels, int frames) {
+    uint32_t data_bytes = static_cast<uint32_t>(frames * channels * 2);
+    std::vector<uint8_t> buf;
+    buf.reserve(44 + data_bytes);
+    buf.insert(buf.end(), {'R','I','F','F'});
+    write_le32(buf, 36 + data_bytes);
+    buf.insert(buf.end(), {'W','A','V','E'});
+    buf.insert(buf.end(), {'f','m','t',' '});
+    write_le32(buf, 16);
+    write_le16(buf, 1); // PCM
+    write_le16(buf, static_cast<uint16_t>(channels));
+    write_le32(buf, static_cast<uint32_t>(sample_rate));
+    write_le32(buf, static_cast<uint32_t>(sample_rate * channels * 2));
+    write_le16(buf, static_cast<uint16_t>(channels * 2));
+    write_le16(buf, 16);
+    buf.insert(buf.end(), {'d','a','t','a'});
+    write_le32(buf, data_bytes);
+    for (int i = 0; i < frames * channels; ++i) {
+        int16_t s = static_cast<int16_t>((i & 1) ? 4000 : -4000);
+        write_le16(buf, static_cast<uint16_t>(s));
+    }
+    FILE* f = fopen(path, "wb");
+    assert(f != nullptr);
+    assert(fwrite(buf.data(), 1, buf.size(), f) == buf.size());
+    fclose(f);
+}
+
+int main() {
+    char tmpdir[] = "/tmp/sys3_makomusic_XXXXXX";
+    assert(mkdtemp(tmpdir) != nullptr);
+    assert(chdir(tmpdir) == 0);
+
+    SDL_AudioSpec dev = {};
+    dev.freq = 44100;
+    dev.format = AUDIO_S16SYS;
+    dev.channels = 2;
+
+    // 1. Valid 48 kHz stereo looping WAV with short 100-frame final tail (1124 frames total)
+    // resampled to 44.1 kHz MUST keep looping indefinitely without premature EOF!
+    write_pcm16_wav("loop48k.wav", 48000, 2, 1124);
+    {
+        MakoMusic mm("loop48k.wav", 0, dev);
+        assert(mm.is_open());
+        assert(mm.is_playing());
+        uint8_t out[8192];
+        for (int iter = 0; iter < 12; ++iter) {
+            memset(out, 0, sizeof(out));
+            mm.mix(out, sizeof(out));
+            assert(mm.is_playing());
+        }
+        bool any_nonzero = false;
+        for (uint8_t b : out) {
+            if (b != 0) { any_nonzero = true; break; }
+        }
+        assert(any_nonzero);
+    }
+    unlink("loop48k.wav");
+
+    // 2. Empty 0-frame WAV with infinite loop (loops=0) MUST NOT hang inside mix()!
+    write_pcm16_wav("empty.wav", 44100, 2, 0);
+    {
+        MakoMusic mm("empty.wav", 0, dev);
+        if (mm.is_open()) {
+            uint8_t out[4096] = {};
+            mm.mix(out, sizeof(out));
+            assert(!mm.is_playing());
+        }
+    }
+    unlink("empty.wav");
+
+    assert(chdir("/tmp") == 0);
+    rmdir(tmpdir);
+    puts("OK");
+    return 0;
+}
+"""
+        out = _compile_and_run_cpp(
+            harness,
+            [sys3_build / "mako_music.cpp"],
+            [
+                sys3_build,
+                sys3_upstream,
+                sys3_upstream / "sys",
+                sys3_upstream.parent / "deps" / "dr_libs",
+                sys3_upstream.parent / "deps" / "stb",
+            ],
             _pkg_flags("sdl2", "--cflags") + _pkg_flags("sdl2", "--libs"),
         )
         self.assertEqual(out, "OK")
@@ -763,13 +918,13 @@ int main() {
         self.assertIn("void system3_set_audio_paused(bool paused)", mako_code)
 
         mako_music_code = (sys3_build / "mako_music.cpp").read_text(encoding="utf-8")
-        self.assertIn("zero_progress >= 2", mako_music_code)
+        self.assertIn("consecutive_eof >= 2", mako_music_code)
 
         # 6. Linux branch clears full touch tracking on runtime menu poll, and runtime menu forces redraw
         cm_text = SYS3_CMAKE.read_text(encoding="utf-8")
         self.assertNotIn("switch_menu_system3_poll(ags, msgskip)) {\n\t\ttouch_state = TOUCH_NONE;", cm_text)
         rm_text = (REPO / "cmake" / "switch" / "hub" / "runtime_menu_system3.cpp").read_text(encoding="utf-8")
-        self.assertIn("ags->invalidate_screen(0, 0, ags->screen_width, ags->screen_height);", rm_text)
+        self.assertIn("ags_request_present();", rm_text)
         ios_nact = (REPO / "cmake" / "system3" / "nact.ios.mm").read_text(encoding="utf-8")
         self.assertIn("system3_clear_touch_tracking();", ios_nact)
         self.assertIn("ags_mark_textures_lost();", ios_nact)

@@ -954,29 +954,42 @@ alicehub_patch_replace(patched_mako_cpp
   "MAKO::play_pcm AMSE bounds and non-empty guard")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/mako.cpp" CONTENT "${patched_mako_cpp}" @ONLY)
 
-# --- Patch sys/mako_music.cpp (guard audio callback against zero-frame loop deadlock) ---
+# --- Patch sys/mako_music.cpp (guard audio callback against consecutive-EOF loop deadlock) ---
 set(orig_mako_music_cpp "${src}/sys/mako_music.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_mako_music_cpp}")
 file(READ "${orig_mako_music_cpp}" patched_mako_music_cpp)
 alicehub_patch_replace(patched_mako_music_cpp
   [=[	while (SDL_AudioStreamAvailable(stream) < len && !input_finished)
 		decode();]=]
-  [=[	int zero_progress = 0;
+  [=[	int consecutive_eof = 0;
 	while (SDL_AudioStreamAvailable(stream) < len && !input_finished) {
-		int before = SDL_AudioStreamAvailable(stream);
-		decode();
-		int after = SDL_AudioStreamAvailable(stream);
-		if (after <= before) {
-			if (++zero_progress >= 2) {
+		constexpr int CHUNK_FRAMES = 1024;
+		DecodedChunk chunk = decoder->decode(CHUNK_FRAMES);
+		if (chunk.frames == 0) {
+			if (loops_ && --loops_ == 0) {
 				SDL_AudioStreamFlush(stream);
 				input_finished = true;
 				break;
 			}
-		} else {
-			zero_progress = 0;
+			if (++consecutive_eof >= 2) {
+				SDL_AudioStreamFlush(stream);
+				input_finished = true;
+				break;
+			}
+			decoder->seek_start();
+			continue;
+		}
+		consecutive_eof = 0;
+		const SDL_AudioSpec& spec = decoder->spec();
+		int bytes = chunk.frames * SDL_AUDIO_BITSIZE(spec.format) / 8 * spec.channels;
+		if (bytes <= 0 || SDL_AudioStreamPut(stream, chunk.data, bytes) < 0) {
+			WARNING("SDL_AudioStreamPut failed: %s", SDL_GetError());
+			SDL_AudioStreamFlush(stream);
+			input_finished = true;
+			break;
 		}
 	}]=]
-  "MakoMusic::mix zero-frame decode infinite loop guard")
+  "MakoMusic::mix consecutive-EOF deadlock guard without resampler false positives")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/mako_music.cpp" CONTENT "${patched_mako_music_cpp}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/mako_music.cpp")
 
@@ -1484,7 +1497,12 @@ std::string FindFileCached(const std::string& dir, const char* filename, bool fo
 		DirCacheEntry entry = cur_meta;
 		if (DIR* d = opendir(dir.c_str())) {
 			while (struct dirent* de = readdir(d)) {
-				entry.lower_to_actual[ascii_lower(de->d_name)] = de->d_name;
+				std::string low = ascii_lower(de->d_name);
+				auto existing = entry.lower_to_actual.find(low);
+				if (existing == entry.lower_to_actual.end() ||
+				    strcmp(de->d_name, existing->second.c_str()) < 0) {
+					entry.lower_to_actual[low] = de->d_name;
+				}
 			}
 			closedir(d);
 		}
@@ -1595,10 +1613,12 @@ std::unique_ptr<FILEIO> FILEIO::open(const char *file_name, int mode)
 		}
 #endif
 	} else if (mode == FILEIO_WRITE_BINARY) {
+		std::string exact = dir + "/" + file_name;
+		std::string path = exact;
 #ifndef _WIN32
-		std::string path = FindFileCached(dir, file_name, false, nullptr);
-#else
-		std::string path = dir + "/" + file_name;
+		if (access(exact.c_str(), F_OK) != 0) {
+			path = FindFileCached(dir, file_name, false, nullptr);
+		}
 #endif
 		fp = fopen(path.c_str(), "wb");
 #ifndef _WIN32
@@ -3593,7 +3613,7 @@ elseif(NINTENDO_SWITCH)
     message(FATAL_ERROR "Could not apply System 3 Switch runtime menu patch")
   endif()
   string(REPLACE "${input_pump}"
-    "${input_pump}\tif (switch_menu_system3_poll(ags, msgskip)) {\n\t\tclear_touch_tracking();\n\t\twheel = 0;\n\t}\n"
+    "${input_pump}\tif (switch_menu_system3_poll(ags, msgskip)) {\n\t\tclear_touch_tracking();\n\t\twheel = 0;\n\t\tags_request_present();\n\t}\n"
     switch_input "${switch_input}")
   file(CONFIGURE OUTPUT nact_input.cpp CONTENT "#include \"controller.h\"\n#include \"hub/controller_runtime.h\"\nclass AGS;\nclass MsgSkip;\nbool switch_menu_system3_poll(AGS *, MsgSkip *);\n${switch_input}" @ONLY)
   list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact_input.cpp")
@@ -3665,7 +3685,7 @@ elseif(ALICEHUB_LINUX)
     message(FATAL_ERROR "Could not apply System 3 Linux runtime menu patch")
   endif()
   string(REPLACE "${input_pump}"
-    "${input_pump}\tif (switch_menu_system3_poll(ags, msgskip)) {\n\t\tclear_touch_tracking();\n\t\twheel = 0;\n\t}\n"
+    "${input_pump}\tif (switch_menu_system3_poll(ags, msgskip)) {\n\t\tclear_touch_tracking();\n\t\twheel = 0;\n\t\tags_request_present();\n\t}\n"
     linux_input "${linux_input}")
   file(CONFIGURE OUTPUT nact_input.cpp CONTENT "#include \"hub/controller_runtime.h\"\nclass AGS;\nclass MsgSkip;\nbool switch_menu_system3_poll(AGS *, MsgSkip *);\n${linux_input}" @ONLY)
   list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact_input.cpp")
