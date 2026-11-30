@@ -1100,6 +1100,7 @@
 "暂无可导出的存档。" = "No saves available to export.";
 "压缩包中未找到有效存档文件。" = "No valid save files were found in the archive.";
 "此压缩包不是“导出全部存档”生成的备份（单款游戏存档请在对应游戏的“存档管理”中导入）。" = "This ZIP is not an Export All Saves backup. For a single game's saves, import it from that game's Save Manager instead.";
+"存档压缩包超过 128 MB 上限，请在单款游戏的“存档管理”中分别导出，或前往“文件 → 我的 iPhone → AliceHub → Saves”直接备份。" = "This save backup exceeds the 128 MB limit. Export games individually from each game's Save Manager, or copy Files → On My iPhone → AliceHub → Saves directly.";
 "导出全部存档 (ZIP)" = "Export All Saves (ZIP)";
 "导入全部存档 (ZIP)" = "Import All Saves (ZIP)";
 "继续导入" = "Continue Import";

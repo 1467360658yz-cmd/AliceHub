@@ -369,11 +369,28 @@ struct SaveSyncChecks {
         let srBackups = try SaveManager(game: "SengokuRance", documents: zipImportDocs, support: zipImportSupport) { _, _ in }.backups()
         check(!srBackups.isEmpty)
 
-        // Oversized archive is rejected before loading into memory.
+        // Export and import enforce the same archive size ceiling so exported backups are always restorable.
+        let exportedSize = (try? exportedZip.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        check(exportedSize > 32)
+        let tooSmallZip = root.appendingPathComponent("too-small-limit.zip")
         do {
-            _ = try SaveSyncFolder.importAllSavesZip(from: allZip, documents: zipImportDocs, support: zipImportSupport, maxArchiveBytes: 32)
+            _ = try SaveSyncFolder.exportAllSavesZip(documents: zipExportDocs, to: tooSmallZip, maxArchiveBytes: exportedSize - 1)
+            preconditionFailure("export exceeding maxArchiveBytes must fail with archiveTooLarge")
+        } catch SaveSync.Failure.archiveTooLarge {}
+        check(!files.fileExists(atPath: tooSmallZip.path))
+
+        let exactZip = root.appendingPathComponent("exact-limit.zip")
+        let exactExport = try SaveSyncFolder.exportAllSavesZip(documents: zipExportDocs, to: exactZip, maxArchiveBytes: exportedSize)
+        check(exactExport.gameCount == 2 && exactExport.fileCount == 2)
+        let exactImportDocs = root.appendingPathComponent("zip-exact-import-docs")
+        let exactImportSupport = root.appendingPathComponent("zip-exact-import-support")
+        let exactImport = try SaveSyncFolder.importAllSavesZip(from: exactZip, documents: exactImportDocs, support: exactImportSupport, maxArchiveBytes: exportedSize)
+        check(exactImport.gameCount == 2 && exactImport.fileCount == 2)
+
+        do {
+            _ = try SaveSyncFolder.importAllSavesZip(from: exportedZip, documents: zipImportDocs, support: zipImportSupport, maxArchiveBytes: exportedSize - 1)
             preconditionFailure("oversized archive must be rejected before reading")
-        } catch SaveZip.Failure.unsupportedArchive {}
+        } catch SaveSync.Failure.archiveTooLarge {}
 
         // Single-game SaveData export (no all-saves manifest) must be rejected without writing Saves/SaveData.
         let singleGameZip = root.appendingPathComponent("single-game.zip")

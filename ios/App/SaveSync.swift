@@ -17,7 +17,7 @@ final class SaveSync {
         var skipped = 0
     }
     enum Failure: LocalizedError {
-        case folderUnavailable, folderNotWritable, unsafePath, unreadableCloudFile, targetChanged, renameConflict, noSavesToExport, invalidBackupArchive, notAllSavesBackup
+        case folderUnavailable, folderNotWritable, unsafePath, unreadableCloudFile, targetChanged, renameConflict, noSavesToExport, invalidBackupArchive, notAllSavesBackup, archiveTooLarge
         var errorDescription: String? {
             switch self {
             case .folderUnavailable: return hubText("无法访问同步文件夹，请在设置中重新选择。")
@@ -29,6 +29,7 @@ final class SaveSync {
             case .noSavesToExport: return hubText("暂无可导出的存档。")
             case .invalidBackupArchive: return hubText("压缩包中未找到有效存档文件。")
             case .notAllSavesBackup: return hubText("此压缩包不是“导出全部存档”生成的备份（单款游戏存档请在对应游戏的“存档管理”中导入）。")
+            case .archiveTooLarge: return hubText("存档压缩包超过 128 MB 上限，请在单款游戏的“存档管理”中分别导出，或前往“文件 → 我的 iPhone → AliceHub → Saves”直接备份。")
             }
         }
     }
@@ -745,6 +746,13 @@ enum SaveSyncFolder {
     static let allSavesManifestEntryName = ".alicehub-saves-backup.json"
     static let maxAllSavesArchiveBytes = 128 * 1024 * 1024
 
+    private static func archiveFileSize(at url: URL, files: FileManager) -> Int? {
+        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+            return size
+        }
+        return (try? files.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue
+    }
+
     private static func validateRelativeSegments(_ raw: String) -> [String]? {
         let normalized = raw.replacingOccurrences(of: "\\", with: "/")
         guard !normalized.hasPrefix("/") else { return nil }
@@ -760,15 +768,21 @@ enum SaveSyncFolder {
 
     /// Exports all games' local saves under Documents/Saves into a single ZIP archive.
     /// Works without folder-picking permissions (e.g. LiveContainer or distribution resigns).
-    static func exportAllSavesZip(documents: URL? = nil, to destination: URL? = nil) throws -> ArchiveSummary {
+    static func exportAllSavesZip(
+        documents: URL? = nil,
+        to destination: URL? = nil,
+        maxArchiveBytes: Int = SaveSyncFolder.maxAllSavesArchiveBytes
+    ) throws -> ArchiveSummary {
         let files = FileManager.default
         let root = documents ?? files.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let saves = root.appendingPathComponent("Saves")
         guard files.fileExists(atPath: saves.path) else { throw SaveSync.Failure.noSavesToExport }
 
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]
+        let manifestData = try JSONEncoder().encode(AllSavesArchiveManifest(version: 1, kind: "all-saves"))
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]
         var entries: [SaveZip.Entry] = []
         var games: Set<String> = []
+        var totalBytes = manifestData.count
 
         func visit(_ directory: URL, _ prefix: [String]) throws {
             let children = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)
@@ -781,7 +795,18 @@ enum SaveSyncFolder {
                 if values.isDirectory == true {
                     try visit(child, prefix + [name])
                 } else if let game = prefix.first {
+                    if let fileSize = values.fileSize {
+                        guard fileSize <= SaveZip.maxEntryDecompressedBytes,
+                              fileSize <= SaveZip.maxTotalDecompressedBytes - totalBytes else {
+                            throw SaveSync.Failure.archiveTooLarge
+                        }
+                    }
                     let data = try Data(contentsOf: child)
+                    guard data.count <= SaveZip.maxEntryDecompressedBytes,
+                          data.count <= SaveZip.maxTotalDecompressedBytes - totalBytes else {
+                        throw SaveSync.Failure.archiveTooLarge
+                    }
+                    totalBytes += data.count
                     let modified = values.contentModificationDate ?? Date()
                     entries.append(SaveZip.Entry(name: (prefix + [name]).joined(separator: "/"), data: data, modified: modified))
                     games.insert(game)
@@ -792,14 +817,28 @@ enum SaveSyncFolder {
         try visit(saves, [])
         guard !entries.isEmpty else { throw SaveSync.Failure.noSavesToExport }
 
-        let manifestData = try JSONEncoder().encode(AllSavesArchiveManifest(version: 1, kind: "all-saves"))
         var archiveEntries = [SaveZip.Entry(name: allSavesManifestEntryName, data: manifestData, modified: Date())]
         archiveEntries.append(contentsOf: entries)
 
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         let zipURL = destination ?? files.temporaryDirectory.appendingPathComponent("AliceHub-Saves-\(formatter.string(from: Date())).zip")
-        try SaveZip.write(archiveEntries, to: zipURL)
+        let stagingURL = destination == nil
+            ? zipURL
+            : zipURL.deletingLastPathComponent().appendingPathComponent(".\(zipURL.lastPathComponent).\(UUID().uuidString).tmp")
+        do {
+            try SaveZip.write(archiveEntries, to: stagingURL)
+            guard let zipSize = archiveFileSize(at: stagingURL, files: files), zipSize <= maxArchiveBytes else {
+                throw SaveSync.Failure.archiveTooLarge
+            }
+            if stagingURL != zipURL {
+                try? files.removeItem(at: zipURL)
+                try files.moveItem(at: stagingURL, to: zipURL)
+            }
+        } catch {
+            try? files.removeItem(at: stagingURL)
+            throw error
+        }
         return ArchiveSummary(url: zipURL, fileCount: entries.count, gameCount: games.count)
     }
 
@@ -821,10 +860,11 @@ enum SaveSyncFolder {
         var readResult: Result<[SaveZip.Entry], Error> = .failure(SaveZip.Failure.invalidArchive)
         NSFileCoordinator().coordinate(readingItemAt: archiveURL, options: [], error: &coordError) { coordinatedURL in
             readResult = Result {
-                let fileSize = (try? coordinatedURL.resourceValues(forKeys: [.fileSizeKey]).fileSize)
-                    ?? (try? files.attributesOfItem(atPath: coordinatedURL.path)[.size] as? NSNumber)?.intValue
-                guard let fileSize, fileSize <= maxArchiveBytes else {
-                    throw SaveZip.Failure.unsupportedArchive
+                guard let fileSize = archiveFileSize(at: coordinatedURL, files: files) else {
+                    throw SaveZip.Failure.invalidArchive
+                }
+                guard fileSize <= maxArchiveBytes else {
+                    throw SaveSync.Failure.archiveTooLarge
                 }
                 return try SaveZip.read(coordinatedURL)
             }
