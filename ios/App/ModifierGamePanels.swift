@@ -424,6 +424,8 @@ struct ModifierGamePanel {
                 cheat("满足度设为 999", ["srSatisfaction": 999], highRisk: true),
                 cheat("兵数上限设为 9999", ["srTroopLimit": 9999], highRisk: true),
                 srResetActions, srHealTroops, cheat("全军一键强化", ["srBoostAllParty": true], highRisk: true),
+                cheat("解锁二周目与通关奖励", ["srUnlockNgPlus": true], highRisk: true, isGlobalSave: true),
+                cheat("解锁全 CG 与 BGM", ["srUnlockGallery": true], highRisk: true, isGlobalSave: true),
             ], resourceTitle: "资源与行动", resources: [
                 resource("srGold", "金钱", "gold"), resource("srAp", "行动次数", "ap"),
                 resource("srApMax", "行动上限", "apMax"), resource("srSatisfaction", "满足度", "satisfaction"),

@@ -109,6 +109,20 @@ static char *make_backup_path(const char *path)
 	return bak;
 }
 
+static bool is_sys_asd_global_save(const char *base)
+{
+	if (!base)
+		return false;
+	size_t len = strlen(base);
+	if (len <= 8)
+		return false;
+#ifdef _WIN32
+	return !_stricmp(base + len - 8, "_Sys.ASD");
+#else
+	return !strcasecmp(base + len - 8, "_Sys.ASD");
+#endif
+}
+
 static bool is_critical_global_save(const char *path)
 {
 	if (!path)
@@ -119,6 +133,8 @@ static bool is_critical_global_save(const char *path)
 	if (slash2 && (!base || slash2 > base))
 		base = slash2;
 	base = base ? base + 1 : path;
+	if (is_sys_asd_global_save(base))
+		return true;
 #ifdef _WIN32
 	return !_stricmp(base, "GlobalSave.asd") || !_stricmp(base, "GlobalSaveData.asd") || !_stricmp(base, "Collection.asd") || !_stricmp(base, "GameConfig.asd");
 #else
@@ -170,6 +186,8 @@ static bool is_background_flush_save(const char *path)
 	const char *base = save_basename(path);
 	if (!base[0])
 		return false;
+	if (is_sys_asd_global_save(base))
+		return true;
 #ifdef _WIN32
 	return !_stricmp(base, "GlobalSave.asd") ||
 	       !_stricmp(base, "GlobalSaveData.asd") ||

@@ -329,7 +329,7 @@ struct ModifierView: View {
                     }
                 }.disabled(ModifierGamePanel.all.contains(where: { $0.game.id == game.id })
                            && live["inGame"] as? Bool != true
-                           && cheat.action["r01UnlockGallery"] == nil && cheat.action["r02UnlockGallery"] == nil
+                           && !cheat.isGlobalSave
                            && cheat.action["r02EncountRate"] == nil)
             }
             if !game.supportsCheatCodes, let status { Text(status).foregroundColor(.secondary) }

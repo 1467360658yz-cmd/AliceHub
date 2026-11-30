@@ -294,6 +294,7 @@ int main(void)
 #include "modifier_api.h"
 #define SDL_arraysize(a) (sizeof(a) / sizeof((a)[0]))
 #define SDL_strlcpy(out, in, size) snprintf(out, size, "%s", in)
+#define SWITCH_MENU_ROWS 16
 typedef struct { const char *label; int action; bool adjustable; char value[24]; bool confirm; } SwitchMenuRow;
 static bool supported;
 bool modifier_api_has_streamer_mode(void) { return supported; }
@@ -754,8 +755,10 @@ void modifier_api_set_ctrl_skip(bool v) { (void)v; }
 int modifier_api_get_font_scale(void) { return 100; }
 int modifier_api_get_scrollbar_scale(void) { return 100; }
 void modifier_api_set_ui_scale(int f, int s) { (void)f;(void)s; }
+static char s4_last_action[128];
 int modifier_api_get_game_lock_mask(const char *g) { assert(!strcmp(g, s4_game)); return s4_mask; }
 void modifier_api_set_game_lock_mask(const char *g, int m) { assert(!strcmp(g, s4_game)); s4_mask = m; }
+void modifier_api_apply_live_action(const char *json) { snprintf(s4_last_action, sizeof(s4_last_action), "%s", json ? json : ""); }
 
 const char *xsystem35_modifier_current_game(void) { return s35_game; }
 int xsystem35_modifier_get_locks(void) { return s35_locks; }
@@ -769,16 +772,27 @@ static void check_sys4_game(const SwitchMenu *m, const char *game, unsigned expe
     s4_mask = 0;
     size_t n = m->options(NULL, true, rows);
     assert(n > 0);
+    size_t n_locks = 0;
     for (size_t i = 0; i < n; ++i) {
-        bool want = (expected_high_risk & (1u << i)) != 0;
-        assert(rows[i].confirm == want);
+        if (rows[i].adjustable) {
+            bool want = (expected_high_risk & (1u << n_locks)) != 0;
+            assert(rows[i].confirm == want);
+            n_locks++;
+        } else {
+            /* One-shot global/destructive System 4 actions always require confirmation. */
+            assert(rows[i].confirm);
+        }
     }
-    /* When all high-risk bits are enabled (ON), turning them OFF must not require confirm. */
+    /* When all high-risk lock bits are enabled (ON), turning them OFF must not require confirm;
+       one-shot actions stay confirmed. */
     s4_mask = (int)expected_high_risk;
     size_t n2 = m->options(NULL, true, rows);
     assert(n2 == n);
     for (size_t i = 0; i < n2; ++i) {
-        assert(!rows[i].confirm);
+        if (rows[i].adjustable)
+            assert(!rows[i].confirm);
+        else
+            assert(rows[i].confirm);
     }
 }
 
@@ -853,6 +867,27 @@ int main(void)
     };
     for (size_t i = 0; i < SDL_arraysize(sys4_cases); ++i)
         check_sys4_game(s4, sys4_cases[i].game, sys4_cases[i].high_risk);
+
+    /* Verify Sengoku Rance one-shot NG+ and Gallery actions require confirm and dispatch JSON. */
+    {
+        SwitchMenuRow sr_rows[SWITCH_MENU_ROWS];
+        s4_game = "sengokurance";
+        s4_mask = 0;
+        size_t sr_n = s4->options(NULL, true, sr_rows);
+        assert(sr_n == 8);
+        assert(!sr_rows[6].adjustable && sr_rows[6].confirm);
+        assert(!sr_rows[7].adjustable && sr_rows[7].confirm);
+        char status[SWITCH_MENU_STATUS] = {0};
+        s4_last_action[0] = 0;
+        s4->activate(NULL, sr_rows[6].action, 0, status);
+        assert(!strcmp(s4_last_action, "{\"srUnlockNgPlus\":true}"));
+        assert(strstr(status, "NG+") != NULL);
+        s4_last_action[0] = 0;
+        status[0] = 0;
+        s4->activate(NULL, sr_rows[7].action, 0, status);
+        assert(!strcmp(s4_last_action, "{\"srUnlockGallery\":true}"));
+        assert(strstr(status, "CG") != NULL);
+    }
 
     /* Capture System 3.5 menu */
     captured_menu = NULL;
