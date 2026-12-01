@@ -2968,15 +2968,26 @@ internal fun resolveCaseInsensitiveDest(targetDir: File, relPath: String): File 
     var cur = targetDir
     for ((idx, seg) in parts.withIndex()) {
         val isLast = idx == parts.lastIndex
-        val matched = cur.listFiles()?.firstOrNull { child ->
+        val children = cur.listFiles()?.filter { child ->
             if (isLast) {
                 child.isFile &&
                     !child.name.endsWith(".vanilla.bak") &&
-                    !child.name.endsWith(".vanilla.bak.tmp") &&
-                    child.name.equals(seg, ignoreCase = true)
+                    !child.name.endsWith(".vanilla.bak.tmp")
             } else {
-                child.isDirectory && child.name.equals(seg, ignoreCase = true)
+                child.isDirectory
             }
+        }
+        val exactMatch = children?.firstOrNull { child ->
+            child.name.equals(seg, ignoreCase = true)
+        }
+        val matched = exactMatch ?: if (children != null && seg.any { it.code >= 0x80 }) {
+            val repairedSeg = ArchiveExtractor.repairSjisAsGbkMojibake(seg)
+            children.firstOrNull { child ->
+                child.name.any { it.code >= 0x80 } &&
+                    ArchiveExtractor.repairSjisAsGbkMojibake(child.name).equals(repairedSeg, ignoreCase = true)
+            }
+        } else {
+            null
         }
         cur = matched ?: File(cur, seg)
     }

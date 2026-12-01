@@ -397,6 +397,40 @@ public class MamanAndMultiModTest {
         assertEquals("vanilla-10079", readText(new File(srGame, "NSPic/cg10079.QNT")));
         assertEquals("vanilla-10111", readText(new File(srGame, "NSPic/cg10111.QNT")));
         assertFalse(Item.Companion.detectInstalledMod(srGame, null));
+
+        // Repaired Japanese MOD filenames (戦国ランスGA.ald) must match existing mojibake base files
+        // (愴崙儔儞僗GA.ald) in-place with .vanilla.bak backup instead of creating conflicting siblings.
+        writeText(new File(srGame, "愴崙儔儞僗GA.ald"), "vanilla-ga-753mb");
+        writeText(new File(srGame, "愴崙儔儞僗GB.ald"), "vanilla-gb");
+        File repairedStage = makeDir(
+                "dsrRepairedStage",
+                "System40.ini",
+                "戦国ランス.ain",
+                "戦国ランスGA.ald",
+                "戦国ランスGB.ald",
+                "戦国ランスGM.ald"
+        );
+        writeText(new File(repairedStage, "System40.ini"),
+                "GameName = \"大战国兰斯 CN Ver.\"\nCodeName = \"戦国ランス.ain\"\nSaveFolder = \"SaveData\"\n");
+        writeText(new File(repairedStage, "戦国ランスGA.ald"), "dsr-ga-196kb");
+        writeText(new File(repairedStage, "戦国ランスGB.ald"), "dsr-gb-496mb");
+        writeText(new File(repairedStage, "戦国ランスGM.ald"), "dsr-gm-988mb");
+        assertTrue(GameListKt.applyModStagingToGameDirInternal(repairedStage, srGame, true, false, false));
+        assertFalse(new File(srGame, "戦国ランスGA.ald").exists());
+        assertFalse(new File(srGame, "戦国ランスGB.ald").exists());
+        assertEquals("dsr-ga-196kb", readText(new File(srGame, "愴崙儔儞僗GA.ald")));
+        assertEquals("vanilla-ga-753mb", readText(new File(srGame, "愴崙儔儞僗GA.ald.vanilla.bak")));
+        assertEquals("dsr-gb-496mb", readText(new File(srGame, "愴崙儔儞僗GB.ald")));
+        assertEquals("vanilla-gb", readText(new File(srGame, "愴崙儔儞僗GB.ald.vanilla.bak")));
+        assertTrue(new File(srGame, "戦国ランスGM.ald").isFile());
+        assertTrue(new File(srGame, "戦国ランス.ain").isFile());
+
+        GameListKt.restoreVanillaFromModDir(srGame);
+        assertEquals("vanilla-ga-753mb", readText(new File(srGame, "愴崙儔儞僗GA.ald")));
+        assertEquals("vanilla-gb", readText(new File(srGame, "愴崙儔儞僗GB.ald")));
+        assertFalse(new File(srGame, "愴崙儔儞僗GA.ald.vanilla.bak").exists());
+        assertFalse(new File(srGame, "戦国ランスGM.ald").exists());
+        assertFalse(new File(srGame, "戦国ランス.ain").exists());
     }
 
     @Test

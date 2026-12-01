@@ -499,6 +499,39 @@ struct ModChecks {
         precondition(!ModFiles.exists(srGame.appendingPathComponent("NSPicDSR")))
         precondition(try read(srGame, "NSPic/cg10079.QNT") == "vanilla-10079")
         precondition(try read(srGame, "NSPic/cg10111.QNT") == "vanilla-10111")
+        // Repaired Japanese MOD filenames must overwrite mojibake base equivalents in-place with .vanilla.bak
+        let dsrRepairedStage = try directory("dsrRepairedStage")
+        try write(dsrRepairedStage, "System40.ini", "GameName = \"大战国兰斯 CN Ver.\"\nCodeName = \"戦国ランス.ain\"\nSaveFolder = \"SaveData\"\n")
+        try write(dsrRepairedStage, "戦国ランス.ain", "dsr-ain")
+        try write(dsrRepairedStage, "戦国ランスGA.ald", "dsr-ga-196kb")
+        try write(dsrRepairedStage, "戦国ランスGM.ald", "dsr-gm-988mb")
+        _ = try ModOverlay.applyModStaging(dsrRepairedStage, to: srGame)
+        precondition(!ModFiles.exists(srGame.appendingPathComponent("戦国ランスGA.ald")))
+        precondition(try read(srGame, "愴崙儔儞僗GA.ald") == "dsr-ga-196kb")
+        precondition(try read(srGame, "愴崙儔儞僗GA.ald.vanilla.bak") == "vanilla-ga")
+        precondition(ModFiles.isFile(srGame.appendingPathComponent("戦国ランスGM.ald")))
+        try ModOverlay.restoreVanilla(srGame)
+        precondition(try read(srGame, "愴崙儔儞僗GA.ald") == "vanilla-ga")
+        precondition(!ModFiles.exists(srGame.appendingPathComponent("戦国ランスGM.ald")))
+        // Rollback on clean reinstall must preserve un-journaled mojibake vanilla sibling when journaled Japanese mod spelling is removed first
+        try write(srGame, "戦国ランスGA.ald", "old-mod-ga")
+        try ModFiles.journal(["戦国ランスGA.ald"], to: srGame.appendingPathComponent(ModOverlay.journalName))
+        let dsrRollbackStage = try directory("dsrRollbackStage")
+        try write(dsrRollbackStage, "System40.ini", "GameName = \"大战国兰斯 CN Ver.\"\nCodeName = \"戦国ランス.ain\"\nSaveFolder = \"SaveData\"\n")
+        try write(dsrRollbackStage, "戦国ランス.ain", "dsr-ain-new")
+        try write(dsrRollbackStage, "戦国ランスGA.ald", "dsr-ga-new")
+        do {
+            _ = try ModOverlay.applyModStaging(dsrRollbackStage, to: srGame, cleanReplace: true) { _ in
+                throw ModError.message("simulated commit failure")
+            }
+            preconditionFailure("Expected simulated commit failure")
+        } catch {}
+        precondition(try read(srGame, "愴崙儔儞僗GA.ald") == "vanilla-ga")
+        precondition(try read(srGame, "戦国ランスGA.ald") == "old-mod-ga")
+        precondition(!ModFiles.exists(srGame.appendingPathComponent("愴崙儔儞僗GA.ald.vanilla.bak")))
+        try ModOverlay.restoreVanilla(srGame)
+        precondition(try read(srGame, "愴崙儔儞僗GA.ald") == "vanilla-ga")
+        precondition(!ModFiles.exists(srGame.appendingPathComponent("戦国ランスGA.ald")))
         print("PASS: SengokuRance DaiSengoku MOD classification, overlay, group inference, displayName and restore")
 
         // Concurrent segmented Range download + resume with changed concurrency + 200 OK fallback

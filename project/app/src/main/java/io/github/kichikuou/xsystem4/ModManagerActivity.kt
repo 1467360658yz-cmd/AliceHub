@@ -613,12 +613,17 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         findViewById<Button>(R.id.btn_mod_mgr_switch_game).isEnabled = !isBusy
         btnLocal.isEnabled = !isBusy
         val btnRestore = findViewById<Button>(R.id.btn_mod_mgr_restore)
-        btnRestore.setText(if (isCnPatch) R.string.action_uninstall_cn_patch else R.string.action_uninstall_mod)
+        val restoreLabel = getString(if (isCnPatch) R.string.action_uninstall_cn_patch else R.string.action_uninstall_mod)
+        if (btnRestore.text.toString() != restoreLabel) {
+            btnRestore.text = restoreLabel
+            btnRestore.requestLayout()
+        }
         btnRestore.isEnabled = canRestore && !isBusy
 
         renderGroupTabs(groups, visible = onlineEnabled && groups.size > 1, enabled = !isBusy)
 
         val btnUpdate = findViewById<Button>(R.id.btn_mod_mgr_update)
+        val prevUpdateText = btnUpdate.text?.toString()
         val showUpdateBtn = onlineEnabled || isInstallingThis
         btnUpdate.visibility = if (showUpdateBtn) View.VISIBLE else View.GONE
         val targetStartMargin = if (showUpdateBtn) UiKit.dpInt(this, 4) else 0
@@ -683,6 +688,9 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
                 btnUpdate.text = getString(R.string.mod_mgr_btn_install_latest)
                 btnUpdate.isEnabled = false
             }
+        }
+        if (btnUpdate.text?.toString() != prevUpdateText) {
+            btnUpdate.requestLayout()
         }
 
         val emptyView = findViewById<TextView>(R.id.mod_mgr_empty_view)

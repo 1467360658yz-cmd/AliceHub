@@ -36,7 +36,10 @@ struct ModManagerView: View {
                             if let plan = model.plan { model.install(plan.steps) }
                             else { Task { await model.loadCatalog() } }
                         } label: {
-                            Label(model.updateTitle(in: localized.language), systemImage: "arrow.down.circle").frame(maxWidth: .infinity)
+                            Label(model.updateTitle(in: localized.language), systemImage: "arrow.down.circle")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .frame(maxWidth: .infinity)
                         }.buttonStyle(HubPrimaryButton()).disabled(model.updateDisabled)
                     }
                     Button { localMode = true } label: {

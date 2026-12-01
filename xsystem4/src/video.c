@@ -235,12 +235,19 @@ static bool pinned_draw_bound;
 static struct texture main_surface;
 static struct texture *view = &main_surface;
 static GLint max_texture_size;
+static bool rgb_fbo_supported = true;
+
+static inline GLenum gfx_rgb_texture_format(void)
+{
+	return rgb_fbo_supported ? GL_RGB : GL_RGBA;
+}
 
 struct tracked_tex_entry {
 	GLuint handle;
 	int w, h;
 	GLenum internal_format;
 	bool skip_backup;
+	bool rgb_only;
 	uint8_t state; /* 0 = empty, 1 = occupied, 2 = tombstone */
 };
 
@@ -252,6 +259,7 @@ struct backup_tex_entry {
 	GLint mag_filter;
 	GLint wrap_s;
 	GLint wrap_t;
+	bool rgb_only;
 	uint8_t *pixels;
 };
 
@@ -314,7 +322,7 @@ static void live_tex_rehash(size_t new_cap)
 	live_tex_used = live_tex_count;
 }
 
-static void track_live_texture(GLuint handle, int w, int h, GLenum internal_format, bool skip_backup)
+static void track_live_texture(GLuint handle, int w, int h, GLenum internal_format, bool skip_backup, bool rgb_only)
 {
 	if (!handle)
 		return;
@@ -331,6 +339,7 @@ static void track_live_texture(GLuint handle, int w, int h, GLenum internal_form
 			live_tex_table[idx].h = h;
 			live_tex_table[idx].internal_format = internal_format;
 			live_tex_table[idx].skip_backup = skip_backup;
+			live_tex_table[idx].rgb_only = rgb_only;
 			return;
 		}
 		if (live_tex_table[idx].state == 2 && first_tomb == (size_t)-1)
@@ -346,9 +355,33 @@ static void track_live_texture(GLuint handle, int w, int h, GLenum internal_form
 		.h = h,
 		.internal_format = internal_format,
 		.skip_backup = skip_backup,
+		.rgb_only = rgb_only,
 		.state = 1,
 	};
 	live_tex_count++;
+}
+
+static bool is_rgb_only_texture(GLuint handle)
+{
+	if (!handle || !live_tex_cap)
+		return false;
+	size_t mask = live_tex_cap - 1;
+	size_t idx = hash_u32(handle) & mask;
+	while (live_tex_table[idx].state != 0) {
+		if (live_tex_table[idx].state == 1 && live_tex_table[idx].handle == handle)
+			return live_tex_table[idx].rgb_only;
+		idx = (idx + 1) & mask;
+	}
+	return false;
+}
+
+static void apply_draw_target_color_mask(GLuint tex_handle)
+{
+	if (rgb_fbo_supported)
+		return;
+	bool mask_alpha = tex_handle != 0 &&
+		(tex_handle == main_surface.handle || is_rgb_only_texture(tex_handle));
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, mask_alpha ? GL_FALSE : GL_TRUE);
 }
 
 static void untrack_live_texture(GLuint handle)
@@ -524,7 +557,7 @@ void gfx_release_context_backup(void)
 	has_backup_main_surface = false;
 }
 
-static bool snapshot_texture_pixels(GLuint handle, int w, int h, GLenum internal_format, struct backup_tex_entry *out)
+static bool snapshot_texture_pixels(GLuint handle, int w, int h, GLenum internal_format, bool rgb_only, struct backup_tex_entry *out)
 {
 	if (!handle || w <= 0 || h <= 0 || !glIsTexture(handle))
 		return false;
@@ -575,6 +608,7 @@ static bool snapshot_texture_pixels(GLuint handle, int w, int h, GLenum internal
 		.mag_filter = mag_filter,
 		.wrap_s = wrap_s,
 		.wrap_t = wrap_t,
+		.rgb_only = rgb_only,
 		.pixels = pixels,
 	};
 	return true;
@@ -615,7 +649,8 @@ void gfx_prepare_context_backup(void)
 
 	if (main_surface.handle) {
 		has_backup_main_surface = snapshot_texture_pixels(
-			main_surface.handle, main_surface.w, main_surface.h, GL_RGB, &backup_main_surface);
+			main_surface.handle, main_surface.w, main_surface.h,
+			gfx_rgb_texture_format(), true, &backup_main_surface);
 	}
 
 	for (size_t i = 0; i < live_tex_cap; i++) {
@@ -623,7 +658,7 @@ void gfx_prepare_context_backup(void)
 		if (e->state != 1 || e->skip_backup || !e->handle || e->handle == main_surface.handle)
 			continue;
 		struct backup_tex_entry snap;
-		if (!snapshot_texture_pixels(e->handle, e->w, e->h, e->internal_format, &snap))
+		if (!snapshot_texture_pixels(e->handle, e->w, e->h, e->internal_format, e->rgb_only, &snap))
 			continue;
 		if (backup_tex_count == backup_tex_cap) {
 			size_t ncap = backup_tex_cap ? backup_tex_cap * 2 : 64;
@@ -929,6 +964,129 @@ static void gl_enable_diagnostics(void)
 }
 #endif
 
+static bool probe_rgb_fbo_support(void)
+{
+	const char *force_rgba = SDL_getenv("ALICEHUB_FORCE_RGBA_FBO");
+	if (force_rgba && !strcmp(force_rgba, "1")) {
+		WARNING("ALICEHUB_FORCE_RGBA_FBO=1: forcing GL_RGBA fallback for RGB render targets");
+		return false;
+	}
+
+	GLint prev_draw_fbo = 0, prev_read_fbo = 0, prev_active_tex = GL_TEXTURE0;
+	GLint prev_tex2d = 0, prev_pack_align = 4, prev_viewport[4] = { 0, 0, 0, 0 };
+	GLfloat prev_clear[4] = { 0.f, 0.f, 0.f, 0.f };
+	GLboolean prev_color_mask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
+	GLboolean prev_scissor = glIsEnabled(GL_SCISSOR_TEST);
+	glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prev_draw_fbo);
+	glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prev_read_fbo);
+	glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active_tex);
+	glActiveTexture(GL_TEXTURE0);
+	glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex2d);
+	glGetIntegerv(GL_PACK_ALIGNMENT, &prev_pack_align);
+	glGetIntegerv(GL_VIEWPORT, prev_viewport);
+	glGetFloatv(GL_COLOR_CLEAR_VALUE, prev_clear);
+	glGetBooleanv(GL_COLOR_WRITEMASK, prev_color_mask);
+
+	while (glGetError() != GL_NO_ERROR) {}
+	if (prev_scissor)
+		glDisable(GL_SCISSOR_TEST);
+
+	GLuint tex = 0, copy_tex = 0;
+	GLenum draw_status = GL_NONE, read_status = GL_NONE, copy_read_status = GL_NONE, err = GL_NO_ERROR;
+	uint8_t px[4] = { 0, 0, 0, 0 };
+	uint8_t copy_px[4] = { 0, 0, 0, 0 };
+	bool ok = false;
+
+	glGenTextures(1, &tex);
+	glBindTexture(GL_TEXTURE_2D, tex);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 4, 4, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+	err = glGetError();
+	if (err != GL_NO_ERROR)
+		goto done;
+
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, offscreen_draw_fbo);
+	glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+	draw_status = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
+	if (draw_status != GL_FRAMEBUFFER_COMPLETE)
+		goto done;
+
+	glViewport(0, 0, 4, 4);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	glClearColor(64.f / 255.f, 128.f / 255.f, 192.f / 255.f, 1.0f);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, offscreen_read_fbo);
+	glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+	read_status = glCheckFramebufferStatus(GL_READ_FRAMEBUFFER);
+	if (read_status != GL_FRAMEBUFFER_COMPLETE)
+		goto done;
+
+	glPixelStorei(GL_PACK_ALIGNMENT, 1);
+	glReadPixels(1, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	err = glGetError();
+	if (err != GL_NO_ERROR)
+		goto done;
+	if (abs((int)px[0] - 64) > 8 || abs((int)px[1] - 128) > 8 || abs((int)px[2] - 192) > 8)
+		goto done;
+
+	glGenTextures(1, &copy_tex);
+	glBindTexture(GL_TEXTURE_2D, copy_tex);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 0, 0, 4, 4, 0);
+	err = glGetError();
+	if (err != GL_NO_ERROR)
+		goto done;
+
+	glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, copy_tex, 0);
+	copy_read_status = glCheckFramebufferStatus(GL_READ_FRAMEBUFFER);
+	if (copy_read_status != GL_FRAMEBUFFER_COMPLETE)
+		goto done;
+
+	glReadPixels(1, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, copy_px);
+	err = glGetError();
+	if (err != GL_NO_ERROR)
+		goto done;
+	if (abs((int)copy_px[0] - 64) > 8 || abs((int)copy_px[1] - 128) > 8 || abs((int)copy_px[2] - 192) > 8)
+		goto done;
+
+	ok = true;
+
+done:
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, offscreen_draw_fbo);
+	glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, offscreen_read_fbo);
+	glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+	if (copy_tex)
+		glDeleteTextures(1, &copy_tex);
+	if (tex)
+		glDeleteTextures(1, &tex);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)prev_draw_fbo);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)prev_read_fbo);
+	glPixelStorei(GL_PACK_ALIGNMENT, prev_pack_align);
+	glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex2d);
+	glActiveTexture((GLenum)prev_active_tex);
+	glViewport(prev_viewport[0], prev_viewport[1], prev_viewport[2], prev_viewport[3]);
+	glClearColor(prev_clear[0], prev_clear[1], prev_clear[2], prev_clear[3]);
+	glColorMask(prev_color_mask[0], prev_color_mask[1], prev_color_mask[2], prev_color_mask[3]);
+	if (prev_scissor)
+		glEnable(GL_SCISSOR_TEST);
+	while (glGetError() != GL_NO_ERROR) {}
+	if (!ok) {
+		WARNING("GL_RGB FBO probe failed (draw=0x%x read=0x%x copy_read=0x%x err=0x%x px=%u,%u,%u,%u copy=%u,%u,%u,%u); falling back to GL_RGBA",
+			draw_status, read_status, copy_read_status, err,
+			px[0], px[1], px[2], px[3], copy_px[0], copy_px[1], copy_px[2], copy_px[3]);
+	}
+	return ok;
+}
+
 static int gl_initialize(void)
 {
 #ifdef USE_GLES
@@ -981,6 +1139,7 @@ static int gl_initialize(void)
 
 	glGenFramebuffers(1, &offscreen_draw_fbo);
 	glGenFramebuffers(1, &offscreen_read_fbo);
+	rgb_fbo_supported = probe_rgb_fbo_support();
 
 	glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture_size);
 
@@ -1242,6 +1401,7 @@ void gfx_fini(void)
 	offscreen_read_tex = 0;
 	pinned_draw_tex = 0;
 	pinned_draw_bound = false;
+	rgb_fbo_supported = true;
 	gfx_delete_texture(&main_surface);
 	glDeleteProgram(default_shader.program);
 	gfx_release_context_backup();
@@ -1289,26 +1449,42 @@ static void main_surface_init(int w, int h)
 {
 	gfx_delete_texture(&main_surface);
 
+	GLenum fmt = gfx_rgb_texture_format();
 	glGenTextures(1, &main_surface.handle);
 	glBindTexture(GL_TEXTURE_2D, main_surface.handle);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+	glTexImage2D(GL_TEXTURE_2D, 0, fmt, w, h, 0, fmt, GL_UNSIGNED_BYTE, NULL);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+#ifdef USE_GLES
+	if (!rgb_fbo_supported)
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
+#endif
 	glBindTexture(GL_TEXTURE_2D, 0);
 
 	main_surface.w = w;
 	main_surface.h = h;
 	main_surface.opaque = true;
 	main_surface.ctx_gen = gfx_ctx_gen;
-	track_live_texture(main_surface.handle, w, h, GL_RGB, false);
+	track_live_texture(main_surface.handle, w, h, fmt, false, true);
 
 	if (main_surface_fb)
 		glDeleteFramebuffers(1, &main_surface_fb);
 	glGenFramebuffers(1, &main_surface_fb);
 	glBindFramebuffer(GL_FRAMEBUFFER, main_surface_fb);
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, main_surface.handle, 0);
+	if (!rgb_fbo_supported) {
+		GLboolean prev_scissor = glIsEnabled(GL_SCISSOR_TEST);
+		if (prev_scissor)
+			glDisable(GL_SCISSOR_TEST);
+		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+		glClearColor(clear_color.r / 255.f, clear_color.g / 255.f, clear_color.b / 255.f, 1.0f);
+		glClear(GL_COLOR_BUFFER_BIT);
+		if (prev_scissor)
+			glEnable(GL_SCISSOR_TEST);
+		apply_draw_target_color_mask(main_surface.handle);
+	}
 	pinned_draw_bound = false;
 }
 
@@ -1657,6 +1833,7 @@ void gfx_swap(void)
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	glViewport(sdl.viewport.x, sdl.viewport.y, sdl.viewport.w, sdl.viewport.h);
 #endif
+	apply_draw_target_color_mask(0);
 	in_gfx_swap = true;
 	gfx_clear();
 
@@ -1689,7 +1866,12 @@ void gfx_swap(void)
 		job.data = switch_menu_surface;
 	}
 #endif
+	GLboolean blend_enabled = glIsEnabled(GL_BLEND);
+	if (blend_enabled)
+		glDisable(GL_BLEND);
 	gfx_render(&job);
+	if (blend_enabled)
+		glEnable(GL_BLEND);
 	in_gfx_swap = false;
 	frame_presented_for_update_view = false;
 	/* Kick off mobile tile-based GPU rasterization immediately in parallel */
@@ -1799,6 +1981,7 @@ void gfx_swap(void)
 
 	glBindFramebuffer(GL_FRAMEBUFFER, main_surface_fb);
 	glViewport(0, 0, sdl.w, sdl.h);
+	apply_draw_target_color_mask(main_surface.handle);
 
 	gfx_update_frame_rate_counter();
 #if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
@@ -1859,7 +2042,7 @@ static bool gfx_needs_gl_reset(void)
 	return false;
 }
 
-static void upload_backup_entry(const struct backup_tex_entry *b, GLuint handle)
+static GLenum upload_backup_entry(const struct backup_tex_entry *b, GLuint handle)
 {
 	glBindTexture(GL_TEXTURE_2D, handle);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, b->min_filter);
@@ -1867,13 +2050,31 @@ static void upload_backup_entry(const struct backup_tex_entry *b, GLuint handle)
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, b->wrap_s);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, b->wrap_t);
 	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-	GLenum fmt = b->internal_format == GL_RGB ? GL_RGB : GL_RGBA;
-	glTexImage2D(GL_TEXTURE_2D, 0, fmt, b->w, b->h, 0, fmt, GL_UNSIGNED_BYTE, b->pixels);
+	GLenum fmt = (b->internal_format == GL_RGB && rgb_fbo_supported) ? GL_RGB : GL_RGBA;
+	if (b->internal_format == GL_RGB && fmt == GL_RGBA) {
+		size_t n = (size_t)b->w * (size_t)b->h;
+		uint8_t *rgba = xmalloc(n * 4);
+		for (size_t i = 0; i < n; i++) {
+			rgba[i * 4 + 0] = b->pixels[i * 3 + 0];
+			rgba[i * 4 + 1] = b->pixels[i * 3 + 1];
+			rgba[i * 4 + 2] = b->pixels[i * 3 + 2];
+			rgba[i * 4 + 3] = 255;
+		}
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, b->w, b->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+		free(rgba);
+	} else {
+		glTexImage2D(GL_TEXTURE_2D, 0, fmt, b->w, b->h, 0, fmt, GL_UNSIGNED_BYTE, b->pixels);
+	}
+#ifdef USE_GLES
+	if (!rgb_fbo_supported && b->rgb_only)
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
+#endif
 	if (b->min_filter == GL_LINEAR_MIPMAP_LINEAR || b->min_filter == GL_LINEAR_MIPMAP_NEAREST ||
 	    b->min_filter == GL_NEAREST_MIPMAP_LINEAR || b->min_filter == GL_NEAREST_MIPMAP_NEAREST) {
 		glGenerateMipmap(GL_TEXTURE_2D);
 	}
 	glBindTexture(GL_TEXTURE_2D, 0);
+	return fmt;
 }
 
 bool gfx_release_context_backup_if_ready(void)
@@ -1938,8 +2139,10 @@ bool gfx_recover_gl_if_needed(void)
 			upload_backup_entry(&backup_main_surface, main_surface.handle);
 		} else {
 			glBindFramebuffer(GL_FRAMEBUFFER, main_surface_fb);
+			glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 			glClearColor(0.f, 0.f, 0.f, 1.f);
 			glClear(GL_COLOR_BUFFER_BIT);
+			apply_draw_target_color_mask(main_surface.handle);
 		}
 	}
 
@@ -1949,8 +2152,8 @@ bool gfx_recover_gl_if_needed(void)
 		const struct backup_tex_entry *b = &backup_tex_list[i];
 		GLuint new_handle = 0;
 		glGenTextures(1, &new_handle);
-		upload_backup_entry(b, new_handle);
-		track_live_texture(new_handle, b->w, b->h, b->internal_format, false);
+		GLenum tracked_fmt = upload_backup_entry(b, new_handle);
+		track_live_texture(new_handle, b->w, b->h, tracked_fmt, false, b->rgb_only);
 		remap_insert(prev_gen, b->old_handle, gfx_ctx_gen, new_handle);
 	}
 	// Advance pre-existing multi-reset remap chains using the new mappings.
@@ -1975,6 +2178,7 @@ bool gfx_recover_gl_if_needed(void)
 	glBindFramebuffer(GL_FRAMEBUFFER, main_surface_fb);
 	if (sdl.w > 0 && sdl.h > 0)
 		glViewport(0, 0, sdl.w, sdl.h);
+	apply_draw_target_color_mask(main_surface.handle);
 #ifdef __ANDROID__
 	SDL_GL_SetSwapInterval(wait_vsync ? 1 : 0);
 #endif
@@ -2161,7 +2365,7 @@ void gfx_init_texture_with_pixels(struct texture *t, int w, int h, void *pixels)
 {
 	init_texture(t, w, h);
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-	track_live_texture(t->handle, w, h, GL_RGBA, false);
+	track_live_texture(t->handle, w, h, GL_RGBA, false, false);
 }
 
 void gfx_update_texture_with_pixels(struct texture *t, void *pixels)
@@ -2175,7 +2379,12 @@ void gfx_update_texture_with_pixels(struct texture *t, void *pixels)
 	}
 	t->opaque = false;
 	glBindTexture(GL_TEXTURE_2D, t->handle);
+#ifdef USE_GLES
+	if (!rgb_fbo_supported)
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ALPHA);
+#endif
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, t->w, t->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+	track_live_texture(t->handle, t->w, t->h, GL_RGBA, false, false);
 }
 
 void gfx_init_texture_with_cg(struct texture *t, struct cg *cg)
@@ -2247,13 +2456,20 @@ void gfx_init_texture_rgb(struct texture *t, int w, int h, SDL_Color color)
 		WARNING("Texture height %d exceeds maximum texture size %d", h, max_texture_size);
 		h = max_texture_size;
 	}
+	GLenum fmt = gfx_rgb_texture_format();
 	init_texture(t, w, h);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
-	track_live_texture(t->handle, w, h, GL_RGB, false);
+	glTexImage2D(GL_TEXTURE_2D, 0, fmt, w, h, 0, fmt, GL_UNSIGNED_BYTE, NULL);
+#ifdef USE_GLES
+	if (!rgb_fbo_supported)
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
+#endif
+	track_live_texture(t->handle, w, h, fmt, false, true);
 	if (w <= 0 || h <= 0)
 		return;
 	GLuint fbo = gfx_set_framebuffer(GL_DRAW_FRAMEBUFFER, t, 0, 0, w, h);
-	glClearColor(color.r / 255.f, color.g / 255.f, color.b / 255.f, 255.f);
+	if (!rgb_fbo_supported)
+		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	glClearColor(color.r / 255.f, color.g / 255.f, color.b / 255.f, 1.0f);
 	glClear(GL_COLOR_BUFFER_BIT);
 	gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, fbo);
 	t->opaque = true;
@@ -2275,7 +2491,7 @@ void gfx_init_texture_rmap(struct texture *t, int w, int h, uint8_t *rmap)
 {
 	init_texture(t, w, h);
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, w, h, 0, GL_RED, GL_UNSIGNED_BYTE, rmap);
-	track_live_texture(t->handle, w, h, GL_R8, true);
+	track_live_texture(t->handle, w, h, GL_R8, true, false);
 }
 
 void gfx_init_texture_blank(struct texture *t, int w, int h)
@@ -2285,11 +2501,16 @@ void gfx_init_texture_blank(struct texture *t, int w, int h)
 
 void gfx_copy_main_surface(struct texture *dst)
 {
+	GLenum fmt = gfx_rgb_texture_format();
 	init_texture(dst, main_surface.w, main_surface.h);
 	glBindFramebuffer(GL_READ_FRAMEBUFFER, main_surface_fb);
-	glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 0, 0, main_surface.w, main_surface.h, 0);
+	glCopyTexImage2D(GL_TEXTURE_2D, 0, fmt, 0, 0, main_surface.w, main_surface.h, 0);
+#ifdef USE_GLES
+	if (!rgb_fbo_supported)
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
+#endif
 	dst->opaque = true;
-	track_live_texture(dst->handle, main_surface.w, main_surface.h, GL_RGB, false);
+	track_live_texture(dst->handle, main_surface.w, main_surface.h, fmt, false, true);
 }
 
 void gfx_delete_texture(struct texture *t)
@@ -2327,6 +2548,7 @@ void gfx_begin_draw_target(Texture *t)
 		offscreen_draw_tex = t->handle;
 	}
 	pinned_draw_bound = true;
+	apply_draw_target_color_mask(t->handle);
 }
 
 void gfx_end_draw_target(void)
@@ -2337,6 +2559,7 @@ void gfx_end_draw_target(void)
 	pinned_draw_bound = false;
 	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, main_surface_fb);
 	glViewport(0, 0, sdl.w, sdl.h);
+	apply_draw_target_color_mask(main_surface.handle);
 }
 
 void gfx_flush_draw_target(Texture *t)
@@ -2346,6 +2569,7 @@ void gfx_flush_draw_target(Texture *t)
 		return;
 	pinned_draw_bound = false;
 	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, main_surface_fb);
+	apply_draw_target_color_mask(main_surface.handle);
 }
 
 GLuint gfx_set_framebuffer(GLenum target, Texture *t, int x, int y, int w, int h)
@@ -2365,6 +2589,7 @@ GLuint gfx_set_framebuffer(GLenum target, Texture *t, int x, int y, int w, int h
 	t->opaque = false;
 	if (target == GL_DRAW_FRAMEBUFFER && pinned_draw_bound && pinned_draw_tex == t->handle) {
 		glViewport(x, y, w, h);
+		apply_draw_target_color_mask(t->handle);
 		return offscreen_draw_fbo;
 	}
 
@@ -2377,6 +2602,7 @@ GLuint gfx_set_framebuffer(GLenum target, Texture *t, int x, int y, int w, int h
 		offscreen_read_tex = 0;
 	pinned_draw_bound = (target == GL_DRAW_FRAMEBUFFER && pinned_draw_tex != 0 && pinned_draw_tex == t->handle);
 	glViewport(x, y, w, h);
+	apply_draw_target_color_mask(t->handle);
 	return offscreen_draw_fbo;
 }
 
@@ -2396,11 +2622,13 @@ void gfx_reset_framebuffer(GLenum target, GLuint fbo)
 			}
 			pinned_draw_bound = true;
 		}
+		apply_draw_target_color_mask(pinned_draw_tex);
 		return;
 	}
 	pinned_draw_bound = false;
 	glBindFramebuffer(target, main_surface_fb);
 	glViewport(0, 0, sdl.w, sdl.h);
+	apply_draw_target_color_mask(main_surface.handle);
 }
 
 SDL_Color gfx_get_pixel(Texture *t, int x, int y)

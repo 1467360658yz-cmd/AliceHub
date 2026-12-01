@@ -347,6 +347,29 @@ public class MonetThemeAndSettingsTest {
         }
     }
 
+    @Test
+    public void modManagerHeaderButtonsStaySingleLineWithUniformAutoSize() {
+        try (ActivityController<SettingsActivity> controller =
+                     Robolectric.buildActivity(SettingsActivity.class).setup()) {
+            SettingsActivity activity = controller.get();
+            View header = LayoutInflater.from(activity).inflate(R.layout.mod_manager_header, null, false);
+            int[] buttonIds = {
+                    R.id.btn_mod_mgr_update,
+                    R.id.btn_mod_mgr_local,
+                    R.id.btn_mod_mgr_switch_game,
+                    R.id.btn_mod_mgr_restore,
+            };
+            for (int id : buttonIds) {
+                Button button = header.findViewById(id);
+                assertNotNull(button);
+                assertEquals(1, button.getMaxLines());
+                assertEquals(TextView.AUTO_SIZE_TEXT_TYPE_UNIFORM, button.getAutoSizeTextType());
+                assertTrue(button.getAutoSizeMinTextSize() > 0);
+                assertTrue(button.getAutoSizeMaxTextSize() >= button.getAutoSizeMinTextSize());
+            }
+        }
+    }
+
     private static TextView findTextContaining(View root, String needle) {
         if (root instanceof TextView && ((TextView) root).getText().toString().contains(needle)) {
             return (TextView) root;

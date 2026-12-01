@@ -170,13 +170,75 @@ enum ModOverlay {
         var current = root
         for (index, part) in parts.enumerated() {
             let name = String(part)
-            let matched = ModFiles.children(current).first { child in
-                child.lastPathComponent.lowercased() == name.lowercased() && (index == parts.count - 1 ? (ModFiles.isFile(child) && !child.lastPathComponent.hasSuffix(".vanilla.bak") && !child.lastPathComponent.hasSuffix(".vanilla.bak.tmp")) : ModFiles.isDirectory(child))
+            let lowerName = name.lowercased()
+            let isLast = index == parts.count - 1
+            let candidates = ModFiles.children(current).filter { child in
+                isLast
+                    ? (ModFiles.isFile(child) && !child.lastPathComponent.hasSuffix(".vanilla.bak") && !child.lastPathComponent.hasSuffix(".vanilla.bak.tmp"))
+                    : ModFiles.isDirectory(child)
+            }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+            var matched = candidates.first { $0.lastPathComponent.lowercased() == lowerName }
+            if matched == nil && name.unicodeScalars.contains(where: { $0.value >= 0x80 }) {
+                let repairedLower = ArchiveExtractor.repairSjisAsGbkMojibake(name).lowercased()
+                matched = candidates.first { child in
+                    let childName = child.lastPathComponent
+                    return childName.unicodeScalars.contains(where: { $0.value >= 0x80 }) &&
+                        ArchiveExtractor.repairSjisAsGbkMojibake(childName).lowercased() == repairedLower
+                }
             }
             current = matched ?? current.appendingPathComponent(name)
             _ = try ModFiles.checked(root, ModFiles.relative(current, to: root))
         }
         return current
+    }
+    private static func resolveEquivalentDestinations(_ root: URL, _ relative: String) throws -> [URL] {
+        let parts = relative.replacingOccurrences(of: "\\", with: "/").split(separator: "/")
+        var currentDirs = [root]
+        var results: [URL] = []
+        for (index, part) in parts.enumerated() {
+            let name = String(part)
+            let lowerName = name.lowercased()
+            let hasNonAscii = name.unicodeScalars.contains(where: { $0.value >= 0x80 })
+            let repairedLower = hasNonAscii ? ArchiveExtractor.repairSjisAsGbkMojibake(name).lowercased() : ""
+            let isLast = index == parts.count - 1
+            var nextURLs: [URL] = []
+            var seenPaths: Set<String> = []
+            for dir in currentDirs {
+                let candidates = ModFiles.children(dir).filter { child in
+                    isLast
+                        ? (ModFiles.isFile(child) && !child.lastPathComponent.hasSuffix(".vanilla.bak") && !child.lastPathComponent.hasSuffix(".vanilla.bak.tmp"))
+                        : ModFiles.isDirectory(child)
+                }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+                let matches = candidates.filter { child in
+                    let childName = child.lastPathComponent
+                    if childName.lowercased() == lowerName { return true }
+                    return hasNonAscii &&
+                        childName.unicodeScalars.contains(where: { $0.value >= 0x80 }) &&
+                        ArchiveExtractor.repairSjisAsGbkMojibake(childName).lowercased() == repairedLower
+                }
+                let fallback = dir.appendingPathComponent(name)
+                let chosen: [URL]
+                if matches.isEmpty {
+                    chosen = [fallback]
+                } else if matches.contains(where: { $0.lastPathComponent.lowercased() == lowerName }) {
+                    chosen = matches
+                } else {
+                    chosen = matches + [fallback]
+                }
+                for url in chosen {
+                    _ = try ModFiles.checked(root, ModFiles.relative(url, to: root))
+                    if seenPaths.insert(url.canonicalFileURL.path).inserted {
+                        nextURLs.append(url)
+                    }
+                }
+            }
+            if isLast {
+                results = nextURLs
+            } else {
+                currentDirs = nextURLs
+            }
+        }
+        return results
     }
     private static func pruneEmptyParentDirs(_ start: URL, stop: URL) throws {
         var current = start.canonicalFileURL
@@ -238,10 +300,11 @@ enum ModOverlay {
             let rawRelative = try ModFiles.relative(file, to: root)
             if rawRelative.hasPrefix(".") || NativeGameImport.skip(rawRelative) { continue }
             let relative = remapModRelativePath(rawRelative, isDaiSengokuMod: isDaiSengokuMod)
-            let destination = try resolveCaseInsensitiveDest(target, relative)
-            let artifacts = [destination.appendingPathExtension("vanilla.bak"), destination.appendingPathExtension("vanilla.bak.tmp"), destination.deletingLastPathComponent().appendingPathComponent(".mod_apply_" + destination.lastPathComponent + ".tmp")]
-            affected.formUnion([destination] + artifacts)
-            reserved.formUnion(artifacts)
+            for destination in try resolveEquivalentDestinations(target, relative) {
+                let artifacts = [destination.appendingPathExtension("vanilla.bak"), destination.appendingPathExtension("vanilla.bak.tmp"), destination.deletingLastPathComponent().appendingPathComponent(".mod_apply_" + destination.lastPathComponent + ".tmp")]
+                affected.formUnion([destination] + artifacts)
+                reserved.formUnion(artifacts)
+            }
         }
         for file in reserved where ModFiles.exists(file) && !ModFiles.isFile(file) {
             throw ModError.message(hubText("MOD 备份或临时路径不是文件：%@", file.lastPathComponent))

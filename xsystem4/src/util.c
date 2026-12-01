@@ -257,10 +257,11 @@ static char *dir_find_mojibake_icase(const char *dir, const char *component)
 	return found;
 }
 
-static char *relative_path_get_icase(const char *dir, char *relative)
+static char *relative_path_get_icase(const char *dir, char *relative, bool skip_exact_leaf_icase)
 {
 	char *resolved = xstrdup(dir);
 	char *component = relative;
+	bool exact_parents = true;
 	for (;;) {
 		char *slash = strchr(component, '/');
 		if (slash)
@@ -268,11 +269,15 @@ static char *relative_path_get_icase(const char *dir, char *relative)
 		if (*component) {
 			char *next = path_join(resolved, component);
 			if (!file_exists(next)) {
-				char *matched = path_get_icase(next);
+				char *matched = NULL;
+				if (!(!slash && exact_parents && skip_exact_leaf_icase))
+					matched = path_get_icase(next);
 				if (!matched)
 					matched = dir_find_mojibake_icase(resolved, component);
 				free(next);
 				next = matched;
+				if (slash)
+					exact_parents = false;
 			}
 			free(resolved);
 			resolved = next;
@@ -302,7 +307,7 @@ static char *find_path_icase(const char *resolved, const char *dir, char *relati
 {
 	char *match = path_get_icase(resolved);
 	if (!match && nested_icase && !is_absolute_path(relative))
-		return relative_path_get_icase(dir, relative);
+		return relative_path_get_icase(dir, relative, true);
 	return match;
 }
 
@@ -362,9 +367,8 @@ char *gamedir_path_icase(const char *path)
 {
 	char *resolved = gamedir_path(path);
 	if (!file_exists(resolved)) {
-		char *tmp = path_get_icase(resolved);
 		free(resolved);
-		resolved = tmp;
+		return NULL;
 	}
 	return resolved;
 }
