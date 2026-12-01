@@ -17,6 +17,7 @@ object AppSettings {
     private const val KEY_COLOR_PALETTE = "color_palette"
     private const val KEY_LANGUAGE = "app_language"
     private const val KEY_GAME_SORT = "game_sort"
+    private const val KEY_FAVORITE_GAME_IDS = "favorite_game_ids"
     private const val KEY_ONLINE_INSTALL = "online_install_enabled"
     private const val KEY_LEGACY_DOWNLOAD_ROUTE = "download_route"
     private const val KEY_CHECK_FOR_UPDATES = "check_for_updates"
@@ -384,6 +385,85 @@ object AppSettings {
 
     fun setGameSortMode(context: Context, mode: GameSortMode) {
         prefs(context).edit().putString(KEY_GAME_SORT, mode.key).apply()
+    }
+
+    fun getFavoriteGameIds(context: Context): Set<String> {
+        val raw = try {
+            prefs(context).getStringSet(KEY_FAVORITE_GAME_IDS, null)
+        } catch (_: ClassCastException) {
+            null
+        } ?: return emptySet()
+        return raw.asSequence()
+            .filter { it.isNotBlank() }
+            .toSet()
+    }
+
+    fun isGameFavorite(context: Context, gameId: String): Boolean {
+        if (gameId.isBlank()) return false
+        return gameId in getFavoriteGameIds(context)
+    }
+
+    fun setGameFavorite(context: Context, gameId: String, favorite: Boolean) {
+        if (gameId.isBlank()) return
+        val next = HashSet(getFavoriteGameIds(context))
+        val changed = if (favorite) next.add(gameId) else next.remove(gameId)
+        if (!changed) return
+        prefs(context).edit().putStringSet(KEY_FAVORITE_GAME_IDS, next).apply()
+    }
+
+    fun toggleFavoriteGame(context: Context, gameId: String): Boolean {
+        if (gameId.isBlank()) return false
+        val next = HashSet(getFavoriteGameIds(context))
+        val nowFavorite = if (next.contains(gameId)) {
+            next.remove(gameId)
+            false
+        } else {
+            next.add(gameId)
+            true
+        }
+        prefs(context).edit().putStringSet(KEY_FAVORITE_GAME_IDS, next).apply()
+        return nowFavorite
+    }
+
+    fun migrateReclassifiedFavorites(context: Context, entries: List<GameSelectEntry>): Boolean {
+        val current = getFavoriteGameIds(context)
+        if (current.isEmpty()) return false
+        var updated: HashSet<String>? = null
+        for (entry in entries) {
+            val canonicalId = entry.descriptor.id
+            if (canonicalId.isBlank() || !GameCatalog.isBuiltInGameId(canonicalId)) continue
+            for (item in entry.items) {
+                val legacyCustomId = GameCatalog.PREFIX_CUSTOM + item.path.name
+                val working = updated ?: current
+                if (legacyCustomId in working) {
+                    val next = updated ?: HashSet(current).also { updated = it }
+                    next.remove(legacyCustomId)
+                    next.add(canonicalId)
+                }
+            }
+        }
+        val finalSet = updated ?: return false
+        prefs(context).edit().putStringSet(KEY_FAVORITE_GAME_IDS, finalSet).apply()
+        return true
+    }
+
+    fun migrateReclassifiedFavorites(context: Context, canonicalId: String, items: List<Item>): Boolean {
+        if (canonicalId.isBlank() || !GameCatalog.isBuiltInGameId(canonicalId) || items.isEmpty()) return false
+        val current = getFavoriteGameIds(context)
+        if (current.isEmpty()) return false
+        var updated: HashSet<String>? = null
+        for (item in items) {
+            val legacyCustomId = GameCatalog.PREFIX_CUSTOM + item.path.name
+            val working = updated ?: current
+            if (legacyCustomId in working) {
+                val next = updated ?: HashSet(current).also { updated = it }
+                next.remove(legacyCustomId)
+                next.add(canonicalId)
+            }
+        }
+        val finalSet = updated ?: return false
+        prefs(context).edit().putStringSet(KEY_FAVORITE_GAME_IDS, finalSet).apply()
+        return true
     }
 
     fun isOnlineInstallEnabled(context: Context): Boolean =

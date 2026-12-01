@@ -45,6 +45,11 @@ private class GameSelectAdapter(
     private var gameList: GameList,
     initialRunningRoot: String? = GameCatalog.getRunningGameRoot(activity)
 ) : BaseAdapter() {
+    companion object {
+        const val VIEW_TYPE_GAME = 0
+        const val VIEW_TYPE_HEADER = 1
+    }
+
     private data class BoundRow(
         val entry: GameSelectEntry,
         val badgeLabel: String,
@@ -52,6 +57,23 @@ private class GameSelectAdapter(
         val translationLabel: String,
         val translationTone: UiKit.Tone,
         val iconKey: String
+    )
+
+    private sealed class AdapterItem {
+        data class SectionHeader(
+            val titleRes: Int,
+            val count: Int,
+            val isFavorites: Boolean
+        ) : AdapterItem()
+
+        data class GameRow(val row: BoundRow) : AdapterItem()
+    }
+
+    private class HeaderViewHolder(
+        val container: View,
+        val icon: ImageView,
+        val title: TextView,
+        val count: TextView
     )
 
     private class RowViewHolder(
@@ -73,8 +95,8 @@ private class GameSelectAdapter(
     private val inflater: LayoutInflater = LayoutInflater.from(context)
     private var runningRoot: String? = initialRunningRoot
     private var allRows: List<BoundRow> = buildRows(GameCatalog.buildSelectEntries(activity, gameList))
-    private var rows: List<BoundRow> = allRows
     private var filterQuery: String = ""
+    private var displayItems: List<AdapterItem> = buildDisplayItems(allRows)
 
     fun updateGameList(newGameList: GameList, runningGameRoot: String? = GameCatalog.getRunningGameRoot(context)) {
         gameList = newGameList
@@ -93,7 +115,12 @@ private class GameSelectAdapter(
         applyFilter()
     }
 
+    fun refreshFavorites() {
+        applyFilter()
+    }
+
     private fun buildRows(entries: List<GameSelectEntry>): List<BoundRow> {
+        AppSettings.migrateReclassifiedFavorites(context, entries)
         val runRoot = runningRoot
         return entries.map { entry ->
             val desc = entry.descriptor
@@ -149,7 +176,7 @@ private class GameSelectAdapter(
     fun hasQuery(): Boolean = filterQuery.isNotEmpty()
 
     private fun applyFilter() {
-        rows = if (filterQuery.isEmpty()) {
+        val filtered = if (filterQuery.isEmpty()) {
             allRows
         } else {
             allRows.filter {
@@ -157,7 +184,32 @@ private class GameSelectAdapter(
                     matchesQuery(it.entry, filterQuery)
             }
         }
+        displayItems = buildDisplayItems(filtered)
         notifyDataSetChanged()
+    }
+
+    private fun buildDisplayItems(filtered: List<BoundRow>): List<AdapterItem> {
+        if (filtered.isEmpty()) return emptyList()
+        val favoriteIds = AppSettings.getFavoriteGameIds(context)
+        if (favoriteIds.isEmpty()) {
+            return filtered.map { AdapterItem.GameRow(it) }
+        }
+        val (favRows, otherRows) = filtered.partition { it.entry.descriptor.id in favoriteIds }
+        if (favRows.isEmpty()) {
+            return filtered.map { AdapterItem.GameRow(it) }
+        }
+        val built = ArrayList<AdapterItem>(filtered.size + 2)
+        built.add(AdapterItem.SectionHeader(R.string.launcher_section_favorites, favRows.size, isFavorites = true))
+        for (row in favRows) {
+            built.add(AdapterItem.GameRow(row))
+        }
+        if (otherRows.isNotEmpty()) {
+            built.add(AdapterItem.SectionHeader(R.string.launcher_section_all_games, otherRows.size, isFavorites = false))
+            for (row in otherRows) {
+                built.add(AdapterItem.GameRow(row))
+            }
+        }
+        return built
     }
 
     private fun matchesQuery(entry: GameSelectEntry, q: String): Boolean {
@@ -334,72 +386,120 @@ private class GameSelectAdapter(
         }
     }
 
-    override fun getCount(): Int = rows.size
-    override fun getItem(position: Int): GameSelectEntry = rows[position].entry
+    override fun getViewTypeCount(): Int = 2
+
+    override fun getItemViewType(position: Int): Int = when (displayItems[position]) {
+        is AdapterItem.GameRow -> VIEW_TYPE_GAME
+        is AdapterItem.SectionHeader -> VIEW_TYPE_HEADER
+    }
+
+    override fun areAllItemsEnabled(): Boolean = false
+
+    override fun isEnabled(position: Int): Boolean =
+        displayItems.getOrNull(position) is AdapterItem.GameRow
+
+    override fun getCount(): Int = displayItems.size
+
+    override fun getItem(position: Int): Any = when (val item = displayItems[position]) {
+        is AdapterItem.GameRow -> item.row.entry
+        is AdapterItem.SectionHeader -> context.getString(item.titleRes)
+    }
+
+    fun getGameEntry(position: Int): GameSelectEntry? =
+        (displayItems.getOrNull(position) as? AdapterItem.GameRow)?.row?.entry
+
     override fun getItemId(position: Int): Long = position.toLong()
 
     override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-        val row = rows[position]
-        val entry = row.entry
-        val desc = entry.descriptor
-        val primary = entry.primaryItem
-        val view: View
-        val holder: RowViewHolder
-        if (convertView == null) {
-            view = inflater.inflate(R.layout.launcher_item, parent, false)
-            holder = RowViewHolder(
-                card = view.findViewById(R.id.card_container),
-                iconFrame = view.findViewById(R.id.icon_frame),
-                icon = view.findViewById(R.id.icon),
-                title = view.findViewById(R.id.title),
-                badge = view.findViewById(R.id.status_badge),
-                translationBadge = view.findViewById(R.id.translation_badge)
-            )
-            view.tag = holder
-        } else {
-            view = convertView
-            holder = view.tag as RowViewHolder
-        }
+        when (val item = displayItems[position]) {
+            is AdapterItem.SectionHeader -> {
+                val view: View
+                val holder: HeaderViewHolder
+                if (convertView != null && convertView.tag is HeaderViewHolder) {
+                    view = convertView
+                    holder = view.tag as HeaderViewHolder
+                } else {
+                    view = inflater.inflate(R.layout.launcher_section_header, parent, false)
+                    holder = HeaderViewHolder(
+                        container = view.findViewById(R.id.section_header_container),
+                        icon = view.findViewById(R.id.section_header_icon),
+                        title = view.findViewById(R.id.section_header_title),
+                        count = view.findViewById(R.id.section_header_count)
+                    )
+                    view.tag = holder
+                }
+                holder.icon.visibility = if (item.isFavorites) View.VISIBLE else View.GONE
+                holder.title.setText(item.titleRes)
+                holder.count.text = item.count.toString()
+                val sidePad = UiKit.dpInt(context, 4)
+                val topPad = UiKit.dpInt(context, if (item.isFavorites) 4 else 12)
+                holder.container.setPaddingRelative(sidePad, topPad, sidePad, 0)
+                return view
+            }
+            is AdapterItem.GameRow -> {
+                val row = item.row
+                val entry = row.entry
+                val desc = entry.descriptor
+                val primary = entry.primaryItem
+                val view: View
+                val holder: RowViewHolder
+                if (convertView != null && convertView.tag is RowViewHolder) {
+                    view = convertView
+                    holder = view.tag as RowViewHolder
+                } else {
+                    view = inflater.inflate(R.layout.launcher_item, parent, false)
+                    holder = RowViewHolder(
+                        card = view.findViewById(R.id.card_container),
+                        iconFrame = view.findViewById(R.id.icon_frame),
+                        icon = view.findViewById(R.id.icon),
+                        title = view.findViewById(R.id.title),
+                        badge = view.findViewById(R.id.status_badge),
+                        translationBadge = view.findViewById(R.id.translation_badge)
+                    )
+                    view.tag = holder
+                }
 
-        val night = UiKit.isNight(context)
-        if (holder.boundAccent != desc.accentColor || holder.boundNight != night) {
-            holder.card.background = UiKit.accentCard(
-                context, desc.accentColor, R.dimen.ui_radius_card, clickable = true
-            )
-            holder.boundAccent = desc.accentColor
-        }
+                val night = UiKit.isNight(context)
+                if (holder.boundAccent != desc.accentColor || holder.boundNight != night) {
+                    holder.card.background = UiKit.accentCard(
+                        context, desc.accentColor, R.dimen.ui_radius_card, clickable = true
+                    )
+                    holder.boundAccent = desc.accentColor
+                }
 
-        if (holder.boundIconKey != row.iconKey) {
-            UiKit.bindGameIcon(
-                frame = holder.iconFrame,
-                iconView = holder.icon,
-                desc = desc,
-                item = primary,
-                radiusDp = 16f
-            )
-            holder.boundIconKey = row.iconKey
-        }
+                if (holder.boundIconKey != row.iconKey) {
+                    UiKit.bindGameIcon(
+                        frame = holder.iconFrame,
+                        iconView = holder.icon,
+                        desc = desc,
+                        item = primary,
+                        radiusDp = 16f
+                    )
+                    holder.boundIconKey = row.iconKey
+                }
 
-        if (holder.title.text != desc.title) {
-            holder.title.text = desc.title
-        }
-        if (holder.badge.text != row.badgeLabel) {
-            holder.badge.text = row.badgeLabel
-        }
-        if (holder.boundChipTone != row.badgeTone || holder.boundNight != night) {
-            UiKit.styleChip(holder.badge, row.badgeTone, dot = true)
-            holder.boundChipTone = row.badgeTone
-        }
-        if (holder.translationBadge.text != row.translationLabel) {
-            holder.translationBadge.text = row.translationLabel
-        }
-        if (holder.boundTranslationTone != row.translationTone || holder.boundNight != night) {
-            UiKit.styleChip(holder.translationBadge, row.translationTone, dot = false)
-            holder.boundTranslationTone = row.translationTone
-        }
-        holder.boundNight = night
+                if (holder.title.text != desc.title) {
+                    holder.title.text = desc.title
+                }
+                if (holder.badge.text != row.badgeLabel) {
+                    holder.badge.text = row.badgeLabel
+                }
+                if (holder.boundChipTone != row.badgeTone || holder.boundNight != night) {
+                    UiKit.styleChip(holder.badge, row.badgeTone, dot = true)
+                    holder.boundChipTone = row.badgeTone
+                }
+                if (holder.translationBadge.text != row.translationLabel) {
+                    holder.translationBadge.text = row.translationLabel
+                }
+                if (holder.boundTranslationTone != row.translationTone || holder.boundNight != night) {
+                    UiKit.styleChip(holder.translationBadge, row.translationTone, dot = false)
+                    holder.boundTranslationTone = row.translationTone
+                }
+                holder.boundNight = night
 
-        return view
+                return view
+            }
+        }
     }
 }
 
@@ -455,6 +555,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
     private var lastRenderedSortMode: GameSortMode? = null
     private var lastRenderedLocaleTag: String? = null
     private var lastRenderedRunningRoot: String? = null
+    private var lastRenderedFavoriteIds: Set<String> = emptySet()
     private var availableRelease: String? = null
     private var initialState: Bundle? = null
     private var onboardingLaunched = false
@@ -531,7 +632,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
 
         listView.adapter = adapter
         listView.setOnItemClickListener { _, _, pos, _ ->
-            val entry = adapter.getItem(pos)
+            val entry = adapter.getGameEntry(pos) ?: return@setOnItemClickListener
             openGameHub(
                 gameId = entry.descriptor.id,
                 restoreInstallDialog = gameList.isInstallingForGame(entry.descriptor.id)
@@ -621,6 +722,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         lastRenderedLocaleTag = AppSettings.resolveLocale(this).toLanguageTag()
         lastRenderedRunningRoot = runningRoot
         lastRenderedInstallingGameId = gameList.activeTargetGameId
+        lastRenderedFavoriteIds = AppSettings.getFavoriteGameIds(this)
     }
 
     private fun reloadEntries(runningRoot: String? = GameCatalog.getRunningGameRoot(this)) {
@@ -772,6 +874,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
             val curSort = AppSettings.getGameSortMode(this)
             val curLocale = AppSettings.resolveLocale(this).toLanguageTag()
             val curInstalling = gameList.activeTargetGameId
+            val curFavIds = AppSettings.getFavoriteGameIds(this)
             when {
                 curVersion != lastRenderedDataVersion ||
                     curSort != lastRenderedSortMode ||
@@ -782,6 +885,11 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
                     curInstalling != lastRenderedInstallingGameId -> {
                     adapter.refreshTransientStates(runningRoot)
                     recordRenderedSnapshot(runningRoot)
+                }
+                curFavIds != lastRenderedFavoriteIds -> {
+                    adapter.refreshFavorites()
+                    recordRenderedSnapshot(runningRoot)
+                    updateSearchEmptyState()
                 }
             }
             renderInstallState(gameList.installState)

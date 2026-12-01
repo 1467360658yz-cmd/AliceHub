@@ -566,4 +566,10 @@
     <string name="palette_amber_short">Amber</string>
     <string name="palette_violet">Soft Violet</string>
     <string name="palette_violet_short">Violet</string>
+    <string name="action_favorite">Favorite</string>
+    <string name="action_unfavorite">Remove Favorite</string>
+    <string name="favorite_added_toast">Added to Favorites</string>
+    <string name="favorite_removed_toast">Removed from Favorites</string>
+    <string name="launcher_section_favorites">My Favorites</string>
+    <string name="launcher_section_all_games">All Games</string>
 </resources>

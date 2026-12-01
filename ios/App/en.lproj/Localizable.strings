@@ -1083,3 +1083,6 @@
 "已导入 %lld 款游戏的 %lld 个存档文件。" = "Imported %2$lld save files across %1$lld games.";
 "在“文件”中进入或新建一个子文件夹后再点“打开”（不可直接选根目录）。启动游戏前双向同步；手动同步、切到后台和退出游戏时只上传。两边都有不同修改时保留两份，覆盖本机存档前会自动备份。若因 LiveContainer 或签名限制无法选文件夹，请开启 Fix File Picker、改用个人账号直接自签，或使用上方 ZIP 导出/导入与“文件 → 我的 iPhone → AliceHub → Saves”。" = "Enter or create a subfolder in Files before tapping Open (root locations cannot be selected). Launching syncs both ways; manual sync, backgrounding, and exiting upload only. Conflicts keep both copies, and local saves are backed up before overwrite. If LiveContainer or signing restricts folder picking, enable Fix File Picker, sideload directly, or use Export/Import All Saves (ZIP) or Files → On My iPhone → AliceHub → Saves.";
 "在“文件”中进入或新建子文件夹后点“打开”" = "Enter or create a subfolder in Files, then tap Open";
+"收藏" = "Favorite";
+"取消收藏" = "Remove Favorite";
+"我的收藏" = "My Favorites";

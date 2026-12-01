@@ -16,9 +16,11 @@ struct LauncherView: View {
     @State private var reportPresented = false
     @State private var reportMessage: String?
     @State private var query = ""
+    @State private var openedEntry: LibraryEntry?
     @AppStorage("gameSortMode") private var sortMode: LibrarySortMode = .catalog
     @AppStorage(OnlineInstall.storageKey) private var onlineInstall = false
     @AppStorage(UpdateCheck.storageKey) private var checkForUpdates = true
+    @AppStorage(HubFavorites.idsStorageKey) private var favoriteIDsRaw = ""
     @State private var didCheckForUpdates = false
     @State private var availableRelease: String?
 #if DEBUG
@@ -36,6 +38,9 @@ struct LauncherView: View {
     }
 
     var body: some View {
+        let entries = filteredGames
+        let partitioned = HubFavorites.partition(entries, rawIDs: favoriteIDsRaw)
+        let showFavorites = !partitioned.favorites.isEmpty
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
@@ -50,30 +55,40 @@ struct LauncherView: View {
                         }.padding(12).modifier(HubCard())
                     }
                     searchField
-                    HStack {
-                        Text("游戏库").font(.title3.bold())
-                        Spacer()
-                        sortMenu
-                    }
-                    if filteredGames.isEmpty {
-                        VStack(spacing: 12) {
-                            Image(systemName: "magnifyingglass").font(.largeTitle).foregroundColor(HubTheme.secondary)
-                            Text("没有找到相关游戏").font(.headline)
-                            Button("清除搜索") { query = "" }
-                        }.frame(maxWidth: .infinity).padding(32).modifier(HubCard())
-                    } else {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 14)], spacing: 14) {
-                            ForEach(filteredGames) { entry in
-                                NavigationLink {
-                                    LibraryGameDestination(entry: entry, library: library, download: onlineDownload)
-                                } label: { gameCard(entry) }
-                                .buttonStyle(.plain)
+                    if showFavorites {
+                        HStack {
+                            HStack(spacing: 6) {
+                                Image(systemName: "star.fill").foregroundColor(.orange)
+                                Text("我的收藏").font(.title3.bold())
                             }
+                            Spacer()
+                            sortMenu
+                        }
+                        gameGrid(partitioned.favorites)
+                        if !partitioned.others.isEmpty {
+                            Text("游戏库").font(.title3.bold())
+                            gameGrid(partitioned.others)
+                        }
+                    } else {
+                        HStack {
+                            Text("游戏库").font(.title3.bold())
+                            Spacer()
+                            sortMenu
+                        }
+                        if entries.isEmpty {
+                            VStack(spacing: 12) {
+                                Image(systemName: "magnifyingglass").font(.largeTitle).foregroundColor(HubTheme.secondary)
+                                Text("没有找到相关游戏").font(.headline)
+                                Button("清除搜索") { query = "" }
+                            }.frame(maxWidth: .infinity).padding(32).modifier(HubCard())
+                        } else {
+                            gameGrid(entries)
                         }
                     }
                 }
                 .padding(20).frame(maxWidth: 1000).frame(maxWidth: .infinity)
             }
+            .background(navigationHost)
             .background(HubTheme.background.ignoresSafeArea())
             .navigationTitle("AliceHub").navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -125,7 +140,11 @@ struct LauncherView: View {
         .sheet(isPresented: $archivePresented) {
             FolderPicker(contentTypes: ArchivePicker.contentTypes) { library.importArchive($0) }
         }
-        .onAppear { consumePendingOpenURL() }
+        .onAppear {
+            consumePendingOpenURL()
+            migrateReclassifiedFavorites()
+        }
+        .onChange(of: library.games) { _ in migrateReclassifiedFavorites() }
         .onChange(of: pendingOpenURL) { _ in consumePendingOpenURL() }
         .alert("操作失败", isPresented: Binding(get: { library.error != nil }, set: { if !$0 { library.error = nil } })) {
             Button("错误报告") {
@@ -190,6 +209,47 @@ struct LauncherView: View {
         }
         .accessibilityLabel("排序")
         .accessibilityValue(localized(sortMode.shortTitle))
+    }
+
+    private var navigationHost: some View {
+        NavigationLink(
+            isActive: Binding(
+                get: { openedEntry != nil },
+                set: { active in if !active { openedEntry = nil } }
+            )
+        ) {
+            if let entry = openedEntry {
+                LibraryGameDestination(entry: entry, library: library, download: onlineDownload)
+            }
+        } label: {
+            EmptyView()
+        }
+        .hidden()
+    }
+
+    private func migrateReclassifiedFavorites() {
+        let installedEntries = LibraryEntry.build(
+            games: library.games,
+            sort: .catalog,
+            includeOnline: false,
+            locale: localized.language.locale,
+            language: localized.language
+        )
+        let migrated = HubFavorites.migrated(favoriteIDsRaw, entries: installedEntries)
+        if migrated != favoriteIDsRaw {
+            favoriteIDsRaw = migrated
+        }
+    }
+
+    private func gameGrid(_ items: [LibraryEntry]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 14)], spacing: 14) {
+            ForEach(items) { entry in
+                Button {
+                    openedEntry = entry
+                } label: { gameCard(entry) }
+                .buttonStyle(.plain)
+            }
+        }
     }
 
     private func gameCard(_ entry: LibraryEntry) -> some View {

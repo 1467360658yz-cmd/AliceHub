@@ -4,6 +4,7 @@ import android.app.AlertDialog
 import android.app.Dialog
 import android.content.Intent
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
@@ -276,6 +277,17 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
     }
 
     override fun onPrepareOptionsMenu(menu: Menu): Boolean {
+        val favItem = menu.findItem(R.id.menu_favorite)
+        if (favItem != null && ::descriptor.isInitialized) {
+            favItem.isVisible = true
+            val isFavorite = AppSettings.isGameFavorite(this, descriptor.id)
+            favItem.setIcon(if (isFavorite) R.drawable.ic_star_filled else R.drawable.ic_star_outline)
+            val label = getString(if (isFavorite) R.string.action_unfavorite else R.string.action_favorite)
+            favItem.title = label
+            if (Build.VERSION.SDK_INT >= 26) {
+                favItem.contentDescription = label
+            }
+        }
         val cur = selectedItem
         val deleteMenu = menu.findItem(R.id.menu_delete)
         deleteMenu?.isVisible = (cur != null)
@@ -294,6 +306,18 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         return when (item.itemId) {
             android.R.id.home -> {
                 navigateBackToSelect()
+                true
+            }
+            R.id.menu_favorite -> {
+                if (::descriptor.isInitialized) {
+                    val nowFavorite = AppSettings.toggleFavoriteGame(this, descriptor.id)
+                    invalidateOptionsMenu()
+                    Toast.makeText(
+                        this,
+                        if (nowFavorite) R.string.favorite_added_toast else R.string.favorite_removed_toast,
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
                 true
             }
             R.id.uninstall_game -> {
@@ -360,6 +384,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
     private fun rebindGameState() {
         descriptor = GameCatalog.descriptorFor(this, gameId, gameList)
         matchingItems = GameCatalog.matchingItems(gameList, descriptor.id)
+        AppSettings.migrateReclassifiedFavorites(this, descriptor.id, matchingItems)
         val effectivePath = selectedPath?.takeIf { it.isNotBlank() }
             ?: loadPersistedInstancePath(descriptor.id)
         val matchedByPath = effectivePath?.let { p ->

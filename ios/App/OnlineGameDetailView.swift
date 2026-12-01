@@ -6,6 +6,7 @@ struct OnlineGameDetailView: View {
     @ObservedObject var download: OnlineGameDownloadModel
     @HubLocalizedText private var localized
     @AppStorage(OnlineInstall.storageKey) private var onlineInstall = false
+    @AppStorage(HubFavorites.idsStorageKey) private var favoriteIDsRaw = ""
     @State private var manifest: OnlineGameManifest?
     @State private var loading = false
     @State private var failure: String?
@@ -13,6 +14,8 @@ struct OnlineGameDetailView: View {
     @State private var confirmCancel = false
 
     private var selected: Bool { download.activeID == game.id }
+    private var favoriteKey: String { HubFavorites.key(catalog: game, game: nil) }
+    private var isFavorite: Bool { HubFavorites.contains(favoriteKey, in: favoriteIDsRaw) }
     private var installed: Bool {
         let name = manifest?.baseName ?? game.directory
         return FileManager.default.fileExists(atPath: library.gamesDirectory.appendingPathComponent(name).path)
@@ -77,6 +80,18 @@ struct OnlineGameDetailView: View {
             }.padding(20).frame(maxWidth: 700).frame(maxWidth: .infinity)
         }.background(HubTheme.background.ignoresSafeArea())
             .navigationTitle("游戏详情").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        favoriteIDsRaw = HubFavorites.toggled(favoriteKey, in: favoriteIDsRaw)
+                    } label: {
+                        Image(systemName: isFavorite ? "star.fill" : "star")
+                            .foregroundColor(isFavorite ? .orange : HubTheme.primary)
+                            .frame(width: 32, height: 32)
+                    }
+                    .accessibilityLabel(localized(isFavorite ? "取消收藏" : "收藏"))
+                }
+            }
             .task(id: onlineInstall) { if onlineInstall { await load() } }
             .onChange(of: download.running) { running in
                 if !running { confirmCancel = false }

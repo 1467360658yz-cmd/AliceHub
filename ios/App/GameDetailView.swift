@@ -21,11 +21,16 @@ struct GameDetailView: View {
     @State private var uncensoredDescriptor: UncensoredGameDescriptor?
     @State private var uncensoredInstalled = false
     @AppStorage(OnlineInstall.storageKey) private var onlineInstall = false
+    @AppStorage(HubFavorites.idsStorageKey) private var favoriteIDsRaw = ""
     @State private var supportsSaveEditor = false
     @State private var loadedCapabilities = false
 
     private var currentGame: Game {
         library.games.first(where: { $0.id == game.id }) ?? game
+    }
+
+    private func favoriteKey(for active: Game) -> String {
+        HubFavorites.key(catalog: catalog, game: active)
     }
 
     private static let multiInstanceCatalogIDs: Set<String> = ["rance10", "sengokurance"]
@@ -57,6 +62,13 @@ struct GameDetailView: View {
         let isMultiInstance = multiInstanceCatalogID(for: active) != nil
         let hasChinese = OnlineGame.hasChinese(for: active)
         let manual = HubToolFiles.manual(in: active.url)
+        let activeFavoriteKey = favoriteKey(for: active)
+        let activeCatalog = catalog ?? OnlineGame.catalogEntry(for: active)
+        let legacyAliases = HubFavorites.legacyLocalKeys(
+            catalog: activeCatalog,
+            installations: installations.isEmpty ? [active] : installations
+        )
+        let isFavorite = HubFavorites.contains(activeFavoriteKey, aliases: legacyAliases, in: favoriteIDsRaw)
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 VStack(spacing: 16) {
@@ -169,8 +181,26 @@ struct GameDetailView: View {
                     }
                 }
 
-                Button(role: .destructive) { deleting = true } label: {
-                    Label("删除游戏", systemImage: "trash").frame(maxWidth: .infinity, minHeight: 48)
+                HStack(spacing: 12) {
+                    Button {
+                        favoriteIDsRaw = HubFavorites.toggled(activeFavoriteKey, aliases: legacyAliases, in: favoriteIDsRaw)
+                    } label: {
+                        Label(localized(isFavorite ? "取消收藏" : "收藏"), systemImage: isFavorite ? "star.fill" : "star")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                            .foregroundColor(isFavorite ? .orange : HubTheme.primary)
+                            .background(HubTheme.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button(role: .destructive) { deleting = true } label: {
+                        Label("删除游戏", systemImage: "trash")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                            .background(HubTheme.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
                 }
             }.padding(20).frame(maxWidth: 700).frame(maxWidth: .infinity)
         }
@@ -197,6 +227,15 @@ struct GameDetailView: View {
             if !launching { dismiss() }
         }
         .onAppear {
+            let resolvedCatalog = catalog ?? OnlineGame.catalogEntry(for: active)
+            let migrated = HubFavorites.migrated(
+                favoriteIDsRaw,
+                catalog: resolvedCatalog,
+                installations: installations.isEmpty ? [active] : installations
+            )
+            if migrated != favoriteIDsRaw {
+                favoriteIDsRaw = migrated
+            }
             if !loadedCapabilities {
                 loadedCapabilities = true
                 reloadCapabilities(for: active)
