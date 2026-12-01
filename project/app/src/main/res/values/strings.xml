@@ -455,8 +455,10 @@
     <string name="hub_instance_vanilla_tag">Vanilla</string>
     <string name="hub_create_instance">New Directory</string>
     <string name="hub_create_instance_title">New Rance 10 Directory</string>
+    <string name="hub_create_instance_title_sengokurance">New Sengoku Rance Directory</string>
     <string name="hub_create_instance_name_label">Directory name</string>
     <string name="hub_create_instance_name_hint">e.g. Rance10-1 or Rance10-MOD</string>
+    <string name="hub_create_instance_name_hint_sengokurance">e.g. SengokuRance-1 or SengokuRance-MOD</string>
     <string name="hub_create_instance_source_label">Copy from</string>
     <string name="hub_create_instance_clean_vanilla">Strip MOD files to create a clean vanilla copy (recommended)</string>
     <string name="hub_create_instance_desc_vanilla">Copies clean vanilla files from \"%1$s\" (~%2$s). The new directory has isolated MODs and saves.</string>
@@ -469,6 +471,7 @@
     <string name="hub_create_instance_progress">Creating %1$s · %2$d%% (%3$s / %4$s)\n%5$s</string>
     <string name="hub_create_instance_preparing">Preparing %1$s…</string>
     <string name="hub_create_instance_notif_title">Creating Rance 10 Directory</string>
+    <string name="hub_create_instance_notif_title_sengokurance">Creating Sengoku Rance Directory</string>
     <string name="hub_create_instance_done_toast">Created and switched to: %1$s</string>
     <string name="hub_create_instance_failed">Failed to create directory. Check free storage and try again.</string>
     <string name="hub_create_instance_no_space">Insufficient storage space to create a new directory.</string>

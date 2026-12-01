@@ -738,6 +738,8 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
                 val v = info?.version?.takeIf { s -> s.isNotBlank() } ?: fallbackTag
                 val g = info?.group?.takeIf { s -> s.isNotBlank() }
                 if (!isCnPatch && g != null && !g.equals(v, ignoreCase = true)) "$g · $v" else v
+            } else if (descriptor.supportsMultiInstance) {
+                getString(R.string.hub_instance_vanilla_tag)
             } else {
                 null
             }

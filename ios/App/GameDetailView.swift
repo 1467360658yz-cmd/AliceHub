@@ -28,12 +28,23 @@ struct GameDetailView: View {
         library.games.first(where: { $0.id == game.id }) ?? game
     }
 
-    private func isRance10Instance(_ item: Game) -> Bool {
-        ModGameDescriptor.classifyGameRootDir(item.url)?.id == "rance10" || item.artworkKey == "rance10"
+    private static let multiInstanceCatalogIDs: Set<String> = ["rance10", "sengokurance"]
+
+    private func multiInstanceCatalogID(for item: Game) -> String? {
+        let id = ModGameDescriptor.classifyGameRootDir(item.url)?.id
+            ?? OnlineGame.catalogEntry(for: item)?.id
+            ?? item.artworkKey
+        guard let id, Self.multiInstanceCatalogIDs.contains(id) else { return nil }
+        return id
     }
 
-    private var rance10Instances: [Game] {
-        library.games.filter { isRance10Instance($0) }
+    private var activeMultiInstanceCatalogID: String? {
+        multiInstanceCatalogID(for: currentGame)
+    }
+
+    private var sameGameInstances: [Game] {
+        guard let catalogID = activeMultiInstanceCatalogID else { return [] }
+        return library.games.filter { multiInstanceCatalogID(for: $0) == catalogID }
     }
 
     private enum Destination: String, Identifiable {
@@ -43,7 +54,7 @@ struct GameDetailView: View {
 
     var body: some View {
         let active = currentGame
-        let isRance10 = isRance10Instance(active)
+        let isMultiInstance = multiInstanceCatalogID(for: active) != nil
         let hasChinese = OnlineGame.hasChinese(for: active)
         let manual = HubToolFiles.manual(in: active.url)
         ScrollView {
@@ -67,12 +78,12 @@ struct GameDetailView: View {
                     HStack {
                         Label("本机游戏目录", systemImage: "folder").font(.subheadline.bold())
                         Spacer()
-                        if isRance10 {
+                        if isMultiInstance {
                             HubBadge(title: instanceStatusBadge(active), tone: ModOverlay.detectInstalledMod(active.url) ? .primary : .neutral)
                         }
                     }
                     Text(active.name).foregroundColor(HubTheme.text).textSelection(.enabled)
-                    if isRance10 {
+                    if isMultiInstance {
                         HStack(spacing: 10) {
                             Button {
                                 switchingInstance = true
@@ -194,7 +205,7 @@ struct GameDetailView: View {
             }
         }
         .confirmationDialog("选择游戏目录", isPresented: $switchingInstance, titleVisibility: .visible) {
-            ForEach(rance10Instances) { instance in
+            ForEach(sameGameInstances) { instance in
                 Button(instance.id == active.id ? "✓ \(instanceLabel(instance))" : instanceLabel(instance)) {
                     selectedID = instance.id
                 }
@@ -293,30 +304,35 @@ struct GameDetailView: View {
     }
 
     private func prepareCreateInstanceSheet() {
-        let instances = rance10Instances
+        let instances = sameGameInstances
         guard !instances.isEmpty else { return }
         let defaultSource = instances.first(where: { !ModOverlay.detectInstalledMod($0.url) }) ?? currentGame
+        let basePrefix = activeMultiInstanceCatalogID == "sengokurance" ? "SengokuRance" : "Rance10"
         cloneSourceID = defaultSource.id
-        newDirName = library.suggestNextDirectoryName(basePrefix: "Rance10")
+        newDirName = library.suggestNextDirectoryName(basePrefix: basePrefix)
         cleanVanilla = true
         createError = nil
         creatingInstance = true
     }
 
     private var selectedCloneSource: Game {
-        rance10Instances.first(where: { $0.id == cloneSourceID }) ?? currentGame
+        sameGameInstances.first(where: { $0.id == cloneSourceID }) ?? currentGame
     }
 
     private var createInstanceSheet: some View {
-        let instances = rance10Instances
+        let instances = sameGameInstances
         let source = selectedCloneSource
+        let isSengokuRance = activeMultiInstanceCatalogID == "sengokurance"
         let sourceHasMod = ModOverlay.detectInstalledMod(source.url)
-        let canRestoreVanilla = sourceHasMod && ModOverlay.canRestoreVanilla(source.url)
+        let canRestoreVanilla = sourceHasMod && ModOverlay.canCloneCleanVanilla(source.url)
         let willBeVanilla = !sourceHasMod || (canRestoreVanilla && cleanVanilla)
         return NavigationView {
             Form {
                 Section(header: Text("目录名称")) {
-                    TextField("例如：Rance10-原版、Rance10-日不落", text: $newDirName)
+                    TextField(
+                        localized(isSengokuRance ? "例如：SengokuRance-原版、SengokuRance-大战兰" : "例如：Rance10-原版、Rance10-日不落"),
+                        text: $newDirName
+                    )
                         .disableAutocorrection(true)
                         .textInputAutocapitalization(.never)
                     if let err = createError {
@@ -352,7 +368,7 @@ struct GameDetailView: View {
                     .foregroundColor(HubTheme.secondary)
                 }
             }
-            .navigationTitle("新建兰斯10目录")
+            .navigationTitle(localized(isSengokuRance ? "新建战国兰斯目录" : "新建兰斯10目录"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -368,7 +384,7 @@ struct GameDetailView: View {
                             creatingInstance = false
                             let shouldClean = canRestoreVanilla && cleanVanilla
                             let transform: ((URL) throws -> Void)? = shouldClean ? { stage in
-                                if ModOverlay.canRestoreVanilla(stage) {
+                                if ModOverlay.canCloneCleanVanilla(stage) {
                                     try ModOverlay.restoreVanilla(stage)
                                 }
                             } : nil

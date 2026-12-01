@@ -454,8 +454,10 @@
     <string name="hub_instance_vanilla_tag">原版</string>
     <string name="hub_create_instance">新建目录</string>
     <string name="hub_create_instance_title">新建兰斯10目录</string>
+    <string name="hub_create_instance_title_sengokurance">新建战国兰斯目录</string>
     <string name="hub_create_instance_name_label">目录名称</string>
     <string name="hub_create_instance_name_hint">例如 Rance10-1 或 Rance10-日不落</string>
+    <string name="hub_create_instance_name_hint_sengokurance">例如 SengokuRance-1 或 SengokuRance-大战兰</string>
     <string name="hub_create_instance_source_label">来源目录</string>
     <string name="hub_create_instance_clean_vanilla">去除 MOD，创建为纯净原版（推荐）</string>
     <string name="hub_create_instance_desc_vanilla">将从「%1$s」复制纯净原版文件（约 %2$s），新目录拥有独立 MOD 与存档。</string>
@@ -468,6 +470,7 @@
     <string name="hub_create_instance_progress">正在创建目录 %1$s · %2$d%%（%3$s / %4$s）\n%5$s</string>
     <string name="hub_create_instance_preparing">正在准备新建目录 %1$s…</string>
     <string name="hub_create_instance_notif_title">新建兰斯10目录</string>
+    <string name="hub_create_instance_notif_title_sengokurance">新建战国兰斯目录</string>
     <string name="hub_create_instance_done_toast">已新建并切换到目录：%1$s</string>
     <string name="hub_create_instance_failed">新建目录失败，请检查存储空间后重试</string>
     <string name="hub_create_instance_no_space">存储空间不足，无法创建新目录</string>

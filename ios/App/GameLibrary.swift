@@ -787,6 +787,20 @@ final class GameLibrary: ObservableObject {
 
         let dirLower = url.lastPathComponent.lowercased()
         let isRance10 = engine == .system4 && regularNamesLower.contains("rance10.ain")
+        let isSengokuRance = engine == .system4 && (
+            regularNamesLower.contains("sengokurance.ain") ||
+            regularNamesLower.contains("rance7.ain") ||
+            regularNamesLower.contains("daisengoku.ain") ||
+            regularNamesLower.contains("愴崙儔儞僗.ain") ||
+            regularNamesLower.contains("戦国ランス.ain") ||
+            regularNamesLower.contains("战国兰斯.ain") ||
+            regularNamesLower.contains(where: {
+                $0.hasSuffix("ga.ald") && (
+                    $0 == "daisengokuga.ald" || $0.contains("愴崙") ||
+                    $0.contains("戦国") || $0.contains("战国") || $0.contains("sengoku")
+                )
+            })
+        )
         let isGirls = engine == .system4 && (regularNamesLower.contains("ｇｉｒｌｓ.ain") || regularNamesLower.contains("girls.ain") || dirLower == "girls")
         let isDebut = engine == .system4 && (regularNamesLower.contains("ｄｅｂｕｔ.ain") || regularNamesLower.contains("debut.ain") || dirLower == "debut")
         let isCarol = engine == .system3 && (regularNamesLower.contains("キャロルsa.ald") || dirLower == "carol")
@@ -798,6 +812,7 @@ final class GameLibrary: ObservableObject {
 
         let detectedArtworkID: String?
         if isRance10 { detectedArtworkID = "rance10" }
+        else if isSengokuRance { detectedArtworkID = "sengokurance" }
         else if kichikuou { detectedArtworkID = "kichikuou" }
         else if rance41 { detectedArtworkID = "rance41" }
         else if rance42 { detectedArtworkID = "rance42" }
@@ -1321,9 +1336,11 @@ final class GameLibrary: ObservableObject {
 
     func suggestNextDirectoryName(basePrefix: String = "Rance10") -> String {
         let existing = Set(((try? files.contentsOfDirectory(atPath: gamesDirectory.path)) ?? []).map { $0.lowercased() })
+        let dsrSuffixLower = Self.daiSengokuSaveDirSuffix.lowercased()
         for index in 1...999 {
             let candidate = "\(basePrefix)-\(index)"
-            if !existing.contains(candidate.lowercased()) {
+            let lower = candidate.lowercased()
+            if !existing.contains(lower) && !existing.contains(lower + dsrSuffixLower) {
                 return candidate
             }
         }
@@ -1341,9 +1358,13 @@ final class GameLibrary: ObservableObject {
         if trimmed.rangeOfCharacter(from: forbidden) != nil {
             return .invalid(hubText("目录名称不能包含非法字符或以点号开头"))
         }
-        let existing = (try? files.contentsOfDirectory(atPath: gamesDirectory.path)) ?? []
         let lower = trimmed.lowercased()
-        if existing.contains(where: { $0.lowercased() == lower }) {
+        let dsrSuffixLower = Self.daiSengokuSaveDirSuffix.lowercased()
+        if lower.hasSuffix(dsrSuffixLower) {
+            return .invalid(hubText("目录名称不能包含非法字符或以点号开头"))
+        }
+        let existing = Set(((try? files.contentsOfDirectory(atPath: gamesDirectory.path)) ?? []).map { $0.lowercased() })
+        if existing.contains(lower) || existing.contains(lower + dsrSuffixLower) {
             return .invalid(hubText("已存在同名目录，请换一个名称"))
         }
         return .valid(trimmed)

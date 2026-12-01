@@ -10,8 +10,9 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Pure, atomic directory cloning helpers for creating additional Rance 10 instances
- * so players can keep vanilla and multiple MOD versions side by side with isolated saves.
+ * Pure, atomic directory cloning helpers for creating additional game instances
+ * (Rance 10, Sengoku Rance) so players can keep vanilla and multiple MOD versions
+ * side by side with isolated saves.
  */
 object Rance10InstanceManager {
     const val CLONE_STAGING_PREFIX = ".clone_rance10_"
@@ -58,10 +59,12 @@ object Rance10InstanceManager {
         extraUsedNames: Collection<String> = emptyList()
     ): String {
         val existingLower = existingEntryNamesLower(parentDir, extraUsedNames)
+        val dsrSuffixLower = Item.DAISENGOKU_SAVE_DIR_SUFFIX.lowercase(Locale.ROOT)
         var suffix = 1
         while (suffix < 10_000) {
             val candidate = "$basePrefix-$suffix"
-            if (!existingLower.contains(candidate.lowercase(Locale.ROOT))) {
+            val candidateLower = candidate.lowercase(Locale.ROOT)
+            if (!existingLower.contains(candidateLower) && !existingLower.contains("$candidateLower$dsrSuffixLower")) {
                 return candidate
             }
             suffix++
@@ -89,7 +92,13 @@ object Rance10InstanceManager {
         if (trimmed.any { it.code < 0x20 || it in forbidden }) {
             return NameValidationResult(trimmed, NameValidationError.INVALID_CHARS)
         }
-        if (existingEntryNamesLower(parentDir, extraUsedNames).contains(trimmed.lowercase(Locale.ROOT))) {
+        val dsrSuffixLower = Item.DAISENGOKU_SAVE_DIR_SUFFIX.lowercase(Locale.ROOT)
+        val trimmedLower = trimmed.lowercase(Locale.ROOT)
+        if (trimmedLower.endsWith(dsrSuffixLower)) {
+            return NameValidationResult(trimmed, NameValidationError.INVALID_CHARS)
+        }
+        val existingLower = existingEntryNamesLower(parentDir, extraUsedNames)
+        if (existingLower.contains(trimmedLower) || existingLower.contains("$trimmedLower$dsrSuffixLower")) {
             return NameValidationResult(trimmed, NameValidationError.ALREADY_EXISTS)
         }
         return NameValidationResult(trimmed, null)
@@ -120,10 +129,138 @@ object Rance10InstanceManager {
             name == "${Item.NON_VANILLA_BASELINE_MARKER}.tmp"
     }
 
+    private fun isKnownModOnlyRelPath(relLower: String): Boolean {
+        if (relLower.startsWith("nspicdsr/")) return true
+        val base = relLower.substringAfterLast('/')
+        return base == "daisengoku.ain" ||
+            base == "daisengokugm.ald" ||
+            base == "daisengokubm.ald" ||
+            base == "rance7gm.ald" ||
+            base == "alicecngm.ald" ||
+            (base.endsWith("gm.ald") && (base.contains("愴崙") || base.contains("戦国") || base.contains("战国") || base.contains("sengoku"))) ||
+            (base.startsWith("rance10modcg") && base.endsWith(".afa")) ||
+            (base.startsWith("rance10modflat") && base.endsWith(".afa")) ||
+            base == "rance10amsicons.afa" ||
+            (base.startsWith("rance10cgbfyy") && base.endsWith(".afa")) ||
+            (base.startsWith("rance10flatbfyy") && base.endsWith(".afa")) ||
+            base == "作弊码.txt"
+    }
+
+    private fun readIniCodeNameLower(iniFile: File): String? {
+        if (!iniFile.isFile) return null
+        val codeName = runCatching { System40Ini.parse(iniFile).codeName }.getOrNull()
+            ?.trim()
+            ?.replace('\\', '/')
+            ?.takeIf { it.isNotEmpty() }
+            ?: return null
+        return codeName.lowercase(Locale.ROOT)
+    }
+
+    private fun collectCleanVanillaEntries(sourceDir: File): List<CopyEntry>? {
+        if (!sourceDir.isDirectory || !Item.canRestoreVanillaDir(sourceDir)) {
+            return null
+        }
+        val modAddedPathsLower = HashSet<String>()
+        val bakTargetPathsLower = HashSet<String>()
+
+        val manifestFile = File(sourceDir, ".mod_installed_files.txt")
+        if (manifestFile.isFile) {
+            runCatching {
+                for (line in manifestFile.readLines()) {
+                    val rel = line.trim().replace('\\', '/')
+                    if (rel.isNotEmpty() && !rel.startsWith("/") && !rel.contains("..")) {
+                        modAddedPathsLower.add(rel.lowercase(Locale.ROOT))
+                    }
+                }
+            }
+        }
+        for (f in sourceDir.walkTopDown()) {
+            if (f.isFile && f.name.endsWith(".vanilla.bak")) {
+                val relBak = f.relativeTo(sourceDir).path.replace('\\', '/')
+                val origRel = relBak.removeSuffix(".vanilla.bak")
+                bakTargetPathsLower.add(origRel.lowercase(Locale.ROOT))
+            }
+        }
+
+        val entries = ArrayList<CopyEntry>()
+        val survivingRelLower = HashSet<String>()
+        for (f in sourceDir.walkTopDown()) {
+            if (!f.isFile) continue
+            if (isTransientFile(f.name)) continue
+            val rel = f.relativeTo(sourceDir).path.replace('\\', '/')
+            val relLower = rel.lowercase(Locale.ROOT)
+
+            if (relLower == InstalledModInfo.META_FILE_NAME.lowercase(Locale.ROOT) ||
+                relLower == ".mod_installed_files.txt" ||
+                relLower == Item.NON_VANILLA_BASELINE_MARKER.lowercase(Locale.ROOT)
+            ) {
+                continue
+            }
+            if (f.name.endsWith(".vanilla.bak")) {
+                val targetRel = rel.removeSuffix(".vanilla.bak")
+                val sz = f.length().coerceAtLeast(0L)
+                entries.add(CopyEntry(f, targetRel, sz))
+                survivingRelLower.add(targetRel.lowercase(Locale.ROOT))
+                continue
+            }
+            if (bakTargetPathsLower.contains(relLower)) {
+                // Replaced by MOD; its sibling .vanilla.bak will be copied into this path instead.
+                continue
+            }
+            if (modAddedPathsLower.contains(relLower)) {
+                // Added purely by MOD with no vanilla counterpart.
+                continue
+            }
+            if (relLower == "asratest.ini") {
+                // Mirrors restoreVanillaFromModDir: drop MOD-created AsraTest.ini unless backed up.
+                continue
+            }
+            if (isKnownModOnlyRelPath(relLower)) {
+                // Un-journaled MOD-only file would survive restoration; clean vanilla clone is unsafe.
+                return null
+            }
+
+            val sz = f.length().coerceAtLeast(0L)
+            entries.add(CopyEntry(f, rel, sz))
+            survivingRelLower.add(relLower)
+        }
+
+        // If a backed-up INI switches CodeName back to a different vanilla script, ensure the
+        // MOD's alternate script did not survive un-journaled in the clean copy.
+        val topFiles = sourceDir.listFiles()?.filter { it.isFile }.orEmpty()
+        val survivingRepairedLower = survivingRelLower.mapTo(HashSet()) {
+            ArchiveExtractor.repairSjisAsGbkMojibake(it).lowercase(Locale.ROOT)
+        }
+        for (iniName in listOf("System40.ini", "AliceStart.ini")) {
+            val activeIni = topFiles.firstOrNull { it.name.equals(iniName, ignoreCase = true) } ?: continue
+            val backupIni = topFiles.firstOrNull { it.name.equals("$iniName.vanilla.bak", ignoreCase = true) } ?: continue
+            val modCodeName = readIniCodeNameLower(activeIni) ?: continue
+            val modCodeRepaired = ArchiveExtractor.repairSjisAsGbkMojibake(modCodeName).lowercase(Locale.ROOT)
+            val vanillaCodeName = readIniCodeNameLower(backupIni)
+            val vanillaCodeRepaired = vanillaCodeName?.let {
+                ArchiveExtractor.repairSjisAsGbkMojibake(it).lowercase(Locale.ROOT)
+            }
+            if (modCodeName != vanillaCodeName && modCodeRepaired != vanillaCodeRepaired &&
+                !bakTargetPathsLower.contains(modCodeName) &&
+                (survivingRelLower.contains(modCodeName) || survivingRepairedLower.contains(modCodeRepaired))
+            ) {
+                return null
+            }
+        }
+        return entries
+    }
+
+    /**
+     * Returns true only when [sourceDir] can be cleanly restored to vanilla without leaving
+     * un-journaled MOD-only archives or alternate MOD boot scripts behind.
+     */
+    fun canCloneCleanVanilla(sourceDir: File): Boolean =
+        collectCleanVanillaEntries(sourceDir) != null
+
     /**
      * Builds the exact file copy list for cloning [sourceDir].
      *
-     * When [cleanVanilla] is true and [sourceDir] has restorable vanilla backups, MOD-only files
+     * When [cleanVanilla] is true and [sourceDir] can be cleanly restored to vanilla, MOD-only files
      * listed in `.mod_installed_files.txt` (without `.vanilla.bak`) are skipped completely and
      * `<file>.vanilla.bak` entries are mapped directly to `<file>` in the destination — avoiding
      * wasted disk I/O and temporary space for large MOD archives.
@@ -132,28 +269,12 @@ object Rance10InstanceManager {
         if (!sourceDir.isDirectory) {
             return CopyPlan(emptyList(), 0L, cleanVanilla = false)
         }
-        val effectiveClean = cleanVanilla && Item.canRestoreVanillaDir(sourceDir)
-        val modAddedPathsLower = HashSet<String>()
-        val bakTargetPathsLower = HashSet<String>()
-
-        if (effectiveClean) {
-            val manifestFile = File(sourceDir, ".mod_installed_files.txt")
-            if (manifestFile.isFile) {
-                runCatching {
-                    for (line in manifestFile.readLines()) {
-                        val rel = line.trim().replace('\\', '/')
-                        if (rel.isNotEmpty() && !rel.startsWith("/") && !rel.contains("..")) {
-                            modAddedPathsLower.add(rel.lowercase(Locale.ROOT))
-                        }
-                    }
-                }
-            }
-            for (f in sourceDir.walkTopDown()) {
-                if (f.isFile && f.name.endsWith(".vanilla.bak")) {
-                    val relBak = f.relativeTo(sourceDir).path.replace('\\', '/')
-                    val origRel = relBak.removeSuffix(".vanilla.bak")
-                    bakTargetPathsLower.add(origRel.lowercase(Locale.ROOT))
-                }
+        if (cleanVanilla) {
+            val cleanEntries = collectCleanVanillaEntries(sourceDir)
+            if (cleanEntries != null) {
+                val sorted = cleanEntries.sortedBy { it.targetRelPath }
+                val totalBytes = sorted.sumOf { it.sizeBytes }
+                return CopyPlan(sorted, totalBytes, cleanVanilla = true)
             }
         }
 
@@ -163,42 +284,12 @@ object Rance10InstanceManager {
             if (!f.isFile) continue
             if (isTransientFile(f.name)) continue
             val rel = f.relativeTo(sourceDir).path.replace('\\', '/')
-            val relLower = rel.lowercase(Locale.ROOT)
-
-            if (effectiveClean) {
-                if (relLower == InstalledModInfo.META_FILE_NAME.lowercase(Locale.ROOT) ||
-                    relLower == ".mod_installed_files.txt" ||
-                    relLower == Item.NON_VANILLA_BASELINE_MARKER.lowercase(Locale.ROOT)
-                ) {
-                    continue
-                }
-                if (f.name.endsWith(".vanilla.bak")) {
-                    val targetRel = rel.removeSuffix(".vanilla.bak")
-                    val sz = f.length().coerceAtLeast(0L)
-                    entries.add(CopyEntry(f, targetRel, sz))
-                    totalBytes += sz
-                    continue
-                }
-                if (bakTargetPathsLower.contains(relLower)) {
-                    // Replaced by MOD; its sibling .vanilla.bak will be copied into this path instead.
-                    continue
-                }
-                if (modAddedPathsLower.contains(relLower)) {
-                    // Added purely by MOD with no vanilla counterpart.
-                    continue
-                }
-                if (relLower == "asratest.ini") {
-                    // Mirrors restoreVanillaFromModDir: drop MOD-created AsraTest.ini unless backed up.
-                    continue
-                }
-            }
-
             val sz = f.length().coerceAtLeast(0L)
             entries.add(CopyEntry(f, rel, sz))
             totalBytes += sz
         }
         entries.sortBy { it.targetRelPath }
-        return CopyPlan(entries, totalBytes, effectiveClean)
+        return CopyPlan(entries, totalBytes, cleanVanilla = false)
     }
 
     fun cleanupStaleCloneStaging(parentDir: File) {

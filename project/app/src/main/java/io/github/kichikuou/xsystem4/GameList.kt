@@ -259,7 +259,9 @@ data class Item(val name: String, val path: File, val homedir: File, val savedir
                         lower == "daisengoku.ain" ||
                         lower == "daisengokugm.ald" ||
                         lower == "daisengokubm.ald" ||
-                        (lower.endsWith("gm.ald") && (lower.contains("愴崙") || lower.contains("戦国") || lower.contains("sengoku"))) ||
+                        lower == "rance7gm.ald" ||
+                        lower == "alicecngm.ald" ||
+                        (lower.endsWith("gm.ald") && (lower.contains("愴崙") || lower.contains("戦国") || lower.contains("战国") || lower.contains("sengoku"))) ||
                         lower == "asratest.ini" ||
                         lower == "作弊码.txt" ||
                         (lower == "rance10.ain" && f.length() > 12_000_000L)
@@ -1074,6 +1076,13 @@ class GameList(activity: Activity) {
         sourceItem: Item,
         targetDirName: String,
         cleanVanilla: Boolean
+    ): Boolean = cloneGameDirectory(GameCatalog.ID_RANCE10, sourceItem, targetDirName, cleanVanilla)
+
+    fun cloneGameDirectory(
+        targetGameId: String,
+        sourceItem: Item,
+        targetDirName: String,
+        cleanVanilla: Boolean
     ): Boolean {
         if (installState is InstallState.Installing || installJob?.isActive == true || isRestoringMod) {
             return false
@@ -1088,13 +1097,18 @@ class GameList(activity: Activity) {
         val stagingRef = java.util.concurrent.atomic.AtomicReference<File?>(null)
         val committedDirRef = java.util.concurrent.atomic.AtomicReference<File?>(null)
         val prevBarrier = retiringBarrierJob
+        val notifTitleRes = if (targetGameId == GameCatalog.ID_SENGOKU_RANCE) {
+            R.string.hub_create_instance_notif_title_sengokurance
+        } else {
+            R.string.hub_create_instance_notif_title
+        }
         val (sessionGen, abortHandle) = beginInstallSession(
-            notifTitle = context.getString(R.string.hub_create_instance_notif_title),
+            notifTitle = context.getString(notifTitleRes),
             initialProgress = context.getString(R.string.hub_create_instance_preparing, finalName),
             initialPermille = 0,
             cancellable = true,
             resumable = false,
-            targetGameId = GameCatalog.ID_RANCE10,
+            targetGameId = targetGameId,
             evictPartialOnCancel = {
                 listOfNotNull(stagingRef.get(), committedDirRef.get())
                     .mapNotNull { OnlineInstaller.evictFileToTrash(it) }
@@ -1160,7 +1174,7 @@ class GameList(activity: Activity) {
                 recordItemSignature(created)
                 bumpDataVersion()
                 lastInstalledItem = created
-                GameHubActivity.persistSelectedInstancePath(context, GameCatalog.ID_RANCE10, created.path.path)
+                GameHubActivity.persistSelectedInstancePath(context, targetGameId, created.path.path)
                 setInstallSucceeded(sessionGen)
             } catch (_: CancellationException) {
                 val staged = stagingRef.get()
@@ -1175,7 +1189,7 @@ class GameList(activity: Activity) {
             } catch (e: InstallFailureException) {
                 setInstallFailed(sessionGen, e.msgId)
             } catch (e: Exception) {
-                Log.e("GameList", "Failed to clone Rance 10 directory", e)
+                Log.e("GameList", "Failed to clone game directory ($targetGameId)", e)
                 setInstallFailed(sessionGen, R.string.hub_create_instance_failed)
             }
         }

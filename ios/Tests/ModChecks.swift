@@ -532,6 +532,31 @@ struct ModChecks {
         try ModOverlay.restoreVanilla(srGame)
         precondition(try read(srGame, "愴崙儔儞僗GA.ald") == "vanilla-ga")
         precondition(!ModFiles.exists(srGame.appendingPathComponent("戦国ランスGA.ald")))
+        // All Dai Sengoku GM.ald aliases must be recognized as MOD even without Hub metadata or MOD INI
+        for gmAlias in ["战国兰斯GM.ald", "Rance7GM.ald", "AliceCNGM.ald"] {
+            let aliasDir = try directory("srAlias_\(gmAlias)")
+            try write(aliasDir, "System40.ini", "GameName = \"战国兰斯中文版\"\nCodeName = \"AliceCN.ain\"\nSaveFolder = \"SaveData\"\n")
+            try write(aliasDir, "AliceCN.ain", "vanilla-ain")
+            try write(aliasDir, gmAlias, "dsr-gm")
+            precondition(ModOverlay.detectInstalledMod(aliasDir), "Expected MOD detection for \(gmAlias)")
+        }
+        // Backup-only Dai Sengoku source (no install journal) leaves un-journaled MOD script behind, so clean-vanilla clone must be disallowed
+        let srBackupOnly = try directory("srBackupOnly")
+        try write(srBackupOnly, "System40.ini", "GameName = \"大战国兰斯 CN Ver.\"\nCodeName = \"戦国ランス.ain\"\nSaveFolder = \"SaveDataDSR\"\n")
+        try write(srBackupOnly, "System40.ini.vanilla.bak", "GameName = \"战国兰斯中文版\"\nCodeName = \"AliceCN.ain\"\nSaveFolder = \"SaveData\"\n")
+        try write(srBackupOnly, "AliceCN.ain", "vanilla-ain")
+        try write(srBackupOnly, "戦国ランス.ain", "dsr-ain")
+        try write(srBackupOnly, "戦国ランスGA.ald", "dsr-ga")
+        try write(srBackupOnly, "戦国ランスGA.ald.vanilla.bak", "vanilla-ga")
+        precondition(ModOverlay.canRestoreVanilla(srBackupOnly))
+        precondition(!ModOverlay.canCloneCleanVanilla(srBackupOnly))
+        // Adding the install journal makes clean-vanilla cloning safe, and production restoreVanilla strips the MOD script completely
+        try ModFiles.journal(["戦国ランス.ain"], to: srBackupOnly.appendingPathComponent(ModOverlay.journalName))
+        precondition(ModOverlay.canCloneCleanVanilla(srBackupOnly))
+        try ModOverlay.restoreVanilla(srBackupOnly)
+        precondition(!ModFiles.exists(srBackupOnly.appendingPathComponent("戦国ランス.ain")))
+        precondition(try read(srBackupOnly, "戦国ランスGA.ald") == "vanilla-ga")
+        precondition(!ModOverlay.detectInstalledMod(srBackupOnly))
         print("PASS: SengokuRance DaiSengoku MOD classification, overlay, group inference, displayName and restore")
 
         // Concurrent segmented Range download + resume with changed concurrency + 200 OK fallback

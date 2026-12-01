@@ -767,6 +767,65 @@ struct LibraryChecks {
         precondition(cloneLeftovers.isEmpty, "Clone staging directories must be cleaned up")
         print("PASS: Rance 10 directory naming, validation, cloning with clean-vanilla transform, and stage cleanup")
 
+        // Sengoku Rance multi-directory cloning, alias-collision classification, and isolated save directories
+        let srSrc = games.appendingPathComponent("SengokuRance", isDirectory: true)
+        try files.createDirectory(at: srSrc, withIntermediateDirectories: true)
+        try Data("GameName = \"大战国兰斯 CN Ver.\"\nCodeName = \"戦国ランス.ain\"\nSaveFolder = \"SaveDataDSR\"\n".utf8)
+            .write(to: srSrc.appendingPathComponent("System40.ini"))
+        try Data("GameName = \"战国兰斯中文版\"\nCodeName = \"AliceCN.ain\"\nSaveFolder = \"SaveData\"\n".utf8)
+            .write(to: srSrc.appendingPathComponent("System40.ini.vanilla.bak"))
+        try Data("VANILLA_AIN".utf8).write(to: srSrc.appendingPathComponent("AliceCN.ain"))
+        try Data("DSR_AIN".utf8).write(to: srSrc.appendingPathComponent("戦国ランス.ain"))
+        try Data("DSR_GA".utf8).write(to: srSrc.appendingPathComponent("戦国ランスGA.ald"))
+        try Data("VANILLA_GA".utf8).write(to: srSrc.appendingPathComponent("戦国ランスGA.ald.vanilla.bak"))
+        try Data("stale".utf8).write(to: srSrc.appendingPathComponent(".mod_apply_2.tmp"))
+        library.refresh()
+        guard let srGame = library.games.first(where: { $0.name == "SengokuRance" }) else {
+            preconditionFailure("Expected SengokuRance game in library")
+        }
+        precondition(srGame.artworkKey == "sengokurance")
+        precondition(library.suggestNextDirectoryName(basePrefix: "SengokuRance") == "SengokuRance-1")
+        // Reserved Dai Sengoku save suffix must be rejected so vanilla clones never share MOD saves
+        for reservedName in ["SengokuRance__SaveDataDSR", "mycopy__savedatadsr"] {
+            if case .valid = library.validateNewDirectoryName(reservedName) {
+                preconditionFailure("Expected reserved DSR suffix name to be rejected: \(reservedName)")
+            }
+        }
+        var srVanillaClone: Game?
+        library.cloneDirectory(from: srGame, named: "SengokuRance-原版", transformStage: { stage in
+            for base in ["System40.ini", "戦国ランスGA.ald"] {
+                let target = stage.appendingPathComponent(base)
+                let bak = stage.appendingPathComponent(base + ".vanilla.bak")
+                try files.removeItem(at: target)
+                try files.moveItem(at: bak, to: target)
+            }
+            try files.removeItem(at: stage.appendingPathComponent("戦国ランス.ain"))
+        }) { created in
+            srVanillaClone = created
+        }
+        awaitImport()
+        precondition(library.error == nil, library.error ?? "SengokuRance vanilla clone failed")
+        guard let srVanilla = srVanillaClone else {
+            preconditionFailure("Expected SengokuRance-原版 clone")
+        }
+        precondition(srVanilla.name == "SengokuRance-原版")
+        precondition(srVanilla.artworkKey == "sengokurance")
+        precondition(library.saveDirectoryName(for: srVanilla) == "SengokuRance-原版")
+        precondition(!files.fileExists(atPath: srVanilla.url.appendingPathComponent(".mod_apply_2.tmp").path))
+        // Renamed Sengoku Rance copy colliding with another game's alias must still classify as sengokurance
+        var srAliasClone: Game?
+        library.cloneDirectory(from: srGame, named: "SengokuRance-Reboot") { created in
+            srAliasClone = created
+        }
+        awaitImport()
+        precondition(library.error == nil)
+        guard let srAlias = srAliasClone else {
+            preconditionFailure("Expected SengokuRance-Reboot clone")
+        }
+        precondition(srAlias.artworkKey == "sengokurance")
+        precondition(library.saveDirectoryName(for: srAlias) == "SengokuRance-Reboot\(GameLibrary.daiSengokuSaveDirSuffix)")
+        print("PASS: Sengoku Rance directory naming, cloning, alias-collision artworkKey, and isolated save directories")
+
         func fixture(_ base: URL, _ path: String, _ contents: String = "") throws {
             let file = base.appendingPathComponent(path)
             try files.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)

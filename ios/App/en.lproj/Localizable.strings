@@ -817,6 +817,7 @@
 "选择游戏目录" = "Select Game Folder";
 "目录名称" = "Folder Name";
 "例如：Rance10-原版、Rance10-日不落" = "e.g., Rance10-Vanilla, Rance10-Mod";
+"例如：SengokuRance-原版、SengokuRance-大战兰" = "e.g., SengokuRance-Vanilla, SengokuRance-Mod";
 "基于现有目录" = "Copy From Existing Folder";
 "来源目录" = "Source Folder";
 "去除 MOD，创建为纯净原版（推荐）" = "Remove MOD and create clean vanilla copy (Recommended)";
@@ -824,6 +825,7 @@
 "当前目录为整合包且无原版备份，将完整复制其游戏文件作为新目录。不同目录的存档互不影响。" = "This folder is a pre-modded package without a vanilla backup. All game files will be copied into the new folder, with isolated saves.";
 "将复制「%@」的当前游戏文件（含已安装 MOD）作为新目录。不同目录的存档与 MOD 互不影响。" = "Copies current game files (including installed MODs) from “%@” into a new folder. Saves and MODs are isolated per folder.";
 "新建兰斯10目录" = "New Rance 10 Folder";
+"新建战国兰斯目录" = "New Sengoku Rance Folder";
 "创建" = "Create";
 "请输入目录名称" = "Please enter a folder name.";
 "目录名称过长（最多 80 个字符）" = "Folder name is too long (max 80 characters).";

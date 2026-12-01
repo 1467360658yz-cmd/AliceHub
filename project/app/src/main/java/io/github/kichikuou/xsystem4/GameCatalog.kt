@@ -36,6 +36,9 @@ data class GameDescriptor @JvmOverloads constructor(
 
     val overlayKind: String
         get() = if (isCnPatch) InstalledModInfo.KIND_CN_PATCH else InstalledModInfo.KIND_MOD
+
+    val supportsMultiInstance: Boolean
+        get() = isRance10 || id == GameCatalog.ID_SENGOKU_RANCE
 }
 
 data class GameSelectEntry(
@@ -931,15 +934,18 @@ object GameCatalog {
         if (ainNames.any {
                 val repaired = ArchiveExtractor.repairSjisAsGbkMojibake(it)
                 it.equals("SengokuRance.ain", ignoreCase = true) ||
+                    it.equals("Rance7.ain", ignoreCase = true) ||
                     it.equals("DaiSengoku.ain", ignoreCase = true) ||
                     it.contains("愴崙儔儞僗") ||
                     it.contains("戦国ランス") ||
+                    it.contains("战国兰斯") ||
                     repaired.contains("戦国ランス")
             } || fileNames.any {
                 val repaired = ArchiveExtractor.repairSjisAsGbkMojibake(it)
                 it.endsWith("GA.ald", ignoreCase = true) &&
                     (it.equals("DaiSengokuGA.ald", ignoreCase = true) ||
-                        it.contains("愴崙") || it.contains("戦国") || repaired.contains("戦国"))
+                        it.contains("愴崙") || it.contains("戦国") || it.contains("战国") ||
+                        it.contains("sengoku", ignoreCase = true) || repaired.contains("戦国"))
             } || (hasNonSys39Code && sys4IniTitleLower.contains("sengoku rance"))
         ) {
             return ID_SENGOKU_RANCE
@@ -7547,8 +7553,10 @@ object GameCatalog {
             return ID_SANBIKI
         }
         if (lowerDir == "sengokurance" || lowerDir.startsWith("sengokurance-") || lowerDir.contains("sengoku") ||
+            lowerDir == "rance7" || lowerDir.startsWith("rance7-") ||
             lowerDir == "alicecn" || lowerDir.startsWith("alicecn-") ||
             lowerDir.contains("daisengoku") || lowerDir.contains("大战国") || lowerDir.contains("大戦国") ||
+            lowerDir.contains("大战兰") || lowerDir.contains("大戦蘭") ||
             lowerDir.contains("战国兰斯") || lowerDir.contains("戦国ランス") || lowerDir.contains("愴崙儔儞僗")
         ) {
             return ID_SENGOKU_RANCE

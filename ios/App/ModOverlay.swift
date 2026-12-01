@@ -90,7 +90,7 @@ enum ModOverlay {
         if ModFiles.isFile(directory.appendingPathComponent(InstalledModInfo.metaFileName)) || ModFiles.isFile(directory.appendingPathComponent(journalName)) || ModFiles.isFile(directory.appendingPathComponent(nonVanillaBaselineName)) { return true }
         for file in ModFiles.children(directory).filter(ModFiles.isFile) {
             let name = file.lastPathComponent.lowercased()
-            if (name.hasSuffix(".vanilla.bak") && originalURL(forVanillaBackup: file) != nil) || (name.hasPrefix("rance10modcg") && name.hasSuffix(".afa")) || (name.hasPrefix("rance10modflat") && name.hasSuffix(".afa")) || name == "rance10amsicons.afa" || (name.hasPrefix("rance10cgbfyy") && name.hasSuffix(".afa")) || (name.hasPrefix("rance10flatbfyy") && name.hasSuffix(".afa")) || name == "daisengoku.ain" || name == "daisengokugm.ald" || name == "daisengokubm.ald" || (name.hasSuffix("gm.ald") && (name.contains("愴崙") || name.contains("戦国") || name.contains("sengoku"))) || ["asratest.ini", "作弊码.txt"].contains(name) { return true }
+            if (name.hasSuffix(".vanilla.bak") && originalURL(forVanillaBackup: file) != nil) || (name.hasPrefix("rance10modcg") && name.hasSuffix(".afa")) || (name.hasPrefix("rance10modflat") && name.hasSuffix(".afa")) || name == "rance10amsicons.afa" || (name.hasPrefix("rance10cgbfyy") && name.hasSuffix(".afa")) || (name.hasPrefix("rance10flatbfyy") && name.hasSuffix(".afa")) || name == "daisengoku.ain" || name == "daisengokugm.ald" || name == "daisengokubm.ald" || name == "rance7gm.ald" || name == "alicecngm.ald" || (name.hasSuffix("gm.ald") && (name.contains("愴崙") || name.contains("戦国") || name.contains("战国") || name.contains("sengoku"))) || ["asratest.ini", "作弊码.txt"].contains(name) { return true }
             if name == "rance10.ain", let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 8_000_000 { return true }
         }
         let ini = ModFiles.ini(directory), name = ini["gamename"] ?? "", saveFolder = ini["savefolder"]?.lowercased() ?? ""
@@ -102,6 +102,90 @@ enum ModOverlay {
         return ((try? ModFiles.walk(directory)) ?? []).contains {
             ModFiles.isFile($0) && originalURL(forVanillaBackup: $0) != nil
         }
+    }
+    private static func isKnownModOnlyRelPath(_ relLower: String) -> Bool {
+        if relLower.hasPrefix("nspicdsr/") { return true }
+        let base = relLower.split(separator: "/").last.map(String.init) ?? relLower
+        return base == "daisengoku.ain" ||
+            base == "daisengokugm.ald" ||
+            base == "daisengokubm.ald" ||
+            base == "rance7gm.ald" ||
+            base == "alicecngm.ald" ||
+            (base.hasSuffix("gm.ald") && (base.contains("愴崙") || base.contains("戦国") || base.contains("战国") || base.contains("sengoku"))) ||
+            (base.hasPrefix("rance10modcg") && base.hasSuffix(".afa")) ||
+            (base.hasPrefix("rance10modflat") && base.hasSuffix(".afa")) ||
+            base == "rance10amsicons.afa" ||
+            (base.hasPrefix("rance10cgbfyy") && base.hasSuffix(".afa")) ||
+            (base.hasPrefix("rance10flatbfyy") && base.hasSuffix(".afa")) ||
+            base == "作弊码.txt"
+    }
+    /// Returns true only when `restoreVanilla` on a clone of `directory` will not leave behind
+    /// un-journaled MOD-only archives or alternate MOD boot scripts.
+    static func canCloneCleanVanilla(_ directory: URL) -> Bool {
+        guard canRestoreVanilla(directory) else { return false }
+        guard let walked = try? ModFiles.walk(directory) else { return false }
+        var journaledLower: Set<String> = []
+        let journal = directory.appendingPathComponent(journalName)
+        if ModFiles.isFile(journal), let text = try? String(contentsOf: journal, encoding: .utf8) {
+            for line in text.components(separatedBy: .newlines) {
+                let rel = line.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\\", with: "/")
+                if !rel.isEmpty && !rel.hasPrefix("/") && !rel.contains("..") {
+                    journaledLower.insert(rel.lowercased())
+                }
+            }
+        }
+        var bakTargetLower: Set<String> = []
+        for file in walked where ModFiles.isFile(file) {
+            guard originalURL(forVanillaBackup: file) != nil,
+                  let relBak = try? ModFiles.relative(file, to: directory) else { continue }
+            let origRel = String(relBak.dropLast(".vanilla.bak".count)).replacingOccurrences(of: "\\", with: "/")
+            bakTargetLower.insert(origRel.lowercased())
+        }
+        var survivingLower: Set<String> = []
+        for file in walked where ModFiles.isFile(file) {
+            let name = file.lastPathComponent
+            if name.lowercased().hasSuffix(".tmp") { continue }
+            guard let rawRel = try? ModFiles.relative(file, to: directory) else { continue }
+            let rel = rawRel.replacingOccurrences(of: "\\", with: "/")
+            let relLower = rel.lowercased()
+            if relLower == InstalledModInfo.metaFileName.lowercased() ||
+                relLower == journalName.lowercased() ||
+                relLower == nonVanillaBaselineName.lowercased() {
+                continue
+            }
+            if originalURL(forVanillaBackup: file) != nil {
+                let targetLower = String(relLower.dropLast(".vanilla.bak".count))
+                survivingLower.insert(targetLower)
+                continue
+            }
+            if bakTargetLower.contains(relLower) { continue }
+            if journaledLower.contains(relLower) { continue }
+            if relLower == "asratest.ini" { continue }
+            if isKnownModOnlyRelPath(relLower) { return false }
+            survivingLower.insert(relLower)
+        }
+        let topFiles = ModFiles.children(directory).filter(ModFiles.isFile)
+        let survivingRepairedLower = Set(survivingLower.map { ArchiveExtractor.repairSjisAsGbkMojibake($0).lowercased() })
+        for iniName in ["system40.ini", "alicestart.ini"] {
+            guard let activeIni = topFiles.first(where: { $0.lastPathComponent.lowercased() == iniName }),
+                  let backupIni = topFiles.first(where: { $0.lastPathComponent.lowercased() == iniName + ".vanilla.bak" }) else { continue }
+            guard let modCode = ModFiles.iniFile(activeIni)["codename"]?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "\\", with: "/")
+                .lowercased(), !modCode.isEmpty else { continue }
+            let modCodeRepaired = ArchiveExtractor.repairSjisAsGbkMojibake(modCode).lowercased()
+            let vanillaCode = ModFiles.iniFile(backupIni)["codename"]?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "\\", with: "/")
+                .lowercased()
+            let vanillaCodeRepaired = vanillaCode.map { ArchiveExtractor.repairSjisAsGbkMojibake($0).lowercased() }
+            if modCode != vanillaCode && modCodeRepaired != vanillaCodeRepaired &&
+                !bakTargetLower.contains(modCode) &&
+                (survivingLower.contains(modCode) || survivingRepairedLower.contains(modCodeRepaired)) {
+                return false
+            }
+        }
+        return true
     }
     static func displayName(_ directory: URL, baseName: String? = nil) -> String {
         let info = InstalledModInfo.readOrInfer(directory)
