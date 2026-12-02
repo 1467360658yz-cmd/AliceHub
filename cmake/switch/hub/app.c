@@ -850,6 +850,10 @@ int main(int argc, char **argv)
     if (!hub_settings_load(hub_root(), &app.settings))
         hub_toast(&app, "Unsupported or damaged settings; using defaults");
     bool root_ok = !mkdir(hub_root(), 0777) || errno == EEXIST;
+#ifndef ALICEHUB_LINUX
+    if (root_ok)
+        (void)hub_sync_shared_switch_assets();
+#endif
     bool recovered = false;
     if (root_ok) {
         bool installs_ok = hub_install_recover(hub_root());

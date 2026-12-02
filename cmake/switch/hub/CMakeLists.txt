@@ -18,14 +18,15 @@ find_package(PNG REQUIRED)
 find_package(JPEG REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-find_package(LibArchive REQUIRED)
+if(NOT TARGET LibArchive::LibArchive)
+  find_package(LibArchive REQUIRED)
+endif()
 if(ALICEHUB_LINUX)
   find_package(SDL2 REQUIRED)
-  find_package(LibXml2 REQUIRED)
-  find_package(CURL REQUIRED)
+  if(NOT TARGET CURL::libcurl)
+    find_package(CURL REQUIRED)
+  endif()
   find_package(Threads REQUIRED)
-else()
-  find_package(LibXml2 CONFIG REQUIRED)
 endif()
 
 add_executable(AliceHub app.c features.c install_transaction.c library.c details.c settings.c model.c progress.c
@@ -45,7 +46,7 @@ foreach(source ain buffer file hashtable instructions mt19937int savefile string
   target_sources(AliceHub PRIVATE "${libsys4_dir}/src/${source}.c")
 endforeach()
 target_sources(AliceHub PRIVATE controller_editor.c controller_profile.c)
-target_include_directories(AliceHub PRIVATE "${xsystem4_dir}/include" "${libsys4_dir}/include" ${LIBXML2_INCLUDE_DIRS})
+target_include_directories(AliceHub PRIVATE "${xsystem4_dir}/include" "${libsys4_dir}/include")
 target_sources(AliceHub PRIVATE instance_actions.c instances.c)
 add_library(AliceHub_save_codec STATIC save_codec.c "${xsystem4_dir}/src/savedata.c")
 target_include_directories(AliceHub_save_codec PRIVATE "${xsystem4_dir}/include" "${libsys4_dir}/include")
@@ -56,6 +57,7 @@ target_compile_definitions(AliceHub_save_codec PRIVATE
   atomic_save_abort=hub_codec_atomic_save_abort)
 target_link_libraries(AliceHub_save_codec PRIVATE ZLIB::ZLIB)
 target_sources(AliceHub PRIVATE save_manager.c save_store.c)
+target_compile_options(AliceHub PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(AliceHub PRIVATE -Wl,--gc-sections)
 target_link_libraries(AliceHub PRIVATE AliceHub_save_codec)
 set_target_properties(AliceHub AliceHub_save_codec PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
@@ -103,17 +105,11 @@ if(ALICEHUB_LINUX)
     target_include_directories(AliceHub PRIVATE ${SDL2_INCLUDE_DIRS})
     set(hub_sdl2_target ${SDL2_LIBRARIES})
   endif()
-  if(TARGET LibXml2::LibXml2)
-    set(hub_xml2_target LibXml2::LibXml2)
-  else()
-    set(hub_xml2_target ${LIBXML2_LIBRARIES})
-  endif()
   target_link_libraries(AliceHub PRIVATE
     ${hub_sdl2_target}
     Freetype::Freetype
     PNG::PNG
     JPEG::JPEG
-    ${hub_xml2_target}
     CURL::libcurl
     LibArchive::LibArchive
     ZLIB::ZLIB
@@ -147,21 +143,18 @@ if(ALICEHUB_LINUX)
   foreach(asset MTLc3m.txt mincho.txt nanojpeg.txt microui.txt)
     configure_file("${support_repo}/xsystem35/licenses/${asset}" "${linux_assets}/support/${asset}" COPYONLY)
   endforeach()
-  foreach(doc /usr/share/doc/libxml2/copyright /usr/share/doc/libxml2-dev/copyright)
-    if(EXISTS "${doc}")
-      configure_file("${doc}" "${linux_assets}/support/libxml2.txt" COPYONLY)
-      break()
-    endif()
-  endforeach()
   foreach(doc /usr/share/doc/libopus0/copyright /usr/share/doc/libopus-dev/copyright)
     if(EXISTS "${doc}")
       configure_file("${doc}" "${linux_assets}/support/libopus.txt" COPYONLY)
       break()
     endif()
   endforeach()
+  if(DEFINED ALICEHUB_MBEDTLS_LICENSE_FILE AND EXISTS "${ALICEHUB_MBEDTLS_LICENSE_FILE}")
+    configure_file("${ALICEHUB_MBEDTLS_LICENSE_FILE}" "${linux_assets}/support/mbedtls.txt" COPYONLY)
+  endif()
   alicehub_switch_artwork(AliceHub "${linux_assets}")
 else()
-  target_link_libraries(AliceHub PRIVATE Freetype::Freetype PNG::PNG JPEG::JPEG ${LIBXML2_LIBRARIES} ZLIB::ZLIB)
+  target_link_libraries(AliceHub PRIVATE Freetype::Freetype PNG::PNG JPEG::JPEG ZLIB::ZLIB)
   target_compile_definitions(AliceHub PRIVATE ALICEHUB_SWITCH_HUB ALICEHUB_HUB_APP)
   target_link_libraries(AliceHub PRIVATE curl LibArchive::LibArchive bz2 lzma lz4 zstd expat ZLIB::ZLIB)
 
@@ -175,6 +168,7 @@ else()
   foreach(asset VL-Gothic-Regular.ttf VL-Gothic-Regular.license HanaMinA.license)
     configure_file("${fonts}/${asset}" "${romfs}/fonts/${asset}" COPYONLY)
   endforeach()
+  configure_file("${support_repo}/xsystem35/fonts/MTLc3m.ttf" "${romfs}/fonts/MTLc3m.ttf" COPYONLY)
   configure_file("${CMAKE_CURRENT_LIST_DIR}/../../../project/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png"
     "${romfs}/alicehub.png" COPYONLY)
   file(ARCHIVE_EXTRACT INPUT "${unlock_zip}" DESTINATION "${romfs}/save-unlock")
@@ -184,15 +178,14 @@ else()
   foreach(asset MTLc3m.txt mincho.txt nanojpeg.txt microui.txt)
     configure_file("${support_repo}/xsystem35/licenses/${asset}" "${romfs}/support/${asset}" COPYONLY)
   endforeach()
-  configure_file("${LIBXML2_INSTALL_PREFIX}/share/doc/libxml2-${LIBXML2_VERSION_STRING}/Copyright"
-    "${romfs}/support/libxml2.txt" COPYONLY)
   alicehub_switch_artwork(AliceHub "${romfs}")
   dkp_add_asset_target(AliceHub_romfs "${romfs}")
   dkp_track_assets(AliceHub_romfs FILES alicehub.png fonts/VL-Gothic-Regular.ttf
     fonts/VL-Gothic-Regular.license fonts/HanaMinA.ttf.gz fonts/HanaMinA.license
+    fonts/MTLc3m.ttf
     save-unlock/GlobalSave.asd save-unlock/Collection.asd save-unlock/AFCGMode.asd save-unlock/AFBGMMode.asd
     support/xsystem4.txt support/libsys4.txt support/xsystem35.txt support/MTLc3m.txt
-    support/mincho.txt support/nanojpeg.txt support/microui.txt support/libxml2.txt ${alicehub_artwork_assets})
+    support/mincho.txt support/nanojpeg.txt support/microui.txt ${alicehub_artwork_assets})
   dkp_install_assets(AliceHub_romfs DESTINATION support TARGETS libopus_license)
   nx_generate_nacp(AliceHub.nacp NAME "AliceHub" AUTHOR "AliceHub" VERSION "1.0.0")
   nx_create_nro(AliceHub ICON "${alicehub_nro_icon}" NACP AliceHub.nacp ROMFS AliceHub_romfs)

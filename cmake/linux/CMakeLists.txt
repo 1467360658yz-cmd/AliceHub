@@ -20,12 +20,17 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 get_filename_component(REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 
+# Dead-strip unused code from statically linked minimal dependencies.
+add_compile_options(-ffunction-sections -fdata-sections)
+add_link_options(-Wl,--gc-sections)
+
 # Flag consumed by hub, xsystem4, xsystem35, and system3 subprojects.
 set(ALICEHUB_LINUX ON CACHE BOOL "Build AliceHub and bundled engines for Linux desktop" FORCE)
 set(XSYSTEM35_SDL_VERSION "2" CACHE STRING "SDL major version (2 or 3)" FORCE)
 set(ENABLE_DEBUGGER OFF CACHE BOOL "Disable xsystem35 built-in debugger" FORCE)
 set(CGLM_SHARED OFF CACHE BOOL "Build cglm as a static library" FORCE)
 set(CGLM_STATIC ON CACHE BOOL "Build cglm as a static library" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build fetched third-party dependencies statically" FORCE)
 
 set(ALICEHUB_APP_VERSION "" CACHE STRING "AliceHub application version string")
 if(NOT ALICEHUB_APP_VERSION)
@@ -44,13 +49,169 @@ if(NOT ALICEHUB_APP_VERSION)
 endif()
 message(STATUS "AliceHub Linux version: ${ALICEHUB_APP_VERSION}")
 
+# ---------------------------------------------------------------------------
+# Minimal static third-party dependencies for a lean AppImage:
+#   - libarchive (zip/7z/rar/rar5 with zlib + lzma + static bz2 + static zstd; no libxml2/icu/openssl)
+#   - SDL2_mixer (wav + minimp3 + stb_vorbis + dr_flac; no fluidsynth/glib/mpg123/modplug)
+#   - mbedTLS + HTTP/HTTPS-only libcurl (no openssl/gnutls/krb5/ldap/ssh/rtmp/idn2/psl)
+# ---------------------------------------------------------------------------
+
+# 1. Minimal static libarchive (matches Android/iOS tarball & minimal options,
+#    preserving bzip2 and Zstd read support via static archives when available)
+set(ENABLE_LIBXML2 OFF CACHE BOOL "" FORCE)
+set(ENABLE_OPENSSL OFF CACHE BOOL "" FORCE)
+set(ENABLE_EXPAT OFF CACHE BOOL "" FORCE)
+set(ENABLE_CNG OFF CACHE BOOL "" FORCE)
+set(ENABLE_NETTLE OFF CACHE BOOL "" FORCE)
+set(ENABLE_MBEDTLS OFF CACHE BOOL "" FORCE)
+set(ENABLE_LIBB2 OFF CACHE BOOL "" FORCE)
+find_library(_alicehub_bzip2_static NAMES libbz2.a)
+if(_alicehub_bzip2_static)
+  set(BZIP2_LIBRARY_RELEASE "${_alicehub_bzip2_static}" CACHE FILEPATH "" FORCE)
+  set(BZIP2_LIBRARIES "${_alicehub_bzip2_static}" CACHE STRING "" FORCE)
+endif()
+set(ENABLE_BZip2 ON CACHE BOOL "" FORCE)
+set(ENABLE_LZ4 OFF CACHE BOOL "" FORCE)
+set(ENABLE_LZO OFF CACHE BOOL "" FORCE)
+find_library(_alicehub_zstd_static NAMES libzstd.a)
+if(_alicehub_zstd_static)
+  set(ZSTD_LIBRARY "${_alicehub_zstd_static}" CACHE FILEPATH "" FORCE)
+endif()
+set(ENABLE_ZSTD ON CACHE BOOL "" FORCE)
+set(ENABLE_PCREPOSIX OFF CACHE BOOL "" FORCE)
+set(ENABLE_PCRE2POSIX OFF CACHE BOOL "" FORCE)
+set(ENABLE_CAT OFF CACHE BOOL "" FORCE)
+set(ENABLE_CPIO OFF CACHE BOOL "" FORCE)
+set(ENABLE_TAR OFF CACHE BOOL "" FORCE)
+set(ENABLE_UNZIP OFF CACHE BOOL "" FORCE)
+set(ENABLE_TEST OFF CACHE BOOL "" FORCE)
+set(ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+set(ENABLE_ACL OFF CACHE BOOL "" FORCE)
+set(ENABLE_XATTR OFF CACHE BOOL "" FORCE)
+set(ENABLE_ICONV OFF CACHE BOOL "" FORCE)
+set(ENABLE_ZLIB ON CACHE BOOL "" FORCE)
+set(ENABLE_LZMA ON CACHE BOOL "" FORCE)
+set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+  alicehub_libarchive
+  URL https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.xz
+  URL_HASH SHA256=a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2
+)
+FetchContent_MakeAvailable(alicehub_libarchive)
+add_library(alicehub_libarchive_iface INTERFACE)
+target_link_libraries(alicehub_libarchive_iface INTERFACE archive_static)
+target_include_directories(alicehub_libarchive_iface INTERFACE "${alicehub_libarchive_SOURCE_DIR}/libarchive")
+add_library(LibArchive::LibArchive ALIAS alicehub_libarchive_iface)
+
+# 2. Minimal static SDL2_mixer (WAV + minimp3 + stb_vorbis + dr_flac; MIDI handled by TinySoundFont)
+find_package(SDL2 REQUIRED)
+set(SDL2MIXER_VENDORED OFF CACHE BOOL "" FORCE)
+set(SDL2MIXER_DEPS_SHARED OFF CACHE BOOL "" FORCE)
+set(SDL2MIXER_INSTALL OFF CACHE BOOL "" FORCE)
+set(SDL2MIXER_SAMPLES OFF CACHE BOOL "" FORCE)
+set(SDL2MIXER_FLAC ON CACHE BOOL "" FORCE)
+set(SDL2MIXER_FLAC_DRFLAC ON CACHE BOOL "" FORCE)
+set(SDL2MIXER_FLAC_LIBFLAC OFF CACHE BOOL "" FORCE)
+set(SDL2MIXER_GME OFF CACHE BOOL "" FORCE)
+set(SDL2MIXER_MOD OFF CACHE BOOL "" FORCE)
+set(SDL2MIXER_MIDI OFF CACHE BOOL "" FORCE)
+set(SDL2MIXER_OPUS OFF CACHE BOOL "" FORCE)
+set(SDL2MIXER_WAVPACK OFF CACHE BOOL "" FORCE)
+set(SDL2MIXER_MP3 ON CACHE BOOL "" FORCE)
+set(SDL2MIXER_MP3_MINIMP3 ON CACHE BOOL "" FORCE)
+set(SDL2MIXER_MP3_MPG123 OFF CACHE BOOL "" FORCE)
+set(SDL2MIXER_VORBIS "STB" CACHE STRING "" FORCE)
+FetchContent_Declare(
+  alicehub_sdl2_mixer
+  URL https://github.com/libsdl-org/SDL_mixer/releases/download/release-2.8.1/SDL2_mixer-2.8.1.tar.gz
+  URL_HASH SHA1=b38a337de10b04c51053ca0d17b57c31f5dcdd96
+)
+FetchContent_MakeAvailable(alicehub_sdl2_mixer)
+# SDL2_mixer's static build transitively links SDL2::SDL2-static; swap it to
+# shared SDL2::SDL2 so xsystem35 shares libSDL2-2.0.so.0 with the other binaries.
+get_target_property(_sdl2_mixer_iface_libs SDL2_mixer INTERFACE_LINK_LIBRARIES)
+if(_sdl2_mixer_iface_libs)
+  string(REPLACE "SDL2::SDL2-static" "SDL2::SDL2" _sdl2_mixer_iface_libs "${_sdl2_mixer_iface_libs}")
+  set_target_properties(SDL2_mixer PROPERTIES INTERFACE_LINK_LIBRARIES "${_sdl2_mixer_iface_libs}")
+endif()
+add_library(sdl_mixer INTERFACE)
+target_link_libraries(sdl_mixer INTERFACE SDL2_mixer::SDL2_mixer-static)
+target_include_directories(sdl_mixer INTERFACE "${alicehub_sdl2_mixer_SOURCE_DIR}/include")
+# Provide a minimal pkg-config descriptor so xsystem35's pkg_check_modules(SDL2_mixer)
+# succeeds even when system libsdl2-mixer-dev is not installed (xsystem35 links target `sdl_mixer`).
+file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/pkgconfig")
+file(WRITE "${CMAKE_BINARY_DIR}/pkgconfig/SDL2_mixer.pc"
+  "Name: SDL2_mixer\n"
+  "Description: Minimal static SDL2_mixer for AliceHub Linux\n"
+  "Version: 2.8.1\n"
+  "Cflags: -I${alicehub_sdl2_mixer_SOURCE_DIR}/include\n")
+if(DEFINED ENV{PKG_CONFIG_PATH} AND NOT "$ENV{PKG_CONFIG_PATH}" STREQUAL "")
+  set(ENV{PKG_CONFIG_PATH} "${CMAKE_BINARY_DIR}/pkgconfig:$ENV{PKG_CONFIG_PATH}")
+else()
+  set(ENV{PKG_CONFIG_PATH} "${CMAKE_BINARY_DIR}/pkgconfig")
+endif()
+
+# 3. Minimal static mbedTLS + HTTPS-only static libcurl
+set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(USE_SHARED_MBEDTLS_LIBRARY OFF CACHE BOOL "" FORCE)
+set(USE_STATIC_MBEDTLS_LIBRARY ON CACHE BOOL "" FORCE)
+set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+  alicehub_mbedtls
+  URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.3/mbedtls-3.6.3.tar.bz2
+  URL_HASH SHA256=64cd73842cdc05e101172f7b437c65e7312e476206e1dbfd644433d11bc56327
+)
+FetchContent_MakeAvailable(alicehub_mbedtls)
+set(ALICEHUB_MBEDTLS_LICENSE_FILE "${alicehub_mbedtls_SOURCE_DIR}/LICENSE" CACHE FILEPATH "" FORCE)
+
+set(MBEDTLS_INCLUDE_DIR "${alicehub_mbedtls_SOURCE_DIR}/include" CACHE PATH "" FORCE)
+set(MBEDTLS_LIBRARY mbedtls CACHE STRING "" FORCE)
+set(MBEDX509_LIBRARY mbedx509 CACHE STRING "" FORCE)
+set(MBEDCRYPTO_LIBRARY mbedcrypto CACHE STRING "" FORCE)
+
+set(BUILD_CURL_EXE OFF CACHE BOOL "" FORCE)
+set(BUILD_STATIC_LIBS ON CACHE BOOL "" FORCE)
+set(BUILD_LIBCURL_DOCS OFF CACHE BOOL "" FORCE)
+set(BUILD_MISC_DOCS OFF CACHE BOOL "" FORCE)
+set(ENABLE_CURL_MANUAL OFF CACHE BOOL "" FORCE)
+set(CURL_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
+set(CURL_ENABLE_EXPORT_TARGET OFF CACHE BOOL "" FORCE)
+set(CURL_DISABLE_WEBSOCKETS ON CACHE BOOL "" FORCE)
+set(CURL_DISABLE_NTLM ON CACHE BOOL "" FORCE)
+set(CURL_USE_PKGCONFIG OFF CACHE BOOL "" FORCE)
+set(HTTP_ONLY ON CACHE BOOL "" FORCE)
+set(CURL_USE_MBEDTLS ON CACHE BOOL "" FORCE)
+set(CURL_USE_OPENSSL OFF CACHE BOOL "" FORCE)
+set(CURL_USE_GNUTLS OFF CACHE BOOL "" FORCE)
+set(USE_LIBIDN2 OFF CACHE BOOL "" FORCE)
+set(CURL_USE_LIBPSL OFF CACHE BOOL "" FORCE)
+set(USE_NGHTTP2 OFF CACHE BOOL "" FORCE)
+set(CURL_BROTLI OFF CACHE BOOL "" FORCE)
+set(CURL_ZSTD OFF CACHE BOOL "" FORCE)
+set(CURL_USE_GSSAPI OFF CACHE BOOL "" FORCE)
+set(CURL_USE_LIBSSH OFF CACHE BOOL "" FORCE)
+set(CURL_USE_LIBSSH2 OFF CACHE BOOL "" FORCE)
+set(ENABLE_ARES OFF CACHE BOOL "" FORCE)
+set(CURL_DISABLE_LDAP ON CACHE BOOL "" FORCE)
+set(CURL_DISABLE_LDAPS ON CACHE BOOL "" FORCE)
+set(CURL_ZLIB ON CACHE BOOL "" FORCE)
+set(CURL_CA_BUNDLE "/etc/ssl/certs/ca-certificates.crt" CACHE STRING "" FORCE)
+set(CURL_CA_PATH "none" CACHE STRING "" FORCE)
+FetchContent_Declare(
+  alicehub_curl
+  URL https://github.com/curl/curl/releases/download/curl-8_13_0/curl-8.13.0.tar.xz
+  URL_HASH SHA256=4a093979a3c2d02de2fbc00549a32771007f2e78032c6faa5ecd2f7a9e152025
+)
+FetchContent_MakeAvailable(alicehub_curl)
+
 # Build AliceHub launcher and all 3 bundled AliceSoft engines.
 add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../switch/hub" hub)
 add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../../xsystem4" xsystem4)
 add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../../xsystem35" xsystem35)
 add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../system3" system3)
 
-# Locate system3-sdl2 fetched source directory for bundled mda/ and fonts/.
+# Locate system3-sdl2 fetched source directory for bundled mda/.
 FetchContent_GetProperties(system3_source SOURCE_DIR SYSTEM3_SOURCE_DIR)
 if(NOT SYSTEM3_SOURCE_DIR)
   get_directory_property(SYSTEM3_SOURCE_DIR
@@ -67,7 +228,9 @@ set(ARTWORK_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/../switch/generate_artwork.py")
 set(ARTWORK_OUT_DIR "${CMAKE_BINARY_DIR}/generated-artwork")
 set(ARTWORK_STAMP "${ARTWORK_OUT_DIR}/artwork_index.inc")
 
-file(GLOB _artwork_icons CONFIGURE_DEPENDS "${ANDROID_MAIN_DIR}/res/drawable-nodpi/ic_game_*.png")
+file(GLOB _artwork_icons CONFIGURE_DEPENDS
+  "${ANDROID_MAIN_DIR}/res/drawable-nodpi/ic_game_*.webp"
+  "${ANDROID_MAIN_DIR}/res/drawable-nodpi/ic_game_*.png")
 file(GLOB _artwork_strings CONFIGURE_DEPENDS "${ANDROID_MAIN_DIR}/res/values*/strings.xml")
 
 add_custom_command(
@@ -103,19 +266,16 @@ function(alicehub_linux_find_license out_var fallback_name fallback_text)
   set(${out_var} "${_fallback_path}" PARENT_SCOPE)
 endfunction()
 
-alicehub_linux_find_license(LIBXML2_LICENSE_FILE "libxml2.txt"
-  "libxml2 is licensed under the MIT License (https://gitlab.gnome.org/GNOME/libxml2)."
-  "/usr/share/doc/libxml2/copyright"
-  "/usr/share/doc/libxml2-dev/copyright"
-  "/usr/share/licenses/libxml2/Copyright"
-  "/usr/share/licenses/libxml2/LICENSE")
-
 alicehub_linux_find_license(LIBOPUS_LICENSE_FILE "libopus.txt"
   "Opus / libopus is licensed under the 3-clause BSD License (https://opus-codec.org/license/)."
   "/usr/share/doc/libopus0/copyright"
   "/usr/share/doc/libopus-dev/copyright"
   "/usr/share/licenses/opus/COPYING"
   "/usr/share/licenses/libopus/COPYING")
+
+alicehub_linux_find_license(MBEDTLS_LICENSE_FILE "mbedtls.txt"
+  "Mbed TLS is dual-licensed under the Apache-2.0 or GPL-2.0-or-later License (https://github.com/Mbed-TLS/mbedtls)."
+  "${ALICEHUB_MBEDTLS_LICENSE_FILE}")
 
 # Stage complete Linux AppDir layout.
 set(APPDIR "${CMAKE_BINARY_DIR}/AppDir")
@@ -157,7 +317,7 @@ add_custom_target(appdir ALL
   COMMAND ${CMAKE_COMMAND} -E remove_directory "${APPDIR_SHARE}/artwork"
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${ARTWORK_OUT_DIR}/artwork" "${APPDIR_SHARE}/artwork"
 
-  # Fonts (xsystem4 + xsystem35)
+  # Fonts (xsystem4 + xsystem35 + shared system3 MTLc3m.ttf)
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REPO_ROOT}/xsystem4/fonts/VL-Gothic-Regular.ttf" "${APPDIR_SHARE}/fonts/VL-Gothic-Regular.ttf"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REPO_ROOT}/xsystem4/fonts/VL-Gothic-Regular.license" "${APPDIR_SHARE}/fonts/VL-Gothic-Regular.license"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REPO_ROOT}/xsystem4/fonts/HanaMinA.ttf" "${APPDIR_SHARE}/fonts/HanaMinA.ttf"
@@ -181,16 +341,17 @@ add_custom_target(appdir ALL
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REPO_ROOT}/xsystem35/licenses/mincho.txt" "${APPDIR_SHARE}/support/mincho.txt"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REPO_ROOT}/xsystem35/licenses/nanojpeg.txt" "${APPDIR_SHARE}/support/nanojpeg.txt"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REPO_ROOT}/xsystem35/licenses/microui.txt" "${APPDIR_SHARE}/support/microui.txt"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${LIBXML2_LICENSE_FILE}" "${APPDIR_SHARE}/support/libxml2.txt"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${LIBOPUS_LICENSE_FILE}" "${APPDIR_SHARE}/support/libopus.txt"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${MBEDTLS_LICENSE_FILE}" "${APPDIR_SHARE}/support/mbedtls.txt"
 
-  # Engine runtime assets (xsystem4 shaders, system3 mda + fonts)
+  # Engine runtime assets (xsystem4 shaders, system3 mda + deduplicated font symlink)
   COMMAND ${CMAKE_COMMAND} -E remove_directory "${APPDIR_SHARE}/xsystem4/shaders"
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${REPO_ROOT}/xsystem4/shaders" "${APPDIR_SHARE}/xsystem4/shaders"
   COMMAND ${CMAKE_COMMAND} -E remove_directory "${APPDIR_SHARE}/system3/mda"
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${SYSTEM3_SOURCE_DIR}/resources/mda" "${APPDIR_SHARE}/system3/mda"
   COMMAND ${CMAKE_COMMAND} -E remove_directory "${APPDIR_SHARE}/system3/fonts"
-  COMMAND ${CMAKE_COMMAND} -E copy_directory "${SYSTEM3_SOURCE_DIR}/resources/fonts" "${APPDIR_SHARE}/system3/fonts"
+  COMMAND ${CMAKE_COMMAND} -E make_directory "${APPDIR_SHARE}/system3/fonts"
+  COMMAND ${CMAKE_COMMAND} -E create_symlink "../../fonts/MTLc3m.ttf" "${APPDIR_SHARE}/system3/fonts/MTLc3m.ttf"
 
   DEPENDS
     AliceHub

@@ -55,8 +55,11 @@ def render(source, destination, size, padding):
 
 
 def generate(android, output, romfs):
-    sources = sorted((android / "res/drawable-nodpi").glob("ic_game_*.png"))
-    icons = {path.stem.removeprefix("ic_game_"): path for path in sources}
+    drawable_dir = android / "res/drawable-nodpi"
+    icons = {}
+    for pattern in ("ic_game_*.png", "ic_game_*.webp"):
+        for path in sorted(drawable_dir.glob(pattern)):
+            icons[path.stem.removeprefix("ic_game_")] = path
     assert icons and all(re.fullmatch(r"[a-z0-9_]+", key) for key in icons)
     aliases = artwork_index(android, icons)
     (romfs / "artwork").mkdir(parents=True, exist_ok=True)

@@ -3645,8 +3645,8 @@ elseif(NINTENDO_SWITCH)
     COMPILE_DEFINITIONS "SDL_MAIN_HANDLED;main=system3_switch_entry")
   include(../switch/Packaging.cmake)
   set(romfs "${CMAKE_CURRENT_BINARY_DIR}/romfs")
-  file(COPY "${system3_source_SOURCE_DIR}/resources/mda"
-            "${system3_source_SOURCE_DIR}/resources/fonts" DESTINATION "${romfs}")
+  file(REMOVE_RECURSE "${romfs}/fonts")
+  file(COPY "${system3_source_SOURCE_DIR}/resources/mda" DESTINATION "${romfs}")
   alicehub_switch_package(system3 "${romfs}")
   target_compile_definitions(system3 PRIVATE ALICEHUB_RUNTIME_MENU ALICEHUB_CONTROLS)
   target_sources(system3 PRIVATE ../switch/hub/runtime_menu_system3.cpp)
@@ -3759,5 +3759,25 @@ install(DIRECTORY "${system3_source_SOURCE_DIR}/resources/fonts" DESTINATION sha
 install(FILES "${system3_source_SOURCE_DIR}/COPYING.txt" DESTINATION share/system3/licenses RENAME system3-sdl2)
 install(FILES "${ymfm_SOURCE_DIR}/LICENSE" DESTINATION share/system3/licenses RENAME ymfm)
 install(FILES "${sdl2_ttf_SOURCE_DIR}/LICENSE.txt" DESTINATION share/system3/licenses RENAME SDL2_ttf)
-install(FILES "${system3_source_SOURCE_DIR}/deps/dr_libs/dr_mp3.h" DESTINATION share/system3/licenses RENAME dr_mp3)
-install(FILES "${system3_source_SOURCE_DIR}/deps/stb/stb_vorbis.h" DESTINATION share/system3/licenses RENAME stb_vorbis)
+function(alicehub_extract_header_license src_file marker out_file)
+  file(READ "${src_file}" _content)
+  string(FIND "${_content}" "${marker}" _pos REVERSE)
+  if(NOT _pos EQUAL -1)
+    string(SUBSTRING "${_content}" ${_pos} -1 _license)
+    string(REGEX REPLACE "\\*/[ \t\r\n]*$" "" _license "${_license}")
+    file(WRITE "${out_file}" "${_license}\n")
+  else()
+    configure_file("${src_file}" "${out_file}" COPYONLY)
+  endif()
+endfunction()
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/licenses")
+alicehub_extract_header_license(
+  "${system3_source_SOURCE_DIR}/deps/dr_libs/dr_mp3.h"
+  "This software is available as a choice of the following licenses."
+  "${CMAKE_CURRENT_BINARY_DIR}/licenses/dr_mp3")
+alicehub_extract_header_license(
+  "${system3_source_SOURCE_DIR}/deps/stb/stb_vorbis.h"
+  "This software is available under 2 licenses"
+  "${CMAKE_CURRENT_BINARY_DIR}/licenses/stb_vorbis")
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/licenses/dr_mp3" DESTINATION share/system3/licenses)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/licenses/stb_vorbis" DESTINATION share/system3/licenses)

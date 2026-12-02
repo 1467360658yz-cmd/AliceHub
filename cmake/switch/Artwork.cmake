@@ -3,7 +3,9 @@ function(alicehub_switch_artwork target romfs)
   set(android "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../project/app/src/main")
   set(kotlin "${android}/java/io/github/kichikuou/xsystem4")
   set(script "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/generate_artwork.py")
-  file(GLOB artwork CONFIGURE_DEPENDS "${android}/res/drawable-nodpi/ic_game_*.png")
+  file(GLOB artwork CONFIGURE_DEPENDS
+    "${android}/res/drawable-nodpi/ic_game_*.webp"
+    "${android}/res/drawable-nodpi/ic_game_*.png")
   file(GLOB strings CONFIGURE_DEPENDS "${android}/res/values*/strings.xml")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${script}" "${kotlin}/GameCatalog.kt" "${kotlin}/OnlineInstaller.kt" ${artwork} ${strings})
@@ -21,6 +23,7 @@ function(alicehub_switch_artwork target romfs)
     string(REGEX REPLACE "^ic_game_" "" name "${name}")
     list(APPEND artwork_assets "artwork/${name}.jpg")
   endforeach()
+  list(REMOVE_DUPLICATES artwork_assets)
   set(alicehub_artwork_assets "${artwork_assets}" PARENT_SCOPE)
   set(alicehub_nro_icon "${CMAKE_CURRENT_BINARY_DIR}/alicehub-icon.jpg" PARENT_SCOPE)
 endfunction()

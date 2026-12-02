@@ -1,11 +1,239 @@
 #include "platform.h"
 #include "hub.h"
 
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <switch.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#include <zlib.h>
+
+#ifndef ALICEHUB_GIT_COMMIT
+#define ALICEHUB_GIT_COMMIT "unknown"
+#endif
+
+static bool switch_is_dir(const char *path)
+{
+    struct stat st;
+    return path && *path && stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static bool switch_mkdir_p(const char *path)
+{
+    if (!path || !*path)
+        return false;
+    char buf[HUB_PATH_SIZE];
+    int n = snprintf(buf, sizeof(buf), "%s", path);
+    if (n < 0 || (size_t)n >= sizeof(buf))
+        return false;
+    char *p = buf;
+    if (strncmp(buf, "sdmc:/", 6) == 0)
+        p = buf + 6;
+    else if (buf[0] == '/')
+        p = buf + 1;
+    for (; *p; ++p) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(buf, 0777) != 0 && errno != EEXIST && !switch_is_dir(buf))
+                return false;
+            *p = '/';
+        }
+    }
+    if (mkdir(buf, 0777) != 0 && errno != EEXIST && !switch_is_dir(buf))
+        return false;
+    return switch_is_dir(buf);
+}
+
+static bool switch_file_nonempty(const char *path)
+{
+    struct stat st;
+    return path && stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0;
+}
+
+static bool switch_stamp_matches(const char *stamp_path, const char *commit)
+{
+    if (!stamp_path || !commit || !*commit)
+        return false;
+    FILE *fp = fopen(stamp_path, "rb");
+    if (!fp)
+        return false;
+    char buf[128];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
+    bool ok = !ferror(fp);
+    fclose(fp);
+    if (!ok)
+        return false;
+    buf[n] = '\0';
+    buf[strcspn(buf, "\r\n")] = '\0';
+    return strcmp(buf, commit) == 0;
+}
+
+static bool switch_atomic_replace(const char *tmp_path, const char *dst_path)
+{
+    if (rename(tmp_path, dst_path) == 0)
+        return true;
+    char old_path[HUB_PATH_SIZE];
+    int n = snprintf(old_path, sizeof(old_path), "%s.old", dst_path);
+    if (n < 0 || (size_t)n >= sizeof(old_path)) {
+        unlink(tmp_path);
+        return false;
+    }
+    unlink(old_path);
+    bool backed_up = rename(dst_path, old_path) == 0;
+    if (rename(tmp_path, dst_path) == 0) {
+        if (backed_up)
+            unlink(old_path);
+        return true;
+    }
+    if (backed_up)
+        (void)rename(old_path, dst_path);
+    unlink(tmp_path);
+    return false;
+}
+
+static bool switch_stage_copy_file(const char *src_path, const char *dst_path)
+{
+    char tmp_path[HUB_PATH_SIZE];
+    int n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", dst_path);
+    if (n < 0 || (size_t)n >= sizeof(tmp_path))
+        return false;
+    FILE *in = fopen(src_path, "rb");
+    if (!in)
+        return false;
+    FILE *out = fopen(tmp_path, "wb");
+    unsigned char *buf = out ? malloc(64 * 1024) : NULL;
+    bool ok = out && buf;
+    size_t total = 0;
+    while (ok) {
+        size_t got = fread(buf, 1, 64 * 1024, in);
+        if (got > 0) {
+            if (fwrite(buf, 1, got, out) != got) {
+                ok = false;
+                break;
+            }
+            total += got;
+        }
+        if (got < 64 * 1024) {
+            if (ferror(in))
+                ok = false;
+            break;
+        }
+    }
+    free(buf);
+    fclose(in);
+    if (out && fclose(out) != 0)
+        ok = false;
+    if (!ok || total == 0) {
+        unlink(tmp_path);
+        return false;
+    }
+    return switch_atomic_replace(tmp_path, dst_path);
+}
+
+static bool switch_stage_gunzip_file(const char *src_gz, const char *dst_path)
+{
+    char tmp_path[HUB_PATH_SIZE];
+    int n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", dst_path);
+    if (n < 0 || (size_t)n >= sizeof(tmp_path))
+        return false;
+    gzFile in = gzopen(src_gz, "rb");
+    if (!in)
+        return false;
+    FILE *out = fopen(tmp_path, "wb");
+    unsigned char *buf = out ? malloc(64 * 1024) : NULL;
+    bool ok = out && buf;
+    size_t total = 0;
+    while (ok) {
+        int got = gzread(in, buf, 64 * 1024);
+        if (got < 0) {
+            ok = false;
+            break;
+        }
+        if (got == 0)
+            break;
+        if (fwrite(buf, 1, (size_t)got, out) != (size_t)got) {
+            ok = false;
+            break;
+        }
+        total += (size_t)got;
+    }
+    free(buf);
+    if (gzclose(in) != Z_OK)
+        ok = false;
+    if (out && fclose(out) != 0)
+        ok = false;
+    if (!ok || total == 0) {
+        unlink(tmp_path);
+        return false;
+    }
+    return switch_atomic_replace(tmp_path, dst_path);
+}
+
+static bool switch_stage_write_stamp(const char *stamp_path, const char *commit)
+{
+    char tmp_path[HUB_PATH_SIZE];
+    int n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", stamp_path);
+    if (n < 0 || (size_t)n >= sizeof(tmp_path))
+        return false;
+    FILE *out = fopen(tmp_path, "wb");
+    if (!out)
+        return false;
+    bool ok = fprintf(out, "%s\n", commit) > 0;
+    if (fclose(out) != 0)
+        ok = false;
+    if (!ok) {
+        unlink(tmp_path);
+        return false;
+    }
+    return switch_atomic_replace(tmp_path, stamp_path);
+}
+
+static bool sync_shared_switch_assets_at(const char *romfs_fonts_dir, const char *dest_dir, const char *commit)
+{
+    if (!romfs_fonts_dir || !dest_dir || !commit || !*commit)
+        return false;
+    char stamp_path[HUB_PATH_SIZE];
+    char src_hana[HUB_PATH_SIZE], dst_hana[HUB_PATH_SIZE];
+    char src_vl[HUB_PATH_SIZE], dst_vl[HUB_PATH_SIZE];
+    char src_mtl[HUB_PATH_SIZE], dst_mtl[HUB_PATH_SIZE];
+    if ((size_t)snprintf(stamp_path, sizeof(stamp_path), "%s/.stamp", dest_dir) >= sizeof(stamp_path) ||
+        (size_t)snprintf(src_hana, sizeof(src_hana), "%s/HanaMinA.ttf.gz", romfs_fonts_dir) >= sizeof(src_hana) ||
+        (size_t)snprintf(dst_hana, sizeof(dst_hana), "%s/HanaMinA.ttf", dest_dir) >= sizeof(dst_hana) ||
+        (size_t)snprintf(src_vl, sizeof(src_vl), "%s/VL-Gothic-Regular.ttf", romfs_fonts_dir) >= sizeof(src_vl) ||
+        (size_t)snprintf(dst_vl, sizeof(dst_vl), "%s/VL-Gothic-Regular.ttf", dest_dir) >= sizeof(dst_vl) ||
+        (size_t)snprintf(src_mtl, sizeof(src_mtl), "%s/MTLc3m.ttf", romfs_fonts_dir) >= sizeof(src_mtl) ||
+        (size_t)snprintf(dst_mtl, sizeof(dst_mtl), "%s/MTLc3m.ttf", dest_dir) >= sizeof(dst_mtl))
+        return false;
+
+    if (switch_stamp_matches(stamp_path, commit) &&
+        switch_file_nonempty(dst_hana) &&
+        switch_file_nonempty(dst_vl) &&
+        switch_file_nonempty(dst_mtl))
+        return true;
+
+    if (!switch_mkdir_p(dest_dir))
+        return false;
+
+    bool ok_hana = switch_stage_gunzip_file(src_hana, dst_hana);
+    bool ok_vl = switch_stage_copy_file(src_vl, dst_vl);
+    bool ok_mtl = switch_stage_copy_file(src_mtl, dst_mtl);
+    if (!ok_hana || !ok_vl || !ok_mtl)
+        return false;
+    return switch_stage_write_stamp(stamp_path, commit);
+}
+
+static bool sync_shared_switch_assets(void)
+{
+    return sync_shared_switch_assets_at("romfs:/fonts", "sdmc:/switch/alicehub/assets/fonts", ALICEHUB_GIT_COMMIT);
+}
+
+bool hub_sync_shared_switch_assets(void)
+{
+    return sync_shared_switch_assets();
+}
 
 const char *hub_root(void)
 {
@@ -241,6 +469,7 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
     }
     char args[HUB_PATH_SIZE + 32];
     snprintf(args, sizeof(args), "%s %s", nro, HUB_REQUEST_ARG);
+    (void)sync_shared_switch_assets();
     if (R_FAILED(envSetNextLoad(nro, args))) {
         hub_handoff_clear(hub_root(), false);
         snprintf(error, 160, "The loader rejected the engine launch.");

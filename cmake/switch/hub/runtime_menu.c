@@ -358,6 +358,9 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
 
     FT_Library library;
     FT_Face face = NULL;
+#ifndef ALICEHUB_LINUX
+    bool shared_open = false;
+#endif
     if (FT_Init_FreeType(&library))
         return false;
 #ifdef ALICEHUB_LINUX
@@ -383,8 +386,37 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
         return false;
     }
 #else
-    if (FT_New_Face(library, menu->font, 0, &face)) {
+    if (menu->font)
+        FT_New_Face(library, menu->font, 0, &face);
+    if (!face && menu->font && !strncmp(menu->font, "romfs:/fonts/", 13)) {
+        char sd_font[256];
+        int n = snprintf(sd_font, sizeof(sd_font),
+                         "sdmc:/switch/alicehub/assets/fonts/%s", menu->font + 13);
+        if (n > 0 && (size_t)n < sizeof(sd_font))
+            FT_New_Face(library, sd_font, 0, &face);
+    }
+    if (!face) {
+        static const char *const fallbacks[] = {
+            "sdmc:/switch/alicehub/assets/fonts/VL-Gothic-Regular.ttf",
+            "sdmc:/switch/alicehub/assets/fonts/MTLc3m.ttf",
+            "sdmc:/switch/alicehub/assets/fonts/HanaMinA.ttf",
+            "romfs:/fonts/mincho.ttf",
+        };
+        for (size_t i = 0; !face && i < SDL_arraysize(fallbacks); ++i)
+            FT_New_Face(library, fallbacks[i], 0, &face);
+    }
+    if (!face && R_SUCCEEDED(plInitialize(PlServiceType_User))) {
+        shared_open = true;
+        for (int i = 0; !face && i < PlSharedFontType_Total; ++i) {
+            PlFontData font;
+            if (R_SUCCEEDED(plGetSharedFontByType(&font, i)))
+                FT_New_Memory_Face(library, font.address, font.size, 0, &face);
+        }
+    }
+    if (!face) {
         FT_Done_FreeType(library);
+        if (shared_open)
+            plExit();
         return false;
     }
 #endif
@@ -521,6 +553,10 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
 done:
     FT_Done_Face(face);
     FT_Done_FreeType(library);
+#ifndef ALICEHUB_LINUX
+    if (shared_open)
+        plExit();
+#endif
     if (shown)
         switch_controls_release_touch();
     return shown;

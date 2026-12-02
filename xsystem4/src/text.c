@@ -59,6 +59,10 @@ struct font *font_fnl[MAX_FNL_FONTS] = {0};
 // Controls whether edge widths are taken into account during text layout.
 bool gfx_text_advance_edges = false;
 
+#ifdef __SWITCH__
+extern struct font *ft_font_load_switch_shared(bool prefer_sc);
+#endif
+
 static struct font *load_bundled_font(const char *rel_path)
 {
 	const char *data_dir = getenv("XSYS4_DATA_DIR");
@@ -83,6 +87,14 @@ static struct font *load_bundled_font(const char *rel_path)
 		if (font)
 			return font;
 	}
+#ifdef __SWITCH__
+	n = snprintf(path, sizeof(path), "sdmc:/switch/alicehub/assets/%s", rel_path);
+	if (n > 0 && (size_t)n < sizeof(path)) {
+		struct font *font = ft_font_load(path);
+		if (font)
+			return font;
+	}
+#endif
 	return ft_font_load(rel_path);
 }
 
@@ -159,6 +171,10 @@ static struct font *load_font(enum font_face type)
 		}
 		if ((font = load_bundled_font(local_font_paths[FONT_MINCHO])))
 			return font;
+#ifdef __SWITCH__
+		if ((font = ft_font_load_switch_shared(true)))
+			return font;
+#endif
 	}
 	// installed / relocatable / local default font
 	if ((font = load_bundled_font(local_font_paths[type]))) {
@@ -169,6 +185,10 @@ static struct font *load_font(enum font_face type)
 #endif
 		return font;
 	}
+#ifdef __SWITCH__
+	if ((font = ft_font_load_switch_shared(use_sc_fonts)))
+		return font;
+#endif
 	ERROR("Failed to load %s font", type == FONT_GOTHIC ? "gothic" : "mincho");
 }
 

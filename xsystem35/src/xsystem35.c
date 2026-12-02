@@ -80,6 +80,9 @@
 #include "utfsjis.h"
 #ifdef __SWITCH__
 #include "launcher.h"
+#include <errno.h>
+#include <switch.h>
+#include <sys/stat.h>
 void freeGameResource(GameResource *gr);
 #elif defined(ALICEHUB_LINUX)
 #include "launcher.h"
@@ -612,6 +615,142 @@ static void registerGameFiles(void) {
 }
 
 #ifdef __SWITCH__
+static bool switch_font_mkdir_p(const char *path)
+{
+	char buf[512];
+	int n = snprintf(buf, sizeof(buf), "%s", path);
+	if (n <= 0 || (size_t)n >= sizeof(buf))
+		return false;
+	char *p = strncmp(buf, "sdmc:/", 6) == 0 ? buf + 6 : (buf[0] == '/' ? buf + 1 : buf);
+	for (; *p; ++p) {
+		if (*p == '/') {
+			*p = '\0';
+			struct stat st;
+			if (mkdir(buf, 0777) != 0 && errno != EEXIST &&
+			    (stat(buf, &st) != 0 || !S_ISDIR(st.st_mode)))
+				return false;
+			*p = '/';
+		}
+	}
+	struct stat st;
+	if (mkdir(buf, 0777) != 0 && errno != EEXIST &&
+	    (stat(buf, &st) != 0 || !S_ISDIR(st.st_mode)))
+		return false;
+	return stat(buf, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static bool switch_extract_shared_font(bool *pl_attempted, bool *pl_open,
+				       PlSharedFontType type, const char *dst_path)
+{
+	if (!*pl_attempted) {
+		*pl_attempted = true;
+		*pl_open = R_SUCCEEDED(plInitialize(PlServiceType_User));
+	}
+	if (!*pl_open)
+		return false;
+	PlFontData data;
+	if (R_FAILED(plGetSharedFontByType(&data, type)) || !data.address || !data.size)
+		return false;
+	struct stat st;
+	if (stat(dst_path, &st) == 0 && S_ISREG(st.st_mode) && (size_t)st.st_size == (size_t)data.size)
+		return true;
+	const char *slash = strrchr(dst_path, '/');
+	if (slash) {
+		char dir[512];
+		size_t dlen = (size_t)(slash - dst_path);
+		if (dlen >= sizeof(dir))
+			return false;
+		memcpy(dir, dst_path, dlen);
+		dir[dlen] = '\0';
+		if (!switch_font_mkdir_p(dir))
+			return false;
+	}
+	char tmp_path[512], old_path[512];
+	if ((size_t)snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", dst_path) >= sizeof(tmp_path) ||
+	    (size_t)snprintf(old_path, sizeof(old_path), "%s.old", dst_path) >= sizeof(old_path))
+		return false;
+	FILE *fp = fopen(tmp_path, "wb");
+	if (!fp)
+		return false;
+	bool ok = fwrite(data.address, 1, data.size, fp) == data.size;
+	if (fclose(fp) != 0)
+		ok = false;
+	if (!ok) {
+		unlink(tmp_path);
+		return false;
+	}
+	if (rename(tmp_path, dst_path) == 0)
+		return true;
+	unlink(old_path);
+	bool backed_up = rename(dst_path, old_path) == 0;
+	if (rename(tmp_path, dst_path) == 0) {
+		if (backed_up)
+			unlink(old_path);
+		return true;
+	}
+	if (backed_up)
+		(void)rename(old_path, dst_path);
+	unlink(tmp_path);
+	return false;
+}
+
+static void switch_resolve_fonts(void)
+{
+	static const char *const sd_gothic_mtl = "sdmc:/switch/alicehub/assets/fonts/MTLc3m.ttf";
+	static const char *const sd_gothic_vl = "sdmc:/switch/alicehub/assets/fonts/VL-Gothic-Regular.ttf";
+	static const char *const sd_fallback_hana = "sdmc:/switch/alicehub/assets/fonts/HanaMinA.ttf";
+	static const char *const cache_std = "sdmc:/switch/alicehub/xsystem35/cache/shared_std.ttf";
+	static const char *const cache_sc = "sdmc:/switch/alicehub/xsystem35/cache/shared_sc.ttf";
+
+	bool pl_attempted = false;
+	bool pl_open = false;
+
+	const char *env_gothic = getenv("XSYSTEM35_FONT_GOTHIC");
+	const char *env_mincho = getenv("XSYSTEM35_FONT_MINCHO");
+	if (env_gothic && *env_gothic) {
+		fontname_tt[FONT_GOTHIC] = env_gothic;
+	} else if (access("romfs:/fonts/MTLc3m.ttf", R_OK) == 0) {
+		fontname_tt[FONT_GOTHIC] = "romfs:/fonts/MTLc3m.ttf";
+	} else if (access(sd_gothic_mtl, R_OK) == 0) {
+		fontname_tt[FONT_GOTHIC] = sd_gothic_mtl;
+	} else if (access(sd_gothic_vl, R_OK) == 0) {
+		fontname_tt[FONT_GOTHIC] = sd_gothic_vl;
+	} else if (switch_extract_shared_font(&pl_attempted, &pl_open,
+					      PlSharedFontType_Standard, cache_std)) {
+		fontname_tt[FONT_GOTHIC] = cache_std;
+	} else {
+		fontname_tt[FONT_GOTHIC] = DEFAULT_MINCHO_TTF;
+	}
+
+	if (env_mincho && *env_mincho) {
+		fontname_tt[FONT_MINCHO] = env_mincho;
+	} else if (access("romfs:/fonts/mincho.ttf", R_OK) == 0) {
+		fontname_tt[FONT_MINCHO] = "romfs:/fonts/mincho.ttf";
+	} else {
+		fontname_tt[FONT_MINCHO] = fontname_tt[FONT_GOTHIC];
+	}
+
+	const char *env_fallback = getenv("XSYSTEM35_FONT_FALLBACK");
+	if (!env_fallback || !*env_fallback) {
+		if (access("romfs:/fonts/HanaMinA.ttf.gz", R_OK) == 0) {
+			/* font.c handles romfs:/fonts/HanaMinA.ttf.gz natively */
+		} else if (access("romfs:/fonts/HanaMinA.ttf", R_OK) == 0) {
+			setenv("XSYSTEM35_FONT_FALLBACK", "romfs:/fonts/HanaMinA.ttf", 1);
+		} else if (access(sd_fallback_hana, R_OK) == 0) {
+			setenv("XSYSTEM35_FONT_FALLBACK", sd_fallback_hana, 1);
+		} else if (switch_extract_shared_font(&pl_attempted, &pl_open,
+						      PlSharedFontType_ChineseSimplified, cache_sc)) {
+			setenv("XSYSTEM35_FONT_FALLBACK", cache_sc, 1);
+		} else if (switch_extract_shared_font(&pl_attempted, &pl_open,
+						      PlSharedFontType_Standard, cache_std)) {
+			setenv("XSYSTEM35_FONT_FALLBACK", cache_std, 1);
+		}
+	}
+
+	if (pl_open)
+		plExit();
+}
+
 static bool switch_open_game_resources(const char *save_dir)
 {
 	bool resource_ok = initGameResource(&nact->files, gameResourceFile, save_dir);
@@ -689,7 +828,9 @@ int main(int argc, char **argv) {
 		sys_setDefaultCharacterEncoding(SHIFT_JIS, true);
 	}
 
-#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX)
+#ifdef __SWITCH__
+	switch_resolve_fonts();
+#elif defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX)
 	const char *gothic = getenv("XSYSTEM35_FONT_GOTHIC");
 	const char *mincho = getenv("XSYSTEM35_FONT_MINCHO");
 	if (gothic && *gothic) fontname_tt[FONT_GOTHIC] = gothic;

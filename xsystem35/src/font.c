@@ -212,16 +212,26 @@ static FT_Face face_from_rwops(SDL_IOStream *rw, int index) {
 		SDL_CloseIO(rw);
 		return NULL;
 	}
-	FT_Byte *buf = malloc(size);
-	if (SDL_ReadIO(rw, buf, size) != (size_t)size) {
-		free(buf);
+	FT_Byte *buf = malloc((size_t)size);
+	if (!buf) {
 		SDL_CloseIO(rw);
 		return NULL;
 	}
+	size_t total = 0;
+	while (total < (size_t)size) {
+		size_t n = SDL_ReadIO(rw, buf + total, (size_t)size - total);
+		if (n == 0)
+			break;
+		total += n;
+	}
 	SDL_CloseIO(rw);
+	if (total != (size_t)size) {
+		free(buf);
+		return NULL;
+	}
 
 	FT_Face face;
-	if (FT_New_Memory_Face(ft_library, buf, size, index, &face)) {
+	if (FT_New_Memory_Face(ft_library, buf, (FT_Long)size, index, &face)) {
 		free(buf);
 		return NULL;
 	}

@@ -17,7 +17,8 @@ struct GameArtwork: View {
         if let cached = imageCache.object(forKey: nsKey) {
             return cached
         }
-        guard let path = Bundle.main.path(forResource: "ic_game_" + key, ofType: "png", inDirectory: "drawable-nodpi"),
+        guard let path = Bundle.main.path(forResource: "ic_game_" + key, ofType: "webp", inDirectory: "drawable-nodpi")
+                ?? Bundle.main.path(forResource: "ic_game_" + key, ofType: "png", inDirectory: "drawable-nodpi"),
               let image = UIImage(contentsOfFile: path) else { return nil }
         imageCache.setObject(image, forKey: nsKey)
         return image

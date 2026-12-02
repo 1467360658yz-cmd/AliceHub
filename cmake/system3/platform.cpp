@@ -3,6 +3,12 @@
 #if defined(__ANDROID__) || defined(ALICEHUB_LINUX)
 #include <cstdlib>
 #endif
+#if defined(__SWITCH__)
+#include <cstdint>
+#include <cstring>
+#include <switch.h>
+#include <vector>
+#endif
 
 #ifdef ALICEHUB_IOS
 int system3_entry(int argc, char **argv);
@@ -21,14 +27,52 @@ extern "C" int alicehub_switch_engine_main(int argc, char **argv)
 {
     return system3_switch_entry(argc, argv);
 }
+
+static SDL_RWops *open_switch_shared_font()
+{
+    static std::vector<uint8_t> cached_shared_font;
+    if (cached_shared_font.empty() && R_SUCCEEDED(plInitialize(PlServiceType_User))) {
+        static const PlSharedFontType order[] = {
+            PlSharedFontType_Standard,
+            PlSharedFontType_ChineseSimplified,
+            PlSharedFontType_ExtChineseSimplified,
+            PlSharedFontType_ChineseTraditional,
+            PlSharedFontType_KO,
+        };
+        for (PlSharedFontType font_type : order) {
+            PlFontData font;
+            if (R_SUCCEEDED(plGetSharedFontByType(&font, font_type)) && font.address && font.size > 0) {
+                cached_shared_font.resize(font.size);
+                std::memcpy(cached_shared_font.data(), font.address, font.size);
+                break;
+            }
+        }
+        plExit();
+    }
+    if (cached_shared_font.empty())
+        return nullptr;
+    return SDL_RWFromConstMem(cached_shared_font.data(), static_cast<int>(cached_shared_font.size()));
+}
 #endif
 
 SDL_RWops *open_resource(const char *name, const char *type)
 {
-    std::string path;
 #if defined(__SWITCH__)
-    path = "romfs:/";
-#elif !defined(__ANDROID__)
+    if (SDL_RWops *rw = SDL_RWFromFile((std::string("romfs:/") + type + "/" + name).c_str(), "rb"))
+        return rw;
+    if (std::string(type) == "fonts") {
+        if (SDL_RWops *rw = SDL_RWFromFile((std::string("sdmc:/switch/alicehub/assets/fonts/") + name).c_str(), "rb"))
+            return rw;
+        if (SDL_RWops *rw = SDL_RWFromFile("sdmc:/switch/alicehub/assets/fonts/MTLc3m.ttf", "rb"))
+            return rw;
+        if (SDL_RWops *rw = SDL_RWFromFile("sdmc:/switch/alicehub/assets/fonts/VL-Gothic-Regular.ttf", "rb"))
+            return rw;
+        return open_switch_shared_font();
+    }
+    return nullptr;
+#else
+    std::string path;
+#if !defined(__ANDROID__)
 #ifdef ALICEHUB_LINUX
     const char *env_dir = std::getenv("ALICEHUB_SYSTEM3_DATA_DIR");
     if (env_dir && *env_dir) {
@@ -51,6 +95,8 @@ SDL_RWops *open_resource(const char *name, const char *type)
         return rw;
     if (SDL_RWops *rw = SDL_RWFromFile((path + "../share/alicehub/system3/" + type + "/" + name).c_str(), "rb"))
         return rw;
+    if (SDL_RWops *rw = SDL_RWFromFile((path + "../share/alicehub/" + type + "/" + name).c_str(), "rb"))
+        return rw;
     if (SDL_RWops *rw = SDL_RWFromFile((path + "../share/system3/" + type + "/" + name).c_str(), "rb"))
         return rw;
 #endif
@@ -61,6 +107,7 @@ SDL_RWops *open_resource(const char *name, const char *type)
     path += "system3/";
 #endif
     return SDL_RWFromFile((path + type + "/" + name).c_str(), "rb");
+#endif
 }
 
 SDL_RWops *open_file(const char *name)

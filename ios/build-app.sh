@@ -8,7 +8,8 @@ case "$mode" in
   *) echo "Usage: $0 [sim|ipa]" >&2; exit 2 ;;
 esac
 "$root/build-native.sh" "$sdk"
-cmake -E copy_directory "$root/build/$sdk/stage/share/system3" "$root/build/system3"
+rm -rf "$root/build/system3"
+cmake -E copy_directory "$root/build/$sdk/stage/share/system3/mda" "$root/build/system3/mda"
 "$root/../collect-licenses.sh" "$root/build/$sdk" "$root/build/licenses"
 xcodegen generate --spec "$root/project.yml"
 hvf_ldflags=
@@ -27,6 +28,9 @@ if [[ "$mode" == ipa ]]; then
   mkdir -p "$package/Payload"
   rm -rf "$package/Payload/AliceHub.app"
   ditto "$root/build/app-$sdk/Build/Products/Release-iphoneos/AliceHub.app" "$package/Payload/AliceHub.app"
+  if [[ -f "$package/Payload/AliceHub.app/AliceHub" ]]; then
+    xcrun strip -x "$package/Payload/AliceHub.app/AliceHub"
+  fi
   rm -f "$root/build/AliceHub.ipa"
   (cd "$package" && /usr/bin/zip -qry "$root/build/AliceHub.ipa" Payload)
   echo "Unsigned IPA: $root/build/AliceHub.ipa"

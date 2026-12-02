@@ -1,17 +1,41 @@
-# Add project specific ProGuard rules here.
-# By default, the flags in this file are appended to flags specified
-# in [sdk]/tools/proguard/proguard-android.txt
-# You can edit the include path and order by changing the proguardFiles
-# directive in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# ProGuard / R8 rules for AliceHub (Android)
 
-# Add any project specific keep options here:
+# Preserve readable stack traces for ErrorReportKit crash logs.
+-keepattributes SourceFile,LineNumberTable
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# SDL2 Java bridge classes invoked from libSDL2.so via JNI FindClass/GetMethodID/RegisterNatives.
+-keep class org.libsdl.app.** { *; }
+
+# SDL.java probes optional ReLinker via reflection inside a try/catch block.
+-dontwarn com.getkeepsafe.relinker.**
+
+# Keep all app classes declaring native (Kotlin external) methods and their exact JNI signatures.
+-keepclasseswithmembers,includedescriptorclasses class io.github.kichikuou.xsystem4.** {
+    native <methods>;
+}
+
+# XSystem4Activity methods invoked from native engines (xsystem35, system3) via JNI GetMethodID.
+-keepclassmembers class io.github.kichikuou.xsystem4.XSystem4Activity {
+    public java.lang.String inputString(java.lang.String, int);
+    public java.lang.String inputString(java.lang.String, java.lang.String, int);
+    public int inputNumber(java.lang.String, int, int, int);
+    public void midiStart(java.lang.String, int);
+    public void midiStop();
+    public void midiPause();
+    public void midiUnpause();
+    public void midiSetVolume(float);
+    public void midiFadeStart(int, float, boolean);
+    public boolean midiIsFading();
+    public int midiCurrentPosition();
+}
+
+# ArchiveExtractor JNI callback interface and concrete implementations invoked from libarchive_jni.so
+# via GetObjectClass + GetMethodID on the callback instance.
+-keep interface io.github.kichikuou.xsystem4.ArchiveExtractor$NativeCallback {
+    public java.lang.String onEntry(byte[], long);
+    public void onProgress(long);
+}
+-keepclassmembers class * implements io.github.kichikuou.xsystem4.ArchiveExtractor$NativeCallback {
+    public java.lang.String onEntry(byte[], long);
+    public void onProgress(long);
+}

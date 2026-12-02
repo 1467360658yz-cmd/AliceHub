@@ -24,6 +24,9 @@ set(COMMON_CMAKE_ARGS
   -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON
   -DCMAKE_POLICY_VERSION_MINIMUM=3.5
   -DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=ON
+  "-DCMAKE_C_FLAGS_INIT=-ffunction-sections -fdata-sections"
+  "-DCMAKE_CXX_FLAGS_INIT=-ffunction-sections -fdata-sections"
+  "-DCMAKE_SHARED_LINKER_FLAGS_INIT=-Wl,--gc-sections -Wl,--exclude-libs,ALL"
   # Honor CMAKE_INTERPROCEDURAL_OPTIMIZATION in projects with an old
   # cmake_minimum_required
   -DCMAKE_POLICY_DEFAULT_CMP0069=NEW
@@ -69,6 +72,10 @@ ExternalProject_Add(
   URL https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.1.0/libjpeg-turbo-3.1.0.tar.gz
   URL_HASH SHA1=ba3c0152f14a504018de19c9f62250d8f3351525
   CMAKE_ARGS ${COMMON_CMAKE_ARGS}
+             -DENABLE_SHARED=OFF
+             -DENABLE_STATIC=ON
+             -DWITH_TOOLS=OFF
+             -DWITH_TESTS=OFF
 )
 
 ExternalProject_Add(
@@ -94,6 +101,8 @@ ExternalProject_Add(
   URL_HASH SHA256=b213cb381fbb1175327bd708a77aab708a05adde7b471bc267bd15ac99893631
   CMAKE_ARGS ${COMMON_CMAKE_ARGS}
              -DPNG_SHARED=OFF
+             -DPNG_TESTS=OFF
+             -DPNG_TOOLS=OFF
              -DPNG_ARM_NEON=on
 )
 
@@ -218,7 +227,7 @@ ExternalProject_Add(
              -DSDL_STATIC=OFF
              -DSDL_TEST=OFF
              -DSDL_TESTS=OFF
-             "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384"
+             "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,--exclude-libs,ALL"
 )
 
 ExternalProject_Add(
@@ -249,6 +258,8 @@ ExternalProject_Add(
   archive_jni
   SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/archive_jni
   CMAKE_ARGS ${COMMON_CMAKE_ARGS}
+             -DCMAKE_C_VISIBILITY_PRESET=hidden
+             -DCMAKE_VISIBILITY_INLINES_HIDDEN=ON
   BUILD_ALWAYS YES
 )
 
@@ -259,6 +270,11 @@ ExternalProject_Add(
   SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/xsystem4
   CMAKE_ARGS ${COMMON_CMAKE_ARGS}
              -DCMAKE_MODULE_PATH=${CMAKE_CURRENT_LIST_DIR}/cmake
+             -DBUILD_SHARED_LIBS=OFF
+             -DCGLM_SHARED=OFF
+             -DCGLM_STATIC=ON
+             -DCMAKE_C_VISIBILITY_PRESET=hidden
+             -DCMAKE_VISIBILITY_INLINES_HIDDEN=ON
   BUILD_ALWAYS YES
 )
 
@@ -272,6 +288,8 @@ ExternalProject_Add(
              -DXSYSTEM35_SDL_VERSION=2
              -DENABLE_DEBUGGER=OFF
              -DCMAKE_MODULE_PATH=${CMAKE_CURRENT_LIST_DIR}/cmake
+             -DCMAKE_C_VISIBILITY_PRESET=hidden
+             -DCMAKE_VISIBILITY_INLINES_HIDDEN=ON
   BUILD_ALWAYS YES
 )
 
@@ -291,7 +309,6 @@ install(
         ${stagingDir}/lib/libxsystem35.so
         ${stagingDir}/lib/libsystem3.so
         ${stagingDir}/lib/libSDL2.so
-        ${stagingDir}/lib/libcglm.so
         ${stagingDir}/lib/libarchive_jni.so
   DESTINATION ${androidProjectDir}/app/src/main/jniLibs/${CMAKE_ANDROID_ARCH_ABI})
 

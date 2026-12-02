@@ -421,12 +421,20 @@ enum {
     HidNpadButton_RightSL = 1ULL << 26,
     HidNpadButton_RightSR = 1ULL << 27,
     HidNpadStyleTag_NpadJoyLeft = 1,
-    HidNpadStyleTag_NpadJoyRight = 2
+    HidNpadStyleTag_NpadJoyRight = 2,
+    PlServiceType_User = 0,
+    PlSharedFontType_Total = 6
 };
+#define R_SUCCEEDED(r) ((r) == 0)
+typedef int Result;
+typedef struct { const unsigned char *address; size_t size; } PlFontData;
 void padInitializeDefault(PadState *pad);
 void padUpdate(PadState *pad);
 u64 padGetButtons(const PadState *pad);
 u32 padGetStyleSet(const PadState *pad);
+Result plInitialize(int service);
+Result plGetSharedFontByType(PlFontData *font, int type);
+void plExit(void);
 """,
                 encoding="utf-8",
             )
@@ -443,6 +451,7 @@ typedef void *FT_Library;
 int FT_Init_FreeType(FT_Library *lib);
 int FT_Done_FreeType(FT_Library lib);
 int FT_New_Face(FT_Library lib, const char *path, long idx, FT_Face *face);
+int FT_New_Memory_Face(FT_Library lib, const unsigned char *data, long size, long idx, FT_Face *face);
 int FT_Done_Face(FT_Face face);
 int FT_Set_Pixel_Sizes(FT_Face face, unsigned w, unsigned h);
 int FT_Load_Char(FT_Face face, unsigned long code, int flags);
@@ -560,7 +569,12 @@ static bool saw_armed_value, saw_confirm_prompt, saw_cancelled;
 int FT_Init_FreeType(FT_Library *lib) { *lib = (void *)1; return 0; }
 int FT_Done_FreeType(FT_Library lib) { (void)lib; return 0; }
 int FT_New_Face(FT_Library lib, const char *p, long i, FT_Face *f) { (void)lib;(void)p;(void)i; *f = &mock_face; return 0; }
+int FT_New_Memory_Face(FT_Library lib, const unsigned char *d, long s, long i, FT_Face *f)
+{ (void)lib;(void)d;(void)s;(void)i; *f = &mock_face; return 0; }
 int FT_Done_Face(FT_Face f) { (void)f; return 0; }
+Result plInitialize(int service) { (void)service; return 1; }
+Result plGetSharedFontByType(PlFontData *font, int type) { (void)font; (void)type; return 1; }
+void plExit(void) {}
 int FT_Set_Pixel_Sizes(FT_Face f, unsigned w, unsigned h)
 {
     (void)f; (void)w; (void)h;
@@ -3075,6 +3089,337 @@ int main(void)
         assert(mods_catalog_parse(&cat, &cg, json) && cat.count == 1);
         free(cat.rows);
     }
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            subprocess.run([str(exe)], cwd=work, check=True)
+
+
+class SwitchSupportTextTest(unittest.TestCase):
+    def test_pure_c_html_flattener_and_no_libxml2_dependency(self):
+        # Verify libxml2 has been removed from Hub/Linux build & UI files.
+        for rel in (
+            "cmake/switch/hub/support_text.c",
+            "cmake/switch/hub/CMakeLists.txt",
+            "cmake/switch/hub/support_ui.c",
+        ):
+            text = (REPO / rel).read_text(encoding="utf-8")
+            self.assertNotIn("libxml", text.lower(), f"Unexpected libxml2 reference in {rel}")
+        linux_cm = (REPO / "cmake/linux/CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertNotIn("libxml2.txt", linux_cm)
+        self.assertNotIn("find_package(LibXml2", linux_cm)
+        self.assertIn("set(ENABLE_LIBXML2 OFF", linux_cm)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            # 1. UTF-8 with BOM, ignored tags, comments, block tags, whitespace collapsing, entities
+            utf8_html = (
+                "\ufeff<!DOCTYPE html><html>"
+                "<HEAD><title>Hidden Title</title><!-- </head> --><style>.x{color:red}</style></HEAD>"
+                "<body>"
+                "<!-- ignored comment <p>nope</p> -->"
+                "<SCRIPT>if (a < b) { alert('</p>hidden'); }</SCRIPT>"
+                "<h1>  Hello\t\r\n  World  </h1>"
+                "<p>A &amp; B &lt; C &gt; D &quot;E&quot; &apos;F&apos;</p>"
+                "<div>&copy;&reg;&trade;&mdash;&ndash;&hellip;&nbsp;end</div>"
+                "<p>Dec:&#65;&#12354; Hex:&#x42;&#X3044;&#x1F600; Bad:&unknown;&#0;&#xD800;&amp</p>"
+                "<p>Line1<br/>Line2</p>"
+                "<div title=\"a > b\">QuotedAttr</div>"
+                "<p title=\"unclosed>Recovered</p>"
+                "<p>Math: 1 < 2 & 3 > 1</p>"
+                "</body></html>"
+            )
+            (work / "utf8.html").write_bytes(utf8_html.encode("utf-8"))
+
+            # 2. Shift-JIS HTML
+            sjis_html = "<html><head><title>無視</title></head><body><p>日本語マニュアル</p></body></html>"
+            (work / "sjis.html").write_bytes(sjis_html.encode("cp932"))
+
+            # 3. UTF-16LE and UTF-16BE with BOM + surrogate pair (U+1F600)
+            u16_text = "<html><head><title>Skip</title></head><body><p>UTF16 日本語 \U0001F600</p></body></html>"
+            (work / "utf16le.html").write_bytes(b"\xff\xfe" + u16_text.encode("utf-16-le"))
+            (work / "utf16be.html").write_bytes(b"\xfe\xff" + u16_text.encode("utf-16-be"))
+
+            # 4. Malformed / unclosed <head> before <body>, unclosed comment, unclosed script
+            (work / "unclosed_head.html").write_bytes(
+                b"<html><head><title>Secret</title><body><p>BodyVisible</p></body></html>"
+            )
+            (work / "unclosed_comment.html").write_bytes(b"<p>Before</p><!-- unclosed comment <p>Hidden</p>")
+            (work / "unclosed_script.html").write_bytes(b"<p>BeforeScript</p><script>var x = 1; <p>Hidden</p>")
+            (work / "empty_only_head.html").write_bytes(b"<head><title>OnlyHead</title></head>")
+            (work / "implicit_body.html").write_bytes(
+                b"<!doctype html><head><title>Manual</title><meta charset=\"utf-8\">"
+                b"<style>h1{color:red}</style><script>var s=\"<p>Hidden</p>\";</script>"
+                b"<!-- <p>Commented</p> --><h1>Controls</h1><p>Continue &rarr; Caf&eacute; &Gamma;/&gamma;</p>"
+            )
+            (work / "implicit_body_text.html").write_bytes(
+                b"<head><title>SkipMe</title>DirectText &yen;100"
+            )
+
+            # 5. Plain text (html=false) keeps tags literally
+            (work / "plain.txt").write_text("<p>Literal &amp; Text</p>\nSecond\n", encoding="utf-8")
+
+            exe = work / "test_support_text"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+                    "-I", str(HUB), "-I", str(SYS4 / "include"),
+                    str(HUB / "support_text.c"),
+                    str(SYS4 / "src/utfsjis.c"),
+                    str(SYS4 / "src/system.c"),
+                    "-x", "c", "-", "-o", str(exe),
+                ],
+                input=r"""
+#include "support_text.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static bool has_line(const SupportText *doc, const char *needle)
+{
+    for (size_t i = 0; i < doc->count; ++i)
+        if (!strcmp(doc->lines[i], needle))
+            return true;
+    return false;
+}
+
+static bool any_contains(const SupportText *doc, const char *needle)
+{
+    for (size_t i = 0; i < doc->count; ++i)
+        if (strstr(doc->lines[i], needle))
+            return true;
+    return false;
+}
+
+int main(void)
+{
+    SupportText doc = {0};
+
+    assert(support_text_load(&doc, "utf8.html", true));
+    assert(!any_contains(&doc, "Hidden"));
+    assert(!any_contains(&doc, "color:red"));
+    assert(!any_contains(&doc, "nope"));
+    assert(has_line(&doc, "Hello World"));
+    assert(has_line(&doc, "A & B < C > D \"E\" 'F'"));
+    assert(has_line(&doc, "\xc2\xa9\xc2\xae\xe2\x84\xa2\xe2\x80\x94\xe2\x80\x93\xe2\x80\xa6\xc2\xa0""end"));
+    assert(any_contains(&doc, "Dec:A\xe3\x81\x82 Hex:B\xe3\x81\x84\xf0\x9f\x98\x80"));
+    assert(any_contains(&doc, "Bad:&unknown;&#0;&#xD800;&amp"));
+    assert(has_line(&doc, "Line1"));
+    assert(has_line(&doc, "Line2"));
+    assert(has_line(&doc, "QuotedAttr"));
+    assert(has_line(&doc, "Recovered"));
+    assert(has_line(&doc, "Math: 1 < 2 & 3 > 1"));
+    support_text_free(&doc);
+
+    assert(support_text_load(&doc, "sjis.html", true));
+    assert(!any_contains(&doc, "\xe7\x84\xa1\xe8\xa6\x96"));
+    assert(has_line(&doc, "\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe3\x83\x9e\xe3\x83\x8b\xe3\x83\xa5\xe3\x82\xa2\xe3\x83\xab"));
+    support_text_free(&doc);
+
+    const char *u16_expected = "UTF16 \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e \xf0\x9f\x98\x80";
+    assert(support_text_load(&doc, "utf16le.html", true));
+    assert(!any_contains(&doc, "Skip"));
+    assert(has_line(&doc, u16_expected));
+    support_text_free(&doc);
+
+    assert(support_text_load(&doc, "utf16be.html", true));
+    assert(!any_contains(&doc, "Skip"));
+    assert(has_line(&doc, u16_expected));
+    support_text_free(&doc);
+
+    assert(support_text_load(&doc, "unclosed_head.html", true));
+    assert(!any_contains(&doc, "Secret"));
+    assert(has_line(&doc, "BodyVisible"));
+    support_text_free(&doc);
+
+    assert(support_text_load(&doc, "unclosed_comment.html", true));
+    assert(has_line(&doc, "Before"));
+    assert(!any_contains(&doc, "Hidden"));
+    support_text_free(&doc);
+
+    assert(support_text_load(&doc, "unclosed_script.html", true));
+    assert(has_line(&doc, "BeforeScript"));
+    assert(!any_contains(&doc, "Hidden"));
+    support_text_free(&doc);
+
+    assert(!support_text_load(&doc, "empty_only_head.html", true));
+
+    assert(support_text_load(&doc, "implicit_body.html", true));
+    assert(!any_contains(&doc, "Manual"));
+    assert(!any_contains(&doc, "Hidden"));
+    assert(!any_contains(&doc, "Commented"));
+    assert(has_line(&doc, "Controls"));
+    assert(has_line(&doc, "Continue \xe2\x86\x92 Caf\xc3\xa9 \xce\x93/\xce\xb3"));
+    support_text_free(&doc);
+
+    assert(support_text_load(&doc, "implicit_body_text.html", true));
+    assert(!any_contains(&doc, "SkipMe"));
+    assert(has_line(&doc, "DirectText \xc2\xa5""100"));
+    support_text_free(&doc);
+
+    assert(support_text_load(&doc, "plain.txt", false));
+    assert(has_line(&doc, "<p>Literal &amp; Text</p>"));
+    assert(has_line(&doc, "Second"));
+    support_text_free(&doc);
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            subprocess.run([str(exe)], cwd=work, check=True)
+
+
+class SwitchSharedAssetsTest(unittest.TestCase):
+    def test_switch_shared_romfs_deduplication_and_gc_sections_cmake_layout(self):
+        hub_cm = (HUB / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn("fonts/MTLc3m.ttf", hub_cm)
+        self.assertIn("fonts/HanaMinA.ttf.gz", hub_cm)
+        self.assertIn("fonts/VL-Gothic-Regular.ttf", hub_cm)
+        self.assertIn("alicehub_switch_artwork(AliceHub", hub_cm)
+        self.assertIn("-ffunction-sections -fdata-sections", hub_cm)
+        self.assertIn("-Wl,--gc-sections", hub_cm)
+
+        pkg_cm = (HUB.parent / "Packaging.cmake").read_text(encoding="utf-8")
+        self.assertNotIn("HanaMinA.ttf.gz", pkg_cm)
+        self.assertNotIn("alicehub_switch_artwork", pkg_cm)
+        self.assertIn("-ffunction-sections -fdata-sections", pkg_cm)
+        self.assertIn("-Wl,--gc-sections", pkg_cm)
+
+        xs4_cm = (ENGINE / "CMakeLists.txt").read_text(encoding="utf-8")
+        xs4_sw = xs4_cm[xs4_cm.index("elseif(NINTENDO_SWITCH)"):xs4_cm.index("elseif(ALICEHUB_LINUX)")]
+        self.assertNotIn("file(COPY fonts", xs4_sw)
+        self.assertIn("file(COPY shaders", xs4_sw)
+
+        xs35_cm = (REPO / "xsystem35/src/CMakeLists.txt").read_text(encoding="utf-8")
+        xs35_sw = xs35_cm[xs35_cm.index("elseif (NINTENDO_SWITCH)"):xs35_cm.index("elseif (ALICEHUB_LINUX)")]
+        self.assertNotIn("MTLc3m.ttf", xs35_sw)
+        self.assertIn("mincho.ttf", xs35_sw)
+        self.assertIn("TimGM6mb.sf2", xs35_sw)
+
+        sys3_cm = (REPO / "cmake/system3/CMakeLists.txt").read_text(encoding="utf-8")
+        sys3_sw = sys3_cm[sys3_cm.index("elseif(NINTENDO_SWITCH)"):sys3_cm.index("elseif(ALICEHUB_LINUX)")]
+        self.assertNotIn("resources/fonts", sys3_sw)
+        self.assertIn("resources/mda", sys3_sw)
+
+        plat_sw = (HUB / "platform_switch.c").read_text(encoding="utf-8")
+        self.assertIn("sync_shared_switch_assets()", plat_sw)
+        app_c = (HUB / "app.c").read_text(encoding="utf-8")
+        self.assertIn("hub_sync_shared_switch_assets()", app_c)
+
+    def test_sync_shared_switch_assets_extracts_stamps_skips_and_replaces_atomically(self):
+        from test_vm_reign_regressions import extract_function
+
+        helpers = "\n".join(
+            extract_function("../cmake/switch/hub/platform_switch.c", name)
+            for name in (
+                "switch_is_dir",
+                "switch_mkdir_p",
+                "switch_file_nonempty",
+                "switch_stamp_matches",
+                "switch_atomic_replace",
+                "switch_stage_copy_file",
+                "switch_stage_gunzip_file",
+                "switch_stage_write_stamp",
+                "sync_shared_switch_assets_at",
+            )
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            exe = work / "test_stage"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-x", "c", "-", "-lz", "-o", str(exe),
+                ],
+                input=r"""
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <zlib.h>
+
+#define HUB_PATH_SIZE 512
+
+static int switch_rename_calls;
+static int switch_rename(const char *src, const char *dst)
+{
+    ++switch_rename_calls;
+    if (access(dst, F_OK) == 0) {
+        errno = EEXIST;
+        return -1;
+    }
+    return rename(src, dst);
+}
+#define rename switch_rename
+""" + helpers + r"""
+static void write_bytes(const char *path, const char *data)
+{
+    FILE *fp = fopen(path, "wb");
+    assert(fp && fwrite(data, 1, strlen(data), fp) == strlen(data) && fclose(fp) == 0);
+}
+
+static void write_gz(const char *path, const char *data)
+{
+    gzFile gz = gzopen(path, "wb");
+    assert(gz && gzwrite(gz, data, (unsigned)strlen(data)) == (int)strlen(data) && gzclose(gz) == Z_OK);
+}
+
+static void assert_file(const char *path, const char *expected)
+{
+    FILE *fp = fopen(path, "rb");
+    assert(fp);
+    char buf[128] = {0};
+    size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
+    fclose(fp);
+    assert(n == strlen(expected) && memcmp(buf, expected, n) == 0);
+}
+
+int main(void)
+{
+    assert(mkdir("romfs_fonts", 0700) == 0);
+    write_gz("romfs_fonts/HanaMinA.ttf.gz", "HANA-FONT-V1");
+    write_bytes("romfs_fonts/VL-Gothic-Regular.ttf", "VL-FONT-V1");
+    write_bytes("romfs_fonts/MTLc3m.ttf", "MTL-FONT-V1");
+
+    assert(sync_shared_switch_assets_at("romfs_fonts", "sd/assets/fonts", "commit-v1"));
+    assert_file("sd/assets/fonts/HanaMinA.ttf", "HANA-FONT-V1");
+    assert_file("sd/assets/fonts/VL-Gothic-Regular.ttf", "VL-FONT-V1");
+    assert_file("sd/assets/fonts/MTLc3m.ttf", "MTL-FONT-V1");
+    assert_file("sd/assets/fonts/.stamp", "commit-v1\n");
+    assert(access("sd/assets/fonts/HanaMinA.ttf.tmp", F_OK) != 0);
+    assert(access("sd/assets/fonts/HanaMinA.ttf.old", F_OK) != 0);
+
+    /* Fast path: same commit + all 3 files present => zero renames/writes */
+    int calls_before = switch_rename_calls;
+    write_gz("romfs_fonts/HanaMinA.ttf.gz", "SHOULD-NOT-OVERWRITE");
+    assert(sync_shared_switch_assets_at("romfs_fonts", "sd/assets/fonts", "commit-v1"));
+    assert(switch_rename_calls == calls_before);
+    assert_file("sd/assets/fonts/HanaMinA.ttf", "HANA-FONT-V1");
+
+    /* Commit change => atomically replaces existing files even under EEXIST rename semantics */
+    write_gz("romfs_fonts/HanaMinA.ttf.gz", "HANA-FONT-V2");
+    write_bytes("romfs_fonts/VL-Gothic-Regular.ttf", "VL-FONT-V2");
+    write_bytes("romfs_fonts/MTLc3m.ttf", "MTL-FONT-V2");
+    assert(sync_shared_switch_assets_at("romfs_fonts", "sd/assets/fonts", "commit-v2"));
+    assert_file("sd/assets/fonts/HanaMinA.ttf", "HANA-FONT-V2");
+    assert_file("sd/assets/fonts/VL-Gothic-Regular.ttf", "VL-FONT-V2");
+    assert_file("sd/assets/fonts/MTLc3m.ttf", "MTL-FONT-V2");
+    assert_file("sd/assets/fonts/.stamp", "commit-v2\n");
+    assert(access("sd/assets/fonts/HanaMinA.ttf.old", F_OK) != 0);
+
+    /* Missing single staged file => re-stages even if stamp still matches */
+    assert(unlink("sd/assets/fonts/MTLc3m.ttf") == 0);
+    assert(sync_shared_switch_assets_at("romfs_fonts", "sd/assets/fonts", "commit-v2"));
+    assert_file("sd/assets/fonts/MTLc3m.ttf", "MTL-FONT-V2");
     return 0;
 }
 """,

@@ -15,8 +15,13 @@ targets:
     sources:
       - path: App
       - path: ../project/app/src/main/res/drawable-nodpi
-        type: folder
-        buildPhase: resources
+        excludes:
+          - qq_group_qr.webp
+          - qq_group_qr.jpg
+        buildPhase:
+          copyFiles:
+            destination: resources
+            subpath: drawable-nodpi
       - path: ../project/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
         buildPhase: resources
       - path: ../project/app/src/main/res/raw/full_unlock_saves.zip
@@ -58,4 +63,10 @@ targets:
         SUPPORTS_MACCATALYST: NO
         CURRENT_PROJECT_VERSION: '1'
         MARKETING_VERSION: '0.1.0'
+      configs:
+        Release:
+          DEPLOYMENT_POSTPROCESSING: YES
+          STRIP_INSTALLED_PRODUCT: YES
+          STRIP_STYLE: non-global
+          DEAD_CODE_STRIPPING: YES
     scheme: {}

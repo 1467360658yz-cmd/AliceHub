@@ -481,13 +481,13 @@ static void cache_online_icon(const char *source, const char *dest)
 static uint16_t *online_icon(const char *directory, const char *id, int width, int height)
 {
     char source[HUB_PATH_SIZE], cache[768];
-    if (!catalog_path(id, source))
-        return NULL;
     bool cacheable = (size_t)snprintf(cache, sizeof(cache), "%s/" ONLINE_MARKER ".icon.jpg", directory)
                      < sizeof(cache);
     uint16_t *art = cacheable ? picker_art_load(cache, width, height) : NULL;
     if (art)
         return art;
+    if (!catalog_path(id, source))
+        return NULL;
     art = picker_art_load(source, width, height);
     if (art && cacheable)
         cache_online_icon(source, cache);

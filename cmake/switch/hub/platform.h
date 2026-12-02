@@ -94,6 +94,8 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160]);
 /* Linux signal & Hub modal/child hooks */
 void hub_platform_install_signals(void);
 bool hub_platform_quit_requested(void);
+#else
+bool hub_sync_shared_switch_assets(void);
 #endif
 
 #ifdef __cplusplus
