@@ -509,6 +509,7 @@ static bool click_down_repeating = false;
 static bool parts_hold_active = false;
 static int clicked_parts = 0;
 static bool click_fired_this_frame = false;
+static bool is_dragging = false;
 static struct parts *drag_parts = NULL;
 static SDL_FPoint drag_initial_pos = {{0.0f, 0.0f}};
 static Point drag_start_cursor = {{0, 0}};

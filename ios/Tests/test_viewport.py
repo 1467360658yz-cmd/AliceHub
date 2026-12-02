@@ -118,9 +118,87 @@ int main(void) {
     sdl.w = 1280; sdl.h = 0;
     gfx_update_screen_scale();
     assert(sdl.viewport.h == 405);
+    /* Orientation mismatch defense-in-depth (e.g. stale portrait window size with landscape drawable) */
+    sdl.w = 1024; sdl.h = 768;
+    points_w = 390; points_h = 844; pixels_w = 2532; pixels_h = 1170;
+    gfx_update_screen_scale();
+    assert(sdl.viewport.x == 0 && sdl.viewport.y == 276 && sdl.viewport.w == 390 && sdl.viewport.h == 292);
+    alicehub_ios_bind_drawable(NULL, &sdl.viewport);
+    assert(actual.x == 485 && actual.y == 0 && actual.w == 1562 && actual.h == 1170);
+    /* Reverse mismatch: landscape points with portrait drawable */
+    sdl.w = 1280; sdl.h = 720;
+    points_w = 844; points_h = 390; pixels_w = 1170; pixels_h = 2532;
+    gfx_update_screen_scale();
+    alicehub_ios_bind_drawable(NULL, &sdl.viewport);
+    assert(actual.x == 0 && actual.y == 937 && actual.w == 1170 && actual.h == 658);
+    /* Zero drawable size must not call glViewport */
+    previous_calls = calls;
+    pixels_w = 0;
+    alicehub_ios_bind_drawable(NULL, &sdl.viewport);
+    assert(calls == previous_calls);
 }
 '''
         self.compile_and_run(code)
+
+    def test_uikit_resize_patch_apply_idempotent_and_strict(self):
+        patch_script = ROOT / 'ios/patch-sdl-uikit-resize.cmake'
+        video_rel = Path('src/video/SDL_video.c')
+        uikit_rel = Path('src/video/uikit/SDL_uikitwindow.m')
+        video_orig = (
+            '                /* Generate a mode change event here */\n'
+            '                if (resized) {\n'
+            '                    if (SDL_strcmp(_this->name, "Android") != 0 && SDL_strcmp(_this->name, "windows") != 0) {\n'
+            '                        SDL_SendWindowEvent(other, SDL_WINDOWEVENT_RESIZED,\n'
+            '                                            fullscreen_mode.w, fullscreen_mode.h);\n'
+            '                    }\n'
+            '                }\n'
+        )
+        uikit_orig = (
+            '#ifdef SDL_IPHONE_KEYBOARD\n'
+            '    [viewcontroller updateKeyboard];\n'
+            '#endif\n'
+            '\n'
+            '    [viewcontroller.view setNeedsLayout];\n'
+            '    [viewcontroller.view layoutIfNeeded];\n'
+            '}\n'
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            video_path = Path(temporary) / video_rel
+            uikit_path = Path(temporary) / uikit_rel
+            video_path.parent.mkdir(parents=True)
+            uikit_path.parent.mkdir(parents=True)
+
+            def run_patch():
+                return subprocess.run(
+                    ['cmake', '-DSOURCE_DIR=' + temporary, '-P', str(patch_script)],
+                    capture_output=True, text=True,
+                )
+
+            video_path.write_text(video_orig)
+            uikit_path.write_text(uikit_orig)
+            first = run_patch()
+            self.assertEqual(first.returncode, 0, first.stderr)
+            video_patched = video_path.read_text()
+            uikit_patched = uikit_path.read_text()
+            self.assertIn('SDL_strcmp(_this->name, "uikit") != 0', video_patched)
+            self.assertIn('SDL_SendWindowEvent(window, SDL_WINDOWEVENT_RESIZED, w, h);', uikit_patched)
+
+            second = run_patch()
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertEqual(video_path.read_text(), video_patched)
+            self.assertEqual(uikit_path.read_text(), uikit_patched)
+
+            video_path.write_text('unexpected video source')
+            uikit_path.write_text(uikit_orig)
+            bad_video = run_patch()
+            self.assertNotEqual(bad_video.returncode, 0)
+            self.assertIn('Unexpected SDL video fullscreen resize source', bad_video.stderr)
+
+            video_path.write_text(video_orig)
+            uikit_path.write_text('unexpected uikit source')
+            bad_uikit = run_patch()
+            self.assertNotEqual(bad_uikit.returncode, 0)
+            self.assertIn('Unexpected SDL UIKit window border source', bad_uikit.stderr)
 
     def compile_and_run(self, code):
         with tempfile.TemporaryDirectory() as temporary:

@@ -305,7 +305,9 @@ void parts_common_set_alpha_from_cg(struct parts_common *common, const struct cg
 #define PARTS_CG_HASH_BUCKETS 2048
 
 #ifndef PARTS_CG_IDLE_VRAM_BUDGET
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__)
+#if defined(__SWITCH__)
+#define PARTS_CG_IDLE_VRAM_BUDGET (48u * 1024u * 1024u)
+#elif defined(__ANDROID__) || defined(ALICEHUB_IOS)
 #define PARTS_CG_IDLE_VRAM_BUDGET (96u * 1024u * 1024u)
 #else
 #define PARTS_CG_IDLE_VRAM_BUDGET (192u * 1024u * 1024u)
@@ -313,7 +315,9 @@ void parts_common_set_alpha_from_cg(struct parts_common *common, const struct cg
 #endif
 
 #ifndef PARTS_CG_IDLE_MAX_COUNT
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__)
+#if defined(__SWITCH__)
+#define PARTS_CG_IDLE_MAX_COUNT 128
+#elif defined(__ANDROID__) || defined(ALICEHUB_IOS)
 #define PARTS_CG_IDLE_MAX_COUNT 256
 #else
 #define PARTS_CG_IDLE_MAX_COUNT 512
@@ -492,6 +496,16 @@ static void parts_cg_asset_unref(struct parts_cg_asset *asset)
 		}
 		parts_cg_asset_evict_idle(parts_cg_idle_vram_budget, parts_cg_idle_max_count);
 	}
+}
+
+void parts_configure_switch_memory_budgets(bool applet_mode)
+{
+	parts_cg_idle_vram_budget = applet_mode ? (16u * 1024u * 1024u) : (48u * 1024u * 1024u);
+	parts_cg_idle_max_count = applet_mode ? 48 : 128;
+	parts_cg_asset_evict_idle(parts_cg_idle_vram_budget, parts_cg_idle_max_count);
+	parts_cproc_set_cache_budget(
+		applet_mode ? (8u * 1024u * 1024u) : (16u * 1024u * 1024u),
+		applet_mode ? 16 : 32);
 }
 
 static struct parts_cg_asset *parts_cg_asset_find_by_name(const char *name)

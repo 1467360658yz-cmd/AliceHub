@@ -874,6 +874,13 @@ int main(int argc, char **argv)
             launch_error(&app, &app.returned.game, app.returned.game.name, app.returned.error);
     } else {
         hub_start_update_check();
+#ifndef ALICEHUB_LINUX
+        AppletType applet_type = appletGetAppletType();
+        if (applet_type != AppletType_Application && applet_type != AppletType_SystemApplication) {
+            hub_dialog(&app, "Applet Mode (Low RAM)",
+                       "Hold R when opening any game for Full RAM (~3 GB).");
+        }
+#endif
     }
 
     app.running = true;

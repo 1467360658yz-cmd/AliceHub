@@ -147,7 +147,11 @@ void parts_flat_layer_state_free(struct flat_layer_state *s)
 	free(s);
 }
 
+#ifdef __SWITCH__
+#define PARTS_FLAT_IDLE_CACHE_MAX 16
+#else
 #define PARTS_FLAT_IDLE_CACHE_MAX 64
+#endif
 
 static struct parts_flat_asset *flat_asset_head = NULL;
 static struct parts_flat_asset *flat_asset_tail = NULL;

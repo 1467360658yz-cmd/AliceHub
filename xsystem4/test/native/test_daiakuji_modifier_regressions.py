@@ -38,6 +38,14 @@ uint32_t test_SDL_GetTicks(void) { return test_ticks; }
 
 NACTINFO nact_data;
 NACTINFO *nact = &nact_data;
+static int test_nact_quit_calls = 0;
+static bool test_nact_quit_restart = false;
+void nact_quit(bool restart) {
+	test_nact_quit_calls++;
+	test_nact_quit_restart = restart;
+	nact->is_quit = true;
+	nact->restart = restart;
+}
 
 void sys_error(char *format, ...) {
 	va_list args;
@@ -402,6 +410,14 @@ uint32_t test_SDL_GetTicks(void) { return test_ticks; }
 
 NACTINFO nact_data;
 NACTINFO *nact = &nact_data;
+static int test_nact_quit_calls = 0;
+static bool test_nact_quit_restart = false;
+void nact_quit(bool restart) {
+	test_nact_quit_calls++;
+	test_nact_quit_restart = restart;
+	nact->is_quit = true;
+	nact->restart = restart;
+}
 
 void sys_error(char *format, ...) {
 	va_list args;

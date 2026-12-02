@@ -235,6 +235,7 @@ struct mixer_music {
 
 static NACTINFO nact_state;
 NACTINFO *nact = &nact_state;
+void nact_quit(bool restart) { nact->is_quit = true; nact->restart = restart; }
 
 static int seq = 0;
 static int order_midi_free = 0;
@@ -702,6 +703,7 @@ int main(void) {
 
 static NACTINFO nact_state;
 NACTINFO *nact = &nact_state;
+void nact_quit(bool restart) { nact->is_quit = true; nact->restart = restart; }
 int sl_page = 0;
 int sl_index = 0;
 static int jmp_calls = 0;
@@ -1301,6 +1303,7 @@ int main(void) {
 
 static NACTINFO nact_state;
 NACTINFO *nact = &nact_state;
+void nact_quit(bool restart) { nact->is_quit = true; nact->restart = restart; }
 bool daiakuji_cx_hack = false;
 
 static uint8_t subcmd_queue[32];
@@ -2166,6 +2169,7 @@ int main(void) {
 
 static NACTINFO nact_state;
 NACTINFO *nact = &nact_state;
+void nact_quit(bool restart) { nact->is_quit = true; nact->restart = restart; }
 static uint32_t fake_ticks = 1000;
 
 Uint32 SDL_GetTicks(void) { return __atomic_add_fetch(&fake_ticks, 300, __ATOMIC_RELAXED); }

@@ -151,6 +151,8 @@ void vm_get_last_hll_call(const char **lib_name, const char **func_name);
 _Noreturn void _vm_error(const char *fmt, ...);
 _Noreturn void vm_exit(int code);
 _Noreturn void vm_reset(void);
+void vm_request_reset(void);
+bool vm_reset_requested(void);
 
 extern bool vm_reset_once;
 

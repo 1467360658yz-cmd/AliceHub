@@ -7584,8 +7584,13 @@ static void ex_hhr_reset_assists(void);
 
 void modifier_on_ain_init(void)
 {
+	s_in_modifier_frame = false;
 	pthread_mutex_lock(&g_mod_mutex);
 	g_vm_ready_cached = false;
+	free(g_cached_live_state_json);
+	g_cached_live_state_json = NULL;
+	modifier_clear_actions_locked();
+	pthread_cond_broadcast(&g_mod_cond);
 	pthread_mutex_unlock(&g_mod_mutex);
 	/* Also runs after vm_reset() with the same ain: globals are defaults again. */
 	s_game_config_ready = false;
@@ -10186,6 +10191,15 @@ bool modifier_api_get_ctrl_skip(void)
 	return input_get_touch_ctrl_skip();
 }
 
+void modifier_api_restart_game(void)
+{
+	input_set_touch_ctrl_skip(false);
+	pthread_mutex_lock(&g_mod_mutex);
+	modifier_clear_actions_locked();
+	pthread_mutex_unlock(&g_mod_mutex);
+	vm_request_reset();
+}
+
 void modifier_api_set_ui_scale_game_key(const char *game_key)
 {
 	pthread_mutex_lock(&g_mod_mutex);
@@ -10698,6 +10712,15 @@ Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeGetCtrlSkip(
 	(void)env;
 	(void)clazz;
 	return input_get_touch_ctrl_skip() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeRestartGame(
+	JNIEnv *env, jclass clazz)
+{
+	(void)env;
+	(void)clazz;
+	modifier_api_restart_game();
 }
 
 JNIEXPORT void JNICALL

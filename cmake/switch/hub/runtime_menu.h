@@ -17,6 +17,7 @@ typedef struct {
     bool adjustable;
     char value[24];
     bool confirm;
+    bool close_after;
 } SwitchMenuRow;
 
 typedef struct {

@@ -49,6 +49,18 @@ struct ModifierView: View {
                     } label: {
                         Label("触屏操作说明", systemImage: "hand.tap")
                     }
+                    Button(role: .destructive) {
+                        pendingConfirmation = PendingModifierConfirmation(
+                            title: localized("快速重启游戏"),
+                            message: localized("要重新开始当前游戏吗？未保存的进度将会丢失。"),
+                            perform: {
+                                ModifierBridge.restartGame(system35: system35)
+                                dismiss()
+                            }
+                        )
+                    } label: {
+                        Label("快速重启游戏", systemImage: "arrow.counterclockwise")
+                    }
                 } header: { Text("操作") }
                 if !system35, let gameID = ModifierBridge.displayScaleGame {
                     Section {

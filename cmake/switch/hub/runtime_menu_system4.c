@@ -8,7 +8,7 @@
 #include "modifier_api.h"
 #include "savedata.h"
 
-enum { CTRL_SKIP, FONT_SCALE, SCROLLBAR_SCALE, LOCK_BASE = 100, ACTION_BASE = 200 };
+enum { CTRL_SKIP, FONT_SCALE, SCROLLBAR_SCALE, RESTART_GAME, LOCK_BASE = 100, ACTION_BASE = 200 };
 enum { STREAMER_BIT = 11 };
 
 typedef struct {
@@ -269,7 +269,9 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
         snprintf(rows[1].value, sizeof(rows[1].value), "%d%%", modifier_api_get_font_scale());
         rows[2] = (SwitchMenuRow){.label = "Scrollbar scale (Parts UI)", .action = SCROLLBAR_SCALE, .adjustable = true};
         snprintf(rows[2].value, sizeof(rows[2].value), "%d%%", modifier_api_get_scrollbar_scale());
-        return 3;
+        rows[3] = (SwitchMenuRow){.label = "Restart game", .action = RESTART_GAME, .confirm = true, .close_after = true};
+        SDL_strlcpy(rows[3].value, "Reset", sizeof(rows[3].value));
+        return 4;
     }
     const LiveLocks *locks = current_locks();
     if (!locks)
@@ -311,6 +313,8 @@ static void activate(void *context, int action, int direction, char *status)
     (void)context;
     if (action == CTRL_SKIP) {
         modifier_api_set_ctrl_skip(!modifier_api_get_ctrl_skip());
+    } else if (action == RESTART_GAME) {
+        modifier_api_restart_game();
     } else if (action == FONT_SCALE || action == SCROLLBAR_SCALE) {
         int font = modifier_api_get_font_scale(), scrollbar = modifier_api_get_scrollbar_scale();
         if (action == FONT_SCALE)

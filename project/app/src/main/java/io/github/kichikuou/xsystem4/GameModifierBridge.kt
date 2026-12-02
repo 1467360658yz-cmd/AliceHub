@@ -3147,6 +3147,16 @@ object GameModifierBridge {
     external fun nativeGetCtrlSkip(): Boolean
 
     @JvmStatic
+    external fun nativeRestartGame()
+
+    fun restartGame() {
+        try {
+            nativeRestartGame()
+        } catch (_: Throwable) {
+        }
+    }
+
+    @JvmStatic
     external fun nativeSetUiScaleGameKey(gameKey: String?)
 
     @JvmStatic

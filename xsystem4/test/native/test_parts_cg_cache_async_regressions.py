@@ -471,6 +471,7 @@ void PE_ReleaseMessage(void) {}
 struct string *PE_GetClickMissSoundName(void) { return string_ref(&EMPTY_STRING); }
 void PE_SetClickMissSoundName(struct string *s) { (void)s; }
 void parts_cproc_cache_clear(void) {}
+void parts_cproc_set_cache_budget(size_t max_bytes, int max_count) { (void)max_bytes; (void)max_count; }
 void parts_add_cp_op(struct parts_construction_process *c, struct parts_cp_op *op) { (void)c; free(op); }
 bool parts_clear_construction_process(struct parts_construction_process *c) { (void)c; return true; }
 bool parts_build_construction_process(struct parts *p, struct parts_construction_process *c) { (void)p;(void)c; return true; }

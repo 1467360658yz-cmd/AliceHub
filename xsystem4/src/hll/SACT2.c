@@ -316,7 +316,7 @@ int sact_Effect(int type, int time, possibly_unused int key)
 	}
 
 	uint32_t t = (uint32_t)vm_time() - start;
-	while (t < (uint32_t)time) {
+	while (t < (uint32_t)time && !vm_reset_requested()) {
 		effect_update((float)t / (float)time);
 		uint32_t t2 = (uint32_t)vm_time() - start;
 		if (t2 < t + 16) {
@@ -353,7 +353,7 @@ void sact_QuakeScreen(int amp_x, int amp_y, int time, int key)
 
 	uint32_t start = (uint32_t)vm_time();
 	uint32_t t = 0;
-	while (t < (uint32_t)time) {
+	while (t < (uint32_t)time && !vm_reset_requested()) {
 		float rate = 1.0f - ((float)t / (float)time);
 		int delta_x = ax ? (int)((rand() % ax - ax/2) * rate) : 0;
 		int delta_y = ay ? (int)((rand() % ay - ay/2) * rate) : 0;

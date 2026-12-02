@@ -10,6 +10,7 @@ static bool ctrl_skip;
 
 enum {
     CTRL_SKIP = 0,
+    RESTART_GAME = 1,
     ACT_BASE = 10,
     LOCK_BASE = 30,
     SYS35_MAX_ACTIONS = 8,
@@ -105,7 +106,9 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
     if (!modifiers) {
         rows[0] = (SwitchMenuRow){.label = "Ctrl skip", .action = CTRL_SKIP, .adjustable = true};
         SDL_strlcpy(rows[0].value, ctrl_skip ? "On" : "Off", sizeof(rows[0].value));
-        return 1;
+        rows[1] = (SwitchMenuRow){.label = "Restart game", .action = RESTART_GAME, .confirm = true, .close_after = true};
+        SDL_strlcpy(rows[1].value, "Reset", sizeof(rows[1].value));
+        return 2;
     }
     const Sys35GameSpec *spec = current_spec();
     if (!spec)
@@ -141,6 +144,11 @@ static void activate(void *context, int action, int direction, char *status)
     (void)direction;
     if (action == CTRL_SKIP) {
         ctrl_skip = !ctrl_skip;
+        return;
+    }
+    if (action == RESTART_GAME) {
+        ctrl_skip = false;
+        xsystem35_modifier_apply_action("sys35_restart_game");
         return;
     }
     const Sys35GameSpec *spec = current_spec();

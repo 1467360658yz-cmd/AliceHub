@@ -519,13 +519,17 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
                     dirty = true;
                 } else if (edge & ACCEPT) {
                     int action = row->action;
+                    bool close_after = row->close_after;
                     clear_confirm(&page);
                     page.status[0] = 0;
                     menu->activate(context, action, (edge & LEFT) ? -1 : 1, page.status);
+                    if (close_after)
+                        closing = true;
                     dirty = true;
                 }
             } else {
                 int action = row->action;
+                bool close_after = row->close_after;
                 clear_confirm(&page);
                 page.status[0] = 0;
                 if (action == MENU_RESUME) {
@@ -543,6 +547,8 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
 #endif
                 } else {
                     menu->activate(context, action, (edge & LEFT) ? -1 : 1, page.status);
+                    if (close_after)
+                        closing = true;
                 }
                 dirty = true;
             }

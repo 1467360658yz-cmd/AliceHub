@@ -295,7 +295,7 @@ int main(void)
 #define SDL_arraysize(a) (sizeof(a) / sizeof((a)[0]))
 #define SDL_strlcpy(out, in, size) snprintf(out, size, "%s", in)
 #define SWITCH_MENU_ROWS 16
-typedef struct { const char *label; int action; bool adjustable; char value[24]; bool confirm; } SwitchMenuRow;
+typedef struct { const char *label; int action; bool adjustable; char value[24]; bool confirm; bool close_after; } SwitchMenuRow;
 static bool supported;
 bool modifier_api_has_streamer_mode(void) { return supported; }
 bool modifier_api_get_ctrl_skip(void) { return false; }
@@ -762,10 +762,13 @@ FILE *atomic_save_open(const char *p, const char *m, char **t) { (void)p;(void)m
 bool atomic_save_commit(FILE *fp, const char *p, char *t, bool b) { (void)fp;(void)p;(void)t;(void)b; return false; }
 void atomic_save_abort(FILE *fp, char *t) { (void)fp;(void)t; }
 
+static int s4_restart_calls = 0;
+static char s35_last_action[64];
 const char *modifier_api_current_game(void) { return s4_game; }
 bool modifier_api_has_streamer_mode(void) { return s4_streamer; }
 bool modifier_api_get_ctrl_skip(void) { return false; }
 void modifier_api_set_ctrl_skip(bool v) { (void)v; }
+void modifier_api_restart_game(void) { s4_restart_calls++; }
 int modifier_api_get_font_scale(void) { return 100; }
 int modifier_api_get_scrollbar_scale(void) { return 100; }
 void modifier_api_set_ui_scale(int f, int s) { (void)f;(void)s; }
@@ -777,7 +780,7 @@ void modifier_api_apply_live_action(const char *json) { snprintf(s4_last_action,
 const char *xsystem35_modifier_current_game(void) { return s35_game; }
 int xsystem35_modifier_get_locks(void) { return s35_locks; }
 void xsystem35_modifier_set_locks(int m) { s35_locks = m; }
-void xsystem35_modifier_apply_action(const char *s) { (void)s; }
+void xsystem35_modifier_apply_action(const char *s) { snprintf(s35_last_action, sizeof(s35_last_action), "%s", s ? s : ""); }
 
 static void check_sys4_game(const SwitchMenu *m, const char *game, unsigned expected_high_risk,
                             unsigned expected_action_confirm_mask)
@@ -846,9 +849,16 @@ int main(void)
     assert(s4);
     SwitchMenuRow base[SWITCH_MENU_ROWS] = {0};
     size_t bn = s4->options(NULL, false, base);
-    assert(bn == 3);
-    for (size_t i = 0; i < bn; ++i)
+    assert(bn == 4);
+    for (size_t i = 0; i < 3; ++i)
         assert(!base[i].confirm);
+    assert(!strcmp(base[3].label, "Restart game") && base[3].confirm && base[3].close_after);
+    {
+        char rstatus[SWITCH_MENU_STATUS] = {0};
+        s4_restart_calls = 0;
+        s4->activate(NULL, base[3].action, 0, rstatus);
+        assert(s4_restart_calls == 1);
+    }
 
     static const struct { const char *game; unsigned high_risk; unsigned action_confirm; } sys4_cases[] = {
         {"rance10", (1u << 8) | (1u << 9) | (1u << 10), 0},
@@ -941,7 +951,14 @@ int main(void)
     const SwitchMenu *s35 = captured_menu;
     assert(s35);
     memset(base, 0, sizeof(base));
-    assert(s35->options(NULL, false, base) == 1 && !base[0].confirm);
+    assert(s35->options(NULL, false, base) == 2 && !base[0].confirm);
+    assert(!strcmp(base[1].label, "Restart game") && base[1].confirm && base[1].close_after);
+    {
+        char rstatus[SWITCH_MENU_STATUS] = {0};
+        s35_last_action[0] = 0;
+        s35->activate(NULL, base[1].action, 0, rstatus);
+        assert(!strcmp(s35_last_action, "sys35_restart_game"));
+    }
 
     check_sys35_game(s35, "escalayer", 7, (1u << 4) | (1u << 5) | (1u << 6), 4, (1u << 3));
     check_sys35_game(s35, "daiakuji", 7, 0x7Eu, 4, (1u << 0) | (1u << 1) | (1u << 3));

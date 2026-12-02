@@ -95,6 +95,9 @@ void savedir_cache_invalidate(void);
 void savedir_begin_memory_session(void);
 void savedir_cleanup_memory_saves(void);
 int savedir_memory_find(const char *pattern, int *count, char **match_out);
+#ifdef __SWITCH__
+bool switch_is_applet_mode(void);
+#endif
 
 static inline bool savedir_is_memory_save_path(const char *path)
 {

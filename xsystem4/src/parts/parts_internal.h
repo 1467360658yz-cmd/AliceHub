@@ -938,6 +938,7 @@ bool parts_build_construction_process(struct parts *parts,
 		struct parts_construction_process *cproc);
 bool parts_clear_construction_process(struct parts_construction_process *cproc);
 void parts_cproc_cache_clear(void);
+void parts_cproc_set_cache_budget(size_t max_bytes, int max_count);
 
 // flash.c
 void parts_flash_free(struct parts_flash *f);

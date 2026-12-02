@@ -1162,6 +1162,18 @@ Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeGetCtrlSkip(
 }
 
 JNIEXPORT void JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeRestartGame(
+	JNIEnv *env, jclass clazz) {
+	(void)env; (void)clazz;
+	pthread_mutex_lock(&bridge_lock);
+	pending_ctrl_set = true;
+	pending_ctrl_val = false;
+	ctrl_skip_latched = false;
+	pthread_mutex_unlock(&bridge_lock);
+	xsystem35_modifier_apply_action("sys35_restart_game");
+}
+
+JNIEXPORT void JNICALL
 Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetUiScale(
 	JNIEnv *env, jclass clazz, jint fontPct, jint scrollbarPct) {
 	(void)env; (void)clazz; (void)fontPct; (void)scrollbarPct;

@@ -219,6 +219,21 @@ void alicehub_ios_prepare_window(SDL_Window *window)
     if (!active_observer) {
         active_observer = [NSNotificationCenter.defaultCenter addObserverForName:UISceneDidActivateNotification
             object:native.windowScene queue:nil usingBlock:^(NSNotification *notification) {
+                UIWindow *win = game_window;
+                if (win) {
+                    if (@available(iOS 16.0, *)) {
+                        [win.rootViewController setNeedsUpdateOfSupportedInterfaceOrientations];
+                        if (win.bounds.size.width < win.bounds.size.height) {
+                            UIWindowSceneGeometryPreferencesIOS *preferences = [[UIWindowSceneGeometryPreferencesIOS alloc]
+                                initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape];
+                            [win.windowScene requestGeometryUpdateWithPreferences:preferences errorHandler:^(NSError *error) {
+                                SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "Landscape restore failed: %s", error.localizedDescription.UTF8String);
+                            }];
+                        }
+                    }
+                    [win.rootViewController.view setNeedsLayout];
+                    [win.rootViewController.view layoutIfNeeded];
+                }
                 if (background_hook)
                     background_hook(SDL_FALSE);
                 else {
@@ -239,7 +254,26 @@ void alicehub_ios_bind_drawable(SDL_Window *window, const SDL_Rect *viewport)
     int w, h, drawable_w, drawable_h;
     SDL_GetWindowSize(window, &w, &h);
     SDL_GL_GetDrawableSize(window, &drawable_w, &drawable_h);
-    if (w > 0 && h > 0) {
+    if (w > 0 && h > 0 && drawable_w > 0 && drawable_h > 0) {
+        if (w != h && drawable_w != drawable_h && (w > h) != (drawable_w > drawable_h) &&
+            viewport->w > 0 && viewport->h > 0) {
+            long long vp_w = viewport->w;
+            long long vp_h = viewport->h;
+            long long dw = drawable_w;
+            long long dh = drawable_h;
+            int out_w, out_h;
+            if (vp_w * dh > vp_h * dw) {
+                out_w = drawable_w;
+                out_h = (int)(vp_h * dw / vp_w);
+            } else {
+                out_w = (int)(vp_w * dh / vp_h);
+                out_h = drawable_h;
+            }
+            if (out_w > 0 && out_h > 0) {
+                glViewport((drawable_w - out_w) / 2, (drawable_h - out_h) / 2, out_w, out_h);
+            }
+            return;
+        }
         glViewport(viewport->x * drawable_w / w, viewport->y * drawable_h / h,
                    viewport->w * drawable_w / w, viewport->h * drawable_h / h);
     }

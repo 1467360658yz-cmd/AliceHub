@@ -100,6 +100,11 @@ ExternalProject_Add_Step(SDL2 alicehub_lifecycle_patch
     -P ${CMAKE_CURRENT_LIST_DIR}/patch-sdl-lifecycle.cmake
   DEPENDEES patch DEPENDERS configure
   DEPENDS ${CMAKE_CURRENT_LIST_DIR}/patch-sdl-lifecycle.cmake)
+ExternalProject_Add_Step(SDL2 alicehub_uikit_resize_patch
+  COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=<SOURCE_DIR>
+    -P ${CMAKE_CURRENT_LIST_DIR}/patch-sdl-uikit-resize.cmake
+  DEPENDEES patch DEPENDERS configure
+  DEPENDS ${CMAKE_CURRENT_LIST_DIR}/patch-sdl-uikit-resize.cmake)
 dependency(SDL2_mixer https://github.com/libsdl-org/SDL_mixer/releases/download/release-2.8.1/SDL2_mixer-2.8.1.tar.gz SHA1=b38a337de10b04c51053ca0d17b57c31f5dcdd96
   -DSDL2MIXER_VENDORED=OFF -DSDL2MIXER_DEPS_SHARED=OFF
   -DSDL2MIXER_INSTALL=ON -DSDL2MIXER_SAMPLES=OFF

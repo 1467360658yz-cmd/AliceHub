@@ -604,17 +604,19 @@ static void parts_update_mouse(struct parts *parts, Point cur_pos, bool cur_clic
 {
 	if (!parts->enable_input)
 		return;
-	if (parts_v2 && parts->controller_no != ctrl_stack.active) {
+	if (parts_v2 && (parts->controller_no != ctrl_stack.active || !parts_is_visible(parts))) {
+		bool was_hovered = parts->is_hovered;
 		parts->is_hovered = false;
 		parts->hover_time = 0;
-		parts_set_state(parts, PARTS_STATE_DEFAULT);
-		parts_input_reset_part(parts);
-		return;
-	}
-	// Visibility affects automatic routing, not Parts_IsCursorIn's geometry query.
-	if (parts_v2 && !parts_is_visible(parts)) {
-		parts->is_hovered = false;
-		parts->hover_time = 0;
+		if (was_hovered) {
+			if (parts->linked_from >= 0) {
+				struct parts *lf = parts_try_get(parts->linked_from);
+				if (lf) parts_dirty(lf);
+			}
+			parts_engine_dirty();
+			if (parts_began_click)
+				parts_msg_push(parts, PARTS_MSG_MOUSE_LEAVE, "ii", cur_pos.x, cur_pos.y);
+		}
 		parts_set_state(parts, PARTS_STATE_DEFAULT);
 		parts_input_reset_part(parts);
 		return;
@@ -729,9 +731,11 @@ static void parts_update_mouse(struct parts *parts, Point cur_pos, bool cur_clic
 		parts_set_state(parts, PARTS_STATE_HOVERED);
 	}
 
-	// click event: only if the click down event had same parts number
+	// click event: only if the click down event had same parts number.
+	// Defer release for an active drag (AIN >= 11) so DRAG_END is delivered before MOUSE_CLICK.
 	if (clickable && prev_clicking && !cur_clicking
-			&& click_down_parts == parts->no) {
+			&& click_down_parts == parts->no
+			&& !(ain->version >= 11 && is_dragging && drag_parts == parts)) {
 		parts_play_sound(parts, PARTS_STATE_CLICKED);
 		if (parts->clickable || (game_dohnadohna && parts->widget))
 			clicked_parts = parts->no;
@@ -919,7 +923,8 @@ void PE_UpdateInputState(int passed_time)
 
 	// Gesture disambiguation, Swipe, and Drag movement processing
 	if (cur_clicking && parts_began_click) {
-		bool cursor_moved = (cur_pos.x != parts_prev_pos.x || cur_pos.y != parts_prev_pos.y);
+		bool cursor_moved = prev_clicking
+				&& (cur_pos.x != parts_prev_pos.x || cur_pos.y != parts_prev_pos.y);
 		if (prev_clicking)
 			press_hold_ms += step_ms;
 
@@ -1072,25 +1077,45 @@ void PE_UpdateInputState(int passed_time)
 			}
 		} else {
 			if (is_dragging && drag_parts) {
-				if (ain->version >= 11 && drag_parts->clickable
-						&& click_down_parts == drag_parts->no && !click_fired_this_frame
-						&& (drag_parts->local.pos.x != drag_initial_pos.x || drag_parts->local.pos.y != drag_initial_pos.y)
-						&& parts_hittest(drag_parts, PARTS_STATE_DEFAULT, cur_pos)) {
-					parts_msg_push(drag_parts, PARTS_MSG_MOUSE_CLICK,
-							"iii", cur_pos.x, cur_pos.y, VK_LBUTTON);
-					parts_msg_push(drag_parts, PARTS_MSG_KEY_UP, "i", VK_LBUTTON);
-				}
 				if (drop_target) {
 					parts_msg_push(drop_target, PARTS_MSG_DROPPED,
 							"iii", drag_parts->no, cur_pos.x, cur_pos.y);
 					parts_msg_push(drop_target, PARTS_MSG_DROP_LEAVE, "i", drag_parts->no);
 				}
-				if (ain->version >= 12) {
+				if (ain->version >= 14) {
+					parts_msg_push(drag_parts, PARTS_MSG_DRAG_END, "ii",
+							VK_LBUTTON, drop_target ? 0 : 1);
+				} else if (ain->version >= 12) {
 					parts_msg_push(drag_parts, PARTS_MSG_DRAG_END, "ib", VK_LBUTTON, false);
 				} else if (ain->version >= 11) {
 					parts_msg_push(drag_parts, PARTS_MSG_DRAG_END, "i", VK_LBUTTON);
 				} else if (drag_parts->draggable) {
 					parts_msg_push(drag_parts, PARTS_MSG_DRAG_END, "");
+				}
+				if (ain->version >= 11 && click_down_parts == drag_parts->no && !click_fired_this_frame) {
+					bool drag_enabled = !drag_parts->widget || drag_parts->widget->enabled;
+					bool drag_clickable = drag_enabled && (drag_parts->clickable || drag_parts->widget
+							|| drag_parts->scrollbar || drag_parts->component_type == 4);
+					if (drag_clickable && drag_parts->enable_input
+							&& (!parts_v2 || (drag_parts->controller_no == ctrl_stack.active && parts_is_visible(drag_parts)))
+							&& parts_hittest(drag_parts, PARTS_STATE_DEFAULT, cur_pos)) {
+						if (!drag_parts->draggable) {
+							if (ain->version < 14) {
+								parts_play_sound(drag_parts, PARTS_STATE_CLICKED);
+								if (drag_parts->clickable)
+									clicked_parts = drag_parts->no;
+							}
+							click_fired_this_frame = true;
+							if (drag_parts->component_type == 1 && drag_parts->widget) {
+								if (ain->version >= 14 && game_dohnadohna)
+									clicked_parts = drag_parts->no;
+								parts_widget_check(drag_parts, !drag_parts->widget->checked);
+							}
+						}
+						parts_msg_push(drag_parts, PARTS_MSG_MOUSE_CLICK,
+								"iii", cur_pos.x, cur_pos.y, VK_LBUTTON);
+					}
+					parts_msg_push(drag_parts, PARTS_MSG_KEY_UP, "i", VK_LBUTTON);
 				}
 			}
 			drag_state_reset();
@@ -1209,10 +1234,21 @@ void PE_SetEnableInputProcess(int parts_no, bool enable)
 	struct parts *parts = parts_get(parts_no);
 	parts->enable_input = enable;
 	if (!enable) {
+		bool was_hovered = parts->is_hovered;
 		parts_set_focus(parts, false);
 		parts_input_reset_part(parts);
 		parts->is_hovered = false;
 		parts->hover_time = 0;
+		parts_set_state(parts, PARTS_STATE_DEFAULT);
+		if (parts_v2 && was_hovered) {
+			if (parts->linked_from >= 0) {
+				struct parts *lf = parts_try_get(parts->linked_from);
+				if (lf) parts_dirty(lf);
+			}
+			parts_engine_dirty();
+			if (parts_began_click)
+				parts_msg_push(parts, PARTS_MSG_MOUSE_LEAVE, "ii", parts_prev_pos.x, parts_prev_pos.y);
+		}
 	}
 }
 

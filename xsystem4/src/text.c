@@ -430,7 +430,11 @@ static struct font_size *text_style_font_size(struct text_style *ts)
 	return ts->font_size = gfx_font_get_size(ts->face, ts->size);
 }
 
+#ifdef __SWITCH__
+#define MAX_CACHED_GLYPHS_PER_SIZE 1024
+#else
 #define MAX_CACHED_GLYPHS_PER_SIZE 4096
+#endif
 
 struct glyph_cache_tracker {
 	struct font_size *fs;

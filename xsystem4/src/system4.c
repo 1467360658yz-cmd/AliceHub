@@ -52,6 +52,9 @@
 #if defined(__SWITCH__) || defined(ALICEHUB_LINUX)
 #include "launcher.h"
 #endif
+#ifdef __SWITCH__
+#include <switch.h>
+#endif
 #if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 #include "hub/controller_runtime.h"
 #endif
@@ -91,6 +94,7 @@ void set_msgskip_delay(struct ain *ain, unsigned ms);
 void apply_game_specific_hacks(struct ain *ain);
 void parts_set_mixed_display_text(bool enable);
 void parts_set_allow_mixed_display_text(bool allow);
+void parts_configure_switch_memory_budgets(bool applet_mode);
 
 #ifdef __ANDROID__
 static pthread_t android_sdl_main_thread;
@@ -1422,6 +1426,14 @@ static void init_text_dict(void)
 	free(path);
 }
 
+#ifdef __SWITCH__
+bool switch_is_applet_mode(void)
+{
+	AppletType at = appletGetAppletType();
+	return at != AppletType_Application && at != AppletType_SystemApplication;
+}
+#endif
+
 static void init_mai_word_table(void)
 {
 	sys4_reset_mai_word_table();
@@ -1747,6 +1759,7 @@ int main(int argc, char *argv[])
 #ifdef __SWITCH__
 	sys_error_handler = error_handler;
 	sys_exit_handler = NULL;
+	parts_configure_switch_memory_budgets(switch_is_applet_mode());
 #endif
 	if (audit) {
 		ain_audit(stdout, ain);

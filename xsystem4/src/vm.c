@@ -18,6 +18,7 @@
 
 #include <limits.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -3513,12 +3514,34 @@ static enum opcode execute_instruction(enum opcode opcode)
 	return opcode;
 }
 
+static atomic_bool vm_pending_reset = false;
+static bool vm_reset_armed = false;
+static int vm_execute_depth = 0;
+
+void vm_request_reset(void)
+{
+	atomic_store_explicit(&vm_pending_reset, true, memory_order_release);
+}
+
+bool vm_reset_requested(void)
+{
+	return atomic_load_explicit(&vm_pending_reset, memory_order_acquire);
+}
+
 static void vm_execute(void)
 {
+	vm_execute_depth++;
 	for (;;) {
 		uint16_t opcode;
-		if (instr_ptr == VM_RETURN)
+		if (unlikely(vm_reset_armed && vm_execute_depth == 1 &&
+			     atomic_load_explicit(&vm_pending_reset, memory_order_acquire))) {
+			atomic_store_explicit(&vm_pending_reset, false, memory_order_release);
+			vm_reset();
+		}
+		if (instr_ptr == VM_RETURN) {
+			vm_execute_depth--;
 			return;
+		}
 		if (unlikely(instr_ptr + 2 > ain->code_size)) {
 			VM_ERROR("Illegal instruction pointer: 0x%08lX", instr_ptr);
 		}
@@ -3551,6 +3574,8 @@ static void call_global_destructors(void)
 
 static void vm_free(void)
 {
+	vm_reset_armed = false;
+	atomic_store_explicit(&vm_pending_reset, false, memory_order_release);
 	if (game_dungeons_and_dolls) {
 		// Dungeons & Dolls saves the game state in destructors of global variables
 		call_global_destructors();
@@ -3590,6 +3615,9 @@ void vm_end_session(void)
 	page_end_session();
 	modifier_end_session();
 	call_stack_ptr = 0;
+	vm_execute_depth = 0;
+	vm_reset_armed = false;
+	atomic_store_explicit(&vm_pending_reset, false, memory_order_release);
 	vm_reset_once = false;
 }
 #endif
@@ -3605,6 +3633,9 @@ int vm_execute_ain(struct ain *program)
 	ain = program;
 	init_lambda_parents();
 	setjmp(reset_buf);
+	vm_reset_armed = false;
+	vm_execute_depth = 0;
+	atomic_store_explicit(&vm_pending_reset, false, memory_order_release);
 	modifier_on_ain_init();
 
 	// initialize VM state
@@ -3731,7 +3762,9 @@ int vm_execute_ain(struct ain *program)
 		}
 	}
 
+	vm_reset_armed = true;
 	vm_call(ain->main, -1);
+	vm_reset_armed = false;
 	return stack_pop().i;
 }
 
@@ -3959,7 +3992,7 @@ int vm_scale_sleep_ms(int ms)
 
 void vm_sleep(int ms)
 {
-	if (ms <= 0)
+	if (ms <= 0 || vm_reset_requested())
 		return;
 	gfx_android_delay((Uint32)vm_scale_sleep_ms(ms));
 }

@@ -825,6 +825,19 @@ class FloatingModifierOverlay(private val activity: Activity) {
             )
         }
         menuEntries.add(
+            tr("快速重启游戏…", "ゲームをリスタート…", "Quick Restart Game…") to {
+                dialogBuilder()
+                    .setTitle(R.string.game_reset_title)
+                    .setMessage(R.string.game_reset_message)
+                    .setPositiveButton(R.string.ok) { _, _ ->
+                        xsAct?.setCtrlSkipLatched(false)
+                        GameModifierBridge.restartGame()
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+            }
+        )
+        menuEntries.add(
             tr("隐藏悬浮图标", "アイコンを非表示", "Hide Floating Icon") to {
                 floatingBtn?.visibility = View.GONE
                 Toast.makeText(activity, tr("已隐藏悬浮图标", "非表示にしました", "Hidden"), Toast.LENGTH_SHORT).show()

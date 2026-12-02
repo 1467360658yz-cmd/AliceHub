@@ -800,15 +800,66 @@ static bool build_draw_rect(struct parts_construction_process *cproc, struct par
 	return true;
 }
 
-#define PARTS_CPROC_CACHE_SIZE 256
+#define PARTS_CPROC_CACHE_SIZE 128
+#if defined(__SWITCH__)
+#define PARTS_CPROC_DEFAULT_VRAM_BUDGET (16u * 1024u * 1024u)
+#define PARTS_CPROC_DEFAULT_MAX_COUNT 32
+#elif defined(__ANDROID__) || defined(ALICEHUB_IOS)
+#define PARTS_CPROC_DEFAULT_VRAM_BUDGET (32u * 1024u * 1024u)
+#define PARTS_CPROC_DEFAULT_MAX_COUNT 64
+#else
+#define PARTS_CPROC_DEFAULT_VRAM_BUDGET (96u * 1024u * 1024u)
+#define PARTS_CPROC_DEFAULT_MAX_COUNT 128
+#endif
 
 struct cproc_cg_cache_entry {
 	struct string *name;
 	Texture texture;
+	size_t vram_bytes;
 };
 
 static struct cproc_cg_cache_entry cproc_cg_cache[PARTS_CPROC_CACHE_SIZE];
 static int nr_cproc_cg_cache = 0;
+static size_t cproc_cg_cache_bytes = 0;
+static size_t cproc_cg_cache_vram_budget = PARTS_CPROC_DEFAULT_VRAM_BUDGET;
+static int cproc_cg_cache_max_count = PARTS_CPROC_DEFAULT_MAX_COUNT;
+
+static size_t cproc_texture_vram_bytes(int w, int h)
+{
+	if (w <= 0 || h <= 0)
+		return 0;
+	return (size_t)w * (size_t)h * 4u;
+}
+
+static void cproc_cache_evict_tail(void)
+{
+	if (nr_cproc_cg_cache <= 0)
+		return;
+	struct cproc_cg_cache_entry *evict = &cproc_cg_cache[nr_cproc_cg_cache - 1];
+	gfx_delete_texture(&evict->texture);
+	if (evict->name)
+		free_string(evict->name);
+	if (cproc_cg_cache_bytes >= evict->vram_bytes)
+		cproc_cg_cache_bytes -= evict->vram_bytes;
+	else
+		cproc_cg_cache_bytes = 0;
+	memset(evict, 0, sizeof(*evict));
+	nr_cproc_cg_cache--;
+}
+
+void parts_cproc_set_cache_budget(size_t max_bytes, int max_count)
+{
+	if (max_count < 1)
+		max_count = 1;
+	if (max_count > PARTS_CPROC_CACHE_SIZE)
+		max_count = PARTS_CPROC_CACHE_SIZE;
+	cproc_cg_cache_vram_budget = max_bytes;
+	cproc_cg_cache_max_count = max_count;
+	while (nr_cproc_cg_cache > cproc_cg_cache_max_count
+			|| (nr_cproc_cg_cache > 1 && cproc_cg_cache_bytes > cproc_cg_cache_vram_budget)) {
+		cproc_cache_evict_tail();
+	}
+}
 
 void parts_cproc_cache_clear(void)
 {
@@ -818,16 +869,19 @@ void parts_cproc_cache_clear(void)
 			free_string(cproc_cg_cache[i].name);
 	}
 	nr_cproc_cg_cache = 0;
+	cproc_cg_cache_bytes = 0;
 }
 
 static void cproc_cg_cache_on_gl_reset(void *user)
 {
 	(void)user;
 	int out = 0;
+	size_t total_bytes = 0;
 	for (int i = 0; i < nr_cproc_cg_cache; i++) {
 		if (gfx_remap_texture(&cproc_cg_cache[i].texture) && cproc_cg_cache[i].texture.handle) {
 			if (out != i)
 				cproc_cg_cache[out] = cproc_cg_cache[i];
+			total_bytes += cproc_cg_cache[out].vram_bytes;
 			out++;
 		} else {
 			if (cproc_cg_cache[i].name)
@@ -835,6 +889,7 @@ static void cproc_cg_cache_on_gl_reset(void *user)
 		}
 	}
 	nr_cproc_cg_cache = out;
+	cproc_cg_cache_bytes = total_bytes;
 }
 
 static Texture *cproc_get_cached_texture(struct string *cg_name)
@@ -852,6 +907,10 @@ static Texture *cproc_get_cached_texture(struct string *cg_name)
 			}
 			if (gfx_remap_texture(&cproc_cg_cache[0].texture) && cproc_cg_cache[0].texture.handle)
 				return &cproc_cg_cache[0].texture;
+			if (cproc_cg_cache_bytes >= cproc_cg_cache[0].vram_bytes)
+				cproc_cg_cache_bytes -= cproc_cg_cache[0].vram_bytes;
+			else
+				cproc_cg_cache_bytes = 0;
 			if (cproc_cg_cache[0].name)
 				free_string(cproc_cg_cache[0].name);
 			nr_cproc_cg_cache--;
@@ -865,12 +924,13 @@ static Texture *cproc_get_cached_texture(struct string *cg_name)
 	if (!cg)
 		return NULL;
 
-	if (nr_cproc_cg_cache == PARTS_CPROC_CACHE_SIZE) {
-		struct cproc_cg_cache_entry *evict = &cproc_cg_cache[PARTS_CPROC_CACHE_SIZE - 1];
-		gfx_delete_texture(&evict->texture);
-		if (evict->name)
-			free_string(evict->name);
-		nr_cproc_cg_cache--;
+	size_t new_bytes = cproc_texture_vram_bytes(cg->metrics.w, cg->metrics.h);
+	/* Evict LRU textures before uploading to minimize peak VRAM (critical on Switch).
+	 * Slot 0 is always retained for the just-loaded texture so the caller's pointer stays valid. */
+	while (nr_cproc_cg_cache > 0
+			&& (nr_cproc_cg_cache >= cproc_cg_cache_max_count
+				|| cproc_cg_cache_bytes + new_bytes > cproc_cg_cache_vram_budget)) {
+		cproc_cache_evict_tail();
 	}
 	if (nr_cproc_cg_cache > 0) {
 		memmove(&cproc_cg_cache[1], &cproc_cg_cache[0],
@@ -879,6 +939,9 @@ static Texture *cproc_get_cached_texture(struct string *cg_name)
 	memset(&cproc_cg_cache[0], 0, sizeof(cproc_cg_cache[0]));
 	cproc_cg_cache[0].name = string_dup(cg_name);
 	gfx_init_texture_with_cg(&cproc_cg_cache[0].texture, cg);
+	cproc_cg_cache[0].vram_bytes = cproc_texture_vram_bytes(
+			cproc_cg_cache[0].texture.w, cproc_cg_cache[0].texture.h);
+	cproc_cg_cache_bytes += cproc_cg_cache[0].vram_bytes;
 	cg_free(cg);
 	nr_cproc_cg_cache++;
 	return &cproc_cg_cache[0].texture;

@@ -14,10 +14,16 @@ let MODIFIER_LOCK_RANCE09 = modifier_lock_game(rawValue: 8)
 var masks: [UInt32: Int32] = [:]
 var gameMasks: [String: Int32] = [:]
 var actions: [String] = []
+var sys35Actions: [String] = []
+var sys35ClearedInputs = 0
+var sys4RestartCount = 0
 var writes: [String] = []
 var liveReplies = ["{\"inGame\":true,\"money\":5}"]
 var system35Reply: String?
 func xsystem35_modifier_live_state() -> UnsafeMutablePointer<CChar>? { system35Reply.flatMap { strdup($0) } }
+func xsystem35_modifier_apply_action(_ action: UnsafePointer<CChar>!) { sys35Actions.append(String(cString: action)) }
+func xsystem35_clear_virtual_inputs() { sys35ClearedInputs += 1 }
+func modifier_api_restart_game() { sys4RestartCount += 1 }
 func modifier_api_set_config_path(_ path: UnsafePointer<CChar>!) {}
 func modifier_api_set_ui_scale(_ font: Int32, _ scrollbar: Int32) {}
 func modifier_api_read_global_save_summary(_ global: UnsafePointer<CChar>!, _ collection: UnsafePointer<CChar>!) -> UnsafeMutablePointer<CChar>? { nil }
@@ -322,6 +328,11 @@ struct ModifierChecks {
         for key in ModifierBridge.highRiskGlobalSaveKeys {
             precondition(ModifierBridge.hasHighRiskGlobalSaveChanges(["totalClearPoint": 100.0, key: 1.0]), key)
         }
+
+        ModifierBridge.restartGame(system35: false)
+        precondition(sys4RestartCount == 1 && sys35Actions.isEmpty && sys35ClearedInputs == 0)
+        ModifierBridge.restartGame(system35: true)
+        precondition(sys4RestartCount == 1 && sys35Actions == ["sys35_restart_game"] && sys35ClearedInputs == 1)
 
         print("ModifierChecks passed")
     }

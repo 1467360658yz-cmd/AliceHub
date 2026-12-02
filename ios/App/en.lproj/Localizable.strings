@@ -1052,6 +1052,8 @@
 
 "引擎类型" = "Engine";
 "触屏操作说明" = "Touch Controls Guide";
+"快速重启游戏" = "Quick Restart Game";
+"要重新开始当前游戏吗？未保存的进度将会丢失。" = "Restart the current game? Any unsaved progress will be lost.";
 "左键" = "Left Click";
 "确认" = "Confirm";
 "右键" = "Right Click";
