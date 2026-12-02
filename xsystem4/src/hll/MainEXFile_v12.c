@@ -1,5 +1,7 @@
 /* AIN v12 name-based EX readers, GPL-2.0-or-later. */
 #include <ctype.h>
+#include <limits.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "system4/ain.h"
@@ -310,9 +312,28 @@ static bool mainex_exists(struct string *name, int id)
 static bool mainex_aexists(struct string *name, int index, int id) { return avalue(name, index, id); }
 static bool mainex_a2exists(struct string *name, int row, int col, int id) { return a2value(name, row, col, id); }
 
+static bool ex_value_to_int(const struct ex_value *v, int *out)
+{
+	if (!v || !out)
+		return false;
+	if (v->type == EX_INT) {
+		*out = v->i;
+		return true;
+	}
+	if (v->type == EX_FLOAT) {
+		double d = (double)v->f;
+		if (isfinite(d) && d >= (double)INT_MIN && d <= (double)INT_MAX) {
+			*out = (int)d;
+			return true;
+		}
+	}
+	return false;
+}
+
 static int int_value(struct ex_value *v, int fallback)
 {
-	return v && v->type == EX_INT ? v->i : fallback;
+	int out;
+	return ex_value_to_int(v, &out) ? out : fallback;
 }
 
 static float float_value(struct ex_value *v, float fallback)
@@ -852,10 +873,7 @@ static struct ex_value *ra2value(struct string *name, int row, struct string *fi
 
 static bool out_int(struct ex_value *v, int *out)
 {
-	if (!out || !v || v->type != EX_INT)
-		return false;
-	*out = v->i;
-	return true;
+	return ex_value_to_int(v, out);
 }
 
 static bool out_float(struct ex_value *v, float *out)

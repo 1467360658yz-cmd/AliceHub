@@ -278,7 +278,7 @@ static bool asset_cg_format_special_org_fallback(const char *name, char *buf, si
 	size_t repl_len = sys4_text_is_gbk ? 8 : 10;
 
 	for (const char *p = name; *p; p = sjis_skip_char(p)) {
-		if (!memcmp(p, needle, needle_len)) {
+		if (!strncmp(p, needle, needle_len)) {
 			size_t prefix_len = (size_t)(p - name);
 			const char *suffix = p + needle_len;
 			size_t suffix_len = strlen(suffix);
