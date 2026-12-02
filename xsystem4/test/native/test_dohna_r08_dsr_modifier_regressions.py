@@ -361,6 +361,404 @@ int main(void) {
         )
         _compile_and_run(harness)
 
+    def test_daisengoku_skip_hcg_default_hack_real_c(self):
+        fn_skip = extract_function("src/hacks.c", "apply_daisengoku_skip_hcg_default_hack")
+
+        harness = (
+            r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum ain_data_type {
+	AIN_VOID = 0,
+	AIN_INT = 10,
+	AIN_BOOL = 47,
+};
+
+enum opcode {
+	PUSH = 0,
+	POP = 1,
+	DUP = 2,
+	NOT = 3,
+	EQUALE = 4,
+	ASSIGN = 5,
+	ITOB = 6,
+	JUMP = 7,
+	IFZ = 8,
+	CALLFUNC = 9,
+	CALLMETHOD = 10,
+	RETURN = 11,
+	PUSHGLOBALPAGE = 12,
+	PUSHSTRUCTPAGE = 13,
+	SH_GLOBALREF = 14,
+	SH_LOCALREF = 15,
+	SH_LOCALASSIGN = 16,
+	S_PUSH = 17,
+	FUNC = 18,
+	ENDFUNC = 19,
+	NR_OPCODES = 20,
+};
+
+struct ain_type { enum ain_data_type data; };
+struct ain_variable { const char *name; struct ain_type type; };
+struct ain_function {
+	const char *name;
+	uint32_t address;
+	int struct_type;
+	int nr_args;
+	struct ain_type return_type;
+};
+struct ain {
+	int nr_functions;
+	struct ain_function *functions;
+	int nr_globals;
+	struct ain_variable *globals;
+	uint8_t *code;
+	size_t code_size;
+};
+struct buffer {
+	uint8_t *buf;
+	size_t size;
+	size_t index;
+};
+
+static bool game_sengokurance = true;
+#define NOTICE(...) do {} while (0)
+#define xrealloc realloc
+
+static uint16_t LittleEndian_getW(const uint8_t *b, uint32_t a) {
+	return (uint16_t)(b[a] | ((uint16_t)b[a + 1] << 8));
+}
+static uint32_t LittleEndian_getDW(const uint8_t *b, uint32_t a) {
+	return (uint32_t)b[a] | ((uint32_t)b[a + 1] << 8)
+	     | ((uint32_t)b[a + 2] << 16) | ((uint32_t)b[a + 3] << 24);
+}
+static void LittleEndian_putW(uint8_t *b, uint32_t a, uint16_t v) {
+	b[a] = (uint8_t)(v & 0xff);
+	b[a + 1] = (uint8_t)((v >> 8) & 0xff);
+}
+static void LittleEndian_putDW(uint8_t *b, uint32_t a, uint32_t v) {
+	b[a] = (uint8_t)(v & 0xff);
+	b[a + 1] = (uint8_t)((v >> 8) & 0xff);
+	b[a + 2] = (uint8_t)((v >> 16) & 0xff);
+	b[a + 3] = (uint8_t)((v >> 24) & 0xff);
+}
+static void buffer_init(struct buffer *b, uint8_t *buf, size_t size) {
+	b->buf = buf; b->size = size; b->index = 0;
+}
+static void buffer_reserve(struct buffer *b, size_t need) {
+	if (b->index + need > b->size) {
+		b->size = (b->index + need) * 2 + 64;
+		b->buf = realloc(b->buf, b->size);
+		assert(b->buf);
+	}
+}
+static void write_instruction0(struct buffer *b, enum opcode op) {
+	buffer_reserve(b, 2);
+	LittleEndian_putW(b->buf, (uint32_t)b->index, (uint16_t)op);
+	b->index += 2;
+}
+static void write_instruction1(struct buffer *b, enum opcode op, int32_t arg) {
+	buffer_reserve(b, 6);
+	LittleEndian_putW(b->buf, (uint32_t)b->index, (uint16_t)op);
+	LittleEndian_putDW(b->buf, (uint32_t)b->index + 2, (uint32_t)arg);
+	b->index += 6;
+}
+static void buffer_write_int32_at(struct buffer *b, size_t off, int32_t v) {
+	LittleEndian_putDW(b->buf, (uint32_t)off, (uint32_t)v);
+}
+static int instruction_width(enum opcode op) {
+	switch (op) {
+	case POP: case DUP: case NOT: case EQUALE: case ASSIGN: case ITOB:
+	case RETURN: case PUSHGLOBALPAGE: case PUSHSTRUCTPAGE:
+		return 2;
+	case PUSH: case JUMP: case IFZ: case CALLFUNC: case CALLMETHOD:
+	case SH_GLOBALREF: case SH_LOCALREF: case S_PUSH: case FUNC: case ENDFUNC:
+		return 6;
+	case SH_LOCALASSIGN:
+		return 10;
+	default:
+		return -1;
+	}
+}
+static int ain_get_function(struct ain *ain, const char *name) {
+	for (int i = 0; i < ain->nr_functions; i++) {
+		if (ain->functions[i].name && !strcmp(ain->functions[i].name, name))
+			return i;
+	}
+	return -1;
+}
+static int ain_get_global(struct ain *ain, const char *name) {
+	for (int i = 0; i < ain->nr_globals; i++) {
+		if (ain->globals[i].name && !strcmp(ain->globals[i].name, name))
+			return i;
+	}
+	return -1;
+}
+static int ain_dup_function(struct ain *ain, int src_no) {
+	int dst_no = ain->nr_functions;
+	ain->functions = realloc(ain->functions, (size_t)(dst_no + 1) * sizeof(struct ain_function));
+	assert(ain->functions);
+	ain->functions[dst_no] = ain->functions[src_no];
+	ain->nr_functions++;
+	return dst_no;
+}
+static uint32_t find_func_end_addr(struct ain *ain, int fno) {
+	uint32_t begin = ain->functions[fno].address;
+	uint32_t end = (uint32_t)ain->code_size;
+	for (int i = 0; i < ain->nr_functions; i++) {
+		uint32_t addr = ain->functions[i].address;
+		if (addr > begin && addr < end)
+			end = addr;
+	}
+	return end;
+}
+"""
+            + fn_skip
+            + r"""
+static void emit0(uint8_t *c, uint32_t *p, enum opcode op) {
+	LittleEndian_putW(c, *p, (uint16_t)op); *p += 2;
+}
+static void emit1(uint8_t *c, uint32_t *p, enum opcode op, uint32_t a) {
+	LittleEndian_putW(c, *p, (uint16_t)op); LittleEndian_putDW(c, *p + 2, a); *p += 6;
+}
+static void emit2(uint8_t *c, uint32_t *p, enum opcode op, uint32_t a, uint32_t b) {
+	LittleEndian_putW(c, *p, (uint16_t)op);
+	LittleEndian_putDW(c, *p + 2, a);
+	LittleEndian_putDW(c, *p + 6, b);
+	*p += 10;
+}
+
+static struct ain make_fixture(bool with_vis_guard, bool with_bold_choice13, uint32_t *out_font_patch) {
+	struct ain ain = {0};
+	ain.nr_globals = 3;
+	ain.globals = calloc(3, sizeof(struct ain_variable));
+	ain.globals[0].name = "g_sGlobalData";  ain.globals[0].type.data = AIN_INT;
+	ain.globals[1].name = "g_nMessageFont"; ain.globals[1].type.data = AIN_INT;
+	ain.globals[2].name = "g_nMessageBold"; ain.globals[2].type.data = AIN_BOOL;
+
+	ain.nr_functions = 6;
+	ain.functions = calloc(6, sizeof(struct ain_function));
+	ain.functions[0].name = "\x83\x72\x83\x57\x83\x85\x83\x41\x83\x8b"; /* ビジュアル */
+	ain.functions[0].struct_type = -1;
+	ain.functions[1].name = "tagGlobalData@getMessageFont";
+	ain.functions[1].struct_type = 0; ain.functions[1].return_type.data = AIN_INT;
+	ain.functions[2].name = "tagGlobalData@clear";
+	ain.functions[2].struct_type = 0;
+	ain.functions[3].name = "tagGlobalData@load";
+	ain.functions[3].struct_type = 0; ain.functions[3].return_type.data = AIN_BOOL;
+	ain.functions[4].name = "tagSystemMenu@configMessage";
+	ain.functions[4].struct_type = 1;
+	ain.functions[5].name = "\x91\x49\x91\xf0\x92\xc7\x89\xc1"; /* 選択追加 */
+	ain.functions[5].struct_type = -1;
+
+	uint8_t *code = calloc(1024, 1);
+	uint32_t p = 0;
+
+	/* 0: ビジュアル */
+	ain.functions[0].address = p;
+	if (with_vis_guard) {
+		emit1(code, &p, SH_GLOBALREF, 0);
+		emit1(code, &p, CALLMETHOD, 1);
+		emit0(code, &p, NOT);
+		uint32_t ifz_p = p;
+		emit1(code, &p, IFZ, 0);
+		emit1(code, &p, PUSH, 0);
+		emit0(code, &p, POP);
+		LittleEndian_putDW(code, ifz_p + 2, p);
+		emit0(code, &p, RETURN);
+	} else {
+		emit1(code, &p, PUSH, 0);
+		emit0(code, &p, POP);
+		emit0(code, &p, RETURN);
+	}
+	emit1(code, &p, ENDFUNC, 0);
+
+	/* 1: getMessageFont */
+	ain.functions[1].address = p;
+	emit1(code, &p, SH_GLOBALREF, 1);
+	emit0(code, &p, RETURN);
+	emit1(code, &p, ENDFUNC, 1);
+
+	/* 2: tagGlobalData@clear */
+	ain.functions[2].address = p;
+	emit0(code, &p, PUSHGLOBALPAGE);
+	emit1(code, &p, PUSH, 1);
+	*out_font_patch = p + 2;
+	emit1(code, &p, PUSH, 1);
+	emit0(code, &p, ASSIGN);
+	emit0(code, &p, POP);
+	emit0(code, &p, PUSHGLOBALPAGE);
+	emit1(code, &p, PUSH, 2);
+	emit1(code, &p, PUSH, 1);
+	emit0(code, &p, ITOB);
+	emit0(code, &p, ASSIGN);
+	emit0(code, &p, POP);
+	emit0(code, &p, RETURN);
+	emit1(code, &p, ENDFUNC, 2);
+
+	/* 3: tagGlobalData@load */
+	ain.functions[3].address = p;
+	emit1(code, &p, PUSH, 1);
+	emit0(code, &p, RETURN);
+	emit1(code, &p, ENDFUNC, 3);
+
+	/* 4: tagSystemMenu@configMessage */
+	ain.functions[4].address = p;
+	if (with_bold_choice13) {
+		emit1(code, &p, PUSH, 13);
+		emit1(code, &p, S_PUSH, 100);
+		emit1(code, &p, PUSH, (uint32_t)-1);
+		emit1(code, &p, PUSH, (uint32_t)-1);
+		emit1(code, &p, PUSH, (uint32_t)-1);
+		emit1(code, &p, CALLFUNC, 5);
+	}
+	emit1(code, &p, SH_LOCALREF, 0);
+	emit1(code, &p, PUSH, 11);
+	emit0(code, &p, EQUALE);
+	emit1(code, &p, IFZ, p + 26);
+	emit2(code, &p, SH_LOCALASSIGN, 2, 1);
+	emit2(code, &p, SH_LOCALASSIGN, 3, 0);
+	emit0(code, &p, RETURN);
+	emit1(code, &p, ENDFUNC, 4);
+
+	/* 5: 選択追加 */
+	ain.functions[5].address = p;
+	emit0(code, &p, RETURN);
+	emit1(code, &p, ENDFUNC, 5);
+
+	ain.code = code;
+	ain.code_size = p;
+	return ain;
+}
+
+static int run_wrapped_load(const struct ain *ain, int load_fno, int orig_load,
+                            int orig_ret, int32_t *globals) {
+	int32_t stack[32];
+	int sp = 0;
+	uint32_t ip = ain->functions[load_fno].address;
+	for (int steps = 0; steps < 64; steps++) {
+		enum opcode op = LittleEndian_getW(ain->code, ip);
+		switch (op) {
+		case PUSHSTRUCTPAGE:
+			stack[sp++] = 999; ip += 2; break;
+		case CALLMETHOD: {
+			int callee = (int)LittleEndian_getDW(ain->code, ip + 2);
+			assert(callee == orig_load);
+			assert(sp >= 1 && stack[--sp] == 999);
+			stack[sp++] = orig_ret;
+			ip += 6; break;
+		}
+		case DUP:
+			assert(sp >= 1);
+			stack[sp] = stack[sp - 1]; sp++; ip += 2; break;
+		case IFZ: {
+			assert(sp >= 1);
+			int32_t v = stack[--sp];
+			ip = v ? ip + 6 : LittleEndian_getDW(ain->code, ip + 2);
+			break;
+		}
+		case SH_GLOBALREF:
+			stack[sp++] = globals[LittleEndian_getDW(ain->code, ip + 2)];
+			ip += 6; break;
+		case PUSH:
+			stack[sp++] = (int32_t)LittleEndian_getDW(ain->code, ip + 2);
+			ip += 6; break;
+		case EQUALE: {
+			assert(sp >= 2);
+			int32_t b = stack[--sp], a = stack[--sp];
+			stack[sp++] = (a == b) ? 1 : 0;
+			ip += 2; break;
+		}
+		case PUSHGLOBALPAGE:
+			stack[sp++] = 777; ip += 2; break;
+		case ASSIGN: {
+			assert(sp >= 3);
+			int32_t val = stack[--sp];
+			int32_t idx = stack[--sp];
+			int32_t page = stack[--sp];
+			assert(page == 777);
+			globals[idx] = val;
+			stack[sp++] = val;
+			ip += 2; break;
+		}
+		case POP:
+			assert(sp >= 1); sp--; ip += 2; break;
+		case RETURN:
+			assert(sp == 1);
+			return stack[0];
+		default:
+			assert(!"unexpected opcode in wrapped load");
+		}
+	}
+	assert(!"wrapped load did not return");
+	return -1;
+}
+
+int main(void) {
+	/* 1. Vanilla Sengoku Rance (no getMessageFont guard in ビジュアル) must NOT be patched */
+	uint32_t font_patch = 0;
+	struct ain vanilla = make_fixture(false, false, &font_patch);
+	int orig_n = vanilla.nr_functions;
+	uint32_t orig_load_addr = vanilla.functions[3].address;
+	apply_daisengoku_skip_hcg_default_hack(&vanilla);
+	assert(LittleEndian_getDW(vanilla.code, font_patch) == 1);
+	assert(vanilla.nr_functions == orig_n);
+	assert(vanilla.functions[3].address == orig_load_addr);
+	free(vanilla.code); free(vanilla.functions); free(vanilla.globals);
+
+	/* 2. Variant with bold choice 13/14 patches clear (1->0) but must NOT wrap load */
+	struct ain with_bold = make_fixture(true, true, &font_patch);
+	orig_n = with_bold.nr_functions;
+	orig_load_addr = with_bold.functions[3].address;
+	apply_daisengoku_skip_hcg_default_hack(&with_bold);
+	assert(LittleEndian_getDW(with_bold.code, font_patch) == 0);
+	assert(with_bold.nr_functions == orig_n);
+	assert(with_bold.functions[3].address == orig_load_addr);
+	free(with_bold.code); free(with_bold.functions); free(with_bold.globals);
+
+	/* 3. Genuine Dai Sengoku Rance CN: patches clear (1->0) AND wraps load */
+	struct ain dsr = make_fixture(true, false, &font_patch);
+	orig_n = dsr.nr_functions;
+	orig_load_addr = dsr.functions[3].address;
+	apply_daisengoku_skip_hcg_default_hack(&dsr);
+	assert(LittleEndian_getDW(dsr.code, font_patch) == 0);
+	assert(dsr.nr_functions == orig_n + 1);
+	assert(dsr.functions[3].address > orig_load_addr);
+	assert(dsr.functions[orig_n].address == orig_load_addr);
+
+	/* 4. Execute wrapped tagGlobalData@load across all 4 save states */
+	int32_t g[3];
+	/* 4a. Untouched buggy save (load=true, font=1, bold=1) -> migrates font to 0 */
+	g[0] = 0; g[1] = 1; g[2] = 1;
+	assert(run_wrapped_load(&dsr, 3, orig_n, 1, g) == 1);
+	assert(g[1] == 0 && g[2] == 1);
+	/* 4b. Intentional user skip-HCG (load=true, font=1, bold=0) -> preserves font=1 */
+	g[0] = 0; g[1] = 1; g[2] = 0;
+	assert(run_wrapped_load(&dsr, 3, orig_n, 1, g) == 1);
+	assert(g[1] == 1 && g[2] == 0);
+	/* 4c. Already showing HCG (load=true, font=0, bold=1) -> preserves font=0 */
+	g[0] = 0; g[1] = 0; g[2] = 1;
+	assert(run_wrapped_load(&dsr, 3, orig_n, 1, g) == 1);
+	assert(g[1] == 0 && g[2] == 1);
+	/* 4d. Load failure (load=false, font=1, bold=1) -> returns 0, leaves globals untouched */
+	g[0] = 0; g[1] = 1; g[2] = 1;
+	assert(run_wrapped_load(&dsr, 3, orig_n, 0, g) == 0);
+	assert(g[1] == 1 && g[2] == 1);
+
+	free(dsr.code); free(dsr.functions); free(dsr.globals);
+	return 0;
+}
+"""
+        )
+        _compile_and_run(harness)
+
+        hacks_c = (XSYS4_SRC / "hacks.c").read_text(encoding="utf-8")
+        self.assertIn("apply_daisengoku_skip_hcg_default_hack(ain);", hacks_c)
+
     def test_modifier_config_preserves_r10_and_extra_locks_real_c(self):
         extra_inc = (XSYS4_SRC / "modifier_extra.inc").read_text(encoding="utf-8")
 
