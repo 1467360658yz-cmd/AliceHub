@@ -1259,6 +1259,19 @@ static char *resolve_savedir_path(const char *path, bool *exists_out)
 			return icase;
 		}
 	}
+	/* Recover a save left at <path>.switch-old after a power loss mid-commit. */
+	if (!file_exists(resolved_primary)) {
+		size_t rlen = strlen(resolved_primary) + sizeof(".switch-old");
+		char *recovery = malloc(rlen);
+		if (recovery) {
+			snprintf(recovery, rlen, "%s.switch-old", resolved_primary);
+			if (file_exists(recovery) && rename(recovery, resolved_primary) == 0) {
+				if (exists_out)
+					*exists_out = true;
+			}
+			free(recovery);
+		}
+	}
 #endif
 
 	free(utf_primary);

@@ -13,9 +13,11 @@ void event_inject_joy_mask(int mask, bool pressed);
 #if defined(__ANDROID__) || defined(ALICEHUB_IOS)
 void alicehub_pump_events(void);
 void alicehub_on_touch_input(void);
+void alicehub_bridge_reset(void);
 #else
 static inline void alicehub_pump_events(void) {}
 static inline void alicehub_on_touch_input(void) {}
+static inline void alicehub_bridge_reset(void) {}
 #endif
 
 #endif /* __ALICEHUB_BRIDGE_H__ */

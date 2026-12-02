@@ -38,6 +38,7 @@ void mixer_set_window_focus(bool focus) { (void)focus; }
 bool movie_has_active_playback(void) { return false; }
 uint32_t movie_get_playback_seq(void) { return 0; }
 bool movie_skip_active(void) { return false; }
+void movie_on_background(bool paused) { (void)paused; }
 void savedata_flush_on_background(void) {}
 void screenshot_save(void) {}
 _Noreturn void vm_exit(int code) { exit(code); }
@@ -104,6 +105,10 @@ static struct parts captured_part = { 5 };
 static bool parts_v2 = true, parts_began_click = true;
 static bool prev_clicking, whole_lclick_down;
 static int click_down_parts;
+static int click_down_repeat_ms;
+static bool click_down_repeating;
+static int whole_key_repeat_ms[VK_NR_KEYCODES];
+static bool whole_key_repeating[VK_NR_KEYCODES];
 static uint64_t click_touch_press_id;
 static struct parts *swipe_candidate;
 static int part_releases, whole_releases, drag_resets;

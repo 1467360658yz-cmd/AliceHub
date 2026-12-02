@@ -952,21 +952,37 @@ static void open_default_audio_device(void)
 }
 
 #ifdef ALICEHUB_IOS
+static atomic_uint_least64_t last_auto_retry_ms;
+
 static void update_audio_device(void)
 {
 	if (atomic_exchange(&remove_device, false) && audio_device) {
 		SDL_AudioDeviceID dev = atomic_exchange(&audio_device, 0);
 		SDL_CloseAudioDevice(dev);
 	}
-	if (!atomic_exchange(&retry_device, false))
+	if (atomic_load(&output_paused))
 		return;
+	bool explicit_retry = atomic_exchange(&retry_device, false);
+	Uint64 now = SDL_GetTicks64();
 	Uint64 callback_time = atomic_load(&last_callback);
-	if (audio_device && SDL_GetTicks64() - callback_time > 500) {
-		SDL_AudioDeviceID dev = atomic_exchange(&audio_device, 0);
-		SDL_CloseAudioDevice(dev);
+	bool stalled = audio_device && now > callback_time &&
+		now - callback_time > (explicit_retry ? 500 : 1200);
+	if (!audio_device || stalled) {
+		Uint64 last_retry = atomic_load(&last_auto_retry_ms);
+		if (!explicit_retry && last_retry &&
+				now >= last_retry && now - last_retry < 750)
+			return;
+		atomic_store(&last_auto_retry_ms, now);
+		if (stalled) {
+			SDL_AudioDeviceID dev = atomic_exchange(&audio_device, 0);
+			if (dev)
+				SDL_CloseAudioDevice(dev);
+		}
+		if (!audio_device) {
+			atomic_store(&last_callback, now);
+			open_default_audio_device();
+		}
 	}
-	if (!audio_device)
-		open_default_audio_device();
 }
 
 static void service_audio_device(void)
@@ -1015,6 +1031,7 @@ bool mixer_fini(void)
 	nr_mixers = 0;
 	atomic_store(&retry_device, false);
 	atomic_store(&remove_device, false);
+	atomic_store(&last_auto_retry_ms, 0);
 	audio_metadata_reset();
 	if (!audio_device_thread) {
 		SDL_DestroyMutex(audio_mutex);
@@ -1035,6 +1052,12 @@ bool alicehub_ios_finish_audio_shutdown(void)
 	audio_mutex = NULL;
 	SDL_Quit();
 	return true;
+}
+#else
+void mixer_retry_audio_device(void)
+{
+	if (master && !audio_device && !app_backgrounded)
+		open_default_audio_device();
 }
 #endif
 
@@ -1161,6 +1184,7 @@ void mixer_init(void)
 	audio_clock_thread = SDL_CreateThread(audio_clock_main, "mixer-clock", NULL);
 	if (!audio_clock_thread)
 		ERROR("SDL_CreateThread(mixer-clock): %s", SDL_GetError());
+	atomic_store(&last_auto_retry_ms, 0);
 	atomic_store(&retry_device, true);
 	atomic_store(&audio_device_stopped, false);
 	audio_device_thread = SDL_CreateThread(audio_device_main, "mixer-device", NULL);

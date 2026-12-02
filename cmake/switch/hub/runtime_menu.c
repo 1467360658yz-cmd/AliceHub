@@ -194,10 +194,17 @@ static MenuInput read_input(bool capture_input)
 }
 #endif
 
-static int SDLCALL keep_engine_event(void *unused, SDL_Event *event)
+static int SDLCALL keep_engine_event(void *userdata, SDL_Event *event)
 {
-    (void)unused;
+    bool *window_dirty = (bool *)userdata;
     Uint32 type = event->type;
+    if (window_dirty && type == SDL_WINDOWEVENT) {
+        Uint8 we = event->window.event;
+        if (we == SDL_WINDOWEVENT_EXPOSED || we == SDL_WINDOWEVENT_RESIZED ||
+            we == SDL_WINDOWEVENT_SIZE_CHANGED || we == SDL_WINDOWEVENT_RESTORED) {
+            *window_dirty = true;
+        }
+    }
     return !((type >= SDL_KEYDOWN && type <= SDL_MOUSEWHEEL) ||
              (type >= SDL_JOYAXISMOTION && type <= SDL_JOYBUTTONUP) ||
              (type >= SDL_CONTROLLERAXISMOTION && type <= SDL_CONTROLLERBUTTONUP) ||
@@ -340,7 +347,27 @@ bool switch_menu_present_sdl(SDL_Renderer *renderer, SDL_Surface *panel)
     SDL_Texture *texture = SDL_CreateTextureFromSurface(renderer, panel);
     if (!texture)
         return false;
-    bool ok = SDL_RenderCopy(renderer, texture, NULL, NULL) == 0;
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+    SDL_RenderClear(renderer);
+    int out_w = 0, out_h = 0;
+    SDL_RenderGetLogicalSize(renderer, &out_w, &out_h);
+    if (out_w <= 0 || out_h <= 0)
+        SDL_GetRendererOutputSize(renderer, &out_w, &out_h);
+    SDL_Rect dst;
+    const SDL_Rect *dst_ptr = NULL;
+    if (out_w > 0 && out_h > 0 && panel->w > 0 && panel->h > 0) {
+        if ((long long)panel->w * out_h > (long long)panel->h * out_w) {
+            dst.w = out_w;
+            dst.h = (int)((long long)panel->h * out_w / panel->w);
+        } else {
+            dst.h = out_h;
+            dst.w = (int)((long long)panel->w * out_h / panel->h);
+        }
+        dst.x = (out_w - dst.w) / 2;
+        dst.y = (out_h - dst.h) / 2;
+        dst_ptr = &dst;
+    }
+    bool ok = SDL_RenderCopy(renderer, texture, NULL, dst_ptr) == 0;
     if (ok)
         SDL_RenderPresent(renderer);
     SDL_DestroyTexture(texture);
@@ -447,7 +474,10 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
         }
         SDL_Delay(16);
         SDL_PumpEvents();
-        SDL_FilterEvents(keep_engine_event, NULL);
+        bool window_dirty = false;
+        SDL_FilterEvents(keep_engine_event, &window_dirty);
+        if (window_dirty && !closing)
+            dirty = true;
         input = read_input(true);
         if (switch_menu_lifecycle_pending())
             break;

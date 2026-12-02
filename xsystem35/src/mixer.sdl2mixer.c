@@ -46,15 +46,35 @@ struct mixer_music {
 
 static int output_rate = SAMPLE_RATE;
 static mixer_music *current_music;
+static int current_music_loops;
+static bool current_music_paused;
+static bool resume_music_on_reopen;
+static int saved_num_channels;
+static int saved_buffer_size;
+static bool mixer_initialized;
+static bool mixer_paused;
+
+static bool mixer_reopen_device(void);
 
 static int to_mix_volume(float gain) {
 	return (int)(gain * MIX_MAX_VOLUME + 0.5f);
 }
 
 bool mixer_init(int num_channels, int buffer_size) {
+	saved_num_channels = 0;
+	saved_buffer_size = 0;
+	mixer_initialized = false;
+	mixer_paused = false;
+	current_music = NULL;
+	current_music_loops = 0;
+	current_music_paused = false;
+	resume_music_on_reopen = false;
 	Mix_Init(MIX_INIT_MP3 | MIX_INIT_OGG);
 	if (Mix_OpenAudioDevice(SAMPLE_RATE, AUDIO_S16LSB, 2, buffer_size, NULL, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE) < 0)
 		return false;
+	saved_num_channels = num_channels;
+	saved_buffer_size = buffer_size;
+	mixer_initialized = true;
 	Mix_QuerySpec(&output_rate, NULL, NULL);
 	Mix_AllocateChannels(num_channels);
 #if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_LINUX)
@@ -65,6 +85,13 @@ bool mixer_init(int num_channels, int buffer_size) {
 }
 
 void mixer_quit(void) {
+	mixer_initialized = false;
+	mixer_paused = false;
+	saved_num_channels = 0;
+	current_music = NULL;
+	current_music_loops = 0;
+	current_music_paused = false;
+	resume_music_on_reopen = false;
 	Mix_CloseAudio();
 	Mix_Quit();
 }
@@ -173,37 +200,52 @@ mixer_music *mixer_music_load_file(const char *path) {
 }
 
 void mixer_music_free(mixer_music *music) {
-	if (music == current_music)
+	if (music == current_music) {
 		current_music = NULL;
+		current_music_loops = 0;
+		current_music_paused = false;
+		resume_music_on_reopen = false;
+	}
 	Mix_FreeMusic(music->mus);
 	free(music);
 }
 
 bool mixer_music_play(mixer_music *music, int play_count, int fade_in_ms) {
+	if (!mixer_initialized && saved_num_channels > 0 && !mixer_paused)
+		mixer_reopen_device();
 	if (Mix_FadeInMusic(music->mus, play_count, fade_in_ms) != 0)
 		return false;
 	current_music = music;
+	current_music_loops = play_count;
+	current_music_paused = false;
+	resume_music_on_reopen = false;
 	Mix_VolumeMusic(to_mix_volume(music->gain));
 	return true;
 }
 
 void mixer_music_fade_out(mixer_music *music, int ms) {
-	if (music == current_music)
+	if (music == current_music) {
+		resume_music_on_reopen = false;
 		Mix_FadeOutMusic(ms);
+	}
 }
 
 void mixer_music_pause(mixer_music *music) {
-	if (music == current_music)
+	if (music == current_music) {
+		current_music_paused = true;
 		Mix_PauseMusic();
+	}
 }
 
 void mixer_music_resume(mixer_music *music) {
-	if (music == current_music)
+	if (music == current_music) {
+		current_music_paused = false;
 		Mix_ResumeMusic();
+	}
 }
 
 bool mixer_music_playing(mixer_music *music) {
-	return music == current_music && Mix_PlayingMusic();
+	return music == current_music && (Mix_PlayingMusic() || resume_music_on_reopen);
 }
 
 void mixer_music_set_gain(mixer_music *music, float gain) {
@@ -212,7 +254,35 @@ void mixer_music_set_gain(mixer_music *music, float gain) {
 		Mix_VolumeMusic(to_mix_volume(gain));
 }
 
+static bool mixer_reopen_device(void) {
+	if (mixer_initialized || saved_num_channels <= 0)
+		return mixer_initialized;
+	int rate = output_rate > 0 ? output_rate : SAMPLE_RATE;
+	if (Mix_OpenAudioDevice(rate, AUDIO_S16LSB, 2, saved_buffer_size, NULL, 0) < 0)
+		return false;
+	mixer_initialized = true;
+	Mix_AllocateChannels(saved_num_channels);
+#if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_LINUX)
+	extern void midi_tsf_audio_ready(void);
+	midi_tsf_audio_ready();
+#endif
+	if (resume_music_on_reopen && current_music) {
+		resume_music_on_reopen = false;
+		if (Mix_PlayMusic(current_music->mus, current_music_loops) == 0) {
+			Mix_VolumeMusic(to_mix_volume(current_music->gain));
+			if (current_music_paused)
+				Mix_PauseMusic();
+		}
+	}
+	if (mixer_paused)
+		mixer_pause_all(true);
+	return true;
+}
+
 void mixer_pause_all(bool paused) {
+	mixer_paused = paused;
+	if (!paused && !mixer_initialized && saved_num_channels > 0)
+		mixer_reopen_device();
 #if defined(ALICEHUB_IOS) || defined(__SWITCH__) || defined(ALICEHUB_LINUX)
 	extern void midi_tsf_pause_all(bool paused);
 	midi_tsf_pause_all(paused);
@@ -222,6 +292,27 @@ void mixer_pause_all(bool paused) {
 		Mix_PauseMusic();
 	} else {
 		Mix_Resume(-1);
-		Mix_ResumeMusic();
+		if (!current_music_paused)
+			Mix_ResumeMusic();
 	}
+#if SDL_MIXER_VERSION_ATLEAST(2, 8, 0)
+	if (mixer_initialized)
+		Mix_PauseAudio(paused ? 1 : 0);
+#endif
+}
+
+void mixer_handle_device_removed(void) {
+	if (!mixer_initialized || saved_num_channels <= 0)
+		return;
+	if (current_music && Mix_PlayingMusic())
+		resume_music_on_reopen = true;
+	mixer_initialized = false;
+	Mix_CloseAudio();
+	if (!mixer_paused)
+		mixer_reopen_device();
+}
+
+void mixer_retry_audio_device(void) {
+	if (!mixer_initialized && saved_num_channels > 0 && !mixer_paused)
+		mixer_reopen_device();
 }

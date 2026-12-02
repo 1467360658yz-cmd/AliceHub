@@ -248,6 +248,9 @@ int sync_mapped_file(mmap_t *m) {
 		}
 		written += (size_t)ret;
 	}
+#ifndef _WIN32
+	fsync(m->fd);
+#endif
 	return 0;
 #endif
 }

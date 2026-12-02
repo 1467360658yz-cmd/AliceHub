@@ -3162,10 +3162,12 @@ static void on_app_will_enter_background(bool *returned_foreground)
 	release_long_touch_ctrl();
 	reset_gamepad_transient_state();
 	reset_movie_hold_state();
+	movie_on_background(true);
 	mixer_set_app_backgrounded(true);
-	if (!gfx_android_consume_lifecycle_event(SDL_APP_WILLENTERBACKGROUND))
+	if (!gfx_android_consume_lifecycle_event(SDL_APP_WILLENTERBACKGROUND)) {
 		gfx_android_on_background();
-	savedata_flush_on_background();
+		savedata_flush_on_background();
+	}
 }
 
 static void on_app_did_enter_foreground(bool *returned_foreground)
@@ -3173,7 +3175,9 @@ static void on_app_did_enter_foreground(bool *returned_foreground)
 	if (returned_foreground)
 		*returned_foreground = true;
 	gfx_trace_resume("app.foreground");
+	movie_on_background(false);
 	mixer_set_app_backgrounded(false);
+	mixer_retry_audio_device();
 	if (!gfx_android_consume_lifecycle_event(SDL_APP_DIDENTERFOREGROUND))
 		gfx_android_on_foreground();
 }
@@ -3221,6 +3225,7 @@ static void handle_window_event(SDL_Event *e, bool *did_swap, bool *returned_for
 		keyboard_focus = true;
 		mixer_set_app_backgrounded(false);
 		mixer_set_window_focus(true);
+		mixer_retry_audio_device();
 		if (returned_foreground)
 			*returned_foreground = true;
 		gfx_android_on_foreground();
@@ -3247,6 +3252,10 @@ static void handle_window_event(SDL_Event *e, bool *did_swap, bool *returned_for
 		break;
 	case SDL_WINDOWEVENT_SIZE_CHANGED:
 		gfx_update_screen_scale();
+		if (has_synthetic_mouse_pos && gamepad_cursor_active && sdl.viewport.w > 0 && sdl.viewport.h > 0) {
+			synthetic_mouse_x = sdl.viewport.x + (int)(gamepad_cursor_norm_x * max(1, sdl.viewport.w - 1));
+			synthetic_mouse_y = sdl.viewport.y + (int)(gamepad_cursor_norm_y * max(1, sdl.viewport.h - 1));
+		}
 		gfx_reset_frame_pacer();
 		gfx_swap();
 		if (did_swap)
@@ -3570,7 +3579,7 @@ void handle_events(void)
 			gfx_restore_window();
 			did_swap = true;
 			break;
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(__ANDROID__)
 		case SDL_AUDIODEVICEADDED:
 			if (!e.adevice.iscapture)
 				mixer_retry_audio_device();

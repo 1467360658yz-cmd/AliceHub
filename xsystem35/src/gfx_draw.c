@@ -97,6 +97,12 @@ void gfx_requestRedraw(void) {
 	gfx_dirty = true;
 }
 
+void gfx_resetDrawState(void) {
+	redraw_handler = NULL;
+	redraw_handler_arg = NULL;
+	gfx_dirty = false;
+}
+
 /* off-screen の指定領域を Main Window へ転送 */
 void gfx_updateArea(SDL_Rect *rect, SDL_Point *dst) {
 	SDL_Rect sw = {0, 0, main_surface->w, main_surface->h};

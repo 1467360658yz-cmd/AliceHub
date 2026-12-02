@@ -208,9 +208,11 @@ private struct ReportShareSheet: UIViewControllerRepresentable {
 struct HubManualView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var browser: ManualBrowser
+    private let onDismiss: (() -> Void)?
 
-    init(manual: HubToolFiles.Manual) {
+    init(manual: HubToolFiles.Manual, onDismiss: (() -> Void)? = nil) {
         _browser = StateObject(wrappedValue: ManualBrowser(manual: manual))
+        self.onDismiss = onDismiss
     }
 
     var body: some View {
@@ -227,7 +229,11 @@ struct HubManualView: View {
                         Button { browser.goBack() } label: { Label("上一页", systemImage: "chevron.backward") }
                             .disabled(!browser.canGoBack)
                     }
-                    ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") {
+                            if let onDismiss { onDismiss() } else { dismiss() }
+                        }
+                    }
                 }
                 .task { await browser.load() }
         }.navigationViewStyle(.stack).modifier(HubAppearanceModifier())

@@ -476,6 +476,8 @@ void parts_add_cp_op(struct parts_construction_process *c, struct parts_cp_op *o
 bool parts_clear_construction_process(struct parts_construction_process *c) { (void)c; return true; }
 bool parts_build_construction_process(struct parts *p, struct parts_construction_process *c) { (void)p;(void)c; return true; }
 void parts_flat_cache_clear(void) {}
+void parts_flat_set_idle_limit(int max_idle) { (void)max_idle; }
+bool parts_flat_is_origin_centered(const struct parts_flat *f) { (void)f; return false; }
 void parts_flat_free(struct parts_flat *f) { (void)f; }
 bool parts_flat_load(struct parts *p, struct parts_flat *f, struct string *n) { (void)p;(void)f;(void)n; return false; }
 bool parts_flat_update(struct parts_flat *f, int t) { (void)f;(void)t; return false; }
@@ -492,6 +494,8 @@ bool parts_flash_load(struct parts *p, struct parts_flash *f, struct string *n) 
 bool parts_flash_seek(struct parts_flash *f, int fr) { (void)f;(void)fr; return false; }
 bool parts_flash_update(struct parts_flash *f, int t) { (void)f;(void)t; return false; }
 void parts_text_free(struct parts_text *t) { (void)t; }
+void parts_text_set_cache_limit(int max_entries) { (void)max_entries; }
+void parts_text_flush_idle_glyphs(void) {}
 void parts_text_append(struct parts *p, struct parts_text *t, struct string *s) { (void)p;(void)t;(void)s; }
 struct string *parts_text_line_get(struct parts_text_line *l) { (void)l; return string_ref(&EMPTY_STRING); }
 void parts_text_rerender_all(struct parts *p, struct parts_text *t) { (void)p;(void)t; }

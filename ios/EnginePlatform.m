@@ -1,3 +1,4 @@
+#import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
 #import <OpenGLES/ES3/gl.h>
 #include <SDL_syswm.h>
@@ -53,6 +54,8 @@ static void (*background_hook)(SDL_bool);
 static __weak UIWindow *launcher_window;
 static id inactive_observer;
 static id active_observer;
+static id audio_interrupt_observer;
+static id audio_route_observer;
 
 void alicehub_ios_begin_game(void)
 {
@@ -71,7 +74,11 @@ void alicehub_ios_end_game(void)
         [notifications removeObserver:inactive_observer];
     if (active_observer)
         [notifications removeObserver:active_observer];
-    inactive_observer = active_observer = nil;
+    if (audio_interrupt_observer)
+        [notifications removeObserver:audio_interrupt_observer];
+    if (audio_route_observer)
+        [notifications removeObserver:audio_route_observer];
+    inactive_observer = active_observer = audio_interrupt_observer = audio_route_observer = nil;
     background_hook = NULL;
     alicehub_ios_set_gamepad_callbacks(NULL, NULL, NULL);
     game_window.hidden = YES;
@@ -136,6 +143,21 @@ static SDL_SysWMinfo window_info(SDL_Window *window)
     return info;
 }
 
+static void clamp_modifier_button(UIView *view)
+{
+    UIView *button = [view viewWithTag:0x4D4F44];
+    if (!button || !view)
+        return;
+    CGRect bounds = UIEdgeInsetsInsetRect(view.bounds, view.safeAreaInsets);
+    CGFloat half_w = button.bounds.size.width / 2;
+    CGFloat half_h = button.bounds.size.height / 2;
+    if (CGRectGetWidth(bounds) <= button.bounds.size.width || CGRectGetHeight(bounds) <= button.bounds.size.height)
+        return;
+    button.center = CGPointMake(
+        MIN(MAX(button.center.x, CGRectGetMinX(bounds) + half_w), CGRectGetMaxX(bounds) - half_w),
+        MIN(MAX(button.center.y, CGRectGetMinY(bounds) + half_h), CGRectGetMaxY(bounds) - half_h));
+}
+
 static void add_modifier_button(UIViewController *root)
 {
     UIView *view = root.view;
@@ -156,9 +178,12 @@ static void add_modifier_button(UIViewController *root)
     [pan addTarget:button action:@selector(alicehub_dragModifierButton:)];
     [button addGestureRecognizer:pan];
     [view addSubview:button];
+    __weak UIView *weakView = view;
     dispatch_async(dispatch_get_main_queue(), ^{
-        UIEdgeInsets safe = view.safeAreaInsets;
-        button.frame = CGRectOffset(button.frame, safe.left, MAX(safe.top - 48, 0));
+        clamp_modifier_button(weakView);
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        clamp_modifier_button(weakView);
     });
 }
 
@@ -233,11 +258,30 @@ void alicehub_ios_prepare_window(SDL_Window *window)
                     }
                     [win.rootViewController.view setNeedsLayout];
                     [win.rootViewController.view layoutIfNeeded];
+                    clamp_modifier_button(win.rootViewController.view);
                 }
                 if (background_hook)
                     background_hook(SDL_FALSE);
                 else {
                     mixer_set_app_backgrounded(false);
+                    mixer_retry_audio_device();
+                }
+            }];
+    }
+    if (!audio_interrupt_observer) {
+        audio_interrupt_observer = [NSNotificationCenter.defaultCenter addObserverForName:AVAudioSessionInterruptionNotification
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *notification) {
+                NSNumber *type = notification.userInfo[AVAudioSessionInterruptionTypeKey];
+                if (type && type.unsignedIntegerValue == AVAudioSessionInterruptionTypeEnded && !background_hook) {
+                    mixer_retry_audio_device();
+                }
+            }];
+    }
+    if (!audio_route_observer) {
+        audio_route_observer = [NSNotificationCenter.defaultCenter addObserverForName:AVAudioSessionRouteChangeNotification
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *notification) {
+                (void)notification;
+                if (!background_hook) {
                     mixer_retry_audio_device();
                 }
             }];

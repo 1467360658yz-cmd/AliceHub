@@ -557,11 +557,21 @@ void gfx_release_context_backup(void)
 	has_backup_main_surface = false;
 }
 
-static bool snapshot_texture_pixels(GLuint handle, int w, int h, GLenum internal_format, bool rgb_only, struct backup_tex_entry *out)
+static size_t snapshot_texture_bytes(int w, int h, GLenum internal_format)
+{
+	size_t bpp = (internal_format == GL_RGB) ? 3u : 4u;
+	return (size_t)w * (size_t)h * bpp;
+}
+
+static bool snapshot_texture_pixels(GLuint handle, int w, int h, GLenum internal_format, bool rgb_only,
+		size_t *budget_remaining, struct backup_tex_entry *out)
 {
 	if (!handle || w <= 0 || h <= 0 || !glIsTexture(handle))
 		return false;
 	if ((size_t)w > (size_t)SIZE_MAX / (size_t)h / 4)
+		return false;
+	size_t final_bytes = snapshot_texture_bytes(w, h, internal_format);
+	if (budget_remaining && final_bytes > *budget_remaining)
 		return false;
 
 	GLint min_filter = GL_LINEAR;
@@ -581,7 +591,9 @@ static bool snapshot_texture_pixels(GLuint handle, int w, int h, GLenum internal
 	}
 
 	size_t n = (size_t)w * (size_t)h;
-	uint8_t *rgba = xmalloc(n * 4);
+	uint8_t *rgba = malloc(n * 4);
+	if (!rgba)
+		return false;
 	while (glGetError() != GL_NO_ERROR) {}
 	glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
 	if (glGetError() != GL_NO_ERROR) {
@@ -597,7 +609,13 @@ static bool snapshot_texture_pixels(GLuint handle, int w, int h, GLenum internal
 			pixels[i * 3 + 1] = rgba[i * 4 + 1];
 			pixels[i * 3 + 2] = rgba[i * 4 + 2];
 		}
+		uint8_t *shrunk = realloc(pixels, n * 3);
+		if (shrunk)
+			pixels = shrunk;
 	}
+
+	if (budget_remaining)
+		*budget_remaining -= final_bytes;
 
 	*out = (struct backup_tex_entry){
 		.old_handle = handle,
@@ -650,19 +668,27 @@ void gfx_prepare_context_backup(void)
 	if (main_surface.handle) {
 		has_backup_main_surface = snapshot_texture_pixels(
 			main_surface.handle, main_surface.w, main_surface.h,
-			gfx_rgb_texture_format(), true, &backup_main_surface);
+			gfx_rgb_texture_format(), true, NULL, &backup_main_surface);
 	}
 
-	for (size_t i = 0; i < live_tex_cap; i++) {
+	/* Cap auxiliary texture snapshots so backgrounding never causes OOM aborts on mobile. */
+	size_t backup_budget = 64u * 1024u * 1024u;
+	for (size_t i = 0; i < live_tex_cap && backup_budget > 0; i++) {
 		struct tracked_tex_entry *e = &live_tex_table[i];
 		if (e->state != 1 || e->skip_backup || !e->handle || e->handle == main_surface.handle)
 			continue;
 		struct backup_tex_entry snap;
-		if (!snapshot_texture_pixels(e->handle, e->w, e->h, e->internal_format, e->rgb_only, &snap))
+		if (!snapshot_texture_pixels(e->handle, e->w, e->h, e->internal_format, e->rgb_only,
+				&backup_budget, &snap))
 			continue;
 		if (backup_tex_count == backup_tex_cap) {
 			size_t ncap = backup_tex_cap ? backup_tex_cap * 2 : 64;
-			backup_tex_list = xrealloc(backup_tex_list, ncap * sizeof(*backup_tex_list));
+			struct backup_tex_entry *nlist = realloc(backup_tex_list, ncap * sizeof(*backup_tex_list));
+			if (!nlist) {
+				free(snap.pixels);
+				break;
+			}
+			backup_tex_list = nlist;
 			backup_tex_cap = ncap;
 		}
 		backup_tex_list[backup_tex_count++] = snap;
@@ -1210,7 +1236,7 @@ void gfx_trace_resume(const char *phase)
  */
 static void init_window_size(void)
 {
-#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS)
+#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__)
 	int display_id = SDL_GetWindowDisplayIndex(sdl.window);
 	if (display_id < 0)
 		return;
@@ -1316,6 +1342,8 @@ int gfx_init(void)
 	uint32_t window_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE;
 #ifdef ALICEHUB_IOS
 	window_flags |= SDL_WINDOW_FULLSCREEN | SDL_WINDOW_ALLOW_HIGHDPI;
+#elif defined(__SWITCH__)
+	window_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
 #endif
 	gfx_create_window_and_context(window_flags);
 #ifdef ALICEHUB_IOS
@@ -1363,6 +1391,9 @@ void sengoku_rance_font_end_session(void);
 void movie_end_session(void);
 void system_service_end_session(void);
 #endif
+
+static int viewport_last_display_w = 0, viewport_last_display_h = 0;
+static int viewport_last_logical_w = 0, viewport_last_logical_h = 0;
 
 void gfx_fini(void)
 {
@@ -1428,6 +1459,12 @@ close_sdl:
 	memset(&default_shader, 0, sizeof(default_shader));
 	memset(&main_surface, 0, sizeof(main_surface));
 	view = &main_surface;
+	clear_color = (SDL_Color){ 0, 0, 0, 255 };
+	viewport_last_display_w = 0;
+	viewport_last_display_h = 0;
+	viewport_last_logical_w = 0;
+	viewport_last_logical_h = 0;
+	gfx_set_view_offset(0, 0);
 	gfx_initialized = false;
 	gfx_ctx_gen++;
 	frame_presented_for_update_view = false;
@@ -1494,23 +1531,34 @@ void gfx_set_window_logical_size(int w, int h)
 	sdl.h = h;
 	world_view_transform[0][0] = 2.0 / w;
 	world_view_transform[1][1] = 2.0 / h;
+	viewport_last_display_w = 0;
+	viewport_last_display_h = 0;
 	gfx_update_screen_scale();
 	main_surface_init(w, h);
 }
 
 bool gfx_set_fullscreen(bool enable)
 {
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__)
+	(void)enable;
+	return true;
+#else
 	uint32_t flags = enable ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0;
 	if (SDL_SetWindowFullscreen(sdl.window, flags) < 0) {
 		WARNING("Failed to set fullscreen mode: %s", SDL_GetError());
 		return false;
 	}
 	return true;
+#endif
 }
 
 bool gfx_is_fullscreen(void)
 {
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(__SWITCH__)
+	return true;
+#else
 	return SDL_GetWindowFlags(sdl.window) & SDL_WINDOW_FULLSCREEN_DESKTOP;
+#endif
 }
 
 void gfx_toggle_fullscreen(void)
@@ -1648,7 +1696,9 @@ void gfx_android_delay(Uint32 ms)
 			for (int i = 0; i < n; i++) {
 				if (evs[i].type == SDL_APP_WILLENTERBACKGROUND) {
 					if (will_idx >= s_delay_will_bg_handled) {
+						extern void savedata_flush_on_background(void);
 						gfx_android_on_background();
+						savedata_flush_on_background();
 						s_delay_will_bg_handled = will_idx + 1;
 					}
 					will_idx++;
@@ -1775,8 +1825,6 @@ static bool is_app_in_background(void)
 
 static void gfx_refresh_viewport_if_needed(void)
 {
-	static int last_display_w = 0, last_display_h = 0;
-	static int last_logical_w = 0, last_logical_h = 0;
 	if (!sdl.window)
 		return;
 	int display_w = 0, display_h = 0;
@@ -1788,14 +1836,14 @@ static void gfx_refresh_viewport_if_needed(void)
 	if (display_w <= 0 || display_h <= 0 || sdl.w <= 0 || sdl.h <= 0)
 		return;
 	if (sdl.viewport.w <= 0 || sdl.viewport.h <= 0 ||
-			display_w != last_display_w || display_h != last_display_h ||
-			sdl.w != last_logical_w || sdl.h != last_logical_h) {
+			display_w != viewport_last_display_w || display_h != viewport_last_display_h ||
+			sdl.w != viewport_last_logical_w || sdl.h != viewport_last_logical_h) {
 		gfx_update_screen_scale();
 		if (sdl.viewport.w > 0 && sdl.viewport.h > 0) {
-			last_display_w = display_w;
-			last_display_h = display_h;
-			last_logical_w = sdl.w;
-			last_logical_h = sdl.h;
+			viewport_last_display_w = display_w;
+			viewport_last_display_h = display_h;
+			viewport_last_logical_w = sdl.w;
+			viewport_last_logical_h = sdl.h;
 		}
 	}
 }

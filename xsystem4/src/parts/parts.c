@@ -498,6 +498,8 @@ static void parts_cg_asset_unref(struct parts_cg_asset *asset)
 	}
 }
 
+static void parts_cg_async_set_ready_budget(size_t max_bytes, int max_count);
+
 void parts_configure_switch_memory_budgets(bool applet_mode)
 {
 	parts_cg_idle_vram_budget = applet_mode ? (16u * 1024u * 1024u) : (48u * 1024u * 1024u);
@@ -506,6 +508,11 @@ void parts_configure_switch_memory_budgets(bool applet_mode)
 	parts_cproc_set_cache_budget(
 		applet_mode ? (8u * 1024u * 1024u) : (16u * 1024u * 1024u),
 		applet_mode ? 16 : 32);
+	parts_flat_set_idle_limit(applet_mode ? 4 : 16);
+	parts_text_set_cache_limit(applet_mode ? 512 : 1024);
+	parts_cg_async_set_ready_budget(
+		applet_mode ? (8u * 1024u * 1024u) : (16u * 1024u * 1024u),
+		applet_mode ? 6 : 16);
 }
 
 static struct parts_cg_asset *parts_cg_asset_find_by_name(const char *name)
@@ -805,11 +812,23 @@ struct parts_cg_async_job {
 	int alpha_w, alpha_h;
 	bool alpha_mask_built;
 	bool sync_claimed;
+	size_t decoded_bytes;
 	struct parts_cg_async_target *targets;
 	struct parts_cg_async_target *targets_tail;
 	TAILQ_ENTRY(parts_cg_async_job) queue_entry;
 	struct parts_cg_async_job *hash_next;
 };
+
+#ifdef __SWITCH__
+#define PARTS_CG_ASYNC_DEFAULT_READY_BYTES (16u * 1024u * 1024u)
+#define PARTS_CG_ASYNC_DEFAULT_READY_COUNT 16
+#elif defined(__ANDROID__) || defined(ALICEHUB_IOS)
+#define PARTS_CG_ASYNC_DEFAULT_READY_BYTES (24u * 1024u * 1024u)
+#define PARTS_CG_ASYNC_DEFAULT_READY_COUNT 24
+#else
+#define PARTS_CG_ASYNC_DEFAULT_READY_BYTES (64u * 1024u * 1024u)
+#define PARTS_CG_ASYNC_DEFAULT_READY_COUNT 32
+#endif
 
 static struct {
 	SDL_mutex *mutex;
@@ -822,10 +841,42 @@ static struct {
 	int nr_queued;
 	int nr_decoding;
 	int nr_ready;
+	size_t ready_bytes;
+	size_t max_ready_bytes;
+	int max_ready_count;
 	TAILQ_HEAD(, parts_cg_async_job) pending_q;
 	TAILQ_HEAD(, parts_cg_async_job) ready_q;
 	struct parts_cg_async_job *active_buckets[PARTS_CG_ASYNC_BUCKETS];
-} cg_async;
+} cg_async = {
+	.max_ready_bytes = PARTS_CG_ASYNC_DEFAULT_READY_BYTES,
+	.max_ready_count = PARTS_CG_ASYNC_DEFAULT_READY_COUNT,
+};
+
+static size_t parts_cg_async_job_bytes(const struct cg *cg, int alpha_w, int alpha_h, bool alpha_built)
+{
+	size_t bytes = 0;
+	if (cg && cg->metrics.w > 0 && cg->metrics.h > 0)
+		bytes += (size_t)cg->metrics.w * (size_t)cg->metrics.h * 4u;
+	if (alpha_built && alpha_w > 0 && alpha_h > 0)
+		bytes += (((size_t)alpha_w * (size_t)alpha_h) + 7u) / 8u;
+	return bytes;
+}
+
+static void parts_cg_async_set_ready_budget(size_t max_bytes, int max_count)
+{
+	if (max_count < 1)
+		max_count = 1;
+	if (cg_async.initialized && cg_async.mutex) {
+		SDL_LockMutex(cg_async.mutex);
+		cg_async.max_ready_bytes = max_bytes;
+		cg_async.max_ready_count = max_count;
+		SDL_CondBroadcast(cg_async.work_cond);
+		SDL_UnlockMutex(cg_async.mutex);
+	} else {
+		cg_async.max_ready_bytes = max_bytes;
+		cg_async.max_ready_count = max_count;
+	}
+}
 
 static void parts_cg_attach_asset(struct parts *parts, struct parts_cg *parts_cg,
 		struct parts_cg_asset *asset, struct string *name);
@@ -881,7 +932,11 @@ static int parts_cg_worker_main(void *unused)
 	(void)unused;
 	SDL_LockMutex(cg_async.mutex);
 	for (;;) {
-		while (!cg_async.shutdown && TAILQ_EMPTY(&cg_async.pending_q)) {
+		while (!cg_async.shutdown &&
+				(TAILQ_EMPTY(&cg_async.pending_q) ||
+				 (cg_async.nr_ready > 0 &&
+				  (cg_async.nr_ready >= cg_async.max_ready_count ||
+				   (cg_async.max_ready_bytes > 0 && cg_async.ready_bytes >= cg_async.max_ready_bytes))))) {
 			SDL_CondWait(cg_async.work_cond, cg_async.mutex);
 		}
 		if (cg_async.shutdown)
@@ -904,6 +959,7 @@ static int parts_cg_worker_main(void *unused)
 					cg->metrics.has_alpha, &alpha_mask, &alpha_w, &alpha_h);
 			alpha_built = true;
 		}
+		size_t decoded_bytes = parts_cg_async_job_bytes(cg, alpha_w, alpha_h, alpha_built);
 
 		SDL_LockMutex(cg_async.mutex);
 		job->cg = cg;
@@ -912,11 +968,13 @@ static int parts_cg_worker_main(void *unused)
 		job->alpha_w = alpha_w;
 		job->alpha_h = alpha_h;
 		job->alpha_mask_built = alpha_built;
+		job->decoded_bytes = decoded_bytes;
 		job->state = CG_JOB_DONE;
 		cg_async.nr_decoding--;
 		if (!job->sync_claimed) {
 			TAILQ_INSERT_TAIL(&cg_async.ready_q, job, queue_entry);
 			cg_async.nr_ready++;
+			cg_async.ready_bytes += decoded_bytes;
 		}
 		SDL_CondBroadcast(cg_async.done_cond);
 	}
@@ -947,6 +1005,11 @@ static bool parts_cg_async_ensure_started(void)
 	cg_async.nr_queued = 0;
 	cg_async.nr_decoding = 0;
 	cg_async.nr_ready = 0;
+	cg_async.ready_bytes = 0;
+	if (!cg_async.max_ready_count)
+		cg_async.max_ready_count = PARTS_CG_ASYNC_DEFAULT_READY_COUNT;
+	if (!cg_async.max_ready_bytes)
+		cg_async.max_ready_bytes = PARTS_CG_ASYNC_DEFAULT_READY_BYTES;
 
 	int cpus = SDL_GetCPUCount();
 	int n = cpus / 2;
@@ -1005,6 +1068,7 @@ static void parts_cg_async_shutdown(void)
 	cg_async.nr_queued = 0;
 	cg_async.nr_decoding = 0;
 	cg_async.nr_ready = 0;
+	cg_async.ready_bytes = 0;
 
 	SDL_DestroyCond(cg_async.done_cond);
 	SDL_DestroyCond(cg_async.work_cond);
@@ -1120,7 +1184,10 @@ void parts_cg_async_flush_part(int parts_no)
 			struct parts_cg_async_job *job = TAILQ_FIRST(&cg_async.ready_q);
 			TAILQ_REMOVE(&cg_async.ready_q, job, queue_entry);
 			cg_async.nr_ready--;
+			cg_async.ready_bytes = (cg_async.ready_bytes >= job->decoded_bytes)
+				? (cg_async.ready_bytes - job->decoded_bytes) : 0;
 			cg_async_remove_job_locked(job);
+			SDL_CondBroadcast(cg_async.work_cond);
 			SDL_UnlockMutex(cg_async.mutex);
 
 			parts_cg_async_finish_job(job, false);
@@ -1165,7 +1232,10 @@ void parts_cg_async_flush_all(void)
 			struct parts_cg_async_job *job = TAILQ_FIRST(&cg_async.ready_q);
 			TAILQ_REMOVE(&cg_async.ready_q, job, queue_entry);
 			cg_async.nr_ready--;
+			cg_async.ready_bytes = (cg_async.ready_bytes >= job->decoded_bytes)
+				? (cg_async.ready_bytes - job->decoded_bytes) : 0;
 			cg_async_remove_job_locked(job);
+			SDL_CondBroadcast(cg_async.work_cond);
 			SDL_UnlockMutex(cg_async.mutex);
 
 			parts_cg_async_finish_job(job, false);
@@ -1198,7 +1268,10 @@ static void parts_cg_async_drain_ready(int budget_ms)
 		struct parts_cg_async_job *job = TAILQ_FIRST(&cg_async.ready_q);
 		TAILQ_REMOVE(&cg_async.ready_q, job, queue_entry);
 		cg_async.nr_ready--;
+		cg_async.ready_bytes = (cg_async.ready_bytes >= job->decoded_bytes)
+			? (cg_async.ready_bytes - job->decoded_bytes) : 0;
 		cg_async_remove_job_locked(job);
+		SDL_CondBroadcast(cg_async.work_cond);
 		SDL_UnlockMutex(cg_async.mutex);
 
 		parts_cg_async_finish_job(job, false);
@@ -1240,7 +1313,10 @@ static bool parts_cg_async_claim_sync(const char *cg_name, struct parts_cg_asset
 	if (job->state == CG_JOB_DONE) {
 		TAILQ_REMOVE(&cg_async.ready_q, job, queue_entry);
 		cg_async.nr_ready--;
+		cg_async.ready_bytes = (cg_async.ready_bytes >= job->decoded_bytes)
+			? (cg_async.ready_bytes - job->decoded_bytes) : 0;
 		cg_async_remove_job_locked(job);
+		SDL_CondBroadcast(cg_async.work_cond);
 		SDL_UnlockMutex(cg_async.mutex);
 
 		*asset_out = parts_cg_async_finish_job(job, true);
@@ -1285,6 +1361,7 @@ void PE_FlushCGCache(void)
 	parts_cg_cache_clear();
 	parts_cproc_cache_clear();
 	parts_flat_cache_clear();
+	parts_text_flush_idle_glyphs();
 }
 
 static void parts_state_free(struct parts_state *state)

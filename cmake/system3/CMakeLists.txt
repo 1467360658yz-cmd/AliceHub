@@ -840,7 +840,9 @@ alicehub_patch_replace(patched_mako_cpp
 		if (pcm_loops > 0)
 			pcm_loops--;
 	}]=]
-  [=[void mix_pcm(Uint8* out, int len)
+  [=[bool g_audio_paused = false;
+
+void mix_pcm(Uint8* out, int len)
 {
 	while (SDL_AudioStreamAvailable(pcm_stream) < len && !pcm_input_finished) {
 		if (pcm_loops == 0 || pcm_src.empty()) {
@@ -876,6 +878,7 @@ alicehub_patch_replace(patched_mako_cpp
 		SDL_CloseAudioDevice(g_device);
 		g_device = 0;
 	}
+	g_audio_paused = false;
 	SDL_QuitSubSystem(SDL_INIT_AUDIO);]=]
   "MAKO::~MAKO reset g_device")
 alicehub_patch_replace(patched_mako_cpp
@@ -897,10 +900,42 @@ alicehub_patch_replace(patched_mako_cpp
   [=[void MAKO::play_pcm(int page, int loops)
 {
 	stop_pcm();]=]
-  [=[void system3_set_audio_paused(bool paused)
+  [=[static void system3_open_audio_device()
 {
 	if (g_device)
+		return;
+	SDL_AudioSpec want;
+	SDL_zero(want);
+	want.freq = SAMPLE_RATE;
+	want.format = AUDIO_S16SYS;
+	want.channels = 2;
+	want.samples = 2048;
+	want.callback = &audio_callback;
+	g_device = SDL_OpenAudioDevice(nullptr, 0, &want, &g_device_spec, 0);
+	if (g_device)
+		SDL_PauseAudioDevice(g_device, g_audio_paused ? 1 : 0);
+}
+
+void system3_set_audio_paused(bool paused)
+{
+	g_audio_paused = paused;
+	if (g_device)
 		SDL_PauseAudioDevice(g_device, paused ? 1 : 0);
+}
+
+void system3_handle_audio_device_removed(uint32_t dev)
+{
+	if (g_device && dev == static_cast<uint32_t>(g_device)) {
+		SDL_CloseAudioDevice(g_device);
+		g_device = 0;
+		system3_open_audio_device();
+	}
+}
+
+void system3_retry_audio_device()
+{
+	if (!g_device && SDL_WasInit(SDL_INIT_AUDIO))
+		system3_open_audio_device();
 }
 
 void MAKO::play_pcm(int page, int loops)
@@ -2662,7 +2697,7 @@ alicehub_patch_replace(patched_ags_cpp
 alicehub_patch_replace(patched_ags_cpp
   [=[	SDL_SetWindowSize(g_window, window_width, window_height);
 	SDL_RenderSetLogicalSize(g_renderer, window_width, window_height);]=]
-  [=[#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS)
+  [=[#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__)
 	SDL_SetWindowSize(g_window, window_width, window_height);
 #endif
 	SDL_RenderSetLogicalSize(g_renderer, window_width, window_height);]=]
@@ -2946,7 +2981,7 @@ alicehub_patch_replace(patched_ags_cpp
 			SDL_DestroyTexture(scanline_texture);
 			scanline_texture = NULL;
 		}
-#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS)
+#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__)
 		SDL_SetWindowSize(g_window, window_width, window_height);
 #endif
 		SDL_RenderSetLogicalSize(g_renderer, window_width, window_height);
@@ -3068,6 +3103,8 @@ void ags_set_backgrounded(bool backgrounded);
 void ags_request_present();
 void ags_mark_textures_lost();
 void system3_set_audio_paused(bool paused);
+void system3_handle_audio_device_removed(uint32_t dev);
+void system3_retry_audio_device();
 
 struct ActiveTouchFinger {
 	SDL_TouchID touch_id;
@@ -3148,6 +3185,25 @@ void system3_reset_input_state()
 	mousey = 0;
 	wheel = 0;
 	clear_touch_tracking();
+}
+
+extern "C" void alicehub_system3_on_background(bool paused)
+{
+	clear_touch_tracking();
+	ags_set_backgrounded(paused);
+	system3_set_audio_paused(paused);
+	if (paused) {
+		if (g_renderer)
+			SDL_RenderFlush(g_renderer);
+	} else {
+		system3_retry_audio_device();
+		ags_request_present();
+	}
+}
+
+extern "C" void alicehub_system3_retry_audio(void)
+{
+	system3_retry_audio_device();
 }]=]
   "nact_input system3_reset_input_state and orphan-pruning touch tracking")
 alicehub_patch_replace(patched_nact_input
@@ -3170,7 +3226,14 @@ alicehub_patch_replace(patched_nact_input
 		clear_touch_tracking();
 		ags_set_backgrounded(false);
 		system3_set_audio_paused(false);
+		system3_retry_audio_device();
 		ags_request_present();
+	} else if (e.type == SDL_AUDIODEVICEREMOVED) {
+		if (!e.adevice.iscapture)
+			system3_handle_audio_device_removed(e.adevice.which);
+	} else if (e.type == SDL_AUDIODEVICEADDED) {
+		if (!e.adevice.iscapture)
+			system3_retry_audio_device();
 	} else if (e.type == SDL_RENDER_DEVICE_RESET ||
 	           e.type == SDL_RENDER_TARGETS_RESET) {
 		ags_mark_textures_lost();
@@ -3567,7 +3630,7 @@ elseif(ALICEHUB_IOS)
   set(sdlmain_source "${CMAKE_CURRENT_BINARY_DIR}/sdlmain.cpp")
   file(CONFIGURE OUTPUT "${sdlmain_source}" CONTENT "namespace { struct System3IosError {}; }\nvoid system3_reset_input_state();\n${ios_main}" @ONLY)
   set_source_files_properties("${sdlmain_source}" PROPERTIES
-    COMPILE_DEFINITIONS "main=system3_entry;SDL_CreateWindow=alicehub_system3_create_window;SDL_CreateRenderer=alicehub_system3_create_renderer")
+    COMPILE_DEFINITIONS "main=system3_entry;SDL_CreateWindow=alicehub_system3_create_window;SDL_CreateRenderer=alicehub_system3_create_renderer;SDL_DestroyRenderer=alicehub_system3_destroy_renderer")
   target_sources(system3 PRIVATE nact.ios.mm window.ios.m)
   set_target_properties(system3 PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
   set_source_files_properties(nact.ios.mm window.ios.m PROPERTIES COMPILE_OPTIONS -fobjc-arc)
@@ -3638,7 +3701,7 @@ elseif(NINTENDO_SWITCH)
   endforeach()
   string(REPLACE "${startup_begin}" "\tstd::unique_ptr<GameId> game_id_ptr;\n\tswitch_starting = true;\n\ttry {\n\tgame_id_ptr = std::make_unique<GameId>(config);\n\tconst GameId& game_id = *game_id_ptr;" switch_main "${switch_main}")
   string(REPLACE "${startup_end}" "${startup_end}\n\t} catch (const SwitchStartupError&) {\n\t\tswitch_starting = false;\n\t\tg_nact.reset();\n\t\tif (g_renderer) {\n\t\t\tSDL_DestroyRenderer(g_renderer);\n\t\t\tg_renderer = nullptr;\n\t\t}\n\t\tif (g_window) {\n\t\t\tSDL_DestroyWindow(g_window);\n\t\t\tg_window = nullptr;\n\t\t}\n\t\tSDL_Quit();\n\t\tromfsExit();\n\t\treturn 1;\n\t}\n\tswitch_starting = false;\n\tconst GameId& game_id = *game_id_ptr;" switch_main "${switch_main}")
-  string(REPLACE "${fatal_dialog}" "\tif (switch_starting) {\n\t\talicehub_switch_set_launch_error(buf);\n\t\tthrow SwitchStartupError{};\n\t}\n${fatal_dialog}" switch_main "${switch_main}")
+  string(REPLACE "${fatal_dialog}" "\talicehub_switch_set_launch_error(buf);\n\tif (switch_starting) {\n\t\tthrow SwitchStartupError{};\n\t}\n${fatal_dialog}" switch_main "${switch_main}")
   set(sdlmain_source "${CMAKE_CURRENT_BINARY_DIR}/sdlmain.cpp")
   file(CONFIGURE OUTPUT "${sdlmain_source}" CONTENT "#include \"launcher.h\"\nnamespace { struct SwitchStartupError {}; bool switch_starting; }\n${switch_main}" @ONLY)
   set_source_files_properties("${sdlmain_source}" PROPERTIES

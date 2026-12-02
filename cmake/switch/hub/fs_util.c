@@ -324,5 +324,41 @@ bool hub_save_recover(const char *destination)
     int saved = errno;
     closedir(dir);
     errno = saved;
-    return ok;
+    if (!ok)
+        return false;
+
+    /* Promote any interrupted atomic save (<file>.switch-old) if its target is missing. */
+    DIR *dest_dir = opendir(destination);
+    if (dest_dir) {
+        static const char suffix[] = ".switch-old";
+        const size_t suffix_len = sizeof(suffix) - 1;
+        bool recovered = false;
+        for (;;) {
+            struct dirent *entry = readdir(dest_dir);
+            if (!entry)
+                break;
+            size_t len = strlen(entry->d_name);
+            if (len <= suffix_len || strcmp(entry->d_name + len - suffix_len, suffix) != 0)
+                continue;
+            char old_path[TREE_PATH_SIZE], target_path[TREE_PATH_SIZE];
+            char base[HUB_NAME_SIZE];
+            size_t base_len = len - suffix_len;
+            if (base_len >= sizeof(base))
+                continue;
+            memcpy(base, entry->d_name, base_len);
+            base[base_len] = '\0';
+            if (!child_path(old_path, destination, entry->d_name) ||
+                !child_path(target_path, destination, base))
+                continue;
+            struct stat st;
+            if (lstat(target_path, &st) != 0 && errno == ENOENT) {
+                if (rename(old_path, target_path) == 0)
+                    recovered = true;
+            }
+        }
+        closedir(dest_dir);
+        if (recovered)
+            save_flush();
+    }
+    return true;
 }

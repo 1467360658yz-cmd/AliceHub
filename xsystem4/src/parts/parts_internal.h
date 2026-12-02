@@ -949,6 +949,7 @@ bool parts_flash_seek(struct parts_flash *f, int frame);
 // flat.c
 void parts_flat_free(struct parts_flat *f);
 void parts_flat_cache_clear(void);
+void parts_flat_set_idle_limit(int max_idle);
 bool parts_flat_load(struct parts *parts, struct parts_flat *f, struct string *filename);
 bool parts_flat_is_origin_centered(const struct parts_flat *f);
 void parts_flat_recover_widget_skin(struct parts_flat *f, bool suspended);
@@ -1030,6 +1031,8 @@ void parts_update_layout_tree(struct parts *parts);
 struct text_style parts_get_effective_text_style(const struct text_style *src);
 struct text_style parts_get_effective_text_style_pct(const struct text_style *src, int pct);
 void parts_text_rerender_all(struct parts *parts, struct parts_text *t);
+void parts_text_set_cache_limit(int max_entries);
+void parts_text_flush_idle_glyphs(void);
 void parts_widget_rebuild_label(struct parts *parts);
 void parts_scrollbar_hitbox(struct parts *parts, int state, Rectangle *out_hitbox);
 struct parts_context *parts_get_back_scene(void);

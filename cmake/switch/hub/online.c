@@ -29,7 +29,7 @@ static struct {
     pthread_t thread;
     atomic_bool done;
     atomic_int stop;
-    bool live, okay, rollback_failed;
+    bool live, locked, okay, rollback_failed;
     JobKind kind;
     const OnlineGame *game;
     OnlinePlan plan;
@@ -155,12 +155,23 @@ static void *work(void *unused)
     return NULL;
 }
 
+static void join_job(void)
+{
+    if (!job.live)
+        return;
+    pthread_join(job.thread, NULL);
+    job.live = false;
+    if (job.locked) {
+        hub_exit_unlock();
+        job.locked = false;
+    }
+}
+
 static void collect(HubApp *app)
 {
     if (!job.live || !atomic_load(&job.done))
         return;
-    pthread_join(job.thread, NULL);
-    job.live = false;
+    join_job();
     if (job.kind == INSPECT) {
         preview.ready = true;
         preview.okay = job.okay;
@@ -219,6 +230,8 @@ static bool start(HubApp *app, JobKind kind, const OnlineGame *game, const Onlin
     job.kind = kind;
     job.game = game;
     job.plan = plan ? *plan : (OnlinePlan){0};
+    hub_exit_lock();
+    job.locked = true;
     pthread_attr_t attr;
     bool started = false;
     if (pthread_attr_init(&attr) == 0) {
@@ -227,6 +240,10 @@ static bool start(HubApp *app, JobKind kind, const OnlineGame *game, const Onlin
         pthread_attr_destroy(&attr);
     }
     if (!started) {
+        if (job.locked) {
+            hub_exit_unlock();
+            job.locked = false;
+        }
         hub_toast(app, "Could not start the online worker");
         return false;
     }
@@ -252,16 +269,16 @@ static void finish(void)
     hub_lifecycle_unregister(&lifecycle);
     if (job.live) {
         pause_work();
-        pthread_join(job.thread, NULL);
-        job.live = false;
+        join_job();
     }
 }
 
 static void on_lifecycle(bool exiting, void *unused)
 {
-    (void)exiting;
     (void)unused;
     pause_work();
+    if (exiting && job.live)
+        join_job();
 }
 
 static bool save_consent(bool enabled)

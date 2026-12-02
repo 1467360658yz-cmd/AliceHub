@@ -84,5 +84,7 @@ bool mixer_music_playing(mixer_music *music);
 // gain is from 0.0 to 1.0.
 void mixer_music_set_gain(mixer_music *music, float gain);
 void mixer_pause_all(bool paused);
+void mixer_handle_device_removed(void);
+void mixer_retry_audio_device(void);
 
 #endif /* __MIXER_H__ */

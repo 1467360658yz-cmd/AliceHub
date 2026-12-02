@@ -797,6 +797,32 @@ void xsystem35_clear_virtual_inputs(void) {
 	pthread_mutex_unlock(&bridge_lock);
 }
 
+void alicehub_bridge_reset(void) {
+	xsystem35_clear_virtual_inputs();
+	pthread_mutex_lock(&bridge_lock);
+	memset(&android_pad, 0, sizeof(android_pad));
+	cursor_x = -1.0f;
+	cursor_y = -1.0f;
+	cursor_visible = false;
+	pending_cursor_reset = false;
+	pending_cursor_vis = false;
+	last_pump_tick = 0;
+	last_wheel_tick = 0;
+	prev_stick_wheel_dir = 0;
+	ctrl_skip_latched = false;
+	ctrl_skip_applied = false;
+	bridge_ctrl_down = false;
+	pending_ctrl_set = false;
+	pending_ctrl_val = false;
+	memset(bridge_vk_down, 0, sizeof(bridge_vk_down));
+	bridge_mouse_mask = 0;
+	bridge_joy_mask = 0;
+#ifdef ALICEHUB_IOS
+	pending_commands = 0;
+#endif
+	pthread_mutex_unlock(&bridge_lock);
+}
+
 #ifdef ALICEHUB_IOS
 bool xsystem35_save_screenshot(const char *path) {
 	return save_screenshot(path);

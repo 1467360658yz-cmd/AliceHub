@@ -359,14 +359,20 @@ typedef struct { uint8_t r, g, b, a; } SDL_Color;
 typedef struct { SDL_TouchID touchId; SDL_FingerID fingerId; float x, y; } SDL_TouchFingerEvent;
 typedef struct { uint32_t format; } SDL_PixelFormat;
 typedef struct { int w, h, pitch; void *pixels; SDL_PixelFormat *format; } SDL_Surface;
-typedef struct { Uint32 type; } SDL_Event;
+typedef struct { Uint32 type; Uint8 event; } SDL_WindowEvent;
+typedef union { Uint32 type; SDL_WindowEvent window; } SDL_Event;
 typedef int (*SDL_EventFilter)(void *userdata, SDL_Event *event);
 enum {
     SDL_QUIT = 1, SDL_APP_WILLENTERBACKGROUND, SDL_APP_DIDENTERBACKGROUND,
-    SDL_RENDER_DEVICE_RESET, SDL_KEYDOWN = 100, SDL_MOUSEWHEEL = 110,
+    SDL_RENDER_DEVICE_RESET, SDL_WINDOWEVENT = 50,
+    SDL_KEYDOWN = 100, SDL_MOUSEWHEEL = 110,
     SDL_JOYAXISMOTION = 200, SDL_JOYBUTTONUP = 210,
     SDL_CONTROLLERAXISMOTION = 300, SDL_CONTROLLERBUTTONUP = 310,
     SDL_FINGERDOWN = 400, SDL_FINGERMOTION = 410
+};
+enum {
+    SDL_WINDOWEVENT_EXPOSED = 1, SDL_WINDOWEVENT_RESIZED,
+    SDL_WINDOWEVENT_SIZE_CHANGED, SDL_WINDOWEVENT_RESTORED
 };
 enum {
     SDL_SCANCODE_UP = 1, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT,
@@ -386,6 +392,10 @@ void SDL_FreeSurface(SDL_Surface *s);
 Uint32 SDL_MapRGBA(const SDL_PixelFormat *fmt, Uint8 r, Uint8 g, Uint8 b, Uint8 a);
 int SDL_FillRect(SDL_Surface *dst, const SDL_Rect *rect, Uint32 color);
 SDL_Texture *SDL_CreateTextureFromSurface(SDL_Renderer *r, SDL_Surface *s);
+int SDL_SetRenderDrawColor(SDL_Renderer *r, Uint8 a, Uint8 b, Uint8 c, Uint8 d);
+int SDL_RenderClear(SDL_Renderer *r);
+void SDL_RenderGetLogicalSize(SDL_Renderer *r, int *w, int *h);
+int SDL_GetRendererOutputSize(SDL_Renderer *r, int *w, int *h);
 int SDL_RenderCopy(SDL_Renderer *r, SDL_Texture *t, const SDL_Rect *s, const SDL_Rect *d);
 void SDL_RenderPresent(SDL_Renderer *r);
 void SDL_DestroyTexture(SDL_Texture *t);
@@ -559,6 +569,10 @@ Uint32 SDL_MapRGBA(const SDL_PixelFormat *fmt, Uint8 r, Uint8 g, Uint8 b, Uint8 
 }
 int SDL_FillRect(SDL_Surface *dst, const SDL_Rect *rc, Uint32 col) { (void)dst; (void)rc; (void)col; return 0; }
 SDL_Texture *SDL_CreateTextureFromSurface(SDL_Renderer *r, SDL_Surface *s) { (void)r; (void)s; return NULL; }
+int SDL_SetRenderDrawColor(SDL_Renderer *r, Uint8 a, Uint8 b, Uint8 c, Uint8 d) { (void)r; (void)a; (void)b; (void)c; (void)d; return 0; }
+int SDL_RenderClear(SDL_Renderer *r) { (void)r; return 0; }
+void SDL_RenderGetLogicalSize(SDL_Renderer *r, int *w, int *h) { (void)r; if (w) *w = 640; if (h) *h = 360; }
+int SDL_GetRendererOutputSize(SDL_Renderer *r, int *w, int *h) { (void)r; if (w) *w = 1280; if (h) *h = 720; return 0; }
 int SDL_RenderCopy(SDL_Renderer *r, SDL_Texture *t, const SDL_Rect *s, const SDL_Rect *d) { (void)r;(void)t;(void)s;(void)d; return 0; }
 void SDL_RenderPresent(SDL_Renderer *r) { (void)r; }
 void SDL_DestroyTexture(SDL_Texture *t) { (void)t; }

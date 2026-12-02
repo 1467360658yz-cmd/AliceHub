@@ -156,6 +156,7 @@ void parts_flat_layer_state_free(struct flat_layer_state *s)
 static struct parts_flat_asset *flat_asset_head = NULL;
 static struct parts_flat_asset *flat_asset_tail = NULL;
 static int flat_asset_idle_count = 0;
+static int flat_asset_idle_max = PARTS_FLAT_IDLE_CACHE_MAX;
 
 static void flat_asset_unlink(struct parts_flat_asset *a)
 {
@@ -273,6 +274,14 @@ void parts_flat_cache_clear(void)
 	flat_asset_evict_idle(0);
 }
 
+void parts_flat_set_idle_limit(int max_idle)
+{
+	if (max_idle < 0)
+		max_idle = 0;
+	flat_asset_idle_max = max_idle;
+	flat_asset_evict_idle(flat_asset_idle_max);
+}
+
 static void flat_asset_unref(struct parts_flat_asset *a)
 {
 	if (!a)
@@ -281,7 +290,7 @@ static void flat_asset_unref(struct parts_flat_asset *a)
 	a->ref--;
 	if (a->ref == 0) {
 		flat_asset_idle_count++;
-		flat_asset_evict_idle(PARTS_FLAT_IDLE_CACHE_MAX);
+		flat_asset_evict_idle(flat_asset_idle_max);
 	}
 }
 

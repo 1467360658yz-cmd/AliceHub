@@ -83,8 +83,9 @@ int mkdir_p(const char *path_utf8)
 	}
 	strcpy(path, path_utf8);
 
-	// Iterate the string
-	for (p = path + 1; *p; p++) {
+	// Iterate the string, skipping any devoptab/drive prefix such as "sdmc:/".
+	char *sep = strstr(path, ":/");
+	for (p = sep ? sep + 2 : path + 1; *p; p++) {
 		if (*p == '/') {
 			// Temporarily truncate
 			*p = '\0';
@@ -422,10 +423,18 @@ void fc_backup_oldfile(const char *filename) {
 	char *newname;
 	
 	if (!filename) return;
+#ifdef __SWITCH__
+	newname = malloc(strlen(filename) + 5);
+	if (!newname) return;
+	strcpy(newname, filename);
+	strcat(newname, ".bak");
+	remove(newname);
+#else
 	newname = malloc(strlen(filename) + 3);
-	
+	if (!newname) return;
 	strcpy(newname, filename);
 	strcat(newname, ".");
+#endif
 	rename(filename, newname);
 	
 	free(newname);

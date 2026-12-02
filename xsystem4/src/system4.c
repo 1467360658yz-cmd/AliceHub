@@ -1332,7 +1332,7 @@ static void install_crash_signal_handlers(void)
 
 static void error_handler(const char *msg)
 {
-#ifdef ALICEHUB_LINUX
+#if defined(__SWITCH__) || defined(ALICEHUB_LINUX)
 	if (msg) {
 		const char *reason = !strncmp(msg, "*ERROR*(", 8) ? strstr(msg, "): ") : NULL;
 		alicehub_switch_set_launch_error(reason ? reason + 3 : msg);

@@ -239,7 +239,7 @@ final class RuntimeGamepad: UIView {
         .navigationViewStyle(.stack)
         .modifier(HubAppearanceModifier())
         .environment(\.locale, HubLanguage.current.locale)
-        let panel = UIHostingController(rootView: view)
+        let panel = LandscapeHostingController(rootView: view)
         panel.modalPresentationStyle = .formSheet
         panel.isModalInPresentation = true
         guideSheet = panel
@@ -252,6 +252,9 @@ final class RuntimeGamepad: UIView {
             guard let self else { return }
             self.guideSheet = nil
             self.window?.makeKeyAndVisible()
+            if #available(iOS 16.0, *) {
+                self.window?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
             if let wand = self.window?.rootViewController?.view.viewWithTag(0x4D4F44) {
                 wand.superview?.bringSubviewToFront(wand)
             }
@@ -264,7 +267,7 @@ final class RuntimeGamepad: UIView {
               host.presentedViewController == nil else { return }
         releaseInputs()
         menuPanel.isHidden = true
-        let panel = UIHostingController(rootView: GamepadEditor(game: game, allowsPhysicalMapping: engine == .system4) { [weak self] in
+        let panel = LandscapeHostingController(rootView: GamepadEditor(game: game, allowsPhysicalMapping: engine == .system4) { [weak self] in
             self?.closeEditor()
         })
         panel.modalPresentationStyle = .overFullScreen
@@ -279,6 +282,9 @@ final class RuntimeGamepad: UIView {
             guard let self else { return }
             self.editor = nil
             self.window?.makeKeyAndVisible()
+            if #available(iOS 16.0, *) {
+                self.window?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
             self.profile = self.store.active(self.game)
             self.applyProfile()
         }

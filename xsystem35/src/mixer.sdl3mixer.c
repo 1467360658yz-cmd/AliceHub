@@ -302,3 +302,13 @@ bool mixer_music_playing(mixer_music *music) {
 void mixer_music_set_gain(mixer_music *music, float gain) {
 	MIX_SetTrackGain(music->track, gain);
 }
+
+void mixer_pause_all(bool paused) {
+	(void)paused;
+}
+
+void mixer_handle_device_removed(void) {
+}
+
+void mixer_retry_audio_device(void) {
+}

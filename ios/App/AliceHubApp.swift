@@ -12,6 +12,10 @@ func alicehub_ios_copy_localized_text(_ key: UnsafePointer<CChar>) -> UnsafeMuta
     Unmanaged.passRetained(hubText(String(cString: key)) as NSString).toOpaque()
 }
 
+final class LandscapeHostingController<Content: View>: UIHostingController<Content> {
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
+}
+
 final class AppDelegate: NSObject, UIApplicationDelegate {
     private var observers: [NSObjectProtocol] = []
 
@@ -32,8 +36,24 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
                   let path = note.userInfo?["path"] as? String else { return }
             let game = URL(fileURLWithPath: path).deletingLastPathComponent().deletingLastPathComponent()
             guard let manual = HubToolFiles.manual(in: game) else { return }
-            let panel = UIHostingController(rootView: HubManualView(manual: manual).environment(\.locale, HubLanguage.current.locale))
+            weak var weakPanel: UIViewController?
+            weak var engineWindow = host.view.window
+            let restoreEngine = {
+                guard let window = engineWindow else { return }
+                window.makeKeyAndVisible()
+                if #available(iOS 16.0, *) {
+                    window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                }
+                if let wand = window.rootViewController?.view.viewWithTag(0x4D4F44) {
+                    wand.superview?.bringSubviewToFront(wand)
+                }
+            }
+            let panel = LandscapeHostingController(rootView: HubManualView(manual: manual, onDismiss: {
+                weakPanel?.dismiss(animated: true, completion: restoreEngine)
+            }).environment(\.locale, HubLanguage.current.locale))
+            weakPanel = panel
             panel.modalPresentationStyle = .formSheet
+            panel.isModalInPresentation = true
             host.present(panel, animated: true)
         })
         observers.append(NotificationCenter.default.addObserver(forName: Notification.Name("AliceHubOpenModifier"), object: nil, queue: .main) { note in
@@ -46,11 +66,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
                 // Dismissal can hand key/front status back to the launcher window, hiding the engine and wand.
                 guard let window = engineWindow else { return }
                 window.makeKeyAndVisible()
+                if #available(iOS 16.0, *) {
+                    window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                }
                 if let wand = window.rootViewController?.view.viewWithTag(0x4D4F44) {
                     wand.superview?.bringSubviewToFront(wand)
                 }
             }
-            let panel = UIHostingController(rootView: ModifierView(dismiss: {
+            let panel = LandscapeHostingController(rootView: ModifierView(dismiss: {
                 weakPanel?.dismiss(animated: true, completion: restoreEngine)
             }, editScale: { [weak engine] gameID, scale in
                 weakPanel?.dismiss(animated: false) {
@@ -70,7 +93,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     private static func presentScalePreview(on engine: UIViewController, gameID: String, scale: GameDisplayScale,
                                             restoreEngine: @escaping () -> Void) {
         weak var weakOverlay: UIViewController?
-        let overlay = UIHostingController(rootView: GameDisplayScaleEditor(
+        let overlay = LandscapeHostingController(rootView: GameDisplayScaleEditor(
             scale: scale, initialPercent: scale.percent(for: gameID), live: true, preview: { value in
                 ModifierBridge.applyDisplayScale(for: gameID, preview: (scale, value))
             }, finish: { value in

@@ -169,8 +169,10 @@ static int glyph_hash_buckets[PARTS_GLYPH_HASH_BUCKETS];
 static int glyph_lru_head = -1;
 static int glyph_lru_tail = -1;
 static int glyph_cache_used = 0;
+static int glyph_cache_limit = PARTS_GLYPH_CACHE_SIZE;
 static bool glyph_cache_initialized = false;
 static void glyph_hash_remove(int idx);
+static void glyph_lru_remove(int idx);
 
 static void parts_text_on_gl_reset(void *user)
 {
@@ -203,6 +205,36 @@ static void glyph_cache_init(void)
 	}
 	glyph_cache_initialized = true;
 	gfx_register_reset_callback(parts_text_on_gl_reset, NULL);
+}
+
+void parts_text_flush_idle_glyphs(void)
+{
+	if (!glyph_cache_initialized)
+		return;
+	int idx = glyph_lru_tail;
+	while (idx >= 0) {
+		int prev = glyph_cache[idx].prev_lru;
+		struct parts_glyph_cache_entry *e = &glyph_cache[idx];
+		if (e->valid && e->refcount <= 0) {
+			glyph_hash_remove(idx);
+			glyph_lru_remove(idx);
+			gfx_delete_texture(&e->t);
+			gfx_delete_texture(&e->t_edge);
+			e->valid = false;
+			e->hash = 0;
+		}
+		idx = prev;
+	}
+}
+
+void parts_text_set_cache_limit(int max_entries)
+{
+	if (max_entries < 128)
+		max_entries = 128;
+	if (max_entries > PARTS_GLYPH_CACHE_SIZE)
+		max_entries = PARTS_GLYPH_CACHE_SIZE;
+	glyph_cache_limit = max_entries;
+	parts_text_flush_idle_glyphs();
 }
 
 void parts_text_end_session(void)
@@ -362,9 +394,15 @@ static const char *parts_text_append_display_char(struct parts_text *t, const ch
 	}
 
 	int slot = -1;
-	if (glyph_cache_used < PARTS_GLYPH_CACHE_SIZE) {
+	for (int i = 0; i < glyph_cache_used && i < glyph_cache_limit; i++) {
+		if (!glyph_cache[i].valid) {
+			slot = i;
+			break;
+		}
+	}
+	if (slot < 0 && glyph_cache_used < glyph_cache_limit) {
 		slot = glyph_cache_used++;
-	} else {
+	} else if (slot < 0) {
 		for (int idx = glyph_lru_tail; idx >= 0; idx = glyph_cache[idx].prev_lru) {
 			if (glyph_cache[idx].refcount <= 0) {
 				slot = idx;

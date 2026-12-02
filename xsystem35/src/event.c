@@ -278,7 +278,7 @@ void event_init(void) {
 	joy_init();
 }
 
-void event_remove(void) {
+static void joy_close(void) {
 #ifdef ALICEHUB_LINUX
 	if (gc) {
 		SDL_GameControllerClose(gc);
@@ -290,6 +290,10 @@ void event_remove(void) {
 		SDL_CloseJoystick(js);
 		js = NULL;
 	}
+}
+
+void event_remove(void) {
+	joy_close();
 	reset_touch_input_state(false);
 #ifdef ALICEHUB_IOS
 	custom_event_type = (uint32_t)-1;
@@ -746,6 +750,14 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 		case SDL_WINDOWEVENT_EXPOSED:
 			gfx_requestRedraw();
 			break;
+		case SDL_WINDOWEVENT_RESIZED:
+		case SDL_WINDOWEVENT_SIZE_CHANGED:
+		case SDL_WINDOWEVENT_RESTORED:
+#ifdef __ANDROID__
+			gfx_android_on_foreground();
+#endif
+			gfx_requestRedraw();
+			break;
 		case SDL_WINDOWEVENT_FOCUS_LOST:
 			reset_touch_input_state(true);
 			volume_on_window_focus(false);
@@ -758,6 +770,18 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 			break;
 		}
 		break;
+	case SDL_RENDER_DEVICE_RESET:
+	case SDL_RENDER_TARGETS_RESET:
+		gfx_handleRenderReset();
+		break;
+	case SDL_AUDIODEVICEREMOVED:
+		if (!e->adevice.iscapture)
+			mixer_handle_device_removed();
+		break;
+	case SDL_AUDIODEVICEADDED:
+		if (!e->adevice.iscapture)
+			mixer_retry_audio_device();
+		break;
 #ifdef _WIN32
 	case SDL_SYSWMEVENT:
 		win_menu_onSysWMEvent(e->syswm.msg);
@@ -765,6 +789,14 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 #endif
 #else
 	case SDL_EVENT_WINDOW_EXPOSED:
+		gfx_requestRedraw();
+		break;
+	case SDL_EVENT_WINDOW_RESIZED:
+	case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+	case SDL_EVENT_WINDOW_RESTORED:
+#ifdef __ANDROID__
+		gfx_android_on_foreground();
+#endif
 		gfx_requestRedraw();
 		break;
 	case SDL_EVENT_WINDOW_FOCUS_LOST:
@@ -777,6 +809,18 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 		gfx_android_on_foreground();
 #endif
 		break;
+	case SDL_EVENT_RENDER_DEVICE_RESET:
+	case SDL_EVENT_RENDER_TARGETS_RESET:
+		gfx_handleRenderReset();
+		break;
+	case SDL_EVENT_AUDIO_DEVICE_REMOVED:
+		if (!e->adevice.recording)
+			mixer_handle_device_removed();
+		break;
+	case SDL_EVENT_AUDIO_DEVICE_ADDED:
+		if (!e->adevice.recording)
+			mixer_retry_audio_device();
+		break;
 #endif
 	case SDL_EVENT_WILL_ENTER_BACKGROUND:
 #if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
@@ -785,6 +829,8 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 		event_reset_input_state();
 #ifdef __ANDROID__
 		gfx_android_on_background();
+#endif
+#if defined(__ANDROID__) || defined(__SWITCH__)
 		msgskip_syncFile();
 #endif
 		mixer_pause_all(true);
@@ -794,6 +840,7 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 		gfx_android_on_foreground();
 #endif
 		mixer_pause_all(false);
+		mixer_retry_audio_device();
 		gfx_requestRedraw();
 		break;
 	case SDL_EVENT_KEY_DOWN:
@@ -1003,7 +1050,7 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 #if (defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)) && XSYSTEM35_SDL_VERSION == 2
 	case SDL_JOYDEVICEREMOVED:
 		if (js && SDL_JoystickInstanceID(js) == e->jdevice.which) {
-			event_remove();
+			joy_close();
 			joyinfo = 0;
 			switch_joy_buttons = 0;
 			joy_init();

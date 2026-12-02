@@ -319,6 +319,8 @@ void ags_set_backgrounded(bool backgrounded) {{ g_ags_bg = backgrounded; }}
 void ags_request_present() {{ g_ags_present_requests++; }}
 void ags_mark_textures_lost() {{ g_ags_textures_lost_calls++; }}
 void system3_set_audio_paused(bool paused) {{ g_audio_paused = paused; }}
+void system3_handle_audio_device_removed(uint32_t) {{}}
+void system3_retry_audio_device() {{}}
 extern "C" void texthook_keywait(void) {{}}
 void sys_warning(const char*, ...) {{}}
 [[noreturn]] void sys_error(const char*, ...) {{ abort(); }}
