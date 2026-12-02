@@ -1163,6 +1163,37 @@ final class GameLibrary: ObservableObject {
         return entries.map(\.lastPathComponent)
     }
 
+    enum GameTextEncoding: String, CaseIterable, Identifiable {
+        case auto = ""
+        case sjis = "sjis"
+        case gbk = "gbk"
+        case utf8 = "utf8"
+
+        var id: Self { self }
+
+        static func normalize(_ raw: String?) -> GameTextEncoding {
+            switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "sjis", "shift_jis", "shift-jis", "cp932": return .sjis
+            case "gbk", "gb2312", "gb18030", "cp936": return .gbk
+            case "utf8", "utf-8": return .utf8
+            default: return .auto
+            }
+        }
+
+        var cliValue: String? {
+            self == .auto ? nil : rawValue
+        }
+
+        var labelKey: String {
+            switch self {
+            case .auto: return "自动"
+            case .sjis: return "Shift-JIS"
+            case .gbk: return "GBK"
+            case .utf8: return "UTF-8"
+            }
+        }
+    }
+
     private static func bootEntryKey(_ game: Game) -> String { "hub.system4BootEntry." + game.id }
 
     func bootEntry(for game: Game) -> String {
@@ -1172,6 +1203,22 @@ final class GameLibrary: ObservableObject {
     func setBootEntry(_ entry: String, for game: Game) {
         objectWillChange.send()
         UserDefaults.standard.set(entry.isEmpty ? nil : entry, forKey: Self.bootEntryKey(game))
+    }
+
+    private static func textEncodingKey(_ game: Game) -> String { "hub.textEncoding." + game.id }
+
+    func textEncoding(for game: Game) -> GameTextEncoding {
+        GameTextEncoding.normalize(UserDefaults.standard.string(forKey: Self.textEncodingKey(game)))
+    }
+
+    func setTextEncoding(_ encoding: GameTextEncoding, for game: Game) {
+        objectWillChange.send()
+        let key = Self.textEncodingKey(game)
+        if encoding == .auto {
+            UserDefaults.standard.removeObject(forKey: key)
+        } else {
+            UserDefaults.standard.set(encoding.rawValue, forKey: key)
+        }
     }
 
     private static func selectedInstallationKey(_ catalogID: String) -> String { "hub.selectedInstallation." + catalogID }
@@ -1194,18 +1241,32 @@ final class GameLibrary: ObservableObject {
         }
     }
 
-    static func launchArguments(_ url: URL, saves: URL, bootEntry: String = "") throws -> [String] {
-        launchArguments(url, saves: saves, info: try launchInfo(url, bootEntry: bootEntry))
+    static func launchArguments(_ url: URL, saves: URL, bootEntry: String = "",
+                                textEncoding: GameTextEncoding = .auto) throws -> [String] {
+        launchArguments(url, saves: saves, info: try launchInfo(url, bootEntry: bootEntry), textEncoding: textEncoding)
     }
 
-    private static func launchArguments(_ url: URL, saves: URL, info: GameLaunchInfo) -> [String] {
+    private static func launchArguments(_ url: URL, saves: URL, info: GameLaunchInfo,
+                                        textEncoding: GameTextEncoding = .auto) -> [String] {
         switch info.engine {
         case .legacySystem3:
             return ["system3", "-gamedir", url.path, "-savedir", saves.path]
         case .system3:
-            return ["xsystem35", "-gamedir", url.path, "-savedir", saves.path] + (info.system39 ? ["-saveformat", "system39"] : [])
+            var args = ["xsystem35", "-gamedir", url.path, "-savedir", saves.path]
+            if info.system39 {
+                args += ["-saveformat", "system39"]
+            }
+            if let enc = textEncoding.cliValue {
+                args += ["-encoding", enc]
+            }
+            return args
         case .system4:
-            return ["xsystem4", "--joypad=on", "--save-folder", saves.path, "--save-format=rsm", info.target.path]
+            var args = ["xsystem4", "--joypad=on", "--save-folder", saves.path, "--save-format=rsm"]
+            if let enc = textEncoding.cliValue {
+                args += ["--encoding", enc]
+            }
+            args.append(info.target.path)
+            return args
         }
     }
 
@@ -1447,6 +1508,7 @@ final class GameLibrary: ObservableObject {
         do {
             try files.removeItem(at: game.url)
             setBootEntry("", for: game)
+            setTextEncoding(.auto, for: game)
             if let catalogID = Self.resolvedCatalogID(for: game),
                selectedInstallation(for: catalogID) == game.id {
                 setSelectedInstallation(nil, for: catalogID)
@@ -1591,7 +1653,8 @@ final class GameLibrary: ObservableObject {
             let descriptor = open(log.path, O_WRONLY | O_CREAT | O_TRUNC, mode_t(0o644))
             guard descriptor >= 0 else { throw LibraryError.logFile }
             let workingDirectory = info.engine == .system4 ? resources.path : game.url.path
-            let arguments = Self.launchArguments(game.url, saves: saves, info: info)
+            let selectedEncoding: GameTextEncoding = info.engine == .legacySystem3 ? .auto : textEncoding(for: game)
+            let arguments = Self.launchArguments(game.url, saves: saves, info: info, textEncoding: selectedEncoding)
             setenv("XSYSTEM4_HOME", home.path, 1)
             setenv("XSYSTEM4_CRASH_LOG_PATH", logs.appendingPathComponent("crash.log").path, 1)
             Self.setSystemSansFontDefaults()

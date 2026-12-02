@@ -3,25 +3,36 @@
 
 #include <string.h>
 
-enum { PLAY, GAME_FOLDER, SAVE_FOLDER, BOOT_ENTRY };
+enum { PLAY, GAME_FOLDER, SAVE_FOLDER, STATIC_COUNT };
 
 static const char default_entry[] = "默认启动入口";
 static HubBootEntries entries;
 static bool loaded;
 static size_t selected;
+static HubTextEncoding selected_encoding;
 
 void hub_details_invalidate(void)
 {
     hub_boot_entries_free(&entries);
     loaded = false;
     selected = 0;
+    selected_encoding = HUB_ENCODING_AUTO;
+}
+
+static bool supports_encoding_override(const HubGame *game)
+{
+    return game && (game->engine == HUB_XSYSTEM4 || game->engine == HUB_XSYSTEM35);
 }
 
 static void load_entries(const HubGame *game)
 {
     loaded = true;
     char dir[HUB_PATH_SIZE], entry[HUB_NAME_SIZE];
-    if (game->engine != HUB_XSYSTEM4 || !hub_game_path(hub_root(), game, dir) ||
+    if (!hub_game_path(hub_root(), game, dir))
+        return;
+    if (supports_encoding_override(game))
+        selected_encoding = hub_game_encoding_get(dir);
+    if (game->engine != HUB_XSYSTEM4 ||
         !hub_system4_boot_entries(dir, &entries) || !hub_game_boot_get(dir, entry))
         return;
     for (size_t i = 0; i < entries.count; ++i)
@@ -31,9 +42,19 @@ static void load_entries(const HubGame *game)
         }
 }
 
-static size_t first_action(void)
+static size_t boot_row_index(void)
 {
-    return BOOT_ENTRY + (entries.count != 0);
+    return STATIC_COUNT;
+}
+
+static size_t encoding_row_index(void)
+{
+    return STATIC_COUNT + (entries.count != 0);
+}
+
+static size_t first_action(const HubGame *game)
+{
+    return encoding_row_index() + (supports_encoding_override(game) ? 1 : 0);
 }
 
 typedef struct {
@@ -49,11 +70,13 @@ static HubItem item(const void *data, size_t index)
     case GAME_FOLDER: return (HubItem){"Game folder", hub_storage_label()};
     case SAVE_FOLDER: return (HubItem){"Save folder", hub_storage_label()};
     default:
-        if (index < first_action())
+        if (entries.count != 0 && index == boot_row_index())
             return (HubItem){"启动入口", selected ? entries.names[selected - 1] : default_entry};
+        if (supports_encoding_override(details->game) && index == encoding_row_index())
+            return (HubItem){"文字编码", hub_text_encoding_label(selected_encoding)};
     }
     const HubActionEntry *entry =
-        hub_action_entry(details->app, HUB_DETAIL_ACTION, details->game, index - first_action());
+        hub_action_entry(details->app, HUB_DETAIL_ACTION, details->game, index - first_action(details->game));
     return (HubItem){entry->label, NULL};
 }
 
@@ -62,7 +85,7 @@ static size_t count_actions(HubApp *app, const HubGame *game)
     size_t n = 0;
     while (hub_action_entry(app, HUB_DETAIL_ACTION, game, n))
         ++n;
-    return n + first_action();
+    return n + first_action(game);
 }
 
 static void draw(HubApp *app, size_t *focus, const HubGame *game)
@@ -101,11 +124,13 @@ static bool input(HubApp *app, size_t *focus, const HubGame *game, HubInput even
         bool is_game = *focus == GAME_FOLDER;
         bool ok = is_game ? hub_game_path(hub_root(), game, path) : hub_game_save_path(hub_root(), game, path);
         hub_dialog(app, is_game ? "Game folder" : "Save folder", ok ? path : "Path is too long");
-    } else if (*focus < first_action()) {
+    } else if (entries.count != 0 && *focus == boot_row_index()) {
         hub_push(app, "details.boot", game);
+    } else if (supports_encoding_override(game) && *focus == encoding_row_index()) {
+        hub_push(app, "details.encoding", game);
     } else {
         const HubActionEntry *entry =
-            hub_action_entry(app, HUB_DETAIL_ACTION, game, *focus - first_action());
+            hub_action_entry(app, HUB_DETAIL_ACTION, game, *focus - first_action(game));
         if (entry)
             hub_push(app, entry->screen_id, game);
     }
@@ -145,9 +170,46 @@ static bool boot_input(HubApp *app, size_t *focus, const HubGame *game, HubInput
     return true;
 }
 
+static HubItem encoding_item(const void *unused, size_t index)
+{
+    (void)unused;
+    return (HubItem){hub_text_encoding_label((HubTextEncoding)index),
+                     index == (size_t)selected_encoding ? "Selected" : NULL};
+}
+
+static void encoding_draw(HubApp *app, size_t *focus, const HubGame *game)
+{
+    if (*focus >= HUB_ENCODING_COUNT)
+        *focus = (size_t)selected_encoding;
+    hub_heading(app, "文字编码", game->name);
+    hub_list(app, HUB_ENCODING_COUNT, *focus, encoding_item, NULL);
+    hub_hints(app, "Select", "Back", NULL);
+}
+
+static bool encoding_input(HubApp *app, size_t *focus, const HubGame *game, HubInput event)
+{
+    if (event != HUB_CONFIRM)
+        return hub_move_focus(focus, HUB_ENCODING_COUNT, 1, 5, event);
+    if (*focus >= HUB_ENCODING_COUNT)
+        return true;
+    char dir[HUB_PATH_SIZE];
+    HubTextEncoding next = (HubTextEncoding)*focus;
+    if (next != selected_encoding &&
+        (!hub_game_path(hub_root(), game, dir) || !hub_game_encoding_set(dir, next))) {
+        hub_dialog(app, "Could not save text encoding", "Check that storage is writable.");
+        return true;
+    }
+    selected_encoding = next;
+    hub_pop(app);
+    return true;
+}
+
 bool hub_register_details_screen(HubApp *app)
 {
     static const HubScreen screen = {"details", draw, input};
     static const HubScreen boot = {"details.boot", boot_draw, boot_input};
-    return hub_register_screen(app, &screen) && hub_register_screen(app, &boot);
+    static const HubScreen encoding = {"details.encoding", encoding_draw, encoding_input};
+    return hub_register_screen(app, &screen) &&
+           hub_register_screen(app, &boot) &&
+           hub_register_screen(app, &encoding);
 }

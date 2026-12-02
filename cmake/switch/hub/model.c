@@ -3,11 +3,13 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #if (defined(__SWITCH__) && (defined(ALICEHUB_SWITCH_HUB) || defined(ALICEHUB_SWITCH_XSYSTEM4))) || \
     (defined(ALICEHUB_LINUX) && (defined(ALICEHUB_HUB_APP) || defined(ALICEHUB_LINUX_XSYSTEM4)))
@@ -683,9 +685,22 @@ static bool publish(const char *root, const char *name, const char *record)
     if (!storage_path(path, root, name, "") || !storage_path(temp, root, name, ".tmp") ||
         !storage_path(backup, root, name, ".bak"))
         return false;
+#if !defined(__SWITCH__) && defined(O_NOFOLLOW)
+    unlink(temp);
+    int fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
+    if (fd < 0)
+        return false;
+    FILE *file = fdopen(fd, "wb");
+    if (!file) {
+        close(fd);
+        remove(temp);
+        return false;
+    }
+#else
     FILE *file = fopen(temp, "wb");
     if (!file)
         return false;
+#endif
     bool ok = fputs(record, file) >= 0;
     if (fclose(file) || !ok) {
         remove(temp);
@@ -733,6 +748,64 @@ bool hub_game_boot_set(const char *dir, const char *entry)
         return false;
     snprintf(record, sizeof(record), "%s\n", entry);
     return publish(dir, HUB_BOOT_SETTING, record);
+}
+
+const char *hub_text_encoding_cli(HubTextEncoding encoding)
+{
+    switch (encoding) {
+    case HUB_ENCODING_SJIS: return "sjis";
+    case HUB_ENCODING_GBK: return "gbk";
+    case HUB_ENCODING_UTF8: return "utf8";
+    default: return NULL;
+    }
+}
+
+const char *hub_text_encoding_label(HubTextEncoding encoding)
+{
+    switch (encoding) {
+    case HUB_ENCODING_SJIS: return "Shift-JIS";
+    case HUB_ENCODING_GBK: return "GBK";
+    case HUB_ENCODING_UTF8: return "UTF-8";
+    default: return "自动";
+    }
+}
+
+HubTextEncoding hub_game_encoding_get(const char *dir)
+{
+    char path[HUB_PATH_SIZE], saved[32];
+    if (!dir || !*dir || !storage_path(path, dir, HUB_ENCODING_SETTING, ""))
+        return HUB_ENCODING_AUTO;
+    FILE *file = boot_regular(path) ? fopen(path, "rb") : NULL;
+    if (!file && storage_path(path, dir, HUB_ENCODING_SETTING, ".bak") && boot_regular(path))
+        file = fopen(path, "rb");
+    if (!file)
+        return HUB_ENCODING_AUTO;
+    bool ok = read_line(file, saved, sizeof(saved)) && fgetc(file) == EOF && !ferror(file);
+    fclose(file);
+    if (!ok)
+        return HUB_ENCODING_AUTO;
+    if (!strcasecmp(saved, "sjis") || !strcasecmp(saved, "shift_jis") ||
+        !strcasecmp(saved, "shift-jis") || !strcasecmp(saved, "cp932"))
+        return HUB_ENCODING_SJIS;
+    if (!strcasecmp(saved, "gbk") || !strcasecmp(saved, "gb2312") ||
+        !strcasecmp(saved, "gb18030") || !strcasecmp(saved, "cp936"))
+        return HUB_ENCODING_GBK;
+    if (!strcasecmp(saved, "utf8") || !strcasecmp(saved, "utf-8"))
+        return HUB_ENCODING_UTF8;
+    return HUB_ENCODING_AUTO;
+}
+
+bool hub_game_encoding_set(const char *dir, HubTextEncoding encoding)
+{
+    if (!dir || !*dir)
+        return false;
+    switch (encoding) {
+    case HUB_ENCODING_AUTO: return publish(dir, HUB_ENCODING_SETTING, "\n");
+    case HUB_ENCODING_SJIS: return publish(dir, HUB_ENCODING_SETTING, "sjis\n");
+    case HUB_ENCODING_GBK: return publish(dir, HUB_ENCODING_SETTING, "gbk\n");
+    case HUB_ENCODING_UTF8: return publish(dir, HUB_ENCODING_SETTING, "utf8\n");
+    default: return false;
+    }
 }
 
 bool hub_settings_load(const char *root, HubSettings *settings)

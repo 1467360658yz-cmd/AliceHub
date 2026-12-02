@@ -1091,3 +1091,8 @@
 "D2 能量" = "D2 Energy";
 "补满 D2 能量" = "Refill D2 Energy";
 "能源与魔石板拉满" = "Max Energy & Magic Plates";
+"文字编码" = "Text encoding";
+"自动" = "Auto";
+"Shift-JIS" = "Shift-JIS";
+"GBK" = "GBK";
+"UTF-8" = "UTF-8";

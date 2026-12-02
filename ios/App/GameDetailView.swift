@@ -84,6 +84,7 @@ struct GameDetailView: View {
                         Label("开始游戏", systemImage: "play.fill")
                     }.buttonStyle(HubPrimaryButton()).padding(.top, 8)
                     bootEntryPicker(for: active)
+                    textEncodingPicker(for: active)
                 }.frame(maxWidth: .infinity).modifier(HubCard())
 
                 VStack(alignment: .leading, spacing: 12) {
@@ -313,6 +314,38 @@ struct GameDetailView: View {
                 }
             }
             .pickerStyle(.menu)
+        }
+    }
+
+    @ViewBuilder
+    private func textEncodingPicker(for game: Game) -> some View {
+        if game.engine != .legacySystem3 {
+            HStack(spacing: 10) {
+                Label(localized(library.textEncoding(for: game).labelKey), systemImage: "globe")
+                    .font(.subheadline)
+                    .foregroundColor(HubTheme.text)
+                    .lineLimit(1)
+                Spacer()
+                Menu {
+                    Picker("文字编码", selection: Binding(
+                        get: { library.textEncoding(for: game) },
+                        set: { library.setTextEncoding($0, for: game) }
+                    )) {
+                        ForEach(GameLibrary.GameTextEncoding.allCases) { option in
+                            Text(localized(option.labelKey)).tag(option)
+                        }
+                    }
+                } label: {
+                    Text("文字编码")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .foregroundColor(HubTheme.primary)
+                        .background(HubTheme.variant)
+                        .clipShape(Capsule())
+                }
+            }
+            .padding(.top, 4)
         }
     }
 

@@ -1500,5 +1500,41 @@ struct LibraryChecks {
         precondition(!custom.virtual.canAddControl(.dpad, reserving: deletedDPad))
         precondition(custom.virtual.restore(deletedDPad) == deletedDPad.control.id)
         print("Gamepad combo and delete undo checks passed")
+
+        // Per-game text encoding normalization and launch argument injection checks.
+        precondition(GameLibrary.GameTextEncoding.normalize(nil) == .auto)
+        precondition(GameLibrary.GameTextEncoding.normalize("shift-jis") == .sjis)
+        precondition(GameLibrary.GameTextEncoding.normalize("CP936") == .gbk)
+        precondition(GameLibrary.GameTextEncoding.normalize("UTF-8") == .utf8)
+        let encTemp = FileManager.default.temporaryDirectory.appendingPathComponent("AliceHubEncCheck-\(UUID().uuidString)")
+        let encSys4 = encTemp.appendingPathComponent("Sys4")
+        let encSys35 = encTemp.appendingPathComponent("Sys35")
+        let encSys3 = encTemp.appendingPathComponent("Sys3")
+        let encSaves = encTemp.appendingPathComponent("Saves")
+        try! FileManager.default.createDirectory(at: encSys4, withIntermediateDirectories: true)
+        try! FileManager.default.createDirectory(at: encSys35, withIntermediateDirectories: true)
+        try! FileManager.default.createDirectory(at: encSys3, withIntermediateDirectories: true)
+        try! FileManager.default.createDirectory(at: encSaves, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: encTemp) }
+        try! "GameName = \"Test\"\nCodeName = \"Test.ain\"\n".write(to: encSys4.appendingPathComponent("System40.ini"), atomically: true, encoding: .utf8)
+        try! Data([1]).write(to: encSys4.appendingPathComponent("Test.ain"))
+        try! Data([1]).write(to: encSys35.appendingPathComponent("TestSA.ALD"))
+        var adisk = Data(count: 512); adisk[0] = 1; adisk[2] = 2
+        try! adisk.write(to: encSys3.appendingPathComponent("ADISK.DAT"))
+        try! Data([1]).write(to: encSys3.appendingPathComponent("ACG.DAT"))
+
+        let s4Auto = try! GameLibrary.launchArguments(encSys4, saves: encSaves, textEncoding: .auto)
+        precondition(!s4Auto.contains("--encoding"))
+        let s4Gbk = try! GameLibrary.launchArguments(encSys4, saves: encSaves, textEncoding: .gbk)
+        precondition(Array(s4Gbk.suffix(3)) == ["--encoding", "gbk", encSys4.path])
+        let s4Utf8 = try! GameLibrary.launchArguments(encSys4, saves: encSaves, textEncoding: .utf8)
+        precondition(Array(s4Utf8.suffix(3)) == ["--encoding", "utf8", encSys4.path])
+        let s35Sjis = try! GameLibrary.launchArguments(encSys35, saves: encSaves, textEncoding: .sjis)
+        precondition(Array(s35Sjis.suffix(2)) == ["-encoding", "sjis"])
+        let s35Utf8 = try! GameLibrary.launchArguments(encSys35, saves: encSaves, textEncoding: .utf8)
+        precondition(Array(s35Utf8.suffix(2)) == ["-encoding", "utf8"])
+        let s3Gbk = try! GameLibrary.launchArguments(encSys3, saves: encSaves, textEncoding: .gbk)
+        precondition(!s3Gbk.contains("-encoding") && !s3Gbk.contains("--encoding"))
+        print("Text encoding checks passed")
     }
 }

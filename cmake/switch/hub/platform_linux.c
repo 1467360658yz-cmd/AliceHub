@@ -1141,15 +1141,22 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
     char literal_save[HUB_PATH_SIZE + 2];
     snprintf(literal_save, sizeof(literal_save), "%s/", save);
     char xs35_gr_name[256] = {0};
-    char *argv_buf[10] = {0};
+    const char *enc = (game->engine == HUB_XSYSTEM4 || game->engine == HUB_XSYSTEM35)
+        ? hub_text_encoding_cli(hub_game_encoding_get(game_dir)) : NULL;
+    char *argv_buf[12] = {0};
     if (game->engine == HUB_XSYSTEM4) {
-        argv_buf[0] = engine_bin;
-        argv_buf[1] = "--save-folder";
-        argv_buf[2] = save;
-        argv_buf[3] = "--save-format=rsm";
-        argv_buf[4] = "--joypad";
-        argv_buf[5] = target;
-        argv_buf[6] = NULL;
+        int argc_out = 0;
+        argv_buf[argc_out++] = engine_bin;
+        argv_buf[argc_out++] = "--save-folder";
+        argv_buf[argc_out++] = save;
+        argv_buf[argc_out++] = "--save-format=rsm";
+        argv_buf[argc_out++] = "--joypad";
+        if (enc) {
+            argv_buf[argc_out++] = "--encoding";
+            argv_buf[argc_out++] = (char *)enc;
+        }
+        argv_buf[argc_out++] = target;
+        argv_buf[argc_out] = NULL;
     } else if (game->engine == HUB_XSYSTEM35) {
         int argc_out = 0;
         argv_buf[argc_out++] = engine_bin;
@@ -1160,6 +1167,10 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
         if (find_xsystem35_descriptor(game_dir, xs35_gr_name)) {
             argv_buf[argc_out++] = "-gamefile";
             argv_buf[argc_out++] = xs35_gr_name;
+        }
+        if (enc) {
+            argv_buf[argc_out++] = "-encoding";
+            argv_buf[argc_out++] = (char *)enc;
         }
         argv_buf[argc_out] = NULL;
     } else {

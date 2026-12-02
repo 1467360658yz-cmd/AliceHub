@@ -421,7 +421,21 @@ static int launch_game(const char *game, char *target, char *save)
 #if defined(ALICEHUB_SWITCH_XSYSTEM4)
     setenv("XSYSTEM4_HOME", ROOT, 1);
     setenv("XSYS4_MOD_CONFIG_FILE", ROOT "/modifier_config.json", 1);
-    char *args[] = { ALICEHUB_ENGINE, "--save-folder", save, "--save-format=rsm", "--joypad", target, NULL };
+    const char *enc = hub_text_encoding_cli(hub_game_encoding_get(game));
+    char *args[10];
+    int argc = 0;
+    args[argc++] = ALICEHUB_ENGINE;
+    args[argc++] = "--save-folder";
+    args[argc++] = save;
+    args[argc++] = "--save-format=rsm";
+    args[argc++] = "--joypad";
+    if (enc) {
+        args[argc++] = "--encoding";
+        args[argc++] = (char *)enc;
+    }
+    args[argc++] = target;
+    args[argc] = NULL;
+    return alicehub_switch_engine_main(argc, args);
 #elif defined(ALICEHUB_SWITCH_XSYSTEM35)
     setenv("XSYSTEM35_SOUNDFONT", "romfs:/soundfonts/TimGM6mb.sf2", 1);
     char mod_game_buf[64];
@@ -430,14 +444,27 @@ static int launch_game(const char *game, char *target, char *save)
         setenv("XSYSTEM35_MODIFIER_GAME", mod_game, 1);
     else
         unsetenv("XSYSTEM35_MODIFIER_GAME");
-    char *args[] = { ALICEHUB_ENGINE, "-gamedir", target, "-savedir", save, NULL };
+    const char *enc = hub_text_encoding_cli(hub_game_encoding_get(game));
+    char *args[10];
+    int argc = 0;
+    args[argc++] = ALICEHUB_ENGINE;
+    args[argc++] = "-gamedir";
+    args[argc++] = target;
+    args[argc++] = "-savedir";
+    args[argc++] = save;
+    if (enc) {
+        args[argc++] = "-encoding";
+        args[argc++] = (char *)enc;
+    }
+    args[argc] = NULL;
+    return alicehub_switch_engine_main(argc, args);
 #else
     exit_romfs(); // System 3 mounts its own ROMFS at entry.
     char literal_save[HUB_PATH_SIZE + 1];
     snprintf(literal_save, sizeof(literal_save), "%s/", save);
     char *args[] = { ALICEHUB_ENGINE, "-gamedir", target, "-savedir", literal_save, "-fullscreen", NULL };
-#endif
     return alicehub_switch_engine_main(SDL_arraysize(args) - 1, args);
+#endif
 }
 
 static int standalone_main(void)

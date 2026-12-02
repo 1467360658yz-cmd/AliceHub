@@ -24,6 +24,7 @@ const char *hub_root(void);
 #define HUB_ID_SIZE 544
 #define HUB_PATH_SIZE 512
 #define HUB_BOOT_SETTING ".alicehub-launch-entry"
+#define HUB_ENCODING_SETTING ".alicehub-text-encoding"
 #define HUB_ENTRY_SAVES ".launch-entries"
 #define HUB_DSR_SUFFIX "__SaveDataDSR"
 
@@ -57,6 +58,14 @@ typedef struct {
 typedef enum { HUB_SORT_NAME, HUB_SORT_ENGINE, HUB_SORT_COUNT } HubSort;
 typedef struct { HubSort sort; } HubSettings;
 
+typedef enum {
+    HUB_ENCODING_AUTO,
+    HUB_ENCODING_SJIS,
+    HUB_ENCODING_GBK,
+    HUB_ENCODING_UTF8,
+    HUB_ENCODING_COUNT
+} HubTextEncoding;
+
 typedef struct {
     HubGame game;
     char error[512];
@@ -71,6 +80,10 @@ bool hub_system4_boot_entries(const char *dir, HubBootEntries *entries);
 void hub_boot_entries_free(HubBootEntries *entries);
 bool hub_game_boot_get(const char *dir, char entry[HUB_NAME_SIZE]);
 bool hub_game_boot_set(const char *dir, const char *entry);
+HubTextEncoding hub_game_encoding_get(const char *dir);
+bool hub_game_encoding_set(const char *dir, HubTextEncoding encoding);
+const char *hub_text_encoding_cli(HubTextEncoding encoding);
+const char *hub_text_encoding_label(HubTextEncoding encoding);
 bool hub_system4_resolve(const char *dir, char target[HUB_PATH_SIZE], bool *uses_dsr);
 bool hub_system4_has_daisengoku_entry(const char *dir, bool *has_dsr);
 bool hub_system4_save_key(const char *name, const char *dir, const char *target,

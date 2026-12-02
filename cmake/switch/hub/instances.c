@@ -88,7 +88,9 @@ static bool walk_tree(char *src, char *dst, const Copy *copy, bool make_dir, uns
         if (!strcmp(name, ".") || !strcmp(name, ".."))
             continue;
         if (copying && !make_dir && (!strcasecmp(name, HUB_BOOT_SETTING) ||
-            !strcasecmp(name, HUB_BOOT_SETTING ".tmp") || !strcasecmp(name, HUB_BOOT_SETTING ".bak")))
+            !strcasecmp(name, HUB_BOOT_SETTING ".tmp") || !strcasecmp(name, HUB_BOOT_SETTING ".bak") ||
+            !strcasecmp(name, HUB_ENCODING_SETTING) ||
+            !strcasecmp(name, HUB_ENCODING_SETTING ".tmp") || !strcasecmp(name, HUB_ENCODING_SETTING ".bak")))
             continue;
         ok = append(src, sl, name) && (!copying || append(dst, dl, name));
         if (ok)

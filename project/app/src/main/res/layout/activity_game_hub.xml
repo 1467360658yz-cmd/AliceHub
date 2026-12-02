@@ -157,6 +157,42 @@
                     android:layout_marginStart="12dp"
                     android:text="@string/hub_boot_entry" />
             </LinearLayout>
+
+            <!-- Shown for installed System 3.5 / System 4 games to override script text encoding when needed. -->
+            <LinearLayout
+                android:id="@+id/hub_text_encoding_row"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:minHeight="56dp"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <ImageView
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_language"
+                    android:tint="@color/ui_text_secondary" />
+
+                <TextView
+                    android:id="@+id/hub_text_encoding_value"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:singleLine="true"
+                    android:textAppearance="@style/TextAppearance.Launcher.Body" />
+
+                <Button
+                    android:id="@+id/btn_hub_text_encoding"
+                    style="@style/Widget.Launcher.Button.Small"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:text="@string/hub_text_encoding" />
+            </LinearLayout>
         </LinearLayout>
 
         <!-- Primary action. Accent background, icon and label are set in code. -->

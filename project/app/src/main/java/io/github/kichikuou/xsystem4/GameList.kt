@@ -2053,6 +2053,7 @@ class GameList(activity: Activity) {
                 }
                 if (deleted) {
                     System4BootEntry.clearSelectedEntry(appContext, item.path)
+                    GameTextEncoding.clear(appContext, item.path)
                     items.removeAll { it.path.absolutePath == key }
                     removeItemSignature(key)
                     bumpDataVersion()

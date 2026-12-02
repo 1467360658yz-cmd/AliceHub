@@ -134,6 +134,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
 
         findViewById<View>(R.id.btn_hub_switch_instance).setOnClickListener { showSwitchInstanceDialog() }
         findViewById<View>(R.id.btn_hub_switch_boot_entry).setOnClickListener { showBootEntryDialog() }
+        findViewById<View>(R.id.btn_hub_text_encoding).setOnClickListener { showTextEncodingDialog() }
         findViewById<View>(R.id.btn_hub_play).setOnClickListener { onPrimaryPlayClicked() }
         findViewById<View>(R.id.btn_hub_online_install).setOnClickListener { openOnlineInstall() }
         findViewById<View>(R.id.btn_hub_local_install).setOnClickListener { openLocalInstall() }
@@ -477,7 +478,11 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         findViewById<TextView>(R.id.hub_instance_dir).text =
             if (showInstanceRow) curItem?.path?.name.orEmpty() else ""
 
-        val bootEntries = if (curItem != null && curItem.error == null && !GameCatalog.isSystem3xGameDir(curItem.path)) {
+        val isLegacySystem3 = TouchControlsGuide.resolveEngine(
+            gameDir = curItem?.path,
+            gameId = descriptor.id
+        ) == TouchGuideEngine.LEGACY_SYSTEM_3
+        val bootEntries = if (curItem != null && curItem.error == null && !GameCatalog.isSystem3xGameDir(curItem.path) && !isLegacySystem3) {
             System4BootEntry.listEntries(curItem.path)
         } else {
             emptyList()
@@ -492,6 +497,16 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         } else {
             bootEntryRow.visibility = View.GONE
             bootEntryValue.text = ""
+        }
+
+        val encodingRow = findViewById<View>(R.id.hub_text_encoding_row)
+        val encodingValue = findViewById<TextView>(R.id.hub_text_encoding_value)
+        if (curItem != null && curItem.error == null && !isLegacySystem3) {
+            encodingRow.visibility = View.VISIBLE
+            encodingValue.text = getString(GameTextEncoding.labelRes(GameTextEncoding.get(this, curItem.path)))
+        } else {
+            encodingRow.visibility = View.GONE
+            encodingValue.text = ""
         }
 
         val playBtn = findViewById<Button>(R.id.btn_hub_play)
@@ -536,10 +551,6 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
             rowAccent
         )
         UiKit.styleActionRow(uncBtn, R.drawable.ic_extension, rowAccent)
-        val isLegacySystem3 = TouchControlsGuide.resolveEngine(
-            gameDir = curItem?.path,
-            gameId = descriptor.id
-        ) == TouchGuideEngine.LEGACY_SYSTEM_3
         val modBtn = findViewById<Button>(R.id.btn_hub_game_modifier)
         val padBtn = findViewById<Button>(R.id.btn_hub_gamepad_settings)
         modBtn.visibility = if (isLegacySystem3) View.GONE else View.VISIBLE
@@ -663,6 +674,37 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
                 .setSingleChoiceItems(labels, curIdx) { dlg, which ->
                     val chosen = if (which > 0 && which <= entries.size) entries[which - 1] else ""
                     System4BootEntry.setSelectedEntry(this, item.path, chosen)
+                    refreshUi()
+                    dlg.dismiss()
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        )
+    }
+
+    private fun showTextEncodingDialog() {
+        val item = selectedItem ?: return
+        if (item.error != null || GameCatalog.isLegacySystem3GameDir(item.path)) return
+        val values = arrayOf(
+            GameTextEncoding.AUTO,
+            GameTextEncoding.SJIS,
+            GameTextEncoding.GBK,
+            GameTextEncoding.UTF8
+        )
+        val labels = arrayOf(
+            getString(R.string.hub_text_encoding_auto),
+            getString(R.string.hub_text_encoding_sjis),
+            getString(R.string.hub_text_encoding_gbk),
+            getString(R.string.hub_text_encoding_utf8)
+        )
+        val current = GameTextEncoding.get(this, item.path)
+        val curIdx = values.indexOf(current).coerceAtLeast(0)
+        trackDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.hub_text_encoding)
+                .setSingleChoiceItems(labels, curIdx) { dlg, which ->
+                    val chosen = values.getOrElse(which) { GameTextEncoding.AUTO }
+                    GameTextEncoding.set(this, item.path, chosen)
                     refreshUi()
                     dlg.dismiss()
                 }

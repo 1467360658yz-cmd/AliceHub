@@ -58,6 +58,7 @@ class XSystem4Activity : SDLActivity() {
         const val EXTRA_GAME_ROOT = "GAME_ROOT"
         const val EXTRA_SAVE_DIR = "SAVE_DIR"
         const val EXTRA_BOOT_ENTRY = "BOOT_ENTRY"
+        const val EXTRA_TEXT_ENCODING = "TEXT_ENCODING"
 
         @JvmStatic
         fun resolveSystem4LaunchArg(gameRoot: String, bootEntry: String?): String =
@@ -105,6 +106,8 @@ class XSystem4Activity : SDLActivity() {
     private var launchedSaveDir: String? = null
     @Volatile
     private var launchedBootEntry: String? = null
+    @Volatile
+    private var launchedTextEncoding: String? = null
 
     private external fun nativeRequestRedraw()
     private external fun nativePartsTextInputSession(): Int
@@ -365,6 +368,10 @@ class XSystem4Activity : SDLActivity() {
         val bootEntry = (intent?.getStringExtra(EXTRA_BOOT_ENTRY)
             ?: savedInstanceState?.getString(EXTRA_BOOT_ENTRY))
             ?.takeIf { it.isNotBlank() }
+        val textEncoding = GameTextEncoding.normalize(
+            intent?.getStringExtra(EXTRA_TEXT_ENCODING)
+                ?: savedInstanceState?.getString(EXTRA_TEXT_ENCODING)
+        )
         if (root.isNullOrEmpty() || saveDir.isNullOrEmpty()) {
             super.onCreate(savedInstanceState)
             finish()
@@ -373,9 +380,13 @@ class XSystem4Activity : SDLActivity() {
         launchedGameRoot = root
         launchedSaveDir = saveDir
         launchedBootEntry = bootEntry
+        launchedTextEncoding = textEncoding.ifEmpty { null }
         GameCatalog.writeRunningGameRoot(this, root)
-        if (!isLegacySystem3Game && !isSystem3xGame()) {
-            GameCatalog.writeRunningLaunchTarget(this, resolveSystem4LaunchArg(root, bootEntry))
+        if (!isLegacySystem3Game) {
+            GameCatalog.writeRunningTextEncoding(this, textEncoding)
+            if (!isSystem3xGame()) {
+                GameCatalog.writeRunningLaunchTarget(this, resolveSystem4LaunchArg(root, bootEntry))
+            }
         }
 
         super.onCreate(savedInstanceState)
@@ -421,6 +432,7 @@ class XSystem4Activity : SDLActivity() {
         launchedGameRoot?.let { outState.putString(EXTRA_GAME_ROOT, it) }
         launchedSaveDir?.let { outState.putString(EXTRA_SAVE_DIR, it) }
         launchedBootEntry?.let { outState.putString(EXTRA_BOOT_ENTRY, it) }
+        launchedTextEncoding?.let { outState.putString(EXTRA_TEXT_ENCODING, it) }
     }
 
     fun currentGamepadProfileKey(): String? =
@@ -1567,15 +1579,21 @@ class XSystem4Activity : SDLActivity() {
                         f.name.equals("System39.ain", ignoreCase = true)
                     )
             } == true
-            return if (isSys39) {
-                arrayOf("-gamedir", gameRoot, "-savedir", saveFolder, "-saveformat", "system39")
+            GameCatalog.writeRunningTextEncoding(this, launchedTextEncoding)
+            val baseArgs = if (isSys39) {
+                listOf("-gamedir", gameRoot, "-savedir", saveFolder, "-saveformat", "system39")
             } else {
-                arrayOf("-gamedir", gameRoot, "-savedir", saveFolder)
+                listOf("-gamedir", gameRoot, "-savedir", saveFolder)
             }
+            return GameTextEncoding.applySystem35Args(baseArgs, launchedTextEncoding)
         }
         val launchTarget = resolveSystem4LaunchArg(gameRoot, launchedBootEntry)
         GameCatalog.writeRunningLaunchTarget(this, launchTarget)
-        return arrayOf("--save-folder", saveFolder, "--save-format=rsm", launchTarget)
+        GameCatalog.writeRunningTextEncoding(this, launchedTextEncoding)
+        return GameTextEncoding.applySystem4Args(
+            listOf("--save-folder", saveFolder, "--save-format=rsm", launchTarget),
+            launchedTextEncoding
+        )
     }
 
     override fun finish() {

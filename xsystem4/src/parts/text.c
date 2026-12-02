@@ -27,21 +27,29 @@
 
 static int s_modifier_font_scale_pct = 100;
 static bool s_mixed_display_text = false;
+static bool s_allow_mixed_display_text = true;
 
 void parts_set_mixed_display_text(bool enable)
 {
 	s_mixed_display_text = enable;
 }
 
+void parts_set_allow_mixed_display_text(bool allow)
+{
+	s_allow_mixed_display_text = allow;
+}
+
 bool parts_uses_mixed_display_text(void)
 {
-	return (game_evenicle_rance_cn || s_mixed_display_text)
+	return s_allow_mixed_display_text
+		&& (game_evenicle_rance_cn || s_mixed_display_text)
 		&& sys4_text_is_gbk && !sys4_source_is_utf8;
 }
 
 char *parts_prepare_display_text(const char *text)
 {
-	return sys4_text_is_gbk && !sys4_source_is_utf8
+	return s_allow_mixed_display_text
+		&& sys4_text_is_gbk && !sys4_source_is_utf8
 		? cjk_mixed_display_to_gbk(text, parts_uses_mixed_display_text()) : NULL;
 }
 

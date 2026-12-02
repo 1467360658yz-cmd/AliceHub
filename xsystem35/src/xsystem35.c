@@ -146,7 +146,7 @@ static void sys35_usage(bool verbose) {
 	puts("OPTIONS");
 	puts(" -gamefile file          : set game resource file to 'file'");
 	puts(" -game game              : enable game-specific hacks");
-	puts(" -encoding enc           : set script text encoding ('sjis', 'gbk', or 'utf8')");
+	puts(" -encoding enc           : set script text encoding ('auto', 'sjis', 'gbk', or 'utf8')");
 	puts(" -savedir dir            : directory to save game state files");
 	puts(" -saveformat fmt         : save file format. 'xsystem35', 'system36' or 'system39' (default)");
 	puts(" -renderer name          : set rendering driver name to 'name'");
@@ -372,11 +372,17 @@ static void sys35_ParseOption(int *argc, char **argv) {
 				i++;
 		} else if (0 == strcmp(argv[i], "-encoding")) {
 			if (i + 1 < *argc && argv[i + 1] != NULL) {
+				const char *enc_arg = argv[++i];
+				if (0 == strcasecmp(enc_arg, "auto")) {
+					continue;
+				}
 				CharacterEncoding enc;
-				if (!parse_encoding_option(argv[++i], &enc)) {
-					fprintf(stderr, "xsystem35: Invalid encoding '%s'\n\n", argv[i]);
+				if (!parse_encoding_option(enc_arg, &enc)) {
+					fprintf(stderr, "xsystem35: Invalid encoding '%s'\n\n", enc_arg);
 					sys35_usage(false);
 				}
+				if (enc != SHIFT_JIS)
+					chs_tbl_reset();
 				sys_setDefaultCharacterEncoding(enc, true);
 			}
 		}
@@ -491,10 +497,13 @@ static void check_profile() {
 		load_censor_list(param);
 	}
 	param = get_profile("encoding");
-	if (param) {
+	if (param && strcasecmp(param, "auto") != 0) {
 		CharacterEncoding enc;
-		if (parse_encoding_option(param, &enc))
+		if (parse_encoding_option(param, &enc)) {
+			if (enc != SHIFT_JIS)
+				chs_tbl_reset();
 			sys_setDefaultCharacterEncoding(enc, true);
+		}
 	}
 }
 
@@ -644,6 +653,10 @@ int main(int argc, char **argv) {
 	}
 #endif
 	
+#ifdef __SWITCH__
+	chs_tbl_reset();
+	sys_resetCharacterEncoding();
+#endif
 	// Handle -gamedir option before loading .xsys35rc from that directory.
 	for (int i = 1; i + 1 < argc; i++) {
 		if (strcmp(argv[i], "-gamedir") == 0 && argv[i + 1] && argv[i + 1][0]) {

@@ -90,6 +90,7 @@ void vm_end_session(void);
 void set_msgskip_delay(struct ain *ain, unsigned ms);
 void apply_game_specific_hacks(struct ain *ain);
 void parts_set_mixed_display_text(bool enable);
+void parts_set_allow_mixed_display_text(bool allow);
 
 #ifdef __ANDROID__
 static pthread_t android_sdl_main_thread;
@@ -153,6 +154,7 @@ struct config config = {
 	.text_x_scale = 1.0,
 	.manual_text_x_scale = false,
 	.save_format = SAVE_FORMAT_RSM,
+	.text_encoding = TEXT_ENCODING_AUTO,
 	.msgskip_delay = 0,
 
 	.bgi_path = NULL,
@@ -189,7 +191,11 @@ static void reset_config(void)
 		.default_volume = 100,
 		.text_x_scale = 1.0,
 		.save_format = SAVE_FORMAT_RSM,
+		.text_encoding = TEXT_ENCODING_AUTO,
 	};
+	sys4_set_text_gbk(false);
+	parts_set_mixed_display_text(false);
+	parts_set_allow_mixed_display_text(true);
 }
 #endif
 
@@ -654,6 +660,15 @@ static char *resolve_configured_ain_path(const char *native_ain_path)
 	return ainfile;
 }
 
+static bool should_enable_utf8_for_ain(const char *ain_path)
+{
+	if (config.text_encoding == TEXT_ENCODING_UTF8)
+		return true;
+	if (config.text_encoding != TEXT_ENCODING_AUTO)
+		return false;
+	return ain_path ? ain_text_is_utf8(ain_path) : false;
+}
+
 static bool config_init_with_ini(const char *ini_path)
 {
 	free(resolved_ain_path);
@@ -683,7 +698,7 @@ static bool config_init_with_ini(const char *ini_path)
 			free(config.ain_basename_utf8);
 			config.ain_basename_utf8 = xstrdup(path_basename(ain_path));
 		}
-		bool ain_utf8 = ain_path ? ain_text_is_utf8(ain_path) : false;
+		bool ain_utf8 = should_enable_utf8_for_ain(ain_path);
 		free(ain_path);
 		if (!ain_utf8) {
 			sys4_set_text_gbk(false);
@@ -767,7 +782,7 @@ static void config_init_with_ain(const char *ain_path)
 {
 	free(resolved_ain_path);
 	resolved_ain_path = NULL;
-	set_utf8_release(ain_text_is_utf8(ain_path));
+	set_utf8_release(should_enable_utf8_for_ain(ain_path));
 	config.ain_filename = xstrdup(path_basename(ain_path));
 	free(config.ain_basename_utf8);
 	config.ain_basename_utf8 = xstrdup(path_basename(ain_path));
@@ -833,6 +848,7 @@ static void usage(void)
 	puts("        --msgskip-delay  Specify the delay in ms to add when skipping messages with CTRL");
 	puts("        --save-folder    Override save folder location");
 	puts("        --save-format    Specify the resume save file format. rsm (default) or json");
+	puts("        --encoding       Override script text encoding: auto (default), sjis, gbk, or utf8");
 #ifdef DEBUGGER_ENABLED
 	puts("        --nodebug        Disable debugger");
 	puts("        --debug          Start in debugger");
@@ -864,6 +880,7 @@ enum {
 	LOPT_MSGSKIP_DELAY,
 	LOPT_SAVE_FOLDER,
 	LOPT_SAVE_FORMAT,
+	LOPT_ENCODING,
 #ifdef DEBUGGER_ENABLED
 	LOPT_NODEBUG,
 	LOPT_DEBUG,
@@ -1410,7 +1427,8 @@ static void init_mai_word_table(void)
 	sys4_reset_mai_word_table();
 	if (!config.game_dir)
 		return;
-	if (!sys4_source_is_utf8) {
+	if (!sys4_source_is_utf8 && (config.text_encoding == TEXT_ENCODING_AUTO
+			|| config.text_encoding == TEXT_ENCODING_SJIS)) {
 		char *chs_path = gamedir_path_icase("CHS.TBL");
 		if (chs_path && file_exists(chs_path)) {
 			if (sys4_load_chs_tbl(chs_path)) {
@@ -1529,6 +1547,7 @@ int main(int argc, char *argv[])
 			{ "msgskip-delay", required_argument, 0, LOPT_MSGSKIP_DELAY },
 			{ "save-folder",   required_argument, 0, LOPT_SAVE_FOLDER },
 			{ "save-format",   required_argument, 0, LOPT_SAVE_FORMAT },
+			{ "encoding",      required_argument, 0, LOPT_ENCODING },
 #ifdef DEBUGGER_ENABLED
 			{ "nodebug",       no_argument,       0, LOPT_NODEBUG },
 			{ "debug",         no_argument,       0, LOPT_DEBUG },
@@ -1598,6 +1617,21 @@ int main(int argc, char *argv[])
 				config.save_format = SAVE_FORMAT_RSM;
 			} else {
 				WARNING("Invalid value for --save-format option: \"%s\"", optarg);
+			}
+			break;
+		case LOPT_ENCODING:
+			if (!strcasecmp(optarg, "auto")) {
+				config.text_encoding = TEXT_ENCODING_AUTO;
+			} else if (!strcasecmp(optarg, "sjis") || !strcasecmp(optarg, "shift_jis")
+					|| !strcasecmp(optarg, "shift-jis") || !strcasecmp(optarg, "cp932")) {
+				config.text_encoding = TEXT_ENCODING_SJIS;
+			} else if (!strcasecmp(optarg, "gbk") || !strcasecmp(optarg, "gb2312")
+					|| !strcasecmp(optarg, "gb18030") || !strcasecmp(optarg, "cp936")) {
+				config.text_encoding = TEXT_ENCODING_GBK;
+			} else if (!strcasecmp(optarg, "utf8") || !strcasecmp(optarg, "utf-8")) {
+				config.text_encoding = TEXT_ENCODING_UTF8;
+			} else {
+				WARNING("Invalid value for --encoding option: \"%s\"", optarg);
 			}
 			break;
 #ifdef DEBUGGER_ENABLED
@@ -1690,11 +1724,17 @@ int main(int argc, char *argv[])
 		config.save_dir = xstrdup(savedir);
 	}
 
+	if (config.text_encoding == TEXT_ENCODING_UTF8) {
+		set_utf8_release(true);
+	} else if (config.text_encoding == TEXT_ENCODING_SJIS
+			|| config.text_encoding == TEXT_ENCODING_GBK) {
+		set_utf8_release(false);
+	}
 	if (!(ain = ain_open(ainfile, &err))) {
 		free(ainfile);
 		ERROR("%s", ain_strerror(err));
 	}
-	if (!sys4_source_is_utf8 && ain_content_is_utf8(ain)) {
+	if (config.text_encoding == TEXT_ENCODING_AUTO && !sys4_source_is_utf8 && ain_content_is_utf8(ain)) {
 		ain_free(ain);
 		set_utf8_release(true);
 		if (!(ain = ain_open(ainfile, &err))) {
@@ -1730,17 +1770,20 @@ int main(int argc, char *argv[])
 	switch_menu4_load_display(config.save_dir);
 #endif
 	apply_game_specific_hacks(ain);
+	parts_set_allow_mixed_display_text(config.text_encoding == TEXT_ENCODING_AUTO);
 	parts_set_mixed_display_text(
-		game_has_mixed_gbk_sjis_text
-		|| game_maman
-		|| game_haharanman
-		|| game_escalayer_reboot
-		|| game_pascha3
-		|| game_night_remaster
-		|| game_evenicle2_rance
-		|| game_rance01
-		|| game_rance8
-		|| game_haniwapetit
+		config.text_encoding == TEXT_ENCODING_AUTO && (
+			game_has_mixed_gbk_sjis_text
+			|| game_maman
+			|| game_haharanman
+			|| game_escalayer_reboot
+			|| game_pascha3
+			|| game_night_remaster
+			|| game_evenicle2_rance
+			|| game_rance01
+			|| game_rance8
+			|| game_haniwapetit
+		)
 	);
 	init_mai_word_table();
 	init_text_dict();
@@ -1767,6 +1810,8 @@ int alicehub_switch_engine_main(int argc, char *argv[])
 		savedir_cleanup_memory_saves();
 		sys_error_handler = NULL;
 		sys_exit_handler = NULL;
+		reset_config();
+		set_utf8_release(false);
 		return result;
 	}
 	savedir_cleanup_memory_saves();
@@ -1786,6 +1831,7 @@ int xsystem4_main(int argc, char **argv)
 	ios_exit_target = &target;
 	sys_exit_handler = ios_exit_handler;
 	optind = optreset = 1;
+	reset_config();
 	set_utf8_release(false);
 	if (setjmp(target) == 0)
 		ios_exit_code = run_xsystem4(argc, argv);

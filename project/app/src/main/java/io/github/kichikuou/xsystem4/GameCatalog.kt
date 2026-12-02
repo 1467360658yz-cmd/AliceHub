@@ -1469,6 +1469,7 @@ object GameCatalog {
 
     private const val RUNNING_GAME_FILE = ".running_game_root"
     private const val RUNNING_LAUNCH_TARGET_FILE = ".running_launch_target"
+    private const val RUNNING_TEXT_ENCODING_FILE = ".running_text_encoding"
     private val RANCE01_CN_ALIAS_REGEX = Regex("(?<![0-9０-９])兰斯0?1(?![0-9０-９])")
     private val RANCE02_CN_ALIAS_REGEX = Regex("(?<![0-9０-９])兰斯0?2(?![0-9０-９])")
     private val RANCE03_CN_ALIAS_REGEX = Regex("(?<![0-9０-９])兰斯0?3(?![0-9０-９])")
@@ -11541,6 +11542,14 @@ object GameCatalog {
         }
     }
 
+    fun writeRunningTextEncoding(context: Context, encoding: String?) {
+        try {
+            File(context.filesDir, RUNNING_TEXT_ENCODING_FILE)
+                .writeText(GameTextEncoding.runningMarkerValue(encoding), Charsets.UTF_8)
+        } catch (_: Throwable) {
+        }
+    }
+
     fun clearRunningGameRoot(context: Context) {
         try {
             File(context.filesDir, RUNNING_GAME_FILE).delete()
@@ -11548,6 +11557,10 @@ object GameCatalog {
         }
         try {
             File(context.filesDir, RUNNING_LAUNCH_TARGET_FILE).delete()
+        } catch (_: Throwable) {
+        }
+        try {
+            File(context.filesDir, RUNNING_TEXT_ENCODING_FILE).delete()
         } catch (_: Throwable) {
         }
     }
@@ -11559,6 +11572,19 @@ object GameCatalog {
         }
         return try {
             val f = File(context.filesDir, RUNNING_LAUNCH_TARGET_FILE)
+            if (f.isFile) f.readText(Charsets.UTF_8).trim().takeIf { it.isNotEmpty() } else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun getRunningTextEncoding(context: Context): String? {
+        if (!isGameProcessRunning(context)) {
+            clearRunningGameRoot(context)
+            return null
+        }
+        return try {
+            val f = File(context.filesDir, RUNNING_TEXT_ENCODING_FILE)
             if (f.isFile) f.readText(Charsets.UTF_8).trim().takeIf { it.isNotEmpty() } else null
         } catch (_: Throwable) {
             null
@@ -11641,17 +11667,21 @@ object GameCatalog {
             return
         }
         if (item.savedir == null) return
+        val isLegacySys3 = isLegacySystem3GameDir(item.path)
         val selectedBootEntry = System4BootEntry.getSelectedEntry(activity, item.path)
         val launchTarget = System4BootEntry.resolveLaunchTarget(item.path, selectedBootEntry)
         val effectiveBootEntry = selectedBootEntry.takeIf { it.isNotBlank() && it in System4BootEntry.listEntries(item.path) }.orEmpty()
+        val selectedEncoding = if (isLegacySys3) GameTextEncoding.AUTO else GameTextEncoding.get(activity, item.path)
         val saveDir = Item.resolveSaveDirForTarget(activity, item.path, launchTarget).also { it.mkdirs() }
         val targetRoot = item.path.path
         val running = isGameProcessRunning(activity)
         val runningRoot = if (running) getRunningGameRoot(activity) else null
         val runningTarget = if (running) getRunningLaunchTarget(activity) else null
+        val runningEncoding = if (running) getRunningTextEncoding(activity) else null
         val targetMismatch = runningRoot != null && (
             runningRoot != targetRoot ||
-                (!isSystem3xGameDir(item.path) && runningTarget != null && runningTarget != launchTarget.path)
+                (!isSystem3xGameDir(item.path) && !isLegacySys3 && runningTarget != null && runningTarget != launchTarget.path) ||
+                (!isLegacySys3 && runningEncoding != null && runningEncoding != GameTextEncoding.runningMarkerValue(selectedEncoding))
             )
 
         if (running && targetMismatch) {
@@ -11664,7 +11694,7 @@ object GameCatalog {
                     waitForGameProcessExit(
                         activity = activity,
                         onExited = {
-                            startXSystem4Activity(activity, targetRoot, saveDir.path, effectiveBootEntry)
+                            startXSystem4Activity(activity, targetRoot, saveDir.path, effectiveBootEntry, selectedEncoding)
                         }
                     )
                 }
@@ -11678,13 +11708,13 @@ object GameCatalog {
             waitForGameProcessExit(
                 activity = activity,
                 onExited = {
-                    startXSystem4Activity(activity, targetRoot, saveDir.path, effectiveBootEntry)
+                    startXSystem4Activity(activity, targetRoot, saveDir.path, effectiveBootEntry, selectedEncoding)
                 }
             )
             return
         }
 
-        startXSystem4Activity(activity, targetRoot, saveDir.path, effectiveBootEntry)
+        startXSystem4Activity(activity, targetRoot, saveDir.path, effectiveBootEntry, selectedEncoding)
     }
 
     fun killRunningGameProcess(context: Context) {
@@ -11743,8 +11773,10 @@ object GameCatalog {
         context: Context,
         gameRoot: String,
         saveDir: String,
-        bootEntry: String = ""
+        bootEntry: String = "",
+        textEncoding: String = GameTextEncoding.AUTO
     ) {
+        val normalizedEncoding = GameTextEncoding.normalize(textEncoding)
         val i = Intent().apply {
             setClass(context.applicationContext, XSystem4Activity::class.java)
             addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -11752,6 +11784,9 @@ object GameCatalog {
             putExtra(XSystem4Activity.EXTRA_SAVE_DIR, saveDir)
             if (bootEntry.isNotBlank()) {
                 putExtra(XSystem4Activity.EXTRA_BOOT_ENTRY, bootEntry)
+            }
+            if (normalizedEncoding.isNotEmpty()) {
+                putExtra(XSystem4Activity.EXTRA_TEXT_ENCODING, normalizedEncoding)
             }
         }
         context.startActivity(i)

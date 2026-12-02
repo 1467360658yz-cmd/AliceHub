@@ -1889,7 +1889,17 @@ void apply_game_specific_hacks(struct ain *ain)
 			|| ain_has_gbk_string(ain, "\xba\xda\xcc\xe5")))
 		|| (game_ixseal && gbk_msg_evidence && ain_get_function(ain, "\x82\x6f\x81\x51\x83\x41\x83\x4e\x83\x65\x83\x42\x83\x72\x83\x65\x83\x42\x8e\xc0\x8d\x73") < 0)
 		|| ain_messages_look_gbk(ain);
-	sys4_set_text_gbk(text_enc == AIN_ENC_GBK || (text_enc != AIN_ENC_SJIS && gbk_heuristics));
+	bool auto_gbk = text_enc == AIN_ENC_GBK || (text_enc != AIN_ENC_SJIS && gbk_heuristics);
+	if (config.text_encoding == TEXT_ENCODING_SJIS) {
+		game_has_mixed_gbk_sjis_text = false;
+		sys4_set_text_gbk(false);
+	} else if (config.text_encoding == TEXT_ENCODING_GBK
+			|| config.text_encoding == TEXT_ENCODING_UTF8) {
+		game_has_mixed_gbk_sjis_text = false;
+		sys4_set_text_gbk(true);
+	} else {
+		sys4_set_text_gbk(auto_gbk);
+	}
 	if (game_evenicle_rance_cn && sys4_text_is_gbk && !sys4_source_is_utf8)
 		apply_evenicle_rance_cn_display_literals(ain);
 	if (game_maman && sys4_text_is_gbk && !sys4_source_is_utf8)
