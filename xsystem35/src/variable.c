@@ -173,6 +173,15 @@ bool v_unbindArray(int datavar) {
 	return true;
 }
 
+int v_boundPage(int datavar) {
+	if (datavar < 0 || datavar >= SYSVAR_MAX)
+		return 0;
+	int page = attributes[datavar].page;
+	if (page <= 0 || page >= PAGE_MAX || !varPage[page].value)
+		return 0;
+	return page;
+}
+
 // DI command
 void v_getPageStatus(int page, vmvar_t *in_use, vmvar_t *size) {
 	if (page == 0) {

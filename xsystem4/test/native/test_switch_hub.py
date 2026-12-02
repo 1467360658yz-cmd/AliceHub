@@ -765,7 +765,8 @@ int xsystem35_modifier_get_locks(void) { return s35_locks; }
 void xsystem35_modifier_set_locks(int m) { s35_locks = m; }
 void xsystem35_modifier_apply_action(const char *s) { (void)s; }
 
-static void check_sys4_game(const SwitchMenu *m, const char *game, unsigned expected_high_risk)
+static void check_sys4_game(const SwitchMenu *m, const char *game, unsigned expected_high_risk,
+                            unsigned expected_action_confirm_mask)
 {
     SwitchMenuRow rows[SWITCH_MENU_ROWS];
     s4_game = game;
@@ -773,26 +774,32 @@ static void check_sys4_game(const SwitchMenu *m, const char *game, unsigned expe
     size_t n = m->options(NULL, true, rows);
     assert(n > 0);
     size_t n_locks = 0;
+    size_t n_actions = 0;
     for (size_t i = 0; i < n; ++i) {
         if (rows[i].adjustable) {
             bool want = (expected_high_risk & (1u << n_locks)) != 0;
             assert(rows[i].confirm == want);
             n_locks++;
         } else {
-            /* One-shot global/destructive System 4 actions always require confirmation. */
-            assert(rows[i].confirm);
+            bool want = (expected_action_confirm_mask & (1u << n_actions)) != 0;
+            assert(rows[i].confirm == want);
+            n_actions++;
         }
     }
     /* When all high-risk lock bits are enabled (ON), turning them OFF must not require confirm;
-       one-shot actions stay confirmed. */
+       one-shot actions keep their expected confirm mask. */
     s4_mask = (int)expected_high_risk;
     size_t n2 = m->options(NULL, true, rows);
     assert(n2 == n);
+    size_t a2 = 0;
     for (size_t i = 0; i < n2; ++i) {
         if (rows[i].adjustable)
             assert(!rows[i].confirm);
-        else
-            assert(rows[i].confirm);
+        else {
+            bool want = (expected_action_confirm_mask & (1u << a2)) != 0;
+            assert(rows[i].confirm == want);
+            a2++;
+        }
     }
 }
 
@@ -829,44 +836,69 @@ int main(void)
     for (size_t i = 0; i < bn; ++i)
         assert(!base[i].confirm);
 
-    static const struct { const char *game; unsigned high_risk; } sys4_cases[] = {
-        {"rance10", (1u << 8) | (1u << 9) | (1u << 10)},
-        {"dohnadohna", (1u << 4) | (1u << 5) | (1u << 6)},
-        {"evenicle", (1u << 5)},
-        {"eveniclerance", (1u << 5)},
-        {"eveniclegaiden", (1u << 5)},
-        {"evenicle2", (1u << 5)},
-        {"evenicle2rance", (1u << 5)},
-        {"sengokurance", (1u << 0) | (1u << 2)},
-        {"rance01", (1u << 2)},
-        {"rance02", (1u << 2) | (1u << 3)},
-        {"rance03", (1u << 2)},
-        {"rance06", (1u << 0) | (1u << 3) | (1u << 4)},
-        {"rance08", (1u << 4)},
-        {"rance09", (1u << 4)},
-        {"daibanchou", (1u << 0) | (1u << 2) | (1u << 3)},
-        {"daiteikoku", (1u << 0) | (1u << 1) | (1u << 4)},
-        {"galzoo", (1u << 0) | (1u << 4)},
-        {"toushin3", (1u << 0) | (1u << 4)},
-        {"bladebriders", (1u << 0) | (1u << 4)},
-        {"yorugakuru", (1u << 0) | (1u << 3)},
-        {"waidonyo", (1u << 1)},
-        {"sanbiki", (1u << 0) | (1u << 2) | (1u << 3)},
-        {"dorapeko", (1u << 1)},
-        {"haruurare", (1u << 0) | (1u << 2)},
-        {"oyakorankan", (1u << 1)},
-        {"tsumashibori", (1u << 0) | (1u << 2) | (1u << 4)},
-        {"okusamajun", (1u << 0)},
-        {"okusamantr", (1u << 0)},
-        {"escalayerreboot", (1u << 1) | (1u << 3)},
-        {"ixseal", (1u << 2) | (1u << 3)},
-        {"pascha3", (1u << 0) | (1u << 3) | (1u << 4)},
-        {"haharanman", (1u << 2)},
-        {"tsumamigui3", (1u << 0) | (1u << 3)},
-        {"maman", (1u << 0) | (1u << 2)},
+    static const struct { const char *game; unsigned high_risk; unsigned action_confirm; } sys4_cases[] = {
+        {"rance10", (1u << 8) | (1u << 9) | (1u << 10), 0},
+        {"dohnadohna", (1u << 4) | (1u << 5) | (1u << 6), 0},
+        {"evenicle", (1u << 5), 0},
+        {"eveniclerance", (1u << 5), 0},
+        {"eveniclegaiden", (1u << 5), 0},
+        {"evenicle2", (1u << 5), 0},
+        {"evenicle2rance", (1u << 5), 0},
+        {"sengokurance", (1u << 0) | (1u << 2), 0x03u},
+        {"rance01", (1u << 2), 0x01u},
+        {"rance02", (1u << 2) | (1u << 3), 0x01u},
+        {"rance03", (1u << 2), 0},
+        {"rance06", (1u << 0) | (1u << 3) | (1u << 4), 0},
+        {"rance08", (1u << 4), 0},
+        {"rance09", (1u << 4), 0},
+        {"daibanchou", (1u << 0) | (1u << 2) | (1u << 3), 0},
+        {"daiteikoku", (1u << 0) | (1u << 1) | (1u << 4), 0},
+        {"galzoo", (1u << 0) | (1u << 4), 0},
+        {"toushin3", (1u << 0) | (1u << 4), 0},
+        {"bladebriders", (1u << 0) | (1u << 4), 0},
+        {"yorugakuru", (1u << 0) | (1u << 3), 0},
+        {"waidonyo", (1u << 1), 0},
+        {"sanbiki", (1u << 0) | (1u << 2) | (1u << 3), 0},
+        {"dorapeko", (1u << 1), 0},
+        {"haruurare", (1u << 0) | (1u << 2), 0},
+        {"oyakorankan", (1u << 1), 0},
+        {"tsumashibori", (1u << 0) | (1u << 2) | (1u << 4), 0},
+        {"okusamajun", (1u << 0), 0},
+        {"okusamantr", (1u << 0), 0},
+        {"escalayerreboot", (1u << 1) | (1u << 3), 0},
+        {"ixseal", (1u << 2) | (1u << 3), 0},
+        {"pascha3", (1u << 0) | (1u << 3) | (1u << 4), 0},
+        {"haharanman", (1u << 2), 0},
+        {"tsumamigui3", (1u << 0) | (1u << 3), 0},
+        {"maman", (1u << 0) | (1u << 2), 0},
     };
     for (size_t i = 0; i < SDL_arraysize(sys4_cases); ++i)
-        check_sys4_game(s4, sys4_cases[i].game, sys4_cases[i].high_risk);
+        check_sys4_game(s4, sys4_cases[i].game, sys4_cases[i].high_risk, sys4_cases[i].action_confirm);
+
+    /* Verify Dohna Dohna exposes 8 locks + 4 non-destructive battle/money actions. */
+    {
+        SwitchMenuRow dd_rows[SWITCH_MENU_ROWS];
+        s4_game = "dohnadohna";
+        s4_mask = 0;
+        size_t dd_n = s4->options(NULL, true, dd_rows);
+        assert(dd_n == 12);
+        assert(!dd_rows[8].adjustable && !dd_rows[8].confirm);
+        assert(!dd_rows[11].adjustable && !dd_rows[11].confirm);
+        char status[SWITCH_MENU_STATUS] = {0};
+        s4_last_action[0] = 0;
+        s4->activate(NULL, dd_rows[9].action, 0, status);
+        assert(!strcmp(s4_last_action, "{\"ddBattleBoostAllies\":true}"));
+    }
+
+    /* Verify Rance 08 exposes 6 locks including bit 5 (No random encounters). */
+    {
+        SwitchMenuRow r8_rows[SWITCH_MENU_ROWS];
+        s4_game = "rance08";
+        s4_mask = 0;
+        size_t r8_n = s4->options(NULL, true, r8_rows);
+        assert(r8_n == 6);
+        assert(r8_rows[5].adjustable && !r8_rows[5].confirm);
+    }
 
     /* Verify Sengoku Rance one-shot NG+ and Gallery actions require confirm and dispatch JSON. */
     {
@@ -897,10 +929,10 @@ int main(void)
     memset(base, 0, sizeof(base));
     assert(s35->options(NULL, false, base) == 1 && !base[0].confirm);
 
-    check_sys35_game(s35, "escalayer", 3, 0, 4, (1u << 3));
-    check_sys35_game(s35, "daiakuji", 4, 0x0Fu, 4, (1u << 0) | (1u << 1) | (1u << 3));
-    check_sys35_game(s35, "rance5d", 4, (1u << 1) | (1u << 2) | (1u << 3), 4, (1u << 2) | (1u << 3));
-    check_sys35_game(s35, "tsumamigui", 3, 0x07u, 2, (1u << 0) | (1u << 1));
+    check_sys35_game(s35, "escalayer", 7, (1u << 4) | (1u << 5) | (1u << 6), 4, (1u << 3));
+    check_sys35_game(s35, "daiakuji", 7, 0x7Eu, 4, (1u << 0) | (1u << 1) | (1u << 3));
+    check_sys35_game(s35, "rance5d", 5, (1u << 1) | (1u << 2) | (1u << 3) | (1u << 4), 4, (1u << 2) | (1u << 3));
+    check_sys35_game(s35, "tsumamigui", 4, (1u << 1) | (1u << 2) | (1u << 3), 2, (1u << 0) | (1u << 1));
     check_sys35_game(s35, "kichikuou", 3, (1u << 1), 2, (1u << 0));
     check_sys35_game(s35, "kaerunyo", 3, (1u << 1) | (1u << 2), 2, (1u << 0) | (1u << 1));
     return 0;

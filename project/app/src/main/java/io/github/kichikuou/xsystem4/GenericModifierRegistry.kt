@@ -514,7 +514,7 @@ object GenericModifierRegistry {
             summaryFields = listOf("peace" to t("和平", "P", "Peace"), "energy" to t("能量", "EN", "EN"))
         ),
         run {
-            val boost = mapOf("hp" to 9999, "hpMax" to 9999, "atk" to 999, "def" to 999, "spd" to 999, "energy" to 100, "love" to 999, "pollute" to 0)
+            val boost = mapOf("hp" to 999, "hpMax" to 999, "atk" to 999, "def" to 999, "spd" to 999, "energy" to 100, "love" to 999, "pollute" to 0)
             GenericModifierSpec(
                 id = GameCatalog.ID_IXSEAL,
                 name = t("超昂神骑", "イクシール", "Ixseal"),
@@ -531,7 +531,7 @@ object GenericModifierRegistry {
                 cheats = listOf(
                     cheat("魔石板拉满 (12)", "マジックプレート最大 (12)", "Max Magic Plates (12)", "gold" to 12, highRisk = true),
                     cheat("全员回满 HP/能量并清除污染", "全員全回復・汚染除去", "Full Heal & Purify", "cheat" to "fullHeal"),
-                    cheat("补满消耗品", "消費アイテム補充", "Refill Consumables", "cheat" to "maxItems", highRisk = true),
+                    cheat("能源与魔石板拉满", "エネルギー・魔石板最大", "Max Energy & Magic Plates", "cheat" to "maxItems", highRisk = true),
                     boostCheat(boost)
                 ),
                 charFields = listOf(
@@ -591,7 +591,7 @@ object GenericModifierRegistry {
             summaryFields = listOf("ap" to t("AP", "AP", "AP"), "mental" to t("精神", "心", "Mental"))
         ),
         run {
-            val boost = mapOf("lv" to 99, "love" to 999, "rival" to 0)
+            val boost = mapOf("lv" to 10, "love" to 999, "rival" to 0)
             GenericModifierSpec(
                 id = GameCatalog.ID_TSUMAMIGUI3,
                 name = t("妻中蜜 3", "妻みぐい3", "Tsumamigui 3"),
@@ -604,7 +604,7 @@ object GenericModifierRegistry {
                 resources = listOf(fGold, field("energy", "精力", "精力", "Energy")),
                 cheats = listOf(
                     cheat("金钱 +10 万", "所持金 +10万", "Gold +100K", "addGold" to 100_000),
-                    cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999, highRisk = true),
+                    cheat("金钱设为 999999", "所持金 999999", "Set Gold 999,999", "gold" to 999_999, highRisk = true),
                     cheat("回满精力并清除情敌", "精力全快・ライバル除去", "Full Energy & Clear Rival", "cheat" to "fullHeal"),
                     cheat("持有道具补满 99", "所持アイテム99補充", "Refill Held Items to 99", "cheat" to "maxItems", highRisk = true),
                     boostCheat(boost)

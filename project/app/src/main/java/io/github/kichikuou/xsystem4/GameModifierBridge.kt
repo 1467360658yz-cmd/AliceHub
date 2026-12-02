@@ -125,7 +125,8 @@ object GameModifierBridge {
     const val LOCK_R08_INF_SKILLS = 1 shl 2
     const val LOCK_R08_MAGNUM_MAX = 1 shl 3
     const val LOCK_R08_INF_GOLD = 1 shl 4
-    const val LOCK_R08_ALL_MASK = 0x1F
+    const val LOCK_R08_NO_ENCOUNT = 1 shl 5
+    const val LOCK_R08_ALL_MASK = 0x3F
 
     const val LOCK_R09_ALLY_GOD = 1 shl 0
     const val LOCK_R09_ONE_HIT_KILL = 1 shl 1
@@ -143,12 +144,17 @@ object GameModifierBridge {
     private var loaded = false
 
     @Volatile
+    private var loadedEngineIsSystem35 = false
+
+    @Volatile
     private var activeUiScaleGameKey: String? = null
 
     @Volatile
     private var activeGameSpeedKey: String? = null
 
-    fun markAlreadyLoaded() {
+    @JvmOverloads
+    fun markAlreadyLoaded(isSystem35: Boolean = false) {
+        loadedEngineIsSystem35 = isSystem35
         loaded = true
     }
 
@@ -158,6 +164,7 @@ object GameModifierBridge {
         return try {
             System.loadLibrary("SDL2")
             System.loadLibrary("xsystem4")
+            loadedEngineIsSystem35 = false
             loaded = true
             true
         } catch (t: Throwable) {
@@ -227,6 +234,8 @@ object GameModifierBridge {
                     if (!it.isFile) return@any false
                     val repaired = ArchiveExtractor.repairSjisAsGbkMojibake(it.name)
                     it.name.equals("Rance10.ain", ignoreCase = true) ||
+                        it.name.equals("Rance10_EN.ain", ignoreCase = true) ||
+                        it.name.equals("RanceX.ain", ignoreCase = true) ||
                         repaired.equals("Rance10.ain", ignoreCase = true) ||
                         it.name.contains("ランス10") ||
                         repaired.contains("ランス10") ||
@@ -256,7 +265,10 @@ object GameModifierBridge {
         if (gameDir != null && gameDir.isDirectory) {
             val files = gameDir.listFiles()
             if (files != null && files.any { it.isFile && it.name.endsWith(".ain", ignoreCase = true) }) {
-                return files.any { it.isFile && it.name.equals("dohnadohna.ain", ignoreCase = true) }
+                return files.any {
+                    it.isFile && (it.name.equals("dohnadohna.ain", ignoreCase = true) ||
+                        it.name.equals("dohnadohna_en.ain", ignoreCase = true))
+                }
             }
         }
         if (saveDir != null && saveDir.isDirectory) {
@@ -286,7 +298,12 @@ object GameModifierBridge {
         if (gameDir != null && gameDir.isDirectory) {
             val files = gameDir.listFiles()
             if (files != null && files.any { it.isFile && it.name.endsWith(".ain", ignoreCase = true) }) {
-                return files.any { it.isFile && it.name.equals("Rance03.ain", ignoreCase = true) }
+                return files.any {
+                    it.isFile && (
+                        it.name.equals("Rance03.ain", ignoreCase = true) ||
+                            it.name.equals("Rance03_EN.ain", ignoreCase = true)
+                        )
+                }
             }
         }
         if (saveDir != null && saveDir.isDirectory) {
@@ -373,13 +390,16 @@ object GameModifierBridge {
             val files = gameDir.listFiles()
             if (files != null && files.any { it.isFile && it.name.endsWith(".ain", ignoreCase = true) }) {
                 return files.any {
-                    it.isFile && (
-                        it.name.equals("SengokuRance.ain", ignoreCase = true) ||
-                            it.name.equals("AliceCN.ain", ignoreCase = true) ||
-                            it.name.equals("DaiSengoku.ain", ignoreCase = true) ||
-                            it.name.contains("愴崙儔儞僗") ||
-                            it.name.contains("戦国ランス")
-                        )
+                    if (!it.isFile) return@any false
+                    val repaired = ArchiveExtractor.repairSjisAsGbkMojibake(it.name)
+                    it.name.equals("SengokuRance.ain", ignoreCase = true) ||
+                        it.name.equals("AliceCN.ain", ignoreCase = true) ||
+                        it.name.equals("DaiSengoku.ain", ignoreCase = true) ||
+                        it.name.equals("Rance7.ain", ignoreCase = true) ||
+                        it.name.contains("愴崙儔儞僗") ||
+                        it.name.contains("戦国ランス") ||
+                        repaired.contains("戦国ランス") ||
+                        it.name.contains("战国兰斯")
                 } || files.any {
                     it.isFile && (
                         it.name.equals("DaiSengokuGA.ald", ignoreCase = true) ||
@@ -421,8 +441,12 @@ object GameModifierBridge {
                     if (!it.isFile) return@any false
                     val repaired = ArchiveExtractor.repairSjisAsGbkMojibake(it.name)
                     it.name.equals("Rance08.ain", ignoreCase = true) ||
+                        it.name.equals("Rance08_EN.ain", ignoreCase = true) ||
                         it.name.equals("Rance8.ain", ignoreCase = true) ||
+                        it.name.equals("Rance8_EN.ain", ignoreCase = true) ||
+                        it.name.equals("RanceVIII.ain", ignoreCase = true) ||
                         it.name.equals("RanceQuest.ain", ignoreCase = true) ||
+                        it.name.equals("RanceQuestMagnum.ain", ignoreCase = true) ||
                         it.name.contains("ランス・クエスト") ||
                         it.name.contains("儔儞僗丒僋僄僗僩") ||
                         repaired.contains("ランス・クエスト")
@@ -471,7 +495,10 @@ object GameModifierBridge {
                 return files.any {
                     it.isFile && (
                         it.name.equals("Rance09.ain", ignoreCase = true) ||
-                            it.name.equals("Rance9.ain", ignoreCase = true)
+                            it.name.equals("Rance09_EN.ain", ignoreCase = true) ||
+                            it.name.equals("Rance9.ain", ignoreCase = true) ||
+                            it.name.equals("Rance9_EN.ain", ignoreCase = true) ||
+                            it.name.equals("RanceIX.ain", ignoreCase = true)
                         )
                 }
             }
@@ -1429,8 +1456,6 @@ object GameModifierBridge {
         GameCatalog.ID_TSUMAMIGUI3,
         GameCatalog.ID_DAIBANCHOU,
         GameCatalog.ID_DAITEIKOKU,
-        GameCatalog.ID_TSUMAMIGUI,
-        GameCatalog.ID_KAERUNYO,
         GameCatalog.ID_ATLACHNACHA,
         GameCatalog.ID_REISHIKI,
         GameCatalog.ID_HARUURARE,
@@ -1657,7 +1682,12 @@ object GameModifierBridge {
         if (gameDir != null && gameDir.isDirectory) {
             val files = gameDir.listFiles()
             if (files != null && files.any { it.isFile && it.name.endsWith(".ain", ignoreCase = true) }) {
-                return files.any { it.isFile && it.name.equals("Evenicle.ain", ignoreCase = true) }
+                return files.any {
+                    it.isFile && (
+                        it.name.equals("Evenicle.ain", ignoreCase = true) ||
+                            it.name.equals("Evenicle_EN.ain", ignoreCase = true)
+                        )
+                }
             }
         }
         if (saveDir != null && saveDir.isDirectory) {
@@ -2328,7 +2358,7 @@ object GameModifierBridge {
             json.put(KEY_LOCK_MASK, mask)
             writeConfigJson(context, json)
         }
-        if (loaded) {
+        if (loaded && !loadedEngineIsSystem35) {
             try {
                 nativeSetConfigPath(getConfigFilePath(context))
                 nativeSetLiveLocks(mask)
@@ -2426,7 +2456,7 @@ object GameModifierBridge {
             json.put(KEY_DOHNA_LOCK_MASK, clean)
             writeConfigJson(context, json)
         }
-        if (loaded) {
+        if (loaded && !loadedEngineIsSystem35) {
             try {
                 nativeSetConfigPath(getConfigFilePath(context))
                 setDohnaLiveLocks(clean)
@@ -2436,7 +2466,7 @@ object GameModifierBridge {
     }
 
     fun setDohnaLiveLocks(mask: Int) {
-        if (!loaded) return
+        if (!loaded || loadedEngineIsSystem35) return
         try {
             nativeSetDohnaLiveLocks(mask and LOCK_DD_ALL_MASK)
         } catch (_: Throwable) {
@@ -2444,7 +2474,7 @@ object GameModifierBridge {
     }
 
     fun getDohnaLiveLocks(): Int {
-        if (!loaded) return 0
+        if (!loaded || loadedEngineIsSystem35) return 0
         return try {
             nativeGetDohnaLiveLocks() and LOCK_DD_ALL_MASK
         } catch (_: Throwable) {
@@ -2467,7 +2497,7 @@ object GameModifierBridge {
             json.put(KEY_EVENICLE_LOCK_MASK, clean)
             writeConfigJson(context, json)
         }
-        if (loaded) {
+        if (loaded && !loadedEngineIsSystem35) {
             try {
                 nativeSetConfigPath(getConfigFilePath(context))
                 setEvenicleLiveLocks(clean)
@@ -2477,7 +2507,7 @@ object GameModifierBridge {
     }
 
     fun setEvenicleLiveLocks(mask: Int) {
-        if (!loaded) return
+        if (!loaded || loadedEngineIsSystem35) return
         try {
             nativeSetEvenicleLiveLocks(mask and LOCK_EV_ALL_MASK)
         } catch (_: Throwable) {
@@ -2485,7 +2515,7 @@ object GameModifierBridge {
     }
 
     fun getEvenicleLiveLocks(): Int {
-        if (!loaded) return 0
+        if (!loaded || loadedEngineIsSystem35) return 0
         return try {
             nativeGetEvenicleLiveLocks() and LOCK_EV_ALL_MASK
         } catch (_: Throwable) {
@@ -2497,16 +2527,25 @@ object GameModifierBridge {
         return readConfigJson(context).optInt(key, 0) and allMask
     }
 
-    private fun setSavedMaskedLock(context: Context, key: String, allMask: Int, mask: Int, pushNative: (Int) -> Unit) {
+    private fun setSavedMaskedLock(
+        context: Context,
+        key: String,
+        allMask: Int,
+        mask: Int,
+        pushNative: (Int) -> Unit,
+        isSystem35: Boolean = false
+    ) {
         val clean = mask and allMask
         synchronized(configLock) {
             val json = readConfigJson(context)
             json.put(key, clean)
             writeConfigJson(context, json)
         }
-        if (loaded) {
+        if (loaded && loadedEngineIsSystem35 == isSystem35) {
             try {
-                nativeSetConfigPath(getConfigFilePath(context))
+                if (!isSystem35) {
+                    nativeSetConfigPath(getConfigFilePath(context))
+                }
                 pushNative(clean)
             } catch (_: Throwable) {
             }
@@ -2514,7 +2553,7 @@ object GameModifierBridge {
     }
 
     private fun safeGetNativeMask(allMask: Int, reader: () -> Int): Int {
-        if (!loaded) return 0
+        if (!loaded || loadedEngineIsSystem35) return 0
         return try {
             reader() and allMask
         } catch (_: Throwable) {
@@ -2528,7 +2567,7 @@ object GameModifierBridge {
         setSavedMaskedLock(context, KEY_SR_LOCK_MASK, LOCK_SR_ALL_MASK, mask, ::setSrLiveLocks)
 
     fun setSrLiveLocks(mask: Int) {
-        if (!loaded) return
+        if (!loaded || loadedEngineIsSystem35) return
         try {
             nativeSetSrLiveLocks(mask and LOCK_SR_ALL_MASK)
         } catch (_: Throwable) {
@@ -2543,7 +2582,7 @@ object GameModifierBridge {
         setSavedMaskedLock(context, KEY_R01_LOCK_MASK, LOCK_R01_ALL_MASK, mask, ::setR01LiveLocks)
 
     fun setR01LiveLocks(mask: Int) {
-        if (!loaded) return
+        if (!loaded || loadedEngineIsSystem35) return
         try {
             nativeSetR01LiveLocks(mask and LOCK_R01_ALL_MASK)
         } catch (_: Throwable) {
@@ -2551,7 +2590,7 @@ object GameModifierBridge {
     }
 
     fun getR01LiveLocks(): Int {
-        if (!loaded) return 0
+        if (!loaded || loadedEngineIsSystem35) return 0
         return try {
             nativeGetR01LiveLocks() and LOCK_R01_ALL_MASK
         } catch (_: Throwable) {
@@ -2565,7 +2604,7 @@ object GameModifierBridge {
         setSavedMaskedLock(context, KEY_R02_LOCK_MASK, LOCK_R02_ALL_MASK, mask, ::setR02LiveLocks)
 
     fun setR02LiveLocks(mask: Int) {
-        if (!loaded) return
+        if (!loaded || loadedEngineIsSystem35) return
         try {
             nativeSetR02LiveLocks(mask and LOCK_R02_ALL_MASK)
         } catch (_: Throwable) {
@@ -2573,7 +2612,7 @@ object GameModifierBridge {
     }
 
     fun getR02LiveLocks(): Int {
-        if (!loaded) return 0
+        if (!loaded || loadedEngineIsSystem35) return 0
         return try {
             nativeGetR02LiveLocks() and LOCK_R02_ALL_MASK
         } catch (_: Throwable) {
@@ -2587,7 +2626,7 @@ object GameModifierBridge {
         setSavedMaskedLock(context, KEY_R03_LOCK_MASK, LOCK_R03_ALL_MASK, mask, ::setR03LiveLocks)
 
     fun setR03LiveLocks(mask: Int) {
-        if (!loaded) return
+        if (!loaded || loadedEngineIsSystem35) return
         try {
             nativeSetR03LiveLocks(mask and LOCK_R03_ALL_MASK)
         } catch (_: Throwable) {
@@ -2602,7 +2641,7 @@ object GameModifierBridge {
         setSavedMaskedLock(context, KEY_R08_LOCK_MASK, LOCK_R08_ALL_MASK, mask, ::setR08LiveLocks)
 
     fun setR08LiveLocks(mask: Int) {
-        if (!loaded) return
+        if (!loaded || loadedEngineIsSystem35) return
         try {
             nativeSetR08LiveLocks(mask and LOCK_R08_ALL_MASK)
         } catch (_: Throwable) {
@@ -2617,7 +2656,7 @@ object GameModifierBridge {
         setSavedMaskedLock(context, KEY_R09_LOCK_MASK, LOCK_R09_ALL_MASK, mask, ::setR09LiveLocks)
 
     fun setR09LiveLocks(mask: Int) {
-        if (!loaded) return
+        if (!loaded || loadedEngineIsSystem35) return
         try {
             nativeSetR09LiveLocks(mask and LOCK_R09_ALL_MASK)
         } catch (_: Throwable) {
@@ -2629,14 +2668,9 @@ object GameModifierBridge {
     fun getSavedEscLockMask(context: Context): Int = getSavedMaskedLock(context, KEY_ESC_LOCK_MASK, LOCK_ESC_ALL_MASK)
     fun getEscLiveLockCount(context: Context): Int = Integer.bitCount(getSavedEscLockMask(context))
     fun setSavedEscLockMask(context: Context, mask: Int) =
-        setSavedMaskedLock(context, KEY_ESC_LOCK_MASK, LOCK_ESC_ALL_MASK, mask) { clean ->
-            if (loaded) {
-                try {
-                    nativeSetLiveLocks(clean)
-                } catch (_: Throwable) {
-                }
-            }
-        }
+        setSavedMaskedLock(context, KEY_ESC_LOCK_MASK, LOCK_ESC_ALL_MASK, mask, { clean ->
+            nativeSetLiveLocks(clean)
+        }, isSystem35 = true)
 
     private fun parseExtraLocksMap(raw: String?): JSONObject {
         if (raw.isNullOrBlank()) return JSONObject()
@@ -2685,7 +2719,7 @@ object GameModifierBridge {
             json.put(KEY_EXTRA_LOCKS, map)
             writeConfigJson(context, json)
         }
-        if (loaded) {
+        if (loaded && loadedEngineIsSystem35 == isSystem35) {
             try {
                 if (isSystem35) {
                     nativeSetLiveLocks(clean)
@@ -2699,7 +2733,7 @@ object GameModifierBridge {
     }
 
     fun setGenericLiveLocks(gameId: String, mask: Int) {
-        if (!loaded) return
+        if (!loaded || loadedEngineIsSystem35) return
         val spec = GenericModifierRegistry.find(gameId)
         val clean = if (spec != null) (mask and spec.allLocksMask) else mask
         try {

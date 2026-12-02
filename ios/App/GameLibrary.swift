@@ -1644,8 +1644,13 @@ final class GameLibrary: ObservableObject {
                             _ = system3_main(Int32(arguments.count), buffer.baseAddress)
                         case .system3:
                             let modifierGameID = Self.resolvedCatalogID(for: game) ?? game.id
+                            let savedS35Locks = UserDefaults.standard.integer(forKey: "modifier.s35.locks.\(modifierGameID)")
                             setenv("XSYSTEM35_MODIFIER_GAME", modifierGameID, 1)
-                            defer { unsetenv("XSYSTEM35_MODIFIER_GAME") }
+                            setenv("XSYSTEM35_MODIFIER_LOCKS", String(savedS35Locks), 1)
+                            defer {
+                                unsetenv("XSYSTEM35_MODIFIER_GAME")
+                                unsetenv("XSYSTEM35_MODIFIER_LOCKS")
+                            }
                             _ = xsystem35_main(Int32(arguments.count), buffer.baseAddress)
                         case .system4:
                             _ = xsystem4_main(Int32(arguments.count), buffer.baseAddress)

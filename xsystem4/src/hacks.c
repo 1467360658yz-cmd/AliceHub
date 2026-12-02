@@ -1400,6 +1400,75 @@ static void fix_evenicle_reverse_erase_loop(struct ain *ain, const char *func_na
 	NOTICE("Patched reverse-erase loop INC->DEC in %s at 0x%x", func_name, patch_addr);
 }
 
+/* Dai Sengoku Rance (1280x720 mod) updated the bottom bar Y coordinate from 572 to 688
+ * for the m_nMode <= 10 branch in tagSystemMenu@create, but left m_nMode > 10 (m_nMode == 11,
+ * triggered by the dialogue box's right-side config button) anchored to (ScreenWidth - w,
+ * ScreenHeight - h) = (1136, 526), far off in the Kouhime sidebar while the modal menu waits
+ * for input and appears frozen. Patch PUSH 10 -> PUSH 11 so m_nMode == 11 opens the menu
+ * directly above the depressed bottom-left System button at (2, 494). */
+static void apply_daisengoku_system_menu_hack(struct ain *ain)
+{
+	if (!game_sengokurance || config.view_width != 1280 || config.view_height != 720)
+		return;
+	if (ain_get_function(ain, "tagSystemButtonManager@tairiku") < 0)
+		return;
+	int fno = ain_get_function(ain, "tagSystemMenu@create");
+	int get_w = ain_get_function(ain, "tagSprite@getWidth");
+	int get_h = ain_get_function(ain, "tagSprite@getHeight");
+	if (fno < 0 || get_w < 0 || get_h < 0)
+		return;
+	uint32_t start = ain->functions[fno].address;
+	uint32_t end = find_func_end_addr(ain, fno);
+	bool has_push_688 = false;
+	uint32_t patch_operand = 0;
+	int matches = 0;
+	for (uint32_t addr = start; addr + 2 <= end;) {
+		enum opcode op = LittleEndian_getW(ain->code, addr);
+		if (op >= NR_OPCODES)
+			return;
+		int size = instruction_width(op);
+		if (size <= 0 || addr + (uint32_t)size > end)
+			return;
+		if (op == PUSH && LittleEndian_getDW(ain->code, addr + 2) == 688)
+			has_push_688 = true;
+		if (addr + 90 <= end
+				&& op == SH_STRUCTREF && LittleEndian_getDW(ain->code, addr + 2) == 0
+				&& LittleEndian_getW(ain->code, addr + 6) == PUSH
+				&& LittleEndian_getDW(ain->code, addr + 8) == 10
+				&& LittleEndian_getW(ain->code, addr + 12) == GT
+				&& LittleEndian_getW(ain->code, addr + 14) == IFZ
+				&& LittleEndian_getW(ain->code, addr + 20) == PUSHLOCALPAGE
+				&& LittleEndian_getW(ain->code, addr + 22) == PUSH
+				&& LittleEndian_getDW(ain->code, addr + 24) == 6
+				&& LittleEndian_getW(ain->code, addr + 28) == CALLFUNC
+				&& LittleEndian_getW(ain->code, addr + 34) == SH_STRUCTREF
+				&& LittleEndian_getDW(ain->code, addr + 36) == 2
+				&& LittleEndian_getW(ain->code, addr + 40) == CALLMETHOD
+				&& LittleEndian_getDW(ain->code, addr + 42) == (uint32_t)get_w
+				&& LittleEndian_getW(ain->code, addr + 46) == SUB
+				&& LittleEndian_getW(ain->code, addr + 48) == ASSIGN
+				&& LittleEndian_getW(ain->code, addr + 50) == POP
+				&& LittleEndian_getW(ain->code, addr + 52) == PUSHLOCALPAGE
+				&& LittleEndian_getW(ain->code, addr + 54) == PUSH
+				&& LittleEndian_getDW(ain->code, addr + 56) == 7
+				&& LittleEndian_getW(ain->code, addr + 60) == CALLFUNC
+				&& LittleEndian_getW(ain->code, addr + 66) == SH_STRUCTREF
+				&& LittleEndian_getDW(ain->code, addr + 68) == 2
+				&& LittleEndian_getW(ain->code, addr + 72) == CALLMETHOD
+				&& LittleEndian_getDW(ain->code, addr + 74) == (uint32_t)get_h
+				&& LittleEndian_getW(ain->code, addr + 78) == SUB
+				&& LittleEndian_getW(ain->code, addr + 80) == ASSIGN
+				&& LittleEndian_getW(ain->code, addr + 82) == POP
+				&& LittleEndian_getW(ain->code, addr + 84) == JUMP) {
+			patch_operand = addr + 8;
+			matches++;
+		}
+		addr += (uint32_t)size;
+	}
+	if (has_push_688 && matches == 1)
+		LittleEndian_putDW(ain->code, patch_operand, 11);
+}
+
 void apply_game_specific_hacks(struct ain *ain)
 {
 	game_daibanchou = false;
@@ -1756,6 +1825,8 @@ void apply_game_specific_hacks(struct ain *ain)
 			|| ain_get_global(ain, "\x81\x9e\x8b\xe0") >= 0
 			|| ain_get_global(ain, "\xa1\xf3\xbd\xf0") >= 0)
 	);
+	if (game_sengokurance)
+		apply_daisengoku_system_menu_hack(ain);
 
 	// Confirm3 DVD authentication in Shaman's Sanctuary computes expected protect-file
 	// bytes using real Math.SetSeed/Math.Rand rather than stubbed Confirm3.GetRandom,

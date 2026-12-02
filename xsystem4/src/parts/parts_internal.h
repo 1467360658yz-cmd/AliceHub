@@ -586,6 +586,8 @@ struct parts_scrollbar {
 
 struct parts_message_window {
 	bool active, fixed, key_show;
+	bool use_read_color;
+	SDL_Color read_color;
 	int inactive_color[3], text_origin, text_speed, flat_wait_frame;
 	Rectangle text_area;
 	struct string *cg_name, *flat_name, *text, *function;
@@ -909,6 +911,7 @@ enum parts_message_type {
 	PARTS_MSG_DROP_LEAVE     = 13,
 	PARTS_MSG_KEY_TRIGGER    = 14,
 	PARTS_MSG_KEY_DOWN       = 15,
+	PARTS_MSG_KEY_PRESS      = 16,
 	PARTS_MSG_KEY_UP         = 17,
 	PARTS_MSG_FOCUS_IN       = 18,
 	PARTS_MSG_FOCUS_OUT      = 19,

@@ -34,6 +34,7 @@
 #include "xsystem35.h"
 #include "modules.h"
 #include "nact.h"
+#include "filecheck.h"
 #include "utfsjis.h"
 
 static bool s39ain_msg_is_valid_utf8(const uint8_t *s, bool *has_non_ascii) {
@@ -70,7 +71,10 @@ bool s39ain_init(const char *path_to_ain, S39AIN *ain) {
 	unsigned char *p;
 	int i;
 	
-	if (NULL == (fp =  fopen(path_to_ain, "rb"))) {
+	char *resolved_ain = fc_resolve_existing_path(path_to_ain);
+	fp = fopen(resolved_ain ? resolved_ain : path_to_ain, "rb");
+	free(resolved_ain);
+	if (NULL == fp) {
 		WARNING("fail to open %s", path_to_ain);
 		return false;
 	}

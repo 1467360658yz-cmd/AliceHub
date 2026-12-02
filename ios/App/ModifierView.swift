@@ -59,6 +59,7 @@ struct ModifierView: View {
                     if game.id == "rance10" { streamerSection }
                     if game.supportsCheatCodes { cheatCodeSection }
                     if game.id == "rance10" { rance10Panels }
+                    if game.id == "dohnadohna" { dohnaBattleSection }
                     if let panel = ModifierGamePanel.all.first(where: { $0.game.id == game.id }) { gamePanels(panel) }
                     if let s35 = system35Panel { system35Section(s35) }
                     if !game.locks.isEmpty { lockSection(game) }
@@ -314,8 +315,34 @@ struct ModifierView: View {
         } header: { Text("实时锁定") }
     }
 
-    private func cheatSection(_ game: ModifierGame) -> some View {
+    private var dohnaBattleSection: some View {
         Section {
+            if live["inGame"] as? Bool != true { Text("请先进入游戏").foregroundColor(.secondary) }
+            NavigationLink("战斗指令") {
+                Form {
+                    ForEach(ModifierGamePanel.dohnaBattleActions) { action in
+                        Button(action.label(in: localized.language)) {
+                            ModifierBridge.send(action.action)
+                            status = hubText(action.done)
+                        }
+                        .disabled(action.action["ddBattleHealAllies"] == nil
+                                  && live["inBattle"] as? Bool != true)
+                    }
+                }
+                .modifier(HubListStyle())
+                .navigationTitle("战斗指令")
+                .navigationBarTitleDisplayMode(.inline)
+            }.disabled(live["inGame"] as? Bool != true)
+        } header: { Text("实时修改") }
+    }
+
+    private func cheatSection(_ game: ModifierGame) -> some View {
+        let requiresInGame = ModifierGamePanel.all.contains(where: { $0.game.id == game.id })
+            || ["dohnadohna", "evenicle", "eveniclerance", "eveniclegaiden"].contains(game.id)
+        return Section {
+            if requiresInGame && live["inGame"] as? Bool != true {
+                Text("请先进入游戏").foregroundColor(.secondary)
+            }
             ForEach(game.cheats) { cheat in
                 Button(cheat.label(in: localized.language)) {
                     let run = {
@@ -327,7 +354,7 @@ struct ModifierView: View {
                     } else {
                         run()
                     }
-                }.disabled(ModifierGamePanel.all.contains(where: { $0.game.id == game.id })
+                }.disabled(requiresInGame
                            && live["inGame"] as? Bool != true
                            && !cheat.isGlobalSave
                            && cheat.action["r02EncountRate"] == nil)
@@ -372,6 +399,9 @@ struct ModifierView: View {
     private func setMask(_ value: Int32) {
         if system35 {
             xsystem35_modifier_set_locks(value)
+            if let gameID = game?.id {
+                UserDefaults.standard.set(Int(value), forKey: "modifier.s35.locks.\(gameID)")
+            }
         } else if let lockGame = game?.lockGame {
             ModifierBridge.setLockMask(lockGame, value)
         } else if let game {

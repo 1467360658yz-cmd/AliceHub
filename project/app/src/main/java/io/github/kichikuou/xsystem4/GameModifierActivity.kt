@@ -685,7 +685,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                 "$entryCount progress saves · Global: ${if (hasGlobal) "Yes" else "No"} · Locks: $lockCount"
             )
         } else {
-            val includeSav = isEvenicle || isRance01 || isRance03 || isRance08 || isRance09
+            val includeSav = !isRance10
             val saveCount = saveDir.walkTopDown().count {
                 it.isFile && (it.name.endsWith(".asd", ignoreCase = true) ||
                     (includeSav && it.name.endsWith(".sav", ignoreCase = true)))
@@ -1416,7 +1416,8 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                 GameModifierBridge.LOCK_R08_ONE_HIT_KILL to tr("敌方秒杀 · 一击必杀", "敵一撃撃破", "One-Hit Kill"),
                 GameModifierBridge.LOCK_R08_INF_SKILLS to tr("无限技能 · 使用次数不减", "スキル回数無限", "Infinite Skills"),
                 GameModifierBridge.LOCK_R08_MAGNUM_MAX to tr("魔剑蓄力 · 万能威力 MAX", "マグナム力最大", "Magnum Force Max"),
-                GameModifierBridge.LOCK_R08_INF_GOLD to tr("无限金钱 · 保底 9999999", "所持金無限", "Infinite Gold")
+                GameModifierBridge.LOCK_R08_INF_GOLD to tr("无限金钱 · 保底 9999999", "所持金無限", "Infinite Gold"),
+                GameModifierBridge.LOCK_R08_NO_ENCOUNT to tr("遇敌率不变 · 禁止随机遇敌", "エンカウント無し", "No Random Encounters")
             )
             showBitmaskLockDialog(
                 lockDefs,

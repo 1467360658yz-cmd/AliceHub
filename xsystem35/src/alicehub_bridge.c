@@ -1240,5 +1240,20 @@ Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeExportPcSaveFile(
 	return ok ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeExportPcSaveFileWithAin(
+	JNIEnv *env, jclass clazz, jstring jsrcPath, jstring jdstPath, jstring jainPath) {
+	(void)jainPath;
+	return Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeExportPcSaveFile(
+		env, clazz, jsrcPath, jdstPath);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSaveFileHasXSystem4OnlyState(
+	JNIEnv *env, jclass clazz, jstring jsrcPath) {
+	(void)env; (void)clazz; (void)jsrcPath;
+	return JNI_FALSE;
+}
+
 #endif // __ANDROID__
 #endif

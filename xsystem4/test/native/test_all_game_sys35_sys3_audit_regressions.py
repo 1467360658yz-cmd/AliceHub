@@ -2172,6 +2172,9 @@ Uint32 SDL_GetTicks(void) { return __atomic_add_fetch(&fake_ticks, 300, __ATOMIC
 char *SDL_getenv(const char *name) { return getenv(name); }
 void sys_message(int lv, char *fmt, ...) { (void)lv; (void)fmt; }
 void sys_error(char *fmt, ...) { (void)fmt; abort(); }
+bool ald_exists(DRIFILETYPE type, int no) { (void)type; (void)no; return false; }
+dridata *ald_getdata(DRIFILETYPE type, int no) { (void)type; (void)no; return NULL; }
+void ald_freedata(dridata *data) { (void)data; }
 
 static volatile int stop_readers = 0;
 

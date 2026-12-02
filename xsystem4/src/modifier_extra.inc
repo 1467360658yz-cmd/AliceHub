@@ -139,18 +139,16 @@ static void ex_load_locks_from_json_locked(cJSON *root)
 	if (!root)
 		return;
 	cJSON *map = cJSON_GetObjectItemCaseSensitive(root, "extra_locks");
-	if (!map || !cJSON_IsObject(map))
-		return;
+	if (map && !cJSON_IsObject(map))
+		map = NULL;
 	for (int i = 0; i < EX_MAX_GAMES && g_ex_locks[i].id; i++) {
 		if (g_ex_locks[i].init)
 			continue;
-		cJSON *v = cJSON_GetObjectItemCaseSensitive(map, g_ex_locks[i].id);
-		if (!v && !strcmp(g_ex_locks[i].id, "escalayerreboot"))
+		cJSON *v = map ? cJSON_GetObjectItemCaseSensitive(map, g_ex_locks[i].id) : NULL;
+		if (!v && map && !strcmp(g_ex_locks[i].id, "escalayerreboot"))
 			v = cJSON_GetObjectItemCaseSensitive(map, "escalayer_reboot");
-		if (v && cJSON_IsNumber(v)) {
-			g_ex_locks[i].mask = v->valueint;
-			g_ex_locks[i].init = true;
-		}
+		g_ex_locks[i].mask = (v && cJSON_IsNumber(v)) ? v->valueint : 0;
+		g_ex_locks[i].init = true;
 	}
 }
 
@@ -163,6 +161,9 @@ static bool ex_locks_differ_from_json(cJSON *root, const int *snap_masks, const 
 		cJSON *v = (map && cJSON_IsObject(map))
 			? cJSON_GetObjectItemCaseSensitive(map, g_ex_locks[i].id)
 			: NULL;
+		if (map && cJSON_IsObject(map) && !strcmp(g_ex_locks[i].id, "escalayerreboot")
+				&& cJSON_GetObjectItemCaseSensitive(map, "escalayer_reboot") != NULL)
+			return true;
 		int disk_v = (v && cJSON_IsNumber(v)) ? v->valueint : 0;
 		if (!v && snap_masks[i] == 0)
 			continue;
@@ -1144,6 +1145,17 @@ static void ex_gz_populate(cJSON *root)
 	cJSON_AddItemToObject(root, "exCharacters", chars);
 }
 
+static struct {
+	int gz_active;
+	int32_t gz_orig_drop, gz_orig_noenc;
+	bool t3_noenc_active;
+	int32_t t3_orig_noenc;
+	bool bb_growth_active;
+	int32_t bb_orig_growth;
+	bool yk_casual_active;
+	int32_t yk_orig_rate, yk_orig_recover, yk_orig_expand;
+} ex_sticky_locks;
+
 static void ex_gz_locks(int mask)
 {
 	if ((mask & (1 << 0)) && ex_get_global_int(GZ_G_GOLD_CN, GZ_G_GOLD_JP, 0) < 999999)
@@ -1157,10 +1169,26 @@ static void ex_gz_locks(int mask)
 				vm_set_field_int(ef, GZ_F_HP_CN, GZ_F_HP_JP, 1);
 		}
 	}
-	if (mask & (1 << 2))
+	if (mask & (1 << 2)) {
+		if (!(ex_sticky_locks.gz_active & (1 << 2))) {
+			ex_sticky_locks.gz_orig_drop = ex_get_global_int(GZ_G_DROP_CN, GZ_G_DROP_JP, 0);
+			ex_sticky_locks.gz_active |= (1 << 2);
+		}
 		ex_set_global_int(GZ_G_DROP_CN, GZ_G_DROP_JP, 100);
-	if (mask & (1 << 3))
+	} else if (ex_sticky_locks.gz_active & (1 << 2)) {
+		ex_set_global_int(GZ_G_DROP_CN, GZ_G_DROP_JP, ex_sticky_locks.gz_orig_drop);
+		ex_sticky_locks.gz_active &= ~(1 << 2);
+	}
+	if (mask & (1 << 3)) {
+		if (!(ex_sticky_locks.gz_active & (1 << 3))) {
+			ex_sticky_locks.gz_orig_noenc = ex_get_global_int(GZ_G_NOENC_CN, GZ_G_NOENC_JP, 0);
+			ex_sticky_locks.gz_active |= (1 << 3);
+		}
 		ex_set_global_int(GZ_G_NOENC_CN, GZ_G_NOENC_JP, 1);
+	} else if (ex_sticky_locks.gz_active & (1 << 3)) {
+		ex_set_global_int(GZ_G_NOENC_CN, GZ_G_NOENC_JP, ex_sticky_locks.gz_orig_noenc);
+		ex_sticky_locks.gz_active &= ~(1 << 3);
+	}
 	if (mask & (1 << 4)) {
 		struct page *gi = vm_get_global_page("gi", NULL);
 		for (int i = 0; i < vm_dd_array_len(gi); i++) {
@@ -1280,8 +1308,16 @@ static void ex_t3_locks(int mask)
 		struct page *ep = ex_t3_param_arr(vm_get_global_page(T3_G_B_ENEMY, NULL));
 		if (ex_arr_int_get(ep, 1, 0) > 1) ex_arr_int_set(ep, 1, 1);
 	}
-	if (mask & (1 << 3))
+	if (mask & (1 << 3)) {
+		if (!ex_sticky_locks.t3_noenc_active) {
+			ex_sticky_locks.t3_orig_noenc = ex_get_global_int(T3_G_NOENC, NULL, 0);
+			ex_sticky_locks.t3_noenc_active = true;
+		}
 		ex_set_global_int(T3_G_NOENC, NULL, 1);
+	} else if (ex_sticky_locks.t3_noenc_active) {
+		ex_set_global_int(T3_G_NOENC, NULL, ex_sticky_locks.t3_orig_noenc);
+		ex_sticky_locks.t3_noenc_active = false;
+	}
 	if (mask & (1 << 4)) {
 		struct page *gi = vm_get_global_page("gi", NULL);
 		for (int i = 0; i < vm_dd_array_len(gi); i++) {
@@ -1410,8 +1446,16 @@ static void ex_bb_locks(int mask)
 	}
 	if ((mask & (1 << 3)) && chap && vm_get_field_int(chap, "m_nActionPoint", NULL, 0) < 99)
 		vm_set_field_int(chap, "m_nActionPoint", NULL, 99);
-	if (mask & (1 << 4))
+	if (mask & (1 << 4)) {
+		if (!ex_sticky_locks.bb_growth_active) {
+			ex_sticky_locks.bb_orig_growth = vm_get_field_int(game, "m_bGrowthBonus", NULL, 0);
+			ex_sticky_locks.bb_growth_active = true;
+		}
 		vm_set_field_int(game, "m_bGrowthBonus", NULL, 1);
+	} else if (ex_sticky_locks.bb_growth_active) {
+		vm_set_field_int(game, "m_bGrowthBonus", NULL, ex_sticky_locks.bb_orig_growth);
+		ex_sticky_locks.bb_growth_active = false;
+	}
 }
 
 static void ex_bb_apply_char_edit(struct page *st, cJSON *ce)
@@ -1562,9 +1606,20 @@ static void ex_yk_locks(int mask)
 		}
 	}
 	if (mask & (1 << 3)) {
+		if (!ex_sticky_locks.yk_casual_active) {
+			ex_sticky_locks.yk_orig_rate = ex_get_global_int("L_CasualMode::RateMoney", NULL, 100);
+			ex_sticky_locks.yk_orig_recover = ex_get_global_int("L_CasualMode::IsRecoverAfterBattle", NULL, 0);
+			ex_sticky_locks.yk_orig_expand = ex_get_global_int("L_CasualMode::IsExpandConsumeItem", NULL, 0);
+			ex_sticky_locks.yk_casual_active = true;
+		}
 		ex_set_global_int("L_CasualMode::RateMoney", NULL, 200);
 		ex_set_global_int("L_CasualMode::IsRecoverAfterBattle", NULL, 1);
 		ex_set_global_int("L_CasualMode::IsExpandConsumeItem", NULL, 1);
+	} else if (ex_sticky_locks.yk_casual_active) {
+		ex_set_global_int("L_CasualMode::RateMoney", NULL, ex_sticky_locks.yk_orig_rate);
+		ex_set_global_int("L_CasualMode::IsRecoverAfterBattle", NULL, ex_sticky_locks.yk_orig_recover);
+		ex_set_global_int("L_CasualMode::IsExpandConsumeItem", NULL, ex_sticky_locks.yk_orig_expand);
+		ex_sticky_locks.yk_casual_active = false;
 	}
 }
 
@@ -2528,7 +2583,15 @@ static void ex_ix_action(cJSON *act)
 		if (ex_json_int(act, "energy", &v)) ex_field_cint_write(gp, "m_nEnergy", vm_dd_clamp(v, 0, 9999), EX_KEY_IXSEAL);
 	}
 	if (ex_json_cheat_is(act, "fullHeal")) ex_ix_locks((1 << 0) | (1 << 1));
-	if (ex_json_cheat_is(act, "maxItems")) ex_ix_locks(1 << 3);
+	if (ex_json_cheat_is(act, "maxItems")) {
+		ex_ix_locks(1 << 3);
+		if (gp) {
+			int elim = ex_field_cint_read(gp, "m_nEnergyLimit", 100);
+			int target = elim > 999 ? elim : 999;
+			if (ex_field_cint_read(gp, "m_nEnergy", 0) < target)
+				ex_field_cint_write(gp, "m_nEnergy", target, EX_KEY_IXSEAL);
+		}
+	}
 	cJSON *ce = cJSON_GetObjectItemCaseSensitive(act, "exCharEdit");
 	if (ce && cJSON_IsObject(ce)) {
 		struct page *arr = vm_get_field_page(vm_get_global_page("g_cHeroineParam", NULL), "m_acBase", NULL);
@@ -2696,6 +2759,7 @@ static void ex_hhr_reset_assists(void)
 {
 	hhr_assists.config_seq = 0;
 	hhr_assists.active_mask = 0;
+	memset(&ex_sticky_locks, 0, sizeof(ex_sticky_locks));
 }
 
 static void ex_hhr_config_assists(int mask, bool one_shot)
@@ -2952,6 +3016,22 @@ static void vm_ex_enforce_locks(void)
 			ex_hhr_refill(mask);
 		if ((mask & 0x0C) || hhr_assists.active_mask)
 			ex_hhr_config_assists(mask, false);
+		return;
+	}
+	if (game_galzoo && (mask || ex_sticky_locks.gz_active)) {
+		ex_gz_locks(mask);
+		return;
+	}
+	if (game_toushin3 && (mask || ex_sticky_locks.t3_noenc_active)) {
+		ex_t3_locks(mask);
+		return;
+	}
+	if (game_bladebriders && (mask || ex_sticky_locks.bb_growth_active)) {
+		ex_bb_locks(mask);
+		return;
+	}
+	if (game_night_remaster && (mask || ex_sticky_locks.yk_casual_active)) {
+		ex_yk_locks(mask);
 		return;
 	}
 	if (mask == 0)

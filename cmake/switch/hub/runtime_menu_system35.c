@@ -11,52 +11,66 @@ static bool ctrl_skip;
 enum {
     CTRL_SKIP = 0,
     ACT_BASE = 10,
-    LOCK_BASE = 30
+    LOCK_BASE = 30,
+    SYS35_MAX_ACTIONS = 8,
+    SYS35_MAX_LOCKS = 4
 };
 
 typedef struct {
     const char *game;
-    const char *action_labels[4];
-    const char *action_specs[4];
+    const char *action_labels[SYS35_MAX_ACTIONS];
+    const char *action_specs[SYS35_MAX_ACTIONS];
     unsigned action_confirm_mask;
-    const char *lock_labels[4];
+    const char *lock_labels[SYS35_MAX_LOCKS];
     unsigned lock_confirm_mask;
 } Sys35GameSpec;
 
 static const Sys35GameSpec sys35_specs[] = {
     {"escalayer",
-     {"Heal now", "Refill libido", "Set enemy HP to 1", NULL},
-     {"esc_heal", "esc_libido_max", "esc_enemy_onehit", NULL},
-     0,
+     {"Heal now", "Refill libido", "Refill D2 energy", "Set enemy HP to 1",
+      "Boost stats", "Max affection & training", "Unlock gallery", NULL},
+     {"esc_heal", "esc_libido_max", "esc_d2_max", "esc_enemy_onehit",
+      "esc_stats_boost", "esc_love_max", "esc_unlock_gallery", NULL},
+     (1u << 4) | (1u << 5) | (1u << 6),
      {"Lock HP", "Lock libido", "One-hit defeats", "Lock affection"},
      (1u << 3)},
     {"daiakuji",
-     {"Max gold", "Clear debt", "Boost ally HP", "Max loyalty & popularity"},
-     {"da_gold_max", "da_debt_zero", "da_hp_boost", "da_love_max"},
-     (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3),
+     {"Gold +10000", "Max gold", "Clear debt", "Boost ally HP",
+      "Max loyalty & popularity", "Best security", "Unlock special items", NULL},
+     {"da_gold_add=10000", "da_gold_max", "da_debt_zero", "da_hp_boost",
+      "da_love_max", "da_security_max", "da_items_unlock", NULL},
+     (1u << 1) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6),
      {"Infinite gold", "Zero debt", "Lock ally HP", "Max loyalty & popularity"},
      (1u << 0) | (1u << 1) | (1u << 3)},
     {"rance5d",
-     {"Heal party", "Boost party stats", "Max gold bars & EXP orbs", "Max affection"},
-     {"r5d_heal", "r5d_stats_boost", "r5d_gold_exp", "r5d_love_max"},
-     (1u << 1) | (1u << 2) | (1u << 3),
+     {"Heal party", "Boost party stats", "Max gold bars & EXP orbs", "Max affection",
+      "Max durability", NULL, NULL, NULL},
+     {"r5d_heal", "r5d_stats_boost", "r5d_gold_exp", "r5d_love_max",
+      "r5d_durability", NULL, NULL, NULL},
+     (1u << 1) | (1u << 2) | (1u << 3) | (1u << 4),
      {"Lock party HP", "Infinite dungeon actions", "Infinite durability", "Max gold & EXP orbs"},
      (1u << 2) | (1u << 3)},
     {"tsumamigui",
-     {"Max stamina", "Max technique levels", "Max heroine levels", NULL},
-     {"tm1_stamina_max", "tm1_tech_max", "tm1_heroine_max", NULL},
-     (1u << 0) | (1u << 1) | (1u << 2),
+     {"EXP +500", "Max stamina", "Max technique levels", "Max heroine levels",
+      NULL, NULL, NULL, NULL},
+     {"tm1_exp_add=500", "tm1_stamina_max", "tm1_tech_max", "tm1_heroine_max",
+      NULL, NULL, NULL, NULL},
+     (1u << 1) | (1u << 2) | (1u << 3),
      {"Lock stamina", "Lock technique levels", NULL, NULL},
      (1u << 0) | (1u << 1)},
     {"kichikuou",
-     {"Gold +10M", "Max gold", "Reset actions", NULL},
-     {"kr_gold_add=1000", "kr_gold_max", "kr_reset_actions", NULL},
+     {"Gold +10M", "Max gold", "Reset actions", NULL,
+      NULL, NULL, NULL, NULL},
+     {"kr_gold_add=1000", "kr_gold_max", "kr_reset_actions", NULL,
+      NULL, NULL, NULL, NULL},
      (1u << 1),
      {"Infinite gold", "Unlimited actions", NULL, NULL},
      (1u << 0)},
     {"kaerunyo",
-     {"Gold +10000", "Max gold", "Max ropes & feathers", NULL},
-     {"kn_gold_add=10000", "kn_gold_max", "kn_items_max", NULL},
+     {"Gold +10000", "Max gold", "Max ropes & feathers", NULL,
+      NULL, NULL, NULL, NULL},
+     {"kn_gold_add=10000", "kn_gold_max", "kn_items_max", NULL,
+      NULL, NULL, NULL, NULL},
      (1u << 1) | (1u << 2),
      {"Infinite gold", "Infinite capture ropes", NULL, NULL},
      (1u << 0) | (1u << 1)},
@@ -98,7 +112,7 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
         return 0;
 
     size_t n = 0;
-    for (size_t i = 0; i < 4 && spec->action_labels[i]; ++i) {
+    for (size_t i = 0; i < SYS35_MAX_ACTIONS && spec->action_labels[i] && n < SWITCH_MENU_ROWS; ++i) {
         rows[n++] = (SwitchMenuRow){
             .label = spec->action_labels[i],
             .action = ACT_BASE + (int)i,
@@ -106,7 +120,7 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
         };
     }
     int locks = xsystem35_modifier_get_locks();
-    for (size_t i = 0; i < 4 && spec->lock_labels[i]; ++i) {
+    for (size_t i = 0; i < SYS35_MAX_LOCKS && spec->lock_labels[i] && n < SWITCH_MENU_ROWS; ++i) {
         bool enabled = (locks & (1 << i)) != 0;
         bool high_risk = (spec->lock_confirm_mask & (1u << i)) != 0;
         rows[n] = (SwitchMenuRow){
@@ -132,13 +146,13 @@ static void activate(void *context, int action, int direction, char *status)
     const Sys35GameSpec *spec = current_spec();
     if (!spec)
         return;
-    if (action >= ACT_BASE && action < ACT_BASE + 4) {
+    if (action >= ACT_BASE && action < ACT_BASE + SYS35_MAX_ACTIONS) {
         int idx = action - ACT_BASE;
         if (spec->action_specs[idx]) {
             xsystem35_modifier_apply_action(spec->action_specs[idx]);
             snprintf(status, SWITCH_MENU_STATUS, "Queued for when the game resumes.");
         }
-    } else if (action >= LOCK_BASE && action < LOCK_BASE + 4) {
+    } else if (action >= LOCK_BASE && action < LOCK_BASE + SYS35_MAX_LOCKS) {
         int bit = action - LOCK_BASE;
         xsystem35_modifier_set_locks(xsystem35_modifier_get_locks() ^ (1 << bit));
     }

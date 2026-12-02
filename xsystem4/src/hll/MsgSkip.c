@@ -166,11 +166,16 @@ static void MsgSkip_SetFlag(int msgnum)
 	flags[msgnum >> 3] |= 0x80 >> (msgnum & 7);
 }
 
-static int MsgSkip_GetFlag(int msgnum)
+bool msgskip_get_flag(int msgnum)
 {
 	if (!flags || msgnum < 0 || msgnum >= nr_flags)
-		return 0;
-	return !!(flags[msgnum >> 3] & 0x80 >> (msgnum & 7));
+		return false;
+	return !!(flags[msgnum >> 3] & (0x80 >> (msgnum & 7)));
+}
+
+static int MsgSkip_GetFlag(int msgnum)
+{
+	return msgskip_get_flag(msgnum) ? 1 : 0;
 }
 
 static void MsgSkip_SetEnable(int enable)
@@ -224,16 +229,21 @@ static void MsgSkip_SetAdvFlag(struct string *adv_name, int version, int step)
 	nr_adv_flags++;
 }
 
-static int MsgSkip_GetAdvFlag(struct string *adv_name, int version, int step)
+bool msgskip_get_adv_flag(const char *adv_name, int version, int step)
 {
-	if (!adv_name)
-		return 0;
+	if (!adv_name || !adv_name[0])
+		return false;
 	for (size_t i = 0; i < nr_adv_flags; i++) {
 		if (adv_flags[i].version == version && adv_flags[i].step == step
-				&& !strcmp(adv_flags[i].name, adv_name->text))
-			return 1;
+				&& !strcmp(adv_flags[i].name, adv_name))
+			return true;
 	}
-	return 0;
+	return false;
+}
+
+static int MsgSkip_GetAdvFlag(struct string *adv_name, int version, int step)
+{
+	return (adv_name && msgskip_get_adv_flag(adv_name->text, version, step)) ? 1 : 0;
 }
 
 static void MsgSkip_ModuleFini(void)

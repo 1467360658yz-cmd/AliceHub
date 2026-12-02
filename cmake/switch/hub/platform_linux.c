@@ -917,15 +917,27 @@ static const char *match_xsystem35_modifier_game(const char *text)
     if (contains_icase(text, "kichiku") || strstr(text, "鬼畜王"))
         return "kichikuou";
     if (contains_icase(text, "kaeru") || contains_icase(text, "panyo") ||
-        strstr(text, "かえるにょ") || strstr(text, "ぱにょ"))
+        strstr(text, "かえるにょ") || strstr(text, "ぱにょ") || strstr(text, "青蛙"))
         return "kaerunyo";
-    if (contains_icase(text, "escalayer") || strstr(text, "エスカレイヤー"))
+    if ((contains_icase(text, "escalayer") || contains_icase(text, "doki_sa") ||
+         strstr(text, "エスカレイヤー") || strstr(text, "超昂")) &&
+        !contains_icase(text, "reboot") && !contains_icase(text, "ixseal") &&
+        !strstr(text, "エスカレイヤーR") && !strstr(text, "超昂神") &&
+        !strstr(text, "超昂閃") && !strstr(text, "超昂闪") && !strstr(text, "超昂大"))
         return "escalayer";
     if (contains_icase(text, "daiakuji") || strstr(text, "大悪司") || strstr(text, "大恶司"))
         return "daiakuji";
-    if (contains_icase(text, "rance5d") || contains_icase(text, "r5d_"))
+    if (contains_icase(text, "rance5d") || contains_icase(text, "r5d_") ||
+        strstr(text, "兰斯5D") || strstr(text, "兰斯5d") ||
+        strstr(text, "ランス5D") || strstr(text, "ランス5d"))
         return "rance5d";
-    if (contains_icase(text, "tsumamigui") || strstr(text, "妻みぐい") || strstr(text, "妻中蜜"))
+    if ((contains_icase(text, "tsumamigui") || strstr(text, "妻みぐい") || strstr(text, "妻中蜜")) &&
+        !contains_icase(text, "tsumamigui2") && !contains_icase(text, "tsumamigui 2") &&
+        !contains_icase(text, "tsumamigui3") && !contains_icase(text, "tsumamigui 3") &&
+        !strstr(text, "妻みぐい2") && !strstr(text, "妻みぐい２") &&
+        !strstr(text, "妻みぐい3") && !strstr(text, "妻みぐい３") &&
+        !strstr(text, "妻中蜜2") && !strstr(text, "妻中蜜２") &&
+        !strstr(text, "妻中蜜3") && !strstr(text, "妻中蜜３"))
         return "tsumamigui";
     return NULL;
 }
@@ -1091,6 +1103,9 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
     char xs4_home[HUB_PATH_SIZE];
     snprintf(xs4_home, sizeof(xs4_home), "%s/xsystem4", hub_root());
     mkdir_p(xs4_home);
+    char xs4_mod_cfg[HUB_PATH_SIZE];
+    bool has_xs4_mod_cfg =
+        (size_t)snprintf(xs4_mod_cfg, sizeof(xs4_mod_cfg), "%s/modifier_config.json", xs4_home) < sizeof(xs4_mod_cfg);
 
     char xs4_gothic[HUB_PATH_SIZE], xs4_mincho[HUB_PATH_SIZE], xs4_fallback[HUB_PATH_SIZE];
     char xs35_sf[HUB_PATH_SIZE], xs35_gothic[HUB_PATH_SIZE], xs35_mincho[HUB_PATH_SIZE], xs35_fallback[HUB_PATH_SIZE];
@@ -1105,6 +1120,7 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
         {"ALICEHUB_GAME_DIR", game_dir},
         {"ALICEHUB_ERROR_FILE", err_file},
         {"XSYSTEM4_HOME", xs4_home},
+        {"XSYS4_MOD_CONFIG_FILE", has_xs4_mod_cfg ? xs4_mod_cfg : NULL},
         {"XSYS4_DATA_DIR", asset_dir},
         {"XSYSTEM4_FONT_GOTHIC", optional_asset(xs4_gothic, "fonts/VL-Gothic-Regular.ttf", NULL)},
         {"XSYSTEM4_FONT_MINCHO", optional_asset(xs4_mincho, "fonts/HanaMinA.ttf", "fonts/HanaMinA.ttf.gz")},

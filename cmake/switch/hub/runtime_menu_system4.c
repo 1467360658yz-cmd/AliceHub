@@ -78,7 +78,8 @@ static const LiveLocks supported_locks[] = {
      {"Infinite gold", "Lock party HP & AP", "One-hit defeats", "Infinite items", "Max luck"},
      0, (1u << 0) | (1u << 3) | (1u << 4)},
     {"rance08",
-     {"Lock ally HP", "One-hit defeats", "Infinite skills", "Max Magnum", "Infinite gold"},
+     {"Lock ally HP", "One-hit defeats", "Infinite skills", "Max Magnum", "Infinite gold",
+      "No encounters"},
      0, (1u << 4)},
     {"rance09",
      {"Ally invulnerability", "One-hit defeats", "Infinite actions", "Guaranteed drops",
@@ -149,6 +150,15 @@ static const LiveLocks supported_locks[] = {
 };
 
 static const LiveGameActions supported_actions[] = {
+    {"dohnadohna",
+     {{"Allies Full HP/MP/VP", "{\"ddBattleHealAllies\":true}",
+       "Queued: resume game to heal allies.", false},
+      {"Boost Allies in Battle", "{\"ddBattleBoostAllies\":true}",
+       "Queued: resume game to boost allies.", false},
+      {"1-HP Enemies in Battle", "{\"ddBattle1HpEnemies\":true}",
+       "Queued: resume game to set enemies to 1 HP.", false},
+      {"Add Money +1,000,000", "{\"ddCheatAddMoney\":1000000}",
+       "Queued: resume game to add money.", false}}},
     {"sengokurance",
      {{"Unlock NG+ & Clear Bonuses", "{\"srUnlockNgPlus\":true}",
        "Queued: resume game to save NG+ & clear bonuses.", true},

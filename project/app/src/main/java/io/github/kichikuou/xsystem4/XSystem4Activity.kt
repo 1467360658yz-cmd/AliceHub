@@ -298,10 +298,10 @@ class XSystem4Activity : SDLActivity() {
     private fun syncAllLocksToNative() {
         if (isSystem3xGame()) {
             val gid = currentGenericModifierGameId()
-            val mask = if (gid != null) {
-                GameModifierBridge.getSavedGenericLockMask(this, gid)
-            } else {
-                GameModifierBridge.getSavedEscLockMask(this)
+            val mask = when {
+                gid != null -> GameModifierBridge.getSavedGenericLockMask(this, gid)
+                isEscalayerGame() -> GameModifierBridge.getSavedEscLockMask(this)
+                else -> 0
             }
             GameModifierBridge.nativeSetLiveLocks(mask)
             return
@@ -397,11 +397,12 @@ class XSystem4Activity : SDLActivity() {
         loadingLabel = label
         addContentView(label, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END))
-        GameModifierBridge.markAlreadyLoaded()
+        val sys3x = isSystem3xGame()
+        GameModifierBridge.markAlreadyLoaded(isSystem35 = sys3x)
         try {
             GameModifierBridge.syncNativeConfigPath(this)
             val scaleKey = currentUiScaleGameKey()
-            if (!isSystem3xGame()) {
+            if (!sys3x) {
                 GameModifierBridge.syncUiScaleToNative(this, scaleKey)
             }
             GameModifierBridge.syncGameSpeedToNative(this, scaleKey)
@@ -929,10 +930,10 @@ class XSystem4Activity : SDLActivity() {
             val localSeq = maxOf(lastSyncedConfigSeq, GameModifierBridge.getLastWrittenConfigSeq())
             lastSyncedConfigSeq = if (isSystem3xGame()) {
                 val s35Gid = currentGenericModifierGameId()
-                if (s35Gid != null) {
-                    GameModifierBridge.syncGenericS35LockMaskFromNative(this, s35Gid, localSeq)
-                } else {
-                    GameModifierBridge.syncEscLockMaskFromNative(this, localSeq)
+                when {
+                    s35Gid != null -> GameModifierBridge.syncGenericS35LockMaskFromNative(this, s35Gid, localSeq)
+                    isEscalayerGame() -> GameModifierBridge.syncEscLockMaskFromNative(this, localSeq)
+                    else -> localSeq
                 }
             } else {
                 GameModifierBridge.syncLockMaskFromNative(this, localSeq)
@@ -1542,11 +1543,12 @@ class XSystem4Activity : SDLActivity() {
         if (isLegacySystem3Game) {
             return arrayOf("-gamedir", gameRoot, "-savedir", saveFolder)
         }
-        GameModifierBridge.markAlreadyLoaded()
+        val sys3x = isSystem3xGame()
+        GameModifierBridge.markAlreadyLoaded(isSystem35 = sys3x)
         try {
             GameModifierBridge.syncNativeConfigPath(this)
             val scaleKey = currentUiScaleGameKey()
-            if (!isSystem3xGame()) {
+            if (!sys3x) {
                 GameModifierBridge.syncUiScaleToNative(this, scaleKey)
             }
             GameModifierBridge.syncGameSpeedToNative(this, scaleKey)
@@ -1555,8 +1557,9 @@ class XSystem4Activity : SDLActivity() {
             activeGamepadProfile = GamepadBridge.loadAndSyncToNative(this, currentGamepadProfileKey())
         } catch (_: Throwable) {
         }
-        if (isSystem3xGame()) {
-            SDLActivity.nativeSetenv("XSYSTEM35_MODIFIER_GAME", currentGenericModifierGameId().orEmpty())
+        if (sys3x) {
+            val s35ModGame = currentGenericModifierGameId() ?: if (isEscalayerGame()) "escalayer" else ""
+            SDLActivity.nativeSetenv("XSYSTEM35_MODIFIER_GAME", s35ModGame)
             val rootFile = java.io.File(gameRoot)
             val isSys39 = rootFile.listFiles()?.any { f ->
                 f.isFile && (
@@ -1620,10 +1623,10 @@ class XSystem4Activity : SDLActivity() {
                     isLegacySystem3Game -> Unit
                     isSystem3xGame() -> {
                         val s35Gid = currentGenericModifierGameId()
-                        if (s35Gid != null) {
-                            GameModifierBridge.syncGenericS35LockMaskFromNative(this, s35Gid, localSeq)
-                        } else {
-                            GameModifierBridge.syncEscLockMaskFromNative(this, localSeq)
+                        when {
+                            s35Gid != null -> GameModifierBridge.syncGenericS35LockMaskFromNative(this, s35Gid, localSeq)
+                            isEscalayerGame() -> GameModifierBridge.syncEscLockMaskFromNative(this, localSeq)
+                            else -> Unit
                         }
                     }
                     else -> GameModifierBridge.syncLockMaskFromNative(this, localSeq)

@@ -143,10 +143,10 @@ public class GenericModifierRegistryTest {
         expectedHighRisk.put(GameCatalog.ID_OKUSAMAJUN, setOf("金钱设为 9999999", "全员一键强化"));
         expectedHighRisk.put(GameCatalog.ID_OKUSAMANTR, setOf("金钱设为 9999999", "全员一键强化"));
         expectedHighRisk.put(GameCatalog.ID_ESCALAYER_REBOOT, setOf("全属性一键强化"));
-        expectedHighRisk.put(GameCatalog.ID_IXSEAL, setOf("魔石板拉满 (12)", "补满消耗品", "全员一键强化"));
+        expectedHighRisk.put(GameCatalog.ID_IXSEAL, setOf("魔石板拉满 (12)", "能源与魔石板拉满", "全员一键强化"));
         expectedHighRisk.put(GameCatalog.ID_PASCHA3, setOf("金钱设为 9999999", "持有道具补满 99", "全员一键强化"));
         expectedHighRisk.put(GameCatalog.ID_HAHARANMAN, setOf("开启全部官方辅助"));
-        expectedHighRisk.put(GameCatalog.ID_TSUMAMIGUI3, setOf("金钱设为 9999999", "持有道具补满 99", "全员一键强化"));
+        expectedHighRisk.put(GameCatalog.ID_TSUMAMIGUI3, setOf("金钱设为 999999", "持有道具补满 99", "全员一键强化"));
         expectedHighRisk.put(GameCatalog.ID_MAMAN, setOf("补满道具与心情", "全属性与好感强化"));
         expectedHighRisk.put(GameCatalog.ID_DAIAKUJI, setOf(
                 "资金设为 60000", "债务清零", "全员体力强化 999", "满忠诚与店铺人气", "区域治安最佳", "解锁全部特殊道具"));

@@ -204,7 +204,7 @@ struct ModifierGamePanel {
     private static let exIx = ModifierCharacters(prefix: "ex", fields: hp + [
         .init("atk", "攻击"), .init("def", "防御"), .init("spd", "速度"),
         .init("energy", "能量"), .init("love", "好感度"), .init("pollute", "污染度"),
-    ], boost: ["hp": 9999, "hpMax": 9999, "atk": 999, "def": 999, "spd": 999, "energy": 100, "love": 999, "pollute": 0])
+    ], boost: ["hp": 999, "hpMax": 999, "atk": 999, "def": 999, "spd": 999, "energy": 100, "love": 999, "pollute": 0])
 
     private static let exP3 = ModifierCharacters(prefix: "ex", fields: [
         level, experience, .init("bp", "BP"), .init("hp", "当前 HP"), .init("sp", "当前 SP"),
@@ -212,7 +212,7 @@ struct ModifierGamePanel {
 
     private static let exT3g = ModifierCharacters(prefix: "ex", fields: [
         level, .init("love", "好感度"), .init("seed", "主角进度"), .init("rival", "情敌值"),
-    ], boost: ["lv": 99, "love": 999, "rival": 0])
+    ], boost: ["lv": 10, "love": 999, "rival": 0])
 
     private static func evenicle2Panel(_ id: String, _ name: String) -> ModifierGamePanel {
         ModifierGamePanel(id, name,
@@ -371,7 +371,7 @@ struct ModifierGamePanel {
             cheats: [
                 cheat("魔石板拉满 (12)", ["gold": 12], highRisk: true),
                 cheat("恢复满 HP", ["cheat": "fullHeal"]),
-                cheat("补满消耗品", ["cheat": "maxItems"], highRisk: true),
+                cheat("能源与魔石板拉满", ["cheat": "maxItems"], highRisk: true),
                 boostAll(exIx),
             ],
             resources: [ModifierField("gold", "魔石板"), ModifierField("energy", "能量")], characters: exIx),
@@ -395,7 +395,7 @@ struct ModifierGamePanel {
             ]),
         ModifierGamePanel("tsumamigui3", "妻中蜜 3",
             locks: ["无限金钱", "无限精力", "清除情敌痕迹", "无限消耗品"],
-            cheats: exGoldCheats() + [
+            cheats: exGoldCheats(max: 999_999) + [
                 cheat("回满精力并清除情敌", ["cheat": "fullHeal"]),
                 cheat("补满消耗品", ["cheat": "maxItems"], highRisk: true),
                 boostAll(exT3g),
@@ -462,7 +462,7 @@ struct ModifierGamePanel {
                 boostAll(r03),
             ], resourceTitle: "所持金", resources: [resource("r03Gold", "金钱", "gold")], characters: r03),
         ModifierGamePanel("rance08", "Rance 08", MODIFIER_LOCK_RANCE08,
-            locks: ["我方满 HP", "敌方一击必杀", "无限技能次数", "魔剑满蓄力", "无限金钱"],
+            locks: ["我方满 HP", "敌方一击必杀", "无限技能次数", "魔剑满蓄力", "无限金钱", "禁止随机遇敌"],
             cheats: goldCheats("r08", max: 9999999) + [
                 cheat("全员回血并刷新技能", ["r08HealAllParty": true]), cheat("魔剑满蓄力", ["r08MagnumMax": true]), boostAll(r08),
             ], resources: [
@@ -485,6 +485,12 @@ struct ModifierGamePanel {
     static let srBattleActions = [
         cheat("敌方兵力设为 1", ["srBattle1HpEnemies": true]), srHealTroops, srResetActions,
     ]
+    static let dohnaBattleActions = [
+        cheat("敌方 HP 设为 1", ["ddBattle1HpEnemies": true]),
+        cheat("削弱敌方全体", ["ddBattleWeakenEnemies": true]),
+        cheat("在籍战斗成员全员 HP·MP·怒气回满", ["ddBattleHealAllies": true]),
+        cheat("我方全员战斗强化", ["ddBattleBoostAllies": true]),
+    ]
 
     static let escalayer = ModifierGame(id: "escalayer", name: "超昂天使", lockGame: nil,
         locks: locks(["锁定满 HP", "锁定满 Libido", "敌方 1 HP", "锁定高爱情度"]),
@@ -492,7 +498,7 @@ struct ModifierGamePanel {
     static let escalayerActions: [System35ModifierAction] = [
         .init("恢复满 HP", "esc_heal"), .init("Libido 全满", "esc_libido_max"), .init("敌方 HP 设为 1", "esc_enemy_onehit"),
         .init("全能力强化", "esc_stats_boost", highRisk: true), .init("攻击 +100", "esc_atk_add=100"), .init("防御 +100", "esc_def_add=100"),
-        .init("反应 +50", "esc_rsp_add=50"), .init("清除 D2 污染", "esc_d2_set=0"), .init("和平度设为 100", "esc_peace_100", highRisk: true),
+        .init("反应 +50", "esc_rsp_add=50"), .init("补满 D2 能量", "esc_d2_max"), .init("和平度设为 100", "esc_peace_100", highRisk: true),
         .init("爱情与调教强化", "esc_love_max", highRisk: true), .init("解锁鉴赏", "esc_unlock_gallery", highRisk: true, isGlobalSave: true),
     ]
 
@@ -500,7 +506,7 @@ struct ModifierGamePanel {
         System35ModifierPanel(
             game: escalayer,
             fields: [("hp", "当前 HP"), ("hpMax", "最大 HP"), ("enemyHp", "敌方 HP"), ("atk", "攻击"),
-                     ("def", "防御"), ("rsp", "反应"), ("d2", "D2 污染"), ("peace", "和平度"), ("love", "爱情度")],
+                     ("def", "防御"), ("rsp", "反应"), ("d2", "D2 能量"), ("peace", "和平度"), ("love", "爱情度")],
             actions: escalayerActions
         ),
         System35ModifierPanel(

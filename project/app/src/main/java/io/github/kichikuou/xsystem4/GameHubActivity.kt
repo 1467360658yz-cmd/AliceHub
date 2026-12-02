@@ -536,9 +536,17 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
             rowAccent
         )
         UiKit.styleActionRow(uncBtn, R.drawable.ic_extension, rowAccent)
+        val isLegacySystem3 = TouchControlsGuide.resolveEngine(
+            gameDir = curItem?.path,
+            gameId = descriptor.id
+        ) == TouchGuideEngine.LEGACY_SYSTEM_3
+        val modBtn = findViewById<Button>(R.id.btn_hub_game_modifier)
+        val padBtn = findViewById<Button>(R.id.btn_hub_gamepad_settings)
+        modBtn.visibility = if (isLegacySystem3) View.GONE else View.VISIBLE
+        padBtn.visibility = if (isLegacySystem3) View.GONE else View.VISIBLE
         UiKit.styleActionRow(findViewById(R.id.btn_hub_save_manager), R.drawable.ic_save, rowAccent)
-        UiKit.styleActionRow(findViewById(R.id.btn_hub_game_modifier), R.drawable.ic_tune, rowAccent)
-        UiKit.styleActionRow(findViewById(R.id.btn_hub_gamepad_settings), R.drawable.ic_gamepad, rowAccent)
+        UiKit.styleActionRow(modBtn, R.drawable.ic_tune, rowAccent)
+        UiKit.styleActionRow(padBtn, R.drawable.ic_gamepad, rowAccent)
         UiKit.styleActionRow(findViewById(R.id.btn_hub_touch_guide), R.drawable.ic_touch_guide, rowAccent)
     }
 

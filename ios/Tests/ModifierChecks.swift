@@ -174,6 +174,8 @@ struct ModifierChecks {
         precondition(cheats("dohnadohna", key: "ddCheatAddMoney").allSatisfy { !$0.highRisk })
         precondition(!cheat("dohnadohna", key: "ddCheatPartyFullHeal").highRisk)
         precondition(!cheat("dohnadohna", key: "ddCheatWorkersHeal").highRisk)
+        precondition(ModifierGamePanel.dohnaBattleActions.count == 4)
+        precondition(ModifierGamePanel.dohnaBattleActions.allSatisfy { !$0.highRisk })
 
         // Evenicle family high-risk vs low-risk cheats
         for gameID in ["evenicle", "eveniclerance", "eveniclegaiden"] {
@@ -231,6 +233,7 @@ struct ModifierChecks {
         precondition(cheats("rance03", key: "r03AddGold").allSatisfy { !$0.highRisk })
         precondition(!cheat("rance03", key: "r03HealAllParty").highRisk)
 
+        precondition(gameByID("rance08").locks.count == 6)
         for key in ["r08Gold", "r08CharEdit"] {
             precondition(cheat("rance08", key: key).highRisk, key)
         }
@@ -286,7 +289,7 @@ struct ModifierChecks {
         }
         let escGallery = s35Action("escalayer", "esc_unlock_gallery")
         precondition(escGallery.highRisk && escGallery.isGlobalSave)
-        for action in ["esc_heal", "esc_libido_max", "esc_enemy_onehit", "esc_atk_add=100", "esc_def_add=100", "esc_rsp_add=50", "esc_d2_set=0"] {
+        for action in ["esc_heal", "esc_libido_max", "esc_enemy_onehit", "esc_atk_add=100", "esc_def_add=100", "esc_rsp_add=50", "esc_d2_max"] {
             let item = s35Action("escalayer", action)
             precondition(!item.highRisk && !item.isGlobalSave, action)
         }

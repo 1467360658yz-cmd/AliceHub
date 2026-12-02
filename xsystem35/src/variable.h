@@ -51,6 +51,7 @@ static inline int v_sliceSize(struct VarRef *r) {
 	return varPage[r->page].size - r->index;
 }
 int v_boundSliceSize(const struct VarRef *r);
+int v_boundPage(int datavar);
 
 void v_set_encoding(CharacterEncoding encoding);
 void v_set_names(int count, char **names);

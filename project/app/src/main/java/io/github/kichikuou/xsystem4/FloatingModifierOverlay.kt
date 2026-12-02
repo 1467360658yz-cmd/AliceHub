@@ -981,17 +981,26 @@ class FloatingModifierOverlay(private val activity: Activity) {
             Toast.makeText(activity, tr("请先进入游戏", "先にゲームを開始してください", "Please enter game first"), Toast.LENGTH_SHORT).show()
             return
         }
+        if (spec.isSystem35 && j.optString("game") == "system3") {
+            Toast.makeText(
+                activity,
+                tr("尚未识别游戏变量表，请进入游戏后再试", "ゲーム変数を認識できませんでした。ゲーム開始後に再試行してください", "Game variables not recognized yet; enter game and retry"),
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
         val labels = spec.cheats.map { it.label.resolve(isZh, isJa) }.toTypedArray()
         dialogBuilder()
             .setTitle("${spec.name.resolve(isZh, isJa)} · ${tr("常用作弊", "定番チート", "Common Cheats")}")
             .setItems(labels) { _, which ->
                 val item = spec.cheats[which]
-                val execute = {
+                val execute: () -> Unit = {
                     try {
                         val payload = item.s35Action ?: item.toJsonString()
                         GameModifierBridge.nativeApplyLiveAction(payload)
                         Toast.makeText(activity, tr("已应用修改", "適用しました", "Applied"), Toast.LENGTH_SHORT).show()
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        android.util.Log.w("FloatingModifierOverlay", "apply generic cheat failed", t)
                     }
                 }
                 if (item.highRisk) {
@@ -1138,20 +1147,29 @@ class FloatingModifierOverlay(private val activity: Activity) {
             tr("攻击力 +100 (当前:$atk)", "攻撃力 +100 (現在:$atk)", "ATK +100 (now:$atk)") to "esc_atk_add=100",
             tr("防御力 +100 (当前:$def)", "防御力 +100 (現在:$def)", "DEF +100 (now:$def)") to "esc_def_add=100",
             tr("反应速度 +50 (当前:$rsp)", "反応力 +50 (現在:$rsp)", "RSP +50 (now:$rsp)") to "esc_rsp_add=50",
-            tr("清除 D2 污染值 (当前:$d2)", "D2リセット (現在:$d2)", "Clear D2 (now:$d2)") to "esc_d2_set=0",
+            tr("补满 D2 能量 (当前:$d2)", "D2全回復 (現在:$d2)", "Refill D2 Energy (now:$d2)") to "esc_d2_max",
             tr("和平度满 100 (当前:$peace)", "ピース100 (現在:$peace)", "Peace = 100 (now:$peace)") to "esc_peace_100",
             tr("爱情/调教强化 (爱:$love)", "愛情・調教強化", "Boost Love/Training") to "esc_love_max",
             tr("解锁鉴赏模式 / 通关标记", "おまけ/回想フラグ解放", "Unlock Gallery Flag") to "esc_unlock_gallery"
         )
+        if (liveJson.optString("game") == "system3") {
+            Toast.makeText(
+                activity,
+                tr("尚未识别游戏变量表，请进入游戏后再试", "ゲーム変数を認識できませんでした。ゲーム開始後に再試行してください", "Game variables not recognized yet; enter game and retry"),
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
         dialogBuilder()
             .setTitle(tr("超昂天使 · 修改选项", "エスカレイヤー · 改造", "Escalayer · Cheats"))
             .setItems(actions.map { it.first }.toTypedArray()) { _, which ->
                 val (label, cmd) = actions[which]
-                val execute = {
+                val execute: () -> Unit = {
                     try {
                         GameModifierBridge.nativeApplyLiveAction(cmd)
                         Toast.makeText(activity, tr("已应用修改", "適用しました", "Applied"), Toast.LENGTH_SHORT).show()
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        android.util.Log.w("FloatingModifierOverlay", "apply escalayer cheat failed", t)
                     }
                 }
                 val isGlobalUnlock = cmd == "esc_unlock_gallery"
@@ -2474,7 +2492,8 @@ class FloatingModifierOverlay(private val activity: Activity) {
             GameModifierBridge.LOCK_R08_ONE_HIT_KILL to tr("敌方秒杀 · 一击必杀", "敵一撃撃破", "One-Hit Kill"),
             GameModifierBridge.LOCK_R08_INF_SKILLS to tr("无限技能 · 使用次数不减", "スキル回数無限", "Infinite Skills"),
             GameModifierBridge.LOCK_R08_MAGNUM_MAX to tr("魔剑蓄力 · 万能威力 MAX", "マグナム力最大", "Magnum Force Max"),
-            GameModifierBridge.LOCK_R08_INF_GOLD to tr("无限金钱 · 保底 9999999", "所持金無限", "Infinite Gold")
+            GameModifierBridge.LOCK_R08_INF_GOLD to tr("无限金钱 · 保底 9999999", "所持金無限", "Infinite Gold"),
+            GameModifierBridge.LOCK_R08_NO_ENCOUNT to tr("遇敌率不变 · 禁止随机遇敌", "エンカウント無し", "No Random Encounters")
         )
         showBitmaskLocksDialog(
             lockDefs,
@@ -3230,8 +3249,18 @@ class FloatingModifierOverlay(private val activity: Activity) {
                     return@showDohnaFormDialog
                 }
                 val pe = JSONObject().put("target", target)
+                val recalcMax = p != null && (
+                    values["level"]?.let { it != p.optInt("level", 1) } == true ||
+                    values["addExp"]?.let { it > 0 } == true ||
+                    values["alterHp"]?.let { it != p.optInt("alterHp", 0) } == true ||
+                    values["alterMp"]?.let { it != p.optInt("alterMp", 0) } == true ||
+                    values["alterVp"]?.let { it != p.optInt("alterVp", 0) } == true
+                )
                 for ((k, v) in values) {
                     if (k == "addExp" && v <= 0) continue
+                    if (recalcMax && p != null && (k == "hp" || k == "mp" || k == "vp") && v == p.optInt(k, Int.MIN_VALUE)) {
+                        continue
+                    }
                     pe.put(k, v)
                 }
                 if (pe.length() <= 1) {

@@ -413,10 +413,14 @@ void parts_scrollbar_input(struct parts *parts, Point cursor, bool hovered,
 			s->rate = min(1.f, max(0.f, rate));
 			s->pos = (int)(s->rate * parts_scrollbar_range(s));
 		} else if (pressed || s->repeat_ms >= 60) {
-			int direction = s->pressed == 0 ? -1 : s->pressed == 1 ? 1 : axis < thumb ? -1 : 1;
-			int step = s->pressed < 2 ? s->step : s->view;
-			set_pos(parts, min((int64_t)INT_MAX, max((int64_t)INT_MIN, (int64_t)s->pos + (int64_t)direction * step)));
-			if (!pressed) s->repeat_ms = 0;
+			if (s->pressed == 3 && s->hovered == 2) {
+				if (!pressed) s->repeat_ms = 0;
+			} else {
+				int direction = s->pressed == 0 ? -1 : s->pressed == 1 ? 1 : axis < thumb ? -1 : 1;
+				int step = s->pressed < 2 ? s->step : s->view;
+				set_pos(parts, min((int64_t)INT_MAX, max((int64_t)INT_MIN, (int64_t)s->pos + (int64_t)direction * step)));
+				if (!pressed) s->repeat_ms = 0;
+			}
 		}
 	}
 	if (!down) s->pressed = -1;

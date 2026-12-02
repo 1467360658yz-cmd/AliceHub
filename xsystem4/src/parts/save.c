@@ -2069,6 +2069,7 @@ void PE_SetFontColorForBackScene(int no, int r, int g, int b, possibly_unused in
 	struct parts *parts = parts_try_get(no);
 	// Sys43 applies this API only to message windows, always using state 1.
 	if (parts && parts->message_box) {
+		parts->message_box->use_read_color = false;
 		parts->message_box->label.text.ts.color = (SDL_Color){r, g, b, 255};
 		parts_message_window_rebuild_text(parts);
 		scene_dirty();

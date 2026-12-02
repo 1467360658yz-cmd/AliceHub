@@ -168,5 +168,7 @@ extern bool game_sanbiki;
 extern bool game_haniwapetit;
 
 bool sys_is_sdl_main_thread(void);
+bool msgskip_get_flag(int msgnum);
+bool msgskip_get_adv_flag(const char *adv_name, int version, int step);
 
 #endif /* XSYSTEM4_H */
