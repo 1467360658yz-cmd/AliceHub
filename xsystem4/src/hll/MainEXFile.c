@@ -631,7 +631,7 @@ static struct string *MainEXFile_ChildName(struct string *tree_path, bool leaf, 
 			*count_out = 0;
 		return NULL;
 	}
-	if (!tree_path->size) {
+	if (!tree_path->size || (tree_path->size == 1 && tree_path->text[0] == '.')) {
 		for (unsigned i = 0; i < ex->nr_blocks; i++) {
 			if ((ex->blocks[i].val.type != EX_TREE) != leaf)
 				continue;

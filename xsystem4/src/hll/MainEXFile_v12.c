@@ -701,7 +701,7 @@ static struct string *child_name_cstr(struct ex *ex, const char *path, bool leaf
 		return NULL;
 	int n = 0;
 	struct string *found = NULL;
-	if (!*path) {
+	if (!*path || (path[0] == '.' && !path[1])) {
 		for (unsigned i = 0; i < ex->nr_blocks; i++) {
 			if ((ex->blocks[i].val.type != EX_TREE) != leaf)
 				continue;
@@ -768,7 +768,8 @@ static bool name_list(struct string *path, struct page **out, int id, bool leaf)
 
 	struct ex_tree *tree = NULL;
 	int count = 0;
-	if (!*subpath) {
+	bool is_root = !*subpath || (subpath[0] == '.' && !subpath[1]);
+	if (is_root) {
 		for (unsigned i = 0; i < ex->nr_blocks; i++) {
 			if ((ex->blocks[i].val.type != EX_TREE) == leaf)
 				count++;
@@ -788,7 +789,7 @@ static bool name_list(struct string *path, struct page **out, int id, bool leaf)
 	struct page *page = alloc_array(1, &dim, AIN_ARRAY_STRING, -1, false);
 	if (count > 0) {
 		int idx = 0;
-		if (!*subpath) {
+		if (is_root) {
 			for (unsigned i = 0; i < ex->nr_blocks; i++) {
 				if ((ex->blocks[i].val.type != EX_TREE) != leaf)
 					continue;

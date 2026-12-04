@@ -1278,6 +1278,8 @@ static struct ex_value *ex_tree_get_path(struct ex_tree *tree, const char *path)
 	int64_t idx = ex_tree_find_child_exact(tree, path, len);
 	if (idx >= 0) {
 		if (next) {
+			if (!next[1])
+				return tree->children[idx].is_leaf ? NULL : &tree->_children[idx];
 			return ex_tree_get_path(&tree->children[idx], next+1);
 		}
 		if (tree->children[idx].is_leaf)
@@ -1288,6 +1290,8 @@ static struct ex_value *ex_tree_get_path(struct ex_tree *tree, const char *path)
 		for (unsigned i = 0; i < tree->nr_children; i++) {
 			if (ex_cjk_equals_n(tree->children[i].name->text, tree->children[i].name->size, path, len)) {
 				if (next) {
+					if (!next[1])
+						return tree->children[i].is_leaf ? NULL : &tree->_children[i];
 					return ex_tree_get_path(&tree->children[i], next+1);
 				}
 				if (tree->children[i].is_leaf)
@@ -1325,6 +1329,8 @@ struct ex_value *ex_get(struct ex *ex, const char *name)
 		return v;
 	if (v->type != EX_TREE)
 		return NULL;
+	if (!next[1])
+		return v->tree->is_leaf ? NULL : v;
 	return ex_tree_get_path(v->tree, next+1);
 }
 
