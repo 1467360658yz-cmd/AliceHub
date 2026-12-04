@@ -38,11 +38,15 @@ list(REMOVE_ITEM vm_sources
   "${src}/sys/nact_sys2.cpp"
   "${src}/sys/nact_sys3.cpp"
   "${src}/sys/ags.cpp"
+  "${src}/sys/ags_cursor.cpp"
   "${src}/sys/ags_draw.cpp"
   "${src}/sys/ags_gl3.cpp"
   "${src}/sys/ags_gm3.cpp"
   "${src}/sys/ags_pms.cpp"
   "${src}/sys/ags_text.cpp"
+  "${src}/sys/ags_vsp.cpp"
+  "${src}/sys/ags_vsp2l.cpp"
+  "${src}/sys/ags_window.cpp"
   "${src}/sys/nact_input.cpp")
 
 function(alicehub_patch_replace var orig repl desc)
@@ -175,12 +179,14 @@ alicehub_patch_replace(patched_mako_ymfm_cpp
 		emulated_time sim_opna = opna_pos;
 		while (i + out_count < samples && out_count < 64) {
 			int needed = 0;
-			while (sim_opna <= sim_out) {
-				sim_opna += opna_step;
+			emulated_time next_opna = sim_opna;
+			while (next_opna <= sim_out) {
+				next_opna += opna_step;
 				needed++;
 			}
-			if (opna_count + needed > 64)
+			if (needed == 0 || opna_count + needed > 64)
 				break;
+			sim_opna = next_opna;
 			opna_count += needed;
 			sample_idx[out_count] = static_cast<uint8_t>(opna_count - 1);
 			sim_out += output_step;
@@ -188,7 +194,7 @@ alicehub_patch_replace(patched_mako_ymfm_cpp
 		}
 		if (out_count > 0) {
 			opna.generate(batch, opna_count);
-			opna_pos = sim_opna;
+			opna_pos += static_cast<emulated_time>(opna_count) * opna_step;
 			for (int k = 0; k < out_count; k++) {
 				const auto& o = batch[sample_idx[k]];
 				buf[(i + k) * 2] = mixSample(o.data[0], o.data[2]);
@@ -197,7 +203,7 @@ alicehub_patch_replace(patched_mako_ymfm_cpp
 			output_pos = sim_out;
 			i += out_count;
 		} else {
-			ymfm::ym2608::output_data opna_output;
+			ymfm::ym2608::output_data opna_output = {};
 			while (opna_pos <= output_pos) {
 				opna.generate(&opna_output);
 				opna_pos += opna_step;
@@ -817,9 +823,10 @@ const uint8_t* MakoFM::ExecNote(int ch, const uint8_t* code) {
 
 		case 0xe1:  // Relative vol
 			if (!need(1)) break;
-			work[ch].vol = work[ch].tl4_vol =
-				std::min(static_cast<uint8_t>(work[ch].vol + *code++),
-						 static_cast<uint8_t>(127));
+			{
+				int v = work[ch].vol + static_cast<int8_t>(*code++);
+				work[ch].vol = work[ch].tl4_vol = static_cast<uint8_t>(std::clamp(v, 0, 127));
+			}
 			SetVol(ch);
 			cont = true;
 			break;
@@ -922,6 +929,58 @@ const uint8_t* MakoFM::ExecNote(int ch, const uint8_t* code) {
 			freq = PSGFreqTable[work[ch].note - 1] >> (work[ch].octave_temp & 7);
 	}]=]
   "MakoFM::ExecCmd and ExecNote bounds checks")
+alicehub_patch_replace(patched_makofm_cpp
+  [=[	work[ch].sw_lfo_val = work[ch].vlfo_params.value;  // bug (should be +=)?
+	if (work[ch].vlfo_params.value & 0x8000) {
+		if (work[ch].vlfo_params.max >= work[ch].sw_lfo_val) {
+			work[ch].sw_lfo_val = work[ch].vlfo_params.max;
+			SetVLFO(ch, true);  // negate add_value, max
+			work[ch].flags |= VOLLFO_DIRECTION;
+		}
+	} else {
+		if (work[ch].vlfo_params.max >= work[ch].sw_lfo_val) {
+			work[ch].sw_lfo_val = work[ch].vlfo_params.max;
+			SetVLFO(ch, true);  // negate add_value, max
+			work[ch].flags |= VOLLFO_DIRECTION;
+		}
+	}]=]
+  [=[	work[ch].sw_lfo_val += work[ch].vlfo_params.value;
+	if (work[ch].vlfo_params.value & 0x8000) {
+		if (static_cast<int16_t>(work[ch].vlfo_params.max) >= static_cast<int16_t>(work[ch].sw_lfo_val)) {
+			work[ch].sw_lfo_val = work[ch].vlfo_params.max;
+			SetVLFO(ch, true);  // negate add_value, max
+			work[ch].flags &= ~VOLLFO_DIRECTION;
+		}
+	} else {
+		if (static_cast<int16_t>(work[ch].sw_lfo_val) >= static_cast<int16_t>(work[ch].vlfo_params.max)) {
+			work[ch].sw_lfo_val = work[ch].vlfo_params.max;
+			SetVLFO(ch, true);  // negate add_value, max
+			work[ch].flags |= VOLLFO_DIRECTION;
+		}
+	}]=]
+  "MakoFM::ExecVLFO accumulate sw_lfo_val with signed bounds and direction flag")
+alicehub_patch_replace(patched_makofm_cpp
+  [=[		if (work[ch].vlfo_counter--) {
+			work[ch].vlfo_val = work[ch].vlfo_params.value;	// value2
+			work[ch].vlfo_mode = 4;	// to mode2
+		}]=]
+  [=[		if (work[ch].vlfo_counter-- == 0) {
+			work[ch].vlfo_val = work[ch].vlfo_params.value;	// value2
+			work[ch].vlfo_mode = 4;	// to mode2
+		}]=]
+  "MakoFM::ExecVLFOp decrement counter until zero before mode2")
+alicehub_patch_replace(patched_makofm_cpp
+  [=[void MakoFM::ExecHWLFO(int ch) {
+	if ((work[ch].flags & USE_HW_LFO) == 0)
+		return;
+	assert(!"not implemented");
+}]=]
+  [=[void MakoFM::ExecHWLFO(int ch) {
+	if ((work[ch].flags & USE_HW_LFO) == 0)
+		return;
+	WriteFM(0, 0x22, hwlfo);
+}]=]
+  "MakoFM::ExecHWLFO write OPNA HW LFO register 0x22 instead of assert")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fm/makofm.cpp" CONTENT "${patched_makofm_cpp}" @ONLY)
 
 # --- Patch generic/mako.cpp ---
@@ -931,6 +990,7 @@ file(READ "${orig_mako_cpp}" patched_mako_cpp)
 alicehub_patch_replace(patched_mako_cpp
   [=[#include <memory>]=]
   [=[#include <atomic>
+#include <stdlib.h>
 #include <memory>]=]
   "MAKO include <atomic>")
 alicehub_patch_replace(patched_mako_cpp
@@ -1075,8 +1135,13 @@ alicehub_patch_replace(patched_mako_cpp
 		g_device = 0;
 	}
 	g_audio_paused = false;
+#ifndef __EMSCRIPTEN__
+	for (const char* p : playlist)
+		free(const_cast<char*>(p));
+	playlist.clear();
+#endif
 	SDL_QuitSubSystem(SDL_INIT_AUDIO);]=]
-  "MAKO::~MAKO reset g_device")
+  "MAKO::~MAKO reset g_device and free playlist")
 alicehub_patch_replace(patched_mako_cpp
   [=[	} else if (use_fm) {
 		std::vector<uint8_t> data = amus.load(page);
@@ -2111,17 +2176,22 @@ alicehub_patch_replace(patched_scenario_h
 	std::string get_syseng_string_dynamic(Encoding *enc, uint8_t terminator);]=]
   "Scenario bounded string API decls")
 alicehub_patch_replace(patched_scenario_h
+  [=[	void open(const char* file_name) { adisk.open(file_name); }]=]
+  [=[	void open(const char* file_name);]=]
+  "Scenario::open declaration")
+alicehub_patch_replace(patched_scenario_h
   [=[	const uint8_t* data_;
 	size_t data_size_;
 	int page_;
 	int addr_;
 	int cmd_addr_;]=]
-  [=[	const uint8_t* data_ = nullptr;
+  [=[	std::vector<uint8_t> old_page_;
+	const uint8_t* data_ = nullptr;
 	size_t data_size_ = 0;
 	int page_ = 0;
 	int addr_ = 0;
 	int cmd_addr_ = 0;]=]
-  "Scenario member default initializers")
+  "Scenario member default initializers and old_page_")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/scenario.h" CONTENT "${patched_scenario_h}" @ONLY)
 
 set(orig_scenario_cpp "${src}/sys/scenario.cpp")
@@ -2235,6 +2305,47 @@ std::string Scenario::get_syseng_string_dynamic(Encoding *enc, uint8_t terminato
 	return out;
 }]=]
   "Scenario::getd_checked and bounded syseng string helpers")
+alicehub_patch_replace(patched_scenario_cpp
+  [=[void Scenario::page_jump(int page, int addr)
+{
+	std::vector<uint8_t>* page_data = load_page(page);
+	if (page_data) {
+		data_ = page_data->data();
+		data_size_ = page_data->size();
+	} else {
+		data_ = nullptr;
+		data_size_ = 0;
+	}
+	page_ = page;
+	cmd_addr_ = addr_ = addr;
+}]=]
+  [=[void Scenario::open(const char* file_name)
+{
+	if (data_ && page_ >= 0 && static_cast<size_t>(page_) < pages_.size() &&
+	    data_ == pages_[page_].data()) {
+		old_page_ = std::move(pages_[page_]);
+		data_ = old_page_.data();
+		data_size_ = old_page_.size();
+	}
+	pages_.clear();
+	adisk.open(file_name);
+}
+
+void Scenario::page_jump(int page, int addr)
+{
+	std::vector<uint8_t>* page_data = load_page(page);
+	old_page_.clear();
+	if (page_data) {
+		data_ = page_data->data();
+		data_size_ = page_data->size();
+	} else {
+		data_ = nullptr;
+		data_size_ = 0;
+	}
+	page_ = page;
+	cmd_addr_ = addr_ = addr;
+}]=]
+  "Scenario::open preserve active page and clear pages_ cache")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/scenario.cpp" CONTENT "${patched_scenario_cpp}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/scenario.cpp")
 
@@ -2334,23 +2445,604 @@ alicehub_patch_replace(patched_dri_cpp
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/dri.cpp" CONTENT "${patched_dri_cpp}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/dri.cpp")
 
-# --- Patch sys/nact_gakuenking.cpp (fix cmd_n D04 bit shift) ---
+# --- Patch sys/nact_gakuenking.cpp (cmd_n D04 bit shift, touch/D-pad input, load_game/troop fixes) ---
 set(orig_gakuenking_cpp "${src}/sys/nact_gakuenking.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_gakuenking_cpp}")
 file(READ "${orig_gakuenking_cpp}" patched_gakuenking_cpp)
+alicehub_patch_replace(patched_gakuenking_cpp
+  [=[#include "nact.h"]=]
+  [=[#include "nact.h"
+
+bool system3_last_key_from_pointer();]=]
+  "Gakuen KING declare system3_last_key_from_pointer")
 alicehub_patch_replace(patched_gakuenking_cpp
   [=[			D03 = cell & 0xff;
 			D04 = cell & 0x1f;]=]
   [=[			D03 = cell & 0xff;
 			D04 = (cell >> 8) & 0x1f;]=]
   "Gakuen KING cmd_n D04 bit shift fix")
+alicehub_patch_replace(patched_gakuenking_cpp
+  [=[			if (key & 0x30) {
+				int x, y;
+				get_cursor(&x, &y);  // pumps the events SDL_GetMouseState needs
+				uint32_t buttons = SDL_GetMouseState(NULL, NULL);
+				if (!buttons)
+					D01 = (key & 0x10) ? 0x10 : 0x20;  // Enter or the cancel key
+				else
+					move_input_click(buttons & SDL_BUTTON_LMASK, x, y);
+				return;
+			}]=]
+  [=[			if (key & 0x30) {
+				int x, y;
+				bool from_pointer = system3_last_key_from_pointer();
+				get_cursor(&x, &y);  // pumps the events SDL_GetMouseState needs
+				uint32_t buttons = SDL_GetMouseState(NULL, NULL);
+				if (!buttons && !from_pointer)
+					D01 = (key & 0x10) ? 0x10 : 0x20;  // Enter or the cancel key
+				else
+					move_input_click(buttons ? ((buttons & SDL_BUTTON_LMASK) != 0) : ((key & 0x10) != 0), x, y);
+				return;
+			}]=]
+  "Gakuen KING run_move_input touchscreen click dispatch")
+alicehub_patch_replace(patched_gakuenking_cpp
+  [=[		set_cursor(99, 223);
+		const TroopButton* hover = nullptr;
+
+		while (!terminate) {
+			int mx, my;
+			get_cursor(&mx, &my);
+			uint8_t key = get_key();
+
+			const TroopButton* under_cursor = troop_button_at(mx, my);
+			if (under_cursor != hover) {
+				if (hover)
+					draw_troop_button(TROOP_BUTTON_NORMAL_X, *hover);
+				if (under_cursor)
+					draw_troop_button(TROOP_BUTTON_HOVER_X, *under_cursor);
+				hover = under_cursor;
+			}
+
+			if (!key) {
+				sys_sleep(16);
+				continue;
+			}
+			if (key & 0x20) {
+				wait_key_release(0x20);
+				break;
+			}
+			if (!(key & 0x10)) {
+				// Direction keys jump the pointer between the six buttons.
+				if (key & 1) my -= 48;
+				if (key & 2) my += 48;
+				if (key & 4) mx -= 32;
+				if (key & 8) mx += 32;
+				set_cursor(std::clamp(mx, 35, 99), std::clamp(my, 223, 271));
+				wait_key_release(0x0f);
+				continue;
+			}]=]
+  [=[		int cx = 99, cy = 223;
+		int seen_x = 0, seen_y = 0;
+		get_cursor(&seen_x, &seen_y);
+		set_cursor(cx, cy);
+		const TroopButton* hover = nullptr;
+
+		while (!terminate) {
+			uint8_t key = get_key();
+			int mx, my;
+			get_cursor(&mx, &my);
+			if (mouse_move_enabled || mx != seen_x || my != seen_y || system3_last_key_from_pointer()) {
+				cx = mx;
+				cy = my;
+				seen_x = mx;
+				seen_y = my;
+			}
+
+			const TroopButton* under_cursor = troop_button_at(cx, cy);
+			if (under_cursor != hover) {
+				if (hover)
+					draw_troop_button(TROOP_BUTTON_NORMAL_X, *hover);
+				if (under_cursor)
+					draw_troop_button(TROOP_BUTTON_HOVER_X, *under_cursor);
+				hover = under_cursor;
+			}
+
+			if (!key) {
+				sys_sleep(16);
+				continue;
+			}
+			if (key & 0x20) {
+				wait_key_release(0x20);
+				break;
+			}
+			if (!(key & 0x10)) {
+				// Direction keys jump the pointer between the six buttons.
+				if (key & 1) cy -= 48;
+				if (key & 2) cy += 48;
+				if (key & 4) cx -= 32;
+				if (key & 8) cx += 32;
+				cx = std::clamp(cx, 35, 99);
+				cy = std::clamp(cy, 223, 271);
+				set_cursor(cx, cy);
+				wait_key_release(0x0f);
+				continue;
+			}]=]
+  "Gakuen KING run_troop_allocation internal cursor tracking when mouse_move_enabled is false")
+alicehub_patch_replace(patched_gakuenking_cpp
+  [=[	void apply_troop_change(const TroopButton& b) {
+		uint16_t step = b.step > 0 ? b.step : -b.step;
+		if (b.step > 0) {
+			if (VAR_UNASSIGNED_TROOPS < step)
+				step = VAR_UNASSIGNED_TROOPS;
+			if (static_cast<uint16_t>(VAR_TROOP_COUNT_FULL + step) >= VAR_TROOP_LIMIT)
+				step = VAR_TROOP_LIMIT - VAR_TROOP_COUNT_FULL;
+			VAR_TROOP_COUNT_FULL += step;
+			VAR_UNASSIGNED_TROOPS -= step;
+		} else {
+			if (VAR_TROOP_COUNT_FULL < step)
+				step = VAR_TROOP_COUNT_FULL;
+			VAR_TROOP_COUNT_FULL -= step;
+			VAR_UNASSIGNED_TROOPS += step;
+		}
+		// A unit never drops below one student.
+		if (VAR_TROOP_COUNT_FULL == 0) {
+			VAR_TROOP_COUNT_FULL = 1;
+			VAR_UNASSIGNED_TROOPS--;
+		}
+		VAR_TROOP_COUNT = VAR_TROOP_COUNT_FULL;
+	}]=]
+  [=[	void apply_troop_change(const TroopButton& b) {
+		uint16_t step = b.step > 0 ? b.step : -b.step;
+		if (b.step > 0) {
+			if (VAR_UNASSIGNED_TROOPS < step)
+				step = VAR_UNASSIGNED_TROOPS;
+			if (VAR_TROOP_COUNT_FULL >= VAR_TROOP_LIMIT)
+				step = 0;
+			else if (static_cast<uint32_t>(VAR_TROOP_COUNT_FULL) + step > VAR_TROOP_LIMIT)
+				step = VAR_TROOP_LIMIT - VAR_TROOP_COUNT_FULL;
+			VAR_TROOP_COUNT_FULL += step;
+			VAR_UNASSIGNED_TROOPS -= step;
+		} else {
+			if (VAR_TROOP_COUNT_FULL < step)
+				step = VAR_TROOP_COUNT_FULL;
+			VAR_TROOP_COUNT_FULL -= step;
+			VAR_UNASSIGNED_TROOPS += step;
+		}
+		// A unit never drops below one student.
+		if (VAR_TROOP_COUNT_FULL == 0 && VAR_UNASSIGNED_TROOPS > 0) {
+			VAR_TROOP_COUNT_FULL = 1;
+			VAR_UNASSIGNED_TROOPS--;
+		}
+		VAR_TROOP_COUNT = VAR_TROOP_COUNT_FULL;
+	}]=]
+  "Gakuen KING apply_troop_change unsigned underflow guards")
+alicehub_patch_replace(patched_gakuenking_cpp
+  [=[		clear_map_layers();
+		map_out_of_bounds_tile = CELL_EMPTY;
+		reset_map_overview();]=]
+  [=[		clear_map_layers();
+		map_out_of_bounds_tile = data[SAVE_OFF_OOB_TILE];
+		path.clear();
+		key_last_mode = -1;
+		map_view_drawn = false;
+		map_sprite_drawn = false;
+		reset_map_overview();]=]
+  "Gakuen KING load_game restore OOB tile and reset path/map state")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/nact_gakuenking.cpp" CONTENT "${patched_gakuenking_cpp}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact_gakuenking.cpp")
 
-# --- Patch sys/ags_gl3.cpp, ags_gm3.cpp, ags_pms.cpp, ags_draw.cpp (CG & draw bounds guards) ---
+# --- Patch sys/ags.h (pixel bounds + invalidate_screen, set_box bounds) ---
+set(orig_ags_h "${src}/sys/ags.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_ags_h}")
+file(READ "${orig_ags_h}" patched_ags_h)
+alicehub_patch_replace(patched_ags_h
+  [=[	uint8 get_pixel(int dest, int x, int y) const { return vram[dest][y][x]; }
+	void set_pixel(int dest, int x, int y, uint8 color) { vram[dest][y][x] = color; }]=]
+  [=[	uint8 get_pixel(int dest, int x, int y) const {
+		if (dest < 0 || dest >= 3 || x < 0 || x >= 640 || y < 0 || y >= 480)
+			return 0;
+		return vram[dest][y][x];
+	}
+	void set_pixel(int dest, int x, int y, uint8 color) {
+		if (dest < 0 || dest >= 3 || x < 0 || x >= 640 || y < 0 || y >= 480)
+			return;
+		vram[dest][y][x] = color;
+		if (dest == 0)
+			invalidate_screen(x, y, 1, 1);
+	}]=]
+  "AGS::get_pixel and set_pixel bounds and invalidate_screen")
+alicehub_patch_replace(patched_ags_h
+  [=[	void set_box(int index, uint8 color, int sx, int sy, int ex, int ey) {
+		box[index - 1] = {color, sx, sy, ex, ey};
+	}]=]
+  [=[	void set_box(int index, uint8 color, int sx, int sy, int ex, int ey) {
+		if (1 <= index && index <= 20)
+			box[index - 1] = {color, sx, sy, ex, ey};
+	}]=]
+  "AGS::set_box index bounds guard")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ags.h" CONTENT "${patched_ags_h}" @ONLY)
+
+# --- Patch sys/ags_vsp.cpp, ags_vsp2l.cpp, ags_gl3.cpp, ags_gm3.cpp, ags_pms.cpp, ags_draw.cpp, ags_window.cpp, ags_cursor.cpp ---
+set(orig_ags_vsp_cpp "${src}/sys/ags_vsp.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_ags_vsp_cpp}")
+file(READ "${orig_ags_vsp_cpp}" patched_ags_vsp_cpp)
+alicehub_patch_replace(patched_ags_vsp_cpp
+  [=[CG AGS::load_vsp(const std::vector<uint8_t>& data, bool set_palette, int transparent)
+{
+	// ヘッダ取得
+	int sx = data[0] | (data[1] << 8);
+	int sy = data[2] | (data[3] << 8);
+	int ex = data[4] | (data[5] << 8);
+	int ey = data[6] | (data[7] << 8);
+	int width = ex - sx;
+	int height = ey - sy;
+	uint8 base = (data[9] & 0x0f) << 4;]=]
+  [=[CG AGS::load_vsp(const std::vector<uint8_t>& data, bool set_palette, int transparent)
+{
+	if (data.size() < 0x3a)
+		return CG();
+
+	// ヘッダ取得
+	int sx = data[0] | (data[1] << 8);
+	int sy = data[2] | (data[3] << 8);
+	int ex = data[4] | (data[5] << 8);
+	int ey = data[6] | (data[7] << 8);
+	int width = ex - sx;
+	int height = ey - sy;
+	if (width <= 0 || height <= 0 || height > 480)
+		return CG();
+	uint8 base = (data[9] & 0x0f) << 4;]=]
+  "ags_vsp header size and dimension guards")
+alicehub_patch_replace(patched_ags_vsp_cpp
+  [=[	CG cg(game_id.is(GameId::GAKUEN_SENKI) ? sx : sx * 8, sy, width * 8, height);
+	if (transparent >= 0) {
+		SDL_SetColorKey(cg.surface(), SDL_TRUE, transparent | base);
+	}
+	uint8 cgdata[4][2][480], mask = 0;
+	int p = 0x3a;
+	memset(cgdata, 0, sizeof(cgdata));
+
+	for(int x = 0; x < width; x++) {
+		for(int pl = 0;  pl < 4; pl++) {
+			int y = 0;
+			while(y < height) {
+				uint8 d1 = data[p++];
+				if(d1 == 0) {
+					int length = data[p++] + 1;
+					for(int i = 0; i < length; i++) {
+						cgdata[pl][0][y] = cgdata[pl][1][y];
+						y++;
+					}
+				} else if(d1 == 1) {
+					int length = data[p++] + 1;
+					uint8 d2 = data[p++];
+					for(int i = 0; i < length; i++) {
+						cgdata[pl][0][y++] = d2;
+					}
+				} else if(d1 == 2) {
+					int length = data[p++] + 1;
+					uint8 d2 = data[p++];
+					uint8 d3 = data[p++];
+					for(int i = 0; i < length; i++) {
+						cgdata[pl][0][y++] = d2;
+						cgdata[pl][0][y++] = d3;
+					}
+				} else if(d1 == 3) {
+					int length = data[p++] + 1;
+					for(int i = 0; i < length; i++) {
+						cgdata[pl][0][y] = cgdata[0][0][y] ^ mask;
+						y++;
+					}
+					mask = 0;
+				} else if(d1 == 4) {
+					int length = data[p++] + 1;
+					for(int i = 0; i < length; i++) {
+						cgdata[pl][0][y] = cgdata[1][0][y] ^ mask;
+						y++;
+					}
+					mask = 0;
+				} else if(d1 == 5) {
+					int length = data[p++] + 1;
+					for(int i = 0; i < length; i++) {
+						cgdata[pl][0][y] = cgdata[2][0][y] ^ mask;
+						y++;
+					}
+					mask = 0;
+				} else if(d1 == 6) {
+					mask = 0xff;
+				} else if(d1 == 7) {
+					cgdata[pl][0][y++] = data[p++];
+				} else {
+					cgdata[pl][0][y++] = d1;
+				}
+			}
+		}]=]
+  [=[	CG cg(game_id.is(GameId::GAKUEN_SENKI) ? sx : sx * 8, sy, width * 8, height);
+	if (!cg.surface())
+		return cg;
+	if (transparent >= 0) {
+		SDL_SetColorKey(cg.surface(), SDL_TRUE, transparent | base);
+	}
+	uint8 cgdata[4][2][480], mask = 0;
+	size_t p = 0x3a;
+	memset(cgdata, 0, sizeof(cgdata));
+
+	for(int x = 0; x < width; x++) {
+		for(int pl = 0;  pl < 4; pl++) {
+			int y = 0;
+			while(y < height && p < data.size()) {
+				uint8 d1 = data[p++];
+				if(d1 == 0) {
+					if (p >= data.size()) break;
+					int length = data[p++] + 1;
+					for(int i = 0; i < length && y < height; i++) {
+						cgdata[pl][0][y] = cgdata[pl][1][y];
+						y++;
+					}
+				} else if(d1 == 1) {
+					if (p + 2 > data.size()) break;
+					int length = data[p++] + 1;
+					uint8 d2 = data[p++];
+					for(int i = 0; i < length && y < height; i++) {
+						cgdata[pl][0][y++] = d2;
+					}
+				} else if(d1 == 2) {
+					if (p + 3 > data.size()) break;
+					int length = data[p++] + 1;
+					uint8 d2 = data[p++];
+					uint8 d3 = data[p++];
+					for(int i = 0; i < length && y < height; i++) {
+						cgdata[pl][0][y++] = d2;
+						if (y < height)
+							cgdata[pl][0][y++] = d3;
+					}
+				} else if(d1 == 3) {
+					if (p >= data.size()) break;
+					int length = data[p++] + 1;
+					for(int i = 0; i < length && y < height; i++) {
+						cgdata[pl][0][y] = cgdata[0][0][y] ^ mask;
+						y++;
+					}
+					mask = 0;
+				} else if(d1 == 4) {
+					if (p >= data.size()) break;
+					int length = data[p++] + 1;
+					for(int i = 0; i < length && y < height; i++) {
+						cgdata[pl][0][y] = cgdata[1][0][y] ^ mask;
+						y++;
+					}
+					mask = 0;
+				} else if(d1 == 5) {
+					if (p >= data.size()) break;
+					int length = data[p++] + 1;
+					for(int i = 0; i < length && y < height; i++) {
+						cgdata[pl][0][y] = cgdata[2][0][y] ^ mask;
+						y++;
+					}
+					mask = 0;
+				} else if(d1 == 6) {
+					mask = 0xff;
+				} else if(d1 == 7) {
+					if (p >= data.size()) break;
+					cgdata[pl][0][y++] = data[p++];
+				} else {
+					cgdata[pl][0][y++] = d1;
+				}
+			}
+		}]=]
+  "ags_vsp RLE input and stack buffer bounds guards")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ags_vsp.cpp" CONTENT "${patched_ags_vsp_cpp}" @ONLY)
+list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/ags_vsp.cpp")
+
+set(orig_ags_vsp2l_cpp "${src}/sys/ags_vsp2l.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_ags_vsp2l_cpp}")
+file(READ "${orig_ags_vsp2l_cpp}" patched_ags_vsp2l_cpp)
+alicehub_patch_replace(patched_ags_vsp2l_cpp
+  [=[CG AGS::load_vsp2l(const std::vector<uint8_t>& data, int transparent)
+{
+	// ヘッダ取得
+	int sx = data[0] | (data[1] << 8);
+	int sy = data[2] | (data[3] << 8);
+	int ex = data[4] | (data[5] << 8);
+	int ey = data[6] | (data[7] << 8);
+	int width = ex - sx;
+	int height = ey - sy;]=]
+  [=[CG AGS::load_vsp2l(const std::vector<uint8_t>& data, int transparent)
+{
+	if (data.size() < 0x1a)
+		return CG();
+
+	// ヘッダ取得
+	int sx = data[0] | (data[1] << 8);
+	int sy = data[2] | (data[3] << 8);
+	int ex = data[4] | (data[5] << 8);
+	int ey = data[6] | (data[7] << 8);
+	int width = ex - sx;
+	int height = ey - sy;
+	if (width <= 0 || height <= 0 || height > 200)
+		return CG();]=]
+  "ags_vsp2l header size and dimension guards")
+alicehub_patch_replace(patched_ags_vsp2l_cpp
+  [=[	CG cg(sx * 8, sy * 2, width * 8, height * 2);
+	if (transparent >= 0) {
+		SDL_SetColorKey(cg.surface(), SDL_TRUE, transparent | base);
+	}
+	uint8 cgdata[3][2][200], mask = 0;
+	int p = 0x1a;
+	memset(cgdata, 0, sizeof(cgdata));
+
+	for(int x = 0; x < width; x++) {
+		for(int pl = 0;  pl < 3; pl++) {
+			int y = 0;
+			while(y < height) {
+				uint8 d1 = data[p++];
+				if(d1 == 0) {
+					int length = data[p++] + 1;
+					for(int i = 0; i < length; i++) {
+						cgdata[pl][0][y] = cgdata[pl][1][y];
+						y++;
+					}
+				} else if(d1 == 1) {
+					int length = data[p++] + 1;
+					uint8 d2 = data[p++];
+					for(int i = 0; i < length; i++) {
+						cgdata[pl][0][y++] = d2;
+					}
+				} else if(d1 == 2) {
+					int length = data[p++] + 1;
+					uint8 d2 = data[p++];
+					uint8 d3 = data[p++];
+					for(int i = 0; i < length; i++) {
+						cgdata[pl][0][y++] = d2;
+						cgdata[pl][0][y++] = d3;
+					}
+				} else if(d1 == 3) {
+					int length = data[p++] + 1;
+					for(int i = 0; i < length; i++) {
+						cgdata[pl][0][y] = cgdata[0][0][y] ^ mask;
+						y++;
+					}
+					mask = 0;
+				} else if(d1 == 4) {
+					int length = data[p++] + 1;
+					for(int i = 0; i < length; i++) {
+						cgdata[pl][0][y] = cgdata[1][0][y] ^ mask;
+						y++;
+					}
+					mask = 0;
+				} else if(d1 == 5) {
+					int length = data[p++] + 1;
+					for(int i = 0; i < length; i++) {
+						cgdata[pl][0][y] = cgdata[2][0][y] ^ mask;
+						y++;
+					}
+					mask = 0;
+				} else if(d1 == 6) {
+					mask = 0xff;
+				} else if(d1 == 7) {
+					cgdata[pl][0][y++] = data[p++];
+				} else {
+					cgdata[pl][0][y++] = d1;
+				}
+			}
+		}]=]
+  [=[	CG cg(sx * 8, sy * 2, width * 8, height * 2);
+	if (!cg.surface())
+		return cg;
+	if (transparent >= 0) {
+		SDL_SetColorKey(cg.surface(), SDL_TRUE, transparent | base);
+	}
+	uint8 cgdata[3][2][200], mask = 0;
+	size_t p = 0x1a;
+	memset(cgdata, 0, sizeof(cgdata));
+
+	for(int x = 0; x < width; x++) {
+		for(int pl = 0;  pl < 3; pl++) {
+			int y = 0;
+			while(y < height && p < data.size()) {
+				uint8 d1 = data[p++];
+				if(d1 == 0) {
+					if (p >= data.size()) break;
+					int length = data[p++] + 1;
+					for(int i = 0; i < length && y < height; i++) {
+						cgdata[pl][0][y] = cgdata[pl][1][y];
+						y++;
+					}
+				} else if(d1 == 1) {
+					if (p + 2 > data.size()) break;
+					int length = data[p++] + 1;
+					uint8 d2 = data[p++];
+					for(int i = 0; i < length && y < height; i++) {
+						cgdata[pl][0][y++] = d2;
+					}
+				} else if(d1 == 2) {
+					if (p + 3 > data.size()) break;
+					int length = data[p++] + 1;
+					uint8 d2 = data[p++];
+					uint8 d3 = data[p++];
+					for(int i = 0; i < length && y < height; i++) {
+						cgdata[pl][0][y++] = d2;
+						if (y < height)
+							cgdata[pl][0][y++] = d3;
+					}
+				} else if(d1 == 3) {
+					if (p >= data.size()) break;
+					int length = data[p++] + 1;
+					for(int i = 0; i < length && y < height; i++) {
+						cgdata[pl][0][y] = cgdata[0][0][y] ^ mask;
+						y++;
+					}
+					mask = 0;
+				} else if(d1 == 4) {
+					if (p >= data.size()) break;
+					int length = data[p++] + 1;
+					for(int i = 0; i < length && y < height; i++) {
+						cgdata[pl][0][y] = cgdata[1][0][y] ^ mask;
+						y++;
+					}
+					mask = 0;
+				} else if(d1 == 5) {
+					if (p >= data.size()) break;
+					int length = data[p++] + 1;
+					for(int i = 0; i < length && y < height; i++) {
+						cgdata[pl][0][y] = cgdata[2][0][y] ^ mask;
+						y++;
+					}
+					mask = 0;
+				} else if(d1 == 6) {
+					mask = 0xff;
+				} else if(d1 == 7) {
+					if (p >= data.size()) break;
+					cgdata[pl][0][y++] = data[p++];
+				} else {
+					cgdata[pl][0][y++] = d1;
+				}
+			}
+		}]=]
+  "ags_vsp2l RLE input and stack buffer bounds guards")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ags_vsp2l.cpp" CONTENT "${patched_ags_vsp2l_cpp}" @ONLY)
+list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/ags_vsp2l.cpp")
+
 set(orig_ags_gl3_cpp "${src}/sys/ags_gl3.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_ags_gl3_cpp}")
 file(READ "${orig_ags_gl3_cpp}" patched_ags_gl3_cpp)
+alicehub_patch_replace(patched_ags_gl3_cpp
+  [=[CG AGS::load_gl3(const std::vector<uint8_t>& data, bool set_palette, int transparent)
+{
+	// ヘッダ取得
+	uint16 tmp = (data[0x30] | (data[0x31] << 8)) - 0x8000;
+	int sx = tmp % 80;
+	int sy = tmp / 80;
+	int width = data[0x32] | (data[0x33] << 8);
+	int height = data[0x34] | (data[0x35] << 8);]=]
+  [=[CG AGS::load_gl3(const std::vector<uint8_t>& data, bool set_palette, int transparent)
+{
+	if (data.size() < 0x36)
+		return CG();
+
+	// ヘッダ取得
+	uint16 tmp = (data[0x30] | (data[0x31] << 8)) - 0x8000;
+	int sx = tmp % 80;
+	int sy = tmp / 80;
+	int width = data[0x32] | (data[0x33] << 8);
+	int height = data[0x34] | (data[0x35] << 8);
+	if (width <= 0 || height <= 0)
+		return CG();]=]
+  "ags_gl3 header size and dimension guards")
+alicehub_patch_replace(patched_ags_gl3_cpp
+  [=[	CG cg(sx * 8, sy, width * 8, height);
+	if (transparent >= 0) {]=]
+  [=[	CG cg(sx * 8, sy, width * 8, height);
+	if (!cg.surface())
+		return cg;
+	if (transparent >= 0) {]=]
+  "ags_gl3 null surface guard")
+alicehub_patch_replace(patched_ags_gl3_cpp
+  [=[		// Transfer to the surface
+		for (int x = 0; x < width; x++) {]=]
+  [=[		// Transfer to the surface
+		int max_w = width < 80 ? width : 80;
+		for (int x = 0; x < max_w; x++) {]=]
+  "ags_gl3 clamp transfer loop to max_w")
 alicehub_patch_replace(patched_ags_gl3_cpp
   [=[			while(x < width) {
 				uint8 d1 = data[p++];
@@ -2467,6 +3159,44 @@ set(orig_ags_gm3_cpp "${src}/sys/ags_gm3.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_ags_gm3_cpp}")
 file(READ "${orig_ags_gm3_cpp}" patched_ags_gm3_cpp)
 alicehub_patch_replace(patched_ags_gm3_cpp
+  [=[CG AGS::load_gm3(const std::vector<uint8_t>& data, int transparent)
+{
+	// ヘッダ取得
+	uint16 tmp = (data[0x30] | (data[0x31] << 8)) - 0x8000;
+	int sx = tmp % 80;
+	int sy = tmp / 80;
+	int width = data[0x32] | (data[0x33] << 8);
+	int height = data[0x34] | (data[0x35] << 8);]=]
+  [=[CG AGS::load_gm3(const std::vector<uint8_t>& data, int transparent)
+{
+	if (data.size() < 0x36)
+		return CG();
+
+	// ヘッダ取得
+	uint16 tmp = (data[0x30] | (data[0x31] << 8)) - 0x8000;
+	int sx = tmp % 80;
+	int sy = tmp / 80;
+	int width = data[0x32] | (data[0x33] << 8);
+	int height = data[0x34] | (data[0x35] << 8);
+	if (width <= 0 || height <= 0)
+		return CG();]=]
+  "ags_gm3 header size and dimension guards")
+alicehub_patch_replace(patched_ags_gm3_cpp
+  [=[	CG cg(sx * 8, sy * 2, width * 8, height * 2);
+	if (transparent >= 0) {]=]
+  [=[	CG cg(sx * 8, sy * 2, width * 8, height * 2);
+	if (!cg.surface())
+		return cg;
+	if (transparent >= 0) {]=]
+  "ags_gm3 null surface guard")
+alicehub_patch_replace(patched_ags_gm3_cpp
+  [=[		// Transfer to the surface
+		for (int x = 0; x < width; x++) {]=]
+  [=[		// Transfer to the surface
+		int max_w = width < 80 ? width : 80;
+		for (int x = 0; x < max_w; x++) {]=]
+  "ags_gm3 clamp transfer loop to max_w")
+alicehub_patch_replace(patched_ags_gm3_cpp
   [=[			while(x < width) {
 				uint8 d1 = data[p++];
 				if(d1 == 0x0) {
@@ -2582,6 +3312,41 @@ set(orig_ags_pms_cpp "${src}/sys/ags_pms.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_ags_pms_cpp}")
 file(READ "${orig_ags_pms_cpp}" patched_ags_pms_cpp)
 alicehub_patch_replace(patched_ags_pms_cpp
+  [=[CG AGS::load_pms(int page, const std::vector<uint8_t>& data, bool set_palette, int transparent)
+{
+	// ヘッダ取得
+	int sx = data[0x0] | (data[0x1] << 8);
+	int sy = data[0x2] | (data[0x3] << 8);
+	int ex = data[0x4] | (data[0x5] << 8);
+	int ey = data[0x6] | (data[0x7] << 8);
+	int width = ex - sx + 1;
+	int height = ey - sy + 1;
+	uint16_t mask = data[0xa] | (data[0xb] << 8);]=]
+  [=[CG AGS::load_pms(int page, const std::vector<uint8_t>& data, bool set_palette, int transparent)
+{
+	if (data.size() < 0x320)
+		return CG();
+
+	// ヘッダ取得
+	int sx = data[0x0] | (data[0x1] << 8);
+	int sy = data[0x2] | (data[0x3] << 8);
+	int ex = data[0x4] | (data[0x5] << 8);
+	int ey = data[0x6] | (data[0x7] << 8);
+	int width = ex - sx + 1;
+	int height = ey - sy + 1;
+	if (width <= 0 || height <= 0)
+		return CG();
+	uint16_t mask = data[0xa] | (data[0xb] << 8);]=]
+  "ags_pms header size and positive dimension guards")
+alicehub_patch_replace(patched_ags_pms_cpp
+  [=[	CG cg(sx, sy, width, height);
+	if (transparent >= 0) {]=]
+  [=[	CG cg(sx, sy, width, height);
+	if (!cg.surface())
+		return cg;
+	if (transparent >= 0) {]=]
+  "ags_pms null surface guard")
+alicehub_patch_replace(patched_ags_pms_cpp
   [=[			uint8_t d1 = data[p++];
 			if (d1 == 0xff) {
 				int length = data[p++] + 3;
@@ -2680,8 +3445,151 @@ alicehub_patch_replace(patched_ags_draw_cpp
 		}
 	}]=]
   "AGS::draw_mesh y+1 and negative bounds guard")
+alicehub_patch_replace(patched_ags_draw_cpp
+  [=[	Box& b = box[index - 1];
+	if (1 <= index && index <= 10) {]=]
+  [=[	if (index < 1 || index > 20)
+		return;
+	Box& b = box[index - 1];
+	if (1 <= index && index <= 10) {]=]
+  "AGS::draw_box index bounds guard")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ags_draw.cpp" CONTENT "${patched_ags_draw_cpp}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/ags_draw.cpp")
+
+set(orig_ags_window_cpp "${src}/sys/ags_window.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_ags_window_cpp}")
+file(READ "${orig_ags_window_cpp}" patched_ags_window_cpp)
+alicehub_patch_replace(patched_ags_window_cpp
+  [=[	// 画面退避
+	if (w.save) {
+		w.screen = CG(sx, sy, width, height);
+		SDL_SetPaletteColors(w.screen.palette(), screen_palette->colors, 0, 256);
+
+		SDL_Rect rect = {sx, sy, width, height};
+		SDL_BlitSurface(hBmpScreen[0], &rect, w.screen.surface(), NULL);
+	}]=]
+  [=[	// 画面退避
+	if (w.save && width > 0 && height > 0) {
+		w.screen = CG(sx, sy, width, height);
+		if (w.screen) {
+			SDL_SetPaletteColors(w.screen.palette(), screen_palette->colors, 0, 256);
+
+			SDL_Rect rect = {sx, sy, width, height};
+			SDL_BlitSurface(hBmpScreen[0], &rect, w.screen.surface(), NULL);
+		}
+	}]=]
+  "AGS::open_text_window non-empty dimensions and null surface guard")
+alicehub_patch_replace(patched_ags_window_cpp
+  [=[	// 窓退避
+	if (w.save) {
+		w.window = CG(sx, sy, width, height);
+		SDL_SetPaletteColors(w.window.palette(), screen_palette->colors, 0, 256);
+
+		SDL_Rect rect = {sx, sy, width, height};
+		SDL_BlitSurface(hBmpScreen[0], &rect, w.window.surface(), NULL);
+	}]=]
+  [=[	// 窓退避
+	if (w.save && width > 0 && height > 0) {
+		w.window = CG(sx, sy, width, height);
+		if (w.window) {
+			SDL_SetPaletteColors(w.window.palette(), screen_palette->colors, 0, 256);
+
+			SDL_Rect rect = {sx, sy, width, height};
+			SDL_BlitSurface(hBmpScreen[0], &rect, w.window.surface(), NULL);
+		}
+	}]=]
+  "AGS::close_text_window non-empty dimensions and null surface guard")
+alicehub_patch_replace(patched_ags_window_cpp
+  [=[	// 画面退避
+	if (w.save) {
+		w.screen = CG(wsx, wsy, wwidth, wheight);
+		SDL_SetPaletteColors(w.screen.palette(), screen_palette->colors, 0, 256);
+
+		SDL_Rect rect = {wsx, wsy, wwidth, wheight};
+		SDL_BlitSurface(hBmpScreen[0], &rect, w.screen.surface(), NULL);
+	}]=]
+  [=[	// 画面退避
+	if (w.save && wwidth > 0 && wheight > 0) {
+		w.screen = CG(wsx, wsy, wwidth, wheight);
+		if (w.screen) {
+			SDL_SetPaletteColors(w.screen.palette(), screen_palette->colors, 0, 256);
+
+			SDL_Rect rect = {wsx, wsy, wwidth, wheight};
+			SDL_BlitSurface(hBmpScreen[0], &rect, w.screen.surface(), NULL);
+		}
+	}]=]
+  "AGS::open_menu_window non-empty dimensions and null surface guard")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ags_window.cpp" CONTENT "${patched_ags_window_cpp}" @ONLY)
+list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/ags_window.cpp")
+
+set(orig_ags_cursor_cpp "${src}/sys/ags_cursor.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_ags_cursor_cpp}")
+file(READ "${orig_ags_cursor_cpp}" patched_ags_cursor_cpp)
+alicehub_patch_replace(patched_ags_cursor_cpp
+  [=[		// フォント生成
+		uint8 amask[128], xmask[128];
+		memset(amask, 0, sizeof(amask));
+		memset(xmask, 0, sizeof(xmask));
+
+		for(int y = 0; y < 32; y++) {
+			for(int x = 0; x < 32; x += 8) {
+				amask[y * 4 + (x >> 3)]  = (pat[y + 1][x + 1] == 0) ? 0x80 : 0;
+				amask[y * 4 + (x >> 3)] |= (pat[y + 1][x + 2] == 0) ? 0x40 : 0;
+				amask[y * 4 + (x >> 3)] |= (pat[y + 1][x + 3] == 0) ? 0x20 : 0;
+				amask[y * 4 + (x >> 3)] |= (pat[y + 1][x + 4] == 0) ? 0x10 : 0;
+				amask[y * 4 + (x >> 3)] |= (pat[y + 1][x + 5] == 0) ? 0x08 : 0;
+				amask[y * 4 + (x >> 3)] |= (pat[y + 1][x + 6] == 0) ? 0x04 : 0;
+				amask[y * 4 + (x >> 3)] |= (pat[y + 1][x + 7] == 0) ? 0x02 : 0;
+				amask[y * 4 + (x >> 3)] |= (pat[y + 1][x + 8] == 0) ? 0x01 : 0;
+
+				xmask[y * 4 + (x >> 3)]  = (pat[y + 1][x + 1] == 1) ? 0x80 : 0;
+				xmask[y * 4 + (x >> 3)] |= (pat[y + 1][x + 2] == 1) ? 0x40 : 0;
+				xmask[y * 4 + (x >> 3)] |= (pat[y + 1][x + 3] == 1) ? 0x20 : 0;
+				xmask[y * 4 + (x >> 3)] |= (pat[y + 1][x + 4] == 1) ? 0x10 : 0;
+				xmask[y * 4 + (x >> 3)] |= (pat[y + 1][x + 5] == 1) ? 0x08 : 0;
+				xmask[y * 4 + (x >> 3)] |= (pat[y + 1][x + 6] == 1) ? 0x04 : 0;
+				xmask[y * 4 + (x >> 3)] |= (pat[y + 1][x + 7] == 1) ? 0x02 : 0;
+				xmask[y * 4 + (x >> 3)] |= (pat[y + 1][x + 8] == 1) ? 0x01 : 0;
+			}
+		}
+		if(hCursor[i]) {
+			SDL_FreeCursor(hCursor[i]);
+		}
+		// TODO: fix amask/xmask values
+		hCursor[i] = SDL_CreateCursor(amask, xmask, 32, 32, 2, 2);]=]
+  [=[		// フォント生成 (SDL2: mask=1 opaque, data=0 white / data=1 black)
+		uint8 data[128], mask[128];
+		memset(data, 0, sizeof(data));
+		memset(mask, 0, sizeof(mask));
+
+		for(int y = 0; y < 32; y++) {
+			for(int x = 0; x < 32; x += 8) {
+				mask[y * 4 + (x >> 3)]  = (pat[y + 1][x + 1] != 0) ? 0x80 : 0;
+				mask[y * 4 + (x >> 3)] |= (pat[y + 1][x + 2] != 0) ? 0x40 : 0;
+				mask[y * 4 + (x >> 3)] |= (pat[y + 1][x + 3] != 0) ? 0x20 : 0;
+				mask[y * 4 + (x >> 3)] |= (pat[y + 1][x + 4] != 0) ? 0x10 : 0;
+				mask[y * 4 + (x >> 3)] |= (pat[y + 1][x + 5] != 0) ? 0x08 : 0;
+				mask[y * 4 + (x >> 3)] |= (pat[y + 1][x + 6] != 0) ? 0x04 : 0;
+				mask[y * 4 + (x >> 3)] |= (pat[y + 1][x + 7] != 0) ? 0x02 : 0;
+				mask[y * 4 + (x >> 3)] |= (pat[y + 1][x + 8] != 0) ? 0x01 : 0;
+
+				data[y * 4 + (x >> 3)]  = (pat[y + 1][x + 1] == 2) ? 0x80 : 0;
+				data[y * 4 + (x >> 3)] |= (pat[y + 1][x + 2] == 2) ? 0x40 : 0;
+				data[y * 4 + (x >> 3)] |= (pat[y + 1][x + 3] == 2) ? 0x20 : 0;
+				data[y * 4 + (x >> 3)] |= (pat[y + 1][x + 4] == 2) ? 0x10 : 0;
+				data[y * 4 + (x >> 3)] |= (pat[y + 1][x + 5] == 2) ? 0x08 : 0;
+				data[y * 4 + (x >> 3)] |= (pat[y + 1][x + 6] == 2) ? 0x04 : 0;
+				data[y * 4 + (x >> 3)] |= (pat[y + 1][x + 7] == 2) ? 0x02 : 0;
+				data[y * 4 + (x >> 3)] |= (pat[y + 1][x + 8] == 2) ? 0x01 : 0;
+			}
+		}
+		if(hCursor[i]) {
+			SDL_FreeCursor(hCursor[i]);
+		}
+		hCursor[i] = SDL_CreateCursor(data, mask, 32, 32, 2, 2);]=]
+  "AGS::load_cursor SDL2 data/mask polarity fix")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ags_cursor.cpp" CONTENT "${patched_ags_cursor_cpp}" @ONLY)
+list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/ags_cursor.cpp")
 
 # --- Patch sys/nact_sys1.cpp ---
 set(orig_nact_sys1 "${src}/sys/nact_sys1.cpp")
@@ -2721,6 +3629,258 @@ alicehub_patch_replace(patched_nact_sys1
 			break;
 		case 255:]=]
   "NACT_Intruder Y 240 hankaku support")
+alicehub_patch_replace(patched_nact_sys1
+  [=[	// 表示する動詞のチェック
+	bool chk[MAX_VERB] = {};
+	int page = 0;
+
+	if (game_id.is(GameId::GAKUEN_SENKI))
+		menu_window = 1;
+	int menu_max = ags->calculate_menu_max(menu_window);
+
+	for (const MenuItem& item : menu_items) {
+		chk[item.verb] = true;
+	}
+	int cnt = std::count(chk, chk + MAX_VERB, true);
+
+top:
+	// メニュー項目の準備
+	int id[32], index = 0;
+
+	ags->clear_menu_window();
+	ags->draw_menu = true;
+
+	if(cnt <= menu_max) {
+		// 1ページ内に全て表示できる
+		for(int i = 0; i < MAX_VERB; i++) {
+			if(chk[i]) {
+				ags->draw_text(caption_verb[i]);
+				ags->menu.newline();
+				id[index++] = i;
+			}
+		}
+	} else {
+top2:
+		for(int i = page; i < MAX_VERB; i++) {
+			if(chk[i]) {
+				ags->draw_text(caption_verb[i]);
+				ags->menu.newline();
+				id[index++] = i;
+			}
+			page = i + 1;
+			if(index == menu_max - 1) {
+				break;
+			}
+		}
+		if(index == 0) {
+			// 最初のページに戻る
+			page = 0;
+			goto top2;
+		}
+		// 次のページを追加
+		ags->draw_text(strings.next_page);
+		ags->menu.newline();
+		id[index++] = -1;
+	}]=]
+  [=[	if (menu_items.empty()) {
+		sco.jump_to(sco.default_addr());
+		return;
+	}
+
+	// 表示する動詞のチェック
+	bool chk[MAX_VERB] = {};
+	int page = 0;
+
+	if (game_id.is(GameId::GAKUEN_SENKI))
+		menu_window = 1;
+	int menu_max = ags->calculate_menu_max(menu_window);
+	if (menu_max > 32) menu_max = 32;
+	if (menu_max < 2) menu_max = 2;
+
+	for (const MenuItem& item : menu_items) {
+		if (item.verb >= 0 && item.verb < MAX_VERB)
+			chk[item.verb] = true;
+	}
+	int cnt = std::count(chk, chk + MAX_VERB, true);
+	if (cnt == 0) {
+		sco.jump_to(sco.default_addr());
+		menu_items.clear();
+		return;
+	}
+
+top:
+	// メニュー項目の準備
+	int id[32], index = 0;
+
+	ags->clear_menu_window();
+	ags->draw_menu = true;
+
+	if(cnt <= menu_max) {
+		// 1ページ内に全て表示できる
+		for(int i = 0; i < MAX_VERB && index < 32; i++) {
+			if(chk[i]) {
+				ags->draw_text(caption_verb[i]);
+				ags->menu.newline();
+				id[index++] = i;
+			}
+		}
+	} else {
+top2:
+		for(int i = page; i < MAX_VERB && index < 31; i++) {
+			if(chk[i]) {
+				ags->draw_text(caption_verb[i]);
+				ags->menu.newline();
+				id[index++] = i;
+			}
+			page = i + 1;
+			if(index == menu_max - 1) {
+				break;
+			}
+		}
+		if(index == 0) {
+			// 最初のページに戻る
+			page = 0;
+			goto top2;
+		}
+		// 次のページを追加
+		ags->draw_text(strings.next_page);
+		ags->menu.newline();
+		id[index++] = -1;
+	}]=]
+  "NACT_Sys1::cmd_open_verb empty menu, verb, and id[32] bounds guards")
+alicehub_patch_replace(patched_nact_sys1
+  [=[	for (const MenuItem& item : menu_items) {
+		if (item.verb == verb) {
+			chk[item.obj] = true;
+			addr[item.obj] = item.addr;
+		}
+	}
+	int cnt = std::count(chk, chk + MAX_OBJ, true);
+	// 目的語がない場合
+	if(chk[0] && cnt == 1) {
+		sco.jump_to(addr[0]);
+		return;
+	}
+	// 以後、obj=0は戻るとして扱う
+	chk[0] = false;
+	addr[0] = sco.default_addr();
+
+top:
+	// メニュー項目の準備
+	int id[32], index = 0;
+
+	ags->clear_menu_window();
+	ags->draw_menu = true;
+
+	if(cnt <= menu_max - 1) {
+		// 1ページ内に全て表示できる
+		for(int i = 0; i < MAX_OBJ; i++) {
+			if(chk[i]) {
+				ags->draw_text(caption_obj[i]);
+				ags->menu.newline();
+				id[index++] = i;
+			}
+		}
+		// 戻るを追加
+		ags->draw_text(strings.back);
+		ags->menu.newline();
+		id[index++] = 0;
+	} else {
+top2:
+		for(int i = page; i < MAX_OBJ; i++) {
+			if(chk[i]) {
+				ags->draw_text(caption_obj[i]);
+				ags->menu.newline();
+				id[index++] = i;
+			}
+			page = i + 1;
+			if(index == menu_max - 2) {
+				break;
+			}
+		}
+		if(index == 0) {
+			// 最初のページに戻る
+			page = 0;
+			goto top2;
+		}
+		// 戻るを追加
+		ags->draw_text(strings.back);
+		ags->menu.newline();
+		id[index++] = 0;
+
+		// 次のページを追加
+		ags->draw_text(strings.next_page);
+		ags->menu.newline();
+		id[index++] = -1;
+	}]=]
+  [=[	if (menu_max > 32) menu_max = 32;
+	if (menu_max < 3) menu_max = 3;
+	for (const MenuItem& item : menu_items) {
+		if (item.verb == verb && item.obj >= 0 && item.obj < MAX_OBJ) {
+			chk[item.obj] = true;
+			addr[item.obj] = item.addr;
+		}
+	}
+	int cnt = std::count(chk, chk + MAX_OBJ, true);
+	// 目的語がない場合
+	if(chk[0] && cnt == 1) {
+		sco.jump_to(addr[0]);
+		return;
+	}
+	// 以後、obj=0は戻るとして扱う
+	chk[0] = false;
+	addr[0] = sco.default_addr();
+	cnt = std::count(chk, chk + MAX_OBJ, true);
+
+top:
+	// メニュー項目の準備
+	int id[32], index = 0;
+
+	ags->clear_menu_window();
+	ags->draw_menu = true;
+
+	if(cnt <= menu_max - 1) {
+		// 1ページ内に全て表示できる
+		for(int i = 0; i < MAX_OBJ && index < 31; i++) {
+			if(chk[i]) {
+				ags->draw_text(caption_obj[i]);
+				ags->menu.newline();
+				id[index++] = i;
+			}
+		}
+		// 戻るを追加
+		ags->draw_text(strings.back);
+		ags->menu.newline();
+		id[index++] = 0;
+	} else {
+top2:
+		for(int i = page; i < MAX_OBJ && index < 30; i++) {
+			if(chk[i]) {
+				ags->draw_text(caption_obj[i]);
+				ags->menu.newline();
+				id[index++] = i;
+			}
+			page = i + 1;
+			if(index == menu_max - 2) {
+				break;
+			}
+		}
+		if(index == 0) {
+			// 最初のページに戻る
+			page = 0;
+			goto top2;
+		}
+		// 戻るを追加
+		ags->draw_text(strings.back);
+		ags->menu.newline();
+		id[index++] = 0;
+
+		// 次のページを追加
+		ags->draw_text(strings.next_page);
+		ags->menu.newline();
+		id[index++] = -1;
+	}]=]
+  "NACT_Sys1::cmd_open_obj obj and id[32] bounds guards")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/nact_sys1.cpp" CONTENT "${patched_nact_sys1}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact_sys1.cpp")
 
@@ -2890,6 +4050,182 @@ alicehub_patch_replace(patched_nact_cpp
 		(verb >= 0 && verb < MAX_VERB) ? encoding->toUtf8(caption_verb[verb]).c_str() : "?",
 		(obj >= 0 && obj < MAX_OBJ) ? encoding->toUtf8(caption_obj[obj]).c_str() : "?");]=]
   "NACT::cmd_set_verbobj2 bounds guard")
+alicehub_patch_replace(patched_nact_cpp
+  [=[bool NACT::load(int index)
+{
+	auto fio = FILEIO::open_save(index, FILEIO_READ_BINARY);
+	if (!fio)
+		return false;
+	fio->seek(112, SEEK_SET);
+
+	int next_page = fio->getw() - 1;
+	fio->getw();
+	fio->getw();	// cg no?
+	fio->getw();
+	int next_music = fio->getw();
+	fio->getw();
+	int next_addr = fio->getw();
+	fio->getw();
+	for (int i = 0; i < 512; i++) {
+		var[i] = fio->getw();
+	}
+	ags->load(fio.get());
+	for (int i = 0; i < 10; i++) {
+		tvar[i] = fio->read_string(22);
+	}
+	for (int i = 0; i < 30; i++) {
+		for (int j = 0; j < 10; j++) {
+			tvar_stack[i][j] = fio->read_string(22);
+		}
+	}
+	for (int i = 0; i < 30; i++) {
+		for (int j = 0; j < 20; j++) {
+			var_stack[i][j] = fio->getw();
+		}
+	}
+	fio.reset();
+
+	sco.page_jump(next_page, next_addr);
+
+	mako->play_music(next_music);
+	return true;
+}
+
+bool NACT::save(int index, const char header[112])
+{
+	auto fio = FILEIO::open_save(index, FILEIO_WRITE_BINARY);
+	if (!fio)
+		return false;
+
+	fio->write(header, 112);
+	fio->putw(sco.page() + 1);
+	fio->putw(0);
+	fio->putw(0);	// cg no?
+	fio->putw(0);
+	fio->putw(mako->current_music);
+	fio->putw(0);
+	fio->putw(sco.current_addr());
+	fio->putw(0);
+	for (int i = 0; i < 512; i++) {
+		fio->putw(var[i]);
+	}
+	ags->save(fio.get());
+	for (int i = 0; i < 10; i++) {
+		fio->write_string(tvar[i], 22);
+	}
+	for (int i = 0; i < 30; i++) {
+		for (int j = 0; j < 10; j++) {
+			fio->write_string(tvar_stack[i][j], 22);
+		}
+	}
+	for (int i = 0; i < 30; i++) {
+		for (int j = 0; j < 20; j++) {
+			fio->putw(var_stack[i][j]);
+		}
+	}
+
+	assert(fio->tell() == 9510);
+	return true;
+}]=]
+  [=[bool NACT::load(int index)
+{
+	auto fio = FILEIO::open_save(index, FILEIO_READ_BINARY);
+	if (!fio)
+		return false;
+	std::vector<uint8_t> buf(9510);
+	if (!fio->read(buf.data(), buf.size())) {
+		WARNING("save slot %d is shorter than 9510 bytes", index);
+		return false;
+	}
+	auto read_u16 = [&](size_t off) -> uint16_t {
+		return static_cast<uint16_t>(buf[off] | (buf[off + 1] << 8));
+	};
+	int next_page = static_cast<int>(read_u16(112)) - 1;
+	int next_music = read_u16(120);
+	int next_addr = read_u16(124);
+	if (next_page < 0 || next_addr < 2) {
+		WARNING("save slot %d has invalid scenario address %d:%04x", index, next_page, next_addr);
+		return false;
+	}
+	if (fio->seek(1152, SEEK_SET) != 0)
+		return false;
+
+	for (int i = 0; i < 512; i++) {
+		var[i] = read_u16(128 + static_cast<size_t>(i) * 2);
+	}
+	ags->load(fio.get());
+	auto read_str = [&](size_t off) -> std::string {
+		const char* p = reinterpret_cast<const char*>(buf.data() + off);
+		size_t len = 0;
+		while (len < 22 && p[len] != '\0')
+			len++;
+		return std::string(p, len);
+	};
+	size_t off = 1490;
+	for (int i = 0; i < 10; i++) {
+		tvar[i] = read_str(off);
+		off += 22;
+	}
+	for (int i = 0; i < 30; i++) {
+		for (int j = 0; j < 10; j++) {
+			tvar_stack[i][j] = read_str(off);
+			off += 22;
+		}
+	}
+	for (int i = 0; i < 30; i++) {
+		for (int j = 0; j < 20; j++) {
+			var_stack[i][j] = read_u16(off);
+			off += 2;
+		}
+	}
+	fio.reset();
+
+	sco.set_call_stack({});
+	sco.page_jump(next_page, next_addr);
+
+	mako->play_music(next_music);
+	return true;
+}
+
+bool NACT::save(int index, const char header[112])
+{
+	auto fio = FILEIO::open_save(index, FILEIO_WRITE_BINARY);
+	if (!fio)
+		return false;
+
+	if (!fio->write(header, 112))
+		return false;
+	fio->putw(sco.page() + 1);
+	fio->putw(0);
+	fio->putw(0);	// cg no?
+	fio->putw(0);
+	fio->putw(mako->current_music);
+	fio->putw(0);
+	fio->putw(sco.current_addr());
+	fio->putw(0);
+	for (int i = 0; i < 512; i++) {
+		fio->putw(var[i]);
+	}
+	ags->save(fio.get());
+	for (int i = 0; i < 10; i++) {
+		if (!fio->write_string(tvar[i], 22))
+			return false;
+	}
+	for (int i = 0; i < 30; i++) {
+		for (int j = 0; j < 10; j++) {
+			if (!fio->write_string(tvar_stack[i][j], 22))
+				return false;
+		}
+	}
+	for (int i = 0; i < 30; i++) {
+		for (int j = 0; j < 20; j++) {
+			fio->putw(var_stack[i][j]);
+		}
+	}
+
+	return fio->tell() == 9510;
+}]=]
+  "NACT::load validate 9510-byte save and clear call_stack; NACT::save check write errors")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/nact.cpp" CONTENT "${patched_nact_cpp}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact.cpp")
 
@@ -2943,6 +4279,121 @@ alicehub_patch_replace(patched_nact_sys2
 	int p = 0;
 	if(length == 0) {]=]
   "NACT_Sys2::cmd_h length bounds guard")
+alicehub_patch_replace(patched_nact_sys2
+  [=[	// 表示する動詞のチェック
+	bool chk[MAX_VERB] = {};
+	int page = 0;
+
+	for (const MenuItem& item : menu_items) {
+		chk[item.verb] = true;
+	}
+
+	// メニュー項目の準備
+	int id[32], index = 0;
+
+	ags->clear_menu_window();
+	ags->draw_menu = true;
+
+	for(int i = 0; i < MAX_VERB; i++) {
+		if(chk[i]) {
+			ags->draw_text(caption_verb[i]);
+			ags->menu.newline();
+			id[index++] = i;
+		}
+	}
+	ags->draw_menu = false;]=]
+  [=[	if (menu_items.empty()) {
+		sco.jump_to(sco.default_addr());
+		return;
+	}
+
+	// 表示する動詞のチェック
+	bool chk[MAX_VERB] = {};
+	int page = 0;
+
+	for (const MenuItem& item : menu_items) {
+		if (item.verb >= 0 && item.verb < MAX_VERB)
+			chk[item.verb] = true;
+	}
+
+	// メニュー項目の準備
+	int id[32], index = 0;
+
+	ags->clear_menu_window();
+	ags->draw_menu = true;
+
+	for(int i = 0; i < MAX_VERB && index < 32; i++) {
+		if(chk[i]) {
+			ags->draw_text(caption_verb[i]);
+			ags->menu.newline();
+			id[index++] = i;
+		}
+	}
+	ags->draw_menu = false;
+	if (index == 0) {
+		sco.jump_to(sco.default_addr());
+		menu_items.clear();
+		return;
+	}]=]
+  "NACT_Sys2::cmd_open_verb empty menu, verb, and id[32] bounds guards")
+alicehub_patch_replace(patched_nact_sys2
+  [=[	for (const MenuItem& item : menu_items) {
+		if (item.verb == verb) {
+			chk[item.obj] = true;
+			addr[item.obj] = item.addr;
+		}
+	}
+	// 目的語がない場合
+	if(chk[0]) {
+		sco.jump_to(addr[0]);
+		return;
+	}
+	// 以後、obj=0は戻るとして扱う
+	chk[0] = false;
+	addr[0] = sco.default_addr();
+
+	// メニュー項目の準備
+	int id[32], index = 0;
+
+	ags->clear_menu_window();
+	ags->draw_menu = true;
+
+	for(int i = 0; i < MAX_OBJ; i++) {
+		if(chk[i]) {
+			ags->draw_text(caption_obj[i]);
+			ags->menu.newline();
+			id[index++] = i;
+		}
+	}]=]
+  [=[	for (const MenuItem& item : menu_items) {
+		if (item.verb == verb && item.obj >= 0 && item.obj < MAX_OBJ) {
+			chk[item.obj] = true;
+			addr[item.obj] = item.addr;
+		}
+	}
+	// 目的語がない場合
+	if(chk[0]) {
+		sco.jump_to(addr[0]);
+		return;
+	}
+	// 以後、obj=0は戻るとして扱う
+	chk[0] = false;
+	addr[0] = sco.default_addr();
+
+	// メニュー項目の準備
+	int id[32], index = 0;
+
+	ags->clear_menu_window();
+	ags->draw_menu = true;
+
+	for(int i = 0; i < MAX_OBJ && index < 31; i++) {
+		if(chk[i]) {
+			ags->draw_text(caption_obj[i]);
+			ags->menu.newline();
+			id[index++] = i;
+		}
+	}]=]
+  "NACT_Sys2::cmd_open_obj obj and id[32] bounds guards")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/nact_sys2.cpp" CONTENT "${patched_nact_sys2}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact_sys2.cpp")
 
@@ -2988,19 +4439,26 @@ alicehub_patch_replace(patched_nact_sys3
 	} else if(tvar_index == 33) {
 		mako->amus.open(string);
 		strcpy(string + strlen(string) - 3, "MDA");
-		mako->mda.open(string);]=]
+		mako->mda.open(string);
+	} else if(tvar_index == 34) {
+		// mako->amse.open(string);
+	}]=]
   [=[	} else if(tvar_index == 31) {
 		sco.open(encoding->toUtf8(string).c_str());
 	} else if(tvar_index == 32) {
 		ags->set_cg_file(encoding->toUtf8(string).c_str());
 	} else if(tvar_index == 33) {
+		mako->stop_music();
 		std::string utf8_name = encoding->toUtf8(string);
 		mako->amus.open(utf8_name.c_str());
 		if (utf8_name.size() >= 3) {
 			utf8_name.replace(utf8_name.size() - 3, 3, "MDA");
 		}
-		mako->mda.open(utf8_name.c_str());]=]
-  "System 3 UTF-8 cmd_m filename patch")
+		mako->mda.open(utf8_name.c_str());
+	} else if(tvar_index == 34) {
+		mako->amse.open(encoding->toUtf8(string).c_str());
+	}]=]
+  "System 3 UTF-8 cmd_m filename, stop_music on amus switch, and amse open patch")
 alicehub_patch_replace(patched_nact_sys3
   [=[		case 232:
 			if(ags->screen_height != (param ? 480 : 400)) {
@@ -3138,6 +4596,121 @@ alicehub_patch_replace(patched_nact_sys3
 					ags->draw_text(pad);
 				}]=]
   "NACT_Sys3 Y 221..229 tvar bounds guard")
+alicehub_patch_replace(patched_nact_sys3
+  [=[	// 表示する動詞のチェック
+	bool chk[MAX_VERB] = {};
+	int page = 0;
+
+	for (const MenuItem& item : menu_items) {
+		chk[item.verb] = true;
+	}
+
+	// メニュー項目の準備
+	int id[32], index = 0;
+
+	ags->clear_menu_window();
+	ags->draw_menu = true;
+
+	for(int i = 0; i < MAX_VERB; i++) {
+		if(chk[i]) {
+			ags->draw_text(caption_verb[i]);
+			ags->menu.newline();
+			id[index++] = i;
+		}
+	}
+	ags->draw_menu = false;]=]
+  [=[	if (menu_items.empty()) {
+		sco.jump_to(sco.default_addr());
+		return;
+	}
+
+	// 表示する動詞のチェック
+	bool chk[MAX_VERB] = {};
+	int page = 0;
+
+	for (const MenuItem& item : menu_items) {
+		if (item.verb >= 0 && item.verb < MAX_VERB)
+			chk[item.verb] = true;
+	}
+
+	// メニュー項目の準備
+	int id[32], index = 0;
+
+	ags->clear_menu_window();
+	ags->draw_menu = true;
+
+	for(int i = 0; i < MAX_VERB && index < 32; i++) {
+		if(chk[i]) {
+			ags->draw_text(caption_verb[i]);
+			ags->menu.newline();
+			id[index++] = i;
+		}
+	}
+	ags->draw_menu = false;
+	if (index == 0) {
+		sco.jump_to(sco.default_addr());
+		menu_items.clear();
+		return;
+	}]=]
+  "NACT_Sys3::cmd_open_verb empty menu, verb, and id[32] bounds guards")
+alicehub_patch_replace(patched_nact_sys3
+  [=[	for (const MenuItem& item : menu_items) {
+		if (item.verb == verb) {
+			chk[item.obj] = true;
+			addr[item.obj] = item.addr;
+		}
+	}
+	// 目的語がない場合
+	if(chk[0]) {
+		sco.jump_to(addr[0]);
+		return;
+	}
+	// 以後、obj=0は戻るとして扱う
+	chk[0] = false;
+	addr[0] = sco.default_addr();
+
+	// メニュー項目の準備
+	int id[32], index = 0;
+
+	ags->clear_menu_window();
+	ags->draw_menu = true;
+
+	for(int i = 0; i < MAX_OBJ; i++) {
+		if(chk[i]) {
+			ags->draw_text(caption_obj[i]);
+			ags->menu.newline();
+			id[index++] = i;
+		}
+	}]=]
+  [=[	for (const MenuItem& item : menu_items) {
+		if (item.verb == verb && item.obj >= 0 && item.obj < MAX_OBJ) {
+			chk[item.obj] = true;
+			addr[item.obj] = item.addr;
+		}
+	}
+	// 目的語がない場合
+	if(chk[0]) {
+		sco.jump_to(addr[0]);
+		return;
+	}
+	// 以後、obj=0は戻るとして扱う
+	chk[0] = false;
+	addr[0] = sco.default_addr();
+
+	// メニュー項目の準備
+	int id[32], index = 0;
+
+	ags->clear_menu_window();
+	ags->draw_menu = true;
+
+	for(int i = 0; i < MAX_OBJ && index < 31; i++) {
+		if(chk[i]) {
+			ags->draw_text(caption_obj[i]);
+			ags->menu.newline();
+			id[index++] = i;
+		}
+	}]=]
+  "NACT_Sys3::cmd_open_obj obj and id[32] bounds guards")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/nact_sys3.cpp" CONTENT "${patched_nact_sys3}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact_sys3.cpp")
 
@@ -3676,6 +5249,34 @@ alicehub_patch_replace(patched_ags_text
 		uint8_t* dp = &vram[dest][dest_y + y][dest_x + x0];
 		for(int x = x0; x < fs->w && dest_x + x < 640; x++, dp++) {]=]
   "AGS::draw_char_antialias NULL glyph surface guard")
+alicehub_patch_replace(patched_ags_text
+  [=[void AGS::draw_gaiji(int dest, int dest_x, int dest_y, const uint8_t bitmap[32], int size, uint8 color)
+{
+	bool pattern[16][16];]=]
+  [=[void AGS::draw_gaiji(int dest, int dest_x, int dest_y, const uint8_t bitmap[32], int size, uint8 color)
+{
+	if (size <= 0 || dest < 0 || dest >= 3)
+		return;
+	bool pattern[16][16];]=]
+  "AGS::draw_gaiji guard size <= 0 div-by-zero")
+alicehub_patch_replace(patched_ags_text
+  [=[	// パターン出力
+	for(int y = 0; y < size && dest_y + y < 480; y++) {
+		for(int x = 0; x < size && dest_x + x < 640; x++) {
+			if(pattern[(y * 16) / size][(x * 16) / size]) {
+				vram[dest][dest_y + y][dest_x + x] = color;
+			}
+		}
+	}]=]
+  [=[	// パターン出力
+	for(int y = std::max(0, -dest_y); y < size && dest_y + y < 480; y++) {
+		for(int x = std::max(0, -dest_x); x < size && dest_x + x < 640; x++) {
+			if(pattern[(y * 16) / size][(x * 16) / size]) {
+				vram[dest][dest_y + y][dest_x + x] = color;
+			}
+		}
+	}]=]
+  "AGS::draw_gaiji guard negative coordinates")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ags_text.cpp" CONTENT "${patched_ags_text}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/ags_text.cpp")
 
@@ -3728,6 +5329,8 @@ alicehub_patch_replace(patched_ags_cpp
 	g_ags_force_present = true;
 	g_ags_backgrounded = false;
 	g_ags_textures_lost = false;
+	g_ags_tex_w = sdlTexture ? screen_width : 0;
+	g_ags_tex_h = sdlTexture ? screen_height : 0;
 	g_ags_last_fade_level = -1;
 	g_ags_last_fade_color = -1;
 	g_ags_last_scroll = 0;
@@ -4120,6 +5723,7 @@ static Uint32 pending_touch_tap_tick = 0;
 static std::vector<ActiveTouchFinger> active_touch_fingers;
 static int touch_gesture_max_fingers = 0;
 static bool ignore_pending_touch_tap = false;
+static bool last_key_from_pointer = false;
 
 static void recompute_touch_state()
 {
@@ -4127,6 +5731,11 @@ static void recompute_touch_state()
 	if (count == 0) {
 		touch_state = TOUCH_NONE;
 		touch_gesture_max_fingers = 0;
+	} else if (touch_gesture_max_fingers >= 3) {
+		touch_state = TOUCH_NONE;
+		pending_touch_tap = TOUCH_NONE;
+	} else if (touch_gesture_max_fingers == 2) {
+		touch_state = (count == 2) ? TOUCH_RBUTTON : TOUCH_NONE;
 	} else if (count == 1) {
 		touch_state = active_touch_fingers[0].is_edge ? TOUCH_RBUTTON : TOUCH_LBUTTON;
 	} else if (count == 2) {
@@ -4171,6 +5780,10 @@ static void reconcile_touch_fingers()
 			}),
 		active_touch_fingers.end());
 	if (active_touch_fingers.size() != before) {
+		touch_gesture_max_fingers = static_cast<int>(active_touch_fingers.size());
+		if (touch_gesture_max_fingers == 0) {
+			pending_touch_tap = TOUCH_NONE;
+		}
 		recompute_touch_state();
 	}
 }
@@ -4180,11 +5793,17 @@ void system3_clear_touch_tracking()
 	clear_touch_tracking();
 }
 
+bool system3_last_key_from_pointer()
+{
+	return last_key_from_pointer;
+}
+
 void system3_reset_input_state()
 {
 	mousex = 0;
 	mousey = 0;
 	wheel = 0;
+	last_key_from_pointer = false;
 	clear_touch_tracking();
 }
 
@@ -4350,10 +5969,17 @@ alicehub_patch_replace(patched_nact_input
 				}
 			} else if (live_fingers == 0) {
 				touch_state = TOUCH_NONE;
+				if (active_touch_fingers.empty()) {
+					touch_gesture_max_fingers = 0;
+				}
 			} else {
 				recompute_touch_state();
-				if (touch_state == TOUCH_NONE && e.type != SDL_FINGERUP) {
-					touch_state = (live_fingers == 2) ? TOUCH_RBUTTON : single_touch;
+				if (touch_state == TOUCH_NONE && e.type != SDL_FINGERUP && touch_gesture_max_fingers < 3) {
+					if (live_fingers == 2) {
+						touch_state = TOUCH_RBUTTON;
+					} else if (touch_gesture_max_fingers < 2) {
+						touch_state = single_touch;
+					}
 				}
 			}
 		}
@@ -4387,6 +6013,7 @@ alicehub_patch_replace(patched_nact_input
 		}
 		pending_touch_tap = TOUCH_NONE;
 	}
+	last_key_from_pointer = ((mouse & (SDL_BUTTON_LMASK | SDL_BUTTON_RMASK)) != 0) || active_touch != TOUCH_NONE;
 	if(key[SDL_SCANCODE_RETURN] || mouse & SDL_BUTTON_LMASK || active_touch == TOUCH_LBUTTON) val |= 0x10;
 	if(key[SDL_SCANCODE_SPACE ] || mouse & SDL_BUTTON_RMASK || active_touch == TOUCH_RBUTTON) val |= 0x20;]=]
   "nact_input consume pending_touch_tap in get_key unless waiting for release")

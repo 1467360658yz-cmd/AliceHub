@@ -243,4 +243,8 @@ void gfx_copy_stretch_blend_straight_alpha(Texture *dst, int dx, int dy, int dw,
 		Texture *src, int sx, int sy, int sw, int sh);
 void gfx_draw_shape_mask(Texture *dst, int dx, int dy, int w, int h, const uint8_t *cov, SDL_Color color, int mode);
 
+#ifdef __SWITCH__
+void gfx_switch_drain_deleted_textures(void);
+#endif
+
 #endif /* SYSTEM4_SDL_CORE_H */

@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as directory:
     work = pathlib.Path(directory)
     fixtures = {
         "names": [("中文游戏.txt".encode("gbk"), b"a"), ("ソフト.txt".encode("shift_jis"), b"b"),
-                  (b".xsys35rc", b"c"), (b"empty.txt", b""), (b"SaveData/a", b"x"),
+                  (b".xsys35rc", b"c"), (b".xsys4rc", b"d"), (b"empty.txt", b""), (b"SaveData/a", b"x"),
                   (b"custom.txt", b"x"), (b"__MACOSX/a", b"x"), (b"x.dll", b"x")],
         "empty": [], "traversal": [(b"../escape", b"x")],
         "absolute": [(b"/escape", b"x")], "drive": [(b"C:\\escape", b"x")],

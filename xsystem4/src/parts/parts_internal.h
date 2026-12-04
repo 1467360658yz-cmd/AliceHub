@@ -444,6 +444,7 @@ struct parts_flat_asset {
 	int end_frame;
 	int width;
 	int height;
+	size_t vram_bytes;
 	bool origin_centered;
 	struct parts_flat_asset *prev;
 	struct parts_flat_asset *next;
@@ -952,6 +953,7 @@ bool parts_flash_seek(struct parts_flash *f, int frame);
 void parts_flat_free(struct parts_flat *f);
 void parts_flat_cache_clear(void);
 void parts_flat_set_idle_limit(int max_idle);
+void parts_flat_set_idle_vram_budget(size_t max_bytes);
 bool parts_flat_load(struct parts *parts, struct parts_flat *f, struct string *filename);
 bool parts_flat_is_origin_centered(const struct parts_flat *f);
 void parts_flat_recover_widget_skin(struct parts_flat *f, bool suspended);

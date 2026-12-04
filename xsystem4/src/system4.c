@@ -27,6 +27,7 @@
 #include <time.h>
 #include <math.h>
 #include <limits.h>
+#include <stdatomic.h>
 #ifndef _WIN32
 #include <fcntl.h>
 #include <unistd.h>
@@ -894,7 +895,7 @@ enum {
 #define CRASH_RING_SIZE 32
 #define CRASH_LINE_MAX 256
 static char recent_warnings[CRASH_RING_SIZE][CRASH_LINE_MAX];
-static unsigned int recent_warning_count = 0;
+static _Atomic unsigned int recent_warning_count = 0;
 static volatile sig_atomic_t in_crash_handler = 0;
 static char crash_report_buf[32768];
 
@@ -902,17 +903,19 @@ static void warning_handler(const char *msg)
 {
 	if (!msg || !*msg || in_crash_handler)
 		return;
-	char *dst = recent_warnings[recent_warning_count % CRASH_RING_SIZE];
+	char tmp[CRASH_LINE_MAX];
 	size_t i = 0;
 	while (msg[i] && i + 1 < CRASH_LINE_MAX) {
 		if (msg[i] == '\r' || msg[i] == '\n')
 			break;
-		dst[i] = msg[i];
+		tmp[i] = msg[i];
 		i++;
 	}
-	dst[i] = 0;
-	if (i > 0)
-		recent_warning_count++;
+	if (i == 0)
+		return;
+	tmp[i] = 0;
+	unsigned int slot = atomic_fetch_add_explicit(&recent_warning_count, 1, memory_order_relaxed);
+	memcpy(recent_warnings[slot % CRASH_RING_SIZE], tmp, i + 1);
 }
 
 #ifdef HAVE_POSIX_CRASH_HANDLER
@@ -1196,11 +1199,12 @@ static void write_crash_report(const char *kind, const char *msg, int sig,
 	}
 #endif
 
+	unsigned int warn_total = atomic_load_explicit(&recent_warning_count, memory_order_relaxed);
 	cbuf_puts(crash_report_buf, cap, &off, "\n[Recent Engine Warnings (");
-	cbuf_put_i64(crash_report_buf, cap, &off, recent_warning_count);
+	cbuf_put_i64(crash_report_buf, cap, &off, warn_total);
 	cbuf_puts(crash_report_buf, cap, &off, " total)]\n");
-	unsigned int count = recent_warning_count < CRASH_RING_SIZE ? recent_warning_count : CRASH_RING_SIZE;
-	unsigned int start = recent_warning_count >= CRASH_RING_SIZE ? (recent_warning_count - CRASH_RING_SIZE) : 0;
+	unsigned int count = warn_total < CRASH_RING_SIZE ? warn_total : CRASH_RING_SIZE;
+	unsigned int start = warn_total >= CRASH_RING_SIZE ? (warn_total - CRASH_RING_SIZE) : 0;
 	for (unsigned int i = 0; i < count && off + 1 < cap; i++) {
 		const char *w = recent_warnings[(start + i) % CRASH_RING_SIZE];
 		cbuf_puts(crash_report_buf, cap, &off, "  - ");

@@ -322,9 +322,13 @@ void ags_drawLine(int x0, int y0, int x1, int y1, int col) {
 	gfx_drawLine(x0, y0, x1, y1, col);
 }
 
+static bool ags_clipWorldCopy(int *sx, int *sy, int *w, int *h, int *dx, int *dy) {
+	SDL_Rect world = {0, 0, nact->ags.world_width, nact->ags.world_height};
+	return ags_clipCopyRect(&world, &world, sx, sy, dx, dy, w, h);
+}
+
 void ags_copyArea(int sx, int sy, int w, int h, int dx, int dy) {
-	if (!ags_check_param(&sx, &sy, &w, &h)) return;
-	if (!ags_check_param(&dx, &dy, &w, &h)) return;
+	if (!ags_clipWorldCopy(&sx, &sy, &w, &h, &dx, &dy)) return;
 	
 	gfx_copyArea(sx, sy, w, h, dx, dy);
 }
@@ -337,8 +341,7 @@ void ags_scaledCopyArea(int sx, int sy, int sw, int sh, int dx, int dy, int dw, 
 }
 
 void ags_copyAreaSP(int sx, int sy, int w, int h, int dx, int dy, int col) {
-	if (!ags_check_param(&sx, &sy, &w, &h)) return;
-	if (!ags_check_param(&dx, &dy, &w, &h)) return;
+	if (!ags_clipWorldCopy(&sx, &sy, &w, &h, &dx, &dy)) return;
 
 	gfx_copyAreaSP(sx, sy, w, h, dx, dy, col);
 }
@@ -519,8 +522,7 @@ void ags_drawCg(cgdata *cg, int x, int y, int brightness, int sprite_color, bool
 void ags_copyArea_shadow(int sx, int sy, int w, int h, int dx, int dy) {
 	if (nact->ags.world_depth == 8) return;
 	
-	if (!ags_check_param(&sx, &sy, &w, &h)) return;
-	if (!ags_check_param(&dx, &dy, &w, &h)) return;
+	if (!ags_clipWorldCopy(&sx, &sy, &w, &h, &dx, &dy)) return;
 	
 	gfx_copyAreaSP16_shadow(sx, sy, w, h, dx, dy, 255);
 }
@@ -528,8 +530,7 @@ void ags_copyArea_shadow(int sx, int sy, int w, int h, int dx, int dy) {
 void ags_copyArea_transparent(int sx, int sy, int w, int h, int dx, int dy, int col) {
 	if (nact->ags.world_depth == 8) return;
 
-	if (!ags_check_param(&sx, &sy, &w, &h)) return;
-	if (!ags_check_param(&dx, &dy, &w, &h)) return;
+	if (!ags_clipWorldCopy(&sx, &sy, &w, &h, &dx, &dy)) return;
 	
 	gfx_copyAreaSP(sx, sy, w, h, dx, dy, col);
 }
@@ -537,8 +538,7 @@ void ags_copyArea_transparent(int sx, int sy, int w, int h, int dx, int dy, int 
 void ags_copyArea_alphaLevel(int sx, int sy, int w, int h, int dx, int dy, int lv) {
 	if (nact->ags.world_depth == 8) return;
 
-	if (!ags_check_param(&sx, &sy, &w, &h)) return;
-	if (!ags_check_param(&dx, &dy, &w, &h)) return;
+	if (!ags_clipWorldCopy(&sx, &sy, &w, &h, &dx, &dy)) return;
 	
 	gfx_copyAreaSP16_alphaLevel(sx, sy, w, h, dx, dy, lv);
 }
@@ -546,8 +546,7 @@ void ags_copyArea_alphaLevel(int sx, int sy, int w, int h, int dx, int dy, int l
 void ags_copyArea_alphaBlend(int sx, int sy, int w, int h, int dx, int dy, int lv) {
 	if (nact->ags.world_depth == 8) return;
 
-	if (!ags_check_param(&sx, &sy, &w, &h)) return;
-	if (!ags_check_param(&dx, &dy, &w, &h)) return;
+	if (!ags_clipWorldCopy(&sx, &sy, &w, &h, &dx, &dy)) return;
 	
 	gfx_copyAreaSP16_alphaBlend(sx, sy, w, h, dx, dy, lv);
 }
@@ -562,8 +561,7 @@ SDL_Rect ags_floodFill(int x, int y, int col) {
 void ags_copyFromAlpha(int sx, int sy, int w, int h, int dx, int dy, ALPHA_DIB_COPY_TYPE flg) {
 	if (nact->ags.world_depth == 8) return;
 
-	if (!ags_check_param(&sx, &sy, &w, &h)) return;
-	if (!ags_check_param(&dx, &dy, &w, &h)) return;
+	if (!ags_clipWorldCopy(&sx, &sy, &w, &h, &dx, &dy)) return;
 	
 	gfx_copy_from_alpha(sx, sy, w, h, dx, dy, flg);
 }
@@ -571,8 +569,7 @@ void ags_copyFromAlpha(int sx, int sy, int w, int h, int dx, int dy, ALPHA_DIB_C
 void ags_copyToAlpha(int sx, int sy, int w, int h, int dx, int dy, ALPHA_DIB_COPY_TYPE flg) {
 	if (nact->ags.world_depth == 8) return;
 
-	if (!ags_check_param(&sx, &sy, &w, &h)) return;
-	if (!ags_check_param(&dx, &dy, &w, &h)) return;
+	if (!ags_clipWorldCopy(&sx, &sy, &w, &h, &dx, &dy)) return;
 	
 	gfx_copy_to_alpha(sx, sy, w, h, dx, dy, flg);
 }
@@ -604,8 +601,7 @@ void ags_alpha_setLevel(int x, int y, int w, int h, int lv) {
 void ags_alpha_copyArea(int sx, int sy, int w, int h, int dx, int dy) {
 	if (nact->ags.world_depth == 8) return;
 	
-	if (!ags_check_param(&sx, &sy, &w, &h)) return;
-	if (!ags_check_param(&dx, &dy, &w, &h)) return;
+	if (!ags_clipWorldCopy(&sx, &sy, &w, &h, &dx, &dy)) return;
 	
 	alpha_copy_area(nact->ags.dib, sx, sy, w, h, dx, dy);
 }
@@ -623,6 +619,8 @@ void ags_alpha_getPixel(int x, int y, vmvar_t *pic) {
 }
 
 void ags_alpha_setPixel(int x, int y, int w, int h, uint8_t *b) {
+	if (nact->ags.world_depth == 8 || !nact->ags.dib || !nact->ags.dib->alpha)
+		return;
 	int savex, savey, savew, offset;
 	
 	savex = x;

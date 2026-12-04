@@ -509,7 +509,11 @@ void parts_configure_switch_memory_budgets(bool applet_mode)
 		applet_mode ? (8u * 1024u * 1024u) : (16u * 1024u * 1024u),
 		applet_mode ? 16 : 32);
 	parts_flat_set_idle_limit(applet_mode ? 4 : 16);
+	parts_flat_set_idle_vram_budget(
+		applet_mode ? (12u * 1024u * 1024u) : (32u * 1024u * 1024u));
 	parts_text_set_cache_limit(applet_mode ? 512 : 1024);
+	asset_cg_set_base_cache_budget(
+		applet_mode ? (4u * 1024u * 1024u) : (8u * 1024u * 1024u));
 	parts_cg_async_set_ready_budget(
 		applet_mode ? (8u * 1024u * 1024u) : (16u * 1024u * 1024u),
 		applet_mode ? 6 : 16);
@@ -1011,16 +1015,25 @@ static bool parts_cg_async_ensure_started(void)
 	if (!cg_async.max_ready_bytes)
 		cg_async.max_ready_bytes = PARTS_CG_ASYNC_DEFAULT_READY_BYTES;
 
+#ifdef __SWITCH__
+	int n = 1;
+#else
 	int cpus = SDL_GetCPUCount();
 	int n = cpus / 2;
 	if (n < 2)
 		n = 2;
 	if (n > PARTS_CG_MAX_WORKERS)
 		n = PARTS_CG_MAX_WORKERS;
+#endif
 
 	cg_async.nr_workers = 0;
 	for (int i = 0; i < n; i++) {
+#ifdef __SWITCH__
+		SDL_Thread *th = SDL_CreateThreadWithStackSize(
+			parts_cg_worker_main, "parts-cg", 512 * 1024, NULL);
+#else
 		SDL_Thread *th = SDL_CreateThread(parts_cg_worker_main, "parts-cg", NULL);
+#endif
 		if (th)
 			cg_async.workers[cg_async.nr_workers++] = th;
 	}
@@ -1362,6 +1375,10 @@ void PE_FlushCGCache(void)
 	parts_cproc_cache_clear();
 	parts_flat_cache_clear();
 	parts_text_flush_idle_glyphs();
+	asset_cg_clear_base_cache();
+#ifdef __SWITCH__
+	gfx_switch_drain_deleted_textures();
+#endif
 }
 
 static void parts_state_free(struct parts_state *state)
@@ -3032,6 +3049,9 @@ void PE_UpdateComponent(possibly_unused int passed_time)
 
 static void parts_prewarm_offscreen_cproc(void)
 {
+#ifdef __SWITCH__
+	return;
+#endif
 	uint64_t freq = SDL_GetPerformanceFrequency();
 	uint64_t budget = freq ? (freq * 4) / 1000 : 0;
 	uint64_t t_start = SDL_GetPerformanceCounter();
@@ -3279,7 +3299,7 @@ bool PE_SetPartsCG_by_string_index(int parts_no, struct string *cg_name,
 
 	struct parts *parts = parts_get(parts_no);
 	parts->sprite_deform = sprite_deform;
-	if (!cg_name) {
+	if (!cg_name || !cg_name->text[0]) {
 		parts_state_reset(&parts->states[state], PARTS_CG);
 		parts_dirty(parts);
 		return true;

@@ -513,7 +513,7 @@ internal object ErrorReportKit {
         val appCtx = activity.applicationContext
         Thread {
             val ok = try {
-                appCtx.contentResolver.openOutputStream(destUri)?.use { out ->
+                AppStorage.openTruncatingOutputStream(appCtx.contentResolver, destUri)?.use { out ->
                     out.write(payload.toByteArray(Charsets.UTF_8))
                     out.flush()
                 } != null

@@ -169,8 +169,11 @@ void muspcm_exit(void) {
 }
 
 void muspcm_reset(void) {
-	for (int i = 0; i < PCM_SLOTS; i++)
+	for (int i = 0; i < PCM_SLOTS; i++) {
 		muspcm_unload(i);
+		slots[i].volume = 100;
+		prv.vol_pcm_sub[i] = 0;
+	}
 }
 
 // 番号指定のPCMファイル読み込み

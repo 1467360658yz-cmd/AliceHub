@@ -77,7 +77,7 @@ static int move_cb(sprite_t *sp, agsevent_t *e) {
 	SACT_DEBUG("no = %d now = %d st = %d, ed = %d",
 		sp->no, now, sp->move.starttime, sp->move.endtime);
 	
-	if (now >= sp->move.endtime) {
+	if (now >= sp->move.endtime || sp->move.time <= 0) {
 		// 時間オーバーなら、最終位置に移動してMOVE終了
 		move_drain(sp);
 		return 1;

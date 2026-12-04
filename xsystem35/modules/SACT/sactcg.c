@@ -144,7 +144,15 @@ void scg_create_stretch(int wNumCG, int wWidth, int wHeight, int wNumSrcCG) {
 		return;
 
 	SDL_Surface *sf = sdl_CreateSurface(wWidth, wHeight, sdl_SurfaceFormat(src->sf));
+	SDL_BlendMode old_blend = SDL_BLENDMODE_NONE;
+	Uint8 old_alpha = 255;
+	SDL_GetSurfaceBlendMode(src->sf, &old_blend);
+	SDL_GetSurfaceAlphaMod(src->sf, &old_alpha);
+	SDL_SetSurfaceBlendMode(src->sf, SDL_BLENDMODE_NONE);
+	SDL_SetSurfaceAlphaMod(src->sf, 255);
 	sdl_BlitSurfaceScaled(src->sf, NULL, sf, NULL);
+	SDL_SetSurfaceBlendMode(src->sf, old_blend);
+	SDL_SetSurfaceAlphaMod(src->sf, old_alpha);
 	scg_new(CG_STRETCH, wNumCG, sf);
 }
 
@@ -289,7 +297,15 @@ void scg_cut(int wNumDstCG, int wNumSrcCG, int wX, int wY, int wWidth, int wHeig
 		return;
 
 	SDL_Surface *sf = sdl_CreateSurface(wWidth, wHeight, sdl_SurfaceFormat(src->sf));
+	SDL_BlendMode old_blend = SDL_BLENDMODE_NONE;
+	Uint8 old_alpha = 255;
+	SDL_GetSurfaceBlendMode(src->sf, &old_blend);
+	SDL_GetSurfaceAlphaMod(src->sf, &old_alpha);
+	SDL_SetSurfaceBlendMode(src->sf, SDL_BLENDMODE_NONE);
+	SDL_SetSurfaceAlphaMod(src->sf, 255);
 	SDL_BlitSurface(src->sf, &(SDL_Rect){wX, wY, wWidth, wHeight}, sf, NULL);
+	SDL_SetSurfaceBlendMode(src->sf, old_blend);
+	SDL_SetSurfaceAlphaMod(src->sf, old_alpha);
 
 	scg_new(CG_SET, wNumDstCG, sf);
 }
@@ -303,9 +319,17 @@ void scg_partcopy(int wNumDstCG, int wNumSrcCG, int wX, int wY, int wWidth, int 
 	if (!src)
 		return;
 
-	SDL_Surface *sf = sdl_CreateSurface(src->sf->w, src->sf->h, sdl_SurfaceFormat(src->sf));
-	SDL_FillSurfaceRect(sf, NULL, SDL_MapSurfaceRGBA(sf, 0, 0, 0, 255));
+	SDL_Surface *sf = sdl_CreateSurface(src->sf->w, src->sf->h, SDL_PIXELFORMAT_ARGB8888);
+	SDL_FillSurfaceRect(sf, NULL, SDL_MapSurfaceRGBA(sf, 0, 0, 0, 0));
+	SDL_BlendMode old_blend = SDL_BLENDMODE_NONE;
+	Uint8 old_alpha = 255;
+	SDL_GetSurfaceBlendMode(src->sf, &old_blend);
+	SDL_GetSurfaceAlphaMod(src->sf, &old_alpha);
+	SDL_SetSurfaceBlendMode(src->sf, SDL_BLENDMODE_NONE);
+	SDL_SetSurfaceAlphaMod(src->sf, 255);
 	SDL_BlitSurface(src->sf, &(SDL_Rect){wX, wY, wWidth, wHeight}, sf, &(SDL_Rect){wX, wY, wWidth, wHeight});
+	SDL_SetSurfaceBlendMode(src->sf, old_blend);
+	SDL_SetSurfaceAlphaMod(src->sf, old_alpha);
 
 	scg_new(CG_SET, wNumDstCG, sf);
 }

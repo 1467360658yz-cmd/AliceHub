@@ -3,9 +3,19 @@ package io.github.kichikuou.xsystem4;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AppOpsManager;
+import android.content.ContentProvider;
+import android.content.ContentValues;
 import android.content.Context;
+import android.content.pm.ProviderInfo;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Environment;
+import android.os.ParcelFileDescriptor;
+
+import org.robolectric.shadows.ShadowContentResolver;
+
+import java.io.FileNotFoundException;
+import java.io.OutputStream;
 
 import org.junit.Rule;
 import org.junit.Test;
@@ -503,5 +513,86 @@ public class AppStorageTest {
 
         assertThrows(IOException.class, () -> AppStorage.migrateEntry(legacy, shared));
         assertEquals("save", read(new File(legacy, "slot.asd")));
+    }
+
+    @Test
+    public void openTruncatingOutputStreamPrefersWtAndFallsBackOnlyOnModeErrors() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+
+        class RecordingProvider extends ContentProvider {
+            final List<String> modes = new ArrayList<>();
+            final File backingFile;
+            final Exception wtError;
+
+            RecordingProvider(String authority, File backingFile, Exception wtError) {
+                this.backingFile = backingFile;
+                this.wtError = wtError;
+                ProviderInfo info = new ProviderInfo();
+                info.authority = authority;
+                attachInfo(context, info);
+            }
+
+            @Override public boolean onCreate() { return true; }
+            @Override public Cursor query(Uri u, String[] p, String s, String[] a, String o) { return null; }
+            @Override public String getType(Uri u) { return "application/octet-stream"; }
+            @Override public Uri insert(Uri u, ContentValues v) { return null; }
+            @Override public int delete(Uri u, String s, String[] a) { return 0; }
+            @Override public int update(Uri u, ContentValues v, String s, String[] a) { return 0; }
+
+            @Override
+            public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+                modes.add(mode);
+                if ("wt".equals(mode) && wtError != null) {
+                    if (wtError instanceof FileNotFoundException) {
+                        throw (FileNotFoundException) wtError;
+                    }
+                    throw (RuntimeException) wtError;
+                }
+                return ParcelFileDescriptor.open(backingFile, ParcelFileDescriptor.parseMode(mode));
+            }
+        }
+
+        // 1. Provider supporting "wt" uses it directly and truncates existing longer content.
+        File wtFile = tmp.newFile("wt_target.txt");
+        write(wtFile, "old-much-longer-export-payload-1234567890");
+        RecordingProvider wtProvider = new RecordingProvider("test.wt.provider", wtFile, null);
+        ShadowContentResolver.registerProviderInternal("test.wt.provider", wtProvider);
+        Uri wtUri = Uri.parse("content://test.wt.provider/doc/1");
+        try (OutputStream out = AppStorage.INSTANCE.openTruncatingOutputStream(context.getContentResolver(), wtUri)) {
+            assertTrue(out != null);
+            out.write("short".getBytes(StandardCharsets.UTF_8));
+        }
+        assertEquals(java.util.Collections.singletonList("wt"), wtProvider.modes);
+        assertEquals("short", read(wtFile));
+
+        // 2. Custom providers rejecting "wt" with IAE / FNFE / UOE fall back to default "w".
+        Exception[] modeErrors = new Exception[] {
+            new IllegalArgumentException("wt unsupported"),
+            new FileNotFoundException("wt mode rejected"),
+            new UnsupportedOperationException("no wt"),
+        };
+        for (int i = 0; i < modeErrors.length; i++) {
+            File fbFile = tmp.newFile("fb_target_" + i + ".txt");
+            String auth = "test.fb.provider." + i;
+            RecordingProvider fbProvider = new RecordingProvider(auth, fbFile, modeErrors[i]);
+            ShadowContentResolver.registerProviderInternal(auth, fbProvider);
+            Uri fbUri = Uri.parse("content://" + auth + "/doc/1");
+            try (OutputStream out = AppStorage.INSTANCE.openTruncatingOutputStream(context.getContentResolver(), fbUri)) {
+                assertTrue(out != null);
+                out.write("fallback-ok".getBytes(StandardCharsets.UTF_8));
+            }
+            assertEquals(java.util.Arrays.asList("wt", "w"), fbProvider.modes);
+            assertEquals("fallback-ok", read(fbFile));
+        }
+
+        // 3. SecurityException must NOT fall back.
+        File deniedFile = tmp.newFile("denied.txt");
+        RecordingProvider deniedProvider = new RecordingProvider(
+            "test.denied.provider", deniedFile, new SecurityException("permission denied"));
+        ShadowContentResolver.registerProviderInternal("test.denied.provider", deniedProvider);
+        Uri deniedUri = Uri.parse("content://test.denied.provider/doc/1");
+        assertThrows(SecurityException.class,
+            () -> AppStorage.INSTANCE.openTruncatingOutputStream(context.getContentResolver(), deniedUri));
+        assertEquals(java.util.Collections.singletonList("wt"), deniedProvider.modes);
     }
 }

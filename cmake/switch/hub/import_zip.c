@@ -5,6 +5,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <zlib.h>
 
 #if (defined(__SWITCH__) && (defined(ALICEHUB_SWITCH_HUB) || defined(ALICEHUB_SWITCH_XSYSTEM4))) || \
@@ -439,6 +440,11 @@ static bool extract(FILE *f, const char *path, uint64_t packed, uint64_t size,
                     unsigned method, uint32_t crc, unsigned char *buffer,
                     const ImportCallbacks *cb, uint64_t offset, uint64_t total)
 {
+    struct stat st;
+    if (lstat(path, &st) == 0 && S_ISREG(st.st_mode)) {
+        if (unlink(path) != 0)
+            return false;
+    }
     FILE *out = fopen(path, "wbx");
     if (!out)
         return false;

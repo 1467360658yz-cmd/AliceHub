@@ -1231,6 +1231,23 @@ static bool is_gsave_heap_type(enum ain_data_type type)
 	}
 }
 
+static void measure_array_dimensions(struct page *page, int dim, int32_t *dims)
+{
+	if (!page || page->type != ARRAY_PAGE || page->nr_vars < 0)
+		return;
+	if (page->nr_vars > dims[dim])
+		dims[dim] = page->nr_vars;
+	if (dim <= 0)
+		return;
+	for (int i = 0; i < page->nr_vars; i++) {
+		if (!page_index_valid(page->values[i].i))
+			continue;
+		struct page *child = heap_get_page(page->values[i].i);
+		if (child && child->type == ARRAY_PAGE)
+			measure_array_dimensions(child, dim - 1, dims);
+	}
+}
+
 static struct gsave_flat_array *collect_flat_arrays(struct page *page, struct gsave_flat_array *fa,
 		struct gsave_flat_array *fa_end, int dim, const int32_t *dims,
 		enum ain_data_type leaf_type, int leaf_struct_type, struct gsave *save,
@@ -1379,27 +1396,12 @@ static int32_t add_value_to_gsave(enum ain_data_type type, int struct_type, unio
 				.dimensions = xcalloc(rank, sizeof(int32_t)),
 				.nr_flat_arrays = 1
 			};
-			struct page *p = page;
-			for (int dim = rank - 1; dim >= 0; dim--) {
-				int count = (p && p->type == ARRAY_PAGE && p->nr_vars >= 0) ? p->nr_vars : 0;
-				array.dimensions[dim] = count;
-				if (dim) {
-					if (__builtin_mul_overflow(array.nr_flat_arrays, count, &array.nr_flat_arrays)) {
-						free(array.dimensions);
-						struct gsave_array empty_arr = { .rank = -1 };
-						return gsave_add_array(save, &empty_arr);
-					}
-					struct page *next_p = NULL;
-					if (p && p->type == ARRAY_PAGE) {
-						for (int j = 0; j < count; j++) {
-							if (!page_index_valid(p->values[j].i))
-								continue;
-							next_p = heap_get_page(p->values[j].i);
-							if (next_p && next_p->type == ARRAY_PAGE)
-								break;
-						}
-					}
-					p = next_p;
+			measure_array_dimensions(page, rank - 1, array.dimensions);
+			for (int dim = rank - 1; dim > 0; dim--) {
+				if (__builtin_mul_overflow(array.nr_flat_arrays, array.dimensions[dim], &array.nr_flat_arrays)) {
+					free(array.dimensions);
+					struct gsave_array empty_arr = { .rank = -1 };
+					return gsave_add_array(save, &empty_arr);
 				}
 			}
 			array.flat_arrays = xcalloc(array.nr_flat_arrays, sizeof(struct gsave_flat_array));

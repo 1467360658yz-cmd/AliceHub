@@ -5,6 +5,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +23,56 @@
 #define SAVES ROOT "/saves"
 
 int alicehub_switch_engine_main(int argc, char **argv);
+
+#if defined(__SWITCH__) && defined(ALICEHUB_SWITCH_XSYSTEM4)
+/* Double libnx's default 8 MiB nvdrv TransferMemory for Mesa/Nouveau GLES under stock 307 MHz GPU. */
+u32 __nx_nv_transfermem_size = 0x1000000;
+#endif
+
+#ifdef __SWITCH__
+__attribute__((aligned(16))) char __libnx_exception_stack[0x1000];
+u64 __libnx_exception_stack_size = sizeof(__libnx_exception_stack);
+
+static char *crash_append_str(char *p, char *end, const char *s)
+{
+    while (*s && p < end)
+        *p++ = *s++;
+    return p;
+}
+
+static char *crash_append_hex(char *p, char *end, u64 v)
+{
+    static const char hex[] = "0123456789abcdef";
+    p = crash_append_str(p, end, "0x");
+    for (int shift = 60; shift >= 0 && p < end; shift -= 4)
+        *p++ = hex[(v >> shift) & 0xfu];
+    return p;
+}
+
+void __libnx_exception_handler(ThreadExceptionDump *ctx)
+{
+    char buf[512];
+    char *p = buf;
+    char *end = buf + sizeof(buf) - 1;
+    p = crash_append_str(p, end, "AliceHub Switch Crash (" ALICEHUB_ENGINE ")\nerror_desc=");
+    p = crash_append_hex(p, end, ctx ? ctx->error_desc : 0);
+    p = crash_append_str(p, end, "\npc=");
+    p = crash_append_hex(p, end, ctx ? ctx->pc.x : 0);
+    p = crash_append_str(p, end, "\nlr=");
+    p = crash_append_hex(p, end, ctx ? ctx->lr.x : 0);
+    p = crash_append_str(p, end, "\nsp=");
+    p = crash_append_hex(p, end, ctx ? ctx->sp.x : 0);
+    p = crash_append_str(p, end, "\nfar=");
+    p = crash_append_hex(p, end, ctx ? ctx->far.x : 0);
+    p = crash_append_str(p, end, "\n");
+    int fd = open("sdmc:/switch/alicehub/crash.log", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd >= 0) {
+        ssize_t ignored = write(fd, buf, (size_t)(p - buf));
+        (void)ignored;
+        close(fd);
+    }
+}
+#endif
 
 static char launch_error[512];
 static bool romfs_mounted;

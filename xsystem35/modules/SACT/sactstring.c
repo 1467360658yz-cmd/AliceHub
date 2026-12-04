@@ -49,6 +49,7 @@ void sstr_reset(void) {
 	for (int i = 0; i < idx; i++)
 		free(stack[i]);
 	idx = 0;
+	idxmax = 0;
 	free(stack);
 	stack = NULL;
 
@@ -68,8 +69,9 @@ void sstr_reset(void) {
  */
 void sstr_push(int strno) {
 	if (idx >= idxmax) {
-		stack = realloc(stack, sizeof(char *) * idx*2);
-		idxmax = idx*2;
+		int new_max = idxmax > 0 ? idxmax * 2 : DEFSTACKSIZE;
+		stack = realloc(stack, sizeof(char *) * new_max);
+		idxmax = new_max;
 	}
 	
 	stack[idx++] = strdup(svar_get(strno));

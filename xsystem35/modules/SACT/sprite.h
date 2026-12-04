@@ -108,6 +108,8 @@ void spev_remove_eventlistener(sprite_t *sp);
 // in sprite_tevent.c
 void spev_add_teventlistener(sprite_t *sp, int (*cb)(sprite_t *, agsevent_t *));
 void spev_remove_teventlistener(sprite_t *sp);
+void spev_set_prev_callback(void (*cb)(void));
+void (*spev_get_prev_callback(void))(void);
 void spev_main();
 
 // in sprite_move.c

@@ -353,6 +353,7 @@ void gfx_Remove(void) {
 	gfx_resetDrawState();
 #ifdef ALICEHUB_IOS
 	alicehub_ios_set_background_hook(NULL);
+	alicehub_ios_set_audio_retry_hook(NULL);
 #endif
 #ifdef __ANDROID__
 	android_perf_pacing_fini();
@@ -399,6 +400,8 @@ static void ios_background_changed(SDL_bool backgrounded) {
 		msgskip_syncFile();
 	}
 	mixer_pause_all(backgrounded);
+	if (!backgrounded)
+		mixer_retry_audio_device();
 }
 #endif
 
@@ -451,6 +454,7 @@ static void window_init(const char *render_driver) {
 	gfx_renderer = sdl_CreateRenderer(gfx_window);
 #ifdef ALICEHUB_IOS
 	alicehub_ios_set_background_hook(ios_background_changed);
+	alicehub_ios_set_audio_retry_hook(mixer_retry_audio_device);
 	alicehub_ios_prepare_window(gfx_window);
 #endif
 #if XSYSTEM35_SDL_VERSION == 3

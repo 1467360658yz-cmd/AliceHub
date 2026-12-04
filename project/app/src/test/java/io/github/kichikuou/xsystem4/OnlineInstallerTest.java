@@ -606,4 +606,87 @@ public class OnlineInstallerTest {
         assertTrue(readBfyy != null);
         assertEquals(OnlineInstaller.MOD_GROUP_BFYY, readBfyy.getGroup());
     }
+
+    @Test
+    public void reinstallOverModdedInstallExcludesModArtifactsAndPreservesUserAndOverlayFiles() throws Exception {
+        File storage = tmp.newFolder("storage").getCanonicalFile();
+        byte[] ini = "CodeName = \"Rance10.ain\"\n".getBytes(StandardCharsets.UTF_8);
+        byte[] vanillaAin = "vanilla-ain".getBytes(StandardCharsets.UTF_8);
+        byte[] dll = "dll".getBytes(StandardCharsets.UTF_8);
+        Map<String, byte[]> files = new HashMap<>();
+        files.put("System40.ini", ini);
+        files.put("Rance10.ain", vanillaAin);
+        files.put("Rance10DLL.inc", dll);
+        JSONObject manifest = manifestJson(
+            fileEntry("System40.ini", ini), fileEntry("Rance10.ain", vanillaAin), fileEntry("Rance10DLL.inc", dll));
+        serveCdn(manifest, files);
+        registerSpace(storage, new File(storage, ".online_base_staging_TestGame"));
+
+        File first = installFromCdn(storage);
+        // Simulate installed MOD artifacts on top of the online base install.
+        write(new File(first, "Rance10.ain"), "modded-ain".getBytes(StandardCharsets.UTF_8));
+        write(new File(first, "Rance10.ain.vanilla.bak"), vanillaAin);
+        write(new File(first, "Rance10.ain.vanilla.bak.tmp"), "tmp-bak".getBytes(StandardCharsets.UTF_8));
+        write(new File(first, ".mod_apply_Rance10.ain.tmp"), "tmp-apply".getBytes(StandardCharsets.UTF_8));
+        write(new File(first, InstalledModInfo.META_FILE_NAME), "{\"version\":\"v1.0\",\"kind\":\"mod\"}".getBytes(StandardCharsets.UTF_8));
+        write(new File(first, Item.NON_VANILLA_BASELINE_MARKER), "preinstalled-mod\n".getBytes(StandardCharsets.UTF_8));
+        write(new File(first, ".mod_installed_files.txt"),
+            "Rance10MODCG.afa\nNSPicDSR/portrait.png\nSubMix/mod_only.dat\n".getBytes(StandardCharsets.UTF_8));
+        write(new File(first, "Rance10MODCG.afa"), "mod-cg".getBytes(StandardCharsets.UTF_8));
+        write(new File(first, "NSPicDSR/portrait.png"), "mod-pic".getBytes(StandardCharsets.UTF_8));
+        write(new File(first, "SubMix/mod_only.dat"), "mod-sub".getBytes(StandardCharsets.UTF_8));
+        write(new File(first, "AsraTest.ini"), "mod-generated-asra".getBytes(StandardCharsets.UTF_8));
+        // User files and standalone uncensored overlay that must survive reinstall.
+        write(new File(first, "SaveData/slot01.asd"), "save-data".getBytes(StandardCharsets.UTF_8));
+        write(new File(first, ".xsys4rc"), "font = custom.ttf\n".getBytes(StandardCharsets.UTF_8));
+        write(new File(first, ".xsys35rc"), "font_gothic = custom.ttf\n".getBytes(StandardCharsets.UTF_8));
+        write(new File(first, InstalledUncensoredInfo.META_FILE_NAME),
+            "{\"fileName\":\"Rance10CG_uncensored.afa\",\"version\":\"1.0\"}".getBytes(StandardCharsets.UTF_8));
+        write(new File(first, "Rance10CG_uncensored.afa"), "uncensored-overlay".getBytes(StandardCharsets.UTF_8));
+        write(new File(first, "SubMix/user_note.txt"), "keep-me".getBytes(StandardCharsets.UTF_8));
+        // Simulate a user-placed custom font replaced by the MOD (backed up as .vanilla.bak),
+        // not present in the vanilla CDN download: reinstall must restore the user's original font.
+        write(new File(first, "fonts/custom.ttf"), "mod-font".getBytes(StandardCharsets.UTF_8));
+        write(new File(first, "fonts/custom.ttf.vanilla.bak"), "user-original-font".getBytes(StandardCharsets.UTF_8));
+
+        registerSpace(storage, first, new File(storage, ".online_base_staging_TestGame"));
+        File second = installFromCdn(storage);
+
+        assertEquals(first.getCanonicalFile(), second.getCanonicalFile());
+        assertArrayEquals(vanillaAin, Files.readAllBytes(new File(second, "Rance10.ain").toPath()));
+        // All MOD files, metadata, temp files, backups, and un-backed-up AsraTest.ini must be gone.
+        assertFalse(new File(second, InstalledModInfo.META_FILE_NAME).exists());
+        assertFalse(new File(second, ".mod_installed_files.txt").exists());
+        assertFalse(new File(second, Item.NON_VANILLA_BASELINE_MARKER).exists());
+        assertFalse(new File(second, "Rance10.ain.vanilla.bak").exists());
+        assertFalse(new File(second, "Rance10.ain.vanilla.bak.tmp").exists());
+        assertFalse(new File(second, ".mod_apply_Rance10.ain.tmp").exists());
+        assertFalse(new File(second, "Rance10MODCG.afa").exists());
+        assertFalse(new File(second, "NSPicDSR/portrait.png").exists());
+        assertFalse(new File(second, "NSPicDSR").exists());
+        assertFalse(new File(second, "SubMix/mod_only.dat").exists());
+        assertFalse(new File(second, "AsraTest.ini").exists());
+        assertFalse(new File(second, "fonts/custom.ttf.vanilla.bak").exists());
+        // User settings, saves, restored non-base user backups, and standalone uncensored overlay must be preserved.
+        assertArrayEquals("user-original-font".getBytes(StandardCharsets.UTF_8),
+            Files.readAllBytes(new File(second, "fonts/custom.ttf").toPath()));
+        assertArrayEquals("save-data".getBytes(StandardCharsets.UTF_8),
+            Files.readAllBytes(new File(second, "SaveData/slot01.asd").toPath()));
+        assertArrayEquals("font = custom.ttf\n".getBytes(StandardCharsets.UTF_8),
+            Files.readAllBytes(new File(second, ".xsys4rc").toPath()));
+        assertArrayEquals("font_gothic = custom.ttf\n".getBytes(StandardCharsets.UTF_8),
+            Files.readAllBytes(new File(second, ".xsys35rc").toPath()));
+        assertTrue(new File(second, InstalledUncensoredInfo.META_FILE_NAME).isFile());
+        assertArrayEquals("uncensored-overlay".getBytes(StandardCharsets.UTF_8),
+            Files.readAllBytes(new File(second, "Rance10CG_uncensored.afa").toPath()));
+        assertArrayEquals("keep-me".getBytes(StandardCharsets.UTF_8),
+            Files.readAllBytes(new File(second, "SubMix/user_note.txt").toPath()));
+
+        // Without MOD metadata, a user-placed AsraTest.ini is preserved across reinstall.
+        write(new File(second, "AsraTest.ini"), "user-asra".getBytes(StandardCharsets.UTF_8));
+        registerSpace(storage, second, new File(storage, ".online_base_staging_TestGame"));
+        File third = installFromCdn(storage);
+        assertArrayEquals("user-asra".getBytes(StandardCharsets.UTF_8),
+            Files.readAllBytes(new File(third, "AsraTest.ini").toPath()));
+    }
 }

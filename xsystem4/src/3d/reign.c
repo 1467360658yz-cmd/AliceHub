@@ -2296,10 +2296,12 @@ float RE_particle_get_offset_y(struct particle_object *po)
 
 bool RE_effect_get_frame_range(struct RE_instance *instance, int *begin_frame, int *end_frame)
 {
-	if (!instance || !instance->effect || !instance->motion)
+	if (!instance || (!instance->effect && !instance->s3de_effect) || !instance->motion)
 		return false;
-	*begin_frame = instance->motion->frame_begin;
-	*end_frame = instance->motion->frame_end;
+	if (begin_frame)
+		*begin_frame = instance->motion->frame_begin;
+	if (end_frame)
+		*end_frame = instance->motion->frame_end;
 	return true;
 }
 

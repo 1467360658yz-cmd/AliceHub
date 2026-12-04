@@ -223,6 +223,13 @@ static void audio_callback(possibly_unused void *data, Uint8 *stream, int len)
 		prctl(PR_SET_TIMERSLACK, 50000UL, 0, 0, 0);
 	}
 #endif
+#ifdef __SWITCH__
+	static _Thread_local bool s_switch_audio_prio_set = false;
+	if (!s_switch_audio_prio_set) {
+		s_switch_audio_prio_set = true;
+		SDL_SetThreadPriority(SDL_THREAD_PRIORITY_HIGH);
+	}
+#endif
 	sts_mixer_mix_audio(&master->mixer, stream, len / (sizeof(float) * 2));
 	if (master->muted) {
 		memset(stream, 0, len);

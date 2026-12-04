@@ -1041,11 +1041,13 @@ bool movie_draw(struct movie_context *mc, struct sact_sprite *sprite)
 			SDL_UnlockMutex(mc->decoder_mutex);
 			return true;
 		}
-		while (frame && frame->time + 0.035 < now && !apeg->eof) {
+		int skipped = 0;
+		while (frame && frame->time + 0.035 < now && !apeg->eof && skipped < 8) {
 			plm_frame_t *next = apeg_decode_next_frame(apeg, apeg->current_time_ms - 33);
 			if (!next)
 				break;
 			frame = next;
+			skipped++;
 		}
 		apeg->has_rendered_frame = true;
 		SDL_UnlockMutex(mc->decoder_mutex);

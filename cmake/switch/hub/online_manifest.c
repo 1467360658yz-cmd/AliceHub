@@ -125,7 +125,8 @@ bool online_manifest_parse(const char *json, OnlineManifest *out)
     const cJSON *item;
     size_t i = 0;
     cJSON_ArrayForEach(item, files) {
-        OnlineEntry *entry = &manifest.files[i++];
+        OnlineEntry *entry = &manifest.files[i];
+        entry->order = i++;
         const char *path = string(item, "path"), *key = string(item, "key");
         const cJSON *size = cJSON_GetObjectItemCaseSensitive(item, "size");
         const cJSON *extract = cJSON_GetObjectItemCaseSensitive(item, "extract");

@@ -180,8 +180,10 @@ int getCaliValue(void) {
 			case OP_MUL:
 				rhs = *--sp;
 				lhs = *--sp;
-				result = lhs * rhs;
-				*sp++ = result > 0xffff ? 0xffff : result;
+				{
+					uint32_t prod = (uint32_t)lhs * (uint32_t)rhs;
+					*sp++ = prod > 0xffffu ? 0xffff : (uint16_t)prod;
+				}
 				break;
 			case OP_XOR:
 				rhs = *--sp;

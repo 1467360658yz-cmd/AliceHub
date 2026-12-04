@@ -98,6 +98,29 @@ class XSystem4Activity : SDLActivity() {
         private val screenshotExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
             Thread(r, "XSystem4Screenshot").apply { isDaemon = true }
         }
+
+        @JvmStatic
+        @JvmName("releaseActiveInputsInternal")
+        internal fun releaseActiveInputsInternal(
+            isLegacySystem3: Boolean,
+            clearCtrlSkip: () -> Unit,
+            releaseVirtualGamepad: () -> Unit,
+            clearNativeVirtualInputs: () -> Unit,
+            clearNativeControllerKeys: () -> Unit
+        ) {
+            clearCtrlSkip()
+            releaseVirtualGamepad()
+            if (!isLegacySystem3) {
+                try {
+                    clearNativeVirtualInputs()
+                } catch (_: Throwable) {
+                }
+                try {
+                    clearNativeControllerKeys()
+                } catch (_: Throwable) {
+                }
+            }
+        }
     }
 
     @Volatile
@@ -923,14 +946,19 @@ class XSystem4Activity : SDLActivity() {
         }
     }
 
+    private fun releaseActiveInputs() {
+        releaseActiveInputsInternal(
+            isLegacySystem3 = isLegacySystem3Game,
+            clearCtrlSkip = { setCtrlSkipLatched(false) },
+            releaseVirtualGamepad = { virtualGamepadView?.releaseAllInputs() },
+            clearNativeVirtualInputs = { GamepadBridge.nativeClearVirtualInputs() },
+            clearNativeControllerKeys = { GamepadBridge.nativeSetAndroidControllerKey(-1, -1, false) }
+        )
+    }
+
     override fun onPause() {
         traceEditorReturn("onPause.begin")
-        setCtrlSkipLatched(false)
-        virtualGamepadView?.releaseAllInputs()
-        try {
-            GamepadBridge.nativeClearVirtualInputs()
-        } catch (_: Throwable) {
-        }
+        releaseActiveInputs()
         resetMovieSkipOverlay()
         if (!isLegacySystem3Game && isSystem3xGame()) {
             xsystem35Midi.onActivityPause()
@@ -1033,7 +1061,11 @@ class XSystem4Activity : SDLActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && !isFinishing && !isDestroyed) {
+        if (!hasFocus) {
+            releaseActiveInputs()
+            return
+        }
+        if (!isFinishing && !isDestroyed) {
             restoreWindowAndFrameRate(reapplyStyle = true)
             window.decorView.post { restoreWindowAndFrameRate(reapplyStyle = false) }
         }

@@ -10113,7 +10113,10 @@ bool modifier_api_write_global_save_mod(const char *global_path, const char *col
 #if defined(__ANDROID__) || defined(ALICEHUB_IOS) || ((defined(__SWITCH__) || defined(ALICEHUB_RUNTIME_MENU)) && !defined(MODIFIER_OFFLINE_ONLY))
 const char *modifier_api_current_game(void)
 {
-	if (!vm_is_ready())
+	pthread_mutex_lock(&g_mod_mutex);
+	bool ready = g_vm_ready_cached;
+	pthread_mutex_unlock(&g_mod_mutex);
+	if (!ready)
 		return "";
 	if (game_rance10) return "rance10";
 	if (game_dohnadohna) return "dohnadohna";

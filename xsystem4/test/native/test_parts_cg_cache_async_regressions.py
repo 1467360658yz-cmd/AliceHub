@@ -477,6 +477,9 @@ bool parts_clear_construction_process(struct parts_construction_process *c) { (v
 bool parts_build_construction_process(struct parts *p, struct parts_construction_process *c) { (void)p;(void)c; return true; }
 void parts_flat_cache_clear(void) {}
 void parts_flat_set_idle_limit(int max_idle) { (void)max_idle; }
+void parts_flat_set_idle_vram_budget(size_t max_bytes) { (void)max_bytes; }
+void asset_cg_clear_base_cache(void) {}
+void asset_cg_set_base_cache_budget(size_t max_bytes) { (void)max_bytes; }
 bool parts_flat_is_origin_centered(const struct parts_flat *f) { (void)f; return false; }
 void parts_flat_free(struct parts_flat *f) { (void)f; }
 bool parts_flat_load(struct parts *p, struct parts_flat *f, struct string *n) { (void)p;(void)f;(void)n; return false; }

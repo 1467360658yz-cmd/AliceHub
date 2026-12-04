@@ -495,22 +495,23 @@ bool ADVSceneKeeper_Save(struct page **iarray)
 
 bool ADVSceneKeeper_Load(struct page **iarray)
 {
-	if (!(*iarray))
+	if (!iarray || !(*iarray))
 		return false;
 
-	ADVSceneKeeper_Clear();
-
 	struct iarray_reader r;
-	iarray_init_reader(&r, *iarray, "SCS");
+	if (!iarray_init_reader(&r, *iarray, "SCS"))
+		return false;
 
-	if (iarray_read(&r) != 0) {
+	if (iarray_read(&r) != 0 || r.error) {
 		WARNING("Unsupported version of ADVSceneKeeper 'SCS' data");
-		goto error;
+		return false;
 	}
 
 	int nr_scenes = iarray_read(&r);
-	if (nr_scenes < 0 || nr_scenes > 10000)
-		goto error;
+	if (r.error || nr_scenes < 0 || nr_scenes > 10000)
+		return false;
+
+	ADVSceneKeeper_Clear();
 
 	if (nr_scenes == 0)
 		return true;
@@ -520,11 +521,14 @@ bool ADVSceneKeeper_Load(struct page **iarray)
 		start_offset = nr_scenes - SCENE_BUFFER_SIZE;
 	}
 
-	struct ain_type type = { .data = AIN_ARRAY_INT, .struc = 0, .rank = 0 };
+	struct ain_type type = { .data = AIN_ARRAY_INT, .struc = 0, .rank = 1 };
 	for (int i = 0; i < start_offset; i++) {
 		struct page *p = iarray_read_array(&r, &type);
-		if (r.error)
+		if (r.error) {
+			if (p)
+				free_page(p);
 			goto error;
+		}
 		free_page(p);
 	}
 

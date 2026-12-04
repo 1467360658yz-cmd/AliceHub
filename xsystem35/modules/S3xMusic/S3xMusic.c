@@ -82,7 +82,8 @@ static void FadePlay(void) {
 	if (ch == 0) {
 		musbgm_play(current_no, fadein_time / 10, volume, loop_count);
 	} else {
-		muspcm_start(SLOT, loop_count == 0 ? -1 : loop_count);
+		muspcm_setvol(SLOT, volume);
+		muspcm_start(SLOT, loop_count);
 	}
 	TRACE("S3xMusic.FadePlay %d, %d, %d, %d:", ch, fadein_time, volume, loop_count);
 }

@@ -54,7 +54,8 @@ int cg_vspPB;
 /* cg,palette 展開フラグ (funciotn flag) */
 int cg_fflg;
 /* CGをロードした回数を書き込む変数 */
-vmvar_t *cg_loadCountVar;
+struct VarRef cg_loadCountVar;
+bool cg_loadCountVar_valid;
 /* Brightness (PD command) */
 int cg_brightness;
 
@@ -252,6 +253,18 @@ static void display_cg(cgdata *cg, int x, int y, int sprite_color, bool alpha_bl
 	ags_updateArea(x, y, cg->width, cg->height);
 }
 
+static void increment_cg_load_count(int no) {
+	if (!cg_loadCountVar_valid || no < 0)
+		return;
+	if (cg_loadCountVar.page < 0 || cg_loadCountVar.page >= 256 || !varPage[cg_loadCountVar.page].value)
+		return;
+	int slice = v_sliceSize(&cg_loadCountVar);
+	if (no + 1 >= slice)
+		return;
+	vmvar_t *base = v_resolveRef(&cg_loadCountVar);
+	base[no + 1]++;
+}
+
 /*
  * Load cg data from file or cache
  *  no: file no ( >= 0)
@@ -263,6 +276,7 @@ static cgdata *loader(int no) {
 
 	/* search in cache */
 	if (NULL != (cg = cache_get(cg_cache, &no))) {
+		increment_cg_load_count(no);
 		cg->refcnt++;
 		return cg;
 	}
@@ -271,9 +285,7 @@ static cgdata *loader(int no) {
 	if (NULL == (dfile = ald_getdata(DRIFILE_CG, no))) return NULL;
 	
 	/* update load cg counter */
-	if (cg_loadCountVar != NULL) {
-		(*(cg_loadCountVar + no + 1))++;
-	}
+	increment_cg_load_count(no);
 	
 	/* extract cg */
 	switch (check_cgformat(dfile->data)) {
@@ -343,9 +355,12 @@ void cg_init(void) {
 }
 
 void cg_reset(void) {
+	if (cg_cache)
+		cache_clear(cg_cache);
 	cg_vspPB = -1;
 	cg_fflg = 7;
-	cg_loadCountVar = NULL;
+	memset(&cg_loadCountVar, 0, sizeof(cg_loadCountVar));
+	cg_loadCountVar_valid = false;
 	cg_brightness = 255;
 	loc_policy = loc_policy0 = OFFSET_NOMOVE;
 	memset(&loc_where, 0, sizeof(loc_where));

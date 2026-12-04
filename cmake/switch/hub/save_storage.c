@@ -410,17 +410,29 @@ bool hub_save_restore_set(const char *dir, HubSaveBackup kind)
     return walk_set(dir, kind, NULL, true);
 }
 
+static bool mkdir_p(const char *dir)
+{
+    HubSavePath path;
+    size_t len = dir ? strlen(dir) : 0;
+    if (!len || len >= sizeof(path))
+        return false;
+    memcpy(path, dir, len + 1);
+    while (len > 1 && path[len - 1] == '/' && path[len - 2] != ':')
+        path[--len] = '\0';
+    for (char *p = path + 1; (p = strchr(p, '/')); ++p) {
+        if (p[-1] == ':' || p[-1] == '/')
+            continue;
+        *p = '\0';
+        if (!is_dir(path) && mkdir(path, 0777) != 0 && !(errno == EEXIST && is_dir(path)))
+            return false;
+        *p = '/';
+    }
+    return is_dir(path) || mkdir(path, 0777) == 0 || (errno == EEXIST && is_dir(path));
+}
+
 bool hub_save_install_unlock(const char *dir, const char *assets)
 {
-    HubSavePath parent;
-    if (strlen(dir) >= sizeof(parent))
-        return false;
-    strcpy(parent, dir);
-    char *slash = strrchr(parent, '/');
-    if (!slash)
-        return false;
-    *slash = 0;
-    if ((!is_dir(parent) && mkdir(parent, 0777)) || (!is_dir(dir) && mkdir(dir, 0777)))
+    if (!mkdir_p(dir))
         return false;
     return walk_set(dir, HUB_SAVE_UNLOCK_BACKUP, assets, false);
 }

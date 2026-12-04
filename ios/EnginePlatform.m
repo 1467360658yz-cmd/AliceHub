@@ -51,6 +51,7 @@ void alicehub_ios_gamepad_frame(float x, float y, bool cursor, bool movie, bool 
 }
 
 static void (*background_hook)(SDL_bool);
+static void (*audio_retry_hook)(void);
 static __weak UIWindow *launcher_window;
 static id inactive_observer;
 static id active_observer;
@@ -80,6 +81,7 @@ void alicehub_ios_end_game(void)
         [notifications removeObserver:audio_route_observer];
     inactive_observer = active_observer = audio_interrupt_observer = audio_route_observer = nil;
     background_hook = NULL;
+    audio_retry_hook = NULL;
     alicehub_ios_set_gamepad_callbacks(NULL, NULL, NULL);
     game_window.hidden = YES;
     game_window = nil;
@@ -132,6 +134,11 @@ static void add_quit_button(UIView *view)
 void alicehub_ios_set_background_hook(void (*hook)(SDL_bool))
 {
     background_hook = hook;
+}
+
+void alicehub_ios_set_audio_retry_hook(void (*hook)(void))
+{
+    audio_retry_hook = hook;
 }
 
 static SDL_SysWMinfo window_info(SDL_Window *window)
@@ -272,8 +279,11 @@ void alicehub_ios_prepare_window(SDL_Window *window)
         audio_interrupt_observer = [NSNotificationCenter.defaultCenter addObserverForName:AVAudioSessionInterruptionNotification
             object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *notification) {
                 NSNumber *type = notification.userInfo[AVAudioSessionInterruptionTypeKey];
-                if (type && type.unsignedIntegerValue == AVAudioSessionInterruptionTypeEnded && !background_hook) {
-                    mixer_retry_audio_device();
+                if (type && type.unsignedIntegerValue == AVAudioSessionInterruptionTypeEnded) {
+                    if (audio_retry_hook)
+                        audio_retry_hook();
+                    else if (!background_hook)
+                        mixer_retry_audio_device();
                 }
             }];
     }
@@ -281,9 +291,10 @@ void alicehub_ios_prepare_window(SDL_Window *window)
         audio_route_observer = [NSNotificationCenter.defaultCenter addObserverForName:AVAudioSessionRouteChangeNotification
             object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *notification) {
                 (void)notification;
-                if (!background_hook) {
+                if (audio_retry_hook)
+                    audio_retry_hook();
+                else if (!background_hook)
                     mixer_retry_audio_device();
-                }
             }];
     }
     if (gamepad_attach)

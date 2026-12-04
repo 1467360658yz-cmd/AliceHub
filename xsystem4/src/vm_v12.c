@@ -1930,6 +1930,10 @@ static struct string *replace_regex_string(struct string *s, struct string *patt
 				if (rep_utf[r] == '$' && r + 1 < rep_len) {
 					char nc = rep_utf[r + 1];
 					if (nc == '$') {
+						if (out_len + 4 > out_cap) {
+							out_cap *= 2;
+							out_utf = xrealloc(out_utf, out_cap);
+						}
 						out_utf[out_len++] = '$';
 						r++;
 						continue;

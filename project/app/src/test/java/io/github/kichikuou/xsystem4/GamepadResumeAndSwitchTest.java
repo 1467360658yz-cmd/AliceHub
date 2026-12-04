@@ -102,4 +102,29 @@ public class GamepadResumeAndSwitchTest {
             assertFalse("GamepadEditorActivity switch leaked showText=true", s.getShowText());
         }
     }
+
+    @Test public void releaseActiveInputsClearsVirtualAndPhysicalControllersForNonLegacyGames() {
+        List<String> calls = new ArrayList<>();
+        XSystem4Activity.releaseActiveInputsInternal(
+                false,
+                () -> { calls.add("ctrl"); return Unit.INSTANCE; },
+                () -> { calls.add("virtualView"); return Unit.INSTANCE; },
+                () -> { calls.add("nativeVirtual"); throw new UnsatisfiedLinkError("stub"); },
+                () -> { calls.add("nativeController"); return Unit.INSTANCE; }
+        );
+        assertEquals(
+                java.util.Arrays.asList("ctrl", "virtualView", "nativeVirtual", "nativeController"),
+                calls
+        );
+
+        List<String> legacyCalls = new ArrayList<>();
+        XSystem4Activity.releaseActiveInputsInternal(
+                true,
+                () -> { legacyCalls.add("ctrl"); return Unit.INSTANCE; },
+                () -> { legacyCalls.add("virtualView"); return Unit.INSTANCE; },
+                () -> { legacyCalls.add("nativeVirtual"); return Unit.INSTANCE; },
+                () -> { legacyCalls.add("nativeController"); return Unit.INSTANCE; }
+        );
+        assertEquals(java.util.Arrays.asList("ctrl", "virtualView"), legacyCalls);
+    }
 }

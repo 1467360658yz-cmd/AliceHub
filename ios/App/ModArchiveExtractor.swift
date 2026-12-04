@@ -18,7 +18,7 @@ enum NativeGameImport {
         let excluded = ["android-port", "savedata", "directx"]
         if parts.dropLast().contains(where: { $0.hasPrefix(".") || excluded.contains($0.lowercased()) }) { return true }
         let lower = leaf.lowercased()
-        if (leaf.hasPrefix(".") && lower != ".xsys35rc") || excluded.contains(lower) { return true }
+        if (leaf.hasPrefix(".") && lower != ".xsys35rc" && lower != ".xsys4rc") || excluded.contains(lower) { return true }
         if ["opensavefolder.exe", "resetconfig.exe", "uninstaller.exe"].contains(lower) { return true }
         return ["dll", "lnk", "bat", "cmd", "ps1", "mds"].contains((lower as NSString).pathExtension)
     }

@@ -51,10 +51,10 @@ void commandQP() {
 	/* 変数領域などのデータを一部セーブする。(数値変数部) */
 	struct VarRef point;
 	int num = getCaliValue();
-	getCaliArray(&point);
+	bool ok = getCaliArray(&point);
 	int cnt = getCaliValue();
 	
-	if (num <= 0) {
+	if (num <= 0 || !ok) {
 		sysVar[0] = 255;
 	} else {
 		sysVar[0] = save_savePartial(num - 1, &point, cnt);
@@ -95,10 +95,12 @@ void commandQE(char terminator) {
 	struct VarRef vref;
 	switch (type) {
 	case 0:
-		getCaliArray(&vref);
-		var = vref.var;
-		cnt = getCaliValue();
-		sysVar[0] = save_vars_to_file(fname_utf8, &vref, cnt);
+		{
+			bool ok = getCaliArray(&vref);
+			var = vref.var;
+			cnt = getCaliValue();
+			sysVar[0] = ok ? save_vars_to_file(fname_utf8, &vref, cnt) : SAVE_SAVEERR;
+		}
 		break;
 	case 1:
 		var = getCaliValue();

@@ -407,8 +407,8 @@ final class SaveManager {
     private func safePath(_ name: String) throws -> String? {
         let path = name.replacingOccurrences(of: "\\", with: "/")
         guard !path.hasPrefix("/"), !path.contains("\0") else { throw Failure.unsafePath }
-        let parts = path.split(separator: "/", omittingEmptySubsequences: true)
-        guard !parts.contains(".."), !parts.contains("."), !(parts.first?.contains(":") ?? false) else { throw Failure.unsafePath }
+        let parts = path.split(separator: "/", omittingEmptySubsequences: true).filter { $0 != "." }
+        guard !parts.contains(".."), !(parts.first?.contains(":") ?? false) else { throw Failure.unsafePath }
         guard !parts.isEmpty, !parts.contains(where: { $0.hasPrefix(".") }) else { return nil }
         return parts.joined(separator: "/")
     }
@@ -436,11 +436,12 @@ final class SaveManager {
         try files.createDirectory(at: staging, withIntermediateDirectories: false)
         defer { try? files.removeItem(at: staging) }
         for entry in entries {
-            var name = entry.name.replacingOccurrences(of: "\\", with: "/")
-            if let slash = name.firstIndex(of: "/"), isSaveFolderComponent(String(name[..<slash])) {
-                name.removeSubrange(...slash)
+            let normalizedName = entry.name.replacingOccurrences(of: "\\", with: "/")
+            guard var path = try safePath(normalizedName), !normalizedName.hasSuffix("/") else { continue }
+            if let slash = path.firstIndex(of: "/"), isSaveFolderComponent(String(path[..<slash])) {
+                path.removeSubrange(...slash)
             }
-            guard let path = try safePath(name), !name.hasSuffix("/") else { continue }
+            guard !path.isEmpty else { continue }
             try install(entry, path: path, root: staging)
         }
         try backup()

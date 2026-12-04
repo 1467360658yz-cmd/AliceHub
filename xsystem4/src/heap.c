@@ -108,6 +108,7 @@ static void prune_dead_delegate_entries(struct page *page, int **deferred_envs,
 			page->delegate.cursor--;
 		if (index < page->delegate.end)
 			page->delegate.end--;
+		vm_delegate_on_remove(page, index);
 		if (env >= 0) {
 			if (*nr_deferred == *cap_deferred) {
 				size_t next_cap = *cap_deferred * 2;

@@ -2,7 +2,7 @@ void gr_fill_alpha_overborder(surface_t *dst, int dx, int dy, int dw, int dh, in
 	uint8_t *dp;
 	int x, y;
 	
-	if (dst == NULL) return;
+	if (dst == NULL || dst->alpha == NULL) return;
 	if (!gr_clip_xywh(dst, &dx, &dy, &dw, &dh)) return;
 	
 	dp = GETOFFSET_ALPHA(dst, dx, dy);
@@ -20,7 +20,7 @@ void gr_fill_alpha_underborder(surface_t *dst, int dx, int dy, int dw, int dh, i
 	uint8_t *dp;
 	int x, y;
 
-	if (dst == NULL) return;
+	if (dst == NULL || dst->alpha == NULL) return;
 	if (!gr_clip_xywh(dst, &dx, &dy, &dw, &dh)) return;
 	
 	dp = GETOFFSET_ALPHA(dst, dx, dy);
@@ -38,10 +38,12 @@ void gr_copy_alpha_map_sprite(surface_t *dst, int dx, int dy, surface_t *src, in
 	uint8_t *sp, *dp;
 	int x, y;
 	
+	if (!dst || !dst->alpha || !src || !src->alpha) return;
 	if (!gr_clip(src, &sx, &sy, &sw, &sh, dst, &dx, &dy)) return;
 	
 	sp = GETOFFSET_ALPHA(src, sx, sy);
 	dp = GETOFFSET_ALPHA(dst, dx, dy);
+	if (!sp || !dp) return;
 	
 	if (src == dst) {
 		if (sy <= dy && dy < (sy + sh)) {
@@ -88,10 +90,13 @@ void gr_blend_alpha_wds(surface_t *src1, int sx1, int sy1, surface_t *src2, int 
 	int x, y;
 	uint8_t *sp1, *sp2, *dp, *sa;
 	
+	if (!src1 || !src1->alpha || !src1->sdl_surface || !src2 || !src2->sdl_surface || !dst || !dst->sdl_surface)
+		return;
 	sp1  = GETOFFSET_PIXEL(src1, sx1, sy1);
 	sp2  = GETOFFSET_PIXEL(src2, sx2, sy2);
 	sa   = GETOFFSET_ALPHA(src1, sx1, sy1);
 	dp   = GETOFFSET_PIXEL(dst, dx, dy);
+	if (!sa) return;
 	
 	for (y = 0; y < sh; y++) {
 		uint32_t *yls1 = (uint32_t *)(sp1  + y * src1->sdl_surface->pitch);

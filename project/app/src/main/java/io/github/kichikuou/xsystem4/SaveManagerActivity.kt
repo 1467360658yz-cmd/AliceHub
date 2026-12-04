@@ -849,7 +849,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                                 copyExportFileStatic(appCtx, file, output, asPc, ainPath)
                             }
                         }
-                        val outStream = appCtx.contentResolver.openOutputStream(uri)
+                        val outStream = AppStorage.openTruncatingOutputStream(appCtx.contentResolver, uri)
                             ?: throw IOException("Failed to create target ZIP file")
                         outStream.buffered().use { out ->
                             tmpZip.inputStream().buffered().use { input ->
@@ -957,7 +957,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                             }
                             val sourceFile = staged?.first ?: entry.file
                             try {
-                                appCtx.contentResolver.openOutputStream(newDocUri)?.use { out ->
+                                AppStorage.openTruncatingOutputStream(appCtx.contentResolver, newDocUri)?.use { out ->
                                     sourceFile.inputStream().buffered().use { input ->
                                         input.copyTo(out)
                                     }
@@ -1025,7 +1025,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                     }
                     try {
                         val sourceFile = staged?.first ?: srcFile
-                        appCtx.contentResolver.openOutputStream(destUri)?.use { out ->
+                        AppStorage.openTruncatingOutputStream(appCtx.contentResolver, destUri)?.use { out ->
                             sourceFile.inputStream().buffered().use { input ->
                                 input.copyTo(out)
                             }

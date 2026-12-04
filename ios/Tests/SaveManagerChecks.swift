@@ -351,6 +351,39 @@ struct SaveManagerChecks {
         rejects { _ = try global.paths() }
         rejects { try global.unlock(using: template) }
         check(try Data(contentsOf: outside) == Data("outside".utf8))
+
+        // Standard ZIPs containing "./" path segments are accepted cleanly while traversal/drive paths remain rejected.
+        let dotManager = SaveManager(game: "dot-segments", documents: documents, support: support) { try files.copyItem(at: $0, to: $1) }
+        let dotRestoreZip = root.appendingPathComponent("dot-restore.zip")
+        try SaveZip.write([
+            .init(name: "./", data: Data()),
+            .init(name: "./SaveData/dot_root.asd", data: Data("dot-root".utf8)),
+            .init(name: "SaveData/./sub/dot_sub.asd", data: Data("dot-sub".utf8)),
+            .init(name: "./.DS_Store", data: Data("ignored".utf8)),
+        ], to: dotRestoreZip)
+        try dotManager.restore(dotRestoreZip)
+        check(try String(decoding: Data(contentsOf: dotManager.directory.appendingPathComponent("dot_root.asd")), as: UTF8.self) == "dot-root")
+        check(try String(decoding: Data(contentsOf: dotManager.directory.appendingPathComponent("sub/dot_sub.asd")), as: UTF8.self) == "dot-sub")
+        check(!files.fileExists(atPath: dotManager.directory.appendingPathComponent(".DS_Store").path))
+
+        let dotImportZip = root.appendingPathComponent("dot-import.zip")
+        try SaveZip.write([
+            .init(name: "./direct_dot.asd", data: Data("direct-dot".utf8)),
+            .init(name: "./nested/./inner.sav", data: Data("inner".utf8)),
+        ], to: dotImportZip)
+        try dotManager.importURLs([dotImportZip])
+        check(try String(decoding: Data(contentsOf: dotManager.directory.appendingPathComponent("direct_dot.asd")), as: UTF8.self) == "direct-dot")
+        check(try String(decoding: Data(contentsOf: dotManager.directory.appendingPathComponent("nested/inner.sav")), as: UTF8.self) == "inner")
+
+        let dotEscapeZip = root.appendingPathComponent("dot-escape.zip")
+        try SaveZip.write([.init(name: "./../escape.asd", data: Data("bad".utf8))], to: dotEscapeZip)
+        rejects { try dotManager.restore(dotEscapeZip) }
+        rejects { try dotManager.importURLs([dotEscapeZip]) }
+
+        let dotDriveZip = root.appendingPathComponent("dot-drive.zip")
+        try SaveZip.write([.init(name: "./C:/evil.asd", data: Data("bad".utf8))], to: dotDriveZip)
+        rejects { try dotManager.restore(dotDriveZip) }
+        rejects { try dotManager.importURLs([dotDriveZip]) }
         print("PASS: global unlock and restore with Android bundle, root/nested paths, CSD-only, staged edits and rollback, symlink rejection")
         print("PASS: scoped edit undo; unlock undo across a new nested directory; ZIP restore invalidation and rollback")
         print("PASS: ZIP round-trip/CRC/stored, empty backup, retention, restore replacement/hidden/traversal/corruption/rollback, import merge/discovery, PC conversion/filtering, raw export, duplicate/delete/clear")

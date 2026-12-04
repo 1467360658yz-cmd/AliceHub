@@ -598,8 +598,8 @@ static bool mainex_save(struct page **out)
 		}
 	}
 
-	struct ain_type type = { .data = AIN_INT, .struc = -1 };
-	struct page *page = v12_array_new(&type, nr_ints, false);
+	union vm_value dim = { .i = nr_ints };
+	struct page *page = alloc_array(1, &dim, AIN_ARRAY_INT, -1, false);
 	for (int i = 0; i < nr_ints; i++)
 		page->values[i].i = LittleEndian_getDW(buf, i * 4);
 	free(buf);
@@ -830,8 +830,8 @@ static bool mainex_format_names(struct string *name, struct page **out, int id)
 	if (!v || v->type != EX_TABLE || !v->t)
 		return false;
 	int count = (int)v->t->nr_fields;
-	struct ain_type type = { .data = AIN_STRING, .struc = -1 };
-	struct page *page = v12_array_new(&type, count, false);
+	union vm_value dim = { .i = count };
+	struct page *page = alloc_array(1, &dim, AIN_ARRAY_STRING, -1, false);
 	for (int i = 0; i < count; i++) {
 		int slot = page->values[i].i;
 		free_string(heap[slot].s);

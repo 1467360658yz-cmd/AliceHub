@@ -1050,6 +1050,7 @@ enum SaveSyncFolder {
                 try manager.backup()
             }
             let baseCanonical = saves.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+            var restoredPaths = Set<String>()
             for item in grouped[game] ?? [] {
                 var target = gameDir
                 for part in item.parts {
@@ -1064,7 +1065,11 @@ enum SaveSyncFolder {
                 guard parentCanonical.starts(with: baseCanonical) else { throw SaveSync.Failure.unsafePath }
                 try item.entry.data.write(to: target, options: .atomic)
                 try? files.setAttributes([.modificationDate: item.entry.modified], ofItemAtPath: target.path)
+                restoredPaths.insert(item.parts.joined(separator: "/"))
                 written += 1
+            }
+            if !restoredPaths.isEmpty {
+                SaveSyncFolder.clearConflictsAfterLocalReplace(game: game, paths: restoredPaths, documents: root, support: support)
             }
         }
         return ArchiveSummary(url: nil, fileCount: written, gameCount: grouped.count)

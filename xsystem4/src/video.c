@@ -228,6 +228,29 @@ static struct shader default_shader;
 static GLuint main_surface_fb;
 static GLuint offscreen_draw_fbo;
 static GLuint offscreen_read_fbo;
+#ifdef __SWITCH__
+#define SWITCH_FRAME_FENCE_SLOTS 2
+static GLsync switch_frame_fences[SWITCH_FRAME_FENCE_SLOTS];
+static unsigned switch_frame_fence_slot = 0;
+static size_t switch_deleted_vram_bytes = 0;
+static void switch_release_frame_fences(bool delete_gl)
+{
+	for (unsigned i = 0; i < SWITCH_FRAME_FENCE_SLOTS; i++) {
+		if (delete_gl && switch_frame_fences[i])
+			glDeleteSync(switch_frame_fences[i]);
+		switch_frame_fences[i] = NULL;
+	}
+	switch_frame_fence_slot = 0;
+	switch_deleted_vram_bytes = 0;
+}
+void gfx_switch_drain_deleted_textures(void)
+{
+	if (switch_deleted_vram_bytes > 0 && sdl.gl.context && SDL_GL_GetCurrentContext() == sdl.gl.context) {
+		glFinish();
+		switch_deleted_vram_bytes = 0;
+	}
+}
+#endif
 static GLuint offscreen_draw_tex;
 static GLuint offscreen_read_tex;
 static GLuint pinned_draw_tex;
@@ -1166,6 +1189,8 @@ static int gl_initialize(void)
 	glBindBuffer(GL_ARRAY_BUFFER, sdl.gl.vbo);
 	glBufferData(GL_ARRAY_BUFFER, sizeof(vertex_data), vertex_data, GL_STATIC_DRAW);
 	glGenBuffers(1, &sdl.gl.quad_vbo);
+	glBindBuffer(GL_ARRAY_BUFFER, sdl.gl.quad_vbo);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(struct gfx_vertex) * 4, NULL, GL_DYNAMIC_DRAW);
 
 	glGenBuffers(1, &sdl.gl.rect_ibo);
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, sdl.gl.rect_ibo);
@@ -1437,6 +1462,9 @@ void gfx_fini(void)
 #endif
 #ifdef __ANDROID__
 	android_perf_pacing_fini();
+#endif
+#ifdef __SWITCH__
+	switch_release_frame_fences(true);
 #endif
 	if (offscreen_draw_fbo)
 		glDeleteFramebuffers(1, &offscreen_draw_fbo);
@@ -2024,6 +2052,16 @@ void gfx_swap(void)
 	switch_swap_gen++;
 	if (!switch_cursor_swap_in_progress)
 		switch_last_scene_swap_tick = SDL_GetTicks();
+	/* Bound GPU queue depth to 2 frames so stock 307.2 MHz Switch GPU drains Nouveau BOs. */
+	unsigned fslot = switch_frame_fence_slot;
+	if (switch_frame_fences[fslot]) {
+		glClientWaitSync(switch_frame_fences[fslot], GL_SYNC_FLUSH_COMMANDS_BIT, 500000000ULL);
+		glDeleteSync(switch_frame_fences[fslot]);
+		switch_frame_fences[fslot] = NULL;
+		switch_deleted_vram_bytes = 0;
+	}
+	switch_frame_fences[fslot] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	switch_frame_fence_slot = (fslot + 1u) % SWITCH_FRAME_FENCE_SLOTS;
 #endif
 #ifdef __ANDROID__
 	if (trace_swap)
@@ -2196,6 +2234,9 @@ bool gfx_recover_gl_if_needed(void)
 	sdl.gl.quad_vbo = 0;
 	sdl.gl.rect_ibo = 0;
 	sdl.gl.line_ibo = 0;
+#ifdef __SWITCH__
+	switch_release_frame_fences(false);
+#endif
 	offscreen_draw_fbo = 0;
 	offscreen_read_fbo = 0;
 	offscreen_draw_tex = 0;
@@ -2407,7 +2448,7 @@ void _gfx_render_quadrilateral(struct shader *s, struct texture *t, struct gfx_v
 	}
 
 	glBindBuffer(GL_ARRAY_BUFFER, sdl.gl.quad_vbo);
-	glBufferData(GL_ARRAY_BUFFER, sizeof(buf), buf, GL_DYNAMIC_DRAW);
+	glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(buf), buf);
 
 	mat4 world_transform = GLM_MAT4_IDENTITY_INIT;
 	struct gfx_render_job job = {
@@ -2614,13 +2655,38 @@ void gfx_delete_texture(struct texture *t)
 			pinned_draw_depth = 0;
 			gfx_end_draw_target();
 		}
-		if (offscreen_draw_tex == t->handle)
+		if (offscreen_draw_tex == t->handle) {
+			if (offscreen_draw_fbo) {
+				GLint prev_fb = 0;
+				glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prev_fb);
+				glBindFramebuffer(GL_DRAW_FRAMEBUFFER, offscreen_draw_fbo);
+				glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+				glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)prev_fb);
+			}
 			offscreen_draw_tex = 0;
-		if (offscreen_read_tex == t->handle)
+		}
+		if (offscreen_read_tex == t->handle) {
+			if (offscreen_read_fbo) {
+				GLint prev_fb = 0;
+				glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prev_fb);
+				glBindFramebuffer(GL_READ_FRAMEBUFFER, offscreen_read_fbo);
+				glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+				glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)prev_fb);
+			}
 			offscreen_read_tex = 0;
+		}
 		invalidate_remap_target(t->handle);
 		untrack_live_texture(t->handle);
 		glDeleteTextures(1, &t->handle);
+#ifdef __SWITCH__
+		if (t->w > 0 && t->h > 0) {
+			switch_deleted_vram_bytes += (size_t)t->w * (size_t)t->h * 4u;
+			if (switch_deleted_vram_bytes >= 16u * 1024u * 1024u) {
+				glFlush();
+				switch_deleted_vram_bytes = 0;
+			}
+		}
+#endif
 	}
 	t->handle = 0;
 	t->opaque = false;

@@ -71,7 +71,9 @@ static struct passregister *registers = NULL;
 static int passregister_batch_depth = 0;
 
 static int compare_int(const void *a, const void *b) {
-    return (*(int*)a - *(int*)b);
+    int ia = *(const int*)a;
+    int ib = *(const int*)b;
+    return (ia > ib) - (ia < ib);
 }
 
 static int compare_string(const void *a, const void *b) {

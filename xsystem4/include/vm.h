@@ -153,6 +153,8 @@ _Noreturn void vm_exit(int code);
 _Noreturn void vm_reset(void);
 void vm_request_reset(void);
 bool vm_reset_requested(void);
+void vm_delegate_on_remove(struct page *page, int index);
+void vm_delegate_reset_call_stack(void);
 
 extern bool vm_reset_once;
 

@@ -54,10 +54,10 @@ void commandLP() {
 	/* セーブデータの一部分をロードする。(数値変数部) */
 	struct VarRef point;
 	int num = getCaliValue();
-	getCaliArray(&point);
+	bool ok = getCaliArray(&point);
 	int cnt = getCaliValue();
 	
-	if (num <= 0) {
+	if (num <= 0 || !ok) {
 		sysVar[0] = 255;
 	} else {
 		sysVar[0] = save_loadPartial(num - 1, &point, cnt);

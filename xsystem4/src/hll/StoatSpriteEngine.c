@@ -31,6 +31,7 @@
 #include "queue.h"
 #include "gfx/gfx.h"
 #include "gfx/font.h"
+#include "scene.h"
 #include "sact.h"
 #include "vm/page.h"
 #include "xsystem4.h"
@@ -189,7 +190,23 @@ float StoatSpriteEngine_FPS_Get(void)
 	return gfx_get_frame_rate();
 }
 
-HLL_WARN_UNIMPLEMENTED( , void, StoatSpriteEngine, VIEW_SetOffsetPos, int x, int y);
+static void StoatSpriteEngine_VIEW_SetOffsetPos(int x, int y)
+{
+	gfx_set_view_offset(x, y);
+	scene_dirty();
+}
+
+static bool StoatSpriteEngine_Sound_PrepareFromFile(int ch, struct string *filename)
+{
+	if (!filename || !filename->size)
+		return false;
+	char *path = gamedir_path_icase(filename->text);
+	if (!path)
+		path = gamedir_path(filename->text);
+	int r = wav_prepare_from_file(ch, path);
+	free(path);
+	return !!r;
+}
 
 static bool keep_previous_view = true;
 HLL_QUIET_UNIMPLEMENTED((keep_previous_view = on, true), bool, StoatSpriteEngine, KeepPreviousView_SetMode, bool on);
@@ -769,8 +786,21 @@ static bool StoatSpriteEngine_MultiSprite_UpdateView(void)
 	return true;
 }
 
-//static void StoatSpriteEngine_MultiSprite_Rebuild(void);
-HLL_WARN_UNIMPLEMENTED( , void, StoatSpriteEngine, MultiSprite_Rebuild);
+static void StoatSpriteEngine_MultiSprite_Rebuild(void)
+{
+	for (int i = 0; i < NR_SP_TYPES; i++) {
+		for (int j = 0; j < sp_types[i].nr_sprites; j++) {
+			struct multisprite *ms = sp_types[i].sprites[j];
+			if (!ms)
+				continue;
+			if (ms->type != 5)
+				ms->cg_dirty = true;
+			multisprite_update(ms);
+			sprite_dirty(&ms->sp);
+		}
+	}
+	scene_dirty();
+}
 
 static bool StoatSpriteEngine_MultiSprite_Encode(struct page **data)
 {
@@ -1130,9 +1160,9 @@ HLL_LIBRARY(StoatSpriteEngine,
 	    HLL_EXPORT(Sound_ReverseLR, wav_reverse_LR),
 	    HLL_EXPORT(Sound_GetVolume, wav_get_volume),
 	    HLL_EXPORT(Sound_GetTimeLength, wav_get_time_length),
-	    HLL_TODO_EXPORT(Sound_GetGroupNum, wav_get_group_num),
+	    HLL_EXPORT(Sound_GetGroupNum, wav_get_group_num),
 	    HLL_EXPORT(Sound_GetGroupNumFromDataNum, wav_get_group_num_from_data_num),
-	    HLL_TODO_EXPORT(Sound_PrepareFromFile, wav_prepare_from_file),
+	    HLL_EXPORT(Sound_PrepareFromFile, StoatSpriteEngine_Sound_PrepareFromFile),
 	    HLL_EXPORT(System_GetDate, get_date),
 	    HLL_EXPORT(System_GetTime, get_time),
 	    HLL_TODO_EXPORT(CG_RotateRGB, SACT2_CG_RotateRGB),

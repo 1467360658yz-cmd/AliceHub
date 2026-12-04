@@ -149,8 +149,10 @@ void parts_flat_layer_state_free(struct flat_layer_state *s)
 
 #ifdef __SWITCH__
 #define PARTS_FLAT_IDLE_CACHE_MAX 16
+#define PARTS_FLAT_IDLE_VRAM_DEFAULT (32u * 1024u * 1024u)
 #else
 #define PARTS_FLAT_IDLE_CACHE_MAX 64
+#define PARTS_FLAT_IDLE_VRAM_DEFAULT SIZE_MAX
 #endif
 
 #define EMITTER_SPAWN_CACHE_SIZE 128
@@ -209,6 +211,31 @@ static struct parts_flat_asset *flat_asset_head = NULL;
 static struct parts_flat_asset *flat_asset_tail = NULL;
 static int flat_asset_idle_count = 0;
 static int flat_asset_idle_max = PARTS_FLAT_IDLE_CACHE_MAX;
+static size_t flat_asset_idle_vram_bytes = 0;
+static size_t flat_asset_idle_vram_budget = PARTS_FLAT_IDLE_VRAM_DEFAULT;
+
+static size_t flat_asset_compute_vram_bytes(const struct parts_flat_asset *a)
+{
+	if (!a)
+		return 0;
+	size_t total = 0;
+	if (a->talt_atlases) {
+		for (size_t i = 0; i < a->nr_talt_atlases; i++) {
+			if (a->talt_atlases[i].handle && a->talt_atlases[i].w > 0 && a->talt_atlases[i].h > 0)
+				total += (size_t)a->talt_atlases[i].w * (size_t)a->talt_atlases[i].h * 4u;
+		}
+	}
+	if (a->base_textures) {
+		for (size_t i = 0; i < a->nr_libraries; i++) {
+			if ((!a->base_atlas_idx || a->base_atlas_idx[i] < 0) &&
+					a->base_textures[i].handle &&
+					a->base_textures[i].w > 0 && a->base_textures[i].h > 0) {
+				total += (size_t)a->base_textures[i].w * (size_t)a->base_textures[i].h * 4u;
+			}
+		}
+	}
+	return total;
+}
 
 static void flat_asset_unlink(struct parts_flat_asset *a)
 {
@@ -255,6 +282,10 @@ static void parts_flat_on_gl_reset(void *user)
 		if (a->ref == 0 && any_remap_failed) {
 			flat_asset_unlink(a);
 			flat_asset_idle_count--;
+			if (flat_asset_idle_vram_bytes >= a->vram_bytes)
+				flat_asset_idle_vram_bytes -= a->vram_bytes;
+			else
+				flat_asset_idle_vram_bytes = 0;
 			flat_asset_destroy(a);
 		}
 		a = next;
@@ -309,24 +340,36 @@ static void flat_asset_destroy(struct parts_flat_asset *a)
 	free(a);
 }
 
-static void flat_asset_evict_idle(int max_idle)
+static void flat_asset_evict_idle(int max_idle, size_t max_vram_bytes)
 {
+	bool evicted = false;
 	struct parts_flat_asset *a = flat_asset_tail;
-	while (a && flat_asset_idle_count > max_idle) {
+	while (a && (flat_asset_idle_count > max_idle || flat_asset_idle_vram_bytes > max_vram_bytes)) {
 		struct parts_flat_asset *prev = a->prev;
 		if (a->ref == 0) {
 			flat_asset_unlink(a);
 			flat_asset_idle_count--;
+			if (flat_asset_idle_vram_bytes >= a->vram_bytes)
+				flat_asset_idle_vram_bytes -= a->vram_bytes;
+			else
+				flat_asset_idle_vram_bytes = 0;
 			flat_asset_destroy(a);
+			evicted = true;
 		}
 		a = prev;
 	}
+#ifdef __SWITCH__
+	if (evicted)
+		emitter_spawn_cache_free_all();
+#else
+	(void)evicted;
+#endif
 }
 
 void parts_flat_cache_clear(void)
 {
 	emitter_spawn_cache_free_all();
-	flat_asset_evict_idle(0);
+	flat_asset_evict_idle(0, 0);
 }
 
 void parts_flat_set_idle_limit(int max_idle)
@@ -334,7 +377,13 @@ void parts_flat_set_idle_limit(int max_idle)
 	if (max_idle < 0)
 		max_idle = 0;
 	flat_asset_idle_max = max_idle;
-	flat_asset_evict_idle(flat_asset_idle_max);
+	flat_asset_evict_idle(flat_asset_idle_max, flat_asset_idle_vram_budget);
+}
+
+void parts_flat_set_idle_vram_budget(size_t max_bytes)
+{
+	flat_asset_idle_vram_budget = max_bytes;
+	flat_asset_evict_idle(flat_asset_idle_max, flat_asset_idle_vram_budget);
 }
 
 static void flat_asset_unref(struct parts_flat_asset *a)
@@ -345,7 +394,8 @@ static void flat_asset_unref(struct parts_flat_asset *a)
 	a->ref--;
 	if (a->ref == 0) {
 		flat_asset_idle_count++;
-		flat_asset_evict_idle(flat_asset_idle_max);
+		flat_asset_idle_vram_bytes += a->vram_bytes;
+		flat_asset_evict_idle(flat_asset_idle_max, flat_asset_idle_vram_budget);
 	}
 }
 
@@ -909,6 +959,7 @@ static struct parts_flat_asset *flat_asset_load(struct string *filename)
 		lib->cg.size = 0;
 	}
 	parts_flat_load_atlases(a, nr_libl);
+	a->vram_bytes = flat_asset_compute_vram_bytes(a);
 	flat_build_lib_index_cache(a);
 	for (size_t i = 0; i < fl->nr_libraries; i++) {
 		if (fl->libraries[i].type == FLAT_LIB_STOP_MOTION)
@@ -956,8 +1007,13 @@ static struct parts_flat_asset *flat_asset_acquire(struct string *filename)
 	size_t len = (size_t)filename->size;
 	for (struct parts_flat_asset *a = flat_asset_head; a; a = a->next) {
 		if (a->name_len == len && memcmp(a->name, filename->text, len) == 0) {
-			if (a->ref == 0)
+			if (a->ref == 0) {
 				flat_asset_idle_count--;
+				if (flat_asset_idle_vram_bytes >= a->vram_bytes)
+					flat_asset_idle_vram_bytes -= a->vram_bytes;
+				else
+					flat_asset_idle_vram_bytes = 0;
+			}
 			a->ref++;
 			if (a != flat_asset_head) {
 				flat_asset_unlink(a);
@@ -1113,11 +1169,16 @@ bool parts_flat_update(struct parts_flat *f, int passed_time)
 	f->elapsed += passed_time * (double)f->fps_rate;
 	// Negative rates in v12 advance one frame per update, rather than reversing.
 	double frames = f->elapsed * f->flat->hdr.fps / 1000.0;
-	int delta = f->fps_rate < 0 ? 1 : (int)min(frames, 120.0);
+#ifdef __SWITCH__
+	const double max_catchup = 12.0;
+#else
+	const double max_catchup = 120.0;
+#endif
+	int delta = f->fps_rate < 0 ? 1 : (int)min(frames, max_catchup);
 	if (!delta)
 		return false;
 	f->elapsed = f->fps_rate < 0 ? 0 : f->elapsed - (double)delta * 1000.0 / f->flat->hdr.fps;
-	if (frames > 120.0)
+	if (frames > max_catchup)
 		f->elapsed = 0;
 
 	bool any_changed = false;
@@ -1966,8 +2027,10 @@ bool PE_IsPartsFlatEnd(int parts_no, int state)
 	if (!parts_state_valid(--state))
 		return false;
 
-	struct parts *parts = parts_get(parts_no);
-	struct parts_flat *f = parts_get_flat(parts, state);
+	struct parts *parts = parts_try_get(parts_no);
+	if (!parts || parts->states[state].type != PARTS_FLAT)
+		return true;
+	struct parts_flat *f = &parts->states[state].flat;
 	if (!f->flat || !f->root_state)
 		return true;
 	// Ixseal waits for the opening segment of its location banner to finish
@@ -1982,8 +2045,10 @@ int PE_GetPartsFlatCurrentFrameNumber(int parts_no, int state)
 	if (!parts_state_valid(--state))
 		return 0;
 
-	struct parts *parts = parts_get(parts_no);
-	struct parts_flat *f = parts_get_flat(parts, state);
+	struct parts *parts = parts_try_get(parts_no);
+	if (!parts || parts->states[state].type != PARTS_FLAT)
+		return 0;
+	struct parts_flat *f = &parts->states[state].flat;
 	if (!f->flat || !f->root_state)
 		return 0;
 	return f->root_state->current_frame + f->pending_seek_delta;
@@ -2113,8 +2178,10 @@ int PE_GetPartsFlatEndFrame(int parts_no, int state)
 	if (!parts_state_valid(--state))
 		return 0;
 
-	struct parts *parts = parts_get(parts_no);
-	struct parts_flat *f = parts_get_flat(parts, state);
+	struct parts *parts = parts_try_get(parts_no);
+	if (!parts || parts->states[state].type != PARTS_FLAT)
+		return -1;
+	struct parts_flat *f = &parts->states[state].flat;
 	return f->flat ? f->end_frame : -1;
 }
 
@@ -2127,13 +2194,19 @@ void PE_SetFlatFPSRate(int parts_no, float rate, int state)
 float PE_GetFlatFPSRate(int parts_no, int state)
 {
 	if (!parts_state_valid(--state)) return 1.0f;
-	return parts_get_flat(parts_get(parts_no), state)->fps_rate;
+	struct parts *parts = parts_try_get(parts_no);
+	if (!parts || parts->states[state].type != PARTS_FLAT)
+		return 1.0f;
+	return parts->states[state].flat.fps_rate;
 }
 
 int PE_GetFlatFPS(int parts_no, int state)
 {
 	if (!parts_state_valid(--state)) return 0;
-	struct parts_flat *flat = parts_get_flat(parts_get(parts_no), state);
+	struct parts *parts = parts_try_get(parts_no);
+	if (!parts || parts->states[state].type != PARTS_FLAT)
+		return 0;
+	struct parts_flat *flat = &parts->states[state].flat;
 	return flat->flat ? flat->flat->hdr.fps : 0;
 }
 

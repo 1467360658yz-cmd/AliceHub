@@ -47,7 +47,8 @@ static void GetAtArray(void) { /* 0 */
 	int cnt      = getCaliValue();
 	int type     = getCaliValue();
 	vmvar_t *vResult = getCaliVariable();
-	int i, j;
+	int i;
+	uint32_t j;
 
 	TRACE("ShArray.GetAtArray %p,%d,%d,%p:", vAry, cnt, type, vResult);
 	
@@ -56,9 +57,11 @@ static void GetAtArray(void) { /* 0 */
 		switch(type) {
 		case 1:
 			j += *vAry;
+			if (j > 65535) j = 65535;
 			break;
 		case 2:
-			j *= *vAry;
+			j *= (uint32_t)(*vAry);
+			if (j > 65535) j = 65535;
 			break;
 		case 3:
 			j &= *vAry;
@@ -148,11 +151,11 @@ static void MulAtArray(void) { /* 3 */
 	TRACE("ShArray.MulAtArray %p,%p,%d:", vAry1, vAry2, cnt);
 	
 	for (i = 0; i < cnt; i++) {
-		int result = (*vAry1) * (*vAry2);
+		uint32_t result = (uint32_t)(*vAry1) * (uint32_t)(*vAry2);
 		if (result > 65535) {
 			*vAry1 = 65535;
 		} else {
-			*vAry1 = result;
+			*vAry1 = (vmvar_t)result;
 		}
 		vAry1++; vAry2++;
 	}

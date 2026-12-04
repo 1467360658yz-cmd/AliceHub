@@ -56,7 +56,10 @@ typedef struct agsurface surface_t;
 
 // for surface_t
 #define GETOFFSET_PIXEL(suf, x, y) PIXEL_AT((suf)->sdl_surface, x, y)
-#define GETOFFSET_ALPHA(suf, x, y) ((suf)->alpha + (y) * (suf)->width + (x))
+static inline uint8_t *ags_getoffset_alpha(const surface_t *suf, int x, int y) {
+	return (suf && suf->alpha) ? (suf->alpha + (size_t)y * (size_t)suf->width + (size_t)x) : NULL;
+}
+#define GETOFFSET_ALPHA(suf, x, y) ags_getoffset_alpha((suf), (x), (y))
 // for SDL_surface
 #define PIXEL_AT(suf, x, y) ((suf)->pixels + (y) * (suf)->pitch + (x) * sdl_SurfaceBytesPerPixel(suf))
 #define ALPHA_AT(suf, x, y) (PIXEL_AT(suf, x, y) + (SDL_BYTEORDER == SDL_LIL_ENDIAN ? 3 : 0))

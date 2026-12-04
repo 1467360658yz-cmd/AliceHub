@@ -109,10 +109,23 @@ void spev_remove_teventlistener(sprite_t *sp) {
 	sact.teventlisteners = slist_remove(sact.teventlisteners, sp);
 }
 
+static void (*prev_main_callback)(void) = NULL;
+
+void spev_set_prev_callback(void (*cb)(void)) {
+	prev_main_callback = cb;
+}
+
+void (*spev_get_prev_callback(void))(void) {
+	return prev_main_callback;
+}
+
 /*
   system35のメインループからで呼ばれるコールバック
 */
 void spev_main() {
+	if (prev_main_callback)
+		prev_main_callback();
+
 	agsevent_t e;
 	
 	e.type = AGSEVENT_TIMER;

@@ -795,6 +795,7 @@ struct font_metrics {
 	bool strikeout;
 	int space;
 	SDL_Color color;
+	char name[128];
 };
 
 // current font state
@@ -893,6 +894,7 @@ int gfx_get_font_size(void)
 bool gfx_set_font_face(enum font_face face)
 {
 	font_metrics.face = face;
+	font_metrics.name[0] = '\0';
 	return true;
 }
 
@@ -964,11 +966,14 @@ void gfx_set_font_name(const char *name)
 	static const char gbk_gothic_name[] = { 0xba, 0xda, 0xcc, 0xe5, 0 };
 	static const char gbk_ms_mincho_name[] = { 0xa3, 0xcd, 0xa3, 0xd3, 0x20, 0xc3, 0xf7, 0xb3, 0xaf, 0 };
 	static const char gbk_ms_gothic_name[] = { 0xa3, 0xcd, 0xa3, 0xd3, 0x20, 0xa5, 0xb4, 0xa5, 0xb7, 0xa5, 0xc3, 0xa5, 0xaf, 0 };
+	if (!name)
+		return;
 	if (!strcmp(name, mincho_name)
 			|| !strcasecmp(name, "MS Mincho")
 			|| !strcasecmp(name, "MS PMincho")
 			|| (sys4_text_is_gbk && (!strcmp(name, gbk_mincho_name) || !strcmp(name, gbk_ms_mincho_name)))) {
 		font_metrics.face = FONT_MINCHO;
+		snprintf(font_metrics.name, sizeof(font_metrics.name), "%s", name);
 	} else if (!strcmp(name, gothic_name)
 			|| !strcasecmp(name, "MS Gothic")
 			|| !strcasecmp(name, "MS PGothic")
@@ -977,7 +982,21 @@ void gfx_set_font_name(const char *name)
 			|| !strcasecmp(name, "Meiryo")
 			|| (sys4_text_is_gbk && (!strcmp(name, gbk_gothic_name) || !strcmp(name, gbk_ms_gothic_name)))) {
 		font_metrics.face = FONT_GOTHIC;
+		snprintf(font_metrics.name, sizeof(font_metrics.name), "%s", name);
 	} else {
 		WARNING("Unhandled font name: \"%s\"", display_sjis0(name));
 	}
+}
+
+const char *gfx_get_font_name(void)
+{
+	static const char mincho_name[] = { 0x82, 0x6c, 0x82, 0x72, 0x20, 0x96, 0xbe, 0x92, 0xa9, 0 };
+	static const char gothic_name[] = { 0x82, 0x6c, 0x82, 0x72, 0x20, 0x83, 0x53, 0x83, 0x56, 0x83, 0x62, 0x83, 0x4e, 0 };
+	static const char gbk_ms_mincho_name[] = { 0xa3, 0xcd, 0xa3, 0xd3, 0x20, 0xc3, 0xf7, 0xb3, 0xaf, 0 };
+	static const char gbk_ms_gothic_name[] = { 0xa3, 0xcd, 0xa3, 0xd3, 0x20, 0xa5, 0xb4, 0xa5, 0xb7, 0xa5, 0xc3, 0xa5, 0xaf, 0 };
+	if (font_metrics.name[0])
+		return font_metrics.name;
+	if (font_metrics.face == FONT_MINCHO)
+		return sys4_text_is_gbk ? gbk_ms_mincho_name : mincho_name;
+	return sys4_text_is_gbk ? gbk_ms_gothic_name : gothic_name;
 }

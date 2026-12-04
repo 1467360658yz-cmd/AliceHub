@@ -453,7 +453,10 @@ int chr_loader_get_status(int id, int type)
 
 int chr_loader_get_blob_handle(int id, int index)
 {
-	if (index < 0 || index > 4 || !chr_get_header(id))
+	struct chr_file *file = chr_get_header(id);
+	if (index < 0 || index > 4 || !file)
+		return 0;
+	if (index == 3 && is_enemy(file->data))
 		return 0;
 	return (id << 3) + index + 1;
 }
@@ -477,6 +480,8 @@ void *chr_loader_get_blob(int blob_handle, size_t *size)
 		if (index == 4) {
 			ofs_ofs = 36;
 			size_ofs = 40;
+		} else if (index == 3) {
+			return NULL;
 		} else {
 			ofs_ofs = 12 + index * 4;
 			size_ofs = 24 + index * 4;
@@ -596,18 +601,26 @@ static bool ChrLoader_LoadWavFile(int sound_channel, int id)
 
 static bool ChrLoader_LoadSentence(int id, int type, struct string **msg)
 {
+	if (!msg)
+		return false;
 	struct string *s = chr_loader_get_string(id, type);
 	if (!s)
 		return false;
+	if (*msg)
+		free_string(*msg);
 	*msg = s;
 	return true;
 }
 
 static bool ChrLoader_GetName(int id, struct string **name)
 {
+	if (!name)
+		return false;
 	struct string *s = chr_loader_get_name(id);
 	if (!s)
 		return false;
+	if (*name)
+		free_string(*name);
 	*name = s;
 	return true;
 }

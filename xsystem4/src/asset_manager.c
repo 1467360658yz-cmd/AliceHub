@@ -2393,7 +2393,12 @@ static bool is_valid_fnl_file(const char *path)
 }
 
 #define BASE_CG_CACHE_SLOTS 6
-#define BASE_CG_CACHE_MAX_BYTES (24u * 1024u * 1024u)
+#ifdef __SWITCH__
+#define BASE_CG_CACHE_DEFAULT_MAX_BYTES (8u * 1024u * 1024u)
+#else
+#define BASE_CG_CACHE_DEFAULT_MAX_BYTES (24u * 1024u * 1024u)
+#endif
+static size_t base_cg_cache_max_bytes = BASE_CG_CACHE_DEFAULT_MAX_BYTES;
 
 struct base_cg_cache_entry {
 	struct archive *src_ar;
@@ -2431,6 +2436,33 @@ static void base_cg_cache_clear_locked(void)
 	for (int i = 0; i < BASE_CG_CACHE_SLOTS; i++)
 		base_cg_cache_evict_slot(i);
 	base_cg_cache_bytes = 0;
+}
+
+void asset_cg_clear_base_cache(void)
+{
+	asset_cg_archive_lock(ASSET_CG);
+	base_cg_cache_clear_locked();
+	asset_cg_archive_unlock(ASSET_CG);
+}
+
+void asset_cg_set_base_cache_budget(size_t max_bytes)
+{
+	asset_cg_archive_lock(ASSET_CG);
+	base_cg_cache_max_bytes = max_bytes;
+	while (base_cg_cache_bytes > base_cg_cache_max_bytes) {
+		int ev = -1;
+		uint64_t ev_lru = UINT64_MAX;
+		for (int i = 0; i < BASE_CG_CACHE_SLOTS; i++) {
+			if (base_cg_cache[i].cg && base_cg_cache[i].lru < ev_lru) {
+				ev_lru = base_cg_cache[i].lru;
+				ev = i;
+			}
+		}
+		if (ev < 0)
+			break;
+		base_cg_cache_evict_slot(ev);
+	}
+	asset_cg_archive_unlock(ASSET_CG);
 }
 
 static struct cg *cg_clone_pixels(const struct cg *src)
@@ -2482,7 +2514,8 @@ static void base_cg_cache_insert(struct archive *src_ar, bool by_id, int id, con
 	if (w > SIZE_MAX / 4u / h)
 		return;
 	size_t nbytes = w * h * 4u;
-	if (nbytes > BASE_CG_CACHE_MAX_BYTES / 2u)
+	size_t max_bytes = base_cg_cache_max_bytes;
+	if (max_bytes == 0 || nbytes > max_bytes / 2u)
 		return;
 	struct cg *stored = cg_clone_pixels(cg);
 	if (!stored)
@@ -2518,7 +2551,7 @@ static void base_cg_cache_insert(struct archive *src_ar, bool by_id, int id, con
 			victim = i;
 		}
 	}
-	while (base_cg_cache_bytes + nbytes > BASE_CG_CACHE_MAX_BYTES) {
+	while (base_cg_cache_bytes + nbytes > base_cg_cache_max_bytes) {
 		int ev = -1;
 		uint64_t ev_lru = UINT64_MAX;
 		for (int i = 0; i < BASE_CG_CACHE_SLOTS; i++) {

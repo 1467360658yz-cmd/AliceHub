@@ -471,11 +471,15 @@ void commandZZ14() {
 
 void commandZG() {
 	/* ＣＧのロードした回数をリンク番号毎に配列に書き込む配列を設定 */
-	vmvar_t *var = getCaliVariable();
+	struct VarRef vref;
+	if (getCaliArray(&vref)) {
+		cg_loadCountVar = vref;
+		cg_loadCountVar_valid = true;
+	} else {
+		cg_loadCountVar_valid = false;
+	}
 	
-	cg_loadCountVar = var;
-	
-	TRACE("ZG %p:",var);
+	TRACE("ZG %d:%d:", vref.page, vref.index);
 }
 
 void commandZI() { /* T2 */

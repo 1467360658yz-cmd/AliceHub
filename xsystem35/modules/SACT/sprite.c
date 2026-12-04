@@ -88,7 +88,10 @@ void sp_init(void) {
 	// mouse/key event handler
 	nact->ags.eventcb = spev_callback;
 
-	// main callback
+	// main callback (chain previous nact->callback so mus_update / quit handling keep running)
+	if (nact->callback != spev_main) {
+		spev_set_prev_callback(nact->callback);
+	}
 	nact->callback = spev_main;
 
 	// Allocate sprites lazily so sparse high sprite IDs (e.g. 50000) work cheaply.
@@ -120,6 +123,16 @@ void sp_reset(void) {
 	sact.movelist = NULL;
 	slist_free(sact.eventlisteners);
 	sact.eventlisteners = NULL;
+	slist_free(sact.teventlisteners);
+	sact.teventlisteners = NULL;
+	slist_free(sact.teventremovelist);
+	sact.teventremovelist = NULL;
+	sact.draggedsp = NULL;
+	sact.dropped = false;
+	if (nact->callback == spev_main && spev_get_prev_callback()) {
+		nact->callback = spev_get_prev_callback();
+	}
+	spev_set_prev_callback(NULL);
 }
 
 /**
@@ -279,9 +292,12 @@ void sp_free(int no) {
 		return;
 	}
 
-	// 移動開始していない場合はリストから削除
-	if (!sp->move.moving) {
-		sact.movelist = slist_remove(sact.movelist, sp);
+	// 移動リスト・タイマイベント・ドラッグ状態から確実に外す
+	sact.movelist = slist_remove(sact.movelist, sp);
+	spev_remove_teventlistener(sp);
+	if (sact.draggedsp == sp) {
+		sact.draggedsp = NULL;
+		sact.dropped = false;
 	}
 	
 	// CGオブジェクトの削除

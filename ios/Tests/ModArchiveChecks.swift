@@ -10,12 +10,16 @@ struct ModArchiveChecks {
         var total: Int64 = 0
         let count = try ModArchiveExtractor.extract(file: root.appendingPathComponent("names.zip"), to: output,
             shouldSkip: { $0 == "custom.txt" }, progress: { total = $0; _ = $1 })
-        precondition(count == 4)
+        precondition(count == 5)
         print("Extracted names:", try files.contentsOfDirectory(atPath: output.path))
-        for name in ["中文游戏.txt", "ソフト.txt", ".xsys35rc", "empty.txt"] {
+        for name in ["中文游戏.txt", "ソフト.txt", ".xsys35rc", ".xsys4rc", "empty.txt"] {
             precondition(files.fileExists(atPath: output.appendingPathComponent(name).path), name)
         }
-        precondition(total == 3)
+        precondition(total == 4)
+        precondition(!NativeGameImport.skip(".xsys4rc"))
+        precondition(!NativeGameImport.skip("Game/.XSYS4RC"))
+        precondition(!NativeGameImport.skip(".xsys35rc"))
+        precondition(NativeGameImport.skip(".DS_Store"))
         precondition(!files.fileExists(atPath: output.appendingPathComponent("SaveData").path))
         precondition(ModArchiveExtractor.decodeEntryPath(Data("愴崙儔儞僗_Sys.ASD".utf8)) == "戦国ランス_Sys.ASD")
         let emptyCount = try ModArchiveExtractor.extract(file: root.appendingPathComponent("empty.zip"), to: output)

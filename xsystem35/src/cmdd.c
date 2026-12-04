@@ -72,22 +72,24 @@ void commandDR() {
 
 void commandDF() {
 	struct VarRef data_var;
-	getCaliArray(&data_var);
+	bool ok = getCaliArray(&data_var);
 	int cnt  = getCaliValue();
 	int data = getCaliValue();
 	
 	TRACE("DF %d,%d,%d:", data_var.var, cnt, data);
 
-	if (cnt <= 0)
+	if (!ok || cnt <= 0)
 		return;
 	if (data_var.page) {
 		int maxlen = v_sliceSize(&data_var);
+		if (maxlen <= 0)
+			return;
 		if (cnt > maxlen) {
 			WARNING("%03d:%05x: count exceeds array boundary (%d > %d)", sl_getPage(), sl_getIndex(), cnt, maxlen);
 			cnt = maxlen;
 		}
 	} else {
-		int maxlen = SYSVAR_MAX - data_var.var;
+		int maxlen = SYSVAR_MAX - data_var.index;
 		if (maxlen <= 0)
 			return;
 		if (cnt > maxlen)

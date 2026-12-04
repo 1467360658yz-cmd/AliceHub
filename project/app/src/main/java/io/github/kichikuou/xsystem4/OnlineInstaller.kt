@@ -1820,17 +1820,122 @@ object OnlineInstaller {
         null
     }
 
+    private class ReinstallExclusionPolicy(
+        private val trackedModPathsLower: Set<String>,
+        private val backedUpVanillaTargetsLower: Set<String>,
+        val backedUpFiles: Map<String, File>,
+        private val dropUnbackedUpAsraTestIni: Boolean
+    ) {
+        fun isExcludedFile(relPath: String, fileName: String): Boolean {
+            val lowerName = fileName.lowercase(Locale.ROOT)
+            val relLower = relPath.lowercase(Locale.ROOT)
+            if (relLower == ONLINE_INSTALL_SOURCE_FILE.lowercase(Locale.ROOT) ||
+                relLower == BASE_STAGING_IDENTITY_FILE.lowercase(Locale.ROOT) ||
+                relLower == InstalledModInfo.META_FILE_NAME.lowercase(Locale.ROOT) ||
+                relLower == "${InstalledModInfo.META_FILE_NAME}.tmp".lowercase(Locale.ROOT) ||
+                relLower == ".mod_installed_files.txt" ||
+                relLower == ".mod_installed_files.txt.tmp" ||
+                relLower == Item.NON_VANILLA_BASELINE_MARKER.lowercase(Locale.ROOT) ||
+                relLower == "${Item.NON_VANILLA_BASELINE_MARKER}.tmp".lowercase(Locale.ROOT)
+            ) {
+                return true
+            }
+            if (lowerName.endsWith(".vanilla.bak") ||
+                lowerName.endsWith(".vanilla.bak.tmp") ||
+                (lowerName.startsWith(".mod_apply_") && lowerName.endsWith(".tmp"))
+            ) {
+                return true
+            }
+            if (dropUnbackedUpAsraTestIni && relLower == "asratest.ini") {
+                return true
+            }
+            return relLower in trackedModPathsLower || relLower in backedUpVanillaTargetsLower
+        }
+    }
+
+    private fun buildReinstallExclusionPolicy(dst: File): ReinstallExclusionPolicy {
+        val trackedModPathsLower = HashSet<String>()
+        val backedUpVanillaTargetsLower = HashSet<String>()
+        val backedUpFiles = LinkedHashMap<String, File>()
+        val manifestFile = File(dst, ".mod_installed_files.txt")
+        if (manifestFile.isFile) {
+            runCatching {
+                for (line in manifestFile.readLines()) {
+                    val rel = line.trim().replace('\\', '/')
+                    if (rel.isNotEmpty() && !rel.startsWith("/") && !rel.contains("..")) {
+                        trackedModPathsLower.add(rel.lowercase(Locale.ROOT))
+                    }
+                }
+            }
+        }
+        var hasVanillaBackup = false
+        for (f in dst.walkTopDown()) {
+            if (!f.isFile || !f.name.endsWith(".vanilla.bak")) continue
+            hasVanillaBackup = true
+            val relBak = f.relativeTo(dst).path.replace('\\', '/')
+            val origRel = relBak.removeSuffix(".vanilla.bak")
+            if (origRel.isNotEmpty()) {
+                backedUpVanillaTargetsLower.add(origRel.lowercase(Locale.ROOT))
+                backedUpFiles[origRel] = f
+            }
+        }
+        val hasModMetadata = File(dst, InstalledModInfo.META_FILE_NAME).isFile ||
+            manifestFile.isFile ||
+            File(dst, Item.NON_VANILLA_BASELINE_MARKER).isFile ||
+            hasVanillaBackup
+        val hasAsraTestBackup = dst.listFiles()?.any {
+            it.isFile && it.name.equals("AsraTest.ini.vanilla.bak", ignoreCase = true)
+        } == true
+        return ReinstallExclusionPolicy(
+            trackedModPathsLower = trackedModPathsLower,
+            backedUpVanillaTargetsLower = backedUpVanillaTargetsLower,
+            backedUpFiles = backedUpFiles,
+            dropUnbackedUpAsraTestIni = hasModMetadata && !hasAsraTestBackup
+        )
+    }
+
+    private fun ensureDirTracked(dir: File, copied: MutableList<File>): Boolean {
+        if (dir.isDirectory) return true
+        if (dir.exists()) return false
+        var topMissing: File? = null
+        var cur: File? = dir
+        while (cur != null && !cur.exists()) {
+            topMissing = cur
+            cur = cur.parentFile
+        }
+        if (cur == null || !cur.isDirectory || topMissing == null) return false
+        if (!dir.mkdirs() && !dir.isDirectory) return false
+        copied.add(topMissing)
+        return true
+    }
+
     /**
-     * Replaces [dst] with [staging], carrying over files only [dst] has (saves, settings).
+     * Replaces [dst] with [staging], carrying over files only [dst] has (saves, settings,
+     * standalone overlays) while excluding tracked MOD files, MOD metadata/temp/backup files,
+     * and un-backed-up `AsraTest.ini` when MOD metadata was present.
      * [dst] stays untouched until the complete new tree is ready, then the two are swapped by
      * renames; a failure at any point leaves the previous installation playable.
      */
     internal fun replaceKeepingUserFiles(staging: File, dst: File) {
         val copied = ArrayList<File>()
         val backup = File(dst.parentFile, REINSTALL_BACKUP_PREFIX + dst.name)
+        val exclusion = buildReinstallExclusionPolicy(dst)
         try {
-            if (!copyMissingInto(dst, staging, copied)) {
+            if (!copyMissingInto(dst, staging, copied, exclusion)) {
                 throw IOException("Failed to carry existing files into $staging")
+            }
+            // Restore backed-up user files that are not part of the fresh vanilla download.
+            for ((origRel, bakFile) in exclusion.backedUpFiles) {
+                val target = File(staging, origRel)
+                if (target.exists()) continue
+                val parent = target.parentFile
+                if (parent != null && !ensureDirTracked(parent, copied)) {
+                    throw IOException("Failed to create parent dir for restored backup: $target")
+                }
+                copied.add(target)
+                if (!copyRecursivelyVerified(bakFile, target)) {
+                    throw IOException("Failed to restore backed-up user file: $origRel")
+                }
             }
             if (backup.exists() && !backup.deleteRecursively()) {
                 throw IOException("Cannot clear stale reinstall backup: $backup")
@@ -1851,20 +1956,45 @@ object OnlineInstaller {
         backup.deleteRecursively()
     }
 
-    /** Copies entries of [src] that [dst] lacks into [dst], recording each created top entry. */
-    private fun copyMissingInto(src: File, dst: File, copied: MutableList<File>): Boolean {
+    /** Copies non-excluded entries of [src] that [dst] lacks into [dst], recording created paths. */
+    private fun copyMissingInto(
+        src: File,
+        dst: File,
+        copied: MutableList<File>,
+        exclusion: ReinstallExclusionPolicy,
+        relPrefix: String = "",
+        createDstOnDemand: Boolean = false
+    ): Boolean {
         val children = src.listFiles() ?: return false
+        var anyExcluded = false
         for (child in children) {
-            if (child.name == ONLINE_INSTALL_SOURCE_FILE) continue
+            val childRel = if (relPrefix.isEmpty()) child.name else "$relPrefix/${child.name}"
             val target = File(dst, child.name)
-            if (target.exists()) {
-                if (child.isDirectory && target.isDirectory && !copyMissingInto(child, target, copied)) {
+            if (child.isDirectory) {
+                if (target.exists()) {
+                    if (target.isDirectory &&
+                        !copyMissingInto(child, target, copied, exclusion, childRel, createDstOnDemand = false)
+                    ) {
+                        return false
+                    }
+                    continue
+                }
+                if (!copyMissingInto(child, target, copied, exclusion, childRel, createDstOnDemand = true)) {
                     return false
                 }
                 continue
             }
+            if (exclusion.isExcludedFile(childRel, child.name)) {
+                anyExcluded = true
+                continue
+            }
+            if (target.exists()) continue
+            if (!ensureDirTracked(dst, copied)) return false
             copied.add(target)
             if (!copyRecursivelyVerified(child, target)) return false
+        }
+        if (createDstOnDemand && !dst.exists() && !anyExcluded && children.isEmpty()) {
+            if (!ensureDirTracked(dst, copied)) return false
         }
         return true
     }

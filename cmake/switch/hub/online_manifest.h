@@ -16,6 +16,7 @@ typedef struct {
     char *path, *key;
     char sha256[ONLINE_SHA_SIZE];
     uint64_t size;
+    size_t order;
     bool extract;
 } OnlineEntry;
 

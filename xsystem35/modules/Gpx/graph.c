@@ -186,12 +186,14 @@ void gr_copy_stretch_blend_alpha_map(surface_t *dst, int dx, int dy, int dw, int
 	int      x, y;
 	uint8_t  *sp, *dp, *sa;
 	
+	if (!dst || !dst->sdl_surface || !src || !src->sdl_surface || !src->alpha) return;
 	if (!gr_clip_xywh(dst, &dx, &dy, &dw, &dh)) return;
 	if (!gr_clip_xywh(src, &sx, &sy, &sw, &sh)) return;
 	
 	sp = GETOFFSET_PIXEL(src, sx, sy);
 	dp = GETOFFSET_PIXEL(dst, dx, dy);
 	sa = GETOFFSET_ALPHA(src, sx, sy);
+	if (!sa) return;
 	
 	a1  = (float)sw / (float)dw;
 	a2  = (float)sh / (float)dh;

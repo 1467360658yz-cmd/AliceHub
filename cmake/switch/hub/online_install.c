@@ -1,5 +1,6 @@
 #include "online_install.h"
 #include "install_transaction.h"
+#include "local_import.h"
 #include "platform.h"
 
 #include <archive.h>
@@ -143,13 +144,25 @@ bool online_inspect(const char *id, OnlinePlan *plan, OnlineTransfer *transfer)
     return okay;
 }
 
+static int open_stage_output(const char *dest)
+{
+    struct stat st;
+    if (!lstat(dest, &st)) {
+        if (!S_ISREG(st.st_mode) || unlink(dest))
+            return -1;
+    } else if (errno != ENOENT) {
+        return -1;
+    }
+    return open(dest, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+}
+
 static bool copy_payload(const char *source, const char *dest, const OnlineEntry *entry,
                          OnlineTransfer *transfer)
 {
     FILE *in = fopen(source, "rb");
     if (!in)
         return fail(transfer, "Could not read verified payload");
-    int fd = open(dest, O_WRONLY | O_CREAT | O_EXCL, 0666);
+    int fd = open_stage_output(dest);
     FILE *out = fd >= 0 ? fdopen(fd, "wb") : NULL;
     bool okay = out != NULL;
     if (out) {
@@ -208,22 +221,27 @@ static bool unpack(const char *path, HubInstallTransaction *tx, OnlineTransfer *
     while (okay && !transfer->stopping(transfer->context) &&
            ((result = archive_read_next_header(arc, &entry)) == ARCHIVE_OK ||
             result == ARCHIVE_WARN)) {
+        bool utf8 = true;
         const char *name = archive_entry_pathname_utf8(entry);
-        if (!name)
+        if (!name) {
+            utf8 = false;
             name = archive_entry_pathname(entry);
+        }
         char relative[HUB_PATH_SIZE], dest[HUB_PATH_SIZE];
         size_t n = name ? strlen(name) : 0;
-        if (++count > 65536 || n >= sizeof(relative) || !n) {
+        if (++count > 65536 || !n || n >= sizeof(relative) ||
+            !import_decode_archive_name(name, n, utf8, relative)) {
             okay = false;
             break;
         }
-        memcpy(relative, name, n + 1);
-        for (size_t i = 0; i < n; ++i)
-            if (relative[i] == '\\')
-                relative[i] = '/';
+        size_t decoded_len = strlen(relative);
+        if (!decoded_len) {
+            okay = false;
+            break;
+        }
         int type = archive_entry_filetype(entry);
-        if (type == AE_IFDIR && relative[n - 1] == '/')
-            relative[n - 1] = 0;
+        if (type == AE_IFDIR && relative[decoded_len - 1] == '/')
+            relative[decoded_len - 1] = 0;
         if (!hub_install_relative_path(relative) ||
             !strncasecmp(relative, ONLINE_MARKER, sizeof(ONLINE_MARKER) - 1) ||
             archive_entry_symlink(entry) || archive_entry_hardlink(entry)) {
@@ -241,7 +259,7 @@ static bool unpack(const char *path, HubInstallTransaction *tx, OnlineTransfer *
             okay = false;
             break;
         }
-        int fd = open(dest, O_WRONLY | O_CREAT | O_EXCL, 0666);
+        int fd = open_stage_output(dest);
         okay = fd >= 0 && unpack_file(arc, fd, size, transfer);
         if (fd >= 0)
             okay = !close(fd) && okay;
@@ -290,6 +308,7 @@ bool online_install(const char *id, const OnlinePlan *expected, OnlineTransfer *
     OnlinePlan plan = {0};
     char cache[HUB_PATH_SIZE], target[HUB_PATH_SIZE];
     HubInstallTransaction *tx = NULL;
+    size_t *order = NULL;
     bool *reuse = NULL, okay = false;
     if (!cache_path(id, cache) || !online_fetch_manifest(id, &manifest, transfer))
         return false;
@@ -308,11 +327,19 @@ bool online_install(const char *id, const OnlinePlan *expected, OnlineTransfer *
         fail(transfer, "Install target changed during staging");
         goto done;
     }
+    order = calloc(manifest.count, sizeof(*order));
     reuse = calloc(manifest.count, sizeof(*reuse));
     char cache_root[HUB_PATH_SIZE];
-    if (!reuse || !cache_root_path(cache_root) || !ensure_dir(cache_root) || !ensure_dir(cache)) {
+    if (!order || !reuse || !cache_root_path(cache_root) || !ensure_dir(cache_root) || !ensure_dir(cache)) {
         fail(transfer, "Could not prepare download cache");
         goto done;
+    }
+    for (size_t i = 0; i < manifest.count; ++i) {
+        if (manifest.files[i].order >= manifest.count) {
+            fail(transfer, "Invalid manifest entry order");
+            goto done;
+        }
+        order[manifest.files[i].order] = i;
     }
     step(transfer->context, "Checking installed files and free space", 0, manifest.total);
     for (size_t i = 0; i < manifest.count; ++i) {
@@ -330,32 +357,29 @@ bool online_install(const char *id, const OnlinePlan *expected, OnlineTransfer *
         goto done;
     }
     uint64_t completed = 0, expansion_budget = EXPANSION_LIMIT;
-    for (int extract = 0; extract <= 1; ++extract) {
-        for (size_t i = 0; i < manifest.count; ++i) {
-            const OnlineEntry *entry = &manifest.files[i];
-            if (entry->extract != (bool)extract)
-                continue;
-            if (transfer->stopping(transfer->context))
+    for (size_t pos = 0; pos < manifest.count; ++pos) {
+        size_t i = order[pos];
+        const OnlineEntry *entry = &manifest.files[i];
+        if (transfer->stopping(transfer->context))
+            goto done;
+        char payload[HUB_PATH_SIZE], dest[HUB_PATH_SIZE];
+        step(transfer->context, entry->path, completed, manifest.total);
+        if (reuse[i]) {
+            if (!join(payload, target, entry->path))
                 goto done;
-            char payload[HUB_PATH_SIZE], dest[HUB_PATH_SIZE];
-            step(transfer->context, entry->path, completed, manifest.total);
-            if (reuse[i]) {
-                if (!join(payload, target, entry->path))
-                    goto done;
-            } else if (!online_fetch_file(id, entry, cache, payload, transfer)) {
-                goto done;
-            }
-            if (extract) {
-                step(transfer->context, "Unpacking verified archive", completed + entry->size, manifest.total);
-                if (!unpack(payload, tx, transfer, &expansion_budget))
-                    goto done;
-            } else {
-                if (!hub_install_stage_file(tx, entry->path, dest) ||
-                    !copy_payload(payload, dest, entry, transfer))
-                    goto done;
-            }
-            completed += entry->size;
+        } else if (!online_fetch_file(id, entry, cache, payload, transfer)) {
+            goto done;
         }
+        if (entry->extract) {
+            step(transfer->context, "Unpacking verified archive", completed + entry->size, manifest.total);
+            if (!unpack(payload, tx, transfer, &expansion_budget))
+                goto done;
+        } else {
+            if (!hub_install_stage_file(tx, entry->path, dest) ||
+                !copy_payload(payload, dest, entry, transfer))
+                goto done;
+        }
+        completed += entry->size;
     }
     char marker[HUB_PATH_SIZE];
     FILE *owner = hub_install_stage_file(tx, ONLINE_MARKER, marker) ? fopen(marker, "wb") : NULL;
@@ -380,6 +404,7 @@ done:
         transfer->rollback_failed = true;
         fail(transfer, "SD rollback incomplete; restart the Hub to recover");
     }
+    free(order);
     free(reuse);
     online_manifest_free(&manifest);
     return okay;

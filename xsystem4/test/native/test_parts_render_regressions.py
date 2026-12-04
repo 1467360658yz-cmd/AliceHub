@@ -1433,8 +1433,10 @@ int main(void) {
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 typedef unsigned int GLenum;
 typedef float mat4[4][4];
@@ -1463,7 +1465,7 @@ static void run_draw_shader(struct shader *s, Texture *dst, Texture *src, mat4 m
 static void restore_blend_mode(void) { restore_calls++; }
 
 static bool sys4_text_is_gbk = false;
-static struct { int face; } font_metrics;
+static struct { int face; char name[128]; } font_metrics;
 static int font_warnings = 0;
 static const char *display_sjis0(const char *s) { return s; }
 static void sys_warning(const char *fmt, ...) { (void)fmt; font_warnings++; }

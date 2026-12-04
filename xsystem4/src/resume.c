@@ -2089,6 +2089,7 @@ static void repair_evenicle_rance_resume_skills(void)
 void vm_load_image(const char *key, const char *path)
 {
 	dg_callbegin_pending = false;
+	vm_delegate_reset_call_stack();
 	// First, try to read as a rsave.
 	enum savefile_error error = load_rsave_image(key, path);
 	switch (error) {

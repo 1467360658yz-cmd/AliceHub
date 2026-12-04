@@ -27,6 +27,7 @@
 #include "sdl_compat.h"
 #include "cache.h"
 #include "portab.h"
+#include "variable.h"
 
 struct SDL_Surface;
 
@@ -93,7 +94,8 @@ extern CacheStats cg_get_cache_stats(void);
 
 extern int cg_vspPB;
 extern int cg_fflg;
-extern vmvar_t *cg_loadCountVar;
+extern struct VarRef cg_loadCountVar;
+extern bool cg_loadCountVar_valid;
 extern int cg_brightness;
 
 static inline uint32_t rgb565_to_rgb888(uint16_t rgb) {

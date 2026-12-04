@@ -515,6 +515,44 @@ int main(void)
         self.assertIn("appletGetAppletType()", hub_app_c)
         self.assertIn("Applet Mode (Low RAM)", hub_app_c)
 
+    def test_switch_lite_stock_clock_stability_guards(self):
+        launcher_c = (ROOT / "cmake" / "switch" / "launcher.c").read_text(encoding="utf-8")
+        self.assertIn("__nx_nv_transfermem_size = 0x1000000", launcher_c)
+        self.assertIn("__libnx_exception_handler", launcher_c)
+        self.assertIn("sdmc:/switch/alicehub/crash.log", launcher_c)
+
+        video_c = (XSYS4 / "src" / "video.c").read_text(encoding="utf-8")
+        self.assertIn("SWITCH_FRAME_FENCE_SLOTS", video_c)
+        self.assertIn("glClientWaitSync", video_c)
+        self.assertIn("glFenceSync", video_c)
+        self.assertIn("glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(buf), buf)", video_c)
+        self.assertIn("glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0)", video_c)
+        self.assertIn("glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0)", video_c)
+
+        renderer_c = (XSYS4 / "src" / "3d" / "renderer.c").read_text(encoding="utf-8")
+        self.assertIn("glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(vertices), vertices)", renderer_c)
+        self.assertIn("if (elapsed > 250u)", renderer_c)
+
+        parts_c = (XSYS4 / "src" / "parts" / "parts.c").read_text(encoding="utf-8")
+        self.assertIn("SDL_CreateThreadWithStackSize(", parts_c)
+        self.assertIn("512 * 1024", parts_c)
+        self.assertIn("parts_flat_set_idle_vram_budget(", parts_c)
+        self.assertIn("asset_cg_set_base_cache_budget(", parts_c)
+        self.assertIn("asset_cg_clear_base_cache()", parts_c)
+
+        flat_c = (XSYS4 / "src" / "parts" / "flat.c").read_text(encoding="utf-8")
+        self.assertIn("flat_asset_idle_vram_bytes > max_vram_bytes", flat_c)
+        self.assertIn("const double max_catchup = 12.0;", flat_c)
+
+        movie_c = (XSYS4 / "src" / "movie_plmpeg.c").read_text(encoding="utf-8")
+        self.assertIn("skipped < 8", movie_c)
+
+        audio_c = (XSYS4 / "src" / "audio_mixer.c").read_text(encoding="utf-8")
+        self.assertIn("SDL_SetThreadPriority(SDL_THREAD_PRIORITY_HIGH)", audio_c)
+
+        sys4_c = (XSYS4 / "src" / "system4.c").read_text(encoding="utf-8")
+        self.assertIn("atomic_fetch_add_explicit(&recent_warning_count", sys4_c)
+
 
 if __name__ == "__main__":
     unittest.main()

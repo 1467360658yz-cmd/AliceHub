@@ -421,6 +421,10 @@ uint8_t *han2zen(const uint8_t *src, CharacterEncoding enc) {
 }
 
 char *format_number(int n, int width, char *buf) {
+	if (width < 0)
+		width = 0;
+	if (width > 255)
+		width = 255;
 	if (width) {
 		sprintf(buf, "%*d", width, n);
 		return buf + strlen(buf) - width;

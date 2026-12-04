@@ -1,6 +1,7 @@
 package io.github.kichikuou.xsystem4
 
 import android.Manifest
+import android.content.ContentResolver
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
@@ -11,7 +12,9 @@ import android.provider.DocumentsContract
 import android.util.Log
 import java.io.DataInputStream
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
@@ -60,6 +63,24 @@ object AppStorage {
         val destination = File(Environment.getExternalStorageDirectory(), relativePath).canonicalPath.lowercase(Locale.ROOT)
         val saves = File(sharedStorageDirectory(), SAVES).canonicalPath.lowercase(Locale.ROOT)
         return destination == saves || destination.startsWith(saves + File.separator)
+    }
+
+    /**
+     * Opens a SAF output stream with `"wt"` so overwriting an existing document truncates
+     * trailing bytes on Android 10+, falling back to default `"w"` only when a custom provider
+     * rejects `"wt"`.
+     */
+    @Throws(FileNotFoundException::class)
+    fun openTruncatingOutputStream(resolver: ContentResolver, uri: Uri): OutputStream? {
+        return try {
+            resolver.openOutputStream(uri, "wt")
+        } catch (_: IllegalArgumentException) {
+            resolver.openOutputStream(uri)
+        } catch (_: FileNotFoundException) {
+            resolver.openOutputStream(uri)
+        } catch (_: UnsupportedOperationException) {
+            resolver.openOutputStream(uri)
+        }
     }
 
     private fun mountedLegacyGameRoots(context: Context): List<File> =

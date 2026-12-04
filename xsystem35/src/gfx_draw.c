@@ -176,6 +176,7 @@ void gfx_fillCircle(int left, int top, int diameter, uint8_t c) {
 	if (diameter <= 0)
 		return;
 
+	gfx_pal_check();
 	Uint32 col = palette_color(c);
 
 	// This draws a circle that is pixel-identical to System3.9's grDrawFillCircle.
@@ -214,11 +215,19 @@ static void gfx_dib_sprite_copy(SDL_Surface *dst, int sx, int sy, int w, int h, 
 	gfx_pal_check();
 
 	Uint32 col = palette_color(sp);
-	SDL_SetSurfaceColorKey(main_surface, true, col);
-	
 	SDL_Rect r_src = {sx, sy, w, h};
 	SDL_Rect r_dst = {dx, dy, w, h};
-	
+	SDL_Rect intersect;
+	if (dst == main_surface && SDL_GetRectIntersection(&r_src, &r_dst, &intersect)) {
+		SDL_Surface *snap = gfx_saveRegion(sx, sy, w, h);
+		if (!snap)
+			return;
+		SDL_SetSurfaceColorKey(snap, true, col);
+		SDL_BlitSurface(snap, NULL, dst, &r_dst);
+		gfx_delRegion(snap);
+		return;
+	}
+	SDL_SetSurfaceColorKey(main_surface, true, col);
 	SDL_BlitSurface(main_surface, &r_src, dst, &r_dst);
 	SDL_SetSurfaceColorKey(main_surface, false, 0);
 }
@@ -312,6 +321,7 @@ void gfx_drawLine(int x1, int y1, int x2, int y2, uint8_t c) {
 #undef TYPE
 
 SDL_Rect gfx_floodFill(int x, int y, int c) {
+	gfx_pal_check();
 	Uint32 col = palette_color(c);
 
 	switch (sdl_SurfaceBytesPerPixel(main_surface)) {
@@ -449,6 +459,7 @@ SDL_Rect gfx_drawString(int x, int y, const char *str_utf8, uint8_t col, FontSpe
  * 指定範囲にパレット col を rate の割合で重ねる CK1
  */
 void gfx_wrapColor(int sx, int sy, int w, int h, uint8_t c, int rate) {
+	gfx_pal_check();
 	SDL_Surface *s = sdl_CreateSurface(w, h, sdl_SurfaceFormat(main_surface));
 	assert(sdl_SurfaceBitsPerPixel(s) > 8);
 

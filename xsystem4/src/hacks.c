@@ -1848,6 +1848,7 @@ void apply_game_specific_hacks(struct ain *ain)
 		&& (ain_get_global(ain, "g_n\xbd\xf0") >= 0
 			|| ain_get_global(ain, "g_n\x8b\xe0") >= 0);
 	game_haniwapetit = ain->version == 6
+		&& !game_oyakorankan
 		&& ain_get_global(ain, "g_cScenarioDebug") >= 0
 		&& ain_get_global(ain, "g_nMSG_Mode") >= 0
 		&& ain_get_global(ain, "g_nMSG_W") >= 0;

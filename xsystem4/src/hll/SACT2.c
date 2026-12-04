@@ -63,7 +63,7 @@ static struct sact_sprite *sact_alloc_sprite(int sp)
 
 static void sact_free_sprite(struct sact_sprite *sp)
 {
-	if (sprites[sp->no] == NULL)
+	if (sp->no < -1 || sp->no >= nr_sprites || sprites[sp->no] != sp)
 		VM_ERROR("Double free of sact_sprite");
 	sprites[sp->no] = NULL;
 	sprite_free(sp);
@@ -150,14 +150,17 @@ int sact_init(possibly_unused int cg_cache_size, enum sprite_engine_type engine)
 	nr_sprites = 256;
 	sprites = xmalloc(sizeof(struct sact_sprite*) * 257);
 	memset(sprites, 0, sizeof(struct sact_sprite*) * 257);
+	sprites++;
 
 	// create sprite for main_surface
 	Texture *t = gfx_main_surface();
-	struct sact_sprite *sp = sact_create_sprite(0, t->w, t->h, 0, 0, 0, 255);
+	struct sact_sprite *sp = sact_alloc_sprite(-1);
+	sp->rect.w = t->w;
+	sp->rect.h = t->h;
 	sp->texture = *t; // XXX: textures normally shouldn't be copied like this...
+	sp->sp.has_pixel = true;
+	sp->sp.has_alpha = true;
 	sprite_set_show(sp, false);
-
-	sprites++;
 
 	// initialize sprite renderer
 	if (engine == CHIPMUNK_SPRITE_ENGINE)
@@ -501,6 +504,8 @@ int sact_SP_CreateCopy(int dst_no, int src_no)
 
 int sact_SP_Delete(int sp_no)
 {
+	if (sp_no < 0)
+		return 0;
 	struct sact_sprite *sp = sact_try_get_sprite(sp_no);
 	if (!sp) return 0;
 	sact_free_sprite(sp);

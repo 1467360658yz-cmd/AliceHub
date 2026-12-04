@@ -560,18 +560,24 @@ int save_delete_file(int index) {
 
 // QE command
 int save_vars_to_file(char *fname_utf8, struct VarRef *src, int cnt) {
+	if (!src || src->page < 0 || src->page >= 256 || !varPage[src->page].value || src->index < 0 || cnt <= 0)
+		return SAVE_SAVEERR;
+	int slice = v_sliceSize(src);
+	if (slice <= 0)
+		return SAVE_SAVEERR;
+
 	// FIXME: System39.exe does not truncate existing file.
 	FILE *fp = fc_open(fname_utf8, 'w');
 	if (!fp)
 		return SAVE_SAVEERR;
 
-	if (cnt > v_sliceSize(src)) {
-		WARNING("QE: array size too small (size = %d, data count = %d)", v_sliceSize(src), cnt);
-		cnt = v_sliceSize(src);
+	if (cnt > slice) {
+		WARNING("QE: array size too small (size = %d, data count = %d)", slice, cnt);
+		cnt = slice;
 	}
 
 	vmvar_t *p = v_resolveRef(src);
-	while (cnt--)
+	while (cnt-- > 0)
 		fputw(*p++, fp);
 
 	fclose(fp);
@@ -686,10 +692,13 @@ int save_copyAll(int dstno, int srcno) {
 
 /* データの一部ロード */
 int save_loadPartial(int no, struct VarRef *vref, int cnt) {
-	if (no < 0 || no >= SAVE_MAXNUMBER || !vref || vref->page < 0 || vref->page >= 256 || vref->index < 0 || cnt < 0)
+	if (no < 0 || no >= SAVE_MAXNUMBER || !vref || vref->page < 0 || vref->page >= 256 || !varPage[vref->page].value || vref->index < 0 || cnt < 0)
 		return SAVE_LOADERR;
 
-	cnt = min(cnt, v_sliceSize(vref));
+	int slice = v_sliceSize(vref);
+	if (slice < 0)
+		return SAVE_LOADERR;
+	cnt = min(cnt, slice);
 	vmvar_t *var = v_resolveRef(vref);
 	
 	int status, filesize;
@@ -713,12 +722,16 @@ int save_loadPartial(int no, struct VarRef *vref, int cnt) {
 	    (size_t)save_base->varSys[vref->page] + sizeof(asd_varPageHdr) > (size_t)filesize)
 		goto errexit;
 
+	asd_varPageHdr page_hdr;
+	memcpy(&page_hdr, saveTop + save_base->varSys[vref->page], sizeof(page_hdr));
 	size_t data_off = (size_t)save_base->varSys[vref->page] + sizeof(asd_varPageHdr);
-	size_t elem_off = (size_t)vref->index * sizeof(uint16_t);
-	size_t copy_bytes = (size_t)cnt * sizeof(uint16_t);
-	if (elem_off > (size_t)filesize - data_off || copy_bytes > (size_t)filesize - data_off - elem_off)
+	if (page_hdr.size < 0 || (size_t)page_hdr.size > (size_t)filesize - data_off)
+		goto errexit;
+	size_t page_elems = (size_t)page_hdr.size / sizeof(uint16_t);
+	if ((size_t)vref->index > page_elems || (size_t)cnt > page_elems - (size_t)vref->index)
 		goto errexit;
 
+	size_t elem_off = (size_t)vref->index * sizeof(uint16_t);
 	const uint8_t *vtop = (const uint8_t *)(saveTop + data_off + elem_off);
 	for (int i = 0; i < cnt; i++) {
 		uint16_t v;
@@ -737,10 +750,13 @@ int save_loadPartial(int no, struct VarRef *vref, int cnt) {
 
 /* データの一部セーブ */
 int save_savePartial(int no, struct VarRef *vref, int cnt) {
-	if (no < 0 || no >= SAVE_MAXNUMBER || !vref || vref->page < 0 || vref->page >= 256 || vref->index < 0 || cnt < 0 || !varPage[vref->page].saveflag)
+	if (no < 0 || no >= SAVE_MAXNUMBER || !vref || vref->page < 0 || vref->page >= 256 || !varPage[vref->page].value || vref->index < 0 || cnt < 0 || !varPage[vref->page].saveflag)
 		return SAVE_SAVEERR;
 
-	cnt = min(cnt, v_sliceSize(vref));
+	int slice = v_sliceSize(vref);
+	if (slice < 0)
+		return SAVE_SAVEERR;
+	cnt = min(cnt, slice);
 	vmvar_t *var = v_resolveRef(vref);
 	
 	int status, filesize;
@@ -760,12 +776,16 @@ int save_savePartial(int no, struct VarRef *vref, int cnt) {
 	    (size_t)save_base->varSys[vref->page] + sizeof(asd_varPageHdr) > (size_t)filesize)
 		goto errexit;
 
+	asd_varPageHdr page_hdr;
+	memcpy(&page_hdr, saveTop + save_base->varSys[vref->page], sizeof(page_hdr));
 	size_t data_off = (size_t)save_base->varSys[vref->page] + sizeof(asd_varPageHdr);
-	size_t elem_off = (size_t)vref->index * sizeof(uint16_t);
-	size_t copy_bytes = (size_t)cnt * sizeof(uint16_t);
-	if (elem_off > (size_t)filesize - data_off || copy_bytes > (size_t)filesize - data_off - elem_off)
+	if (page_hdr.size < 0 || (size_t)page_hdr.size > (size_t)filesize - data_off)
+		goto errexit;
+	size_t page_elems = (size_t)page_hdr.size / sizeof(uint16_t);
+	if ((size_t)vref->index > page_elems || (size_t)cnt > page_elems - (size_t)vref->index)
 		goto errexit;
 
+	size_t elem_off = (size_t)vref->index * sizeof(uint16_t);
 	uint8_t *vtop = (uint8_t *)(saveTop + data_off + elem_off);
 	for (int i = 0; i < cnt; i++) {
 		uint16_t v = (uint16_t)*var++;

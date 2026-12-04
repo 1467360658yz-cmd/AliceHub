@@ -419,6 +419,31 @@ struct SaveSyncChecks {
             preconditionFailure("empty saves dir must throw noSavesToExport")
         } catch SaveSync.Failure.noSavesToExport {}
 
+        // importAllSavesZip clears stale sync conflicts for restored paths while preserving conflicts on untouched files.
+        let conflictGame = "zip-conflict-game"
+        try put(documents, "Saves/\(conflictGame)/slot1.asd", "base-1", 60)
+        try put(documents, "Saves/\(conflictGame)/slot2.asd", "base-2", 60)
+        check(try SaveSyncFolder.sync(game: conflictGame, documents: documents, support: support)! == SaveSync.Summary(pushed: 2))
+        try put(documents, "Saves/\(conflictGame)/slot1.asd", "local-1", 60)
+        try put(documents, "Saves/\(conflictGame)/slot2.asd", "local-2", 60)
+        try put(freshCloud, "\(conflictGame)/slot1.asd", "remote-1", 60)
+        try put(freshCloud, "\(conflictGame)/slot2.asd", "remote-2", 60)
+        check(try SaveSyncFolder.sync(game: conflictGame, documents: documents, support: support)! == SaveSync.Summary(conflicts: 2))
+        check(SaveSyncFolder.conflictedPaths(game: conflictGame, support: support) == ["slot1.asd", "slot2.asd"])
+
+        let restoreConflictZip = root.appendingPathComponent("restore-conflict.zip")
+        try SaveZip.write([
+            SaveZip.Entry(name: SaveSyncFolder.allSavesManifestEntryName, data: Data("{\"version\":1,\"kind\":\"all-saves\"}".utf8)),
+            SaveZip.Entry(name: "\(conflictGame)/slot1.asd", data: Data("restored-1".utf8), modified: Date(timeIntervalSinceNow: -60)),
+        ], to: restoreConflictZip)
+        let restoreConflictSummary = try SaveSyncFolder.importAllSavesZip(from: restoreConflictZip, documents: documents, support: support)
+        check(restoreConflictSummary.gameCount == 1 && restoreConflictSummary.fileCount == 1)
+        check(get(documents, "Saves/\(conflictGame)/slot1.asd") == "restored-1")
+        check(SaveSyncFolder.conflictedPaths(game: conflictGame, support: support) == ["slot2.asd"])
+        let postRestoreSync = try SaveSyncFolder.sync(game: conflictGame, documents: documents, support: support)!
+        check(postRestoreSync == SaveSync.Summary(pushed: 1, conflicts: 1))
+        check(get(freshCloud, "\(conflictGame)/slot1.asd") == "restored-1")
+
         SaveSyncFolder.clear()
         check(!SaveSyncFolder.isConfigured)
         print("PASS: pull/push, upload only, unchanged rewrite, restores, conflicts, hidden skip, backups, idempotence, placeholder safety, sync-all, symlink roots, /private paths, target/source rechecks, upload cancellation, transactional replace rollback, bookmark capture, read-only check, all-saves zip fallback")

@@ -295,9 +295,10 @@ void svar_set(int no, const char *str) {
 		WARNING("string index out of range: %d", no);
 		return;
 	}
+	char *copy = strdup(str);
 	if (strVar[no])
 		free(strVar[no]);
-	strVar[no] = strdup(str);
+	strVar[no] = copy;
 }
 
 void svar_copy(int dstno, int dstpos, int srcno, int srcpos, int len) {
@@ -337,10 +338,16 @@ void svar_append(int no, const char *str) {
 		strVar[no] = strdup(str);
 		return;
 	}
-	int len1 = strlen(strVar[no]);
-	int len2 = strlen(str);
-	strVar[no] = realloc(strVar[no], len1 + len2 + 1);
-	strcpy(strVar[no] + len1, str);
+	size_t len1 = strlen(strVar[no]);
+	size_t len2 = strlen(str);
+	char *buf = malloc(len1 + len2 + 1);
+	if (!buf)
+		return;
+	memcpy(buf, strVar[no], len1);
+	memcpy(buf + len1, str, len2);
+	buf[len1 + len2] = '\0';
+	free(strVar[no]);
+	strVar[no] = buf;
 }
 
 /* 文字変数の長さ */

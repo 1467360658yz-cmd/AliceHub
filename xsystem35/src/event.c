@@ -1333,18 +1333,20 @@ void event_inject_mouse_button(int sdl_button, bool pressed, int x, int y) {
 	} };
 	handle_render_event(&e, true);
 #else
-	(void)x;
-	(void)y;
+	if (x >= 0 && y >= 0) {
+		mouse_pos.x = x;
+		mouse_pos.y = y;
+	}
 	int rawkey = mouse_to_rawkey(sdl_button);
 	int agsbtn = mouse_to_agsevent(sdl_button);
-	if (pressed)
-		mouseb |= (1 << sdl_button);
-	else
-		mouseb &= ~(1 << sdl_button);
-	if (rawkey)
+	if (rawkey) {
+		if (pressed)
+			mouseb |= (1 << sdl_button);
+		else
+			mouseb &= ~(1 << sdl_button);
 		RawKeyInfo[rawkey] = pressed;
-	if (agsbtn)
 		send_agsevent(pressed ? AGSEVENT_BUTTON_PRESS : AGSEVENT_BUTTON_RELEASE, agsbtn);
+	}
 #endif
 }
 

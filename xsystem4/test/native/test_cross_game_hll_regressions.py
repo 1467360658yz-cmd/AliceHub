@@ -1008,6 +1008,8 @@ bool asset_exists_by_name(enum asset_type t, const char *n, int *id) { (void)t; 
 struct archive_data *asset_get(enum asset_type t, int no) { (void)t; (void)no; return NULL; }
 struct archive_data *asset_get_by_name(enum asset_type t, const char *n, int *id) { (void)t; (void)n; (void)id; return NULL; }
 void static_library_replace(struct static_library *l, const char *n, void *f) { (void)l; (void)n; (void)f; }
+char *gamedir_path_icase(const char *p) { return p ? strdup(p) : NULL; }
+char *gamedir_path(const char *p) { return p ? strdup(p) : NULL; }
 
 #include "audio_mixer.c"
 #include "audio.c"

@@ -230,6 +230,7 @@ static void init_billboard_mesh(struct RE_renderer *r)
 	glGenVertexArrays(1, &r->billboard_instance_vao);
 	glBindVertexArray(r->billboard_instance_vao);
 	glBindBuffer(GL_ARRAY_BUFFER, r->billboard_instance_attr_buffer);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(GLfloat) * 4 * 5, NULL, GL_STREAM_DRAW);
 	glEnableVertexAttribArray(VATTR_POS);
 	glVertexAttribPointer(VATTR_POS, 3, GL_FLOAT, GL_FALSE, 20, (const void *)0);
 	glEnableVertexAttribArray(VATTR_UV);
@@ -819,7 +820,7 @@ static void render_billboard(struct RE_instance *inst, struct RE_renderer *r, ma
 	}
 	glBindVertexArray(r->billboard_instance_vao);
 	glBindBuffer(GL_ARRAY_BUFFER, r->billboard_instance_attr_buffer);
-	glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STREAM_DRAW);
+	glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(vertices), vertices);
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 
 	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
@@ -1509,7 +1510,10 @@ void RE_update_model(struct RE_plugin *plugin)
 	if (!r || plugin->suspended)
 		return;
 	uint32_t timestamp = (uint32_t)vm_time();
-	RE_build_model(plugin, timestamp - r->last_frame_timestamp);
+	uint32_t elapsed = timestamp - r->last_frame_timestamp;
+	if (elapsed > 250u)
+		elapsed = 250u;
+	RE_build_model(plugin, elapsed);
 	r->last_frame_timestamp = timestamp;
 }
 

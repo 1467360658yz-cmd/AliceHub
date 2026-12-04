@@ -634,6 +634,7 @@ static void scenario_jump(int address)
 	call_stack_ptr = 0;
 	instr_ptr = address;
 	dg_callbegin_pending = false;
+	vm_delegate_reset_call_stack();
 }
 
 static void scenario_call(int slot)
@@ -654,6 +655,7 @@ static void scenario_call(int slot)
 	call_stack_ptr = 1;
 	instr_ptr = ain->functions[fno].address;
 	dg_callbegin_pending = false;
+	vm_delegate_reset_call_stack();
 }
 
 static int *lambda_parents;
@@ -838,6 +840,69 @@ static inline bool delegate_slot_valid(int slot)
 	return slot > 0 && page_index_valid(slot);
 }
 
+struct dg_call_frame {
+	int dg_slot;
+	int cursor;
+	int end;
+	int32_t call_depth;
+	int32_t dg_sp;
+};
+
+static struct dg_call_frame *dg_call_stack = NULL;
+static int dg_call_stack_ptr = 0;
+static int dg_call_stack_cap = 0;
+
+void vm_delegate_reset_call_stack(void)
+{
+	dg_call_stack_ptr = 0;
+}
+
+void vm_delegate_on_remove(struct page *page, int index)
+{
+	if (!page || dg_call_stack_ptr <= 0)
+		return;
+	for (int i = 0; i < dg_call_stack_ptr; i++) {
+		struct dg_call_frame *f = &dg_call_stack[i];
+		if (!page_index_valid(f->dg_slot) || heap[f->dg_slot].page != page)
+			continue;
+		if (index < f->cursor)
+			f->cursor--;
+		if (index < f->end)
+			f->end--;
+	}
+}
+
+static void dg_call_stack_push(int dg_slot, int cursor, int end, int32_t call_depth, int32_t dg_sp)
+{
+	if (dg_call_stack_ptr >= dg_call_stack_cap) {
+		int new_cap = dg_call_stack_cap ? dg_call_stack_cap * 2 : 32;
+		dg_call_stack = xrealloc(dg_call_stack, (size_t)new_cap * sizeof(*dg_call_stack));
+		dg_call_stack_cap = new_cap;
+	}
+	dg_call_stack[dg_call_stack_ptr++] = (struct dg_call_frame) {
+		.dg_slot = dg_slot,
+		.cursor = cursor,
+		.end = end,
+		.call_depth = call_depth,
+		.dg_sp = dg_sp,
+	};
+}
+
+static void dg_call_sync_page(int dg_slot, struct page *page)
+{
+	if (!page)
+		return;
+	for (int i = dg_call_stack_ptr - 1; i >= 0; i--) {
+		if (dg_call_stack[i].dg_slot == dg_slot) {
+			page->delegate.cursor = dg_call_stack[i].cursor;
+			page->delegate.end = dg_call_stack[i].end;
+			return;
+		}
+	}
+	page->delegate.cursor = 0;
+	page->delegate.end = 0;
+}
+
 static void delegate_call(int dg_no, int return_address)
 {
 	if (dg_no < 0 || dg_no >= ain->nr_delegates)
@@ -846,14 +911,42 @@ static void delegate_call(int dg_no, int return_address)
 	bool first_call = dg_callbegin_pending;
 	dg_callbegin_pending = false;
 
+	while (dg_call_stack_ptr > 0 && dg_call_stack[dg_call_stack_ptr - 1].call_depth > call_stack_ptr)
+		dg_call_stack_ptr--;
+
 	// stack: [arg0, ..., dg_page] on first call, or [arg0, ..., dg_page, return_value] after RETURN
 	struct ain_function_type *dg_type = &ain->delegates[dg_no];
 	int return_values = delegate_return_width(dg_type);
+	int32_t dg_sp = stack_ptr - 1 - (first_call ? 0 : return_values);
 	int dg_page = stack_peek(first_call ? 0 : return_values).i;
 	struct page *page = delegate_slot_valid(dg_page) ? heap_get_delegate_page(dg_page) : NULL;
-	int dg_index = page ? page->delegate.cursor : 0;
+
+	struct dg_call_frame *frame = NULL;
+	int dg_index = 0;
+	int dg_end = 0;
+	if (first_call) {
+		dg_index = 0;
+		dg_end = page ? delegate_numof(page) : 0;
+	} else if (dg_call_stack_ptr > 0
+			&& dg_call_stack[dg_call_stack_ptr - 1].dg_slot == dg_page
+			&& dg_call_stack[dg_call_stack_ptr - 1].call_depth == call_stack_ptr
+			&& dg_call_stack[dg_call_stack_ptr - 1].dg_sp == dg_sp) {
+		frame = &dg_call_stack[dg_call_stack_ptr - 1];
+		dg_index = frame->cursor;
+		dg_end = frame->end;
+	} else if (page) {
+		dg_index = page->delegate.cursor;
+		dg_end = page->delegate.end;
+	}
+
 	int obj, fun, environment;
-	if (page && dg_index < page->delegate.end && delegate_get(page, dg_index, &obj, &fun, &environment)) {
+	bool have_callee = false;
+	if (page && dg_index < dg_end) {
+		have_callee = delegate_get(page, dg_index, &obj, &fun, &environment);
+		if (have_callee && frame && dg_index >= frame->end)
+			have_callee = false;
+	}
+	if (have_callee) {
 		if (!first_call) {
 			union vm_value previous[4] = {0};
 			for (int i = return_values - 1; i >= 0; i--) previous[i] = stack_pop();
@@ -862,7 +955,17 @@ static void delegate_call(int dg_no, int return_address)
 			if (return_values)
 				elem_value_fini(previous, &dg_type->return_type, false);
 		}
-		page->delegate.cursor = dg_index + 1;
+		if (frame) {
+			frame->cursor = dg_index + 1;
+			page->delegate.cursor = frame->cursor;
+			page->delegate.end = frame->end;
+		} else if (first_call) {
+			dg_call_stack_push(dg_page, dg_index + 1, dg_end, call_stack_ptr, dg_sp);
+			page->delegate.cursor = dg_index + 1;
+			page->delegate.end = dg_end;
+		} else {
+			page->delegate.cursor = dg_index + 1;
+		}
 
 		int slot = _function_call(fun, instr_ptr + instruction_width(DG_CALL), environment);
 
@@ -881,6 +984,10 @@ static void delegate_call(int dg_no, int return_address)
 		set_struct_page(obj);
 		heap[slot].page->local.struct_ptr = obj;
 	} else {
+		if (frame) {
+			dg_call_stack_ptr--;
+			dg_call_sync_page(dg_page, page);
+		}
 		// call finished: clean up stack and jump to return address
 		union vm_value r[4] = {0};
 		if (first_call) {
@@ -888,6 +995,8 @@ static void delegate_call(int dg_no, int return_address)
 				r[0] = vm_int(-1);
 				if (return_values == 3) r[1] = vm_int(0);
 				r[return_values - 1] = vm_int(1);
+			} else if (dg_type->return_type.data == AIN_STRING) {
+				r[0] = vm_int(heap_alloc_string(string_ref(&EMPTY_STRING)));
 			} else {
 				for (int i = 0; i < return_values; i++) {
 					bool is_null = !i && ain_type_is_null_handle(dg_type->return_type.data);
@@ -2220,11 +2329,19 @@ static enum opcode execute_instruction(enum opcode opcode)
 		}
 		int a = stack_peek(1).i;
 		int b = stack_peek(0).i;
-		string_append(&heap[a].s, heap[b].s);
-		heap_unref(b);
+		struct string *bstr = string_index_valid(b) ? heap[b].s : &EMPTY_STRING;
+		struct string *res;
+		if (string_index_valid(a)) {
+			string_append(&heap[a].s, bstr);
+			res = string_ref(heap[a].s);
+		} else {
+			res = string_dup(bstr);
+		}
+		if (string_index_valid(b))
+			heap_unref(b);
 		stack_pop();
 		stack_pop();
-		stack_push_string(string_ref(heap[a].s));
+		stack_push_string(res);
 		break;
 	}
 	case S_ADD: {
@@ -2319,13 +2436,15 @@ static enum opcode execute_instruction(enum opcode opcode)
 	case S_PUSHBACK2: {
 		int c = stack_pop().i;
 		int str = stack_pop().i;
-		string_push_back(&heap[str].s, c);
+		if (string_index_valid(str))
+			string_push_back(&heap[str].s, c);
 		break;
 	}
 	//case S_POPBACK: // ???
 	case S_POPBACK2: {
 		int str = stack_pop().i;
-		string_pop_back(&heap[str].s);
+		if (string_index_valid(str))
+			string_pop_back(&heap[str].s);
 		break;
 	}
 	//case S_ERASE: // ???
@@ -2333,7 +2452,8 @@ static enum opcode execute_instruction(enum opcode opcode)
 		stack_pop(); // ???
 		int i = stack_pop().i; // index
 		int str = stack_pop().i;
-		string_erase(&heap[str].s, i);
+		if (string_index_valid(str))
+			string_erase(&heap[str].s, i);
 		break;
 	}
 	case S_MOD: {
@@ -2341,8 +2461,9 @@ static enum opcode execute_instruction(enum opcode opcode)
 		union vm_value val = stack_pop();
 		int fmt = stack_pop().i;
 		int dst = heap_alloc_slot(VM_STRING);
-		heap[dst].s = string_format(heap[fmt].s, val, type);
-		heap_unref(fmt);
+		heap[dst].s = string_format(string_index_valid(fmt) ? heap[fmt].s : &EMPTY_STRING, val, type);
+		if (string_index_valid(fmt))
+			heap_unref(fmt);
 		stack_push(dst);
 		break;
 	}
@@ -2357,8 +2478,9 @@ static enum opcode execute_instruction(enum opcode opcode)
 	}
 	case STOI: {
 		int str = stack_pop().i;
-		stack_push(string_to_integer(heap[str].s));
-		heap_unref(str);
+		stack_push(string_to_integer(string_index_valid(str) ? heap[str].s : &EMPTY_STRING));
+		if (string_index_valid(str))
+			heap_unref(str);
 		break;
 	}
 	case FT_ASSIGNS: {
@@ -2386,7 +2508,8 @@ static enum opcode execute_instruction(enum opcode opcode)
 		int c = stack_pop().i;
 		int i = stack_pop().i;
 		int str = stack_pop().i;
-		string_set_char(&heap[str].s, i, c);
+		if (string_index_valid(str))
+			string_set_char(&heap[str].s, i, c);
 		stack_push(c);
 		break;
 	}
@@ -2489,9 +2612,7 @@ static enum opcode execute_instruction(enum opcode opcode)
 		if (rank > 0)
 			memcpy(dims, stack_peek_ptr(rank - 1), sizeof(union vm_value) * rank);
 		stack_ptr -= rank + 2;
-		struct page *old = heap[array].page;
-		heap_set_page(array, NULL);
-		heap_set_page(array, realloc_array(old, rank, dims, data_type, struct_type, true));
+		realloc_array_in_slot(array, rank, dims, data_type, struct_type, true);
 		if (dims != dims_stack)
 			free(dims);
 		break;
@@ -2590,7 +2711,7 @@ static enum opcode execute_instruction(enum opcode opcode)
 	case A_POPBACK: {
 		int array = stack_pop_var()->i;
 		if (page_index_valid(array))
-			heap_set_page(array, array_popback(heap[array].page));
+			array_popback_in_slot(array);
 		break;
 	}
 	case A_EMPTY: {
@@ -2603,7 +2724,7 @@ static enum opcode execute_instruction(enum opcode opcode)
 		int array = stack_pop_var()->i;
 		bool success = false;
 		if (page_index_valid(array))
-			heap_set_page(array, array_erase(heap[array].page, i, &success));
+			array_erase_in_slot(array, i, &success);
 		stack_push(success);
 		break;
 	}
@@ -3247,11 +3368,8 @@ static enum opcode execute_instruction(enum opcode opcode)
 			stack[pos-1] = stack[pos];
 		}
 		stack[stack_ptr-1].i = dg_page;
-		struct page *page = delegate_slot_valid(dg_page) ? heap_get_delegate_page(dg_page) : NULL;
-		if (page) {
-			page->delegate.cursor = 0;
-			page->delegate.end = delegate_numof(page);
-		}
+		if (delegate_slot_valid(dg_page))
+			(void)heap_get_delegate_page(dg_page);
 		dg_callbegin_pending = true;
 		break;
 	}
@@ -3616,6 +3734,8 @@ static void vm_free(void)
 		exit_unref(0);
 
 	savedata_reset();
+	dg_callbegin_pending = false;
+	vm_delegate_reset_call_stack();
 	vm_reset_once = true;
 }
 
@@ -3637,6 +3757,10 @@ void vm_end_session(void)
 	v12_reset_caches();
 	ain = NULL;
 	page_end_session();
+	free(dg_call_stack);
+	dg_call_stack = NULL;
+	dg_call_stack_ptr = 0;
+	dg_call_stack_cap = 0;
 	call_stack_ptr = 0;
 	vm_execute_depth = 0;
 	vm_reset_armed = false;
@@ -3670,6 +3794,7 @@ int vm_execute_ain(struct ain *program)
 	stack_ptr = 0;
 	call_stack_ptr = 0;
 	dg_callbegin_pending = false;
+	vm_delegate_reset_call_stack();
 	last_dummy_type = NULL;
 	invalid_var_warn_count = 0;
 

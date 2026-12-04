@@ -100,7 +100,9 @@ static void GetIntNum16(void) { /* 3 */
 	
 	i = div64(accumulator, numbase);
 	
-	if (i > 65535) {
+	if (i < 0) {
+		i = 0;
+	} else if (i > 65535) {
 		i = 65535;
 	}
 	
@@ -163,7 +165,7 @@ static void MulIntNum16(void) {  /* 9 */
 	 */
 	vmvar_t *var = getCaliVariable();
 	
-	accumulator *= mul64(*var, numbase);
+	accumulator = mul64(accumulator, *var);
 	
 	TRACE("ShCalc.MulIntNum16: %p:", var);
 }
@@ -178,13 +180,11 @@ static void DivIntNum16(void) { /* 11 */
 	/*
 	  64 bit 除算
 
-	   var: 足す数の入った変数
+	   var: 割る数の入った変数
 	 */
 	vmvar_t *var = getCaliVariable();
-	int64_t i;
 	
-	i = mul64(*var, numbase);
-	accumulator = div64(accumulator, i);
+	accumulator = div64(accumulator, *var);
 	
 	TRACE("ShCalc.DivIntNum16 %p:", var);
 }
@@ -277,15 +277,16 @@ static void NumToRate(void) { /* 17 */
 		*vResult = 0;
 		return;
 	}
-	i = (p1 * p3) / p2;
+	uint32_t prod = (uint32_t)p1 * (uint32_t)p3;
+	uint32_t q = prod / (uint32_t)p2;
 	
 	if (flag != 0) {
-		if ((i * p2) != (p1 * p3)) {
-			i ++;
+		if ((prod % (uint32_t)p2) != 0) {
+			q++;
 		}
 	}
 	
-	*vResult = i;
+	*vResult = q > 0xffffu ? 0xffff : (vmvar_t)q;
 	
 	TRACE("ShCalc.NumToRate %d,%d,%d,%d,%p:", p1, p2, p3, flag, vResult);
 	
@@ -313,15 +314,16 @@ static void NumToRateNum(void) { /* 18 */
 		*vResult = 0;
 		return;
 	}
-	i = (p1 * p2) / p3;
+	uint32_t prod = (uint32_t)p1 * (uint32_t)p2;
+	uint32_t q = prod / (uint32_t)p3;
 	
 	if (flag != 0) {
-		if ((i * p3) != (p1 * p2)) {
-			i ++;
+		if ((prod % (uint32_t)p3) != 0) {
+			q++;
 		}
 	}
 	
-	*vResult = i;
+	*vResult = q > 0xffffu ? 0xffff : (vmvar_t)q;
 	
 	TRACE("ShCalc.NumToRateNum %d,%d,%d,%d,%p:", p1, p2, p3, flag, vResult);
 }
@@ -434,4 +436,9 @@ static const ModuleFunc functions[] = {
 	{"SubIntNum32", SubIntNum32},
 };
 
-const Module module_ShCalc = {"ShCalc", functions, sizeof(functions) / sizeof(ModuleFunc)};
+static void ShCalc_reset(void) {
+	numbase = 0;
+	accumulator = 0;
+}
+
+const Module module_ShCalc = {"ShCalc", functions, sizeof(functions) / sizeof(ModuleFunc), ShCalc_reset};

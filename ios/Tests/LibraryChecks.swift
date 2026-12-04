@@ -571,6 +571,24 @@ struct LibraryChecks {
         try files.createDirectory(at: daibanchouGaidenDir, withIntermediateDirectories: true)
         try Data().write(to: daibanchouGaidenDir.appendingPathComponent("System40.ini"))
         precondition(Game(url: daibanchouGaidenDir).artworkKey == "daibanchougaiden")
+        for (folderName, expectedArtwork) in [
+            ("超昂闪忍遥", "haruka"),
+            ("超昂閃忍遥", "haruka"),
+            ("超昂闪忍", "haruka"),
+            ("超昂神骑", "ixseal"),
+            ("超昂神騎", "ixseal"),
+            ("妻管严", "tsumashibori"),
+            ("榨精人妻", "tsumashibori"),
+            ("兰斯06", "rance06"),
+            ("兰斯08", "rance08"),
+            ("兰斯09", "rance09"),
+            ("兰斯06后日谈", "rance6after"),
+        ] {
+            let aliasDir = root.appendingPathComponent("cn-alias-\(folderName)")
+            try files.createDirectory(at: aliasDir, withIntermediateDirectories: true)
+            try Data().write(to: aliasDir.appendingPathComponent("System40.ini"))
+            precondition(Game(url: aliasDir).artworkKey == expectedArtwork, "\(folderName) -> \(expectedArtwork)")
+        }
         let kamunagara2Dir = root.appendingPathComponent("神武 第弐話")
         try files.createDirectory(at: kamunagara2Dir, withIntermediateDirectories: true)
         try Data().write(to: kamunagara2Dir.appendingPathComponent("System40.ini"))

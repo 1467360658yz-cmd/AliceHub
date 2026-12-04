@@ -44,17 +44,16 @@
 void gr_copy_alpha_map(surface_t *dst, int dx, int dy, surface_t *src, int sx, int sy, int sw, int sh) {
 	uint8_t *sp, *dp;
 	
+	if (!dst || !src) return;
 	if (!gr_clip(src, &sx, &sy, &sw, &sh, dst, &dx, &dy)) return;
 	
-	sp = GETOFFSET_ALPHA(src, sx, sy);
-	dp = GETOFFSET_ALPHA(dst, dx, dy);
-
-	if (dp == NULL) {
+	if (!dst->alpha) {
 		WARNING("dst alpha NULL");
 		return;
 	}
+	dp = GETOFFSET_ALPHA(dst, dx, dy);
 
-	if (sp == NULL) {
+	if (!src->alpha) {
 		// Legacy Gpx.LoadCG treated CGs without an alpha channel as having a 0-cleared alpha plane.
 		while (sh--) {
 			memset(dp, 0, sw);
@@ -62,6 +61,7 @@ void gr_copy_alpha_map(surface_t *dst, int dx, int dy, surface_t *src, int sx, i
 		}
 		return;
 	}
+	sp = GETOFFSET_ALPHA(src, sx, sy);
 	
 	if (src == dst) {
 		if (sy <= dy && dy < (sy + sh)) {

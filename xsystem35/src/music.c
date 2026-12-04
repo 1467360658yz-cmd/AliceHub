@@ -53,6 +53,8 @@ void mus_exit(void) {
 }
 
 void mus_reset(void) {
+	for (int i = 0; i < 16; i++)
+		prv.volval[i] = 100;
 	musbgm_reset();
 	muscd_reset();
 	if (prv.midi_valid) musmidi_reset();

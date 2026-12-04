@@ -190,6 +190,7 @@ static int cb_focused(sprite_t *sp) {
 static int cb_defocused(sprite_t *sp) {
 	int update = 0;
 	
+	sp->pressed = false;
 	if (sp->focused) {
 		if (sp->curcg != sp->cg1) {
 			sp_updateme(sp);

@@ -1061,6 +1061,14 @@ int main(void)
     assert(hub_save_restore_set("saves/fresh", HUB_SAVE_UNLOCK_BACKUP));
     assert(access("saves/fresh/GlobalSave.asd", F_OK) && errno == ENOENT);
 
+    assert(hub_save_install_unlock("saves/custom/nested/deep/SaveData", "assets"));
+    expect_text("saves/custom/nested/deep/SaveData/GlobalSave.asd", "GlobalSave.asd");
+    assert(hub_save_restore_set("saves/custom/nested/deep/SaveData", HUB_SAVE_UNLOCK_BACKUP));
+    assert(access("saves/custom/nested/deep/SaveData/GlobalSave.asd", F_OK) && errno == ENOENT);
+
+    write_text("blocker", "file");
+    assert(!hub_save_install_unlock("blocker/a/b/c", "assets"));
+
     assert(!mkdir("saves/game", 0700) && !mkdir("saves/game/SaveData", 0700));
     write_text("saves/game/GlobalSave.asd", "root original");
     write_text("saves/game/SaveData/Collection.asd", "nested original");
@@ -1680,6 +1688,7 @@ int main(void)
                                          ENTRY("data\\\\sample", "0")), &doc));
     assert(doc.count == 2 && doc.total == ONLINE_FILE_LIMIT);
     assert(!strcmp(doc.folder, "Test Game") && !strcmp(doc.files[0].path, "data/sample"));
+    assert(doc.files[0].order == 1 && doc.files[1].order == 0);
     assert(!strcmp(doc.files[1].sha256,
                    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"));
     assert(online_boot_marker(doc.files[1].path) == HUB_XSYSTEM35);
@@ -1716,6 +1725,259 @@ int main(void)
                 check=True,
             )
             subprocess.run([str(Path(tmp) / "test")], cwd=tmp, check=True)
+
+    def test_online_install_cjk_0x5c_and_manifest_order_overlay(self):
+        import hashlib
+        import json
+
+        def raw_zip(entries):
+            local = bytearray()
+            central = bytearray()
+            for name, data in entries:
+                crc = zlib.crc32(data) & 0xFFFFFFFF
+                central += struct.pack(
+                    "<4s6H3I5H2I", b"PK\x01\x02", 20, 20, 0, 0, 0, 0,
+                    crc, len(data), len(data), len(name), 0, 0, 0, 0, 0, len(local)
+                ) + name
+                local += struct.pack(
+                    "<4s5H3I2H", b"PK\x03\x04", 20, 0, 0, 0, 0,
+                    crc, len(data), len(data), len(name), 0
+                ) + name + data
+            return bytes(local + central + struct.pack(
+                "<4s4H2IH", b"PK\x05\x06", 0, 0, len(entries), len(entries),
+                len(central), len(local), 0
+            ))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sd = root / "sd"
+            sd.mkdir()
+            fixtures = root / "fixtures"
+            fixtures.mkdir()
+
+            sjis_name = "表示/テストソ.txt".encode("cp932")
+            self.assertIn(0x5C, sjis_name)
+            z_base = raw_zip([
+                (b"System40.ini", b"base-ini"),
+                (b"Game.ain", b"base-ain"),
+                (sjis_name, b"sjis-0x5c-ok"),
+            ])
+            a_patch = raw_zip([
+                (b"Game.ain", b"patch-ain"),
+                (b"Overlay.txt", b"from-patch-zip"),
+            ])
+            overlay_direct = b"from-direct-file"
+            alice_ini = b"direct-overlay-ini"
+
+            payloads = {
+                "z_base.zip": z_base,
+                "a_patch.zip": a_patch,
+                "Overlay.txt": overlay_direct,
+                "AliceStart.ini": alice_ini,
+            }
+            for name, data in payloads.items():
+                (fixtures / name).write_bytes(data)
+
+            def entry(name, extract=False):
+                data = payloads[name]
+                item = {
+                    "path": name,
+                    "key": name,
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "size": len(data),
+                }
+                if extract:
+                    item["extract"] = True
+                return item
+
+            manifest_a = {
+                "baseName": "OrderA",
+                "files": [
+                    entry("z_base.zip", extract=True),
+                    entry("a_patch.zip", extract=True),
+                    entry("Overlay.txt", extract=False),
+                    entry("AliceStart.ini", extract=False),
+                ],
+            }
+            manifest_b = {
+                "baseName": "OrderB",
+                "files": [
+                    entry("AliceStart.ini", extract=False),
+                    entry("Overlay.txt", extract=False),
+                    entry("z_base.zip", extract=True),
+                    entry("a_patch.zip", extract=True),
+                ],
+            }
+            (fixtures / "game_a.json").write_text(json.dumps(manifest_a), encoding="utf-8")
+            (fixtures / "game_b.json").write_text(json.dumps(manifest_b), encoding="utf-8")
+
+            pkg = subprocess.run(["pkg-config", "--cflags", "--libs", "libarchive", "zlib"],
+                                 check=True, capture_output=True, text=True)
+            exe = root / "test_online_install"
+            subprocess.run(
+                ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                 "-I", str(HUB), "-I", str(REPO / "xsystem4/include"),
+                 str(HUB / "model.c"), str(HUB / "fs_util.c"),
+                 str(HUB / "install_transaction.c"), str(HUB / "online_manifest.c"),
+                 str(HUB / "online_install.c"), str(HUB / "local_import.c"),
+                 str(HUB / "import_zip.c"), str(HUB / "import_iso.c"), str(HUB / "import_fdi.c"),
+                 str(REPO / "xsystem4/src/cJSON.c"),
+                 "-x", "c", "-", "-o", str(exe), *shlex.split(pkg.stdout)],
+                input=r"""
+#include "online_install.h"
+#include "online_download.h"
+#include "platform.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+static const char *g_sd;
+static const char *g_fixtures;
+
+const char *hub_root(void) { return g_sd; }
+static bool never_stop(void *ctx) { (void)ctx; return false; }
+static void noop_report(void *ctx, uint64_t a, uint64_t b) { (void)ctx; (void)a; (void)b; }
+static void noop_step(void *ctx, const char *label, uint64_t done, uint64_t total) {
+    (void)ctx; (void)label; (void)done; (void)total;
+}
+
+bool online_fetch_manifest(const char *id, OnlineManifest *out, OnlineTransfer *transfer)
+{
+    (void)transfer;
+    char path[HUB_PATH_SIZE];
+    snprintf(path, sizeof(path), "%s/%s.json", g_fixtures, id);
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return false;
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    rewind(fp);
+    char *buf = calloc((size_t)sz + 1, 1);
+    assert(buf && (long)fread(buf, 1, (size_t)sz, fp) == sz);
+    fclose(fp);
+    bool ok = online_manifest_parse(buf, out);
+    free(buf);
+    return ok;
+}
+
+uint64_t online_cached_bytes(const char *id, const OnlineEntry *entry, const char *cache)
+{
+    (void)id; (void)entry; (void)cache;
+    return 0;
+}
+
+bool online_fetch_file(const char *id, const OnlineEntry *entry, const char *cache,
+                       char path[HUB_PATH_SIZE], OnlineTransfer *transfer)
+{
+    (void)id; (void)cache; (void)transfer;
+    return (size_t)snprintf(path, HUB_PATH_SIZE, "%s/%s", g_fixtures, entry->key) < HUB_PATH_SIZE;
+}
+
+bool online_verified_file(const char *path, const OnlineEntry *entry, OnlineTransfer *transfer)
+{
+    (void)transfer;
+    struct stat st;
+    return !stat(path, &st) && S_ISREG(st.st_mode) && (uint64_t)st.st_size == entry->size;
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 3);
+    g_sd = argv[1];
+    g_fixtures = argv[2];
+    const char *ids[] = {"game_a", "game_b"};
+    for (size_t i = 0; i < 2; ++i) {
+        OnlinePlan plan = {0};
+        OnlineTransfer tx = {.stopping = never_stop, .report = noop_report};
+        assert(online_inspect(ids[i], &plan, &tx));
+        assert(online_install(ids[i], &plan, &tx, noop_step));
+    }
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            subprocess.run([str(exe), str(sd), str(fixtures)], check=True)
+
+            game_a = sd / "xsystem4/games/OrderA"
+            self.assertEqual((game_a / "表示/テストソ.txt").read_bytes(), b"sjis-0x5c-ok")
+            self.assertEqual((game_a / "Game.ain").read_bytes(), b"patch-ain")
+            self.assertEqual((game_a / "Overlay.txt").read_bytes(), b"from-direct-file")
+            self.assertEqual((game_a / "System40.ini").read_bytes(), b"base-ini")
+            self.assertEqual((game_a / "AliceStart.ini").read_bytes(), b"direct-overlay-ini")
+
+            game_b = sd / "xsystem4/games/OrderB"
+            self.assertEqual((game_b / "表示/テストソ.txt").read_bytes(), b"sjis-0x5c-ok")
+            self.assertEqual((game_b / "Game.ain").read_bytes(), b"patch-ain")
+            self.assertEqual((game_b / "Overlay.txt").read_bytes(), b"from-patch-zip")
+
+    def test_import_zip_duplicate_entry_overwrite_and_symlink_rejection(self):
+        import warnings
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dup_zip = root / "dup.zip"
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                with zipfile.ZipFile(dup_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                    zf.writestr("Game/System40.ini", b"first-ini")
+                    zf.writestr("Game/System40.ini", b"second-ini")
+                    zf.writestr("Game/Demo.ain", b"first-ain")
+                    zf.writestr("Game/Demo.ain", b"second-ain")
+
+            exe = root / "test_import_zip"
+            subprocess.run(
+                ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                 "-I", str(HUB),
+                 str(HUB / "model.c"), str(HUB / "fs_util.c"),
+                 str(HUB / "install_transaction.c"), str(HUB / "local_import.c"),
+                 str(HUB / "import_zip.c"), str(HUB / "import_iso.c"), str(HUB / "import_fdi.c"),
+                 "-x", "c", "-", "-lz", "-o", str(exe)],
+                input=r"""
+#include "local_import.h"
+#include <assert.h>
+#include <string.h>
+
+static bool always_ok(void *data, const char *detail, uint64_t a, uint64_t b)
+{
+    (void)data; (void)detail; (void)a; (void)b;
+    return true;
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 4);
+    ImportCallbacks cb = {.update = always_ok};
+    bool expect_ok = !strcmp(argv[3], "ok");
+    bool actual = import_zip(argv[1], argv[2], &cb);
+    return actual == expect_ok ? 0 : 1;
+}
+""",
+                text=True,
+                check=True,
+            )
+
+            # 1. Duplicate regular entries overwrite deterministically.
+            out_ok = root / "out_ok"
+            out_ok.mkdir()
+            subprocess.run([str(exe), str(dup_zip), str(out_ok), "ok"], check=True)
+            self.assertEqual((out_ok / "Game/System40.ini").read_bytes(), b"second-ini")
+            self.assertEqual((out_ok / "Game/Demo.ain").read_bytes(), b"second-ain")
+
+            # 2. Pre-existing symlink target is rejected without touching outside sentinel.
+            outside = root / "outside.txt"
+            outside.write_bytes(b"untouched")
+            out_link = root / "out_link"
+            (out_link / "Game").mkdir(parents=True)
+            (out_link / "Game/System40.ini").symlink_to(outside)
+            subprocess.run([str(exe), str(dup_zip), str(out_link), "fail"], check=True)
+            self.assertEqual(outside.read_bytes(), b"untouched")
+
+            # 3. Pre-existing directory at file path is rejected.
+            out_dir = root / "out_dir"
+            (out_dir / "Game/System40.ini").mkdir(parents=True)
+            subprocess.run([str(exe), str(dup_zip), str(out_dir), "fail"], check=True)
 
     def test_update_check_defaults_and_release_tags(self):
         with tempfile.TemporaryDirectory() as tmp:

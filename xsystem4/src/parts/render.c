@@ -1439,8 +1439,11 @@ void parts_render(struct parts *parts)
 	parts_render_state(parts, state);
 	if (restore_checkbox_offset)
 		state->common.origin_offset = saved_checkbox_offset;
-	if (parts->component_type == 4 && parts->text_box_text->size && !parts->text_box_label)
+	if (parts->component_type == 4 && parts->text_box_text->size && !parts->text_box_label) {
+		bool resume_pass = parts_render_pass_suspend();
 		parts_text_box_set_display(parts, NULL);
+		parts_render_pass_resume(resume_pass);
+	}
 	if (parts->component_type == 4 && parts->text_box_label) {
 		struct parts_text label = parts->text_box_label->text;
 		label.common.origin_offset.x = label_box->origin_offset.x + 3;

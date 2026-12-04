@@ -61,6 +61,8 @@ static int sel_main();
  *  マージン内はsprite内部とは判断しない
  */
 static bool sp_is_insprite2(sprite_t *sp, int x, int y, int margin) {
+	if (!sp || !sp->curcg || !sp->curcg->sf)
+		return false;
 	SDL_Point p = {x, y};
 	SDL_Rect r = {
 		sp->cur.x + margin,
@@ -168,6 +170,8 @@ static void update_selwindow(sprite_t *sp) {
 	y0 = sp->cur.y;
 	// 背景 CG
 	sp_draw(sp);
+	if (!sact.sel.charcanvas)
+		return;
 	
 	// 選択されている要素
 	if (selno > 0 && selno < SEL_ELEMENT_MAX && sact.sel.elem[selno] != NULL) {
@@ -187,6 +191,8 @@ static void update_selwindow(sprite_t *sp) {
 static void setup_selwindow() {
 	sprite_t *sp = sact.sp[sact.sel.spno];
 	int i;
+	if (!sp || !sp->cg1 || !sp->cg1->sf)
+		return;
 	
 	// 選択肢文字用 canvas
 	sact.sel.charcanvas = sdl_CreateSurface(sp->cg1->sf->w, sp->cg1->sf->h, SDL_PIXELFORMAT_ARGB8888);
@@ -222,6 +228,8 @@ static void setup_selwindow() {
 
 	// スプライト再描画 callback の登録
 	sp->update = update_selwindow;
+	sp_updateme(sp);
+	sp_update_clipped();
 }
 
 // 選択ウィンドの削除
@@ -329,8 +337,8 @@ int ssel_select(int wNum, int wChoiceSize, int wMenuOutSpc, int wChoiceLineSpace
 	// check sprite is set
 	if (sact.sp[wNum] == NULL) return ret;
 	
-	// must be normal sprite
-	if (sact.sp[wNum]->type != SPRITE_NORMAL) return ret;
+	// must be normal sprite with valid cg1
+	if (sact.sp[wNum]->type != SPRITE_NORMAL || !sact.sp[wNum]->cg1 || !sact.sp[wNum]->cg1->sf) return ret;
 	
 	sact.sel.spno = wNum;
 	sact.sel.font_size = wChoiceSize;

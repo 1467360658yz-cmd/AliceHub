@@ -732,8 +732,8 @@ static void pop_state(uint8_t tag) {
 		break;
 	case STACK_TEXTLOC:
 		{
-			int x = stack_pop_dword();
 			int y = stack_pop_dword();
+			int x = stack_pop_dword();
 			msg_setMessageLocation(x, y);
 		}
 		break;
