@@ -69,6 +69,7 @@ int sl_getdAt(int address);
 int sl_getwAt(int address);
 int sl_getcAt(int address);
 int sl_getaddr(void);
+int sl_getPageSize(void);
 void sl_ungetc(void);
 const char *sl_getString(char term);
 const char *sl_getConstString(void);

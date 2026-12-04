@@ -37,6 +37,7 @@ cgdata *jpeg_extract(uint8_t *data, size_t size) {
 	nj_result_t err = njDecode(data, size);
 	if (err != NJ_OK) {
 		WARNING("cannot decode jpeg: %d", err);
+		njDone();
 		return NULL;
 	}
 	if (!njIsColor()) {

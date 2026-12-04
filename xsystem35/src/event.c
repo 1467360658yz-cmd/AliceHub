@@ -730,7 +730,8 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 #endif
 #if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 	if (switch_controls_touch(e)) {
-		gfx_requestRedraw();
+		if (e->type == SDL_EVENT_FINGER_DOWN || e->type == SDL_EVENT_FINGER_UP)
+			gfx_requestRedraw();
 		return;
 	}
 #endif
@@ -1216,12 +1217,8 @@ static void keyEventProsess(SDL_KeyboardEvent *e, bool pressed) {
 	set_raw_key(code, pressed);
 }
 
-int event_get_key(void) {
-	int rt;
-	
-	get_event();
-	
-	rt = ((RawKeyInfo[KEY_UP]     || RawKeyInfo[KEY_PAD_8])       |
+static int event_get_key_nopump(void) {
+	return ((RawKeyInfo[KEY_UP]     || RawKeyInfo[KEY_PAD_8])       |
 	      ((RawKeyInfo[KEY_DOWN]  || RawKeyInfo[KEY_PAD_2]) << 1) |
 	      ((RawKeyInfo[KEY_LEFT]  || RawKeyInfo[KEY_PAD_4]) << 2) |
 	      ((RawKeyInfo[KEY_RIGHT] || RawKeyInfo[KEY_PAD_6]) << 3) |
@@ -1229,8 +1226,11 @@ int event_get_key(void) {
 	      (RawKeyInfo[KEY_SPACE ] << 5) |
 	      (RawKeyInfo[KEY_ESCAPE] << 6) |
 	      (RawKeyInfo[KEY_TAB]    << 7));
-	
-	return rt;
+}
+
+int event_get_key(void) {
+	get_event();
+	return event_get_key_nopump();
 }
 
 bool event_rawkey_down(unsigned code) {
@@ -1256,9 +1256,7 @@ void event_reset_input_state(void) {
 #endif
 }
 
-int event_get_mouse(SDL_Point *p) {
-	get_event();
-	
+static int event_get_mouse_nopump(SDL_Point *p) {
 	if (p) {
 		*p = mouse_pos;
 	}
@@ -1271,6 +1269,11 @@ int event_get_mouse(SDL_Point *p) {
 	int m1 = mouseb & (1 << 1) ? SYS35KEY_RET : 0;
 	int m2 = mouseb & (1 << 3) ? SYS35KEY_SPC : 0;
 	return m1 | m2;
+}
+
+int event_get_mouse(SDL_Point *p) {
+	get_event();
+	return event_get_mouse_nopump(p);
 }
 
 void event_get_wheel(vmvar_t *forward, vmvar_t *back) {
@@ -1286,8 +1289,7 @@ void event_clear_wheel(void) {
 	mouse_wheel_up = mouse_wheel_down = 0;
 }
 
-int event_get_joy(void) {
-	get_event();
+static int event_get_joy_nopump(void) {
 #ifdef ALICEHUB_LINUX
 	if (gc) {
 		uint32_t physical = switch_controls_gamecontroller(gc);
@@ -1302,6 +1304,16 @@ int event_get_joy(void) {
 		return joyinfo | (switch_controls_buttons(switch_joy_buttons) & 0xff);
 #endif
 	return joyinfo;
+}
+
+int event_get_joy(void) {
+	get_event();
+	return event_get_joy_nopump();
+}
+
+int event_get_input_info(void) {
+	get_event();
+	return event_get_mouse_nopump(NULL) | event_get_key_nopump() | event_get_joy_nopump();
 }
 
 void event_inject_mouse_motion(int x, int y) {

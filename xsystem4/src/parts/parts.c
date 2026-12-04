@@ -1852,6 +1852,8 @@ void parts_set_pos(struct parts *parts, Point pos)
 
 void parts_set_posf(struct parts *parts, SDL_FPoint pos)
 {
+	if (parts->local.pos.x == pos.x && parts->local.pos.y == pos.y)
+		return;
 	parts->local.pos.x = pos.x;
 	parts->local.pos.y = pos.y;
 	parts_recalculate_hitbox(parts);
@@ -2033,6 +2035,8 @@ static void parts_update_global_scale_x(struct parts *parts, float parent_scale_
 
 void parts_set_scale_x(struct parts *parts, float mag)
 {
+	if (parts->local.scale.x == mag)
+		return;
 	parts->local.scale.x = mag;
 	parts_recalculate_hitbox(parts);
 	parts_update_global_scale_x(parts, parts->parent ? parts->parent->global.scale.x : 1.0f);
@@ -2051,6 +2055,8 @@ static void parts_update_global_scale_y(struct parts *parts, float parent_scale_
 
 void parts_set_scale_y(struct parts *parts, float mag)
 {
+	if (parts->local.scale.y == mag)
+		return;
 	parts->local.scale.y = mag;
 	parts_recalculate_hitbox(parts);
 	parts_update_global_scale_y(parts, parts->parent ? parts->parent->global.scale.y : 1.0f);
@@ -2069,6 +2075,8 @@ static void parts_update_global_rotate_x(struct parts *parts, float parent_rot_x
 
 void parts_set_rotation_x(struct parts *parts, float rot)
 {
+	if (parts->local.rotation.x == rot)
+		return;
 	parts->local.rotation.x = rot;
 	parts_update_global_rotate_x(parts, parts->parent ? parts->parent->global.rotation.x : 0.0f);
 	parts_dirty(parts);
@@ -2086,6 +2094,8 @@ static void parts_update_global_rotate_y(struct parts *parts, float parent_rot_y
 
 void parts_set_rotation_y(struct parts *parts, float rot)
 {
+	if (parts->local.rotation.y == rot)
+		return;
 	parts->local.rotation.y = rot;
 	parts_update_global_rotate_y(parts, parts->parent ? parts->parent->global.rotation.y : 0.0f);
 	parts_dirty(parts);
@@ -2103,6 +2113,8 @@ static void parts_update_global_rotate_z(struct parts *parts, float parent_rot_z
 
 void parts_set_rotation_z(struct parts *parts, float rot)
 {
+	if (parts->local.rotation.z == rot)
+		return;
 	parts->local.rotation.z = rot;
 	parts_update_global_rotate_z(parts, parts->parent ? parts->parent->global.rotation.z : 0.0f);
 	parts_dirty(parts);
@@ -2628,7 +2640,6 @@ bool parts_state_update(struct parts_state *state, int passed_time)
 
 static void parts_update_loop(struct parts *parts, int passed_time, bool occluded)
 {
-	bool visible = !occluded && parts_is_visible(parts);
 	struct parts_state *display = parts_display_state(parts);
 	bool state_dirty = parts_state_update(display, passed_time);
 	if (display != &parts->states[PARTS_STATE_DEFAULT]) {
@@ -2644,7 +2655,7 @@ static void parts_update_loop(struct parts *parts, int passed_time, bool occlude
 	bool ui_dirty = false;
 	if (parts->scrollbar) ui_dirty |= parts_scrollbar_update(parts, passed_time);
 	if (parts->message_box) ui_dirty |= parts_message_window_update(parts, passed_time);
-	if ((state_dirty && visible) || (ui_dirty && !occluded))
+	if (!occluded && (ui_dirty || (state_dirty && parts_is_visible(parts))))
 		parts_dirty(parts);
 }
 
@@ -3027,10 +3038,12 @@ static void parts_prewarm_offscreen_cproc(void)
 	int built = 0;
 	struct parts *parts;
 	PARTS_LIST_FOREACH(parts) {
-		if (parts->textures_suspended || !parts_is_visible(parts))
+		if (parts->textures_suspended)
 			continue;
 		struct parts_state *state = parts_display_state(parts);
 		if (state->type != PARTS_CONSTRUCTION_PROCESS || !state->cproc.needs_build)
+			continue;
+		if (!parts_is_visible(parts))
 			continue;
 		if (parts_cg_on_screen(parts, &state->common))
 			continue;
@@ -3347,6 +3360,8 @@ static bool _parts_animation_set_cg(struct parts *parts, struct parts_animation 
 		int start_no, int nr_frames, int frame_time,
 		struct cg *(*load_cg)(int no, void *data), void *data)
 {
+	if (nr_frames <= 0)
+		return false;
 	int w = 0, h = 0;
 	Texture *frames = xcalloc(nr_frames, sizeof(Texture));
 	for (int i = 0; i < nr_frames; i++) {

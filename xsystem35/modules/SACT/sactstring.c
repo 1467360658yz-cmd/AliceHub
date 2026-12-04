@@ -106,16 +106,12 @@ void sstr_regist_replace(int sstrno, int dstrno) {
  * 数値 -> 文字列化
  */
 void sstr_num2str(int strno, int fig, int nzeropad, int num) {
-	char s[256], ss[256];
-	
+	char s[256];
+	int width = fig < 0 ? 0 : (fig > 200 ? 200 : fig);
 	if (nzeropad) {
-		char *sss = "%%0%dd";
-		sprintf(ss, sss, fig);
+		snprintf(s, sizeof(s), "%0*d", width, num);
 	} else {
-		char *sss = "%%%dd";
-		sprintf(ss, sss, fig);
+		snprintf(s, sizeof(s), "%*d", width, num);
 	}
-	
-	sprintf(s, ss, num);
 	svar_set(strno, s);
 }

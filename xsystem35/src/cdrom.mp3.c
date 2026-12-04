@@ -216,7 +216,7 @@ static bool resolve_case_insensitive_path(const char *src, char *out, size_t out
 static bool cdrom_start(int trk, int loop) {
 	if (!enabled) return 0;
 	
-	if (trk >= PLAYLIST_MAX || !playlist[trk])
+	if (trk < 0 || trk >= PLAYLIST_MAX || !playlist[trk])
 		return false;
 	
 	if (music) {
@@ -280,6 +280,7 @@ static bool cdrom_getPlayingInfo (cd_time *inf) {
 	if (!mixer_music_playing(music)) {
 		mixer_music_free(music);
 		music = NULL;
+		trackno = 0;
 		return false;
 	}
 	int ms = SDL_GetTicks() - start_time;

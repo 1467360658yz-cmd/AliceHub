@@ -10,6 +10,9 @@ static HubBootEntries entries;
 static bool loaded;
 static size_t selected;
 static HubTextEncoding selected_encoding;
+static const HubActionEntry *cached_actions[32];
+static size_t cached_action_count;
+static bool cached_actions_valid;
 
 void hub_details_invalidate(void)
 {
@@ -17,6 +20,8 @@ void hub_details_invalidate(void)
     loaded = false;
     selected = 0;
     selected_encoding = HUB_ENCODING_AUTO;
+    cached_action_count = 0;
+    cached_actions_valid = false;
 }
 
 static bool supports_encoding_override(const HubGame *game)
@@ -62,6 +67,19 @@ typedef struct {
     const HubGame *game;
 } Details;
 
+static void ensure_actions(const HubApp *app, const HubGame *game)
+{
+    if (cached_actions_valid)
+        return;
+    cached_action_count = 0;
+    const HubActionEntry *entry;
+    while (cached_action_count < sizeof(cached_actions) / sizeof(*cached_actions) &&
+           (entry = hub_action_entry(app, HUB_DETAIL_ACTION, game, cached_action_count)) != NULL) {
+        cached_actions[cached_action_count++] = entry;
+    }
+    cached_actions_valid = true;
+}
+
 static HubItem item(const void *data, size_t index)
 {
     const Details *details = data;
@@ -75,17 +93,15 @@ static HubItem item(const void *data, size_t index)
         if (supports_encoding_override(details->game) && index == encoding_row_index())
             return (HubItem){"文字编码", hub_text_encoding_label(selected_encoding)};
     }
-    const HubActionEntry *entry =
-        hub_action_entry(details->app, HUB_DETAIL_ACTION, details->game, index - first_action(details->game));
-    return (HubItem){entry->label, NULL};
+    size_t action_index = index - first_action(details->game);
+    const HubActionEntry *entry = action_index < cached_action_count ? cached_actions[action_index] : NULL;
+    return (HubItem){entry ? entry->label : "", NULL};
 }
 
 static size_t count_actions(HubApp *app, const HubGame *game)
 {
-    size_t n = 0;
-    while (hub_action_entry(app, HUB_DETAIL_ACTION, game, n))
-        ++n;
-    return n + first_action(game);
+    ensure_actions(app, game);
+    return cached_action_count + first_action(game);
 }
 
 static void draw(HubApp *app, size_t *focus, const HubGame *game)
@@ -129,10 +145,13 @@ static bool input(HubApp *app, size_t *focus, const HubGame *game, HubInput even
     } else if (supports_encoding_override(game) && *focus == encoding_row_index()) {
         hub_push(app, "details.encoding", game);
     } else {
-        const HubActionEntry *entry =
-            hub_action_entry(app, HUB_DETAIL_ACTION, game, *focus - first_action(game));
-        if (entry)
+        ensure_actions(app, game);
+        size_t action_index = *focus - first_action(game);
+        const HubActionEntry *entry = action_index < cached_action_count ? cached_actions[action_index] : NULL;
+        if (entry) {
+            cached_actions_valid = false;
             hub_push(app, entry->screen_id, game);
+        }
     }
     return true;
 }

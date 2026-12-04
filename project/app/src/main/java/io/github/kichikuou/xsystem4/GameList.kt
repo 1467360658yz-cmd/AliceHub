@@ -2022,9 +2022,7 @@ class GameList(activity: Activity) {
 
     private fun sanitizeDerivedGameDirName(raw: String, fallback: String = "Game"): String {
         val cleaned = raw
-            .replace('/', '_')
-            .replace('\\', '_')
-            .replace('\u0000', '_')
+            .replace(Regex("[\\\\/:*?\"<>|\u0000]"), "_")
             .filter { it >= ' ' }
             .trim()
             .trimStart('.', ' ', '\t')

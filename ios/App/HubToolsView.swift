@@ -65,6 +65,10 @@ struct HubCacheView: View {
 
     @MainActor private func clear(_ choice: Choice) async {
         guard !busy else { return }
+        if HubTransferActivity.isActive {
+            result = hubText("正在下载或导入中，请完成后再清理缓存。")
+            return
+        }
         busy = true
         defer { busy = false }
         let cache = cache

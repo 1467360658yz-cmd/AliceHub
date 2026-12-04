@@ -160,7 +160,7 @@ final class GameLibrary: ObservableObject {
     }
 
     private static let artworkAliases: [(String, [String])] = [
-        ("escalayer_reboot", ["escalayerreboot", "beatangelescalayerreboot", "エスカレイヤーリブート", "エスカレイヤー・リブート"]),
+        ("escalayer_reboot", ["escalayerreboot", "beatangelescalayerreboot", "エスカレイヤーリブート"]),
         ("evenicle2rance", ["evenicle2rance", "イブニクル2ランス", "イブニクル２ランス", "夏娃年代记2兰斯", "夏娃年代記2蘭斯", "evenicle2兰斯"]),
         ("evenicle2", ["evenicle2", "イブニクル2", "夏娃年代记2"]),
         ("eveniclerance", ["eveniclerance", "イブニクルランス", "夏娃年代记兰斯", "夏娃年代記蘭斯", "夏娃兰斯"]),
@@ -202,7 +202,7 @@ final class GameLibrary: ObservableObject {
         ("kaerunyo", ["kaerunyo", "かえるにょ", "ぱにょ", "回家扭"]),
         ("atlachnacha", ["atlachnacha", "atlach", "アトラク", "阿特拉克", "蜘蛛sa"]),
         ("reishiki", ["reishiki", "零式", "zeroshiki", "楇幃"]),
-        ("haruurare", ["haruurare", "はるうられ", "haru_c", "校内赤线", "校内赤線"]),
+        ("haruurare", ["haruurare", "はるうられ", "haruc", "校内赤线", "校内赤線"]),
         ("okusamajun", ["okusamajun", "太太的恢复术纯爱", "奥さまの回復術純愛", "纯爱篇", "純愛編"]),
         ("okusamantr", ["okusamantr", "太太的恢复术夺爱", "奥さまの回復術奪愛", "夺爱篇", "奪愛編"]),
         ("waidonyo", ["waidonyo", "わいどにょ", "异空窟探险", "異空窟探險"]),
@@ -226,7 +226,7 @@ final class GameLibrary: ObservableObject {
         ("dpssg3sotsugyou", ["dpssg3sotsugyou", "d.p.s.sgset3sotsugyou", "d.p.s.sgset3毕业", "d.p.s.sgset3畢業", "d.p.s.sgset3－卒業－"]),
         ("dps", ["dreamprogramsystem", "梦幻程序系统", "夢幻程序系統"]),
         ("toushin3", ["toushin3", "toushintoshi3", "toushintoshiiii", "闘神都市3", "闘神都市３", "闘神都市iii", "斗神都市3", "斗神都市３", "斗神都市iii", "鬥神都市3"]),
-        ("toushin2sp", ["toushin2sp", "soshitesorekara", "そしてそれから", "然后从那以后", "然後從那以後"]),
+        ("toushin2sp", ["toushin2sp", "soshitesorekara", "そしてそれから", "然后从那以后", "然後從那以後", "然后，从那以后", "然後，從那以後"]),
         ("toushin2", ["toushin2", "toushintoshi2", "toushintoshiii", "tt2sa", "闘神都市2", "闘神都市２", "闘神都市ii", "斗神都市2", "斗神都市２", "斗神都市ii", "鬥神都市2"]),
         ("toushin1", ["toushin1", "toushinsa", "toushintoshi", "闘神都市", "斗神都市", "鬥神都市"]),
         ("diabolique", ["diabolique", "diabosa", "デアボリカ", "魔鬼恋曲"]),
@@ -314,7 +314,7 @@ final class GameLibrary: ObservableObject {
         ("tengu", ["abunaitengu", "あぶないてんぐ", "あぶない天狗", "危险的天狗", "危險的天狗"]),
         ("fukei", ["fukeisanvx", "fukeisan", "fukei", "婦警さんvx", "婦警さん", "妇警小姐vx", "妇警小姐", "女警小姐vx", "女警小姐", "女警vx"]),
         ("bunkasai", ["abunaibunkasai", "bunkasaizenya", "bunkasai", "あぶない文化祭", "あぶないぶんかさい", "文化祭前夜", "危险的文化祭", "危險的文化祭", "危险文化祭", "危險文化祭"]),
-        ("ningyo", ["ningyotsutako", "ningyo", "tsutako", "人魚蘿子", "人魚-蘿子-", "人魚－蘿子－", "人鱼萝子", "人鱼-萝子-", "人鱼－萝子－"]),
+        ("ningyo", ["ningyotsutako", "ningyo", "tsutako", "人魚蘿子", "人魚－蘿子－", "人鱼萝子", "人鱼－萝子－"]),
         ("nisenaguri", ["nisenaguri", "にせなぐり", "偽殴打", "伪殴打"]),
         ("carol", ["キャロル", "聖なる鐘が響く夜", "卡萝尔", "圣钟鸣响之夜"]),
         ("othellot", ["othellot", "おせろっと", "黑白棋娘"]),
@@ -324,7 +324,7 @@ final class GameLibrary: ObservableObject {
         ("balloonpop", ["balloonpop", "ばるーんぽっぷ", "風船sa.ald", "气球爆破", "氣球爆破"]),
         ("hiyoko2", ["hiyoko2", "kousokuhiyoko", "高速ひよこ", "高速小鸡", "高速小雞"]),
         ("selfgame", ["selfgame", "selfsa.ald", "selfga.ald"]),
-        ("momoiroguardian", ["momoiroguardian", "momoiro_guardian", "ももいろガーディアン", "桃色守护者", "桃色守護者", "ももんが", "momonga"]),
+        ("momoiroguardian", ["momoiroguardian", "ももいろガーディアン", "桃色守护者", "桃色守護者", "ももんが", "momonga"]),
         ("oyakorankan", ["oyakorankan", "母娘乱館", "母娘乱馆", "母娘亂館"]),
         ("yorugakuru", ["yorugakuru", "nightremaster", "夜が来る", "邪夜将至", "邪夜將至", "squareofthemoon"]),
         ("maman", ["maman", "heartfulmaman", "は～とふるママン", "は〜とふるママン", "はーとふるママン", "再婚妈妈", "再婚媽媽"]),
@@ -928,7 +928,10 @@ final class GameLibrary: ObservableObject {
     }
 
     @Published var games: [Game] = []
-    @Published var importing = false
+    private let transferToken = UUID()
+    @Published var importing = false {
+        didSet { HubTransferActivity.setActive(importing, token: transferToken) }
+    }
     @Published var importProgress = ""
     @Published var launching = false
     @Published var error: String?
@@ -940,6 +943,10 @@ final class GameLibrary: ObservableObject {
     init(documents: URL? = nil) {
         self.documents = documents ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         refresh()
+    }
+
+    deinit {
+        HubTransferActivity.setActive(false, token: transferToken)
     }
 
     static func isGame(_ url: URL) -> Bool {

@@ -136,6 +136,8 @@ static bool read_index(int volume, drifiles *d, FILE *fp) {
 	}
 
 	// Commit validated volume index atomically.
+	if (volume >= 1 && volume <= DRIFILEMAX)
+		d->fsize[volume - 1] = (uint32_t)filesize;
 	if (new_link) {
 		d->nr_files = nr_files;
 		d->link = new_link;
@@ -206,8 +208,16 @@ drifiles *dri_init(const char **file, int cnt, bool use_mmap) {
 		if (use_mmap) {
 			mmap_t *m = map_file(file[i]);
 			if (!m) {
+				for (int j = 0; j <= i; j++) {
+					if (d->mmap[j]) {
+						unmap_file(d->mmap[j]);
+						d->mmap[j] = NULL;
+					}
+					free(d->fnames[j]);
+					d->fnames[j] = NULL;
+				}
 				use_mmap = d->mmapped = false;
-				i = 0; /* retry */
+				i = -1; /* retry from 0 */
 			} else {
 				d->mmap[i] = m;
 				d->mmapped = true;
@@ -266,7 +276,7 @@ static void warn_missing_ald(drifiles *d, int no) {
 
 	int vol = d->link[no * 3];
 	char msgbuf[1024];
-	if (d->fnames[vol - 1]) {
+	if (vol >= 1 && vol <= DRIFILEMAX && d->fnames[vol - 1]) {
 		snprintf(msgbuf, sizeof(msgbuf), "Cannot read resource #%d from %s.", no, d->fnames[vol - 1]);
 	} else if (d->fnames[0]) {
 		char *fname = strdup(d->fnames[0]);
@@ -288,44 +298,62 @@ dridata *dri_getdata(drifiles *d, int no) {
 		return NULL;
 	}
 	int volume = d->link[no * 3];
+	if (volume < 1 || volume > DRIFILEMAX)
+		return NULL;
+	uint32_t off = d->offset[no];
+	uint32_t vol_size = d->fsize[volume - 1];
 
 	uint8_t *data;
-	int ptr, size;
+	uint32_t ptr, size;
 	if (d->mmapped) {
 		if (!d->mmap[volume - 1])
 			return NULL;
-		data = d->mmap[volume - 1]->addr + d->offset[no];
+		if (vol_size == 0)
+			vol_size = (uint32_t)d->mmap[volume - 1]->length;
+		if (off > vol_size || vol_size - off < 8)
+			return NULL;
+		data = d->mmap[volume - 1]->addr + off;
 		ptr  = LittleEndian_getDW(data, 0);
 		size = LittleEndian_getDW(data, 4);
+		if (ptr < 8 || (uint64_t)ptr + (uint64_t)size > (uint64_t)(vol_size - off))
+			return NULL;
 	} else {
 		if (!d->fnames[volume - 1])
 			return NULL;
-		FILE *fp = fopen(d->fnames[volume - 1], "rb");
-		if (!fp)
-			return NULL;
-		uint8_t entry_header[8];
-		fseek(fp, d->offset[no], SEEK_SET);
-		if (fread(entry_header, sizeof(entry_header), 1, fp) != 1) {
-			fclose(fp);
-			return NULL;
+		FILE *fp = d->fp[volume - 1];
+		if (!fp) {
+			fp = fopen(d->fnames[volume - 1], "rb");
+			if (!fp)
+				return NULL;
+			d->fp[volume - 1] = fp;
 		}
+		uint8_t entry_header[8];
+		if (fseek(fp, (long)off, SEEK_SET) != 0 ||
+		    fread(entry_header, sizeof(entry_header), 1, fp) != 1)
+			return NULL;
 		ptr  = LittleEndian_getDW(entry_header, 0);
 		size = LittleEndian_getDW(entry_header, 4);
-		data = malloc(ptr + size);
+		if (ptr < 8 || (vol_size > 0 && (off > vol_size || (uint64_t)ptr + (uint64_t)size > (uint64_t)(vol_size - off))))
+			return NULL;
+		uint64_t total = (uint64_t)ptr + (uint64_t)size;
+		if (total > (uint64_t)INT_MAX)
+			return NULL;
+		data = malloc((size_t)total);
+		if (!data)
+			return NULL;
 		memcpy(data, entry_header, sizeof(entry_header));
-		if (fread(data + sizeof(entry_header), ptr + size - sizeof(entry_header), 1, fp) != 1) {
+		if (total > sizeof(entry_header) &&
+		    fread(data + sizeof(entry_header), (size_t)(total - sizeof(entry_header)), 1, fp) != 1) {
 			free(data);
-			fclose(fp);
 			return NULL;
 		}
-		fclose(fp);
 	}
-	
+
 	dridata *dfile = calloc(1, sizeof(dridata));
-	dfile->data_raw = data;    /* dri data header  */
-	dfile->data = data + ptr;  /* real data */
-	dfile->size = size;
-	dfile->name = data + 16;
+	dfile->data_raw = (char *)data;    /* dri data header  */
+	dfile->data = (char *)(data + ptr);  /* real data */
+	dfile->size = (int)size;
+	dfile->name = ptr >= 16 ? (char *)(data + 16) : (char *)data;
 	dfile->a = d; /* archive file */
 	return dfile;
 }

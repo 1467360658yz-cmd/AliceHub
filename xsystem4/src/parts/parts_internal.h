@@ -104,6 +104,7 @@ struct parts_text_char {
 struct parts_text_line {
 	struct parts_text_char *chars;
 	int nr_chars;
+	int cap_chars;
 	unsigned height;
 	float width;
 	int line_space;
@@ -783,6 +784,7 @@ void parts_widget_create(struct parts *parts);
 void parts_checkbox_create(struct parts *parts);
 void parts_widget_create_deferred(struct parts *parts, int type);
 void parts_widget_end_batch(struct parts *parts);
+const char *parts_utf8_to_cjk_literal_enc(const char *literal, bool gbk);
 const char *parts_utf8_to_cjk_literal(const char *literal);
 void parts_widget_free(struct parts *parts);
 void parts_widget_rebuild(struct parts *parts);

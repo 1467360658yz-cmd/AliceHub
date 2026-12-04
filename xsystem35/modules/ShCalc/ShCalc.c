@@ -273,6 +273,10 @@ static void NumToRate(void) { /* 17 */
 	vmvar_t *vResult = getCaliVariable();
 	int i;
 	
+	if (p2 == 0) {
+		*vResult = 0;
+		return;
+	}
 	i = (p1 * p3) / p2;
 	
 	if (flag != 0) {
@@ -305,6 +309,10 @@ static void NumToRateNum(void) { /* 18 */
 	vmvar_t *vResult = getCaliVariable();
 	int i;
 	
+	if (p3 == 0) {
+		*vResult = 0;
+		return;
+	}
 	i = (p1 * p2) / p3;
 	
 	if (flag != 0) {

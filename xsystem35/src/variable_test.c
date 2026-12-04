@@ -102,6 +102,37 @@ static void bound_slice_size_test(void) {
 	ASSERT_TRUE(v_ref_indexed(10, 0, &ref) != NULL);
 	ASSERT_EQUAL(v_boundSliceSize(&ref), 10);
 
+	// Rebind already-bound variable 12 to a different offset on the same page
+	ASSERT_TRUE(v_bindArray(12, &index, 6, 1));
+	ASSERT_TRUE(v_ref_indexed(10, 0, &ref) != NULL);
+	ASSERT_EQUAL(v_boundSliceSize(&ref), 6);
+	ASSERT_TRUE(v_ref_indexed(12, 0, &ref) != NULL);
+	ASSERT_EQUAL(v_boundSliceSize(&ref), 10);
+
+	// Rebind variable 12 across pages (page 1 -> page 2) and verify both pages' slices
+	ASSERT_TRUE(v_allocatePage(2, 20, true));
+	ASSERT_TRUE(v_bindArray(14, &index, 0, 2));
+	ASSERT_TRUE(v_bindArray(12, &index, 7, 2));
+	ASSERT_TRUE(v_ref_indexed(10, 0, &ref) != NULL);
+	ASSERT_EQUAL(v_boundSliceSize(&ref), 16);
+	ASSERT_TRUE(v_ref_indexed(14, 0, &ref) != NULL);
+	ASSERT_EQUAL(v_boundSliceSize(&ref), 7);
+	ASSERT_TRUE(v_ref_indexed(12, 0, &ref) != NULL);
+	ASSERT_EQUAL(v_boundSliceSize(&ref), 13);
+
+	// Unbind head/tail on page 2 and verify remaining binding sees full page
+	ASSERT_TRUE(v_unbindArray(12));
+	ASSERT_TRUE(v_ref_indexed(14, 0, &ref) != NULL);
+	ASSERT_EQUAL(v_boundSliceSize(&ref), 20);
+	ASSERT_TRUE(v_unbindArray(14));
+
+	// Rebinding after v_reset / re-allocation stays clean
+	v_reset();
+	ASSERT_TRUE(v_allocatePage(1, 12, true));
+	ASSERT_TRUE(v_bindArray(10, &index, 2, 1));
+	ASSERT_TRUE(v_ref_indexed(10, 0, &ref) != NULL);
+	ASSERT_EQUAL(v_boundSliceSize(&ref), 10);
+
 	// Unbound / page 0 refs return 0
 	ASSERT_TRUE(v_ref_indexed(20, 0, &ref) != NULL);
 	ASSERT_EQUAL(v_boundSliceSize(&ref), 0);

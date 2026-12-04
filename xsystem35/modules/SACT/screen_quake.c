@@ -33,6 +33,7 @@
 #include "ags.h"
 #include "input.h"
 #include "sact.h"
+#include "nact.h"
 #include "sprite.h"
 #include "randMT.h"
 
@@ -75,11 +76,11 @@ void sp_quake_screen(int type, int p1, int p2, int time, int cancel) {
 	int key;
 	entrypoint *cb[2] = {quake0, quake1};
 	
-	if (type > 1) return;
+	if (type < 0 || type > 1) return;
 	
 	sttime = sys_get_ticks();
 	edtime = time * 10 + sttime;
-	while ((curtime = sys_get_ticks()) < edtime) {
+	while ((curtime = sys_get_ticks()) < edtime && !nact->is_quit) {
 		int adjx, adjy;
 		
 		cb[type]((float)(curtime - sttime)/(edtime - sttime), p1, p2, &adjx, &adjy);

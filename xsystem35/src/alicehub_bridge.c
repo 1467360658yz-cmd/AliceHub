@@ -253,6 +253,15 @@ static void send_cursor_ui_state(bool force, bool ctrl_applied) {
 #ifdef __ANDROID__
 	static int last_param = -1;
 	(void)ctrl_applied;
+	if (!force && !cursor_visible && last_param >= 0 && ((last_param >> 28) == 0))
+		return;
+#else
+	static bool s_ios_valid = false;
+	static int s_ios_last_ix = -1, s_ios_last_iy = -1;
+	static uint8_t s_ios_last_flags = 0;
+	uint8_t cur_flags = (uint8_t)((cursor_visible ? 1 : 0) | (ctrl_applied ? 2 : 0));
+	if (!force && !cursor_visible && s_ios_valid && cur_flags == s_ios_last_flags)
+		return;
 #endif
 	SDL_Window *win = gfx_getWindow();
 	int ww = 0, wh = 0;
@@ -277,9 +286,9 @@ static void send_cursor_ui_state(bool force, bool ctrl_applied) {
 	if (ny < 0.0f) ny = 0.0f;
 	if (ny > 1.0f) ny = 1.0f;
 
-#ifdef __ANDROID__
 	int ix = (int)(nx * 16383.0f + 0.5f);
 	int iy = (int)(ny * 16383.0f + 0.5f);
+#ifdef __ANDROID__
 	int vis = cursor_visible ? 1 : 0;
 	int param = (ix & 0x3FFF) | ((iy & 0x3FFF) << 14) | (vis << 28);
 	if (force || param != last_param) {
@@ -287,8 +296,14 @@ static void send_cursor_ui_state(bool force, bool ctrl_applied) {
 		SDL_AndroidSendMessage(COMMAND_CURSOR_STATE, param);
 	}
 #else
-	(void)force;
-	alicehub_ios_gamepad_frame(nx, ny, cursor_visible, false, false, ctrl_applied);
+	if (force || !s_ios_valid || cur_flags != s_ios_last_flags ||
+	    (cursor_visible && (ix != s_ios_last_ix || iy != s_ios_last_iy))) {
+		s_ios_valid = true;
+		s_ios_last_flags = cur_flags;
+		s_ios_last_ix = ix;
+		s_ios_last_iy = iy;
+		alicehub_ios_gamepad_frame(nx, ny, cursor_visible, false, false, ctrl_applied);
+	}
 #endif
 }
 
@@ -461,7 +476,6 @@ void alicehub_on_touch_input(void) {
 void alicehub_pump_events(void) {
 	uint32_t now = SDL_GetTicks();
 	float dt_sec = last_pump_tick ? (float)(now - last_pump_tick) / 1000.0f : 0.016f;
-	if (dt_sec < 0.001f) dt_sec = 0.001f;
 	if (dt_sec > 0.1f) dt_sec = 0.1f;
 	last_pump_tick = now;
 

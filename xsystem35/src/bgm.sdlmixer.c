@@ -118,9 +118,8 @@ bool musbgm_play(int no, int time, int vol, int loop_count) {
 	// understands loop positions in the WAVE's "smpl" chunk.
 
 	apply_music_volume(vol);
-	// SDL_mixer counts repeats after the first play, while System 3.x counts
-	// the total number of plays.  In both APIs, an infinite loop is special.
-	int loops = loop_count == 0 ? -1 : loop_count - 1;
+	// mixer_music_play takes total play count (-1 = infinite, 1 = once, 2 = twice).
+	int loops = loop_count == 0 ? -1 : loop_count;
 	if (!mixer_music_play(music, loops, time * 10)) {
 		free_music();
 		return false;
@@ -168,6 +167,6 @@ void musbgm_stopall(int time) {
 }
 
 void musbgm_wait(int no, int timeout) {
-	while (timeout-- > 0 && musbgm_isplaying(no))
-		SDL_Delay(10);
+	while (timeout-- > 0 && !nact->is_quit && musbgm_isplaying(no))
+		sys_sleep(10);
 }

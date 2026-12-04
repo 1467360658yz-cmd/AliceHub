@@ -28,6 +28,7 @@ file(GLOB vm_sources "${src}/sys/*.cpp")
 list(REMOVE_ITEM vm_sources
   "${src}/sys/mako_midi.cpp"
   "${src}/sys/mako_music.cpp"
+  "${src}/sys/dri.cpp"
   "${src}/sys/game_id.cpp"
   "${src}/sys/scenario.cpp"
   "${src}/sys/msgskip.cpp"
@@ -37,6 +38,10 @@ list(REMOVE_ITEM vm_sources
   "${src}/sys/nact_sys2.cpp"
   "${src}/sys/nact_sys3.cpp"
   "${src}/sys/ags.cpp"
+  "${src}/sys/ags_draw.cpp"
+  "${src}/sys/ags_gl3.cpp"
+  "${src}/sys/ags_gm3.cpp"
+  "${src}/sys/ags_pms.cpp"
   "${src}/sys/ags_text.cpp"
   "${src}/sys/nact_input.cpp")
 
@@ -104,12 +109,108 @@ alicehub_patch_replace(patched_makofm_h
   "MakoFM::GetWord bounds check")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fm/makofm.h" CONTENT "#include <stddef.h>\n${patched_makofm_h}" @ONLY)
 
-foreach(_ymfm_file mako_ymfm.h mako_ymfm.cpp)
-  set(_ymfm_src "${src}/fm/${_ymfm_file}")
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_ymfm_src}")
-  file(READ "${_ymfm_src}" _ymfm_content)
-  file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fm/${_ymfm_file}" CONTENT "${_ymfm_content}" @ONLY)
-endforeach()
+set(_ymfm_h_src "${src}/fm/mako_ymfm.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_ymfm_h_src}")
+file(READ "${_ymfm_h_src}" _ymfm_h_content)
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fm/mako_ymfm.h" CONTENT "${_ymfm_h_content}" @ONLY)
+
+set(orig_mako_ymfm_cpp "${src}/fm/mako_ymfm.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_mako_ymfm_cpp}")
+file(READ "${orig_mako_ymfm_cpp}" patched_mako_ymfm_cpp)
+alicehub_patch_replace(patched_mako_ymfm_cpp
+  [=[void MakoYmfm::Generate(int16_t* buf, int samples) {
+	const emulated_time output_step = 0x100000000ull / sample_rate;
+	const emulated_time opna_step   = 0x100000000ull / opna.sample_rate(OPNA_CLOCK);
+
+	for (int i = 0; i < samples * 2; i += 2) {
+		ymfm::ym2608::output_data opna_output;
+		// generate at the appropriate sample rate
+		assert(opna_pos <= output_pos);
+		while (opna_pos <= output_pos) {
+			if (!queue.empty()) {
+				auto w = queue.front();
+				opna.write(w.port, w.addr);
+				opna.write(w.port + 1, w.val);
+				queue.pop();
+			}
+			opna.generate(&opna_output);
+			opna_pos += opna_step;
+		}
+		buf[i] = mixSample(opna_output.data[0], opna_output.data[2]);
+		buf[i+1] = mixSample(opna_output.data[1], opna_output.data[2]);
+		output_pos += output_step;
+	}
+}]=]
+  [=[void MakoYmfm::Generate(int16_t* buf, int samples) {
+	const emulated_time output_step = 0x100000000ull / sample_rate;
+	const emulated_time opna_step   = 0x100000000ull / opna.sample_rate(OPNA_CLOCK);
+	ymfm::ym2608::output_data batch[64];
+
+	int i = 0;
+	while (i < samples) {
+		if (!queue.empty()) {
+			ymfm::ym2608::output_data opna_output;
+			assert(opna_pos <= output_pos);
+			while (opna_pos <= output_pos) {
+				if (!queue.empty()) {
+					auto w = queue.front();
+					opna.write(w.port, w.addr);
+					opna.write(w.port + 1, w.val);
+					queue.pop();
+				}
+				opna.generate(&opna_output);
+				opna_pos += opna_step;
+			}
+			buf[i * 2] = mixSample(opna_output.data[0], opna_output.data[2]);
+			buf[i * 2 + 1] = mixSample(opna_output.data[1], opna_output.data[2]);
+			output_pos += output_step;
+			i++;
+			continue;
+		}
+		assert(opna_pos <= output_pos);
+		int out_count = 0;
+		int opna_count = 0;
+		uint8_t sample_idx[64];
+		emulated_time sim_out = output_pos;
+		emulated_time sim_opna = opna_pos;
+		while (i + out_count < samples && out_count < 64) {
+			int needed = 0;
+			while (sim_opna <= sim_out) {
+				sim_opna += opna_step;
+				needed++;
+			}
+			if (opna_count + needed > 64)
+				break;
+			opna_count += needed;
+			sample_idx[out_count] = static_cast<uint8_t>(opna_count - 1);
+			sim_out += output_step;
+			out_count++;
+		}
+		if (out_count > 0) {
+			opna.generate(batch, opna_count);
+			opna_pos = sim_opna;
+			for (int k = 0; k < out_count; k++) {
+				const auto& o = batch[sample_idx[k]];
+				buf[(i + k) * 2] = mixSample(o.data[0], o.data[2]);
+				buf[(i + k) * 2 + 1] = mixSample(o.data[1], o.data[2]);
+			}
+			output_pos = sim_out;
+			i += out_count;
+		} else {
+			ymfm::ym2608::output_data opna_output;
+			while (opna_pos <= output_pos) {
+				opna.generate(&opna_output);
+				opna_pos += opna_step;
+			}
+			buf[i * 2] = mixSample(opna_output.data[0], opna_output.data[2]);
+			buf[i * 2 + 1] = mixSample(opna_output.data[1], opna_output.data[2]);
+			output_pos += output_step;
+			i++;
+		}
+	}
+}]=]
+  "MakoYmfm::Generate batch opna.generate calls when register queue is empty")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fm/mako_ymfm.cpp" CONTENT "${patched_mako_ymfm_cpp}" @ONLY)
 
 set(orig_makofm_cpp "${src}/fm/makofm.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_makofm_cpp}")
@@ -828,6 +929,11 @@ set(orig_mako_cpp "${src}/generic/mako.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_mako_cpp}")
 file(READ "${orig_mako_cpp}" patched_mako_cpp)
 alicehub_patch_replace(patched_mako_cpp
+  [=[#include <memory>]=]
+  [=[#include <atomic>
+#include <memory>]=]
+  "MAKO include <atomic>")
+alicehub_patch_replace(patched_mako_cpp
   [=[void mix_pcm(Uint8* out, int len)
 {
 	while (SDL_AudioStreamAvailable(pcm_stream) < len && !pcm_input_finished) {
@@ -841,6 +947,12 @@ alicehub_patch_replace(patched_mako_cpp
 			pcm_loops--;
 	}]=]
   [=[bool g_audio_paused = false;
+std::atomic<bool> g_fm_active{false};
+std::atomic<bool> g_music_active{false};
+std::atomic<bool> g_music_playing{false};
+std::atomic<bool> g_pcm_playing{false};
+std::atomic<int> g_fm_mark{0};
+std::atomic<int> g_fm_loop{0};
 
 void mix_pcm(Uint8* out, int len)
 {
@@ -857,19 +969,103 @@ void mix_pcm(Uint8* out, int len)
 		if (pcm_loops > 0)
 			pcm_loops--;
 	}]=]
-  "MAKO mix_pcm empty/error infinite loop guard")
+  "MAKO mix_pcm empty/error infinite loop guard and lock-free status atomics")
+alicehub_patch_replace(patched_mako_cpp
+  [=[void audio_callback(void*, Uint8* stream, int len)
+{
+	SDL_memset(stream, 0, len);
+	if (fm) {
+		int frames = len / 4;
+		int16_t* tmp = SDL_stack_alloc(int16_t, frames * 2);
+		fm->Process(tmp, frames);
+		SDL_MixAudioFormat(stream, reinterpret_cast<Uint8*>(tmp), AUDIO_S16SYS, len, SDL_MIX_MAXVOLUME);
+		SDL_stack_free(tmp);
+	}
+	if (music)
+		music->mix(stream, len);
+	if (pcm_stream)
+		mix_pcm(stream, len);
+}]=]
+  [=[void audio_callback(void*, Uint8* stream, int len)
+{
+	if (fm) {
+		fm->Process(reinterpret_cast<int16_t*>(stream), len / 4);
+		int mark = 0, loop = 0;
+		fm->get_mark(&mark, &loop);
+		g_fm_mark.store(mark, std::memory_order_relaxed);
+		g_fm_loop.store(loop, std::memory_order_relaxed);
+	} else {
+		SDL_memset(stream, 0, len);
+	}
+	if (music) {
+		music->mix(stream, len);
+		g_music_playing.store(music->is_playing(), std::memory_order_relaxed);
+	}
+	if (pcm_stream) {
+		mix_pcm(stream, len);
+		g_pcm_playing.store(!pcm_input_finished || SDL_AudioStreamAvailable(pcm_stream) > 0, std::memory_order_relaxed);
+	} else {
+		g_pcm_playing.store(false, std::memory_order_relaxed);
+	}
+}]=]
+  "MAKO audio_callback direct FM render and lock-free atomic status updates")
+alicehub_patch_replace(patched_mako_cpp
+  [=[	for (int i = 1; i <= 99; i++)
+		cd_track[i] = 0;]=]
+  [=[	for (int i = 0; i <= 99; i++)
+		cd_track[i] = 0;]=]
+  "MAKO::MAKO zero-initialize cd_track[0]")
 alicehub_patch_replace(patched_mako_cpp
   [=[	want.samples = 4096;]=]
   [=[	want.samples = 2048;]=]
   "MAKO lower audio callback buffer to reduce lock stalls")
 alicehub_patch_replace(patched_mako_cpp
-  [=[	midi = std::make_unique<MAKOMidi>(config.midi_device);
+  [=[	if (!g_device) {
+		WARNING("SDL_OpenAudioDevice failed: %s", SDL_GetError());
+		use_fm = false;
+	} else {
+		SDL_PauseAudioDevice(g_device, 0);
+	}
+
+	midi = std::make_unique<MAKOMidi>(config.midi_device);
 	if (!midi->is_available())
 		use_fm = true;]=]
-  [=[	midi = std::make_unique<MAKOMidi>(config.midi_device);
-	if (g_device && !midi->is_available())
+  [=[	if (!g_device) {
+		WARNING("SDL_OpenAudioDevice failed: %s", SDL_GetError());
+	} else {
+		SDL_PauseAudioDevice(g_device, 0);
+	}
+
+	midi = std::make_unique<MAKOMidi>(config.midi_device);
+	if (!midi->is_available())
 		use_fm = true;]=]
-  "MAKO::MAKO !g_device guard")
+  "MAKO::MAKO keep use_fm enabled across audio reopen")
+alicehub_patch_replace(patched_mako_cpp
+  [=[void MAKO::play_music(int page)
+{
+	if (current_music == page)
+		return;
+
+	stop_music();
+
+	size_t track = page < 100 ? cd_track[page] : 0;
+	if (track && is_cd_available()) {]=]
+  [=[void MAKO::play_music(int page)
+{
+	if (page <= 0) {
+		stop_music();
+		return;
+	}
+	if (current_music == page)
+		return;
+
+	stop_music();
+
+	size_t track = (page >= 0 && page < 100) ? cd_track[page] : 0;
+	if (track && is_cd_available()) {
+		if (!g_device)
+			return;]=]
+  "MAKO::play_music reject page<=0 and guard CD-DA !g_device")
 alicehub_patch_replace(patched_mako_cpp
   [=[	if (g_device)
 		SDL_CloseAudioDevice(g_device);
@@ -896,6 +1092,138 @@ alicehub_patch_replace(patched_mako_cpp
 			return;
 		auto f = std::make_unique<MakoYmfm>(SAMPLE_RATE, std::move(data));]=]
   "MAKO::play_music non-MAKO data validation")
+alicehub_patch_replace(patched_mako_cpp
+  [=[		SDL_LockAudioDevice(g_device);
+		music = std::move(m);
+		SDL_UnlockAudioDevice(g_device);]=]
+  [=[		SDL_LockAudioDevice(g_device);
+		music = std::move(m);
+		g_music_playing.store(music->is_playing(), std::memory_order_relaxed);
+		g_music_active.store(true, std::memory_order_release);
+		SDL_UnlockAudioDevice(g_device);]=]
+  "MAKO::play_music mirror music active atomic")
+alicehub_patch_replace(patched_mako_cpp
+  [=[		SDL_LockAudioDevice(g_device);
+		fm = std::move(f);
+		SDL_UnlockAudioDevice(g_device);]=]
+  [=[		SDL_LockAudioDevice(g_device);
+		fm = std::move(f);
+		int mark = 0, loop = 0;
+		fm->get_mark(&mark, &loop);
+		g_fm_mark.store(mark, std::memory_order_relaxed);
+		g_fm_loop.store(loop, std::memory_order_relaxed);
+		g_fm_active.store(true, std::memory_order_release);
+		SDL_UnlockAudioDevice(g_device);]=]
+  "MAKO::play_music mirror fm active atomic")
+alicehub_patch_replace(patched_mako_cpp
+  [=[		SDL_LockAudioDevice(g_device);
+		std::unique_ptr<MakoMusic> old_music = std::move(music);
+		std::unique_ptr<MakoYmfm> old_fm = std::move(fm);
+		SDL_UnlockAudioDevice(g_device);]=]
+  [=[		SDL_LockAudioDevice(g_device);
+		std::unique_ptr<MakoMusic> old_music = std::move(music);
+		std::unique_ptr<MakoYmfm> old_fm = std::move(fm);
+		g_music_active.store(false, std::memory_order_release);
+		g_music_playing.store(false, std::memory_order_relaxed);
+		g_fm_active.store(false, std::memory_order_release);
+		g_fm_mark.store(0, std::memory_order_relaxed);
+		g_fm_loop.store(0, std::memory_order_relaxed);
+		SDL_UnlockAudioDevice(g_device);]=]
+  "MAKO::stop_music clear status atomics")
+alicehub_patch_replace(patched_mako_cpp
+  [=[bool MAKO::check_music()
+{
+	SDL_LockAudioDevice(g_device);
+	if (fm) {
+		int mark, loop;
+		fm->get_mark(&mark, &loop);
+		SDL_UnlockAudioDevice(g_device);
+		return !loop;
+	}
+	if (music) {
+		bool playing = music->is_playing();
+		SDL_UnlockAudioDevice(g_device);
+		return playing;
+	}
+	SDL_UnlockAudioDevice(g_device);
+	return midi->is_playing();
+}]=]
+  [=[bool MAKO::check_music()
+{
+	if (g_fm_active.load(std::memory_order_acquire))
+		return !g_fm_loop.load(std::memory_order_relaxed);
+	if (g_music_active.load(std::memory_order_acquire))
+		return g_music_playing.load(std::memory_order_relaxed);
+	return midi->is_playing();
+}]=]
+  "MAKO::check_music lock-free atomic poll")
+alicehub_patch_replace(patched_mako_cpp
+  [=[void MAKO::get_mark(int* mark, int* loop)
+{
+	SDL_LockAudioDevice(g_device);
+	if (fm) {
+		fm->get_mark(mark, loop);
+		SDL_UnlockAudioDevice(g_device);
+		return;
+	}
+	SDL_UnlockAudioDevice(g_device);
+	midi->get_mark(mark, loop);
+}]=]
+  [=[void MAKO::get_mark(int* mark, int* loop)
+{
+	if (g_fm_active.load(std::memory_order_acquire)) {
+		*mark = g_fm_mark.load(std::memory_order_relaxed);
+		*loop = g_fm_loop.load(std::memory_order_relaxed);
+		return;
+	}
+	midi->get_mark(mark, loop);
+}]=]
+  "MAKO::get_mark lock-free atomic poll")
+alicehub_patch_replace(patched_mako_cpp
+  [=[	SDL_LockAudioDevice(g_device);
+	pcm_stream = stream;
+	pcm_src = std::move(src);
+	pcm_loops = loops ? loops : -1;
+	pcm_input_finished = false;
+	SDL_UnlockAudioDevice(g_device);]=]
+  [=[	SDL_LockAudioDevice(g_device);
+	pcm_stream = stream;
+	pcm_src = std::move(src);
+	pcm_loops = loops ? loops : -1;
+	pcm_input_finished = false;
+	g_pcm_playing.store(true, std::memory_order_release);
+	SDL_UnlockAudioDevice(g_device);]=]
+  "MAKO::play_pcm set pcm_playing atomic")
+alicehub_patch_replace(patched_mako_cpp
+  [=[	SDL_LockAudioDevice(g_device);
+	SDL_AudioStream* old = pcm_stream;
+	pcm_stream = nullptr;
+	pcm_src.clear();
+	pcm_input_finished = false;
+	SDL_UnlockAudioDevice(g_device);]=]
+  [=[	SDL_LockAudioDevice(g_device);
+	SDL_AudioStream* old = pcm_stream;
+	pcm_stream = nullptr;
+	pcm_src.clear();
+	pcm_input_finished = false;
+	g_pcm_playing.store(false, std::memory_order_release);
+	SDL_UnlockAudioDevice(g_device);]=]
+  "MAKO::stop_pcm clear pcm_playing atomic")
+alicehub_patch_replace(patched_mako_cpp
+  [=[bool MAKO::check_pcm()
+{
+	// 再生中でtrue
+	SDL_LockAudioDevice(g_device);
+	bool playing = pcm_stream &&
+		(!pcm_input_finished || SDL_AudioStreamAvailable(pcm_stream) > 0);
+	SDL_UnlockAudioDevice(g_device);
+	return playing;
+}]=]
+  [=[bool MAKO::check_pcm()
+{
+	return g_pcm_playing.load(std::memory_order_acquire);
+}]=]
+  "MAKO::check_pcm lock-free atomic poll")
 alicehub_patch_replace(patched_mako_cpp
   [=[void MAKO::play_pcm(int page, int loops)
 {
@@ -993,6 +1321,37 @@ file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/mako.cpp" CONTENT "${patched_
 set(orig_mako_music_cpp "${src}/sys/mako_music.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_mako_music_cpp}")
 file(READ "${orig_mako_music_cpp}" patched_mako_music_cpp)
+alicehub_patch_replace(patched_mako_music_cpp
+  [=[		initialized = true;
+		spec_.freq = static_cast<int>(mp3.sampleRate);
+		spec_.format = AUDIO_S16SYS;
+		spec_.channels = static_cast<Uint8>(mp3.channels);]=]
+  [=[		if (mp3.channels == 0 || mp3.channels > 2) {
+			WARNING("Unsupported MP3 channel count %u in %s", mp3.channels, path.c_str());
+			drmp3_uninit(&mp3);
+			return;
+		}
+		initialized = true;
+		spec_.freq = static_cast<int>(mp3.sampleRate);
+		spec_.format = AUDIO_S16SYS;
+		spec_.channels = static_cast<Uint8>(mp3.channels);]=]
+  "Mp3Decoder reject >2 channels to prevent pcm array overflow")
+alicehub_patch_replace(patched_mako_music_cpp
+  [=[		stb_vorbis_info info = stb_vorbis_get_info(vorbis);
+		spec_.freq = static_cast<int>(info.sample_rate);
+		spec_.format = AUDIO_S16SYS;
+		spec_.channels = static_cast<Uint8>(info.channels);]=]
+  [=[		stb_vorbis_info info = stb_vorbis_get_info(vorbis);
+		if (info.channels <= 0 || info.channels > 2) {
+			WARNING("Unsupported OGG channel count %d in %s", info.channels, path.c_str());
+			stb_vorbis_close(vorbis);
+			vorbis = nullptr;
+			return;
+		}
+		spec_.freq = static_cast<int>(info.sample_rate);
+		spec_.format = AUDIO_S16SYS;
+		spec_.channels = static_cast<Uint8>(info.channels);]=]
+  "OggDecoder reject >2 channels to prevent pcm array overflow")
 alicehub_patch_replace(patched_mako_music_cpp
   [=[	while (SDL_AudioStreamAvailable(stream) < len && !input_finished)
 		decode();]=]
@@ -1454,6 +1813,7 @@ struct DirCacheEntry {
 
 std::mutex g_dir_cache_mutex;
 std::unordered_map<std::string, DirCacheEntry> g_dir_cache;
+std::string g_cached_cwd;
 
 std::string ascii_lower(const char* s) {
 	std::string out;
@@ -1467,12 +1827,16 @@ std::string ascii_lower(const char* s) {
 	return out;
 }
 
-std::string make_dir_cache_key(const std::string& dir) {
+std::string make_dir_cache_key_locked(const std::string& dir) {
 	if (!dir.empty() && dir[0] == '/')
 		return dir;
-	char cwd[4096];
-	if (getcwd(cwd, sizeof(cwd)))
-		return std::string(cwd) + "\n" + dir;
+	if (g_cached_cwd.empty()) {
+		char cwd[4096];
+		if (getcwd(cwd, sizeof(cwd)))
+			g_cached_cwd = cwd;
+	}
+	if (!g_cached_cwd.empty())
+		return g_cached_cwd + "\n" + dir;
 	return dir;
 }
 
@@ -1514,19 +1878,26 @@ std::string FindFileCached(const std::string& dir, const char* filename, bool fo
 	if (matched)
 		*matched = false;
 	std::string path = dir + "/" + filename;
-	std::string key = make_dir_cache_key(dir);
 	std::string lower = ascii_lower(filename);
-
-	struct stat st;
-	DirCacheEntry cur_meta;
-	if (stat(dir.c_str(), &st) == 0)
-		read_dir_stat(st, cur_meta);
+	const bool is_game_dir = (dir == ".");
 
 	std::lock_guard<std::mutex> lock(g_dir_cache_mutex);
+	std::string key = make_dir_cache_key_locked(dir);
 	auto it = g_dir_cache.find(key);
-	bool need_scan = force_refresh || it == g_dir_cache.end() ||
-	                 !dir_stat_matches(it->second, cur_meta);
+	bool need_scan = force_refresh || it == g_dir_cache.end();
+	DirCacheEntry cur_meta;
+	if (!need_scan && !is_game_dir) {
+		struct stat st;
+		if (stat(dir.c_str(), &st) == 0)
+			read_dir_stat(st, cur_meta);
+		need_scan = !dir_stat_matches(it->second, cur_meta);
+	}
 	if (need_scan) {
+		if (!cur_meta.has_stat) {
+			struct stat st;
+			if (stat(dir.c_str(), &st) == 0)
+				read_dir_stat(st, cur_meta);
+		}
 		if (g_dir_cache.size() >= 16 && it == g_dir_cache.end())
 			g_dir_cache.clear();
 		DirCacheEntry entry = cur_meta;
@@ -1555,12 +1926,12 @@ std::string FindFileCached(const std::string& dir, const char* filename, bool fo
 void RecordCreatedFile(const std::string& dir, const std::string& actual_path) {
 	size_t slash = actual_path.find_last_of('/');
 	std::string base = (slash == std::string::npos) ? actual_path : actual_path.substr(slash + 1);
-	std::string key = make_dir_cache_key(dir);
 	struct stat st;
 	DirCacheEntry cur_meta;
 	if (stat(dir.c_str(), &st) == 0)
 		read_dir_stat(st, cur_meta);
 	std::lock_guard<std::mutex> lock(g_dir_cache_mutex);
+	std::string key = make_dir_cache_key_locked(dir);
 	auto it = g_dir_cache.find(key);
 	if (it != g_dir_cache.end()) {
 		it->second.has_stat = cur_meta.has_stat;
@@ -1583,6 +1954,7 @@ void fileio_clear_dir_cache()
 #ifndef _WIN32
 	std::lock_guard<std::mutex> lock(g_dir_cache_mutex);
 	g_dir_cache.clear();
+	g_cached_cwd.clear();
 #endif
 }
 
@@ -1866,15 +2238,450 @@ std::string Scenario::get_syseng_string_dynamic(Encoding *enc, uint8_t terminato
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/scenario.cpp" CONTENT "${patched_scenario_cpp}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/scenario.cpp")
 
-# Copy nact.h and remaining unpatched sys/*.cpp that include nact.h so every translation unit sees patched scenario.h
-foreach(_sys_copy nact.h msgskip.cpp nact_gakuenking.cpp)
+# Copy nact.h and msgskip.cpp so every translation unit sees patched scenario.h
+foreach(_sys_copy nact.h msgskip.cpp)
   set(_sys_copy_src "${src}/sys/${_sys_copy}")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_sys_copy_src}")
   configure_file("${_sys_copy_src}" "${CMAKE_CURRENT_BINARY_DIR}/${_sys_copy}" COPYONLY)
 endforeach()
-list(APPEND vm_sources
-  "${CMAKE_CURRENT_BINARY_DIR}/msgskip.cpp"
-  "${CMAKE_CURRENT_BINARY_DIR}/nact_gakuenking.cpp")
+list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/msgskip.cpp")
+
+# --- Patch sys/dri.cpp (prevent page<=0 buffer underflow & invalid header sector crash) ---
+set(orig_dri_cpp "${src}/sys/dri.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_dri_cpp}")
+file(READ "${orig_dri_cpp}" patched_dri_cpp)
+alicehub_patch_replace(patched_dri_cpp
+  [=[#include "fileio.h"]=]
+  [=[#include "fileio.h"
+#include <array>
+#include <utility>
+
+namespace {
+constexpr size_t DRI_FILE_CACHE_SLOTS = 8;
+struct DriOpenSlot {
+	std::string name;
+	std::unique_ptr<FILEIO> fio;
+	uint64_t lru = 0;
+};
+std::array<DriOpenSlot, DRI_FILE_CACHE_SLOTS> g_dri_open_cache;
+uint64_t g_dri_open_lru = 0;
+
+FILEIO* dri_get_cached_file(const std::string& name) {
+	for (auto& slot : g_dri_open_cache) {
+		if (slot.fio && slot.name == name) {
+			slot.lru = ++g_dri_open_lru;
+			return slot.fio.get();
+		}
+	}
+	auto fio = FILEIO::open(name.c_str(), FILEIO_READ_BINARY);
+	if (!fio)
+		return nullptr;
+	size_t victim = 0;
+	uint64_t oldest = UINT64_MAX;
+	for (size_t i = 0; i < DRI_FILE_CACHE_SLOTS; ++i) {
+		if (!g_dri_open_cache[i].fio) {
+			victim = i;
+			break;
+		}
+		if (g_dri_open_cache[i].lru < oldest) {
+			oldest = g_dri_open_cache[i].lru;
+			victim = i;
+		}
+	}
+	g_dri_open_cache[victim].name = name;
+	g_dri_open_cache[victim].fio = std::move(fio);
+	g_dri_open_cache[victim].lru = ++g_dri_open_lru;
+	return g_dri_open_cache[victim].fio.get();
+}
+} // namespace
+
+void dri_clear_open_cache() {
+	for (auto& slot : g_dri_open_cache) {
+		slot.fio.reset();
+		slot.name.clear();
+		slot.lru = 0;
+	}
+}]=]
+  "Dri persistent open FILEIO cache")
+alicehub_patch_replace(patched_dri_cpp
+  [=[	int link_sector = fio->getw();
+	int data_sector = fio->getw();
+
+	link_table.resize((data_sector - link_sector) * 256);]=]
+  [=[	int link_sector = fio->getw();
+	int data_sector = fio->getw();
+	if (link_sector < 1 || data_sector <= link_sector)
+		return;
+
+	link_table.resize((data_sector - link_sector) * 256);]=]
+  "Dri::open validate sector bounds")
+alicehub_patch_replace(patched_dri_cpp
+  [=[	if (static_cast<size_t>(page) >= link_table.size() / 2)
+		return {};]=]
+  [=[	if (page <= 0 || static_cast<size_t>(page) > link_table.size() / 2)
+		return {};]=]
+  "Dri::load reject page <= 0 underflow")
+alicehub_patch_replace(patched_dri_cpp
+  [=[	fname[0] = 'A' + disk_index - 1;
+	auto fio = FILEIO::open(fname.c_str(), FILEIO_READ_BINARY);
+	if (!fio)
+		return {};]=]
+  [=[	fname[0] = 'A' + disk_index - 1;
+	FILEIO* fio = dri_get_cached_file(fname);
+	if (!fio)
+		return {};]=]
+  "Dri::load reuse persistent open FILEIO handles")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/dri.cpp" CONTENT "${patched_dri_cpp}" @ONLY)
+list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/dri.cpp")
+
+# --- Patch sys/nact_gakuenking.cpp (fix cmd_n D04 bit shift) ---
+set(orig_gakuenking_cpp "${src}/sys/nact_gakuenking.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_gakuenking_cpp}")
+file(READ "${orig_gakuenking_cpp}" patched_gakuenking_cpp)
+alicehub_patch_replace(patched_gakuenking_cpp
+  [=[			D03 = cell & 0xff;
+			D04 = cell & 0x1f;]=]
+  [=[			D03 = cell & 0xff;
+			D04 = (cell >> 8) & 0x1f;]=]
+  "Gakuen KING cmd_n D04 bit shift fix")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/nact_gakuenking.cpp" CONTENT "${patched_gakuenking_cpp}" @ONLY)
+list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact_gakuenking.cpp")
+
+# --- Patch sys/ags_gl3.cpp, ags_gm3.cpp, ags_pms.cpp, ags_draw.cpp (CG & draw bounds guards) ---
+set(orig_ags_gl3_cpp "${src}/sys/ags_gl3.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_ags_gl3_cpp}")
+file(READ "${orig_ags_gl3_cpp}" patched_ags_gl3_cpp)
+alicehub_patch_replace(patched_ags_gl3_cpp
+  [=[			while(x < width) {
+				uint8 d1 = data[p++];
+				if(d1 == 0x0) {
+					uint8 d2 = data[p++];
+					if(d2 < 0x80) {
+						uint8 d3 = data[p++];
+						for(int i = 0; i < d2; i++) {
+							cgdata[pl][x++][0] = d3;
+						}
+					} else {
+						uint8 d3 = cgdata[pl][x + 1][2];
+						for(int i = 0; i < d2 - 0x80; i++) {
+							cgdata[pl][x++][0] = d3;
+						}
+					}
+				} else if(d1 == 0x1) {
+					cgdata[pl][x++][0] = data[p++];
+				} else if(0x2 <= d1 && d1 <= 0x7) {
+					uint8 d2 = data[p++];
+					for(int i = 0; i < d1; i++) {
+						cgdata[pl][x++][0] = d2;
+					}
+				} else if(0x8 <= d1 && d1 <= 0xd) {
+					uint8 d2 = cgdata[pl][x + 1][2];
+					for(int i = 0; i < d1 - 6; i++) {
+						cgdata[pl][x++][0] = d2;
+					}
+				} else if(d1 == 0xe) {
+					uint8 d2 = data[p++];
+					for(int i = 0; i < d2; i++) {
+						cgdata[pl][x][0] = cgdata[2][x][0];
+						x++;
+					}
+				} else if(d1 == 0xf) {
+					uint8 d2 = data[p++];
+					if(d2 < 0x80) {
+						for(int i = 0; i < d2; i++) {
+							cgdata[pl][x][0] = cgdata[0][x][0];
+							x++;
+						}
+					} else {
+						for(int i = 0; i < d2 - 0x80; i++) {
+							cgdata[pl][x][0] = cgdata[1][x][0];
+							x++;
+						}
+					}
+				} else {
+					cgdata[pl][x++][0] = d1;
+				}
+			}]=]
+  [=[			int max_w = width < 80 ? width : 80;
+			while(x < max_w && static_cast<size_t>(p) < data.size()) {
+				uint8 d1 = data[p++];
+				if(d1 == 0x0) {
+					if (static_cast<size_t>(p) >= data.size()) break;
+					uint8 d2 = data[p++];
+					if(d2 < 0x80) {
+						if (static_cast<size_t>(p) >= data.size()) break;
+						uint8 d3 = data[p++];
+						for(int i = 0; i < d2 && x < max_w; i++) {
+							cgdata[pl][x++][0] = d3;
+						}
+					} else {
+						uint8 d3 = (x + 1 < 80) ? cgdata[pl][x + 1][2] : 0;
+						for(int i = 0; i < d2 - 0x80 && x < max_w; i++) {
+							cgdata[pl][x++][0] = d3;
+						}
+					}
+				} else if(d1 == 0x1) {
+					if (static_cast<size_t>(p) >= data.size()) break;
+					cgdata[pl][x++][0] = data[p++];
+				} else if(0x2 <= d1 && d1 <= 0x7) {
+					if (static_cast<size_t>(p) >= data.size()) break;
+					uint8 d2 = data[p++];
+					for(int i = 0; i < d1 && x < max_w; i++) {
+						cgdata[pl][x++][0] = d2;
+					}
+				} else if(0x8 <= d1 && d1 <= 0xd) {
+					uint8 d2 = (x + 1 < 80) ? cgdata[pl][x + 1][2] : 0;
+					for(int i = 0; i < d1 - 6 && x < max_w; i++) {
+						cgdata[pl][x++][0] = d2;
+					}
+				} else if(d1 == 0xe) {
+					if (static_cast<size_t>(p) >= data.size()) break;
+					uint8 d2 = data[p++];
+					for(int i = 0; i < d2 && x < max_w; i++) {
+						cgdata[pl][x][0] = cgdata[2][x][0];
+						x++;
+					}
+				} else if(d1 == 0xf) {
+					if (static_cast<size_t>(p) >= data.size()) break;
+					uint8 d2 = data[p++];
+					if(d2 < 0x80) {
+						for(int i = 0; i < d2 && x < max_w; i++) {
+							cgdata[pl][x][0] = cgdata[0][x][0];
+							x++;
+						}
+					} else {
+						for(int i = 0; i < d2 - 0x80 && x < max_w; i++) {
+							cgdata[pl][x][0] = cgdata[1][x][0];
+							x++;
+						}
+					}
+				} else {
+					cgdata[pl][x++][0] = d1;
+				}
+			}]=]
+  "ags_gl3 bounds checks for x+1 and RLE runs")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ags_gl3.cpp" CONTENT "${patched_ags_gl3_cpp}" @ONLY)
+list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/ags_gl3.cpp")
+
+set(orig_ags_gm3_cpp "${src}/sys/ags_gm3.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_ags_gm3_cpp}")
+file(READ "${orig_ags_gm3_cpp}" patched_ags_gm3_cpp)
+alicehub_patch_replace(patched_ags_gm3_cpp
+  [=[			while(x < width) {
+				uint8 d1 = data[p++];
+				if(d1 == 0x0) {
+					uint8 d2 = data[p++];
+					if(d2 < 0x80) {
+						uint8 d3 = data[p++];
+						for(int i = 0; i < d2; i++) {
+							cgdata[pl][x++][0] = d3;
+						}
+					} else {
+						uint8 d3 = cgdata[pl][x + 1][2];
+						for(int i = 0; i < d2 - 0x80; i++) {
+							cgdata[pl][x++][0] = d3;
+						}
+					}
+				} else if(d1 == 0x1) {
+					cgdata[pl][x++][0] = data[p++];
+				} else if(0x2 <= d1 && d1 <= 0x7) {
+					uint8 d2 = data[p++];
+					for(int i = 0; i < d1; i++) {
+						cgdata[pl][x++][0] = d2;
+					}
+				} else if(0x8 <= d1 && d1 <= 0xd) {
+					uint8 d2 = cgdata[pl][x + 1][2];
+					for(int i = 0; i < d1 - 6; i++) {
+						cgdata[pl][x++][0] = d2;
+					}
+				} else if(d1 == 0xe) {
+					uint8 d2 = data[p++];
+					for(int i = 0; i < d2; i++) {
+						cgdata[pl][x][0] = cgdata[2][x][0];
+						x++;
+					}
+				} else if(d1 == 0xf) {
+					uint8 d2 = data[p++];
+					if(d2 < 0x80) {
+						for(int i = 0; i < d2; i++) {
+							cgdata[pl][x][0] = cgdata[0][x][0];
+							x++;
+						}
+					} else {
+						for(int i = 0; i < d2 - 0x80; i++) {
+							cgdata[pl][x][0] = cgdata[1][x][0];
+							x++;
+						}
+					}
+				} else {
+					cgdata[pl][x++][0] = d1;
+				}
+			}]=]
+  [=[			int max_w = width < 80 ? width : 80;
+			while(x < max_w && static_cast<size_t>(p) < data.size()) {
+				uint8 d1 = data[p++];
+				if(d1 == 0x0) {
+					if (static_cast<size_t>(p) >= data.size()) break;
+					uint8 d2 = data[p++];
+					if(d2 < 0x80) {
+						if (static_cast<size_t>(p) >= data.size()) break;
+						uint8 d3 = data[p++];
+						for(int i = 0; i < d2 && x < max_w; i++) {
+							cgdata[pl][x++][0] = d3;
+						}
+					} else {
+						uint8 d3 = (x + 1 < 80) ? cgdata[pl][x + 1][2] : 0;
+						for(int i = 0; i < d2 - 0x80 && x < max_w; i++) {
+							cgdata[pl][x++][0] = d3;
+						}
+					}
+				} else if(d1 == 0x1) {
+					if (static_cast<size_t>(p) >= data.size()) break;
+					cgdata[pl][x++][0] = data[p++];
+				} else if(0x2 <= d1 && d1 <= 0x7) {
+					if (static_cast<size_t>(p) >= data.size()) break;
+					uint8 d2 = data[p++];
+					for(int i = 0; i < d1 && x < max_w; i++) {
+						cgdata[pl][x++][0] = d2;
+					}
+				} else if(0x8 <= d1 && d1 <= 0xd) {
+					uint8 d2 = (x + 1 < 80) ? cgdata[pl][x + 1][2] : 0;
+					for(int i = 0; i < d1 - 6 && x < max_w; i++) {
+						cgdata[pl][x++][0] = d2;
+					}
+				} else if(d1 == 0xe) {
+					if (static_cast<size_t>(p) >= data.size()) break;
+					uint8 d2 = data[p++];
+					for(int i = 0; i < d2 && x < max_w; i++) {
+						cgdata[pl][x][0] = cgdata[2][x][0];
+						x++;
+					}
+				} else if(d1 == 0xf) {
+					if (static_cast<size_t>(p) >= data.size()) break;
+					uint8 d2 = data[p++];
+					if(d2 < 0x80) {
+						for(int i = 0; i < d2 && x < max_w; i++) {
+							cgdata[pl][x][0] = cgdata[0][x][0];
+							x++;
+						}
+					} else {
+						for(int i = 0; i < d2 - 0x80 && x < max_w; i++) {
+							cgdata[pl][x][0] = cgdata[1][x][0];
+							x++;
+						}
+					}
+				} else {
+					cgdata[pl][x++][0] = d1;
+				}
+			}]=]
+  "ags_gm3 bounds checks for x+1 and RLE runs")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ags_gm3.cpp" CONTENT "${patched_ags_gm3_cpp}" @ONLY)
+list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/ags_gm3.cpp")
+
+set(orig_ags_pms_cpp "${src}/sys/ags_pms.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_ags_pms_cpp}")
+file(READ "${orig_ags_pms_cpp}" patched_ags_pms_cpp)
+alicehub_patch_replace(patched_ags_pms_cpp
+  [=[			uint8_t d1 = data[p++];
+			if (d1 == 0xff) {
+				int length = data[p++] + 3;
+				memcpy(buf[0].data() + x, buf[1].data() + x, length);
+				x += length;
+			} else if (d1 == 0xfe) {
+				int length = data[p++] + 3;
+				memcpy(buf[0].data() + x, buf[2].data() + x, length);
+				x += length;
+			} else if (d1 == 0xfd) {
+				int length = data[p++] + 4;
+				uint8_t d2 = data[p++];
+				memset(buf[0].data() + x, d2, length);
+				x += length;
+			} else if (d1 == 0xfc) {
+				int length = data[p++] + 3;
+				uint8_t d2 = data[p++];
+				uint8_t d3 = data[p++];
+				for(int i = 0; i < length; i++) {
+					buf[0][x++] = d2;
+					buf[0][x++] = d3;
+				}
+			} else if (d1 == 0xfb || d1 == 0xfa || d1 == 0xf9 || d1 == 0xf8) {
+				buf[0][x++] = data[p++];
+			} else {
+				buf[0][x++] = d1;
+			}]=]
+  [=[			uint8_t d1 = data[p++];
+			if (d1 == 0xff) {
+				if (p >= data.size()) return cg;
+				int length = std::min(static_cast<int>(data[p++]) + 3, width - x);
+				memcpy(buf[0].data() + x, buf[1].data() + x, length);
+				x += length;
+			} else if (d1 == 0xfe) {
+				if (p >= data.size()) return cg;
+				int length = std::min(static_cast<int>(data[p++]) + 3, width - x);
+				memcpy(buf[0].data() + x, buf[2].data() + x, length);
+				x += length;
+			} else if (d1 == 0xfd) {
+				if (p + 2 > data.size()) return cg;
+				int length = std::min(static_cast<int>(data[p++]) + 4, width - x);
+				uint8_t d2 = data[p++];
+				memset(buf[0].data() + x, d2, length);
+				x += length;
+			} else if (d1 == 0xfc) {
+				if (p + 3 > data.size()) return cg;
+				int length = data[p++] + 3;
+				uint8_t d2 = data[p++];
+				uint8_t d3 = data[p++];
+				for (int i = 0; i < length && x < width; i++) {
+					buf[0][x++] = d2;
+					if (x < width)
+						buf[0][x++] = d3;
+				}
+			} else if (d1 == 0xfb || d1 == 0xfa || d1 == 0xf9 || d1 == 0xf8) {
+				if (p >= data.size()) return cg;
+				buf[0][x++] = data[p++];
+			} else {
+				buf[0][x++] = d1;
+			}]=]
+  "ags_pms RLE output and input bounds checks")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ags_pms.cpp" CONTENT "${patched_ags_pms_cpp}" @ONLY)
+list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/ags_pms.cpp")
+
+set(orig_ags_draw_cpp "${src}/sys/ags_draw.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_ags_draw_cpp}")
+file(READ "${orig_ags_draw_cpp}" patched_ags_draw_cpp)
+alicehub_patch_replace(patched_ags_draw_cpp
+  [=[void AGS::paint(int x, int y, uint8 color)
+{
+	uint8_t old_color = vram[0][y][x];]=]
+  [=[void AGS::paint(int x, int y, uint8 color)
+{
+	if (x < 0 || x >= 640 || y < 0 || y >= screen_height)
+		return;
+	uint8_t old_color = vram[0][y][x];]=]
+  "AGS::paint bounds guard")
+alicehub_patch_replace(patched_ags_draw_cpp
+  [=[	for(int y = sy, h = 0; h < height && y < 480; y += 2, h += 2) {
+		for(int x = sx, w = 0; w < width && x < 640; x += 2, w += 2) {
+			vram[0][y][x] = 255;
+		}
+		for(int x = sx + 1, w = 1; w < width && x < 640; x += 2, w += 2) {
+			vram[0][y + 1][x] = 255;
+		}
+	}]=]
+  [=[	for(int y = sy, h = 0; h < height && y < 480; y += 2, h += 2) {
+		if (y < 0) continue;
+		for(int x = sx, w = 0; w < width && x < 640; x += 2, w += 2) {
+			if (x >= 0) vram[0][y][x] = 255;
+		}
+		if (y + 1 < 480) {
+			for(int x = sx + 1, w = 1; w < width && x < 640; x += 2, w += 2) {
+				if (x >= 0) vram[0][y + 1][x] = 255;
+			}
+		}
+	}]=]
+  "AGS::draw_mesh y+1 and negative bounds guard")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ags_draw.cpp" CONTENT "${patched_ags_draw_cpp}" @ONLY)
+list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/ags_draw.cpp")
 
 # --- Patch sys/nact_sys1.cpp ---
 set(orig_nact_sys1 "${src}/sys/nact_sys1.cpp")
@@ -1926,6 +2733,7 @@ alicehub_patch_replace(patched_nact_cpp
   [=[extern SDL_Window* g_window;
 void system3_reset_input_state();
 void fileio_clear_dir_cache();
+void dri_clear_open_cache();
 bool ags_pc98_font_is_gb2312_for_encoding(const char* encoding);]=]
   "NACT input state reset decl")
 alicehub_patch_replace(patched_nact_cpp
@@ -1941,9 +2749,41 @@ alicehub_patch_replace(patched_nact_cpp
 alicehub_patch_replace(patched_nact_cpp
   [=[	platform_initialize();]=]
   [=[	system3_reset_input_state();
+	dri_clear_open_cache();
 	fileio_clear_dir_cache();
 	platform_initialize();]=]
   "NACT::NACT reset input state")
+alicehub_patch_replace(patched_nact_cpp
+  [=[void NACT::sys_sleep(int ms) {
+	pump_events();
+	ags->update_screen();
+#ifdef ENABLE_DEBUGGER
+	if (g_debugger)
+		g_debugger->on_sleep();
+#endif
+#ifdef __EMSCRIPTEN__
+	emscripten_sleep(ms);
+#else
+	SDL_Delay(ms);
+#endif
+}]=]
+  [=[void NACT::sys_sleep(int ms) {
+	Uint32 t0 = SDL_GetTicks();
+	pump_events();
+	ags->update_screen();
+#ifdef ENABLE_DEBUGGER
+	if (g_debugger)
+		g_debugger->on_sleep();
+#endif
+#ifdef __EMSCRIPTEN__
+	emscripten_sleep(ms);
+#else
+	Uint32 elapsed = SDL_GetTicks() - t0;
+	if (ms > 0 && elapsed < static_cast<Uint32>(ms))
+		SDL_Delay(static_cast<Uint32>(ms) - elapsed);
+#endif
+}]=]
+  "NACT::sys_sleep subtract VSync/present elapsed time to restore 60 FPS")
 alicehub_patch_replace(patched_nact_cpp
   [=[		std::string line = fio->gets();
 		if (sscanf_s(line.c_str(), "%d,%d,%d,%d", &d0, &d1, &d2, &d3) != 4)
@@ -1976,6 +2816,7 @@ alicehub_patch_replace(patched_nact_cpp
 	delete ags;
 	delete mako;
 	delete msgskip;
+	dri_clear_open_cache();
 
 	platform_finalize();
 }]=]
@@ -2017,6 +2858,38 @@ alicehub_patch_replace(patched_nact_cpp
 		}
 	}]=]
   "NACT::message std::string dynamic buffer")
+alicehub_patch_replace(patched_nact_cpp
+  [=[		for (int i = 0; i < d1; i++) {
+			caption_verb[i] = fio->gets();
+		}
+		for (int i = 0; i < d2; i++) {
+			caption_obj[i] = fio->gets();
+		}]=]
+  [=[		for (int i = 0; i < d1; i++) {
+			std::string s = fio->gets();
+			if (i < MAX_VERB) caption_verb[i] = std::move(s);
+		}
+		for (int i = 0; i < d2; i++) {
+			std::string s = fio->gets();
+			if (i < MAX_OBJ) caption_obj[i] = std::move(s);
+		}]=]
+  "NACT::NACT AG00.DAT verb/obj bounds guard")
+alicehub_patch_replace(patched_nact_cpp
+  [=[	TRACE("[%x,%s,%s:", addr,
+		encoding->toUtf8(caption_verb[verb]).c_str(),
+		encoding->toUtf8(caption_obj[obj]).c_str());]=]
+  [=[	TRACE("[%x,%s,%s:", addr,
+		(verb >= 0 && verb < MAX_VERB) ? encoding->toUtf8(caption_verb[verb]).c_str() : "?",
+		(obj >= 0 && obj < MAX_OBJ) ? encoding->toUtf8(caption_obj[obj]).c_str() : "?");]=]
+  "NACT::cmd_set_verbobj bounds guard")
+alicehub_patch_replace(patched_nact_cpp
+  [=[	TRACE(":%d,%x,%s,%s:", condition, addr,
+		encoding->toUtf8(caption_verb[verb]).c_str(),
+		encoding->toUtf8(caption_obj[obj]).c_str());]=]
+  [=[	TRACE(":%d,%x,%s,%s:", condition, addr,
+		(verb >= 0 && verb < MAX_VERB) ? encoding->toUtf8(caption_verb[verb]).c_str() : "?",
+		(obj >= 0 && obj < MAX_OBJ) ? encoding->toUtf8(caption_obj[obj]).c_str() : "?");]=]
+  "NACT::cmd_set_verbobj2 bounds guard")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/nact.cpp" CONTENT "${patched_nact_cpp}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact.cpp")
 
@@ -2058,6 +2931,18 @@ alicehub_patch_replace(patched_nact_sys2
 		}
 	}]=]
   "NACT_Sys2::cmd_m std::string dynamic buffer")
+alicehub_patch_replace(patched_nact_sys2
+  [=[	// 指定した桁数だけ出力
+	char string[9];
+	int p = 0;
+	if(length == 0) {]=]
+  [=[	if (length < 0 || length >= 9)
+		return;
+	// 指定した桁数だけ出力
+	char string[9];
+	int p = 0;
+	if(length == 0) {]=]
+  "NACT_Sys2::cmd_h length bounds guard")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/nact_sys2.cpp" CONTENT "${patched_nact_sys2}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact_sys2.cpp")
 
@@ -2196,6 +3081,63 @@ alicehub_patch_replace(patched_nact_sys3
 			}
 			break;]=]
   "System 3 Y 3 accurate wait, wrap safety, and short-poll tap latching")
+alicehub_patch_replace(patched_nact_sys3
+  [=[	if(cmd == 0) {
+		for(int i = 0; i < 20; i++) {
+			var[21 + i] = var_stack[index - 1][i];
+		}
+		for(int i = 0; i < 10; i++) {
+			tvar[i] = tvar_stack[index - 1][i];
+		}
+	} else {
+		for(int i = 0; i < 20; i++) {
+			var_stack[index - 1][i] = var[21 + i];
+		}
+		for(int i = 0; i< 10; i++) {
+			tvar_stack[index - 1][i] = tvar[i];
+		}
+	}]=]
+  [=[	if (index < 1 || index > 30)
+		return;
+	if(cmd == 0) {
+		for(int i = 0; i < 20; i++) {
+			var[21 + i] = var_stack[index - 1][i];
+		}
+		for(int i = 0; i < 10; i++) {
+			tvar[i] = tvar_stack[index - 1][i];
+		}
+	} else {
+		for(int i = 0; i < 20; i++) {
+			var_stack[index - 1][i] = var[21 + i];
+		}
+		for(int i = 0; i < 10; i++) {
+			tvar_stack[index - 1][i] = tvar[i];
+		}
+	}]=]
+  "NACT_Sys3::cmd_v var_stack bounds guard")
+alicehub_patch_replace(patched_nact_sys3
+  [=[				M_X = (x < 0) ? x : (x > 639) ? 639 : x;]=]
+  [=[				M_X = (x < 0) ? 0 : (x > 639) ? 639 : x;]=]
+  "NACT_Sys3 Y 70,2 clamp negative M_X to 0")
+alicehub_patch_replace(patched_nact_sys3
+  [=[				ags->draw_text(tvar[param - 1]);
+				int padlen = cmd - 220 - encoding->mbslen(tvar[param - 1]);
+				if (padlen > 0) {
+					char pad[10] = "         ";
+					pad[padlen] = '\0';
+					ags->draw_text(pad);
+				}]=]
+  [=[				if (param < 1 || param > MAX_STRVAR)
+					break;
+				ags->draw_text(tvar[param - 1]);
+				int padlen = cmd - 220 - encoding->mbslen(tvar[param - 1]);
+				if (padlen > 0) {
+					if (padlen > 9) padlen = 9;
+					char pad[10] = "         ";
+					pad[padlen] = '\0';
+					ags->draw_text(pad);
+				}]=]
+  "NACT_Sys3 Y 221..229 tvar bounds guard")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/nact_sys3.cpp" CONTENT "${patched_nact_sys3}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact_sys3.cpp")
 
@@ -2382,12 +3324,48 @@ void draw_pc98_glyph(uint8_t (*vram)[640], int dest_x, int dest_y,
                      int dst_w, int dst_h, uint8 color) {
 	if (dst_w <= 0 || dst_h <= 0)
 		return;
-	for (int y = std::max(0, -dest_y); y < dst_h && dest_y + y < 480; y++) {
+	const int y0 = std::max(0, -dest_y);
+	const int y1 = std::min(dst_h, 480 - dest_y);
+	const int x0 = std::max(0, -dest_x);
+	const int x1 = std::min(dst_w, 640 - dest_x);
+	if (y0 >= y1 || x0 >= x1)
+		return;
+	if (dst_w == src_w && dst_h == src_h &&
+	    src_x >= 0 && src_x + src_w <= Pc98BitmapFont::WIDTH &&
+	    src_y >= 0 && src_y + src_h <= Pc98BitmapFont::HEIGHT &&
+	    (src_x & 7) == 0 && (src_w == 8 || src_w == 16)) {
+		const uint8_t* bits = g_pc98_font.bits.data();
+		const int byte_col = src_x >> 3;
+		for (int y = y0; y < y1; y++) {
+			const uint8_t* row_bits = bits + static_cast<size_t>(src_y + y) * Pc98BitmapFont::ROW_BYTES + byte_col;
+			uint8_t* dst_row = &vram[dest_y + y][dest_x];
+			if (src_w == 16) {
+				uint16_t mask = (static_cast<uint16_t>(row_bits[0]) << 8) | row_bits[1];
+				if (!mask)
+					continue;
+				for (int x = x0; x < x1; x++) {
+					if (mask & (0x8000u >> x))
+						dst_row[x] = color;
+				}
+			} else {
+				uint8_t mask = row_bits[0];
+				if (!mask)
+					continue;
+				for (int x = x0; x < x1; x++) {
+					if (mask & (0x80u >> x))
+						dst_row[x] = color;
+				}
+			}
+		}
+		return;
+	}
+	for (int y = y0; y < y1; y++) {
 		int sy = src_y + (y * src_h) / dst_h;
-		for (int x = std::max(0, -dest_x); x < dst_w && dest_x + x < 640; x++) {
+		uint8_t* dst_row = &vram[dest_y + y][dest_x];
+		for (int x = x0; x < x1; x++) {
 			int sx = src_x + (x * src_w) / dst_w;
 			if (g_pc98_font.pixel(sx, sy))
-				vram[dest_y + y][dest_x + x] = color;
+				dst_row[x] = color;
 		}
 	}
 }
@@ -2400,6 +3378,25 @@ bool gaiji_has_bitmap(const uint8_t bitmap[32]) {
 	return false;
 }]=]
   "AGS PC-98 FONT.bmp helpers")
+alicehub_patch_replace(patched_ags_text
+  [=[	uint8 antialias_cache[256*7];
+	if (antialias)
+		memset(antialias_cache, 0, 256);
+
+	TextContext& ctx = draw_menu ? menu : text;]=]
+  [=[	static uint8 antialias_cache[256 * 7];
+	static SDL_Color antialias_pal_snap[256];
+	static int antialias_last_color = -1;
+	TextContext& ctx = draw_menu ? menu : text;
+	if (antialias) {
+		if (antialias_last_color != static_cast<int>(ctx.font_color) ||
+		    memcmp(antialias_pal_snap, screen_palette->colors, sizeof(antialias_pal_snap)) != 0) {
+			memset(antialias_cache, 0, 256);
+			memcpy(antialias_pal_snap, screen_palette->colors, sizeof(antialias_pal_snap));
+			antialias_last_color = static_cast<int>(ctx.font_color);
+		}
+	}]=]
+  "AGS::draw_text persist antialias_cache across calls")
 alicehub_patch_replace(patched_ags_text
   [=[	TTF_Font* font = NULL;
 	switch (ctx.font_size) {
@@ -2814,6 +3811,8 @@ std::vector<uint8_t> g_font_data;
 bool g_ags_force_present = true;
 bool g_ags_backgrounded = false;
 bool g_ags_textures_lost = false;
+int g_ags_tex_w = 0;
+int g_ags_tex_h = 0;
 int g_ags_last_fade_level = -1;
 int g_ags_last_fade_color = -1;
 int g_ags_last_scroll = 0;
@@ -2932,6 +3931,8 @@ alicehub_patch_replace(patched_ags_cpp
 		SDL_DestroyTexture(sdlTexture);
 		sdlTexture = NULL;
 	}
+	g_ags_tex_w = 0;
+	g_ags_tex_h = 0;
 	g_ags_last_scanline = NULL;
 	g_ags_force_present = true;]=]
   "AGS::~AGS destroy fonts, RAM buffer, scanline_texture, and TTF_Quit")
@@ -2968,10 +3969,8 @@ alicehub_patch_replace(patched_ags_cpp
 	if (g_ags_backgrounded || !g_renderer)
 		return;
 
-	int tex_w = 0, tex_h = 0;
 	if (g_ags_textures_lost || !sdlTexture ||
-	    SDL_QueryTexture(sdlTexture, NULL, NULL, &tex_w, &tex_h) != 0 ||
-	    tex_w != screen_width || tex_h != screen_height) {
+	    g_ags_tex_w != screen_width || g_ags_tex_h != screen_height) {
 		const bool had_scanline = (scanline_texture != NULL);
 		if (sdlTexture) {
 			SDL_DestroyTexture(sdlTexture);
@@ -2986,6 +3985,8 @@ alicehub_patch_replace(patched_ags_cpp
 #endif
 		SDL_RenderSetLogicalSize(g_renderer, window_width, window_height);
 		sdlTexture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, screen_width, screen_height);
+		g_ags_tex_w = sdlTexture ? screen_width : 0;
+		g_ags_tex_h = sdlTexture ? screen_height : 0;
 		if (had_scanline) {
 			scanline_texture = create_scanline_texture(g_renderer, screen_width, screen_height);
 		}
@@ -3439,6 +4440,14 @@ alicehub_patch_replace(patched_sdlmain_cpp
 	if (!g_renderer)
 		g_renderer = SDL_CreateRenderer(g_window, -1, 0);]=]
   "sdlmain.cpp VSync renderer with fallback")
+alicehub_patch_replace(patched_sdlmain_cpp
+  [=[		FILEIO::set_savedir(path);
+	}]=]
+  [=[		FILEIO::set_savedir(path);
+	} else {
+		FILEIO::set_savedir(".");
+	}]=]
+  "sdlmain.cpp reset FILEIO::savedir when save_dir is empty")
 
 if(NOT NINTENDO_SWITCH AND NOT ALICEHUB_LINUX)
   file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ags.cpp" CONTENT "${patched_ags_cpp}" @ONLY)
@@ -3603,6 +4612,7 @@ elseif(ALICEHUB_IOS)
 		g_window = nullptr;
 	}
 	SDL_Quit();
+	FILEIO::set_savedir(".");
 	system3_reset_input_state();
 	return exit_code;
 	} catch (const System3IosError&) {
@@ -3616,6 +4626,7 @@ elseif(ALICEHUB_IOS)
 			g_window = nullptr;
 		}
 		SDL_Quit();
+		FILEIO::set_savedir(".");
 		system3_reset_input_state();
 		return 1;
 	}
@@ -3663,7 +4674,7 @@ elseif(NINTENDO_SWITCH)
       message(FATAL_ERROR "Could not apply System 3 Switch profile patch: ${fragment}")
     endif()
   endforeach()
-  string(REPLACE "${touch_dispatch}" "${touch_dispatch}\n\tif (switch_controls_touch(&e)) {\n\t\tags->invalidate_screen(0, 0, ags->screen_width, ags->screen_height);\n\t\treturn;\n\t}" switch_input "${switch_input}")
+  string(REPLACE "${touch_dispatch}" "${touch_dispatch}\n\tif (switch_controls_touch(&e)) {\n\t\tif (e.type == SDL_FINGERDOWN || e.type == SDL_FINGERUP)\n\t\t\tags_request_present();\n\t\treturn;\n\t}" switch_input "${switch_input}")
   string(REPLACE "${finger_count}" "switch_controls_game_fingers(&e.tfinger)" switch_input "${switch_input}")
   string(REPLACE "${controller_poll}" "\tbool use_profile = switch_controls_remapping();\n${controller_poll}" switch_input "${switch_input}")
   string(REPLACE "if(SDL_GameControllerGetButton(" "if(!use_profile && SDL_GameControllerGetButton(" switch_input "${switch_input}")
@@ -3735,7 +4746,7 @@ elseif(ALICEHUB_LINUX)
       message(FATAL_ERROR "Could not apply System 3 Linux profile patch: ${fragment}")
     endif()
   endforeach()
-  string(REPLACE "${touch_dispatch}" "${touch_dispatch}\n\tif (switch_controls_touch(&e)) {\n\t\tags->invalidate_screen(0, 0, ags->screen_width, ags->screen_height);\n\t\treturn;\n\t}" linux_input "${linux_input}")
+  string(REPLACE "${touch_dispatch}" "${touch_dispatch}\n\tif (switch_controls_touch(&e)) {\n\t\tif (e.type == SDL_FINGERDOWN || e.type == SDL_FINGERUP)\n\t\t\tags_request_present();\n\t\treturn;\n\t}" linux_input "${linux_input}")
   string(REPLACE "${finger_count}" "switch_controls_game_fingers(&e.tfinger)" linux_input "${linux_input}")
   string(REPLACE "${controller_poll}" "\tbool use_profile = switch_controls_remapping();\n${controller_poll}" linux_input "${linux_input}")
   string(REPLACE "if(SDL_GameControllerGetButton(" "if(!use_profile && SDL_GameControllerGetButton(" linux_input "${linux_input}")

@@ -2443,6 +2443,8 @@ static enum opcode execute_instruction(enum opcode opcode)
 	case A_ALLOC: {
 		int struct_type;
 		int rank = stack_pop().i;
+		if (unlikely(rank < 0))
+			VM_ERROR("A_ALLOC: invalid rank %d", rank);
 		int varno = stack_peek(rank).i;
 		int pageno = stack_peek(rank+1).i;
 		if (unlikely(!page_index_valid(pageno) || !heap[pageno].page
@@ -2452,17 +2454,27 @@ static enum opcode execute_instruction(enum opcode opcode)
 		if (unlikely(!page_index_valid(array)))
 			VM_ERROR("A_ALLOC: invalid array page index %d", array);
 		enum ain_data_type data_type = variable_type(heap[pageno].page, varno, &struct_type, NULL);
-		if (heap[array].page) {
-			delete_page_vars(heap[array].page);
-			free_page(heap[array].page);
-		}
-		heap_set_page(array, alloc_array(rank, stack_peek_ptr(rank-1), data_type, struct_type, true));
+		union vm_value dims_stack[16];
+		union vm_value *dims = rank > 16 ? xmalloc(sizeof(union vm_value) * rank) : dims_stack;
+		if (rank > 0)
+			memcpy(dims, stack_peek_ptr(rank - 1), sizeof(union vm_value) * rank);
 		stack_ptr -= rank + 2;
+		if (heap[array].page) {
+			struct page *old = heap[array].page;
+			heap_set_page(array, NULL);
+			delete_page_vars(old);
+			free_page(old);
+		}
+		heap_set_page(array, alloc_array(rank, dims, data_type, struct_type, true));
+		if (dims != dims_stack)
+			free(dims);
 		break;
 	}
 	case A_REALLOC: {
 		int struct_type;
 		int rank = stack_pop().i; // rank
+		if (unlikely(rank < 0))
+			VM_ERROR("A_REALLOC: invalid rank %d", rank);
 		int varno = stack_peek(rank).i;
 		int pageno = stack_peek(rank+1).i;
 		if (unlikely(!page_index_valid(pageno) || !heap[pageno].page
@@ -2472,8 +2484,16 @@ static enum opcode execute_instruction(enum opcode opcode)
 		if (unlikely(!page_index_valid(array)))
 			VM_ERROR("A_REALLOC: invalid array page index %d", array);
 		enum ain_data_type data_type = variable_type(heap[pageno].page, varno, &struct_type, NULL);
-		heap_set_page(array, realloc_array(heap[array].page, rank, stack_peek_ptr(rank-1), data_type, struct_type, true));
+		union vm_value dims_stack[16];
+		union vm_value *dims = rank > 16 ? xmalloc(sizeof(union vm_value) * rank) : dims_stack;
+		if (rank > 0)
+			memcpy(dims, stack_peek_ptr(rank - 1), sizeof(union vm_value) * rank);
 		stack_ptr -= rank + 2;
+		struct page *old = heap[array].page;
+		heap_set_page(array, NULL);
+		heap_set_page(array, realloc_array(old, rank, dims, data_type, struct_type, true));
+		if (dims != dims_stack)
+			free(dims);
 		break;
 	}
 	case A_FREE: {
@@ -3534,9 +3554,11 @@ static void vm_execute(void)
 	for (;;) {
 		uint16_t opcode;
 		if (unlikely(vm_reset_armed && vm_execute_depth == 1 &&
-			     atomic_load_explicit(&vm_pending_reset, memory_order_acquire))) {
-			atomic_store_explicit(&vm_pending_reset, false, memory_order_release);
-			vm_reset();
+			     atomic_load_explicit(&vm_pending_reset, memory_order_relaxed))) {
+			if (atomic_load_explicit(&vm_pending_reset, memory_order_acquire)) {
+				atomic_store_explicit(&vm_pending_reset, false, memory_order_release);
+				vm_reset();
+			}
 		}
 		if (instr_ptr == VM_RETURN) {
 			vm_execute_depth--;
@@ -3611,9 +3633,10 @@ void vm_end_session(void)
 		vm_free();
 	}
 	unlink_libraries();
+	modifier_end_session();
+	v12_reset_caches();
 	ain = NULL;
 	page_end_session();
-	modifier_end_session();
 	call_stack_ptr = 0;
 	vm_execute_depth = 0;
 	vm_reset_armed = false;
@@ -3631,6 +3654,7 @@ _Noreturn void vm_reset(void)
 int vm_execute_ain(struct ain *program)
 {
 	ain = program;
+	v12_reset_caches();
 	init_lambda_parents();
 	setjmp(reset_buf);
 	vm_reset_armed = false;

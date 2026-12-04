@@ -126,8 +126,9 @@ void commandN_DIV() {
 	int cnt   = getCaliValue();
 	
 	TRACE("N/ %d,%d,%d:", *var1, num, cnt);
-	while(cnt--) {
-		// *var1 = (unsigned short)(*var1)/num; var1++;
+	if (num == 0)
+		return;
+	while(cnt-- > 0) {
 		*var1 /= num; var1++;
 	}
 }
@@ -270,7 +271,8 @@ void commandNDC() {
 	/* w64nにnumをコピーする */
 	int w64n = getCaliValue();
 	int num  = getCaliValue();
-	longVar[w64n] = num;
+	if (w64n >= 0 && w64n < SYSVARLONG_MAX)
+		longVar[w64n] = num;
 	
 	TRACE("NDC %d,%d:", w64n, num);
 }
@@ -279,7 +281,7 @@ void commandNDD() {
 	/* varにw64nをコピーする*/
 	vmvar_t *var = getCaliVariable();
 	int w64n = getCaliValue();
-	*var = (int)longVar[w64n];
+	*var = (w64n >= 0 && w64n < SYSVARLONG_MAX) ? (int)longVar[w64n] : 0;
 	
 	TRACE("NDD %p,%d:", var, w64n);
 }
@@ -314,9 +316,10 @@ void commandND_ADD() {
 	int w64n2 = getCaliValue();
 	int w64n3 = getCaliValue();
 	
-	longVar[w64n1] = longVar[w64n2] + longVar[w64n3];
+	if ((unsigned)w64n1 < SYSVARLONG_MAX && (unsigned)w64n2 < SYSVARLONG_MAX && (unsigned)w64n3 < SYSVARLONG_MAX)
+		longVar[w64n1] = longVar[w64n2] + longVar[w64n3];
 	
-	TRACE("ND+ %d,%d,%d:", w64n1, w64n2);
+	TRACE("ND+ %d,%d,%d:", w64n1, w64n2, w64n3);
 }
 
 void commandND_SUB() {
@@ -325,7 +328,8 @@ void commandND_SUB() {
 	int w64n2 = getCaliValue();
 	int w64n3 = getCaliValue();
 	
-	longVar[w64n1] = longVar[w64n2] - longVar[w64n3];
+	if ((unsigned)w64n1 < SYSVARLONG_MAX && (unsigned)w64n2 < SYSVARLONG_MAX && (unsigned)w64n3 < SYSVARLONG_MAX)
+		longVar[w64n1] = longVar[w64n2] - longVar[w64n3];
 	
 	TRACE("ND- %d,%d,%d:", w64n1, w64n2, w64n3);
 }
@@ -336,7 +340,8 @@ void commandND_MUL() {
 	int w64n2 = getCaliValue();
 	int w64n3 = getCaliValue();
 	
-	longVar[w64n1] = longVar[w64n2] * longVar[w64n3];
+	if ((unsigned)w64n1 < SYSVARLONG_MAX && (unsigned)w64n2 < SYSVARLONG_MAX && (unsigned)w64n3 < SYSVARLONG_MAX)
+		longVar[w64n1] = longVar[w64n2] * longVar[w64n3];
 	
 	TRACE("ND* %d,%d,%d:", w64n1, w64n2, w64n3);
 }
@@ -347,7 +352,10 @@ void commandND_DIV() {
 	int w64n2 = getCaliValue();
 	int w64n3 = getCaliValue();
 	
-	longVar[w64n1] = longVar[w64n2] / longVar[w64n3];
+	if ((unsigned)w64n1 < SYSVARLONG_MAX && (unsigned)w64n2 < SYSVARLONG_MAX && (unsigned)w64n3 < SYSVARLONG_MAX) {
+		if (longVar[w64n3] != 0)
+			longVar[w64n1] = longVar[w64n2] / longVar[w64n3];
+	}
 	
 	TRACE("ND/ %d,%d,%d:", w64n1, w64n2, w64n3);
 }

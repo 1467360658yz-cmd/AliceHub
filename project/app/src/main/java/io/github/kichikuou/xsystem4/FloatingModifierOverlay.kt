@@ -295,9 +295,10 @@ class FloatingModifierOverlay(private val activity: Activity) {
                     if (dragging) {
                         val parentW = (rootOverlay?.width ?: activity.resources.displayMetrics.widthPixels)
                         val parentH = (rootOverlay?.height ?: activity.resources.displayMetrics.heightPixels)
-                        params.leftMargin = (startLeft + dx).coerceIn(0, (parentW - v.width).coerceAtLeast(0))
-                        params.topMargin = (startTop + dy).coerceIn(0, (parentH - v.height).coerceAtLeast(0))
-                        v.layoutParams = params
+                        val targetLeft = (startLeft + dx).coerceIn(0, (parentW - v.width).coerceAtLeast(0))
+                        val targetTop = (startTop + dy).coerceIn(0, (parentH - v.height).coerceAtLeast(0))
+                        v.translationX = (targetLeft - startLeft).toFloat()
+                        v.translationY = (targetTop - startTop).toFloat()
                     }
                     true
                 }
@@ -305,11 +306,19 @@ class FloatingModifierOverlay(private val activity: Activity) {
                     v.alpha = 0.8f
                     if (!dragging) {
                         showMainModifierDialog()
+                    } else {
+                        params.leftMargin = startLeft + v.translationX.toInt()
+                        params.topMargin = startTop + v.translationY.toInt()
+                        v.translationX = 0f
+                        v.translationY = 0f
+                        v.layoutParams = params
                     }
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     v.alpha = 0.8f
+                    v.translationX = 0f
+                    v.translationY = 0f
                     dragging = false
                     true
                 }

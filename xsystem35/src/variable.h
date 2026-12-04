@@ -40,6 +40,9 @@ struct VarRef {
 	int index;
 };
 
+#define SYSVAR_MAX 65537
+#define SYSVARLONG_MAX 128
+
 extern vmvar_t sysVar[];
 extern struct VarPage varPage[];
 extern double longVar[];

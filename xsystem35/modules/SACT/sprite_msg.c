@@ -147,7 +147,7 @@ static int setupmark(int wNum1, int wNum2, struct markinfo *minfo) {
 	sprite_t *sp1, *sp2;
 	int i = 0;
 	
-	if (wNum1 == 0 || wNum2 == 0) return 0;
+	if (wNum1 <= 0 || wNum1 >= SPRITEMAX || wNum2 <= 0 || wNum2 >= SPRITEMAX) return 0;
 	
 	sp1 = sact.sp[wNum1];
 	sp2 = sact.sp[wNum2];
@@ -288,7 +288,7 @@ void smsg_out(int wNum, int wSize, int wColorR, int wColorG, int wColorB, int wF
 		
 		if (mbuf[0] == '\n') {
 			sp->u.msg.dspcur.x = 0;
-			sp->u.msg.dspcur.y += (mbuf[1] + wLineSpace + wRSize + wRLineSpace);
+			sp->u.msg.dspcur.y += ((unsigned char)mbuf[1] + wLineSpace + wRSize + wRLineSpace);
 			set_align(msg, sp, wSize, wAlign);
 			
 			sactlog_newline();
@@ -408,7 +408,7 @@ int smsg_peek(int nTopStringNum) {
 		svar_set(nTopStringNum + i, p);
 		if (q) {
 			*q = '\n';
-			p = q + 2;
+			p = q[1] ? q + 2 : q + 1;
 		} else {
 			i++;
 			break;
@@ -495,8 +495,10 @@ static int advance_char_display_width(uint8_t **msgp) {
 		*msgp = (uint8_t *)p;
 		return (cp <= 0x7f || (cp >= 0xff61 && cp <= 0xff9f)) ? 1 : 2;
 	}
-	(*msgp)++;
-	return 1;
+	const char *next = advance_char((const char *)*msgp, nact->encoding);
+	int len = (int)(next - (const char *)*msgp);
+	*msgp = (uint8_t *)next;
+	return len > 0 ? len : 1;
 }
 
 // 改行を含む文字列バッファ中から、改行までの文字列の長さを取り出す
@@ -512,7 +514,7 @@ static int get_linelen(uint8_t *msg) {
 			}
 			if (*msg == '|') msg++;
 			while (*msg && *msg != '|') {
-				msg++;
+				msg = (uint8_t *)advance_char((const char *)msg, nact->encoding);
 			}
 			if (*msg == '|') msg++;
 		} else {
@@ -536,22 +538,29 @@ static uint8_t *get_char(uint8_t *msg, char *mbuf, char *rbuf, int bufmax) {
 	
 	// ルビつき文字
 	if (0 == strncmp("|RB|", (const char *)msg, 4)) {
-		int i;
+		int i = 0;
 		msg += 4;
-		for (i = 0; *msg && *msg != '|' && i < bufmax; i++) {
-			mbuf[i] = *msg++;
+		while (*msg && *msg != '|') {
+			uint8_t *next = (uint8_t *)advance_char((const char *)msg, nact->encoding);
+			while (msg < next) {
+				if (i < bufmax)
+					mbuf[i++] = *msg;
+				msg++;
+			}
 		}
 		mbuf[i] = '\0';
-		while (*msg && *msg != '|')
-			msg++;
 		if (*msg == '|')
 			msg++;
-		for (i = 0; *msg && *msg != '|' && i < bufmax; i++) {
-			rbuf[i] = *msg++;
+		i = 0;
+		while (*msg && *msg != '|') {
+			uint8_t *next = (uint8_t *)advance_char((const char *)msg, nact->encoding);
+			while (msg < next) {
+				if (i < bufmax)
+					rbuf[i++] = *msg;
+				msg++;
+			}
 		}
 		rbuf[i] = '\0';
-		while (*msg && *msg != '|')
-			msg++;
 		if (*msg == '|')
 			msg++;
 	} else {

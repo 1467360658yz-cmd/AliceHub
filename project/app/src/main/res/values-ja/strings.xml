@@ -516,7 +516,6 @@
     <string name="movie_skip_holding">長押しでスキップ…</string>
     <string name="settings_gamepad">パッド設定</string>
     <string name="settings_touch_guide">タッチ操作ガイド</string>
-    <string name="settings_touch_guide_value">操作一覧</string>
 
     <!-- Game sorting: offline sourced release dates and rating scores. -->
     <string name="settings_game_sort">ゲームの並び順</string>

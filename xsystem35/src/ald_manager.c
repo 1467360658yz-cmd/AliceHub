@@ -43,6 +43,8 @@ static void free_dri(drifiles *archive) {
 	for (int i = 0; i < DRIFILEMAX; i++) {
 		if (archive->mmap[i])
 			unmap_file(archive->mmap[i]);
+		if (archive->fp[i])
+			fclose(archive->fp[i]);
 		free(archive->fnames[i]);
 	}
 	free(archive->link);

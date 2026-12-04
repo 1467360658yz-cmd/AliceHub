@@ -357,8 +357,10 @@ static const char *match_xsystem35_modifier_game(const char *text)
         return NULL;
     if (contains_icase(text, "kichiku") || strstr(text, "鬼畜王"))
         return "kichikuou";
-    if (contains_icase(text, "kaeru") || contains_icase(text, "panyo") ||
-        strstr(text, "かえるにょ") || strstr(text, "ぱにょ") || strstr(text, "青蛙"))
+    if ((contains_icase(text, "kaeru") || contains_icase(text, "panyo") ||
+         strstr(text, "かえるにょ") || strstr(text, "ぱにょ") || strstr(text, "青蛙")) &&
+        !contains_icase(text, "alice") && !strstr(text, "アリス") &&
+        !strstr(text, "国にょ") && !strstr(text, "蛙国") && !strstr(text, "蛙國"))
         return "kaerunyo";
     if ((contains_icase(text, "escalayer") || contains_icase(text, "doki_sa") ||
          strstr(text, "エスカレイヤー") || strstr(text, "超昂")) &&

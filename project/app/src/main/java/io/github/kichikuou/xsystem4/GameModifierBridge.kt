@@ -1665,6 +1665,7 @@ object GameModifierBridge {
 
     fun isEvenicleGameDir(gameDir: File?, dirNameFallback: String? = null, saveDir: File? = null): Boolean {
         if (isRance10GameDir(gameDir, dirNameFallback, saveDir) ||
+            isDohnaDohnaGameDir(gameDir, dirNameFallback, saveDir) ||
             isEvenicle2GameDir(gameDir, dirNameFallback, saveDir) ||
             isEscalayerRebootGameDir(gameDir, dirNameFallback, saveDir) ||
             isNonModifierBuiltInGameDir(gameDir, dirNameFallback, saveDir) ||
@@ -1677,6 +1678,15 @@ object GameModifierBridge {
             isRance09GameDir(gameDir, dirNameFallback, saveDir) ||
             isEscalayerGameDir(gameDir, dirNameFallback, saveDir)
         ) {
+            return false
+        }
+        val classified = GameCatalog.classifyDirectory(
+            gameDir = gameDir,
+            dirName = dirNameFallback ?: gameDir?.name ?: saveDir?.name ?: "",
+            saveDir = saveDir,
+            displayName = dirNameFallback ?: gameDir?.name ?: saveDir?.name ?: ""
+        )
+        if (!classified.startsWith(GameCatalog.PREFIX_CUSTOM) && classified != GameCatalog.ID_EVENICLE) {
             return false
         }
         if (gameDir != null && gameDir.isDirectory) {
@@ -1694,6 +1704,9 @@ object GameModifierBridge {
             if ((File(saveDir, "CommonSystemData.sav").isFile || File(saveDir, "CommonOtherData.sav").isFile) &&
                 !File(saveDir, "AFCommon.asd").isFile &&
                 !File(saveDir, "AFBGMMode.asd").isFile &&
+                !File(saveDir, "AFInfo.asd").isFile &&
+                !File(saveDir, "GlobalSaveData.asd").isFile &&
+                !File(saveDir, "SaveData5000.asd").isFile &&
                 !File(saveDir, "GlobalSave.asd").isFile &&
                 !File(saveDir, "Collection.asd").isFile
             ) {
@@ -2691,6 +2704,31 @@ object GameModifierBridge {
 
     private fun normalizeGenericLockKey(gameId: String): String =
         if (gameId == GameCatalog.ID_ESCALAYER_REBOOT) "escalayerreboot" else gameId
+
+    fun syncAllSavedSystem4LocksToNative(context: Context) {
+        val json = readConfigJson(context)
+        nativeSetLiveLocks(json.optInt(KEY_LOCK_MASK, 0))
+        setDohnaLiveLocks(json.optInt(KEY_DOHNA_LOCK_MASK, 0) and LOCK_DD_ALL_MASK)
+        setEvenicleLiveLocks(json.optInt(KEY_EVENICLE_LOCK_MASK, 0) and LOCK_EV_ALL_MASK)
+        setSrLiveLocks(json.optInt(KEY_SR_LOCK_MASK, 0) and LOCK_SR_ALL_MASK)
+        setR01LiveLocks(json.optInt(KEY_R01_LOCK_MASK, 0) and LOCK_R01_ALL_MASK)
+        setR02LiveLocks(json.optInt(KEY_R02_LOCK_MASK, 0) and LOCK_R02_ALL_MASK)
+        setR03LiveLocks(json.optInt(KEY_R03_LOCK_MASK, 0) and LOCK_R03_ALL_MASK)
+        setR08LiveLocks(json.optInt(KEY_R08_LOCK_MASK, 0) and LOCK_R08_ALL_MASK)
+        setR09LiveLocks(json.optInt(KEY_R09_LOCK_MASK, 0) and LOCK_R09_ALL_MASK)
+        val extraMap = json.optJSONObject(KEY_EXTRA_LOCKS)
+        for (spec in GenericModifierRegistry.all) {
+            if (!spec.isSystem35) {
+                val mask = if (extraMap != null) {
+                    val key = normalizeGenericLockKey(spec.id)
+                    extraMap.optInt(key, extraMap.optInt(spec.id, 0)) and spec.allLocksMask
+                } else {
+                    0
+                }
+                setGenericLiveLocks(spec.id, mask)
+            }
+        }
+    }
 
     fun getSavedGenericLockMask(context: Context, gameId: String): Int {
         val spec = GenericModifierRegistry.find(gameId)

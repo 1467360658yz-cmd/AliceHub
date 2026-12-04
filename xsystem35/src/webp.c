@@ -56,7 +56,9 @@ static int get_base_cg(uint8_t *data, size_t size) {
 	return 0;
 }
 
-SDL_Surface *webp_extract(uint8_t *data, size_t size) {
+static SDL_Surface *webp_extract_depth(uint8_t *data, size_t size, int depth) {
+	if (depth > 8)
+		return NULL;
 	WebPBitstreamFeatures features;
 	if (WebPGetFeatures(data, size, &features) != VP8_STATUS_OK) {
 		return NULL;
@@ -77,7 +79,7 @@ SDL_Surface *webp_extract(uint8_t *data, size_t size) {
 		return sf;
 	}
 
-	SDL_Surface *base = webp_extract(dfile->data, dfile->size);
+	SDL_Surface *base = webp_extract_depth(dfile->data, dfile->size, depth + 1);
 	ald_freedata(dfile);
 	if (!base) {
 		WARNING("Cannot decode base CG %d", base_no - 1);
@@ -106,4 +108,8 @@ SDL_Surface *webp_extract(uint8_t *data, size_t size) {
 	}
 	SDL_DestroySurface(base);
 	return sf;
+}
+
+SDL_Surface *webp_extract(uint8_t *data, size_t size) {
+	return webp_extract_depth(data, size, 0);
 }

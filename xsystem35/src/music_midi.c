@@ -60,8 +60,13 @@ void musmidi_reset(void) {
 
 bool musmidi_start(int no, int loop) {
 	if (!prv.midi_valid) return false;
-	if (prv.midi_current_track == no)
-		return true;
+	if (prv.midi_current_track == no) {
+		midiplaystate st = {false, 0, 0};
+		prv.mididev.getpos(&st);
+		if (st.in_play)
+			return true;
+		prv.midi_current_track = 0;
+	}
 
 	dridata *dfile = ald_getdata(DRIFILE_MIDI, no -1);
 	if (dfile == NULL)

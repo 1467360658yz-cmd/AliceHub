@@ -17,9 +17,12 @@ bool switch_capture_write(const char *directory, const char *extension, time_t n
     if (!gmtime_r(&now, &utc) || !strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &utc))
         strcpy(stamp, "capture");
     for (unsigned i = 0; i < 1000; ++i) {
-        char path[512];
-        int n = snprintf(path, sizeof(path), "%s/%s-%03u.%s", directory, stamp, i, extension);
-        if (n < 0 || (size_t)n >= sizeof(path) || (size_t)n + 1 > size)
+        char leaf[64], path[1024];
+        int leaf_n = snprintf(leaf, sizeof(leaf), "%s-%03u.%s", stamp, i, extension);
+        if (leaf_n < 0 || (size_t)leaf_n >= sizeof(leaf))
+            return false;
+        int n = snprintf(path, sizeof(path), "%s/%s", directory, leaf);
+        if (n < 0 || (size_t)n >= sizeof(path) || !filename || (size_t)leaf_n + 1 > size)
             return false;
         struct stat info;
         if (stat(path, &info) == 0)
@@ -30,7 +33,10 @@ bool switch_capture_write(const char *directory, const char *extension, time_t n
             unlink(path);
             return false;
         }
-        memcpy(filename, path, (size_t)n + 1);
+        if ((size_t)n + 1 <= size)
+            memcpy(filename, path, (size_t)n + 1);
+        else
+            memcpy(filename, leaf, (size_t)leaf_n + 1);
         return true;
     }
     return false;

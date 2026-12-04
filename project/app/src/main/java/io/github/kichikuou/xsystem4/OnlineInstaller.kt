@@ -2137,7 +2137,9 @@ object OnlineInstaller {
     }
 
     fun sanitizeInstallDirName(raw: String, fallback: String = "Game"): String {
-        var cleaned = raw.filter { it != '/' && it != '\\' && it.code >= 0x20 }
+        var cleaned = raw
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .filter { it.code >= 0x20 }
         cleaned = cleaned.trim { it.isWhitespace() || it == '.' }
         while (cleaned.contains("..")) {
             cleaned = cleaned.replace("..", "_")

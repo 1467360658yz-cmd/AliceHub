@@ -571,15 +571,6 @@
                     android:textColor="@color/ui_text_primary"
                     android:textSize="15sp" />
 
-                <TextView
-                    android:id="@+id/value_settings_touch_guide"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginEnd="6dp"
-                    android:text="@string/settings_touch_guide_value"
-                    android:textColor="@color/ui_text_secondary"
-                    android:textSize="13.5sp" />
-
                 <ImageView
                     android:id="@+id/chevron_settings_touch_guide"
                     android:layout_width="20dp"

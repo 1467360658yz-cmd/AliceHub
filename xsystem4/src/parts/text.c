@@ -168,6 +168,7 @@ static struct parts_glyph_cache_entry glyph_cache[PARTS_GLYPH_CACHE_SIZE];
 static int glyph_hash_buckets[PARTS_GLYPH_HASH_BUCKETS];
 static int glyph_lru_head = -1;
 static int glyph_lru_tail = -1;
+static int glyph_free_head = -1;
 static int glyph_cache_used = 0;
 static int glyph_cache_limit = PARTS_GLYPH_CACHE_SIZE;
 static bool glyph_cache_initialized = false;
@@ -222,6 +223,8 @@ void parts_text_flush_idle_glyphs(void)
 			gfx_delete_texture(&e->t_edge);
 			e->valid = false;
 			e->hash = 0;
+			e->next_hash = glyph_free_head;
+			glyph_free_head = idx;
 		}
 		idx = prev;
 	}
@@ -257,6 +260,7 @@ void parts_text_end_session(void)
 	}
 	glyph_lru_head = -1;
 	glyph_lru_tail = -1;
+	glyph_free_head = -1;
 	glyph_cache_used = 0;
 	glyph_cache_initialized = false;
 	s_modifier_font_scale_pct = 100;
@@ -338,8 +342,12 @@ static const char *parts_text_append_display_char(struct parts_text *t, const ch
 	}
 
 	struct parts_text_line *line = &t->lines[t->nr_lines - 1];
-	line->chars = xrealloc_array(line->chars, line->nr_chars, line->nr_chars + 1,
-			sizeof(struct parts_text_char));
+	if (line->nr_chars >= line->cap_chars) {
+		int new_cap = line->cap_chars ? line->cap_chars * 2 : 16;
+		line->chars = xrealloc_array(line->chars, line->cap_chars, new_cap,
+				sizeof(struct parts_text_char));
+		line->cap_chars = new_cap;
+	}
 	struct parts_text_char *ch = &line->chars[line->nr_chars++];
 
 	ch->off = text_style_offset(&eff_ts);
@@ -394,9 +402,12 @@ static const char *parts_text_append_display_char(struct parts_text *t, const ch
 	}
 
 	int slot = -1;
-	for (int i = 0; i < glyph_cache_used && i < glyph_cache_limit; i++) {
-		if (!glyph_cache[i].valid) {
-			slot = i;
+	while (glyph_free_head >= 0) {
+		int cand = glyph_free_head;
+		glyph_free_head = glyph_cache[cand].next_hash;
+		glyph_cache[cand].next_hash = -1;
+		if (cand < glyph_cache_limit && !glyph_cache[cand].valid) {
+			slot = cand;
 			break;
 		}
 	}
@@ -529,6 +540,7 @@ static void parts_text_line_free(struct parts_text_line *line)
 	free(line->chars);
 	line->chars = NULL;
 	line->nr_chars = 0;
+	line->cap_chars = 0;
 }
 
 void parts_text_free(struct parts_text *t)

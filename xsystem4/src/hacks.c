@@ -1802,33 +1802,34 @@ void apply_game_specific_hacks(struct ain *ain)
 	game_tsumamigui3 = ain->version == 7
 		&& ain_get_struct(ain, "C_LOVE_SHIELD") >= 0
 		&& ain_get_struct(ain, "C_LOVE_SHIELD_GAUGE") >= 0;
-	if (!game_tsumamigui3 && ain->version == 7 && config.ain_filename) {
-		const char *ain_base = strrchr(config.ain_filename, '/');
-		ain_base = ain_base ? ain_base + 1 : config.ain_filename;
+	const char *ain_base = NULL;
+	if (config.ain_filename) {
+		const char *slash = strrchr(config.ain_filename, '/');
+		const char *bslash = strrchr(config.ain_filename, '\\');
+		const char *sep = (!slash || (bslash && bslash > slash)) ? bslash : slash;
+		ain_base = sep ? sep + 1 : config.ain_filename;
+	}
+	if (!game_tsumamigui3 && ain->version == 7 && ain_base) {
 		game_tsumamigui3 = !strcasecmp(ain_base, "Tsumamigui3.ain");
 	}
 	game_tsumamigui3_jun = ain->version == 8
 		&& ain_get_struct(ain, "C_BOOT_WARNING") >= 0
 		&& ain_has_gbk_string(ain, "-asat;df,zx");
-	if (!game_tsumamigui3_jun && ain->version == 8 && config.ain_filename) {
-		const char *ain_base = strrchr(config.ain_filename, '/');
-		ain_base = ain_base ? ain_base + 1 : config.ain_filename;
+	if (!game_tsumamigui3_jun && ain->version == 8 && ain_base) {
 		game_tsumamigui3_jun = !strcasecmp(ain_base, "Tsuma3SO_Junai.ain");
 	}
 	game_tsumamigui3_ntr = ain->version == 8
 		&& ain_get_struct(ain, "C_BOOT_WARNING") >= 0
 		&& ain_has_gbk_string(ain, "asd34k8jklh");
-	if (!game_tsumamigui3_ntr && ain->version == 8 && config.ain_filename) {
-		const char *ain_base = strrchr(config.ain_filename, '/');
-		ain_base = ain_base ? ain_base + 1 : config.ain_filename;
+	if (!game_tsumamigui3_ntr && ain->version == 8 && ain_base) {
 		game_tsumamigui3_ntr = !strcasecmp(ain_base, "Tsuma3SO_Netorare.ain");
 	}
 	game_maman = ain->version == 8
+		&& !game_tsumamigui3_jun
+		&& !game_tsumamigui3_ntr
 		&& ain_get_struct(ain, "C_BOOT_WARNING") >= 0
 		&& ain_get_struct(ain, "SaveData::C_PARAMETER") >= 0;
-	if (!game_maman && ain->version == 8 && config.ain_filename) {
-		const char *ain_base = strrchr(config.ain_filename, '/');
-		ain_base = ain_base ? ain_base + 1 : config.ain_filename;
+	if (!game_maman && ain->version == 8 && !game_tsumamigui3_jun && !game_tsumamigui3_ntr && ain_base) {
 		game_maman = !strcasecmp(ain_base, "Maman.ain");
 	}
 	game_waidonyo = ain->version == 6
@@ -1890,7 +1891,7 @@ void apply_game_specific_hacks(struct ain *ain)
 		|| (game_ixseal && gbk_msg_evidence && ain_get_function(ain, "\x82\x6f\x81\x51\x83\x41\x83\x4e\x83\x65\x83\x42\x83\x72\x83\x65\x83\x42\x8e\xc0\x8d\x73") < 0)
 		|| ain_messages_look_gbk(ain);
 	bool auto_gbk = text_enc == AIN_ENC_GBK || (text_enc != AIN_ENC_SJIS && gbk_heuristics);
-	if (config.text_encoding == TEXT_ENCODING_SJIS) {
+	if (config.text_encoding == TEXT_ENCODING_SJIS || sys4_has_mai_word_table()) {
 		game_has_mixed_gbk_sjis_text = false;
 		sys4_set_text_gbk(false);
 	} else if (config.text_encoding == TEXT_ENCODING_GBK
@@ -2039,6 +2040,10 @@ void apply_game_specific_hacks(struct ain *ain)
 	if (ain_get_library(ain, "Confirm3") >= 0
 			&& ain_get_function(ain, "CheckDVD_CheckProtectFile") > 0) {
 		int auth_fno = ain_get_function(ain, "\x83\x51\x81\x5b\x83\x80\x83\x66\x83\x42\x83\x58\x83\x4e\x94\x46\x8f\xd8");
+		if (auth_fno <= 0)
+			auth_fno = ain_get_function(ain, "\xa5\xb2\xa1\xbc\xa5\xe0\xa5\xc7\xa5\xa3\xa5\xb9\xa5\xaf\xd5\xcf\xd6\xa4");
+		if (auth_fno <= 0)
+			auth_fno = ain_get_function(ain, "\xa5\xb2\xa9\x60\xa5\xe0\xa5\xc7\xa5\xa3\xa5\xb9\xa5\xaf\xd5\xcf\xd6\xa4");
 		if (auth_fno > 0) {
 			struct ain_function *f = &ain->functions[auth_fno];
 			if (f->return_type.data == AIN_VOID && f->address >= 0) {

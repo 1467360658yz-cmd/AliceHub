@@ -41,6 +41,8 @@ static void storeSaveName(GameResource *gr, int no, char *src) {
 	
 	if (*src == '~') {
 		home_dir = getenv("HOME");
+		if (!home_dir || !home_dir[0])
+			home_dir = ".";
 		if (NULL == (path = malloc(strlen(home_dir) + strlen(src) + 1))) {
 			NOMEMERR();
 		}
@@ -148,7 +150,7 @@ bool initGameResourceFromDir(GameResource *gr, DIR *dir, const char *savedir, st
 			if (type < 0) continue;
 			if (!is_chs && chs_slot[type][dno]) continue;
 			if (is_chs) chs_slot[type][dno] = true;
-			free(gr->game_fname[type][dno]);
+			free((void *)gr->game_fname[type][dno]);
 			storeDataName(gr, type, dno, filename);
 			if (type == DRIFILE_SCO && (!basename || is_chs)) {
 				free(basename);
@@ -384,11 +386,7 @@ bool initGameResource(GameResource *gr, const char *gr_fname, const char *savedi
 	}
 #endif
 	if (fp) {
-#if defined(__SWITCH__) || defined(ALICEHUB_LINUX)
 		bool result = initGameResourceFromFile(gr, fp, gr_fname, savedir);
-#else
-		bool result = initGameResourceFromFile(gr, fp, gr_fname, NULL);
-#endif
 		fclose(fp);
 		return result;
 	}

@@ -24,6 +24,7 @@
 #ifndef __DRI__
 #define __DRI__
 
+#include <stdio.h>
 #include "portab.h"
 #include "mmap.h"
 
@@ -32,6 +33,8 @@
 struct _drifiles {
 	bool  mmapped;
 	mmap_t   *mmap[DRIFILEMAX];
+	FILE     *fp[DRIFILEMAX];
+	uint32_t fsize[DRIFILEMAX];
 	char     *fnames[DRIFILEMAX];
 	int      nr_files; // upper limit on how many files could be referenced by this archive
 	int      maxno;

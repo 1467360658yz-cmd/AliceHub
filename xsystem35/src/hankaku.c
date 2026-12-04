@@ -145,19 +145,28 @@ static uint8_t *zen2han_sjis(const uint8_t *src) {
 		if (c0 < 0x81) {
 			*dst++ = c0;
 		} else if (c0 <= 0x83) {
-			c1 = *src++;
-			uint8_t h = hankakutable[c0 - 0x81][c1 - 0x40];
+			c1 = *src;
+			if (!c1) {
+				*dst++ = c0;
+				break;
+			}
+			src++;
+			uint8_t h = (c1 >= 0x40) ? hankakutable[c0 - 0x81][c1 - 0x40] : 0;
 			if (h) {
 				*dst++ = h;
 			} else {
 				*dst++ = c0; *dst++ = c1;
 			}
 		} else if (c0 < 0xa0){
-			*dst++ = c0; *dst++ = *src++;
+			*dst++ = c0;
+			if (!*src) break;
+			*dst++ = *src++;
 		} else if (c0 < 0xe0){
 			*dst++ = c0;
 		} else {
-			*dst++ = c0; *dst++ = *src++;
+			*dst++ = c0;
+			if (!*src) break;
+			*dst++ = *src++;
 		}
 	}
 	*dst = 0;
@@ -395,12 +404,16 @@ uint8_t *han2zen(const uint8_t *src, CharacterEncoding enc) {
 		} else if (c0 < 0x80) {
 			*dst++ = c0;
 		} else if (c0 >= 0xe0) {
-			*dst++ = (char)c0; *dst++ = *src++;
+			*dst++ = (char)c0;
+			if (!*src) break;
+			*dst++ = *src++;
 		} else if (c0 >= 0xa0) {
 			const uint16_t kana = kanatbl[c0 - 0xa0];
 			*dst++ = kana >> 8; *dst++ = kana & 0xff;
 		} else {
-			*dst++ = (char)c0; *dst++ = *src++;
+			*dst++ = (char)c0;
+			if (!*src) break;
+			*dst++ = *src++;
 		}
 	}
 	*dst = 0;
@@ -420,9 +433,15 @@ char *format_number_zenkaku(int n, int width, char *buf) {
 	char work[256];
 	char *dst = buf;
 	for (char *s = format_number(n, width, work); *s; s++) {
-		const char *p = zenkaku_digits[*s == ' ' ? 10 : *s - '0'];
-		while (*p)
-			*dst++ = *p++;
+		if (*s >= '0' && *s <= '9') {
+			const char *p = zenkaku_digits[*s - '0'];
+			while (*p) *dst++ = *p++;
+		} else if (*s == ' ') {
+			const char *p = zenkaku_digits[10];
+			while (*p) *dst++ = *p++;
+		} else {
+			*dst++ = *s;
+		}
 	}
 	*dst = '\0';
 	return buf;

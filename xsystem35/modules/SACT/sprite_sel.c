@@ -79,8 +79,13 @@ static void cb_select_move(agsevent_t *e) {
 	int newindex;
 	
 	// sprite内か？
+	int step = sact.sel.font_size + sact.sel.linespace;
+	if (step <= 0)
+		return;
 	newstate = sp_is_insprite2(sp, x, y, sact.sel.frame_dot);
-	newindex = (y - (sp->cur.y + sact.sel.frame_dot)) / (sact.sel.font_size + sact.sel.linespace);
+	newindex = (y - (sp->cur.y + sact.sel.frame_dot)) / step;
+	if (newindex < 0 || newindex + 1 >= SEL_ELEMENT_MAX)
+		newstate = false;
 	
 	if (newstate == oldstate) {
 		if (!newstate || newindex == oldindex) {
@@ -117,12 +122,15 @@ static void cb_select_release(agsevent_t *e) {
 	int iy;
 	
 	switch (e->code) {
-	case AGSEVENT_BUTTON_LEFT:
+	case AGSEVENT_BUTTON_LEFT: {
+		int step = sact.sel.font_size + sact.sel.linespace;
+		if (step <= 0)
+			return;
 		st = sp_is_insprite2(sp, x, y, sact.sel.frame_dot);
-		iy = (y - (sp->cur.y + sact.sel.frame_dot)) / (sact.sel.font_size + sact.sel.linespace);
+		iy = (y - (sp->cur.y + sact.sel.frame_dot)) / step;
 
 		// カーソルが sprite の外の場合は無視
-		if (!st) {
+		if (!st || iy < 0 || iy + 1 >= SEL_ELEMENT_MAX) {
 			return;
 		}
 		
@@ -131,6 +139,7 @@ static void cb_select_release(agsevent_t *e) {
 		
 		selected_item = iy + 1;
 		break;
+	}
 		
 	case AGSEVENT_BUTTON_RIGHT:
 		// キャンセル
@@ -161,7 +170,7 @@ static void update_selwindow(sprite_t *sp) {
 	sp_draw(sp);
 	
 	// 選択されている要素
-	if (selno && sact.sel.elem[selno] != NULL) {
+	if (selno > 0 && selno < SEL_ELEMENT_MAX && sact.sel.elem[selno] != NULL) {
 		int w = sact.sel.charcanvas->w - 2 * sact.sel.frame_dot;
 		int h = sact.sel.font_size + sact.sel.linespace;
 		int x = x0 + sact.sel.frame_dot;

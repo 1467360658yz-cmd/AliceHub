@@ -48,7 +48,10 @@ static void transform(struct page *array, int index, int (*func)(int, void *), v
 			array->values[i].i = func(array->values[i].i, data);
 		}
 	} else {
-		for (int i = -index - 1; i >= 0; --i) {
+		int start = -index - 1;
+		if (start >= array->nr_vars)
+			start = array->nr_vars - 1;
+		for (int i = start; i >= 0; --i) {
 			array->values[i].i = func(array->values[i].i, data);
 		}
 	}
@@ -149,47 +152,58 @@ struct vmarray_iter {
 	int index;
 };
 
+static bool vmarray_iter_next(struct vmarray_iter *iter, int *out)
+{
+	if (!iter->array || iter->index < 0 || iter->index >= iter->array->nr_vars)
+		return false;
+	*out = iter->array->values[iter->index++].i;
+	return true;
+}
+
 static int trans_add_array(int x, void *data)
 {
-	struct vmarray_iter *iter = data;
-	return clamp((int64_t)x + iter->array->values[iter->index++].i);
+	int rhs;
+	return vmarray_iter_next(data, &rhs) ? clamp((int64_t)x + rhs) : x;
 }
 
 static int trans_sub_array(int x, void *data)
 {
-	struct vmarray_iter *iter = data;
-	return clamp((int64_t)x - iter->array->values[iter->index++].i);
+	int rhs;
+	return vmarray_iter_next(data, &rhs) ? clamp((int64_t)x - rhs) : x;
 }
 
 static int trans_mul_array(int x, void *data)
 {
-	struct vmarray_iter *iter = data;
-	return clamp((int64_t)x * iter->array->values[iter->index++].i);
+	int rhs;
+	return vmarray_iter_next(data, &rhs) ? clamp((int64_t)x * rhs) : x;
 }
 
 static int trans_div_array(int x, void *data)
 {
-	struct vmarray_iter *iter = data;
-	int rhs = iter->array->values[iter->index++].i;
-	return rhs ? x / rhs : x;
+	int rhs;
+	if (!vmarray_iter_next(data, &rhs) || rhs == 0)
+		return x;
+	if (x == INT32_MIN && rhs == -1)
+		return INT32_MAX;
+	return x / rhs;
 }
 
 static int trans_and_array(int x, void *data)
 {
-	struct vmarray_iter *iter = data;
-	return x & iter->array->values[iter->index++].i;
+	int rhs;
+	return vmarray_iter_next(data, &rhs) ? (x & rhs) : x;
 }
 
 static int trans_or_array(int x, void *data)
 {
-	struct vmarray_iter *iter = data;
-	return x | iter->array->values[iter->index++].i;
+	int rhs;
+	return vmarray_iter_next(data, &rhs) ? (x | rhs) : x;
 }
 
 static int trans_xor_array(int x, void *data)
 {
-	struct vmarray_iter *iter = data;
-	return x ^ iter->array->values[iter->index++].i;
+	int rhs;
+	return vmarray_iter_next(data, &rhs) ? (x ^ rhs) : x;
 }
 
 static void vmArray_AddArray(struct page **d_array, int index, struct page *s_array)
@@ -279,6 +293,7 @@ static int count_if(struct page *array, int index, bool (*pred)(int, void *), vo
 	check_array(array);
 
 	int count = 0;
+	if (index < 0) index = 0;
 	for (int i = index; i < array->nr_vars; i++) {
 		if (pred(array->values[i].i, data))
 			count++;
@@ -318,6 +333,7 @@ static void replace(struct page *array, int index, int n, bool (*pred)(int, void
 		return;
 	check_array(array);
 
+	if (index < 0) index = 0;
 	for (int i = index; i < array->nr_vars; i++) {
 		if (pred(array->values[i].i, data))
 			array->values[i].i = n;
@@ -364,7 +380,10 @@ static int find(struct page *array, int index, bool (*pred)(int, void *), void *
 			}
 		}
 	} else {
-		for (int i = -index - 1; i >= 0; --i) {
+		int start = -index - 1;
+		if (start >= array->nr_vars)
+			start = array->nr_vars - 1;
+		for (int i = start; i >= 0; --i) {
 			if (pred(array->values[i].i, data)) {
 				*out_index = i;
 				return 1;

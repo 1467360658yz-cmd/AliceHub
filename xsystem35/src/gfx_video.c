@@ -278,14 +278,15 @@ void gfx_android_on_pre_swap(void) {
 #ifdef __ANDROID__
 	if (s_last_frame_end_ns > 0 &&
 	    s_pfn_egl_pres_time && s_pfn_egl_cur_dpy && s_pfn_egl_cur_surf) {
-		bool is_high_hz = false;
-		if (gfx_window) {
+		static bool s_high_hz_cached = false;
+		static int64_t s_high_hz_checked_ns = 0;
+		int64_t now_ns = android_monotonic_ns();
+		if (gfx_window && (s_high_hz_checked_ns == 0 || (now_ns - s_high_hz_checked_ns) >= 2000000000LL)) {
+			s_high_hz_checked_ns = now_ns;
 			SDL_DisplayMode dm;
-			if (sdl_GetCurrentDisplayMode(&dm) && dm.refresh_rate >= 105)
-				is_high_hz = true;
+			s_high_hz_cached = (sdl_GetCurrentDisplayMode(&dm) && dm.refresh_rate >= 105);
 		}
-		if (is_high_hz) {
-			int64_t now_ns = android_monotonic_ns();
+		if (s_high_hz_cached) {
 			int64_t present_ns = s_last_frame_end_ns + 12000000LL;
 			if (now_ns > 0 && present_ns > now_ns && (present_ns - now_ns) < 25000000LL) {
 				void *dpy = s_pfn_egl_cur_dpy();
@@ -356,6 +357,11 @@ void gfx_Remove(void) {
 #ifdef __ANDROID__
 	android_perf_pacing_fini();
 #endif
+	if (gfx_dibinfo) {
+		free(gfx_dibinfo->alpha);
+		free(gfx_dibinfo);
+		gfx_dibinfo = NULL;
+	}
 	if (gfx_palette)
 		SDL_DestroyPalette(gfx_palette);
 	if (main_surface)

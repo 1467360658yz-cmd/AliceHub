@@ -51,6 +51,8 @@ static int eventCB_ANIM(sprite_t *sp, agsevent_t *e) {
 	// 新しい時間を保存
 	sp->u.anime.starttime = now;
 	
+	if (sp->u.anime.npat <= 0)
+		return 0;
 	// 次に表示するCGをセット
 	switch(sp->u.anime.tick % sp->u.anime.npat) {
 	case 0:

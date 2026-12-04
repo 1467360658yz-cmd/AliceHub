@@ -120,6 +120,8 @@ void sp_keywait(vmvar_t *vOK, vmvar_t *vRND, vmvar_t *vD01, vmvar_t *vD02, vmvar
 	sp_update_all(true);
 	
 	// depthmap を準備
+	if (sact.dmap)
+		SDL_FillSurfaceRect(sact.dmap, NULL, 0);
 	slist_foreach(sact.updatelist, sp_draw_dmap, NULL);
 	
 	sact.waittype = KEYWAIT_SPRITE;

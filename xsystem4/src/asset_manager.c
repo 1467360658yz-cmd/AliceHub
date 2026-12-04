@@ -122,6 +122,8 @@ uint64_t asset_cg_archive_gen(void)
 	return atomic_load_explicit(&cg_archive_gen, memory_order_acquire);
 }
 
+static void base_cg_cache_clear_locked(void);
+
 static inline void asset_cg_bump_archive_gen(void)
 {
 	atomic_fetch_add_explicit(&cg_archive_gen, 1, memory_order_release);
@@ -2097,6 +2099,8 @@ static struct asset_manager_afa *afa_create_manager(void)
 
 static void asset_manager_free_slot(enum asset_type type)
 {
+	if (type == ASSET_CG)
+		base_cg_cache_clear_locked();
 	if (!assets[type])
 		return;
 	if (assets[type]->get_by_name == afa_get_by_name) {
@@ -2388,10 +2392,173 @@ static bool is_valid_fnl_file(const char *path)
 	return ok;
 }
 
+#define BASE_CG_CACHE_SLOTS 6
+#define BASE_CG_CACHE_MAX_BYTES (24u * 1024u * 1024u)
+
+struct base_cg_cache_entry {
+	struct archive *src_ar;
+	bool by_id;
+	int id;
+	char *name;
+	uint64_t gen;
+	uint64_t lru;
+	size_t bytes;
+	struct cg *cg;
+};
+
+static struct base_cg_cache_entry base_cg_cache[BASE_CG_CACHE_SLOTS];
+static uint64_t base_cg_cache_lru = 0;
+static size_t base_cg_cache_bytes = 0;
+
+static void base_cg_cache_evict_slot(int idx)
+{
+	struct base_cg_cache_entry *e = &base_cg_cache[idx];
+	if (e->cg) {
+		cg_free(e->cg);
+		e->cg = NULL;
+	}
+	free(e->name);
+	e->name = NULL;
+	base_cg_cache_bytes -= e->bytes;
+	e->bytes = 0;
+	e->src_ar = NULL;
+	e->gen = 0;
+	e->lru = 0;
+}
+
+static void base_cg_cache_clear_locked(void)
+{
+	for (int i = 0; i < BASE_CG_CACHE_SLOTS; i++)
+		base_cg_cache_evict_slot(i);
+	base_cg_cache_bytes = 0;
+}
+
+static struct cg *cg_clone_pixels(const struct cg *src)
+{
+	if (!src || !src->pixels || src->metrics.w <= 0 || src->metrics.h <= 0)
+		return NULL;
+	size_t w = (size_t)src->metrics.w;
+	size_t h = (size_t)src->metrics.h;
+	if (w > SIZE_MAX / 4u / h)
+		return NULL;
+	size_t nbytes = w * h * 4u;
+	struct cg *dst = xcalloc(1, sizeof(*dst));
+	dst->type = src->type;
+	dst->metrics = src->metrics;
+	dst->pixels = xmalloc(nbytes);
+	memcpy(dst->pixels, src->pixels, nbytes);
+	return dst;
+}
+
+static struct cg *base_cg_cache_lookup(struct archive *src_ar, bool by_id, int id, const char *name, uint64_t gen)
+{
+	struct cg *clone = NULL;
+	asset_cg_archive_lock(ASSET_CG);
+	for (int i = 0; i < BASE_CG_CACHE_SLOTS; i++) {
+		struct base_cg_cache_entry *e = &base_cg_cache[i];
+		if (!e->cg)
+			continue;
+		if (e->gen != gen) {
+			base_cg_cache_evict_slot(i);
+			continue;
+		}
+		if (e->src_ar == src_ar && e->by_id == by_id &&
+		    (by_id ? (e->id == id) : (e->name && name && !strcmp(e->name, name)))) {
+			e->lru = ++base_cg_cache_lru;
+			clone = cg_clone_pixels(e->cg);
+			break;
+		}
+	}
+	asset_cg_archive_unlock(ASSET_CG);
+	return clone;
+}
+
+static void base_cg_cache_insert(struct archive *src_ar, bool by_id, int id, const char *name, uint64_t gen, const struct cg *cg)
+{
+	if (!cg || !cg->pixels || cg->metrics.w <= 0 || cg->metrics.h <= 0)
+		return;
+	size_t w = (size_t)cg->metrics.w;
+	size_t h = (size_t)cg->metrics.h;
+	if (w > SIZE_MAX / 4u / h)
+		return;
+	size_t nbytes = w * h * 4u;
+	if (nbytes > BASE_CG_CACHE_MAX_BYTES / 2u)
+		return;
+	struct cg *stored = cg_clone_pixels(cg);
+	if (!stored)
+		return;
+	char *name_dup = (!by_id && name) ? xstrdup(name) : NULL;
+
+	asset_cg_archive_lock(ASSET_CG);
+	if (asset_cg_archive_gen() != gen) {
+		asset_cg_archive_unlock(ASSET_CG);
+		cg_free(stored);
+		free(name_dup);
+		return;
+	}
+	int victim = -1;
+	uint64_t oldest = UINT64_MAX;
+	for (int i = 0; i < BASE_CG_CACHE_SLOTS; i++) {
+		struct base_cg_cache_entry *e = &base_cg_cache[i];
+		if (e->cg && e->gen != gen)
+			base_cg_cache_evict_slot(i);
+		if (e->cg && e->src_ar == src_ar && e->by_id == by_id &&
+		    (by_id ? (e->id == id) : (e->name && name && !strcmp(e->name, name)))) {
+			e->lru = ++base_cg_cache_lru;
+			asset_cg_archive_unlock(ASSET_CG);
+			cg_free(stored);
+			free(name_dup);
+			return;
+		}
+		if (!e->cg) {
+			victim = i;
+			oldest = 0;
+		} else if (e->lru < oldest) {
+			oldest = e->lru;
+			victim = i;
+		}
+	}
+	while (base_cg_cache_bytes + nbytes > BASE_CG_CACHE_MAX_BYTES) {
+		int ev = -1;
+		uint64_t ev_lru = UINT64_MAX;
+		for (int i = 0; i < BASE_CG_CACHE_SLOTS; i++) {
+			if (base_cg_cache[i].cg && base_cg_cache[i].lru < ev_lru) {
+				ev_lru = base_cg_cache[i].lru;
+				ev = i;
+			}
+		}
+		if (ev < 0)
+			break;
+		base_cg_cache_evict_slot(ev);
+		if (victim < 0 || base_cg_cache[victim].cg)
+			victim = ev;
+	}
+	if (victim < 0)
+		victim = 0;
+	if (base_cg_cache[victim].cg)
+		base_cg_cache_evict_slot(victim);
+	struct base_cg_cache_entry *dst = &base_cg_cache[victim];
+	dst->src_ar = src_ar;
+	dst->by_id = by_id;
+	dst->id = id;
+	dst->name = name_dup;
+	dst->gen = gen;
+	dst->lru = ++base_cg_cache_lru;
+	dst->bytes = nbytes;
+	dst->cg = stored;
+	base_cg_cache_bytes += nbytes;
+	asset_cg_archive_unlock(ASSET_CG);
+}
+
 static struct cg *asset_cg_load_base_by_name(struct archive *src_ar, const char *name)
 {
 	if (!name || !name[0])
 		return NULL;
+	uint64_t gen = asset_cg_archive_gen();
+	struct cg *cached = base_cg_cache_lookup(src_ar, false, 0, name, gen);
+	if (cached)
+		return cached;
+
 	struct archive_data *data = NULL;
 	bool try_afa_by_name = false;
 	bool src_in_afa = false;
@@ -2433,8 +2600,12 @@ static struct cg *asset_cg_load_base_by_name(struct archive *src_ar, const char 
 
 	if (try_afa_by_name) {
 		struct cg *cg = asset_cg_load_by_name(name, NULL);
-		if (cg || !src_ar || src_in_afa)
+		if (cg) {
+			base_cg_cache_insert(src_ar, false, 0, name, gen, cg);
 			return cg;
+		}
+		if (!src_ar || src_in_afa)
+			return NULL;
 		asset_cg_archive_lock(ASSET_CG);
 		char base_buf[512];
 		char *basename = archive_basename_buf(name, base_buf, sizeof(base_buf));
@@ -2446,6 +2617,8 @@ static struct cg *asset_cg_load_base_by_name(struct archive *src_ar, const char 
 	if (data) {
 		struct cg *cg = cg_load_data(data);
 		archive_free_data(data);
+		if (cg)
+			base_cg_cache_insert(src_ar, false, 0, name, gen, cg);
 		return cg;
 	}
 	return NULL;
@@ -2455,6 +2628,11 @@ static struct cg *asset_cg_load_base_by_id(struct archive *src_ar, int id)
 {
 	if (!src_ar || id <= 0)
 		return NULL;
+	uint64_t gen = asset_cg_archive_gen();
+	struct cg *cached = base_cg_cache_lookup(src_ar, true, id, NULL, gen);
+	if (cached)
+		return cached;
+
 	struct archive_data *data = NULL;
 	char *base_name = NULL;
 	bool handled = false;
@@ -2513,6 +2691,8 @@ static struct cg *asset_cg_load_base_by_id(struct archive *src_ar, int id)
 	if (data) {
 		struct cg *cg = cg_load_data(data);
 		archive_free_data(data);
+		if (cg)
+			base_cg_cache_insert(src_ar, true, id, NULL, gen, cg);
 		return cg;
 	}
 	return NULL;

@@ -52,6 +52,7 @@
 #endif
 
 #include "nact.h"
+#include "input.h"
 #include "debugger.h"
 #include "portab.h"
 #include "xsystem35.h"
@@ -236,6 +237,7 @@ void sys35_remove(void) {
 static void sys_reset(void) {
 	alicehub_bridge_reset();
 	event_reset_input_state();
+	input_reset();
 	nact_reset();
 	ags_reset();
 	mus_reset();
@@ -814,18 +816,6 @@ int main(int argc, char **argv) {
 		}
 	}
 
-#ifdef __SWITCH__
-	const char *switch_savedir = NULL;
-	for (int i = 1; i + 1 < argc; ++i) {
-		if (!strcmp(argv[i], "-savedir")) {
-			switch_savedir = argv[i + 1];
-			break;
-		}
-	}
-	if (!switch_open_game_resources(switch_savedir))
-		return 1;
-#endif
-	
 	// Load optional Longinus CHS.TBL character remap table before profile/options.
 	if (chs_tbl_load_from_dir(".")) {
 		sys_setDefaultCharacterEncoding(SHIFT_JIS, true);
@@ -843,7 +833,10 @@ int main(int argc, char **argv) {
 	check_profile();
 	sys35_ParseOption(&argc, argv);
 	
-#ifndef __SWITCH__
+#ifdef __SWITCH__
+	if (!switch_open_game_resources(savedir))
+		return 1;
+#else
 	if (!initGameResource(&nact->files, gameResourceFile, savedir)) {
 #ifdef ALICEHUB_LINUX
 		alicehub_switch_set_launch_error("Cannot read game data; check the scenario ALDs and xsystem35.gr");
@@ -942,7 +935,13 @@ int xsystem35_main(int argc, char **argv) {
 	sl_fini();
 	v_set_names(0, NULL);
 	v_reset();
+	va_reset();
 	cmdf_reset();
+	cmdz_reset();
+	cmd2F_reset();
+	input_reset();
+	event_reset_input_state();
+	sys_clock_reset();
 	freeGameResource(&nact->files);
 	ald_fini();
 	fc_fini();
@@ -950,6 +949,7 @@ int xsystem35_main(int argc, char **argv) {
 	hacks_reset();
 	save_resetFormat();
 	chs_tbl_reset();
+	free(nact->game_title_utf8);
 	memset(nact, 0, sizeof(*nact));
 	profile_fini();
 	gameResourceFile = "xsystem35.gr";

@@ -108,7 +108,7 @@ void commandMI(char terminator) {
 	
 	input_modal_string(&mi_param);
 	if (mi_param.newstring == NULL) {
-		svar_set(dst_no, NULL);
+		svar_set(dst_no, "");
 		free(t1); free(t2);
 		return;
 	}
@@ -345,7 +345,10 @@ void commandMJ() {
 	
 	ags_setCursorLocation(x, y, false, false);
 	input_modal_string_inline(&mj_param);
-	if (mj_param.newstring == NULL) return;
+	if (mj_param.newstring == NULL) {
+		free(t1);
+		return;
+	}
 	
 	t2 = fromUTF8(mj_param.newstring);
 	svar_set(num, t2);

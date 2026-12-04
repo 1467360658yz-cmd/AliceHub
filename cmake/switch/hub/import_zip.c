@@ -279,6 +279,11 @@ static bool decode_zip_name(const char *raw, size_t len, bool utf8_flag, char ou
     return true;
 }
 
+bool import_decode_archive_name(const char *raw, size_t len, bool utf8_flag, char out[HUB_PATH_SIZE])
+{
+    return decode_zip_name(raw, len, utf8_flag, out);
+}
+
 static uint64_t le64(const unsigned char *p)
 {
     return import_le32(p) | (uint64_t)import_le32(p + 4) << 32;
@@ -370,13 +375,20 @@ static bool zip64_entry(FILE *f, size_t length, uint64_t *size, uint64_t *packed
 static bool zip_path(const char *dest, char *name, bool directory, char path[HUB_PATH_SIZE],
                      bool *skip)
 {
-    size_t depth = 0;
+    char clean[HUB_PATH_SIZE];
+    size_t depth = 0, clean_len = 0;
     *skip = false;
     for (char *p = name; ; ) {
         char *slash = strchr(p, '/');
         if (slash)
             *slash = 0;
         bool last = !slash || !slash[1];
+        if (!strcmp(p, ".")) {
+            if (slash) *slash = '/';
+            if (last) break;
+            p = slash + 1;
+            continue;
+        }
         if (!*p || !strcmp(p, "..") || ++depth > IMPORT_DEPTH) {
             if (slash) *slash = '/';
             return false;
@@ -387,19 +399,32 @@ static bool zip_path(const char *dest, char *name, bool directory, char path[HUB
         } else if (!*skip && !import_leaf(p)) {
             if (slash) *slash = '/';
             return false;
+        } else if (!*skip) {
+            size_t part_len = strlen(p);
+            if (clean_len + (clean_len ? 1 : 0) + part_len >= sizeof(clean)) {
+                if (slash) *slash = '/';
+                return false;
+            }
+            if (clean_len)
+                clean[clean_len++] = '/';
+            memcpy(clean + clean_len, p, part_len);
+            clean_len += part_len;
         }
         if (slash) *slash = '/';
         if (last) break;
         p = slash + 1;
     }
+    clean[clean_len] = '\0';
     if (*skip)
         return true;
-    if (directory) {
-        size_t len = strlen(name);
-        if (len && name[len - 1] == '/')
-            name[len - 1] = 0;
+    if (!clean_len) {
+        if (directory) {
+            *skip = true;
+            return true;
+        }
+        return false;
     }
-    if (!import_path(path, dest, name))
+    if (!import_path(path, dest, clean))
         return false;
     for (char *p = path + strlen(dest) + 1; (p = strchr(p, '/')); ++p) {
         *p = 0;
@@ -497,10 +522,13 @@ bool import_zip(const char *source, const char *dest, const ImportCallbacks *cb)
         size_t name_len = strlen(name);
         unsigned mode = h[5] == 3 ? (import_le32(h + 38) >> 16) & 0170000 : 0;
         bool directory = (name_len > 0 && name[name_len - 1] == '/') || mode == 0040000, skip;
-        if ((mode && mode != 0100000 && mode != 0040000) ||
-            !zip_path(dest, name, directory, path, &skip))
+        if (!zip_path(dest, name, directory, path, &skip))
             goto done;
-        if (skip || directory)
+        if (skip)
+            continue;
+        if (mode && mode != 0100000 && mode != 0040000)
+            goto done;
+        if (directory)
             continue;
         if ((flags & 0x2041) || (method != 0 && method != 8) || (method == 0 && packed != size) ||
             offset > start || start - offset < sizeof(local) + n ||

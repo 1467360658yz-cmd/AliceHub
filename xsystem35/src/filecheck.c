@@ -344,31 +344,63 @@ int fc_remove_case_variants(const char *canonical_path, bool keep_canonical, con
 static char *fc_search(const char *fname_utf8, const char *dir) {
 	if (!dir)
 		dir = ".";
-	// If path contains no directory separator, do case-insensitive search.
-	if (strchr(fname_utf8, '/') == NULL) {
-		DIR *d = opendir(dir);
-		if (d == NULL)
-			return NULL;
+	char *exact = get_fullpath(dir, fname_utf8);
+	if (exact && access(exact, F_OK) == 0)
+		return exact;
+	free(exact);
 
-		char *found = NULL;
-		struct dirent *entry;
-		while ((entry = readdir(d)) != NULL) {
-			if (strcasecmp(fname_utf8, entry->d_name) == 0) {
-				found = get_fullpath(dir, entry->d_name);
-				break;
+	// Walk path segments case-insensitively from dir.
+	char *cur = strdup(dir);
+	if (!cur)
+		return NULL;
+	const char *p = fname_utf8;
+	while (*p) {
+		while (*p == '/')
+			p++;
+		if (!*p)
+			break;
+		const char *slash = strchr(p, '/');
+		size_t seglen = slash ? (size_t)(slash - p) : strlen(p);
+		char *seg = malloc(seglen + 1);
+		if (!seg) {
+			free(cur);
+			return NULL;
+		}
+		memcpy(seg, p, seglen);
+		seg[seglen] = '\0';
+
+		char *cand = get_fullpath(cur, seg);
+		if (cand && access(cand, F_OK) == 0) {
+			free(cur);
+			cur = cand;
+		} else {
+			free(cand);
+			DIR *d = opendir(cur);
+			if (!d) {
+				free(seg);
+				free(cur);
+				return NULL;
+			}
+			char *found = NULL;
+			struct dirent *entry;
+			while ((entry = readdir(d)) != NULL) {
+				if (strcasecmp(seg, entry->d_name) == 0) {
+					found = get_fullpath(cur, entry->d_name);
+					break;
+				}
+			}
+			closedir(d);
+			free(cur);
+			cur = found;
+			if (!cur) {
+				free(seg);
+				return NULL;
 			}
 		}
-		closedir(d);
-		return found;
-	} else {
-		// Check exact path first, then case-insensitive filename fallback.
-		char *fullpath = get_fullpath(dir, fname_utf8);
-		if (!fullpath)
-			return NULL;
-		char *resolved = fc_resolve_existing_path(fullpath);
-		free(fullpath);
-		return resolved;
+		free(seg);
+		p = slash ? slash + 1 : p + seglen;
 	}
+	return cur;
 }
 
 char *fc_get_path(const char *fname_utf8) {

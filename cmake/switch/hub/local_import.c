@@ -258,7 +258,7 @@ static bool markers(const char *dir, Markers *m)
         if (!*m->code && m->chs_config)
             add_code(m, chs_file);
     }
-    if (m->ini && *m->code)
+    if ((m->ini && *m->code) || (*m->code && !*m->scenario && !sys35))
         m->engine = HUB_XSYSTEM4;
     else if (*m->scenario && !m->ini && !*m->code)
         m->engine = HUB_XSYSTEM35;

@@ -1098,3 +1098,9 @@
 "Shift-JIS" = "Shift-JIS";
 "GBK" = "GBK";
 "UTF-8" = "UTF-8";
+"正在下载或导入中，请完成后再清理缓存。" = "A download or import is in progress. Wait for it to finish before clearing cache.";
+"同步冲突" = "Sync Conflicts";
+"保留本机" = "Keep Local";
+"保留云端" = "Keep Remote";
+"已保留本机版本：%@" = "Kept local version: %@";
+"已恢复云端版本：%@" = "Restored remote version: %@";

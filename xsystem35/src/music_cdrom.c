@@ -145,8 +145,12 @@ void muscd_reset(void) {
 bool muscd_start(int trk, int loop) {
 	if (!prv.cddev)
 		return false;
-	if (trk == prv.cd_current_track)
-		return true;
+	if (trk == prv.cd_current_track) {
+		cd_time info;
+		if (prv.cddev->getpos(&info))
+			return true;
+		prv.cd_current_track = 0;
+	}
 	prv.cddev->stop();
 	reset_cd_fade();
 

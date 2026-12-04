@@ -337,8 +337,13 @@ void hll_call(int libno, int fno)
 	current_hll_fno = fno;
 	last_hll_libno = libno;
 	last_hll_fno = fno;
-	const char *test_crash = getenv("XSYSTEM4_TEST_CRASH");
-	if (test_crash && *test_crash) {
+	static bool test_crash_checked = false;
+	static const char *test_crash = NULL;
+	if (unlikely(!test_crash_checked)) {
+		test_crash = getenv("XSYSTEM4_TEST_CRASH");
+		test_crash_checked = true;
+	}
+	if (unlikely(test_crash && *test_crash)) {
 		if (!strcmp(test_crash, "vm_error")) {
 			VM_ERROR("Synthetic VM_ERROR crash test in %s.%s", ain->libraries[libno].name, ain->libraries[libno].functions[fno].name);
 		} else if (!strcmp(test_crash, "sigsegv")) {
@@ -628,6 +633,7 @@ void hll_call(int libno, int fno)
 		stack_push(slot);
 		break;
 	case AIN_ARRAY:
+	case AIN_ARRAY_TYPE:
 		stack_push(heap_alloc_page(r.ref));
 		break;
 	case AIN_BOOL: {

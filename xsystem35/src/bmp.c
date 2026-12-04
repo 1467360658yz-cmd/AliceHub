@@ -69,8 +69,9 @@ static SDL_Color *getpal(uint8_t *b) {
 	SDL_Color *pal = malloc(sizeof(SDL_Color) * 256);
 	for (int i = 0; i < 256; i++) {
 		pal[i].b = *b++;
-		pal[i].r = *b++;
 		pal[i].g = *b++;
+		pal[i].r = *b++;
+		b++; // RGBQUAD reserved byte
 		pal[i].a = 255;
 	}
 	return pal;

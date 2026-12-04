@@ -51,18 +51,26 @@ static int hak_releasewait_mask = (0 << 0) | (0 << 1) | (0 << 2) | (0 << 3) |
                                   (1 << 4) | (0 << 5) | (0 << 6) | (0 << 7) ;
 
 void set_hak_keymode(int key, int mode) {
-	int flg = (1 << key);
+	if (key < 0 || key >= 31)
+		return;
+	int flg = (int)(1u << key);
 	
 	if (mode == 2) {
-		hak_ignore_mask |= flg;
+		hak_ignore_mask &= ~flg;
 	} else {
-		hak_ignore_mask ^= flg;
+		hak_ignore_mask |= flg;
 		if (mode == 0) {
 			hak_releasewait_mask &= ~flg;
 		} else {
 			hak_releasewait_mask |= flg;
 		}
 	}
+}
+
+void input_reset(void) {
+	hak_ignore_mask = 0xffffffff;
+	hak_releasewait_mask = (0 << 0) | (0 << 1) | (0 << 2) | (0 << 3) |
+	                       (1 << 4) | (0 << 5) | (0 << 6) | (0 << 7);
 }
 
 int sys_getMouseInfo(SDL_Point *p, bool is_dibgeo) {
@@ -97,7 +105,7 @@ int sys_getJoyInfo() {
 }
 
 int sys_getInputInfo() {
-	return event_get_mouse(NULL) | event_get_key() | event_get_joy();
+	return event_get_input_info();
 }
 
 int sys_keywait(int msec, unsigned flags) {

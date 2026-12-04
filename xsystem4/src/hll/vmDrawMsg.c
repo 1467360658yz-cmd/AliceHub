@@ -208,8 +208,11 @@ static int vmDrawMsg_Draw(int handle)
 		} else if (sscanf(s, "<@KC%d,%d,%d>%n", &a1, &a2, &a3, &skiplen) == 3) {
 			dm->initial_style.drop_shadow_color = dm->style.drop_shadow_color = COLOR(a1, a2, a3, 255);
 		} else if (sscanf(s, "<S%d>%n", &a1, &skiplen) == 1) {
+			dm->style.ts.font_size = NULL;
 			dm->style.ts.size = a1;
 		} else if (sscanf(s, "<@S%d>%n", &a1, &skiplen) == 1) {
+			dm->initial_style.ts.font_size = NULL;
+			dm->style.ts.font_size = NULL;
 			dm->initial_style.ts.size = dm->style.ts.size = a1;
 		} else if (sscanf(s, "<P%d,%d>%n", &a1, &a2, &skiplen) == 2) {
 			dm->pos = POINT(a1, a2);

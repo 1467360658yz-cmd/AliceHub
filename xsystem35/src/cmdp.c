@@ -112,9 +112,11 @@ void commandPG() { /* T2 */
 	int i;
 	
 	for (i = 0; i < num2; i++) {
-		*var++ = nact->ags.pal[num1 + i].r;
-		*var++ = nact->ags.pal[num1 + i].g;
-		*var++ = nact->ags.pal[num1 + i].b;
+		int idx = num1 + i;
+		if (idx < 0 || idx >= 256) break;
+		*var++ = nact->ags.pal[idx].r;
+		*var++ = nact->ags.pal[idx].g;
+		*var++ = nact->ags.pal[idx].b;
 	}
 	TRACE("PG %p,%d,%d:", var, num1, num2);
 }
@@ -127,9 +129,13 @@ void commandPP() { /* T2 */
 	int i;
 
 	for (i = 0; i < num2; i++) {
-		ags_setPalette(num1 + i, *var, *(var +1), *(var +2)); var+=3;
+		int idx = num1 + i;
+		if (idx < 0 || idx >= 256) break;
+		ags_setPalette(idx, *var, *(var +1), *(var +2)); var+=3;
 	}
-	ags_setPaletteToSystem(num1, num2);
+	if (num1 < 0) { num2 += num1; num1 = 0; }
+	if (num1 + num2 > 256) num2 = 256 - num1;
+	if (num2 > 0) ags_setPaletteToSystem(num1, num2);
 	TRACE("PP %p,%d,%d:", var, num1, num2);
 }
 
@@ -192,10 +198,10 @@ void commandPT2() {
 	
 	ags_getPixel(x, y, &cell);
 	r = cell.r;
-	g = cell.r;
-	b = cell.r;
+	g = cell.g;
+	b = cell.b;
 
-	pic = (r & 0xf8) | ((g & 0xfc) << 3) | (b  >> 3);
+	pic = ((r & 0xf8) << 8) | ((g & 0xfc) << 3) | (b >> 3);
 	
 	*hi_var  = pic >> 8;
 	*low_var = pic & 0xff;

@@ -112,8 +112,19 @@ enum SaveZip {
             let nameSize = try n(p + 28, 2), extra = try n(p + 30, 2), comment = try n(p + 32, 2)
             guard size <= Self.maxEntryDecompressedBytes,
                   size <= Self.maxTotalDecompressedBytes - totalDecompressed,
-                  p + 46 + nameSize + extra + comment <= end,
-                  let name = String(data: bytes.subdata(in: p + 46..<p + 46 + nameSize), encoding: .utf8) else { throw Failure.invalidArchive }
+                  p + 46 + nameSize + extra + comment <= end else { throw Failure.invalidArchive }
+            let nameData = bytes.subdata(in: p + 46..<p + 46 + nameSize)
+            let name: String
+            if (flags & 0x0800) != 0 {
+                guard let utf8 = String(data: nameData, encoding: .utf8) else { throw Failure.invalidArchive }
+                name = utf8
+            } else if let utf8 = String(data: nameData, encoding: .utf8) {
+                name = CjkTextCodec.repairSjisAsGbkMojibake(utf8)
+            } else {
+                let decoded = CjkTextCodec.repairSjisAsGbkMojibake(CjkTextCodec.decodeBestCjkText(nameData))
+                guard !decoded.contains("\u{FFFD}") else { throw Failure.invalidArchive }
+                name = decoded
+            }
             let local = try n(p + 42, 4)
             guard try n(local, 4) == 0x04034b50, try n(local + 8, 2) == method,
                   try n(local + 6, 2) == flags else { throw Failure.invalidArchive }

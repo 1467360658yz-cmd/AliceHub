@@ -85,6 +85,8 @@ struct movie_context {
 
 	plm_frame_t *pending_video_frame;
 	GLuint textures[3];  // Y, Cb, Cr
+	unsigned tex_w[3];
+	unsigned tex_h[3];
 
 	sts_mixer_stream_t sts_stream;
 	int voice;
@@ -658,6 +660,8 @@ static void movie_mc_on_gl_reset(void *user)
 	if (!mc)
 		return;
 	memset(mc->textures, 0, sizeof(mc->textures));
+	memset(mc->tex_w, 0, sizeof(mc->tex_w));
+	memset(mc->tex_h, 0, sizeof(mc->tex_h));
 	movie_alloc_yuv_textures(mc);
 }
 
@@ -666,16 +670,25 @@ static void init_movie_textures(struct movie_context *mc)
 	if (!movie_shader.program)
 		load_movie_shader();
 
+	memset(mc->tex_w, 0, sizeof(mc->tex_w));
+	memset(mc->tex_h, 0, sizeof(mc->tex_h));
 	movie_alloc_yuv_textures(mc);
 	gfx_register_reset_callback(movie_mc_on_gl_reset, mc);
 }
 
-static void update_texture(GLuint unit, GLuint texture, plm_plane_t *plane)
+static void update_texture(GLuint unit, struct movie_context *mc, int idx, plm_plane_t *plane)
 {
 	glActiveTexture(unit);
-	glBindTexture(GL_TEXTURE_2D, texture);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, plane->width, plane->height, 0,
-	             GL_RED, GL_UNSIGNED_BYTE, plane->data);
+	glBindTexture(GL_TEXTURE_2D, mc->textures[idx]);
+	if (mc->tex_w[idx] == plane->width && mc->tex_h[idx] == plane->height) {
+		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, plane->width, plane->height,
+		                GL_RED, GL_UNSIGNED_BYTE, plane->data);
+	} else {
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, plane->width, plane->height, 0,
+		             GL_RED, GL_UNSIGNED_BYTE, plane->data);
+		mc->tex_w[idx] = plane->width;
+		mc->tex_h[idx] = plane->height;
+	}
 }
 
 struct movie_context *movie_load(const char *filename)
@@ -1072,12 +1085,15 @@ bool movie_draw(struct movie_context *mc, struct sact_sprite *sprite)
 
 	if (!movie_shader.program)
 		load_movie_shader();
-	if (!mc->textures[0] || !glIsTexture(mc->textures[0]))
+	if (!mc->textures[0]) {
+		memset(mc->tex_w, 0, sizeof(mc->tex_w));
+		memset(mc->tex_h, 0, sizeof(mc->tex_h));
 		movie_alloc_yuv_textures(mc);
+	}
 	// Render the frame.
-	update_texture(GL_TEXTURE0, mc->textures[0], &frame->y);
-	update_texture(GL_TEXTURE1, mc->textures[1], &frame->cb);
-	update_texture(GL_TEXTURE2, mc->textures[2], &frame->cr);
+	update_texture(GL_TEXTURE0, mc, 0, &frame->y);
+	update_texture(GL_TEXTURE1, mc, 1, &frame->cb);
+	update_texture(GL_TEXTURE2, mc, 2, &frame->cr);
 	glActiveTexture(GL_TEXTURE0);
 
 	float w, h;

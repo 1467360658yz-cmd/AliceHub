@@ -351,15 +351,48 @@ static bool asset(const char *name)
     return false;
 }
 
-static bool archive_path(struct archive_entry *entry, char path[HUB_PATH_SIZE])
+typedef enum {
+    ARCHIVE_PATH_OK,
+    ARCHIVE_PATH_SKIP,
+    ARCHIVE_PATH_UNSAFE
+} ArchivePathResult;
+
+static bool has_traversal_or_absolute(const char *path)
 {
+    if (!path || !*path || path[0] == '/' ||
+        (path[0] && path[1] == ':'))
+        return true;
+    for (const char *p = path; *p; ) {
+        const char *slash = strchr(p, '/');
+        size_t len = slash ? (size_t)(slash - p) : strlen(p);
+        if (len == 2 && p[0] == '.' && p[1] == '.')
+            return true;
+        if (!slash) break;
+        p = slash + 1;
+    }
+    return false;
+}
+
+static ArchivePathResult archive_path(struct archive_entry *entry, char path[HUB_PATH_SIZE])
+{
+    if (archive_entry_symlink(entry) || archive_entry_hardlink(entry))
+        return ARCHIVE_PATH_UNSAFE;
+    bool utf8 = true;
     const char *name = archive_entry_pathname_utf8(entry);
-    if (!name) name = archive_entry_pathname(entry);
-    if (!name || strlen(name) >= HUB_PATH_SIZE) return false;
-    strcpy(path, name);
-    for (char *p = path; *p; ++p) if (*p == '\\') *p = '/';
-    return hub_install_relative_path(path) && !archive_entry_symlink(entry) &&
-           !archive_entry_hardlink(entry);
+    if (!name) {
+        utf8 = false;
+        name = archive_entry_pathname(entry);
+    }
+    if (!name) return ARCHIVE_PATH_UNSAFE;
+    size_t len = strlen(name);
+    if (!len || len >= HUB_PATH_SIZE) return ARCHIVE_PATH_SKIP;
+    if (!import_decode_archive_name(name, len, utf8, path))
+        return asset(name) ? ARCHIVE_PATH_UNSAFE : ARCHIVE_PATH_SKIP;
+    if (has_traversal_or_absolute(path))
+        return ARCHIVE_PATH_UNSAFE;
+    if (!hub_install_relative_path(path))
+        return asset(path) ? ARCHIVE_PATH_UNSAFE : ARCHIVE_PATH_SKIP;
+    return ARCHIVE_PATH_OK;
 }
 
 static bool is_daisengoku_marker(const char *name)
@@ -389,7 +422,9 @@ static bool archive_root(const char *source, bool evenicle2, char root[HUB_PATH_
         if (!update(cb, "Reading archive")) { rc = ARCHIVE_FATAL; break; }
         if (archive_entry_filetype(entry) != AE_IFREG) continue;
         char path[HUB_PATH_SIZE];
-        if (!archive_path(entry, path)) { rc = ARCHIVE_FATAL; break; }
+        ArchivePathResult pr = archive_path(entry, path);
+        if (pr == ARCHIVE_PATH_UNSAFE) { rc = ARCHIVE_FATAL; break; }
+        if (pr == ARCHIVE_PATH_SKIP) continue;
         if (!safe_overlay_path(path) || !asset(path)) continue;
         char *leaf = strrchr(path, '/');
         const char *base = leaf ? leaf + 1 : path;
@@ -431,7 +466,9 @@ static bool apply_archive(HubInstallTransaction *tx, cJSON *files, const char *s
         if (!update(cb, "Applying archive")) break;
         if (archive_entry_filetype(entry) != AE_IFREG) continue;
         char name[HUB_PATH_SIZE], relative[HUB_PATH_SIZE], path[HUB_PATH_SIZE];
-        if (!archive_path(entry, name)) break;
+        ArchivePathResult pr = archive_path(entry, name);
+        if (pr == ARCHIVE_PATH_UNSAFE) break;
+        if (pr == ARCHIVE_PATH_SKIP) continue;
         if (strncmp(name, root, prefix) || !safe_overlay_path(name)) continue;
         const char *start = name + prefix;
         if (evenicle2 && !strncasecmp(start, "mai/sc/", 7) && !strchr(start + 7, '/'))

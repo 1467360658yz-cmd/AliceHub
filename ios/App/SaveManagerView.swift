@@ -8,6 +8,7 @@ struct SaveManagerView: View {
     @HubLocalizedText private var localized
     @State private var entries: [SaveManager.FileEntry] = []
     @State private var backups: [URL] = []
+    @State private var conflicts: [String] = []
     @State private var picker: SavePickerRequest?
     @State private var busy = false
     @State private var message: String?
@@ -74,16 +75,43 @@ struct SaveManagerView: View {
                     }.disabled(entries.isEmpty)
                     Button("清空存档", role: .destructive) {
                         confirmation = SaveConfirmation("确定清空全部 %lld 个存档文件吗？此操作不可恢复。", entries.count) {
-                            operate { try manager.clear(); return hubText("已清空存档") }
+                            operate { try SaveSyncFolder.clear(using: manager); return hubText("已清空存档") }
                         }
                     }.disabled(entries.isEmpty)
                 }.listRowBackground(HubTheme.surface)
+                if !conflicts.isEmpty {
+                    Section(header: Text("同步冲突")) {
+                        ForEach(conflicts, id: \.self) { path in
+                            VStack(alignment: .leading, spacing: 8) {
+                                Label(path, systemImage: "exclamationmark.triangle").font(.subheadline.weight(.medium))
+                                HStack(spacing: 12) {
+                                    Button("保留本机") {
+                                        operate {
+                                            try SaveSyncFolder.resolveConflict(game: saveDirectoryName, path: path, keepLocal: true)
+                                            return hubText("已保留本机版本：%@", path)
+                                        }
+                                    }.buttonStyle(.bordered)
+                                    Button("保留云端") {
+                                        operate {
+                                            try SaveSyncFolder.resolveConflict(game: saveDirectoryName, path: path, keepLocal: false)
+                                            return hubText("已恢复云端版本：%@", path)
+                                        }
+                                    }.buttonStyle(.bordered)
+                                }
+                            }.padding(.vertical, 4)
+                        }
+                    }.listRowBackground(HubTheme.surface)
+                }
                 if !backups.isEmpty {
                     Section(header: Text("恢复备份")) {
                         ForEach(backups, id: \.path) { backup in
                             Button(localized("恢复备份（%@）", backupTime(backup))) {
                                 confirmation = SaveConfirmation("用 %@ 的备份替换当前存档吗？当前存档会先自动备份。", backupTime(backup)) {
-                                    operate { try manager.restore(backup); return hubText("已恢复备份") }
+                                    operate {
+                                        try manager.restore(backup)
+                                        SaveSyncFolder.clearConflictsAfterLocalReplace(game: saveDirectoryName)
+                                        return hubText("已恢复备份")
+                                    }
                                 }
                             }
                         }
@@ -106,7 +134,7 @@ struct SaveManagerView: View {
                             Button("重命名") { askName(for: entry, copy: false) }
                             Button("删除存档", role: .destructive) {
                                 confirmation = SaveConfirmation("确定删除 %@？", entry.path) {
-                                    operate { try manager.delete(entry); return hubText("已删除 %@", entry.path) }
+                                    operate { try SaveSyncFolder.delete(entry, using: manager); return hubText("已删除 %@", entry.path) }
                                 }
                             }
                         }
@@ -127,7 +155,7 @@ struct SaveManagerView: View {
             SaveNameView(item: item, manager: manager) { name, overwrite in
                 naming = nil
                 if !item.copy && name == item.entry.url.lastPathComponent { return }
-                operate(onSyncQueue: !item.copy) {
+                operate {
                     if item.copy {
                         try manager.duplicate(item.entry, named: name, overwrite: overwrite)
                         return hubText("已备份为 %@", name)
@@ -143,7 +171,11 @@ struct SaveManagerView: View {
                 switch request.kind {
                 case .importFiles, .importFolder:
                     guard !urls.isEmpty else { return }
-                    operate { try manager.importURLs(urls, folder: request.kind == .importFolder); return hubText("存档导入完成") }
+                    operate {
+                        try manager.importURLs(urls, folder: request.kind == .importFolder)
+                        SaveSyncFolder.clearConflictsAfterLocalReplace(game: saveDirectoryName)
+                        return hubText("存档导入完成")
+                    }
                 case .folder(let pc):
                     guard let url = urls.first else { return }
                     operate {
@@ -176,11 +208,14 @@ struct SaveManagerView: View {
     }
 
     private func refresh() {
-        do { entries = try manager.list(); backups = try manager.backups() }
-        catch { message = error.localizedDescription }
+        do {
+            entries = try manager.list()
+            backups = try manager.backups()
+            conflicts = SaveSyncFolder.conflictedPaths(game: saveDirectoryName)
+        } catch { message = error.localizedDescription }
     }
 
-    private func operate(onSyncQueue: Bool = false, _ work: @escaping () throws -> String) {
+    private func operate(onSyncQueue: Bool = true, _ work: @escaping () throws -> String) {
         busy = true
         let run: @Sendable () -> Void = {
             let result: String

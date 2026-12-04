@@ -28,6 +28,7 @@
 #include "ags.h"
 #include "input.h"
 #include "sact.h"
+#include "nact.h"
 #include "sprite.h"
 #include "gfx.h"
 #include "effect.h"
@@ -44,7 +45,7 @@ void sp_eupdate(int type, int time, int cancel) {
 	enum effect_type effect = from_sact_effect(type);
 	if (effect == EFFECT_INVALID) {
 		WARNING("Unimplemented effect %d", type);
-		type = EFFECT_CROSSFADE;
+		effect = EFFECT_CROSSFADE;
 	}
 	SDL_Rect rect = { 0, 0, main_surface->w, main_surface->h };
 	struct effect *eff = effect_init(&rect, NULL, 0, 0, gfx_getDIB(), 0, 0, effect);
@@ -53,7 +54,7 @@ void sp_eupdate(int type, int time, int cancel) {
 	sttime = curtime = sys_get_ticks();
 	int edtime = curtime + time * 10;
 
-	while ((curtime = sys_get_ticks()) < edtime) {
+	while ((curtime = sys_get_ticks()) < edtime && !nact->is_quit) {
 		effect_step(eff, (float)(curtime - sttime) / (edtime - sttime));
 		int rest = 16 - (sys_get_ticks() - curtime);
 		int key = sys_keywait(rest, cancel ? KEYWAIT_CANCELABLE : KEYWAIT_NONCANCELABLE);

@@ -232,6 +232,9 @@ static GLuint offscreen_draw_tex;
 static GLuint offscreen_read_tex;
 static GLuint pinned_draw_tex;
 static bool pinned_draw_bound;
+#define PINNED_DRAW_STACK_MAX 8
+static GLuint pinned_draw_stack[PINNED_DRAW_STACK_MAX];
+static int pinned_draw_depth;
 static struct texture main_surface;
 static struct texture *view = &main_surface;
 static GLint max_texture_size;
@@ -248,6 +251,7 @@ struct tracked_tex_entry {
 	GLenum internal_format;
 	bool skip_backup;
 	bool rgb_only;
+	bool has_remap_alias;
 	uint8_t state; /* 0 = empty, 1 = occupied, 2 = tombstone */
 };
 
@@ -361,18 +365,24 @@ static void track_live_texture(GLuint handle, int w, int h, GLenum internal_form
 	live_tex_count++;
 }
 
-static bool is_rgb_only_texture(GLuint handle)
+static struct tracked_tex_entry *find_live_texture(GLuint handle)
 {
 	if (!handle || !live_tex_cap)
-		return false;
+		return NULL;
 	size_t mask = live_tex_cap - 1;
 	size_t idx = hash_u32(handle) & mask;
 	while (live_tex_table[idx].state != 0) {
 		if (live_tex_table[idx].state == 1 && live_tex_table[idx].handle == handle)
-			return live_tex_table[idx].rgb_only;
+			return &live_tex_table[idx];
 		idx = (idx + 1) & mask;
 	}
-	return false;
+	return NULL;
+}
+
+static bool is_rgb_only_texture(GLuint handle)
+{
+	struct tracked_tex_entry *e = find_live_texture(handle);
+	return e ? e->rgb_only : false;
 }
 
 static void apply_draw_target_color_mask(GLuint tex_handle)
@@ -445,6 +455,9 @@ static void remap_insert(uint32_t orig_gen, GLuint orig_handle, uint32_t cur_gen
 		if (remap_table[idx].orig_gen == orig_gen && remap_table[idx].orig_handle == orig_handle) {
 			remap_table[idx].cur_gen = cur_gen;
 			remap_table[idx].cur_handle = cur_handle;
+			struct tracked_tex_entry *live = find_live_texture(cur_handle);
+			if (live)
+				live->has_remap_alias = true;
 			return;
 		}
 		idx = (idx + 1) & mask;
@@ -457,6 +470,9 @@ static void remap_insert(uint32_t orig_gen, GLuint orig_handle, uint32_t cur_gen
 		.state = 1,
 	};
 	remap_count++;
+	struct tracked_tex_entry *live = find_live_texture(cur_handle);
+	if (live)
+		live->has_remap_alias = true;
 }
 
 static struct remap_tex_entry *remap_find(uint32_t orig_gen, GLuint orig_handle)
@@ -488,6 +504,9 @@ void gfx_register_reset_callback(gfx_reset_callback cb, void *user)
 static void invalidate_remap_target(GLuint handle)
 {
 	if (!handle || remap_count == 0)
+		return;
+	struct tracked_tex_entry *live = find_live_texture(handle);
+	if (live && !live->has_remap_alias)
 		return;
 	for (size_t i = 0; i < remap_cap; i++) {
 		if (remap_table[i].state == 1 &&
@@ -1861,8 +1880,8 @@ void gfx_swap(void)
 	if (!gfx_initialized)
 		return;
 	gfx_recover_gl_if_needed();
-	if (!SDL_GL_GetCurrentContext() || !glIsProgram(default_shader.program) ||
-	    !glIsFramebuffer(main_surface_fb) || !glIsTexture(main_surface.handle))
+	if (!SDL_GL_GetCurrentContext() || !default_shader.program ||
+	    !main_surface_fb || !main_surface.handle)
 		return;
 	if ((backup_tex_list || has_backup_main_surface) && !is_app_in_background())
 		gfx_release_context_backup();
@@ -1875,6 +1894,7 @@ void gfx_swap(void)
 		return;
 	pinned_draw_tex = 0;
 	pinned_draw_bound = false;
+	pinned_draw_depth = 0;
 #ifdef ALICEHUB_IOS
 	alicehub_ios_bind_drawable(sdl.window, &sdl.viewport);
 #else
@@ -1922,8 +1942,6 @@ void gfx_swap(void)
 		glEnable(GL_BLEND);
 	in_gfx_swap = false;
 	frame_presented_for_update_view = false;
-	/* Kick off mobile tile-based GPU rasterization immediately in parallel */
-	glFlush();
 
 #ifdef __ANDROID__
 	int64_t work_end_ns = android_monotonic_ns();
@@ -1960,9 +1978,22 @@ void gfx_swap(void)
 		 * latch window. On 60Hz/90Hz panels, a future timestamp misses VSync and
 		 * halves output to 30fps/45fps.
 		 */
-		SDL_DisplayMode dm;
+		static int s_cached_disp_idx = -2;
+		static int s_cached_vp_w = -1;
+		static int s_cached_vp_h = -1;
+		static int64_t s_cached_hz_ts = 0;
+		static bool s_cached_high_hz = false;
 		int disp_idx = sdl.window ? SDL_GetWindowDisplayIndex(sdl.window) : -1;
-		if (disp_idx >= 0 && SDL_GetCurrentDisplayMode(disp_idx, &dm) == 0 && dm.refresh_rate >= 105) {
+		if (disp_idx != s_cached_disp_idx || sdl.viewport.w != s_cached_vp_w ||
+		    sdl.viewport.h != s_cached_vp_h || (work_end_ns - s_cached_hz_ts) >= 2000000000LL) {
+			SDL_DisplayMode dm;
+			s_cached_high_hz = (disp_idx >= 0 && SDL_GetCurrentDisplayMode(disp_idx, &dm) == 0 && dm.refresh_rate >= 105);
+			s_cached_disp_idx = disp_idx;
+			s_cached_vp_w = sdl.viewport.w;
+			s_cached_vp_h = sdl.viewport.h;
+			s_cached_hz_ts = work_end_ns;
+		}
+		if (s_cached_high_hz) {
 			int64_t present_ns = s_last_frame_end_ns + 12000000LL;
 			if (present_ns > work_end_ns && (present_ns - work_end_ns) < 25000000LL) {
 				void *dpy = s_pfn_egl_cur_dpy();
@@ -2171,6 +2202,7 @@ bool gfx_recover_gl_if_needed(void)
 	offscreen_read_tex = 0;
 	pinned_draw_tex = 0;
 	pinned_draw_bound = false;
+	pinned_draw_depth = 0;
 	main_surface_fb = 0;
 
 	GLuint old_main_handle = main_surface.handle;
@@ -2431,8 +2463,14 @@ void gfx_update_texture_with_pixels(struct texture *t, void *pixels)
 	if (!rgb_fbo_supported)
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ALPHA);
 #endif
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, t->w, t->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-	track_live_texture(t->handle, t->w, t->h, GL_RGBA, false, false);
+	struct tracked_tex_entry *live = find_live_texture(t->handle);
+	if (live && live->w == t->w && live->h == t->h &&
+	    live->internal_format == GL_RGBA && !live->rgb_only) {
+		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, t->w, t->h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+	} else {
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, t->w, t->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+		track_live_texture(t->handle, t->w, t->h, GL_RGBA, false, false);
+	}
 }
 
 void gfx_init_texture_with_cg(struct texture *t, struct cg *cg)
@@ -2568,8 +2606,14 @@ void gfx_delete_texture(struct texture *t)
 	if (t->handle) {
 		if (t->ctx_gen != 0 && t->ctx_gen != gfx_ctx_gen && !gfx_remap_texture(t))
 			return;
-		if (pinned_draw_tex == t->handle)
+		for (int i = 0; i < pinned_draw_depth; i++) {
+			if (pinned_draw_stack[i] == t->handle)
+				pinned_draw_stack[i] = 0;
+		}
+		if (pinned_draw_tex == t->handle) {
+			pinned_draw_depth = 0;
 			gfx_end_draw_target();
+		}
 		if (offscreen_draw_tex == t->handle)
 			offscreen_draw_tex = 0;
 		if (offscreen_read_tex == t->handle)
@@ -2586,9 +2630,13 @@ void gfx_delete_texture(struct texture *t)
 void gfx_begin_draw_target(Texture *t)
 {
 	gfx_remap_texture(t);
+	if (pinned_draw_depth < PINNED_DRAW_STACK_MAX)
+		pinned_draw_stack[pinned_draw_depth++] = pinned_draw_tex;
 	if (!t || !t->handle)
 		return;
 	t->opaque = false;
+	if (pinned_draw_tex == t->handle && pinned_draw_bound && offscreen_draw_tex == t->handle)
+		return;
 	pinned_draw_tex = t->handle;
 	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, offscreen_draw_fbo);
 	if (offscreen_draw_tex != t->handle) {
@@ -2601,6 +2649,22 @@ void gfx_begin_draw_target(Texture *t)
 
 void gfx_end_draw_target(void)
 {
+	if (pinned_draw_depth > 0) {
+		GLuint prev = pinned_draw_stack[--pinned_draw_depth];
+		if (prev) {
+			if (pinned_draw_tex != prev || !pinned_draw_bound || offscreen_draw_tex != prev) {
+				pinned_draw_tex = prev;
+				glBindFramebuffer(GL_DRAW_FRAMEBUFFER, offscreen_draw_fbo);
+				if (offscreen_draw_tex != prev) {
+					glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, prev, 0);
+					offscreen_draw_tex = prev;
+				}
+				pinned_draw_bound = true;
+				apply_draw_target_color_mask(prev);
+			}
+			return;
+		}
+	}
 	if (!pinned_draw_tex && !pinned_draw_bound)
 		return;
 	pinned_draw_tex = 0;

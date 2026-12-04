@@ -255,7 +255,10 @@ final class OnlineGameInstaller {
 }
 
 final class OnlineGameDownloadModel: ObservableObject {
-    @Published private(set) var running = false
+    private let transferToken = UUID()
+    @Published private(set) var running = false {
+        didSet { HubTransferActivity.setActive(running, token: transferToken) }
+    }
     @Published private(set) var activeID: String?
     @Published private(set) var progressText = ""
     @Published private(set) var completed: Int64 = 0
@@ -264,6 +267,10 @@ final class OnlineGameDownloadModel: ObservableObject {
     @Published private(set) var failure: String?
     private var installer: OnlineGameInstaller?
     private var paused: (game: OnlineGame, manifest: OnlineGameManifest)?
+
+    deinit {
+        HubTransferActivity.setActive(false, token: transferToken)
+    }
 
     func cancel() { paused = nil; installer?.cancel() }
 

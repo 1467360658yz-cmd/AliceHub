@@ -127,9 +127,14 @@ void gfx_updateAll(SDL_Rect *view_rect) {
 	gfx_updateArea(view_rect, &(SDL_Point){0, 0});
 }
 
+static uint32_t gfx_palette_gen = 1;
+
 /* Color の複数個指定 */
 void gfx_setPalette(SDL_Color *pal, int first, int count) {
 	SDL_SetPaletteColors(gfx_palette, pal + first, first, count);
+	gfx_palette_gen++;
+	if (!gfx_palette_gen)
+		gfx_palette_gen = 1;
 }
 
 /* 矩形の描画 */
@@ -257,11 +262,43 @@ void gfx_drawImage8(cgdata *cg, int dx, int dy, int sprite_color) {
 /* 直線描画 */
 void gfx_drawLine(int x1, int y1, int x2, int y2, uint8_t c) {
 	gfx_pal_check();
-	
-	SDL_Renderer *renderer = SDL_CreateSoftwareRenderer(main_surface);
-	SDL_SetRenderDrawColor(renderer, gfx_palette->colors[c].r, gfx_palette->colors[c].g, gfx_palette->colors[c].b, SDL_ALPHA_OPAQUE);
-	SDL_RenderLine(renderer, x1, y1, x2, y2);
-	SDL_DestroyRenderer(renderer);
+	if (!main_surface || !main_surface->pixels)
+		return;
+	Uint32 col = palette_color(c);
+	int bpp = sdl_SurfaceBytesPerPixel(main_surface);
+	int w = main_surface->w;
+	int h = main_surface->h;
+	int pitch = main_surface->pitch;
+	uint8_t *pixels = (uint8_t *)main_surface->pixels;
+
+	int dx = abs(x2 - x1);
+	int sx = x1 < x2 ? 1 : -1;
+	int dy = -abs(y2 - y1);
+	int sy = y1 < y2 ? 1 : -1;
+	int err = dx + dy;
+
+	for (;;) {
+		if ((unsigned)x1 < (unsigned)w && (unsigned)y1 < (unsigned)h) {
+			uint8_t *p = pixels + y1 * pitch + x1 * bpp;
+			if (bpp == 1)
+				*p = (uint8_t)col;
+			else if (bpp == 2)
+				*(uint16_t *)p = (uint16_t)col;
+			else if (bpp == 4)
+				*(uint32_t *)p = col;
+		}
+		if (x1 == x2 && y1 == y2)
+			break;
+		int e2 = 2 * err;
+		if (e2 >= dy) {
+			err += dy;
+			x1 += sx;
+		}
+		if (e2 <= dx) {
+			err += dx;
+			y1 += sy;
+		}
+	}
 }
 
 #define TYPE uint8_t
@@ -308,45 +345,63 @@ static int nearest_color(int r, int g, int b) {
 // SDL can't blit ARGB to an indexed bitmap properly, so we do it ourselves.
 void gfx_drawAntiAlias_8bpp(int dstx, int dsty, SDL_Surface *src, uint8_t col) {
 	const SDL_Color *palette = gfx_palette->colors;
-	Uint8 cache[256 * 7];
-	memset(cache, 0, 256);
+	static Uint8 cache[256 * 7];
+	static uint32_t cache_pal_gen = 0;
+	static int cache_col = -1;
+	if (cache_pal_gen != gfx_palette_gen || cache_col != (int)col) {
+		memset(cache, 0, 256);
+		cache_pal_gen = gfx_palette_gen;
+		cache_col = (int)col;
+	}
+	int src_bpp = sdl_SurfaceBytesPerPixel(src);
+	bool fast_argb8888 = (sdl_SurfaceFormat(src) == SDL_PIXELFORMAT_ARGB8888 && src_bpp == 4);
 
 	for (int y = 0; y < src->h && dsty + y < main_surface->h; y++) {
 		if (dsty + y < 0)
 			continue;
-		uint8_t *sp = (uint8_t *)src->pixels + y * src->pitch;
+		int x0 = dstx < 0 ? -dstx : 0;
+		uint8_t *sp = (uint8_t *)src->pixels + y * src->pitch + x0 * src_bpp;
 		uint8_t *dp = (uint8_t *)main_surface->pixels
-		              + (dsty + y) * main_surface->pitch + dstx;
-		for (int x = 0; x < src->w && dstx + x < main_surface->w; x++) {
-			Uint8 r, g, b, alpha;
-			sdl_GetSurfaceRGBA(*(Uint32 *)sp, src, &r, &g, &b, &alpha);
+		              + (dsty + y) * main_surface->pitch + dstx + x0;
+		int x_end = src->w;
+		if (dstx + x_end > main_surface->w)
+			x_end = main_surface->w - dstx;
+		for (int x = x0; x < x_end; x++) {
+			Uint8 alpha;
+			if (fast_argb8888) {
+				alpha = (Uint8)(*(const Uint32 *)sp >> 24);
+			} else {
+				Uint8 r, g, b;
+				sdl_GetSurfaceRGBA(*(Uint32 *)sp, src, &r, &g, &b, &alpha);
+			}
 			alpha >>= 5;  // reduce bit depth
 			if (!alpha) {
 				// Transparent, do nothing.
 			} else if (alpha == 7) {
 				*dp = col;  // Fully opaque.
-			} else if (cache[*dp] & 1 << alpha) {
-				*dp = cache[alpha << 8 | *dp];
+			} else if (cache[*dp] & (1 << alpha)) {
+				*dp = cache[(alpha << 8) | *dp];
 			} else {
-				cache[*dp] |= 1 << alpha;
+				cache[*dp] |= (1 << alpha);
 				int c = nearest_color(
 					(palette[col].r * alpha + palette[*dp].r * (7 - alpha)) / 7,
 					(palette[col].g * alpha + palette[*dp].g * (7 - alpha)) / 7,
 					(palette[col].b * alpha + palette[*dp].b * (7 - alpha)) / 7);
-				cache[alpha << 8 | *dp] = c;
+				cache[(alpha << 8) | *dp] = c;
 				*dp = c;
 			}
-			sp += sdl_SurfaceBytesPerPixel(src);
+			sp += src_bpp;
 			dp++;
 		}
 	}
 }
 
-SDL_Rect gfx_drawString(int x, int y, const char *str_utf8, uint8_t col, FontSpec font) {
+SDL_Rect gfx_drawStringMulti(int x, int y, const char *str_utf8, uint8_t col, FontSpec font,
+		const SDL_Point *offsets, int count) {
 	SDL_Rect r_dst = {};
 
 	gfx_pal_check();
-	if (!*str_utf8)
+	if (!*str_utf8 || !offsets || count <= 0)
 		return r_dst;
 
 	bool antialias = font_get_antialias();
@@ -361,22 +416,33 @@ SDL_Rect gfx_drawString(int x, int y, const char *str_utf8, uint8_t col, FontSpe
 	if (!fs)
 		return r_dst;
 
-	y -= font_cell_overhang(font);
-	r_dst = (SDL_Rect){x, y, fs->w, fs->h};
-
-	if (sdl_SurfaceBitsPerPixel(main_surface) == 8 && antialias) {
-		gfx_drawAntiAlias_8bpp(x, y, fs, col);
-	} else {
-		SDL_Rect r_src = {0, 0, fs->w, fs->h};
-		sdl_BlitSurfaceClipped(fs, &r_src, main_surface, &r_dst);
+	int overhang = font_cell_overhang(font);
+	int base_y = y - overhang;
+	bool is_8bpp_aa = (sdl_SurfaceBitsPerPixel(main_surface) == 8 && antialias);
+	SDL_Rect r_src = {0, 0, fs->w, fs->h};
+	for (int i = 0; i < count; i++) {
+		int ox = x + offsets[i].x;
+		int oy = base_y + offsets[i].y;
+		if (is_8bpp_aa) {
+			gfx_drawAntiAlias_8bpp(ox, oy, fs, col);
+		} else {
+			SDL_Rect dst = {ox, oy, fs->w, fs->h};
+			sdl_BlitSurfaceClipped(fs, &r_src, main_surface, &dst);
+		}
 	}
 
+	r_dst = (SDL_Rect){x + offsets[0].x, base_y + offsets[0].y, fs->w, fs->h};
 	SDL_DestroySurface(fs);
 	if (r_dst.y < 0) {
 		r_dst.h += r_dst.y;
 		r_dst.y = 0;
 	}
 	return r_dst;
+}
+
+SDL_Rect gfx_drawString(int x, int y, const char *str_utf8, uint8_t col, FontSpec font) {
+	static const SDL_Point zero = {0, 0};
+	return gfx_drawStringMulti(x, y, str_utf8, col, font, &zero, 1);
 }
 
 /*

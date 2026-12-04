@@ -487,7 +487,7 @@ static struct glyph *font_get_glyph(struct font_size *size, uint32_t code, enum 
 		return slot->value;
 	if (!slot->value && *cached_count >= MAX_CACHED_GLYPHS_PER_SIZE) {
 		ht_foreach_value(size->glyph_table, free_cached_glyph);
-		ht_free(size->glyph_table);
+		ht_free_int(size->glyph_table);
 		size->glyph_table = ht_create(4096);
 		*cached_count = 0;
 		slot = ht_put_int(size->glyph_table, code, NULL);
@@ -583,6 +583,9 @@ float _gfx_render_text(Texture *dst, char *msg, struct text_render_metrics *tm)
 		return 0.0f;
 	float pos_x = tm->x;
 	int pos_y = tm->y + tm->font_size->y_offset;
+	bool pin = dst && dst->handle && dst != gfx_main_surface();
+	if (pin)
+		gfx_begin_draw_target(dst);
 
 	while (*msg) {
 		// get glyph for character
@@ -620,6 +623,8 @@ float _gfx_render_text(Texture *dst, char *msg, struct text_render_metrics *tm)
 		pos_x += glyph->advance * draw_scale_x + tm->font_spacing;
 		pos_x += edge_spacing;
 	}
+	if (pin)
+		gfx_end_draw_target();
 	return pos_x - tm->x;
 }
 
@@ -654,6 +659,9 @@ float gfx_render_text_mode(Texture *dst, float x, int y, char *msg, struct text_
 		? lroundf(text_style_side_pad(ts->edge_up, ts->bold_width))
 		: 0) + fnl_y_pad;
 
+	bool pin = dst && dst->handle && dst != gfx_main_surface();
+	if (pin)
+		gfx_begin_draw_target(dst);
 	if (edge_width > 0.01f) {
 		struct text_render_metrics metrics = {
 			.x = x,
@@ -685,7 +693,10 @@ float gfx_render_text_mode(Texture *dst, float x, int y, char *msg, struct text_
 		.mode = mode,
 		.font_size = font_size,
 	};
-	return _gfx_render_text(dst, msg, &metrics);
+	float adv = _gfx_render_text(dst, msg, &metrics);
+	if (pin)
+		gfx_end_draw_target();
+	return adv;
 }
 
 float gfx_render_text_edge_only(Texture *dst, float x, int y, char *msg, struct text_style *ts)
@@ -808,7 +819,8 @@ void gfx_font_size_fini(struct font_size *size)
 	if (!size->glyph_table)
 		return;
 	ht_foreach_value(size->glyph_table, free_cached_glyph);
-	ht_free(size->glyph_table);
+	ht_free_int(size->glyph_table);
+	size->glyph_table = NULL;
 }
 
 void gfx_font_fini(void)

@@ -244,14 +244,30 @@ void ags_runEffect(int duration_ms, bool cancelable, ags_EffectStepFunc step, vo
 #define PIXB24(pic) (uint8_t)(((pic) & BMASK24)      )
 #define PIX24(r,g,b) (uint32_t)((((r) << 16) | ((g) << 8) | (b)))
 
-#define ALPHABLEND16(f, b, a)  (PIX16((((PIXR16((f)) - PIXR16((b))) * (a)) >> 8)+ PIXR16((b)),\
-                                      (((PIXG16((f)) - PIXG16((b))) * (a)) >> 8)+ PIXG16((b)),\
-                                      (((PIXB16((f)) - PIXB16((b))) * (a)) >> 8)+ PIXB16((b))))
+static inline uint16_t ALPHABLEND16(uint16_t f, uint16_t b, int a) {
+	int fr = PIXR16(f), fg = PIXG16(f), fb = PIXB16(f);
+	int br = PIXR16(b), bg = PIXG16(b), bb = PIXB16(b);
+	return PIX16((((fr - br) * a) >> 8) + br,
+	             (((fg - bg) * a) >> 8) + bg,
+	             (((fb - bb) * a) >> 8) + bb);
+}
 
-#define ALPHABLEND24(f, b, a)  (PIX24((((PIXR24((f)) - PIXR24((b))) * (a)) >> 8) + PIXR24((b)),\
-                                      (((PIXG24((f)) - PIXG24((b))) * (a)) >> 8) + PIXG24((b)),\
-                                      (((PIXB24((f)) - PIXB24((b))) * (a)) >> 8) + PIXB24((b))))
+static inline uint32_t ALPHABLEND24(uint32_t f, uint32_t b, int a) {
+	int fr = PIXR24(f), fg = PIXG24(f), fb = PIXB24(f);
+	int br = PIXR24(b), bg = PIXG24(b), bb = PIXB24(b);
+	return PIX24((((fr - br) * a) >> 8) + br,
+	             (((fg - bg) * a) >> 8) + bg,
+	             (((fb - bb) * a) >> 8) + bb);
+}
 
-#define SUTURADD24(pa, pb) PIX24(min(255,PIXR24(pa)+PIXR24(pb)), min(255, PIXG24(pa)+PIXG24(pb)), min(255, PIXB24(pa)+PIXB24(pb)));
+static inline uint32_t SUTURADD24(uint32_t pa, uint32_t pb) {
+	int r = PIXR24(pa) + PIXR24(pb);
+	int g = PIXG24(pa) + PIXG24(pb);
+	int b = PIXB24(pa) + PIXB24(pb);
+	if (r > 255) r = 255;
+	if (g > 255) g = 255;
+	if (b > 255) b = 255;
+	return PIX24(r, g, b);
+}
 
 #endif /* !__AGS_H__ */

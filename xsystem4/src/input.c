@@ -2119,10 +2119,21 @@ static void apply_directional_stick(int mode, float x, float y, float deadzone, 
 	}
 }
 
+#ifdef ALICEHUB_IOS
+static bool s_ios_frame_valid = false;
+static int s_ios_last_ix = -1, s_ios_last_iy = -1;
+static uint8_t s_ios_last_flags = 0;
+#endif
+static uint32_t s_last_handle_events_tick = 0;
+static bool s_has_handled_events = false;
+
 static void send_cursor_ui_state(bool force)
 {
 #ifdef __ANDROID__
 	static int last_param = -1;
+	int vis = (gamepad_cursor_visible && !movie_has_active_playback()) ? 1 : 0;
+	if (!force && !vis && last_param >= 0 && ((last_param >> 28) == 0))
+		return;
 	int dw = 0, dh = 0;
 	if (sdl.window)
 		SDL_GL_GetDrawableSize(sdl.window, &dw, &dh);
@@ -2142,7 +2153,6 @@ static void send_cursor_ui_state(bool force)
 	if (ny > 1.0f) ny = 1.0f;
 	int ix = (int)(nx * 16383.0f + 0.5f);
 	int iy = (int)(ny * 16383.0f + 0.5f);
-	int vis = (gamepad_cursor_visible && !movie_has_active_playback()) ? 1 : 0;
 	int param = (ix & 0x3FFF) | ((iy & 0x3FFF) << 14) | (vis << 28);
 	if (force || param != last_param) {
 		last_param = param;
@@ -2641,27 +2651,28 @@ static void process_gamepad_frame(void)
 
 	// Integrate smooth virtual analog mouse cursor
 	if (!in_movie && (fabsf(mouse_vx) > 0.001f || fabsf(mouse_vy) > 0.001f)) {
-		float dt = last_cursor_step_tick ? ((float)(now - last_cursor_step_tick) / 1000.0f) : 0.016f;
-		if (dt > 0.05f) dt = 0.05f;
-		if (dt < 0.001f) dt = 0.001f;
-		float w = sdl.w > 0 ? (float)sdl.w : 1280.0f;
-		float h = sdl.h > 0 ? (float)sdl.h : 720.0f;
-		gamepad_cursor_norm_x += (mouse_vx * cfg.cursor_speed * dt) / w;
-		gamepad_cursor_norm_y += (mouse_vy * cfg.cursor_speed * dt) / h;
-		if (gamepad_cursor_norm_x < 0.0f) gamepad_cursor_norm_x = 0.0f;
-		if (gamepad_cursor_norm_x > 1.0f) gamepad_cursor_norm_x = 1.0f;
-		if (gamepad_cursor_norm_y < 0.0f) gamepad_cursor_norm_y = 0.0f;
-		if (gamepad_cursor_norm_y > 1.0f) gamepad_cursor_norm_y = 1.0f;
-		if (sdl.viewport.w > 0 && sdl.viewport.h > 0) {
-			synthetic_mouse_x = sdl.viewport.x + (int)(gamepad_cursor_norm_x * max(1, sdl.viewport.w - 1));
-			synthetic_mouse_y = sdl.viewport.y + (int)(gamepad_cursor_norm_y * max(1, sdl.viewport.h - 1));
-			has_synthetic_mouse_pos = true;
-			synthetic_mouse_warped = false;
-			synthetic_mouse_hover_observed = true;
+		if (last_cursor_step_tick == 0 || now > last_cursor_step_tick) {
+			float dt = last_cursor_step_tick ? ((float)(now - last_cursor_step_tick) / 1000.0f) : 0.016f;
+			if (dt > 0.05f) dt = 0.05f;
+			float w = sdl.w > 0 ? (float)sdl.w : 1280.0f;
+			float h = sdl.h > 0 ? (float)sdl.h : 720.0f;
+			gamepad_cursor_norm_x += (mouse_vx * cfg.cursor_speed * dt) / w;
+			gamepad_cursor_norm_y += (mouse_vy * cfg.cursor_speed * dt) / h;
+			if (gamepad_cursor_norm_x < 0.0f) gamepad_cursor_norm_x = 0.0f;
+			if (gamepad_cursor_norm_x > 1.0f) gamepad_cursor_norm_x = 1.0f;
+			if (gamepad_cursor_norm_y < 0.0f) gamepad_cursor_norm_y = 0.0f;
+			if (gamepad_cursor_norm_y > 1.0f) gamepad_cursor_norm_y = 1.0f;
+			if (sdl.viewport.w > 0 && sdl.viewport.h > 0) {
+				synthetic_mouse_x = sdl.viewport.x + (int)(gamepad_cursor_norm_x * max(1, sdl.viewport.w - 1));
+				synthetic_mouse_y = sdl.viewport.y + (int)(gamepad_cursor_norm_y * max(1, sdl.viewport.h - 1));
+				has_synthetic_mouse_pos = true;
+				synthetic_mouse_warped = false;
+				synthetic_mouse_hover_observed = true;
+			}
+			gamepad_cursor_active = true;
+			gamepad_cursor_visible = true;
+			last_cursor_move_tick = now;
 		}
-		gamepad_cursor_active = true;
-		gamepad_cursor_visible = true;
-		last_cursor_move_tick = now;
 	}
 	last_cursor_step_tick = now;
 
@@ -2674,11 +2685,22 @@ static void process_gamepad_frame(void)
 	rebuild_effective_keys(now);
 #ifdef ALICEHUB_IOS
 	if (sdl.window) {
+		bool vis = gamepad_cursor_visible && !in_movie;
+		uint8_t flags = (uint8_t)((vis ? 1 : 0) | (in_movie ? 2 : 0) | (has_sdl_pad ? 4 : 0) | (key_state[VK_CONTROL] ? 8 : 0));
 		int width = 0, height = 0;
 		SDL_GetWindowSize(sdl.window, &width, &height);
-		alicehub_ios_gamepad_frame((float)synthetic_mouse_x / max(1, width),
-			(float)synthetic_mouse_y / max(1, height), gamepad_cursor_visible && !in_movie,
-			in_movie, has_sdl_pad, key_state[VK_CONTROL]);
+		float nx = (float)synthetic_mouse_x / max(1, width);
+		float ny = (float)synthetic_mouse_y / max(1, height);
+		int ix = (int)(nx * 16383.0f + 0.5f);
+		int iy = (int)(ny * 16383.0f + 0.5f);
+		if (do_cursor_reset || !s_ios_frame_valid || flags != s_ios_last_flags ||
+		    (vis && (ix != s_ios_last_ix || iy != s_ios_last_iy))) {
+			s_ios_frame_valid = true;
+			s_ios_last_flags = flags;
+			s_ios_last_ix = ix;
+			s_ios_last_iy = iy;
+			alicehub_ios_gamepad_frame(nx, ny, vis, in_movie, has_sdl_pad, key_state[VK_CONTROL]);
+		}
 	}
 #endif
 }
@@ -2761,6 +2783,11 @@ void input_end_session(void)
 	in_parts_poll = false;
 	memset(mouse_down_unobserved, 0, sizeof(mouse_down_unobserved));
 	memset(deferred_mouse_release, 0, sizeof(deferred_mouse_release));
+#ifdef ALICEHUB_IOS
+	s_ios_frame_valid = false;
+#endif
+	s_has_handled_events = false;
+	s_last_handle_events_tick = 0;
 
 	gamepad_cursor_active = false;
 	gamepad_cursor_visible = false;
@@ -3503,8 +3530,17 @@ void handle_window_events(void)
 	finish_event_drain(did_swap, returned_foreground);
 }
 
+void handle_events_once_per_ms(void)
+{
+	if (s_has_handled_events && SDL_GetTicks() == s_last_handle_events_tick)
+		return;
+	handle_events();
+}
+
 void handle_events(void)
 {
+	s_last_handle_events_tick = SDL_GetTicks();
+	s_has_handled_events = true;
 #if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 	// Keep the video clock running normally; do not park the VM in a modal
 	// while a movie is using the game's input/render loop.

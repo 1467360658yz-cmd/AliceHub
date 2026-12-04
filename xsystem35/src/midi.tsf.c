@@ -68,10 +68,12 @@ static void dispatch(tml_message *event) {
 
 /* Called with mutex held; adds stereo floats without touching recorded audio. */
 static void render(float *out, int frames) {
-	memset(out, 0, frames * 2 * sizeof(float));
-	if (!playing || paused || backgrounded || !rate)
+	if (!playing || paused || backgrounded || !rate) {
+		memset(out, 0, frames * 2 * sizeof(float));
 		return;
-	for (int i = 0; i < frames && playing;) {
+	}
+	int i = 0;
+	for (; i < frames && playing;) {
 		while (next_event && (uint64_t)next_event->time * rate <= frame * 1000) {
 			dispatch(next_event);
 			next_event = next_event->next;
@@ -108,14 +110,25 @@ static void render(float *out, int frames) {
 		if (releasing)
 			release_left -= count;
 		tsf_render_float(synth, out + i * 2, count, 0);
-		for (int j = 0; j < count; j++, i++) {
-			if (fade_left) {
+		if (fade_left) {
+			double inv_fade_total = fade_total ? (1.0 / (double)fade_total) : 0.0;
+			float bal_scale = balance * 0.01f;
+			for (int j = 0; j < count; j++, i++) {
 				fade_left--;
-				volume = fade_target + (fade_from - fade_target) * ((double)fade_left / fade_total);
+				volume = fade_target + (fade_from - fade_target) * ((double)fade_left * inv_fade_total);
+				float gain = volume * bal_scale;
+				out[i * 2] *= gain;
+				out[i * 2 + 1] *= gain;
 			}
-			float gain = volume * balance / 100.0f;
-			out[i * 2] *= gain;
-			out[i * 2 + 1] *= gain;
+		} else {
+			float gain = volume * balance * 0.01f;
+			if (gain != 1.0f) {
+				float *p = out + i * 2;
+				int n2 = count * 2;
+				for (int k = 0; k < n2; k++)
+					p[k] *= gain;
+			}
+			i += count;
 		}
 		frame = end;
 		if (!fade_left && fade_stop) {
@@ -123,14 +136,20 @@ static void render(float *out, int frames) {
 			fade_stop = false;
 		}
 	}
+	if (i < frames)
+		memset(out + i * 2, 0, (size_t)(frames - i) * 2 * sizeof(float));
 }
 
 static void postmix(void *unused, Uint8 *stream, int len) {
 	(void)unused;
 	SDL_LockMutex(mutex);
+	if (!playing || paused || backgrounded || !rate) {
+		SDL_UnlockMutex(mutex);
+		return;
+	}
 	while (len >= 4) {
-		float samples[128 * 2];
-		int count = len / 4 < 128 ? len / 4 : 128;
+		float samples[512 * 2];
+		int count = len / 4 < 512 ? len / 4 : 512;
 		render(samples, count);
 		for (int i = 0; i < count * 2; i++) {
 			Sint16 old;
@@ -178,7 +197,7 @@ static bool initialize(int subdev) {
 		synth = NULL;
 		return false;
 	}
-	tsf_set_max_voices(synth, 256);
+	tsf_set_max_voices(synth, 64);
 	volume = 100;
 	fade_left = fade_total = 0;
 	fade_stop = false;

@@ -117,13 +117,22 @@ void gfx_drawImage24(cgdata *cg, surface_t *sf, int x, int y, int brightness) {
 }
 
 void gfx_drawImageAlphaMap(cgdata *cg, surface_t *sf, int x, int y) {
-	if (!cg->alpha || !sf->alpha) return;
+	if (!cg->alpha || !sf->alpha || cg->width <= 0 || cg->height <= 0) return;
 
-	uint8_t *a_src = cg->alpha;
-	uint8_t *adata = GETOFFSET_ALPHA(sf, x, y);
+	int sx = 0, sy = 0;
+	int dx = x, dy = y;
+	int w = cg->width, h = cg->height;
+	if (dx < 0) { sx -= dx; w += dx; dx = 0; }
+	if (dy < 0) { sy -= dy; h += dy; dy = 0; }
+	if (dx + w > sf->width) w = sf->width - dx;
+	if (dy + h > sf->height) h = sf->height - dy;
+	if (w <= 0 || h <= 0) return;
 
-	for (int i = 0; i < cg->height; i++) {
-		memcpy(adata, a_src, cg->width);
+	uint8_t *a_src = cg->alpha + sy * cg->width + sx;
+	uint8_t *adata = GETOFFSET_ALPHA(sf, dx, dy);
+
+	for (int i = 0; i < h; i++) {
+		memcpy(adata, a_src, w);
 		adata += sf->width;
 		a_src += cg->width;
 	}

@@ -2,8 +2,10 @@
 #include "runtime_capture.h"
 #include "controller_runtime.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #ifdef ALICEHUB_LINUX
 #include "platform.h"
 #include <errno.h>
@@ -33,8 +35,16 @@ typedef struct {
     bool neutral;
 } MenuInput;
 
+static uint64_t monotonic_ms(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return 0;
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000);
+}
+
 #ifdef ALICEHUB_LINUX
-static bool poll_linux_controllers(unsigned *keys_out)
+static bool poll_linux_controllers(unsigned *keys_out, bool capture_input)
 {
     static SDL_GameController *owned[8];
     static bool gc_init_tried;
@@ -73,6 +83,11 @@ static bool poll_linux_controllers(unsigned *keys_out)
         }
         if (!c || !SDL_GameControllerGetAttached(c))
             continue;
+        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSHOULDER) &&
+            SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER))
+            *keys_out |= OPEN;
+        if (!capture_input)
+            continue;
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_UP) ||
             SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY) < -deadzone)
             *keys_out |= UP;
@@ -89,9 +104,6 @@ static bool poll_linux_controllers(unsigned *keys_out)
             *keys_out |= ACCEPT;
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_B))
             *keys_out |= BACK;
-        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSHOULDER) &&
-            SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER))
-            *keys_out |= OPEN;
 
         for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX && !any_held; ++b) {
             if (SDL_GameControllerGetButton(c, (SDL_GameControllerButton)b))
@@ -112,16 +124,18 @@ static MenuInput read_input(bool capture_input)
     int num_keys = 0;
     const Uint8 *key = SDL_GetKeyboardState(&num_keys);
     unsigned keys = 0;
-    bool gc_held = poll_linux_controllers(&keys);
+    bool gc_held = poll_linux_controllers(&keys, capture_input);
     if (key) {
-        if (key[SDL_SCANCODE_UP]) keys |= UP;
-        if (key[SDL_SCANCODE_DOWN]) keys |= DOWN;
-        if (key[SDL_SCANCODE_LEFT]) keys |= LEFT;
-        if (key[SDL_SCANCODE_RIGHT]) keys |= RIGHT;
-        if (key[SDL_SCANCODE_RETURN] || key[SDL_SCANCODE_KP_ENTER] || key[SDL_SCANCODE_SPACE])
-            keys |= ACCEPT;
-        if (key[SDL_SCANCODE_ESCAPE] || key[SDL_SCANCODE_BACKSPACE]) keys |= BACK;
         if (key[SDL_SCANCODE_F1]) keys |= OPEN;
+        if (capture_input) {
+            if (key[SDL_SCANCODE_UP]) keys |= UP;
+            if (key[SDL_SCANCODE_DOWN]) keys |= DOWN;
+            if (key[SDL_SCANCODE_LEFT]) keys |= LEFT;
+            if (key[SDL_SCANCODE_RIGHT]) keys |= RIGHT;
+            if (key[SDL_SCANCODE_RETURN] || key[SDL_SCANCODE_KP_ENTER] || key[SDL_SCANCODE_SPACE])
+                keys |= ACCEPT;
+            if (key[SDL_SCANCODE_ESCAPE] || key[SDL_SCANCODE_BACKSPACE]) keys |= BACK;
+        }
     }
     bool neutral = capture_input && !gc_held && !keys && !SDL_GetMouseState(NULL, NULL);
     if (neutral && key) {
@@ -176,13 +190,15 @@ static MenuInput read_input(bool capture_input)
     int num_keys;
     const Uint8 *key = SDL_GetKeyboardState(&num_keys);
     unsigned keys = 0;
-    if ((buttons & up) || key[SDL_SCANCODE_UP]) keys |= UP;
-    if ((buttons & down) || key[SDL_SCANCODE_DOWN]) keys |= DOWN;
-    if ((buttons & left) || key[SDL_SCANCODE_LEFT]) keys |= LEFT;
-    if ((buttons & right) || key[SDL_SCANCODE_RIGHT]) keys |= RIGHT;
-    if ((buttons & accept) || key[SDL_SCANCODE_RETURN]) keys |= ACCEPT;
-    if ((buttons & back) || key[SDL_SCANCODE_ESCAPE]) keys |= BACK;
     if (has_chord(buttons, chord) || key[SDL_SCANCODE_F1]) keys |= OPEN;
+    if (capture_input) {
+        if ((buttons & up) || key[SDL_SCANCODE_UP]) keys |= UP;
+        if ((buttons & down) || key[SDL_SCANCODE_DOWN]) keys |= DOWN;
+        if ((buttons & left) || key[SDL_SCANCODE_LEFT]) keys |= LEFT;
+        if ((buttons & right) || key[SDL_SCANCODE_RIGHT]) keys |= RIGHT;
+        if ((buttons & accept) || key[SDL_SCANCODE_RETURN]) keys |= ACCEPT;
+        if ((buttons & back) || key[SDL_SCANCODE_ESCAPE]) keys |= BACK;
+    }
     bool neutral = capture_input && !buttons && !keys && !SDL_GetMouseState(NULL, NULL);
     if (neutral) {
         for (int i = 0; i < num_keys && neutral; ++i)
@@ -377,6 +393,13 @@ bool switch_menu_present_sdl(SDL_Renderer *renderer, SDL_Surface *panel)
 bool switch_menu_poll(const SwitchMenu *menu, void *context)
 {
     static bool open_held;
+    static uint64_t last_poll_ms;
+    static bool has_polled;
+    uint64_t now_ms = monotonic_ms();
+    if (has_polled && now_ms >= last_poll_ms && now_ms - last_poll_ms < 16u)
+        return false;
+    last_poll_ms = now_ms;
+    has_polled = true;
     MenuInput input = read_input(false);
     bool pressed = (input.keys & OPEN) && !open_held;
     open_held = (input.keys & OPEN) != 0;
@@ -595,5 +618,6 @@ done:
 #endif
     if (shown)
         switch_controls_release_touch();
+    last_poll_ms = monotonic_ms();
     return shown;
 }

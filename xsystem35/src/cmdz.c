@@ -315,11 +315,13 @@ void commandZT11() {
 	int num  = getCaliValue();
 	vmvar_t *var = getCaliVariable();
 
-	int divisor = counters[num].divisor ? counters[num].divisor : 1;
-	if (num > 256)
+	if (num < 0 || num > 256) {
 		WARNING("invalid timer id %d", num);
-	else
+		*var = 0;
+	} else {
+		int divisor = counters[num].divisor ? counters[num].divisor : 1;
 		*var = (get_counter(num) / divisor) & 0xffff;
+	}
 
 	TRACE("ZT11 %d,%d:", num, *var);
 }

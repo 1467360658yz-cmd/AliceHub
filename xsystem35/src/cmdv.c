@@ -148,14 +148,14 @@ void commandVC() { /* from Rance4 */
 	TRACE("VC %d,%d,%d,%d,%d,%d,%d:",nPageNum, x0Map, y0Map, cxMap, cyMap, cxUnit, cyUnit);
 	
 	if (NULL != UnitMap ) {
-		free(UnitMap);
-		free(srcimg);
-		free(_vh_src);
-		free(_vh_dst);
+		free(UnitMap); UnitMap = NULL;
+		free(srcimg);  srcimg  = NULL;
+		free(_vh_src); _vh_src = NULL;
+		free(_vh_dst); _vh_dst = NULL;
 	}
 	
-	if (nPageNum > UNITMAP_DISPLAY_PAGE_MAX) {
-		WARNING("VC nPageNum too big %d", nPageNum);
+	if (nPageNum <= 0 || nPageNum > UNITMAP_DISPLAY_PAGE_MAX || cxMap <= 0 || cyMap <= 0) {
+		WARNING("VC invalid params page=%d map=%dx%d", nPageNum, cxMap, cyMap);
 		sysVar[0] = 0;
 		return;
 	}
@@ -732,8 +732,8 @@ void commandVA() { /* from Panyo */
 		TRACE("VA %d,%d,%d,%d:", no, p1, p2, p3);
 	}
 	
-	if (p1 > VACMD_MAX) {
-		WARNING("VA p1 is too lagrge %d", p1);
+	if (p1 < 1 || p1 > VACMD_MAX) {
+		WARNING("VA p1 is out of range %d", p1);
 		return;
 	}
 	
@@ -781,7 +781,7 @@ void commandVA() { /* from Panyo */
 			if (p2 == 2) {
 				VAcmd[p1].rewrite = true;
 				/* キー抜け無し ,p3=0は指定不可 */
-				while(VAcmd[p1].state == VA_RUNNING) {
+				while(VAcmd[p1].state == VA_RUNNING && !nact->is_quit) {
 					va_animationAlone(p1);
 					sys_sleep(10);
 				}
@@ -791,7 +791,7 @@ void commandVA() { /* from Panyo */
 				/* キー抜けあり ,p3=0は指定不可*/
 				int key = 0;
 				VAcmd[p1].rewrite = true;
-				while(VAcmd[p1].state == VA_RUNNING) {
+				while(VAcmd[p1].state == VA_RUNNING && !nact->is_quit) {
 					va_animationAlone(p1);
 					sys_sleep(10);
 					key = sys_getInputInfo();
@@ -917,7 +917,7 @@ static void vh_check_udlr(int n, int nPage, int x, int y) {
 }
 
 static void va_drawUnit(int no) {
-	int unitno = VAcmd[no].elaspCut % VAcmd[no].patternNum;
+	int unitno = VAcmd[no].patternNum > 0 ? (VAcmd[no].elaspCut % VAcmd[no].patternNum) : 0;
 	int unitX = unitno % 10; /* し〜らないっと :-p */
 	int unitY = unitno / 10;
 
@@ -1007,6 +1007,10 @@ static void va_update() {
 	for (i = 0; i < VACMD_MAX; i++) {
 		if (VAcmd[i].state == VA_RUNNING) {
 			proceeding = true;
+			if (VAcmd[i].intervaltime <= 0) {
+				VAcmd[i].state = VA_STOPPED;
+				continue;
+			}
 			int cut = (curTime - VAcmd[i].startTime) / VAcmd[i].intervaltime;
 			
 			if (cut > VAcmd[i].elaspCut) {
@@ -1017,13 +1021,13 @@ static void va_update() {
 				/* 古い場所 */
 				VAcmd[i].preX = VAcmd[i].curX;
 				VAcmd[i].preY = VAcmd[i].curY;
-				/* 全コマ終ったら終了 */
-				if (VAcmd[i].elaspCut >= VAcmd[i].totalCut) {
+				/* 全コマ終ったら終了 (totalCut == 0 は無限ループ) */
+				if (VAcmd[i].totalCut > 0 && VAcmd[i].elaspCut >= VAcmd[i].totalCut) {
 					VAcmd[i].state = VA_STOPPED;
 					continue;
 				}
 				/* 移動なしの場合は skip */
-				if (VAcmd[i].nomove)  continue;
+				if (VAcmd[i].nomove || VAcmd[i].totalCut <= 0) continue;
 				/* 新しい場所 */
 				VAcmd[i].curX = VAcmd[i].startX + VAcmd[i].elaspCut * (VAcmd[i].endX - VAcmd[i].startX) / VAcmd[i].totalCut;
 				VAcmd[i].curY = VAcmd[i].startY + VAcmd[i].elaspCut * (VAcmd[i].endY - VAcmd[i].startY) / VAcmd[i].totalCut;

@@ -67,12 +67,19 @@ final class ModManagerModel: ObservableObject {
     @Published private(set) var installed: InstalledModInfo?
     @Published private(set) var hasMod = false
     @Published private(set) var canRestore = false
-    @Published private(set) var busy = false
+    private let transferToken = UUID()
+    @Published private(set) var busy = false {
+        didSet { HubTransferActivity.setActive(busy, token: transferToken) }
+    }
     @Published var error: String?
     @Published var notice: String?
     private var userPickedGroup = false
     private var restoring = false
     private var subscriptions = Set<AnyCancellable>()
+
+    deinit {
+        HubTransferActivity.setActive(false, token: transferToken)
+    }
 
     init(directory: URL, descriptor: ModGameDescriptor) {
         self.directory = directory

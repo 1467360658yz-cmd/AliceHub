@@ -21,7 +21,11 @@ static void gre_BlendUseAMap(surface_t *dst, int dx, int dy, surface_t *src, int
 			uint8_t *yla = (uint8_t *)(ap + y * src->width);
 
 			for (int x = 0; x < width; x++) {
-				*yld = ALPHABLEND16(*yls, *yld, *yla);
+				uint8_t a = *yla;
+				if (a == 255)
+					*yld = *yls;
+				else if (a != 0)
+					*yld = ALPHABLEND16(*yls, *yld, a);
 				yls++; yld++; yla++;
 			}
 		}
@@ -34,7 +38,11 @@ static void gre_BlendUseAMap(surface_t *dst, int dx, int dy, surface_t *src, int
 			uint8_t *yla = (uint8_t  *)(ap + y * src->width);
 
 			for (int x = 0; x < width; x++) {
-				*yld = ALPHABLEND24(*yls, *yld, *yla);
+				uint8_t a = *yla;
+				if (a == 255)
+					*yld = *yls;
+				else if (a != 0)
+					*yld = ALPHABLEND24(*yls, *yld, a);
 				yls++; yld++; yla++;
 			}
 		}

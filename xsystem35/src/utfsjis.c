@@ -127,16 +127,30 @@ static uint8_t *append_utf8(uint8_t *dstp, int c) {
 	return dstp;
 }
 
+static volatile int unicode_to_gbk_ready = 0;
+
 static void ensure_unicode_to_gbk(void) {
-	if (unicode_to_gbk_tbl[0x4e00])
+	if (__atomic_load_n(&unicode_to_gbk_ready, __ATOMIC_ACQUIRE))
 		return;
-	for (int lead = 0x81; lead <= 0xfe; lead++) {
-		for (int trail = 0x40; trail <= 0xfe; trail++) {
-			int code = gbk_to_unicode[lead - 0x81][trail - 0x40];
-			if (code && code < 65536 && !unicode_to_gbk_tbl[code])
-				unicode_to_gbk_tbl[code] = (uint16_t)((lead << 8) | trail);
-		}
+	static uint16_t tmp[65536];
+	static int building = 0;
+	while (__atomic_exchange_n(&building, 1, __ATOMIC_ACQUIRE)) {
+		if (__atomic_load_n(&unicode_to_gbk_ready, __ATOMIC_ACQUIRE))
+			return;
 	}
+	if (!__atomic_load_n(&unicode_to_gbk_ready, __ATOMIC_RELAXED)) {
+		memset(tmp, 0, sizeof(tmp));
+		for (int lead = 0x81; lead <= 0xfe; lead++) {
+			for (int trail = 0x40; trail <= 0xfe; trail++) {
+				int code = gbk_to_unicode[lead - 0x81][trail - 0x40];
+				if (code && code < 65536 && !tmp[code])
+					tmp[code] = (uint16_t)((lead << 8) | trail);
+			}
+		}
+		memcpy(unicode_to_gbk_tbl, tmp, sizeof(unicode_to_gbk_tbl));
+		__atomic_store_n(&unicode_to_gbk_ready, 1, __ATOMIC_RELEASE);
+	}
+	__atomic_store_n(&building, 0, __ATOMIC_RELEASE);
 }
 
 char* codeconv(CharacterEncoding tocode,

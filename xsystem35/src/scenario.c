@@ -44,16 +44,31 @@ static uint8_t *stack_buf;
 static uint8_t *stack_top;
 static int stack_size = 1024;
 
-static char strbuf[512];
+static char *strbuf;
+static size_t strbuf_cap;
+
+static void ensure_strbuf(size_t need) {
+	if (need <= strbuf_cap)
+		return;
+	size_t cap = strbuf_cap ? strbuf_cap : 512;
+	while (cap < need)
+		cap *= 2;
+	char *next = realloc(strbuf, cap);
+	if (!next)
+		NOMEMERR();
+	strbuf = next;
+	strbuf_cap = cap;
+}
 
 static dridata *dfile;   // dri object for current page
 static dridata *datatbl; // dri object for data table
 
 static void stack_reserve(int size) {
-	if (stack_top + size < stack_buf + stack_size)
+	if (size <= 0 || stack_top + size <= stack_buf + stack_size)
 		return;
 	int n = stack_top - stack_buf;
-	stack_size *= 2;
+	while (n + size > stack_size)
+		stack_size *= 2;
 	stack_buf = realloc(stack_buf, stack_size);
 	if (!stack_buf)
 		NOMEMERR();
@@ -106,6 +121,9 @@ void sl_fini(void) {
 	free(stack_buf);
 	stack_buf = stack_top = NULL;
 	stack_size = 1024;
+	free(strbuf);
+	strbuf = NULL;
+	strbuf_cap = 0;
 }
 #endif
 
@@ -161,23 +179,28 @@ void sl_ungetc(void) {
 
 const char *sl_getString(char term) {
 	int c0;
-	char *index = strbuf;
+	size_t len = 0;
+	ensure_strbuf(64);
 
-	while ((c0 = sl_getc()) != (int)term) {
-		*index++ = c0;
+	while ((c0 = sl_getc()) != (int)(unsigned char)term) {
+		ensure_strbuf(len + 2);
+		strbuf[len++] = (char)c0;
 	}
-	*index = '\0';
+	strbuf[len] = '\0';
 	return strbuf;
 }
 
 const char *sl_getConstString(void) {
-	char *index = strbuf;
+	size_t len = 0;
+	ensure_strbuf(64);
 	int c0 = sl_getc();
+	(void)c0;
 
 	while ((c0 = sl_getc()) != 0) {
-		*index++ = ((c0 & 0xf0) >> 4) + ((c0 & 0x0f) << 4);
+		ensure_strbuf(len + 2);
+		strbuf[len++] = (char)(((c0 & 0xf0) >> 4) + ((c0 & 0x0f) << 4));
 	}
-	*index = '\0';
+	strbuf[len] = '\0';
 	return strbuf;
 }
 
@@ -191,15 +214,14 @@ void sl_jmpNear(int address) {
    page = 0~
 */
 bool sl_jmpFar(int page) {
+	dridata *next = ald_getdata(DRIFILE_SCO, page);
+	if (next == NULL) {
+		return false;
+	}
 	if (dfile) {
 		ald_freedata(dfile);
 	}
-	
-	dfile = ald_getdata(DRIFILE_SCO, page);
-	if (dfile == NULL) {
-		return false;
-	}
-		
+	dfile    = next;
 	sl_sco   = dfile->data;
 	sl_page  = page;
 	sl_index = LittleEndian_getDW(sl_sco, 4);
@@ -211,15 +233,15 @@ bool sl_jmpFar(int page) {
    page = 1~
 */
 bool sl_jmpFar2(int page, int address) {
-	if (dfile) {
-		ald_freedata(dfile);
-	}
-	
-	dfile = ald_getdata(DRIFILE_SCO, page);
-	if (dfile == NULL) {
+	dridata *next = ald_getdata(DRIFILE_SCO, page);
+	if (next == NULL) {
 		TRACE_MESSAGE("ald_getdata fail\n");
 		return false;
 	}
+	if (dfile) {
+		ald_freedata(dfile);
+	}
+	dfile    = next;
 	sl_sco   = dfile->data;
 	sl_page  = page;
 	sl_index = address;
@@ -752,9 +774,16 @@ struct stack_frame_info *sl_next_stack_frame(struct stack_frame_info *sfi) {
 void *sl_setDataTable(int page, int index) {
 	if (datatbl) {
 		ald_freedata(datatbl);
+		datatbl = NULL;
 	}
 	datatbl = ald_getdata(DRIFILE_SCO, page);
+	if (!datatbl || index < 0 || index >= datatbl->size)
+		return NULL;
 	return (void *)(datatbl->data + index);
+}
+
+int sl_getPageSize(void) {
+	return dfile ? dfile->size : 0;
 }
 
 void sl_returnGoto(int address) {

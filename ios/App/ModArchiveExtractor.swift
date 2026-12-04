@@ -25,10 +25,6 @@ enum NativeGameImport {
 }
 
 enum ModArchiveExtractor {
-    private static let gbk = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
-    private static let sjis = String.Encoding.shiftJIS
-    private static let cp932 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringConvertWindowsCodepageToEncoding(932)))
-
     private static func decodeLossy(_ data: Data, encoding: String) -> String {
         data.withUnsafeBytes { bytes in
             guard let decoded = ah_archive_decode(bytes.bindMemory(to: UInt8.self).baseAddress, data.count, encoding) else {
@@ -43,64 +39,11 @@ enum ModArchiveExtractor {
         [".zip", ".rar", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".iso"].contains { name.lowercased().hasSuffix($0) }
     }
 
-    private static func score(_ text: String) -> Int {
-        text.unicodeScalars.reduce(0) { score, ch in
-            switch ch.value {
-            case 0xFFFD: return score - 25
-            case 0x3041...0x309F, 0x30A1...0x30FF: return score + 4
-            case 0xFF61...0xFF9F: return score - 6
-            case 0xFF01...0xFF5E: return score + 2
-            case 0x4E00...0x9FFF: return score + 1
-            default: return score
-            }
-        }
-    }
-
     static func decodeEntryPath(_ data: Data) -> String {
-        let decoded: String
-        if let utf8 = String(data: data, encoding: .utf8) { decoded = utf8 }
-        else {
-            let bytes = Array(data)
-            let japanese = String(data: data, encoding: sjis) ?? decodeLossy(data, encoding: "SHIFT_JIS")
-            let chinese = String(data: data, encoding: gbk) ?? decodeLossy(data, encoding: "GB18030")
-            var bonus = 0, penalty = 0, i = 0
-            while i < bytes.count {
-                let a = bytes[i]
-                if a < 0x80 { i += 1; continue }
-                if i + 1 < bytes.count {
-                    let b = bytes[i + 1]
-                    if (0xB0...0xF7).contains(a) && (0xA1...0xFE).contains(b) { bonus += 3 }
-                    else if (0x81...0x9F).contains(a) && b < 0xA1 { bonus -= 3 }
-                    i += 2
-                } else { bonus -= 10; i += 1 }
-            }
-            i = 0
-            while i + 1 < bytes.count {
-                let a = bytes[i], b = bytes[i + 1]
-                if a < 0x80 { i += 1; continue }
-                if (0xB0...0xDF).contains(a) && (0xA1...0xFE).contains(b) { penalty -= 6; i += 2 }
-                else { i += (0xA1...0xDF).contains(a) ? 1 : 2 }
-            }
-            decoded = score(japanese) + penalty > score(chinese) + bonus ? japanese : chinese
+        let decoded = CjkTextCodec.decodeBestCjkText(data) { raw, enc in
+            decodeLossy(raw, encoding: enc == "GBK" ? "GB18030" : enc)
         }
-        let separator = decoded.contains("\\") && !decoded.contains("/") ? "\\" : "/"
-        return decoded.replacingOccurrences(of: "\\", with: "/").components(separatedBy: "/").map { segment in
-            guard segment.unicodeScalars.contains(where: { $0.value >= 128 }),
-                  let encoded = segment.data(using: gbk, allowLossyConversion: false) else { return segment }
-            let bytes = Array(encoded)
-            var i = 0, pairs = 0
-            while i < bytes.count {
-                let a = bytes[i]
-                if a < 0x80 { i += 1; continue }
-                guard !(0xA1...0xDF).contains(a),
-                      (0x81...0x9F).contains(a) || (0xE0...0xEF).contains(a), i + 1 < bytes.count else { return segment }
-                let b = bytes[i + 1]
-                guard (0x40...0x7E).contains(b) || (0x80...0xFC).contains(b), a < 0xA1 || b < 0xA1 else { return segment }
-                pairs += 1; i += 2
-            }
-            guard pairs > 0, let repaired = String(data: encoded, encoding: cp932), !repaired.contains("\u{FFFD}") else { return segment }
-            return repaired
-        }.joined(separator: separator)
+        return CjkTextCodec.repairSjisAsGbkMojibake(decoded)
     }
 
     @discardableResult

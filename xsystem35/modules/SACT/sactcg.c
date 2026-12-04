@@ -43,8 +43,8 @@
 static cginfo_t **cg_store;
 
 #define SPCG_ASSERT_NO(no) \
-  if ((no) > (CGMAX -1)) { \
-    WARNING("no is too large (should be %d < %d)", (no), CGMAX); \
+  if ((no) < 0 || (no) > (CGMAX - 1)) { \
+    WARNING("no is out of range (should be 0 <= %d < %d)", (no), CGMAX); \
     return; \
   } \
 
@@ -76,8 +76,8 @@ static cginfo_t *scg_new(enum sactcg_type type, int no, SDL_Surface *sf) {
   @param no: 読み込むCG番号
 */
 static cginfo_t *scg_get(int no) {
-	if (no >= (CGMAX -1)) {
-		WARNING("no is too large (should be %d < %d)", (no), CGMAX);
+	if (no < 0 || no >= (CGMAX - 1)) {
+		WARNING("no is out of range (should be 0 <= %d < %d)", (no), CGMAX);
 		return NULL;
 	}
 	
@@ -152,12 +152,16 @@ static SDL_Surface *blend(SDL_Surface *base, int x, int y, SDL_Surface *blend, i
 	assert(sdl_SurfaceFormat(blend) == SDL_PIXELFORMAT_ARGB8888 || sdl_SurfaceFormat(blend) == SDL_PIXELFORMAT_XRGB8888);
 	bool src_has_alpha = SDL_ISPIXELFORMAT_ALPHA(sdl_SurfaceFormat(blend));
 	SDL_Surface *dst = sdl_ConvertSurface(base, SDL_PIXELFORMAT_ARGB8888);
-	SDL_Rect rect = {x, y, blend->w, blend->h};
-	SDL_GetRectIntersection(&(SDL_Rect){0, 0, dst->w, dst->h}, &rect, &rect);
+	SDL_Rect r_src = {x, y, blend->w, blend->h};
+	SDL_Rect rect = {0, 0, 0, 0};
+	if (!SDL_GetRectIntersection(&(SDL_Rect){0, 0, dst->w, dst->h}, &r_src, &rect))
+		return dst;
+	int src_x = rect.x - x;
+	int src_y = rect.y - y;
 
 	for (int i = 0; i < rect.h; i++) {
 		uint8_t *dstp = (uint8_t *)dst->pixels + (i + rect.y) * dst->pitch + rect.x * 4;
-		uint8_t *srcp = (uint8_t *)blend->pixels + i * blend->pitch;
+		uint8_t *srcp = (uint8_t *)blend->pixels + (i + src_y) * blend->pitch + src_x * 4;
 		for (int j = 0; j < rect.w; j++) {
 			uint8_t *dstpp = dstp + j * 4;
 			uint8_t *srcpp = srcp + j * 4;
@@ -169,8 +173,10 @@ static SDL_Surface *blend(SDL_Surface *base, int x, int y, SDL_Surface *blend, i
 			} else if (alpha == 255) {
 				memcpy(dstpp, srcpp, 3);
 			} else {
+				unsigned inv_a = 255u - alpha;
 				for (int k = 0; k < 3; k++) {
-					dstpp[k] = (dstpp[k] * (255 - alpha) + srcpp[k] * alpha) / 255;
+					unsigned v = (unsigned)dstpp[k] * inv_a + (unsigned)srcpp[k] * alpha;
+					dstpp[k] = (uint8_t)((v + 1u + (v >> 8)) >> 8);
 				}
 			}
 			if (mode) {
@@ -185,8 +191,10 @@ static SDL_Surface *blend(SDL_Surface *base, int x, int y, SDL_Surface *blend, i
 			} else if (alpha == 255) {
 				memcpy(dstpp + 1, srcpp + 1, 3);
 			} else {
+				unsigned inv_a = 255u - alpha;
 				for (int k = 1; k < 4; k++) {
-					dstpp[k] = (dstpp[k] * (255 - alpha) + srcpp[k] * alpha) / 255;
+					unsigned v = (unsigned)dstpp[k] * inv_a + (unsigned)srcpp[k] * alpha;
+					dstpp[k] = (uint8_t)((v + 1u + (v >> 8)) >> 8);
 				}
 			}
 			if (mode) {
@@ -223,6 +231,8 @@ void scg_create_text(int wNumCG, int wSize, int wR, int wG, int wB, int wText) {
 
 	FontSpec spec = { .type = FONT_GOTHIC, .weight = FONT_WEIGHT_BOLD, .size = wSize };
 	SDL_Surface *glyph = ags_drawStringToSurface(svar_get(wText), wR, wG, wB, spec);
+	if (!glyph)
+		return;
 
 	SDL_Surface *sf = sdl_CreateSurface(glyph->w, wSize, SDL_PIXELFORMAT_ARGB8888);
 	SDL_SetSurfaceBlendMode(glyph, SDL_BLENDMODE_NONE);
@@ -236,18 +246,18 @@ void scg_create_text(int wNumCG, int wSize, int wR, int wG, int wB, int wText) {
 void scg_create_textnum(int wNumCG, int wSize, int wR, int wG, int wB, int wFigs, int wZeroPadding, int wValue) {
 	SPCG_ASSERT_NO(wNumCG);
 
-	char s[256], ss[256];
+	char s[256];
+	int width = wFigs < 0 ? 0 : (wFigs > 200 ? 200 : wFigs);
 	if (wZeroPadding) {
-		char *sss = "%%0%dd";
-		sprintf(ss, sss, wFigs);
+		snprintf(s, sizeof(s), "%0*d", width, wValue);
 	} else {
-		char *sss = "%%%dd";
-		sprintf(ss, sss, wFigs);
+		snprintf(s, sizeof(s), "%*d", width, wValue);
 	}
-	sprintf(s, ss, wValue);
 
 	FontSpec spec = { .type = FONT_GOTHIC, .weight = FONT_WEIGHT_BOLD, .size = wSize };
 	SDL_Surface *glyph = ags_drawStringToSurface(s, wR, wG, wB, spec);
+	if (!glyph)
+		return;
 
 	SDL_Surface *sf = sdl_CreateSurface(glyph->w, wSize, SDL_PIXELFORMAT_ARGB8888);
 	SDL_SetSurfaceBlendMode(glyph, SDL_BLENDMODE_NONE);
@@ -328,7 +338,7 @@ void scg_free(int no) {
 
 // CGの種類を取得
 int scg_querytype(int wNumCG) {
-	if (wNumCG >= (CGMAX -1)) return CG_NOTUSED;
+	if (wNumCG < 0 || wNumCG >= (CGMAX - 1)) return CG_NOTUSED;
 	if (cg_store && cg_store[wNumCG])
 		return cg_store[wNumCG]->type;
 	// Linked CGs are valid even before they are loaded into cg_store.
@@ -339,7 +349,7 @@ int scg_querytype(int wNumCG) {
 bool scg_querysize(int wNumCG, vmvar_t *w, vmvar_t *h) {
 	*w = *h = 0;
 
-	if (wNumCG >= (CGMAX - 1))
+	if (wNumCG < 0 || wNumCG >= (CGMAX - 1))
 		return false;
 	cginfo_t *cg = cg_store ? cg_store[wNumCG] : NULL;
 	if (!cg && ald_is_linked(DRIFILE_CG, wNumCG - 1))
@@ -354,7 +364,7 @@ bool scg_querysize(int wNumCG, vmvar_t *w, vmvar_t *h) {
 
 // CGのBPPを取得
 int scg_querybpp(int wNumCG) {
-	if (wNumCG >= (CGMAX -1)) return 0;
+	if (wNumCG < 0 || wNumCG >= (CGMAX - 1)) return 0;
 	if (!cg_store || !cg_store[wNumCG]) return 0;
 	if (cg_store[wNumCG]->sf == NULL) return 0;
 	return sdl_SurfaceBitsPerPixel(cg_store[wNumCG]->sf);
@@ -362,7 +372,7 @@ int scg_querybpp(int wNumCG) {
 
 // CGの alphamap が存在するかを取得
 bool scg_existalphamap(int wNumCG) {
-	if (wNumCG >= (CGMAX -1)) return false;
+	if (wNumCG < 0 || wNumCG >= (CGMAX - 1)) return false;
 	if (!cg_store || !cg_store[wNumCG]) return false;
 	if (cg_store[wNumCG]->sf == NULL) return false;
 	return SDL_ISPIXELFORMAT_ALPHA(sdl_SurfaceFormat(cg_store[wNumCG]->sf));

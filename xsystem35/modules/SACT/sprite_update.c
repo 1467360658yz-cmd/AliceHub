@@ -33,37 +33,26 @@
 #include "sprite.h"
 
 // スプライト再描画間の間に変更のあったスプライトの領域の和
-static SList *updatearea;
+static SDL_Rect pending_updatearea;
 
-static void disjunction(void* region, void* data);
 static void get_updatearea();
 static void do_update_each(void* data, void* userdata);
 
-// 領域１と領域２をすべて含む矩形領域を計算
-static void disjunction(void* region, void* data) {
-	SDL_Rect *r1 = (SDL_Rect *)region;
-	SDL_Rect *r2 = (SDL_Rect *)data;
-	SDL_GetRectUnion(r1, r2, r2);
-	free(r1);
-}
-
 // 更新の必要なスプライトの領域の和をとってクリッピングする
 static void get_updatearea() {
-	SDL_Rect clip = {0, 0, 0, 0};
 	SDL_Rect screen = {0, 0, main_surface->w, main_surface->h};
-	
-	slist_foreach(updatearea, disjunction, &clip);
-	
-	slist_free(updatearea);
-	updatearea = NULL;
-	
+	SDL_Rect clip = pending_updatearea;
+	pending_updatearea = (SDL_Rect){0, 0, 0, 0};
+
 	// surface0との領域の積をとる
-	SDL_GetRectIntersection(&screen, &clip, &sact.updaterect);
-	
+	if (!SDL_GetRectIntersection(&screen, &clip, &sact.updaterect)) {
+		sact.updaterect = (SDL_Rect){0, 0, 0, 0};
+	}
+
 	SACT_DEBUG("clipped area x=%d y=%d w=%d h=%d",
 		sact.updaterect.x, sact.updaterect.y,
 		sact.updaterect.w, sact.updaterect.h);
-	
+
 	return;
 }
 
@@ -147,21 +136,14 @@ void sp_update_clipped() {
   @param sp: 更新するスプライト
 */
 void sp_updateme(sprite_t *sp) {
-	SDL_Rect *r;
-	
 	if (sp == NULL) return;
 	if (sp->width == 0 || sp->height == 0) return;
-	
-	r = malloc(sizeof(SDL_Rect));
-	r->x = sp->cur.x;
-	r->y = sp->cur.y;
-	r->w = sp->width;
-	r->h = sp->height;
-	
-	updatearea = slist_append(updatearea, r);
-	
+
+	SDL_Rect r = {sp->cur.x, sp->cur.y, sp->width, sp->height};
+	SDL_GetRectUnion(&r, &pending_updatearea, &pending_updatearea);
+
 	SACT_DEBUG("x = %d, y = %d, spno = %d w=%d,h=%d",
-		r->x, r->y, sp->no, r->w, r->h);
+		r.x, r.y, sp->no, r.w, r.h);
 }
 
 /*
@@ -173,20 +155,13 @@ void sp_updateme(sprite_t *sp) {
   @param h: 更新領域高さ
 */
 void sp_updateme_part(sprite_t *sp, int x, int y, int w, int h) {
-	SDL_Rect *r;
-	
 	if (sp == NULL) return;
 	if (w == 0 || h == 0) return;
-	
-	r = malloc(sizeof(SDL_Rect));
-	r->x = sp->cur.x + x;
-	r->y = sp->cur.y + y;
-	r->w = w;
-	r->h = h;
-	
-	updatearea = slist_append(updatearea, r);
-	
+
+	SDL_Rect r = {sp->cur.x + x, sp->cur.y + y, w, h};
+	SDL_GetRectUnion(&r, &pending_updatearea, &pending_updatearea);
+
 	SACT_DEBUG("x = %d, y = %d, spno = %d w=%d,h=%d",
-		r->x, r->y, sp->no, r->w, r->h);
+		r.x, r.y, sp->no, r.w, r.h);
 }
 

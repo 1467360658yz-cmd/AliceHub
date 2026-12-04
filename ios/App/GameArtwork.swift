@@ -8,7 +8,7 @@ struct GameArtwork: View {
 
     private static let imageCache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
-        cache.countLimit = 64
+        cache.countLimit = 256
         return cache
     }()
 
@@ -24,7 +24,10 @@ struct GameArtwork: View {
         return image
     }
 
-    static func clearCache() { imageCache.removeAllObjects() }
+    static func clearCache() {
+        imageCache.removeAllObjects()
+        GameExecutableIcon.clearCache()
+    }
 
     private var artwork: UIImage? {
         guard let key = catalogID ?? game?.artworkKey else { return nil }

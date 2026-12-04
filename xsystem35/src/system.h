@@ -36,6 +36,7 @@ void sys_message(int lv, char *format, ...);  /* show various message */
 #define SYS_GAME_SPEED_MAX_PCT     500
 #define SYS_GAME_SPEED_DEFAULT_PCT 100
 
+void sys_clock_reset(void);
 uint32_t sys_get_ticks(void);
 void sys_sleep(int msec);
 void sys_wait_vsync(void);

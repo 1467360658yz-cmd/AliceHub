@@ -149,7 +149,8 @@ static void TempMapCreateShadow() {
 		if (dfile->size != MAPDATASIZE)
 			WARNING("unexpected map data size %d", dfile->size);
 		free(mapdata[i]);
-		mapdata[i] = malloc(dfile->size);
+		size_t alloc_sz = dfile->size > MAPDATASIZE ? dfile->size : MAPDATASIZE;
+		mapdata[i] = calloc(1, alloc_sz);
 		memcpy(mapdata[i], dfile->data, dfile->size);
 		ald_freedata(dfile);
 	}
@@ -326,6 +327,13 @@ static void CalcMoveDiffer() {
 	vmvar_t *pt = getCaliVariable();
 	int duration = getCaliValue();
 
+	if (duration <= 0) {
+		*dx = moveR ? moveR : 0;
+		*dy = moveD ? moveD : 0;
+		*pt = 1;
+		TRACE("oujimisc.CalcMoveDiffer %p,%p,%d,%d,%d,%d,%p,%d:", dx,dy,moveL,moveU,moveR,moveD,pt,duration);
+		return;
+	}
 	int t = min(*pt, duration);
 	if (moveL) {
 		*dx = moveL - moveL * t / duration;

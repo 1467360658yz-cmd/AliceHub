@@ -130,30 +130,32 @@ static void SetStringNum16(void) {
 	vmvar_t *var = getCaliVariable();
 	const char *str = svar_get(st);
 	char _dst[100];
-	char *dst = _dst;
 	
 	TRACE("ShString.SetStringNum16: %d,%p:", st, var);
 	
 	
-	while(*str) {
-		if (*str >= '0' && *str <= '9') {
-			*dst = *str;
-			dst++; str++;
-		} else if ((unsigned char)*str == 0x82) {
+	size_t len = 0;
+	while (*str && len < sizeof(_dst) - 1) {
+		unsigned char c0 = (unsigned char)*str;
+		if (c0 >= '0' && c0 <= '9') {
+			_dst[len++] = (char)c0;
 			str++;
-			if (*str >= '0' && *str <= '9') { 
-				*dst = *str;
-				dst++; str++;
-			} else {
-				*var = 0;
-				return;
-			}
+		} else if (c0 == 0x82 && (unsigned char)str[1] >= 0x4f && (unsigned char)str[1] <= 0x58) {
+			_dst[len++] = (char)('0' + ((unsigned char)str[1] - 0x4f));
+			str += 2;
+		} else if (c0 == 0xa3 && (unsigned char)str[1] >= 0xb0 && (unsigned char)str[1] <= 0xb9) {
+			_dst[len++] = (char)('0' + ((unsigned char)str[1] - 0xb0));
+			str += 2;
+		} else if (c0 == 0xef && (unsigned char)str[1] == 0xbc &&
+		           (unsigned char)str[2] >= 0x90 && (unsigned char)str[2] <= 0x99) {
+			_dst[len++] = (char)('0' + ((unsigned char)str[2] - 0x90));
+			str += 3;
 		} else {
 			*var = 0;
 			return;
 		}
 	}
-	*dst = '\0';
+	_dst[len] = '\0';
 	
 	*var = atoi(_dst);
 }

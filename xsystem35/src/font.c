@@ -81,8 +81,14 @@ static struct {
 	int index[FONTTYPEMAX];
 	FT_Face face[FONTTYPEMAX];  // opened on first use, shared between all sizes
 	bool face_is_fallback[FONTTYPEMAX];
+	int8_t face_has_chs[FONTTYPEMAX];  // 0 = unchecked, 1 = has 0x8fd9, -1 = missing
 	FT_Face fallback_face[FONTTYPEMAX][2];  // [0] default/SJIS, [1] GBK/UTF8 (SC)
 	bool fallback_checked[FONTTYPEMAX][2];
+	struct {
+		FT_Face face;
+		int size;
+	} last_size[4];
+	int last_size_next;
 } this = {
 	.encoding = SHIFT_JIS,
 };
@@ -422,12 +428,30 @@ static FT_Face get_fallback_face(FontType type) {
 }
 
 static bool set_face_size(FT_Face face, FontSpec spec, const char *label) {
+	for (int i = 0; i < 4; i++) {
+		if (this.last_size[i].face == face) {
+			if (this.last_size[i].size == spec.size)
+				return true;
+			// With a resolution of 0 (i.e. the default 72dpi), 1pt equals 1px.
+			if (FT_Set_Char_Size(face, 0, spec.size * 64, 0, 0) &&
+			    FT_Set_Pixel_Sizes(face, 0, spec.size)) {
+				WARNING("Cannot set the size of font %s to %d", label, spec.size);
+				return false;
+			}
+			this.last_size[i].size = spec.size;
+			return true;
+		}
+	}
 	// With a resolution of 0 (i.e. the default 72dpi), 1pt equals 1px.
 	if (FT_Set_Char_Size(face, 0, spec.size * 64, 0, 0) &&
 	    FT_Set_Pixel_Sizes(face, 0, spec.size)) {
 		WARNING("Cannot set the size of font %s to %d", label, spec.size);
 		return false;
 	}
+	int slot = this.last_size_next & 3;
+	this.last_size_next = (this.last_size_next + 1) & 3;
+	this.last_size[slot].face = face;
+	this.last_size[slot].size = spec.size;
 	return true;
 }
 
@@ -441,6 +465,7 @@ static bool font_select(FontSpec spec, Font *font) {
 	if (!this.face[spec.type]) {
 		this.face[spec.type] = open_face(this.name[spec.type], this.index[spec.type]);
 		this.face_is_fallback[spec.type] = false;
+		this.face_has_chs[spec.type] = 0;
 		if (!this.face[spec.type]) {
 			const char *fallback_name = spec.type == FONT_MINCHO ? DEFAULT_MINCHO_TTF : DEFAULT_GOTHIC_TTF;
 			FT_Face fallback = get_fallback_face(spec.type);
@@ -460,10 +485,14 @@ static bool font_select(FontSpec spec, Font *font) {
 	// face with the SC fallback font. UTF-8 is encoding-only (used by Japanese,
 	// Latin, and Chinese games alike), so preserve the configured primary face
 	// here and fall back per-glyph in get_glyph().
-	if ((this.encoding == GBK || chs_tbl_is_loaded()) && FT_Get_Char_Index(face, 0x8fd9) == 0) {
-		FT_Face cjk = get_fallback_face(spec.type);
-		if (cjk)
-			face = cjk;
+	if (this.encoding == GBK || chs_tbl_is_loaded()) {
+		if (this.face_has_chs[spec.type] == 0)
+			this.face_has_chs[spec.type] = FT_Get_Char_Index(face, 0x8fd9) != 0 ? 1 : -1;
+		if (this.face_has_chs[spec.type] < 0) {
+			FT_Face cjk = get_fallback_face(spec.type);
+			if (cjk)
+				face = cjk;
+		}
 	}
 
 	if (!set_face_size(face, spec, this.name[spec.type]))
@@ -655,10 +684,13 @@ static void blit_glyph(const FT_Bitmap *bmp, SDL_Surface *dst, int x, int y, SDL
 			if (!coverage)
 				continue;
 			uint8_t *dp = dst_row + dx * bpp;
-			if (bpp == 4)
-				*(uint32_t *)dp = (uint32_t)(coverage * color.a / 255) << 24 | rgb;
-			else
+			if (bpp == 4) {
+				uint32_t a = (color.a == 255) ? coverage
+					: ((uint32_t)coverage * color.a + 128u + (((uint32_t)coverage * color.a + 128u) >> 8)) >> 8;
+				*(uint32_t *)dp = (a << 24) | rgb;
+			} else {
 				*dp = 1;
+			}
 		}
 	}
 }
@@ -737,8 +769,15 @@ static void clear_primary_face(FontType type) {
 	    face != this.fallback_face[type][1]) {
 		FT_Done_Face(face);
 	}
+	for (int i = 0; i < 4; i++) {
+		if (this.last_size[i].face == face) {
+			this.last_size[i].face = NULL;
+			this.last_size[i].size = 0;
+		}
+	}
 	this.face[type] = NULL;
 	this.face_is_fallback[type] = false;
+	this.face_has_chs[type] = 0;
 }
 
 void font_fini(void) {

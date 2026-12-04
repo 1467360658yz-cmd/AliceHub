@@ -108,9 +108,9 @@ static int eCopyArea9(int sx, int sy, int w, int h, int dx, int dy, int opt) {
 	cnt = sys_get_ticks();
 	for (i = 0; i < 4; i++) {
 		cnt+=waitcnt;
-		for (y = 0; y < h -15; y+=16) {
-			for (x = 0; x < (w -7); x+=16) {
-				gfx_copyArea(sx + x + hintX[i],sy + y + hintY[i], 8, 8, dx + x + hintX[i], dy + y + hintY[i]);
+		for (y = 0; y < h - 15; y += 16) {
+			for (x = 0; x < w - 15; x += 16) {
+				gfx_copyArea(sx + x + hintX[i], sy + y + hintY[i], 8, 8, dx + x + hintX[i], dy + y + hintY[i]);
 			}
 		}
 		ags_updateArea(dx, dy, w, h);
@@ -339,11 +339,17 @@ void ags_eCopyArea(int sx, int sy, int w, int h, int dx, int dy, int sw, int opt
 		// Actual copy.
 		switch (sw) {
 		case NACT_EFFECT_FADEOUT:
-			gfx_fillRectangleRGB(dx, dy, w, h, 0, 0, 0);
+			if (nact->ags.world_depth == 8)
+				gfx_fillRectangle(dx, dy, w, h, 0);
+			else
+				gfx_fillRectangleRGB(dx, dy, w, h, 0, 0, 0);
 			ags_updateArea(dx, dy, w, h);
 			break;
 		case NACT_EFFECT_WHITEOUT:
-			gfx_fillRectangleRGB(dx, dy, w, h, 255, 255, 255);
+			if (nact->ags.world_depth == 8)
+				gfx_fillRectangle(dx, dy, w, h, 255);
+			else
+				gfx_fillRectangleRGB(dx, dy, w, h, 255, 255, 255);
 			ags_updateArea(dx, dy, w, h);
 			break;
 		default:
@@ -363,8 +369,9 @@ void ags_eCopyArea(int sx, int sy, int w, int h, int dx, int dy, int sw, int opt
 	case 54:
 		ags_copyArea(sx, sy, w, h, dx, dy);
 		{
-			SDL_Rect r = {dx, dy, w, h}, update;
-			SDL_GetRectIntersection(&nact->ags.view_area, &r, &update);
+			SDL_Rect r = {dx, dy, w, h}, update = {0, 0, 0, 0};
+			if (!SDL_GetRectIntersection(&nact->ags.view_area, &r, &update))
+				return;
 			w = update.w;
 			h = update.h;
 		}

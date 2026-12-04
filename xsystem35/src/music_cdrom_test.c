@@ -60,6 +60,7 @@ Uint64 SDL_GetTicks(void) { return fake_ticks; }
 
 const char *SDL_GetError(void) { return "mock sdl error"; }
 void SDL_Delay(Uint32 ms) { fake_ticks += ms; }
+void sys_sleep(int msec) { if (msec > 0) fake_ticks += (uint32_t)msec; }
 
 void sys_message(int level, char *format, ...) {
 	(void)level;

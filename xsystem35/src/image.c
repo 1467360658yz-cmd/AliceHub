@@ -80,7 +80,7 @@ static void image_copy_from_alpha16(surface_t *dib, uint8_t *sdata, uint8_t *dda
 			yls = (uint8_t *)(sdata + y * dib->width);
 			yld = (uint16_t *)(ddata + y * dib->sdl_surface->pitch);
 			for (x = 0; x < w; x++) {
-				*yld = PIX16(PIXR16(*yls), *yls, PIXB16(*yld));
+				*yld = PIX16(PIXR16(*yld), *yls, PIXB16(*yld));
 				yld++; yls++;
 			}
 		}
@@ -206,7 +206,7 @@ static void image_copy_from_alpha24(surface_t *dib, uint8_t *sdata, uint8_t *dda
 			yls = (uint8_t *)(sdata + y * dib->width);
 			yld = (uint32_t *)(ddata + y * dib->sdl_surface->pitch);
 			for (x = 0; x < w; x++) {
-				*yld = PIX24(PIXR24(*yls), *yls, PIXB24(*yld));
+				*yld = PIX24(PIXR24(*yld), *yls, PIXB24(*yld));
 				yld++; yls++;
 			}
 		}

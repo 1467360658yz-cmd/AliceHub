@@ -209,17 +209,18 @@ static bool cursor_new(uint8_t* data, int no, CursorImage *cursorImage, TCursorD
 #define height cursordirentry->bHeight
 #define width  cursordirentry->bWidth
 
+	int row_bytes = width * cursorImage->icHeader.biBitCount / 8;
 	for (j = 0; j < height; j++) {
-		for (i = 0; i < width * cursorImage->icHeader.biBitCount /8; i++) {
-			buf3[h] = buf1[(height-j-1)*height*cursorImage->icHeader.biBitCount/8+i];
-			buf4[h] = 0xff ^ buf2[(height-j-1)*height*cursorImage->icHeader.biBitCount/8+i];
+		for (i = 0; i < row_bytes; i++) {
+			buf3[h] = buf1[(height - j - 1) * row_bytes + i];
+			buf4[h] = 0xff ^ buf2[(height - j - 1) * row_bytes + i];
 			h++;
 		}
 	}
 
 	if (cursor[no])
 		SDL_DestroyCursor(cursor[no]);
-	cursor[no] = SDL_CreateCursor(buf3, buf4, 32, 32, cursordirentry->wxHotspot, cursordirentry->wyHotspot);
+	cursor[no] = SDL_CreateCursor(buf3, buf4, width, height, cursordirentry->wxHotspot, cursordirentry->wyHotspot);
 
 	free(buf1);
 	free(buf2);
@@ -255,7 +256,7 @@ typedef struct RIFFchunk {
 
 static bool search_chunk(uint8_t *src, char *key1, char *key2, RIFFchunk_t *c) {
 	if (0 == strncmp(src, key1, 4)) {
-		c->size = LittleEndian_getW(src, 4);
+		c->size = LittleEndian_getDW(src, 4);
 		if (key2) {
 			if (0 == strncmp(src+8, key2, 4)) {
 				c->data = src + 12;
@@ -567,7 +568,10 @@ static bool cursor_load_anim(uint8_t *data, int no) {
 			b += 12;
 		} else {
 			WARNING("UnKnown chunk");
-			b += c.size + 8;
+			int skip = LittleEndian_getDW(b, 4);
+			if (skip < 0)
+				break;
+			b += skip + (skip & 1) + 8;
 		}
 	}
 	return true;

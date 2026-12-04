@@ -72,81 +72,8 @@ final class SaveManager {
         return ["bak", "log", "comment"].contains(ext) || lower.hasSuffix(".mod.absent")
     }
 
-    private static let gb18030Encoding = String.Encoding(
-        rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
-    )
-    private static let cp932Encoding = String.Encoding(
-        rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringConvertWindowsCodepageToEncoding(932))
-    )
-
-    private enum Cp932ScalarClass {
-        case ascii, kanaSym, jis1, jis2, halfwidth, ext, nonCp932, pua
-    }
-
-    private static func classifyCp932Scalar(_ scalar: UnicodeScalar) -> Cp932ScalarClass {
-        let value = scalar.value
-        if value < 0x80 { return .ascii }
-        if (0xE000...0xF8FF).contains(value) || value == 0xFFFD { return .pua }
-        guard let encoded = String(scalar).data(using: cp932Encoding, allowLossyConversion: false) else {
-            return .nonCp932
-        }
-        if encoded.count == 1 { return .halfwidth }
-        guard encoded.count == 2 else { return .ext }
-        let code = (UInt16(encoded[0]) << 8) | UInt16(encoded[1])
-        switch code {
-        case 0x8140...0x84BE: return .kanaSym
-        case 0x889F...0x9872: return .jis1
-        case 0x989F...0xEAA4: return .jis2
-        default: return .ext
-        }
-    }
-
-    private static func scoreJapanesePlausibility(_ text: String) -> Int {
-        var score = 0
-        for scalar in text.unicodeScalars {
-            switch classifyCp932Scalar(scalar) {
-            case .ascii: break
-            case .kanaSym: score += 4
-            case .jis1: score += 3
-            case .jis2: score -= 1
-            case .halfwidth, .ext, .nonCp932: score -= 4
-            case .pua: score -= 20
-            }
-        }
-        return score
-    }
-
     private static func repairSjisAsGbkMojibake(_ input: String) -> String {
-        let separator = input.contains("\\") && !input.contains("/") ? "\\" : "/"
-        return input.replacingOccurrences(of: "\\", with: "/").components(separatedBy: "/").map { segment in
-            guard segment.unicodeScalars.contains(where: { $0.value >= 128 }),
-                  let data = segment.data(using: gb18030Encoding, allowLossyConversion: false)
-            else { return segment }
-            let bytes = Array(data)
-            var i = 0, pairs = 0
-            while i < bytes.count {
-                let a = bytes[i]
-                if a < 0x80 { i += 1; continue }
-                guard !(0xA1...0xDF).contains(a),
-                      ((0x81...0x9F).contains(a) || (0xE0...0xEF).contains(a)), i + 1 < bytes.count else { return segment }
-                let b = bytes[i + 1]
-                guard ((0x40...0x7E).contains(b) || (0x80...0xFC).contains(b)), a < 0xA1 || b < 0xA1 else { return segment }
-                pairs += 1
-                i += 2
-            }
-            guard pairs > 0,
-                  let repaired = String(data: data, encoding: cp932Encoding) ?? String(data: data, encoding: .shiftJIS),
-                  !repaired.contains("\u{FFFD}")
-            else { return segment }
-            let origNonAscii = segment.unicodeScalars.filter { $0.value >= 0x80 }.map(classifyCp932Scalar)
-            if origNonAscii.allSatisfy({ $0 == .kanaSym || $0 == .jis1 }) { return segment }
-            let decNonAscii = repaired.unicodeScalars.filter { $0.value >= 0x80 }.map(classifyCp932Scalar)
-            if decNonAscii.contains(where: { $0 == .pua || $0 == .nonCp932 || $0 == .ext || $0 == .halfwidth }) { return segment }
-            let origScore = scoreJapanesePlausibility(segment)
-            let decScore = scoreJapanesePlausibility(repaired)
-            guard decScore > origScore && decScore > 0 else { return segment }
-            return repaired
-        }.joined(separator: separator)
+        CjkTextCodec.repairSjisAsGbkMojibake(input)
     }
 
     private static func readBoundedIniData(_ url: URL) -> Data? {
@@ -551,12 +478,7 @@ final class SaveManager {
         try? files.removeItem(at: old)
     }
 
-    private func normalized(_ entries: [SaveZip.Entry]) throws -> [SaveZip.Entry] {
-        let cleaned = try entries.compactMap { entry -> SaveZip.Entry? in
-            guard let path = try safePath(entry.name) else { return nil }
-            return SaveZip.Entry(name: path + (entry.name.hasSuffix("/") || entry.name.hasSuffix("\\") ? "/" : ""), data: entry.data, modified: entry.modified)
-        }
-        let paths = cleaned.filter { !$0.name.hasSuffix("/") }.map { $0.name.split(separator: "/").map(String.init) }
+    private func normalizedPrefix(for paths: [[String]]) -> [String] {
         var prefix: [String] = []
         if let save = paths.compactMap({ parts -> [String]? in
             guard let i = parts.prefix(3).firstIndex(where: { $0.caseInsensitiveCompare(saveFolder) == .orderedSame }), i < parts.count - 1 else { return nil }
@@ -572,6 +494,16 @@ final class SaveManager {
                 prefix = next
             }
         }
+        return prefix
+    }
+
+    private func normalized(_ entries: [SaveZip.Entry]) throws -> [SaveZip.Entry] {
+        let cleaned = try entries.compactMap { entry -> SaveZip.Entry? in
+            guard let path = try safePath(entry.name) else { return nil }
+            return SaveZip.Entry(name: path + (entry.name.hasSuffix("/") || entry.name.hasSuffix("\\") ? "/" : ""), data: entry.data, modified: entry.modified)
+        }
+        let paths = cleaned.filter { !$0.name.hasSuffix("/") }.map { $0.name.split(separator: "/").map(String.init) }
+        let prefix = normalizedPrefix(for: paths)
         return cleaned.compactMap { entry in
             let parts = entry.name.split(separator: "/").map(String.init)
             guard !entry.name.hasSuffix("/"), parts.count > prefix.count, Array(parts.prefix(prefix.count)) == prefix else { return nil }
@@ -592,16 +524,18 @@ final class SaveManager {
                     Self.isLooseSaveFileName($0.lastPathComponent) &&
                         (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
                 }
-                let root: URL
+                let listed = try list(url)
                 if hasSaves {
-                    root = url
+                    entries = try listed.map { SaveZip.Entry(name: $0.path, data: try Data(contentsOf: $0.url), modified: $0.modified) }
                 } else {
-                    let dirs = direct.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
-                    root = dirs.first(where: { $0.lastPathComponent.caseInsensitiveCompare(saveFolder) == .orderedSame })
-                        ?? dirs.first(where: { isSaveFolderComponent($0.lastPathComponent) })
-                        ?? url
+                    let prefix = normalizedPrefix(for: listed.map { $0.path.split(separator: "/").map(String.init) })
+                    entries = try listed.compactMap { item in
+                        let parts = item.path.split(separator: "/").map(String.init)
+                        guard parts.count > prefix.count, Array(parts.prefix(prefix.count)) == prefix else { return nil }
+                        let rel = parts.dropFirst(prefix.count).joined(separator: "/")
+                        return SaveZip.Entry(name: rel, data: try Data(contentsOf: item.url), modified: item.modified)
+                    }
                 }
-                entries = try list(root).map { SaveZip.Entry(name: $0.path, data: try Data(contentsOf: $0.url), modified: $0.modified) }
             } else if url.pathExtension.lowercased() == "zip" { entries = try normalized(SaveZip.read(url)) }
             else { entries = [SaveZip.Entry(name: url.lastPathComponent, data: try Data(contentsOf: url))] }
             for entry in entries {

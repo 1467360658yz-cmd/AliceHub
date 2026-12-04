@@ -29,11 +29,9 @@
 #include "utfsjis.h"
 #include "variable.h"
 
-// For some reasons, System3.9's initial system page size is 65537.
-#define SYSVAR_MAX 65537
+// SYSVAR_MAX and SYSVARLONG_MAX are defined in variable.h
 #define STRVAR_MAX 5000
 
-#define SYSVARLONG_MAX 128
 #define PAGE_MAX 256
 
 typedef struct {
@@ -46,6 +44,39 @@ typedef struct {
 vmvar_t sysVar[SYSVAR_MAX];
 /* 配列変数の情報 */
 static VariableAttributes attributes[SYSVAR_MAX];
+static struct {
+	int *vars;
+	int count;
+	int cap;
+} page_bindings[PAGE_MAX];
+
+static void page_binding_remove(int page, int datavar) {
+	if (page <= 0 || page >= PAGE_MAX)
+		return;
+	int n = page_bindings[page].count;
+	int *v = page_bindings[page].vars;
+	for (int i = 0; i < n; i++) {
+		if (v[i] == datavar) {
+			v[i] = v[n - 1];
+			page_bindings[page].count = n - 1;
+			return;
+		}
+	}
+}
+
+static void page_binding_add(int page, int datavar) {
+	if (page <= 0 || page >= PAGE_MAX)
+		return;
+	if (page_bindings[page].count >= page_bindings[page].cap) {
+		int new_cap = page_bindings[page].cap ? page_bindings[page].cap * 2 : 16;
+		int *nv = realloc(page_bindings[page].vars, (size_t)new_cap * sizeof(int));
+		if (!nv)
+			NOMEMERR();
+		page_bindings[page].vars = nv;
+		page_bindings[page].cap = new_cap;
+	}
+	page_bindings[page].vars[page_bindings[page].count++] = datavar;
+}
 /* 配列本体 */
 struct VarPage varPage[PAGE_MAX];
 /* 64bit変数 */
@@ -125,10 +156,12 @@ int v_boundSliceSize(const struct VarRef *ref) {
 	int end = varPage[ref->page].size;
 	if (start < 0 || start >= end)
 		return 0;
-	for (int i = 0; i < SYSVAR_MAX; i++) {
-		if (attributes[i].page == ref->page && attributes[i].offset > start && attributes[i].offset < end) {
-			end = attributes[i].offset;
-		}
+	int count = page_bindings[ref->page].count;
+	const int *vars = page_bindings[ref->page].vars;
+	for (int j = 0; j < count; j++) {
+		int off = attributes[vars[j]].offset;
+		if (off > start && off < end)
+			end = off;
 	}
 	return end - start;
 }
@@ -160,7 +193,13 @@ bool v_bindArray(int datavar, vmvar_t *pointvar, int offset, int page) {
 	if (datavar <  0 || datavar >= SYSVAR_MAX)         { return false; }
 	if (page    <= 0 || page    >= PAGE_MAX)           { return false; }
 	if (offset  <  0 || offset  >= varPage[page].size) { return false; }
-	
+
+	int old_page = attributes[datavar].page;
+	if (old_page != page) {
+		if (old_page > 0)
+			page_binding_remove(old_page, datavar);
+		page_binding_add(page, datavar);
+	}
 	attributes[datavar].pointvar = pointvar;
 	attributes[datavar].page     = page;
 	attributes[datavar].offset   = offset;
@@ -169,6 +208,11 @@ bool v_bindArray(int datavar, vmvar_t *pointvar, int offset, int page) {
 
 // DR command
 bool v_unbindArray(int datavar) {
+	if (datavar < 0 || datavar >= SYSVAR_MAX)
+		return true;
+	int old_page = attributes[datavar].page;
+	if (old_page > 0)
+		page_binding_remove(old_page, datavar);
 	attributes[datavar].page = 0;
 	return true;
 }
@@ -226,6 +270,8 @@ void v_init(void) {
 void v_reset(void) {
 	memset(sysVar, 0, sizeof(sysVar));
 	memset(attributes, 0, sizeof(attributes));
+	for (int p = 0; p < PAGE_MAX; p++)
+		page_bindings[p].count = 0;
 	memset(longVar, 0, sizeof(longVar));
 
 	for (int i = 1; i < PAGE_MAX; i++) {
@@ -323,6 +369,16 @@ const char *svar_get(int no) {
 	return strVar[no] ? strVar[no] : "";
 }
 
+static const char *find_substring_cjk(const char *haystack, const char *needle, size_t needle_len) {
+	if (!haystack || !needle || needle_len == 0)
+		return haystack;
+	for (const char *p = haystack; *p; p = advance_char(p, encoding)) {
+		if (strncmp(p, needle, needle_len) == 0)
+			return p;
+	}
+	return NULL;
+}
+
 int svar_find(int no, int start, const char *str) {
 	if ((unsigned)no >= strvar_cnt) {
 		WARNING("string index out of range: %d", no);
@@ -333,7 +389,7 @@ int svar_find(int no, int start, const char *str) {
 	if (!strVar[no])
 		return -1;
 	const char *p = advance(strVar[no], start);
-	const char *found = strstr(p, str);
+	const char *found = find_substring_cjk(p, str, strlen(str));
 	if (!found)
 		return -1;
 	int n = 0;
@@ -441,29 +497,34 @@ int svar_getCharType(int no, int pos) {
 }
 
 void svar_replaceAll(int no, int pattern, int replacement) {
-	const char *pat = svar_get(pattern);
-	if (!*pat)
+	const char *pat_orig = svar_get(pattern);
+	if (!*pat_orig)
 		return;
-	const char *repl = svar_get(replacement);
-
 	if ((unsigned)no >= strvar_cnt) {
 		WARNING("string index out of range: %d", no);
 		return;
 	}
 	if (!strVar[no])
 		return;
+	char *pat = strdup(pat_orig);
+	char *repl = strdup(svar_get(replacement));
+	size_t pat_len = strlen(pat);
 	char *src = strVar[no];
 	strVar[no] = NULL;
 
-	char *start = src, *found;;
-	while ((found = strstr(start, pat))) {
-		char bak = *found;
-		*found = '\0';
+	char *start = src;
+	const char *found;
+	while ((found = find_substring_cjk(start, pat, pat_len))) {
+		char *f = (char *)found;
+		char bak = *f;
+		*f = '\0';
 		svar_append(no, start);
-		*found = bak;
+		*f = bak;
 		svar_append(no, repl);
-		start = found + strlen(pat);
+		start = f + pat_len;
 	}
 	svar_append(no, start);
 	free(src);
+	free(pat);
+	free(repl);
 }

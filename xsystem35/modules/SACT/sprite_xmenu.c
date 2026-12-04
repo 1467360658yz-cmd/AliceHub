@@ -51,28 +51,30 @@ void spxm_clear(void) {
 }
 
 void spxm_register(int reginum, int menuid) {
-	if (reginum > SEL_ELEMENT_MAX) return;
+	if (reginum < 0 || reginum >= SEL_ELEMENT_MAX) return;
 
+	free(xmenu.item[reginum]);
 	xmenu.ret[reginum] = menuid;
 	xmenu.item[reginum] = strdup(sact.msgbuf);
 	sact.msgbuf[0] = '\0';
 }
 
 int spxm_getnum(int reginum) {
-	if (reginum > SEL_ELEMENT_MAX) return 0;
+	if (reginum < 0 || reginum >= SEL_ELEMENT_MAX) return 0;
 	return xmenu.ret[reginum];
 }
 
 void spxm_gettext(int reginum, int strno) {
-	if (reginum > SEL_ELEMENT_MAX) return;
-	svar_set(strno, xmenu.item[reginum]);
+	if (reginum < 0 || reginum >= SEL_ELEMENT_MAX) return;
+	svar_set(strno, xmenu.item[reginum] ? xmenu.item[reginum] : "");
 }
 
 void spxm_titlereg(void) {
+	free(xmenu.title);
 	xmenu.title = strdup(sact.msgbuf);
 	sact.msgbuf[0] = '\0';
 }
 
 void spxm_titleget(int strno) {
-	svar_set(strno, xmenu.title);
+	svar_set(strno, xmenu.title ? xmenu.title : "");
 }

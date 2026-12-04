@@ -364,8 +364,12 @@ private final class TouchPadControl: UIView {
     }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        super.point(inside: point, with: event) &&
-            UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius).contains(point)
+        guard super.point(inside: point, with: event) else { return false }
+        let r = min(layer.cornerRadius, min(bounds.width, bounds.height) * 0.5)
+        if r <= 0 { return true }
+        let dx = max(0, max(bounds.minX + r - point.x, point.x - (bounds.maxX - r)))
+        let dy = max(0, max(bounds.minY + r - point.y, point.y - (bounds.maxY - r)))
+        return dx * dx + dy * dy <= r * r
     }
 
     override func accessibilityActivate() -> Bool {
@@ -427,7 +431,8 @@ private final class TouchPadControl: UIView {
         case .leftStick, .rightStick:
             let setStick = engine == .system3 ? xsystem35_set_virtual_stick : input_set_virtual_stick
             setStick(spec.kind == .leftStick ? 0 : 1, Float(axis.x), Float(axis.y))
-            setNeedsLayout()
+            thumb.center = CGPoint(x: bounds.midX + axis.x * bounds.width * 0.26,
+                                   y: bounds.midY + axis.y * bounds.height * 0.26)
         case .button: break
         }
     }

@@ -2,27 +2,60 @@ import Foundation
 import ImageIO
 
 enum GameExecutableIcon {
+    private final class CachedCGImage {
+        let image: CGImage
+        init(_ image: CGImage) { self.image = image }
+    }
+
+    private static let fileCache: NSCache<NSString, CachedCGImage> = {
+        let cache = NSCache<NSString, CachedCGImage>()
+        cache.countLimit = 64
+        return cache
+    }()
+
+    static func clearCache() {
+        fileCache.removeAllObjects()
+    }
+
+    private static func cacheKey(for file: URL, values: URLResourceValues?) -> NSString {
+        let size = values?.fileSize ?? -1
+        let mtime = values?.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0
+        return "\(file.path)|\(size)|\(mtime.bitPattern)" as NSString
+    }
+
     static func image(in directory: URL) -> CGImage? {
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
         let files = (try? FileManager.default.contentsOfDirectory(
-            at: directory, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey]
+            at: directory, includingPropertiesForKeys: keys
         )) ?? []
         let regular = files.filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
 
         for file in regular where file.pathExtension.lowercased() == "ico" {
-            guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-                  size <= 32 * 1024 * 1024,
-                  let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+            let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            guard let size = values?.fileSize, size <= 32 * 1024 * 1024 else { continue }
+            let key = cacheKey(for: file, values: values)
+            if let cached = fileCache.object(forKey: key) {
+                return cached.image
+            }
+            guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
                   let image = image(from: source) else { continue }
+            fileCache.setObject(CachedCGImage(image), forKey: key)
             return image
         }
 
         let helpers: Set<String> = ["opensavefolder.exe", "resetconfig.exe", "uninstaller.exe"]
         for file in regular where file.pathExtension.lowercased() == "exe" {
-            guard !helpers.contains(file.lastPathComponent.lowercased()),
-                  let data = extract(from: file),
+            guard !helpers.contains(file.lastPathComponent.lowercased()) else { continue }
+            let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            let key = cacheKey(for: file, values: values)
+            if let cached = fileCache.object(forKey: key) {
+                return cached.image
+            }
+            guard let data = extract(from: file),
                   let source = CGImageSourceCreateWithData(data as CFData, nil),
                   let image = image(from: source) else { continue }
+            fileCache.setObject(CachedCGImage(image), forKey: key)
             return image
         }
         return nil

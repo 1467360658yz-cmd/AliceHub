@@ -52,13 +52,14 @@
 
 
 
-static int pre_freesurfno; /* 直前に開放した surface no */
+static int pre_freesurfno = 1; /* 直前に開放した surface no */
 static surface_t *suf[MAX_SURFACE];
 
 static int find_null_surface() {
 	int i;
 
-	if (suf[pre_freesurfno] == NULL) return pre_freesurfno;
+	if (pre_freesurfno > 0 && pre_freesurfno < MAX_SURFACE && suf[pre_freesurfno] == NULL)
+		return pre_freesurfno;
 
 	for (i = 1; i < MAX_SURFACE; i++) {
 		if (suf[i] == NULL) return i;
@@ -69,7 +70,7 @@ static int find_null_surface() {
 }
 
 static void sf_free_one(int no) {
-	if (no == 0 || !suf[no]) return;
+	if (no <= 0 || no >= MAX_SURFACE || !suf[no]) return;
 	sf_free(suf[no]);
 	suf[no] = NULL;
 	pre_freesurfno = no;
@@ -87,6 +88,8 @@ static surface_t *sf_get(int no) {
 	if (no == 0) {
 		return nact->ags.dib;
 	}
+	if (no < 0 || no >= MAX_SURFACE)
+		return NULL;
 	return suf[no];
 }
 

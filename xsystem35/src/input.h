@@ -170,5 +170,6 @@ extern void sys_clearWheelInfo(void);
 extern void sys_key_releasewait(int key, bool zi_mask_enabled);
 extern void sys_hit_any_key();
 extern void set_hak_keymode(int key, int mode);
+extern void input_reset(void);
 
 #endif /* __INPUT__ */

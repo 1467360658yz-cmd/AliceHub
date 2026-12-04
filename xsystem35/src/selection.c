@@ -166,12 +166,16 @@ int sel_getnumberof() {
 
 /* 登録された選択肢文字列を取得する */
 char *sel_gettext(int no) {
-	return elm[no -1];
+	if (no < 1 || no > regnum)
+		return "";
+	return elm[no - 1];
 }
 
 /* 登録された選択肢アドレスにジャンプする */
 void sel_goto(int no, int flag) {
-	sl_jmpNear(elmv[no -1]);
+	if (no < 1 || no > regnum)
+		return;
+	sl_jmpNear(elmv[no - 1]);
 	
 	if (flag) {
 		sel.in_setting = false;
@@ -182,10 +186,12 @@ void sel_goto(int no, int flag) {
 
 /* 登録された選択肢アドレスに、関数リターン後ジャンプする */
 void sel_returengoto(int no, int flag) {
+	if (no < 1 || no > regnum)
+		return;
 	// 積んであるのが far call の時は、sl_retFarでもどり、farJumpする
 	// sl_retNear();
 	// sl_jmpNear(elmv[no -1]);
-	sl_returnGoto(elmv[no -1]);
+	sl_returnGoto(elmv[no - 1]);
 	
 	if (flag) {
 		sel.in_setting = false;
@@ -431,6 +437,8 @@ void sel_select() {
 	/* 選択肢ウィンドの初期化 */
 	init_selwindow();
 
+	if (regnum <= 0)
+		return;
 	/* マウス領域の初期化 */
 	if (NULL == (workR = malloc(sizeof(SDL_Rect) * regnum))) {
 		NOMEMERR();
@@ -522,6 +530,9 @@ void sel_select() {
 	maxElementLength = 0;
 	remove_selwindow();
 	
+	if (nact->is_quit)
+		return;
+
 	if (sel.ClearMsgWindow) {
 		msg_nextPage(true);
 	}

@@ -70,14 +70,9 @@ static bool load_skin_enc(struct parts *parts, struct parts_state *state, struct
 	struct string *name = string_dup(base);
 	const char *names[] = {piece, suffix};
 	for (int i = 0; i < 2; i++) {
-		const char *encoded;
-		if (force_sjis && sys4_text_is_gbk) {
-			sys4_set_text_gbk(false);
-			encoded = parts_utf8_to_cjk_literal(names[i]);
-			sys4_set_text_gbk(true);
-		} else {
-			encoded = parts_utf8_to_cjk_literal(names[i]);
-		}
+		const char *encoded = (force_sjis && sys4_text_is_gbk)
+			? parts_utf8_to_cjk_literal_enc(names[i], false)
+			: parts_utf8_to_cjk_literal(names[i]);
 		string_append_cstr(&name, encoded, strlen(encoded));
 	}
 	parts_state_reset(state, flat ? PARTS_FLAT : PARTS_CG);

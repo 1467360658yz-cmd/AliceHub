@@ -155,33 +155,74 @@ static void undeferr() {
 	SYSERROR("Undefined Command:@ %03d,%05x", sl_getPage(), sl_getIndex());
 }
 
+static void probe_message_encoding(int c0) {
+	if (sys_isCharacterEncodingLocked() || nact->encoding != SHIFT_JIS)
+		return;
+	int page_size = sl_getPageSize();
+	int pos = sl_getIndex();
+	uint8_t probe[512];
+	size_t n = 0;
+	int b = c0;
+	while ((b == 0x20 || b >= 0x80) && n + 3 < sizeof(probe)) {
+		probe[n++] = (uint8_t)b;
+		if (CHECKGBK1BYTE(b)) {
+			if (pos >= page_size)
+				break;
+			probe[n++] = (uint8_t)sl_getcAt(pos++);
+		}
+		if (pos >= page_size)
+			break;
+		b = sl_getcAt(pos++);
+	}
+	probe[n] = '\0';
+	if (cjk_looks_like_gbk(probe)) {
+		sys_setDefaultCharacterEncoding(GBK, false);
+	}
+}
+
 static void message(int c0) {
-	char buf[512];
-	char *p = buf;
+	probe_message_encoding(c0);
+
+	char stack_buf[512];
+	char *buf = stack_buf;
+	size_t cap = sizeof(stack_buf);
+	size_t len = 0;
 
 	while (c0 == 0x20 || c0 >= 0x80) {
+		if (len + 4 >= cap) {
+			size_t new_cap = cap * 2;
+			char *next = (buf == stack_buf) ? malloc(new_cap) : realloc(buf, new_cap);
+			if (!next)
+				NOMEMERR();
+			if (buf == stack_buf)
+				memcpy(next, stack_buf, len);
+			buf = next;
+			cap = new_cap;
+		}
 		if (nact->encoding == UTF8) {
-			*p++ = (char)c0;
+			buf[len++] = (char)c0;
 		} else if (c0 == 0x20) {
-			*p++ = (char)c0;
+			buf[len++] = (char)c0;
 		} else if (nact->encoding == GBK) {
-			*p++ = (char)c0;
+			buf[len++] = (char)c0;
 			if (CHECKGBK1BYTE(c0))
-				*p++ = (char)sl_getc();
+				buf[len++] = (char)sl_getc();
 		} else if (c0 >= 0xe0) {
-			*p++ = (char)c0; *p++ = (char)sl_getc();
+			buf[len++] = (char)c0; buf[len++] = (char)sl_getc();
 		} else if (c0 >= 0xa0) {
-			*p++ = (char)c0;
+			buf[len++] = (char)c0;
 		} else {
-			*p++ = (char)c0; *p++ = (char)sl_getc();
+			buf[len++] = (char)c0; buf[len++] = (char)sl_getc();
 		}
 		c0 = sl_getc();
 	}
 	sl_ungetc();
-	if (p != buf) {
-		*p = '\0';
+	if (len > 0) {
+		buf[len] = '\0';
 		sys_addMsg(buf);
 	}
+	if (buf != stack_buf)
+		free(buf);
 }
 
 void exec_command(void) {

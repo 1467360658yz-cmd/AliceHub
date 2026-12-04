@@ -516,7 +516,6 @@
     <string name="movie_skip_holding">长按跳过…</string>
     <string name="settings_gamepad">手柄设置</string>
     <string name="settings_touch_guide">触屏操作说明</string>
-    <string name="settings_touch_guide_value">手势对照</string>
 
     <!-- Game sorting: offline sourced release dates and rating scores. -->
     <string name="settings_game_sort">游戏排序</string>

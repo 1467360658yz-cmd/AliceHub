@@ -35,7 +35,21 @@ typedef uint64_t u64;
 enum {
     PICKER_WIDTH = 1280, PICKER_HEIGHT = 720, CARD_COUNT = 4,
     CARD_WIDTH = 274, ART_WIDTH = 250, ART_HEIGHT = 194,
+    PICKER_GLYPH_CACHE_SIZE = 512,
 };
+
+typedef struct {
+    u32 codepoint;
+    uint16_t size;
+    int16_t advance_x;
+    int16_t bitmap_left;
+    int16_t bitmap_top;
+    uint16_t width;
+    uint16_t rows;
+    u8 *bitmap;
+    uint32_t cap;
+    bool valid;
+} PickerCachedGlyph;
 
 enum {
     INK = 0xECEEF4, MUTED = 0xA4AAB8, PRIMARY = 0xA9B6FF,
@@ -55,9 +69,11 @@ typedef struct {
     bool fullscreen;
     FT_Library library;
     FT_Face faces[PICKER_MAX_FACES];
+    int face_sizes[PICKER_MAX_FACES];
     size_t face_count;
     unsigned char *fallback_data;
     int text_size;
+    PickerCachedGlyph *glyph_cache;
     u16 *pixels;
     u32 stride;
 } Picker;
@@ -110,6 +126,7 @@ static inline void picker_add_font_file(Picker *picker, const char *path)
     FT_Face face = NULL;
     if (!FT_New_Face(picker->library, path, 0, &face)) {
         FT_Set_Pixel_Sizes(face, 0, (FT_UInt)picker->text_size);
+        picker->face_sizes[picker->face_count] = picker->text_size;
         picker->faces[picker->face_count++] = face;
     }
 }
@@ -147,11 +164,14 @@ typedef struct {
     Framebuffer fb;
     FT_Library library;
     FT_Face bundled[2];
+    int bundled_sizes[2];
     unsigned char *fallback_data;
     FT_Face shared[PlSharedFontType_Total];
+    int shared_sizes[PlSharedFontType_Total];
     bool shared_attempted;
     bool shared_open;
     int text_size;
+    PickerCachedGlyph *glyph_cache;
     u16 *pixels;
     u32 stride;
 } Picker;
@@ -160,6 +180,8 @@ typedef struct {
 static inline bool picker_load_fonts(Picker *picker)
 {
     picker->text_size = 24;
+    if (!picker->glyph_cache)
+        picker->glyph_cache = calloc(PICKER_GLYPH_CACHE_SIZE, sizeof(*picker->glyph_cache));
     if (FT_Init_FreeType(&picker->library))
         return false;
 #ifdef ALICEHUB_LINUX
@@ -202,6 +224,7 @@ static inline bool picker_load_fonts(Picker *picker)
     for (size_t i = 0; i < sizeof(primary_candidates) / sizeof(*primary_candidates); ++i) {
         if (!FT_New_Face(picker->library, primary_candidates[i], 0, &picker->bundled[0])) {
             FT_Set_Pixel_Sizes(picker->bundled[0], 0, 24);
+            picker->bundled_sizes[0] = 24;
             break;
         }
     }
@@ -229,8 +252,10 @@ static inline bool picker_load_fonts(Picker *picker)
                 break;
         }
     }
-    if (picker->bundled[1])
+    if (picker->bundled[1]) {
         FT_Set_Pixel_Sizes(picker->bundled[1], 0, 24);
+        picker->bundled_sizes[1] = 24;
+    }
     if (picker->bundled[0] || picker->bundled[1])
         return true;
 
@@ -241,8 +266,10 @@ static inline bool picker_load_fonts(Picker *picker)
             for (int i = 0; i < PlSharedFontType_Total; ++i) {
                 PlFontData font;
                 if (R_SUCCEEDED(plGetSharedFontByType(&font, i)) &&
-                    !FT_New_Memory_Face(picker->library, font.address, font.size, 0, &picker->shared[i]))
+                    !FT_New_Memory_Face(picker->library, font.address, font.size, 0, &picker->shared[i])) {
                     FT_Set_Pixel_Sizes(picker->shared[i], 0, picker->text_size);
+                    picker->shared_sizes[i] = picker->text_size;
+                }
             }
         }
     }
@@ -253,21 +280,39 @@ static inline bool picker_load_fonts(Picker *picker)
 #endif
 }
 
+static inline void picker_ensure_face_size(FT_Face face, int *cached_size, int target_size)
+{
+    if (*cached_size != target_size) {
+        FT_Set_Pixel_Sizes(face, 0, (FT_UInt)target_size);
+        *cached_size = target_size;
+    }
+}
+
 static inline FT_GlyphSlot picker_glyph(Picker *picker, u32 codepoint)
 {
 #ifdef ALICEHUB_LINUX
     for (size_t i = 0; i < picker->face_count; ++i) {
         FT_Face face = picker->faces[i];
-        if (face && FT_Get_Char_Index(face, codepoint) && !FT_Load_Char(face, codepoint, FT_LOAD_RENDER))
-            return face->glyph;
+        if (face && FT_Get_Char_Index(face, codepoint)) {
+            picker_ensure_face_size(face, &picker->face_sizes[i], picker->text_size);
+            if (!FT_Load_Char(face, codepoint, FT_LOAD_RENDER))
+                return face->glyph;
+        }
     }
-    FT_Face face = picker->face_count ? picker->faces[0] : NULL;
-    return face && !FT_Load_Char(face, '?', FT_LOAD_RENDER) ? face->glyph : NULL;
+    if (picker->face_count && picker->faces[0]) {
+        picker_ensure_face_size(picker->faces[0], &picker->face_sizes[0], picker->text_size);
+        if (!FT_Load_Char(picker->faces[0], '?', FT_LOAD_RENDER))
+            return picker->faces[0]->glyph;
+    }
+    return NULL;
 #else
     for (size_t i = 0; i < sizeof(picker->bundled) / sizeof(*picker->bundled); ++i) {
         FT_Face face = picker->bundled[i];
-        if (face && FT_Get_Char_Index(face, codepoint) && !FT_Load_Char(face, codepoint, FT_LOAD_RENDER))
-            return face->glyph;
+        if (face && FT_Get_Char_Index(face, codepoint)) {
+            picker_ensure_face_size(face, &picker->bundled_sizes[i], picker->text_size);
+            if (!FT_Load_Char(face, codepoint, FT_LOAD_RENDER))
+                return face->glyph;
+        }
     }
     if (!picker->shared_attempted) {
         picker->shared_attempted = true;
@@ -276,40 +321,82 @@ static inline FT_GlyphSlot picker_glyph(Picker *picker, u32 codepoint)
             for (int i = 0; i < PlSharedFontType_Total; ++i) {
                 PlFontData font;
                 if (R_SUCCEEDED(plGetSharedFontByType(&font, i)) &&
-                    !FT_New_Memory_Face(picker->library, font.address, font.size, 0, &picker->shared[i]))
+                    !FT_New_Memory_Face(picker->library, font.address, font.size, 0, &picker->shared[i])) {
                     FT_Set_Pixel_Sizes(picker->shared[i], 0, picker->text_size);
+                    picker->shared_sizes[i] = picker->text_size;
+                }
             }
         }
     }
     for (int i = 0; i < PlSharedFontType_Total; ++i) {
         FT_Face face = picker->shared[i];
-        if (face && FT_Get_Char_Index(face, codepoint) && !FT_Load_Char(face, codepoint, FT_LOAD_RENDER))
-            return face->glyph;
+        if (face && FT_Get_Char_Index(face, codepoint)) {
+            picker_ensure_face_size(face, &picker->shared_sizes[i], picker->text_size);
+            if (!FT_Load_Char(face, codepoint, FT_LOAD_RENDER))
+                return face->glyph;
+        }
     }
-    FT_Face face = picker->bundled[0] ? picker->bundled[0] : picker->bundled[1];
-    for (int i = 0; !face && i < PlSharedFontType_Total; ++i)
-        face = picker->shared[i];
-    return face && !FT_Load_Char(face, '?', FT_LOAD_RENDER) ? face->glyph : NULL;
+    if (picker->bundled[0]) {
+        picker_ensure_face_size(picker->bundled[0], &picker->bundled_sizes[0], picker->text_size);
+        return !FT_Load_Char(picker->bundled[0], '?', FT_LOAD_RENDER) ? picker->bundled[0]->glyph : NULL;
+    }
+    if (picker->bundled[1]) {
+        picker_ensure_face_size(picker->bundled[1], &picker->bundled_sizes[1], picker->text_size);
+        return !FT_Load_Char(picker->bundled[1], '?', FT_LOAD_RENDER) ? picker->bundled[1]->glyph : NULL;
+    }
+    for (int i = 0; i < PlSharedFontType_Total; ++i) {
+        if (picker->shared[i]) {
+            picker_ensure_face_size(picker->shared[i], &picker->shared_sizes[i], picker->text_size);
+            return !FT_Load_Char(picker->shared[i], '?', FT_LOAD_RENDER) ? picker->shared[i]->glyph : NULL;
+        }
+    }
+    return NULL;
 #endif
+}
+
+static inline const PickerCachedGlyph *picker_glyph_cached(Picker *picker, u32 codepoint)
+{
+    if (!picker->glyph_cache || picker->text_size <= 0 || picker->text_size > 0xffff)
+        return NULL;
+    size_t idx = ((codepoint * 2654435761u) ^ ((u32)picker->text_size * 40503u)) & (PICKER_GLYPH_CACHE_SIZE - 1);
+    PickerCachedGlyph *e = &picker->glyph_cache[idx];
+    if (e->valid && e->codepoint == codepoint && e->size == (uint16_t)picker->text_size)
+        return e;
+    FT_GlyphSlot slot = picker_glyph(picker, codepoint);
+    if (!slot)
+        return NULL;
+    const FT_Bitmap *bmp = &slot->bitmap;
+    unsigned w = 0, h = 0;
+    if (bmp->pixel_mode == FT_PIXEL_MODE_GRAY && bmp->pitch >= 0 && bmp->width <= 0xffffu && bmp->rows <= 0xffffu) {
+        w = bmp->width;
+        h = bmp->rows;
+    }
+    uint32_t need = (uint32_t)w * (uint32_t)h;
+    if (need > e->cap) {
+        u8 *buf = realloc(e->bitmap, need);
+        if (!buf) {
+            e->valid = false;
+            return NULL;
+        }
+        e->bitmap = buf;
+        e->cap = need;
+    }
+    for (unsigned r = 0; r < h; ++r)
+        memcpy(e->bitmap + (size_t)r * w, bmp->buffer + (size_t)r * (size_t)bmp->pitch, w);
+    e->codepoint = codepoint;
+    e->size = (uint16_t)picker->text_size;
+    e->advance_x = (int16_t)(slot->advance.x >> 6);
+    e->bitmap_left = (int16_t)slot->bitmap_left;
+    e->bitmap_top = (int16_t)slot->bitmap_top;
+    e->width = (uint16_t)w;
+    e->rows = (uint16_t)h;
+    e->valid = true;
+    return e;
 }
 
 static inline void picker_font_size(Picker *picker, int size)
 {
-    if (picker->text_size == size)
-        return;
     picker->text_size = size;
-#ifdef ALICEHUB_LINUX
-    for (size_t i = 0; i < picker->face_count; ++i)
-        if (picker->faces[i])
-            FT_Set_Pixel_Sizes(picker->faces[i], 0, (FT_UInt)size);
-#else
-    for (size_t i = 0; i < sizeof(picker->bundled) / sizeof(*picker->bundled); ++i)
-        if (picker->bundled[i])
-            FT_Set_Pixel_Sizes(picker->bundled[i], 0, size);
-    for (int i = 0; i < PlSharedFontType_Total; ++i)
-        if (picker->shared[i])
-            FT_Set_Pixel_Sizes(picker->shared[i], 0, size);
-#endif
 }
 
 static inline u16 picker_rgb(unsigned color)
@@ -328,6 +415,7 @@ static inline void picker_text(Picker *picker, int x, int baseline, int right, u
 {
     if (!text)
         return;
+    u16 fg_rgb = picker_rgb(color);
     while (*text && x < right) {
         u32 codepoint;
         ssize_t bytes = decode_utf8(&codepoint, (const u8 *)text);
@@ -338,6 +426,36 @@ static inline void picker_text(Picker *picker, int x, int baseline, int right, u
         text += bytes;
         if (codepoint < 0x20 || codepoint == 0x7f)
             codepoint = '?';
+        const PickerCachedGlyph *cached = picker_glyph_cached(picker, codepoint);
+        if (cached) {
+            bool cropped = x + cached->advance_x + (*text ? 12 : 0) > right;
+            if (cropped && !(cached = picker_glyph_cached(picker, 0x2026)))
+                break;
+            for (unsigned row = 0; row < cached->rows; ++row) {
+                int y = baseline - cached->bitmap_top + (int)row;
+                if (y < 0 || y >= PICKER_HEIGHT)
+                    continue;
+                u16 *dst = picker->pixels + y * picker->stride;
+                const u8 *src = cached->bitmap + (size_t)row * cached->width;
+                for (unsigned col = 0; col < cached->width; ++col) {
+                    int px = x + cached->bitmap_left + (int)col;
+                    u8 shade = src[col];
+                    if (px >= 0 && px < right && px < PICKER_WIDTH && shade) {
+                        if (shade == 255) {
+                            dst[px] = fg_rgb;
+                        } else {
+                            u16 bg = dst[px];
+                            unsigned background = ((bg & 0xf800u) << 8) | ((bg & 0x07e0u) << 5) | ((bg & 0x001fu) << 3);
+                            dst[px] = picker_rgb(picker_mix(background, color, shade));
+                        }
+                    }
+                }
+            }
+            x += cached->advance_x;
+            if (cropped)
+                break;
+            continue;
+        }
         FT_GlyphSlot glyph = picker_glyph(picker, codepoint);
         if (!glyph)
             continue;
@@ -356,9 +474,13 @@ static inline void picker_text(Picker *picker, int x, int baseline, int right, u
                     int px = x + glyph->bitmap_left + (int)col;
                     u8 shade = src[col];
                     if (px >= 0 && px < right && px < PICKER_WIDTH && shade) {
-                        u16 bg = dst[px];
-                        unsigned background = ((bg & 0xf800u) << 8) | ((bg & 0x07e0u) << 5) | ((bg & 0x001fu) << 3);
-                        dst[px] = picker_rgb(shade == 255 ? color : picker_mix(background, color, shade));
+                        if (shade == 255) {
+                            dst[px] = fg_rgb;
+                        } else {
+                            u16 bg = dst[px];
+                            unsigned background = ((bg & 0xf800u) << 8) | ((bg & 0x07e0u) << 5) | ((bg & 0x001fu) << 3);
+                            dst[px] = picker_rgb(picker_mix(background, color, shade));
+                        }
                     }
                 }
             }
@@ -480,6 +602,12 @@ static inline void picker_hint(Picker *picker, int x, const char *key, const cha
 
 static inline void picker_close(Picker *picker)
 {
+    if (picker->glyph_cache) {
+        for (size_t i = 0; i < PICKER_GLYPH_CACHE_SIZE; ++i)
+            free(picker->glyph_cache[i].bitmap);
+        free(picker->glyph_cache);
+        picker->glyph_cache = NULL;
+    }
 #ifdef ALICEHUB_LINUX
     free(picker->staging);
     picker->staging = NULL;

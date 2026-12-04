@@ -40,7 +40,7 @@
 mmap_t *map_file(const char *path) {
 	HANDLE hFile = CreateFile(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
 							  FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, NULL);
-	if (!hFile)
+	if (hFile == INVALID_HANDLE_VALUE)
 		return NULL;
 	HANDLE hMapping = CreateFileMapping(hFile, NULL, PAGE_READONLY, 0, 0, NULL);
 	if (!hMapping) {
@@ -61,7 +61,7 @@ mmap_t *map_file(const char *path) {
 mmap_t *map_file_readwrite(const char *path, size_t size) {
 	HANDLE hFile = CreateFile(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS,
 							  FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, NULL);
-	if (!hFile)
+	if (hFile == INVALID_HANDLE_VALUE)
 		return NULL;
 	LARGE_INTEGER filesize;
 	if (!GetFileSizeEx(hFile, &filesize)) {

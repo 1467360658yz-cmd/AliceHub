@@ -517,7 +517,6 @@
     <string name="movie_skip_holding">Hold to skip…</string>
     <string name="settings_gamepad">Gamepad</string>
     <string name="settings_touch_guide">Touch Controls Guide</string>
-    <string name="settings_touch_guide_value">Gesture Reference</string>
 
     <!-- Game sorting: offline sourced release dates and rating scores. -->
     <string name="settings_game_sort">Game sorting</string>

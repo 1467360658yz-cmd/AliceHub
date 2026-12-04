@@ -129,15 +129,21 @@ void ADVLogList_AddNewLine(void)
 	log->lines[log->nr_lines++] = make_string("", 0);
 }
 
-void ADVLogList_AddNewPage(void)
+static void advlog_push_new_page(void)
 {
-	if (!enabled) return;
+	ensure_log();
 	log_last = (log_last + 1) % LOG_BUFFER_SIZE;
 	if (log_last == log_first) {
 		free_log(&logs[log_first]);
 		log_first = (log_first + 1) % LOG_BUFFER_SIZE;
 	}
 	init_log(&logs[log_last]);
+}
+
+void ADVLogList_AddNewPage(void)
+{
+	if (!enabled) return;
+	advlog_push_new_page();
 }
 
 void ADVLogList_AddVoice(int voice_no)
@@ -240,7 +246,7 @@ int ADVLogList_GetADVLogVoiceLast(int log_no)
 {
 	struct adv_log *log = log_entry(log_no);
 	unsigned nr_voices = log->nr_voices;
-	if (!nr_voices)
+	if (!nr_voices || !log->voices)
 		return 0;
 	return log->voices[nr_voices - 1];
 }
@@ -321,7 +327,7 @@ bool ADVLogList_Load(struct page **data)
 	ensure_log();
 
 	for (int i = 1; i < nr_pages + 1; i++) {
-		ADVLogList_AddNewPage();
+		advlog_push_new_page();
 		struct adv_log *log = current_log();
 		int nr_lines = iarray_read(&r);
 		if (nr_lines <= 0 || nr_lines > 10000) {

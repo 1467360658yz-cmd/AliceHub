@@ -306,7 +306,10 @@ enum UncensoredPatchStore {
 }
 
 final class UncensoredPatchInstaller: ObservableObject {
-    @Published private(set) var isRunning = false
+    private let transferToken = UUID()
+    @Published private(set) var isRunning = false {
+        didSet { HubTransferActivity.setActive(isRunning, token: transferToken) }
+    }
     @Published private(set) var progressText = ""
     @Published private(set) var fraction: Double?
     @Published private(set) var succeeded = false
@@ -316,6 +319,10 @@ final class UncensoredPatchInstaller: ObservableObject {
     private let queue = DispatchQueue(label: "io.github.alicehub.uncensored-install", qos: .userInitiated)
     private let lock = NSLock()
     private var cancelled = false
+
+    deinit {
+        HubTransferActivity.setActive(false, token: transferToken)
+    }
 
     func cancel() {
         lock.lock()

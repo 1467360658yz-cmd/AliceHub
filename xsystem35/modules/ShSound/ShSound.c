@@ -208,7 +208,7 @@ static void wavFadeVolumeMemory() {
 	start *= memwav.spec.freq / 100;  // 10ms -> sample
 	range *= memwav.spec.freq / 100;  // 10ms -> sample
 
-	if (memwav.len / 4 < start + range)
+	if (start < 0 || range <= 0 || memwav.len / 4 < (uint32_t)(start + range))
 		return;
 
 	int16_t *buf = (int16_t*)memwav.buf + start * 2;
@@ -273,8 +273,11 @@ static void wavPlayRing() {
 	int cnt   = getCaliValue();
 	vmvar_t *cur  = getCaliVariable();
 	
-	mus_wav_play(start + (*cur % cnt), 1);
-	*cur = (*cur + 1) % cnt;
+	if (cnt <= 0)
+		return;
+	int idx = ((*cur % cnt) + cnt) % cnt;
+	mus_wav_play(start + idx, 1);
+	*cur = (idx + 1) % cnt;
 	
 	TRACE("ShSound.wavPlayRing %d,%d,%d:", start, cnt, *cur);
 }

@@ -60,6 +60,12 @@ struct ex_table {
 	uint32_t nr_columns;
 	uint32_t nr_rows;
 	struct ex_value **rows;
+	int32_t index_col_cached;
+	bool index_col_resolved;
+	uint32_t row_hash_mask;
+	uint32_t *row_hash_slots;
+	uint32_t col_hash_mask;
+	uint32_t *col_hash_slots;
 };
 
 struct ex_list_item {

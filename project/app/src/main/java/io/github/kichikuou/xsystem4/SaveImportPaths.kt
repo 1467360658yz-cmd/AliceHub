@@ -96,7 +96,11 @@ class SaveImportPaths @JvmOverloads constructor(
                 val target = File(dir, repaired)
                 try {
                     if (target.exists()) {
-                        if (child.isFile) moveToConflictBackup(child, target)
+                        if (isSameExistingFile(child, target)) {
+                            if (repaired == legacyName) renameCaseOnly(child, target)
+                        } else if (child.isFile) {
+                            moveToConflictBackup(child, target)
+                        }
                     } else if (repaired == legacyName) {
                         Files.move(child.toPath(), target.toPath())
                     }
@@ -260,7 +264,7 @@ class SaveImportPaths @JvmOverloads constructor(
 
         fun write(staged: File, destination: File) {
             val target = destination.canonicalFile
-            if (target in written) {
+            if (target in written || written.any { isSameExistingFile(it, target) }) {
                 written.add(moveToConflictBackup(staged, target))
             } else {
                 if (!staged.renameTo(target)) staged.copyTo(target, overwrite = true)
@@ -274,7 +278,12 @@ class SaveImportPaths @JvmOverloads constructor(
                             }.sortedBy { it.name }.groupBy(::markerName)
                         }[key.second].orEmpty()
                         for (alias in existing) {
-                            if (alias != target) written.add(moveToConflictBackup(alias, target))
+                            if (alias == target) continue
+                            if (isSameExistingFile(alias, target)) {
+                                runCatching { renameCaseOnly(alias, target) }
+                            } else {
+                                written.add(moveToConflictBackup(alias, target))
+                            }
                         }
                     }
                 }
@@ -345,6 +354,29 @@ class SaveImportPaths @JvmOverloads constructor(
             msgskipDatFile.matches(name) ||
             name.endsWith(".sav", true) && !numberedSlot.matches(name.substringBeforeLast('.')) ||
             saveExtension.matches(name) && namedState.matches(name.substringBeforeLast('.'))
+
+        fun isSameExistingFile(a: File, b: File): Boolean =
+            runCatching { Files.isSameFile(a.toPath(), b.toPath()) }.getOrDefault(false)
+
+        fun renameCaseOnly(src: File, dst: File) {
+            if (src.name == dst.name) return
+            val parent = src.parentFile ?: return
+            var attempt = 0
+            var tmp: java.nio.file.Path
+            while (true) {
+                tmp = File(parent, ".case_${System.nanoTime()}_${attempt++}.tmp").toPath()
+                if (!Files.exists(tmp, LinkOption.NOFOLLOW_LINKS)) break
+            }
+            try {
+                Files.move(src.toPath(), tmp)
+                Files.move(tmp, dst.toPath())
+            } catch (e: IOException) {
+                if (Files.exists(tmp, LinkOption.NOFOLLOW_LINKS) && !Files.exists(src.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                    runCatching { Files.move(tmp, src.toPath()) }
+                }
+                throw e
+            }
+        }
 
         fun moveToConflictBackup(alias: File, target: File): File {
             var index = 0

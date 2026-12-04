@@ -691,7 +691,7 @@ static struct ex_value *ex_copy_values(struct ex_value *values, unsigned nr_valu
 
 static struct ex_table *ex_copy_table(struct ex_table *t)
 {
-	struct ex_table *out = xmalloc(sizeof(struct ex_table));
+	struct ex_table *out = xcalloc(1, sizeof(struct ex_table));
 	out->borrowed_fields = false;
 	out->nr_fields = t->nr_fields;
 	out->fields = ex_copy_fields(t->fields, t->nr_fields);
@@ -817,6 +817,9 @@ static void ex_append_table(struct ex_table *out, struct ex_table *in)
 		ERROR("Table headers do not match");
 
 	// FIXME: should check if key exists in table and update rather than append
+	free(out->row_hash_slots);
+	out->row_hash_slots = NULL;
+	out->row_hash_mask = 0;
 	out->rows = xrealloc_array(out->rows, out->nr_rows, out->nr_rows+in->nr_rows, sizeof(struct ex_value*));
 	for (unsigned i = 0; i < in->nr_rows; i++) {
 		out->rows[out->nr_rows+i] = ex_copy_values(in->rows[i], in->nr_columns);
@@ -1013,6 +1016,8 @@ static void ex_free_table(struct ex_table *table)
 	for (uint32_t i = 0; i < table->nr_rows; i++) {
 		ex_free_values(table->rows[i], table->nr_columns);
 	}
+	free(table->row_hash_slots);
+	free(table->col_hash_slots);
 	free(table->rows);
 	free(table);
 }
@@ -1426,21 +1431,111 @@ struct ex_value *ex_leaf_value(struct ex_tree *tree)
 	return &tree->leaf.value;
 }
 
-int ex_row_at_int_key(struct ex_table *t, int key)
+static inline uint32_t ex_hash_int(int32_t key)
 {
+	uint32_t x = (uint32_t)key;
+	x ^= x >> 16;
+	x *= 0x7feb352du;
+	x ^= x >> 15;
+	x *= 0x846ca68bu;
+	x ^= x >> 16;
+	return x;
+}
+
+static int ex_table_index_col(struct ex_table *t)
+{
+	if (t->index_col_resolved)
+		return t->index_col_cached;
 	int col = -1;
 	for (unsigned i = 0; i < t->nr_fields; i++) {
 		if (t->fields[i].is_index) {
-			col = i;
+			col = (int)i;
 			break;
 		}
 	}
-	if (col < 0)
+	t->index_col_cached = col;
+	t->index_col_resolved = true;
+	return col;
+}
+
+static bool ex_table_ensure_row_hash(struct ex_table *t, int col, enum ex_value_type type)
+{
+	if (t->row_hash_slots)
+		return true;
+	if (t->nr_rows < EX_NAME_HASH_THRESHOLD || t->nr_rows >= EX_NAME_HASH_MAX_ITEMS)
+		return false;
+	if (col < 0 || (uint32_t)col >= t->nr_columns)
+		return false;
+	uint32_t cap = 16;
+	while (cap < t->nr_rows * 2u)
+		cap <<= 1;
+	uint32_t mask = cap - 1u;
+	uint32_t *slots = xcalloc(cap, sizeof(uint32_t));
+	for (uint32_t row = 0; row < t->nr_rows; row++) {
+		uint32_t h;
+		if (type == EX_INT) {
+			h = ex_hash_int(t->rows[row][col].i);
+		} else {
+			struct string *s = t->rows[row][col].s;
+			if (!s)
+				continue;
+			h = ex_hash_name(s->text, (size_t)s->size);
+		}
+		uint32_t pos = h & mask;
+		while (slots[pos])
+			pos = (pos + 1u) & mask;
+		slots[pos] = row + 1u;
+	}
+	t->row_hash_slots = slots;
+	t->row_hash_mask = mask;
+	return true;
+}
+
+static bool ex_table_ensure_col_hash(struct ex_table *t)
+{
+	if (t->col_hash_slots)
+		return true;
+	if (t->nr_fields < EX_NAME_HASH_THRESHOLD || t->nr_fields >= EX_NAME_HASH_MAX_ITEMS)
+		return false;
+	uint32_t cap = 16;
+	while (cap < t->nr_fields * 2u)
+		cap <<= 1;
+	uint32_t mask = cap - 1u;
+	uint32_t *slots = xcalloc(cap, sizeof(uint32_t));
+	for (uint32_t i = 0; i < t->nr_fields; i++) {
+		struct string *s = t->fields[i].name;
+		if (!s)
+			continue;
+		uint32_t pos = ex_hash_name(s->text, (size_t)s->size) & mask;
+		while (slots[pos])
+			pos = (pos + 1u) & mask;
+		slots[pos] = i + 1u;
+	}
+	t->col_hash_slots = slots;
+	t->col_hash_mask = mask;
+	return true;
+}
+
+int ex_row_at_int_key(struct ex_table *t, int key)
+{
+	int col = ex_table_index_col(t);
+	if (col < 0 || (uint32_t)col >= t->nr_columns)
 		return -1;
 	if (t->fields[col].type != EX_INT)
 		return -1;
 
-	// TODO: use hash table
+	if (ex_table_ensure_row_hash(t, col, EX_INT)) {
+		uint32_t mask = t->row_hash_mask;
+		uint32_t pos = ex_hash_int(key) & mask;
+		while (t->row_hash_slots[pos]) {
+			uint32_t row = t->row_hash_slots[pos] - 1u;
+			if (t->rows[row][col].i == key)
+				return (int)row;
+			pos = (pos + 1u) & mask;
+		}
+		return -1;
+	}
+
 	for (unsigned row = 0; row < t->nr_rows; row++) {
 		if (t->rows[row][col].i == key) {
 			return row;
@@ -1451,26 +1546,32 @@ int ex_row_at_int_key(struct ex_table *t, int key)
 
 int ex_row_at_string_key(struct ex_table *t, const char *key)
 {
-	int col = -1;
-	for (unsigned i = 0; i < t->nr_fields; i++) {
-		if (t->fields[i].is_index) {
-			col = i;
-			break;
-		}
-	}
-	if (col < 0)
+	int col = ex_table_index_col(t);
+	if (col < 0 || (uint32_t)col >= t->nr_columns)
 		return -1;
 	if (t->fields[col].type != EX_STRING)
 		return -1;
 
-	// TODO: use hash table
-	for (unsigned row = 0; row < t->nr_rows; row++) {
-		if (!strcmp(t->rows[row][col].s->text, key)) {
-			return row;
+	size_t len = strlen(key);
+	if (ex_table_ensure_row_hash(t, col, EX_STRING)) {
+		uint32_t mask = t->row_hash_mask;
+		uint32_t pos = ex_hash_name(key, len) & mask;
+		while (t->row_hash_slots[pos]) {
+			uint32_t row = t->row_hash_slots[pos] - 1u;
+			struct string *s = t->rows[row][col].s;
+			if (s && (size_t)s->size == len && !memcmp(s->text, key, len))
+				return (int)row;
+			pos = (pos + 1u) & mask;
+		}
+	} else {
+		for (unsigned row = 0; row < t->nr_rows; row++) {
+			struct string *s = t->rows[row][col].s;
+			if (s && (size_t)s->size == len && !memcmp(s->text, key, len)) {
+				return row;
+			}
 		}
 	}
 	if (sys4_text_is_gbk) {
-		size_t len = strlen(key);
 		if (ex_bytes_has_non_ascii(key, len)) {
 			for (unsigned row = 0; row < t->nr_rows; row++) {
 				struct string *cell = t->rows[row][col].s;
@@ -1484,12 +1585,25 @@ int ex_row_at_string_key(struct ex_table *t, const char *key)
 
 int ex_col_from_name(struct ex_table *t, const char *name)
 {
-	for (unsigned i = 0; i < t->nr_fields; i++) {
-		if (!strcmp(t->fields[i].name->text, name))
-			return i;
+	size_t len = strlen(name);
+	if (ex_table_ensure_col_hash(t)) {
+		uint32_t mask = t->col_hash_mask;
+		uint32_t pos = ex_hash_name(name, len) & mask;
+		while (t->col_hash_slots[pos]) {
+			uint32_t idx = t->col_hash_slots[pos] - 1u;
+			struct string *s = t->fields[idx].name;
+			if (s && (size_t)s->size == len && !memcmp(s->text, name, len))
+				return (int)idx;
+			pos = (pos + 1u) & mask;
+		}
+	} else {
+		for (unsigned i = 0; i < t->nr_fields; i++) {
+			struct string *s = t->fields[i].name;
+			if (s && (size_t)s->size == len && !memcmp(s->text, name, len))
+				return i;
+		}
 	}
 	if (sys4_text_is_gbk) {
-		size_t len = strlen(name);
 		if (ex_bytes_has_non_ascii(name, len)) {
 			for (unsigned i = 0; i < t->nr_fields; i++) {
 				if (ex_cjk_equals_n(t->fields[i].name->text, t->fields[i].name->size, name, len))

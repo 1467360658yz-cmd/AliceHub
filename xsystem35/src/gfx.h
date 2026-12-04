@@ -71,6 +71,7 @@ void gfx_drawLine(int x1, int y1, int x2, int y2, uint8_t c);
 void gfx_drawAntiAlias_8bpp(int x, int y, SDL_Surface *src, uint8_t color);
 SDL_Rect gfx_floodFill(int x, int y, int col);
 SDL_Rect gfx_drawString(int x, int y, const char *str_utf8, uint8_t col, FontSpec font);
+SDL_Rect gfx_drawStringMulti(int x, int y, const char *str_utf8, uint8_t col, FontSpec font, const SDL_Point *offsets, int count);
 void gfx_copyArea(int sx,int sy, int w, int h, int dx, int dy);
 void gfx_copyAreaSP(int sx, int sy, int w, int h, int dx, int dy, uint8_t sp);
 void gfx_wrapColor(int sx, int sy, int w, int h, uint8_t cl, int rate);

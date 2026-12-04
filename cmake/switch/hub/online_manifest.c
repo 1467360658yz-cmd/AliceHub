@@ -18,12 +18,14 @@ HubEngine online_boot_marker(const char *name)
 {
     if (strchr(name, '/'))
         return HUB_ENGINE_COUNT;
-    if (!strcasecmp(name, "System40.ini") || !strcasecmp(name, "AliceStart.ini") ||
-        !strcasecmp(name, "AliceStart2.ini") || !strcasecmp(name, "AliceStart.CHS"))
-        return HUB_XSYSTEM4;
-    if (!strcasecmp(name, "xsystem35.gr") || !strcasecmp(name, "adisk.ald") ||
+    if (!strcasecmp(name, "System39.ini") || !strcasecmp(name, "System39.ain") ||
+        !strcasecmp(name, "xsystem35.gr") || !strcasecmp(name, "adisk.ald") ||
         suffix(name, "sa.ald") || suffix(name, "sa_chs.ald"))
         return HUB_XSYSTEM35;
+    if (!strcasecmp(name, "System40.ini") || !strcasecmp(name, "AliceStart.ini") ||
+        !strcasecmp(name, "AliceStart2.ini") || !strcasecmp(name, "AliceStart.CHS") ||
+        suffix(name, ".ain"))
+        return HUB_XSYSTEM4;
     if (!strcasecmp(name, "ADISK.DAT") || !strcasecmp(name, "GDISK.DAT") ||
         !strcasecmp(name, "AGAME.DAT"))
         return HUB_SYSTEM3;

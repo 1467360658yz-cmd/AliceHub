@@ -10,6 +10,7 @@
 #include <curl/curl.h>
 #include <errno.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -22,10 +23,14 @@ typedef struct {
     bool has_game;
 } Frame;
 
+enum { ARTWORK_CACHE_SLOTS = 24 };
+
 typedef struct {
     char key[HUB_PATH_SIZE];
     u16 *image;
+    uint64_t last_used;
     bool cover;
+    bool used;
 } ArtworkSlot;
 
 #ifdef ALICEHUB_LINUX
@@ -64,8 +69,11 @@ enum {
 struct HubApp {
     Picker picker;
     u16 *logo;
-    ArtworkSlot artwork[5];
+    ArtworkSlot artwork[ARTWORK_CACHE_SLOTS];
+    uint64_t artwork_clock;
     bool loaded_artwork;
+    bool artwork_pending;
+    bool dirty;
     HubLibrary library;
     HubSettings settings;
     HubHandoff returned;
@@ -202,6 +210,7 @@ static void toggle_fullscreen(HubApp *app)
     app->picker.fullscreen = !app->picker.fullscreen;
     SDL_SetWindowFullscreen(app->picker.window,
                             app->picker.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+    app->dirty = true;
 }
 
 void hub_app_suspend_for_child(HubApp *app)
@@ -225,9 +234,26 @@ void hub_app_resume_from_child(HubApp *app)
     app->prev_pad = poll_controllers_mask(app);
     app->repeat_dir = 0;
     app->repeat_timer = 0;
+    app->dirty = true;
     hub_wait_for_release(app);
 }
 #endif
+
+static bool screen_is_static(const char *id)
+{
+    if (!id)
+        return false;
+    return !strcmp(id, "library") ||
+           !strcmp(id, "details") ||
+           !strcmp(id, "details.boot") ||
+           !strcmp(id, "details.encoding") ||
+           !strcmp(id, "settings") ||
+           !strcmp(id, "support.licenses") ||
+           !strcmp(id, "support.links") ||
+           !strcmp(id, "support.logs") ||
+           !strcmp(id, "support.manual") ||
+           !strcmp(id, "update-check");
+}
 
 static void clear_artwork(HubApp *app)
 {
@@ -235,23 +261,43 @@ static void clear_artwork(HubApp *app)
         free(app->artwork[i].image);
         app->artwork[i] = (ArtworkSlot){0};
     }
+    app->artwork_clock = 0;
+    app->artwork_pending = false;
 }
 
-static const u16 *visible_artwork(HubApp *app, size_t slot, size_t index, HubArtworkKey lookup,
+static const u16 *visible_artwork(HubApp *app, size_t index, HubArtworkKey lookup,
                                   const void *data, bool cover)
 {
     char key[HUB_PATH_SIZE];
     if (!lookup || !lookup(data, index, key))
         return NULL;
-    ArtworkSlot *cached = &app->artwork[slot];
-    if (cached->cover == cover && !strcmp(cached->key, key))
-        return cached->image;
-    if (app->loaded_artwork)
+    size_t victim = 0;
+    uint64_t oldest = UINT64_MAX;
+    for (size_t i = 0; i < ARTWORK_CACHE_SLOTS; ++i) {
+        ArtworkSlot *s = &app->artwork[i];
+        if (s->used && s->cover == cover && !strcmp(s->key, key)) {
+            s->last_used = ++app->artwork_clock;
+            return s->image;
+        }
+        if (!s->used) {
+            victim = i;
+            oldest = 0;
+        } else if (oldest != 0 && s->last_used < oldest) {
+            oldest = s->last_used;
+            victim = i;
+        }
+    }
+    if (app->loaded_artwork) {
+        app->artwork_pending = true;
         return NULL;
+    }
     app->loaded_artwork = true;
+    ArtworkSlot *cached = &app->artwork[victim];
     free(cached->image);
-    strcpy(cached->key, key);
+    snprintf(cached->key, sizeof(cached->key), "%s", key);
     cached->cover = cover;
+    cached->used = true;
+    cached->last_used = ++app->artwork_clock;
     cached->image = cover ? picker_art_cover(key, ART_WIDTH, ART_HEIGHT) : picker_art_catalog(key, 48, 48);
     return cached->image;
 }
@@ -309,6 +355,7 @@ bool hub_push(HubApp *app, const char *id, const HubGame *game)
                 frame->has_game = true;
             }
             hub_wait_for_release(app);
+            app->dirty = true;
             return true;
         }
     }
@@ -321,6 +368,7 @@ bool hub_pop(HubApp *app)
         return false;
     --app->depth;
     hub_wait_for_release(app);
+    app->dirty = true;
     return true;
 }
 
@@ -339,6 +387,7 @@ bool hub_refresh_library(HubApp *app)
     hub_library_sort(&app->library, app->settings.sort);
     clear_artwork(app);
     hub_details_invalidate();
+    app->dirty = true;
     return true;
 }
 
@@ -349,6 +398,7 @@ bool hub_apply_settings(HubApp *app, const HubSettings *settings)
         return false;
     app->settings = *settings;
     hub_library_sort(&app->library, settings->sort);
+    app->dirty = true;
     return true;
 }
 const char *hub_returned_instance(const HubApp *app) { return app->returned.game.instance_id; }
@@ -357,6 +407,7 @@ void hub_dialog(HubApp *app, const char *title, const char *detail)
 {
     snprintf(app->dialog_title, sizeof(app->dialog_title), "%s", title);
     snprintf(app->dialog_detail, sizeof(app->dialog_detail), "%s", detail);
+    app->dirty = true;
     hub_wait_for_release(app);
 }
 
@@ -364,6 +415,7 @@ void hub_toast(HubApp *app, const char *message)
 {
     snprintf(app->toast, sizeof(app->toast), "%s", message);
     app->toast_frames = 150;
+    app->dirty = true;
 }
 
 static void launch_error(HubApp *app, const HubGame *game, const char *title, const char *detail)
@@ -493,7 +545,7 @@ void hub_grid_art(HubApp *app, size_t count, size_t focus, HubItems items, HubAr
         HubItem item = items(data, i);
         picker_panel(p, x, 242, CARD_WIDTH, 334, 22, active ? PRIMARY : OUTLINE);
         picker_panel(p, x + 3, 245, CARD_WIDTH - 6, 328, 19, active ? CHIP : SURFACE);
-        const u16 *image = visible_artwork(app, i - first, i, artwork, data, true);
+        const u16 *image = visible_artwork(app, i, artwork, data, true);
         if (image)
             picker_image(p, x + 12, 254, ART_WIDTH, ART_HEIGHT, 16, image);
         else
@@ -527,7 +579,7 @@ void hub_list_art(HubApp *app, size_t count, size_t focus, HubItems items, HubAr
         int y = 239 + (int)(i - first) * 70;
         HubItem item = items(data, i);
         picker_panel(p, 64, y, 1152, 60, 14, i == focus ? CHIP : SURFACE);
-        const u16 *image = visible_artwork(app, i - first, i, artwork, data, false);
+        const u16 *image = visible_artwork(app, i, artwork, data, false);
         if (image)
             picker_image(p, 74, y + 6, 48, 48, 7, image);
         picker_label(p, artwork ? 138 : 88, y + 38, 850, 26, INK, item.title);
@@ -564,6 +616,8 @@ static void draw_frame_contents(HubApp *app)
     top->screen->draw(app, &top->focus, top->has_game ? &top->game : NULL);
     if (app->toast_frames) {
         --app->toast_frames;
+        if (!app->toast_frames)
+            app->dirty = true;
         picker_panel(p, 362, 558, 556, 56, 16, CHIP);
         picker_label(p, 385, 595, 896, 22, INK, app->toast);
     }
@@ -805,6 +859,7 @@ bool hub_app_text_prompt_modal(HubApp *app, const char *header, const char *guid
         snprintf(out, cap, "%s", buf);
     free(buf);
     app->prev_pad = poll_controllers_mask(app);
+    app->dirty = true;
     hub_wait_for_release(app);
     return accepted;
 }
@@ -812,6 +867,7 @@ bool hub_app_text_prompt_modal(HubApp *app, const char *header, const char *guid
 
 static void dispatch(HubApp *app, HubInput input)
 {
+    app->dirty = true;
     if (*app->dialog_title) {
         if (input == HUB_CONFIRM || input == HUB_BACK) {
             *app->dialog_title = 0;
@@ -884,6 +940,7 @@ int main(int argc, char **argv)
     }
 
     app.running = true;
+    app.dirty = true;
 #ifdef ALICEHUB_LINUX
     open_all_controllers(&app);
     const u64 directions = PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT;
@@ -901,6 +958,20 @@ int main(int argc, char **argv)
             switch (ev.type) {
             case SDL_QUIT:
                 app.running = false;
+                break;
+            case SDL_WINDOWEVENT:
+                switch (ev.window.event) {
+                case SDL_WINDOWEVENT_EXPOSED:
+                case SDL_WINDOWEVENT_RESIZED:
+                case SDL_WINDOWEVENT_SIZE_CHANGED:
+                case SDL_WINDOWEVENT_RESTORED:
+                case SDL_WINDOWEVENT_SHOWN:
+                case SDL_WINDOWEVENT_FOCUS_GAINED:
+                    app.dirty = true;
+                    break;
+                default:
+                    break;
+                }
                 break;
             case SDL_CONTROLLERDEVICEADDED:
                 open_controller_device(&app, ev.cdevice.which);
@@ -953,13 +1024,18 @@ int main(int argc, char **argv)
                 if (!hit)
                     break;
                 Frame *top = &app.stack[app.depth - 1];
+                size_t next_focus = top->focus;
                 if (hit->kind == HIT_ONLINE_BANNER) {
-                    top->focus = 0;
+                    next_focus = 0;
                 } else if (hit->kind == HIT_GRID_CARD) {
                     size_t offset = !strcmp(top->screen->id, "library") ? 1 : 0;
-                    top->focus = offset + hit->index;
+                    next_focus = offset + hit->index;
                 } else if (hit->kind == HIT_LIST_ROW) {
-                    top->focus = hit->index;
+                    next_focus = hit->index;
+                }
+                if (next_focus != top->focus) {
+                    top->focus = next_focus;
+                    app.dirty = true;
                 }
                 break;
             }
@@ -1037,7 +1113,12 @@ int main(int argc, char **argv)
         }
         if (app.running) {
             hub_poll_update_check(&app);
-            draw_frame(&app);
+            bool static_screen = app.depth > 0 && screen_is_static(app.stack[app.depth - 1].screen->id);
+            if (app.dirty || app.toast_frames > 0 || app.artwork_pending || !static_screen) {
+                app.dirty = false;
+                app.artwork_pending = false;
+                draw_frame(&app);
+            }
         }
         Uint32 elapsed = SDL_GetTicks() - frame_start;
         if (elapsed < 16)
@@ -1076,7 +1157,12 @@ int main(int argc, char **argv)
             }
         if (app.running) {
             hub_poll_update_check(&app);
-            draw_frame(&app);
+            bool static_screen = app.depth > 0 && screen_is_static(app.stack[app.depth - 1].screen->id);
+            if (app.dirty || app.toast_frames > 0 || app.artwork_pending || !static_screen) {
+                app.dirty = false;
+                app.artwork_pending = false;
+                draw_frame(&app);
+            }
         }
         svcSleepThread(16000000);
     }

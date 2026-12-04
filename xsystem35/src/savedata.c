@@ -864,6 +864,9 @@ int save_loadAll(int no) {
 		}
 	}
 
+	if (!sl_jmpFar2(save_base->scoPage - (format == SAVEFMT_XSYS35 ? 0 : 1), save_base->scoIndex))
+		goto errexit;
+
 	/* 各種データの反映 */
 	nact->sel.MsgFontSize        = save_base->selMsgSize;
 	nact->sel.MsgFontColor       = save_base->selMsgColor;
@@ -873,7 +876,6 @@ int save_loadAll(int no) {
 	nact->msg.MsgFontColor       = save_base->msgMsgColor;
 	nact->msg.WinBackgroundColor = save_base->msgBackColor;
 	nact->msg.WinFrameColor      = save_base->msgFrameColor;
-	sl_jmpFar2(save_base->scoPage - (format == SAVEFMT_XSYS35 ? 0 : 1), save_base->scoIndex);
 
 	for (int i = 0; i < SELWINMAX; i++) {
 		int j = format == SAVEFMT_XSYS35

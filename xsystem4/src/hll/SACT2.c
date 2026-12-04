@@ -918,7 +918,7 @@ void sact_IntToHankaku(struct string **s, int value, int figures, int zero_pad)
 
 int sact_Mouse_GetPos(int *x, int *y)
 {
-	handle_events();
+	handle_events_once_per_ms();
 	mouse_get_pos(x, y);
 	return mouse_focus && keyboard_focus;
 }
@@ -937,13 +937,13 @@ void sact_Joypad_ClearKeyDownFlag(int n)
 
 int sact_Joypad_IsKeyDown(int num, int key)
 {
-	handle_events();
+	handle_events_once_per_ms();
 	return joy_key_is_down(key);
 }
 
 int sact_Joypad_GetNumof(void)
 {
-	handle_events();
+	handle_events_once_per_ms();
 	return joy_get_num_controllers();
 }
 
@@ -955,13 +955,13 @@ void sact_JoypadQuake_Set(int num, int type, int magnitude)
 
 bool sact_Joypad_GetAnalogStickStatus(int num, int type, float *degree, float *power)
 {
-	handle_events();
+	handle_events_once_per_ms();
 	return joy_get_stick_status(num, type, degree, power);
 }
 
 bool sact_Joypad_GetDigitalStickStatus(int num, int type, int *left, int *right, int *up, int *down)
 {
-	handle_events();
+	handle_events_once_per_ms();
 	return joy_get_digital_stick_status(num, type, left, right, up, down);
 }
 
@@ -978,7 +978,7 @@ void sact_Key_ClearFlagNoCtrl(void)
 
 int sact_Key_IsDown(int keycode)
 {
-	handle_events();
+	handle_events_once_per_ms();
 	return key_is_down(keycode);
 }
 

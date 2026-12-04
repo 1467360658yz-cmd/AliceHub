@@ -180,7 +180,7 @@ void commands2F17() {
 	*vX = 0;
 	*vY = 0;
 	*vZ = 0;
-	TRACE_UNIMPLEMENTED("wav3DGetPosL %d, %d, %d:%s", *vX, *vY, *vZ);
+	TRACE_UNIMPLEMENTED("wav3DGetPosL %d, %d, %d:", *vX, *vY, *vZ);
 }
 
 void commands2F18() {
@@ -839,6 +839,11 @@ void commands2F67() {
 	vmvar_t *vResult = getCaliVariable();
 	int i;
 
+	if (eNum < 0 || eNum >= FCTBL_MAX) {
+		WARNING("fncSetTableFromStr: invalid table index %d", eNum);
+		*vResult = 0;
+		return;
+	}
 	for (i = 0; i < nact->ain.fncnum; i++) {
 		if (0 == strcmp(nact->ain.fnc[i].name, svar_get(eStrNum))) {
 			fnctbl[eNum].page  = nact->ain.fnc[i].page;

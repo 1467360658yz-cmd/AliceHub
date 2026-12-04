@@ -18,7 +18,7 @@ struct HubSettingsView: View {
     @State private var confirmImportAllSaves = false
     @State private var exportedSavesArchive: ExportedSavesArchive?
     @State private var pendingExportedArchiveURL: URL?
-    @State private var syncFolder = SaveSyncFolder.displayName
+    @State private var syncFolder: String? = nil
     @State private var syncing = false
     @State private var syncMessage: String?
     @State private var clearingCache = false
@@ -165,6 +165,11 @@ struct HubSettingsView: View {
             .alert("存档同步", isPresented: Binding(get: { syncMessage != nil }, set: { if !$0 { syncMessage = nil } })) {
                 Button("好", role: .cancel) { syncMessage = nil }
             } message: { Text(syncMessage ?? "") }
+            .task {
+                guard SaveSyncFolder.isConfigured else { syncFolder = nil; return }
+                let name = await Task.detached(priority: .userInitiated) { SaveSyncFolder.displayName }.value
+                if !Task.isCancelled { syncFolder = name }
+            }
     }
 
     private func syncNow(picking folder: URL? = nil) {

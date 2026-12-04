@@ -109,6 +109,7 @@ int CharSpriteManager_CreateHandle(void)
 	chars.sprites[handle] = xcalloc(1, sizeof(struct charsprite));
 	sprite_init(&chars.sprites[handle]->sp);
 	chars.sprites[handle]->ts.scale_x = 1.0f;
+	chars.sprites[handle]->ts.space_scale_x = 1.0f;
 	return handle;
 }
 
@@ -301,6 +302,7 @@ bool CharSpriteManager_Load(struct page **data)
 	while (!iarray_end(&r)) {
 		// character data
 		struct charsprite *cs = xcalloc(1, sizeof(struct charsprite));
+		sprite_init(&cs->sp);
 		iarray_read(&r); // ???
 		cs->ch = iarray_read_string(&r);
 		cs->ts.face = iarray_read(&r);
@@ -385,6 +387,7 @@ static void CASCharSpriteProperty_to_text_style(struct text_style *ts, struct pa
 
 	ts->face = page->values[0].i;
 	ts->size = page->values[1].i;
+	ts->font_size = NULL;
 	CASColor_to_SDL_Color(&ts->color, page->values[2].i);
 	//ts->weight = page->values[3].f;
 	ts->weight = FW_NORMAL;

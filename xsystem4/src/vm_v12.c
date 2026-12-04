@@ -528,6 +528,26 @@ static bool array_arg_is_owned_value_temp(struct ain_hll_function *f, int arg_id
 	return parameter == AIN_STRUCT || parameter == AIN_ARRAY || parameter == AIN_DELEGATE;
 }
 
+static const struct ain *s_dtor_cache_ain = NULL;
+static int8_t *s_struct_may_run_dtor = NULL;
+static int s_struct_may_run_dtor_cap = 0;
+
+static void ensure_dtor_cache(void)
+{
+	if (!ain)
+		return;
+	if (s_dtor_cache_ain == ain && s_struct_may_run_dtor_cap >= ain->nr_structures)
+		return;
+	s_dtor_cache_ain = ain;
+	if (ain->nr_structures > s_struct_may_run_dtor_cap) {
+		s_struct_may_run_dtor = xrealloc(s_struct_may_run_dtor,
+				(size_t)ain->nr_structures * sizeof(int8_t));
+		s_struct_may_run_dtor_cap = ain->nr_structures;
+	}
+	if (ain->nr_structures > 0)
+		memset(s_struct_may_run_dtor, -1, (size_t)ain->nr_structures * sizeof(int8_t));
+}
+
 static bool type_may_run_destructor(enum ain_data_type data, int struc,
 		const struct ain_type *sub, int depth)
 {
@@ -538,14 +558,25 @@ static bool type_may_run_destructor(enum ain_data_type data, int struc,
 	case AIN_ARRAY_STRUCT: {
 		if (!ain || struc < 0 || struc >= ain->nr_structures)
 			return true;
+		ensure_dtor_cache();
+		int8_t cached = s_struct_may_run_dtor[struc];
+		if (cached >= 0)
+			return cached != 0;
 		struct ain_struct *s = &ain->structures[struc];
-		if (s->destructor > 0)
+		if (s->destructor > 0) {
+			s_struct_may_run_dtor[struc] = 1;
 			return true;
+		}
 		for (int i = 0; i < s->nr_members; i++) {
 			const struct ain_type *mt = &s->members[i].type;
-			if (type_may_run_destructor(mt->data, mt->struc, mt->array_type, depth + 1))
+			if (type_may_run_destructor(mt->data, mt->struc, mt->array_type, depth + 1)) {
+				if (depth == 0)
+					s_struct_may_run_dtor[struc] = 1;
 				return true;
+			}
 		}
+		if (depth == 0)
+			s_struct_may_run_dtor[struc] = 0;
 		return false;
 	}
 	case AIN_ARRAY:
@@ -2588,6 +2619,52 @@ bool v12_builtin_library(const char *name)
 	return false;
 }
 
+enum v12_builtin_lib {
+	V12_LIB_NONE = 0,
+	V12_LIB_SYSTEM,
+	V12_LIB_ARRAY,
+	V12_LIB_DELEGATE,
+	V12_LIB_STRING,
+	V12_LIB_INT,
+	V12_LIB_FLOAT,
+};
+
+static const struct ain *s_v12_lib_ain = NULL;
+static uint8_t *s_v12_lib_kind = NULL;
+static int s_v12_lib_cap = 0;
+
+static void ensure_v12_lib_cache(void)
+{
+	if (s_v12_lib_ain == ain && s_v12_lib_cap >= ain->nr_libraries)
+		return;
+	s_v12_lib_ain = ain;
+	if (ain->nr_libraries > s_v12_lib_cap) {
+		s_v12_lib_kind = xrealloc(s_v12_lib_kind, (size_t)ain->nr_libraries);
+		s_v12_lib_cap = ain->nr_libraries;
+	}
+	for (int i = 0; i < ain->nr_libraries; i++) {
+		const char *name = ain->libraries[i].name;
+		uint8_t kind = V12_LIB_NONE;
+		if (ain->version >= 11) {
+			if (!strcmp(name, "system")) kind = V12_LIB_SYSTEM;
+			else if (!strcmp(name, "Array")) kind = V12_LIB_ARRAY;
+			else if (!strcmp(name, "Delegate")) kind = V12_LIB_DELEGATE;
+		}
+		if (kind == V12_LIB_NONE) {
+			if (!strcmp(name, "String")) kind = V12_LIB_STRING;
+			else if (!strcmp(name, "Int")) kind = V12_LIB_INT;
+			else if (!strcmp(name, "Float")) kind = V12_LIB_FLOAT;
+		}
+		s_v12_lib_kind[i] = kind;
+	}
+}
+
+void v12_reset_caches(void)
+{
+	s_dtor_cache_ain = NULL;
+	s_v12_lib_ain = NULL;
+}
+
 bool v12_hll_call(int library, int function, int type_parameter)
 {
 	if (!ain || ain->version < 8)
@@ -2595,15 +2672,18 @@ bool v12_hll_call(int library, int function, int type_parameter)
 	if (library < 0 || library >= ain->nr_libraries || function < 0
 			|| function >= ain->libraries[library].nr_functions)
 		VM_ERROR("Invalid AIN v12 HLL call: %d.%d", library, function);
-	struct ain_library *lib = &ain->libraries[library];
-	struct ain_hll_function *f = &lib->functions[function];
-	if (ain->version >= 11) {
-		if (!strcmp(lib->name, "system")) return system_call_hll(f);
-		if (!strcmp(lib->name, "Array")) return array_call(f, type_parameter);
-		if (!strcmp(lib->name, "Delegate")) return delegate_call_hll(f);
+	ensure_v12_lib_cache();
+	uint8_t kind = s_v12_lib_kind[library];
+	if (kind == V12_LIB_NONE)
+		return false;
+	struct ain_hll_function *f = &ain->libraries[library].functions[function];
+	switch (kind) {
+	case V12_LIB_SYSTEM:   return system_call_hll(f);
+	case V12_LIB_ARRAY:    return array_call(f, type_parameter);
+	case V12_LIB_DELEGATE: return delegate_call_hll(f);
+	case V12_LIB_STRING:   return string_call(f);
+	case V12_LIB_INT:      return int_call_hll(f);
+	case V12_LIB_FLOAT:    return float_call_hll(f);
+	default:               return false;
 	}
-	if (!strcmp(lib->name, "String")) return string_call(f);
-	if (!strcmp(lib->name, "Int")) return int_call_hll(f);
-	if (!strcmp(lib->name, "Float")) return float_call_hll(f);
-	return false;
 }

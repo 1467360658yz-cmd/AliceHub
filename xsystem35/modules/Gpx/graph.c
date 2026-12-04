@@ -90,6 +90,7 @@ void gr_copy(surface_t *dst, int dx, int dy, surface_t *src, int sx, int sy, int
 
 // Copy the specified surface area with brightness lv/255 times
 void gr_copy_bright(surface_t *dst, int dx, int dy, surface_t *src, int sx, int sy, int width, int height, int lv) {
+	if (!dst || !src || !dst->sdl_surface || !src->sdl_surface) return;
 	SDL_Rect src_rect = {sx, sy, width, height};
 	SDL_Rect dst_rect = {dx, dy, width, height};
 	SDL_SetSurfaceColorMod(src->sdl_surface, lv, lv, lv);
@@ -98,18 +99,21 @@ void gr_copy_bright(surface_t *dst, int dx, int dy, surface_t *src, int sx, int 
 }
 
 void gr_fill(surface_t *dst, int dx, int dy, int dw, int dh, int r, int g, int b) {
+	if (!dst || !dst->sdl_surface) return;
 	SDL_Rect rect = {dx, dy, dw, dh};
 	uint32_t color = SDL_MapSurfaceRGB(dst->sdl_surface, r, g, b);
 	SDL_FillSurfaceRect(dst->sdl_surface, &rect, color);
 }
 
 void gr_copy_stretch(surface_t *dst, int dx, int dy, int dw, int dh, surface_t *src, int sx, int sy, int sw, int sh) {
+	if (!dst || !src || !dst->sdl_surface || !src->sdl_surface) return;
 	SDL_Rect srcrect = {sx, sy, sw, sh};
 	SDL_Rect dstrect = {dx, dy, dw, dh};
 	sdl_BlitSurfaceScaled(src->sdl_surface, &srcrect, dst->sdl_surface, &dstrect);
 }
 
 void gr_blend(surface_t *dst, int dx, int dy, surface_t *src, int sx, int sy, int width, int height, int lv) {
+	if (!dst || !src || !dst->sdl_surface || !src->sdl_surface) return;
 	SDL_SetSurfaceBlendMode(src->sdl_surface, SDL_BLENDMODE_BLEND);
 	SDL_SetSurfaceAlphaMod(src->sdl_surface, lv);
 	SDL_BlitSurface(src->sdl_surface, &(SDL_Rect){sx, sy, width, height}, dst->sdl_surface, &(SDL_Rect){dx, dy, width, height});
@@ -210,12 +214,22 @@ void gr_copy_stretch_blend_alpha_map(surface_t *dst, int dx, int dy, int dw, int
 		uint32_t *yld = (uint32_t *)(dp +   y        * dst->sdl_surface->pitch);
 		uint8_t  *yla = (uint8_t  *)(sa + *(y + col) * src->width);
 		for (x = 0; x < dw; x++) {
-			*(yld + x) = ALPHABLEND24(*(yls+ *(row + x)), *(yld+x), *(yla+*(row+x)));
+			int rx = *(row + x);
+			uint8_t a = *(yla + rx);
+			if (a == 255)
+				*(yld + x) = *(yls + rx);
+			else if (a != 0)
+				*(yld + x) = ALPHABLEND24(*(yls + rx), *(yld + x), a);
 		}
 		while (y < dh - 1 && *(col + y) == *(col + y + 1)) {
-			yld += dst->width;
+			yld = (uint32_t *)((uint8_t *)yld + dst->sdl_surface->pitch);
 			for (x = 0; x < dw; x++) {
-				*(yld + x) = ALPHABLEND24(*(yls+ *(row+x)), *(yld+x), *(yla+*(row+x)));
+				int rx = *(row + x);
+				uint8_t a = *(yla + rx);
+				if (a == 255)
+					*(yld + x) = *(yls + rx);
+				else if (a != 0)
+					*(yld + x) = ALPHABLEND24(*(yls + rx), *(yld + x), a);
 			}
 			y++;
 		}
@@ -227,6 +241,7 @@ void gr_copy_stretch_blend_alpha_map(surface_t *dst, int dx, int dy, int dw, int
 
 // Fill the rectangle with the specified color (rgb) and blend rate (lv)
 void gr_fill_alpha_color(surface_t *dst, int dx, int dy, int dw, int dh, int r, int g, int b, int lv) {
+	if (!dst || !dst->sdl_surface || dw <= 0 || dh <= 0) return;
 	SDL_Surface *src = sdl_CreateSurface(dw, dh, SDL_PIXELFORMAT_ARGB8888);
 	SDL_FillSurfaceRect(src, NULL, SDL_MapSurfaceRGBA(src, r, g, b, lv));
 	SDL_SetSurfaceBlendMode(src, SDL_BLENDMODE_BLEND);

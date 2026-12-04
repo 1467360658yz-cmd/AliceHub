@@ -506,7 +506,7 @@ int channel_play(struct channel *ch)
 	return 1;
 }
 
-int channel_stop(struct channel *ch)
+static int channel_stop_ex(struct channel *ch, bool rewind)
 {
 	if (!ch)
 		return 0;
@@ -518,12 +518,18 @@ int channel_stop(struct channel *ch)
 		audio_unlock();
 		return 1;
 	}
-	cb_seek(ch, 0);
 	if (nr_mixers > 0 && ch->mixer_no >= 0 && ch->mixer_no < nr_mixers)
 		sts_mixer_stop_voice(&mixers[ch->mixer_no].mixer, ch->voice);
 	ch->voice = -1;
 	audio_unlock();
+	if (rewind)
+		cb_seek(ch, 0);
 	return 1;
+}
+
+int channel_stop(struct channel *ch)
+{
+	return channel_stop_ex(ch, true);
 }
 
 int channel_is_playing(struct channel *ch)
@@ -856,9 +862,9 @@ struct channel *channel_open_archive_data(struct archive_data *dfile,
 	ch->file = sf_open_virtual(&channel_vio, SFM_READ, &ch->info, ch);
 
 	if (!init_channel(ch)) {
-		archive_free_data(dfile);
 		if (ch->file)
 			sf_close(ch->file);
+		archive_free_data(dfile);
 		free(ch);
 		return NULL;
 	}
@@ -907,7 +913,7 @@ struct channel *channel_open_file(const char *path)
 
 void channel_close(struct channel *ch)
 {
-	channel_stop(ch);
+	channel_stop_ex(ch, false);
 	sf_close(ch->file);
 	if (ch->dfile)
 		archive_free_data(ch->dfile);

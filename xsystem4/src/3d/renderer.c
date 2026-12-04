@@ -383,6 +383,11 @@ static void re_renderer_on_gl_reset(void *user)
 	if (!r)
 		return;
 	r->program = 0;
+	r->fbo = 0;
+	r->fbo_color_tex = 0;
+	r->fbo_depth_rbo = 0;
+	r->fbo_w = 0;
+	r->fbo_h = 0;
 	r->depth_buffer = 0;
 	memset(&r->shadow, 0, sizeof(r->shadow));
 	memset(&r->outline, 0, sizeof(r->outline));
@@ -413,6 +418,8 @@ void RE_renderer_set_viewport_size(struct RE_renderer *r, int width, int height)
 {
 	r->viewport_width = width;
 	r->viewport_height = height;
+	r->fbo_w = 0;
+	r->fbo_h = 0;
 	glBindRenderbuffer(GL_RENDERBUFFER, r->depth_buffer);
 	glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
 	glBindRenderbuffer(GL_RENDERBUFFER, 0);
@@ -472,7 +479,10 @@ void RE_renderer_free(struct RE_renderer *r)
 {
 	gfx_unregister_reset_callback(re_renderer_on_gl_reset, r);
 	glDeleteProgram(r->program);
+	if (r->fbo)
+		glDeleteFramebuffers(1, &r->fbo);
 	glDeleteRenderbuffers(1, &r->depth_buffer);
+	free(r->sorted_instances);
 	ht_foreach_value(r->billboard_textures_by_no, free_billboard_texture);
 	ht_free_int(r->billboard_textures_by_no);
 	ht_foreach_value(r->billboard_textures_by_path, free_billboard_texture);
@@ -1257,10 +1267,6 @@ static void render_shadow_map(struct RE_plugin *plugin, mat4 light_space_transfo
 	}
 
 	struct RE_renderer *r = plugin->renderer;
-	GLint orig_draw_fbo = 0, orig_read_fbo = 0, orig_viewport[4];
-	glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &orig_draw_fbo);
-	glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &orig_read_fbo);
-	glGetIntegerv(GL_VIEWPORT, orig_viewport);
 
 	glBindFramebuffer(GL_FRAMEBUFFER, r->shadow.fbo);
 	glViewport(0, 0, SHADOW_WIDTH, SHADOW_HEIGHT);
@@ -1300,9 +1306,6 @@ static void render_shadow_map(struct RE_plugin *plugin, mat4 light_space_transfo
 
 	glDisable(GL_DEPTH_TEST);
 	glUseProgram(0);
-	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)orig_draw_fbo);
-	glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)orig_read_fbo);
-	glViewport(orig_viewport[0], orig_viewport[1], orig_viewport[2], orig_viewport[3]);
 }
 
 static void render_outlines(struct RE_plugin *plugin, mat4 view_transform)
@@ -1469,8 +1472,15 @@ static int cmp_instances_by_z(const void *lhs, const void *rhs)
 
 static struct RE_instance **sort_instances(struct RE_plugin *plugin, mat4 view_transform)
 {
-	struct RE_instance **instances = xmalloc(plugin->nr_instances * sizeof(struct RE_instance *));
-	memcpy(instances, plugin->instances, plugin->nr_instances * sizeof(struct RE_instance *));
+	struct RE_renderer *r = plugin->renderer;
+	if (plugin->nr_instances > r->sorted_instances_cap) {
+		r->sorted_instances_cap = plugin->nr_instances;
+		r->sorted_instances = xrealloc(r->sorted_instances,
+				(size_t)r->sorted_instances_cap * sizeof(struct RE_instance *));
+	}
+	struct RE_instance **instances = r->sorted_instances;
+	if (plugin->nr_instances > 0)
+		memcpy(instances, plugin->instances, plugin->nr_instances * sizeof(struct RE_instance *));
 
 	for (int i = 0; i < plugin->nr_instances; i++) {
 		struct RE_instance *inst = instances[i];
@@ -1548,26 +1558,52 @@ void RE_render(struct sact_sprite *sp)
 	else
 		glm_mat4_identity(shadow_transform);
 
-	GLuint fbo = gfx_set_framebuffer(GL_DRAW_FRAMEBUFFER, texture, 0, 0, texture->w, texture->h);
-	glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, r->depth_buffer);
-	GLenum fbo_status = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
-	if (fbo_status != GL_FRAMEBUFFER_COMPLETE) {
-		WARNING("Incomplete 3D framebuffer: 0x%x", fbo_status);
-		glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
-		gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, fbo);
-		return;
+	bool has_back_cg = false;
+	for (int i = 0; i < RE_NR_BACK_CGS; i++) {
+		if (plugin->back_cg[i].show && plugin->back_cg[i].texture.handle) {
+			has_back_cg = true;
+			break;
+		}
+	}
+	if (has_back_cg) {
+		gfx_begin_draw_target(texture);
+		glDisable(GL_DEPTH_TEST);
+		glViewport(0, 0, texture->w, texture->h);
+		glClearColor(0.f, 0.f, 0.f, 1.f);
+		glClear(GL_COLOR_BUFFER_BIT);
+		for (int i = 0; i < RE_NR_BACK_CGS; i++)
+			render_back_cg(texture, &plugin->back_cg[i], r);
+		gfx_end_draw_target();
+		reset_default_vertex_attribs();
 	}
 
-	glClearColor(0.f, 0.f, 0.f, 1.f);
-	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-	// Draw background CGs.
-	glDisable(GL_DEPTH_TEST);
-	for (int i = 0; i < RE_NR_BACK_CGS; i++)
-		render_back_cg(texture, &plugin->back_cg[i], r);
-	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+	if (!r->fbo)
+		glGenFramebuffers(1, &r->fbo);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, r->fbo);
+	if (r->fbo_color_tex != texture->handle || r->fbo_depth_rbo != r->depth_buffer ||
+	    r->fbo_w != texture->w || r->fbo_h != texture->h) {
+		glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture->handle, 0);
+		glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, r->depth_buffer);
+		GLenum fbo_status = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
+		if (fbo_status != GL_FRAMEBUFFER_COMPLETE) {
+			WARNING("Incomplete 3D framebuffer: 0x%x", fbo_status);
+			r->fbo_color_tex = 0;
+			r->fbo_depth_rbo = 0;
+			gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, 0);
+			return;
+		}
+		r->fbo_color_tex = texture->handle;
+		r->fbo_depth_rbo = r->depth_buffer;
+		r->fbo_w = texture->w;
+		r->fbo_h = texture->h;
+	}
 	glViewport(0, 0, texture->w, texture->h);
-	reset_default_vertex_attribs();
+	if (has_back_cg) {
+		glClear(GL_DEPTH_BUFFER_BIT);
+	} else {
+		glClearColor(0.f, 0.f, 0.f, 1.f);
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	}
 
 	glEnable(GL_DEPTH_TEST);
 	glEnable(GL_CULL_FACE);
@@ -1629,18 +1665,27 @@ void RE_render(struct sact_sprite *sp)
 		render_instance(inst, r, view_transform, DRAW_TRANSPARENT);
 	}
 
+	// Restore standard alpha blend before outlines (additive transparent draws change blend func).
+	glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO);
+
 	// Render outlines.
 	render_outlines(plugin, view_transform);
-
-	free(sorted_instances);
 
 	plugin->proj_transform[1][1] *= -1;
 	glFrontFace(GL_CCW);
 	glDisable(GL_DEPTH_TEST);
 	glDisable(GL_CULL_FACE);
 	glUseProgram(0);
-	glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
-	gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+#ifdef USE_GLES
+	const GLenum depth_att = GL_DEPTH_ATTACHMENT;
+	glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &depth_att);
+#elif defined(GL_VERSION_4_3)
+	if (glInvalidateFramebuffer) {
+		const GLenum depth_att = GL_DEPTH_ATTACHMENT;
+		glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &depth_att);
+	}
+#endif
+	gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, 0);
 	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	glActiveTexture(GL_TEXTURE0);
 }

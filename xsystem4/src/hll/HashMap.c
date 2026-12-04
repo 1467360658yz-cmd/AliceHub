@@ -169,19 +169,41 @@ static bool HashMap_Add(int id, struct string *key, int value)
 static void HashMap_Erase(int id, struct string *key)
 {
 	struct hashmap_obj *m = hm_get(id);
-	if (!m || !key || !m->count)
+	if (!m || !key || !m->count || !m->nbuckets)
 		return;
 	uint32_t h = hm_hash_bytes(key->text, key->size);
-	int idx = hm_find_index(m, key, h);
+	int mask = m->nbuckets - 1;
+	int b = (int)(h & (uint32_t)mask);
+	int *link = &m->buckets[b];
+	int idx = -1;
+	while (*link >= 0) {
+		int cur = *link;
+		if (m->entries[cur].hash == h &&
+		    m->entries[cur].key->size == key->size &&
+		    !memcmp(m->entries[cur].key->text, key->text, (size_t)key->size)) {
+			*link = m->entries[cur].next_in_bucket;
+			idx = cur;
+			break;
+		}
+		link = &m->entries[cur].next_in_bucket;
+	}
 	if (idx < 0)
 		return;
 	free_string(m->entries[idx].key);
-	if (idx < m->count - 1) {
-		memmove(&m->entries[idx], &m->entries[idx + 1],
-			(size_t)(m->count - 1 - idx) * sizeof(struct hm_entry));
+	int last = m->count - 1;
+	if (idx != last) {
+		int lb = (int)(m->entries[last].hash & (uint32_t)mask);
+		int *llink = &m->buckets[lb];
+		while (*llink >= 0) {
+			if (*llink == last) {
+				*llink = idx;
+				break;
+			}
+			llink = &m->entries[*llink].next_in_bucket;
+		}
+		m->entries[idx] = m->entries[last];
 	}
 	m->count--;
-	hm_rehash(m, m->nbuckets);
 }
 
 static int HashMap_Numof(int id)

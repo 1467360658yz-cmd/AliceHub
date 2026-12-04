@@ -128,6 +128,7 @@ class VirtualGamepadView(context: Context) : View(context) {
     fun setProfile(newProfile: GamepadProfile) {
         releaseAllInputs()
         profile = newProfile
+        invalidateGeometryCache()
         updateVisibilityState()
         invalidate()
     }
@@ -139,6 +140,7 @@ class VirtualGamepadView(context: Context) : View(context) {
         releaseAllInputs()
         editMode = enabled
         selectedControlId = if (enabled) selectedId else null
+        invalidateGeometryCache()
         updateVisibilityState()
         invalidate()
     }
@@ -195,9 +197,41 @@ class VirtualGamepadView(context: Context) : View(context) {
         invalidate()
     }
 
+    private var cachedGeoms: List<ControlGeometry>? = null
+    private var cachedGeomWidth = -1
+    private var cachedGeomHeight = -1
+    private var cachedGeomEditMode = false
+    private val cachedDisplayLabels = HashMap<String, String>()
+    private val tmpFm = Paint.FontMetrics()
+    private val dpadArrowLabels = arrayOf("◀", "▶", "▲", "▼")
+    private val dpadOffsetsX = FloatArray(4)
+    private val dpadOffsetsY = FloatArray(4)
+
+    private fun invalidateGeometryCache() {
+        cachedGeoms = null
+        cachedDisplayLabels.clear()
+    }
+
+    private fun resolveDisplayLabel(spec: VirtualControlSpec): String {
+        return cachedDisplayLabels.getOrPut(spec.id) {
+            GamepadBridge.displayLabel(context, spec)
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        cachedGeoms = null
+    }
+
     private fun computeGeometries(): List<ControlGeometry> {
-        val w = width.toFloat()
-        val h = height.toFloat()
+        val wInt = width
+        val hInt = height
+        val existing = cachedGeoms
+        if (existing != null && cachedGeomWidth == wInt && cachedGeomHeight == hInt && cachedGeomEditMode == editMode) {
+            return existing
+        }
+        val w = wInt.toFloat()
+        val h = hInt.toFloat()
         if (w <= 0f || h <= 0f) return emptyList()
         val shortEdge = min(w, h)
         val globalScale = profile.virtual.globalScalePct / 100f
@@ -225,6 +259,10 @@ class VirtualGamepadView(context: Context) : View(context) {
             val cy = (spec.yNorm * h).coerceIn(hh + dp(4f), (h - hh - dp(4f)).coerceAtLeast(hh))
             list.add(ControlGeometry(spec, cx, cy, hw, hh, r))
         }
+        cachedGeoms = list
+        cachedGeomWidth = wInt
+        cachedGeomHeight = hInt
+        cachedGeomEditMode = editMode
         return list
     }
 
@@ -285,15 +323,19 @@ class VirtualGamepadView(context: Context) : View(context) {
             MotionEvent.ACTION_MOVE -> {
                 if (passthroughIds.isNotEmpty()) forwardPassthrough(event, -1, isDown = false)
                 if (activeTouches.size() == 0) return passthroughIds.isNotEmpty()
+                var visualChanged = false
                 for (i in 0 until event.pointerCount) {
                     val pid = event.getPointerId(i)
                     val active = activeTouches.get(pid) ?: continue
                     val geom = geoms.firstOrNull { it.spec.id == active.controlId } ?: continue
                     if (geom.spec.kind == VirtualControlKind.DPAD || geom.spec.kind == VirtualControlKind.STICK) {
                         applyControlTouchUpdate(geom, event.getX(i), event.getY(i), true)
+                        visualChanged = true
                     }
                 }
-                invalidate()
+                if (visualChanged) {
+                    invalidate()
+                }
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
@@ -502,6 +544,7 @@ class VirtualGamepadView(context: Context) : View(context) {
             if (spec.id == id) transform(spec) else spec
         }
         profile = profile.copy(virtual = profile.virtual.copy(controls = nextControls))
+        invalidateGeometryCache()
     }
 
     private fun applyControlTouchUpdate(geom: ControlGeometry, x: Float, y: Float, pressed: Boolean) {
@@ -724,12 +767,12 @@ class VirtualGamepadView(context: Context) : View(context) {
         canvas.drawPath(tmpPath, strokePaint)
 
         // Direction highlight wedges + arrows
-        val labels = arrayOf("◀", "▶", "▲", "▼")
-        val offsetsX = floatArrayOf(-r * 0.62f, r * 0.62f, 0f, 0f)
-        val offsetsY = floatArrayOf(0f, 0f, -r * 0.62f, r * 0.62f)
+        val arrowOff = r * 0.62f
+        dpadOffsetsX[0] = -arrowOff; dpadOffsetsX[1] = arrowOff; dpadOffsetsX[2] = 0f; dpadOffsetsX[3] = 0f
+        dpadOffsetsY[0] = 0f; dpadOffsetsY[1] = 0f; dpadOffsetsY[2] = -arrowOff; dpadOffsetsY[3] = arrowOff
         textPaint.textSize = (r * 0.30f).coerceIn(dp(10f), dp(18f))
-        val fm = textPaint.fontMetrics
-        val textCenterOffset = -(fm.ascent + fm.descent) * 0.5f
+        textPaint.getFontMetrics(tmpFm)
+        val textCenterOffset = -(tmpFm.ascent + tmpFm.descent) * 0.5f
 
         for (dirIdx in 0 until 4) {
             val active = dpadDirs[dirIdx]
@@ -744,7 +787,7 @@ class VirtualGamepadView(context: Context) : View(context) {
                 canvas.drawRoundRect(tmpRect, dp(4f), dp(4f), fillPaint)
             }
             textPaint.color = if (active) Color.WHITE else Color.argb((alphaInt * 0.9f).toInt(), 230, 238, 250)
-            canvas.drawText(labels[dirIdx], cx + offsetsX[dirIdx], cy + offsetsY[dirIdx] + textCenterOffset, textPaint)
+            canvas.drawText(dpadArrowLabels[dirIdx], cx + dpadOffsetsX[dirIdx], cy + dpadOffsetsY[dirIdx] + textCenterOffset, textPaint)
         }
     }
 
@@ -789,12 +832,12 @@ class VirtualGamepadView(context: Context) : View(context) {
         strokePaint.strokeWidth = dp(1.4f)
         canvas.drawCircle(kx, ky, knobR, strokePaint)
 
-        val stickLabel = GamepadBridge.displayLabel(context, geom.spec)
+        val stickLabel = resolveDisplayLabel(geom.spec)
         if (stickLabel.isNotBlank()) {
             subTextPaint.textSize = (r * 0.24f).coerceIn(dp(9f), dp(13f))
             subTextPaint.color = Color.argb((alphaInt * 0.85f).toInt(), 240, 246, 255)
-            val fm = subTextPaint.fontMetrics
-            canvas.drawText(stickLabel, kx, ky - (fm.ascent + fm.descent) * 0.5f, subTextPaint)
+            subTextPaint.getFontMetrics(tmpFm)
+            canvas.drawText(stickLabel, kx, ky - (tmpFm.ascent + tmpFm.descent) * 0.5f, subTextPaint)
         }
     }
 
@@ -829,7 +872,7 @@ class VirtualGamepadView(context: Context) : View(context) {
             canvas.drawRoundRect(tmpRect, cr, cr, strokePaint)
         }
 
-        val label = GamepadBridge.displayLabel(context, spec).ifBlank { "?" }
+        val label = resolveDisplayLabel(spec).ifBlank { "?" }
         val targetSize = if (spec.shape == VirtualButtonShape.PILL) {
             (geom.halfH * 0.76f).coerceIn(dp(7f), dp(15f))
         } else {
@@ -840,8 +883,8 @@ class VirtualGamepadView(context: Context) : View(context) {
             if (isPressed) 255 else alphaInt.coerceAtLeast(170),
             255, 255, 255
         )
-        val fm = textPaint.fontMetrics
-        canvas.drawText(label, geom.cx, geom.cy - (fm.ascent + fm.descent) * 0.5f, textPaint)
+        textPaint.getFontMetrics(tmpFm)
+        canvas.drawText(label, geom.cx, geom.cy - (tmpFm.ascent + tmpFm.descent) * 0.5f, textPaint)
     }
 }
 

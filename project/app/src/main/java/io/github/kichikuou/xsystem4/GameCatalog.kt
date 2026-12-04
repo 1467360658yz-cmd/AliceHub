@@ -10,6 +10,7 @@ import android.os.Looper
 import android.os.Process
 import android.widget.Toast
 import java.io.File
+import java.util.Locale
 
 data class GameDescriptor @JvmOverloads constructor(
     val id: String,
@@ -229,6 +230,18 @@ object GameCatalog {
             name.equals("AliceStart.ini", true) ||
             name.equals("AliceStart2.ini", true) ||
             name.equals("AliceStart.CHS", true)
+
+    private fun system4LaunchIniPriority(name: String): Int = when {
+        name.equals("AliceStart.CHS", true) -> 0
+        name.equals("AliceStart.ini", true) -> 1
+        name.equals("AliceStart2.ini", true) -> 2
+        name.equals("System40.ini", true) -> 3
+        else -> 4
+    }
+
+    internal fun findPreferredSystem4LaunchIni(fileNames: Collection<String>): String? =
+        fileNames.filter { isSystem4LaunchIni(it) }
+            .minWithOrNull(compareBy<String>({ system4LaunchIniPriority(it) }, { it.lowercase(java.util.Locale.ROOT) }))
 
     internal fun isSystem4AinFile(name: String): Boolean =
         name.endsWith(".ain", true) && !name.equals("System39.ain", true)
@@ -734,7 +747,7 @@ object GameCatalog {
             if (readSmallFile == null || isSystem3xGameFiles(fileNames)) {
                 ""
             } else {
-                val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+                val iniName = findPreferredSystem4LaunchIni(fileNames)
                 val raw = iniName?.let { runCatching { readSmallFile(it) }.getOrNull() }
                 raw?.let { runCatching { System40Ini.parse(it).gameName }.getOrNull() }
                     ?.trim()?.lowercase().orEmpty()
@@ -1393,6 +1406,14 @@ object GameCatalog {
         val children = gameDir.listFiles() ?: return null
         val files = children.filter { it.isFile }
         val fileNames = files.map { it.name }
+        val filesByLower = HashMap<String, File>(files.size * 2)
+        for (f in files) {
+            val key = f.name.lowercase(Locale.ROOT)
+            if (!filesByLower.containsKey(key)) {
+                filesByLower[key] = f
+            }
+        }
+        val smallFileCache = HashMap<String, ByteArray?>()
         val bgmFileNames = if (isSystem3xGameFiles(fileNames)) {
             children.firstOrNull { it.isDirectory && it.name.equals("bgm", true) }
                 ?.listFiles()
@@ -1406,17 +1427,24 @@ object GameCatalog {
             fileNames = fileNames,
             bgmFileNames = bgmFileNames,
             readSmallFile = { name ->
-                val f = files.firstOrNull { it.name.equals(name, true) }
-                when {
-                    f == null -> null
-                    name.equals("ADISK.DAT", true) || name.equals("BDISK.DAT", true) ||
-                        name.equals("GDISK.DAT", true) || name.equals("AGAME.DAT", true) -> readFilePrefix(f, 256)
-                    f.length() <= 256L * 1024L -> runCatching { f.readBytes() }.getOrNull()
-                    else -> null
+                val key = name.lowercase(Locale.ROOT)
+                if (smallFileCache.containsKey(key)) {
+                    smallFileCache[key]
+                } else {
+                    val f = filesByLower[key]
+                    val bytes = when {
+                        f == null -> null
+                        key == "adisk.dat" || key == "bdisk.dat" ||
+                            key == "gdisk.dat" || key == "agame.dat" -> readFilePrefix(f, 256)
+                        f.length() <= 256L * 1024L -> runCatching { f.readBytes() }.getOrNull()
+                        else -> null
+                    }
+                    smallFileCache[key] = bytes
+                    bytes
                 }
             },
             getFileSize = { name ->
-                files.firstOrNull { it.name.equals(name, true) }?.length()
+                filesByLower[name.lowercase(Locale.ROOT)]?.length()
             }
         )
     }
@@ -3821,7 +3849,7 @@ object GameCatalog {
                     it.equals("三匹がWA.ald", true) || r.equals("三匹がWA.ald", true)
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isSanbikiAlias(title)) return true
@@ -4330,7 +4358,7 @@ object GameCatalog {
                     n == "pc3特典データcg.afa"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isPascha3Alias(title)) return true
@@ -4754,7 +4782,7 @@ object GameCatalog {
                 n == "ぱすてる+.ain" || n == "ぱすてる+ga.ald" || n == "ぱすてる+ba.ald" || n == "ぱすてる+wa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isPaschaCppAlias(title)) return true
@@ -4789,7 +4817,7 @@ object GameCatalog {
                     n == "pastelcc_op.mpg" || n == "pastelcc_ed1.mpg"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isPastelChime2Alias(title)) return true
@@ -4962,7 +4990,7 @@ object GameCatalog {
                     n == "dalk外伝wa.ald" || n == "dalk外伝da.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isDalkGaidenAlias(title)) return true
@@ -4994,7 +5022,7 @@ object GameCatalog {
                     n == "ままにょにょwa.ald" || n == "mamanyodemo.alk"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isMamanyonyoAlias(title)) return true
@@ -5027,7 +5055,7 @@ object GameCatalog {
                     n == "魔女の贖罪wa.ald" || n == "魔女の贖罪wb.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isMajoNoShokuzaiAlias(title)) return true
@@ -5060,7 +5088,7 @@ object GameCatalog {
                     n == "よくばりサボテンwb.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isSabotenAlias(title)) return true
@@ -5093,7 +5121,7 @@ object GameCatalog {
                     n == "だぶる先生らいふba.ald" || n == "だぶる先生らいふwa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isDoubleSenseiAlias(title)) return true
@@ -5125,7 +5153,7 @@ object GameCatalog {
                 n == "お嬢様.ain" || n == "お嬢様ga.ald" || n == "お嬢様ba.ald" || n == "お嬢様wa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isOjousamaAlias(title)) return true
@@ -5158,7 +5186,7 @@ object GameCatalog {
                     n == "エドランゼba.ald" || n == "エドランゼwa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isEdoranzeAlias(title)) return true
@@ -5194,7 +5222,7 @@ object GameCatalog {
                     n == "ばにしゅ!ba.ald" || n == "ばにしゅ!wa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isVanishAlias(title)) return true
@@ -5227,7 +5255,7 @@ object GameCatalog {
                     n == "hoken.alm"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isHokenshitsuAlias(title)) return true
@@ -5259,7 +5287,7 @@ object GameCatalog {
                 n == "神武.ain" || n == "神武ga.ald" || n == "神武ba.ald" || n == "神武wa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isKamunagaraAlias(title)) return true
@@ -5349,7 +5377,7 @@ object GameCatalog {
                     n == "エルメイフラワーba.ald" || n == "エルメイフラワーwa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isErumeiFlowerAlias(title)) return true
@@ -5389,7 +5417,7 @@ object GameCatalog {
                     n == "まななvol${v}wb.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isMananaVolAlias(title, vol)) return true
@@ -5432,7 +5460,7 @@ object GameCatalog {
                 n == "妻たちの桜貝.ain" || n == "妻たちの桜貝ga.ald" || n == "妻たちの桜貝ba.ald" || n == "妻たちの桜貝wa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isTsumaSakuraAlias(title)) return true
@@ -5458,7 +5486,7 @@ object GameCatalog {
                 n == "まんくちゅ.ain" || n == "まんくちゅga.ald" || n == "まんくちゅba.ald" || n == "まんくちゅwa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isShamansSanctuaryAlias(title)) return true
@@ -5482,7 +5510,7 @@ object GameCatalog {
                 n == "alivez.ain" || n == "alivezga.ald" || n == "alivezba.ald" || n == "alivezwa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isAliveZAlias(title)) return true
@@ -5507,7 +5535,7 @@ object GameCatalog {
                 n == "ドールズ.ain" || n == "ドールズga.ald" || n == "ドールズba.ald" || n == "ドールズwa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isDungeonsDollsAlias(title)) return true
@@ -5532,7 +5560,7 @@ object GameCatalog {
                 n == "鈴宮刑務娼館.ain" || n == "鈴宮刑務娼館ga.ald" || n == "鈴宮刑務娼館ba.ald" || n == "鈴宮刑務娼館wa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isSuzumiyaAlias(title)) return true
@@ -5556,7 +5584,7 @@ object GameCatalog {
                 n == "しまいま.ain" || n == "しまいまga.ald" || n == "しまいまba.ald" || n == "しまいまwa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isShimaimaAlias(title)) return true
@@ -5582,7 +5610,7 @@ object GameCatalog {
                 n == "大番長外伝.ain" || n == "大番長外伝ga.ald" || n == "大番長外伝ba.ald" || n == "大番長外伝wa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isDaibanchouGaidenAlias(title)) return true
@@ -5607,7 +5635,7 @@ object GameCatalog {
                 n == "こすぷれれもん.ain" || n == "こすぷれれもんga.ald" || n == "こすぷれれもんba.ald" || n == "こすぷれれもんwa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isCosplayLemonAlias(title)) return true
@@ -5632,7 +5660,7 @@ object GameCatalog {
                 n == "ほいっぷハニー.ain" || n == "ほいっぷハニーga.ald" || n == "ほいっぷハニーba.ald" || n == "ほいっぷハニーwa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isWhipHoneyAlias(title)) return true
@@ -5656,7 +5684,7 @@ object GameCatalog {
                 n == "オニむス.ain" || n == "オニむスga.ald" || n == "オニむスba.ald" || n == "オニむスwa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isOnimusuAlias(title)) return true
@@ -5681,7 +5709,7 @@ object GameCatalog {
                 n == "ぷろgrx.ain" || n == "ぷろgrxga.ald" || n == "ぷろgrxba.ald" || n == "ぷろgrxwa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isProGrxAlias(title)) return true
@@ -5706,7 +5734,7 @@ object GameCatalog {
                 n == "でーぴーえすver_n.ain" || n == "でーぴーえすver_nga.ald" || n == "でーぴーえすver_nba.ald" || n == "でーぴーえすver_nwa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isDpsVerNAlias(title)) return true
@@ -5730,7 +5758,7 @@ object GameCatalog {
                 n == "透色.ain" || n == "透色ga.ald" || n == "透色ba.ald" || n == "透色wa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isSukiironoAlias(title)) return true
@@ -5755,7 +5783,7 @@ object GameCatalog {
                 n == "girls.ain" || n == "girlsga.ald" || n == "girlsba.ald" || n == "girlswa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isGirlsAlias(title)) return true
@@ -5780,7 +5808,7 @@ object GameCatalog {
                 n == "debut.ain" || n == "debutga.ald" || n == "debutba.ald" || n == "debutwa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isDebutAlias(title)) return true
@@ -5809,7 +5837,7 @@ object GameCatalog {
                 n == "ハルカvs.ain" || n == "ハルカvsga.ald" || n == "ハルカvsgb.ald" || n == "ハルカvsba.ald" || n == "ハルカvswa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isHarukaVsEscaAlias(title)) return true
@@ -5837,7 +5865,7 @@ object GameCatalog {
                     n == "疾風!?忍者大作戦gb.ald" || n == "疾風!?忍者大作戦ba.ald" || n == "疾風!?忍者大作戦wa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isHarukaNinjaAlias(title)) return true
@@ -5863,7 +5891,7 @@ object GameCatalog {
                     n == "眼鏡のメイと夏休みba.ald" || n == "眼鏡のメイと夏休みwa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isMeganeAlias(title)) return true
@@ -5890,7 +5918,7 @@ object GameCatalog {
                     n == "レイチェルの桜貝ba.ald" || n == "レイチェルの桜貝wa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isRachelSakuraAlias(title)) return true
@@ -5916,7 +5944,7 @@ object GameCatalog {
                     n == "砂漠のニッカba.ald" || n == "砂漠のニッカwa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isSabakuNikaAlias(title)) return true
@@ -5944,7 +5972,7 @@ object GameCatalog {
                     n == "ばにしゅ!番外ba.ald" || n == "ばにしゅ!番外wa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isVanishPalmAlias(title)) return true
@@ -5973,7 +6001,7 @@ object GameCatalog {
                     n == "bureburawa.afa" || n == "bureburaflat.afa"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isBladeBridersAlias(title)) return true
@@ -5999,7 +6027,7 @@ object GameCatalog {
                     n == "どらぺこ!aff.afa" || n == "どらぺこ!wa.ald" || n == "drapeko.ain"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isDorapekoAlias(title)) return true
@@ -6026,7 +6054,7 @@ object GameCatalog {
                     n == "ハニワ闇開発室ぷちba.ald" || n == "ハニワ闇開発室ぷちwa.ald"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isHaniwaPetitAlias(title)) return true
@@ -6053,7 +6081,7 @@ object GameCatalog {
                     n == "ももんがba.ald" || n == "momonga.inc" || n == "momonga.ain"
             }
         ) return true
-        val iniName = fileNames.firstOrNull { isSystem4LaunchIni(it) }
+        val iniName = findPreferredSystem4LaunchIni(fileNames)
         if (iniName != null && readSmallFile != null) {
             val title = runCatching { readSmallFile(iniName)?.let { System40Ini.parse(it).gameName } }.getOrNull().orEmpty()
             if (title.isNotEmpty() && isMomoiroGuardianAlias(title)) return true

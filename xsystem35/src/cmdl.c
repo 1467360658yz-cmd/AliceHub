@@ -84,7 +84,8 @@ void commandLT() {
 		return;
 	}
 	
-	status = stat(save_get_file(num - 1), &buf);
+	const char *save_path = save_get_file(num - 1);
+	status = save_path ? stat(save_path, &buf) : -1;
 	if (status) {
 		/* んなんどこにもかいてないやん！ */
 		var[0] = 0;
@@ -365,8 +366,9 @@ void commandLXX() {
 	struct tm *lc;
 
 	switch (type) {
-	case 5: // save data
-		if (num <= 0 || num > SAVE_MAXNUMBER || stat(save_get_file(num - 1), &buf)) {
+	case 5: { // save data
+		const char *save_path = (num > 0 && num <= SAVE_MAXNUMBER) ? save_get_file(num - 1) : NULL;
+		if (!save_path || stat(save_path, &buf)) {
 			sysVar[0] = 255;
 			break;
 		}
@@ -380,6 +382,7 @@ void commandLXX() {
 		var[6] = lc->tm_wday;
 		sysVar[0] = 0;
 		break;
+	}
 
 	case 0: // scenario
 	case 1: // CG

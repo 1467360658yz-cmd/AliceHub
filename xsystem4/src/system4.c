@@ -554,23 +554,21 @@ static char *get_save_path(const char *dir_name, const char *utf8_game_name_over
 	return save_dir;
 }
 
-static bool cstr_has_non_ascii(const char *s)
-{
-	if (!s)
-		return false;
-	for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-		if (*p >= 0x80)
-			return true;
-	}
-	return false;
-}
-
 static void config_init_with_utf8_codename(const char *utf8_code_name)
 {
 	bool omitted_game_name = !config.game_name;
 	config.home_dir = get_xsystem4_home();
 	if (omitted_game_name)
 		config.game_name = xstrdup(config.ain_filename);
+	bool game_name_non_ascii = false;
+	if (config.game_name) {
+		for (const unsigned char *p = (const unsigned char *)config.game_name; *p; p++) {
+			if (*p >= 0x80) {
+				game_name_non_ascii = true;
+				break;
+			}
+		}
+	}
 	if ((config.game_name && (strstr(config.game_name, "\xc0\xbc\xcb\xb9")
 				|| strstr(config.game_name, "\xb6\xe0\xc4\xc8")
 				|| strstr(config.game_name, "\xcf\xc4\xcd\xde")
@@ -592,13 +590,13 @@ static void config_init_with_utf8_codename(const char *utf8_code_name)
 				|| strstr(config.game_name, "\xbf\xa8\xc0\xad\xb1\xa3\xbb\xa4\xd0\xad\xbb\xe1")))
 			|| (config.ain_filename && strstr(config.ain_filename, "\xc6\xde\xa4\xb7\xa4\xdc\xa4\xea"))
 			|| (config.ain_filename && !strcasecmp(config.ain_filename, "Rance10.ain")
-				&& cstr_has_non_ascii(config.game_name)
+				&& game_name_non_ascii
 				&& !strstr(config.game_name, "\x83\x89\x83\x93\x83\x58"))
 			|| (config.ain_filename && !strcasecmp(config.ain_filename, "dohnadohna.ain")
-				&& cstr_has_non_ascii(config.game_name)
+				&& game_name_non_ascii
 				&& !strstr(config.game_name, "\x83\x68\x81\x5b\x83\x69"))
 			|| (config.ain_filename && !strcasecmp(config.ain_filename, "Evenicle.ain")
-				&& cstr_has_non_ascii(config.game_name)
+				&& game_name_non_ascii
 				&& !strstr(config.game_name, "\x83\x43\x83\x75\x83\x6a\x83\x4e\x83\x8b"))) {
 		sys4_set_text_gbk(true);
 	}
@@ -1434,7 +1432,7 @@ bool switch_is_applet_mode(void)
 }
 #endif
 
-static void init_mai_word_table(void)
+static void init_sjis_remap_table(void)
 {
 	sys4_reset_mai_word_table();
 	if (!config.game_dir)
@@ -1467,7 +1465,11 @@ static void init_mai_word_table(void)
 		}
 		free(uif_path);
 	}
-	if (sys4_text_is_gbk)
+}
+
+static void init_mai_word_table(void)
+{
+	if (!config.game_dir || sys4_has_mai_word_table() || sys4_text_is_gbk)
 		return;
 	char *path = gamedir_path_icase("mai/word.mai");
 	if (path && file_exists(path)) {
@@ -1705,24 +1707,30 @@ int main(int argc, char *argv[])
 
 	// NOTE: some command line options are handled here so that they
 	//       will override settings from .xsys4rc files
-	if (font_mincho)
-#ifdef ALICEHUB_IOS
+	if (font_mincho) {
+#if defined(ALICEHUB_IOS) || defined(__SWITCH__)
+		free(config.font_paths[FONT_MINCHO]);
 		config.font_paths[FONT_MINCHO] = xstrdup(font_mincho);
 #else
 		config.font_paths[FONT_MINCHO] = font_mincho;
 #endif
-	if (font_gothic)
-#ifdef ALICEHUB_IOS
+	}
+	if (font_gothic) {
+#if defined(ALICEHUB_IOS) || defined(__SWITCH__)
+		free(config.font_paths[FONT_GOTHIC]);
 		config.font_paths[FONT_GOTHIC] = xstrdup(font_gothic);
 #else
 		config.font_paths[FONT_GOTHIC] = font_gothic;
 #endif
-	if (font_fnl)
-#ifdef ALICEHUB_IOS
+	}
+	if (font_fnl) {
+#if defined(ALICEHUB_IOS) || defined(__SWITCH__)
+		free(config.fnl_path);
 		config.fnl_path = xstrdup(font_fnl);
 #else
 		config.fnl_path = font_fnl;
 #endif
+	}
 	if (joypad) {
 		if (!strcmp(joypad, "on"))
 			config.joypad = true;
@@ -1782,10 +1790,11 @@ int main(int argc, char *argv[])
 #if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 	switch_menu4_load_display(config.save_dir);
 #endif
+	init_sjis_remap_table();
 	apply_game_specific_hacks(ain);
-	parts_set_allow_mixed_display_text(config.text_encoding == TEXT_ENCODING_AUTO);
+	parts_set_allow_mixed_display_text(!sys4_has_mai_word_table() && config.text_encoding == TEXT_ENCODING_AUTO);
 	parts_set_mixed_display_text(
-		config.text_encoding == TEXT_ENCODING_AUTO && (
+		!sys4_has_mai_word_table() && config.text_encoding == TEXT_ENCODING_AUTO && (
 			game_has_mixed_gbk_sjis_text
 			|| game_maman
 			|| game_haharanman

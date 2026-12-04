@@ -521,6 +521,7 @@ static bool StoatSpriteEngine_MultiSprite_CharSpriteProperty_SetType(int type, i
 	struct multisprite *ms = multisprite_get(type, n);
 	if (!ms) return false;
 	ms->ts.face = font_type;
+	ms->ts.font_size = NULL;
 	return true;
 }
 
@@ -531,6 +532,7 @@ static bool StoatSpriteEngine_MultiSprite_CharSpriteProperty_SetSize(int type, i
 	struct multisprite *ms = multisprite_get(type, n);
 	if (!ms) return false;
 	ms->ts.size = size;
+	ms->ts.font_size = NULL;
 	return true;
 }
 

@@ -128,26 +128,84 @@ static enum s35_mod_game parse_catalog_game_id(const char *catalog_id) {
 static enum s35_mod_game detect_sco_game(const char *sco, const char *catalog_id) {
 	if (!sco)
 		return S35_GAME_NONE;
+	if (catalog_id && catalog_id[0]) {
+		if (strcmp(catalog_id, "kichikuou") == 0)
+			return S35_GAME_KICHIKUOU;
+		if (strcmp(catalog_id, "kaerunyo") == 0)
+			return S35_GAME_KAERUNYO;
+		if (str_contains_icase(catalog_id, "kaerualice"))
+			return S35_GAME_NONE;
+	}
 	if (str_contains_icase(sco, "kichiku") || strstr(sco, "鬼畜王") || strstr(sco, "\x8b\x53\x92\x7b\x89\xa4"))
 		return S35_GAME_KICHIKUOU;
-	if (str_contains_icase(sco, "kaeru") || str_contains_icase(sco, "panyo") ||
-	    strstr(sco, "ぱにょ") || strstr(sco, "\xe3\x81\xaf\xe3\x82\x9a\xe3\x81\xab\xe3\x82\x87") ||
-	    strstr(sco, "\x82\xcf\x82\xc9\x82\xe5") ||
-	    strstr(sco, "\xa4\xd1\xa4\xcb\xa4\xe7") ||
-	    strstr(sco, "かえる") || strstr(sco, "青蛙"))
+	if ((str_contains_icase(sco, "kaeru") || str_contains_icase(sco, "panyo") ||
+	     strstr(sco, "ぱにょ") || strstr(sco, "\xe3\x81\xaf\xe3\x82\x9a\xe3\x81\xab\xe3\x82\x87") ||
+	     strstr(sco, "\x82\xcf\x82\xc9\x82\xe5") ||
+	     strstr(sco, "\xa4\xd1\xa4\xcb\xa4\xe7") ||
+	     strstr(sco, "かえる") || strstr(sco, "青蛙")) &&
+	    !str_contains_icase(sco, "alice") &&
+	    !strstr(sco, "アリス") && !strstr(sco, "国にょ") &&
+	    !strstr(sco, "蛙国") && !strstr(sco, "蛙國"))
 		return S35_GAME_KAERUNYO;
 	if (str_contains_icase(sco, "doki_sa") || str_contains_icase(sco, "escalayer") || strstr(sco, "超昂"))
 		return S35_GAME_ESCALAYER;
 	if (str_contains_icase(sco, "daiaku") || strstr(sco, "大悪司") || strstr(sco, "大恶司"))
 		return S35_GAME_DAIAKUJI;
-	if (catalog_id && strcmp(catalog_id, "kichikuou") == 0)
-		return S35_GAME_KICHIKUOU;
-	if (catalog_id && strcmp(catalog_id, "kaerunyo") == 0)
-		return S35_GAME_KAERUNYO;
 	return S35_GAME_NONE;
 }
 
-static int find_var_multi(const char *sjis_name, const char *utf8_name, const char *sc_utf8_name) {
+struct s35_var_table_cache {
+	int count;
+	char **gbk_utf;
+	char **sjis_utf;
+};
+
+static void var_table_cache_init(struct s35_var_table_cache *tc) {
+	memset(tc, 0, sizeof(*tc));
+	if (!nact || nact->ain.varnum <= 0 || !nact->ain.var)
+		return;
+	int n = nact->ain.varnum;
+	tc->count = n;
+	tc->gbk_utf = calloc((size_t)n, sizeof(char *));
+	tc->sjis_utf = calloc((size_t)n, sizeof(char *));
+	if (!tc->gbk_utf || !tc->sjis_utf) {
+		free(tc->gbk_utf);
+		free(tc->sjis_utf);
+		memset(tc, 0, sizeof(*tc));
+		return;
+	}
+	for (int i = 0; i < n; i++) {
+		const char *raw = v_name(i);
+		if (!raw || !raw[0])
+			continue;
+		bool non_ascii = false;
+		for (const unsigned char *p = (const unsigned char *)raw; *p; p++) {
+			if (*p >= 0x80) {
+				non_ascii = true;
+				break;
+			}
+		}
+		if (!non_ascii)
+			continue;
+		tc->gbk_utf[i] = (char *)gbk2utf((const uint8_t *)raw);
+		tc->sjis_utf[i] = (char *)sjis2utf((const uint8_t *)raw);
+	}
+}
+
+static void var_table_cache_free(struct s35_var_table_cache *tc) {
+	if (!tc)
+		return;
+	for (int i = 0; i < tc->count; i++) {
+		free(tc->gbk_utf ? tc->gbk_utf[i] : NULL);
+		free(tc->sjis_utf ? tc->sjis_utf[i] : NULL);
+	}
+	free(tc->gbk_utf);
+	free(tc->sjis_utf);
+	memset(tc, 0, sizeof(*tc));
+}
+
+static int find_var_multi_cached(const struct s35_var_table_cache *tc,
+		const char *sjis_name, const char *utf8_name, const char *sc_utf8_name) {
 	if (!nact || nact->ain.varnum <= 0 || !nact->ain.var)
 		return -1;
 	uint8_t *gbk_name = utf8_name ? utf2gbk((const uint8_t *)utf8_name) : NULL;
@@ -171,32 +229,45 @@ static int find_var_multi(const char *sjis_name, const char *utf8_name, const ch
 	if (found >= 0 || (!utf8_name && !sc_utf8_name))
 		return found;
 	/* Fallback for GBK or CHS.TBL-remapped Shift-JIS VARI tables */
-	for (int i = 0; i < nact->ain.varnum; i++) {
-		const char *n = v_name(i);
-		if (!n)
-			continue;
-		uint8_t *u = gbk2utf((const uint8_t *)n);
-		if (u) {
-			bool eq = (utf8_name && strcmp((const char *)u, utf8_name) == 0) ||
-				(sc_utf8_name && strcmp((const char *)u, sc_utf8_name) == 0);
-			free(u);
-			if (eq)
+	int n = tc && tc->count == nact->ain.varnum ? tc->count : nact->ain.varnum;
+	for (int i = 0; i < n; i++) {
+		if (tc && tc->gbk_utf && tc->sjis_utf) {
+			const char *u = tc->gbk_utf[i];
+			if (u && ((utf8_name && strcmp(u, utf8_name) == 0) ||
+				(sc_utf8_name && strcmp(u, sc_utf8_name) == 0)))
 				return i;
-		}
-		uint8_t *su = sjis2utf((const uint8_t *)n);
-		if (su) {
-			bool eq = (utf8_name && strcmp((const char *)su, utf8_name) == 0) ||
-				(sc_utf8_name && strcmp((const char *)su, sc_utf8_name) == 0);
-			free(su);
-			if (eq)
+			const char *su = tc->sjis_utf[i];
+			if (su && ((utf8_name && strcmp(su, utf8_name) == 0) ||
+				(sc_utf8_name && strcmp(su, sc_utf8_name) == 0)))
 				return i;
+		} else {
+			const char *raw = v_name(i);
+			if (!raw)
+				continue;
+			uint8_t *u = gbk2utf((const uint8_t *)raw);
+			if (u) {
+				bool eq = (utf8_name && strcmp((const char *)u, utf8_name) == 0) ||
+					(sc_utf8_name && strcmp((const char *)u, sc_utf8_name) == 0);
+				free(u);
+				if (eq)
+					return i;
+			}
+			uint8_t *su = sjis2utf((const uint8_t *)raw);
+			if (su) {
+				bool eq = (utf8_name && strcmp((const char *)su, utf8_name) == 0) ||
+					(sc_utf8_name && strcmp((const char *)su, sc_utf8_name) == 0);
+				free(su);
+				if (eq)
+					return i;
+			}
 		}
 	}
 	return -1;
 }
 
-static int find_var_names(const char *sjis_name, const char *utf8_name) {
-	return find_var_multi(sjis_name, utf8_name, NULL);
+static int find_var_names_cached(const struct s35_var_table_cache *tc,
+		const char *sjis_name, const char *utf8_name) {
+	return find_var_multi_cached(tc, sjis_name, utf8_name, NULL);
 }
 
 static void reset_cache_indices_locked(void) {
@@ -297,124 +368,123 @@ static void refresh_escalayer_cache_locked(void) {
 	esc_cache.sco_fname = sco0;
 
 	if (nact->ain.varnum > 0 && nact->ain.var) {
-		/* 1. Escalayer */
-		esc_cache.hp = find_var_names("\x81\x99\x82\x67\x82\x6f", "☆ＨＰ");
-		esc_cache.hp_max = find_var_names("\x81\x99\x82\x67\x82\x6f\x82\x6c\x82\x60\x82\x77", "☆ＨＰＭＡＸ");
-		esc_cache.hp_max_cap = find_var_names("\x81\x99\x82\x67\x82\x6f\x82\x6c\x82\x60\x82\x77\x8d\xc5\x91\xe5\x92\x6c", "☆ＨＰＭＡＸ最大値");
-		esc_cache.atk = find_var_multi("\x81\x99\x8d\x55\x8c\x82\x97\xcd", "☆攻撃力", "☆攻击力");
-		esc_cache.def = find_var_names("\x81\x99\x96\x68\x8c\xe4\x97\xcd", "☆防御力");
-		esc_cache.rsp = find_var_multi("\x81\x99\x94\xbd\x89\x9e\x97\xcd", "☆反応力", "☆反应力");
-		esc_cache.atk_cap = find_var_multi("\x81\x99\x8d\x55\x8c\x82\x97\xcd\x8d\xc5\x91\xe5\x92\x6c", "☆攻撃力最大値", "☆攻击力最大值");
-		esc_cache.def_cap = find_var_multi("\x81\x99\x96\x68\x8c\xe4\x97\xcd\x8d\xc5\x91\xe5\x92\x6c", "☆防御力最大値", "☆防御力最大值");
-		esc_cache.rsp_cap = find_var_multi("\x81\x99\x94\xbd\x89\x9e\x97\xcd\x8d\xc5\x91\xe5\x92\x6c", "☆反応力最大値", "☆反应力最大值");
-		esc_cache.base_atk = find_var_multi("\x81\x88\x92\xca\x8f\xed\x8d\x55\x8c\x82\x97\xcd", "∴通常攻撃力", "∴通常攻击力");
-		esc_cache.base_def = find_var_names("\x81\x88\x92\xca\x8f\xed\x96\x68\x8c\xe4\x97\xcd", "∴通常防御力");
-		esc_cache.base_rsp = find_var_multi("\x81\x88\x92\xca\x8f\xed\x94\xbd\x89\x9e\x97\xcd", "∴通常反応力", "∴通常反应力");
-		esc_cache.libido = find_var_names("\x81\x99\x83\x8a\x83\x72\x83\x68\x81\x5b", "☆リビドー");
-		esc_cache.libido_max = find_var_names("\x81\x99\x83\x8a\x83\x72\x83\x68\x81\x5b\x82\x6c\x82\x60\x82\x77", "☆リビドーＭＡＸ");
-		esc_cache.d2 = find_var_names("\x81\x99\x82\x63\x82\x51", "☆Ｄ２");
-		esc_cache.d2_max = find_var_multi("\x81\x99\x82\x63\x82\x51\x8d\xc5\x91\xe5\x92\x6c", "☆Ｄ２最大値", "☆Ｄ２最大值");
-		esc_cache.love = find_var_multi("\x81\x99\x88\xa4\x8f\xee", "☆愛情", "☆爱情");
-		esc_cache.love_cap = find_var_multi("\x81\x99\x88\xa4\x8f\xee\x8d\xc5\x91\xe5\x92\x6c", "☆愛情最大値", "☆爱情最大值");
-		esc_cache.training = find_var_multi("\x81\x99\x92\xb2\x8b\xb3", "☆調教", "☆调教");
-		esc_cache.training_cap = find_var_multi("\x81\x99\x92\xb2\x8b\xb3\x8d\xc5\x91\xe5\x92\x6c", "☆調教最大値", "☆调教最大值");
-		esc_cache.peace = find_var_names("\x81\x99\x83\x73\x81\x5b\x83\x58", "☆ピース");
-		esc_cache.enemy_hp = find_var_multi("\x81\x99\x93\x47\x81\x5e\x8c\xbb\x91\xcc\x97\xcd", "☆敵／現体力", "☆敌／现体力");
-		esc_cache.enemy_hp_max = find_var_multi("\x81\x99\x93\x47\x81\x5e\x91\x8d\x91\xcc\x97\xcd", "☆敵／総体力", "☆敌／总体力");
-		esc_cache.enemy_sel = find_var_multi("\x81\x88\x91\x49\x91\xf0\x82\xb3\x82\xea\x82\xbd\x93\x47\x94\xd4\x8d\x86", "∴選択された敵番号", "∴选择的敌番号");
-		esc_cache.clear_count = find_var_names("\x81\xa6\x83\x4e\x83\x8a\x83\x41\x89\xf1\x90\x94", "※クリア回数");
-		esc_cache.easy_menu = find_var_names("\x81\xa6\x83\x43\x81\x5b\x83\x57\x81\x5b\x83\x81\x83\x6a\x83\x85\x81\x5b", "※イージーメニュー");
-		esc_cache.easy_menu2 = find_var_names("\x81\xa6\x83\x43\x81\x5b\x83\x57\x81\x5b\x83\x81\x83\x6a\x83\x85\x81\x5b\x82\x51", "※イージーメニュー２");
-		esc_cache.hard_menu = find_var_names("\x81\xa6\x83\x6e\x81\x5b\x83\x68\x83\x81\x83\x6a\x83\x85\x81\x5b", "※ハードメニュー");
-		esc_cache.ed_flags = find_var_names("\x81\xa6\x82\x64\x82\x63", "※ＥＤ");
-		esc_cache.hissatsu_flags = find_var_multi("\x81\xa6\x95\x4b\x8e\x45\x8b\x5a", "※必殺技", "※必杀技");
-		esc_cache.cg_seen = find_var_names("\x81\xa6\x82\x62\x82\x66\x8c\xa9\x82\xbd", "※ＣＧ見た");
+		struct s35_var_table_cache tc;
+		var_table_cache_init(&tc);
+
+		/* 1. Escalayer (probe 3 signature vars before full table) */
+		esc_cache.hp = find_var_names_cached(&tc, "\x81\x99\x82\x67\x82\x6f", "☆ＨＰ");
+		esc_cache.libido = esc_cache.hp >= 0 ? find_var_names_cached(&tc, "\x81\x99\x83\x8a\x83\x72\x83\x68\x81\x5b", "☆リビドー") : -1;
+		esc_cache.d2 = esc_cache.libido >= 0 ? find_var_names_cached(&tc, "\x81\x99\x82\x63\x82\x51", "☆Ｄ２") : -1;
 		if (esc_cache.hp >= 0 && esc_cache.libido >= 0 && esc_cache.d2 >= 0) {
+			esc_cache.hp_max = find_var_names_cached(&tc, "\x81\x99\x82\x67\x82\x6f\x82\x6c\x82\x60\x82\x77", "☆ＨＰＭＡＸ");
+			esc_cache.hp_max_cap = find_var_names_cached(&tc, "\x81\x99\x82\x67\x82\x6f\x82\x6c\x82\x60\x82\x77\x8d\xc5\x91\xe5\x92\x6c", "☆ＨＰＭＡＸ最大値");
+			esc_cache.atk = find_var_multi_cached(&tc, "\x81\x99\x8d\x55\x8c\x82\x97\xcd", "☆攻撃力", "☆攻击力");
+			esc_cache.def = find_var_names_cached(&tc, "\x81\x99\x96\x68\x8c\xe4\x97\xcd", "☆防御力");
+			esc_cache.rsp = find_var_multi_cached(&tc, "\x81\x99\x94\xbd\x89\x9e\x97\xcd", "☆反応力", "☆反应力");
+			esc_cache.atk_cap = find_var_multi_cached(&tc, "\x81\x99\x8d\x55\x8c\x82\x97\xcd\x8d\xc5\x91\xe5\x92\x6c", "☆攻撃力最大値", "☆攻击力最大值");
+			esc_cache.def_cap = find_var_multi_cached(&tc, "\x81\x99\x96\x68\x8c\xe4\x97\xcd\x8d\xc5\x91\xe5\x92\x6c", "☆防御力最大値", "☆防御力最大值");
+			esc_cache.rsp_cap = find_var_multi_cached(&tc, "\x81\x99\x94\xbd\x89\x9e\x97\xcd\x8d\xc5\x91\xe5\x92\x6c", "☆反応力最大値", "☆反应力最大值");
+			esc_cache.base_atk = find_var_multi_cached(&tc, "\x81\x88\x92\xca\x8f\xed\x8d\x55\x8c\x82\x97\xcd", "∴通常攻撃力", "∴通常攻击力");
+			esc_cache.base_def = find_var_names_cached(&tc, "\x81\x88\x92\xca\x8f\xed\x96\x68\x8c\xe4\x97\xcd", "∴通常防御力");
+			esc_cache.base_rsp = find_var_multi_cached(&tc, "\x81\x88\x92\xca\x8f\xed\x94\xbd\x89\x9e\x97\xcd", "∴通常反応力", "∴通常反应力");
+			esc_cache.libido_max = find_var_names_cached(&tc, "\x81\x99\x83\x8a\x83\x72\x83\x68\x81\x5b\x82\x6c\x82\x60\x82\x77", "☆リビドーＭＡＸ");
+			esc_cache.d2_max = find_var_multi_cached(&tc, "\x81\x99\x82\x63\x82\x51\x8d\xc5\x91\xe5\x92\x6c", "☆Ｄ２最大値", "☆Ｄ２最大值");
+			esc_cache.love = find_var_multi_cached(&tc, "\x81\x99\x88\xa4\x8f\xee", "☆愛情", "☆爱情");
+			esc_cache.love_cap = find_var_multi_cached(&tc, "\x81\x99\x88\xa4\x8f\xee\x8d\xc5\x91\xe5\x92\x6c", "☆愛情最大値", "☆爱情最大值");
+			esc_cache.training = find_var_multi_cached(&tc, "\x81\x99\x92\xb2\x8b\xb3", "☆調教", "☆调教");
+			esc_cache.training_cap = find_var_multi_cached(&tc, "\x81\x99\x92\xb2\x8b\xb3\x8d\xc5\x91\xe5\x92\x6c", "☆調教最大値", "☆调教最大值");
+			esc_cache.peace = find_var_names_cached(&tc, "\x81\x99\x83\x73\x81\x5b\x83\x58", "☆ピース");
+			esc_cache.enemy_hp = find_var_multi_cached(&tc, "\x81\x99\x93\x47\x81\x5e\x8c\xbb\x91\xcc\x97\xcd", "☆敵／現体力", "☆敌／现体力");
+			esc_cache.enemy_hp_max = find_var_multi_cached(&tc, "\x81\x99\x93\x47\x81\x5e\x91\x8d\x91\xcc\x97\xcd", "☆敵／総体力", "☆敌／总体力");
+			esc_cache.enemy_sel = find_var_multi_cached(&tc, "\x81\x88\x91\x49\x91\xf0\x82\xb3\x82\xea\x82\xbd\x93\x47\x94\xd4\x8d\x86", "∴選択された敵番号", "∴选择的敌番号");
+			esc_cache.clear_count = find_var_names_cached(&tc, "\x81\xa6\x83\x4e\x83\x8a\x83\x41\x89\xf1\x90\x94", "※クリア回数");
+			esc_cache.easy_menu = find_var_names_cached(&tc, "\x81\xa6\x83\x43\x81\x5b\x83\x57\x81\x5b\x83\x81\x83\x6a\x83\x85\x81\x5b", "※イージーメニュー");
+			esc_cache.easy_menu2 = find_var_names_cached(&tc, "\x81\xa6\x83\x43\x81\x5b\x83\x57\x81\x5b\x83\x81\x83\x6a\x83\x85\x81\x5b\x82\x51", "※イージーメニュー２");
+			esc_cache.hard_menu = find_var_names_cached(&tc, "\x81\xa6\x83\x6e\x81\x5b\x83\x68\x83\x81\x83\x6a\x83\x85\x81\x5b", "※ハードメニュー");
+			esc_cache.ed_flags = find_var_names_cached(&tc, "\x81\xa6\x82\x64\x82\x63", "※ＥＤ");
+			esc_cache.hissatsu_flags = find_var_multi_cached(&tc, "\x81\xa6\x95\x4b\x8e\x45\x8b\x5a", "※必殺技", "※必杀技");
+			esc_cache.cg_seen = find_var_names_cached(&tc, "\x81\xa6\x82\x62\x82\x66\x8c\xa9\x82\xbd", "※ＣＧ見た");
 			esc_cache.game = S35_GAME_ESCALAYER;
+			size_t recall_utf8_len = strlen("※回想／");
 			for (int i = 0; i < nact->ain.varnum && esc_cache.recall_count < 16; i++) {
 				const char *n = v_name(i);
 				if (!n) continue;
 				bool is_recall = strncmp(n, "\x81\xa6\x89\xf1\x91\x7a\x81\x5e", 8) == 0 ||
-					strncmp(n, "※回想／", strlen("※回想／")) == 0;
-				if (!is_recall) {
-					uint8_t *u = gbk2utf((const uint8_t *)n);
-					if (u) {
-						is_recall = strncmp((const char *)u, "※回想／", strlen("※回想／")) == 0;
-						free(u);
-					}
-				}
-				if (!is_recall) {
-					uint8_t *su = sjis2utf((const uint8_t *)n);
-					if (su) {
-						is_recall = strncmp((const char *)su, "※回想／", strlen("※回想／")) == 0;
-						free(su);
-					}
-				}
+					strncmp(n, "※回想／", recall_utf8_len) == 0;
+				if (!is_recall && tc.gbk_utf && tc.gbk_utf[i])
+					is_recall = strncmp(tc.gbk_utf[i], "※回想／", recall_utf8_len) == 0;
+				if (!is_recall && tc.sjis_utf && tc.sjis_utf[i])
+					is_recall = strncmp(tc.sjis_utf[i], "※回想／", recall_utf8_len) == 0;
 				if (is_recall)
 					esc_cache.recall_vars[esc_cache.recall_count++] = i;
 			}
 			if (nact->ain.varnum >= 575)
 				esc_apply_fixed_indices_locked();
+			var_table_cache_free(&tc);
 			goto done;
 		}
 
-		/* 2. Daiakuji */
-		esc_cache.da_gold = find_var_names("GOLD", "GOLD");
-		esc_cache.da_debt = find_var_names("\x81\x99\x8e\xd8\x8b\xe0", "☆借金");
-		esc_cache.da_debt_monthly = find_var_names("\x81\x99\x8c\x8e\x95\xa5\x82\xa2", "☆月払い");
-		esc_cache.da_subsidy = find_var_multi("\x81\x99\x95\xe2\x8f\x95\x8b\xe0", "☆補助金", "☆补助金");
-		esc_cache.da_hp = find_var_names("B\x91\xcc\x97\xcd", "B体力");
-		esc_cache.da_hp_max = find_var_names("B\x8d\xc5\x91\xe5\x91\xcc\x97\xcd", "B最大体力");
-		esc_cache.da_loyalty = find_var_multi("B\x92\x89\x90\xbd\x90\x53", "B忠誠心", "B忠诚心");
-		esc_cache.da_unit_ctrl = find_var_multi("B\x90\xa7\x8c\xe4", "B制御", "B控制");
-		esc_cache.da_unit_cnt = find_var_names("G\x95\x94\x89\xba\x90\x94", "G部下数");
-		esc_cache.da_unit_max = find_var_names("G\x95\x94\x89\xba\x8d\xc5\x91\xe5\x90\x94", "G部下最大数");
-		esc_cache.da_security = find_var_names("R\x8e\xa1\x88\xc0\x83\x8c\x83\x78\x83\x8b", "R治安レベル");
-		esc_cache.da_popular = find_var_names("\x81\x99\x83\x4d\x83\x83\x83\x8b\x83\x6f\x81\x5b\x83\x4b\x81\x5b\x90\x6c\x8b\x43", "☆ギャルバーガー人気");
-		esc_cache.da_item_equip = find_var_multi("I\x91\x95\x94\xf5", "I装備", "I装备");
-		esc_cache.da_sit = find_var_names("SIT", "SIT");
+		/* 2. Daiakuji (probe 3 signature vars first) */
+		esc_cache.da_gold = find_var_names_cached(&tc, "GOLD", "GOLD");
+		esc_cache.da_debt = esc_cache.da_gold >= 0 ? find_var_names_cached(&tc, "\x81\x99\x8e\xd8\x8b\xe0", "☆借金") : -1;
+		esc_cache.da_hp = esc_cache.da_debt >= 0 ? find_var_names_cached(&tc, "B\x91\xcc\x97\xcd", "B体力") : -1;
 		if (esc_cache.da_gold >= 0 && esc_cache.da_debt >= 0 && esc_cache.da_hp >= 0) {
+			esc_cache.da_debt_monthly = find_var_names_cached(&tc, "\x81\x99\x8c\x8e\x95\xa5\x82\xa2", "☆月払い");
+			esc_cache.da_subsidy = find_var_multi_cached(&tc, "\x81\x99\x95\xe2\x8f\x95\x8b\xe0", "☆補助金", "☆补助金");
+			esc_cache.da_hp_max = find_var_names_cached(&tc, "B\x8d\xc5\x91\xe5\x91\xcc\x97\xcd", "B最大体力");
+			esc_cache.da_loyalty = find_var_multi_cached(&tc, "B\x92\x89\x90\xbd\x90\x53", "B忠誠心", "B忠诚心");
+			esc_cache.da_unit_ctrl = find_var_multi_cached(&tc, "B\x90\xa7\x8c\xe4", "B制御", "B控制");
+			esc_cache.da_unit_cnt = find_var_names_cached(&tc, "G\x95\x94\x89\xba\x90\x94", "G部下数");
+			esc_cache.da_unit_max = find_var_names_cached(&tc, "G\x95\x94\x89\xba\x8d\xc5\x91\xe5\x90\x94", "G部下最大数");
+			esc_cache.da_security = find_var_names_cached(&tc, "R\x8e\xa1\x88\xc0\x83\x8c\x83\x78\x83\x8b", "R治安レベル");
+			esc_cache.da_popular = find_var_names_cached(&tc, "\x81\x99\x83\x4d\x83\x83\x83\x8b\x83\x6f\x81\x5b\x83\x4b\x81\x5b\x90\x6c\x8b\x43", "☆ギャルバーガー人気");
+			esc_cache.da_item_equip = find_var_multi_cached(&tc, "I\x91\x95\x94\xf5", "I装備", "I装备");
+			esc_cache.da_sit = find_var_names_cached(&tc, "SIT", "SIT");
 			esc_cache.game = S35_GAME_DAIAKUJI;
 			if (nact->ain.varnum >= 447)
 				da_apply_fixed_indices_locked();
+			var_table_cache_free(&tc);
 			goto done;
 		}
 
-		/* 3. Rance 5D */
-		esc_cache.r5d_cur_hp = find_var_multi("\x81\x99\x8c\xbb\x91\xcc\x97\xcd", "☆現体力", "☆现体力");
-		esc_cache.r5d_hp0 = find_var_names("\x81\x99\x91\xcc\x97\xcd\x82\x4f", "☆体力０");
-		esc_cache.r5d_atk0 = find_var_multi("\x81\x99\x8d\x55\x8c\x82\x97\xcd\x82\x4f", "☆攻撃力０", "☆攻击力０");
-		esc_cache.r5d_def0 = find_var_names("\x81\x99\x96\x68\x8c\xe4\x97\xcd\x82\x4f", "☆防御力０");
-		esc_cache.r5d_mag0 = find_var_names("\x81\x99\x96\x82\x96\x40\x97\xcd\x82\x4f", "☆魔法力０");
-		esc_cache.r5d_res0 = find_var_names("\x81\x99\x96\x82\x92\xef\x97\xcd\x82\x4f", "☆魔抵力０");
-		esc_cache.r5d_eva0 = find_var_names("\x81\x99\x89\xf1\x94\xf0\x97\xcd\x82\x4f", "☆回避力０");
-		esc_cache.r5d_actions = find_var_multi("\x81\x99\x96\xc0\x8b\x7b\x8d\x73\x93\xae\x89\xf1\x90\x94", "☆迷宮行動回数", "☆迷宫行动回数");
-		esc_cache.r5d_goldbar = find_var_multi("\x81\x99\x82\x6a\x8b\xe0\x89\xf2", "☆Ｋ金塊", "☆Ｋ金块");
-		esc_cache.r5d_exporb = find_var_multi("\x81\x99\x82\x6a\x92\xb4\x8c\x6f\x8c\xb1\x8b\xca", "☆Ｋ超経験玉", "☆Ｋ超经验玉");
-		esc_cache.r5d_durability = find_var_multi("\x81\x99\x8e\x9d\x82\xbf\x95\xa8\x81\x5e\x91\xcf\x8b\x76\x93\x78", "☆持ち物／耐久度", "☆持有物／耐久度");
-		esc_cache.r5d_love_vars[0] = find_var_multi("\x81\x99\x8a\x43\x91\xdb\x8e\x71\x81\x5e\x88\xa4\x82\x6f", "☆海苔子／愛Ｐ", "☆海苔子／爱Ｐ");
-		esc_cache.r5d_love_vars[1] = find_var_multi("\x81\x99\x82\xa0\x82\xc4\x82\xc8\x81\x5e\x88\xa4\x82\x6f", "☆あてな／愛Ｐ", "☆あてな／爱Ｐ");
-		esc_cache.r5d_love_vars[2] = find_var_multi("\x81\x99\x83\x8a\x83\x59\x83\x69\x81\x5e\x88\xa4\x82\x6f", "☆リズナ／愛Ｐ", "☆リズナ／爱Ｐ");
-		esc_cache.r5d_love_vars[3] = find_var_multi("\x81\x99\x83\x52\x83\x70\x83\x93\x83\x68\x83\x93\x81\x5e\x88\xa4\x82\x6f", "☆コパンドン／愛Ｐ", "☆コパンドン／爱Ｐ");
+		/* 3. Rance 5D (probe 3 signature vars first) */
+		esc_cache.r5d_cur_hp = find_var_multi_cached(&tc, "\x81\x99\x8c\xbb\x91\xcc\x97\xcd", "☆現体力", "☆现体力");
+		esc_cache.r5d_actions = esc_cache.r5d_cur_hp >= 0 ? find_var_multi_cached(&tc, "\x81\x99\x96\xc0\x8b\x7b\x8d\x73\x93\xae\x89\xf1\x90\x94", "☆迷宮行動回数", "☆迷宫行动回数") : -1;
+		esc_cache.r5d_goldbar = esc_cache.r5d_actions >= 0 ? find_var_multi_cached(&tc, "\x81\x99\x82\x6a\x8b\xe0\x89\xf2", "☆Ｋ金塊", "☆Ｋ金块") : -1;
 		if (esc_cache.r5d_cur_hp >= 0 && esc_cache.r5d_actions >= 0 && esc_cache.r5d_goldbar >= 0) {
+			esc_cache.r5d_hp0 = find_var_names_cached(&tc, "\x81\x99\x91\xcc\x97\xcd\x82\x4f", "☆体力０");
+			esc_cache.r5d_atk0 = find_var_multi_cached(&tc, "\x81\x99\x8d\x55\x8c\x82\x97\xcd\x82\x4f", "☆攻撃力０", "☆攻击力０");
+			esc_cache.r5d_def0 = find_var_names_cached(&tc, "\x81\x99\x96\x68\x8c\xe4\x97\xcd\x82\x4f", "☆防御力０");
+			esc_cache.r5d_mag0 = find_var_names_cached(&tc, "\x81\x99\x96\x82\x96\x40\x97\xcd\x82\x4f", "☆魔法力０");
+			esc_cache.r5d_res0 = find_var_names_cached(&tc, "\x81\x99\x96\x82\x92\xef\x97\xcd\x82\x4f", "☆魔抵力０");
+			esc_cache.r5d_eva0 = find_var_names_cached(&tc, "\x81\x99\x89\xf1\x94\xf0\x97\xcd\x82\x4f", "☆回避力０");
+			esc_cache.r5d_exporb = find_var_multi_cached(&tc, "\x81\x99\x82\x6a\x92\xb4\x8c\x6f\x8c\xb1\x8b\xca", "☆Ｋ超経験玉", "☆Ｋ超经验玉");
+			esc_cache.r5d_durability = find_var_multi_cached(&tc, "\x81\x99\x8e\x9d\x82\xbf\x95\xa8\x81\x5e\x91\xcf\x8b\x76\x93\x78", "☆持ち物／耐久度", "☆持有物／耐久度");
+			esc_cache.r5d_love_vars[0] = find_var_multi_cached(&tc, "\x81\x99\x8a\x43\x91\xdb\x8e\x71\x81\x5e\x88\xa4\x82\x6f", "☆海苔子／愛Ｐ", "☆海苔子／爱Ｐ");
+			esc_cache.r5d_love_vars[1] = find_var_multi_cached(&tc, "\x81\x99\x82\xa0\x82\xc4\x82\xc8\x81\x5e\x88\xa4\x82\x6f", "☆あてな／愛Ｐ", "☆あてな／爱Ｐ");
+			esc_cache.r5d_love_vars[2] = find_var_multi_cached(&tc, "\x81\x99\x83\x8a\x83\x59\x83\x69\x81\x5e\x88\xa4\x82\x6f", "☆リズナ／愛Ｐ", "☆リズナ／爱Ｐ");
+			esc_cache.r5d_love_vars[3] = find_var_multi_cached(&tc, "\x81\x99\x83\x52\x83\x70\x83\x93\x83\x68\x83\x93\x81\x5e\x88\xa4\x82\x6f", "☆コパンドン／愛Ｐ", "☆コパンドン／爱Ｐ");
 			esc_cache.game = S35_GAME_RANCE5D;
+			var_table_cache_free(&tc);
 			goto done;
 		}
 
-		/* 4. Tsumamigui 1 */
-		esc_cache.tm1_stamina = find_var_names("\x91\xcf\x8b\x76\x97\xcd", "耐久力");
-		esc_cache.tm1_kanae = find_var_names("\x8d\x81\x95\x63\x83\x8c\x83\x78\x83\x8b", "香苗レベル");
-		esc_cache.tm1_chiho = find_var_multi("\x90\xe7\x95\xe4\x83\x8c\x83\x78\x83\x8b", "千穂レベル", "千穗レベル");
-		esc_cache.tm1_aibu = find_var_multi("\x88\xa4\x95\x8f\x83\x8c\x83\x78\x83\x8b", "愛撫レベル", "爱抚レベル");
-		esc_cache.tm1_paizuri = find_var_names("\x83\x70\x83\x43\x83\x59\x83\x8a\x83\x8c\x83\x78\x83\x8b", "パイズリレベル");
-		esc_cache.tm1_fera = find_var_names("\x83\x74\x83\x46\x83\x89\x83\x8c\x83\x78\x83\x8b", "フェラレベル");
-		esc_cache.tm1_honban = find_var_names("\x96\x7b\x94\xd4\x83\x8c\x83\x78\x83\x8b", "本番レベル");
-		esc_cache.tm1_lv = find_var_names("\x83\x8c\x83\x78\x83\x8b", "レベル");
-		esc_cache.tm1_exp = find_var_names("EXP", "EXP");
+		/* 4. Tsumamigui 1 (probe 3 signature vars first) */
+		esc_cache.tm1_stamina = find_var_names_cached(&tc, "\x91\xcf\x8b\x76\x97\xcd", "耐久力");
+		esc_cache.tm1_kanae = esc_cache.tm1_stamina >= 0 ? find_var_names_cached(&tc, "\x8d\x81\x95\x63\x83\x8c\x83\x78\x83\x8b", "香苗レベル") : -1;
+		esc_cache.tm1_chiho = esc_cache.tm1_kanae >= 0 ? find_var_multi_cached(&tc, "\x90\xe7\x95\xe4\x83\x8c\x83\x78\x83\x8b", "千穂レベル", "千穗レベル") : -1;
 		if (esc_cache.tm1_stamina >= 0 && esc_cache.tm1_kanae >= 0 && esc_cache.tm1_chiho >= 0) {
+			esc_cache.tm1_aibu = find_var_multi_cached(&tc, "\x88\xa4\x95\x8f\x83\x8c\x83\x78\x83\x8b", "愛撫レベル", "爱抚レベル");
+			esc_cache.tm1_paizuri = find_var_names_cached(&tc, "\x83\x70\x83\x43\x83\x59\x83\x8a\x83\x8c\x83\x78\x83\x8b", "パイズリレベル");
+			esc_cache.tm1_fera = find_var_names_cached(&tc, "\x83\x74\x83\x46\x83\x89\x83\x8c\x83\x78\x83\x8b", "フェラレベル");
+			esc_cache.tm1_honban = find_var_names_cached(&tc, "\x96\x7b\x94\xd4\x83\x8c\x83\x78\x83\x8b", "本番レベル");
+			esc_cache.tm1_lv = find_var_names_cached(&tc, "\x83\x8c\x83\x78\x83\x8b", "レベル");
+			esc_cache.tm1_exp = find_var_names_cached(&tc, "EXP", "EXP");
 			esc_cache.game = S35_GAME_TSUMAMIGUI;
+			var_table_cache_free(&tc);
 			goto done;
 		}
+		var_table_cache_free(&tc);
 	}
 
 	/* 5. SCO filename or verified fixed-layout catalog hint fallback
@@ -1105,6 +1175,8 @@ static void apply_escalayer_locks_sdl_thread(int locks) {
 	pthread_mutex_unlock(&esc_cache_lock);
 }
 
+static bool s_none_state_published = false;
+
 static void update_live_state_sdl_thread(int locks, bool force) {
 	uint32_t now = SDL_GetTicks();
 	pthread_mutex_lock(&live_state_lock);
@@ -1119,10 +1191,14 @@ static void update_live_state_sdl_thread(int locks, bool force) {
 	pthread_mutex_lock(&esc_cache_lock);
 	refresh_escalayer_cache_locked();
 	if (esc_cache.game == S35_GAME_NONE) {
+		bool need_pub = !s_none_state_published || force;
+		s_none_state_published = true;
 		pthread_mutex_unlock(&esc_cache_lock);
-		publish_live_state_json(strdup("{\"game\":\"system3\",\"ready\":true}"));
+		if (need_pub)
+			publish_live_state_json(strdup("{\"game\":\"system3\",\"ready\":true}"));
 		return;
 	}
+	s_none_state_published = false;
 
 	cJSON *root = cJSON_CreateObject();
 	cJSON_AddStringToObject(root, "game", game_id_str(esc_cache.game));
@@ -1265,6 +1341,7 @@ void escalayer_modifier_reset(bool active)
 {
 	pthread_mutex_lock(&esc_cache_lock);
 	reset_cache_indices_locked();
+	s_none_state_published = false;
 	pthread_mutex_unlock(&esc_cache_lock);
 	pthread_mutex_lock(&live_state_lock);
 	published = false;

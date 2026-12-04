@@ -30,6 +30,7 @@
 #include "list.h"
 #include "input.h"
 #include "sact.h"
+#include "nact.h"
 #include "sprite.h"
 #include "randMT.h"
 
@@ -50,7 +51,7 @@ void sp_quake_sprite(int wType, int wAmplitudeX, int wAmplitudeY, int wCount, in
 	
 	edtime = wCount * 10 + sys_get_ticks();
 	
-	while ((curtime = sys_get_ticks()) < edtime) {
+	while ((curtime = sys_get_ticks()) < edtime && !nact->is_quit) {
 		if (wType == 0) { // 全てのスプライトを同じように動かす
 			int adjx = (int)(genrand() * wAmplitudeX/2);
 			int adjy = (int)(genrand() * wAmplitudeY/2);

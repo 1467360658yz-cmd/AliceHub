@@ -499,10 +499,13 @@ void heap_string_assign(int slot, struct string *string)
 		return;
 #endif
 	}
-	if (heap[slot].s) {
-		free_string(heap[slot].s);
-	}
+	if (heap[slot].s == string)
+		return;
+	struct string *old = heap[slot].s;
 	heap[slot].s = string_ref(string);
+	if (old) {
+		free_string(old);
+	}
 }
 
 void heap_struct_assign(int lval, int rval)

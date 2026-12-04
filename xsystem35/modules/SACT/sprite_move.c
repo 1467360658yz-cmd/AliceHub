@@ -163,7 +163,7 @@ void spev_move_waitend(sprite_t *sp, int dx, int dy, int time) {
 	slist_free(sact.movelist);
 	sact.movelist = NULL;
 	
-	while (sp->move.moving) {
+	while (sp->move.moving && !nact->is_quit) {
 		nact->callback();
 		sys_wait_vsync();
 	}
@@ -182,7 +182,7 @@ void spev_wait4moving_sp() {
 		if (sp == NULL) continue;
 		if (!sp->show)  continue;
 		
-		while (sp->move.moving) {
+		while (sp->move.moving && !nact->is_quit) {
 			nact->callback();
 			sys_wait_vsync();
 		}

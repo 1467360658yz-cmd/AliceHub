@@ -76,17 +76,25 @@ void commandDF() {
 	int cnt  = getCaliValue();
 	int data = getCaliValue();
 	
-	TRACE("DF %p,%d,%d:", data_var, cnt, data);
+	TRACE("DF %d,%d,%d:", data_var.var, cnt, data);
 
+	if (cnt <= 0)
+		return;
 	if (data_var.page) {
 		int maxlen = v_sliceSize(&data_var);
 		if (cnt > maxlen) {
 			WARNING("%03d:%05x: count exceeds array boundary (%d > %d)", sl_getPage(), sl_getIndex(), cnt, maxlen);
 			cnt = maxlen;
 		}
+	} else {
+		int maxlen = SYSVAR_MAX - data_var.var;
+		if (maxlen <= 0)
+			return;
+		if (cnt > maxlen)
+			cnt = maxlen;
 	}
 
 	vmvar_t *p = v_resolveRef(&data_var);
-	while (cnt--)
+	while (cnt-- > 0)
 		*p++ = data;
 }

@@ -356,6 +356,9 @@ void cg_reset(void) {
 void cg_fini(void) {
 	cache_destroy(cg_cache);
 	cg_cache = NULL;
+	free(censor_list);
+	censor_list = NULL;
+	censor_list_size = 0;
 	cg_reset();
 }
 #endif
@@ -399,9 +402,14 @@ void cg_load(int no, int flg) {
 		return;
 	}
 	
+	if (cg->type == ALCG_VSP) {
+		bank = cg_vspPB == -1 ? cg->vsp_bank : cg_vspPB;
+		if (bank < 0) bank = 0;
+		if (bank > 15) bank = 15;
+	}
+
 	/* need to set vsp bank or not */
 	if (GCMD_EXTRACTCG(cg_fflg) && cg->type == ALCG_VSP) {
-		bank = cg_vspPB == -1 ? cg->vsp_bank : cg_vspPB;
 		set_vspbank(cg->pic, bank << 4, cg->width, cg->height);
 		/* copy palettes 0 -> bank */
 		if (bank != 0) {
@@ -515,12 +523,14 @@ static uint8_t* load_cg_from_file(char *fname_utf8, int *status, long *filesize)
 
 	fseek(fp, 0L, SEEK_END);
 	*filesize = ftell(fp);
-	if (*filesize == 0) {
+	if (*filesize <= 0) {
+		fclose(fp);
 		*status = SAVE_LOADERR; return NULL;
 	}
 
-	tmp = (char *)malloc(*filesize);
+	tmp = malloc(*filesize);
 	if (tmp == NULL) {
+		fclose(fp);
 		WARNING("Out of memory");
 		*status = SAVE_LOADERR; return NULL;
 	}
@@ -568,7 +578,14 @@ int cg_load_with_filename(char *fname_utf8, int x, int y) {
 		cg = jpeg_extract(data, filesize);
 		break;
 	default:
+		clear_display_loc();
+		free(data);
 		return status;
+	}
+	free(data);
+	if (!cg) {
+		clear_display_loc();
+		return SAVE_LOADERR;
 	}
 	
 	/* load palette if not extracted */
@@ -585,9 +602,9 @@ int cg_load_with_filename(char *fname_utf8, int x, int y) {
 		p = set_display_loc(cg);
 		/* draw cg pixel */
 		display_cg(cg, p.x, p.y, -1, false);
-		/* clear display offset */
-		clear_display_loc();
 	}
+	/* clear display offset */
+	clear_display_loc();
 
 	cgdata_free(cg);
 	return status;

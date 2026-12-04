@@ -398,8 +398,49 @@ void variable_set(struct page *page, int varno, enum ain_data_type type, union v
 	page->values[varno] = val;
 }
 
+static inline bool data_type_is_scalar(enum ain_data_type type)
+{
+	switch (type) {
+	case AIN_INT:
+	case AIN_FLOAT:
+	case AIN_BOOL:
+	case AIN_LONG_INT:
+	case AIN_FUNC_TYPE:
+	case AIN_ENUM:
+	case AIN_ENUM2:
+	case AIN_IMAIN_SYSTEM:
+	case AIN_HLL_FUNC:
+	case AIN_VOID:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static inline bool array_page_is_scalar(const struct page *page)
+{
+	if (page->type != ARRAY_PAGE)
+		return false;
+	if (page->a_type == AIN_ARRAY)
+		return data_type_is_scalar(page->array.element_type.data);
+	if (page->array.rank > 1)
+		return false;
+	switch (page->a_type) {
+	case AIN_ARRAY_INT:
+	case AIN_ARRAY_FLOAT:
+	case AIN_ARRAY_BOOL:
+	case AIN_ARRAY_LONG_INT:
+	case AIN_ARRAY_FUNC_TYPE:
+		return true;
+	default:
+		return false;
+	}
+}
+
 void delete_page_vars(struct page *page)
 {
+	if (array_page_is_scalar(page))
+		return;
 	for (int i = page->nr_vars - 1; i >= 0; i--) {
 		page_var_fini(page, i, true);
 	}
@@ -463,6 +504,12 @@ struct page *copy_page(struct page *src)
 	} else if (src->type == LOCAL_PAGE) {
 		dst->local = src->local;
 		heap_ref(src->local.parent_page);
+	}
+
+	if (array_page_is_scalar(src)) {
+		if (src->nr_vars > 0)
+			memcpy(dst->values, src->values, (size_t)src->nr_vars * sizeof(union vm_value));
+		return dst;
 	}
 
 	for (int i = 0; i < src->nr_vars; i++) {
@@ -647,7 +694,7 @@ struct page *realloc_array(struct page *src, int rank, union vm_value *dimension
 		}
 		return page;
 	}
-	if (!src && (!ain || ain->version < 11 || rank > 1) && !dimensions->i)
+	if (!src && (!ain || ain->version < 11 || rank > 1) && dimensions->i <= 0)
 		return NULL;
 	if (!src)
 		return alloc_array(rank, dimensions, data_type, struct_type, init_structs);
@@ -655,7 +702,7 @@ struct page *realloc_array(struct page *src, int rank, union vm_value *dimension
 		VM_ERROR("Not an array");
 	if (src->array.rank != rank)
 		VM_ERROR("Attempt to reallocate array with different rank");
-	if (!dimensions->i) {
+	if (dimensions->i <= 0) {
 		delete_page_vars(src);
 		free_page(src);
 		return NULL;
@@ -729,9 +776,15 @@ void array_copy(struct page *dst, int dst_i, struct page *src, int src_i, int n)
 	if (dst->a_type != src->a_type)
 		VM_ERROR("Array types do not match");
 
-	for (int i = 0; i < n; i++) {
-		enum ain_data_type type = array_type(dst->a_type);
-		variable_set(dst, dst_i+i, type, vm_copy(src->values[src_i+i], type));
+	enum ain_data_type type = array_type(dst->a_type);
+	if (dst == src && dst_i > src_i) {
+		for (int i = n - 1; i >= 0; i--) {
+			variable_set(dst, dst_i + i, type, vm_copy(src->values[src_i + i], type));
+		}
+	} else {
+		for (int i = 0; i < n; i++) {
+			variable_set(dst, dst_i + i, type, vm_copy(src->values[src_i + i], type));
+		}
 	}
 }
 
@@ -742,19 +795,25 @@ int array_fill(struct page *dst, int dst_i, int n, union vm_value v)
 	if (dst->type != ARRAY_PAGE)
 		VM_ERROR("Not an array");
 
+	enum ain_data_type type = array_type(dst->a_type);
 	// clamp (dst_i, dst_i+n) to range of array
 	if (dst_i < 0) {
+		if (n <= -dst_i) {
+			variable_fini(v, type, true);
+			return 0;
+		}
 		n += dst_i;
 		dst_i = 0;
 	}
-	if (dst_i >= dst->nr_vars)
+	if (n <= 0 || dst_i >= dst->nr_vars) {
+		variable_fini(v, type, true);
 		return 0;
-	if (dst_i + n >= dst->nr_vars)
+	}
+	if (n > dst->nr_vars - dst_i)
 		n = dst->nr_vars - dst_i;
 
-	enum ain_data_type type = array_type(dst->a_type);
 	for (int i = 0; i < n; i++) {
-		variable_set(dst, dst_i+i, type, vm_copy(v, type));
+		variable_set(dst, dst_i + i, type, vm_copy(v, type));
 	}
 	variable_fini(v, type, true);
 	return n;
