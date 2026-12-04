@@ -549,6 +549,8 @@
     <string name="storage_location_public">共有</string>
     <string name="storage_location_private">アプリ専用</string>
     <string name="storage_location_pending">アクセス許可が必要</string>
+    <string name="storage_path_directory">パス: %1$s</string>
+    <string name="storage_path_games_and_saves">ゲーム: %1$s\nセーブ: %2$s</string>
     <string name="onboarding_online_intro">AliceHub からゲームやアップデートを直接ダウンロードできます。設定でいつでも変更できます。</string>
     <string name="settings_section_appearance">外観と表示</string>
     <string name="settings_section_storage">ダウンロードと保存先</string>
@@ -569,6 +571,14 @@
     <string name="palette_amber_short">琥珀</string>
     <string name="palette_violet">バイオレット</string>
     <string name="palette_violet_short">紫</string>
+    <string name="palette_custom">カスタム</string>
+    <string name="palette_custom_short">カスタム</string>
+    <string name="custom_palette_title">カスタムパレット</string>
+    <string name="custom_palette_hex_label">カラーコード</string>
+    <string name="custom_palette_preview_primary">メイン</string>
+    <string name="custom_palette_preview_container">コンテナ</string>
+    <string name="custom_palette_preview_surface">背景</string>
+    <string name="custom_palette_apply">適用</string>
     <string name="action_favorite">お気に入り</string>
     <string name="action_unfavorite">お気に入り解除</string>
     <string name="favorite_added_toast">お気に入りに追加しました</string>

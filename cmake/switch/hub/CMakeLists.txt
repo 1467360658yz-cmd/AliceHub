@@ -89,10 +89,11 @@ target_sources(AliceHub PRIVATE mods_screen.c mods_catalog.c mods_install.c)
 target_include_directories(AliceHub PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
 set(fonts "${CMAKE_CURRENT_LIST_DIR}/../../../xsystem4/fonts")
-set(support_repo "${CMAKE_CURRENT_LIST_DIR}/../../..")
+get_filename_component(support_repo "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
 set(unlock_zip "${CMAKE_CURRENT_LIST_DIR}/../../../project/app/src/main/res/raw/full_unlock_saves.zip")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${unlock_zip}")
 include(../Artwork.cmake)
+include("${support_repo}/cmake/Licenses.cmake")
 
 if(ALICEHUB_LINUX)
   target_compile_definitions(AliceHub PRIVATE
@@ -137,17 +138,56 @@ if(ALICEHUB_LINUX)
   configure_file("${CMAKE_CURRENT_LIST_DIR}/../../../project/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png"
     "${linux_assets}/alicehub.png" COPYONLY)
   file(ARCHIVE_EXTRACT INPUT "${unlock_zip}" DESTINATION "${linux_assets}/save-unlock")
-  configure_file("${support_repo}/xsystem4/COPYING" "${linux_assets}/support/xsystem4.txt" COPYONLY)
-  configure_file("${support_repo}/xsystem4/subprojects/libsys4/COPYING" "${linux_assets}/support/libsys4.txt" COPYONLY)
-  configure_file("${support_repo}/xsystem35/COPYING" "${linux_assets}/support/xsystem35.txt" COPYONLY)
-  foreach(asset MTLc3m.txt mincho.txt nanojpeg.txt microui.txt)
-    configure_file("${support_repo}/xsystem35/licenses/${asset}" "${linux_assets}/support/${asset}" COPYONLY)
-  endforeach()
-  foreach(doc /usr/share/doc/libopus0/copyright /usr/share/doc/libopus-dev/copyright)
-    if(EXISTS "${doc}")
-      configure_file("${doc}" "${linux_assets}/support/libopus.txt" COPYONLY)
-      break()
-    endif()
+  alicehub_stage_common_repo_licenses("${support_repo}" "${linux_assets}/support" _hub_linux_common_licenses)
+  set(_tp "${support_repo}/licenses/third_party")
+  alicehub_resolve_license(_lic_sdl "${_tp}/SDL.txt" /usr/share/doc/libsdl2-2.0-0/copyright /usr/share/doc/libsdl2-dev/copyright)
+  alicehub_resolve_license(_lic_sdl2_mixer "${_tp}/SDL2_mixer.txt" "${ALICEHUB_SDL2_MIXER_LICENSE_FILE}" /usr/share/doc/libsdl2-mixer-2.0-0/copyright /usr/share/doc/libsdl2-mixer-dev/copyright)
+  alicehub_resolve_license(_lic_minimp3 "${_tp}/minimp3.txt" "${ALICEHUB_MINIMP3_LICENSE_FILE}")
+  alicehub_resolve_license(_lic_dr_flac "${_tp}/dr_flac.txt" "${ALICEHUB_DR_FLAC_LICENSE_FILE}")
+  alicehub_resolve_license(_lic_cglm "${_tp}/cglm.txt" /usr/share/doc/libcglm*/copyright)
+  alicehub_resolve_license(_lic_freetype "${_tp}/freetype.txt" /usr/share/doc/libfreetype6/copyright /usr/share/doc/libfreetype-dev/copyright)
+  alicehub_resolve_license(_lic_libarchive "${_tp}/libarchive.txt" "${ALICEHUB_LIBARCHIVE_LICENSE_FILE}" /usr/share/doc/libarchive*/copyright)
+  alicehub_resolve_license(_lic_xz "${_tp}/xz.txt" /usr/share/doc/liblzma5/copyright /usr/share/doc/liblzma-dev/copyright)
+  alicehub_resolve_license(_lic_zlib "${_tp}/zlib.txt" /usr/share/doc/zlib1g/copyright /usr/share/doc/zlib1g-dev/copyright)
+  alicehub_resolve_license(_lic_bzip2 "${_tp}/bzip2.txt" /usr/share/doc/libbz2-1.0/copyright /usr/share/doc/libbz2-dev/copyright)
+  alicehub_resolve_license(_lic_zstd "${_tp}/zstd.txt" /usr/share/doc/libzstd1/copyright /usr/share/doc/libzstd-dev/copyright)
+  alicehub_resolve_license(_lic_curl "${_tp}/curl.txt" "${ALICEHUB_CURL_LICENSE_FILE}" /usr/share/doc/libcurl*/copyright)
+  alicehub_resolve_license(_lic_libffi "${_tp}/libffi.txt" /usr/share/doc/libffi*/copyright)
+  alicehub_resolve_license(_lic_jpeg "${_tp}/libjpeg-turbo.txt" /usr/share/doc/libturbojpeg0/copyright /usr/share/doc/libjpeg-turbo8/copyright /usr/share/doc/libjpeg62-turbo/copyright)
+  alicehub_resolve_license(_lic_ogg "${_tp}/libogg.txt" /usr/share/doc/libogg0/copyright /usr/share/doc/libogg-dev/copyright)
+  alicehub_resolve_license(_lic_opus "${_tp}/libopus.txt" /usr/share/doc/libopus0/copyright /usr/share/doc/libopus-dev/copyright)
+  alicehub_resolve_license(_lic_png "${_tp}/libpng.txt" /usr/share/doc/libpng16-*/copyright /usr/share/doc/libpng-dev/copyright)
+  alicehub_resolve_license(_lic_sndfile "${_tp}/libsndfile.txt" /usr/share/doc/libsndfile1/copyright /usr/share/doc/libsndfile1-dev/copyright)
+  alicehub_resolve_license(_lic_vorbis "${_tp}/libvorbis.txt" /usr/share/doc/libvorbis0a/copyright /usr/share/doc/libvorbis-dev/copyright)
+  alicehub_resolve_license(_lic_webp "${_tp}/libwebp.txt" /usr/share/doc/libwebp*/copyright)
+  alicehub_resolve_license(_lic_flac "${_tp}/flac.txt" /usr/share/doc/libflac*/copyright)
+  alicehub_resolve_license(_lic_brotli "${_tp}/brotli.txt" /usr/share/doc/libbrotli*/copyright)
+  foreach(_pair
+      "SDL.txt;${_lic_sdl}"
+      "SDL2_mixer.txt;${_lic_sdl2_mixer}"
+      "minimp3.txt;${_lic_minimp3}"
+      "dr_flac.txt;${_lic_dr_flac}"
+      "cglm.txt;${_lic_cglm}"
+      "freetype.txt;${_lic_freetype}"
+      "libarchive.txt;${_lic_libarchive}"
+      "xz.txt;${_lic_xz}"
+      "zlib.txt;${_lic_zlib}"
+      "bzip2.txt;${_lic_bzip2}"
+      "zstd.txt;${_lic_zstd}"
+      "curl.txt;${_lic_curl}"
+      "libffi.txt;${_lic_libffi}"
+      "libjpeg-turbo.txt;${_lic_jpeg}"
+      "libogg.txt;${_lic_ogg}"
+      "libopus.txt;${_lic_opus}"
+      "libpng.txt;${_lic_png}"
+      "libsndfile.txt;${_lic_sndfile}"
+      "libvorbis.txt;${_lic_vorbis}"
+      "libwebp.txt;${_lic_webp}"
+      "flac.txt;${_lic_flac}"
+      "brotli.txt;${_lic_brotli}")
+    list(GET _pair 0 _dst_name)
+    list(GET _pair 1 _src_path)
+    configure_file("${_src_path}" "${linux_assets}/support/${_dst_name}" COPYONLY)
   endforeach()
   if(DEFINED ALICEHUB_MBEDTLS_LICENSE_FILE AND EXISTS "${ALICEHUB_MBEDTLS_LICENSE_FILE}")
     configure_file("${ALICEHUB_MBEDTLS_LICENSE_FILE}" "${linux_assets}/support/mbedtls.txt" COPYONLY)
@@ -172,21 +212,56 @@ else()
   configure_file("${CMAKE_CURRENT_LIST_DIR}/../../../project/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png"
     "${romfs}/alicehub.png" COPYONLY)
   file(ARCHIVE_EXTRACT INPUT "${unlock_zip}" DESTINATION "${romfs}/save-unlock")
-  configure_file("${support_repo}/xsystem4/COPYING" "${romfs}/support/xsystem4.txt" COPYONLY)
-  configure_file("${support_repo}/xsystem4/subprojects/libsys4/COPYING" "${romfs}/support/libsys4.txt" COPYONLY)
-  configure_file("${support_repo}/xsystem35/COPYING" "${romfs}/support/xsystem35.txt" COPYONLY)
-  foreach(asset MTLc3m.txt mincho.txt nanojpeg.txt microui.txt)
-    configure_file("${support_repo}/xsystem35/licenses/${asset}" "${romfs}/support/${asset}" COPYONLY)
+
+  alicehub_stage_common_repo_licenses("${support_repo}" "${romfs}/support" _switch_common_licenses)
+  set(_switch_tracked_support "")
+  foreach(_f IN LISTS _switch_common_licenses)
+    list(APPEND _switch_tracked_support "support/${_f}")
   endforeach()
+
+  set(_tp "${support_repo}/licenses/third_party")
+  set(_dkp_port "$ENV{DEVKITPRO}/portlibs/switch/licenses")
+  set(_dkp_root "$ENV{DEVKITPRO}/licenses")
+  foreach(_spec
+      "SDL.txt|${_tp}/SDL.txt|${_dkp_port}/SDL2/LICENSE*|${_dkp_port}/switch-sdl2/LICENSE*"
+      "SDL2_mixer.txt|${_tp}/SDL2_mixer.txt|${_dkp_port}/SDL2_mixer/LICENSE*|${_dkp_port}/switch-sdl2_mixer/LICENSE*"
+      "freetype.txt|${_tp}/freetype.txt|${_dkp_port}/freetype/FTL*|${_dkp_port}/freetype/LICENSE*|${_dkp_port}/switch-freetype/FTL*|${_dkp_port}/switch-freetype/LICENSE*"
+      "libarchive.txt|${_tp}/libarchive.txt|${_dkp_port}/libarchive/COPYING*|${_dkp_port}/switch-libarchive/COPYING*"
+      "xz.txt|${_tp}/xz.txt|${_dkp_port}/xz/COPYING*|${_dkp_port}/switch-xz/COPYING*"
+      "zlib.txt|${_tp}/zlib.txt|${_dkp_port}/zlib/LICENSE*|${_dkp_port}/switch-zlib/LICENSE*"
+      "bzip2.txt|${_tp}/bzip2.txt|${_dkp_port}/bzip2/LICENSE*|${_dkp_port}/switch-bzip2/LICENSE*"
+      "zstd.txt|${_tp}/zstd.txt|${_dkp_port}/zstd/LICENSE*|${_dkp_port}/switch-zstd/LICENSE*"
+      "curl.txt|${_tp}/curl.txt|${_dkp_port}/curl/COPYING*|${_dkp_port}/switch-curl/COPYING*"
+      "libjpeg-turbo.txt|${_tp}/libjpeg-turbo.txt|${_dkp_port}/libjpeg-turbo/LICENSE*|${_dkp_port}/switch-libjpeg-turbo/LICENSE*"
+      "libogg.txt|${_tp}/libogg.txt|${_dkp_port}/libogg/COPYING*|${_dkp_port}/switch-libogg/COPYING*"
+      "libpng.txt|${_tp}/libpng.txt|${_dkp_port}/libpng/LICENSE*|${_dkp_port}/switch-libpng/LICENSE*"
+      "libvorbis.txt|${_tp}/libvorbis.txt|${_dkp_port}/libvorbis/COPYING*|${_dkp_port}/switch-libvorbis/COPYING*"
+      "libwebp.txt|${_tp}/libwebp.txt|${_dkp_port}/libwebp/COPYING*|${_dkp_port}/switch-libwebp/COPYING*"
+      "libnx.txt|${_tp}/libnx.txt|$ENV{DEVKITPRO}/libnx/LICENSE.md|${_dkp_root}/libnx/LICENSE*"
+      "lz4.txt|${_tp}/lz4.txt|${_dkp_port}/lz4/LICENSE*|${_dkp_port}/switch-lz4/LICENSE*"
+      "expat.txt|${_tp}/expat.txt|${_dkp_port}/expat/COPYING*|${_dkp_port}/switch-expat/COPYING*"
+      "harfbuzz.txt|${_tp}/harfbuzz.txt|${_dkp_port}/harfbuzz/COPYING*|${_dkp_port}/switch-harfbuzz/COPYING*"
+      "mesa.txt|${_tp}/mesa.txt|${_dkp_port}/mesa/LICENSE*|${_dkp_port}/switch-mesa/LICENSE*")
+    string(REPLACE "|" ";" _parts "${_spec}")
+    list(GET _parts 0 _dst_name)
+    list(GET _parts 1 _fallback)
+    list(SUBLIST _parts 2 -1 _candidates)
+    alicehub_resolve_license(_resolved "${_fallback}" ${_candidates})
+    configure_file("${_resolved}" "${romfs}/support/${_dst_name}" COPYONLY)
+    list(APPEND _switch_tracked_support "support/${_dst_name}")
+  endforeach()
+
   alicehub_switch_artwork(AliceHub "${romfs}")
   dkp_add_asset_target(AliceHub_romfs "${romfs}")
   dkp_track_assets(AliceHub_romfs FILES alicehub.png fonts/VL-Gothic-Regular.ttf
     fonts/VL-Gothic-Regular.license fonts/HanaMinA.ttf.gz fonts/HanaMinA.license
     fonts/MTLc3m.ttf
     save-unlock/GlobalSave.asd save-unlock/Collection.asd save-unlock/AFCGMode.asd save-unlock/AFBGMMode.asd
-    support/xsystem4.txt support/libsys4.txt support/xsystem35.txt support/MTLc3m.txt
-    support/mincho.txt support/nanojpeg.txt support/microui.txt ${alicehub_artwork_assets})
+    ${_switch_tracked_support} ${alicehub_artwork_assets})
   dkp_install_assets(AliceHub_romfs DESTINATION support TARGETS libopus_license)
+  dkp_install_assets(AliceHub_romfs DESTINATION support TARGETS
+    libffi_license libsndfile_license cglm_license
+    system3_license ymfm_license sdl2_ttf_license dr_mp3_license stb_vorbis_license)
   nx_generate_nacp(AliceHub.nacp NAME "AliceHub" AUTHOR "AliceHub" VERSION "1.0.0")
   nx_create_nro(AliceHub ICON "${alicehub_nro_icon}" NACP AliceHub.nacp ROMFS AliceHub_romfs)
   add_custom_target(AliceHub_artifact ALL

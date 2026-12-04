@@ -100,23 +100,102 @@ private struct LabeledCacheSize: View {
 }
 
 struct HubLicensesView: View {
+    private struct LicenseEntry: Identifiable {
+        let id: String
+        let url: URL
+        let displayName: String
+        let license: String?
+    }
+
+    private struct LicenseMetadata {
+        let fileName: String
+        let displayName: String
+        let license: String
+    }
+
+    private static let knownMetadata: [LicenseMetadata] = [
+        .init(fileName: "AliceHub", displayName: "AliceHub", license: "GPL-2.0"),
+        .init(fileName: "xsystem4", displayName: "xsystem4", license: "GPL-2.0"),
+        .init(fileName: "libsys4", displayName: "libsys4", license: "GPL-2.0"),
+        .init(fileName: "xsystem35", displayName: "xsystem35", license: "GPL-2.0"),
+        .init(fileName: "system3-sdl2", displayName: "system3-sdl2", license: "GPL-2.0"),
+        .init(fileName: "SDL", displayName: "SDL2", license: "zlib"),
+        .init(fileName: "SDL2_mixer", displayName: "SDL2_mixer", license: "zlib"),
+        .init(fileName: "SDL2_ttf", displayName: "SDL2_ttf", license: "zlib"),
+        .init(fileName: "ymfm", displayName: "ymfm", license: "BSD-3-Clause"),
+        .init(fileName: "dr_mp3", displayName: "dr_mp3", license: "MIT-0 / PD"),
+        .init(fileName: "stb_vorbis", displayName: "stb_vorbis", license: "MIT / PD"),
+        .init(fileName: "minimp3", displayName: "minimp3", license: "CC0-1.0"),
+        .init(fileName: "TinySoundFont", displayName: "TinySoundFont", license: "MIT"),
+        .init(fileName: "TimGM6mb", displayName: "TimGM6mb SoundFont", license: "GPL-2.0"),
+        .init(fileName: "cglm", displayName: "cglm", license: "MIT"),
+        .init(fileName: "freetype", displayName: "FreeType", license: "FTL / GPL-2.0"),
+        .init(fileName: "libarchive", displayName: "libarchive", license: "BSD-2-Clause"),
+        .init(fileName: "xz", displayName: "XZ Utils (liblzma)", license: "0BSD"),
+        .init(fileName: "zlib", displayName: "zlib", license: "zlib"),
+        .init(fileName: "libdeflate", displayName: "libdeflate", license: "MIT"),
+        .init(fileName: "libffi", displayName: "libffi", license: "MIT"),
+        .init(fileName: "libjpeg-turbo", displayName: "libjpeg-turbo", license: "IJG / BSD-3 / zlib"),
+        .init(fileName: "libogg", displayName: "libogg", license: "BSD-3-Clause"),
+        .init(fileName: "libopus", displayName: "libopus", license: "BSD-3-Clause"),
+        .init(fileName: "libpng", displayName: "libpng", license: "libpng"),
+        .init(fileName: "libsndfile", displayName: "libsndfile", license: "LGPL-2.1"),
+        .init(fileName: "libvorbis", displayName: "libvorbis", license: "BSD-3-Clause"),
+        .init(fileName: "libwebp", displayName: "libwebp", license: "BSD-3-Clause"),
+        .init(fileName: "cJSON", displayName: "cJSON", license: "MIT"),
+        .init(fileName: "pl_mpeg", displayName: "PL_MPEG", license: "MIT"),
+        .init(fileName: "sts_mixer", displayName: "sts_mixer", license: "Unlicense"),
+        .init(fileName: "kvec", displayName: "kvec (klib)", license: "MIT"),
+        .init(fileName: "GARbro", displayName: "GARbro (AFAv3)", license: "MIT"),
+        .init(fileName: "MT19937", displayName: "MT19937", license: "LGPL-2.0+"),
+        .init(fileName: "base64", displayName: "wpa_supplicant Base64", license: "BSD-3-Clause"),
+        .init(fileName: "bsd-queue", displayName: "BSD sys/queue.h", license: "BSD-3-Clause"),
+        .init(fileName: "nanojpeg", displayName: "NanoJPEG", license: "MIT"),
+        .init(fileName: "microui", displayName: "microui", license: "MIT"),
+        .init(fileName: "VL-Gothic-Regular", displayName: "VL Gothic Regular", license: "BSD / M+"),
+        .init(fileName: "HanaMinA", displayName: "Hanazono Mincho A", license: "Hanazono / OFL"),
+        .init(fileName: "MTLc3m", displayName: "MTLc3m", license: "Apache-2.0"),
+        .init(fileName: "mincho", displayName: "IPAex Mincho", license: "IPA Font v1.0"),
+    ]
+
     private let licenses = Bundle.main.resourceURL?
         .appendingPathComponent("licenses", isDirectory: true)
 
-    private var entries: [URL] {
+    private var entries: [LicenseEntry] {
         guard let licenses else { return [] }
-        return ((try? FileManager.default.contentsOfDirectory(at: licenses, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? [])
+        let urls = (try? FileManager.default.contentsOfDirectory(at: licenses, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
+        let byName = Dictionary(uniqueKeysWithValues: urls.map { ($0.lastPathComponent, $0) })
+        var result: [LicenseEntry] = []
+        var seen = Set<String>()
+        for meta in Self.knownMetadata {
+            if let url = byName[meta.fileName] {
+                result.append(LicenseEntry(id: meta.fileName, url: url, displayName: meta.displayName, license: meta.license))
+                seen.insert(meta.fileName)
+            }
+        }
+        let extras = urls.filter { !seen.contains($0.lastPathComponent) }
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        for url in extras {
+            let name = url.lastPathComponent
+            result.append(LicenseEntry(id: name, url: url, displayName: name, license: nil))
+        }
+        return result
     }
 
     var body: some View {
         List {
             if entries.isEmpty { Text("没有许可证") }
-            ForEach(entries, id: \.self) { entry in
+            ForEach(entries) { entry in
                 NavigationLink {
-                    HubToolTextView(title: entry.lastPathComponent, text: (try? String(contentsOf: entry, encoding: .utf8)) ?? hubText("无法读取文件"))
+                    HubToolTextView(title: entry.displayName, text: (try? String(contentsOf: entry.url, encoding: .utf8)) ?? hubText("无法读取文件"))
                 } label: {
-                    Text(entry.lastPathComponent)
+                    HStack(spacing: 8) {
+                        Text(entry.displayName).foregroundColor(HubTheme.text)
+                        Spacer(minLength: 8)
+                        if let license = entry.license {
+                            Text(license).font(.caption).foregroundColor(HubTheme.secondary)
+                        }
+                    }
                 }
             }
         }.listRowBackground(HubTheme.surface)

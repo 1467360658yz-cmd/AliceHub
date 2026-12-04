@@ -98,6 +98,7 @@ FetchContent_Declare(
   URL_HASH SHA256=a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2
 )
 FetchContent_MakeAvailable(alicehub_libarchive)
+set(ALICEHUB_LIBARCHIVE_LICENSE_FILE "${alicehub_libarchive_SOURCE_DIR}/COPYING" CACHE FILEPATH "" FORCE)
 add_library(alicehub_libarchive_iface INTERFACE)
 target_link_libraries(alicehub_libarchive_iface INTERFACE archive_static)
 target_include_directories(alicehub_libarchive_iface INTERFACE "${alicehub_libarchive_SOURCE_DIR}/libarchive")
@@ -127,6 +128,9 @@ FetchContent_Declare(
   URL_HASH SHA1=b38a337de10b04c51053ca0d17b57c31f5dcdd96
 )
 FetchContent_MakeAvailable(alicehub_sdl2_mixer)
+set(ALICEHUB_SDL2_MIXER_LICENSE_FILE "${alicehub_sdl2_mixer_SOURCE_DIR}/LICENSE.txt" CACHE FILEPATH "" FORCE)
+set(ALICEHUB_MINIMP3_LICENSE_FILE "${alicehub_sdl2_mixer_SOURCE_DIR}/src/codecs/minimp3/LICENSE" CACHE FILEPATH "" FORCE)
+set(ALICEHUB_DR_FLAC_LICENSE_FILE "${alicehub_sdl2_mixer_SOURCE_DIR}/src/codecs/dr_libs/LICENSE" CACHE FILEPATH "" FORCE)
 # SDL2_mixer's static build transitively links SDL2::SDL2-static; swap it to
 # shared SDL2::SDL2 so xsystem35 shares libSDL2-2.0.so.0 with the other binaries.
 get_target_property(_sdl2_mixer_iface_libs SDL2_mixer INTERFACE_LINK_LIBRARIES)
@@ -204,6 +208,7 @@ FetchContent_Declare(
   URL_HASH SHA256=4a093979a3c2d02de2fbc00549a32771007f2e78032c6faa5ecd2f7a9e152025
 )
 FetchContent_MakeAvailable(alicehub_curl)
+set(ALICEHUB_CURL_LICENSE_FILE "${alicehub_curl_SOURCE_DIR}/COPYING" CACHE FILEPATH "" FORCE)
 
 # Build AliceHub launcher and all 3 bundled AliceSoft engines.
 add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../switch/hub" hub)
@@ -252,30 +257,66 @@ add_custom_command(
 
 add_custom_target(alicehub_linux_artwork DEPENDS "${ARTWORK_STAMP}")
 
-# Resolve third-party license texts matching Switch romfs:/support/*.txt.
-function(alicehub_linux_find_license out_var fallback_name fallback_text)
-  foreach(candidate IN LISTS ARGN)
-    if(candidate AND EXISTS "${candidate}" AND NOT IS_DIRECTORY "${candidate}")
-      set(${out_var} "${candidate}" PARENT_SCOPE)
-      return()
-    endif()
-  endforeach()
-  set(_fallback_path "${CMAKE_BINARY_DIR}/generated-licenses/${fallback_name}")
-  file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/generated-licenses")
-  file(WRITE "${_fallback_path}" "${fallback_text}\n")
-  set(${out_var} "${_fallback_path}" PARENT_SCOPE)
-endfunction()
+# Resolve and stage all open-source license texts matching support_ui.c (romfs:/support/*.txt).
+include("${REPO_ROOT}/cmake/Licenses.cmake")
+set(STAGED_SUPPORT_DIR "${CMAKE_BINARY_DIR}/staged-support")
+file(REMOVE_RECURSE "${STAGED_SUPPORT_DIR}")
+alicehub_stage_common_repo_licenses("${REPO_ROOT}" "${STAGED_SUPPORT_DIR}" _linux_common_licenses)
 
-alicehub_linux_find_license(LIBOPUS_LICENSE_FILE "libopus.txt"
-  "Opus / libopus is licensed under the 3-clause BSD License (https://opus-codec.org/license/)."
-  "/usr/share/doc/libopus0/copyright"
-  "/usr/share/doc/libopus-dev/copyright"
-  "/usr/share/licenses/opus/COPYING"
-  "/usr/share/licenses/libopus/COPYING")
+FetchContent_GetProperties(cglm SOURCE_DIR CGLM_SOURCE_DIR)
+if(NOT CGLM_SOURCE_DIR)
+  get_directory_property(CGLM_SOURCE_DIR
+    DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/../../xsystem4"
+    DEFINITION cglm_SOURCE_DIR)
+endif()
 
-alicehub_linux_find_license(MBEDTLS_LICENSE_FILE "mbedtls.txt"
-  "Mbed TLS is dual-licensed under the Apache-2.0 or GPL-2.0-or-later License (https://github.com/Mbed-TLS/mbedtls)."
-  "${ALICEHUB_MBEDTLS_LICENSE_FILE}")
+set(_tp "${REPO_ROOT}/licenses/third_party")
+set(_sys3_lic_dir "${CMAKE_BINARY_DIR}/system3/licenses")
+foreach(_pair
+    "system3-sdl2.txt;${_sys3_lic_dir}/system3-sdl2"
+    "ymfm.txt;${_sys3_lic_dir}/ymfm"
+    "SDL2_ttf.txt;${_sys3_lic_dir}/SDL2_ttf"
+    "dr_mp3.txt;${_sys3_lic_dir}/dr_mp3"
+    "stb_vorbis.txt;${_sys3_lic_dir}/stb_vorbis"
+    "mbedtls.txt;${ALICEHUB_MBEDTLS_LICENSE_FILE}")
+  list(GET _pair 0 _dst_name)
+  list(GET _pair 1 _src_path)
+  if(NOT EXISTS "${_src_path}")
+    message(FATAL_ERROR "Missing fetched license file for Linux AppDir: '${_src_path}'")
+  endif()
+  configure_file("${_src_path}" "${STAGED_SUPPORT_DIR}/${_dst_name}" COPYONLY)
+endforeach()
+
+foreach(_spec
+    "SDL.txt|${_tp}/SDL.txt|/usr/share/doc/libsdl2-2.0-0/copyright|/usr/share/doc/libsdl2-dev/copyright|/usr/share/licenses/sdl2/LICENSE*"
+    "SDL2_mixer.txt|${_tp}/SDL2_mixer.txt|${ALICEHUB_SDL2_MIXER_LICENSE_FILE}"
+    "minimp3.txt|${_tp}/minimp3.txt|${ALICEHUB_MINIMP3_LICENSE_FILE}"
+    "dr_flac.txt|${_tp}/dr_flac.txt|${ALICEHUB_DR_FLAC_LICENSE_FILE}"
+    "cglm.txt|${_tp}/cglm.txt|${CGLM_SOURCE_DIR}/LICENSE|/usr/share/doc/libcglm*/copyright|/usr/share/licenses/cglm/LICENSE*"
+    "freetype.txt|${_tp}/freetype.txt|/usr/share/doc/libfreetype6/copyright|/usr/share/doc/libfreetype-dev/copyright|/usr/share/licenses/freetype2/LICENSE*"
+    "libarchive.txt|${_tp}/libarchive.txt|${ALICEHUB_LIBARCHIVE_LICENSE_FILE}"
+    "xz.txt|${_tp}/xz.txt|/usr/share/doc/liblzma5/copyright|/usr/share/doc/liblzma-dev/copyright|/usr/share/licenses/xz/COPYING*"
+    "zlib.txt|${_tp}/zlib.txt|/usr/share/doc/zlib1g/copyright|/usr/share/doc/zlib1g-dev/copyright|/usr/share/licenses/zlib/LICENSE*"
+    "bzip2.txt|${_tp}/bzip2.txt|/usr/share/doc/libbz2-1.0/copyright|/usr/share/doc/libbz2-dev/copyright|/usr/share/licenses/bzip2/LICENSE*"
+    "zstd.txt|${_tp}/zstd.txt|/usr/share/doc/libzstd1/copyright|/usr/share/doc/libzstd-dev/copyright|/usr/share/licenses/zstd/LICENSE*"
+    "curl.txt|${_tp}/curl.txt|${ALICEHUB_CURL_LICENSE_FILE}"
+    "libffi.txt|${_tp}/libffi.txt|/usr/share/doc/libffi*/copyright|/usr/share/licenses/libffi/LICENSE*"
+    "libjpeg-turbo.txt|${_tp}/libjpeg-turbo.txt|/usr/share/doc/libturbojpeg0/copyright|/usr/share/doc/libjpeg-turbo8/copyright|/usr/share/doc/libjpeg62-turbo/copyright|/usr/share/licenses/libjpeg-turbo/LICENSE*"
+    "libogg.txt|${_tp}/libogg.txt|/usr/share/doc/libogg0/copyright|/usr/share/doc/libogg-dev/copyright|/usr/share/licenses/libogg/COPYING*"
+    "libopus.txt|${_tp}/libopus.txt|/usr/share/doc/libopus0/copyright|/usr/share/doc/libopus-dev/copyright|/usr/share/licenses/opus/COPYING|/usr/share/licenses/libopus/COPYING"
+    "libpng.txt|${_tp}/libpng.txt|/usr/share/doc/libpng16-*/copyright|/usr/share/doc/libpng-dev/copyright|/usr/share/licenses/libpng/LICENSE*"
+    "libsndfile.txt|${_tp}/libsndfile.txt|/usr/share/doc/libsndfile1/copyright|/usr/share/doc/libsndfile1-dev/copyright|/usr/share/licenses/libsndfile/COPYING*"
+    "libvorbis.txt|${_tp}/libvorbis.txt|/usr/share/doc/libvorbis0a/copyright|/usr/share/doc/libvorbis-dev/copyright|/usr/share/licenses/libvorbis/COPYING*"
+    "libwebp.txt|${_tp}/libwebp.txt|/usr/share/doc/libwebp*/copyright|/usr/share/licenses/libwebp/COPYING*"
+    "flac.txt|${_tp}/flac.txt|/usr/share/doc/libflac*/copyright|/usr/share/licenses/flac/COPYING*"
+    "brotli.txt|${_tp}/brotli.txt|/usr/share/doc/libbrotli*/copyright|/usr/share/licenses/brotli/LICENSE*")
+  string(REPLACE "|" ";" _parts "${_spec}")
+  list(GET _parts 0 _dst_name)
+  list(GET _parts 1 _fallback)
+  list(SUBLIST _parts 2 -1 _candidates)
+  alicehub_resolve_license(_resolved "${_fallback}" ${_candidates})
+  configure_file("${_resolved}" "${STAGED_SUPPORT_DIR}/${_dst_name}" COPYONLY)
+endforeach()
 
 # Stage complete Linux AppDir layout.
 set(APPDIR "${CMAKE_BINARY_DIR}/AppDir")
@@ -334,15 +375,8 @@ add_custom_target(appdir ALL
   COMMAND "${Python3_EXECUTABLE}" -m zipfile -e "${UNLOCK_ZIP}" "${APPDIR_SHARE}/save-unlock"
 
   # Open-source license texts (matching Switch romfs:/support/*.txt)
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REPO_ROOT}/xsystem4/COPYING" "${APPDIR_SHARE}/support/xsystem4.txt"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REPO_ROOT}/xsystem4/subprojects/libsys4/COPYING" "${APPDIR_SHARE}/support/libsys4.txt"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REPO_ROOT}/xsystem35/COPYING" "${APPDIR_SHARE}/support/xsystem35.txt"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REPO_ROOT}/xsystem35/licenses/MTLc3m.txt" "${APPDIR_SHARE}/support/MTLc3m.txt"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REPO_ROOT}/xsystem35/licenses/mincho.txt" "${APPDIR_SHARE}/support/mincho.txt"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REPO_ROOT}/xsystem35/licenses/nanojpeg.txt" "${APPDIR_SHARE}/support/nanojpeg.txt"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REPO_ROOT}/xsystem35/licenses/microui.txt" "${APPDIR_SHARE}/support/microui.txt"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${LIBOPUS_LICENSE_FILE}" "${APPDIR_SHARE}/support/libopus.txt"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${MBEDTLS_LICENSE_FILE}" "${APPDIR_SHARE}/support/mbedtls.txt"
+  COMMAND ${CMAKE_COMMAND} -E remove_directory "${APPDIR_SHARE}/support"
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${STAGED_SUPPORT_DIR}" "${APPDIR_SHARE}/support"
 
   # Engine runtime assets (xsystem4 shaders, system3 mda + deduplicated font symlink)
   COMMAND ${CMAKE_COMMAND} -E remove_directory "${APPDIR_SHARE}/xsystem4/shaders"

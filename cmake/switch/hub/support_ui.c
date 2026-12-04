@@ -104,22 +104,138 @@ static bool manual_input(HubApp *app, size_t *focus, const HubGame *game, HubInp
 }
 
 static const HubItem licenses[] = {
-    {"AliceHub / xsystem4", "GPL-2.0"}, {"libsys4", "GPL-2.0"},
-    {"xsystem35", "GPL-2.0"}, {"VL Gothic", NULL}, {"HanaMinA", NULL},
-    {"MTLc3m", NULL}, {"Mincho", NULL}, {"nanojpeg", NULL}, {"microui", NULL},
+    /* Core application & bundled engines */
+    {"AliceHub", "GPL-2.0"},
+    {"xsystem4", "GPL-2.0"},
+    {"libsys4", "GPL-2.0"},
+    {"xsystem35", "GPL-2.0"},
+    {"system3-sdl2", "GPL-2.0"},
+
+    /* Core native, audio, video & archive libraries */
+    {"SDL2", "zlib"},
+    {"SDL2_mixer", "zlib"},
+    {"SDL2_ttf", "zlib"},
+    {"ymfm", "BSD-3-Clause"},
+    {"dr_mp3", "MIT-0 / PD"},
+    {"stb_vorbis", "MIT / PD"},
+    {"TinySoundFont", "MIT"},
+    {"TimGM6mb SoundFont", "GPL-2.0"},
+    {"cglm", "MIT"},
+    {"FreeType", "FTL / GPL-2.0"},
+    {"libarchive", "BSD-2-Clause"},
+    {"XZ Utils (liblzma)", "0BSD"},
+    {"zlib", "zlib"},
+    {"bzip2", "bzip2"},
+    {"Zstandard (zstd)", "BSD-3-Clause"},
+    {"curl / libcurl", "curl"},
+    {"libffi", "MIT"},
+    {"libjpeg-turbo", "IJG / BSD-3 / zlib"},
+    {"libogg", "BSD-3-Clause"},
     {"libopus", "BSD-3-Clause"},
+    {"libpng", "libpng"},
+    {"libsndfile", "LGPL-2.1"},
+    {"libvorbis", "BSD-3-Clause"},
+    {"libwebp", "BSD-3-Clause"},
+
+    /* Platform-specific libraries */
 #ifdef ALICEHUB_LINUX
     {"Mbed TLS", "Apache-2.0 / GPL-2.0"},
+    {"minimp3", "CC0-1.0"},
+    {"dr_flac", "MIT-0 / PD"},
+    {"FLAC (libFLAC)", "BSD-3-Clause"},
+    {"Brotli", "MIT"},
+#else
+    {"libnx", "ISC"},
+    {"LZ4", "BSD-2-Clause"},
+    {"Expat", "MIT"},
+    {"HarfBuzz", "MIT"},
+    {"Mesa / libdrm_nouveau", "MIT"},
 #endif
+
+    /* Vendored engine components */
+    {"cJSON", "MIT"},
+    {"PL_MPEG", "MIT"},
+    {"sts_mixer", "Unlicense"},
+    {"kvec (klib)", "MIT"},
+    {"GARbro (AFAv3)", "MIT"},
+    {"MT19937", "LGPL-2.0+"},
+    {"wpa_supplicant Base64", "BSD-3-Clause"},
+    {"BSD sys/queue.h", "BSD-3-Clause"},
+    {"NanoJPEG", "MIT"},
+    {"microui", "MIT"},
+
+    /* Bundled fonts */
+    {"VL Gothic Regular", "BSD / M+"},
+    {"Hanazono Mincho A", "Hanazono / OFL"},
+    {"MTLc3m", "Apache-2.0"},
+    {"IPAex Mincho", "IPA Font v1.0"},
 };
 static const char *const license_paths[] = {
-    "romfs:/support/xsystem4.txt", "romfs:/support/libsys4.txt", "romfs:/support/xsystem35.txt",
-    "romfs:/fonts/VL-Gothic-Regular.license", "romfs:/fonts/HanaMinA.license",
-    "romfs:/support/MTLc3m.txt", "romfs:/support/mincho.txt", "romfs:/support/nanojpeg.txt",
-    "romfs:/support/microui.txt", "romfs:/support/libopus.txt",
+    /* Core application & bundled engines */
+    "romfs:/support/AliceHub.txt",
+    "romfs:/support/xsystem4.txt",
+    "romfs:/support/libsys4.txt",
+    "romfs:/support/xsystem35.txt",
+    "romfs:/support/system3-sdl2.txt",
+
+    /* Core native, audio, video & archive libraries */
+    "romfs:/support/SDL.txt",
+    "romfs:/support/SDL2_mixer.txt",
+    "romfs:/support/SDL2_ttf.txt",
+    "romfs:/support/ymfm.txt",
+    "romfs:/support/dr_mp3.txt",
+    "romfs:/support/stb_vorbis.txt",
+    "romfs:/support/TinySoundFont.txt",
+    "romfs:/support/TimGM6mb.txt",
+    "romfs:/support/cglm.txt",
+    "romfs:/support/freetype.txt",
+    "romfs:/support/libarchive.txt",
+    "romfs:/support/xz.txt",
+    "romfs:/support/zlib.txt",
+    "romfs:/support/bzip2.txt",
+    "romfs:/support/zstd.txt",
+    "romfs:/support/curl.txt",
+    "romfs:/support/libffi.txt",
+    "romfs:/support/libjpeg-turbo.txt",
+    "romfs:/support/libogg.txt",
+    "romfs:/support/libopus.txt",
+    "romfs:/support/libpng.txt",
+    "romfs:/support/libsndfile.txt",
+    "romfs:/support/libvorbis.txt",
+    "romfs:/support/libwebp.txt",
+
+    /* Platform-specific libraries */
 #ifdef ALICEHUB_LINUX
     "romfs:/support/mbedtls.txt",
+    "romfs:/support/minimp3.txt",
+    "romfs:/support/dr_flac.txt",
+    "romfs:/support/flac.txt",
+    "romfs:/support/brotli.txt",
+#else
+    "romfs:/support/libnx.txt",
+    "romfs:/support/lz4.txt",
+    "romfs:/support/expat.txt",
+    "romfs:/support/harfbuzz.txt",
+    "romfs:/support/mesa.txt",
 #endif
+
+    /* Vendored engine components */
+    "romfs:/support/cJSON.txt",
+    "romfs:/support/pl_mpeg.txt",
+    "romfs:/support/sts_mixer.txt",
+    "romfs:/support/kvec.txt",
+    "romfs:/support/GARbro.txt",
+    "romfs:/support/MT19937.txt",
+    "romfs:/support/base64.txt",
+    "romfs:/support/bsd-queue.txt",
+    "romfs:/support/nanojpeg.txt",
+    "romfs:/support/microui.txt",
+
+    /* Bundled fonts */
+    "romfs:/fonts/VL-Gothic-Regular.license",
+    "romfs:/fonts/HanaMinA.license",
+    "romfs:/support/MTLc3m.txt",
+    "romfs:/support/mincho.txt",
 };
 #define COUNT(array) (sizeof(array) / sizeof(*(array)))
 _Static_assert(COUNT(licenses) == COUNT(license_paths), "license entries require a path");
@@ -134,7 +250,12 @@ static void licenses_draw(HubApp *app, size_t *focus, const HubGame *game)
     (void)game;
     if (*focus >= COUNT(licenses))
         *focus = 0;
-    hub_heading(app, licenses_title(), support_tr("随应用提供的许可文本", "同梱のライセンス文書", "Bundled license texts"));
+    char subtitle[128];
+    snprintf(subtitle, sizeof(subtitle), "%s · %s %zu / %zu",
+             support_tr("随应用提供的许可文本", "同梱のライセンス文書", "Bundled license texts"),
+             support_tr("页", "ページ", "Page"),
+             *focus / 5 + 1, (COUNT(licenses) + 4) / 5);
+    hub_heading(app, licenses_title(), subtitle);
     hub_list(app, COUNT(licenses), *focus, support_item, licenses);
     hub_hints(app, select_hint(), support_back(), NULL);
 }

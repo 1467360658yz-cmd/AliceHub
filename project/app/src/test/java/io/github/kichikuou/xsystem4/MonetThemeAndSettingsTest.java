@@ -59,9 +59,10 @@ public class MonetThemeAndSettingsTest {
 
             LinearLayout strip = activity.findViewById(R.id.settings_palette_strip);
             List<String> palettes = AppSettings.INSTANCE.availableColorPalettes();
-            assertEquals(7, palettes.size());
-            assertEquals(7, strip.getChildCount());
+            assertEquals(8, palettes.size());
+            assertEquals(8, strip.getChildCount());
             assertEquals(AppSettings.PALETTE_MONET, strip.getChildAt(0).getTag());
+            assertEquals(AppSettings.PALETTE_CUSTOM, strip.getChildAt(7).getTag());
             assertTrue(strip.getChildAt(0).isSelected());
 
             // Switches are themed with custom tint lists
@@ -86,12 +87,14 @@ public class MonetThemeAndSettingsTest {
             assertEquals(AppSettings.PALETTE_INDIGO, AppSettings.INSTANCE.getColorPalette(activity));
 
             List<String> palettes = AppSettings.INSTANCE.availableColorPalettes();
-            assertEquals(6, palettes.size());
+            assertEquals(7, palettes.size());
             assertFalse(palettes.contains(AppSettings.PALETTE_MONET));
+            assertTrue(palettes.contains(AppSettings.PALETTE_CUSTOM));
 
             LinearLayout strip = activity.findViewById(R.id.settings_palette_strip);
-            assertEquals(6, strip.getChildCount());
+            assertEquals(7, strip.getChildCount());
             assertEquals(AppSettings.PALETTE_INDIGO, strip.getChildAt(0).getTag());
+            assertEquals(AppSettings.PALETTE_CUSTOM, strip.getChildAt(6).getTag());
             assertTrue(strip.getChildAt(0).isSelected());
         }
     }
@@ -116,19 +119,25 @@ public class MonetThemeAndSettingsTest {
             assertEquals(recreatedSakura.getColor(R.color.sakura_bg), UiKit.INSTANCE.bgColor(recreatedSakura));
             assertNotEquals(recreatedSakura.getColor(R.color.ui_primary), UiKit.INSTANCE.primaryColor(recreatedSakura));
 
-            // Also verify switching via the palette dialog works cleanly and recreates into Forest
+            // Clicking the theme palette row opens the custom color palette picker dialog.
             recreatedSakura.findViewById(R.id.row_settings_palette).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
             AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(dialog);
             assertTrue(dialog.isShowing());
-            int forestIdx = AppSettings.INSTANCE.availableColorPalettes().indexOf(AppSettings.PALETTE_FOREST);
-            dialog.getListView().performItemClick(
-                    dialog.getListView().getChildAt(forestIdx), forestIdx, forestIdx);
+            EditText hexInput = dialog.findViewById(R.id.custom_palette_hex_input);
+            assertNotNull(hexInput);
+            hexInput.setText("#00897B");
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
             Shadows.shadowOf(Looper.getMainLooper()).idle();
 
-            SettingsActivity recreatedForest = controller.get();
-            assertEquals(AppSettings.PALETTE_FOREST, AppSettings.INSTANCE.getColorPalette(recreatedForest));
-            assertEquals(recreatedForest.getColor(R.color.forest_primary), UiKit.INSTANCE.primaryColor(recreatedForest));
-            assertEquals(recreatedForest.getColor(R.color.forest_bg), UiKit.INSTANCE.bgColor(recreatedForest));
+            SettingsActivity recreatedCustom = controller.get();
+            assertEquals(AppSettings.PALETTE_CUSTOM, AppSettings.INSTANCE.getColorPalette(recreatedCustom));
+            assertEquals(0xFF00897B, AppSettings.INSTANCE.getCustomPaletteColor(recreatedCustom));
+            CustomPalette.Tokens expectedCustom = CustomPalette.derive(0xFF00897B, false);
+            assertEquals(expectedCustom.getPrimary(), UiKit.INSTANCE.primaryColor(recreatedCustom));
+            assertEquals(expectedCustom.getBg(), UiKit.INSTANCE.bgColor(recreatedCustom));
+            ThemeTransition.INSTANCE.clearPending();
         }
     }
 
@@ -367,6 +376,68 @@ public class MonetThemeAndSettingsTest {
                 assertTrue(button.getAutoSizeMinTextSize() > 0);
                 assertTrue(button.getAutoSizeMaxTextSize() >= button.getAutoSizeMinTextSize());
             }
+        }
+    }
+
+    @Test
+    public void licensesMenuResolvesCollectedAndDynamicEntriesWithoutOmissions() {
+        List<LicensesMenuActivity.Entry> full = LicensesMenuActivity.KNOWN_ENTRIES;
+        assertTrue(full.size() >= 40);
+        boolean hasAliceHub = false;
+        boolean hasXsystem35 = false;
+        boolean hasSystem3 = false;
+        boolean hasLibarchive = false;
+        boolean hasKotlin = false;
+        for (LicensesMenuActivity.Entry e : full) {
+            if ("AliceHub".equals(e.getFileName())) hasAliceHub = true;
+            if ("xsystem35".equals(e.getFileName())) hasXsystem35 = true;
+            if ("system3-sdl2".equals(e.getFileName())) hasSystem3 = true;
+            if ("libarchive".equals(e.getFileName())) hasLibarchive = true;
+            if ("kotlin".equals(e.getFileName())) hasKotlin = true;
+        }
+        assertTrue(hasAliceHub && hasXsystem35 && hasSystem3 && hasLibarchive && hasKotlin);
+
+        // Filters to present files in curated order and appends unexpected bundled files.
+        List<LicensesMenuActivity.Entry> resolved = LicensesMenuActivity.resolveDisplayEntries(
+                java.util.Arrays.asList("zzz_extra", "xsystem4", "AliceHub", "aaa_extra"));
+        assertEquals(4, resolved.size());
+        assertEquals("AliceHub", resolved.get(0).getFileName());
+        assertEquals("xsystem4", resolved.get(1).getFileName());
+        assertEquals("aaa_extra", resolved.get(2).getFileName());
+        assertEquals("zzz_extra", resolved.get(3).getFileName());
+
+        // Falls back to KNOWN_ENTRIES when assets directory is empty.
+        assertEquals(
+                full.size(),
+                LicensesMenuActivity.resolveDisplayEntries(java.util.Collections.<String>emptyList()).size());
+    }
+
+    @Test
+    public void themeSwitchPreservesScrollIdAndTransitionsCleanly() {
+        ThemeTransition.INSTANCE.clearPending();
+        try (ActivityController<SettingsActivity> controller =
+                     Robolectric.buildActivity(SettingsActivity.class).setup()) {
+            SettingsActivity activity = controller.get();
+            assertNotNull(activity.findViewById(R.id.settings_scroll_view));
+
+            // Switch from light to dark via the theme dialog.
+            AppSettings.INSTANCE.setThemeMode(activity, AppSettings.THEME_LIGHT);
+            activity.findViewById(R.id.row_settings_theme).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+            AlertDialog dlg = ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(dlg);
+            ListView choices = dlg.getListView();
+            assertNotNull(choices);
+            choices.measure(
+                    View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.AT_MOST));
+            choices.layout(0, 0, 800, 800);
+            choices.performItemClick(choices.getChildAt(2), 2, choices.getItemIdAtPosition(2));
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+            assertEquals(AppSettings.THEME_DARK, AppSettings.INSTANCE.getThemeMode(activity));
+            ThemeTransition.INSTANCE.clearPending();
         }
     }
 

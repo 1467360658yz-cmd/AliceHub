@@ -29,6 +29,14 @@ ExternalProject_Add(libffi
     "CFLAGS=${CMAKE_C_FLAGS} -O2 -fPIC" "CCASFLAGS=${CMAKE_C_FLAGS} -fPIC"
   BUILD_COMMAND ${MAKE_EXECUTABLE}
   INSTALL_COMMAND ${MAKE_EXECUTABLE} install)
+set(libffi_license "${stage}/share/licenses/libffi/libffi.txt")
+ExternalProject_Add_Step(libffi stage_license
+  COMMAND ${CMAKE_COMMAND} -E make_directory "${stage}/share/licenses/libffi"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "<SOURCE_DIR>/LICENSE" "${libffi_license}"
+  BYPRODUCTS "${libffi_license}"
+  DEPENDEES patch DEPENDERS configure)
+add_custom_target(libffi_license DEPENDS libffi "${libffi_license}")
+dkp_set_target_file(libffi_license "${libffi_license}")
 
 ExternalProject_Add(libopus
   URL https://github.com/xiph/opus/releases/download/v1.5.2/opus-1.5.2.tar.gz
@@ -50,8 +58,6 @@ ExternalProject_Add_Step(libopus stage_license
 add_custom_target(libopus_license DEPENDS libopus "${libopus_license}")
 dkp_set_target_file(libopus_license "${libopus_license}")
 
-add_subdirectory(hub)
-
 ExternalProject_Add(libsndfile
   URL https://codeload.github.com/kichikuou/libsndfile/tar.gz/be82f4be73c77f1e759bda9dfe1625204441465a
   URL_HASH SHA256=926d146673bb6a9a9c1b600289e911e0f08cdc90bb9c6e54aef3a33c9e9bccb5
@@ -68,6 +74,14 @@ ExternalProject_Add_Step(libsndfile alicehub_opus_patch
   DEPENDEES patch DEPENDERS configure
   DEPENDS "${repo}/cmake/patch-libsndfile-opus.cmake")
 ExternalProject_Add_StepDependencies(libsndfile configure libopus)
+set(libsndfile_license "${stage}/share/licenses/libsndfile/libsndfile.txt")
+ExternalProject_Add_Step(libsndfile stage_license
+  COMMAND ${CMAKE_COMMAND} -E make_directory "${stage}/share/licenses/libsndfile"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "<SOURCE_DIR>/COPYING" "${libsndfile_license}"
+  BYPRODUCTS "${libsndfile_license}"
+  DEPENDEES patch DEPENDERS configure)
+add_custom_target(libsndfile_license DEPENDS libsndfile "${libsndfile_license}")
+dkp_set_target_file(libsndfile_license "${libsndfile_license}")
 
 function(add_engine name source artifact)
   ExternalProject_Add(${name}
@@ -80,8 +94,49 @@ function(add_engine name source artifact)
 endfunction()
 
 add_engine(system3 cmake/system3 system3.nro)
+set(system3_license_dir "${stage}/share/licenses/system3")
+set(system3_license_file "${system3_license_dir}/system3-sdl2.txt")
+set(ymfm_license_file "${system3_license_dir}/ymfm.txt")
+set(sdl2_ttf_license_file "${system3_license_dir}/SDL2_ttf.txt")
+set(dr_mp3_license_file "${system3_license_dir}/dr_mp3.txt")
+set(stb_vorbis_license_file "${system3_license_dir}/stb_vorbis.txt")
+ExternalProject_Add_Step(system3 stage_licenses
+  COMMAND ${CMAKE_COMMAND} -E make_directory "${system3_license_dir}"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "<BINARY_DIR>/licenses/system3-sdl2" "${system3_license_file}"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "<BINARY_DIR>/licenses/ymfm" "${ymfm_license_file}"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "<BINARY_DIR>/licenses/SDL2_ttf" "${sdl2_ttf_license_file}"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "<BINARY_DIR>/licenses/dr_mp3" "${dr_mp3_license_file}"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "<BINARY_DIR>/licenses/stb_vorbis" "${stb_vorbis_license_file}"
+  BYPRODUCTS
+    "${system3_license_file}"
+    "${ymfm_license_file}"
+    "${sdl2_ttf_license_file}"
+    "${dr_mp3_license_file}"
+    "${stb_vorbis_license_file}"
+  DEPENDEES configure DEPENDERS build)
+add_custom_target(system3_license DEPENDS system3 "${system3_license_file}")
+dkp_set_target_file(system3_license "${system3_license_file}")
+add_custom_target(ymfm_license DEPENDS system3 "${ymfm_license_file}")
+dkp_set_target_file(ymfm_license "${ymfm_license_file}")
+add_custom_target(sdl2_ttf_license DEPENDS system3 "${sdl2_ttf_license_file}")
+dkp_set_target_file(sdl2_ttf_license "${sdl2_ttf_license_file}")
+add_custom_target(dr_mp3_license DEPENDS system3 "${dr_mp3_license_file}")
+dkp_set_target_file(dr_mp3_license "${dr_mp3_license_file}")
+add_custom_target(stb_vorbis_license DEPENDS system3 "${stb_vorbis_license_file}")
+dkp_set_target_file(stb_vorbis_license "${stb_vorbis_license_file}")
+
 add_engine(xsystem35 xsystem35 src/xsystem35.nro -DXSYSTEM35_SDL_VERSION=2 -DENABLE_DEBUGGER=OFF)
 add_engine(xsystem4 xsystem4 xsystem4.nro
   -DCMAKE_STAGING_PREFIX=${stage} -DSndFile_DIR=${stage}/lib/cmake/SndFile
   -DOPUS_ROOT=${stage})
 add_dependencies(xsystem4 libffi libopus libsndfile)
+set(cglm_license_file "${stage}/share/licenses/cglm/cglm.txt")
+ExternalProject_Add_Step(xsystem4 stage_cglm_license
+  COMMAND ${CMAKE_COMMAND} -E make_directory "${stage}/share/licenses/cglm"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "<BINARY_DIR>/_deps/cglm-src/LICENSE" "${cglm_license_file}"
+  BYPRODUCTS "${cglm_license_file}"
+  DEPENDEES configure DEPENDERS build)
+add_custom_target(cglm_license DEPENDS xsystem4 "${cglm_license_file}")
+dkp_set_target_file(cglm_license "${cglm_license_file}")
+
+add_subdirectory(hub)

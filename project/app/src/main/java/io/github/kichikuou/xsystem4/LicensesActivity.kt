@@ -17,8 +17,18 @@ class LicensesActivity : ThemedActivity() {
         actionBar?.setDisplayHomeAsUpEnabled(true)
         actionBar?.title = intent.getStringExtra(EXTRA_DISPLAY_NAME)
 
-        val path = "licenses/" + intent.getStringExtra(EXTRA_FILE_NAME)
-        val text = assets.open(path).bufferedReader().use(BufferedReader::readText)
+        val fileName = intent.getStringExtra(EXTRA_FILE_NAME)?.takeIf {
+            it.isNotEmpty() && !it.contains('/') && !it.contains('\\') && it != "." && it != ".."
+        }
+        val text = if (fileName != null) {
+            try {
+                assets.open("licenses/$fileName").bufferedReader().use(BufferedReader::readText)
+            } catch (_: Throwable) {
+                ""
+            }
+        } else {
+            ""
+        }
         findViewById<TextView>(R.id.license_text).text = text
     }
 

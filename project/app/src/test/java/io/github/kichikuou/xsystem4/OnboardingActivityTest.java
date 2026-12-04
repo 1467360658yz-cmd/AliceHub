@@ -163,6 +163,13 @@ public class OnboardingActivityTest {
             TextView appSpecific = dialog.findViewById(R.id.storage_option_private);
             assertEquals("Shared storage directory", shared.getText().toString());
             assertEquals("App-specific directory", appSpecific.getText().toString());
+            TextView sharedPath = dialog.findViewById(R.id.storage_public_path);
+            TextView privatePath = dialog.findViewById(R.id.storage_private_path);
+            assertTrue(sharedPath.getText().toString().contains(AppStorage.INSTANCE.sharedStoragePath()));
+            assertTrue(privatePath.getText().toString().contains(AppStorage.INSTANCE.privateGamesPath(controller.get())));
+            assertTrue(privatePath.getText().toString().contains(AppStorage.INSTANCE.privateSavesPath(controller.get())));
+            TextView rowSubtitle = controller.get().findViewById(R.id.subtitle_settings_storage);
+            assertEquals(AppStorage.INSTANCE.activeDisplayPath(controller.get()), rowSubtitle.getText().toString());
         }
     }
 
@@ -232,11 +239,18 @@ public class OnboardingActivityTest {
     private static void assertStorageDetails(OnboardingActivity activity, boolean usePublic) {
         TextView shared = activity.findViewById(R.id.storage_option_public);
         TextView skip = activity.findViewById(R.id.storage_option_private);
+        TextView sharedPath = activity.findViewById(R.id.storage_public_path);
+        TextView privatePath = activity.findViewById(R.id.storage_private_path);
         TextView benefits = activity.findViewById(R.id.storage_public_benefits);
         assertTrue(shared.isShown());
         assertTrue(skip.isShown());
+        assertTrue(sharedPath.isShown());
+        assertTrue(privatePath.isShown());
         assertEquals("Use shared storage\nRequires additional storage permission", shared.getText().toString());
         assertTrue(skip.getText().toString().endsWith("\nNo additional storage permission required"));
+        assertTrue(sharedPath.getText().toString().contains(AppStorage.INSTANCE.sharedStoragePath()));
+        assertTrue(privatePath.getText().toString().contains(AppStorage.INSTANCE.privateGamesPath(activity)));
+        assertTrue(privatePath.getText().toString().contains(AppStorage.INSTANCE.privateSavesPath(activity)));
         assertTrue(benefits.getText().toString().contains("Automatically migrate saves from older versions"));
         assertEquals(usePublic ? View.VISIBLE : View.GONE,
                 benefits.getVisibility());

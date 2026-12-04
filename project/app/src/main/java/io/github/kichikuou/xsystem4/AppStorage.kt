@@ -54,6 +54,20 @@ object AppStorage {
 
     private fun sharedStorageDirectory(): File = File(Environment.getExternalStorageDirectory(), "AliceHub")
 
+    fun sharedStoragePath(): String = sharedStorageDirectory().absolutePath
+
+    fun privateGamesPath(context: Context): String {
+        val external = mountedLegacyGameRoots(context).firstOrNull {
+            Environment.getExternalStorageState(it) == Environment.MEDIA_MOUNTED
+        }
+        return (external ?: File(context.filesDir, GAMES)).absolutePath
+    }
+
+    fun privateSavesPath(context: Context): String = File(context.filesDir, SAVES).absolutePath
+
+    fun activeDisplayPath(context: Context): String =
+        publicRoot(context)?.absolutePath ?: privateGamesPath(context)
+
     fun isSharedSaveDocument(uri: Uri, tree: Boolean = false): Boolean {
         if (uri.authority != "com.android.externalstorage.documents") return false
         val id = if (tree) DocumentsContract.getTreeDocumentId(uri) else DocumentsContract.getDocumentId(uri)

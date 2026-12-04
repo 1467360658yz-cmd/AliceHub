@@ -10,7 +10,7 @@ esac
 "$root/build-native.sh" "$sdk"
 rm -rf "$root/build/system3"
 cmake -E copy_directory "$root/build/$sdk/stage/share/system3/mda" "$root/build/system3/mda"
-"$root/../collect-licenses.sh" "$root/build/$sdk" "$root/build/licenses"
+"$root/../collect-licenses.sh" "$root/build/$sdk" "$root/build/licenses" ios
 xcodegen generate --spec "$root/project.yml"
 hvf_ldflags=
 git_commit=$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)

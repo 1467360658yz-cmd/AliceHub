@@ -26,5 +26,5 @@ for abi in ${ABI_NAMES}; do
     if [ -n "$LLVM_STRIP" ] && [ -d "project/app/src/main/jniLibs/${abi}" ]; then
         "$LLVM_STRIP" --strip-unneeded project/app/src/main/jniLibs/${abi}/*.so
     fi
-    ./collect-licenses.sh build/${abi} project/app/src/main/assets/licenses
+    ./collect-licenses.sh build/${abi} project/app/src/main/assets/licenses android
 done

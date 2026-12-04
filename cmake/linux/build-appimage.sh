@@ -119,7 +119,19 @@ verify_appimage() {
     usr/share/alicehub/fonts/mincho.ttf \
     usr/share/alicehub/soundfonts/TimGM6mb.sf2 \
     usr/share/alicehub/save-unlock \
+    usr/share/alicehub/support/AliceHub.txt \
     usr/share/alicehub/support/xsystem4.txt \
+    usr/share/alicehub/support/xsystem35.txt \
+    usr/share/alicehub/support/system3-sdl2.txt \
+    usr/share/alicehub/support/SDL.txt \
+    usr/share/alicehub/support/SDL2_mixer.txt \
+    usr/share/alicehub/support/libarchive.txt \
+    usr/share/alicehub/support/curl.txt \
+    usr/share/alicehub/support/mbedtls.txt \
+    usr/share/alicehub/support/TinySoundFont.txt \
+    usr/share/alicehub/support/TimGM6mb.txt \
+    usr/share/alicehub/support/cJSON.txt \
+    usr/share/alicehub/support/libopus.txt \
     usr/share/alicehub/xsystem4/shaders \
     usr/share/alicehub/system3/mda \
     usr/share/alicehub/system3/fonts; do

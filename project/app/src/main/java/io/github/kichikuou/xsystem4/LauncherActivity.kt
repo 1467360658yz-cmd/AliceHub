@@ -430,6 +430,7 @@ private class GameSelectAdapter(
                 }
                 holder.icon.visibility = if (item.isFavorites) View.VISIBLE else View.GONE
                 holder.title.setText(item.titleRes)
+                holder.title.setTextColor(UiKit.primaryColor(context))
                 holder.count.text = item.count.toString()
                 val sidePad = UiKit.dpInt(context, 4)
                 val topPad = UiKit.dpInt(context, if (item.isFavorites) 4 else 12)

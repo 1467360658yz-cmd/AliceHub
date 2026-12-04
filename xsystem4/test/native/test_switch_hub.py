@@ -3720,3 +3720,136 @@ int main(void)
                 check=True,
             )
             subprocess.run([str(exe)], cwd=work, check=True)
+
+
+class OpenSourceLicensesCompletenessTest(unittest.TestCase):
+    def _extract_support_ui_paths(self, define_linux: bool):
+        cmd = ["cc", "-E", "-P"]
+        if define_linux:
+            cmd.append("-DALICEHUB_LINUX")
+        cmd += ["-I", str(HUB), str(HUB / "support_ui.c")]
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        m = re.search(
+            r"license_paths\[\]\s*=\s*\{(.*?)\};",
+            proc.stdout,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(m)
+        return re.findall(r'"(romfs:/[^"]+)"', m.group(1))
+
+    def test_support_ui_compiles_for_linux_and_switch_and_all_paths_are_staged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            for label, flags in (("switch", []), ("linux", ["-DALICEHUB_LINUX"])):
+                obj = work / f"support_ui_{label}.o"
+                subprocess.run(
+                    [
+                        "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                        *flags, "-I", str(HUB), "-c", str(HUB / "support_ui.c"),
+                        "-o", str(obj),
+                    ],
+                    check=True,
+                )
+
+        linux_paths = self._extract_support_ui_paths(define_linux=True)
+        switch_paths = self._extract_support_ui_paths(define_linux=False)
+        self.assertGreaterEqual(len(linux_paths), 45)
+        self.assertGreaterEqual(len(switch_paths), 45)
+        self.assertEqual(len(linux_paths), len(set(linux_paths)))
+        self.assertEqual(len(switch_paths), len(set(switch_paths)))
+
+        licenses_cmake = (REPO / "cmake/Licenses.cmake").read_text(encoding="utf-8")
+        linux_cm = (REPO / "cmake/linux/CMakeLists.txt").read_text(encoding="utf-8")
+        switch_cm = (REPO / "cmake/switch/CMakeLists.txt").read_text(encoding="utf-8")
+        hub_cm = (REPO / "cmake/switch/hub/CMakeLists.txt").read_text(encoding="utf-8")
+
+        linux_sources = licenses_cmake + "\n" + linux_cm
+        switch_sources = licenses_cmake + "\n" + switch_cm + "\n" + hub_cm
+
+        for p in linux_paths:
+            name = p.rsplit("/", 1)[-1]
+            self.assertIn(name, linux_sources, f"Linux CMake missing staged license for {p}")
+        for p in switch_paths:
+            name = p.rsplit("/", 1)[-1]
+            self.assertIn(name, switch_sources, f"Switch CMake missing staged license for {p}")
+
+        # Verify platform separation
+        self.assertIn("romfs:/support/mbedtls.txt", linux_paths)
+        self.assertNotIn("romfs:/support/libnx.txt", linux_paths)
+        self.assertIn("romfs:/support/libnx.txt", switch_paths)
+        self.assertNotIn("romfs:/support/mbedtls.txt", switch_paths)
+
+    def test_collect_licenses_script_matches_android_and_ios_ui_catalogs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            build = work / "build"
+            mock_files = {
+                "libogg-prefix/src/libogg/COPYING": "libogg license",
+                "libvorbis-prefix/src/libvorbis/COPYING": "libvorbis license",
+                "libopus-prefix/src/libopus/COPYING": "libopus license",
+                "libjpeg-turbo-prefix/src/libjpeg-turbo/LICENSE.md": "libjpeg-turbo license",
+                "libwebp-prefix/src/libwebp/COPYING": "libwebp license",
+                "libpng-prefix/src/libpng/LICENSE": "libpng license",
+                "libffi-prefix/src/libffi/LICENSE": "libffi license",
+                "libsndfile-prefix/src/libsndfile/COPYING": "libsndfile license",
+                "libdeflate-prefix/src/libdeflate/COPYING": "libdeflate license",
+                "xz-prefix/src/xz/COPYING": "xz overview",
+                "xz-prefix/src/xz/COPYING.0BSD": "0BSD full text",
+                "libarchive-prefix/src/libarchive/COPYING": "libarchive license",
+                "xsystem4-prefix/src/xsystem4-build/_deps/cglm-src/LICENSE": "cglm license",
+                "SDL2-prefix/src/SDL2/LICENSE.txt": "SDL2 license",
+                "SDL2_mixer-prefix/src/SDL2_mixer/LICENSE.txt": "SDL2_mixer license",
+                "SDL2_mixer-prefix/src/SDL2_mixer/src/codecs/minimp3/LICENSE": "minimp3 cc0",
+                "freetype-prefix/src/freetype/docs/GPLv2.TXT": "freetype gplv2",
+                "stage/share/system3/licenses/system3-sdl2": "system3 license",
+                "stage/share/system3/licenses/ymfm": "ymfm license",
+                "stage/share/system3/licenses/SDL2_ttf": "SDL2_ttf license",
+                "stage/share/system3/licenses/dr_mp3": "dr_mp3 license",
+                "stage/share/system3/licenses/stb_vorbis": "stb_vorbis license",
+            }
+            for rel, content in mock_files.items():
+                p = build / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content + "\n", encoding="utf-8")
+
+            android_dest = work / "android_licenses"
+            android_dest.mkdir()
+            (android_dest / "stale_file").write_text("stale", encoding="utf-8")
+            subprocess.run(
+                ["sh", str(REPO / "collect-licenses.sh"), str(build), str(android_dest), "android"],
+                check=True,
+            )
+            self.assertFalse((android_dest / "stale_file").exists())
+            android_files = {p.name for p in android_dest.iterdir() if p.is_file()}
+            for f in android_dest.iterdir():
+                self.assertGreater(f.stat().st_size, 0, f"Empty license file: {f.name}")
+            self.assertIn("0BSD full text", (android_dest / "xz").read_text(encoding="utf-8"))
+            self.assertIn("kotlin", android_files)
+            self.assertNotIn("TinySoundFont", android_files)
+            self.assertNotIn("TimGM6mb", android_files)
+
+            android_kt = (
+                REPO / "project/app/src/main/java/io/github/kichikuou/xsystem4/LicensesMenuActivity.kt"
+            ).read_text(encoding="utf-8")
+            kt_entries = set(re.findall(r'Entry\(\s*"[^"]+"\s*,\s*"([^"]+)"', android_kt))
+            self.assertEqual(android_files, kt_entries)
+
+            ios_dest = work / "ios_licenses"
+            subprocess.run(
+                ["sh", str(REPO / "collect-licenses.sh"), str(build), str(ios_dest), "ios"],
+                check=True,
+            )
+            ios_files = {p.name for p in ios_dest.iterdir() if p.is_file()}
+            for f in ios_dest.iterdir():
+                self.assertGreater(f.stat().st_size, 0, f"Empty license file: {f.name}")
+            self.assertIn("TinySoundFont", ios_files)
+            self.assertIn("TimGM6mb", ios_files)
+            self.assertNotIn("kotlin", ios_files)
+            timgm = (ios_dest / "TimGM6mb").read_text(encoding="utf-8")
+            self.assertIn("TimGM6mb.sf2", timgm)
+            self.assertIn("GNU GENERAL PUBLIC LICENSE", timgm)
+
+            ios_swift = (REPO / "ios/App/HubToolsView.swift").read_text(encoding="utf-8")
+            swift_entries = set(re.findall(r'\.init\(fileName:\s*"([^"]+)"', ios_swift))
+            self.assertEqual(ios_files, swift_entries)
+

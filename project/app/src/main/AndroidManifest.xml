@@ -160,6 +160,7 @@
         <activity android:name="io.github.kichikuou.xsystem4.SettingsActivity"
             android:label="@string/action_settings"
             android:parentActivityName="io.github.kichikuou.xsystem4.LauncherActivity"
+            android:configChanges="uiMode"
             android:exported="false">
         </activity>
 

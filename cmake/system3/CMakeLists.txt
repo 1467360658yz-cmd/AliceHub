@@ -6472,6 +6472,9 @@ function(alicehub_extract_header_license src_file marker out_file)
   endif()
 endfunction()
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/licenses")
+configure_file("${system3_source_SOURCE_DIR}/COPYING.txt" "${CMAKE_CURRENT_BINARY_DIR}/licenses/system3-sdl2" COPYONLY)
+configure_file("${ymfm_SOURCE_DIR}/LICENSE" "${CMAKE_CURRENT_BINARY_DIR}/licenses/ymfm" COPYONLY)
+configure_file("${sdl2_ttf_SOURCE_DIR}/LICENSE.txt" "${CMAKE_CURRENT_BINARY_DIR}/licenses/SDL2_ttf" COPYONLY)
 alicehub_extract_header_license(
   "${system3_source_SOURCE_DIR}/deps/dr_libs/dr_mp3.h"
   "This software is available as a choice of the following licenses."
