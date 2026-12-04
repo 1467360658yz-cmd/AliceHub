@@ -443,6 +443,7 @@ float parts_message_window_alpha_rate = 1.0f;
 void parts_text_end_session(void) {}
 void parts_activity_end_session(void) {}
 void parts_motion_end_session(void) {}
+void parts_motion_restore_state(bool a, int t, int e) { (void)a;(void)t;(void)e; }
 void parts_scrollbar_end_session(void) {}
 bool parts_is_dirty(void) { return false; }
 void parts_engine_dirty(void) {}
@@ -456,6 +457,8 @@ void parts_debug_init(void) {}
 cJSON *parts_sprite_to_json(struct sprite *sp, bool v) { (void)sp;(void)v; return NULL; }
 void parts_clear_motion(struct parts *p) { (void)p; }
 void parts_add_motion(struct parts *p, struct parts_motion *m) { (void)p;(void)m; }
+void PE_AddMotionSound(int no, int bt) { (void)no;(void)bt; }
+void PE_AddMotionSound_name(struct string *name, int bt) { (void)name;(void)bt; }
 void parts_input_reset_part(struct parts *p) { (void)p; }
 void parts_input_reset(void) {}
 bool parts_input_is_busy(void) { return false; }

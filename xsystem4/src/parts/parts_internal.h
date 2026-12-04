@@ -777,6 +777,8 @@ extern float parts_message_window_mul_color_rate;
 extern float parts_message_window_alpha_rate;
 
 // for save.c
+struct page;
+bool PE_LoadPartsNative(int parts_no, struct page **buffer);
 void parts_list_resort(struct parts *parts);
 void parts_component_dirty(struct parts *parts);
 void parts_recalculate_hitbox(struct parts *parts);
@@ -881,6 +883,7 @@ void parts_render_family(struct parts *parts);
 // motion.c
 void parts_clear_motion(struct parts *parts);
 void parts_motion_end_session(void);
+void parts_motion_restore_state(bool active, int t, int end_t);
 void parts_activity_end_session(void);
 void parts_scrollbar_end_session(void);
 void parts_add_motion(struct parts *parts, struct parts_motion *motion);

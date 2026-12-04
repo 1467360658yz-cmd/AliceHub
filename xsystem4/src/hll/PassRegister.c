@@ -186,11 +186,14 @@ static void read_register_psr(struct passregister *reg, uint8_t *data, size_t da
 	}
 	size_t raw_size = LittleEndian_getDW(data, 8);
 	size_t compressed_size = LittleEndian_getDW(data, 12);
-	if (compressed_size > data_len - PSR_HEADER_SIZE || PSR_HEADER_SIZE + compressed_size != data_len) {
+	if (compressed_size > data_len - PSR_HEADER_SIZE) {
 		WARNING("Broken PassRegister file");
 		return;
 	}
-	uint8_t *raw = xmalloc(raw_size > 0 ? raw_size : 1);
+	if (raw_size == 0) {
+		return;
+	}
+	uint8_t *raw = xmalloc(raw_size);
 	if (!zlib_decompress_exact(raw, raw_size, data + PSR_HEADER_SIZE, compressed_size)) {
 		WARNING("PassRegister: failed to uncompress");
 		free(raw);

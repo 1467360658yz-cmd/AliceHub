@@ -2,13 +2,16 @@
  * AIN v14 HashMap HLL implementation, GPL-2.0-or-later.
  */
 
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <zlib.h>
 
 #include "system4.h"
 #include "system4/ain.h"
+#include "system4/little_endian.h"
 #include "system4/string.h"
 #include "hll.h"
 #include "vm/heap.h"
@@ -46,7 +49,7 @@ static uint32_t hm_hash_bytes(const char *s, int len)
 
 static struct hashmap_obj *hm_get(int id)
 {
-	if (id <= 0 || id >= s_nr_maps || !s_maps[id].active)
+	if (id < 0 || id >= s_nr_maps || !s_maps[id].active)
 		return NULL;
 	return &s_maps[id];
 }
@@ -282,13 +285,126 @@ static struct page *HashMap_GetValueList(int id)
 
 #define HMAP_MAGIC 0x50414d48 /* 'HMAP' */
 
+static bool hm_load_native_pc(struct page *in)
+{
+	/* Native System 4.3 (Dohna Dohna) HashMap.Save/Load format:
+	 *   arr[0] = raw_size (0 => uncompressed bytes in arr[1..]; >0 => zlib stream of raw_size bytes)
+	 *   payload: i32 version(1), i32 nr_slots,
+	 *     for slot 0..nr_slots-1: i32 nr_entries (-1 = empty/released), (cstr key, i32 val)[nr_entries]
+	 * Handles are 0-based.
+	 */
+	int n = in->nr_vars;
+	if (n < 2)
+		return false;
+	uint32_t raw_size = (uint32_t)in->values[0].i;
+	if (raw_size > 64u * 1024u * 1024u)
+		return false;
+	size_t tail_bytes = (size_t)(n - 1) * 4;
+	uint8_t *tail = xmalloc(tail_bytes);
+	for (int i = 1; i < n; i++)
+		LittleEndian_putDW(tail, (size_t)(i - 1) * 4, (uint32_t)in->values[i].i);
+
+	uint8_t *raw = NULL;
+	size_t raw_len = 0;
+	if (raw_size == 0) {
+		raw = tail;
+		raw_len = tail_bytes;
+		tail = NULL;
+	} else {
+		raw = xmalloc(raw_size);
+		uLongf dst_len = (uLongf)raw_size;
+		int zret = uncompress(raw, &dst_len, tail, (uLong)tail_bytes);
+		free(tail);
+		tail = NULL;
+		if (zret != Z_OK || dst_len != raw_size) {
+			free(raw);
+			return false;
+		}
+		raw_len = raw_size;
+	}
+
+	/* Pass 1: validate entire payload before mutating live maps */
+	if (raw_len < 8) {
+		free(raw);
+		return false;
+	}
+	int32_t version = (int32_t)LittleEndian_getDW(raw, 0);
+	int32_t nr_slots = (int32_t)LittleEndian_getDW(raw, 4);
+	if (version != 1 || nr_slots < 0 || nr_slots > 1000000) {
+		free(raw);
+		return false;
+	}
+	size_t pos = 8;
+	for (int32_t slot = 0; slot < nr_slots; slot++) {
+		if (raw_len - pos < 4) {
+			free(raw);
+			return false;
+		}
+		int32_t nr_entries = (int32_t)LittleEndian_getDW(raw, pos);
+		pos += 4;
+		if (nr_entries < -1 || nr_entries > 10000000) {
+			free(raw);
+			return false;
+		}
+		for (int32_t j = 0; j < nr_entries; j++) {
+			const uint8_t *nul = memchr(raw + pos, 0, raw_len - pos);
+			if (!nul) {
+				free(raw);
+				return false;
+			}
+			pos = (size_t)(nul - raw) + 1;
+			if (raw_len - pos < 4) {
+				free(raw);
+				return false;
+			}
+			pos += 4;
+		}
+	}
+	/* Allow exact EOF for compressed payloads and up to 3 bytes int32 alignment pad for raw */
+	if ((raw_size > 0 && pos != raw_len) || (raw_size == 0 && raw_len - pos > 3)) {
+		free(raw);
+		return false;
+	}
+
+	/* Pass 2: apply validated state */
+	for (int id = 0; id < s_nr_maps; id++) {
+		if (s_maps[id].active)
+			HashMap_Release(id);
+	}
+	if (nr_slots > 0)
+		hm_ensure_slot(nr_slots - 1);
+	pos = 8;
+	for (int32_t slot = 0; slot < nr_slots; slot++) {
+		int32_t nr_entries = (int32_t)LittleEndian_getDW(raw, pos);
+		pos += 4;
+		if (nr_entries < 0)
+			continue;
+		memset(&s_maps[slot], 0, sizeof(struct hashmap_obj));
+		s_maps[slot].active = true;
+		int target_buckets = nr_entries > (1 << 29) ? (1 << 30) : max(16, nr_entries * 2);
+		hm_rehash(&s_maps[slot], target_buckets);
+		for (int32_t j = 0; j < nr_entries; j++) {
+			const char *kstr = (const char *)(raw + pos);
+			size_t klen = strlen(kstr);
+			pos += klen + 1;
+			int32_t val = (int32_t)LittleEndian_getDW(raw, pos);
+			pos += 4;
+			struct string *ks = make_string(kstr, (unsigned int)klen);
+			HashMap_Add(slot, ks, val);
+			free_string(ks);
+		}
+	}
+	free(raw);
+	return true;
+}
+
 static bool HashMap_Save(struct page **buf_ptr)
 {
 	if (!buf_ptr)
 		return false;
 	int active_maps = 0;
 	size_t total_ints = 3; /* magic, version, active_maps */
-	for (int id = 1; id < s_nr_maps; id++) {
+	for (int id = 0; id < s_nr_maps; id++) {
 		if (!s_maps[id].active)
 			continue;
 		active_maps++;
@@ -304,7 +420,7 @@ static bool HashMap_Save(struct page **buf_ptr)
 	out->values[p++].i = HMAP_MAGIC;
 	out->values[p++].i = 1;
 	out->values[p++].i = active_maps;
-	for (int id = 1; id < s_nr_maps; id++) {
+	for (int id = 0; id < s_nr_maps; id++) {
 		if (!s_maps[id].active)
 			continue;
 		out->values[p++].i = id;
@@ -337,12 +453,12 @@ static bool HashMap_Load(struct page **buf_ptr)
 		return false;
 	struct page *in = *buf_ptr;
 	int n = in->nr_vars;
-	if (n < 3 || in->values[0].i != HMAP_MAGIC || in->values[1].i != 1)
-		return false;
+	if (!(n >= 3 && in->values[0].i == HMAP_MAGIC && in->values[1].i == 1))
+		return hm_load_native_pc(in);
 	int active_maps = in->values[2].i;
 	if (active_maps < 0)
 		return false;
-	for (int id = 1; id < s_nr_maps; id++) {
+	for (int id = 0; id < s_nr_maps; id++) {
 		if (s_maps[id].active)
 			HashMap_Release(id);
 	}
@@ -352,7 +468,7 @@ static bool HashMap_Load(struct page **buf_ptr)
 			return false;
 		int id = in->values[p++].i;
 		int count = in->values[p++].i;
-		if (id <= 0 || count < 0 || count > n - p)
+		if (id < 0 || count < 0 || count > n - p)
 			return false;
 		hm_ensure_slot(id);
 		if (s_maps[id].active)
@@ -393,7 +509,7 @@ static bool HashMap_Load(struct page **buf_ptr)
 
 static void HashMap_ModuleFini(void)
 {
-	for (int id = 1; id < s_nr_maps; id++) {
+	for (int id = 0; id < s_nr_maps; id++) {
 		if (s_maps[id].active)
 			HashMap_Release(id);
 	}

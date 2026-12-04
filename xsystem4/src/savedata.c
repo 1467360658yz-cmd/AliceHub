@@ -1874,6 +1874,99 @@ static struct string *save_decode_gsave_string(const char *s, size_t len, const 
 static union vm_value gsave_to_vm_value(struct gsave *save, enum ain_data_type type, int struct_type, int array_rank, int32_t value, const struct gsave_str_ctx *ctx);
 static union vm_value gsave_to_vm_value_typed(struct gsave *save, const struct ain_type *type, int32_t value, const struct gsave_str_ctx *ctx);
 
+/*
+ * Native System 4.3 (gsave v9) encodes composite/wrapper globals and struct members
+ * with a companion sub_type (unwrapping AIN_OPTION/AIN_REF_OPTION and mapping
+ * AIN_WRAP<T> -> AIN_REF_T) plus a 2nd slot for AIN_OPTION's is_none discriminator.
+ * Interfaces, wraps, refs, and delegates are unserialized placeholders (NOOP on load).
+ */
+static bool gsave_v9_type_is_unserialized(enum ain_data_type t)
+{
+	switch (t) {
+	case AIN_VOID:
+	case AIN_DELEGATE:
+	case AIN_WRAP:
+	case AIN_IFACE:
+	case AIN_IFACE_WRAP:
+	case AIN_REF_OPTION:
+	case AIN_REF_TYPE:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static enum ain_data_type gsave_v9_sub_type(const struct ain_type *type)
+{
+	while (type && (type->data == AIN_OPTION || type->data == AIN_REF_OPTION) && type->array_type)
+		type = type->array_type;
+	if (!type)
+		return AIN_VOID;
+	if (type->data == AIN_WRAP && type->array_type) {
+		switch (type->array_type->data) {
+		case AIN_INT:        return AIN_REF_INT;
+		case AIN_FLOAT:      return AIN_REF_FLOAT;
+		case AIN_STRING:     return AIN_REF_STRING;
+		case AIN_STRUCT:     return AIN_REF_STRUCT;
+		case AIN_BOOL:       return AIN_REF_BOOL;
+		case AIN_DELEGATE:   return AIN_REF_DELEGATE;
+		case AIN_ARRAY:      return AIN_REF_ARRAY;
+		case AIN_WRAP:       return AIN_WRAP;
+		case AIN_OPTION:     return AIN_REF_OPTION;
+		case AIN_ENUM:
+		case AIN_ENUM2:      return AIN_REF_ENUM;
+		case AIN_IFACE:
+		case AIN_IFACE_WRAP: return AIN_IFACE;
+		default:             return AIN_WRAP;
+		}
+	}
+	return type->data;
+}
+
+static bool gsave_v9_sub_type_matches(const struct ain_type *type, int32_t saved_sub_type)
+{
+	enum ain_data_type expected = gsave_v9_sub_type(type);
+	if (saved_sub_type == (int32_t)expected)
+		return true;
+	if ((expected == AIN_ENUM && saved_sub_type == AIN_ENUM2) ||
+	    (expected == AIN_ENUM2 && saved_sub_type == AIN_ENUM))
+		return true;
+	if (type && type->data == AIN_OPTION && type->array_type
+			&& type->array_type->data == AIN_WRAP && saved_sub_type == AIN_WRAP)
+		return true;
+	return false;
+}
+
+static bool gsave_load_option_slot(struct gsave *save, union vm_value *dst, int avail_slots,
+		const struct ain_type *type, int32_t saved_sub_type, int32_t value, int32_t is_none,
+		const struct gsave_str_ctx *ctx)
+{
+	if (!save || save->version < 9 || !dst || !type || type->data != AIN_OPTION || !type->array_type)
+		return false;
+	int w = ain_type_slot_width(type);
+	if (w < 2 || w > avail_slots)
+		return false;
+	if (!gsave_v9_sub_type_matches(type, saved_sub_type))
+		return false;
+	const struct ain_type *inner = type->array_type;
+	if (gsave_v9_type_is_unserialized(inner->data)) {
+		/* Unserialized inner ref/wrap/iface handle: leave runtime slots untouched. */
+		return true;
+	}
+	if (inner->data == AIN_OPTION || w != 2)
+		return false;
+
+	elem_value_fini(dst, type, false);
+	if (is_none != 0) {
+		dst[0].i = -1;
+		dst[1].i = 1;
+		return true;
+	}
+	dst[0] = gsave_to_vm_value_typed(save, inner, value, ctx);
+	dst[1].i = 0;
+	return true;
+}
+
 static struct gsave_flat_array *gsave_load_array(struct gsave *save, struct page *page,
 		struct gsave_flat_array *flat_array, struct gsave_flat_array *flat_end,
 		const struct gsave_str_ctx *ctx)
@@ -1890,6 +1983,33 @@ static struct gsave_flat_array *gsave_load_array(struct gsave *save, struct page
 		VM_ERROR("Bad save file: truncated flat array table");
 	if (flat_array->nr_values < 0 || page->nr_vars != flat_array->nr_values)
 		VM_ERROR("Bad save file: unexpected number of array elements");
+	if (save->version >= 9 && page->a_type == AIN_ARRAY) {
+		const struct ain_type *et = &page->array.element_type;
+		if (et->data == AIN_IFACE || et->data == AIN_IFACE_WRAP
+				|| et->data == AIN_WRAP || et->data == AIN_REF_OPTION) {
+			if (flat_array->type != et->data && flat_array->type != gsave_v9_sub_type(et))
+				VM_ERROR("Bad save file: unexpected array element type");
+			return flat_array + 1;
+		}
+		if (et->data == AIN_OPTION) {
+			int stride = ain_type_slot_width(et);
+			if (!et->array_type || stride < 2 || (page->nr_vars % stride) != 0)
+				VM_ERROR("Bad save file: unsupported v9 option array");
+			if (flat_array->type != AIN_OPTION && !gsave_v9_sub_type_matches(et, flat_array->type))
+				VM_ERROR("Bad save file: unexpected array element type");
+			if (gsave_v9_type_is_unserialized(et->array_type->data))
+				return flat_array + 1;
+			if (stride != 2)
+				VM_ERROR("Bad save file: unsupported v9 option array");
+			int32_t sub = (int32_t)gsave_v9_sub_type(et);
+			for (int i = 0; i < page->nr_vars; i += 2) {
+				if (!gsave_load_option_slot(save, &page->values[i], 2, et, sub,
+						flat_array->values[i].value, flat_array->values[i + 1].value, ctx))
+					VM_ERROR("Bad save file: invalid v9 option array element");
+			}
+			return flat_array + 1;
+		}
+	}
 	for (int i = 0; i < page->nr_vars; i++) {
 		int struct_type, array_rank;
 		enum ain_data_type data_type = variable_type(page, i, &struct_type, &array_rank);
@@ -1922,7 +2042,7 @@ static union vm_value gsave_to_vm_value(struct gsave *save, enum ain_data_type t
 	case AIN_STRING:
 		{
 			int slot = heap_alloc_slot(VM_STRING);
-			if (value == GSAVE7_EMPTY_STRING) {
+			if (value == GSAVE7_EMPTY_STRING || (save->version >= 9 && value == -1)) {
 				heap[slot].s = string_ref(&EMPTY_STRING);
 			} else {
 				if (value < 0 || value >= save->nr_strings || !save->strings[value]) {
@@ -1940,6 +2060,8 @@ static union vm_value gsave_to_vm_value(struct gsave *save, enum ain_data_type t
 		}
 	case AIN_STRUCT:
 		{
+			if (save->version >= 9 && value == -1)
+				return vm_int(-1);
 			if (value < 0 || value >= save->nr_records)
 				VM_ERROR("Bad save file: invalid record index %d", value);
 			if (struct_type < 0 || struct_type >= ain->nr_structures)
@@ -1982,6 +2104,21 @@ static union vm_value gsave_to_vm_value(struct gsave *save, enum ain_data_type t
 				enum ain_data_type data_type = variable_type(page, index, &m_struct_type, &m_array_rank);
 				if (data_type != field_type)
 					VM_ERROR("Bad save file: structure member type mismatch");
+				if (save->version >= 9 && data_type == AIN_OPTION) {
+					if (i + 1 >= rec->nr_indices
+							|| rec->indices[i + 1] < 0 || rec->indices[i + 1] >= save->nr_keyvals)
+						VM_ERROR("Bad save file: truncated v9 option struct member");
+					int32_t opt_none = save->keyvals[rec->indices[i + 1]].value;
+					int32_t field_sub = sd ? sd->fields[i].sub_type : 0;
+					if (!gsave_load_option_slot(save, &page->values[index], page->nr_vars - index,
+							&st->members[index].type, field_sub, kv->value, opt_none, ctx))
+						VM_ERROR("Bad save file: invalid v9 option struct member");
+					continue;
+				}
+				if (save->version >= 9 && (data_type == AIN_IFACE || data_type == AIN_IFACE_WRAP
+						|| data_type == AIN_WRAP || data_type == AIN_REF_OPTION)) {
+					continue;
+				}
 				union vm_value val = gsave_to_vm_value_typed(save, &st->members[index].type, kv->value, ctx);
 				variable_fini(page->values[index], data_type, false);
 				page->values[index] = val;
@@ -1990,6 +2127,11 @@ static union vm_value gsave_to_vm_value(struct gsave *save, enum ain_data_type t
 		}
 	case AIN_ARRAY_TYPE:
 		{
+			if (save->version >= 9 && value == -1) {
+				int slot = heap_alloc_slot(VM_PAGE);
+				heap[slot].page = NULL;
+				return vm_int(slot);
+			}
 			if (value < 0 || value >= save->nr_arrays)
 				VM_ERROR("Bad save file: invalid array index %d", value);
 			struct gsave_array *array = &save->arrays[value];
@@ -2031,7 +2173,16 @@ static struct page *v12_saved_array_new(const struct ain_type *type, int rank, i
 		VM_ERROR("Bad save file: nested array type mismatch");
 	if (dimensions[rank - 1] < 0 || dimensions[rank - 1] > 16 * 1024 * 1024)
 		VM_ERROR("Bad save file: invalid array dimension %d", dimensions[rank - 1]);
-	struct page *page = v12_array_new(type->array_type, dimensions[rank - 1], false);
+	int count = dimensions[rank - 1];
+	if (rank == 1) {
+		int stride = ain_type_slot_width(type->array_type);
+		if (stride > 1) {
+			if (count % stride != 0)
+				VM_ERROR("Bad save file: unaligned multi-slot array dimension %d", count);
+			count /= stride;
+		}
+	}
+	struct page *page = v12_array_new(type->array_type, count, false);
 	if (rank > 1) {
 		for (int i = 0; i < page->nr_vars; i++) {
 			int slot = page->values[i].i;
@@ -2047,6 +2198,8 @@ static union vm_value gsave_to_vm_value_typed(struct gsave *save, const struct a
 {
 	if (type->data != AIN_ARRAY)
 		return gsave_to_vm_value(save, type->data, type->struc, type->rank, value, ctx);
+	if (save->version >= 9 && value == -1)
+		return variable_initval_typed(type);
 	if (value < 0 || value >= save->nr_arrays)
 		VM_ERROR("Bad save file: invalid generic array index %d", value);
 	struct gsave_array *array = &save->arrays[value];
@@ -2321,6 +2474,31 @@ int load_globals_from_gsave(struct gsave *save, const char *keyname, const char 
 			goto cleanup;
 		}
 		if (should_preserve_static_global(global_index)) {
+			if (n)
+				(*n)++;
+			continue;
+		}
+		if (type->data == AIN_OPTION) {
+			if (save->version < 9 || !heap[0].page || !gsave_load_option_slot(save,
+					&heap[0].page->values[global_index],
+					heap[0].page->nr_vars - global_index,
+					type, g->sub_type, g->value, g->value2, &str_ctx)) {
+				WARNING("%s: failed to load option global", display_sjis0(g->name));
+				retval = 0;
+				goto cleanup;
+			}
+			if (n)
+				(*n)++;
+			continue;
+		}
+		if (type->data == AIN_IFACE || type->data == AIN_IFACE_WRAP
+				|| type->data == AIN_WRAP || type->data == AIN_REF_OPTION) {
+			if (save->version < 9) {
+				WARNING("%s: unsupported composite global in gsave v%d", display_sjis0(g->name), save->version);
+				retval = 0;
+				goto cleanup;
+			}
+			/* Native System 4.3 gsave v9 does not serialize interfaces/wraps/ref-options (NOOP on load). */
 			if (n)
 				(*n)++;
 			continue;
@@ -3138,8 +3316,17 @@ struct gd_ss_obj {
 	const uint8_t *val_idxs_le;
 };
 
+struct gd_ss_flat_array {
+	uint32_t count;
+	int32_t elem_type;
+	const uint8_t *elems_le;
+};
+
 struct gd_ss_array {
 	int32_t rank;
+	int32_t dims[16];
+	uint32_t nr_flats;
+	struct gd_ss_flat_array *flats;
 	uint32_t count;
 	int32_t elem_type;
 	const uint8_t *elems_le;
@@ -3206,7 +3393,11 @@ static void gd_ss_free_parsed(struct gd_ss_parsed *p)
 	free(p->objs);
 	free(p->root_ids);
 	free(p->strings);
-	free(p->arrays);
+	if (p->arrays) {
+		for (uint32_t i = 0; i < p->nr_arrays; i++)
+			free(p->arrays[i].flats);
+		free(p->arrays);
+	}
 	if (p->struct_defs) {
 		for (uint32_t i = 0; i < p->nr_struct_defs; i++)
 			free(p->struct_defs[i].fields);
@@ -3360,20 +3551,66 @@ static bool gd_ss_parse(uint8_t *raw, uint32_t ulen, struct gd_ss_parsed *out)
 			goto fail;
 		int32_t rank = gd_read_i32_le(raw + pos);
 		pos += 4;
-		if (rank != 1)
+		if (rank <= 0) {
+			if (pos + 4 > sec_off[5])
+				goto fail;
+			uint32_t nr_flat = gd_read_u32_le(raw + pos);
+			pos += 4;
+			if (nr_flat != 0)
+				goto fail;
+			out->arrays[i].rank = rank;
+			out->arrays[i].count = 0;
+			out->arrays[i].elem_type = 0;
+			out->arrays[i].elems_le = NULL;
+			continue;
+		}
+		if (rank > 16 || (uint32_t)rank > (sec_off[5] - pos) / 4)
 			goto fail;
-		if (pos + 16 > sec_off[5])
+		uint64_t expected_flat = 1;
+		for (int32_t d = 0; d < rank; d++) {
+			int32_t dim = gd_read_i32_le(raw + pos + (uint32_t)d * 4);
+			if (dim < 0)
+				goto fail;
+			out->arrays[i].dims[d] = dim;
+			if (d > 0) {
+				if (expected_flat > 16u * 1024u * 1024u)
+					goto fail;
+				expected_flat *= (uint64_t)dim;
+			}
+		}
+		pos += (uint32_t)rank * 4;
+		if (pos + 4 > sec_off[5])
 			goto fail;
-		uint32_t total = gd_read_u32_le(raw + pos + 8);
-		int32_t et = gd_read_i32_le(raw + pos + 12);
-		pos += 16;
-		if (total > (sec_off[5] - pos) / 4)
+		uint32_t nr_flat = gd_read_u32_le(raw + pos);
+		pos += 4;
+		if ((uint64_t)nr_flat != expected_flat)
 			goto fail;
 		out->arrays[i].rank = rank;
-		out->arrays[i].count = total;
-		out->arrays[i].elem_type = et;
-		out->arrays[i].elems_le = raw + pos;
-		pos += total * 4;
+		out->arrays[i].nr_flats = nr_flat;
+		out->arrays[i].flats = nr_flat > 1 ? xcalloc(nr_flat, sizeof(struct gd_ss_flat_array)) : NULL;
+		out->arrays[i].count = 0;
+		out->arrays[i].elem_type = 0;
+		out->arrays[i].elems_le = NULL;
+		for (uint32_t fi = 0; fi < nr_flat; fi++) {
+			if (pos + 8 > sec_off[5])
+				goto fail;
+			uint32_t total = gd_read_u32_le(raw + pos);
+			int32_t et = gd_read_i32_le(raw + pos + 4);
+			pos += 8;
+			if (total > (sec_off[5] - pos) / 4)
+				goto fail;
+			if (fi == 0) {
+				out->arrays[i].count = total;
+				out->arrays[i].elem_type = et;
+				out->arrays[i].elems_le = raw + pos;
+			}
+			if (out->arrays[i].flats) {
+				out->arrays[i].flats[fi].count = total;
+				out->arrays[i].flats[fi].elem_type = et;
+				out->arrays[i].flats[fi].elems_le = raw + pos;
+			}
+			pos += total * 4;
+		}
 	}
 
 	/* C5: Value table + struct schema definitions */
@@ -3512,6 +3749,59 @@ struct gd_ss_load_ctx {
 static void gd_ss_assign_value(struct gd_ss_load_ctx *ctx, union vm_value *dst,
 		const struct ain_type *t, int32_t raw_val, bool is_none, bool has_opt_none, bool has_existing);
 
+static int gd_ss_materialize_multidim(struct gd_ss_load_ctx *ctx, const struct gd_ss_array *arr,
+		int dim_level, uint32_t *flat_cursor, enum ain_data_type a_type, const struct ain_type *et)
+{
+	if (dim_level <= 0) {
+		uint32_t fi = (*flat_cursor)++;
+		uint32_t cnt = 0;
+		const uint8_t *elems = NULL;
+		if (arr->flats && fi < arr->nr_flats) {
+			cnt = arr->flats[fi].count;
+			elems = arr->flats[fi].elems_le;
+		} else if (fi == 0 && arr->nr_flats == 1) {
+			cnt = arr->count;
+			elems = arr->elems_le;
+		}
+		int w = ain_type_slot_width(et);
+		if (w <= 0 || cnt > 16u * 1024u * 1024u || cnt > (uint32_t)(INT_MAX / w)) {
+			int slot = heap_alloc_slot(VM_PAGE);
+			heap_set_page(slot, NULL);
+			return slot;
+		}
+		struct page *ap = alloc_page(ARRAY_PAGE, a_type, (int)cnt * w);
+		ap->array.rank = 1;
+		ap->array.struct_type = et->struc;
+		ap->array.element_type = *et;
+		for (uint32_t k = 0; k < cnt; k++)
+			variable_init_typed(&ap->values[k * w], et, false, false);
+		int slot = heap_alloc_page(ap);
+		for (uint32_t k = 0; k < cnt; k++) {
+			int32_t elem = gd_read_i32_le(elems + k * 4);
+			gd_ss_assign_value(ctx, &ap->values[k * w], et, elem, false, false, true);
+		}
+		return slot;
+	}
+
+	int32_t d = arr->dims[dim_level];
+	if (d < 0 || d > 16 * 1024 * 1024) {
+		int slot = heap_alloc_slot(VM_PAGE);
+		heap_set_page(slot, NULL);
+		return slot;
+	}
+	bool nested_v14 = (et->data == AIN_ARRAY && et->array_type != NULL);
+	const struct ain_type *child_et = nested_v14 ? et->array_type : et;
+	struct page *ap = alloc_page(ARRAY_PAGE, a_type, d);
+	ap->array.rank = nested_v14 ? 1 : (dim_level + 1);
+	ap->array.struct_type = et->struc;
+	ap->array.element_type = *et;
+	int slot = heap_alloc_page(ap);
+	for (int32_t k = 0; k < d; k++) {
+		ap->values[k].i = gd_ss_materialize_multidim(ctx, arr, dim_level - 1, flat_cursor, a_type, child_et);
+	}
+	return slot;
+}
+
 static int gd_ss_materialize_array(struct gd_ss_load_ctx *ctx, int32_t arr_idx,
 		enum ain_data_type a_type, const struct ain_type *et)
 {
@@ -3529,6 +3819,17 @@ static int gd_ss_materialize_array(struct gd_ss_load_ctx *ctx, int32_t arr_idx,
 		return ctx->arr_slots[arr_idx];
 	}
 
+	if (arr->rank > 1) {
+		uint32_t cursor = 0;
+		int slot = gd_ss_materialize_multidim(ctx, arr, arr->rank - 1, &cursor, a_type, et);
+		if (ctx->arr_slots[arr_idx] < 0) {
+			ctx->arr_slots[arr_idx] = slot;
+			ctx->arr_types[arr_idx] = *et;
+			heap_ref(slot);
+		}
+		return slot;
+	}
+
 	int w = ain_type_slot_width(et);
 	if (w <= 0 || arr->count > 16u * 1024u * 1024u || arr->count > (uint32_t)(INT_MAX / w)) {
 		int slot = heap_alloc_slot(VM_PAGE);
@@ -3536,7 +3837,7 @@ static int gd_ss_materialize_array(struct gd_ss_load_ctx *ctx, int32_t arr_idx,
 		return slot;
 	}
 	struct page *ap = alloc_page(ARRAY_PAGE, a_type, (int)arr->count * w);
-	ap->array.rank = arr->rank > 0 ? arr->rank : 1;
+	ap->array.rank = 1;
 	ap->array.struct_type = et->struc;
 	ap->array.element_type = *et;
 	for (uint32_t k = 0; k < arr->count; k++)
@@ -3574,7 +3875,7 @@ static bool gd_ss_iface_array_unserialized(const struct gd_ss_load_ctx *ctx,
 	if ((eff->data != AIN_ARRAY && eff->data != AIN_REF_ARRAY) || !gd_ss_is_iface_type(eff->array_type))
 		return false;
 	const struct gd_ss_array *arr = &ctx->p->arrays[raw_val];
-	if (arr->count == 0 || (arr->elem_type != AIN_IFACE && arr->elem_type != AIN_IFACE_WRAP))
+	if (arr->rank != 1 || arr->count == 0 || (arr->elem_type != AIN_IFACE && arr->elem_type != AIN_IFACE_WRAP))
 		return false;
 	if (!page_index_valid(dst[0].i) || !heap[dst[0].i].page
 			|| heap[dst[0].i].page->type != ARRAY_PAGE || heap[dst[0].i].page->nr_vars <= 0)
@@ -4004,8 +4305,17 @@ struct gd_ss_bobj {
 	uint32_t *val_idxs;
 };
 
+struct gd_ss_bflat {
+	uint32_t total;
+	int32_t elem_type;
+	int32_t *elems;
+};
+
 struct gd_ss_barray {
 	int32_t rank;
+	int32_t dims[16];
+	uint32_t nr_flats;
+	struct gd_ss_bflat *flats;
 	uint32_t total;
 	int32_t elem_type;
 	int32_t *elems;
@@ -4099,8 +4409,14 @@ static void gd_ss_builder_free(struct gd_ss_builder *b)
 		free(b->objs[i].val_idxs);
 	free(b->objs);
 	free(b->root_ids);
-	for (uint32_t i = 0; i < b->nr_arrays; i++)
+	for (uint32_t i = 0; i < b->nr_arrays; i++) {
 		free(b->arrays[i].elems);
+		if (b->arrays[i].flats) {
+			for (uint32_t fi = 0; fi < b->arrays[i].nr_flats; fi++)
+				free(b->arrays[i].flats[fi].elems);
+			free(b->arrays[i].flats);
+		}
+	}
 	free(b->arrays);
 	free(b->comment);
 	memset(b, 0, sizeof(*b));
@@ -4320,13 +4636,30 @@ static bool gd_ss_builder_write_file(const struct gd_ss_builder *b, const char *
 	uint32_t c4_off = (uint32_t)raw.len;
 	for (uint32_t i = 0; i < b->nr_arrays; i++) {
 		const struct gd_ss_barray *a = &b->arrays[i];
-		x4ss_put_i32(&raw, a->rank > 0 ? a->rank : 1);
-		x4ss_put_u32(&raw, a->total);
-		x4ss_put_u32(&raw, 1u);
-		x4ss_put_u32(&raw, a->total);
-		x4ss_put_i32(&raw, a->elem_type);
-		for (uint32_t k = 0; k < a->total; k++)
-			x4ss_put_i32(&raw, a->elems[k]);
+		if (a->rank < 0) {
+			x4ss_put_i32(&raw, a->rank);
+			x4ss_put_u32(&raw, 0u);
+		} else if (a->rank > 1 && a->rank <= 16) {
+			x4ss_put_i32(&raw, a->rank);
+			for (int32_t d = 0; d < a->rank; d++)
+				x4ss_put_i32(&raw, a->dims[d]);
+			x4ss_put_u32(&raw, a->nr_flats);
+			for (uint32_t fi = 0; fi < a->nr_flats; fi++) {
+				const struct gd_ss_bflat *fl = &a->flats[fi];
+				x4ss_put_u32(&raw, fl->total);
+				x4ss_put_i32(&raw, fl->elem_type);
+				for (uint32_t k = 0; k < fl->total; k++)
+					x4ss_put_i32(&raw, fl->elems[k]);
+			}
+		} else {
+			x4ss_put_i32(&raw, 1);
+			x4ss_put_u32(&raw, a->total);
+			x4ss_put_u32(&raw, 1u);
+			x4ss_put_u32(&raw, a->total);
+			x4ss_put_i32(&raw, a->elem_type);
+			for (uint32_t k = 0; k < a->total; k++)
+				x4ss_put_i32(&raw, a->elems[k]);
+		}
 	}
 
 	uint32_t c5_off = (uint32_t)raw.len;
@@ -6494,6 +6827,67 @@ static int gd_ss_find_old_field_for_member(const struct gd_ss_struct_def *sd, co
 	return -1;
 }
 
+static void gd_ss_barray_copy_from_parsed(struct gd_ss_barray *dst, const struct gd_ss_array *sa,
+		int32_t elem_type_override)
+{
+	free(dst->elems);
+	dst->elems = NULL;
+	if (dst->flats) {
+		for (uint32_t fi = 0; fi < dst->nr_flats; fi++)
+			free(dst->flats[fi].elems);
+		free(dst->flats);
+		dst->flats = NULL;
+	}
+	dst->nr_flats = 0;
+	dst->total = 0;
+	dst->elem_type = 0;
+	memset(dst->dims, 0, sizeof(dst->dims));
+
+	if (sa->rank <= 0) {
+		dst->rank = sa->rank < 0 ? sa->rank : -1;
+		return;
+	}
+	if (sa->rank > 1 && sa->rank <= 16) {
+		dst->rank = sa->rank;
+		for (int32_t d = 0; d < sa->rank; d++)
+			dst->dims[d] = sa->dims[d];
+		dst->nr_flats = sa->nr_flats;
+		if (sa->nr_flats > 0) {
+			dst->flats = xcalloc(sa->nr_flats, sizeof(*dst->flats));
+			for (uint32_t fi = 0; fi < sa->nr_flats; fi++) {
+				uint32_t cnt = (sa->flats && fi < sa->nr_flats) ? sa->flats[fi].count : (fi == 0 ? sa->count : 0);
+				int32_t raw_et = (sa->flats && fi < sa->nr_flats) ? sa->flats[fi].elem_type : sa->elem_type;
+				const uint8_t *raw_elems = (sa->flats && fi < sa->nr_flats) ? sa->flats[fi].elems_le : (fi == 0 ? sa->elems_le : NULL);
+				int32_t et = (elem_type_override >= 0) ? elem_type_override : raw_et;
+				bool is_struct_elem = gd_ss_type_is_struct_or_iface(et, et);
+				dst->flats[fi].total = cnt;
+				dst->flats[fi].elem_type = et;
+				dst->flats[fi].elems = cnt > 0 ? xcalloc(cnt, sizeof(int32_t)) : NULL;
+				for (uint32_t k = 0; k < cnt; k++) {
+					int32_t ev = gd_read_i32_le(raw_elems + k * 4u);
+					if (is_struct_elem && ev == 0)
+						ev = -1;
+					dst->flats[fi].elems[k] = ev;
+				}
+			}
+		}
+		return;
+	}
+
+	int32_t et = (elem_type_override >= 0) ? elem_type_override : sa->elem_type;
+	bool is_struct_elem = gd_ss_type_is_struct_or_iface(et, et);
+	dst->rank = 1;
+	dst->total = sa->count;
+	dst->elem_type = et;
+	dst->elems = sa->count > 0 ? xcalloc(sa->count, sizeof(int32_t)) : NULL;
+	for (uint32_t k = 0; k < sa->count; k++) {
+		int32_t ev = gd_read_i32_le(sa->elems_le + k * 4u);
+		if (is_struct_elem && ev == 0)
+			ev = -1;
+		dst->elems[k] = ev;
+	}
+}
+
 /* Self-contained .ain-free / utfsjis-free GD\x01\x01 repair: fixes 0 -> -1 null structs & multi-root objs[0]. */
 static bool gd_ss_repair_raw_nulls(uint8_t *gd_raw, uint32_t gd_ulen, const char *dst_path)
 {
@@ -6575,20 +6969,7 @@ static bool gd_ss_repair_raw_nulls(uint8_t *gd_raw, uint32_t gd_ulen, const char
 	}
 
 	for (uint32_t ai = 0; ai < parsed.nr_arrays; ai++) {
-		const struct gd_ss_array *sa = &parsed.arrays[ai];
-		int32_t et = sa->elem_type;
-		bool is_struct_elem = gd_ss_type_is_struct_or_iface(et, et);
-		b.arrays[ai].rank = sa->rank > 0 ? sa->rank : 1;
-		b.arrays[ai].total = sa->count;
-		b.arrays[ai].elem_type = et;
-		free(b.arrays[ai].elems);
-		b.arrays[ai].elems = sa->count > 0 ? xcalloc(sa->count, sizeof(int32_t)) : NULL;
-		for (uint32_t k = 0; k < sa->count; k++) {
-			int32_t ev = gd_read_i32_le(sa->elems_le + k * 4u);
-			if (is_struct_elem && ev == 0)
-				ev = -1;
-			b.arrays[ai].elems[k] = ev;
-		}
+		gd_ss_barray_copy_from_parsed(&b.arrays[ai], &parsed.arrays[ai], -1);
 	}
 
 	gd_ss_builder_set_comment(&b, (const uint8_t *)parsed.comment, parsed.comment_len, parsed.has_comment);
@@ -6842,20 +7223,7 @@ static bool gd_ss_repair_raw_with_ain(uint8_t *gd_raw, uint32_t gd_ulen, const c
 	}
 
 	for (uint32_t ai = 0; ai < parsed.nr_arrays; ai++) {
-		const struct gd_ss_array *sa = &parsed.arrays[ai];
-		int32_t et = (arr_repaired_elem_type[ai] >= 0) ? arr_repaired_elem_type[ai] : sa->elem_type;
-		bool is_struct_elem = gd_ss_type_is_struct_or_iface(et, et);
-		b.arrays[ai].rank = sa->rank > 0 ? sa->rank : 1;
-		b.arrays[ai].total = sa->count;
-		b.arrays[ai].elem_type = et;
-		free(b.arrays[ai].elems);
-		b.arrays[ai].elems = sa->count > 0 ? xcalloc(sa->count, sizeof(int32_t)) : NULL;
-		for (uint32_t k = 0; k < sa->count; k++) {
-			int32_t ev = gd_read_i32_le(sa->elems_le + k * 4u);
-			if (is_struct_elem && ev == 0)
-				ev = -1;
-			b.arrays[ai].elems[k] = ev;
-		}
+		gd_ss_barray_copy_from_parsed(&b.arrays[ai], &parsed.arrays[ai], arr_repaired_elem_type[ai]);
 	}
 
 	gd_ss_builder_set_comment(&b, (const uint8_t *)parsed.comment, parsed.comment_len, parsed.has_comment);

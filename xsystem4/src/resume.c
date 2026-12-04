@@ -1477,7 +1477,7 @@ static void load_rsave_array(int slot, struct rsave_heap_array *a, int32_t versi
 		data_type = normalize_v12_array_leaf_type(data_type);
 	struct page *page;
 	struct ain_type decoded_v14;
-	if (ain->version >= 14 && a->struct_type.name && decode_x4_type(a->struct_type.name, &decoded_v14)) {
+	if (ain->version >= 11 && a->struct_type.name && decode_x4_type(a->struct_type.name, &decoded_v14)) {
 		page = alloc_page(ARRAY_PAGE, AIN_ARRAY, a->nr_slots);
 		page->array.struct_type = decoded_v14.struc;
 		page->array.rank = 1;
@@ -1995,6 +1995,32 @@ static void load_json_image(const char *key, const char *path)
 	cJSON_Delete(save);
 }
 
+/* Record active DG_CALL call-stack frames from rsave < v14 so DG_CALL can
+ * detect and strip native Windows Sys42/Sys43 cursor slots lazily at return
+ * time, after the callee has popped its own expression temporaries.
+ */
+static void record_resumed_dg_call_frames(const struct rsave *save)
+{
+	if (save->version >= 14 || ain->nr_delegates <= 0 || call_stack_ptr < 2)
+		return;
+	int dg_width = instruction_width(DG_CALL);
+	if (dg_width <= 0)
+		return;
+	for (int i = 0; i < call_stack_ptr - 1; i++) {
+		uint32_t ret = call_stack[i + 1].return_address;
+		uint32_t caller_addr = ain->functions[call_stack[i].fno].address;
+		if (ret >= (uint32_t)dg_width && ret <= ain->code_size
+				&& ret - (uint32_t)dg_width >= caller_addr
+				&& get_opcode(ret - (uint32_t)dg_width) == DG_CALL) {
+			int callee_obj = call_stack[i + 1].has_struct_page
+				? call_stack[i + 1].struct_page : -1;
+			vm_delegate_record_resumed_frame(
+				i + 1, ret - (uint32_t)dg_width,
+				call_stack[i + 1].fno, callee_obj);
+		}
+	}
+}
+
 static enum savefile_error load_rsave_image(const char *key, const char *path)
 {
 	char *full_path = savedir_path(path);
@@ -2010,6 +2036,7 @@ static enum savefile_error load_rsave_image(const char *key, const char *path)
 	load_rsave_heap(save, key);
 	load_rsave_call_stack(save);
 	load_rsave_stack(save);
+	record_resumed_dg_call_frames(save);
 	rsave_free(save);
 	return SAVEFILE_SUCCESS;
 }

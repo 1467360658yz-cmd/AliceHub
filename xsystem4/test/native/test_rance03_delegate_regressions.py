@@ -913,6 +913,7 @@ enum {{
 
 static void *xrealloc(void *ptr, size_t size) {{ void *p = realloc(ptr, size); assert(p); return p; }}
 static int instruction_width(int op) {{ (void)op; return 10; }}
+static void vm_delegate_prepare_native_resumed_call(int dg_no) {{ (void)dg_no; }}
 static int vm_capture_environment(int fun) {{ (void)fun; return -1; }}
 static void heap_mark_delegate_target(int slot) {{ (void)slot; }}
 static int elem_value_copy(union vm_value *dst, const union vm_value *src, const struct ain_type *type)

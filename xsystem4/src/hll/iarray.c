@@ -270,10 +270,25 @@ float iarray_read_float(struct iarray_reader *r)
 struct string *iarray_read_string(struct iarray_reader *r)
 {
 	int c;
-	struct string *s = make_string("", 0);
+	size_t cap = 64;
+	size_t len = 0;
+	char *buf = xmalloc(cap);
 	while ((c = iarray_read(r))) {
-		string_push_back(&s, c);
+		if (len + 2 > cap) {
+			cap *= 2;
+			buf = xrealloc(buf, cap);
+		}
+		if (c > 0xff && c <= 0xffff) {
+			// Legacy xsystem4 packs 2-byte SJIS/GBK characters into one int32.
+			buf[len++] = (char)(uint8_t)(c & 0xff);
+			buf[len++] = (char)(uint8_t)((c >> 8) & 0xff);
+		} else {
+			// Native Windows PC stores one (sign-extended) byte per int32.
+			buf[len++] = (char)(uint8_t)(c & 0xff);
+		}
 	}
+	struct string *s = make_string(buf, len);
+	free(buf);
 	return s;
 }
 

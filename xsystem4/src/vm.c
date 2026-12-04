@@ -852,9 +852,36 @@ static struct dg_call_frame *dg_call_stack = NULL;
 static int dg_call_stack_ptr = 0;
 static int dg_call_stack_cap = 0;
 
+struct resumed_dg_frame {
+	int32_t call_depth;
+	uint32_t dg_ip;
+	int callee_fno;
+	int callee_obj;
+};
+
+static struct resumed_dg_frame *resumed_dg_stack = NULL;
+static int resumed_dg_stack_ptr = 0;
+static int resumed_dg_stack_cap = 0;
+
 void vm_delegate_reset_call_stack(void)
 {
 	dg_call_stack_ptr = 0;
+	resumed_dg_stack_ptr = 0;
+}
+
+void vm_delegate_record_resumed_frame(int32_t call_depth, uint32_t dg_ip, int callee_fno, int callee_obj)
+{
+	if (resumed_dg_stack_ptr >= resumed_dg_stack_cap) {
+		int new_cap = resumed_dg_stack_cap ? resumed_dg_stack_cap * 2 : 16;
+		resumed_dg_stack = xrealloc(resumed_dg_stack, (size_t)new_cap * sizeof(*resumed_dg_stack));
+		resumed_dg_stack_cap = new_cap;
+	}
+	resumed_dg_stack[resumed_dg_stack_ptr++] = (struct resumed_dg_frame) {
+		.call_depth = call_depth,
+		.dg_ip = dg_ip,
+		.callee_fno = callee_fno,
+		.callee_obj = callee_obj,
+	};
 }
 
 void vm_delegate_on_remove(struct page *page, int index)
@@ -886,6 +913,95 @@ static void dg_call_stack_push(int dg_slot, int cursor, int end, int32_t call_de
 		.call_depth = call_depth,
 		.dg_sp = dg_sp,
 	};
+}
+
+static bool dg_page_entry_matches(const struct page *page, int idx, int obj, int fun)
+{
+	int width = delegate_stride();
+	if (!page || page->type != DELEGATE_PAGE || idx < 0 || (idx + 1) * width > page->nr_vars)
+		return false;
+	int off = idx * width;
+	return page->values[off].i == obj
+		&& page->values[off + 1].i == fun
+		&& (uint32_t)page->values[off + 2].i == heap_get_seq(obj);
+}
+
+static bool dg_page_contains_target(const struct page *page, int obj, int fun)
+{
+	int width = delegate_stride();
+	if (!page || page->type != DELEGATE_PAGE)
+		return false;
+	int n = page->nr_vars / width;
+	for (int i = 0; i < n; i++) {
+		if (dg_page_entry_matches(page, i, obj, fun))
+			return true;
+	}
+	return false;
+}
+
+/* Native Windows Sys42/Sys43 VM (rsave < v14) leaves an extra iteration cursor
+ * integer on the VM stack above dg_page for active DG_CALL frames:
+ *   [..., arg0..argN-1, dg_page, cursor, return_values...]
+ * whereas xsystem4 stores [..., arg0..argN-1, dg_page, return_values...].
+ * Resolve this lazily at DG_CALL return time (after the callee has popped all
+ * of its own expression temporaries and returned), so load-time temporaries
+ * on xsystem4 saves can never be mistaken for a native cursor.
+ */
+static void vm_delegate_prepare_native_resumed_call(int dg_no)
+{
+	if (dg_callbegin_pending || resumed_dg_stack_ptr <= 0)
+		return;
+	while (resumed_dg_stack_ptr > 0
+			&& resumed_dg_stack[resumed_dg_stack_ptr - 1].call_depth > call_stack_ptr) {
+		resumed_dg_stack_ptr--;
+	}
+	if (resumed_dg_stack_ptr <= 0)
+		return;
+	struct resumed_dg_frame *top = &resumed_dg_stack[resumed_dg_stack_ptr - 1];
+	if (top->call_depth != call_stack_ptr || top->dg_ip != instr_ptr)
+		return;
+
+	struct resumed_dg_frame rf = *top;
+	resumed_dg_stack_ptr--;
+
+	if (dg_no < 0 || dg_no >= ain->nr_delegates)
+		return;
+	const struct ain_function_type *dg_type = &ain->delegates[dg_no];
+	int ret_vals = delegate_return_width(dg_type);
+	int nargs = dg_type->nr_arguments > 0 ? dg_type->nr_arguments : 0;
+	if (stack_ptr < ret_vals + 2 + nargs)
+		return;
+
+	int cursor_sp = stack_ptr - 1 - ret_vals;
+	int s0 = stack[cursor_sp].i;
+	int s1 = stack[cursor_sp - 1].i;
+
+	bool s0_is_dg = delegate_slot_valid(s0) && heap[s0].page && heap[s0].page->type == DELEGATE_PAGE;
+	bool s1_is_dg = delegate_slot_valid(s1) && heap[s1].page && heap[s1].page->type == DELEGATE_PAGE;
+	if (!s1_is_dg)
+		return;
+
+	struct page *p1 = heap[s1].page;
+	int numof = p1->nr_vars / delegate_stride();
+	bool s1_matches_native = (s0 >= 1 && s0 <= numof
+		&& dg_page_entry_matches(p1, s0 - 1, rf.callee_obj, rf.callee_fno));
+	bool s0_matches_xsys4 = (s0_is_dg
+		&& dg_page_contains_target(heap[s0].page, rf.callee_obj, rf.callee_fno));
+
+	bool is_native = (s1_matches_native && !s0_matches_xsys4) || (!s0_is_dg && s0 > 0);
+	if (!is_native)
+		return;
+
+	if (ret_vals > 0) {
+		memmove(&stack[cursor_sp], &stack[cursor_sp + 1],
+			(size_t)ret_vals * sizeof(*stack));
+	}
+	stack_ptr--;
+
+	int32_t dg_sp = stack_ptr - 1 - ret_vals;
+	dg_call_stack_push(s1, s0, numof, call_stack_ptr, dg_sp);
+	p1->delegate.cursor = s0;
+	p1->delegate.end = numof;
 }
 
 static void dg_call_sync_page(int dg_slot, struct page *page)
@@ -3206,6 +3322,7 @@ static enum opcode execute_instruction(enum opcode opcode)
 		break;
 	}
 	case DG_CALL: { // DG_TYPE, ADDR
+		vm_delegate_prepare_native_resumed_call(get_argument(0));
 		delegate_call(get_argument(0), get_argument(1));
 		break;
 	}
@@ -3761,6 +3878,10 @@ void vm_end_session(void)
 	dg_call_stack = NULL;
 	dg_call_stack_ptr = 0;
 	dg_call_stack_cap = 0;
+	free(resumed_dg_stack);
+	resumed_dg_stack = NULL;
+	resumed_dg_stack_ptr = 0;
+	resumed_dg_stack_cap = 0;
 	call_stack_ptr = 0;
 	vm_execute_depth = 0;
 	vm_reset_armed = false;

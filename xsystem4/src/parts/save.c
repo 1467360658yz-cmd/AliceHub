@@ -1927,6 +1927,8 @@ bool PE_SaveBackScene(struct page **buffer)
 	return parts_engine_save(buffer, true, true);
 }
 
+#include "save_native.inc"
+
 bool PE_Load(struct page **buffer)
 {
 	if (!(*buffer)) {
@@ -1936,6 +1938,8 @@ bool PE_Load(struct page **buffer)
 
 	struct iarray_reader r;
 	if (!iarray_init_reader(&r, *buffer, "XPE")) {
+		if (load_native_parts_scene(*buffer))
+			return true;
 		WARNING("unrecognized savedata magic");
 		return false;
 	}
