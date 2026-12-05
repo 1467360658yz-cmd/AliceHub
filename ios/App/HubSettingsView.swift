@@ -190,6 +190,9 @@ struct HubSettingsView: View {
                     }
                 }.listRowBackground(HubTheme.surface)
                 Section("关于") {
+                    Link(destination: URL(string: "https://t.me/alicehub_xyz")!) {
+                        HubActionLabel(title: "Telegram", symbol: "paperplane")
+                    }
                     NavigationLink { HubLicensesView() } label: {
                         HubActionLabel(title: "开源许可证", symbol: "doc.text", navigates: false)
                     }

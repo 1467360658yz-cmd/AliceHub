@@ -282,6 +282,7 @@ static const char *links_title(void)
 static const char *const links[] = {
     "https://github.com/TomorrowX6/AliceHub",
     "https://github.com/TomorrowX6/AliceHub/issues",
+    "https://t.me/alicehub_xyz",
 };
 
 static void links_draw(HubApp *app, size_t *focus, const HubGame *game)
@@ -290,6 +291,7 @@ static void links_draw(HubApp *app, size_t *focus, const HubGame *game)
     const HubItem rows[] = {
         {links[0], "GitHub"},
         {links[1], support_tr("反馈问题", "問題を報告", "Report an issue")},
+        {links[2], "Telegram"},
         {support_tr("QQ交流群", "QQ交流グループ", "QQ Group"), "383917628"},
     };
     if (*focus >= COUNT(rows))

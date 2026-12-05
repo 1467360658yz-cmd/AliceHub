@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+JP:wght@400;500;700&family=Noto+Sans+SC:wght@400;500;700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="site.css?v=20261128j" />
+  <link rel="stylesheet" href="site.css?v=20261205a" />
 </head>
 <body>
   <!-- Full-Viewport Interactive Three.js 3D Curved Background Wall -->
@@ -78,6 +78,10 @@
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v3h-1M14 20h7"/></svg>
             <span data-i18n="hero.qq">QQ 群</span>
           </button>
+          <button type="button" class="poster-btn poster-tg" data-open-tg>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.056 0zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.48.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z"/></svg>
+            <span data-i18n="hero.tg">Telegram</span>
+          </button>
           <button type="button" class="poster-cta" data-open-dl>
             <span data-i18n="hero.cta">获取版本</span>
             <code id="hero-ver">f0810b6</code>
@@ -108,6 +112,30 @@
       <div class="qq-foot">
         <span data-i18n="qq.hint">手机 QQ 扫码加入交流群</span>
         <button type="button" class="qq-copy-btn" data-copy-qq data-qq="383917628" data-i18n="qq.copy">复制群号</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Telegram QR Code Modal -->
+  <div class="dl-modal" id="tg-modal" role="dialog" aria-modal="true" aria-labelledby="tg-modal-title" hidden>
+    <div class="dl-backdrop" data-close-tg></div>
+
+    <div class="dl-dialog qq-dialog">
+      <div class="dl-head">
+        <div class="dl-head-left">
+          <span id="tg-modal-title" data-i18n="dl.tg">Telegram</span>
+          <code>@alicehub_xyz</code>
+        </div>
+        <button type="button" class="dl-close" data-close-tg aria-label="Close">×</button>
+      </div>
+
+      <div class="qq-qr-frame">
+        <img src="assets/telegram-qr.webp" alt="AliceHub Telegram @alicehub_xyz QR Code" width="260" height="346" />
+      </div>
+
+      <div class="qq-foot">
+        <span data-i18n="tg.hint">扫码或点击加入 Telegram</span>
+        <a href="https://t.me/alicehub_xyz" target="_blank" rel="noopener" class="qq-copy-btn" data-i18n="tg.open">打开 Telegram</a>
       </div>
     </div>
   </div>
@@ -169,6 +197,6 @@
     </div>
   </div>
 
-  <script type="module" src="site.js?v=20261129a"></script>
+  <script type="module" src="site.js?v=20261205a"></script>
 </body>
 </html>

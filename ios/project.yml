@@ -18,6 +18,7 @@ targets:
         excludes:
           - qq_group_qr.webp
           - qq_group_qr.jpg
+          - telegram_qr.webp
         buildPhase:
           copyFiles:
             destination: resources

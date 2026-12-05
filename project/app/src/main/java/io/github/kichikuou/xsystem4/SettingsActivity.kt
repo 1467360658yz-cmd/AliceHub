@@ -57,6 +57,8 @@ class SettingsActivity : ThemedActivity() {
     private companion object {
         const val RECENT_SHARED_REPORT_PROTECT_MS = 3_600_000L
         const val QQ_GROUP_NUMBER = "383917628"
+        const val TELEGRAM_URL = "https://t.me/alicehub_xyz"
+        const val TELEGRAM_HANDLE = "@alicehub_xyz"
     }
 
     private data class CacheScanResult(
@@ -131,10 +133,12 @@ class SettingsActivity : ThemedActivity() {
         UiKit.tintSwitch(findViewById(R.id.switch_updates), accent)
 
         val btnQqGroup = findViewById<Button>(R.id.btn_settings_qq_group)
+        val btnTelegram = findViewById<Button>(R.id.btn_settings_telegram)
         val btnErrorLog = findViewById<Button>(R.id.btn_settings_error_log)
         val btnLicenses = findViewById<Button>(R.id.btn_settings_licenses)
         val btnGithub = findViewById<Button>(R.id.btn_settings_github)
         UiKit.styleActionRow(btnQqGroup, R.drawable.ic_qq_group, accent)
+        UiKit.styleActionRow(btnTelegram, R.drawable.ic_telegram, accent)
         UiKit.styleActionRow(btnErrorLog, R.drawable.ic_error_report, accent)
         UiKit.styleActionRow(btnLicenses, R.drawable.ic_licenses, accent)
         UiKit.styleActionRow(btnGithub, R.drawable.ic_github, accent)
@@ -183,6 +187,9 @@ class SettingsActivity : ThemedActivity() {
         }
         btnQqGroup.setOnClickListener {
             showQqGroupDialog()
+        }
+        btnTelegram.setOnClickListener {
+            showTelegramDialog()
         }
         btnErrorLog.setOnClickListener {
             ErrorReportKit.showLatestErrorLog(this)?.let { trackDialog(it) }
@@ -572,7 +579,65 @@ class SettingsActivity : ThemedActivity() {
         }
     }
 
+    private fun copyToClipboard(label: String, value: String, toastText: String) {
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText(label, value))
+                Toast.makeText(this, toastText, Toast.LENGTH_SHORT).show()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun showQqGroupDialog() {
+        showCommunityQrDialog(
+            qrDrawableRes = R.drawable.qq_group_qr,
+            primaryLabel = getString(R.string.qq_group_copy_button, QQ_GROUP_NUMBER),
+            onPrimaryClick = {
+                copyToClipboard(
+                    label = getString(R.string.action_qq_group),
+                    value = QQ_GROUP_NUMBER,
+                    toastText = getString(R.string.qq_group_copied, QQ_GROUP_NUMBER)
+                )
+            }
+        )
+    }
+
+    private fun showTelegramDialog() {
+        showCommunityQrDialog(
+            qrDrawableRes = R.drawable.telegram_qr,
+            primaryLabel = getString(R.string.telegram_open_button),
+            onPrimaryClick = { dismiss ->
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TELEGRAM_URL)))
+                    dismiss()
+                } catch (_: Throwable) {
+                    copyToClipboard(
+                        label = getString(R.string.action_telegram),
+                        value = TELEGRAM_URL,
+                        toastText = getString(R.string.telegram_copied, TELEGRAM_URL)
+                    )
+                }
+            },
+            secondaryLabel = getString(R.string.telegram_copy_button, TELEGRAM_HANDLE),
+            onSecondaryClick = {
+                copyToClipboard(
+                    label = getString(R.string.action_telegram),
+                    value = TELEGRAM_URL,
+                    toastText = getString(R.string.telegram_copied, TELEGRAM_URL)
+                )
+            }
+        )
+    }
+
+    private fun showCommunityQrDialog(
+        qrDrawableRes: Int,
+        primaryLabel: String,
+        onPrimaryClick: (dismiss: () -> Unit) -> Unit,
+        secondaryLabel: String? = null,
+        onSecondaryClick: ((dismiss: () -> Unit) -> Unit)? = null
+    ) {
         val dm = resources.displayMetrics
         val sheetWidth = if (dm.widthPixels > UiKit.dpInt(this, 520)) {
             UiKit.dpInt(this, 440)
@@ -581,8 +646,9 @@ class SettingsActivity : ThemedActivity() {
         }
         val qrWidth = (dm.widthPixels - UiKit.dpInt(this, 64))
             .coerceIn(UiKit.dpInt(this, 220), UiKit.dpInt(this, 310))
+        val chromeReserveDp = if (secondaryLabel != null) 238 else 180
         val maxByRatio = (dm.heightPixels * 0.60f).toInt().coerceAtLeast(1)
-        val qrMaxHeight = (dm.heightPixels - UiKit.dpInt(this, 180))
+        val qrMaxHeight = (dm.heightPixels - UiKit.dpInt(this, chromeReserveDp))
             .coerceAtMost(maxByRatio)
             .coerceAtLeast(UiKit.dpInt(this, 120).coerceAtMost(maxByRatio))
 
@@ -603,7 +669,7 @@ class SettingsActivity : ThemedActivity() {
 
         val qrBitmap = BitmapFactory.decodeResource(
             resources,
-            R.drawable.qq_group_qr,
+            qrDrawableRes,
             BitmapFactory.Options().apply {
                 inScaled = false
                 inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -619,7 +685,7 @@ class SettingsActivity : ThemedActivity() {
             if (qrBitmap != null) {
                 setImageBitmap(qrBitmap)
             } else {
-                setImageResource(R.drawable.qq_group_qr)
+                setImageResource(qrDrawableRes)
             }
             adjustViewBounds = true
             maxHeight = qrMaxHeight
@@ -631,8 +697,8 @@ class SettingsActivity : ThemedActivity() {
             clipToOutline = true
         }
 
-        val copyBtn = Button(this).apply {
-            text = getString(R.string.qq_group_copy_button, QQ_GROUP_NUMBER)
+        fun buildActionButton(label: String, filled: Boolean): Button = Button(this).apply {
+            text = label
             isAllCaps = false
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
@@ -649,28 +715,15 @@ class SettingsActivity : ThemedActivity() {
                 UiKit.dpInt(this@SettingsActivity, 16),
                 UiKit.dpInt(this@SettingsActivity, 12)
             )
-            background = getDrawable(R.drawable.bg_btn_filled)?.mutate()
-            setTextColor(UiKit.onPrimaryColor(this@SettingsActivity))
-            setOnClickListener {
-                try {
-                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    if (cm != null) {
-                        cm.setPrimaryClip(
-                            ClipData.newPlainText(
-                                getString(R.string.action_qq_group),
-                                QQ_GROUP_NUMBER
-                            )
-                        )
-                        Toast.makeText(
-                            this@SettingsActivity,
-                            getString(R.string.qq_group_copied, QQ_GROUP_NUMBER),
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                } catch (_: Throwable) {
-                }
-            }
+            background = getDrawable(if (filled) R.drawable.bg_btn_filled else R.drawable.bg_btn_tonal)?.mutate()
+            setTextColor(
+                if (filled) UiKit.onPrimaryColor(this@SettingsActivity)
+                else UiKit.primaryColor(this@SettingsActivity)
+            )
         }
+
+        val primaryBtn = buildActionButton(primaryLabel, filled = true)
+        val secondaryBtn = secondaryLabel?.let { buildActionButton(it, filled = false) }
 
         val topRadius = UiKit.dp(this, 24f)
         val basePadH = UiKit.dpInt(this, 24)
@@ -688,7 +741,7 @@ class SettingsActivity : ThemedActivity() {
                 )
             )
             addView(
-                copyBtn,
+                primaryBtn,
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
@@ -696,6 +749,17 @@ class SettingsActivity : ThemedActivity() {
                     topMargin = UiKit.dpInt(this@SettingsActivity, 18)
                 }
             )
+            if (secondaryBtn != null) {
+                addView(
+                    secondaryBtn,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        topMargin = UiKit.dpInt(this@SettingsActivity, 10)
+                    }
+                )
+            }
         }
 
         val bodyScroll = object : ScrollView(this) {
@@ -796,6 +860,8 @@ class SettingsActivity : ThemedActivity() {
                 .start()
         }
 
+        primaryBtn.setOnClickListener { onPrimaryClick(::dismissSheet) }
+        secondaryBtn?.setOnClickListener { onSecondaryClick?.invoke(::dismissSheet) }
         scrim.setOnClickListener { dismissSheet() }
 
         var touchDownRawY = 0f
@@ -871,8 +937,11 @@ class SettingsActivity : ThemedActivity() {
             }
         })
 
+        CustomPalette.activeTokens(this)?.let { tokens ->
+            CustomPalette.applyToViewTree(this, sheet, tokens)
+        }
         dialog.show()
-        trackDialog(dialog)
+        trackDialog(dialog, applyCustomTheme = false)
     }
 
     private fun gameSortSummaryLabel(mode: GameSortMode): String = getString(when (mode) {
