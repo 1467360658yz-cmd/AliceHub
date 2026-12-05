@@ -20,10 +20,12 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import kotlin.math.min
 
 /**
  * Interactive Material-styled custom color palette picker dialog:
@@ -110,8 +112,13 @@ object CustomPaletteDialog {
             marginEnd = dp(6)
         })
         pillRow.addView(pillCanvas)
+        val pillScroller = HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(pillRow)
+        }
         previewInfo.addView(
-            pillRow,
+            pillScroller,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(6)
             }
@@ -131,6 +138,7 @@ object CustomPaletteDialog {
         lateinit var satValPanel: SatValPanelView
         lateinit var hueBar: HueBarView
         lateinit var hexInput: EditText
+        val quickDots = ArrayList<QuickSeedDotView>(QUICK_SEEDS.size)
 
         fun refreshPreview(syncHexInput: Boolean) {
             val tokens = CustomPalette.derive(selectedColor, night)
@@ -169,6 +177,9 @@ object CustomPaletteDialog {
                 setStroke(dp(1).coerceAtLeast(1), outlineColor)
             }
 
+            for (dot in quickDots) {
+                dot.setRingSelected(dot.seedColor == selectedColor, tokens.primary)
+            }
             if (syncHexInput) {
                 updatingHex = true
                 hexInput.setText(hex)
@@ -211,21 +222,18 @@ object CustomPaletteDialog {
             }
         )
 
-        // 4. Quick curated seed dots
+        // 4. Quick curated seed dots (equal-weight slots so dots never clip on narrow dialogs)
         val quickRow = LinearLayout(activity).apply {
+            id = R.id.custom_palette_quick_row
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
+            gravity = Gravity.CENTER_VERTICAL
+            weightSum = QUICK_SEEDS.size.toFloat()
         }
         for (seed in QUICK_SEEDS) {
-            val dot = View(activity).apply {
+            val dot = QuickSeedDotView(activity, seed, outlineColor).apply {
                 isClickable = true
                 isFocusable = true
                 contentDescription = CustomPalette.formatHex(seed)
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(seed)
-                    setStroke(dp(1).coerceAtLeast(1), outlineColor)
-                }
                 setOnClickListener {
                     val picked = FloatArray(3)
                     Color.colorToHSV(seed, picked)
@@ -238,13 +246,8 @@ object CustomPaletteDialog {
                     refreshPreview(syncHexInput = true)
                 }
             }
-            quickRow.addView(
-                dot,
-                LinearLayout.LayoutParams(dp(28), dp(28)).apply {
-                    marginStart = dp(4)
-                    marginEnd = dp(4)
-                }
-            )
+            quickDots.add(dot)
+            quickRow.addView(dot, LinearLayout.LayoutParams(0, dp(32), 1f))
         }
         root.addView(
             quickRow,
@@ -386,8 +389,9 @@ object CustomPaletteDialog {
             canvas.drawRoundRect(rect, radius, radius, valPaint)
             canvas.drawRoundRect(rect, radius, radius, borderPaint)
 
-            val tx = (sat * rect.width()).coerceIn(thumbRadius, (rect.width() - thumbRadius).coerceAtLeast(thumbRadius))
-            val ty = ((1f - value) * rect.height()).coerceIn(thumbRadius, (rect.height() - thumbRadius).coerceAtLeast(thumbRadius))
+            val thumbMargin = thumbRadius + UiKit.dp(context, 2.5f)
+            val tx = (sat * rect.width()).coerceIn(thumbMargin, (rect.width() - thumbMargin).coerceAtLeast(thumbMargin))
+            val ty = ((1f - value) * rect.height()).coerceIn(thumbMargin, (rect.height() - thumbMargin).coerceAtLeast(thumbMargin))
             thumbFillPaint.color = Color.HSVToColor(floatArrayOf(hue, sat, value))
             canvas.drawCircle(tx, ty, thumbRadius - UiKit.dp(context, 1.5f), thumbFillPaint)
             canvas.drawCircle(tx, ty, thumbRadius, thumbOuterPaint)
@@ -489,6 +493,55 @@ object CustomPaletteDialog {
                 }
             }
             return super.onTouchEvent(event)
+        }
+    }
+
+    private class QuickSeedDotView(
+        context: Context,
+        val seedColor: Int,
+        outlineColor: Int,
+    ) : View(context) {
+        private val gap = UiKit.dp(context, 2.5f)
+        private val maxRadius = UiKit.dp(context, 12.5f)
+        private val ringStrokeWidth = UiKit.dp(context, 2f)
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = seedColor
+        }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = UiKit.dp(context, 1f).coerceAtLeast(1f)
+            color = outlineColor
+        }
+        private val selectedRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = ringStrokeWidth
+            color = seedColor
+        }
+        private var ringSelected = false
+
+        fun setRingSelected(selected: Boolean, ringColor: Int) {
+            if (ringSelected == selected && selectedRingPaint.color == ringColor) return
+            ringSelected = selected
+            selectedRingPaint.color = ringColor
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            if (width <= 0 || height <= 0) return
+            val cx = width * 0.5f
+            val cy = height * 0.5f
+            val outerRadius = (min(width, height) * 0.5f - gap).coerceAtMost(maxRadius)
+            if (outerRadius <= 1f) return
+            if (ringSelected) {
+                val ringRadius = (outerRadius - ringStrokeWidth * 0.5f).coerceAtLeast(1f)
+                val innerRadius = (outerRadius - ringStrokeWidth - UiKit.dp(context, 2f)).coerceAtLeast(1f)
+                canvas.drawCircle(cx, cy, ringRadius, selectedRingPaint)
+                canvas.drawCircle(cx, cy, innerRadius, fillPaint)
+            } else {
+                canvas.drawCircle(cx, cy, outerRadius, fillPaint)
+                canvas.drawCircle(cx, cy, outerRadius - strokePaint.strokeWidth * 0.5f, strokePaint)
+            }
         }
     }
 }

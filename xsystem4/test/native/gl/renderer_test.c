@@ -8,6 +8,10 @@
 #include "../../../src/parts/parts_internal.h"
 
 struct config config = { .view_width = 128, .view_height = 128 };
+struct ain *ain = NULL;
+void icon_fini(void) {}
+int vm_time(void) { return 0; }
+const char *parts_utf8_to_cjk_literal_enc(const char *literal, bool gbk) { (void)gbk; return literal; }
 extern bool test_blur(struct parts_construction_process *, struct parts_cp_filter *, bool);
 extern bool test_gray(struct parts_construction_process *, struct parts_cp_filter *);
 extern bool test_v14(struct parts_construction_process *, struct parts_cp_v14 *);
@@ -21,6 +25,7 @@ int test_bone_texture_unit(void);
 GLuint test_create_bone_texture(void);
 extern void test_height_detector_gles3(void);
 extern void test_skinned_shader_normals_and_unweighted(void);
+extern void test_reign_disabled_vertex_color_and_billboard_gles3(void);
 extern void test_skinned_identity_bone_texture_reset(void (*)(void));
 extern void *test_re_renderer_create_with_billboard(int);
 extern GLuint test_re_renderer_get_billboard_tex(void *, int);
@@ -438,6 +443,11 @@ static void skinned_shader_gles3_test(void) {
     no_error();
     puts("PASS: skinned reign.v.glsl rotates normals accurately (+Y not transposed -Y) and preserves unweighted vertices");
 }
+static void disabled_vertex_color_gles3_test(void) {
+    test_reign_disabled_vertex_color_and_billboard_gles3();
+    no_error();
+    puts("PASS: reign.v.glsl ignores poisoned disabled VATTR_COLOR via use_vertex_color uniform");
+}
 static void trigger_unshared_context_reset(void) {
     gfx_release_context_backup();
     SDL_GLContext old_ctx=sdl.gl.context;
@@ -799,7 +809,7 @@ int main(void) {
     gl_initialize(); main_surface_init(128,128); gfx_draw_init(); parts_render_init(); no_error();
     job_attribute_test();
     parts_color_order_test();
-    flat_emitter_origin_tests(); shader3d_tests(); height_detector_gles3_test(); skinned_shader_gles3_test(); blur_tests(); straight_alpha_cut_test(); gray_v14_and_fill_shader_tests(); sprite_tests(false,true);
+    flat_emitter_origin_tests(); shader3d_tests(); height_detector_gles3_test(); skinned_shader_gles3_test(); disabled_vertex_color_gles3_test(); blur_tests(); straight_alpha_cut_test(); gray_v14_and_fill_shader_tests(); sprite_tests(false,true);
     sprite_tests(true,false); sprite_tests(true,true);
     resume_surface_tests(); replacement_context_negative_control();
     replacement_context_recovery_with_backup(); replacement_context_deferred_until_surface_ready(); replacement_context_recovery_without_backup();

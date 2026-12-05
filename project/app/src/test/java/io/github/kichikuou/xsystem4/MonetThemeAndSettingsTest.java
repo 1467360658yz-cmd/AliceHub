@@ -125,6 +125,21 @@ public class MonetThemeAndSettingsTest {
             AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
             assertNotNull(dialog);
             assertTrue(dialog.isShowing());
+            LinearLayout quickRow = dialog.findViewById(R.id.custom_palette_quick_row);
+            assertNotNull(quickRow);
+            int narrowWidthPx = UiKit.INSTANCE.dpInt(recreatedSakura, 220);
+            quickRow.measure(
+                    View.MeasureSpec.makeMeasureSpec(narrowWidthPx, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(UiKit.INSTANCE.dpInt(recreatedSakura, 64), View.MeasureSpec.AT_MOST));
+            quickRow.layout(0, 0, quickRow.getMeasuredWidth(), quickRow.getMeasuredHeight());
+            assertEquals(8, quickRow.getChildCount());
+            assertEquals(narrowWidthPx, quickRow.getWidth());
+            for (int i = 0; i < quickRow.getChildCount(); i++) {
+                View dot = quickRow.getChildAt(i);
+                assertTrue(dot.getWidth() > 0);
+                assertTrue(dot.getLeft() >= 0);
+                assertTrue(dot.getRight() <= quickRow.getWidth());
+            }
             EditText hexInput = dialog.findViewById(R.id.custom_palette_hex_input);
             assertNotNull(hexInput);
             hexInput.setText("#00897B");

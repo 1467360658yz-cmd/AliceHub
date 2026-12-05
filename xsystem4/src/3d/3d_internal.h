@@ -56,6 +56,11 @@ struct mesh {
 	uint32_t flags;
 	bool is_transparent;
 	bool hidden;
+	bool has_light_map;
+	bool has_vertex_colors;
+	bool has_normal_map;
+	bool has_bones;
+	bool has_blend;
 	GLuint vao;
 	GLuint attr_buffer;
 	GLuint index_buffer;
@@ -214,6 +219,7 @@ struct RE_renderer {
 	GLint uv_tiling;
 	GLint blend_tex;
 	GLint use_blend_texture;
+	GLint use_vertex_color;
 
 	GLuint billboard_particle_vao;
 	GLuint billboard_particle_attr_buffer;
