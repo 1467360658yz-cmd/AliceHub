@@ -8,6 +8,7 @@ import android.content.res.Configuration
 import android.content.res.Resources
 import android.os.Build
 import android.os.Bundle
+import android.view.ContextThemeWrapper
 import java.io.File
 import java.util.Locale
 
@@ -809,7 +810,7 @@ object AppSettings {
 
     fun effectiveNightBits(context: Context): Int = effectiveNightBits(getThemeMode(context))
 
-    fun wrapThemeContext(base: Context): Context {
+    private fun buildThemeOverrideConfiguration(base: Context): Configuration? {
         val mode = getThemeMode(base)
         val desiredNightBits = when (mode) {
             THEME_LIGHT -> Configuration.UI_MODE_NIGHT_NO
@@ -829,7 +830,7 @@ object AppSettings {
         val forceExplicitNightContext = mode != THEME_AUTO && desiredNightBits != Configuration.UI_MODE_NIGHT_UNDEFINED
 
         if (nightMatches && localeMatches && !forceExplicitNightContext) {
-            return base
+            return null
         }
 
         val overrideCfg = Configuration(currentCfg)
@@ -840,7 +841,31 @@ object AppSettings {
             overrideCfg.setLocale(desiredLocale)
             overrideCfg.setLayoutDirection(desiredLocale)
         }
+        return overrideCfg
+    }
+
+    fun wrapThemeContext(base: Context): Context {
+        val overrideCfg = buildThemeOverrideConfiguration(base) ?: return base
         return base.createConfigurationContext(overrideCfg)
+    }
+
+    /**
+     * Wraps a UI/Activity context for dialogs and dialog views with the current launcher theme,
+     * night mode, and locale while keeping [base] directly attached as the wrapper's base context.
+     *
+     * Unlike [wrapThemeContext] (which calls [Context.createConfigurationContext] and returns a
+     * non-Activity context whose WindowManager has no window token), this preserves the host
+     * Activity's WindowManager token so [android.app.Dialog.show] / [android.app.AlertDialog.Builder.show]
+     * will not throw [android.view.WindowManager.BadTokenException].
+     */
+    @JvmOverloads
+    fun wrapDialogContext(base: Context, themeRes: Int = resolveThemeRes(base)): Context {
+        val overrideCfg = buildThemeOverrideConfiguration(base)
+        return ContextThemeWrapper(base, themeRes).apply {
+            if (overrideCfg != null) {
+                applyOverrideConfiguration(overrideCfg)
+            }
+        }
     }
 }
 

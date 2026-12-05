@@ -26,7 +26,6 @@ import android.text.InputType
 import android.util.Log
 import android.util.SparseArray
 import android.util.TypedValue
-import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -1226,7 +1225,7 @@ class XSystem4Activity : SDLActivity() {
         }
         activeMessageBoxDialog = null
 
-        val uiCtx = ContextThemeWrapper(AppSettings.wrapThemeContext(this), AppSettings.resolveThemeRes(this))
+        val uiCtx = AppSettings.wrapDialogContext(this)
         val flags = args.getInt("flags", 0)
         val rawTitle = args.getString("title").orEmpty()
         val rawMessage = args.getString("message").orEmpty()

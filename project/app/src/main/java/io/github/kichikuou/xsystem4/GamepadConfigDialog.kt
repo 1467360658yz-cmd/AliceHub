@@ -8,7 +8,6 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
-import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -38,9 +37,7 @@ class GamepadConfigController(
     // Game activities use the legacy fullscreen AppTheme, whose framework
     // Switch has no Material thumb/track. Always use the Settings page theme
     // for these views, without changing the running game's Activity theme.
-    val uiCtx: Context = ContextThemeWrapper(
-        AppSettings.wrapThemeContext(context), AppSettings.resolveThemeRes(context)
-    )
+    val uiCtx: Context = AppSettings.wrapDialogContext(context)
     val normalizedKey: String? = GamepadBridge.normalizeGameProfileKey(profileKey)
 
     private var perGameMode: Boolean = GamepadBridge.hasPerGameOverride(uiCtx, normalizedKey)
@@ -346,6 +343,10 @@ class GamepadConfigController(
                 "現在のコントローラ割当の変更は置き換えられます。よろしいですか？",
                 "This replaces your custom controller mapping. Continue?"
             )
+        }
+        val hostActivity = GamepadBridge.resolveActivity(uiCtx)
+        if (hostActivity != null && (hostActivity.isFinishing || hostActivity.isDestroyed)) {
+            return
         }
         presetConfirmDialog?.let { prev ->
             try {
@@ -739,6 +740,10 @@ object GamepadConfigDialog {
     ) {
         if (!GamepadBridge.canEditButtonsAndLayout(context)) {
             GamepadBridge.notifyButtonsAndLayoutEditingBlocked(context)
+            return
+        }
+        val hostActivity = GamepadBridge.resolveActivity(context)
+        if (hostActivity != null && (hostActivity.isFinishing || hostActivity.isDestroyed)) {
             return
         }
         dismissActive()

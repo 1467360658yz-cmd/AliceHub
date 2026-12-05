@@ -16,7 +16,6 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.TextUtils
 import android.util.TypedValue
-import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.VelocityTracker
@@ -336,10 +335,7 @@ object TouchControlsGuide {
         accentColor: Int? = null,
         onDialogCreated: ((AlertDialog) -> Unit)? = null
     ): AlertDialog {
-        val themedCtx: Context = ContextThemeWrapper(
-            AppSettings.wrapThemeContext(activity),
-            AppSettings.resolveThemeRes(activity)
-        )
+        val themedCtx: Context = AppSettings.wrapDialogContext(activity)
         val locale = AppSettings.resolveLocale(activity)
         val isZh = locale.language.startsWith("zh")
         val isJa = locale.language.startsWith("ja")

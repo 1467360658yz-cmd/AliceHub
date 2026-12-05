@@ -1,5 +1,6 @@
 package io.github.kichikuou.xsystem4;
 
+import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ClipData;
@@ -32,11 +33,13 @@ import org.robolectric.shadows.ShadowDialog;
 import org.robolectric.shadows.ShadowToast;
 
 import java.util.List;
+import java.util.Locale;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 @RunWith(RobolectricTestRunner.class)
@@ -453,6 +456,79 @@ public class MonetThemeAndSettingsTest {
 
             assertEquals(AppSettings.THEME_DARK, AppSettings.INSTANCE.getThemeMode(activity));
             ThemeTransition.INSTANCE.clearPending();
+        }
+    }
+
+    @Test
+    public void dialogContextsPreserveActivityWindowTokenAcrossExplicitThemesAndLocales() {
+        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity host = controller.get();
+            host.setTheme(R.style.AppTheme);
+            Object expectedWm = host.getSystemService(Context.WINDOW_SERVICE);
+            assertNotNull(expectedWm);
+
+            int[] modes = {AppSettings.THEME_LIGHT, AppSettings.THEME_DARK};
+            String[] langs = {AppSettings.LANG_EN, AppSettings.LANG_ZH};
+            Locale originalLocale = Locale.getDefault();
+
+            try {
+                for (int mode : modes) {
+                    boolean expectedNight = (mode == AppSettings.THEME_DARK);
+                    for (String lang : langs) {
+                        AppSettings.INSTANCE.setThemeMode(host, mode);
+                        AppSettings.INSTANCE.setLanguageMode(host, lang);
+
+                        // 1. AppSettings.wrapDialogContext keeps Activity + WindowManager attached
+                        Context dialogCtx = AppSettings.INSTANCE.wrapDialogContext(host);
+                        assertSame(host, GamepadBridge.INSTANCE.resolveActivity(dialogCtx));
+                        assertSame(expectedWm, dialogCtx.getSystemService(Context.WINDOW_SERVICE));
+                        assertEquals(expectedNight, UiKit.INSTANCE.isNight(dialogCtx));
+                        assertEquals(
+                                lang,
+                                dialogCtx.getResources().getConfiguration().getLocales().get(0).getLanguage());
+
+                        // 2. FloatingModifierOverlay in-game menu dialog preserves Activity token
+                        FloatingModifierOverlay overlay = new FloatingModifierOverlay(host);
+                        overlay.openMainMenu();
+                        Shadows.shadowOf(Looper.getMainLooper()).idle();
+                        AlertDialog menuDialog = ShadowAlertDialog.getLatestAlertDialog();
+                        assertNotNull(menuDialog);
+                        assertTrue(menuDialog.isShowing());
+                        assertSame(host, GamepadBridge.INSTANCE.resolveActivity(menuDialog.getContext()));
+                        assertSame(expectedWm, menuDialog.getContext().getSystemService(Context.WINDOW_SERVICE));
+                        assertEquals(expectedNight, UiKit.INSTANCE.isNight(menuDialog.getContext()));
+                        menuDialog.dismiss();
+
+                        // 3. TouchControlsGuide dialog preserves Activity token
+                        AlertDialog guideDialog = TouchControlsGuide.INSTANCE.showDialog(
+                                host, TouchGuideEngine.SYSTEM_4, null, null);
+                        assertNotNull(guideDialog);
+                        assertTrue(guideDialog.isShowing());
+                        assertSame(host, GamepadBridge.INSTANCE.resolveActivity(guideDialog.getContext()));
+                        assertSame(expectedWm, guideDialog.getContext().getSystemService(Context.WINDOW_SERVICE));
+                        assertEquals(expectedNight, UiKit.INSTANCE.isNight(guideDialog.getContext()));
+                        guideDialog.dismiss();
+
+                        // 4. GamepadConfigDialog preserves Activity token
+                        GamepadConfigDialog.INSTANCE.show(
+                                host, "dialog-token-test", null, null, null,
+                                profile -> kotlin.Unit.INSTANCE, null);
+                        Shadows.shadowOf(Looper.getMainLooper()).idle();
+                        AlertDialog padDialog = ShadowAlertDialog.getLatestAlertDialog();
+                        assertNotNull(padDialog);
+                        assertTrue(padDialog.isShowing());
+                        assertSame(host, GamepadBridge.INSTANCE.resolveActivity(padDialog.getContext()));
+                        assertSame(expectedWm, padDialog.getContext().getSystemService(Context.WINDOW_SERVICE));
+                        assertEquals(expectedNight, UiKit.INSTANCE.isNight(padDialog.getContext()));
+                        padDialog.dismiss();
+                    }
+                }
+            } finally {
+                GamepadConfigDialog.INSTANCE.dismissActive();
+                AppSettings.INSTANCE.setThemeMode(host, AppSettings.THEME_AUTO);
+                AppSettings.INSTANCE.setLanguageMode(host, AppSettings.LANG_AUTO);
+                Locale.setDefault(originalLocale);
+            }
         }
     }
 

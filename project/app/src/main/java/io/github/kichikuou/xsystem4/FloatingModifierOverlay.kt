@@ -6,7 +6,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.InputType
 import android.util.TypedValue
-import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -69,12 +68,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
             ?: UiKit.primaryColor(activity)
 
     private fun dialogBuilder(): AlertDialog.Builder =
-        object : AlertDialog.Builder(
-            ContextThemeWrapper(
-                AppSettings.wrapThemeContext(activity),
-                AppSettings.resolveThemeRes(activity)
-            )
-        ) {
+        object : AlertDialog.Builder(AppSettings.wrapDialogContext(activity)) {
             override fun create(): AlertDialog {
                 val dlg = super.create()
                 trackDialog(dlg)
@@ -865,7 +859,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
     }
 
     private fun showGamepadSensitivityDialog(initialProfile: GamepadProfile, xsAct: XSystem4Activity?) {
-        val ctx = AppSettings.wrapThemeContext(activity)
+        val ctx = AppSettings.wrapDialogContext(activity)
         val density = ctx.resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
 
@@ -3715,10 +3709,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
             }
         }
 
-        val uiCtx = ContextThemeWrapper(
-            AppSettings.wrapThemeContext(activity),
-            AppSettings.resolveThemeRes(activity)
-        )
+        val uiCtx = AppSettings.wrapDialogContext(activity)
         val accent = currentGameAccentColor()
         val scroll = ScrollView(uiCtx)
         val container = LinearLayout(uiCtx).apply {
