@@ -26,6 +26,9 @@ struct HubSettingsView: View {
     @State private var syncing = false
     @State private var syncMessage: String?
     @State private var clearingCache = false
+    @State private var checkingUpdate = false
+    @State private var manualUpdateRelease: UpdateCheck.ReleaseInfo?
+    @State private var updateStatusMessage: String?
 
     private var clampedConcurrency: Binding<Int> {
         Binding(
@@ -79,6 +82,23 @@ struct HubSettingsView: View {
         }
     }
 
+    private func checkUpdateNow() {
+        guard !checkingUpdate else { return }
+        checkingUpdate = true
+        Task { @MainActor in
+            let result = await UpdateCheck.checkForUpdate()
+            checkingUpdate = false
+            switch result {
+            case .updateAvailable(let release):
+                manualUpdateRelease = release
+            case .upToDate:
+                updateStatusMessage = localized("当前已是最新版本（%@）。", UpdateCheck.currentVersionLabel)
+            case .failed:
+                updateStatusMessage = localized("无法连接到更新服务器，请检查网络后重试。")
+            }
+        }
+    }
+
     private func applyPendingCustomPalette() {
         guard let hex = pendingCustomPaletteHex else { return }
         pendingCustomPaletteHex = nil
@@ -95,6 +115,18 @@ struct HubSettingsView: View {
                 }.listRowBackground(HubTheme.surface)
                 Section("下载") {
                     Toggle("检查更新", isOn: $checkForUpdates)
+                    Button { checkUpdateNow() } label: {
+                        HStack {
+                            Text("立即检查更新").foregroundColor(HubTheme.text)
+                            Spacer()
+                            if checkingUpdate {
+                                ProgressView()
+                            } else {
+                                Text(UpdateCheck.currentVersionLabel)
+                                    .foregroundColor(HubTheme.secondary)
+                            }
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).disabled(checkingUpdate)
                     Toggle("在线安装", isOn: Binding(
                         get: { onlineInstall },
                         set: { enabled in if enabled { onlineDisclaimer = true } else { onlineInstall = false } }
@@ -216,6 +248,14 @@ struct HubSettingsView: View {
         }.navigationViewStyle(.stack).modifier(HubAppearanceModifier())
             .interactiveDismissDisabled(clearingCache)
             .sheet(isPresented: $gamepad) { GamepadEditor(game: nil).modifier(HubAppearanceModifier()) }
+            .sheet(item: $manualUpdateRelease) { release in
+                HubUpdateSheet(release: release).modifier(HubAppearanceModifier())
+            }
+            .alert("检查更新", isPresented: Binding(get: { updateStatusMessage != nil }, set: { if !$0 { updateStatusMessage = nil } })) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text(updateStatusMessage ?? "")
+            }
             .sheet(isPresented: $showingCustomPalette, onDismiss: applyPendingCustomPalette) {
                 HubCustomPaletteSheet(
                     initialHex: activePalette == .custom

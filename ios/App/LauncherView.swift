@@ -22,7 +22,8 @@ struct LauncherView: View {
     @AppStorage(UpdateCheck.storageKey) private var checkForUpdates = true
     @AppStorage(HubFavorites.idsStorageKey) private var favoriteIDsRaw = ""
     @State private var didCheckForUpdates = false
-    @State private var availableRelease: String?
+    @State private var availableRelease: UpdateCheck.ReleaseInfo?
+    @State private var updateSheetRelease: UpdateCheck.ReleaseInfo?
 #if DEBUG
     @State private var didAutoLaunch = false
 #endif
@@ -44,11 +45,12 @@ struct LauncherView: View {
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    if checkForUpdates, let tag = availableRelease {
+                    if checkForUpdates, let release = availableRelease {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(localized("AliceHub %@ 已发布。", tag)).font(.headline)
+                            Text(localized("AliceHub %@ 已发布。", release.tag)).font(.headline)
                             HStack {
-                                Link("查看发布页", destination: UpdateCheck.releaseURL(tag: tag))
+                                Button("立即更新") { updateSheetRelease = release }
+                                    .font(.subheadline.weight(.semibold))
                                 Spacer()
                                 Button("关闭") { availableRelease = nil }
                             }
@@ -113,8 +115,9 @@ struct LauncherView: View {
             guard !didCheckForUpdates else { return }
             didCheckForUpdates = true
             guard checkForUpdates else { return }
-            let tag = await UpdateCheck.latestRelease()
-            if checkForUpdates { availableRelease = tag }
+            if case .updateAvailable(let release) = await UpdateCheck.checkForUpdate(), checkForUpdates {
+                availableRelease = release
+            }
         }
         .onChange(of: checkForUpdates) { enabled in
             if !enabled { availableRelease = nil }
@@ -130,6 +133,9 @@ struct LauncherView: View {
             }
         }
         .sheet(isPresented: $settingsPresented) { HubSettingsView(games: library.gamesDirectory) }
+        .sheet(item: $updateSheetRelease) { release in
+            HubUpdateSheet(release: release).modifier(HubAppearanceModifier())
+        }
         .sheet(isPresented: $reportPresented, onDismiss: { reportMessage = nil }) {
             NavigationView {
                 HubErrorReportView(message: reportMessage)

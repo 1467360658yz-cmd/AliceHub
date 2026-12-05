@@ -1,27 +1,52 @@
 package io.github.kichikuou.xsystem4;
 
+import android.app.AlertDialog;
 import android.content.Context;
+import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.Looper;
+import android.provider.OpenableColumns;
 import android.view.View;
 import android.widget.TextView;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
+import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowAlertDialog;
+import org.robolectric.shadows.ShadowPackageManager;
+
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
+import java.util.Collections;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34)
 public class UpdateCheckTest {
+
+    @After
+    public void tearDown() {
+        AppUpdater.INSTANCE.clearPendingForTest();
+        ShadowAlertDialog.reset();
+    }
+
     @Test
     public void updateCheckDefaultsOnAndCanBeDisabled() {
         Context context = RuntimeEnvironment.getApplication();
@@ -64,5 +89,174 @@ public class UpdateCheckTest {
             assertFalse(UpdateCheck.INSTANCE.isBehind(new JSONObject().put("status", status)));
         }
         assertFalse(UpdateCheck.INSTANCE.isBehind(new JSONObject()));
+    }
+
+    @Test
+    public void parseGitHubReleaseSelectsArm64ApkAndMergesStoreMirror() throws Exception {
+        JSONObject gh = new JSONObject()
+                .put("tag_name", "c351b0c")
+                .put("name", "AliceHub c351b0c")
+                .put("body", "Fixes GLES3 world map rendering.")
+                .put("html_url", "https://github.com/TomorrowX6/AliceHub/releases/tag/c351b0c")
+                .put("assets", new JSONArray()
+                        .put(new JSONObject()
+                                .put("name", "AliceHub-c351b0c-universal.apk")
+                                .put("size", 50_000_000L)
+                                .put("browser_download_url", "https://github.com/TomorrowX6/AliceHub/releases/download/c351b0c/AliceHub-c351b0c-universal.apk"))
+                        .put(new JSONObject()
+                                .put("name", "AliceHub-c351b0c-arm64-v8a.apk")
+                                .put("size", 31_013_917L)
+                                .put("browser_download_url", "https://github.com/TomorrowX6/AliceHub/releases/download/c351b0c/AliceHub-c351b0c-arm64-v8a.apk")));
+
+        UpdateCheck.ReleaseInfo parsed = UpdateCheck.INSTANCE.parseGitHubRelease(gh);
+        assertNotNull(parsed);
+        assertEquals("c351b0c", parsed.getTag());
+        assertEquals("AliceHub-c351b0c-arm64-v8a.apk", parsed.getApkName());
+        assertEquals(31_013_917L, parsed.getApkSize());
+        assertEquals(1, parsed.getDownloadUrls().size());
+        assertTrue(parsed.getDownloadUrls().get(0).contains("arm64-v8a.apk"));
+        assertNull(parsed.getSha256());
+
+        String sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        JSONObject fdroid = new JSONObject()
+                .put("apps", new JSONArray().put(new JSONObject().put("localized", new JSONObject()
+                        .put("zh-CN", new JSONObject().put("whatsNew", "修复地图渲染"))
+                        .put("en-US", new JSONObject().put("whatsNew", "Fix map rendering")))))
+                .put("packages", new JSONObject().put("io.github.alicehub", new JSONArray()
+                        .put(new JSONObject()
+                                .put("apkName", "AliceHub-c351b0c-arm64-v8a.apk")
+                                .put("versionName", "c351b0c")
+                                .put("versionCode", 500)
+                                .put("size", 31_013_917L)
+                                .put("hashType", "sha256")
+                                .put("hash", sha))));
+
+        UpdateCheck.ReleaseInfo merged = UpdateCheck.INSTANCE.mergeFdroidMirror(parsed, fdroid);
+        assertEquals(2, merged.getDownloadUrls().size());
+        assertEquals("https://store.000.moe/fdroid/repo/AliceHub-c351b0c-arm64-v8a.apk",
+                merged.getDownloadUrls().get(0));
+        assertTrue(merged.getDownloadUrls().get(1).startsWith("https://github.com/"));
+        assertEquals(sha, merged.getSha256());
+
+        // Fallback parsing via F-Droid index works when remote versionCode is newer
+        UpdateCheck.ReleaseInfo fromStore = UpdateCheck.INSTANCE.parseFdroidIndex(
+                fdroid, 400, "1111111222222233333334444444555555566666", "zh");
+        assertNotNull(fromStore);
+        assertEquals("c351b0c", fromStore.getTag());
+        assertEquals("修复地图渲染", fromStore.getNotes());
+        assertEquals(sha, fromStore.getSha256());
+        assertEquals(2, fromStore.getDownloadUrls().size());
+
+        // Same commit prefix or non-newer versionCode must NOT trigger an update
+        assertNull(UpdateCheck.INSTANCE.parseFdroidIndex(
+                fdroid, 400, "c351b0c8aa2dc093969bff51696a12cc8edd5eb8", "zh"));
+        assertNull(UpdateCheck.INSTANCE.parseFdroidIndex(
+                fdroid, 500, "1111111222222233333334444444555555566666", "zh"));
+    }
+
+    @Test
+    public void apkIntegrityVerificationAndProviderEnforceSafety() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        File dir = UpdateApkProvider.Companion.updatesDir(context);
+        assertTrue(dir.exists() || dir.mkdirs());
+        File validApk = new File(dir, "AliceHub-c351b0c.apk");
+        byte[] zipPayload = new byte[]{0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00};
+        try (FileOutputStream fos = new FileOutputStream(validApk)) {
+            fos.write(zipPayload);
+        }
+        String sha = AppUpdater.computeSha256(validApk);
+
+        assertTrue(AppUpdater.verifyApkIntegrity(validApk, zipPayload.length, sha, null));
+        assertFalse(AppUpdater.verifyApkIntegrity(validApk, zipPayload.length + 1, sha, null));
+        assertFalse(AppUpdater.verifyApkIntegrity(validApk, zipPayload.length,
+                "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", null));
+
+        File badMagic = new File(dir, "bad.apk");
+        try (FileOutputStream fos = new FileOutputStream(badMagic)) {
+            fos.write(new byte[]{0x00, 0x01, 0x02, 0x03});
+        }
+        assertFalse(AppUpdater.verifyApkIntegrity(badMagic, 4, null, null));
+
+        UpdateApkProvider provider = Robolectric.setupContentProvider(
+                UpdateApkProvider.class,
+                UpdateApkProvider.Companion.authorityFor(context.getPackageName()));
+        Uri uri = UpdateApkProvider.Companion.uriFor(context, validApk);
+        assertEquals(UpdateApkProvider.APK_MIME_TYPE, provider.getType(uri));
+        try (Cursor cursor = provider.query(uri, null, null, null, null)) {
+            assertNotNull(cursor);
+            assertTrue(cursor.moveToFirst());
+            assertEquals("AliceHub-c351b0c.apk", cursor.getString(cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)));
+            assertEquals(zipPayload.length, cursor.getLong(cursor.getColumnIndexOrThrow(OpenableColumns.SIZE)));
+        }
+
+        Uri traversal = Uri.parse("content://" + UpdateApkProvider.Companion.authorityFor(context.getPackageName()) + "/..%2Fsecret.apk");
+        try {
+            provider.resolveApkFile(traversal);
+            fail("Expected traversal URI to be rejected");
+        } catch (FileNotFoundException expected) {
+            // Expected
+        }
+        validApk.delete();
+        badMagic.delete();
+    }
+
+    @Test
+    public void settingsRowAndUpdateDialogTriggerInAppUpdateAndInstallIntent() throws Exception {
+        UpdateCheck.ReleaseInfo release = new UpdateCheck.ReleaseInfo(
+                "deadbee",
+                "AliceHub deadbee",
+                "In-app update release notes",
+                UpdateCheck.INSTANCE.releaseUrl("deadbee"),
+                Collections.singletonList("https://store.000.moe/fdroid/repo/AliceHub-deadbee-arm64-v8a.apk"),
+                "AliceHub-deadbee-arm64-v8a.apk",
+                12_345_678L,
+                null
+        );
+        AppUpdater.INSTANCE.setAvailableRelease(release);
+
+        try (ActivityController<SettingsActivity> controller =
+                     Robolectric.buildActivity(SettingsActivity.class).setup()) {
+            SettingsActivity activity = controller.get();
+            TextView valueTv = activity.findViewById(R.id.value_settings_check_update_now);
+            assertNotNull(valueTv);
+            assertTrue(valueTv.getText().toString().contains("deadbee"));
+
+            activity.findViewById(R.id.row_settings_check_update_now).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            AlertDialog dlg = ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(dlg);
+            assertTrue(dlg.isShowing());
+            assertEquals(activity.getString(R.string.update_action_now),
+                    dlg.getButton(AlertDialog.BUTTON_POSITIVE).getText().toString());
+            assertEquals(activity.getString(R.string.update_action_release_page),
+                    dlg.getButton(AlertDialog.BUTTON_NEUTRAL).getText().toString());
+            dlg.dismiss();
+
+            // Permission flow: prompts when unknown-sources is disabled, then auto-resumes when granted
+            File dir = UpdateApkProvider.Companion.updatesDir(activity);
+            assertTrue(dir.exists() || dir.mkdirs());
+            File apk = new File(dir, "AliceHub-deadbee.apk");
+            try (FileOutputStream fos = new FileOutputStream(apk)) {
+                fos.write(new byte[]{0x50, 0x4B, 0x03, 0x04});
+            }
+            ShadowPackageManager spm = Shadows.shadowOf(activity.getPackageManager());
+            spm.setCanRequestPackageInstalls(false);
+            assertFalse(AppUpdater.INSTANCE.installApk(activity, apk));
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            AlertDialog permDlg = ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(permDlg);
+            assertTrue(permDlg.isShowing());
+            permDlg.dismiss();
+
+            spm.setCanRequestPackageInstalls(true);
+            assertTrue(AppUpdater.INSTANCE.resumePendingInstall(activity));
+            Intent started = Shadows.shadowOf(activity).getNextStartedActivity();
+            assertNotNull(started);
+            assertEquals(Intent.ACTION_VIEW, started.getAction());
+            assertEquals(UpdateApkProvider.APK_MIME_TYPE, started.getType());
+            assertEquals(UpdateApkProvider.Companion.uriFor(activity, apk), started.getData());
+            assertTrue((started.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0);
+            apk.delete();
+        }
     }
 }

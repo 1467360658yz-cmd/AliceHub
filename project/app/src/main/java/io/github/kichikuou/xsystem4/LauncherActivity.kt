@@ -586,13 +586,14 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         banner.setOnClickListener { onActiveInstallBannerClick() }
         findViewById<TextView>(R.id.update_banner).setOnClickListener {
             val tag = availableRelease ?: return@setOnClickListener
-            val url = UpdateCheck.releaseUrl(tag)
-            try {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                availableRelease = null
-                renderUpdateBanner()
-            } catch (_: ActivityNotFoundException) {
-                Toast.makeText(this, url, Toast.LENGTH_LONG).show()
+            val cached = AppUpdater.getAvailableRelease()?.takeIf { it.tag.equals(tag, ignoreCase = true) }
+            if (cached != null) {
+                AppUpdater.showUpdateDialog(this, cached)
+            } else {
+                AppUpdater.checkManually(this) { release ->
+                    availableRelease = release.tag
+                    renderUpdateBanner()
+                }
             }
         }
 
@@ -655,11 +656,13 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
 
         handleRestoreDialogIntent(intent)
         if (savedInstanceState == null && AppSettings.isUpdateCheckEnabled(this)) {
+            val lang = AppSettings.resolveLocale(this).language
             Thread({
-                val tag = UpdateCheck.fetchNewRelease(BuildConfig.GIT_COMMIT)
-                if (tag != null) runOnUiThread {
+                val res = UpdateCheck.checkForUpdate(BuildConfig.GIT_COMMIT, BuildConfig.VERSION_CODE, lang)
+                if (res is UpdateCheck.CheckResult.UpdateAvailable) runOnUiThread {
                     if (!isFinishing && !isDestroyed && AppSettings.isUpdateCheckEnabled(this)) {
-                        availableRelease = tag
+                        AppUpdater.setAvailableRelease(res.release)
+                        availableRelease = res.release.tag
                         renderUpdateBanner()
                     }
                 }
@@ -855,6 +858,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         if (prepareStorageIfNeeded()) return
         if (!::gameList.isInitialized) initializeLauncher()
         resumeLauncher()
+        AppUpdater.resumePendingInstall(this)
     }
 
     private fun prepareStorageIfNeeded(): Boolean = showStorageMigration(this) {

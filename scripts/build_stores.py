@@ -836,6 +836,7 @@ def build_hbas_repo(
                 "changelog": changelog,
                 "url": f"https://github.com/{github_repo}",
                 "updated": updated_str,
+                "published": published_dt.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "app_dls": 0,
                 "web_dls": 0,
                 "extracted": max(1, (extracted_bytes + 999) // 1000),

@@ -251,8 +251,7 @@ static bool screen_is_static(const char *id)
            !strcmp(id, "support.licenses") ||
            !strcmp(id, "support.links") ||
            !strcmp(id, "support.logs") ||
-           !strcmp(id, "support.manual") ||
-           !strcmp(id, "update-check");
+           !strcmp(id, "support.manual");
 }
 
 static void clear_artwork(HubApp *app)

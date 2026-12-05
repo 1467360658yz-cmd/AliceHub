@@ -3,11 +3,33 @@ package io.github.kichikuou.xsystem4
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 
 object UpdateCheck {
     private const val API = "https://api.github.com/repos/TomorrowX6/AliceHub"
+    private const val PACKAGE_ID = "io.github.alicehub"
+    const val STORE_FDROID_INDEX_URL = "https://store.000.moe/fdroid/repo/index-v1.json"
+    private const val STORE_FDROID_REPO_BASE = "https://store.000.moe/fdroid/repo/"
     private val releaseTag = Regex("[0-9a-fA-F]{7,40}")
     private val buildCommit = Regex("[0-9a-fA-F]{40}")
+    private val sha256Pattern = Regex("[0-9a-fA-F]{64}")
+
+    data class ReleaseInfo(
+        val tag: String,
+        val title: String,
+        val notes: String,
+        val releaseUrl: String,
+        val downloadUrls: List<String>,
+        val apkName: String,
+        val apkSize: Long,
+        val sha256: String?
+    )
+
+    sealed class CheckResult {
+        data class UpdateAvailable(val release: ReleaseInfo) : CheckResult()
+        object UpToDate : CheckResult()
+        data class Failed(val reason: String?) : CheckResult()
+    }
 
     fun releaseUrl(tag: String) = "https://github.com/TomorrowX6/AliceHub/releases/tag/$tag"
 
@@ -18,18 +40,203 @@ object UpdateCheck {
 
     fun isBehind(comparison: JSONObject): Boolean = comparison.optString("status") == "behind"
 
-    private fun fetchJson(url: String): JSONObject? {
+    private fun isSafeApkFilename(name: String): Boolean =
+        name.isNotEmpty() &&
+            !name.contains('/') &&
+            !name.contains('\\') &&
+            !name.contains("..") &&
+            name.endsWith(".apk", ignoreCase = true)
+
+    fun parseGitHubRelease(json: JSONObject): ReleaseInfo? {
+        val tag = json.optString("tag_name").trim()
+        if (!releaseTag.matches(tag)) return null
+
+        val title = json.optString("name").trim().ifEmpty { "AliceHub $tag" }
+        val notes = json.optString("body").trim()
+        val htmlUrl = json.optString("html_url").trim()
+            .takeIf { it.startsWith("https://") }
+            ?: releaseUrl(tag)
+
+        var chosenName = ""
+        var chosenUrl = ""
+        var chosenSize = 0L
+        val assets = json.optJSONArray("assets")
+        if (assets != null) {
+            for (i in 0 until assets.length()) {
+                val asset = assets.optJSONObject(i) ?: continue
+                val name = asset.optString("name").trim()
+                val url = asset.optString("browser_download_url").trim()
+                if (!isSafeApkFilename(name) || !url.startsWith("https://")) continue
+                val size = asset.optLong("size", 0L).coerceAtLeast(0L)
+                val isPreferred = name.contains("arm64", ignoreCase = true)
+                if (chosenUrl.isEmpty() || isPreferred) {
+                    chosenName = name
+                    chosenUrl = url
+                    chosenSize = size
+                    if (isPreferred) break
+                }
+            }
+        }
+
+        val apkName = chosenName.ifEmpty { "AliceHub-$tag-arm64-v8a.apk" }
+        val urls = if (chosenUrl.isNotEmpty()) listOf(chosenUrl) else emptyList()
+        return ReleaseInfo(
+            tag = tag,
+            title = title,
+            notes = notes,
+            releaseUrl = htmlUrl,
+            downloadUrls = urls,
+            apkName = apkName,
+            apkSize = chosenSize,
+            sha256 = null
+        )
+    }
+
+    fun parseFdroidIndex(
+        json: JSONObject,
+        currentVersionCode: Int,
+        currentCommit: String,
+        lang: String = "zh"
+    ): ReleaseInfo? {
+        val pkgs = json.optJSONObject("packages")?.optJSONArray(PACKAGE_ID) ?: return null
+        var best: JSONObject? = null
+        var bestCode = -1
+        for (i in 0 until pkgs.length()) {
+            val item = pkgs.optJSONObject(i) ?: continue
+            val apkName = item.optString("apkName").trim()
+            val verName = item.optString("versionName").trim()
+            val verCode = item.optInt("versionCode", -1)
+            if (!isSafeApkFilename(apkName) || !releaseTag.matches(verName)) continue
+            if (verCode > bestCode) {
+                bestCode = verCode
+                best = item
+            }
+        }
+        val pkg = best ?: return null
+        val tag = pkg.optString("versionName").trim()
+        if (currentCommit.startsWith(tag, ignoreCase = true)) return null
+        if (bestCode <= 0 || bestCode <= currentVersionCode) return null
+
+        val apkName = pkg.optString("apkName").trim()
+        val apkSize = pkg.optLong("size", 0L).coerceAtLeast(0L)
+        val rawHash = pkg.optString("hash").trim()
+        val hashType = pkg.optString("hashType").trim()
+        val sha256 = rawHash.takeIf {
+            hashType.equals("sha256", ignoreCase = true) && sha256Pattern.matches(it)
+        }?.lowercase(Locale.ROOT)
+
+        val notes = extractFdroidWhatsNew(json, lang)
+        val mirrorUrl = "$STORE_FDROID_REPO_BASE$apkName"
+        val githubUrl = "https://github.com/TomorrowX6/AliceHub/releases/download/$tag/$apkName"
+        return ReleaseInfo(
+            tag = tag,
+            title = "AliceHub $tag",
+            notes = notes,
+            releaseUrl = releaseUrl(tag),
+            downloadUrls = listOf(mirrorUrl, githubUrl),
+            apkName = apkName,
+            apkSize = apkSize,
+            sha256 = sha256
+        )
+    }
+
+    fun mergeFdroidMirror(release: ReleaseInfo, fdroidJson: JSONObject?): ReleaseInfo {
+        val pkgs = fdroidJson?.optJSONObject("packages")?.optJSONArray(PACKAGE_ID) ?: return release
+        for (i in 0 until pkgs.length()) {
+            val pkg = pkgs.optJSONObject(i) ?: continue
+            val verName = pkg.optString("versionName").trim()
+            val apkName = pkg.optString("apkName").trim()
+            if (!verName.equals(release.tag, ignoreCase = true) || !isSafeApkFilename(apkName)) continue
+            val mirrorUrl = "$STORE_FDROID_REPO_BASE$apkName"
+            val mergedUrls = LinkedHashSet<String>().apply {
+                add(mirrorUrl)
+                addAll(release.downloadUrls)
+            }.toList()
+            val rawHash = pkg.optString("hash").trim()
+            val hashType = pkg.optString("hashType").trim()
+            val mirrorSha = rawHash.takeIf {
+                hashType.equals("sha256", ignoreCase = true) && sha256Pattern.matches(it)
+            }?.lowercase(Locale.ROOT)
+            val mirrorSize = pkg.optLong("size", 0L).coerceAtLeast(0L)
+            return release.copy(
+                downloadUrls = mergedUrls,
+                apkSize = if (release.apkSize > 0L) release.apkSize else mirrorSize,
+                sha256 = release.sha256 ?: mirrorSha
+            )
+        }
+        return release
+    }
+
+    private fun extractFdroidWhatsNew(json: JSONObject, lang: String): String {
+        val apps = json.optJSONArray("apps") ?: return ""
+        val app = apps.optJSONObject(0) ?: return ""
+        val localized = app.optJSONObject("localized") ?: return ""
+        val preferred = when {
+            lang.startsWith("zh", ignoreCase = true) -> listOf("zh-CN", "en-US", "ja-JP")
+            lang.startsWith("ja", ignoreCase = true) -> listOf("ja-JP", "en-US", "zh-CN")
+            else -> listOf("en-US", "zh-CN", "ja-JP")
+        }
+        for (localeKey in preferred) {
+            val text = localized.optJSONObject(localeKey)?.optString("whatsNew")?.trim().orEmpty()
+            if (text.isNotEmpty()) return text
+        }
+        return ""
+    }
+
+    private fun fetchJson(url: String, timeoutMs: Int = 5_000): JSONObject? {
         val connection = URL(url).openConnection() as HttpURLConnection
         try {
-            connection.connectTimeout = 5_000
-            connection.readTimeout = 5_000
+            connection.connectTimeout = timeoutMs
+            connection.readTimeout = timeoutMs
             connection.setRequestProperty("User-Agent", "AliceHub")
-            connection.setRequestProperty("Accept", "application/vnd.github+json")
+            connection.setRequestProperty("Accept", "application/vnd.github+json, application/json")
             if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
             return connection.inputStream.bufferedReader().use { JSONObject(it.readText()) }
         } finally {
             connection.disconnect()
         }
+    }
+
+    private fun tryFetchJson(url: String, timeoutMs: Int = 5_000): JSONObject? = try {
+        fetchJson(url, timeoutMs)
+    } catch (_: Exception) {
+        null
+    }
+
+    fun checkForUpdate(
+        currentCommit: String,
+        currentVersionCode: Int,
+        lang: String = "zh"
+    ): CheckResult {
+        if (!buildCommit.matches(currentCommit)) return CheckResult.UpToDate
+
+        val ghReleaseJson = tryFetchJson("$API/releases/latest", timeoutMs = 5_000)
+        if (ghReleaseJson != null) {
+            val parsed = parseGitHubRelease(ghReleaseJson)
+            val cmpUrl = parsed?.let { compareUrl(currentCommit, it.tag) }
+            val comparison = cmpUrl?.let { tryFetchJson(it, timeoutMs = 5_000) }
+            if (parsed != null && comparison != null) {
+                if (!isBehind(comparison)) return CheckResult.UpToDate
+                val enriched = mergeFdroidMirror(
+                    parsed,
+                    tryFetchJson(STORE_FDROID_INDEX_URL, timeoutMs = 3_500)
+                )
+                return CheckResult.UpdateAvailable(enriched)
+            }
+        }
+
+        // Fallback to self-hosted F-Droid index on Cloudflare R2 when GitHub API is unreachable.
+        val fdroidJson = tryFetchJson(STORE_FDROID_INDEX_URL, timeoutMs = 5_000)
+        if (fdroidJson != null) {
+            val fromStore = parseFdroidIndex(fdroidJson, currentVersionCode, currentCommit, lang)
+            return if (fromStore != null) {
+                CheckResult.UpdateAvailable(fromStore)
+            } else {
+                CheckResult.UpToDate
+            }
+        }
+
+        return CheckResult.Failed("network")
     }
 
     fun fetchNewRelease(commit: String): String? = try {

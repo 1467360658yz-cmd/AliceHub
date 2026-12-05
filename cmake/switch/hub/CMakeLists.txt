@@ -68,7 +68,14 @@ string(LENGTH "${git_commit}" git_commit_length)
 if(NOT git_status EQUAL 0 OR NOT git_commit_length EQUAL 40 OR NOT git_commit MATCHES "^[0-9a-f]+$")
   set(git_commit "unknown")
 endif()
-target_compile_definitions(AliceHub PRIVATE ALICEHUB_GIT_COMMIT="${git_commit}")
+execute_process(COMMAND git show -s --format=%ct HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}"
+  RESULT_VARIABLE git_ts_status OUTPUT_VARIABLE git_commit_ts OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT git_ts_status EQUAL 0 OR NOT git_commit_ts MATCHES "^[0-9]+$")
+  set(git_commit_ts "0")
+endif()
+target_compile_definitions(AliceHub PRIVATE
+  ALICEHUB_GIT_COMMIT="${git_commit}"
+  ALICEHUB_GIT_TIMESTAMP=${git_commit_ts}LL)
 target_sources(AliceHub PRIVATE update_check.c update_screen.c)
 target_sources(AliceHub PRIVATE fs_util.c)
 target_sources(AliceHub PRIVATE import_screen.c local_import.c import_zip.c import_iso.c import_fdi.c)

@@ -118,6 +118,8 @@ class SettingsActivity : ThemedActivity() {
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_cloud_download, accent))
         findViewById<ImageView>(R.id.icon_settings_updates)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_download, accent))
+        findViewById<ImageView>(R.id.icon_settings_check_update_now)
+            .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_refresh, accent))
         findViewById<ImageView>(R.id.icon_settings_download_concurrency)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_download_concurrency, accent))
         findViewById<ImageView>(R.id.icon_settings_touch_guide)
@@ -165,6 +167,16 @@ class SettingsActivity : ThemedActivity() {
             AppSettings.setUpdateCheckEnabled(this, !AppSettings.isUpdateCheckEnabled(this))
             refreshSettingsUi()
         }
+        findViewById<View>(R.id.row_settings_check_update_now).setOnClickListener {
+            val cached = AppUpdater.getAvailableRelease()
+            if (cached != null) {
+                AppUpdater.showUpdateDialog(this, cached)
+            } else {
+                AppUpdater.checkManually(this) {
+                    refreshUpdateNowLabel()
+                }
+            }
+        }
         findViewById<View>(R.id.row_settings_download_concurrency).setOnClickListener {
             showDownloadConcurrencyDialog()
         }
@@ -210,6 +222,7 @@ class SettingsActivity : ThemedActivity() {
         if (!SharedStorageMigration.attach(this, ::refreshStorageLabel)) {
             SharedStorageMigration.showPendingFailureNotice(this)
         }
+        AppUpdater.resumePendingInstall(this)
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -308,6 +321,7 @@ class SettingsActivity : ThemedActivity() {
             AppSettings.isOnlineInstallEnabled(this)
         refreshStorageLabel()
         findViewById<Switch>(R.id.switch_updates).isChecked = AppSettings.isUpdateCheckEnabled(this)
+        refreshUpdateNowLabel()
         val concurrencyLabel = downloadConcurrencyLabel(AppSettings.getDownloadConcurrency(this))
         findViewById<TextView>(R.id.value_settings_download_concurrency).text = concurrencyLabel
         findViewById<View>(R.id.row_settings_download_concurrency).contentDescription =
@@ -324,6 +338,18 @@ class SettingsActivity : ThemedActivity() {
         refreshCacheSizeAsync()
     }
 
+    private fun refreshUpdateNowLabel() {
+        val tv = findViewById<TextView>(R.id.value_settings_check_update_now) ?: return
+        val cached = AppUpdater.getAvailableRelease()
+        if (cached != null) {
+            tv.text = "${BuildConfig.VERSION_NAME} → ${cached.tag}"
+            tv.setTextColor(UiKit.primaryColor(this))
+        } else {
+            tv.text = BuildConfig.VERSION_NAME
+            tv.setTextColor(getColor(R.color.ui_text_secondary))
+        }
+    }
+
     private fun refreshCacheSizeAsync() {
         val appCtx = applicationContext
         scope.launch {
@@ -337,7 +363,7 @@ class SettingsActivity : ThemedActivity() {
     private fun onClearCacheClicked() {
         if (clearingCache) return
         val gameList = LauncherActivity.obtainGameList(this, refresh = false)
-        if (gameList.installState is InstallState.Installing || gameList.isRestoringMod || UncensoredPatchManager.isAnyDownloading()) {
+        if (gameList.installState is InstallState.Installing || gameList.isRestoringMod || UncensoredPatchManager.isAnyDownloading() || AppUpdater.isDownloadActive()) {
             Toast.makeText(this, R.string.settings_clear_cache_busy_toast, Toast.LENGTH_SHORT).show()
             return
         }
@@ -440,7 +466,7 @@ class SettingsActivity : ThemedActivity() {
     ) {
         if (clearingCache) return
         val gameList = LauncherActivity.obtainGameList(this, refresh = false)
-        if (gameList.installState is InstallState.Installing || gameList.isRestoringMod || UncensoredPatchManager.isAnyDownloading()) {
+        if (gameList.installState is InstallState.Installing || gameList.isRestoringMod || UncensoredPatchManager.isAnyDownloading() || AppUpdater.isDownloadActive()) {
             Toast.makeText(this, R.string.settings_clear_cache_busy_toast, Toast.LENGTH_SHORT).show()
             return
         }
