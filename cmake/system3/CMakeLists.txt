@@ -4324,6 +4324,19 @@ list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact.cpp")
 set(orig_nact_sys2 "${src}/sys/nact_sys2.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_nact_sys2}")
 file(READ "${orig_nact_sys2}" patched_nact_sys2)
+# System 2 pushes FFFFh when the divisor is zero (upstream ede0439).
+alicehub_patch_replace(patched_nact_sys2
+  [=[			if(cali[p - 1]) {
+				cali[p - 2] = cali[p - 2] / cali[p - 1];
+			} else {
+				cali[p - 2] = 0;
+			}]=]
+  [=[			if(cali[p - 1]) {
+				cali[p - 2] = cali[p - 2] / cali[p - 1];
+			} else {
+				cali[p - 2] = 65535;
+			}]=]
+  "NACT_Sys2::cali returns 0xFFFF on division by zero")
 alicehub_patch_replace(patched_nact_sys2
   [=[sco.skip(encoding->mblen(cmd) - 1);]=]
   [=[sco.skip(sco.safe_mblen(encoding.get(), cmd) - 1);]=]
@@ -4492,6 +4505,19 @@ list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact_sys2.cpp")
 set(orig_nact_sys3 "${src}/sys/nact_sys3.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_nact_sys3}")
 file(READ "${orig_nact_sys3}" patched_nact_sys3)
+# System 3 pushes FFFFh when the divisor is zero (upstream ede0439).
+alicehub_patch_replace(patched_nact_sys3
+  [=[			if(cali[p - 1]) {
+				cali[p - 2] = cali[p - 2] / cali[p - 1];
+			} else {
+				cali[p - 2] = 0;
+			}]=]
+  [=[			if(cali[p - 1]) {
+				cali[p - 2] = cali[p - 2] / cali[p - 1];
+			} else {
+				cali[p - 2] = 65535;
+			}]=]
+  "NACT_Sys3::cali returns 0xFFFF on division by zero")
 alicehub_patch_replace(patched_nact_sys3
   [=[void NACT_Sys3::cmd_m()
 {
