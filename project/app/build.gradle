@@ -50,11 +50,13 @@ android {
             releaseStorePassword &&
             releaseKeyAlias &&
             releaseKeyPassword
-    def explicitRequireSigning = (project.findProperty('CI_REQUIRE_RELEASE_SIGNING')
-            ?: System.getenv('CI_REQUIRE_RELEASE_SIGNING'))?.toString()?.trim()?.equalsIgnoreCase('true') ?: false
+    def explicitRequireSigningProp = (project.findProperty('CI_REQUIRE_RELEASE_SIGNING')
+            ?: System.getenv('CI_REQUIRE_RELEASE_SIGNING'))?.toString()?.trim()
+    def explicitRequireSigning = explicitRequireSigningProp?.equalsIgnoreCase('true') ?: false
+    def explicitAllowFallback = explicitRequireSigningProp?.equalsIgnoreCase('false') ?: false
     def isCi = (System.getenv('CI')?.equalsIgnoreCase('true')
             || System.getenv('GITHUB_ACTIONS')?.equalsIgnoreCase('true'))
-    def requireReleaseSigning = explicitRequireSigning || isCi
+    def requireReleaseSigning = explicitRequireSigning || (isCi && !explicitAllowFallback)
     def missingSigningMsg = "Release keystore credentials are missing (expected project/keystore.jks and KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD)."
     def isReleaseTaskRequested = gradle.startParameter.taskNames.any {
         it.toLowerCase().contains('release')
@@ -63,7 +65,7 @@ android {
         if (requireReleaseSigning) {
             throw new GradleException("${missingSigningMsg} Debug signing fallback is forbidden in CI.")
         } else {
-            logger.warn("WARNING: ${missingSigningMsg} Falling back to debug signing config for local release APK.")
+            logger.warn("WARNING: ${missingSigningMsg} Falling back to debug signing config for release APK.")
         }
     }
     if (buildAsApplication && requireReleaseSigning && !hasReleaseSigning) {

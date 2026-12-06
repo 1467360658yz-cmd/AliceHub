@@ -64,21 +64,31 @@ jobs:
           chmod +x ./build-shared-libs.sh ./collect-licenses.sh
           ./build-shared-libs.sh
 
-      - name: Build Signed APK
+      - name: Build APK
+        id: build_apk
         run: |
           set -euo pipefail
           cd project
           sed -i 's/\r$//' ./gradlew
           chmod +x ./gradlew
-          if [ -z "${KEYSTORE_BASE64:-}" ] || [ -z "${KEYSTORE_PASSWORD:-}" ] || [ -z "${KEY_ALIAS:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
+          if [ -n "${KEYSTORE_BASE64:-}" ] && [ -n "${KEYSTORE_PASSWORD:-}" ] && [ -n "${KEY_ALIAS:-}" ] && [ -n "${KEY_PASSWORD:-}" ]; then
+            printf '%s' "${KEYSTORE_BASE64}" | tr -d '\r\n' | base64 -d > keystore.jks
+            chmod 600 keystore.jks
+            if [ ! -s keystore.jks ]; then
+              rm -f keystore.jks
+              echo "::error::Decoded project/keystore.jks is empty."
+              exit 1
+            fi
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            SIGN_PROP="-PCI_REQUIRE_RELEASE_SIGNING=true"
+            APK_OUT="../AliceHub-arm64-v8a.apk"
+          elif [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] && [ -z "${KEYSTORE_BASE64:-}" ] && [ -z "${KEYSTORE_PASSWORD:-}" ] && [ -z "${KEY_ALIAS:-}" ] && [ -z "${KEY_PASSWORD:-}" ]; then
+            echo "::notice::Release signing secrets are unavailable on this pull request; building debug-signed release APK for CI verification."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            SIGN_PROP="-PCI_REQUIRE_RELEASE_SIGNING=false"
+            APK_OUT="../AliceHub-arm64-v8a-debug-signed.apk"
+          else
             echo "::error::Release signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) are required in CI; debug signing fallback is forbidden."
-            exit 1
-          fi
-          printf '%s' "${KEYSTORE_BASE64}" | tr -d '\r\n' | base64 -d > keystore.jks
-          chmod 600 keystore.jks
-          if [ ! -s keystore.jks ]; then
-            rm -f keystore.jks
-            echo "::error::Decoded project/keystore.jks is empty."
             exit 1
           fi
           SHORT_SHA=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
@@ -91,15 +101,14 @@ jobs:
           fi
           ./gradlew assembleRelease \
             "-PAPP_VERSION_NAME=${APP_VER}" \
-            "-PCI_REQUIRE_RELEASE_SIGNING=true"
-          cp app/build/outputs/apk/release/app-release.apk ../AliceHub-arm64-v8a.apk
+            "${SIGN_PROP}"
+          cp app/build/outputs/apk/release/app-release.apk "${APK_OUT}"
         env:
           REF_NAME: ${{ github.ref_name }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          CI_REQUIRE_RELEASE_SIGNING: 'true'
 
       - name: Verify APK Signature
         run: |
@@ -109,6 +118,12 @@ jobs:
           if [ -z "${APKSIGNER}" ] || [ ! -x "${APKSIGNER}" ]; then
             echo "::error::apksigner not found under ${SDK_ROOT}/build-tools"
             exit 1
+          fi
+
+          if [ "${APK_SIGNED}" != "true" ]; then
+            "${APKSIGNER}" verify AliceHub-arm64-v8a-debug-signed.apk
+            echo "Verified debug-signed pull request APK (release keystore verification skipped when signing secrets are unavailable)"
+            exit 0
           fi
 
           "${APKSIGNER}" verify AliceHub-arm64-v8a.apk
@@ -144,6 +159,7 @@ jobs:
           fi
           echo "Verified V1 + V2 + V3 APK signature matches release keystore (SHA-256: ${APK_SHA256})"
         env:
+          APK_SIGNED: ${{ steps.build_apk.outputs.signed }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
 
@@ -154,8 +170,8 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AliceHub-arm64-v8a
-          path: AliceHub-arm64-v8a.apk
+          name: ${{ steps.build_apk.outputs.signed == 'true' && 'AliceHub-arm64-v8a' || 'AliceHub-arm64-v8a-debug-signed' }}
+          path: ${{ steps.build_apk.outputs.signed == 'true' && 'AliceHub-arm64-v8a.apk' || 'AliceHub-arm64-v8a-debug-signed.apk' }}
           if-no-files-found: error
 
   switch:
