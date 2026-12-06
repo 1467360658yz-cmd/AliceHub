@@ -389,7 +389,9 @@ private:
 			D01 = (cell >> 14) & 1;
 			D02 = (cell >> 13) & 1;
 			D03 = cell & 0xff;
-			D04 = (cell >> 8) & 0x1f;
+			// ADVT2.COM takes D04 from the low byte here, not from the bits
+			// cmd_b() stores it in.
+			D04 = cell & 0x1f;
 		}
 	}
 
