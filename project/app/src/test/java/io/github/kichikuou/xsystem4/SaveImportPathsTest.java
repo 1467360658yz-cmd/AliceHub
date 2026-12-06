@@ -574,6 +574,13 @@ public class SaveImportPathsTest {
         assertEquals(wrapper, sourceRoot(sys3Paths, archive, true));
         assertEquals(wrapper, sourceRoot(sys3Paths, wrapper, false));
 
+        File pattonArchive = temporary.newFolder("patton-archive");
+        File pattonWrapper = new File(pattonArchive, "backup");
+        assertTrue(pattonWrapper.mkdir());
+        touch(pattonWrapper, "PSLEEP.DAT");
+        assertEquals(pattonWrapper, sourceRoot(sys3Paths, pattonArchive, true));
+        assertEquals(pattonWrapper, sourceRoot(sys3Paths, pattonWrapper, false));
+
         File hiyoko2 = temporary.newFolder("Hiyoko2");
         touch(hiyoko2, "SA.ALD");
         touch(hiyoko2, "PIYOD.DAT");

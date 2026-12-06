@@ -330,7 +330,7 @@ final class SaveManager {
             return true
         }
         guard ext == "dat" else { return false }
-        if ["asleep.dat", "msgskip.dat", "keyfile.dat", "key0104.dat"].contains(lower) {
+        if ["asleep.dat", "psleep.dat", "msgskip.dat", "keyfile.dat", "key0104.dat"].contains(lower) {
             return true
         }
         if lower.hasPrefix("asleep_"), lower.hasSuffix(".dat") {

@@ -242,6 +242,8 @@ struct SaveManagerChecks {
         check(!SaveManager.isLooseSaveFileName("ADISK.DAT"))
         check(!SaveManager.isLooseSaveFileName("ACG.DAT"))
         check(SaveManager.isLooseSaveFileName("ASLEEP.DAT"))
+        check(SaveManager.isLooseSaveFileName("PSLEEP.DAT"))
+        check(SaveManager.isLooseSaveFileName("psleep.dat"))
         check(SaveManager.isLooseSaveFileName("asleep_a.dat"))
         check(SaveManager.isLooseSaveFileName("ASLEEP_Z.DAT"))
         check(!SaveManager.isLooseSaveFileName("asleep_1.dat"))

@@ -1380,6 +1380,40 @@ alicehub_patch_replace(patched_mako_cpp
 		return;
 	}]=]
   "MAKO::play_pcm AMSE bounds and non-empty guard")
+alicehub_patch_replace(patched_mako_cpp
+  [=[	} else {
+		// AMSE形式 (乙女戦記)]=]
+  [=[	} else if (game_id.is(GameId::NISE_NAGURI)) {
+		// Zero-terminated 4-bit PCM in AMUS.DAT (にせなぐりまくりたわあ).
+		// An optional "MP" header supplies the frequency in units of 100 Hz.
+		data = amus.load(page);
+		if (data.empty())
+			return;
+		size_t pos = 0;
+		int freq = 8000;
+		if (data.size() >= 16 && data[0] == 'M' && data[1] == 'P' &&
+			data[2] == 100 && data[3] == 0) {
+			freq = (data[4] | (data[5] << 8)) * 100;
+			pos = 16;
+		}
+		if (freq == 0) {
+			WARNING("Invalid PCM freq in AMUS.DAT page %d", page);
+			return;
+		}
+		while (pos < data.size() && data[pos] != 0) {
+			src.push_back(data[pos] & 0xf0);
+			src.push_back((data[pos] & 0x0f) << 4);
+			pos++;
+		}
+		if (pos == data.size()) {
+			WARNING("Unterminated PCM in AMUS.DAT page %d", page);
+			return;
+		}
+		stream = SDL_NewAudioStream(AUDIO_U8, 1, freq,
+								   g_device_spec.format, g_device_spec.channels, g_device_spec.freq);
+	} else {
+		// AMSE形式 (乙女戦記)]=]
+  "MAKO::play_pcm AMUS.DAT 4-bit PCM for Nise Naguri (upstream 4aec5db)")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/mako.cpp" CONTENT "${patched_mako_cpp}" @ONLY)
 
 # --- Patch sys/mako_music.cpp (guard audio callback against consecutive-EOF loop deadlock) ---
@@ -2442,6 +2476,13 @@ alicehub_patch_replace(patched_dri_cpp
 	if (!fio)
 		return {};]=]
   "Dri::load reuse persistent open FILEIO handles")
+alicehub_patch_replace(patched_dri_cpp
+  [=[		case GameId::YAKATA3_FD:
+			name = "AMUS_AL3.MDA";]=]
+  [=[		case GameId::YAKATA3_FD:
+		case GameId::NISE_NAGURI:
+			name = "AMUS_AL3.MDA";]=]
+  "Dri::load_mda Nise Naguri uses AMUS_AL3.MDA (upstream 4aec5db)")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/dri.cpp" CONTENT "${patched_dri_cpp}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/dri.cpp")
 
@@ -2630,6 +2671,9 @@ alicehub_patch_replace(patched_gakuenking_cpp
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/nact_gakuenking.cpp" CONTENT "${patched_gakuenking_cpp}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact_gakuenking.cpp")
 
+# Nise Naguri game specific commands, backported from upstream 4aec5db.
+list(APPEND vm_sources "${CMAKE_CURRENT_SOURCE_DIR}/nact_patton.cpp")
+
 # --- Patch sys/ags.h (pixel bounds + invalidate_screen, set_box bounds) ---
 set(orig_ags_h "${src}/sys/ags.h")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_ags_h}")
@@ -2659,6 +2703,30 @@ alicehub_patch_replace(patched_ags_h
 			box[index - 1] = {color, sx, sy, ex, ey};
 	}]=]
   "AGS::set_box index bounds guard")
+alicehub_patch_replace(patched_ags_h
+  [=[	std::vector<uint32_t> get_screen_palette() const;]=]
+  [=[	std::vector<uint32_t> get_screen_palette() const;
+	// Copies program palette entries to the screen palette.
+	void apply_palette(int first, int count) {
+		if (first < 0 || count <= 0 || first + count > 256)
+			return;
+		SDL_SetPaletteColors(screen_palette, program_palette->colors + first, first, count);
+		dirty_rect = {0, 0, screen_width, screen_height};
+	}
+	// An offscreen CG sharing the screen palette, so blits keep the indices.
+	CG create_offscreen(int width, int height) {
+		CG cg(0, 0, width, height);
+		if (cg)
+			SDL_SetSurfacePalette(cg.surface(), screen_palette);
+		return cg;
+	}
+	void blit_cg(CG& dest, CG& cg, const SDL_Rect* src, int dx, int dy) {
+		if (!dest || !cg)
+			return;
+		SDL_Rect dstrect = { dx, dy, src ? src->w : cg.width(), src ? src->h : cg.height() };
+		SDL_BlitSurface(cg.surface(), src, dest.surface(), &dstrect);
+	}]=]
+  "AGS apply_palette, create_offscreen and CG to CG blit for Nise Naguri (upstream 4aec5db)")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ags.h" CONTENT "${patched_ags_h}" @ONLY)
 
 # --- Patch sys/ags_vsp.cpp, ags_vsp2l.cpp, ags_gl3.cpp, ags_gm3.cpp, ags_pms.cpp, ags_draw.cpp, ags_window.cpp, ags_cursor.cpp ---
@@ -3519,6 +3587,29 @@ alicehub_patch_replace(patched_ags_window_cpp
 		}
 	}]=]
   "AGS::open_menu_window non-empty dimensions and null surface guard")
+alicehub_patch_replace(patched_ags_window_cpp
+  [=[		case GameId::GAKUEN_KING:
+			switch (i) {]=]
+  [=[		case GameId::NISE_NAGURI:
+			switch (i) {
+			default:
+			case 0: text_w[i].reset(112, 310, 624, 388, false, false); break;
+			case 1: text_w[i].reset(48, 308, 592, 397, false, false); break;
+			case 2: text_w[i].reset(0, 0, 639, 399, false, false); break;
+			case 3: text_w[i].reset(48, 350, 592, 397, false, false); break;
+			}
+			switch (i) {
+			default:
+			case 0: menu_w[i].reset(416, 24, 592, 248, true, true); break;
+			case 1: menu_w[i].reset(32, 16, 192, 216, true, true); break;
+			case 2: menu_w[i].reset(448, 16, 608, 216, true, true); break;
+			case 3: menu_w[i].reset(32, 256, 192, 400, true, true); break;
+			case 4: menu_w[i].reset(448, 256, 608, 400, true, true); break;
+			}
+			break;
+		case GameId::GAKUEN_KING:
+			switch (i) {]=]
+  "AGS::init_windows Nise Naguri window layout (upstream 4aec5db)")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ags_window.cpp" CONTENT "${patched_ags_window_cpp}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/ags_window.cpp")
 
@@ -4711,6 +4802,23 @@ alicehub_patch_replace(patched_nact_sys3
 		}
 	}]=]
   "NACT_Sys3::cmd_open_obj obj and id[32] bounds guards")
+alicehub_patch_replace(patched_nact_sys3
+  [=[	case GameId::TOUSHIN2:
+	case GameId::NISE_NAGURI:
+		return new NACT_Toushin2(config, game_id);]=]
+  [=[	case GameId::TOUSHIN2:
+		return new NACT_Toushin2(config, game_id);
+	case GameId::NISE_NAGURI:
+		return create_patton(config, game_id);]=]
+  "NACT_Sys3::create Nise Naguri uses its own commands (upstream 4aec5db)")
+alicehub_patch_replace(patched_nact_sys3
+  [=[// static
+NACT_Sys3* NACT_Sys3::create(]=]
+  [=[NACT_Sys3* create_patton(const Config& config, const GameId& game_id);
+
+// static
+NACT_Sys3* NACT_Sys3::create(]=]
+  "Declare create_patton (upstream 4aec5db)")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/nact_sys3.cpp" CONTENT "${patched_nact_sys3}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact_sys3.cpp")
 
