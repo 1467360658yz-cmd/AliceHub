@@ -51,7 +51,7 @@ object AppUpdater {
         cachedRelease = release
     }
 
-    internal fun clearPendingForTest() {
+    fun clearPendingForTest() {
         pendingInstallApk = null
         cachedRelease = null
         downloadActive.set(false)

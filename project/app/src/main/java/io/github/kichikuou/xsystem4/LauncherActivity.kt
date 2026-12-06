@@ -25,6 +25,7 @@ import android.window.OnBackInvokedDispatcher
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.ListView
@@ -39,6 +40,8 @@ private const val STATE_ONBOARDING_LAUNCHED = "STATE_ONBOARDING_LAUNCHED"
 private const val STATE_SEARCH_VISIBLE = "STATE_SEARCH_VISIBLE"
 private const val STATE_SEARCH_QUERY = "STATE_SEARCH_QUERY"
 private const val STATE_AVAILABLE_RELEASE = "STATE_AVAILABLE_RELEASE"
+private const val STATE_ACTIVE_FILTER = "STATE_ACTIVE_FILTER"
+private const val STATE_DEFAULT_HOME_FILTER = "STATE_DEFAULT_HOME_FILTER"
 
 private class GameSelectAdapter(
     private val activity: Activity,
@@ -52,6 +55,7 @@ private class GameSelectAdapter(
 
     private data class BoundRow(
         val entry: GameSelectEntry,
+        val engine: GameEngine,
         val badgeLabel: String,
         val badgeTone: UiKit.Tone,
         val translationLabel: String,
@@ -96,7 +100,8 @@ private class GameSelectAdapter(
     private var runningRoot: String? = initialRunningRoot
     private var allRows: List<BoundRow> = buildRows(GameCatalog.buildSelectEntries(activity, gameList))
     private var filterQuery: String = ""
-    private var displayItems: List<AdapterItem> = buildDisplayItems(allRows)
+    private var categoryFilter: LauncherHomeFilter = LauncherHomeFilter.ALL
+    private var displayItems: List<AdapterItem> = buildDisplayItems(allRows, AppSettings.getFavoriteGameIds(context))
 
     fun updateGameList(newGameList: GameList, runningGameRoot: String? = GameCatalog.getRunningGameRoot(context)) {
         gameList = newGameList
@@ -162,7 +167,8 @@ private class GameSelectAdapter(
             } else {
                 "file:${desc.id}:${desc.iconFrameColor}:${primary?.icon?.absolutePath.orEmpty()}:${primary?.iconFingerprint().orEmpty()}"
             }
-            BoundRow(entry, badgeLabel, badgeTone, translationLabel, translationTone, iconKey)
+            val engine = GameCatalog.resolveEngine(desc, primary)
+            BoundRow(entry, engine, badgeLabel, badgeTone, translationLabel, translationTone, iconKey)
         }
     }
 
@@ -173,25 +179,41 @@ private class GameSelectAdapter(
         applyFilter()
     }
 
+    fun setCategoryFilter(filter: LauncherHomeFilter) {
+        if (filter == categoryFilter) return
+        categoryFilter = filter
+        applyFilter()
+    }
+
+    fun getCategoryFilter(): LauncherHomeFilter = categoryFilter
+
     fun hasQuery(): Boolean = filterQuery.isNotEmpty()
 
     private fun applyFilter() {
+        val favoriteIds = AppSettings.getFavoriteGameIds(context)
+        val byCategory = when (categoryFilter) {
+            LauncherHomeFilter.ALL -> allRows
+            LauncherHomeFilter.FAVORITES -> allRows.filter { it.entry.descriptor.id in favoriteIds }
+            LauncherHomeFilter.INSTALLED -> allRows.filter { it.entry.primaryItem != null }
+            LauncherHomeFilter.SYSTEM4 -> allRows.filter { it.engine == GameEngine.SYSTEM4 }
+            LauncherHomeFilter.SYSTEM35 -> allRows.filter { it.engine == GameEngine.SYSTEM35 }
+            LauncherHomeFilter.SYSTEM13 -> allRows.filter { it.engine == GameEngine.SYSTEM13 }
+        }
         val filtered = if (filterQuery.isEmpty()) {
-            allRows
+            byCategory
         } else {
-            allRows.filter {
+            byCategory.filter {
                 it.translationLabel.contains(filterQuery, ignoreCase = true) ||
                     matchesQuery(it.entry, filterQuery)
             }
         }
-        displayItems = buildDisplayItems(filtered)
+        displayItems = buildDisplayItems(filtered, favoriteIds)
         notifyDataSetChanged()
     }
 
-    private fun buildDisplayItems(filtered: List<BoundRow>): List<AdapterItem> {
+    private fun buildDisplayItems(filtered: List<BoundRow>, favoriteIds: Set<String>): List<AdapterItem> {
         if (filtered.isEmpty()) return emptyList()
-        val favoriteIds = AppSettings.getFavoriteGameIds(context)
-        if (favoriteIds.isEmpty()) {
+        if (categoryFilter == LauncherHomeFilter.FAVORITES || favoriteIds.isEmpty()) {
             return filtered.map { AdapterItem.GameRow(it) }
         }
         val (favRows, otherRows) = filtered.partition { it.entry.descriptor.id in favoriteIds }
@@ -547,6 +569,10 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
     private lateinit var searchBarContainer: View
     private lateinit var searchInput: EditText
     private lateinit var searchEmptyView: TextView
+    private lateinit var filterScrollView: HorizontalScrollView
+    private var filterChips: Map<LauncherHomeFilter, TextView> = emptyMap()
+    private var activeFilter: LauncherHomeFilter = LauncherHomeFilter.ALL
+    private var lastAppliedDefaultHomeFilter: LauncherHomeFilter = LauncherHomeFilter.ALL
     private var progressDialog: Dialog? = null
     private var pendingPostResumeAction: (() -> Unit)? = null
     private var searchBackCallback: Any? = null
@@ -570,8 +596,63 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         title = getString(R.string.select_game_title)
         initialState = savedInstanceState
         availableRelease = savedInstanceState?.getString(STATE_AVAILABLE_RELEASE)
+        val defaultHome = AppSettings.getDefaultHomeFilter(this)
+        activeFilter = if (savedInstanceState != null && savedInstanceState.containsKey(STATE_ACTIVE_FILTER)) {
+            LauncherHomeFilter.fromKey(savedInstanceState.getString(STATE_ACTIVE_FILTER))
+        } else {
+            defaultHome
+        }
+        lastAppliedDefaultHomeFilter = if (savedInstanceState != null && savedInstanceState.containsKey(STATE_DEFAULT_HOME_FILTER)) {
+            LauncherHomeFilter.fromKey(savedInstanceState.getString(STATE_DEFAULT_HOME_FILTER))
+        } else {
+            defaultHome
+        }
+        bindFilterChipViews()
+        renderFilterChips()
         renderUpdateBanner()
         onboardingLaunched = savedInstanceState?.getBoolean(STATE_ONBOARDING_LAUNCHED) == true
+    }
+
+    private fun bindFilterChipViews() {
+        filterScrollView = findViewById(R.id.engine_filter_scroll)
+        filterChips = linkedMapOf(
+            LauncherHomeFilter.ALL to findViewById(R.id.filter_chip_all),
+            LauncherHomeFilter.FAVORITES to findViewById(R.id.filter_chip_favorites),
+            LauncherHomeFilter.INSTALLED to findViewById(R.id.filter_chip_installed),
+            LauncherHomeFilter.SYSTEM4 to findViewById(R.id.filter_chip_system4),
+            LauncherHomeFilter.SYSTEM35 to findViewById(R.id.filter_chip_system35),
+            LauncherHomeFilter.SYSTEM13 to findViewById(R.id.filter_chip_system13)
+        )
+    }
+
+    private fun renderFilterChips() {
+        for ((filter, chip) in filterChips) {
+            UiKit.styleFilterChip(chip, filter == activeFilter)
+        }
+    }
+
+    private fun scrollSelectedFilterChipIntoView() {
+        if (!::filterScrollView.isInitialized) return
+        val chip = filterChips[activeFilter] ?: return
+        filterScrollView.post {
+            val targetX = (chip.left - (filterScrollView.width - chip.width) / 2).coerceAtLeast(0)
+            filterScrollView.smoothScrollTo(targetX, 0)
+        }
+    }
+
+    private fun selectCategoryFilter(filter: LauncherHomeFilter, scrollChip: Boolean = false) {
+        activeFilter = filter
+        renderFilterChips()
+        if (::adapter.isInitialized) {
+            adapter.setCategoryFilter(filter)
+            if (::listView.isInitialized) {
+                listView.setSelection(0)
+            }
+            updateSearchEmptyState()
+        }
+        if (scrollChip) {
+            scrollSelectedFilterChipIntoView()
+        }
     }
 
     private fun initializeLauncher() {
@@ -633,6 +714,15 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         }
 
         listView.adapter = adapter
+        for ((filter, chip) in filterChips) {
+            chip.setOnClickListener { selectCategoryFilter(filter) }
+        }
+        adapter.setCategoryFilter(activeFilter)
+        renderFilterChips()
+        updateSearchEmptyState()
+        if (activeFilter != LauncherHomeFilter.ALL) {
+            scrollSelectedFilterChipIntoView()
+        }
         listView.setOnItemClickListener { _, _, pos, _ ->
             val entry = adapter.getGameEntry(pos) ?: return@setOnItemClickListener
             openGameHub(
@@ -683,6 +773,8 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         initialState?.let { outState.putAll(it) }
         outState.putBoolean(STATE_ONBOARDING_LAUNCHED, onboardingLaunched)
         outState.putString(STATE_AVAILABLE_RELEASE, availableRelease)
+        outState.putString(STATE_ACTIVE_FILTER, activeFilter.key)
+        outState.putString(STATE_DEFAULT_HOME_FILTER, lastAppliedDefaultHomeFilter.key)
         if (::searchBarContainer.isInitialized) {
             outState.putBoolean(STATE_SEARCH_VISIBLE, searchBarContainer.visibility == View.VISIBLE)
             outState.putString(STATE_SEARCH_QUERY, searchInput.text?.toString().orEmpty())
@@ -736,7 +828,19 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
     }
 
     private fun updateSearchEmptyState() {
-        val showEmpty = adapter.count == 0 && adapter.hasQuery()
+        val showEmpty = adapter.count == 0 && (adapter.hasQuery() || activeFilter != LauncherHomeFilter.ALL)
+        if (showEmpty) {
+            when {
+                adapter.hasQuery() ->
+                    UiKit.bindEmptyState(searchEmptyView, R.drawable.ic_search, getString(R.string.search_empty))
+                activeFilter == LauncherHomeFilter.FAVORITES ->
+                    UiKit.bindEmptyState(searchEmptyView, R.drawable.ic_star_outline, getString(R.string.launcher_empty_favorites))
+                activeFilter == LauncherHomeFilter.INSTALLED ->
+                    UiKit.bindEmptyState(searchEmptyView, R.drawable.ic_folder_open, getString(R.string.launcher_empty_installed))
+                else ->
+                    UiKit.bindEmptyState(searchEmptyView, R.drawable.ic_extension, getString(R.string.launcher_empty_engine))
+            }
+        }
         searchEmptyView.visibility = if (showEmpty) View.VISIBLE else View.GONE
         listView.visibility = if (showEmpty) View.GONE else View.VISIBLE
     }
@@ -880,6 +984,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
             val curLocale = AppSettings.resolveLocale(this).toLanguageTag()
             val curInstalling = gameList.activeTargetGameId
             val curFavIds = AppSettings.getFavoriteGameIds(this)
+            val curDefaultHome = AppSettings.getDefaultHomeFilter(this)
             when {
                 curVersion != lastRenderedDataVersion ||
                     curSort != lastRenderedSortMode ||
@@ -896,6 +1001,12 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
                     recordRenderedSnapshot(runningRoot)
                     updateSearchEmptyState()
                 }
+            }
+            if (curDefaultHome != lastAppliedDefaultHomeFilter) {
+                lastAppliedDefaultHomeFilter = curDefaultHome
+                selectCategoryFilter(curDefaultHome, scrollChip = true)
+            } else {
+                renderFilterChips()
             }
             renderInstallState(gameList.installState)
         }

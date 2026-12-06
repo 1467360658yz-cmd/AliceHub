@@ -11,8 +11,18 @@ object UpdateCheck {
     const val STORE_FDROID_INDEX_URL = "https://store.000.moe/fdroid/repo/index-v1.json"
     private const val STORE_FDROID_REPO_BASE = "https://store.000.moe/fdroid/repo/"
     private val releaseTag = Regex("[0-9a-fA-F]{7,40}")
+    private val fdroidVersionTag = Regex("^(?:main-)?([0-9a-fA-F]{7,40})$", RegexOption.IGNORE_CASE)
+    private val fdroidApkTag = Regex("""^AliceHub-([0-9a-fA-F]{7,40})(?:-.+)?\.apk$""", RegexOption.IGNORE_CASE)
     private val buildCommit = Regex("[0-9a-fA-F]{40}")
     private val sha256Pattern = Regex("[0-9a-fA-F]{64}")
+
+    internal fun extractFdroidReleaseTag(versionName: String, apkName: String = ""): String? {
+        fdroidVersionTag.matchEntire(versionName.trim())?.groupValues?.get(1)?.let { return it }
+        if (isSafeApkFilename(apkName.trim())) {
+            fdroidApkTag.matchEntire(apkName.trim())?.groupValues?.get(1)?.let { return it }
+        }
+        return null
+    }
 
     data class ReleaseInfo(
         val tag: String,
@@ -100,20 +110,23 @@ object UpdateCheck {
     ): ReleaseInfo? {
         val pkgs = json.optJSONObject("packages")?.optJSONArray(PACKAGE_ID) ?: return null
         var best: JSONObject? = null
+        var bestTag: String? = null
         var bestCode = -1
         for (i in 0 until pkgs.length()) {
             val item = pkgs.optJSONObject(i) ?: continue
             val apkName = item.optString("apkName").trim()
             val verName = item.optString("versionName").trim()
             val verCode = item.optInt("versionCode", -1)
-            if (!isSafeApkFilename(apkName) || !releaseTag.matches(verName)) continue
+            if (!isSafeApkFilename(apkName)) continue
+            val tag = extractFdroidReleaseTag(verName, apkName) ?: continue
             if (verCode > bestCode) {
                 bestCode = verCode
                 best = item
+                bestTag = tag
             }
         }
         val pkg = best ?: return null
-        val tag = pkg.optString("versionName").trim()
+        val tag = bestTag ?: return null
         if (currentCommit.startsWith(tag, ignoreCase = true)) return null
         if (bestCode <= 0 || bestCode <= currentVersionCode) return null
 
@@ -146,7 +159,9 @@ object UpdateCheck {
             val pkg = pkgs.optJSONObject(i) ?: continue
             val verName = pkg.optString("versionName").trim()
             val apkName = pkg.optString("apkName").trim()
-            if (!verName.equals(release.tag, ignoreCase = true) || !isSafeApkFilename(apkName)) continue
+            if (!isSafeApkFilename(apkName)) continue
+            val pkgTag = extractFdroidReleaseTag(verName, apkName) ?: continue
+            if (!pkgTag.equals(release.tag, ignoreCase = true)) continue
             val mirrorUrl = "$STORE_FDROID_REPO_BASE$apkName"
             val mergedUrls = LinkedHashSet<String>().apply {
                 add(mirrorUrl)

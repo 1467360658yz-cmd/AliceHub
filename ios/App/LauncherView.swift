@@ -21,6 +21,10 @@ struct LauncherView: View {
     @AppStorage(OnlineInstall.storageKey) private var onlineInstall = false
     @AppStorage(UpdateCheck.storageKey) private var checkForUpdates = true
     @AppStorage(HubFavorites.idsStorageKey) private var favoriteIDsRaw = ""
+    @AppStorage(LibraryHomeFilter.storageKey) private var defaultHomeFilterRaw = LibraryHomeFilter.all.rawValue
+    @State private var activeFilter = LibraryHomeFilter.resolve(
+        UserDefaults.standard.string(forKey: LibraryHomeFilter.storageKey)
+    )
     @State private var didCheckForUpdates = false
     @State private var availableRelease: UpdateCheck.ReleaseInfo?
     @State private var updateSheetRelease: UpdateCheck.ReleaseInfo?
@@ -33,15 +37,17 @@ struct LauncherView: View {
     private var filteredGames: [LibraryEntry] {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let language = localized.language
-        return LibraryEntry.build(games: library.games, sort: sortMode, includeOnline: onlineInstall,
-                                  locale: language.locale, language: language)
+        let built = LibraryEntry.build(games: library.games, sort: sortMode, includeOnline: onlineInstall,
+                                       locale: language.locale, language: language)
+        return LibraryEntry.filter(built, by: activeFilter, favoriteRawIDs: favoriteIDsRaw)
             .filter { $0.matches(search, language: language) }
     }
 
     var body: some View {
         let entries = filteredGames
         let partitioned = HubFavorites.partition(entries, rawIDs: favoriteIDsRaw)
-        let showFavorites = !partitioned.favorites.isEmpty
+        let showFavorites = activeFilter != .favorites && !partitioned.favorites.isEmpty
+        let hasSearch = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
@@ -56,7 +62,10 @@ struct LauncherView: View {
                             }
                         }.padding(12).modifier(HubCard())
                     }
-                    searchField
+                    VStack(alignment: .leading, spacing: 12) {
+                        searchField
+                        categoryFilterStrip
+                    }
                     if showFavorites {
                         HStack {
                             HStack(spacing: 6) {
@@ -73,16 +82,12 @@ struct LauncherView: View {
                         }
                     } else {
                         HStack {
-                            Text("游戏库").font(.title3.bold())
+                            Text(localized(activeFilter == .all ? "游戏库" : activeFilter.title)).font(.title3.bold())
                             Spacer()
                             sortMenu
                         }
                         if entries.isEmpty {
-                            VStack(spacing: 12) {
-                                Image(systemName: "magnifyingglass").font(.largeTitle).foregroundColor(HubTheme.secondary)
-                                Text("没有找到相关游戏").font(.headline)
-                                Button("清除搜索") { query = "" }
-                            }.frame(maxWidth: .infinity).padding(32).modifier(HubCard())
+                            emptyStateView(hasSearch: hasSearch)
                         } else {
                             gameGrid(entries)
                         }
@@ -121,6 +126,9 @@ struct LauncherView: View {
         }
         .onChange(of: checkForUpdates) { enabled in
             if !enabled { availableRelease = nil }
+        }
+        .onChange(of: defaultHomeFilterRaw) { raw in
+            activeFilter = LibraryHomeFilter.resolve(raw)
         }
         .modifier(HubAppearanceModifier())
         .sheet(isPresented: $importPresented) {
@@ -198,6 +206,81 @@ struct LauncherView: View {
             }
         }.padding(.horizontal, 16).frame(minHeight: 52)
             .background(HubTheme.surface).clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var categoryFilterStrip: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(LibraryHomeFilter.allCases) { filter in
+                        let selected = activeFilter == filter
+                        Button {
+                            activeFilter = filter
+                        } label: {
+                            Text(localized(filter.title))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundColor(selected ? HubTheme.onPrimary : HubTheme.secondary)
+                                .padding(.horizontal, 14)
+                                .frame(minWidth: 56, minHeight: 34)
+                                .background(selected ? HubTheme.primary : HubTheme.surface)
+                                .clipShape(Capsule())
+                                .overlay(
+                                    Capsule().stroke(
+                                        selected ? Color.clear : HubTheme.secondary.opacity(0.22),
+                                        lineWidth: 1
+                                    )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .id(filter)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .onAppear {
+                if activeFilter != .all {
+                    proxy.scrollTo(activeFilter, anchor: .center)
+                }
+            }
+            .onChange(of: activeFilter) { target in
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    proxy.scrollTo(target, anchor: .center)
+                }
+            }
+        }
+    }
+
+    private func emptyStateView(hasSearch: Bool) -> some View {
+        let icon: String
+        let titleKey: String
+        if hasSearch {
+            icon = "magnifyingglass"
+            titleKey = "没有找到相关游戏"
+        } else {
+            switch activeFilter {
+            case .favorites:
+                icon = "star"
+                titleKey = "暂无收藏的游戏"
+            case .installed:
+                icon = "folder"
+                titleKey = "暂无已安装的游戏"
+            case .system4, .system35, .system13:
+                icon = "puzzlepiece.extension"
+                titleKey = "该引擎分类下暂无游戏"
+            case .all:
+                icon = "magnifyingglass"
+                titleKey = "没有找到相关游戏"
+            }
+        }
+        return VStack(spacing: 12) {
+            Image(systemName: icon).font(.largeTitle).foregroundColor(HubTheme.secondary)
+            Text(localized(titleKey)).font(.headline)
+            if hasSearch {
+                Button("清除搜索") { query = "" }
+            } else if activeFilter != .all {
+                Button("查看全部") { activeFilter = .all }
+            }
+        }.frame(maxWidth: .infinity).padding(32).modifier(HubCard())
     }
 
     private var sortMenu: some View {

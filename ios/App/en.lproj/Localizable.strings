@@ -1142,3 +1142,9 @@
 "IPA 下载或校验失败，请重试或前往发布页下载。" = "Could not download or verify the IPA. Retry or download from the release page.";
 "当前已是最新版本（%@）。" = "Already up to date (%@).";
 "无法连接到更新服务器，请检查网络后重试。" = "Could not reach the update server. Check your network and try again.";
+"全部" = "All";
+"默认主页" = "Default Home";
+"暂无收藏的游戏" = "No favorite games yet";
+"暂无已安装的游戏" = "No installed games yet";
+"该引擎分类下暂无游戏" = "No games in this engine category";
+"查看全部" = "Show All";

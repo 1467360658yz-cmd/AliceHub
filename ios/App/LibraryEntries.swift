@@ -23,6 +23,29 @@ enum LibrarySortMode: String, CaseIterable {
     }
 }
 
+enum LibraryHomeFilter: String, CaseIterable, Identifiable {
+    case all, favorites, installed, system4, system35, system13
+
+    static let storageKey = "hub.defaultHomeFilter"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return "全部"
+        case .favorites: return "收藏"
+        case .installed: return "已安装"
+        case .system4: return "System 4"
+        case .system35: return "System 3.5"
+        case .system13: return "System 1-3"
+        }
+    }
+
+    static func resolve(_ raw: String?) -> Self {
+        raw.flatMap(Self.init(rawValue:)) ?? .all
+    }
+}
+
 struct LibraryEntry: Identifiable {
     let catalog: OnlineGame?
     let installations: [Game]
@@ -31,6 +54,31 @@ struct LibraryEntry: Identifiable {
     var primary: Game? { installations.first }
     var title: String { catalog?.title ?? installations[0].resolvedDisplayName }
     var hasChinese: Bool { primary.map(OnlineGame.hasChinese(for:)) ?? catalog?.hasChinese ?? false }
+    var engine: GameEngine { primary?.engine ?? catalog?.engine ?? .system4 }
+
+    func matches(_ filter: LibraryHomeFilter, favoriteIDs: Set<String>) -> Bool {
+        switch filter {
+        case .all:
+            return true
+        case .favorites:
+            return favoriteIDs.contains(id) ||
+                HubFavorites.legacyLocalKeys(catalog: catalog, installations: installations).contains { favoriteIDs.contains($0) }
+        case .installed:
+            return primary != nil
+        case .system4:
+            return engine == .system4
+        case .system35:
+            return engine == .system3
+        case .system13:
+            return engine == .legacySystem3
+        }
+    }
+
+    static func filter(_ entries: [Self], by filter: LibraryHomeFilter, favoriteRawIDs: String) -> [Self] {
+        guard filter != .all else { return entries }
+        let favIDs = filter == .favorites ? HubFavorites.decode(favoriteRawIDs) : []
+        return entries.filter { $0.matches(filter, favoriteIDs: favIDs) }
+    }
 
     func displayTitle(in language: HubLanguage, bundle: Bundle = .main) -> String {
         catalog?.displayTitle(in: language, bundle: bundle) ?? title

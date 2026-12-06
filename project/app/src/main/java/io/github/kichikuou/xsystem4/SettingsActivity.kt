@@ -114,6 +114,8 @@ class SettingsActivity : ThemedActivity() {
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_language, accent))
         findViewById<ImageView>(R.id.icon_settings_game_sort)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_sort, accent))
+        findViewById<ImageView>(R.id.icon_settings_default_home)
+            .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_home, accent))
         findViewById<ImageView>(R.id.icon_settings_online)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_cloud_download, accent))
         findViewById<ImageView>(R.id.icon_settings_updates)
@@ -159,6 +161,9 @@ class SettingsActivity : ThemedActivity() {
         }
         findViewById<View>(R.id.row_settings_game_sort).setOnClickListener {
             showGameSortDialog()
+        }
+        findViewById<View>(R.id.row_settings_default_home).setOnClickListener {
+            showDefaultHomeDialog()
         }
         findViewById<View>(R.id.row_settings_online_install).setOnClickListener {
             onOnlineInstallClicked()
@@ -310,6 +315,10 @@ class SettingsActivity : ThemedActivity() {
         findViewById<TextView>(R.id.value_settings_game_sort).text = sortLabel
         findViewById<View>(R.id.row_settings_game_sort).contentDescription =
             getString(R.string.settings_game_sort) + ", " + sortLabel
+        val defaultHomeLabel = defaultHomeFilterLabel(AppSettings.getDefaultHomeFilter(this))
+        findViewById<TextView>(R.id.value_settings_default_home).text = defaultHomeLabel
+        findViewById<View>(R.id.row_settings_default_home).contentDescription =
+            getString(R.string.settings_default_home) + ", " + defaultHomeLabel
         val lang = AppSettings.getLanguageMode(this)
         findViewById<TextView>(R.id.value_settings_language).text = when (lang) {
             AppSettings.LANG_ZH -> getString(R.string.lang_zh)
@@ -992,6 +1001,33 @@ class SettingsActivity : ThemedActivity() {
                 .setSingleChoiceItems(modes.map { gameSortLabel(it) }.toTypedArray(),
                     modes.indexOf(AppSettings.getGameSortMode(this))) { dlg, which ->
                     AppSettings.setGameSortMode(this, modes[which])
+                    dlg.dismiss()
+                    refreshSettingsUi()
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        )
+    }
+
+    private fun defaultHomeFilterLabel(filter: LauncherHomeFilter): String = getString(when (filter) {
+        LauncherHomeFilter.ALL -> R.string.launcher_filter_all
+        LauncherHomeFilter.FAVORITES -> R.string.launcher_filter_favorites
+        LauncherHomeFilter.INSTALLED -> R.string.launcher_filter_installed
+        LauncherHomeFilter.SYSTEM4 -> R.string.launcher_filter_system4
+        LauncherHomeFilter.SYSTEM35 -> R.string.launcher_filter_system35
+        LauncherHomeFilter.SYSTEM13 -> R.string.launcher_filter_system13
+    })
+
+    private fun showDefaultHomeDialog() {
+        val filters = LauncherHomeFilter.values()
+        trackDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.settings_default_home)
+                .setSingleChoiceItems(
+                    filters.map { defaultHomeFilterLabel(it) }.toTypedArray(),
+                    filters.indexOf(AppSettings.getDefaultHomeFilter(this))
+                ) { dlg, which ->
+                    AppSettings.setDefaultHomeFilter(this, filters[which])
                     dlg.dismiss()
                     refreshSettingsUi()
                 }

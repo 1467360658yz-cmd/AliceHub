@@ -12,6 +12,12 @@ import android.widget.Toast
 import java.io.File
 import java.util.Locale
 
+enum class GameEngine {
+    SYSTEM4,
+    SYSTEM35,
+    SYSTEM13
+}
+
 data class GameDescriptor @JvmOverloads constructor(
     val id: String,
     val title: String,
@@ -11509,6 +11515,125 @@ object GameCatalog {
     )
 
     private val BUILT_IN_SELECT_ORDER_SET: Set<String> = BUILT_IN_SELECT_ORDER.toHashSet()
+
+    private val SYSTEM13_BUILT_IN_IDS: Set<String> = hashSetOf(
+        ID_RANCE41,
+        ID_RANCE42,
+        ID_YAKATA2,
+        ID_SDPSMARIA,
+        ID_GAKUENKING,
+        ID_ONLYYOU,
+        ID_AYUMI,
+        ID_DPSALL,
+        ID_PROSTUDENTG,
+        ID_YAKATA3,
+        ID_AMBIVALENZ,
+        ID_FUNNYBEE,
+        ID_TOUSHIN2SP,
+        ID_MUGENHOUYOU,
+        ID_OTOMESENKI,
+        ID_LITTLEVAMPIRE,
+        ID_INTRUDER,
+        ID_CRESCENT,
+        ID_TENGU,
+        ID_DPS,
+        ID_YAKATA1,
+        ID_SDPSTONO,
+        ID_SDPSKAIZOKU,
+        ID_PROGOMAKE,
+        ID_AYUMIHINT,
+        ID_AYUMILIVE,
+        ID_NISENAGURI,
+        ID_DPSSGFAHREN,
+        ID_DPSSGKATEI,
+        ID_DPSSGNOBUNAGA,
+        ID_DPSSG2ANTIQUE,
+        ID_DPSSG2IKENAI,
+        ID_DPSSG2AKAI,
+        ID_DPSSG3RABBIT,
+        ID_DPSSG3SHINKON,
+        ID_DPSSG3SOTSUGYOU,
+        ID_FUKEI,
+        ID_BUNKASAI,
+        ID_NINGYO
+    )
+
+    private val SYSTEM35_BUILT_IN_IDS: Set<String> = hashSetOf(
+        ID_RANCE04,
+        ID_RANCE5D,
+        ID_KICHIKUOU,
+        ID_DAIAKUJI,
+        ID_ESCALAYER,
+        ID_TSUMAMIGUI,
+        ID_KAERUNYO,
+        ID_ATLACHNACHA,
+        ID_REISHIKI,
+        ID_TSUMAMIGUI2,
+        ID_DIABOLIQUE,
+        ID_GAKUENKINGEX,
+        ID_OUDOUYUUSHA,
+        ID_TOUSHIN1,
+        ID_TOUSHIN2,
+        ID_DARCROWS,
+        ID_IKUSAMIKO,
+        ID_PERSIOM,
+        ID_SEEINAO,
+        ID_HUSHABY,
+        ID_CIELCLAIRE,
+        ID_NIGHTDEMON,
+        ID_KATSUMI,
+        ID_DRSTOP,
+        ID_KOREDPS,
+        ID_KAERUALICE,
+        ID_PROSTUDENTGOOD,
+        ID_PASTELCHIME,
+        ID_DALK,
+        ID_NINGENGARI,
+        ID_MAMATOTO,
+        ID_ONLYYOURECROSS,
+        ID_MAMORIGAMI,
+        ID_GAKUENHYOURYUU,
+        ID_MAIDNOSUSUME,
+        ID_YAKATA456,
+        ID_UMINIOCHITE,
+        ID_GAKUENHYOURYUU2,
+        ID_YOUSEI,
+        ID_TOBIRA,
+        ID_BUROBURO,
+        ID_KUDAKERO,
+        ID_CAROL,
+        ID_OTHELLOT,
+        ID_MASQUERADE,
+        ID_DEKIRUKANA,
+        ID_TATAKIKOROSHI,
+        ID_BALLOONPOP,
+        ID_HIYOKO2,
+        ID_SELFGAME,
+        ID_RANCE1CLASSIC,
+        ID_RANCE2CLASSIC,
+        ID_RANCE3CLASSIC
+    )
+
+    @JvmStatic
+    fun catalogEngine(gameId: String): GameEngine = when (gameId) {
+        in SYSTEM13_BUILT_IN_IDS -> GameEngine.SYSTEM13
+        in SYSTEM35_BUILT_IN_IDS -> GameEngine.SYSTEM35
+        else -> GameEngine.SYSTEM4
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    fun resolveEngine(descriptor: GameDescriptor, primaryItem: Item? = null): GameEngine {
+        val dir = primaryItem?.path
+        if (dir != null && dir.isDirectory) {
+            return when {
+                isLegacySystem3GameDir(dir) -> GameEngine.SYSTEM13
+                isSystem3xGameDir(dir) -> GameEngine.SYSTEM35
+                else -> GameEngine.SYSTEM4
+            }
+        }
+        return catalogEngine(descriptor.id)
+    }
 
     @JvmStatic
     fun builtInSelectOrder(): List<String> = BUILT_IN_SELECT_ORDER

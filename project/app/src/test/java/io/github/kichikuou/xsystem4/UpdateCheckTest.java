@@ -152,6 +152,85 @@ public class UpdateCheckTest {
                 fdroid, 400, "c351b0c8aa2dc093969bff51696a12cc8edd5eb8", "zh"));
         assertNull(UpdateCheck.INSTANCE.parseFdroidIndex(
                 fdroid, 500, "1111111222222233333334444444555555566666", "zh"));
+
+        // Live F-Droid repo publishes versionName = "main-<tag>" (e.g. "main-fded17b")
+        JSONObject ghMain = new JSONObject()
+                .put("tag_name", "fded17b")
+                .put("name", "AliceHub fded17b")
+                .put("body", "Release notes")
+                .put("html_url", "https://github.com/TomorrowX6/AliceHub/releases/tag/fded17b")
+                .put("assets", new JSONArray()
+                        .put(new JSONObject()
+                                .put("name", "AliceHub-fded17b-arm64-v8a.apk")
+                                .put("size", 31_063_765L)
+                                .put("browser_download_url", "https://github.com/TomorrowX6/AliceHub/releases/download/fded17b/AliceHub-fded17b-arm64-v8a.apk")));
+        UpdateCheck.ReleaseInfo parsedMain = UpdateCheck.INSTANCE.parseGitHubRelease(ghMain);
+        assertNotNull(parsedMain);
+
+        JSONObject fdroidMain = new JSONObject()
+                .put("apps", new JSONArray().put(new JSONObject().put("localized", new JSONObject()
+                        .put("zh-CN", new JSONObject().put("whatsNew", "修复更新匹配")))))
+                .put("packages", new JSONObject().put("io.github.alicehub", new JSONArray()
+                        .put(new JSONObject()
+                                .put("apkName", "AliceHub-fded17b-arm64-v8a.apk")
+                                .put("versionName", "main-fded17b")
+                                .put("versionCode", 977)
+                                .put("size", 31_063_765L)
+                                .put("hashType", "sha256")
+                                .put("hash", sha))));
+
+        UpdateCheck.ReleaseInfo mergedMain = UpdateCheck.INSTANCE.mergeFdroidMirror(parsedMain, fdroidMain);
+        assertEquals(2, mergedMain.getDownloadUrls().size());
+        assertEquals("https://store.000.moe/fdroid/repo/AliceHub-fded17b-arm64-v8a.apk",
+                mergedMain.getDownloadUrls().get(0));
+        assertEquals(sha, mergedMain.getSha256());
+
+        UpdateCheck.ReleaseInfo fromStoreMain = UpdateCheck.INSTANCE.parseFdroidIndex(
+                fdroidMain, 900, "1111111222222233333334444444555555566666", "zh");
+        assertNotNull(fromStoreMain);
+        assertEquals("fded17b", fromStoreMain.getTag());
+        assertEquals("AliceHub fded17b", fromStoreMain.getTitle());
+        assertEquals("https://github.com/TomorrowX6/AliceHub/releases/tag/fded17b", fromStoreMain.getReleaseUrl());
+        assertEquals("https://store.000.moe/fdroid/repo/AliceHub-fded17b-arm64-v8a.apk",
+                fromStoreMain.getDownloadUrls().get(0));
+        assertEquals("https://github.com/TomorrowX6/AliceHub/releases/download/fded17b/AliceHub-fded17b-arm64-v8a.apk",
+                fromStoreMain.getDownloadUrls().get(1));
+        assertNull(UpdateCheck.INSTANCE.parseFdroidIndex(
+                fdroidMain, 900, "fded17bd504d26338a020548a929f1d3d730fd11", "zh"));
+
+        // Unrecognized versionName falls back to extracting commit tag from AliceHub-<tag>-*.apk
+        JSONObject fdroidFilenameFallback = new JSONObject()
+                .put("apps", new JSONArray().put(new JSONObject().put("localized", new JSONObject()
+                        .put("zh-CN", new JSONObject().put("whatsNew", "文件名兜底")))))
+                .put("packages", new JSONObject().put("io.github.alicehub", new JSONArray()
+                        .put(new JSONObject()
+                                .put("apkName", "AliceHub-fded17b-arm64-v8a.apk")
+                                .put("versionName", "2.0.0-custom")
+                                .put("versionCode", 980)
+                                .put("size", 31_063_765L)
+                                .put("hashType", "sha256")
+                                .put("hash", sha))));
+        UpdateCheck.ReleaseInfo mergedFallback = UpdateCheck.INSTANCE.mergeFdroidMirror(parsedMain, fdroidFilenameFallback);
+        assertEquals(2, mergedFallback.getDownloadUrls().size());
+        assertEquals("https://store.000.moe/fdroid/repo/AliceHub-fded17b-arm64-v8a.apk",
+                mergedFallback.getDownloadUrls().get(0));
+        UpdateCheck.ReleaseInfo fromStoreFallback = UpdateCheck.INSTANCE.parseFdroidIndex(
+                fdroidFilenameFallback, 900, "1111111222222233333334444444555555566666", "zh");
+        assertNotNull(fromStoreFallback);
+        assertEquals("fded17b", fromStoreFallback.getTag());
+
+        // Non-dot suffix before "apk" must not match the APK filename fallback
+        JSONObject fdroidBadSuffix = new JSONObject()
+                .put("packages", new JSONObject().put("io.github.alicehub", new JSONArray()
+                        .put(new JSONObject()
+                                .put("apkName", "AliceHub-fded17b-arm64-v8aXapk")
+                                .put("versionName", "2.0.0-custom")
+                                .put("versionCode", 981)
+                                .put("size", 31_063_765L)
+                                .put("hashType", "sha256")
+                                .put("hash", sha))));
+        assertNull(UpdateCheck.INSTANCE.parseFdroidIndex(
+                fdroidBadSuffix, 900, "1111111222222233333334444444555555566666", "zh"));
     }
 
     @Test

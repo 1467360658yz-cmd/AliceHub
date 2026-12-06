@@ -613,4 +613,11 @@
     <string name="favorite_removed_toast">お気に入りから削除しました</string>
     <string name="launcher_section_favorites">お気に入り</string>
     <string name="launcher_section_all_games">すべてのゲーム</string>
+    <string name="launcher_filter_all">すべて</string>
+    <string name="launcher_filter_favorites">お気に入り</string>
+    <string name="launcher_filter_installed">インストール済み</string>
+    <string name="launcher_empty_favorites">お気に入りのゲームはありません</string>
+    <string name="launcher_empty_installed">インストール済みのゲームはありません</string>
+    <string name="launcher_empty_engine">このエンジン分類にゲームはありません</string>
+    <string name="settings_default_home">デフォルトホーム</string>
 </resources>

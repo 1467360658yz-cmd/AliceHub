@@ -29,7 +29,8 @@ class UpdateApkProvider : ContentProvider() {
 
     override fun onCreate(): Boolean = true
 
-    internal fun resolveApkFile(uri: Uri): File {
+    @Throws(FileNotFoundException::class)
+    fun resolveApkFile(uri: Uri): File {
         val ctx = context ?: throw FileNotFoundException("Provider context unavailable")
         val baseDir = updatesDir(ctx).canonicalFile
         val fileName = uri.lastPathSegment?.trim().orEmpty()

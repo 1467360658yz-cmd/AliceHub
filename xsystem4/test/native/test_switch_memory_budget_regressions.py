@@ -190,6 +190,8 @@ class SwitchMemoryBudgetRegressionTests(unittest.TestCase):
         fn_set_budget = extract_function(cproc_c, "void parts_cproc_set_cache_budget(")
         fn_clear = extract_function(cproc_c, "void parts_cproc_cache_clear(")
         fn_reset = extract_function(cproc_c, "static void cproc_cg_cache_on_gl_reset(")
+        fn_find = extract_function(cproc_c, "static Texture *cproc_find_cached_texture(")
+        fn_store = extract_function(cproc_c, "static Texture *cproc_store_cached_texture(")
         fn_get = extract_function(cproc_c, "static Texture *cproc_get_cached_texture(")
 
         harness = (
@@ -303,6 +305,10 @@ static int cproc_cg_cache_max_count = PARTS_CPROC_DEFAULT_MAX_COUNT;
             + fn_clear
             + "\n"
             + fn_reset
+            + "\n"
+            + fn_find
+            + "\n"
+            + fn_store
             + "\n"
             + fn_get
             + r"""

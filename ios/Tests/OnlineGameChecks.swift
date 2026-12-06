@@ -639,5 +639,30 @@ struct OnlineGameChecks {
         let unstarredRaw = HubFavorites.toggled(rance10Key, aliases: [legacyKey], in: legacyRaw)
         precondition(unstarredRaw.isEmpty)
         print("PASS: HubFavorites key stability, trailing spaces, reclassification migration, and library partitioning")
+
+        // Verify canonical engine classification (81 System 4, 53 System 3.5, 39 System 1-3 = 173) and LibraryHomeFilter.
+        precondition(OnlineGame.all.count == 173)
+        precondition(OnlineGame.all.filter { $0.engine == .system4 }.count == 81)
+        precondition(OnlineGame.all.filter { $0.engine == .system3 }.count == 53)
+        precondition(OnlineGame.all.filter { $0.engine == .legacySystem3 }.count == 39)
+        precondition(LibraryHomeFilter.resolve("system35") == .system35)
+        precondition(LibraryHomeFilter.resolve("unknown") == .all)
+        precondition(LibraryHomeFilter.resolve(nil) == .all)
+
+        let kichikuouCatalog = OnlineGame.all.first { $0.id == "kichikuou" }!
+        let rance41Catalog = OnlineGame.all.first { $0.id == "rance41" }!
+        let filterSamples = [
+            LibraryEntry(catalog: rance10Catalog, installations: [customGame]),
+            LibraryEntry(catalog: kichikuouCatalog, installations: []),
+            LibraryEntry(catalog: rance41Catalog, installations: []),
+        ]
+        let favOnlyRaw = HubFavorites.toggled(kichikuouCatalog.id.isEmpty ? "" : "catalog:" + kichikuouCatalog.id, in: "")
+        precondition(LibraryEntry.filter(filterSamples, by: .all, favoriteRawIDs: favOnlyRaw).count == 3)
+        precondition(LibraryEntry.filter(filterSamples, by: .favorites, favoriteRawIDs: favOnlyRaw).map(\.id) == ["catalog:kichikuou"])
+        precondition(LibraryEntry.filter(filterSamples, by: .installed, favoriteRawIDs: favOnlyRaw).map(\.id) == ["catalog:rance10"])
+        precondition(LibraryEntry.filter(filterSamples, by: .system4, favoriteRawIDs: favOnlyRaw).map(\.id) == ["catalog:rance10"])
+        precondition(LibraryEntry.filter(filterSamples, by: .system35, favoriteRawIDs: favOnlyRaw).map(\.id) == ["catalog:kichikuou"])
+        precondition(LibraryEntry.filter(filterSamples, by: .system13, favoriteRawIDs: favOnlyRaw).map(\.id) == ["catalog:rance41"])
+        print("PASS: OnlineGame engine mapping and LibraryHomeFilter filtering")
     }
 }

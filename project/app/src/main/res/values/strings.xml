@@ -614,4 +614,14 @@
     <string name="favorite_removed_toast">Removed from Favorites</string>
     <string name="launcher_section_favorites">My Favorites</string>
     <string name="launcher_section_all_games">All Games</string>
+    <string name="launcher_filter_all">All</string>
+    <string name="launcher_filter_favorites">Favorites</string>
+    <string name="launcher_filter_installed">Installed</string>
+    <string name="launcher_filter_system4" translatable="false">System 4</string>
+    <string name="launcher_filter_system35" translatable="false">System 3.5</string>
+    <string name="launcher_filter_system13" translatable="false">System 1-3</string>
+    <string name="launcher_empty_favorites">No favorite games yet</string>
+    <string name="launcher_empty_installed">No installed games yet</string>
+    <string name="launcher_empty_engine">No games in this engine category</string>
+    <string name="settings_default_home">Default home</string>
 </resources>

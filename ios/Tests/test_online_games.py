@@ -100,6 +100,12 @@ ios_library = (ROOT / "ios/App/LibraryEntries.swift").read_text()
 assert re.findall(r'\("([^"]+)", "(\d{4}-\d{2}-\d{2})", ([\d.]+|nil)\)', ios_library) == [
     (android_ids[key], *android_metadata[key]) for key in android_order
 ]
+android_sys13 = {android_ids[k] for k in re.findall(r'ID_\w+', android_catalog.split("private val SYSTEM13_BUILT_IN_IDS: Set<String> = hashSetOf(")[1].split(")")[0])}
+android_sys35 = {android_ids[k] for k in re.findall(r'ID_\w+', android_catalog.split("private val SYSTEM35_BUILT_IN_IDS: Set<String> = hashSetOf(")[1].split(")")[0])}
+ios_sys13 = set(re.findall(r'"([a-z0-9_]+)"', ios.split("static let system13IDs: Set<String> = [")[1].split("]")[0]))
+ios_sys35 = set(re.findall(r'"([a-z0-9_]+)"', ios.split("static let system35IDs: Set<String> = [")[1].split("]")[0]))
+assert android_sys13 == ios_sys13 and len(ios_sys13) == 39, (android_sys13 ^ ios_sys13)
+assert android_sys35 == ios_sys35 and len(ios_sys35) == 53, (android_sys35 ^ ios_sys35)
 
 with tempfile.TemporaryDirectory() as directory:
     work = pathlib.Path(directory)

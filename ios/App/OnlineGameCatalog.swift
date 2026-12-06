@@ -8,6 +8,33 @@ struct OnlineGame: Identifiable {
     let aliases: [String]
     var artwork: String { id == "escalayerreboot" ? "escalayer_reboot" : id }
     var baseURL: URL { URL(string: AliceHubCDN.gameBaseURLString(for: id) + "/")! }
+    var engine: GameEngine {
+        if Self.system13IDs.contains(id) { return .legacySystem3 }
+        if Self.system35IDs.contains(id) { return .system3 }
+        return .system4
+    }
+
+    static let system13IDs: Set<String> = [
+        "rance41", "rance42", "yakata2", "sdpsmaria", "gakuenking", "onlyyou", "ayumi",
+        "dpsall", "prostudentg", "yakata3", "ambivalenz", "funnybee", "toushin2sp",
+        "mugenhouyou", "otomesenki", "littlevampire", "intruder", "crescent", "tengu",
+        "dps", "yakata1", "sdpstono", "sdpskaizoku", "progomake", "ayumihint", "ayumilive",
+        "nisenaguri", "dpssgfahren", "dpssgkatei", "dpssgnobunaga", "dpssg2antique",
+        "dpssg2ikenai", "dpssg2akai", "dpssg3rabbit", "dpssg3shinkon", "dpssg3sotsugyou",
+        "fukei", "bunkasai", "ningyo",
+    ]
+
+    static let system35IDs: Set<String> = [
+        "rance04", "rance5d", "kichikuou", "daiakuji", "escalayer", "tsumamigui", "kaerunyo",
+        "atlachnacha", "reishiki", "tsumamigui2", "diabolique", "gakuenkingex", "oudouyuusha",
+        "toushin1", "toushin2", "darcrows", "ikusamiko", "persiom", "seeinao", "hushaby",
+        "cielclaire", "nightdemon", "katsumi", "drstop", "koredps", "kaerualice",
+        "prostudentgood", "pastelchime", "dalk", "ningengari", "mamatoto", "onlyyourecross",
+        "mamorigami", "gakuenhyouryuu", "maidnosusume", "yakata456", "uminiochite",
+        "gakuenhyouryuu2", "yousei", "tobira", "buroburo", "kudakero", "carol", "othellot",
+        "masquerade", "dekirukana", "tatakikoroshi", "balloonpop", "hiyoko2", "selfgame",
+        "rance1classic", "rance2classic", "rance3classic",
+    ]
 
     init(id: String, title: String, directory: String, hasChinese: Bool = false, aliases: [String] = []) {
         self.id = id

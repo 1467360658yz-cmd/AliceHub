@@ -613,4 +613,11 @@
     <string name="favorite_removed_toast">已取消收藏</string>
     <string name="launcher_section_favorites">我的收藏</string>
     <string name="launcher_section_all_games">全部游戏</string>
+    <string name="launcher_filter_all">全部</string>
+    <string name="launcher_filter_favorites">收藏</string>
+    <string name="launcher_filter_installed">已安装</string>
+    <string name="launcher_empty_favorites">暂无收藏的游戏</string>
+    <string name="launcher_empty_installed">暂无已安装的游戏</string>
+    <string name="launcher_empty_engine">该引擎分类下暂无游戏</string>
+    <string name="settings_default_home">默认主页</string>
 </resources>

@@ -858,13 +858,6 @@ void PE_UpdateInputState(int passed_time)
 		swipe_candidate = find_swipe_target(cur_pos);
 		parts_clear_focus(ctrl_stack.active);
 	}
-	struct parts *parts;
-	// Iterate front-to-back (highest z first) for proper cursor consumption
-	PARTS_LIST_FOREACH_REVERSE(parts) {
-		parts_update_mouse(parts, cur_pos, cur_clicking, passed_time,
-				wheel_forward, wheel_back, &hover_consumed, &click_consumed);
-	}
-
 	if (parts_v2 && parts_began_click) {
 		if (cur_pos.x != parts_prev_pos.x || cur_pos.y != parts_prev_pos.y)
 			parts_msg_push(NULL, PARTS_MSG_MOUSE_MOVE, "ii", cur_pos.x, cur_pos.y);
@@ -894,6 +887,15 @@ void PE_UpdateInputState(int passed_time)
 				parts_msg_push(NULL, PARTS_MSG_KEY_UP, "i", btns[i]);
 			}
 		}
+	}
+	struct parts *parts;
+	// Iterate front-to-back (highest z first) for proper cursor consumption
+	PARTS_LIST_FOREACH_REVERSE(parts) {
+		parts_update_mouse(parts, cur_pos, cur_clicking, passed_time,
+				wheel_forward, wheel_back, &hover_consumed, &click_consumed);
+	}
+
+	if (parts_v2 && parts_began_click) {
 		bool editing_text = text_box_can_edit(text_box_focus);
 		for (int vk = VK_BACK; vk < VK_NR_KEYCODES; vk++) {
 			bool cur = !editing_text && key_is_down(vk);

@@ -245,6 +245,7 @@ bool vm_string_equal_gbk(const struct string *a, const struct string *b) {{
     return strcmp(a->text, b->text) == 0;
 }}
 int vm_capture_environment(int fno) {{ (void)fno; return -1; }}
+void vm_delegate_on_remove(struct page *page, int index) {{ (void)page; (void)index; }}
 void vm_v12_init(void) {{}}
 void vm_v12_fini(void) {{}}
 
@@ -775,6 +776,550 @@ int main(void) {{
                 ["-lz", "-lm"],
             )
             self.assertEqual(out.strip(), "OK")
+
+    def test_whole_mouse_click_precedes_part_click_real_c(self):
+        """Whole-screen mouse events fire before per-part click so 背景を見る stays hidden."""
+        fn_update_mouse = extract_function("src/parts/input.c", "parts_update_mouse")
+        fn_update_drop = extract_function("src/parts/input.c", "update_drop_target")
+        fn_update_input = extract_function("src/parts/input.c", "PE_UpdateInputState")
+
+        harness = (
+            r"""
+#include <assert.h>
+#include <math.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct { int x, y; } Point;
+typedef struct { float x, y; } SDL_FPoint;
+struct string { int size; };
+struct ain { int version; };
+static struct ain g_ain = { .version = 14 };
+static struct ain *ain = &g_ain;
+
+enum {
+	VK_LBUTTON = 1,
+	VK_RBUTTON = 2,
+	VK_MBUTTON = 4,
+	VK_BACK = 8,
+	VK_NR_KEYCODES = 16,
+};
+
+enum {
+	PARTS_STATE_DEFAULT = 0,
+	PARTS_STATE_HOVERED = 1,
+	PARTS_STATE_CLICKED = 2,
+};
+
+enum {
+	PARTS_MSG_MOUSE_ENTER = 1,
+	PARTS_MSG_MOUSE_ON = 2,
+	PARTS_MSG_MOUSE_LEAVE = 3,
+	PARTS_MSG_MOUSE_MOVE = 4,
+	PARTS_MSG_MOUSE_CLICK = 5,
+	PARTS_MSG_MOUSE_WHEEL = 6,
+	PARTS_MSG_KEY_TRIGGER = 7,
+	PARTS_MSG_KEY_DOWN = 8,
+	PARTS_MSG_KEY_PRESS = 9,
+	PARTS_MSG_KEY_UP = 10,
+	PARTS_MSG_DRAG_BEGIN = 11,
+	PARTS_MSG_DRAGGING = 12,
+	PARTS_MSG_DRAG_END = 13,
+	PARTS_MSG_DROP_ENTER = 14,
+	PARTS_MSG_DROP_ON = 15,
+	PARTS_MSG_DROP_LEAVE = 16,
+	PARTS_MSG_DROPPED = 17,
+	PARTS_MSG_SWIPE_BEGIN = 18,
+	PARTS_MSG_SWIPING = 19,
+	PARTS_MSG_SWIPE_END = 20,
+};
+
+struct parts_widget { bool enabled; bool checked; };
+struct parts_scrollbar { int pressed; };
+
+struct parts {
+	int no;
+	int controller_no;
+	int delegate_index;
+	int linked_from;
+	int component_type;
+	int swipe_type;
+	bool enable_input;
+	bool visible;
+	bool is_hovered;
+	int hover_time;
+	bool clickable;
+	bool draggable;
+	bool pass_cursor;
+	bool wheelable;
+	int state;
+	int x, y, w, h;
+	struct { SDL_FPoint pos; } local;
+	struct parts_widget *widget;
+	struct parts_scrollbar *scrollbar;
+};
+
+static struct parts *g_parts[4];
+static int g_nr_parts = 0;
+
+#define PARTS_LIST_FOREACH_REVERSE(p) \
+	for (int _i = g_nr_parts - 1; _i >= 0 && ((p) = g_parts[_i], 1); _i--)
+
+static struct { int active; int overlay_id; int nr_controllers; int ids[4]; } ctrl_stack = {
+	.active = 0, .overlay_id = -1, .nr_controllers = 1, .ids = {0}
+};
+static bool parts_v2 = true;
+static bool parts_began_click = true;
+static bool parts_input_enabled = true;
+static bool game_dohnadohna = false;
+static bool game_rance10 = false;
+static bool prev_clicking = false;
+static bool prev_rclicking = false;
+static bool prev_mclicking = false;
+static bool whole_lclick_down = false;
+static bool whole_rclick_down = false;
+static bool whole_mclick_down = false;
+static bool whole_key_down[VK_NR_KEYCODES];
+static int whole_key_repeat_ms[VK_NR_KEYCODES];
+static bool whole_key_repeating[VK_NR_KEYCODES];
+static int click_down_parts = 0;
+static int click_down_repeat_ms = 0;
+static bool click_down_repeating = false;
+static int clicked_parts = 0;
+static bool click_fired_this_frame = false;
+static bool parts_hold_active = false;
+static Point parts_prev_pos = {0, 0};
+static Point press_start_pos = {0, 0};
+static int press_hold_ms = 0;
+static struct parts *drag_parts = NULL;
+static bool is_dragging = false;
+static SDL_FPoint drag_initial_pos = {0, 0};
+static Point drag_start_cursor = {0, 0};
+static struct parts *drop_target = NULL;
+static struct parts *swipe_candidate = NULL;
+static struct parts *swipe_parts = NULL;
+static bool is_swiping = false;
+static bool swipe_inertia = false;
+static Point swipe_begin_pos = {0, 0};
+static SDL_FPoint swipe_cur_posf = {0, 0};
+static SDL_FPoint swipe_vel = {0, 0};
+static int swipe_idle_ms = 0;
+static struct parts *text_box_focus = NULL;
+static struct string *click_miss_sound_name = NULL;
+static Point mock_mouse_pos = {0, 0};
+static bool mock_keys[VK_NR_KEYCODES];
+
+typedef struct {
+	int parts_no;
+	int msg_type;
+	int args[4];
+} LoggedMsg;
+
+static LoggedMsg msg_log[128];
+static int msg_count = 0;
+
+static void clear_msgs(void) { msg_count = 0; }
+
+static void parts_msg_push(struct parts *p, int type, const char *fmt, ...)
+{
+	assert(msg_count < 128);
+	LoggedMsg *m = &msg_log[msg_count++];
+	memset(m, 0, sizeof(*m));
+	m->parts_no = p ? p->no : 0;
+	m->msg_type = type;
+	va_list ap;
+	va_start(ap, fmt);
+	for (int i = 0; fmt && fmt[i] && i < 4; i++)
+		m->args[i] = va_arg(ap, int);
+	va_end(ap);
+}
+
+static struct parts *parts_try_get(int no)
+{
+	for (int i = 0; i < g_nr_parts; i++)
+		if (g_parts[i]->no == no)
+			return g_parts[i];
+	return NULL;
+}
+static struct parts *parts_get(int no) { struct parts *p = parts_try_get(no); assert(p); return p; }
+static bool parts_is_visible(struct parts *p) { return p->visible; }
+static void parts_dirty(struct parts *p) { (void)p; }
+static void parts_engine_dirty(void) {}
+static void parts_set_state(struct parts *p, int st) { p->state = st; }
+static void parts_set_posf(struct parts *p, SDL_FPoint pos) { p->local.pos = pos; p->x = (int)pos.x; p->y = (int)pos.y; }
+static void parts_input_reset_part(struct parts *p) { if (drag_parts == p) drag_parts = NULL; }
+static bool parts_needs_mouse_hittest(struct parts *p) { (void)p; return true; }
+static bool parts_hittest(struct parts *p, int st, Point pos)
+{
+	(void)st;
+	return pos.x >= p->x && pos.x < p->x + p->w && pos.y >= p->y && pos.y < p->y + p->h;
+}
+static void parts_scrollbar_input(struct parts *p, Point pos, bool h, bool c, bool e, int t, int w)
+{
+	(void)p; (void)pos; (void)h; (void)c; (void)e; (void)t; (void)w;
+}
+static void parts_play_sound(struct parts *p, int st) { (void)p; (void)st; }
+static void parts_widget_check(struct parts *p, bool c) { if (p->widget) p->widget->checked = c; }
+static void PE_SetFocus(int no) { (void)no; }
+static void parts_set_focus(struct parts *p, bool f) { (void)p; (void)f; }
+static void parts_clear_focus(int ctrl) { (void)ctrl; }
+static void parts_update_focus(int ctrl) { (void)ctrl; }
+static void text_box_set_focus(struct parts *p) { text_box_focus = p; }
+static void text_box_update_focus(void) {}
+static void reset_whole_key_state(void) { memset(whole_key_down, 0, sizeof(whole_key_down)); }
+static bool text_box_can_edit(struct parts *p) { (void)p; return false; }
+static void input_parts_poll_begin(bool a) { (void)a; }
+static void input_notify_parts_poll(bool a, bool b) { (void)a; (void)b; }
+static void input_cancel_long_touch(void) {}
+static uint64_t input_take_long_touch_click_cancel(void) { return 0; }
+static void update_touch_click_capture(bool cur) { (void)cur; }
+static void mouse_get_pos(int *x, int *y) { *x = mock_mouse_pos.x; *y = mock_mouse_pos.y; }
+static void mouse_get_wheel(int *f, int *b) { *f = 0; *b = 0; }
+static bool key_is_down(int vk) { return vk >= 0 && vk < VK_NR_KEYCODES ? mock_keys[vk] : false; }
+static struct parts *find_swipe_target(Point pos) { (void)pos; return NULL; }
+static bool parts_key_repeat_advance(int *ms, bool *rep, int dt) { (void)ms; (void)rep; (void)dt; return false; }
+static void kiwi_play_system_sound(struct string *s) { (void)s; }
+static void swipe_state_reset(void) { is_swiping = false; swipe_inertia = false; swipe_parts = NULL; swipe_candidate = NULL; }
+static void drag_state_reset(void) { is_dragging = false; drag_parts = NULL; drop_target = NULL; }
+"""
+            + fn_update_mouse
+            + "\n"
+            + fn_update_drop
+            + "\n"
+            + fn_update_input
+            + r"""
+
+/* Simulate Haharanman CMayukoHeartView 背景を見る / WholeMouseLClickEvent / WholeMouseRClickEvent */
+static bool ui_hidden = false;
+static bool exit_dialog_opened = false;
+
+static void dispatch_mayuko_msgs(struct parts *bg_btn)
+{
+	for (int i = 0; i < msg_count; i++) {
+		LoggedMsg *m = &msg_log[i];
+		if (m->msg_type == PARTS_MSG_MOUSE_CLICK) {
+			if (m->parts_no == 0 && m->args[2] == VK_LBUTTON) {
+				if (ui_hidden) {
+					ui_hidden = false;
+					bg_btn->visible = true;
+				}
+			} else if (m->parts_no == 0 && m->args[2] == VK_RBUTTON) {
+				if (ui_hidden) {
+					ui_hidden = false;
+					bg_btn->visible = true;
+				} else {
+					exit_dialog_opened = true;
+				}
+			} else if (m->parts_no == bg_btn->no && m->args[2] == VK_LBUTTON) {
+				ui_hidden = true;
+				bg_btn->visible = false;
+			}
+		}
+	}
+}
+
+int main(void)
+{
+	struct parts bg_btn = {
+		.no = 10, .controller_no = 0, .linked_from = -1,
+		.enable_input = true, .visible = true, .clickable = true,
+		.x = 1150, .y = 0, .w = 130, .h = 50,
+	};
+	g_parts[0] = &bg_btn;
+	g_nr_parts = 1;
+
+	/* 1. Click 背景を見る -> whole-screen click MUST precede part 10 click so UI stays hidden */
+	mock_mouse_pos = (Point){1210, 25};
+	mock_keys[VK_LBUTTON] = true;
+	clear_msgs();
+	PE_UpdateInputState(16);
+	dispatch_mayuko_msgs(&bg_btn);
+
+	mock_keys[VK_LBUTTON] = false;
+	clear_msgs();
+	PE_UpdateInputState(16);
+	int whole_idx = -1, btn_idx = -1;
+	for (int i = 0; i < msg_count; i++) {
+		if (msg_log[i].msg_type == PARTS_MSG_MOUSE_CLICK && msg_log[i].args[2] == VK_LBUTTON) {
+			if (msg_log[i].parts_no == 0 && whole_idx < 0) whole_idx = i;
+			if (msg_log[i].parts_no == 10 && btn_idx < 0) btn_idx = i;
+		}
+	}
+	assert(whole_idx >= 0 && btn_idx >= 0 && whole_idx < btn_idx);
+	dispatch_mayuko_msgs(&bg_btn);
+	assert(ui_hidden == true);
+	assert(bg_btn.visible == false);
+
+	/* 2. Subsequent left click anywhere restores UI */
+	mock_mouse_pos = (Point){640, 360};
+	mock_keys[VK_LBUTTON] = true;
+	clear_msgs();
+	PE_UpdateInputState(16);
+	dispatch_mayuko_msgs(&bg_btn);
+	mock_keys[VK_LBUTTON] = false;
+	clear_msgs();
+	PE_UpdateInputState(16);
+	dispatch_mayuko_msgs(&bg_btn);
+	assert(ui_hidden == false);
+	assert(bg_btn.visible == true);
+
+	/* 3. Click 背景を見る again, then right-click restores UI without opening exit dialog */
+	mock_mouse_pos = (Point){1210, 25};
+	mock_keys[VK_LBUTTON] = true;
+	clear_msgs(); PE_UpdateInputState(16); dispatch_mayuko_msgs(&bg_btn);
+	mock_keys[VK_LBUTTON] = false;
+	clear_msgs(); PE_UpdateInputState(16); dispatch_mayuko_msgs(&bg_btn);
+	assert(ui_hidden == true);
+
+	mock_mouse_pos = (Point){640, 360};
+	mock_keys[VK_RBUTTON] = true;
+	clear_msgs(); PE_UpdateInputState(16); dispatch_mayuko_msgs(&bg_btn);
+	mock_keys[VK_RBUTTON] = false;
+	clear_msgs(); PE_UpdateInputState(16); dispatch_mayuko_msgs(&bg_btn);
+	assert(ui_hidden == false);
+	assert(exit_dialog_opened == false);
+
+	/* 4. Right-click while UI visible opens exit dialog */
+	mock_keys[VK_RBUTTON] = true;
+	clear_msgs(); PE_UpdateInputState(16); dispatch_mayuko_msgs(&bg_btn);
+	mock_keys[VK_RBUTTON] = false;
+	clear_msgs(); PE_UpdateInputState(16); dispatch_mayuko_msgs(&bg_btn);
+	assert(exit_dialog_opened == true);
+
+	puts("OK");
+	return 0;
+}
+"""
+        )
+        out = compile_and_run(harness, [], ["-lm"], use_asan=True)
+        self.assertEqual(out.strip(), "OK")
+
+    def test_build_cg_uses_cproc_cache_and_respects_budget_real_c(self):
+        """build_cg() hits cproc_cg_cache for repeated CGs, reuses dst textures, and bypasses oversized CGs."""
+        fn_vram = extract_function("src/parts/construction.c", "cproc_texture_vram_bytes")
+        fn_evict = extract_function("src/parts/construction.c", "cproc_cache_evict_tail")
+        fn_set_budget = extract_function("src/parts/construction.c", "parts_cproc_set_cache_budget")
+        fn_clear = extract_function("src/parts/construction.c", "parts_cproc_cache_clear")
+        fn_reset = extract_function("src/parts/construction.c", "cproc_cg_cache_on_gl_reset")
+        fn_find = extract_function("src/parts/construction.c", "cproc_find_cached_texture")
+        fn_store = extract_function("src/parts/construction.c", "cproc_store_cached_texture")
+        fn_build_cg = extract_function("src/parts/construction.c", "build_cg")
+
+        harness = (
+            r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct string { int size; char text[64]; };
+typedef struct { unsigned handle; int w, h; bool opaque; } Texture;
+struct cg { struct { int w, h; bool has_alpha; } metrics; };
+struct parts { int dummy; };
+struct parts_common { Texture texture; int w, h; };
+struct parts_construction_process { struct parts_common common; };
+struct parts_cp_cg { struct string *name; };
+
+static struct string *string_dup(const struct string *in)
+{
+	struct string *s = calloc(1, sizeof(*s));
+	assert(s);
+	s->size = in->size;
+	memcpy(s->text, in->text, (size_t)in->size + 1);
+	return s;
+}
+static void free_string(struct string *s) { free(s); }
+
+static int mock_next_w = 100;
+static int mock_next_h = 100;
+static bool mock_next_has_alpha = true;
+static unsigned next_handle = 1;
+static int load_calls = 0;
+static int blank_calls = 0;
+static int delete_calls = 0;
+static int copy_calls = 0;
+
+static void gfx_register_reset_callback(void (*cb)(void *), void *user) { (void)cb; (void)user; }
+static bool gfx_remap_texture(Texture *t) { return t->handle != 0; }
+static void gfx_init_texture_with_cg(Texture *t, struct cg *cg)
+{
+	t->handle = next_handle++;
+	t->w = cg->metrics.w;
+	t->h = cg->metrics.h;
+	t->opaque = !cg->metrics.has_alpha;
+}
+static void gfx_init_texture_blank(Texture *t, int w, int h)
+{
+	blank_calls++;
+	t->handle = next_handle++;
+	t->w = w;
+	t->h = h;
+	t->opaque = false;
+}
+static void gfx_delete_texture(Texture *t)
+{
+	if (t->handle) {
+		delete_calls++;
+		t->handle = 0;
+	}
+	t->w = t->h = 0;
+	t->opaque = false;
+}
+static void gfx_copy_with_alpha_map(Texture *dst, int dx, int dy, Texture *src, int sx, int sy, int w, int h)
+{
+	assert(dst && dst->handle && src && src->handle);
+	assert(dx == 0 && dy == 0 && sx == 0 && sy == 0 && w == src->w && h == src->h);
+	copy_calls++;
+}
+static void parts_set_dims(struct parts *p, struct parts_common *c, int w, int h)
+{
+	(void)p;
+	c->w = w;
+	c->h = h;
+}
+static struct cg *cproc_load_cg_with_fallback(const char *name)
+{
+	(void)name;
+	load_calls++;
+	struct cg *cg = calloc(1, sizeof(*cg));
+	assert(cg);
+	cg->metrics.w = mock_next_w;
+	cg->metrics.h = mock_next_h;
+	cg->metrics.has_alpha = mock_next_has_alpha;
+	return cg;
+}
+static void cg_free(struct cg *cg) { free(cg); }
+
+#define PARTS_CPROC_CACHE_SIZE 128
+#define PARTS_CPROC_DEFAULT_VRAM_BUDGET (16u * 1024u * 1024u)
+#define PARTS_CPROC_DEFAULT_MAX_COUNT 32
+
+struct cproc_cg_cache_entry {
+	struct string *name;
+	Texture texture;
+	size_t vram_bytes;
+};
+
+static struct cproc_cg_cache_entry cproc_cg_cache[PARTS_CPROC_CACHE_SIZE];
+static int nr_cproc_cg_cache = 0;
+static size_t cproc_cg_cache_bytes = 0;
+static size_t cproc_cg_cache_vram_budget = PARTS_CPROC_DEFAULT_VRAM_BUDGET;
+static int cproc_cg_cache_max_count = PARTS_CPROC_DEFAULT_MAX_COUNT;
+"""
+            + fn_vram
+            + "\n"
+            + fn_evict
+            + "\n"
+            + fn_set_budget
+            + "\n"
+            + fn_clear
+            + "\n"
+            + fn_reset
+            + "\n"
+            + fn_find
+            + "\n"
+            + fn_store
+            + "\n"
+            + fn_build_cg
+            + r"""
+
+static struct string make_s(const char *txt)
+{
+	struct string s = {0};
+	s.size = (int)strlen(txt);
+	memcpy(s.text, txt, (size_t)s.size + 1);
+	return s;
+}
+
+int main(void)
+{
+	struct parts p = {0};
+	parts_cproc_set_cache_budget(16u * 1024u * 1024u, 32);
+
+	/* 1. 50 repeated hex parts load the CG from AFA only once and GPU-copy 50 times */
+	struct string hex_name = make_s("hex_tile_01");
+	struct parts_cp_cg op_hex = { .name = &hex_name };
+	struct parts_construction_process tiles[50];
+	memset(tiles, 0, sizeof(tiles));
+	for (int i = 0; i < 50; i++) {
+		assert(build_cg(&p, &tiles[i], &op_hex));
+		assert(tiles[i].common.w == 100 && tiles[i].common.h == 100);
+		assert(tiles[i].common.texture.opaque == false);
+	}
+	assert(load_calls == 1);
+	assert(copy_calls == 50);
+	assert(blank_calls == 50);
+	assert(nr_cproc_cg_cache == 1);
+
+	/* 2. Rebuilding an existing non-opaque tile of same size reuses its GL texture handle */
+	unsigned saved_handle = tiles[0].common.texture.handle;
+	int blanks_before = blank_calls;
+	int deletes_before = delete_calls;
+	assert(build_cg(&p, &tiles[0], &op_hex));
+	assert(tiles[0].common.texture.handle == saved_handle);
+	assert(blank_calls == blanks_before);
+	assert(delete_calls == deletes_before);
+	assert(load_calls == 1);
+
+	/* 3. Rebuilding a previously-opaque (e.g., CREATE_PIXEL_ONLY) texture reallocates blank RGBA */
+	tiles[1].common.texture.opaque = true;
+	unsigned old_opaque_handle = tiles[1].common.texture.handle;
+	assert(build_cg(&p, &tiles[1], &op_hex));
+	assert(tiles[1].common.texture.handle != old_opaque_handle);
+	assert(tiles[1].common.texture.opaque == false);
+
+	/* 4. Opaque CG propagates src->opaque == true to dst */
+	mock_next_w = 128;
+	mock_next_h = 128;
+	mock_next_has_alpha = false;
+	struct string opaque_name = make_s("opaque_icon");
+	struct parts_cp_cg op_opaque = { .name = &opaque_name };
+	struct parts_construction_process opaque_tile = {0};
+	assert(build_cg(&p, &opaque_tile, &op_opaque));
+	assert(opaque_tile.common.texture.opaque == true);
+	assert(nr_cproc_cg_cache == 2);
+
+	/* 5. Oversized CG (> budget/4 = 4 MB) bypasses cache without evicting hex tiles */
+	mock_next_w = 2000;
+	mock_next_h = 2000; /* 16 MB > 4 MB */
+	mock_next_has_alpha = false;
+	struct string huge_name = make_s("huge_bg");
+	struct parts_cp_cg op_huge = { .name = &huge_name };
+	struct parts_construction_process huge_part = {0};
+	int loads_before_huge = load_calls;
+	int copies_before_huge = copy_calls;
+	assert(build_cg(&p, &huge_part, &op_huge));
+	assert(load_calls == loads_before_huge + 1);
+	assert(copy_calls == copies_before_huge); /* uploaded directly, no GPU copy */
+	assert(nr_cproc_cg_cache == 2); /* hex_tile_01 and opaque_icon still cached */
+	assert(huge_part.common.w == 2000 && huge_part.common.h == 2000);
+	assert(huge_part.common.texture.opaque == true);
+
+	/* 6. Empty / NULL name returns false cleanly */
+	struct string empty_name = make_s("");
+	struct parts_cp_cg op_empty = { .name = &empty_name };
+	struct parts_cp_cg op_null = { .name = NULL };
+	assert(!build_cg(&p, &huge_part, &op_empty));
+	assert(!build_cg(&p, &huge_part, &op_null));
+
+	parts_cproc_cache_clear();
+	for (int i = 0; i < 50; i++) gfx_delete_texture(&tiles[i].common.texture);
+	gfx_delete_texture(&opaque_tile.common.texture);
+	gfx_delete_texture(&huge_part.common.texture);
+	puts("OK");
+	return 0;
+}
+"""
+        )
+        out = compile_and_run(harness, [], [], use_asan=True)
+        self.assertEqual(out.strip(), "OK")
 
 
 if __name__ == "__main__":

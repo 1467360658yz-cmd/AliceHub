@@ -9,6 +9,7 @@ struct HubSettingsView: View {
     @AppStorage(HubPalette.storageKey) private var palette = HubPalette.indigo.rawValue
     @AppStorage(HubPalette.customHexKey) private var customPaletteHex = HubPalette.defaultCustomHex
     @AppStorage(HubLanguage.storageKey) private var language = HubLanguage.system.rawValue
+    @AppStorage(LibraryHomeFilter.storageKey) private var defaultHomeFilterRaw = LibraryHomeFilter.all.rawValue
     @AppStorage(DownloadConcurrency.storageKey) private var downloadConcurrency = DownloadConcurrency.defaultValue
     @AppStorage("hub.longPressCtrl") private var longPressCtrl = false
     @AppStorage(OnlineInstall.storageKey) private var onlineInstall = false
@@ -166,6 +167,14 @@ struct HubSettingsView: View {
                         customHex: customPaletteHex,
                         onSelect: selectPresetPalette
                     ).padding(.vertical, 6)
+                    Picker("默认主页", selection: Binding(
+                        get: { LibraryHomeFilter.resolve(defaultHomeFilterRaw) },
+                        set: { defaultHomeFilterRaw = $0.rawValue }
+                    )) {
+                        ForEach(LibraryHomeFilter.allCases) { filter in
+                            Text(localized(filter.title)).tag(filter)
+                        }
+                    }
                 }.listRowBackground(HubTheme.surface)
                 Section("操作") {
                     NavigationLink { TouchControlsGuideView(initialEngine: .system35) } label: {

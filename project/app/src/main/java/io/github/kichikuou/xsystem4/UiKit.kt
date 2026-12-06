@@ -365,6 +365,24 @@ internal object UiKit {
         }
     }
 
+    /** Interactive pill filter chip for the launcher category strip. */
+    fun styleFilterChip(view: TextView, selected: Boolean) {
+        val ctx = view.context
+        val shape = GradientDrawable().apply {
+            cornerRadius = dp(ctx, 100f)
+            if (selected) {
+                setColor(primaryColor(ctx))
+            } else {
+                setColor(surfaceColor(ctx))
+                setStroke(dpInt(ctx, 1).coerceAtLeast(1), ctx.getColor(R.color.ui_outline))
+            }
+        }
+        val rippleColor = ctx.getColor(if (selected) R.color.ui_ripple_on_color else R.color.ui_ripple)
+        view.background = RippleDrawable(ColorStateList.valueOf(rippleColor), shape, null)
+        view.setTextColor(if (selected) onPrimaryColor(ctx) else ctx.getColor(R.color.ui_text_secondary))
+        view.isSelected = selected
+    }
+
     /** Binds up to three trailing chips of a `list_item_entry` row; unused slots are hidden. */
     fun bindChips(row: View, chips: List<Chip>) {
         val ids = intArrayOf(R.id.chip1, R.id.chip2, R.id.chip3)

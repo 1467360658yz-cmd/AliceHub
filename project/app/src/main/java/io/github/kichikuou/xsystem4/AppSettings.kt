@@ -12,6 +12,21 @@ import android.view.ContextThemeWrapper
 import java.io.File
 import java.util.Locale
 
+enum class LauncherHomeFilter(val key: String) {
+    ALL("all"),
+    FAVORITES("favorites"),
+    INSTALLED("installed"),
+    SYSTEM4("system4"),
+    SYSTEM35("system35"),
+    SYSTEM13("system13");
+
+    companion object {
+        @JvmStatic
+        fun fromKey(key: String?): LauncherHomeFilter =
+            values().firstOrNull { it.key == key } ?: ALL
+    }
+}
+
 object AppSettings {
     private const val PREFS_NAME = "alicehub_settings"
     private const val KEY_THEME_MODE = "theme_mode"
@@ -19,6 +34,7 @@ object AppSettings {
     private const val KEY_CUSTOM_PALETTE_COLOR = "custom_palette_color"
     private const val KEY_LANGUAGE = "app_language"
     private const val KEY_GAME_SORT = "game_sort"
+    private const val KEY_DEFAULT_HOME_FILTER = "default_home_filter"
     private const val KEY_FAVORITE_GAME_IDS = "favorite_game_ids"
     private const val KEY_ONLINE_INSTALL = "online_install_enabled"
     private const val KEY_LEGACY_DOWNLOAD_ROUTE = "download_route"
@@ -438,6 +454,16 @@ object AppSettings {
 
     fun setGameSortMode(context: Context, mode: GameSortMode) {
         prefs(context).edit().putString(KEY_GAME_SORT, mode.key).apply()
+    }
+
+    fun getDefaultHomeFilter(context: Context): LauncherHomeFilter = try {
+        LauncherHomeFilter.fromKey(prefs(context).getString(KEY_DEFAULT_HOME_FILTER, null))
+    } catch (_: ClassCastException) {
+        LauncherHomeFilter.ALL
+    }
+
+    fun setDefaultHomeFilter(context: Context, filter: LauncherHomeFilter) {
+        prefs(context).edit().putString(KEY_DEFAULT_HOME_FILTER, filter.key).apply()
     }
 
     fun getFavoriteGameIds(context: Context): Set<String> {
