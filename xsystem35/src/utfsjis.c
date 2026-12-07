@@ -502,6 +502,243 @@ bool cjk_looks_like_gbk(const uint8_t *src) {
 	return gb2312_valid >= 2 && gb2312_valid > sjis_kana;
 }
 
+static bool sco_byte_in_set(uint8_t b, const char *set) {
+	return b != 0 && strchr(set, (int)b) != NULL;
+}
+
+static bool sco_is_valid_cmd_at(const uint8_t *sco, int pos, int page_size) {
+	if (pos >= page_size)
+		return true;
+	uint8_t c0 = sco[pos];
+	if (c0 == 0x20 || c0 >= 0x80)
+		return true;
+	bool has_c1 = (pos + 1 < page_size);
+	uint8_t c1 = has_c1 ? sco[pos + 1] : 0;
+
+	switch (c0) {
+	case 0x00:
+	case 0x0f: // BREAKPOINT
+	case 0x10:
+	case 0x11:
+	case 0x12:
+	case 0x13:
+	case 0x14:
+	case 0x15:
+	case 0x16:
+	case 0x17:
+	case '!':
+	case '#':
+	case '$':
+	case '%':
+	case '&':
+	case '@':
+	case '>':
+	case 'A':
+	case 'F':
+	case 'H':
+	case 'O':
+	case 'R':
+	case 'T':
+	case 'X':
+	case 'Y':
+	case '\\':
+	case ']':
+	case '{':
+	case '~':
+		return true;
+	case '<':
+		return !has_c1 || c1 == 0 || c1 == 1;
+	case '/':
+		return !has_c1 || c1 <= 0x8c;
+	case 'B':
+		if (!has_c1) return true;
+		return (c1 <= 4) || (c1 >= 10 && c1 <= 14) || (c1 >= 21 && c1 <= 24) || (c1 >= 31 && c1 <= 34);
+	case 'C':
+		return !has_c1 || sco_byte_in_set(c1, "BCDEFKLMPSTUVXYZ");
+	case 'D':
+		return !has_c1 || sco_byte_in_set(c1, "CISRF");
+	case 'E':
+		return !has_c1 || sco_byte_in_set(c1, "SCGMN");
+	case 'G':
+		if (!has_c1) return true;
+		return c1 == 0 || c1 == 1 || c1 == 'S' || c1 == 'X';
+	case 'I':
+		return !has_c1 || sco_byte_in_set(c1, "KMCZXYGE");
+	case 'J':
+		if (!has_c1) return true;
+		return c1 <= 4;
+	case 'K':
+		return !has_c1 || sco_byte_in_set(c1, "IKNPQRW");
+	case 'L':
+		return !has_c1 || sco_byte_in_set(c1, "CDPTELHX");
+	case 'M':
+		return !has_c1 || sco_byte_in_set(c1, "ACDEFGHIJLMNPSTVZ");
+	case 'N':
+		return !has_c1 || sco_byte_in_set(c1, "+-*/><=\\&|^~BCIPROTD");
+	case 'P':
+		return !has_c1 || sco_byte_in_set(c1, "CDFGNPWST");
+	case 'Q':
+		return !has_c1 || sco_byte_in_set(c1, "CDEP");
+	case 'S':
+		return !has_c1 || sco_byte_in_set(c1, "CGLMOPQRSTUVWXI");
+	case 'U':
+		return !has_c1 || sco_byte_in_set(c1, "CDRSGP");
+	case 'V':
+		return !has_c1 || sco_byte_in_set(c1, "CPSGHFVRWEZXTBIAJ");
+	case 'W':
+		return !has_c1 || sco_byte_in_set(c1, "WVXZ");
+	case 'Z':
+		return !has_c1 || sco_byte_in_set(c1, "CMSBHWLEFDTUZGIAKR");
+	default:
+		return false;
+	}
+}
+
+static int sco_scan_message_end(const uint8_t *sco, int start, int page_size,
+								CharacterEncoding enc, uint8_t *probe, size_t probe_cap) {
+	int p = start;
+	size_t n = 0;
+	bool probe_full = false;
+	while (p < page_size) {
+		uint8_t b = sco[p];
+		if (b != 0x20 && b < 0x80)
+			break;
+		int step = 1;
+		if (b != 0x20) {
+			if (enc == GBK) {
+				if (CHECKGBK1BYTE(b) && p + 1 < page_size)
+					step = 2;
+			} else if (enc == SHIFT_JIS) {
+				if ((b >= 0xe0 || b < 0xa0) && p + 1 < page_size)
+					step = 2;
+			}
+		}
+		if (probe && !probe_full) {
+			if (n + (size_t)step < probe_cap) {
+				for (int i = 0; i < step; i++)
+					probe[n++] = sco[p + i];
+			} else {
+				probe_full = true;
+			}
+		}
+		p += step;
+	}
+	if (probe && probe_cap > 0)
+		probe[n] = '\0';
+	return p;
+}
+
+static bool sco_scan_valid_utf8(const uint8_t *sco, int start, int page_size, int *out_end) {
+	int p = start;
+	while (p < page_size) {
+		uint8_t b = sco[p];
+		if (b == 0x20) {
+			p++;
+			continue;
+		}
+		if (b < 0x80)
+			break;
+		if (b >= 0xc2 && b <= 0xdf) {
+			if (p + 1 >= page_size || (sco[p + 1] & 0xc0) != 0x80)
+				return false;
+			p += 2;
+		} else if (b >= 0xe0 && b <= 0xef) {
+			if (p + 2 >= page_size ||
+			    (sco[p + 1] & 0xc0) != 0x80 || (sco[p + 2] & 0xc0) != 0x80)
+				return false;
+			if ((b == 0xe0 && sco[p + 1] < 0xa0) || (b == 0xed && sco[p + 1] >= 0xa0))
+				return false;
+			p += 3;
+		} else if (b >= 0xf0 && b <= 0xf4) {
+			if (p + 3 >= page_size ||
+			    (sco[p + 1] & 0xc0) != 0x80 || (sco[p + 2] & 0xc0) != 0x80 ||
+			    (sco[p + 3] & 0xc0) != 0x80)
+				return false;
+			if ((b == 0xf0 && sco[p + 1] < 0x90) || (b == 0xf4 && sco[p + 1] > 0x8f))
+				return false;
+			p += 4;
+		} else {
+			return false;
+		}
+	}
+	if (out_end)
+		*out_end = p;
+	return true;
+}
+
+CharacterEncoding cjk_detect_sco_message_encoding(CharacterEncoding active_enc,
+												  const uint8_t *sco,
+												  int start,
+												  int page_size) {
+	if (!sco || start < 0 || start >= page_size || active_enc == SHIFT_JIS)
+		return active_enc;
+
+	if (active_enc == UTF8) {
+		int utf8_end = start;
+		if (sco_scan_valid_utf8(sco, start, page_size, &utf8_end) &&
+		    sco_is_valid_cmd_at(sco, utf8_end, page_size)) {
+			return UTF8;
+		}
+		uint8_t sjis_probe[512];
+		uint8_t gbk_probe[512];
+		int sjis_end = sco_scan_message_end(sco, start, page_size, SHIFT_JIS, sjis_probe, sizeof(sjis_probe));
+		int gbk_end = sco_scan_message_end(sco, start, page_size, GBK, gbk_probe, sizeof(gbk_probe));
+		bool sjis_ok = sco_is_valid_cmd_at(sco, sjis_end, page_size);
+		bool gbk_ok = sco_is_valid_cmd_at(sco, gbk_end, page_size);
+		if (gbk_ok && !sjis_ok)
+			return GBK;
+		if (sjis_ok && !gbk_ok)
+			return SHIFT_JIS;
+		return cjk_looks_like_gbk(gbk_probe) ? GBK : SHIFT_JIS;
+	}
+
+	if (active_enc == GBK) {
+		uint8_t gbk_probe[512];
+		int gbk_end = sco_scan_message_end(sco, start, page_size, GBK, gbk_probe, sizeof(gbk_probe));
+		int sjis_end = sco_scan_message_end(sco, start, page_size, SHIFT_JIS, NULL, 0);
+		if (gbk_end == sjis_end)
+			return GBK;
+
+		bool gbk_ok = sco_is_valid_cmd_at(sco, gbk_end, page_size);
+		bool sjis_ok = sco_is_valid_cmd_at(sco, sjis_end, page_size);
+		if (!gbk_ok && sjis_ok)
+			return SHIFT_JIS;
+
+		// If GBK stops early inside a longer Shift-JIS run on a single-byte command
+		// ('R'/'A' — e.g. trail byte 0x52 of Shift-JIS 'コ' or 0x41 of Shift-JIS '、'
+		// after odd halfwidth katakana), only keep GBK when the current run is strong GBK
+		// ending on a real GB2312 character; otherwise if GBK continuation immediately
+		// hits an invalid command inside the same Shift-JIS run, recover as Shift-JIS.
+		if (gbk_ok && sjis_ok && gbk_end < sjis_end &&
+		    (sco[gbk_end] == 'R' || sco[gbk_end] == 'A') &&
+		    gbk_end + 1 < sjis_end &&
+		    (sco[gbk_end + 1] == 0x20 || sco[gbk_end + 1] >= 0x80)) {
+			bool ends_with_gb2312 = (gbk_end - start >= 2 &&
+			                         sco[gbk_end - 2] >= 0xa1 && sco[gbk_end - 2] <= 0xf7 &&
+			                         sco[gbk_end - 1] >= 0xa1 && sco[gbk_end - 1] <= 0xfe);
+			if (!(ends_with_gb2312 && cjk_looks_like_gbk(gbk_probe))) {
+				int next_gbk_end = sco_scan_message_end(sco, gbk_end + 1, page_size, GBK, NULL, 0);
+				if (!sco_is_valid_cmd_at(sco, next_gbk_end, page_size))
+					return SHIFT_JIS;
+			}
+		}
+	}
+
+	return active_enc;
+}
+
+bool cjk_sco_probe_is_gbk(const uint8_t *sco, int start, int page_size) {
+	if (!sco || start < 0 || start >= page_size)
+		return false;
+	uint8_t gbk_probe[512];
+	int gbk_end = sco_scan_message_end(sco, start, page_size, GBK, gbk_probe, sizeof(gbk_probe));
+	if (!sco_is_valid_cmd_at(sco, gbk_end, page_size))
+		return false;
+	if (cjk_detect_sco_message_encoding(GBK, sco, start, page_size) != GBK)
+		return false;
+	return cjk_looks_like_gbk(gbk_probe);
+}
+
 /* src 内に半角カナもしくはASCII文字があるかどうか */
 bool sjis_has_hankaku(const uint8_t *src) {
 	while(*src) {

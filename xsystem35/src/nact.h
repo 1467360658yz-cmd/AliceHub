@@ -41,6 +41,7 @@
 
 extern void sys_addMsg(const char *str);
 extern void sys_setHankakuMode(int mode);
+extern int sys_getHankakuMode(void);
 extern void sys_setCharacterEncoding(CharacterEncoding encoding);
 extern void sys_setDefaultCharacterEncoding(CharacterEncoding encoding, bool locked);
 extern void sys_resetCharacterEncoding(void);

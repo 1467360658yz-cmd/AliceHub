@@ -57,6 +57,11 @@ extern void chs_tbl_reset(void);
 extern bool chs_tbl_is_loaded(void);
 extern void cjk_score_sample(const uint8_t *src, int *sjis_err, int *gbk_err, int *gbk_valid);
 extern bool cjk_looks_like_gbk(const uint8_t *src);
+extern bool cjk_sco_probe_is_gbk(const uint8_t *sco, int start, int page_size);
+extern CharacterEncoding cjk_detect_sco_message_encoding(CharacterEncoding active_enc,
+														 const uint8_t *sco,
+														 int start,
+														 int page_size);
 extern bool sjis_has_hankaku(const uint8_t *src);
 extern bool sjis_has_zenkaku(const uint8_t *src);
 extern bool cjk_has_hankaku(const uint8_t *src, CharacterEncoding enc);

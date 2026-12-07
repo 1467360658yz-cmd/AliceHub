@@ -60,10 +60,17 @@ function(alicehub_patch_replace var orig repl desc)
   set(${var} "${_after}" PARENT_SCOPE)
 endfunction()
 
-# --- Patch sys/game_id.cpp (register PC-9801 Ningyo -Tsutako- CRC32 + GDISK.DAT / AGAME.DAT auto-detection) ---
+# --- Patch sys/game_id.cpp (register PC-9801 Ningyo -Tsutako- CRC32 + GDISK.DAT / AGAME.DAT auto-detection + game ID aliases) ---
 set(orig_game_id_cpp "${src}/sys/game_id.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_game_id_cpp}")
 file(READ "${orig_game_id_cpp}" patched_game_id_cpp)
+alicehub_patch_replace(patched_game_id_cpp
+  [=[#include <string.h>]=]
+  [=[#include <string.h>
+#ifndef _MSC_VER
+#include <strings.h>
+#endif]=]
+  "GameId include <strings.h>")
 alicehub_patch_replace(patched_game_id_cpp
   [=[#define CRC32_NINGYO		0xd491e7ab	// 人魚 -蘿子-]=]
   [=[#define CRC32_NINGYO		0xd491e7ab	// 人魚 -蘿子-
@@ -75,26 +82,187 @@ alicehub_patch_replace(patched_game_id_cpp
 	{GameId::NINGYO, "ningyo_pc98", 3, "人魚 -蘿子-", JAPANESE, CRC32_NINGYO_PC98},]=]
   "GameId CRC32_NINGYO_PC98 table entry")
 alicehub_patch_replace(patched_game_id_cpp
-  [=[		uint32_t crc32_a = calc_crc32("ADISK.DAT");
-		uint32_t crc32_b = calc_crc32("BDISK.DAT");
-		entry = lookup(crc32_a, crc32_b);]=]
-  [=[		uint32_t crc32_a = calc_crc32("ADISK.DAT");
+  [=[} // namespace
+
+GameId::GameId(const Config& config)
+	: game(UNKNOWN), name(nullptr), sys_ver(3), title(nullptr), language(JAPANESE), encoding("Shift_JIS")
+{
+	const CRCTable* entry = nullptr;
+	if (!config.game_id.empty()) {
+		for (const CRCTable* t = crc_table; t->id; t++) {
+			if (t->id == config.game_id) {
+				entry = t;
+				break;
+			}
+		}
+		if (!entry)
+			sys_error("Unknown game ID: %s", config.game_id.c_str());
+	} else {
+		uint32_t crc32_a = calc_crc32("ADISK.DAT");
 		uint32_t crc32_b = calc_crc32("BDISK.DAT");
 		entry = lookup(crc32_a, crc32_b);
-		if (!crc32_a && !entry) {
-			uint32_t gdisk_crc = calc_crc32("GDISK.DAT");
-			if (gdisk_crc) {
-				crc32_a = gdisk_crc;
+		if (crc32_a && !entry) {]=]
+  [=[const CRCTable* find_entry_by_id(const char* id)
+{
+	if (!id || !*id)
+		return nullptr;
+	for (const CRCTable* t = crc_table; t->id; t++) {
+		if (strcasecmp(t->id, id) == 0)
+			return t;
+	}
+	return nullptr;
+}
+
+const CRCTable* detect_entry_by_crc(uint32_t* out_crc_a, uint32_t* out_crc_b)
+{
+	uint32_t crc32_a = calc_crc32("ADISK.DAT");
+	uint32_t crc32_b = calc_crc32("BDISK.DAT");
+	const CRCTable* entry = lookup(crc32_a, crc32_b);
+	if (!crc32_a && !entry) {
+		uint32_t gdisk_crc = calc_crc32("GDISK.DAT");
+		if (gdisk_crc) {
+			crc32_a = gdisk_crc;
+			entry = lookup(crc32_a, 0);
+		} else {
+			uint32_t agame_crc = calc_crc32("AGAME.DAT");
+			if (agame_crc) {
+				crc32_a = agame_crc;
 				entry = lookup(crc32_a, 0);
-			} else {
-				uint32_t agame_crc = calc_crc32("AGAME.DAT");
-				if (agame_crc) {
-					crc32_a = agame_crc;
-					entry = lookup(crc32_a, 0);
-				}
 			}
-		}]=]
-  "game_id.cpp GDISK.DAT and AGAME.DAT CRC auto-detection")
+		}
+	}
+	if (out_crc_a)
+		*out_crc_a = crc32_a;
+	if (out_crc_b)
+		*out_crc_b = crc32_b;
+	return entry;
+}
+
+bool file_exists_ci(const char* name)
+{
+	return FILEIO::open(name, FILEIO_READ_BINARY) != nullptr;
+}
+
+const CRCTable* resolve_game_id_alias(const Config& config)
+{
+	const char* id = config.game_id.c_str();
+
+	static const struct {
+		const char* alias;
+		const char* target;
+	} direct_aliases[] = {
+		{"abunai_bunkasai", "bunkasai"},
+		{"abunai_tengu", "tengu"},
+		{"dr_stop", "drstop"},
+		{"dpsall", "dps_all"},
+		{"gakuenking", "gakuen_king"},
+		{"gakuensenki", "gakuen"},
+		{"gakuen_senki", "gakuen"},
+		{"mugenhouyou", "mugen"},
+		{"mugen_houyou", "mugen"},
+		{"ningyo_tsutako", "ningyo"},
+		{"only_you", "onlyyou"},
+		{"otomesenki", "otome"},
+		{"otome_senki", "otome"},
+		{"toushin2sp", "toushin2_sp"},
+		{"toushin2gd", "toushin2_gd"},
+		{"toushinhint", "toushin_hint"},
+		{"rance2hint", "rance2_hint"},
+		{"rance3hint", "rance3_hint"},
+		{"rance4opt", "rance4_opt"},
+		{"dalkhint", "dalk_hint"},
+		{"ayumihint", "ayumi_hint"},
+		{"yakata1", "yakata"},
+		{"yakata2_eng", "yakata2"},
+		{"vampire", "little_vampire"},
+		{"littlevampire", "little_vampire"},
+		{"onlyyoudemo", "onlyyou_demo"},
+		{"progomake", "prog_omake"},
+		{"nisenaguri", "nise_naguri"},
+		{"sdpsmaria", "sdps_maria"},
+		{"sdps_maria_eng", "sdps_maria"},
+		{"sdpstono", "sdps_tono"},
+		{"sdpskaizoku", "sdps_kaizoku"},
+		{"dpssgfahren", "dps_sg_fahren"},
+		{"dpssgkatei", "dps_sg_katei"},
+		{"dpssgnobunaga", "dps_sg_nobunaga"},
+		{"dpssg2antique", "dps_sg2_antique"},
+		{"dpssg2ikenai", "dps_sg2_ikenai"},
+		{"dpssg2akai", "dps_sg2_akai"},
+		{"dpssg3rabbit", "dps_sg3_rabbit"},
+		{"dpssg3shinkon", "dps_sg3_shinkon"},
+		{"dpssg3sotsugyou", "dps_sg3_sotsugyou"},
+	};
+	for (const auto& a : direct_aliases) {
+		if (strcasecmp(id, a.alias) == 0)
+			return find_entry_by_id(a.target);
+	}
+
+	// Umbrella aliases spanning CD/FD/Live/episode variants: prefer exact CRC match
+	// within the variant family, then fall back to disk/config layout for modified disks.
+	if (strcasecmp(id, "sdps") == 0 || strcasecmp(id, "superdps") == 0) {
+		const CRCTable* detected = detect_entry_by_crc(nullptr, nullptr);
+		if (detected && (detected->game == GameId::SDPS_MARIA || detected->game == GameId::SDPS_TONO || detected->game == GameId::SDPS_KAIZOKU))
+			return detected;
+		return find_entry_by_id("sdps_maria");
+	}
+	if (strcasecmp(id, "ayumi") == 0 || strcasecmp(id, "ayumichan") == 0 || strcasecmp(id, "ayumi_chan") == 0) {
+		const CRCTable* detected = detect_entry_by_crc(nullptr, nullptr);
+		if (detected && (detected->game == GameId::AYUMI_CD || detected->game == GameId::AYUMI_FD || detected->game == GameId::AYUMI_PROTO))
+			return detected;
+		return find_entry_by_id((file_exists_ci("ACG0.DAT") || file_exists_ci("ACG1.DAT") || !config.playlist.empty() || file_exists_ci("playlist.txt")) ? "ayumi_cd" : "ayumi_fd");
+	}
+	if (strcasecmp(id, "ayumilive") == 0 || strcasecmp(id, "ayumi_live") == 0) {
+		const CRCTable* detected = detect_entry_by_crc(nullptr, nullptr);
+		if (detected && (detected->game == GameId::AYUMI_LIVE_FULL || detected->game == GameId::AYUMI_LIVE_256))
+			return detected;
+		return find_entry_by_id("ayumi_live_full");
+	}
+	if (strcasecmp(id, "prostudentg") == 0 || strcasecmp(id, "prog") == 0 || strcasecmp(id, "prostudent_g") == 0) {
+		const CRCTable* detected = detect_entry_by_crc(nullptr, nullptr);
+		if (detected && (detected->game == GameId::PROG_CD || detected->game == GameId::PROG_FD))
+			return detected;
+		return find_entry_by_id((file_exists_ci("AG00.DAT") || !config.playlist.empty() || file_exists_ci("playlist.txt")) ? "prog_cd" : "prog_fd");
+	}
+	if (strcasecmp(id, "ambivalenz") == 0) {
+		const CRCTable* detected = detect_entry_by_crc(nullptr, nullptr);
+		if (detected && (detected->game == GameId::AMBIVALENZ_CD || detected->game == GameId::AMBIVALENZ_FD))
+			return detected;
+		return find_entry_by_id((file_exists_ci("AG00.DAT") || !config.playlist.empty() || file_exists_ci("playlist.txt")) ? "ambivalenz_cd" : "ambivalenz_fd");
+	}
+	if (strcasecmp(id, "funnybee") == 0) {
+		const CRCTable* detected = detect_entry_by_crc(nullptr, nullptr);
+		if (detected && (detected->game == GameId::FUNNYBEE_CD || detected->game == GameId::FUNNYBEE_FD))
+			return detected;
+		return find_entry_by_id((file_exists_ci("AG00.DAT") || !config.playlist.empty() || file_exists_ci("playlist.txt")) ? "funnybee_cd" : "funnybee_fd");
+	}
+	if (strcasecmp(id, "yakata3") == 0) {
+		const CRCTable* detected = detect_entry_by_crc(nullptr, nullptr);
+		if (detected && (detected->game == GameId::YAKATA3_CD || detected->game == GameId::YAKATA3_FD))
+			return detected;
+		return find_entry_by_id((file_exists_ci("AG00.DAT") || !config.playlist.empty() || file_exists_ci("playlist.txt")) ? "yakata3_cd" : "yakata3_fd");
+	}
+	return nullptr;
+}
+
+} // namespace
+
+GameId::GameId(const Config& config)
+	: game(UNKNOWN), name(nullptr), sys_ver(3), title(nullptr), language(JAPANESE), encoding("Shift_JIS")
+{
+	const CRCTable* entry = nullptr;
+	if (!config.game_id.empty()) {
+		entry = find_entry_by_id(config.game_id.c_str());
+		if (!entry)
+			entry = resolve_game_id_alias(config);
+		if (!entry)
+			sys_error("Unknown game ID: %s", config.game_id.c_str());
+	} else {
+		uint32_t crc32_a = 0;
+		uint32_t crc32_b = 0;
+		entry = detect_entry_by_crc(&crc32_a, &crc32_b);
+		if (crc32_a && !entry) {]=]
+  "game_id.cpp GDISK.DAT/AGAME.DAT auto-detection and game ID alias resolution")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/game_id.cpp" CONTENT "${patched_game_id_cpp}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/game_id.cpp")
 

@@ -31,6 +31,7 @@
 #include "xsystem35.h"
 #include "selection.h"
 #include "message.h"
+#include "hankaku.h"
 #include "input.h"
 #include "gfx.h"
 
@@ -156,26 +157,10 @@ static void undeferr() {
 }
 
 static void probe_message_encoding(int c0) {
+	(void)c0;
 	if (sys_isCharacterEncodingLocked() || nact->encoding != SHIFT_JIS)
 		return;
-	int page_size = sl_getPageSize();
-	int pos = sl_getIndex();
-	uint8_t probe[512];
-	size_t n = 0;
-	int b = c0;
-	while ((b == 0x20 || b >= 0x80) && n + 3 < sizeof(probe)) {
-		probe[n++] = (uint8_t)b;
-		if (CHECKGBK1BYTE(b)) {
-			if (pos >= page_size)
-				break;
-			probe[n++] = (uint8_t)sl_getcAt(pos++);
-		}
-		if (pos >= page_size)
-			break;
-		b = sl_getcAt(pos++);
-	}
-	probe[n] = '\0';
-	if (cjk_looks_like_gbk(probe)) {
+	if (cjk_sco_probe_is_gbk(sl_sco, sl_getIndex() - 1, sl_getPageSize())) {
 		sys_setDefaultCharacterEncoding(GBK, false);
 	}
 }
@@ -183,10 +168,15 @@ static void probe_message_encoding(int c0) {
 static void message(int c0) {
 	probe_message_encoding(c0);
 
+	int page_size = sl_getPageSize();
+	CharacterEncoding token_enc = cjk_detect_sco_message_encoding(
+		nact->encoding, sl_sco, sl_getIndex() - 1, page_size);
+
 	char stack_buf[512];
 	char *buf = stack_buf;
 	size_t cap = sizeof(stack_buf);
 	size_t len = 0;
+	bool hit_eof = false;
 
 	while (c0 == 0x20 || c0 >= 0x80) {
 		if (len + 4 >= cap) {
@@ -199,27 +189,54 @@ static void message(int c0) {
 			buf = next;
 			cap = new_cap;
 		}
-		if (nact->encoding == UTF8) {
+		if (token_enc == UTF8) {
 			buf[len++] = (char)c0;
 		} else if (c0 == 0x20) {
 			buf[len++] = (char)c0;
-		} else if (nact->encoding == GBK) {
+		} else if (token_enc == GBK) {
 			buf[len++] = (char)c0;
-			if (CHECKGBK1BYTE(c0))
+			if (CHECKGBK1BYTE(c0) && sl_getIndex() < page_size)
 				buf[len++] = (char)sl_getc();
 		} else if (c0 >= 0xe0) {
-			buf[len++] = (char)c0; buf[len++] = (char)sl_getc();
+			buf[len++] = (char)c0;
+			if (sl_getIndex() < page_size)
+				buf[len++] = (char)sl_getc();
 		} else if (c0 >= 0xa0) {
 			buf[len++] = (char)c0;
 		} else {
-			buf[len++] = (char)c0; buf[len++] = (char)sl_getc();
+			buf[len++] = (char)c0;
+			if (sl_getIndex() < page_size)
+				buf[len++] = (char)sl_getc();
+		}
+		if (sl_getIndex() >= page_size) {
+			hit_eof = true;
+			break;
 		}
 		c0 = sl_getc();
 	}
-	sl_ungetc();
+	if (!hit_eof)
+		sl_ungetc();
 	if (len > 0) {
 		buf[len] = '\0';
-		sys_addMsg(buf);
+		if (token_enc != nact->encoding) {
+			const char *src_for_conv = buf;
+			uint8_t *zen = NULL;
+			if (token_enc == SHIFT_JIS && sys_getHankakuMode() == 0) {
+				zen = han2zen((const uint8_t *)buf, SHIFT_JIS);
+				src_for_conv = (const char *)zen;
+			}
+			char *converted = codeconv(nact->encoding, token_enc, src_for_conv);
+			if (zen && (const char *)zen != buf)
+				free(zen);
+			if (converted) {
+				sys_addMsg(converted);
+				free(converted);
+			} else {
+				sys_addMsg(buf);
+			}
+		} else {
+			sys_addMsg(buf);
+		}
 	}
 	if (buf != stack_buf)
 		free(buf);

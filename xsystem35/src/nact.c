@@ -71,6 +71,10 @@ void sys_setHankakuMode(int mode) {
 	msg_msgHankakuMode = mode;
 }
 
+int sys_getHankakuMode(void) {
+	return msg_msgHankakuMode;
+}
+
 void sys_setCharacterEncoding(CharacterEncoding encoding) {
 	font_set_encoding(encoding);
 	nact->encoding = encoding;
