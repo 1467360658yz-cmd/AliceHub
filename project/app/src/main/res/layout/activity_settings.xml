@@ -791,6 +791,13 @@
                 android:text="@string/action_telegram" />
 
             <Button
+                android:id="@+id/btn_settings_discord"
+                style="@style/Widget.Launcher.ActionRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/action_discord" />
+
+            <Button
                 android:id="@+id/btn_settings_error_log"
                 style="@style/Widget.Launcher.ActionRow"
                 android:layout_width="match_parent"

@@ -234,6 +234,9 @@ struct HubSettingsView: View {
                     Link(destination: URL(string: "https://t.me/alicehub_xyz")!) {
                         HubActionLabel(title: "Telegram", symbol: "paperplane")
                     }
+                    Link(destination: URL(string: "https://discord.gg/YfSPQUaAZB")!) {
+                        HubActionLabel(title: "Discord", symbol: "bubble.left.and.bubble.right")
+                    }
                     NavigationLink { HubLicensesView() } label: {
                         HubActionLabel(title: "开源许可证", symbol: "doc.text", navigates: false)
                     }

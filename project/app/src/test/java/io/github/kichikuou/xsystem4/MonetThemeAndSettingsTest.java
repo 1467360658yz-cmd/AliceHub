@@ -369,6 +369,47 @@ public class MonetThemeAndSettingsTest {
     }
 
     @Test
+    public void discordSheetShowsQrCopiesLinkAndOpensDiscord() {
+        try (ActivityController<SettingsActivity> controller =
+                     Robolectric.buildActivity(SettingsActivity.class).setup()) {
+            SettingsActivity activity = controller.get();
+            activity.findViewById(R.id.btn_settings_discord).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+            Dialog dialog = ShadowDialog.getLatestDialog();
+            assertNotNull(dialog);
+            assertTrue(dialog.isShowing());
+
+            View decor = dialog.getWindow().getDecorView();
+            assertNotNull(findFirstView(decor, ImageView.class));
+            Button openButton = findButtonWithText(decor, activity.getString(R.string.discord_open_button));
+            Button copyButton = findButtonWithText(
+                    decor, activity.getString(R.string.discord_copy_button, "discord.gg/YfSPQUaAZB"));
+            assertNotNull(openButton);
+            assertNotNull(copyButton);
+
+            copyButton.performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+            assertNotNull(cm);
+            ClipData clip = cm.getPrimaryClip();
+            assertNotNull(clip);
+            assertEquals("https://discord.gg/YfSPQUaAZB", clip.getItemAt(0).getText().toString());
+            assertEquals(
+                    activity.getString(R.string.discord_copied, "https://discord.gg/YfSPQUaAZB"),
+                    ShadowToast.getTextOfLatestToast());
+
+            openButton.performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            Intent started = Shadows.shadowOf(activity).getNextStartedActivity();
+            assertNotNull(started);
+            assertEquals(Intent.ACTION_VIEW, started.getAction());
+            assertEquals("https://discord.gg/YfSPQUaAZB", started.getDataString());
+            dialog.dismiss();
+        }
+    }
+
+    @Test
     public void errorLogRowIsOrderedInAboutCardAndOpensLatestErrorLog() throws Exception {
         try (ActivityController<SettingsActivity> controller =
                      Robolectric.buildActivity(SettingsActivity.class).setup()) {
@@ -376,9 +417,11 @@ public class MonetThemeAndSettingsTest {
             ViewGroup aboutCard = activity.findViewById(R.id.settings_about_card);
             int qqIdx = aboutCard.indexOfChild(activity.findViewById(R.id.btn_settings_qq_group));
             int tgIdx = aboutCard.indexOfChild(activity.findViewById(R.id.btn_settings_telegram));
+            int dcIdx = aboutCard.indexOfChild(activity.findViewById(R.id.btn_settings_discord));
             int errIdx = aboutCard.indexOfChild(activity.findViewById(R.id.btn_settings_error_log));
             int licIdx = aboutCard.indexOfChild(activity.findViewById(R.id.btn_settings_licenses));
-            assertTrue(qqIdx >= 0 && tgIdx == qqIdx + 1 && errIdx == tgIdx + 1 && licIdx == errIdx + 1);
+            assertTrue(qqIdx >= 0 && tgIdx == qqIdx + 1 && dcIdx == tgIdx + 1
+                    && errIdx == dcIdx + 1 && licIdx == errIdx + 1);
 
             // Clean state: clicking Error Log shows an empty-state toast without opening a dialog.
             ShadowDialog.reset();

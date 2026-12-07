@@ -59,6 +59,8 @@ class SettingsActivity : ThemedActivity() {
         const val QQ_GROUP_NUMBER = "383917628"
         const val TELEGRAM_URL = "https://t.me/alicehub_xyz"
         const val TELEGRAM_HANDLE = "@alicehub_xyz"
+        const val DISCORD_URL = "https://discord.gg/YfSPQUaAZB"
+        const val DISCORD_INVITE = "discord.gg/YfSPQUaAZB"
     }
 
     private data class CacheScanResult(
@@ -138,11 +140,13 @@ class SettingsActivity : ThemedActivity() {
 
         val btnQqGroup = findViewById<Button>(R.id.btn_settings_qq_group)
         val btnTelegram = findViewById<Button>(R.id.btn_settings_telegram)
+        val btnDiscord = findViewById<Button>(R.id.btn_settings_discord)
         val btnErrorLog = findViewById<Button>(R.id.btn_settings_error_log)
         val btnLicenses = findViewById<Button>(R.id.btn_settings_licenses)
         val btnGithub = findViewById<Button>(R.id.btn_settings_github)
         UiKit.styleActionRow(btnQqGroup, R.drawable.ic_qq_group, accent)
         UiKit.styleActionRow(btnTelegram, R.drawable.ic_telegram, accent)
+        UiKit.styleActionRow(btnDiscord, R.drawable.ic_discord, accent)
         UiKit.styleActionRow(btnErrorLog, R.drawable.ic_error_report, accent)
         UiKit.styleActionRow(btnLicenses, R.drawable.ic_licenses, accent)
         UiKit.styleActionRow(btnGithub, R.drawable.ic_github, accent)
@@ -207,6 +211,9 @@ class SettingsActivity : ThemedActivity() {
         }
         btnTelegram.setOnClickListener {
             showTelegramDialog()
+        }
+        btnDiscord.setOnClickListener {
+            showDiscordDialog()
         }
         btnErrorLog.setOnClickListener {
             ErrorReportKit.showLatestErrorLog(this)?.let { trackDialog(it) }
@@ -661,6 +668,33 @@ class SettingsActivity : ThemedActivity() {
                     label = getString(R.string.action_telegram),
                     value = TELEGRAM_URL,
                     toastText = getString(R.string.telegram_copied, TELEGRAM_URL)
+                )
+            }
+        )
+    }
+
+    private fun showDiscordDialog() {
+        showCommunityQrDialog(
+            qrDrawableRes = R.drawable.discord_qr,
+            primaryLabel = getString(R.string.discord_open_button),
+            onPrimaryClick = { dismiss ->
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(DISCORD_URL)))
+                    dismiss()
+                } catch (_: Throwable) {
+                    copyToClipboard(
+                        label = getString(R.string.action_discord),
+                        value = DISCORD_URL,
+                        toastText = getString(R.string.discord_copied, DISCORD_URL)
+                    )
+                }
+            },
+            secondaryLabel = getString(R.string.discord_copy_button, DISCORD_INVITE),
+            onSecondaryClick = {
+                copyToClipboard(
+                    label = getString(R.string.action_discord),
+                    value = DISCORD_URL,
+                    toastText = getString(R.string.discord_copied, DISCORD_URL)
                 )
             }
         )

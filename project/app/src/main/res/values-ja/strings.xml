@@ -23,6 +23,7 @@
     <string name="action_licenses">オープンソースライセンス</string>
     <string name="action_qq_group">QQ交流グループ</string>
     <string name="action_telegram">Telegram</string>
+    <string name="action_discord">Discord</string>
     <string name="action_error_log">エラーログ</string>
     <string name="error_log_empty">エラーログはありません</string>
     <string name="qq_group_copy_button">QQグループ番号をコピー：%1$s</string>
@@ -30,6 +31,9 @@
     <string name="telegram_open_button">Telegram を開く</string>
     <string name="telegram_copy_button">リンクをコピー：%1$s</string>
     <string name="telegram_copied">Telegram リンクをコピーしました：%1$s</string>
+    <string name="discord_open_button">Discord を開く</string>
+    <string name="discord_copy_button">リンクをコピー：%1$s</string>
+    <string name="discord_copied">Discord リンクをコピーしました：%1$s</string>
     <string name="choose_a_file">アーカイブを選択</string>
     <string name="ok">OK</string>
     <string name="cancel">キャンセル</string>

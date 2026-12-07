@@ -24,6 +24,7 @@
     <string name="action_licenses">Open Source Licenses</string>
     <string name="action_qq_group">QQ Group</string>
     <string name="action_telegram">Telegram</string>
+    <string name="action_discord">Discord</string>
     <string name="action_error_log">Error Log</string>
     <string name="error_log_empty">No error logs yet</string>
     <string name="qq_group_copy_button">Copy QQ Group: %1$s</string>
@@ -31,6 +32,9 @@
     <string name="telegram_open_button">Open Telegram</string>
     <string name="telegram_copy_button">Copy Link: %1$s</string>
     <string name="telegram_copied">Copied Telegram link: %1$s</string>
+    <string name="discord_open_button">Open Discord</string>
+    <string name="discord_copy_button">Copy Link: %1$s</string>
+    <string name="discord_copied">Copied Discord link: %1$s</string>
     <string name="choose_a_file">Select Archive</string>
     <string name="ok">OK</string>
     <string name="cancel">Cancel</string>
