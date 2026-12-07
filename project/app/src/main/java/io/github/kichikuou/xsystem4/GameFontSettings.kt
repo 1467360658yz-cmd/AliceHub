@@ -27,6 +27,14 @@ object GameFontSettings {
     /** Key used to store one game's selection: the game directory name. */
     fun gameKey(gameDir: File?): String? = gameDir?.name?.takeIf { it.isNotBlank() }
 
+    /**
+     * Collision-free per-installation font key: managed games keep `gameDir.name`, while
+     * externally linked games use their stable persisted installation key so two linked titles
+     * in same-named folders (e.g. `TitleA/game` and `TitleB/game`) do not overwrite each other.
+     */
+    fun gameKey(context: Context, gameDir: File?): String? =
+        gameDir?.let { LinkedGameStorage.resolveSaveDirBaseName(context, it).takeIf { k -> k.isNotBlank() } }
+
     /** Non-empty marker persisted for the running `:game` process so relaunch detection distinguishes default from absent. */
     fun runningMarkerValue(fontPath: String?): String =
         fontPath?.trim()?.takeIf { it.isNotEmpty() } ?: "default"
@@ -116,7 +124,7 @@ object GameFontSettings {
 
     /** Absolute path of the selected font file for a game directory, if any. */
     fun resolveFontPath(context: Context, gameDir: File?): String? =
-        resolveFont(context, gameKey(gameDir))?.absolutePath
+        resolveFont(context, gameKey(context, gameDir))?.absolutePath
 
     /**
      * Copies the font picked through the storage access framework into the library.

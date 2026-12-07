@@ -628,7 +628,10 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
     }
 
     private fun currentInstallDirName(target: SaveTarget = currentTarget): String =
-        target.externalGameDir?.name ?: target.dirName.removeSuffix(Item.DAISENGOKU_SAVE_DIR_SUFFIX)
+        target.dirName.removeSuffix(Item.DAISENGOKU_SAVE_DIR_SUFFIX)
+            .takeIf { it.isNotBlank() }
+            ?: target.externalGameDir?.name
+            ?: target.dirName
 
     private fun currentUiScaleGameKey(target: SaveTarget = currentTarget): String? =
         GameModifierBridge.normalizeUiScaleGameKey(currentInstallDirName(target))

@@ -125,11 +125,13 @@ object AppStorage {
     }
 
     fun privateGameNamesForInstall(context: Context, destination: File): Set<String> {
-        if (destination.canonicalFile != publicGamesRoot(context)?.canonicalFile) return emptySet()
-        return gameRoots(context).filter { it.canonicalFile != destination.canonicalFile }
+        val reserved = LinkedGameStorage.reservedSaveDirKeys(context).toMutableSet()
+        if (destination.canonicalFile != publicGamesRoot(context)?.canonicalFile) return reserved
+        gameRoots(context).filter { it.canonicalFile != destination.canonicalFile }
             .flatMap { it.list().orEmpty().asList() }
             .filterNot { it.startsWith(".") }
-            .mapTo(mutableSetOf()) { gameDirectoryKey(it) }
+            .mapTo(reserved) { gameDirectoryKey(it) }
+        return reserved
     }
 
     @JvmOverloads

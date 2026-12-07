@@ -61,6 +61,7 @@ class XSystem4Activity : SDLActivity() {
         const val EXTRA_BOOT_ENTRY = "BOOT_ENTRY"
         const val EXTRA_TEXT_ENCODING = "TEXT_ENCODING"
         const val EXTRA_GAME_FONT = "GAME_FONT"
+        const val EXTRA_INSTANCE_KEY = "INSTANCE_KEY"
 
         @JvmStatic
         fun resolveSystem4LaunchArg(gameRoot: String, bootEntry: String?): String =
@@ -155,6 +156,8 @@ class XSystem4Activity : SDLActivity() {
     private var launchedTextEncoding: String? = null
     @Volatile
     private var launchedGameFont: String? = null
+    @Volatile
+    private var launchedInstanceKey: String? = null
 
     // Polls the engine for the font load result after launch (the font is loaded lazily
     // on the first text render, so it can take a moment).
@@ -459,6 +462,9 @@ class XSystem4Activity : SDLActivity() {
         launchedGameFont = (intent?.getStringExtra(EXTRA_GAME_FONT)
             ?: savedInstanceState?.getString(EXTRA_GAME_FONT))
             ?.takeIf { it.isNotBlank() }
+        launchedInstanceKey = (intent?.getStringExtra(EXTRA_INSTANCE_KEY)
+            ?: savedInstanceState?.getString(EXTRA_INSTANCE_KEY))
+            ?.takeIf { it.isNotBlank() }
         GameCatalog.writeRunningGameRoot(this, root)
         if (!isLegacySystem3Game) {
             GameCatalog.writeRunningTextEncoding(this, textEncoding)
@@ -514,14 +520,15 @@ class XSystem4Activity : SDLActivity() {
         launchedBootEntry?.let { outState.putString(EXTRA_BOOT_ENTRY, it) }
         launchedTextEncoding?.let { outState.putString(EXTRA_TEXT_ENCODING, it) }
         launchedGameFont?.let { outState.putString(EXTRA_GAME_FONT, it) }
+        launchedInstanceKey?.let { outState.putString(EXTRA_INSTANCE_KEY, it) }
     }
 
     fun currentGamepadProfileKey(): String? =
-        GamepadBridge.normalizeGameProfileKey(currentGameRoot())
+        GamepadBridge.normalizeGameProfileKey(launchedInstanceKey ?: currentGameRoot())
 
     fun currentUiScaleGameKey(): String? =
         GameModifierBridge.normalizeUiScaleGameKey(
-            effectiveGameRootFile()?.name ?: effectiveSaveDirFile()?.name
+            launchedInstanceKey ?: effectiveGameRootFile()?.name ?: effectiveSaveDirFile()?.name
         )
 
     fun currentGameAccentColor(): Int {

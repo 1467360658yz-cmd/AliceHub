@@ -60,6 +60,7 @@ fun discoverSaveTargets(
 
     val found = LinkedHashMap<String, SaveTarget>()
     var resolvedPreferredDirName = preferredDirName
+    var exactPreferredMatched = false
     var scopedDefaultDirName: String? = null
     val gameList = GameList(activity)
     try {
@@ -68,7 +69,10 @@ fun discoverSaveTargets(
             val saveDir = item.savedir ?: Item.resolveSaveDir(activity, item.path)
             val saveKey = saveDir.name
             saveDir.mkdirs()
-            if (resolveInstallAlias && preferredDirName != null && item.path.name == preferredDirName) {
+            if (preferredDirName != null && saveKey == preferredDirName) {
+                resolvedPreferredDirName = saveKey
+                exactPreferredMatched = true
+            } else if (resolveInstallAlias && !exactPreferredMatched && preferredDirName != null && item.path.name == preferredDirName) {
                 resolvedPreferredDirName = saveKey
             }
             found[saveKey] = SaveTarget(

@@ -36,12 +36,14 @@ import android.widget.Toast
 private const val LAUNCHER_INSTALL_ARCHIVE_REQ = 31
 private const val LAUNCHER_INSTALL_DIR_REQ = 32
 private const val LAUNCHER_ONBOARDING_REQ = 34
+private const val LAUNCHER_LINK_DIR_REQ = 35
 private const val STATE_ONBOARDING_LAUNCHED = "STATE_ONBOARDING_LAUNCHED"
 private const val STATE_SEARCH_VISIBLE = "STATE_SEARCH_VISIBLE"
 private const val STATE_SEARCH_QUERY = "STATE_SEARCH_QUERY"
 private const val STATE_AVAILABLE_RELEASE = "STATE_AVAILABLE_RELEASE"
 private const val STATE_ACTIVE_FILTER = "STATE_ACTIVE_FILTER"
 private const val STATE_DEFAULT_HOME_FILTER = "STATE_DEFAULT_HOME_FILTER"
+private const val STATE_PENDING_LINK_PERMISSION = "STATE_PENDING_LINK_PERMISSION"
 
 private class GameSelectAdapter(
     private val activity: Activity,
@@ -587,6 +589,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
     private var initialState: Bundle? = null
     private var onboardingLaunched = false
     private var resumed = false
+    private var pendingLinkAfterStoragePermission = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -611,6 +614,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         renderFilterChips()
         renderUpdateBanner()
         onboardingLaunched = savedInstanceState?.getBoolean(STATE_ONBOARDING_LAUNCHED) == true
+        pendingLinkAfterStoragePermission = savedInstanceState?.getBoolean(STATE_PENDING_LINK_PERMISSION) == true
     }
 
     private fun bindFilterChipViews() {
@@ -725,8 +729,14 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         }
         listView.setOnItemClickListener { _, _, pos, _ ->
             val entry = adapter.getGameEntry(pos) ?: return@setOnItemClickListener
+            val explicitPath = if (!GameCatalog.isBuiltInGameId(entry.descriptor.id)) {
+                entry.primaryItem?.path?.path
+            } else {
+                null
+            }
             openGameHub(
                 gameId = entry.descriptor.id,
+                gamePath = explicitPath,
                 restoreInstallDialog = gameList.isInstallingForGame(entry.descriptor.id)
             )
         }
@@ -775,6 +785,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         outState.putString(STATE_AVAILABLE_RELEASE, availableRelease)
         outState.putString(STATE_ACTIVE_FILTER, activeFilter.key)
         outState.putString(STATE_DEFAULT_HOME_FILTER, lastAppliedDefaultHomeFilter.key)
+        outState.putBoolean(STATE_PENDING_LINK_PERMISSION, pendingLinkAfterStoragePermission)
         if (::searchBarContainer.isInitialized) {
             outState.putBoolean(STATE_SEARCH_VISIBLE, searchBarContainer.visibility == View.VISIBLE)
             outState.putString(STATE_SEARCH_QUERY, searchInput.text?.toString().orEmpty())
@@ -888,6 +899,11 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == InstallForegroundService.REQ_POST_NOTIFICATIONS) {
             InstallForegroundService.flushLatestNotification(this)
+        } else if (requestCode == STORAGE_PERMISSION_REQUEST && pendingLinkAfterStoragePermission) {
+            pendingLinkAfterStoragePermission = false
+            if (AppStorage.hasPermission(this)) {
+                pendingPostResumeAction = { startDirectPathLinkFlow() }
+            }
         }
     }
 
@@ -896,6 +912,15 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         if (requestCode == LAUNCHER_ONBOARDING_REQ) {
             onboardingLaunched = false
             if (resultCode != RESULT_OK) finish()
+            return
+        }
+        if (requestCode == STORAGE_PERMISSION_REQUEST) {
+            if (pendingLinkAfterStoragePermission) {
+                pendingLinkAfterStoragePermission = false
+                if (AppStorage.hasPermission(this)) {
+                    pendingPostResumeAction = { startDirectPathLinkFlow() }
+                }
+            }
             return
         }
         if (resultCode != RESULT_OK) return
@@ -917,6 +942,39 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
                     renderInstallState(gameList.installState)
                 }
             }
+            LAUNCHER_LINK_DIR_REQ -> {
+                pendingPostResumeAction = {
+                    LinkedPathUi.handlePickedTreeUri(
+                        activity = this,
+                        uri = uri,
+                        onResolvedDir = { dir -> linkExternalDirectory(dir) }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startDirectPathLinkFlow() {
+        LinkedPathUi.showLinkPathChooser(
+            activity = this,
+            treePickerReqCode = LAUNCHER_LINK_DIR_REQ,
+            onPermissionRequested = { pendingLinkAfterStoragePermission = true },
+            onManualPathSelected = { dir -> linkExternalDirectory(dir) }
+        )
+    }
+
+    private fun linkExternalDirectory(dir: java.io.File) {
+        if (!::gameList.isInitialized) return
+        gameList.linkDirectoryAsync(dir = dir) { result ->
+            if (isFinishing || isDestroyed) return@linkDirectoryAsync
+            if (result.error == null) {
+                reloadEntries()
+            }
+            LinkedPathUi.showLinkResultFeedback(
+                activity = this,
+                result = result,
+                onPermissionRequested = { pendingLinkAfterStoragePermission = true }
+            )
         }
     }
 
@@ -929,7 +987,8 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
             activity = this,
             titleRes = R.string.action_import_other_game,
             archiveReqCode = LAUNCHER_INSTALL_ARCHIVE_REQ,
-            dirReqCode = LAUNCHER_INSTALL_DIR_REQ
+            dirReqCode = LAUNCHER_INSTALL_DIR_REQ,
+            onLinkDirectPath = { startDirectPathLinkFlow() }
         )
     }
 
@@ -1061,9 +1120,12 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         }
     }
 
-    private fun openGameHub(gameId: String, restoreInstallDialog: Boolean = false) {
+    private fun openGameHub(gameId: String, gamePath: String? = null, restoreInstallDialog: Boolean = false) {
         val intent = Intent(this, GameHubActivity::class.java)
             .putExtra(GameHubActivity.EXTRA_GAME_ID, gameId)
+        if (!gamePath.isNullOrBlank()) {
+            intent.putExtra(GameHubActivity.EXTRA_GAME_PATH, gamePath)
+        }
         if (restoreInstallDialog) {
             intent.putExtra(InstallForegroundService.EXTRA_RESTORE_INSTALL_DIALOG, true)
         }

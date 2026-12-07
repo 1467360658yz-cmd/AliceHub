@@ -473,7 +473,8 @@ object UncensoredPatchManager {
         gameDir: File,
         gameId: String,
         manifest: UncensoredPatchManifest,
-        maxConcurrency: Int = AppSettings.DEFAULT_DOWNLOAD_CONCURRENCY
+        maxConcurrency: Int = AppSettings.DEFAULT_DOWNLOAD_CONCURRENCY,
+        cacheParent: File? = null
     ): Boolean {
         synchronized(lock) {
             if (activeJob?.isActive == true) return false
@@ -502,7 +503,7 @@ object UncensoredPatchManager {
                     }
                     checkCancelled()
                     val idPrefix = manifest.sha256.take(16)
-                    val cacheDir = File(gameDir.parentFile ?: gameDir, CACHE_DIR_NAME)
+                    val cacheDir = File(cacheParent ?: gameDir.parentFile ?: gameDir, CACHE_DIR_NAME)
                     if (!cacheDir.isDirectory && !cacheDir.mkdirs()) {
                         throw IOException("Failed to create uncensored cache directory")
                     }

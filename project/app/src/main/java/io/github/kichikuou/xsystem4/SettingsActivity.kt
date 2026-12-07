@@ -61,6 +61,8 @@ class SettingsActivity : ThemedActivity() {
         const val TELEGRAM_HANDLE = "@alicehub_xyz"
         const val DISCORD_URL = "https://discord.gg/YfSPQUaAZB"
         const val DISCORD_INVITE = "discord.gg/YfSPQUaAZB"
+        const val SETTINGS_LINK_DIR_REQ = 41
+        private const val STATE_PENDING_LINK_PERMISSION = "STATE_PENDING_LINK_PERMISSION"
     }
 
     private data class CacheScanResult(
@@ -74,6 +76,7 @@ class SettingsActivity : ThemedActivity() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var clearingCache: Boolean = false
+    private var pendingLinkAfterStoragePermission: Boolean = false
     private val trackedDialogs = mutableListOf<Dialog>()
 
     private fun <T : Dialog> trackDialog(dlg: T, applyCustomTheme: Boolean = true): T {
@@ -99,6 +102,7 @@ class SettingsActivity : ThemedActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingLinkAfterStoragePermission = savedInstanceState?.getBoolean(STATE_PENDING_LINK_PERMISSION) == true
         setContentView(R.layout.activity_settings)
         actionBar?.setDisplayHomeAsUpEnabled(true)
 
@@ -133,6 +137,8 @@ class SettingsActivity : ThemedActivity() {
         findViewById<ImageView>(R.id.icon_settings_clear_cache)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_clear_cache, accent))
         findViewById<ImageView>(R.id.icon_settings_storage)
+            .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_folder_open, accent))
+        findViewById<ImageView>(R.id.icon_settings_linked_paths)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_folder_open, accent))
 
         UiKit.tintSwitch(findViewById(R.id.switch_online_install), accent)
@@ -206,6 +212,9 @@ class SettingsActivity : ThemedActivity() {
         findViewById<View>(R.id.row_settings_storage).setOnClickListener {
             showStorageLocationDialog()
         }
+        findViewById<View>(R.id.row_settings_linked_paths).setOnClickListener {
+            showLinkedPathsManagerDialog()
+        }
         btnQqGroup.setOnClickListener {
             showQqGroupDialog()
         }
@@ -228,6 +237,11 @@ class SettingsActivity : ThemedActivity() {
         refreshSettingsUi()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_PENDING_LINK_PERMISSION, pendingLinkAfterStoragePermission)
+    }
+
     override fun onResume() {
         super.onResume()
         refreshSettingsUi()
@@ -239,12 +253,136 @@ class SettingsActivity : ThemedActivity() {
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(code, permissions, grantResults)
-        if (code == STORAGE_PERMISSION_REQUEST) applyStoragePermission()
+        if (code == STORAGE_PERMISSION_REQUEST) {
+            if (pendingLinkAfterStoragePermission) {
+                pendingLinkAfterStoragePermission = false
+                refreshStorageLabel()
+                if (AppStorage.hasPermission(this)) {
+                    startDirectPathLinkFlow()
+                }
+            } else {
+                applyStoragePermission()
+            }
+        }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == STORAGE_PERMISSION_REQUEST) applyStoragePermission()
+        if (requestCode == STORAGE_PERMISSION_REQUEST) {
+            if (pendingLinkAfterStoragePermission) {
+                pendingLinkAfterStoragePermission = false
+                refreshStorageLabel()
+                if (AppStorage.hasPermission(this)) {
+                    startDirectPathLinkFlow()
+                }
+            } else {
+                applyStoragePermission()
+            }
+            return
+        }
+        if (requestCode == SETTINGS_LINK_DIR_REQ && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            LinkedPathUi.handlePickedTreeUri(
+                activity = this,
+                uri = uri,
+                onResolvedDir = { dir -> linkExternalDirectory(dir) },
+                onTrackDialog = { trackDialog(it) }
+            )
+        }
+    }
+
+    private fun refreshLinkedPathsLabel() {
+        val count = LinkedGameStorage.getEntries(this).size
+        findViewById<TextView>(R.id.value_settings_linked_paths)?.text = if (count == 0) {
+            getString(R.string.settings_linked_paths_none)
+        } else {
+            getString(R.string.settings_linked_paths_count, count)
+        }
+    }
+
+    private fun startDirectPathLinkFlow() {
+        LinkedPathUi.showLinkPathChooser(
+            activity = this,
+            treePickerReqCode = SETTINGS_LINK_DIR_REQ,
+            onPermissionRequested = { pendingLinkAfterStoragePermission = true },
+            onManualPathSelected = { dir -> linkExternalDirectory(dir) },
+            onTrackDialog = { trackDialog(it) }
+        )
+    }
+
+    private fun linkExternalDirectory(dir: File) {
+        val gameList = LauncherActivity.obtainGameList(this, refresh = false)
+        gameList.linkDirectoryAsync(dir = dir) { result ->
+            if (isFinishing || isDestroyed) return@linkDirectoryAsync
+            refreshLinkedPathsLabel()
+            LinkedPathUi.showLinkResultFeedback(
+                activity = this,
+                result = result,
+                onPermissionRequested = { pendingLinkAfterStoragePermission = true },
+                onTrackDialog = { trackDialog(it) }
+            )
+        }
+    }
+
+    private fun showLinkedPathsManagerDialog() {
+        val entries = LinkedGameStorage.getEntries(this)
+        if (entries.isEmpty()) {
+            trackDialog(
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.settings_linked_paths)
+                    .setMessage(R.string.linked_paths_manager_empty)
+                    .setPositiveButton(R.string.linked_paths_add_btn) { _, _ ->
+                        startDirectPathLinkFlow()
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+            )
+            return
+        }
+
+        val labels = Array(entries.size) { idx ->
+            val e = entries[idx]
+            val typeTag = getString(
+                if (e.type == LinkedEntryType.LIBRARY) R.string.linked_path_type_library
+                else R.string.linked_path_type_game
+            )
+            val mounted = File(e.path).isDirectory
+            val prefix = if (mounted) {
+                "[$typeTag]"
+            } else {
+                "[$typeTag · ${getString(R.string.linked_path_unmounted)}]"
+            }
+            "$prefix ${e.path}"
+        }
+        trackDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.settings_linked_paths)
+                .setItems(labels) { _, which ->
+                    val target = entries.getOrNull(which) ?: return@setItems
+                    confirmRemoveLinkedPathEntry(target)
+                }
+                .setPositiveButton(R.string.linked_paths_add_btn) { _, _ ->
+                    startDirectPathLinkFlow()
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        )
+    }
+
+    private fun confirmRemoveLinkedPathEntry(entry: LinkedPathEntry) {
+        trackDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.linked_path_remove_confirm_title)
+                .setMessage(getString(R.string.linked_path_remove_confirm_msg, entry.path))
+                .setPositiveButton(R.string.ok) { _, _ ->
+                    LauncherActivity.obtainGameList(this, refresh = false)
+                        .removeLinkedEntry(entry.path, entry.type)
+                    refreshLinkedPathsLabel()
+                    Toast.makeText(this, R.string.unlink_game_done_toast, Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        )
     }
 
     private fun applyStoragePermission() {
@@ -336,6 +474,7 @@ class SettingsActivity : ThemedActivity() {
         findViewById<Switch>(R.id.switch_online_install).isChecked =
             AppSettings.isOnlineInstallEnabled(this)
         refreshStorageLabel()
+        refreshLinkedPathsLabel()
         findViewById<Switch>(R.id.switch_updates).isChecked = AppSettings.isUpdateCheckEnabled(this)
         refreshUpdateNowLabel()
         val concurrencyLabel = downloadConcurrencyLabel(AppSettings.getDownloadConcurrency(this))
@@ -522,7 +661,12 @@ class SettingsActivity : ThemedActivity() {
         return OnlineInstaller.formatSize(bytes).ifEmpty { "0 B" }
     }
 
-    private fun collectCacheRootChildren(cacheRoot: File?, nowMs: Long, out: MutableSet<File>) {
+    private fun collectCacheRootChildren(
+        cacheRoot: File?,
+        nowMs: Long,
+        routineOut: MutableSet<File>,
+        resumableOut: MutableSet<File>
+    ) {
         val children = cacheRoot?.listFiles() ?: return
         for (child in children) {
             if (child.isDirectory && child.name == "shared_reports") {
@@ -530,11 +674,17 @@ class SettingsActivity : ThemedActivity() {
                 for (rep in reports) {
                     val modified = rep.lastModified()
                     if (modified <= 0L || nowMs - modified >= RECENT_SHARED_REPORT_PROTECT_MS) {
-                        out.add(rep)
+                        routineOut.add(rep)
                     }
                 }
+            } else if (child.isDirectory && child.name == UncensoredPatchManager.CACHE_DIR_NAME) {
+                if (computeFileTreeBytes(child) > 0L) {
+                    resumableOut.add(child)
+                } else {
+                    routineOut.add(child)
+                }
             } else {
-                out.add(child)
+                routineOut.add(child)
             }
         }
     }
@@ -544,9 +694,9 @@ class SettingsActivity : ThemedActivity() {
         val routine = LinkedHashSet<File>()
         val resumable = LinkedHashSet<File>()
 
-        collectCacheRootChildren(context.cacheDir, nowMs, routine)
+        collectCacheRootChildren(context.cacheDir, nowMs, routine, resumable)
         context.externalCacheDirs?.filterNotNull()?.forEach { dir ->
-            collectCacheRootChildren(dir, nowMs, routine)
+            collectCacheRootChildren(dir, nowMs, routine, resumable)
         }
         context.filesDir.listFiles()?.filter { f ->
             f.name.startsWith(SAVE_IMPORT_TMP_PREFIX) &&
