@@ -8,6 +8,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static bool stop(OnlineTransfer *transfer)
@@ -227,6 +228,7 @@ typedef struct {
     FILE *output;
     uint64_t offset, present, received;
     long status;
+    CURLcode result;
     bool rejected, malformed, encoding, storage_error;
     char previous_tag[ONLINE_ETAG_SIZE], tag[ONLINE_ETAG_SIZE], range[96], length[32];
 } Payload;
@@ -317,8 +319,56 @@ static size_t payload_body(char *body, size_t size, size_t count, void *data)
     return written;
 }
 
+#define ONLINE_FETCH_ATTEMPTS 5
+
+static bool transient_failure(const Payload *p)
+{
+    if (p->storage_error)
+        return false;
+    if (p->status >= 300)
+        return p->status == 408 || p->status == 425 || p->status == 429 || p->status >= 500;
+    if (p->rejected || p->result == CURLE_OK)
+        return false;
+    switch (p->result) {
+    case CURLE_COULDNT_RESOLVE_HOST:
+    case CURLE_COULDNT_CONNECT:
+    case CURLE_PARTIAL_FILE:
+    case CURLE_OPERATION_TIMEDOUT:
+    case CURLE_GOT_NOTHING:
+    case CURLE_SEND_ERROR:
+    case CURLE_RECV_ERROR:
+    case CURLE_SSL_CONNECT_ERROR:
+#if LIBCURL_VERSION_NUM >= 0x072600
+    case CURLE_HTTP2:
+#endif
+#if LIBCURL_VERSION_NUM >= 0x073100
+    case CURLE_HTTP2_STREAM:
+#endif
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool wait_before_retry(OnlineTransfer *transfer, unsigned attempt)
+{
+    unsigned wait = attempt < 4 ? 500u << (attempt - 1) : 4000;
+    while (wait && !stop(transfer)) {
+        unsigned slice = wait > 100 ? 100 : wait;
+#ifdef __SWITCH__
+        svcSleepThread((s64)slice * 1000000);
+#else
+        struct timespec ts = {0, (long)slice * 1000000L};
+        nanosleep(&ts, NULL);
+#endif
+        wait -= slice;
+    }
+    return !stop(transfer);
+}
+
 static bool fetch_payload(Payload *p)
 {
+    p->transfer->error[0] = 0;
     CURL *curl = connect_to(p->url, p->transfer);
     if (!curl)
         return false;
@@ -342,6 +392,9 @@ static bool fetch_payload(Payload *p)
     CURLcode result = curl_easy_perform(curl);
     long status = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+    p->result = result;
+    if (!p->status)
+        p->status = status;
     if (p->output) {
         if (fflush(p->output) || fsync(fileno(p->output)))
             p->storage_error = true;
@@ -369,19 +422,38 @@ bool online_fetch_file(const char *id, const OnlineEntry *entry, const char *cac
     char meta[HUB_PATH_SIZE], url[ONLINE_URL_SIZE];
     if (!cache_paths(cache, entry, path, meta) || !online_payload_url(id, entry->key, url))
         return false;
-    uint64_t offset = present_bytes(path, entry->size);
-    if (offset == entry->size && online_verified_file(path, entry, transfer))
-        return true;
-    if (stop(transfer))
-        return false;
-    Payload p = {.entry = entry, .path = path, .meta = meta, .url = url, .transfer = transfer};
-    if (offset && offset < entry->size && read_resume(meta, url, entry, p.previous_tag))
-        p.offset = offset;
-    if (!fetch_payload(&p)) {
-        if (!p.offset || stop(transfer) || (p.status != 416 && !(p.status == 206 && p.rejected)))
+    uint64_t received = 0;
+    for (unsigned attempt = 1;; ++attempt) {
+        uint64_t offset = present_bytes(path, entry->size);
+        if (offset == entry->size && online_verified_file(path, entry, transfer)) {
+            transfer->error[0] = 0;
+            return true;
+        }
+        if (stop(transfer))
             return false;
-        p = (Payload){.entry = entry, .path = path, .meta = meta, .url = url, .transfer = transfer};
-        if (!fetch_payload(&p))
+        Payload p = {
+            .entry = entry, .path = path, .meta = meta, .url = url,
+            .transfer = transfer, .received = received
+        };
+        if (offset && offset < entry->size && read_resume(meta, url, entry, p.previous_tag))
+            p.offset = offset;
+        if (fetch_payload(&p))
+            break;
+        received = p.received;
+        if (stop(transfer))
+            return false;
+        bool resume_rejected = p.offset && (p.status == 416 || (p.status == 206 && p.rejected));
+        if (!resume_rejected && !transient_failure(&p))
+            return false;
+        if (attempt >= ONLINE_FETCH_ATTEMPTS)
+            return false;
+        if (resume_rejected) {
+            /* Server rejected the resume point; drop it and fetch the file again. */
+            unlink(path);
+            unlink(meta);
+            continue;
+        }
+        if (!wait_before_retry(transfer, attempt))
             return false;
     }
     if (online_verified_file(path, entry, transfer))
@@ -401,9 +473,15 @@ bool online_fetch_verified_to(const char *id, const OnlineEntry *entry, const ch
     if (!entry->size || entry->size > ONLINE_FILE_LIMIT ||
         !online_payload_url(id, entry->key, url) || stop(transfer))
         return false;
-    Payload p = {.entry = entry, .path = path, .url = url, .transfer = transfer};
-    if (!fetch_payload(&p))
-        return false;
+    for (unsigned attempt = 1;; ++attempt) {
+        Payload p = {.entry = entry, .path = path, .url = url, .transfer = transfer};
+        if (fetch_payload(&p))
+            break;
+        if (stop(transfer) || !transient_failure(&p) || attempt >= ONLINE_FETCH_ATTEMPTS)
+            return false;
+        if (!wait_before_retry(transfer, attempt))
+            return false;
+    }
     if (online_verified_file(path, entry, transfer))
         return true;
     if (!stop(transfer))
