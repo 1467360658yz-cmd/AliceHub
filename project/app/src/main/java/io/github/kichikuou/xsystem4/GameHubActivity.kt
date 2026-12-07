@@ -141,6 +141,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         findViewById<View>(R.id.btn_hub_mod_manager).setOnClickListener { openModManager() }
         findViewById<View>(R.id.btn_hub_uncensored_patch).setOnClickListener { openUncensoredPatchDialog() }
         findViewById<View>(R.id.btn_hub_save_manager).setOnClickListener { openSaveManager() }
+        findViewById<View>(R.id.btn_hub_font_settings).setOnClickListener { openFontSettings() }
         findViewById<View>(R.id.btn_hub_game_modifier).setOnClickListener { openGameModifier() }
         findViewById<View>(R.id.btn_hub_gamepad_settings).setOnClickListener { openGamepadSettings() }
         findViewById<View>(R.id.btn_hub_touch_guide).setOnClickListener {
@@ -553,9 +554,12 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         UiKit.styleActionRow(uncBtn, R.drawable.ic_extension, rowAccent)
         val modBtn = findViewById<Button>(R.id.btn_hub_game_modifier)
         val padBtn = findViewById<Button>(R.id.btn_hub_gamepad_settings)
+        val fontBtn = findViewById<Button>(R.id.btn_hub_font_settings)
         modBtn.visibility = if (isLegacySystem3) View.GONE else View.VISIBLE
         padBtn.visibility = if (isLegacySystem3) View.GONE else View.VISIBLE
+        fontBtn.visibility = if (isLegacySystem3) View.GONE else View.VISIBLE
         UiKit.styleActionRow(findViewById(R.id.btn_hub_save_manager), R.drawable.ic_save, rowAccent)
+        UiKit.styleActionRow(fontBtn, R.drawable.ic_font, rowAccent)
         UiKit.styleActionRow(modBtn, R.drawable.ic_tune, rowAccent)
         UiKit.styleActionRow(padBtn, R.drawable.ic_gamepad, rowAccent)
         UiKit.styleActionRow(findViewById(R.id.btn_hub_touch_guide), R.drawable.ic_touch_guide, rowAccent)
@@ -1297,6 +1301,17 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         val intent = Intent(this, SaveManagerActivity::class.java)
             .putExtra(SaveManagerActivity.EXTRA_DIR_NAME, targetDirName)
             .putExtra(SaveManagerActivity.EXTRA_GAME_ID, descriptor.id)
+        startActivity(intent)
+    }
+
+    private fun openFontSettings() {
+        val targetDirName = selectedItem?.path?.name ?: descriptor.defaultDirName
+        val displayTitle = findViewById<TextView>(R.id.hub_title).text?.toString()?.takeIf { it.isNotBlank() }
+            ?: descriptor.title
+        val intent = Intent(this, FontSettingsActivity::class.java)
+            .putExtra(FontSettingsActivity.EXTRA_GAME_KEY, targetDirName)
+            .putExtra(FontSettingsActivity.EXTRA_GAME_ID, descriptor.id)
+            .putExtra(FontSettingsActivity.EXTRA_GAME_TITLE, displayTitle)
         startActivity(intent)
     }
 

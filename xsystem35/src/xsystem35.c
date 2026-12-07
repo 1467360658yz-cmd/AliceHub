@@ -345,10 +345,12 @@ static void sys35_ParseOption(int *argc, char **argv) {
 		} else if (0 == strcmp(argv[i], "-ttfont_gothic")) {
 			if (argv[i + 1] != NULL) {
 				fontname_tt[FONT_GOTHIC] = argv[i + 1];
+				font_note_user_font(FONT_GOTHIC, argv[i + 1]);
 			}
 		} else if (0 == strcmp(argv[i], "-ttfont_mincho")) {
 			if (argv[i + 1] != NULL) {
 				fontname_tt[FONT_MINCHO] = argv[i + 1];
+				font_note_user_font(FONT_MINCHO, argv[i + 1]);
 			}
 		} else if (0 == strcmp(argv[i], "-noimagecursor")) {
 			nact->ags.noimagecursor = true;

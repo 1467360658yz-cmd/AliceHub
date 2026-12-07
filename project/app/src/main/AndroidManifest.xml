@@ -132,6 +132,12 @@
             android:exported="false">
         </activity>
 
+        <activity android:name="io.github.kichikuou.xsystem4.FontSettingsActivity"
+            android:label="@string/action_font_settings"
+            android:parentActivityName="io.github.kichikuou.xsystem4.GameHubActivity"
+            android:exported="false">
+        </activity>
+
         <activity android:name="io.github.kichikuou.xsystem4.GameModifierActivity"
             android:label="@string/action_game_modifier"
             android:parentActivityName="io.github.kichikuou.xsystem4.GameHubActivity"

@@ -41,7 +41,7 @@
 struct font_ft {
 	struct font super;
 	FT_Face font;
-#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX) || defined(__SWITCH__)
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX) || defined(__SWITCH__) || defined(__ANDROID__)
 	struct font_ft *fallback;
 #endif
 	unsigned current_size;
@@ -171,7 +171,7 @@ static void ft_font_set_size(struct font_ft *font, unsigned size)
 
 static struct font_ft *ft_font_for_char(struct font_ft *font, uint32_t code)
 {
-#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX) || defined(__SWITCH__)
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX) || defined(__SWITCH__) || defined(__ANDROID__)
 	if (font->fallback && !FT_Get_Char_Index(font->font, code)
 			&& FT_Get_Char_Index(font->fallback->font, code))
 		return font->fallback;
@@ -189,7 +189,7 @@ static bool ft_font_get_glyph(struct font_size *size, struct glyph *glyph, uint3
 	struct font_ft *font = ft_font_for_char(primary, code);
 	ft_font_set_size(font, size->size);
 	FT_Error err = FT_Load_Char(font->font, code, FT_LOAD_RENDER);
-#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX) || defined(__SWITCH__)
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX) || defined(__SWITCH__) || defined(__ANDROID__)
 	if (err && primary->fallback && font != primary->fallback
 			&& FT_Get_Char_Index(primary->fallback->font, code)) {
 		font = primary->fallback;
@@ -280,7 +280,7 @@ static float ft_font_size_char_kerning(struct font_size *size, uint32_t code,
 
 	FT_Fixed advance = 0;
 	FT_Error err = FT_Get_Advance(font->font, index, FT_LOAD_DEFAULT, &advance);
-#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX) || defined(__SWITCH__)
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX) || defined(__SWITCH__) || defined(__ANDROID__)
 	if (err && primary->fallback && font != primary->fallback) {
 		FT_UInt fb_index = FT_Get_Char_Index(primary->fallback->font, code);
 		if (fb_index) {
@@ -414,7 +414,7 @@ static bool select_named_ttc_face(const char *path, const char *ps_name, FT_Face
 }
 #endif
 
-#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX) || defined(__SWITCH__)
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX) || defined(__SWITCH__) || defined(__ANDROID__)
 void ft_font_set_fallback(struct font *font, struct font *fallback)
 {
 	((struct font_ft*)font)->fallback = (struct font_ft*)fallback;

@@ -24,6 +24,7 @@
 
 #include "sdl_compat.h"
 #include "cJSON.h"
+#include "font.h"
 #include "gfx.h"
 #include "input.h"
 #include "msgskip.h"
@@ -1305,6 +1306,15 @@ Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSaveFileHasXSystem4On
 	JNIEnv *env, jclass clazz, jstring jsrcPath) {
 	(void)env; (void)clazz; (void)jsrcPath;
 	return JNI_FALSE;
+}
+
+// Font status for the Android font settings. Matches xsystem4/src/text.c.
+// 0 = no custom font requested, 1 = loading, 2 = loaded, 3 = failed (fallback).
+JNIEXPORT jint JNICALL
+Java_io_github_kichikuou_xsystem4_FontStatusBridge_nativeGetFontStatus(
+	JNIEnv *env, jclass clazz) {
+	(void)env; (void)clazz;
+	return (jint)font_user_font_status();
 }
 
 #endif // __ANDROID__

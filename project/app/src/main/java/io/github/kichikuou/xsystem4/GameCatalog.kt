@@ -1504,6 +1504,7 @@ object GameCatalog {
     private const val RUNNING_GAME_FILE = ".running_game_root"
     private const val RUNNING_LAUNCH_TARGET_FILE = ".running_launch_target"
     private const val RUNNING_TEXT_ENCODING_FILE = ".running_text_encoding"
+    private const val RUNNING_GAME_FONT_FILE = ".running_game_font"
     private val RANCE01_CN_ALIAS_REGEX = Regex("(?<![0-9０-９])兰斯0?1(?![0-9０-９])")
     private val RANCE02_CN_ALIAS_REGEX = Regex("(?<![0-9０-９])兰斯0?2(?![0-9０-９])")
     private val RANCE03_CN_ALIAS_REGEX = Regex("(?<![0-9０-９])兰斯0?3(?![0-9０-９])")
@@ -11703,6 +11704,14 @@ object GameCatalog {
         }
     }
 
+    fun writeRunningGameFont(context: Context, fontPath: String?) {
+        try {
+            File(context.filesDir, RUNNING_GAME_FONT_FILE)
+                .writeText(GameFontSettings.runningMarkerValue(fontPath), Charsets.UTF_8)
+        } catch (_: Throwable) {
+        }
+    }
+
     fun clearRunningGameRoot(context: Context) {
         try {
             File(context.filesDir, RUNNING_GAME_FILE).delete()
@@ -11714,6 +11723,10 @@ object GameCatalog {
         }
         try {
             File(context.filesDir, RUNNING_TEXT_ENCODING_FILE).delete()
+        } catch (_: Throwable) {
+        }
+        try {
+            File(context.filesDir, RUNNING_GAME_FONT_FILE).delete()
         } catch (_: Throwable) {
         }
     }
@@ -11738,6 +11751,19 @@ object GameCatalog {
         }
         return try {
             val f = File(context.filesDir, RUNNING_TEXT_ENCODING_FILE)
+            if (f.isFile) f.readText(Charsets.UTF_8).trim().takeIf { it.isNotEmpty() } else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun getRunningGameFont(context: Context): String? {
+        if (!isGameProcessRunning(context)) {
+            clearRunningGameRoot(context)
+            return null
+        }
+        return try {
+            val f = File(context.filesDir, RUNNING_GAME_FONT_FILE)
             if (f.isFile) f.readText(Charsets.UTF_8).trim().takeIf { it.isNotEmpty() } else null
         } catch (_: Throwable) {
             null
@@ -11825,16 +11851,21 @@ object GameCatalog {
         val launchTarget = System4BootEntry.resolveLaunchTarget(item.path, selectedBootEntry)
         val effectiveBootEntry = selectedBootEntry.takeIf { it.isNotBlank() && it in System4BootEntry.listEntries(item.path) }.orEmpty()
         val selectedEncoding = if (isLegacySys3) GameTextEncoding.AUTO else GameTextEncoding.get(activity, item.path)
+        // Resolve the font in the UI process: the engine runs in ":game" and reads the
+        // selection from this intent instead of the shared preferences.
+        val selectedFont = if (isLegacySys3) null else GameFontSettings.resolveFontPath(activity, item.path)
         val saveDir = Item.resolveSaveDirForTarget(activity, item.path, launchTarget).also { it.mkdirs() }
         val targetRoot = item.path.path
         val running = isGameProcessRunning(activity)
         val runningRoot = if (running) getRunningGameRoot(activity) else null
         val runningTarget = if (running) getRunningLaunchTarget(activity) else null
         val runningEncoding = if (running) getRunningTextEncoding(activity) else null
+        val runningFont = if (running) getRunningGameFont(activity) else null
         val targetMismatch = runningRoot != null && (
             runningRoot != targetRoot ||
                 (!isSystem3xGameDir(item.path) && !isLegacySys3 && runningTarget != null && runningTarget != launchTarget.path) ||
-                (!isLegacySys3 && runningEncoding != null && runningEncoding != GameTextEncoding.runningMarkerValue(selectedEncoding))
+                (!isLegacySys3 && runningEncoding != null && runningEncoding != GameTextEncoding.runningMarkerValue(selectedEncoding)) ||
+                (!isLegacySys3 && runningFont != null && runningFont != GameFontSettings.runningMarkerValue(selectedFont))
             )
 
         if (running && targetMismatch) {
@@ -11847,7 +11878,7 @@ object GameCatalog {
                     waitForGameProcessExit(
                         activity = activity,
                         onExited = {
-                            startXSystem4Activity(activity, targetRoot, saveDir.path, effectiveBootEntry, selectedEncoding)
+                            startXSystem4Activity(activity, targetRoot, saveDir.path, effectiveBootEntry, selectedEncoding, selectedFont)
                         }
                     )
                 }
@@ -11861,13 +11892,13 @@ object GameCatalog {
             waitForGameProcessExit(
                 activity = activity,
                 onExited = {
-                    startXSystem4Activity(activity, targetRoot, saveDir.path, effectiveBootEntry, selectedEncoding)
+                    startXSystem4Activity(activity, targetRoot, saveDir.path, effectiveBootEntry, selectedEncoding, selectedFont)
                 }
             )
             return
         }
 
-        startXSystem4Activity(activity, targetRoot, saveDir.path, effectiveBootEntry, selectedEncoding)
+        startXSystem4Activity(activity, targetRoot, saveDir.path, effectiveBootEntry, selectedEncoding, selectedFont)
     }
 
     fun killRunningGameProcess(context: Context) {
@@ -11927,7 +11958,8 @@ object GameCatalog {
         gameRoot: String,
         saveDir: String,
         bootEntry: String = "",
-        textEncoding: String = GameTextEncoding.AUTO
+        textEncoding: String = GameTextEncoding.AUTO,
+        gameFont: String? = null
     ) {
         val normalizedEncoding = GameTextEncoding.normalize(textEncoding)
         val i = Intent().apply {
@@ -11941,6 +11973,8 @@ object GameCatalog {
             if (normalizedEncoding.isNotEmpty()) {
                 putExtra(XSystem4Activity.EXTRA_TEXT_ENCODING, normalizedEncoding)
             }
+            // Always present so a running game can tell "default font" from "no change".
+            putExtra(XSystem4Activity.EXTRA_GAME_FONT, gameFont.orEmpty())
         }
         context.startActivity(i)
     }

@@ -50,6 +50,10 @@ typedef struct {
 extern void font_init(void);
 extern void font_fini(void);
 extern void font_set_name_and_index(FontType type, const char *name, int index);
+// Records the font passed via -ttfont_gothic/-ttfont_mincho so the Android UI can
+// report whether it was actually loaded (0=none, 1=loading, 2=loaded, 3=fallback).
+extern void font_note_user_font(FontType type, const char *path);
+extern int font_user_font_status(void);
 extern void font_set_encoding(CharacterEncoding encoding);
 extern void font_clear_cache(void);
 extern void font_set_antialias(bool enable);

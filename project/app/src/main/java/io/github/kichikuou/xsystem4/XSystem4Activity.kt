@@ -52,16 +52,39 @@ import kotlin.math.abs
 // Intent for this activity must have the following extras:
 // - EXTRA_GAME_ROOT (string): A path to the game installation.
 // - EXTRA_SAVE_DIR (string): A path to a directory where save files are stored.
+// Optional extras: EXTRA_BOOT_ENTRY, EXTRA_TEXT_ENCODING and EXTRA_GAME_FONT (path of the
+// font file picked in the game's font settings; empty means the engine default font).
 class XSystem4Activity : SDLActivity() {
     companion object {
         const val EXTRA_GAME_ROOT = "GAME_ROOT"
         const val EXTRA_SAVE_DIR = "SAVE_DIR"
         const val EXTRA_BOOT_ENTRY = "BOOT_ENTRY"
         const val EXTRA_TEXT_ENCODING = "TEXT_ENCODING"
+        const val EXTRA_GAME_FONT = "GAME_FONT"
 
         @JvmStatic
         fun resolveSystem4LaunchArg(gameRoot: String, bootEntry: String?): String =
             System4BootEntry.resolveLaunchTarget(java.io.File(gameRoot), bootEntry).path
+
+        /**
+         * Appends the per-game font override to the engine command line. Both faces are
+         * pointed at the same file so all text rendered by the engine uses the picked font.
+         */
+        @JvmStatic
+        fun appendGameFontArgs(args: MutableList<String>, fontPath: String?, system35: Boolean) {
+            if (fontPath.isNullOrBlank()) return
+            if (system35) {
+                args.add("-ttfont_gothic")
+                args.add(fontPath)
+                args.add("-ttfont_mincho")
+                args.add(fontPath)
+            } else {
+                args.add("--font-gothic")
+                args.add(fontPath)
+                args.add("--font-mincho")
+                args.add(fontPath)
+            }
+        }
 
         @JvmStatic
         @JvmName("normalizeInputNumberBounds")
@@ -130,6 +153,47 @@ class XSystem4Activity : SDLActivity() {
     private var launchedBootEntry: String? = null
     @Volatile
     private var launchedTextEncoding: String? = null
+    @Volatile
+    private var launchedGameFont: String? = null
+
+    // Polls the engine for the font load result after launch (the font is loaded lazily
+    // on the first text render, so it can take a moment).
+    private val fontStatusHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var fontStatusChecks = 0
+    private val fontStatusCheck = object : Runnable {
+        override fun run() {
+            if (isFinishing || isDestroyed) return
+            val status = FontStatusBridge.query()
+            when (status) {
+                FontStatusBridge.STATUS_LOADED, FontStatusBridge.STATUS_FALLBACK -> {
+                    val name = launchedGameFont?.let { java.io.File(it).name }.orEmpty()
+                    Toast.makeText(
+                        this@XSystem4Activity,
+                        if (status == FontStatusBridge.STATUS_LOADED) {
+                            getString(R.string.font_status_loaded, name)
+                        } else {
+                            getString(R.string.font_status_fallback, name)
+                        },
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                else -> {
+                    fontStatusChecks++
+                    if (fontStatusChecks < 15) {
+                        fontStatusHandler.postDelayed(this, 800L)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startFontStatusCheck() {
+        val font = launchedGameFont ?: return
+        if (font.isBlank()) return
+        fontStatusChecks = 0
+        fontStatusHandler.removeCallbacks(fontStatusCheck)
+        fontStatusHandler.postDelayed(fontStatusCheck, 1200L)
+    }
 
     private external fun nativeRequestRedraw()
     private external fun nativePartsTextInputSession(): Int
@@ -392,9 +456,13 @@ class XSystem4Activity : SDLActivity() {
         launchedSaveDir = saveDir
         launchedBootEntry = bootEntry
         launchedTextEncoding = textEncoding.ifEmpty { null }
+        launchedGameFont = (intent?.getStringExtra(EXTRA_GAME_FONT)
+            ?: savedInstanceState?.getString(EXTRA_GAME_FONT))
+            ?.takeIf { it.isNotBlank() }
         GameCatalog.writeRunningGameRoot(this, root)
         if (!isLegacySystem3Game) {
             GameCatalog.writeRunningTextEncoding(this, textEncoding)
+            GameCatalog.writeRunningGameFont(this, launchedGameFont)
             if (!isSystem3xGame()) {
                 GameCatalog.writeRunningLaunchTarget(this, resolveSystem4LaunchArg(root, bootEntry))
             }
@@ -435,6 +503,7 @@ class XSystem4Activity : SDLActivity() {
         }
         registerControllerListener()
         window.decorView.postDelayed({ ensureOverlaysAttached() }, 1800L)
+        startFontStatusCheck()
         registerModernBackCallback()
     }
 
@@ -444,6 +513,7 @@ class XSystem4Activity : SDLActivity() {
         launchedSaveDir?.let { outState.putString(EXTRA_SAVE_DIR, it) }
         launchedBootEntry?.let { outState.putString(EXTRA_BOOT_ENTRY, it) }
         launchedTextEncoding?.let { outState.putString(EXTRA_TEXT_ENCODING, it) }
+        launchedGameFont?.let { outState.putString(EXTRA_GAME_FONT, it) }
     }
 
     fun currentGamepadProfileKey(): String? =
@@ -925,6 +995,13 @@ class XSystem4Activity : SDLActivity() {
             return
         }
         if (isLegacySystem3Game) return
+        if (intent.hasExtra(EXTRA_GAME_FONT)) {
+            val incomingFont = intent.getStringExtra(EXTRA_GAME_FONT)?.takeIf { it.isNotBlank() }
+            if (incomingFont != launchedGameFont) {
+                // The VM already loaded its font faces; only a restart can switch them.
+                Toast.makeText(this, R.string.font_settings_restart_hint, Toast.LENGTH_LONG).show()
+            }
+        }
         try {
             GameModifierBridge.syncNativeConfigPath(this)
             val curSeq = GameModifierBridge.getConfigSeq(this)
@@ -1619,20 +1696,23 @@ class XSystem4Activity : SDLActivity() {
                     )
             } == true
             GameCatalog.writeRunningTextEncoding(this, launchedTextEncoding)
+            GameCatalog.writeRunningGameFont(this, launchedGameFont)
             val baseArgs = if (isSys39) {
-                listOf("-gamedir", gameRoot, "-savedir", saveFolder, "-saveformat", "system39")
+                mutableListOf("-gamedir", gameRoot, "-savedir", saveFolder, "-saveformat", "system39")
             } else {
-                listOf("-gamedir", gameRoot, "-savedir", saveFolder)
+                mutableListOf("-gamedir", gameRoot, "-savedir", saveFolder)
             }
+            appendGameFontArgs(baseArgs, launchedGameFont, system35 = true)
             return GameTextEncoding.applySystem35Args(baseArgs, launchedTextEncoding)
         }
         val launchTarget = resolveSystem4LaunchArg(gameRoot, launchedBootEntry)
         GameCatalog.writeRunningLaunchTarget(this, launchTarget)
         GameCatalog.writeRunningTextEncoding(this, launchedTextEncoding)
-        return GameTextEncoding.applySystem4Args(
-            listOf("--save-folder", saveFolder, "--save-format=rsm", launchTarget),
-            launchedTextEncoding
-        )
+        GameCatalog.writeRunningGameFont(this, launchedGameFont)
+        val baseArgs = mutableListOf("--save-folder", saveFolder, "--save-format=rsm")
+        appendGameFontArgs(baseArgs, launchedGameFont, system35 = false)
+        baseArgs.add(launchTarget)
+        return GameTextEncoding.applySystem4Args(baseArgs, launchedTextEncoding)
     }
 
     override fun finish() {
@@ -1644,6 +1724,7 @@ class XSystem4Activity : SDLActivity() {
 
     override fun onDestroy() {
         isDestroying = true
+        fontStatusHandler.removeCallbacks(fontStatusCheck)
         unregisterModernBackCallback()
         unregisterControllerListener()
         virtualGamepadView?.releaseAllInputs()
