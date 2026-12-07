@@ -21,17 +21,19 @@ static const ControllerButton display_order[CP_BUTTONS] = {
 static const char *scope_name(void)
 {
     switch (scope) {
-    case CP_GAME: return "Per-game override";
-    case CP_GLOBAL: return "Global profile";
-    case CP_UNREADABLE: return "Could not read saved profile";
-    default: return "Standard controls";
+    case CP_GAME: return hub_tr("单游戏独立配置", "ゲーム個別設定", "Per-game override");
+    case CP_GLOBAL: return hub_tr("全局配置", "全体設定", "Global profile");
+    case CP_UNREADABLE: return hub_tr("无法读取已保存的配置", "保存済み設定を読み込めません", "Could not read saved profile");
+    default: return hub_tr("默认按键配置", "標準操作", "Standard controls");
     }
 }
 
 static void save(HubApp *app, const HubGame *game, ControllerProfile next)
 {
     if (!controller_profile_save(hub_root(), game, &next)) {
-        hub_dialog(app, "Could not save controls", "Check that storage is writable.");
+        hub_dialog(app,
+                   hub_tr("无法保存按键配置", "操作設定を保存できません", "Could not save controls"),
+                   hub_tr("请检查存储目录是否可写。", "ストレージが書き込み可能か確認してください。", "Check that storage is writable."));
         return;
     }
     profile = next;
@@ -47,9 +49,16 @@ static HubItem profile_item(const void *context, size_t index)
 {
     const HubGame *game = context;
     if (index == EDIT_TOUCH)
-        return (HubItem){"Touch layout", profile.touch_enabled ? "Enabled" : "Disabled"};
+        return (HubItem){
+            hub_tr("触控布局", "タッチレイアウト", "Touch layout"),
+            profile.touch_enabled ? hub_tr("已开启", "有効", "Enabled") : hub_tr("已关闭", "無効", "Disabled")
+        };
     if (index == RESET_PROFILE)
-        return (HubItem){game ? "Use global profile" : "Reset global profile", scope_name()};
+        return (HubItem){
+            game ? hub_tr("恢复使用全局配置", "全体設定を使用", "Use global profile")
+                 : hub_tr("重置全局配置", "全体設定をリセット", "Reset global profile"),
+            scope_name()
+        };
     ControllerButton button = display_order[index - FIRST_BINDING];
     return (HubItem){controller_button_names[button], controller_button_names[profile.binding[button]]};
 }
@@ -60,10 +69,16 @@ static void profile_draw(HubApp *app, size_t *focus, const HubGame *game)
         *focus = FIRST_BINDING;
         scope = controller_profile_load(hub_root(), game, &profile);
     }
-    hub_heading(app, "Controller profile", game ? game->name : "Global controls");
+    hub_heading(app,
+                hub_tr("手柄与按键配置", "コントローラー設定", "Controller profile"),
+                game ? game->name : hub_tr("全局控制", "全体操作", "Global controls"));
     hub_list(app, PROFILE_ITEMS, *focus, profile_item, game);
-    hub_hints(app, *focus >= FIRST_BINDING && *focus < RESET_PROFILE ? "Remap" : "Select",
-              "Back", "Touch layout");
+    hub_hints(app,
+              *focus >= FIRST_BINDING && *focus < RESET_PROFILE
+                  ? hub_tr("改键", "変更", "Remap")
+                  : hub_tr("选择", "決定", "Select"),
+              hub_tr("返回", "戻る", "Back"),
+              hub_tr("触控布局", "タッチ配置", "Touch layout"));
 }
 
 static unsigned cycle_button(const HubGame *game, unsigned current, int delta)
@@ -81,9 +96,13 @@ static bool profile_input(HubApp *app, size_t *focus, const HubGame *game, HubIn
     if (input == HUB_CONFIRM && *focus == RESET_PROFILE) {
         if (controller_profile_reset(hub_root(), game)) {
             scope = controller_profile_load(hub_root(), game, &profile);
-            hub_toast(app, game ? "Using global controls" : "Using standard controls");
+            hub_toast(app, game
+                ? hub_tr("已恢复使用全局控制配置", "全体設定を使用します", "Using global controls")
+                : hub_tr("已恢复默认控制配置", "標準設定に戻しました", "Using standard controls"));
         } else {
-            hub_dialog(app, "Could not reset controls", "Check that storage is writable.");
+            hub_dialog(app,
+                       hub_tr("无法重置按键配置", "操作設定をリセットできません", "Could not reset controls"),
+                       hub_tr("请检查存储目录是否可写。", "ストレージが書き込み可能か確認してください。", "Check that storage is writable."));
         }
         return true;
     }
@@ -102,7 +121,10 @@ static HubItem touch_item(const void *context, size_t index)
 {
     (void)context;
     if (index == TOGGLE_TOUCH)
-        return (HubItem){"In-game touch overlay", profile.touch_enabled ? "Enabled" : "Disabled"};
+        return (HubItem){
+            hub_tr("游戏内虚拟触控层", "ゲーム内タッチオーバーレイ", "In-game touch overlay"),
+            profile.touch_enabled ? hub_tr("已开启", "有効", "Enabled") : hub_tr("已关闭", "無効", "Disabled")
+        };
     return (HubItem){labels[index], positions[index]};
 }
 
@@ -112,13 +134,19 @@ static void touch_draw(HubApp *app, size_t *focus, const HubGame *game)
         *focus = TOGGLE_TOUCH;
     for (size_t i = 0; i < CP_TOUCH_BUTTONS; ++i) {
         ControllerTouchButton button = profile.touch[i];
-        snprintf(labels[i], sizeof(labels[i]), "Virtual button %zu", i + 1);
-        snprintf(positions[i], sizeof(positions[i]), "%s  /  Col %u, Row %u",
+        snprintf(labels[i], sizeof(labels[i]), hub_tr("虚拟按键 %zu", "仮想ボタン %zu", "Virtual button %zu"), i + 1);
+        snprintf(positions[i], sizeof(positions[i]),
+                 hub_tr("%s  /  第 %u 列，第 %u 行", "%s  /  列 %u、行 %u", "%s  /  Col %u, Row %u"),
                  controller_button_names[button.button], button.column + 1u, button.row + 1u);
     }
-    hub_heading(app, "Touch layout", game ? game->name : "Global controls");
+    hub_heading(app,
+                hub_tr("触控布局", "タッチレイアウト", "Touch layout"),
+                game ? game->name : hub_tr("全局控制", "全体操作", "Global controls"));
     hub_list(app, TOUCH_ITEMS, *focus, touch_item, NULL);
-    hub_hints(app, *focus == TOGGLE_TOUCH ? "Toggle" : "Edit", "Back", "Reset layout");
+    hub_hints(app,
+              *focus == TOGGLE_TOUCH ? hub_tr("开关", "切替", "Toggle") : hub_tr("编辑", "編集", "Edit"),
+              hub_tr("返回", "戻る", "Back"),
+              hub_tr("重置布局", "配置をリセット", "Reset layout"));
 }
 
 static bool touch_input(HubApp *app, size_t *focus, const HubGame *game, HubInput input)
@@ -151,7 +179,11 @@ enum { VIRTUAL_BINDING, VIRTUAL_COLUMN, VIRTUAL_ROW, POSITION_ITEMS };
 static HubItem position_item(const void *context, size_t index)
 {
     const char *const *values = context;
-    static const char *const names[] = {"Binding", "Column (left to right)", "Row (top to bottom)"};
+    const char *names[] = {
+        hub_tr("映射按键", "割り当て", "Binding"),
+        hub_tr("列位置（从左到右）", "列（左から右）", "Column (left to right)"),
+        hub_tr("行位置（从上到下）", "行（上から下）", "Row (top to bottom)")
+    };
     return (HubItem){names[index], values[index]};
 }
 
@@ -162,12 +194,15 @@ static void position_draw(HubApp *app, size_t *focus, const HubGame *game)
         *focus = 0;
     ControllerTouchButton button = profile.touch[touch_slot];
     char column[24], row[24];
-    snprintf(column, sizeof(column), "%u of %u", button.column + 1u, CP_COLUMNS);
-    snprintf(row, sizeof(row), "%u of %u", button.row + 1u, CP_ROWS);
+    snprintf(column, sizeof(column), "%u / %u", button.column + 1u, CP_COLUMNS);
+    snprintf(row, sizeof(row), "%u / %u", button.row + 1u, CP_ROWS);
     const char *values[] = {controller_button_names[button.button], column, row};
-    hub_heading(app, labels[touch_slot], "Left / right to change; moving onto another button swaps positions");
+    hub_heading(app, labels[touch_slot],
+                hub_tr("按左/右调整；移到其他按键位置将自动交换",
+                       "左右で変更。他のボタンと重なると位置を入れ替えます",
+                       "Left / right to change; moving onto another button swaps positions"));
     hub_list(app, POSITION_ITEMS, *focus, position_item, values);
-    hub_hints(app, "Change", "Back", NULL);
+    hub_hints(app, hub_tr("调整", "変更", "Change"), hub_tr("返回", "戻る", "Back"), NULL);
 }
 
 static bool position_input(HubApp *app, size_t *focus, const HubGame *game, HubInput input)
@@ -193,12 +228,17 @@ static bool position_input(HubApp *app, size_t *focus, const HubGame *game, HubI
     return hub_move_focus(focus, POSITION_ITEMS, 1, 5, input);
 }
 
+static const char *controller_action_label(void)
+{
+    return hub_tr("手柄与按键配置", "コントローラー設定", "Controller profile");
+}
+
 void hub_register_controller_profiles(HubApp *app)
 {
     static const HubScreen editor = {PROFILE_SCREEN, profile_draw, profile_input};
     static const HubScreen touch = {TOUCH_SCREEN, touch_draw, touch_input};
     static const HubScreen position = {POSITION_SCREEN, position_draw, position_input};
-    static const HubActionEntry entry = {"Controller profile", PROFILE_SCREEN, NULL};
+    static const HubActionEntry entry = {.screen_id = PROFILE_SCREEN, .label_fn = controller_action_label};
     hub_register_screen(app, &editor);
     hub_register_screen(app, &touch);
     hub_register_screen(app, &position);

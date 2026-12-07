@@ -419,7 +419,7 @@ const char *hub_platform_name(void)
 
 const char *hub_storage_label(void)
 {
-    return "Local storage";
+    return hub_tr("本地存储", "ローカルストレージ", "Local storage");
 }
 
 bool hub_socket_acquire(void)
@@ -545,20 +545,98 @@ bool hub_open_url(const char *url)
     return url && *url && SDL_OpenURL(url) == 0;
 }
 
-int hub_system_language(void)
+static bool locale_tag_matches(const char *s, size_t len, const char *tag)
+{
+    size_t tlen = strlen(tag);
+    if (len < tlen || strncasecmp(s, tag, tlen) != 0)
+        return false;
+    if (len == tlen)
+        return true;
+    char next = s[tlen];
+    return next == '_' || next == '-' || next == '.' || next == '@';
+}
+
+/* Returns 2 = ZH, 1 = JA, 0 = explicit EN, -2 = unsupported explicit language, -1 = empty/C/POSIX. */
+static int parse_locale_token(const char *s, size_t len)
+{
+    while (len > 0 && (*s == ' ' || *s == '\t')) {
+        ++s;
+        --len;
+    }
+    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t'))
+        --len;
+    if (len == 0)
+        return -1;
+    if (locale_tag_matches(s, len, "C") || locale_tag_matches(s, len, "POSIX"))
+        return -1;
+    if (locale_tag_matches(s, len, "zh"))
+        return 2;
+    if (locale_tag_matches(s, len, "ja"))
+        return 1;
+    if (locale_tag_matches(s, len, "en"))
+        return 0;
+    return -2;
+}
+
+static bool is_strict_c_locale(const char *val)
+{
+    if (!val)
+        return false;
+    while (*val == ' ' || *val == '\t')
+        ++val;
+    size_t len = strlen(val);
+    while (len > 0 && (val[len - 1] == ' ' || val[len - 1] == '\t'))
+        --len;
+    return (len == 1 && (val[0] == 'C' || val[0] == 'c')) ||
+           (len == 5 && strncasecmp(val, "POSIX", 5) == 0);
+}
+
+static const char *effective_message_locale(void)
 {
     const char *vars[] = {"LC_ALL", "LC_MESSAGES", "LANG"};
     for (size_t i = 0; i < sizeof(vars) / sizeof(*vars); ++i) {
         const char *val = getenv(vars[i]);
+        if (val && *val)
+            return val;
+    }
+    return NULL;
+}
+
+int hub_system_language(void)
+{
+    /* GNU gettext disables translations when the effective message locale is strict C/POSIX. */
+    if (is_strict_c_locale(effective_message_locale()))
+        return 0;
+
+    const char *language = getenv("LANGUAGE");
+    if (language && *language) {
+        bool saw_explicit = false;
+        const char *p = language;
+        while (*p) {
+            const char *colon = strchr(p, ':');
+            size_t len = colon ? (size_t)(colon - p) : strlen(p);
+            int parsed = parse_locale_token(p, len);
+            if (parsed >= 0)
+                return parsed;
+            if (parsed == -2)
+                saw_explicit = true;
+            if (!colon)
+                break;
+            p = colon + 1;
+        }
+        if (saw_explicit)
+            return 0;
+    }
+    const char *vars[] = {"LC_ALL", "LC_MESSAGES", "LANG", "LC_CTYPE"};
+    for (size_t i = 0; i < sizeof(vars) / sizeof(*vars); ++i) {
+        const char *val = getenv(vars[i]);
         if (!val || !*val)
             continue;
-        if (strncasecmp(val, "ja", 2) == 0)
-            return 1;
-        if (strncasecmp(val, "zh", 2) == 0)
-            return 2;
-        if (strncasecmp(val, "C", 1) == 0 || strncasecmp(val, "POSIX", 5) == 0)
-            continue;
-        return 0;
+        int parsed = parse_locale_token(val, strlen(val));
+        if (parsed >= 0)
+            return parsed;
+        if (parsed == -2)
+            return 0;
     }
     return 0;
 }

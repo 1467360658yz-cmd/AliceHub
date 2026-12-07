@@ -147,14 +147,14 @@ static void on_lifecycle(bool exiting, void *unused)
 static const char *job_title(SaveJob job)
 {
     switch (job) {
-    case SCAN: return "Finding saves";
-    case LOAD: return "Reading save";
-    case APPLY: return "Saving changes";
-    case RESTORE_EDIT: return "Restoring previous save";
-    case INSTALL: return "Installing full unlock";
-    case RESTORE_UNLOCK: return "Restoring pre-unlock saves";
+    case SCAN: return hub_tr("正在查找存档", "セーブを検索中", "Finding saves");
+    case LOAD: return hub_tr("正在读取存档", "セーブを読み込み中", "Reading save");
+    case APPLY: return hub_tr("正在保存修改", "変更を保存中", "Saving changes");
+    case RESTORE_EDIT: return hub_tr("正在还原修改前存档", "編集前のセーブを復元中", "Restoring previous save");
+    case INSTALL: return hub_tr("正在安装全解锁存档", "全解放セーブを導入中", "Installing full unlock");
+    case RESTORE_UNLOCK: return hub_tr("正在还原全解锁前存档", "全解放前のセーブを復元中", "Restoring pre-unlock saves");
     }
-    return "Working";
+    return hub_tr("处理中", "処理中", "Working");
 }
 
 static bool has_value(const Field *field)
@@ -206,11 +206,13 @@ static void *worker(void *unused)
         char unlock_assets[HUB_PATH_SIZE];
         bool ok = hub_asset_path(unlock_assets, "save-unlock") &&
                   hub_save_install_unlock(editor.dir, unlock_assets);
-        editor.notice = ok ?
-            "Full unlock installed" : "Install incomplete; retry or restore the unlock backup";
+        editor.notice = ok
+            ? hub_tr("全解锁存档已安装", "全解放セーブを導入しました", "Full unlock installed")
+            : hub_tr("安装未完成，请重试或还原备份", "導入が完了しませんでした。再試行またはバックアップから復元してください", "Install incomplete; retry or restore the unlock backup");
     } else if (editor.job == RESTORE_UNLOCK) {
-        editor.notice = hub_save_restore_set(editor.dir, HUB_SAVE_UNLOCK_BACKUP) ?
-            "Pre-unlock saves restored" : "Restore incomplete; check SD card and retry";
+        editor.notice = hub_save_restore_set(editor.dir, HUB_SAVE_UNLOCK_BACKUP)
+            ? hub_tr("已还原全解锁前的存档", "全解放前のセーブを復元しました", "Pre-unlock saves restored")
+            : hub_tr("还原未完成，请检查存储后重试", "復元が完了しませんでした。ストレージを確認して再試行してください", "Restore incomplete; check storage and retry");
     } else {
         HubSavePath global, collection;
         bool available = !editor.global || hub_save_global_paths(editor.dir, global, collection);
@@ -224,7 +226,9 @@ static void *worker(void *unused)
         } else if (editor.job == RESTORE_EDIT) {
             bool ok = editor.global ? hub_save_restore_set(editor.dir, HUB_SAVE_EDIT_BACKUP) :
                 hub_save_restore(editor.local, HUB_SAVE_EDIT_BACKUP);
-            editor.notice = ok ? "Previous save restored" : "Restore incomplete; check SD card and retry";
+            editor.notice = ok
+                ? hub_tr("已还原修改前存档", "以前のセーブを復元しました", "Previous save restored")
+                : hub_tr("还原未完成，请检查存储后重试", "復元が完了しませんでした。ストレージを確認して再試行してください", "Restore incomplete; check storage and retry");
             available = !editor.global || hub_save_global_paths(editor.dir, global, collection);
         }
         if (available) {
@@ -234,8 +238,9 @@ static void *worker(void *unused)
             editor.summary = NULL;
         }
         if (editor.job == APPLY)
-            editor.notice = applied && matches_changes() ? "Changes saved" :
-                "Some changes could not be saved; use Restore to undo";
+            editor.notice = applied && matches_changes()
+                ? hub_tr("修改已保存", "変更を保存しました", "Changes saved")
+                : hub_tr("部分修改未能保存，可使用还原撤销", "一部の変更を保存できませんでした。復元で元に戻せます", "Some changes could not be saved; use Restore to undo");
         cJSON_Delete(editor.pending);
         editor.pending = NULL;
         editor.edit_backup = editor.global ? hub_save_has_set_backup(editor.dir, HUB_SAVE_EDIT_BACKUP) :
@@ -246,11 +251,17 @@ static void *worker(void *unused)
     return NULL;
 }
 
+static const char *save_editor_action_label(void)
+{
+    return hub_tr("存档修改器", "セーブエディター", "Save editor");
+}
+
 static bool start(HubApp *app, SaveJob job)
 {
     pthread_attr_t attr;
     if (pthread_attr_init(&attr)) {
-        hub_dialog(app, "Save editor", "Could not start the save worker.");
+        hub_dialog(app, save_editor_action_label(),
+                   hub_tr("无法启动存档后台线程。", "セーブ処理を開始できませんでした。", "Could not start the save worker."));
         return false;
     }
     editor.job = job;
@@ -265,7 +276,8 @@ static bool start(HubApp *app, SaveJob job)
             hub_exit_unlock();
             editor.exit_locked = false;
         }
-        hub_dialog(app, "Save editor", "Could not start the save worker.");
+        hub_dialog(app, save_editor_action_label(),
+                   hub_tr("无法启动存档后台线程。", "セーブ処理を開始できませんでした。", "Could not start the save worker."));
         return false;
     }
     editor.busy = true;
@@ -284,8 +296,8 @@ static bool busy(HubApp *app)
     }
     if (!editor.busy)
         return false;
-    hub_heading(app, "Save editor", job_title(editor.job));
-    hub_hints(app, NULL, "Please wait", NULL);
+    hub_heading(app, save_editor_action_label(), job_title(editor.job));
+    hub_hints(app, NULL, hub_tr("请稍候", "お待ちください", "Please wait"), NULL);
     return true;
 }
 
@@ -295,14 +307,20 @@ static HubItem menu_item(const void *unused, size_t index)
 {
     (void)unused;
     switch (index) {
-    case OPEN_GLOBAL: return (HubItem){"Global save", "Account-wide progress"};
-    case INSTALL_UNLOCK: return (HubItem){"Install full unlock", "Gallery and global progress"};
+    case OPEN_GLOBAL:
+        return (HubItem){hub_tr("全局存档", "グローバルセーブ", "Global save"),
+                         hub_tr("全局成就与通关进度", "全周回共通データ", "Account-wide progress")};
+    case INSTALL_UNLOCK:
+        return (HubItem){hub_tr("安装全解锁存档", "全解放セーブを導入", "Install full unlock"),
+                         hub_tr("CG 画廊与全局进度", "ギャラリーと共通進行度", "Gallery and global progress")};
     case RESTORE_UNLOCK_ROW:
         if (editor.unlock_backup)
-            return (HubItem){"Restore pre-unlock saves", "Undo full unlock"};
+            return (HubItem){hub_tr("还原全解锁前存档", "全解放前のセーブを復元", "Restore pre-unlock saves"),
+                             hub_tr("撤销全解锁", "全解放を取り消す", "Undo full unlock")};
         break;
     }
-    return (HubItem){editor.slots.paths[index - FIRST_SLOT + !editor.unlock_backup], "Progress save"};
+    return (HubItem){editor.slots.paths[index - FIRST_SLOT + !editor.unlock_backup],
+                     hub_tr("进度存档", "進行セーブ", "Progress save")};
 }
 
 static void draw_menu(HubApp *app, size_t *focus, const HubGame *game)
@@ -321,16 +339,19 @@ static void draw_menu(HubApp *app, size_t *focus, const HubGame *game)
     }
     if (busy(app))
         return;
-    hub_heading(app, "Save editor", !editor.supported ? "Offline editing is available for Rance 10." :
-        !editor.scan_ok ? "Could not read the SD save folder." :
-        editor.slots.count ? game->name : "No progress saves found");
+    hub_heading(app, save_editor_action_label(),
+                !editor.supported ? hub_tr("离线存档修改仅支持《兰斯10》。", "オフライン編集はランス10のみ対応しています。", "Offline editing is available for Rance 10.")
+                : !editor.scan_ok ? hub_tr("无法读取存档目录。", "セーブフォルダーを読み込めません。", "Could not read the save folder.")
+                : editor.slots.count ? game->name
+                : hub_tr("未找到进度存档", "進行セーブが見つかりません", "No progress saves found"));
     if (editor.supported && editor.scan_ok) {
         size_t count = FIRST_SLOT - !editor.unlock_backup + editor.slots.count;
         if (*focus >= count)
             *focus = count - 1;
         hub_list(app, count, *focus, menu_item, NULL);
     }
-    hub_hints(app, editor.supported && editor.scan_ok ? "Open" : NULL, "Back", NULL);
+    hub_hints(app, editor.supported && editor.scan_ok ? hub_tr("打开", "開く", "Open") : NULL,
+              hub_tr("返回", "戻る", "Back"), NULL);
 }
 
 static void clear_confirm_state(void)
@@ -405,7 +426,8 @@ static bool input_menu(HubApp *app, size_t *focus, const HubGame *game, HubInput
             editor.edit_backup = false;
             return hub_push(app, "save-editor.fields", game);
         }
-        hub_dialog(app, "Save editor", "The save path is too long.");
+        hub_dialog(app, save_editor_action_label(),
+                   hub_tr("存档路径过长。", "セーブのパスが長すぎます。", "The save path is too long."));
         return true;
     }
     return hub_move_focus(focus, count, 1, 5, input);
@@ -466,12 +488,14 @@ static HubItem field_item(const void *data, size_t index)
     static char text[64];
     if (count) {
         if (!index)
-            return (HubItem){"Presets", "Apply multiple changes"};
+            return (HubItem){hub_tr("一键预设", "プリセット", "Presets"),
+                             hub_tr("批量应用常用修改", "複数項目を一括適用", "Apply multiple changes")};
         --index;
     }
     if (editor.edit_backup) {
         if (!index)
-            return (HubItem){"Restore previous save", "Undo offline edits"};
+            return (HubItem){hub_tr("还原修改前存档", "編集前のセーブを復元", "Restore previous save"),
+                             hub_tr("撤销离线修改", "オフライン編集を取り消す", "Undo offline edits")};
         --index;
     }
     const Field *field = get_field(index);
@@ -480,10 +504,10 @@ static HubItem field_item(const void *data, size_t index)
     bool changed;
     const cJSON *value = field_value(field, &changed);
     if (!value)
-        return (HubItem){field->label, "Not set"};
+        return (HubItem){field->label, hub_tr("未设置", "未設定", "Not set")};
     format_value(text, sizeof(text), field, value);
     if (changed)
-        strcat(text, "  (unsaved)");
+        strcat(text, hub_tr("  (未保存)", "  (未保存)", "  (unsaved)"));
     return (HubItem){field->label, text};
 }
 
@@ -499,17 +523,21 @@ static void draw_fields(HubApp *app, size_t *focus, const HubGame *game)
     size_t count = field_count();
     bool pending = editor.pending && editor.pending->child;
     const char *name = strrchr(editor.local, '/');
-    hub_heading(app, editor.global ? "Global save" : name ? name + 1 : "Progress save",
-        count ? "Select a value to edit it" :
-        editor.global ? "No readable global save data; install full unlock first." : "Could not read this save.");
+    hub_heading(app,
+        editor.global ? hub_tr("全局存档", "グローバルセーブ", "Global save")
+                      : name ? name + 1 : hub_tr("进度存档", "進行セーブ", "Progress save"),
+        count ? hub_tr("选择一项进行修改", "編集する項目を選択", "Select a value to edit it")
+              : editor.global ? hub_tr("没有可读取的全局存档，请先安装全解锁存档。", "読み込めるグローバルセーブがありません。先に全解放を導入してください。", "No readable global save data; install full unlock first.")
+                              : hub_tr("无法读取此存档。", "このセーブを読み込めません。", "Could not read this save."));
     size_t rows = count + !!count + editor.edit_backup;
     if (rows) {
         if (*focus >= rows)
             *focus = rows - 1;
         hub_list(app, rows, *focus, field_item, &count);
     }
-    hub_hints_extra(app, rows ? "Select" : NULL, pending ? "Discard" : "Back",
-        pending ? "Save edits" : NULL, NULL, rows > 5);
+    hub_hints_extra(app, rows ? hub_tr("选择", "決定", "Select") : NULL,
+        pending ? hub_tr("放弃", "破棄", "Discard") : hub_tr("返回", "戻る", "Back"),
+        pending ? hub_tr("保存修改", "変更を保存", "Save edits") : NULL, NULL, rows > 5);
 }
 
 static void edit_field(HubApp *app, const Field *field)
@@ -519,15 +547,20 @@ static void edit_field(HubApp *app, const Field *field)
     char value[32] = "";
     if (current)
         format_value(value, sizeof(value), field, current);
-    const char *guide = field->type == FLAG ? "Enter 0 or 1" :
-        field->type == DECIMAL ? "Enter a nonnegative number" : "Enter a whole number";
+    const char *guide = field->type == FLAG
+        ? hub_tr("输入 0 或 1", "0 または 1 を入力", "Enter 0 or 1")
+        : field->type == DECIMAL
+        ? hub_tr("输入非负数字", "0以上の数値を入力", "Enter a nonnegative number")
+        : hub_tr("输入整数", "整数を入力", "Enter a whole number");
     if (!hub_text_prompt(app, field->label, guide, value, true, value, sizeof(value)))
         return;
     char *end;
     errno = 0;
     double number = field->type == DECIMAL ? strtod(value, &end) : (double)strtol(value, &end, 10);
     if (end == value || *end || errno == ERANGE || !isfinite(number) || number < field->min || number > field->max) {
-        hub_dialog(app, "Invalid value", "Enter a number in the allowed range.");
+        hub_dialog(app,
+                   hub_tr("数值无效", "無効な値", "Invalid value"),
+                   hub_tr("请输入允许范围内的数字。", "許可された範囲の数値を入力してください。", "Enter a number in the allowed range."));
         return;
     }
     const cJSON *original = cJSON_GetObjectItemCaseSensitive(editor.summary, field->key);
@@ -541,7 +574,8 @@ static void edit_field(HubApp *app, const Field *field)
     if (item)
         cJSON_SetNumberValue(item, number);
     else if (!editor.pending || !cJSON_AddNumberToObject(editor.pending, field->key, number))
-        hub_dialog(app, "Save editor", "Could not queue this change.");
+        hub_dialog(app, save_editor_action_label(),
+                   hub_tr("无法暂存此项修改。", "この変更を登録できませんでした。", "Could not queue this change."));
 }
 
 static bool input_fields(HubApp *app, size_t *focus, const HubGame *game, HubInput input)
@@ -567,7 +601,9 @@ static bool input_fields(HubApp *app, size_t *focus, const HubGame *game, HubInp
         size_t index = *focus;
         if (count && index-- == 0) {
             if (editor.pending && editor.pending->child) {
-                hub_dialog(app, "Unsaved changes", "Save or discard your manual changes before using a preset.");
+                hub_dialog(app,
+                           hub_tr("有未保存的修改", "未保存の変更があります", "Unsaved changes"),
+                           hub_tr("使用预设前请先保存或放弃当前手动修改。", "プリセットを使う前に手動変更を保存または破棄してください。", "Save or discard your manual changes before using a preset."));
                 return true;
             }
             return hub_push(app, "save-editor.presets", game);
@@ -591,9 +627,11 @@ static void draw_presets(HubApp *app, size_t *focus, const HubGame *game)
     (void)game;
     if (*focus == (size_t)-1)
         *focus = 0;
-    hub_heading(app, "Save presets", "Select a preset to confirm before overwriting your save.");
+    hub_heading(app,
+                hub_tr("存档预设", "セーブプリセット", "Save presets"),
+                hub_tr("选择预设并在确认后覆盖当前存档。", "プリセットを選択し、確認後にセーブへ適用します。", "Select a preset to confirm before overwriting your save."));
     hub_list(app, hub_save_preset_count(editor.global), *focus, preset_item, NULL);
-    hub_hints_extra(app, "Select", "Back", NULL, NULL, false);
+    hub_hints_extra(app, hub_tr("选择", "決定", "Select"), hub_tr("返回", "戻る", "Back"), NULL, NULL, false);
 }
 
 static bool input_presets(HubApp *app, size_t *focus, const HubGame *game, HubInput input)
@@ -603,7 +641,9 @@ static bool input_presets(HubApp *app, size_t *focus, const HubGame *game, HubIn
     if (input == HUB_CONFIRM && *focus < count) {
         cJSON *changes = hub_save_preset_changes(editor.global, *focus, editor.summary);
         if (!changes) {
-            hub_dialog(app, "Save presets", "Could not prepare this preset for the selected save.");
+            hub_dialog(app,
+                       hub_tr("存档预设", "セーブプリセット", "Save presets"),
+                       hub_tr("无法为当前存档准备该预设。", "選択したセーブにこのプリセットを準備できませんでした。", "Could not prepare this preset for the selected save."));
             return true;
         }
         clear_confirm_state();
@@ -620,16 +660,16 @@ static HubItem confirm_item(const void *unused, size_t index)
 {
     (void)unused;
     if (index == 0)
-        return (HubItem){"Cancel", NULL};
+        return (HubItem){hub_tr("取消", "キャンセル", "Cancel"), NULL};
     switch (editor.confirm_kind) {
-    case CONFIRM_INSTALL: return (HubItem){"Install full unlock", NULL};
-    case CONFIRM_RESTORE_UNLOCK: return (HubItem){"Restore pre-unlock saves", NULL};
-    case CONFIRM_RESTORE_EDIT: return (HubItem){"Restore previous save", NULL};
-    case CONFIRM_APPLY_EDITS: return (HubItem){"Save edits", NULL};
-    case CONFIRM_APPLY_PRESET: return (HubItem){"Apply preset", editor.preset_label};
+    case CONFIRM_INSTALL: return (HubItem){hub_tr("安装全解锁存档", "全解放セーブを導入", "Install full unlock"), NULL};
+    case CONFIRM_RESTORE_UNLOCK: return (HubItem){hub_tr("还原全解锁前存档", "全解放前のセーブを復元", "Restore pre-unlock saves"), NULL};
+    case CONFIRM_RESTORE_EDIT: return (HubItem){hub_tr("还原修改前存档", "編集前のセーブを復元", "Restore previous save"), NULL};
+    case CONFIRM_APPLY_EDITS: return (HubItem){hub_tr("保存修改", "変更を保存", "Save edits"), NULL};
+    case CONFIRM_APPLY_PRESET: return (HubItem){hub_tr("应用预设", "プリセットを適用", "Apply preset"), editor.preset_label};
     case CONFIRM_NONE: break;
     }
-    return (HubItem){"Confirm", NULL};
+    return (HubItem){hub_tr("确认", "決定", "Confirm"), NULL};
 }
 
 static void draw_confirm(HubApp *app, size_t *focus, const HubGame *game)
@@ -641,24 +681,30 @@ static void draw_confirm(HubApp *app, size_t *focus, const HubGame *game)
     const char *subtitle;
     switch (editor.confirm_kind) {
     case CONFIRM_INSTALL:
-        subtitle = "Gallery and global progress will be replaced. Existing files are backed up.";
+        subtitle = hub_tr("将替换画廊与全局进度，原有文件会先自动备份。",
+                          "ギャラリーと共通進行度を置き換えます。既存ファイルは先にバックアップされます。",
+                          "Gallery and global progress will be replaced. Existing files are backed up.");
         break;
     case CONFIRM_APPLY_PRESET:
         snprintf(detail, sizeof(detail),
-                 "\"%s\" will bulk-overwrite this save. A pre-edit backup is created first.",
-                 editor.preset_label ? editor.preset_label : "Selected preset");
+                 hub_tr("“%s”将批量覆盖当前存档，执行前会先创建备份。",
+                        "「%s」で現在のセーブを一括上書きします。実行前にバックアップを作成します。",
+                        "\"%s\" will bulk-overwrite this save. A pre-edit backup is created first."),
+                 editor.preset_label ? editor.preset_label : hub_tr("所选预设", "選択プリセット", "Selected preset"));
         subtitle = detail;
         break;
     case CONFIRM_APPLY_EDITS:
-        subtitle = "Bulk card/character or completion edits will overwrite this save. A backup is created first.";
+        subtitle = hub_tr("批量卡片/角色或通关标志修改将覆盖存档，执行前会先备份。",
+                          "一括変更またはクリアフラグ変更でセーブを上書きします。先にバックアップを作成します。",
+                          "Bulk card/character or completion edits will overwrite this save. A backup is created first.");
         break;
     default:
-        subtitle = "This replaces the current data with the backup.";
+        subtitle = hub_tr("将用备份数据替换当前存档。", "バックアップデータで現在のセーブを置き換えます。", "This replaces the current data with the backup.");
         break;
     }
-    hub_heading(app, "Confirm save change", subtitle);
+    hub_heading(app, hub_tr("确认修改存档", "セーブ変更の確認", "Confirm save change"), subtitle);
     hub_list(app, 2, *focus, confirm_item, NULL);
-    hub_hints(app, "Select", "Back", NULL);
+    hub_hints(app, hub_tr("选择", "決定", "Select"), hub_tr("返回", "戻る", "Back"), NULL);
 }
 
 static bool input_confirm(HubApp *app, size_t *focus, const HubGame *game, HubInput input)
@@ -716,7 +762,7 @@ void hub_register_save_editor(HubApp *app)
     static const HubScreen fields_screen = {"save-editor.fields", draw_fields, input_fields};
     static const HubScreen presets = {"save-editor.presets", draw_presets, input_presets};
     static const HubScreen confirmation = {"save-editor.confirm", draw_confirm, input_confirm};
-    static const HubActionEntry action = {"Save editor", "save-editor.menu", available};
+    static const HubActionEntry action = {.screen_id = "save-editor.menu", .available = available, .label_fn = save_editor_action_label};
     hub_register_screen(app, &menu);
     hub_register_screen(app, &fields_screen);
     hub_register_screen(app, &presets);

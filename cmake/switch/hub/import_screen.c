@@ -174,16 +174,22 @@ static void start(HubApp *app, const char *path)
         hub_exit_unlock();
         screen.locked = false;
     }
-    hub_dialog(app, "Could not start import", "The background worker could not be started.");
+    hub_dialog(app,
+               hub_tr("无法开始导入", "インポートを開始できません", "Could not start import"),
+               hub_tr("后台导入线程启动失败。", "バックグラウンド処理を開始できませんでした。", "The background worker could not be started."));
 }
 
 static HubItem file_item(const void *unused, size_t index)
 {
     (void)unused;
     if (!screen.count)
-        return (HubItem){"No folders or supported archives here", NULL};
+        return (HubItem){hub_tr("当前目录没有文件夹或受支持的压缩包/镜像",
+                                "フォルダーまたは対応アーカイブがありません",
+                                "No folders or supported archives here"), NULL};
     const FileItem *file = &screen.files[index];
-    return (HubItem){file->name, file->folder ? "Folder" : "Import archive"};
+    return (HubItem){file->name, file->folder
+        ? hub_tr("文件夹", "フォルダー", "Folder")
+        : hub_tr("导入压缩包/镜像", "アーカイブをインポート", "Import archive")};
 }
 
 static HubItem progress_item(const void *data, size_t index)
@@ -197,38 +203,47 @@ static void draw(HubApp *app, size_t *focus, const HubGame *unused)
     (void)unused;
     if (*focus == (size_t)-1) {
         snprintf(screen.dir, sizeof(screen.dir), "%s", hub_browse_root());
-        if (!read_files()) hub_dialog(app, "Could not read folder", screen.dir);
+        if (!read_files()) hub_dialog(app, hub_tr("无法读取文件夹", "フォルダーを読み込めません", "Could not read folder"), screen.dir);
         *focus = 0;
     }
     if (screen.running && atomic_load(&screen.done)) {
         join_worker();
         if (screen.ok) {
             if (hub_refresh_library(app))
-                hub_toast(app, "Game imported");
+                hub_toast(app, hub_tr("游戏导入完成", "ゲームをインポートしました", "Game imported"));
             else
-                hub_dialog(app, "Game imported", "Could not refresh the library. Reopen AliceHub to see it.");
+                hub_dialog(app,
+                           hub_tr("游戏导入完成", "ゲームをインポートしました", "Game imported"),
+                           hub_tr("无法刷新游戏库，请重新打开 AliceHub 查看。",
+                                  "ライブラリを更新できませんでした。AliceHub を再起動して確認してください。",
+                                  "Could not refresh the library. Reopen AliceHub to see it."));
         } else if (strstr(screen.error, "Could not clean up the install")) {
 #ifdef ALICEHUB_LINUX
-            hub_dialog(app, "Install recovery needed", screen.error);
+            hub_dialog(app, hub_tr("需要恢复安装目录", "インストールの復旧が必要です", "Install recovery needed"), screen.error);
 #else
-            hub_dialog(app, "SD recovery needed", screen.error);
+            hub_dialog(app, hub_tr("需要恢复 SD 卡安装", "SD カードの復旧が必要です", "SD recovery needed"), screen.error);
 #endif
         } else if (atomic_load(&screen.cancel)) {
-            hub_toast(app, "Import canceled");
+            hub_toast(app, hub_tr("已取消导入", "インポートをキャンセルしました", "Import canceled"));
         } else {
-            hub_dialog(app, "Import failed", screen.error);
+            hub_dialog(app, hub_tr("导入失败", "インポートに失敗しました", "Import failed"), screen.error);
         }
     }
     if (!screen.running) {
-        hub_heading(app, "Import local game", screen.dir);
+        hub_heading(app, hub_tr("导入本地游戏", "ローカルゲームをインポート", "Import local game"), screen.dir);
         hub_list(app, screen.count ? screen.count : 1, *focus, file_item, NULL);
-        hub_hints_extra(app, screen.count ? (screen.files[*focus].folder ? "Open" : "Import") : NULL,
-                        "Back", !at_fs_root(screen.dir) ? "Import folder" : NULL, NULL, screen.count > 5);
+        hub_hints_extra(app,
+                        screen.count ? (screen.files[*focus].folder
+                            ? hub_tr("打开", "開く", "Open")
+                            : hub_tr("导入", "インポート", "Import")) : NULL,
+                        hub_tr("返回", "戻る", "Back"),
+                        !at_fs_root(screen.dir) ? hub_tr("导入当前目录", "このフォルダーをインポート", "Import folder") : NULL,
+                        NULL, screen.count > 5);
         return;
     }
     HubProgress progress[16];
     char percent[20] = "";
-    const char *detail = "Preparing import";
+    const char *detail = hub_tr("正在准备导入…", "インポートを準備中…", "Preparing import");
     size_t count = hub_progress_snapshot(progress, 16);
     for (size_t i = 0; i < count; ++i) {
         if (strcmp(progress[i].id, TASK_ID)) continue;
@@ -238,10 +253,14 @@ static void draw(HubApp *app, size_t *focus, const HubGame *unused)
         break;
     }
     bool canceling = atomic_load(&screen.cancel);
-    HubItem item = {canceling ? "Canceling import..." : detail, percent};
-    hub_heading(app, "Importing local game", "KEEP THIS SCREEN OPEN UNTIL IMPORT FINISHES");
+    HubItem item = {canceling ? hub_tr("正在取消导入…", "インポートをキャンセル中…", "Canceling import...") : detail, percent};
+    hub_heading(app,
+                hub_tr("正在导入本地游戏", "ローカルゲームをインポート中", "Importing local game"),
+                hub_tr("请保持此页面开启直至导入完成", "インポートが完了するまでこの画面を閉じないでください", "KEEP THIS SCREEN OPEN UNTIL IMPORT FINISHES"));
     hub_list(app, 1, 0, progress_item, &item);
-    hub_hints_extra(app, NULL, canceling ? "Wait" : "Cancel", NULL, NULL, false);
+    hub_hints_extra(app, NULL,
+                    hub_tr(canceling ? "请稍候" : "取消", canceling ? "待機中" : "キャンセル", canceling ? "Wait" : "Cancel"),
+                    NULL, NULL, false);
 }
 
 static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput event)
@@ -267,7 +286,7 @@ static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput ev
         if (slash == screen.dir + 5) ++slash;
         if (slash) *slash = 0;
 #endif
-        if (!read_files()) hub_dialog(app, "Could not open folder", screen.dir);
+        if (!read_files()) hub_dialog(app, hub_tr("无法打开文件夹", "フォルダーを開けません", "Could not open folder"), screen.dir);
         return true;
     }
     if (event == HUB_ACTION && !at_fs_root(screen.dir)) {
@@ -278,11 +297,13 @@ static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput ev
         const FileItem *item = &screen.files[*focus];
         char path[HUB_PATH_SIZE];
         if (!import_path(path, screen.dir, item->name)) {
-            hub_dialog(app, "Path is too long", "Move the game to a shorter path.");
+            hub_dialog(app,
+                       hub_tr("路径过长", "パスが長すぎます", "Path is too long"),
+                       hub_tr("请将游戏移动到更短的路径。", "ゲームをより短いパスに移動してください。", "Move the game to a shorter path."));
         } else if (item->folder) {
             strcpy(screen.dir, path);
             *focus = 0;
-            if (!read_files()) hub_dialog(app, "Could not open folder", screen.dir);
+            if (!read_files()) hub_dialog(app, hub_tr("无法打开文件夹", "フォルダーを開けません", "Could not open folder"), screen.dir);
         } else {
             start(app, path);
         }
@@ -291,10 +312,15 @@ static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput ev
     return hub_move_focus(focus, screen.count, 1, 5, event);
 }
 
+static const char *import_action_label(void)
+{
+    return hub_tr("导入本地游戏", "ローカルゲームをインポート", "Import local game");
+}
+
 void hub_register_local_import(HubApp *app)
 {
     static const HubScreen page = {"local-import.files", draw, input};
-    static const HubActionEntry settings = {"Import local game", "local-import.files", NULL};
+    static const HubActionEntry settings = {.screen_id = "local-import.files", .label_fn = import_action_label};
     if (hub_register_screen(app, &page)) {
         hub_register_action(app, HUB_SETTING_ENTRY, &settings);
         hub_lifecycle_register(&screen.lifecycle, on_lifecycle, NULL);

@@ -58,6 +58,7 @@ static Result webReplyGetExitReason(WebCommonReply *reply, WebExitReason *reason
 void hub_wait_for_release(HubApp *app) { (void)app; ++waits; }
 void hub_toast(HubApp *app, const char *message) { (void)app; (void)message; ++toasts; }
 bool hub_pop(HubApp *app) { (void)app; ++pops; return true; }
+const char *hub_tr(const char *zh, const char *ja, const char *en) { (void)zh; (void)ja; return en; }
 static bool save_consent(bool enabled) { assert(enabled); ++saves; return true; }
 """ + terms + r"""
 int main(void)

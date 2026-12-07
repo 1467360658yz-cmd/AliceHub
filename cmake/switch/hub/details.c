@@ -5,7 +5,18 @@
 
 enum { PLAY, GAME_FOLDER, SAVE_FOLDER, STATIC_COUNT };
 
-static const char default_entry[] = "默认启动入口";
+static const char *default_entry_label(void)
+{
+    return hub_tr("默认启动入口", "既定の起動エントリ", "Default launch entry");
+}
+
+static const char *encoding_display_label(HubTextEncoding encoding)
+{
+    if (encoding == HUB_ENCODING_AUTO)
+        return hub_tr("自动", "自動", "Auto");
+    return hub_text_encoding_label(encoding);
+}
+
 static HubBootEntries entries;
 static bool loaded;
 static size_t selected;
@@ -84,18 +95,24 @@ static HubItem item(const void *data, size_t index)
 {
     const Details *details = data;
     switch (index) {
-    case PLAY: return (HubItem){"Start game", NULL};
-    case GAME_FOLDER: return (HubItem){"Game folder", hub_storage_label()};
-    case SAVE_FOLDER: return (HubItem){"Save folder", hub_storage_label()};
+    case PLAY: return (HubItem){hub_tr("启动游戏", "ゲームを起動", "Start game"), NULL};
+    case GAME_FOLDER: return (HubItem){hub_tr("游戏目录", "ゲームフォルダー", "Game folder"), hub_storage_label()};
+    case SAVE_FOLDER: return (HubItem){hub_tr("存档目录", "セーブフォルダー", "Save folder"), hub_storage_label()};
     default:
         if (entries.count != 0 && index == boot_row_index())
-            return (HubItem){"启动入口", selected ? entries.names[selected - 1] : default_entry};
+            return (HubItem){
+                hub_tr("启动入口", "起動エントリ", "Launch entry"),
+                selected ? entries.names[selected - 1] : default_entry_label()
+            };
         if (supports_encoding_override(details->game) && index == encoding_row_index())
-            return (HubItem){"文字编码", hub_text_encoding_label(selected_encoding)};
+            return (HubItem){
+                hub_tr("文字编码", "文字コード", "Text encoding"),
+                encoding_display_label(selected_encoding)
+            };
     }
     size_t action_index = index - first_action(details->game);
     const HubActionEntry *entry = action_index < cached_action_count ? cached_actions[action_index] : NULL;
-    return (HubItem){entry ? entry->label : "", NULL};
+    return (HubItem){hub_action_label(entry), NULL};
 }
 
 static size_t count_actions(HubApp *app, const HubGame *game)
@@ -117,10 +134,14 @@ static void draw(HubApp *app, size_t *focus, const HubGame *game)
         *focus = 0;
     Details details = {app, game};
     char subtitle[64];
-    snprintf(subtitle, sizeof(subtitle), "%s  /  LOCAL GAME", hub_engines[game->engine].label);
+    snprintf(subtitle, sizeof(subtitle), "%s  /  %s",
+             hub_engines[game->engine].label,
+             hub_tr("本地游戏", "ローカルゲーム", "LOCAL GAME"));
     hub_heading(app, game->name, subtitle);
     hub_list(app, count, *focus, item, &details);
-    hub_hints_extra(app, *focus == PLAY ? "Start" : "Open", "Back", NULL, NULL, count > 5);
+    hub_hints_extra(app,
+                    *focus == PLAY ? hub_tr("启动", "起動", "Start") : hub_tr("打开", "開く", "Open"),
+                    hub_tr("返回", "戻る", "Back"), NULL, NULL, count > 5);
 }
 
 static bool input(HubApp *app, size_t *focus, const HubGame *game, HubInput event)
@@ -139,7 +160,10 @@ static bool input(HubApp *app, size_t *focus, const HubGame *game, HubInput even
         char path[HUB_PATH_SIZE];
         bool is_game = *focus == GAME_FOLDER;
         bool ok = is_game ? hub_game_path(hub_root(), game, path) : hub_game_save_path(hub_root(), game, path);
-        hub_dialog(app, is_game ? "Game folder" : "Save folder", ok ? path : "Path is too long");
+        hub_dialog(app,
+                   is_game ? hub_tr("游戏目录", "ゲームフォルダー", "Game folder")
+                           : hub_tr("存档目录", "セーブフォルダー", "Save folder"),
+                   ok ? path : hub_tr("路径过长", "パスが長すぎます", "Path is too long"));
     } else if (entries.count != 0 && *focus == boot_row_index()) {
         hub_push(app, "details.boot", game);
     } else if (supports_encoding_override(game) && *focus == encoding_row_index()) {
@@ -159,17 +183,18 @@ static bool input(HubApp *app, size_t *focus, const HubGame *game, HubInput even
 static HubItem boot_item(const void *unused, size_t index)
 {
     (void)unused;
-    return (HubItem){index ? entries.names[index - 1] : default_entry,
-                     index == selected ? "Selected" : NULL};
+    return (HubItem){index ? entries.names[index - 1] : default_entry_label(),
+                     index == selected ? hub_tr("当前已选", "選択中", "Selected") : NULL};
 }
 
 static void boot_draw(HubApp *app, size_t *focus, const HubGame *game)
 {
     if (*focus > entries.count)
         *focus = selected;
-    hub_heading(app, "启动入口", game->name);
+    hub_heading(app, hub_tr("启动入口", "起動エントリ", "Launch entry"), game->name);
     hub_list(app, entries.count + 1, *focus, boot_item, NULL);
-    hub_hints_extra(app, "Select", "Back", NULL, NULL, entries.count + 1 > 5);
+    hub_hints_extra(app, hub_tr("选择", "決定", "Select"), hub_tr("返回", "戻る", "Back"),
+                    NULL, NULL, entries.count + 1 > 5);
 }
 
 static bool boot_input(HubApp *app, size_t *focus, const HubGame *game, HubInput event)
@@ -181,7 +206,9 @@ static bool boot_input(HubApp *app, size_t *focus, const HubGame *game, HubInput
     char dir[HUB_PATH_SIZE];
     const char *entry = *focus ? entries.names[*focus - 1] : "";
     if (*focus != selected && (!hub_game_path(hub_root(), game, dir) || !hub_game_boot_set(dir, entry))) {
-        hub_dialog(app, "Could not save launch entry", "Check that storage is writable.");
+        hub_dialog(app,
+                   hub_tr("无法保存启动入口", "起動エントリを保存できません", "Could not save launch entry"),
+                   hub_tr("请检查存储目录是否可写。", "ストレージが書き込み可能か確認してください。", "Check that storage is writable."));
         return true;
     }
     selected = *focus;
@@ -192,17 +219,17 @@ static bool boot_input(HubApp *app, size_t *focus, const HubGame *game, HubInput
 static HubItem encoding_item(const void *unused, size_t index)
 {
     (void)unused;
-    return (HubItem){hub_text_encoding_label((HubTextEncoding)index),
-                     index == (size_t)selected_encoding ? "Selected" : NULL};
+    return (HubItem){encoding_display_label((HubTextEncoding)index),
+                     index == (size_t)selected_encoding ? hub_tr("当前已选", "選択中", "Selected") : NULL};
 }
 
 static void encoding_draw(HubApp *app, size_t *focus, const HubGame *game)
 {
     if (*focus >= HUB_ENCODING_COUNT)
         *focus = (size_t)selected_encoding;
-    hub_heading(app, "文字编码", game->name);
+    hub_heading(app, hub_tr("文字编码", "文字コード", "Text encoding"), game->name);
     hub_list(app, HUB_ENCODING_COUNT, *focus, encoding_item, NULL);
-    hub_hints(app, "Select", "Back", NULL);
+    hub_hints(app, hub_tr("选择", "決定", "Select"), hub_tr("返回", "戻る", "Back"), NULL);
 }
 
 static bool encoding_input(HubApp *app, size_t *focus, const HubGame *game, HubInput event)
@@ -215,7 +242,9 @@ static bool encoding_input(HubApp *app, size_t *focus, const HubGame *game, HubI
     HubTextEncoding next = (HubTextEncoding)*focus;
     if (next != selected_encoding &&
         (!hub_game_path(hub_root(), game, dir) || !hub_game_encoding_set(dir, next))) {
-        hub_dialog(app, "Could not save text encoding", "Check that storage is writable.");
+        hub_dialog(app,
+                   hub_tr("无法保存文字编码", "文字コードを保存できません", "Could not save text encoding"),
+                   hub_tr("请检查存储目录是否可写。", "ストレージが書き込み可能か確認してください。", "Check that storage is writable."));
         return true;
     }
     selected_encoding = next;

@@ -248,6 +248,7 @@ static bool screen_is_static(const char *id)
            !strcmp(id, "details.boot") ||
            !strcmp(id, "details.encoding") ||
            !strcmp(id, "settings") ||
+           !strcmp(id, "settings.language") ||
            !strcmp(id, "support.licenses") ||
            !strcmp(id, "support.links") ||
            !strcmp(id, "support.logs") ||
@@ -318,7 +319,8 @@ bool hub_register_screen(HubApp *app, const HubScreen *screen)
 
 bool hub_register_action(HubApp *app, HubActionGroup group, const HubActionEntry *entry)
 {
-    if ((unsigned)group >= HUB_ACTION_GROUPS || !entry || !entry->label || !entry->screen_id ||
+    if ((unsigned)group >= HUB_ACTION_GROUPS || !entry || (!entry->label && !entry->label_fn) ||
+        !entry->screen_id ||
         app->action_count[group] == sizeof(app->actions[group]) / sizeof(*app->actions[group]))
         return false;
     for (size_t i = 0; i < app->action_count[group]; ++i)
@@ -396,6 +398,7 @@ bool hub_apply_settings(HubApp *app, const HubSettings *settings)
     if (!hub_settings_save(hub_root(), settings))
         return false;
     app->settings = *settings;
+    hub_language_apply(settings->language, hub_system_language());
     hub_library_sort(&app->library, settings->sort);
     app->dirty = true;
     return true;
@@ -427,8 +430,8 @@ void hub_launch(HubApp *app, const HubGame *game)
 {
     char error[160] = {0};
     if (!hub_launch_game(app, game, error)) {
-        launch_error(app, game, "Cannot start game",
-                     *error ? error : "Engine launch failed.");
+        launch_error(app, game, hub_tr("无法启动游戏", "ゲームを起動できません", "Cannot start game"),
+                     *error ? error : hub_tr("引擎启动失败。", "エンジンの起動に失敗しました。", "Engine launch failed."));
     }
 }
 
@@ -463,9 +466,9 @@ void hub_library_heading(HubApp *app, const char *subtitle, bool online_focused)
     Picker *p = &app->picker;
     picker_panel(p, 64, 122, 1152, 58, 14, online_focused ? PRIMARY : OUTLINE);
     picker_panel(p, 66, 124, 1148, 54, 12, online_focused ? CHIP : SURFACE);
-    picker_label(p, 88, 160, 850, 28, INK, "Online Download");
-    picker_label(p, 948, 159, 1192, 20, PRIMARY, "Browse the catalog  >");
-    picker_label(p, 64, 226, 370, 36, INK, "Your games");
+    picker_label(p, 88, 160, 850, 28, INK, hub_tr("在线下载", "オンラインダウンロード", "Online Download"));
+    picker_label(p, 948, 159, 1192, 20, PRIMARY, hub_tr("浏览目录  >", "カタログを見る  >", "Browse the catalog  >"));
+    picker_label(p, 64, 226, 370, 36, INK, hub_tr("我的游戏", "ゲーム一覧", "Your games"));
     picker_label(p, 375, 223, 1030, 18, PRIMARY, subtitle);
 #ifdef ALICEHUB_LINUX
     add_hit(app, 64, 122, 1152, 58, HIT_ONLINE_BANNER, 0, HUB_CONFIRM);
@@ -492,8 +495,8 @@ void hub_hints_extra(HubApp *app, const char *confirm, const char *back, const c
     picker_panel(p, 0, 628, PICKER_WIDTH, 1, 0, OUTLINE);
     picker_panel(p, 0, 629, PICKER_WIDTH, 91, 0, SURFACE);
     if (paging) {
-        picker_hint(p, 64, "L", "Previous page", false);
-        picker_hint(p, 296, "R", "Next page", false);
+        picker_hint(p, 64, "L", hub_tr("上一页", "前のページ", "Previous page"), false);
+        picker_hint(p, 296, "R", hub_tr("下一页", "次のページ", "Next page"), false);
     }
     if (secondary)
         picker_hint(p, 506, "Y", secondary, false);
@@ -533,8 +536,11 @@ void hub_grid_art(HubApp *app, size_t count, size_t focus, HubItems items, HubAr
     if (!count) {
         char empty_detail[160];
         snprintf(empty_detail, sizeof(empty_detail),
-                 "Add a game to its engine's games folder (%s).", hub_storage_label());
-        hub_empty(app, "No games to show", empty_detail);
+                 hub_tr("请将游戏放入对应引擎的 games 目录（%s）。",
+                        "ゲームを対応エンジンの games フォルダー（%s）に配置してください。",
+                        "Add a game to its engine's games folder (%s)."),
+                 hub_storage_label());
+        hub_empty(app, hub_tr("暂无可显示的游戏", "表示できるゲームがありません", "No games to show"), empty_detail);
         return;
     }
     size_t first = focus < count ? focus / CARD_COUNT * CARD_COUNT : 0;
@@ -558,9 +564,9 @@ void hub_grid_art(HubApp *app, size_t count, size_t focus, HubItems items, HubAr
     }
     char position[52];
     if (focus < count)
-        snprintf(position, sizeof(position), "%zu of %zu", focus + 1, count);
+        snprintf(position, sizeof(position), "%zu / %zu", focus + 1, count);
     else
-        snprintf(position, sizeof(position), "%zu games", count);
+        snprintf(position, sizeof(position), hub_tr("共 %zu 款游戏", "%zu 本のゲーム", "%zu games"), count);
     picker_label(p, 1070, 223, 1216, 21, MUTED, position);
 }
 
@@ -631,7 +637,7 @@ static void draw_frame_contents(HubApp *app)
         picker_label(p, 260, 308, 1020, 32, WARN, app->dialog_title);
         picker_label(p, 260, 365, 1020, 22, INK, app->dialog_detail);
         picker_panel(p, 260, 401, 164, 45, 16, PRIMARY);
-        picker_label(p, 278, 431, 415, 20, ON_PRIMARY, "A   Dismiss");
+        picker_label(p, 278, 431, 415, 20, ON_PRIMARY, hub_tr("A   关闭", "A   閉じる", "A   Dismiss"));
 #ifdef ALICEHUB_LINUX
         add_hit(app, 222, 242, 836, 240, HIT_DIALOG_DISMISS, 0, HUB_CONFIRM);
 #endif
@@ -826,7 +832,8 @@ bool hub_app_text_prompt_modal(HubApp *app, const char *header, const char *guid
             }
         picker_panel(p, 210, 198, 860, 294, 22, OUTLINE);
         picker_panel(p, 212, 200, 856, 290, 20, VARIANT);
-        picker_label(p, 246, 250, 1034, 30, INK, header && *header ? header : "Enter text");
+        picker_label(p, 246, 250, 1034, 30, INK,
+                     header && *header ? header : hub_tr("输入文本", "テキストを入力", "Enter text"));
         if (guide && *guide)
             picker_label(p, 246, 286, 1034, 19, MUTED, guide);
         picker_panel(p, 244, 312, 792, 60, 14, PRIMARY);
@@ -841,10 +848,11 @@ bool hub_app_text_prompt_modal(HubApp *app, const char *header, const char *guid
         picker_label(p, 264, 351, 1018, 24, INK, display);
 
         picker_panel(p, 246, 412, 184, 46, 16, PRIMARY);
-        picker_label(p, 266, 442, 418, 20, ON_PRIMARY, "Enter  Confirm");
+        picker_label(p, 266, 442, 418, 20, ON_PRIMARY, hub_tr("Enter  确认", "Enter  決定", "Enter  Confirm"));
         picker_panel(p, 450, 412, 168, 46, 16, CHIP);
-        picker_label(p, 474, 442, 608, 20, INK, "Esc  Cancel");
-        picker_label(p, 646, 442, 1034, 17, MUTED, "Ctrl+V Paste   Ctrl+U Clear");
+        picker_label(p, 474, 442, 608, 20, INK, hub_tr("Esc  取消", "Esc  キャンセル", "Esc  Cancel"));
+        picker_label(p, 646, 442, 1034, 17, MUTED,
+                     hub_tr("Ctrl+V 粘贴   Ctrl+U 清空", "Ctrl+V 貼り付け   Ctrl+U クリア", "Ctrl+V Paste   Ctrl+U Clear"));
         picker_present(p);
 
         ++tick;
@@ -899,11 +907,15 @@ int main(int argc, char **argv)
         atexit(curl_global_cleanup);
     char logo_path[HUB_PATH_SIZE];
     app.logo = hub_asset_path(logo_path, "alicehub.png") ? picker_art_load(logo_path, 58, 58) : NULL;
+    bool settings_ok = hub_settings_load(hub_root(), &app.settings);
+    hub_language_apply(app.settings.language, hub_system_language());
     hub_register_features(&app);
     if (!hub_push(&app, "library", NULL))
         goto finish;
-    if (!hub_settings_load(hub_root(), &app.settings))
-        hub_toast(&app, "Unsupported or damaged settings; using defaults");
+    if (!settings_ok)
+        hub_toast(&app, hub_tr("设置文件不受支持或已损坏，已使用默认设置",
+                               "設定ファイルが無効または破損しているため既定値を使用します",
+                               "Unsupported or damaged settings; using defaults"));
     bool root_ok = !mkdir(hub_root(), 0777) || errno == EEXIST;
 #ifndef ALICEHUB_LINUX
     if (root_ok)
@@ -917,14 +929,18 @@ int main(int argc, char **argv)
     }
     if (!root_ok || !hub_refresh_library(&app)) {
         char msg[128];
-        snprintf(msg, sizeof(msg), "Could not scan the %s library", hub_storage_label());
+        snprintf(msg, sizeof(msg),
+                 hub_tr("无法扫描%s游戏库", "%sのゲームライブラリを読み込めません", "Could not scan the %s library"),
+                 hub_storage_label());
         hub_toast(&app, msg);
     } else if (!recovered) {
-        hub_toast(&app, "Some interrupted installs could not be recovered.");
+        hub_toast(&app, hub_tr("部分中断的安装未能恢复。",
+                               "中断されたインストールの一部を復元できませんでした。",
+                               "Some interrupted installs could not be recovered."));
     }
     if (argc == 2 && !strcmp(argv[1], HUB_RETURN_ARG)) {
         if (!hub_handoff_take(hub_root(), true, &app.returned))
-            hub_toast(&app, "Could not read the engine result");
+            hub_toast(&app, hub_tr("无法读取引擎返回结果", "エンジンの終了結果を読めません", "Could not read the engine result"));
         else if (*app.returned.error)
             launch_error(&app, &app.returned.game, app.returned.game.name, app.returned.error);
     } else {
@@ -932,8 +948,11 @@ int main(int argc, char **argv)
 #ifndef ALICEHUB_LINUX
         AppletType applet_type = appletGetAppletType();
         if (applet_type != AppletType_Application && applet_type != AppletType_SystemApplication) {
-            hub_dialog(&app, "Applet Mode (Low RAM)",
-                       "Hold R when opening any game for Full RAM (~3 GB).");
+            hub_dialog(&app,
+                       hub_tr("Applet 模式（低内存）", "アプレットモード（低メモリ）", "Applet Mode (Low RAM)"),
+                       hub_tr("启动任意游戏时按住 R 键即可进入完整内存模式（约 3 GB）。",
+                              "いずれかのゲーム起動時に R を押し続けるとフルメモリモード（約 3 GB）になります。",
+                              "Hold R when opening any game for Full RAM (~3 GB)."));
         }
 #endif
     }

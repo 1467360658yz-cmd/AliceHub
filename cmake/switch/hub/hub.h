@@ -20,7 +20,17 @@ typedef struct {
     const char *label;
     const char *screen_id;
     bool (*available)(const HubGame *game);
+    const char *(*label_fn)(void);
 } HubActionEntry;
+
+static inline const char *hub_action_label(const HubActionEntry *entry)
+{
+    if (!entry)
+        return "";
+    if (entry->label_fn)
+        return entry->label_fn();
+    return entry->label ? entry->label : "";
+}
 
 bool hub_register_screen(HubApp *, const HubScreen *);
 bool hub_register_action(HubApp *, HubActionGroup, const HubActionEntry *);

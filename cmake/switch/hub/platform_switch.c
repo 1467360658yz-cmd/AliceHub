@@ -292,7 +292,7 @@ const char *hub_platform_name(void)
 
 const char *hub_storage_label(void)
 {
-    return "SD card";
+    return hub_tr("SD 卡", "SD カード", "SD card");
 }
 
 static pthread_mutex_t socket_lock = PTHREAD_MUTEX_INITIALIZER;

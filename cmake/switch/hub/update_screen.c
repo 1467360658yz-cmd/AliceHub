@@ -955,8 +955,7 @@ void hub_register_update_check(HubApp *app)
 {
     auto_check_enabled = hub_update_enabled(hub_root());
     static const HubScreen screen = {"update-check", draw, input};
-    static HubActionEntry entry = {.screen_id = "update-check"};
-    entry.label = title();
+    static const HubActionEntry entry = {.screen_id = "update-check", .label_fn = title};
     hub_register_screen(app, &screen);
     hub_register_action(app, HUB_SETTING_ENTRY, &entry);
 }

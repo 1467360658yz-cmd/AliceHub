@@ -166,8 +166,7 @@ void support_register_storage(HubApp *app)
 {
     static const HubScreen storage = {"support.storage", storage_draw, storage_input};
     static const HubScreen clear = {"support.clear-cache", clear_draw, clear_input};
-    static HubActionEntry action = {.screen_id = "support.storage"};
-    action.label = storage_title();
+    static const HubActionEntry action = {.screen_id = "support.storage", .label_fn = storage_title};
     if (atexit(join_storage))
         return;
     hub_register_screen(app, &storage);

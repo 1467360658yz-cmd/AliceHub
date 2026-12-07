@@ -56,7 +56,17 @@ typedef struct {
 } HubBootEntries;
 
 typedef enum { HUB_SORT_NAME, HUB_SORT_ENGINE, HUB_SORT_COUNT } HubSort;
-typedef struct { HubSort sort; } HubSettings;
+typedef enum {
+    HUB_LANG_AUTO,
+    HUB_LANG_ZH,
+    HUB_LANG_JA,
+    HUB_LANG_EN,
+    HUB_LANG_COUNT
+} HubLanguage;
+typedef struct {
+    HubSort sort;
+    HubLanguage language;
+} HubSettings;
 
 typedef enum {
     HUB_ENCODING_AUTO,
@@ -98,6 +108,10 @@ void hub_library_sort(HubLibrary *library, HubSort sort);
 bool hub_game_matches(const HubGame *game, const char *query);
 bool hub_settings_load(const char *root, HubSettings *settings);
 bool hub_settings_save(const char *root, const HubSettings *settings);
+void hub_language_apply(HubLanguage setting, int system_lang);
+HubLanguage hub_effective_language(void);
+const char *hub_tr(const char *zh, const char *ja, const char *en);
+const char *hub_language_name(HubLanguage language);
 bool hub_handoff_parse(FILE *file, HubHandoff *handoff);
 bool hub_handoff_write(const char *root, bool returning, const HubHandoff *handoff);
 bool hub_handoff_take(const char *root, bool returning, HubHandoff *handoff);

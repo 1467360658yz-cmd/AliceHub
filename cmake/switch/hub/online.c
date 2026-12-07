@@ -128,15 +128,19 @@ static void *work(void *unused)
     InstallRun run = {.transfer = {.stopping = stopping, .report = report}};
     run.transfer.context = &run;
     if (job.kind != INSPECT)
-        publish(job.kind == CLEAR ? "Removing cached downloads" : "Fetching manifest",
+        publish(job.kind == CLEAR
+                    ? hub_tr("正在清理下载缓存", "キャッシュを削除中", "Removing cached downloads")
+                    : hub_tr("正在获取下载清单", "マニフェストを取得中", "Fetching manifest"),
                 HUB_PROGRESS_ACTIVE, 0);
     if (job.kind == CLEAR) {
         job.okay = online_clear_cache(job.game->id);
     } else if (!hub_socket_acquire()) {
-        snprintf(run.transfer.error, sizeof(run.transfer.error), "Network unavailable");
+        snprintf(run.transfer.error, sizeof(run.transfer.error), "%s",
+                 hub_tr("网络不可用", "ネットワークを利用できません", "Network unavailable"));
     } else {
         if (!hub_https_ready())
-            snprintf(run.transfer.error, sizeof(run.transfer.error), "Could not initialize HTTPS");
+            snprintf(run.transfer.error, sizeof(run.transfer.error), "%s",
+                     hub_tr("HTTPS 初始化失败", "HTTPS を初期化できませんでした", "Could not initialize HTTPS"));
         else if (job.kind == INSPECT)
             job.okay = online_inspect(job.game->id, &job.plan, &run.transfer);
         else
@@ -150,7 +154,9 @@ static void *work(void *unused)
     }
     job.rollback_failed = run.transfer.rollback_failed;
     snprintf(job.error, sizeof(job.error), "%s", *run.transfer.error ? run.transfer.error :
-             job.kind == CLEAR ? "Could not remove the download cache" : "Operation could not finish");
+             job.kind == CLEAR
+                 ? hub_tr("无法清理下载缓存", "ダウンロードキャッシュを削除できませんでした", "Could not remove the download cache")
+                 : hub_tr("操作未能完成", "操作を完了できませんでした", "Operation could not finish"));
     atomic_store(&job.done, true);
     return NULL;
 }
@@ -176,8 +182,9 @@ static void collect(HubApp *app)
         preview.ready = true;
         preview.okay = job.okay;
         preview.plan = job.plan;
-        snprintf(preview.error, sizeof(preview.error), "%s", atomic_load(&job.stop) == PAUSE ?
-                 "Manifest request paused; press A to retry" : job.error);
+        snprintf(preview.error, sizeof(preview.error), "%s", atomic_load(&job.stop) == PAUSE
+                 ? hub_tr("清单请求已暂停，按确认键重试", "マニフェスト取得を一時停止しました。決定で再試行", "Manifest request paused; press A to retry")
+                 : job.error);
         return;
     }
     task.clearing = false;
@@ -193,22 +200,24 @@ static void collect(HubApp *app)
         publish(job.error, HUB_PROGRESS_FAILED, permille);
     } else if (job.kind == CLEAR && job.okay) {
         task.state = CANCELED;
-        publish("Canceled; partial files removed", HUB_PROGRESS_DONE, 0);
+        publish(hub_tr("已取消并清理未完成文件", "キャンセルし一時ファイルを削除しました", "Canceled; partial files removed"), HUB_PROGRESS_DONE, 0);
     } else if (job.kind == INSTALL && job.okay) {
         task.state = COMPLETED;
-        publish("Verified and installed", HUB_PROGRESS_DONE, 1000);
+        publish(hub_tr("校验通过并已安装", "検証完了・インストール済み", "Verified and installed"), HUB_PROGRESS_DONE, 1000);
         if (preview.game == job.game) {
             preview.plan.installed = true;
             preview.plan.conflict = false;
         }
         if (!hub_refresh_library(app))
-            hub_toast(app, "Installed, but the SD library could not be refreshed");
+            hub_toast(app, hub_tr("已安装，但游戏库刷新失败", "インストールしましたが、ライブラリの更新に失敗しました", "Installed, but the library could not be refreshed"));
     } else if (atomic_load(&job.stop) == PAUSE) {
         task.state = PAUSED;
-        publish("Paused; partial files kept", HUB_PROGRESS_DONE, permille);
+        publish(hub_tr("已暂停，已保留断点数据", "一時停止中（途中データを保持）", "Paused; partial files kept"), HUB_PROGRESS_DONE, permille);
     } else {
         task.state = FAILED;
-        publish(job.kind == CLEAR ? "Could not remove the download cache" : job.error,
+        publish(job.kind == CLEAR
+                    ? hub_tr("无法清理下载缓存", "ダウンロードキャッシュを削除できませんでした", "Could not remove the download cache")
+                    : job.error,
                 HUB_PROGRESS_FAILED, permille);
     }
 }
@@ -217,11 +226,11 @@ static bool start(HubApp *app, JobKind kind, const OnlineGame *game, const Onlin
 {
     collect(app);
     if (job.live) {
-        hub_toast(app, "Another online operation is running");
+        hub_toast(app, hub_tr("已有其他在线任务正在运行", "別のオンライン処理が実行中です", "Another online operation is running"));
         return false;
     }
     if (kind != CLEAR && (!consent || !recovery_ok)) {
-        hub_toast(app, "Online access or SD install recovery is unavailable");
+        hub_toast(app, hub_tr("在线访问未启用或安装恢复不可用", "オンラインアクセスまたは復旧機能が利用できません", "Online access or install recovery is unavailable"));
         return false;
     }
     atomic_store(&job.stop, RUN);
@@ -244,7 +253,7 @@ static bool start(HubApp *app, JobKind kind, const OnlineGame *game, const Onlin
             hub_exit_unlock();
             job.locked = false;
         }
-        hub_toast(app, "Could not start the online worker");
+        hub_toast(app, hub_tr("无法启动在线下载线程", "オンライン処理を開始できませんでした", "Could not start the online worker"));
         return false;
     }
     job.live = true;
@@ -315,9 +324,19 @@ static void terms_draw(HubApp *app, size_t *focus, const HubGame *unused)
 {
     (void)focus;
     (void)unused;
-    hub_heading(app, "Online Download terms", "DISCLAIMER & TERMS OF USE");
-    hub_link_card(app, "Read the full terms on GitHub before enabling online downloads.", TERMS_URL);
-    hub_hints_extra(app, "Read & Agree", "Decline", "Open in browser", NULL, false);
+    hub_heading(app,
+                hub_tr("在线下载条款", "オンラインダウンロード規約", "Online Download terms"),
+                hub_tr("免责声明与使用条款", "免責事項と利用規約", "DISCLAIMER & TERMS OF USE"));
+    hub_link_card(app,
+                  hub_tr("开启在线下载前，请在 GitHub 阅读完整条款。",
+                         "オンラインダウンロードを有効にする前に GitHub で全文をご確認ください。",
+                         "Read the full terms on GitHub before enabling online downloads."),
+                  TERMS_URL);
+    hub_hints_extra(app,
+                    hub_tr("已阅读并同意", "同意して有効化", "Read & Agree"),
+                    hub_tr("拒绝", "同意しない", "Decline"),
+                    hub_tr("浏览器打开", "ブラウザーで開く", "Open in browser"),
+                    NULL, false);
 }
 
 static bool terms_input(HubApp *app, size_t *focus, const HubGame *unused, HubInput input)
@@ -329,7 +348,7 @@ static bool terms_input(HubApp *app, size_t *focus, const HubGame *unused, HubIn
         bool ok = hub_open_url(TERMS_URL);
         hub_wait_for_release(app);
         if (!ok)
-            hub_toast(app, "Browser unavailable. Use another device.");
+            hub_toast(app, hub_tr("浏览器不可用，请使用其他设备查看。", "ブラウザーを利用できません。他の端末でご確認ください。", "Browser unavailable. Use another device."));
 #else
         WebCommonConfig config;
         WebCommonReply reply;
@@ -340,7 +359,7 @@ static bool terms_input(HubApp *app, size_t *focus, const HubGame *unused, HubIn
         hub_wait_for_release(app);
         if (R_FAILED(rc) || R_FAILED(webReplyGetExitReason(&reply, &reason)) ||
             reason == WebExitReason_ErrorDialog)
-            hub_toast(app, "Browser unavailable. Use another device.");
+            hub_toast(app, hub_tr("浏览器不可用，请使用其他设备查看。", "ブラウザーを利用できません。他の端末でご確認ください。", "Browser unavailable. Use another device."));
 #endif
         return true;
     }
@@ -350,8 +369,13 @@ static bool terms_input(HubApp *app, size_t *focus, const HubGame *unused, HubIn
         consent = true;
         hub_pop(app);
     } else
-        hub_toast(app, "Could not save Online Install consent");
+        hub_toast(app, hub_tr("无法保存在线下载同意状态", "オンラインダウンロードの同意状態を保存できません", "Could not save Online Install consent"));
     return true;
+}
+
+static const char *online_access_label(void)
+{
+    return hub_tr("在线下载开关", "オンラインアクセス", "Online access");
 }
 
 static void access_draw(HubApp *app, size_t *focus, const HubGame *unused)
@@ -359,11 +383,20 @@ static void access_draw(HubApp *app, size_t *focus, const HubGame *unused)
     (void)focus;
     (void)unused;
     collect(app);
-    hub_heading(app, "Online access", consent ? "Enabled" : "Disabled");
-    hub_empty(app, consent ? "Stop Online Install" : "Online Install is off",
-              consent ? "Disabling pauses active work. Local games remain available." :
-                        "Online access is optional. Accept the terms to use the catalog.");
-    hub_hints(app, consent ? "Disable" : "Read terms", "Back", NULL);
+    hub_heading(app, online_access_label(),
+                consent ? hub_tr("已开启", "有効", "Enabled") : hub_tr("已关闭", "無効", "Disabled"));
+    hub_empty(app,
+              consent ? hub_tr("关闭在线下载", "オンラインインストールを無効化", "Stop Online Install")
+                      : hub_tr("在线下载已关闭", "オンラインインストールはオフです", "Online Install is off"),
+              consent ? hub_tr("关闭后会暂停进行中的下载，本地游戏不受影响。",
+                               "無効にすると進行中の作業を一時停止します。ローカルゲームは引き続き利用できます。",
+                               "Disabling pauses active work. Local games remain available.")
+                      : hub_tr("在线下载为可选功能，同意条款后即可浏览在线目录。",
+                               "オンライン機能は任意です。規約に同意するとカタログを利用できます。",
+                               "Online access is optional. Accept the terms to use the catalog."));
+    hub_hints(app,
+              consent ? hub_tr("关闭", "無効化", "Disable") : hub_tr("阅读条款", "規約を読む", "Read terms"),
+              hub_tr("返回", "戻る", "Back"), NULL);
 }
 
 static bool access_input(HubApp *app, size_t *focus, const HubGame *unused, HubInput input)
@@ -378,7 +411,7 @@ static bool access_input(HubApp *app, size_t *focus, const HubGame *unused, HubI
         pause_work();
         consent = false;
     } else
-        hub_toast(app, "Could not disable Online Install on SD");
+        hub_toast(app, hub_tr("无法保存关闭状态", "無効化を保存できませんでした", "Could not disable Online Install"));
     return true;
 }
 
@@ -417,17 +450,36 @@ static bool catalog_artwork(const void *data, size_t i, char key[HUB_PATH_SIZE])
     return (size_t)snprintf(key, HUB_PATH_SIZE, "%s", game->id) < HUB_PATH_SIZE;
 }
 
+static const char *online_catalog_label(void)
+{
+    return hub_tr("在线目录", "オンラインカタログ", "Online catalog");
+}
+
+static const char *online_tasks_label(void)
+{
+    return hub_tr("下载任务", "ダウンロードタスク", "Download tasks");
+}
+
 static void catalog_draw(HubApp *app, size_t *focus, const HubGame *unused)
 {
     (void)unused;
     collect(app);
-    hub_heading(app, "Online catalog", *query && consent ? query : "ALICEHUB CDN");
+    hub_heading(app, online_catalog_label(), *query && consent ? query : "ALICEHUB CDN");
     if (!recovery_ok) {
-        hub_empty(app, "SD recovery needed", "Online installs are unavailable. Local games can still be used.");
-        hub_hints(app, NULL, "Back", "Tasks");
+        hub_empty(app,
+                  hub_tr("需要恢复存储安装状态", "インストールの復旧が必要です", "Install recovery needed"),
+                  hub_tr("在线安装暂不可用，本地游戏仍可正常运行。",
+                         "オンラインインストールは現在利用できませんが、ローカルゲームは起動できます。",
+                         "Online installs are unavailable. Local games can still be used."));
+        hub_hints(app, NULL, hub_tr("返回", "戻る", "Back"), hub_tr("任务", "タスク", "Tasks"));
     } else if (!consent) {
-        hub_empty(app, "Online Install is off", "Read and accept the terms before contacting the CDN.");
-        hub_hints(app, "Read terms", "Back", "Tasks");
+        hub_empty(app,
+                  hub_tr("在线下载已关闭", "オンラインインストールはオフです", "Online Install is off"),
+                  hub_tr("连接 CDN 前请先阅读并同意条款。",
+                         "CDN に接続する前に利用規約を確認して同意してください。",
+                         "Read and accept the terms before contacting the CDN."));
+        hub_hints(app, hub_tr("阅读条款", "規約を読む", "Read terms"),
+                  hub_tr("返回", "戻る", "Back"), hub_tr("任务", "タスク", "Tasks"));
     } else {
         CatalogView view = view_catalog();
         if (*focus >= view.count)
@@ -435,15 +487,22 @@ static void catalog_draw(HubApp *app, size_t *focus, const HubGame *unused)
         if (view.count)
             hub_list_art(app, view.count, *focus, catalog_item, catalog_artwork, &view);
         else
-            hub_empty(app, "No matching games", "Press Y to change the search.");
-        hub_hints_extra(app, view.count ? "Details" : NULL, "Back", "Tasks", "Search", view.count > 5);
+            hub_empty(app,
+                      hub_tr("没有匹配的游戏", "一致するゲームがありません", "No matching games"),
+                      hub_tr("按 Y 修改搜索关键词。", "Y で検索語を変更します。", "Press Y to change the search."));
+        hub_hints_extra(app, view.count ? hub_tr("详情", "詳細", "Details") : NULL,
+                        hub_tr("返回", "戻る", "Back"),
+                        hub_tr("任务", "タスク", "Tasks"),
+                        hub_tr("搜索", "検索", "Search"), view.count > 5);
     }
 }
 
 static void search(HubApp *app, size_t *focus)
 {
     char input[sizeof(query)] = {0};
-    if (hub_text_prompt(app, "Search the online catalog", "Enter part of a game name",
+    if (hub_text_prompt(app,
+                        hub_tr("搜索在线目录", "オンラインカタログを検索", "Search the online catalog"),
+                        hub_tr("输入游戏名称的一部分", "ゲーム名の一部を入力", "Enter part of a game name"),
                         query, false, input, sizeof(input))) {
         strcpy(query, input);
         *focus = 0;
@@ -496,28 +555,43 @@ static void detail_draw(HubApp *app, size_t *focus, const HubGame *unused)
     (void)unused;
     collect(app);
     const OnlinePlan *plan = &preview.plan;
-    hub_heading(app, preview.game->title, preview.ready && preview.okay ? plan->game.name : "Online manifest");
+    hub_heading(app, preview.game->title,
+                preview.ready && preview.okay ? plan->game.name
+                                              : hub_tr("在线清单", "オンラインマニフェスト", "Online manifest"));
     if (!preview.ready) {
-        hub_empty(app, "Fetching manifest", "You can go back without waiting.");
-        hub_hints(app, NULL, "Back", "Tasks");
+        hub_empty(app,
+                  hub_tr("正在获取清单…", "マニフェストを取得中…", "Fetching manifest"),
+                  hub_tr("可以随时返回，无需等待。", "完了を待たずに戻ることができます。", "You can go back without waiting."));
+        hub_hints(app, NULL, hub_tr("返回", "戻る", "Back"), hub_tr("任务", "タスク", "Tasks"));
     } else if (!preview.okay) {
-        hub_empty(app, "Could not load install details", preview.error);
-        hub_hints(app, "Retry", "Back", "Tasks");
+        hub_empty(app,
+                  hub_tr("无法加载安装信息", "インストール詳細を読み込めません", "Could not load install details"),
+                  preview.error);
+        hub_hints(app, hub_tr("重试", "再試行", "Retry"),
+                  hub_tr("返回", "戻る", "Back"), hub_tr("任务", "タスク", "Tasks"));
     } else {
         char download[32], stage_space[32], sd[32];
         size_text(download, plan->download_bytes);
         size_text(stage_space, plan->stage_bytes);
         size_text(sd, plan->available_bytes);
         Detail detail = {.rows = {
-            {"Engine", hub_engines[plan->game.engine].label},
-            {"Status", plan->installed ? "Installed" : plan->conflict ? "Folder occupied" : "Not installed"},
-            {"Remaining download (upper estimate)", download},
-            {plan->archives ? "Staged files (plus archive expansion)" : "Staged files", stage_space},
-            {"Free SD space (old install stays until commit)", sd}
+            {hub_tr("引擎", "エンジン", "Engine"), hub_engines[plan->game.engine].label},
+            {hub_tr("状态", "状態", "Status"),
+             plan->installed ? hub_tr("已安装", "インストール済み", "Installed")
+                             : plan->conflict ? hub_tr("目录已占用", "フォルダーが使用中", "Folder occupied")
+                             : hub_tr("未安装", "未インストール", "Not installed")},
+            {hub_tr("预计剩余下载量", "残りダウンロード量（目安）", "Remaining download (upper estimate)"), download},
+            {plan->archives
+                 ? hub_tr("暂存文件（另需解压空间）", "一時ファイル（展開容量別途）", "Staged files (plus archive expansion)")
+                 : hub_tr("暂存文件大小", "一時ファイル容量", "Staged files"),
+             stage_space},
+            {hub_tr("可用空间（提交前保留旧版）", "空き容量（完了まで旧版を保持）", "Free space (old install stays until commit)"), sd}
         }, .count = 5};
         hub_list(app, detail.count, 0, detail_item, &detail);
-        hub_hints(app, plan->conflict ? NULL : plan->installed ? "Review update" : "Review install",
-                  "Back", "Tasks");
+        hub_hints(app, plan->conflict ? NULL
+                     : plan->installed ? hub_tr("确认更新", "更新を確認", "Review update")
+                                       : hub_tr("确认安装", "インストール確認", "Review install"),
+                  hub_tr("返回", "戻る", "Back"), hub_tr("任务", "タスク", "Tasks"));
     }
 }
 
@@ -546,11 +620,22 @@ static void confirm_draw(HubApp *app, size_t *focus, const HubGame *unused)
     (void)unused;
     collect(app);
     bool update = preview.plan.installed;
-    hub_heading(app, update ? "Update game" : "Install game", preview.game->title);
-    hub_empty(app, update ? "Replace installed game files?" : "Download and install?",
-              update ? "Mods and game edits are replaced. Separate saves are kept." :
-                       "The download is verified before adding the game to your library.");
-    hub_hints(app, update ? "Update" : "Install", "Back", NULL);
+    hub_heading(app,
+                update ? hub_tr("更新游戏", "ゲームを更新", "Update game")
+                       : hub_tr("安装游戏", "ゲームをインストール", "Install game"),
+                preview.game->title);
+    hub_empty(app,
+              update ? hub_tr("覆盖现有游戏文件？", "インストール済みファイルを上書きしますか？", "Replace installed game files?")
+                     : hub_tr("开始下载并安装？", "ダウンロードしてインストールしますか？", "Download and install?"),
+              update ? hub_tr("MOD 和本地修改会被替换，独立存档会保留。",
+                              "MOD や変更点は上書きされます。独立したセーブは保持されます。",
+                              "Mods and game edits are replaced. Separate saves are kept.")
+                     : hub_tr("下载完成后会自动校验并添加到游戏库。",
+                              "ダウンロードは検証後にライブラリへ追加されます。",
+                              "The download is verified before adding the game to your library."));
+    hub_hints(app,
+              update ? hub_tr("更新", "更新", "Update") : hub_tr("安装", "インストール", "Install"),
+              hub_tr("返回", "戻る", "Back"), NULL);
 }
 
 static bool confirm_input(HubApp *app, size_t *focus, const HubGame *unused, HubInput input)
@@ -566,7 +651,7 @@ static bool confirm_input(HubApp *app, size_t *focus, const HubGame *unused, Hub
     return true;
 }
 
-typedef struct { HubProgress items[16]; size_t count; char percent[16][24]; } Drawer;
+typedef struct { HubProgress items[16]; size_t count; char percent[16][36]; } Drawer;
 
 static Drawer drawer(void)
 {
@@ -574,10 +659,17 @@ static Drawer drawer(void)
     view.count = hub_progress_snapshot(view.items, COUNT(view.items));
     for (size_t i = 0; i < view.count; ++i) {
         const HubProgress *p = &view.items[i];
-        const char *status = p->state == HUB_PROGRESS_ACTIVE ? "Active" :
-                             p->state == HUB_PROGRESS_FAILED ? "Failed" : "Done";
+        const char *status = p->state == HUB_PROGRESS_ACTIVE
+            ? hub_tr("进行中", "進行中", "Active")
+            : p->state == HUB_PROGRESS_FAILED
+            ? hub_tr("失败", "失敗", "Failed")
+            : hub_tr("完成", "完了", "Done");
         if (!strcmp(p->id, TASK_ID))
-            status = task.state == PAUSED ? "Paused" : task.state == CANCELED ? "Canceled" : status;
+            status = task.state == PAUSED
+                ? hub_tr("已暂停", "一時停止", "Paused")
+                : task.state == CANCELED
+                ? hub_tr("已取消", "キャンセル", "Canceled")
+                : status;
         snprintf(view.percent[i], sizeof(view.percent[i]), "%u%% %s", p->permille / 10, status);
     }
     return view;
@@ -597,23 +689,27 @@ static void tasks_draw(HubApp *app, size_t *focus, const HubGame *unused)
     if (*focus >= view.count)
         *focus = 0;
     bool own = view.count && !strcmp(view.items[*focus].id, TASK_ID);
-    hub_heading(app, "Download tasks", view.count ? view.items[*focus].detail : hub_platform_badge());
+    hub_heading(app, online_tasks_label(), view.count ? view.items[*focus].detail : hub_platform_badge());
     if (view.count)
         hub_list(app, view.count, *focus, task_item, &view);
     else
-        hub_empty(app, "No download tasks", "Install a title from the online catalog to see its progress here.");
+        hub_empty(app,
+                  hub_tr("暂无下载任务", "ダウンロードタスクはありません", "No download tasks"),
+                  hub_tr("从在线目录选择游戏安装后，可在此查看进度。",
+                         "オンラインカタログからインストールすると進捗がここに表示されます。",
+                         "Install a title from the online catalog to see its progress here."));
     const char *confirm = NULL, *action = NULL;
     if (own) {
         if (task.state == ACTIVE && !task.clearing) {
-            confirm = "Pause";
-            action = "Cancel";
+            confirm = hub_tr("暂停", "一時停止", "Pause");
+            action = hub_tr("取消", "キャンセル", "Cancel");
         } else if (task.state == PAUSED || task.state == FAILED) {
-            confirm = consent && recovery_ok ? "Retry" : NULL;
-            action = "Clear cache";
+            confirm = consent && recovery_ok ? hub_tr("重试", "再試行", "Retry") : NULL;
+            action = hub_tr("清除缓存", "キャッシュ削除", "Clear cache");
         } else if (task.state != ACTIVE)
-            action = "Dismiss";
+            action = hub_tr("关闭", "閉じる", "Dismiss");
     }
-    hub_hints_extra(app, confirm, "Back", action, NULL, view.count > 5);
+    hub_hints_extra(app, confirm, hub_tr("返回", "戻る", "Back"), action, NULL, view.count > 5);
 }
 
 static bool tasks_input(HubApp *app, size_t *focus, const HubGame *unused, HubInput input)
@@ -654,9 +750,9 @@ void hub_register_online(HubApp *app)
         {"online.tasks", tasks_draw, tasks_input}
     };
     static const HubActionEntry entries[] = {
-        {"Online catalog", "online.catalog", NULL},
-        {"Download tasks", "online.tasks", NULL},
-        {"Online access", "online.access", NULL}
+        {.screen_id = "online.catalog", .label_fn = online_catalog_label},
+        {.screen_id = "online.tasks", .label_fn = online_tasks_label},
+        {.screen_id = "online.access", .label_fn = online_access_label}
     };
     for (size_t i = 0; i < COUNT(screens); ++i)
         hub_register_screen(app, &screens[i]);
@@ -665,7 +761,7 @@ void hub_register_online(HubApp *app)
     consent = load_consent();
     recovery_ok = hub_install_recover(hub_root());
     if (!recovery_ok)
-        hub_toast(app, "Some interrupted installs could not be recovered");
+        hub_toast(app, hub_tr("部分中断的安装未能恢复", "中断されたインストールの一部を復元できませんでした", "Some interrupted installs could not be recovered"));
     hub_lifecycle_register(&lifecycle, on_lifecycle, NULL);
     atexit(finish);
 }

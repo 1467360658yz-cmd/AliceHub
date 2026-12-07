@@ -69,7 +69,9 @@ static size_t find_focus(const LibraryView *view, const char *id)
 static void search(HubApp *app, size_t *focus)
 {
     char text[65] = {0};
-    if (hub_text_prompt(app, "Search your games", "Enter part of a game name",
+    if (hub_text_prompt(app,
+                        hub_tr("搜索游戏库", "ゲームを検索", "Search your games"),
+                        hub_tr("输入游戏名称的一部分", "ゲーム名の一部を入力", "Enter part of a game name"),
                         query, false, text, sizeof(text))) {
         snprintf(query, sizeof(query), "%s", text);
         *focus = library_view(app).count ? FIRST_GAME : ONLINE_DOWNLOAD;
@@ -86,20 +88,34 @@ static void draw(HubApp *app, size_t *focus, const HubGame *unused)
     }
     if (*focus > view.count)
         *focus = view.count;
-    char subtitle[sizeof(query) + 48];
-    const char *sort = hub_settings(app)->sort == HUB_SORT_ENGINE ? "ENGINE" : "NAME";
+    char subtitle[sizeof(query) + 80];
+    const char *sort = hub_settings(app)->sort == HUB_SORT_ENGINE
+        ? hub_tr("按引擎", "エンジン順", "ENGINE")
+        : hub_tr("按名称", "名前順", "NAME");
     if (*query)
-        snprintf(subtitle, sizeof(subtitle), "SEARCH: %s  /  SORT: %s", query, sort);
+        snprintf(subtitle, sizeof(subtitle),
+                 hub_tr("搜索：%s  /  排序：%s", "検索: %s  /  並び順: %s", "SEARCH: %s  /  SORT: %s"),
+                 query, sort);
     else
-        snprintf(subtitle, sizeof(subtitle), "ALL ENGINES  /  SORT: %s", sort);
+        snprintf(subtitle, sizeof(subtitle),
+                 hub_tr("全部引擎  /  排序：%s", "全エンジン  /  並び順: %s", "ALL ENGINES  /  SORT: %s"),
+                 sort);
     hub_library_heading(app, subtitle, *focus == ONLINE_DOWNLOAD);
     if (*query && !view.count)
-        hub_empty(app, "No matching games", "Press X to edit your search or B to clear it.");
+        hub_empty(app,
+                  hub_tr("没有匹配的游戏", "一致するゲームがありません", "No matching games"),
+                  hub_tr("按 X 修改搜索关键词，或按 B 清空搜索。",
+                         "X で検索語を変更、または B でクリアします。",
+                         "Press X to edit your search or B to clear it."));
     else
         hub_grid_art(app, view.count, *focus == ONLINE_DOWNLOAD ? SIZE_MAX : *focus - FIRST_GAME,
                      game_item, game_artwork, &view);
-    hub_hints_extra(app, *focus == ONLINE_DOWNLOAD ? "Open" : "Details", *query ? "Clear" : "Exit",
-                    "Search", "Settings", view.count > GAME_COLUMNS);
+    hub_hints_extra(app,
+                    *focus == ONLINE_DOWNLOAD ? hub_tr("打开", "開く", "Open") : hub_tr("详情", "詳細", "Details"),
+                    *query ? hub_tr("清空", "クリア", "Clear") : hub_tr("退出", "終了", "Exit"),
+                    hub_tr("搜索", "検索", "Search"),
+                    hub_tr("设置", "設定", "Settings"),
+                    view.count > GAME_COLUMNS);
 }
 
 static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput event)

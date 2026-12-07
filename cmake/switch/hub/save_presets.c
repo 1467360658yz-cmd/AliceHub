@@ -1,10 +1,11 @@
 #include "save_presets.h"
+#include "model.h"
 
 typedef struct { const char *key; int value; } Change;
-typedef struct { const char *label; const Change *changes; size_t count; } Preset;
+typedef struct { const char *zh, *ja, *en; const Change *changes; size_t count; } Preset;
 
 #define COUNT(a) (sizeof(a) / sizeof(*(a)))
-#define PRESET(label, changes) {label, changes, COUNT(changes)}
+#define PRESET(zh, ja, en, changes) {zh, ja, en, changes, COUNT(changes)}
 #define SET(key, value) {#key, value}
 
 static const Change resources[] = {
@@ -56,10 +57,10 @@ static const Change collection[] = {
 };
 
 static const Preset local_presets[] = {
-    PRESET("Max Resources & Stats", resources),
-    PRESET("100% Treasure Drop", treasure),
-    PRESET("All Cards x99 & 5★", cards),
-    PRESET("Max Armies & 0 Casualties", armies),
+    PRESET("资源与属性拉满", "資源・ステータス最大", "Max Resources & Stats", resources),
+    PRESET("100% 宝箱掉落", "宝箱ドロップ率100%", "100% Treasure Drop", treasure),
+    PRESET("全卡片 x99 与 5★", "全カードx99・5★", "All Cards x99 & 5★", cards),
+    PRESET("全军满兵力且 0 伤亡", "全軍最大・被害0", "Max Armies & 0 Casualties", armies),
 };
 
 size_t hub_save_preset_count(bool global)
@@ -71,7 +72,9 @@ const char *hub_save_preset_label(bool global, size_t index)
 {
     if (index >= hub_save_preset_count(global))
         return NULL;
-    return global ? "Max CP, Medals & Bonuses" : local_presets[index].label;
+    if (global)
+        return hub_tr("拉满 CP、勋章与全局加成", "CP・メダル・共通ボーナス最大", "Max CP, Medals & Bonuses");
+    return hub_tr(local_presets[index].zh, local_presets[index].ja, local_presets[index].en);
 }
 
 static bool add_changes(cJSON *json, const Change *changes, size_t count)

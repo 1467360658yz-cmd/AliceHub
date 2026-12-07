@@ -58,7 +58,7 @@ enum {
 };
 
 #ifdef ALICEHUB_LINUX
-enum { PICKER_MAX_FACES = 10 };
+enum { PICKER_MAX_FACES = 16 };
 
 typedef struct {
     SDL_Window *window;
@@ -185,6 +185,18 @@ static inline bool picker_load_fonts(Picker *picker)
     if (FT_Init_FreeType(&picker->library))
         return false;
 #ifdef ALICEHUB_LINUX
+    static const char *const system_cjk_fonts[] = {
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    };
+    for (size_t i = 0; i < sizeof(system_cjk_fonts) / sizeof(*system_cjk_fonts); ++i)
+        picker_add_font_file(picker, system_cjk_fonts[i]);
     static const char *const bundled_rels[] = {
         "fonts/VL-Gothic-Regular.ttf",
         "fonts/HanaMinA.ttf",
@@ -195,17 +207,12 @@ static inline bool picker_load_fonts(Picker *picker)
         if (hub_asset_path(path, bundled_rels[i]))
             picker_add_font_file(picker, path);
     }
-    static const char *const system_fonts[] = {
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    static const char *const system_fallback_fonts[] = {
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     };
-    for (size_t i = 0; i < sizeof(system_fonts) / sizeof(*system_fonts); ++i)
-        picker_add_font_file(picker, system_fonts[i]);
+    for (size_t i = 0; i < sizeof(system_fallback_fonts) / sizeof(*system_fallback_fonts); ++i)
+        picker_add_font_file(picker, system_fallback_fonts[i]);
     return picker->face_count > 0;
 #else
 #if defined(ALICEHUB_SWITCH_XSYSTEM4) || defined(ALICEHUB_SWITCH_HUB)

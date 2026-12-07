@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -808,9 +809,71 @@ bool hub_game_encoding_set(const char *dir, HubTextEncoding encoding)
     }
 }
 
+static atomic_int active_language = HUB_LANG_EN;
+
+void hub_language_apply(HubLanguage setting, int system_lang)
+{
+    HubLanguage resolved;
+    switch (setting) {
+    case HUB_LANG_ZH: resolved = HUB_LANG_ZH; break;
+    case HUB_LANG_JA: resolved = HUB_LANG_JA; break;
+    case HUB_LANG_EN: resolved = HUB_LANG_EN; break;
+    default:
+        resolved = system_lang == 2 ? HUB_LANG_ZH
+                 : system_lang == 1 ? HUB_LANG_JA
+                 : HUB_LANG_EN;
+        break;
+    }
+    atomic_store_explicit(&active_language, (int)resolved, memory_order_relaxed);
+}
+
+HubLanguage hub_effective_language(void)
+{
+    return (HubLanguage)atomic_load_explicit(&active_language, memory_order_relaxed);
+}
+
+const char *hub_tr(const char *zh, const char *ja, const char *en)
+{
+    HubLanguage lang = hub_effective_language();
+    return lang == HUB_LANG_ZH ? zh
+         : lang == HUB_LANG_JA ? ja
+         : en;
+}
+
+const char *hub_language_name(HubLanguage language)
+{
+    switch (language) {
+    case HUB_LANG_ZH: return "简体中文";
+    case HUB_LANG_JA: return "日本語";
+    case HUB_LANG_EN: return "English";
+    default: return hub_tr("跟随系统", "システムに従う", "Follow system");
+    }
+}
+
+static bool parse_settings_language(const char *text, HubLanguage *out)
+{
+    if (!strcmp(text, "auto")) {
+        *out = HUB_LANG_AUTO;
+        return true;
+    }
+    if (!strcmp(text, "zh")) {
+        *out = HUB_LANG_ZH;
+        return true;
+    }
+    if (!strcmp(text, "ja")) {
+        *out = HUB_LANG_JA;
+        return true;
+    }
+    if (!strcmp(text, "en")) {
+        *out = HUB_LANG_EN;
+        return true;
+    }
+    return false;
+}
+
 bool hub_settings_load(const char *root, HubSettings *settings)
 {
-    char path[HUB_PATH_SIZE], header[24], sort[16];
+    char path[HUB_PATH_SIZE], header[24], sort[16], lang[16];
     *settings = (HubSettings){0};
     if (!storage_path(path, root, "settings", ""))
         return false;
@@ -819,25 +882,54 @@ bool hub_settings_load(const char *root, HubSettings *settings)
         file = fopen(path, "rb");
     if (!file)
         return errno == ENOENT;
+    HubSettings parsed = {0};
     bool ok = read_line(file, header, sizeof(header)) && !strcmp(header, "alicehub-settings 1") &&
-              read_line(file, sort, sizeof(sort)) && fgetc(file) == EOF && !ferror(file);
+              read_line(file, sort, sizeof(sort)) && !ferror(file);
+    if (ok) {
+        if (!strcmp(sort, "engine"))
+            parsed.sort = HUB_SORT_ENGINE;
+        else if (strcmp(sort, "name"))
+            ok = false;
+    }
+    if (ok) {
+        int next = fgetc(file);
+        if (next != EOF) {
+            if (ungetc(next, file) == EOF || !read_line(file, lang, sizeof(lang)) ||
+                !parse_settings_language(lang, &parsed.language) ||
+                fgetc(file) != EOF || ferror(file))
+                ok = false;
+        } else if (ferror(file)) {
+            ok = false;
+        }
+    }
     fclose(file);
     if (!ok)
         return false;
-    if (!strcmp(sort, "engine"))
-        settings->sort = HUB_SORT_ENGINE;
-    else if (strcmp(sort, "name"))
-        return false;
+    *settings = parsed;
     return true;
 }
 
 bool hub_settings_save(const char *root, const HubSettings *settings)
 {
+    const char *sort;
     switch (settings->sort) {
-    case HUB_SORT_NAME: return publish(root, "settings", "alicehub-settings 1\nname\n");
-    case HUB_SORT_ENGINE: return publish(root, "settings", "alicehub-settings 1\nengine\n");
+    case HUB_SORT_NAME: sort = "name"; break;
+    case HUB_SORT_ENGINE: sort = "engine"; break;
     default: return false;
     }
+    const char *lang;
+    switch (settings->language) {
+    case HUB_LANG_AUTO: lang = NULL; break;
+    case HUB_LANG_ZH: lang = "zh"; break;
+    case HUB_LANG_JA: lang = "ja"; break;
+    case HUB_LANG_EN: lang = "en"; break;
+    default: return false;
+    }
+    char record[64];
+    int n = lang
+        ? snprintf(record, sizeof(record), "alicehub-settings 1\n%s\n%s\n", sort, lang)
+        : snprintf(record, sizeof(record), "alicehub-settings 1\n%s\n", sort);
+    return n > 0 && (size_t)n < sizeof(record) && publish(root, "settings", record);
 }
 
 bool hub_handoff_parse(FILE *file, HubHandoff *handoff)
