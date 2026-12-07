@@ -5,6 +5,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -15,6 +16,7 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.OutputStream
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
@@ -25,6 +27,7 @@ import java.util.Locale
 import java.util.UUID
 
 object AppStorage {
+    const val NOMEDIA = ".nomedia"
     private const val GAMES = "games"
     private const val SAVES = "saves"
     private const val SAVE_BACKUPS = "save_backups"
@@ -124,7 +127,88 @@ object AppStorage {
     fun privateGameNamesForInstall(context: Context, destination: File): Set<String> {
         if (destination.canonicalFile != publicGamesRoot(context)?.canonicalFile) return emptySet()
         return gameRoots(context).filter { it.canonicalFile != destination.canonicalFile }
-            .flatMap { it.list().orEmpty().asList() }.mapTo(mutableSetOf()) { gameDirectoryKey(it) }
+            .flatMap { it.list().orEmpty().asList() }
+            .filterNot { it.startsWith(".") }
+            .mapTo(mutableSetOf()) { gameDirectoryKey(it) }
+    }
+
+    @JvmOverloads
+    fun noMediaScanPath(directory: File, sdkInt: Int = Build.VERSION.SDK_INT): String =
+        if (sdkInt >= Build.VERSION_CODES.Q) directory.absolutePath else File(directory, NOMEDIA).absolutePath
+
+    /**
+     * Ensures a `.nomedia` marker exists inside [directory] so Android MediaStore / Gallery
+     * skips indexing game resources under this directory. Returns `true` if a new `.nomedia`
+     * file was created.
+     */
+    @JvmOverloads
+    fun ensureNoMedia(directory: File, context: Context? = null): Boolean {
+        if (!directory.isDirectory) return false
+        val nomedia = File(directory, NOMEDIA)
+        if (exists(nomedia)) return false
+        val created = try {
+            Files.createFile(nomedia.toPath())
+            true
+        } catch (_: FileAlreadyExistsException) {
+            false
+        } catch (e: IOException) {
+            Log.w("AppStorage", "Could not create $nomedia", e)
+            false
+        } catch (e: SecurityException) {
+            Log.w("AppStorage", "Could not create $nomedia", e)
+            false
+        }
+        if (created && context != null) {
+            try {
+                MediaScannerConnection.scanFile(
+                    context.applicationContext ?: context,
+                    arrayOf(noMediaScanPath(directory)),
+                    null,
+                    null
+                )
+            } catch (_: Throwable) {
+            }
+        }
+        return created
+    }
+
+    /**
+     * Ensures `.nomedia` markers exist in the active shared public root (`AliceHub/`) and its
+     * `games/` directory when public storage is enabled, granted, and mounted writable.
+     */
+    fun ensureNoMediaForPublicStorage(context: Context) {
+        val shared = publicRoot(context) ?: return
+        if (shared.isDirectory && shared.canWrite()) {
+            ensureNoMedia(shared, context)
+        }
+        val games = File(shared, GAMES)
+        if (games.isDirectory && games.canWrite()) {
+            ensureNoMedia(games, context)
+        }
+    }
+
+    /**
+     * Ensures a `.nomedia` marker exists inside an installed game directory on external/shared
+     * storage. Skips internal app-private storage under [Context.getFilesDir] (not scanned by
+     * MediaStore), app-external `Pictures` screenshot directories, and read-only volumes.
+     */
+    fun ensureNoMediaForGameDirectory(context: Context, gameDir: File): Boolean {
+        if (!gameDir.isDirectory) return false
+        val gamePath = runCatching { gameDir.canonicalPath }.getOrNull() ?: return false
+        val excludedRoots = ArrayList<String>(4)
+        runCatching { context.filesDir.canonicalPath }.getOrNull()?.let { excludedRoots.add(it) }
+        // Derive Pictures path from getExternalFilesDirs(null) instead of calling
+        // getExternalFilesDirs(DIRECTORY_PICTURES), which creates an empty Pictures/ folder on disk.
+        context.getExternalFilesDirs(null)?.filterNotNull()?.forEach { root ->
+            runCatching { File(root, Environment.DIRECTORY_PICTURES).canonicalPath }
+                .getOrNull()?.let { excludedRoots.add(it) }
+        }
+        if (excludedRoots.any { root -> gamePath == root || gamePath.startsWith(root + File.separator) }) {
+            return false
+        }
+        val state = runCatching { Environment.getExternalStorageState(gameDir) }.getOrNull()
+        if (state == Environment.MEDIA_MOUNTED_READ_ONLY) return false
+        return ensureNoMedia(gameDir, context)
     }
 
     fun gameDirectoryKey(name: String): String = name.lowercase(Locale.ROOT)
@@ -283,6 +367,12 @@ object AppStorage {
             paths.getString(MIGRATION_ATTEMPTED_STAGING_KEY, null) == paths.getString(MIGRATION_STAGING_KEY, null)
         ) paths.getStringSet(MIGRATION_RETAINED_KEY, emptySet()).orEmpty() else emptySet()
         var complete = (games.isDirectory || games.mkdirs()) && games.canWrite()
+        if (shared.isDirectory && shared.canWrite()) {
+            ensureNoMedia(shared, context)
+        }
+        if (games.isDirectory && games.canWrite()) {
+            ensureNoMedia(games, context)
+        }
         val retained = mutableSetOf<String>()
         fun recordAttempt(): Boolean {
             val saved = paths.edit().putString(MIGRATION_ROOT_KEY, shared.absolutePath)

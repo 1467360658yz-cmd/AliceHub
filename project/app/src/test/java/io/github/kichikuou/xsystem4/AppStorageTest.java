@@ -287,6 +287,9 @@ public class AppStorageTest {
         assertEquals(privateSave.getPath(), storage.resolveSavePath(context, sharedSave.getPath(), true));
 
         File sharedGames = new File(volume, "AliceHub/games");
+        File sharedGamesNoMedia = new File(sharedGames, AppStorage.NOMEDIA);
+        assertTrue(sharedGamesNoMedia.isFile());
+        assertTrue(sharedGamesNoMedia.delete());
         assertTrue(sharedGames.delete());
         assertTrue(storage.needsPublicStoragePreparation(context));
         List<String> repaired = new ArrayList<>();
@@ -295,6 +298,7 @@ public class AppStorageTest {
             return Unit.INSTANCE;
         }));
         assertTrue(sharedGames.isDirectory());
+        assertTrue(sharedGamesNoMedia.isFile());
         assertTrue(repaired.isEmpty());
         assertFalse(storage.needsPublicStoragePreparation(context));
 
@@ -594,5 +598,110 @@ public class AppStorageTest {
         assertThrows(SecurityException.class,
             () -> AppStorage.INSTANCE.openTruncatingOutputStream(context.getContentResolver(), deniedUri));
         assertEquals(java.util.Collections.singletonList("wt"), deniedProvider.modes);
+    }
+
+    @Test
+    public void preparePublicStorageAndGameListAutomaticallyCreateNoMediaMarkers() throws IOException {
+        Context context = RuntimeEnvironment.getApplication();
+        File volume = enableSharedStorage(context);
+        AppStorage storage = AppStorage.INSTANCE;
+
+        assertTrue(storage.preparePublicStorage(context));
+        File publicRoot = new File(volume, "AliceHub");
+        File publicGames = new File(publicRoot, "games");
+        assertTrue(new File(publicRoot, AppStorage.NOMEDIA).isFile());
+        assertTrue(new File(publicGames, AppStorage.NOMEDIA).isFile());
+        assertFalse(storage.ensureNoMedia(publicGames, context));
+
+        // Simulate existing public game, existing app-private external game, and internal game
+        // installed before upgrading (none have .nomedia yet).
+        File publicGame = new File(publicGames, "PublicGame");
+        File externalFilesRoot = context.getExternalFilesDir(null);
+        ShadowEnvironment.setExternalStorageState(externalFilesRoot, Environment.MEDIA_MOUNTED);
+        File externalGame = new File(externalFilesRoot, "ExternalGame");
+        File internalGame = new File(context.getFilesDir(), "games/InternalGame");
+        File picturesDir = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES);
+        File nonGameDir = new File(externalFilesRoot, "NotAGame");
+        for (File dir : new File[] {publicGame, externalGame, internalGame}) {
+            write(new File(dir, "System40.ini"), "GameName=Test");
+        }
+        write(new File(picturesDir, "screenshot_1.png"), "png");
+        write(new File(nonGameDir, "photo.png"), "png");
+        // Remove root .nomedia markers to verify GameList startup also repairs existing installs.
+        assertTrue(new File(publicRoot, AppStorage.NOMEDIA).delete());
+        assertTrue(new File(publicGames, AppStorage.NOMEDIA).delete());
+
+        try (org.robolectric.android.controller.ActivityController<Activity> controller =
+                     Robolectric.buildActivity(Activity.class).setup()) {
+            GameList games = new GameList(controller.get());
+            try {
+                List<File> listed = new ArrayList<>();
+                for (int i = 0; i < games.getSize(); i++) listed.add(games.get(i).getPath());
+                assertTrue(listed.contains(publicGame));
+                assertTrue(listed.contains(externalGame));
+                assertTrue(listed.contains(internalGame));
+            } finally {
+                games.close();
+            }
+        }
+
+        assertTrue(new File(publicRoot, AppStorage.NOMEDIA).isFile());
+        assertTrue(new File(publicGames, AppStorage.NOMEDIA).isFile());
+        assertTrue(new File(publicGame, AppStorage.NOMEDIA).isFile());
+        assertTrue(new File(externalGame, AppStorage.NOMEDIA).isFile());
+        // Internal app-private storage is never scanned by MediaStore.
+        assertFalse(new File(internalGame, AppStorage.NOMEDIA).exists());
+        // App-private external root, Pictures screenshot folder, and non-game directories must remain unmarked.
+        assertFalse(new File(externalFilesRoot, AppStorage.NOMEDIA).exists());
+        assertFalse(new File(picturesDir, AppStorage.NOMEDIA).exists());
+        assertFalse(new File(nonGameDir, AppStorage.NOMEDIA).exists());
+        assertFalse(storage.ensureNoMediaForGameDirectory(context, picturesDir));
+        assertFalse(new File(picturesDir, AppStorage.NOMEDIA).exists());
+    }
+
+    @Test
+    public void ensureNoMediaHandlesEdgeCasesSafely() throws IOException {
+        Context context = RuntimeEnvironment.getApplication();
+        AppStorage storage = AppStorage.INSTANCE;
+
+        // Android 10+ scans the directory so ModernMediaScanner drops already-indexed siblings;
+        // Android 8-9 scans the .nomedia marker path.
+        File sampleDir = tmp.newFolder("scan-target");
+        assertEquals(sampleDir.getAbsolutePath(), storage.noMediaScanPath(sampleDir, 29));
+        assertEquals(sampleDir.getAbsolutePath(), storage.noMediaScanPath(sampleDir, 34));
+        assertEquals(new File(sampleDir, AppStorage.NOMEDIA).getAbsolutePath(),
+                storage.noMediaScanPath(sampleDir, 28));
+
+        // Non-existent directory returns false without throwing.
+        File missing = new File(tmp.getRoot(), "does-not-exist");
+        assertFalse(storage.ensureNoMedia(missing, context));
+
+        // Existing directory named .nomedia is left untouched without throwing.
+        File dirWithCollision = tmp.newFolder("collision");
+        File nomediaDir = new File(dirWithCollision, AppStorage.NOMEDIA);
+        assertTrue(nomediaDir.mkdir());
+        assertFalse(storage.ensureNoMedia(dirWithCollision, context));
+        assertTrue(nomediaDir.isDirectory());
+
+        // Read-only mounted volume skips creating .nomedia.
+        File readOnlyGame = tmp.newFolder("ro-game");
+        ShadowEnvironment.setExternalStorageState(readOnlyGame, Environment.MEDIA_MOUNTED_READ_ONLY);
+        assertFalse(storage.ensureNoMediaForGameDirectory(context, readOnlyGame));
+        assertFalse(new File(readOnlyGame, AppStorage.NOMEDIA).exists());
+
+        // Checking an external game directory must NOT create an absent external Pictures/ directory.
+        File extRoot = context.getExternalFilesDir(null);
+        File extPictures = new File(extRoot, Environment.DIRECTORY_PICTURES);
+        if (extPictures.exists()) {
+            for (File child : extPictures.listFiles()) assertTrue(child.delete());
+            assertTrue(extPictures.delete());
+        }
+        assertFalse(extPictures.exists());
+        File extGame = new File(extRoot, "FreshGame");
+        assertTrue(extGame.mkdirs());
+        ShadowEnvironment.setExternalStorageState(extGame, Environment.MEDIA_MOUNTED);
+        assertTrue(storage.ensureNoMediaForGameDirectory(context, extGame));
+        assertTrue(new File(extGame, AppStorage.NOMEDIA).isFile());
+        assertFalse(extPictures.exists());
     }
 }
