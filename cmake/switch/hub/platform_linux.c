@@ -979,6 +979,52 @@ typedef struct {
     const char *value; /* NULL means unset */
 } EnvOverride;
 
+/* Strip Steam's gameoverlayrenderer.so entries from LD_PRELOAD while preserving
+ * any other preload libraries (glibc ld.so splits LD_PRELOAD on ':' and spaces).
+ * Steam's overlay hooks GLX/EGL and can SIGSEGV on native OpenGL ES 3.0 contexts
+ * (xsystem4 on Steam Deck Gaming Mode, where Gamescope provides the overlay). */
+static bool strip_steam_overlay_preload(const char *preload, char *out, size_t cap)
+{
+    if (!out || !cap)
+        return false;
+    out[0] = '\0';
+    if (!preload || !*preload)
+        return false;
+    bool removed = false;
+    size_t pos = 0;
+    const char *p = preload;
+    while (*p) {
+        while (*p == ':' || *p == ' ' || *p == '\t')
+            ++p;
+        if (!*p)
+            break;
+        const char *start = p;
+        while (*p && *p != ':' && *p != ' ' && *p != '\t')
+            ++p;
+        size_t len = (size_t)(p - start);
+        const char *base = start;
+        for (size_t i = 0; i < len; ++i) {
+            if (start[i] == '/')
+                base = start + i + 1;
+        }
+        size_t base_len = (size_t)((start + len) - base);
+        if (base_len == strlen("gameoverlayrenderer.so") &&
+            memcmp(base, "gameoverlayrenderer.so", base_len) == 0) {
+            removed = true;
+            continue;
+        }
+        size_t need = (pos ? 1u : 0u) + len;
+        if (pos + need >= cap)
+            continue;
+        if (pos)
+            out[pos++] = ':';
+        memcpy(out + pos, start, len);
+        pos += len;
+        out[pos] = '\0';
+    }
+    return removed;
+}
+
 static char **build_child_envp(const EnvOverride *overrides, size_t count)
 {
     size_t existing = 0;
@@ -1115,6 +1161,17 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
     const char *mod_game = game->engine == HUB_XSYSTEM35
         ? resolve_xsystem35_modifier_game(game_dir, mod_game_buf) : NULL;
 
+    char filtered_preload[4096] = {0};
+    bool override_preload = false;
+    if (game->engine == HUB_XSYSTEM4) {
+        const char *keep_overlay = getenv("ALICEHUB_KEEP_STEAM_OVERLAY");
+        if (!keep_overlay || strcmp(keep_overlay, "1") != 0) {
+            const char *cur_preload = getenv("LD_PRELOAD");
+            if (cur_preload && strip_steam_overlay_preload(cur_preload, filtered_preload, sizeof(filtered_preload)))
+                override_preload = true;
+        }
+    }
+
     const char *asset_dir = hub_asset_base_dir();
     const EnvOverride overrides[] = {
         {"ALICEHUB_ROOT", hub_root()},
@@ -1133,8 +1190,10 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
         {"XSYSTEM35_FONT_FALLBACK", optional_asset(xs35_fallback, "fonts/HanaMinA.ttf", "fonts/HanaMinA.ttf.gz")},
         {"XSYSTEM35_MODIFIER_GAME", (mod_game && *mod_game) ? mod_game : NULL},
         {"ALICEHUB_SYSTEM3_DATA_DIR", asset_dir},
+        {"LD_PRELOAD", filtered_preload[0] ? filtered_preload : NULL},
     };
-    char **child_envp = build_child_envp(overrides, sizeof(overrides) / sizeof(*overrides));
+    size_t override_count = sizeof(overrides) / sizeof(*overrides) - (override_preload ? 0u : 1u);
+    char **child_envp = build_child_envp(overrides, override_count);
     if (!child_envp) {
         snprintf(error, 160, "Out of memory preparing engine environment");
         return false;

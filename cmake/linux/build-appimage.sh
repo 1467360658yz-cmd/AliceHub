@@ -62,6 +62,103 @@ done
 
 BINARIES=(AliceHub xsystem4 xsystem35 system3)
 
+# Host GPU, display server, audio daemon, and low-level system libraries that must
+# ALWAYS come from the target OS (SteamOS, Arch, Fedora, Ubuntu, etc.) rather than
+# the Ubuntu 22.04 build container. Bundling libGLESv2.so.2 in particular breaks
+# libglvnd dispatch against a newer host libGLdispatch.so.0 (SIGSEGV / exit 139).
+FORBIDDEN_HOST_LIB_PATTERNS=(
+  'libGLESv2.so*'
+  'libGLESv1_CM.so*'
+  'libEGL.so*'
+  'libGL.so*'
+  'libGLX.so*'
+  'libGLdispatch.so*'
+  'libOpenGL.so*'
+  'libdrm.so*'
+  'libdrm_*.so*'
+  'libgbm.so*'
+  'libvulkan.so*'
+  'libwayland-*.so*'
+  'libX11*.so*'
+  'libXau.so*'
+  'libXcursor.so*'
+  'libXdmcp.so*'
+  'libXext.so*'
+  'libXfixes.so*'
+  'libXi.so*'
+  'libXinerama.so*'
+  'libXrandr.so*'
+  'libXrender.so*'
+  'libXss.so*'
+  'libXxf86vm.so*'
+  'libxcb*.so*'
+  'libxkbcommon*.so*'
+  'libdecor-0.so*'
+  'libasound.so*'
+  'libpulse*.so*'
+  'libasyncns.so*'
+  'libpipewire-*.so*'
+  'libjack*.so*'
+  'libsystemd.so*'
+  'libdbus-*.so*'
+  'libudev.so*'
+  'libapparmor.so*'
+  'libcap.so*'
+  'libgcrypt.so*'
+  'libgpg-error.so*'
+  'libbsd.so*'
+  'libmd.so*'
+)
+
+scrub_forbidden_host_libs() {
+  local lib_dir="$1"
+  if [ ! -d "${lib_dir}" ]; then
+    return 0
+  fi
+  shopt -s nullglob
+  local removed=0
+  for pat in "${FORBIDDEN_HOST_LIB_PATTERNS[@]}"; do
+    for path in "${lib_dir}"/${pat}; do
+      echo "  Excluding host library from AppImage: $(basename "${path}")"
+      rm -f "${path}"
+      removed=$((removed + 1))
+    done
+  done
+  shopt -u nullglob
+  echo "==> Scrubbed ${removed} host GPU/display/audio/system libraries from AppDir/usr/lib"
+}
+
+verify_no_forbidden_host_libs() {
+  local lib_dir="$1"
+  local failed=0
+  if [ -d "${lib_dir}" ]; then
+    shopt -s nullglob
+    for pat in "${FORBIDDEN_HOST_LIB_PATTERNS[@]}"; do
+      for path in "${lib_dir}"/${pat}; do
+        echo "Error: forbidden host library bundled in AppImage: usr/lib/$(basename "${path}")" >&2
+        failed=1
+      done
+    done
+    shopt -u nullglob
+  fi
+  local sdl_so="${lib_dir}/libSDL2-2.0.so.0"
+  if [ ! -f "${sdl_so}" ]; then
+    echo "Error: missing bundled portable SDL2 shared library: usr/lib/libSDL2-2.0.so.0" >&2
+    failed=1
+  elif command -v readelf >/dev/null 2>&1; then
+    local sdl_needed
+    sdl_needed="$(readelf -d "${sdl_so}" 2>/dev/null | grep '(NEEDED)' || true)"
+    if printf '%s\n' "${sdl_needed}" | grep -Eq 'libpulse|libsystemd|libdbus|libwayland|libX11|libXext|libxcb|libxkbcommon|libdecor|libasound|libdrm|libgbm|libGLESv2'; then
+      echo "Error: bundled libSDL2-2.0.so.0 has hard-linked host display/audio DT_NEEDED entries:" >&2
+      printf '%s\n' "${sdl_needed}" >&2
+      failed=1
+    else
+      echo "  OK  usr/lib/libSDL2-2.0.so.0 (dynamic backend dlopen, zero hard-linked host display/audio deps)"
+    fi
+  fi
+  return "${failed}"
+}
+
 verify_appimage() {
   local appimage="$1"
   if [ ! -x "${appimage}" ]; then
@@ -140,6 +237,10 @@ verify_appimage() {
       failed=1
     fi
   done
+
+  if ! verify_no_forbidden_host_libs "${root}/usr/lib"; then
+    failed=1
+  fi
 
   if [ "${failed}" -ne 0 ]; then
     return 1
@@ -249,6 +350,30 @@ rm -f "${WORK_APPDIR}/alicehub.desktop" "${WORK_APPDIR}/alicehub.png" "${WORK_AP
 OUT_STAGE="${TMPDIR_WORK}/out"
 mkdir -p "${OUT_STAGE}"
 
+LINUXDEPLOY_EXCLUDE_ARGS=()
+for pat in "${FORBIDDEN_HOST_LIB_PATTERNS[@]}"; do
+  LINUXDEPLOY_EXCLUDE_ARGS+=(--exclude-library "${pat}")
+done
+
+echo "==> Deploying portable dependencies into AppDir (${ARCH})"
+(
+  cd "${OUT_STAGE}"
+  export ARCH
+  export APPIMAGE_EXTRACT_AND_RUN=1
+  "${LINUXDEPLOY}" \
+    --appdir "${WORK_APPDIR}" \
+    -e "${WORK_APPDIR}/usr/bin/AliceHub" \
+    -e "${WORK_APPDIR}/usr/bin/xsystem4" \
+    -e "${WORK_APPDIR}/usr/bin/xsystem35" \
+    -e "${WORK_APPDIR}/usr/bin/system3" \
+    --desktop-file "${ABS_DESKTOP}" \
+    --icon-file "${ABS_ICON}" \
+    "${LINUXDEPLOY_EXCLUDE_ARGS[@]}"
+)
+
+scrub_forbidden_host_libs "${WORK_APPDIR}/usr/lib"
+verify_no_forbidden_host_libs "${WORK_APPDIR}/usr/lib"
+
 echo "==> Packaging AppImage (${ARCH}) -> ${ABS_OUTPUT}"
 (
   cd "${OUT_STAGE}"
@@ -258,12 +383,7 @@ echo "==> Packaging AppImage (${ARCH}) -> ${ABS_OUTPUT}"
   export LDAI_OUTPUT="${ABS_OUTPUT}"
   "${LINUXDEPLOY}" \
     --appdir "${WORK_APPDIR}" \
-    -e "${WORK_APPDIR}/usr/bin/AliceHub" \
-    -e "${WORK_APPDIR}/usr/bin/xsystem4" \
-    -e "${WORK_APPDIR}/usr/bin/xsystem35" \
-    -e "${WORK_APPDIR}/usr/bin/system3" \
-    --desktop-file "${ABS_DESKTOP}" \
-    --icon-file "${ABS_ICON}" \
+    "${LINUXDEPLOY_EXCLUDE_ARGS[@]}" \
     --output appimage
 )
 

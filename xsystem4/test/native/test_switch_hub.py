@@ -3853,3 +3853,120 @@ class OpenSourceLicensesCompletenessTest(unittest.TestCase):
             swift_entries = set(re.findall(r'\.init\(fileName:\s*"([^"]+)"', ios_swift))
             self.assertEqual(ios_files, swift_entries)
 
+
+class LinuxAppImageAndSteamOverlayTest(unittest.TestCase):
+    def test_strip_steam_overlay_preload_filters_only_gameoverlayrenderer(self):
+        src = (HUB / "platform_linux.c").read_text(encoding="utf-8")
+        fn = re.search(
+            r"^static bool strip_steam_overlay_preload\([^\n]*\)\n\{\n.*?^\}",
+            src,
+            re.M | re.S,
+        )
+        self.assertIsNotNone(fn, "strip_steam_overlay_preload missing from platform_linux.c")
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "test_preload"
+            subprocess.run(
+                ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-x", "c", "-", "-o", str(exe)],
+                input=r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+""" + fn.group(0) + r"""
+int main(void)
+{
+    char out[512];
+    /* Typical Steam Deck Gaming Mode LD_PRELOAD (32-bit + 64-bit) -> becomes empty */
+    assert(strip_steam_overlay_preload(
+        "/home/deck/.local/share/Steam/ubuntu12_32/gameoverlayrenderer.so:"
+        "/home/deck/.local/share/Steam/ubuntu12_64/gameoverlayrenderer.so",
+        out, sizeof(out)) == true);
+    assert(out[0] == '\0');
+
+    /* Preserves non-Steam preloads with colon or space separators */
+    assert(strip_steam_overlay_preload(
+        "/usr/lib/libmangohud.so:/home/deck/.steam/ubuntu12_64/gameoverlayrenderer.so /opt/custom.so",
+        out, sizeof(out)) == true);
+    assert(strcmp(out, "/usr/lib/libmangohud.so:/opt/custom.so") == 0);
+
+    /* Bare basename gameoverlayrenderer.so */
+    assert(strip_steam_overlay_preload("gameoverlayrenderer.so", out, sizeof(out)) == true);
+    assert(out[0] == '\0');
+
+    /* Unrelated LD_PRELOAD is left untouched (returns false) */
+    assert(strip_steam_overlay_preload("/usr/lib/libjemalloc.so.2", out, sizeof(out)) == false);
+    assert(strcmp(out, "/usr/lib/libjemalloc.so.2") == 0);
+
+    /* NULL or empty */
+    assert(strip_steam_overlay_preload(NULL, out, sizeof(out)) == false);
+    assert(strip_steam_overlay_preload("", out, sizeof(out)) == false);
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            subprocess.run([str(exe)], check=True)
+
+    def test_build_appimage_script_scrubs_and_rejects_host_gpu_display_audio_libs(self):
+        script = REPO / "cmake/linux/build-appimage.sh"
+        text = script.read_text(encoding="utf-8")
+        self.assertIn("libGLESv2.so*", text)
+        self.assertIn("libwayland-*.so*", text)
+        self.assertIn("libpulse*.so*", text)
+        self.assertIn("libsystemd.so*", text)
+        self.assertIn("scrub_forbidden_host_libs", text)
+        self.assertIn("verify_no_forbidden_host_libs", text)
+        self.assertIn("--exclude-library", text)
+        self.assertGreaterEqual(text.count('"${LINUXDEPLOY_EXCLUDE_ARGS[@]}"'), 2)
+
+        cmake_text = (REPO / "xsystem4/CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn("CGLM_ALL_UNALIGNED", cmake_text)
+        self.assertNotIn("CGLM_ALL_UNALIGNED_ACCESS", cmake_text)
+
+        # Extract the shell helper block and run it against a mock AppDir/usr/lib
+        m = re.search(
+            r"FORBIDDEN_HOST_LIB_PATTERNS=\(.*?^verify_no_forbidden_host_libs\(\) \{.*?^\}",
+            text,
+            re.M | re.S,
+        )
+        self.assertIsNotNone(m, "Could not locate scrub/verify shell helpers in build-appimage.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            lib_dir = Path(tmp) / "usr/lib"
+            lib_dir.mkdir(parents=True)
+            # Forbidden host libs that linuxdeploy previously bundled
+            for bad in (
+                "libGLESv2.so.2",
+                "libEGL.so.1",
+                "libwayland-egl.so.1",
+                "libwayland-cursor.so.0",
+                "libwayland-server.so.0",
+                "libpulse.so.0",
+                "libpulsecommon-15.99.so",
+                "libdbus-1.so.3",
+                "libsystemd.so.0",
+                "libXext.so.6",
+                "libxcb-randr.so.0",
+                "libxkbcommon.so.0",
+            ):
+                (lib_dir / bad).write_bytes(b"mock")
+            # Legitimate portable codec libs + mock libSDL2-2.0.so.0
+            for good in ("libSDL2-2.0.so.0", "libsndfile.so.1", "libpng16.so.16", "libwebp.so.7"):
+                (lib_dir / good).write_bytes(b"mock")
+
+            check_sh = m.group(0) + f"""
+set -euo pipefail
+# Before scrub: verification MUST fail
+if verify_no_forbidden_host_libs "{lib_dir}" >/dev/null 2>&1; then
+  echo "Expected verify_no_forbidden_host_libs to reject bundled host libs" >&2
+  exit 1
+fi
+scrub_forbidden_host_libs "{lib_dir}" >/dev/null
+# After scrub: verification MUST succeed
+verify_no_forbidden_host_libs "{lib_dir}" >/dev/null
+"""
+            subprocess.run(["bash", "-c", check_sh], check=True)
+            remaining = {p.name for p in lib_dir.iterdir()}
+            self.assertEqual(remaining, {"libSDL2-2.0.so.0", "libsndfile.so.1", "libpng16.so.16", "libwebp.so.7"})
+
+

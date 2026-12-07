@@ -268,7 +268,7 @@ jobs:
           apt-get install -y --no-install-recommends \
             cmake ninja-build pkg-config bison flex gcc g++ python3 python3-pil \
             curl file desktop-file-utils zstd \
-            libsdl2-dev libfreetype-dev libpng-dev libjpeg-dev \
+            libsdl2-dev libpipewire-0.3-dev libfreetype-dev libpng-dev libjpeg-dev \
             libturbojpeg0-dev libwebp-dev liblzma-dev libbz2-dev libzstd-dev \
             libarchive-dev zlib1g-dev libffi-dev libsndfile1-dev libgles-dev \
             ca-certificates git
@@ -280,7 +280,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build-linux/_deps/*-subbuild/*-populate-prefix/src/*.tar.*
-          key: linux-fetchcontent-v1-${{ hashFiles('cmake/linux/CMakeLists.txt', 'cmake/system3/CMakeLists.txt', 'xsystem4/CMakeLists.txt') }}
+          key: linux-fetchcontent-v2-${{ hashFiles('cmake/linux/CMakeLists.txt', 'cmake/system3/CMakeLists.txt', 'xsystem4/CMakeLists.txt') }}
 
       - name: Configure and build Linux AppDir
         env:
@@ -332,6 +332,15 @@ jobs:
               exit 1
             fi
           done
+
+          SDL_SO="build-linux/AppDir/usr/lib/libSDL2-2.0.so.0"
+          test -f "${SDL_SO}"
+          SDL_NEEDED=$(readelf -d "${SDL_SO}" | grep '(NEEDED)' || true)
+          if printf '%s\n' "${SDL_NEEDED}" | grep -Eq "libpulse|libsystemd|libdbus|libwayland|libX11|libXext|libxcb|libxkbcommon|libdecor|libasound|libdrm|libgbm|libGLESv2"; then
+            echo "::error::Bundled libSDL2-2.0.so.0 unexpectedly hard-links host display/audio libraries"
+            printf '%s\n' "${SDL_NEEDED}"
+            exit 1
+          fi
 
           run_smoke() {
             set +e

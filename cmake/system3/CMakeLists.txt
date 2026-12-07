@@ -20,7 +20,9 @@ FetchContent_Declare(sdl2_ttf
   SOURCE_SUBDIR unused)
 FetchContent_MakeAvailable(system3_source ymfm sdl2_ttf)
 
-find_package(SDL2 CONFIG REQUIRED)
+if(NOT TARGET SDL2::SDL2)
+  find_package(SDL2 CONFIG REQUIRED)
+endif()
 find_package(Freetype REQUIRED)
 
 set(src "${system3_source_SOURCE_DIR}/src")

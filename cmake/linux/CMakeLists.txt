@@ -104,8 +104,40 @@ target_link_libraries(alicehub_libarchive_iface INTERFACE archive_static)
 target_include_directories(alicehub_libarchive_iface INTERFACE "${alicehub_libarchive_SOURCE_DIR}/libarchive")
 add_library(LibArchive::LibArchive ALIAS alicehub_libarchive_iface)
 
-# 2. Minimal static SDL2_mixer (WAV + minimp3 + stb_vorbis + dr_flac; MIDI handled by TinySoundFont)
-find_package(SDL2 REQUIRED)
+# 2. Portable shared SDL2 2.32 (dynamically dlopen()s host X11/Wayland/PipeWire/PulseAudio/ALSA
+#    so AppDir never bundles conflicting host display/audio/systemd/dbus libraries)
+#    + minimal static SDL2_mixer (WAV + minimp3 + stb_vorbis + dr_flac; MIDI handled by TinySoundFont)
+set(SDL_SHARED ON CACHE BOOL "" FORCE)
+set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+set(SDL_TEST OFF CACHE BOOL "" FORCE)
+set(SDL_LOADSO ON CACHE BOOL "" FORCE)
+set(SDL_X11_SHARED ON CACHE BOOL "" FORCE)
+set(SDL_WAYLAND_SHARED ON CACHE BOOL "" FORCE)
+set(SDL_WAYLAND_LIBDECOR_SHARED ON CACHE BOOL "" FORCE)
+set(SDL_PULSEAUDIO_SHARED ON CACHE BOOL "" FORCE)
+set(SDL_PIPEWIRE_SHARED ON CACHE BOOL "" FORCE)
+set(SDL_ALSA_SHARED ON CACHE BOOL "" FORCE)
+set(SDL_KMSDRM_SHARED ON CACHE BOOL "" FORCE)
+set(SDL_JACK OFF CACHE BOOL "" FORCE)
+set(SDL_SNDIO OFF CACHE BOOL "" FORCE)
+set(SDL_ARTS OFF CACHE BOOL "" FORCE)
+set(SDL_ESD OFF CACHE BOOL "" FORCE)
+set(SDL_NAS OFF CACHE BOOL "" FORCE)
+set(SDL_FUSIONSOUND OFF CACHE BOOL "" FORCE)
+set(SDL_DIRECTFB OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+  alicehub_sdl2
+  URL https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz
+  URL_HASH SHA256=5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
+)
+FetchContent_MakeAvailable(alicehub_sdl2)
+set(ALICEHUB_SDL2_LICENSE_FILE "${alicehub_sdl2_SOURCE_DIR}/LICENSE.txt" CACHE FILEPATH "" FORCE)
+if(NOT TARGET SDL2::SDL2-static)
+  add_library(alicehub_sdl2_static_shim INTERFACE)
+  target_link_libraries(alicehub_sdl2_static_shim INTERFACE SDL2::SDL2)
+  add_library(SDL2::SDL2-static ALIAS alicehub_sdl2_static_shim)
+endif()
+
 set(SDL2MIXER_VENDORED OFF CACHE BOOL "" FORCE)
 set(SDL2MIXER_DEPS_SHARED OFF CACHE BOOL "" FORCE)
 set(SDL2MIXER_INSTALL OFF CACHE BOOL "" FORCE)
@@ -211,6 +243,7 @@ FetchContent_MakeAvailable(alicehub_curl)
 set(ALICEHUB_CURL_LICENSE_FILE "${alicehub_curl_SOURCE_DIR}/COPYING" CACHE FILEPATH "" FORCE)
 
 # Build AliceHub launcher and all 3 bundled AliceSoft engines.
+set(CMAKE_BUILD_RPATH "$ORIGIN/../lib")
 add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../switch/hub" hub)
 add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../../xsystem4" xsystem4)
 add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../../xsystem35" xsystem35)
@@ -288,7 +321,7 @@ foreach(_pair
 endforeach()
 
 foreach(_spec
-    "SDL.txt|${_tp}/SDL.txt|/usr/share/doc/libsdl2-2.0-0/copyright|/usr/share/doc/libsdl2-dev/copyright|/usr/share/licenses/sdl2/LICENSE*"
+    "SDL.txt|${_tp}/SDL.txt|${ALICEHUB_SDL2_LICENSE_FILE}|/usr/share/doc/libsdl2-2.0-0/copyright|/usr/share/doc/libsdl2-dev/copyright|/usr/share/licenses/sdl2/LICENSE*"
     "SDL2_mixer.txt|${_tp}/SDL2_mixer.txt|${ALICEHUB_SDL2_MIXER_LICENSE_FILE}"
     "minimp3.txt|${_tp}/minimp3.txt|${ALICEHUB_MINIMP3_LICENSE_FILE}"
     "dr_flac.txt|${_tp}/dr_flac.txt|${ALICEHUB_DR_FLAC_LICENSE_FILE}"
@@ -321,6 +354,7 @@ endforeach()
 # Stage complete Linux AppDir layout.
 set(APPDIR "${CMAKE_BINARY_DIR}/AppDir")
 set(APPDIR_BIN "${APPDIR}/usr/bin")
+set(APPDIR_LIB "${APPDIR}/usr/lib")
 set(APPDIR_SHARE "${APPDIR}/usr/share/alicehub")
 set(DESKTOP_SRC "${CMAKE_CURRENT_LIST_DIR}/alicehub.desktop")
 set(ICON_SRC "${ANDROID_MAIN_DIR}/res/mipmap-xxxhdpi/ic_launcher.png")
@@ -330,6 +364,7 @@ set(UNLOCK_ZIP "${ANDROID_MAIN_DIR}/res/raw/full_unlock_saves.zip")
 add_custom_target(appdir ALL
   COMMAND ${CMAKE_COMMAND} -E make_directory
     "${APPDIR_BIN}"
+    "${APPDIR_LIB}"
     "${APPDIR}/usr/share/applications"
     "${APPDIR}/usr/share/icons/hicolor/256x256/apps"
     "${APPDIR_SHARE}/artwork"
@@ -341,11 +376,12 @@ add_custom_target(appdir ALL
     "${APPDIR_SHARE}/system3/mda"
     "${APPDIR_SHARE}/system3/fonts"
 
-  # Executables
+  # Executables & bundled portable SDL2 shared library
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:AliceHub>" "${APPDIR_BIN}/AliceHub"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:xsystem4>" "${APPDIR_BIN}/xsystem4"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:xsystem35>" "${APPDIR_BIN}/xsystem35"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:system3>" "${APPDIR_BIN}/system3"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:SDL2>" "${APPDIR_LIB}/$<TARGET_SONAME_FILE_NAME:SDL2>"
 
   # Desktop entry & freedesktop app icons
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DESKTOP_SRC}" "${APPDIR}/usr/share/applications/alicehub.desktop"
@@ -392,6 +428,7 @@ add_custom_target(appdir ALL
     xsystem4
     xsystem35
     system3
+    SDL2
     alicehub_linux_artwork
     "${DESKTOP_SRC}"
     "${ICON_SRC}"

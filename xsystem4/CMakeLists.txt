@@ -31,6 +31,7 @@ if(ALICEHUB_LINUX)
       URL_HASH SHA1=cb8472aa8c2ab67b66378dbaf10c2c7368d4e4c3
     )
     FetchContent_MakeAvailable(cglm)
+    target_compile_definitions(cglm PUBLIC CGLM_ALL_UNALIGNED)
     set(XSYS4_CGLM_TARGET cglm)
   endif()
 
@@ -38,7 +39,9 @@ if(ALICEHUB_LINUX)
   set(XSYS4_FFI_TARGET PkgConfig::FFI)
 
   find_package(Freetype REQUIRED)
-  find_package(SDL2 QUIET)
+  if(NOT TARGET SDL2::SDL2)
+    find_package(SDL2 QUIET)
+  endif()
   if(TARGET SDL2::SDL2)
     set(XSYS4_SDL2_TARGET SDL2::SDL2)
   else()
@@ -129,6 +132,7 @@ elseif(ALICEHUB_LINUX)
     ALICEHUB_RUNTIME_MENU
     ALICEHUB_CONTROLS
     ALICEHUB_ENGINE="xsystem4"
+    CGLM_ALL_UNALIGNED
     XSYS4_DATA_DIR="share/alicehub/xsystem4")
   if(LINUX_SNDFILE_HAS_OPUS)
     target_compile_definitions(xsystem4 PRIVATE HAVE_OPUS=1)

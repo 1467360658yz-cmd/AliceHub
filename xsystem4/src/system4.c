@@ -1002,6 +1002,9 @@ static const char *signal_name_str(int sig)
 
 #ifndef _WIN32
 static const char *cached_env_crash_log = NULL;
+#ifdef ALICEHUB_LINUX
+static const char *cached_env_error_file = NULL;
+#endif
 #endif
 
 static void cbuf_puts(char *buf, size_t cap, size_t *off, const char *s)
@@ -1283,7 +1286,28 @@ static struct sigaction old_sigactions[NR_CRASH_SIGNALS];
 static void crash_signal_handler(int sig, siginfo_t *info, void *ucontext)
 {
 	char saved_path[PATH_MAX];
+	saved_path[0] = '\0';
 	write_crash_report("FATAL SIGNAL", NULL, sig, info, ucontext, true, saved_path, sizeof(saved_path));
+#ifdef ALICEHUB_LINUX
+	if (cached_env_error_file && *cached_env_error_file) {
+		char summary[256];
+		size_t off = 0;
+		summary[0] = '\0';
+		cbuf_puts(summary, sizeof(summary), &off, "System 4 crashed: ");
+		cbuf_puts(summary, sizeof(summary), &off, signal_name_str(sig));
+		if (info) {
+			cbuf_puts(summary, sizeof(summary), &off, " at 0x");
+			cbuf_put_hex(summary, sizeof(summary), &off, (uint64_t)(uintptr_t)info->si_addr, 1);
+		}
+		if (saved_path[0]) {
+			cbuf_puts(summary, sizeof(summary), &off, " (log: ");
+			cbuf_puts(summary, sizeof(summary), &off, saved_path);
+			cbuf_puts(summary, sizeof(summary), &off, ")");
+		}
+		cbuf_puts(summary, sizeof(summary), &off, "\n");
+		write_file_raw(cached_env_error_file, summary, off, false);
+	}
+#endif
 
 	for (size_t i = 0; i < NR_CRASH_SIGNALS; i++) {
 		if (crash_signals[i] != sig)
@@ -1304,6 +1328,10 @@ static void crash_signal_handler(int sig, siginfo_t *info, void *ucontext)
 		break;
 	}
 	signal(sig, SIG_DFL);
+	sigset_t unblock;
+	sigemptyset(&unblock);
+	sigaddset(&unblock, sig);
+	sigprocmask(SIG_UNBLOCK, &unblock, NULL);
 	raise(sig);
 	_exit(128 + sig);
 }
@@ -1313,6 +1341,9 @@ static void install_crash_signal_handlers(void)
 	cached_env_crash_log = getenv("XSYSTEM4_CRASH_LOG_PATH");
 	if (!cached_env_crash_log || !*cached_env_crash_log)
 		cached_env_crash_log = getenv("XSYSTEM4_CRASH_LOG");
+#ifdef ALICEHUB_LINUX
+	cached_env_error_file = getenv("ALICEHUB_ERROR_FILE");
+#endif
 
 	stack_t ss;
 	ss.ss_sp = crash_alt_stack_mem;

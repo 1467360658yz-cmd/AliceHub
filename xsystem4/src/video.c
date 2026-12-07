@@ -1291,19 +1291,31 @@ static void init_window_size(void)
 
 	int w, h;
 	SDL_GetWindowSize(sdl.window, &w, &h);
-	if (bounds.w > w && bounds.h > h)
+	if (w <= 0 || h <= 0 || (bounds.w >= w && bounds.h >= h))
 		return;
 
-	int border_top, border_bot;
-	if (SDL_GetWindowBordersSize(sdl.window, &border_top, NULL, &border_bot, NULL) < 0)
+	int border_top = 0, border_left = 0, border_bot = 0, border_right = 0;
+	if (SDL_GetWindowBordersSize(sdl.window, &border_top, &border_left, &border_bot, &border_right) < 0)
 		return;
 
-	int scaled_h = bounds.h - (border_top + border_bot);
-	int scaled_w = ((float)scaled_h / h) * w;
-	int scaled_x = bounds.w / 2 - scaled_w / 2;
+	int avail_w = bounds.w - (border_left + border_right);
+	int avail_h = bounds.h - (border_top + border_bot);
+	if (avail_w <= 0 || avail_h <= 0)
+		return;
+
+	float scale_w = (float)avail_w / (float)w;
+	float scale_h = (float)avail_h / (float)h;
+	float scale = scale_w < scale_h ? scale_w : scale_h;
+	if (scale >= 1.0f)
+		return;
+
+	int scaled_w = (int)(scale * w);
+	int scaled_h = (int)(scale * h);
+	int scaled_x = (bounds.w - scaled_w) / 2;
+	int scaled_y = border_top + (avail_h - scaled_h) / 2;
 
 	SDL_SetWindowSize(sdl.window, scaled_w, scaled_h);
-	SDL_SetWindowPosition(sdl.window, bounds.x + scaled_x, bounds.y + border_top);
+	SDL_SetWindowPosition(sdl.window, bounds.x + scaled_x, bounds.y + scaled_y);
 #endif
 }
 
