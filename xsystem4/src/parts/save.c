@@ -1858,12 +1858,17 @@ static bool parts_has_3dlayer(const struct parts *parts)
 	return false;
 }
 
+static bool save_native_parts_scene(struct page **buffer, bool save_hidden, bool backscene);
+
 static bool parts_engine_save(struct page **buffer, bool save_hidden, bool backscene)
 {
 	// wait for any pending async CG loads before serializing parts
 	parts_cg_async_flush_all();
 	// get parts into clean state first
 	PE_UpdateComponent(0);
+
+	if (save_native_parts_scene(buffer, save_hidden, backscene))
+		return true;
 
 	struct iarray_writer w;
 	iarray_init_writer(&w, "XPE");

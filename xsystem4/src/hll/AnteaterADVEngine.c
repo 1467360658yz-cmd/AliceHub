@@ -47,6 +47,8 @@ struct adv_log {
 
 static bool enabled = true;
 static bool adv_string_voices = false;
+static bool adv_has_window = false;
+static int current_window = 0;
 
 // A circular buffer of logs.
 #define LOG_BUFFER_SIZE 1000
@@ -117,6 +119,7 @@ void ADVLogList_Clear(void)
 	}
 	free(logs);
 	logs = NULL;
+	current_window = 0;
 }
 
 void ADVLogList_AddText(struct string **text)
@@ -256,46 +259,129 @@ int ADVLogList_GetADVLogVoiceLast(int log_no)
 	return log->voices[nr_voices - 1];
 }
 
+struct adl_bin_writer {
+	uint8_t *data;
+	size_t size;
+	size_t cap;
+};
+
+static void adl_bin_reserve(struct adl_bin_writer *w, size_t extra)
+{
+	if (w->size + extra <= w->cap)
+		return;
+	size_t ncap = w->cap ? w->cap * 2 : 1024;
+	while (ncap < w->size + extra)
+		ncap *= 2;
+	w->data = xrealloc(w->data, ncap);
+	w->cap = ncap;
+}
+
+static void adl_bin_write_u8(struct adl_bin_writer *w, uint8_t v)
+{
+	adl_bin_reserve(w, 1);
+	w->data[w->size++] = v;
+}
+
+static void adl_bin_write_i32(struct adl_bin_writer *w, int32_t v)
+{
+	adl_bin_reserve(w, 4);
+	LittleEndian_putDW(w->data, w->size, (uint32_t)v);
+	w->size += 4;
+}
+
+static void adl_bin_write_cstr(struct adl_bin_writer *w, const struct string *s)
+{
+	const char *txt = s ? s->text : "";
+	size_t len = s ? strlen(s->text) : 0;
+	adl_bin_reserve(w, len + 1);
+	if (len > 0)
+		memcpy(w->data + w->size, txt, len);
+	w->data[w->size + len] = 0;
+	w->size += len + 1;
+}
+
+static void advlog_write_unpacked_string(struct iarray_writer *w, const struct string *s)
+{
+	if (s) {
+		for (size_t i = 0; i < (size_t)s->size && s->text[i] != '\0'; i++)
+			iarray_write(w, (int32_t)(int8_t)s->text[i]);
+	}
+	iarray_write(w, 0);
+}
+
+static bool advlog_save_native_packed(struct page **iarray)
+{
+	struct adl_bin_writer w = {0};
+	adl_bin_write_u8(&w, 'A');
+	adl_bin_write_u8(&w, 'D');
+	adl_bin_write_u8(&w, 'L');
+	adl_bin_write_u8(&w, 0);
+	adl_bin_write_i32(&w, 1); /* native PC v1 (string voices) */
+
+	int nr_logs = ADVLogList_GetNumofADVLog();
+	adl_bin_write_i32(&w, nr_logs);
+	for (unsigned i = 0; i < (unsigned)nr_logs; i++) {
+		struct adv_log *log = &logs[(log_first + i) % LOG_BUFFER_SIZE];
+		adl_bin_write_i32(&w, (int32_t)log->nr_lines);
+		for (unsigned j = 0; j < log->nr_lines; j++)
+			adl_bin_write_cstr(&w, log->lines[j]);
+		adl_bin_write_i32(&w, (int32_t)log->nr_voices);
+		for (unsigned j = 0; j < log->nr_voices; j++) {
+			const struct string *vs = (log->voice_names && log->voice_names[j])
+				? log->voice_names[j] : &EMPTY_STRING;
+			adl_bin_write_cstr(&w, vs);
+		}
+	}
+	adl_bin_write_u8(&w, enabled ? 1 : 0);
+	adl_bin_write_i32(&w, current_window);
+	while (w.size & 3)
+		adl_bin_write_u8(&w, 0);
+
+	int nr_words = (int)(w.size / 4);
+	union vm_value dim = { .i = nr_words };
+	struct page *page = alloc_array(1, &dim, AIN_ARRAY_INT, 0, false);
+	for (int i = 0; i < nr_words; i++)
+		page->values[i].i = (int32_t)LittleEndian_getDW(w.data, (size_t)i * 4);
+	free(w.data);
+
+	if (*iarray) {
+		delete_page_vars(*iarray);
+		free_page(*iarray);
+	}
+	*iarray = page;
+	return true;
+}
+
 bool ADVLogList_Save(struct page **iarray)
 {
-	// 0x64 <- 'A'
-	// 0x68 <- 'D'
-	// 0x76 <- 'L'
-	// 0x0  <- end of header
-	// 0x0  <- ???
-	// n    <- number of pages (min 1)
-	// n    <- number of lines in page (min 1)
-	// ...  <- strings (one per line)
-	// n    <- number of voices in page
-	// ...  <- integers (one per voice)
-	// 0x1  <- ???
 	ensure_log();
 
-	// encode log as array of integers
+	/* Native PC AnteaterADVEngine (Evenicle / Rance 03) uses packed binary "ADL\0" v1 */
+	if (adv_string_voices)
+		return advlog_save_native_packed(iarray);
+
+	/* Native PC AnteaterADVEngine (Rance Quest / Rance 01 / Rance 09) uses unpacked
+	 * "ADL\0" v0 with 1 sign-extended byte per int32 (+ trailing m_nCurrentWindow
+	 * when AddText takes a window_no argument). */
 	struct iarray_writer b;
 	iarray_init_writer(&b, "ADL");
-	iarray_write(&b, adv_string_voices ? 2 : 0);
+	iarray_write(&b, 0);
 	int nr_logs = ADVLogList_GetNumofADVLog();
 	iarray_write(&b, nr_logs);
-	for (unsigned i = 0; i < nr_logs; i++) {
+	for (unsigned i = 0; i < (unsigned)nr_logs; i++) {
 		struct adv_log *log = &logs[(log_first + i) % LOG_BUFFER_SIZE];
 		iarray_write(&b, log->nr_lines);
 		for (unsigned j = 0; j < log->nr_lines; j++) {
-			iarray_write_string(&b, log->lines[j]);
+			advlog_write_unpacked_string(&b, log->lines[j]);
 		}
 		iarray_write(&b, log->nr_voices);
-		if (adv_string_voices) {
-			for (unsigned j = 0; j < log->nr_voices; j++) {
-				iarray_write_string(&b, log->voice_names && log->voice_names[j]
-					? log->voice_names[j] : &EMPTY_STRING);
-			}
-		} else {
-			for (unsigned j = 0; j < log->nr_voices; j++) {
-				iarray_write(&b, log->voices ? log->voices[j] : 0);
-			}
+		for (unsigned j = 0; j < log->nr_voices; j++) {
+			iarray_write(&b, log->voices ? log->voices[j] : 0);
 		}
 	}
 	iarray_write(&b, enabled ? 1 : 0);
+	if (adv_has_window)
+		iarray_write(&b, current_window);
 
 	// write integers into caller array variable
 	if (*iarray) {
@@ -429,8 +515,9 @@ static bool load_native_adv_log(struct page *data)
 		free(raw);
 		return false;
 	}
+	int32_t loaded_window = 0;
 	if (version == 1) {
-		(void)adl_bin_read_i32(&r);
+		loaded_window = adl_bin_read_i32(&r);
 		if (r.error || r.size - r.pos >= 4) {
 			free(raw);
 			return false;
@@ -441,11 +528,14 @@ static bool load_native_adv_log(struct page *data)
 			free(raw);
 			return false;
 		}
+		if (rem >= 4)
+			loaded_window = adl_bin_read_i32(&r);
 	}
 
 	/* Pass 2: populate log circular buffer (keeping up to LOG_BUFFER_SIZE most recent) */
 	ADVLogList_Clear();
 	enabled = (enabled_byte == 1);
+	current_window = loaded_window;
 
 	if (nr_pages == 0) {
 		ensure_log();
@@ -524,7 +614,7 @@ static bool advlog_skip_unpacked_string(struct iarray_reader *r)
 }
 
 static bool advlog_validate_unpacked(struct page *data, int version, bool single_voice,
-		int *nr_pages_out, bool *enabled_out)
+		int *nr_pages_out, bool *enabled_out, int *window_out)
 {
 	struct iarray_reader r;
 	if (!iarray_init_reader(&r, data, "ADL"))
@@ -569,13 +659,16 @@ static bool advlog_validate_unpacked(struct page *data, int version, bool single
 	if (r.error || (en != 0 && en != 1))
 		return false;
 	/* Rance 01 / Rance 09 append an extra i32 m_nCurrentWindow after enabled */
+	int win = 0;
 	if (!iarray_end(&r)) {
-		(void)iarray_read(&r);
+		win = iarray_read(&r);
 		if (r.error || !iarray_end(&r))
 			return false;
 	}
 	*nr_pages_out = nr_pages;
 	*enabled_out = (en != 0);
+	if (window_out)
+		*window_out = win;
 	return true;
 }
 
@@ -592,9 +685,10 @@ bool ADVLogList_Load(struct page **data)
 
 	int nr_pages = 0;
 	bool loaded_enabled = true;
+	int loaded_window = 0;
 	bool single_voice = false;
-	if (!advlog_validate_unpacked(*data, version, false, &nr_pages, &loaded_enabled)) {
-		if (version == 0 && advlog_validate_unpacked(*data, version, true, &nr_pages, &loaded_enabled)) {
+	if (!advlog_validate_unpacked(*data, version, false, &nr_pages, &loaded_enabled, &loaded_window)) {
+		if (version == 0 && advlog_validate_unpacked(*data, version, true, &nr_pages, &loaded_enabled, &loaded_window)) {
 			single_voice = true;
 		} else {
 			WARNING("Invalid unpacked ADVLogList payload (version=%d)", version);
@@ -610,6 +704,7 @@ bool ADVLogList_Load(struct page **data)
 
 	ADVLogList_Clear();
 	enabled = loaded_enabled;
+	current_window = loaded_window;
 	int skip_pages = nr_pages > LOG_BUFFER_SIZE ? (nr_pages - LOG_BUFFER_SIZE) : 0;
 
 	for (int i = 0; i < nr_pages; i++) {
@@ -1008,6 +1103,8 @@ static void AnteaterADVEngine_ModuleFini(void)
 	cached_scene_struct_no = -1;
 	enabled = true;
 	adv_string_voices = false;
+	adv_has_window = false;
+	current_window = 0;
 }
 
 static void AnteaterADVEngine_ADVLogList_AddText_val(struct string *text)
@@ -1017,8 +1114,10 @@ static void AnteaterADVEngine_ADVLogList_AddText_val(struct string *text)
 	string_append(line, text);
 }
 
-static void AnteaterADVEngine_ADVLogList_AddText_val_with_window(struct string *text, possibly_unused int window_no)
+static void AnteaterADVEngine_ADVLogList_AddText_val_with_window(struct string *text, int window_no)
 {
+	if (enabled)
+		current_window = window_no;
 	AnteaterADVEngine_ADVLogList_AddText_val(text);
 }
 
@@ -1027,8 +1126,10 @@ static void AnteaterADVEngine_ADVLogList_AddText_val_with_window_name(struct str
 	AnteaterADVEngine_ADVLogList_AddText_val(text);
 }
 
-static void AnteaterADVEngine_ADVLogList_AddText_with_window(struct string **text, possibly_unused int window_no)
+static void AnteaterADVEngine_ADVLogList_AddText_with_window(struct string **text, int window_no)
 {
+	if (enabled)
+		current_window = window_no;
 	ADVLogList_AddText(text);
 }
 
@@ -1092,11 +1193,15 @@ static void AnteaterADVEngine_PreLink(void)
 	assert(libno >= 0);
 
 	adv_string_voices = false;
+	adv_has_window = false;
+	current_window = 0;
 	fun = get_fun(libno, "ADVLogList_AddText");
 	if (fun && fun->nr_arguments == 1 && fun->arguments[0].type.data == AIN_STRING) {
 		static_library_replace(&lib_AnteaterADVEngine, "ADVLogList_AddText",
 			AnteaterADVEngine_ADVLogList_AddText_val);
 	} else if (fun && fun->nr_arguments == 2) {
+		if (fun->arguments[1].type.data == AIN_INT)
+			adv_has_window = true;
 		if (fun->arguments[0].type.data == AIN_STRING && fun->arguments[1].type.data == AIN_STRING) {
 			static_library_replace(&lib_AnteaterADVEngine, "ADVLogList_AddText",
 				AnteaterADVEngine_ADVLogList_AddText_val_with_window_name);

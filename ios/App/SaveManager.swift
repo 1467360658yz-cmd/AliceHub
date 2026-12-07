@@ -559,14 +559,14 @@ final class SaveManager {
             var data = original
             let exportedName = single == nil ? entry.path : entry.url.lastPathComponent
             if pc {
-                if hasXSystem4OnlyState(entry.url) {
-                    xsystem4OnlyFiles.append(exportedName)
-                }
                 let temporary = scratch.appendingPathComponent(UUID().uuidString)
                 do {
                     try converter(entry.url, temporary)
                 } catch Failure.conversion {
                     throw Failure.conversionFile(entry.path)
+                }
+                if hasXSystem4OnlyState(temporary) {
+                    xsystem4OnlyFiles.append(exportedName)
                 }
                 let exportedData = try Data(contentsOf: temporary)
                 if exportedData.prefix(8) == Self.magic {

@@ -1012,12 +1012,24 @@ static void save_call_stack_to_rsave(struct rsave *rs)
 
 static void save_stack_to_rsave(struct rsave *rs)
 {
-	rs->stack_size = stack_ptr;
+	struct vm_native_dg_cursor cursors[128];
+	int nr_cursors = 0;
+	if (rs->version < 14 && ain && ain->nr_delegates > 0)
+		nr_cursors = vm_delegate_collect_native_cursors(cursors,
+			(int)(sizeof(cursors) / sizeof(cursors[0])));
 
-	rs->stack = xcalloc(rs->stack_size, sizeof(int32_t));
-	for (int i = 0; i < rs->stack_size; i++) {
-		rs->stack[i] = stack[i].i;
+	rs->stack_size = stack_ptr + nr_cursors;
+	rs->stack = xcalloc(rs->stack_size > 0 ? (size_t)rs->stack_size : 1, sizeof(int32_t));
+	int out_i = 0;
+	int cur_i = 0;
+	for (int i = 0; i < stack_ptr; i++) {
+		rs->stack[out_i++] = stack[i].i;
+		if (cur_i < nr_cursors && cursors[cur_i].dg_sp == i) {
+			rs->stack[out_i++] = cursors[cur_i].cursor;
+			cur_i++;
+		}
 	}
+	rs->stack_size = out_i;
 }
 
 static void save_func_names_to_rsave(struct rsave *rs)
@@ -2003,22 +2015,11 @@ static void record_resumed_dg_call_frames(const struct rsave *save)
 {
 	if (save->version >= 14 || ain->nr_delegates <= 0 || call_stack_ptr < 2)
 		return;
-	int dg_width = instruction_width(DG_CALL);
-	if (dg_width <= 0)
+	int top_fno = call_stack[call_stack_ptr - 1].fno;
+	int32_t top_pause_ip = (int32_t)ain->functions[top_fno].address + save->ip.local_addr;
+	if (top_pause_ip < 0 || (uint32_t)top_pause_ip > ain->code_size)
 		return;
-	for (int i = 0; i < call_stack_ptr - 1; i++) {
-		uint32_t ret = call_stack[i + 1].return_address;
-		uint32_t caller_addr = ain->functions[call_stack[i].fno].address;
-		if (ret >= (uint32_t)dg_width && ret <= ain->code_size
-				&& ret - (uint32_t)dg_width >= caller_addr
-				&& get_opcode(ret - (uint32_t)dg_width) == DG_CALL) {
-			int callee_obj = call_stack[i + 1].has_struct_page
-				? call_stack[i + 1].struct_page : -1;
-			vm_delegate_record_resumed_frame(
-				i + 1, ret - (uint32_t)dg_width,
-				call_stack[i + 1].fno, callee_obj);
-		}
-	}
+	vm_delegate_analyze_resumed_frames((uint32_t)top_pause_ip);
 }
 
 static enum savefile_error load_rsave_image(const char *key, const char *path)

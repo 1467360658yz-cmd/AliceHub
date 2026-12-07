@@ -545,6 +545,10 @@ void parts_input_load_legacy_state(void)
 		input_depth = depth;
 		parts_began_click = input_depth > 0;
 	}
+	// Native PC and legacy (< v34) foreground scenes do not store a separate
+	// global input-enable bit; restore enabled input if the caller disabled it
+	// for the load transition.
+	PE_SetEnableInput(true);
 	reset_transient_pointer_state();
 }
 

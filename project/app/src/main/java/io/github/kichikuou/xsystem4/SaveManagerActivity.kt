@@ -580,10 +580,20 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
             srcFile: File,
             outStream: java.io.OutputStream,
             asPc: Boolean,
-            ainPath: String? = null
+            ainPath: String? = null,
+            onPcOutputFile: ((File) -> Unit)? = null
         ): Boolean {
             if (asPc) {
-                return GameModifierBridge.copySaveFileForPc(srcFile, outStream, context.cacheDir, ainPath)
+                val (staged, converted) = GameModifierBridge.stageSaveFileForPc(srcFile, context.cacheDir, ainPath)
+                try {
+                    onPcOutputFile?.invoke(staged)
+                    staged.inputStream().buffered().use { input ->
+                        input.copyTo(outStream)
+                    }
+                    return converted
+                } finally {
+                    staged.delete()
+                }
             }
             srcFile.inputStream().buffered().use { input ->
                 input.copyTo(outStream)
@@ -843,10 +853,11 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                                 includeMarker = !asPc,
                                 wrapperDir = wrapperDir
                             ) { file, output ->
-                                if (asPc && GameModifierBridge.hasXSystem4OnlyState(file)) {
-                                    xsystem4OnlyFiles.add(relPathByFile[file] ?: file.name)
+                                copyExportFileStatic(appCtx, file, output, asPc, ainPath) { exportedFile ->
+                                    if (GameModifierBridge.hasXSystem4OnlyState(exportedFile)) {
+                                        xsystem4OnlyFiles.add(relPathByFile[file] ?: file.name)
+                                    }
                                 }
-                                copyExportFileStatic(appCtx, file, output, asPc, ainPath)
                             }
                         }
                         val outStream = AppStorage.openTruncatingOutputStream(appCtx.contentResolver, uri)
@@ -952,10 +963,10 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                                 "application/octet-stream",
                                 fileName
                             ) ?: throw IOException("Failed to create file: $fileName")
-                            if (asPc && GameModifierBridge.hasXSystem4OnlyState(entry.file)) {
+                            val sourceFile = staged?.first ?: entry.file
+                            if (asPc && GameModifierBridge.hasXSystem4OnlyState(sourceFile)) {
                                 xsystem4OnlyFiles.add(entry.relativePath)
                             }
-                            val sourceFile = staged?.first ?: entry.file
                             try {
                                 AppStorage.openTruncatingOutputStream(appCtx.contentResolver, newDocUri)?.use { out ->
                                     sourceFile.inputStream().buffered().use { input ->
@@ -1017,7 +1028,6 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                 val hasXSystem4OnlyState = withContext(Dispatchers.IO) {
                     requireSafeExportDestination(appCtx, destUri)
                     val ainPath = if (asPc) resolveAinFileForTarget(appCtx, target)?.absolutePath else null
-                    val xsystem4Only = asPc && GameModifierBridge.hasXSystem4OnlyState(srcFile)
                     val staged = if (asPc) {
                         GameModifierBridge.stageSaveFileForPc(srcFile, appCtx.cacheDir, ainPath)
                     } else {
@@ -1025,15 +1035,16 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                     }
                     try {
                         val sourceFile = staged?.first ?: srcFile
+                        val xsystem4Only = asPc && GameModifierBridge.hasXSystem4OnlyState(sourceFile)
                         AppStorage.openTruncatingOutputStream(appCtx.contentResolver, destUri)?.use { out ->
                             sourceFile.inputStream().buffered().use { input ->
                                 input.copyTo(out)
                             }
                         } ?: throw IOException("Failed to write target file")
+                        xsystem4Only
                     } finally {
                         staged?.first?.delete()
                     }
-                    xsystem4Only
                 }
                 onHost { it.dismissProgress() }
                 if (hasXSystem4OnlyState) {

@@ -383,26 +383,58 @@ int main(void) {
     assert(ADVLogList_GetADVLogVoice(0, 0) == 42);
     assert(ADVLogList_GetADVLogVoice(0, 1) == 99);
 
-    /* 5. Existing xsystem4 iarray save/load round-trip still works */
+    /* 5. Native PC packed ADL v1 save/load round-trip (Rance 03 / Evenicle) */
     adv_string_voices = true;
+    adv_has_window = true;
     ADVLogList_Clear();
     struct string *hello = make_string("xsys4_ok", 8);
-    ADVLogList_AddText(&hello);
+    AnteaterADVEngine_ADVLogList_AddText_val_with_window(hello, 7);
     free_string(hello);
     struct string *vstr = make_string("vo_77", 5);
     ADVLogList_AddVoice_str(vstr);
     free_string(vstr);
     struct page *saved = NULL;
     assert(ADVLogList_Save(&saved));
+    /* Must emit native packed "ADL\0" v1 (NOT unpacked v2)! */
+    assert(saved && saved->nr_vars >= 4);
+    assert((uint32_t)saved->values[0].i == 0x004c4441u);
+    assert(saved->values[1].i == 1);
+    assert(saved->values[2].i == 1);
     ADVLogList_Clear();
     assert(ADVLogList_Load(&saved));
     assert(ADVLogList_GetNumofADVLog() == 1); /* no bogus blank page 0 prepended */
+    assert(current_window == 7);
     s = ADVLogList_GetADVLogText_value(0, 0);
     assert(strcmp(s->text, "xsys4_ok") == 0); free_string(s);
     s = ADVLogList_GetADVLogVoice_value(0, 0);
     assert(strcmp(s->text, "vo_77") == 0); free_string(s);
 
-    free_page(p1); free_page(p_bad); free_page(p_big); free_page(p_v0); free_page(saved);
+    /* 6. Native PC unpacked ADL v0 save uses 1 sign-extended byte per int32 + trailing m_nCurrentWindow */
+    adv_string_voices = false;
+    adv_has_window = true;
+    ADVLogList_Clear();
+    const char sjis_hi[4] = { (char)0x82, (char)0xa0, 'Z', 0 };
+    struct string *s_cjk = make_string(sjis_hi, 3);
+    AnteaterADVEngine_ADVLogList_AddText_with_window(&s_cjk, 3);
+    free_string(s_cjk);
+    ADVLogList_AddVoice(555);
+    struct page *saved_v0 = NULL;
+    assert(ADVLogList_Save(&saved_v0));
+    assert(saved_v0 && saved_v0->nr_vars >= 14);
+    assert(saved_v0->values[0].i == 'A' && saved_v0->values[1].i == 'D' && saved_v0->values[2].i == 'L' && saved_v0->values[3].i == 0);
+    assert(saved_v0->values[4].i == 0); /* version 0 */
+    assert(saved_v0->values[7].i == (int32_t)(int8_t)0x82);
+    assert(saved_v0->values[8].i == (int32_t)(int8_t)0xa0);
+    assert(saved_v0->values[9].i == 'Z' && saved_v0->values[10].i == 0);
+    assert(saved_v0->values[saved_v0->nr_vars - 1].i == 3); /* m_nCurrentWindow */
+    ADVLogList_Clear();
+    assert(ADVLogList_Load(&saved_v0));
+    assert(current_window == 3);
+    s = ADVLogList_GetADVLogText_value(0, 0);
+    assert(s->size == 3 && memcmp(s->text, sjis_hi, 3) == 0); free_string(s);
+    assert(ADVLogList_GetADVLogVoice(0, 0) == 555);
+
+    free_page(p1); free_page(p_bad); free_page(p_big); free_page(p_v0); free_page(saved); free_page(saved_v0);
     ADVLogList_Clear();
     printf("ADL_OK\\n");
     return 0;
@@ -708,11 +740,14 @@ void parts_render_family(struct parts *p) { (void)p; }
 void parts_debug_init(void) {}
 cJSON *parts_engine_to_json(struct sprite *sp, bool v) { (void)sp;(void)v; return NULL; }
 cJSON *parts_sprite_to_json(struct sprite *sp, bool v) { (void)sp;(void)v; return NULL; }
+static bool stub_enable_input = true;
+bool PE_IsEnableInput(void) { return stub_enable_input; }
+void PE_SetEnableInput(bool e) { stub_enable_input = e; }
 void parts_input_reset_part(struct parts *p) { (void)p; }
 void parts_input_reset(void) {}
 void parts_input_save_state(struct iarray_writer *w) { (void)w; }
 void parts_input_load_state(struct iarray_reader *r, int v) { (void)r;(void)v; }
-void parts_input_load_legacy_state(void) {}
+void parts_input_load_legacy_state(void) { PE_SetEnableInput(true); }
 void parts_activities_save(struct iarray_writer *w) { (void)w; }
 void parts_activities_load(struct iarray_reader *r) { (void)r; }
 void parts_activities_reconcile_legacy(void) {}
@@ -884,15 +919,124 @@ int main(void) {
     assert(!PE_LoadPartsNative(555, &p_bad));
     assert(parts_try_get(555) != NULL); /* preserved! */
 
-    /* 5. Existing xsystem4 XPE save/load round-trip unaffected */
+    /* 5. Existing xsystem4 XPE save/load round-trip unaffected when ain has no PartsEngine HLL */
     struct page *xpe = NULL;
     assert(PE_Save(&xpe));
+    assert(xpe->values[0].i == 'X' && xpe->values[1].i == 'P' && xpe->values[2].i == 'E' && xpe->values[3].i == 0);
     parts_release_all();
     assert(parts_try_get(101) == NULL);
     assert(PE_Load(&xpe));
     assert(parts_try_get(101) != NULL && parts_try_get(102) != NULL);
 
+    /* 6. Native PC v7 (Rance 03 / Evenicle) & v0 (Rance 09) runtime PE_Save + PE_SavePartsNative round-trip */
+    struct ain_hll_function pe_r03_fns[2] = { { .name = "SaveBackScene" }, { .name = "SetWantSaveBackScene" } };
+    struct ain_library pe_r03_lib = { .name = "PartsEngine", .nr_functions = 2, .functions = pe_r03_fns };
+    struct ain r03_ain = { .version = 6, .nr_libraries = 1, .libraries = &pe_r03_lib };
+    ain = &r03_ain;
+    assert(npe_detect_write_profile() == NPE_WRITE_V7_RANCE03);
+
+    /* Reload native scene first so input_roots are populated, then verify zero part growth across Save->Load->Save */
+    assert(PE_Load(&p_scene));
+    int ir0 = ctrl_stack.input_roots[0];
+    int ov_ir0 = ctrl_stack.overlay_input_root;
+    assert(ir0 == 1000010004 && ov_ir0 == 1000010001);
+    int nparts_before = 0;
+    struct parts *pit;
+    PARTS_LIST_FOREACH(pit) nparts_before++;
+
+    struct page *nat_v7 = NULL;
+    assert(PE_Save(&nat_v7));
+    assert(nat_v7 && nat_v7->nr_vars >= 3);
+    assert(((uint32_t)nat_v7->values[1].i & 0xffu) == 0x78u); /* native zlib, NOT XPE! */
+    parts_release_all();
+    assert(PE_Load(&nat_v7));
+    assert(ctrl_stack.input_roots[0] == ir0 && ctrl_stack.overlay_input_root == ov_ir0);
+    int nparts_after = 0;
+    PARTS_LIST_FOREACH(pit) nparts_after++;
+    assert(nparts_after == nparts_before);
+    assert(parts_try_get(101) != NULL && parts_try_get(102) != NULL);
+
+    /* Single-part native save/load round-trip */
+    struct page *nat_one = NULL;
+    assert(PE_SavePartsNative(101, &nat_one));
+    assert(nat_one && ((uint32_t)nat_one->values[1].i & 0xffu) == 0x78u);
+    assert(PE_LoadPartsNative(556, &nat_one));
+    assert(parts_try_get(556) != NULL);
+
+    /* Fallback to XPE when a part has an active 3DLayer (plugin >= 0) */
+    struct parts *p3d = parts_get(777);
+    parts_state_reset(&p3d->states[0], PARTS_3DLAYER);
+    p3d->states[0].layer3d.plugin = 3;
+    struct page *fallback_xpe = NULL;
+    assert(PE_Save(&fallback_xpe));
+    assert(fallback_xpe->values[0].i == 'X' && fallback_xpe->values[1].i == 'P' && fallback_xpe->values[2].i == 'E');
+    parts_release(777);
+
+    /* PR #218 review regressions:
+     * (a) Global input disabled -> PE_Save falls back to XPE; loading a native scene re-enables global input */
+    PE_SetEnableInput(false);
+    struct page *fb_in = NULL;
+    assert(PE_Save(&fb_in));
+    assert(fb_in->values[0].i == 'X' && fb_in->values[1].i == 'P' && fb_in->values[2].i == 'E');
+    free_page(fb_in);
+    assert(PE_Load(&nat_v7));
+    assert(PE_IsEnableInput() == true);
+
+    /* (b) Per-part enable_input == false -> PE_Save falls back to XPE */
+    struct parts *p101_chk = parts_try_get(101);
+    assert(p101_chk != NULL);
+    p101_chk->enable_input = false;
+    struct page *fb_part_in = NULL;
+    assert(PE_Save(&fb_part_in));
+    assert(fb_part_in->values[0].i == 'X' && fb_part_in->values[1].i == 'P' && fb_part_in->values[2].i == 'E');
+    free_page(fb_part_in);
+    p101_chk->enable_input = true;
+
+    /* (c) Stopped or seeked FLAT timeline -> PE_Save falls back to XPE */
+    struct parts *pflat = parts_get(778);
+    parts_state_reset(&pflat->states[0], PARTS_FLAT);
+    pflat->states[0].flat.stopped = true;
+    struct page *fb_flat = NULL;
+    assert(PE_Save(&fb_flat));
+    assert(fb_flat->values[0].i == 'X' && fb_flat->values[1].i == 'P' && fb_flat->values[2].i == 'E');
+    free_page(fb_flat);
+    pflat->states[0].flat.stopped = false;
+    pflat->states[0].flat.begin_seek_frame = 12;
+    struct page *fb_seek = NULL;
+    assert(PE_Save(&fb_seek));
+    assert(fb_seek->values[0].i == 'X' && fb_seek->values[1].i == 'P' && fb_seek->values[2].i == 'E');
+    free_page(fb_seek);
+    parts_release(778);
+
+    /* (d) Detached part in pre-v2 / multi-controller v7 scene -> PE_Save falls back to XPE */
+    bool saved_v2 = parts_v2;
+    parts_v2 = false;
+    struct parts *pdet = parts_get(779);
+    pdet->parent = NULL;
+    pdet->controller_no = 1;
+    struct page *fb_det = NULL;
+    assert(PE_Save(&fb_det));
+    assert(fb_det->values[0].i == 'X' && fb_det->values[1].i == 'P' && fb_det->values[2].i == 'E');
+    free_page(fb_det);
+    parts_release(779);
+    parts_v2 = saved_v2;
+
+    /* Rance 09 v0 native save/load round-trip */
+    struct ain_hll_function pe_r09_fns[1] = { { .name = "SaveWithoutHideParts" } };
+    struct ain_library pe_r09_lib = { .name = "PartsEngine", .nr_functions = 1, .functions = pe_r09_fns };
+    struct ain r09_ain = { .version = 6, .nr_libraries = 1, .libraries = &pe_r09_lib };
+    ain = &r09_ain;
+    assert(npe_detect_write_profile() == NPE_WRITE_V0_RANCE09);
+    struct page *nat_v0 = NULL;
+    assert(PE_Save(&nat_v0));
+    assert(nat_v0 && ((uint32_t)nat_v0->values[1].i & 0xffu) == 0x78u);
+    parts_release_all();
+    assert(PE_Load(&nat_v0));
+    assert(parts_try_get(101) != NULL && parts_try_get(102) != NULL);
+
+    ain = &mock_ain;
     free_page(p_scene); free_page(p_bad); free_page(p_one); free_page(xpe);
+    free_page(nat_v7); free_page(nat_one); free_page(fallback_xpe); free_page(nat_v0);
     if (captured_click_miss) free_string(captured_click_miss);
     parts_release_all();
     printf("PARTS_NATIVE_OK\\n");
@@ -922,9 +1066,15 @@ int main(void) {
 
     def test_resume_lazy_native_dg_call_cursor_handling(self):
         fn_rec_struct = extract_struct("src/vm.c", "resumed_dg_frame")
-        fn_record_vm = extract_function("src/vm.c", "vm_delegate_record_resumed_frame")
+        fn_dg_struct = extract_struct("src/vm.c", "dg_call_frame")
+        fn_push_vm = extract_function("src/vm.c", "vm_delegate_push_resumed_frame")
+        fn_on_remove = extract_function("src/vm.c", "vm_delegate_on_remove")
         fn_entry_match = extract_function("src/vm.c", "dg_page_entry_matches")
         fn_contains = extract_function("src/vm.c", "dg_page_contains_target")
+        fn_find_target = extract_function("src/vm.c", "dg_page_find_target")
+        fn_sa_cb = extract_function("src/vm.c", "vm_sa_dg_match_cb")
+        fn_analyze = extract_function("src/vm.c", "vm_delegate_analyze_resumed_frames")
+        fn_collect = extract_function("src/vm.c", "vm_delegate_collect_native_cursors")
         fn_prepare = extract_function("src/vm.c", "vm_delegate_prepare_native_resumed_call")
         fn_record_rsave = extract_function("src/resume.c", "record_resumed_dg_call_frames")
 
@@ -937,24 +1087,13 @@ int main(void) {
 #include <stdlib.h>
 #include <string.h>
 
+#include "system4/ain.h"
+#include "system4/instructions.h"
 #include "system4/little_endian.h"
+#include "ain_stack_analysis.inc"
 
-#define DG_CALL 0x00f4
-#define CALLFUNC 0x0013
-
-enum ain_data_type { AIN_VOID = 0, AIN_INT = 10 };
-struct ain_type { enum ain_data_type data; };
-struct ain_function { uint32_t address; };
-struct ain_function_type { struct ain_type return_type; int nr_arguments; };
-struct ain {
-    int version;
-    int nr_delegates;
-    struct ain_function *functions;
-    struct ain_function_type *delegates;
-    uint8_t *code;
-    size_t code_size;
-};
-struct rsave { int version; };
+struct rsave_return_record { int32_t local_addr; };
+struct rsave { int version; struct rsave_return_record ip; };
 union vm_value { int32_t i; };
 enum page_type { GLOBAL_PAGE, LOCAL_PAGE, STRUCT_PAGE, ARRAY_PAGE, DELEGATE_PAGE };
 struct page {
@@ -968,9 +1107,11 @@ struct vm_pointer { int ref; uint32_t seq; enum vm_pointer_type type; struct pag
 struct function_call {
     int32_t fno;
     uint32_t return_address;
+    int32_t page_slot;
     int32_t struct_page;
     bool has_struct_page;
 };
+struct vm_native_dg_cursor { int32_t dg_sp; int32_t cursor; };
 
 static struct ain *ain;
 static struct vm_pointer heap[64];
@@ -982,13 +1123,13 @@ static int32_t call_stack_ptr = 0;
 static size_t instr_ptr = 0;
 static bool dg_callbegin_pending = false;
 
-static void *xcalloc(size_t n, size_t sz) { void *p = calloc(n, sz); assert(p); return p; }
-static void *xrealloc(void *ptr, size_t sz) { void *p = realloc(ptr, sz); assert(p); return p; }
-static int instruction_width(int op) { return op == DG_CALL ? 10 : 6; }
+void *_xcalloc(size_t n, size_t sz, const char *fn) { (void)fn; void *p = calloc(n, sz); assert(p); return p; }
+void *_xrealloc(void *ptr, size_t sz, const char *fn) { (void)fn; void *p = realloc(ptr, sz); assert(p); return p; }
 static uint16_t get_opcode(size_t ip) { return LittleEndian_getW(ain->code, ip); }
 static int delegate_stride(void) { return ain->version >= 11 ? 4 : 3; }
 static int delegate_return_width(const struct ain_function_type *dt) { return dt->return_type.data == AIN_VOID ? 0 : 1; }
 static uint32_t heap_get_seq(int slot) { return (slot >= 0 && (size_t)slot < heap_size && heap[slot].ref > 0) ? heap[slot].seq : 0; }
+static bool page_index_valid(int slot) { return slot >= 0 && (size_t)slot < heap_size && heap[slot].ref > 0 && heap[slot].type == VM_PAGE; }
 static bool delegate_slot_valid(int slot) { return slot > 0 && (size_t)slot < heap_size && heap[slot].ref > 0 && heap[slot].type == VM_PAGE; }
 
 struct restored_rec { int slot, cursor, end, depth, sp; };
@@ -1008,108 +1149,300 @@ static void make_dg(int slot, const int *triples, int count) {
 }
 """
             + fn_rec_struct + "\n"
+            + fn_dg_struct + "\n"
             + "static struct resumed_dg_frame *resumed_dg_stack = NULL;\n"
             + "static int resumed_dg_stack_ptr = 0;\n"
             + "static int resumed_dg_stack_cap = 0;\n"
-            + fn_record_vm + "\n"
+            + "static struct dg_call_frame dg_call_stack[16];\n"
+            + "static int dg_call_stack_ptr = 0;\n"
+            + fn_push_vm + "\n"
+            + fn_on_remove + "\n"
             + fn_entry_match + "\n"
             + fn_contains + "\n"
             + fn_prepare + "\n"
+            + fn_find_target + "\n"
+            + fn_sa_cb + "\n"
+            + fn_analyze + "\n"
+            + fn_collect + "\n"
             + fn_record_rsave + "\n"
             + """
-int main(void) {
-    uint8_t code[128];
-    memset(code, 0, sizeof(code));
-    /* func 0 @ 0x00: DG_CALL(0, 0x20) at 0x04 -> return_address = 0x0e (0 args, void) */
-    LittleEndian_putW(code, 0x04, DG_CALL);
-    LittleEndian_putDW(code, 0x06, 0);
-    /* func 1 @ 0x20: DG_CALL(1, 0x40) at 0x24 -> return_address = 0x2e (1 arg, int ret) */
-    LittleEndian_putW(code, 0x24, DG_CALL);
-    LittleEndian_putDW(code, 0x26, 1);
-    /* func 2 @ 0x40: DG_CALL(2, 0x60) at 0x44 -> return_address = 0x4e (1 arg, void) */
-    LittleEndian_putW(code, 0x44, DG_CALL);
-    LittleEndian_putDW(code, 0x46, 2);
+static uint32_t emit_op0(uint8_t *c, uint32_t ip, uint16_t op) {
+    LittleEndian_putW(c, ip, op); return ip + 2;
+}
+static uint32_t emit_op1(uint8_t *c, uint32_t ip, uint16_t op, uint32_t a0) {
+    LittleEndian_putW(c, ip, op); LittleEndian_putDW(c, ip + 2, a0); return ip + 6;
+}
+static uint32_t emit_op2(uint8_t *c, uint32_t ip, uint16_t op, uint32_t a0, uint32_t a1) {
+    LittleEndian_putW(c, ip, op); LittleEndian_putDW(c, ip + 2, a0); LittleEndian_putDW(c, ip + 6, a1); return ip + 10;
+}
 
-    struct ain_function funcs[4] = { {0x00}, {0x20}, {0x40}, {0x60} };
-    struct ain_function_type dgs[3] = {
-        { {AIN_VOID}, 0 },
-        { {AIN_INT},  1 },
-        { {AIN_VOID}, 1 },
+int main(void) {
+    initialize_instructions(6);
+    uint8_t code[512];
+    memset(code, 0, sizeof(code));
+    /* func 0 @ 0x00: PUSH 10; DG_CALLBEGIN 0; DG_CALL 0, end; JUMP dg; RETURN; ENDFUNC */
+    uint32_t p = 0x00;
+    p = emit_op1(code, p, PUSH, 10);
+    p = emit_op1(code, p, DG_CALLBEGIN, 0);
+    uint32_t f0_dg = p;
+    uint32_t f0_end = f0_dg + 16;
+    p = emit_op2(code, p, DG_CALL, 0, f0_end);
+    uint32_t f0_ret = p;
+    p = emit_op1(code, p, JUMP, f0_dg);
+    p = emit_op0(code, p, RETURN);
+    p = emit_op1(code, p, ENDFUNC, 0);
+
+    /* func 1 @ 0x40: PUSH 5; PUSH 11; DG_CALLBEGIN 1; DG_CALL 1, end; JUMP dg; POP; RETURN; ENDFUNC */
+    p = 0x40;
+    p = emit_op1(code, p, PUSH, 5);
+    p = emit_op1(code, p, PUSH, 11);
+    p = emit_op1(code, p, DG_CALLBEGIN, 1);
+    uint32_t f1_dg = p;
+    uint32_t f1_end = f1_dg + 16;
+    p = emit_op2(code, p, DG_CALL, 1, f1_end);
+    uint32_t f1_ret = p;
+    p = emit_op1(code, p, JUMP, f1_dg);
+    p = emit_op0(code, p, POP);
+    p = emit_op0(code, p, RETURN);
+    p = emit_op1(code, p, ENDFUNC, 1);
+
+    /* func 2 @ 0x80: PUSH 7; PUSH 12; DG_CALLBEGIN 2; DG_CALL 2, end; JUMP dg; RETURN; ENDFUNC */
+    p = 0x80;
+    p = emit_op1(code, p, PUSH, 7);
+    p = emit_op1(code, p, PUSH, 12);
+    p = emit_op1(code, p, DG_CALLBEGIN, 2);
+    uint32_t f2_dg = p;
+    uint32_t f2_end = f2_dg + 16;
+    p = emit_op2(code, p, DG_CALL, 2, f2_end);
+    uint32_t f2_ret = p;
+    p = emit_op1(code, p, JUMP, f2_dg);
+    p = emit_op0(code, p, RETURN);
+    p = emit_op1(code, p, ENDFUNC, 2);
+
+    /* func 3 @ 0xc0: PUSH 1(temp); PUSH 0 x4; CALLSYS SYS_RESUME_SAVE; POP; POP; RETURN; ENDFUNC */
+    p = 0xc0;
+    p = emit_op1(code, p, PUSH, 1);
+    for (int i = 0; i < 4; i++) p = emit_op1(code, p, PUSH, 0);
+    p = emit_op1(code, p, CALLSYS, SYS_RESUME_SAVE);
+    uint32_t f3_pause = p;
+    p = emit_op0(code, p, POP);
+    p = emit_op0(code, p, POP);
+    p = emit_op0(code, p, RETURN);
+    p = emit_op1(code, p, ENDFUNC, 3);
+
+    /* func 4 @ 0x120: 0 temporaries before SYS_RESUME_SAVE! */
+    p = 0x120;
+    for (int i = 0; i < 4; i++) p = emit_op1(code, p, PUSH, 0);
+    p = emit_op1(code, p, CALLSYS, SYS_RESUME_SAVE);
+    uint32_t f4_pause = p;
+    p = emit_op0(code, p, POP);
+    p = emit_op0(code, p, RETURN);
+    p = emit_op1(code, p, ENDFUNC, 4);
+
+    struct ain_function funcs[5] = {
+        { .address = 0x00, .return_type = {AIN_VOID} },
+        { .address = 0x40, .return_type = {AIN_VOID} },
+        { .address = 0x80, .return_type = {AIN_INT}  },
+        { .address = 0xc0, .return_type = {AIN_VOID} },
+        { .address = 0x120, .return_type = {AIN_VOID} },
     };
-    struct ain a = { .version = 6, .nr_delegates = 3, .functions = funcs, .delegates = dgs, .code = code, .code_size = sizeof(code) };
+    struct ain_function_type dgs[3] = {
+        { .return_type = {AIN_VOID}, .nr_arguments = 0 },
+        { .return_type = {AIN_INT},  .nr_arguments = 1 },
+        { .return_type = {AIN_VOID}, .nr_arguments = 1 },
+    };
+    struct ain a = {
+        .version = 6, .nr_functions = 5, .functions = funcs,
+        .nr_delegates = 3, .delegates = dgs,
+        .code = code, .code_size = sizeof(code),
+    };
     ain = &a;
 
     heap[20].ref = 1; heap[20].seq = 500; heap[20].type = VM_PAGE;
     heap[21].ref = 1; heap[21].seq = 600; heap[21].type = VM_PAGE;
 
+    int t10_f3[] = { -1, 3, 0 };
+    int t10_f4[] = { -1, 4, 0 };
     int t10[] = { -1, 1, 0 };
     int t11[] = { 20, 2, 500, 21, 3, 600 }; /* multicast: 2 entries */
     int t12[] = { 21, 3, 600 };
-    make_dg(10, t10, 1);
+    make_dg(10, t10_f3, 1);
     make_dg(11, t11, 2);
     make_dg(12, t12, 1);
 
-    /* Case 1 (Codex counterexample): xsystem4 v9 save with call_stack_ptr=2 and stack=[dg_slot(10), 1(temp)].
-     * Load MUST NOT modify stack! Then callee pops its temp 1 and returns, leaving [10]; DG_CALL leaves [10] untouched! */
-    resumed_dg_stack_ptr = 0; nr_pushed_dg = 0;
+    /* Case 1 (Devin/Codex counterexample #1): legacy xsystem4 v9 save with stack=[dg(10), 1(expr temp)]
+     * where temp value 1 equals cursor 1! Bytecode CFG proves temp 1 is NOT a cursor:
+     * - load-time stack untouched
+     * - vm_delegate_collect_native_cursors() MUST collect cursor 1 for dg_sp=0!
+     * - on callback return (after popping temp 1 -> stack=[10]), DG_CALL leaves [10] untouched! */
+    resumed_dg_stack_ptr = 0; nr_pushed_dg = 0; dg_call_stack_ptr = 0;
     call_stack_ptr = 2;
-    call_stack[0] = (struct function_call){ .fno = 0, .return_address = 0xffffffffu, .struct_page = -1, .has_struct_page = false };
-    call_stack[1] = (struct function_call){ .fno = 1, .return_address = 0x0e, .struct_page = -1, .has_struct_page = false };
+    call_stack[0] = (struct function_call){ .fno = 0, .return_address = 0xffffffffu, .page_slot = 50, .struct_page = -1, .has_struct_page = false };
+    call_stack[1] = (struct function_call){ .fno = 3, .return_address = f0_ret, .page_slot = 51, .struct_page = -1, .has_struct_page = false };
     stack[0].i = 10; stack[1].i = 1; stack_ptr = 2;
-    struct rsave rs9 = { .version = 9 };
+    struct rsave rs9 = { .version = 9, .ip = { .local_addr = (int32_t)(f3_pause - 0xc0) } };
     record_resumed_dg_call_frames(&rs9);
-    assert(stack_ptr == 2 && stack[0].i == 10 && stack[1].i == 1); /* load-time stack untouched! */
-    assert(resumed_dg_stack_ptr == 1);
+    assert(stack_ptr == 2 && stack[0].i == 10 && stack[1].i == 1);
+    assert(resumed_dg_stack_ptr == 1 && resumed_dg_stack[0].verified && !resumed_dg_stack[0].has_native_cursor);
+    struct vm_native_dg_cursor cols[16];
+    int ncols = vm_delegate_collect_native_cursors(cols, 16);
+    assert(ncols == 1 && cols[0].dg_sp == 0 && cols[0].cursor == 1);
     /* Callee pops its expression temporary 1 and executes RETURN -> call_stack_ptr becomes 1, stack=[10] */
-    stack_ptr = 1; call_stack_ptr = 1; instr_ptr = 0x04;
+    stack_ptr = 1; call_stack_ptr = 1; instr_ptr = f0_dg;
     vm_delegate_prepare_native_resumed_call(0);
     assert(stack_ptr == 1 && stack[0].i == 10 && nr_pushed_dg == 0 && resumed_dg_stack_ptr == 0);
 
-    /* Case 2: Mixed stack + non-void return + multicast continuation + native PC outer frames!
-     * Frame 0 (native, 0 args, void): [350(temp), 10, 1]
-     * Frame 1 (native, 1 arg, int ret, multicast 1/2): [arg=5, 11, 1] -> returns 777!
-     * Frame 2 (xsystem4, 1 arg, void, NO cursor): [arg=1, 12]
-     */
-    resumed_dg_stack_ptr = 0; nr_pushed_dg = 0;
+    /* Case 1b (Devin counterexample #2): native save with stack=[dg(10), 1(cursor)] where 0 temps exist
+     * AND cursor value 1 happens to equal call_stack[1].page_slot == 1!
+     * Bytecode CFG proves slot 1 IS a native cursor -> vm_delegate_collect_native_cursors MUST NOT duplicate! */
+    make_dg(10, t10_f4, 1);
+    resumed_dg_stack_ptr = 0; nr_pushed_dg = 0; dg_call_stack_ptr = 0;
+    call_stack_ptr = 2;
+    call_stack[0] = (struct function_call){ .fno = 0, .return_address = 0xffffffffu, .page_slot = 50, .struct_page = -1, .has_struct_page = false };
+    call_stack[1] = (struct function_call){ .fno = 4, .return_address = f0_ret, .page_slot = 1, .struct_page = -1, .has_struct_page = false };
+    stack[0].i = 10; stack[1].i = 1; stack_ptr = 2;
+    rs9.ip.local_addr = (int32_t)(f4_pause - 0x120);
+    record_resumed_dg_call_frames(&rs9);
+    assert(resumed_dg_stack_ptr == 1 && resumed_dg_stack[0].verified && resumed_dg_stack[0].has_native_cursor);
+    ncols = vm_delegate_collect_native_cursors(cols, 16);
+    assert(ncols == 0);
+
+    /* Case 2: Mixed stack (2 native outer frames + 1 legacy inner frame) + non-void return + multicast */
+    make_dg(10, t10, 1);
+    resumed_dg_stack_ptr = 0; nr_pushed_dg = 0; dg_call_stack_ptr = 0;
     call_stack_ptr = 4;
-    call_stack[0] = (struct function_call){ .fno = 0, .return_address = 0xffffffffu, .struct_page = -1, .has_struct_page = false };
-    call_stack[1] = (struct function_call){ .fno = 1, .return_address = 0x0e, .struct_page = -1, .has_struct_page = false };
-    call_stack[2] = (struct function_call){ .fno = 2, .return_address = 0x2e, .struct_page = 20, .has_struct_page = true };
-    call_stack[3] = (struct function_call){ .fno = 3, .return_address = 0x4e, .struct_page = 21, .has_struct_page = true };
-    int mixed[] = { 350, 10, 1,  5, 11, 1,  1, 12 };
+    call_stack[0] = (struct function_call){ .fno = 0, .return_address = 0xffffffffu, .page_slot = 50, .struct_page = -1, .has_struct_page = false };
+    call_stack[1] = (struct function_call){ .fno = 1, .return_address = f0_ret, .page_slot = 51, .struct_page = -1, .has_struct_page = false };
+    call_stack[2] = (struct function_call){ .fno = 2, .return_address = f1_ret, .page_slot = 52, .struct_page = 20, .has_struct_page = true };
+    call_stack[3] = (struct function_call){ .fno = 3, .return_address = f2_ret, .page_slot = 53, .struct_page = 21, .has_struct_page = true };
+    int mixed[] = { 10, 1,  5, 11, 1,  7, 12, 53 };
     stack_ptr = 8;
     for (int i = 0; i < stack_ptr; i++) stack[i].i = mixed[i];
+    rs9.ip.local_addr = (int32_t)(f3_pause - 0xc0);
     record_resumed_dg_call_frames(&rs9);
     assert(stack_ptr == 8 && resumed_dg_stack_ptr == 3);
+    assert(resumed_dg_stack[0].verified && resumed_dg_stack[0].has_native_cursor);
+    assert(resumed_dg_stack[1].verified && resumed_dg_stack[1].has_native_cursor);
+    assert(resumed_dg_stack[2].verified && !resumed_dg_stack[2].has_native_cursor);
+    /* Only the legacy inner frame at dg_sp=6 needs a cursor inserted on re-save! */
+    ncols = vm_delegate_collect_native_cursors(cols, 16);
+    assert(ncols == 1 && cols[0].dg_sp == 6 && cols[0].cursor == 1);
 
-    /* Unwind frame 2 (xsystem4, no cursor): stack=[..., 1, 12] -> must NOT strip! */
-    call_stack_ptr = 3; instr_ptr = 0x44;
+    /* Unwind frame 2 (xsystem4, no cursor): callee popped temp 53 -> stack=[..., 7, 12] -> must NOT strip! */
+    stack_ptr = 7; call_stack_ptr = 3; instr_ptr = f2_dg;
     vm_delegate_prepare_native_resumed_call(2);
-    assert(stack_ptr == 8 && stack[7].i == 12 && nr_pushed_dg == 0);
-    /* Frame 2 finishes (pops 12 and arg 1), then frame 2 returns int 777 to frame 1 */
-    stack_ptr = 6; stack[stack_ptr++].i = 777; /* stack: [350, 10, 1, 5, 11, 1, 777] */
-    call_stack_ptr = 2; instr_ptr = 0x24;
+    assert(stack_ptr == 7 && stack[6].i == 12 && nr_pushed_dg == 0);
+    /* Frame 2 finishes (pops 12 and arg 7), then returns int 777 to frame 1 */
+    stack_ptr = 5; stack[stack_ptr++].i = 777; /* stack: [10, 1, 5, 11, 1, 777] */
+    call_stack_ptr = 2; instr_ptr = f1_dg;
     vm_delegate_prepare_native_resumed_call(1);
-    assert(stack_ptr == 6);
-    assert(stack[3].i == 5 && stack[4].i == 11 && stack[5].i == 777); /* cursor 1 stripped, return val 777 preserved! */
+    assert(stack_ptr == 5);
+    assert(stack[2].i == 5 && stack[3].i == 11 && stack[4].i == 777); /* cursor 1 stripped, return val 777 preserved! */
     assert(nr_pushed_dg == 1);
-    assert(pushed_dg[0].slot == 11 && pushed_dg[0].cursor == 1 && pushed_dg[0].end == 2 && pushed_dg[0].depth == 2 && pushed_dg[0].sp == 4);
+    assert(pushed_dg[0].slot == 11 && pushed_dg[0].cursor == 1 && pushed_dg[0].end == 2 && pushed_dg[0].depth == 2 && pushed_dg[0].sp == 3);
 
-    /* Frame 1 finishes (pops 777, 11, 5), returns void to frame 0: stack=[350, 10, 1] */
-    stack_ptr = 3; call_stack_ptr = 1; instr_ptr = 0x04;
+    /* Frame 1 finishes (pops 777, 11, 5), returns void to frame 0: stack=[10, 1] */
+    stack_ptr = 2; call_stack_ptr = 1; instr_ptr = f0_dg;
     vm_delegate_prepare_native_resumed_call(0);
-    assert(stack_ptr == 2 && stack[0].i == 350 && stack[1].i == 10);
-    assert(nr_pushed_dg == 2 && pushed_dg[1].slot == 10 && pushed_dg[1].cursor == 1 && pushed_dg[1].end == 1 && pushed_dg[1].sp == 1);
+    assert(stack_ptr == 1 && stack[0].i == 10);
+    assert(nr_pushed_dg == 2 && pushed_dg[1].slot == 10 && pushed_dg[1].cursor == 1 && pushed_dg[1].end == 1 && pushed_dg[1].sp == 0);
 
-    /* Case 3: Native PC callback clears its own delegate before returning ([10, 1] with empty dg 10) */
+    /* Case 3: Native PC callback with already-empty delegate ([10, 1]) is verified and stripped cleanly */
     make_dg(10, NULL, 0);
     resumed_dg_stack_ptr = 0; nr_pushed_dg = 0;
     call_stack_ptr = 2;
-    record_resumed_dg_call_frames(&rs9);
+    call_stack[1] = (struct function_call){ .fno = 4, .return_address = f0_ret, .page_slot = 51, .struct_page = -1, .has_struct_page = false };
     stack[0].i = 10; stack[1].i = 1; stack_ptr = 2;
-    call_stack_ptr = 1; instr_ptr = 0x04;
+    rs9.ip.local_addr = (int32_t)(f4_pause - 0x120);
+    record_resumed_dg_call_frames(&rs9);
+    assert(resumed_dg_stack_ptr == 1 && resumed_dg_stack[0].verified && resumed_dg_stack[0].has_native_cursor);
+    assert(vm_delegate_collect_native_cursors(cols, 16) == 0); /* already native: no duplicate */
+    call_stack_ptr = 1; instr_ptr = f0_dg;
     vm_delegate_prepare_native_resumed_call(0);
     assert(stack_ptr == 1 && stack[0].i == 10 && nr_pushed_dg == 1 && pushed_dg[0].cursor == 1 && pushed_dg[0].end == 0);
+
+    /* Case 3b: Self-removing callback leaves cursor == 0 ([10, 0] with empty dg 10) */
+    make_dg(10, NULL, 0);
+    resumed_dg_stack_ptr = 0; nr_pushed_dg = 0;
+    call_stack_ptr = 2;
+    stack[0].i = 10; stack[1].i = 0; stack_ptr = 2;
+    record_resumed_dg_call_frames(&rs9);
+    assert(resumed_dg_stack_ptr == 1 && resumed_dg_stack[0].verified && resumed_dg_stack[0].has_native_cursor);
+    assert(vm_delegate_collect_native_cursors(cols, 16) == 0);
+    call_stack_ptr = 1; instr_ptr = f0_dg;
+    vm_delegate_prepare_native_resumed_call(0);
+    assert(stack_ptr == 1 && stack[0].i == 10 && nr_pushed_dg == 1 && pushed_dg[0].cursor == 0);
+
+    /* Case 3c (Devin Finding #1): Load verified native [10, 1] with non-empty dg 10, THEN clear dg 10 before returning! */
+    make_dg(10, t10_f4, 1);
+    resumed_dg_stack_ptr = 0; nr_pushed_dg = 0;
+    call_stack_ptr = 2;
+    call_stack[1] = (struct function_call){ .fno = 4, .return_address = f0_ret, .page_slot = 51, .struct_page = -1, .has_struct_page = false };
+    stack[0].i = 10; stack[1].i = 1; stack_ptr = 2;
+    record_resumed_dg_call_frames(&rs9);
+    assert(resumed_dg_stack_ptr == 1 && resumed_dg_stack[0].verified && resumed_dg_stack[0].has_native_cursor);
+    make_dg(10, NULL, 0); /* callback clears its delegate before returning */
+    call_stack_ptr = 1; instr_ptr = f0_dg;
+    vm_delegate_prepare_native_resumed_call(0);
+    assert(stack_ptr == 1 && stack[0].i == 10 && nr_pushed_dg == 1 && pushed_dg[0].cursor == 1 && pushed_dg[0].end == 0);
+
+    /* Case 3d: Multicast delegate removes entry 0 after load-time verification -> cursor decrements 1 -> 0 */
+    int t10_multi[] = { -1, 4, 0, -1, 3, 0 };
+    make_dg(10, t10_multi, 2);
+    resumed_dg_stack_ptr = 0; nr_pushed_dg = 0;
+    call_stack_ptr = 2;
+    stack[0].i = 10; stack[1].i = 1; stack_ptr = 2;
+    record_resumed_dg_call_frames(&rs9);
+    assert(resumed_dg_stack_ptr == 1 && resumed_dg_stack[0].verified && resumed_dg_stack[0].has_native_cursor);
+    vm_delegate_on_remove(heap[10].page, 0);
+    assert(stack[1].i == 0);
+    call_stack_ptr = 1; instr_ptr = f0_dg;
+    vm_delegate_prepare_native_resumed_call(0);
+    assert(stack_ptr == 1 && stack[0].i == 10 && nr_pushed_dg == 1 && pushed_dg[0].cursor == 0);
+
+    /* Case 3e: Mixed save where nested legacy delegate (11) takes an unrelated delegate (12) as arg:
+     * stack = [10, 1, 12(arg), 11] -> exact layout has=[1,0] must NOT be vetoed by relaxed candidate [0,1]! */
+    make_dg(10, t10, 1); /* (-1, f1) */
+    int t11_f4[] = { -1, 4, 0 };
+    make_dg(11, t11_f4, 1); /* (-1, f4) */
+    make_dg(12, NULL, 0);   /* unrelated empty delegate passed as arg0 to dg 11 */
+    resumed_dg_stack_ptr = 0; nr_pushed_dg = 0; dg_call_stack_ptr = 0;
+    call_stack_ptr = 3;
+    call_stack[0] = (struct function_call){ .fno = 0, .return_address = 0xffffffffu, .page_slot = 50, .struct_page = -1, .has_struct_page = false };
+    call_stack[1] = (struct function_call){ .fno = 1, .return_address = f0_ret, .page_slot = 51, .struct_page = -1, .has_struct_page = false };
+    call_stack[2] = (struct function_call){ .fno = 4, .return_address = f1_ret, .page_slot = 52, .struct_page = -1, .has_struct_page = false };
+    int mix_dg_arg[] = { 10, 1, 12, 11 };
+    stack_ptr = 4;
+    for (int i = 0; i < stack_ptr; i++) stack[i].i = mix_dg_arg[i];
+    rs9.ip.local_addr = (int32_t)(f4_pause - 0x120);
+    record_resumed_dg_call_frames(&rs9);
+    assert(resumed_dg_stack_ptr == 2);
+    assert(resumed_dg_stack[0].verified && resumed_dg_stack[0].has_native_cursor && resumed_dg_stack[0].dg_sp == 0);
+    assert(resumed_dg_stack[1].verified && !resumed_dg_stack[1].has_native_cursor && resumed_dg_stack[1].dg_sp == 3);
+    ncols = vm_delegate_collect_native_cursors(cols, 16);
+    assert(ncols == 1 && cols[0].dg_sp == 3 && cols[0].cursor == 1);
+
+    /* Case 5: Legacy xsystem4 resumed frames (all 3 missing cursors) get all 3 cursors collected */
+    make_dg(10, t10, 1);
+    make_dg(11, t11, 2);
+    make_dg(12, t12, 1);
+    call_stack_ptr = 4;
+    call_stack[0] = (struct function_call){ .fno = 0, .return_address = 0xffffffffu, .page_slot = 50, .struct_page = -1, .has_struct_page = false };
+    call_stack[1] = (struct function_call){ .fno = 1, .return_address = f0_ret, .page_slot = 51, .struct_page = -1, .has_struct_page = false };
+    call_stack[2] = (struct function_call){ .fno = 2, .return_address = f1_ret, .page_slot = 52, .struct_page = 20, .has_struct_page = true };
+    call_stack[3] = (struct function_call){ .fno = 3, .return_address = f2_ret, .page_slot = 53, .struct_page = 21, .has_struct_page = true };
+    int leg_stack[] = { 10, 5, 11, 7, 12, 53 };
+    stack_ptr = 6;
+    for (int i = 0; i < stack_ptr; i++) stack[i].i = leg_stack[i];
+    dg_call_stack_ptr = 0;
+    resumed_dg_stack_ptr = 0;
+    rs9.ip.local_addr = (int32_t)(f3_pause - 0xc0);
+    record_resumed_dg_call_frames(&rs9);
+    ncols = vm_delegate_collect_native_cursors(cols, 16);
+    assert(ncols == 3);
+    assert(cols[0].dg_sp == 0 && cols[0].cursor == 1);
+    assert(cols[1].dg_sp == 2 && cols[1].cursor == 1);
+    assert(cols[2].dg_sp == 4 && cols[2].cursor == 1);
 
     /* Case 4: rsave v14 records 0 frames */
     resumed_dg_stack_ptr = 0;
@@ -1128,7 +1461,8 @@ int main(void) {
 
         out = compile_and_run(
             harness,
-            extra_flags=[f"-I{LIBSYS4_INC}"],
+            extra_sources=[LIBSYS4_SRC / "instructions.c"],
+            extra_flags=[f"-I{ROOT / 'src'}", f"-I{LIBSYS4_INC}"],
         )
         self.assertIn("DG_LAZY_OK", out)
 

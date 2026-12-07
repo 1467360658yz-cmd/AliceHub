@@ -172,37 +172,41 @@ struct SaveManagerChecks {
             else { preconditionFailure("Expected conversionFile error") }
         }
 
-        // PC export compat checks: .comment skipped, non-X4SS repair counted, XPE reported, unconverted X4SS rejected, AIN resolution
+        // PC export compat checks: .comment skipped, non-X4SS repair counted, converted XPE cleared, unconverted XPE reported, unconverted X4SS rejected, AIN resolution
         var pcCalls: [String] = []
         let pcCompat = SaveManager(
             game: "pc-compat",
             documents: documents,
             support: support,
-            hasXSystem4OnlyState: { $0.lastPathComponent == "00.asd" }
+            hasXSystem4OnlyState: { (try? Data(contentsOf: $0)) == Data("resume-xpe".utf8) }
         ) { source, target in
             pcCalls.append(source.lastPathComponent)
             let data = try Data(contentsOf: source)
             if source.lastPathComponent == "01.asd" {
                 try (data + Data("-folded-comment".utf8)).write(to: target)
+            } else if source.lastPathComponent == "02.asd" {
+                try Data("resume-native-pc".utf8).write(to: target)
             } else {
                 try data.write(to: target)
             }
         }
         try text("00.asd", "resume-xpe", under: pcCompat.directory)
         try text("01.asd", "gsave-v8", under: pcCompat.directory)
+        try text("02.asd", "resume-xpe", under: pcCompat.directory)
         try text("01.asd.comment", "sidecar", under: pcCompat.directory)
         try text("old.asd.bak", "bak", under: pcCompat.directory)
         try text("GlobalSave.asd.mod.absent", "", under: pcCompat.directory)
         let compatZip = root.appendingPathComponent("pc-compat.zip")
         let summary = try pcCompat.exportWithReport(to: compatZip, pc: true, zip: true)
-        check(summary == SaveManager.ExportSummary(exported: 2, converted: 1, xsystem4OnlyFiles: ["00.asd"]))
-        check(pcCalls.sorted() == ["00.asd", "01.asd"])
+        check(summary == SaveManager.ExportSummary(exported: 3, converted: 2, xsystem4OnlyFiles: ["00.asd"]))
+        check(pcCalls.sorted() == ["00.asd", "01.asd", "02.asd"])
         let compatEntries = try SaveZip.read(compatZip)
-        check(compatEntries.map(\.name).sorted() == ["SaveData/00.asd", "SaveData/01.asd"])
+        check(compatEntries.map(\.name).sorted() == ["SaveData/00.asd", "SaveData/01.asd", "SaveData/02.asd"])
         check(compatEntries.first { $0.name == "SaveData/01.asd" }!.data == Data("gsave-v8-folded-comment".utf8))
+        check(compatEntries.first { $0.name == "SaveData/02.asd" }!.data == Data("resume-native-pc".utf8))
         let rawCompatZip = root.appendingPathComponent("raw-compat.zip")
         let rawSummary = try pcCompat.exportWithReport(to: rawCompatZip, pc: false, zip: true)
-        check(rawSummary.exported == 5 && rawSummary.converted == 0 && rawSummary.xsystem4OnlyFiles.isEmpty)
+        check(rawSummary.exported == 6 && rawSummary.converted == 0 && rawSummary.xsystem4OnlyFiles.isEmpty)
 
         let passthroughX4ss = SaveManager(game: "x4ss-fail", documents: documents, support: support) { source, target in
             try files.copyItem(at: source, to: target)

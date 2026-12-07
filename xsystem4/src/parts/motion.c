@@ -34,7 +34,7 @@ static inline float deg2rad(float deg)
 	return deg * (M_PI / 180.0);
 }
 
-static TAILQ_HEAD(sound_motion_list, sound_motion) sound_motion_list =
+static struct sound_motion_list sound_motion_list =
 	TAILQ_HEAD_INITIALIZER(sound_motion_list);
 
 static struct parts_motion_list global_motion_list =
@@ -48,6 +48,16 @@ static bool is_motion_paused = false;
 static int motion_t = 0;
 // the end time of the current motion
 static int motion_end_t = 0;
+
+static void parts_motion_snapshot(bool *is_motion_out, int *t_out, int *end_t_out,
+		const struct parts_motion_list **global_out, const struct sound_motion_list **sounds_out)
+{
+	if (is_motion_out) *is_motion_out = is_motion;
+	if (t_out) *t_out = motion_t;
+	if (end_t_out) *end_t_out = motion_end_t;
+	if (global_out) *global_out = &global_motion_list;
+	if (sounds_out) *sounds_out = &sound_motion_list;
+}
 
 static struct parts_motion *parts_motion_alloc(enum parts_motion_type type, int begin_time, int end_time)
 {
@@ -523,6 +533,7 @@ void PE_AddMotionVibrationSize(int parts_no, int begin_w, int begin_h, int begin
 
 void PE_AddWholeMotionVibrationSize(int begin_w, int begin_h, int begin_t, int end_t)
 {
+	parts_motion_save_snapshot_fn = parts_motion_snapshot;
 	struct parts_motion *motion = parts_motion_alloc(PARTS_MOTION_VIBRATION_SIZE, begin_t, end_t);
 	motion->begin.x = begin_w;
 	motion->begin.y = begin_h;
@@ -570,6 +581,7 @@ bool PE_AddMotionCG_curve(int parts_no, struct string *base_cg, int start_no,
 
 void PE_AddMotionSound_name(struct string *sound_name, int begin_t)
 {
+	parts_motion_save_snapshot_fn = parts_motion_snapshot;
 	struct sound_motion *m = xcalloc(1, sizeof(struct sound_motion));
 	m->sound_name = sound_name ? string_dup(sound_name) : string_ref(&EMPTY_STRING);
 	m->begin_time = begin_t;
@@ -588,6 +600,7 @@ void PE_AddMotionSound_name(struct string *sound_name, int begin_t)
 
 void PE_AddMotionSound(int sound_no, int begin_t)
 {
+	parts_motion_save_snapshot_fn = parts_motion_snapshot;
 	struct sound_motion *m = xcalloc(1, sizeof(struct sound_motion));
 	m->sound_no = sound_no;
 	m->begin_time = begin_t;
@@ -606,6 +619,7 @@ void PE_AddMotionSound(int sound_no, int begin_t)
 
 void PE_BeginMotion(void)
 {
+	parts_motion_save_snapshot_fn = parts_motion_snapshot;
 	if (parts_began_click)
 		return;
 
@@ -705,6 +719,7 @@ void PE_PauseMotion(bool pause)
 
 void parts_motion_restore_state(bool active, int t, int end_t)
 {
+	parts_motion_save_snapshot_fn = parts_motion_snapshot;
 	parts_motion_list_clear(&global_motion_list);
 	while (!TAILQ_EMPTY(&sound_motion_list)) {
 		struct sound_motion *sound = TAILQ_FIRST(&sound_motion_list);
@@ -734,6 +749,7 @@ void parts_motion_restore_state(bool active, int t, int end_t)
 
 void parts_motion_end_session(void)
 {
+	parts_motion_save_snapshot_fn = parts_motion_snapshot;
 	parts_motion_list_clear(&global_motion_list);
 	while (!TAILQ_EMPTY(&sound_motion_list)) {
 		struct sound_motion *sound = TAILQ_FIRST(&sound_motion_list);

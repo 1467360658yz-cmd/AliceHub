@@ -48,6 +48,7 @@ struct parts_context *parts_current = &live_context;
 #define root_pos (parts_current->origin)
 
 bool parts_multi_controller;
+parts_motion_save_snapshot_t parts_motion_save_snapshot_fn = NULL;
 bool parts_v2 = false;
 bool parts_hierarchical_matrix = true;
 
@@ -4843,9 +4844,12 @@ int PE_AddController(int index)
 		int pos = min(after + 1, ctrl_stack.nr_controllers);
 		memmove(&ctrl_stack.ids[pos + 1], &ctrl_stack.ids[pos],
 				(ctrl_stack.nr_controllers - pos) * sizeof(*ctrl_stack.ids));
+		memmove(&ctrl_stack.input_roots[pos + 1], &ctrl_stack.input_roots[pos],
+				(ctrl_stack.nr_controllers - pos) * sizeof(*ctrl_stack.input_roots));
 		ctrl_stack.nr_controllers++;
 		ctrl_stack.active = pos;
 		int id = ctrl_stack.ids[pos] = PE_GetFreeNumber();
+		ctrl_stack.input_roots[pos] = 0;
 		parts_get_layout_box(parts_get(id))->layout_type = PARTS_LAYOUT_FREE;
 		ctrl_stack_reindex();
 		return id;
@@ -4908,9 +4912,13 @@ void PE_RemoveController(struct page **erase_number_list, int index)
 			parts_release_controller_children(root, erase_number_list);
 			parts_release(root->no);
 		}
+		if (ctrl_stack.input_roots[pos] > 0)
+			parts_release(ctrl_stack.input_roots[pos]);
 		ctrl_stack.nr_controllers--;
 		memmove(&ctrl_stack.ids[pos], &ctrl_stack.ids[pos + 1],
 				(ctrl_stack.nr_controllers - pos) * sizeof(*ctrl_stack.ids));
+		memmove(&ctrl_stack.input_roots[pos], &ctrl_stack.input_roots[pos + 1],
+				(ctrl_stack.nr_controllers - pos) * sizeof(*ctrl_stack.input_roots));
 		if (ctrl_stack.active == pos) ctrl_stack.active = max(0, pos - 1);
 		else if (ctrl_stack.active != PARTS_CONTROLLER_SYSTEM_OVERLAY && ctrl_stack.active > pos)
 			ctrl_stack.active--;
@@ -4954,11 +4962,18 @@ void PE_MoveController(int id, int index)
 	int to = max(0, min(index, ctrl_stack.nr_controllers));
 	if (from < to) to--;
 	if (from == to) return;
-	if (from < to)
+	int ir = ctrl_stack.input_roots[from];
+	if (from < to) {
 		memmove(&ctrl_stack.ids[from], &ctrl_stack.ids[from + 1], (to - from) * sizeof(*ctrl_stack.ids));
-	else
+		memmove(&ctrl_stack.input_roots[from], &ctrl_stack.input_roots[from + 1],
+				(to - from) * sizeof(*ctrl_stack.input_roots));
+	} else {
 		memmove(&ctrl_stack.ids[to + 1], &ctrl_stack.ids[to], (from - to) * sizeof(*ctrl_stack.ids));
+		memmove(&ctrl_stack.input_roots[to + 1], &ctrl_stack.input_roots[to],
+				(from - to) * sizeof(*ctrl_stack.input_roots));
+	}
 	ctrl_stack.ids[to] = id;
+	ctrl_stack.input_roots[to] = ir;
 	ctrl_stack.active = active == ctrl_stack.overlay_id ? PARTS_CONTROLLER_SYSTEM_OVERLAY
 		: PE_GetControllerIndex(active);
 	ctrl_stack_reindex();

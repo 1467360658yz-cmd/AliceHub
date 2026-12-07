@@ -10,6 +10,8 @@
 #include <stdint.h>
 #include "system4/cg.h"
 #include "system4/little_endian.h"
+#include "vm.h"
+#include "xsystem4.h"
 
 #define NATIVE_PE_MAX_UNCOMP_SIZE (64u * 1024u * 1024u)
 #define NATIVE_PE_MAX_VERSION 7
@@ -1952,6 +1954,7 @@ static bool npe_parse_scene_pass(const uint8_t *raw, size_t raw_len, int version
 			parts_motion_restore_state(false, 0, -1);
 		}
 		parts_release_all();
+		ctrl_stack.active = 0;
 		if (!parts_current->background)
 			PE_SetClickMissSoundName(click_miss);
 	}
@@ -2096,9 +2099,11 @@ static bool npe_parse_scene_pass(const uint8_t *raw, size_t raw_len, int version
 		/* Configure controller stack */
 		ctrl_stack.nr_controllers = ctrl_cnt;
 		ctrl_stack.overlay_id = overlay_id;
+		ctrl_stack.overlay_input_root = overlay_input_root;
 		ctrl_stack.active = ctrl_cnt - 1;
 		for (int32_t i = 0; i < ctrl_cnt; i++) {
 			ctrl_stack.ids[i] = ctrl_ids[i];
+			ctrl_stack.input_roots[i] = ctrl_input_roots ? ctrl_input_roots[i] : 0;
 			if (ctrl_ids[i] == active_ctrl_id)
 				ctrl_stack.active = i;
 		}
@@ -3316,6 +3321,7 @@ static bool npe_parse_r1_scene_pass(const uint8_t *raw, size_t raw_len, bool app
 			parts_motion_restore_state(false, 0, -1);
 		}
 		parts_release_all();
+		ctrl_stack.active = 0;
 		if (!parts_current->background)
 			PE_SetClickMissSoundName(click_miss);
 	}
@@ -3511,5 +3517,1555 @@ bool PE_LoadPartsNative(int parts_no, struct page **buffer)
 	PE_UpdateComponent(0);
 	parts_list_resort(parts);
 	parts_recalculate_hitbox(parts);
+	return true;
+}
+
+/* ============================================================================
+ * Native PC AliceSoft PartsEngine binary save writer (Rance 03 / Evenicle v7
+ * and Rance 09 / Blade Briders unversioned v0).
+ * ============================================================================ */
+
+enum npe_write_profile {
+	NPE_WRITE_NONE = 0,
+	NPE_WRITE_V7_RANCE03,
+	NPE_WRITE_V7_EVENICLE,
+	NPE_WRITE_V0_RANCE09,
+};
+
+struct native_pe_writer {
+	uint8_t *data;
+	size_t size;
+	size_t cap;
+	int version;          /* 0 = Rance 09, 7 = Evenicle / Rance 03 */
+	bool movie_legacy_21b;
+	int max_cproc_op;     /* 18 for R09/Evenicle, 22 for R03 */
+	bool error;
+};
+
+static bool npe_ain_has_lib(const char *name)
+{
+	if (!ain || !ain->libraries || ain->nr_libraries <= 0)
+		return false;
+	for (int i = 0; i < ain->nr_libraries; i++) {
+		if (ain->libraries[i].name && strcmp(ain->libraries[i].name, name) == 0)
+			return true;
+	}
+	return false;
+}
+
+static const struct ain_library *npe_ain_find_lib(const char *name)
+{
+	if (!ain || !ain->libraries || ain->nr_libraries <= 0)
+		return NULL;
+	for (int i = 0; i < ain->nr_libraries; i++) {
+		if (ain->libraries[i].name && strcmp(ain->libraries[i].name, name) == 0)
+			return &ain->libraries[i];
+	}
+	return NULL;
+}
+
+static bool npe_lib_has_func(const struct ain_library *lib, const char *fname)
+{
+	if (!lib || !lib->functions || lib->nr_functions <= 0)
+		return false;
+	for (int i = 0; i < lib->nr_functions; i++) {
+		if (lib->functions[i].name && strcmp(lib->functions[i].name, fname) == 0)
+			return true;
+	}
+	return false;
+}
+
+static enum npe_write_profile npe_detect_write_profile(void)
+{
+	if (!ain || ain->version < 6 || ain->version >= 11)
+		return NPE_WRITE_NONE;
+	const struct ain_library *pe = npe_ain_find_lib("PartsEngine");
+	if (!pe)
+		return NPE_WRITE_NONE;
+	if (npe_lib_has_func(pe, "SaveBackScene")) {
+		if (npe_lib_has_func(pe, "SetWantSaveBackScene"))
+			return NPE_WRITE_V7_RANCE03;
+		return NPE_WRITE_V7_EVENICLE;
+	}
+	if (npe_lib_has_func(pe, "SaveWithoutHideParts") && !npe_ain_has_lib("GUIEngine"))
+		return NPE_WRITE_V0_RANCE09;
+	return NPE_WRITE_NONE;
+}
+
+static void npe_writer_init(struct native_pe_writer *w, enum npe_write_profile prof)
+{
+	memset(w, 0, sizeof(*w));
+	w->cap = 4096;
+	w->data = xmalloc(w->cap);
+	if (prof == NPE_WRITE_V0_RANCE09) {
+		w->version = 0;
+		w->movie_legacy_21b = true;
+		w->max_cproc_op = 18;
+	} else if (prof == NPE_WRITE_V7_EVENICLE) {
+		w->version = 7;
+		w->movie_legacy_21b = true;
+		w->max_cproc_op = 18;
+	} else {
+		w->version = 7;
+		w->movie_legacy_21b = false;
+		w->max_cproc_op = 22;
+	}
+}
+
+static void npe_writer_free(struct native_pe_writer *w)
+{
+	free(w->data);
+	w->data = NULL;
+	w->size = 0;
+	w->cap = 0;
+}
+
+static void npe_writer_reserve(struct native_pe_writer *w, size_t extra)
+{
+	if (w->error)
+		return;
+	if (w->size > NATIVE_PE_MAX_UNCOMP_SIZE || extra > NATIVE_PE_MAX_UNCOMP_SIZE - w->size) {
+		w->error = true;
+		return;
+	}
+	if (w->size + extra <= w->cap)
+		return;
+	size_t ncap = w->cap ? w->cap * 2 : 4096;
+	while (ncap < w->size + extra)
+		ncap *= 2;
+	w->data = xrealloc(w->data, ncap);
+	w->cap = ncap;
+}
+
+static void npe_write_u8(struct native_pe_writer *w, uint8_t v)
+{
+	npe_writer_reserve(w, 1);
+	if (!w->error)
+		w->data[w->size++] = v;
+}
+
+static void npe_write_bool(struct native_pe_writer *w, bool v)
+{
+	npe_write_u8(w, v ? 1 : 0);
+}
+
+static void npe_write_i32(struct native_pe_writer *w, int32_t v)
+{
+	npe_writer_reserve(w, 4);
+	if (!w->error) {
+		LittleEndian_putDW(w->data, w->size, (uint32_t)v);
+		w->size += 4;
+	}
+}
+
+static void npe_write_f32(struct native_pe_writer *w, float f)
+{
+	union { float f; int32_t i; } u = { .f = isfinite(f) ? f : 0.0f };
+	npe_write_i32(w, u.i);
+}
+
+static void npe_write_cstr_raw(struct native_pe_writer *w, const char *s)
+{
+	if (!s) s = "";
+	size_t len = strlen(s);
+	npe_writer_reserve(w, len + 1);
+	if (!w->error) {
+		if (len > 0)
+			memcpy(w->data + w->size, s, len);
+		w->data[w->size + len] = 0;
+		w->size += len + 1;
+	}
+}
+
+static void npe_write_cstr(struct native_pe_writer *w, const struct string *s)
+{
+	npe_write_cstr_raw(w, s ? s->text : "");
+}
+
+static void npe_write_sound_name(struct native_pe_writer *w, const struct string *s, int fallback_no)
+{
+	if (w->version >= 3) {
+		if (s && s->size > 0) {
+			npe_write_cstr(w, s);
+		} else if (fallback_no > 0) {
+			char buf[32];
+			snprintf(buf, sizeof(buf), "%05d", fallback_no);
+			npe_write_cstr_raw(w, buf);
+		} else {
+			npe_write_cstr_raw(w, "");
+		}
+	} else {
+		int32_t no = fallback_no > 0 ? fallback_no : 0;
+		if (no <= 0 && s && s->size > 0)
+			no = atoi(s->text);
+		npe_write_i32(w, no > 0 ? no : 0);
+	}
+}
+
+static void npe_write_surface_area(struct native_pe_writer *w, Rectangle area)
+{
+	npe_write_i32(w, area.x);
+	npe_write_i32(w, area.y);
+	npe_write_i32(w, area.w);
+	npe_write_i32(w, area.h);
+}
+
+static void npe_write_char_prop_bgr(struct native_pe_writer *w, const struct text_style *ts)
+{
+	int32_t size = (int32_t)lroundf(isfinite(ts->size) ? ts->size : 0.0f);
+	float bold = isfinite(ts->bold_width) ? ts->bold_width : 0.0f;
+	float edge = isfinite(ts->edge_left) ? ts->edge_left : 0.0f;
+	npe_write_i32(w, (int32_t)ts->face);
+	npe_write_i32(w, size);
+	npe_write_i32(w, (int32_t)ts->color.b);
+	npe_write_i32(w, (int32_t)ts->color.g);
+	npe_write_i32(w, (int32_t)ts->color.r);
+	npe_write_f32(w, bold);
+	npe_write_f32(w, edge);
+	npe_write_i32(w, (int32_t)ts->edge_color.b);
+	npe_write_i32(w, (int32_t)ts->edge_color.g);
+	npe_write_i32(w, (int32_t)ts->edge_color.r);
+}
+
+static void npe_write_text_deco_bgr(struct native_pe_writer *w, const struct text_style *ts,
+		int char_space, int line_space)
+{
+	npe_write_char_prop_bgr(w, ts);
+	npe_write_i32(w, char_space);
+	npe_write_i32(w, line_space);
+}
+
+static void npe_write_empty_motion_list(struct native_pe_writer *w)
+{
+	npe_write_i32(w, 0); /* cur_cnt */
+	npe_write_i32(w, 0); /* paused_depth */
+}
+
+static bool npe_cp_op_is_native_supported(const struct parts_cp_op *op, int max_cproc_op)
+{
+	switch (op->type) {
+	case PARTS_CP_CREATE:
+	case PARTS_CP_CREATE_PIXEL_ONLY:
+	case PARTS_CP_CG:
+	case PARTS_CP_FILL:
+	case PARTS_CP_FILL_ALPHA_COLOR:
+	case PARTS_CP_FILL_AMAP:
+	case PARTS_CP_FILL_WITH_ALPHA:
+	case PARTS_CP_DRAW_TEXT:
+	case PARTS_CP_COPY_TEXT:
+	case PARTS_CP_FILL_GRADATION_HORIZON:
+	case PARTS_CP_DRAW_RECT:
+	case PARTS_CP_DRAW_CUT_CG:
+	case PARTS_CP_COPY_CUT_CG:
+	case PARTS_CP_GRAY_FILTER:
+	case PARTS_CP_ADD_FILTER:
+	case PARTS_CP_MUL_FILTER:
+	case PARTS_CP_DRAW_LINE:
+		return true;
+	case PARTS_CP_ALPHA_BLEND_CUT_CG:
+	case PARTS_CP_ONLY_ALPHA_CUT_CG:
+		return max_cproc_op >= 22;
+	default:
+		return false;
+	}
+}
+
+static bool npe_state_is_native_supported(const struct parts_state *state, int max_cproc_op)
+{
+	switch (state->type) {
+	case PARTS_UNINITIALIZED:
+	case PARTS_CG:
+	case PARTS_TEXT:
+	case PARTS_ANIMATION:
+	case PARTS_NUMERAL:
+	case PARTS_HGAUGE:
+	case PARTS_VGAUGE:
+	case PARTS_MOVIE:
+	case PARTS_RECT_DETECTION:
+	case PARTS_LAYOUT_BOX:
+		return true;
+	case PARTS_FLAT:
+		return !state->flat.stopped
+			&& state->flat.begin_seek_frame == 0
+			&& state->flat.pending_seek_delta == 0;
+	case PARTS_3DLAYER:
+		return state->layer3d.plugin < 0;
+	case PARTS_CONSTRUCTION_PROCESS: {
+		if (state->cproc.needs_pixel_snapshot)
+			return false;
+		const struct parts_cp_op *op;
+		TAILQ_FOREACH(op, &state->cproc.ops, entry) {
+			if (!npe_cp_op_is_native_supported(op, max_cproc_op))
+				return false;
+		}
+		return true;
+	}
+	case PARTS_FLASH:
+	default:
+		return false;
+	}
+}
+
+static bool npe_part_is_native_supported(const struct parts *p, int max_cproc_op)
+{
+	if (!p)
+		return false;
+	if (!p->enable_input)
+		return false;
+	if (p->panel || p->message_box)
+		return false;
+	if (p->scrollbar && p->scrollbar->is_slider)
+		return false;
+	if (p->user_component_name && p->user_component_name->size > 0)
+		return false;
+	if (p->user_values)
+		return false;
+	for (int i = 0; i < PARTS_NR_STATES; i++) {
+		if (!npe_state_is_native_supported(&p->states[i], max_cproc_op))
+			return false;
+	}
+	return true;
+}
+
+static void npe_write_empty_cg_sprite(struct native_pe_writer *w)
+{
+	npe_write_i32(w, 11);
+	npe_write_cstr_raw(w, "");
+	npe_write_i32(w, 0);
+	npe_write_surface_area(w, (Rectangle){0, 0, 0, 0});
+}
+
+static struct string *npe_collect_parts_text(const struct parts_text *text)
+{
+	if (!text || text->nr_lines == 0)
+		return string_ref(&EMPTY_STRING);
+	struct string *out = make_string("", 0);
+	for (unsigned i = 0; i < text->nr_lines; i++) {
+		if (i > 0)
+			string_append_cstr(&out, "\n", 1);
+		struct string *line = parts_text_line_get((struct parts_text_line *)&text->lines[i]);
+		if (line) {
+			if (line->size > 0)
+				string_append(&out, line);
+			free_string(line);
+		}
+	}
+	return out;
+}
+
+static void npe_write_cproc(struct native_pe_writer *w, const struct parts_construction_process *cproc)
+{
+	int32_t op_cnt = 0;
+	const struct parts_cp_op *op;
+	TAILQ_FOREACH(op, &cproc->ops, entry)
+		op_cnt++;
+	npe_write_i32(w, op_cnt);
+	TAILQ_FOREACH(op, &cproc->ops, entry) {
+		switch (op->type) {
+		case PARTS_CP_CREATE:
+		case PARTS_CP_CREATE_PIXEL_ONLY:
+			npe_write_i32(w, op->type == PARTS_CP_CREATE ? 0 : 1);
+			npe_write_i32(w, op->create.w);
+			npe_write_i32(w, op->create.h);
+			break;
+		case PARTS_CP_CG:
+			npe_write_i32(w, 2);
+			npe_write_cstr(w, op->cg.name);
+			break;
+		case PARTS_CP_FILL:
+		case PARTS_CP_DRAW_RECT:
+			npe_write_i32(w, op->type == PARTS_CP_FILL ? 3 : 10);
+			npe_write_i32(w, op->fill.x);
+			npe_write_i32(w, op->fill.y);
+			npe_write_i32(w, op->fill.w);
+			npe_write_i32(w, op->fill.h);
+			npe_write_i32(w, op->fill.r);
+			npe_write_i32(w, op->fill.g);
+			npe_write_i32(w, op->fill.b);
+			break;
+		case PARTS_CP_FILL_ALPHA_COLOR:
+		case PARTS_CP_FILL_WITH_ALPHA:
+			npe_write_i32(w, op->type == PARTS_CP_FILL_ALPHA_COLOR ? 4 : 6);
+			npe_write_i32(w, op->fill.x);
+			npe_write_i32(w, op->fill.y);
+			npe_write_i32(w, op->fill.w);
+			npe_write_i32(w, op->fill.h);
+			npe_write_i32(w, op->fill.r);
+			npe_write_i32(w, op->fill.g);
+			npe_write_i32(w, op->fill.b);
+			npe_write_i32(w, op->fill.a);
+			break;
+		case PARTS_CP_FILL_AMAP:
+			npe_write_i32(w, 5);
+			npe_write_i32(w, op->fill.x);
+			npe_write_i32(w, op->fill.y);
+			npe_write_i32(w, op->fill.w);
+			npe_write_i32(w, op->fill.h);
+			npe_write_i32(w, op->fill.a);
+			break;
+		case PARTS_CP_DRAW_TEXT:
+		case PARTS_CP_COPY_TEXT: {
+			const struct text_style *ts = &op->text.style;
+			npe_write_i32(w, op->type == PARTS_CP_DRAW_TEXT ? 7 : 8);
+			npe_write_i32(w, op->text.x);
+			npe_write_i32(w, op->text.y);
+			npe_write_cstr(w, op->text.text);
+			npe_write_i32(w, (int32_t)ts->face);
+			npe_write_i32(w, (int32_t)lroundf(isfinite(ts->size) ? ts->size : 0.0f));
+			npe_write_i32(w, (int32_t)ts->color.r);
+			npe_write_i32(w, (int32_t)ts->color.g);
+			npe_write_i32(w, (int32_t)ts->color.b);
+			npe_write_f32(w, ts->bold_width);
+			npe_write_i32(w, (int32_t)ts->edge_color.r);
+			npe_write_i32(w, (int32_t)ts->edge_color.g);
+			npe_write_i32(w, (int32_t)ts->edge_color.b);
+			npe_write_f32(w, ts->edge_left);
+			npe_write_i32(w, (int32_t)lroundf(isfinite(ts->font_spacing) ? ts->font_spacing : 0.0f));
+			npe_write_i32(w, op->text.line_space);
+			break;
+		}
+		case PARTS_CP_FILL_GRADATION_HORIZON:
+			npe_write_i32(w, 9);
+			npe_write_i32(w, op->fill.x);
+			npe_write_i32(w, op->fill.y);
+			npe_write_i32(w, op->fill.w);
+			npe_write_i32(w, op->fill.h);
+			npe_write_i32(w, op->fill.r);
+			npe_write_i32(w, op->fill.g);
+			npe_write_i32(w, op->fill.b);
+			npe_write_i32(w, op->fill.r2);
+			npe_write_i32(w, op->fill.g2);
+			npe_write_i32(w, op->fill.b2);
+			break;
+		case PARTS_CP_DRAW_CUT_CG:
+		case PARTS_CP_COPY_CUT_CG:
+		case PARTS_CP_ALPHA_BLEND_CUT_CG:
+		case PARTS_CP_ONLY_ALPHA_CUT_CG: {
+			int32_t op_id;
+			if (op->type == PARTS_CP_DRAW_CUT_CG)
+				op_id = op->cut_cg.scale ? 13 : 11;
+			else if (op->type == PARTS_CP_COPY_CUT_CG)
+				op_id = op->cut_cg.scale ? 14 : 12;
+			else if (op->type == PARTS_CP_ALPHA_BLEND_CUT_CG)
+				op_id = op->cut_cg.scale ? 20 : 19;
+			else
+				op_id = op->cut_cg.scale ? 22 : 21;
+			npe_write_i32(w, op_id);
+			npe_write_cstr(w, op->cut_cg.cg_name);
+			/* Native wire order puts SRC rect BEFORE DEST rect. */
+			npe_write_i32(w, op->cut_cg.sx);
+			npe_write_i32(w, op->cut_cg.sy);
+			npe_write_i32(w, op->cut_cg.sw);
+			npe_write_i32(w, op->cut_cg.sh);
+			npe_write_i32(w, op->cut_cg.dx);
+			npe_write_i32(w, op->cut_cg.dy);
+			npe_write_i32(w, op->cut_cg.dw);
+			npe_write_i32(w, op->cut_cg.dh);
+			npe_write_i32(w, op->cut_cg.interp_type);
+			break;
+		}
+		case PARTS_CP_GRAY_FILTER:
+			npe_write_i32(w, 15);
+			npe_write_i32(w, op->filter.x);
+			npe_write_i32(w, op->filter.y);
+			npe_write_i32(w, op->filter.w);
+			npe_write_i32(w, op->filter.h);
+			npe_write_bool(w, op->filter.full_size);
+			break;
+		case PARTS_CP_ADD_FILTER:
+		case PARTS_CP_MUL_FILTER:
+			npe_write_i32(w, op->type == PARTS_CP_ADD_FILTER ? 16 : 17);
+			npe_write_i32(w, op->filter.x);
+			npe_write_i32(w, op->filter.y);
+			npe_write_i32(w, op->filter.w);
+			npe_write_i32(w, op->filter.h);
+			npe_write_i32(w, op->filter.r);
+			npe_write_i32(w, op->filter.g);
+			npe_write_i32(w, op->filter.b);
+			npe_write_bool(w, op->filter.full_size);
+			break;
+		case PARTS_CP_DRAW_LINE:
+			npe_write_i32(w, 18);
+			npe_write_i32(w, op->line.x0);
+			npe_write_i32(w, op->line.y0);
+			npe_write_i32(w, op->line.x1);
+			npe_write_i32(w, op->line.y1);
+			npe_write_i32(w, op->line.r);
+			npe_write_i32(w, op->line.g);
+			npe_write_i32(w, op->line.b);
+			npe_write_i32(w, op->line.a);
+			break;
+		default:
+			w->error = true;
+			return;
+		}
+	}
+	npe_write_surface_area(w, cproc->common.surface_area);
+}
+
+static void npe_write_ll_sprite(struct native_pe_writer *w, const struct parts *parts,
+		const struct parts_state *state)
+{
+	switch (state->type) {
+	case PARTS_UNINITIALIZED:
+		npe_write_i32(w, 11);
+		npe_write_cstr_raw(w, "");
+		npe_write_i32(w, 0);
+		npe_write_surface_area(w, state->common.surface_area);
+		break;
+	case PARTS_CG: {
+		npe_write_i32(w, 11);
+		if (state->cg.name && state->cg.name->size > 0) {
+			npe_write_cstr(w, state->cg.name);
+		} else if (state->cg.no > 0) {
+			char buf[32];
+			snprintf(buf, sizeof(buf), "%d", state->cg.no);
+			npe_write_cstr_raw(w, buf);
+		} else {
+			npe_write_cstr_raw(w, "");
+		}
+		npe_write_i32(w, parts->sprite_deform);
+		npe_write_surface_area(w, state->cg.common.surface_area);
+		break;
+	}
+	case PARTS_ANIMATION:
+		npe_write_i32(w, 12);
+		npe_write_cstr(w, state->anim.cg_name);
+		npe_write_i32(w, (int32_t)state->anim.start_no);
+		npe_write_i32(w, (int32_t)state->anim.nr_frames);
+		npe_write_i32(w, (int32_t)state->anim.frame_time);
+		npe_write_surface_area(w, state->anim.common.surface_area);
+		break;
+	case PARTS_TEXT: {
+		npe_write_i32(w, 13);
+		int cs = (int)lroundf(isfinite(state->text.ts.font_spacing) ? state->text.ts.font_spacing : 0.0f);
+		struct string *txt = npe_collect_parts_text(&state->text);
+		if (w->version == 0) {
+			npe_write_text_deco_bgr(w, &state->text.ts, cs, state->text.line_space);
+			npe_write_bool(w, state->text.count_return);
+			if (txt->size > 0) {
+				npe_write_i32(w, 1);
+				npe_write_text_deco_bgr(w, &state->text.ts, cs, state->text.line_space);
+				npe_write_cstr(w, txt);
+			} else {
+				npe_write_i32(w, 0);
+			}
+			npe_write_surface_area(w, state->text.common.surface_area);
+			npe_write_i32(w, 0); /* hl_cnt */
+		} else {
+			npe_write_text_deco_bgr(w, &state->text.ts, cs, state->text.line_space);
+			npe_write_text_deco_bgr(w, &state->text.ruby_ts, state->text.ruby_char_space, 0);
+			npe_write_bool(w, state->text.count_return);
+			npe_write_i32(w, 0); /* elapsed_time */
+			npe_write_i32(w, state->text.show_time);
+			npe_write_i32(w, state->text.text_pos);
+			npe_write_surface_area(w, state->text.common.surface_area);
+			npe_write_i32(w, 0); /* highlight_count */
+			npe_write_cstr(w, txt);
+			npe_write_bool(w, state->text.enable_tag);
+			npe_write_bool(w, true); /* enable_dash_join */
+		}
+		free_string(txt);
+		break;
+	}
+	case PARTS_HGAUGE:
+	case PARTS_VGAUGE: {
+		npe_write_i32(w, state->type == PARTS_HGAUGE ? 14 : 15);
+		npe_write_cstr(w, state->gauge.cg_name);
+		float num = state->gauge.numerator;
+		float den = state->gauge.denominator;
+		if (den == 0.0f && num == 0.0f && state->gauge.rate != 0.0f) {
+			num = state->gauge.rate * 100.0f;
+			den = 100.0f;
+		}
+		npe_write_f32(w, num);
+		npe_write_f32(w, den);
+		npe_write_surface_area(w, state->gauge.common.surface_area);
+		break;
+	}
+	case PARTS_NUMERAL: {
+		npe_write_i32(w, 16);
+		const struct parts_numeral *n = &state->num;
+		const struct parts_numeral_font *font = (n->font_no >= 0 && n->font_no < parts_nr_numeral_fonts)
+			? &parts_numeral_fonts[n->font_no] : NULL;
+		const struct string *cg_name = (n->cg_name && n->cg_name->size > 0)
+			? n->cg_name : (font ? font->cg_name : NULL);
+		if (cg_name && cg_name->size > 0) {
+			npe_write_cstr(w, cg_name);
+		} else if (font && font->cg_no > 0) {
+			char buf[32];
+			snprintf(buf, sizeof(buf), "%d", font->cg_no);
+			npe_write_cstr_raw(w, buf);
+		} else {
+			npe_write_cstr_raw(w, "");
+		}
+		int32_t show_type = n->show_type;
+		if (show_type < 0 || show_type > 2)
+			show_type = (font && font->type == PARTS_NUMERAL_FONT_COMBINED) ? 1 : 0;
+		npe_write_i32(w, show_type);
+		if (show_type == 1) {
+			npe_write_i32(w, 12);
+			for (int i = 0; i < 12; i++)
+				npe_write_i32(w, font ? font->width[i] : 0);
+		} else {
+			npe_write_i32(w, 0);
+		}
+		npe_write_i32(w, n->num);
+		npe_write_bool(w, n->show_comma != 0);
+		npe_write_i32(w, n->space);
+		npe_write_char_prop_bgr(w, &n->ts);
+		npe_write_bool(w, n->full_pitch);
+		npe_write_i32(w, n->length);
+		npe_write_bool(w, n->show_padding);
+		npe_write_surface_area(w, n->common.surface_area);
+		break;
+	}
+	case PARTS_RECT_DETECTION:
+		if (state->rect.is_cg_detection) {
+			npe_write_i32(w, 19);
+			npe_write_cstr(w, state->rect.cg_name);
+			npe_write_surface_area(w, state->rect.common.surface_area);
+		} else {
+			npe_write_i32(w, 17);
+			npe_write_bool(w, state->rect.custom);
+			bool has_pts = state->rect.custom;
+			for (int i = 0; i < 4 && !has_pts; i++) {
+				if (state->rect.points[i].x || state->rect.points[i].y)
+					has_pts = true;
+			}
+			if (has_pts) {
+				for (int i = 0; i < 4; i++) {
+					npe_write_f32(w, (float)state->rect.points[i].x);
+					npe_write_f32(w, (float)state->rect.points[i].y);
+				}
+			} else {
+				float rw = (float)state->rect.common.w;
+				float rh = (float)state->rect.common.h;
+				npe_write_f32(w, 0.0f); npe_write_f32(w, 0.0f);
+				npe_write_f32(w, rw);   npe_write_f32(w, 0.0f);
+				npe_write_f32(w, 0.0f); npe_write_f32(w, rh);
+				npe_write_f32(w, rw);   npe_write_f32(w, rh);
+			}
+			npe_write_surface_area(w, state->rect.common.surface_area);
+		}
+		break;
+	case PARTS_CONSTRUCTION_PROCESS:
+		npe_write_i32(w, 18);
+		npe_write_cproc(w, &state->cproc);
+		break;
+	case PARTS_FLAT: {
+		npe_write_i32(w, 20);
+		npe_write_cstr(w, state->flat.name);
+		npe_write_surface_area(w, state->flat.common.surface_area);
+		int32_t cg_rep_cnt = 0;
+		if (state->flat.flat && state->flat.owns_texture && state->flat.proxy_cg_names) {
+			for (size_t i = 0; i < state->flat.nr_libraries && i < state->flat.flat->nr_libraries; i++) {
+				if (state->flat.owns_texture[i] && state->flat.proxy_cg_names[i]
+						&& state->flat.proxy_cg_names[i]->size > 0
+						&& state->flat.flat->libraries[i].name)
+					cg_rep_cnt++;
+			}
+		}
+		npe_write_i32(w, cg_rep_cnt);
+		if (cg_rep_cnt > 0) {
+			for (size_t i = 0; i < state->flat.nr_libraries && i < state->flat.flat->nr_libraries; i++) {
+				if (state->flat.owns_texture[i] && state->flat.proxy_cg_names[i]
+						&& state->flat.proxy_cg_names[i]->size > 0
+						&& state->flat.flat->libraries[i].name) {
+					npe_write_cstr(w, state->flat.flat->libraries[i].name);
+					npe_write_cstr(w, state->flat.proxy_cg_names[i]);
+				}
+			}
+		}
+		npe_write_i32(w, 0); /* snd_rep_cnt */
+		npe_write_f32(w, state->flat.fps_rate > 0.0f ? state->flat.fps_rate : 1.0f);
+		break;
+	}
+	case PARTS_3DLAYER:
+		npe_write_i32(w, 21);
+		npe_write_bool(w, false);
+		break;
+	case PARTS_MOVIE:
+		npe_write_i32(w, 22);
+		npe_write_bool(w, false);
+		if (w->version == 0 || w->movie_legacy_21b) {
+			for (int i = 0; i < 5; i++)
+				npe_write_i32(w, 0);
+		} else {
+			npe_write_cstr_raw(w, "");
+			for (int i = 0; i < 6; i++)
+				npe_write_i32(w, 0);
+		}
+		break;
+	default:
+		npe_write_empty_cg_sprite(w);
+		break;
+	}
+}
+
+static void npe_write_part_motion_list(struct native_pe_writer *w, const struct parts_motion_list *list,
+		enum parts_motion_type mtype, int sub, enum npe_motion_val_kind kind)
+{
+	int32_t cnt = 0;
+	const struct parts_motion *m;
+	if (list) {
+		TAILQ_FOREACH(m, list, entry) {
+			if (m->type == mtype || (mtype == PARTS_MOTION_CG_NAME && m->type == PARTS_MOTION_CG))
+				cnt++;
+		}
+	}
+	npe_write_i32(w, cnt);
+	if (list && cnt > 0) {
+		TAILQ_FOREACH(m, list, entry) {
+			if (m->type != mtype && !(mtype == PARTS_MOTION_CG_NAME && m->type == PARTS_MOTION_CG))
+				continue;
+			npe_write_cstr(w, m->type == PARTS_MOTION_CG_NAME ? m->cg_name : NULL);
+			npe_write_cstr_raw(w, "Linear");
+			if (kind == NPE_MVAL_FLOAT) {
+				float bf = 0.0f, ef = 0.0f;
+				if (mtype == PARTS_MOTION_POS) {
+					bf = (float)(sub == 0 ? m->begin.x : m->begin.y);
+					ef = (float)(sub == 0 ? m->end.x : m->end.y);
+				} else if (mtype == PARTS_MOTION_HGAUGE_RATE || mtype == PARTS_MOTION_VGAUGE_RATE) {
+					bf = sub == 0 ? m->begin.f : 1.0f;
+					ef = sub == 0 ? m->end.f : 1.0f;
+				} else {
+					bf = m->begin.f;
+					ef = m->end.f;
+				}
+				npe_write_f32(w, bf);
+				npe_write_f32(w, ef);
+			} else {
+				int32_t bi = 0, ei = 0;
+				if (mtype == PARTS_MOTION_VIBRATION_SIZE) {
+					bi = sub == 0 ? m->begin.x : m->begin.y;
+					ei = sub == 0 ? m->end.x : m->end.y;
+				} else if (mtype == PARTS_MOTION_ADD_COLOR || mtype == PARTS_MOTION_MUL_COLOR) {
+					bi = sub == 0 ? m->begin.color.r : (sub == 1 ? m->begin.color.g : m->begin.color.b);
+					ei = sub == 0 ? m->end.color.r : (sub == 1 ? m->end.color.g : m->end.color.b);
+				} else {
+					bi = m->begin.i;
+					ei = m->end.i;
+				}
+				npe_write_i32(w, bi);
+				npe_write_i32(w, ei);
+			}
+			npe_write_i32(w, m->begin_time);
+			npe_write_i32(w, m->end_time);
+		}
+	}
+	npe_write_i32(w, 0); /* paused_depth */
+}
+
+static int npe_cmp_int(const void *a, const void *b)
+{
+	int ia = *(const int *)a;
+	int ib = *(const int *)b;
+	return (ia > ib) - (ia < ib);
+}
+
+static bool npe_int_set_contains(const int *sorted, int count, int key)
+{
+	if (!sorted || count <= 0)
+		return false;
+	return bsearch(&key, sorted, (size_t)count, sizeof(int), npe_cmp_int) != NULL;
+}
+
+static void npe_write_single_part(struct native_pe_writer *w, const struct parts *parts,
+		const int *ser_nos, int nr_ser, bool is_ctrl_root,
+		bool is_motion_active, int motion_t)
+{
+	int32_t parent_no = 0;
+	if (parts->parent && (!ser_nos || npe_int_set_contains(ser_nos, nr_ser, parts->parent->no)))
+		parent_no = parts->parent->no;
+
+	/* 1. CGUIModel */
+	npe_write_i32(w, parts->delegate_index);
+	npe_write_bool(w, parts->want_save);
+	npe_write_bool(w, parts->lock_input_state);
+	npe_write_f32(w, parts->local.pos.x);
+	npe_write_f32(w, parts->local.pos.y);
+	npe_write_i32(w, parts->local.z);
+	npe_write_i32(w, parts->origin_mode);
+	npe_write_bool(w, parts->local.show);
+	npe_write_bool(w, parts->message_window);
+	npe_write_i32(w, (int32_t)parts->local.alpha);
+	npe_write_i32(w, (int32_t)parts->local.add_color.r);
+	npe_write_i32(w, (int32_t)parts->local.add_color.g);
+	npe_write_i32(w, (int32_t)parts->local.add_color.b);
+	npe_write_i32(w, (int32_t)parts->local.multiply_color.r);
+	npe_write_i32(w, (int32_t)parts->local.multiply_color.g);
+	npe_write_i32(w, (int32_t)parts->local.multiply_color.b);
+	npe_write_i32(w, parts->draw_filter);
+	npe_write_f32(w, parts->local.scale.x);
+	npe_write_f32(w, parts->local.scale.y);
+	npe_write_f32(w, parts->local.rotation.x);
+	npe_write_f32(w, parts->local.rotation.y);
+	npe_write_f32(w, parts->local.rotation.z);
+	npe_write_i32(w, parts->margin_top);
+	npe_write_i32(w, parts->margin_bottom);
+	npe_write_i32(w, parts->margin_left);
+	npe_write_i32(w, parts->margin_right);
+	npe_write_i32(w, parts->alpha_clipper_parts_no > 0 ? parts->alpha_clipper_parts_no : 0);
+	npe_write_i32(w, parts->linked_to > 0 ? parts->linked_to : 0);
+	npe_write_i32(w, parts->scroll_links[0] > 0 ? parts->scroll_links[0] : 0);
+	npe_write_i32(w, parts->scroll_links[1] > 0 ? parts->scroll_links[1] : 0);
+	npe_write_i32(w, parts->scroll_links[2] > 0 ? parts->scroll_links[2] : 0);
+	npe_write_i32(w, parts->checkbox_show_link > 0 ? parts->checkbox_show_link : 0);
+	npe_write_i32(w, parts->texture_filter_type);
+	npe_write_bool(w, parts->mipmap);
+	npe_write_i32(w, parts->enable_speed_up ? 1 : 0);
+	npe_write_i32(w, parent_no);
+
+	int32_t nr_children = 0;
+	const struct parts *ch;
+	if (ser_nos) {
+		PARTS_FOREACH_CHILD(ch, parts) {
+			if (npe_int_set_contains(ser_nos, nr_ser, ch->no))
+				nr_children++;
+		}
+	}
+	npe_write_i32(w, nr_children);
+	if (ser_nos && nr_children > 0) {
+		PARTS_FOREACH_CHILD(ch, parts) {
+			if (npe_int_set_contains(ser_nos, nr_ser, ch->no))
+				npe_write_i32(w, ch->no);
+		}
+	}
+
+	int32_t part_end_t = 0;
+	const struct parts_motion *pm;
+	TAILQ_FOREACH(pm, &parts->motion, entry) {
+		if (pm->end_time > part_end_t)
+			part_end_t = pm->end_time;
+	}
+	npe_write_i32(w, (is_motion_active && part_end_t > 0) ? motion_t : 0);
+	npe_write_i32(w, part_end_t);
+
+	/* Motion lists */
+	npe_write_part_motion_list(w, &parts->motion, PARTS_MOTION_POS, 0, NPE_MVAL_FLOAT);
+	npe_write_part_motion_list(w, &parts->motion, PARTS_MOTION_POS, 1, NPE_MVAL_FLOAT);
+	npe_write_part_motion_list(w, &parts->motion, PARTS_MOTION_ALPHA, 0, NPE_MVAL_INT);
+	if (w->version >= 1) {
+		npe_write_part_motion_list(w, &parts->motion, PARTS_MOTION_ADD_COLOR, 0, NPE_MVAL_INT);
+		npe_write_part_motion_list(w, &parts->motion, PARTS_MOTION_ADD_COLOR, 1, NPE_MVAL_INT);
+		npe_write_part_motion_list(w, &parts->motion, PARTS_MOTION_ADD_COLOR, 2, NPE_MVAL_INT);
+		npe_write_part_motion_list(w, &parts->motion, PARTS_MOTION_MUL_COLOR, 0, NPE_MVAL_INT);
+		npe_write_part_motion_list(w, &parts->motion, PARTS_MOTION_MUL_COLOR, 1, NPE_MVAL_INT);
+		npe_write_part_motion_list(w, &parts->motion, PARTS_MOTION_MUL_COLOR, 2, NPE_MVAL_INT);
+	}
+	npe_write_part_motion_list(w, &parts->motion, PARTS_MOTION_VIBRATION_SIZE, 0, NPE_MVAL_INT);
+	npe_write_part_motion_list(w, &parts->motion, PARTS_MOTION_VIBRATION_SIZE, 1, NPE_MVAL_INT);
+	npe_write_i32(w, 0); /* vib_off_x */
+	npe_write_i32(w, 0); /* vib_off_y */
+	npe_write_part_motion_list(w, &parts->motion, PARTS_MOTION_MAG_X, 0, NPE_MVAL_FLOAT);
+	npe_write_part_motion_list(w, &parts->motion, PARTS_MOTION_MAG_Y, 0, NPE_MVAL_FLOAT);
+	npe_write_part_motion_list(w, &parts->motion, PARTS_MOTION_ROTATE_X, 0, NPE_MVAL_FLOAT);
+	npe_write_part_motion_list(w, &parts->motion, PARTS_MOTION_ROTATE_Y, 0, NPE_MVAL_FLOAT);
+	npe_write_part_motion_list(w, &parts->motion, PARTS_MOTION_ROTATE_Z, 0, NPE_MVAL_FLOAT);
+	npe_write_part_motion_list(w, &parts->motion, PARTS_MOTION_CG_NAME, 0, NPE_MVAL_INT);
+	npe_write_part_motion_list(w, &parts->motion, PARTS_MOTION_HGAUGE_RATE, 0, NPE_MVAL_FLOAT);
+	npe_write_part_motion_list(w, &parts->motion, PARTS_MOTION_HGAUGE_RATE, 1, NPE_MVAL_FLOAT);
+	npe_write_part_motion_list(w, &parts->motion, PARTS_MOTION_VGAUGE_RATE, 0, NPE_MVAL_FLOAT);
+	npe_write_part_motion_list(w, &parts->motion, PARTS_MOTION_VGAUGE_RATE, 1, NPE_MVAL_FLOAT);
+	npe_write_part_motion_list(w, &parts->motion, PARTS_MOTION_NUMERAL_NUMBER, 0, NPE_MVAL_INT);
+	npe_write_i32(w, 0); /* paused_motion_time_stack */
+	npe_write_i32(w, 0); /* paused_motion_end_time_stack */
+
+	if (w->version >= 1) {
+		npe_write_bool(w, parts->clickable);
+		npe_write_bool(w, parts->pass_cursor);
+		npe_write_bool(w, parts->draggable);
+		npe_write_bool(w, parts->pixel_decide);
+		if (w->version >= 4)
+			npe_write_bool(w, parts->position_is_ratio);
+		/* 1-based sound_names[0..3]: [0] unused sentinel, [1..3] = xsystem4 [0..2] */
+		npe_write_sound_name(w, NULL, 0);
+		npe_write_sound_name(w, parts->sound_names[0], 0);
+		npe_write_sound_name(w, parts->sound_names[1], parts->on_cursor_sound);
+		npe_write_sound_name(w, parts->sound_names[2], parts->on_click_sound);
+		for (int i = 0; i < 4; i++)
+			npe_write_i32(w, 0); /* reset_timer_by_change_input_status */
+	}
+
+	/* 2. Component type (0..10) + payload */
+	int32_t ctype = 10;
+	if (parts->widget) {
+		ctype = (parts->component_type == 1) ? 1 : 0;
+	} else if (parts->scrollbar) {
+		ctype = parts->scrollbar->horizontal ? 3 : 2;
+	} else if (parts->nr_radio_children > 0 || parts->component_type == 9) {
+		ctype = 9;
+	} else if (parts->component_type == 4 || parts->component_type == 7) {
+		ctype = parts->component_type;
+	} else if (parts->states[0].type == PARTS_LAYOUT_BOX
+			&& !(is_ctrl_root && parts->states[0].layout_box.layout_type == PARTS_LAYOUT_FREE
+				&& !parts->states[0].layout_box.wrap)) {
+		ctype = 8;
+	}
+	npe_write_i32(w, ctype);
+
+	switch (ctype) {
+	case 0: /* CGUIButtonView */
+	case 1: /* CGUICheckBoxView */ {
+		const struct parts_widget *wg = parts->widget;
+		npe_write_i32(w, wg->width);
+		npe_write_i32(w, wg->height);
+		if (w->version == 0)
+			npe_write_bool(w, parts->draggable);
+		npe_write_bool(w, ctype == 0 ? wg->enabled : wg->checked);
+		if (w->version == 0 && ctype == 0)
+			npe_write_bool(w, parts->pixel_decide);
+		npe_write_i32(w, wg->color[0]);
+		npe_write_i32(w, wg->color[1]);
+		npe_write_i32(w, wg->color[2]);
+		npe_write_char_prop_bgr(w, &wg->label.text.ts);
+		if (w->version == 0) {
+			npe_write_i32(w, parts->on_cursor_sound > 0 ? parts->on_cursor_sound : 0);
+			npe_write_i32(w, parts->on_click_sound > 0 ? parts->on_click_sound : 0);
+		}
+		npe_write_cstr(w, wg->cg_name);
+		if (w->version >= 2)
+			npe_write_cstr(w, wg->flat_name);
+		npe_write_cstr(w, wg->text);
+		npe_write_i32(w, wg->text_origin);
+		if (ctype == 1)
+			npe_write_bool(w, wg->button_mode);
+		npe_write_i32(w, (int32_t)lroundf(isfinite(wg->label.text.ts.font_spacing) ? wg->label.text.ts.font_spacing : 0.0f));
+		npe_write_i32(w, wg->label.text.line_space);
+		break;
+	}
+	case 2: /* VScrollbar */
+	case 3: /* HScrollbar */ {
+		const struct parts_scrollbar *s = parts->scrollbar;
+		if (w->version == 0) {
+			npe_write_i32(w, parts->on_cursor_sound > 0 ? parts->on_cursor_sound : 0);
+			npe_write_i32(w, parts->on_click_sound > 0 ? parts->on_click_sound : 0);
+		}
+		npe_write_i32(w, s->width);
+		npe_write_i32(w, s->height);
+		npe_write_i32(w, s->before);
+		npe_write_i32(w, s->after);
+		npe_write_i32(w, s->total);
+		npe_write_i32(w, s->view);
+		npe_write_i32(w, s->pos);
+		npe_write_f32(w, s->rate);
+		npe_write_i32(w, s->step);
+		npe_write_cstr(w, s->names[0][0]);
+		if (w->version >= 2)
+			npe_write_cstr(w, s->names[1][0]);
+		break;
+	}
+	case 4: /* CGUITextBoxView */
+	case 7: /* CGUIMultiTextBoxView */ {
+		struct text_style zero_ts = {0};
+		npe_write_i32(w, parts->states[0].common.w);
+		npe_write_i32(w, parts->states[0].common.h);
+		npe_write_char_prop_bgr(w, &zero_ts);
+		if (!(w->version == 0 && ctype == 7))
+			npe_write_bool(w, parts->text_box_read_only);
+		npe_write_cstr(w, parts->text_box_text);
+		npe_write_i32(w, parts->text_box_max_length);
+		int color_ints = (w->version == 0) ? 3 : 12;
+		for (int i = 0; i < color_ints; i++)
+			npe_write_i32(w, 0);
+		if (ctype == 7) {
+			npe_write_i32(w, 0);
+			npe_write_i32(w, 0);
+		}
+		npe_write_cstr_raw(w, "");
+		npe_write_i32(w, 0); /* char_space */
+		if (ctype == 7)
+			npe_write_i32(w, 0); /* line_space */
+		else if (w->version >= 5)
+			npe_write_bool(w, false); /* open_ime */
+		break;
+	}
+	case 8: /* CGUILayoutBoxView */ {
+		const struct parts_layout_box *lb = &parts->states[0].layout_box;
+		npe_write_i32(w, (int32_t)lb->layout_type);
+		npe_write_bool(w, lb->wrap);
+		if (w->version >= 4) {
+			npe_write_f32(w, lb->wrap_size);
+			npe_write_bool(w, lb->wrap_size_is_rate);
+		} else {
+			npe_write_i32(w, (int32_t)lroundf(isfinite(lb->wrap_size) ? lb->wrap_size : 0.0f));
+		}
+		npe_write_i32(w, lb->align);
+		npe_write_i32(w, lb->padding_top);
+		npe_write_i32(w, lb->padding_bottom);
+		npe_write_i32(w, lb->padding_left);
+		npe_write_i32(w, lb->padding_right);
+		break;
+	}
+	case 9: /* CGUIRadioButtonBoxView */
+		npe_write_i32(w, parts->nr_radio_children);
+		for (int i = 0; i < parts->nr_radio_children; i++)
+			npe_write_i32(w, parts->radio_children[i]);
+		break;
+	case 10: /* CGUIPartsView (CLLParts) */
+	default:
+		npe_write_bool(w, true); /* fallback_to_default_state */
+		npe_write_i32(w, 4);     /* state_count = 4 (1-based) */
+		npe_write_empty_cg_sprite(w); /* state[0]: unused sentinel */
+		for (int i = 0; i < PARTS_NR_STATES; i++) {
+			if (is_ctrl_root && i == 0 && parts->states[i].type == PARTS_LAYOUT_BOX)
+				npe_write_empty_cg_sprite(w);
+			else
+				npe_write_ll_sprite(w, parts, &parts->states[i]);
+		}
+		if (w->version == 0) {
+			npe_write_bool(w, parts->clickable);
+			npe_write_bool(w, true); /* b6: always 1 in native Rance 09 */
+			npe_write_bool(w, parts->pass_cursor);
+			npe_write_bool(w, parts->draggable);
+			npe_write_bool(w, parts->pixel_decide);
+			npe_write_i32(w, 0);
+			npe_write_i32(w, 0);
+			npe_write_i32(w, parts->on_cursor_sound > 0 ? parts->on_cursor_sound : 0);
+			npe_write_i32(w, parts->on_click_sound > 0 ? parts->on_click_sound : 0);
+			for (int i = 0; i < 4; i++)
+				npe_write_i32(w, 0); /* reset_timer */
+		}
+		break;
+	}
+}
+
+static void npe_write_synth_part(struct native_pe_writer *w, bool is_input_root,
+		int view_w, int view_h, const int *children, int nr_children)
+{
+	/* CGUIModel defaults matching Rance03.exe CGUIController root / input_root parts */
+	npe_write_i32(w, 0);     /* delegate_index */
+	npe_write_bool(w, true); /* want_save */
+	npe_write_bool(w, false);/* lock_input_state */
+	npe_write_f32(w, 0.0f);  /* pos_x */
+	npe_write_f32(w, 0.0f);  /* pos_y */
+	npe_write_i32(w, 0);     /* pos_z */
+	npe_write_i32(w, 1);     /* origin_mode */
+	npe_write_bool(w, true); /* show */
+	npe_write_bool(w, false);/* message_window */
+	npe_write_i32(w, 255);   /* alpha */
+	npe_write_i32(w, 0); npe_write_i32(w, 0); npe_write_i32(w, 0);       /* add_color */
+	npe_write_i32(w, 255); npe_write_i32(w, 255); npe_write_i32(w, 255); /* mul_color */
+	npe_write_i32(w, 0);     /* draw_filter */
+	npe_write_f32(w, 1.0f); npe_write_f32(w, 1.0f);                      /* scale */
+	npe_write_f32(w, 0.0f); npe_write_f32(w, 0.0f); npe_write_f32(w, 0.0f); /* rot */
+	npe_write_i32(w, 0); npe_write_i32(w, 0); npe_write_i32(w, 0); npe_write_i32(w, 0); /* margin */
+	npe_write_i32(w, 0);     /* alpha_clipper */
+	npe_write_i32(w, 0);     /* on_cursor_link */
+	npe_write_i32(w, 0); npe_write_i32(w, 0); npe_write_i32(w, 0);       /* scroll_links */
+	npe_write_i32(w, 0);     /* checkbox_link */
+	npe_write_i32(w, 1);     /* texture_filter_type */
+	npe_write_bool(w, false);/* mipmap */
+	npe_write_i32(w, 1);     /* speedup_rate */
+	npe_write_i32(w, 0);     /* parent_no */
+	npe_write_i32(w, nr_children);
+	for (int i = 0; i < nr_children; i++)
+		npe_write_i32(w, children[i]);
+	npe_write_i32(w, 0); npe_write_i32(w, 0); /* motion_time, end_time */
+	int nr_ml_pre = w->version >= 1 ? 11 : 5;
+	for (int i = 0; i < nr_ml_pre; i++)
+		npe_write_empty_motion_list(w);
+	npe_write_i32(w, 0); npe_write_i32(w, 0); /* vib_off */
+	for (int i = 0; i < 11; i++)
+		npe_write_empty_motion_list(w);
+	npe_write_i32(w, 0); npe_write_i32(w, 0); /* paused stacks */
+	if (w->version >= 1) {
+		npe_write_bool(w, false);
+		npe_write_bool(w, false);
+		npe_write_bool(w, false);
+		npe_write_bool(w, false);
+		if (w->version >= 4)
+			npe_write_bool(w, false);
+		for (int i = 0; i < 4; i++)
+			npe_write_sound_name(w, NULL, 0);
+		for (int i = 0; i < 4; i++)
+			npe_write_i32(w, 0);
+	}
+	npe_write_i32(w, 10);    /* CGUIPartsView */
+	npe_write_bool(w, true); /* fallback */
+	npe_write_i32(w, 4);     /* 4 states */
+	npe_write_empty_cg_sprite(w);
+	if (is_input_root) {
+		float fw = (float)(view_w > 0 ? view_w : 1024);
+		float fh = (float)(view_h > 0 ? view_h : 768);
+		npe_write_i32(w, 17); /* CRectangleDetectionSprite */
+		npe_write_bool(w, true);
+		npe_write_f32(w, 0.0f); npe_write_f32(w, 0.0f);
+		npe_write_f32(w, fw);   npe_write_f32(w, 0.0f);
+		npe_write_f32(w, 0.0f); npe_write_f32(w, fh);
+		npe_write_f32(w, fw);   npe_write_f32(w, fh);
+		npe_write_surface_area(w, (Rectangle){0, 0, 0, 0});
+	} else {
+		npe_write_empty_cg_sprite(w);
+	}
+	npe_write_empty_cg_sprite(w);
+	npe_write_empty_cg_sprite(w);
+	if (w->version == 0) {
+		npe_write_bool(w, false);
+		npe_write_bool(w, true);
+		npe_write_bool(w, false);
+		npe_write_bool(w, false);
+		npe_write_bool(w, false);
+		for (int i = 0; i < 8; i++)
+			npe_write_i32(w, 0);
+	}
+}
+
+static struct page *npe_compress_to_page(const uint8_t *raw, size_t raw_len)
+{
+	if (!raw || raw_len == 0 || raw_len > NATIVE_PE_MAX_UNCOMP_SIZE)
+		return NULL;
+	uLongf comp_cap = compressBound((uLong)raw_len);
+	uint8_t *comp = malloc((size_t)comp_cap + 4);
+	if (!comp)
+		return NULL;
+	uLongf comp_len = comp_cap;
+	int zrc = compress2(comp, &comp_len, raw, (uLong)raw_len, Z_BEST_SPEED);
+	if (zrc != Z_OK || comp_len == 0) {
+		free(comp);
+		return NULL;
+	}
+	size_t padded = ((size_t)comp_len + 3u) & ~3u;
+	if (padded > (size_t)comp_len)
+		memset(comp + comp_len, 0, padded - (size_t)comp_len);
+	struct iarray_writer iw = {0};
+	iarray_write(&iw, (int32_t)(uint32_t)raw_len);
+	for (size_t i = 0; i < padded / 4; i++)
+		iarray_write(&iw, (int32_t)LittleEndian_getDW(comp, i * 4));
+	free(comp);
+	struct page *page = iarray_to_page(&iw);
+	iarray_free_writer(&iw);
+	return page;
+}
+
+static void npe_write_scene_sound_motion_list(struct native_pe_writer *w,
+		const struct sound_motion_list *sounds)
+{
+	int32_t cnt = 0;
+	const struct sound_motion *s;
+	if (sounds) {
+		TAILQ_FOREACH(s, sounds, entry)
+			cnt++;
+	}
+	npe_write_i32(w, cnt);
+	if (sounds && cnt > 0) {
+		TAILQ_FOREACH(s, sounds, entry) {
+			npe_write_cstr_raw(w, "");
+			npe_write_cstr_raw(w, "Linear");
+			if (w->version >= 3) {
+				npe_write_sound_name(w, s->sound_name, s->sound_no);
+				npe_write_sound_name(w, s->sound_name, s->sound_no);
+			} else {
+				int32_t sno = s->sound_no;
+				if (sno <= 0 && s->sound_name && s->sound_name->size > 0)
+					sno = atoi(s->sound_name->text);
+				npe_write_i32(w, sno);
+				npe_write_i32(w, sno);
+			}
+			npe_write_i32(w, s->begin_time);
+			npe_write_i32(w, s->begin_time);
+		}
+	}
+	npe_write_i32(w, 0); /* paused_depth */
+}
+
+static bool save_native_parts_scene(struct page **buffer, bool save_hidden, bool backscene)
+{
+	if (!buffer)
+		return false;
+	enum npe_write_profile prof = npe_detect_write_profile();
+	if (prof == NPE_WRITE_NONE)
+		return false;
+	/* Native foreground scenes do not store global PE_SetEnableInput(false);
+	 * fall back to XPE so disabled global input round-trips losslessly. */
+	if (!backscene && !parts_current->background && !PE_IsEnableInput())
+		return false;
+
+	struct native_pe_writer w;
+	npe_writer_init(&w, prof);
+
+	/* Collect serialized live parts and check native representability */
+	int cap_ser = 256;
+	int nr_ser = 0;
+	struct parts **ser_parts = xmalloc((size_t)cap_ser * sizeof(*ser_parts));
+	int max_pno = 1000010000;
+
+	struct parts *parts;
+	PARTS_LIST_FOREACH(parts) {
+		if (parts->no > max_pno)
+			max_pno = parts->no;
+		if (!save_hidden && !parts->global.show)
+			continue;
+		if (backscene && !parts_wants_backscene(parts))
+			continue;
+		if (!parts_v2 && !parts->want_save && !parts_has_3dlayer(parts))
+			continue;
+		if (!npe_part_is_native_supported(parts, w.max_cproc_op)) {
+			free(ser_parts);
+			npe_writer_free(&w);
+			return false;
+		}
+		if (nr_ser >= cap_ser) {
+			cap_ser *= 2;
+			ser_parts = xrealloc(ser_parts, (size_t)cap_ser * sizeof(*ser_parts));
+		}
+		ser_parts[nr_ser++] = parts;
+	}
+
+	/* Determine controller IDs & input roots */
+	int ctrl_cnt = ctrl_stack.nr_controllers > 0 ? ctrl_stack.nr_controllers : 1;
+	int *ctrl_ids = xcalloc((size_t)ctrl_cnt, sizeof(int));
+	int *ctrl_input_roots = xcalloc((size_t)ctrl_cnt, sizeof(int));
+	int next_synth = max_pno + 1;
+	if (next_synth < 1000010000)
+		next_synth = 1000010000;
+
+	int overlay_id = ctrl_stack.overlay_id > 0 ? ctrl_stack.overlay_id : next_synth++;
+	if (overlay_id >= next_synth)
+		next_synth = overlay_id + 1;
+	for (int i = 0; i < ctrl_cnt; i++) {
+		int cid = (i < ctrl_stack.nr_controllers && ctrl_stack.ids[i] > 0)
+			? ctrl_stack.ids[i] : next_synth++;
+		ctrl_ids[i] = cid;
+		if (cid >= next_synth)
+			next_synth = cid + 1;
+	}
+
+	/* Force-include live controller root / input_root parts in v7 so CGUIController refs stay valid */
+	if (w.version >= 1) {
+		int wanted[2 + 2 * PARTS_CONTROLLER_STACK_MAX];
+		int nr_wanted = 0;
+		wanted[nr_wanted++] = overlay_id;
+		if (ctrl_stack.overlay_input_root > 0)
+			wanted[nr_wanted++] = ctrl_stack.overlay_input_root;
+		for (int i = 0; i < ctrl_cnt && nr_wanted <= (int)(sizeof(wanted) / sizeof(wanted[0])) - 2; i++) {
+			wanted[nr_wanted++] = ctrl_ids[i];
+			if (i < ctrl_stack.nr_controllers && ctrl_stack.input_roots[i] > 0)
+				wanted[nr_wanted++] = ctrl_stack.input_roots[i];
+		}
+		for (int k = 0; k < nr_wanted; k++) {
+			int wno = wanted[k];
+			bool present = false;
+			for (int j = 0; j < nr_ser; j++) {
+				if (ser_parts[j]->no == wno) { present = true; break; }
+			}
+			if (!present) {
+				struct parts *wp = parts_try_get(wno);
+				if (wp && npe_part_is_native_supported(wp, w.max_cproc_op)) {
+					if (nr_ser >= cap_ser) {
+						cap_ser *= 2;
+						ser_parts = xrealloc(ser_parts, (size_t)cap_ser * sizeof(*ser_parts));
+					}
+					ser_parts[nr_ser++] = wp;
+				}
+			}
+		}
+	}
+
+	int *ser_nos = xmalloc((size_t)(nr_ser > 0 ? nr_ser : 1) * sizeof(int));
+	for (int i = 0; i < nr_ser; i++)
+		ser_nos[i] = ser_parts[i]->no;
+	if (nr_ser > 1)
+		qsort(ser_nos, (size_t)nr_ser, sizeof(int), npe_cmp_int);
+
+	int overlay_input_root = 0;
+	bool synth_overlay_root = false;
+	bool synth_overlay_input = false;
+	bool *synth_ctrl_root = xcalloc((size_t)ctrl_cnt, sizeof(bool));
+	bool *synth_ctrl_input = xcalloc((size_t)ctrl_cnt, sizeof(bool));
+
+	if (w.version >= 1) {
+		if (!npe_int_set_contains(ser_nos, nr_ser, overlay_id))
+			synth_overlay_root = true;
+		if (ctrl_stack.overlay_input_root > 0
+				&& npe_int_set_contains(ser_nos, nr_ser, ctrl_stack.overlay_input_root)) {
+			overlay_input_root = ctrl_stack.overlay_input_root;
+		} else {
+			overlay_input_root = next_synth++;
+			synth_overlay_input = true;
+		}
+		for (int i = 0; i < ctrl_cnt; i++) {
+			if (!npe_int_set_contains(ser_nos, nr_ser, ctrl_ids[i]))
+				synth_ctrl_root[i] = true;
+			if (i < ctrl_stack.nr_controllers && ctrl_stack.input_roots[i] > 0
+					&& npe_int_set_contains(ser_nos, nr_ser, ctrl_stack.input_roots[i])) {
+				ctrl_input_roots[i] = ctrl_stack.input_roots[i];
+			} else {
+				ctrl_input_roots[i] = next_synth++;
+				synth_ctrl_input[i] = true;
+			}
+		}
+
+		/* In v7, controller ownership is restored solely via root-descendant
+		 * traversal on reload. If a non-root part has no serialized parent
+		 * (e.g. pre-v2 detached parts or detached multi-controller parts),
+		 * fall back to XPE rather than dropping ownership or injecting
+		 * synthetic roots into pre-v2 parts_list. */
+		for (int i = 0; i < nr_ser; i++) {
+			const struct parts *p = ser_parts[i];
+			bool is_root = (p->no == overlay_id || p->no == overlay_input_root);
+			for (int c = 0; c < ctrl_cnt && !is_root; c++) {
+				if (p->no == ctrl_ids[c] || p->no == ctrl_input_roots[c])
+					is_root = true;
+			}
+			if (is_root)
+				continue;
+			bool has_ser_parent = p->parent && npe_int_set_contains(ser_nos, nr_ser, p->parent->no);
+			if (!has_ser_parent && (!parts_v2 || ctrl_cnt > 1 || p->controller_no != 0)) {
+				free(ser_parts);
+				free(ser_nos);
+				free(ctrl_ids);
+				free(ctrl_input_roots);
+				free(synth_ctrl_root);
+				free(synth_ctrl_input);
+				npe_writer_free(&w);
+				return false;
+			}
+		}
+	}
+
+	/* Snapshot foreground motion state if not a BackScene */
+	bool is_motion = false;
+	int motion_t = 0, motion_end_t = 0;
+	const struct parts_motion_list *global_motions = NULL;
+	const struct sound_motion_list *sound_motions = NULL;
+	if (!backscene && !parts_current->background && parts_motion_save_snapshot_fn) {
+		parts_motion_save_snapshot_fn(&is_motion, &motion_t, &motion_end_t,
+				&global_motions, &sound_motions);
+	}
+
+	/* 1. Version prefix (v1..v7 only; Rance 09 v0 has NO version prefix) */
+	if (w.version >= 1)
+		npe_write_i32(&w, w.version);
+
+	/* 2. PartsScene header */
+	npe_write_bool(&w, is_motion);
+	npe_write_i32(&w, is_motion ? motion_t : 0);
+	npe_write_i32(&w, motion_end_t);
+	npe_write_part_motion_list(&w, global_motions, PARTS_MOTION_VIBRATION_SIZE, 0, NPE_MVAL_INT);
+	npe_write_part_motion_list(&w, global_motions, PARTS_MOTION_VIBRATION_SIZE, 1, NPE_MVAL_INT);
+	npe_write_scene_sound_motion_list(&w, sound_motions);
+	if (w.version >= 7)
+		npe_write_i32(&w, 0); /* paused_is_motion_stack */
+	npe_write_i32(&w, 0); /* paused_motion_time_stack */
+	npe_write_i32(&w, 0); /* paused_motion_end_time_stack */
+
+	/* 3. CGUIControllerStack */
+	struct string *click_miss = PE_GetClickMissSoundName();
+	npe_write_sound_name(&w, click_miss, 0);
+	free_string(click_miss);
+
+	/* CAlphaClipperManager: unique (clipper_pno, refcount) pairs */
+	struct { int pno; int ref; } *clippers = NULL;
+	int nr_clippers = 0, cap_clippers = 0;
+	for (int i = 0; i < nr_ser; i++) {
+		int cno = ser_parts[i]->alpha_clipper_parts_no;
+		if (cno <= 0)
+			continue;
+		int found = -1;
+		for (int j = 0; j < nr_clippers; j++) {
+			if (clippers[j].pno == cno) { found = j; break; }
+		}
+		if (found >= 0) {
+			clippers[found].ref++;
+		} else {
+			if (nr_clippers >= cap_clippers) {
+				cap_clippers = cap_clippers ? cap_clippers * 2 : 16;
+				clippers = xrealloc(clippers, (size_t)cap_clippers * sizeof(*clippers));
+			}
+			clippers[nr_clippers].pno = cno;
+			clippers[nr_clippers].ref = 1;
+			nr_clippers++;
+		}
+	}
+	npe_write_i32(&w, nr_clippers);
+	for (int i = 0; i < nr_clippers; i++) {
+		npe_write_i32(&w, clippers[i].pno);
+		npe_write_i32(&w, clippers[i].ref);
+	}
+	free(clippers);
+
+	int active_ctrl_id = ctrl_ids[ctrl_cnt - 1];
+	if (ctrl_stack.active == PARTS_CONTROLLER_SYSTEM_OVERLAY)
+		active_ctrl_id = overlay_id;
+	else if (ctrl_stack.active >= 0 && ctrl_stack.active < ctrl_cnt)
+		active_ctrl_id = ctrl_ids[ctrl_stack.active];
+
+	if (w.version == 0) {
+		/* Rance 09: per-controller inline component lists */
+		npe_write_i32(&w, active_ctrl_id);
+		npe_write_i32(&w, overlay_id);
+		/* Overlay controller */
+		npe_write_bool(&w, true);
+		npe_write_bool(&w, false);
+		npe_write_i32(&w, 0);
+		npe_write_i32(&w, 0);
+		int ov_cnt = 0;
+		for (int i = 0; i < nr_ser; i++)
+			if (ser_parts[i]->controller_no == PARTS_CONTROLLER_SYSTEM_OVERLAY)
+				ov_cnt++;
+		npe_write_i32(&w, ov_cnt);
+		for (int i = 0; i < nr_ser; i++) {
+			if (ser_parts[i]->controller_no != PARTS_CONTROLLER_SYSTEM_OVERLAY)
+				continue;
+			npe_write_i32(&w, 1);
+			npe_write_i32(&w, ser_parts[i]->no);
+			npe_write_single_part(&w, ser_parts[i], ser_nos, nr_ser,
+					ser_parts[i]->no == overlay_id, is_motion, motion_t);
+		}
+		/* Stack controllers */
+		npe_write_i32(&w, ctrl_cnt);
+		for (int c = 0; c < ctrl_cnt; c++) {
+			npe_write_i32(&w, ctrl_ids[c]);
+			npe_write_bool(&w, true);
+			npe_write_bool(&w, false);
+			npe_write_i32(&w, 0);
+			npe_write_i32(&w, 0);
+			int c_cnt = 0;
+			for (int i = 0; i < nr_ser; i++) {
+				int pc = ser_parts[i]->controller_no;
+				if (pc == c || (c == 0 && pc != PARTS_CONTROLLER_SYSTEM_OVERLAY && (pc < 0 || pc >= ctrl_cnt)))
+					c_cnt++;
+			}
+			npe_write_i32(&w, c_cnt);
+			for (int i = 0; i < nr_ser; i++) {
+				int pc = ser_parts[i]->controller_no;
+				if (!(pc == c || (c == 0 && pc != PARTS_CONTROLLER_SYSTEM_OVERLAY && (pc < 0 || pc >= ctrl_cnt))))
+					continue;
+				npe_write_i32(&w, 1);
+				npe_write_i32(&w, ser_parts[i]->no);
+				npe_write_single_part(&w, ser_parts[i], ser_nos, nr_ser,
+						ser_parts[i]->no == ctrl_ids[c], is_motion, motion_t);
+			}
+		}
+	} else {
+		/* v7 (Rance 03 / Evenicle): single scene-level component list */
+		int extra_synth = (synth_overlay_root ? 1 : 0) + (synth_overlay_input ? 1 : 0);
+		for (int i = 0; i < ctrl_cnt; i++) {
+			if (synth_ctrl_root[i]) extra_synth++;
+			if (synth_ctrl_input[i]) extra_synth++;
+		}
+		npe_write_i32(&w, nr_ser + extra_synth);
+		for (int i = 0; i < nr_ser; i++) {
+			const struct parts *p = ser_parts[i];
+			bool is_root = (p->no == overlay_id);
+			for (int c = 0; c < ctrl_cnt && !is_root; c++) {
+				if (p->no == ctrl_ids[c])
+					is_root = true;
+			}
+			npe_write_i32(&w, 1);
+			npe_write_i32(&w, p->no);
+			npe_write_single_part(&w, p, ser_nos, nr_ser, is_root, is_motion, motion_t);
+		}
+		if (synth_overlay_root) {
+			npe_write_i32(&w, 1);
+			npe_write_i32(&w, overlay_id);
+			npe_write_synth_part(&w, false, config.view_width, config.view_height, NULL, 0);
+		}
+		if (synth_overlay_input) {
+			npe_write_i32(&w, 1);
+			npe_write_i32(&w, overlay_input_root);
+			npe_write_synth_part(&w, true, config.view_width, config.view_height, NULL, 0);
+		}
+		for (int c = 0; c < ctrl_cnt; c++) {
+			if (synth_ctrl_root[c]) {
+				npe_write_i32(&w, 1);
+				npe_write_i32(&w, ctrl_ids[c]);
+				npe_write_synth_part(&w, false, config.view_width, config.view_height, NULL, 0);
+			}
+			if (synth_ctrl_input[c]) {
+				npe_write_i32(&w, 1);
+				npe_write_i32(&w, ctrl_input_roots[c]);
+				npe_write_synth_part(&w, true, config.view_width, config.view_height, NULL, 0);
+			}
+		}
+
+		/* Controller stack headers */
+		npe_write_i32(&w, active_ctrl_id);
+		npe_write_i32(&w, overlay_input_root);
+		npe_write_i32(&w, overlay_id);
+		npe_write_bool(&w, true);
+		npe_write_bool(&w, false);
+		npe_write_i32(&w, 0);
+		npe_write_i32(&w, 0);
+		npe_write_i32(&w, ctrl_cnt);
+		for (int c = 0; c < ctrl_cnt; c++) {
+			npe_write_i32(&w, ctrl_input_roots[c]);
+			npe_write_i32(&w, ctrl_ids[c]);
+			npe_write_bool(&w, true);
+			npe_write_bool(&w, false);
+			npe_write_i32(&w, 0);
+			npe_write_i32(&w, 0);
+		}
+	}
+
+	/* 4. CGUIMessageList (empty queues) */
+	npe_write_i32(&w, 0);
+	if (w.version >= 6)
+		npe_write_i32(&w, 0);
+
+	/* 5. CActivityDataList (empty) */
+	npe_write_i32(&w, 0);
+
+	free(ser_parts);
+	free(ser_nos);
+	free(ctrl_ids);
+	free(ctrl_input_roots);
+	free(synth_ctrl_root);
+	free(synth_ctrl_input);
+
+	if (w.error) {
+		npe_writer_free(&w);
+		return false;
+	}
+
+	struct page *saved = npe_compress_to_page(w.data, w.size);
+	npe_writer_free(&w);
+	if (!saved)
+		return false;
+	if (*buffer) {
+		delete_page_vars(*buffer);
+		free_page(*buffer);
+	}
+	*buffer = saved;
+	return true;
+}
+
+bool PE_SavePartsNative(int parts_no, struct page **buffer)
+{
+	if (parts_no <= 0 || !buffer)
+		return false;
+	enum npe_write_profile prof = npe_detect_write_profile();
+	if (prof == NPE_WRITE_NONE)
+		return false;
+	struct parts *parts = parts_try_get(parts_no);
+	if (!parts)
+		return false;
+	parts_cg_async_flush_part(parts_no);
+	PE_UpdateComponent(0);
+
+	struct native_pe_writer w;
+	npe_writer_init(&w, prof);
+	if (!npe_part_is_native_supported(parts, w.max_cproc_op)) {
+		npe_writer_free(&w);
+		return false;
+	}
+	if (w.version >= 1)
+		npe_write_i32(&w, w.version);
+	npe_write_single_part(&w, parts, NULL, 0, false, false, 0);
+	if (w.error) {
+		npe_writer_free(&w);
+		return false;
+	}
+	struct page *saved = npe_compress_to_page(w.data, w.size);
+	npe_writer_free(&w);
+	if (!saved)
+		return false;
+	if (*buffer) {
+		delete_page_vars(*buffer);
+		free_page(*buffer);
+	}
+	*buffer = saved;
 	return true;
 }

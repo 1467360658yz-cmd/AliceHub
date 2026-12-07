@@ -7271,6 +7271,8 @@ static bool savedata_copy_file_atomic(const char *src_path, const char *dst_path
 	return atomic_save_commit(out, dst_path, tmp_path, false);
 }
 
+#include "savedata_pc_rsm.inc"
+
 bool savedata_export_pc_file_with_ain(const char *src_path, const char *dst_path, const char *ain_path)
 {
 	if (!src_path || !dst_path)
@@ -7308,40 +7310,75 @@ bool savedata_export_pc_file_with_ain(const char *src_path, const char *dst_path
 	enum savefile_error sf_err = SAVEFILE_SUCCESS;
 	struct savefile *sf = savefile_read(src_path, &sf_err);
 	if (sf) {
-		/* (d) Encrypted RSM resume saves -> decrypt to plain zlib for AIN v6+ (or RSM v7+ without .ain) */
+		/* (d) RSM resume saves: convert xsystem4-only ADL/XPE/DG_CALL state (< v14) and/or decrypt for AIN v6+ */
 		if (sf->len >= 8 && memcmp(sf->buf, "RSM\0", 4) == 0 && gd_read_i32_le(sf->buf + 4) != 1000) {
 			int32_t rsm_ver = gd_read_i32_le(sf->buf + 4);
+			struct ain *ext_ain = NULL;
+			if (ain_path && ain_path[0]) {
+				int ain_err = 0;
+				ext_ain = ain_open(ain_path, &ain_err);
+			}
+			bool out_encrypt = sf->encrypted;
 			if (sf->encrypted) {
-				bool should_decrypt = (rsm_ver >= 7);
-				if (ain_path && ain_path[0]) {
-					int ain_err = 0;
-					struct ain *ext_ain = ain_open(ain_path, &ain_err);
-					if (ext_ain) {
-						should_decrypt = AIN_VERSION_GTE(ext_ain, 6, 0);
-						ain_free(ext_ain);
-					}
+				bool should_decrypt = ext_ain ? AIN_VERSION_GTE(ext_ain, 6, 0) : (rsm_ver >= 7);
+				if (should_decrypt)
+					out_encrypt = false;
+			}
+
+			bool converted = false;
+			struct rsave *rs = NULL;
+			if (rsm_ver < 14) {
+				rs = xcalloc(1, sizeof(struct rsave));
+				if (rsave_parse(sf->buf, sf->len, RSAVE_READ_ALL, rs) == SAVEFILE_SUCCESS
+						&& !rs->comments_only) {
+					converted = rsm_convert_for_pc_export(rs, ext_ain);
 				}
-				if (should_decrypt) {
-					char *tmp_path = NULL;
-					FILE *out = atomic_save_open(dst_path, "wb", &tmp_path);
-					if (!out) {
-						savefile_free(sf);
-						return false;
-					}
-					struct savefile out_sf = {
-						.buf = sf->buf,
-						.len = sf->len,
-						.encrypted = false,
-						.compression_level = 1,
-					};
-					enum savefile_error werr = savefile_write(&out_sf, out);
+				if (!converted) {
+					rsave_free(rs);
+					rs = NULL;
+				}
+			}
+			if (ext_ain)
+				ain_free(ext_ain);
+
+			if (converted && rs) {
+				char *tmp_path = NULL;
+				FILE *out = atomic_save_open(dst_path, "wb", &tmp_path);
+				if (!out) {
+					rsave_free(rs);
 					savefile_free(sf);
-					if (werr != SAVEFILE_SUCCESS) {
-						atomic_save_abort(out, tmp_path);
-						return false;
-					}
-					return atomic_save_commit(out, dst_path, tmp_path, false);
+					return false;
 				}
+				enum savefile_error werr = rsave_write(rs, out, out_encrypt, 1);
+				rsave_free(rs);
+				savefile_free(sf);
+				if (werr != SAVEFILE_SUCCESS) {
+					atomic_save_abort(out, tmp_path);
+					return false;
+				}
+				return atomic_save_commit(out, dst_path, tmp_path, false);
+			}
+
+			if (sf->encrypted && !out_encrypt) {
+				char *tmp_path = NULL;
+				FILE *out = atomic_save_open(dst_path, "wb", &tmp_path);
+				if (!out) {
+					savefile_free(sf);
+					return false;
+				}
+				struct savefile out_sf = {
+					.buf = sf->buf,
+					.len = sf->len,
+					.encrypted = false,
+					.compression_level = 1,
+				};
+				enum savefile_error werr = savefile_write(&out_sf, out);
+				savefile_free(sf);
+				if (werr != SAVEFILE_SUCCESS) {
+					atomic_save_abort(out, tmp_path);
+					return false;
+				}
+				return atomic_save_commit(out, dst_path, tmp_path, false);
 			}
 			savefile_free(sf);
 			return savedata_copy_file_atomic(src_path, dst_path);
@@ -7471,6 +7508,13 @@ bool savedata_file_has_xsystem4_only_state(const char *src_path)
 					has_x4_only = true;
 					break;
 				}
+				/* Unpacked xsystem4-only AnteaterADVEngine "ADL\0" version 2 */
+				if (a->nr_slots >= 5
+						&& a->slots[0] == 'A' && a->slots[1] == 'D'
+						&& a->slots[2] == 'L' && a->slots[3] == 0 && a->slots[4] == 2) {
+					has_x4_only = true;
+					break;
+				}
 			}
 		}
 	} else if (perr == SAVEFILE_UNSUPPORTED_FORMAT && rsm_ver >= 1 && rsm_ver <= 64) {
@@ -7480,8 +7524,12 @@ bool savedata_file_has_xsystem4_only_state(const char *src_path)
 		static const uint8_t xpp2_iarray[20] = {
 			'X', 0, 0, 0,  'P', 0, 0, 0,  'P', 0, 0, 0,  '2', 0, 0, 0,  0, 0, 0, 0
 		};
+		static const uint8_t adl_v2_iarray[20] = {
+			'A', 0, 0, 0,  'D', 0, 0, 0,  'L', 0, 0, 0,  0, 0, 0, 0,  2, 0, 0, 0
+		};
 		if (buf_contains_bytes(sf->buf, sf->len, xpe_iarray, sizeof(xpe_iarray))
-				|| buf_contains_bytes(sf->buf, sf->len, xpp2_iarray, sizeof(xpp2_iarray))) {
+				|| buf_contains_bytes(sf->buf, sf->len, xpp2_iarray, sizeof(xpp2_iarray))
+				|| buf_contains_bytes(sf->buf, sf->len, adl_v2_iarray, sizeof(adl_v2_iarray))) {
 			has_x4_only = true;
 		}
 	}
