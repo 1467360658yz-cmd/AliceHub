@@ -648,7 +648,7 @@
     <string name="launcher_empty_installed">インストール済みのゲームはありません</string>
     <string name="launcher_empty_engine">このエンジン分類にゲームはありません</string>
     <string name="settings_default_home">デフォルトホーム</string>
-    <string name="game_opt_link_path">パスから読込</string>
+    <string name="game_opt_link_path">フォルダから読込</string>
     <string name="linked_path_tag">外部パス</string>
     <string name="action_unlink_game">パス連携を解除</string>
     <string name="unlink_game_message">%1$s を AliceHub から解除しますか？\n\nパス: %2$s\n\n本体ストレージや SD カード上の元ファイルは削除されず、セーブも保持されます。</string>
@@ -657,7 +657,7 @@
     <string name="link_path_permission_title">ファイルアクセス権限が必要</string>
     <string name="link_path_permission_message">内部ストレージや外部 SD カードからコピーせずにゲームを直接読み込むには「すべてのファイルへのアクセス」権限が必要です。</string>
     <string name="link_path_grant_permission">権限を許可</string>
-    <string name="link_path_choose_method_title">パスから読込</string>
+    <string name="link_path_choose_method_title">フォルダから読込</string>
     <string name="link_path_opt_pick_folder">フォルダを選択</string>
     <string name="link_path_opt_manual_input">パスを手動入力</string>
     <string name="link_path_manual_title">ゲームまたはライブラリのパスを入力</string>

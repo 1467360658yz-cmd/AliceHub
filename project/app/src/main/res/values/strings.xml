@@ -652,7 +652,7 @@
     <string name="launcher_empty_installed">No installed games yet</string>
     <string name="launcher_empty_engine">No games in this engine category</string>
     <string name="settings_default_home">Default home</string>
-    <string name="game_opt_link_path">Load from Path</string>
+    <string name="game_opt_link_path">Load from Folder</string>
     <string name="linked_path_tag">External Path</string>
     <string name="action_unlink_game">Remove Linked Path</string>
     <string name="unlink_game_message">Remove %1$s from AliceHub?\n\nPath: %2$s\n\nOriginal files on storage or SD card will NOT be deleted, and saves will be kept.</string>
@@ -661,7 +661,7 @@
     <string name="link_path_permission_title">File Access Required</string>
     <string name="link_path_permission_message">Loading games directly from internal storage or external TF/SD cards without copying requires All Files Access permission.</string>
     <string name="link_path_grant_permission">Grant Permission</string>
-    <string name="link_path_choose_method_title">Load from Path</string>
+    <string name="link_path_choose_method_title">Load from Folder</string>
     <string name="link_path_opt_pick_folder">Choose Folder</string>
     <string name="link_path_opt_manual_input">Enter Path Manually</string>
     <string name="link_path_manual_title">Enter Game or Library Path</string>
