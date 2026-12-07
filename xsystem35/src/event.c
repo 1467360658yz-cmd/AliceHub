@@ -836,6 +836,16 @@ static void handle_render_event(SDL_Event *e, bool virtual_input) {
 #endif
 		mixer_pause_all(true);
 		break;
+#ifdef __ANDROID__
+	case SDL_APP_DIDENTERBACKGROUND:
+		if (SDL_PeepEvents(NULL, 0, SDL_PEEKEVENT,
+		                   SDL_APP_DIDENTERBACKGROUND,
+		                   SDL_APP_DIDENTERBACKGROUND) == 0) {
+			SDL_PumpEvents();
+			SDL_PumpEvents();
+		}
+		break;
+#endif
 	case SDL_EVENT_DID_ENTER_FOREGROUND:
 #ifdef __ANDROID__
 		gfx_android_on_foreground();

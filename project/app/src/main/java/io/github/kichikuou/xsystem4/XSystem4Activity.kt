@@ -1132,6 +1132,7 @@ class XSystem4Activity : SDLActivity() {
             }
         }
         mSurface?.reapplyPreferredFrameRate()
+        mSurface?.ensureNativeSurfaceAttached()
         requestNativeRedrawSafely()
     }
 

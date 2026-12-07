@@ -100,6 +100,23 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         applyPreferredFrameRate(getHolder());
     }
 
+    /**
+     * Re-run SDL's idempotent surface attach check on the UI thread when returning to foreground.
+     * In SDL2 2.30.9, onNativeSurfaceChanged() is a no-op if egl_surface already exists, and
+     * retries SDL_EGL_CreateSurface() if an earlier attach raced with surface teardown.
+     */
+    public void ensureNativeSurfaceAttached() {
+        if (!mIsSurfaceReady || SDLActivity.mBrokenLibraries || SDLActivity.mSDLThread == null) {
+            return;
+        }
+        Surface surface = getHolder().getSurface();
+        if (surface != null && surface.isValid()) {
+            SDLActivity.traceResumeState("ensureNativeSurfaceAttached.begin");
+            SDLActivity.onNativeSurfaceChanged();
+            SDLActivity.traceResumeState("ensureNativeSurfaceAttached.end");
+        }
+    }
+
     public Surface getNativeSurface() {
         return getHolder().getSurface();
     }

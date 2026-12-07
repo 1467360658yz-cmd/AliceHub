@@ -29,6 +29,7 @@
 #include "hub/controller_runtime.h"
 #endif
 #ifdef __ANDROID__
+#include <SDL_syswm.h>
 #include <dlfcn.h>
 #include <time.h>
 #include <unistd.h>
@@ -320,6 +321,7 @@ static struct reset_cb_entry *reset_callbacks = NULL;
 static size_t nr_reset_callbacks = 0;
 static bool gfx_initialized = false;
 static bool gfx_recovering = false;
+static bool gfx_force_gl_reset = false;
 
 static uint32_t hash_u32(uint32_t x)
 {
@@ -674,23 +676,162 @@ static bool snapshot_texture_pixels(GLuint handle, int w, int h, GLenum internal
 	return true;
 }
 
+static SDL_Color clear_color = { 0, 0, 0, 255 };
+static float frame_rate;
+static bool in_gfx_swap = false;
+static bool last_swap_succeeded = false;
+static bool frame_presented_for_update_view = false;
+#ifdef __ANDROID__
+static bool wait_vsync = true;
+
+#define EGL_DRAW_SURFACE_ENUM 0x3059
+#define ANDROID_ADPF_TARGET_NS 12500000LL
+#define ANDROID_FRAME_PERIOD_NS 16666667LL
+#define ANDROID_CONTEXT_BACKUP_BUDGET_NS 200000000LL
+typedef void *(*pfn_eglGetCurrentDisplay_t)(void);
+typedef void *(*pfn_eglGetCurrentSurface_t)(int readdraw);
+typedef void *(*pfn_eglGetCurrentContext_t)(void);
+typedef void *(*pfn_eglGetProcAddress_t)(const char *procname);
+typedef unsigned int (*pfn_eglPresentationTimeANDROID_t)(void *dpy, void *surf, int64_t time_ns);
+
+typedef struct APerformanceHintManager APerformanceHintManager;
+typedef struct APerformanceHintSession APerformanceHintSession;
+typedef APerformanceHintManager *(*pfn_adpf_get_manager_t)(void);
+typedef APerformanceHintSession *(*pfn_adpf_create_session_t)(
+	APerformanceHintManager *mgr, const int32_t *tids, size_t size, int64_t target_ns);
+typedef int64_t (*pfn_adpf_get_pref_rate_t)(APerformanceHintManager *mgr);
+typedef int (*pfn_adpf_report_work_t)(APerformanceHintSession *sess, int64_t actual_ns);
+typedef void (*pfn_adpf_close_session_t)(APerformanceHintSession *sess);
+
+static void *s_lib_egl = NULL;
+static void *s_lib_android = NULL;
+static pfn_eglGetCurrentDisplay_t s_pfn_egl_cur_dpy = NULL;
+static pfn_eglGetCurrentSurface_t s_pfn_egl_cur_surf = NULL;
+static pfn_eglGetCurrentContext_t s_pfn_egl_cur_ctx = NULL;
+static pfn_eglPresentationTimeANDROID_t s_pfn_egl_pres_time = NULL;
+
+static APerformanceHintSession *s_adpf_session = NULL;
+static pfn_adpf_get_manager_t s_pfn_adpf_get_mgr = NULL;
+static pfn_adpf_create_session_t s_pfn_adpf_create = NULL;
+static pfn_adpf_get_pref_rate_t s_pfn_adpf_get_rate = NULL;
+static pfn_adpf_report_work_t s_pfn_adpf_report = NULL;
+static pfn_adpf_close_session_t s_pfn_adpf_close = NULL;
+static int64_t s_adpf_min_interval_ns = 16000000LL;
+static int64_t s_last_adpf_report_ns = 0;
+
+static int64_t s_last_frame_end_ns = 0;
+static int64_t s_work_start_ns = 0;
+static int64_t s_frame_sleep_ns = 0;
+static int64_t s_work_cputime_start_ns = 0;
+static bool s_android_in_background = false;
+static bool s_adpf_needs_focus_refresh = false;
+
+static inline int64_t android_monotonic_ns(void)
+{
+	struct timespec ts;
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+		return 0;
+	return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+}
+
+static void *android_get_window_egl_surface(SDL_Window *window, void **out_native_window)
+{
+	if (out_native_window)
+		*out_native_window = NULL;
+	if (!window)
+		return NULL;
+	SDL_SysWMinfo wm;
+	SDL_VERSION(&wm.version);
+	if (!SDL_GetWindowWMInfo(window, &wm) || wm.subsystem != SDL_SYSWM_ANDROID)
+		return NULL;
+	if (out_native_window)
+		*out_native_window = wm.info.android.window;
+	return wm.info.android.surface;
+}
+
+static bool android_has_bound_draw_surface(void)
+{
+	void *win_surf = android_get_window_egl_surface(sdl.window, NULL);
+	if (!win_surf)
+		return false;
+	if (s_pfn_egl_cur_ctx && !s_pfn_egl_cur_ctx())
+		return false;
+	if (s_pfn_egl_cur_surf && s_pfn_egl_cur_surf(EGL_DRAW_SURFACE_ENUM) != win_surf)
+		return false;
+	return true;
+}
+#endif
+
 void gfx_end_draw_target(void);
 
-static SDL_GLContext ensure_current_gl_context(void)
+static SDL_GLContext ensure_current_gl_context(bool allow_recreate)
 {
 	SDL_GLContext current = SDL_GL_GetCurrentContext();
+#ifdef __ANDROID__
+	if (!sdl.window)
+		return current;
+	void *win_surf = android_get_window_egl_surface(sdl.window, NULL);
+	if (!win_surf) {
+		/* Window has EGL_NO_SURFACE: never bind a surfaceless context here. */
+		return current;
+	}
+	void *egl_ctx = s_pfn_egl_cur_ctx ? s_pfn_egl_cur_ctx() : (void *)current;
+	void *egl_draw = s_pfn_egl_cur_surf ? s_pfn_egl_cur_surf(EGL_DRAW_SURFACE_ENUM) : win_surf;
+	if (!current || !egl_ctx || egl_draw != win_surf) {
+		SDL_GLContext target = current ? current : sdl.gl.context;
+		if (target) {
+			/*
+			 * SDL_GL_MakeCurrent() short-circuits when TLS (window, ctx) matches,
+			 * even if EGL is bound to EGL_NO_SURFACE (GL_OES_surfaceless_context) or
+			 * a destroyed surface. Clear first to force a real eglMakeCurrent().
+			 */
+			SDL_GL_MakeCurrent(sdl.window, NULL);
+			if (SDL_GL_MakeCurrent(sdl.window, target) == 0) {
+				current = SDL_GL_GetCurrentContext();
+				egl_ctx = s_pfn_egl_cur_ctx ? s_pfn_egl_cur_ctx() : (void *)current;
+				egl_draw = s_pfn_egl_cur_surf ? s_pfn_egl_cur_surf(EGL_DRAW_SURFACE_ENUM) : win_surf;
+			} else {
+				current = NULL;
+				egl_ctx = NULL;
+			}
+		}
+		if ((!current || !egl_ctx || egl_draw != win_surf) && allow_recreate &&
+		    !s_android_in_background && sdl.gl.context) {
+			__android_log_print(ANDROID_LOG_WARN, "libsys4",
+				"Recreating Android GLES context (cur=%p egl_ctx=%p egl_draw=%p win_surf=%p err=%s)",
+				current, egl_ctx, egl_draw, win_surf, SDL_GetError());
+			SDL_GL_MakeCurrent(sdl.window, NULL);
+			SDL_GLContext old_ctx = sdl.gl.context;
+			SDL_GLContext rep = SDL_GL_CreateContext(sdl.window);
+			if (rep) {
+				if (old_ctx && old_ctx != rep)
+					SDL_GL_DeleteContext(old_ctx);
+				sdl.gl.context = rep;
+				gfx_force_gl_reset = true;
+				current = SDL_GL_GetCurrentContext();
+			} else {
+				__android_log_print(ANDROID_LOG_ERROR, "libsys4",
+					"SDL_GL_CreateContext recovery failed: %s", SDL_GetError());
+				current = NULL;
+			}
+		}
+	}
+	return current;
+#else
+	(void)allow_recreate;
 	if (!current && sdl.window && sdl.gl.context) {
 		if (SDL_GL_MakeCurrent(sdl.window, sdl.gl.context) == 0)
 			current = SDL_GL_GetCurrentContext();
 	}
 	return current;
+#endif
 }
 
 void gfx_prepare_context_backup(void)
 {
 	if (!gfx_initialized || !sdl.window)
 		return;
-	SDL_GLContext current = ensure_current_gl_context();
+	SDL_GLContext current = ensure_current_gl_context(false);
 	if (!current || current != sdl.gl.context || !offscreen_read_fbo || !glIsFramebuffer(offscreen_read_fbo))
 		return;
 
@@ -713,9 +854,17 @@ void gfx_prepare_context_backup(void)
 			gfx_rgb_texture_format(), true, NULL, &backup_main_surface);
 	}
 
-	/* Cap auxiliary texture snapshots so backgrounding never causes OOM aborts on mobile. */
+	/* Cap auxiliary texture snapshots so backgrounding never causes OOM aborts or stalls surface teardown. */
 	size_t backup_budget = 64u * 1024u * 1024u;
+#ifdef __ANDROID__
+	int64_t backup_start_ns = android_monotonic_ns();
+#endif
 	for (size_t i = 0; i < live_tex_cap && backup_budget > 0; i++) {
+#ifdef __ANDROID__
+		if (backup_start_ns > 0 &&
+		    (android_monotonic_ns() - backup_start_ns) >= ANDROID_CONTEXT_BACKUP_BUDGET_NS)
+			break;
+#endif
 		struct tracked_tex_entry *e = &live_tex_table[i];
 		if (e->state != 1 || e->skip_backup || !e->handle || e->handle == main_surface.handle)
 			continue;
@@ -743,60 +892,7 @@ void gfx_prepare_context_backup(void)
 	glActiveTexture(prev_active_tex);
 	glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)prev_read_fbo);
 }
-static SDL_Color clear_color = { 0, 0, 0, 255 };
-static float frame_rate;
-static bool in_gfx_swap = false;
-static bool last_swap_succeeded = false;
-static bool frame_presented_for_update_view = false;
 #ifdef __ANDROID__
-static bool wait_vsync = true;
-
-#define EGL_DRAW_SURFACE_ENUM 0x3059
-#define ANDROID_ADPF_TARGET_NS 12500000LL
-#define ANDROID_FRAME_PERIOD_NS 16666667LL
-typedef void *(*pfn_eglGetCurrentDisplay_t)(void);
-typedef void *(*pfn_eglGetCurrentSurface_t)(int readdraw);
-typedef void *(*pfn_eglGetProcAddress_t)(const char *procname);
-typedef unsigned int (*pfn_eglPresentationTimeANDROID_t)(void *dpy, void *surf, int64_t time_ns);
-
-typedef struct APerformanceHintManager APerformanceHintManager;
-typedef struct APerformanceHintSession APerformanceHintSession;
-typedef APerformanceHintManager *(*pfn_adpf_get_manager_t)(void);
-typedef APerformanceHintSession *(*pfn_adpf_create_session_t)(
-	APerformanceHintManager *mgr, const int32_t *tids, size_t size, int64_t target_ns);
-typedef int64_t (*pfn_adpf_get_pref_rate_t)(APerformanceHintManager *mgr);
-typedef int (*pfn_adpf_report_work_t)(APerformanceHintSession *sess, int64_t actual_ns);
-typedef void (*pfn_adpf_close_session_t)(APerformanceHintSession *sess);
-
-static void *s_lib_egl = NULL;
-static void *s_lib_android = NULL;
-static pfn_eglGetCurrentDisplay_t s_pfn_egl_cur_dpy = NULL;
-static pfn_eglGetCurrentSurface_t s_pfn_egl_cur_surf = NULL;
-static pfn_eglPresentationTimeANDROID_t s_pfn_egl_pres_time = NULL;
-
-static APerformanceHintSession *s_adpf_session = NULL;
-static pfn_adpf_get_manager_t s_pfn_adpf_get_mgr = NULL;
-static pfn_adpf_create_session_t s_pfn_adpf_create = NULL;
-static pfn_adpf_get_pref_rate_t s_pfn_adpf_get_rate = NULL;
-static pfn_adpf_report_work_t s_pfn_adpf_report = NULL;
-static pfn_adpf_close_session_t s_pfn_adpf_close = NULL;
-static int64_t s_adpf_min_interval_ns = 16000000LL;
-static int64_t s_last_adpf_report_ns = 0;
-
-static int64_t s_last_frame_end_ns = 0;
-static int64_t s_work_start_ns = 0;
-static int64_t s_frame_sleep_ns = 0;
-static int64_t s_work_cputime_start_ns = 0;
-static bool s_android_in_background = false;
-static bool s_adpf_needs_focus_refresh = false;
-
-static inline int64_t android_monotonic_ns(void)
-{
-	struct timespec ts;
-	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
-		return 0;
-	return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
-}
 
 static inline int64_t android_thread_cputime_ns(void)
 {
@@ -858,6 +954,7 @@ static void android_perf_pacing_init(void)
 	if (s_lib_egl) {
 		s_pfn_egl_cur_dpy = (pfn_eglGetCurrentDisplay_t)dlsym(s_lib_egl, "eglGetCurrentDisplay");
 		s_pfn_egl_cur_surf = (pfn_eglGetCurrentSurface_t)dlsym(s_lib_egl, "eglGetCurrentSurface");
+		s_pfn_egl_cur_ctx = (pfn_eglGetCurrentContext_t)dlsym(s_lib_egl, "eglGetCurrentContext");
 		pfn_eglGetProcAddress_t get_proc =
 			(pfn_eglGetProcAddress_t)dlsym(s_lib_egl, "eglGetProcAddress");
 		if (get_proc) {
@@ -1247,10 +1344,14 @@ static void trace_resume_gl_state(const char *phase)
 	if (ready)
 		glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
 	const GLubyte *renderer = ready ? glGetString(GL_RENDERER) : NULL;
+	void *win_surf = android_get_window_egl_surface(sdl.window, NULL);
+	void *egl_ctx = s_pfn_egl_cur_ctx ? s_pfn_egl_cur_ctx() : NULL;
+	void *egl_draw = s_pfn_egl_cur_surf ? s_pfn_egl_cur_surf(EGL_DRAW_SURFACE_ENUM) : NULL;
 	__android_log_print(ANDROID_LOG_DEBUG, "AliceHubResume",
-		"render.%s seq=%u ticks=%u context=%d retained=%d texture=%d program=%d fbo=%d bound=%d viewport=%dx%d renderer=%s sdl_error_may_be_stale=%s",
+		"render.%s seq=%u ticks=%u context=%d retained=%d egl_ctx=%d win_surf=%d surf_match=%d bg=%d texture=%d program=%d fbo=%d bound=%d viewport=%dx%d renderer=%s sdl_error_may_be_stale=%s",
 		phase, resume_trace_seq, SDL_GetTicks(), current != NULL,
-		current && current == sdl.gl.context,
+		current && current == sdl.gl.context, egl_ctx != NULL, win_surf != NULL,
+		win_surf != NULL && egl_draw == win_surf, s_android_in_background,
 		ready && glIsTexture(view->handle), ready && glIsProgram(default_shader.program),
 		ready && glIsFramebuffer(main_surface_fb), framebuffer,
 		sdl.viewport.w, sdl.viewport.h,
@@ -1525,6 +1626,7 @@ close_sdl:
 	viewport_last_logical_h = 0;
 	gfx_set_view_offset(0, 0);
 	gfx_initialized = false;
+	gfx_force_gl_reset = false;
 	gfx_ctx_gen++;
 	frame_presented_for_update_view = false;
 	last_swap_succeeded = false;
@@ -1733,11 +1835,68 @@ bool gfx_android_consume_lifecycle_event(Uint32 event_type)
 	return false;
 }
 
+void gfx_android_pump_lifecycle(void)
+{
+#ifdef __ANDROID__
+	if (!sys_is_sdl_main_thread())
+		return;
+	SDL_PumpEvents();
+	for (int pass = 0; pass < 2; pass++) {
+		SDL_Event evs[64];
+		int n = SDL_PeepEvents(evs, 64, SDL_PEEKEVENT,
+		                       SDL_APP_WILLENTERBACKGROUND,
+		                       SDL_APP_DIDENTERFOREGROUND);
+		int will_idx = 0;
+		int did_idx = 0;
+		bool saw_did_bg = false;
+		for (int i = 0; i < n; i++) {
+			if (evs[i].type == SDL_APP_WILLENTERBACKGROUND) {
+				if (will_idx >= s_delay_will_bg_handled) {
+					extern void mixer_set_app_backgrounded(bool backgrounded);
+					extern void savedata_flush_on_background(void);
+					mixer_set_app_backgrounded(true);
+					gfx_android_on_background();
+					savedata_flush_on_background();
+					s_delay_will_bg_handled = will_idx + 1;
+				}
+				will_idx++;
+			} else if (evs[i].type == SDL_APP_DIDENTERBACKGROUND) {
+				saw_did_bg = true;
+			} else if (evs[i].type == SDL_APP_DIDENTERFOREGROUND) {
+				if (did_idx >= s_delay_did_fg_handled) {
+					extern void mixer_set_app_backgrounded(bool backgrounded);
+					mixer_set_app_backgrounded(false);
+					gfx_android_on_foreground();
+					gfx_restore_window();
+					s_delay_did_fg_handled = did_idx + 1;
+				}
+				did_idx++;
+			}
+		}
+		if (!saw_did_bg)
+			break;
+		/*
+		 * Remove SDL_APP_DIDENTERBACKGROUND so SDL2's Android_PumpEvents_Blocking()
+		 * transitions isPausing -> isPaused -> android_egl_context_backup(), pauses
+		 * audio, and blocks on Android_ResumeSem before onNativeSurfaceDestroyed()
+		 * times out after 500ms.
+		 */
+		SDL_Event drained[64];
+		if (SDL_PeepEvents(drained, 64, SDL_GETEVENT,
+		                   SDL_APP_DIDENTERBACKGROUND,
+		                   SDL_APP_DIDENTERBACKGROUND) <= 0)
+			break;
+		SDL_PumpEvents();
+		SDL_PumpEvents();
+	}
+#endif
+}
+
 void gfx_android_delay(Uint32 ms)
 {
 #ifdef __ANDROID__
 	int64_t t0 = android_monotonic_ns();
-	if (ms > 16 && sys_is_sdl_main_thread()) {
+	if (ms > 0 && sys_is_sdl_main_thread()) {
 		Uint32 start = SDL_GetTicks();
 		for (;;) {
 			Uint32 elapsed = SDL_GetTicks() - start;
@@ -1745,31 +1904,7 @@ void gfx_android_delay(Uint32 ms)
 				break;
 			Uint32 remaining = ms - elapsed;
 			SDL_Delay(remaining > 16 ? 16 : remaining);
-			SDL_PumpEvents();
-			SDL_Event evs[64];
-			int n = SDL_PeepEvents(evs, 64, SDL_PEEKEVENT,
-			                       SDL_APP_WILLENTERBACKGROUND,
-			                       SDL_APP_DIDENTERFOREGROUND);
-			int will_idx = 0;
-			int did_idx = 0;
-			for (int i = 0; i < n; i++) {
-				if (evs[i].type == SDL_APP_WILLENTERBACKGROUND) {
-					if (will_idx >= s_delay_will_bg_handled) {
-						extern void savedata_flush_on_background(void);
-						gfx_android_on_background();
-						savedata_flush_on_background();
-						s_delay_will_bg_handled = will_idx + 1;
-					}
-					will_idx++;
-				} else if (evs[i].type == SDL_APP_DIDENTERFOREGROUND) {
-					if (did_idx >= s_delay_did_fg_handled) {
-						gfx_android_on_foreground();
-						gfx_restore_window();
-						s_delay_did_fg_handled = did_idx + 1;
-					}
-					did_idx++;
-				}
-			}
+			gfx_android_pump_lifecycle();
 		}
 	} else {
 		SDL_Delay(ms);
@@ -1919,12 +2054,18 @@ void gfx_swap(void)
 #endif
 	if (!gfx_initialized)
 		return;
+#ifdef __ANDROID__
+	if (s_android_in_background)
+		return;
+#endif
 	gfx_recover_gl_if_needed();
+#ifdef __ANDROID__
+	if (!android_has_bound_draw_surface())
+		return;
+#endif
 	if (!SDL_GL_GetCurrentContext() || !default_shader.program ||
 	    !main_surface_fb || !main_surface.handle)
 		return;
-	if ((backup_tex_list || has_backup_main_surface) && !is_app_in_background())
-		gfx_release_context_backup();
 	if (!view)
 		view = &main_surface;
 	else if (view != &main_surface && !gfx_remap_texture(view))
@@ -1941,7 +2082,16 @@ void gfx_swap(void)
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	glViewport(sdl.viewport.x, sdl.viewport.y, sdl.viewport.w, sdl.viewport.h);
 #endif
-	apply_draw_target_color_mask(0);
+	GLboolean scissor_enabled = glIsEnabled(GL_SCISSOR_TEST);
+	GLboolean depth_enabled = glIsEnabled(GL_DEPTH_TEST);
+	GLboolean cull_enabled = glIsEnabled(GL_CULL_FACE);
+	if (scissor_enabled)
+		glDisable(GL_SCISSOR_TEST);
+	if (depth_enabled)
+		glDisable(GL_DEPTH_TEST);
+	if (cull_enabled)
+		glDisable(GL_CULL_FACE);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 	in_gfx_swap = true;
 	gfx_clear();
 
@@ -1980,6 +2130,12 @@ void gfx_swap(void)
 	gfx_render(&job);
 	if (blend_enabled)
 		glEnable(GL_BLEND);
+	if (cull_enabled)
+		glEnable(GL_CULL_FACE);
+	if (depth_enabled)
+		glEnable(GL_DEPTH_TEST);
+	if (scissor_enabled)
+		glEnable(GL_SCISSOR_TEST);
 	in_gfx_swap = false;
 	frame_presented_for_update_view = false;
 
@@ -2058,8 +2214,67 @@ void gfx_swap(void)
 #endif
 	}
 #endif
+#ifdef __ANDROID__
+	static int swap_retry_depth = 0;
+	SDL_ClearError();
+	SDL_GL_SwapWindow(sdl.window);
+	const char *swap_err = SDL_GetError();
+	if (swap_err && swap_err[0] != '\0') {
+		__android_log_print(ANDROID_LOG_WARN, "libsys4",
+			"SDL_GL_SwapWindow failed: %s", swap_err);
+		bool context_lost = strstr(swap_err, "EGL_CONTEXT_LOST") != NULL ||
+			(s_pfn_egl_cur_ctx && s_pfn_egl_cur_ctx() == NULL);
+		bool surface_err = strstr(swap_err, "EGL_BAD_SURFACE") != NULL ||
+			strstr(swap_err, "EGL_BAD_CURRENT_SURFACE") != NULL ||
+			strstr(swap_err, "EGL_BAD_NATIVE_WINDOW") != NULL ||
+			strstr(swap_err, "not been made current") != NULL;
+		if (swap_retry_depth == 0 && (context_lost || surface_err) && !s_android_in_background) {
+			void *win_surf = android_get_window_egl_surface(sdl.window, NULL);
+			if (win_surf) {
+				swap_retry_depth++;
+				if (context_lost) {
+					SDL_GL_MakeCurrent(sdl.window, NULL);
+					SDL_GLContext old_ctx = sdl.gl.context;
+					SDL_GLContext rep = SDL_GL_CreateContext(sdl.window);
+					if (rep) {
+						if (old_ctx && old_ctx != rep)
+							SDL_GL_DeleteContext(old_ctx);
+						sdl.gl.context = rep;
+						gfx_force_gl_reset = true;
+						gfx_recover_gl_if_needed();
+						gfx_swap();
+					}
+				} else {
+					SDL_GLContext cur = SDL_GL_GetCurrentContext();
+					SDL_GLContext target = cur ? cur : sdl.gl.context;
+					if (target) {
+						SDL_GL_MakeCurrent(sdl.window, NULL);
+						SDL_GL_MakeCurrent(sdl.window, target);
+						gfx_swap();
+					}
+				}
+				swap_retry_depth--;
+				if (last_swap_succeeded)
+					return;
+			}
+		}
+		android_reset_pacer_timestamps();
+		if (SDL_GL_GetCurrentContext() && main_surface_fb) {
+			glBindFramebuffer(GL_FRAMEBUFFER, main_surface_fb);
+			glViewport(0, 0, sdl.w, sdl.h);
+			apply_draw_target_color_mask(main_surface.handle);
+		}
+		return;
+	}
+	last_swap_succeeded = true;
+	if ((backup_tex_list || has_backup_main_surface) && !is_app_in_background())
+		gfx_release_context_backup();
+#else
 	SDL_GL_SwapWindow(sdl.window);
 	last_swap_succeeded = true;
+	if ((backup_tex_list || has_backup_main_surface) && !is_app_in_background())
+		gfx_release_context_backup();
+#endif
 #ifdef __SWITCH__
 	switch_swap_gen++;
 	if (!switch_cursor_swap_in_progress)
@@ -2124,7 +2339,7 @@ void gfx_swap(void)
 bool gfx_switch_menu_present(void *context, SDL_Surface *panel)
 {
 	(void)context;
-	if (!gfx_initialized || !ensure_current_gl_context())
+	if (!gfx_initialized || !ensure_current_gl_context(true))
 		return false;
 	Texture texture = {0};
 	gfx_init_texture_with_pixels(&texture, panel->w, panel->h, panel->pixels);
@@ -2141,7 +2356,7 @@ bool gfx_switch_menu_present(void *context, SDL_Surface *panel)
 bool gfx_switch_menu_capture(void *context, const char *path)
 {
 	(void)context;
-	if (!gfx_initialized || !ensure_current_gl_context())
+	if (!gfx_initialized || !ensure_current_gl_context(true))
 		return false;
 	Texture *texture = view ? view : &main_surface;
 	return gfx_save_texture(texture, path, ALCG_PNG) != 0;
@@ -2158,7 +2373,7 @@ static bool gfx_needs_gl_reset(void)
 	SDL_GLContext current = SDL_GL_GetCurrentContext();
 	if (!current)
 		return false;
-	if (current != sdl.gl.context)
+	if (gfx_force_gl_reset || current != sdl.gl.context)
 		return true;
 	if (!default_shader.program || !glIsProgram(default_shader.program))
 		return true;
@@ -2212,7 +2427,11 @@ bool gfx_release_context_backup_if_ready(void)
 		return true;
 	if (!gfx_initialized || !sdl.window || is_app_in_background())
 		return false;
-	SDL_GLContext current = ensure_current_gl_context();
+#ifdef __ANDROID__
+	if (!last_swap_succeeded || !android_has_bound_draw_surface())
+		return false;
+#endif
+	SDL_GLContext current = ensure_current_gl_context(false);
 	if (!current)
 		return false;
 	if (gfx_needs_gl_reset()) {
@@ -2228,11 +2447,12 @@ bool gfx_recover_gl_if_needed(void)
 {
 	if (!gfx_initialized || !sdl.window || gfx_recovering)
 		return false;
-	SDL_GLContext current = ensure_current_gl_context();
+	SDL_GLContext current = ensure_current_gl_context(true);
 	if (!current || !gfx_needs_gl_reset())
 		return false;
 
 	gfx_recovering = true;
+	gfx_force_gl_reset = false;
 	sdl.gl.context = current;
 	for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {}
 
