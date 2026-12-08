@@ -67,4 +67,6 @@ Rebased on upstream `8ca824cffa7a5ba4d68ae54cb656beb675d68008` and regenerated s
 
 ## Native UI screenshots
 
-Actual macOS library and game-details windows (Traditional Chinese UI): [screenshot gallery](../README.md#macos-实机界面). Local test games are not included in the app package.
+Native library, game details and shortcut settings: [screenshot gallery](../README.md#macos-实机界面). Local test games are not included in the app package.
+
+See [feature and operation guide](DEPLOYMENT.zh-CN.md#功能与操作) for the shared game/MOD/patch queue, pause vs cancel, concurrent game sessions, and custom hide/resume shortcut.
