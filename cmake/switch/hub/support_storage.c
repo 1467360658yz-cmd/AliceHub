@@ -21,6 +21,7 @@ static void *storage_job(void *arg)
     operation_ok = ok;
     done = true;
     pthread_mutex_unlock(&mutex);
+    hub_notify_redraw();
     return NULL;
 }
 

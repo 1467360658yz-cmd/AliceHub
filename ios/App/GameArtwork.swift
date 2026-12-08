@@ -1,44 +1,106 @@
 import SwiftUI
+import UIKit
+
+private enum GameArtworkStore {
+    private static let imageCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 256
+        cache.totalCostLimit = 32 * 1024 * 1024
+        return cache
+    }()
+
+    private static let missingLock = NSLock()
+    private static var missingBundledKeys: Set<String> = []
+
+    static func clearCache() {
+        imageCache.removeAllObjects()
+        missingLock.lock()
+        missingBundledKeys.removeAll()
+        missingLock.unlock()
+        GameExecutableIcon.clearCache()
+    }
+
+    static func memoryCachedImage(forKey key: String) -> UIImage? {
+        imageCache.object(forKey: key as NSString)
+    }
+
+    static func loadBundledImage(forKey key: String) -> UIImage? {
+        let nsKey = key as NSString
+        if let cached = imageCache.object(forKey: nsKey) {
+            return cached
+        }
+        missingLock.lock()
+        let isMissing = missingBundledKeys.contains(key)
+        missingLock.unlock()
+        if isMissing {
+            return nil
+        }
+        guard let path = Bundle.main.path(forResource: "ic_game_" + key, ofType: "webp", inDirectory: "drawable-nodpi")
+                ?? Bundle.main.path(forResource: "ic_game_" + key, ofType: "png", inDirectory: "drawable-nodpi"),
+              let raw = UIImage(contentsOfFile: path) else {
+            missingLock.lock()
+            missingBundledKeys.insert(key)
+            missingLock.unlock()
+            return nil
+        }
+        let decoded = raw.preparingForDisplay() ?? raw
+        let cost = decoded.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+        imageCache.setObject(decoded, forKey: nsKey, cost: cost)
+        return decoded
+    }
+
+    static func loadArtwork(key: String?, gameURL: URL?) -> UIImage? {
+        if let key, let bundled = loadBundledImage(forKey: key) {
+            return bundled
+        }
+        guard let gameURL, let cgImage = GameExecutableIcon.image(in: gameURL) else { return nil }
+        let raw = UIImage(cgImage: cgImage)
+        return raw.preparingForDisplay() ?? raw
+    }
+}
 
 struct GameArtwork: View {
     var game: Game? = nil
     var catalogID: String? = nil
     var size: CGFloat = 64
-    @State private var localArtwork: UIImage?
+    @State private var loadedArtwork: UIImage?
+    @State private var loadedTaskID: ArtworkTaskID?
 
-    private static let imageCache: NSCache<NSString, UIImage> = {
-        let cache = NSCache<NSString, UIImage>()
-        cache.countLimit = 256
-        return cache
-    }()
+    init(game: Game? = nil, catalogID: String? = nil, size: CGFloat = 64) {
+        self.game = game
+        self.catalogID = catalogID
+        self.size = size
+    }
 
-    private static func cachedImage(forKey key: String) -> UIImage? {
-        let nsKey = key as NSString
-        if let cached = imageCache.object(forKey: nsKey) {
-            return cached
-        }
-        guard let path = Bundle.main.path(forResource: "ic_game_" + key, ofType: "webp", inDirectory: "drawable-nodpi")
-                ?? Bundle.main.path(forResource: "ic_game_" + key, ofType: "png", inDirectory: "drawable-nodpi"),
-              let image = UIImage(contentsOfFile: path) else { return nil }
-        imageCache.setObject(image, forKey: nsKey)
-        return image
+    private struct ArtworkTaskID: Equatable {
+        let key: String?
+        let url: URL?
     }
 
     static func clearCache() {
-        imageCache.removeAllObjects()
-        GameExecutableIcon.clearCache()
+        GameArtworkStore.clearCache()
     }
 
-    private var artwork: UIImage? {
-        guard let key = catalogID ?? game?.artworkKey else { return nil }
-        return Self.cachedImage(forKey: key)
+    private var artworkKey: String? {
+        catalogID ?? game?.artworkKey
+    }
+
+    private var currentTaskID: ArtworkTaskID {
+        ArtworkTaskID(key: artworkKey, url: game?.url)
+    }
+
+    private var memoryCachedArtwork: UIImage? {
+        guard let key = artworkKey else { return nil }
+        return GameArtworkStore.memoryCachedImage(forKey: key)
     }
 
     var body: some View {
+        let taskID = currentTaskID
+        let displayArtwork = memoryCachedArtwork ?? (loadedTaskID == taskID ? loadedArtwork : nil)
         ZStack {
             HubTheme.variant
-            if let artwork = artwork ?? localArtwork {
-                Image(uiImage: artwork).resizable().scaledToFit().padding(3)
+            if let displayArtwork {
+                Image(uiImage: displayArtwork).resizable().scaledToFit().padding(3)
             } else if let game, game.isRance04 {
                 Text("IV").font(.system(size: size * 0.5, weight: .bold, design: .serif))
                     .foregroundColor(HubTheme.primary)
@@ -52,11 +114,23 @@ struct GameArtwork: View {
         }.frame(width: size, height: size)
             .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
             .accessibilityHidden(true)
-            .task(id: game?.url) {
-                localArtwork = nil
-                guard artwork == nil, let url = game?.url else { return }
-                let image = await Task.detached(priority: .utility) { GameExecutableIcon.image(in: url) }.value
-                if !Task.isCancelled { localArtwork = image.map { UIImage(cgImage: $0) } }
+            .task(id: taskID) {
+                if let cached = memoryCachedArtwork {
+                    loadedTaskID = taskID
+                    loadedArtwork = cached
+                    return
+                }
+                loadedTaskID = nil
+                loadedArtwork = nil
+                let key = taskID.key
+                let url = taskID.url
+                guard key != nil || url != nil else { return }
+                let image = await Task.detached(priority: .utility) {
+                    GameArtworkStore.loadArtwork(key: key, gameURL: url)
+                }.value
+                guard !Task.isCancelled else { return }
+                loadedTaskID = taskID
+                loadedArtwork = image
             }
     }
 }

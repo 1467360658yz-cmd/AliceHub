@@ -123,6 +123,7 @@ static void *work(void *unused)
                  result.copied);
     hub_progress_publish(&progress);
     atomic_store(&job.done, true);
+    hub_notify_redraw();
     return NULL;
 }
 

@@ -187,43 +187,143 @@ static bool config_name(const char *name)
            strcasecmp(name, "system3.ini") && strcasecmp(name, "system39.ini"));
 }
 
-static bool configured_path(const char *dir, char *code, char path[HUB_PATH_SIZE])
+typedef struct {
+    char *name;
+    int8_t kind; /* -1 = unprobed, 0 = other/symlink, 1 = regular, 2 = directory */
+} BootDirEntry;
+
+typedef struct {
+    BootDirEntry *items;
+    size_t count;
+    size_t capacity;
+} BootDirCache;
+
+static void boot_dir_cache_free(BootDirCache *cache)
+{
+    for (size_t i = 0; i < cache->count; ++i)
+        free(cache->items[i].name);
+    free(cache->items);
+    *cache = (BootDirCache){0};
+}
+
+static bool boot_dir_cache_load(const char *dir, BootDirCache *cache)
+{
+    *cache = (BootDirCache){0};
+    DIR *d = opendir(dir);
+    if (!d)
+        return false;
+    bool ok = true;
+    for (;;) {
+        errno = 0;
+        struct dirent *e = readdir(d);
+        if (!e) {
+            ok = !errno;
+            break;
+        }
+        if (strlen(e->d_name) >= HUB_NAME_SIZE)
+            continue;
+        if (cache->count == cache->capacity) {
+            size_t next = cache->capacity ? cache->capacity * 2 : 32;
+            BootDirEntry *p = realloc(cache->items, next * sizeof(*p));
+            if (!p) {
+                ok = false;
+                break;
+            }
+            cache->items = p;
+            cache->capacity = next;
+        }
+        char *copy = strdup(e->d_name);
+        if (!copy) {
+            ok = false;
+            break;
+        }
+        cache->items[cache->count++] = (BootDirEntry){.name = copy, .kind = -1};
+    }
+    closedir(d);
+    if (!ok)
+        boot_dir_cache_free(cache);
+    return ok;
+}
+
+static bool boot_dir_cache_probe(const char *dir, BootDirEntry *entry, char path[HUB_PATH_SIZE])
+{
+    if (!boot_path(path, dir, entry->name))
+        return false;
+    if (entry->kind < 0) {
+        struct stat st;
+        if (lstat(path, &st))
+            entry->kind = 0;
+        else if (S_ISREG(st.st_mode))
+            entry->kind = 1;
+        else if (S_ISDIR(st.st_mode))
+            entry->kind = 2;
+        else
+            entry->kind = 0;
+    }
+    return true;
+}
+
+static bool boot_dir_cache_match(BootDirCache *cache, char path[HUB_PATH_SIZE],
+                                 const char *dir, const char *name, bool directory)
+{
+    BootDirEntry *match = NULL;
+    for (size_t i = 0; i < cache->count; ++i) {
+        BootDirEntry *e = &cache->items[i];
+        if (!strcmp(e->name, name)) {
+            match = e;
+            break;
+        }
+        if (!match && !strcasecmp(e->name, name))
+            match = e;
+    }
+    if (!match || !boot_dir_cache_probe(dir, match, path))
+        return false;
+    return match->kind == (directory ? 2 : 1);
+}
+
+static bool configured_path_cached(BootDirCache *cache, const char *dir, char *code, char path[HUB_PATH_SIZE])
 {
     if (*code == '/' || *code == '\\' || strchr(code, ':'))
         return false;
     char current[HUB_PATH_SIZE];
     if ((size_t)snprintf(current, sizeof(current), "%s", dir) >= sizeof(current))
         return false;
+    bool at_root = true;
     char *state;
     for (char *p = strtok_r(code, "/\\", &state); p; ) {
         char *next = strtok_r(NULL, "/\\", &state);
         if (strcmp(p, ".")) {
-            if (!strcmp(p, "..") || (!next && !script_name(p, true)) ||
-                !boot_match(path, current, p, next != NULL))
+            if (!strcmp(p, "..") || (!next && !script_name(p, true)))
+                return false;
+            bool matched = (cache && at_root)
+                ? boot_dir_cache_match(cache, path, current, p, next != NULL)
+                : boot_match(path, current, p, next != NULL);
+            if (!matched)
                 return false;
             if (!next)
                 return true;
             strcpy(current, path);
+            at_root = false;
         }
         p = next;
     }
     return false;
 }
 
-static bool decoded_path(const char *dir, const char *code, char path[HUB_PATH_SIZE])
+static bool decoded_path_cached(BootDirCache *cache, const char *dir, const char *code, char path[HUB_PATH_SIZE])
 {
     char decoded[HUB_PATH_SIZE];
     if (strlen(code) >= sizeof(decoded))
         return false;
     strcpy(decoded, code);
-    if (configured_path(dir, decoded, path))
+    if (configured_path_cached(cache, dir, decoded, path))
         return true;
 #if defined(ALICEHUB_USE_UTFSJIS) || !defined(__SWITCH__)
     for (int gbk = 0; gbk <= 1; ++gbk) {
         bool valid = false;
 #ifdef ALICEHUB_USE_UTFSJIS
         char *converted = cjk2utf_strict_buf(code, strlen(code), gbk, decoded, sizeof(decoded), &valid);
-        bool found = valid && strcmp(code, converted) && configured_path(dir, converted, path);
+        bool found = valid && strcmp(code, converted) && configured_path_cached(cache, dir, converted, path);
         if (converted != decoded)
             free(converted);
 #else
@@ -235,7 +335,7 @@ static bool decoded_path(const char *dir, const char *code, char path[HUB_PATH_S
             *out = '\0';
             iconv_close(cvt);
         }
-        bool found = valid && strcmp(code, decoded) && configured_path(dir, decoded, path);
+        bool found = valid && strcmp(code, decoded) && configured_path_cached(cache, dir, decoded, path);
 #endif
         if (found)
             return true;
@@ -244,27 +344,45 @@ static bool decoded_path(const char *dir, const char *code, char path[HUB_PATH_S
     return false;
 }
 
-bool hub_system4_configured_script(const char *dir, const char *ini, char script[HUB_PATH_SIZE])
+static bool configured_script_cached(BootDirCache *cache, const char *dir, const char *ini,
+                                     char script[HUB_PATH_SIZE])
 {
     char path[HUB_PATH_SIZE];
     if (!boot_leaf(ini) || !config_name(ini) || !boot_path(path, dir, ini))
         return false;
     char *code = ini_value(path, "CodeName", false);
-    bool found = code && decoded_path(dir, code, script);
+    bool found = code && decoded_path_cached(cache, dir, code, script);
     free(code);
     return found;
 }
 
-static bool default_ini(const char *dir, char path[HUB_PATH_SIZE])
+bool hub_system4_configured_script(const char *dir, const char *ini, char script[HUB_PATH_SIZE])
+{
+    return configured_script_cached(NULL, dir, ini, script);
+}
+
+static bool default_ini_cached(BootDirCache *cache, const char *dir, char path[HUB_PATH_SIZE])
 {
     char unused[HUB_PATH_SIZE];
-    if ((boot_match(unused, dir, "CHS.TBL", false) && boot_match(path, dir, standard_ini[3], false)) ||
-        (boot_match(unused, dir, "haru_c.ain", false) && boot_match(path, dir, standard_ini[2], false)))
+    if ((boot_dir_cache_match(cache, unused, dir, "CHS.TBL", false) &&
+         boot_dir_cache_match(cache, path, dir, standard_ini[3], false)) ||
+        (boot_dir_cache_match(cache, unused, dir, "haru_c.ain", false) &&
+         boot_dir_cache_match(cache, path, dir, standard_ini[2], false)))
         return true;
     for (size_t i = 0; i < sizeof(standard_ini) / sizeof(*standard_ini); ++i)
-        if (boot_match(path, dir, standard_ini[i], false))
+        if (boot_dir_cache_match(cache, path, dir, standard_ini[i], false))
             return true;
     return false;
+}
+
+static bool default_ini(const char *dir, char path[HUB_PATH_SIZE])
+{
+    BootDirCache cache;
+    if (!boot_dir_cache_load(dir, &cache))
+        return false;
+    bool found = default_ini_cached(&cache, dir, path);
+    boot_dir_cache_free(&cache);
+    return found;
 }
 
 static bool ini_uses_dsr(const char *path)
@@ -292,35 +410,30 @@ static bool scan_boot(const char *dir, HubBootEntries *entries, char target[HUB_
     *entries = (HubBootEntries){0};
     *target = '\0';
     *uses_dsr = false;
-    DIR *d = opendir(dir);
-    if (!d)
+    BootDirCache cache;
+    if (!boot_dir_cache_load(dir, &cache))
         return false;
     char path[HUB_PATH_SIZE], preferred[HUB_PATH_SIZE];
-    bool standard = default_ini(dir, preferred);
+    bool standard = default_ini_cached(&cache, dir, preferred);
     bool isolated = standard && ini_uses_dsr(preferred);
     *uses_dsr = isolated;
     if (standard && strlen(dir) >= HUB_PATH_SIZE) {
-        closedir(d);
+        boot_dir_cache_free(&cache);
         return false;
     }
-    bool chs = boot_match(path, dir, "CHS.TBL", false);
+    bool chs = boot_dir_cache_match(&cache, path, dir, "CHS.TBL", false);
     size_t count = 0, capacity = 0;
     BootFile *files = NULL;
     bool ok = true;
-    for (;;) {
-        errno = 0;
-        struct dirent *e = readdir(d);
-        if (!e) {
-            ok = !errno;
-            break;
-        }
-        const char *name = e->d_name;
+    for (size_t i = 0; i < cache.count; ++i) {
+        BootDirEntry *e = &cache.items[i];
+        const char *name = e->name;
         if (!boot_leaf(name) || (!config_name(name) && !script_name(name, chs)) ||
-            !boot_path(path, dir, name) || !boot_regular(path))
+            !boot_dir_cache_probe(dir, e, path) || e->kind != 1)
             continue;
         char script[HUB_PATH_SIZE];
         bool ini = config_name(name);
-        if (ini && !hub_system4_configured_script(dir, name, script))
+        if (ini && !configured_script_cached(&cache, dir, name, script))
             continue;
         if (count == capacity) {
             size_t next = capacity ? capacity * 2 : 8;
@@ -334,7 +447,7 @@ static bool scan_boot(const char *dir, HubBootEntries *entries, char target[HUB_
         if (!file->name || (ini && !file->script)) { ok = false; break; }
         isolated |= ini && ini_uses_dsr(path);
     }
-    closedir(d);
+    boot_dir_cache_free(&cache);
     if (ok && count) {
         entries->names = calloc(count, sizeof(*entries->names));
         ok = entries->names != NULL;

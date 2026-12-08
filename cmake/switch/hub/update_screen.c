@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define RELEASE_URL "https://github.com/TomorrowX6/AliceHub/releases/tag/"
@@ -108,6 +109,26 @@ static size_t receive_json(char *bytes, size_t size, size_t count, void *context
     return length;
 }
 
+static uint64_t update_monotonic_ms(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return 0;
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000);
+}
+
+static void notify_download_progress(void)
+{
+    static atomic_uint_fast64_t last_notify_ms;
+    uint64_t now = update_monotonic_ms();
+    uint64_t prev = atomic_load_explicit(&last_notify_ms, memory_order_relaxed);
+    if (now >= prev + 100u &&
+        atomic_compare_exchange_strong_explicit(&last_notify_ms, &prev, now,
+                                                memory_order_acq_rel, memory_order_relaxed)) {
+        hub_notify_redraw();
+    }
+}
+
 static size_t write_download(char *bytes, size_t size, size_t count, void *context)
 {
     DownloadSink *sink = context;
@@ -121,6 +142,7 @@ static size_t write_download(char *bytes, size_t size, size_t count, void *conte
     hub_sha256_update(&sink->sha, bytes, length);
     sink->written += length;
     atomic_store(&progress_done, sink->written);
+    notify_download_progress();
     return length;
 }
 
@@ -132,8 +154,10 @@ static int transfer_progress(void *unused, curl_off_t dltotal, curl_off_t dlnow,
     (void)ulnow;
     if (dltotal > 0)
         atomic_store(&progress_total, (uint64_t)dltotal);
-    if (dlnow > 0)
+    if (dlnow > 0) {
         atomic_store(&progress_done, (uint64_t)dlnow);
+        notify_download_progress();
+    }
     return atomic_load(&worker_stop) ? 1 : 0;
 }
 
@@ -361,6 +385,7 @@ static bool install_linux_update(const HubUpdateRelease *rel)
         if (!urls[i][0] || atomic_load(&worker_stop))
             continue;
         atomic_store(&progress_phase, 0);
+        hub_notify_redraw();
         char sha_hex[65] = {0};
         uint64_t written = 0;
         if (!download_file(urls[i], tmp_path, rel->size, sha_hex, &written)) {
@@ -369,6 +394,7 @@ static bool install_linux_update(const HubUpdateRelease *rel)
         }
 
         atomic_store(&progress_phase, 1);
+        hub_notify_redraw();
         if (rel->size > 0 && written != rel->size) {
             unlink(tmp_path);
             last_err = support_tr("文件大小校验失败", "ファイルサイズ検証に失敗", "File size mismatch");
@@ -462,6 +488,7 @@ static bool install_switch_update(const HubUpdateRelease *rel)
         if (!urls[src_idx][0] || atomic_load(&worker_stop))
             continue;
         atomic_store(&progress_phase, 0);
+        hub_notify_redraw();
         char sha_hex[65] = {0};
         uint64_t written = 0;
         if (!download_file(urls[src_idx], zip_path, rel->size, sha_hex, &written)) {
@@ -470,6 +497,7 @@ static bool install_switch_update(const HubUpdateRelease *rel)
         }
 
         atomic_store(&progress_phase, 1);
+        hub_notify_redraw();
         for (int i = 0; i < 4; ++i) {
             extracted[i] = false;
             unlink(tmp_paths[i]);
@@ -636,6 +664,7 @@ static void *worker_main(void *arg)
                  support_tr("网络初始化失败", "ネットワーク初期化に失敗", "Network unavailable"));
     }
     atomic_store(&worker_done, true);
+    hub_notify_redraw();
     return NULL;
 }
 
@@ -697,6 +726,7 @@ void hub_poll_update_check(HubApp *app)
     UpdateJobKind finished_job = active_job;
     bool canceled = atomic_load(&worker_stop);
     hub_stop_update_check();
+    hub_notify_redraw();
 
     if (finished_job == JOB_CHECK_AUTO || finished_job == JOB_CHECK_MANUAL) {
         if (canceled) {

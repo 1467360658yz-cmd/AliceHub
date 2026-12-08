@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #ifdef ALICEHUB_LINUX
@@ -256,12 +257,263 @@ static void fill(SDL_Surface *panel, int x, int y, int w, int h, Uint32 rgb)
     SDL_FillRect(panel, &rect, SDL_MapRGBA(panel->format, rgb >> 16, rgb >> 8, rgb, 255));
 }
 
+enum { MENU_GLYPH_CACHE_SIZE = 256 };
+
+typedef struct {
+    unsigned char ch;
+    int size;
+    int advance_x;
+    int bitmap_left;
+    int bitmap_top;
+    unsigned width;
+    unsigned rows;
+    unsigned char *bitmap;
+    size_t cap;
+    bool valid;
+} MenuCachedGlyph;
+
+typedef struct {
+    FT_Library library;
+    FT_Face face;
+    char font_key[256];
+    int pixel_size;
+    SDL_Surface *panel;
+    MenuCachedGlyph *glyphs;
+#ifndef ALICEHUB_LINUX
+    bool shared_open;
+#endif
+    bool atexit_registered;
+} MenuRenderCache;
+
+static MenuRenderCache menu_cache;
+
+#ifdef SDL_MAJOR_VERSION
+static bool menu_session_active;
+static SDL_Renderer *cached_sdl_renderer;
+static SDL_Texture *cached_sdl_texture;
+static int cached_sdl_w;
+static int cached_sdl_h;
+static Uint32 cached_sdl_format;
+
+static void reset_sdl_texture(void)
+{
+    if (cached_sdl_texture) {
+        SDL_DestroyTexture(cached_sdl_texture);
+        cached_sdl_texture = NULL;
+    }
+    cached_sdl_renderer = NULL;
+    cached_sdl_w = 0;
+    cached_sdl_h = 0;
+    cached_sdl_format = 0;
+}
+#endif
+
+static void clear_menu_glyph_cache(void)
+{
+    if (!menu_cache.glyphs)
+        return;
+    for (size_t i = 0; i < MENU_GLYPH_CACHE_SIZE; ++i)
+        menu_cache.glyphs[i].valid = false;
+}
+
+static void cleanup_menu_cache(void)
+{
+#ifdef SDL_MAJOR_VERSION
+    cached_sdl_texture = NULL;
+    cached_sdl_renderer = NULL;
+    cached_sdl_w = 0;
+    cached_sdl_h = 0;
+    cached_sdl_format = 0;
+#endif
+    if (menu_cache.glyphs) {
+        for (size_t i = 0; i < MENU_GLYPH_CACHE_SIZE; ++i)
+            free(menu_cache.glyphs[i].bitmap);
+        free(menu_cache.glyphs);
+        menu_cache.glyphs = NULL;
+    }
+    if (menu_cache.panel) {
+        SDL_FreeSurface(menu_cache.panel);
+        menu_cache.panel = NULL;
+    }
+    if (menu_cache.face) {
+        FT_Done_Face(menu_cache.face);
+        menu_cache.face = NULL;
+    }
+    if (menu_cache.library) {
+        FT_Done_FreeType(menu_cache.library);
+        menu_cache.library = NULL;
+    }
+    menu_cache.font_key[0] = '\0';
+    menu_cache.pixel_size = 0;
+#ifndef ALICEHUB_LINUX
+    if (menu_cache.shared_open) {
+        plExit();
+        menu_cache.shared_open = false;
+    }
+#endif
+}
+
+static bool ensure_menu_font(const char *requested_font)
+{
+    const char *key = requested_font ? requested_font : "";
+    if (menu_cache.library && menu_cache.face && !strcmp(menu_cache.font_key, key))
+        return true;
+
+    if (!menu_cache.atexit_registered) {
+        atexit(cleanup_menu_cache);
+        menu_cache.atexit_registered = true;
+    }
+    if (menu_cache.face) {
+        FT_Done_Face(menu_cache.face);
+        menu_cache.face = NULL;
+    }
+    clear_menu_glyph_cache();
+    menu_cache.pixel_size = 0;
+    menu_cache.font_key[0] = '\0';
+
+    if (!menu_cache.library && FT_Init_FreeType(&menu_cache.library))
+        return false;
+
+    FT_Face face = NULL;
+#ifdef ALICEHUB_LINUX
+    char font_path[HUB_PATH_SIZE];
+    if (requested_font && hub_asset_path(font_path, requested_font))
+        FT_New_Face(menu_cache.library, font_path, 0, &face);
+    if (!face && hub_asset_path(font_path, "fonts/VL-Gothic-Regular.ttf"))
+        FT_New_Face(menu_cache.library, font_path, 0, &face);
+    if (!face && hub_asset_path(font_path, "fonts/MTLc3m.ttf"))
+        FT_New_Face(menu_cache.library, font_path, 0, &face);
+    if (!face) {
+        static const char *const fallbacks[] = {
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/NotoSansCJK-Regular.ttc",
+        };
+        for (size_t i = 0; !face && i < SDL_arraysize(fallbacks); ++i)
+            FT_New_Face(menu_cache.library, fallbacks[i], 0, &face);
+    }
+#else
+    if (requested_font)
+        FT_New_Face(menu_cache.library, requested_font, 0, &face);
+    if (!face && requested_font && !strncmp(requested_font, "romfs:/fonts/", 13)) {
+        char sd_font[256];
+        int n = snprintf(sd_font, sizeof(sd_font),
+                         "sdmc:/switch/alicehub/assets/fonts/%s", requested_font + 13);
+        if (n > 0 && (size_t)n < sizeof(sd_font))
+            FT_New_Face(menu_cache.library, sd_font, 0, &face);
+    }
+    if (!face) {
+        static const char *const fallbacks[] = {
+            "sdmc:/switch/alicehub/assets/fonts/VL-Gothic-Regular.ttf",
+            "sdmc:/switch/alicehub/assets/fonts/MTLc3m.ttf",
+            "sdmc:/switch/alicehub/assets/fonts/HanaMinA.ttf",
+            "romfs:/fonts/mincho.ttf",
+        };
+        for (size_t i = 0; !face && i < SDL_arraysize(fallbacks); ++i)
+            FT_New_Face(menu_cache.library, fallbacks[i], 0, &face);
+    }
+    if (!face) {
+        if (!menu_cache.shared_open && R_SUCCEEDED(plInitialize(PlServiceType_User)))
+            menu_cache.shared_open = true;
+        if (menu_cache.shared_open) {
+            for (int i = 0; !face && i < PlSharedFontType_Total; ++i) {
+                PlFontData font;
+                if (R_SUCCEEDED(plGetSharedFontByType(&font, i)))
+                    FT_New_Memory_Face(menu_cache.library, font.address, font.size, 0, &face);
+            }
+        }
+    }
+#endif
+    if (!face)
+        return false;
+    menu_cache.face = face;
+    snprintf(menu_cache.font_key, sizeof(menu_cache.font_key), "%s", key);
+    if (!menu_cache.glyphs)
+        menu_cache.glyphs = calloc(MENU_GLYPH_CACHE_SIZE, sizeof(*menu_cache.glyphs));
+    return true;
+}
+
+static const MenuCachedGlyph *menu_glyph_cached(FT_Face face, unsigned char ch, int size)
+{
+    if (!menu_cache.glyphs)
+        return NULL;
+    size_t idx = (((size_t)ch * 2654435761u) ^ ((size_t)size * 40503u)) & (MENU_GLYPH_CACHE_SIZE - 1);
+    MenuCachedGlyph *e = &menu_cache.glyphs[idx];
+    if (e->valid && e->ch == ch && e->size == size)
+        return e;
+    if (menu_cache.pixel_size != size) {
+        FT_Set_Pixel_Sizes(face, 0, (unsigned)size);
+        menu_cache.pixel_size = size;
+    }
+    if (FT_Load_Char(face, ch, FT_LOAD_RENDER))
+        return NULL;
+    FT_GlyphSlot glyph = face->glyph;
+    FT_Bitmap *bmp = &glyph->bitmap;
+    unsigned w = bmp->buffer && bmp->pitch >= 0 ? bmp->width : 0;
+    unsigned h = bmp->buffer && bmp->pitch >= 0 ? bmp->rows : 0;
+    size_t need = (size_t)w * (size_t)h;
+    if (need > e->cap) {
+        unsigned char *buf = realloc(e->bitmap, need);
+        if (!buf) {
+            e->valid = false;
+            return NULL;
+        }
+        e->bitmap = buf;
+        e->cap = need;
+    }
+    for (unsigned r = 0; r < h; ++r)
+        memcpy(e->bitmap + (size_t)r * w, bmp->buffer + (ptrdiff_t)r * bmp->pitch, w);
+    e->ch = ch;
+    e->size = size;
+    e->advance_x = glyph->advance.x >> 6;
+    e->bitmap_left = glyph->bitmap_left;
+    e->bitmap_top = glyph->bitmap_top;
+    e->width = w;
+    e->rows = h;
+    e->valid = true;
+    return e;
+}
+
 static void text(SDL_Surface *panel, FT_Face face, int x, int y, int limit, int size,
                  Uint32 rgb, const char *str)
 {
-    FT_Set_Pixel_Sizes(face, 0, size);
+    if (!str || !*str)
+        return;
     for (; *str && x < limit; ++str) {
-        if (FT_Load_Char(face, (unsigned char)*str, FT_LOAD_RENDER))
+        unsigned char ch = (unsigned char)*str;
+        const MenuCachedGlyph *cached = menu_glyph_cached(face, ch, size);
+        if (cached) {
+            for (unsigned j = 0; j < cached->rows; ++j) {
+                int py = y - cached->bitmap_top + (int)j;
+                if (py < 0 || py >= panel->h)
+                    continue;
+                Uint8 *pixels = (Uint8 *)panel->pixels + py * panel->pitch;
+                const unsigned char *row = cached->bitmap + (size_t)j * cached->width;
+                for (unsigned i = 0; i < cached->width; ++i) {
+                    int px = x + cached->bitmap_left + (int)i;
+                    if (px < 0 || px >= limit)
+                        continue;
+                    unsigned a = row[i];
+                    if (!a)
+                        continue;
+                    for (unsigned k = 0; k < 3; ++k) {
+                        Uint8 *p = &pixels[px * 4 + k];
+                        unsigned color = (rgb >> (16 - 8 * k)) & 255;
+                        *p = (*p * (255 - a) + color * a) / 255;
+                    }
+                }
+            }
+            x += cached->advance_x;
+            continue;
+        }
+        if (menu_cache.glyphs)
+            continue;
+        if (menu_cache.pixel_size != size) {
+            FT_Set_Pixel_Sizes(face, 0, (unsigned)size);
+            menu_cache.pixel_size = size;
+        }
+        if (FT_Load_Char(face, ch, FT_LOAD_RENDER))
             continue;
         FT_GlyphSlot glyph = face->glyph;
         FT_Bitmap *bmp = &glyph->bitmap;
@@ -275,6 +527,8 @@ static void text(SDL_Surface *panel, FT_Face face, int x, int y, int limit, int 
                 if (px < 0 || px >= limit)
                     continue;
                 unsigned a = bmp->buffer[(ptrdiff_t)j * bmp->pitch + i];
+                if (!a)
+                    continue;
                 for (unsigned k = 0; k < 3; ++k) {
                     Uint8 *p = &pixels[px * 4 + k];
                     unsigned color = (rgb >> (16 - 8 * k)) & 255;
@@ -360,9 +614,48 @@ static void draw(SDL_Surface *panel, FT_Face face, const MenuPage *page,
 
 bool switch_menu_present_sdl(SDL_Renderer *renderer, SDL_Surface *panel)
 {
-    SDL_Texture *texture = SDL_CreateTextureFromSurface(renderer, panel);
-    if (!texture)
+    if (!renderer || !panel)
         return false;
+    SDL_Texture *texture = NULL;
+    bool destroy_after = true;
+#ifdef SDL_MAJOR_VERSION
+    if (menu_session_active) {
+        Uint32 format = panel->format ? panel->format->format : SDL_PIXELFORMAT_RGBA32;
+        if (!cached_sdl_texture || cached_sdl_renderer != renderer ||
+            cached_sdl_w != panel->w || cached_sdl_h != panel->h || cached_sdl_format != format) {
+            reset_sdl_texture();
+            cached_sdl_texture = SDL_CreateTexture(renderer, format, SDL_TEXTUREACCESS_STREAMING,
+                                                   panel->w, panel->h);
+            if (!cached_sdl_texture)
+                return false;
+            cached_sdl_renderer = renderer;
+            cached_sdl_w = panel->w;
+            cached_sdl_h = panel->h;
+            cached_sdl_format = format;
+        }
+        if (SDL_UpdateTexture(cached_sdl_texture, NULL, panel->pixels, panel->pitch) != 0) {
+            reset_sdl_texture();
+            cached_sdl_texture = SDL_CreateTexture(renderer, format, SDL_TEXTUREACCESS_STREAMING,
+                                                   panel->w, panel->h);
+            if (!cached_sdl_texture ||
+                SDL_UpdateTexture(cached_sdl_texture, NULL, panel->pixels, panel->pitch) != 0) {
+                reset_sdl_texture();
+                return false;
+            }
+            cached_sdl_renderer = renderer;
+            cached_sdl_w = panel->w;
+            cached_sdl_h = panel->h;
+            cached_sdl_format = format;
+        }
+        texture = cached_sdl_texture;
+        destroy_after = false;
+    }
+#endif
+    if (!texture) {
+        texture = SDL_CreateTextureFromSurface(renderer, panel);
+        if (!texture)
+            return false;
+    }
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);
     int out_w = 0, out_h = 0;
@@ -386,7 +679,8 @@ bool switch_menu_present_sdl(SDL_Renderer *renderer, SDL_Surface *panel)
     bool ok = SDL_RenderCopy(renderer, texture, NULL, dst_ptr) == 0;
     if (ok)
         SDL_RenderPresent(renderer);
-    SDL_DestroyTexture(texture);
+    if (destroy_after)
+        SDL_DestroyTexture(texture);
     return ok;
 }
 
@@ -406,74 +700,18 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
     if (!pressed || switch_menu_lifecycle_pending())
         return false;
 
-    FT_Library library;
-    FT_Face face = NULL;
-#ifndef ALICEHUB_LINUX
-    bool shared_open = false;
-#endif
-    if (FT_Init_FreeType(&library))
+    if (!ensure_menu_font(menu->font))
         return false;
-#ifdef ALICEHUB_LINUX
-    char font_path[HUB_PATH_SIZE];
-    if (menu->font && hub_asset_path(font_path, menu->font))
-        FT_New_Face(library, font_path, 0, &face);
-    if (!face && hub_asset_path(font_path, "fonts/VL-Gothic-Regular.ttf"))
-        FT_New_Face(library, font_path, 0, &face);
-    if (!face && hub_asset_path(font_path, "fonts/MTLc3m.ttf"))
-        FT_New_Face(library, font_path, 0, &face);
-    if (!face) {
-        static const char *const fallbacks[] = {
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/truetype/NotoSansCJK-Regular.ttc",
-        };
-        for (size_t i = 0; !face && i < SDL_arraysize(fallbacks); ++i)
-            FT_New_Face(library, fallbacks[i], 0, &face);
-    }
-    if (!face) {
-        FT_Done_FreeType(library);
-        return false;
-    }
-#else
-    if (menu->font)
-        FT_New_Face(library, menu->font, 0, &face);
-    if (!face && menu->font && !strncmp(menu->font, "romfs:/fonts/", 13)) {
-        char sd_font[256];
-        int n = snprintf(sd_font, sizeof(sd_font),
-                         "sdmc:/switch/alicehub/assets/fonts/%s", menu->font + 13);
-        if (n > 0 && (size_t)n < sizeof(sd_font))
-            FT_New_Face(library, sd_font, 0, &face);
-    }
-    if (!face) {
-        static const char *const fallbacks[] = {
-            "sdmc:/switch/alicehub/assets/fonts/VL-Gothic-Regular.ttf",
-            "sdmc:/switch/alicehub/assets/fonts/MTLc3m.ttf",
-            "sdmc:/switch/alicehub/assets/fonts/HanaMinA.ttf",
-            "romfs:/fonts/mincho.ttf",
-        };
-        for (size_t i = 0; !face && i < SDL_arraysize(fallbacks); ++i)
-            FT_New_Face(library, fallbacks[i], 0, &face);
-    }
-    if (!face && R_SUCCEEDED(plInitialize(PlServiceType_User))) {
-        shared_open = true;
-        for (int i = 0; !face && i < PlSharedFontType_Total; ++i) {
-            PlFontData font;
-            if (R_SUCCEEDED(plGetSharedFontByType(&font, i)))
-                FT_New_Memory_Face(library, font.address, font.size, 0, &face);
-        }
-    }
-    if (!face) {
-        FT_Done_FreeType(library);
-        if (shared_open)
-            plExit();
-        return false;
-    }
-#endif
-    SDL_Surface *panel = SDL_CreateRGBSurfaceWithFormat(0, PANEL_W, PANEL_H, 32, SDL_PIXELFORMAT_RGBA32);
+    FT_Face face = menu_cache.face;
+    if (!menu_cache.panel)
+        menu_cache.panel = SDL_CreateRGBSurfaceWithFormat(0, PANEL_W, PANEL_H, 32, SDL_PIXELFORMAT_RGBA32);
+    SDL_Surface *panel = menu_cache.panel;
     bool shown = false;
     if (!panel)
         goto done;
+#ifdef SDL_MAJOR_VERSION
+    menu_session_active = true;
+#endif
 
     MenuPage page = {0};
     SwitchMenuRow rows[SWITCH_MENU_ROWS] = {0};
@@ -608,13 +846,10 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
         }
     }
     open_held = (input.keys & OPEN) != 0;
-    SDL_FreeSurface(panel);
 done:
-    FT_Done_Face(face);
-    FT_Done_FreeType(library);
-#ifndef ALICEHUB_LINUX
-    if (shared_open)
-        plExit();
+#ifdef SDL_MAJOR_VERSION
+    reset_sdl_texture();
+    menu_session_active = false;
 #endif
     if (shown)
         switch_controls_release_touch();

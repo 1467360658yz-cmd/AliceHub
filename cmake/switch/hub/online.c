@@ -158,6 +158,7 @@ static void *work(void *unused)
                  ? hub_tr("无法清理下载缓存", "ダウンロードキャッシュを削除できませんでした", "Could not remove the download cache")
                  : hub_tr("操作未能完成", "操作を完了できませんでした", "Operation could not finish"));
     atomic_store(&job.done, true);
+    hub_notify_redraw();
     return NULL;
 }
 

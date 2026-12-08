@@ -254,17 +254,24 @@ final class OnlineGameInstaller {
     }
 }
 
+final class OnlineGameDownloadProgress: ObservableObject {
+    @Published fileprivate(set) var progressText = ""
+    @Published fileprivate(set) var completed: Int64 = 0
+    @Published fileprivate(set) var total: Int64 = 0
+}
+
 final class OnlineGameDownloadModel: ObservableObject {
     private let transferToken = UUID()
+    let progress = OnlineGameDownloadProgress()
     @Published private(set) var running = false {
         didSet { HubTransferActivity.setActive(running, token: transferToken) }
     }
     @Published private(set) var activeID: String?
-    @Published private(set) var progressText = ""
-    @Published private(set) var completed: Int64 = 0
-    @Published private(set) var total: Int64 = 0
     @Published private(set) var succeeded = false
     @Published private(set) var failure: String?
+    var progressText: String { progress.progressText }
+    var completed: Int64 { progress.completed }
+    var total: Int64 { progress.total }
     private var installer: OnlineGameInstaller?
     private var paused: (game: OnlineGame, manifest: OnlineGameManifest)?
 
@@ -286,7 +293,7 @@ final class OnlineGameDownloadModel: ObservableObject {
         self.installer = installer
         paused = nil
         activeID = game.id; running = true; succeeded = false; failure = nil
-        completed = 0; total = manifest.totalBytes; progressText = hubText("正在准备下载…")
+        progress.completed = 0; progress.total = manifest.totalBytes; progress.progressText = hubText("正在准备下载…")
         let games = library.gamesDirectory
         let activity = BackgroundActivity(title: game.displayTitle(in: .current)) { installer.cancel() }
         DispatchQueue.global(qos: .userInitiated).async {
@@ -296,7 +303,9 @@ final class OnlineGameDownloadModel: ObservableObject {
                 installedURL = try installer.install(game, manifest: manifest, in: games) { message, completed, total in
                     activity.update(fraction: total > 0 ? Double(completed) / Double(total) : nil, detail: message)
                     DispatchQueue.main.async {
-                        self.progressText = message; self.completed = completed; self.total = total
+                        self.progress.progressText = message
+                        self.progress.completed = completed
+                        self.progress.total = total
                     }
                 }
             } catch { result = error }
@@ -313,7 +322,7 @@ final class OnlineGameDownloadModel: ObservableObject {
                 if let installedURL, message == nil {
                     library.setSelectedInstallation(installedURL.lastPathComponent, for: game.id)
                 }
-                library.refresh()
+                library.refreshAsync()
                 if autoResume {
                     self.paused = (game, manifest)
                     if BackgroundActivity.appActive && OnlineInstall.enabled { self.resumePaused(library: library) }

@@ -135,7 +135,7 @@ struct UncensoredPatchView: View {
         .onChange(of: installer.isRunning) { running in
             if !running {
                 refreshState()
-                library.refresh()
+                library.refreshAsync()
                 if installer.succeeded {
                     notice = hubText("无码补丁安装成功")
                 } else if let err = installer.failure {
@@ -149,7 +149,7 @@ struct UncensoredPatchView: View {
                 do {
                     try UncensoredPatchStore.uninstall(from: game.url)
                     refreshState()
-                    library.refresh()
+                    library.refreshAsync()
                     notice = hubText("已卸载无码补丁")
                 } catch {
                     alertError = error.localizedDescription

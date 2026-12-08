@@ -248,6 +248,9 @@ static void *worker(void *unused)
     }
     editor.unlock_backup = hub_save_has_set_backup(editor.dir, HUB_SAVE_UNLOCK_BACKUP);
     atomic_store(&editor.done, true);
+    HubProgress done_progress = {.id = SAVE_TASK, .permille = 1000, .state = HUB_PROGRESS_DONE};
+    snprintf(done_progress.title, sizeof(done_progress.title), "%s", job_title(editor.job));
+    hub_progress_publish(&done_progress);
     return NULL;
 }
 

@@ -129,6 +129,7 @@ static void *worker(void *unused)
              atomic_load(&screen.cancel) ? "Import canceled" : screen.error);
     hub_progress_publish(&progress);
     atomic_store(&screen.done, true);
+    hub_notify_redraw();
     return NULL;
 }
 

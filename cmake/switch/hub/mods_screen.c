@@ -143,6 +143,7 @@ static void *work(void *unused)
     if (socket) hub_socket_release();
     snprintf(screen.network_error, sizeof(screen.network_error), "%s", run.transfer.error);
     atomic_store(&screen.done, true);
+    hub_notify_redraw();
     return NULL;
 }
 

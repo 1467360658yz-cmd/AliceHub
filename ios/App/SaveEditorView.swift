@@ -6,11 +6,11 @@ struct SaveEditorView: View {
     @Environment(\.dismiss) private var dismiss
 
     /// The native save summary/writer only understand Rance X progress saves (`LocalSaveN.asd`).
-    static func isProgressSave(_ url: URL) -> Bool {
+    nonisolated static func isProgressSave(_ url: URL) -> Bool {
         url.lastPathComponent.range(of: #"^LocalSave\d+\.asd$"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
-    static func supports(_ gameDirectory: URL) -> Bool {
+    nonisolated static func supports(_ gameDirectory: URL) -> Bool {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: gameDirectory.path)) ?? []
         return names.contains { name in
             name.caseInsensitiveCompare("Rance10.ain") == .orderedSame || name.contains("ランス10") || name.contains("兰斯10")

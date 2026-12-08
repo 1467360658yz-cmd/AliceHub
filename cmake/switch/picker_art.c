@@ -378,35 +378,20 @@ static uint16_t *load_pe(FILE *file, size_t size, int width, int height)
     return NULL;
 }
 
-static uint16_t *local_icon(const char *directory, bool exe, int width, int height)
+static uint16_t *load_local_icon_file(const char *directory, const char *filename,
+                                      bool exe, int width, int height)
 {
-    DIR *dir = opendir(directory);
-    if (!dir)
-        return NULL;
     char path[768];
-    uint16_t *art = NULL;
-    unsigned visited = 0, attempts = 0;
-    struct dirent *e;
-    while (!art && visited++ < 4096 && attempts < 16 && (e = readdir(dir))) {
-        const char *ext = strrchr(e->d_name, '.');
-        if (!ext || strcasecmp(ext, exe ? ".exe" : ".ico") ||
-            (exe && (!strcasecmp(e->d_name, "OpenSaveFolder.exe") ||
-                     !strcasecmp(e->d_name, "ResetConfig.exe") ||
-                     !strcasecmp(e->d_name, "Uninstaller.exe"))))
-            continue;
-        if ((size_t)snprintf(path, sizeof(path), "%s/%s", directory, e->d_name) >= sizeof(path))
-            continue;
-        struct stat st;
-        if (stat(path, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 64 * 1024 * 1024)
-            continue;
-        ++attempts;
-        FILE *file = fopen(path, "rb");
-        if (file) {
-            art = (exe ? load_pe : load_ico)(file, st.st_size, width, height);
-            fclose(file);
-        }
-    }
-    closedir(dir);
+    if ((size_t)snprintf(path, sizeof(path), "%s/%s", directory, filename) >= sizeof(path))
+        return NULL;
+    struct stat st;
+    if (stat(path, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 64 * 1024 * 1024)
+        return NULL;
+    FILE *file = fopen(path, "rb");
+    if (!file)
+        return NULL;
+    uint16_t *art = (exe ? load_pe : load_ico)(file, (size_t)st.st_size, width, height);
+    fclose(file);
     return art;
 }
 
@@ -478,12 +463,13 @@ static void cache_online_icon(const char *source, const char *dest)
     free(bytes);
 }
 
-static uint16_t *online_icon(const char *directory, const char *id, int width, int height)
+static uint16_t *online_icon(const char *directory, const char *id, int width, int height,
+                             bool try_cache)
 {
     char source[HUB_PATH_SIZE], cache[768];
     bool cacheable = (size_t)snprintf(cache, sizeof(cache), "%s/" ONLINE_MARKER ".icon.jpg", directory)
                      < sizeof(cache);
-    uint16_t *art = cacheable ? picker_art_load(cache, width, height) : NULL;
+    uint16_t *art = (cacheable && try_cache) ? picker_art_load(cache, width, height) : NULL;
     if (art)
         return art;
     if (!catalog_path(id, source))
@@ -498,19 +484,101 @@ uint16_t *picker_art_cover(const char *directory, int width, int height)
 {
     static const char *const names[] = { "cover", "thumbnail", "folder", "poster", "banner", "icon" };
     static const char *const extensions[] = { "png", "jpg", "jpeg" };
+    enum { NAME_COUNT = 6, EXT_COUNT = 3, MAX_ICON_CANDIDATES = 16 };
     char path[768];
     if (width <= 0 || height <= 0 || width > 256 || height > 256)
         return NULL;
-    for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++) {
-        for (size_t j = 0; j < sizeof(extensions) / sizeof(*extensions); j++) {
-            if ((size_t)snprintf(path, sizeof(path), "%s/%s.%s", directory, names[i], extensions[j]) >= sizeof(path))
+
+    char cover_names[NAME_COUNT][EXT_COUNT][32];
+    bool cover_found[NAME_COUNT][EXT_COUNT];
+    memset(cover_found, 0, sizeof(cover_found));
+    bool has_online_marker = false;
+    bool has_online_icon_cache = false;
+    bool truncated = false;
+    char ico_names[MAX_ICON_CANDIDATES][256];
+    char exe_names[MAX_ICON_CANDIDATES][256];
+    size_t ico_count = 0, exe_count = 0;
+
+    DIR *dir = opendir(directory);
+    if (dir) {
+        unsigned visited = 0;
+        struct dirent *e = NULL;
+        while (visited < 4096 && (e = readdir(dir))) {
+            ++visited;
+            const char *n = e->d_name;
+            if (!strcmp(n, ONLINE_MARKER)) {
+                has_online_marker = true;
+                continue;
+            }
+            if (!strcmp(n, ONLINE_MARKER ".icon.jpg")) {
+                has_online_icon_cache = true;
+                continue;
+            }
+            const char *dot = strrchr(n, '.');
+            if (!dot)
+                continue;
+            size_t stem_len = (size_t)(dot - n);
+            const char *ext = dot + 1;
+            if (stem_len > 0 && stem_len < 16) {
+                for (size_t i = 0; i < NAME_COUNT; ++i) {
+#ifdef ALICEHUB_LINUX
+                    bool stem_ok = strlen(names[i]) == stem_len && !strncmp(n, names[i], stem_len);
+#else
+                    bool stem_ok = strlen(names[i]) == stem_len && !strncasecmp(n, names[i], stem_len);
+#endif
+                    if (!stem_ok)
+                        continue;
+                    for (size_t j = 0; j < EXT_COUNT; ++j) {
+#ifdef ALICEHUB_LINUX
+                        bool ext_ok = !strcmp(ext, extensions[j]);
+#else
+                        bool ext_ok = !strcasecmp(ext, extensions[j]);
+#endif
+                        if (ext_ok && !cover_found[i][j]) {
+                            size_t nlen = strlen(n);
+                            if (nlen < sizeof(cover_names[i][j])) {
+                                cover_found[i][j] = true;
+                                memcpy(cover_names[i][j], n, nlen + 1);
+                            }
+                        }
+                    }
+                }
+            }
+            if (!strcasecmp(dot, ".ico")) {
+                size_t nlen = strlen(n);
+                if (ico_count < MAX_ICON_CANDIDATES && nlen < sizeof(ico_names[0]))
+                    memcpy(ico_names[ico_count++], n, nlen + 1);
+            } else if (!strcasecmp(dot, ".exe")) {
+                size_t nlen = strlen(n);
+                if (strcasecmp(n, "OpenSaveFolder.exe") &&
+                    strcasecmp(n, "ResetConfig.exe") &&
+                    strcasecmp(n, "Uninstaller.exe") &&
+                    exe_count < MAX_ICON_CANDIDATES && nlen < sizeof(exe_names[0])) {
+                    memcpy(exe_names[exe_count++], n, nlen + 1);
+                }
+            }
+        }
+        truncated = (visited == 4096 && readdir(dir) != NULL);
+        closedir(dir);
+    }
+
+    for (size_t i = 0; i < NAME_COUNT; ++i) {
+        for (size_t j = 0; j < EXT_COUNT; ++j) {
+            if (!cover_found[i][j] && !truncated)
+                continue;
+            const char *fname = cover_found[i][j] ? cover_names[i][j] : NULL;
+            int n = fname
+                ? snprintf(path, sizeof(path), "%s/%s", directory, fname)
+                : snprintf(path, sizeof(path), "%s/%s.%s", directory, names[i], extensions[j]);
+            if (n < 0 || (size_t)n >= sizeof(path))
                 return NULL;
             uint16_t *art = picker_art_load(path, width, height);
             if (art)
                 return art;
         }
     }
-    if ((size_t)snprintf(path, sizeof(path), "%s/" ONLINE_MARKER, directory) < sizeof(path)) {
+    if ((has_online_marker || truncated) &&
+        (size_t)snprintf(path, sizeof(path), "%s/" ONLINE_MARKER, directory) < sizeof(path)) {
         struct stat st;
         if (!stat(path, &st) && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size < 128) {
             FILE *file = fopen(path, "rb");
@@ -519,7 +587,8 @@ uint16_t *picker_art_cover(const char *directory, int width, int height)
                 size_t n = fread(id, 1, sizeof(id) - 1, file);
                 fclose(file);
                 id[n] = 0;
-                uint16_t *art = online_icon(directory, id, width, height);
+                uint16_t *art = online_icon(directory, id, width, height,
+                                            has_online_icon_cache || truncated);
                 if (art)
                     return art;
             }
@@ -527,7 +596,9 @@ uint16_t *picker_art_cover(const char *directory, int width, int height)
     }
     const char *name = strrchr(directory, '/');
     uint16_t *art = picker_art_catalog(name ? name + 1 : directory, width, height);
-    if (!art)
-        art = local_icon(directory, false, width, height);
-    return art ? art : local_icon(directory, true, width, height);
+    for (size_t i = 0; !art && i < ico_count; ++i)
+        art = load_local_icon_file(directory, ico_names[i], false, width, height);
+    for (size_t i = 0; !art && i < exe_count; ++i)
+        art = load_local_icon_file(directory, exe_names[i], true, width, height);
+    return art;
 }

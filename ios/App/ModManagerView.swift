@@ -99,9 +99,9 @@ struct ModManagerView: View {
         .navigationViewStyle(.stack)
         .modifier(HubAppearanceModifier())
         .interactiveDismissDisabled(model.busy)
-        .task { if onlineInstall { await model.loadCatalog() }; library.refresh() }
-        .onChange(of: model.busy) { busy in if !busy { library.refresh() } }
-        .onDisappear { library.refresh() }
+        .task { if onlineInstall { await model.loadCatalog() }; library.refreshAsync() }
+        .onChange(of: model.busy) { busy in if !busy { library.refreshAsync() } }
+        .onDisappear { library.refreshAsync() }
         .confirmationDialog(localized(model.descriptor.isCnPatch ? "本地安装汉化补丁" : "本地安装 MOD"), isPresented: $localOptions, titleVisibility: .visible) {
             Button("从压缩包安装") { importing = ModImport(folder: false) }
             Button("从文件夹安装") { importing = ModImport(folder: true) }
@@ -116,7 +116,7 @@ struct ModManagerView: View {
         }
         .confirmationDialog("切换目录", isPresented: $switching, titleVisibility: .visible) {
             ForEach(library.games.filter { ModGameDescriptor.classifyDirectory($0.url) == model.descriptor }) { game in
-                Button(directorySwitchLabel(for: game)) { model.select(game.url); library.refresh() }
+                Button(directorySwitchLabel(for: game)) { model.select(game.url); library.refreshAsync() }
             }
             Button("取消", role: .cancel) {}
         }

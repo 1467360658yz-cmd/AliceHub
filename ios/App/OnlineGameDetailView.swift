@@ -39,15 +39,9 @@ struct OnlineGameDetailView: View {
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }.modifier(HubCard())
                 if selected && download.running {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Label("正在下载", systemImage: "arrow.down.circle").font(.headline)
-                        ProgressView(value: Double(download.completed), total: Double(max(1, download.total)))
-                        Text("\(ModCatalog.formatSize(download.completed)) / \(ModCatalog.formatSize(download.total))")
-                            .font(.subheadline.monospacedDigit())
-                        Text(download.progressText).font(.footnote).foregroundColor(HubTheme.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Button("取消下载", role: .destructive) { confirmCancel = true }
-                    }.modifier(HubCard())
+                    OnlineGameDownloadProgressCard(progress: download.progress) {
+                        confirmCancel = true
+                    }
                 }
                 if loading && onlineInstall && !(selected && download.running) {
                     HStack { ProgressView(); Text("正在获取游戏清单…") }.frame(maxWidth: .infinity).modifier(HubCard())
@@ -114,6 +108,23 @@ struct OnlineGameDetailView: View {
         defer { loading = false }
         do { manifest = try await OnlineGameManifest.fetch(from: game.baseURL) }
         catch { if !Task.isCancelled { failure = error.localizedDescription } }
+    }
+}
+
+private struct OnlineGameDownloadProgressCard: View {
+    @ObservedObject var progress: OnlineGameDownloadProgress
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("正在下载", systemImage: "arrow.down.circle").font(.headline)
+            ProgressView(value: Double(progress.completed), total: Double(max(1, progress.total)))
+            Text("\(ModCatalog.formatSize(progress.completed)) / \(ModCatalog.formatSize(progress.total))")
+                .font(.subheadline.monospacedDigit())
+            Text(progress.progressText).font(.footnote).foregroundColor(HubTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("取消下载", role: .destructive, action: onCancel)
+        }.modifier(HubCard())
     }
 }
 

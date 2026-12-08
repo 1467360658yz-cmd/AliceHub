@@ -2,6 +2,7 @@
 #define ALICEHUB_HUB_H
 
 #include "model.h"
+#include <stdint.h>
 
 typedef struct HubApp HubApp;
 typedef enum {
@@ -80,6 +81,12 @@ typedef struct {
 bool hub_progress_publish(const HubProgress *);
 size_t hub_progress_snapshot(HubProgress *, size_t capacity);
 void hub_progress_remove(const char *id);
+void hub_notify_redraw(void);
+uint64_t hub_redraw_generation(void);
+#ifdef ALICEHUB_LINUX
+void hub_progress_set_wakeup(uint32_t sdl_event_type);
+void hub_progress_clear_wakeup(void);
+#endif
 
 void hub_register_features(HubApp *);
 bool hub_https_ready(void);
