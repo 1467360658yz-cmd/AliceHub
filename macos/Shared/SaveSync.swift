@@ -759,16 +759,26 @@ enum SaveSyncFolder {
     }
 
     /// Last synced versions, kept per folder so picking a new folder starts fresh.
-    private static func state(game: String, support: URL?) -> URL {
+    private static func state(game: String, support: URL?, documents: URL? = nil, localDirectory: URL? = nil) -> URL {
         let id = UserDefaults.standard.string(forKey: folderIDKey) ?? "default"
+        let root = documents ?? MacPaths.root
+        let parts = MacPaths.saveComponents(for: localDirectory, name: game, root: root)
+        let key: String
+        if parts == ["Saves", game] {
+            key = game
+        } else {
+            let digest = SHA256.hash(data: Data(parts.joined(separator: "/").utf8))
+                .prefix(8).map { String(format: "%02x", $0) }.joined()
+            key = "\(game)--\(digest)"
+        }
         return (support ?? MacPaths.root.appendingPathComponent("Support"))
-            .appendingPathComponent("save_sync/\(id)/\(game).json")
+            .appendingPathComponent("save_sync/\(id)/\(key).json")
     }
 
     private static func make(game: String, folder: URL, documents: URL?, support: URL?, localDirectory: URL? = nil) -> SaveSync {
         let root = documents ?? MacPaths.root
         let manager = SaveManager(game: game, directoryURL: localDirectory, documents: root, support: support) { _, _ in }
-        return SaveSync(game: game, documents: root, folder: folder, state: state(game: game, support: support), localDirectory: localDirectory) { try manager.backup() }
+        return SaveSync(game: game, documents: root, folder: folder, state: state(game: game, support: support, documents: root, localDirectory: localDirectory), localDirectory: localDirectory) { try manager.backup() }
     }
 
     static var displayName: String? {
@@ -831,25 +841,27 @@ enum SaveSyncFolder {
         if synced == nil { try manager.clear() }
     }
 
-    static func conflictedPaths(game: String, support: URL? = nil) -> [String] {
+    static func conflictedPaths(game: String, documents: URL? = nil, support: URL? = nil, localDirectory: URL? = nil) -> [String] {
         guard isConfigured else { return [] }
-        let stateURL = state(game: game, support: support)
+        let stateURL = state(game: game, support: support, documents: documents, localDirectory: localDirectory)
         let dummy = URL(fileURLWithPath: "/")
-        return SaveSync(game: game, documents: dummy, folder: dummy, state: stateURL).conflictedPaths()
+        return SaveSync(game: game, documents: dummy, folder: dummy, state: stateURL, localDirectory: localDirectory).conflictedPaths()
     }
 
     static func clearConflictsAfterLocalReplace(game: String, paths: Set<String>? = nil,
-                                                documents: URL? = nil, support: URL? = nil) {
+                                                documents: URL? = nil, support: URL? = nil,
+                                                localDirectory: URL? = nil) {
         _ = try? withFolder { folder in
-            make(game: game, folder: folder, documents: documents, support: support)
+            make(game: game, folder: folder, documents: documents, support: support, localDirectory: localDirectory)
                 .clearConflictsAfterLocalReplace(paths: paths)
         }
     }
 
     static func resolveConflict(game: String, path: String, keepLocal: Bool,
-                                documents: URL? = nil, support: URL? = nil) throws {
+                                documents: URL? = nil, support: URL? = nil,
+                                localDirectory: URL? = nil) throws {
         let resolved: Void? = try withFolder { folder in
-            try make(game: game, folder: folder, documents: documents, support: support)
+            try make(game: game, folder: folder, documents: documents, support: support, localDirectory: localDirectory)
                 .resolveConflict(path: path, keepLocal: keepLocal)
         }
         if resolved == nil { throw SaveSync.Failure.folderUnavailable }
@@ -857,17 +869,11 @@ enum SaveSyncFolder {
 
     /// Uploads every game that has local saves.
     static func syncAll(documents: URL? = nil, support: URL? = nil) throws -> SaveSync.Summary? {
-        let files = FileManager.default
-        let saves = (documents ?? MacPaths.root).appendingPathComponent("Saves")
+        let root = documents ?? MacPaths.root
         return try withFolder { folder in
-            func names(_ url: URL) -> [String] {
-                ((try? files.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey])) ?? [])
-                    .filter { !$0.lastPathComponent.hasPrefix(".") && (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
-                    .map(\.lastPathComponent)
-            }
             var total = SaveSync.Summary()
-            for game in names(saves).sorted() {
-                let result = try make(game: game, folder: folder, documents: documents, support: support).sync(mode: .uploadOnly)
+            for location in MacPaths.allSaveLocations(root: root) {
+                let result = try make(game: location.syncName, folder: folder, documents: root, support: support, localDirectory: location.directory).sync(mode: .uploadOnly)
                 total.pushed += result.pushed
                 total.conflicts += result.conflicts
                 total.skipped += result.skipped
@@ -919,8 +925,8 @@ enum SaveSyncFolder {
     ) throws -> ArchiveSummary {
         let files = FileManager.default
         let root = documents ?? MacPaths.root
-        let saves = root.appendingPathComponent("Saves")
-        guard files.fileExists(atPath: saves.path) else { throw SaveSync.Failure.noSavesToExport }
+        let locations = MacPaths.allSaveLocations(root: root)
+        guard !locations.isEmpty else { throw SaveSync.Failure.noSavesToExport }
 
         let manifestData = try JSONEncoder().encode(AllSavesArchiveManifest(version: 1, kind: "all-saves"))
         let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]
@@ -958,7 +964,9 @@ enum SaveSyncFolder {
             }
         }
 
-        try visit(saves, [])
+        for location in locations {
+            try visit(location.directory, [location.syncName])
+        }
         guard !entries.isEmpty else { throw SaveSync.Failure.noSavesToExport }
 
         var archiveEntries = [SaveZip.Entry(name: allSavesManifestEntryName, data: manifestData, modified: Date())]
@@ -1074,7 +1082,7 @@ enum SaveSyncFolder {
                 written += 1
             }
             if !restoredPaths.isEmpty {
-                SaveSyncFolder.clearConflictsAfterLocalReplace(game: game, paths: restoredPaths, documents: root, support: support)
+                SaveSyncFolder.clearConflictsAfterLocalReplace(game: game, paths: restoredPaths, documents: root, support: support, localDirectory: gameDir)
             }
         }
         return ArchiveSummary(url: nil, fileCount: written, gameCount: grouped.count)

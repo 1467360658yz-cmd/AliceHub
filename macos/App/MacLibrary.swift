@@ -111,11 +111,16 @@ struct MacLaunchPlan {
 
     func saves(for item: MacGame) -> URL {
         let game = item.game
-        let legacyGames = root.appendingPathComponent("\(game.engine.executable)/games").standardizedFileURL
-        if game.url.deletingLastPathComponent().standardizedFileURL == legacyGames {
-            return root.appendingPathComponent("\(game.engine.executable)/saves").appendingPathComponent(library.saveDirectoryName(for: game))
-        }
-        return library.savesDirectory(for: game)
+        let bootEntry = library.bootEntry(for: game)
+        let saveName = library.saveDirectoryName(for: game, bootEntry: bootEntry)
+        return MacPaths.saves(game: game, name: saveName, bootEntry: bootEntry, root: root)
+    }
+
+    func saveSyncName(for item: MacGame) -> String {
+        let game = item.game
+        let bootEntry = library.bootEntry(for: game)
+        let saveName = library.saveDirectoryName(for: game, bootEntry: bootEntry)
+        return MacPaths.saveSyncName(game: game, name: saveName, bootEntry: bootEntry)
     }
 
     func reveal(_ url: URL, create: Bool = false) {
@@ -129,7 +134,7 @@ struct MacLaunchPlan {
         guard !library.importing && !library.launching else { return }
         let localSaves = saves(for: item)
         let savePath = localSaves.resolvingSymlinksInPath().path
-        let name = library.saveDirectoryName(for: item.game)
+        let name = saveSyncName(for: item)
         let syncSaveKey: String? = SaveSyncFolder.isConfigured ? name.lowercased() : nil
         guard !sessions.entries.contains(where: { entry in
             entry.id == item.id ||
@@ -186,7 +191,7 @@ struct MacLaunchPlan {
             child.currentDirectoryURL = plan.workingDirectory
             child.standardOutput = handle
             child.standardError = handle
-            let saveName = library.saveDirectoryName(for: item.game)
+            let saveName = saveSyncName(for: item)
             let syncSaveKey: String? = SaveSyncFolder.isConfigured ? saveName.lowercased() : nil
             try sessions.start(id: item.id, name: title, savePath: saves.resolvingSymlinksInPath().path, syncSaveKey: syncSaveKey, process: child, output: handle, visibilityDirectory: visibilityDirectory) { [weak self] child in
                     guard let self else { return }

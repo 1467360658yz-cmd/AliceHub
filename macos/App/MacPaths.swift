@@ -1,8 +1,28 @@
 import Foundation
 enum MacPaths {
+    struct SaveLocation {
+        let syncName: String
+        let directory: URL
+    }
+
+    private static let legacyEngines = ["system3", "xsystem35", "xsystem4"]
+
+    private static func canonical(_ url: URL) -> URL {
+        let fm = FileManager.default
+        var ancestor = url
+        var suffix: [String] = []
+        while !fm.fileExists(atPath: ancestor.path), ancestor.path != "/" {
+            suffix.append(ancestor.lastPathComponent)
+            ancestor.deleteLastPathComponent()
+        }
+        return suffix.reversed().reduce(ancestor.resolvingSymlinksInPath().standardizedFileURL) {
+            $0.appendingPathComponent($1)
+        }
+    }
+
     static func saveComponents(name: String, root: URL) -> [String] {
         if FileManager.default.fileExists(atPath: root.appendingPathComponent("Saves/" + name).path) { return ["Saves", name] }
-        for engine in ["system3", "xsystem35", "xsystem4"] {
+        for engine in legacyEngines {
             let parts = [engine, "saves", name]
             if FileManager.default.fileExists(atPath: root.appendingPathComponent(parts.joined(separator: "/")).path) { return parts }
         }
@@ -11,8 +31,8 @@ enum MacPaths {
 
     static func saveComponents(for localDirectory: URL?, name: String, root: URL) -> [String] {
         if let localDirectory {
-            let rootParts = root.standardizedFileURL.resolvingSymlinksInPath().pathComponents
-            let dirParts = localDirectory.standardizedFileURL.resolvingSymlinksInPath().pathComponents
+            let rootParts = canonical(root).pathComponents
+            let dirParts = canonical(localDirectory).pathComponents
             if dirParts.count > rootParts.count && dirParts.starts(with: rootParts) {
                 return Array(dirParts.dropFirst(rootParts.count))
             }
@@ -20,12 +40,97 @@ enum MacPaths {
         return saveComponents(name: name, root: root)
     }
 
-    static func saves(game: Game, name: String) -> URL {
-        let parent = game.url.deletingLastPathComponent()
-        if parent.lastPathComponent == "games" && ["system3", "xsystem35", "xsystem4"].contains(parent.deletingLastPathComponent().lastPathComponent) {
-            return parent.deletingLastPathComponent().appendingPathComponent("saves").appendingPathComponent(name)
+    static func saveSyncName(game: Game, name: String, bootEntry: String = "") -> String {
+        if game.engine == .system4,
+           let customHash = GameLibrary.legacySystem4CustomSaveHash(for: game.url, bootEntry: bootEntry) {
+            return "\(game.name)__\(customHash)"
         }
-        return root.appendingPathComponent("Saves").appendingPathComponent(name)
+        return name
+    }
+
+    static func saves(game: Game, name: String, bootEntry: String = "", root: URL? = nil) -> URL {
+        let baseRoot = root ?? self.root
+        let parent = game.url.deletingLastPathComponent()
+        if parent.lastPathComponent == "games" && legacyEngines.contains(parent.deletingLastPathComponent().lastPathComponent) {
+            let savesRoot = parent.deletingLastPathComponent().appendingPathComponent("saves")
+            if game.engine == .system4,
+               let customHash = GameLibrary.legacySystem4CustomSaveHash(for: game.url, bootEntry: bootEntry) {
+                return savesRoot
+                    .appendingPathComponent(".launch-entries")
+                    .appendingPathComponent(game.name)
+                    .appendingPathComponent(customHash)
+            }
+            return savesRoot.appendingPathComponent(name)
+        }
+        return baseRoot.appendingPathComponent("Saves").appendingPathComponent(name)
+    }
+
+    private static func isRealDirectory(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return false }
+        return values.isDirectory == true && values.isSymbolicLink != true
+    }
+
+    private static func hasNonHiddenFiles(in directory: URL) -> Bool {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+        guard let children = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys) else { return false }
+        for child in children {
+            let name = child.lastPathComponent
+            guard !name.hasPrefix("."), name != "__MACOSX" else { continue }
+            guard let values = try? child.resourceValues(forKeys: Set(keys)),
+                  values.isSymbolicLink != true else { continue }
+            if values.isDirectory == true {
+                if hasNonHiddenFiles(in: child) { return true }
+            } else {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Enumerates all populated local save directories across both modern `Saves/` and legacy
+    /// `<engine>/saves/` (including `xsystem4/saves/.launch-entries/<game>/<hash>`).
+    /// Duplicate save names resolve deterministically in favor of modern `Saves/` first, then
+    /// legacy engines in order; empty directories never shadow populated ones.
+    static func allSaveLocations(root: URL) -> [SaveLocation] {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+        var locations: [SaveLocation] = []
+        var claimed: Set<String> = []
+
+        func nonHiddenSubdirs(of base: URL) -> [URL] {
+            guard isRealDirectory(base),
+                  let items = try? fm.contentsOfDirectory(at: base, includingPropertiesForKeys: keys) else { return [] }
+            return items
+                .filter { !$0.lastPathComponent.hasPrefix(".") && $0.lastPathComponent != "__MACOSX" && isRealDirectory($0) }
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        }
+
+        func record(syncName: String, directory: URL) {
+            let key = syncName.lowercased()
+            guard !claimed.contains(key), hasNonHiddenFiles(in: directory) else { return }
+            claimed.insert(key)
+            locations.append(SaveLocation(syncName: syncName, directory: directory))
+        }
+
+        for dir in nonHiddenSubdirs(of: root.appendingPathComponent("Saves")) {
+            record(syncName: dir.lastPathComponent, directory: dir)
+        }
+        for engine in legacyEngines {
+            let savesRoot = root.appendingPathComponent(engine).appendingPathComponent("saves")
+            for dir in nonHiddenSubdirs(of: savesRoot) {
+                record(syncName: dir.lastPathComponent, directory: dir)
+            }
+            if engine == "xsystem4" {
+                let launchEntries = savesRoot.appendingPathComponent(".launch-entries")
+                for gameDir in nonHiddenSubdirs(of: launchEntries) {
+                    for hashDir in nonHiddenSubdirs(of: gameDir) {
+                        record(syncName: "\(gameDir.lastPathComponent)__\(hashDir.lastPathComponent)", directory: hashDir)
+                    }
+                }
+            }
+        }
+        return locations
     }
 
     static var root: URL { ProcessInfo.processInfo.environment["ALICEHUB_TEST_DATA_DIR"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("AliceHub") }

@@ -432,7 +432,7 @@ jobs:
           APP="build-macos-native.noindex/Build/Products/Release/AliceHub.app"
           codesign --verify --deep --strict "$APP"
           for binary in AliceHub system3 xsystem35 xsystem4; do
-            lipo -verify_arch arm64 "$APP/Contents/MacOS/$binary"
+            lipo "$APP/Contents/MacOS/$binary" -verify_arch arm64
             BAD_DEPS=$(otool -L "$APP/Contents/MacOS/$binary" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/System/Library/|/usr/lib/|@executable_path/|@loader_path/|@rpath/)' || true)
             if [ -n "$BAD_DEPS" ]; then
               echo "::error::Unexpected non-system dynamic library dependency in ${binary}:"

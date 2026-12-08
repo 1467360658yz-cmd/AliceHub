@@ -79,9 +79,9 @@ private enum GameDetailLoader {
         if let mod = InstalledModInfo.read(item.url) {
             let group = mod.kind != "cn_patch" && mod.group.caseInsensitiveCompare(mod.version) != .orderedSame
                 ? mod.group : ""
-            installationLabel = [item.name, group, mod.version].filter { !$0.isEmpty }.joined(separator: " · ")
+            installationLabel = [item.id, group, mod.version].filter { !$0.isEmpty }.joined(separator: " · ")
         } else {
-            installationLabel = item.name
+            installationLabel = item.id
         }
         return GameDetailInstanceSummary(hasMod: hasMod, statusBadge: statusBadge, installationLabel: installationLabel)
     }
@@ -113,7 +113,7 @@ private enum GameDetailLoader {
             library.suggestNextDirectoryName(basePrefix: id == "sengokurance" ? "SengokuRance" : "Rance10")
         }
         let saveDirName = library.saveDirectoryName(for: target, bootEntry: bootEntry)
-        let savesDir = library.savesDirectory(named: saveDirName)
+        let savesDir = MacPaths.saves(game: target, name: saveDirName, bootEntry: bootEntry, root: library.gamesDirectory.deletingLastPathComponent())
         return GameDetailDiskState(
             gameID: target.id,
             gameURL: target.url,
@@ -165,7 +165,10 @@ struct GameDetailView: View {
     @AppStorage(HubFavorites.idsStorageKey) private var favoriteIDsRaw = ""
 
     private var currentGame: Game {
-        library.games.first(where: { $0.id == game.id }) ?? game
+        let targetPath = game.url.standardizedFileURL.path
+        return library.games.first(where: { $0.url.standardizedFileURL.path == targetPath })
+            ?? library.games.first(where: { $0.id == game.id })
+            ?? game
     }
 
     private var activeDiskState: GameDetailDiskState? {
@@ -191,7 +194,7 @@ struct GameDetailView: View {
     }
 
     private enum Destination: Identifiable {
-        case saves(saveDirectoryName: String)
+        case saves(saveDirectoryName: String, savesDirectory: URL)
         case gamepad
         case touchGuide
         case mods(ModGameDescriptor)
@@ -201,7 +204,7 @@ struct GameDetailView: View {
 
         var id: String {
             switch self {
-            case .saves(let name): return "saves:\(name)"
+            case .saves(let name, let directory): return "saves:\(name):\(directory.path)"
             case .gamepad: return "gamepad"
             case .touchGuide: return "touchGuide"
             case .mods(let descriptor): return "mods:\(descriptor.id)"
@@ -321,7 +324,10 @@ struct GameDetailView: View {
                     }
                     Button {
                         guard let resolved = bootMatchedState else { return }
-                        destination = .saves(saveDirectoryName: resolved.saveDirectoryName)
+                        destination = .saves(
+                            saveDirectoryName: MacPaths.saveSyncName(game: active, name: resolved.saveDirectoryName, bootEntry: activeBootEntry),
+                            savesDirectory: resolved.savesDirectory
+                        )
                     } label: {
                         HubActionLabel(title: "存档管理", symbol: "externaldrive")
                     }
@@ -346,7 +352,7 @@ struct GameDetailView: View {
                         Divider()
                         Button {
                             guard let resolved = bootMatchedState else { return }
-                            destination = .editor(savesDirectory: MacPaths.saves(game: active, name: resolved.saveDirectoryName))
+                            destination = .editor(savesDirectory: resolved.savesDirectory)
                         } label: {
                             HubActionLabel(title: "修改存档", symbol: "slider.horizontal.3")
                         }
@@ -467,8 +473,8 @@ struct GameDetailView: View {
         }) { target in
             Group {
                 switch target {
-                case .saves(let saveDirectoryName):
-                    SaveManagerView(game: active, saveDirectoryName: saveDirectoryName)
+                case .saves(let saveDirectoryName, let savesDirectory):
+                    SaveManagerView(game: active, saveDirectoryName: saveDirectoryName, directoryURL: savesDirectory)
                 case .gamepad:
                     GamepadEditor(game: active.id, allowsPhysicalMapping: active.engine == .system4)
                 case .touchGuide:
@@ -556,7 +562,7 @@ struct GameDetailView: View {
     private func instanceLabel(_ item: Game) -> String {
         let badge = instanceStatusBadge(item)
         let displayBadge = badge == "原版" ? localized("原版") : badge
-        return "\(item.name) · \(displayBadge)"
+        return "\(item.id) · \(displayBadge)"
     }
 
     private func prepareCreateInstanceSheet() {
@@ -675,7 +681,7 @@ struct GameDetailView: View {
     }
 
     private func installationLabel(_ game: Game) -> String {
-        activeDiskState?.instanceSummaries[game.id]?.installationLabel ?? game.name
+        activeDiskState?.instanceSummaries[game.id]?.installationLabel ?? game.id
     }
 
     private func action(_ title: String, _ symbol: String, _ target: Destination) -> some View {

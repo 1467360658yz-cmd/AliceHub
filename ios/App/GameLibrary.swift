@@ -22,7 +22,16 @@ struct Game: Identifiable, Equatable {
     let hasLocalChineseMarkers: Bool
     let hasExplicitNonChineseEdition: Bool
     let hasInstalledCnPatch: Bool
-    var id: String { url.lastPathComponent }
+    var id: String {
+#if os(macOS)
+        let parent = url.deletingLastPathComponent()
+        let grandParent = parent.deletingLastPathComponent().lastPathComponent
+        if parent.lastPathComponent == "games" && ["system3", "xsystem35", "xsystem4"].contains(grandParent) {
+            return "\(grandParent)/games/\(url.lastPathComponent)"
+        }
+#endif
+        return url.lastPathComponent
+    }
     var name: String { url.lastPathComponent }
 
     init(url: URL) {
@@ -1623,7 +1632,7 @@ final class GameLibrary: ObservableObject {
                     self.refreshAsync()
                 }
                 self.error = message
-                let created = result == nil ? self.games.first(where: { $0.name == sanitized }) : nil
+                let created = result == nil ? self.games.first(where: { $0.id == sanitized }) : nil
                 completion?(created)
             }
         }
@@ -1808,11 +1817,112 @@ final class GameLibrary: ObservableObject {
         documents.appendingPathComponent("Saves").appendingPathComponent(name)
     }
 
+#if os(macOS)
+    private static func legacyIniSaveFolderValue(_ iniURL: URL) -> String? {
+        guard let values = try? iniURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              values.isRegularFile == true, values.isSymbolicLink != true,
+              (values.fileSize ?? 0) <= 256 * 1024,
+              let data = try? Data(contentsOf: iniURL) else { return nil }
+        let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
+        var result: String?
+        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            var line = String(rawLine)
+            if line.hasPrefix("\u{FEFF}") { line.removeFirst() }
+            line = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty || line.hasPrefix(";") || line.hasPrefix("#") || line.hasPrefix("//") {
+                continue
+            }
+            guard let eq = line.firstIndex(of: "=") else { continue }
+            let key = line[..<eq].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard key.caseInsensitiveCompare("SaveFolder") == .orderedSame else { continue }
+            var value = line[line.index(after: eq)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            if value.hasPrefix("\"") {
+                let rest = value.dropFirst()
+                if let close = rest.firstIndex(of: "\"") {
+                    value = String(rest[..<close])
+                } else {
+                    value = ""
+                }
+            } else {
+                for marker in [";", "#", "//"] {
+                    if let range = value.range(of: marker) {
+                        value = String(value[..<range.lowerBound])
+                    }
+                }
+                value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            result = value.isEmpty ? nil : value
+        }
+        return result
+    }
+
+    private static func legacyDefaultSystem4Ini(in gameURL: URL) -> URL? {
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey]
+        let regularFiles = ((try? FileManager.default.contentsOfDirectory(
+            at: gameURL, includingPropertiesForKeys: keys, options: .skipsHiddenFiles
+        )) ?? []).filter {
+            guard let values = try? $0.resourceValues(forKeys: Set(keys)) else { return false }
+            return values.isRegularFile == true && values.isSymbolicLink != true
+        }
+        func find(_ name: String) -> URL? {
+            regularFiles.first { $0.lastPathComponent == name }
+                ?? regularFiles.first { $0.lastPathComponent.caseInsensitiveCompare(name) == .orderedSame }
+        }
+        if find("CHS.TBL") != nil, let chs = find("AliceStart.CHS") {
+            return chs
+        }
+        if find("haru_c.ain") != nil, let haru = find("AliceStart2.ini") {
+            return haru
+        }
+        for name in ["System40.ini", "AliceStart.ini", "AliceStart2.ini", "AliceStart.CHS"] {
+            if let match = find(name) { return match }
+        }
+        return nil
+    }
+
+    /// Matches cmake/switch/hub/model.c hub_system4_save_key for legacy xsystem4/games/<name>
+    /// installations whose active INI configures a custom SaveFolder (neither SaveData nor SaveDataDSR).
+    static func legacySystem4CustomSaveHash(for gameURL: URL, bootEntry: String = "") -> String? {
+        let parent = gameURL.deletingLastPathComponent()
+        guard parent.lastPathComponent == "games",
+              parent.deletingLastPathComponent().lastPathComponent == "xsystem4" else { return nil }
+        let target = (try? launchInfo(gameURL, bootEntry: bootEntry))?.target ?? gameURL
+        let iniURL: URL?
+        if target.standardizedFileURL.path == gameURL.standardizedFileURL.path {
+            iniURL = legacyDefaultSystem4Ini(in: gameURL)
+        } else {
+            let leaf = target.lastPathComponent
+            let isConfig = leaf.caseInsensitiveCompare("AliceStart.CHS") == .orderedSame ||
+                (target.pathExtension.lowercased() == "ini" &&
+                 leaf.caseInsensitiveCompare("system3.ini") != .orderedSame &&
+                 leaf.caseInsensitiveCompare("system39.ini") != .orderedSame)
+            iniURL = isConfig ? target : nil
+        }
+        guard let iniURL,
+              let folder = legacyIniSaveFolderValue(iniURL),
+              folder.caseInsensitiveCompare("SaveData") != .orderedSame,
+              folder.caseInsensitiveCompare("SaveDataDSR") != .orderedSame else { return nil }
+        var hash: UInt64 = 14695981039346656037
+        for byte in folder.utf8 {
+            hash = (hash ^ UInt64(byte)) &* 1099511628211
+        }
+        return String(format: "%016llx", hash)
+    }
+#endif
+
     func savesDirectory(for game: Game) -> URL {
 #if os(macOS)
         let parent = game.url.deletingLastPathComponent()
         if parent.lastPathComponent == "games" && ["system3", "xsystem35", "xsystem4"].contains(parent.deletingLastPathComponent().lastPathComponent) {
-            return parent.deletingLastPathComponent().appendingPathComponent("saves").appendingPathComponent(saveDirectoryName(for: game))
+            let savesRoot = parent.deletingLastPathComponent().appendingPathComponent("saves")
+            if game.engine == .system4,
+               let customHash = Self.legacySystem4CustomSaveHash(for: game.url, bootEntry: bootEntry(for: game)) {
+                return savesRoot
+                    .appendingPathComponent(".launch-entries")
+                    .appendingPathComponent(game.name)
+                    .appendingPathComponent(customHash)
+            }
+            return savesRoot.appendingPathComponent(saveDirectoryName(for: game))
         }
 #endif
         return savesDirectory(named: saveDirectoryName(for: game))

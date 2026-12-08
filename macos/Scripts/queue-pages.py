@@ -71,7 +71,10 @@ def adapt_queue(name, s, block):
                     .opacity(bootMatchedState == nil ? 0.5 : 1)'''
   saves_new = '''                    Button {
                         guard let resolved = bootMatchedState else { return }
-                        destination = .saves(saveDirectoryName: resolved.saveDirectoryName)
+                        destination = .saves(
+                            saveDirectoryName: MacPaths.saveSyncName(game: active, name: resolved.saveDirectoryName, bootEntry: activeBootEntry),
+                            savesDirectory: resolved.savesDirectory
+                        )
                     } label: {
                         HubActionLabel(title: "存档管理", symbol: "externaldrive")
                     }
@@ -90,7 +93,7 @@ def adapt_queue(name, s, block):
                         .opacity(bootMatchedState == nil ? 0.5 : 1)'''
   editor_new = '''                        Button {
                             guard let resolved = bootMatchedState else { return }
-                            destination = .editor(savesDirectory: MacPaths.saves(game: active, name: resolved.saveDirectoryName))
+                            destination = .editor(savesDirectory: resolved.savesDirectory)
                         } label: {
                             HubActionLabel(title: "修改存档", symbol: "slider.horizontal.3")
                         }

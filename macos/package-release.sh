@@ -11,7 +11,7 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
 fi
 codesign --verify --deep --strict "$app"
 for binary in AliceHub system3 xsystem35 xsystem4; do
-  lipo -verify_arch arm64 "$app/Contents/MacOS/$binary"
+  lipo "$app/Contents/MacOS/$binary" -verify_arch arm64
   bad_deps=$(otool -L "$app/Contents/MacOS/$binary" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/System/Library/|/usr/lib/|@executable_path/|@loader_path/|@rpath/)' || true)
   if [[ -n "$bad_deps" ]]; then
     echo "Unexpected non-system dynamic library dependency in $binary:" >&2

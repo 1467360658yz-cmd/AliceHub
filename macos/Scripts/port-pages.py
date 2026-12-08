@@ -67,9 +67,113 @@ for name in names:
   s=must_replace(s, '    init(game: String, documents: URL, folder: URL,\n         state: URL? = nil, beforeLocalChange: @escaping () throws -> Void = {}) {', '    init(game: String, documents: URL, folder: URL,\n         state: URL? = nil, localDirectory: URL? = nil, beforeLocalChange: @escaping () throws -> Void = {}) {', label=name)
   s=must_replace(s, '        local = documents.appendingPathComponent("Saves").appendingPathComponent(game)', '        let parts = MacPaths.saveComponents(for: localDirectory, name: game, root: documents)\n        localParts = parts\n        local = localDirectory ?? documents.appendingPathComponent(parts.joined(separator: "/"))', label=name)
   s=must_replace(s, '["Saves", game]', 'localParts', label=name)
-  s=must_replace(s, '    private static func make(game: String, folder: URL, documents: URL?, support: URL?) -> SaveSync {\n        let root = documents ?? MacPaths.root\n        let manager = SaveManager(game: game, documents: root, support: support) { _, _ in }\n        return SaveSync(game: game, documents: root, folder: folder, state: state(game: game, support: support)) { try manager.backup() }\n    }', '    private static func make(game: String, folder: URL, documents: URL?, support: URL?, localDirectory: URL? = nil) -> SaveSync {\n        let root = documents ?? MacPaths.root\n        let manager = SaveManager(game: game, directoryURL: localDirectory, documents: root, support: support) { _, _ in }\n        return SaveSync(game: game, documents: root, folder: folder, state: state(game: game, support: support), localDirectory: localDirectory) { try manager.backup() }\n    }', label=name)
+  s=must_replace(s, '''    private static func state(game: String, support: URL?) -> URL {
+        let id = UserDefaults.standard.string(forKey: folderIDKey) ?? "default"
+        return (support ?? MacPaths.root.appendingPathComponent("Support"))
+            .appendingPathComponent("save_sync/\\(id)/\\(game).json")
+    }''', '''    private static func state(game: String, support: URL?, documents: URL? = nil, localDirectory: URL? = nil) -> URL {
+        let id = UserDefaults.standard.string(forKey: folderIDKey) ?? "default"
+        let root = documents ?? MacPaths.root
+        let parts = MacPaths.saveComponents(for: localDirectory, name: game, root: root)
+        let key: String
+        if parts == ["Saves", game] {
+            key = game
+        } else {
+            let digest = SHA256.hash(data: Data(parts.joined(separator: "/").utf8))
+                .prefix(8).map { String(format: "%02x", $0) }.joined()
+            key = "\\(game)--\\(digest)"
+        }
+        return (support ?? MacPaths.root.appendingPathComponent("Support"))
+            .appendingPathComponent("save_sync/\\(id)/\\(key).json")
+    }''', label=name)
+  s=must_replace(s, '    private static func make(game: String, folder: URL, documents: URL?, support: URL?) -> SaveSync {\n        let root = documents ?? MacPaths.root\n        let manager = SaveManager(game: game, documents: root, support: support) { _, _ in }\n        return SaveSync(game: game, documents: root, folder: folder, state: state(game: game, support: support)) { try manager.backup() }\n    }', '    private static func make(game: String, folder: URL, documents: URL?, support: URL?, localDirectory: URL? = nil) -> SaveSync {\n        let root = documents ?? MacPaths.root\n        let manager = SaveManager(game: game, directoryURL: localDirectory, documents: root, support: support) { _, _ in }\n        return SaveSync(game: game, documents: root, folder: folder, state: state(game: game, support: support, documents: root, localDirectory: localDirectory), localDirectory: localDirectory) { try manager.backup() }\n    }', label=name)
   s=must_replace(s, '    @discardableResult static func sync(game: String, mode: SaveSync.Mode = .twoWay,\n                                       documents: URL? = nil, support: URL? = nil,\n                                       isCancelled: () -> Bool = { false }) throws -> SaveSync.Summary? {\n        guard !isCancelled() else { return nil }\n        return try withFolder { folder in\n            try make(game: game, folder: folder, documents: documents, support: support).sync(mode: mode, isCancelled: isCancelled)\n        }\n    }', '    @discardableResult static func sync(game: String, mode: SaveSync.Mode = .twoWay,\n                                       documents: URL? = nil, support: URL? = nil,\n                                       localDirectory: URL? = nil,\n                                       isCancelled: () -> Bool = { false }) throws -> SaveSync.Summary? {\n        guard !isCancelled() else { return nil }\n        return try withFolder { folder in\n            try make(game: game, folder: folder, documents: documents, support: support, localDirectory: localDirectory).sync(mode: mode, isCancelled: isCancelled)\n        }\n    }', label=name)
   s=must_replace(s, 'make(game: manager.game, folder: folder, documents: documents, support: support)', 'make(game: manager.game, folder: folder, documents: documents, support: support, localDirectory: manager.directory)', label=name)
+  s=must_replace(s, '''    static func conflictedPaths(game: String, support: URL? = nil) -> [String] {
+        guard isConfigured else { return [] }
+        let stateURL = state(game: game, support: support)
+        let dummy = URL(fileURLWithPath: "/")
+        return SaveSync(game: game, documents: dummy, folder: dummy, state: stateURL).conflictedPaths()
+    }
+
+    static func clearConflictsAfterLocalReplace(game: String, paths: Set<String>? = nil,
+                                                documents: URL? = nil, support: URL? = nil) {
+        _ = try? withFolder { folder in
+            make(game: game, folder: folder, documents: documents, support: support)
+                .clearConflictsAfterLocalReplace(paths: paths)
+        }
+    }
+
+    static func resolveConflict(game: String, path: String, keepLocal: Bool,
+                                documents: URL? = nil, support: URL? = nil) throws {
+        let resolved: Void? = try withFolder { folder in
+            try make(game: game, folder: folder, documents: documents, support: support)
+                .resolveConflict(path: path, keepLocal: keepLocal)
+        }
+        if resolved == nil { throw SaveSync.Failure.folderUnavailable }
+    }''', '''    static func conflictedPaths(game: String, documents: URL? = nil, support: URL? = nil, localDirectory: URL? = nil) -> [String] {
+        guard isConfigured else { return [] }
+        let stateURL = state(game: game, support: support, documents: documents, localDirectory: localDirectory)
+        let dummy = URL(fileURLWithPath: "/")
+        return SaveSync(game: game, documents: dummy, folder: dummy, state: stateURL, localDirectory: localDirectory).conflictedPaths()
+    }
+
+    static func clearConflictsAfterLocalReplace(game: String, paths: Set<String>? = nil,
+                                                documents: URL? = nil, support: URL? = nil,
+                                                localDirectory: URL? = nil) {
+        _ = try? withFolder { folder in
+            make(game: game, folder: folder, documents: documents, support: support, localDirectory: localDirectory)
+                .clearConflictsAfterLocalReplace(paths: paths)
+        }
+    }
+
+    static func resolveConflict(game: String, path: String, keepLocal: Bool,
+                                documents: URL? = nil, support: URL? = nil,
+                                localDirectory: URL? = nil) throws {
+        let resolved: Void? = try withFolder { folder in
+            try make(game: game, folder: folder, documents: documents, support: support, localDirectory: localDirectory)
+                .resolveConflict(path: path, keepLocal: keepLocal)
+        }
+        if resolved == nil { throw SaveSync.Failure.folderUnavailable }
+    }''', label=name)
+  s=must_replace(s, '''    static func syncAll(documents: URL? = nil, support: URL? = nil) throws -> SaveSync.Summary? {
+        let files = FileManager.default
+        let saves = (documents ?? MacPaths.root).appendingPathComponent("Saves")
+        return try withFolder { folder in
+            func names(_ url: URL) -> [String] {
+                ((try? files.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey])) ?? [])
+                    .filter { !$0.lastPathComponent.hasPrefix(".") && (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+                    .map(\\.lastPathComponent)
+            }
+            var total = SaveSync.Summary()
+            for game in names(saves).sorted() {
+                let result = try make(game: game, folder: folder, documents: documents, support: support).sync(mode: .uploadOnly)
+                total.pushed += result.pushed
+                total.conflicts += result.conflicts
+                total.skipped += result.skipped
+            }
+            return total
+        }
+    }''', '''    static func syncAll(documents: URL? = nil, support: URL? = nil) throws -> SaveSync.Summary? {
+        let root = documents ?? MacPaths.root
+        return try withFolder { folder in
+            var total = SaveSync.Summary()
+            for location in MacPaths.allSaveLocations(root: root) {
+                let result = try make(game: location.syncName, folder: folder, documents: root, support: support, localDirectory: location.directory).sync(mode: .uploadOnly)
+                total.pushed += result.pushed
+                total.conflicts += result.conflicts
+                total.skipped += result.skipped
+            }
+            return total
+        }
+    }''', label=name)
+  s=must_replace(s, '''        let saves = root.appendingPathComponent("Saves")
+        guard files.fileExists(atPath: saves.path) else { throw SaveSync.Failure.noSavesToExport }''', '''        let locations = MacPaths.allSaveLocations(root: root)
+        guard !locations.isEmpty else { throw SaveSync.Failure.noSavesToExport }''', label=name)
+  s=must_replace(s, '        try visit(saves, [])', '''        for location in locations {
+            try visit(location.directory, [location.syncName])
+        }''', label=name)
+  s=must_replace(s, 'SaveSyncFolder.clearConflictsAfterLocalReplace(game: game, paths: restoredPaths, documents: root, support: support)', 'SaveSyncFolder.clearConflictsAfterLocalReplace(game: game, paths: restoredPaths, documents: root, support: support, localDirectory: gameDir)', label=name)
  if name=='GamepadEditor':
   s=block(s, 'Section(header: Text(padText("Virtual Gamepad")))', 'Section { Text("macOS 使用滑鼠、鍵盤與實體手柄；手柄設定在下次啟動 System 4 遊戲時套用。其他引擎可使用遊戲內控制選單。") }')
  if name=='HubSettingsView':
@@ -94,8 +198,22 @@ for name in names:
     let selected: (URL?) -> Void
     var body: some View { MacFilePanel(folder: folder) { selected($0.first) } }
 }''')
+ if name=='GameDetailView':
+  s=must_replace(s, '            installationLabel = [item.name, group, mod.version].filter { !$0.isEmpty }.joined(separator: " · ")\n        } else {\n            installationLabel = item.name', '            installationLabel = [item.id, group, mod.version].filter { !$0.isEmpty }.joined(separator: " · ")\n        } else {\n            installationLabel = item.id', label=name)
+  s=must_replace(s, '        let savesDir = library.savesDirectory(named: saveDirName)', '        let savesDir = MacPaths.saves(game: target, name: saveDirName, bootEntry: bootEntry, root: library.gamesDirectory.deletingLastPathComponent())', label=name)
+  s=must_replace(s, '    private var currentGame: Game {\n        library.games.first(where: { $0.id == game.id }) ?? game\n    }', '    private var currentGame: Game {\n        let targetPath = game.url.standardizedFileURL.path\n        return library.games.first(where: { $0.url.standardizedFileURL.path == targetPath })\n            ?? library.games.first(where: { $0.id == game.id })\n            ?? game\n    }', label=name)
+  s=must_replace(s, '        case saves(saveDirectoryName: String)', '        case saves(saveDirectoryName: String, savesDirectory: URL)', label=name)
+  s=must_replace(s, '            case .saves(let name): return "saves:\\(name)"', '            case .saves(let name, let directory): return "saves:\\(name):\\(directory.path)"', label=name)
+  s=must_replace(s, '                case .saves(let saveDirectoryName):\n                    SaveManagerView(game: active, saveDirectoryName: saveDirectoryName)', '                case .saves(let saveDirectoryName, let savesDirectory):\n                    SaveManagerView(game: active, saveDirectoryName: saveDirectoryName, directoryURL: savesDirectory)', label=name)
+  s=must_replace(s, 'return "\\(item.name) · \\(displayBadge)"', 'return "\\(item.id) · \\(displayBadge)"', label=name)
+  s=must_replace(s, 'activeDiskState?.instanceSummaries[game.id]?.installationLabel ?? game.name', 'activeDiskState?.instanceSummaries[game.id]?.installationLabel ?? game.id', label=name)
  if name=='SaveManagerView':
-  s=must_replace(s, 'return SaveManager(\n            game: saveDirectoryName,','return SaveManager(\n            game: saveDirectoryName, directoryURL: MacPaths.saves(game: game, name: saveDirectoryName), documents: MacPaths.root,', label=name)
+  s=must_replace(s, '    let saveDirectoryName: String', '    let saveDirectoryName: String\n    var directoryURL: URL? = nil', label=name)
+  s=must_replace(s, 'return SaveManager(\n            game: saveDirectoryName,','return SaveManager(\n            game: saveDirectoryName, directoryURL: directoryURL ?? MacPaths.saves(game: game, name: saveDirectoryName, bootEntry: resolvedBootEntry), documents: MacPaths.root,', label=name)
+  s=must_replace(s, 'try SaveSyncFolder.resolveConflict(game: saveDirectoryName, path: path, keepLocal: true)', 'try SaveSyncFolder.resolveConflict(game: saveDirectoryName, path: path, keepLocal: true, localDirectory: manager.directory)', label=name)
+  s=must_replace(s, 'try SaveSyncFolder.resolveConflict(game: saveDirectoryName, path: path, keepLocal: false)', 'try SaveSyncFolder.resolveConflict(game: saveDirectoryName, path: path, keepLocal: false, localDirectory: manager.directory)', label=name)
+  s=must_replace(s, 'SaveSyncFolder.clearConflictsAfterLocalReplace(game: saveDirectoryName)', 'SaveSyncFolder.clearConflictsAfterLocalReplace(game: saveDirectoryName, localDirectory: manager.directory)', label=name)
+  s=must_replace(s, 'conflicts = SaveSyncFolder.conflictedPaths(game: saveDirectoryName)', 'conflicts = SaveSyncFolder.conflictedPaths(game: saveDirectoryName, localDirectory: manager.directory)', label=name)
   s=block(s,'private struct SaveDocumentPicker:', '''private struct SaveDocumentPicker: View {
     let request: SavePickerRequest
     let selected: ([URL]) -> Void

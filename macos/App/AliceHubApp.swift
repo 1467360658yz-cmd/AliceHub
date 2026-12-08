@@ -59,17 +59,41 @@ import AppKit
         Settings { HubSettingsView(games: model.library.gamesDirectory).environment(\.locale, (HubLanguage(rawValue: language) ?? .system).locale).frame(width: 720, height: 700) }
     }
 }
-final class MacAppDelegate: NSObject, NSApplicationDelegate {
+@MainActor final class MacAppDelegate: NSObject, NSApplicationDelegate {
     weak var model: MacLibrary?
+    private var terminating = false
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { MacPrivacyMode.shared.restore(); return true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if HubTransferActivity.isActive || DownloadQueue.shared.records.contains(where: { $0.state == .running || $0.state == .stopping }) || model?.library.importing == true {
+        if terminating { return .terminateLater }
+        if HubTransferActivity.isActive || DownloadQueue.shared.records.contains(where: { $0.state == .running || $0.state == .stopping }) || model?.library.importing == true || model?.library.launching == true {
             let alert = NSAlert(); alert.messageText = "檔案傳輸仍在進行"; alert.informativeText = "請在下載隊列暫停任務，或等下載／匯入完成後再結束。縮小或關閉視窗可繼續背景下載。"; alert.runModal(); return .terminateCancel
         }
-        if model?.runningID != nil {
-            let alert = NSAlert(); alert.messageText = "結束所有遊戲並離開？"; alert.addButton(withTitle: "取消"); alert.addButton(withTitle: "結束")
-            if alert.runModal() != .alertSecondButtonReturn { return .terminateCancel }; model?.stop()
+        guard let model, model.runningID != nil else { return .terminateNow }
+        let alert = NSAlert(); alert.messageText = "結束所有遊戲並離開？"; alert.addButton(withTitle: "取消"); alert.addButton(withTitle: "結束")
+        if alert.runModal() != .alertSecondButtonReturn { return .terminateCancel }
+        terminating = true
+        model.stop()
+        waitForShutdownAndUploads(model: model, application: sender, deadline: Date().addingTimeInterval(5))
+        return .terminateLater
+    }
+
+    private func waitForShutdownAndUploads(model: MacLibrary, application: NSApplication, deadline: Date) {
+        if !model.sessions.entries.isEmpty && Date() < deadline {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                Task { @MainActor in
+                    self?.waitForShutdownAndUploads(model: model, application: application, deadline: deadline)
+                }
+            }
+            return
         }
-        return .terminateNow
+        // Every exited session has already enqueued its post-game upload onto SaveSyncFolder's
+        // serial queue inside terminationHandler's main-queue callback, so this barrier completes
+        // only after all queued uploads finish.
+        SaveSyncFolder.enqueue {
+            DispatchQueue.main.async {
+                application.reply(toApplicationShouldTerminate: true)
+            }
+        }
     }
 }
