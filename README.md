@@ -37,6 +37,18 @@
 - **F-Droid 源 SHA-256 指纹**：`48620D9F64F02B26196550D138B7014D24B3C22C2C2DC168F0838ACC454ACDFA`
 - **Switch HBAS**：将 [`repos.json`](https://store.000.moe/hbas/repos.json) 放至 SD 卡 `/switch/appstore/.get/repos.json`，或在现有配置中加入上述仓库地址。
 
+## macOS 实验版（Apple Silicon）
+
+macOS 原生移植正在 [PR #247](https://github.com/TomorrowX6/AliceHub/pull/247) 中审查，**尚非上游正式支持平台**。需要 Apple Silicon（arm64）与 macOS 13 或更新版本；不支持 Intel。
+
+- **下载**：[贡献者预发布页面](https://github.com/GhotsFDS/AliceHub/releases/tag/macos-experimental-0.6.4-r1)，提供 `AliceHub-macOS-arm64.zip`、对应源码包及 SHA-256 校验文件。该链接属于贡献者 fork，并非作者官方 Release。
+- **安装**：解压后将 `AliceHub.app` 放入 `/Applications`。升级时先保存并退出所有游戏、退出 AliceHub，再替换同名应用；不要同时保留多个版本运行。
+- **数据**：游戏、存档、下载缓存及日志默认保存在 `~/Library/Application Support/AliceHub`，替换 `.app` 不会替换该目录。升级前建议备份存档。
+- **功能**：原生 SwiftUI/AppKit 界面、下载队列及进度、多游戏管理、MOD/补丁/存档页面和中文支持。隐藏/暂停/恢复仍为实验性。
+- **签名状态**：本预览包仅 ad-hoc 签名，未经 Apple Developer ID 签名和公证，不保证能像正式公证应用一样直接打开。无法打开时可按下方文档从源码构建；不需要关闭系统安全保护。
+
+完整的构建、打包、安装、更新、发布与回滚流程见 [macOS 部署说明](macos/DEPLOYMENT.zh-CN.md)，技术说明见 [macos/README.md](macos/README.md)。
+
 ## 核心特性
 
 - **三引擎原生支持**：内置 `system3-sdl2`（早期 System 1–3）、`xsystem35`（System 3.5–3.9）与 `xsystem4`（System 4.x），根据游戏目录自动识别引擎。
@@ -55,7 +67,7 @@
 > 各端**在线下载**功能默认关闭，可在设置中阅读并同意使用条款后开启。
 
 <details>
-<summary><strong>从源码构建（Android / iOS / Nintendo Switch / Linux）</strong></summary>
+<summary><strong>从源码构建（Android / iOS / Nintendo Switch / Linux / macOS 实验版）</strong></summary>
 
 ### Android APK
 
@@ -78,6 +90,19 @@ brew install cmake ninja autoconf automake libtool bison flex pkgconf xcodegen
 ios/build-app.sh ipa  # ios/build/AliceHub.ipa（未签名）
 ios/build-app.sh sim  # arm64 模拟器应用
 ```
+
+### macOS App（实验版）
+
+在 Apple Silicon Mac 上安装 Xcode、命令行工具和 Python 3 后执行：
+
+```bash
+bash macos/build.sh --rebuild-engines
+# 输出：build-macos-native.noindex/Build/Products/Release/AliceHub.app
+bash macos/package-release.sh
+# 输出：build-macos-release/ 下的应用 ZIP、源码 ZIP 和校验文件
+```
+
+详细条件与验证步骤见 [macOS 部署说明](macos/DEPLOYMENT.zh-CN.md)。
 
 ### Nintendo Switch NRO
 

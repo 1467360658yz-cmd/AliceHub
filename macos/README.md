@@ -2,6 +2,10 @@
 
 Apple Silicon macOS 13+ launcher using SwiftUI/AppKit and bundled native system3, xsystem35 and xsystem4 engines. The UI and data models are adapted from `ios/App`; upstream licenses and notices remain applicable.
 
+[中文安装、构建、打包和发布流程](DEPLOYMENT.zh-CN.md) · [Contributor preview release](https://github.com/GhotsFDS/AliceHub/releases/tag/macos-experimental-0.6.4-r1)
+
+The preview is hosted in the contributor fork, not an official upstream release.
+
 ## Build from source
 
 Requirements: Xcode with the macOS SDK and command-line tools selected, Python 3 with venv/pip, network access for the pinned CMake dependencies. Intel, distribution signing and notarization are not implemented.

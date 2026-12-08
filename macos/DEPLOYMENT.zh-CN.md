@@ -1,0 +1,93 @@
+# macOS 实验版：安装、构建与发布
+
+本移植面向 Apple Silicon（arm64）和 macOS 13+，尚在上游 PR #247 审查中。Intel 不受支持。贡献者预发布包位于：
+
+https://github.com/GhotsFDS/AliceHub/releases/tag/macos-experimental-0.6.4-r1
+
+此页面属于贡献者 fork，不是 TomorrowX6 的官方版本。应用不包含游戏本体；包内包含启动器所需的上游图标、字体、许可和配套资源。
+
+## 下载与安装
+
+1. 下载 `AliceHub-macOS-arm64.zip`、`BUILD-INFO.txt` 和 `SHA256SUMS.txt`。源码包为 `AliceHub-macOS-source.zip`。
+2. 在下载目录执行 `shasum -a 256 AliceHub-macOS-arm64.zip`，与校验文件中同名条目比较。若四个文件均已下载，可运行 `shasum -a 256 -c SHA256SUMS.txt`。
+3. 解压 ZIP，把 `AliceHub.app` 放入 `/Applications`，启动后导入自己有权使用的游戏。
+4. 应用仅使用 ad-hoc 签名，未经 Developer ID 签名和 Apple 公证。签名完整性检查通过不等于 Gatekeeper 会信任下载包；若系统不允许打开，可使用下面的源码构建方式。不要关闭 Gatekeeper 或 SIP。
+
+## 更新、数据与回滚
+
+更新前先保存并关闭所有游戏，再完全退出 AliceHub。替换 `/Applications/AliceHub.app` 即可，保持同一个应用名称和 Bundle ID，不要同时运行多个版本。
+
+用户资源默认位于 `~/Library/Application Support/AliceHub`：游戏、存档、下载缓存和日志不会随着 `.app` 替换而删除。升级前应备份该目录，尤其是存档。外部导入目录也应单独备份。
+
+从源码目录可以使用安装脚本：
+
+```bash
+bash macos/install.sh /path/to/AliceHub.app
+```
+
+脚本验证 Bundle ID 和签名、检查主应用是否运行，将旧应用备份至数据目录的 `BuildBackups`，再替换标准安装位置。它不是自动在线更新服务，也不代替用户先关闭游戏。写入 `/Applications` 需要当前用户有相应权限。
+
+回滚时关闭所有游戏与应用，用保留的旧 `.app` 替换当前应用。此操作只回滚程序，不自动回滚数据格式；必要时使用升级前的数据备份。不要删除原始数据来解决启动问题。
+
+## 从源码构建
+
+需要 Apple Silicon Mac、完整 Xcode/macOS SDK、已选中的 Xcode 命令行工具、Python 3（含 venv/pip）及网络。先在 Xcode 中完成其首次启动配置。可用 `xcode-select -p` 和 `xcodebuild -version` 检查环境。
+
+```bash
+git clone https://github.com/GhotsFDS/AliceHub.git
+cd AliceHub
+git switch contrib/macos-native
+# 重现预发布时应改为 checkout BUILD-INFO.txt 中的准确提交。
+bash macos/build.sh --rebuild-engines
+```
+
+脚本会创建本地 Python 工具环境，构建依赖及三个引擎，再运行 Xcode Release 构建。首次运行需要下载依赖，耗时取决于网络和机器。引擎依赖由 `cmake/macos/deps/CMakeLists.txt` 等文件定义；Python 构建工具当前未全部锁定版本，因此不承诺逐字节可重现。
+
+输出：`build-macos-native.noindex/Build/Products/Release/AliceHub.app`。
+
+共享页面修改需要同步更新适配脚本，再生成页面和 Xcode 工程：
+
+```bash
+python3 macos/Scripts/port-pages.py
+python3 macos/Scripts/generate-project.py
+bash macos/build.sh
+```
+
+## 发布前验证
+
+```bash
+bash macos/Tests/run.sh
+bash macos/Tests/run-queue.sh
+xcrun swiftc macos/App/MacGameSessions.swift macos/App/MacGameBundle.swift macos/Tests/SessionChecks.swift -o /tmp/AliceHub-SessionChecks
+/tmp/AliceHub-SessionChecks
+python3 macos/Tests/run-upstream.py
+codesign --verify --deep --strict build-macos-native.noindex/Build/Products/Release/AliceHub.app
+```
+
+还需手动验证实际游戏启动、存档读写、音频、中文、窗口大小、下载中断及隐藏/恢复。自动检查通过不能替代真实交互验证。隐藏/恢复曾有失败报告，目前仍为实验性；Intel、长时间运行、睡眠唤醒及其他平台回归尚未全面验证。
+
+## 打包与 GitHub 部署
+
+先提交源代码并从该提交构建应用，再打包：
+
+```bash
+bash macos/package-release.sh
+```
+
+输出目录 `build-macos-release` 包含：
+
+- `AliceHub-macOS-arm64.zip`：可解压安装的 `.app`。
+- `AliceHub-macOS-source.zip`：对应 Git 提交的源码及构建脚本。
+- `BUILD-INFO.txt`：源码提交、版本、工具版本和四个可执行文件的校验值。
+- `SHA256SUMS.txt`：以上三个文件的 SHA-256。
+
+打包脚本检查签名、arm64 架构和已跟踪源码是否干净；它不会自动重建，也无法证明输入应用与 HEAD 相同，因此发布者必须先完成上述构建步骤。源码依赖仍需按构建脚本下载，源码 ZIP 不含第三方构建缓存。
+
+在贡献者 fork 的 Releases 页面选择 Draft a new release：
+
+1. 创建唯一的实验版 tag，并指向已验证的源码提交。
+2. 标题标明 macOS / arm64 / Experimental；勾选 pre-release，不设置为正式最新版。
+3. 上传上述四个文件，说明本次构建是否重建引擎、是否复用第三方依赖、已完成与未完成的测试。
+4. 发布后核对附件名称、下载链接和源码 tag，再将链接补充到 PR。
+
+原生应用无需部署网页服务器。这里的“部署”指 GitHub 预发布分发与用户安装；自动更新、Developer ID 签名及 Apple 公证尚未配置。正式发布应由维护者安排证书、公证流程及跨版本验证，本实验流程不会请求或保存签名凭据。
