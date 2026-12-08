@@ -1291,8 +1291,12 @@ static void delegate_call(int dg_no, int return_address)
 			i += w - 1;
 		}
 
-		set_struct_page(obj);
-		heap[slot].page->local.struct_ptr = obj;
+		/* Match native Windows Sys42/Sys43 DG_CALL: free-function targets (obj < 0)
+		 * dispatch as a plain function call without pushing onto struct_page_stack. */
+		if (obj >= 0) {
+			set_struct_page(obj);
+			heap[slot].page->local.struct_ptr = obj;
+		}
 	} else {
 		if (frame) {
 			dg_call_stack_ptr--;

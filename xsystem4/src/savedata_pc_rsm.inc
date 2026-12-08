@@ -2261,22 +2261,51 @@ enum rsm_dg_fix_status {
 	RSM_DG_NO_ACTIVE = 0,
 	RSM_DG_OK_UNCHANGED,
 	RSM_DG_OK_MODIFIED,
+	RSM_DG_UNVERIFIED,
 	RSM_DG_AMBIGUOUS,
 };
 
+static bool rsm_save_may_have_active_dg_call(const struct rsave *rs)
+{
+	if (!rs || rs->version < 9 || rs->version >= 14 || rs->comments_only)
+		return false;
+	if (!rs->call_frames || rs->nr_call_frames < 2 || !rs->stack || rs->stack_size <= 0)
+		return false;
+	int nr_frames = 0;
+	for (int32_t i = 0; i < rs->nr_call_frames; i++) {
+		if (rs->call_frames[i].type != RSAVE_CALL_STACK_BOTTOM)
+			nr_frames++;
+	}
+	if (nr_frames < 2)
+		return false;
+	for (int32_t i = 0; i < rs->stack_size; i++) {
+		int32_t slot = rs->stack[i];
+		if (slot > 0 && slot < rs->nr_heap_objs && rs->heap && rs->heap[slot]
+				&& *(enum rsave_heap_tag *)rs->heap[slot] == RSAVE_DELEGATE)
+			return true;
+	}
+	return false;
+}
+
 static enum rsm_dg_fix_status rsm_fix_native_dg_call_stack(struct rsave *rs, const struct ain *ext_ain)
 {
-	if (!rs || !ext_ain || rs->version >= 14 || rs->comments_only)
+	if (!rs || rs->version >= 14 || rs->comments_only)
 		return RSM_DG_NO_ACTIVE;
-	if (ext_ain->version >= 11 || ext_ain->nr_delegates <= 0 || rs->nr_call_frames < 2
-			|| rs->stack_size <= 0 || !rs->stack)
+	if (!rsm_save_may_have_active_dg_call(rs))
 		return RSM_DG_NO_ACTIVE;
+	if (!ext_ain || ext_ain->version >= 11 || ext_ain->nr_delegates <= 0)
+		return RSM_DG_UNVERIFIED;
 
+	if (!rs->return_records)
+		return RSM_DG_UNVERIFIED;
 	const struct rsave_return_record *rr = rs->return_records;
-	if (rs->nr_return_records == rs->nr_call_frames)
+	if (rs->nr_return_records == rs->nr_call_frames) {
 		rr++;
-	else if (rs->nr_return_records != rs->nr_call_frames - 1)
-		return RSM_DG_NO_ACTIVE;
+		if (rr == rs->return_records + rs->nr_return_records)
+			rr = &rs->ip;
+	} else if (rs->nr_return_records != rs->nr_call_frames - 1) {
+		return RSM_DG_UNVERIFIED;
+	}
 
 	struct ain_sa_frame *frames = calloc((size_t)rs->nr_call_frames, sizeof(*frames));
 	if (!frames)
@@ -2287,15 +2316,15 @@ static enum rsm_dg_fix_status rsm_fix_native_dg_call_stack(struct rsave *rs, con
 	for (int32_t i = 0; i < rs->nr_call_frames; i++) {
 		if (rs->call_frames[i].type != RSAVE_CALL_STACK_BOTTOM) {
 			int fno = rsm_resolve_ain_func(ext_ain, rr->caller_func, rr->crc);
-			if (fno < 0) {
+			if (fno < 0 || (rr->crc != 0 && ext_ain->functions[fno].crc != rr->crc)) {
 				free(frames);
-				return RSM_DG_NO_ACTIVE;
+				return RSM_DG_UNVERIFIED;
 			}
 			uint32_t caller_addr = ext_ain->functions[fno].address;
 			int32_t pause_ip = (int32_t)caller_addr + rr->local_addr;
 			if (pause_ip < 0 || (uint32_t)pause_ip > ext_ain->code_size) {
 				free(frames);
-				return RSM_DG_NO_ACTIVE;
+				return RSM_DG_UNVERIFIED;
 			}
 			frames[nr_f].fno = fno;
 			frames[nr_f].pause_ip = (uint32_t)pause_ip;
@@ -2309,7 +2338,7 @@ static enum rsm_dg_fix_status rsm_fix_native_dg_call_stack(struct rsave *rs, con
 			}
 			nr_f++;
 		}
-		if (++rr == rs->return_records + rs->nr_return_records)
+		if (rr != &rs->ip && ++rr == rs->return_records + rs->nr_return_records)
 			rr = &rs->ip;
 	}
 
@@ -2360,6 +2389,48 @@ static enum rsm_dg_fix_status rsm_fix_native_dg_call_stack(struct rsave *rs, con
 }
 
 /* ============================================================================
+ * 4. Repair legacy xsystem4 RSAVE_METHOD_CALL frames with negative struct_ptr
+ * ============================================================================ */
+
+static bool rsm_repair_invalid_method_frames(struct rsave *rs)
+{
+	if (!rs || rs->version >= 14 || rs->comments_only || rs->nr_call_frames <= 0 || !rs->call_frames)
+		return false;
+
+	const struct rsave_return_record *rr = NULL;
+	const struct rsave_return_record *rr_end = NULL;
+	if (rs->return_records && rs->nr_return_records > 0) {
+		if (rs->nr_return_records == rs->nr_call_frames) {
+			rr = rs->return_records + 1;
+			rr_end = rs->return_records + rs->nr_return_records;
+			if (rr == rr_end)
+				rr = &rs->ip;
+		} else if (rs->nr_return_records == rs->nr_call_frames - 1) {
+			rr = rs->return_records;
+			rr_end = rs->return_records + rs->nr_return_records;
+		}
+	}
+
+	bool modified = false;
+	for (int32_t i = 0; i < rs->nr_call_frames; i++) {
+		if (rs->call_frames[i].type == RSAVE_METHOD_CALL && rs->call_frames[i].struct_ptr < 0) {
+			const char *cfunc = rr ? rr->caller_func : NULL;
+			if (cfunc && strcmp(cfunc, "main") == 0)
+				rs->call_frames[i].type = RSAVE_ENTRY_POINT;
+			else
+				rs->call_frames[i].type = RSAVE_FUNCTION_CALL;
+			rs->call_frames[i].struct_ptr = -1;
+			modified = true;
+		}
+		if (rr && rr != &rs->ip) {
+			if (++rr == rr_end)
+				rr = &rs->ip;
+		}
+	}
+	return modified;
+}
+
+/* ============================================================================
  * Top-level RSM PC conversion entry point
  * ============================================================================ */
 
@@ -2368,11 +2439,14 @@ static bool rsm_convert_for_pc_export(struct rsave *rs, const struct ain *ext_ai
 	if (!rs || rs->version >= 14 || rs->comments_only)
 		return false;
 	enum rsm_dg_fix_status dg_st = rsm_fix_native_dg_call_stack(rs, ext_ain);
-	if (dg_st == RSM_DG_AMBIGUOUS)
+	if (dg_st == RSM_DG_AMBIGUOUS || dg_st == RSM_DG_UNVERIFIED)
 		return false;
 
-	struct rsm_pc_profile prof = rsm_detect_pc_profile(rs, ext_ain);
 	bool modified = (dg_st == RSM_DG_OK_MODIFIED);
+	if (rsm_repair_invalid_method_frames(rs))
+		modified = true;
+
+	struct rsm_pc_profile prof = rsm_detect_pc_profile(rs, ext_ain);
 
 	for (int32_t i = 0; i < rs->nr_heap_objs; i++) {
 		enum rsave_heap_tag *tag = rs->heap[i];

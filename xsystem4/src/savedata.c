@@ -7481,7 +7481,16 @@ bool savedata_file_has_xsystem4_only_state(const char *src_path)
 	enum savefile_error perr = rsave_parse(sf->buf, sf->len, RSAVE_READ_ALL, rs);
 	if (perr == SAVEFILE_SUCCESS) {
 		if (!rs->comments_only) {
-			for (int32_t i = 0; i < rs->nr_heap_objs; i++) {
+			if (rs->version < 14 && rs->call_frames) {
+				for (int32_t i = 0; i < rs->nr_call_frames; i++) {
+					if (rs->call_frames[i].type == RSAVE_METHOD_CALL
+							&& rs->call_frames[i].struct_ptr < 0) {
+						has_x4_only = true;
+						break;
+					}
+				}
+			}
+			for (int32_t i = 0; !has_x4_only && i < rs->nr_heap_objs; i++) {
 				enum rsave_heap_tag *tag = rs->heap[i];
 				if (!tag || *tag != RSAVE_ARRAY)
 					continue;
