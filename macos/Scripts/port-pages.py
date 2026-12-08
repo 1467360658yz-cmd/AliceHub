@@ -75,23 +75,9 @@ for name in names:
         let id = UserDefaults.standard.string(forKey: folderIDKey) ?? "default"
         let root = documents ?? MacPaths.root
         let parts = MacPaths.saveComponents(for: localDirectory, name: game, root: root)
-        let dir = (support ?? MacPaths.root.appendingPathComponent("Support"))
-            .appendingPathComponent("save_sync/\\(id)")
-        if parts == ["Saves", game] {
-            return dir.appendingPathComponent("\\(game).json")
-        }
-        let digest = SHA256.hash(data: Data(parts.joined(separator: "/").utf8))
-            .prefix(8).map { String(format: "%02x", $0) }.joined()
-        let scoped = dir.appendingPathComponent("\\(game)--\\(digest).json")
-        let fm = FileManager.default
-        if !fm.fileExists(atPath: scoped.path) {
-            let legacyState = dir.appendingPathComponent("\\(game).json")
-            if fm.fileExists(atPath: legacyState.path), MacPaths.countSaveLocations(named: game, root: root) == 1 {
-                try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                try? fm.moveItem(at: legacyState, to: scoped)
-            }
-        }
-        return scoped
+        let key = MacPaths.scopedKey(game: game, components: parts)
+        return (support ?? MacPaths.root.appendingPathComponent("Support"))
+            .appendingPathComponent("save_sync/\\(id)/\\(key).json")
     }''', label=name)
   s=must_replace(s, '    private static func make(game: String, folder: URL, documents: URL?, support: URL?) -> SaveSync {\n        let root = documents ?? MacPaths.root\n        let manager = SaveManager(game: game, documents: root, support: support) { _, _ in }\n        return SaveSync(game: game, documents: root, folder: folder, state: state(game: game, support: support)) { try manager.backup() }\n    }', '    private static func make(game: String, folder: URL, documents: URL?, support: URL?, localDirectory: URL? = nil) -> SaveSync {\n        let root = documents ?? MacPaths.root\n        let manager = SaveManager(game: game, directoryURL: localDirectory, documents: root, support: support) { _, _ in }\n        return SaveSync(game: game, documents: root, folder: folder, state: state(game: game, support: support, documents: root, localDirectory: localDirectory), localDirectory: localDirectory) { try manager.backup() }\n    }', label=name)
   s=must_replace(s, '    @discardableResult static func sync(game: String, mode: SaveSync.Mode = .twoWay,\n                                       documents: URL? = nil, support: URL? = nil,\n                                       isCancelled: () -> Bool = { false }) throws -> SaveSync.Summary? {\n        guard !isCancelled() else { return nil }\n        return try withFolder { folder in\n            try make(game: game, folder: folder, documents: documents, support: support).sync(mode: mode, isCancelled: isCancelled)\n        }\n    }', '    @discardableResult static func sync(game: String, mode: SaveSync.Mode = .twoWay,\n                                       documents: URL? = nil, support: URL? = nil,\n                                       localDirectory: URL? = nil,\n                                       isCancelled: () -> Bool = { false }) throws -> SaveSync.Summary? {\n        guard !isCancelled() else { return nil }\n        return try withFolder { folder in\n            try make(game: game, folder: folder, documents: documents, support: support, localDirectory: localDirectory).sync(mode: mode, isCancelled: isCancelled)\n        }\n    }', label=name)
@@ -216,8 +202,15 @@ for name in names:
         }
         guard !entries.isEmpty else { throw SaveSync.Failure.noSavesToExport }
 
+        let needsLocationManifest = locationMetadata.contains { key, meta in
+            meta.components != ["Saves", key] || meta.syncName != key
+        }
         let manifestData = try JSONEncoder().encode(
-            AllSavesArchiveManifest(version: 1, kind: "all-saves", locations: locationMetadata)
+            AllSavesArchiveManifest(
+                version: needsLocationManifest ? 2 : 1,
+                kind: "all-saves",
+                locations: needsLocationManifest ? locationMetadata : nil
+            )
         )
         guard manifestData.count <= SaveZip.maxEntryDecompressedBytes,
               manifestData.count <= SaveZip.maxTotalDecompressedBytes - totalBytes else {
@@ -236,20 +229,23 @@ for name in names:
                     hasValidManifest = true
                 }
                 continue
-            }''', '''        var hasValidManifest = false
+            }''', '''        var manifestVersion: Int?
         var manifestLocations: [String: AllSavesArchiveLocation] = [:]
         var grouped: [String: [(parts: [String], entry: SaveZip.Entry)]] = [:]
         for entry in entries {
             guard !entry.name.hasSuffix("/") else { continue }
             if entry.name == allSavesManifestEntryName {
                 if let manifest = try? JSONDecoder().decode(AllSavesArchiveManifest.self, from: entry.data),
-                   manifest.version == 1, manifest.kind == "all-saves" {
-                    hasValidManifest = true
+                   (manifest.version == 1 || manifest.version == 2), manifest.kind == "all-saves" {
+                    manifestVersion = manifest.version
                     manifestLocations = manifest.locations ?? [:]
                 }
                 continue
             }''', label=name)
-  s=must_replace(s, '''        try files.createDirectory(at: saves, withIntermediateDirectories: true)
+  s=must_replace(s, '''        guard hasValidManifest else { throw SaveSync.Failure.notAllSavesBackup }
+        guard !grouped.isEmpty else { throw SaveSync.Failure.invalidBackupArchive }
+
+        try files.createDirectory(at: saves, withIntermediateDirectories: true)
         var written = 0
         for game in grouped.keys.sorted() {
             let gameDir = saves.appendingPathComponent(game)
@@ -284,14 +280,26 @@ for name in names:
             if !restoredPaths.isEmpty {
                 SaveSyncFolder.clearConflictsAfterLocalReplace(game: game, paths: restoredPaths, documents: root, support: support)
             }
-        }''', '''        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        }''', '''        guard let manifestVersion else { throw SaveSync.Failure.notAllSavesBackup }
+        guard !grouped.isEmpty else { throw SaveSync.Failure.invalidBackupArchive }
+
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
         let rootCanonical = root.resolvingSymlinksInPath().standardizedFileURL.pathComponents
-        var written = 0
+        let caseSensitiveVolume = (try? root.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames) ?? false
+
+        struct PlannedRestore {
+            let archiveKey: String
+            let targetComponents: [String]
+            let syncName: String
+        }
+        var plan: [PlannedRestore] = []
+        var seenDestinations: Set<String> = []
         for archiveKey in grouped.keys.sorted() {
             let targetComponents: [String]
             let syncName: String
-            if let meta = manifestLocations[archiveKey] {
-                guard let validated = MacPaths.validateBackupRelativeComponents(meta.components),
+            if manifestVersion == 2 {
+                guard let meta = manifestLocations[archiveKey],
+                      let validated = MacPaths.validateBackupRelativeComponents(meta.components),
                       !meta.syncName.isEmpty, meta.syncName != ".", meta.syncName != "..",
                       !meta.syncName.hasPrefix("."), meta.syncName != "__MACOSX",
                       !meta.syncName.contains("/"), !meta.syncName.contains("\\\\"), !meta.syncName.contains("\\0") else {
@@ -303,8 +311,26 @@ for name in names:
                 targetComponents = ["Saves", archiveKey]
                 syncName = archiveKey
             }
+            let rawDest = targetComponents.joined(separator: "/")
+            let destKey = caseSensitiveVolume ? rawDest : rawDest.lowercased()
+            guard seenDestinations.insert(destKey).inserted else {
+                throw SaveSync.Failure.unsafePath
+            }
+            var seenFiles: Set<String> = []
+            for item in grouped[archiveKey] ?? [] {
+                let rawRel = item.parts.joined(separator: "/")
+                let relKey = caseSensitiveVolume ? rawRel : rawRel.lowercased()
+                guard seenFiles.insert(relKey).inserted else {
+                    throw SaveSync.Failure.unsafePath
+                }
+            }
+            plan.append(PlannedRestore(archiveKey: archiveKey, targetComponents: targetComponents, syncName: syncName))
+        }
+
+        var written = 0
+        for entry in plan {
             var gameDir = root
-            for component in targetComponents {
+            for component in entry.targetComponents {
                 gameDir = gameDir.appendingPathComponent(component)
                 if (try? files.destinationOfSymbolicLink(atPath: gameDir.path)) != nil {
                     throw SaveSync.Failure.unsafePath
@@ -317,7 +343,7 @@ for name in names:
             var isGameDir: ObjCBool = false
             if files.fileExists(atPath: gameDir.path, isDirectory: &isGameDir) {
                 guard isGameDir.boolValue else { throw SaveSync.Failure.unsafePath }
-                let manager = SaveManager(game: syncName, directoryURL: gameDir, documents: root, support: support) { _, _ in }
+                let manager = SaveManager(game: entry.syncName, directoryURL: gameDir, documents: root, support: support) { _, _ in }
                 try manager.backup()
             } else {
                 try files.createDirectory(at: gameDir, withIntermediateDirectories: true)
@@ -325,7 +351,7 @@ for name in names:
             let baseCanonical = gameDir.resolvingSymlinksInPath().standardizedFileURL.pathComponents
             guard baseCanonical.starts(with: rootCanonical) else { throw SaveSync.Failure.unsafePath }
             var restoredPaths = Set<String>()
-            for item in grouped[archiveKey] ?? [] {
+            for item in grouped[entry.archiveKey] ?? [] {
                 var target = gameDir
                 for part in item.parts {
                     target = target.appendingPathComponent(part)
@@ -343,7 +369,7 @@ for name in names:
                 written += 1
             }
             if !restoredPaths.isEmpty {
-                SaveSyncFolder.clearConflictsAfterLocalReplace(game: syncName, paths: restoredPaths, documents: root, support: support, localDirectory: gameDir)
+                SaveSyncFolder.clearConflictsAfterLocalReplace(game: entry.syncName, paths: restoredPaths, documents: root, support: support, localDirectory: gameDir)
             }
         }''', label=name)
  if name=='GamepadEditor':
@@ -352,7 +378,12 @@ for name in names:
   s=re.sub(r'Text\("在“文件”.*?\)\n', 'Text("選擇 Finder 中的同步資料夾。啟動前雙向同步，遊戲結束後上傳；發生衝突時保留兩份，覆蓋前會備份。亦可使用 ZIP 匯入與匯出。")\n', s)
  if name=='SaveManager':
   s=must_replace(s, 'init(game: String, documents:', 'init(game: String, directoryURL: URL? = nil, documents:', label=name)
-  s=must_replace(s, 'directory = (documents ?? MacPaths.root).appendingPathComponent("Saves").appendingPathComponent(game)', 'directory = directoryURL ?? (documents ?? MacPaths.root).appendingPathComponent(MacPaths.saveComponents(name: game, root: documents ?? MacPaths.root).joined(separator: "/"))', label=name)
+  s=must_replace(s, '''        directory = (documents ?? MacPaths.root).appendingPathComponent("Saves").appendingPathComponent(game)
+        backupDirectory = (support ?? MacPaths.root.appendingPathComponent("Support")).appendingPathComponent("save_backups").appendingPathComponent(game)''', '''        let resolvedRoot = documents ?? MacPaths.root
+        let resolvedParts = MacPaths.saveComponents(for: directoryURL, name: game, root: resolvedRoot)
+        directory = directoryURL ?? resolvedRoot.appendingPathComponent(resolvedParts.joined(separator: "/"))
+        let backupKey = MacPaths.scopedKey(game: game, components: resolvedParts)
+        backupDirectory = (support ?? MacPaths.root.appendingPathComponent("Support")).appendingPathComponent("save_backups").appendingPathComponent(backupKey)''', label=name)
  if name=='GameArtwork':
   s=s.replace('raw.preparingForDisplay() ?? raw', 'raw').replace('decoded.cgImage.map', 'decoded.cgImage(forProposedRect: nil, context: nil, hints: nil).map').replace('UIImage(cgImage: cgImage)', 'NSImage(cgImage: cgImage, size: .zero)')
   s=s.replace('UIImage','NSImage').replace('Image(uiImage:', 'Image(nsImage:').replace('NSImage(cgImage: $0)','NSImage(cgImage: $0, size: .zero)')

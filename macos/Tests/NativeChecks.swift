@@ -56,6 +56,11 @@ import Foundation
         _ = try legacySync.sync()
         let uploadedLegacy = try Data(contentsOf: cloud.appendingPathComponent("Legacy/slot.asd"))
         precondition(uploadedLegacy == Data("legacy-save".utf8))
+        func expectData(_ url: URL, _ expected: String) throws {
+            let actual = try Data(contentsOf: url)
+            precondition(actual == Data(expected.utf8), "Unexpected file contents at \(url.path)")
+        }
+
         // Explicit localDirectory isolates legacy saves even when Saves/<name> exists and before legacy dir is created.
         let bothModern = syncRoot.appendingPathComponent("Saves/SharedName/slot.asd")
         try fm.createDirectory(at: bothModern.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -67,8 +72,8 @@ import Foundation
         try fm.createDirectory(at: legacyTarget, withIntermediateDirectories: true)
         let explicitSync = SaveSync(game: "SharedName", documents: syncRoot, folder: cloud, localDirectory: legacyTarget)
         _ = try explicitSync.sync()
-        precondition(try Data(contentsOf: legacyTarget.appendingPathComponent("slot.asd")) == Data("cloud-legacy".utf8))
-        precondition(try Data(contentsOf: bothModern) == Data("modern-active".utf8))
+        try expectData(legacyTarget.appendingPathComponent("slot.asd"), "cloud-legacy")
+        try expectData(bothModern, "modern-active")
 
         // Scoped conflict state and resolution for legacy vs modern saves with the same name.
         let savedSyncConfig = SaveSyncFolder.snapshot()
@@ -89,17 +94,34 @@ import Foundation
         precondition(SaveSyncFolder.conflictedPaths(game: "ConflictGame", documents: syncRoot, support: supportDir, localDirectory: conflictLegacyDir) == ["slot.asd"])
         precondition(SaveSyncFolder.conflictedPaths(game: "ConflictGame", documents: syncRoot, support: supportDir, localDirectory: conflictModernDir).isEmpty)
         try SaveSyncFolder.resolveConflict(game: "ConflictGame", path: "slot.asd", keepLocal: false, documents: syncRoot, support: supportDir, localDirectory: conflictLegacyDir)
-        precondition(try Data(contentsOf: conflictLegacyDir.appendingPathComponent("slot.asd")) == Data("cloud-v1".utf8))
-        precondition(try Data(contentsOf: conflictModernDir.appendingPathComponent("slot.asd")) == Data("modern-untouched".utf8))
+        try expectData(conflictLegacyDir.appendingPathComponent("slot.asd"), "cloud-v1")
+        try expectData(conflictModernDir.appendingPathComponent("slot.asd"), "modern-untouched")
         precondition(SaveSyncFolder.conflictedPaths(game: "ConflictGame", documents: syncRoot, support: supportDir, localDirectory: conflictLegacyDir).isEmpty)
         try Data("legacy-v2".utf8).write(to: conflictLegacyDir.appendingPathComponent("slot.asd"))
         try Data("cloud-v2".utf8).write(to: conflictRemoteDir.appendingPathComponent("slot.asd"))
         let secondConflict = try SaveSyncFolder.sync(game: "ConflictGame", documents: syncRoot, support: supportDir, localDirectory: conflictLegacyDir)
         precondition(secondConflict?.conflicts == 1, "Expected second conflict on legacy save")
         try SaveSyncFolder.resolveConflict(game: "ConflictGame", path: "slot.asd", keepLocal: true, documents: syncRoot, support: supportDir, localDirectory: conflictLegacyDir)
-        precondition(try Data(contentsOf: conflictRemoteDir.appendingPathComponent("slot.asd")) == Data("legacy-v2".utf8))
-        precondition(try Data(contentsOf: conflictModernDir.appendingPathComponent("slot.asd")) == Data("modern-untouched".utf8))
+        try expectData(conflictRemoteDir.appendingPathComponent("slot.asd"), "legacy-v2")
+        try expectData(conflictModernDir.appendingPathComponent("slot.asd"), "modern-untouched")
         precondition(SaveSyncFolder.conflictedPaths(game: "ConflictGame", documents: syncRoot, support: supportDir, localDirectory: conflictLegacyDir).isEmpty)
+
+        // Switching from modern Saves/<name> to legacy <engine>/saves/<name> must NOT reuse the modern
+        // unscoped baseline and overwrite cloud saves without conflict.
+        let switchRoot = root.appendingPathComponent("sync-layout-switch")
+        let switchModernDir = switchRoot.appendingPathComponent("Saves/SwitchedGame")
+        let switchLegacyDir = switchRoot.appendingPathComponent("xsystem4/saves/SwitchedGame")
+        let switchRemoteDir = cloud.appendingPathComponent("SwitchedGame")
+        try fm.createDirectory(at: switchModernDir, withIntermediateDirectories: true)
+        try Data("modern-A".utf8).write(to: switchModernDir.appendingPathComponent("slot.asd"))
+        _ = try SaveSyncFolder.sync(game: "SwitchedGame", documents: switchRoot, support: supportDir, localDirectory: switchModernDir)
+        try expectData(switchRemoteDir.appendingPathComponent("slot.asd"), "modern-A")
+        try fm.removeItem(at: switchModernDir)
+        try fm.createDirectory(at: switchLegacyDir, withIntermediateDirectories: true)
+        try Data("legacy-B".utf8).write(to: switchLegacyDir.appendingPathComponent("slot.asd"))
+        let switchSummary = try SaveSyncFolder.sync(game: "SwitchedGame", documents: switchRoot, support: supportDir, localDirectory: switchLegacyDir)
+        precondition(switchSummary?.conflicts == 1, "Expected conflict instead of silent cloud overwrite after layout switch")
+        try expectData(switchRemoteDir.appendingPathComponent("slot.asd"), "modern-A")
 
         // Legacy System 4 custom SaveFolder (.launch-entries/<name>/<fnv1a64>) with Windows CRLF INI and distinct same-named Game.id.
         let legacyRoot = root.appendingPathComponent("legacy-layout")
@@ -152,25 +174,8 @@ import Foundation
         legacyLib.delete(legacyR10Game)
         precondition(!fm.fileExists(atPath: legacyR10.path) && fm.fileExists(atPath: modernR10.path), "Deleting legacy copy must not delete modern copy")
 
-        // Unambiguous legacy sync state migration preserves prior baseline without false conflicts.
-        let migRoot = root.appendingPathComponent("sync-migrate")
-        let migLegacyDir = migRoot.appendingPathComponent("xsystem4/saves/SoloLegacy")
-        let migRemoteDir = cloud.appendingPathComponent("SoloLegacy")
-        try fm.createDirectory(at: migLegacyDir, withIntermediateDirectories: true)
-        try fm.createDirectory(at: migRemoteDir, withIntermediateDirectories: true)
-        try Data("v1".utf8).write(to: migLegacyDir.appendingPathComponent("slot.asd"))
-        let migFolderID = UserDefaults.standard.string(forKey: "hub.saveSync.folderID") ?? "default"
-        let migStateDir = supportDir.appendingPathComponent("save_sync/\(migFolderID)")
-        let legacyUnscopedState = migStateDir.appendingPathComponent("SoloLegacy.json")
-        _ = try SaveSync(game: "SoloLegacy", documents: migRoot, folder: cloud, state: legacyUnscopedState, localDirectory: migLegacyDir).sync()
-        precondition(fm.fileExists(atPath: legacyUnscopedState.path))
-        // Now edit locally only: migrated baseline must upload cleanly with 0 conflicts.
-        try Data("v2".utf8).write(to: migLegacyDir.appendingPathComponent("slot.asd"))
-        let migSummary = try SaveSyncFolder.sync(game: "SoloLegacy", documents: migRoot, support: supportDir, localDirectory: migLegacyDir)
-        precondition(migSummary?.conflicts == 0 && migSummary?.pushed == 1)
-        precondition(try Data(contentsOf: migRemoteDir.appendingPathComponent("slot.asd")) == Data("v2".utf8))
-
-        // exportAllSavesZip + importAllSavesZip preserve ALL locations (modern, same-named legacy, and .launch-entries) losslessly.
+        // exportAllSavesZip + importAllSavesZip preserve ALL locations (modern, same-named legacy, and .launch-entries)
+        // losslessly using version 2 manifest, isolate rollback backups per installation, and reject case collisions.
         let backupSrc = root.appendingPathComponent("backup-src")
         let legacyOnlySlot = backupSrc.appendingPathComponent("xsystem4/saves/OnlyLegacy/slot.asd")
         let legacyCustomSlot = backupSrc.appendingPathComponent("xsystem4/saves/.launch-entries/EvenicleRance/fd86c01f18c45b45/slot.asd")
@@ -193,15 +198,56 @@ import Foundation
         let mixedZip = root.appendingPathComponent("mixed.zip")
         let mixedExport = try SaveSyncFolder.exportAllSavesZip(documents: backupSrc, to: mixedZip)
         precondition(mixedExport.gameCount == 4 && mixedExport.fileCount == 4)
-        // Restore into a fresh root and verify every modern, legacy, and .launch-entries file lands at its original layout.
+        // Restore into a root with pre-existing modern & legacy DupGame saves and verify separate rollback backup histories.
         let restoreRoot = root.appendingPathComponent("backup-restore")
         let restoreSupport = root.appendingPathComponent("backup-restore-support")
+        let existingModernDup = restoreRoot.appendingPathComponent("Saves/DupGame/old-modern.asd")
+        let existingLegacyDup = restoreRoot.appendingPathComponent("xsystem4/saves/DupGame/old-legacy.asd")
+        try fm.createDirectory(at: existingModernDup.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: existingLegacyDup.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("before-modern".utf8).write(to: existingModernDup)
+        try Data("before-legacy".utf8).write(to: existingLegacyDup)
         let restored = try SaveSyncFolder.importAllSavesZip(from: mixedZip, documents: restoreRoot, support: restoreSupport)
         precondition(restored.gameCount == 4 && restored.fileCount == 4)
-        precondition(try Data(contentsOf: restoreRoot.appendingPathComponent("Saves/DupGame/slot01.asd")) == Data("modern-slot01".utf8))
-        precondition(try Data(contentsOf: restoreRoot.appendingPathComponent("xsystem4/saves/DupGame/slot02.asd")) == Data("legacy-slot02".utf8))
-        precondition(try Data(contentsOf: restoreRoot.appendingPathComponent("xsystem4/saves/OnlyLegacy/slot.asd")) == Data("only-legacy".utf8))
-        precondition(try Data(contentsOf: restoreRoot.appendingPathComponent("xsystem4/saves/.launch-entries/EvenicleRance/fd86c01f18c45b45/slot.asd")) == Data("custom-entry".utf8))
+        try expectData(restoreRoot.appendingPathComponent("Saves/DupGame/slot01.asd"), "modern-slot01")
+        try expectData(restoreRoot.appendingPathComponent("xsystem4/saves/DupGame/slot02.asd"), "legacy-slot02")
+        try expectData(restoreRoot.appendingPathComponent("xsystem4/saves/OnlyLegacy/slot.asd"), "only-legacy")
+        try expectData(restoreRoot.appendingPathComponent("xsystem4/saves/.launch-entries/EvenicleRance/fd86c01f18c45b45/slot.asd"), "custom-entry")
+        let modernMgr = SaveManager(game: "DupGame", directoryURL: restoreRoot.appendingPathComponent("Saves/DupGame"), documents: restoreRoot, support: restoreSupport) { _, _ in }
+        let legacyMgr = SaveManager(game: "DupGame", directoryURL: restoreRoot.appendingPathComponent("xsystem4/saves/DupGame"), documents: restoreRoot, support: restoreSupport) { _, _ in }
+        precondition(modernMgr.backupDirectory != legacyMgr.backupDirectory, "Rollback backup directories must be isolated per installation")
+        let modernBackups = try modernMgr.backups()
+        let legacyBackups = try legacyMgr.backups()
+        precondition(modernBackups.count == 1 && legacyBackups.count == 1)
+
+        // Plain modern-only export stays version 1 for cross-platform compatibility.
+        let modernOnlyRoot = root.appendingPathComponent("backup-modern-only")
+        let modernOnlySlot = modernOnlyRoot.appendingPathComponent("Saves/PureModern/slot.asd")
+        try fm.createDirectory(at: modernOnlySlot.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("pure-modern".utf8).write(to: modernOnlySlot)
+        let modernOnlyZip = root.appendingPathComponent("modern-only.zip")
+        _ = try SaveSyncFolder.exportAllSavesZip(documents: modernOnlyRoot, to: modernOnlyZip)
+        let modernOnlyManifest = try SaveZip.read(modernOnlyZip).first(where: { $0.name == SaveSyncFolder.allSavesManifestEntryName })!
+        let modernOnlyJSON = (try JSONSerialization.jsonObject(with: modernOnlyManifest.data) as? [String: Any]) ?? [:]
+        precondition((modernOnlyJSON["version"] as? Int) == 1)
+
+        // Reject case-colliding archive destinations on case-insensitive volumes without writing.
+        if (try? restoreRoot.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames) != true {
+            let collidingZip = root.appendingPathComponent("case-collide.zip")
+            let manifestV1 = Data("{\"version\":1,\"kind\":\"all-saves\"}".utf8)
+            try SaveZip.write([
+                SaveZip.Entry(name: SaveSyncFolder.allSavesManifestEntryName, data: manifestV1),
+                SaveZip.Entry(name: "CaseGame/slot.asd", data: Data("upper".utf8)),
+                SaveZip.Entry(name: "casegame/slot.asd", data: Data("lower".utf8)),
+            ], to: collidingZip)
+            var rejectedCollision = false
+            do {
+                _ = try SaveSyncFolder.importAllSavesZip(from: collidingZip, documents: root.appendingPathComponent("collide-dest"), support: restoreSupport)
+            } catch {
+                rejectedCollision = true
+            }
+            precondition(rejectedCollision, "Case-colliding archive must be rejected on case-insensitive volumes")
+        }
 
         // Shared ~/Library/Caches must never be enumerated by HubCacheFiles on non-sandboxed macOS.
         if let userCaches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {

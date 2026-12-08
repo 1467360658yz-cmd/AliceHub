@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 enum MacPaths {
     struct SaveLocation {
@@ -25,6 +26,15 @@ enum MacPaths {
         return suffix.reversed().reduce(ancestor.resolvingSymlinksInPath().standardizedFileURL) {
             $0.appendingPathComponent($1)
         }
+    }
+
+    static func scopedKey(game: String, components: [String]) -> String {
+        if components == ["Saves", game] {
+            return game
+        }
+        let digest = SHA256.hash(data: Data(components.joined(separator: "/").utf8))
+            .prefix(8).map { String(format: "%02x", $0) }.joined()
+        return "\(game)--\(digest)"
     }
 
     static func saveComponents(name: String, root: URL) -> [String] {
@@ -159,19 +169,6 @@ enum MacPaths {
             return parts
         }
         return nil
-    }
-
-    static func countSaveLocations(named name: String, root: URL) -> Int {
-        var count = 0
-        if isRealDirectory(root.appendingPathComponent("Saves").appendingPathComponent(name)) {
-            count += 1
-        }
-        for engine in legacyEngines {
-            if isRealDirectory(root.appendingPathComponent(engine).appendingPathComponent("saves").appendingPathComponent(name)) {
-                count += 1
-            }
-        }
-        return count
     }
 
     /// Enumerates every populated local save directory across modern `Saves/` and all legacy
