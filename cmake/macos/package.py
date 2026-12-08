@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""Assemble an ad-hoc-signed standalone .app from the static macOS build."""
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import sys
+from PIL import Image
+
+root = Path(__file__).resolve().parents[2]
+build = Path(sys.argv[1]).resolve()
+app = build / 'AliceHub-engine-assets'
+contents = app / 'Contents'
+macos = contents / 'MacOS'
+resources = contents / 'Resources'
+macos.mkdir(parents=True, exist_ok=True)
+resources.mkdir(parents=True, exist_ok=True)
+for name, source in [('AliceHub', 'hub/AliceHub'), ('xsystem4', 'xsystem4/xsystem4'),
+                     ('xsystem35', 'xsystem35/src/xsystem35'), ('system3', 'system3/system3')]:
+    shutil.copy2(build / source, macos / name)
+shutil.copytree(build / 'assets', resources, dirs_exist_ok=True)
+shutil.copytree(root / 'xsystem4/shaders', resources / 'xsystem4/shaders', dirs_exist_ok=True)
+shutil.copytree(build / '_deps/system3_source-src/resources/mda', resources / 'system3/mda', dirs_exist_ok=True)
+shutil.copytree(root / 'xsystem35/fonts', resources / 'system3/fonts', dirs_exist_ok=True)
+shutil.copy2(root / 'LICENSE', resources / 'LICENSE')
+for license_file in (build / 'system3/licenses').iterdir():
+    if license_file.is_file():
+        shutil.copy2(license_file, resources / 'support' / (license_file.name + '.txt'))
+iconset = build / 'AliceHub.iconset'
+iconset.mkdir(exist_ok=True)
+image = Image.open(root / 'project/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png').convert('RGBA')
+for size in (16, 32, 128, 256, 512):
+    for scale in (1, 2):
+        image.resize((size * scale, size * scale), Image.Resampling.LANCZOS).save(iconset / f'icon_{size}x{size}{"@2x" if scale == 2 else ""}.png')
+subprocess.run(['iconutil', '-c', 'icns', str(iconset), '-o', str(resources / 'AliceHub.icns')], check=True)
+info = dict(CFBundleName='AliceHub', CFBundleDisplayName='AliceHub',
+            CFBundleExecutable='AliceHub', CFBundleIdentifier='io.github.tomorrowx6.alicehub.macos.experimental',
+            CFBundlePackageType='APPL', CFBundleShortVersionString='0.1.1', CFBundleVersion='2',
+            CFBundleDevelopmentRegion='en', CFBundleLocalizations=['en', 'zh-Hans', 'zh-Hant', 'ja'],
+            CFBundleIconFile='AliceHub.icns', LSMinimumSystemVersion='13.0', NSHighResolutionCapable=True,
+            NSHumanReadableCopyright='AliceHub contributors — GPL-2.0; experimental macOS port')
+with (contents / 'Info.plist').open('wb') as f:
+    plistlib.dump(info, f)
+for binary in macos.iterdir():
+    subprocess.run(['codesign', '--force', '--sign', '-', str(binary)], check=True)
+subprocess.run(['codesign', '--force', '--sign', '-', str(app)], check=True)
+subprocess.run(['codesign', '--verify', '--deep', '--strict', str(app)], check=True)
+print(app)

@@ -697,6 +697,9 @@ static bool start_worker(UpdateJobKind job)
 
 void hub_start_update_check(void)
 {
+#ifdef ALICEHUB_MACOS
+    return;
+#endif
     auto_check_enabled = hub_update_enabled(hub_root());
     if (!auto_check_enabled || !hub_https_ready() || !hub_update_valid_commit(ALICEHUB_GIT_COMMIT))
         return;
@@ -983,6 +986,10 @@ static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput ev
 
 void hub_register_update_check(HubApp *app)
 {
+#ifdef ALICEHUB_MACOS
+    (void)app;
+    return;
+#endif
     auto_check_enabled = hub_update_enabled(hub_root());
     static const HubScreen screen = {"update-check", draw, input};
     static const HubActionEntry entry = {.screen_id = "update-check", .label_fn = title};

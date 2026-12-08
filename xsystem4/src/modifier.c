@@ -849,7 +849,7 @@ static void persist_modifier_config_from_native(int lock_mask)
 
 #endif
 
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(MODIFIER_STANDALONE_TEST) || defined(MODIFIER_OFFLINE_ONLY)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS) || defined(MODIFIER_STANDALONE_TEST) || defined(MODIFIER_OFFLINE_ONLY)
 
 static int32_t gs_get_field_int(struct gsave *gs, int32_t rec_idx, const char *name1, const char *name2, int32_t def_val)
 {
@@ -10264,7 +10264,7 @@ static int get_game_lock_mask(const int *target)
 #endif
 #endif
 
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(MODIFIER_OFFLINE_ONLY)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS) || defined(MODIFIER_OFFLINE_ONLY)
 char *modifier_api_read_local_save_summary(const char *path)
 {
 	if (!path)

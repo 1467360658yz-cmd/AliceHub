@@ -35,7 +35,12 @@
 #if !defined(__SWITCH__)
 #define HAVE_POSIX_CRASH_HANDLER
 #ifndef ALICEHUB_IOS
+#ifdef ALICEHUB_MACOS
+#include <sys/ucontext.h>
+#include <mach/arm/thread_status.h>
+#else
 #include <ucontext.h>
+#endif
 #endif
 #include <dlfcn.h>
 #include <unwind.h>
@@ -1302,7 +1307,19 @@ static void write_crash_report(const char *kind, const char *msg, int sig,
 #ifndef ALICEHUB_IOS
 		ucontext_t *uc = (ucontext_t *)ucontext_ptr;
 		if (uc) {
-#if defined(__aarch64__)
+#if defined(ALICEHUB_MACOS) && defined(__aarch64__)
+			if (uc->uc_mcontext) {
+				cbuf_puts(crash_report_buf, cap, &off, "Registers   : PC=0x");
+				cbuf_put_hex(crash_report_buf, cap, &off, arm_thread_state64_get_pc(uc->uc_mcontext->__ss), 16);
+				cbuf_puts(crash_report_buf, cap, &off, " LR=0x");
+				cbuf_put_hex(crash_report_buf, cap, &off, arm_thread_state64_get_lr(uc->uc_mcontext->__ss), 16);
+				cbuf_puts(crash_report_buf, cap, &off, " SP=0x");
+				cbuf_put_hex(crash_report_buf, cap, &off, arm_thread_state64_get_sp(uc->uc_mcontext->__ss), 16);
+				cbuf_puts(crash_report_buf, cap, &off, " FP=0x");
+				cbuf_put_hex(crash_report_buf, cap, &off, arm_thread_state64_get_fp(uc->uc_mcontext->__ss), 16);
+				cbuf_puts(crash_report_buf, cap, &off, "\n");
+			}
+#elif defined(__aarch64__)
 			cbuf_puts(crash_report_buf, cap, &off, "Registers   : PC=0x");
 			cbuf_put_hex(crash_report_buf, cap, &off, (uint64_t)uc->uc_mcontext.pc, 16);
 			cbuf_puts(crash_report_buf, cap, &off, " LR=0x");
@@ -1547,7 +1564,7 @@ static void error_handler(const char *msg)
 	vm_format_stack_trace(dialog_msg + off, sizeof(dialog_msg) - off, false);
 	const char *no_box = getenv("XSYSTEM4_NO_ERROR_BOX");
 	bool show_box = !no_box || !*no_box || !strcmp(no_box, "0");
-#if !defined(__ANDROID__) && !defined(_WIN32) && !defined(ALICEHUB_IOS)
+#if !defined(__ANDROID__) && !defined(_WIN32) && !defined(ALICEHUB_IOS) && !defined(ALICEHUB_MACOS)
 	if (show_box) {
 		const char *disp = getenv("DISPLAY");
 		const char *wayland = getenv("WAYLAND_DISPLAY");
@@ -1687,12 +1704,37 @@ static void switch_startup_exit(int code)
 }
 #endif
 
+#ifdef ALICEHUB_MACOS
+#include "modifier_api.h"
+#include "savedata.h"
+/* Offline tools reuse engine serializers without initializing a game or SDL. */
+static int mac_tool(int argc, char **argv)
+{
+    char *json = NULL;
+    if (argc == 4 && !strcmp(argv[2], "read-local")) json = modifier_api_read_local_save_summary(argv[3]);
+    else if (argc == 5 && !strcmp(argv[2], "read-global")) json = modifier_api_read_global_save_summary(argv[3], argv[4]);
+    else if (argc == 5 && !strcmp(argv[2], "write-local")) return modifier_api_write_local_save_mod(argv[3], argv[4]) ? 0 : 1;
+    else if (argc == 6 && !strcmp(argv[2], "write-global")) return modifier_api_write_global_save_mod(argv[3], argv[4], argv[5]) ? 0 : 1;
+    else if (argc == 4 && !strcmp(argv[2], "has-state")) return savedata_file_has_xsystem4_only_state(argv[3]) ? 0 : 1;
+    else if (argc == 6 && !strcmp(argv[2], "export-pc")) return savedata_export_pc_file_with_ain(argv[3], argv[4], *argv[5] ? argv[5] : NULL) ? 0 : 1;
+    if (!json) return 1;
+    puts(json); free(json); return 0;
+}
+#endif
+
 #if defined(ALICEHUB_IOS) || defined(__SWITCH__)
 static int run_xsystem4(int argc, char *argv[])
 #else
 int main(int argc, char *argv[])
 #endif
 {
+#ifdef ALICEHUB_MACOS
+    if (argc > 2 && !strcmp(argv[1], "--mac-tool")) return mac_tool(argc, argv);
+    const char *mac_gamepad = getenv("ALICEHUB_GAMEPAD_JSON");
+    if (mac_gamepad) input_set_gamepad_config_json(mac_gamepad);
+    const char *mac_ctrl = getenv("ALICEHUB_LONG_PRESS_CTRL");
+    input_set_long_press_ctrl(mac_ctrl && !strcmp(mac_ctrl, "1"));
+#endif
 #ifdef __ANDROID__
 	static bool sdl_main_entered = false;
 	if (sdl_main_entered) {

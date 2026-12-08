@@ -6,7 +6,13 @@ struct HubCacheFiles {
     private let files = FileManager.default
 
     func targets(includeDownloads: Bool) -> [URL] {
+#if os(macOS)
+        let sharedUserCaches = files.urls(for: .cachesDirectory, in: .userDomainMask).first?.standardizedFileURL.resolvingSymlinksInPath().path
+        let resolvedCaches = caches.standardizedFileURL.resolvingSymlinksInPath().path
+        let cachedFiles = (sharedUserCaches != nil && resolvedCaches == sharedUserCaches) ? [] : children(of: caches)
+#else
         let cachedFiles = children(of: caches)
+#endif
         let gameCaches = children(of: games).filter {
             let name = $0.lastPathComponent
             let isScratch = [".import-", ".mod_online_extract_temp_", ".mod_extract_temp_", ".mod_import_temp_"]
