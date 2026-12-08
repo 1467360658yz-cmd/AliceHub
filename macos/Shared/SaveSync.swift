@@ -1,0 +1,1079 @@
+// Adapted from ios/App/SaveSync.swift by macos/Scripts/port-pages.py
+import CryptoKit
+import Foundation
+#if canImport(Darwin)
+import Darwin
+#endif
+
+/// Two-way mirror between Documents/Saves/<game> and
+/// <sync folder>/<game>, where the sync folder is any folder the user picked in
+/// Files (typically iCloud Drive). A file counts as changed only when its content
+/// differs from the last synced version. Conflicting copies are left in place.
+/// Ordinary deletions are not propagated.
+final class SaveSync {
+    struct Summary: Equatable {
+        var pulled = 0
+        var pushed = 0
+        var conflicts = 0
+        var skipped = 0
+    }
+    enum Failure: LocalizedError {
+        case folderUnavailable, folderNotWritable, unsafePath, unreadableCloudFile, targetChanged, renameConflict, noSavesToExport, invalidBackupArchive, notAllSavesBackup, archiveTooLarge
+        var errorDescription: String? {
+            switch self {
+            case .folderUnavailable: return hubText("无法访问同步文件夹，请在设置中重新选择。")
+            case .folderNotWritable: return hubText("无法写入该文件夹（若是 LiveContainer 请开启 Fix File Picker 或直接个人自签；也可改用“导出/导入全部存档”）。")
+            case .unsafePath: return hubText("同步文件夹中的存档路径不安全。")
+            case .unreadableCloudFile: return hubText("云端存档暂不可读，请在“文件”中下载后重试。")
+            case .targetChanged: return hubText("同步时存档已被修改，未覆盖该文件。请重试。")
+            case .renameConflict: return hubText("同步文件夹中的存档不同或已有同名文件，未重命名。")
+            case .noSavesToExport: return hubText("暂无可导出的存档。")
+            case .invalidBackupArchive: return hubText("压缩包中未找到有效存档文件。")
+            case .notAllSavesBackup: return hubText("此压缩包不是“导出全部存档”生成的备份（单款游戏存档请在对应游戏的“存档管理”中导入）。")
+            case .archiveTooLarge: return hubText("存档压缩包超过 128 MB 上限，请在单款游戏的“存档管理”中分别导出，或前往“文件 → 我的 iPhone → AliceHub → Saves”直接备份。")
+            }
+        }
+    }
+
+    static let bookmarkKey = "hub.saveSync.bookmark"
+    enum Mode: Equatable { case twoWay, uploadOnly }
+
+    private let files = FileManager.default
+    let local: URL
+    let remote: URL
+    let state: URL?
+    private let documents: URL
+    private let folder: URL
+    private var localParts: [String] { MacPaths.saveComponents(name: game, root: documents) }
+    private let game: String
+    private let beforeLocalChange: () throws -> Void
+
+    init(game: String, documents: URL, folder: URL,
+         state: URL? = nil, beforeLocalChange: @escaping () throws -> Void = {}) {
+        self.game = game
+        self.documents = documents
+        self.folder = folder
+        local = documents.appendingPathComponent(MacPaths.saveComponents(name: game, root: documents).joined(separator: "/"))
+        remote = folder.appendingPathComponent(game)
+        self.state = state
+        self.beforeLocalChange = beforeLocalChange
+    }
+
+    private struct Snapshot {
+        let data: Data
+        let modified: Date
+    }
+
+    private struct FileStamp: Equatable {
+        let size: Int
+        let modified: Date
+    }
+
+    private enum WriteResult: Equatable { case written, sourceChanged, cancelled }
+
+    private struct Record: Codable {
+        var hash: String
+        var conflict: [String]?
+    }
+
+    private struct Rename: Codable {
+        let source: String
+        let destination: String
+        let hash: String
+    }
+
+    private static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func loadRecords() -> [String: Record] {
+        guard let state, let data = try? Data(contentsOf: state) else { return [:] }
+        return (try? JSONDecoder().decode([String: Record].self, from: data)) ?? [:]
+    }
+
+    private func saveRecords(_ records: [String: Record]) throws {
+        guard let state else { return }
+        try files.createDirectory(at: state.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(records).write(to: state, options: .atomic)
+    }
+
+    /// iCloud Drive lists files that are not downloaded yet as ".<name>.icloud".
+    private static func logicalName(_ name: String) -> String? {
+        if name.hasPrefix("."), name.hasSuffix(".icloud"), name.count > 8 {
+            return String(name.dropFirst().dropLast(7))
+        }
+        return name.hasPrefix(".") ? nil : name
+    }
+
+    private func canonical(_ url: URL) -> URL {
+        var ancestor = url
+        var suffix: [String] = []
+        while !files.fileExists(atPath: ancestor.path), ancestor.path != "/" {
+            suffix.append(ancestor.lastPathComponent)
+            ancestor.deleteLastPathComponent()
+        }
+        return suffix.reversed().reduce(ancestor.resolvingSymlinksInPath().standardizedFileURL) {
+            $0.appendingPathComponent($1)
+        }
+    }
+
+    private func checkedURL(_ parts: [String], under root: URL) throws -> URL {
+        var url = root
+        for part in parts {
+            guard !part.isEmpty, part != ".", part != "..", !part.contains("/") else { throw Failure.unsafePath }
+            url.appendPathComponent(part)
+            guard (try? files.destinationOfSymbolicLink(atPath: url.path)) == nil else { throw Failure.unsafePath }
+        }
+        let parent = canonical(root).pathComponents
+        guard canonical(url).pathComponents.starts(with: parent) else { throw Failure.unsafePath }
+        return url
+    }
+
+    private func coordinatedContents(of folder: URL, keys: [URLResourceKey]) throws -> [URL] {
+        let coordinator = NSFileCoordinator()
+        var coordError: NSError?
+        var result: Result<[URL], Error> = .failure(Failure.folderUnavailable)
+        coordinator.coordinate(readingItemAt: folder, options: .withoutChanges, error: &coordError) { coordinatedURL in
+            result = Result {
+                try files.contentsOfDirectory(at: coordinatedURL, includingPropertiesForKeys: keys)
+            }
+        }
+        if let coordError { throw coordError }
+        return try result.get()
+    }
+
+    private func scan(_ root: URL) throws -> Set<String> {
+        guard files.fileExists(atPath: root.path) else { return [] }
+        var result: Set<String> = []
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+        func visit(_ folder: URL, _ prefix: String) throws {
+            for child in try coordinatedContents(of: folder, keys: keys) {
+                guard let name = Self.logicalName(child.lastPathComponent) else { continue }
+                let url = try checkedURL([name], under: folder)
+                let values = try child.resourceValues(forKeys: Set(keys))
+                guard values.isSymbolicLink != true else { throw Failure.unsafePath }
+                if values.isDirectory == true && name == child.lastPathComponent {
+                    try visit(url, prefix + name + "/")
+                } else {
+                    result.insert(prefix + name)
+                }
+            }
+        }
+        try visit(root, "")
+        return result
+    }
+
+    private func snapshot(_ url: URL) throws -> Snapshot {
+        let data = try Data(contentsOf: url)
+        let modified = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast
+        return Snapshot(data: data, modified: modified)
+    }
+
+    private func stamp(_ url: URL) -> FileStamp? {
+        guard let attributes = try? files.attributesOfItem(atPath: url.path),
+              let size = attributes[.size] as? NSNumber,
+              let modified = attributes[.modificationDate] as? Date else { return nil }
+        return FileStamp(size: size.intValue, modified: modified)
+    }
+
+    private func stableLocalSnapshot(_ url: URL) -> Snapshot? {
+        guard let before = stamp(url), let data = try? Data(contentsOf: url),
+              data.count == before.size, stamp(url) == before else { return nil }
+        return Snapshot(data: data, modified: before.modified)
+    }
+
+    private func coordinatedRead(path: [String], under root: URL) throws -> Snapshot {
+        let url = try checkedURL(path, under: root)
+        let coordinator = NSFileCoordinator()
+        var error: NSError?
+        var result: Result<Snapshot, Error> = .failure(Failure.folderUnavailable)
+        coordinator.coordinate(readingItemAt: url, options: [], error: &error) { coordinatedURL in
+            result = Result {
+                let target = try checkedURL(path, under: root)
+                guard canonical(coordinatedURL).pathComponents == canonical(target).pathComponents else { throw Failure.unsafePath }
+                return try snapshot(coordinatedURL)
+            }
+        }
+        if let error { throw error }
+        return try result.get()
+    }
+
+    private func existingBytes(at url: URL) throws -> Data? {
+        do { return try Data(contentsOf: url) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            let siblings = (try? files.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)) ?? []
+            guard !siblings.contains(".\(url.lastPathComponent).icloud") else { throw Failure.unreadableCloudFile }
+            return nil
+        }
+    }
+
+    private func coordinatedWrite(_ snapshot: Snapshot, path: [String], under root: URL, expected: Data?,
+                                  isCancelled: () -> Bool, sourceStillMatches: () -> Bool = { true }) throws -> WriteResult {
+        let url = try checkedURL(path, under: root)
+        try files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let coordinator = NSFileCoordinator()
+        var error: NSError?
+        var result: Result<WriteResult, Error> = .failure(Failure.folderUnavailable)
+        coordinator.coordinate(writingItemAt: url, options: .forReplacing, error: &error) { coordinatedURL in
+            result = Result {
+                guard !isCancelled() else { return .cancelled }
+                let target = try checkedURL(path, under: root)
+                guard canonical(coordinatedURL).pathComponents == canonical(target).pathComponents else { throw Failure.unsafePath }
+                guard try existingBytes(at: coordinatedURL) == expected else { throw Failure.targetChanged }
+                guard sourceStillMatches() else { return .sourceChanged }
+                guard !isCancelled() else { return .cancelled }
+                try snapshot.data.write(to: coordinatedURL, options: .atomic)
+                try files.setAttributes([.modificationDate: snapshot.modified], ofItemAtPath: coordinatedURL.path)
+                return .written
+            }
+        }
+        if let error { throw error }
+        return try result.get()
+    }
+
+    private func renameRecordPath(source: String, hash: String) -> [String] {
+        [game, ".alicehub-renames", Self.digest(Data((source + "\n" + hash).utf8)) + ".json"]
+    }
+
+    private func renameSnapshot(at path: [String]) throws -> Snapshot? {
+        let url = try checkedURL(path, under: folder)
+        let placeholder = url.deletingLastPathComponent().appendingPathComponent("." + url.lastPathComponent + ".icloud")
+        guard files.fileExists(atPath: url.path) || files.fileExists(atPath: placeholder.path) else { return nil }
+        return try coordinatedRead(path: path, under: folder)
+    }
+
+    private func publishedRename(source: String, hash: String) throws -> Rename? {
+        let path = renameRecordPath(source: source, hash: hash)
+        guard let marker = try renameSnapshot(at: path) else { return nil }
+        guard let rename = try? JSONDecoder().decode(Rename.self, from: marker.data) else {
+            if let url = try? checkedURL(path, under: folder) {
+                var coordError: NSError?
+                NSFileCoordinator().coordinate(writingItemAt: url, options: .forDeleting, error: &coordError) { coordinatedURL in
+                    try? files.removeItem(at: coordinatedURL)
+                }
+            }
+            return nil
+        }
+        return rename.source == source && rename.hash == hash && rename.destination != source ? rename : nil
+    }
+
+    func rename(_ entry: SaveManager.FileEntry, named name: String, using manager: SaveManager) throws {
+        let localTarget = try manager.destination(for: entry, named: name)
+        let newName = localTarget.lastPathComponent
+        guard entry.url.lastPathComponent != newName else { return }
+        let parts = entry.path.split(separator: "/").map(String.init)
+        let newParts = Array(parts.dropLast()) + [newName]
+        let oldPath = [game] + parts
+        let newPath = [game] + newParts
+        let source = try checkedURL(oldPath, under: folder)
+        let target = try checkedURL(newPath, under: folder)
+        guard files.fileExists(atPath: source.deletingLastPathComponent().path) else {
+            try manager.rename(entry, named: name)
+            return
+        }
+
+        let coordinator = NSFileCoordinator()
+        var error: NSError?
+        var result: Result<Void, Error> = .failure(Failure.folderUnavailable)
+        coordinator.coordinate(writingItemAt: source, options: .forMoving,
+                               writingItemAt: target, options: .forReplacing, error: &error) { sourceURL, targetURL in
+            result = Result {
+                guard canonical(sourceURL) == canonical(try checkedURL(oldPath, under: folder)),
+                      canonical(targetURL) == canonical(try checkedURL(newPath, under: folder)) else {
+                    throw Failure.unsafePath
+                }
+                guard try existingBytes(at: targetURL) == nil else { throw Failure.renameConflict }
+                guard let bytes = try existingBytes(at: sourceURL) else {
+                    try manager.rename(entry, named: name)
+                    return
+                }
+                var records = loadRecords()
+                guard let base = records[entry.path], base.conflict == nil, Self.digest(bytes) == base.hash else {
+                    throw Failure.renameConflict
+                }
+                try manager.rename(entry, named: name)
+                let destination = newParts.joined(separator: "/")
+                let markerPath = renameRecordPath(source: entry.path, hash: base.hash)
+                let markerURL = try checkedURL(markerPath, under: folder)
+                var published: (previous: Snapshot?, current: Snapshot)?
+                do {
+                    let rename = Rename(source: entry.path, destination: destination, hash: base.hash)
+                    let marker = Snapshot(data: try JSONEncoder().encode(rename), modified: Date())
+                    try files.createDirectory(at: markerURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    let markerCoordinator = NSFileCoordinator()
+                    var markerError: NSError?
+                    var publishResult: Result<(previous: Snapshot?, current: Snapshot), Error> = .failure(Failure.folderUnavailable)
+                    markerCoordinator.coordinate(writingItemAt: markerURL, options: .forReplacing, error: &markerError) { coordinatedMarker in
+                        publishResult = Result {
+                            let verifiedMarker = try checkedURL(markerPath, under: folder)
+                            guard canonical(coordinatedMarker).pathComponents == canonical(verifiedMarker).pathComponents else {
+                                throw Failure.unsafePath
+                            }
+                            let previous: Snapshot?
+                            if let existingMarkerBytes = try existingBytes(at: coordinatedMarker) {
+                                let modified = try coordinatedMarker.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast
+                                previous = Snapshot(data: existingMarkerBytes, modified: modified)
+                            } else {
+                                previous = nil
+                            }
+                            try marker.data.write(to: coordinatedMarker, options: .atomic)
+                            try files.setAttributes([.modificationDate: marker.modified], ofItemAtPath: coordinatedMarker.path)
+                            return (previous, marker)
+                        }
+                    }
+                    if let markerError { throw markerError }
+                    published = try publishResult.get()
+                    coordinator.item(at: sourceURL, willMoveTo: targetURL)
+                    try files.moveItem(at: sourceURL, to: targetURL)
+                    coordinator.item(at: sourceURL, didMoveTo: targetURL)
+                } catch {
+                    if let published, let rollbackMarker = try? checkedURL(markerPath, under: folder) {
+                        let rollbackCoordinator = NSFileCoordinator()
+                        var rollbackError: NSError?
+                        let options: NSFileCoordinator.WritingOptions = published.previous == nil ? .forDeleting : .forReplacing
+                        rollbackCoordinator.coordinate(writingItemAt: rollbackMarker, options: options, error: &rollbackError) { coordinatedMarker in
+                            guard let verified = try? checkedURL(markerPath, under: folder),
+                                  canonical(coordinatedMarker).pathComponents == canonical(verified).pathComponents,
+                                  (try? existingBytes(at: coordinatedMarker)) == published.current.data else {
+                                return
+                            }
+                            if let previous = published.previous {
+                                try? previous.data.write(to: coordinatedMarker, options: .atomic)
+                                try? files.setAttributes([.modificationDate: previous.modified], ofItemAtPath: coordinatedMarker.path)
+                            } else {
+                                try? files.removeItem(at: coordinatedMarker)
+                            }
+                        }
+                    }
+                    try files.moveItem(at: localTarget, to: entry.url)
+                    throw error
+                }
+                records.removeValue(forKey: entry.path)
+                records[destination] = base
+                try? saveRecords(records)
+            }
+        }
+        if let error { throw error }
+        try result.get()
+    }
+
+    @discardableResult func sync(mode: Mode = .twoWay, isCancelled: () -> Bool = { false }) throws -> Summary {
+        var summary = Summary()
+        guard !isCancelled() else { return summary }
+        _ = try checkedURL(localParts, under: documents)
+        _ = try checkedURL([game], under: folder)
+        let mine = try scan(local)
+        let theirs = try scan(remote)
+        var records = loadRecords()
+        defer { try? saveRecords(records) }
+        var backedUp = false
+        var pendingRenames: [Rename] = []
+        var reconciledRemote: [String: String] = [:]
+        paths: for path in mine.union(theirs).sorted() {
+            guard !isCancelled() else { break }
+            if mode == .uploadOnly && !mine.contains(path) { continue }
+            let parts = path.split(separator: "/").map(String.init)
+            let localPath = localParts + parts
+            let remotePath = [game] + parts
+            let a: Snapshot?
+            if mine.contains(path) {
+                let source = try checkedURL(localPath, under: documents)
+                guard let snapshot = stableLocalSnapshot(source) else {
+                    summary.skipped += 1
+                    continue
+                }
+                a = snapshot
+            } else {
+                a = nil
+            }
+            let b = theirs.contains(path) ? try coordinatedRead(path: remotePath, under: folder) : nil
+            let base = records[path]
+            if let a, b == nil, let base, let rename = try publishedRename(source: path, hash: base.hash) {
+                guard Self.digest(a.data) == base.hash, base.conflict == nil else {
+                    summary.conflicts += 1
+                    continue
+                }
+                if mode == .twoWay { pendingRenames.append(rename) }
+                continue
+            }
+            let pull: Bool
+            if let a, let b {
+                let localHash = Self.digest(a.data)
+                let remoteHash = Self.digest(b.data)
+                if localHash == remoteHash {
+                    records[path] = Record(hash: localHash)
+                    reconciledRemote[path] = localHash
+                    continue
+                }
+                let localChanged = localHash != base?.hash
+                let remoteChanged = remoteHash != base?.hash
+                if base?.conflict != nil || (localChanged && remoteChanged) {
+                    records[path] = Record(hash: base?.hash ?? "", conflict: [localHash, remoteHash])
+                    summary.conflicts += 1
+                    continue
+                }
+                pull = remoteChanged
+            } else {
+                pull = a == nil
+            }
+            if pull, let b {
+                guard mode == .twoWay else { continue }
+                if a != nil && !backedUp {
+                    try beforeLocalChange()
+                    backedUp = true
+                }
+                guard try coordinatedWrite(b, path: localPath, under: documents, expected: a?.data,
+                                           isCancelled: isCancelled) == .written else { break }
+                let hash = Self.digest(b.data)
+                records[path] = Record(hash: hash)
+                reconciledRemote[path] = hash
+                summary.pulled += 1
+            } else if let a {
+                let hash = Self.digest(a.data)
+                let result = try coordinatedWrite(a, path: remotePath, under: folder, expected: b?.data,
+                                                  isCancelled: isCancelled) {
+                    guard let source = try? checkedURL(localPath, under: documents),
+                          let current = stableLocalSnapshot(source) else { return false }
+                    return current.data.count == a.data.count && current.modified == a.modified
+                        && Self.digest(current.data) == hash
+                }
+                switch result {
+                case .written:
+                    records[path] = Record(hash: hash)
+                    summary.pushed += 1
+                case .sourceChanged:
+                    summary.skipped += 1
+                case .cancelled:
+                    break paths
+                }
+            }
+        }
+        for rename in pendingRenames {
+            guard !isCancelled() else { break }
+            var destinationPath = rename.destination
+            var visited: Set<String> = [rename.source]
+            while !theirs.contains(destinationPath), !mine.contains(destinationPath),
+                  visited.insert(destinationPath).inserted, !isCancelled(),
+                  let next = try publishedRename(source: destinationPath, hash: rename.hash) {
+                destinationPath = next.destination
+            }
+            guard !isCancelled() else { break }
+            guard let destinationHash = reconciledRemote[destinationPath] else {
+                if records[destinationPath]?.conflict == nil { summary.conflicts += 1 }
+                continue
+            }
+            let source = try checkedURL(localParts + rename.source.components(separatedBy: "/"), under: documents)
+            let destination = try checkedURL(localParts + destinationPath.components(separatedBy: "/"), under: documents)
+            if !backedUp {
+                try beforeLocalChange()
+                backedUp = true
+            }
+            guard !isCancelled() else { break }
+            guard let current = stableLocalSnapshot(source), Self.digest(current.data) == rename.hash,
+                  let target = stableLocalSnapshot(destination), Self.digest(target.data) == destinationHash else {
+                summary.skipped += 1
+                continue
+            }
+            try files.removeItem(at: source)
+            records.removeValue(forKey: rename.source)
+        }
+        return summary
+    }
+
+    private func deleteRemoteIfUnchanged(path: String, records: inout [String: Record]) {
+        guard let base = records[path], base.conflict == nil else {
+            records.removeValue(forKey: path)
+            return
+        }
+        let parts = path.split(separator: "/").map(String.init)
+        let remotePath = [game] + parts
+        guard let target = try? checkedURL(remotePath, under: folder),
+              files.fileExists(atPath: target.deletingLastPathComponent().path) else {
+            records.removeValue(forKey: path)
+            return
+        }
+        let coordinator = NSFileCoordinator()
+        var coordError: NSError?
+        coordinator.coordinate(writingItemAt: target, options: .forDeleting, error: &coordError) { coordinatedURL in
+            guard let verified = try? checkedURL(remotePath, under: folder),
+                  canonical(coordinatedURL).pathComponents == canonical(verified).pathComponents else { return }
+            guard let bytes = try? existingBytes(at: coordinatedURL) else { return }
+            if Self.digest(bytes) == base.hash {
+                try? files.removeItem(at: coordinatedURL)
+            }
+        }
+        records.removeValue(forKey: path)
+    }
+
+    func delete(_ entry: SaveManager.FileEntry, using manager: SaveManager) throws {
+        try manager.delete(entry)
+        var records = loadRecords()
+        deleteRemoteIfUnchanged(path: entry.path, records: &records)
+        try? saveRecords(records)
+    }
+
+    func clear(using manager: SaveManager) throws {
+        let existing = try manager.list()
+        try manager.clear()
+        var records = loadRecords()
+        for entry in existing {
+            deleteRemoteIfUnchanged(path: entry.path, records: &records)
+        }
+        try? saveRecords(records)
+    }
+
+    func conflictedPaths() -> [String] {
+        loadRecords().compactMap { $0.value.conflict != nil ? $0.key : nil }.sorted()
+    }
+
+    func clearConflictsAfterLocalReplace(paths: Set<String>? = nil) {
+        var records = loadRecords()
+        var changed = false
+        for (path, record) in records where record.conflict != nil {
+            if let paths, !paths.contains(path) { continue }
+            let parts = path.split(separator: "/").map(String.init)
+            let remotePath = [game] + parts
+            if let remoteSnapshot = try? coordinatedRead(path: remotePath, under: folder) {
+                records[path] = Record(hash: Self.digest(remoteSnapshot.data))
+            } else {
+                records.removeValue(forKey: path)
+            }
+            changed = true
+        }
+        if changed { try? saveRecords(records) }
+    }
+
+    func resolveConflict(path: String, keepLocal: Bool) throws {
+        let parts = path.split(separator: "/").map(String.init)
+        let localPath = localParts + parts
+        let remotePath = [game] + parts
+        var records = loadRecords()
+        if keepLocal {
+            let source = try checkedURL(localPath, under: documents)
+            guard let localSnap = stableLocalSnapshot(source) else { throw Failure.targetChanged }
+            let remoteSnap = try? coordinatedRead(path: remotePath, under: folder)
+            let hash = Self.digest(localSnap.data)
+            let written = try coordinatedWrite(localSnap, path: remotePath, under: folder, expected: remoteSnap?.data,
+                                               isCancelled: { false }) {
+                guard let verified = try? checkedURL(localPath, under: documents),
+                      let current = stableLocalSnapshot(verified) else { return false }
+                return current.data.count == localSnap.data.count && current.modified == localSnap.modified
+                    && Self.digest(current.data) == hash
+            }
+            guard written == .written else { throw Failure.targetChanged }
+            records[path] = Record(hash: hash)
+        } else {
+            let remoteSnap = try coordinatedRead(path: remotePath, under: folder)
+            let localURL = try checkedURL(localPath, under: documents)
+            let localSnap = files.fileExists(atPath: localURL.path) ? stableLocalSnapshot(localURL) : nil
+            if localSnap != nil {
+                try beforeLocalChange()
+            }
+            let written = try coordinatedWrite(remoteSnap, path: localPath, under: documents, expected: localSnap?.data,
+                                               isCancelled: { false })
+            guard written == .written else { throw Failure.targetChanged }
+            records[path] = Record(hash: Self.digest(remoteSnap.data))
+        }
+        try saveRecords(records)
+    }
+}
+
+/// The user's chosen sync folder, kept as a security-scoped bookmark.
+enum SaveSyncFolder {
+    private static let queue = DispatchQueue(label: "io.github.alicehub.saveSync", qos: .userInitiated)
+
+    static func enqueue(_ work: @escaping () -> Void) {
+        queue.async { work() }
+    }
+
+    static var isConfigured: Bool { UserDefaults.standard.data(forKey: SaveSync.bookmarkKey) != nil }
+
+    private static let folderIDKey = "hub.saveSync.folderID"
+
+    private static func isPermissionOrReadOnlyError(_ error: Error) -> Bool {
+        if let cocoa = error as? CocoaError {
+            return cocoa.code == .fileWriteNoPermission
+                || cocoa.code == .fileWriteVolumeReadOnly
+                || cocoa.code == .fileReadNoPermission
+        }
+        let ns = error as NSError
+        if ns.domain == NSPOSIXErrorDomain {
+            return ns.code == Int(EACCES) || ns.code == Int(EPERM) || ns.code == Int(EROFS)
+        }
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isPermissionOrReadOnlyError(underlying)
+        }
+        return false
+    }
+
+    /// Captures a security-scoped bookmark synchronously while the document picker's
+    /// ephemeral sandbox extension is still active.
+    static func captureBookmark(for url: URL) throws -> Data {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        var coordError: NSError?
+        var coordinatedData: Data?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: &coordError) { coordinatedURL in
+            coordinatedData = try? coordinatedURL.bookmarkData(
+                options: .minimalBookmark,
+                includingResourceValuesForKeys: nil,
+                relativeTo: nil
+            )
+        }
+        if let coordinatedData { return coordinatedData }
+        do {
+            return try url.bookmarkData(
+                options: .minimalBookmark,
+                includingResourceValuesForKeys: nil,
+                relativeTo: nil
+            )
+        } catch {
+            if isPermissionOrReadOnlyError(error) || (coordError.map(isPermissionOrReadOnlyError) ?? false) {
+                throw SaveSync.Failure.folderNotWritable
+            }
+            throw error
+        }
+    }
+
+    static func verifyWritable(at folder: URL) throws {
+        let probe = folder.appendingPathComponent(".alicehub-write-probe-\(UUID().uuidString)")
+        let coordinator = NSFileCoordinator()
+        var coordError: NSError?
+        var writeResult: Result<Void, Error> = .failure(SaveSync.Failure.folderNotWritable)
+        coordinator.coordinate(writingItemAt: probe, options: .forReplacing, error: &coordError) { coordinatedURL in
+            writeResult = Result {
+                try Data().write(to: coordinatedURL, options: .atomic)
+                try? FileManager.default.removeItem(at: coordinatedURL)
+            }
+        }
+        if let coordError {
+            throw isPermissionOrReadOnlyError(coordError) ? SaveSync.Failure.folderNotWritable : coordError
+        }
+        do {
+            try writeResult.get()
+        } catch {
+            throw isPermissionOrReadOnlyError(error) ? SaveSync.Failure.folderNotWritable : error
+        }
+    }
+
+    static func set(bookmark data: Data) throws {
+        var stale = false
+        let url = try URL(resolvingBookmarkData: data, bookmarkDataIsStale: &stale)
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        guard folderExistsCoordinated(at: url) else { throw SaveSync.Failure.folderUnavailable }
+        try verifyWritable(at: url)
+        let stored: Data
+        if stale, let refreshed = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) {
+            stored = refreshed
+        } else {
+            stored = data
+        }
+        UserDefaults.standard.set(stored, forKey: SaveSync.bookmarkKey)
+        UserDefaults.standard.set(UUID().uuidString, forKey: folderIDKey)
+    }
+
+    static func set(_ url: URL) throws {
+        let bookmark = try captureBookmark(for: url)
+        try set(bookmark: bookmark)
+    }
+
+    private static func folderExistsCoordinated(at url: URL) -> Bool {
+        var coordError: NSError?
+        var exists = false
+        NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: &coordError) { coordinatedURL in
+            var isDir: ObjCBool = false
+            exists = FileManager.default.fileExists(atPath: coordinatedURL.path, isDirectory: &isDir) && isDir.boolValue
+        }
+        if exists { return true }
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+    }
+
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: SaveSync.bookmarkKey)
+        UserDefaults.standard.removeObject(forKey: folderIDKey)
+    }
+
+    struct ConfigurationSnapshot: Equatable {
+        let bookmark: Data?
+        let folderID: String?
+    }
+
+    static func snapshot(defaults: UserDefaults = .standard) -> ConfigurationSnapshot {
+        ConfigurationSnapshot(
+            bookmark: defaults.data(forKey: SaveSync.bookmarkKey),
+            folderID: defaults.string(forKey: folderIDKey)
+        )
+    }
+
+    static func restore(_ snapshot: ConfigurationSnapshot, defaults: UserDefaults = .standard) {
+        if let bookmark = snapshot.bookmark {
+            defaults.set(bookmark, forKey: SaveSync.bookmarkKey)
+        } else {
+            defaults.removeObject(forKey: SaveSync.bookmarkKey)
+        }
+        if let folderID = snapshot.folderID {
+            defaults.set(folderID, forKey: folderIDKey)
+        } else {
+            defaults.removeObject(forKey: folderIDKey)
+        }
+    }
+
+    /// Replaces the sync folder from a pre-captured security-scoped bookmark and uploads
+    /// existing local saves, restoring the previous bookmark and folder ID on any failure.
+    @discardableResult
+    static func replaceAndSyncAll(
+        withBookmark bookmark: Data,
+        documents: URL? = nil,
+        support: URL? = nil
+    ) throws -> SaveSync.Summary? {
+        let previous = snapshot()
+        do {
+            try set(bookmark: bookmark)
+            return try syncAll(documents: documents, support: support)
+        } catch {
+            restore(previous)
+            throw error
+        }
+    }
+
+    /// Replaces the sync folder and uploads existing local saves, restoring the previous
+    /// bookmark and folder ID if saving the replacement or running the initial upload fails.
+    @discardableResult
+    static func replaceAndSyncAll(
+        with folder: URL,
+        documents: URL? = nil,
+        support: URL? = nil
+    ) throws -> SaveSync.Summary? {
+        let previous = snapshot()
+        do {
+            try set(folder)
+            return try syncAll(documents: documents, support: support)
+        } catch {
+            restore(previous)
+            throw error
+        }
+    }
+
+    /// Last synced versions, kept per folder so picking a new folder starts fresh.
+    private static func state(game: String, support: URL?) -> URL {
+        let id = UserDefaults.standard.string(forKey: folderIDKey) ?? "default"
+        return (support ?? MacPaths.root.appendingPathComponent("Support"))
+            .appendingPathComponent("save_sync/\(id)/\(game).json")
+    }
+
+    private static func make(game: String, folder: URL, documents: URL?, support: URL?) -> SaveSync {
+        let root = documents ?? MacPaths.root
+        let manager = SaveManager(game: game, documents: root, support: support) { _, _ in }
+        return SaveSync(game: game, documents: root, folder: folder, state: state(game: game, support: support)) { try manager.backup() }
+    }
+
+    static var displayName: String? {
+        guard let data = UserDefaults.standard.data(forKey: SaveSync.bookmarkKey) else { return nil }
+        var stale = false
+        return (try? URL(resolvingBookmarkData: data, bookmarkDataIsStale: &stale))?.lastPathComponent
+    }
+
+    /// Runs work with the sync folder opened, or returns nil when none is configured.
+    static func withFolder<T>(_ work: (URL) throws -> T) throws -> T? {
+        guard let data = UserDefaults.standard.data(forKey: SaveSync.bookmarkKey) else { return nil }
+        var stale = false
+        let url = try URL(resolvingBookmarkData: data, bookmarkDataIsStale: &stale)
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        guard folderExistsCoordinated(at: url) else { throw SaveSync.Failure.folderUnavailable }
+        if stale {
+            let refreshed = try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+            UserDefaults.standard.set(refreshed, forKey: SaveSync.bookmarkKey)
+        }
+        return try work(url)
+    }
+
+    /// Syncs one game's saves. Local files are backed up through SaveManager before
+    /// the first one is overwritten.
+    @discardableResult static func sync(game: String, mode: SaveSync.Mode = .twoWay,
+                                       documents: URL? = nil, support: URL? = nil,
+                                       isCancelled: () -> Bool = { false }) throws -> SaveSync.Summary? {
+        guard !isCancelled() else { return nil }
+        return try withFolder { folder in
+            try make(game: game, folder: folder, documents: documents, support: support).sync(mode: mode, isCancelled: isCancelled)
+        }
+    }
+
+    static func rename(_ entry: SaveManager.FileEntry, named name: String, using manager: SaveManager,
+                       documents: URL? = nil, support: URL? = nil) throws {
+        let synced: Void? = try withFolder { folder in
+            try make(game: manager.game, folder: folder, documents: documents, support: support)
+                .rename(entry, named: name, using: manager)
+        }
+        if synced == nil { try manager.rename(entry, named: name) }
+    }
+
+    static func delete(_ entry: SaveManager.FileEntry, using manager: SaveManager,
+                       documents: URL? = nil, support: URL? = nil) throws {
+        let synced: Void? = try withFolder { folder in
+            try make(game: manager.game, folder: folder, documents: documents, support: support)
+                .delete(entry, using: manager)
+        }
+        if synced == nil { try manager.delete(entry) }
+    }
+
+    static func clear(using manager: SaveManager,
+                      documents: URL? = nil, support: URL? = nil) throws {
+        let synced: Void? = try withFolder { folder in
+            try make(game: manager.game, folder: folder, documents: documents, support: support)
+                .clear(using: manager)
+        }
+        if synced == nil { try manager.clear() }
+    }
+
+    static func conflictedPaths(game: String, support: URL? = nil) -> [String] {
+        guard isConfigured else { return [] }
+        let stateURL = state(game: game, support: support)
+        let dummy = URL(fileURLWithPath: "/")
+        return SaveSync(game: game, documents: dummy, folder: dummy, state: stateURL).conflictedPaths()
+    }
+
+    static func clearConflictsAfterLocalReplace(game: String, paths: Set<String>? = nil,
+                                                documents: URL? = nil, support: URL? = nil) {
+        _ = try? withFolder { folder in
+            make(game: game, folder: folder, documents: documents, support: support)
+                .clearConflictsAfterLocalReplace(paths: paths)
+        }
+    }
+
+    static func resolveConflict(game: String, path: String, keepLocal: Bool,
+                                documents: URL? = nil, support: URL? = nil) throws {
+        let resolved: Void? = try withFolder { folder in
+            try make(game: game, folder: folder, documents: documents, support: support)
+                .resolveConflict(path: path, keepLocal: keepLocal)
+        }
+        if resolved == nil { throw SaveSync.Failure.folderUnavailable }
+    }
+
+    /// Uploads every game that has local saves.
+    static func syncAll(documents: URL? = nil, support: URL? = nil) throws -> SaveSync.Summary? {
+        let files = FileManager.default
+        let saves = (documents ?? MacPaths.root).appendingPathComponent("Saves")
+        return try withFolder { folder in
+            func names(_ url: URL) -> [String] {
+                ((try? files.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey])) ?? [])
+                    .filter { !$0.lastPathComponent.hasPrefix(".") && (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+                    .map(\.lastPathComponent)
+            }
+            var total = SaveSync.Summary()
+            for game in names(saves).sorted() {
+                let result = try make(game: game, folder: folder, documents: documents, support: support).sync(mode: .uploadOnly)
+                total.pushed += result.pushed
+                total.conflicts += result.conflicts
+                total.skipped += result.skipped
+            }
+            return total
+        }
+    }
+
+    struct ArchiveSummary: Equatable {
+        let url: URL?
+        let fileCount: Int
+        let gameCount: Int
+    }
+
+    private struct AllSavesArchiveManifest: Codable {
+        let version: Int
+        let kind: String
+    }
+
+    static let allSavesManifestEntryName = ".alicehub-saves-backup.json"
+    static let maxAllSavesArchiveBytes = 128 * 1024 * 1024
+
+    private static func archiveFileSize(at url: URL, files: FileManager) -> Int? {
+        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+            return size
+        }
+        return (try? files.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue
+    }
+
+    private static func validateRelativeSegments(_ raw: String) -> [String]? {
+        let normalized = raw.replacingOccurrences(of: "\\", with: "/")
+        guard !normalized.hasPrefix("/") else { return nil }
+        let parts = normalized.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 2 else { return nil }
+        for part in parts {
+            if part.isEmpty || part == "." || part == ".." || part.hasPrefix(".") || part == "__MACOSX" {
+                return nil
+            }
+        }
+        return parts
+    }
+
+    /// Exports all games' local saves under Documents/Saves into a single ZIP archive.
+    /// Works without folder-picking permissions (e.g. LiveContainer or distribution resigns).
+    static func exportAllSavesZip(
+        documents: URL? = nil,
+        to destination: URL? = nil,
+        maxArchiveBytes: Int = SaveSyncFolder.maxAllSavesArchiveBytes
+    ) throws -> ArchiveSummary {
+        let files = FileManager.default
+        let root = documents ?? MacPaths.root
+        let saves = root.appendingPathComponent("Saves")
+        guard files.fileExists(atPath: saves.path) else { throw SaveSync.Failure.noSavesToExport }
+
+        let manifestData = try JSONEncoder().encode(AllSavesArchiveManifest(version: 1, kind: "all-saves"))
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]
+        var entries: [SaveZip.Entry] = []
+        var games: Set<String> = []
+        var totalBytes = manifestData.count
+
+        func visit(_ directory: URL, _ prefix: [String]) throws {
+            let children = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            for child in children {
+                let name = child.lastPathComponent
+                guard !name.hasPrefix("."), name != "__MACOSX" else { continue }
+                let values = try child.resourceValues(forKeys: Set(keys))
+                guard values.isSymbolicLink != true else { continue }
+                if values.isDirectory == true {
+                    try visit(child, prefix + [name])
+                } else if let game = prefix.first {
+                    if let fileSize = values.fileSize {
+                        guard fileSize <= SaveZip.maxEntryDecompressedBytes,
+                              fileSize <= SaveZip.maxTotalDecompressedBytes - totalBytes else {
+                            throw SaveSync.Failure.archiveTooLarge
+                        }
+                    }
+                    let data = try Data(contentsOf: child)
+                    guard data.count <= SaveZip.maxEntryDecompressedBytes,
+                          data.count <= SaveZip.maxTotalDecompressedBytes - totalBytes else {
+                        throw SaveSync.Failure.archiveTooLarge
+                    }
+                    totalBytes += data.count
+                    let modified = values.contentModificationDate ?? Date()
+                    entries.append(SaveZip.Entry(name: (prefix + [name]).joined(separator: "/"), data: data, modified: modified))
+                    games.insert(game)
+                }
+            }
+        }
+
+        try visit(saves, [])
+        guard !entries.isEmpty else { throw SaveSync.Failure.noSavesToExport }
+
+        var archiveEntries = [SaveZip.Entry(name: allSavesManifestEntryName, data: manifestData, modified: Date())]
+        archiveEntries.append(contentsOf: entries)
+
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let zipURL = destination ?? files.temporaryDirectory.appendingPathComponent("AliceHub-Saves-\(formatter.string(from: Date())).zip")
+        let stagingURL = destination == nil
+            ? zipURL
+            : zipURL.deletingLastPathComponent().appendingPathComponent(".\(zipURL.lastPathComponent).\(UUID().uuidString).tmp")
+        do {
+            try SaveZip.write(archiveEntries, to: stagingURL)
+            guard let zipSize = archiveFileSize(at: stagingURL, files: files), zipSize <= maxArchiveBytes else {
+                throw SaveSync.Failure.archiveTooLarge
+            }
+            if stagingURL != zipURL {
+                try? files.removeItem(at: zipURL)
+                try files.moveItem(at: stagingURL, to: zipURL)
+            }
+        } catch {
+            try? files.removeItem(at: stagingURL)
+            throw error
+        }
+        return ArchiveSummary(url: zipURL, fileCount: entries.count, gameCount: games.count)
+    }
+
+    /// Imports an all-games saves ZIP into Documents/Saves, backing up each existing game
+    /// via SaveManager before overwriting any files.
+    static func importAllSavesZip(
+        from archiveURL: URL,
+        documents: URL? = nil,
+        support: URL? = nil,
+        maxArchiveBytes: Int = SaveSyncFolder.maxAllSavesArchiveBytes
+    ) throws -> ArchiveSummary {
+        let access = archiveURL.startAccessingSecurityScopedResource()
+        defer { if access { archiveURL.stopAccessingSecurityScopedResource() } }
+
+        let files = FileManager.default
+        let root = documents ?? MacPaths.root
+        let saves = root.appendingPathComponent("Saves")
+        var coordError: NSError?
+        var readResult: Result<[SaveZip.Entry], Error> = .failure(SaveZip.Failure.invalidArchive)
+        NSFileCoordinator().coordinate(readingItemAt: archiveURL, options: [], error: &coordError) { coordinatedURL in
+            readResult = Result {
+                guard let fileSize = archiveFileSize(at: coordinatedURL, files: files) else {
+                    throw SaveZip.Failure.invalidArchive
+                }
+                guard fileSize <= maxArchiveBytes else {
+                    throw SaveSync.Failure.archiveTooLarge
+                }
+                return try SaveZip.read(coordinatedURL)
+            }
+        }
+        if let coordError { throw coordError }
+        let entries = try readResult.get()
+
+        var hasValidManifest = false
+        var grouped: [String: [(parts: [String], entry: SaveZip.Entry)]] = [:]
+        for entry in entries {
+            guard !entry.name.hasSuffix("/") else { continue }
+            if entry.name == allSavesManifestEntryName {
+                if let manifest = try? JSONDecoder().decode(AllSavesArchiveManifest.self, from: entry.data),
+                   manifest.version == 1, manifest.kind == "all-saves" {
+                    hasValidManifest = true
+                }
+                continue
+            }
+            guard let parts = validateRelativeSegments(entry.name) else {
+                // Ignore harmless metadata directories like __MACOSX or dotfiles; reject traversal.
+                let normalized = entry.name.replacingOccurrences(of: "\\", with: "/")
+                let rawParts = normalized.split(separator: "/").map(String.init)
+                if rawParts.contains("..") || normalized.hasPrefix("/") {
+                    throw SaveSync.Failure.unsafePath
+                }
+                continue
+            }
+            grouped[parts[0], default: []].append((Array(parts.dropFirst()), entry))
+        }
+        guard hasValidManifest else { throw SaveSync.Failure.notAllSavesBackup }
+        guard !grouped.isEmpty else { throw SaveSync.Failure.invalidBackupArchive }
+
+        try files.createDirectory(at: saves, withIntermediateDirectories: true)
+        var written = 0
+        for game in grouped.keys.sorted() {
+            let gameDir = saves.appendingPathComponent(game)
+            if (try? files.destinationOfSymbolicLink(atPath: gameDir.path)) != nil {
+                throw SaveSync.Failure.unsafePath
+            }
+            var isGameDir: ObjCBool = false
+            if files.fileExists(atPath: gameDir.path, isDirectory: &isGameDir) {
+                guard isGameDir.boolValue else { throw SaveSync.Failure.unsafePath }
+                let manager = SaveManager(game: game, documents: root, support: support) { _, _ in }
+                try manager.backup()
+            }
+            let baseCanonical = saves.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+            var restoredPaths = Set<String>()
+            for item in grouped[game] ?? [] {
+                var target = gameDir
+                for part in item.parts {
+                    target = target.appendingPathComponent(part)
+                    if (try? files.destinationOfSymbolicLink(atPath: target.path)) != nil {
+                        throw SaveSync.Failure.unsafePath
+                    }
+                }
+                let parent = target.deletingLastPathComponent()
+                try files.createDirectory(at: parent, withIntermediateDirectories: true)
+                let parentCanonical = parent.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+                guard parentCanonical.starts(with: baseCanonical) else { throw SaveSync.Failure.unsafePath }
+                try item.entry.data.write(to: target, options: .atomic)
+                try? files.setAttributes([.modificationDate: item.entry.modified], ofItemAtPath: target.path)
+                restoredPaths.insert(item.parts.joined(separator: "/"))
+                written += 1
+            }
+            if !restoredPaths.isEmpty {
+                SaveSyncFolder.clearConflictsAfterLocalReplace(game: game, paths: restoredPaths, documents: root, support: support)
+            }
+        }
+        return ArchiveSummary(url: nil, fileCount: written, gameCount: grouped.count)
+    }
+}

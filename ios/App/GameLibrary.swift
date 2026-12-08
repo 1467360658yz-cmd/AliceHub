@@ -933,6 +933,11 @@ final class GameLibrary: ObservableObject {
         didSet { HubTransferActivity.setActive(importing, token: transferToken) }
     }
     @Published var importProgress = ""
+#if os(macOS)
+    @Published var macRunningGamePaths: Set<String> = []
+    var macLaunch: ((Game) -> Void)?
+    func launch(_ game: Game) { macLaunch?(game) }
+#endif
     @Published var launching = false
     @Published var error: String?
     private let files = FileManager.default
@@ -1303,8 +1308,14 @@ final class GameLibrary: ObservableObject {
     private static func scanGames(in directory: URL) throws -> [Game] {
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
-        return try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)
-            .compactMap { url -> Game? in
+        var candidates = try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)
+#if os(macOS)
+        for engine in ["system3", "xsystem35", "xsystem4"] {
+            let legacy = directory.deletingLastPathComponent().appendingPathComponent(engine + "/games")
+            candidates += (try? fm.contentsOfDirectory(at: legacy, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)) ?? []
+        }
+#endif
+        return candidates.compactMap { url -> Game? in
                 let meta = inspect(url)
                 return meta.isValidGame ? Game(url: url, meta: meta) : nil
             }
@@ -1798,9 +1809,16 @@ final class GameLibrary: ObservableObject {
     }
 
     func savesDirectory(for game: Game) -> URL {
-        savesDirectory(named: saveDirectoryName(for: game))
+#if os(macOS)
+        let parent = game.url.deletingLastPathComponent()
+        if parent.lastPathComponent == "games" && ["system3", "xsystem35", "xsystem4"].contains(parent.deletingLastPathComponent().lastPathComponent) {
+            return parent.deletingLastPathComponent().appendingPathComponent("saves").appendingPathComponent(saveDirectoryName(for: game))
+        }
+#endif
+        return savesDirectory(named: saveDirectoryName(for: game))
     }
 
+#if os(iOS)
     func launch(_ game: Game) {
         guard !launching else { return }
         do {
@@ -1889,4 +1907,5 @@ final class GameLibrary: ObservableObject {
             }
         } catch { self.error = error.localizedDescription }
     }
+#endif
 }

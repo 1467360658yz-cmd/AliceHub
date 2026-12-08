@@ -4,7 +4,7 @@ import CoreFoundation
 enum HubLanguage: String, CaseIterable, Identifiable {
     static let storageKey = "hub.language"
 
-    case system, chinese = "zh-Hans", japanese = "ja", english = "en"
+    case system, traditionalChinese = "zh-Hant", chinese = "zh-Hans", japanese = "ja", english = "en"
 
     init(locale: Locale) {
         self = Self.system.resolved(preferredLanguages: [locale.identifier])
@@ -16,6 +16,7 @@ enum HubLanguage: String, CaseIterable, Identifiable {
         switch self {
         case .system: return "跟随系统"
         case .chinese: return "简体中文"
+        case .traditionalChinese: return "繁體中文"
         case .japanese: return "日本語"
         case .english: return "English"
         }
@@ -29,7 +30,7 @@ enum HubLanguage: String, CaseIterable, Identifiable {
         guard self == .system else { return self }
         for language in preferredLanguages {
             switch Locale(identifier: language).languageCode {
-            case "zh": return .chinese
+            case "zh": return language.contains("Hant") || language.contains("TW") || language.contains("HK") ? .traditionalChinese : .chinese
             case "ja": return .japanese
             case "en": return .english
             default: continue
@@ -44,7 +45,8 @@ enum HubLanguage: String, CaseIterable, Identifiable {
         let language = resolved()
         let url = bundle.resourceURL?.appendingPathComponent(language.rawValue + ".lproj", isDirectory: true)
         let localizedBundle = url.flatMap(Bundle.init(url:))
-        let format = localizedBundle?.localizedString(forKey: key, value: key, table: table) ?? key
+        let rawFormat = localizedBundle?.localizedString(forKey: key, value: key, table: table) ?? key
+        let format = language == .traditionalChinese ? (rawFormat.applyingTransform(StringTransform("Simplified-Traditional"), reverse: false) ?? rawFormat) : rawFormat
         return arguments.isEmpty ? format : String(format: format, locale: language.locale, arguments: arguments)
     }
 }
