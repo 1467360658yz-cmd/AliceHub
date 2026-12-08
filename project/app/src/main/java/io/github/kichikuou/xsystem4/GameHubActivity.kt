@@ -253,6 +253,14 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         if (!skipRefresh) {
             refreshUi()
         }
+        if (!gameList.hasCompletedInitialDiskScan) {
+            gameList.syncFromDiskAsync {
+                if (!isFinishing && !isDestroyed) {
+                    rebindGameState()
+                    refreshUi()
+                }
+            }
+        }
         renderInstallState(gameList.installState)
         UncensoredPatchManager.addListener(uncensoredListener)
         matchingItems.firstOrNull { gameList.isUninstalling(it) }?.let { watchUninstall(it) }

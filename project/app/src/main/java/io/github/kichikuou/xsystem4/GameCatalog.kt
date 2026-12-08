@@ -305,9 +305,12 @@ object GameCatalog {
     }
 
     @JvmStatic
-    fun hasLocalChineseMarkers(dir: File?): Boolean {
-        if (dir == null || !dir.isDirectory) return false
-        val children = dir.listFiles().orEmpty()
+    fun hasLocalChineseMarkers(dir: File?): Boolean =
+        hasLocalChineseMarkers(dir, prelistedChildren = null)
+
+    internal fun hasLocalChineseMarkers(dir: File?, prelistedChildren: Array<out File>?): Boolean {
+        if (dir == null || (prelistedChildren == null && !dir.isDirectory)) return false
+        val children = prelistedChildren ?: dir.listFiles().orEmpty()
         val files = children.filter { it.isFile }
         val hasCnAssetDir = children.any { it.isDirectory && it.name.equals("NSPic", ignoreCase = true) }
         return hasCnAssetDir ||
@@ -339,9 +342,17 @@ object GameCatalog {
     )
 
     @JvmStatic
-    fun hasExplicitNonChineseEdition(dir: File?): Boolean {
-        if (dir == null || !dir.isDirectory) return false
-        val files = dir.listFiles()?.filter { it.isFile }.orEmpty()
+    fun hasExplicitNonChineseEdition(dir: File?): Boolean =
+        hasExplicitNonChineseEdition(dir, prelistedFiles = null, preParsedIniFile = null, preParsedIni = null)
+
+    internal fun hasExplicitNonChineseEdition(
+        dir: File?,
+        prelistedFiles: List<File>?,
+        preParsedIniFile: File? = null,
+        preParsedIni: System40Ini? = null
+    ): Boolean {
+        if (dir == null || (prelistedFiles == null && !dir.isDirectory)) return false
+        val files = prelistedFiles ?: dir.listFiles()?.filter { it.isFile }.orEmpty()
         val sys3Ini = files.firstOrNull { it.name.equals("system3.ini", true) }
         if (sys3Ini != null && sys3Ini.length() <= 256L * 1024L) {
             val rawId = runCatching { rawLegacySystem3GameId(sys3Ini.readBytes()) }.getOrNull()
@@ -362,7 +373,12 @@ object GameCatalog {
         for (iniName in listOf("AliceStart.ini", "System40.ini")) {
             val iniFile = files.firstOrNull { it.name.equals(iniName, true) } ?: continue
             if (iniFile.length() > 256L * 1024L) continue
-            val title = runCatching { System40Ini.parse(iniFile).gameName }.getOrNull()?.trim().orEmpty()
+            val parsed = if (preParsedIniFile != null && preParsedIni != null && iniFile.name == preParsedIniFile.name) {
+                preParsedIni
+            } else {
+                runCatching { System40Ini.parse(iniFile) }.getOrNull()
+            }
+            val title = parsed?.gameName?.trim().orEmpty()
             if (title.isEmpty()) continue
             val hasCjk = title.any { ch -> ch in '\u4E00'..'\u9FFF' || ch in '\u3040'..'\u30FF' }
             if (!hasCjk) {
@@ -518,8 +534,9 @@ object GameCatalog {
     internal fun legacySystem3GameId(ini: ByteArray?): String? =
         rawLegacySystem3GameId(ini)?.removeSuffix("_eng")
 
-    internal fun legacySystem3Title(dir: File): String? {
-        val ini = dir.listFiles()?.firstOrNull { it.isFile && it.name.equals("system3.ini", true) }
+    internal fun legacySystem3Title(dir: File, prelistedFiles: List<File>? = null): String? {
+        val ini = (prelistedFiles ?: dir.listFiles()?.filter { it.isFile }.orEmpty())
+            .firstOrNull { it.isFile && it.name.equals("system3.ini", true) }
         return if (ini != null && ini.length() <= 256 * 1024) {
             runCatching { legacySystem3Title(ini.readBytes()) }.getOrNull()
         } else null
@@ -1407,9 +1424,12 @@ object GameCatalog {
         return null
     }
 
-    fun classifyGameRootDir(gameDir: File?): String? {
-        if (gameDir == null || !gameDir.isDirectory) return null
-        val children = gameDir.listFiles() ?: return null
+    fun classifyGameRootDir(gameDir: File?): String? =
+        classifyGameRootDir(gameDir, prelistedChildren = null)
+
+    internal fun classifyGameRootDir(gameDir: File?, prelistedChildren: Array<out File>?): String? {
+        if (gameDir == null || (prelistedChildren == null && !gameDir.isDirectory)) return null
+        val children = prelistedChildren ?: gameDir.listFiles() ?: return null
         val files = children.filter { it.isFile }
         val fileNames = files.map { it.name }
         val filesByLower = HashMap<String, File>(files.size * 2)
@@ -1429,30 +1449,32 @@ object GameCatalog {
         } else {
             emptyList()
         }
-        return classifyGameRootFiles(
-            fileNames = fileNames,
-            bgmFileNames = bgmFileNames,
-            readSmallFile = { name ->
-                val key = name.lowercase(Locale.ROOT)
-                if (smallFileCache.containsKey(key)) {
-                    smallFileCache[key]
-                } else {
-                    val f = filesByLower[key]
-                    val bytes = when {
-                        f == null -> null
-                        key == "adisk.dat" || key == "bdisk.dat" ||
-                            key == "gdisk.dat" || key == "agame.dat" -> readFilePrefix(f, 256)
-                        f.length() <= 256L * 1024L -> runCatching { f.readBytes() }.getOrNull()
-                        else -> null
+        return System40Ini.withParseCache {
+            classifyGameRootFiles(
+                fileNames = fileNames,
+                bgmFileNames = bgmFileNames,
+                readSmallFile = { name ->
+                    val key = name.lowercase(Locale.ROOT)
+                    if (smallFileCache.containsKey(key)) {
+                        smallFileCache[key]
+                    } else {
+                        val f = filesByLower[key]
+                        val bytes = when {
+                            f == null -> null
+                            key == "adisk.dat" || key == "bdisk.dat" ||
+                                key == "gdisk.dat" || key == "agame.dat" -> readFilePrefix(f, 256)
+                            f.length() <= 256L * 1024L -> runCatching { f.readBytes() }.getOrNull()
+                            else -> null
+                        }
+                        smallFileCache[key] = bytes
+                        bytes
                     }
-                    smallFileCache[key] = bytes
-                    bytes
+                },
+                getFileSize = { name ->
+                    filesByLower[name.lowercase(Locale.ROOT)]?.length()
                 }
-            },
-            getFileSize = { name ->
-                filesByLower[name.lowercase(Locale.ROOT)]?.length()
-            }
-        )
+            )
+        }
     }
 
     @JvmOverloads
@@ -7097,16 +7119,20 @@ object GameCatalog {
         return if (cut != null) rawName.substring(0, cut) else rawName
     }
 
-    private fun classifyByGameDirOnly(gameDir: File?, dirName: String): String? {
-        if (gameDir != null && gameDir.isDirectory) {
-            val files = gameDir.listFiles()
+    private fun classifyByGameDirOnly(
+        gameDir: File?,
+        dirName: String,
+        prelistedChildren: Array<out File>? = null
+    ): String? {
+        if (gameDir != null && (prelistedChildren != null || gameDir.isDirectory)) {
+            val files = prelistedChildren ?: gameDir.listFiles()
             if (files != null) {
-                classifyGameRootDir(gameDir)?.let { return it }
+                classifyGameRootDir(gameDir, files)?.let { return it }
                 val fileNames = files.filter { it.isFile }.map { it.name }
                 if (fileNames.any { isSystem4CodeFile(it, fileNames) { n -> readSmallRootFile(gameDir, n) } }) {
                     return "$PREFIX_CUSTOM$dirName"
                 }
-                if (isSystem3xGameDir(gameDir)) {
+                if (isSystem3xGameFiles(fileNames)) {
                     return "$PREFIX_CUSTOM$dirName"
                 }
             }
@@ -7119,9 +7145,11 @@ object GameCatalog {
         return "$PREFIX_CUSTOM${LinkedGameStorage.linkedCustomIdSuffix(item.path)}"
     }
 
-    fun classifyItem(item: Item): String {
+    fun classifyItem(item: Item): String = classifyItem(item, prelistedChildren = null)
+
+    internal fun classifyItem(item: Item, prelistedChildren: Array<out File>?): String {
         item.cachedClassifiedId?.let { return it }
-        val gameDirResult = classifyByGameDirOnly(item.path, item.path.name)
+        val gameDirResult = classifyByGameDirOnly(item.path, item.path.name, prelistedChildren)
         if (gameDirResult != null) {
             val finalId = disambiguateCustomId(item, gameDirResult)
             item.cachedClassifiedId = finalId
@@ -11643,13 +11671,16 @@ object GameCatalog {
     @JvmStatic
     @JvmOverloads
     fun resolveEngine(descriptor: GameDescriptor, primaryItem: Item? = null): GameEngine {
+        primaryItem?.cachedEngine?.let { return it }
         val dir = primaryItem?.path
         if (dir != null && dir.isDirectory) {
-            return when {
+            val resolved = when {
                 isLegacySystem3GameDir(dir) -> GameEngine.SYSTEM13
                 isSystem3xGameDir(dir) -> GameEngine.SYSTEM35
                 else -> GameEngine.SYSTEM4
             }
+            primaryItem.cachedEngine = resolved
+            return resolved
         }
         return catalogEngine(descriptor.id)
     }

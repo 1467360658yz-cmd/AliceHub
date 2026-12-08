@@ -112,7 +112,14 @@ object LinkedGameStorage {
     @JvmStatic
     fun isDetectedGameDir(dir: File): Boolean {
         if (!dir.isDirectory) return false
-        return GameCatalog.isSystem3xGameDir(dir) || isSystem4GameRoot(dir)
+        val children = dir.listFiles() ?: return false
+        return isDetectedGameDirFromChildren(dir, children)
+    }
+
+    internal fun isDetectedGameDirFromChildren(dir: File, children: Array<out File>): Boolean {
+        val files = children.filter { it.isFile }
+        val fileNames = files.map { it.name }
+        return GameCatalog.isSystem3xGameFiles(fileNames) || isSystem4GameRoot(dir, files)
     }
 
     @JvmStatic
@@ -411,6 +418,10 @@ object LinkedGameStorage {
 
         val result = ArrayList<File>()
         val seen = HashSet<String>()
+        val managedRootNorms = managedRoots.mapNotNull { normalizePath(it).takeIf { p -> p.isNotEmpty() } }
+        fun isManagedNorm(normPath: String): Boolean = managedRootNorms.any { rootPath ->
+            normPath == rootPath || normPath.startsWith(rootPath + File.separator)
+        }
         for (entry in entries) {
             val dir = File(entry.path)
             if (!dir.isDirectory) continue
@@ -418,11 +429,9 @@ object LinkedGameStorage {
                 LinkedEntryType.GAME -> {
                     if (dir.listFiles() == null) continue
                     val norm = normalizePath(dir)
-                    if (norm in seen) continue
-                    val canonical = File(norm)
-                    if (isInsideManagedRoots(context, canonical, managedRoots)) continue
+                    if (norm in seen || isManagedNorm(norm)) continue
                     seen.add(norm)
-                    result.add(canonical)
+                    result.add(File(norm))
                 }
                 LinkedEntryType.LIBRARY -> {
                     val children = dir.listFiles() ?: continue
@@ -430,11 +439,10 @@ object LinkedGameStorage {
                     for (child in sorted) {
                         if (child.name.startsWith(".") || !child.isDirectory) continue
                         val norm = normalizePath(child)
-                        if (norm in excluded || norm in seen) continue
+                        if (norm in excluded || norm in seen || isManagedNorm(norm)) continue
                         val canonicalChild = File(norm)
-                        if (isInsideManagedRoots(context, canonicalChild, managedRoots)) continue
-                        if (canonicalChild.listFiles() == null) continue
-                        if (!isDetectedGameDir(canonicalChild)) continue
+                        val childEntries = canonicalChild.listFiles() ?: continue
+                        if (!isDetectedGameDirFromChildren(canonicalChild, childEntries)) continue
                         seen.add(norm)
                         result.add(canonicalChild)
                     }
@@ -924,8 +932,9 @@ object LinkedGameStorage {
      * `.xsystem4.ico` into [gameDir].
      */
     @JvmStatic
-    fun findOrExtractIconReadOnly(context: Context, gameDir: File): File? {
-        val files = gameDir.listFiles() ?: return null
+    @JvmOverloads
+    fun findOrExtractIconReadOnly(context: Context, gameDir: File, prelistedFiles: List<File>? = null): File? {
+        val files = prelistedFiles ?: gameDir.listFiles()?.filter { it.isFile } ?: return null
         files.firstOrNull { it.isFile && it.extension.equals("ico", ignoreCase = true) }?.let { return it }
 
         val exeFiles = files.filter { file ->
@@ -937,10 +946,15 @@ object LinkedGameStorage {
         if (exeFiles.isEmpty()) return null
 
         val cacheDir = File(context.applicationContext.cacheDir, ICON_CACHE_DIR)
-        val cachedIcon = File(cacheDir, "${shortPathHash(normalizePath(gameDir))}.ico")
+        val pathHash = shortPathHash(normalizePath(gameDir))
+        val cachedIcon = File(cacheDir, "$pathHash.ico")
+        val noIconMarker = File(cacheDir, "$pathHash.noicon")
         val newestExeMtime = exeFiles.maxOf { it.lastModified() }
         if (cachedIcon.isFile && cachedIcon.length() > 0L && cachedIcon.lastModified() >= newestExeMtime) {
             return cachedIcon
+        }
+        if (noIconMarker.isFile && noIconMarker.lastModified() >= newestExeMtime) {
+            return null
         }
 
         try {
@@ -953,7 +967,14 @@ object LinkedGameStorage {
                     cachedIcon.writeBytes(bytes)
                     tmp.delete()
                 }
+                if (noIconMarker.exists()) {
+                    noIconMarker.delete()
+                }
                 return cachedIcon
+            }
+            if (cacheDir.isDirectory || cacheDir.mkdirs()) {
+                noIconMarker.writeBytes(ByteArray(0))
+                noIconMarker.setLastModified(maxOf(System.currentTimeMillis(), newestExeMtime))
             }
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to extract icon to cache for linked dir: $gameDir", t)

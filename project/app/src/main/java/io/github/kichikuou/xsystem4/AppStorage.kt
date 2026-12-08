@@ -196,6 +196,7 @@ object AppStorage {
      */
     fun ensureNoMediaForGameDirectory(context: Context, gameDir: File): Boolean {
         if (!gameDir.isDirectory) return false
+        if (exists(File(gameDir, NOMEDIA))) return false
         val gamePath = runCatching { gameDir.canonicalPath }.getOrNull() ?: return false
         val excludedRoots = ArrayList<String>(4)
         runCatching { context.filesDir.canonicalPath }.getOrNull()?.let { excludedRoots.add(it) }

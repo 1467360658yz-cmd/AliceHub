@@ -134,10 +134,19 @@ data class InstalledModInfo @JvmOverloads constructor(
             }
         }
 
-        fun readOrInfer(gameDir: File): InstalledModInfo? {
+        fun readOrInfer(gameDir: File): InstalledModInfo? =
+            readOrInfer(gameDir, parsedIni = null, prelistedFiles = null, knownHasMod = null)
+
+        internal fun readOrInfer(
+            gameDir: File,
+            parsedIni: System40Ini?,
+            prelistedFiles: List<File>?,
+            knownHasMod: Boolean?
+        ): InstalledModInfo? {
             read(gameDir)?.let { return it }
-            if (!Item.detectInstalledMod(gameDir)) return null
-            val inferred = OnlineInstaller.extractCanonicalModVersionFromDir(gameDir)
+            val hasMod = knownHasMod ?: Item.detectInstalledMod(gameDir, parsedIni, prelistedFiles)
+            if (!hasMod) return null
+            val inferred = OnlineInstaller.extractCanonicalModVersionFromDir(gameDir, prelistedFiles)
                 ?: OnlineInstaller.inferModGroup("", gameDir).takeIf { it.isNotEmpty() }
                 ?: return null
             val inferredGroup = OnlineInstaller.inferModGroup("", gameDir)
@@ -729,7 +738,15 @@ object OnlineInstaller {
     private val modVersionNumberRegex = Regex("""v?(\d+\.\d+(?:\.\d+)?(?:\.?[a-zA-Z](?![a-zA-Z0-9]))?)""", RegexOption.IGNORE_CASE)
     private val patchSeqRegex = Regex("""(?:补丁|patch|hotfix)\s*(\d+)""", RegexOption.IGNORE_CASE)
 
-    internal fun resolveModVersionIniFile(gameDir: File): File? {
+    internal fun resolveModVersionIniFile(gameDir: File, prelistedFiles: List<File>? = null): File? {
+        if (prelistedFiles != null) {
+            return prelistedFiles.firstOrNull { it.name == "AliceStart.ini" }
+                ?: prelistedFiles.firstOrNull { it.name == "System40.ini" }
+                ?: prelistedFiles.firstOrNull {
+                    it.name.equals("AliceStart.ini", ignoreCase = true) ||
+                        it.name.equals("System40.ini", ignoreCase = true)
+                }
+        }
         if (!gameDir.isDirectory) return null
         return File(gameDir, "AliceStart.ini").takeIf { it.isFile }
             ?: File(gameDir, "System40.ini").takeIf { it.isFile }
@@ -739,9 +756,10 @@ object OnlineInstaller {
             }
     }
 
-    fun extractCanonicalModVersionFromDir(gameDir: File): String? {
+    @JvmOverloads
+    fun extractCanonicalModVersionFromDir(gameDir: File, prelistedFiles: List<File>? = null): String? {
         if (!gameDir.isDirectory) return null
-        val iniFile = resolveModVersionIniFile(gameDir)
+        val iniFile = resolveModVersionIniFile(gameDir, prelistedFiles)
         val gn = iniFile?.let {
             try {
                 System40Ini.parse(it).gameName

@@ -546,18 +546,20 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
             SharedStorageMigration.start(activity, retry, onFinished = {
                 savedGameList?.close()
                 savedGameList = null
+                GameList.clearStartupCache(activity)
             }, onComplete = onComplete)
             return true
         }
 
-        fun obtainGameList(activity: Activity, refresh: Boolean = false): GameList {
+        @JvmOverloads
+        fun obtainGameList(activity: Activity, refresh: Boolean = false, allowAsyncInit: Boolean = false): GameList {
             val existing = savedGameList
             if (existing == null ||
                 (refresh && existing.installState is InstallState.Idle && !existing.isRestoringMod) ||
                 (existing.publicStorageRoot != AppStorage.publicRoot(activity) && existing.canRelocateStorage())
             ) {
                 existing?.close()
-                val created = GameList(activity)
+                val created = GameList(activity, initialScanAsync = allowAsyncInit && !refresh)
                 savedGameList = created
                 return created
             }
@@ -659,10 +661,10 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         }
     }
 
-    private fun initializeLauncher() {
+    private fun initializeLauncher(): String? {
         val savedInstanceState = initialState
         initialState = null
-        gameList = obtainGameList(this, refresh = false)
+        gameList = obtainGameList(this, refresh = false, allowAsyncInit = true)
         val initialRunningRoot = GameCatalog.getRunningGameRoot(this)
         adapter = GameSelectAdapter(this, gameList, initialRunningRoot)
         recordRenderedSnapshot(initialRunningRoot)
@@ -768,6 +770,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
                 }
             }, "AliceHub update check").apply { isDaemon = true }.start()
         }
+        return initialRunningRoot
     }
 
     private fun renderUpdateBanner() {
@@ -1019,21 +1022,26 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
             return
         }
         if (prepareStorageIfNeeded()) return
-        if (!::gameList.isInitialized) initializeLauncher()
-        resumeLauncher()
+        val didInitialize = !::gameList.isInitialized
+        val initialRunningRoot = if (didInitialize) initializeLauncher() else null
+        resumeLauncher(initialRunningRoot, hasPrecomputedRunningRoot = didInitialize)
         AppUpdater.resumePendingInstall(this)
     }
 
     private fun prepareStorageIfNeeded(): Boolean = showStorageMigration(this) {
         if (resumed) {
-            if (!::gameList.isInitialized) initializeLauncher()
-            resumeLauncher()
+            val didInitialize = !::gameList.isInitialized
+            val initialRunningRoot = if (didInitialize) initializeLauncher() else null
+            resumeLauncher(initialRunningRoot, hasPrecomputedRunningRoot = didInitialize)
         }
     }
 
-    private fun resumeLauncher() {
-        val latestList = obtainGameList(this, refresh = false)
-        val runningRoot = GameCatalog.getRunningGameRoot(this)
+    private fun resumeLauncher(
+        precomputedRunningRoot: String? = null,
+        hasPrecomputedRunningRoot: Boolean = false
+    ) {
+        val latestList = obtainGameList(this, refresh = false, allowAsyncInit = true)
+        val runningRoot = if (hasPrecomputedRunningRoot) precomputedRunningRoot else GameCatalog.getRunningGameRoot(this)
         if (latestList !== gameList) {
             setGameList(latestList, runningRoot)
         } else {

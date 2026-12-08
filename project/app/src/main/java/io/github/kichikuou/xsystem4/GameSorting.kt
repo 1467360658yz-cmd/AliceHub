@@ -27,14 +27,27 @@ object GameSorting {
             GameCatalog.hasChineseTranslation(entry.descriptor, entry.primaryItem, null)
         }
     ): List<GameSelectEntry> {
-        val collator = Collator.getInstance(locale).apply { strength = Collator.SECONDARY }
+        val collator = if (mode == GameSortMode.NAME) {
+            Collator.getInstance(locale).apply { strength = Collator.SECONDARY }
+        } else {
+            null
+        }
+        val cnById = if (mode == GameSortMode.CATALOG) {
+            HashMap<GameSelectEntry, Boolean>(entries.size * 2).apply {
+                for (entry in entries) {
+                    put(entry, hasChinese(entry))
+                }
+            }
+        } else {
+            null
+        }
         // sortedWith is stable: equal keys (including missing keys) retain catalog/import order.
         return entries.sortedWith(Comparator { a, b ->
             // Use the same scanned installation presence as the launcher badge, not dates or downloads.
             val installed = (b.primaryItem != null).compareTo(a.primaryItem != null)
             if (installed != 0) installed else when (mode) {
-                GameSortMode.CATALOG -> hasChinese(b).compareTo(hasChinese(a))
-                GameSortMode.NAME -> collator.compare(a.descriptor.title, b.descriptor.title)
+                GameSortMode.CATALOG -> (cnById!![b] == true).compareTo(cnById[a] == true)
+                GameSortMode.NAME -> collator!!.compare(a.descriptor.title, b.descriptor.title)
                 GameSortMode.RATING -> descendingKnownFirst(
                     metadata(a.descriptor.id)?.rating,
                     metadata(b.descriptor.id)?.rating
