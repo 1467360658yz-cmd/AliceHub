@@ -246,7 +246,7 @@ struct TouchControlsGuideView: View {
         }
         .background(HubTheme.background.ignoresSafeArea())
         .navigationTitle(localized("触屏操作说明"))
-        
+
         .onChange(of: selectedEngine) { _ in
             currentPage = 0
         }

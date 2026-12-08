@@ -555,7 +555,7 @@ private struct HubCustomPaletteSheet: View {
                         TextField("#D84374", text: $hexText)
                             .multilineTextAlignment(.trailing)
                             .font(.system(.body, design: .monospaced))
-                            
+
                             .disableAutocorrection(true)
                             .onChange(of: hexText) { next in
                                 if let parsed = HubPalette.parseHex(next) {

@@ -50,3 +50,7 @@ Engine build validation lives in `cmake/macos/tests`. `test_visibility_game.py <
 The original local prototype passed Release builds, local import/save and queue tests, and 20 Rance10 engine hide/suspend/resume/show cycles using isolated saves. These are historical prototype results, not evidence that every upstream revision/platform/game works. Hide/restore/exit had user-reported failures during development and remains experimental. A process-level acknowledgement test does not prove every UI focus/fullscreen/audio edge case. Do not present this as a production-ready official release.
 
 Not yet validated: Intel, all supported games/controllers, long sessions and sleep/wake, real audio continuity, notarized distribution, and regressions on Android/iOS/Linux/Switch. System 4 modifier/controller settings are applied on launch. Full application exit stops background work. The queue conservatively defers installations while any game runs.
+
+## Contribution snapshot validation (2026-12-08)
+
+Rebased on upstream `8ca824cffa7a5ba4d68ae54cb656beb675d68008` and regenerated shared pages. Release Xcode build, native import/save checks, queue checks, session checks, and local HTTP online-game/MOD fixture suites passed. The Xcode build reused locally compiled engine/dependency binaries from the earlier prototype; this does not constitute a fresh full engine rebuild of the latest upstream revision. The HTTP fixture suites exercise upstream installer sources. Interactive UI/fullscreen/real-audio validation of the rebased snapshot remains pending.

@@ -46,7 +46,7 @@ dependency(libopus https://github.com/xiph/opus/releases/download/v1.5.2/opus-1.
   -DOPUS_DISABLE_INTRINSICS=ON
   -DOPUS_INSTALL_PKG_CONFIG_MODULE=ON -DOPUS_INSTALL_CMAKE_CONFIG_MODULE=ON)
 dependency(libjpeg-turbo https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.1.0/libjpeg-turbo-3.1.0.tar.gz SHA1=ba3c0152f14a504018de19c9f62250d8f3351525
-  
+
   -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_TOOLS=OFF -DWITH_TESTS=OFF)
 dependency(libwebp https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.3.2.tar.gz SHA1=f941661a869df7347d7ca9208acb4e6d41f614de
   -DWEBP_BUILD_ANIM_UTILS=OFF -DWEBP_BUILD_CWEBP=OFF -DWEBP_BUILD_DWEBP=OFF

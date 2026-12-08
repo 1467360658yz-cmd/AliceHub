@@ -67,7 +67,7 @@ struct GamepadEditor: View {
                 }
             }
             .navigationTitle(padText("Gamepad"))
-            
+
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(padText("Cancel"), action: close)
@@ -93,7 +93,7 @@ struct GamepadEditor: View {
                 if !Task.isCancelled { deletion = nil }
             }
         }
-        
+
         .modifier(MacSheetSize()).modifier(HubAppearanceModifier())
     }
 

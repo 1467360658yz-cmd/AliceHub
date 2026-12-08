@@ -67,6 +67,7 @@ for name in names:
   s=s.replace('init(game: String, documents:', 'init(game: String, directoryURL: URL? = nil, documents:').replace('directory = (documents ??', 'directory = directoryURL ?? (documents ??')
   s=s.replace('(documents ?? MacPaths.root).appendingPathComponent("Saves").appendingPathComponent(game)', '(documents ?? MacPaths.root).appendingPathComponent(MacPaths.saveComponents(name: game, root: documents ?? MacPaths.root).joined(separator: "/"))')
  if name=='GameArtwork':
+  s=s.replace('raw.preparingForDisplay() ?? raw', 'raw').replace('decoded.cgImage.map', 'decoded.cgImage(forProposedRect: nil, context: nil, hints: nil).map').replace('UIImage(cgImage: cgImage)', 'NSImage(cgImage: cgImage, size: .zero)')
   s=s.replace('UIImage','NSImage').replace('Image(uiImage:', 'Image(nsImage:').replace('NSImage(cgImage: $0)','NSImage(cgImage: $0, size: .zero)')
  if name=='HubSettingsView':
   s=s.replace('.alert("免责声明与使用条款", isPresented: $onlineDisclaimer) {\n                Button("取消", role: .cancel) {}\n                Button("已阅读并同意") { onlineInstall = true }\n            } message: { Text(LocalizedStringKey(OnlineInstall.disclaimer)) }', '.sheet(isPresented: $onlineDisclaimer) { MacOnlineTerms { onlineInstall = true; onlineDisclaimer = false } }')
@@ -108,5 +109,6 @@ for name in names:
  if name == "HubSettingsView":
   s=s.replace('Section("操作") {', 'MacPrivacyShortcutSettings()\n                Section("操作") {')
  s=adapt_queue(name, s, block)
+ s="\n".join(line.rstrip() for line in s.split("\n"))
  (dst/f'{name}.swift').write_text('// Adapted from ios/App/'+name+'.swift by macos/Scripts/port-pages.py\n'+s)
 print('Ported',len(names),'upstream Swift files')

@@ -14,7 +14,7 @@ struct GameDisplayScaleRows: View {
             rows { editing = $0 }
                 .sheet(item: $editing) { scale in
                     NavigationStack { editor(for: scale) }
-                        
+
                         .modifier(HubAppearanceModifier())
                         .interactiveDismissDisabled()
                 }
@@ -112,7 +112,7 @@ struct GameDisplayScaleEditor: View {
         }
         .background(HubTheme.background.ignoresSafeArea())
         .navigationTitle(LocalizedStringKey(scale.title))
-        
+
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { cancelButton }
             ToolbarItem(placement: .confirmationAction) { confirmButton }

@@ -41,7 +41,7 @@ struct HubCacheView: View {
         }
         .listStyle(.inset).modifier(HubListStyle())
         .navigationTitle(hubText("清理缓存"))
-        
+
         .disabled(busy)
         .task { await scan() }
         .alert("清理缓存", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), presenting: confirm) { choice in

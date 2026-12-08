@@ -59,6 +59,9 @@ def adapt_queue(name, s, block):
   s=s.replace('action("存档管理", "externaldrive", .saves)', 'action("存档管理", "externaldrive", .saves).disabled(library.macRunningGamePaths.contains(active.url.standardizedFileURL.path))')
   s=s.replace('action("修改存档", "slider.horizontal.3", .editor)', 'action("修改存档", "slider.horizontal.3", .editor).disabled(library.macRunningGamePaths.contains(active.url.standardizedFileURL.path))')
  if name=='LauncherView':
+  s=s.replace('private struct LauncherGameStatusBadge: View {', 'private struct LauncherGameStatusBadge: View {\n    @ObservedObject private var queue = DownloadQueue.shared')
+  s=s.replace('let installing = catalogID != nil && download.running && download.activeID == catalogID', 'let queued = catalogID.flatMap { id in queue.records.last { $0.key == "game:" + id && [.waiting, .running, .stopping, .paused].contains($0.state) } }\n        let installing = queued != nil')
+  s=s.replace('.disabled(download.running)', '.disabled(HubTransferActivity.isActive || DownloadQueue.shared.records.contains { $0.state == .running || $0.state == .stopping })')
   s=s.replace('@HubLocalizedText private var localized', '@HubLocalizedText private var localized\n    @ObservedObject private var queue = DownloadQueue.shared')
   s=s.replace('let installing = onlineDownload.running && onlineDownload.activeID == entry.catalog?.id', 'let queued = entry.catalog.flatMap { game in queue.records.last { $0.key == DownloadQueue.gameKey(game) && [.waiting, .running, .stopping, .paused].contains($0.state) } }\n        let installing = queued != nil')
   s=s.replace('title: installing ? "下载中" :', 'title: queued?.state.label ??')

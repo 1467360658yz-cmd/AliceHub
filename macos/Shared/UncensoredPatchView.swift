@@ -96,7 +96,7 @@ struct UncensoredPatchView: View {
             }
             .listStyle(.inset).modifier(HubListStyle())
             .navigationTitle(hubText("无码补丁"))
-            
+
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("完成") { dismiss() }
@@ -110,9 +110,9 @@ struct UncensoredPatchView: View {
             }
 
         }
-        
+
         .modifier(MacSheetSize()).modifier(HubAppearanceModifier())
-        
+
         .task {
             refreshState()
             if onlineInstall { await loadManifest() }
@@ -124,7 +124,7 @@ struct UncensoredPatchView: View {
                 do {
                     try UncensoredPatchStore.uninstall(from: game.url)
                     refreshState()
-                    library.refresh()
+                    library.refreshAsync()
                     notice = hubText("已卸载无码补丁")
                 } catch {
                     alertError = error.localizedDescription

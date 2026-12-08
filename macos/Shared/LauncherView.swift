@@ -5,7 +5,10 @@ import UniformTypeIdentifiers
 struct LauncherView: View {
     @Binding var pendingOpenURL: URL?
     @ObservedObject var library: GameLibrary
-    @StateObject private var onlineDownload = OnlineGameDownloadModel()
+    @StateObject private var onlineDownloadHost = OnlineDownloadHost()
+    @StateObject private var listCache = LauncherListCache()
+
+    private var onlineDownload: OnlineGameDownloadModel { onlineDownloadHost.model }
 
     init(library: GameLibrary, pendingOpenURL: Binding<URL?> = .constant(nil)) {
         self.library = library
@@ -28,6 +31,7 @@ struct LauncherView: View {
         UserDefaults.standard.string(forKey: LibraryHomeFilter.storageKey)
     )
     @State private var didCheckForUpdates = false
+    @State private var didActivateOnce = false
     @State private var availableRelease: UpdateCheck.ReleaseInfo?
     @State private var updateSheetRelease: UpdateCheck.ReleaseInfo?
 #if DEBUG
@@ -37,20 +41,19 @@ struct LauncherView: View {
     @HubLocalizedText private var localized
     @ObservedObject private var queue = DownloadQueue.shared
 
-    private var filteredGames: [LibraryEntry] {
-        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let language = localized.language
-        let built = LibraryEntry.build(games: library.games, sort: sortMode, includeOnline: onlineInstall,
-                                       locale: language.locale, language: language)
-        return LibraryEntry.filter(built, by: activeFilter, favoriteRawIDs: favoriteIDsRaw)
-            .filter { $0.matches(search, language: language) }
-    }
-
     var body: some View {
-        let entries = filteredGames
-        let partitioned = HubFavorites.partition(entries, rawIDs: favoriteIDsRaw)
-        let showFavorites = activeFilter != .favorites && !partitioned.favorites.isEmpty
-        let hasSearch = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let snapshot = listCache.snapshot(
+            games: library.games,
+            sortMode: sortMode,
+            includeOnline: onlineInstall,
+            language: localized.language,
+            filter: activeFilter,
+            favoriteIDsRaw: favoriteIDsRaw,
+            query: query
+        )
+        let entries = snapshot.entries
+        let showFavorites = snapshot.showFavorites
+        let hasSearch = snapshot.hasSearch
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
@@ -78,10 +81,10 @@ struct LauncherView: View {
                             Spacer()
                             sortMenu
                         }
-                        gameGrid(partitioned.favorites)
-                        if !partitioned.others.isEmpty {
+                        gameGrid(snapshot.favorites)
+                        if !snapshot.others.isEmpty {
                             Text("游戏库").font(.title3.bold())
-                            gameGrid(partitioned.others)
+                            gameGrid(snapshot.others)
                         }
                     } else {
                         HStack {
@@ -109,16 +112,12 @@ struct LauncherView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                Button { importPresented = true } label: { Label("导入游戏", systemImage: "plus") }
-                    .buttonStyle(HubPrimaryButton()).disabled(HubTransferActivity.isActive || DownloadQueue.shared.records.contains { $0.state == .running || $0.state == .stopping })
-                    .padding(.horizontal, 20).padding(.vertical, 12)
-                    .frame(maxWidth: 620).frame(maxWidth: .infinity)
-                    .background(HubTheme.background.opacity(0.96))
+                LauncherImportButton(download: onlineDownload) { importPresented = true }
             }
             .disabled(library.importing || library.launching)
             .overlay { if library.importing || library.launching { progressOverlay } }
         }
-        
+
         .task {
             guard !didCheckForUpdates else { return }
             didCheckForUpdates = true
@@ -173,8 +172,10 @@ struct LauncherView: View {
         } message: { Text(library.error ?? "") }
         .onChange(of: scenePhase) { phase in
             guard phase == .active else { return }
+            let isInitialActivation = !didActivateOnce
+            didActivateOnce = true
             if OnlineInstall.enabled { onlineDownload.resumePaused(library: library) }
-            library.refreshAsync {
+            library.refreshAsync(coalesceIfRunning: isInitialActivation) {
 #if DEBUG
                 let arguments = ProcessInfo.processInfo.arguments
                 if !didAutoLaunch,
@@ -202,7 +203,7 @@ struct LauncherView: View {
             TextField("搜索游戏", text: $query)
                 .submitLabel(.search)
                 .disableAutocorrection(true)
-                
+
             if !query.isEmpty {
                 Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundColor(HubTheme.secondary) }
                     .accessibilityLabel("清除搜索").frame(minWidth: 32, minHeight: 32)
@@ -345,8 +346,6 @@ struct LauncherView: View {
     }
 
     private func gameCard(_ entry: LibraryEntry) -> some View {
-        let queued = entry.catalog.flatMap { game in queue.records.last { $0.key == DownloadQueue.gameKey(game) && [.waiting, .running, .stopping, .paused].contains($0.state) } }
-        let installing = queued != nil
         let hasChinese = entry.hasChinese
         return HStack(spacing: 16) {
             GameArtwork(game: entry.primary, catalogID: entry.catalog?.artwork)
@@ -354,9 +353,10 @@ struct LauncherView: View {
                 Text(entry.displayTitle(in: localized.language))
                     .font(.headline).foregroundColor(HubTheme.text).lineLimit(2)
                 HStack(spacing: 6) {
-                    HubBadge(
-                        title: queued?.state.label ?? (entry.primary == nil ? "未安装" : "已安装"),
-                        success: !installing && entry.primary != nil
+                    LauncherGameStatusBadge(
+                        catalogID: entry.catalog?.id,
+                        installed: entry.primary != nil,
+                        download: onlineDownload
                     )
                     HubBadge(title: OnlineGame.chineseBadgeKey(hasChinese: hasChinese), tone: hasChinese ? .primary : .warning)
                 }
@@ -384,10 +384,126 @@ struct LauncherView: View {
     }
 }
 
+private final class OnlineDownloadHost: ObservableObject {
+    let model = OnlineGameDownloadModel()
+}
+
+private final class LauncherListCache: ObservableObject {
+    struct BaseKey: Equatable {
+        let games: [Game]
+        let sortMode: LibrarySortMode
+        let includeOnline: Bool
+        let language: HubLanguage
+    }
+
+    struct DisplayKey: Equatable {
+        let base: BaseKey
+        let filter: LibraryHomeFilter
+        let favoriteIDsRaw: String
+        let trimmedQuery: String
+    }
+
+    struct Snapshot {
+        let entries: [LibraryEntry]
+        let favorites: [LibraryEntry]
+        let others: [LibraryEntry]
+        let showFavorites: Bool
+        let hasSearch: Bool
+    }
+
+    private var lastBaseKey: BaseKey?
+    private var cachedBuilt: [LibraryEntry] = []
+    private var lastDisplayKey: DisplayKey?
+    private var cachedSnapshot: Snapshot?
+
+    func snapshot(
+        games: [Game],
+        sortMode: LibrarySortMode,
+        includeOnline: Bool,
+        language: HubLanguage,
+        filter: LibraryHomeFilter,
+        favoriteIDsRaw: String,
+        query: String
+    ) -> Snapshot {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseKey = BaseKey(
+            games: games,
+            sortMode: sortMode,
+            includeOnline: includeOnline,
+            language: language
+        )
+        let displayKey = DisplayKey(
+            base: baseKey,
+            filter: filter,
+            favoriteIDsRaw: favoriteIDsRaw,
+            trimmedQuery: trimmed
+        )
+        if let cachedSnapshot, lastDisplayKey == displayKey {
+            return cachedSnapshot
+        }
+        let built: [LibraryEntry]
+        if lastBaseKey == baseKey {
+            built = cachedBuilt
+        } else {
+            built = LibraryEntry.build(
+                games: games,
+                sort: sortMode,
+                includeOnline: includeOnline,
+                locale: language.locale,
+                language: language
+            )
+            lastBaseKey = baseKey
+            cachedBuilt = built
+        }
+        let filtered = LibraryEntry.filter(built, by: filter, favoriteRawIDs: favoriteIDsRaw)
+        let entries = trimmed.isEmpty ? filtered : filtered.filter { $0.matches(trimmed, language: language) }
+        let partitioned = HubFavorites.partition(entries, rawIDs: favoriteIDsRaw)
+        let result = Snapshot(
+            entries: entries,
+            favorites: partitioned.favorites,
+            others: partitioned.others,
+            showFavorites: filter != .favorites && !partitioned.favorites.isEmpty,
+            hasSearch: !trimmed.isEmpty
+        )
+        lastDisplayKey = displayKey
+        cachedSnapshot = result
+        return result
+    }
+}
+
+private struct LauncherImportButton: View {
+    @ObservedObject var download: OnlineGameDownloadModel
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { Label("导入游戏", systemImage: "plus") }
+            .buttonStyle(HubPrimaryButton()).disabled(HubTransferActivity.isActive || DownloadQueue.shared.records.contains { $0.state == .running || $0.state == .stopping })
+            .padding(.horizontal, 20).padding(.vertical, 12)
+            .frame(maxWidth: 620).frame(maxWidth: .infinity)
+            .background(HubTheme.background.opacity(0.96))
+    }
+}
+
+private struct LauncherGameStatusBadge: View {
+    @ObservedObject private var queue = DownloadQueue.shared
+    let catalogID: String?
+    let installed: Bool
+    @ObservedObject var download: OnlineGameDownloadModel
+
+    var body: some View {
+        let queued = catalogID.flatMap { id in queue.records.last { $0.key == "game:" + id && [.waiting, .running, .stopping, .paused].contains($0.state) } }
+        let installing = queued != nil
+        HubBadge(
+            title: queued?.state.label ?? (installed ? "已安装" : "未安装"),
+            success: !installing && installed
+        )
+    }
+}
+
 private struct LibraryGameDestination: View {
     let entry: LibraryEntry
     @ObservedObject var library: GameLibrary
-    @ObservedObject var download: OnlineGameDownloadModel
+    let download: OnlineGameDownloadModel
     @Environment(\.dismiss) private var dismiss
     @State private var selectedID: String?
 

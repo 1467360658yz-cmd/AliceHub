@@ -1,10 +1,149 @@
 // Adapted from ios/App/GameDetailView.swift by macos/Scripts/port-pages.py
 import SwiftUI
 
+private struct GameDetailInstanceSummary: Equatable {
+    let hasMod: Bool
+    let statusBadge: String
+    let installationLabel: String
+}
+
+private struct GameDetailDiskState {
+    let gameID: String
+    let gameURL: URL
+    let bootEntry: String
+    let bootEntries: [String]
+    let manual: HubToolFiles.Manual?
+    let modDescriptor: ModGameDescriptor?
+    let uncensoredDescriptor: UncensoredGameDescriptor?
+    let uncensoredInstalled: Bool
+    let supportsSaveEditor: Bool
+    let multiInstanceCatalogID: String?
+    let sameGameInstances: [Game]
+    let instanceSummaries: [String: GameDetailInstanceSummary]
+    let suggestedNewDirName: String?
+    let saveDirectoryName: String
+    let savesDirectory: URL
+
+    func matchesGame(_ game: Game) -> Bool {
+        gameID == game.id && gameURL == game.url
+    }
+
+    func matches(game: Game, bootEntry currentBootEntry: String) -> Bool {
+        matchesGame(game) && bootEntry == currentBootEntry
+    }
+}
+
+private struct GameDetailTaskKey: Equatable {
+    let gameID: String
+    let gameURL: URL
+    let bootEntry: String
+    let gameIDs: [String]
+    let installationIDs: [String]
+    let reloadToken: Int
+}
+
+private struct GameDetailCloneCapabilities: Equatable {
+    let sourceID: String
+    let hasMod: Bool
+    let canRestoreVanilla: Bool
+}
+
+private enum GameDetailLoader {
+    private static let multiInstanceCatalogIDs: Set<String> = ["rance10", "sengokurance"]
+
+    static func resolveMultiInstanceCatalogID(for item: Game, preclassified: ModGameDescriptor? = nil) -> String? {
+        let id = (preclassified ?? ModGameDescriptor.classifyGameRootDir(item.url))?.id
+            ?? OnlineGame.catalogEntry(for: item)?.id
+            ?? item.artworkKey
+        guard let id, multiInstanceCatalogIDs.contains(id) else { return nil }
+        return id
+    }
+
+    static func computeInstanceSummary(for item: Game) -> GameDetailInstanceSummary {
+        let hasMod = ModOverlay.detectInstalledMod(item.url)
+        let statusBadge: String
+        if hasMod {
+            if let info = InstalledModInfo.readOrInfer(item.url) {
+                if !info.group.isEmpty && info.group.caseInsensitiveCompare(info.version) != .orderedSame {
+                    statusBadge = "\(info.group) · \(info.version)"
+                } else {
+                    statusBadge = info.version
+                }
+            } else {
+                statusBadge = "MOD"
+            }
+        } else {
+            statusBadge = "原版"
+        }
+        let installationLabel: String
+        if let mod = InstalledModInfo.read(item.url) {
+            let group = mod.kind != "cn_patch" && mod.group.caseInsensitiveCompare(mod.version) != .orderedSame
+                ? mod.group : ""
+            installationLabel = [item.name, group, mod.version].filter { !$0.isEmpty }.joined(separator: " · ")
+        } else {
+            installationLabel = item.name
+        }
+        return GameDetailInstanceSummary(hasMod: hasMod, statusBadge: statusBadge, installationLabel: installationLabel)
+    }
+
+    static func load(target: Game, bootEntry: String, allGames: [Game], installations: [Game], library: GameLibrary) -> GameDetailDiskState {
+        let bootEntries = target.engine == .system4 ? GameLibrary.system4BootEntries(target.url) : []
+        let manual = HubToolFiles.manual(in: target.url)
+        let rootDescriptor = ModGameDescriptor.classifyGameRootDir(target.url)
+        let modDescriptor = rootDescriptor ?? ModGameDescriptor.classifyDirectory(target.url)
+        let uncensoredDescriptor = UncensoredGameDescriptor.classifyDirectory(target.url)
+        let uncensoredInstalled = uncensoredDescriptor != nil ? UncensoredPatchStore.isInstalled(target.url) : false
+        let supportsSaveEditor = SaveEditorView.supports(target.url)
+        let multiInstanceID = resolveMultiInstanceCatalogID(for: target, preclassified: rootDescriptor)
+        let matchingInstances: [Game]
+        if let multiInstanceID {
+            matchingInstances = allGames.filter { item in
+                if item.id == target.id { return true }
+                return resolveMultiInstanceCatalogID(for: item) == multiInstanceID
+            }
+        } else {
+            matchingInstances = []
+        }
+        var summaries: [String: GameDetailInstanceSummary] = [:]
+        var seenIDs: Set<String> = []
+        for item in [target] + matchingInstances + installations where seenIDs.insert(item.id).inserted {
+            summaries[item.id] = computeInstanceSummary(for: item)
+        }
+        let suggestedName: String? = multiInstanceID.map { id in
+            library.suggestNextDirectoryName(basePrefix: id == "sengokurance" ? "SengokuRance" : "Rance10")
+        }
+        let saveDirName = library.saveDirectoryName(for: target, bootEntry: bootEntry)
+        let savesDir = library.savesDirectory(named: saveDirName)
+        return GameDetailDiskState(
+            gameID: target.id,
+            gameURL: target.url,
+            bootEntry: bootEntry,
+            bootEntries: bootEntries,
+            manual: manual,
+            modDescriptor: modDescriptor,
+            uncensoredDescriptor: uncensoredDescriptor,
+            uncensoredInstalled: uncensoredInstalled,
+            supportsSaveEditor: supportsSaveEditor,
+            multiInstanceCatalogID: multiInstanceID,
+            sameGameInstances: matchingInstances,
+            instanceSummaries: summaries,
+            suggestedNewDirName: suggestedName,
+            saveDirectoryName: saveDirName,
+            savesDirectory: savesDir
+        )
+    }
+
+    static func loadCloneCapabilities(sourceID: String, sourceURL: URL, cachedHasMod: Bool?) -> GameDetailCloneCapabilities {
+        let hasMod = cachedHasMod ?? ModOverlay.detectInstalledMod(sourceURL)
+        let canRestore = hasMod && ModOverlay.canCloneCleanVanilla(sourceURL)
+        return GameDetailCloneCapabilities(sourceID: sourceID, hasMod: hasMod, canRestoreVanilla: canRestore)
+    }
+}
+
 struct GameDetailView: View {
     let game: Game
     @ObservedObject var library: GameLibrary
-    @ObservedObject var download: OnlineGameDownloadModel
+    let download: OnlineGameDownloadModel
     let catalog: OnlineGame?
     let installations: [Game]
     @Binding var selectedID: String?
@@ -19,51 +158,80 @@ struct GameDetailView: View {
     @State private var cloneSourceID = ""
     @State private var cleanVanilla = true
     @State private var createError: String?
-    @State private var modDescriptor: ModGameDescriptor?
-    @State private var uncensoredDescriptor: UncensoredGameDescriptor?
-    @State private var uncensoredInstalled = false
+    @State private var diskState: GameDetailDiskState?
+    @State private var reloadToken = 0
+    @State private var cloneCapabilities: GameDetailCloneCapabilities?
     @AppStorage(OnlineInstall.storageKey) private var onlineInstall = false
     @AppStorage(HubFavorites.idsStorageKey) private var favoriteIDsRaw = ""
-    @State private var supportsSaveEditor = false
-    @State private var loadedCapabilities = false
 
     private var currentGame: Game {
         library.games.first(where: { $0.id == game.id }) ?? game
+    }
+
+    private var activeDiskState: GameDetailDiskState? {
+        guard let diskState, diskState.matchesGame(currentGame) else { return nil }
+        return diskState
+    }
+
+    private func bootMatchedDiskState(for active: Game, bootEntry: String) -> GameDetailDiskState? {
+        guard let diskState, diskState.matches(game: active, bootEntry: bootEntry) else { return nil }
+        return diskState
     }
 
     private func favoriteKey(for active: Game) -> String {
         HubFavorites.key(catalog: catalog, game: active)
     }
 
-    private static let multiInstanceCatalogIDs: Set<String> = ["rance10", "sengokurance"]
-
-    private func multiInstanceCatalogID(for item: Game) -> String? {
-        let id = ModGameDescriptor.classifyGameRootDir(item.url)?.id
-            ?? OnlineGame.catalogEntry(for: item)?.id
-            ?? item.artworkKey
-        guard let id, Self.multiInstanceCatalogIDs.contains(id) else { return nil }
-        return id
-    }
-
     private var activeMultiInstanceCatalogID: String? {
-        multiInstanceCatalogID(for: currentGame)
+        activeDiskState?.multiInstanceCatalogID
     }
 
     private var sameGameInstances: [Game] {
-        guard let catalogID = activeMultiInstanceCatalogID else { return [] }
-        return library.games.filter { multiInstanceCatalogID(for: $0) == catalogID }
+        activeDiskState?.sameGameInstances ?? []
     }
 
-    private enum Destination: String, Identifiable {
-        case saves, gamepad, touchGuide, mods, uncensored, editor, manual
-        var id: String { rawValue }
+    private enum Destination: Identifiable {
+        case saves(saveDirectoryName: String)
+        case gamepad
+        case touchGuide
+        case mods(ModGameDescriptor)
+        case uncensored(UncensoredGameDescriptor)
+        case editor(savesDirectory: URL)
+        case manual(HubToolFiles.Manual)
+
+        var id: String {
+            switch self {
+            case .saves(let name): return "saves:\(name)"
+            case .gamepad: return "gamepad"
+            case .touchGuide: return "touchGuide"
+            case .mods(let descriptor): return "mods:\(descriptor.id)"
+            case .uncensored(let descriptor): return "uncensored:\(descriptor.id)"
+            case .editor(let directory): return "editor:\(directory.path)"
+            case .manual(let manual): return "manual:\(manual.index.path)"
+            }
+        }
+    }
+
+    private var detailTaskKey: GameDetailTaskKey {
+        let active = currentGame
+        return GameDetailTaskKey(
+            gameID: active.id,
+            gameURL: active.url,
+            bootEntry: library.bootEntry(for: active),
+            gameIDs: library.games.map(\.id),
+            installationIDs: installations.map(\.id),
+            reloadToken: reloadToken
+        )
     }
 
     var body: some View {
         let active = currentGame
-        let isMultiInstance = multiInstanceCatalogID(for: active) != nil
+        let activeBootEntry = library.bootEntry(for: active)
+        let state = activeDiskState
+        let bootMatchedState = bootMatchedDiskState(for: active, bootEntry: activeBootEntry)
+        let isMultiInstance = state?.multiInstanceCatalogID != nil
         let hasChinese = OnlineGame.hasChinese(for: active)
-        let manual = HubToolFiles.manual(in: active.url)
+        let manual = state?.manual
         let activeFavoriteKey = favoriteKey(for: active)
         let activeCatalog = catalog ?? OnlineGame.catalogEntry(for: active)
         let legacyAliases = HubFavorites.legacyLocalKeys(
@@ -71,6 +239,7 @@ struct GameDetailView: View {
             installations: installations.isEmpty ? [active] : installations
         )
         let isFavorite = HubFavorites.contains(activeFavoriteKey, aliases: legacyAliases, in: favoriteIDsRaw)
+        let activeSummary = state?.instanceSummaries[active.id]
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 VStack(spacing: 16) {
@@ -85,7 +254,7 @@ struct GameDetailView: View {
                     Button { library.launch(active) } label: {
                         Label("开始游戏", systemImage: "play.fill")
                     }.buttonStyle(HubPrimaryButton()).disabled((queue.containsTarget(active.url) || library.macRunningGamePaths.contains(active.url.standardizedFileURL.path))).padding(.top, 8)
-                    bootEntryPicker(for: active)
+                    bootEntryPicker(for: active, entries: state?.bootEntries ?? [])
                     textEncodingPicker(for: active)
                 }.frame(maxWidth: .infinity).modifier(HubCard())
 
@@ -93,8 +262,8 @@ struct GameDetailView: View {
                     HStack {
                         Label("本机游戏目录", systemImage: "folder").font(.subheadline.bold())
                         Spacer()
-                        if isMultiInstance {
-                            HubBadge(title: instanceStatusBadge(active), tone: ModOverlay.detectInstalledMod(active.url) ? .primary : .neutral)
+                        if isMultiInstance, let activeSummary {
+                            HubBadge(title: activeSummary.statusBadge, tone: activeSummary.hasMod ? .primary : .neutral)
                         }
                     }
                     Text(active.name).foregroundColor(HubTheme.text).textSelection(.enabled)
@@ -150,14 +319,22 @@ struct GameDetailView: View {
                         }.buttonStyle(.plain)
                         Divider()
                     }
-                    action("存档管理", "externaldrive", .saves).disabled(library.macRunningGamePaths.contains(active.url.standardizedFileURL.path))
+                    Button {
+                        guard let resolved = bootMatchedState else { return }
+                        destination = .saves(saveDirectoryName: resolved.saveDirectoryName)
+                    } label: {
+                        HubActionLabel(title: "存档管理", symbol: "externaldrive")
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(bootMatchedState == nil)
+                    .opacity(bootMatchedState == nil ? 0.5 : 1)
                     Divider()
-                    if let descriptor = modDescriptor {
-                        action(descriptor.isCnPatch ? "汉化补丁" : "MOD 管理", "shippingbox", .mods)
+                    if let descriptor = state?.modDescriptor {
+                        action(descriptor.isCnPatch ? "汉化补丁" : "MOD 管理", "shippingbox", .mods(descriptor))
                         Divider()
                     }
-                    if uncensoredDescriptor != nil && (onlineInstall || uncensoredInstalled) {
-                        action(uncensoredInstalled ? "无码补丁 · 已安装" : "无码补丁", "sparkles", .uncensored)
+                    if let unc = state?.uncensoredDescriptor, onlineInstall || state?.uncensoredInstalled == true {
+                        action(state?.uncensoredInstalled == true ? "无码补丁 · 已安装" : "无码补丁", "sparkles", .uncensored(unc))
                         Divider()
                     }
                     if active.engine != .legacySystem3 {
@@ -165,13 +342,21 @@ struct GameDetailView: View {
                         Divider()
                     }
                     action("触屏操作说明", "hand.tap", .touchGuide)
-                    if supportsSaveEditor {
+                    if state?.supportsSaveEditor == true {
                         Divider()
-                        action("修改存档", "slider.horizontal.3", .editor).disabled(library.macRunningGamePaths.contains(active.url.standardizedFileURL.path))
+                        Button {
+                            guard let resolved = bootMatchedState else { return }
+                            destination = .editor(savesDirectory: resolved.savesDirectory)
+                        } label: {
+                            HubActionLabel(title: "修改存档", symbol: "slider.horizontal.3")
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(bootMatchedState == nil)
+                        .opacity(bootMatchedState == nil ? 0.5 : 1)
                     }
-                    if manual != nil {
+                    if let manual {
                         Divider()
-                        action("游戏说明书", "book", .manual)
+                        action("游戏说明书", "book", .manual(manual))
                     }
                 }.modifier(HubCard())
 
@@ -239,12 +424,27 @@ struct GameDetailView: View {
             if migrated != favoriteIDsRaw {
                 favoriteIDsRaw = migrated
             }
-            if !loadedCapabilities {
-                loadedCapabilities = true
-                reloadCapabilities(for: active)
-            } else {
-                uncensoredInstalled = UncensoredPatchStore.isInstalled(active.url)
-            }
+        }
+        .task(id: detailTaskKey) {
+            let target = currentGame
+            let targetBootEntry = library.bootEntry(for: target)
+            let allGames = library.games
+            let currentInstallations = installations
+            let lib = library
+            let loaded = await Task.detached(priority: .userInitiated) {
+                GameDetailLoader.load(
+                    target: target,
+                    bootEntry: targetBootEntry,
+                    allGames: allGames,
+                    installations: currentInstallations,
+                    library: lib
+                )
+            }.value
+            guard !Task.isCancelled,
+                  currentGame.id == target.id,
+                  currentGame.url == target.url,
+                  library.bootEntry(for: currentGame) == targetBootEntry else { return }
+            diskState = loaded
         }
         .confirmationDialog("选择游戏目录", isPresented: $switchingInstance, titleVisibility: .visible) {
             ForEach(sameGameInstances) { instance in
@@ -262,30 +462,29 @@ struct GameDetailView: View {
                 .modifier(HubAppearanceModifier())
         }
         .sheet(item: $destination, onDismiss: {
-            library.refresh()
-            reloadCapabilities(for: currentGame)
+            library.refreshAsync()
+            reloadToken += 1
         }) { target in
             Group {
                 switch target {
-                case .saves: SaveManagerView(game: active, saveDirectoryName: library.saveDirectoryName(for: active))
-                case .gamepad: GamepadEditor(game: active.id, allowsPhysicalMapping: active.engine == .system4)
+                case .saves(let saveDirectoryName):
+                    SaveManagerView(game: active, saveDirectoryName: saveDirectoryName)
+                case .gamepad:
+                    GamepadEditor(game: active.id, allowsPhysicalMapping: active.engine == .system4)
                 case .touchGuide:
                     NavigationStack {
                         TouchControlsGuideView(initialEngine: TouchGuideEngine.from(active.engine)) {
                             destination = nil
                         }
                     }
-                case .editor: SaveEditorView(game: active, directory: library.savesDirectory(for: active))
-                case .manual:
-                    if let manual { HubManualView(manual: manual) }
-                case .mods:
-                    if let descriptor = modDescriptor ?? ModGameDescriptor.classifyDirectory(active.url) {
-                        ModManagerView(game: active, descriptor: descriptor, library: library)
-                    }
-                case .uncensored:
-                    if let unc = uncensoredDescriptor ?? UncensoredGameDescriptor.classifyDirectory(active.url) {
-                        UncensoredPatchView(game: active, descriptor: unc, library: library)
-                    }
+                case .editor(let savesDirectory):
+                    SaveEditorView(game: active, directory: savesDirectory)
+                case .manual(let manual):
+                    HubManualView(manual: manual)
+                case .mods(let descriptor):
+                    ModManagerView(game: active, descriptor: descriptor, library: library)
+                case .uncensored(let unc):
+                    UncensoredPatchView(game: active, descriptor: unc, library: library)
                 }
             }.modifier(HubAppearanceModifier())
         }
@@ -300,8 +499,7 @@ struct GameDetailView: View {
     }
 
     @ViewBuilder
-    private func bootEntryPicker(for game: Game) -> some View {
-        let entries = game.engine == .system4 ? GameLibrary.system4BootEntries(game.url) : []
+    private func bootEntryPicker(for game: Game, entries: [String]) -> some View {
         if !entries.isEmpty {
             Picker("启动入口", selection: Binding(
                 get: {
@@ -351,24 +549,8 @@ struct GameDetailView: View {
         }
     }
 
-    private func reloadCapabilities(for target: Game) {
-        modDescriptor = ModGameDescriptor.classifyDirectory(target.url)
-        uncensoredDescriptor = UncensoredGameDescriptor.classifyDirectory(target.url)
-        supportsSaveEditor = SaveEditorView.supports(target.url)
-        uncensoredInstalled = UncensoredPatchStore.isInstalled(target.url)
-    }
-
     private func instanceStatusBadge(_ item: Game) -> String {
-        if ModOverlay.detectInstalledMod(item.url) {
-            if let info = InstalledModInfo.readOrInfer(item.url) {
-                if !info.group.isEmpty && info.group.caseInsensitiveCompare(info.version) != .orderedSame {
-                    return "\(info.group) · \(info.version)"
-                }
-                return info.version
-            }
-            return "MOD"
-        }
-        return "原版"
+        activeDiskState?.instanceSummaries[item.id]?.statusBadge ?? "原版"
     }
 
     private func instanceLabel(_ item: Game) -> String {
@@ -380,10 +562,12 @@ struct GameDetailView: View {
     private func prepareCreateInstanceSheet() {
         let instances = sameGameInstances
         guard !instances.isEmpty else { return }
-        let defaultSource = instances.first(where: { !ModOverlay.detectInstalledMod($0.url) }) ?? currentGame
+        let summaries = activeDiskState?.instanceSummaries ?? [:]
+        let defaultSource = instances.first(where: { summaries[$0.id]?.hasMod != true }) ?? currentGame
         let basePrefix = activeMultiInstanceCatalogID == "sengokurance" ? "SengokuRance" : "Rance10"
         cloneSourceID = defaultSource.id
-        newDirName = library.suggestNextDirectoryName(basePrefix: basePrefix)
+        cloneCapabilities = nil
+        newDirName = activeDiskState?.suggestedNewDirName ?? "\(basePrefix)-1"
         cleanVanilla = true
         createError = nil
         creatingInstance = true
@@ -397,8 +581,9 @@ struct GameDetailView: View {
         let instances = sameGameInstances
         let source = selectedCloneSource
         let isSengokuRance = activeMultiInstanceCatalogID == "sengokurance"
-        let sourceHasMod = ModOverlay.detectInstalledMod(source.url)
-        let canRestoreVanilla = sourceHasMod && ModOverlay.canCloneCleanVanilla(source.url)
+        let resolvedCaps = cloneCapabilities?.sourceID == source.id ? cloneCapabilities : nil
+        let sourceHasMod = resolvedCaps?.hasMod ?? (activeDiskState?.instanceSummaries[source.id]?.hasMod ?? false)
+        let canRestoreVanilla = resolvedCaps?.canRestoreVanilla ?? false
         let willBeVanilla = !sourceHasMod || (canRestoreVanilla && cleanVanilla)
         return NavigationStack {
             Form {
@@ -408,7 +593,7 @@ struct GameDetailView: View {
                         text: $newDirName
                     )
                         .disableAutocorrection(true)
-                        
+
                     if let err = createError {
                         Text(err).font(.footnote).foregroundColor(.red)
                     }
@@ -443,7 +628,21 @@ struct GameDetailView: View {
                 }
             }
             .navigationTitle(localized(isSengokuRance ? "新建战国兰斯目录" : "新建兰斯10目录"))
-            
+
+            .task(id: source.id) {
+                let targetID = source.id
+                let targetURL = source.url
+                let cachedHasMod = activeDiskState?.instanceSummaries[targetID]?.hasMod
+                let caps = await Task.detached(priority: .userInitiated) {
+                    GameDetailLoader.loadCloneCapabilities(
+                        sourceID: targetID,
+                        sourceURL: targetURL,
+                        cachedHasMod: cachedHasMod
+                    )
+                }.value
+                guard !Task.isCancelled, selectedCloneSource.id == targetID else { return }
+                cloneCapabilities = caps
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { creatingInstance = false }
@@ -469,16 +668,14 @@ struct GameDetailView: View {
                             }
                         }
                     }
+                    .disabled(resolvedCaps == nil)
                 }
             }
         }
     }
 
     private func installationLabel(_ game: Game) -> String {
-        guard let mod = InstalledModInfo.read(game.url) else { return game.name }
-        let group = mod.kind != "cn_patch" && mod.group.caseInsensitiveCompare(mod.version) != .orderedSame
-            ? mod.group : ""
-        return [game.name, group, mod.version].filter { !$0.isEmpty }.joined(separator: " · ")
+        activeDiskState?.instanceSummaries[game.id]?.installationLabel ?? game.name
     }
 
     private func action(_ title: String, _ symbol: String, _ target: Destination) -> some View {

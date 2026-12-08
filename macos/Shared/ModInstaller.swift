@@ -383,7 +383,10 @@ final class ModInstaller: ObservableObject {
     private func downloadSingleStream(release resolvedRelease: ModReleaseEntry,
                                       part: URL,
                                       meta: URL,
-                                      progress: @escaping (Int64, Int64) -> Void) throws -> URL {
+                                      progress: @escaping (Int64, Int64) -> Void,
+                                      initialStallPolicy: LowSpeedStallPolicy? = nil,
+                                      initialStallReconnects: Int = 0,
+                                      initialRangeUnsupported: Bool = false) throws -> URL {
         let hash = resolvedRelease.expectedSha256 ?? ""
         let effectiveUrl = resolvedRelease.downloadUrl
         func metadata() -> [String: Any]? {
@@ -391,8 +394,12 @@ final class ModInstaller: ObservableObject {
             if !hash.isEmpty && (json["sha256"] as? String)?.lowercased() == hash.lowercased() { return json }
             return json["url"] as? String == effectiveUrl ? json : nil
         }
+        let stallPolicy = initialStallPolicy ?? LowSpeedStallPolicy()
+        var stallReconnects = initialStallReconnects
+        var rangeUnsupported = initialRangeUnsupported
         var lastError: Error = ModError.message(hubText("下载失败，请检查网络与可用空间"))
-        for attempt in 0..<8 {
+        var attempt = 0
+        while attempt < 8 {
             try checkCancelled()
             let saved = metadata(), etag = saved?["etag"] as? String
             if saved?["segmented"] as? Bool == true {
@@ -408,11 +415,22 @@ final class ModInstaller: ObservableObject {
                 if try fileHash(part) == hash.lowercased() { return part }
             }
             if expected > 0 && length >= expected { try ModFiles.removeIfPresent(part); try ModFiles.removeIfPresent(meta) }
+            let lengthBefore = ModFiles.fileSize(part)
+            let transfer = ModDownloadTransfer(
+                part: part,
+                release: resolvedRelease,
+                saved: metadata(),
+                stallPolicy: stallPolicy,
+                allowLowSpeedAbort: stallReconnects < LowSpeedStallPolicy.maxStallReconnects,
+                initialRangeUnsupported: rangeUnsupported,
+                cancelled: { self.isCancelled() },
+                progress: progress
+            )
             do {
-                let transfer = ModDownloadTransfer(part: part, release: resolvedRelease, saved: metadata(), cancelled: { self.isCancelled() }, progress: progress)
                 var activeTask: URLSessionTask?
                 defer { if let activeTask { self.unregisterTask(activeTask) } }
                 try transfer.run { task in activeTask = task; self.registerTask(task) }
+                if transfer.validatedPartial206 { rangeUnsupported = false }
                 try checkCancelled()
                 let downloaded = ModFiles.fileSize(part)
                 if resolvedRelease.expectedSize > 0 && downloaded != resolvedRelease.expectedSize { throw ModError.message(hubText("下载文件大小不匹配")) }
@@ -423,8 +441,40 @@ final class ModInstaller: ObservableObject {
                 }
                 return part
             } catch {
-                try checkCancelled(); lastError = error
-                if attempt < 7 { for _ in 0..<(min(attempt + 1, 5) * 5) { try checkCancelled(); Thread.sleep(forTimeInterval: 0.2) } }
+                if transfer.validatedPartial206 { rangeUnsupported = false }
+                else if transfer.serverDisabledRanges { rangeUnsupported = true }
+                try checkCancelled()
+                let currentSize = ModFiles.fileSize(part)
+                let savedAfter = metadata()
+                let metaAllowsResume = !hash.isEmpty || (
+                    savedAfter != nil &&
+                    savedAfter?["segmented"] as? Bool != true &&
+                    ModDownloadTransfer.strong(savedAfter?["etag"] as? String)
+                )
+                let expectedAfter = expected > 0 ? expected : ((savedAfter?["totalBytes"] as? NSNumber)?.int64Value ?? -1)
+                let diskProgressResumable = !rangeUnsupported &&
+                    transfer.responseCanSafelyResume &&
+                    metaAllowsResume &&
+                    currentSize > 0 &&
+                    (expectedAfter <= 0 || currentSize < expectedAfter)
+                let advanced = (diskProgressResumable && !transfer.restartedFromZero) ? max(0, currentSize - lengthBefore) : 0
+                if error is ModDownloadStallError {
+                    if stallPolicy.lastConnectionRecovered && advanced >= LowSpeedStallPolicy.progressRetryResetBytes {
+                        attempt = 0
+                        stallReconnects = 0
+                    }
+                    stallReconnects += 1
+                    for _ in 0..<2 { try checkCancelled(); Thread.sleep(forTimeInterval: 0.2) }
+                    continue
+                }
+                lastError = error
+                if advanced >= LowSpeedStallPolicy.progressRetryResetBytes {
+                    attempt = 0
+                    for _ in 0..<5 { try checkCancelled(); Thread.sleep(forTimeInterval: 0.2) }
+                } else {
+                    if attempt < 7 { for _ in 0..<(min(attempt + 1, 5) * 5) { try checkCancelled(); Thread.sleep(forTimeInterval: 0.2) } }
+                    attempt += 1
+                }
             }
         }
         throw lastError
@@ -634,13 +684,19 @@ final class ModInstaller: ObservableObject {
             }
         }
 
-        func runSegmentWithRetries(_ seg: DownloadSegment) throws {
+        func runSegmentWithRetries(_ seg: DownloadSegment,
+                                   initialStallPolicy: LowSpeedStallPolicy? = nil,
+                                   initialStallReconnects: Int = 0) throws {
+            let stallPolicy = initialStallPolicy ?? LowSpeedStallPolicy()
+            var stallReconnects = initialStallReconnects
             var lastErr: Error = ModError.message(hubText("下载失败，请检查网络与可用空间"))
-            for attempt in 0..<8 {
+            var attempt = 0
+            while attempt < 8 {
                 if isFileStopped() { throw CancellationError() }
                 if seg.isComplete { return }
                 let fd = try ensureOpenFd()
                 stateLock.lock()
+                let doneBefore = seg.done
                 let reqStart = seg.start + seg.done
                 let reqEnd = seg.end
                 let etag = activeEtag
@@ -654,6 +710,8 @@ final class ModInstaller: ObservableObject {
                     expectedTotal: knownTotal,
                     ifRange: sendIfRange ? etag : nil,
                     expectedEtag: hashless ? etag : nil,
+                    stallPolicy: stallPolicy,
+                    allowLowSpeedAbort: stallReconnects < LowSpeedStallPolicy.maxStallReconnects,
                     cancelled: isFileStopped,
                     onBytes: { count in
                         stateLock.lock(); seg.done += count; stateLock.unlock()
@@ -683,14 +741,39 @@ final class ModInstaller: ObservableObject {
                     }
                 } catch {
                     if let taskRef { unregisterFileTask(taskRef) }
+                    if error is ModDownloadStallError { _ = Darwin.fsync(fd) }
                     snapshotMeta(segmented: true)
                     if isFileStopped() { throw CancellationError() }
-                    lastErr = error
-                    if attempt < 7 {
-                        for _ in 0..<(min(attempt + 1, 5) * 5) {
+                    stateLock.lock()
+                    let advanced = max(0, seg.done - doneBefore)
+                    stateLock.unlock()
+                    if error is ModDownloadStallError {
+                        if stallPolicy.lastConnectionRecovered && advanced >= LowSpeedStallPolicy.progressRetryResetBytes {
+                            attempt = 0
+                            stallReconnects = 0
+                        }
+                        stallReconnects += 1
+                        for _ in 0..<2 {
                             if isFileStopped() { throw CancellationError() }
                             Thread.sleep(forTimeInterval: 0.2)
                         }
+                        continue
+                    }
+                    lastErr = error
+                    if advanced >= LowSpeedStallPolicy.progressRetryResetBytes {
+                        attempt = 0
+                        for _ in 0..<5 {
+                            if isFileStopped() { throw CancellationError() }
+                            Thread.sleep(forTimeInterval: 0.2)
+                        }
+                    } else {
+                        if attempt < 7 {
+                            for _ in 0..<(min(attempt + 1, 5) * 5) {
+                                if isFileStopped() { throw CancellationError() }
+                                Thread.sleep(forTimeInterval: 0.2)
+                            }
+                        }
+                        attempt += 1
                     }
                 }
             }
@@ -804,6 +887,7 @@ final class ModInstaller: ObservableObject {
         let probeStart = probeSeg.start + probeSeg.done
         let probeEnd = probeSeg.end
         let probeIfRange = (startedWithPartial && hasCurrentUrlEtag) ? activeEtag : nil
+        let probeStallPolicy = LowSpeedStallPolicy()
         var spawnedSiblings = false
         let probe = ModProbeSegmentTransfer(
             urlString: release.downloadUrl,
@@ -814,6 +898,7 @@ final class ModInstaller: ObservableObject {
             ifRange: probeIfRange,
             hashless: hashless,
             resumeEtag: startedWithPartial ? activeEtag : nil,
+            stallPolicy: probeStallPolicy,
             cancelled: isFileStopped,
             onPartialConfirmed: { respEtag in
                 stateLock.lock()
@@ -846,7 +931,13 @@ final class ModInstaller: ObservableObject {
             case .full200Complete(let written, let respTotal):
                 let expected = release.expectedSize > 0 ? release.expectedSize : respTotal
                 if expected > 0 && written != expected {
-                    return try downloadSingleStream(release: release, part: part, meta: meta, progress: progress)
+                    return try downloadSingleStream(
+                        release: release,
+                        part: part,
+                        meta: meta,
+                        progress: progress,
+                        initialRangeUnsupported: probe.serverDisabledRanges
+                    )
                 }
                 if try !hashless && fileHash(part) != hash.lowercased() {
                     try ModFiles.removeIfPresent(part); try ModFiles.removeIfPresent(meta)
@@ -855,7 +946,13 @@ final class ModInstaller: ObservableObject {
                 progress(written, expected > 0 ? expected : written)
                 return part
             case .fallbackSingleStream:
-                return try downloadSingleStream(release: release, part: part, meta: meta, progress: progress)
+                return try downloadSingleStream(
+                    release: release,
+                    part: part,
+                    meta: meta,
+                    progress: progress,
+                    initialRangeUnsupported: probe.serverDisabledRanges
+                )
             case .partialComplete:
                 snapshotMeta(segmented: true)
                 onTaskDone(nil)
@@ -864,9 +961,28 @@ final class ModInstaller: ObservableObject {
             if let probeTaskRef { unregisterFileTask(probeTaskRef) }
             if spawnedSiblings {
                 // Retry remaining bytes of probeSeg before exiting task
+                let isStall = error is ModDownloadStallError
+                if isStall, let fd = try? ensureOpenFd() {
+                    _ = Darwin.fsync(fd)
+                }
+                snapshotMeta(segmented: true)
                 var retryErr: Error?
                 if !isFileStopped() && !probeSeg.isComplete {
-                    do { try runSegmentWithRetries(probeSeg) } catch { retryErr = error }
+                    if isStall {
+                        for _ in 0..<2 {
+                            if isFileStopped() { retryErr = CancellationError(); break }
+                            Thread.sleep(forTimeInterval: 0.2)
+                        }
+                    }
+                    if retryErr == nil {
+                        do {
+                            try runSegmentWithRetries(
+                                probeSeg,
+                                initialStallPolicy: isStall ? probeStallPolicy : nil,
+                                initialStallReconnects: isStall ? 1 : 0
+                            )
+                        } catch { retryErr = error }
+                    }
                 } else {
                     retryErr = error
                 }
@@ -875,7 +991,25 @@ final class ModInstaller: ObservableObject {
                 closeFd(sync: false)
                 if isCancelled() { throw CancellationError() }
                 // Probe failed before starting segmented mode -> fall back cleanly to single-stream retry loop
-                return try downloadSingleStream(release: release, part: part, meta: meta, progress: progress)
+                if error is ModDownloadStallError {
+                    for _ in 0..<2 { try checkCancelled(); Thread.sleep(forTimeInterval: 0.2) }
+                    return try downloadSingleStream(
+                        release: release,
+                        part: part,
+                        meta: meta,
+                        progress: progress,
+                        initialStallPolicy: probeStallPolicy,
+                        initialStallReconnects: 1,
+                        initialRangeUnsupported: probe.serverDisabledRanges
+                    )
+                }
+                return try downloadSingleStream(
+                    release: release,
+                    part: part,
+                    meta: meta,
+                    progress: progress,
+                    initialRangeUnsupported: probe.serverDisabledRanges
+                )
             }
         }
 
@@ -912,13 +1046,194 @@ final class ModInstaller: ObservableObject {
     }
 }
 
+private enum ModDownloadStallError: Error {
+    case lowSpeed
+}
+
+private final class LowSpeedStallPolicy {
+    static let lowSpeedThresholdBps: Int64 = 16 * 1024
+    static let recoverySpeedBps: Int64 = 32 * 1024
+    static let recoveryMinBytes: Int64 = 128 * 1024
+    static let rampUpGraceMs: Int64 = 5_000
+    static let sampleWindowMs: Int64 = 1_000
+    static let stallWindowsMs: [Int64] = [15_000, 30_000, 60_000]
+    static let maxStallReconnects: Int = 64
+    static let progressRetryResetBytes: Int64 = 1024 * 1024
+    static let monitorQueue = DispatchQueue(label: "io.github.alicehub.download-stall-monitor", qos: .utility)
+
+    private let lock = NSLock()
+    private var consecutiveUnrecoveredStalls: Int = 0
+    private var connectionEnabled: Bool = false
+    private var connectionStartMs: Int64 = 0
+    private var connectionBytes: Int64 = 0
+    private var connectionRecovered: Bool = false
+    private var windowStartMs: Int64 = 0
+    private var windowBytes: Int64 = 0
+    private var inLowSpeed: Bool = false
+    private var lowSpeedSinceMs: Int64 = 0
+    private var lowSpeedBytes: Int64 = 0
+    private var consecutiveHealthyWindows: Int = 0
+    private var pendingRecovery: Bool = false
+    private var lastSampleMs: Int64 = 0
+    private var stallFiredForConnection: Bool = false
+
+    static func monotonicMs() -> Int64 {
+        Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000)
+    }
+
+    var isEnabledForCurrentConnection: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return connectionEnabled
+    }
+
+    var lastConnectionRecovered: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return connectionRecovered
+    }
+
+    func startConnection(nowMs: Int64 = LowSpeedStallPolicy.monotonicMs(), enabled: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        connectionEnabled = enabled && consecutiveUnrecoveredStalls < Self.stallWindowsMs.count
+        connectionStartMs = nowMs
+        connectionBytes = 0
+        connectionRecovered = false
+        windowStartMs = nowMs
+        windowBytes = 0
+        inLowSpeed = false
+        lowSpeedSinceMs = 0
+        lowSpeedBytes = 0
+        consecutiveHealthyWindows = 0
+        pendingRecovery = false
+        lastSampleMs = nowMs
+        stallFiredForConnection = false
+    }
+
+    func recordSample(bytesRead: Int64, nowMs: Int64 = LowSpeedStallPolicy.monotonicMs()) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let ts = nowMs >= lastSampleMs ? nowMs : lastSampleMs
+        lastSampleMs = ts
+        if bytesRead > 0 {
+            connectionBytes += bytesRead
+            windowBytes += bytesRead
+        }
+        let windowElapsed = ts - windowStartMs
+        guard windowElapsed >= Self.sampleWindowMs else { return false }
+
+        let windowBps = (windowBytes * 1000) / windowElapsed
+        let windowQualifiesForRecovery = windowBps >= Self.recoverySpeedBps && connectionBytes >= Self.recoveryMinBytes
+        let graceEndMs = connectionStartMs + Self.rampUpGraceMs
+        var triggered = false
+        if connectionEnabled && !stallFiredForConnection && ts > graceEndMs {
+            if !inLowSpeed {
+                if windowBps < Self.lowSpeedThresholdBps {
+                    inLowSpeed = true
+                    if windowStartMs < graceEndMs {
+                        lowSpeedSinceMs = graceEndMs
+                        lowSpeedBytes = (windowBytes * (ts - graceEndMs)) / windowElapsed
+                    } else {
+                        lowSpeedSinceMs = windowStartMs
+                        lowSpeedBytes = windowBytes
+                    }
+                    consecutiveHealthyWindows = 0
+                    pendingRecovery = false
+                }
+            } else {
+                lowSpeedBytes += windowBytes
+                let lowDurationMs = ts - lowSpeedSinceMs
+                let sustainedBps = lowDurationMs > 0 ? (lowSpeedBytes * 1000) / lowDurationMs : 0
+                if windowBps >= Self.lowSpeedThresholdBps {
+                    consecutiveHealthyWindows += 1
+                    if windowQualifiesForRecovery {
+                        pendingRecovery = true
+                    }
+                } else {
+                    consecutiveHealthyWindows = 0
+                    pendingRecovery = false
+                }
+                if sustainedBps >= Self.lowSpeedThresholdBps || consecutiveHealthyWindows >= 2 {
+                    inLowSpeed = false
+                    lowSpeedSinceMs = 0
+                    lowSpeedBytes = 0
+                    consecutiveHealthyWindows = 0
+                }
+            }
+        }
+
+        if !inLowSpeed {
+            if !connectionRecovered && (pendingRecovery || windowQualifiesForRecovery) {
+                connectionRecovered = true
+                consecutiveUnrecoveredStalls = 0
+            }
+            pendingRecovery = false
+        }
+
+        if connectionEnabled && !stallFiredForConnection && inLowSpeed {
+            let idx = min(consecutiveUnrecoveredStalls, Self.stallWindowsMs.count - 1)
+            let activeWindowMs = Self.stallWindowsMs[idx]
+            if ts - lowSpeedSinceMs >= activeWindowMs {
+                stallFiredForConnection = true
+                consecutiveUnrecoveredStalls += 1
+                triggered = true
+            }
+        }
+
+        windowStartMs = ts
+        windowBytes = 0
+        return triggered
+    }
+}
+
+private final class LowSpeedStallTimer {
+    private let lock = NSLock()
+    private var timer: DispatchSourceTimer?
+    private var stopped = false
+
+    func start(interval: TimeInterval = 1.0, queue: DispatchQueue, handler: @escaping () -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !stopped, timer == nil else { return }
+        let source = DispatchSource.makeTimerSource(queue: queue)
+        source.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(200))
+        source.setEventHandler(handler: handler)
+        timer = source
+        source.resume()
+    }
+
+    func stop() {
+        lock.lock()
+        stopped = true
+        let source = timer
+        timer = nil
+        lock.unlock()
+        // `source` is always resumed in `start()` before being assigned, so `cancel()` never runs while suspended.
+        source?.cancel()
+    }
+
+    deinit {
+        stop()
+    }
+}
+
 private final class ModDownloadTransfer: NSObject, URLSessionDataDelegate {
     let part: URL
     let release: ModReleaseEntry
     let saved: [String: Any]?
+    let stallPolicy: LowSpeedStallPolicy
+    let allowLowSpeedAbort: Bool
+    let initialRangeUnsupported: Bool
     let cancelled: () -> Bool
     let progress: (Int64, Int64) -> Void
     let done = DispatchSemaphore(value: 0)
+    private let stateLock = NSLock()
+    private let stallTimer = LowSpeedStallTimer()
+    private weak var currentTask: URLSessionTask?
+    private var isFinished = false
+    private var reachedExpectedEnd = false
+    private var lowSpeedStalled = false
+    private(set) var serverDisabledRanges = false
+    private(set) var validatedPartial206 = false
+    private(set) var restartedFromZero = false
+    private(set) var responseCanSafelyResume = false
     var handle: FileHandle?
     var error: Error?
     var received: Int64 = 0
@@ -926,10 +1241,49 @@ private final class ModDownloadTransfer: NSObject, URLSessionDataDelegate {
     var rangeHeader: String?
     var ifRangeHeader: String?
     var lastProgressEmit = Date.distantPast
-    init(part: URL, release: ModReleaseEntry, saved: [String: Any]?, cancelled: @escaping () -> Bool, progress: @escaping (Int64, Int64) -> Void) {
-        self.part = part; self.release = release; self.saved = saved; self.cancelled = cancelled; self.progress = progress
+    init(part: URL, release: ModReleaseEntry, saved: [String: Any]?,
+         stallPolicy: LowSpeedStallPolicy, allowLowSpeedAbort: Bool,
+         initialRangeUnsupported: Bool = false,
+         cancelled: @escaping () -> Bool, progress: @escaping (Int64, Int64) -> Void) {
+        self.part = part; self.release = release; self.saved = saved
+        self.stallPolicy = stallPolicy; self.allowLowSpeedAbort = allowLowSpeedAbort
+        self.initialRangeUnsupported = initialRangeUnsupported
+        self.cancelled = cancelled; self.progress = progress
     }
     static func strong(_ etag: String?) -> Bool { etag.map { !$0.isEmpty && !$0.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("w/") } ?? false }
+    static func acceptRangesHasToken(_ header: String?, _ token: String) -> Bool {
+        guard let header, !header.isEmpty else { return false }
+        return header.split(separator: ",").contains {
+            $0.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare(token) == .orderedSame
+        }
+    }
+    private func isLowSpeedStalled() -> Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return lowSpeedStalled
+    }
+    private func triggerLowSpeedStall(_ task: URLSessionTask?) {
+        stateLock.lock()
+        let shouldCancel = !isFinished && !reachedExpectedEnd && !lowSpeedStalled
+        if shouldCancel { lowSpeedStalled = true }
+        stateLock.unlock()
+        if shouldCancel {
+            stallTimer.stop()
+            task?.cancel()
+        }
+    }
+    private func handleStallTimerTick() {
+        stateLock.lock()
+        let stopTick = isFinished || reachedExpectedEnd || lowSpeedStalled
+        let task = currentTask
+        stateLock.unlock()
+        if stopTick || cancelled() {
+            stallTimer.stop()
+            return
+        }
+        if stallPolicy.recordSample(bytesRead: 0) {
+            triggerLowSpeedStall(task)
+        }
+    }
     func run(register: (URLSessionTask) -> Void) throws {
         guard let url = URL(string: release.downloadUrl), ["http", "https"].contains(url.scheme) else { throw ModError.message(hubText("无效下载地址")) }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
@@ -947,8 +1301,9 @@ private final class ModDownloadTransfer: NSObject, URLSessionDataDelegate {
             }
         }
         let session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
+        defer { stallTimer.stop(); session.invalidateAndCancel() }
         let task = session.dataTask(with: request)
+        stateLock.lock(); currentTask = task; stateLock.unlock()
         register(task); task.resume(); done.wait()
         if let error { throw error }
         if total > 0 && received != total { throw ModError.message(hubText("下载文件大小不匹配")) }
@@ -978,6 +1333,7 @@ private final class ModDownloadTransfer: NSObject, URLSessionDataDelegate {
                 }
                 total = Int64(range.components(separatedBy: "/").last ?? "") ?? -1
             } else if response.statusCode == 200 {
+                if rangeHeader != nil { restartedFromZero = true }
                 received = 0; total = response.expectedContentLength
             } else {
                 if response.statusCode == 416 { try ModFiles.removeIfPresent(part); try ModFiles.removeIfPresent(part.appendingPathExtension("meta")) }
@@ -993,15 +1349,43 @@ private final class ModDownloadTransfer: NSObject, URLSessionDataDelegate {
             handle = try FileHandle(forWritingTo: part)
             if received == 0 { try handle!.truncate(atOffset: 0) }
             try handle!.seekToEnd()
+            let metaEtag = response.statusCode == 206 ? (etag ?? (saved?["etag"] as? String)) : etag
             var json: [String: Any] = ["url": release.downloadUrl, "totalBytes": total]
-            if let etag { json["etag"] = etag }
+            if let metaEtag { json["etag"] = metaEtag }
             if let sha = release.expectedSha256 { json["sha256"] = sha }
             try JSONSerialization.data(withJSONObject: json).write(to: part.appendingPathExtension("meta"), options: .atomic)
+            let acceptRanges = response.value(forHTTPHeaderField: "Accept-Ranges")?.trimmingCharacters(in: .whitespaces)
+            let ifRangeMismatch = ifRangeHeader != nil && Self.strong(etag) && etag != ifRangeHeader
+            let effectiveRangeUnsupported: Bool
+            if response.statusCode == 206 {
+                validatedPartial206 = true
+                effectiveRangeUnsupported = false
+            } else {
+                let disablesRanges = Self.acceptRangesHasToken(acceptRanges, "none") ||
+                    (response.statusCode == 200 && rangeHeader != nil && !ifRangeMismatch)
+                if disablesRanges { serverDisabledRanges = true }
+                effectiveRangeUnsupported = initialRangeUnsupported || disablesRanges
+            }
+            let acceptsRanges = !effectiveRangeUnsupported && (
+                response.statusCode == 206 ||
+                Self.acceptRangesHasToken(acceptRanges, "bytes") ||
+                ((acceptRanges?.isEmpty ?? true) && total > 0)
+            )
+            let hash = release.expectedSha256 ?? ""
+            let canSafelyResume = (total < 0 || total > received) && acceptsRanges && (!hash.isEmpty || Self.strong(metaEtag))
+            responseCanSafelyResume = canSafelyResume
+            stallPolicy.startConnection(enabled: allowLowSpeedAbort && canSafelyResume)
+            if stallPolicy.isEnabledForCurrentConnection {
+                stallTimer.start(queue: LowSpeedStallPolicy.monitorQueue) { [weak self] in
+                    self?.handleStallTimerTick()
+                }
+            }
             completionHandler(.allow)
         } catch { self.error = error; completionHandler(.cancel) }
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         do {
+            if isLowSpeedStalled() { return }
             if cancelled() { throw CancellationError() }
             if release.expectedSize >= 0 && Int64(data.count) > release.expectedSize - received {
                 throw ModError.message(hubText("下载文件大小不匹配"))
@@ -1010,14 +1394,30 @@ private final class ModDownloadTransfer: NSObject, URLSessionDataDelegate {
             received += Int64(data.count)
             let now = Date()
             let isComplete = total > 0 && received >= total
+            if isComplete {
+                stateLock.lock(); reachedExpectedEnd = true; stateLock.unlock()
+                stallTimer.stop()
+            }
             if isComplete || now.timeIntervalSince(lastProgressEmit) >= 0.08 {
                 lastProgressEmit = now
                 progress(received, total)
             }
+            if !isComplete && stallPolicy.recordSample(bytesRead: Int64(data.count)) {
+                triggerLowSpeedStall(dataTask)
+            }
         } catch { self.error = error; dataTask.cancel() }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        stateLock.lock()
+        isFinished = true
+        let stalled = lowSpeedStalled
+        currentTask = nil
+        stateLock.unlock()
+        stallTimer.stop()
         do { try handle?.synchronize(); try handle?.close() } catch { self.error = self.error ?? error }
+        if self.error == nil && stalled {
+            self.error = ModDownloadStallError.lowSpeed
+        }
         self.error = self.error ?? error
         if self.error == nil {
             progress(received, total > 0 ? total : received)
@@ -1083,9 +1483,17 @@ private final class ModSegmentTransfer: NSObject, URLSessionDataDelegate {
     let expectedTotal: Int64
     let ifRange: String?
     let expectedEtag: String?
+    let stallPolicy: LowSpeedStallPolicy
+    let allowLowSpeedAbort: Bool
     let cancelled: () -> Bool
     let onBytes: (Int64) -> Void
     let done = DispatchSemaphore(value: 0)
+    private let stateLock = NSLock()
+    private let stallTimer = LowSpeedStallTimer()
+    private weak var currentTask: URLSessionTask?
+    private var isFinished = false
+    private var reachedExpectedEnd = false
+    private var lowSpeedStalled = false
     var writePos: Int64
     var remaining: Int64
     var respEtag: String?
@@ -1094,7 +1502,9 @@ private final class ModSegmentTransfer: NSObject, URLSessionDataDelegate {
     var rangeHeader: String
 
     init(urlString: String, fd: Int32, reqStart: Int64, reqEnd: Int64, expectedTotal: Int64,
-         ifRange: String?, expectedEtag: String?, cancelled: @escaping () -> Bool,
+         ifRange: String?, expectedEtag: String?,
+         stallPolicy: LowSpeedStallPolicy, allowLowSpeedAbort: Bool,
+         cancelled: @escaping () -> Bool,
          onBytes: @escaping (Int64) -> Void) {
         self.urlString = urlString
         self.fd = fd
@@ -1103,11 +1513,43 @@ private final class ModSegmentTransfer: NSObject, URLSessionDataDelegate {
         self.expectedTotal = expectedTotal
         self.ifRange = ifRange
         self.expectedEtag = expectedEtag
+        self.stallPolicy = stallPolicy
+        self.allowLowSpeedAbort = allowLowSpeedAbort
         self.cancelled = cancelled
         self.onBytes = onBytes
         self.writePos = reqStart
         self.remaining = reqEnd - reqStart + 1
         self.rangeHeader = "bytes=\(reqStart)-\(reqEnd)"
+    }
+
+    private func isLowSpeedStalled() -> Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return lowSpeedStalled
+    }
+
+    private func triggerLowSpeedStall(_ task: URLSessionTask?) {
+        stateLock.lock()
+        let shouldCancel = !isFinished && !reachedExpectedEnd && !lowSpeedStalled
+        if shouldCancel { lowSpeedStalled = true }
+        stateLock.unlock()
+        if shouldCancel {
+            stallTimer.stop()
+            task?.cancel()
+        }
+    }
+
+    private func handleStallTimerTick() {
+        stateLock.lock()
+        let stopTick = isFinished || reachedExpectedEnd || lowSpeedStalled
+        let task = currentTask
+        stateLock.unlock()
+        if stopTick || cancelled() {
+            stallTimer.stop()
+            return
+        }
+        if stallPolicy.recordSample(bytesRead: 0) {
+            triggerLowSpeedStall(task)
+        }
     }
 
     func run(register: (URLSessionTask) -> Void) throws -> Outcome {
@@ -1120,8 +1562,9 @@ private final class ModSegmentTransfer: NSObject, URLSessionDataDelegate {
         request.setValue(rangeHeader, forHTTPHeaderField: "Range")
         if let ifRange { request.setValue(ifRange, forHTTPHeaderField: "If-Range") }
         let session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
+        defer { stallTimer.stop(); session.invalidateAndCancel() }
         let task = session.dataTask(with: request)
+        stateLock.lock(); currentTask = task; stateLock.unlock()
         register(task); task.resume(); done.wait()
         if let error { throw error }
         if case .restartFull = outcome { return .restartFull }
@@ -1162,6 +1605,12 @@ private final class ModSegmentTransfer: NSObject, URLSessionDataDelegate {
             }
             self.respEtag = etag
             self.outcome = .partialComplete(etag: etag)
+            stallPolicy.startConnection(enabled: allowLowSpeedAbort)
+            if stallPolicy.isEnabledForCurrentConnection {
+                stallTimer.start(queue: LowSpeedStallPolicy.monitorQueue) { [weak self] in
+                    self?.handleStallTimerTick()
+                }
+            }
             completionHandler(.allow)
         } else if http.statusCode == 200 || http.statusCode == 416 {
             self.outcome = .restartFull
@@ -1174,6 +1623,7 @@ private final class ModSegmentTransfer: NSObject, URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         do {
+            if isLowSpeedStalled() { return }
             if cancelled() { throw CancellationError() }
             let count = Int64(data.count)
             guard count <= remaining else { throw ModError.message(hubText("下载分片大小不匹配")) }
@@ -1181,14 +1631,28 @@ private final class ModSegmentTransfer: NSObject, URLSessionDataDelegate {
             writePos += count
             remaining -= count
             onBytes(count)
+            if remaining == 0 {
+                stateLock.lock(); reachedExpectedEnd = true; stateLock.unlock()
+                stallTimer.stop()
+            } else if stallPolicy.recordSample(bytesRead: count) {
+                triggerLowSpeedStall(dataTask)
+            }
         } catch {
             self.error = error; dataTask.cancel()
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        stateLock.lock()
+        isFinished = true
+        let stalled = lowSpeedStalled
+        currentTask = nil
+        stateLock.unlock()
+        stallTimer.stop()
         if self.error == nil, case .restartFull = outcome {
             // Intentional cancel for full restart
+        } else if self.error == nil && stalled {
+            self.error = ModDownloadStallError.lowSpeed
         } else if self.error == nil {
             self.error = error
         }
@@ -1211,6 +1675,7 @@ private final class ModProbeSegmentTransfer: NSObject, URLSessionDataDelegate {
     let ifRange: String?
     let hashless: Bool
     let resumeEtag: String?
+    let stallPolicy: LowSpeedStallPolicy
     let cancelled: () -> Bool
     let onPartialConfirmed: (String?) throws -> Int32
     let onPartialBytes: (Int64) -> Void
@@ -1218,6 +1683,14 @@ private final class ModProbeSegmentTransfer: NSObject, URLSessionDataDelegate {
     let onFull200Progress: (Int64, Int64) -> Void
     let done = DispatchSemaphore(value: 0)
     let rangeHeader: String
+
+    private let stateLock = NSLock()
+    private let stallTimer = LowSpeedStallTimer()
+    private weak var currentTask: URLSessionTask?
+    private var isFinished = false
+    private var reachedExpectedEnd = false
+    private var lowSpeedStalled = false
+    private(set) var serverDisabledRanges = false
 
     var mode: Int = 0 // 0 = undecided, 1 = partial, 2 = full200, 3 = fallback
     var fd: Int32 = -1
@@ -1230,7 +1703,9 @@ private final class ModProbeSegmentTransfer: NSObject, URLSessionDataDelegate {
     var error: Error?
 
     init(urlString: String, part: URL, reqStart: Int64, reqEnd: Int64, expectedTotal: Int64,
-         ifRange: String?, hashless: Bool, resumeEtag: String?, cancelled: @escaping () -> Bool,
+         ifRange: String?, hashless: Bool, resumeEtag: String?,
+         stallPolicy: LowSpeedStallPolicy,
+         cancelled: @escaping () -> Bool,
          onPartialConfirmed: @escaping (String?) throws -> Int32,
          onPartialBytes: @escaping (Int64) -> Void,
          onFull200Confirmed: @escaping (String?, Int64) -> Void,
@@ -1243,6 +1718,7 @@ private final class ModProbeSegmentTransfer: NSObject, URLSessionDataDelegate {
         self.ifRange = ifRange
         self.hashless = hashless
         self.resumeEtag = resumeEtag
+        self.stallPolicy = stallPolicy
         self.cancelled = cancelled
         self.onPartialConfirmed = onPartialConfirmed
         self.onPartialBytes = onPartialBytes
@@ -1251,6 +1727,36 @@ private final class ModProbeSegmentTransfer: NSObject, URLSessionDataDelegate {
         self.writePos = reqStart
         self.remaining = reqEnd - reqStart + 1
         self.rangeHeader = "bytes=\(reqStart)-\(reqEnd)"
+    }
+
+    private func isLowSpeedStalled() -> Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return lowSpeedStalled
+    }
+
+    private func triggerLowSpeedStall(_ task: URLSessionTask?) {
+        stateLock.lock()
+        let shouldCancel = !isFinished && !reachedExpectedEnd && !lowSpeedStalled
+        if shouldCancel { lowSpeedStalled = true }
+        stateLock.unlock()
+        if shouldCancel {
+            stallTimer.stop()
+            task?.cancel()
+        }
+    }
+
+    private func handleStallTimerTick() {
+        stateLock.lock()
+        let stopTick = isFinished || reachedExpectedEnd || lowSpeedStalled
+        let task = currentTask
+        stateLock.unlock()
+        if stopTick || cancelled() {
+            stallTimer.stop()
+            return
+        }
+        if stallPolicy.recordSample(bytesRead: 0) {
+            triggerLowSpeedStall(task)
+        }
     }
 
     func run(register: (URLSessionTask) -> Void) throws -> Outcome {
@@ -1263,8 +1769,9 @@ private final class ModProbeSegmentTransfer: NSObject, URLSessionDataDelegate {
         request.setValue(rangeHeader, forHTTPHeaderField: "Range")
         if let ifRange { request.setValue(ifRange, forHTTPHeaderField: "If-Range") }
         let session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
+        defer { stallTimer.stop(); session.invalidateAndCancel() }
         let task = session.dataTask(with: request)
+        stateLock.lock(); currentTask = task; stateLock.unlock()
         register(task); task.resume(); done.wait()
         if mode == 3 { return .fallbackSingleStream }
         if let error { throw error }
@@ -1300,6 +1807,12 @@ private final class ModProbeSegmentTransfer: NSObject, URLSessionDataDelegate {
                 if validRange && hashlessSafe {
                     fd = try onPartialConfirmed(etag)
                     mode = 1
+                    stallPolicy.startConnection(enabled: true)
+                    if stallPolicy.isEnabledForCurrentConnection {
+                        stallTimer.start(queue: LowSpeedStallPolicy.monitorQueue) { [weak self] in
+                            self?.handleStallTimerTick()
+                        }
+                    }
                     completionHandler(.allow)
                 } else {
                     mode = 3
@@ -1319,6 +1832,20 @@ private final class ModProbeSegmentTransfer: NSObject, URLSessionDataDelegate {
                 try fullHandle!.truncate(atOffset: 0)
                 onFull200Confirmed(etag, fullTotal)
                 mode = 2
+                let acceptRanges = http.value(forHTTPHeaderField: "Accept-Ranges")?.trimmingCharacters(in: .whitespaces)
+                let ifRangeMismatch = ifRange != nil && ModDownloadTransfer.strong(etag) && etag != ifRange
+                let probeHasBytesRange = ModDownloadTransfer.acceptRangesHasToken(acceptRanges, "bytes")
+                let disablesRanges = ModDownloadTransfer.acceptRangesHasToken(acceptRanges, "none") || !ifRangeMismatch || !probeHasBytesRange
+                if disablesRanges { serverDisabledRanges = true }
+                let canSafelyResumeProbe200 = !disablesRanges &&
+                    (fullTotal < 0 || fullTotal > 0) &&
+                    (!hashless || ModDownloadTransfer.strong(etag))
+                stallPolicy.startConnection(enabled: canSafelyResumeProbe200)
+                if stallPolicy.isEnabledForCurrentConnection {
+                    stallTimer.start(queue: LowSpeedStallPolicy.monitorQueue) { [weak self] in
+                        self?.handleStallTimerTick()
+                    }
+                }
                 completionHandler(.allow)
             } else if http.statusCode == 416 {
                 try? ModFiles.removeIfPresent(part)
@@ -1336,6 +1863,7 @@ private final class ModProbeSegmentTransfer: NSObject, URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         do {
+            if isLowSpeedStalled() { return }
             if cancelled() { throw CancellationError() }
             if mode == 1 {
                 let count = Int64(data.count)
@@ -1344,6 +1872,12 @@ private final class ModProbeSegmentTransfer: NSObject, URLSessionDataDelegate {
                 writePos += count
                 remaining -= count
                 onPartialBytes(count)
+                if remaining == 0 {
+                    stateLock.lock(); reachedExpectedEnd = true; stateLock.unlock()
+                    stallTimer.stop()
+                } else if stallPolicy.recordSample(bytesRead: count) {
+                    triggerLowSpeedStall(dataTask)
+                }
             } else if mode == 2 {
                 if expectedTotal > 0 && Int64(data.count) > expectedTotal - fullWritten {
                     throw ModError.message(hubText("下载文件大小不匹配"))
@@ -1352,9 +1886,16 @@ private final class ModProbeSegmentTransfer: NSObject, URLSessionDataDelegate {
                 fullWritten += Int64(data.count)
                 let now = Date()
                 let isComplete = fullTotal > 0 && fullWritten >= fullTotal
+                if isComplete {
+                    stateLock.lock(); reachedExpectedEnd = true; stateLock.unlock()
+                    stallTimer.stop()
+                }
                 if isComplete || now.timeIntervalSince(lastFullProgressEmit) >= 0.08 {
                     lastFullProgressEmit = now
                     onFull200Progress(fullWritten, fullTotal)
+                }
+                if !isComplete && stallPolicy.recordSample(bytesRead: Int64(data.count)) {
+                    triggerLowSpeedStall(dataTask)
                 }
             }
         } catch {
@@ -1363,11 +1904,21 @@ private final class ModProbeSegmentTransfer: NSObject, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        stateLock.lock()
+        isFinished = true
+        let stalled = lowSpeedStalled
+        currentTask = nil
+        stateLock.unlock()
+        stallTimer.stop()
         if mode == 2 {
             do { try fullHandle?.synchronize(); try fullHandle?.close() } catch { self.error = self.error ?? error }
         }
         if mode != 3 && self.error == nil {
-            self.error = error
+            if stalled {
+                self.error = ModDownloadStallError.lowSpeed
+            } else {
+                self.error = error
+            }
         }
         if mode == 2 && self.error == nil {
             onFull200Progress(fullWritten, fullTotal > 0 ? fullTotal : fullWritten)

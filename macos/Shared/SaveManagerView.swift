@@ -144,7 +144,7 @@ struct SaveManagerView: View {
             }
             .listStyle(.inset).modifier(HubListStyle())
             .navigationTitle(hubText("存档管理"))
-            
+
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.disabled(busy) } }
             .disabled(busy)
             .overlay { if busy { ProgressView("正在处理，请稍候…").padding().background(.regularMaterial).cornerRadius(12) } }
