@@ -3251,15 +3251,30 @@ object GameModifierBridge {
         }
     }
 
-    private fun filesDiffer(a: File, b: File): Boolean {
+    private fun readChunk(input: java.io.InputStream, buf: ByteArray): Int {
+        var total = 0
+        while (total < buf.size) {
+            val n = input.read(buf, total, buf.size - total)
+            if (n < 0) break
+            total += n
+        }
+        return total
+    }
+
+    internal fun filesDiffer(a: File, b: File): Boolean {
         if (a.length() != b.length()) return true
-        a.inputStream().buffered().use { inA ->
-            b.inputStream().buffered().use { inB ->
+        val bufA = ByteArray(64 * 1024)
+        val bufB = ByteArray(64 * 1024)
+        a.inputStream().use { inA ->
+            b.inputStream().use { inB ->
                 while (true) {
-                    val byteA = inA.read()
-                    val byteB = inB.read()
-                    if (byteA != byteB) return true
-                    if (byteA < 0) return false
+                    val nA = readChunk(inA, bufA)
+                    val nB = readChunk(inB, bufB)
+                    if (nA != nB) return true
+                    if (nA == 0) return false
+                    for (i in 0 until nA) {
+                        if (bufA[i] != bufB[i]) return true
+                    }
                 }
             }
         }

@@ -711,7 +711,7 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
             emptyView.visibility = View.GONE
         }
 
-        adapter.notifyDataSetChanged()
+        adapter.rebuild(visible)
     }
 
     private fun showOtherInstallBusyToast() {
@@ -1225,58 +1225,103 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
     }
 
     private inner class ModReleaseAdapter : BaseAdapter() {
-        override fun getCount(): Int = visibleReleases().size
-        override fun getItem(position: Int): ModReleaseEntry = visibleReleases()[position]
-        override fun getItemId(position: Int): Long = visibleReleases()[position].fileId.toLong()
+        private inner class BoundRow(
+            val entry: ModReleaseEntry,
+            val tags: List<UiKit.Chip>,
+            val metaText: String
+        )
 
-        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-            val view = convertView ?: LayoutInflater.from(this@ModManagerActivity)
-                .inflate(R.layout.list_item_entry, parent, false)
-            val visible = visibleReleases()
-            val entry = visible[position]
+        private inner class ViewHolder(
+            val title: TextView,
+            val meta: TextView
+        )
+
+        private val inflater: LayoutInflater = LayoutInflater.from(this@ModManagerActivity)
+        private var rows: List<BoundRow> = emptyList()
+
+        fun rebuild(visible: List<ModReleaseEntry>) {
+            if (visible.isEmpty()) {
+                rows = emptyList()
+                notifyDataSetChanged()
+                return
+            }
             val target = currentTarget
             val hasMod = target != null && gameList.hasInstalledMod(target)
             val installed = if (target != null) gameList.getInstalledModInfo(target) else null
             val installedIdx = if (hasMod) OnlineInstaller.matchInstalledIndex(visible, installed) else -1
-            val isCurrent = hasMod && installedIdx == position
-            val isCurrentBase = hasMod && !isCurrent && !entry.isPatch && installed != null &&
-                !OnlineInstaller.groupsConflict(entry.group, installed.group) && (
-                (installed.baseFileId > 0 && installed.baseFileId == entry.fileId) ||
-                    (!installed.baseVersion.isNullOrBlank() &&
-                        OnlineInstaller.normalizeModVersionKey(installed.baseVersion) ==
-                        OnlineInstaller.normalizeModVersionKey(entry.version))
+            val installedBaseVerKey = installed?.baseVersion?.takeIf { it.isNotBlank() }?.let {
+                OnlineInstaller.normalizeModVersionKey(it)
+            }
+            val latestLabel = getString(R.string.mod_mgr_tag_latest)
+            val installedLabel = getString(R.string.mod_mgr_tag_installed)
+            val baseLabel = getString(R.string.mod_mgr_tag_base)
+            val patchLabel = getString(R.string.mod_mgr_tag_patch)
+
+            val built = ArrayList<BoundRow>(visible.size)
+            for (position in visible.indices) {
+                val entry = visible[position]
+                val isCurrent = hasMod && installedIdx == position
+                val isCurrentBase = hasMod && !isCurrent && !entry.isPatch && installed != null &&
+                    !OnlineInstaller.groupsConflict(entry.group, installed.group) && (
+                    (installed.baseFileId > 0 && installed.baseFileId == entry.fileId) ||
+                        (installedBaseVerKey != null &&
+                            installedBaseVerKey == OnlineInstaller.normalizeModVersionKey(entry.version))
+                    )
+
+                val tags = ArrayList<UiKit.Chip>(3)
+                if (position == 0) {
+                    tags.add(UiKit.Chip(latestLabel, UiKit.Tone.PRIMARY))
+                }
+                if (isCurrent) {
+                    tags.add(UiKit.Chip(installedLabel, UiKit.Tone.SUCCESS))
+                } else if (isCurrentBase) {
+                    tags.add(UiKit.Chip(baseLabel, UiKit.Tone.SUCCESS))
+                }
+                if (entry.isPatch) {
+                    tags.add(UiKit.Chip(patchLabel, UiKit.Tone.NEUTRAL))
+                }
+
+                val metaParts = ArrayList<String>(4)
+                val sizeStr = OnlineInstaller.formatSize(entry.expectedSize)
+                if (sizeStr.isNotEmpty()) {
+                    metaParts.add(sizeStr)
+                }
+                if (entry.formattedDate.isNotEmpty()) {
+                    metaParts.add(entry.formattedDate)
+                }
+                if (entry.isPatch && !entry.baseVersion.isNullOrBlank()) {
+                    metaParts.add(getString(R.string.mod_mgr_based_on, entry.baseVersion))
+                }
+                metaParts.add(entry.fileName)
+
+                built.add(BoundRow(entry, tags, metaParts.joinToString(" · ")))
+            }
+            rows = built
+            notifyDataSetChanged()
+        }
+
+        override fun getCount(): Int = rows.size
+        override fun getItem(position: Int): ModReleaseEntry = rows[position].entry
+        override fun getItemId(position: Int): Long = rows[position].entry.fileId.toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val view: View
+            val holder: ViewHolder
+            if (convertView != null && convertView.tag is ViewHolder) {
+                view = convertView
+                holder = view.tag as ViewHolder
+            } else {
+                view = inflater.inflate(R.layout.list_item_entry, parent, false)
+                holder = ViewHolder(
+                    title = view.findViewById(R.id.title),
+                    meta = view.findViewById(R.id.meta)
                 )
-
-            val tags = mutableListOf<UiKit.Chip>()
-            if (position == 0) {
-                tags.add(UiKit.Chip(getString(R.string.mod_mgr_tag_latest), UiKit.Tone.PRIMARY))
+                view.tag = holder
             }
-            if (isCurrent) {
-                tags.add(UiKit.Chip(getString(R.string.mod_mgr_tag_installed), UiKit.Tone.SUCCESS))
-            } else if (isCurrentBase) {
-                tags.add(UiKit.Chip(getString(R.string.mod_mgr_tag_base), UiKit.Tone.SUCCESS))
-            }
-            if (entry.isPatch) {
-                tags.add(UiKit.Chip(getString(R.string.mod_mgr_tag_patch), UiKit.Tone.NEUTRAL))
-            }
-
-            view.findViewById<TextView>(R.id.title).text = entry.version
-            UiKit.bindChips(view, tags)
-
-            val metaParts = mutableListOf<String>()
-            val sizeStr = OnlineInstaller.formatSize(entry.expectedSize)
-            if (sizeStr.isNotEmpty()) {
-                metaParts.add(sizeStr)
-            }
-            if (entry.formattedDate.isNotEmpty()) {
-                metaParts.add(entry.formattedDate)
-            }
-            if (entry.isPatch && !entry.baseVersion.isNullOrBlank()) {
-                metaParts.add(getString(R.string.mod_mgr_based_on, entry.baseVersion))
-            }
-            metaParts.add(entry.fileName)
-
-            view.findViewById<TextView>(R.id.meta).text = metaParts.joinToString(" · ")
+            val row = rows[position]
+            holder.title.text = row.entry.version
+            UiKit.bindChips(view, row.tags)
+            holder.meta.text = row.metaText
             return view
         }
     }

@@ -2,6 +2,7 @@ package io.github.kichikuou.xsystem4
 
 import android.app.Activity
 import android.app.UiModeManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -11,6 +12,7 @@ import android.os.Bundle
 import android.view.ContextThemeWrapper
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 enum class LauncherHomeFilter(val key: String) {
     ALL("all"),
@@ -38,6 +40,7 @@ object AppSettings {
     private const val KEY_FAVORITE_GAME_IDS = "favorite_game_ids"
     private const val KEY_ONLINE_INSTALL = "online_install_enabled"
     private const val KEY_LEGACY_DOWNLOAD_ROUTE = "download_route"
+    private const val KEY_LEGACY_DOWNLOAD_ROUTE_CLEARED = "legacy_download_route_cleared_v1"
     private const val KEY_CHECK_FOR_UPDATES = "check_for_updates"
     private const val KEY_DOWNLOAD_CONCURRENCY = "download_concurrency"
     private const val KEY_BASE_SIZE_PREFIX = "base_size_"
@@ -277,6 +280,7 @@ object AppSettings {
     fun setThemeMode(context: Context, mode: Int) {
         val valid = mode.coerceIn(THEME_AUTO, THEME_DARK)
         cachedThemeMode = valid
+        CustomPalette.invalidateCache()
         prefs(context).edit().putInt(KEY_THEME_MODE, valid).apply()
         try {
             File(context.filesDir, THEME_FILE_NAME).writeText(valid.toString(), Charsets.UTF_8)
@@ -332,6 +336,7 @@ object AppSettings {
     fun setCustomPaletteColor(context: Context, color: Int) {
         val valid = CustomPalette.sanitizeSeed(color)
         cachedCustomPaletteColor = valid
+        CustomPalette.invalidateCache()
         prefs(context).edit().putInt(KEY_CUSTOM_PALETTE_COLOR, valid).apply()
         try {
             File(context.filesDir, CUSTOM_PALETTE_COLOR_FILE_NAME)
@@ -359,6 +364,7 @@ object AppSettings {
     fun setColorPalette(context: Context, palette: String) {
         val valid = normalizeColorPalette(palette)
         cachedColorPalette = valid
+        CustomPalette.invalidateCache()
         prefs(context).edit().putString(KEY_COLOR_PALETTE, valid).apply()
         try {
             File(context.filesDir, PALETTE_FILE_NAME).writeText(valid, Charsets.UTF_8)
@@ -563,6 +569,7 @@ object AppSettings {
 
     fun setPublicStorage(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean("public_storage", enabled).apply()
+        AppStorage.invalidateStoragePreparationCache()
     }
 
     fun isUpdateCheckEnabled(context: Context): Boolean =
@@ -594,9 +601,11 @@ object AppSettings {
     fun clearLegacyDownloadRoutePref(context: Context) {
         val sp = prefs(context)
         val hasLegacyRoute = sp.contains(KEY_LEGACY_DOWNLOAD_ROUTE)
+        if (!hasLegacyRoute && sp.getBoolean(KEY_LEGACY_DOWNLOAD_ROUTE_CLEARED, false)) {
+            return
+        }
         val legacySizePrefix = KEY_BASE_SIZE_PREFIX + CDN_CN_PREFIX
         val legacySizeKeys = sp.all.keys.filter { it.startsWith(legacySizePrefix) }
-        if (!hasLegacyRoute && legacySizeKeys.isEmpty()) return
         val editor = sp.edit()
         if (hasLegacyRoute) {
             editor.remove(KEY_LEGACY_DOWNLOAD_ROUTE)
@@ -618,6 +627,7 @@ object AppSettings {
             }
             editor.remove(legacyKey)
         }
+        editor.putBoolean(KEY_LEGACY_DOWNLOAD_ROUTE_CLEARED, true)
         editor.apply()
     }
 
@@ -896,6 +906,10 @@ object AppSettings {
 }
 
 open class ThemedActivity : Activity() {
+    companion object {
+        private val activityLabelResCache = ConcurrentHashMap<ComponentName, Int>()
+    }
+
     private var appliedThemeMode: Int = AppSettings.THEME_AUTO
     private var appliedNightBits: Int = Configuration.UI_MODE_NIGHT_UNDEFINED
     private var appliedColorPalette: String = AppSettings.PALETTE_INDIGO
@@ -918,9 +932,12 @@ open class ThemedActivity : Activity() {
         setTheme(AppSettings.resolveThemeRes(this, appliedColorPalette))
         super.onCreate(savedInstanceState)
         try {
-            val info = packageManager.getActivityInfo(componentName, 0)
-            if (info.labelRes != 0) {
-                title = getString(info.labelRes)
+            val cn = componentName
+            val labelRes = activityLabelResCache[cn] ?: packageManager.getActivityInfo(cn, 0).labelRes.also {
+                activityLabelResCache[cn] = it
+            }
+            if (labelRes != 0) {
+                title = getString(labelRes)
             }
         } catch (_: Throwable) {
         }

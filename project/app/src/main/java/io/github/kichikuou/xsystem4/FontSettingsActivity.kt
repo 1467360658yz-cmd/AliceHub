@@ -15,10 +15,18 @@ import android.widget.Button
 import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /**
@@ -46,6 +54,13 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
         private val activity: Activity,
         private var entries: List<FontEntry>
     ) : BaseAdapter() {
+        private class ViewHolder(
+            val title: TextView,
+            val chip1: TextView?,
+            val meta: TextView
+        )
+
+        private val inflater: LayoutInflater = LayoutInflater.from(activity)
         var accentColor: Int? = null
 
         override fun getCount(): Int = entries.size
@@ -58,10 +73,22 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
         }
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-            val view = convertView ?: LayoutInflater.from(activity)
-                .inflate(R.layout.list_item_entry, parent, false)
+            val view: View
+            val holder: ViewHolder
+            if (convertView != null && convertView.tag is ViewHolder) {
+                view = convertView
+                holder = view.tag as ViewHolder
+            } else {
+                view = inflater.inflate(R.layout.list_item_entry, parent, false)
+                holder = ViewHolder(
+                    title = view.findViewById(R.id.title),
+                    chip1 = view.findViewById(R.id.chip1),
+                    meta = view.findViewById(R.id.meta)
+                )
+                view.tag = holder
+            }
             val entry = entries[position]
-            view.findViewById<TextView>(R.id.title).text = entry.title
+            holder.title.text = entry.title
             UiKit.bindChips(
                 view,
                 if (entry.inUse) {
@@ -74,13 +101,17 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
             // instead of the theme primary.
             val customAccent = accentColor
             if (entry.inUse && customAccent != null) {
-                view.findViewById<TextView>(R.id.chip1)?.let { UiKit.styleAccentChip(it, customAccent) }
+                holder.chip1?.let { UiKit.styleAccentChip(it, customAccent) }
             }
-            view.findViewById<TextView>(R.id.meta).text = entry.meta
+            holder.meta.text = entry.meta
             return view
         }
     }
 
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val refreshGen = AtomicInteger(0)
+    private var refreshJob: Job? = null
+    private var skipInitialResumeRefresh = false
     private var gameKey: String? = null
     private var accentColor: Int? = null
     private lateinit var adapter: FontAdapter
@@ -143,11 +174,22 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
         header.findViewById<View>(R.id.btn_reset_font).setOnClickListener { applyFont(null) }
         applyAccent()
         refreshList()
+        skipInitialResumeRefresh = true
     }
 
     override fun onResume() {
         super.onResume()
-        refreshList()
+        if (skipInitialResumeRefresh) {
+            skipInitialResumeRefresh = false
+        } else {
+            refreshList()
+        }
+    }
+
+    override fun onDestroy() {
+        refreshJob?.cancel()
+        scope.cancel()
+        super.onDestroy()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -164,41 +206,51 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
     }
 
     private fun refreshList() {
-        val selectedName = GameFontSettings.getSelectedFontName(this, gameKey)
-        val fonts = GameFontSettings.listFonts(this)
-        val library = GameFontSettings.fontsRoot(this)
-        entries = buildList {
-            add(
-                FontEntry(
-                    file = null,
-                    title = getString(R.string.font_settings_default),
-                    meta = getString(R.string.font_settings_default_desc),
-                    inUse = selectedName == null
-                )
-            )
-            for (file in fonts) {
-                val size = Formatter.formatShortFileSize(this@FontSettingsActivity, file.length())
+        val gen = refreshGen.incrementAndGet()
+        val appCtx = applicationContext
+        val currentGameKey = gameKey
+        refreshJob?.cancel()
+        refreshJob = scope.launch {
+            val (selectedName, fonts, library) = withContext(Dispatchers.IO) {
+                val sel = GameFontSettings.getSelectedFontName(appCtx, currentGameKey)
+                val list = GameFontSettings.listFonts(appCtx)
+                val root = GameFontSettings.fontsRoot(appCtx)
+                Triple(sel, list, root)
+            }
+            if (isFinishing || isDestroyed || refreshGen.get() != gen) return@launch
+            entries = buildList {
                 add(
                     FontEntry(
-                        file = file,
-                        title = file.name,
-                        meta = getString(
-                            R.string.font_file_meta, size, dateFormat.format(Date(file.lastModified()))
-                        ),
-                        inUse = selectedName == file.name
+                        file = null,
+                        title = getString(R.string.font_settings_default),
+                        meta = getString(R.string.font_settings_default_desc),
+                        inUse = selectedName == null
                     )
                 )
+                for (file in fonts) {
+                    val size = Formatter.formatShortFileSize(this@FontSettingsActivity, file.length())
+                    add(
+                        FontEntry(
+                            file = file,
+                            title = file.name,
+                            meta = getString(
+                                R.string.font_file_meta, size, dateFormat.format(Date(file.lastModified()))
+                            ),
+                            inUse = selectedName == file.name
+                        )
+                    )
+                }
             }
+            adapter.update(entries)
+            headerView.findViewById<TextView>(R.id.font_current_summary).text = getString(
+                R.string.font_settings_summary,
+                selectedName ?: getString(R.string.font_settings_default),
+                library.absolutePath
+            )
+            headerView.findViewById<View>(R.id.font_empty_view).visibility =
+                if (fonts.isEmpty()) View.VISIBLE else View.GONE
+            setActionsEnabled(!importInProgress)
         }
-        adapter.update(entries)
-        headerView.findViewById<TextView>(R.id.font_current_summary).text = getString(
-            R.string.font_settings_summary,
-            selectedName ?: getString(R.string.font_settings_default),
-            library.absolutePath
-        )
-        headerView.findViewById<View>(R.id.font_empty_view).visibility =
-            if (fonts.isEmpty()) View.VISIBLE else View.GONE
-        setActionsEnabled(!importInProgress)
     }
 
     private fun applyFont(file: File?) {
@@ -216,9 +268,10 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
     }
 
     private fun isCurrentGameRunning(): Boolean {
-        if (!isGameProcessRunning(this)) return false
+        val state = GameCatalog.getRunningGameState(this)
+        if (!state.running) return false
         val key = gameKey ?: return true
-        val runningRoot = GameCatalog.getRunningGameRoot(this) ?: return true
+        val runningRoot = state.root ?: return true
         return File(runningRoot).name.equals(key, ignoreCase = true)
     }
 
@@ -326,19 +379,30 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
     }
 
     private fun deleteFont(file: File) {
-        val wasSelected = GameFontSettings.getSelectedFontName(this, gameKey) == file.name
-        if (!GameFontSettings.deleteFont(this, file)) {
-            Toast.makeText(this, R.string.font_delete_failed, Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (wasSelected) {
-            GameFontSettings.setSelectedFont(this, gameKey, null)
-            Toast.makeText(this, R.string.font_delete_in_use, Toast.LENGTH_SHORT).show()
-            if (isCurrentGameRunning()) {
-                Toast.makeText(this, R.string.font_settings_restart_hint, Toast.LENGTH_LONG).show()
+        val currentGameKey = gameKey
+        val appCtx = applicationContext
+        setActionsEnabled(false)
+        scope.launch {
+            val (deleted, wasSelected) = withContext(Dispatchers.IO) {
+                val selectedBefore = GameFontSettings.getSelectedFontName(appCtx, currentGameKey) == file.name
+                val ok = GameFontSettings.deleteFont(appCtx, file)
+                ok to selectedBefore
             }
+            if (isFinishing || isDestroyed) return@launch
+            if (!deleted) {
+                setActionsEnabled(!importInProgress)
+                Toast.makeText(this@FontSettingsActivity, R.string.font_delete_failed, Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            if (wasSelected) {
+                GameFontSettings.setSelectedFont(this@FontSettingsActivity, currentGameKey, null)
+                Toast.makeText(this@FontSettingsActivity, R.string.font_delete_in_use, Toast.LENGTH_SHORT).show()
+                if (isCurrentGameRunning()) {
+                    Toast.makeText(this@FontSettingsActivity, R.string.font_settings_restart_hint, Toast.LENGTH_LONG).show()
+                }
+            }
+            refreshList()
         }
-        refreshList()
     }
 
     private fun setActionsEnabled(enabled: Boolean) {

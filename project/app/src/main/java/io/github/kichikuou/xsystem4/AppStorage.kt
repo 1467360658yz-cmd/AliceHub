@@ -263,6 +263,81 @@ object AppStorage {
         else resolved.resolve(suffix.subpath(1, suffix.nameCount)).toString()
     }
 
+    private data class CleanPreparationCache(
+        val rootPath: String,
+        val layout: String,
+        val privateSavesMtime: Long,
+        val privateBackupsMtime: Long,
+        val privateSavesCount: Int,
+        val privateBackupsCount: Int,
+        val hasRetainedConflicts: Boolean
+    )
+
+    @Volatile
+    private var cleanPreparationCache: CleanPreparationCache? = null
+
+    fun invalidateStoragePreparationCache() {
+        cleanPreparationCache = null
+    }
+
+    /**
+     * Cheap in-memory prefs check (no filesystem walks/hashing) indicating whether the current
+     * public storage root has already been prepared at least once.
+     */
+    internal fun isPublicRootPreparedInPrefs(context: Context, root: File): Boolean {
+        val paths = context.getSharedPreferences(PATH_PREFS, Context.MODE_PRIVATE)
+        val preparedRoot = paths.getString(MIGRATION_ROOT_KEY, null) ?: paths.getString("completed_root", null)
+        return preparedRoot == root.absolutePath &&
+            paths.getString(MIGRATION_STAGING_KEY, null) == paths.getString(MIGRATION_ATTEMPTED_STAGING_KEY, null)
+    }
+
+    /**
+     * Background-safe check for [LauncherActivity.onResume]: caches clean status per storage root
+     * and private directory state so repeated resumes avoid redundant recursive hashing.
+     */
+    internal fun checkPublicStoragePreparationCached(context: Context): Boolean {
+        val root = publicRoot(context) ?: run {
+            cleanPreparationCache = null
+            return false
+        }
+        val savesDir = File(context.filesDir, SAVES)
+        val backupsDir = File(context.filesDir, SAVE_BACKUPS)
+        val savesMtime = if (savesDir.isDirectory) savesDir.lastModified() else -1L
+        val backupsMtime = if (backupsDir.isDirectory) backupsDir.lastModified() else -1L
+        val savesCount = if (savesDir.isDirectory) savesDir.list()?.size ?: -1 else 0
+        val backupsCount = if (backupsDir.isDirectory) backupsDir.list()?.size ?: -1 else 0
+        val layout = publicLayout(root)
+        val cached = cleanPreparationCache
+        if (cached != null &&
+            !cached.hasRetainedConflicts &&
+            cached.rootPath == root.absolutePath &&
+            cached.layout == layout &&
+            cached.privateSavesMtime == savesMtime &&
+            cached.privateBackupsMtime == backupsMtime &&
+            cached.privateSavesCount == savesCount &&
+            cached.privateBackupsCount == backupsCount
+        ) {
+            return false
+        }
+        val needed = needsPublicStoragePreparation(context, retry = false)
+        if (!needed) {
+            val paths = context.getSharedPreferences(PATH_PREFS, Context.MODE_PRIVATE)
+            val hasRetained = paths.getStringSet(MIGRATION_RETAINED_KEY, emptySet()).orEmpty().isNotEmpty()
+            cleanPreparationCache = CleanPreparationCache(
+                rootPath = root.absolutePath,
+                layout = layout,
+                privateSavesMtime = savesMtime,
+                privateBackupsMtime = backupsMtime,
+                privateSavesCount = savesCount,
+                privateBackupsCount = backupsCount,
+                hasRetainedConflicts = hasRetained
+            )
+        } else {
+            cleanPreparationCache = null
+        }
+        return needed
+    }
+
     @JvmOverloads
     fun needsPublicStoragePreparation(context: Context, retry: Boolean = false): Boolean {
         val root = publicRoot(context) ?: return false
@@ -360,6 +435,7 @@ object AppStorage {
 
     @Synchronized
     fun preparePublicStorage(context: Context, retry: Boolean, onProgress: (MigrationProgress) -> Unit): Boolean {
+        invalidateStoragePreparationCache()
         val shared = publicRoot(context) ?: return true
         val games = File(shared, GAMES)
         val backup = File(shared, SAVE_BACKUPS)

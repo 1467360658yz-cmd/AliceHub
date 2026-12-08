@@ -174,35 +174,45 @@ object Rance10InstanceManager {
                 }
             }
         }
-        for (f in sourceDir.walkTopDown()) {
-            if (f.isFile && f.name.endsWith(".vanilla.bak")) {
-                val relBak = f.relativeTo(sourceDir).path.replace('\\', '/')
-                val origRel = relBak.removeSuffix(".vanilla.bak")
-                bakTargetPathsLower.add(origRel.lowercase(Locale.ROOT))
-            }
-        }
 
-        val entries = ArrayList<CopyEntry>()
-        val survivingRelLower = HashSet<String>()
+        // Single walkTopDown pass: collect backups, candidate normal files, and top-level files.
+        val bakEntries = ArrayList<CopyEntry>()
+        val normalFiles = ArrayList<Triple<File, String, String>>() // (file, rel, relLower)
+        val topFiles = ArrayList<File>()
+        val metaLower = InstalledModInfo.META_FILE_NAME.lowercase(Locale.ROOT)
+        val nonVanillaLower = Item.NON_VANILLA_BASELINE_MARKER.lowercase(Locale.ROOT)
+
         for (f in sourceDir.walkTopDown()) {
             if (!f.isFile) continue
+            if (f.parentFile == sourceDir) {
+                topFiles.add(f)
+            }
             if (isTransientFile(f.name)) continue
             val rel = f.relativeTo(sourceDir).path.replace('\\', '/')
             val relLower = rel.lowercase(Locale.ROOT)
 
-            if (relLower == InstalledModInfo.META_FILE_NAME.lowercase(Locale.ROOT) ||
+            if (relLower == metaLower ||
                 relLower == ".mod_installed_files.txt" ||
-                relLower == Item.NON_VANILLA_BASELINE_MARKER.lowercase(Locale.ROOT)
+                relLower == nonVanillaLower
             ) {
                 continue
             }
             if (f.name.endsWith(".vanilla.bak")) {
                 val targetRel = rel.removeSuffix(".vanilla.bak")
-                val sz = f.length().coerceAtLeast(0L)
-                entries.add(CopyEntry(f, targetRel, sz))
-                survivingRelLower.add(targetRel.lowercase(Locale.ROOT))
-                continue
+                bakTargetPathsLower.add(targetRel.lowercase(Locale.ROOT))
+                bakEntries.add(CopyEntry(f, targetRel, f.length().coerceAtLeast(0L)))
+            } else {
+                normalFiles.add(Triple(f, rel, relLower))
             }
+        }
+
+        val entries = ArrayList<CopyEntry>(bakEntries.size + normalFiles.size)
+        val survivingRelLower = HashSet<String>((bakEntries.size + normalFiles.size) * 2)
+        for (bak in bakEntries) {
+            entries.add(bak)
+            survivingRelLower.add(bak.targetRelPath.lowercase(Locale.ROOT))
+        }
+        for ((f, rel, relLower) in normalFiles) {
             if (bakTargetPathsLower.contains(relLower)) {
                 // Replaced by MOD; its sibling .vanilla.bak will be copied into this path instead.
                 continue
@@ -219,7 +229,6 @@ object Rance10InstanceManager {
                 // Un-journaled MOD-only file would survive restoration; clean vanilla clone is unsafe.
                 return null
             }
-
             val sz = f.length().coerceAtLeast(0L)
             entries.add(CopyEntry(f, rel, sz))
             survivingRelLower.add(relLower)
@@ -227,7 +236,6 @@ object Rance10InstanceManager {
 
         // If a backed-up INI switches CodeName back to a different vanilla script, ensure the
         // MOD's alternate script did not survive un-journaled in the clean copy.
-        val topFiles = sourceDir.listFiles()?.filter { it.isFile }.orEmpty()
         val survivingRepairedLower = survivingRelLower.mapTo(HashSet()) {
             ArchiveExtractor.repairSjisAsGbkMojibake(it).lowercase(Locale.ROOT)
         }
@@ -248,6 +256,39 @@ object Rance10InstanceManager {
             }
         }
         return entries
+    }
+
+    data class ClonePreview(
+        val canRestoreCleanVanilla: Boolean,
+        val totalBytes: Long
+    )
+
+    /**
+     * Computes both clean-vanilla clone capability and estimated copy size in a single pass
+     * for background preview rendering (avoids running collectCleanVanillaEntries twice).
+     */
+    fun computeClonePreview(sourceDir: File, hasMod: Boolean, wantCleanVanilla: Boolean): ClonePreview {
+        if (!sourceDir.isDirectory) {
+            return ClonePreview(canRestoreCleanVanilla = false, totalBytes = 0L)
+        }
+        if (hasMod) {
+            val cleanEntries = collectCleanVanillaEntries(sourceDir)
+            val canRestore = cleanEntries != null
+            if (canRestore && wantCleanVanilla) {
+                return ClonePreview(
+                    canRestoreCleanVanilla = true,
+                    totalBytes = cleanEntries!!.sumOf { it.sizeBytes }
+                )
+            }
+            return ClonePreview(
+                canRestoreCleanVanilla = canRestore,
+                totalBytes = planCopy(sourceDir, cleanVanilla = false).totalBytes
+            )
+        }
+        return ClonePreview(
+            canRestoreCleanVanilla = false,
+            totalBytes = planCopy(sourceDir, cleanVanilla = false).totalBytes
+        )
     }
 
     /**

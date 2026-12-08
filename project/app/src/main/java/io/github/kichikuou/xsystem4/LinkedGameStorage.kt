@@ -176,6 +176,10 @@ object LinkedGameStorage {
         return out
     }
 
+    private val linkedStateGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
+    internal fun stateGeneration(): Long = linkedStateGeneration.get()
+
     private fun writeEntriesLocked(context: Context, entries: List<LinkedPathEntry>) {
         val arr = JSONArray()
         for (e in entries) {
@@ -187,6 +191,7 @@ object LinkedGameStorage {
             )
         }
         prefs(context).edit().putString(KEY_ENTRIES, arr.toString()).apply()
+        linkedStateGeneration.incrementAndGet()
     }
 
     @JvmStatic
@@ -215,6 +220,7 @@ object LinkedGameStorage {
             arr.put(p)
         }
         prefs(context).edit().putString(KEY_EXCLUDED, arr.toString()).apply()
+        linkedStateGeneration.incrementAndGet()
     }
 
     private fun readSaveDirMapLocked(context: Context): LinkedHashMap<String, String> {
@@ -242,6 +248,7 @@ object LinkedGameStorage {
             obj.put(k, v)
         }
         prefs(context).edit().putString(KEY_SAVE_DIR_MAP, obj.toString()).apply()
+        linkedStateGeneration.incrementAndGet()
     }
 
     /**
@@ -292,6 +299,7 @@ object LinkedGameStorage {
     fun clearAllForTest(context: Context) {
         synchronized(prefsLock) {
             prefs(context).edit().clear().apply()
+            linkedStateGeneration.incrementAndGet()
         }
     }
 
@@ -398,6 +406,11 @@ object LinkedGameStorage {
         changed
     }
 
+    internal data class ResolvedLinkedGameDir(
+        val dir: File,
+        val prelistedChildren: Array<File>?
+    )
+
     /**
      * Resolves all currently mounted and readable linked game directories, deduplicated by
      * canonical path and excluding any directories already inside AliceHub's managed roots.
@@ -407,7 +420,16 @@ object LinkedGameStorage {
     fun resolveLinkedGameDirs(
         context: Context,
         managedRoots: List<File> = AppStorage.gameScanRoots(context)
-    ): List<File> {
+    ): List<File> = resolveLinkedGameDirsWithChildren(context, managedRoots).map { it.dir }
+
+    /**
+     * Same as [resolveLinkedGameDirs], but retains the already-listed directory entries so
+     * callers (such as [GameList]) avoid a redundant second [File.listFiles] pass on FUSE/TF cards.
+     */
+    internal fun resolveLinkedGameDirsWithChildren(
+        context: Context,
+        managedRoots: List<File> = AppStorage.gameScanRoots(context)
+    ): List<ResolvedLinkedGameDir> {
         val entries: List<LinkedPathEntry>
         val excluded: Set<String>
         synchronized(prefsLock) {
@@ -416,7 +438,7 @@ object LinkedGameStorage {
         }
         if (entries.isEmpty()) return emptyList()
 
-        val result = ArrayList<File>()
+        val result = ArrayList<ResolvedLinkedGameDir>()
         val seen = HashSet<String>()
         val managedRootNorms = managedRoots.mapNotNull { normalizePath(it).takeIf { p -> p.isNotEmpty() } }
         fun isManagedNorm(normPath: String): Boolean = managedRootNorms.any { rootPath ->
@@ -427,11 +449,13 @@ object LinkedGameStorage {
             if (!dir.isDirectory) continue
             when (entry.type) {
                 LinkedEntryType.GAME -> {
-                    if (dir.listFiles() == null) continue
+                    val dirChildren = dir.listFiles() ?: continue
                     val norm = normalizePath(dir)
                     if (norm in seen || isManagedNorm(norm)) continue
                     seen.add(norm)
-                    result.add(File(norm))
+                    val canonicalDir = File(norm)
+                    val reusableChildren = if (canonicalDir.path == dir.path) dirChildren else null
+                    result.add(ResolvedLinkedGameDir(canonicalDir, reusableChildren))
                 }
                 LinkedEntryType.LIBRARY -> {
                     val children = dir.listFiles() ?: continue
@@ -444,7 +468,7 @@ object LinkedGameStorage {
                         val childEntries = canonicalChild.listFiles() ?: continue
                         if (!isDetectedGameDirFromChildren(canonicalChild, childEntries)) continue
                         seen.add(norm)
-                        result.add(canonicalChild)
+                        result.add(ResolvedLinkedGameDir(canonicalChild, childEntries))
                     }
                 }
             }

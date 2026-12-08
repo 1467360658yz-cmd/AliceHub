@@ -69,7 +69,14 @@ private class SaveFileAdapter(
     private var entries: List<SaveFileEntry>
 ) : BaseAdapter() {
 
+    private class ViewHolder(
+        val title: TextView,
+        val chip1: TextView?,
+        val meta: TextView
+    )
+
     var accentColor: Int? = null
+    private val inflater: LayoutInflater = LayoutInflater.from(activity)
     private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
 
     fun update(newEntries: List<SaveFileEntry>) {
@@ -82,11 +89,23 @@ private class SaveFileAdapter(
     override fun getItemId(position: Int): Long = position.toLong()
 
     override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-        val view = convertView ?: LayoutInflater.from(activity)
-            .inflate(R.layout.list_item_entry, parent, false)
+        val view: View
+        val holder: ViewHolder
+        if (convertView != null && convertView.tag is ViewHolder) {
+            view = convertView
+            holder = view.tag as ViewHolder
+        } else {
+            view = inflater.inflate(R.layout.list_item_entry, parent, false)
+            holder = ViewHolder(
+                title = view.findViewById(R.id.title),
+                chip1 = view.findViewById(R.id.chip1),
+                meta = view.findViewById(R.id.meta)
+            )
+            view.tag = holder
+        }
         val entry = entries[position]
 
-        view.findViewById<TextView>(R.id.title).text = entry.relativePath
+        holder.title.text = entry.relativePath
         val tagToneValue = tagTone(entry.file.name)
         UiKit.bindChips(
             view,
@@ -98,10 +117,10 @@ private class SaveFileAdapter(
         )
         val customAccent = accentColor
         if (entry.tag.isNotEmpty() && tagToneValue == UiKit.Tone.PRIMARY && customAccent != null) {
-            view.findViewById<TextView>(R.id.chip1)?.let { UiKit.styleAccentChip(it, customAccent) }
+            holder.chip1?.let { UiKit.styleAccentChip(it, customAccent) }
         }
         val dateStr = dateFormat.format(Date(entry.lastModified))
-        view.findViewById<TextView>(R.id.meta).text = "${formatFileSize(entry.sizeBytes)} · $dateStr"
+        holder.meta.text = "${formatFileSize(entry.sizeBytes)} · $dateStr"
         return view
     }
 
@@ -906,6 +925,43 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                     requireSafeExportDestination(appCtx, treeUri, tree = true)
                     val ainPath = if (asPc) resolveAinFileForTarget(appCtx, target)?.absolutePath else null
                     val pcFolderName = if (asPc) saveImportPathsForTarget(appCtx, target).pcSaveFolderName else null
+                    // Cache existing SAF document children per target directory so export is O(N)
+                    // instead of O(N^2) ContentResolver queries.
+                    class DirIndex(
+                        val files: HashMap<String, String>,
+                        val dirs: HashMap<String, String>
+                    )
+                    val dirIndexCache = HashMap<String, DirIndex>()
+                    fun getDirIndex(docId: String): DirIndex {
+                        return dirIndexCache.getOrPut(docId) {
+                            val files = HashMap<String, String>()
+                            val dirs = HashMap<String, String>()
+                            for (node in listDocumentChildrenFor(appCtx, treeUri, docId)) {
+                                if (node.isDirectory) {
+                                    dirs.putIfAbsent(node.name, node.documentId)
+                                } else {
+                                    files.putIfAbsent(node.name, node.documentId)
+                                }
+                            }
+                            DirIndex(files, dirs)
+                        }
+                    }
+                    fun getOrCreateCachedSubdir(parentDocId: String, dirName: String): String {
+                        val idx = getDirIndex(parentDocId)
+                        idx.dirs[dirName]?.let { return it }
+                        val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+                        val createdUri = DocumentsContract.createDocument(
+                            appCtx.contentResolver,
+                            parentUri,
+                            DocumentsContract.Document.MIME_TYPE_DIR,
+                            dirName
+                        ) ?: throw IOException("Failed to create folder: $dirName")
+                        val createdId = DocumentsContract.getDocumentId(createdUri)
+                        idx.dirs[dirName] = createdId
+                        dirIndexCache[createdId] = DirIndex(HashMap(), HashMap())
+                        return createdId
+                    }
+
                     val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
                     val baseDocId = if (asPc && pcFolderName != null) {
                         val pickedName = runCatching {
@@ -921,7 +977,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                                 appCtx,
                                 DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
                             )
-                            getOrCreateSubdirStatic(appCtx, treeUri, rootDocId, pcFolderName)
+                            getOrCreateCachedSubdir(rootDocId, pcFolderName)
                         }
                     } else {
                         rootDocId
@@ -942,13 +998,13 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                             var parentDocId = baseDocId
                             for (i in 0 until parts.size - 1) {
                                 requireSafeExportDestination(appCtx, DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId))
-                                parentDocId = getOrCreateSubdirStatic(appCtx, treeUri, parentDocId, parts[i])
+                                parentDocId = getOrCreateCachedSubdir(parentDocId, parts[i])
                             }
                             val fileName = parts.last()
-                            val existing = listDocumentChildrenFor(appCtx, treeUri, parentDocId)
-                                .firstOrNull { !it.isDirectory && it.name == fileName }
-                            if (existing != null) {
-                                val existingUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.documentId)
+                            val parentIndex = getDirIndex(parentDocId)
+                            val existingDocId = parentIndex.files.remove(fileName)
+                            if (existingDocId != null) {
+                                val existingUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, existingDocId)
                                 requireSafeExportDestination(appCtx, existingUri)
                                 try {
                                     DocumentsContract.deleteDocument(appCtx.contentResolver, existingUri)
@@ -963,6 +1019,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                                 "application/octet-stream",
                                 fileName
                             ) ?: throw IOException("Failed to create file: $fileName")
+                            val newDocId = runCatching { DocumentsContract.getDocumentId(newDocUri) }.getOrNull()
                             val sourceFile = staged?.first ?: entry.file
                             if (asPc && GameModifierBridge.hasXSystem4OnlyState(sourceFile)) {
                                 xsystem4OnlyFiles.add(entry.relativePath)
@@ -973,6 +1030,9 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                                         input.copyTo(out)
                                     }
                                 } ?: throw IOException("Failed to write file: $fileName")
+                                if (newDocId != null) {
+                                    parentIndex.files[fileName] = newDocId
+                                }
                             } catch (e: Exception) {
                                 runCatching { DocumentsContract.deleteDocument(appCtx.contentResolver, newDocUri) }
                                 throw e
@@ -985,9 +1045,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                             staged?.first?.delete()
                         }
                     }
-                    if (!asPc && exported > 0 && listDocumentChildrenFor(appCtx, treeUri, rootDocId).none {
-                            !it.isDirectory && it.name == SAVE_FOLDER_LAYOUT_MARKER
-                        }) {
+                    if (!asPc && exported > 0 && !getDirIndex(rootDocId).files.containsKey(SAVE_FOLDER_LAYOUT_MARKER)) {
                         val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
                         DocumentsContract.createDocument(
                             appCtx.contentResolver, rootUri, "application/octet-stream", SAVE_FOLDER_LAYOUT_MARKER
@@ -1120,7 +1178,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
         }
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val loader = SaveScreenLoader(scope)
     private var firstResume = true
     private var restoredTargetDir: String? = null
@@ -1279,13 +1337,20 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                     filesDir.listFiles()?.filter { it.name.startsWith(SAVE_IMPORT_TMP_PREFIX) }
                         ?.forEach { it.deleteRecursively() }
                 }
-                val discovery = if (target == null) {
-                    discoverSaveTargets(
-                        this, scopedGameId, preferredDir ?: intent.getStringExtra(EXTRA_DIR_NAME),
+                val effectivePreferred = preferredDir ?: intent.getStringExtra(EXTRA_DIR_NAME)
+                val directTarget = if (target == null && !showPicker) {
+                    resolveDirectSaveTarget(
+                        this, scopedGameId, effectivePreferred,
                         resolveInstallAlias = preferredDir == null
                     )
                 } else null
-                val selected = target ?: checkNotNull(discovery).selected
+                val discovery = if (target == null && directTarget == null) {
+                    discoverSaveTargets(
+                        this, scopedGameId, effectivePreferred,
+                        resolveInstallAlias = preferredDir == null
+                    )
+                } else null
+                val selected = target ?: directTarget ?: checkNotNull(discovery).selected
                 val entries = readSaveFiles(selected)
                 val accent = UiKit.resolveGameAccentColor(
                     this, scopedGameId, selected.externalGameDir, selected.dirName, selected.saveDir
@@ -1805,29 +1870,41 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
 
     private fun performDuplicateFileCopy(entry: SaveFileEntry, dst: File, newName: String) {
         ensureGameNotRunning(this) {
-            try {
-                val parent = dst.parentFile ?: throw IOException("Invalid target directory")
-                val tmp = File(parent, ".dup_${System.nanoTime()}.tmp")
-                try {
-                    entry.file.copyTo(tmp, overwrite = true)
-                    if (!tmp.renameTo(dst)) {
-                        tmp.copyTo(dst, overwrite = true)
-                        tmp.delete()
+            setSaveActionsEnabled(false)
+            scope.launch {
+                val error = try {
+                    withContext(Dispatchers.IO) {
+                        val parent = dst.parentFile ?: throw IOException("Invalid target directory")
+                        val tmp = File(parent, ".dup_${System.nanoTime()}.tmp")
+                        try {
+                            entry.file.copyTo(tmp, overwrite = true)
+                            if (!tmp.renameTo(dst)) {
+                                tmp.copyTo(dst, overwrite = true)
+                                tmp.delete()
+                            }
+                        } finally {
+                            tmp.delete()
+                        }
                     }
-                } finally {
-                    tmp.delete()
+                    null
+                } catch (e: Exception) {
+                    e
                 }
-                refreshFileList()
-                Toast.makeText(
-                    this,
-                    getString(R.string.save_backup_created_toast, newName),
-                    Toast.LENGTH_SHORT
-                ).show()
-            } catch (e: Exception) {
-                showMessageDialog(
-                    getString(R.string.error),
-                    e.localizedMessage ?: getString(R.string.error)
-                )
+                if (isFinishing || isDestroyed) return@launch
+                if (error == null) {
+                    refreshFileList()
+                    Toast.makeText(
+                        this@SaveManagerActivity,
+                        getString(R.string.save_backup_created_toast, newName),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    setSaveActionsEnabled(true)
+                    showMessageDialog(
+                        getString(R.string.error),
+                        error.localizedMessage ?: getString(R.string.error)
+                    )
+                }
             }
         }
     }

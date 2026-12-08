@@ -200,11 +200,13 @@ public class LauncherCategoryFilterTest {
             // Search combines with the active engine category filter.
             EditText searchInput = launcher.findViewById(R.id.search_input);
             searchInput.setText("rance10");
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(150, java.util.concurrent.TimeUnit.MILLISECONDS);
             assertEquals(0, adapter.getCount());
             assertEquals(View.VISIBLE, emptyView.getVisibility());
             assertEquals(launcher.getString(R.string.search_empty), emptyView.getText().toString());
 
             searchInput.setText("rance41");
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(150, java.util.concurrent.TimeUnit.MILLISECONDS);
             assertEquals(1, adapter.getCount());
             assertEquals(GameCatalog.ID_RANCE41,
                     ((GameSelectEntry) adapter.getItem(0)).getDescriptor().getId());

@@ -75,6 +75,8 @@ class SettingsActivity : ThemedActivity() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var cacheScanJob: kotlinx.coroutines.Job? = null
+    private var skipInitialResumeRefresh: Boolean = false
     private var clearingCache: Boolean = false
     private var pendingLinkAfterStoragePermission: Boolean = false
     private val trackedDialogs = mutableListOf<Dialog>()
@@ -225,7 +227,7 @@ class SettingsActivity : ThemedActivity() {
             showDiscordDialog()
         }
         btnErrorLog.setOnClickListener {
-            ErrorReportKit.showLatestErrorLog(this)?.let { trackDialog(it) }
+            ErrorReportKit.showLatestErrorLogAsync(this) { trackDialog(it) }
         }
         btnLicenses.setOnClickListener {
             startActivity(Intent(this, LicensesMenuActivity::class.java))
@@ -235,6 +237,7 @@ class SettingsActivity : ThemedActivity() {
         }
 
         refreshSettingsUi()
+        skipInitialResumeRefresh = true
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -244,7 +247,11 @@ class SettingsActivity : ThemedActivity() {
 
     override fun onResume() {
         super.onResume()
-        refreshSettingsUi()
+        if (skipInitialResumeRefresh) {
+            skipInitialResumeRefresh = false
+        } else {
+            refreshSettingsUi()
+        }
         if (!SharedStorageMigration.attach(this, ::refreshStorageLabel)) {
             SharedStorageMigration.showPendingFailureNotice(this)
         }
@@ -507,10 +514,12 @@ class SettingsActivity : ThemedActivity() {
 
     private fun refreshCacheSizeAsync() {
         val appCtx = applicationContext
-        scope.launch {
+        cacheScanJob?.cancel()
+        cacheScanJob = scope.launch {
             val scan = withContext(Dispatchers.IO) {
                 scanCacheTargets(appCtx)
             }
+            if (isFinishing || isDestroyed) return@launch
             findViewById<TextView>(R.id.value_settings_clear_cache)?.text = formatCacheSize(scan.totalBytes)
         }
     }
@@ -664,8 +673,8 @@ class SettingsActivity : ThemedActivity() {
     private fun collectCacheRootChildren(
         cacheRoot: File?,
         nowMs: Long,
-        routineOut: MutableSet<File>,
-        resumableOut: MutableSet<File>
+        routineOut: LinkedHashMap<File, Long>,
+        resumableOut: LinkedHashMap<File, Long>
     ) {
         val children = cacheRoot?.listFiles() ?: return
         for (child in children) {
@@ -674,25 +683,32 @@ class SettingsActivity : ThemedActivity() {
                 for (rep in reports) {
                     val modified = rep.lastModified()
                     if (modified <= 0L || nowMs - modified >= RECENT_SHARED_REPORT_PROTECT_MS) {
-                        routineOut.add(rep)
+                        if (!routineOut.containsKey(rep)) {
+                            routineOut[rep] = computeFileTreeBytes(rep)
+                        }
                     }
                 }
             } else if (child.isDirectory && child.name == UncensoredPatchManager.CACHE_DIR_NAME) {
-                if (computeFileTreeBytes(child) > 0L) {
-                    resumableOut.add(child)
-                } else {
-                    routineOut.add(child)
+                if (!resumableOut.containsKey(child) && !routineOut.containsKey(child)) {
+                    val bytes = computeFileTreeBytes(child)
+                    if (bytes > 0L) {
+                        resumableOut[child] = bytes
+                    } else {
+                        routineOut[child] = 0L
+                    }
                 }
             } else {
-                routineOut.add(child)
+                if (!routineOut.containsKey(child)) {
+                    routineOut[child] = computeFileTreeBytes(child)
+                }
             }
         }
     }
 
     private fun scanCacheTargets(context: Context): CacheScanResult {
         val nowMs = System.currentTimeMillis()
-        val routine = LinkedHashSet<File>()
-        val resumable = LinkedHashSet<File>()
+        val routine = LinkedHashMap<File, Long>()
+        val resumable = LinkedHashMap<File, Long>()
 
         collectCacheRootChildren(context.cacheDir, nowMs, routine, resumable)
         context.externalCacheDirs?.filterNotNull()?.forEach { dir ->
@@ -701,7 +717,11 @@ class SettingsActivity : ThemedActivity() {
         context.filesDir.listFiles()?.filter { f ->
             f.name.startsWith(SAVE_IMPORT_TMP_PREFIX) &&
                 (f.lastModified() <= 0L || nowMs - f.lastModified() >= 600_000L)
-        }?.forEach { routine.add(it) }
+        }?.forEach { f ->
+            if (!routine.containsKey(f)) {
+                routine[f] = computeFileTreeBytes(f)
+            }
+        }
 
         for (root in AppStorage.gameRoots(context)) {
             val children = root.listFiles() ?: continue
@@ -711,10 +731,13 @@ class SettingsActivity : ThemedActivity() {
                     n == ".online_mod_cache" ||
                     n == UncensoredPatchManager.CACHE_DIR_NAME
                 if (isResumableDir) {
-                    if (computeFileTreeBytes(f) > 0L) {
-                        resumable.add(f)
-                    } else {
-                        routine.add(f)
+                    if (!resumable.containsKey(f) && !routine.containsKey(f)) {
+                        val bytes = computeFileTreeBytes(f)
+                        if (bytes > 0L) {
+                            resumable[f] = bytes
+                        } else {
+                            routine[f] = 0L
+                        }
                     }
                     continue
                 }
@@ -725,24 +748,24 @@ class SettingsActivity : ThemedActivity() {
                     n.startsWith(".import-") ||
                     n.startsWith(".mod-import-") ||
                     (f.isFile && n.startsWith(".archive_src_") && n.endsWith(".tmp"))
-                if (isRoutineTemp) {
-                    routine.add(f)
+                if (isRoutineTemp && !routine.containsKey(f)) {
+                    routine[f] = computeFileTreeBytes(f)
                 }
             }
         }
 
         var routineSum = 0L
-        for (target in routine) {
-            routineSum += computeFileTreeBytes(target)
+        for (bytes in routine.values) {
+            routineSum += bytes
         }
         var resumableSum = 0L
-        for (target in resumable) {
-            resumableSum += computeFileTreeBytes(target)
+        for (bytes in resumable.values) {
+            resumableSum += bytes
         }
         return CacheScanResult(
-            routineTargets = routine.toList(),
+            routineTargets = routine.keys.toList(),
             routineBytes = routineSum,
-            resumableTargets = resumable.toList(),
+            resumableTargets = resumable.keys.toList(),
             resumableBytes = resumableSum
         )
     }

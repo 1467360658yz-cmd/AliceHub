@@ -278,6 +278,35 @@ internal object ErrorReportKit {
         return showReportDialog(activity, report)
     }
 
+    /** Scans and parses the latest crash/error log off the UI thread before displaying the dialog. */
+    fun showLatestErrorLogAsync(activity: Activity, onDialogShown: ((Dialog) -> Unit)? = null) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        val appCtx = activity.applicationContext
+        val activityRef = java.lang.ref.WeakReference(activity)
+        crashScanExecutor.execute {
+            val report = try {
+                val latest = findLatestErrorLogFile(appCtx)
+                latest?.let { buildFromLogFile(appCtx, it) }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to load latest error log", t)
+                null
+            }
+            Handler(Looper.getMainLooper()).post {
+                val host = activityRef.get() ?: return@post
+                if (host.isFinishing || host.isDestroyed) return@post
+                if (report == null) {
+                    val lctx = AppSettings.wrapThemeContext(host)
+                    Toast.makeText(lctx, R.string.error_log_empty, Toast.LENGTH_SHORT).show()
+                } else {
+                    val dlg = showReportDialog(host, report)
+                    if (dlg != null) {
+                        onDialogShown?.invoke(dlg)
+                    }
+                }
+            }
+        }
+    }
+
     fun showFromFile(activity: Activity, file: File) {
         if (!file.isFile) return
         val report = buildFromLogFile(activity, file)

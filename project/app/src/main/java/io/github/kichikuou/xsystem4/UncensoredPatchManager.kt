@@ -15,6 +15,7 @@ import java.net.HttpURLConnection
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 data class UncensoredPatchManifest(
     val version: String,
@@ -264,11 +265,32 @@ object UncensoredPatchManager {
         return name.lowercase(Locale.ROOT) in MANAGED_OVERLAY_NAMES
     }
 
+    private val installedStatusCache = ConcurrentHashMap<String, Boolean>()
+
+    fun getCachedInstalled(gameDir: File): Boolean? =
+        installedStatusCache[gameDir.absolutePath]
+
+    fun invalidateInstalledCache(gameDir: File? = null) {
+        if (gameDir == null) {
+            installedStatusCache.clear()
+        } else {
+            installedStatusCache.remove(gameDir.absolutePath)
+        }
+    }
+
     fun detectInstalled(gameDir: File): Boolean {
-        if (!gameDir.isDirectory) return false
-        if (InstalledUncensoredInfo.read(gameDir) != null) return true
-        val files = gameDir.listFiles() ?: return false
-        return files.any { it.isFile && isManagedOverlayFileName(it.name) }
+        if (!gameDir.isDirectory) {
+            installedStatusCache.remove(gameDir.absolutePath)
+            return false
+        }
+        val installed = if (InstalledUncensoredInfo.read(gameDir) != null) {
+            true
+        } else {
+            val files = gameDir.listFiles()
+            files?.any { it.isFile && isManagedOverlayFileName(it.name) } == true
+        }
+        installedStatusCache[gameDir.absolutePath] = installed
+        return installed
     }
 
     @Throws(IOException::class)
@@ -576,6 +598,7 @@ object UncensoredPatchManager {
                             installedAtMs = System.currentTimeMillis()
                         )
                     )
+                    installedStatusCache[gameDir.absolutePath] = true
                     publishState(
                         UncensoredInstallState.Succeeded(dirPath, gameId),
                         expectedGeneration = myGen,
@@ -638,6 +661,7 @@ object UncensoredPatchManager {
         }
         cleanupLegacyGameDirPartFiles(gameDir)
         InstalledUncensoredInfo.delete(gameDir)
+        installedStatusCache.remove(gameDir.absolutePath)
         return ok
     }
 

@@ -425,8 +425,9 @@ public class MonetThemeAndSettingsTest {
 
             // Clean state: clicking Error Log shows an empty-state toast without opening a dialog.
             ShadowDialog.reset();
+            ShadowToast.reset();
             activity.findViewById(R.id.btn_settings_error_log).performClick();
-            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            SaveScreenLoadingTest.await(() -> ShadowToast.getTextOfLatestToast() != null);
             assertEquals(
                     activity.getString(R.string.error_log_empty),
                     ShadowToast.getTextOfLatestToast());
@@ -448,7 +449,7 @@ public class MonetThemeAndSettingsTest {
             assertTrue(newLog.setLastModified(now));
 
             activity.findViewById(R.id.btn_settings_error_log).performClick();
-            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            SaveScreenLoadingTest.await(() -> ShadowDialog.getLatestDialog() != null && ShadowDialog.getLatestDialog().isShowing());
 
             Dialog dialog = ShadowDialog.getLatestDialog();
             assertNotNull(dialog);

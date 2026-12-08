@@ -23,8 +23,11 @@ import android.widget.TextView
 import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
@@ -47,7 +50,14 @@ private class ModSaveSlotAdapter(
     private val backupLabel: String
 ) : BaseAdapter() {
 
+    private class ViewHolder(
+        val title: TextView,
+        val chip1: TextView?,
+        val meta: TextView
+    )
+
     var accentColor: Int? = null
+    private val inflater: LayoutInflater = LayoutInflater.from(activity)
     private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
 
     fun update(newEntries: List<ModSaveSlotEntry>) {
@@ -60,11 +70,23 @@ private class ModSaveSlotAdapter(
     override fun getItemId(position: Int): Long = position.toLong()
 
     override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-        val view = convertView ?: LayoutInflater.from(activity)
-            .inflate(R.layout.list_item_entry, parent, false)
+        val view: View
+        val holder: ViewHolder
+        if (convertView != null && convertView.tag is ViewHolder) {
+            view = convertView
+            holder = view.tag as ViewHolder
+        } else {
+            view = inflater.inflate(R.layout.list_item_entry, parent, false)
+            holder = ViewHolder(
+                title = view.findViewById(R.id.title),
+                chip1 = view.findViewById(R.id.chip1),
+                meta = view.findViewById(R.id.meta)
+            )
+            view.tag = holder
+        }
         val entry = entries[position]
 
-        view.findViewById<TextView>(R.id.title).text = entry.relativePath
+        holder.title.text = entry.relativePath
         val primaryTone = slotTone(entry.slotNum)
         val chips = mutableListOf(UiKit.Chip(entry.tag, primaryTone))
         if (entry.hasBackup) {
@@ -73,11 +95,11 @@ private class ModSaveSlotAdapter(
         UiKit.bindChips(view, chips)
         val customAccent = accentColor
         if (primaryTone == UiKit.Tone.PRIMARY && customAccent != null) {
-            view.findViewById<TextView>(R.id.chip1)?.let { UiKit.styleAccentChip(it, customAccent) }
+            holder.chip1?.let { UiKit.styleAccentChip(it, customAccent) }
         }
         val sizeStr = String.format(Locale.US, "%.1f KB", entry.sizeBytes / 1024.0)
         val dateStr = dateFormat.format(Date(entry.lastModified))
-        view.findViewById<TextView>(R.id.meta).text = "$sizeStr · $dateStr"
+        holder.meta.text = "$sizeStr · $dateStr"
         return view
     }
 
@@ -97,6 +119,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
     companion object {
         const val EXTRA_DIR_NAME = "EXTRA_DIR_NAME"
         const val EXTRA_GAME_ID = "EXTRA_GAME_ID"
+        private val LOCAL_SAVE_REGEX = Regex("localsave(\\d+)\\.asd", RegexOption.IGNORE_CASE)
 
         private val HIGH_RISK_GLOBAL_SAVE_KEYS = setOf(
             "setAllCharRank",
@@ -116,8 +139,9 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
             }
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val loader = SaveScreenLoader(scope)
+    private var modalInspectJob: Job? = null
     private var firstResume = true
     private var scopedGameId: String? = null
     private var currentAccentColor: Int? = null
@@ -125,6 +149,11 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
     private lateinit var adapter: ModSaveSlotAdapter
     private var updatingSwitches = false
     private val trackedDialogs = mutableListOf<android.app.Dialog>()
+
+    private fun isTargetStillActive(target: SaveTarget): Boolean =
+        ::currentTarget.isInitialized &&
+            currentTarget.saveDir == target.saveDir &&
+            currentTarget.dirName == target.dirName
 
     private fun trackDialog(dlg: android.app.Dialog) {
         trackedDialogs.removeAll { !it.isShowing }
@@ -796,19 +825,28 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         preferredDir: String? = if (::currentTarget.isInitialized) currentTarget.dirName else null,
         showPicker: Boolean = false
     ) {
+        modalInspectJob?.cancel()
+        modalInspectJob = null
         val summary = findViewById<TextView>(R.id.mod_target_summary)
         val initial = !::currentTarget.isInitialized
         if (initial) summary.setText(R.string.loading_game)
         setModifierActionsEnabled(false)
         loader.load(
             read = {
-                val discovery = if (target == null) {
-                    discoverSaveTargets(
-                        this, scopedGameId, preferredDir ?: intent.getStringExtra(EXTRA_DIR_NAME),
+                val effectivePreferred = preferredDir ?: intent.getStringExtra(EXTRA_DIR_NAME)
+                val directTarget = if (target == null && !showPicker) {
+                    resolveDirectSaveTarget(
+                        this, scopedGameId, effectivePreferred,
                         resolveInstallAlias = preferredDir == null
                     )
                 } else null
-                val selected = target ?: checkNotNull(discovery).selected
+                val discovery = if (target == null && directTarget == null) {
+                    discoverSaveTargets(
+                        this, scopedGameId, effectivePreferred,
+                        resolveInstallAlias = preferredDir == null
+                    )
+                } else null
+                val selected = target ?: directTarget ?: checkNotNull(discovery).selected
                 selected.saveDir.mkdirs()
                 val slots = if (isCurrentTargetRance10(selected)) readSlots(selected.saveDir) else null
                 val key = currentUiScaleGameKey(selected)
@@ -858,11 +896,10 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
     }
 
     private fun readSlots(saveDir: File): List<ModSaveSlotEntry> {
-        val regex = Regex("localsave(\\d+)\\.asd", RegexOption.IGNORE_CASE)
         val slots = mutableListOf<ModSaveSlotEntry>()
         saveDir.walkTopDown().forEach { f ->
             if (f.isFile) {
-                val m = regex.matchEntire(f.name)
+                val m = LOCAL_SAVE_REGEX.matchEntire(f.name)
                 if (m != null) {
                     val num = m.groupValues[1].toIntOrNull() ?: 0
                     val rel = f.relativeTo(saveDir).path.replace('\\', '/')
@@ -946,7 +983,8 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
     // =========================================================================
     private fun showFullUnlockDialog() {
         if (!isCurrentTargetRance10()) return
-        val saveDir = currentTarget.saveDir
+        val target = currentTarget
+        val saveDir = target.saveDir
         val hasBak = GameModifierBridge.hasFullUnlockBackup(saveDir)
         val options = mutableListOf(
             tr("写入全解锁存档", "全解放セーブを適用", "Install Full Unlock Save")
@@ -958,6 +996,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         dialogBuilder()
             .setTitle(tr("全解锁存档", "全解放セーブ", "Full Unlock Save"))
             .setItems(options.toTypedArray()) { _, which ->
+                if (!isTargetStillActive(target)) return@setItems
                 if (which == 0) {
                     confirmHighRiskSaveAction(
                         actionLabel = options[0],
@@ -967,13 +1006,25 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                             "This will overwrite global, collection, CG, and BGM save files on disk (original files are backed up automatically before the first install)."
                         )
                     ) {
-                        val count = GameModifierBridge.installFullUnlockSaves(this, saveDir)
-                        refreshList()
-                        Toast.makeText(
-                            this,
-                            tr("已写入全解锁存档 · $count 个文件", "全解放セーブを適用しました", "Installed $count unlock files"),
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        if (!isTargetStillActive(target)) return@confirmHighRiskSaveAction
+                        setModifierActionsEnabled(false)
+                        val appCtx = applicationContext
+                        scope.launch {
+                            val count = withContext(Dispatchers.IO) {
+                                GameModifierBridge.installFullUnlockSaves(appCtx, saveDir)
+                            }
+                            if (isFinishing || isDestroyed) return@launch
+                            if (isTargetStillActive(target)) {
+                                refreshList()
+                            } else {
+                                setModifierActionsEnabled(true)
+                            }
+                            Toast.makeText(
+                                this@GameModifierActivity,
+                                tr("已写入全解锁存档 · $count 个文件", "全解放セーブを適用しました", "Installed $count unlock files"),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     }
                 } else if (which == 1 && hasBak) {
                     confirmHighRiskSaveAction(
@@ -984,9 +1035,24 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                             "This will overwrite current global/collection save files with the pre-unlock backup and remove the backup files."
                         )
                     ) {
-                        val restored = GameModifierBridge.restoreFullUnlockBackup(saveDir)
-                        refreshList()
-                        Toast.makeText(this, tr("已恢复 $restored 个备份文件", "$restored 個のファイルを復元しました", "Restored $restored files"), Toast.LENGTH_SHORT).show()
+                        if (!isTargetStillActive(target)) return@confirmHighRiskSaveAction
+                        setModifierActionsEnabled(false)
+                        scope.launch {
+                            val restored = withContext(Dispatchers.IO) {
+                                GameModifierBridge.restoreFullUnlockBackup(saveDir)
+                            }
+                            if (isFinishing || isDestroyed) return@launch
+                            if (isTargetStillActive(target)) {
+                                refreshList()
+                            } else {
+                                setModifierActionsEnabled(true)
+                            }
+                            Toast.makeText(
+                                this@GameModifierActivity,
+                                tr("已恢复 $restored 个备份文件", "$restored 個のファイルを復元しました", "Restored $restored files"),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     }
                 }
             }
@@ -997,36 +1063,65 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
     // =========================================================================
     // 2. Global Save Menu & Editor
     // =========================================================================
-    private fun showGlobalSaveMenuDialog() {
-        if (!isCurrentTargetRance10()) return
+    private fun showGlobalSaveMenuDialog(expectedTarget: SaveTarget = currentTarget) {
+        if (!isTargetStillActive(expectedTarget) || !isCurrentTargetRance10(expectedTarget)) return
         if (!GameModifierBridge.ensureLoaded()) {
             Toast.makeText(this, R.string.error, Toast.LENGTH_SHORT).show()
             return
         }
-        val saveDir = currentTarget.saveDir
-        if (!GameModifierBridge.hasGlobalSaveFiles(saveDir)) {
-            dialogBuilder()
-                .setTitle(tr("无全局存档", "全体セーブなし", "No Global Save"))
-                .setMessage(tr("当前无全局存档，是否写入全解锁存档？", "先に全解放セーブを適用しますか？", "Install Full Unlock Save first?"))
-                .setPositiveButton(R.string.ok) { _, _ ->
-                    GameModifierBridge.installFullUnlockSaves(this, saveDir)
-                    refreshList()
-                    showGlobalSaveMenuDialog()
+        val target = expectedTarget
+        val saveDir = target.saveDir
+        modalInspectJob?.cancel()
+        modalInspectJob = scope.launch {
+            val (hasGlobal, info, hasBak) = withContext(Dispatchers.IO) {
+                val exists = GameModifierBridge.hasGlobalSaveFiles(saveDir)
+                if (!exists) {
+                    Triple(false, JSONObject(), false)
+                } else {
+                    val parsed = try {
+                        JSONObject(GameModifierBridge.readGlobalSaveSummaryForDir(saveDir))
+                    } catch (_: Throwable) {
+                        JSONObject()
+                    }
+                    val bak = GameModifierBridge.hasGlobalSaveModBackup(saveDir)
+                    Triple(true, parsed, bak)
                 }
-                .setNegativeButton(R.string.cancel, null)
-                .show()
-            return
+            }
+            if (isFinishing || isDestroyed || !isTargetStillActive(target)) return@launch
+            if (!hasGlobal) {
+                dialogBuilder()
+                    .setTitle(tr("无全局存档", "全体セーブなし", "No Global Save"))
+                    .setMessage(tr("当前无全局存档，是否写入全解锁存档？", "先に全解放セーブを適用しますか？", "Install Full Unlock Save first?"))
+                    .setPositiveButton(R.string.ok) { _, _ ->
+                        if (!isTargetStillActive(target)) return@setPositiveButton
+                        setModifierActionsEnabled(false)
+                        val appCtx = applicationContext
+                        scope.launch install@{
+                            withContext(Dispatchers.IO) {
+                                GameModifierBridge.installFullUnlockSaves(appCtx, saveDir)
+                            }
+                            if (isFinishing || isDestroyed) return@install
+                            if (!isTargetStillActive(target)) {
+                                setModifierActionsEnabled(true)
+                                return@install
+                            }
+                            refreshList()
+                            showGlobalSaveMenuDialog(target)
+                        }
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+                return@launch
+            }
+            presentGlobalSaveMenuDialog(target, info, hasBak)
         }
+    }
 
-        val info = try {
-            JSONObject(GameModifierBridge.readGlobalSaveSummaryForDir(saveDir))
-        } catch (_: Throwable) {
-            JSONObject()
-        }
+    private fun presentGlobalSaveMenuDialog(target: SaveTarget, info: JSONObject, hasBak: Boolean) {
+        val saveDir = target.saveDir
         val cp = info.optInt("totalClearPoint", 0)
         val medal = info.optInt("AutoBattleMedal", 0)
         val expUp = info.optInt("trophyExpBonus", 0)
-        val hasBak = GameModifierBridge.hasGlobalSaveModBackup(saveDir)
 
         val options = mutableListOf(
             tr("一键满 CP / 勋章 / 实绩加成", "CP・メダル・実績最大", "Max CP, Medals & Bonuses"),
@@ -1039,6 +1134,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         dialogBuilder()
             .setTitle(tr("全局存档 · CP:$cp · 勋章:$medal · 经验+$expUp%", "全体セーブ · CP:$cp · メダル:$medal", "Global Save · CP:$cp"))
             .setItems(options.toTypedArray()) { _, which ->
+                if (!isTargetStillActive(target)) return@setItems
                 when (which) {
                     0 -> {
                         val mod = JSONObject().apply {
@@ -1073,10 +1169,10 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                                 "This will bulk-overwrite CP, medals, clear counts, gallery/card unlocks, and all character ranks in global save files (backed up automatically before writing)."
                             )
                         ) {
-                            applyGlobalSaveMod(mod)
+                            applyGlobalSaveMod(target, mod)
                         }
                     }
-                    1 -> showGlobalSaveCustomDialog(info)
+                    1 -> showGlobalSaveCustomDialog(target, info)
                     2 -> if (hasBak) {
                         confirmHighRiskSaveAction(
                             actionLabel = options[2],
@@ -1086,9 +1182,30 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                                 "This will overwrite current global save files with the backup, discarding current global save changes."
                             )
                         ) {
-                            if (GameModifierBridge.restoreGlobalSaveModBackup(saveDir)) {
-                                refreshList()
-                                Toast.makeText(this, tr("已恢复备份", "復元しました", "Backup restored"), Toast.LENGTH_SHORT).show()
+                            if (!isTargetStillActive(target)) return@confirmHighRiskSaveAction
+                            setModifierActionsEnabled(false)
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) {
+                                    GameModifierBridge.restoreGlobalSaveModBackup(saveDir)
+                                }
+                                if (isFinishing || isDestroyed) return@launch
+                                if (ok && isTargetStillActive(target)) {
+                                    refreshList()
+                                    Toast.makeText(
+                                        this@GameModifierActivity,
+                                        tr("已恢复备份", "復元しました", "Backup restored"),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                } else {
+                                    setModifierActionsEnabled(true)
+                                    if (ok) {
+                                        Toast.makeText(
+                                            this@GameModifierActivity,
+                                            tr("已恢复备份", "復元しました", "Backup restored"),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
                             }
                         }
                     }
@@ -1107,7 +1224,8 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         val isFlag: Boolean = false
     )
 
-    private fun showGlobalSaveCustomDialog(info: JSONObject) {
+    private fun showGlobalSaveCustomDialog(target: SaveTarget, info: JSONObject) {
+        val saveDir = target.saveDir
         val ratioVal = info.optDouble("leaderAtkRatio", 1.0)
         val ratioStr = if (ratioVal == ratioVal.toLong().toDouble()) {
             String.format(Locale.US, "%.1f", ratioVal)
@@ -1158,7 +1276,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         }
         val inputs = LinkedHashMap<GlobalFieldSpec, EditText>()
         for (spec in specs) {
-            if (!GameModifierBridge.isGlobalSaveModFieldAvailable(currentTarget.saveDir, spec.key)) continue
+            if (!GameModifierBridge.isGlobalSaveModFieldAvailable(saveDir, spec.key)) continue
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1253,32 +1371,48 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                     )
                 ) {
                     dlg.dismiss()
-                    applyGlobalSaveMod(mod)
+                    applyGlobalSaveMod(target, mod)
                 }
             } else {
                 dlg.dismiss()
-                applyGlobalSaveMod(mod)
+                applyGlobalSaveMod(target, mod)
             }
         }
     }
 
-    private fun applyGlobalSaveMod(mod: JSONObject) {
-        val saveDir = currentTarget.saveDir
-        for (key in mod.keys().asSequence().toList()) {
-            if (!GameModifierBridge.isGlobalSaveModFieldAvailable(saveDir, key)) mod.remove(key)
+    private fun applyGlobalSaveMod(target: SaveTarget, mod: JSONObject) {
+        if (isFinishing || isDestroyed || !isTargetStillActive(target)) return
+        val saveDir = target.saveDir
+        setModifierActionsEnabled(false)
+        scope.launch {
+            val (hadKeys, ok) = withContext(Dispatchers.IO) {
+                for (key in mod.keys().asSequence().toList()) {
+                    if (!GameModifierBridge.isGlobalSaveModFieldAvailable(saveDir, key)) mod.remove(key)
+                }
+                if (mod.length() == 0) {
+                    false to false
+                } else {
+                    GameModifierBridge.backupGlobalSaveFilesBeforeMod(saveDir)
+                    true to GameModifierBridge.writeGlobalSaveModForDir(saveDir, mod.toString())
+                }
+            }
+            if (isFinishing || isDestroyed) return@launch
+            if (!hadKeys) {
+                setModifierActionsEnabled(true)
+                return@launch
+            }
+            if (ok && isTargetStillActive(target)) {
+                refreshList()
+            } else {
+                setModifierActionsEnabled(true)
+            }
+            Toast.makeText(
+                this@GameModifierActivity,
+                if (ok) tr("全局存档修改成功", "全体セーブを更新しました", "Global save updated")
+                else tr("修改失败", "更新失敗", "Failed"),
+                Toast.LENGTH_SHORT
+            ).show()
         }
-        if (mod.length() == 0) return
-        GameModifierBridge.backupGlobalSaveFilesBeforeMod(saveDir)
-        val ok = GameModifierBridge.writeGlobalSaveModForDir(saveDir, mod.toString())
-        if (ok) {
-            refreshList()
-        }
-        Toast.makeText(
-            this,
-            if (ok) tr("全局存档修改成功", "全体セーブを更新しました", "Global save updated")
-            else tr("修改失败", "更新失敗", "Failed"),
-            Toast.LENGTH_SHORT
-        ).show()
     }
 
     // =========================================================================
@@ -1505,22 +1639,36 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
             Toast.makeText(this, R.string.error, Toast.LENGTH_SHORT).show()
             return
         }
-        val info = try {
-            JSONObject(GameModifierBridge.nativeReadLocalSaveSummary(entry.file.absolutePath))
-        } catch (_: Throwable) {
-            JSONObject()
+        val target = currentTarget
+        modalInspectJob?.cancel()
+        modalInspectJob = scope.launch {
+            val (info, hasBak) = withContext(Dispatchers.IO) {
+                val parsed = try {
+                    JSONObject(GameModifierBridge.nativeReadLocalSaveSummary(entry.file.absolutePath))
+                } catch (_: Throwable) {
+                    JSONObject()
+                }
+                parsed to GameModifierBridge.hasModBackup(entry.file)
+            }
+            if (isFinishing || isDestroyed || !isTargetStillActive(target)) return@launch
+            if (!info.optBoolean("ok", false)) {
+                Toast.makeText(
+                    this@GameModifierActivity,
+                    tr("无法解析该存档文件", "セーブを解析できません", "Cannot parse save file"),
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@launch
+            }
+            presentLocalSaveMenuDialog(target, entry, info, hasBak)
         }
-        if (!info.optBoolean("ok", false)) {
-            Toast.makeText(this, tr("无法解析该存档文件", "セーブを解析できません", "Cannot parse save file"), Toast.LENGTH_SHORT).show()
-            return
-        }
+    }
 
+    private fun presentLocalSaveMenuDialog(target: SaveTarget, entry: ModSaveSlotEntry, info: JSONObject, hasBak: Boolean) {
         val turn = info.optInt("turn", 0)
         val food = info.optInt("foodTicket", 0)
         val honor = info.optInt("honor", 0)
         val hp = info.optInt("partyHp", 0)
         val maxHp = info.optInt("partyMaxHp", 0)
-        val hasBak = GameModifierBridge.hasModBackup(entry.file)
 
         val options = mutableListOf(
             tr("一键满资源与属性", "リソース・部隊ステータス最大", "Max Resources & Stats"),
@@ -1539,6 +1687,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         dialogBuilder()
             .setTitle("${entry.file.name} · ${tr("回合", "T", "Turn")} $turn · ${tr("食券", "食券", "Food")} $food · ${tr("勋章", "勲章", "Medal")} $honor · HP $hp/$maxHp")
             .setItems(options.toTypedArray()) { _, which ->
+                if (!isTargetStillActive(target)) return@setItems
                 when (which) {
                     0 -> {
                         val mod = JSONObject().apply {
@@ -1651,9 +1800,30 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                                 "This will overwrite ${entry.file.name} with its backup, discarding current progress in this slot."
                             )
                         ) {
-                            if (GameModifierBridge.restoreModBackup(entry.file)) {
-                                refreshList()
-                                Toast.makeText(this, tr("已恢复备份", "バックアップを復元しました", "Backup restored"), Toast.LENGTH_SHORT).show()
+                            if (!isTargetStillActive(target)) return@confirmHighRiskSaveAction
+                            setModifierActionsEnabled(false)
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) {
+                                    GameModifierBridge.restoreModBackup(entry.file)
+                                }
+                                if (isFinishing || isDestroyed) return@launch
+                                if (ok && isTargetStillActive(target)) {
+                                    refreshList()
+                                    Toast.makeText(
+                                        this@GameModifierActivity,
+                                        tr("已恢复备份", "バックアップを復元しました", "Backup restored"),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                } else {
+                                    setModifierActionsEnabled(true)
+                                    if (ok) {
+                                        Toast.makeText(
+                                            this@GameModifierActivity,
+                                            tr("已恢复备份", "バックアップを復元しました", "Backup restored"),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
                             }
                         }
                     }
@@ -1748,15 +1918,21 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
     }
 
     private fun applyLocalSaveMod(entry: ModSaveSlotEntry, mod: JSONObject) {
-        GameModifierBridge.backupSaveFileBeforeMod(entry.file)
-        val ok = GameModifierBridge.nativeWriteLocalSaveMod(entry.file.absolutePath, mod.toString())
-        refreshList()
-        Toast.makeText(
-            this,
-            if (ok) tr("已修改 ${entry.file.name}", "${entry.file.name} を更新しました", "Updated ${entry.file.name}")
-            else tr("修改失败", "更新失敗", "Failed"),
-            Toast.LENGTH_SHORT
-        ).show()
+        setModifierActionsEnabled(false)
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                GameModifierBridge.backupSaveFileBeforeMod(entry.file)
+                GameModifierBridge.nativeWriteLocalSaveMod(entry.file.absolutePath, mod.toString())
+            }
+            if (isFinishing || isDestroyed) return@launch
+            refreshList()
+            Toast.makeText(
+                this@GameModifierActivity,
+                if (ok) tr("已修改 ${entry.file.name}", "${entry.file.name} を更新しました", "Updated ${entry.file.name}")
+                else tr("修改失败", "更新失敗", "Failed"),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     // =========================================================================

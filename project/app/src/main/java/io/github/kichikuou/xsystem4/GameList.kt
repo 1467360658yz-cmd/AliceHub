@@ -96,12 +96,26 @@ data class Item @JvmOverloads constructor(
         cachedIconFingerprint = null
         cachedHasLocalCnMarkers = null
         cachedHasExplicitNonCnEdition = null
+        System4BootEntry.invalidateCache(path)
+        invalidateIconBitmapCache(icon)
     }
 
     companion object {
         private val iconBitmapCache = object : LruCache<String, Bitmap>(8 * 1024) {
             override fun sizeOf(key: String, value: Bitmap): Int =
                 (value.allocationByteCount / 1024).coerceAtLeast(1)
+        }
+
+        internal fun invalidateIconBitmapCache(iconFile: File?) {
+            val prefix = iconFile?.absolutePath ?: return
+            runCatching {
+                synchronized(iconBitmapCache) {
+                    val keys = iconBitmapCache.snapshot().keys.filter { it.startsWith("$prefix:") }
+                    for (k in keys) {
+                        iconBitmapCache.remove(k)
+                    }
+                }
+            }
         }
 
         @JvmOverloads
@@ -190,6 +204,9 @@ data class Item @JvmOverloads constructor(
                     cachedHasLocalCnMarkers = GameCatalog.hasLocalChineseMarkers(dir, children)
                     cachedHasExplicitNonCnEdition = GameCatalog.hasExplicitNonChineseEdition(dir, files, iniFile, ini)
                 }
+            }
+            if (!isSys3x) {
+                System4BootEntry.listEntries(dir, children)
             }
             val launchTarget = System4BootEntry.resolveLaunchTarget(context, dir, files)
             val savedir = resolveSaveDirForTarget(context, dir, launchTarget, files, iniFile, rawIniBytes)
@@ -475,11 +492,25 @@ data class Item @JvmOverloads constructor(
         }
     }
 
+    internal fun getCachedIconBitmap(reqSize: Int): Bitmap? {
+        val iconFile = icon ?: return null
+        val fp = cachedIconFingerprint?.takeIf { it.isNotEmpty() } ?: return null
+        val cacheKey = "${iconFile.absolutePath}:$fp:$reqSize"
+        return runCatching {
+            synchronized(iconBitmapCache) {
+                iconBitmapCache.get(cacheKey)?.takeIf { !it.isRecycled }
+            }
+        }.getOrNull()
+    }
+
     fun getIconBitmap(reqSize: Int): Bitmap? {
         return try {
             val iconFile = icon ?: return null
+            getCachedIconBitmap(reqSize)?.let { return it }
             if (!iconFile.isFile) return null
-            val cacheKey = "${iconFile.absolutePath}:${iconFile.lastModified()}:${iconFile.length()}:$reqSize"
+            val fp = "${iconFile.lastModified()}:${iconFile.length()}"
+            cachedIconFingerprint = fp
+            val cacheKey = "${iconFile.absolutePath}:$fp:$reqSize"
             synchronized(iconBitmapCache) {
                 iconBitmapCache.get(cacheKey)?.takeIf { !it.isRecycled }
             }?.let { return it }
@@ -715,10 +746,21 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
     constructor(activity: Activity) : this(activity, initialScanAsync = false)
 
     private val appContext: Context = activity.applicationContext
+    internal val appFilesDir: File = appContext.filesDir
     internal val publicStorageRoot = AppStorage.publicRoot(appContext)
+    @Volatile
+    internal var isClosed: Boolean = false
+        private set
+    @Volatile
+    internal var scannedLinkedStateGen: Long = LinkedGameStorage.stateGeneration()
+        private set
     private val context: Context
         get() = AppSettings.wrapThemeContext(appContext)
     private val items: ArrayList<Item> = arrayListOf()
+    @Volatile
+    private var itemsSnapshot: List<Item> = emptyList()
+
+    internal fun snapshotItems(): List<Item> = itemsSnapshot
     private val storageDirs: ArrayList<File> = arrayListOf()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var installJob: Job? = null
@@ -888,6 +930,7 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
     }
 
     private fun bumpDataVersion() {
+        itemsSnapshot = items.toList()
         dataVersion++
         scheduleStartupCachePersist()
     }
@@ -1047,6 +1090,7 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
             storageDirs.addAll(restoredRoots)
             items.clear()
             items.addAll(restoredItems)
+            itemsSnapshot = items.toList()
             diskSnapshot = restoredSnap
             cachePersistedForCurrentVersion = sameAppVersion
         } catch (t: Throwable) {
@@ -1164,7 +1208,8 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
     private data class ScannedGameDir(
         val dir: File,
         val homedir: File,
-        val isLinked: Boolean
+        val isLinked: Boolean,
+        val prelistedChildren: Array<File>? = null
     )
 
     private fun linkedHomeDir(): File = File(appContext.filesDir, ".xsystem4")
@@ -1187,11 +1232,13 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
             }
         }
         val linkedHome = linkedHomeDir()
-        for (linkedDir in LinkedGameStorage.resolveLinkedGameDirs(appContext, scanRoots)) {
+        scannedLinkedStateGen = LinkedGameStorage.stateGeneration()
+        for (linked in LinkedGameStorage.resolveLinkedGameDirsWithChildren(appContext, scanRoots)) {
+            val linkedDir = linked.dir
             if (linkedDir.absolutePath in uninstallingPaths) continue
             val norm = LinkedGameStorage.normalizePath(linkedDir)
             if (seenCanonicalPaths.add(norm)) {
-                result.add(ScannedGameDir(linkedDir, linkedHome, isLinked = true))
+                result.add(ScannedGameDir(linkedDir, linkedHome, isLinked = true, prelistedChildren = linked.prelistedChildren))
             }
         }
         return result
@@ -1257,7 +1304,7 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
             val scannedEntries = scanInstalledDirectories(storageDirs)
             val initialSnap = HashMap<String, DirSignature>(scannedEntries.size)
             for (entry in scannedEntries) {
-                val children = entry.dir.listFiles().orEmpty()
+                val children = entry.prelistedChildren ?: entry.dir.listFiles().orEmpty()
                 if (!entry.isLinked &&
                     children.none { it.name == AppStorage.NOMEDIA } &&
                     isDetectedGameDirectoryFromChildren(entry.dir, children)
@@ -1274,6 +1321,7 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                     prelistedChildren = if (item.icon != null && children.none { it.name == item.icon.name }) null else children
                 )
             }
+            itemsSnapshot = items.toList()
             diskSnapshot = initialSnap
             scheduleStartupCachePersist()
         }
@@ -1290,7 +1338,7 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
         for (entry in scanned) {
             val key = entry.dir.absolutePath
             val prev = existingByPath[key]
-            val children = entry.dir.listFiles().orEmpty()
+            val children = entry.prelistedChildren ?: entry.dir.listFiles().orEmpty()
             val item = if (prev != null && prev.isLinked == entry.isLinked) {
                 prev
             } else {
@@ -1314,6 +1362,7 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
     fun removeLinkedEntry(path: String, type: LinkedEntryType): Boolean {
         val removed = LinkedGameStorage.removeEntry(appContext, path, type)
         if (!removed) return false
+        scannedLinkedStateGen = LinkedGameStorage.stateGeneration()
         val scanRoots = AppStorage.gameScanRoots(appContext, ensureStorageDirs())
         val remainingLinkedNorms = LinkedGameStorage.resolveLinkedGameDirs(appContext, scanRoots)
             .mapTo(HashSet()) { LinkedGameStorage.normalizePath(it) }
@@ -1442,7 +1491,7 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                     var needsItemRevalidation = false
                     for (entry in scannedEntries) {
                         val path = entry.dir
-                        val children = path.listFiles().orEmpty()
+                        val children = entry.prelistedChildren ?: path.listFiles().orEmpty()
                         listedByPath[path.absolutePath] = children
                         if (!entry.isLinked &&
                             children.none { it.name == AppStorage.NOMEDIA } &&
@@ -1555,6 +1604,7 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
 
     fun close() {
         if (installState !is InstallState.Installing && installJob?.isActive != true && !isRestoringMod) {
+            isClosed = true
             observer = null
             scope.cancel()
         }

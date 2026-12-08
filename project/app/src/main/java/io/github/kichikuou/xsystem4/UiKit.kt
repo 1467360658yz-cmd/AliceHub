@@ -18,6 +18,8 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ReplacementSpan
@@ -37,6 +39,10 @@ import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import java.io.File
+import java.lang.ref.WeakReference
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 /**
  * Shared look-and-feel helpers for the launcher screens.
@@ -422,14 +428,39 @@ internal object UiKit {
         )
     }
 
-    private val builtInIconCache = object : LruCache<String, Bitmap>(6 * 1024) {
+    private val builtInIconCacheKb: Int = run {
+        val maxHeapKb = (Runtime.getRuntime().maxMemory() / 1024L).coerceAtLeast(32L * 1024L)
+        (maxHeapKb / 12L).toInt().coerceIn(8 * 1024, 20 * 1024)
+    }
+
+    private val builtInIconCache = object : LruCache<String, Bitmap>(builtInIconCacheKb) {
         override fun sizeOf(key: String, value: Bitmap): Int =
             (value.allocationByteCount / 1024).coerceAtLeast(1)
     }
 
-    private fun decodeCachedBuiltInIcon(context: Context, resId: Int, targetPx: Int): Bitmap? {
+    private val nonBitmapIconResIds = ConcurrentHashMap.newKeySet<Int>()
+    private val iconMainHandler = Handler(Looper.getMainLooper())
+    private val iconDecodeExecutor = Executors.newFixedThreadPool(2) { r ->
+        Thread(r, "AliceHub-IconDecode").apply {
+            isDaemon = true
+            priority = Thread.NORM_PRIORITY - 1
+        }
+    }
+
+    private fun builtInIconCacheKey(resId: Int, clampedPx: Int): String = "$resId:$clampedPx"
+
+    private fun getCachedBuiltInIcon(resId: Int, targetPx: Int): Bitmap? {
         val clampedPx = targetPx.coerceIn(64, 512)
-        val cacheKey = "$resId:$clampedPx"
+        val cacheKey = builtInIconCacheKey(resId, clampedPx)
+        return synchronized(builtInIconCache) {
+            builtInIconCache.get(cacheKey)?.takeIf { !it.isRecycled }
+        }
+    }
+
+    private fun decodeCachedBuiltInIcon(context: Context, resId: Int, targetPx: Int): Bitmap? {
+        if (resId in nonBitmapIconResIds) return null
+        val clampedPx = targetPx.coerceIn(64, 512)
+        val cacheKey = builtInIconCacheKey(resId, clampedPx)
         synchronized(builtInIconCache) {
             builtInIconCache.get(cacheKey)?.takeIf { !it.isRecycled }
         }?.let { return it }
@@ -440,7 +471,10 @@ internal object UiKit {
             BitmapFactory.decodeResource(res, resId, bounds)
             val srcW = bounds.outWidth
             val srcH = bounds.outHeight
-            if (srcW <= 0 || srcH <= 0) return null
+            if (srcW <= 0 || srcH <= 0) {
+                nonBitmapIconResIds.add(resId)
+                return null
+            }
             var sampleSize = 1
             while ((srcW / (sampleSize * 2)) >= clampedPx && (srcH / (sampleSize * 2)) >= clampedPx) {
                 sampleSize *= 2
@@ -450,10 +484,23 @@ internal object UiKit {
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
             val decoded = BitmapFactory.decodeResource(res, resId, opts) ?: return null
-            synchronized(builtInIconCache) {
-                builtInIconCache.put(cacheKey, decoded)
+            val maxDim = maxOf(decoded.width, decoded.height)
+            val finalBitmap = if (maxDim > clampedPx && decoded.width > 0 && decoded.height > 0) {
+                val scale = clampedPx.toFloat() / maxDim.toFloat()
+                val outW = (decoded.width * scale).roundToInt().coerceAtLeast(1)
+                val outH = (decoded.height * scale).roundToInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(decoded, outW, outH, true)
+                if (scaled !== decoded) {
+                    decoded.recycle()
+                }
+                scaled
+            } else {
+                decoded
             }
-            decoded
+            synchronized(builtInIconCache) {
+                builtInIconCache.put(cacheKey, finalBitmap)
+            }
+            finalBitmap
         } catch (_: Throwable) {
             null
         }
@@ -498,15 +545,55 @@ internal object UiKit {
         }
 
         val targetPx = (frameWidth - pad * 2).coerceAtLeast(dpInt(ctx, 48))
-        val bitmap = if (builtIn) {
-            decodeCachedBuiltInIcon(ctx, desc.iconRes, targetPx)
+        val bindKey = if (builtIn) {
+            "b:${desc.iconRes}:$targetPx"
         } else {
-            item?.getIconBitmap(targetPx)
+            "c:${item?.icon?.absolutePath.orEmpty()}:${item?.cachedIconFingerprint.orEmpty()}:${desc.iconRes}:$targetPx"
         }
-        if (bitmap != null) {
-            iconView.setImageBitmap(bitmap)
+        val prevBindKey = iconView.tag
+        iconView.tag = bindKey
+
+        val cachedBitmap = if (builtIn) {
+            getCachedBuiltInIcon(desc.iconRes, targetPx)
         } else {
+            item?.getCachedIconBitmap(targetPx)
+        }
+        if (cachedBitmap != null) {
+            iconView.setImageBitmap(cachedBitmap)
+            return
+        }
+        if (builtIn && desc.iconRes in nonBitmapIconResIds) {
             iconView.setImageResource(desc.iconRes)
+            return
+        }
+        if (!builtIn && item?.icon == null) {
+            iconView.setImageResource(desc.iconRes)
+            return
+        }
+
+        // Clear any stale recycled bitmap so fast scrolling never flashes the wrong game's artwork.
+        if (prevBindKey != bindKey) {
+            iconView.setImageDrawable(null)
+        }
+        val appCtx = ctx.applicationContext
+        val iconRef = WeakReference(iconView)
+        val resId = desc.iconRes
+        iconDecodeExecutor.execute {
+            if (iconRef.get()?.tag != bindKey) return@execute
+            val decoded = if (builtIn) {
+                decodeCachedBuiltInIcon(appCtx, resId, targetPx)
+            } else {
+                item?.getIconBitmap(targetPx)
+            }
+            iconMainHandler.post {
+                val targetView = iconRef.get() ?: return@post
+                if (targetView.tag != bindKey) return@post
+                if (decoded != null && !decoded.isRecycled) {
+                    targetView.setImageBitmap(decoded)
+                } else {
+                    targetView.setImageResource(resId)
+                }
+            }
         }
     }
 

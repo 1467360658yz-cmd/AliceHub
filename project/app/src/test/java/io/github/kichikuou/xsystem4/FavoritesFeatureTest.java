@@ -201,6 +201,7 @@ public class FavoritesFeatureTest {
             // Search for only a favorited game: no empty "All Games" header should appear.
             EditText searchInput = launcher.findViewById(R.id.search_input);
             searchInput.setText("sengokurance");
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(150, java.util.concurrent.TimeUnit.MILLISECONDS);
             assertEquals(2, adapter.getCount());
             assertEquals(launcher.getString(R.string.launcher_section_favorites), adapter.getItem(0));
             assertEquals(GameCatalog.ID_SENGOKU_RANCE,
@@ -208,6 +209,7 @@ public class FavoritesFeatureTest {
 
             // Search for only a non-favorited game: no empty "My Favorites" header should appear.
             searchInput.setText("dohnadohna");
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(150, java.util.concurrent.TimeUnit.MILLISECONDS);
             assertEquals(1, adapter.getCount());
             assertTrue(adapter.getItem(0) instanceof GameSelectEntry);
             assertEquals(GameCatalog.ID_DOHNA_DOHNA,

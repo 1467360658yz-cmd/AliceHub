@@ -239,6 +239,11 @@ public class GameFontSettingsTest {
                 .buildActivity(FontSettingsActivity.class, intent).create().resume().get();
         ListView list = activity.findViewById(R.id.font_file_list);
         assertNotNull(list);
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (list.getAdapter().getCount() < 3 && System.nanoTime() < deadline) {
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            Thread.yield();
+        }
         // Header card + system default entry + the imported font.
         assertEquals(3, list.getAdapter().getCount());
 

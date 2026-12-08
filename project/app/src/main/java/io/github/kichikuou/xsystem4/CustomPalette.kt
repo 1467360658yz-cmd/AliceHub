@@ -124,10 +124,32 @@ object CustomPalette {
         }
     }
 
+    private class CachedTokens(
+        val seedColor: Int,
+        val night: Boolean,
+        val tokens: Tokens
+    )
+
+    @Volatile
+    private var cachedActiveTokens: CachedTokens? = null
+
+    @JvmStatic
+    fun invalidateCache() {
+        cachedActiveTokens = null
+    }
+
     @JvmStatic
     fun activeTokens(context: Context): Tokens? {
         if (AppSettings.getColorPalette(context) != AppSettings.PALETTE_CUSTOM) return null
-        return derive(AppSettings.getCustomPaletteColor(context), UiKit.isNight(context))
+        val seed = AppSettings.getCustomPaletteColor(context)
+        val night = UiKit.isNight(context)
+        val cached = cachedActiveTokens
+        if (cached != null && cached.seedColor == seed && cached.night == night) {
+            return cached.tokens
+        }
+        val derived = derive(seed, night)
+        cachedActiveTokens = CachedTokens(seed, night, derived)
+        return derived
     }
 
     @Suppress("DEPRECATION")

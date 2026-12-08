@@ -168,14 +168,17 @@ object TouchControlsGuide {
         GameCatalog.ID_YOUSEI
     )
 
-    private fun hasInstalledSystem4Files(dir: File?): Boolean {
-        if (dir == null || !dir.isDirectory) return false
-        val files = dir.listFiles()?.filter { it.isFile }.orEmpty()
-        return files.any { file ->
-            val name = file.name
+    private fun hasInstalledSystem4FileNames(fileNames: Collection<String>): Boolean {
+        return fileNames.any { name ->
             name.endsWith(".ain", ignoreCase = true) ||
                 GameCatalog.isSystem4LaunchIni(name)
         }
+    }
+
+    fun fromGameEngine(engine: GameEngine): TouchGuideEngine = when (engine) {
+        GameEngine.SYSTEM13 -> TouchGuideEngine.LEGACY_SYSTEM_3
+        GameEngine.SYSTEM35 -> TouchGuideEngine.SYSTEM_35
+        GameEngine.SYSTEM4 -> TouchGuideEngine.SYSTEM_4
     }
 
     fun resolveEngine(
@@ -184,13 +187,21 @@ object TouchControlsGuide {
         isSystem3x: Boolean = false,
         isLegacySystem3: Boolean = false
     ): TouchGuideEngine {
-        if (isLegacySystem3 || GameCatalog.isLegacySystem3GameDir(gameDir)) {
+        if (isLegacySystem3) {
             return TouchGuideEngine.LEGACY_SYSTEM_3
         }
-        if (isSystem3x || GameCatalog.isSystem3xGameDir(gameDir)) {
+        val dirFileNames = if (gameDir != null && gameDir.isDirectory) {
+            gameDir.listFiles()?.mapNotNull { if (it.isFile) it.name else null }.orEmpty()
+        } else {
+            null
+        }
+        if (dirFileNames != null && GameCatalog.isLegacySystem3GameFiles(dirFileNames)) {
+            return TouchGuideEngine.LEGACY_SYSTEM_3
+        }
+        if (isSystem3x || (dirFileNames != null && GameCatalog.isSystem3xGameFiles(dirFileNames))) {
             return TouchGuideEngine.SYSTEM_35
         }
-        if (hasInstalledSystem4Files(gameDir)) {
+        if (dirFileNames != null && hasInstalledSystem4FileNames(dirFileNames)) {
             return TouchGuideEngine.SYSTEM_4
         }
         val normalizedId = gameId?.trim()?.lowercase().orEmpty()

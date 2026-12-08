@@ -11,6 +11,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.input.InputManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -150,10 +151,83 @@ class GamepadEditorActivity : Activity() {
 
     private var syncingUi = false
     private val uiHandler = Handler(Looper.getMainLooper())
+    private val motionAxesScratch = FloatArray(8)
+    private var cachedConnectedPads: List<ConnectedControllerInfo> = emptyList()
+    private var lastNativeConnectedCount: Int = 0
+    private var inputDeviceListener: InputManager.InputDeviceListener? = null
     private val livePollRunnable = object : Runnable {
         override fun run() {
-            pollControllerTelemetry()
-            uiHandler.postDelayed(this, 60L)
+            pollNativeControllerTelemetry()
+            if (shouldPollNativeTelemetry()) {
+                uiHandler.postDelayed(this, 60L)
+            }
+        }
+    }
+
+    private fun shouldPollNativeTelemetry(): Boolean =
+        activeTab == TAB_PHYSICAL && (cachedConnectedPads.isNotEmpty() || lastNativeConnectedCount > 0)
+
+    private fun syncTelemetryPollingSchedule() {
+        uiHandler.removeCallbacks(livePollRunnable)
+        if (shouldPollNativeTelemetry()) {
+            uiHandler.post(livePollRunnable)
+        }
+    }
+
+    private fun refreshConnectedControllersFromSystem() {
+        cachedConnectedPads = GamepadBridge.queryConnectedControllers(this)
+        updatePhysicalControllerStatusText(nativeCount = lastNativeConnectedCount, nativeName = null)
+        if (activeTab == TAB_PHYSICAL) {
+            pollNativeControllerTelemetry()
+        }
+        syncTelemetryPollingSchedule()
+    }
+
+    private fun updatePhysicalControllerStatusText(nativeCount: Int, nativeName: String?) {
+        if (!::physStatusTv.isInitialized) return
+        if (cachedConnectedPads.isNotEmpty()) {
+            physStatusTv.text = "● ${cachedConnectedPads.first().name}"
+            physStatusTv.setTextColor(COL_SUCCESS)
+        } else if (nativeCount > 0) {
+            val label = nativeName?.takeIf { it.isNotBlank() } ?: "Game Controller"
+            physStatusTv.text = "● $label"
+            physStatusTv.setTextColor(COL_SUCCESS)
+        } else {
+            physStatusTv.text = "○ ${tr("未接入手柄", "未接続", "No controller")}"
+            physStatusTv.setTextColor(COL_TEXT_DIM)
+        }
+    }
+
+    private fun registerInputDeviceListener() {
+        if (inputDeviceListener != null) return
+        val im = getSystemService(Context.INPUT_SERVICE) as? InputManager ?: return
+        val listener = object : InputManager.InputDeviceListener {
+            override fun onInputDeviceAdded(deviceId: Int) {
+                GamepadBridge.invalidateDeviceCache(deviceId)
+                refreshConnectedControllersFromSystem()
+            }
+
+            override fun onInputDeviceRemoved(deviceId: Int) {
+                GamepadBridge.invalidateDeviceCache(deviceId)
+                refreshConnectedControllersFromSystem()
+            }
+
+            override fun onInputDeviceChanged(deviceId: Int) {
+                GamepadBridge.invalidateDeviceCache(deviceId)
+                refreshConnectedControllersFromSystem()
+            }
+        }
+        im.registerInputDeviceListener(listener, uiHandler)
+        inputDeviceListener = listener
+    }
+
+    private fun unregisterInputDeviceListener() {
+        val listener = inputDeviceListener ?: return
+        inputDeviceListener = null
+        try {
+            val im = getSystemService(Context.INPUT_SERVICE) as? InputManager ?: return
+            im.unregisterInputDeviceListener(listener)
+        } catch (_: Throwable) {
         }
     }
 
@@ -211,13 +285,14 @@ class GamepadEditorActivity : Activity() {
         traceEditor("onResume")
         super.onResume()
         applyImmersiveDarkWindow()
-        uiHandler.removeCallbacks(livePollRunnable)
-        uiHandler.post(livePollRunnable)
+        registerInputDeviceListener()
+        refreshConnectedControllersFromSystem()
     }
 
     override fun onPause() {
         traceEditor("onPause")
         super.onPause()
+        unregisterInputDeviceListener()
         uiHandler.removeCallbacks(livePollRunnable)
     }
 
@@ -880,6 +955,10 @@ class GamepadEditorActivity : Activity() {
         styleSegmentItem(tabVirtualBtn, isVirtual)
         styleSegmentItem(tabPhysicalBtn, !isVirtual)
         updateTopBarState()
+        if (!isVirtual) {
+            pollNativeControllerTelemetry()
+        }
+        syncTelemetryPollingSchedule()
     }
 
     private fun refreshAllUi() {
@@ -916,7 +995,10 @@ class GamepadEditorActivity : Activity() {
 
         stylePill(listenBtn, listenPhysicalKey)
         updateSlotTilesUi()
-        pollControllerTelemetry()
+        updatePhysicalControllerStatusText(lastNativeConnectedCount, null)
+        if (activeTab == TAB_PHYSICAL) {
+            pollNativeControllerTelemetry()
+        }
     }
 
     private fun updateTopBarState() {
@@ -1296,6 +1378,7 @@ class GamepadEditorActivity : Activity() {
     }
 
     override fun onDestroy() {
+        unregisterInputDeviceListener()
         uiHandler.removeCallbacks(livePollRunnable)
         if (::undoBar.isInitialized) {
             undoBar.removeCallbacks(hideUndoRunnable)
@@ -1652,7 +1735,8 @@ class GamepadEditorActivity : Activity() {
     }
 
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
-        GamepadBridge.extractMotionAxes(ev)?.let { axes ->
+        val axes = motionAxesScratch
+        if (GamepadBridge.extractMotionAxesInto(ev, axes)) {
             try {
                 GamepadBridge.nativeSetAndroidControllerMotion(
                     ev.deviceId,
@@ -1667,16 +1751,8 @@ class GamepadEditorActivity : Activity() {
         return super.dispatchGenericMotionEvent(ev)
     }
 
-    private fun pollControllerTelemetry() {
+    private fun pollNativeControllerTelemetry() {
         if (activeTab != TAB_PHYSICAL) return
-        val pads = GamepadBridge.queryConnectedControllers(this)
-        if (pads.isNotEmpty()) {
-            physStatusTv.text = "● ${pads.first().name}"
-            physStatusTv.setTextColor(COL_SUCCESS)
-        } else {
-            physStatusTv.text = "○ ${tr("未接入手柄", "未接続", "No controller")}"
-            physStatusTv.setTextColor(COL_TEXT_DIM)
-        }
         if (!GameModifierBridge.ensureLoaded()) return
         try {
             val raw = GamepadBridge.nativeGetControllerStatusJson()
@@ -1684,14 +1760,14 @@ class GamepadEditorActivity : Activity() {
                 val obj = JSONObject(raw)
                 val mask = obj.optInt("buttonsMask", 0)
                 val nativeCount = obj.optInt("connectedCount", 0)
-                if (pads.isEmpty() && nativeCount > 0) {
-                    val cArr = obj.optJSONArray("controllers")
-                    val cName = cArr?.optJSONObject(0)?.optString("name")?.takeIf { it.isNotBlank() }
-                        ?: "Game Controller"
-                    physStatusTv.text = "● $cName"
-                    physStatusTv.setTextColor(COL_SUCCESS)
+                lastNativeConnectedCount = nativeCount
+                val cName = if (cachedConnectedPads.isEmpty() && nativeCount > 0) {
+                    obj.optJSONArray("controllers")?.optJSONObject(0)?.optString("name")
+                } else {
+                    null
                 }
-                if (mask != 0 || pads.isNotEmpty() || nativeCount > 0) {
+                updatePhysicalControllerStatusText(nativeCount, cName)
+                if (mask != 0 || cachedConnectedPads.isNotEmpty() || nativeCount > 0) {
                     pressedMask = mask
                 }
                 val axesArr = obj.optJSONArray("axes")

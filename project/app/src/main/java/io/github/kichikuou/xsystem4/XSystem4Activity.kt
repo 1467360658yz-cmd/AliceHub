@@ -244,6 +244,31 @@ class XSystem4Activity : SDLActivity() {
     private var lastReportedConnectedPads: Int = 0
     private var inputDeviceListener: InputManager.InputDeviceListener? = null
     private val xsystem35Midi by lazy { XSystem35MidiPlayer(this) }
+    private val motionAxesScratch = FloatArray(8)
+
+    private var cachedEngineRootPath: String? = null
+    private var cachedIsSystem3x: Boolean = false
+    private var cachedIsLegacySystem3: Boolean = false
+    private var cachedClassifiedKey: String? = null
+    private var cachedClassifiedGameId: String? = null
+    private var cachedAccentKey: String? = null
+    private var cachedAccentColor: Int = 0
+
+    private fun ensureEngineFlagsCached() {
+        val root = effectiveGameRootFile()
+        val key = root?.path.orEmpty()
+        if (cachedEngineRootPath == key) return
+        if (root == null || !root.isDirectory) {
+            cachedIsSystem3x = false
+            cachedIsLegacySystem3 = false
+            cachedEngineRootPath = key
+            return
+        }
+        val fileNames = root.listFiles()?.mapNotNull { if (it.isFile) it.name else null }.orEmpty()
+        cachedIsLegacySystem3 = GameCatalog.isLegacySystem3GameFiles(fileNames)
+        cachedIsSystem3x = cachedIsLegacySystem3 || GameCatalog.isSystem3xGameFiles(fileNames)
+        cachedEngineRootPath = key
+    }
 
     fun currentGameRoot(): String? = launchedGameRoot
 
@@ -381,13 +406,17 @@ class XSystem4Activity : SDLActivity() {
     }
 
     fun isSystem3xGame(): Boolean {
-        val root = effectiveGameRootFile()
-        return GameCatalog.isSystem3xGameDir(root)
+        ensureEngineFlagsCached()
+        return cachedIsSystem3x
     }
 
-    private val isLegacySystem3Game by lazy {
-        GameCatalog.isLegacySystem3GameDir(effectiveGameRootFile())
+    internal fun isLegacySystem3GameCached(): Boolean {
+        ensureEngineFlagsCached()
+        return cachedIsLegacySystem3
     }
+
+    private val isLegacySystem3Game: Boolean
+        get() = isLegacySystem3GameCached()
 
     private fun syncAllLocksToNative() {
         if (isSystem3xGame()) {
@@ -534,13 +563,19 @@ class XSystem4Activity : SDLActivity() {
     fun currentGameAccentColor(): Int {
         val gameDir = effectiveGameRootFile()
         val saveDir = effectiveSaveDirFile()
-        return UiKit.resolveGameAccentColor(
+        val key = "${gameDir?.path.orEmpty()}|${saveDir?.path.orEmpty()}"
+        if (cachedAccentKey == key) return cachedAccentColor
+        val classifiedId = currentGamepadGameId()
+        val resolved = UiKit.resolveGameAccentColor(
             context = this,
-            gameId = null,
+            gameId = classifiedId,
             gameDir = gameDir,
             dirName = gameDir?.name ?: saveDir?.name,
             saveDir = saveDir
         )
+        cachedAccentColor = resolved
+        cachedAccentKey = key
+        return resolved
     }
 
     fun getActiveGamepadProfile(): GamepadProfile = activeGamepadProfile
@@ -594,10 +629,19 @@ class XSystem4Activity : SDLActivity() {
     }
 
     fun currentGamepadGameId(): String? {
-        val rootFile = currentGameRoot()?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
-        val saveFile = currentSaveDir()?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
-        val name = rootFile?.name ?: saveFile?.name ?: return null
-        return GameCatalog.classifyDirectory(rootFile, name, saveFile, name)
+        val rootFile = effectiveGameRootFile()
+        val saveFile = effectiveSaveDirFile()
+        val key = "${rootFile?.path.orEmpty()}|${saveFile?.path.orEmpty()}"
+        if (cachedClassifiedKey == key) return cachedClassifiedGameId
+        val name = rootFile?.name ?: saveFile?.name
+        val classified = if (name != null) {
+            GameCatalog.classifyDirectory(rootFile, name, saveFile, name)
+        } else {
+            null
+        }
+        cachedClassifiedGameId = classified
+        cachedClassifiedKey = key
+        return classified
     }
 
     fun openGamepadConfigDialog() {
@@ -627,10 +671,12 @@ class XSystem4Activity : SDLActivity() {
         val im = getSystemService(Context.INPUT_SERVICE) as? InputManager ?: return
         val listener = object : InputManager.InputDeviceListener {
             override fun onInputDeviceAdded(deviceId: Int) {
+                GamepadBridge.invalidateDeviceCache(deviceId)
                 window.decorView.post { updatePhysicalPadPresence(showToast = true) }
             }
 
             override fun onInputDeviceRemoved(deviceId: Int) {
+                GamepadBridge.invalidateDeviceCache(deviceId)
                 try {
                     GamepadBridge.nativeSetAndroidControllerKey(deviceId, -1, false)
                 } catch (_: Throwable) {
@@ -639,6 +685,7 @@ class XSystem4Activity : SDLActivity() {
             }
 
             override fun onInputDeviceChanged(deviceId: Int) {
+                GamepadBridge.invalidateDeviceCache(deviceId)
                 window.decorView.post { updatePhysicalPadPresence(showToast = false) }
             }
         }
@@ -1158,7 +1205,8 @@ class XSystem4Activity : SDLActivity() {
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
         if (isLegacySystem3Game) return super.dispatchGenericMotionEvent(ev)
         if (activeGamepadProfile.physical.enabled) {
-            GamepadBridge.extractMotionAxes(ev)?.let { axes ->
+            val axes = motionAxesScratch
+            if (GamepadBridge.extractMotionAxesInto(ev, axes)) {
                 try {
                     GamepadBridge.nativeSetAndroidControllerMotion(
                         ev.deviceId,

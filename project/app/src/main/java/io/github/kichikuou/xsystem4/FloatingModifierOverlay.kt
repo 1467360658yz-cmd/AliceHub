@@ -184,24 +184,40 @@ class FloatingModifierOverlay(private val activity: Activity) {
         }
     }
 
+    private var speedBadgeDrawable: GradientDrawable? = null
+    private var speedBadgeStyledAccent: Int? = null
+
     fun refreshSpeedBadge(previewPct: Int? = null) {
         val badge = speedBadge ?: return
         val pct = GameModifierBridge.clampGameSpeed(
             previewPct ?: GameModifierBridge.getGameSpeedPercent(activity, currentUiScaleGameKey())
         )
         if (pct == GameModifierBridge.DEFAULT_GAME_SPEED_PCT) {
-            badge.visibility = View.GONE
+            if (badge.visibility != View.GONE) {
+                badge.visibility = View.GONE
+            }
             return
         }
         val accent = currentGameAccentColor()
-        badge.text = GameModifierBridge.formatGameSpeed(pct, compact = true)
-        badge.setTextColor(UiKit.contrastOn(accent))
-        badge.background = GradientDrawable().apply {
-            cornerRadius = dp(8).toFloat()
-            setColor(accent)
-            setStroke(dp(1).coerceAtLeast(1), 0xAA000000.toInt())
+        val label = GameModifierBridge.formatGameSpeed(pct, compact = true)
+        if (badge.text != label) {
+            badge.text = label
         }
-        badge.visibility = View.VISIBLE
+        if (speedBadgeStyledAccent != accent || speedBadgeDrawable == null) {
+            speedBadgeStyledAccent = accent
+            badge.setTextColor(UiKit.contrastOn(accent))
+            val bg = speedBadgeDrawable ?: GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setStroke(dp(1).coerceAtLeast(1), 0xAA000000.toInt())
+            }.also { speedBadgeDrawable = it }
+            bg.setColor(accent)
+            if (badge.background !== bg) {
+                badge.background = bg
+            }
+        }
+        if (badge.visibility != View.VISIBLE) {
+            badge.visibility = View.VISIBLE
+        }
     }
 
     @JvmName("getSpeedBadgeForTest")
@@ -734,8 +750,9 @@ class FloatingModifierOverlay(private val activity: Activity) {
         menuEntries.add(
             tr("触屏操作说明…", "タッチ操作ガイド…", "Touch Controls Guide…") to {
                 val engine = TouchControlsGuide.resolveEngine(
-                    gameDir = xsAct?.currentGameRoot()?.let { java.io.File(it) },
-                    isSystem3x = isSys3x
+                    gameDir = if (xsAct != null) null else null,
+                    isSystem3x = isSys3x,
+                    isLegacySystem3 = xsAct?.isLegacySystem3GameCached() == true
                 )
                 TouchControlsGuide.showDialog(
                     activity = activity,

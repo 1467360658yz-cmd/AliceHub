@@ -12,6 +12,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 enum class VirtualControlKind(val id: Int) {
     BUTTON(0),
@@ -964,9 +965,25 @@ object GamepadBridge {
         else -> "#$slot"
     }
 
-    fun isPhysicalGamepadDevice(deviceId: Int): Boolean {
-        if (deviceId < 0) return false
-        val dev = InputDevice.getDevice(deviceId) ?: return false
+    private data class DeviceAxisCaps(
+        val isPhysicalGamepad: Boolean,
+        val useZForRx: Boolean,
+        val useRzForRy: Boolean
+    )
+
+    private val deviceAxisCapsCache = ConcurrentHashMap<Int, DeviceAxisCaps>()
+
+    @JvmStatic
+    @JvmOverloads
+    fun invalidateDeviceCache(deviceId: Int = -1) {
+        if (deviceId < 0) {
+            deviceAxisCapsCache.clear()
+        } else {
+            deviceAxisCapsCache.remove(deviceId)
+        }
+    }
+
+    private fun isPhysicalGamepadDeviceFromDevice(dev: InputDevice): Boolean {
         if (dev.isVirtual) return false
         val src = dev.sources
         val isGamepad = (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
@@ -981,6 +998,38 @@ object GamepadBridge {
         return true
     }
 
+    private fun resolveDeviceAxisCaps(deviceId: Int, eventDevice: InputDevice?): DeviceAxisCaps {
+        if (deviceId < 0) return DeviceAxisCaps(isPhysicalGamepad = false, useZForRx = true, useRzForRy = true)
+        deviceAxisCapsCache[deviceId]?.let { return it }
+        val dev = eventDevice ?: InputDevice.getDevice(deviceId)
+            ?: return DeviceAxisCaps(isPhysicalGamepad = false, useZForRx = true, useRzForRy = true)
+        val isPhysical = isPhysicalGamepadDeviceFromDevice(dev)
+        val caps = if (isPhysical) {
+            val hasZ = dev.getMotionRange(MotionEvent.AXIS_Z, InputDevice.SOURCE_JOYSTICK) != null
+            val hasRx = dev.getMotionRange(MotionEvent.AXIS_RX, InputDevice.SOURCE_JOYSTICK) != null
+            val hasRz = dev.getMotionRange(MotionEvent.AXIS_RZ, InputDevice.SOURCE_JOYSTICK) != null
+            val hasRy = dev.getMotionRange(MotionEvent.AXIS_RY, InputDevice.SOURCE_JOYSTICK) != null
+            DeviceAxisCaps(
+                isPhysicalGamepad = true,
+                useZForRx = hasZ || !hasRx,
+                useRzForRy = hasRz || !hasRy
+            )
+        } else {
+            DeviceAxisCaps(isPhysicalGamepad = false, useZForRx = true, useRzForRy = true)
+        }
+        if (deviceAxisCapsCache.size >= 64) {
+            deviceAxisCapsCache.clear()
+        }
+        deviceAxisCapsCache[deviceId] = caps
+        return caps
+    }
+
+    fun isPhysicalGamepadDevice(deviceId: Int): Boolean {
+        if (deviceId < 0) return false
+        val dev = InputDevice.getDevice(deviceId) ?: return false
+        return isPhysicalGamepadDeviceFromDevice(dev)
+    }
+
     fun isGamepadKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
         val isPadKey = KeyEvent.isGamepadButton(code) ||
@@ -992,7 +1041,7 @@ object GamepadBridge {
         val fromPadSrc = (event.source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
             (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
         if (fromPadSrc || isPadKey) {
-            return isPhysicalGamepadDevice(event.deviceId) || KeyEvent.isGamepadButton(code)
+            return resolveDeviceAxisCaps(event.deviceId, event.device).isPhysicalGamepad || KeyEvent.isGamepadButton(code)
         }
         return false
     }
@@ -1044,23 +1093,24 @@ object GamepadBridge {
         else -> null
     }
 
+    fun extractMotionAxesInto(ev: MotionEvent, out: FloatArray): Boolean {
+        if ((ev.source and InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK) return false
+        if (ev.action != MotionEvent.ACTION_MOVE) return false
+        val caps = resolveDeviceAxisCaps(ev.deviceId, ev.device)
+        if (!caps.isPhysicalGamepad) return false
+        out[0] = ev.getAxisValue(MotionEvent.AXIS_X)
+        out[1] = ev.getAxisValue(MotionEvent.AXIS_Y)
+        out[2] = if (caps.useZForRx) ev.getAxisValue(MotionEvent.AXIS_Z) else ev.getAxisValue(MotionEvent.AXIS_RX)
+        out[3] = if (caps.useRzForRy) ev.getAxisValue(MotionEvent.AXIS_RZ) else ev.getAxisValue(MotionEvent.AXIS_RY)
+        out[4] = maxOf(ev.getAxisValue(MotionEvent.AXIS_LTRIGGER), ev.getAxisValue(MotionEvent.AXIS_BRAKE))
+        out[5] = maxOf(ev.getAxisValue(MotionEvent.AXIS_RTRIGGER), ev.getAxisValue(MotionEvent.AXIS_GAS))
+        out[6] = ev.getAxisValue(MotionEvent.AXIS_HAT_X)
+        out[7] = ev.getAxisValue(MotionEvent.AXIS_HAT_Y)
+        return true
+    }
+
     fun extractMotionAxes(ev: MotionEvent): FloatArray? {
-        if ((ev.source and InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK) return null
-        if (ev.action != MotionEvent.ACTION_MOVE) return null
-        if (!isPhysicalGamepadDevice(ev.deviceId)) return null
-        val dev = ev.device ?: InputDevice.getDevice(ev.deviceId)
-        val lx = ev.getAxisValue(MotionEvent.AXIS_X)
-        val ly = ev.getAxisValue(MotionEvent.AXIS_Y)
-        val hasZ = dev?.getMotionRange(MotionEvent.AXIS_Z, InputDevice.SOURCE_JOYSTICK) != null
-        val hasRx = dev?.getMotionRange(MotionEvent.AXIS_RX, InputDevice.SOURCE_JOYSTICK) != null
-        val rx = if (hasZ || !hasRx) ev.getAxisValue(MotionEvent.AXIS_Z) else ev.getAxisValue(MotionEvent.AXIS_RX)
-        val hasRz = dev?.getMotionRange(MotionEvent.AXIS_RZ, InputDevice.SOURCE_JOYSTICK) != null
-        val hasRy = dev?.getMotionRange(MotionEvent.AXIS_RY, InputDevice.SOURCE_JOYSTICK) != null
-        val ry = if (hasRz || !hasRy) ev.getAxisValue(MotionEvent.AXIS_RZ) else ev.getAxisValue(MotionEvent.AXIS_RY)
-        val lt = maxOf(ev.getAxisValue(MotionEvent.AXIS_LTRIGGER), ev.getAxisValue(MotionEvent.AXIS_BRAKE))
-        val rt = maxOf(ev.getAxisValue(MotionEvent.AXIS_RTRIGGER), ev.getAxisValue(MotionEvent.AXIS_GAS))
-        val hatX = ev.getAxisValue(MotionEvent.AXIS_HAT_X)
-        val hatY = ev.getAxisValue(MotionEvent.AXIS_HAT_Y)
-        return floatArrayOf(lx, ly, rx, ry, lt, rt, hatX, hatY)
+        val out = FloatArray(8)
+        return if (extractMotionAxesInto(ev, out)) out else null
     }
 }

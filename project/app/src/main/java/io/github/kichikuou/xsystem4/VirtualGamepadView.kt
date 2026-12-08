@@ -71,6 +71,9 @@ class VirtualGamepadView(context: Context) : View(context) {
     private var lastPassthroughDeviceId = 0
     private var lastPassthroughSource = android.view.InputDevice.SOURCE_TOUCHSCREEN
     private val tmpLoc = IntArray(2)
+    private var passthroughIdxScratch = IntArray(16)
+    private var passthroughPropsScratch = Array(16) { MotionEvent.PointerProperties() }
+    private var passthroughCoordsScratch = Array(16) { MotionEvent.PointerCoords() }
 
     private var profile: GamepadProfile = GamepadProfile()
     private var editMode: Boolean = false
@@ -87,8 +90,9 @@ class VirtualGamepadView(context: Context) : View(context) {
     private val activeTouches = SparseArray<ActiveTouch>()
     private val pressedButtonIds = HashSet<String>()
     private val toggledLatchedIds = HashSet<String>()
-    private val stickPositions = HashMap<String, Pair<Float, Float>>() // id -> (-1..1, -1..1)
-    private var dpadDirs = BooleanArray(4) // L, R, U, D
+    private val stickPositions = HashMap<String, android.graphics.PointF>() // id -> (-1..1, -1..1)
+    private val activeStickIds = HashSet<String>()
+    private val dpadDirs = BooleanArray(4) // L, R, U, D
 
     private val density = resources.displayMetrics.density
     private fun dp(v: Float): Float = v * density
@@ -186,8 +190,8 @@ class VirtualGamepadView(context: Context) : View(context) {
         pressedButtonIds.clear()
         // Native reset clears toggle latches too; keep UI state in sync.
         toggledLatchedIds.clear()
-        stickPositions.clear()
-        dpadDirs = BooleanArray(4)
+        activeStickIds.clear()
+        dpadDirs.fill(false)
         if (GameModifierBridge.ensureLoaded()) {
             try {
                 GamepadBridge.nativeClearVirtualInputs()
@@ -327,7 +331,7 @@ class VirtualGamepadView(context: Context) : View(context) {
                 for (i in 0 until event.pointerCount) {
                     val pid = event.getPointerId(i)
                     val active = activeTouches.get(pid) ?: continue
-                    val geom = geoms.firstOrNull { it.spec.id == active.controlId } ?: continue
+                    val geom = findGeomById(geoms, active.controlId) ?: continue
                     if (geom.spec.kind == VirtualControlKind.DPAD || geom.spec.kind == VirtualControlKind.STICK) {
                         applyControlTouchUpdate(geom, event.getX(i), event.getY(i), true)
                         visualChanged = true
@@ -349,7 +353,7 @@ class VirtualGamepadView(context: Context) : View(context) {
                 val active = activeTouches.get(pid)
                 if (active != null) {
                     activeTouches.remove(pid)
-                    val geom = geoms.firstOrNull { it.spec.id == active.controlId }
+                    val geom = findGeomById(geoms, active.controlId)
                     if (geom != null) {
                         applyControlTouchRelease(geom)
                     }
@@ -366,37 +370,71 @@ class VirtualGamepadView(context: Context) : View(context) {
         return activeTouches.size() > 0 || passthroughIds.isNotEmpty()
     }
 
+    private fun findGeomById(geoms: List<ControlGeometry>, id: String): ControlGeometry? {
+        for (i in 0 until geoms.size) {
+            val g = geoms[i]
+            if (g.spec.id == id) return g
+        }
+        return null
+    }
+
+    private fun ensurePassthroughCapacity(needed: Int) {
+        if (needed <= passthroughIdxScratch.size) return
+        val newCap = maxOf(needed, passthroughIdxScratch.size * 2)
+        passthroughIdxScratch = IntArray(newCap)
+        passthroughPropsScratch = Array(newCap) { idx ->
+            if (idx < passthroughPropsScratch.size) passthroughPropsScratch[idx]
+            else MotionEvent.PointerProperties()
+        }
+        passthroughCoordsScratch = Array(newCap) { idx ->
+            if (idx < passthroughCoordsScratch.size) passthroughCoordsScratch[idx]
+            else MotionEvent.PointerCoords()
+        }
+    }
+
     /**
      * Re-dispatches the pointers tracked in [passthroughIds] to the game surface as a
      * self-contained gesture. [actionPid] is the pointer going down/up (or -1 for MOVE).
      */
     private fun forwardPassthrough(event: MotionEvent, actionPid: Int, isDown: Boolean) {
         val target = passthroughTargetProvider?.invoke() ?: return
-        val indices = ArrayList<Int>(passthroughIds.size)
-        for (i in 0 until event.pointerCount) {
-            if (passthroughIds.contains(event.getPointerId(i))) indices.add(i)
+        val ptrCount = event.pointerCount
+        ensurePassthroughCapacity(ptrCount)
+        var count = 0
+        for (i in 0 until ptrCount) {
+            if (passthroughIds.contains(event.getPointerId(i))) {
+                passthroughIdxScratch[count++] = i
+            }
         }
-        if (indices.isEmpty()) return
+        if (count == 0) return
         getLocationOnScreen(tmpLoc)
         val ox = tmpLoc[0]
         val oy = tmpLoc[1]
         target.getLocationOnScreen(tmpLoc)
         val dx = (ox - tmpLoc[0]).toFloat()
         val dy = (oy - tmpLoc[1]).toFloat()
-        val props = Array(indices.size) { MotionEvent.PointerProperties() }
-        val coords = Array(indices.size) { MotionEvent.PointerCoords() }
+        val props = passthroughPropsScratch
+        val coords = passthroughCoordsScratch
         var actionIdx = 0
-        for ((k, i) in indices.withIndex()) {
-            event.getPointerProperties(i, props[k])
-            event.getPointerCoords(i, coords[k])
-            coords[k].x += dx
-            coords[k].y += dy
-            if (props[k].id == actionPid) actionIdx = k
-            passthroughLastPos.getOrPut(props[k].id) { android.graphics.PointF() }.set(coords[k].x, coords[k].y)
+        for (k in 0 until count) {
+            val i = passthroughIdxScratch[k]
+            val p = props[k]
+            val c = coords[k]
+            event.getPointerProperties(i, p)
+            event.getPointerCoords(i, c)
+            c.x += dx
+            c.y += dy
+            if (p.id == actionPid) actionIdx = k
+            val pos = passthroughLastPos[p.id]
+            if (pos != null) {
+                pos.set(c.x, c.y)
+            } else {
+                passthroughLastPos[p.id] = android.graphics.PointF(c.x, c.y)
+            }
         }
         val outAction = when {
             actionPid < 0 -> MotionEvent.ACTION_MOVE
-            indices.size == 1 -> if (isDown) MotionEvent.ACTION_DOWN else MotionEvent.ACTION_UP
+            count == 1 -> if (isDown) MotionEvent.ACTION_DOWN else MotionEvent.ACTION_UP
             else -> (if (isDown) MotionEvent.ACTION_POINTER_DOWN else MotionEvent.ACTION_POINTER_UP) or
                 (actionIdx shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
         }
@@ -407,7 +445,7 @@ class VirtualGamepadView(context: Context) : View(context) {
             android.view.InputDevice.SOURCE_TOUCHSCREEN
         }
         val out = MotionEvent.obtain(
-            passthroughDownTime, event.eventTime, outAction, indices.size, props, coords,
+            passthroughDownTime, event.eventTime, outAction, count, props, coords,
             event.metaState, event.buttonState, 1f, 1f, event.deviceId, 0, event.source, event.flags
         )
         try {
@@ -568,19 +606,22 @@ class VirtualGamepadView(context: Context) : View(context) {
                 val dx = x - geom.cx
                 val dy = y - geom.cy
                 val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
-                val dirs = BooleanArray(4)
                 if (dist > geom.radius * 0.16f) {
                     val threshold = dist * 0.38f
-                    dirs[0] = dx < -threshold // Left
-                    dirs[1] = dx > threshold  // Right
-                    dirs[2] = dy < -threshold // Up
-                    dirs[3] = dy > threshold  // Down
+                    dpadDirs[0] = dx < -threshold // Left
+                    dpadDirs[1] = dx > threshold  // Right
+                    dpadDirs[2] = dy < -threshold // Up
+                    dpadDirs[3] = dy > threshold  // Down
+                } else {
+                    dpadDirs[0] = false
+                    dpadDirs[1] = false
+                    dpadDirs[2] = false
+                    dpadDirs[3] = false
                 }
-                dpadDirs = dirs
                 if (GameModifierBridge.ensureLoaded()) {
                     try {
                         GamepadBridge.nativeSetVirtualDPad(
-                            spec.stickMode, dirs[0], dirs[1], dirs[2], dirs[3]
+                            spec.stickMode, dpadDirs[0], dpadDirs[1], dpadDirs[2], dpadDirs[3]
                         )
                     } catch (_: Throwable) {
                     }
@@ -597,7 +638,13 @@ class VirtualGamepadView(context: Context) : View(context) {
                 }
                 val nx = (dx / travel).coerceIn(-1f, 1f)
                 val ny = (dy / travel).coerceIn(-1f, 1f)
-                stickPositions[spec.id] = nx to ny
+                val pos = stickPositions[spec.id]
+                if (pos != null) {
+                    pos.set(nx, ny)
+                } else {
+                    stickPositions[spec.id] = android.graphics.PointF(nx, ny)
+                }
+                activeStickIds.add(spec.id)
                 val stickIdx = if (spec.id == "stick_r") 1 else 0
                 if (GameModifierBridge.ensureLoaded()) {
                     try {
@@ -618,7 +665,7 @@ class VirtualGamepadView(context: Context) : View(context) {
                 }
             }
             VirtualControlKind.DPAD -> {
-                dpadDirs = BooleanArray(4)
+                dpadDirs.fill(false)
                 if (GameModifierBridge.ensureLoaded()) {
                     try {
                         GamepadBridge.nativeSetVirtualDPad(spec.stickMode, false, false, false, false)
@@ -627,7 +674,8 @@ class VirtualGamepadView(context: Context) : View(context) {
                 }
             }
             VirtualControlKind.STICK -> {
-                stickPositions.remove(spec.id)
+                activeStickIds.remove(spec.id)
+                stickPositions[spec.id]?.set(0f, 0f)
                 val stickIdx = if (spec.id == "stick_r") 1 else 0
                 if (GameModifierBridge.ensureLoaded()) {
                     try {
@@ -795,10 +843,10 @@ class VirtualGamepadView(context: Context) : View(context) {
         val r = geom.radius
         val cx = geom.cx
         val cy = geom.cy
-        val pos = stickPositions[geom.spec.id]
-        val nx = pos?.first ?: 0f
-        val ny = pos?.second ?: 0f
-        val active = pos != null
+        val active = activeStickIds.contains(geom.spec.id)
+        val pos = if (active) stickPositions[geom.spec.id] else null
+        val nx = pos?.x ?: 0f
+        val ny = pos?.y ?: 0f
 
         // Outer ring
         fillPaint.color = Color.argb((alphaInt * 0.45f).toInt(), 16, 20, 30)

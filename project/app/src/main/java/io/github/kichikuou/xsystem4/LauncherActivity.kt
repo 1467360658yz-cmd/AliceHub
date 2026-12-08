@@ -9,6 +9,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.Log
@@ -32,6 +34,14 @@ import android.widget.ListView
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val LAUNCHER_INSTALL_ARCHIVE_REQ = 31
 private const val LAUNCHER_INSTALL_DIR_REQ = 32
@@ -532,6 +542,31 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
     companion object {
         private var savedGameList: GameList? = null
 
+        internal fun peekSavedGameListSnapshot(context: Context): Pair<GameList, List<Item>>? {
+            val existing = savedGameList ?: return null
+            if (existing.isClosed) return null
+            if (existing.appFilesDir != context.applicationContext.filesDir) return null
+            if (existing.publicStorageRoot != AppStorage.publicRoot(context)) return null
+            if (existing.scannedLinkedStateGen != LinkedGameStorage.stateGeneration()) return null
+            val snap = existing.snapshotItems()
+            if (!existing.hasCompletedInitialDiskScan && snap.isEmpty()) return null
+            return existing to snap
+        }
+
+        internal fun startVerifiedStorageMigration(activity: Activity, retry: Boolean = false, onComplete: () -> Unit): Boolean {
+            if (SharedStorageMigration.attach(activity, onComplete)) return true
+            if (savedGameList?.canRelocateStorage() == false || SaveManagerActivity.hasActiveSaveOperation() ||
+                UncensoredPatchManager.isAnyDownloading() ||
+                GameCatalog.isGameProcessRunning(activity)
+            ) return false
+            SharedStorageMigration.start(activity, retry, onFinished = {
+                savedGameList?.close()
+                savedGameList = null
+                GameList.clearStartupCache(activity)
+            }, onComplete = onComplete)
+            return true
+        }
+
         internal fun showStorageMigration(activity: Activity, retry: Boolean = false, onComplete: () -> Unit): Boolean {
             if (SharedStorageMigration.attach(activity, onComplete)) return true
             if (savedGameList?.canRelocateStorage() == false || SaveManagerActivity.hasActiveSaveOperation() ||
@@ -555,6 +590,8 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         fun obtainGameList(activity: Activity, refresh: Boolean = false, allowAsyncInit: Boolean = false): GameList {
             val existing = savedGameList
             if (existing == null ||
+                existing.isClosed ||
+                existing.appFilesDir != activity.applicationContext.filesDir ||
                 (refresh && existing.installState is InstallState.Idle && !existing.isRestoringMod) ||
                 (existing.publicStorageRoot != AppStorage.publicRoot(activity) && existing.canRelocateStorage())
             ) {
@@ -592,6 +629,12 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
     private var onboardingLaunched = false
     private var resumed = false
     private var pendingLinkAfterStoragePermission = false
+    private val launcherScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val storageCheckGeneration = AtomicInteger(0)
+    private var storageCheckJob: Job? = null
+    private val searchDebounceHandler = Handler(Looper.getMainLooper())
+    private var pendingSearchRunnable: Runnable? = null
+    private val searchDebounceMs = 100L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -693,13 +736,28 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         searchInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                adapter.setFilter(s?.toString().orEmpty())
-                updateSearchEmptyState()
+                val query = s?.toString().orEmpty()
+                cancelPendingSearchDebounce()
+                if (query.isEmpty()) {
+                    adapter.setFilter("")
+                    updateSearchEmptyState()
+                } else {
+                    val runnable = Runnable {
+                        pendingSearchRunnable = null
+                        if (!isFinishing && !isDestroyed && ::adapter.isInitialized) {
+                            adapter.setFilter(query)
+                            updateSearchEmptyState()
+                        }
+                    }
+                    pendingSearchRunnable = runnable
+                    searchDebounceHandler.postDelayed(runnable, searchDebounceMs)
+                }
             }
             override fun afterTextChanged(s: Editable?) {}
         })
         searchInput.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                flushPendingSearchFilter()
                 hideSoftKeyboard()
                 searchInput.clearFocus()
                 true
@@ -859,6 +917,21 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         listView.visibility = if (showEmpty) View.GONE else View.VISIBLE
     }
 
+    private fun cancelPendingSearchDebounce() {
+        pendingSearchRunnable?.let { searchDebounceHandler.removeCallbacks(it) }
+        pendingSearchRunnable = null
+    }
+
+    private fun flushPendingSearchFilter() {
+        if (pendingSearchRunnable != null) {
+            cancelPendingSearchDebounce()
+            if (::adapter.isInitialized && ::searchInput.isInitialized) {
+                adapter.setFilter(searchInput.text?.toString().orEmpty())
+                updateSearchEmptyState()
+            }
+        }
+    }
+
     private fun setSearchVisible(visible: Boolean) {
         if (visible) {
             searchBarContainer.visibility = View.VISIBLE
@@ -869,6 +942,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
                 imm?.showSoftInput(searchInput, InputMethodManager.SHOW_IMPLICIT)
             }
         } else {
+            cancelPendingSearchDebounce()
             syncSearchBackCallback(false)
             hideSoftKeyboard()
             searchInput.setText("")
@@ -1021,18 +1095,78 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
             }
             return
         }
-        if (prepareStorageIfNeeded()) return
+        val onMigrationComplete = {
+            if (resumed && !isFinishing && !isDestroyed) {
+                continueResumeAfterStorageCheck()
+            }
+        }
+        if (SharedStorageMigration.attach(this, onMigrationComplete)) return
+
+        val publicRoot = AppStorage.publicRoot(this)
+        if (publicRoot == null) {
+            continueResumeAfterStorageCheck()
+            return
+        }
+
+        val canCheckMigration = savedGameList?.canRelocateStorage() != false &&
+            !SaveManagerActivity.hasActiveSaveOperation() &&
+            !UncensoredPatchManager.isAnyDownloading() &&
+            !GameCatalog.isGameProcessRunning(this)
+        val rootPreparedBefore = AppStorage.isPublicRootPreparedInPrefs(this, publicRoot)
+
+        if (!canCheckMigration) {
+            continueResumeAfterStorageCheck()
+            return
+        }
+
+        if (rootPreparedBefore) {
+            // Already prepared for this root: show launcher immediately and verify residual/conflict
+            // storage state off the main thread so onResume never blocks on recursive SHA-256 walks.
+            continueResumeAfterStorageCheck()
+            launchAsyncStoragePreparationCheck(blockLauncherInit = false, onMigrationComplete = onMigrationComplete)
+        } else {
+            // First-time preparation on a new public storage root: run the check off the main thread
+            // before starting disk sync to avoid racing with migration.
+            launchAsyncStoragePreparationCheck(blockLauncherInit = true, onMigrationComplete = onMigrationComplete)
+        }
+    }
+
+    private fun continueResumeAfterStorageCheck() {
         val didInitialize = !::gameList.isInitialized
         val initialRunningRoot = if (didInitialize) initializeLauncher() else null
         resumeLauncher(initialRunningRoot, hasPrecomputedRunningRoot = didInitialize)
         AppUpdater.resumePendingInstall(this)
     }
 
-    private fun prepareStorageIfNeeded(): Boolean = showStorageMigration(this) {
-        if (resumed) {
-            val didInitialize = !::gameList.isInitialized
-            val initialRunningRoot = if (didInitialize) initializeLauncher() else null
-            resumeLauncher(initialRunningRoot, hasPrecomputedRunningRoot = didInitialize)
+    private fun launchAsyncStoragePreparationCheck(
+        blockLauncherInit: Boolean,
+        onMigrationComplete: () -> Unit
+    ) {
+        storageCheckJob?.cancel()
+        val gen = storageCheckGeneration.incrementAndGet()
+        val appCtx = applicationContext
+        storageCheckJob = launcherScope.launch {
+            val needsPrep = withContext(Dispatchers.IO) {
+                AppStorage.checkPublicStoragePreparationCached(appCtx)
+            }
+            if (!resumed || isFinishing || isDestroyed || storageCheckGeneration.get() != gen) {
+                return@launch
+            }
+            if (needsPrep) {
+                val started = startVerifiedStorageMigration(
+                    this@LauncherActivity,
+                    retry = false,
+                    onComplete = onMigrationComplete
+                )
+                if (!started && blockLauncherInit) {
+                    continueResumeAfterStorageCheck()
+                }
+            } else {
+                SharedStorageMigration.showPendingFailureNotice(this@LauncherActivity)
+                if (blockLauncherInit) {
+                    continueResumeAfterStorageCheck()
+                }
+            }
         }
     }
 
@@ -1091,6 +1225,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
 
     override fun onPause() {
         resumed = false
+        storageCheckJob?.cancel()
         if (::gameList.isInitialized && gameList.observer === this) {
             gameList.observer = null
         }
@@ -1099,6 +1234,9 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
     }
 
     override fun onDestroy() {
+        cancelPendingSearchDebounce()
+        storageCheckJob?.cancel()
+        launcherScope.cancel()
         SharedStorageMigration.detach(this)
         syncSearchBackCallback(false)
         if (::gameList.isInitialized && gameList.observer === this) {
@@ -1165,22 +1303,31 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
     override fun onInstallSuccess() {
         lastProgressRenderMs = 0L
         lastRenderedInstallingGameId = null
-        reloadEntries()
-        renderInstallState(gameList.installState)
+        val st = gameList.installState
+        if (st is InstallState.Idle) {
+            reloadEntries()
+        }
+        renderInstallState(st)
     }
 
     override fun onInstallCancelled() {
         lastProgressRenderMs = 0L
         lastRenderedInstallingGameId = null
-        reloadEntries()
-        renderInstallState(gameList.installState)
+        val st = gameList.installState
+        if (st is InstallState.Idle) {
+            reloadEntries()
+        }
+        renderInstallState(st)
     }
 
     override fun onInstallFailure(msgId: Int) {
         lastProgressRenderMs = 0L
         lastRenderedInstallingGameId = null
-        reloadEntries()
-        renderInstallState(gameList.installState)
+        val st = gameList.installState
+        if (st is InstallState.Idle) {
+            reloadEntries()
+        }
+        renderInstallState(st)
     }
 
     private fun setGameList(

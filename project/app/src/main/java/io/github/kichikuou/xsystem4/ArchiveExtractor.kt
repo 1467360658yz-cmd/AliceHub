@@ -12,11 +12,16 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.nio.CharBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
+import java.nio.charset.CharsetDecoder
+import java.nio.charset.CharsetEncoder
 import java.nio.charset.CodingErrorAction
+import java.nio.file.Files
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 object ArchiveExtractor {
     private const val TAG = "ArchiveExtractor"
@@ -287,6 +292,28 @@ object ArchiveExtractor {
         return penalty
     }
 
+    private class ThreadCharsetCodecs {
+        val gbkEncoder: CharsetEncoder = GBK_CHARSET.newEncoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        val cp932Encoder: CharsetEncoder = CP932_CHARSET.newEncoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        val big5Encoder: CharsetEncoder = BIG5_CHARSET.newEncoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        val cp932Decoder: CharsetDecoder = CP932_CHARSET.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        val singleCharArr = CharArray(1)
+        val singleCharBuf: CharBuffer = CharBuffer.wrap(singleCharArr)
+        val singleOutBuf: ByteBuffer = ByteBuffer.allocate(4)
+    }
+
+    private val threadCodecs = ThreadLocal.withInitial { ThreadCharsetCodecs() }
+    private val mojibakeCache = ConcurrentHashMap<String, String>()
+    private const val MOJIBAKE_CACHE_MAX_SIZE = 512
+
     /**
      * Repairs a filename or relative path whose Shift-JIS bytes were previously decoded as GBK
      * (e.g. "愴崙儔儞僗_Sys.ASD" -> "戦国ランス_Sys.ASD", "儔儞僗丒僋僄僗僩.ain" -> "ランス・クエスト.ain").
@@ -296,32 +323,72 @@ object ArchiveExtractor {
     fun repairSjisAsGbkMojibake(input: String): String {
         if (input.isEmpty()) return input
         var hasNonAscii = false
-        for (ch in input) {
-            if (ch.code >= 0x80) {
+        for (i in 0 until input.length) {
+            if (input[i].code >= 0x80) {
                 hasNonAscii = true
                 break
             }
         }
         if (!hasNonAscii) return input
 
-        val normalized = input.replace('\\', '/')
-        val sep = if (input.contains('\\') && !input.contains('/')) '\\' else '/'
-        val repairedSegments = normalized.split('/').map { seg -> repairSegmentSjisAsGbk(seg) }
-        return repairedSegments.joinToString(sep.toString())
+        mojibakeCache[input]?.let { return it }
+
+        val result = if (input.indexOf('/') < 0 && input.indexOf('\\') < 0) {
+            repairSegmentSjisAsGbk(input)
+        } else {
+            val normalized = input.replace('\\', '/')
+            val sep = if (input.contains('\\') && !input.contains('/')) '\\' else '/'
+            val repairedSegments = normalized.split('/').map { seg -> repairSegmentSjisAsGbk(seg) }
+            repairedSegments.joinToString(sep.toString())
+        }
+        if (mojibakeCache.size >= MOJIBAKE_CACHE_MAX_SIZE) {
+            mojibakeCache.clear()
+        }
+        mojibakeCache[input] = result
+        return result
     }
 
     private enum class Cp932CharClass {
         ASCII, KANA_SYM, JIS1, JIS2, HALFWIDTH, EXT, NON_CP932, PUA
     }
 
-    private fun classifyCp932Char(ch: Char): Cp932CharClass {
+    /**
+     * Encodes a single char with a thread-local strict encoder without allocating a new
+     * CharsetEncoder or String. Returns -1 if unmappable/malformed, otherwise `(len shl 16) | code16`.
+     */
+    private fun encodeSingleCharStrict(ch: Char, encoder: CharsetEncoder, codecs: ThreadCharsetCodecs): Int {
+        encoder.reset()
+        codecs.singleCharArr[0] = ch
+        codecs.singleCharBuf.clear()
+        codecs.singleOutBuf.clear()
+        val cr1 = encoder.encode(codecs.singleCharBuf, codecs.singleOutBuf, true)
+        if (cr1.isError) return -1
+        if (cr1.isOverflow) return (3 shl 16)
+        val cr2 = encoder.flush(codecs.singleOutBuf)
+        if (cr2.isError) return -1
+        if (cr2.isOverflow) return (3 shl 16)
+        codecs.singleOutBuf.flip()
+        val len = codecs.singleOutBuf.remaining()
+        return when (len) {
+            1 -> (1 shl 16) or (codecs.singleOutBuf.get(0).toInt() and 0xFF)
+            2 -> (2 shl 16) or (
+                ((codecs.singleOutBuf.get(0).toInt() and 0xFF) shl 8) or
+                    (codecs.singleOutBuf.get(1).toInt() and 0xFF)
+                )
+            else -> (len shl 16)
+        }
+    }
+
+    private fun classifyCp932Char(ch: Char, codecs: ThreadCharsetCodecs): Cp932CharClass {
         val code = ch.code
         if (code < 0x80) return Cp932CharClass.ASCII
         if (code in 0xE000..0xF8FF || ch == '\uFFFD') return Cp932CharClass.PUA
-        val encoded = encodeStrict(ch.toString(), CP932_CHARSET) ?: return Cp932CharClass.NON_CP932
-        if (encoded.size == 1) return Cp932CharClass.HALFWIDTH
-        if (encoded.size != 2) return Cp932CharClass.EXT
-        val sjis = ((encoded[0].toInt() and 0xFF) shl 8) or (encoded[1].toInt() and 0xFF)
+        val packed = encodeSingleCharStrict(ch, codecs.cp932Encoder, codecs)
+        if (packed < 0) return Cp932CharClass.NON_CP932
+        val len = packed ushr 16
+        if (len == 1) return Cp932CharClass.HALFWIDTH
+        if (len != 2) return Cp932CharClass.EXT
+        val sjis = packed and 0xFFFF
         return when (sjis) {
             in 0x8140..0x81AC, in 0x824F..0x8258, in 0x829F..0x82F1, in 0x8340..0x8396 -> Cp932CharClass.KANA_SYM
             in 0x8260..0x8279, in 0x889F..0x9872 -> Cp932CharClass.JIS1
@@ -330,18 +397,18 @@ object ArchiveExtractor {
         }
     }
 
-    private fun isCommonBig5Char(ch: Char): Boolean {
-        val enc = encodeStrict(ch.toString(), BIG5_CHARSET) ?: return false
-        if (enc.size != 2) return false
-        val code = ((enc[0].toInt() and 0xFF) shl 8) or (enc[1].toInt() and 0xFF)
+    private fun isCommonBig5Char(ch: Char, codecs: ThreadCharsetCodecs): Boolean {
+        val packed = encodeSingleCharStrict(ch, codecs.big5Encoder, codecs)
+        if (packed < 0 || (packed ushr 16) != 2) return false
+        val code = packed and 0xFFFF
         // Big5 punctuation (0xA140..0xA3BF) and Level-1 frequently-used Traditional Chinese (0xA440..0xC67E)
         return code in 0xA140..0xA3BF || code in 0xA440..0xC67E
     }
 
-    private fun scoreJapanesePlausibility(text: String): Int {
+    private fun scoreJapanesePlausibility(text: String, codecs: ThreadCharsetCodecs): Int {
         var score = 0
-        for (ch in text) {
-            when (classifyCp932Char(ch)) {
+        for (i in 0 until text.length) {
+            when (classifyCp932Char(text[i], codecs)) {
                 Cp932CharClass.ASCII -> Unit
                 Cp932CharClass.KANA_SYM -> score += 4
                 Cp932CharClass.JIS1 -> score += 3
@@ -354,8 +421,17 @@ object ArchiveExtractor {
     }
 
     private fun repairSegmentSjisAsGbk(seg: String): String {
-        if (seg.isEmpty() || seg.none { it.code >= 0x80 }) return seg
-        val gbkBytes = encodeStrict(seg, GBK_CHARSET) ?: return seg
+        if (seg.isEmpty()) return seg
+        var hasNonAscii = false
+        for (i in 0 until seg.length) {
+            if (seg[i].code >= 0x80) {
+                hasNonAscii = true
+                break
+            }
+        }
+        if (!hasNonAscii) return seg
+        val codecs = threadCodecs.get()!!
+        val gbkBytes = encodeStrictWith(seg, codecs.gbkEncoder) ?: return seg
         var i = 0
         var cjkPairs = 0
         var nonGb2312Pairs = 0
@@ -383,14 +459,15 @@ object ArchiveExtractor {
             i += 2
         }
         if (cjkPairs == 0 || nonGb2312Pairs != cjkPairs) return seg
-        val decoded = decodeStrict(gbkBytes, CP932_CHARSET) ?: return seg
+        val decoded = decodeStrictWith(gbkBytes, codecs.cp932Decoder) ?: return seg
         if (decoded.indexOf('\uFFFD') >= 0) return seg
 
         // Do not rewrite segments whose non-ASCII characters are already valid JIS-1 kanji / kana.
         var origAllJis1OrKana = true
-        for (ch in seg) {
+        for (idx in 0 until seg.length) {
+            val ch = seg[idx]
             if (ch.code < 0x80) continue
-            val cls = classifyCp932Char(ch)
+            val cls = classifyCp932Char(ch, codecs)
             if (cls != Cp932CharClass.KANA_SYM && cls != Cp932CharClass.JIS1) {
                 origAllJis1OrKana = false
                 break
@@ -400,12 +477,13 @@ object ArchiveExtractor {
 
         // Reject repairs that introduce PUA, halfwidth katakana, or non-JIS X 0208 characters.
         var decodedHasKana = false
-        for (ch in decoded) {
+        for (idx in 0 until decoded.length) {
+            val ch = decoded[idx]
             if (ch.code < 0x80) continue
             if (ch in '\u3041'..'\u309F' || ch in '\u30A1'..'\u30FF') {
                 decodedHasKana = true
             }
-            val cls = classifyCp932Char(ch)
+            val cls = classifyCp932Char(ch, codecs)
             if (cls == Cp932CharClass.PUA || cls == Cp932CharClass.NON_CP932 ||
                 cls == Cp932CharClass.EXT || cls == Cp932CharClass.HALFWIDTH
             ) {
@@ -417,9 +495,10 @@ object ArchiveExtractor {
         // produces zero hiragana/katakana (e.g. "媽媽.ain", "對戰.ini", "實戰.ini", "搖桿.txt").
         if (!decodedHasKana) {
             var allOrigCommonBig5 = true
-            for (ch in seg) {
+            for (idx in 0 until seg.length) {
+                val ch = seg[idx]
                 if (ch.code < 0x80) continue
-                if (!isCommonBig5Char(ch)) {
+                if (!isCommonBig5Char(ch, codecs)) {
                     allOrigCommonBig5 = false
                     break
                 }
@@ -427,19 +506,26 @@ object ArchiveExtractor {
             if (allOrigCommonBig5) return seg
         }
 
-        val origScore = scoreJapanesePlausibility(seg)
-        val decScore = scoreJapanesePlausibility(decoded)
+        val origScore = scoreJapanesePlausibility(seg, codecs)
+        val decScore = scoreJapanesePlausibility(decoded, codecs)
         if (decScore <= origScore || decScore <= 0) return seg
         return decoded
     }
 
-    private fun encodeStrict(text: String, cs: Charset): ByteArray? {
+    private fun encodeStrictWith(text: String, encoder: CharsetEncoder): ByteArray? {
         return try {
-            val buf = cs.newEncoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .encode(java.nio.CharBuffer.wrap(text))
+            encoder.reset()
+            val buf = encoder.encode(CharBuffer.wrap(text))
             ByteArray(buf.remaining()).also { buf.get(it) }
+        } catch (_: CharacterCodingException) {
+            null
+        }
+    }
+
+    private fun decodeStrictWith(rawBytes: ByteArray, decoder: CharsetDecoder): String? {
+        return try {
+            decoder.reset()
+            decoder.decode(ByteBuffer.wrap(rawBytes)).toString()
         } catch (_: CharacterCodingException) {
             null
         }
@@ -692,6 +778,29 @@ object ArchiveExtractor {
         var currentRelPath = ""
         var latestBytesWritten = 0L
         val createdDirs = HashSet<String>()
+        val verifiedParentDirs = HashMap<String, File>()
+        verifiedParentDirs[""] = destCanonical
+        var cachedAvailBytes = Long.MAX_VALUE
+        var bytesSinceStatFs = 0L
+        var filesSinceStatFs = 0
+        var statFsInitialized = false
+        val statFsRefreshBytes = 16L * 1024L * 1024L
+        val statFsRefreshFiles = 64
+
+        fun resolveVerifiedParent(parentParts: List<String>, rawDecoded: String): File {
+            if (parentParts.isEmpty()) return destCanonical
+            val key = parentParts.joinToString("/")
+            verifiedParentDirs[key]?.let { return it }
+            val dirFile = File(destCanonical, parentParts.joinToString(File.separator)).canonicalFile
+            if (dirFile != destCanonical && !dirFile.path.startsWith(rootPrefix)) {
+                throw IOException("Archive directory escapes destination directory: $rawDecoded")
+            }
+            if (createdDirs.add(dirFile.path)) {
+                dirFile.mkdirs()
+            }
+            verifiedParentDirs[key] = dirFile
+            return dirFile
+        }
 
         return object : NativeCallback {
             override fun onEntry(rawPath: ByteArray, entrySize: Long): String? {
@@ -714,39 +823,52 @@ object ArchiveExtractor {
                     return null
                 }
                 if (isDirBySuffix) {
-                    val dirFile = File(destCanonical, parts.joinToString(File.separator)).canonicalFile
-                    if (dirFile != destCanonical && !dirFile.path.startsWith(rootPrefix)) {
-                        throw IOException("Archive directory escapes destination directory: $decoded")
-                    }
-                    if (createdDirs.add(dirFile.path)) {
-                        dirFile.mkdirs()
-                    }
+                    resolveVerifiedParent(parts, decoded)
                     return null
                 }
 
                 if (entrySize > 0L) {
-                    val avail = try {
-                        StatFs(destCanonical.path).availableBytes - MIN_FREE_HEADROOM_BYTES
-                    } catch (_: Throwable) {
+                    val estimatedRemaining = if (cachedAvailBytes == Long.MAX_VALUE) {
                         Long.MAX_VALUE
+                    } else {
+                        (cachedAvailBytes - bytesSinceStatFs).coerceAtLeast(0L)
                     }
-                    if (entrySize > avail) {
+                    if (!statFsInitialized ||
+                        bytesSinceStatFs >= statFsRefreshBytes ||
+                        filesSinceStatFs >= statFsRefreshFiles ||
+                        entrySize > estimatedRemaining
+                    ) {
+                        cachedAvailBytes = try {
+                            StatFs(destCanonical.path).availableBytes - MIN_FREE_HEADROOM_BYTES
+                        } catch (_: Throwable) {
+                            Long.MAX_VALUE
+                        }
+                        bytesSinceStatFs = 0L
+                        filesSinceStatFs = 0
+                        statFsInitialized = true
+                    }
+                    if (entrySize > cachedAvailBytes) {
                         if (throwInstallFailureOnNoSpace) {
                             throw GameList.InstallFailureException(R.string.import_no_space)
                         }
                         throw IOException("ENOSPC: Insufficient storage space")
                     }
+                    bytesSinceStatFs += entrySize
+                    filesSinceStatFs++
                 }
 
-                val outFile = File(destCanonical, parts.joinToString(File.separator)).canonicalFile
+                val parentCanonical = resolveVerifiedParent(
+                    if (parts.size > 1) parts.subList(0, parts.size - 1) else emptyList(),
+                    decoded
+                )
+                val candidate = File(parentCanonical, parts.last())
+                val outFile = if (Files.isSymbolicLink(candidate.toPath())) {
+                    candidate.canonicalFile
+                } else {
+                    candidate
+                }
                 if (outFile == destCanonical || !outFile.path.startsWith(rootPrefix)) {
                     throw IOException("Archive entry escapes destination directory: $decoded")
-                }
-
-                outFile.parentFile?.let { parent ->
-                    if (createdDirs.add(parent.path)) {
-                        parent.mkdirs()
-                    }
                 }
 
                 currentRelPath = relPath

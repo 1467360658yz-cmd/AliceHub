@@ -28,6 +28,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val HUB_INSTALL_ARCHIVE_REQ = 21
 private const val HUB_INSTALL_DIR_REQ = 22
@@ -63,6 +64,10 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
     private var refreshedSizeCdnUrl: String? = null
     private var sizeRefreshJob: Job? = null
     private var sizeRefreshUrl: String? = null
+    private val hubInspectGeneration = AtomicInteger(0)
+    private var hubInspectJob: Job? = null
+    private var currentBootEntries: List<String> = emptyList()
+    private var currentBootEntriesPath: String? = null
 
     private lateinit var gameList: GameList
     private var gameId: String = GameCatalog.ID_RANCE10
@@ -154,10 +159,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         findViewById<View>(R.id.btn_hub_game_modifier).setOnClickListener { openGameModifier() }
         findViewById<View>(R.id.btn_hub_gamepad_settings).setOnClickListener { openGamepadSettings() }
         findViewById<View>(R.id.btn_hub_touch_guide).setOnClickListener {
-            val engine = TouchControlsGuide.resolveEngine(
-                gameDir = selectedItem?.path,
-                gameId = descriptor.id
-            )
+            val engine = resolveHubTouchEngine(selectedItem)
             TouchControlsGuide.showDialog(
                 activity = this,
                 initialEngine = engine,
@@ -491,38 +493,37 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         selectedPath = selectedItem?.path?.path
     }
 
-    private fun refreshUi() {
-        title = descriptor.title
-        invalidateOptionsMenu()
+    private fun resolveHubTouchEngine(curItem: Item?): TouchGuideEngine {
+        if (curItem != null && curItem.error == null) {
+            return TouchControlsGuide.fromGameEngine(GameCatalog.resolveEngine(descriptor, curItem))
+        }
+        return TouchControlsGuide.resolveEngine(gameDir = null, gameId = descriptor.id)
+    }
 
-        findViewById<View>(R.id.hub_hero_card).background = UiKit.accentCard(
-            this, descriptor.accentColor, R.dimen.ui_radius_card, clickable = false
-        )
+    private fun applyBootEntryUi(curItem: Item?, bootEntries: List<String>) {
+        currentBootEntries = bootEntries
+        currentBootEntriesPath = curItem?.path?.path
+        val bootEntryRow = findViewById<View>(R.id.hub_boot_entry_row)
+        val bootEntryValue = findViewById<TextView>(R.id.hub_boot_entry_value)
+        if (curItem != null && bootEntries.isNotEmpty()) {
+            val selected = System4BootEntry.getSelectedEntry(this, curItem.path)
+            val effective = selected.takeIf { it.isNotEmpty() && it in bootEntries }
+            bootEntryRow.visibility = View.VISIBLE
+            bootEntryValue.text = effective ?: getString(R.string.hub_boot_entry_default)
+        } else {
+            bootEntryRow.visibility = View.GONE
+            bootEntryValue.text = ""
+        }
+    }
 
-        val curItem = selectedItem
-        UiKit.bindGameIcon(
-            frame = findViewById(R.id.hub_icon_frame),
-            iconView = findViewById(R.id.hub_icon),
-            desc = descriptor,
-            item = curItem,
-            radiusDp = 20f
-        )
+    private fun applyUncensoredRowUi(onlineEnabled: Boolean, uncensoredInstalled: Boolean) {
+        val uncBtn = findViewById<Button>(R.id.btn_hub_uncensored_patch)
+        val showUncensored = descriptor.supportsUncensoredPatch && (uncensoredInstalled || onlineEnabled)
+        uncBtn.visibility = if (showUncensored) View.VISIBLE else View.GONE
+        uncBtn.setText(if (uncensoredInstalled) R.string.uncensored_patch_row_installed else R.string.uncensored_patch_title)
+    }
 
-        findViewById<TextView>(R.id.hub_title).text =
-            if (GameCatalog.isBuiltInGameId(descriptor.id)) {
-                descriptor.title
-            } else {
-                curItem?.let { GameCatalog.cleanItemTitle(it.name) } ?: descriptor.title
-            }
-
-        val runningRoot = GameCatalog.getRunningGameRoot(this)
-        val runningTarget = GameCatalog.getRunningLaunchTarget(this)
-        val selectedTarget = curItem?.let { System4BootEntry.resolveLaunchTarget(this, it.path).path }
-        val isRunning = curItem != null &&
-            runningRoot == curItem.path.path &&
-            (GameCatalog.isSystem3xGameDir(curItem.path) || runningTarget == null || runningTarget == selectedTarget)
-        val isInstallingHere = isInstallingCurrentHubGame()
-
+    private fun applyRunningStatusUi(curItem: Item?, isRunning: Boolean, isInstallingHere: Boolean) {
         val statusView = findViewById<TextView>(R.id.hub_status)
         val statusText: String
         val statusTone: UiKit.Tone
@@ -548,9 +549,72 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
                 statusTone = UiKit.Tone.NEUTRAL
             }
         }
-        val uncensoredInstalled = curItem != null && UncensoredPatchManager.detectInstalled(curItem.path)
         statusView.text = statusText
         UiKit.styleChip(statusView, statusTone, dot = true)
+
+        val playBtn = findViewById<Button>(R.id.btn_hub_play)
+        playBtn.setTextColor(Color.WHITE)
+        if (curItem != null) {
+            playBtn.text = UiKit.iconLabel(
+                this, R.drawable.ic_play_arrow, Color.WHITE,
+                getString(if (isRunning) R.string.hub_btn_resume_game else R.string.hub_btn_start_game)
+            )
+            playBtn.background = UiKit.accentButtonBackground(this, descriptor.accentColor, 18f)
+        } else {
+            playBtn.text = UiKit.iconLabel(
+                this, R.drawable.ic_download, Color.WHITE,
+                getString(R.string.hub_btn_install_first)
+            )
+            playBtn.background = UiKit.accentButtonBackground(
+                this, UiKit.withAlpha(descriptor.accentColor, 215), 18f
+            )
+        }
+    }
+
+    private fun refreshUi() {
+        title = descriptor.title
+        invalidateOptionsMenu()
+
+        findViewById<View>(R.id.hub_hero_card).background = UiKit.accentCard(
+            this, descriptor.accentColor, R.dimen.ui_radius_card, clickable = false
+        )
+
+        val curItem = selectedItem
+        UiKit.bindGameIcon(
+            frame = findViewById(R.id.hub_icon_frame),
+            iconView = findViewById(R.id.hub_icon),
+            desc = descriptor,
+            item = curItem,
+            radiusDp = 20f
+        )
+
+        findViewById<TextView>(R.id.hub_title).text =
+            if (GameCatalog.isBuiltInGameId(descriptor.id)) {
+                descriptor.title
+            } else {
+                curItem?.let { GameCatalog.cleanItemTitle(it.name) } ?: descriptor.title
+            }
+
+        val touchEngine = resolveHubTouchEngine(curItem)
+        val isLegacySystem3 = touchEngine == TouchGuideEngine.LEGACY_SYSTEM_3
+        val isSys3x = isLegacySystem3 || touchEngine == TouchGuideEngine.SYSTEM_35
+
+        // Coalesce running-process IPC into a single call and avoid sync disk probes when not running.
+        val runningState = GameCatalog.getRunningGameState(this)
+        val isRunningSameRoot = curItem != null &&
+            runningState.running &&
+            runningState.root == curItem.path.path
+        val needsAsyncLaunchTargetCheck = isRunningSameRoot && !isSys3x && runningState.launchTarget != null
+        val initialIsRunning = isRunningSameRoot && (
+            isSys3x ||
+                runningState.launchTarget == null ||
+                runningState.launchTarget == curItem!!.path.path ||
+                System4BootEntry.getSelectedEntry(this, curItem.path).let { sel ->
+                    sel.isNotEmpty() && runningState.launchTarget == java.io.File(curItem.path, sel).path
+                }
+            )
+        val isInstallingHere = isInstallingCurrentHubGame()
+        applyRunningStatusUi(curItem, initialIsRunning, isInstallingHere)
 
         val translationView = findViewById<TextView>(R.id.hub_translation_badge)
         val modInfo = if (curItem != null) gameList.getInstalledModInfo(curItem) else null
@@ -585,26 +649,13 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
             linkedPathValue.text = ""
         }
 
-        val isLegacySystem3 = TouchControlsGuide.resolveEngine(
-            gameDir = curItem?.path,
-            gameId = descriptor.id
-        ) == TouchGuideEngine.LEGACY_SYSTEM_3
-        val bootEntries = if (curItem != null && curItem.error == null && !GameCatalog.isSystem3xGameDir(curItem.path) && !isLegacySystem3) {
-            System4BootEntry.listEntries(curItem.path)
+        val canHaveBootEntries = curItem != null && curItem.error == null && !isSys3x
+        val cachedBootEntries = if (canHaveBootEntries) {
+            System4BootEntry.getCachedEntries(curItem!!.path)
         } else {
             emptyList()
         }
-        val bootEntryRow = findViewById<View>(R.id.hub_boot_entry_row)
-        val bootEntryValue = findViewById<TextView>(R.id.hub_boot_entry_value)
-        if (curItem != null && bootEntries.isNotEmpty()) {
-            val selected = System4BootEntry.getSelectedEntry(this, curItem.path)
-            val effective = selected.takeIf { it.isNotEmpty() && it in bootEntries }
-            bootEntryRow.visibility = View.VISIBLE
-            bootEntryValue.text = effective ?: getString(R.string.hub_boot_entry_default)
-        } else {
-            bootEntryRow.visibility = View.GONE
-            bootEntryValue.text = ""
-        }
+        applyBootEntryUi(curItem, cachedBootEntries ?: emptyList())
 
         val encodingRow = findViewById<View>(R.id.hub_text_encoding_row)
         val encodingValue = findViewById<TextView>(R.id.hub_text_encoding_value)
@@ -614,24 +665,6 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         } else {
             encodingRow.visibility = View.GONE
             encodingValue.text = ""
-        }
-
-        val playBtn = findViewById<Button>(R.id.btn_hub_play)
-        playBtn.setTextColor(Color.WHITE)
-        if (curItem != null) {
-            playBtn.text = UiKit.iconLabel(
-                this, R.drawable.ic_play_arrow, Color.WHITE,
-                getString(if (isRunning) R.string.hub_btn_resume_game else R.string.hub_btn_start_game)
-            )
-            playBtn.background = UiKit.accentButtonBackground(this, descriptor.accentColor, 18f)
-        } else {
-            playBtn.text = UiKit.iconLabel(
-                this, R.drawable.ic_download, Color.WHITE,
-                getString(R.string.hub_btn_install_first)
-            )
-            playBtn.background = UiKit.accentButtonBackground(
-                this, UiKit.withAlpha(descriptor.accentColor, 215), 18f
-            )
         }
 
         val onlineBtn = findViewById<Button>(R.id.btn_hub_online_install)
@@ -645,9 +678,14 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         val hasOverlaySupport = descriptor.supportsOnlineMod || descriptor.supportsLocalMod
         modMgrBtn.visibility = if (hasOverlaySupport) View.VISIBLE else View.GONE
         modMgrBtn.setText(if (descriptor.isCnPatch) R.string.action_install_cn_patch else R.string.mod_mgr_activity_title)
-        val showUncensored = descriptor.supportsUncensoredPatch && (uncensoredInstalled || onlineEnabled)
-        uncBtn.visibility = if (showUncensored) View.VISIBLE else View.GONE
-        uncBtn.setText(if (uncensoredInstalled) R.string.uncensored_patch_row_installed else R.string.uncensored_patch_title)
+
+        val checkUncensored = descriptor.supportsUncensoredPatch && curItem != null
+        val initialUncensored = if (checkUncensored) {
+            UncensoredPatchManager.getCachedInstalled(curItem!!.path) ?: false
+        } else {
+            false
+        }
+        applyUncensoredRowUi(onlineEnabled, initialUncensored)
 
         val rowAccent = UiKit.accentOnSurface(this, descriptor.accentColor)
         UiKit.styleActionRow(onlineBtn, R.drawable.ic_cloud_download, rowAccent)
@@ -669,6 +707,52 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         UiKit.styleActionRow(modBtn, R.drawable.ic_tune, rowAccent)
         UiKit.styleActionRow(padBtn, R.drawable.ic_gamepad, rowAccent)
         UiKit.styleActionRow(findViewById(R.id.btn_hub_touch_guide), R.drawable.ic_touch_guide, rowAccent)
+
+        // Run filesystem directory probes (boot entries, uncensored patch, exact launch target)
+        // off the UI thread with a generation token to discard stale results.
+        hubInspectJob?.cancel()
+        val inspectGen = hubInspectGeneration.incrementAndGet()
+        if (curItem != null && (canHaveBootEntries || checkUncensored || needsAsyncLaunchTargetCheck)) {
+            val targetDir = curItem.path
+            val targetPath = targetDir.path
+            val appCtx = applicationContext
+            hubInspectJob = scope.launch {
+                val (freshBootEntries, freshUncensored, freshSelectedTarget) = withContext(Dispatchers.IO) {
+                    val entries = if (canHaveBootEntries) {
+                        System4BootEntry.listEntries(targetDir)
+                    } else {
+                        emptyList()
+                    }
+                    val unc = if (checkUncensored) {
+                        UncensoredPatchManager.detectInstalled(targetDir)
+                    } else {
+                        false
+                    }
+                    val target = if (needsAsyncLaunchTargetCheck) {
+                        System4BootEntry.resolveLaunchTarget(appCtx, targetDir).path
+                    } else {
+                        null
+                    }
+                    Triple(entries, unc, target)
+                }
+                if (isFinishing || isDestroyed) return@launch
+                if (hubInspectGeneration.get() != inspectGen || selectedItem?.path?.path != targetPath) {
+                    return@launch
+                }
+                if (canHaveBootEntries) {
+                    applyBootEntryUi(selectedItem, freshBootEntries)
+                }
+                if (checkUncensored) {
+                    applyUncensoredRowUi(onlineEnabled, freshUncensored)
+                }
+                if (needsAsyncLaunchTargetCheck && freshSelectedTarget != null) {
+                    val exactRunning = runningState.launchTarget == freshSelectedTarget
+                    if (exactRunning != initialIsRunning) {
+                        applyRunningStatusUi(selectedItem, exactRunning, isInstallingCurrentHubGame())
+                    }
+                }
+            }
+        }
     }
 
     private fun showOtherInstallBusyToast() {
@@ -771,8 +855,13 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
 
     private fun showBootEntryDialog() {
         val item = selectedItem ?: return
-        if (item.error != null || GameCatalog.isSystem3xGameDir(item.path)) return
-        val entries = System4BootEntry.listEntries(item.path)
+        val engine = resolveHubTouchEngine(item)
+        if (item.error != null || engine != TouchGuideEngine.SYSTEM_4) return
+        val entries = if (currentBootEntriesPath == item.path.path && currentBootEntries.isNotEmpty()) {
+            currentBootEntries
+        } else {
+            System4BootEntry.listEntries(item.path)
+        }
         if (entries.isEmpty()) return
         val labels = Array(entries.size + 1) { idx ->
             if (idx == 0) getString(R.string.hub_boot_entry_default) else entries[idx - 1]
@@ -797,7 +886,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
 
     private fun showTextEncodingDialog() {
         val item = selectedItem ?: return
-        if (item.error != null || GameCatalog.isLegacySystem3GameDir(item.path)) return
+        if (item.error != null || resolveHubTouchEngine(item) == TouchGuideEngine.LEGACY_SYSTEM_3) return
         val values = arrayOf(
             GameTextEncoding.AUTO,
             GameTextEncoding.SJIS,
@@ -907,16 +996,20 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         fun updateSourcePreview() {
             val src = chosenSource
             val hasMod = gameList.hasInstalledMod(src)
-            val canRestore = hasMod && Rance10InstanceManager.canCloneCleanVanilla(src.path)
-            cleanVanillaCheck.visibility = if (canRestore) View.VISIBLE else View.GONE
-            val clean = canRestore && cleanVanillaCheck.isChecked
+            val wantClean = cleanVanillaCheck.isChecked
+            if (!hasMod) {
+                cleanVanillaCheck.visibility = View.GONE
+            }
             sizeJob?.cancel()
             sizeJob = scope.launch {
-                val planBytes = withContext(Dispatchers.IO) {
-                    Rance10InstanceManager.planCopy(src.path, clean).totalBytes
+                val preview = withContext(Dispatchers.IO) {
+                    Rance10InstanceManager.computeClonePreview(src.path, hasMod, wantClean)
                 }
                 if (isFinishing || isDestroyed) return@launch
-                val sizeStr = OnlineInstaller.formatSize(planBytes).ifEmpty { "0 B" }
+                val canRestore = hasMod && preview.canRestoreCleanVanilla
+                cleanVanillaCheck.visibility = if (canRestore) View.VISIBLE else View.GONE
+                val clean = canRestore && cleanVanillaCheck.isChecked
+                val sizeStr = OnlineInstaller.formatSize(preview.totalBytes).ifEmpty { "0 B" }
                 descView.text = when {
                     !hasMod || clean -> getString(R.string.hub_create_instance_desc_vanilla, src.path.name, sizeStr)
                     !canRestore -> getString(R.string.hub_create_instance_desc_repack, sizeStr)
@@ -1668,21 +1761,31 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
     }
 
     override fun onInstallSuccess() {
-        rebindGameState()
-        refreshUi()
-        renderInstallState(gameList.installState)
+        System4BootEntry.invalidateCache()
+        val st = gameList.installState
+        if (st is InstallState.Idle) {
+            rebindGameState()
+            refreshUi()
+        }
+        renderInstallState(st)
     }
 
     override fun onInstallCancelled() {
-        rebindGameState()
-        refreshUi()
-        renderInstallState(gameList.installState)
+        val st = gameList.installState
+        if (st is InstallState.Idle) {
+            rebindGameState()
+            refreshUi()
+        }
+        renderInstallState(st)
     }
 
     override fun onInstallFailure(msgId: Int) {
-        rebindGameState()
-        refreshUi()
-        renderInstallState(gameList.installState)
+        val st = gameList.installState
+        if (st is InstallState.Idle) {
+            rebindGameState()
+            refreshUi()
+        }
+        renderInstallState(st)
     }
 
     private fun renderInstallState(state: InstallState) {
