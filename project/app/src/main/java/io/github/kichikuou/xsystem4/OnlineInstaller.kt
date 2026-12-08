@@ -654,7 +654,30 @@ object OnlineInstaller {
             windowBytes = 0L
             return triggered
         }
+
+        @JvmOverloads
+        fun finishConnection(nowMs: Long, finalBytes: Long = 0L) {
+            val ts = if (nowMs - lastSampleMs < 0L) lastSampleMs else nowMs
+            lastSampleMs = ts
+            if (finalBytes > 0L) {
+                connectionBytes += finalBytes
+            }
+            if (!inLowSpeed && !lastConnectionRecovered && connectionBytes >= config.recoveryMinBytes) {
+                val elapsed = (ts - connectionStartMs).coerceAtLeast(1L)
+                val avgBps = (connectionBytes * 1000L) / elapsed
+                if (avgBps >= config.recoverySpeedBps) {
+                    lastConnectionRecovered = true
+                    consecutiveUnrecoveredStalls = 0
+                }
+            }
+        }
     }
+
+    private const val DEFAULT_COLD_PREFIX_HASH_SKIP_BYTES = 64L * 1024L * 1024L
+
+    @Volatile
+    @JvmField
+    internal var coldPrefixHashSkipBytes: Long = DEFAULT_COLD_PREFIX_HASH_SKIP_BYTES
 
     @Volatile
     @JvmField
@@ -673,10 +696,12 @@ object OnlineInstaller {
     internal var retryBackoffBaseMs: Long = 1_000L
 
     @Volatile
+    @JvmField
     internal var lowSpeedClockMs: () -> Long = { System.nanoTime() / 1_000_000L }
 
     @JvmName("resetLowSpeedStallConfigForTests")
     internal fun resetLowSpeedStallConfigForTests() {
+        coldPrefixHashSkipBytes = DEFAULT_COLD_PREFIX_HASH_SKIP_BYTES
         lowSpeedStallConfig = LowSpeedStallDetector.DEFAULT_CONFIG
         stallReconnectDelayMs = DEFAULT_STALL_RECONNECT_DELAY_MS
         readSliceTimeoutMs = READ_SLICE_TIMEOUT_MS
@@ -4122,6 +4147,7 @@ object OnlineInstaller {
             val reqStart = seg.start + seg.done
             var segRemaining = seg.length - seg.done
             var completedNormally = false
+            var lastPersistedSyncedDone = seg.syncedDone
             val sliceTimeoutMs = readSliceTimeoutMs
             stallDetector.startConnection(lowSpeedClockMs(), enableLowSpeedAbort)
             val input = conn.inputStream
@@ -4131,6 +4157,7 @@ object OnlineInstaller {
                         raf.seek(reqStart)
                         val buf = ByteArray(256 * 1024)
                         var idleReadMs = 0L
+                        var unsampledTailBytes = 0L
                         while (segRemaining > 0L) {
                             segCheckCancelled()
                             val n = try {
@@ -4162,17 +4189,27 @@ object OnlineInstaller {
                                 raf.fd.sync()
                                 seg.syncedDone = seg.done
                                 persistMeta(true)
+                                lastPersistedSyncedDone = seg.syncedDone
                             }
-                            if (segRemaining > 0L && stallDetector.recordSample(n.toLong(), lowSpeedClockMs())) {
-                                throw LowSpeedStallException("Segment ${seg.start}-${seg.end} stalled at low speed")
+                            if (segRemaining > 0L) {
+                                if (stallDetector.recordSample(n.toLong(), lowSpeedClockMs())) {
+                                    throw LowSpeedStallException("Segment ${seg.start}-${seg.end} stalled at low speed")
+                                }
+                            } else {
+                                unsampledTailBytes += n.toLong()
                             }
                         }
                         // Normal completion/EOF path: propagate final fsync failure so unsynced bytes are never treated as durable/complete.
-                        raf.fd.sync()
-                        seg.syncedDone = seg.done
+                        if (seg.done != seg.syncedDone) {
+                            raf.fd.sync()
+                            seg.syncedDone = seg.done
+                        }
+                        if (seg.isComplete) {
+                            stallDetector.finishConnection(lowSpeedClockMs(), unsampledTailBytes)
+                        }
                     } catch (t: Throwable) {
                         // On cancellation or prior read/write/sync error: preserve the original exception and never advance syncedDone past durable bytes.
-                        if (t !is java.io.SyncFailedException) {
+                        if (t !is java.io.SyncFailedException && seg.done != seg.syncedDone) {
                             try {
                                 raf.fd.sync()
                                 seg.syncedDone = seg.done
@@ -4195,7 +4232,9 @@ object OnlineInstaller {
                     } catch (_: Throwable) {
                     }
                 }
-                persistMeta(true)
+                if (seg.syncedDone != lastPersistedSyncedDone) {
+                    persistMeta(true)
+                }
             }
         }
 
@@ -4319,9 +4358,15 @@ object OnlineInstaller {
 
         // SHA-256 of the completed prefix, extended as segments finish. Reading a segment right after
         // it is written hits the page cache; re-reading the whole file at the end competes with the
-        // other downloads for disk I/O. If anything goes wrong here, the final check re-reads the file.
-        val prefixDigest = if (hashless) null else MessageDigest.getInstance("SHA-256")
+        // other downloads for disk I/O. If a large cold prefix already exists on disk from an earlier
+        // session (resume), skip inline prefix hashing so workers don't stall on cold disk reads while
+        // other connections are writing, and let the final check verify the file once writes finish.
+        val preExistingCompletedBytes = segments.sumOf { if (it.isComplete) it.length else 0L }
+        val skipInlinePrefixHash = coldPrefixHashSkipBytes > 0L &&
+            preExistingCompletedBytes >= coldPrefixHashSkipBytes
+        val prefixDigest = if (hashless || skipInlinePrefixHash) null else MessageDigest.getInstance("SHA-256")
         val prefixHashLock = ReentrantLock()
+        var prefixHashBuf: ByteArray? = null
         val hashedSegments = AtomicInteger(0)
         val prefixHashFailed = AtomicBoolean(false)
 
@@ -4330,7 +4375,7 @@ object OnlineInstaller {
             if (idx >= segments.size || !segments[idx].isComplete) return
             try {
                 RandomAccessFile(destPartFile, "r").use { raf ->
-                    val buf = ByteArray(256 * 1024)
+                    val buf = prefixHashBuf ?: ByteArray(256 * 1024).also { prefixHashBuf = it }
                     while (idx < segments.size && segments[idx].isComplete) {
                         val seg = segments[idx]
                         raf.seek(seg.start)
@@ -4437,12 +4482,14 @@ object OnlineInstaller {
         // and the hasher can follow just behind the downloads.
         val nextUnfinished = AtomicInteger(1)
 
-        fun downloadClaimedSegments() {
+        fun downloadClaimedSegments(
+            workerStallDetector: LowSpeedStallDetector = LowSpeedStallDetector(lowSpeedStallConfig)
+        ) {
             while (true) {
                 val idx = nextUnfinished.getAndIncrement()
                 if (idx >= unfinished.size) return
                 val seg = unfinished[idx]
-                runSegmentLoop(seg)
+                runSegmentLoop(seg, initialStallDetector = workerStallDetector)
                 if (!seg.isComplete) return
                 hashCompletedPrefix()
             }
@@ -4475,10 +4522,11 @@ object OnlineInstaller {
             spawnSegmentWorkers(extraWorkers)
             var err: Throwable? = null
             try {
-                runSegmentLoop(probeSeg)
+                val probeStallDetector = LowSpeedStallDetector(lowSpeedStallConfig)
+                runSegmentLoop(probeSeg, initialStallDetector = probeStallDetector)
                 if (probeSeg.isComplete) {
                     hashCompletedPrefix()
-                    downloadClaimedSegments()
+                    downloadClaimedSegments(probeStallDetector)
                 }
             } catch (t: Throwable) {
                 err = t
@@ -4679,7 +4727,7 @@ object OnlineInstaller {
                         }
                         if (probeSeg.isComplete) {
                             hashCompletedPrefix()
-                            downloadClaimedSegments()
+                            downloadClaimedSegments(probeStallDetector)
                         }
                     } catch (t: Throwable) {
                         segErr = t

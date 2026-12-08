@@ -458,10 +458,12 @@ public class OnlineDownloadStallReconnectTest {
         String hash = sha256(data);
         AtomicInteger seg0Hits = new AtomicInteger(0);
         AtomicInteger seg1Hits = new AtomicInteger(0);
+        // 256 KiB over 2 connections with minSegmentedBytes = 64 KiB produces 8 ordered 32 KiB segments.
+        int segSize = 32 * 1024;
         int midpoint = data.length / 2;
 
-        // Throttle FIRST request for BOTH segment 0 (probe 206!) AND segment 1 (runSegmentLoop!),
-        // then serve their retries at full speed!
+        // Throttle FIRST request for BOTH probe segment 0 ([0..segSize-1]) AND worker segment at midpoint
+        // ([midpoint..midpoint+segSize-1]), then serve their retries at full speed!
         routes.put("/segmented.bin", new Resource(
                 data,
                 "\"etag-seg\"",
@@ -471,10 +473,12 @@ public class OnlineDownloadStallReconnectTest {
                     String range = headers.get("range");
                     if (range != null && range.startsWith("bytes=")) {
                         String spec = range.substring("bytes=".length());
-                        long start = Long.parseLong(spec.substring(0, spec.indexOf('-')));
-                        if (start < midpoint) {
+                        int dash = spec.indexOf('-');
+                        long start = Long.parseLong(spec.substring(0, dash));
+                        long end = Long.parseLong(spec.substring(dash + 1));
+                        if (end == segSize - 1L && start < segSize) {
                             return seg0Hits.getAndIncrement() == 0 ? new int[]{400, 100} : null;
-                        } else {
+                        } else if (start >= midpoint && end == midpoint + segSize - 1L) {
                             return seg1Hits.getAndIncrement() == 0 ? new int[]{400, 100} : null;
                         }
                     }
@@ -501,7 +505,7 @@ public class OnlineDownloadStallReconnectTest {
 
         assertArrayEquals(data, Files.readAllBytes(part.toPath()));
         assertTrue("Probe segment 0 should have reconnected after stall", seg0Hits.get() >= 2);
-        assertTrue("Worker segment 1 should have reconnected after stall", seg1Hits.get() >= 2);
+        assertTrue("Worker segment at midpoint should have reconnected after stall", seg1Hits.get() >= 2);
 
         boolean foundSeg0FreshRetry = false;
         boolean foundSeg1FreshRetry = false;
@@ -513,15 +517,15 @@ public class OnlineDownloadStallReconnectTest {
             int dash = spec.indexOf('-');
             long start = Long.parseLong(spec.substring(0, dash));
             long end = Long.parseLong(spec.substring(dash + 1));
-            if (end == midpoint - 1 && start > 0L) {
+            if (end == segSize - 1L && start > 0L) {
                 foundSeg0FreshRetry = true;
             }
-            if (end == data.length - 1 && start > midpoint) {
+            if (end == midpoint + segSize - 1L && start > midpoint) {
                 foundSeg1FreshRetry = true;
             }
         }
         assertTrue("Segment 0 retry must advance offset and send Connection: close", foundSeg0FreshRetry);
-        assertTrue("Segment 1 retry must advance offset and send Connection: close", foundSeg1FreshRetry);
+        assertTrue("Worker segment retry must advance offset and send Connection: close", foundSeg1FreshRetry);
     }
 
     @Test
@@ -1127,5 +1131,199 @@ public class OnlineDownloadStallReconnectTest {
         rt += 1_000L; assertFalse(rec.recordSample(64 * 1024L, rt));
         assertTrue(rec.getLastConnectionRecovered());
         assertEquals(0, rec.getConsecutiveUnrecoveredStalls());
+    }
+
+    @Test
+    public void detectorFinishConnectionCreditsFastShortSegmentRecovery() {
+        OnlineInstaller.LowSpeedStallDetector detector = new OnlineInstaller.LowSpeedStallDetector();
+        long t = 0L;
+        // Trigger 2 unrecovered stalls.
+        detector.startConnection(t, true);
+        for (int s = 1; s <= 20; s++) { t += 1_000L; detector.recordSample(0L, t); }
+        t += 400L;
+        detector.startConnection(t, true);
+        for (int s = 1; s <= 35; s++) { t += 1_000L; detector.recordSample(0L, t); }
+        assertEquals(2, detector.getConsecutiveUnrecoveredStalls());
+
+        // Tiny segment (< 128 KiB) completing quickly must NOT reset backoff.
+        t += 400L;
+        detector.startConnection(t, true);
+        assertFalse(detector.recordSample(64 * 1024L, t + 100L));
+        detector.finishConnection(t + 100L);
+        assertEquals(2, detector.getConsecutiveUnrecoveredStalls());
+
+        // Fast short segment delivered entirely in the final unsampled read (192 KiB in 200ms) MUST reset backoff.
+        t += 500L;
+        detector.startConnection(t, true);
+        detector.finishConnection(t + 200L, 192 * 1024L);
+        assertTrue(detector.getLastConnectionRecovered());
+        assertEquals(0, detector.getConsecutiveUnrecoveredStalls());
+
+        // Trigger 1 stall again, then verify 64 KiB sampled + 128 KiB final read recovers too.
+        t += 400L;
+        detector.startConnection(t, true);
+        for (int s = 1; s <= 20; s++) { t += 1_000L; detector.recordSample(0L, t); }
+        assertEquals(1, detector.getConsecutiveUnrecoveredStalls());
+        t += 400L;
+        detector.startConnection(t, true);
+        assertFalse(detector.recordSample(64 * 1024L, t + 100L));
+        detector.finishConnection(t + 200L, 128 * 1024L);
+        assertTrue(detector.getLastConnectionRecovered());
+        assertEquals(0, detector.getConsecutiveUnrecoveredStalls());
+
+        // Slow segment (>= 128 KiB at ~8 KiB/s) must NOT reset backoff even when disabled after 3 stalls.
+        for (int stall = 0; stall < 3; stall++) {
+            t += 400L;
+            detector.startConnection(t, true);
+            long win = (stall == 0) ? 20 : (stall == 1 ? 35 : 65);
+            for (int s = 1; s <= win; s++) { t += 1_000L; detector.recordSample(0L, t); }
+        }
+        assertEquals(3, detector.getConsecutiveUnrecoveredStalls());
+        t += 400L;
+        detector.startConnection(t, true);
+        assertFalse(detector.isEnabledForCurrentConnection());
+        for (int s = 1; s <= 20; s++) {
+            t += 1_000L;
+            assertFalse(detector.recordSample(8 * 1024L, t));
+        }
+        detector.finishConnection(t);
+        assertEquals(3, detector.getConsecutiveUnrecoveredStalls());
+    }
+
+    @Test
+    public void segmentedDownloadWorkerPreservesSlowLinkBackoffAcrossClaimedSegments() throws Exception {
+        // Short adaptive windows (150ms -> 200ms -> 250ms -> disabled) on a consistently slow ~4 KB/s link.
+        // With 1 worker resuming 4 pre-existing unfinished segments, sharing the worker's stall detector
+        // means backoff triggers at most 3 times total (4 segments + 3 stall retries = 7 requests),
+        // rather than 3 times per segment (16 requests).
+        OnlineInstaller.lowSpeedStallConfig = new OnlineInstaller.LowSpeedStallDetector.Config(
+                OnlineInstaller.LOW_SPEED_THRESHOLD_BPS,
+                OnlineInstaller.LOW_SPEED_RECOVERY_BPS,
+                128 * 1024L,
+                50L,
+                50L,
+                new long[]{150L, 200L, 250L}
+        );
+        OnlineInstaller.stallReconnectDelayMs = 20L;
+        OnlineInstaller.readSliceTimeoutMs = 150;
+
+        byte[] data = pattern(16 * 1024, 59); // 4 segments x 4 KiB
+        String hash = sha256(data);
+        String url = localUrl("/slow-multi-seg.bin");
+        routes.put("/slow-multi-seg.bin", new Resource(
+                data,
+                "\"etag-slow-multi\"",
+                "bytes",
+                true,
+                (reqIdx, headers) -> new int[]{400, 100} // ~4 KiB/s on every request
+        ));
+
+        File dir = tmp.newFolder("seg-slow-backoff");
+        ShadowStatFs.registerStats(dir.getPath(), 1_000_000, 1_000_000, 1_000_000);
+        File part = new File(dir, "slow-multi-seg.bin.part");
+        Files.write(part.toPath(), new byte[0]);
+        File meta = new File(part.getPath() + ".meta");
+        String metaJson = "{\"url\":\"" + url + "\",\"etag\":\"\\\"etag-slow-multi\\\"\",\"totalBytes\":"
+                + data.length + ",\"sha256\":\"" + hash + "\",\"segmented\":true,\"segments\":"
+                + "[[0,4095,0],[4096,8191,0],[8192,12287,0],[12288,16383,0]]}";
+        Files.write(meta.toPath(), metaJson.getBytes(StandardCharsets.UTF_8));
+
+        OnlineInstaller.INSTANCE.downloadFileWithResume(
+                url,
+                part,
+                data.length,
+                hash,
+                Collections.singletonMap("User-Agent", "AliceHubTest/1.0"),
+                null,
+                () -> Unit.INSTANCE,
+                (done, total, speed) -> Unit.INSTANCE,
+                1,
+                4 * 1024L
+        );
+
+        assertArrayEquals(data, Files.readAllBytes(part.toPath()));
+        int freshRetries = 0;
+        for (Map<String, String> req : recordedRequests) {
+            if ("close".equals(req.get("connection"))) {
+                freshRetries++;
+            }
+        }
+        assertEquals("Worker must trigger exactly 3 adaptive backoff retries across all 4 slow segments, not reset per segment",
+                3, freshRetries);
+        assertEquals("Expected 4 segment requests + 3 stall reconnects = 7 total requests",
+                7, recordedRequests.size());
+    }
+
+    @Test
+    public void segmentedDownloadFastFinalReadResetsSharedWorkerBackoffForNextSegment() throws Exception {
+        // Configure a single-entry stall window [250ms]: after 1 unrecovered stall, backoff would be
+        // exhausted unless the fast retry tail (<= 256 KiB, completing on its final read) resets it!
+        // Segment 0 stalls once -> retries remaining ~190 KiB at full speed (fitting in a single 256 KiB read)
+        // -> must credit recovery via finishConnection(now, finalBytes) -> Segment 1 stalls once and
+        // MUST STILL trigger automatic stall reconnect (which would be disabled if recovery wasn't credited).
+        OnlineInstaller.lowSpeedStallConfig = new OnlineInstaller.LowSpeedStallDetector.Config(
+                OnlineInstaller.LOW_SPEED_THRESHOLD_BPS,
+                OnlineInstaller.LOW_SPEED_RECOVERY_BPS,
+                128 * 1024L,
+                50L,
+                50L,
+                new long[]{250L}
+        );
+        OnlineInstaller.stallReconnectDelayMs = 20L;
+        OnlineInstaller.readSliceTimeoutMs = 150;
+
+        int segLen = 192 * 1024; // Fits in one 256 KiB read buffer!
+        byte[] data = pattern(segLen * 2, 77);
+        String hash = sha256(data);
+        String url = localUrl("/fast-tail-recovery.bin");
+        AtomicInteger seg0Reqs = new AtomicInteger(0);
+        AtomicInteger seg1Reqs = new AtomicInteger(0);
+        routes.put("/fast-tail-recovery.bin", new Resource(
+                data,
+                "\"etag-fast-tail\"",
+                "bytes",
+                true,
+                (reqIdx, headers) -> {
+                    String range = headers.get("range");
+                    if (range != null && range.startsWith("bytes=")) {
+                        String spec = range.substring("bytes=".length());
+                        long start = Long.parseLong(spec.substring(0, spec.indexOf('-')));
+                        if (start < segLen) {
+                            return seg0Reqs.getAndIncrement() == 0 ? new int[]{400, 100} : null;
+                        } else {
+                            return seg1Reqs.getAndIncrement() == 0 ? new int[]{400, 100} : null;
+                        }
+                    }
+                    return null;
+                }
+        ));
+
+        File dir = tmp.newFolder("seg-fast-tail-recovery");
+        ShadowStatFs.registerStats(dir.getPath(), 1_000_000, 1_000_000, 1_000_000);
+        File part = new File(dir, "fast-tail-recovery.bin.part");
+        Files.write(part.toPath(), new byte[0]);
+        File meta = new File(part.getPath() + ".meta");
+        String metaJson = "{\"url\":\"" + url + "\",\"etag\":\"\\\"etag-fast-tail\\\"\",\"totalBytes\":"
+                + data.length + ",\"sha256\":\"" + hash + "\",\"segmented\":true,\"segments\":"
+                + "[[0," + (segLen - 1) + ",0],[" + segLen + "," + (segLen * 2 - 1) + ",0]]}";
+        Files.write(meta.toPath(), metaJson.getBytes(StandardCharsets.UTF_8));
+
+        OnlineInstaller.INSTANCE.downloadFileWithResume(
+                url,
+                part,
+                data.length,
+                hash,
+                Collections.singletonMap("User-Agent", "AliceHubTest/1.0"),
+                null,
+                () -> Unit.INSTANCE,
+                (done, total, speed) -> Unit.INSTANCE,
+                1,
+                segLen
+        );
+
+        assertArrayEquals(data, Files.readAllBytes(part.toPath()));
+        assertEquals("Segment 0 must stall once and recover on fast final-read retry", 2, seg0Reqs.get());
+        assertEquals("Segment 1 must still auto-reconnect (proving segment 0's fast final read reset backoff)",
+                2, seg1Reqs.get());
     }
 }

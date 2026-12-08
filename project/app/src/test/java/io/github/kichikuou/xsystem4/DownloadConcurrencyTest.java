@@ -702,4 +702,75 @@ public class DownloadConcurrencyTest {
         assertTrue("A failed prefix hash must fall back to hashing the whole file",
                 fullFileHashChecks.get() > 0);
     }
+
+    @Test
+    public void segmentedResumeWithLargeColdPrefixSkipsInlinePrefixHashingAndFallsBackToFullHash() throws Exception {
+        byte[] payload = pattern(512 * 1024, 21);
+        String hash = sha256(payload);
+        String url = localUrl("/cold-resume.zip");
+        routes.put("/cold-resume.zip", new Resource(payload, "\"cold-etag\""));
+
+        // Case 1: contiguous cold prefix (segments 0..5 = 384 KiB completed, segments 6..7 unfinished).
+        // Case 2: out-of-order hole (segment 0 unfinished, segments 1..6 = 384 KiB completed).
+        for (boolean withLeadingHole : new boolean[]{false, true}) {
+            File dir = tmp.newFolder(withLeadingHole ? "seg-cold-hole" : "seg-cold-prefix").getCanonicalFile();
+            ShadowStatFs.registerStats(dir.getPath(), 1_000_000, 1_000_000, 1_000_000);
+            File part = new File(dir, "cold-resume.zip.part");
+            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(part, "rw")) {
+                raf.setLength(payload.length);
+                int segLen = 64 * 1024;
+                for (int i = 0; i < 8; i++) {
+                    boolean preCompleted = withLeadingHole ? (i >= 1 && i <= 6) : (i <= 5);
+                    if (preCompleted) {
+                        raf.seek((long) i * segLen);
+                        raf.write(payload, i * segLen, segLen);
+                    }
+                }
+            }
+            StringBuilder segJson = new StringBuilder("[");
+            int segLen = 64 * 1024;
+            for (int i = 0; i < 8; i++) {
+                if (i > 0) segJson.append(',');
+                int start = i * segLen;
+                int end = start + segLen - 1;
+                boolean preCompleted = withLeadingHole ? (i >= 1 && i <= 6) : (i <= 5);
+                segJson.append('[').append(start).append(',').append(end).append(',').append(preCompleted ? segLen : 0).append(']');
+            }
+            segJson.append(']');
+            File meta = new File(part.getPath() + ".meta");
+            String metaJson = "{\"url\":\"" + url + "\",\"etag\":\"\\\"cold-etag\\\"\",\"totalBytes\":"
+                    + payload.length + ",\"sha256\":\"" + hash + "\",\"segmented\":true,\"segments\":" + segJson + "}";
+            Files.write(meta.toPath(), metaJson.getBytes(StandardCharsets.UTF_8));
+
+            AtomicInteger inlineHashChecks = new AtomicInteger();
+            AtomicInteger fullFileHashChecks = new AtomicInteger();
+            OnlineInstaller.coldPrefixHashSkipBytes = 128 * 1024L;
+            try {
+                OnlineInstaller.INSTANCE.downloadFileWithResume(
+                        url,
+                        part,
+                        payload.length,
+                        hash,
+                        Collections.emptyMap(),
+                        null,
+                        () -> {
+                            if (onStack("hashNextCompletedSegments")) inlineHashChecks.incrementAndGet();
+                            if (onStack("computeFileSha256")) fullFileHashChecks.incrementAndGet();
+                            return Unit.INSTANCE;
+                        },
+                        (done, total, speed) -> Unit.INSTANCE,
+                        2,
+                        64 * 1024L
+                );
+            } finally {
+                OnlineInstaller.INSTANCE.resetLowSpeedStallConfigForTests();
+            }
+
+            assertArrayEquals(payload, Files.readAllBytes(part.toPath()));
+            assertEquals("Resumed download with large cold prefix must skip inline worker hashing (hole=" + withLeadingHole + ")",
+                    0, inlineHashChecks.get());
+            assertTrue("Final full-file SHA-256 check must run after all segments complete (hole=" + withLeadingHole + ")",
+                    fullFileHashChecks.get() > 0);
+        }
+    }
 }
