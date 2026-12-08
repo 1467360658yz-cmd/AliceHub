@@ -148,7 +148,7 @@ object AppSettings {
     internal const val DEFAULT_YAKATA3_BYTES = 14582865L
     internal const val DEFAULT_DALK_BYTES = 13360976L
     internal const val DEFAULT_NINGENGARI_BYTES = 17006400L
-    internal const val DEFAULT_PASCHACPP_BYTES = 1391660611L
+    internal const val DEFAULT_PASCHACPP_BYTES = 1391661293L
     internal const val DEFAULT_PASCHA3_BYTES = 3638072646L
     internal const val DEFAULT_MAMATOTO_BYTES = 186917297L
     internal const val DEFAULT_ONLYYOURECROSS_BYTES = 548617730L

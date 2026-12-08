@@ -85,7 +85,7 @@ public class Wave2CatalogTest {
             {GameCatalog.ID_YAKATA3, "Yakata3", OnlineInstaller.YAKATA3_CDN_URL, 14582865L, "1995-04-01", 57.0, "https://vndb.org/v9426", "https://vndb.org/v9426"},
             {GameCatalog.ID_DALK, "DALK", OnlineInstaller.DALK_CDN_URL, 13360976L, "1992-12-15", 59.0, "https://vndb.org/v1798", "https://vndb.org/v1798"},
             {GameCatalog.ID_NINGENGARI, "NingenGari", OnlineInstaller.NINGENGARI_CDN_URL, 17006400L, "1997-12-18", 57.4, "https://vndb.org/v1827", "https://vndb.org/v1827"},
-            {GameCatalog.ID_PASCHACPP, "PaschaCpp", OnlineInstaller.PASCHACPP_CDN_URL, 1391660611L, "2005-12-09", 71.7, "https://vndb.org/v4758", "https://vndb.org/v4758"},
+            {GameCatalog.ID_PASCHACPP, "PaschaCpp", OnlineInstaller.PASCHACPP_CDN_URL, 1391661293L, "2005-12-09", 71.7, "https://vndb.org/v4758", "https://vndb.org/v4758"},
             {GameCatalog.ID_PASCHA3, "Pascha3", OnlineInstaller.PASCHA3_CDN_URL, 3638072646L, "2013-02-15", 74.8, "https://vndb.org/v11292", "https://vndb.org/v11292"}
         };
 

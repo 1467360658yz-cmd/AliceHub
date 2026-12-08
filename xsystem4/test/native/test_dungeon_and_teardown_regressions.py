@@ -1325,6 +1325,7 @@ void dgn_free(struct dgn *d) { (void)d; }
 struct dgn_cell *dgn_cell_at(struct dgn *d, uint32_t x, uint32_t y, uint32_t z) { (void)d; (void)x; (void)y; (void)z; return NULL; }
 void dgn_calc_lightmap(struct dgn *d) { (void)d; }
 void dungeon_map_init(struct dungeon_context *c) { (void)c; }
+void dungeon_set_dgn(struct dungeon_context *c, struct dgn *d) { (void)c; (void)d; }
 void dungeon_map_reveal(struct dungeon_context *c, int x, int y, int z, bool f) { (void)c; (void)x; (void)y; (void)z; (void)f; }
 void dungeon_set_camera(int s, float x, float y, float z, float a, float ap) { (void)s; (void)x; (void)y; (void)z; (void)a; (void)ap; }
 void dungeon_set_chara_pos(int s, int n, float x, float y, float z) { (void)s; (void)n; (void)x; (void)y; (void)z; }

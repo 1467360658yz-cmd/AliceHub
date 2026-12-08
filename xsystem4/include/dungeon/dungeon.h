@@ -77,6 +77,7 @@ struct dungeon_context {
 
 struct dungeon_context *dungeon_context_create(enum draw_dungeon_version version, int width, int height);
 bool dungeon_load(struct dungeon_context *ctx, int num);
+void dungeon_set_dgn(struct dungeon_context *ctx, struct dgn *dgn);
 bool dungeon_load_dungeon(struct dungeon_context *ctx, const char *filename, int num);
 bool dungeon_load_texture(struct dungeon_context *ctx, const char *filename);
 void dungeon_set_camera(int surface, float x, float y, float z, float angle, float angle_p);

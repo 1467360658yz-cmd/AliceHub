@@ -207,6 +207,19 @@ static GLuint *load_event_textures(int *nr_textures_out)
 	return textures;
 }
 
+static uint8_t *read_file_icase(const char *path, size_t *len_out)
+{
+	uint8_t *data = file_read(path, len_out);
+	if (data)
+		return data;
+	char *icase = path_get_icase(path);
+	if (!icase)
+		return NULL;
+	data = file_read(icase, len_out);
+	free(icase);
+	return data;
+}
+
 static char *dungeon_data_path(void)
 {
 	char *dir_path = gamedir_path_icase("Data");
@@ -307,14 +320,14 @@ bool dungeon_load(struct dungeon_context *ctx, int num)
 		}
 
 		strcpy(path + strlen(path) - 3, "dtx");
-		uint8_t *dtx = file_read(path, &len);
+		uint8_t *dtx = read_file_icase(path, &len);
 		if (dtx) {
 			ctx->dtx = dtx_parse(dtx, len);
 			free(dtx);
 		}
 
 		strcpy(path + strlen(path) - 3, "tes");
-		uint8_t *tes = file_read(path, &len);
+		uint8_t *tes = read_file_icase(path, &len);
 		if (tes) {
 			ctx->tes = tes_parse(tes, len);
 			free(tes);
@@ -354,36 +367,51 @@ bool dungeon_load(struct dungeon_context *ctx, int num)
 
 	dungeon_map_init(ctx);
 
-	ctx->loaded = true;
+	ctx->loaded = ctx->dgn && ctx->dtx && ctx->renderer;
 	return true;
+}
+
+void dungeon_set_dgn(struct dungeon_context *ctx, struct dgn *dgn)
+{
+	if (!ctx) {
+		if (dgn)
+			dgn_free(dgn);
+		return;
+	}
+	if (ctx->dgn && ctx->dgn != dgn)
+		dgn_free(ctx->dgn);
+	ctx->dgn = dgn;
+	if (ctx->dgn) {
+		dungeon_map_init(ctx);
+		if (ctx->dtx && !ctx->renderer)
+			ctx->renderer = dungeon_renderer_create(ctx->version, 0, ctx->dtx, NULL, 0, NULL);
+	}
+	ctx->loaded = ctx->dgn && ctx->dtx && ctx->renderer;
 }
 
 bool dungeon_load_dungeon(struct dungeon_context *ctx, const char *filename, int num)
 {
+	if (!ctx || !filename)
+		return false;
 	char *path = gamedir_path(filename);
 	size_t len;
-	uint8_t *dgn = file_read(path, &len);
-	if (!dgn) {
+	uint8_t *dgn_data = file_read(path, &len);
+	if (!dgn_data) {
 		WARNING("Cannot load %s", path);
 		free(path);
 		return false;
 	}
 	free(path);
-	if (ctx->dgn)
-		dgn_free(ctx->dgn);
-	ctx->dgn = dgn_parse(dgn, len, ctx->version == DRAW_FIELD);
-	free(dgn);
-	if (!ctx->dgn)
-		return false;
-
-	dungeon_map_init(ctx);
-
-	ctx->loaded = ctx->dgn && ctx->dtx;
-	return true;
+	struct dgn *dgn = dgn_parse(dgn_data, len, ctx->version == DRAW_FIELD);
+	free(dgn_data);
+	dungeon_set_dgn(ctx, dgn);
+	return ctx->dgn != NULL;
 }
 
 bool dungeon_load_texture(struct dungeon_context *ctx, const char *filename)
 {
+	if (!ctx || !filename)
+		return false;
 	// load .dtx
 	char *path = gamedir_path(filename);
 	size_t dtx_len;
@@ -398,6 +426,11 @@ bool dungeon_load_texture(struct dungeon_context *ctx, const char *filename)
 	ctx->dtx = dtx_parse(dtx, dtx_len);
 	free(dtx);
 	if (!ctx->dtx) {
+		if (ctx->renderer) {
+			dungeon_renderer_free(ctx->renderer);
+			ctx->renderer = NULL;
+		}
+		ctx->loaded = false;
 		free(path);
 		return false;
 	}
@@ -410,7 +443,7 @@ bool dungeon_load_texture(struct dungeon_context *ctx, const char *filename)
 	if (path_len > 4 && path[path_len - 4] == '.') {
 		strcpy(path + path_len - 4, ".tes");  // .dtx -> .tes
 		size_t tes_len;
-		uint8_t *tes = file_read(path, &tes_len);
+		uint8_t *tes = read_file_icase(path, &tes_len);
 		if (tes) {
 			ctx->tes = tes_parse(tes, tes_len);
 			free(tes);
@@ -422,7 +455,7 @@ bool dungeon_load_texture(struct dungeon_context *ctx, const char *filename)
 		dungeon_renderer_free(ctx->renderer);
 	ctx->renderer = dungeon_renderer_create(ctx->version, 0, ctx->dtx, NULL, 0, NULL);
 
-	ctx->loaded = ctx->dgn && ctx->dtx;
+	ctx->loaded = ctx->dgn && ctx->dtx && ctx->renderer;
 	return true;
 }
 
