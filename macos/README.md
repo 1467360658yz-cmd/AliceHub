@@ -6,6 +6,12 @@ Apple Silicon macOS 13+ launcher using SwiftUI/AppKit and bundled native system3
 
 The preview is hosted in the contributor fork, not an official upstream release.
 
+## Install the prebuilt app
+
+Download [AliceHub-macOS-arm64.zip](https://github.com/GhotsFDS/AliceHub/releases/download/macos-experimental-0.6.4-r1/AliceHub-macOS-arm64.zip), double-click it in Finder to extract `AliceHub.app`, drag the app into **Applications**, and launch it from Applications. Xcode, Python and a separate engine download are not required. The source archives are for developers. The ZIP includes all three engines but no games.
+
+For updates, save and close every game, quit AliceHub, then drag the new app into Applications and choose **Replace**, not Keep Both. Retain an older ZIP if you need rollback. User data lives separately in `~/Library/Application Support/AliceHub`. The preview is ad-hoc signed and not notarized, so macOS may block first launch; see the Chinese guide for limitations.
+
 ## Build from source
 
 Requirements: Xcode with the macOS SDK and command-line tools selected, Python 3 with venv/pip, network access for the pinned CMake dependencies. Intel, distribution signing and notarization are not implemented.

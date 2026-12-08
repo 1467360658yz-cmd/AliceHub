@@ -6,16 +6,39 @@ https://github.com/GhotsFDS/AliceHub/releases/tag/macos-experimental-0.6.4-r1
 
 此页面属于贡献者 fork，不是 TomorrowX6 的官方版本。应用不包含游戏本体；包内包含启动器所需的上游图标、字体、许可和配套资源。
 
-## 下载与安装
+## 直接安装完整应用（无需编译）
 
-1. 下载 `AliceHub-macOS-arm64.zip`、`BUILD-INFO.txt` 和 `SHA256SUMS.txt`。源码包为 `AliceHub-macOS-source.zip`。
-2. 在下载目录执行 `shasum -a 256 AliceHub-macOS-arm64.zip`，与校验文件中同名条目比较。若四个文件均已下载，可运行 `shasum -a 256 -c SHA256SUMS.txt`。
-3. 解压 ZIP，把 `AliceHub.app` 放入 `/Applications`，启动后导入自己有权使用的游戏。
-4. 应用仅使用 ad-hoc 签名，未经 Developer ID 签名和 Apple 公证。签名完整性检查通过不等于 Gatekeeper 会信任下载包；若系统不允许打开，可使用下面的源码构建方式。不要关闭 Gatekeeper 或 SIP。
+**普通用户下载 [AliceHub-macOS-arm64.zip](https://github.com/GhotsFDS/AliceHub/releases/download/macos-experimental-0.6.4-r1/AliceHub-macOS-arm64.zip) 即可。它包含已构建好的 `AliceHub.app` 和三个游戏引擎，不需要安装 Xcode、Python 或另行下载引擎。** 游戏本体需自行准备。
+
+### 首次安装
+
+1. 确认电脑是 Apple Silicon Mac，系统为 macOS 13 或更新版本。Intel Mac 不适用。
+2. 下载上面的 `AliceHub-macOS-arm64.zip`。不要选择 `AliceHub-macOS-source.zip` 或 GitHub 自动生成的 `Source code`；这些是供开发者使用的源码。
+3. 打开 Finder 的“下载”文件夹，双击 ZIP 解压，得到 `AliceHub.app`。Finder 可能隐藏 `.app` 后缀而只显示 `AliceHub`，这是同一个应用。
+4. 将解压出的 `AliceHub.app` 拖到 Finder 侧边栏的“应用程序”（Applications，即 `/Applications`）。如系统要求确认写入权限，按系统提示处理。
+5. 从“应用程序”打开 AliceHub；不要继续运行“下载”文件夹里的副本。
+6. 在应用中选择“导入游戏”，导入自己有权使用的游戏文件，再从游戏库启动。安装包包含引擎，但不包含游戏本体。
+
+本下载是 ZIP，不是带“应用程序”快捷方式的 DMG；手动拖入 Finder 的“应用程序”即可。安装成功后可以删除下载 ZIP 和“下载”文件夹里的多余应用副本，保留 `/Applications/AliceHub.app`。
+
+### 首次打开受系统限制
+
+本实验包仅使用 ad-hoc 签名，未经 Apple Developer ID 签名及公证。完整构建版不等于已公证版，下载后仍可能被 macOS 安全检查阻止。
+
+请先核对下载来源和校验值，保留系统提示的具体内容，不要将所有提示都视为同一种问题。可选择按本文后面的步骤从源码构建；不要关闭 Gatekeeper 或 SIP。文件完整性校验通过不代表系统会自动信任应用。
+
+### 可选：核对下载完整性
+
+下载 `SHA256SUMS.txt`，在下载目录执行 `shasum -a 256 AliceHub-macOS-arm64.zip`，与同名条目比较。若应用包、源码包、`BUILD-INFO.txt` 和校验文件均已下载，可运行 `shasum -a 256 -c SHA256SUMS.txt`。安装应用本身不需要下载源码包。
 
 ## 更新、数据与回滚
 
-更新前先保存并关闭所有游戏，再完全退出 AliceHub。替换 `/Applications/AliceHub.app` 即可，保持同一个应用名称和 Bundle ID，不要同时运行多个版本。
+1. 先保存并关闭所有游戏，再完全退出 AliceHub。
+2. 下载新版应用 ZIP 并解压。
+3. 将新的 `AliceHub.app` 拖入“应用程序”，Finder 提示存在同名应用时选择“替换”。不要选择“保留两者”，也不要改名为 AliceHub 2 等并行运行。
+4. 从“应用程序”重新打开 AliceHub。
+
+手动拖放替换不会自动保存旧应用。需要回滚时，更新前自行保留旧版 ZIP，或使用下面会备份旧应用的安装脚本。
 
 用户资源默认位于 `~/Library/Application Support/AliceHub`：游戏、存档、下载缓存和日志不会随着 `.app` 替换而删除。升级前应备份该目录，尤其是存档。外部导入目录也应单独备份。
 

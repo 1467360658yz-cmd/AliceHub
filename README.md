@@ -41,8 +41,10 @@
 
 macOS 原生移植正在 [PR #247](https://github.com/TomorrowX6/AliceHub/pull/247) 中审查，**尚非上游正式支持平台**。需要 Apple Silicon（arm64）与 macOS 13 或更新版本；不支持 Intel。
 
-- **下载**：[贡献者预发布页面](https://github.com/GhotsFDS/AliceHub/releases/tag/macos-experimental-0.6.4-r1)，提供 `AliceHub-macOS-arm64.zip`、对应源码包及 SHA-256 校验文件。该链接属于贡献者 fork，并非作者官方 Release。
-- **安装**：解压后将 `AliceHub.app` 放入 `/Applications`。升级时先保存并退出所有游戏、退出 AliceHub，再替换同名应用；不要同时保留多个版本运行。
+- **完整应用下载**：[AliceHub-macOS-arm64.zip](https://github.com/GhotsFDS/AliceHub/releases/download/macos-experimental-0.6.4-r1/AliceHub-macOS-arm64.zip)，内含已构建好的 `.app` 和三个引擎，**无需 Xcode、Python 或自行编译**，不包含游戏本体。源码 ZIP 和 GitHub 的 `Source code` 供开发者使用。
+- **首次安装**：在 Finder 的“下载”中双击 ZIP → 将解压得到的 `AliceHub.app` 拖进侧边栏“应用程序”（`/Applications`）→ 从“应用程序”打开 → 导入自己的游戏。Finder 隐藏后缀时可能只显示 `AliceHub`。这是 ZIP 包，不是 DMG。
+- **覆盖更新**：先保存并退出所有游戏、完全退出 AliceHub → 解压新版 ZIP → 拖入“应用程序”并选择“替换” → 重新打开。不要“保留两者”或同时运行下载目录里的副本。需要回滚时先保留旧版 ZIP。
+- **发布来源**：[贡献者预发布页面](https://github.com/GhotsFDS/AliceHub/releases/tag/macos-experimental-0.6.4-r1)提供完整应用、源码、建置资讯与 SHA-256 校验文件；属于贡献者 fork，并非作者官方 Release。
 - **数据**：游戏、存档、下载缓存及日志默认保存在 `~/Library/Application Support/AliceHub`，替换 `.app` 不会替换该目录。升级前建议备份存档。
 - **功能**：原生 SwiftUI/AppKit 界面、下载队列及进度、多游戏管理、MOD/补丁/存档页面和中文支持。隐藏/暂停/恢复仍为实验性。
 - **签名状态**：本预览包仅 ad-hoc 签名，未经 Apple Developer ID 签名和公证，不保证能像正式公证应用一样直接打开。无法打开时可按下方文档从源码构建；不需要关闭系统安全保护。
