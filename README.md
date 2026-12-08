@@ -47,9 +47,22 @@ macOS 原生移植正在 [PR #247](https://github.com/TomorrowX6/AliceHub/pull/2
 - **发布来源**：[贡献者预发布页面](https://github.com/GhotsFDS/AliceHub/releases/tag/macos-experimental-0.6.4-r1)提供完整应用、源码、建置资讯与 SHA-256 校验文件；属于贡献者 fork，并非作者官方 Release。
 - **数据**：游戏、存档、下载缓存及日志默认保存在 `~/Library/Application Support/AliceHub`，替换 `.app` 不会替换该目录。升级前建议备份存档。
 - **功能**：原生 SwiftUI/AppKit 界面、下载队列及进度、多游戏管理、MOD/补丁/存档页面和中文支持。隐藏/暂停/恢复仍为实验性。
-- **签名状态**：本预览包仅 ad-hoc 签名，未经 Apple Developer ID 签名和公证，不保证能像正式公证应用一样直接打开。无法打开时可按下方文档从源码构建；不需要关闭系统安全保护。
+- **签名状态**：本预览包仅 ad-hoc 签名，未经 Apple Developer ID 签名和公证，不保证能像正式公证应用一样直接打开。若因未公证被阻止，确认来源后可在“系统设置 → 隐私与安全性 → 仍要打开”中单独允许 AliceHub；[详细步骤](macos/DEPLOYMENT.zh-CN.md#首次打开受系统限制)。不需要关闭系统安全保护。
 
 完整的构建、打包、安装、更新、发布与回滚流程见 [macOS 部署说明](macos/DEPLOYMENT.zh-CN.md)，技术说明见 [macos/README.md](macos/README.md)。
+
+### macOS 实机界面
+
+以下为 2026-12-08 在 Mac 上运行原生应用的实际窗口截图，界面语言为繁体中文，便于没有 Mac 的维护者查看。截图中的游戏与安装状态来自本地测试环境，不代表安装包附带游戏，也不代表全部功能已通过验证。
+
+**游戏库：** 搜索、引擎筛选、安装状态与主窗口下载队列入口。
+
+![macOS 原生游戏库](macos/docs/screenshots/library.jpg)
+
+**游戏详情：** 启动入口、文字编码及下载、存档管理入口。
+
+![macOS 原生游戏详情](macos/docs/screenshots/game-details.jpg)
+
 
 ## 核心特性
 
