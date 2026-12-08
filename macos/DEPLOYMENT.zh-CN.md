@@ -66,6 +66,10 @@ https://github.com/GhotsFDS/AliceHub/releases/tag/macos-experimental-0.6.4-r1
 
 ![两个游戏同时运行](docs/screenshots/multiple-games.jpg)
 
+**多游戏窗口：** Rance10 与 Rance03 同时打开，AliceHub 保留各自的游戏控制入口。
+
+![多游戏窗口同时打开](docs/screenshots/multiple-game-windows.png)
+
 ### 自定义隐藏与恢复快捷键
 
 打开右上角“设置”，找到“隐藏与暂停快捷键”，点击组合键按钮后按下新组合键即可保存。至少包含 Command、Control 或 Option 之一；Esc 取消录制，“恢复默认”恢复 `Control + Option + Command + H`。组合键被占用时会提示，原快捷键保持不变。
