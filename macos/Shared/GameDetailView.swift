@@ -326,8 +326,8 @@ struct GameDetailView: View {
                         HubActionLabel(title: "存档管理", symbol: "externaldrive")
                     }
                     .buttonStyle(.plain)
-                    .disabled(bootMatchedState == nil)
-                    .opacity(bootMatchedState == nil ? 0.5 : 1)
+                    .disabled(bootMatchedState == nil || library.macRunningGamePaths.contains(active.url.standardizedFileURL.path))
+                    .opacity((bootMatchedState == nil || library.macRunningGamePaths.contains(active.url.standardizedFileURL.path)) ? 0.5 : 1)
                     Divider()
                     if let descriptor = state?.modDescriptor {
                         action(descriptor.isCnPatch ? "汉化补丁" : "MOD 管理", "shippingbox", .mods(descriptor))
@@ -346,13 +346,13 @@ struct GameDetailView: View {
                         Divider()
                         Button {
                             guard let resolved = bootMatchedState else { return }
-                            destination = .editor(savesDirectory: resolved.savesDirectory)
+                            destination = .editor(savesDirectory: MacPaths.saves(game: active, name: resolved.saveDirectoryName))
                         } label: {
                             HubActionLabel(title: "修改存档", symbol: "slider.horizontal.3")
                         }
                         .buttonStyle(.plain)
-                        .disabled(bootMatchedState == nil)
-                        .opacity(bootMatchedState == nil ? 0.5 : 1)
+                        .disabled(bootMatchedState == nil || library.macRunningGamePaths.contains(active.url.standardizedFileURL.path))
+                        .opacity((bootMatchedState == nil || library.macRunningGamePaths.contains(active.url.standardizedFileURL.path)) ? 0.5 : 1)
                     }
                     if let manual {
                         Divider()

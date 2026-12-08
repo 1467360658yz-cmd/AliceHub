@@ -41,12 +41,28 @@ struct Game { let url: URL; let artworkKey: String? = nil }
         try await Task.sleep(nanoseconds: 200_000_000)
         let resumed = try Data(contentsOf: heartbeat).count
         precondition(resumed > frozen)
+        // Second pause/resume cycle must genuinely pause again (regression test for Process.suspend count desync).
+        precondition(sessions.pauseAll())
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let frozen2 = try Data(contentsOf: heartbeat).count
+        try await Task.sleep(nanoseconds: 200_000_000)
+        let stillFrozen2 = try Data(contentsOf: heartbeat).count
+        precondition(stillFrozen2 == frozen2, "second pauseAll cycle failed to stop process")
+        precondition(sessions.resumeAll())
+        try await Task.sleep(nanoseconds: 200_000_000)
+        let resumed2 = try Data(contentsOf: heartbeat).count
+        precondition(resumed2 > frozen2, "second resumeAll cycle failed to resume process")
         precondition(sessions.pauseAll())
         sessions.stopAll()
         for _ in 0..<100 where !sessions.entries.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
         precondition(sessions.entries.isEmpty, "stopped suspended game must terminate")
         let first = try MacGameBundle.prepare(engine: URL(fileURLWithPath: "/bin/sleep"), game: Game(url: root.appendingPathComponent("A")), title: "遊戲甲", root: root, resources: root)
         let second = try MacGameBundle.prepare(engine: URL(fileURLWithPath: "/bin/sleep"), game: Game(url: root.appendingPathComponent("B")), title: "遊戲乙", root: root, resources: root)
+        // Untrusted titles (".", "..", "", >251 bytes) must never escape Contents/MacOS or fail.
+        for badTitle in [".", "..", "", String(repeating: "長", count: 120)] {
+            let safeExe = try MacGameBundle.prepare(engine: URL(fileURLWithPath: "/bin/sleep"), game: Game(url: root.appendingPathComponent("Bad")), title: badTitle, root: root, resources: root)
+            precondition(safeExe.lastPathComponent == "Game" && FileManager.default.fileExists(atPath: safeExe.path))
+        }
         let bundleA = Bundle(url: first.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent())!
         let bundleB = Bundle(url: second.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent())!
         precondition(bundleA.bundleIdentifier != bundleB.bundleIdentifier)

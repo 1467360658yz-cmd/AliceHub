@@ -46,7 +46,7 @@ final class SaveManager {
          converter: @escaping (URL, URL) throws -> Void) {
         self.game = game
         self.saveFolder = Self.sanitizeSaveFolder(saveFolder) ?? "SaveData"
-        directory = directoryURL ?? (documents ?? MacPaths.root).appendingPathComponent("Saves").appendingPathComponent(game)
+        directory = directoryURL ?? (documents ?? MacPaths.root).appendingPathComponent(MacPaths.saveComponents(name: game, root: documents ?? MacPaths.root).joined(separator: "/"))
         backupDirectory = (support ?? MacPaths.root.appendingPathComponent("Support")).appendingPathComponent("save_backups").appendingPathComponent(game)
         self.hasXSystem4OnlyState = hasXSystem4OnlyState
         self.converter = converter

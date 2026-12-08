@@ -1,14 +1,10 @@
 # macOS 实验版：安装、构建与发布
 
-本移植面向 Apple Silicon（arm64）和 macOS 13+，尚在上游 PR #247 审查中。Intel 不受支持。贡献者预发布包位于：
-
-https://github.com/GhotsFDS/AliceHub/releases/tag/macos-experimental-0.6.4-r1
-
-此页面属于贡献者 fork，不是 TomorrowX6 的官方版本。应用不包含游戏本体；包内包含启动器所需的上游图标、字体、许可和配套资源。
+本移植面向 Apple Silicon（arm64）和 macOS 13+，在 `macos` 实验分支维护。Intel 不受支持。最新构建产物可从 [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml) 获取，或按本文步骤从源码构建。应用不包含游戏本体；包内包含启动器所需的上游图标、字体、许可和配套资源。
 
 ## 直接安装完整应用（无需编译）
 
-**普通用户下载 [AliceHub-macOS-arm64.zip](https://github.com/GhotsFDS/AliceHub/releases/download/macos-experimental-0.6.4-r1/AliceHub-macOS-arm64.zip) 即可。它包含已构建好的 `AliceHub.app` 和三个游戏引擎，不需要安装 Xcode、Python 或另行下载引擎。** 游戏本体需自行准备。
+**普通用户从 [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml) 下载最新 `AliceHub-macos-arm64` 构建产物中的 ZIP 即可。它包含已构建好的 `AliceHub.app` 和三个游戏引擎，不需要安装 Xcode、Python 或另行下载引擎。** 游戏本体需自行准备。
 
 ### 首次安装
 
@@ -54,21 +50,9 @@ https://github.com/GhotsFDS/AliceHub/releases/tag/macos-experimental-0.6.4-r1
 - 离开详情页、缩小或关闭主窗口后，只要应用仍在运行，队列可继续工作。完全退出后不会继续下载，重新启动需手动继续未完成任务。
 - 游戏运行、导入或其他传输占用时，暂不启动下一个下载／安装任务；同一目标上的重复或冲突操作会受限。MOD 页面不再重复放置整套队列 UI。
 
-**下载队列：** 游戏与补丁的实际完成记录，显示百分比及已下载／总大小。
-
-![下载队列实际记录](docs/screenshots/download-queue.jpg)
-
 ### 多游戏同时运行
 
 可以依次启动不同游戏，各自使用独立引擎进程。主窗口底部横向显示“游戏图标＋名称＋×”；点击名称显示对应游戏，点击“×”结束该游戏，不影响其他游戏。结束前请先在游戏内存档，“×”不会自动保存进度。为避免存档冲突，同一游戏或共用同一存档路径的实例不能重复启动。
-
-**多游戏运行栏：** Rance03 与 Rance10 同时运行，各自具有独立的显示与结束入口。
-
-![两个游戏同时运行](docs/screenshots/multiple-games.jpg)
-
-**多游戏窗口：** Rance10 与 Rance03 同时打开，AliceHub 保留各自的游戏控制入口。
-
-![多游戏窗口同时打开](docs/screenshots/multiple-game-windows.png)
 
 ### 自定义隐藏与恢复快捷键
 
@@ -77,8 +61,6 @@ https://github.com/GhotsFDS/AliceHub/releases/tag/macos-experimental-0.6.4-r1
 快捷键全局生效：隐藏 AliceHub 与其启动的游戏窗口，并暂停这些游戏进程及声音；AliceHub 隐藏期间也不显示在 Dock。再次按同一快捷键恢复窗口与游戏执行。**这是隐藏／暂停与恢复，不是退出游戏，也不是自动存档。** AliceHub 本身仍运行，下载队列遵循上面的调度规则；其他应用及其声音不受控制。
 
 隐藏／恢复仍为实验功能。旧游戏进程未载入新版控制时，需要先存档后重新启动游戏；遇到确认超时会显示错误，不能保证所有引擎、全屏或睡眠唤醒场景均恢复成功。
-
-![隐藏快捷键设置](docs/screenshots/settings-shortcut.jpg)
 
 ## 更新、数据与回滚
 
@@ -106,10 +88,9 @@ bash macos/install.sh /path/to/AliceHub.app
 需要 Apple Silicon Mac、完整 Xcode/macOS SDK、已选中的 Xcode 命令行工具、Python 3（含 venv/pip）及网络。先在 Xcode 中完成其首次启动配置。可用 `xcode-select -p` 和 `xcodebuild -version` 检查环境。
 
 ```bash
-git clone https://github.com/GhotsFDS/AliceHub.git
+git clone https://github.com/TomorrowX6/AliceHub.git
 cd AliceHub
-git switch contrib/macos-native
-# 重现预发布时应改为 checkout BUILD-INFO.txt 中的准确提交。
+git switch macos
 bash macos/build.sh --rebuild-engines
 ```
 

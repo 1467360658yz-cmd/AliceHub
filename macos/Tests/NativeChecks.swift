@@ -56,7 +56,26 @@ import Foundation
         _ = try legacySync.sync()
         let uploadedLegacy = try Data(contentsOf: cloud.appendingPathComponent("Legacy/slot.asd"))
         precondition(uploadedLegacy == Data("legacy-save".utf8))
-        print("PASS: native and legacy save sync locations")
+        // Explicit localDirectory isolates legacy saves even when Saves/<name> exists and before legacy dir is created.
+        let bothModern = syncRoot.appendingPathComponent("Saves/SharedName/slot.asd")
+        try fm.createDirectory(at: bothModern.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("modern-active".utf8).write(to: bothModern)
+        let remoteShared = cloud.appendingPathComponent("SharedName/slot.asd")
+        try fm.createDirectory(at: remoteShared.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("cloud-legacy".utf8).write(to: remoteShared)
+        let legacyTarget = syncRoot.appendingPathComponent("xsystem4/saves/SharedName")
+        try fm.createDirectory(at: legacyTarget, withIntermediateDirectories: true)
+        let explicitSync = SaveSync(game: "SharedName", documents: syncRoot, folder: cloud, localDirectory: legacyTarget)
+        _ = try explicitSync.sync()
+        precondition(try Data(contentsOf: legacyTarget.appendingPathComponent("slot.asd")) == Data("cloud-legacy".utf8))
+        precondition(try Data(contentsOf: bothModern) == Data("modern-active".utf8))
+        // Shared ~/Library/Caches must never be enumerated by HubCacheFiles on non-sandboxed macOS.
+        if let userCaches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            let guardTargets = HubCacheFiles(caches: userCaches, games: root.appendingPathComponent("empty-games")).targets(includeDownloads: false)
+            precondition(guardTargets.isEmpty, "HubCacheFiles must refuse shared user Caches directory on macOS")
+        }
+        precondition(MacPaths.caches.path.hasPrefix(MacPaths.root.path))
+        print("PASS: native and legacy save sync locations, explicit legacy localDirectory, and macOS cache isolation")
         print("PASS: folder import, Chinese/space paths, engine detection, launch plan, duplicate preservation, ZIP import")
     }
 }

@@ -12,6 +12,12 @@ fi
 codesign --verify --deep --strict "$app"
 for binary in AliceHub system3 xsystem35 xsystem4; do
   lipo -verify_arch arm64 "$app/Contents/MacOS/$binary"
+  bad_deps=$(otool -L "$app/Contents/MacOS/$binary" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/System/Library/|/usr/lib/|@executable_path/|@loader_path/|@rpath/)' || true)
+  if [[ -n "$bad_deps" ]]; then
+    echo "Unexpected non-system dynamic library dependency in $binary:" >&2
+    printf '%s\n' "$bad_deps" >&2
+    exit 1
+  fi
 done
 mkdir -p "$out"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$out/AliceHub-macOS-arm64.zip"

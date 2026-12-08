@@ -640,9 +640,9 @@
 				"ENABLE_APP_SANDBOX" = "NO";
 				"ENABLE_USER_SCRIPT_SANDBOXING" = "NO";
 				"SWIFT_OBJC_BRIDGING_HEADER" = "$(SRCROOT)/App/MacBridge.h";
-				"HEADER_SEARCH_PATHS" = ("$(inherited)", "$(SRCROOT)/../build-macos-deps/stage/include");
-				"LIBRARY_SEARCH_PATHS" = ("$(inherited)", "$(SRCROOT)/../build-macos-deps/stage/lib");
-				"OTHER_LDFLAGS" = ("$(inherited)", "-larchive", "-llzma", "-lz", "-liconv", "-framework", "CoreText");
+				"HEADER_SEARCH_PATHS" = ("$(SRCROOT)/../build-macos-deps/stage/include", "$(inherited)");
+				"LIBRARY_SEARCH_PATHS" = ("$(SRCROOT)/../build-macos-deps/stage/lib", "$(inherited)");
+				"OTHER_LDFLAGS" = ("$(inherited)", "$(SRCROOT)/../build-macos-deps/stage/lib/libarchive.a", "$(SRCROOT)/../build-macos-deps/stage/lib/liblzma.a", "-lz", "-liconv", "-framework", "CoreText");
 				"SWIFT_STRICT_CONCURRENCY" = "minimal";
 				"SWIFT_OPTIMIZATION_LEVEL" = "-Onone";
 				"SWIFT_COMPILATION_MODE" = "singlefile";
@@ -677,9 +677,9 @@
 				"ENABLE_APP_SANDBOX" = "NO";
 				"ENABLE_USER_SCRIPT_SANDBOXING" = "NO";
 				"SWIFT_OBJC_BRIDGING_HEADER" = "$(SRCROOT)/App/MacBridge.h";
-				"HEADER_SEARCH_PATHS" = ("$(inherited)", "$(SRCROOT)/../build-macos-deps/stage/include");
-				"LIBRARY_SEARCH_PATHS" = ("$(inherited)", "$(SRCROOT)/../build-macos-deps/stage/lib");
-				"OTHER_LDFLAGS" = ("$(inherited)", "-larchive", "-llzma", "-lz", "-liconv", "-framework", "CoreText");
+				"HEADER_SEARCH_PATHS" = ("$(SRCROOT)/../build-macos-deps/stage/include", "$(inherited)");
+				"LIBRARY_SEARCH_PATHS" = ("$(SRCROOT)/../build-macos-deps/stage/lib", "$(inherited)");
+				"OTHER_LDFLAGS" = ("$(inherited)", "$(SRCROOT)/../build-macos-deps/stage/lib/libarchive.a", "$(SRCROOT)/../build-macos-deps/stage/lib/liblzma.a", "-lz", "-liconv", "-framework", "CoreText");
 				"SWIFT_STRICT_CONCURRENCY" = "minimal";
 				"SWIFT_OPTIMIZATION_LEVEL" = "-O";
 				"SWIFT_COMPILATION_MODE" = "wholemodule";

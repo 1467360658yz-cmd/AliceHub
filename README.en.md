@@ -22,7 +22,7 @@
 
 ## Experimental macOS port
 
-Apple Silicon macOS 13+ support is under review in [PR #247](https://github.com/TomorrowX6/AliceHub/pull/247), not an official upstream release. [Contributor preview downloads](https://github.com/GhotsFDS/AliceHub/releases/tag/macos-experimental-0.6.4-r1) are ad-hoc signed and not notarized. See [build notes](macos/README.md) and the [deployment guide (Chinese)](macos/DEPLOYMENT.zh-CN.md).
+Experimental Apple Silicon (macOS 13+) support lives on the `macos` branch. Ad-hoc signed CI builds are available from [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml). See [build notes](macos/README.md) and the [deployment guide (Chinese)](macos/DEPLOYMENT.zh-CN.md).
 
 **AliceHub** is an open-source launcher and game manager for running AliceSoft **System 1–4** titles natively on **Android, iOS / iPadOS, Nintendo Switch (homebrew), and Linux (including Steam Deck)** via SDL2 — no Wine, Winlator, or x86 translation. **No game files are included**; use files you have the right to use.
 

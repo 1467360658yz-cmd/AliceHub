@@ -74,14 +74,18 @@ static bool get_exe_dir(char out[HUB_PATH_SIZE])
 {
     char exe[HUB_PATH_SIZE];
 #ifdef ALICEHUB_MACOS
-    uint32_t size = sizeof(exe);
-    if (_NSGetExecutablePath(exe, &size) != 0)
+    char raw_exe[PATH_MAX];
+    uint32_t size = (uint32_t)sizeof(raw_exe);
+    if (_NSGetExecutablePath(raw_exe, &size) != 0)
         return false;
-    char resolved[HUB_PATH_SIZE];
-    if (!realpath(exe, resolved))
+    char resolved[PATH_MAX];
+    if (!realpath(raw_exe, resolved))
         return false;
-    memcpy(exe, resolved, strlen(resolved) + 1);
-    ssize_t len = (ssize_t)strlen(exe);
+    size_t rlen = strlen(resolved);
+    if (rlen == 0 || rlen >= sizeof(exe))
+        return false;
+    memcpy(exe, resolved, rlen + 1);
+    ssize_t len = (ssize_t)rlen;
 #else
     ssize_t len = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
 #endif

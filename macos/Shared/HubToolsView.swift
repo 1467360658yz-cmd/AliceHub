@@ -15,7 +15,7 @@ struct HubCacheView: View {
     }
 
     private var cache: HubCacheFiles {
-        HubCacheFiles(caches: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0], games: games)
+        HubCacheFiles(caches: MacPaths.caches, games: games)
     }
 
     var body: some View {

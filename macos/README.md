@@ -2,13 +2,11 @@
 
 Apple Silicon macOS 13+ launcher using SwiftUI/AppKit and bundled native system3, xsystem35 and xsystem4 engines. The UI and data models are adapted from `ios/App`; upstream licenses and notices remain applicable.
 
-[中文安装、构建、打包和发布流程](DEPLOYMENT.zh-CN.md) · [Contributor preview release](https://github.com/GhotsFDS/AliceHub/releases/tag/macos-experimental-0.6.4-r1)
+[中文安装、构建、打包和发布流程](DEPLOYMENT.zh-CN.md) · [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml)
 
-The preview is hosted in the contributor fork, not an official upstream release.
+## Install a prebuilt CI artifact
 
-## Install the prebuilt app
-
-Download [AliceHub-macOS-arm64.zip](https://github.com/GhotsFDS/AliceHub/releases/download/macos-experimental-0.6.4-r1/AliceHub-macOS-arm64.zip), double-click it in Finder to extract `AliceHub.app`, drag the app into **Applications**, and launch it from Applications. Xcode, Python and a separate engine download are not required. The source archives are for developers. The ZIP includes all three engines but no games.
+Download the latest `AliceHub-macos-arm64` artifact from [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml) (on the `macos` branch), extract `AliceHub.app`, drag the app into **Applications**, and launch it from Applications. Xcode, Python and a separate engine download are not required. The ZIP includes all three engines but no games.
 
 For updates, save and close every game, quit AliceHub, then drag the new app into Applications and choose **Replace**, not Keep Both. Retain an older ZIP if you need rollback. User data lives separately in `~/Library/Application Support/AliceHub`. The preview is ad-hoc signed and not notarized, so macOS may block first launch; after verifying the source, use System Settings → Privacy & Security → Open Anyway for this app. See the [Chinese guide](DEPLOYMENT.zh-CN.md#首次打开受系统限制) for the exact steps and exceptions.
 
@@ -64,9 +62,5 @@ Not yet validated: Intel, all supported games/controllers, long sessions and sle
 ## Contribution snapshot validation (2026-12-08)
 
 Rebased on upstream `8ca824cffa7a5ba4d68ae54cb656beb675d68008` and regenerated shared pages. Release Xcode build, native import/save checks, queue checks, session checks, and local HTTP online-game/MOD fixture suites passed. The Xcode build reused locally compiled engine/dependency binaries from the earlier prototype; this does not constitute a fresh full engine rebuild of the latest upstream revision. The HTTP fixture suites exercise upstream installer sources. Interactive UI/fullscreen/real-audio validation of the rebased snapshot remains pending.
-
-## Native UI screenshots
-
-Native library, game details and shortcut settings: [screenshot gallery](../README.md#macos-实机界面). Local test games are not included in the app package.
 
 See [feature and operation guide](DEPLOYMENT.zh-CN.md#功能与操作) for the shared game/MOD/patch queue, pause vs cancel, concurrent game sessions, and custom hide/resume shortcut.

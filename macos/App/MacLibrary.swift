@@ -127,14 +127,22 @@ struct MacLaunchPlan {
 
     func launch(_ item: MacGame) {
         guard !library.importing && !library.launching else { return }
-        guard !sessions.entries.contains(where: { $0.id == item.id || $0.savePath == saves(for: item).resolvingSymlinksInPath().path }) else {
+        let localSaves = saves(for: item)
+        let savePath = localSaves.resolvingSymlinksInPath().path
+        let name = library.saveDirectoryName(for: item.game)
+        let syncSaveKey: String? = SaveSyncFolder.isConfigured ? name.lowercased() : nil
+        guard !sessions.entries.contains(where: { entry in
+            entry.id == item.id ||
+            entry.savePath == savePath ||
+            (syncSaveKey != nil && entry.syncSaveKey == syncSaveKey)
+        }) else {
             error = macText("此遊戲或共用同一存檔的遊戲已在執行中。", "This game or another game sharing its saves is already running."); return
         }
         library.launching = true
-        let name = library.saveDirectoryName(for: item.game)
         SaveSyncFolder.enqueue { [weak self] in
             do {
-                _ = try SaveSyncFolder.sync(game: name)
+                try FileManager.default.createDirectory(at: localSaves, withIntermediateDirectories: true)
+                _ = try SaveSyncFolder.sync(game: name, localDirectory: localSaves)
                 DispatchQueue.main.async { self?.launchReady(item) }
             } catch { DispatchQueue.main.async { self?.library.launching = false; self?.error = error.localizedDescription } }
         }
@@ -178,13 +186,14 @@ struct MacLaunchPlan {
             child.currentDirectoryURL = plan.workingDirectory
             child.standardOutput = handle
             child.standardError = handle
-            try sessions.start(id: item.id, name: title, savePath: saves.resolvingSymlinksInPath().path, process: child, output: handle, visibilityDirectory: visibilityDirectory) { [weak self] child in
+            let saveName = library.saveDirectoryName(for: item.game)
+            let syncSaveKey: String? = SaveSyncFolder.isConfigured ? saveName.lowercased() : nil
+            try sessions.start(id: item.id, name: title, savePath: saves.resolvingSymlinksInPath().path, syncSaveKey: syncSaveKey, process: child, output: handle, visibilityDirectory: visibilityDirectory) { [weak self] child in
                     guard let self else { return }
-                    let saveName = self.library.saveDirectoryName(for: item.game)
                     let transfer = UUID(); HubTransferActivity.setActive(true, token: transfer)
                     SaveSyncFolder.enqueue {
                         defer { HubTransferActivity.setActive(false, token: transfer) }
-                        do { _ = try SaveSyncFolder.sync(game: saveName, mode: .uploadOnly) }
+                        do { _ = try SaveSyncFolder.sync(game: saveName, mode: .uploadOnly, localDirectory: saves) }
                         catch { DispatchQueue.main.async { self.error = error.localizedDescription } }
                     }
                     let detail = (try? String(contentsOf: errorFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

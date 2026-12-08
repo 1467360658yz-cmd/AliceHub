@@ -11,10 +11,12 @@ if [[ "$(uname -s)" != Darwin || "$arch" != arm64 ]]; then
   exit 1
 fi
 "$python" -c 'import PIL'  # Artwork generation requires Pillow.
-"$cmake" -S "$root/cmake/macos/deps" -B "$deps" -G Ninja \
-  -DCMAKE_OSX_SYSROOT=macosx -DCMAKE_OSX_ARCHITECTURES="$arch" \
-  -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DCMAKE_BUILD_TYPE=Release
-"$cmake" --build "$deps" --parallel 6
+if [[ "${ALICEHUB_MAC_REBUILD_DEPS:-0}" == "1" || ! -f "$deps/stage/lib/libarchive.a" || ! -f "$deps/stage/lib/libSDL2.a" || ! -x "$deps/stage/bin/bison" ]]; then
+  "$cmake" -S "$root/cmake/macos/deps" -B "$deps" -G Ninja \
+    -DCMAKE_OSX_SYSROOT=macosx -DCMAKE_OSX_ARCHITECTURES="$arch" \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DCMAKE_BUILD_TYPE=Release
+  "$cmake" --build "$deps" --parallel 6
+fi
 "$cmake" -S "$root/cmake/macos" -B "$build" -G Ninja \
   -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$deps/stage" \

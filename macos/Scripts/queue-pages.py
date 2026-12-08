@@ -50,14 +50,54 @@ def adapt_queue(name, s, block):
   s=s.replace('@HubLocalizedText private var localized', '@HubLocalizedText private var localized\n    @ObservedObject private var queue = DownloadQueue.shared')
   s=s.replace('.disabled(model.busy)', '.disabled(model.busy || queue.contains(DownloadQueue.modKey(model.directory)))')
  if name=='GameDetailView':
-  s=s.replace('@HubLocalizedText private var localized', '@HubLocalizedText private var localized\n    @ObservedObject private var queue = DownloadQueue.shared')
-  s=s.replace('}.buttonStyle(HubPrimaryButton()).padding(.top, 8)', '}.buttonStyle(HubPrimaryButton()).disabled(queue.containsTarget(active.url)).padding(.top, 8)')
-  s=s.replace('Button(role: .destructive) { deleting = true }', 'Button(role: .destructive) { if !queue.containsTarget(active.url) { deleting = true } }')
-  s=s.replace('                    }\n                }\n            }.padding(20)', '                    }.disabled(queue.containsTarget(active.url))\n                }\n            }.padding(20)')
-  s=s.replace('Label("删除游戏", systemImage: "trash")', 'Label("删除游戏", systemImage: "trash").opacity(queue.containsTarget(active.url) ? 0.35 : 1)')
-  s=s.replace('queue.containsTarget(active.url)', '(queue.containsTarget(active.url) || library.macRunningGamePaths.contains(active.url.standardizedFileURL.path))')
-  s=s.replace('action("存档管理", "externaldrive", .saves)', 'action("存档管理", "externaldrive", .saves).disabled(library.macRunningGamePaths.contains(active.url.standardizedFileURL.path))')
-  s=s.replace('action("修改存档", "slider.horizontal.3", .editor)', 'action("修改存档", "slider.horizontal.3", .editor).disabled(library.macRunningGamePaths.contains(active.url.standardizedFileURL.path))')
+  def must_replace(text, old, new):
+   if old not in text:
+    raise AssertionError(f'queue-pages.py pattern missing in GameDetailView: {old!r}')
+   return text.replace(old, new)
+  s=must_replace(s, '@HubLocalizedText private var localized', '@HubLocalizedText private var localized\n    @ObservedObject private var queue = DownloadQueue.shared')
+  s=must_replace(s, '}.buttonStyle(HubPrimaryButton()).padding(.top, 8)', '}.buttonStyle(HubPrimaryButton()).disabled(queue.containsTarget(active.url)).padding(.top, 8)')
+  s=must_replace(s, 'Button(role: .destructive) { deleting = true }', 'Button(role: .destructive) { if !queue.containsTarget(active.url) { deleting = true } }')
+  s=must_replace(s, '                    }\n                }\n            }.padding(20)', '                    }.disabled(queue.containsTarget(active.url))\n                }\n            }.padding(20)')
+  s=must_replace(s, 'Label("删除游戏", systemImage: "trash")', 'Label("删除游戏", systemImage: "trash").opacity(queue.containsTarget(active.url) ? 0.35 : 1)')
+  s=must_replace(s, 'queue.containsTarget(active.url)', '(queue.containsTarget(active.url) || library.macRunningGamePaths.contains(active.url.standardizedFileURL.path))')
+  saves_old = '''                    Button {
+                        guard let resolved = bootMatchedState else { return }
+                        destination = .saves(saveDirectoryName: resolved.saveDirectoryName)
+                    } label: {
+                        HubActionLabel(title: "存档管理", symbol: "externaldrive")
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(bootMatchedState == nil)
+                    .opacity(bootMatchedState == nil ? 0.5 : 1)'''
+  saves_new = '''                    Button {
+                        guard let resolved = bootMatchedState else { return }
+                        destination = .saves(saveDirectoryName: resolved.saveDirectoryName)
+                    } label: {
+                        HubActionLabel(title: "存档管理", symbol: "externaldrive")
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(bootMatchedState == nil || library.macRunningGamePaths.contains(active.url.standardizedFileURL.path))
+                    .opacity((bootMatchedState == nil || library.macRunningGamePaths.contains(active.url.standardizedFileURL.path)) ? 0.5 : 1)'''
+  s=must_replace(s, saves_old, saves_new)
+  editor_old = '''                        Button {
+                            guard let resolved = bootMatchedState else { return }
+                            destination = .editor(savesDirectory: resolved.savesDirectory)
+                        } label: {
+                            HubActionLabel(title: "修改存档", symbol: "slider.horizontal.3")
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(bootMatchedState == nil)
+                        .opacity(bootMatchedState == nil ? 0.5 : 1)'''
+  editor_new = '''                        Button {
+                            guard let resolved = bootMatchedState else { return }
+                            destination = .editor(savesDirectory: MacPaths.saves(game: active, name: resolved.saveDirectoryName))
+                        } label: {
+                            HubActionLabel(title: "修改存档", symbol: "slider.horizontal.3")
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(bootMatchedState == nil || library.macRunningGamePaths.contains(active.url.standardizedFileURL.path))
+                        .opacity((bootMatchedState == nil || library.macRunningGamePaths.contains(active.url.standardizedFileURL.path)) ? 0.5 : 1)'''
+  s=must_replace(s, editor_old, editor_new)
  if name=='LauncherView':
   s=s.replace('private struct LauncherGameStatusBadge: View {', 'private struct LauncherGameStatusBadge: View {\n    @ObservedObject private var queue = DownloadQueue.shared')
   s=s.replace('let installing = catalogID != nil && download.running && download.activeID == catalogID', 'let queued = catalogID.flatMap { id in queue.records.last { $0.key == "game:" + id && [.waiting, .running, .stopping, .paused].contains($0.state) } }\n        let installing = queued != nil')

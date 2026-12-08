@@ -44,16 +44,18 @@ final class SaveSync {
     let state: URL?
     private let documents: URL
     private let folder: URL
-    private var localParts: [String] { MacPaths.saveComponents(name: game, root: documents) }
+    private let localParts: [String]
     private let game: String
     private let beforeLocalChange: () throws -> Void
 
     init(game: String, documents: URL, folder: URL,
-         state: URL? = nil, beforeLocalChange: @escaping () throws -> Void = {}) {
+         state: URL? = nil, localDirectory: URL? = nil, beforeLocalChange: @escaping () throws -> Void = {}) {
         self.game = game
         self.documents = documents
         self.folder = folder
-        local = documents.appendingPathComponent(MacPaths.saveComponents(name: game, root: documents).joined(separator: "/"))
+        let parts = MacPaths.saveComponents(for: localDirectory, name: game, root: documents)
+        localParts = parts
+        local = localDirectory ?? documents.appendingPathComponent(parts.joined(separator: "/"))
         remote = folder.appendingPathComponent(game)
         self.state = state
         self.beforeLocalChange = beforeLocalChange
@@ -763,10 +765,10 @@ enum SaveSyncFolder {
             .appendingPathComponent("save_sync/\(id)/\(game).json")
     }
 
-    private static func make(game: String, folder: URL, documents: URL?, support: URL?) -> SaveSync {
+    private static func make(game: String, folder: URL, documents: URL?, support: URL?, localDirectory: URL? = nil) -> SaveSync {
         let root = documents ?? MacPaths.root
-        let manager = SaveManager(game: game, documents: root, support: support) { _, _ in }
-        return SaveSync(game: game, documents: root, folder: folder, state: state(game: game, support: support)) { try manager.backup() }
+        let manager = SaveManager(game: game, directoryURL: localDirectory, documents: root, support: support) { _, _ in }
+        return SaveSync(game: game, documents: root, folder: folder, state: state(game: game, support: support), localDirectory: localDirectory) { try manager.backup() }
     }
 
     static var displayName: String? {
@@ -794,17 +796,18 @@ enum SaveSyncFolder {
     /// the first one is overwritten.
     @discardableResult static func sync(game: String, mode: SaveSync.Mode = .twoWay,
                                        documents: URL? = nil, support: URL? = nil,
+                                       localDirectory: URL? = nil,
                                        isCancelled: () -> Bool = { false }) throws -> SaveSync.Summary? {
         guard !isCancelled() else { return nil }
         return try withFolder { folder in
-            try make(game: game, folder: folder, documents: documents, support: support).sync(mode: mode, isCancelled: isCancelled)
+            try make(game: game, folder: folder, documents: documents, support: support, localDirectory: localDirectory).sync(mode: mode, isCancelled: isCancelled)
         }
     }
 
     static func rename(_ entry: SaveManager.FileEntry, named name: String, using manager: SaveManager,
                        documents: URL? = nil, support: URL? = nil) throws {
         let synced: Void? = try withFolder { folder in
-            try make(game: manager.game, folder: folder, documents: documents, support: support)
+            try make(game: manager.game, folder: folder, documents: documents, support: support, localDirectory: manager.directory)
                 .rename(entry, named: name, using: manager)
         }
         if synced == nil { try manager.rename(entry, named: name) }
@@ -813,7 +816,7 @@ enum SaveSyncFolder {
     static func delete(_ entry: SaveManager.FileEntry, using manager: SaveManager,
                        documents: URL? = nil, support: URL? = nil) throws {
         let synced: Void? = try withFolder { folder in
-            try make(game: manager.game, folder: folder, documents: documents, support: support)
+            try make(game: manager.game, folder: folder, documents: documents, support: support, localDirectory: manager.directory)
                 .delete(entry, using: manager)
         }
         if synced == nil { try manager.delete(entry) }
@@ -822,7 +825,7 @@ enum SaveSyncFolder {
     static func clear(using manager: SaveManager,
                       documents: URL? = nil, support: URL? = nil) throws {
         let synced: Void? = try withFolder { folder in
-            try make(game: manager.game, folder: folder, documents: documents, support: support)
+            try make(game: manager.game, folder: folder, documents: documents, support: support, localDirectory: manager.directory)
                 .clear(using: manager)
         }
         if synced == nil { try manager.clear() }
