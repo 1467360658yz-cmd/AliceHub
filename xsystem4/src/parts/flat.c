@@ -19,6 +19,9 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 #include <cglm/cglm.h>
 
 #include "system4/mt19937int.h"
@@ -150,6 +153,9 @@ void parts_flat_layer_state_free(struct flat_layer_state *s)
 #ifdef __SWITCH__
 #define PARTS_FLAT_IDLE_CACHE_MAX 16
 #define PARTS_FLAT_IDLE_VRAM_DEFAULT (32u * 1024u * 1024u)
+#elif defined(__ANDROID__) || defined(ALICEHUB_IOS) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
+#define PARTS_FLAT_IDLE_CACHE_MAX 32
+#define PARTS_FLAT_IDLE_VRAM_DEFAULT (160u * 1024u * 1024u)
 #else
 #define PARTS_FLAT_IDLE_CACHE_MAX 64
 #define PARTS_FLAT_IDLE_VRAM_DEFAULT SIZE_MAX
@@ -366,10 +372,15 @@ static void flat_asset_evict_idle(int max_idle, size_t max_vram_bytes)
 #endif
 }
 
+void parts_flat_evict_idle_all(void)
+{
+	flat_asset_evict_idle(0, 0);
+}
+
 void parts_flat_cache_clear(void)
 {
 	emitter_spawn_cache_free_all();
-	flat_asset_evict_idle(0, 0);
+	parts_flat_evict_idle_all();
 }
 
 void parts_flat_set_idle_limit(int max_idle)

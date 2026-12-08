@@ -949,6 +949,7 @@ enum {
     GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T, GL_TEXTURE_WRAP_R,
     GL_LINEAR, GL_LINEAR_MIPMAP_LINEAR, GL_CLAMP_TO_EDGE,
     GL_RENDERBUFFER, GL_DEPTH_COMPONENT16,
+    COLOR_TEXTURE_UNIT = 0, LIGHT_TEXTURE_UNIT = 1,
     DTX_SKYBOX = 5, DTX_NR_CELL_TEXTURE_TYPES = 7, DRAW_FIELD = 3, DRAW_DUNGEON_14 = 2
 };
 typedef struct { uint8_t r, g, b, a; } SDL_Color;
@@ -1055,6 +1056,9 @@ struct dungeon_renderer {
 struct dungeon_context {
     int version; struct dungeon_map *map; struct dgn *dgn; struct dtx *dtx;
     struct dungeon_renderer *renderer; Texture texture; GLuint depth_buffer;
+    GLuint fbo, fbo_color_tex, fbo_depth_rb;
+    int fbo_w, fbo_h;
+    bool fbo_complete;
 };
 static void dungeon_map_init(struct dungeon_context *ctx) { map_init_calls++; ctx->map->textures[0].handle = ++next_id; }
 static void dungeon_map_reveal(struct dungeon_context *ctx, int x, int y, int z, bool redraw) { (void)ctx; (void)x; (void)y; (void)z; (void)redraw; map_reveal_calls++; }
@@ -1096,10 +1100,12 @@ int main(void) {
     struct dtx dtx = { .nr_columns = 1 };
     struct dungeon_context ctx = {
         .version = DRAW_DUNGEON_14, .map = &map, .dgn = &dgn, .dtx = &dtx,
-        .renderer = &r, .texture = { .handle = 61, .w = 640, .h = 480 }, .depth_buffer = 62
+        .renderer = &r, .texture = { .handle = 61, .w = 640, .h = 480 }, .depth_buffer = 62,
+        .fbo = 63, .fbo_color_tex = 61, .fbo_depth_rb = 62, .fbo_w = 640, .fbo_h = 480, .fbo_complete = true
     };
     dungeon_context_on_gl_reset(&ctx);
     assert(gl_delete_calls == 0);
+    assert(ctx.fbo == 0 && !ctx.fbo_complete && ctx.fbo_color_tex == 0 && ctx.fbo_depth_rb == 0);
     assert(ctx.texture.handle >= 1000 && ctx.depth_buffer >= 1000);
     assert(map_tex.handle >= 1000 && map_init_calls == 0);
     assert(r.shader.program >= 1000 && r.raster_shader.s.program >= 1000);
@@ -1499,8 +1505,7 @@ static void dungeon_renderer_set_sky_texture_set(struct dungeon_renderer *r, str
 
 struct string { int size; char *text; };
 static char *last_wav_path = NULL;
-static char *gamedir_path_icase(const char *p) { return strcmp(p, "hit.wav") == 0 ? strdup("/game/HIT.WAV") : NULL; }
-static char *gamedir_path(const char *p) { (void)p; return strdup("/game/fallback.wav"); }
+static char *gamedir_path(const char *p) { return strcmp(p, "hit.wav") == 0 ? strdup("/game/HIT.WAV") : strdup("/game/fallback.wav"); }
 static int wav_prepare_from_file(int ch, char *path) {
     (void)ch;
     free(last_wav_path);

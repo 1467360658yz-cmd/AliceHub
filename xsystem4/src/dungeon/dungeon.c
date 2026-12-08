@@ -83,6 +83,12 @@ static void dungeon_context_on_gl_reset(void *user)
 	int h = ctx->texture.h;
 	if (!gfx_remap_texture(&ctx->texture) && w > 0 && h > 0)
 		gfx_init_texture_rgba(&ctx->texture, w, h, (SDL_Color){0, 0, 0, 255});
+	ctx->fbo = 0;
+	ctx->fbo_color_tex = 0;
+	ctx->fbo_depth_rb = 0;
+	ctx->fbo_w = 0;
+	ctx->fbo_h = 0;
+	ctx->fbo_complete = false;
 	ctx->depth_buffer = 0;
 	if (w > 0 && h > 0)
 		init_depth_buffer(ctx, w, h);
@@ -148,8 +154,19 @@ static void dungeon_context_free(struct draw_plugin *plugin)
 	if (ctx->renderer)
 		dungeon_renderer_free(ctx->renderer);
 
+	if (ctx->fbo)
+		glDeleteFramebuffers(1, &ctx->fbo);
+	ctx->fbo = 0;
+	ctx->fbo_color_tex = 0;
+	ctx->fbo_depth_rb = 0;
+	ctx->fbo_w = 0;
+	ctx->fbo_h = 0;
+	ctx->fbo_complete = false;
+
 	gfx_delete_texture(&ctx->texture);
-	glDeleteRenderbuffers(1, &ctx->depth_buffer);
+	if (ctx->depth_buffer)
+		glDeleteRenderbuffers(1, &ctx->depth_buffer);
+	ctx->depth_buffer = 0;
 	if (ctx->map)
 		dungeon_map_free(ctx->map);
 
@@ -522,6 +539,71 @@ static void model_view_matrix(struct dungeon_context *ctx, mat4 mv_out)
 	}
 }
 
+static void dungeon_invalidate_depth(void)
+{
+	static const GLenum depth_attachment = GL_DEPTH_ATTACHMENT;
+#ifdef USE_GLES
+	glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &depth_attachment);
+#elif defined(GL_VERSION_4_3) || defined(GL_ARB_invalidate_subdata)
+	if (glInvalidateFramebuffer)
+		glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &depth_attachment);
+#else
+	(void)depth_attachment;
+#endif
+}
+
+static bool dungeon_bind_fbo(struct dungeon_context *ctx)
+{
+	gfx_remap_texture(&ctx->texture);
+	if (ctx->texture.w <= 0 || ctx->texture.h <= 0 || !ctx->texture.handle || !ctx->depth_buffer)
+		return false;
+
+	if (ctx->fbo && ctx->fbo_complete &&
+	    ctx->fbo_color_tex == ctx->texture.handle &&
+	    ctx->fbo_depth_rb == ctx->depth_buffer &&
+	    ctx->fbo_w == ctx->texture.w &&
+	    ctx->fbo_h == ctx->texture.h) {
+		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, ctx->fbo);
+		glViewport(0, 0, ctx->texture.w, ctx->texture.h);
+		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+		ctx->texture.opaque = false;
+		return true;
+	}
+
+	if (ctx->fbo_w > 0 && (ctx->fbo_w != ctx->texture.w || ctx->fbo_h != ctx->texture.h)) {
+		glBindRenderbuffer(GL_RENDERBUFFER, ctx->depth_buffer);
+		glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, ctx->texture.w, ctx->texture.h);
+		glBindRenderbuffer(GL_RENDERBUFFER, 0);
+	}
+
+	if (!ctx->fbo)
+		glGenFramebuffers(1, &ctx->fbo);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, ctx->fbo);
+	glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ctx->texture.handle, 0);
+	glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, ctx->depth_buffer);
+	GLenum fb_status = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
+	if (fb_status != GL_FRAMEBUFFER_COMPLETE) {
+		WARNING("DrawDungeon: incomplete framebuffer (0x%x); skipping frame", fb_status);
+		ctx->fbo_color_tex = 0;
+		ctx->fbo_depth_rb = 0;
+		ctx->fbo_w = 0;
+		ctx->fbo_h = 0;
+		ctx->fbo_complete = false;
+		glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+		glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
+		return false;
+	}
+	ctx->fbo_color_tex = ctx->texture.handle;
+	ctx->fbo_depth_rb = ctx->depth_buffer;
+	ctx->fbo_w = ctx->texture.w;
+	ctx->fbo_h = ctx->texture.h;
+	ctx->fbo_complete = true;
+	ctx->texture.opaque = false;
+	glViewport(0, 0, ctx->texture.w, ctx->texture.h);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	return true;
+}
+
 static void dungeon_render(struct sact_sprite *sp)
 {
 	struct dungeon_context *ctx = (struct dungeon_context *)sp->plugin;
@@ -530,13 +612,8 @@ static void dungeon_render(struct sact_sprite *sp)
 	if (ctx->texture.w <= 0 || ctx->texture.h <= 0 || !ctx->texture.handle || !ctx->depth_buffer)
 		return;
 
-	GLuint fbo = gfx_set_framebuffer(GL_DRAW_FRAMEBUFFER, &ctx->texture, 0, 0, ctx->texture.w, ctx->texture.h);
-	glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, ctx->depth_buffer);
-	GLenum fb_status = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
-	if (fb_status != GL_FRAMEBUFFER_COMPLETE) {
-		WARNING("DrawDungeon: incomplete framebuffer (0x%x); skipping frame", fb_status);
-		glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
-		gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+	if (!dungeon_bind_fbo(ctx)) {
+		gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, 0);
 		return;
 	}
 
@@ -567,8 +644,8 @@ static void dungeon_render(struct sact_sprite *sp)
 
 	glDisable(GL_DEPTH_TEST);
 	glDisable(GL_CULL_FACE);
-	glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
-	gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+	dungeon_invalidate_depth();
+	gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, 0);
 
 	dungeon_renderer_run_post_processing(ctx->renderer, &ctx->texture, sprite_get_texture(sp));
 	sprite_dirty(sp);

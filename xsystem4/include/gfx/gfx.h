@@ -119,6 +119,7 @@ void gfx_prepare_context_backup(void);
 void gfx_release_context_backup(void);
 bool gfx_release_context_backup_if_ready(void);
 bool gfx_recover_gl_if_needed(void);
+void gfx_request_gl_reset_check(void);
 void gfx_restore_window(void);
 void gfx_trace_resume(const char *phase);
 void gfx_set_view(struct texture *t);
@@ -148,6 +149,8 @@ void gfx_begin_draw_target(Texture *t);
 void gfx_end_draw_target(void);
 void gfx_flush_draw_target(Texture *t);
 SDL_Color gfx_get_pixel(Texture *t, int x, int y);
+int gfx_texture_test_alpha(Texture *t, int x, int y);
+void gfx_invalidate_texture_alpha(Texture *t);
 void *gfx_get_pixels(Texture *t);
 int gfx_save_texture(Texture *t, const char *path, enum cg_type);
 

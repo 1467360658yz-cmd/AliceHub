@@ -478,11 +478,15 @@ static struct font_size *text_style_font_size(struct text_style *ts)
 	return ts->font_size = gfx_font_get_size(ts->face, ts->size);
 }
 
+#ifndef MAX_CACHED_GLYPHS_PER_SIZE
 #ifdef __SWITCH__
 #define MAX_CACHED_GLYPHS_PER_SIZE 1024
 #else
 #define MAX_CACHED_GLYPHS_PER_SIZE 4096
 #endif
+#endif
+
+static uint64_t glyph_lru_clock = 0;
 
 struct glyph_cache_tracker {
 	struct font_size *fs;
@@ -520,24 +524,95 @@ static void free_cached_glyph(void *val)
 	free(g);
 }
 
+struct glyph_evict_entry {
+	int key;
+	struct glyph *g;
+	uint64_t last_used;
+};
+
+struct glyph_evict_list {
+	struct glyph_evict_entry *items;
+	size_t count;
+	size_t cap;
+};
+
+static void collect_glyph_slot(struct ht_slot *slot, void *data)
+{
+	if (!slot || !slot->value)
+		return;
+	struct glyph_evict_list *list = data;
+	if (list->count == list->cap) {
+		size_t ncap = list->cap ? list->cap * 2 : 256;
+		list->items = xrealloc(list->items, ncap * sizeof(*list->items));
+		list->cap = ncap;
+	}
+	struct glyph *g = slot->value;
+	list->items[list->count++] = (struct glyph_evict_entry){
+		.key = slot->ikey,
+		.g = g,
+		.last_used = g->last_used,
+	};
+}
+
+static int compare_glyph_evict_entry(const void *a, const void *b)
+{
+	const struct glyph_evict_entry *ga = a;
+	const struct glyph_evict_entry *gb = b;
+	if (ga->last_used < gb->last_used)
+		return -1;
+	if (ga->last_used > gb->last_used)
+		return 1;
+	if (ga->key < gb->key)
+		return -1;
+	if (ga->key > gb->key)
+		return 1;
+	return 0;
+}
+
+static void evict_oldest_glyphs(struct font_size *size, unsigned *cached_count)
+{
+	struct glyph_evict_list list = {0};
+	ht_foreach(size->glyph_table, collect_glyph_slot, &list);
+	if (list.count == 0) {
+		*cached_count = 0;
+		free(list.items);
+		return;
+	}
+	qsort(list.items, list.count, sizeof(*list.items), compare_glyph_evict_entry);
+	size_t nr_evict = list.count / 4;
+	if (nr_evict == 0)
+		nr_evict = 1;
+	for (size_t i = 0; i < nr_evict; i++)
+		free_cached_glyph(list.items[i].g);
+
+	struct hash_table *new_table = ht_create(MAX_CACHED_GLYPHS_PER_SIZE);
+	for (size_t i = nr_evict; i < list.count; i++) {
+		struct ht_slot *s = ht_put_int(new_table, list.items[i].key, NULL);
+		s->value = list.items[i].g;
+	}
+	ht_free_int(size->glyph_table);
+	size->glyph_table = new_table;
+	*cached_count = (unsigned)(list.count - nr_evict);
+	free(list.items);
+}
+
 static struct glyph *font_get_glyph(struct font_size *size, uint32_t code, enum font_weight weight)
 {
 	if (!size)
 		return NULL;
 	if (!size->glyph_table)
-		size->glyph_table = ht_create(4096);
+		size->glyph_table = ht_create(MAX_CACHED_GLYPHS_PER_SIZE);
 	unsigned *cached_count = get_glyph_cache_count(size);
 	// return cached glyph if available
 	struct ht_slot *slot = ht_put_int(size->glyph_table, code, NULL);
 	if (slot->value)
 		gfx_remap_texture(&((struct glyph*)slot->value)->t[weight]);
-	if (slot->value && ((struct glyph*)slot->value)->t[weight].handle)
+	if (slot->value && ((struct glyph*)slot->value)->t[weight].handle) {
+		((struct glyph*)slot->value)->last_used = ++glyph_lru_clock;
 		return slot->value;
+	}
 	if (!slot->value && *cached_count >= MAX_CACHED_GLYPHS_PER_SIZE) {
-		ht_foreach_value(size->glyph_table, free_cached_glyph);
-		ht_free_int(size->glyph_table);
-		size->glyph_table = ht_create(4096);
-		*cached_count = 0;
+		evict_oldest_glyphs(size, cached_count);
 		slot = ht_put_int(size->glyph_table, code, NULL);
 	}
 	// alloc if necessary
@@ -548,6 +623,7 @@ static struct glyph *font_get_glyph(struct font_size *size, uint32_t code, enum 
 	// render glyph
 	if (!size->font->get_glyph(size, slot->value, code, weight))
 		return NULL;
+	((struct glyph*)slot->value)->last_used = ++glyph_lru_clock;
 	return slot->value;
 }
 
@@ -890,6 +966,7 @@ void gfx_font_fini(void)
 	free(glyph_cache_trackers);
 	glyph_cache_trackers = NULL;
 	nr_glyph_cache_trackers = cap_glyph_cache_trackers = 0;
+	glyph_lru_clock = 0;
 	memset(fnl_substitute_scales, 0, sizeof(fnl_substitute_scales));
 	fnl_substitute_count = 0;
 	gfx_text_advance_edges = false;

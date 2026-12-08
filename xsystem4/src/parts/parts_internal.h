@@ -963,6 +963,7 @@ bool parts_flash_seek(struct parts_flash *f, int frame);
 // flat.c
 void parts_flat_free(struct parts_flat *f);
 void parts_flat_cache_clear(void);
+void parts_flat_evict_idle_all(void);
 void parts_flat_set_idle_limit(int max_idle);
 void parts_flat_set_idle_vram_budget(size_t max_bytes);
 bool parts_flat_load(struct parts *parts, struct parts_flat *f, struct string *filename);

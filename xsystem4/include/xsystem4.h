@@ -87,6 +87,7 @@ bool is_absolute_path(const char *path);
 char *unix_path(const char *path);
 char *gamedir_path(const char *path);
 char *gamedir_path_icase(const char *path);
+void gamedir_cache_invalidate(void);
 #define SAVEDIR_MEMORY_PREFIX ".alicehub-mem."
 
 char *savedir_path(const char *path);

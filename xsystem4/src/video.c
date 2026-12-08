@@ -229,6 +229,9 @@ static struct shader default_shader;
 static GLuint main_surface_fb;
 static GLuint offscreen_draw_fbo;
 static GLuint offscreen_read_fbo;
+static GLuint job_rect_vao;
+static GLuint job_line_vao;
+static GLuint job_quad_vao;
 #ifdef __SWITCH__
 #define SWITCH_FRAME_FENCE_SLOTS 2
 static GLsync switch_frame_fences[SWITCH_FRAME_FENCE_SLOTS];
@@ -269,6 +272,13 @@ static inline GLenum gfx_rgb_texture_format(void)
 	return rgb_fbo_supported ? GL_RGB : GL_RGBA;
 }
 
+enum tex_alpha_state {
+	TEX_ALPHA_UNKNOWN = 0,
+	TEX_ALPHA_NONZERO = 1,
+	TEX_ALPHA_TRANSPARENT = 2,
+	TEX_ALPHA_MASK = 3,
+};
+
 struct tracked_tex_entry {
 	GLuint handle;
 	int w, h;
@@ -277,6 +287,8 @@ struct tracked_tex_entry {
 	bool rgb_only;
 	bool has_remap_alias;
 	uint8_t state; /* 0 = empty, 1 = occupied, 2 = tombstone */
+	uint8_t alpha_state; /* enum tex_alpha_state */
+	uint8_t *alpha_mask; /* 1bpp bitmask when alpha_state == TEX_ALPHA_MASK */
 };
 
 struct backup_tex_entry {
@@ -322,6 +334,7 @@ static size_t nr_reset_callbacks = 0;
 static bool gfx_initialized = false;
 static bool gfx_recovering = false;
 static bool gfx_force_gl_reset = false;
+static bool gfx_probe_gl_reset = false;
 
 static uint32_t hash_u32(uint32_t x)
 {
@@ -364,11 +377,14 @@ static void track_live_texture(GLuint handle, int w, int h, GLenum internal_form
 	size_t first_tomb = (size_t)-1;
 	while (live_tex_table[idx].state != 0) {
 		if (live_tex_table[idx].state == 1 && live_tex_table[idx].handle == handle) {
+			free(live_tex_table[idx].alpha_mask);
+			live_tex_table[idx].alpha_mask = NULL;
 			live_tex_table[idx].w = w;
 			live_tex_table[idx].h = h;
 			live_tex_table[idx].internal_format = internal_format;
 			live_tex_table[idx].skip_backup = skip_backup;
 			live_tex_table[idx].rgb_only = rgb_only;
+			live_tex_table[idx].alpha_state = rgb_only ? TEX_ALPHA_NONZERO : TEX_ALPHA_UNKNOWN;
 			return;
 		}
 		if (live_tex_table[idx].state == 2 && first_tomb == (size_t)-1)
@@ -386,6 +402,8 @@ static void track_live_texture(GLuint handle, int w, int h, GLenum internal_form
 		.skip_backup = skip_backup,
 		.rgb_only = rgb_only,
 		.state = 1,
+		.alpha_state = rgb_only ? TEX_ALPHA_NONZERO : TEX_ALPHA_UNKNOWN,
+		.alpha_mask = NULL,
 	};
 	live_tex_count++;
 }
@@ -427,6 +445,9 @@ static void untrack_live_texture(GLuint handle)
 	size_t idx = hash_u32(handle) & mask;
 	while (live_tex_table[idx].state != 0) {
 		if (live_tex_table[idx].state == 1 && live_tex_table[idx].handle == handle) {
+			free(live_tex_table[idx].alpha_mask);
+			live_tex_table[idx].alpha_mask = NULL;
+			live_tex_table[idx].alpha_state = TEX_ALPHA_UNKNOWN;
 			live_tex_table[idx].state = 2;
 			live_tex_table[idx].handle = 0;
 			live_tex_count--;
@@ -438,10 +459,93 @@ static void untrack_live_texture(GLuint handle)
 
 static void clear_live_textures(void)
 {
-	if (live_tex_table && live_tex_cap)
+	if (live_tex_table && live_tex_cap) {
+		for (size_t i = 0; i < live_tex_cap; i++)
+			free(live_tex_table[i].alpha_mask);
 		memset(live_tex_table, 0, live_tex_cap * sizeof(*live_tex_table));
+	}
 	live_tex_count = 0;
 	live_tex_used = 0;
+}
+
+static void build_alpha_mask_from_bytes(struct tracked_tex_entry *e,
+		const uint8_t *alpha_bytes, size_t stride, bool *all_255_out)
+{
+	if (!e) {
+		if (all_255_out)
+			*all_255_out = false;
+		return;
+	}
+	free(e->alpha_mask);
+	e->alpha_mask = NULL;
+	if (!alpha_bytes || e->w <= 0 || e->h <= 0 || (size_t)e->w > SIZE_MAX / (size_t)e->h) {
+		e->alpha_state = e->rgb_only ? TEX_ALPHA_NONZERO : TEX_ALPHA_UNKNOWN;
+		if (all_255_out)
+			*all_255_out = e->rgb_only;
+		return;
+	}
+	size_t n = (size_t)e->w * (size_t)e->h;
+	bool all_255 = (alpha_bytes[0] == 255);
+	bool first_nonzero = (alpha_bytes[0] != 0);
+	size_t split = n;
+	for (size_t i = 1; i < n; i++) {
+		uint8_t a = alpha_bytes[i * stride];
+		if (a != 255)
+			all_255 = false;
+		if ((a != 0) != first_nonzero) {
+			split = i;
+			break;
+		}
+	}
+	if (split == n) {
+		e->alpha_state = first_nonzero ? TEX_ALPHA_NONZERO : TEX_ALPHA_TRANSPARENT;
+		if (all_255_out)
+			*all_255_out = all_255;
+		return;
+	}
+	if (all_255_out)
+		*all_255_out = false;
+
+	size_t mask_bytes = (n + 7u) >> 3;
+	uint8_t *mask = calloc(mask_bytes, 1);
+	if (!mask) {
+		e->alpha_state = TEX_ALPHA_UNKNOWN;
+		return;
+	}
+	if (first_nonzero) {
+		size_t full_bytes = split >> 3;
+		if (full_bytes)
+			memset(mask, 0xFF, full_bytes);
+		size_t rem_bits = split & 7u;
+		if (rem_bits)
+			mask[full_bytes] = (uint8_t)((1u << rem_bits) - 1u);
+	}
+	for (size_t i = split; i < n; i++) {
+		if (alpha_bytes[i * stride] != 0)
+			mask[i >> 3] |= (uint8_t)(1u << (i & 7u));
+	}
+	e->alpha_mask = mask;
+	e->alpha_state = TEX_ALPHA_MASK;
+}
+
+static void set_live_texture_uniform_alpha(GLuint handle, bool nonzero)
+{
+	struct tracked_tex_entry *e = find_live_texture(handle);
+	if (!e)
+		return;
+	free(e->alpha_mask);
+	e->alpha_mask = NULL;
+	e->alpha_state = nonzero ? TEX_ALPHA_NONZERO : TEX_ALPHA_TRANSPARENT;
+}
+
+static void invalidate_live_texture_alpha(GLuint handle)
+{
+	struct tracked_tex_entry *e = find_live_texture(handle);
+	if (!e || e->rgb_only)
+		return;
+	free(e->alpha_mask);
+	e->alpha_mask = NULL;
+	e->alpha_state = TEX_ALPHA_UNKNOWN;
 }
 
 static uint32_t hash_gen_handle(uint32_t gen, GLuint handle)
@@ -829,6 +933,7 @@ static SDL_GLContext ensure_current_gl_context(bool allow_recreate)
 
 void gfx_prepare_context_backup(void)
 {
+	gfx_probe_gl_reset = true;
 	if (!gfx_initialized || !sdl.window)
 		return;
 	SDL_GLContext current = ensure_current_gl_context(false);
@@ -1061,6 +1166,8 @@ void gfx_load_shader(struct shader *dst, const char *vertex_shader_path, const c
 
 	glAttachShader(program, vertex_shader);
 	glAttachShader(program, fragment_shader);
+	glBindAttribLocation(program, 0, "vertex_pos");
+	glBindAttribLocation(program, 1, "vertex_uv");
 	glLinkProgram(program);
 	glDetachShader(program, vertex_shader);
 	glDetachShader(program, fragment_shader);
@@ -1252,6 +1359,21 @@ done:
 	return ok;
 }
 
+static GLuint create_job_vao(GLuint vbo, GLuint ibo)
+{
+	GLuint vao = 0;
+	glGenVertexArrays(1, &vao);
+	glBindVertexArray(vao);
+	glBindBuffer(GL_ARRAY_BUFFER, vbo);
+	glEnableVertexAttribArray(0);
+	glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(struct gfx_vertex), NULL);
+	glEnableVertexAttribArray(1);
+	glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(struct gfx_vertex), (void*)offsetof(struct gfx_vertex, u));
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+	glBindVertexArray(0);
+	return vao;
+}
+
 static int gl_initialize(void)
 {
 #ifdef USE_GLES
@@ -1303,6 +1425,10 @@ static int gl_initialize(void)
 	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 
 	glBindVertexArray(0);
+
+	job_rect_vao = create_job_vao(sdl.gl.vbo, sdl.gl.rect_ibo);
+	job_line_vao = create_job_vao(sdl.gl.vbo, sdl.gl.line_ibo);
+	job_quad_vao = create_job_vao(sdl.gl.quad_vbo, sdl.gl.rect_ibo);
 
 	glGenFramebuffers(1, &offscreen_draw_fbo);
 	glGenFramebuffers(1, &offscreen_read_fbo);
@@ -1579,6 +1705,15 @@ void gfx_fini(void)
 #ifdef __SWITCH__
 	switch_release_frame_fences(true);
 #endif
+	if (job_rect_vao)
+		glDeleteVertexArrays(1, &job_rect_vao);
+	if (job_line_vao)
+		glDeleteVertexArrays(1, &job_line_vao);
+	if (job_quad_vao)
+		glDeleteVertexArrays(1, &job_quad_vao);
+	job_rect_vao = 0;
+	job_line_vao = 0;
+	job_quad_vao = 0;
 	if (offscreen_draw_fbo)
 		glDeleteFramebuffers(1, &offscreen_draw_fbo);
 	if (offscreen_read_fbo)
@@ -1627,6 +1762,7 @@ close_sdl:
 	gfx_set_view_offset(0, 0);
 	gfx_initialized = false;
 	gfx_force_gl_reset = false;
+	gfx_probe_gl_reset = false;
 	gfx_ctx_gen++;
 	frame_presented_for_update_view = false;
 	last_swap_succeeded = false;
@@ -1787,6 +1923,7 @@ void gfx_reset_frame_pacer(void)
 void gfx_android_on_background(void)
 {
 #ifdef __ANDROID__
+	gfx_probe_gl_reset = true;
 	gfx_prepare_context_backup();
 	s_android_in_background = true;
 	s_adpf_needs_focus_refresh = true;
@@ -1798,6 +1935,7 @@ void gfx_android_on_background(void)
 void gfx_android_on_foreground(void)
 {
 #ifdef __ANDROID__
+	gfx_probe_gl_reset = true;
 	bool should_reopen = s_android_in_background || !s_adpf_session || s_adpf_needs_focus_refresh;
 	s_android_in_background = false;
 	SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
@@ -2082,15 +2220,9 @@ void gfx_swap(void)
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	glViewport(sdl.viewport.x, sdl.viewport.y, sdl.viewport.w, sdl.viewport.h);
 #endif
-	GLboolean scissor_enabled = glIsEnabled(GL_SCISSOR_TEST);
-	GLboolean depth_enabled = glIsEnabled(GL_DEPTH_TEST);
-	GLboolean cull_enabled = glIsEnabled(GL_CULL_FACE);
-	if (scissor_enabled)
-		glDisable(GL_SCISSOR_TEST);
-	if (depth_enabled)
-		glDisable(GL_DEPTH_TEST);
-	if (cull_enabled)
-		glDisable(GL_CULL_FACE);
+	glDisable(GL_SCISSOR_TEST);
+	glDisable(GL_DEPTH_TEST);
+	glDisable(GL_CULL_FACE);
 	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 	in_gfx_swap = true;
 	gfx_clear();
@@ -2124,18 +2256,9 @@ void gfx_swap(void)
 		job.data = switch_menu_surface;
 	}
 #endif
-	GLboolean blend_enabled = glIsEnabled(GL_BLEND);
-	if (blend_enabled)
-		glDisable(GL_BLEND);
+	glDisable(GL_BLEND);
 	gfx_render(&job);
-	if (blend_enabled)
-		glEnable(GL_BLEND);
-	if (cull_enabled)
-		glEnable(GL_CULL_FACE);
-	if (depth_enabled)
-		glEnable(GL_DEPTH_TEST);
-	if (scissor_enabled)
-		glEnable(GL_SCISSOR_TEST);
+	glEnable(GL_BLEND);
 	in_gfx_swap = false;
 	frame_presented_for_update_view = false;
 
@@ -2368,6 +2491,11 @@ bool gfx_switch_menu_capture(void *context, const char *path)
 // script waiting for input may otherwise leave the new surface blank forever.
 // Called on the SDL/render thread after its pause loop restores the context;
 // never recreate GL resources or present from Activity/JNI callbacks.
+void gfx_request_gl_reset_check(void)
+{
+	gfx_probe_gl_reset = true;
+}
+
 static bool gfx_needs_gl_reset(void)
 {
 	SDL_GLContext current = SDL_GL_GetCurrentContext();
@@ -2375,13 +2503,18 @@ static bool gfx_needs_gl_reset(void)
 		return false;
 	if (gfx_force_gl_reset || current != sdl.gl.context)
 		return true;
-	if (!default_shader.program || !glIsProgram(default_shader.program))
+	if (!default_shader.program || !sdl.gl.vao || !main_surface_fb || !main_surface.handle)
 		return true;
-	if (!sdl.gl.vao || !glIsVertexArray(sdl.gl.vao))
+	if (!gfx_probe_gl_reset)
+		return false;
+	gfx_probe_gl_reset = false;
+	if (!glIsProgram(default_shader.program))
 		return true;
-	if (!main_surface_fb || !glIsFramebuffer(main_surface_fb))
+	if (!glIsVertexArray(sdl.gl.vao))
 		return true;
-	if (!main_surface.handle || !glIsTexture(main_surface.handle))
+	if (!glIsFramebuffer(main_surface_fb))
+		return true;
+	if (!glIsTexture(main_surface.handle))
 		return true;
 	return false;
 }
@@ -2453,6 +2586,7 @@ bool gfx_recover_gl_if_needed(void)
 
 	gfx_recovering = true;
 	gfx_force_gl_reset = false;
+	gfx_probe_gl_reset = false;
 	sdl.gl.context = current;
 	for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {}
 
@@ -2466,6 +2600,9 @@ bool gfx_recover_gl_if_needed(void)
 	sdl.gl.quad_vbo = 0;
 	sdl.gl.rect_ibo = 0;
 	sdl.gl.line_ibo = 0;
+	job_rect_vao = 0;
+	job_line_vao = 0;
+	job_quad_vao = 0;
 #ifdef __SWITCH__
 	switch_release_frame_fences(false);
 #endif
@@ -2507,6 +2644,8 @@ bool gfx_recover_gl_if_needed(void)
 		glGenTextures(1, &new_handle);
 		GLenum tracked_fmt = upload_backup_entry(b, new_handle);
 		track_live_texture(new_handle, b->w, b->h, tracked_fmt, false, b->rgb_only);
+		if (!b->rgb_only && b->internal_format == GL_RGBA && b->pixels)
+			build_alpha_mask_from_bytes(find_live_texture(new_handle), b->pixels + 3, 4, NULL);
 		remap_insert(prev_gen, b->old_handle, gfx_ctx_gen, new_handle);
 	}
 	// Advance pre-existing multi-reset remap chains using the new mappings.
@@ -2545,6 +2684,7 @@ void gfx_restore_window(void)
 {
 	if (!gfx_initialized)
 		return;
+	gfx_probe_gl_reset = true;
 	gfx_recover_gl_if_needed();
 	gfx_update_screen_scale();
 	if (!SDL_GL_GetCurrentContext() || sdl.viewport.w <= 0 || sdl.viewport.h <= 0)
@@ -2591,6 +2731,27 @@ void gfx_run_job(struct gfx_render_job *job)
 {
 	GLint pos = job->shader->vertex_pos;
 	GLint uv = job->shader->vertex_uv;
+	GLuint fast_vao = 0;
+	switch (job->shape) {
+	case GFX_RECTANGLE:
+		fast_vao = job_rect_vao;
+		break;
+	case GFX_QUADRILATERAL:
+		fast_vao = job_quad_vao;
+		break;
+	case GFX_LINE:
+		fast_vao = job_line_vao;
+		break;
+	}
+	if (fast_vao && (pos == 0 || pos < 0) && (uv == 1 || uv < 0)) {
+		glBindVertexArray(fast_vao);
+		if (job->shape == GFX_LINE)
+			glDrawElements(GL_LINES, 2, GL_UNSIGNED_INT, NULL);
+		else
+			glDrawElements(GL_TRIANGLE_FAN, 4, GL_UNSIGNED_INT, NULL);
+		return;
+	}
+
 	glBindVertexArray(sdl.gl.vao);
 	glBindBuffer(GL_ARRAY_BUFFER, job->shape == GFX_QUADRILATERAL ? sdl.gl.quad_vbo : sdl.gl.vbo);
 	if (pos >= 0) {
@@ -2619,7 +2780,6 @@ void gfx_run_job(struct gfx_render_job *job)
 	if (uv >= 0)
 		glDisableVertexAttribArray(uv);
 	glBindVertexArray(0);
-	glUseProgram(0);
 }
 
 void gfx_render(struct gfx_render_job *job)
@@ -2719,6 +2879,8 @@ void gfx_init_texture_with_pixels(struct texture *t, int w, int h, void *pixels)
 	init_texture(t, w, h);
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 	track_live_texture(t->handle, w, h, GL_RGBA, false, false);
+	if (pixels)
+		build_alpha_mask_from_bytes(find_live_texture(t->handle), (const uint8_t *)pixels + 3, 4, NULL);
 }
 
 void gfx_update_texture_with_pixels(struct texture *t, void *pixels)
@@ -2740,6 +2902,7 @@ void gfx_update_texture_with_pixels(struct texture *t, void *pixels)
 	if (live && live->w == t->w && live->h == t->h &&
 	    live->internal_format == GL_RGBA && !live->rgb_only) {
 		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, t->w, t->h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+		invalidate_live_texture_alpha(t->handle);
 	} else {
 		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, t->w, t->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 		track_live_texture(t->handle, t->w, t->h, GL_RGBA, false, false);
@@ -2748,20 +2911,17 @@ void gfx_update_texture_with_pixels(struct texture *t, void *pixels)
 
 void gfx_init_texture_with_cg(struct texture *t, struct cg *cg)
 {
-	gfx_init_texture_with_pixels(t, cg->metrics.w, cg->metrics.h, cg->pixels);
+	init_texture(t, cg->metrics.w, cg->metrics.h);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, cg->metrics.w, cg->metrics.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, cg->pixels);
+	track_live_texture(t->handle, cg->metrics.w, cg->metrics.h, GL_RGBA, false, false);
 	if (!cg->metrics.has_alpha) {
 		t->opaque = true;
-	} else if (cg->pixels && cg->metrics.w >= config.view_width && cg->metrics.h >= config.view_height) {
-		const uint8_t *p = cg->pixels;
-		size_t n = (size_t)cg->metrics.w * cg->metrics.h;
-		bool all_opaque = true;
-		for (size_t i = 0; i < n; i++) {
-			if (p[i * 4 + 3] != 255) {
-				all_opaque = false;
-				break;
-			}
-		}
-		t->opaque = all_opaque;
+		set_live_texture_uniform_alpha(t->handle, true);
+	} else if (cg->pixels) {
+		bool all_255 = false;
+		build_alpha_mask_from_bytes(find_live_texture(t->handle), (const uint8_t *)cg->pixels + 3, 4, &all_255);
+		if (all_255 && cg->metrics.w >= config.view_width && cg->metrics.h >= config.view_height)
+			t->opaque = true;
 	}
 }
 
@@ -2791,7 +2951,10 @@ void gfx_init_texture_rgba(struct texture *t, int w, int h, SDL_Color color)
 			for (size_t i = 0; i < n; i++)
 				p32[i] = packed;
 		}
-		gfx_init_texture_with_pixels(t, w, h, pixels);
+		init_texture(t, w, h);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+		track_live_texture(t->handle, w, h, GL_RGBA, false, false);
+		set_live_texture_uniform_alpha(t->handle, color.a != 0);
 		if (pixels != stack_buf)
 			free(pixels);
 		return;
@@ -2803,6 +2966,7 @@ void gfx_init_texture_rgba(struct texture *t, int w, int h, SDL_Color color)
 	glClearColor(color.r / 255.f, color.g / 255.f, color.b / 255.f, color.a / 255.f);
 	glClear(GL_COLOR_BUFFER_BIT);
 	gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+	set_live_texture_uniform_alpha(t->handle, color.a != 0);
 }
 
 void gfx_init_texture_rgb(struct texture *t, int w, int h, SDL_Color color)
@@ -2842,7 +3006,11 @@ void gfx_init_texture_amap(struct texture *t, int w, int h, uint8_t *amap, SDL_C
 		pixels[i] = c;
 	}
 
-	gfx_init_texture_with_pixels(t, w, h, pixels);
+	init_texture(t, w, h);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+	track_live_texture(t->handle, w, h, GL_RGBA, false, false);
+	if (amap && w > 0 && h > 0)
+		build_alpha_mask_from_bytes(find_live_texture(t->handle), amap, 1, NULL);
 	free(pixels);
 }
 
@@ -2933,6 +3101,7 @@ void gfx_begin_draw_target(Texture *t)
 	if (!t || !t->handle)
 		return;
 	t->opaque = false;
+	invalidate_live_texture_alpha(t->handle);
 	if (pinned_draw_tex == t->handle && pinned_draw_bound && offscreen_draw_tex == t->handle)
 		return;
 	pinned_draw_tex = t->handle;
@@ -2997,6 +3166,7 @@ GLuint gfx_set_framebuffer(GLenum target, Texture *t, int x, int y, int w, int h
 	if (texture_targets_view(t))
 		frame_presented_for_update_view = false;
 	t->opaque = false;
+	invalidate_live_texture_alpha(t->handle);
 	if (target == GL_DRAW_FRAMEBUFFER && pinned_draw_bound && pinned_draw_tex == t->handle) {
 		glViewport(x, y, w, h);
 		apply_draw_target_color_mask(t->handle);
@@ -3018,13 +3188,12 @@ GLuint gfx_set_framebuffer(GLenum target, Texture *t, int x, int y, int w, int h
 
 void gfx_reset_framebuffer(GLenum target, GLuint fbo)
 {
-	(void)fbo;
 	if (target == GL_READ_FRAMEBUFFER) {
 		glBindFramebuffer(GL_READ_FRAMEBUFFER, main_surface_fb);
 		return;
 	}
 	if (target == GL_DRAW_FRAMEBUFFER && pinned_draw_tex) {
-		if (!pinned_draw_bound || offscreen_draw_tex != pinned_draw_tex) {
+		if (fbo != offscreen_draw_fbo || !pinned_draw_bound || offscreen_draw_tex != pinned_draw_tex) {
 			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, offscreen_draw_fbo);
 			if (offscreen_draw_tex != pinned_draw_tex) {
 				glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, pinned_draw_tex, 0);
@@ -3039,6 +3208,44 @@ void gfx_reset_framebuffer(GLenum target, GLuint fbo)
 	glBindFramebuffer(target, main_surface_fb);
 	glViewport(0, 0, sdl.w, sdl.h);
 	apply_draw_target_color_mask(main_surface.handle);
+}
+
+void gfx_invalidate_texture_alpha(Texture *t)
+{
+	if (!t)
+		return;
+	gfx_remap_texture(t);
+	if (!t->handle)
+		return;
+	t->opaque = false;
+	invalidate_live_texture_alpha(t->handle);
+}
+
+int gfx_texture_test_alpha(Texture *t, int x, int y)
+{
+	if (!t || !t->handle || x < 0 || y < 0 || x >= t->w || y >= t->h)
+		return 0;
+	if (!gfx_remap_texture(t) && !t->handle)
+		return 0;
+	struct tracked_tex_entry *e = find_live_texture(t->handle);
+	if (!e)
+		return t->opaque ? 1 : -1;
+	if (e->w != t->w || e->h != t->h)
+		return -1;
+	switch (e->alpha_state) {
+	case TEX_ALPHA_NONZERO:
+		return 1;
+	case TEX_ALPHA_TRANSPARENT:
+		return 0;
+	case TEX_ALPHA_MASK:
+		if (e->alpha_mask) {
+			size_t idx = (size_t)y * (size_t)e->w + (size_t)x;
+			return (e->alpha_mask[idx >> 3] & (uint8_t)(1u << (idx & 7u))) ? 1 : 0;
+		}
+		return -1;
+	default:
+		return -1;
+	}
 }
 
 SDL_Color gfx_get_pixel(Texture *t, int x, int y)

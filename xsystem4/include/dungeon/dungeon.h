@@ -73,6 +73,12 @@ struct dungeon_context {
 	struct dungeon_renderer *renderer;
 	struct texture texture;
 	GLuint depth_buffer;
+	GLuint fbo;
+	GLuint fbo_color_tex;
+	GLuint fbo_depth_rb;
+	int fbo_w;
+	int fbo_h;
+	bool fbo_complete;
 };
 
 struct dungeon_context *dungeon_context_create(enum draw_dungeon_version version, int width, int height);

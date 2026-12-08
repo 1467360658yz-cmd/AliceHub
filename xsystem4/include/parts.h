@@ -318,6 +318,7 @@ void PE_EndInput(void);
 int PE_GetClickPartsNumber(void);
 bool PE_IsCursorIn(int parts_no, int mouse_x, int mouse_y, int state);
 void PE_FlushCGCache(void);
+void parts_flat_evict_idle_all(void);
 
 // message.c
 void PE_ReleaseMessage(void);

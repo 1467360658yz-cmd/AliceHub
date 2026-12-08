@@ -78,6 +78,8 @@ static void sprite_init_texture(struct sact_sprite *sp)
 			gfx_init_texture_rgba(&sp->texture, sp->rect.w, sp->rect.h, sp->color);
 		else
 			gfx_init_texture_rgb(&sp->texture, sp->rect.w, sp->rect.h, sp->color);
+		if (sp->plugin)
+			gfx_invalidate_texture_alpha(&sp->texture);
 	}
 }
 
@@ -597,6 +599,12 @@ bool sprite_is_point_in(struct sact_sprite *sp, int x, int y)
 	if (lx < 0 || ly < 0 || lx >= t->w || ly >= t->h)
 		return false;
 
+	if (!sp->plugin) {
+		int alpha_hit = gfx_texture_test_alpha(t, lx, ly);
+		if (alpha_hit >= 0)
+			return alpha_hit != 0;
+	}
+
 	if (sp->hit_cache.valid &&
 	    sp->hit_cache.handle == t->handle &&
 	    sp->hit_cache.ctx_gen == t->ctx_gen &&
@@ -639,6 +647,9 @@ void sprite_bind_plugin(struct sact_sprite *sp, struct draw_plugin *plugin)
 	else if (old && !plugin)
 		LIST_REMOVE(sp, entry);
 	sp->plugin = plugin;
+	sp->hit_cache.valid = false;
+	if (sp->texture.handle)
+		gfx_invalidate_texture_alpha(&sp->texture);
 	if (old) {
 		if (old->free)
 			old->free(old);
@@ -652,7 +663,10 @@ void sprite_call_plugins(void)
 	struct sact_sprite *sp, *next;
 	for (sp = LIST_FIRST(&sprites_with_plugins); sp; sp = next) {
 		next = LIST_NEXT(sp, entry);
-		if (sp->plugin && sp->plugin->update)
+		if (sp->plugin && sp->plugin->update) {
 			sp->plugin->update(sp);
+			if (sp->texture.handle)
+				gfx_invalidate_texture_alpha(&sp->texture);
+		}
 	}
 }

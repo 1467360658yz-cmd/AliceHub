@@ -21,6 +21,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 #include <SDL.h>
 #ifdef __ANDROID__
 #include <jni.h>
@@ -3522,13 +3525,25 @@ void handle_window_events(void)
 		case SDL_WINDOWEVENT:
 			handle_window_event(&e, &did_swap, &returned_foreground);
 			break;
+		case SDL_APP_LOWMEMORY:
+			if (SDL_GL_GetCurrentContext()) {
+				PE_FlushCGCache();
+				parts_flat_evict_idle_all();
+			}
+			break;
 		case SDL_RENDER_DEVICE_RESET:
+			gfx_request_gl_reset_check();
 			on_render_device_reset(&did_swap);
 			break;
 		case SDL_RENDER_TARGETS_RESET:
+			gfx_request_gl_reset_check();
 			gfx_trace_resume("targets_reset");
 			break;
 		case SDL_APP_WILLENTERBACKGROUND:
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
+			if (SDL_GL_GetCurrentContext())
+				parts_flat_evict_idle_all();
+#endif
 			on_app_will_enter_background(&returned_foreground);
 			break;
 		case SDL_APP_DIDENTERBACKGROUND:
@@ -3621,15 +3636,24 @@ void handle_events(void)
 			handle_window_event(&e, &did_swap, &returned_foreground);
 			break;
 		case SDL_APP_LOWMEMORY:
-			PE_FlushCGCache();
+			if (SDL_GL_GetCurrentContext()) {
+				PE_FlushCGCache();
+				parts_flat_evict_idle_all();
+			}
 			break;
 		case SDL_RENDER_DEVICE_RESET:
+			gfx_request_gl_reset_check();
 			on_render_device_reset(&did_swap);
 			break;
 		case SDL_RENDER_TARGETS_RESET:
+			gfx_request_gl_reset_check();
 			gfx_trace_resume("targets_reset");
 			break;
 		case SDL_APP_WILLENTERBACKGROUND:
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
+			if (SDL_GL_GetCurrentContext())
+				parts_flat_evict_idle_all();
+#endif
 			on_app_will_enter_background(&returned_foreground);
 			break;
 		case SDL_APP_DIDENTERBACKGROUND:

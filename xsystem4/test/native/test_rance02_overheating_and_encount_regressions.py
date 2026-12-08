@@ -239,6 +239,7 @@ struct sact_sprite {
     struct sprite sp;
     struct texture texture;
     Rectangle rect;
+    void *plugin;
     struct {
         GLuint handle;
         uint32_t ctx_gen;
@@ -254,6 +255,10 @@ static uint8_t g_pixel_alpha = 255;
 
 static void scene_sprite_dirty(struct sprite *sp) { if (sp) sp->dirty = true; }
 static struct texture *sprite_get_texture(struct sact_sprite *sp) { return &sp->texture; }
+static int gfx_texture_test_alpha(struct texture *t, int x, int y) {
+    (void)t; (void)x; (void)y;
+    return -1;
+}
 static SDL_Color gfx_get_pixel(struct texture *t, int x, int y) {
     (void)t; (void)x; (void)y;
     ++g_get_pixel_calls;

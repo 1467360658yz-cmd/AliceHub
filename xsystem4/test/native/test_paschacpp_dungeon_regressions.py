@@ -219,6 +219,19 @@ GL_APICALL void GL_APIENTRY glClear(GLbitfield mask) { (void)mask; }
 GL_APICALL void GL_APIENTRY glGenRenderbuffers(GLsizei n, GLuint *rbs) {
     for (GLsizei i = 0; i < n; i++) rbs[i] = g_next_id++;
 }
+GL_APICALL void GL_APIENTRY glGenFramebuffers(GLsizei n, GLuint *fbs) {
+    for (GLsizei i = 0; i < n; i++) fbs[i] = g_next_id++;
+}
+GL_APICALL void GL_APIENTRY glDeleteFramebuffers(GLsizei n, const GLuint *fbs) { (void)n; (void)fbs; }
+GL_APICALL void GL_APIENTRY glBindFramebuffer(GLenum target, GLuint fb) { (void)target; (void)fb; }
+GL_APICALL void GL_APIENTRY glFramebufferTexture2D(GLenum target, GLenum att, GLenum textarget, GLuint tex, GLint level) {
+    (void)target; (void)att; (void)textarget; (void)tex; (void)level;
+}
+GL_APICALL void GL_APIENTRY glViewport(GLint x, GLint y, GLsizei w, GLsizei h) { (void)x; (void)y; (void)w; (void)h; }
+GL_APICALL void GL_APIENTRY glColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) { (void)r; (void)g; (void)b; (void)a; }
+GL_APICALL void GL_APIENTRY glInvalidateFramebuffer(GLenum target, GLsizei numAttachments, const GLenum *attachments) {
+    (void)target; (void)numAttachments; (void)attachments;
+}
 GL_APICALL void GL_APIENTRY glDeleteRenderbuffers(GLsizei n, const GLuint *rbs) { (void)n; (void)rbs; }
 GL_APICALL void GL_APIENTRY glBindRenderbuffer(GLenum target, GLuint rb) { (void)target; (void)rb; }
 GL_APICALL void GL_APIENTRY glRenderbufferStorage(GLenum target, GLenum fmt, GLsizei w, GLsizei h) {

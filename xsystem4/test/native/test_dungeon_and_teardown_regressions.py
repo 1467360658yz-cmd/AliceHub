@@ -86,6 +86,13 @@ static GLenum g_blend_src_a = GL_ONE;
 static GLenum g_blend_dst_a = GL_ZERO;
 static GLenum g_fbo_status = GL_FRAMEBUFFER_COMPLETE;
 static GLuint g_attached_depth_rb = 0;
+static GLuint g_attached_color_tex = 0;
+static GLuint g_bound_draw_fbo = 0;
+static int g_fbo_gen_calls = 0;
+static int g_fbo_delete_calls = 0;
+static int g_fbo_check_calls = 0;
+static int g_fbo_invalidate_calls = 0;
+static GLenum g_last_invalidated_att = 0;
 static int g_active_tex_wrong_on_bind = 0;
 int g_program_deleted = 0;
 
@@ -115,6 +122,13 @@ static void mock_gl_reset(void) {
     g_blend_dst_a = GL_ZERO;
     g_fbo_status = GL_FRAMEBUFFER_COMPLETE;
     g_attached_depth_rb = 0;
+    g_attached_color_tex = 0;
+    g_bound_draw_fbo = 0;
+    g_fbo_gen_calls = 0;
+    g_fbo_delete_calls = 0;
+    g_fbo_check_calls = 0;
+    g_fbo_invalidate_calls = 0;
+    g_last_invalidated_att = 0;
     g_active_tex_wrong_on_bind = 0;
     g_program_deleted = 0;
     g_nr_uploads = 0;
@@ -227,12 +241,40 @@ GL_APICALL void GL_APIENTRY glBindRenderbuffer(GLenum target, GLuint rb) { (void
 GL_APICALL void GL_APIENTRY glRenderbufferStorage(GLenum target, GLenum fmt, GLsizei w, GLsizei h) {
     (void)target; (void)fmt; (void)w; (void)h;
 }
+GL_APICALL void GL_APIENTRY glGenFramebuffers(GLsizei n, GLuint *fbs) {
+    for (GLsizei i = 0; i < n; i++) fbs[i] = g_next_id++;
+    g_fbo_gen_calls += n;
+}
+GL_APICALL void GL_APIENTRY glDeleteFramebuffers(GLsizei n, const GLuint *fbs) {
+    for (GLsizei i = 0; i < n; i++) if (fbs[i]) g_fbo_delete_calls++;
+}
+GL_APICALL void GL_APIENTRY glBindFramebuffer(GLenum target, GLuint fb) {
+    if (target == GL_DRAW_FRAMEBUFFER || target == GL_FRAMEBUFFER)
+        g_bound_draw_fbo = fb;
+}
+GL_APICALL void GL_APIENTRY glFramebufferTexture2D(GLenum target, GLenum att, GLenum textarget, GLuint tex, GLint level) {
+    (void)target; (void)textarget; (void)level;
+    if (att == GL_COLOR_ATTACHMENT0) g_attached_color_tex = tex;
+}
+GL_APICALL void GL_APIENTRY glViewport(GLint x, GLint y, GLsizei w, GLsizei h) {
+    (void)x; (void)y; (void)w; (void)h;
+}
+GL_APICALL void GL_APIENTRY glColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) {
+    (void)r; (void)g; (void)b; (void)a;
+}
+GL_APICALL void GL_APIENTRY glInvalidateFramebuffer(GLenum target, GLsizei numAttachments, const GLenum *attachments) {
+    (void)target;
+    g_fbo_invalidate_calls++;
+    if (numAttachments > 0 && attachments)
+        g_last_invalidated_att = attachments[0];
+}
 GL_APICALL void GL_APIENTRY glFramebufferRenderbuffer(GLenum target, GLenum att, GLenum rbtarget, GLuint rb) {
     (void)target; (void)rbtarget;
     if (att == GL_DEPTH_ATTACHMENT) g_attached_depth_rb = rb;
 }
 GL_APICALL GLenum GL_APIENTRY glCheckFramebufferStatus(GLenum target) {
     (void)target;
+    g_fbo_check_calls++;
     return g_fbo_status;
 }
 """
@@ -549,6 +591,7 @@ void polyobj_object_free(struct polyobj_object *obj) { (void)obj; }
 struct sact_sprite *sact_try_get_sprite(int sp_no) { (void)sp_no; return NULL; }
 struct texture *sprite_get_texture(struct sact_sprite *sp) { return sp ? &sp->texture : NULL; }
 Uint32 SDL_GetTicks(void) { return 100; }
+uint32_t vm_time(void) { return 100; }
 
 int main(void) {
     // 1. Skybox: all 6 faces missing -> 1x1 black opaque fallback on GL_TEXTURE0, GL_ARRAY_BUFFER unbound.
@@ -823,31 +866,40 @@ int main(void) {
     sp.plugin = &ctx->plugin;
     g_fbo_status = GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
     g_set_fbo_calls = g_reset_fbo_calls = g_render_calls = g_post_calls = 0;
+    g_fbo_check_calls = g_fbo_invalidate_calls = g_fbo_gen_calls = g_fbo_delete_calls = 0;
     dungeon_render(&sp);
-    assert(g_set_fbo_calls == 1 && g_reset_fbo_calls == 1);
-    assert(g_attached_depth_rb == 0);
+    assert(g_fbo_gen_calls == 1 && g_fbo_check_calls == 1 && g_reset_fbo_calls == 1);
+    assert(g_attached_depth_rb == 0 && g_attached_color_tex == 0);
     assert(g_render_calls == 0 && g_post_calls == 0);
+    assert(!ctx->fbo_complete);
 
-    // Complete FBO renders normally.
+    // Complete FBO validates once on creation, reuses on subsequent frames without re-checking, and invalidates depth.
     g_fbo_status = GL_FRAMEBUFFER_COMPLETE;
     dungeon_render(&sp);
+    assert(g_fbo_check_calls == 2 && ctx->fbo_complete);
     assert(g_render_calls == 1 && g_post_calls == 1);
+    assert(g_fbo_invalidate_calls == 1 && g_last_invalidated_att == GL_DEPTH_ATTACHMENT);
+    dungeon_render(&sp);
+    assert(g_fbo_gen_calls == 1 && g_fbo_check_calls == 2);
+    assert(g_render_calls == 2 && g_post_calls == 2);
+    assert(g_fbo_invalidate_calls == 2 && g_last_invalidated_att == GL_DEPTH_ATTACHMENT);
 
     ctx->dgn = NULL;
     ctx->renderer = NULL;
     dungeon_context_free(&ctx->plugin);
+    assert(g_fbo_delete_calls == 1);
 
-    // 3. 0-size context does not allocate texture/renderbuffer and dungeon_render skips safely.
-    g_init_rgba_calls = g_set_fbo_calls = 0;
+    // 3. 0-size context does not allocate texture/renderbuffer/FBO and dungeon_render skips safely.
+    g_init_rgba_calls = g_set_fbo_calls = g_fbo_gen_calls = 0;
     ctx = dungeon_context_create(DRAW_DUNGEON_1, 0, 0);
-    assert(ctx && g_init_rgba_calls == 0 && ctx->texture.handle == 0 && ctx->depth_buffer == 0);
+    assert(ctx && g_init_rgba_calls == 0 && ctx->texture.handle == 0 && ctx->depth_buffer == 0 && ctx->fbo == 0);
     ctx->loaded = true;
     ctx->draw_enabled = true;
     ctx->dgn = &dgn;
     ctx->renderer = (struct dungeon_renderer *)&dummy_renderer;
     sp.plugin = &ctx->plugin;
     dungeon_render(&sp);
-    assert(g_set_fbo_calls == 0);
+    assert(g_set_fbo_calls == 0 && g_fbo_gen_calls == 0);
     ctx->dgn = NULL;
     ctx->renderer = NULL;
     dungeon_context_free(&ctx->plugin);

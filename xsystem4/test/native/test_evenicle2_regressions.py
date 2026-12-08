@@ -1026,6 +1026,7 @@ void scene_register_sprite(struct sprite *s) {}
 void scene_unregister_sprite(struct sprite *s) {}
 void sprite_bind_plugin(struct sact_sprite *sp, struct draw_plugin *plugin) {}
 struct texture *sprite_get_texture(struct sact_sprite *s) { return NULL; }
+void gfx_invalidate_texture_alpha(Texture *t) { (void)t; }
 void sprite_init_color(struct sact_sprite *s, int w, int h, int r, int g, int b, int a) {}
 void sprite_set_pos(struct sact_sprite *s, int x, int y) {}
 int iarray_read(struct iarray_reader *r) { return 0; }

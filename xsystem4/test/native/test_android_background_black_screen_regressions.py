@@ -636,7 +636,9 @@ static void SDL_GL_SwapWindow(SDL_Window *w) {
         mock_sdl_error = err;
 }
 
-static GLboolean glIsEnabled(int cap) {
+static int gl_is_enabled_calls = 0;
+__attribute__((unused)) static GLboolean glIsEnabled(int cap) {
+    gl_is_enabled_calls++;
     if (cap == GL_SCISSOR_TEST) return gl_scissor;
     if (cap == GL_DEPTH_TEST) return gl_depth;
     if (cap == GL_CULL_FACE) return gl_cull;
@@ -707,8 +709,9 @@ int main(void) {
     assert(last_swap_succeeded == true);
     assert(!has_backup_main_surface);
     assert(render_saw_clean_state == true);
-    /* GL capabilities restored after FBO 0 blit */
-    assert(gl_scissor && gl_depth && gl_cull && gl_blend);
+    /* gfx_swap avoids synchronous glIsEnabled queries and leaves canonical 2D state */
+    assert(gl_is_enabled_calls == 0);
+    assert(!gl_scissor && !gl_depth && !gl_cull && gl_blend);
 
     /* 3. EGL_BAD_SURFACE reported on eglSwapBuffers(): force MakeCurrent(NULL) + rebind & retry once. */
     swap_call_idx = 0;
