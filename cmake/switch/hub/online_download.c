@@ -11,6 +11,124 @@
 #include <time.h>
 #include <unistd.h>
 
+static const uint64_t ONLINE_STALL_WINDOWS_MS[] = {
+    UINT64_C(15000),
+    UINT64_C(30000),
+    UINT64_C(60000),
+};
+#define ONLINE_STALL_WINDOW_COUNT (sizeof(ONLINE_STALL_WINDOWS_MS) / sizeof(ONLINE_STALL_WINDOWS_MS[0]))
+
+void online_stall_detector_init(OnlineStallDetector *d)
+{
+    memset(d, 0, sizeof(*d));
+}
+
+void online_stall_detector_start(OnlineStallDetector *d, uint64_t now_ms, bool enabled)
+{
+    d->connection_enabled = enabled && d->consecutive_unrecovered_stalls < ONLINE_STALL_WINDOW_COUNT;
+    d->connection_start_ms = now_ms;
+    d->connection_bytes = 0;
+    d->last_connection_recovered = false;
+    d->window_start_ms = now_ms;
+    d->window_bytes = 0;
+    d->in_low_speed = false;
+    d->low_speed_since_ms = 0;
+    d->low_speed_bytes = 0;
+    d->consecutive_healthy_windows = 0;
+    d->pending_recovery = false;
+    d->last_sample_ms = now_ms;
+    d->stall_fired_for_connection = false;
+}
+
+uint64_t online_stall_detector_window_ms(const OnlineStallDetector *d)
+{
+    if (!d->connection_enabled || d->consecutive_unrecovered_stalls >= ONLINE_STALL_WINDOW_COUNT)
+        return UINT64_MAX;
+    return ONLINE_STALL_WINDOWS_MS[d->consecutive_unrecovered_stalls];
+}
+
+bool online_stall_detector_sample(OnlineStallDetector *d, uint64_t bytes_read, uint64_t now_ms)
+{
+    uint64_t ts = now_ms >= d->last_sample_ms ? now_ms : d->last_sample_ms;
+    d->last_sample_ms = ts;
+    if (bytes_read > 0) {
+        d->connection_bytes += bytes_read;
+        d->window_bytes += bytes_read;
+    }
+    uint64_t window_elapsed = ts - d->window_start_ms;
+    if (window_elapsed < ONLINE_LOW_SPEED_SAMPLE_WINDOW_MS)
+        return false;
+
+    uint64_t window_bps = (d->window_bytes * UINT64_C(1000)) / window_elapsed;
+    bool window_qualifies_for_recovery = window_bps >= ONLINE_LOW_SPEED_RECOVERY_BPS &&
+                                         d->connection_bytes >= ONLINE_LOW_SPEED_RECOVERY_MIN_BYTES;
+    uint64_t grace_end_ms = d->connection_start_ms + ONLINE_LOW_SPEED_RAMP_UP_GRACE_MS;
+    bool triggered = false;
+    if (d->connection_enabled && !d->stall_fired_for_connection && ts > grace_end_ms) {
+        if (!d->in_low_speed) {
+            if (window_bps < ONLINE_LOW_SPEED_THRESHOLD_BPS) {
+                d->in_low_speed = true;
+                if (d->window_start_ms < grace_end_ms) {
+                    d->low_speed_since_ms = grace_end_ms;
+                    d->low_speed_bytes = (d->window_bytes * (ts - grace_end_ms)) / window_elapsed;
+                } else {
+                    d->low_speed_since_ms = d->window_start_ms;
+                    d->low_speed_bytes = d->window_bytes;
+                }
+                d->consecutive_healthy_windows = 0;
+                d->pending_recovery = false;
+            }
+        } else {
+            d->low_speed_bytes += d->window_bytes;
+            uint64_t low_duration_ms = ts - d->low_speed_since_ms;
+            uint64_t sustained_bps = low_duration_ms ? (d->low_speed_bytes * UINT64_C(1000)) / low_duration_ms : 0;
+            if (window_bps >= ONLINE_LOW_SPEED_THRESHOLD_BPS) {
+                ++d->consecutive_healthy_windows;
+                if (window_qualifies_for_recovery)
+                    d->pending_recovery = true;
+            } else {
+                d->consecutive_healthy_windows = 0;
+                d->pending_recovery = false;
+            }
+
+            if (sustained_bps >= ONLINE_LOW_SPEED_THRESHOLD_BPS || d->consecutive_healthy_windows >= 2) {
+                d->in_low_speed = false;
+                d->low_speed_since_ms = 0;
+                d->low_speed_bytes = 0;
+                d->consecutive_healthy_windows = 0;
+            }
+        }
+    }
+
+    if (!d->in_low_speed) {
+        if (!d->last_connection_recovered && (d->pending_recovery || window_qualifies_for_recovery)) {
+            d->last_connection_recovered = true;
+            d->consecutive_unrecovered_stalls = 0;
+        }
+        d->pending_recovery = false;
+    }
+
+    if (d->connection_enabled && !d->stall_fired_for_connection && d->in_low_speed) {
+        unsigned idx = d->consecutive_unrecovered_stalls;
+        if (idx >= ONLINE_STALL_WINDOW_COUNT)
+            idx = (unsigned)(ONLINE_STALL_WINDOW_COUNT - 1);
+        if (ts - d->low_speed_since_ms >= ONLINE_STALL_WINDOWS_MS[idx]) {
+            d->stall_fired_for_connection = true;
+            ++d->consecutive_unrecovered_stalls;
+            triggered = true;
+        }
+    }
+
+    d->window_start_ms = ts;
+    d->window_bytes = 0;
+    return triggered;
+}
+
+static uint64_t monotonic_ms(void)
+{
+    return hub_monotonic_ns() / UINT64_C(1000000);
+}
+
 static bool stop(OnlineTransfer *transfer)
 {
     return transfer->stopping(transfer->context);
@@ -225,13 +343,56 @@ typedef struct {
     const OnlineEntry *entry;
     const char *path, *meta, *url;
     OnlineTransfer *transfer;
+    OnlineStallDetector *stall_detector;
     FILE *output;
     uint64_t offset, present, received;
     long status;
     CURLcode result;
     bool rejected, malformed, encoding, storage_error;
-    char previous_tag[ONLINE_ETAG_SIZE], tag[ONLINE_ETAG_SIZE], range[96], length[32];
+    bool force_fresh, allow_stall_abort, initial_range_unsupported, validated_partial;
+    bool resumable, low_speed_stalled, range_ignored;
+    char previous_tag[ONLINE_ETAG_SIZE], tag[ONLINE_ETAG_SIZE], range[96], length[32], accept_ranges[32];
 } Payload;
+
+static bool accept_ranges_has_token(const char *header, const char *token)
+{
+    if (!header || !*header)
+        return false;
+    size_t tok_len = strlen(token);
+    const char *p = header;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == ',')
+            ++p;
+        if (!*p)
+            break;
+        const char *start = p;
+        while (*p && *p != ',')
+            ++p;
+        const char *end = p;
+        while (end > start && (end[-1] == ' ' || end[-1] == '\t'))
+            --end;
+        if ((size_t)(end - start) == tok_len && !strncasecmp(start, token, tok_len))
+            return true;
+    }
+    return false;
+}
+
+static void optional_header_value(const char *line, const char *name, char *out, size_t cap)
+{
+    size_t key = strlen(name);
+    if (*out || strncasecmp(line, name, key) || line[key] != ':')
+        return;
+    line += key + 1;
+    while (*line == ' ' || *line == '\t')
+        ++line;
+    size_t length = strlen(line);
+    while (length && (line[length - 1] == ' ' || line[length - 1] == '\t'))
+        --length;
+    if (!length || length >= cap)
+        return;
+    memcpy(out, line, length);
+    out[length] = 0;
+}
 
 static bool header_value(const char *line, const char *name, char *out, size_t cap)
 {
@@ -270,6 +431,28 @@ static bool prepare_payload(Payload *p)
         p->storage_error = true;
         return false;
     }
+    if (append) {
+        p->validated_partial = true;
+        p->resumable = p->meta != NULL;
+    } else {
+        if (p->offset && p->status == 200) {
+            bool if_range_mismatch = *p->previous_tag &&
+                                     online_strong_etag(p->tag) &&
+                                     strcmp(p->tag, p->previous_tag) != 0;
+            if (!if_range_mismatch)
+                p->range_ignored = true;
+        }
+        bool accept_ranges_none = accept_ranges_has_token(p->accept_ranges, "none");
+        p->resumable = p->meta != NULL &&
+                       !p->initial_range_unsupported &&
+                       !accept_ranges_none &&
+                       !p->range_ignored &&
+                       online_strong_etag(p->tag);
+    }
+    if (p->stall_detector) {
+        bool enable = p->allow_stall_abort && p->resumable && p->present < p->entry->size;
+        online_stall_detector_start(p->stall_detector, monotonic_ms(), enable);
+    }
     return true;
 }
 
@@ -288,7 +471,7 @@ static size_t payload_header(char *header, size_t size, size_t count, void *data
     if (!strncmp(line, "HTTP/", 5)) {
         p->status = 0;
         sscanf(line, "HTTP/%*s %ld", &p->status);
-        *p->tag = *p->range = *p->length = 0;
+        *p->tag = *p->range = *p->length = *p->accept_ranges = 0;
         p->malformed = p->encoding = false;
     } else if (!*line && p->status >= 200) {
         if (!prepare_payload(p))
@@ -300,8 +483,28 @@ static size_t payload_header(char *header, size_t size, size_t count, void *data
         p->malformed |= header_value(line, "Content-Length", p->length, sizeof(p->length));
         p->malformed |= header_value(line, "Content-Encoding", encoding, sizeof(encoding));
         p->encoding |= *encoding && strcasecmp(encoding, "identity");
+        optional_header_value(line, "Accept-Ranges", p->accept_ranges, sizeof(p->accept_ranges));
     }
     return n;
+}
+
+static int payload_progress(void *data, curl_off_t total, curl_off_t now,
+                            curl_off_t upload_total, curl_off_t uploaded)
+{
+    (void)total;
+    (void)now;
+    (void)upload_total;
+    (void)uploaded;
+    Payload *p = data;
+    if (stop(p->transfer))
+        return 1;
+    if (p->output && p->stall_detector && p->present < p->entry->size) {
+        if (online_stall_detector_sample(p->stall_detector, 0, monotonic_ms())) {
+            p->low_speed_stalled = true;
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static size_t payload_body(char *body, size_t size, size_t count, void *data)
@@ -313,9 +516,18 @@ static size_t payload_body(char *body, size_t size, size_t count, void *data)
     size_t written = fwrite(body, 1, n, p->output);
     p->present += written;
     p->received += written;
-    if (written != n)
+    if (written != n) {
         p->storage_error = true;
+        p->transfer->report(p->transfer->context, p->present, p->received);
+        return written;
+    }
     p->transfer->report(p->transfer->context, p->present, p->received);
+    if (written > 0 && p->stall_detector && p->present < p->entry->size) {
+        if (online_stall_detector_sample(p->stall_detector, (uint64_t)written, monotonic_ms())) {
+            p->low_speed_stalled = true;
+            return 0;
+        }
+    }
     return written;
 }
 
@@ -350,9 +562,8 @@ static bool transient_failure(const Payload *p)
     }
 }
 
-static bool wait_before_retry(OnlineTransfer *transfer, unsigned attempt)
+static bool wait_ms_cancellable(OnlineTransfer *transfer, unsigned wait)
 {
-    unsigned wait = attempt < 4 ? 500u << (attempt - 1) : 4000;
     while (wait && !stop(transfer)) {
         unsigned slice = wait > 100 ? 100 : wait;
 #ifdef __SWITCH__
@@ -366,12 +577,29 @@ static bool wait_before_retry(OnlineTransfer *transfer, unsigned attempt)
     return !stop(transfer);
 }
 
+static bool wait_before_retry(OnlineTransfer *transfer, unsigned attempt)
+{
+    unsigned wait = attempt < 4 ? 500u << (attempt - 1) : 4000;
+    return wait_ms_cancellable(transfer, wait);
+}
+
 static bool fetch_payload(Payload *p)
 {
     p->transfer->error[0] = 0;
     CURL *curl = connect_to(p->url, p->transfer);
     if (!curl)
         return false;
+    if (p->force_fresh) {
+        curl_easy_setopt(curl, CURLOPT_FRESH_CONNECT, 1L);
+        curl_easy_setopt(curl, CURLOPT_FORBID_REUSE, 1L);
+    }
+    if (p->stall_detector) {
+        /* Let OnlineStallDetector handle adaptive low-speed stalls; keep 1 B/s / 20s for pure dead sockets. */
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 20L);
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, payload_progress);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, p);
+    }
     struct curl_slist *headers = NULL;
     if (p->offset) {
         char range[32], if_range[ONLINE_ETAG_SIZE + 16];
@@ -405,6 +633,8 @@ static bool fetch_payload(Payload *p)
     curl_slist_free_all(headers);
     if (p->storage_error)
         snprintf(p->transfer->error, sizeof(p->transfer->error), "Could not write download to SD");
+    else if (p->low_speed_stalled)
+        snprintf(p->transfer->error, sizeof(p->transfer->error), "Download stalled; reconnecting");
     else if (p->rejected && status < 300)
         snprintf(p->transfer->error, sizeof(p->transfer->error), "Server sent an invalid download range or length");
     else if (result != CURLE_OK)
@@ -422,8 +652,14 @@ bool online_fetch_file(const char *id, const OnlineEntry *entry, const char *cac
     char meta[HUB_PATH_SIZE], url[ONLINE_URL_SIZE];
     if (!cache_paths(cache, entry, path, meta) || !online_payload_url(id, entry->key, url))
         return false;
+    OnlineStallDetector detector;
+    online_stall_detector_init(&detector);
     uint64_t received = 0;
-    for (unsigned attempt = 1;; ++attempt) {
+    unsigned attempt = 1;
+    unsigned stall_reconnects = 0;
+    bool force_fresh = false;
+    bool range_unsupported = false;
+    for (;;) {
         uint64_t offset = present_bytes(path, entry->size);
         if (offset == entry->size && online_verified_file(path, entry, transfer)) {
             transfer->error[0] = 0;
@@ -433,7 +669,10 @@ bool online_fetch_file(const char *id, const OnlineEntry *entry, const char *cac
             return false;
         Payload p = {
             .entry = entry, .path = path, .meta = meta, .url = url,
-            .transfer = transfer, .received = received
+            .transfer = transfer, .stall_detector = &detector, .received = received,
+            .force_fresh = force_fresh,
+            .allow_stall_abort = stall_reconnects < ONLINE_MAX_STALL_RECONNECTS,
+            .initial_range_unsupported = range_unsupported
         };
         if (offset && offset < entry->size && read_resume(meta, url, entry, p.previous_tag))
             p.offset = offset;
@@ -442,19 +681,59 @@ bool online_fetch_file(const char *id, const OnlineEntry *entry, const char *cac
         received = p.received;
         if (stop(transfer))
             return false;
+        if (p.validated_partial && !p.rejected && p.present > p.offset)
+            range_unsupported = false;
+        else if (p.range_ignored)
+            range_unsupported = true;
+        if (p.storage_error)
+            return false;
+        if (p.low_speed_stalled) {
+            uint64_t new_offset = present_bytes(path, entry->size);
+            uint64_t advanced = new_offset > offset ? new_offset - offset : 0;
+            if (detector.last_connection_recovered && advanced >= ONLINE_PROGRESS_RESET_BYTES) {
+                attempt = 1;
+                stall_reconnects = 0;
+            }
+            ++stall_reconnects;
+            force_fresh = true;
+            if (!wait_ms_cancellable(transfer, ONLINE_STALL_RECONNECT_WAIT_MS))
+                return false;
+            continue;
+        }
         bool resume_rejected = p.offset && (p.status == 416 || (p.status == 206 && p.rejected));
         if (!resume_rejected && !transient_failure(&p))
             return false;
-        if (attempt >= ONLINE_FETCH_ATTEMPTS)
-            return false;
         if (resume_rejected) {
+            if (attempt >= ONLINE_FETCH_ATTEMPTS)
+                return false;
             /* Server rejected the resume point; drop it and fetch the file again. */
             unlink(path);
             unlink(meta);
+            ++attempt;
+            force_fresh = false;
             continue;
         }
+        uint64_t new_offset = present_bytes(path, entry->size);
+        char tag_check[ONLINE_ETAG_SIZE];
+        bool can_resume_next = !range_unsupported &&
+                               p.resumable &&
+                               new_offset > offset &&
+                               new_offset < entry->size &&
+                               read_resume(meta, url, entry, tag_check);
+        uint64_t advanced = can_resume_next ? (new_offset - offset) : 0;
+        if (advanced >= ONLINE_PROGRESS_RESET_BYTES) {
+            attempt = 1;
+            force_fresh = false;
+            if (!wait_before_retry(transfer, 1))
+                return false;
+            continue;
+        }
+        if (attempt >= ONLINE_FETCH_ATTEMPTS)
+            return false;
         if (!wait_before_retry(transfer, attempt))
             return false;
+        ++attempt;
+        force_fresh = false;
     }
     if (online_verified_file(path, entry, transfer))
         return true;
