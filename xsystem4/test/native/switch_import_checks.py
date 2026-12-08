@@ -995,3 +995,379 @@ int main(int argc, char **argv)
             bad_zip.write_bytes(blob)
             self.run_import(bad_zip, result=1)
             self.assertFalse((self.library / f"xsystem4/games/Bad{idx + 1}").exists())
+
+    def test_chinese_zip_unicode_extra_bogus_utf8_flag_and_auxiliary_quirks(self):
+        import struct
+        import zlib
+
+        def make_upath(raw_name: bytes, unicode_bytes: bytes, *, version: int = 1, crc: int | None = None) -> bytes:
+            name_crc = (zlib.crc32(raw_name) & 0xFFFFFFFF) if crc is None else crc
+            payload = struct.pack("<BI", version, name_crc) + unicode_bytes
+            return struct.pack("<HH", 0x7075, len(payload)) + payload
+
+        def build_zip(entries):
+            local_parts = []
+            cd_parts = []
+            offset = 0
+            for spec in entries:
+                name = spec["name"]
+                local_name = spec.get("local_name", name)
+                data = spec["data"]
+                method = spec.get("method", 0)
+                cd_flags = spec.get("cd_flags", 0)
+                local_flags = spec.get("local_flags", cd_flags)
+                cd_extra = spec.get("cd_extra", b"")
+                local_extra = spec.get("local_extra", b"")
+                create_system = spec.get("create_system", 0)
+                external_attr = spec.get("external_attr", 0)
+                cd_offset = spec.get("cd_offset", offset)
+                crc = spec.get("crc", zlib.crc32(data) & 0xFFFFFFFF)
+                if method == 8:
+                    co = zlib.compressobj(level=6, wbits=-15)
+                    payload = co.compress(data) + co.flush()
+                else:
+                    payload = data
+                lh = struct.pack(
+                    "<IHHHHHIIIHH",
+                    0x04034B50, 45, local_flags, method, 0, 0,
+                    crc, len(payload), len(data), len(local_name), len(local_extra),
+                )
+                local_parts.append(lh + local_name + local_extra + payload)
+                ch = struct.pack(
+                    "<IHHHHHHIIIHHHHHII",
+                    0x02014B50, (create_system << 8) | 45, 45, cd_flags, method, 0, 0,
+                    crc, len(payload), len(data), len(name), len(cd_extra), 0,
+                    0, 0, external_attr, cd_offset,
+                )
+                cd_parts.append(ch + name + cd_extra)
+                offset += len(lh) + len(local_name) + len(local_extra) + len(payload)
+            cd = b"".join(cd_parts)
+            eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, len(entries), len(entries), len(cd), offset, 0)
+            return b"".join(local_parts) + cd + eocd
+
+        # 1. Bogus utf8_flag (0x0800) set on raw GBK Chinese names, Info-ZIP 0x7075 Unicode Path
+        #    (both CD+Local and CD-only, plus combined with ZIP64 0x0001 in both orders, plus stale CRC fallback),
+        #    and graceful skipping of non-core auxiliary Chinese files with FAT/length quirks.
+        q_name1 = b"DohnaCN/????.txt"
+        u_name1 = "DohnaCN/汉化说明.txt".encode("utf-8")
+        q_name2 = b"DohnaCN/?????.txt"
+        u_name2 = "DohnaCN/攻略文档.txt".encode("utf-8")
+        q_local_core = b"DohnaCN/??.afa"
+        u_local_core = "DohnaCN/中文语音.afa".encode("utf-8")
+        q_local_legacy = b"DohnaCN/legacy_note.txt"
+        u_local_legacy = "DohnaCN/本地扩展说明.txt".encode("utf-8")
+        q_local_dir = b"DohnaCN/??dir/"
+        u_local_dir = "DohnaCN/本地目录/".encode("utf-8")
+        q_name3 = b"DohnaCN/z64_upath.txt"
+        u_name3 = "DohnaCN/大包说明一.txt".encode("utf-8")
+        q_name4 = b"DohnaCN/upath_z64.txt"
+        u_name4 = "DohnaCN/大包说明二.txt".encode("utf-8")
+        stale_gbk = "DohnaCN/回退中文.txt".encode("gbk")
+
+        # Build entries incrementally so ZIP64 offset extras match exact local header offsets.
+        base_entries = [
+            {"name": b"DohnaCN/System40.ini", "data": b'CodeName = "Dohna.ain"\n', "method": 8},
+            {"name": b"DohnaCN/Dohna.ain", "data": b"dohna-main-code", "method": 8},
+            # Falsely flagged 0x0800 with raw GBK bytes
+            {
+                "name": "DohnaCN/伪标UTF8说明.txt".encode("gbk"),
+                "data": b"bogus-utf8-flag-ok",
+                "cd_flags": 0x0800,
+                "local_flags": 0x0800,
+            },
+            # Info-ZIP 0x7075 in both CD and Local Header over '?' placeholders
+            {
+                "name": q_name1,
+                "data": b"upath-both",
+                "cd_extra": make_upath(q_name1, u_name1),
+                "local_extra": make_upath(q_name1, u_name1),
+            },
+            # Info-ZIP 0x7075 in CD only; Local Header keeps identical raw '?' name
+            {
+                "name": q_name2,
+                "data": b"upath-cd-only",
+                "cd_extra": make_upath(q_name2, u_name2),
+            },
+            # Info-ZIP 0x7075 in Local Header only over unwritable core placeholder, writable legacy file, and directory
+            {
+                "name": q_local_dir,
+                "data": b"",
+                "local_extra": make_upath(q_local_dir, u_local_dir),
+            },
+            {
+                "name": q_local_core,
+                "data": b"upath-local-core",
+                "method": 8,
+                "local_extra": make_upath(q_local_core, u_local_core),
+            },
+            {
+                "name": q_local_legacy,
+                "data": b"upath-local-legacy",
+                "local_extra": make_upath(q_local_legacy, u_local_legacy),
+            },
+            # Stale CRC in 0x7075 must be ignored and fall back to GBK header name
+            {
+                "name": stale_gbk,
+                "data": b"stale-crc-fallback",
+                "cd_extra": make_upath(stale_gbk, "DohnaCN/错误名字.txt".encode("utf-8"), crc=0x12345678),
+            },
+            # Auxiliary Chinese files that hit FAT / length / trailing-space quirks -> safely skipped
+            {"name": ("DohnaCN/" + "长" * 95 + ".txt").encode("utf-8"), "data": b"overlong-leaf"},
+            {"name": ("DohnaCN/" + "深" * 60 + "/" + "层" * 60 + "/" + "说" * 60 + ".txt").encode("utf-8"), "data": b"overlong-path"},
+            {"name": ("DohnaCN/" + "长" * 180 + ".txt").encode("gbk"), "data": b"overlong-gbk-expanded"},
+            {"name": "DohnaCN/汉化说明 /".encode("utf-8"), "data": b""},
+            {"name": "DohnaCN/汉化说明 /必看说明.txt ".encode("utf-8"), "data": b"trailing-space"},
+            {"name": "DohnaCN/补丁说明.pdf.".encode("utf-8"), "data": b"trailing-dot"},
+            {"name": b"DohnaCN/????_no_upath.txt", "data": b"question-mark-aux"},
+            {"name": "DohnaCN/攻略|必看?.html".encode("utf-8"), "data": b"pipe-q-html"},
+            {"name": "DohnaCN/汉化启动器?.exe".encode("utf-8"), "data": b"aux-exe"},
+            {"name": ("DohnaCN/特典相关/" + "壁" * 95 + ".png").encode("utf-8"), "data": b"excluded-dir-png"},
+            {"name": "DohnaCN/全CG存档/存档?.asd".encode("utf-8"), "data": b"excluded-dir-save"},
+        ]
+        # Compute running offset before appending two ZIP64 + 0x7075 combined entries
+        running_offset = 0
+        for spec in base_entries:
+            data = spec["data"]
+            if spec.get("method", 0) == 8:
+                co = zlib.compressobj(level=6, wbits=-15)
+                plen = len(co.compress(data) + co.flush())
+            else:
+                plen = len(data)
+            running_offset += 30 + len(spec.get("local_name", spec["name"])) + len(spec.get("local_extra", b"")) + plen
+        z64_first = struct.pack("<HHQ", 0x0001, 8, running_offset) + make_upath(q_name3, u_name3)
+        base_entries.append({
+            "name": q_name3,
+            "data": b"z64-then-upath",
+            "cd_offset": 0xFFFFFFFF,
+            "cd_extra": z64_first,
+        })
+        running_offset += 30 + len(q_name3) + len(b"z64-then-upath")
+        upath_first = make_upath(q_name4, u_name4) + struct.pack("<HHQ", 0x0001, 8, running_offset)
+        base_entries.append({
+            "name": q_name4,
+            "data": b"upath-then-z64",
+            "cd_offset": 0xFFFFFFFF,
+            "cd_extra": upath_first,
+        })
+
+        cn_zip = self.sd / "dohna_cn_hardened.zip"
+        cn_zip.write_bytes(build_zip(base_entries))
+        self.assertEqual(self.run_import(cn_zip), "local:xsystem4:DohnaCN")
+        installed = self.library / "xsystem4/games/DohnaCN"
+        self.assertEqual((installed / "Dohna.ain").read_bytes(), b"dohna-main-code")
+        self.assertEqual((installed / "伪标UTF8说明.txt").read_bytes(), b"bogus-utf8-flag-ok")
+        self.assertEqual((installed / "汉化说明.txt").read_bytes(), b"upath-both")
+        self.assertEqual((installed / "攻略文档.txt").read_bytes(), b"upath-cd-only")
+        self.assertTrue((installed / "本地目录").is_dir())
+        self.assertEqual((installed / "中文语音.afa").read_bytes(), b"upath-local-core")
+        self.assertEqual((installed / "本地扩展说明.txt").read_bytes(), b"upath-local-legacy")
+        self.assertFalse((installed / "legacy_note.txt").exists())
+        self.assertEqual((installed / "回退中文.txt").read_bytes(), b"stale-crc-fallback")
+        self.assertEqual((installed / "大包说明一.txt").read_bytes(), b"z64-then-upath")
+        self.assertEqual((installed / "大包说明二.txt").read_bytes(), b"upath-then-z64")
+        self.assertFalse((installed / "错误名字.txt").exists())
+
+        # 2. Security & core-file regressions: traversal, colon/device, symlink, encryption,
+        #    tampered local header, and unwritable core game files MUST STILL FAIL.
+        must_reject = [
+            # Path traversal hidden inside valid-CRC 0x7075
+            build_zip([
+                {"name": b"Sec1/System40.ini", "data": b"INI"},
+                {"name": b"Sec1/Game.ain", "data": b"code"},
+                {"name": b"Sec1/safe.txt", "data": b"x",
+                 "cd_extra": make_upath(b"Sec1/safe.txt", b"Sec1/../escape.txt")},
+            ]),
+            # Path traversal inside >512-byte auxiliary .txt
+            build_zip([
+                {"name": b"Sec2/System40.ini", "data": b"INI"},
+                {"name": b"Sec2/Game.ain", "data": b"code"},
+                {"name": ("Sec2/" + "a" * 200 + "/" + "b" * 200 + "/" + "c" * 200 + "/../escape.txt").encode("utf-8"),
+                 "data": b"x"},
+            ]),
+            # Colon / device prefix even on auxiliary .txt
+            build_zip([
+                {"name": b"Sec3/System40.ini", "data": b"INI"},
+                {"name": b"Sec3/Game.ain", "data": b"code"},
+                {"name": b"sdmc:/readme.txt", "data": b"x"},
+            ]),
+            build_zip([
+                {"name": b"Sec4/System40.ini", "data": b"INI"},
+                {"name": b"Sec4/Game.ain", "data": b"code"},
+                {"name": b"Sec4/C:/readme.txt", "data": b"x"},
+            ]),
+            # Symlink disguised with quirky auxiliary .txt name
+            build_zip([
+                {"name": b"Sec5/System40.ini", "data": b"INI"},
+                {"name": b"Sec5/Game.ain", "data": b"code"},
+                {"name": b"Sec5/????.txt", "data": b"/etc/passwd",
+                 "create_system": 3, "external_attr": (stat.S_IFLNK | 0o777) << 16},
+            ]),
+            # Encrypted Local Header disguised with quirky auxiliary .txt name
+            build_zip([
+                {"name": b"Sec6/System40.ini", "data": b"INI"},
+                {"name": b"Sec6/Game.ain", "data": b"code"},
+                {"name": b"Sec6/????.txt", "data": b"secret", "cd_flags": 0, "local_flags": 0x0001},
+            ]),
+            # Tampered Local Header raw name mismatching CD 0x7075
+            build_zip([
+                {"name": b"Sec7/System40.ini", "data": b"INI"},
+                {"name": b"Sec7/Game.ain", "data": b"code"},
+                {"name": q_name1, "local_name": b"Sec7/evil.txt", "data": b"x",
+                 "cd_extra": make_upath(q_name1, b"Sec7/readme.txt")},
+            ]),
+            # Core game files with FAT/length quirks must NEVER be silently skipped
+            build_zip([
+                {"name": b"Sec8/System40.ini", "data": b"INI"},
+                {"name": b"Sec8/Game.ain", "data": b"code"},
+                {"name": b"Sec8/Voice?.afa", "data": b"voice"},
+            ]),
+            build_zip([
+                {"name": b"Sec9/System40.ini", "data": b"INI"},
+                {"name": ("Sec9/" + "码" * 95 + ".ain").encode("utf-8"), "data": b"code"},
+            ]),
+            build_zip([
+                {"name": b"Sec10/System40.ini", "data": b"INI"},
+                {"name": b"Sec10/Game.ain", "data": b"code"},
+                {"name": b"Sec10/alice.exe ", "data": b"exe"},
+            ]),
+            # Path traversal hidden inside local-only 0x7075
+            build_zip([
+                {"name": b"Sec11/System40.ini", "data": b"INI"},
+                {"name": b"Sec11/Game.ain", "data": b"code"},
+                {"name": b"Sec11/safe.txt", "data": b"x",
+                 "local_extra": make_upath(b"Sec11/safe.txt", b"Sec11/../escape.txt")},
+            ]),
+            # Corrupted CRC on soft-skipped auxiliary file must STILL fail (Store & Deflate)
+            build_zip([
+                {"name": b"Sec12/System40.ini", "data": b"INI"},
+                {"name": b"Sec12/Game.ain", "data": b"code"},
+                {"name": b"Sec12/????.txt", "data": b"damaged-store", "crc": 0xDEADBEEF},
+            ]),
+            build_zip([
+                {"name": b"Sec13/System40.ini", "data": b"INI"},
+                {"name": b"Sec13/Game.ain", "data": b"code"},
+                {"name": ("Sec13/" + "长" * 95 + ".txt").encode("utf-8"),
+                 "data": b"damaged-deflate" * 4, "method": 8, "crc": 0xCAFEBABE},
+            ]),
+        ]
+        for idx, blob in enumerate(must_reject):
+            z = self.sd / f"sec_reject_{idx}.zip"
+            z.write_bytes(blob)
+            self.run_import(z, result=1)
+            self.assertFalse((self.library / f"xsystem4/games/Sec{idx + 1}").exists())
+
+        # 3. Verify Switch-style utfsjis.c path (ALICEHUB_USE_UTFSJIS) AND FS EINVAL fallback behavior
+        repo_root = Path(__file__).resolve().parents[3]
+        hub = repo_root / "cmake/switch/hub"
+        libsys4 = repo_root / "xsystem4/subprojects/libsys4"
+        utfsjis_runner = Path(self.tmp.name) / "import_utfsjis"
+        zlib_flags = ["-lz"]
+        devkitpro = os.environ.get("DEVKITPRO")
+        if devkitpro and not Path("/usr/include/zlib.h").exists():
+            headers = Path(devkitpro) / "portlibs/switch/include"
+            zlib_flags = ["-idirafter", str(headers), "-l:libz.so.1"]
+        subprocess.run(
+            ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+             "-ffunction-sections", "-fdata-sections",
+             "-DALICEHUB_LINUX", "-DALICEHUB_HUB_APP",
+             "-I", str(hub), "-I", str(libsys4 / "include"),
+             *(str(hub / s) for s in
+               ("model.c", "fs_util.c", "install_transaction.c", "local_import.c",
+                "import_zip.c", "import_iso.c", "import_fdi.c")),
+             str(libsys4 / "src/utfsjis.c"),
+             "-x", "c", "-", *zlib_flags, "-Wl,--gc-sections", "-Wl,--wrap=fopen", "-o", str(utfsjis_runner)],
+            input=r"""
+#include "local_import.h"
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+FILE *__real_fopen(const char *, const char *);
+
+FILE *__wrap_fopen(const char *path, const char *mode)
+{
+    const char *needle = getenv("FAIL_FOPEN_NEEDLE");
+    if (needle && *needle && mode && strchr(mode, 'w') && strstr(path, needle)) {
+        const char *err = getenv("FAIL_FOPEN_ERRNO");
+        errno = (err && !strcmp(err, "ENOSPC")) ? ENOSPC : EINVAL;
+        return NULL;
+    }
+    return __real_fopen(path, mode);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 3) return 2;
+    HubGame game;
+    char error[160];
+    if (hub_local_import(argv[1], argv[2], NULL, &game, error)) {
+        puts(game.instance_id);
+        return 0;
+    }
+    puts(error);
+    return 1;
+}
+""", text=True, check=True,
+        )
+
+        # 3a. Re-import cn_zip via utfsjis.c path into a fresh library
+        lib_u = self.sd / "lib_utfsjis"
+        lib_u.mkdir()
+        r = subprocess.run([utfsjis_runner, lib_u, cn_zip], text=True, capture_output=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip(), "local:xsystem4:DohnaCN")
+        self.assertEqual((lib_u / "xsystem4/games/DohnaCN/伪标UTF8说明.txt").read_bytes(), b"bogus-utf8-flag-ok")
+        self.assertEqual((lib_u / "xsystem4/games/DohnaCN/汉化说明.txt").read_bytes(), b"upath-both")
+
+        # 3b. Switch FS EINVAL on an auxiliary .txt skips cleanly, ENOSPC still fails, EINVAL on .afa still fails
+        fs_zip = self.sd / "fs_einval.zip"
+        fs_zip.write_bytes(build_zip([
+            {"name": b"FsTest/System40.ini", "data": b'CodeName = "Demo.ain"\n'},
+            {"name": b"FsTest/Demo.ain", "data": b"code"},
+            {"name": b"FsTest/DemoVoice.afa", "data": b"voice"},
+            {"name": "FsTest/特殊符号说明.txt".encode("utf-8"), "data": b"aux"},
+        ]))
+        lib_e1 = self.sd / "lib_einval_aux"
+        lib_e1.mkdir()
+        r1 = subprocess.run(
+            [utfsjis_runner, lib_e1, fs_zip], text=True, capture_output=True,
+            env=dict(os.environ, FAIL_FOPEN_NEEDLE="特殊符号说明.txt", FAIL_FOPEN_ERRNO="EINVAL"),
+        )
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        self.assertEqual((lib_e1 / "xsystem4/games/FsTest/DemoVoice.afa").read_bytes(), b"voice")
+        self.assertFalse((lib_e1 / "xsystem4/games/FsTest/特殊符号说明.txt").exists())
+
+        lib_e2 = self.sd / "lib_enospc_aux"
+        lib_e2.mkdir()
+        r2 = subprocess.run(
+            [utfsjis_runner, lib_e2, fs_zip], text=True, capture_output=True,
+            env=dict(os.environ, FAIL_FOPEN_NEEDLE="特殊符号说明.txt", FAIL_FOPEN_ERRNO="ENOSPC"),
+        )
+        self.assertEqual(r2.returncode, 1, r2.stdout + r2.stderr)
+        self.assertIn("free space", r2.stdout)
+
+        lib_e3 = self.sd / "lib_einval_core"
+        lib_e3.mkdir()
+        r3 = subprocess.run(
+            [utfsjis_runner, lib_e3, fs_zip], text=True, capture_output=True,
+            env=dict(os.environ, FAIL_FOPEN_NEEDLE="DemoVoice.afa", FAIL_FOPEN_ERRNO="EINVAL"),
+        )
+        self.assertEqual(r3.returncode, 1, r3.stdout + r3.stderr)
+        self.assertFalse((lib_e3 / "xsystem4/games/FsTest").exists())
+
+        # 3c. FS EINVAL fallback on an auxiliary .txt with corrupted CRC must STILL fail
+        bad_fs_zip = self.sd / "fs_einval_bad_crc.zip"
+        bad_fs_zip.write_bytes(build_zip([
+            {"name": b"FsBad/System40.ini", "data": b'CodeName = "Demo.ain"\n'},
+            {"name": b"FsBad/Demo.ain", "data": b"code"},
+            {"name": "FsBad/特殊符号说明.txt".encode("utf-8"), "data": b"aux", "crc": 0xBAD0C0DE},
+        ]))
+        lib_e4 = self.sd / "lib_einval_bad_crc"
+        lib_e4.mkdir()
+        r4 = subprocess.run(
+            [utfsjis_runner, lib_e4, bad_fs_zip], text=True, capture_output=True,
+            env=dict(os.environ, FAIL_FOPEN_NEEDLE="特殊符号说明.txt", FAIL_FOPEN_ERRNO="EINVAL"),
+        )
+        self.assertEqual(r4.returncode, 1, r4.stdout + r4.stderr)
+        self.assertFalse((lib_e4 / "xsystem4/games/FsBad").exists())

@@ -18,6 +18,8 @@
 #endif
 
 #define ZIP_CHUNK 32768
+#define ZIP_RAW_NAME_MAX 1024
+#define ZIP_NAME_BUF_SIZE 4096
 
 static bool is_valid_utf8_bytes(const unsigned char *s, size_t len)
 {
@@ -166,7 +168,7 @@ static bool looks_like_cp1252(const unsigned char *s, size_t len, const char *sj
     return false;
 }
 
-static bool cp1252_to_utf8(const unsigned char *s, size_t len, char out[HUB_PATH_SIZE])
+static bool cp1252_to_utf8_buf(const unsigned char *s, size_t len, char *out, size_t out_cap)
 {
     static const uint16_t map80[32] = {
         0x20ac, 0x0081, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021,
@@ -178,14 +180,14 @@ static bool cp1252_to_utf8(const unsigned char *s, size_t len, char out[HUB_PATH
     for (size_t i = 0; i < len; ++i) {
         uint32_t cp = s[i] < 0x80 ? s[i] : (s[i] < 0xa0 ? map80[s[i] - 0x80] : s[i]);
         if (cp < 0x80) {
-            if (pos + 1 >= HUB_PATH_SIZE) return false;
+            if (pos + 1 >= out_cap) return false;
             out[pos++] = (char)cp;
         } else if (cp < 0x800) {
-            if (pos + 2 >= HUB_PATH_SIZE) return false;
+            if (pos + 2 >= out_cap) return false;
             out[pos++] = (char)(0xc0 | (cp >> 6));
             out[pos++] = (char)(0x80 | (cp & 0x3f));
         } else {
-            if (pos + 3 >= HUB_PATH_SIZE) return false;
+            if (pos + 3 >= out_cap) return false;
             out[pos++] = (char)(0xe0 | (cp >> 12));
             out[pos++] = (char)(0x80 | ((cp >> 6) & 0x3f));
             out[pos++] = (char)(0x80 | (cp & 0x3f));
@@ -195,13 +197,13 @@ static bool cp1252_to_utf8(const unsigned char *s, size_t len, char out[HUB_PATH
     return true;
 }
 
-static bool cjk_to_utf8(const char *raw, size_t len, bool gbk, char out[HUB_PATH_SIZE])
+static bool cjk_to_utf8_buf(const char *raw, size_t len, bool gbk, char *out, size_t out_cap)
 {
 #ifdef ALICEHUB_USE_UTFSJIS
     bool valid = false;
-    char *converted = cjk2utf_strict_buf(raw, len, gbk, out, HUB_PATH_SIZE, &valid);
+    char *converted = cjk2utf_strict_buf(raw, len, gbk, out, out_cap, &valid);
     if (converted != out) {
-        valid = valid && strlen(converted) < HUB_PATH_SIZE;
+        valid = valid && strlen(converted) < out_cap;
         if (valid)
             strcpy(out, converted);
         free(converted);
@@ -213,13 +215,13 @@ static bool cjk_to_utf8(const char *raw, size_t len, bool gbk, char out[HUB_PATH
         return false;
     char *in = (char *)raw;
     char *dst = out;
-    size_t in_left = len, out_left = HUB_PATH_SIZE - 1;
+    size_t in_left = len, out_left = out_cap - 1;
     bool ok = iconv(cvt, &in, &in_left, &dst, &out_left) != (size_t)-1 && in_left == 0;
     *dst = '\0';
     iconv_close(cvt);
     return ok;
 #else
-    (void)raw; (void)len; (void)gbk; (void)out;
+    (void)raw; (void)len; (void)gbk; (void)out; (void)out_cap;
     return false;
 #endif
 }
@@ -239,20 +241,37 @@ static bool utf8_has_kana(const char *s)
     return false;
 }
 
-static bool decode_zip_name(const char *raw, size_t len, bool utf8_flag, char out[HUB_PATH_SIZE])
+static void normalize_slashes(char *s)
 {
-    if (!len || len >= HUB_PATH_SIZE)
+    for (char *p = s; *p; ++p)
+        if (*p == '\\')
+            *p = '/';
+}
+
+static bool decode_zip_name_buf(const char *raw, size_t len, bool utf8_flag, char *out, size_t out_cap)
+{
+    (void)utf8_flag;
+    if (!len || !out_cap || len >= out_cap)
         return false;
-    if (utf8_flag || is_valid_utf8_bytes((const unsigned char *)raw, len)) {
+    if (is_valid_utf8_bytes((const unsigned char *)raw, len)) {
         memcpy(out, raw, len);
         out[len] = '\0';
     } else {
-        char sjis[HUB_PATH_SIZE], gbk[HUB_PATH_SIZE];
-        bool ok_sjis = cjk_to_utf8(raw, len, false, sjis);
-        bool ok_gbk = cjk_to_utf8(raw, len, true, gbk);
+        char sjis_stack[HUB_PATH_SIZE], gbk_stack[HUB_PATH_SIZE];
+        bool use_stack = out_cap <= sizeof(sjis_stack) || len <= (sizeof(sjis_stack) - 1) / 3;
+        size_t tmp_cap = use_stack ? (out_cap < sizeof(sjis_stack) ? out_cap : sizeof(sjis_stack)) : out_cap;
+        char *sjis = use_stack ? sjis_stack : malloc(tmp_cap);
+        char *gbk = use_stack ? gbk_stack : malloc(tmp_cap);
+        if (!sjis || !gbk) {
+            if (sjis != sjis_stack) free(sjis);
+            if (gbk != gbk_stack) free(gbk);
+            return false;
+        }
+        bool ok = true;
+        bool ok_sjis = cjk_to_utf8_buf(raw, len, false, sjis, tmp_cap);
+        bool ok_gbk = cjk_to_utf8_buf(raw, len, true, gbk, tmp_cap);
         if (looks_like_cp1252((const unsigned char *)raw, len, ok_sjis ? sjis : NULL, ok_gbk ? gbk : NULL)) {
-            if (!cp1252_to_utf8((const unsigned char *)raw, len, out))
-                return false;
+            ok = cp1252_to_utf8_buf((const unsigned char *)raw, len, out, out_cap);
         } else if (ok_sjis && !ok_gbk) {
             strcpy(out, sjis);
         } else if (ok_gbk && !ok_sjis) {
@@ -272,18 +291,21 @@ static bool decode_zip_name(const char *raw, size_t len, bool utf8_flag, char ou
                 }
             }
             strcpy(out, (gb2312_pairs > 0 && !utf8_has_kana(sjis)) ? gbk : sjis);
-        } else if (!cp1252_to_utf8((const unsigned char *)raw, len, out)) {
-            return false;
+        } else {
+            ok = cp1252_to_utf8_buf((const unsigned char *)raw, len, out, out_cap);
         }
+        if (sjis != sjis_stack) free(sjis);
+        if (gbk != gbk_stack) free(gbk);
+        if (!ok)
+            return false;
     }
-    for (char *p = out; *p; ++p)
-        if (*p == '\\') *p = '/';
+    normalize_slashes(out);
     return true;
 }
 
 bool import_decode_archive_name(const char *raw, size_t len, bool utf8_flag, char out[HUB_PATH_SIZE])
 {
-    return decode_zip_name(raw, len, utf8_flag, out);
+    return decode_zip_name_buf(raw, len, utf8_flag, out, HUB_PATH_SIZE);
 }
 
 static uint64_t le64(const unsigned char *p)
@@ -352,24 +374,36 @@ done:
     return ok;
 }
 
-static bool zip64_entry(FILE *f, size_t length, uint64_t *size, uint64_t *packed,
-                        uint64_t *offset, uint32_t *disk_start)
+static bool parse_extra_fields(FILE *f, size_t length, bool parse_zip64,
+                               uint64_t *size, uint64_t *packed,
+                               uint64_t *offset, uint32_t *disk_start,
+                               const char *raw_name, size_t raw_name_len,
+                               char *unicode_name, size_t unicode_cap, bool *has_unicode)
 {
-    bool need_size = *size == UINT32_MAX;
-    bool need_packed = *packed == UINT32_MAX;
-    bool need_offset = *offset == UINT32_MAX;
-    bool need_disk = *disk_start == UINT16_MAX;
-    if (!need_size && !need_packed && !need_offset && !need_disk)
-        return true;
+    if (has_unicode)
+        *has_unicode = false;
+    bool need_size = parse_zip64 && *size == UINT32_MAX;
+    bool need_packed = parse_zip64 && *packed == UINT32_MAX;
+    bool need_offset = parse_zip64 && *offset == UINT32_MAX;
+    bool need_disk = parse_zip64 && *disk_start == UINT16_MAX;
+    bool need_zip64 = need_size || need_packed || need_offset || need_disk;
+    bool found_zip64 = !need_zip64;
     size_t expected = (need_size ? 8 : 0) + (need_packed ? 8 : 0) +
                       (need_offset ? 8 : 0) + (need_disk ? 4 : 0);
+    bool want_unicode = raw_name && unicode_name && unicode_cap > 1 && has_unicode && raw_name_len <= (size_t)UINT_MAX;
+    uint32_t raw_crc = want_unicode ? crc32(0, (const unsigned char *)raw_name, (uInt)raw_name_len) : 0;
     unsigned char field[4], buf[28];
-    while (length >= 4 && fread(field, 1, 4, f) == 4) {
+    while (length >= 4) {
+        if (fread(field, 1, 4, f) != 4)
+            return false;
         length -= 4;
+        uint16_t id = import_le16(field);
         size_t n = import_le16(field + 2);
         if (n > length)
-            return false;
-        if (import_le16(field) == 1) {
+            return found_zip64;
+        if (id == 1 && need_zip64) {
+            if (found_zip64)
+                return false;
             if (n == expected) {
                 if (fread(buf, 1, n, f) != n)
                     return false;
@@ -388,7 +422,9 @@ static bool zip64_entry(FILE *f, size_t length, uint64_t *size, uint64_t *packed
                 }
                 if (need_disk)
                     *disk_start = import_le32(buf + pos);
-                return true;
+                found_zip64 = true;
+                length -= n;
+                continue;
             }
             if ((n == 24 && !need_disk) || n == 28) {
                 if (fread(buf, 1, n, f) != n)
@@ -406,7 +442,9 @@ static bool zip64_entry(FILE *f, size_t length, uint64_t *size, uint64_t *packed
                 if (need_packed) *packed = full_packed;
                 if (need_offset) *offset = full_offset;
                 if (need_disk) *disk_start = full_disk;
-                return true;
+                found_zip64 = true;
+                length -= n;
+                continue;
             }
             if (n == 16 && !need_offset && !need_disk) {
                 if (fread(buf, 1, n, f) != n)
@@ -418,23 +456,92 @@ static bool zip64_entry(FILE *f, size_t length, uint64_t *size, uint64_t *packed
                     return false;
                 if (need_size) *size = full_size;
                 if (need_packed) *packed = full_packed;
-                return true;
+                found_zip64 = true;
+                length -= n;
+                continue;
             }
             return false;
+        }
+        if (id == 0x7075 && want_unicode && !*has_unicode && n > 5 && n - 5 < unicode_cap) {
+            unsigned char hdr[5];
+            size_t uname_len = n - 5;
+            if (fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr) ||
+                fread(unicode_name, 1, uname_len, f) != uname_len)
+                return false;
+            if (hdr[0] == 1 && import_le32(hdr + 1) == raw_crc &&
+                !memchr(unicode_name, 0, uname_len) &&
+                is_valid_utf8_bytes((const unsigned char *)unicode_name, uname_len)) {
+                unicode_name[uname_len] = '\0';
+                normalize_slashes(unicode_name);
+                *has_unicode = true;
+            } else {
+                unicode_name[0] = '\0';
+            }
+            length -= n;
+            continue;
         }
         if (fseeko(f, (off_t)n, SEEK_CUR))
             return false;
         length -= n;
     }
+    return found_zip64;
+}
+
+static bool suffix_n(const char *name, size_t len, const char *suffix)
+{
+    size_t b = strlen(suffix);
+    return len >= b && !strncasecmp(name + len - b, suffix, b);
+}
+
+static bool is_excluded_aux_dir(const char *seg)
+{
+    static const char *const names[] = {
+        "backup", "backdata", "patchcn", "patchwm", "补丁", "汉化补丁", "备份", "备份文件",
+        "広告", "广告", "原版有码备份", "无码补丁备份", "汉化补丁备份", "特典相关", "全CG存档", "解答集"
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i)
+        if (!strcasecmp(seg, names[i]))
+            return true;
     return false;
 }
 
-static bool zip_path(const char *dest, char *name, bool directory, char path[HUB_PATH_SIZE],
-                     bool *skip)
+static bool is_auxiliary_non_game_file(const char *name, size_t len)
 {
-    char clean[HUB_PATH_SIZE];
-    size_t depth = 0, clean_len = 0;
-    *skip = false;
+    while (len > 0 && (name[len - 1] == ' ' || name[len - 1] == '.'))
+        --len;
+    static const char *const aux_ext[] = {
+        ".txt", ".md", ".rtf", ".pdf", ".doc", ".docx", ".xls", ".xlsx",
+        ".ppt", ".pptx", ".chm", ".htm", ".html", ".mht", ".mhtml",
+        ".nfo", ".diz", ".log", ".url", ".webloc", ".desktop", ".torrent",
+        ".sfv", ".md5", ".sha1", ".sha256", ".rar", ".7z", ".tar", ".gz",
+        ".bz2", ".xz", ".msi", ".cab", ".bak", ".old", ".orig", ".tmp",
+        ".asd", ".sav"
+    };
+    for (size_t i = 0; i < sizeof(aux_ext) / sizeof(*aux_ext); ++i)
+        if (suffix_n(name, len, aux_ext[i]))
+            return true;
+    if (suffix_n(name, len, ".exe") && !(len == 9 && !strncasecmp(name, "alice.exe", 9)))
+        return true;
+    return false;
+}
+
+static bool segment_has_security_violation(const char *seg)
+{
+    for (const unsigned char *p = (const unsigned char *)seg; *p; ++p)
+        if (*p < 32 || *p == 127 || *p == ':' || *p == '\\')
+            return true;
+    return false;
+}
+
+static bool is_fs_name_error(int err)
+{
+    return err == EINVAL || err == ENAMETOOLONG || err == EILSEQ;
+}
+
+static bool zip_check_hard_skip(char *name, bool directory, bool *hard_skip)
+{
+    size_t depth = 0;
+    *hard_skip = false;
     for (char *p = name; ; ) {
         char *slash = strchr(p, '/');
         if (slash)
@@ -451,21 +558,66 @@ static bool zip_path(const char *dest, char *name, bool directory, char path[HUB
             return false;
         }
         if (!strcasecmp(p, "__MACOSX") || !strcasecmp(p, ".DS_Store") ||
-            import_skip(p, !last || directory)) {
-            *skip = true;
-        } else if (!*skip && !import_leaf(p)) {
+            import_skip(p, !last || directory))
+            *hard_skip = true;
+        if (slash) *slash = '/';
+        if (last) break;
+        p = slash + 1;
+    }
+    return true;
+}
+
+static bool zip_path(const char *dest, char *name, bool directory, char path[HUB_PATH_SIZE],
+                     bool *skip, bool *soft_skip, bool *aux_out)
+{
+    char clean[HUB_PATH_SIZE];
+    size_t depth = 0, clean_len = 0, leaf_len = 0;
+    const char *leaf_start = NULL;
+    bool in_excluded_dir = false, fat_quirk = false;
+    *skip = false;
+    *soft_skip = false;
+    *aux_out = false;
+    errno = 0;
+    for (char *p = name; ; ) {
+        char *slash = strchr(p, '/');
+        if (slash)
+            *slash = 0;
+        bool last = !slash || !slash[1];
+        if (!strcmp(p, ".")) {
+            if (slash) *slash = '/';
+            if (last) break;
+            p = slash + 1;
+            continue;
+        }
+        if (!*p || !strcmp(p, "..") || ++depth > IMPORT_DEPTH) {
             if (slash) *slash = '/';
             return false;
+        }
+        size_t part_len = strlen(p);
+        leaf_start = p;
+        leaf_len = part_len;
+        if ((!last || directory) && is_excluded_aux_dir(p))
+            in_excluded_dir = true;
+        if (!strcasecmp(p, "__MACOSX") || !strcasecmp(p, ".DS_Store") ||
+            import_skip(p, !last || directory)) {
+            *skip = true;
         } else if (!*skip) {
-            size_t part_len = strlen(p);
-            if (clean_len + (clean_len ? 1 : 0) + part_len >= sizeof(clean)) {
+            if (segment_has_security_violation(p)) {
                 if (slash) *slash = '/';
                 return false;
             }
-            if (clean_len)
-                clean[clean_len++] = '/';
-            memcpy(clean + clean_len, p, part_len);
-            clean_len += part_len;
+            if (!import_leaf(p)) {
+                fat_quirk = true;
+            } else if (!fat_quirk) {
+                if (clean_len + (clean_len ? 1 : 0) + part_len >= sizeof(clean)) {
+                    fat_quirk = true;
+                } else {
+                    if (clean_len)
+                        clean[clean_len++] = '/';
+                    memcpy(clean + clean_len, p, part_len);
+                    clean_len += part_len;
+                }
+            }
         }
         if (slash) *slash = '/';
         if (last) break;
@@ -474,37 +626,80 @@ static bool zip_path(const char *dest, char *name, bool directory, char path[HUB
     clean[clean_len] = '\0';
     if (*skip)
         return true;
-    if (!clean_len) {
-        if (directory) {
-            *skip = true;
+    bool aux_skippable = directory || in_excluded_dir ||
+                         (!directory && leaf_start && is_auxiliary_non_game_file(leaf_start, leaf_len));
+    *aux_out = aux_skippable;
+    if (!fat_quirk) {
+        if (!clean_len) {
+            if (directory) {
+                *skip = true;
+                return true;
+            }
+            return false;
+        }
+        if (!import_path(path, dest, clean))
+            fat_quirk = true;
+    }
+    if (fat_quirk) {
+        if (aux_skippable) {
+            *soft_skip = true;
             return true;
         }
         return false;
     }
-    if (!import_path(path, dest, clean))
-        return false;
     for (char *p = path + strlen(dest) + 1; (p = strchr(p, '/')); ++p) {
         *p = 0;
+        errno = 0;
         bool ok = import_mkdir(path);
+        int err = errno;
         *p = '/';
-        if (!ok) return false;
+        if (!ok) {
+            if (aux_skippable && is_fs_name_error(err)) {
+                *soft_skip = true;
+                return true;
+            }
+            errno = err;
+            return false;
+        }
     }
-    return !directory || import_mkdir(path);
+    if (directory) {
+        errno = 0;
+        if (!import_mkdir(path)) {
+            int err = errno;
+            if (aux_skippable && is_fs_name_error(err)) {
+                *soft_skip = true;
+                return true;
+            }
+            errno = err;
+            return false;
+        }
+    }
+    return true;
 }
 
-static bool extract(FILE *f, const char *path, uint64_t packed, uint64_t size,
+static bool extract(FILE *f, const char *path, const char *detail_name, uint64_t packed, uint64_t size,
                     unsigned method, uint32_t crc, unsigned char *buffer,
-                    const ImportCallbacks *cb, uint64_t offset, uint64_t total)
+                    const ImportCallbacks *cb, uint64_t offset, uint64_t total,
+                    bool *open_failed)
 {
-    struct stat st;
-    if (lstat(path, &st) == 0 && S_ISREG(st.st_mode)) {
-        if (unlink(path) != 0)
+    if (open_failed)
+        *open_failed = false;
+    FILE *out = NULL;
+    if (path) {
+        struct stat st;
+        if (lstat(path, &st) == 0 && S_ISREG(st.st_mode)) {
+            if (unlink(path) != 0)
+                return false;
+        }
+        errno = 0;
+        out = fopen(path, "wbx");
+        if (!out) {
+            if (open_failed)
+                *open_failed = true;
             return false;
+        }
     }
-    errno = 0;
-    FILE *out = fopen(path, "wbx");
-    if (!out)
-        return false;
+    const char *progress_detail = path ? path : (detail_name ? detail_name : "");
     unsigned char *output = buffer + ZIP_CHUNK;
     z_stream stream = {0};
     uint32_t actual = crc32(0, Z_NULL, 0);
@@ -542,12 +737,14 @@ static bool extract(FILE *f, const char *path, uint64_t packed, uint64_t size,
         }
         if (n > size - written)
             goto done;
-        errno = 0;
-        if (fwrite(bytes, 1, n, out) != n) {
-            fail_errno = errno ? errno : EIO;
-            goto done;
+        if (out) {
+            errno = 0;
+            if (fwrite(bytes, 1, n, out) != n) {
+                fail_errno = errno ? errno : EIO;
+                goto done;
+            }
         }
-        if (!import_update(cb, path, offset, total))
+        if (!import_update(cb, progress_detail, offset, total))
             goto done;
         written += n;
         actual = crc32(actual, bytes, n);
@@ -557,16 +754,26 @@ static bool extract(FILE *f, const char *path, uint64_t packed, uint64_t size,
     ok = !packed && !stream.avail_in && written == size && actual == crc;
 done:
     if (ready) inflateEnd(&stream);
-    errno = 0;
-    if (fclose(out)) {
-        if (!fail_errno)
-            fail_errno = errno ? errno : EIO;
-        ok = false;
+    if (out) {
+        errno = 0;
+        if (fclose(out)) {
+            if (!fail_errno)
+                fail_errno = errno ? errno : EIO;
+            ok = false;
+        }
     }
     if (!ok)
         errno = fail_errno;
     return ok;
 }
+
+typedef struct {
+    char raw_name[ZIP_RAW_NAME_MAX];
+    char raw_local_name[ZIP_RAW_NAME_MAX];
+    char name[ZIP_NAME_BUF_SIZE];
+    char local_name[ZIP_NAME_BUF_SIZE];
+    char fallback[ZIP_NAME_BUF_SIZE];
+} ZipScratch;
 
 bool import_zip(const char *source, const char *dest, const ImportCallbacks *cb)
 {
@@ -574,17 +781,17 @@ bool import_zip(const char *source, const char *dest, const ImportCallbacks *cb)
     if (!f) return false;
     struct stat st;
     unsigned char *buffer = malloc(2 * ZIP_CHUNK);
+    ZipScratch *scratch = malloc(sizeof(*scratch));
     uint64_t pos, end, count;
     bool ok = false;
     int fail_errno = 0;
-    if (!buffer || fstat(fileno(f), &st) || st.st_size < 0 ||
+    if (!buffer || !scratch || fstat(fileno(f), &st) || st.st_size < 0 ||
         !central_directory(f, (uint64_t)st.st_size, &pos, &end, &count))
         goto done;
     const uint64_t start = pos;
     for (uint64_t i = 0; i < count; ++i) {
         unsigned char h[46], local[30];
-        char raw_name[HUB_PATH_SIZE], name[HUB_PATH_SIZE], path[HUB_PATH_SIZE];
-        char raw_local_name[HUB_PATH_SIZE], local_name[HUB_PATH_SIZE];
+        char path[HUB_PATH_SIZE];
         if (!import_update(cb, source, i, count) || end - pos < sizeof(h) ||
             !at(f, pos, h, sizeof(h)) || import_le32(h) != 0x02014b50)
             goto done;
@@ -593,48 +800,141 @@ bool import_zip(const char *source, const char *dest, const ImportCallbacks *cb)
         unsigned flags = import_le16(h + 8), method = import_le16(h + 10);
         uint64_t size = import_le32(h + 24), packed = import_le32(h + 20), offset = import_le32(h + 42);
         uint32_t disk_start = import_le16(h + 34);
-        if (!n || n >= sizeof(raw_name) || record > end - pos ||
+        if (!n || n >= sizeof(scratch->raw_name) || record > end - pos ||
             (disk_start != 0 && disk_start != UINT16_MAX) ||
-            fread(raw_name, 1, n, f) != n || memchr(raw_name, 0, n) ||
-            !zip64_entry(f, extra, &size, &packed, &offset, &disk_start) ||
-            disk_start != 0 ||
-            !decode_zip_name(raw_name, n, (flags & 0x0800) != 0, name))
+            fread(scratch->raw_name, 1, n, f) != n || memchr(scratch->raw_name, 0, n))
+            goto done;
+        bool has_cd_unicode = false;
+        if (!parse_extra_fields(f, extra, true, &size, &packed, &offset, &disk_start,
+                                scratch->raw_name, n, scratch->name, sizeof(scratch->name), &has_cd_unicode) ||
+            disk_start != 0)
+            goto done;
+        if (!has_cd_unicode &&
+            !decode_zip_name_buf(scratch->raw_name, n, (flags & 0x0800) != 0,
+                                 scratch->name, sizeof(scratch->name)))
             goto done;
         pos += record;
-        size_t name_len = strlen(name);
+        size_t name_len = strlen(scratch->name);
         unsigned mode = h[5] == 3 ? (import_le32(h + 38) >> 16) & 0170000 : 0;
-        bool directory = (name_len > 0 && name[name_len - 1] == '/') || mode == 0040000, skip;
-        if (!zip_path(dest, name, directory, path, &skip))
+        bool directory = (name_len > 0 && scratch->name[name_len - 1] == '/') || mode == 0040000;
+        bool hard_skip = false;
+        if (!zip_check_hard_skip(scratch->name, directory, &hard_skip))
             goto done;
-        if (skip)
+        if (hard_skip)
             continue;
         if (mode && mode != 0100000 && mode != 0040000)
             goto done;
-        if (directory)
+        if (directory) {
+            if (!has_cd_unicode && offset <= start && start - offset >= sizeof(local) &&
+                at(f, offset, local, sizeof(local)) && import_le32(local) == 0x04034b50) {
+                unsigned local_flags = import_le16(local + 6);
+                size_t local_n = import_le16(local + 26);
+                size_t local_extra = import_le16(local + 28);
+                if (local_n && local_n < sizeof(scratch->raw_local_name) &&
+                    local_extra > 0 &&
+                    start - offset - sizeof(local) >= local_n &&
+                    start - offset - sizeof(local) - local_n >= local_extra &&
+                    fread(scratch->raw_local_name, 1, local_n, f) == local_n &&
+                    !memchr(scratch->raw_local_name, 0, local_n)) {
+                    bool has_local_unicode = false;
+                    if (parse_extra_fields(f, local_extra, false, NULL, NULL, NULL, NULL,
+                                           scratch->raw_local_name, local_n,
+                                           scratch->local_name, sizeof(scratch->local_name),
+                                           &has_local_unicode) &&
+                        has_local_unicode &&
+                        decode_zip_name_buf(scratch->raw_local_name, local_n,
+                                            (local_flags & 0x0800) != 0,
+                                            scratch->fallback, sizeof(scratch->fallback)) &&
+                        !strcmp(scratch->name, scratch->fallback)) {
+                        strcpy(scratch->name, scratch->local_name);
+                    }
+                }
+            }
+            bool skip = false, soft_skip = false, aux_skippable = false;
+            if (!zip_path(dest, scratch->name, true, path, &skip, &soft_skip, &aux_skippable)) {
+                fail_errno = errno;
+                goto done;
+            }
             continue;
+        }
         if ((flags & 0x2041) || (method != 0 && method != 8) || (method == 0 && packed != size) ||
             offset > start || start - offset < sizeof(local) ||
             !at(f, offset, local, sizeof(local)) || import_le32(local) != 0x04034b50)
             goto done;
         unsigned local_flags = import_le16(local + 6);
         size_t local_n = import_le16(local + 26);
+        size_t local_extra = import_le16(local + 28);
         if ((local_flags & 0x2041) || (local_flags & ~0x080eU) != (flags & ~0x080eU) ||
-            import_le16(local + 8) != method || !local_n || local_n >= sizeof(raw_local_name) ||
+            import_le16(local + 8) != method || !local_n || local_n >= sizeof(scratch->raw_local_name) ||
             start - offset - sizeof(local) < local_n ||
-            fread(raw_local_name, 1, local_n, f) != local_n || memchr(raw_local_name, 0, local_n) ||
-            !decode_zip_name(raw_local_name, local_n, (local_flags & 0x0800) != 0, local_name))
+            start - offset - sizeof(local) - local_n < local_extra ||
+            fread(scratch->raw_local_name, 1, local_n, f) != local_n ||
+            memchr(scratch->raw_local_name, 0, local_n))
             goto done;
-        offset += sizeof(local) + local_n + import_le16(local + 28);
-        if (strcmp(name, local_name) || offset > start || packed > start - offset ||
-            !import_seek(f, offset))
+        bool has_local_unicode = false;
+        if (local_extra > 0 &&
+            !parse_extra_fields(f, local_extra, false, NULL, NULL, NULL, NULL,
+                                scratch->raw_local_name, local_n,
+                                scratch->local_name, sizeof(scratch->local_name), &has_local_unicode))
             goto done;
-        if (!extract(f, path, packed, size, method, import_le32(h + 16), buffer, cb, 0, 0)) {
+        if (!has_local_unicode &&
+            !decode_zip_name_buf(scratch->raw_local_name, local_n, (local_flags & 0x0800) != 0,
+                                 scratch->local_name, sizeof(scratch->local_name)))
+            goto done;
+        offset += sizeof(local) + local_n + local_extra;
+        bool names_match = !strcmp(scratch->name, scratch->local_name);
+        if (!names_match && has_cd_unicode && !has_local_unicode) {
+            if (decode_zip_name_buf(scratch->raw_name, n, (flags & 0x0800) != 0,
+                                    scratch->fallback, sizeof(scratch->fallback)) &&
+                !strcmp(scratch->fallback, scratch->local_name))
+                names_match = true;
+        } else if (!names_match && !has_cd_unicode && has_local_unicode) {
+            if (decode_zip_name_buf(scratch->raw_local_name, local_n, (local_flags & 0x0800) != 0,
+                                    scratch->fallback, sizeof(scratch->fallback)) &&
+                !strcmp(scratch->name, scratch->fallback)) {
+                size_t ulen = strlen(scratch->local_name);
+                if (!ulen || scratch->local_name[ulen - 1] == '/')
+                    goto done;
+                strcpy(scratch->name, scratch->local_name);
+                names_match = true;
+            }
+        }
+        if (!names_match || offset > start || packed > start - offset)
+            goto done;
+        bool skip = false, soft_skip = false, aux_skippable = false;
+        if (!zip_path(dest, scratch->name, false, path, &skip, &soft_skip, &aux_skippable)) {
+            fail_errno = errno;
+            goto done;
+        }
+        if (skip)
+            continue;
+        if (!import_seek(f, offset))
+            goto done;
+        uint32_t expected_crc = import_le32(h + 16);
+        if (soft_skip) {
+            if (!extract(f, NULL, scratch->name, packed, size, method, expected_crc, buffer, cb, 0, 0, NULL)) {
+                fail_errno = errno;
+                goto done;
+            }
+            continue;
+        }
+        bool open_failed = false;
+        if (!extract(f, path, scratch->name, packed, size, method, expected_crc, buffer, cb, 0, 0, &open_failed)) {
+            if (open_failed && aux_skippable && is_fs_name_error(errno)) {
+                if (!import_seek(f, offset) ||
+                    !extract(f, NULL, scratch->name, packed, size, method, expected_crc, buffer, cb, 0, 0, NULL)) {
+                    fail_errno = errno;
+                    goto done;
+                }
+                continue;
+            }
             fail_errno = errno;
             goto done;
         }
     }
     ok = pos == end;
 done:
+    free(scratch);
     free(buffer);
     fclose(f);
     if (!ok)
