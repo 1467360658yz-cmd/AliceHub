@@ -2248,6 +2248,17 @@ int main(void)
     assert(access("cache/nested", F_OK) && !access(".downloads/data", F_OK));
     storage = hub_support_storage(".");
     assert(storage.sizes_ok && storage.cache == 0 && storage.games == 4 && storage.saves == 5);
+    /* Verify clearing >64 cache files without touching an active .local-import-v1 workspace */
+    assert(!mkdir(".local-import-v1", 0700) && !mkdir(".local-import-v1/source", 0700));
+    write_file(".local-import-v1/source/companion.afa", "active");
+    for (int i = 0; i < 70; ++i) {
+        char fpath[64];
+        snprintf(fpath, sizeof(fpath), "cache/f_%03d.tmp", i);
+        write_file(fpath, "tmp");
+    }
+    assert(hub_support_clear_cache("."));
+    assert(access("cache/f_069.tmp", F_OK) != 0);
+    assert(!access(".local-import-v1/source/companion.afa", F_OK));
     assert(!rmdir("cache") && !symlink("system3/games", "cache"));
     assert(!hub_support_clear_cache(".") && !access("system3/games/data", F_OK));
     assert(!hub_support_export_error("."));
@@ -2863,12 +2874,14 @@ int main(void)
             root = Path(tmp)
             exe = root / "test"
             (root / "switch.h").write_text(
-                "int fsdevCommitDevice(const char *device);\n#define R_FAILED(result) ((result) != 0)\n"
+                "int fsdevCommitDevice(const char *device);\n"
+                "int fsdevDeleteDirectoryRecursively(const char *path);\n"
+                "#define R_FAILED(result) ((result) != 0)\n"
             )
             fs_util = root / "fs_util.o"
             subprocess.run(
-                ["cc", "-std=gnu11", "-D__SWITCH__", "-I", str(root), "-c", str(hub / "fs_util.c"),
-                 "-o", str(fs_util)], check=True,
+                ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-D__SWITCH__", "-I", str(root),
+                 "-c", str(hub / "fs_util.c"), "-o", str(fs_util)], check=True,
             )
             subprocess.run(
                 ["cc", "-std=gnu11", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
@@ -2910,6 +2923,12 @@ int fsdevCommitDevice(const char *device)
         _exit(43);
     }
     return 0;
+}
+
+int fsdevDeleteDirectoryRecursively(const char *path)
+{
+    (void)path;
+    return -1;
 }
 
 FILE *__real_fopen(const char *path, const char *mode);

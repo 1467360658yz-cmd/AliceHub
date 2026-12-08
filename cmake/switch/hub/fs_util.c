@@ -12,7 +12,7 @@
 #include <switch.h>
 #endif
 
-enum { TREE_PATH_SIZE = 1024, TREE_MAX_DEPTH = 64 };
+enum { TREE_PATH_SIZE = 1024, TREE_MAX_DEPTH = 64, REMOVE_BATCH_SIZE = 64 };
 
 static bool child_path(char path[TREE_PATH_SIZE], const char *base, const char *name)
 {
@@ -49,6 +49,183 @@ static bool copy_file(const char *src, const char *dst, unsigned char *buffer, s
     return ok;
 }
 
+static bool unlink_entry(const char *path, mode_t mode)
+{
+    if (!unlink(path) || errno == ENOENT)
+        return true;
+    if ((errno == EACCES || errno == EPERM) && !S_ISLNK(mode)) {
+        int saved = errno;
+        if (!chmod(path, 0777)) {
+            if (!unlink(path) || errno == ENOENT)
+                return true;
+            saved = errno;
+        }
+        errno = saved;
+    }
+    return false;
+}
+
+static char *dup_entry_name(const char *name)
+{
+    size_t len = strlen(name) + 1;
+    char *copy = malloc(len);
+    if (copy)
+        memcpy(copy, name, len);
+    return copy;
+}
+
+static bool remove_tree_rec(char *path, size_t len, unsigned depth)
+{
+    struct stat st;
+    if (lstat(path, &st))
+        return errno == ENOENT;
+    if (!S_ISDIR(st.st_mode))
+        return unlink_entry(path, st.st_mode);
+    if (depth > TREE_MAX_DEPTH) {
+        errno = ELOOP;
+        return false;
+    }
+#ifdef __SWITCH__
+    if (strncmp(path, "sdmc:/", 6) == 0 && path[6] != '\0') {
+        if (!R_FAILED(fsdevDeleteDirectoryRecursively(path))) {
+            struct stat after;
+            if (lstat(path, &after) != 0 && errno == ENOENT)
+                return true;
+        }
+    }
+#endif
+    if ((st.st_mode & 0700) != 0700)
+        (void)chmod(path, 0777);
+    for (;;) {
+        DIR *dir = opendir(path);
+        if (!dir) {
+            if (errno == ENOENT)
+                return true;
+            if (errno == EACCES || errno == EPERM) {
+                int saved = errno;
+                if (!chmod(path, 0777))
+                    dir = opendir(path);
+                if (!dir) {
+                    if (errno == ENOENT)
+                        return true;
+                    errno = saved;
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        char **batch = calloc(REMOVE_BATCH_SIZE, sizeof(*batch));
+        if (!batch) {
+            closedir(dir);
+            errno = ENOMEM;
+            return false;
+        }
+        size_t count = 0;
+        bool read_ok = true;
+        while (count < REMOVE_BATCH_SIZE) {
+            errno = 0;
+            struct dirent *entry = readdir(dir);
+            if (!entry) {
+                if (errno)
+                    read_ok = false;
+                break;
+            }
+            if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+                continue;
+            batch[count] = dup_entry_name(entry->d_name);
+            if (!batch[count]) {
+                errno = ENOMEM;
+                read_ok = false;
+                break;
+            }
+            ++count;
+        }
+        int read_err = errno;
+        if (closedir(dir) && read_ok) {
+            read_err = errno;
+            read_ok = false;
+        }
+        if (!read_ok) {
+            for (size_t i = 0; i < count; ++i)
+                free(batch[i]);
+            free(batch);
+            errno = read_err ? read_err : EIO;
+            return false;
+        }
+        if (count == 0) {
+            free(batch);
+            break;
+        }
+        bool batch_ok = true;
+        int child_err = 0;
+        for (size_t i = 0; i < count; ++i) {
+            if (batch_ok) {
+                if (!append_child(path, len, batch[i])) {
+                    child_err = errno;
+                    batch_ok = false;
+                } else {
+                    size_t child_len = len + 1 + strlen(batch[i]);
+                    if (!remove_tree_rec(path, child_len, depth + 1)) {
+                        child_err = errno;
+                        batch_ok = false;
+                    }
+                    path[len] = '\0';
+                }
+            }
+            free(batch[i]);
+        }
+        free(batch);
+        if (!batch_ok) {
+            errno = child_err ? child_err : EIO;
+            return false;
+        }
+    }
+    if (!rmdir(path) || errno == ENOENT)
+        return true;
+    if (errno == EACCES || errno == EPERM) {
+        int saved = errno;
+        if (!chmod(path, 0777)) {
+            if (!rmdir(path) || errno == ENOENT)
+                return true;
+            saved = errno;
+        }
+        errno = saved;
+    }
+    return false;
+}
+
+bool hub_remove_tree(const char *path)
+{
+    if (!path || !*path) {
+        errno = EINVAL;
+        return false;
+    }
+    size_t len = strlen(path);
+    while (len > 1 && path[len - 1] == '/' && !(len == 6 && strncmp(path, "sdmc:/", 6) == 0))
+        --len;
+    if ((len == 1 && path[0] == '/') || (len == 6 && strncmp(path, "sdmc:/", 6) == 0)) {
+        errno = EINVAL;
+        return false;
+    }
+    if (len >= TREE_PATH_SIZE) {
+        errno = ENAMETOOLONG;
+        return false;
+    }
+    char *buf = malloc(TREE_PATH_SIZE);
+    if (!buf) {
+        errno = ENOMEM;
+        return false;
+    }
+    memcpy(buf, path, len);
+    buf[len] = '\0';
+    bool ok = remove_tree_rec(buf, len, 0);
+    int saved = errno;
+    free(buf);
+    errno = saved;
+    return ok;
+}
+
 static bool walk_rec(char *src, char *dst, unsigned char *buffer, size_t capacity, unsigned depth)
 {
     if (depth > TREE_MAX_DEPTH) {
@@ -58,7 +235,7 @@ static bool walk_rec(char *src, char *dst, unsigned char *buffer, size_t capacit
     DIR *dir = opendir(src);
     if (!dir) return false;
     size_t src_len = strlen(src);
-    size_t dst_len = dst ? strlen(dst) : 0;
+    size_t dst_len = strlen(dst);
     bool ok = true;
     for (;;) {
         errno = 0;
@@ -71,9 +248,7 @@ static bool walk_rec(char *src, char *dst, unsigned char *buffer, size_t capacit
             continue;
         struct stat st;
         bool done = append_child(src, src_len, entry->d_name) && !lstat(src, &st);
-        if (done && !dst) {
-            done = S_ISDIR(st.st_mode) ? walk_rec(src, NULL, NULL, 0, depth + 1) && !rmdir(src) : !unlink(src);
-        } else if (done && append_child(dst, dst_len, entry->d_name)) {
+        if (done && append_child(dst, dst_len, entry->d_name)) {
             if (S_ISDIR(st.st_mode)) {
                 if (depth >= TREE_MAX_DEPTH) {
                     errno = ELOOP;
@@ -92,8 +267,7 @@ static bool walk_rec(char *src, char *dst, unsigned char *buffer, size_t capacit
         }
         int saved_err = errno;
         src[src_len] = '\0';
-        if (dst)
-            dst[dst_len] = '\0';
+        dst[dst_len] = '\0';
         errno = saved_err;
         if (!done) {
             ok = false;
@@ -109,22 +283,21 @@ static bool walk_rec(char *src, char *dst, unsigned char *buffer, size_t capacit
 static bool walk(const char *src, const char *dst, unsigned char *buffer, size_t capacity)
 {
     size_t src_len = strlen(src);
-    size_t dst_len = dst ? strlen(dst) : 0;
-    if (src_len >= TREE_PATH_SIZE || (dst && dst_len >= TREE_PATH_SIZE)) {
+    size_t dst_len = strlen(dst);
+    if (src_len >= TREE_PATH_SIZE || dst_len >= TREE_PATH_SIZE) {
         errno = ENAMETOOLONG;
         return false;
     }
     char *src_buf = malloc(TREE_PATH_SIZE);
-    char *dst_buf = dst ? malloc(TREE_PATH_SIZE) : NULL;
-    if (!src_buf || (dst && !dst_buf)) {
+    char *dst_buf = malloc(TREE_PATH_SIZE);
+    if (!src_buf || !dst_buf) {
         free(src_buf);
         free(dst_buf);
         errno = ENOMEM;
         return false;
     }
     memcpy(src_buf, src, src_len + 1);
-    if (dst)
-        memcpy(dst_buf, dst, dst_len + 1);
+    memcpy(dst_buf, dst, dst_len + 1);
     bool ok = walk_rec(src_buf, dst_buf, buffer, capacity, 0);
     int saved = errno;
     free(src_buf);
@@ -169,8 +342,7 @@ static int copy_directory(const char *source, const char *destination)
     int saved = errno;
     free(buffer);
     if (!ok) {
-        if (walk(destination, NULL, NULL, 0))
-            rmdir(destination);
+        hub_remove_tree(destination);
         errno = saved ? saved : EIO;
         return -1;
     }
@@ -187,8 +359,7 @@ int hub_rename_dir(const char *source, const char *destination)
     if (check_directory_destination(source, destination)) return -1;
     if (!rename(source, destination)) return 0;
     if (copy_directory(source, destination)) return -1;
-    if (walk(source, NULL, NULL, 0))
-        rmdir(source);
+    hub_remove_tree(source);
     return 0;
 }
 
@@ -212,7 +383,7 @@ static bool remove_save_tree(const char *path)
         errno = ENOTDIR;
         return false;
     }
-    return walk(path, NULL, NULL, 0) && !rmdir(path);
+    return hub_remove_tree(path);
 }
 
 static bool finish_save_publish(const char *journal)

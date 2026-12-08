@@ -610,3 +610,388 @@ int main(int argc, char **argv)
         self.assertEqual(self.run_import(hdi_b), "local:system3:LogicalGameB")
         self.assertEqual((self.library / "system3/games/LogicalGameA/ACG.DAT").read_bytes(), acg_b)
         self.assertEqual((self.library / "system3/games/LogicalGameB/ACG.DAT").read_bytes(), acg_n)
+
+    def test_recovery_and_reimport_clean_stale_local_import_dir_with_readonly_nested_files(self):
+        keep_dir = self.library / "xsystem4/games/KeepMe"
+        keep_dir.mkdir(parents=True)
+        keep_file = keep_dir / "data.bin"
+        keep_file.write_bytes(b"keep-intact")
+        keep_file.chmod(0o644)
+
+        def populate_stale_work():
+            work = self.library / ".local-import-v1"
+            deep = work / "source/deep"
+            many = work / "source/many"
+            sub = deep / "sub"
+            sub.mkdir(parents=True)
+            many.mkdir(parents=True)
+            ro_file = deep / "readonly.bin"
+            ro_file.write_bytes(b"readonly-payload")
+            ro_file.chmod(0o444)
+            (sub / "leaf.bin").write_bytes(b"nested")
+            (deep / "link").symlink_to(keep_file)
+            for i in range(80):
+                (many / f"file_{i:03d}.bin").write_bytes(b"x")
+            deep.chmod(0o555)
+            return work, deep
+
+        # 1. Startup recovery removes stale .local-import-v1 (read-only + >64 files + symlink)
+        work, deep = populate_stale_work()
+        try:
+            subprocess.run([self.runner, self.library, "--recover"], check=True)
+        finally:
+            if deep.exists():
+                deep.chmod(0o755)
+        self.assertFalse(work.exists())
+        self.assertEqual(keep_file.read_bytes(), b"keep-intact")
+        self.assertEqual(stat.S_IMODE(keep_file.stat().st_mode), 0o644)
+
+        # 2. Direct re-import cleans stale .local-import-v1 without prior recovery
+        work, deep = populate_stale_work()
+        good_zip = self.sd / "FreshGame.zip"
+        with zipfile.ZipFile(good_zip, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("FreshGame/System40.ini", 'CodeName = "Fresh.ain"\n')
+            archive.writestr("FreshGame/Fresh.ain", b"fresh-code")
+        try:
+            self.assertEqual(self.run_import(good_zip), "local:xsystem4:FreshGame")
+        finally:
+            if deep.exists():
+                deep.chmod(0o755)
+        self.assertFalse(work.exists())
+        self.assertEqual((self.library / "xsystem4/games/FreshGame/Fresh.ain").read_bytes(), b"fresh-code")
+        self.assertEqual(keep_file.read_bytes(), b"keep-intact")
+        self.assertEqual(stat.S_IMODE(keep_file.stat().st_mode), 0o644)
+
+        # 3. Importing into a non-existent root directory creates root and succeeds
+        fresh_root = self.sd / "new-library"
+        run = subprocess.run([self.runner, fresh_root, good_zip], text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(run.stdout.strip(), "local:xsystem4:FreshGame")
+        self.assertFalse((fresh_root / ".local-import-v1").exists())
+
+        # 4. Verify close-before-delete invariant (no unlink/rmdir while any DIR* is open)
+        hub = Path(__file__).resolve().parents[3] / "cmake/switch/hub"
+        checker = Path(self.tmp.name) / "check_close_before_delete"
+        subprocess.run(
+            ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-I", str(hub),
+             str(hub / "model.c"), str(hub / "fs_util.c"), str(hub / "install_transaction.c"),
+             "-x", "c", "-", "-Wl,--wrap=opendir,--wrap=closedir,--wrap=unlink,--wrap=rmdir",
+             "-o", str(checker)],
+            input=r"""
+#include "fs_util.h"
+#include "install_transaction.h"
+#include <assert.h>
+#include <dirent.h>
+#include <unistd.h>
+
+static int open_dirs = 0;
+
+DIR *__real_opendir(const char *);
+int __real_closedir(DIR *);
+int __real_unlink(const char *);
+int __real_rmdir(const char *);
+
+DIR *__wrap_opendir(const char *path)
+{
+    DIR *d = __real_opendir(path);
+    if (d) ++open_dirs;
+    return d;
+}
+
+int __wrap_closedir(DIR *d)
+{
+    if (d) --open_dirs;
+    return __real_closedir(d);
+}
+
+int __wrap_unlink(const char *path)
+{
+    assert(open_dirs == 0);
+    return __real_unlink(path);
+}
+
+int __wrap_rmdir(const char *path)
+{
+    assert(open_dirs == 0);
+    return __real_rmdir(path);
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 2);
+    assert(hub_install_recover(argv[1]));
+    assert(open_dirs == 0);
+    return 0;
+}
+""", text=True, check=True,
+        )
+        work, deep = populate_stale_work()
+        orphan_copy = self.library / "xsystem4/.hub-copy-99"
+        orphan_copy.mkdir(parents=True)
+        (orphan_copy / "part.bin").write_bytes(b"orphan")
+        try:
+            subprocess.run([checker, self.library], check=True)
+        finally:
+            if deep.exists():
+                deep.chmod(0o755)
+        self.assertFalse(work.exists())
+        self.assertFalse(orphan_copy.exists())
+
+    def test_zip64_sentinels_and_repacked_local_flags(self):
+        import struct
+        import zlib
+
+        def build_custom_zip(entries, *, eocd_sentinels=False, locator_total_disks=1,
+                             zip64_disk=0, zip64_cd_disk=0):
+            local_parts = []
+            cd_parts = []
+            offset = 0
+            for spec in entries:
+                name = spec["name"]
+                data = spec["data"]
+                method = spec.get("method", 0)
+                cd_flags = spec.get("cd_flags", 0)
+                local_flags = spec.get("local_flags", cd_flags)
+                local_name = spec.get("local_name", name)
+                crc = spec.get("crc", zlib.crc32(data) & 0xFFFFFFFF)
+                if method == 8:
+                    co = zlib.compressobj(level=6, wbits=-15)
+                    payload = co.compress(data) + co.flush()
+                else:
+                    payload = data
+                raw_size = len(data)
+                raw_packed = len(payload)
+                cd_size = spec.get("cd_size", raw_size)
+                cd_packed = spec.get("cd_packed", raw_packed)
+                cd_offset = spec.get("cd_offset", offset)
+                cd_disk = spec.get("cd_disk", 0)
+                extra_prefix = spec.get("extra_prefix", b"")
+                zip64_mode = spec.get("zip64_mode", None)
+                external_attr = spec.get("external_attr", 0)
+                create_system = spec.get("create_system", 0)
+
+                z64_payload = b""
+                if zip64_mode == "strict":
+                    if cd_size == 0xFFFFFFFF:
+                        z64_payload += struct.pack("<Q", raw_size)
+                    if cd_packed == 0xFFFFFFFF:
+                        z64_payload += struct.pack("<Q", raw_packed)
+                    if cd_offset == 0xFFFFFFFF:
+                        z64_payload += struct.pack("<Q", offset)
+                    if cd_disk == 0xFFFF:
+                        z64_payload += struct.pack("<I", spec.get("z64_disk", 0))
+                elif zip64_mode == "full24":
+                    z64_payload = struct.pack(
+                        "<QQQ",
+                        spec.get("z64_size", raw_size),
+                        spec.get("z64_packed", raw_packed),
+                        spec.get("z64_offset", offset),
+                    )
+                elif zip64_mode == "full28":
+                    z64_payload = struct.pack(
+                        "<QQQI",
+                        spec.get("z64_size", raw_size),
+                        spec.get("z64_packed", raw_packed),
+                        spec.get("z64_offset", offset),
+                        spec.get("z64_disk", 0),
+                    )
+
+                cd_extra = extra_prefix
+                if z64_payload:
+                    cd_extra += struct.pack("<HH", 0x0001, len(z64_payload)) + z64_payload
+
+                lh = struct.pack(
+                    "<IHHHHHIIIHH",
+                    0x04034B50, 45, local_flags, method, 0, 0,
+                    0 if (local_flags & 0x0008) else crc,
+                    0 if (local_flags & 0x0008) else raw_packed,
+                    0 if (local_flags & 0x0008) else raw_size,
+                    len(local_name), 0,
+                )
+                local_parts.append(lh + local_name + payload)
+                ch = struct.pack(
+                    "<IHHHHHHIIIHHHHHII",
+                    0x02014B50, (create_system << 8) | 45, 45, cd_flags, method, 0, 0,
+                    crc, cd_packed, cd_size, len(name), len(cd_extra), 0,
+                    cd_disk, 0, external_attr, cd_offset,
+                )
+                cd_parts.append(ch + name + cd_extra)
+                offset += len(lh) + len(local_name) + len(payload)
+
+            cd = b"".join(cd_parts)
+            cd_offset = offset
+            tail = b""
+            if eocd_sentinels:
+                z64_eocd_offset = cd_offset + len(cd)
+                z64_eocd = struct.pack(
+                    "<IQHHIIQQQQ",
+                    0x06064B50, 44, 45, 45,
+                    zip64_disk, zip64_cd_disk,
+                    len(entries), len(entries),
+                    len(cd), cd_offset,
+                )
+                z64_loc = struct.pack(
+                    "<IIQI",
+                    0x07064B50, 0, z64_eocd_offset, locator_total_disks,
+                )
+                eocd = struct.pack(
+                    "<IHHHHIIH",
+                    0x06054B50, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF,
+                    0xFFFFFFFF, 0xFFFFFFFF, 0,
+                )
+                tail = z64_eocd + z64_loc + eocd
+            else:
+                tail = struct.pack(
+                    "<IHHHHIIH",
+                    0x06054B50, 0, 0, len(entries), len(entries),
+                    len(cd), cd_offset, 0,
+                )
+            return b"".join(local_parts) + cd + tail
+
+        # 1. ZIP64 EOCD sentinels (0xFFFF disk/entries) + total_disks=0 + CD disk_start=0xFFFF
+        #    with an earlier 0x5455 extra field before 0x0001
+        extra_ts = struct.pack("<HHBI", 0x5455, 5, 1, 1700000000)
+        z1 = self.sd / "zip64_sentinels.zip"
+        z1.write_bytes(build_custom_zip(
+            [
+                {
+                    "name": b"Zip64Game/System40.ini",
+                    "data": b'CodeName = "Dohna.ain"\n',
+                    "method": 8,
+                    "cd_offset": 0xFFFFFFFF,
+                    "cd_disk": 0xFFFF,
+                    "extra_prefix": extra_ts,
+                    "zip64_mode": "strict",
+                    "z64_disk": 0,
+                },
+                {
+                    "name": b"Zip64Game/Dohna.ain",
+                    "data": b"dohna-script-data" * 64,
+                    "method": 8,
+                    "cd_size": 0xFFFFFFFF,
+                    "cd_packed": 0xFFFFFFFF,
+                    "cd_offset": 0xFFFFFFFF,
+                    "cd_disk": 0xFFFF,
+                    "zip64_mode": "strict",
+                    "z64_disk": 0,
+                },
+            ],
+            eocd_sentinels=True,
+            locator_total_disks=0,
+        ))
+        self.assertEqual(self.run_import(z1), "local:xsystem4:Zip64Game")
+        self.assertEqual(
+            (self.library / "xsystem4/games/Zip64Game/Dohna.ain").read_bytes(),
+            b"dohna-script-data" * 64,
+        )
+
+        # 2. Non-strict 24-byte and 28-byte 0x0001 extra fields when only offset (and disk_start) use sentinels
+        z2 = self.sd / "zip64_nonstrict.zip"
+        z2.write_bytes(build_custom_zip(
+            [
+                {
+                    "name": b"NonStrict24/System40.ini",
+                    "data": b'CodeName = "Patch.ain"\n',
+                    "method": 0,
+                    "cd_offset": 0xFFFFFFFF,
+                    "zip64_mode": "full24",
+                },
+                {
+                    "name": b"NonStrict24/Patch.ain",
+                    "data": b"patched-payload-28",
+                    "method": 8,
+                    "cd_offset": 0xFFFFFFFF,
+                    "cd_disk": 0xFFFF,
+                    "zip64_mode": "full28",
+                    "z64_disk": 0,
+                },
+            ],
+            eocd_sentinels=True,
+            locator_total_disks=1,
+        ))
+        self.assertEqual(self.run_import(z2), "local:xsystem4:NonStrict24")
+        self.assertEqual(
+            (self.library / "xsystem4/games/NonStrict24/Patch.ain").read_bytes(),
+            b"patched-payload-28",
+        )
+
+        # 3. Repacked ZIP where Local Header flags differ from Central Directory in bits 1-3 (0x0006/0x0008)
+        #    and UTF-8 flag bit 11 (0x0800) with same decoded name
+        z3 = self.sd / "repacked_flags.zip"
+        z3.write_bytes(build_custom_zip(
+            [
+                {
+                    "name": "补丁版/System40.ini".encode("utf-8"),
+                    "local_name": "补丁版/System40.ini".encode("gbk"),
+                    "data": b'CodeName = "Game.ain"\n',
+                    "method": 8,
+                    "cd_flags": 0x0800,
+                    "local_flags": 0x0002,
+                },
+                {
+                    "name": "补丁版/Game.ain".encode("utf-8"),
+                    "data": b"repacked-deflate-body" * 10,
+                    "method": 8,
+                    "cd_flags": 0x0800,
+                    "local_flags": 0x080E,
+                },
+            ],
+        ))
+        self.assertEqual(self.run_import(z3), "local:xsystem4:补丁版")
+        self.assertEqual(
+            (self.library / "xsystem4/games/补丁版/Game.ain").read_bytes(),
+            b"repacked-deflate-body" * 10,
+        )
+
+        # 4. Security regressions: malformed, spoofed, multi-disk, encrypted, symlink, CRC-bad must STILL fail
+        reject_cases = [
+            # Spoofed non-strict 24-byte ZIP64 size mismatch
+            build_custom_zip([
+                {"name": b"Bad1/System40.ini", "data": b"INI"},
+                {"name": b"Bad1/Game.ain", "data": b"code", "cd_offset": 0xFFFFFFFF,
+                 "zip64_mode": "full24", "z64_size": 999},
+            ]),
+            # Multi-disk ZIP64 disk_start == 1
+            build_custom_zip([
+                {"name": b"Bad2/System40.ini", "data": b"INI"},
+                {"name": b"Bad2/Game.ain", "data": b"code", "cd_disk": 0xFFFF,
+                 "zip64_mode": "strict", "z64_disk": 1},
+            ]),
+            # Multi-disk ZIP64 EOCD locator total_disks == 2
+            build_custom_zip([
+                {"name": b"Bad3/System40.ini", "data": b"INI"},
+                {"name": b"Bad3/Game.ain", "data": b"code"},
+            ], eocd_sentinels=True, locator_total_disks=2),
+            # Encrypted only in Local Header
+            build_custom_zip([
+                {"name": b"Bad4/System40.ini", "data": b"INI"},
+                {"name": b"Bad4/Game.ain", "data": b"code", "cd_flags": 0, "local_flags": 0x0001},
+            ]),
+            # Encrypted in Central Directory
+            build_custom_zip([
+                {"name": b"Bad5/System40.ini", "data": b"INI"},
+                {"name": b"Bad5/Game.ain", "data": b"code", "cd_flags": 0x0001, "local_flags": 0x0001},
+            ]),
+            # Unsupported mismatched flag bit (0x0020)
+            build_custom_zip([
+                {"name": b"Bad6/System40.ini", "data": b"INI"},
+                {"name": b"Bad6/Game.ain", "data": b"code", "cd_flags": 0, "local_flags": 0x0020},
+            ]),
+            # Symlink entry
+            build_custom_zip([
+                {"name": b"Bad7/System40.ini", "data": b"INI"},
+                {"name": b"Bad7/Game.ain", "data": b"code"},
+                {"name": b"Bad7/link", "data": b"/etc/passwd", "create_system": 3,
+                 "external_attr": (stat.S_IFLNK | 0o777) << 16},
+            ]),
+            # Corrupted CRC-32
+            build_custom_zip([
+                {"name": b"Bad8/System40.ini", "data": b"INI"},
+                {"name": b"Bad8/Game.ain", "data": b"code", "crc": 0xDEADBEEF},
+            ]),
+        ]
+        for idx, blob in enumerate(reject_cases):
+            bad_zip = self.sd / f"reject_{idx}.zip"
+            bad_zip.write_bytes(blob)
+            self.run_import(bad_zip, result=1)
+            self.assertFalse((self.library / f"xsystem4/games/Bad{idx + 1}").exists())

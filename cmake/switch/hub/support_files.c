@@ -2,10 +2,17 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
+
+#ifdef __SWITCH__
+#include <switch.h>
+#endif
+
+enum { SUPPORT_REMOVE_BATCH = 64, SUPPORT_MAX_DEPTH = 64 };
 
 static bool make_path(char out[HUB_PATH_SIZE], const char *dir, const char *name)
 {
@@ -13,17 +20,15 @@ static bool make_path(char out[HUB_PATH_SIZE], const char *dir, const char *name
     return n >= 0 && n < HUB_PATH_SIZE;
 }
 
-static bool walk(const char *path, uint64_t *bytes, bool clear, unsigned depth)
+static bool walk_size(const char *path, uint64_t *bytes, unsigned depth)
 {
     struct stat st;
     if (lstat(path, &st))
         return errno == ENOENT;
-    if (clear && depth == 0 && !S_ISDIR(st.st_mode))
-        return false;
     if (!S_ISDIR(st.st_mode)) {
         if (bytes && S_ISREG(st.st_mode))
             *bytes += st.st_size;
-        return !clear || depth == 0 || !unlink(path);
+        return true;
     }
     if (depth >= 32)
         return false;
@@ -41,13 +46,135 @@ static bool walk(const char *path, uint64_t *bytes, bool clear, unsigned depth)
         if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
             continue;
         char child[HUB_PATH_SIZE];
-        if (!make_path(child, path, entry->d_name) || !walk(child, bytes, clear, depth + 1))
+        if (!make_path(child, path, entry->d_name) || !walk_size(child, bytes, depth + 1))
             ok = false;
     }
     if (closedir(dir))
         ok = false;
-    if (clear && depth && rmdir(path))
-        ok = false;
+    return ok;
+}
+
+static bool unlink_entry(const char *path, mode_t mode)
+{
+    if (!unlink(path) || errno == ENOENT)
+        return true;
+    if ((errno == EACCES || errno == EPERM) && !S_ISLNK(mode)) {
+        int saved = errno;
+        if (!chmod(path, 0777)) {
+            if (!unlink(path) || errno == ENOENT)
+                return true;
+            saved = errno;
+        }
+        errno = saved;
+    }
+    return false;
+}
+
+static bool clear_tree_rec(char *path, size_t len, unsigned depth)
+{
+    struct stat st;
+    if (lstat(path, &st))
+        return errno == ENOENT;
+    if (depth == 0 && !S_ISDIR(st.st_mode))
+        return false;
+    if (!S_ISDIR(st.st_mode))
+        return unlink_entry(path, st.st_mode);
+    if (depth > SUPPORT_MAX_DEPTH) {
+        errno = ELOOP;
+        return false;
+    }
+#ifdef __SWITCH__
+    if (depth > 0 && strncmp(path, "sdmc:/", 6) == 0 && path[6] != '\0') {
+        if (!R_FAILED(fsdevDeleteDirectoryRecursively(path))) {
+            struct stat after;
+            if (lstat(path, &after) != 0 && errno == ENOENT)
+                return true;
+        }
+    }
+#endif
+    if ((st.st_mode & 0700) != 0700)
+        (void)chmod(path, 0777);
+    for (;;) {
+        DIR *dir = opendir(path);
+        if (!dir)
+            return errno == ENOENT;
+        char **batch = calloc(SUPPORT_REMOVE_BATCH, sizeof(*batch));
+        if (!batch) {
+            closedir(dir);
+            errno = ENOMEM;
+            return false;
+        }
+        size_t count = 0;
+        bool read_ok = true;
+        while (count < SUPPORT_REMOVE_BATCH) {
+            errno = 0;
+            struct dirent *entry = readdir(dir);
+            if (!entry) {
+                if (errno)
+                    read_ok = false;
+                break;
+            }
+            if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+                continue;
+            size_t nlen = strlen(entry->d_name) + 1;
+            batch[count] = malloc(nlen);
+            if (!batch[count]) {
+                errno = ENOMEM;
+                read_ok = false;
+                break;
+            }
+            memcpy(batch[count++], entry->d_name, nlen);
+        }
+        if (closedir(dir))
+            read_ok = false;
+        if (!read_ok) {
+            for (size_t i = 0; i < count; ++i)
+                free(batch[i]);
+            free(batch);
+            return false;
+        }
+        if (count == 0) {
+            free(batch);
+            break;
+        }
+        bool batch_ok = true;
+        for (size_t i = 0; i < count; ++i) {
+            if (batch_ok) {
+                int n = snprintf(path + len, HUB_PATH_SIZE - len, "/%s", batch[i]);
+                if (n < 0 || (size_t)n >= HUB_PATH_SIZE - len ||
+                    !clear_tree_rec(path, len + (size_t)n, depth + 1))
+                    batch_ok = false;
+                path[len] = '\0';
+            }
+            free(batch[i]);
+        }
+        free(batch);
+        if (!batch_ok)
+            return false;
+    }
+    if (depth > 0) {
+        if (!rmdir(path) || errno == ENOENT)
+            return true;
+        if (errno == EACCES || errno == EPERM) {
+            if (!chmod(path, 0777) && (!rmdir(path) || errno == ENOENT))
+                return true;
+        }
+        return false;
+    }
+    return true;
+}
+
+static bool clear_tree(const char *path)
+{
+    size_t len = strlen(path);
+    if (!len || len >= HUB_PATH_SIZE)
+        return false;
+    char *buf = malloc(HUB_PATH_SIZE);
+    if (!buf)
+        return false;
+    memcpy(buf, path, len + 1);
+    bool ok = clear_tree_rec(buf, len, 0);
+    free(buf);
     return ok;
 }
 
@@ -68,13 +195,13 @@ HubStorage hub_support_storage(const char *root)
             continue;
         }
         if (!S_ISDIR(st.st_mode) ||
-            !make_path(path, engine, "games") || !walk(path, &result.games, false, 0))
+            !make_path(path, engine, "games") || !walk_size(path, &result.games, 0))
             result.sizes_ok = false;
         if (!S_ISDIR(st.st_mode) ||
-            !make_path(path, engine, "saves") || !walk(path, &result.saves, false, 0))
+            !make_path(path, engine, "saves") || !walk_size(path, &result.saves, 0))
             result.sizes_ok = false;
     }
-    if (!make_path(path, root, HUB_SUPPORT_CACHE) || !walk(path, &result.cache, false, 0))
+    if (!make_path(path, root, HUB_SUPPORT_CACHE) || !walk_size(path, &result.cache, 0))
         result.sizes_ok = false;
     struct statvfs volume;
     if (!statvfs(root, &volume)) {
@@ -89,7 +216,7 @@ HubStorage hub_support_storage(const char *root)
 bool hub_support_clear_cache(const char *root)
 {
     char path[HUB_PATH_SIZE];
-    return make_path(path, root, HUB_SUPPORT_CACHE) && walk(path, NULL, true, 0);
+    return make_path(path, root, HUB_SUPPORT_CACHE) && clear_tree(path);
 }
 
 static bool publish_file(const char *root, const char *name, const char *text)

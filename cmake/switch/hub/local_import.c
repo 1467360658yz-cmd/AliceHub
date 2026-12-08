@@ -363,36 +363,6 @@ static bool copy_tree(const char *from, const char *to, unsigned depth, const Im
     return ok;
 }
 
-static bool remove_tree(char path[HUB_PATH_SIZE])
-{
-    struct stat st;
-    if (lstat(path, &st)) return errno == ENOENT;
-    if (!S_ISDIR(st.st_mode)) return !unlink(path);
-    DIR *d = opendir(path);
-    if (!d) return false;
-    size_t prefix = strlen(path);
-    bool ok = true;
-    for (;;) {
-        errno = 0;
-        struct dirent *e = readdir(d);
-        if (!e) {
-            ok = !errno && ok;
-            break;
-        }
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        if (strlen(e->d_name) + prefix + 1 < HUB_PATH_SIZE) {
-            path[prefix] = '/';
-            strcpy(path + prefix + 1, e->d_name);
-            ok = remove_tree(path) && ok;
-            path[prefix] = 0;
-        } else {
-            ok = false;
-        }
-    }
-    closedir(d);
-    return ok && !rmdir(path);
-}
-
 static bool unpack(const char *source, const char *dest, const ImportCallbacks *cb)
 {
     if (import_suffix(source, ".zip")) return import_zip(source, dest, cb);
@@ -757,7 +727,8 @@ bool hub_local_import(const char *root, const char *source, const ImportCallback
             }
         }
     }
-    if (!import_path(work, root, ".local-import-v1") || !remove_tree(work) || mkdir(work, 0777)) {
+    if (!import_mkdir(root) || !import_path(work, root, ".local-import-v1") ||
+        !hub_remove_tree(work) || mkdir(work, 0777)) {
         strcpy(error, why);
         return false;
     }
@@ -766,8 +737,14 @@ bool hub_local_import(const char *root, const char *source, const ImportCallback
     const char *search = folder ? source : stage;
     if (!folder && !direct_set) {
         why = "Could not extract archive. It may be invalid, unsupported or too large for the SD card.";
-        if (!import_mkdir(stage) || !unpack(source, stage, cb))
+        errno = 0;
+        if (!import_mkdir(stage) || !unpack(source, stage, cb)) {
+            if (errno == EFBIG)
+                why = "Archive contains a file larger than 4 GiB, which cannot be stored on this SD card.";
+            else if (errno == ENOSPC)
+                why = "Not enough free space on SD card to extract this archive.";
             goto done;
+        }
     }
     why = "No playable System 3, 3.5 or 4 game data was found.";
     if (!direct_set && !scan_roots(search, 0, &primary, cb))
@@ -853,7 +830,7 @@ bool hub_local_import(const char *root, const char *source, const ImportCallback
 done:
     if (tx && !hub_install_rollback(tx))
         why = "Could not clean up the install. Restart AliceHub before retrying.";
-    remove_tree(work);
+    hub_remove_tree(work);
     if (!ok) strcpy(error, why);
     return ok;
 }

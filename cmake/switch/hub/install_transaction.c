@@ -101,14 +101,14 @@ static bool dot_entry(const char *name)
 
 static bool tree(const char *path, bool remove)
 {
+    if (remove)
+        return hub_remove_tree(path);
     struct stat st;
     if (!stat_optional(path, &st))
         return false;
     if (!st.st_mode)
-        return remove;
+        return false;
     if (!S_ISDIR(st.st_mode)) {
-        if (remove)
-            return !unlink(path);
         if (S_ISREG(st.st_mode))
             return true;
         errno = EINVAL;
@@ -128,13 +128,13 @@ static bool tree(const char *path, bool remove)
         if (dot_entry(entry->d_name))
             continue;
         char child[HUB_PATH_SIZE];
-        if (!join(child, path, entry->d_name) || !tree(child, remove)) {
+        if (!join(child, path, entry->d_name) || !tree(child, false)) {
             ok = false;
             break;
         }
     }
     closedir(dir);
-    return ok && (!remove || !rmdir(path));
+    return ok;
 }
 
 static bool create_marker(const char *path)
@@ -181,6 +181,66 @@ static bool recover_one(const HubInstallTransaction *tx)
     return tree(tx->work, true) && commit_device();
 }
 
+static bool collect_dir_names(const char *folder, bool copies_only, char ***out_names, size_t *out_count)
+{
+    *out_names = NULL;
+    *out_count = 0;
+    DIR *dir = opendir(folder);
+    if (!dir)
+        return false;
+    char **names = NULL;
+    size_t count = 0, capacity = 0;
+    bool ok = true;
+    for (;;) {
+        errno = 0;
+        const struct dirent *entry = readdir(dir);
+        if (!entry) {
+            ok = !errno;
+            break;
+        }
+        const char *name = entry->d_name;
+        if (dot_entry(name))
+            continue;
+        if (copies_only && (strncmp(name, ".hub-copy-", 10) != 0 || !name[10] ||
+            strspn(name + 10, "0123456789") != strlen(name + 10)))
+            continue;
+        if (count == capacity) {
+            size_t next = capacity ? capacity * 2 : 16;
+            char **grown = realloc(names, next * sizeof(*grown));
+            if (!grown) {
+                errno = ENOMEM;
+                ok = false;
+                break;
+            }
+            names = grown;
+            capacity = next;
+        }
+        size_t len = strlen(name) + 1;
+        names[count] = malloc(len);
+        if (!names[count]) {
+            errno = ENOMEM;
+            ok = false;
+            break;
+        }
+        memcpy(names[count++], name, len);
+    }
+    int saved = errno;
+    if (closedir(dir) && ok) {
+        saved = errno;
+        ok = false;
+    }
+    if (!ok) {
+        for (size_t i = 0; i < count; ++i)
+            free(names[i]);
+        free(names);
+        errno = saved;
+        return false;
+    }
+    *out_names = names;
+    *out_count = count;
+    return true;
+}
+
 static bool recover_orphaned_copies(const char *folder)
 {
     bool exists;
@@ -188,26 +248,18 @@ static bool recover_orphaned_copies(const char *folder)
         return false;
     if (!exists)
         return true;
-    DIR *dir = opendir(folder);
-    if (!dir)
+    char **names = NULL;
+    size_t count = 0;
+    if (!collect_dir_names(folder, true, &names, &count))
         return false;
     bool ok = true;
-    for (;;) {
-        errno = 0;
-        const struct dirent *entry = readdir(dir);
-        if (!entry) {
-            ok = !errno && ok;
-            break;
-        }
-        const char *name = entry->d_name;
-        if (strncmp(name, ".hub-copy-", 10) != 0 || !name[10] ||
-            strspn(name + 10, "0123456789") != strlen(name + 10))
-            continue;
+    for (size_t i = 0; i < count; ++i) {
         char child[HUB_PATH_SIZE];
-        if (!join(child, folder, name) || !tree(child, true) || !commit_device())
+        if (!join(child, folder, names[i]) || !hub_remove_tree(child) || !commit_device())
             ok = false;
+        free(names[i]);
     }
-    closedir(dir);
+    free(names);
     return ok;
 }
 
@@ -222,26 +274,20 @@ static bool recover_engine(const char *root, HubEngine engine)
         return false;
     if (!exists)
         return copies_ok;
-    DIR *dir = opendir(installs);
-    if (!dir)
+    char **names = NULL;
+    size_t count = 0;
+    if (!collect_dir_names(installs, false, &names, &count))
         return false;
     bool ok = copies_ok;
-    for (;;) {
-        errno = 0;
-        const struct dirent *entry = readdir(dir);
-        if (!entry) {
-            ok = !errno && ok;
-            break;
-        }
-        if (dot_entry(entry->d_name))
-            continue;
+    for (size_t i = 0; i < count; ++i) {
         HubGame game;
         HubInstallTransaction tx;
-        if (!hub_install_relative_path(entry->d_name) || !hub_game_init(&game, engine, entry->d_name) ||
+        if (!hub_install_relative_path(names[i]) || !hub_game_init(&game, engine, names[i]) ||
             !paths(&tx, root, &game) || !recover_one(&tx))
             ok = false;
+        free(names[i]);
     }
-    closedir(dir);
+    free(names);
     return ok;
 }
 
@@ -255,6 +301,18 @@ bool hub_install_recover(const char *root)
     for (HubEngine engine = 0; engine < HUB_ENGINE_COUNT; ++engine)
         if (!recover_engine(root, engine))
             ok = false;
+    char local_work[HUB_PATH_SIZE];
+    if (!join(local_work, root, ".local-import-v1")) {
+        ok = false;
+    } else {
+        struct stat st;
+        if (!lstat(local_work, &st)) {
+            if (!hub_remove_tree(local_work) || !commit_device())
+                ok = false;
+        } else if (errno != ENOENT) {
+            ok = false;
+        }
+    }
     atomic_flag_clear(&lock);
     return ok;
 }

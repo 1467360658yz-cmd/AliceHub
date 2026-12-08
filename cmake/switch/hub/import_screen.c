@@ -156,6 +156,8 @@ static void on_lifecycle(bool exiting, void *unused)
 static void start(HubApp *app, const char *path)
 {
     strcpy(screen.source, path);
+    screen.error[0] = '\0';
+    screen.ok = false;
     atomic_store(&screen.cancel, false);
     atomic_store(&screen.done, false);
     hub_exit_lock();

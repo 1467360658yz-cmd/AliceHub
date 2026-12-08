@@ -1,5 +1,6 @@
 #include "local_import.h"
 
+#include <errno.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -311,27 +312,34 @@ static bool central_directory(FILE *f, uint64_t size, uint64_t *start, uint64_t 
         const unsigned char *p = tail + i;
         if (import_le32(p) != 0x06054b50 || i + 22 + import_le16(p + 20) != n)
             continue;
+        uint16_t disk_num = import_le16(p + 4);
+        uint16_t cd_disk = import_le16(p + 6);
+        uint16_t disk_entries = import_le16(p + 8);
         uint64_t limit = size - n + i, length = import_le32(p + 12);
         *start = import_le32(p + 16);
         *count = import_le16(p + 10);
-        if (import_le16(p + 4) || import_le16(p + 6) || import_le16(p + 8) != *count)
-            break;
-        if (*count == UINT16_MAX || *start == UINT32_MAX || length == UINT32_MAX) {
+        bool need_zip64 = *count == UINT16_MAX || *start == UINT32_MAX || length == UINT32_MAX ||
+                          disk_num == UINT16_MAX || cd_disk == UINT16_MAX || disk_entries == UINT16_MAX;
+        if (need_zip64) {
             unsigned char locator[20], zip64[56];
             if (limit < sizeof(locator) || !at(f, limit - sizeof(locator), locator, sizeof(locator)) ||
-                import_le32(locator) != 0x07064b50 || import_le32(locator + 4) ||
-                import_le32(locator + 16) != 1)
+                import_le32(locator) != 0x07064b50 || import_le32(locator + 4) != 0)
+                break;
+            uint32_t total_disks = import_le32(locator + 16);
+            if (total_disks != 1 && total_disks != 0)
                 break;
             uint64_t record = le64(locator + 8);
             if (record > limit - sizeof(locator) || limit - sizeof(locator) - record < sizeof(zip64) ||
                 !at(f, record, zip64, sizeof(zip64)) || import_le32(zip64) != 0x06064b50 ||
-                import_le32(zip64 + 16) || import_le32(zip64 + 20) ||
+                import_le32(zip64 + 16) != 0 || import_le32(zip64 + 20) != 0 ||
                 le64(zip64 + 24) != le64(zip64 + 32))
                 break;
             limit = record;
             *count = le64(zip64 + 32);
             length = le64(zip64 + 40);
             *start = le64(zip64 + 48);
+        } else if (disk_num != 0 || cd_disk != 0 || disk_entries != *count) {
+            break;
         }
         if (*start > limit || length > limit - *start || *count > length / 46)
             break;
@@ -344,29 +352,77 @@ done:
     return ok;
 }
 
-static bool zip64_entry(FILE *f, size_t length, uint64_t *size, uint64_t *packed, uint64_t *offset)
+static bool zip64_entry(FILE *f, size_t length, uint64_t *size, uint64_t *packed,
+                        uint64_t *offset, uint32_t *disk_start)
 {
-    if (*size != UINT32_MAX && *packed != UINT32_MAX && *offset != UINT32_MAX)
+    bool need_size = *size == UINT32_MAX;
+    bool need_packed = *packed == UINT32_MAX;
+    bool need_offset = *offset == UINT32_MAX;
+    bool need_disk = *disk_start == UINT16_MAX;
+    if (!need_size && !need_packed && !need_offset && !need_disk)
         return true;
-    unsigned char field[4], value[8];
+    size_t expected = (need_size ? 8 : 0) + (need_packed ? 8 : 0) +
+                      (need_offset ? 8 : 0) + (need_disk ? 4 : 0);
+    unsigned char field[4], buf[28];
     while (length >= 4 && fread(field, 1, 4, f) == 4) {
         length -= 4;
         size_t n = import_le16(field + 2);
         if (n > length)
             return false;
         if (import_le16(field) == 1) {
-            uint64_t *values[] = {size, packed, offset};
-            for (size_t i = 0; i < 3; ++i) {
-                if (*values[i] == UINT32_MAX) {
-                    if (n < 8 || fread(value, 1, 8, f) != 8)
-                        return false;
-                    *values[i] = le64(value);
-                    n -= 8;
+            if (n == expected) {
+                if (fread(buf, 1, n, f) != n)
+                    return false;
+                size_t pos = 0;
+                if (need_size) {
+                    *size = le64(buf + pos);
+                    pos += 8;
                 }
+                if (need_packed) {
+                    *packed = le64(buf + pos);
+                    pos += 8;
+                }
+                if (need_offset) {
+                    *offset = le64(buf + pos);
+                    pos += 8;
+                }
+                if (need_disk)
+                    *disk_start = import_le32(buf + pos);
+                return true;
             }
-            return true;
+            if ((n == 24 && !need_disk) || n == 28) {
+                if (fread(buf, 1, n, f) != n)
+                    return false;
+                uint64_t full_size = le64(buf);
+                uint64_t full_packed = le64(buf + 8);
+                uint64_t full_offset = le64(buf + 16);
+                uint32_t full_disk = n == 28 ? import_le32(buf + 24) : *disk_start;
+                if ((!need_size && full_size != *size) ||
+                    (!need_packed && full_packed != *packed) ||
+                    (!need_offset && full_offset != *offset) ||
+                    (n == 28 && !need_disk && full_disk != *disk_start))
+                    return false;
+                if (need_size) *size = full_size;
+                if (need_packed) *packed = full_packed;
+                if (need_offset) *offset = full_offset;
+                if (need_disk) *disk_start = full_disk;
+                return true;
+            }
+            if (n == 16 && !need_offset && !need_disk) {
+                if (fread(buf, 1, n, f) != n)
+                    return false;
+                uint64_t full_size = le64(buf);
+                uint64_t full_packed = le64(buf + 8);
+                if ((!need_size && full_size != *size) ||
+                    (!need_packed && full_packed != *packed))
+                    return false;
+                if (need_size) *size = full_size;
+                if (need_packed) *packed = full_packed;
+                return true;
+            }
+            return false;
         }
-        if (fseek(f, (long)n, SEEK_CUR))
+        if (fseeko(f, (off_t)n, SEEK_CUR))
             return false;
         length -= n;
     }
@@ -445,6 +501,7 @@ static bool extract(FILE *f, const char *path, uint64_t packed, uint64_t size,
         if (unlink(path) != 0)
             return false;
     }
+    errno = 0;
     FILE *out = fopen(path, "wbx");
     if (!out)
         return false;
@@ -455,6 +512,7 @@ static bool extract(FILE *f, const char *path, uint64_t packed, uint64_t size,
     bool ready = method == 8 && inflateInit2(&stream, -MAX_WBITS) == Z_OK;
     bool ok = false;
     int status = Z_OK;
+    int fail_errno = 0;
     if (method == 8 && !ready)
         goto done;
     while (packed || stream.avail_in || (method == 8 && status != Z_STREAM_END)) {
@@ -482,8 +540,14 @@ static bool extract(FILE *f, const char *path, uint64_t packed, uint64_t size,
             stream.avail_in = 0;
             bytes = buffer;
         }
-        if (n > size - written || fwrite(bytes, 1, n, out) != n ||
-            !import_update(cb, path, offset, total))
+        if (n > size - written)
+            goto done;
+        errno = 0;
+        if (fwrite(bytes, 1, n, out) != n) {
+            fail_errno = errno ? errno : EIO;
+            goto done;
+        }
+        if (!import_update(cb, path, offset, total))
             goto done;
         written += n;
         actual = crc32(actual, bytes, n);
@@ -493,7 +557,15 @@ static bool extract(FILE *f, const char *path, uint64_t packed, uint64_t size,
     ok = !packed && !stream.avail_in && written == size && actual == crc;
 done:
     if (ready) inflateEnd(&stream);
-    return !fclose(out) && ok;
+    errno = 0;
+    if (fclose(out)) {
+        if (!fail_errno)
+            fail_errno = errno ? errno : EIO;
+        ok = false;
+    }
+    if (!ok)
+        errno = fail_errno;
+    return ok;
 }
 
 bool import_zip(const char *source, const char *dest, const ImportCallbacks *cb)
@@ -504,8 +576,9 @@ bool import_zip(const char *source, const char *dest, const ImportCallbacks *cb)
     unsigned char *buffer = malloc(2 * ZIP_CHUNK);
     uint64_t pos, end, count;
     bool ok = false;
+    int fail_errno = 0;
     if (!buffer || fstat(fileno(f), &st) || st.st_size < 0 ||
-        !central_directory(f, st.st_size, &pos, &end, &count))
+        !central_directory(f, (uint64_t)st.st_size, &pos, &end, &count))
         goto done;
     const uint64_t start = pos;
     for (uint64_t i = 0; i < count; ++i) {
@@ -519,9 +592,12 @@ bool import_zip(const char *source, const char *dest, const ImportCallbacks *cb)
         size_t record = sizeof(h) + n + extra + import_le16(h + 32);
         unsigned flags = import_le16(h + 8), method = import_le16(h + 10);
         uint64_t size = import_le32(h + 24), packed = import_le32(h + 20), offset = import_le32(h + 42);
-        if (!n || n >= sizeof(raw_name) || record > end - pos || import_le16(h + 34) ||
+        uint32_t disk_start = import_le16(h + 34);
+        if (!n || n >= sizeof(raw_name) || record > end - pos ||
+            (disk_start != 0 && disk_start != UINT16_MAX) ||
             fread(raw_name, 1, n, f) != n || memchr(raw_name, 0, n) ||
-            !zip64_entry(f, extra, &size, &packed, &offset) ||
+            !zip64_entry(f, extra, &size, &packed, &offset, &disk_start) ||
+            disk_start != 0 ||
             !decode_zip_name(raw_name, n, (flags & 0x0800) != 0, name))
             goto done;
         pos += record;
@@ -537,21 +613,31 @@ bool import_zip(const char *source, const char *dest, const ImportCallbacks *cb)
         if (directory)
             continue;
         if ((flags & 0x2041) || (method != 0 && method != 8) || (method == 0 && packed != size) ||
-            offset > start || start - offset < sizeof(local) + n ||
-            !at(f, offset, local, sizeof(local)) || import_le32(local) != 0x04034b50 ||
-            import_le16(local + 6) != flags || import_le16(local + 8) != method ||
-            import_le16(local + 26) != n || fread(raw_local_name, 1, n, f) != n ||
-            !decode_zip_name(raw_local_name, n, (flags & 0x0800) != 0, local_name))
+            offset > start || start - offset < sizeof(local) ||
+            !at(f, offset, local, sizeof(local)) || import_le32(local) != 0x04034b50)
             goto done;
-        offset += sizeof(local) + n + import_le16(local + 28);
+        unsigned local_flags = import_le16(local + 6);
+        size_t local_n = import_le16(local + 26);
+        if ((local_flags & 0x2041) || (local_flags & ~0x080eU) != (flags & ~0x080eU) ||
+            import_le16(local + 8) != method || !local_n || local_n >= sizeof(raw_local_name) ||
+            start - offset - sizeof(local) < local_n ||
+            fread(raw_local_name, 1, local_n, f) != local_n || memchr(raw_local_name, 0, local_n) ||
+            !decode_zip_name(raw_local_name, local_n, (local_flags & 0x0800) != 0, local_name))
+            goto done;
+        offset += sizeof(local) + local_n + import_le16(local + 28);
         if (strcmp(name, local_name) || offset > start || packed > start - offset ||
-            !import_seek(f, offset) || !extract(f, path, packed, size, method,
-                import_le32(h + 16), buffer, cb, 0, 0))
+            !import_seek(f, offset))
             goto done;
+        if (!extract(f, path, packed, size, method, import_le32(h + 16), buffer, cb, 0, 0)) {
+            fail_errno = errno;
+            goto done;
+        }
     }
     ok = pos == end;
 done:
     free(buffer);
     fclose(f);
+    if (!ok)
+        errno = fail_errno;
     return ok;
 }
