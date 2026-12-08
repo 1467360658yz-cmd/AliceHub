@@ -60,7 +60,11 @@ target_compile_definitions(AliceHub_save_codec PRIVATE
 target_link_libraries(AliceHub_save_codec PRIVATE ZLIB::ZLIB)
 target_sources(AliceHub PRIVATE save_manager.c save_store.c)
 target_compile_options(AliceHub PRIVATE -ffunction-sections -fdata-sections)
-target_link_options(AliceHub PRIVATE -Wl,--gc-sections)
+if(APPLE)
+  target_link_options(AliceHub PRIVATE -Wl,-dead_strip)
+else()
+  target_link_options(AliceHub PRIVATE -Wl,--gc-sections)
+endif()
 target_link_libraries(AliceHub PRIVATE AliceHub_save_codec)
 set_target_properties(AliceHub AliceHub_save_codec PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
 

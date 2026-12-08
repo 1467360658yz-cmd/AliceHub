@@ -6,3 +6,6 @@
 /project/local.properties
 .gradle
 .idea
+
+# macOS build outputs
+/build-macos*/

@@ -13,6 +13,9 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef ALICEHUB_MACOS
+#include <mach-o/dyld.h>
+#endif
 
 #ifdef ALICEHUB_HUB_APP
 #include "hub.h"
@@ -70,7 +73,18 @@ static void trim_trailing_slashes(char *path)
 static bool get_exe_dir(char out[HUB_PATH_SIZE])
 {
     char exe[HUB_PATH_SIZE];
+#ifdef ALICEHUB_MACOS
+    uint32_t size = sizeof(exe);
+    if (_NSGetExecutablePath(exe, &size) != 0)
+        return false;
+    char resolved[HUB_PATH_SIZE];
+    if (!realpath(exe, resolved))
+        return false;
+    memcpy(exe, resolved, strlen(resolved) + 1);
+    ssize_t len = (ssize_t)strlen(exe);
+#else
     ssize_t len = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+#endif
     if (len <= 0 || (size_t)len >= sizeof(exe))
         return false;
     exe[len] = '\0';
@@ -256,7 +270,13 @@ static void resolve_root_once(void)
             (size_t)snprintf(candidate, sizeof(candidate), "%s/AliceHub", xdg) < sizeof(candidate)) {
             strcpy(resolved_root, candidate);
         } else if (home && home[0] == '/' &&
-                   (size_t)snprintf(candidate, sizeof(candidate), "%s/.local/share/AliceHub", home) < sizeof(candidate)) {
+                   (size_t)snprintf(candidate, sizeof(candidate),
+#ifdef ALICEHUB_MACOS
+                     "%s/Library/Application Support/AliceHub", home
+#else
+                     "%s/.local/share/AliceHub", home
+#endif
+) < sizeof(candidate)) {
             strcpy(resolved_root, candidate);
         } else if (!resolve_private_tmp_root(resolved_root)) {
             root_resolve_failed = true;
@@ -289,6 +309,12 @@ static void resolve_asset_dir_once(void)
             return;
     }
     if (get_exe_dir(exe_dir)) {
+#ifdef ALICEHUB_MACOS
+        if ((size_t)snprintf(candidate, sizeof(candidate), "%s/../Resources", exe_dir) < sizeof(candidate) && is_dir(candidate)) {
+            strcpy(resolved_asset_dir, candidate);
+            return;
+        }
+#endif
         if ((size_t)snprintf(candidate, sizeof(candidate), "%s/../share/alicehub", exe_dir) < sizeof(candidate) &&
             is_dir(candidate)) {
             strcpy(resolved_asset_dir, candidate);
@@ -409,12 +435,20 @@ bool hub_engine_path(char out[HUB_PATH_SIZE], HubEngine engine)
 
 const char *hub_platform_badge(void)
 {
+#ifdef ALICEHUB_MACOS
+    return "MACOS HUB";
+#else
     return "LINUX HUB";
+#endif
 }
 
 const char *hub_platform_name(void)
 {
+#ifdef ALICEHUB_MACOS
+    return "macOS";
+#else
     return "Linux";
+#endif
 }
 
 const char *hub_storage_label(void)
@@ -604,6 +638,22 @@ static const char *effective_message_locale(void)
 
 int hub_system_language(void)
 {
+#ifdef ALICEHUB_MACOS
+    /* Finder-launched apps do not inherit shell locale variables. SDL reads
+     * the ordered AppleLanguages preference through the native macOS API. */
+    SDL_Locale *locales = SDL_GetPreferredLocales();
+    if (locales) {
+        for (SDL_Locale *locale = locales; locale->language; ++locale) {
+            int parsed = parse_locale_token(locale->language, strlen(locale->language));
+            if (parsed >= 0) {
+                SDL_free(locales);
+                return parsed;
+            }
+        }
+        SDL_free(locales);
+        return 0;
+    }
+#endif
     /* GNU gettext disables translations when the effective message locale is strict C/POSIX. */
     if (is_strict_c_locale(effective_message_locale()))
         return 0;
