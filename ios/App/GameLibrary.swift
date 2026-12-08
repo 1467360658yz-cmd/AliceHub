@@ -24,7 +24,7 @@ struct Game: Identifiable, Equatable {
     let hasInstalledCnPatch: Bool
     var id: String {
 #if os(macOS)
-        let parent = url.deletingLastPathComponent()
+        let parent = url.standardizedFileURL.deletingLastPathComponent()
         let grandParent = parent.deletingLastPathComponent().lastPathComponent
         if parent.lastPathComponent == "games" && ["system3", "xsystem35", "xsystem4"].contains(grandParent) {
             return "\(grandParent)/games/\(url.lastPathComponent)"
@@ -1915,13 +1915,14 @@ final class GameLibrary: ObservableObject {
     /// Matches cmake/switch/hub/model.c hub_system4_save_key for legacy xsystem4/games/<name>
     /// installations whose active INI configures a custom SaveFolder (neither SaveData nor SaveDataDSR).
     static func legacySystem4CustomSaveHash(for gameURL: URL, bootEntry: String = "") -> String? {
-        let parent = gameURL.deletingLastPathComponent()
+        let standardized = gameURL.standardizedFileURL
+        let parent = standardized.deletingLastPathComponent()
         guard parent.lastPathComponent == "games",
               parent.deletingLastPathComponent().lastPathComponent == "xsystem4" else { return nil }
-        let target = (try? launchInfo(gameURL, bootEntry: bootEntry))?.target ?? gameURL
+        let target = (try? launchInfo(standardized, bootEntry: bootEntry))?.target ?? standardized
         let iniURL: URL?
-        if target.standardizedFileURL.path == gameURL.standardizedFileURL.path {
-            iniURL = legacyDefaultSystem4Ini(in: gameURL)
+        if target.standardizedFileURL.path == standardized.path {
+            iniURL = legacyDefaultSystem4Ini(in: standardized)
         } else {
             let leaf = target.lastPathComponent
             let isConfig = leaf.caseInsensitiveCompare("AliceStart.CHS") == .orderedSame ||
@@ -1944,9 +1945,10 @@ final class GameLibrary: ObservableObject {
 
     func savesDirectory(for game: Game) -> URL {
 #if os(macOS)
-        let parent = game.url.deletingLastPathComponent()
-        if parent.lastPathComponent == "games" && ["system3", "xsystem35", "xsystem4"].contains(parent.deletingLastPathComponent().lastPathComponent) {
-            let savesRoot = parent.deletingLastPathComponent().appendingPathComponent("saves")
+        let parent = game.url.standardizedFileURL.deletingLastPathComponent()
+        let engineDir = parent.deletingLastPathComponent()
+        if parent.lastPathComponent == "games" && ["system3", "xsystem35", "xsystem4"].contains(engineDir.lastPathComponent) {
+            let savesRoot = engineDir.appendingPathComponent("saves")
             if game.engine == .system4,
                let customHash = Self.legacySystem4CustomSaveHash(for: game.url, bootEntry: bootEntry(for: game)) {
                 return savesRoot

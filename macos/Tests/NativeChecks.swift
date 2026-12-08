@@ -147,8 +147,10 @@ import Foundation
         legacyLib.refresh()
         let evrGame = legacyLib.games.first(where: { $0.url.standardizedFileURL.path == evrDir.standardizedFileURL.path })!
         let expectedEvrSaves = legacyRoot.appendingPathComponent("xsystem4/saves/.launch-entries/EvenicleRance/fd86c01f18c45b45")
-        precondition(MacPaths.saves(game: evrGame, name: legacyLib.saveDirectoryName(for: evrGame), root: legacyRoot).standardizedFileURL.path == expectedEvrSaves.standardizedFileURL.path)
-        precondition(legacyLib.savesDirectory(for: evrGame).standardizedFileURL.path == expectedEvrSaves.standardizedFileURL.path)
+        let actualEvrSaves = MacPaths.saves(game: evrGame, name: legacyLib.saveDirectoryName(for: evrGame), root: legacyRoot)
+        precondition(actualEvrSaves.standardizedFileURL.path == expectedEvrSaves.standardizedFileURL.path, "Expected \(expectedEvrSaves.path), got \(actualEvrSaves.path)")
+        let actualLibEvrSaves = legacyLib.savesDirectory(for: evrGame)
+        precondition(actualLibEvrSaves.standardizedFileURL.path == expectedEvrSaves.standardizedFileURL.path, "Expected \(expectedEvrSaves.path), got \(actualLibEvrSaves.path)")
         precondition(MacPaths.saveSyncName(game: evrGame, name: "EvenicleRance") == "EvenicleRance__fd86c01f18c45b45")
         let haruGame = legacyLib.games.first(where: { $0.url.standardizedFileURL.path == haruDir.standardizedFileURL.path })!
         precondition(MacPaths.saves(game: haruGame, name: "Haruurare", bootEntry: "", root: legacyRoot).lastPathComponent == "fd79ab1f18b9ad3a")
@@ -156,7 +158,7 @@ import Foundation
         precondition(MacPaths.saves(game: haruGame, name: "Haruurare", bootEntry: "CustomMod.ini", root: legacyRoot).lastPathComponent == "e6905dd74663f734")
         let modernR10Game = legacyLib.games.first(where: { $0.url.standardizedFileURL.path == modernR10.standardizedFileURL.path })!
         let legacyR10Game = legacyLib.games.first(where: { $0.url.standardizedFileURL.path == legacyR10.standardizedFileURL.path })!
-        precondition(modernR10Game.id == "Rance10" && legacyR10Game.id == "xsystem4/games/Rance10")
+        precondition(modernR10Game.id == "Rance10" && legacyR10Game.id == "xsystem4/games/Rance10", "IDs: modern=\(modernR10Game.id) legacy=\(legacyR10Game.id)")
         // Unambiguous legacy launch preference migration (bootEntry + textEncoding).
         let legacyBootKey = "hub.system4BootEntry.Haruurare"
         let legacyEncKey = "hub.textEncoding.Haruurare"

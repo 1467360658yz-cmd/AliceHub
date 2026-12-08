@@ -67,9 +67,10 @@ enum MacPaths {
 
     static func saves(game: Game, name: String, bootEntry: String = "", root: URL? = nil) -> URL {
         let baseRoot = root ?? self.root
-        let parent = game.url.deletingLastPathComponent()
-        if parent.lastPathComponent == "games" && legacyEngines.contains(parent.deletingLastPathComponent().lastPathComponent) {
-            let savesRoot = parent.deletingLastPathComponent().appendingPathComponent("saves")
+        let parent = game.url.standardizedFileURL.deletingLastPathComponent()
+        let engineDir = parent.deletingLastPathComponent()
+        if parent.lastPathComponent == "games" && legacyEngines.contains(engineDir.lastPathComponent) {
+            let savesRoot = engineDir.appendingPathComponent("saves")
             if game.engine == .system4,
                let customHash = GameLibrary.legacySystem4CustomSaveHash(for: game.url, bootEntry: bootEntry) {
                 return savesRoot
