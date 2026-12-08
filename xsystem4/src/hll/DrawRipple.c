@@ -15,6 +15,7 @@
  */
 
 #include <stdlib.h>
+#include <string.h>
 
 #include "cJSON.h"
 #include "hll.h"
@@ -41,6 +42,8 @@ struct draw_ripple_plugin {
 	int nr_ripples;
 	struct ripple *ripples;
 	uint32_t timestamp;
+	uint32_t *pixels;
+	size_t pixels_cap;
 };
 
 static struct draw_ripple_plugin *get_draw_ripple_plugin(int surface)
@@ -56,6 +59,7 @@ static struct draw_ripple_plugin *get_draw_ripple_plugin(int surface)
 static void DrawRipple_free(struct draw_plugin *_plugin)
 {
 	struct draw_ripple_plugin *plugin = (struct draw_ripple_plugin *)_plugin;
+	free(plugin->pixels);
 	free(plugin->ripples);
 	free(plugin);
 }
@@ -129,7 +133,16 @@ static void DrawRipple_update(struct sact_sprite *sp)
 	plugin->timestamp = timestamp;
 
 	struct texture *dst = sprite_get_texture(sp);
-	uint32_t *pixels = xcalloc(dst->w * dst->h, 4);
+	if (!dst || dst->w <= 0 || dst->h <= 0)
+		return;
+	size_t needed = (size_t)dst->w * (size_t)dst->h;
+	if (needed > plugin->pixels_cap) {
+		free(plugin->pixels);
+		plugin->pixels = xmalloc(needed * sizeof(uint32_t));
+		plugin->pixels_cap = needed;
+	}
+	uint32_t *pixels = plugin->pixels;
+	memset(pixels, 0, needed * sizeof(uint32_t));
 	for (int i = 0; i < plugin->nr_ripples; i++) {
 		struct ripple *r = &plugin->ripples[i];
 		float rate = (float)(timestamp - r->start_time) / plugin->time;
@@ -142,7 +155,6 @@ static void DrawRipple_update(struct sact_sprite *sp)
 		draw_ellipse(pixels, dst->w, dst->h, r->x, r->y, plugin->width * rate, plugin->height * rate);
 	}
 	gfx_update_texture_with_pixels(dst, pixels);
-	free(pixels);
 	if (plugin->clip_surface >= 0) {
 		struct sact_sprite *clip_sp = sact_try_get_sprite(plugin->clip_surface);
 		if (clip_sp) {

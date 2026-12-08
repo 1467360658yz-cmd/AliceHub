@@ -66,6 +66,7 @@
 #include "system4.h"
 #include "system4/ain.h"
 #include "system4/file.h"
+#include "system4/hashtable.h"
 #include "system4/ini.h"
 #include "system4/instructions.h"
 #include "system4/little_endian.h"
@@ -269,6 +270,9 @@ static bool file_text_is_utf8(const char *path)
 }
 
 // e.g. the BokiBoki release of Tsumamigui 3 (and its Simplified repack) stores all text as UTF-8.
+#ifdef __GNUC__
+__attribute__((unused))
+#endif
 static bool ain_text_is_utf8(const char *path)
 {
 	int err;
@@ -639,6 +643,158 @@ static void config_init(void)
 }
 
 static char *resolved_ain_path = NULL;
+static struct ain *preloaded_ain = NULL;
+static char *preloaded_ain_path = NULL;
+static bool preloaded_ain_checked_utf8 = false;
+
+static void clear_preloaded_ain(void)
+{
+	if (preloaded_ain) {
+		ain_free(preloaded_ain);
+		preloaded_ain = NULL;
+	}
+	free(preloaded_ain_path);
+	preloaded_ain_path = NULL;
+	preloaded_ain_checked_utf8 = false;
+}
+
+static bool bytes_have_non_ascii(const char *s, size_t len)
+{
+	for (size_t i = 0; i < len; i++) {
+		if ((uint8_t)s[i] >= 0x80)
+			return true;
+	}
+	return false;
+}
+
+static void convert_ain_cstr(char **slot)
+{
+	if (!slot || !*slot)
+		return;
+	size_t len = strlen(*slot);
+	if (!bytes_have_non_ascii(*slot, len))
+		return;
+	char *conv = sys4_source_strdup(*slot);
+	free(*slot);
+	*slot = conv;
+}
+
+static void convert_ain_vm_string(struct string **slot)
+{
+	if (!slot || !*slot || !(*slot)->size)
+		return;
+	struct string *old = *slot;
+	if (!bytes_have_non_ascii(old->text, (size_t)old->size))
+		return;
+	bool cow = old->cow;
+	char *conv = sys4_source_strdup(old->text);
+	struct string *s = cstr_to_string(conv);
+	s->cow = cow;
+	free(conv);
+	free_string(old);
+	*slot = s;
+}
+
+static void convert_ain_variables(struct ain_variable *vars, int count,
+		struct ain_initval *initvals, int nr_initvals)
+{
+	if (!vars || count <= 0)
+		return;
+	for (int i = 0; i < count; i++) {
+		convert_ain_cstr(&vars[i].name);
+		convert_ain_cstr(&vars[i].name2);
+		if (vars[i].has_initval && vars[i].type.data == AIN_STRING && vars[i].initval.s) {
+			char *old_ptr = vars[i].initval.s;
+			convert_ain_cstr(&vars[i].initval.s);
+			if (initvals && vars[i].initval.s != old_ptr) {
+				for (int j = 0; j < nr_initvals; j++) {
+					if (initvals[j].data_type == AIN_STRING &&
+					    initvals[j].global_index == i &&
+					    initvals[j].string_value == old_ptr) {
+						initvals[j].string_value = vars[i].initval.s;
+					}
+				}
+			}
+		}
+	}
+}
+
+static void convert_ain_function_types(struct ain_function_type *types, int count)
+{
+	if (!types || count <= 0)
+		return;
+	for (int i = 0; i < count; i++) {
+		convert_ain_cstr(&types[i].name);
+		convert_ain_variables(types[i].variables, types[i].nr_variables, NULL, 0);
+	}
+}
+
+static void ain_convert_source_utf8_in_place(struct ain *a)
+{
+	if (!a || !sys4_source_is_utf8)
+		return;
+	for (int i = 0; i < a->nr_functions; i++) {
+		convert_ain_cstr(&a->functions[i].name);
+		convert_ain_variables(a->functions[i].vars, a->functions[i].nr_vars, NULL, 0);
+	}
+	convert_ain_variables(a->globals, a->nr_globals, a->global_initvals, a->nr_initvals);
+	for (int i = 0; i < a->nr_structures; i++) {
+		convert_ain_cstr(&a->structures[i].name);
+		convert_ain_variables(a->structures[i].members, a->structures[i].nr_members, NULL, 0);
+		convert_ain_function_types(a->structures[i].iface_methods, a->structures[i].nr_iface_methods);
+	}
+	for (int i = 0; i < a->nr_messages; i++)
+		convert_ain_vm_string(&a->messages[i]);
+	for (int i = 0; i < a->nr_libraries; i++) {
+		convert_ain_cstr(&a->libraries[i].name);
+		for (int j = 0; j < a->libraries[i].nr_functions; j++) {
+			struct ain_hll_function *fn = &a->libraries[i].functions[j];
+			convert_ain_cstr(&fn->name);
+			for (int k = 0; k < fn->nr_arguments; k++)
+				convert_ain_cstr(&fn->arguments[k].name);
+		}
+	}
+	for (int i = 0; i < a->nr_scenario_labels; i++)
+		convert_ain_cstr(&a->scenario_labels[i].name);
+	for (int i = 0; i < a->nr_strings; i++)
+		convert_ain_vm_string(&a->strings[i]);
+	for (int i = 0; i < a->nr_filenames; i++)
+		convert_ain_cstr(&a->filenames[i]);
+	convert_ain_function_types(a->function_types, a->nr_function_types);
+	convert_ain_function_types(a->delegates, a->nr_delegates);
+	for (int i = 0; i < a->nr_global_groups; i++)
+		convert_ain_cstr(&a->global_group_names[i]);
+	for (int i = 0; i < a->nr_enums; i++) {
+		convert_ain_cstr(&a->enums[i].name);
+		for (int j = 0; j < a->enums[i].nr_values; j++)
+			convert_ain_vm_string(&a->enums[i].values[j].symbol);
+	}
+	ain_index_functions(a);
+	ain_index_structures(a);
+	if (a->_string_ht) {
+		ht_free(a->_string_ht);
+		a->_string_ht = NULL;
+	}
+}
+
+static bool ain_preload_text_is_utf8(const char *path)
+{
+	if (!path)
+		return false;
+	clear_preloaded_ain();
+	int err = AIN_SUCCESS;
+	bool prev = sys4_source_is_utf8;
+	sys4_set_source_utf8(false);
+	struct ain *raw = ain_open(path, &err);
+	sys4_set_source_utf8(prev);
+	if (!raw)
+		return false;
+	bool utf8 = ain_content_is_utf8(raw);
+	preloaded_ain = raw;
+	preloaded_ain_path = xstrdup(path);
+	preloaded_ain_checked_utf8 = true;
+	return utf8;
+}
 
 static char *resolve_configured_ain_path(const char *native_ain_path)
 {
@@ -669,11 +825,12 @@ static bool should_enable_utf8_for_ain(const char *ain_path)
 		return true;
 	if (config.text_encoding != TEXT_ENCODING_AUTO)
 		return false;
-	return ain_path ? ain_text_is_utf8(ain_path) : false;
+	return ain_path ? ain_preload_text_is_utf8(ain_path) : false;
 }
 
 static bool config_init_with_ini(const char *ini_path)
 {
+	clear_preloaded_ain();
 	free(resolved_ain_path);
 	resolved_ain_path = NULL;
 	free(config.ain_basename_utf8);
@@ -783,6 +940,7 @@ static bool config_init_with_dir(const char *dir)
 
 static void config_init_with_ain(const char *ain_path)
 {
+	clear_preloaded_ain();
 	free(resolved_ain_path);
 	resolved_ain_path = NULL;
 	set_utf8_release(should_enable_utf8_for_ain(ain_path));
@@ -1729,6 +1887,7 @@ int main(int argc, char *argv[])
 	ainfile = resolve_configured_ain_path(native_ain_path);
 #if defined(__SWITCH__) || defined(ALICEHUB_LINUX)
 	if (!ainfile || access(ainfile, R_OK) != 0) {
+		clear_preloaded_ain();
 		free(ainfile);
 		ERROR("Cannot read the AIN named by the game configuration");
 	}
@@ -1785,17 +1944,24 @@ int main(int argc, char *argv[])
 			|| config.text_encoding == TEXT_ENCODING_GBK) {
 		set_utf8_release(false);
 	}
-	if (!(ain = ain_open(ainfile, &err))) {
-		free(ainfile);
-		ERROR("%s", ain_strerror(err));
-	}
-	if (config.text_encoding == TEXT_ENCODING_AUTO && !sys4_source_is_utf8 && ain_content_is_utf8(ain)) {
-		ain_free(ain);
-		set_utf8_release(true);
+	bool ain_checked_utf8 = false;
+	if (preloaded_ain && preloaded_ain_path && ainfile && !strcmp(preloaded_ain_path, ainfile)) {
+		ain = preloaded_ain;
+		preloaded_ain = NULL;
+		ain_checked_utf8 = preloaded_ain_checked_utf8;
+		clear_preloaded_ain();
+		if (sys4_source_is_utf8)
+			ain_convert_source_utf8_in_place(ain);
+	} else {
+		clear_preloaded_ain();
 		if (!(ain = ain_open(ainfile, &err))) {
 			free(ainfile);
 			ERROR("%s", ain_strerror(err));
 		}
+	}
+	if (!ain_checked_utf8 && config.text_encoding == TEXT_ENCODING_AUTO && !sys4_source_is_utf8 && ain_content_is_utf8(ain)) {
+		set_utf8_release(true);
+		ain_convert_source_utf8_in_place(ain);
 	}
 	free(ainfile);
 
@@ -1864,6 +2030,7 @@ int alicehub_switch_engine_main(int argc, char *argv[])
 	optind = 0;
 	if (!setjmp(switch_startup)) {
 		int result = run_xsystem4(argc, argv);
+		clear_preloaded_ain();
 		savedir_cleanup_memory_saves();
 		sys_error_handler = NULL;
 		sys_exit_handler = NULL;
@@ -1871,6 +2038,7 @@ int alicehub_switch_engine_main(int argc, char *argv[])
 		set_utf8_release(false);
 		return result;
 	}
+	clear_preloaded_ain();
 	savedir_cleanup_memory_saves();
 	sys_error_handler = NULL;
 	sys_exit_handler = NULL;
@@ -1901,6 +2069,7 @@ int xsystem4_main(int argc, char **argv)
 	input_end_session();
 	gfx_fini();
 	asset_manager_fini();
+	clear_preloaded_ain();
 	if (ios_program) {
 		ain_free(ios_program);
 		ios_program = NULL;

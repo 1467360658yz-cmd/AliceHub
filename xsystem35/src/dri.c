@@ -31,6 +31,17 @@
 #include "LittleEndian.h"
 #include "dri.h"
 
+static bool validate_entry_header(FILE *fp, uint32_t off, uint32_t filesize) {
+	if (off > filesize || filesize - off < 8)
+		return false;
+	uint8_t eh[8];
+	if (fseek(fp, (long)off, SEEK_SET) != 0 || fread(eh, sizeof(eh), 1, fp) != 1)
+		return false;
+	uint32_t ptr = LittleEndian_getDW(eh, 0);
+	uint32_t size = LittleEndian_getDW(eh, 4);
+	return ptr >= 8 && (uint64_t)ptr + (uint64_t)size <= (uint64_t)(filesize - off);
+}
+
 static bool read_index(int volume, drifiles *d, FILE *fp) {
 	if (fseek(fp, 0L, SEEK_END) != 0)
 		return false;
@@ -49,6 +60,16 @@ static bool read_index(int volume, drifiles *d, FILE *fp) {
 		return false;
 	uint32_t linksize = linkend - ofssize;
 
+	// Read the offsets table first (sequentially from offset 0), then the link
+	// table right after it at `ofssize`, avoiding backward seeks.
+	uint8_t *otbl = malloc(ofssize);
+	if (!otbl)
+		return false;
+	if (fseek(fp, 0L, SEEK_SET) != 0 || fread(otbl, ofssize, 1, fp) != 1) {
+		free(otbl);
+		return false;
+	}
+
 	// Read the link table into a local buffer first so a failed read leaves `d` untouched.
 	uint8_t *new_link = NULL;
 	uint32_t *new_offset = NULL;
@@ -56,16 +77,20 @@ static bool read_index(int volume, drifiles *d, FILE *fp) {
 	const uint8_t *link = d->link;
 	if (!link) {
 		nr_files = (int)(linksize / 3);
-		if (nr_files <= 0)
+		if (nr_files <= 0) {
+			free(otbl);
 			return false;
+		}
 		new_link = calloc(1, linksize);
-		new_offset = calloc(sizeof(uint32_t), nr_files);
+		new_offset = calloc((size_t)nr_files, sizeof(uint32_t));
 		if (!new_link || !new_offset) {
+			free(otbl);
 			free(new_link);
 			free(new_offset);
 			return false;
 		}
-		if (fseek(fp, (long)ofssize, SEEK_SET) != 0 || fread(new_link, linksize, 1, fp) != 1) {
+		if (fread(new_link, linksize, 1, fp) != 1) {
+			free(otbl);
 			free(new_link);
 			free(new_offset);
 			return false;
@@ -73,25 +98,21 @@ static bool read_index(int volume, drifiles *d, FILE *fp) {
 		link = new_link;
 	}
 
-	// Read the offsets table.
-	uint8_t *otbl = malloc(ofssize);
-	uint32_t *vol_offsets = calloc(sizeof(uint32_t), nr_files);
-	if (!otbl || !vol_offsets) {
+	uint32_t *vol_offsets = calloc((size_t)nr_files, sizeof(uint32_t));
+	if (!vol_offsets) {
 		free(otbl);
-		free(vol_offsets);
-		free(new_link);
-		free(new_offset);
-		return false;
-	}
-	if (fseek(fp, 0L, SEEK_SET) != 0 || fread(otbl, ofssize, 1, fp) != 1) {
-		free(otbl);
-		free(vol_offsets);
 		free(new_link);
 		free(new_offset);
 		return false;
 	}
 
+	// Validate all offsets against `filesize` purely in memory (O(nr_files) with zero disk seeks),
+	// and track the first/last entry offsets for boundary header verification. Individual entry
+	// headers are verified lazily in dri_getdata().
 	int new_maxno = d->maxno;
+	bool has_entries = false;
+	uint32_t min_off = UINT32_MAX;
+	uint32_t max_off = 0;
 	for (int i = 0; i < nr_files; i++) {
 		if (link[i * 3] != volume)
 			continue;
@@ -114,25 +135,30 @@ static bool read_index(int volume, drifiles *d, FILE *fp) {
 				free(new_offset);
 				return false;
 			}
-			uint8_t eh[8];
-			if (fseek(fp, (long)off, SEEK_SET) != 0 || fread(eh, sizeof(eh), 1, fp) != 1) {
-				free(otbl);
-				free(vol_offsets);
-				free(new_link);
-				free(new_offset);
-				return false;
-			}
-			uint32_t ptr = LittleEndian_getDW(eh, 0);
-			uint32_t size = LittleEndian_getDW(eh, 4);
-			if (ptr < 8 || (uint64_t)ptr + (uint64_t)size > (uint64_t)(filesize - off)) {
-				free(otbl);
-				free(vol_offsets);
-				free(new_link);
-				free(new_offset);
-				return false;
+			if (!has_entries) {
+				min_off = max_off = off;
+				has_entries = true;
+			} else {
+				if (off < min_off)
+					min_off = off;
+				if (off > max_off)
+					max_off = off;
 			}
 		}
 		vol_offsets[i] = off;
+	}
+
+	// Spot-check only the first and last entry headers (<= 2 seeks instead of thousands) to
+	// still catch truncated downloads and dummy non-ALD volumes atomically at startup.
+	if (has_entries) {
+		if (!validate_entry_header(fp, min_off, filesize) ||
+		    (max_off != min_off && !validate_entry_header(fp, max_off, filesize))) {
+			free(otbl);
+			free(vol_offsets);
+			free(new_link);
+			free(new_offset);
+			return false;
+		}
 	}
 
 	// Commit validated volume index atomically.
@@ -319,6 +345,8 @@ dridata *dri_getdata(drifiles *d, int no) {
 			return NULL;
 	} else {
 		if (!d->fnames[volume - 1])
+			return NULL;
+		if (vol_size > 0 && (off > vol_size || vol_size - off < 8))
 			return NULL;
 		FILE *fp = d->fp[volume - 1];
 		if (!fp) {

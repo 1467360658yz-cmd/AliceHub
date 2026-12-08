@@ -1526,7 +1526,8 @@ int save_globals(const char *keyname, const char *filename, const char *group_na
 	}
 
 	bool encrypt = !AIN_VERSION_GTE(ain, 6, 0);
-	int compression_level = AIN_VERSION_GTE(ain, 6, 0) ? 1 : 9;
+	/* Use fast zlib level 1 for all AIN versions (RFC 1950 wire-compatible with PC saves). */
+	int compression_level = 1;
 	enum savefile_error error = gsave_write(save, fp, encrypt, compression_level);
 	gsave_free(save);
 	if (error != SAVEFILE_SUCCESS) {
@@ -5804,7 +5805,7 @@ int write_group_save_comment(const char *keyname, const char *filename, const st
 	}
 
 	bool encrypt = ain ? !AIN_VERSION_GTE(ain, 6, 0) : (gs->version <= 5);
-	int compression_level = (ain ? AIN_VERSION_GTE(ain, 6, 0) : (gs->version >= 7)) ? 1 : 9;
+	int compression_level = 1;
 	err = gsave_write(gs, fp, encrypt, compression_level);
 	gsave_free(gs);
 	if (err != SAVEFILE_SUCCESS) {
@@ -7407,7 +7408,7 @@ bool savedata_export_pc_file_with_ain(const char *src_path, const char *dst_path
 							return false;
 						}
 						bool encrypt = (gs->version <= 5) ? sf->encrypted : false;
-						int comp_level = (gs->version >= 7) ? 1 : 9;
+						int comp_level = 1;
 						enum savefile_error werr = gsave_write(gs, out, encrypt, comp_level);
 						gsave_free(gs);
 						savefile_free(sf);

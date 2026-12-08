@@ -2080,16 +2080,147 @@ static struct page *vm_safe_get_page(int slot)
 	return heap[slot].page;
 }
 
+#define VM_IDX_CACHE_SIZE 256
+#define VM_IDX_CACHE_PROBE 8
+#define VM_IDX_CACHE_KEY_MAX 96
+
+struct vm_global_cache_entry {
+	uint32_t generation;
+	int32_t idx;
+	bool has_n1;
+	bool has_n2;
+	char name1[VM_IDX_CACHE_KEY_MAX];
+	char name2[VM_IDX_CACHE_KEY_MAX];
+};
+
+struct vm_member_cache_entry {
+	uint32_t generation;
+	int32_t struc_idx;
+	int32_t member_idx;
+	bool has_n1;
+	bool has_n2;
+	char name1[VM_IDX_CACHE_KEY_MAX];
+	char name2[VM_IDX_CACHE_KEY_MAX];
+};
+
+static const struct ain *s_idx_cache_ain = NULL;
+static const struct ain_variable *s_idx_cache_globals = NULL;
+static const struct ain_struct *s_idx_cache_structures = NULL;
+static int32_t s_idx_cache_nr_globals = -1;
+static int32_t s_idx_cache_nr_structures = -1;
+static uint32_t s_idx_cache_gen = 0;
+static struct vm_global_cache_entry s_global_idx_cache[VM_IDX_CACHE_SIZE];
+static struct vm_member_cache_entry s_member_idx_cache[VM_IDX_CACHE_SIZE];
+
+static void vm_idx_cache_invalidate(void)
+{
+	s_idx_cache_ain = NULL;
+	s_idx_cache_globals = NULL;
+	s_idx_cache_structures = NULL;
+	s_idx_cache_nr_globals = -1;
+	s_idx_cache_nr_structures = -1;
+	s_idx_cache_gen++;
+	if (s_idx_cache_gen == 0) {
+		memset(s_global_idx_cache, 0, sizeof(s_global_idx_cache));
+		memset(s_member_idx_cache, 0, sizeof(s_member_idx_cache));
+		s_idx_cache_gen = 1;
+	}
+}
+
+static inline void vm_idx_cache_validate(void)
+{
+	if (s_idx_cache_ain != ain ||
+	    s_idx_cache_globals != ain->globals ||
+	    s_idx_cache_structures != ain->structures ||
+	    s_idx_cache_nr_globals != ain->nr_globals ||
+	    s_idx_cache_nr_structures != ain->nr_structures ||
+	    s_idx_cache_gen == 0) {
+		vm_idx_cache_invalidate();
+		s_idx_cache_ain = ain;
+		s_idx_cache_globals = ain->globals;
+		s_idx_cache_structures = ain->structures;
+		s_idx_cache_nr_globals = ain->nr_globals;
+		s_idx_cache_nr_structures = ain->nr_structures;
+	}
+}
+
+static inline uint32_t vm_idx_hash_pair(uint32_t seed, const char *n1, const char *n2)
+{
+	uint32_t h = seed;
+	h = (h ^ (uint32_t)(n1 != NULL)) * 16777619u;
+	if (n1) {
+		for (const unsigned char *p = (const unsigned char *)n1; *p; p++)
+			h = (h ^ *p) * 16777619u;
+	}
+	h = (h ^ 0xFFu) * 16777619u;
+	h = (h ^ (uint32_t)(n2 != NULL)) * 16777619u;
+	if (n2) {
+		for (const unsigned char *p = (const unsigned char *)n2; *p; p++)
+			h = (h ^ *p) * 16777619u;
+	}
+	return h;
+}
+
 static int vm_find_global_idx(const char *name1, const char *name2)
 {
 	if (!vm_globals_ready() || !ain->globals) return -1;
+	if (!name1 && !name2) return -1;
+
+	vm_idx_cache_validate();
+	size_t len1 = name1 ? strlen(name1) : 0;
+	size_t len2 = name2 ? strlen(name2) : 0;
+	bool cacheable = (len1 < VM_IDX_CACHE_KEY_MAX && len2 < VM_IDX_CACHE_KEY_MAX);
+	uint32_t base_slot = 0;
+	int free_slot = -1;
+	if (cacheable) {
+		base_slot = vm_idx_hash_pair(2166136261u, name1, name2) & (VM_IDX_CACHE_SIZE - 1);
+		for (int p = 0; p < VM_IDX_CACHE_PROBE; p++) {
+			int slot = (int)((base_slot + (uint32_t)p) & (VM_IDX_CACHE_SIZE - 1));
+			struct vm_global_cache_entry *e = &s_global_idx_cache[slot];
+			if (e->generation != s_idx_cache_gen) {
+				if (free_slot < 0)
+					free_slot = slot;
+				continue;
+			}
+			if (e->has_n1 == (name1 != NULL) && e->has_n2 == (name2 != NULL) &&
+			    (!name1 || !strcmp(e->name1, name1)) &&
+			    (!name2 || !strcmp(e->name2, name2))) {
+				return e->idx;
+			}
+		}
+	}
+
+	int found = -1;
 	for (int i = 0; i < ain->nr_globals; i++) {
 		const char *n1 = ain->globals[i].name;
 		const char *n2 = ain->globals[i].name2;
-		if (name1 && ((n1 && !strcmp(n1, name1)) || (n2 && !strcmp(n2, name1)))) return i;
-		if (name2 && ((n1 && !strcmp(n1, name2)) || (n2 && !strcmp(n2, name2)))) return i;
+		if (name1 && ((n1 && !strcmp(n1, name1)) || (n2 && !strcmp(n2, name1)))) {
+			found = i;
+			break;
+		}
+		if (name2 && ((n1 && !strcmp(n1, name2)) || (n2 && !strcmp(n2, name2)))) {
+			found = i;
+			break;
+		}
 	}
-	return -1;
+
+	if (cacheable) {
+		int slot = free_slot >= 0 ? free_slot : (int)base_slot;
+		struct vm_global_cache_entry *e = &s_global_idx_cache[slot];
+		e->generation = s_idx_cache_gen;
+		e->idx = found;
+		e->has_n1 = (name1 != NULL);
+		e->has_n2 = (name2 != NULL);
+		if (name1)
+			memcpy(e->name1, name1, len1 + 1);
+		else
+			e->name1[0] = '\0';
+		if (name2)
+			memcpy(e->name2, name2, len2 + 1);
+		else
+			e->name2[0] = '\0';
+	}
+	return found;
 }
 
 static struct page *vm_get_global_page(const char *name1, const char *name2)
@@ -2100,20 +2231,81 @@ static struct page *vm_get_global_page(const char *name1, const char *name2)
 	return vm_safe_get_page(v.i);
 }
 
+static int vm_find_struct_member_idx_cached(int struc_idx, const char *name1, const char *name2)
+{
+	if (!ain || !ain->structures || struc_idx < 0 || struc_idx >= ain->nr_structures)
+		return -1;
+	if (!name1 && !name2)
+		return -1;
+
+	vm_idx_cache_validate();
+	size_t len1 = name1 ? strlen(name1) : 0;
+	size_t len2 = name2 ? strlen(name2) : 0;
+	bool cacheable = (len1 < VM_IDX_CACHE_KEY_MAX && len2 < VM_IDX_CACHE_KEY_MAX);
+	uint32_t base_slot = 0;
+	int free_slot = -1;
+	if (cacheable) {
+		uint32_t seed = (2166136261u ^ (uint32_t)struc_idx) * 16777619u;
+		base_slot = vm_idx_hash_pair(seed, name1, name2) & (VM_IDX_CACHE_SIZE - 1);
+		for (int p = 0; p < VM_IDX_CACHE_PROBE; p++) {
+			int slot = (int)((base_slot + (uint32_t)p) & (VM_IDX_CACHE_SIZE - 1));
+			struct vm_member_cache_entry *e = &s_member_idx_cache[slot];
+			if (e->generation != s_idx_cache_gen) {
+				if (free_slot < 0)
+					free_slot = slot;
+				continue;
+			}
+			if (e->struc_idx == struc_idx &&
+			    e->has_n1 == (name1 != NULL) && e->has_n2 == (name2 != NULL) &&
+			    (!name1 || !strcmp(e->name1, name1)) &&
+			    (!name2 || !strcmp(e->name2, name2))) {
+				return e->member_idx;
+			}
+		}
+	}
+
+	int found = -1;
+	struct ain_struct *st = &ain->structures[struc_idx];
+	for (int i = 0; i < st->nr_members; i++) {
+		const char *n1 = st->members[i].name;
+		const char *n2 = st->members[i].name2;
+		if (name1 && ((n1 && !strcmp(n1, name1)) || (n2 && n2[0] && !strcmp(n2, name1)))) {
+			found = i;
+			break;
+		}
+		if (name2 && ((n1 && !strcmp(n1, name2)) || (n2 && n2[0] && !strcmp(n2, name2)))) {
+			found = i;
+			break;
+		}
+	}
+
+	if (cacheable) {
+		int slot = free_slot >= 0 ? free_slot : (int)base_slot;
+		struct vm_member_cache_entry *e = &s_member_idx_cache[slot];
+		e->generation = s_idx_cache_gen;
+		e->struc_idx = struc_idx;
+		e->member_idx = found;
+		e->has_n1 = (name1 != NULL);
+		e->has_n2 = (name2 != NULL);
+		if (name1)
+			memcpy(e->name1, name1, len1 + 1);
+		else
+			e->name1[0] = '\0';
+		if (name2)
+			memcpy(e->name2, name2, len2 + 1);
+		else
+			e->name2[0] = '\0';
+	}
+	return found;
+}
+
 static union vm_value *vm_get_struct_member(struct page *page, const char *name1, const char *name2)
 {
 	if (!ain || !page || page->type != STRUCT_PAGE) return NULL;
-	if (page->index < 0 || page->index >= ain->nr_structures) return NULL;
-	struct ain_struct *st = &ain->structures[page->index];
-	for (int i = 0; i < st->nr_members && i < page->nr_vars; i++) {
-		const char *n1 = st->members[i].name;
-		const char *n2 = st->members[i].name2;
-		if (name1 && ((n1 && !strcmp(n1, name1)) || (n2 && n2[0] && !strcmp(n2, name1))))
-			return &page->values[i];
-		if (name2 && ((n1 && !strcmp(n1, name2)) || (n2 && n2[0] && !strcmp(n2, name2))))
-			return &page->values[i];
-	}
-	return NULL;
+	int idx = vm_find_struct_member_idx_cached(page->index, name1, name2);
+	if (idx < 0 || idx >= page->nr_vars)
+		return NULL;
+	return &page->values[idx];
 }
 
 static int32_t vm_get_field_int(struct page *page, const char *name1, const char *name2, int32_t def_val)
@@ -2255,18 +2447,7 @@ static struct string *s_override_off_msg_str = NULL;
 
 static int ain_find_struct_member_idx(int struc_idx, const char *name1, const char *name2)
 {
-	if (!ain || !ain->structures || struc_idx < 0 || struc_idx >= ain->nr_structures)
-		return -1;
-	struct ain_struct *st = &ain->structures[struc_idx];
-	for (int i = 0; i < st->nr_members; i++) {
-		const char *n1 = st->members[i].name;
-		const char *n2 = st->members[i].name2;
-		if (name1 && ((n1 && !strcmp(n1, name1)) || (n2 && n2[0] && !strcmp(n2, name1))))
-			return i;
-		if (name2 && ((n1 && !strcmp(n1, name2)) || (n2 && n2[0] && !strcmp(n2, name2))))
-			return i;
-	}
-	return -1;
+	return vm_find_struct_member_idx_cached(struc_idx, name1, name2);
 }
 
 static inline struct page *vm_get_global_page_idx(int glob_idx)
@@ -7778,6 +7959,7 @@ void modifier_end_session(void)
 	s_applied_scrollbar_scale_pct = 100;
 	s_game_config_ready = false;
 	s_game_config_loaded = false;
+	vm_idx_cache_invalidate();
 	s_inspected_ain = NULL;
 	s_dd_inspected_ain = NULL;
 	s_ev_inspected_ain = NULL;

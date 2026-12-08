@@ -499,9 +499,10 @@ static void ex_r06_locks(int mask)
 		int in = vm_dd_array_len(gi);
 		for (int i = 0; i < in; i++) {
 			struct page *it = vm_safe_get_page(vm_dd_array_elem_slot(gi, i));
-			if (it && vm_get_field_int(it, R06_F_ITEM_CNT, NULL, 0) > 0 &&
-			    vm_get_field_int(it, R06_F_ITEM_CNT, NULL, 0) < 99)
-				vm_set_field_int(it, R06_F_ITEM_CNT, NULL, 99);
+			if (!it) continue;
+			union vm_value *cnt_v = vm_get_struct_member(it, R06_F_ITEM_CNT, NULL);
+			if (cnt_v && cnt_v->i > 0 && cnt_v->i < 99)
+				cnt_v->i = 99;
 		}
 	}
 	if ((mask & (1 << 4)) && ex_get_global_int(R06_G_LUCK, NULL, 0) < 999)
@@ -2934,9 +2935,11 @@ static void ex_t3g_locks(int mask)
 		struct page *arr = vm_get_field_page(vm_get_global_page("g_cItemParam", NULL), "m_acBase", NULL);
 		for (int i = 0; i < vm_dd_array_len(arr); i++) {
 			struct page *it = vm_safe_get_page(vm_dd_array_elem_slot(arr, i));
-			if (it && ex_field_cint_read(it, "m_nNumof", 0) > 0 &&
-			    ex_field_cint_read(it, "m_nNumof", 0) < 99)
-				ex_field_cint_write(it, "m_nNumof", 99, EX_KEY_TSUMAMIGUI3);
+			if (!it) continue;
+			struct page *ci = vm_get_field_page(it, "m_nNumof", NULL);
+			int32_t cur = ex_cint_read(ci, 0);
+			if (cur > 0 && cur < 99)
+				ex_cint_write_xor(ci, 99, EX_KEY_TSUMAMIGUI3, 0);
 		}
 	}
 }

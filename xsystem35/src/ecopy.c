@@ -24,6 +24,7 @@
 #include "config.h"
 
 #include <stdio.h>
+#include <string.h>
 #include <math.h>
 
 #include "portab.h"
@@ -155,21 +156,186 @@ static int eCopyArea17(int dx, int dy, int w, int h, int opt) {
 	return key;
 }
 
+static bool ecopy_lock_surface(SDL_Surface *sf) {
+	if (!SDL_MUSTLOCK(sf))
+		return true;
+#if XSYSTEM35_SDL_VERSION == 2
+	return SDL_LockSurface(sf) == 0;
+#else
+	return SDL_LockSurface(sf);
+#endif
+}
+
+static void ecopy_unlock_surface(SDL_Surface *sf) {
+	if (SDL_MUSTLOCK(sf))
+		SDL_UnlockSurface(sf);
+}
+
+static inline void copy_2x2_block(uint8_t *pixels, int pitch, int bpp,
+		int sx, int sy, int dx, int dy) {
+	size_t row_bytes = (size_t)(2 * bpp);
+	uint8_t tmp0[8], tmp1[8];
+	const uint8_t *s0 = pixels + (size_t)sy * (size_t)pitch + (size_t)sx * (size_t)bpp;
+	const uint8_t *s1 = s0 + pitch;
+	memcpy(tmp0, s0, row_bytes);
+	memcpy(tmp1, s1, row_bytes);
+	uint8_t *d0 = pixels + (size_t)dy * (size_t)pitch + (size_t)dx * (size_t)bpp;
+	uint8_t *d1 = d0 + pitch;
+	memcpy(d0, tmp0, row_bytes);
+	memcpy(d1, tmp1, row_bytes);
+}
+
+static void copy_2x2_clipped(SDL_Surface *sf, int bpp, int sx, int sy, int dx, int dy) {
+	int w = 2, h = 2;
+	if (sx < 0) { dx -= sx; w += sx; sx = 0; }
+	if (sy < 0) { dy -= sy; h += sy; sy = 0; }
+	if (dx < 0) { sx -= dx; w += dx; dx = 0; }
+	if (dy < 0) { sy -= dy; h += dy; dy = 0; }
+	if (sx + w > sf->w) w = sf->w - sx;
+	if (dx + w > sf->w) w = sf->w - dx;
+	if (sy + h > sf->h) h = sf->h - sy;
+	if (dy + h > sf->h) h = sf->h - dy;
+	if (w <= 0 || h <= 0 || (sx == dx && sy == dy))
+		return;
+	uint8_t *pixels = (uint8_t *)sf->pixels;
+	size_t row_bytes = (size_t)(w * bpp);
+	uint8_t tmp[2][8];
+	for (int r = 0; r < h; r++)
+		memcpy(tmp[r], pixels + (size_t)(sy + r) * (size_t)sf->pitch + (size_t)sx * (size_t)bpp, row_bytes);
+	for (int r = 0; r < h; r++)
+		memcpy(pixels + (size_t)(dy + r) * (size_t)sf->pitch + (size_t)dx * (size_t)bpp, tmp[r], row_bytes);
+}
+
+static void ecopy_step_22_direct(SDL_Surface *sf, int sx, int sy, int w, int h, int dx, int dy, int step) {
+	if (!sf || !sf->pixels || w < 4 || h < 4 || (sx == dx && sy == dy))
+		return;
+	int bpp = sdl_SurfaceBytesPerPixel(sf);
+	if (bpp < 1 || bpp > 4)
+		return;
+	if (!ecopy_lock_surface(sf))
+		return;
+
+	int yoff = (step == 0) ? 0 : 2;
+	int x0 = (step == 0) ? 0 : 2;
+	int x1 = (step == 0) ? 2 : 0;
+	bool in_bounds = sx >= 0 && sy >= 0 && dx >= 0 && dy >= 0 &&
+		sx + w <= sf->w && sy + h <= sf->h &&
+		dx + w <= sf->w && dy + h <= sf->h;
+
+	if (in_bounds) {
+		uint8_t *pixels = (uint8_t *)sf->pixels;
+		int pitch = sf->pitch;
+		bool disjoint = (sx + w <= dx || dx + w <= sx || sy + h <= dy || dy + h <= sy);
+		if (disjoint) {
+			int copy_w = w & ~3;
+			size_t row_bytes = (size_t)copy_w * (size_t)bpp;
+			for (int y = 0; y < h - 3; y += 4) {
+				const uint8_t *s0 = pixels + (size_t)(sy + y + yoff) * (size_t)pitch + (size_t)sx * (size_t)bpp;
+				uint8_t *d0 = pixels + (size_t)(dy + y + yoff) * (size_t)pitch + (size_t)dx * (size_t)bpp;
+				memcpy(d0, s0, row_bytes);
+				memcpy(d0 + pitch, s0 + pitch, row_bytes);
+			}
+		} else {
+			for (int y = 0; y < h - 3; y += 4) {
+				for (int x = 0; x < w - 3; x += 4) {
+					copy_2x2_block(pixels, pitch, bpp, sx + x + x0, sy + y + yoff, dx + x + x0, dy + y + yoff);
+					copy_2x2_block(pixels, pitch, bpp, sx + x + x1, sy + y + yoff, dx + x + x1, dy + y + yoff);
+				}
+			}
+		}
+	} else {
+		for (int y = 0; y < h - 3; y += 4) {
+			for (int x = 0; x < w - 3; x += 4) {
+				copy_2x2_clipped(sf, bpp, sx + x + x0, sy + y + yoff, dx + x + x0, dy + y + yoff);
+				copy_2x2_clipped(sf, bpp, sx + x + x1, sy + y + yoff, dx + x + x1, dy + y + yoff);
+			}
+		}
+	}
+
+	ecopy_unlock_surface(sf);
+}
+
+static void ecopy_step_23_direct(SDL_Surface *sf, int sx, int sy, int w, int h, int dx, int dy, int hx, int hy) {
+	if (!sf || !sf->pixels || w < 4 || h < 4 || (sx == dx && sy == dy))
+		return;
+	int bpp = sdl_SurfaceBytesPerPixel(sf);
+	if (bpp < 1 || bpp > 4)
+		return;
+	if (!ecopy_lock_surface(sf))
+		return;
+
+	bool in_bounds = sx >= 0 && sy >= 0 && dx >= 0 && dy >= 0 &&
+		sx + w <= sf->w && sy + h <= sf->h &&
+		dx + w <= sf->w && dy + h <= sf->h;
+
+	if (in_bounds) {
+		uint8_t *pixels = (uint8_t *)sf->pixels;
+		int pitch = sf->pitch;
+		bool disjoint = (sx + w <= dx || dx + w <= sx || sy + h <= dy || dy + h <= sy);
+		if (disjoint) {
+			int nblocks = (w - 4) / 4 + 1;
+			size_t block_bytes = (size_t)(2 * bpp);
+			size_t step_bytes = (size_t)(4 * bpp);
+			for (int y = 0; y < h - 3; y += 4) {
+				const uint8_t *s0 = pixels + (size_t)(sy + y + hy) * (size_t)pitch + (size_t)(sx + hx) * (size_t)bpp;
+				uint8_t *d0 = pixels + (size_t)(dy + y + hy) * (size_t)pitch + (size_t)(dx + hx) * (size_t)bpp;
+				const uint8_t *s1 = s0 + pitch;
+				uint8_t *d1 = d0 + pitch;
+				switch (bpp) {
+				case 1:
+					for (int b = 0; b < nblocks; b++, s0 += 4, d0 += 4, s1 += 4, d1 += 4) {
+						memcpy(d0, s0, 2);
+						memcpy(d1, s1, 2);
+					}
+					break;
+				case 2:
+					for (int b = 0; b < nblocks; b++, s0 += 8, d0 += 8, s1 += 8, d1 += 8) {
+						memcpy(d0, s0, 4);
+						memcpy(d1, s1, 4);
+					}
+					break;
+				case 4:
+					for (int b = 0; b < nblocks; b++, s0 += 16, d0 += 16, s1 += 16, d1 += 16) {
+						memcpy(d0, s0, 8);
+						memcpy(d1, s1, 8);
+					}
+					break;
+				default:
+					for (int b = 0; b < nblocks; b++, s0 += step_bytes, d0 += step_bytes, s1 += step_bytes, d1 += step_bytes) {
+						memcpy(d0, s0, block_bytes);
+						memcpy(d1, s1, block_bytes);
+					}
+					break;
+				}
+			}
+		} else {
+			for (int y = 0; y < h - 3; y += 4) {
+				for (int x = 0; x < w - 3; x += 4) {
+					copy_2x2_block(pixels, pitch, bpp, sx + x + hx, sy + y + hy, dx + x + hx, dy + y + hy);
+				}
+			}
+		}
+	} else {
+		for (int y = 0; y < h - 3; y += 4) {
+			for (int x = 0; x < w - 3; x += 4) {
+				copy_2x2_clipped(sf, bpp, sx + x + hx, sy + y + hy, dx + x + hx, dy + y + hy);
+			}
+		}
+	}
+
+	ecopy_unlock_surface(sf);
+}
+
 static int eCopyArea22(int sx, int sy, int w, int h, int dx, int dy, int opt) {
-	int i, x, y, key = 0, cnt;
+	int i, key = 0, cnt;
 	int waitcnt = opt == 0 ? 80 : opt;
+	surface_t *dib = gfx_getDIB();
+	SDL_Surface *sf = dib ? dib->sdl_surface : NULL;
 	
 	cnt = sys_get_ticks();
 	for (i = 0; i < 2; i++) {
 		cnt += waitcnt;
-		for (y = 0; y < (h -3); y+=4) {
-			for (x = 0; x < (w -3); x+=4) {
-				ags_copyArea(sx + x + (i == 0 ? 0 : 2), sy + y + (i == 0 ? 0 : 2), 2, 2,
-					     dx + x + (i == 0 ? 0 : 2), dy + y + (i == 0 ? 0 : 2));
-				ags_copyArea(sx + x + (i == 0 ? 2 : 0), sy + y + (i == 0 ? 0 : 2), 2, 2,
-					     dx + x + (i == 0 ? 2 : 0), dy + y + (i == 0 ? 0 : 2));
-			}
-		}
+		ecopy_step_22_direct(sf, sx, sy, w, h, dx, dy, i);
 		ags_updateArea(dx, dy, w, h);
 		EC_WAIT;
 	}
@@ -179,20 +345,17 @@ static int eCopyArea22(int sx, int sy, int w, int h, int dx, int dy, int opt) {
 }
 
 static int eCopyArea23(int sx, int sy, int w, int h, int dx, int dy, int opt) {
-	int i, x, y, key = 0, cnt;
+	int i, key = 0, cnt;
 	int waitcnt = opt == 0 ? 80 : opt;
 	static int hintX[4] = {0,2,2,0};
 	static int hintY[4] = {0,2,0,2};
+	surface_t *dib = gfx_getDIB();
+	SDL_Surface *sf = dib ? dib->sdl_surface : NULL;
 	
 	cnt = sys_get_ticks();
 	for (i = 0; i < 4; i++) {
 		cnt += waitcnt;
-		for (y = 0; y < (h -3); y+=4) {
-			for (x = 0; x < (w -3); x+=4) {
-				gfx_copyArea(sx + x + hintX[i], sy + y + hintY[i], 2, 2,
-					 dx + x + hintX[i], dy + y + hintY[i]);
-			}
-		}
+		ecopy_step_23_direct(sf, sx, sy, w, h, dx, dy, hintX[i], hintY[i]);
 		ags_updateArea(dx, dy, w, h);
 		EC_WAIT;
 	}

@@ -23,6 +23,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +40,11 @@
 #include "filecheck.h"
 
 static char *saveDataPath;
+
+#ifndef _WIN32
+static void fc_dir_cache_clear_all(void);
+static void fc_dir_cache_invalidate_path(const char *path);
+#endif
 
 static char *get_fullpath(const char* dir, const char *filename) {
 	char *fn = malloc(strlen(filename) + strlen(dir) + 3);
@@ -117,11 +123,17 @@ void fc_init(const char *name) {
 	mkdir_p(name);
 	free(saveDataPath);
 	saveDataPath = strdup(name);
+#ifndef _WIN32
+	fc_dir_cache_clear_all();
+#endif
 }
 
 void fc_fini(void) {
 	free(saveDataPath);
 	saveDataPath = NULL;
+#ifndef _WIN32
+	fc_dir_cache_clear_all();
+#endif
 }
 
 #ifdef _WIN32
@@ -193,6 +205,205 @@ FILE *fc_open(const char *fname_utf8, char type) {
 
 #else // !_WIN32
 
+#define FC_DIR_CACHE_MAX 16
+
+typedef struct {
+	char *name;
+	uint32_t dir_order;
+} fc_dir_entry;
+
+typedef struct {
+	char *dir_path;
+	dev_t st_dev;
+	ino_t st_ino;
+	off_t st_size;
+	nlink_t st_nlink;
+	int64_t mtime_sec;
+	int64_t mtime_nsec;
+	int64_t ctime_sec;
+	int64_t ctime_nsec;
+	fc_dir_entry *entries;
+	size_t nr_entries;
+	uint64_t last_used;
+} fc_dir_cache_entry;
+
+static fc_dir_cache_entry fc_dir_cache[FC_DIR_CACHE_MAX];
+static uint64_t fc_dir_cache_clock = 0;
+
+static void fc_stat_stamp(const struct stat *st, int64_t *m_sec, int64_t *m_nsec,
+		int64_t *c_sec, int64_t *c_nsec) {
+#if defined(__APPLE__)
+	*m_sec = (int64_t)st->st_mtimespec.tv_sec;
+	*m_nsec = (int64_t)st->st_mtimespec.tv_nsec;
+	*c_sec = (int64_t)st->st_ctimespec.tv_sec;
+	*c_nsec = (int64_t)st->st_ctimespec.tv_nsec;
+#elif (defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200809L) || defined(_GNU_SOURCE) || defined(_DEFAULT_SOURCE)
+	*m_sec = (int64_t)st->st_mtim.tv_sec;
+	*m_nsec = (int64_t)st->st_mtim.tv_nsec;
+	*c_sec = (int64_t)st->st_ctim.tv_sec;
+	*c_nsec = (int64_t)st->st_ctim.tv_nsec;
+#else
+	*m_sec = (int64_t)st->st_mtime;
+	*m_nsec = 0;
+	*c_sec = (int64_t)st->st_ctime;
+	*c_nsec = 0;
+#endif
+}
+
+static void fc_dir_cache_clear_slot(fc_dir_cache_entry *e) {
+	free(e->dir_path);
+	for (size_t i = 0; i < e->nr_entries; i++)
+		free(e->entries[i].name);
+	free(e->entries);
+	memset(e, 0, sizeof(*e));
+}
+
+static void fc_dir_cache_clear_all(void) {
+	for (size_t i = 0; i < FC_DIR_CACHE_MAX; i++)
+		fc_dir_cache_clear_slot(&fc_dir_cache[i]);
+	fc_dir_cache_clock = 0;
+}
+
+static int fc_cmp_name_icase(const void *a, const void *b) {
+	const fc_dir_entry *ea = (const fc_dir_entry *)a;
+	const fc_dir_entry *eb = (const fc_dir_entry *)b;
+	int cmp = strcasecmp(ea->name, eb->name);
+	if (cmp != 0)
+		return cmp;
+	if (ea->dir_order < eb->dir_order)
+		return -1;
+	return ea->dir_order > eb->dir_order ? 1 : 0;
+}
+
+static const char *fc_dir_cache_bsearch(const fc_dir_cache_entry *e, const char *name) {
+	size_t lo = 0, hi = e->nr_entries;
+	while (lo < hi) {
+		size_t mid = lo + (hi - lo) / 2;
+		int cmp = strcasecmp(name, e->entries[mid].name);
+		if (cmp == 0) {
+			size_t start = mid;
+			while (start > 0 && strcasecmp(name, e->entries[start - 1].name) == 0)
+				start--;
+			size_t end = mid + 1;
+			while (end < e->nr_entries && strcasecmp(name, e->entries[end].name) == 0)
+				end++;
+			// Prefer an exact case match if present; otherwise preserve original readdir order
+			// (entries within an equal strcasecmp range are sorted by ascending dir_order).
+			for (size_t i = start; i < end; i++) {
+				if (strcmp(name, e->entries[i].name) == 0)
+					return e->entries[i].name;
+			}
+			return e->entries[start].name;
+		}
+		if (cmp < 0)
+			hi = mid;
+		else
+			lo = mid + 1;
+	}
+	return NULL;
+}
+
+static bool fc_dir_cache_populate(fc_dir_cache_entry *slot, const char *dir, const struct stat *st) {
+	DIR *d = opendir(dir);
+	if (!d) {
+		fc_dir_cache_clear_slot(slot);
+		return false;
+	}
+
+	fc_dir_entry *entries = NULL;
+	size_t cnt = 0;
+	size_t cap = 0;
+	struct dirent *entry;
+	while ((entry = readdir(d)) != NULL) {
+		if (entry->d_name[0] == '.' &&
+		    (entry->d_name[1] == '\0' || (entry->d_name[1] == '.' && entry->d_name[2] == '\0')))
+			continue;
+		char *copy = strdup(entry->d_name);
+		if (!copy)
+			break;
+		if (cnt == cap) {
+			size_t new_cap = cap ? cap * 2 : 32;
+			fc_dir_entry *tmp = realloc(entries, new_cap * sizeof(*entries));
+			if (!tmp) {
+				free(copy);
+				break;
+			}
+			entries = tmp;
+			cap = new_cap;
+		}
+		entries[cnt].name = copy;
+		entries[cnt].dir_order = (uint32_t)cnt;
+		cnt++;
+	}
+	closedir(d);
+
+	if (cnt > 1)
+		qsort(entries, cnt, sizeof(*entries), fc_cmp_name_icase);
+
+	char *dir_copy = strdup(dir);
+	if (!dir_copy) {
+		for (size_t i = 0; i < cnt; i++)
+			free(entries[i].name);
+		free(entries);
+		return false;
+	}
+
+	fc_dir_cache_clear_slot(slot);
+	slot->dir_path = dir_copy;
+	slot->st_dev = st->st_dev;
+	slot->st_ino = st->st_ino;
+	slot->st_size = st->st_size;
+	slot->st_nlink = st->st_nlink;
+	fc_stat_stamp(st, &slot->mtime_sec, &slot->mtime_nsec, &slot->ctime_sec, &slot->ctime_nsec);
+	slot->entries = entries;
+	slot->nr_entries = cnt;
+	slot->last_used = ++fc_dir_cache_clock;
+	return true;
+}
+
+static fc_dir_cache_entry *fc_dir_cache_get(const char *dir, bool force_refresh) {
+	struct stat st;
+	if (stat(dir, &st) != 0) {
+		for (size_t i = 0; i < FC_DIR_CACHE_MAX; i++) {
+			if (fc_dir_cache[i].dir_path && strcmp(fc_dir_cache[i].dir_path, dir) == 0)
+				fc_dir_cache_clear_slot(&fc_dir_cache[i]);
+		}
+		return NULL;
+	}
+
+	int64_t m_sec, m_nsec, c_sec, c_nsec;
+	fc_stat_stamp(&st, &m_sec, &m_nsec, &c_sec, &c_nsec);
+
+	fc_dir_cache_entry *match = NULL;
+	fc_dir_cache_entry *victim = &fc_dir_cache[0];
+	for (size_t i = 0; i < FC_DIR_CACHE_MAX; i++) {
+		fc_dir_cache_entry *e = &fc_dir_cache[i];
+		if (e->dir_path && strcmp(e->dir_path, dir) == 0) {
+			match = e;
+			break;
+		}
+		if (!e->dir_path) {
+			victim = e;
+		} else if (victim->dir_path && e->last_used < victim->last_used) {
+			victim = e;
+		}
+	}
+
+	if (match && !force_refresh &&
+	    match->st_dev == st.st_dev && match->st_ino == st.st_ino &&
+	    match->st_size == st.st_size && match->st_nlink == st.st_nlink &&
+	    match->mtime_sec == m_sec && match->mtime_nsec == m_nsec &&
+	    match->ctime_sec == c_sec && match->ctime_nsec == c_nsec) {
+		match->last_used = ++fc_dir_cache_clock;
+		return match;
+	}
+
+	fc_dir_cache_entry *target = match ? match : victim;
+	if (!fc_dir_cache_populate(target, dir, &st))
+		return NULL;
+	return target;
+}
+
 static bool fc_split_dir_base(const char *path, const char **dir_out, char **dir_alloc_out, const char **base_out, bool *has_slash_out) {
 	const char *slash = strrchr(path, '/');
 	const char *base = slash ? slash + 1 : path;
@@ -221,6 +432,35 @@ static bool fc_split_dir_base(const char *path, const char **dir_out, char **dir
 	return true;
 }
 
+static void fc_dir_cache_invalidate_dir(const char *dir) {
+	if (!dir || !*dir)
+		return;
+	struct stat st;
+	bool has_st = (stat(dir, &st) == 0);
+	for (size_t i = 0; i < FC_DIR_CACHE_MAX; i++) {
+		fc_dir_cache_entry *e = &fc_dir_cache[i];
+		if (!e->dir_path)
+			continue;
+		if (strcmp(e->dir_path, dir) == 0 ||
+		    (has_st && e->st_dev == st.st_dev && e->st_ino == st.st_ino)) {
+			fc_dir_cache_clear_slot(e);
+		}
+	}
+}
+
+static void fc_dir_cache_invalidate_path(const char *path) {
+	if (!path || !*path)
+		return;
+	const char *dir = NULL;
+	char *dir_alloc = NULL;
+	const char *base = NULL;
+	bool has_slash = false;
+	if (!fc_split_dir_base(path, &dir, &dir_alloc, &base, &has_slash))
+		return;
+	fc_dir_cache_invalidate_dir(dir);
+	free(dir_alloc);
+}
+
 static char *fc_join_dir_entry(const char *dir, bool has_slash, const char *name) {
 	if (!has_slash)
 		return strdup(name);
@@ -231,6 +471,31 @@ static char *fc_join_dir_entry(const char *dir, bool has_slash, const char *name
 		return p;
 	}
 	return get_fullpath(dir, name);
+}
+
+static char *fc_dir_cache_find(const char *dir, const char *base, bool has_slash, bool use_fullpath) {
+	fc_dir_cache_entry *ce = fc_dir_cache_get(dir, false);
+	if (!ce)
+		return NULL;
+	const char *hit = fc_dir_cache_bsearch(ce, base);
+	if (hit) {
+		char *full = use_fullpath ? get_fullpath(dir, hit) : fc_join_dir_entry(dir, has_slash, hit);
+		if (full && access(full, F_OK) == 0)
+			return full;
+		free(full);
+		// Entry vanished or was renamed externally within the same stat timestamp tick.
+		ce = fc_dir_cache_get(dir, true);
+		if (!ce)
+			return NULL;
+		hit = fc_dir_cache_bsearch(ce, base);
+		if (hit) {
+			full = use_fullpath ? get_fullpath(dir, hit) : fc_join_dir_entry(dir, has_slash, hit);
+			if (full && access(full, F_OK) == 0)
+				return full;
+			free(full);
+		}
+	}
+	return NULL;
 }
 
 char *fc_resolve_existing_path(const char *path) {
@@ -246,21 +511,7 @@ char *fc_resolve_existing_path(const char *path) {
 	if (!fc_split_dir_base(path, &dir, &dir_alloc, &base, &has_slash))
 		return NULL;
 
-	DIR *d = opendir(dir);
-	if (!d) {
-		free(dir_alloc);
-		return NULL;
-	}
-
-	char *found = NULL;
-	struct dirent *entry;
-	while ((entry = readdir(d)) != NULL) {
-		if (strcasecmp(base, entry->d_name) == 0) {
-			found = fc_join_dir_entry(dir, has_slash, entry->d_name);
-			break;
-		}
-	}
-	closedir(d);
+	char *found = fc_dir_cache_find(dir, base, has_slash, false);
 	free(dir_alloc);
 	return found;
 }
@@ -341,6 +592,9 @@ int fc_remove_case_variants(const char *canonical_path, bool keep_canonical, con
 		free(matches[i]);
 	}
 	free(matches);
+	fc_dir_cache_invalidate_dir(dir);
+	if (backup_first_to)
+		fc_dir_cache_invalidate_path(backup_first_to);
 	free(dir_alloc);
 	return removed;
 }
@@ -379,21 +633,7 @@ static char *fc_search(const char *fname_utf8, const char *dir) {
 			cur = cand;
 		} else {
 			free(cand);
-			DIR *d = opendir(cur);
-			if (!d) {
-				free(seg);
-				free(cur);
-				return NULL;
-			}
-			char *found = NULL;
-			struct dirent *entry;
-			while ((entry = readdir(d)) != NULL) {
-				if (strcasecmp(seg, entry->d_name) == 0) {
-					found = get_fullpath(cur, entry->d_name);
-					break;
-				}
-			}
-			closedir(d);
+			char *found = fc_dir_cache_find(cur, seg, true, true);
 			free(cur);
 			cur = found;
 			if (!cur) {
@@ -417,10 +657,12 @@ char *fc_get_path(const char *fname_utf8) {
 
 bool fc_exists(const char *fname_utf8)
 {
-	char *path = fc_get_path(fname_utf8);
-	bool result = access(path, F_OK) != -1;
+	const char *dir = saveDataPath ? saveDataPath : ".";
+	char *path = fc_search(fname_utf8, dir);
+	if (!path)
+		return false;
 	free(path);
-	return result;
+	return true;
 }
 
 FILE *fc_open(const char *fname_utf8, char type) {
@@ -446,6 +688,8 @@ FILE *fc_open(const char *fname_utf8, char type) {
 			*p = '/';
 		}
 		fp = fopen(fullpath, "wb");
+		if (fp)
+			fc_dir_cache_clear_all();
 	} else {
 		fp = fopen(fullpath, "rb");
 	}
@@ -472,6 +716,9 @@ void fc_backup_oldfile(const char *filename) {
 	strcat(newname, ".");
 #endif
 	rename(filename, newname);
+#ifndef _WIN32
+	fc_dir_cache_invalidate_path(filename);
+#endif
 	
 	free(newname);
 #endif

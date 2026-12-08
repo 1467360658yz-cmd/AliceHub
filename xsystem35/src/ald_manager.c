@@ -109,6 +109,27 @@ bool ald_exists(DRIFILETYPE type, int no) {
 	return dri_exists(dri[type], no);
 }
 
+static dridata *ald_getdata_from(drifiles *src, int key, int no) {
+	if (!src)
+		return NULL;
+	/* if mmapped */
+	if (src->mmapped)
+		return dri_getdata(src, no);
+
+	/* not mmapped */
+	dridata *ddata = dri_cache ? cache_get(dri_cache, &key) : NULL;
+	if (ddata == NULL) {
+		ddata = dri_getdata(src, no);
+		if (ddata != NULL) {
+			ddata->refcnt = 0;
+			ddata->cached = dri_cache && cache_insert(dri_cache, &key, ddata, ddata->size) == CACHE_INSERT_OK;
+		}
+	}
+	if (ddata != NULL)
+		ddata->refcnt++;
+	return ddata;
+}
+
 /*
  * load dri data
  *   type: data type
@@ -117,39 +138,20 @@ bool ald_exists(DRIFILETYPE type, int no) {
 */
 EMSCRIPTEN_KEEPALIVE
 dridata *ald_getdata(DRIFILETYPE type, int no) {
-	dridata *ddata;
-	
 	/* check wrong request number */
 	if (no < 0) return NULL;
 	
 	/* check wrong type */
 	if (type >= DRIFILETYPEMAX) return NULL;
 	
-	drifiles *src = NULL;
-	if (dri_overlay[type] && dri_exists(dri_overlay[type], no))
-		src = dri_overlay[type];
-	else
-		src = dri[type];
-
-	/* check uninitilized data */
-	if (src == NULL) return NULL;
-	
-	/* if mmapped */
-	if (src->mmapped) return dri_getdata(src, no);
-	
-	/* not mmapped */
 	int key = (type << 16) + no;
-	if (NULL == (ddata = cache_get(dri_cache, &key))) {
-		ddata = dri_getdata(src, no);
-		if (ddata != NULL) {
-			ddata->refcnt = 0;
-			ddata->cached = cache_insert(dri_cache, &key, ddata, ddata->size) == CACHE_INSERT_OK;
-		}
+	if (dri_overlay[type] && dri_exists(dri_overlay[type], no)) {
+		dridata *ov_data = ald_getdata_from(dri_overlay[type], key, no);
+		if (ov_data != NULL)
+			return ov_data;
 	}
-	if (ddata != NULL)
-		ddata->refcnt++;
-	
-	return ddata;
+
+	return ald_getdata_from(dri[type], key, no);
 }
 
 /*

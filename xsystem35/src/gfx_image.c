@@ -67,6 +67,40 @@ void gfx_drawImage16(cgdata *cg, surface_t *sf, int dx, int dy, int brightness, 
 		gfx_drawImageAlphaMap(cg, sf, dx, dy);
 	}
 
+	// Fast path: directly expand RGB565 -> XRGB8888 into sf->sdl_surface without
+	// allocating a temporary full-size surface and performing a second blit pass.
+	if (!(cg->alpha && alpha_blend) && brightness == 255 &&
+	    sf && sf->sdl_surface && sf->sdl_surface->pixels &&
+	    sdl_SurfaceFormat(sf->sdl_surface) == SDL_PIXELFORMAT_XRGB8888 &&
+	    !SDL_MUSTLOCK(sf->sdl_surface)) {
+		SDL_Rect clip;
+#if XSYSTEM35_SDL_VERSION == 2
+		SDL_GetClipRect(sf->sdl_surface, &clip);
+#else
+		SDL_GetSurfaceClipRect(sf->sdl_surface, &clip);
+#endif
+		int sx = 0, sy = 0;
+		int cx = dx, cy = dy;
+		int cw = w, ch = h;
+		if (cx < clip.x) { sx += clip.x - cx; cw -= clip.x - cx; cx = clip.x; }
+		if (cy < clip.y) { sy += clip.y - cy; ch -= clip.y - cy; cy = clip.y; }
+		if (cx + cw > clip.x + clip.w) cw = clip.x + clip.w - cx;
+		if (cy + ch > clip.y + clip.h) ch = clip.y + clip.h - cy;
+		if (cw <= 0 || ch <= 0)
+			return;
+		const uint16_t *src_base = (const uint16_t *)cg->pic + (size_t)sy * (size_t)w + (size_t)sx;
+		uint8_t *dst_base = (uint8_t *)sf->sdl_surface->pixels +
+			(size_t)cy * (size_t)sf->sdl_surface->pitch + (size_t)cx * 4u;
+		for (int y = 0; y < ch; y++) {
+			const uint16_t *src = src_base + (size_t)y * (size_t)w;
+			uint32_t *dst = (uint32_t *)(dst_base + (size_t)y * (size_t)sf->sdl_surface->pitch);
+			for (int x = 0; x < cw; x++) {
+				dst[x] = rgb565_to_rgb888(src[x]);
+			}
+		}
+		return;
+	}
+
 	SDL_Surface *s;
 	if (cg->alpha && alpha_blend) {
 		uint16_t *p_src = (uint16_t *)cg->pic;

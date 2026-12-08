@@ -50,6 +50,43 @@
 static bool gfx_dirty;
 static gfx_RedrawFunc redraw_handler;
 static void *redraw_handler_arg;
+static SDL_Surface *staging_surface;
+static SDL_Texture *staging_texture;
+static bool staging_dirty;
+static SDL_Rect staging_dirty_rect;
+
+static void gfx_flushStaging(void) {
+	if (!gfx_texture || !staging_surface)
+		return;
+	if (staging_texture != gfx_texture) {
+		if (staging_surface->w == view_w && staging_surface->h == view_h)
+			SDL_UpdateTexture(gfx_texture, NULL, staging_surface->pixels, staging_surface->pitch);
+		staging_texture = gfx_texture;
+		staging_dirty = false;
+		return;
+	}
+	if (!staging_dirty)
+		return;
+	SDL_Rect r = staging_dirty_rect;
+	if (r.x < 0) {
+		r.w += r.x;
+		r.x = 0;
+	}
+	if (r.y < 0) {
+		r.h += r.y;
+		r.y = 0;
+	}
+	if (r.x + r.w > staging_surface->w)
+		r.w = staging_surface->w - r.x;
+	if (r.y + r.h > staging_surface->h)
+		r.h = staging_surface->h - r.y;
+	if (r.w > 0 && r.h > 0) {
+		const uint8_t *src = (const uint8_t *)staging_surface->pixels +
+			(size_t)r.y * (size_t)staging_surface->pitch + (size_t)r.x * 4u;
+		SDL_UpdateTexture(gfx_texture, &r, src, staging_surface->pitch);
+	}
+	staging_dirty = false;
+}
 
 static void gfx_pal_check(void) {
 	if (nact->ags.pal_changed) {
@@ -71,6 +108,7 @@ SDL_Color gfx_getPaletteColor(uint8_t color) {
 void gfx_updateScreen(void) {
 	if (!gfx_dirty)
 		return;
+	gfx_flushStaging();
 	SDL_RenderClear(gfx_renderer);
 	if (redraw_handler)
 		redraw_handler(redraw_handler_arg);
@@ -89,6 +127,8 @@ void gfx_updateScreen(void) {
 
 void gfx_setRedrawHandler(gfx_RedrawFunc fn, void *arg) {
 	assert(!fn || !redraw_handler);
+	if (fn)
+		gfx_flushStaging();
 	redraw_handler = fn;
 	redraw_handler_arg = arg;
 }
@@ -101,6 +141,13 @@ void gfx_resetDrawState(void) {
 	redraw_handler = NULL;
 	redraw_handler_arg = NULL;
 	gfx_dirty = false;
+	if (staging_surface) {
+		SDL_DestroySurface(staging_surface);
+		staging_surface = NULL;
+	}
+	staging_texture = NULL;
+	staging_dirty = false;
+	staging_dirty_rect = (SDL_Rect){0, 0, 0, 0};
 }
 
 /* off-screen の指定領域を Main Window へ転送 */
@@ -114,10 +161,38 @@ void gfx_updateArea(SDL_Rect *rect, SDL_Point *dst) {
 	dr.w = sr.w;
 	dr.h = sr.h;
 
-	SDL_Surface *sf;
-	SDL_LockTextureToSurface(gfx_texture, &dr, &sf);
-	SDL_BlitSurface(main_surface, &sr, sf, NULL);
-	SDL_UnlockTexture(gfx_texture);
+	if (view_w > 0 && view_h > 0 &&
+	    (!staging_surface || staging_surface->w != view_w || staging_surface->h != view_h)) {
+		if (staging_surface)
+			SDL_DestroySurface(staging_surface);
+		staging_surface = sdl_CreateSurface(view_w, view_h, SDL_PIXELFORMAT_XRGB8888);
+		staging_texture = NULL;
+		staging_dirty = false;
+		if (staging_surface) {
+			SDL_FillSurfaceRect(staging_surface, NULL, 0);
+			staging_dirty_rect = (SDL_Rect){0, 0, view_w, view_h};
+			staging_dirty = true;
+		}
+	}
+
+	if (staging_surface) {
+		SDL_BlitSurface(main_surface, &sr, staging_surface, &dr);
+		if (!staging_dirty) {
+			staging_dirty_rect = dr;
+			staging_dirty = true;
+		} else {
+			int x0 = min(staging_dirty_rect.x, dr.x);
+			int y0 = min(staging_dirty_rect.y, dr.y);
+			int x1 = max(staging_dirty_rect.x + staging_dirty_rect.w, dr.x + dr.w);
+			int y1 = max(staging_dirty_rect.y + staging_dirty_rect.h, dr.y + dr.h);
+			staging_dirty_rect = (SDL_Rect){x0, y0, x1 - x0, y1 - y0};
+		}
+	} else {
+		SDL_Surface *sf;
+		SDL_LockTextureToSurface(gfx_texture, &dr, &sf);
+		SDL_BlitSurface(main_surface, &sr, sf, NULL);
+		SDL_UnlockTexture(gfx_texture);
+	}
 
 	gfx_dirty = true;
 }
