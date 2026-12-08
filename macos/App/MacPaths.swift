@@ -5,6 +5,13 @@ enum MacPaths {
         let directory: URL
     }
 
+    struct BackupSaveLocation {
+        let archiveKey: String
+        let syncName: String
+        let relativeComponents: [String]
+        let directory: URL
+    }
+
     private static let legacyEngines = ["system3", "xsystem35", "xsystem4"]
 
     private static func canonical(_ url: URL) -> URL {
@@ -126,6 +133,100 @@ enum MacPaths {
                 for gameDir in nonHiddenSubdirs(of: launchEntries) {
                     for hashDir in nonHiddenSubdirs(of: gameDir) {
                         record(syncName: "\(gameDir.lastPathComponent)__\(hashDir.lastPathComponent)", directory: hashDir)
+                    }
+                }
+            }
+        }
+        return locations
+    }
+
+    private static func isSafeSegment(_ segment: String) -> Bool {
+        !segment.isEmpty && segment != "." && segment != ".." &&
+            !segment.hasPrefix(".") && segment != "__MACOSX" &&
+            !segment.contains("/") && !segment.contains("\\") && !segment.contains("\0")
+    }
+
+    static func validateBackupRelativeComponents(_ parts: [String]) -> [String]? {
+        if parts.count == 2, parts[0] == "Saves", isSafeSegment(parts[1]) {
+            return parts
+        }
+        if parts.count == 3, legacyEngines.contains(parts[0]), parts[1] == "saves", isSafeSegment(parts[2]) {
+            return parts
+        }
+        if parts.count == 5, parts[0] == "xsystem4", parts[1] == "saves", parts[2] == ".launch-entries",
+           isSafeSegment(parts[3]), parts[4].count == 16,
+           parts[4].utf8.allSatisfy({ ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102) }) {
+            return parts
+        }
+        return nil
+    }
+
+    static func countSaveLocations(named name: String, root: URL) -> Int {
+        var count = 0
+        if isRealDirectory(root.appendingPathComponent("Saves").appendingPathComponent(name)) {
+            count += 1
+        }
+        for engine in legacyEngines {
+            if isRealDirectory(root.appendingPathComponent(engine).appendingPathComponent("saves").appendingPathComponent(name)) {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    /// Enumerates every populated local save directory across modern `Saves/` and all legacy
+    /// `<engine>/saves/` roots (including `xsystem4/saves/.launch-entries/<game>/<hash>`) without
+    /// dropping same-named installations. Each location gets a unique archive top-level key and
+    /// its validated relative path components for lossless restore.
+    static func allBackupSaveLocations(root: URL) -> [BackupSaveLocation] {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+        var locations: [BackupSaveLocation] = []
+        var usedKeys: Set<String> = []
+
+        func nonHiddenSubdirs(of base: URL) -> [URL] {
+            guard isRealDirectory(base),
+                  let items = try? fm.contentsOfDirectory(at: base, includingPropertiesForKeys: keys) else { return [] }
+            return items
+                .filter { !$0.lastPathComponent.hasPrefix(".") && $0.lastPathComponent != "__MACOSX" && isRealDirectory($0) }
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        }
+
+        func uniqueArchiveKey(preferred: String, fallback: String) -> String {
+            if usedKeys.insert(preferred.lowercased()).inserted { return preferred }
+            if usedKeys.insert(fallback.lowercased()).inserted { return fallback }
+            var index = 2
+            while !usedKeys.insert("\(fallback)_\(index)".lowercased()).inserted { index += 1 }
+            return "\(fallback)_\(index)"
+        }
+
+        for dir in nonHiddenSubdirs(of: root.appendingPathComponent("Saves")) {
+            guard hasNonHiddenFiles(in: dir) else { continue }
+            let name = dir.lastPathComponent
+            let key = uniqueArchiveKey(preferred: name, fallback: "\(name)__modern")
+            locations.append(BackupSaveLocation(archiveKey: key, syncName: name, relativeComponents: ["Saves", name], directory: dir))
+        }
+        for engine in legacyEngines {
+            let savesRoot = root.appendingPathComponent(engine).appendingPathComponent("saves")
+            for dir in nonHiddenSubdirs(of: savesRoot) {
+                guard hasNonHiddenFiles(in: dir) else { continue }
+                let name = dir.lastPathComponent
+                let key = uniqueArchiveKey(preferred: name, fallback: "\(name)__legacy_\(engine)")
+                locations.append(BackupSaveLocation(archiveKey: key, syncName: name, relativeComponents: [engine, "saves", name], directory: dir))
+            }
+            if engine == "xsystem4" {
+                let launchEntries = savesRoot.appendingPathComponent(".launch-entries")
+                for gameDir in nonHiddenSubdirs(of: launchEntries) {
+                    for hashDir in nonHiddenSubdirs(of: gameDir) {
+                        guard hasNonHiddenFiles(in: hashDir) else { continue }
+                        let syncName = "\(gameDir.lastPathComponent)__\(hashDir.lastPathComponent)"
+                        let key = uniqueArchiveKey(preferred: syncName, fallback: "\(syncName)__legacy_xsystem4")
+                        locations.append(BackupSaveLocation(
+                            archiveKey: key,
+                            syncName: syncName,
+                            relativeComponents: ["xsystem4", "saves", ".launch-entries", gameDir.lastPathComponent, hashDir.lastPathComponent],
+                            directory: hashDir
+                        ))
                     }
                 }
             }

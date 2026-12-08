@@ -1241,7 +1241,23 @@ final class GameLibrary: ObservableObject {
     private static func bootEntryKey(_ game: Game) -> String { "hub.system4BootEntry." + game.id }
 
     func bootEntry(for game: Game) -> String {
-        UserDefaults.standard.string(forKey: Self.bootEntryKey(game)) ?? ""
+        let key = Self.bootEntryKey(game)
+        if let value = UserDefaults.standard.string(forKey: key) {
+            return value
+        }
+#if os(macOS)
+        if game.id != game.name &&
+            !FileManager.default.fileExists(atPath: gamesDirectory.appendingPathComponent(game.name).path) &&
+            games.filter({ $0.name == game.name }).count <= 1 {
+            let legacyKey = "hub.system4BootEntry." + game.name
+            if let migrated = UserDefaults.standard.string(forKey: legacyKey), !migrated.isEmpty {
+                UserDefaults.standard.set(migrated, forKey: key)
+                UserDefaults.standard.removeObject(forKey: legacyKey)
+                return migrated
+            }
+        }
+#endif
+        return ""
     }
 
     func setBootEntry(_ entry: String, for game: Game) {
@@ -1252,7 +1268,23 @@ final class GameLibrary: ObservableObject {
     private static func textEncodingKey(_ game: Game) -> String { "hub.textEncoding." + game.id }
 
     func textEncoding(for game: Game) -> GameTextEncoding {
-        GameTextEncoding.normalize(UserDefaults.standard.string(forKey: Self.textEncodingKey(game)))
+        let key = Self.textEncodingKey(game)
+        if let raw = UserDefaults.standard.string(forKey: key) {
+            return GameTextEncoding.normalize(raw)
+        }
+#if os(macOS)
+        if game.id != game.name &&
+            !FileManager.default.fileExists(atPath: gamesDirectory.appendingPathComponent(game.name).path) &&
+            games.filter({ $0.name == game.name }).count <= 1 {
+            let legacyKey = "hub.textEncoding." + game.name
+            if let migrated = UserDefaults.standard.string(forKey: legacyKey) {
+                UserDefaults.standard.set(migrated, forKey: key)
+                UserDefaults.standard.removeObject(forKey: legacyKey)
+                return GameTextEncoding.normalize(migrated)
+            }
+        }
+#endif
+        return .auto
     }
 
     func setTextEncoding(_ encoding: GameTextEncoding, for game: Game) {
@@ -1825,8 +1857,8 @@ final class GameLibrary: ObservableObject {
               let data = try? Data(contentsOf: iniURL) else { return nil }
         let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
         var result: String?
-        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            var line = String(rawLine)
+        for rawLine in text.components(separatedBy: .newlines) {
+            var line = rawLine
             if line.hasPrefix("\u{FEFF}") { line.removeFirst() }
             line = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if line.isEmpty || line.hasPrefix(";") || line.hasPrefix("#") || line.hasPrefix("//") {

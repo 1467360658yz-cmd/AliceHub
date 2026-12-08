@@ -101,24 +101,24 @@ import Foundation
         precondition(try Data(contentsOf: conflictModernDir.appendingPathComponent("slot.asd")) == Data("modern-untouched".utf8))
         precondition(SaveSyncFolder.conflictedPaths(game: "ConflictGame", documents: syncRoot, support: supportDir, localDirectory: conflictLegacyDir).isEmpty)
 
-        // Legacy System 4 custom SaveFolder (.launch-entries/<name>/<fnv1a64>) and distinct same-named Game.id.
+        // Legacy System 4 custom SaveFolder (.launch-entries/<name>/<fnv1a64>) with Windows CRLF INI and distinct same-named Game.id.
         let legacyRoot = root.appendingPathComponent("legacy-layout")
         let evrDir = legacyRoot.appendingPathComponent("xsystem4/games/EvenicleRance")
         try fm.createDirectory(at: evrDir, withIntermediateDirectories: true)
-        try Data("CodeName = \"EvenicleRance.ain\"\nSaveFolder = \"SaveDataCN\"\n".utf8).write(to: evrDir.appendingPathComponent("AliceStart.ini"))
+        try Data("CodeName = \"EvenicleRance.ain\"\r\nSaveFolder = \"SaveDataCN\"\r\n".utf8).write(to: evrDir.appendingPathComponent("AliceStart.ini"))
         try Data().write(to: evrDir.appendingPathComponent("EvenicleRance.ain"))
         let haruDir = legacyRoot.appendingPathComponent("xsystem4/games/Haruurare")
         try fm.createDirectory(at: haruDir, withIntermediateDirectories: true)
-        try Data("CodeName = \"haru.ain\"\nSaveFolder = \"SaveData\"\n".utf8).write(to: haruDir.appendingPathComponent("System40.ini"))
-        try Data("CodeName = \"haru_c.ain\"\nSaveFolder = \"SaveData_C\"\n".utf8).write(to: haruDir.appendingPathComponent("AliceStart2.ini"))
-        try Data("CodeName = \"haru_c.ain\"\nSaveFolder = \"SaveDataMod\"\n".utf8).write(to: haruDir.appendingPathComponent("CustomMod.ini"))
+        try Data("CodeName = \"haru.ain\"\r\nSaveFolder = \"SaveData\"\r\n".utf8).write(to: haruDir.appendingPathComponent("System40.ini"))
+        try Data("CodeName = \"haru_c.ain\"\r\nSaveFolder = \"SaveData_C\"\r\n".utf8).write(to: haruDir.appendingPathComponent("AliceStart2.ini"))
+        try Data("CodeName = \"haru_c.ain\"\r\nSaveFolder = \"SaveDataMod\"\r\n".utf8).write(to: haruDir.appendingPathComponent("CustomMod.ini"))
         try Data().write(to: haruDir.appendingPathComponent("haru.ain"))
         try Data().write(to: haruDir.appendingPathComponent("haru_c.ain"))
         let modernR10 = legacyRoot.appendingPathComponent("Games/Rance10")
         let legacyR10 = legacyRoot.appendingPathComponent("xsystem4/games/Rance10")
         for dir in [modernR10, legacyR10] {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-            try Data("CodeName = \"Rance10.ain\"\n".utf8).write(to: dir.appendingPathComponent("AliceStart.ini"))
+            try Data("CodeName = \"Rance10.ain\"\r\n".utf8).write(to: dir.appendingPathComponent("AliceStart.ini"))
             try Data().write(to: dir.appendingPathComponent("Rance10.ain"))
         }
         let legacyLib = GameLibrary(documents: legacyRoot)
@@ -135,38 +135,73 @@ import Foundation
         let modernR10Game = legacyLib.games.first(where: { $0.url.standardizedFileURL.path == modernR10.standardizedFileURL.path })!
         let legacyR10Game = legacyLib.games.first(where: { $0.url.standardizedFileURL.path == legacyR10.standardizedFileURL.path })!
         precondition(modernR10Game.id == "Rance10" && legacyR10Game.id == "xsystem4/games/Rance10")
+        // Unambiguous legacy launch preference migration (bootEntry + textEncoding).
+        let legacyBootKey = "hub.system4BootEntry.Haruurare"
+        let legacyEncKey = "hub.textEncoding.Haruurare"
+        let scopedBootKey = "hub.system4BootEntry." + haruGame.id
+        let scopedEncKey = "hub.textEncoding." + haruGame.id
+        defer {
+            for k in [legacyBootKey, legacyEncKey, scopedBootKey, scopedEncKey] {
+                UserDefaults.standard.removeObject(forKey: k)
+            }
+        }
+        UserDefaults.standard.set("CustomMod.ini", forKey: legacyBootKey)
+        UserDefaults.standard.set("gbk", forKey: legacyEncKey)
+        precondition(legacyLib.bootEntry(for: haruGame) == "CustomMod.ini")
+        precondition(legacyLib.textEncoding(for: haruGame) == .gbk)
         legacyLib.delete(legacyR10Game)
         precondition(!fm.fileExists(atPath: legacyR10.path) && fm.fileExists(atPath: modernR10.path), "Deleting legacy copy must not delete modern copy")
 
-        // exportAllSavesZip includes legacy saves (including legacy-only roots, duplicate priority, empty modern dir, and .launch-entries).
-        let legacyOnlyRoot = root.appendingPathComponent("export-legacy-only")
-        let legacyOnlySlot = legacyOnlyRoot.appendingPathComponent("xsystem4/saves/OnlyLegacy/slot.asd")
-        let legacyCustomSlot = legacyOnlyRoot.appendingPathComponent("xsystem4/saves/.launch-entries/EvenicleRance/fd86c01f18c45b45/slot.asd")
+        // Unambiguous legacy sync state migration preserves prior baseline without false conflicts.
+        let migRoot = root.appendingPathComponent("sync-migrate")
+        let migLegacyDir = migRoot.appendingPathComponent("xsystem4/saves/SoloLegacy")
+        let migRemoteDir = cloud.appendingPathComponent("SoloLegacy")
+        try fm.createDirectory(at: migLegacyDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: migRemoteDir, withIntermediateDirectories: true)
+        try Data("v1".utf8).write(to: migLegacyDir.appendingPathComponent("slot.asd"))
+        let migFolderID = UserDefaults.standard.string(forKey: "hub.saveSync.folderID") ?? "default"
+        let migStateDir = supportDir.appendingPathComponent("save_sync/\(migFolderID)")
+        let legacyUnscopedState = migStateDir.appendingPathComponent("SoloLegacy.json")
+        _ = try SaveSync(game: "SoloLegacy", documents: migRoot, folder: cloud, state: legacyUnscopedState, localDirectory: migLegacyDir).sync()
+        precondition(fm.fileExists(atPath: legacyUnscopedState.path))
+        // Now edit locally only: migrated baseline must upload cleanly with 0 conflicts.
+        try Data("v2".utf8).write(to: migLegacyDir.appendingPathComponent("slot.asd"))
+        let migSummary = try SaveSyncFolder.sync(game: "SoloLegacy", documents: migRoot, support: supportDir, localDirectory: migLegacyDir)
+        precondition(migSummary?.conflicts == 0 && migSummary?.pushed == 1)
+        precondition(try Data(contentsOf: migRemoteDir.appendingPathComponent("slot.asd")) == Data("v2".utf8))
+
+        // exportAllSavesZip + importAllSavesZip preserve ALL locations (modern, same-named legacy, and .launch-entries) losslessly.
+        let backupSrc = root.appendingPathComponent("backup-src")
+        let legacyOnlySlot = backupSrc.appendingPathComponent("xsystem4/saves/OnlyLegacy/slot.asd")
+        let legacyCustomSlot = backupSrc.appendingPathComponent("xsystem4/saves/.launch-entries/EvenicleRance/fd86c01f18c45b45/slot.asd")
         try fm.createDirectory(at: legacyOnlySlot.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.createDirectory(at: legacyCustomSlot.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("only-legacy".utf8).write(to: legacyOnlySlot)
         try Data("custom-entry".utf8).write(to: legacyCustomSlot)
         let legacyOnlyZip = root.appendingPathComponent("legacy-only.zip")
-        let legacyExport = try SaveSyncFolder.exportAllSavesZip(documents: legacyOnlyRoot, to: legacyOnlyZip)
+        let legacyExport = try SaveSyncFolder.exportAllSavesZip(documents: backupSrc, to: legacyOnlyZip)
         precondition(legacyExport.gameCount == 2 && legacyExport.fileCount == 2)
-        let legacyEntries = Dictionary(uniqueKeysWithValues: try SaveZip.read(legacyOnlyZip).map { ($0.name, $0.data) })
-        precondition(legacyEntries["OnlyLegacy/slot.asd"] == Data("only-legacy".utf8))
-        precondition(legacyEntries["EvenicleRance__fd86c01f18c45b45/slot.asd"] == Data("custom-entry".utf8))
-        // Populate modern duplicate + empty modern dir that must not shadow populated legacy dir.
-        let dupModern = legacyOnlyRoot.appendingPathComponent("Saves/DupGame/slot.asd")
-        let dupLegacy = legacyOnlyRoot.appendingPathComponent("xsystem4/saves/DupGame/slot.asd")
-        let emptyModern = legacyOnlyRoot.appendingPathComponent("Saves/OnlyLegacy")
+        // Add both modern and legacy saves sharing the same game name; NEITHER may be dropped.
+        let dupModern = backupSrc.appendingPathComponent("Saves/DupGame/slot01.asd")
+        let dupLegacy = backupSrc.appendingPathComponent("xsystem4/saves/DupGame/slot02.asd")
+        let emptyModern = backupSrc.appendingPathComponent("Saves/OnlyLegacy")
         try fm.createDirectory(at: dupModern.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.createDirectory(at: dupLegacy.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.createDirectory(at: emptyModern, withIntermediateDirectories: true)
-        try Data("modern-wins".utf8).write(to: dupModern)
-        try Data("legacy-shadowed".utf8).write(to: dupLegacy)
+        try Data("modern-slot01".utf8).write(to: dupModern)
+        try Data("legacy-slot02".utf8).write(to: dupLegacy)
         let mixedZip = root.appendingPathComponent("mixed.zip")
-        let mixedExport = try SaveSyncFolder.exportAllSavesZip(documents: legacyOnlyRoot, to: mixedZip)
-        precondition(mixedExport.gameCount == 3 && mixedExport.fileCount == 3)
-        let mixedEntries = Dictionary(uniqueKeysWithValues: try SaveZip.read(mixedZip).map { ($0.name, $0.data) })
-        precondition(mixedEntries["DupGame/slot.asd"] == Data("modern-wins".utf8))
-        precondition(mixedEntries["OnlyLegacy/slot.asd"] == Data("only-legacy".utf8))
+        let mixedExport = try SaveSyncFolder.exportAllSavesZip(documents: backupSrc, to: mixedZip)
+        precondition(mixedExport.gameCount == 4 && mixedExport.fileCount == 4)
+        // Restore into a fresh root and verify every modern, legacy, and .launch-entries file lands at its original layout.
+        let restoreRoot = root.appendingPathComponent("backup-restore")
+        let restoreSupport = root.appendingPathComponent("backup-restore-support")
+        let restored = try SaveSyncFolder.importAllSavesZip(from: mixedZip, documents: restoreRoot, support: restoreSupport)
+        precondition(restored.gameCount == 4 && restored.fileCount == 4)
+        precondition(try Data(contentsOf: restoreRoot.appendingPathComponent("Saves/DupGame/slot01.asd")) == Data("modern-slot01".utf8))
+        precondition(try Data(contentsOf: restoreRoot.appendingPathComponent("xsystem4/saves/DupGame/slot02.asd")) == Data("legacy-slot02".utf8))
+        precondition(try Data(contentsOf: restoreRoot.appendingPathComponent("xsystem4/saves/OnlyLegacy/slot.asd")) == Data("only-legacy".utf8))
+        precondition(try Data(contentsOf: restoreRoot.appendingPathComponent("xsystem4/saves/.launch-entries/EvenicleRance/fd86c01f18c45b45/slot.asd")) == Data("custom-entry".utf8))
 
         // Shared ~/Library/Caches must never be enumerated by HubCacheFiles on non-sandboxed macOS.
         if let userCaches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
