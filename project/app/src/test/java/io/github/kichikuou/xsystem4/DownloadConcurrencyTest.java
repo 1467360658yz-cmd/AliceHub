@@ -534,4 +534,172 @@ public class DownloadConcurrencyTest {
         assertTrue("Hashless 200 OK fallback with wrong size must fail", rejectedWrongSize);
         assertFalse(wrongPart.exists());
     }
+
+    @Test
+    public void segmentedDownloadClaimsSmallSegmentsInFileOrder() throws Exception {
+        // 512 KB + 5 bytes over 4 connections: 4 segments per connection, so 16 segments of 32 KB.
+        // The 5-byte remainder is below the 16 KB minimum and goes into the last segment.
+        byte[] payload = pattern(512 * 1024 + 5, 9);
+        int segmentBytes = 32 * 1024;
+        int connections = 4;
+        Resource res = new Resource(payload, "\"ordered-etag\"");
+        res.delayMs = 5L;
+        routes.put("/ordered.zip", res);
+        File dir = tmp.newFolder("seg-ordered").getCanonicalFile();
+        ShadowStatFs.registerStats(dir.getPath(), 1_000_000, 1_000_000, 1_000_000);
+        File part = new File(dir, "ordered.zip.part");
+
+        OnlineInstaller.INSTANCE.downloadFileWithResume(
+                localUrl("/ordered.zip"),
+                part,
+                payload.length,
+                sha256(payload),
+                Collections.emptyMap(),
+                null,
+                () -> Unit.INSTANCE,
+                (done, total, speed) -> Unit.INSTANCE,
+                connections,
+                32 * 1024L
+        );
+
+        assertArrayEquals(payload, Files.readAllBytes(part.toPath()));
+        JSONObject finishedMeta = new JSONObject(
+                new String(Files.readAllBytes(new File(part.getPath() + ".meta").toPath()), StandardCharsets.UTF_8));
+        assertTrue(finishedMeta.optBoolean("completed", false));
+        assertFalse(finishedMeta.optBoolean("segmented", false));
+
+        List<Integer> starts = new ArrayList<>();
+        synchronized (recordedRequests) {
+            for (Map<String, String> req : recordedRequests) {
+                String range = req.get("range");
+                assertNotNull("Every segment request must carry a Range header", range);
+                String spec = range.substring("bytes=".length());
+                int dash = spec.indexOf('-');
+                int start = Integer.parseInt(spec.substring(0, dash));
+                int end = Integer.parseInt(spec.substring(dash + 1));
+                int expectedEnd = start + segmentBytes == 512 * 1024 ? payload.length - 1 : start + segmentBytes - 1;
+                assertEquals("Each request covers one segment", expectedEnd, end);
+                starts.add(start);
+            }
+        }
+        assertEquals(16, starts.size());
+        // Connections claim segments in file order: a request can only be overtaken by the ones
+        // already in flight on the other connections.
+        for (int i = 0; i < starts.size(); i++) {
+            assertTrue("Request " + i + " started at " + starts.get(i) + ", too far ahead of file order",
+                    starts.get(i) < (i + connections) * segmentBytes);
+        }
+        assertTrue("Expected parallel segment connections, got peak=" + peakInFlight.get(),
+                peakInFlight.get() >= 2 && peakInFlight.get() <= connections);
+    }
+
+    @Test
+    public void segmentedDownloadRejectsContentThatDoesNotMatchTheManifestHash() throws Exception {
+        byte[] payload = pattern(256 * 1024, 5);
+        byte[] other = pattern(256 * 1024, 6);
+        routes.put("/tampered.zip", new Resource(payload, "\"tampered-etag\""));
+        File dir = tmp.newFolder("seg-tampered").getCanonicalFile();
+        ShadowStatFs.registerStats(dir.getPath(), 1_000_000, 1_000_000, 1_000_000);
+        File part = new File(dir, "tampered.zip.part");
+
+        String message = null;
+        try {
+            OnlineInstaller.INSTANCE.downloadFileWithResume(
+                    localUrl("/tampered.zip"),
+                    part,
+                    payload.length,
+                    sha256(other),
+                    Collections.emptyMap(),
+                    null,
+                    () -> Unit.INSTANCE,
+                    (done, total, speed) -> Unit.INSTANCE,
+                    8,
+                    32 * 1024L
+            );
+        } catch (java.io.IOException e) {
+            message = e.getMessage();
+        }
+        assertNotNull("A segmented download with the wrong content must fail", message);
+        assertTrue(message, message.startsWith("SHA-256 verification failed"));
+        assertFalse(part.exists());
+        assertFalse(new File(part.getPath() + ".meta").exists());
+    }
+
+    // The downloader calls checkCancelled from every read loop, so the call stack shows which hash runs.
+    private static boolean onStack(String methodName) {
+        for (StackTraceElement e : Thread.currentThread().getStackTrace()) {
+            if (e.getMethodName().contains(methodName)) return true;
+        }
+        return false;
+    }
+
+    @Test
+    public void segmentedDownloadVerifiesTheHashWithoutRereadingTheFile() throws Exception {
+        byte[] payload = pattern(512 * 1024, 11);
+        Resource res = new Resource(payload, "\"prefix-etag\"");
+        res.delayMs = 5L;
+        routes.put("/prefix.zip", res);
+        File dir = tmp.newFolder("seg-prefix").getCanonicalFile();
+        ShadowStatFs.registerStats(dir.getPath(), 1_000_000, 1_000_000, 1_000_000);
+        File part = new File(dir, "prefix.zip.part");
+        AtomicInteger fullFileHashChecks = new AtomicInteger();
+
+        OnlineInstaller.INSTANCE.downloadFileWithResume(
+                localUrl("/prefix.zip"),
+                part,
+                payload.length,
+                sha256(payload),
+                Collections.emptyMap(),
+                null,
+                () -> {
+                    if (onStack("computeFileSha256")) fullFileHashChecks.incrementAndGet();
+                    return Unit.INSTANCE;
+                },
+                (done, total, speed) -> Unit.INSTANCE,
+                4,
+                32 * 1024L
+        );
+
+        assertArrayEquals(payload, Files.readAllBytes(part.toPath()));
+        assertEquals("The completed prefix is hashed as segments finish; no full-file re-read",
+                0, fullFileHashChecks.get());
+    }
+
+    @Test
+    public void segmentedDownloadFallsBackToAFullHashWhenPrefixHashingFails() throws Exception {
+        byte[] payload = pattern(4 * 1024 * 1024, 14);
+        Resource res = new Resource(payload, "\"fallback-etag\"");
+        res.delayMs = 5L;
+        routes.put("/fallback.zip", res);
+        File dir = tmp.newFolder("seg-hash-fallback").getCanonicalFile();
+        ShadowStatFs.registerStats(dir.getPath(), 1_000_000, 1_000_000, 1_000_000);
+        File part = new File(dir, "fallback.zip.part");
+        AtomicInteger prefixHashChecks = new AtomicInteger();
+        AtomicInteger fullFileHashChecks = new AtomicInteger();
+
+        // 2 connections and a 1 MiB threshold give 512 KiB segments, each hashed in two reads.
+        // Fail the second read, half-way through the first segment.
+        OnlineInstaller.INSTANCE.downloadFileWithResume(
+                localUrl("/fallback.zip"),
+                part,
+                payload.length,
+                sha256(payload),
+                Collections.emptyMap(),
+                null,
+                () -> {
+                    if (onStack("computeFileSha256")) fullFileHashChecks.incrementAndGet();
+                    if (onStack("hashNextCompletedSegments") && prefixHashChecks.incrementAndGet() == 2) {
+                        throw new IllegalStateException("injected read failure");
+                    }
+                    return Unit.INSTANCE;
+                },
+                (done, total, speed) -> Unit.INSTANCE,
+                2,
+                1024 * 1024L
+        );
+
+        assertArrayEquals(payload, Files.readAllBytes(part.toPath()));
+        assertTrue("A failed prefix hash must fall back to hashing the whole file",
+                fullFileHashChecks.get() > 0);
+    }
 }

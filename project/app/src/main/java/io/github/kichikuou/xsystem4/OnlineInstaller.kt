@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicLongArray
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantLock
 
 data class ModDownloadRequest(
     val url: String,
@@ -614,30 +615,49 @@ object OnlineInstaller {
     ): Int {
         val capped = AppSettings.normalizeDownloadConcurrency(maxConnections)
         if (capped <= 1 || remainingBytes < minSegmentedBytes || minSegmentedBytes <= 0L) return 1
-        val minChunk = (minSegmentedBytes / 2L).coerceAtLeast(1L).coerceAtMost(MIN_SEGMENT_SIZE_BYTES)
-        val bySize = (remainingBytes / minChunk).coerceAtMost(capped.toLong()).toInt().coerceAtLeast(1)
+        val bySize = (remainingBytes / minSegmentBytes(minSegmentedBytes)).coerceAtMost(capped.toLong()).toInt().coerceAtLeast(1)
         return bySize.coerceIn(1, capped)
     }
 
+    // Segmented files get about this many segments per connection, normally at most MAX_SEGMENT_BYTES:
+    // small enough that the file fills in order, large enough that per-request latency stays minor.
+    private const val SEGMENTS_PER_CONNECTION = 4L
+    private const val MAX_SEGMENT_BYTES = 32L * 1024L * 1024L
+    // Upper bound on segments per file; keeps .part.meta small. Files over 4 GiB get larger segments.
+    private const val MAX_SEGMENTS_PER_FILE = 128L
+
+    private fun minSegmentBytes(minSegmentedBytes: Long): Long =
+        (minSegmentedBytes / 2L).coerceAtLeast(1L).coerceAtMost(MIN_SEGMENT_SIZE_BYTES)
+
+    /**
+     * Splits the remaining bytes into several segments per connection rather than one. Connections
+     * claim them in file order, so the file completes front to back, no single long segment is left
+     * for the last connection, and the completed prefix can be hashed while it is still cached.
+     * A remainder shorter than the minimum segment size is folded into the last segment.
+     */
     internal fun buildInitialSegments(
         alreadyDonePrefix: Long,
         totalBytes: Long,
-        segmentCount: Int
+        connections: Int,
+        minSegmentedBytes: Long = DEFAULT_MIN_SEGMENTED_BYTES
     ): List<SegmentProgress> {
-        val out = ArrayList<SegmentProgress>(segmentCount + 1)
+        val remaining = totalBytes - alreadyDonePrefix
+        val minBytes = minSegmentBytes(minSegmentedBytes)
+        val perConnection = remaining / (connections.coerceAtLeast(1) * SEGMENTS_PER_CONNECTION)
+        val segmentBytes = maxOf(
+            perConnection.coerceIn(minBytes, MAX_SEGMENT_BYTES),
+            (remaining + MAX_SEGMENTS_PER_FILE - 1L) / MAX_SEGMENTS_PER_FILE
+        )
+        val out = ArrayList<SegmentProgress>()
         if (alreadyDonePrefix > 0L) {
             out.add(SegmentProgress(0L, alreadyDonePrefix - 1L, alreadyDonePrefix))
         }
-        val remaining = totalBytes - alreadyDonePrefix
-        val count = segmentCount.coerceAtLeast(1)
-        val base = remaining / count
-        val rem = remaining % count
         var cursor = alreadyDonePrefix
-        for (i in 0 until count) {
-            val len = base + if (i < rem) 1L else 0L
-            if (len <= 0L) continue
-            out.add(SegmentProgress(cursor, cursor + len - 1L, 0L))
-            cursor += len
+        while (cursor < totalBytes) {
+            var end = minOf(cursor + segmentBytes, totalBytes) - 1L
+            if (totalBytes - (end + 1L) < minBytes) end = totalBytes - 1L
+            out.add(SegmentProgress(cursor, end, 0L))
+            cursor = end + 1L
         }
         return out
     }
@@ -3849,7 +3869,7 @@ object OnlineInstaller {
                 runSingleStreamAndFinish()
                 return
             }
-            segments = buildInitialSegments(curLen, knownTotal, segCount)
+            segments = buildInitialSegments(curLen, knownTotal, segCount, minSegmentedBytes)
             startedWithPartial = curLen > 0L
         }
 
@@ -4050,6 +4070,68 @@ object OnlineInstaller {
             }
         }
 
+        // SHA-256 of the completed prefix, extended as segments finish. Reading a segment right after
+        // it is written hits the page cache; re-reading the whole file at the end competes with the
+        // other downloads for disk I/O. If anything goes wrong here, the final check re-reads the file.
+        val prefixDigest = if (hashless) null else MessageDigest.getInstance("SHA-256")
+        val prefixHashLock = ReentrantLock()
+        val hashedSegments = AtomicInteger(0)
+        val prefixHashFailed = AtomicBoolean(false)
+
+        fun hashNextCompletedSegmentsLocked(digest: MessageDigest) {
+            var idx = hashedSegments.get()
+            if (idx >= segments.size || !segments[idx].isComplete) return
+            try {
+                RandomAccessFile(destPartFile, "r").use { raf ->
+                    val buf = ByteArray(256 * 1024)
+                    while (idx < segments.size && segments[idx].isComplete) {
+                        val seg = segments[idx]
+                        raf.seek(seg.start)
+                        var left = seg.length
+                        while (left > 0L) {
+                            segCheckCancelled()
+                            val n = raf.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+                            if (n < 0) throw IOException("Unexpected EOF while hashing ${destPartFile.name}")
+                            digest.update(buf, 0, n)
+                            left -= n.toLong()
+                        }
+                        idx++
+                        hashedSegments.set(idx)
+                    }
+                }
+            } catch (e: Exception) {
+                prefixHashFailed.set(true)
+                if (e is CancellationException) throw e
+            }
+        }
+
+        fun hashCompletedPrefix() {
+            val digest = prefixDigest ?: return
+            while (!prefixHashFailed.get()) {
+                val next = hashedSegments.get()
+                if (next >= segments.size || !segments[next].isComplete) return
+                // Another worker is hashing; it re-checks for newly completed segments after unlocking.
+                if (!prefixHashLock.tryLock()) return
+                try {
+                    hashNextCompletedSegmentsLocked(digest)
+                } finally {
+                    prefixHashLock.unlock()
+                }
+            }
+        }
+
+        fun finishPrefixHash(): String? {
+            val digest = prefixDigest ?: return null
+            prefixHashLock.lock()
+            try {
+                if (!prefixHashFailed.get()) hashNextCompletedSegmentsLocked(digest)
+                if (prefixHashFailed.get() || hashedSegments.get() != segments.size) return null
+                return hexOf(digest.digest())
+            } finally {
+                prefixHashLock.unlock()
+            }
+        }
+
         fun onSegmentTaskExited(err: Throwable?) {
             if (err != null && !needsCleanRestart.get()) {
                 if (fileError.compareAndSet(null, err)) {
@@ -4085,7 +4167,7 @@ object OnlineInstaller {
                     throw IOException("Downloaded size mismatch: expected $totalBytes, got ${destPartFile.length()}")
                 }
                 if (!hashless) {
-                    val actualSha = computeFileSha256(destPartFile, checkCancelled)
+                    val actualSha = finishPrefixHash() ?: computeFileSha256(destPartFile, checkCancelled)
                     if (!actualSha.equals(expectedSha256, ignoreCase = true)) {
                         destPartFile.delete()
                         metaFile.delete()
@@ -4104,13 +4186,28 @@ object OnlineInstaller {
             }
         }
 
-        fun spawnRemainingSegments(rest: List<SegmentProgress>) {
-            for (seg in rest) {
+        // Workers claim unfinished segments in file order, so the file fills roughly front to back
+        // and the hasher can follow just behind the downloads.
+        val nextUnfinished = AtomicInteger(1)
+
+        fun downloadClaimedSegments() {
+            while (true) {
+                val idx = nextUnfinished.getAndIncrement()
+                if (idx >= unfinished.size) return
+                val seg = unfinished[idx]
+                runSegmentLoop(seg)
+                if (!seg.isComplete) return
+                hashCompletedPrefix()
+            }
+        }
+
+        fun spawnSegmentWorkers(count: Int) {
+            repeat(count) {
                 activeSegTasks.incrementAndGet()
                 val submitted = submitSubTask {
                     var err: Throwable? = null
                     try {
-                        runSegmentLoop(seg)
+                        downloadClaimedSegments()
                     } catch (t: Throwable) {
                         err = t
                     } finally {
@@ -4124,13 +4221,18 @@ object OnlineInstaller {
         }
 
         val probeSeg = unfinished.first()
-        val restSegs = unfinished.drop(1)
+        val extraWorkers = AppSettings.normalizeDownloadConcurrency(maxConnections)
+            .coerceAtMost(unfinished.size) - 1
 
         if (alreadySegmented) {
-            spawnRemainingSegments(restSegs)
+            spawnSegmentWorkers(extraWorkers)
             var err: Throwable? = null
             try {
                 runSegmentLoop(probeSeg)
+                if (probeSeg.isComplete) {
+                    hashCompletedPrefix()
+                    downloadClaimedSegments()
+                }
             } catch (t: Throwable) {
                 err = t
             } finally {
@@ -4264,7 +4366,7 @@ object OnlineInstaller {
                     if (!destPartFile.exists()) {
                         destPartFile.createNewFile()
                     }
-                    spawnRemainingSegments(restSegs)
+                    spawnSegmentWorkers(extraWorkers)
                     var segErr: Throwable? = null
                     try {
                         try {
@@ -4281,6 +4383,10 @@ object OnlineInstaller {
                         }
                         if (!probeSeg.isComplete) {
                             runSegmentLoop(probeSeg)
+                        }
+                        if (probeSeg.isComplete) {
+                            hashCompletedPrefix()
+                            downloadClaimedSegments()
                         }
                     } catch (t: Throwable) {
                         segErr = t
@@ -4927,13 +5033,15 @@ object OnlineInstaller {
                 if (n > 0) md.update(buf, 0, n)
             }
         }
-        return md.digest().joinToString("") { "%02x".format(it) }
+        return hexOf(md.digest())
     }
 
     private fun sha256Hex(bytes: ByteArray): String {
         val md = MessageDigest.getInstance("SHA-256")
-        return md.digest(bytes).joinToString("") { "%02x".format(it) }
+        return hexOf(md.digest(bytes))
     }
+
+    private fun hexOf(digest: ByteArray): String = digest.joinToString("") { "%02x".format(it) }
 
     private fun extractArchiveExtension(fileName: String): String {
         val lower = fileName.lowercase(Locale.ROOT)
