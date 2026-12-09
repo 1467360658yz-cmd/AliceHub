@@ -3346,7 +3346,27 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                                     stagingDir = staging,
                                     targetDir = targetItem.path,
                                     cleanReplaceIfStandalone = !release.isPatch,
-                                    isCnPatch = isCnPatch
+                                    isCnPatch = isCnPatch,
+                                    checkCancelled = {
+                                        if (abortHandle.isAborted || myJob?.isActive == false) {
+                                            throw CancellationException()
+                                        }
+                                    },
+                                    onProgress = { doneFiles, totalFiles, currentName ->
+                                        val pct = if (totalFiles > 0) ((doneFiles * 1000L) / totalFiles).toInt().coerceIn(0, 1000) else null
+                                        val msg = stepPrefix + "${doneFiles}/${totalFiles} · $currentName"
+                                        mainHandler.post {
+                                            if (myJob?.isActive == true) {
+                                                setInstallProgress(
+                                                    sessionGen,
+                                                    msg,
+                                                    pct,
+                                                    cancellable = false,
+                                                    resumable = false
+                                                )
+                                            }
+                                        }
+                                    }
                                 )
                                 val baseVer = if (!release.isPatch || wasFull) {
                                     release.version
@@ -3453,13 +3473,17 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
         targetDir: File,
         cleanReplaceIfStandalone: Boolean = true,
         isCnPatch: Boolean = false,
-        allowEvenicle2IncrementalDetect: Boolean = false
+        allowEvenicle2IncrementalDetect: Boolean = false,
+        checkCancelled: (() -> Unit)? = null,
+        onProgress: ((doneFiles: Int, totalFiles: Int, currentName: String) -> Unit)? = null
     ): Boolean = applyModStagingToGameDirInternal(
         stagingDir = stagingDir,
         targetDir = targetDir,
         cleanReplaceIfStandalone = cleanReplaceIfStandalone,
         isCnPatch = isCnPatch,
-        allowEvenicle2IncrementalDetect = allowEvenicle2IncrementalDetect
+        allowEvenicle2IncrementalDetect = allowEvenicle2IncrementalDetect,
+        checkCancelled = checkCancelled,
+        onProgress = onProgress
     )
 }
 
@@ -3649,13 +3673,38 @@ internal fun restoreVanillaFromModDir(targetDir: File) {
     }
 }
 
+private fun copyFileBuffered(src: File, dst: File, buf: ByteArray, checkCancelled: (() -> Unit)?) {
+    var sinceCancel = 0L
+    src.inputStream().use { input ->
+        dst.outputStream().use { output ->
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                if (n > 0) {
+                    output.write(buf, 0, n)
+                    sinceCancel += n
+                    if (sinceCancel >= 1024L * 1024L) {
+                        sinceCancel = 0L
+                        checkCancelled?.invoke()
+                    }
+                }
+            }
+            output.flush()
+        }
+    }
+}
+
 internal fun applyModStagingToGameDirInternal(
     stagingDir: File,
     targetDir: File,
     cleanReplaceIfStandalone: Boolean = true,
     isCnPatch: Boolean = false,
-    allowEvenicle2IncrementalDetect: Boolean = false
+    allowEvenicle2IncrementalDetect: Boolean = false,
+    checkCancelled: (() -> Unit)? = null,
+    onProgress: ((doneFiles: Int, totalFiles: Int, currentName: String) -> Unit)? = null
 ): Boolean {
+    // Allow cancellation only before live targetDir mutation starts (restoreVanilla / file replacements).
+    checkCancelled?.invoke()
     val isEvenicle2Target = isCnPatch &&
         GameCatalog.classifyDirectory(targetDir, targetDir.name) == GameCatalog.ID_EVENICLE2
     if (isEvenicle2Target) {
@@ -3753,22 +3802,59 @@ internal fun applyModStagingToGameDirInternal(
         }
     }
     val addedFileNames = java.util.TreeSet(String.CASE_INSENSITIVE_ORDER).apply { addAll(addedFiles) }
+    val dirListingCache = HashMap<String, List<File>>()
+    val plannedDestByKey = HashMap<String, File>()
+    val resolvedDestinations = ArrayList<Triple<File, String, File>>(acceptedFiles.size)
+    val copyBuf = ByteArray(256 * 1024)
     var failure: Throwable? = null
     try {
-        for ((_, relPath) in acceptedFiles) {
-            val destFile = resolveCaseInsensitiveDest(targetDir, relPath)
-            destFile.parentFile?.mkdirs()
+        for ((srcFile, relPath) in acceptedFiles) {
+            val resolvedFile = resolveCaseInsensitiveDest(targetDir, relPath, dirListingCache)
+            val destFile = if (resolvedFile.exists()) {
+                resolvedFile
+            } else {
+                val resolvedRel = resolvedFile.relativeTo(targetDir).path.replace('\\', '/')
+                val normKey = resolvedRel.lowercase(java.util.Locale.ROOT)
+                val repairedKey = if (resolvedRel.any { it.code >= 0x80 }) {
+                    ArchiveExtractor.repairSjisAsGbkMojibake(resolvedRel).lowercase(java.util.Locale.ROOT)
+                } else null
+                plannedDestByKey[normKey]
+                    ?: repairedKey?.let { plannedDestByKey[it] }
+                    ?: resolvedFile.also { planned ->
+                        plannedDestByKey[normKey] = planned
+                        if (repairedKey != null) plannedDestByKey[repairedKey] = planned
+                    }
+            }
+            val parent = destFile.parentFile
+            if (parent != null && !parent.exists()) {
+                parent.mkdirs()
+                var ancestor: File? = parent
+                while (ancestor != null) {
+                    dirListingCache.remove(ancestor.path)
+                    if (ancestor == targetDir) break
+                    ancestor = ancestor.parentFile
+                }
+            }
             val destRelPath = destFile.relativeTo(targetDir).path.replace('\\', '/')
             if (!destFile.exists() && addedFileNames.add(destRelPath)) {
                 addedFiles.add(destRelPath)
             }
+            resolvedDestinations.add(Triple(srcFile, destRelPath, destFile))
         }
         if (addedFiles.isNotEmpty() || manifestFile.exists()) {
             persistAddedFiles()
         }
-        for ((srcFile, relPath) in acceptedFiles) {
-            val destFile = resolveCaseInsensitiveDest(targetDir, relPath)
-            val destRelPath = destFile.relativeTo(targetDir).path.replace('\\', '/')
+        var lastApplyProgressMs = 0L
+        val totalAccepted = resolvedDestinations.size
+        for ((idx, item) in resolvedDestinations.withIndex()) {
+            val (srcFile, destRelPath, destFile) = item
+            if (onProgress != null) {
+                val now = System.nanoTime() / 1_000_000L
+                if (idx == 0 || idx == totalAccepted - 1 || now - lastApplyProgressMs >= 150L) {
+                    lastApplyProgressMs = now
+                    onProgress(idx + 1, totalAccepted, destRelPath)
+                }
+            }
             val wasAddedByMod = addedFileNames.contains(destRelPath)
             destFile.parentFile?.mkdirs()
             if (destFile.exists()) {
@@ -3778,7 +3864,7 @@ internal fun applyModStagingToGameDirInternal(
                         val tmpBak = File(destFile.parentFile, "${destFile.name}.vanilla.bak.tmp")
                         tmpBak.delete()
                         try {
-                            destFile.copyTo(tmpBak, overwrite = true)
+                            copyFileBuffered(destFile, tmpBak, copyBuf, null)
                         } catch (t: Throwable) {
                             tmpBak.delete()
                             throw t
@@ -3799,7 +3885,7 @@ internal fun applyModStagingToGameDirInternal(
             tmpDest.delete()
             if (!srcFile.renameTo(tmpDest)) {
                 try {
-                    srcFile.copyTo(tmpDest, overwrite = true)
+                    copyFileBuffered(srcFile, tmpDest, copyBuf, null)
                 } catch (t: Throwable) {
                     tmpDest.delete()
                     throw t
@@ -3810,7 +3896,7 @@ internal fun applyModStagingToGameDirInternal(
                 destFile.delete()
             }
             if (!tmpDest.renameTo(destFile)) {
-                tmpDest.copyTo(destFile, overwrite = true)
+                copyFileBuffered(tmpDest, destFile, copyBuf, null)
                 tmpDest.delete()
             }
         }
@@ -3838,12 +3924,21 @@ internal fun applyModStagingToGameDirInternal(
     return effectiveCleanReplace || isFullStandalone
 }
 
-internal fun resolveCaseInsensitiveDest(targetDir: File, relPath: String): File {
+internal fun resolveCaseInsensitiveDest(
+    targetDir: File,
+    relPath: String,
+    listingCache: MutableMap<String, List<File>>? = null
+): File {
     val parts = relPath.replace('\\', '/').split('/').filter { it.isNotEmpty() && it != "." }
     var cur = targetDir
     for ((idx, seg) in parts.withIndex()) {
         val isLast = idx == parts.lastIndex
-        val children = cur.listFiles()?.filter { child ->
+        val rawChildren = if (listingCache != null) {
+            listingCache.getOrPut(cur.path) { cur.listFiles()?.toList() ?: emptyList() }
+        } else {
+            cur.listFiles()?.toList() ?: emptyList()
+        }
+        val children = rawChildren.filter { child ->
             if (isLast) {
                 child.isFile &&
                     !child.name.endsWith(".vanilla.bak") &&
@@ -3852,10 +3947,10 @@ internal fun resolveCaseInsensitiveDest(targetDir: File, relPath: String): File 
                 child.isDirectory
             }
         }
-        val exactMatch = children?.firstOrNull { child ->
+        val exactMatch = children.firstOrNull { child ->
             child.name.equals(seg, ignoreCase = true)
         }
-        val matched = exactMatch ?: if (children != null && seg.any { it.code >= 0x80 }) {
+        val matched = exactMatch ?: if (seg.any { it.code >= 0x80 }) {
             val repairedSeg = ArchiveExtractor.repairSjisAsGbkMojibake(seg)
             children.firstOrNull { child ->
                 child.name.any { it.code >= 0x80 } &&

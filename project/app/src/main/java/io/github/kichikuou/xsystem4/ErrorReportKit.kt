@@ -204,6 +204,10 @@ internal object ErrorReportKit {
     }
 
     fun checkAndShowPendingCrash(activity: Activity) {
+        checkAndShowPendingCrashInternal(activity, retryAttempt = 0)
+    }
+
+    private fun checkAndShowPendingCrashInternal(activity: Activity, retryAttempt: Int) {
         if (activity.isFinishing || activity.isDestroyed) return
         if (activeStandaloneDialog?.isShowing == true) return
         latestCrashCheckHostRef = java.lang.ref.WeakReference(activity)
@@ -212,8 +216,17 @@ internal object ErrorReportKit {
         val appCtx = activity.applicationContext
         val activityRef = java.lang.ref.WeakReference(activity)
         crashScanExecutor.execute {
+            var scheduleRetry = false
             try {
-                if (isGameProcessRunning(appCtx)) return@execute
+                if (isGameProcessRunning(appCtx)) {
+                    // Right after a native crash in :game, ActivityManager can still report
+                    // the dying :game process for ~100-600ms while the launcher resumes.
+                    // If a new unseen crash log already exists, retry briefly instead of dropping it.
+                    if (retryAttempt < 3 && findPendingCrashFile(appCtx) != null) {
+                        scheduleRetry = true
+                    }
+                    return@execute
+                }
                 val (targetFile, newestEffectiveTime) = findPendingCrashFile(appCtx) ?: return@execute
                 val report = buildFromLogFile(appCtx, targetFile)
                 Handler(Looper.getMainLooper()).post {
@@ -230,6 +243,15 @@ internal object ErrorReportKit {
                 Log.w(TAG, "Background pending crash check failed", t)
             } finally {
                 pendingCrashCheckInFlight.set(false)
+                if (scheduleRetry) {
+                    val delayMs = 400L * (retryAttempt + 1)
+                    Handler(Looper.getMainLooper()).postDelayed({
+                        val host = activityRef.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+                            ?: latestCrashCheckHostRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+                            ?: return@postDelayed
+                        checkAndShowPendingCrashInternal(host, retryAttempt + 1)
+                    }, delayMs)
+                }
             }
         }
     }

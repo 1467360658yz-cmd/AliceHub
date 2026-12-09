@@ -10,9 +10,74 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
-#define AH_ARCHIVE_COPY_BUFFER_SIZE 131072
+#define AH_ARCHIVE_COPY_BUFFER_SIZE (256 * 1024)
+#define AH_ARCHIVE_PROGRESS_BYTES (512 * 1024)
+#define AH_ARCHIVE_PROGRESS_MS 150
+
+static uint64_t ah_monotonic_ms(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+}
+
+static int ah_write_all(int fd, const char *buf, size_t len)
+{
+    size_t offset = 0;
+    while (offset < len) {
+        ssize_t written = write(fd, buf + offset, len - offset);
+        if (written < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (written == 0) {
+            errno = EIO;
+            return -1;
+        }
+        offset += (size_t)written;
+    }
+    return 0;
+}
+
+static int ah_is_zip_format(struct archive *a)
+{
+#if defined(ARCHIVE_FORMAT_ZIP) && defined(ARCHIVE_FORMAT_BASE_MASK)
+    return (archive_format(a) & ARCHIVE_FORMAT_BASE_MASK) == ARCHIVE_FORMAT_ZIP;
+#else
+    (void)a;
+    return 0;
+#endif
+}
+
+static int ah_skip_entry_data(struct archive *a, char *buffer, AHModArchiveProgress progress,
+                              void *context, int64_t total, uint64_t *last_progress_ms,
+                              int *cancelled)
+{
+    if (ah_is_zip_format(a)) {
+        int r = archive_read_data_skip(a);
+        return r < ARCHIVE_WARN ? -1 : 0;
+    }
+    int64_t skipped_since_report = 0;
+    for (;;) {
+        la_ssize_t n = archive_read_data(a, buffer, AH_ARCHIVE_COPY_BUFFER_SIZE);
+        if (n < 0) return -1;
+        if (n == 0) return 0;
+        skipped_since_report += n;
+        uint64_t now_ms = ah_monotonic_ms();
+        if (skipped_since_report >= AH_ARCHIVE_PROGRESS_BYTES ||
+            (now_ms >= *last_progress_ms && now_ms - *last_progress_ms >= AH_ARCHIVE_PROGRESS_MS)) {
+            *last_progress_ms = now_ms;
+            skipped_since_report = 0;
+            if (progress(context, total)) {
+                *cancelled = 1;
+                return -1;
+            }
+        }
+    }
+}
 
 static pthread_once_t locale_once = PTHREAD_ONCE_INIT;
 struct extracted_path {
@@ -62,9 +127,10 @@ int ah_archive_extract(const char *file, AHModArchiveEntry accept, AHModArchiveP
     archive_read_support_format_tar(a);
     archive_read_support_format_iso9660(a);
     archive_read_support_filter_all(a);
-    int result = -1, fd = -1, source_fd = -1, count = 0, opened = 0;
+    int result = -1, fd = -1, source_fd = -1, count = 0, opened = 0, cancelled = 0;
     struct extracted_path *paths = NULL;
-    int64_t total = 0;
+    int64_t total = 0, last_progress_total = 0;
+    uint64_t last_progress_ms = ah_monotonic_ms();
     char *path = NULL;
     char *buffer = malloc(AH_ARCHIVE_COPY_BUFFER_SIZE);
     const char *message = NULL;
@@ -79,20 +145,29 @@ int ah_archive_extract(const char *file, AHModArchiveEntry accept, AHModArchiveP
         if (archive_entry_is_encrypted(entry)) { message = "ENCRYPTED: Archive is password-protected"; goto cleanup; }
         mode_t type = archive_entry_filetype(entry);
         if ((type != AE_IFREG && type != 0) || archive_entry_symlink(entry)) {
-            if (archive_read_data_skip(a) < ARCHIVE_WARN) goto archive_error;
+            if (ah_skip_entry_data(a, buffer, progress, context, total, &last_progress_ms, &cancelled) < 0) {
+                if (cancelled) { message = "Extraction cancelled"; goto cleanup; }
+                goto archive_error;
+            }
             continue;
         }
         const char *raw = archive_entry_pathname_utf8(entry);
         if (!raw || !*raw) raw = archive_entry_pathname(entry);
         if (!raw || !*raw) {
-            if (archive_read_data_skip(a) < ARCHIVE_WARN) goto archive_error;
+            if (ah_skip_entry_data(a, buffer, progress, context, total, &last_progress_ms, &cancelled) < 0) {
+                if (cancelled) { message = "Extraction cancelled"; goto cleanup; }
+                goto archive_error;
+            }
             continue;
         }
         path = accept(context, (const uint8_t *)raw, strlen(raw),
                       archive_entry_size_is_set(entry) ? archive_entry_size(entry) : -1);
         if (progress(context, total)) { message = "Extraction cancelled"; goto cleanup; }
         if (!path) {
-            if (archive_read_data_skip(a) < ARCHIVE_WARN) goto archive_error;
+            if (ah_skip_entry_data(a, buffer, progress, context, total, &last_progress_ms, &cancelled) < 0) {
+                if (cancelled) { message = "Extraction cancelled"; goto cleanup; }
+                goto archive_error;
+            }
             continue;
         }
         const char *hardlink = archive_entry_hardlink_utf8(entry);
@@ -121,9 +196,11 @@ int ah_archive_extract(const char *file, AHModArchiveEntry accept, AHModArchiveP
             fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
             if (fd < 0) goto system_error;
             opened = 1;
+            size_t buffered = 0;
             for (;;) {
-                la_ssize_t n = source_fd >= 0 ? read(source_fd, buffer, AH_ARCHIVE_COPY_BUFFER_SIZE)
-                                              : archive_read_data(a, buffer, AH_ARCHIVE_COPY_BUFFER_SIZE);
+                size_t room = AH_ARCHIVE_COPY_BUFFER_SIZE - buffered;
+                la_ssize_t n = source_fd >= 0 ? read(source_fd, buffer + buffered, room)
+                                              : archive_read_data(a, buffer + buffered, room);
                 if (n < 0) {
                     if (source_fd >= 0) {
                         if (errno == EINTR) continue;
@@ -131,32 +208,49 @@ int ah_archive_extract(const char *file, AHModArchiveEntry accept, AHModArchiveP
                     }
                     goto archive_error;
                 }
-                if (!n) break;
-                for (la_ssize_t offset = 0; offset < n;) {
-                    ssize_t written = write(fd, buffer + offset, (size_t)(n - offset));
-                    if (written < 0 && errno == EINTR) continue;
-                    if (written <= 0) goto system_error;
-                    offset += written;
+                if (!n) {
+                    if (buffered > 0 && ah_write_all(fd, buffer, buffered) < 0) goto system_error;
+                    break;
                 }
+                buffered += (size_t)n;
                 total += n;
-                if (progress(context, total)) { message = "Extraction cancelled"; goto cleanup; }
+                if (buffered >= AH_ARCHIVE_COPY_BUFFER_SIZE) {
+                    if (ah_write_all(fd, buffer, buffered) < 0) goto system_error;
+                    buffered = 0;
+                }
+                uint64_t now_ms = ah_monotonic_ms();
+                if (total - last_progress_total >= AH_ARCHIVE_PROGRESS_BYTES ||
+                    (now_ms >= last_progress_ms && now_ms - last_progress_ms >= AH_ARCHIVE_PROGRESS_MS)) {
+                    last_progress_total = total;
+                    last_progress_ms = now_ms;
+                    if (progress(context, total)) { message = "Extraction cancelled"; goto cleanup; }
+                }
             }
             if (close(fd) != 0) { fd = -1; goto system_error; }
             fd = -1;
         }
         if (source_fd >= 0) {
             close(source_fd); source_fd = -1;
-            if (archive_read_data_skip(a) < ARCHIVE_WARN) goto archive_error;
+            if (ah_skip_entry_data(a, buffer, progress, context, total, &last_progress_ms, &cancelled) < 0) {
+                if (cancelled) { message = "Extraction cancelled"; goto cleanup; }
+                goto archive_error;
+            }
         }
-        struct extracted_path *saved = calloc(1, sizeof(*saved));
-        if (!saved) { message = "Cannot allocate extracted path"; goto cleanup; }
-        saved->name = strdup(raw);
-        if (!saved->name) { free(saved); message = "Cannot allocate extracted path"; goto cleanup; }
-        saved->path = path; saved->next = paths; paths = saved;
-        path = NULL;
+        if (!ah_is_zip_format(a)) {
+            struct extracted_path *saved = calloc(1, sizeof(*saved));
+            if (!saved) { message = "Cannot allocate extracted path"; goto cleanup; }
+            saved->name = strdup(raw);
+            if (!saved->name) { free(saved); message = "Cannot allocate extracted path"; goto cleanup; }
+            saved->path = path; saved->next = paths; paths = saved;
+            path = NULL;
+        } else {
+            free(path);
+            path = NULL;
+        }
         opened = 0;
         count++;
     }
+    if (progress(context, total)) { message = "Extraction cancelled"; goto cleanup; }
     result = count;
     goto cleanup;
 archive_error:

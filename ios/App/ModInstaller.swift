@@ -19,6 +19,9 @@ final class ModInstaller: ObservableObject {
     private var cancelled = false
     private var activeTasks: [ObjectIdentifier: URLSessionTask] = [:]
     private var activity: BackgroundActivity?
+    private var pendingReport: (text: String, fraction: Double?)?
+    private var reportScheduled = false
+    private var reportGeneration: UInt64 = 0
 
     func cancel() {
         lock.lock()
@@ -43,15 +46,38 @@ final class ModInstaller: ObservableObject {
         lock.unlock()
     }
     private func report(_ text: String, _ fraction: Double? = nil) {
-        lock.lock(); let activity = activity; lock.unlock()
+        lock.lock()
+        let activity = activity
+        let generation = reportGeneration
+        pendingReport = (text, fraction)
+        let shouldSchedule = !reportScheduled
+        if shouldSchedule { reportScheduled = true }
+        lock.unlock()
         activity?.update(fraction: fraction, detail: text)
-        DispatchQueue.main.async { self.progressText = text; self.fraction = fraction.map { min(1, max(0, $0)) } }
+        if shouldSchedule {
+            DispatchQueue.main.async {
+                self.lock.lock()
+                let snapshot = self.pendingReport
+                self.pendingReport = nil
+                self.reportScheduled = false
+                let currentGen = self.reportGeneration
+                self.lock.unlock()
+                if currentGen == generation, let snapshot {
+                    self.progressText = snapshot.text
+                    self.fraction = snapshot.fraction.map { min(1, max(0, $0)) }
+                }
+            }
+        }
     }
     @discardableResult
     private func start(_ work: @escaping () throws -> Void) -> Bool {
         lock.lock()
         guard !running else { lock.unlock(); return false }
-        running = true; cancelled = false; lock.unlock()
+        running = true; cancelled = false
+        reportGeneration &+= 1
+        pendingReport = nil
+        reportScheduled = false
+        lock.unlock()
         let publishStart = { self.isRunning = true; self.succeeded = false; self.failure = nil; self.progressText = hubText("正在加载…"); self.fraction = nil }
         if Thread.isMainThread { publishStart() } else { DispatchQueue.main.async(execute: publishStart) }
         let activity = BackgroundActivity(title: hubText("MOD 安装")) { [weak self] in self?.cancel() }
@@ -60,7 +86,11 @@ final class ModInstaller: ObservableObject {
             var failure: Error?
             do { try self.checkCancelled(); try work() } catch { failure = error }
             let result = failure
-            self.lock.lock(); self.activity = nil; self.lock.unlock()
+            self.lock.lock()
+            self.activity = nil
+            self.reportGeneration &+= 1
+            self.pendingReport = nil
+            self.lock.unlock()
             let wasPaused = result is CancellationError && activity.expired
             activity.end(wasPaused ? .paused : result is CancellationError ? .failed("已取消")
                          : result.map { .failed($0.localizedDescription) } ?? .succeeded)
@@ -96,7 +126,17 @@ final class ModInstaller: ObservableObject {
                         throw ModError.message(hubText("整合包无原版备份，无法原地切换其他 MOD 系列，请先安装原版游戏后再安装。"))
                     }
                 }
-                try ModOverlay.applyModStaging(staging, to: game, cleanReplace: !release.isPatch, isCnPatch: descriptor.isCnPatch) { full in
+                try ModOverlay.applyModStaging(
+                    staging,
+                    to: game,
+                    cleanReplace: !release.isPatch,
+                    isCnPatch: descriptor.isCnPatch,
+                    checkCancelled: { try self.checkCancelled() },
+                    onProgress: { done, totalFiles, rel in
+                        let frac = totalFiles > 0 ? Double(done) / Double(totalFiles) : nil
+                        self.report(prefix + hubText("正在安装文件 (%lld/%lld)\n%@", done, totalFiles, rel), frac)
+                    }
+                ) { full in
                     let resolvedGroup = release.group.isEmpty ? ((!release.isPatch || full) ? "" : (previous?.group ?? "")) : release.group
                     try InstalledModInfo(version: release.version,
                     baseVersion: !release.isPatch || full ? release.version : (release.baseVersion ?? previous?.baseVersion),
@@ -175,7 +215,17 @@ final class ModInstaller: ObservableObject {
                 throw ModError.message(hubText("整合包无原版备份，无法原地切换其他 MOD 系列，请先安装原版游戏后再安装。"))
             }
         }
-        try ModOverlay.applyModStaging(staging, to: game, cleanReplace: cleanReplace, isCnPatch: descriptor.isCnPatch) { full in
+        try ModOverlay.applyModStaging(
+            staging,
+            to: game,
+            cleanReplace: cleanReplace,
+            isCnPatch: descriptor.isCnPatch,
+            checkCancelled: { try self.checkCancelled() },
+            onProgress: { done, totalFiles, rel in
+                let frac = totalFiles > 0 ? Double(done) / Double(totalFiles) : nil
+                self.report(hubText("正在安装文件 (%lld/%lld)\n%@", done, totalFiles, rel), frac)
+            }
+        ) { full in
             let version = ModCatalog.inferLocalOverlayVersion(label, isPatchHint: !full, fallbackIniDir: full || descriptor.isCnPatch ? game : nil, isCnPatch: descriptor.isCnPatch)
             let inferredGroup: String
             if descriptor.isCnPatch {

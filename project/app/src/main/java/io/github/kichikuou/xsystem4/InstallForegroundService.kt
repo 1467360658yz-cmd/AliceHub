@@ -42,6 +42,14 @@ class InstallForegroundService : Service() {
         private const val KEY_ASKED_ONCE = "asked_once"
 
         private val stateLock = Any()
+        private val notifLock = Any()
+        private val notifyExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "InstallNotif").apply { isDaemon = true }
+        }
+        private val notifyQueued = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        @Volatile
+        private var lastChannelsLocaleTag: String? = null
 
         @Volatile
         private var activeSession: Boolean = false
@@ -236,15 +244,19 @@ class InstallForegroundService : Service() {
         }
 
         private fun cancelProgressNotification(context: Context) {
-            try {
-                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                nm?.cancel(NOTIF_ID_PROGRESS)
-            } catch (_: Throwable) {
+            synchronized(notifLock) {
+                try {
+                    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    nm?.cancel(NOTIF_ID_PROGRESS)
+                } catch (_: Throwable) {
+                }
             }
         }
 
         private fun ensureChannels(context: Context) {
             val lctx = AppSettings.wrapThemeContext(context)
+            val localeTag = lctx.resources.configuration.locales.get(0)?.toLanguageTag() ?: ""
+            if (lastChannelsLocaleTag == localeTag) return
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             val progressChannel = NotificationChannel(
                 CHANNEL_PROGRESS,
@@ -262,6 +274,7 @@ class InstallForegroundService : Service() {
             )
             nm.createNotificationChannel(progressChannel)
             nm.createNotificationChannel(resultChannel)
+            lastChannelsLocaleTag = localeTag
         }
 
         private fun buildOpenAppPendingIntent(
@@ -370,11 +383,27 @@ class InstallForegroundService : Service() {
 
         private fun postProgressNotification(context: Context) {
             if (!activeSession) return
-            try {
-                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                nm?.notify(NOTIF_ID_PROGRESS, buildProgressNotification(context))
-            } catch (t: Throwable) {
-                Log.w(TAG, "Failed to update progress notification", t)
+            val appCtx = context.applicationContext
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                if (!notifyQueued.compareAndSet(false, true)) return
+                notifyExecutor.execute {
+                    notifyQueued.set(false)
+                    postProgressNotificationSync(appCtx)
+                }
+            } else {
+                postProgressNotificationSync(appCtx)
+            }
+        }
+
+        private fun postProgressNotificationSync(context: Context) {
+            synchronized(notifLock) {
+                if (!activeSession) return
+                try {
+                    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    nm?.notify(NOTIF_ID_PROGRESS, buildProgressNotification(context))
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Failed to update progress notification", t)
+                }
             }
         }
 

@@ -74,11 +74,36 @@ object ArchiveExtractor {
             lower.endsWith(".hdi")
     }
 
+    private val utf8StrictDecoder = ThreadLocal.withInitial {
+        Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+    }
+    private val sjisStrictDecoder = ThreadLocal.withInitial {
+        SJIS_CHARSET.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+    }
+    private val gbkStrictDecoder = ThreadLocal.withInitial {
+        GBK_CHARSET.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+    }
+
     fun decodeBestCjkText(rawBytes: ByteArray, preferGbkOnTie: Boolean = true): String {
+        var allAscii = true
+        for (b in rawBytes) {
+            if ((b.toInt() and 0x80) != 0) {
+                allAscii = false
+                break
+            }
+        }
+        if (allAscii) {
+            return String(rawBytes, Charsets.US_ASCII)
+        }
         try {
-            val decoder = Charsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            val decoder = utf8StrictDecoder.get()!!
+            decoder.reset()
             return decoder.decode(ByteBuffer.wrap(rawBytes)).toString()
         } catch (_: CharacterCodingException) {
             val sjisStrict = decodeStrict(rawBytes, SJIS_CHARSET)
@@ -222,11 +247,15 @@ object ArchiveExtractor {
 
     private fun decodeStrict(rawBytes: ByteArray, cs: Charset): String? {
         return try {
-            cs.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .decode(ByteBuffer.wrap(rawBytes))
-                .toString()
+            val decoder = when (cs) {
+                SJIS_CHARSET -> sjisStrictDecoder.get()!!
+                GBK_CHARSET -> gbkStrictDecoder.get()!!
+                else -> cs.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+            }
+            decoder.reset()
+            decoder.decode(ByteBuffer.wrap(rawBytes)).toString()
         } catch (_: CharacterCodingException) {
             null
         }
@@ -787,6 +816,12 @@ object ArchiveExtractor {
         val statFsRefreshBytes = 16L * 1024L * 1024L
         val statFsRefreshFiles = 64
 
+        val freshlyCreatedDirs = HashSet<String>()
+        val destWasEmpty = destCanonical.list()?.isEmpty() == true
+        if (destWasEmpty) {
+            freshlyCreatedDirs.add(destCanonical.path)
+        }
+
         fun resolveVerifiedParent(parentParts: List<String>, rawDecoded: String): File {
             if (parentParts.isEmpty()) return destCanonical
             val key = parentParts.joinToString("/")
@@ -796,7 +831,10 @@ object ArchiveExtractor {
                 throw IOException("Archive directory escapes destination directory: $rawDecoded")
             }
             if (createdDirs.add(dirFile.path)) {
-                dirFile.mkdirs()
+                if (!dirFile.exists()) {
+                    dirFile.mkdirs()
+                    freshlyCreatedDirs.add(dirFile.path)
+                }
             }
             verifiedParentDirs[key] = dirFile
             return dirFile
@@ -862,7 +900,9 @@ object ArchiveExtractor {
                     decoded
                 )
                 val candidate = File(parentCanonical, parts.last())
-                val outFile = if (Files.isSymbolicLink(candidate.toPath())) {
+                val outFile = if (freshlyCreatedDirs.contains(parentCanonical.path)) {
+                    candidate
+                } else if (Files.isSymbolicLink(candidate.toPath())) {
                     candidate.canonicalFile
                 } else {
                     candidate

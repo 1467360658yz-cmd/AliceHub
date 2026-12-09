@@ -8,7 +8,73 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
+
+#define AH_EXTRACT_WBUF_SIZE (256 * 1024)
+#define AH_EXTRACT_PROGRESS_BYTES (512 * 1024)
+#define AH_EXTRACT_PROGRESS_MS 150
+
+static uint64_t extract_monotonic_ms(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+}
+
+static int extract_write_all(int fd, const void *buf, size_t len)
+{
+    const char *p = (const char *)buf;
+    size_t remaining = len;
+    while (remaining) {
+        ssize_t n = write(fd, p, remaining);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return -1;
+        if (n == 0) { errno = EIO; return -1; }
+        p += n;
+        remaining -= (size_t)n;
+    }
+    return 0;
+}
+
+static int extract_is_zip_format(struct archive *a)
+{
+#if defined(ARCHIVE_FORMAT_ZIP) && defined(ARCHIVE_FORMAT_BASE_MASK)
+    return (archive_format(a) & ARCHIVE_FORMAT_BASE_MASK) == ARCHIVE_FORMAT_ZIP;
+#else
+    (void)a;
+    return 0;
+#endif
+}
+
+static int extract_skip_entry(struct archive *a, AHArchiveProgress progress, void *context,
+                              int64_t total, uint64_t *last_progress_ms, int *cancelled)
+{
+    if (extract_is_zip_format(a)) {
+        int r = archive_read_data_skip(a);
+        return r < ARCHIVE_WARN ? -1 : 0;
+    }
+    int64_t skipped_since_report = 0;
+    for (;;) {
+        const void *block;
+        size_t length;
+        la_int64_t offset;
+        int r = archive_read_data_block(a, &block, &length, &offset);
+        if (r == ARCHIVE_EOF) return 0;
+        if (r < ARCHIVE_WARN) return -1;
+        skipped_since_report += (int64_t)length;
+        uint64_t now_ms = extract_monotonic_ms();
+        if (progress && (skipped_since_report >= AH_EXTRACT_PROGRESS_BYTES ||
+                         (now_ms >= *last_progress_ms && now_ms - *last_progress_ms >= AH_EXTRACT_PROGRESS_MS))) {
+            *last_progress_ms = now_ms;
+            skipped_since_report = 0;
+            if (!progress(context, total)) {
+                *cancelled = 1;
+                return -1;
+            }
+        }
+    }
+}
 
 char *AHDecodeLegacyText(const unsigned char *bytes, size_t size, const char *encoding)
 {
@@ -91,11 +157,13 @@ int AHExtractArchiveFD(int fd, void *context, AHArchiveEntry on_entry,
     locale_t previous_locale = utf8_locale ? uselocale(utf8_locale) : (locale_t)0;
     struct archive *a = archive_read_new();
     char *path = NULL;
-    int out = -1, count = -1, files = 0;
-    int64_t total = 0;
+    char *wbuf = malloc(AH_EXTRACT_WBUF_SIZE);
+    int out = -1, count = -1, files = 0, cancelled = 0;
+    int64_t total = 0, last_progress_total = 0;
+    uint64_t last_progress_ms = extract_monotonic_ms();
     const char *failure = NULL;
     struct extracted_path *paths = NULL;
-    if (!a) { failure = "内存不足"; goto done; }
+    if (!a || !wbuf) { failure = "内存不足"; goto done; }
     archive_read_support_filter_all(a);
     archive_read_support_format_zip(a);
     archive_read_support_format_rar(a);
@@ -103,7 +171,7 @@ int AHExtractArchiveFD(int fd, void *context, AHArchiveEntry on_entry,
     archive_read_support_format_7zip(a);
     archive_read_support_format_tar(a);
     if (lseek(fd, 0, SEEK_SET) < 0) { failure = strerror(errno); goto done; }
-    if (archive_read_open_fd(a, fd, 256 * 1024) != ARCHIVE_OK) goto archive_error;
+    if (archive_read_open_fd(a, fd, AH_EXTRACT_WBUF_SIZE) != ARCHIVE_OK) goto archive_error;
     for (;;) {
         struct archive_entry *entry;
         int r = archive_read_next_header(a, &entry);
@@ -113,7 +181,10 @@ int AHExtractArchiveFD(int fd, void *context, AHArchiveEntry on_entry,
         mode_t type = archive_entry_filetype(entry);
         if ((type != AE_IFREG && type != AE_IFDIR && type != 0) ||
             archive_entry_symlink(entry)) {
-            archive_read_data_skip(a);
+            if (extract_skip_entry(a, progress, context, total, &last_progress_ms, &cancelled) < 0) {
+                if (cancelled) { failure = "已取消解压"; goto done; }
+                goto archive_error;
+            }
             continue;
         }
         /* Prefer UTF-8 pathnames (RAR5/7z/UTF-8 ZIP), falling back to raw bytes for legacy SJIS/GBK ZIPs. */
@@ -133,7 +204,13 @@ int AHExtractArchiveFD(int fd, void *context, AHArchiveEntry on_entry,
         int accepted = on_entry(context, (const unsigned char *)(directory_path ? directory_path : raw), raw_length, size, &path);
         free(directory_path);
         if (accepted < 0) { failure = "已取消解压"; goto done; }
-        if (!accepted || !path) { archive_read_data_skip(a); continue; }
+        if (!accepted || !path) {
+            if (extract_skip_entry(a, progress, context, total, &last_progress_ms, &cancelled) < 0) {
+                if (cancelled) { failure = "已取消解压"; goto done; }
+                goto archive_error;
+            }
+            continue;
+        }
         const char *hardlink = archive_entry_hardlink_utf8(entry);
         if (!hardlink || !*hardlink) hardlink = archive_entry_hardlink(entry);
         if (hardlink) {
@@ -144,12 +221,17 @@ int AHExtractArchiveFD(int fd, void *context, AHArchiveEntry on_entry,
             free(target);
             if (!source) { failure = "压缩包硬链接的目标尚未解压"; goto done; }
             if (replace_hard_link(source->path, path) < 0) goto system_error;
-            archive_read_data_skip(a);
+            if (extract_skip_entry(a, progress, context, total, &last_progress_ms, &cancelled) < 0) {
+                if (cancelled) { failure = "已取消解压"; goto done; }
+                goto archive_error;
+            }
             goto entry_complete;
         }
         if (unlink(path) < 0 && errno != ENOENT) goto system_error;
         out = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0644);
         if (out < 0) goto system_error;
+        la_int64_t cur_off = 0;
+        size_t buffered = 0;
         for (;;) {
             const void *block;
             size_t length;
@@ -157,32 +239,59 @@ int AHExtractArchiveFD(int fd, void *context, AHArchiveEntry on_entry,
             r = archive_read_data_block(a, &block, &length, &offset);
             if (r == ARCHIVE_EOF) break;
             if (r < ARCHIVE_WARN) goto archive_error;
-            if (lseek(out, offset, SEEK_SET) < 0) goto system_error;
-            const char *p = block;
-            size_t remaining = length;
-            while (remaining) {
-                ssize_t n = write(out, p, remaining);
-                if (n < 0 && errno == EINTR) continue;
-                if (n <= 0) goto system_error;
-                p += n;
-                remaining -= n;
+            if (offset != cur_off) {
+                if (buffered > 0) {
+                    if (extract_write_all(out, wbuf, buffered) < 0) goto system_error;
+                    buffered = 0;
+                }
+                if (lseek(out, offset, SEEK_SET) < 0) goto system_error;
+                cur_off = offset;
             }
-            total += length;
-            if (progress && !progress(context, total)) { failure = "已取消解压"; goto done; }
+            if (length > 0) {
+                if (buffered + length <= AH_EXTRACT_WBUF_SIZE) {
+                    memcpy(wbuf + buffered, block, length);
+                    buffered += length;
+                } else {
+                    if (buffered > 0) {
+                        if (extract_write_all(out, wbuf, buffered) < 0) goto system_error;
+                        buffered = 0;
+                    }
+                    if (length >= AH_EXTRACT_WBUF_SIZE) {
+                        if (extract_write_all(out, block, length) < 0) goto system_error;
+                    } else {
+                        memcpy(wbuf, block, length);
+                        buffered = length;
+                    }
+                }
+                cur_off += (la_int64_t)length;
+                total += (int64_t)length;
+            }
+            if (progress) {
+                uint64_t now_ms = extract_monotonic_ms();
+                if (total - last_progress_total >= AH_EXTRACT_PROGRESS_BYTES ||
+                    (now_ms >= last_progress_ms && now_ms - last_progress_ms >= AH_EXTRACT_PROGRESS_MS)) {
+                    last_progress_total = total;
+                    last_progress_ms = now_ms;
+                    if (!progress(context, total)) { failure = "已取消解压"; goto done; }
+                }
+            }
         }
-        if (size >= 0 && ftruncate(out, size) < 0) goto system_error;
+        if (buffered > 0 && extract_write_all(out, wbuf, buffered) < 0) goto system_error;
+        if (size >= 0 && cur_off != size && ftruncate(out, size) < 0) goto system_error;
         if (close(out) < 0) { out = -1; goto system_error; }
         out = -1;
 entry_complete:;
-        char *name = relative_link_name(raw);
-        if (name) {
-            struct extracted_path *saved = malloc(sizeof(*saved));
-            if (!saved) { free(name); failure = "内存不足"; goto done; }
-            saved->name = name;
-            saved->path = path;
-            saved->next = paths;
-            paths = saved;
-            path = NULL;
+        if (!extract_is_zip_format(a)) {
+            char *name = relative_link_name(raw);
+            if (name) {
+                struct extracted_path *saved = malloc(sizeof(*saved));
+                if (!saved) { free(name); failure = "内存不足"; goto done; }
+                saved->name = name;
+                saved->path = path;
+                saved->next = paths;
+                paths = saved;
+                path = NULL;
+            }
         }
         free(path);
         path = NULL;
@@ -201,6 +310,7 @@ done:
     if (out >= 0) close(out);
     if (count < 0 && path) unlink(path);
     free(path);
+    free(wbuf);
     while (paths) {
         struct extracted_path *next = paths->next;
         free(paths->name);

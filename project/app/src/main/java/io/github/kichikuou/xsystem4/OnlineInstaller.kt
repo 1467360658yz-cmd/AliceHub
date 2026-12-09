@@ -1690,13 +1690,14 @@ object OnlineInstaller {
         fun commitEntry(item: PreparedEntry, committedBytesBefore: Long) {
             checkCancelled()
             if (item.entry.extract) {
+                val extractPermille = if (manifest.totalBytes > 0L) {
+                    (((committedBytesBefore + item.entry.size) * 1000L) / manifest.totalBytes)
+                        .toInt().coerceIn(0, 1000)
+                } else null
                 onProgress(
                     OnlineProgressUpdate(
                         context.getString(R.string.online_verifying_extracting, item.cleanPath),
-                        if (manifest.totalBytes > 0L) {
-                            (((committedBytesBefore + item.entry.size) * 1000L) / manifest.totalBytes)
-                                .toInt().coerceIn(0, 1000)
-                        } else null
+                        extractPermille
                     )
                 )
                 ArchiveExtractor.extractFileToDirectory(
@@ -1704,7 +1705,15 @@ object OnlineInstaller {
                     destDir = stagingDir,
                     shouldSkip = { rel -> NativeGameImport.skip(rel) },
                     throwInstallFailureOnNoSpace = true,
-                    checkCancelled = checkCancelled
+                    checkCancelled = checkCancelled,
+                    onProgress = { extractedBytes, entryPath ->
+                        val msg = context.getString(
+                            R.string.import_extract_progress,
+                            extractedBytes / (1024L * 1024L),
+                            entryPath
+                        )
+                        onProgress(OnlineProgressUpdate(msg, extractPermille))
+                    }
                 )
                 markerFileForExtractEntry(stagingDir, item.entry).writeText(item.entry.sha256)
                 item.partFile.delete()
@@ -2580,6 +2589,7 @@ object OnlineInstaller {
                                 output.write(buf, 0, n)
                             }
                         }
+                        output.flush()
                         output.fd.sync()
                     }
                 }
@@ -2687,13 +2697,16 @@ object OnlineInstaller {
         } catch (e: CancellationException) {
             throw e
         } catch (e: GameList.InstallFailureException) {
-            if (!extractedOk) {
+            if (!extractedOk && e.msgId != R.string.import_no_space) {
                 partFile.delete()
                 metaFile.delete()
             }
             throw e
         } catch (e: Exception) {
-            if (!extractedOk) {
+            val msg = e.message.orEmpty()
+            val isNoSpace = msg.contains("ENOSPC", ignoreCase = true) ||
+                msg.contains("No space left", ignoreCase = true)
+            if (!extractedOk && !isNoSpace) {
                 partFile.delete()
                 metaFile.delete()
             }

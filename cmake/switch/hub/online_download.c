@@ -322,12 +322,18 @@ bool online_verified_file(const char *path, const OnlineEntry *entry, OnlineTran
         return false;
     HubSha256 sha;
     hub_sha256_init(&sha);
-    unsigned char block[32768], hash[32];
+    unsigned char *block = malloc(256 * 1024);
+    unsigned char hash[32];
+    if (!block) {
+        fclose(file);
+        return false;
+    }
     uint64_t read = 0;
-    for (size_t n; !stop(transfer) && (n = fread(block, 1, sizeof(block), file));) {
+    for (size_t n; !stop(transfer) && (n = fread(block, 1, 256 * 1024, file));) {
         hub_sha256_update(&sha, block, n);
         read += n;
     }
+    free(block);
     bool complete = !ferror(file) && read == entry->size && !stop(transfer);
     fclose(file);
     if (!complete)

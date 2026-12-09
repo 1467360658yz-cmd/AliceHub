@@ -63,6 +63,10 @@ enum ModFiles {
         try files.copyItem(at: source, to: destination)
         try files.removeItem(at: source)
     }
+    static func cloneOrCopy(_ source: URL, to destination: URL) throws {
+        if Darwin.clonefile(source.path, destination.path, 0) == 0 { return }
+        try files.copyItem(at: source, to: destination)
+    }
     static func journal(_ lines: [String], to file: URL) throws {
         let temporary = file.appendingPathExtension("tmp")
         let data = Data(lines.joined(separator: "\n").utf8)
@@ -249,14 +253,25 @@ enum ModOverlay {
             for child in children where ModFiles.isDirectory(child) && ["sc", "enc", "org", "pic"].contains(child.lastPathComponent.lowercased()) && ModFiles.children(child).isEmpty { try ModFiles.files.removeItem(at: child) }
         }
     }
+    private static func cachedChildren(_ directory: URL, cache: inout [String: [URL]]) -> [URL] {
+        let key = directory.standardizedFileURL.path
+        if let existing = cache[key] { return existing }
+        let listed = ModFiles.children(directory)
+        cache[key] = listed
+        return listed
+    }
     static func resolveCaseInsensitiveDest(_ root: URL, _ relative: String) throws -> URL {
+        var cache: [String: [URL]] = [:]
+        return try resolveCaseInsensitiveDest(root, relative, dirCache: &cache)
+    }
+    private static func resolveCaseInsensitiveDest(_ root: URL, _ relative: String, dirCache: inout [String: [URL]]) throws -> URL {
         let parts = relative.replacingOccurrences(of: "\\", with: "/").split(separator: "/")
         var current = root
         for (index, part) in parts.enumerated() {
             let name = String(part)
             let lowerName = name.lowercased()
             let isLast = index == parts.count - 1
-            let candidates = ModFiles.children(current).filter { child in
+            let candidates = cachedChildren(current, cache: &dirCache).filter { child in
                 isLast
                     ? (ModFiles.isFile(child) && !child.lastPathComponent.hasSuffix(".vanilla.bak") && !child.lastPathComponent.hasSuffix(".vanilla.bak.tmp"))
                     : ModFiles.isDirectory(child)
@@ -275,7 +290,7 @@ enum ModOverlay {
         }
         return current
     }
-    private static func resolveEquivalentDestinations(_ root: URL, _ relative: String) throws -> [URL] {
+    private static func resolveEquivalentDestinations(_ root: URL, _ relative: String, dirCache: inout [String: [URL]]) throws -> [URL] {
         let parts = relative.replacingOccurrences(of: "\\", with: "/").split(separator: "/")
         var currentDirs = [root]
         var results: [URL] = []
@@ -288,7 +303,7 @@ enum ModOverlay {
             var nextURLs: [URL] = []
             var seenPaths: Set<String> = []
             for dir in currentDirs {
-                let candidates = ModFiles.children(dir).filter { child in
+                let candidates = cachedChildren(dir, cache: &dirCache).filter { child in
                     isLast
                         ? (ModFiles.isFile(child) && !child.lastPathComponent.hasSuffix(".vanilla.bak") && !child.lastPathComponent.hasSuffix(".vanilla.bak.tmp"))
                         : ModFiles.isDirectory(child)
@@ -370,7 +385,8 @@ enum ModOverlay {
         return "NSPicDSR/" + String(normalized.dropFirst("nspic/".count))
     }
     @discardableResult
-    static func applyModStaging(_ staging: URL, to target: URL, cleanReplace: Bool = true, isCnPatch: Bool = false, allowEvenicle2IncrementalDetect: Bool = false, commit: (Bool) throws -> Void = { _ in }) throws -> Bool {
+    static func applyModStaging(_ staging: URL, to target: URL, cleanReplace: Bool = true, isCnPatch: Bool = false, allowEvenicle2IncrementalDetect: Bool = false, checkCancelled: () throws -> Void = {}, onProgress: (Int, Int, String) -> Void = { _, _, _ in }, commit: (Bool) throws -> Void = { _ in }) throws -> Bool {
+        try checkCancelled()
         if isCnPatch && ModGameDescriptor.classifyDirectory(target)?.id == "evenicle2" { try normalizeEvenicle2CnPatchStaging(staging) }
         let root = try findModRootDir(staging, isCnPatch: isCnPatch)
         let isDaiSengokuMod = isDaiSengokuModDir(root)
@@ -380,11 +396,13 @@ enum ModOverlay {
         let directories = before.filter(ModFiles.isDirectory).map { $0.canonicalFileURL }
         let directoryPaths = Set(directories.map(\.path))
         let originalFiles = Set(before.filter(ModFiles.isFile).map { $0.canonicalFileURL.path })
+        var preDirCache: [String: [URL]] = [:]
         for file in try ModFiles.walk(root) where ModFiles.isFile(file) {
+            try checkCancelled()
             let rawRelative = try ModFiles.relative(file, to: root)
             if rawRelative.hasPrefix(".") || NativeGameImport.skip(rawRelative) { continue }
             let relative = remapModRelativePath(rawRelative, isDaiSengokuMod: isDaiSengokuMod)
-            for destination in try resolveEquivalentDestinations(target, relative) {
+            for destination in try resolveEquivalentDestinations(target, relative, dirCache: &preDirCache) {
                 let artifacts = [destination.appendingPathExtension("vanilla.bak"), destination.appendingPathExtension("vanilla.bak.tmp"), destination.deletingLastPathComponent().appendingPathComponent(".mod_apply_" + destination.lastPathComponent + ".tmp")]
                 affected.formUnion([destination] + artifacts)
                 reserved.formUnion(artifacts)
@@ -419,13 +437,14 @@ enum ModOverlay {
         defer { if !keepRollback { try? ModFiles.removeIfPresent(rollback) } }
         var saved: [URL: URL] = [:]
         for file in affected.sorted(by: { $0.path < $1.path }) where ModFiles.isFile(file) {
+            try checkCancelled()
             let copy = rollback.appendingPathComponent(try ModFiles.relative(file, to: target))
             try ModFiles.files.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try ModFiles.files.copyItem(at: file, to: copy)
+            try ModFiles.cloneOrCopy(file, to: copy)
             saved[file] = copy
         }
         do {
-            let full = try applyStaging(staging, to: target, cleanReplace: cleanReplace, isCnPatch: isCnPatch, allowEvenicle2IncrementalDetect: allowEvenicle2IncrementalDetect)
+            let full = try applyStaging(staging, to: target, cleanReplace: cleanReplace, isCnPatch: isCnPatch, allowEvenicle2IncrementalDetect: allowEvenicle2IncrementalDetect, checkCancelled: checkCancelled, onProgress: onProgress)
             try commit(full)
             return full
         } catch {
@@ -453,7 +472,8 @@ enum ModOverlay {
         }
     }
 
-    private static func applyStaging(_ staging: URL, to target: URL, cleanReplace: Bool, isCnPatch: Bool, allowEvenicle2IncrementalDetect: Bool) throws -> Bool {
+    private static func applyStaging(_ staging: URL, to target: URL, cleanReplace: Bool, isCnPatch: Bool, allowEvenicle2IncrementalDetect: Bool, checkCancelled: () throws -> Void, onProgress: (Int, Int, String) -> Void) throws -> Bool {
+        try checkCancelled()
         let evenicle2 = isCnPatch && ModGameDescriptor.classifyDirectory(target)?.id == "evenicle2"
         if evenicle2 { try normalizeEvenicle2CnPatchStaging(staging) }
         let root = try findModRootDir(staging, isCnPatch: isCnPatch)
@@ -488,24 +508,68 @@ enum ModOverlay {
             if relative.isEmpty || relative.hasPrefix(".") || relative.contains("..") || relative.hasSuffix(".vanilla.bak") || relative.hasSuffix(".vanilla.bak.tmp") || NativeGameImport.skip(rawRelative) || NativeGameImport.skip(relative) || (evenicle2 && isEvenicle2CnPatchJunkRelPath(relative)) { return nil }
             return (file, relative)
         }
+        var dirCache: [String: [URL]] = [:]
+        var plannedDestByKey: [String: URL] = [:]
+        var verifiedDirs: Set<String> = [target.standardizedFileURL.path]
+        var resolvedAccepted: [(source: URL, destination: URL, resolved: String)] = []
+        resolvedAccepted.reserveCapacity(accepted.count)
         do {
-            for (_, relative) in accepted {
-                let destination = try resolveCaseInsensitiveDest(target, relative)
+            let targetPath = target.standardizedFileURL.path
+            for (source, relative) in accepted {
+                try checkCancelled()
+                let resolvedDest = try resolveCaseInsensitiveDest(target, relative, dirCache: &dirCache)
+                let destination: URL
+                if ModFiles.exists(resolvedDest) {
+                    destination = resolvedDest
+                } else {
+                    let resolvedRel = try ModFiles.relative(resolvedDest, to: target)
+                    let normKey = resolvedRel.lowercased()
+                    let repairedKey: String? = resolvedRel.unicodeScalars.contains(where: { $0.value >= 0x80 })
+                        ? ArchiveExtractor.repairSjisAsGbkMojibake(resolvedRel).lowercased()
+                        : nil
+                    if let existing = plannedDestByKey[normKey] {
+                        destination = existing
+                    } else if let repairedKey, let existing = plannedDestByKey[repairedKey] {
+                        destination = existing
+                    } else {
+                        destination = resolvedDest
+                        plannedDestByKey[normKey] = destination
+                        if let repairedKey { plannedDestByKey[repairedKey] = destination }
+                    }
+                }
                 guard !ModFiles.isDirectory(destination) else { throw ModError.message(hubText("MOD 目标路径不是文件：%@", relative)) }
-                try ModFiles.files.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let parentDir = destination.deletingLastPathComponent()
+                let parentKey = parentDir.standardizedFileURL.path
+                if !verifiedDirs.contains(parentKey) {
+                    if !ModFiles.exists(parentDir) {
+                        try ModFiles.files.createDirectory(at: parentDir, withIntermediateDirectories: true)
+                        var ancestor = parentDir
+                        while ancestor.standardizedFileURL.path.hasPrefix(targetPath) {
+                            dirCache.removeValue(forKey: ancestor.standardizedFileURL.path)
+                            if ancestor.standardizedFileURL.path == targetPath { break }
+                            ancestor.deleteLastPathComponent()
+                        }
+                    }
+                    verifiedDirs.insert(parentKey)
+                }
                 let resolved = try ModFiles.relative(destination, to: target)
                 if !ModFiles.exists(destination) && addedNames.insert(resolved.lowercased()).inserted { added.append(resolved) }
+                resolvedAccepted.append((source: source, destination: destination, resolved: resolved))
             }
             if !added.isEmpty || ModFiles.exists(journal) { try persist() }
-            for (source, relative) in accepted {
-                let destination = try resolveCaseInsensitiveDest(target, relative)
-                let resolved = try ModFiles.relative(destination, to: target)
+            let totalCount = resolvedAccepted.count
+            var lastProgressTime = Date.distantPast.timeIntervalSinceReferenceDate
+            for (idx, item) in resolvedAccepted.enumerated() {
+                try checkCancelled()
+                let source = item.source
+                let destination = item.destination
+                let resolved = item.resolved
                 if ModFiles.exists(destination) && !addedNames.contains(resolved.lowercased()) {
                     let backup = destination.appendingPathExtension("vanilla.bak")
                     if !ModFiles.exists(backup) {
                         let temporary = destination.appendingPathExtension("vanilla.bak.tmp")
                         try ModFiles.removeIfPresent(temporary)
-                        do { try ModFiles.files.copyItem(at: destination, to: temporary); try ModFiles.replace(temporary, backup) }
+                        do { try ModFiles.cloneOrCopy(destination, to: temporary); try ModFiles.replace(temporary, backup) }
                         catch { try? ModFiles.removeIfPresent(temporary); throw error }
                     }
                 }
@@ -513,6 +577,11 @@ enum ModOverlay {
                 try ModFiles.removeIfPresent(temporary)
                 try ModFiles.replace(source, temporary)
                 try ModFiles.replace(temporary, destination)
+                let now = Date().timeIntervalSinceReferenceDate
+                if idx == totalCount - 1 || (now - lastProgressTime) >= 0.15 {
+                    lastProgressTime = now
+                    onProgress(idx + 1, totalCount, resolved)
+                }
             }
             if ModFiles.isFile(target.appendingPathComponent("Rance10.ain")) && !ModFiles.isFile(target.appendingPathComponent("AsraTest.ini.vanilla.bak")) && !added.contains("AsraTest.ini") { added.append("AsraTest.ini") }
         } catch {

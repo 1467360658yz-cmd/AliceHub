@@ -7,6 +7,7 @@
 #include <archive_entry.h>
 #include <dirent.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -15,11 +16,16 @@
 
 #define LEDGER ".hub-mod-v1.json"
 #define BACKUP ".vanilla.bak"
-#define BUFFER (64 * 1024)
+#define BUFFER (256 * 1024)
+
+static bool update_progress(const ModsCallbacks *cb, const char *message, uint64_t done, uint64_t total)
+{
+    return !cb || !cb->update || cb->update(cb->data, message, done, total);
+}
 
 static bool update(const ModsCallbacks *cb, const char *message)
 {
-    return !cb || !cb->update || cb->update(cb->data, message, 0, 0);
+    return update_progress(cb, message, 0, 0);
 }
 
 static bool present(const char *path, bool *found)
@@ -227,19 +233,33 @@ static bool clear_uncensored(const char *stage)
 {
     DIR *dir = opendir(stage);
     if (!dir) return false;
+    char **names = NULL;
+    size_t count = 0, cap = 0;
     bool ok = true;
     for (;;) {
         errno = 0;
         const struct dirent *entry = readdir(dir);
         if (!entry) { ok = !errno; break; }
-        char path[HUB_PATH_SIZE];
-        if (mods_uncensored_name(entry->d_name) &&
-            (!mods_path(path, stage, entry->d_name) || !remove_file(path))) {
-            ok = false;
-            break;
+        if (!mods_uncensored_name(entry->d_name)) continue;
+        if (count == cap) {
+            size_t next = cap ? cap * 2 : 8;
+            char **grown = realloc(names, next * sizeof(*names));
+            if (!grown) { ok = false; break; }
+            names = grown;
+            cap = next;
         }
+        char *copy = strdup(entry->d_name);
+        if (!copy) { ok = false; break; }
+        names[count++] = copy;
     }
     closedir(dir);
+    for (size_t i = 0; i < count; ++i) {
+        char path[HUB_PATH_SIZE];
+        if (ok && (!mods_path(path, stage, names[i]) || !remove_file(path)))
+            ok = false;
+        free(names[i]);
+    }
+    free(names);
     return ok;
 }
 
@@ -409,14 +429,16 @@ static bool is_daisengoku_marker(const char *name)
 }
 
 static bool archive_root(const char *source, bool evenicle2, char root[HUB_PATH_SIZE],
-                         bool *is_daisengoku, const ModsCallbacks *cb)
+                         bool *is_daisengoku, uint64_t *total_bytes, const ModsCallbacks *cb)
 {
     if (is_daisengoku) *is_daisengoku = false;
+    if (total_bytes) *total_bytes = 0;
     struct archive *a = open_archive(source);
     if (!a) return false;
     struct archive_entry *entry;
     unsigned best = IMPORT_DEPTH + 1;
     bool best_daisengoku = false;
+    uint64_t regular_bytes = 0;
     int rc;
     while ((rc = archive_read_next_header(a, &entry)) == ARCHIVE_OK || rc == ARCHIVE_WARN) {
         if (!update(cb, "Reading archive")) { rc = ARCHIVE_FATAL; break; }
@@ -425,6 +447,10 @@ static bool archive_root(const char *source, bool evenicle2, char root[HUB_PATH_
         ArchivePathResult pr = archive_path(entry, path);
         if (pr == ARCHIVE_PATH_UNSAFE) { rc = ARCHIVE_FATAL; break; }
         if (pr == ARCHIVE_PATH_SKIP) continue;
+        if (archive_entry_size_is_set(entry)) {
+            int64_t sz = archive_entry_size(entry);
+            if (sz > 0) regular_bytes += (uint64_t)sz;
+        }
         if (!safe_overlay_path(path) || !asset(path)) continue;
         char *leaf = strrchr(path, '/');
         const char *base = leaf ? leaf + 1 : path;
@@ -445,8 +471,10 @@ static bool archive_root(const char *source, bool evenicle2, char root[HUB_PATH_
         }
     }
     archive_read_free(a);
-    if (is_daisengoku && rc == ARCHIVE_EOF && best <= IMPORT_DEPTH)
-        *is_daisengoku = best_daisengoku;
+    if (rc == ARCHIVE_EOF && best <= IMPORT_DEPTH) {
+        if (is_daisengoku) *is_daisengoku = best_daisengoku;
+        if (total_bytes) *total_bytes = regular_bytes;
+    }
     return rc == ARCHIVE_EOF && best <= IMPORT_DEPTH;
 }
 
@@ -455,7 +483,8 @@ static bool apply_archive(HubInstallTransaction *tx, cJSON *files, const char *s
 {
     char root[HUB_PATH_SIZE];
     bool is_daisengoku = false;
-    if (!archive_root(source, evenicle2, root, &is_daisengoku, cb)) return false;
+    uint64_t total_bytes = 0, done_bytes = 0;
+    if (!archive_root(source, evenicle2, root, &is_daisengoku, &total_bytes, cb)) return false;
     struct archive *a = open_archive(source);
     if (!a) return false;
     struct archive_entry *entry;
@@ -463,7 +492,7 @@ static bool apply_archive(HubInstallTransaction *tx, cJSON *files, const char *s
     size_t prefix = strlen(root), count = 0;
     int rc = ARCHIVE_FATAL;
     while (buffer && ((rc = archive_read_next_header(a, &entry)) == ARCHIVE_OK || rc == ARCHIVE_WARN)) {
-        if (!update(cb, "Applying archive")) break;
+        if (!update_progress(cb, "Applying archive", done_bytes, total_bytes)) break;
         if (archive_entry_filetype(entry) != AE_IFREG) continue;
         char name[HUB_PATH_SIZE], relative[HUB_PATH_SIZE], path[HUB_PATH_SIZE];
         ArchivePathResult pr = archive_path(entry, name);
@@ -484,10 +513,14 @@ static bool apply_archive(HubInstallTransaction *tx, cJSON *files, const char *s
         if (!overlay_destination(tx, files, relative, path, cb)) break;
         FILE *out = fopen(path, "wb");
         if (!out) break;
+        char detail[160];
+        snprintf(detail, sizeof(detail), "Applying: %.120s", relative);
         la_ssize_t n;
         bool ok = true;
         while ((n = archive_read_data(a, buffer, BUFFER)) > 0) {
-            if (fwrite(buffer, 1, n, out) != (size_t)n || !update(cb, "Applying archive")) {
+            done_bytes += (uint64_t)n;
+            if (fwrite(buffer, 1, n, out) != (size_t)n ||
+                !update_progress(cb, detail, done_bytes, total_bytes)) {
                 ok = false;
                 break;
             }

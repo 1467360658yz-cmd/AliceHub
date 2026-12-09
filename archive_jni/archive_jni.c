@@ -10,7 +10,20 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
+
+#define ARCHIVE_JNI_IO_BUF_SIZE (256 * 1024)
+#define ARCHIVE_JNI_PROGRESS_BYTES (512 * 1024)
+#define ARCHIVE_JNI_PROGRESS_MS 200LL
+
+static int64_t archive_monotonic_ms(void)
+{
+	struct timespec ts;
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+		return 0;
+	return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -504,8 +517,14 @@ Java_io_github_kichikuou_xsystem4_ArchiveExtractor_nativeExtractFd(
 	int extracted_files = -1;
 	struct extracted_path *paths = NULL;
 	char *pending_path = NULL;
+	int out_fd = -1;
+	uint8_t *io_buf = malloc(ARCHIVE_JNI_IO_BUF_SIZE);
+	if (!io_buf) {
+		throw_io_exception(env, "Out of memory allocating extraction write buffer");
+		goto cleanup;
+	}
 
-	if (archive_read_open_fd(a, (int)fd, 131072) != ARCHIVE_OK) {
+	if (archive_read_open_fd(a, (int)fd, ARCHIVE_JNI_IO_BUF_SIZE) != ARCHIVE_OK) {
 		const char *err = archive_error_string(a);
 		char msg[512];
 		snprintf(msg, sizeof(msg), "Cannot open archive: %s", err ? err : "unsupported or corrupt file");
@@ -517,6 +536,7 @@ Java_io_github_kichikuou_xsystem4_ArchiveExtractor_nativeExtractFd(
 	struct archive_entry *entry = NULL;
 	int64_t total_written = 0;
 	int64_t last_reported = 0;
+	int64_t last_report_ms = archive_monotonic_ms();
 	int count = 0;
 
 	for (;;) {
@@ -541,6 +561,9 @@ Java_io_github_kichikuou_xsystem4_ArchiveExtractor_nativeExtractFd(
 			throw_io_exception(env, "ENCRYPTED: Archive is password-protected");
 			goto cleanup;
 		}
+
+		int fmt_base = archive_format(a) & ARCHIVE_FORMAT_BASE_MASK;
+		int track_hardlinks = (fmt_base != ARCHIVE_FORMAT_ZIP);
 
 		mode_t ft = archive_entry_filetype(entry);
 		if (ft == AE_IFDIR || (ft != AE_IFREG && ft != 0)) {
@@ -590,7 +613,31 @@ Java_io_github_kichikuou_xsystem4_ArchiveExtractor_nativeExtractFd(
 			goto cleanup;
 		}
 		if (!jOutPath) {
-			archive_read_data_skip(a);
+			/* Cancellable skip: solid 7z/RAR archives decompress skipped entries, so poll
+			 * progress/cancel instead of blocking indefinitely inside archive_read_data_skip(). */
+			if (fmt_base == ARCHIVE_FORMAT_ZIP) {
+				archive_read_data_skip(a);
+			} else {
+				const void *skip_blk = NULL;
+				size_t skip_len = 0;
+				la_int64_t skip_off = 0;
+				int64_t skipped_since = 0;
+				for (;;) {
+					int sr = archive_read_data_block(a, &skip_blk, &skip_len, &skip_off);
+					if (sr == ARCHIVE_EOF) break;
+					if (sr < ARCHIVE_OK && sr != ARCHIVE_WARN) break;
+					skipped_since += (int64_t)skip_len;
+					int64_t now_ms = archive_monotonic_ms();
+					if (skipped_since >= ARCHIVE_JNI_PROGRESS_BYTES || now_ms - last_report_ms >= ARCHIVE_JNI_PROGRESS_MS) {
+						skipped_since = 0;
+						last_report_ms = now_ms;
+						(*env)->CallVoidMethod(env, callback, midOnProgress, (jlong)total_written);
+						if ((*env)->ExceptionCheck(env)) {
+							goto cleanup;
+						}
+					}
+				}
+			}
 			continue;
 		}
 
@@ -621,7 +668,10 @@ Java_io_github_kichikuou_xsystem4_ArchiveExtractor_nativeExtractFd(
 		}
 
 		pending_path = utf8_out_path;
-		const char *hardlink = archive_entry_hardlink(entry);
+		const char *hardlink = archive_entry_hardlink_utf8(entry);
+		if (!hardlink || !*hardlink) {
+			hardlink = archive_entry_hardlink(entry);
+		}
 		if (hardlink) {
 			char *target = relative_link_name(hardlink);
 			if (!target) {
@@ -648,7 +698,7 @@ Java_io_github_kichikuou_xsystem4_ArchiveExtractor_nativeExtractFd(
 			goto entry_complete;
 		}
 
-		int out_fd = open(utf8_out_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+		out_fd = open(utf8_out_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
 		int open_err = errno;
 
 		if (out_fd < 0) {
@@ -667,6 +717,7 @@ Java_io_github_kichikuou_xsystem4_ArchiveExtractor_nativeExtractFd(
 		size_t chunk_len = 0;
 		la_int64_t chunk_off = 0;
 		int64_t cur_off = 0;
+		size_t buf_used = 0;
 
 		for (;;) {
 			int dr = archive_read_data_block(a, &chunk, &chunk_len, &chunk_off);
@@ -682,19 +733,31 @@ Java_io_github_kichikuou_xsystem4_ArchiveExtractor_nativeExtractFd(
 					snprintf(msg, sizeof(msg), "Archive data error: %s", err ? err : "corrupt or unsupported compression");
 				}
 				LOGE("%s", msg);
-				close(out_fd);
 				throw_io_exception(env, msg);
 				goto cleanup;
 			}
 			if (chunk_off < 0 || chunk_off < cur_off) {
-				close(out_fd);
 				throw_io_exception(env, "Invalid or non-monotonic sparse block offset in archive");
 				goto cleanup;
 			}
 			if (chunk_off > cur_off) {
+				if (buf_used > 0) {
+					int write_err = 0;
+					if (write_all_fd(out_fd, io_buf, buf_used, &write_err) != 0) {
+						char msg[512];
+						if (write_err == ENOSPC || write_err == EDQUOT) {
+							snprintf(msg, sizeof(msg), "ENOSPC: No space left on device");
+						} else {
+							snprintf(msg, sizeof(msg), "Write failed: %s", strerror(write_err));
+						}
+						LOGE("%s", msg);
+						throw_io_exception(env, msg);
+						goto cleanup;
+					}
+					buf_used = 0;
+				}
 				if (lseek(out_fd, (off_t)chunk_off, SEEK_SET) == (off_t)-1) {
 					int seek_err = errno;
-					close(out_fd);
 					throw_io_exception(env, (seek_err == ENOSPC || seek_err == EDQUOT)
 						? "ENOSPC: No space left on device"
 						: strerror(seek_err));
@@ -704,34 +767,76 @@ Java_io_github_kichikuou_xsystem4_ArchiveExtractor_nativeExtractFd(
 			}
 			if (chunk && chunk_len > 0) {
 				if (chunk_len > (size_t)(INT64_MAX - cur_off)) {
-					close(out_fd);
 					throw_io_exception(env, "Archive entry size exceeds 64-bit offset limit");
 					goto cleanup;
 				}
-				int write_err = 0;
-				if (write_all_fd(out_fd, (const uint8_t *)chunk, chunk_len, &write_err) != 0) {
-					close(out_fd);
-					char msg[512];
-					if (write_err == ENOSPC || write_err == EDQUOT) {
-						snprintf(msg, sizeof(msg), "ENOSPC: No space left on device");
-					} else {
-						snprintf(msg, sizeof(msg), "Write failed: %s", strerror(write_err));
+				const uint8_t *src = (const uint8_t *)chunk;
+				size_t rem = chunk_len;
+				if (buf_used > 0 && buf_used + rem >= ARCHIVE_JNI_IO_BUF_SIZE) {
+					size_t fill = ARCHIVE_JNI_IO_BUF_SIZE - buf_used;
+					memcpy(io_buf + buf_used, src, fill);
+					int write_err = 0;
+					if (write_all_fd(out_fd, io_buf, ARCHIVE_JNI_IO_BUF_SIZE, &write_err) != 0) {
+						char msg[512];
+						if (write_err == ENOSPC || write_err == EDQUOT) {
+							snprintf(msg, sizeof(msg), "ENOSPC: No space left on device");
+						} else {
+							snprintf(msg, sizeof(msg), "Write failed: %s", strerror(write_err));
+						}
+						LOGE("%s", msg);
+						throw_io_exception(env, msg);
+						goto cleanup;
 					}
-					LOGE("%s", msg);
-					throw_io_exception(env, msg);
-					goto cleanup;
+					buf_used = 0;
+					src += fill;
+					rem -= fill;
+				}
+				if (rem >= ARCHIVE_JNI_IO_BUF_SIZE) {
+					int write_err = 0;
+					if (write_all_fd(out_fd, src, rem, &write_err) != 0) {
+						char msg[512];
+						if (write_err == ENOSPC || write_err == EDQUOT) {
+							snprintf(msg, sizeof(msg), "ENOSPC: No space left on device");
+						} else {
+							snprintf(msg, sizeof(msg), "Write failed: %s", strerror(write_err));
+						}
+						LOGE("%s", msg);
+						throw_io_exception(env, msg);
+						goto cleanup;
+					}
+				} else if (rem > 0) {
+					memcpy(io_buf + buf_used, src, rem);
+					buf_used += rem;
 				}
 				cur_off += (int64_t)chunk_len;
 				total_written += (int64_t)chunk_len;
-				if (total_written - last_reported >= (2 * 1024 * 1024)) {
+				int64_t now_ms = archive_monotonic_ms();
+				if (total_written - last_reported >= ARCHIVE_JNI_PROGRESS_BYTES ||
+					now_ms - last_report_ms >= ARCHIVE_JNI_PROGRESS_MS) {
 					last_reported = total_written;
+					last_report_ms = now_ms;
 					(*env)->CallVoidMethod(env, callback, midOnProgress, (jlong)total_written);
 					if ((*env)->ExceptionCheck(env)) {
-						close(out_fd);
 						goto cleanup;
 					}
 				}
 			}
+		}
+
+		if (buf_used > 0) {
+			int write_err = 0;
+			if (write_all_fd(out_fd, io_buf, buf_used, &write_err) != 0) {
+				char msg[512];
+				if (write_err == ENOSPC || write_err == EDQUOT) {
+					snprintf(msg, sizeof(msg), "ENOSPC: No space left on device");
+				} else {
+					snprintf(msg, sizeof(msg), "Write failed: %s", strerror(write_err));
+				}
+				LOGE("%s", msg);
+				throw_io_exception(env, msg);
+				goto cleanup;
+			}
+			buf_used = 0;
 		}
 
 		if (entry_size > cur_off) {
@@ -741,7 +846,6 @@ Java_io_github_kichikuou_xsystem4_ArchiveExtractor_nativeExtractFd(
 			} while (tr_ret != 0 && errno == EINTR);
 			if (tr_ret != 0) {
 				int tr_err = errno;
-				close(out_fd);
 				char msg[512];
 				if (tr_err == ENOSPC || tr_err == EDQUOT) {
 					snprintf(msg, sizeof(msg), "ENOSPC: No space left on device");
@@ -754,7 +858,9 @@ Java_io_github_kichikuou_xsystem4_ArchiveExtractor_nativeExtractFd(
 			}
 		}
 
-		if (close(out_fd) != 0) {
+		int close_ret = close(out_fd);
+		out_fd = -1;
+		if (close_ret != 0) {
 			int close_err = errno;
 			char msg[512];
 			if (close_err == ENOSPC || close_err == EDQUOT) {
@@ -767,19 +873,21 @@ Java_io_github_kichikuou_xsystem4_ArchiveExtractor_nativeExtractFd(
 			goto cleanup;
 		}
 	entry_complete:;
-		char *name = relative_link_name(raw_path);
-		if (name) {
-			struct extracted_path *saved = malloc(sizeof(*saved));
-			if (!saved) {
-				free(name);
-				throw_io_exception(env, "Out of memory recording extracted archive path");
-				goto cleanup;
+		if (track_hardlinks) {
+			char *name = relative_link_name(raw_path);
+			if (name) {
+				struct extracted_path *saved = malloc(sizeof(*saved));
+				if (!saved) {
+					free(name);
+					throw_io_exception(env, "Out of memory recording extracted archive path");
+					goto cleanup;
+				}
+				saved->name = name;
+				saved->path = pending_path;
+				saved->next = paths;
+				paths = saved;
+				pending_path = NULL;
 			}
-			saved->name = name;
-			saved->path = pending_path;
-			saved->next = paths;
-			paths = saved;
-			pending_path = NULL;
 		}
 		free(pending_path);
 		pending_path = NULL;
@@ -796,6 +904,14 @@ Java_io_github_kichikuou_xsystem4_ArchiveExtractor_nativeExtractFd(
 	extracted_files = count;
 
 cleanup:
+	if (out_fd >= 0) {
+		close(out_fd);
+		out_fd = -1;
+		if (pending_path) {
+			unlink(pending_path);
+		}
+	}
+	free(io_buf);
 	free(pending_path);
 	while (paths) {
 		struct extracted_path *next = paths->next;

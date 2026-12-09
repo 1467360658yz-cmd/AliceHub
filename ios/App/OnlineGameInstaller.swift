@@ -231,7 +231,15 @@ final class OnlineGameInstaller {
             }
             if entry.extract == true {
                 progress(hubText("正在解压并安装\n%@", entry.path), total, total)
-                _ = try ArchiveExtractor.extract(downloaded, to: staging, checkCancelled: self.checkCancelled)
+                _ = try ArchiveExtractor.extract(
+                    downloaded,
+                    to: staging,
+                    checkCancelled: self.checkCancelled,
+                    onProgress: { bytes, relativePath in
+                        let label = relativePath.isEmpty ? entry.path : relativePath
+                        progress(hubText("正在解压 %lld MB\n%@", bytes / 1048576, label), total, total)
+                    }
+                )
             } else {
                 guard let output = try ArchiveExtractor.outputPath(entry.path, size: 0, root: staging) else {
                     throw ArchiveError.invalidPath
@@ -297,18 +305,42 @@ final class OnlineGameDownloadModel: ObservableObject {
         let games = library.gamesDirectory
         let activity = BackgroundActivity(title: game.displayTitle(in: .current)) { installer.cancel() }
         DispatchQueue.global(qos: .userInitiated).async {
+            let uiLock = NSLock()
+            var pendingUI: (String, Int64, Int64)?
+            var uiScheduled = false
+            var finished = false
             var installedURL: URL?
             var result: Error?
             do {
                 installedURL = try installer.install(game, manifest: manifest, in: games) { message, completed, total in
                     activity.update(fraction: total > 0 ? Double(completed) / Double(total) : nil, detail: message)
-                    DispatchQueue.main.async {
-                        self.progress.progressText = message
-                        self.progress.completed = completed
-                        self.progress.total = total
+                    uiLock.lock()
+                    if finished { uiLock.unlock(); return }
+                    pendingUI = (message, completed, total)
+                    let shouldSchedule = !uiScheduled
+                    if shouldSchedule { uiScheduled = true }
+                    uiLock.unlock()
+                    if shouldSchedule {
+                        DispatchQueue.main.async {
+                            uiLock.lock()
+                            let snapshot = pendingUI
+                            pendingUI = nil
+                            uiScheduled = false
+                            let isDone = finished
+                            uiLock.unlock()
+                            if !isDone, let snapshot {
+                                self.progress.progressText = snapshot.0
+                                self.progress.completed = snapshot.1
+                                self.progress.total = snapshot.2
+                            }
+                        }
                     }
                 }
             } catch { result = error }
+            uiLock.lock()
+            finished = true
+            pendingUI = nil
+            uiLock.unlock()
             let wasPaused = result is CancellationError && activity.expired
             let autoResume = wasPaused && activity.autoResumes
             let message = result.map {
