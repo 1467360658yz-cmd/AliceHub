@@ -84,7 +84,7 @@ public class Wave2CatalogTest {
             {GameCatalog.ID_PASTELCHIME2, "PastelChime2", OnlineInstaller.PASTELCHIME2_CDN_URL, 2725818511L, "2005-06-17", 72.6, "https://vndb.org/v1080", "https://vndb.org/v1080"},
             {GameCatalog.ID_YAKATA3, "Yakata3", OnlineInstaller.YAKATA3_CDN_URL, 14582865L, "1995-04-01", 57.0, "https://vndb.org/v9426", "https://vndb.org/v9426"},
             {GameCatalog.ID_DALK, "DALK", OnlineInstaller.DALK_CDN_URL, 13360976L, "1992-12-15", 59.0, "https://vndb.org/v1798", "https://vndb.org/v1798"},
-            {GameCatalog.ID_NINGENGARI, "NingenGari", OnlineInstaller.NINGENGARI_CDN_URL, 17006400L, "1997-12-18", 57.4, "https://vndb.org/v1827", "https://vndb.org/v1827"},
+            {GameCatalog.ID_NINGENGARI, "NingenGari", OnlineInstaller.NINGENGARI_CDN_URL, 50079980L, "1997-12-18", 57.4, "https://vndb.org/v1827", "https://vndb.org/v1827"},
             {GameCatalog.ID_PASCHACPP, "PaschaCpp", OnlineInstaller.PASCHACPP_CDN_URL, 1391661293L, "2005-12-09", 71.7, "https://vndb.org/v4758", "https://vndb.org/v4758"},
             {GameCatalog.ID_PASCHA3, "Pascha3", OnlineInstaller.PASCHA3_CDN_URL, 3638072646L, "2013-02-15", 74.8, "https://vndb.org/v11292", "https://vndb.org/v11292"}
         };
@@ -158,6 +158,8 @@ public class Wave2CatalogTest {
                 Arrays.asList("DALK_SA.ALD", "DALK_GA.ALD")));
         assertEquals(GameCatalog.ID_NINGENGARI, GameCatalog.INSTANCE.classifyGameRootFiles(
                 Arrays.asList("人間狩りSA.ALD", "人間狩りGA.ALD")));
+        assertEquals(GameCatalog.ID_NINGENGARI, GameCatalog.INSTANCE.classifyGameRootFiles(
+                Arrays.asList("人狩SA.ALD", "人狩GA.ALD", "人狩WA.ALD", "playlist.txt")));
 
         // Legacy System 3 classification via system3.ini AND ADISK.DAT CRC32 (including ACG0.DAT for ayumi)
         Object[][] legacyCases = new Object[][]{
@@ -303,6 +305,13 @@ public class Wave2CatalogTest {
                 Arrays.asList("System40.ini", "ぱすてる＋.ain")));
         assertEquals("Pascha3", NativeGameImport.INSTANCE.resolveImportBaseNameFromFileNames(
                 Arrays.asList("AliceStart.ini", "パステルチャイム３.ain", "Pascha3_cn.afa")));
+        assertEquals("NingenGari", NativeGameImport.INSTANCE.resolveImportBaseNameFromFileNames(
+                Arrays.asList("人狩SA.ALD", "人狩GA.ALD", "人狩WA.ALD", "playlist.txt")));
+
+        File ngDir = tmp.newFolder("stage_ningengari");
+        assertTrue(new File(ngDir, "人狩SA.ALD").createNewFile());
+        assertTrue(new File(ngDir, "人狩GA.ALD").createNewFile());
+        assertEquals("NingenGari", OnlineInstaller.INSTANCE.resolveInstallDirBaseName(ngDir, ""));
 
         // Modifier non-modifier built-in guard
         File p3Dir = tmp.newFolder("stage_pascha3");

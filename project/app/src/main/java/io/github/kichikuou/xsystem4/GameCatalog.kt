@@ -5145,7 +5145,10 @@ object GameCatalog {
         if (!isSystem3xGameFiles(fileNames)) return false
         if (fileNames.any {
                 val r = ArchiveExtractor.repairSjisAsGbkMojibake(it)
-                it.equals("人間狩りSA.ALD", true) || r.equals("人間狩りSA.ALD", true) ||
+                it.equals("人狩SA.ALD", true) || r.equals("人狩SA.ALD", true) ||
+                    it.equals("人狩GA.ALD", true) || r.equals("人狩GA.ALD", true) ||
+                    it.equals("人狩WA.ALD", true) || r.equals("人狩WA.ALD", true) ||
+                    it.equals("人間狩りSA.ALD", true) || r.equals("人間狩りSA.ALD", true) ||
                     it.equals("人間狩りGA.ALD", true) || r.equals("人間狩りGA.ALD", true)
             }
         ) return true

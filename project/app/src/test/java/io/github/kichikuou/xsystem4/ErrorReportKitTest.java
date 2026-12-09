@@ -387,4 +387,41 @@ public class ErrorReportKitTest {
         assertEquals(extCrash.getCanonicalPath(), latest.getCanonicalPath());
         assertNull(ErrorReportKit.INSTANCE.findPendingCrashFile(context));
     }
+
+    @Test
+    public void recordOnlineInstallErrorWritesLastErrorLogWithoutPendingCrashPopup() throws IOException {
+        Context context = RuntimeEnvironment.getApplication();
+        long now = System.currentTimeMillis();
+        setSeenMtime(context, now + 60_000L);
+
+        File storageDir = tmp.newFolder("online_storage");
+        File stagingDir = new File(storageDir, ".online_base_staging_NingenGari");
+        File bgmDir = new File(stagingDir, "bgm");
+        assertTrue(bgmDir.mkdirs());
+        writeFile(new File(stagingDir, "人狩GA.ALD.abc123.part"), "partial", now);
+        writeFile(new File(bgmDir, "ningengari_02.ogg"), "ogg", now);
+
+        ErrorReportKit.INSTANCE.recordOnlineInstallError(
+                context,
+                GameCatalog.ID_NINGENGARI,
+                OnlineInstaller.NINGENGARI_CDN_URL,
+                storageDir,
+                stagingDir,
+                new IOException("Connection reset by peer"));
+
+        File latest = ErrorReportKit.INSTANCE.findLatestErrorLogFile(context);
+        assertNotNull(latest);
+        assertEquals("last_error.log", latest.getName());
+        assertNull(
+                "Online install failure log must not trigger a pending crash popup on next launch",
+                ErrorReportKit.INSTANCE.findPendingCrashFile(context));
+
+        ErrorReportKit.ReportData report = ErrorReportKit.INSTANCE.buildFromLogFile(context, latest, null);
+        assertEquals(ErrorReportKit.ErrorKind.RUNTIME, report.getKind());
+        assertTrue(report.getSummary().contains("Connection reset by peer"));
+        assertTrue(report.getDisplayLogText().contains(OnlineInstaller.NINGENGARI_CDN_URL));
+        assertTrue(report.getDisplayLogText().contains(".online_base_staging_NingenGari"));
+        assertTrue(report.getDisplayLogText().contains("partFiles=1"));
+        assertTrue(report.getDisplayLogText().contains("java.io.IOException"));
+    }
 }

@@ -4241,13 +4241,15 @@ object OnlineInstaller {
         fun runSegmentLoop(
             seg: SegmentProgress,
             initialStallDetector: LowSpeedStallDetector? = null,
-            initialForceFresh: Boolean = false
+            initialForceFresh: Boolean = false,
+            initialAttempt: Int = 0,
+            initialLastErr: Exception? = null
         ) {
             val stallDetector = initialStallDetector ?: LowSpeedStallDetector(lowSpeedStallConfig)
             var forceFreshConnection = initialForceFresh
             var stallReconnects = if (initialForceFresh) 1 else 0
-            var lastErr: Exception? = null
-            var attempt = 0
+            var lastErr: Exception? = initialLastErr
+            var attempt = initialAttempt
             while (attempt < MAX_HTTP_RETRIES && !seg.isComplete) {
                 segCheckCancelled()
                 val reqStart = seg.start + seg.done
@@ -4329,14 +4331,15 @@ object OnlineInstaller {
                 } catch (e: Exception) {
                     if (fileAbort.isAborted || batchAbort.isAborted) throw CancellationException()
                     checkCancelled()
+                    if (e is java.io.SyncFailedException) throw e
                     lastErr = e
                     val bytesAdvanced = (seg.done - doneBeforeConn).coerceAtLeast(0L)
                     if (bytesAdvanced >= PROGRESS_RETRY_RESET_BYTES) {
                         attempt = 0
-                        sleepCancellable(1000L, ::segCheckCancelled)
+                        sleepCancellable(retryBackoffBaseMs, ::segCheckCancelled)
                     } else {
                         if (attempt + 1 < MAX_HTTP_RETRIES) {
-                            sleepCancellable(1000L * (attempt + 1).coerceAtMost(5), ::segCheckCancelled)
+                            sleepCancellable(retryBackoffBaseMs * (attempt + 1).coerceAtMost(5), ::segCheckCancelled)
                         }
                         attempt++
                     }
@@ -4700,12 +4703,24 @@ object OnlineInstaller {
                     var segErr: Throwable? = null
                     try {
                         val probeStallDetector = LowSpeedStallDetector(lowSpeedStallConfig)
+                        val probeDoneBeforeConn = probeSeg.done
                         var probeStalled = false
+                        var probeIoErr: Exception? = null
                         try {
                             streamIntoSegment(probeConn, probeSeg, probeStallDetector, enableLowSpeedAbort = true)
                             probeCompleted = true
                         } catch (_: LowSpeedStallException) {
                             probeStalled = true
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: GameList.InstallFailureException) {
+                            throw e
+                        } catch (e: java.io.SyncFailedException) {
+                            throw e
+                        } catch (e: IOException) {
+                            if (fileAbort.isAborted || batchAbort.isAborted) throw CancellationException()
+                            checkCancelled()
+                            probeIoErr = e
                         } finally {
                             fileAbort.unregister(probeConn)
                             if (!probeCompleted && (fileAbort.isAborted || batchAbort.isAborted)) {
@@ -4716,13 +4731,22 @@ object OnlineInstaller {
                             probeConn = null
                         }
                         if (!probeSeg.isComplete) {
-                            if (probeStalled) {
+                            val probeAttempt = if (probeStalled) {
                                 sleepCancellable(stallReconnectDelayMs, ::segCheckCancelled)
+                                0
+                            } else if (probeIoErr != null) {
+                                val bytesAdvanced = (probeSeg.done - probeDoneBeforeConn).coerceAtLeast(0L)
+                                sleepCancellable(retryBackoffBaseMs, ::segCheckCancelled)
+                                if (bytesAdvanced >= PROGRESS_RETRY_RESET_BYTES) 0 else 1
+                            } else {
+                                0
                             }
                             runSegmentLoop(
                                 seg = probeSeg,
                                 initialStallDetector = probeStallDetector,
-                                initialForceFresh = probeStalled
+                                initialForceFresh = probeStalled,
+                                initialAttempt = probeAttempt,
+                                initialLastErr = probeIoErr
                             )
                         }
                         if (probeSeg.isComplete) {

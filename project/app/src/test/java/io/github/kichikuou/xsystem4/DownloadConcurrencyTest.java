@@ -67,6 +67,9 @@ public class DownloadConcurrencyTest {
         final String etag;
         boolean supportRange = true;
         long delayMs = 0L;
+        boolean resetFirstProbeAfterPartial = false;
+        int resetAfterBytes = 32 * 1024;
+        final AtomicInteger probeResets = new AtomicInteger(0);
 
         Resource(byte[] body, String etag) {
             this.body = body;
@@ -177,6 +180,18 @@ public class DownloadConcurrencyTest {
             sb.append("Content-Length: ").append(len).append("\r\n");
             sb.append("Connection: close\r\n\r\n");
             out.write(sb.toString().getBytes(StandardCharsets.US_ASCII));
+            if (partial && r.resetFirstProbeAfterPartial && start == 0 && len > r.resetAfterBytes
+                    && r.probeResets.compareAndSet(0, 1)) {
+                out.write(r.body, start, r.resetAfterBytes);
+                out.flush();
+                Thread.sleep(80L);
+                try {
+                    s.setSoLinger(true, 0);
+                } catch (Exception ignored) {
+                }
+                s.close();
+                return;
+            }
             if (len > 0) {
                 out.write(r.body, start, len);
             }
@@ -772,5 +787,53 @@ public class DownloadConcurrencyTest {
             assertTrue("Final full-file SHA-256 check must run after all segments complete (hole=" + withLeadingHole + ")",
                     fullFileHashChecks.get() > 0);
         }
+    }
+
+    @Test
+    public void segmentedDownloadRetriesInitialProbeStreamResetAndCompletes() throws Exception {
+        byte[] payload = pattern(512 * 1024, 37);
+        Resource res = new Resource(payload, "\"probe-reset-etag\"");
+        res.resetFirstProbeAfterPartial = true;
+        res.resetAfterBytes = 32 * 1024;
+        routes.put("/probe-reset.ald", res);
+
+        File dir = tmp.newFolder("seg-probe-reset").getCanonicalFile();
+        ShadowStatFs.registerStats(dir.getPath(), 1_000_000, 1_000_000, 1_000_000);
+        File part = new File(dir, "probe-reset.ald.part");
+
+        OnlineInstaller.retryBackoffBaseMs = 5L;
+        try {
+            OnlineInstaller.INSTANCE.downloadFileWithResume(
+                    localUrl("/probe-reset.ald"),
+                    part,
+                    payload.length,
+                    sha256(payload),
+                    Collections.emptyMap(),
+                    null,
+                    () -> Unit.INSTANCE,
+                    (done, total, speed) -> Unit.INSTANCE,
+                    2,
+                    128 * 1024L
+            );
+        } finally {
+            OnlineInstaller.INSTANCE.resetLowSpeedStallConfigForTests();
+        }
+
+        assertArrayEquals(payload, Files.readAllBytes(part.toPath()));
+        assertEquals("Initial probe must have triggered one mid-stream reset", 1, res.probeResets.get());
+        boolean sawResumedProbeSeg = false;
+        boolean sawOtherSegment = false;
+        synchronized (recordedRequests) {
+            for (Map<String, String> req : recordedRequests) {
+                String range = req.get("range");
+                if ("bytes=32768-65535".equals(range)) {
+                    sawResumedProbeSeg = true;
+                } else if (range != null && range.startsWith("bytes=65536-")) {
+                    sawOtherSegment = true;
+                }
+            }
+        }
+        assertTrue("Probe segment 0 must resume via runSegmentLoop from durable offset 32768", sawResumedProbeSeg);
+        assertTrue("Other segmented workers must stay active instead of aborting the whole download", sawOtherSegment);
     }
 }

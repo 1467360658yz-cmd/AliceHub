@@ -265,7 +265,7 @@ final class GameLibrary: ObservableObject {
         ("pastelchime", ["pastelchime", "ぱすてるチャイム", "ぱすてるsa", "粉彩铃音", "粉彩鈴音"]),
         ("dalkgaiden", ["dalkgaiden", "dalk外伝", "ｄａｌｋ外伝", "dalk外传", "dalk外傳"]),
         ("dalk", ["dalksa", "dalkga", "dalk"]),
-        ("ningengari", ["ningengari", "人間狩り", "人间狩猎", "人間狩獵"]),
+        ("ningengari", ["ningengari", "人間狩り", "人间狩猎", "人間狩獵", "人狩sa", "人狩ga", "人狩wa"]),
         ("mamanyonyo", ["mamanyonyo", "ままにょにょ", "妈妈软软", "媽媽軟軟", "mamanyodemo"]),
         ("majonoshokuzai", ["majonoshokuzai", "魔女の贖罪", "魔女的赎罪", "魔女的贖罪"]),
         ("saboten", ["saboten", "よくばりサボテン", "贪心仙人掌", "貪心仙人掌"]),

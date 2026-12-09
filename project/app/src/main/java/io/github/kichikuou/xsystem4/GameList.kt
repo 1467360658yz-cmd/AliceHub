@@ -1833,6 +1833,22 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                 setInstallFailed(sessionGen, e.msgId)
             } catch (e: Exception) {
                 Log.e("GameList", "Failed to install base game online", e)
+                val stagingDir = resolvedStaging.get()
+                try {
+                    withContext(Dispatchers.IO) {
+                        ErrorReportKit.recordOnlineInstallError(
+                            context = appContext,
+                            targetGameId = targetGameId,
+                            cdnBaseUrl = cdnBaseUrl,
+                            storageDir = storagePath,
+                            stagingDir = stagingDir,
+                            throwable = e
+                        )
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                }
                 setInstallFailed(sessionGen, R.string.online_download_error)
             }
         }

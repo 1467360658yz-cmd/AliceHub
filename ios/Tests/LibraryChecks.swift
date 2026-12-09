@@ -370,6 +370,7 @@ struct LibraryChecks {
             ("PastelChime2", "ぱすてる２.ain", GameEngine.system4, "pastelchime2"),
             ("DALK", "DALK_SA.ALD", GameEngine.system3, "dalk"),
             ("NingenGari", "人間狩りSA.ALD", GameEngine.system3, "ningengari"),
+            ("UnknownHitogari", "人狩SA.ALD", GameEngine.system3, "ningengari"),
             ("PaschaCpp", "ぱすてる＋.ain", GameEngine.system4, "paschacpp"),
             ("Pascha3", "パステルチャイム３.ain", GameEngine.system4, "pascha3"),
             ("Mamatoto", "ママトトSA.ALD", GameEngine.system3, "mamatoto"),
