@@ -413,7 +413,7 @@ jobs:
           path: |
             build-macos-deps/stage
             build-macos-deps/*-prefix/src/*.tar.*
-          key: macos-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('cmake/macos/deps/CMakeLists.txt', 'cmake/patch-libsndfile-opus.cmake') }}
+          key: macos-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('cmake/macos/deps/CMakeLists.txt', 'cmake/macos/deps/patch-sdl-audio.py', 'cmake/patch-libsndfile-opus.cmake') }}
 
       - name: Build macOS engines and native app
         run: |

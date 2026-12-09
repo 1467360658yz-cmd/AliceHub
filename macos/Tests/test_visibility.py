@@ -5,7 +5,7 @@ import os,signal,subprocess,tempfile,time,uuid
 root=Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory(prefix='alicehub-visibility-') as folder:
     directory=Path(folder); binary=directory/'fixture'
-    subprocess.run(['xcrun','clang','-fobjc-arc','-framework','AppKit',str(root/'macos/Tests/visibility-host.m'),str(root/'cmake/macos/game_visibility.m'),'-o',str(binary)],check=True)
+    subprocess.run(['xcrun','clang','-fobjc-arc','-framework','AppKit',str(root/'macos/Tests/visibility-host.m'),str(root/'cmake/macos/game_visibility.m'),str(root/'cmake/macos/game_audio.c'),'-framework','AudioToolbox','-o',str(binary)],check=True)
     child=subprocess.Popen([str(binary)],env=dict(os.environ,ALICEHUB_VISIBILITY_DIR=folder))
     def request(kind):
         value=kind+':'+uuid.uuid4().hex

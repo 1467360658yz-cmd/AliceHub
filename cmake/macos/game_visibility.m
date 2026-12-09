@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #include <unistd.h>
+#include "game_audio.h"
 
 #if !__has_feature(objc_arc)
 #error "AliceHub game visibility requires ARC for its asynchronous block state"
@@ -22,6 +23,7 @@ __attribute__((constructor)) static void AliceHubVisibilityStart(void) {
             NSString *request = [NSString stringWithContentsOfFile:[directory stringByAppendingPathComponent:@"request"] encoding:NSUTF8StringEncoding error:nil];
             if (applying || !request || [request isEqualToString:last]) return;
             if ([request hasPrefix:@"hide:"]) {
+                if (!alicehub_audio_set_suspended(true)) return;
                 [windows removeAllObjects];
                 for (NSWindow *window in NSApp.windows) {
                     if (window.visible || window.miniaturized) {
@@ -36,6 +38,7 @@ __attribute__((constructor)) static void AliceHubVisibilityStart(void) {
                     if (window.miniaturized) [window deminiaturize:nil];
                     [window makeKeyAndOrderFront:nil];
                 }
+                if (!alicehub_audio_set_suspended(false)) return;
                 // Keep references so a repeated show request can recover focus as well.
             } else return;
             applying = YES;
