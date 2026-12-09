@@ -752,13 +752,34 @@ static void parts_flat_load_atlases(struct parts_flat_asset *a, size_t library_i
 			}
 			if (!atlas)
 				continue;
-			uint32_t x = meta->unknown2, y = meta->unknown3;
-			uint32_t w = meta->unknown4, h = meta->unknown5;
-			if (!w || !h || x > (uint32_t)atlas->metrics.w || y > (uint32_t)atlas->metrics.h
-					|| w > (uint32_t)atlas->metrics.w - x || h > (uint32_t)atlas->metrics.h - y) {
+			// TALT sub-rectangles may extend past the atlas edges (including
+			// negative x/y offsets or w/h overflowing the atlas dimensions in
+			// custom/MOD flats); intersect with [0, atlas_w] x [0, atlas_h]
+			// so the resulting cropped dimensions match PartsEngine.dll.
+			int64_t x0 = (int32_t)meta->unknown2;
+			int64_t y0 = (int32_t)meta->unknown3;
+			int64_t rw = (int32_t)meta->unknown4;
+			int64_t rh = (int32_t)meta->unknown5;
+			if (rw <= 0 || rh <= 0) {
 				WARNING("flat: invalid TALT rectangle for '%s'", display_sjis0(lib->name->text));
 				continue;
 			}
+			int64_t x1 = x0 + rw;
+			int64_t y1 = y0 + rh;
+			if (x0 < 0)
+				x0 = 0;
+			if (y0 < 0)
+				y0 = 0;
+			if (x1 > (int64_t)atlas->metrics.w)
+				x1 = (int64_t)atlas->metrics.w;
+			if (y1 > (int64_t)atlas->metrics.h)
+				y1 = (int64_t)atlas->metrics.h;
+			if (x1 <= x0 || y1 <= y0) {
+				WARNING("flat: invalid TALT rectangle for '%s'", display_sjis0(lib->name->text));
+				continue;
+			}
+			uint32_t x = (uint32_t)x0, y = (uint32_t)y0;
+			uint32_t w = (uint32_t)(x1 - x0), h = (uint32_t)(y1 - y0);
 			bool sub_opaque = !atlas->metrics.has_alpha;
 			if (!sub_opaque && atlas->pixels
 					&& (int)w >= config.view_width && (int)h >= config.view_height) {
