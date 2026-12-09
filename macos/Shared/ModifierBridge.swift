@@ -249,8 +249,9 @@ enum ModifierBridge {
                         return
                     }
                     let updated = enabled ? (current & ~rance10StreamerModeBit) : (current | rance10StreamerModeBit)
+                    let action: [String: Any] = enabled ? ["streamerMode": 1] : ["streamerMode": 0, "streamerPopup": true]
                     _ = try client.request("setLocks", ["game": MODIFIER_LOCK_RANCE10.rawValue, "mask": updated])
-                    _ = try client.request("action", ["action": enabled ? ["streamerMode": 1] : ["streamerMode": 0, "streamerPopup": true]])
+                    _ = try client.request("action", ["action": action])
                     continuation.resume(returning: updated)
                 } catch {
                     MacModifierClient.postFailure(client)
