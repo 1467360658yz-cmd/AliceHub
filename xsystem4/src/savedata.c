@@ -7731,6 +7731,24 @@ bool savedata_file_has_xsystem4_only_state(const char *src_path)
 				if (!tag || *tag != RSAVE_ARRAY)
 					continue;
 				const struct rsave_heap_array *a = rs->heap[i];
+				if (rs->version < 14) {
+					if (a->data_type == AIN_VOID) {
+						has_x4_only = true;
+						break;
+					}
+					if (a->data_type == AIN_ARRAY_STRUCT
+							&& (rs->version <= 4
+								? (a->struct_type.id < 0)
+								: (!a->struct_type.name || a->struct_type.name[0] == '\0'))) {
+						has_x4_only = true;
+						break;
+					}
+					enum ain_data_type canon = rsm_hr_canonical_array_type(a->data_type);
+					if (canon != AIN_VOID && a->data_type != canon) {
+						has_x4_only = true;
+						break;
+					}
+				}
 				if (a->data_type != AIN_INT && a->data_type != AIN_ARRAY_INT && a->data_type != AIN_ARRAY)
 					continue;
 				/* PartsEngine.Save writes iarray header "XPE\0" as 4 int32 elements */

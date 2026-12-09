@@ -1788,6 +1788,276 @@ int main(void) {
         )
         self.assertIn("RSAVE_CALL_STACK_STRUCT_PTR_OK", out)
 
+    def test_rsm_empty_array_and_delegate_repair(self):
+        """rsm_repair_empty_arrays_and_delegates() populates empty array types/structs,
+        re-tags empty AIN_DELEGATE as tag-5 RSAVE_DELEGATE, canonicalizes AIN_REF_ARRAY_*,
+        propagates through multi-dim arrays and array@delegate, handles RSM v4 int IDs,
+        and stays conflict-safe."""
+        harness = r"""
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "system4.h"
+#include "system4/ain.h"
+#include "system4/savefile.h"
+#include "rsm_heap_repair.inc"
+
+static struct rsave_heap_array *make_empty_arr(int32_t ref, int32_t seq, int32_t ver) {
+    struct rsave_heap_array *a = xcalloc(1, sizeof(*a));
+    a->tag = RSAVE_ARRAY;
+    a->ref = ref;
+    a->seq = seq;
+    a->rank_minus_1 = -1;
+    a->data_type = AIN_VOID;
+    a->struct_type.name = (ver <= 4) ? NULL : xstrdup("");
+    a->struct_type.id = -1;
+    a->root_rank = -1;
+    a->is_not_empty = 0;
+    a->nr_slots = 0;
+    return a;
+}
+
+static void test_v9_full_graph(void) {
+    /* Build AIN v6 schema with 2 structs, globals, and 1 function */
+    struct ain a;
+    memset(&a, 0, sizeof(a));
+    a.version = 6;
+
+    struct ain_variable foo_mems[3];
+    memset(foo_mems, 0, sizeof(foo_mems));
+    foo_mems[0].name = "m_strs";  foo_mems[0].type = (struct ain_type){ .data = AIN_ARRAY_STRING, .struc = -1, .rank = 1 };
+    foo_mems[1].name = "m_bars";  foo_mems[1].type = (struct ain_type){ .data = AIN_ARRAY_STRUCT, .struc = 1,  .rank = 1 };
+    foo_mems[2].name = "m_cb";    foo_mems[2].type = (struct ain_type){ .data = AIN_DELEGATE,     .struc = 0,  .rank = 0 };
+
+    struct ain_variable bar_mems[1];
+    memset(bar_mems, 0, sizeof(bar_mems));
+    bar_mems[0].name = "x";       bar_mems[0].type = (struct ain_type){ .data = AIN_INT, .struc = -1, .rank = 0 };
+
+    struct ain_struct structs[2];
+    memset(structs, 0, sizeof(structs));
+    structs[0].name = "Foo"; structs[0].constructor = -1; structs[0].destructor = -1;
+    structs[0].nr_members = 3; structs[0].members = foo_mems;
+    structs[1].name = "Bar"; structs[1].constructor = -1; structs[1].destructor = -1;
+    structs[1].nr_members = 1; structs[1].members = bar_mems;
+    a.nr_structures = 2; a.structures = structs;
+
+    struct ain_variable globs[9];
+    memset(globs, 0, sizeof(globs));
+    globs[0].name = "g_ints";     globs[0].type = (struct ain_type){ .data = AIN_ARRAY_INT,      .struc = -1, .rank = 1 };
+    globs[1].name = "g_foos";     globs[1].type = (struct ain_type){ .data = AIN_ARRAY_STRUCT,   .struc = 0,  .rank = 1 };
+    globs[2].name = "g_dg";       globs[2].type = (struct ain_type){ .data = AIN_DELEGATE,       .struc = 0,  .rank = 0 };
+    globs[3].name = "g_2d_bar";   globs[3].type = (struct ain_type){ .data = AIN_ARRAY_STRUCT,   .struc = 1,  .rank = 2 };
+    globs[4].name = "g_dgs";      globs[4].type = (struct ain_type){ .data = AIN_ARRAY_DELEGATE, .struc = 0,  .rank = 1 };
+    globs[5].name = "g_foo_obj";  globs[5].type = (struct ain_type){ .data = AIN_STRUCT,         .struc = 0,  .rank = 0 };
+    globs[6].name = "g_ref_arr";  globs[6].type = (struct ain_type){ .data = AIN_ARRAY_INT,      .struc = -1, .rank = 1 };
+    globs[7].name = "g_conf_a";   globs[7].type = (struct ain_type){ .data = AIN_ARRAY_INT,      .struc = -1, .rank = 1 };
+    globs[8].name = "g_conf_b";   globs[8].type = (struct ain_type){ .data = AIN_ARRAY_STRING,   .struc = -1, .rank = 1 };
+    a.nr_globals = 9; a.globals = globs;
+
+    struct ain_variable lvars[3];
+    memset(lvars, 0, sizeof(lvars));
+    lvars[0].name = "l_ref_bars"; lvars[0].type = (struct ain_type){ .data = AIN_REF_ARRAY_STRUCT, .struc = 1, .rank = 1 };
+    lvars[1].name = "l_ref_dg";   lvars[1].type = (struct ain_type){ .data = AIN_REF_DELEGATE,     .struc = 0, .rank = 0 };
+    lvars[2].name = "l_bools";    lvars[2].type = (struct ain_type){ .data = AIN_ARRAY_BOOL,       .struc = -1,.rank = 1 };
+
+    struct ain_function funcs[1];
+    memset(funcs, 0, sizeof(funcs));
+    funcs[0].name = "SceneSave@onClick";
+    funcs[0].nr_vars = 3; funcs[0].vars = lvars;
+    a.nr_functions = 1; a.functions = funcs;
+
+    /* Heap layout (18 slots):
+     *  0: RSAVE_GLOBALS
+     *  1: empty g_ints        -> AIN_ARRAY_INT
+     *  2: empty g_foos        -> AIN_ARRAY_STRUCT ("Foo")
+     *  3: empty g_dg          -> RSAVE_DELEGATE (tag 5, ref=7, seq=77)
+     *  4: 2D outer g_2d_bar   (rank_minus_1=1, data_type=AIN_ARRAY_STRUCT, empty struct_type -> "Bar") -> [5]
+     *  5: empty 2D inner row  -> AIN_ARRAY_STRUCT ("Bar")
+     *  6: 1D g_dgs            (rank_minus_1=0, data_type=AIN_ARRAY_DELEGATE) -> [7]
+     *  7: empty dg elem       -> RSAVE_DELEGATE (tag 5, ref=2, seq=88)
+     *  8: RSAVE_STRUCT "Foo"  -> members [9, 10, 11]
+     *  9: empty Foo.m_strs    -> AIN_ARRAY_STRING
+     * 10: empty Foo.m_bars    -> AIN_ARRAY_STRUCT ("Bar")
+     * 11: empty Foo.m_cb      -> RSAVE_DELEGATE (tag 5)
+     * 12: non-empty arr with AIN_REF_ARRAY_INT (22) -> canonicalized to AIN_ARRAY_INT (14)
+     * 13: conflicting empty arr (pointed to by g_conf_a=int[] AND g_conf_b=string[]) -> stays AIN_VOID
+     * 14: RSAVE_LOCALS "SceneSave@onClick" -> [15, 16, 17]
+     * 15: empty l_ref_bars    -> AIN_ARRAY_STRUCT ("Bar")
+     * 16: empty l_ref_dg      -> RSAVE_DELEGATE (tag 5)
+     * 17: empty l_bools       -> AIN_ARRAY_BOOL
+     */
+    struct rsave *rs = xcalloc(1, sizeof(*rs));
+    rs->version = 9;
+    rs->key = xstrdup("R03");
+    rs->nr_heap_objs = 18;
+    rs->heap = xcalloc(18, sizeof(void *));
+
+    struct rsave_heap_frame *g0 = xcalloc(1, sizeof(*g0) + 9 * sizeof(int32_t));
+    g0->tag = RSAVE_GLOBALS; g0->ref = 1; g0->seq = 1; g0->func.id = -1;
+    g0->nr_types = 9; g0->types = xcalloc(9, sizeof(int32_t));
+    for (int k = 0; k < 9; k++) g0->types[k] = globs[k].type.data;
+    g0->nr_slots = 9;
+    g0->slots[0] = 1; g0->slots[1] = 2; g0->slots[2] = 3; g0->slots[3] = 4;
+    g0->slots[4] = 6; g0->slots[5] = 8; g0->slots[6] = 12; g0->slots[7] = 13; g0->slots[8] = 13;
+    rs->heap[0] = g0;
+
+    rs->heap[1] = make_empty_arr(1, 11, 9);
+    rs->heap[2] = make_empty_arr(1, 12, 9);
+    rs->heap[3] = make_empty_arr(7, 77, 9);
+
+    struct rsave_heap_array *a2d = xcalloc(1, sizeof(*a2d) + 1 * sizeof(int32_t));
+    a2d->tag = RSAVE_ARRAY; a2d->ref = 1; a2d->seq = 14;
+    a2d->rank_minus_1 = 1; a2d->data_type = AIN_ARRAY_STRUCT;
+    a2d->struct_type.name = xstrdup(""); /* missing struct name on non-empty 2D outer! */
+    a2d->root_rank = 2; a2d->is_not_empty = 1; a2d->nr_slots = 1; a2d->slots[0] = 5;
+    rs->heap[4] = a2d;
+    rs->heap[5] = make_empty_arr(1, 15, 9);
+
+    struct rsave_heap_array *adgs = xcalloc(1, sizeof(*adgs) + 1 * sizeof(int32_t));
+    adgs->tag = RSAVE_ARRAY; adgs->ref = 1; adgs->seq = 16;
+    adgs->rank_minus_1 = 0; adgs->data_type = AIN_ARRAY_DELEGATE;
+    adgs->struct_type.name = xstrdup("");
+    adgs->root_rank = 1; adgs->is_not_empty = 1; adgs->nr_slots = 1; adgs->slots[0] = 7;
+    rs->heap[6] = adgs;
+    rs->heap[7] = make_empty_arr(2, 88, 9);
+
+    struct rsave_heap_struct *sfoo = xcalloc(1, sizeof(*sfoo) + 3 * sizeof(int32_t));
+    sfoo->tag = RSAVE_STRUCT; sfoo->ref = 1; sfoo->seq = 18;
+    sfoo->ctor.name = xstrdup(""); sfoo->dtor.name = xstrdup("");
+    sfoo->struct_type.name = xstrdup("Foo");
+    sfoo->nr_types = 3; sfoo->types = xcalloc(3, sizeof(int32_t));
+    for (int k = 0; k < 3; k++) sfoo->types[k] = foo_mems[k].type.data;
+    sfoo->nr_slots = 3; sfoo->slots[0] = 9; sfoo->slots[1] = 10; sfoo->slots[2] = 11;
+    rs->heap[8] = sfoo;
+    rs->heap[9] = make_empty_arr(1, 19, 9);
+    rs->heap[10] = make_empty_arr(1, 20, 9);
+    rs->heap[11] = make_empty_arr(3, 21, 9);
+
+    struct rsave_heap_array *aref = xcalloc(1, sizeof(*aref) + 2 * sizeof(int32_t));
+    aref->tag = RSAVE_ARRAY; aref->ref = 1; aref->seq = 22;
+    aref->rank_minus_1 = 0; aref->data_type = AIN_REF_ARRAY_INT;
+    aref->struct_type.name = xstrdup("");
+    aref->root_rank = 1; aref->is_not_empty = 1; aref->nr_slots = 2;
+    aref->slots[0] = 100; aref->slots[1] = 200;
+    rs->heap[12] = aref;
+
+    rs->heap[13] = make_empty_arr(2, 23, 9);
+
+    struct rsave_heap_frame *loc = xcalloc(1, sizeof(*loc) + 3 * sizeof(int32_t));
+    loc->tag = RSAVE_LOCALS; loc->ref = 1; loc->seq = 24;
+    loc->func.name = xstrdup("SceneSave@onClick"); loc->struct_ptr = -1;
+    loc->nr_types = 3; loc->types = xcalloc(3, sizeof(int32_t));
+    for (int k = 0; k < 3; k++) loc->types[k] = lvars[k].type.data;
+    loc->nr_slots = 3; loc->slots[0] = 15; loc->slots[1] = 16; loc->slots[2] = 17;
+    rs->heap[14] = loc;
+    rs->heap[15] = make_empty_arr(1, 25, 9);
+    rs->heap[16] = make_empty_arr(4, 26, 9);
+    rs->heap[17] = make_empty_arr(1, 27, 9);
+
+    assert(rsm_repair_empty_arrays_and_delegates(rs, &a, false) == true);
+
+    /* Verify every single repaired slot */
+    struct rsave_heap_array *r1 = rs->heap[1];
+    assert(r1->tag == RSAVE_ARRAY && r1->data_type == AIN_ARRAY_INT && strcmp(r1->struct_type.name, "") == 0);
+    struct rsave_heap_array *r2 = rs->heap[2];
+    assert(r2->tag == RSAVE_ARRAY && r2->data_type == AIN_ARRAY_STRUCT && strcmp(r2->struct_type.name, "Foo") == 0);
+    struct rsave_heap_delegate *r3 = rs->heap[3];
+    assert(r3->tag == RSAVE_DELEGATE && r3->ref == 7 && r3->seq == 77 && r3->nr_slots == 0);
+    struct rsave_heap_array *r4 = rs->heap[4];
+    assert(r4->tag == RSAVE_ARRAY && r4->data_type == AIN_ARRAY_STRUCT && strcmp(r4->struct_type.name, "Bar") == 0);
+    struct rsave_heap_array *r5 = rs->heap[5];
+    assert(r5->tag == RSAVE_ARRAY && r5->data_type == AIN_ARRAY_STRUCT && strcmp(r5->struct_type.name, "Bar") == 0);
+    struct rsave_heap_delegate *r7 = rs->heap[7];
+    assert(r7->tag == RSAVE_DELEGATE && r7->ref == 2 && r7->seq == 88 && r7->nr_slots == 0);
+    struct rsave_heap_array *r9 = rs->heap[9];
+    assert(r9->tag == RSAVE_ARRAY && r9->data_type == AIN_ARRAY_STRING);
+    struct rsave_heap_array *r10 = rs->heap[10];
+    assert(r10->tag == RSAVE_ARRAY && r10->data_type == AIN_ARRAY_STRUCT && strcmp(r10->struct_type.name, "Bar") == 0);
+    struct rsave_heap_delegate *r11 = rs->heap[11];
+    assert(r11->tag == RSAVE_DELEGATE && r11->ref == 3 && r11->seq == 21 && r11->nr_slots == 0);
+    struct rsave_heap_array *r12 = rs->heap[12];
+    assert(r12->tag == RSAVE_ARRAY && r12->data_type == AIN_ARRAY_INT && r12->nr_slots == 2);
+    /* Conflict slot 13 must NOT be guessed */
+    struct rsave_heap_array *r13 = rs->heap[13];
+    assert(r13->tag == RSAVE_ARRAY && r13->data_type == AIN_VOID);
+    struct rsave_heap_array *r15 = rs->heap[15];
+    assert(r15->tag == RSAVE_ARRAY && r15->data_type == AIN_ARRAY_STRUCT && strcmp(r15->struct_type.name, "Bar") == 0);
+    struct rsave_heap_delegate *r16 = rs->heap[16];
+    assert(r16->tag == RSAVE_DELEGATE && r16->ref == 4 && r16->seq == 26 && r16->nr_slots == 0);
+    struct rsave_heap_array *r17 = rs->heap[17];
+    assert(r17->tag == RSAVE_ARRAY && r17->data_type == AIN_ARRAY_BOOL);
+
+    /* Idempotency: second pass makes zero further changes */
+    assert(rsm_repair_empty_arrays_and_delegates(rs, &a, false) == false);
+    rsave_free(rs);
+}
+
+static void test_v4_symbol_ids(void) {
+    struct ain a;
+    memset(&a, 0, sizeof(a));
+    a.version = 4;
+
+    struct ain_struct structs[2];
+    memset(structs, 0, sizeof(structs));
+    structs[0].name = "S0"; structs[0].constructor = -1; structs[0].destructor = -1;
+    structs[1].name = "S1"; structs[1].constructor = -1; structs[1].destructor = -1;
+    a.nr_structures = 2; a.structures = structs;
+
+    struct ain_variable globs[2];
+    memset(globs, 0, sizeof(globs));
+    globs[0].name = "g_s1"; globs[0].type = (struct ain_type){ .data = AIN_ARRAY_STRUCT, .struc = 1, .rank = 1 };
+    globs[1].name = "g_i";  globs[1].type = (struct ain_type){ .data = AIN_ARRAY_INT,    .struc = -1,.rank = 1 };
+    a.nr_globals = 2; a.globals = globs;
+
+    struct rsave *rs = xcalloc(1, sizeof(*rs));
+    rs->version = 4;
+    rs->key = xstrdup("R04");
+    rs->nr_heap_objs = 3;
+    rs->heap = xcalloc(3, sizeof(void *));
+
+    struct rsave_heap_frame *g0 = xcalloc(1, sizeof(*g0) + 2 * sizeof(int32_t));
+    g0->tag = RSAVE_GLOBALS; g0->ref = 1; g0->func.id = -1;
+    g0->nr_types = 2; g0->types = xcalloc(2, sizeof(int32_t));
+    g0->types[0] = AIN_ARRAY_STRUCT; g0->types[1] = AIN_ARRAY_INT;
+    g0->nr_slots = 2; g0->slots[0] = 1; g0->slots[1] = 2;
+    rs->heap[0] = g0;
+    rs->heap[1] = make_empty_arr(1, 0, 4);
+    rs->heap[2] = make_empty_arr(1, 0, 4);
+
+    assert(rsm_repair_empty_arrays_and_delegates(rs, &a, false) == true);
+    struct rsave_heap_array *r1 = rs->heap[1];
+    assert(r1->data_type == AIN_ARRAY_STRUCT && r1->struct_type.name == NULL && r1->struct_type.id == 1);
+    struct rsave_heap_array *r2 = rs->heap[2];
+    assert(r2->data_type == AIN_ARRAY_INT && r2->struct_type.name == NULL && r2->struct_type.id == -1);
+    assert(rsm_repair_empty_arrays_and_delegates(rs, &a, false) == false);
+    rsave_free(rs);
+}
+
+int main(void) {
+    test_v9_full_graph();
+    test_v4_symbol_ids();
+    puts("RSM_EMPTY_ARRAY_DELEGATE_REPAIR_OK");
+    return 0;
+}
+"""
+        out = compile_and_run(
+            harness,
+            extra_sources=[
+                LIBSYS4_SRC / "buffer.c",
+                LIBSYS4_SRC / "file.c",
+                LIBSYS4_SRC / "mt19937int.c",
+                LIBSYS4_SRC / "savefile.c",
+                LIBSYS4_SRC / "string.c",
+                LIBSYS4_SRC / "system.c",
+                LIBSYS4_SRC / "utfsjis.c",
+                LIBSYS4_SRC / "zlib.c",
+            ],
+            extra_flags=[f"-I{ROOT / 'src'}", f"-I{LIBSYS4_INC}"],
+        )
+        self.assertIn("RSM_EMPTY_ARRAY_DELEGATE_REPAIR_OK", out)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -37,6 +37,7 @@
 #include "vm/heap.h"
 #include "vm/page.h"
 #include "xsystem4.h"
+#include "rsm_heap_repair.inc"
 
 struct interned_ain_type {
 	enum ain_data_type leaf_data;
@@ -927,18 +928,15 @@ static void *heap_item_to_rsave(int i)
 	}
 	struct page *page = heap[i].page;
 	if (!page) {
-		// Empty array.
+		// Empty array or empty delegate; rsm_repair_empty_arrays_and_delegates()
+		// fills data_type/struct_type and re-tags empty delegates for RSM < v14.
 		struct rsave_heap_array *o = xcalloc(1, sizeof(struct rsave_heap_array));
 		o->tag = RSAVE_ARRAY;
 		o->ref = heap[i].ref;
 		o->seq = heap[i].seq;
 		o->rank_minus_1 = -1;
-
-		// FIXME: System40.exe populates them but we don't have the type
-		// information of the array here.
 		o->data_type = 0;
 		o->struct_type.name = xstrdup("");
-
 		o->root_rank = -1;
 		o->is_not_empty = 0;
 		o->nr_slots = 0;
@@ -1076,6 +1074,8 @@ static struct rsave *vm_image_to_rsave(const char *key)
 	save_call_stack_to_rsave(save);
 	save_stack_to_rsave(save);
 	save_func_names_to_rsave(save);
+	if (save->version < 14)
+		rsm_repair_empty_arrays_and_delegates(save, ain, false);
 	return save;
 }
 

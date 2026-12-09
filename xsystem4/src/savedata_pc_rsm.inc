@@ -4,7 +4,7 @@
  * so standalone builds (Switch Hub, iOS/Android SaveManager, native unit tests)
  * compile without GL, SDL, VM, or parts runtime dependencies.
  *
- * Performs three idempotent transformations when exporting System 4.2 RSM saves
+ * Performs five idempotent transformations when exporting System 4.0-4.3 RSM saves
  * (Rance 03, Evenicle, Rance 09 / Blade Briders, Rance 01, Rance Quest):
  *   1. Unpacked AnteaterADVEngine "ADL\0" v2 -> native packed binary "ADL\0" v1,
  *      and legacy 2-byte-packed "ADL\0" v0 strings -> native 1-signed-byte-per-int
@@ -16,11 +16,18 @@
  *      Flash, Panel, MessageWindow, Slider, or Sys43 user components).
  *   3. Missing native Windows Sys42/Sys43 DG_CALL VM stack cursor slots ->
  *      inserted idempotently after each active DG_CALL delegate handle slot.
+ *   4. Legacy xsystem4 RSAVE_METHOD_CALL frames with negative struct_ptr ->
+ *      converted to RSAVE_ENTRY_POINT / RSAVE_FUNCTION_CALL.
+ *   5. Untyped empty RSAVE_ARRAY (data_type == 0) / AIN_REF_ARRAY_* / empty
+ *      AIN_DELEGATE mis-tagged as RSAVE_ARRAY -> repaired via .ain heap graph
+ *      inference (rsm_heap_repair.inc) so Windows Sys42/Sys43 A_PUSHBACK /
+ *      GrowArray / DG_* never fail on restored arrays or delegates.
  */
 
 #include "system4/instructions.h"
 #include "system4/little_endian.h"
 #include "ain_stack_analysis.inc"
+#include "rsm_heap_repair.inc"
 
 #define RSM_PC_MAX_COUNT 1000000
 #define RSM_PC_MAX_UNCOMP (64u * 1024u * 1024u)
@@ -2437,6 +2444,8 @@ static bool rsm_convert_for_pc_export(struct rsave *rs, const struct ain *ext_ai
 
 	bool modified = (dg_st == RSM_DG_OK_MODIFIED);
 	if (rsm_repair_invalid_method_frames(rs))
+		modified = true;
+	if (rsm_repair_empty_arrays_and_delegates(rs, ext_ain, true))
 		modified = true;
 
 	struct rsm_pc_profile prof = rsm_detect_pc_profile(rs, ext_ain);
