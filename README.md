@@ -39,7 +39,10 @@
 
 ## macOS 实验版（Apple Silicon）
 
-提供 macOS 13+ 原生启动器及三引擎支持，面向 Apple Silicon；Intel 暂不支持。安装、构建、下载队列、多游戏管理与实验性隐藏快捷键见 [macOS 说明](macos/README.md) 和[部署与操作指南](macos/DEPLOYMENT.zh-CN.md)。
+`macos` 实验分支提供 Apple Silicon（`arm64` · macOS 13+）原生 SwiftUI/AppKit 启动器与三个内置引擎，暂不支持 Intel Mac。
+
+- **获取构建**：前往 [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml) 下载最新 `AliceHub-macos-arm64` 构建产物，或按 [macOS 构建与部署说明](macos/DEPLOYMENT.zh-CN.md) 自行从源码构建。
+- **安装与数据**：解压 ZIP 后将 `AliceHub.app` 拖入 `/Applications`；用户游戏、存档与日志默认保存于 `~/Library/Application Support/AliceHub`。未公证构建首次打开请参见 [macOS 部署说明](macos/DEPLOYMENT.zh-CN.md#首次打开受系统限制)，技术与测试细节见 [macos/README.md](macos/README.md)。
 
 ## 核心特性
 

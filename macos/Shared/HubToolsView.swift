@@ -15,7 +15,7 @@ struct HubCacheView: View {
     }
 
     private var cache: HubCacheFiles {
-        HubCacheFiles(caches: MacPaths.root.appendingPathComponent("Caches"), games: games, allowedRoot: MacPaths.root)
+        HubCacheFiles(caches: MacPaths.caches, games: games, allowedRoot: MacPaths.root)
     }
 
     var body: some View {

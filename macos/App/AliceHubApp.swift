@@ -6,6 +6,7 @@ import AppKit
     @StateObject private var model = MacLibrary()
     @AppStorage(HubLanguage.storageKey) private var language = HubLanguage.system.rawValue
     @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var delegate
+    init() { MacPreferences.migrate() }
     var body: some Scene {
         WindowGroup {
             LauncherView(library: model.library)
@@ -61,7 +62,7 @@ import AppKit
         Settings { HubSettingsView(games: model.library.gamesDirectory).environmentObject(model.sessions).environment(\.locale, (HubLanguage(rawValue: language) ?? .system).locale).frame(width: 720, height: 700) }
     }
 }
-final class MacAppDelegate: NSObject, NSApplicationDelegate {
+@MainActor final class MacAppDelegate: NSObject, NSApplicationDelegate {
     weak var model: MacLibrary?
     private var terminating = false
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { if MacPrivacyMode.shared.hidden { MacPrivacyMode.shared.restore() }; return true }

@@ -15,7 +15,7 @@ import Combine
     }
     struct Record: Codable, Identifiable {
         var id = UUID()
-        let key: String
+        var key: String
         let title: String
         var state: State = .waiting
         var detail = ""
@@ -61,11 +61,12 @@ import Combine
         workers[record.id] = worker; records.append(record); save(); beginTimer(); tick()
         return record.id
     }
-    func restore(makeWorker: (Data) -> Worker?) {
+    func restore(normalizeKey: (String) -> String = { $0 }, makeWorker: (Data) -> Worker?) {
         guard records.isEmpty, let store, FileManager.default.fileExists(atPath: store.path) else { return }
         do {
             records = try JSONDecoder().decode([Record].self, from: Data(contentsOf: store))
             for i in records.indices {
+                records[i].key = normalizeKey(records[i].key)
                 if let data = records[i].payload { workers[records[i].id] = makeWorker(data) }
                 if [.waiting, .running, .stopping].contains(records[i].state) { records[i].state = .paused }
                 if records[i].state != .completed && workers[records[i].id] == nil {

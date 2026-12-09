@@ -2,6 +2,9 @@
 from checked_replace import replace_required as required
 
 def adapt_review(name, s, block):
+    if name == 'GameDetailView':
+        s=required(s, 'bootMatchedState == nil || library.macRunningGamePaths.contains(MacPaths.identity(active.url))', 'bootMatchedState == nil || !library.macRunningGamePaths.isEmpty', count=4)
+        s=required(s, 'guard let resolved = bootMatchedState else { return }', 'guard library.macRunningGamePaths.isEmpty, let resolved = bootMatchedState else { return }', count=2)
     if name == 'ModManagerModel':
         s=required(s, 'final class ModManagerModel:', '@MainActor final class ModManagerModel:')
     if name == 'ModInstaller':
@@ -42,6 +45,7 @@ def adapt_review(name, s, block):
         a=s.index('        .task {\n            guard !didCheckForUpdates'); b=s.index('        .onChange(of: defaultHomeFilterRaw)',a)
         s=s[:a]+s[b:]
     if name == 'HubToolsView':
+        s=required(s, 'HubCacheFiles(caches: MacPaths.caches, games: games)', 'HubCacheFiles(caches: MacPaths.caches, games: games, allowedRoot: MacPaths.root)')
         s=required(s, '["crash.log", "engine.log"].compactMap { name in\n                        HubToolFiles.logTail(directory.appendingPathComponent(name)).map { Log(id: name, text: $0) }\n                    }', '''let files = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])
                     return (files?.allObjects as? [URL] ?? []).filter {
                         ["log", "txt"].contains($0.pathExtension) && HubToolFiles.contains($0, in: directory) &&

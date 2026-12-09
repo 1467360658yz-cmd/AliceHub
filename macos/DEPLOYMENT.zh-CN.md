@@ -1,15 +1,15 @@
 # macOS 实验版：安装、构建与发布
 
-本移植面向 Apple Silicon（arm64）和 macOS 13+，Intel 暂不支持。应用不包含游戏本体。
+本移植面向 Apple Silicon（arm64）和 macOS 13+，在 `macos` 实验分支维护。Intel 不受支持。最新构建产物可从 [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml) 获取，或按本文步骤从源码构建。应用不包含游戏本体；包内包含启动器所需的上游图标、字体、许可和配套资源。
 
-## 安装预构建应用
+## 直接安装完整应用（无需编译）
 
-若维护者提供与你的系统匹配的 macOS 发布包，下载该发布页的 `AliceHub-macOS-arm64.zip`。它包含 `.app` 和三个引擎，无需自行编译；没有适用发布包时，按本文从源码构建。
+**普通用户从 [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml) 下载最新 `AliceHub-macos-arm64` 构建产物中的 ZIP 即可。它包含已构建好的 `AliceHub.app` 和三个游戏引擎，不需要安装 Xcode、Python 或另行下载引擎。** 游戏本体需自行准备。
 
 ### 首次安装
 
 1. 确认电脑是 Apple Silicon Mac，系统为 macOS 13 或更新版本。Intel Mac 不适用。
-2. 从维护者的发布页下载 `AliceHub-macOS-arm64.zip`。不要选择 `AliceHub-macOS-source.zip` 或 GitHub 自动生成的 `Source code`；这些是供开发者使用的源码。
+2. 下载上面的 `AliceHub-macOS-arm64.zip`。不要选择 `AliceHub-macOS-source.zip` 或 GitHub 自动生成的 `Source code`；这些是供开发者使用的源码。
 3. 打开 Finder 的“下载”文件夹，双击 ZIP 解压，得到 `AliceHub.app`。Finder 可能隐藏 `.app` 后缀而只显示 `AliceHub`，这是同一个应用。
 4. 将解压出的 `AliceHub.app` 拖到 Finder 侧边栏的“应用程序”（Applications，即 `/Applications`）。如系统要求确认写入权限，按系统提示处理。
 5. 从“应用程序”打开 AliceHub；不要继续运行“下载”文件夹里的副本。
@@ -91,7 +91,6 @@ bash macos/install.sh /path/to/AliceHub.app
 git clone https://github.com/TomorrowX6/AliceHub.git
 cd AliceHub
 git switch macos
-# 重现预发布时应改为 checkout BUILD-INFO.txt 中的准确提交。
 bash macos/build.sh --rebuild-engines
 ```
 
@@ -103,7 +102,7 @@ bash macos/build.sh --rebuild-engines
 
 ```bash
 python3 macos/Scripts/port-pages.py
-# 先安装 XcodeGen 2.49.0，或设置 XCODEGEN=/path/to/xcodegen
+# XcodeGen 2.49.0 required; alternatively set XCODEGEN=/path/to/xcodegen
 python3 macos/Scripts/generate-project.py
 bash macos/build.sh
 ```
@@ -147,4 +146,4 @@ bash macos/package-release.sh
 
 原生应用无需部署网页服务器。这里的“部署”指 GitHub 预发布分发与用户安装；自动更新、Developer ID 签名及 Apple 公证尚未配置。正式发布应由维护者安排证书、公证流程及跨版本验证，本实验流程不会请求或保存签名凭据。
 
-项目使用 `macos/project.yml` 生成 Xcode 工程。应用标识固定为 `io.github.alicehub.macos`，游戏进程使用 `io.github.alicehub.game.*`；旧版本数据仍从原 Application Support/AliceHub 目录读取。退出前会等待游戏结束与存档上传，上传失败会保留应用以便处理。
+工程定义在 `macos/project.yml`，用 XcodeGen 2.49.0 生成。应用标识固定为 `io.github.alicehub.macos`，原生旧版偏好设置自动迁移；游戏、存档仍使用原 Application Support/AliceHub 目录。退出时等待游戏退出与存档上传；上传失败会保留应用以便处理。

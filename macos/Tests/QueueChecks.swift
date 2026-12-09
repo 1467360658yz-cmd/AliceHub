@@ -43,7 +43,8 @@ import Foundation
         // Persisted active work is restored paused, never silently starts network traffic.
         let restored = DownloadQueue(store: root.appendingPathComponent("queue.json"))
         let recovery = Fake()
-        restored.restore { _ in recovery.worker }
+        restored.restore(normalizeKey: { "normalized:" + $0 }) { _ in recovery.worker }
+        precondition(restored.records.allSatisfy { $0.key.hasPrefix("normalized:") })
         precondition(restored.records.first(where: { $0.id == first })?.state == .paused && recovery.starts == 0)
         restored.resume(first); precondition(recovery.starts == 1)
         recovery.finish(true); restored.tick(); restored.clearFinished()

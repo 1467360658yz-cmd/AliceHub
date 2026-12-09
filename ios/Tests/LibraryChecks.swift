@@ -244,7 +244,7 @@ struct LibraryChecks {
 
         try Data("GameName = \"战国兰斯中文版\"\nCodeName = \"AliceCN.ain\"\nSaveFolder = \"SaveData\"\n".utf8).write(to: srIni)
         let restoredSaveDir = library.savesDirectory(for: srGame)
-        precondition(restoredSaveDir == vanillaSaveDir)
+        precondition(samePath(restoredSaveDir, vanillaSaveDir))
         throwingCheck(try Data(contentsOf: restoredSaveDir.appendingPathComponent("Save001.asd")) == Data("vanilla-save".utf8))
         throwingCheck(try Data(contentsOf: dsrSlot) == Data("dsr-save".utf8))
         try files.removeItem(at: source.appendingPathComponent("RANCE4SA.ALD"))
@@ -254,7 +254,7 @@ struct LibraryChecks {
             let isRance5d = marker.lowercased() == "r5d_sa.ald"
             precondition(GameLibrary.isRance5d(source) == isRance5d)
             precondition(Game(url: source).name == source.lastPathComponent)
-            precondition(Game(url: source).displayName == (isRance5d ? "兰斯5D" : source.lastPathComponent))
+            precondition(Game(url: source).displayName == (isRance5d ? "兰斯5D" : marker == "RANCE42SA.ALD" ? "兰斯4.2 天使组" : source.lastPathComponent))
             if isRance5d {
                 try Data().write(to: firstAIN)
                 precondition(!GameLibrary.isRance5d(source))
@@ -672,7 +672,7 @@ struct LibraryChecks {
             precondition(library.error == error, library.error ?? "Expected an error")
             precondition(library.importProgress.isEmpty)
             if let expected {
-                precondition(library.games.contains { $0.name == expected })
+                precondition(library.games.contains { $0.name == expected }, "Expected \(expected), found \(library.games.map(\.name))")
                 let body = try Data(contentsOf: games.appendingPathComponent(expected + "/dummy.dat"))
                 precondition(body == Data("payload".utf8))
             }
@@ -1012,6 +1012,7 @@ struct LibraryChecks {
 
         let standaloneWithBonus = root.appendingPathComponent("Standalone With Bonus")
         try fixture(standaloneWithBonus, "MainGame.ain", "main")
+        try fixture(standaloneWithBonus, "dummy.dat", "payload")
         try fixture(standaloneWithBonus, "BonusDemo/System40.ini", "GameName = \"Bonus\"\nCodeName = \"Demo.ain\"\n")
         try fixture(standaloneWithBonus, "BonusDemo/Demo.ain", "demo")
         try importArchive(makeArchive(standaloneWithBonus, name: "StandaloneMain.zip"), expected: "StandaloneMain")

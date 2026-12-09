@@ -96,8 +96,8 @@ struct MacLaunchPlan {
     func chooseImport(folder: Bool) {
         guard !library.importing && runningID == nil else { return }
         let panel = NSOpenPanel()
-        panel.title = folder ? macLocalized("匯入遊戲資料夾") : macLocalized("匯入壓縮檔或光碟映像")
-        panel.prompt = macLocalized("匯入")
+        panel.title = folder ? macText("匯入遊戲資料夾", "Import game folder") : macText("匯入壓縮檔或光碟映像", "Import archive or disc image")
+        panel.prompt = macText("匯入", "Import")
         panel.canChooseDirectories = folder
         panel.canChooseFiles = !folder
         panel.allowsMultipleSelection = false
@@ -113,11 +113,16 @@ struct MacLaunchPlan {
 
     func saves(for item: MacGame) -> URL {
         let game = item.game
-        let legacyGames = root.appendingPathComponent("\(game.engine.executable)/games").standardizedFileURL
-        if game.url.deletingLastPathComponent().standardizedFileURL == legacyGames {
-            return root.appendingPathComponent("\(game.engine.executable)/saves").appendingPathComponent(library.saveDirectoryName(for: game))
-        }
-        return library.savesDirectory(for: game)
+        let bootEntry = library.bootEntry(for: game)
+        let saveName = library.saveDirectoryName(for: game, bootEntry: bootEntry)
+        return MacPaths.saves(game: game, name: saveName, bootEntry: bootEntry, root: root)
+    }
+
+    func saveSyncName(for item: MacGame) -> String {
+        let game = item.game
+        let bootEntry = library.bootEntry(for: game)
+        let saveName = library.saveDirectoryName(for: game, bootEntry: bootEntry)
+        return MacPaths.saveSyncName(game: game, name: saveName, bootEntry: bootEntry)
     }
 
     func reveal(_ url: URL, create: Bool = false) {
@@ -129,16 +134,22 @@ struct MacLaunchPlan {
 
     func launch(_ item: MacGame) {
         guard !library.importing && !library.launching && !HubTransferActivity.isActive else { return }
-        let name = library.saveDirectoryName(for: item.game)
         let localSaves = saves(for: item)
-        let syncKey = name.precomposedStringWithCanonicalMapping.lowercased()
-        guard !sessions.entries.contains(where: { $0.id == item.id || $0.savePath == MacPaths.identity(localSaves) || (SaveSyncFolder.isConfigured && $0.syncKey == syncKey) }) else {
-            error = macLocalized("此遊戲或共用同一存檔的遊戲已在執行中。"); return
+        let savePath = MacPaths.identity(localSaves)
+        let name = saveSyncName(for: item)
+        let syncSaveKey: String? = SaveSyncFolder.isConfigured ? name.lowercased() : nil
+        guard !sessions.entries.contains(where: { entry in
+            entry.id == item.id ||
+            entry.savePath == savePath ||
+            (syncSaveKey != nil && entry.syncSaveKey == syncSaveKey)
+        }) else {
+            error = macText("此遊戲或共用同一存檔的遊戲已在執行中。", "This game or another game sharing its saves is already running."); return
         }
         library.launching = true
         SaveSyncFolder.enqueue { [weak self] in
             do {
-                _ = try SaveSyncFolder.sync(game: name, directoryURL: localSaves, documents: self?.root)
+                try FileManager.default.createDirectory(at: localSaves, withIntermediateDirectories: true)
+                _ = try SaveSyncFolder.sync(game: name, localDirectory: localSaves)
                 DispatchQueue.main.async { self?.launchReady(item) }
             } catch { DispatchQueue.main.async { self?.library.launching = false; self?.error = error.localizedDescription } }
         }
@@ -182,15 +193,15 @@ struct MacLaunchPlan {
             child.currentDirectoryURL = plan.workingDirectory
             child.standardOutput = handle
             child.standardError = handle
-            try sessions.start(id: item.id, name: title, savePath: MacPaths.identity(saves), syncKey: self.library.saveDirectoryName(for: item.game).precomposedStringWithCanonicalMapping.lowercased(), process: child, output: handle, visibilityDirectory: visibilityDirectory) { [weak self] child in
+            let saveName = saveSyncName(for: item)
+            let syncSaveKey: String? = SaveSyncFolder.isConfigured ? saveName.lowercased() : nil
+            try sessions.start(id: item.id, name: title, savePath: MacPaths.identity(saves), syncSaveKey: syncSaveKey, process: child, output: handle, visibilityDirectory: visibilityDirectory) { [weak self] child in
                     guard let self else { return }
-                    let saveName = self.library.saveDirectoryName(for: item.game)
                     let transfer = UUID(); HubTransferActivity.setActive(true, token: transfer)
                     self.pendingUploads += 1
-                    let syncRoot = self.root
                     SaveSyncFolder.enqueue {
                         var failure: String?
-                        do { _ = try SaveSyncFolder.sync(game: saveName, directoryURL: saves, mode: .uploadOnly, documents: syncRoot) }
+                        do { _ = try SaveSyncFolder.sync(game: saveName, mode: .uploadOnly, localDirectory: saves) }
                         catch { failure = error.localizedDescription }
                         let result = failure
                         DispatchQueue.main.async {
@@ -200,15 +211,15 @@ struct MacLaunchPlan {
                         }
                     }
                     let detail = (try? String(contentsOf: errorFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    self.lastStatus = macLocalized("遊戲已結束")
+                    self.lastStatus = macText("遊戲已結束", "Game finished")
                     if child.terminationStatus != 0 && child.terminationReason != .uncaughtSignal {
-                        self.error = detail.isEmpty ? macLocalized("引擎結束代碼：") + String(child.terminationStatus) + "\n" + log.path : detail
+                        self.error = detail.isEmpty ? macText("引擎結束代碼：", "Engine exit code: ") + String(child.terminationStatus) + "\n" + log.path : detail
                     } else if child.terminationReason == .uncaughtSignal && child.terminationStatus != SIGTERM {
-                        self.error = macLocalized("引擎意外結束，請查看執行記錄。") + "\n" + log.path
+                        self.error = macText("引擎意外結束，請查看執行記錄。", "The engine stopped unexpectedly. Please check the logs.") + "\n" + log.path
                     }
             }
             library.launching = false
-            lastStatus = macLocalized("遊戲執行中")
+            lastStatus = macText("遊戲執行中", "Game running")
         } catch { library.launching = false; self.error = error.localizedDescription }
     }
 

@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct SaveManagerView: View {
     let game: Game
     let saveDirectoryName: String
+    var directoryURL: URL? = nil
     @Environment(\.dismiss) private var dismiss
     @HubLocalizedText private var localized
     @State private var entries: [SaveManager.FileEntry] = []
@@ -39,7 +40,7 @@ struct SaveManagerView: View {
     private var manager: SaveManager {
         let resolvedAinPath = ainPath
         return SaveManager(
-            game: saveDirectoryName, directoryURL: MacPaths.saves(game: game, name: saveDirectoryName), documents: MacPaths.root,
+            game: saveDirectoryName, directoryURL: directoryURL ?? MacPaths.saves(game: game, name: saveDirectoryName, bootEntry: resolvedBootEntry), documents: MacPaths.root,
             saveFolder: saveFolderName,
             hasXSystem4OnlyState: { savedata_file_has_xsystem4_only_state($0.path) }
         ) { source, destination in
@@ -88,13 +89,13 @@ struct SaveManagerView: View {
                                 HStack(spacing: 12) {
                                     Button("保留本机") {
                                         operate {
-                                            try SaveSyncFolder.resolveConflict(game: saveDirectoryName, directoryURL: manager.directory, path: path, keepLocal: true)
+                                            try SaveSyncFolder.resolveConflict(game: saveDirectoryName, path: path, keepLocal: true, localDirectory: manager.directory)
                                             return hubText("已保留本机版本：%@", path)
                                         }
                                     }.buttonStyle(.bordered)
                                     Button("保留云端") {
                                         operate {
-                                            try SaveSyncFolder.resolveConflict(game: saveDirectoryName, directoryURL: manager.directory, path: path, keepLocal: false)
+                                            try SaveSyncFolder.resolveConflict(game: saveDirectoryName, path: path, keepLocal: false, localDirectory: manager.directory)
                                             return hubText("已恢复云端版本：%@", path)
                                         }
                                     }.buttonStyle(.bordered)
@@ -110,7 +111,7 @@ struct SaveManagerView: View {
                                 confirmation = SaveConfirmation("用 %@ 的备份替换当前存档吗？当前存档会先自动备份。", backupTime(backup)) {
                                     operate {
                                         try manager.restore(backup)
-                                        SaveSyncFolder.clearConflictsAfterLocalReplace(game: saveDirectoryName, directoryURL: manager.directory)
+                                        SaveSyncFolder.clearConflictsAfterLocalReplace(game: saveDirectoryName, localDirectory: manager.directory)
                                         return hubText("已恢复备份")
                                     }
                                 }
@@ -174,7 +175,7 @@ struct SaveManagerView: View {
                     guard !urls.isEmpty else { return }
                     operate {
                         try manager.importURLs(urls, folder: request.kind == .importFolder)
-                        SaveSyncFolder.clearConflictsAfterLocalReplace(game: saveDirectoryName, directoryURL: manager.directory)
+                        SaveSyncFolder.clearConflictsAfterLocalReplace(game: saveDirectoryName, localDirectory: manager.directory)
                         return hubText("存档导入完成")
                     }
                 case .folder(let pc):
@@ -212,7 +213,7 @@ struct SaveManagerView: View {
         do {
             entries = try manager.list()
             backups = try manager.backups()
-            conflicts = SaveSyncFolder.conflictedPaths(game: saveDirectoryName, directoryURL: manager.directory)
+            conflicts = SaveSyncFolder.conflictedPaths(game: saveDirectoryName, localDirectory: manager.directory)
         } catch { message = error.localizedDescription }
     }
 

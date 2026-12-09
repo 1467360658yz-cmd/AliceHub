@@ -30,7 +30,11 @@ enum HubLanguage: String, CaseIterable, Identifiable {
         guard self == .system else { return self }
         for language in preferredLanguages {
             switch Locale(identifier: language).languageCode {
+#if os(macOS)
             case "zh": return language.contains("Hant") || language.contains("TW") || language.contains("HK") ? .traditionalChinese : .chinese
+#else
+            case "zh": return .chinese
+#endif
             case "ja": return .japanese
             case "en": return .english
             default: continue
@@ -39,16 +43,23 @@ enum HubLanguage: String, CaseIterable, Identifiable {
         return .english
     }
 
-    var locale: Locale { Locale(identifier: resolved().rawValue) }
+    var locale: Locale {
+        let language = resolved()
+        if language == .traditionalChinese,
+           Bundle.main.url(forResource: "zh-Hant", withExtension: "lproj") == nil {
+            return Locale(identifier: Self.chinese.rawValue)
+        }
+        return Locale(identifier: language.rawValue)
+    }
 
     func text(_ key: String, table: String? = nil, arguments: [CVarArg] = [], bundle: Bundle = .main) -> String {
         let language = resolved()
         let url = bundle.resourceURL?.appendingPathComponent(language.rawValue + ".lproj", isDirectory: true)
-        let localizedBundle = url.flatMap(Bundle.init(url:))
-        let fallbackURL = bundle.resourceURL?.appendingPathComponent("zh-Hans.lproj", isDirectory: true)
-        let fallbackBundle = language == .traditionalChinese ? fallbackURL.flatMap(Bundle.init(url:)) : nil
-        let fallback = fallbackBundle?.localizedString(forKey: key, value: key, table: table) ?? key
-        let rawFormat = localizedBundle?.localizedString(forKey: key, value: fallback, table: table) ?? fallback
+        let fallbackURL = language == .traditionalChinese
+            ? bundle.resourceURL?.appendingPathComponent(Self.chinese.rawValue + ".lproj", isDirectory: true)
+            : nil
+        let localizedBundle = url.flatMap(Bundle.init(url:)) ?? fallbackURL.flatMap(Bundle.init(url:))
+        let rawFormat = localizedBundle?.localizedString(forKey: key, value: key, table: table) ?? key
         let format = language == .traditionalChinese ? (rawFormat.applyingTransform(StringTransform("Simplified-Traditional"), reverse: false) ?? rawFormat) : rawFormat
         return arguments.isEmpty ? format : String(format: format, locale: language.locale, arguments: arguments)
     }

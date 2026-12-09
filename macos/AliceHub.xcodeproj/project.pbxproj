@@ -31,6 +31,7 @@
 		5662E3AC0564C39317A06C5C /* HubSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78E59B2427049CD934D6CEA6 /* HubSettingsView.swift */; };
 		6CD9700E0AB6FB837E1143AF /* GameDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF8B23196B2C82ECBDA721C5 /* GameDetailView.swift */; };
 		6E13D7714AA545711EE65A9A /* GlobalSaveEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00C2820091A3294789C0E9EF /* GlobalSaveEditor.swift */; };
+		71013B95AE41AE14C4793203 /* MacPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C9342DC7412685CB9A29B4F /* MacPreferences.swift */; };
 		71111CF653470041514522ED /* OnlineGameDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37E36104E4ED8FD11A8ADCA7 /* OnlineGameDetailView.swift */; };
 		77BF1693F1D7C71C7F651F59 /* SaveZip.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CEA33AE88DEDC52C4A6033A /* SaveZip.swift */; };
 		7C22BE893A526E9196B2093A /* LibraryEntries.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0993A267104F8730F6BA4315 /* LibraryEntries.swift */; };
@@ -45,6 +46,7 @@
 		9E4A62A50FA8C5AFD25BEE7D /* AliceHubApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5A4A6043D2C033A3BC0ED26 /* AliceHubApp.swift */; };
 		A8BD804974FD097ABC6A1F2F /* GameExecutableIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = 583902F877E836C54CD0D2A4 /* GameExecutableIcon.swift */; };
 		A961E2C1B3C3904535B1DB2F /* ModReleaseDetail.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DA9ECF0AA3BB95545A77549 /* ModReleaseDetail.swift */; };
+		AB5F30CB6BD6C61C59E8F00A /* MacFileExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = E274E611EB4F6DA85CEF3E3A /* MacFileExport.swift */; };
 		BA313CA5CE5C1AC733AC7E26 /* LocalGameImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4397315DB83EC01BF4B12700 /* LocalGameImport.swift */; };
 		BA9E36EC233C1EA6DAFB5968 /* DownloadQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51411EF1F6949A6274DF2681 /* DownloadQueue.swift */; };
 		BC5AD634EFCC8702D82CD090 /* LocalImportCleanup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F4171C48BB80AB0669E5261 /* LocalImportCleanup.swift */; };
@@ -102,6 +104,7 @@
 		72C13D2E52D45378BC6C9FEA /* OnlineGameInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnlineGameInstaller.swift; sourceTree = "<group>"; };
 		78E59B2427049CD934D6CEA6 /* HubSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubSettingsView.swift; sourceTree = "<group>"; };
 		78FAC846DE5459025AAA8835 /* ModArchiveExtractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModArchiveExtractor.swift; sourceTree = "<group>"; };
+		7C9342DC7412685CB9A29B4F /* MacPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPreferences.swift; sourceTree = "<group>"; };
 		7E3BF2F2B6A7659FBCB84882 /* GameDisplayScaleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameDisplayScaleView.swift; sourceTree = "<group>"; };
 		881F5127917130D8C24080C8 /* SaveManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveManager.swift; sourceTree = "<group>"; };
 		8B910E3FD1747E4466380F26 /* Iso9660Extractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Iso9660Extractor.swift; sourceTree = "<group>"; };
@@ -116,6 +119,7 @@
 		B5B2E8D6B64005EBCBAB7D93 /* MacLocalization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacLocalization.swift; sourceTree = "<group>"; };
 		CFE618B9892B320518C3C24F /* HubToolFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubToolFiles.swift; sourceTree = "<group>"; };
 		E10F8A06C3665C7CCDB65FC2 /* MacPaths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPaths.swift; sourceTree = "<group>"; };
+		E274E611EB4F6DA85CEF3E3A /* MacFileExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacFileExport.swift; sourceTree = "<group>"; };
 		E38417030DCE8A4BA6852DA1 /* ModInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModInstaller.swift; sourceTree = "<group>"; };
 		E45617EDA869EDF5FFF72C5E /* GameArtwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameArtwork.swift; sourceTree = "<group>"; };
 		E4F736CE60134062213E0CAD /* MacCompatibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacCompatibility.swift; sourceTree = "<group>"; };
@@ -139,11 +143,13 @@
 				384DE9CE09BA41538E37526C /* Localization.swift */,
 				086E1DC46D285704ECBFB571 /* MacBridge.h */,
 				E4F736CE60134062213E0CAD /* MacCompatibility.swift */,
+				E274E611EB4F6DA85CEF3E3A /* MacFileExport.swift */,
 				1AC56D784727F1B9257D63FC /* MacGameBundle.swift */,
 				922BC19932832086EBEE5402 /* MacGameSessions.swift */,
 				52D36C21E6CDE40C706215D9 /* MacLibrary.swift */,
 				B5B2E8D6B64005EBCBAB7D93 /* MacLocalization.swift */,
 				E10F8A06C3665C7CCDB65FC2 /* MacPaths.swift */,
+				7C9342DC7412685CB9A29B4F /* MacPreferences.swift */,
 				A8BA2E9436853513D3A2A508 /* MacPrivacyMode.swift */,
 			);
 			path = App;
@@ -339,11 +345,13 @@
 				BC5AD634EFCC8702D82CD090 /* LocalImportCleanup.swift in Sources */,
 				C70144675054F6FA25E01218 /* Localization.swift in Sources */,
 				152142E823F9EC3E9B250490 /* MacCompatibility.swift in Sources */,
+				AB5F30CB6BD6C61C59E8F00A /* MacFileExport.swift in Sources */,
 				45B7BD1941A70DA7C087A39A /* MacGameBundle.swift in Sources */,
 				03CD128820E6282899CB9147 /* MacGameSessions.swift in Sources */,
 				234DE4BB45DE7FEB0C2DC7F0 /* MacLibrary.swift in Sources */,
 				22C39991C3015FFC20254885 /* MacLocalization.swift in Sources */,
 				511139FE53C8B63E2AABE3D2 /* MacPaths.swift in Sources */,
+				71013B95AE41AE14C4793203 /* MacPreferences.swift in Sources */,
 				F3EE11E80DD626073623B26B /* MacPrivacyMode.swift in Sources */,
 				5319CCFA0A34C7D48788B4B0 /* ModArchiveExtractor.swift in Sources */,
 				E7BD8A9A79EEADD6E98136AC /* ModCatalog.swift in Sources */,

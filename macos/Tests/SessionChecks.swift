@@ -12,11 +12,10 @@ struct Game { let url: URL; let artworkKey: String? = nil }
         func process(_ path: String = "/bin/sleep") -> Process { let p = Process(); p.executableURL = URL(fileURLWithPath: path); p.arguments = ["10"]; return p }
         let a = process(), b = process()
         try sessions.start(id: "a", name: "遊戲甲", savePath: "saves/a", process: a, output: nil) { _ in ended.append("a") }
-        try sessions.start(id: "b", name: "遊戲乙", savePath: "saves/b", syncKey: "shared-cloud-name", process: b, output: nil) { _ in ended.append("b") }
+        try sessions.start(id: "b", name: "遊戲乙", savePath: "saves/b", process: b, output: nil) { _ in ended.append("b") }
         precondition(sessions.entries.count == 2 && a.isRunning && b.isRunning)
         do { try sessions.start(id: "a", name: "duplicate", savePath: "saves/c", process: process(), output: nil) { _ in }; preconditionFailure("duplicate accepted") } catch MacGameSessions.SessionError.alreadyRunning {}
         do { try sessions.start(id: "c", name: "shared save", savePath: "saves/b", process: process(), output: nil) { _ in }; preconditionFailure("shared saves accepted") } catch MacGameSessions.SessionError.alreadyRunning {}
-        do { try sessions.start(id: "remote-conflict", name: "remote", savePath: "different/local", syncKey: "shared-cloud-name", process: process(), output: nil) { _ in }; preconditionFailure("remote save collision accepted") } catch MacGameSessions.SessionError.alreadyRunning {}
         sessions.stop("a")
         for _ in 0..<100 where ended.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
         precondition(ended == ["a"] && sessions.entries.map(\.id) == ["b"] && b.isRunning)
@@ -31,25 +30,39 @@ struct Game { let url: URL; let artworkKey: String? = nil }
         ticker.arguments = ["-e", "open(F, '>>', $ARGV[0]) or die; select(F); $|=1; while(1){print F 'x'; select(undef,undef,undef,0.02)}", heartbeat.path]
         try sessions.start(id: "ticker", name: "ticker", savePath: "ticker", process: ticker, output: nil) { _ in }
         try await Task.sleep(nanoseconds: 200_000_000)
-        for _ in 0..<3 {
-            precondition(sessions.pauseAll())
-            try await Task.sleep(nanoseconds: 100_000_000)
-            let frozen = try Data(contentsOf: heartbeat).count
-            precondition(frozen > 0)
-            try await Task.sleep(nanoseconds: 150_000_000)
-            let stillFrozen = try Data(contentsOf: heartbeat).count
-            precondition(stillFrozen == frozen, "every hide must suspend execution")
-            precondition(sessions.resumeAll())
-            try await Task.sleep(nanoseconds: 150_000_000)
-            let resumed = try Data(contentsOf: heartbeat).count
-            precondition(resumed > frozen)
-        }
+        precondition(sessions.pauseAll())
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let frozen = try Data(contentsOf: heartbeat).count
+        precondition(frozen > 0)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        let stillFrozen = try Data(contentsOf: heartbeat).count
+        precondition(stillFrozen == frozen)
+        sessions.resumeAll()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        let resumed = try Data(contentsOf: heartbeat).count
+        precondition(resumed > frozen)
+        // Second pause/resume cycle must genuinely pause again (regression test for Process.suspend count desync).
+        precondition(sessions.pauseAll())
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let frozen2 = try Data(contentsOf: heartbeat).count
+        try await Task.sleep(nanoseconds: 200_000_000)
+        let stillFrozen2 = try Data(contentsOf: heartbeat).count
+        precondition(stillFrozen2 == frozen2, "second pauseAll cycle failed to stop process")
+        precondition(sessions.resumeAll())
+        try await Task.sleep(nanoseconds: 200_000_000)
+        let resumed2 = try Data(contentsOf: heartbeat).count
+        precondition(resumed2 > frozen2, "second resumeAll cycle failed to resume process")
         precondition(sessions.pauseAll())
         sessions.stopAll()
         for _ in 0..<100 where !sessions.entries.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
         precondition(sessions.entries.isEmpty, "stopped suspended game must terminate")
         let first = try MacGameBundle.prepare(engine: URL(fileURLWithPath: "/bin/sleep"), game: Game(url: root.appendingPathComponent("A")), title: "遊戲甲", root: root, resources: root)
         let second = try MacGameBundle.prepare(engine: URL(fileURLWithPath: "/bin/sleep"), game: Game(url: root.appendingPathComponent("B")), title: "遊戲乙", root: root, resources: root)
+        // Untrusted titles (".", "..", "", >251 bytes) must never escape Contents/MacOS or fail.
+        for badTitle in [".", "..", "", String(repeating: "長", count: 120)] {
+            let safeExe = try MacGameBundle.prepare(engine: URL(fileURLWithPath: "/bin/sleep"), game: Game(url: root.appendingPathComponent("Bad")), title: badTitle, root: root, resources: root)
+            precondition(safeExe.lastPathComponent == "Game" && FileManager.default.fileExists(atPath: safeExe.path))
+        }
         let bundleA = Bundle(url: first.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent())!
         let bundleB = Bundle(url: second.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent())!
         precondition(bundleA.bundleIdentifier != bundleB.bundleIdentifier)

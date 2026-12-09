@@ -2,15 +2,17 @@
 
 Apple Silicon macOS 13+ launcher using SwiftUI/AppKit and bundled native system3, xsystem35 and xsystem4 engines. The UI and data models are adapted from `ios/App`; upstream licenses and notices remain applicable.
 
+[中文安装、构建、打包和发布流程](DEPLOYMENT.zh-CN.md) · [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml)
 
+## Install a prebuilt CI artifact
 
-## Install a prebuilt app
+Download the latest `AliceHub-macos-arm64` artifact from [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml) (on the `macos` branch), extract `AliceHub.app`, drag the app into **Applications**, and launch it from Applications. Xcode, Python and a separate engine download are not required. The ZIP includes all three engines but no games.
 
-When a matching macOS release is available from the maintainer, download its `AliceHub-macOS-arm64.zip`, extract `AliceHub.app`, and drag it into Applications. No games are included. See the [installation guide](DEPLOYMENT.zh-CN.md) for updates and first-launch permissions. Otherwise build from source below.
+For updates, save and close every game, quit AliceHub, then drag the new app into Applications and choose **Replace**, not Keep Both. Retain an older ZIP if you need rollback. User data lives separately in `~/Library/Application Support/AliceHub`. The preview is ad-hoc signed and not notarized, so macOS may block first launch; after verifying the source, use System Settings → Privacy & Security → Open Anyway for this app. See the [Chinese guide](DEPLOYMENT.zh-CN.md#首次打开受系统限制) for the exact steps and exceptions.
 
 ## Build from source
 
-Requirements: Xcode with the macOS SDK and command-line tools selected, Python 3 with venv/pip, XcodeGen 2.49.0 for project regeneration, network access for the pinned CMake dependencies. Intel, distribution signing and notarization are not implemented.
+Requirements: Xcode with the macOS SDK and command-line tools selected, Python 3 with venv/pip, network access for the pinned CMake dependencies. Intel, distribution signing and notarization are not implemented.
 
 ```sh
 bash macos/build.sh
@@ -23,11 +25,11 @@ To regenerate the adapted SwiftUI pages and project:
 
 ```sh
 python3 macos/Scripts/port-pages.py
-# Install XcodeGen 2.49.0 first, or set XCODEGEN=/path/to/xcodegen
+# XcodeGen 2.49.0 required; alternatively set XCODEGEN=/path/to/xcodegen
 python3 macos/Scripts/generate-project.py
 ```
 
-Changes to generated `macos/Shared` files must be expressed in the adapter scripts as well. The project is defined in `project.yml` (XcodeGen). Nineteen common Swift files compile directly from `ios/App`; the remaining 24 page/platform adapters fail on missing required markers.
+Changes to generated `macos/Shared` files must be expressed in the adapter scripts as well. XcodeGen 2.49.0 generates the project from `project.yml`. Nineteen common files are compiled directly from `ios/App`; 24 adapted files use checked platform transformations. Run `python3 macos/Tests/test_adapters.py` to verify generation.
 
 ## Features
 
@@ -58,5 +60,8 @@ The original local prototype passed Release builds, local import/save and queue 
 
 Not yet validated: Intel, all supported games/controllers, long sessions and sleep/wake, real audio continuity, notarized distribution, and regressions on Android/iOS/Linux/Switch. System 4 modifier/controller settings are applied on launch. Full application exit stops background work. The queue conservatively defers installations while any game runs.
 
+## Contribution snapshot validation (2026-12-08)
 
-See [feature and operation guide](DEPLOYMENT.zh-CN.md#功能与操作) for queue controls, concurrent games and the custom hide/resume shortcut. Keep screenshots in review discussions or release attachments, not the source tree.
+Rebased on upstream `8ca824cffa7a5ba4d68ae54cb656beb675d68008` and regenerated shared pages. Release Xcode build, native import/save checks, queue checks, session checks, and local HTTP online-game/MOD fixture suites passed. The Xcode build reused locally compiled engine/dependency binaries from the earlier prototype; this does not constitute a fresh full engine rebuild of the latest upstream revision. The HTTP fixture suites exercise upstream installer sources. Interactive UI/fullscreen/real-audio validation of the rebased snapshot remains pending.
+
+See [feature and operation guide](DEPLOYMENT.zh-CN.md#功能与操作) for the shared game/MOD/patch queue, pause vs cancel, concurrent game sessions, and custom hide/resume shortcut.

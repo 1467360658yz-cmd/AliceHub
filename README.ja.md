@@ -22,7 +22,7 @@
 
 ## 実験的な macOS 移植
 
-Apple Silicon / macOS 13 以降向けの実験的な移植です。[ビルド説明](macos/README.md) と[デプロイ手順（中国語）](macos/DEPLOYMENT.zh-CN.md)を参照してください。
+Apple Silicon / macOS 13 以降向けの実験的な移植は `macos` ブランチで開発されています。ad-hoc 署名済みの CI ビルドは [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml) から取得できます。[ビルド説明](macos/README.md) と[デプロイ手順（中国語）](macos/DEPLOYMENT.zh-CN.md)を参照してください。
 
 **AliceHub** は、アリスソフトの **System 1–4** 作品を **Android・iOS / iPadOS・Nintendo Switch（Homebrew）・Linux（Steam Deck 対応）** でネイティブ実行・管理するオープンソースランチャーです。SDL2 でネイティブ動作し、Wine・Winlator・x86 変換は不要です。**ゲームデータは含まれません**。利用権のあるゲームファイルをご用意ください。
 
