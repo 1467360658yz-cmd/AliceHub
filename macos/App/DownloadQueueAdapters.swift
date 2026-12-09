@@ -16,13 +16,18 @@ extension DownloadQueue {
     static let shared = DownloadQueue(store: MacPaths.root.appendingPathComponent("Downloads/queue.json"))
     func containsTarget(_ url: URL) -> Bool { contains(Self.patchKey(url)) || contains(Self.modKey(url)) }
     static func gameKey(_ game: OnlineGame) -> String { "game:" + game.id }
-    static func patchKey(_ url: URL) -> String { "patch:" + url.standardizedFileURL.path }
-    static func modKey(_ url: URL) -> String { "mod:" + url.standardizedFileURL.path }
+    static func patchKey(_ url: URL) -> String { "patch:" + MacPaths.identity(url) }
+    static func modKey(_ url: URL) -> String { "mod:" + MacPaths.identity(url) }
     func configure(library: GameLibrary, isGameRunning: @escaping () -> Bool = { false }) {
         canStart = { OnlineInstall.enabled && !isGameRunning() && !library.importing && !library.launching && !HubTransferActivity.isActive }
         activeChanged = { HubTransferActivity.setActive($0, token: Self.transferToken) }
         didFinish = { library.refresh() }
-        restore { self.worker(for: $0, library: library) }
+        restore(normalizeKey: { key in
+            for prefix in ["patch:", "mod:"] where key.hasPrefix(prefix) {
+                return prefix + MacPaths.identity(URL(fileURLWithPath: String(key.dropFirst(prefix.count))))
+            }
+            return key
+        }) { self.worker(for: $0, library: library) }
     }
     func addGame(_ game: OnlineGame, manifest: OnlineGameManifest, library: GameLibrary) {
         add(DownloadRequest(kind: .game, game: game, manifest: manifest), key: Self.gameKey(game), title: game.displayTitle(in: .current), library: library)

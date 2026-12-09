@@ -3,6 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct HubSettingsView: View {
+    @EnvironmentObject private var sessions: MacGameSessions
     let games: URL
     @Environment(\.dismiss) private var dismiss
     @HubLocalizedText private var localized
@@ -116,19 +117,6 @@ struct HubSettingsView: View {
                     }
                 }.listRowBackground(HubTheme.surface)
                 Section("下载") {
-                    Toggle("检查更新", isOn: $checkForUpdates)
-                    Button { checkUpdateNow() } label: {
-                        HStack {
-                            Text("立即检查更新").foregroundColor(HubTheme.text)
-                            Spacer()
-                            if checkingUpdate {
-                                ProgressView()
-                            } else {
-                                Text(UpdateCheck.currentVersionLabel)
-                                    .foregroundColor(HubTheme.secondary)
-                            }
-                        }.contentShape(Rectangle())
-                    }.buttonStyle(.plain).disabled(checkingUpdate)
                     Toggle("在线安装", isOn: Binding(
                         get: { onlineInstall },
                         set: { enabled in if enabled { onlineDisclaimer = true } else { onlineInstall = false } }
@@ -192,10 +180,10 @@ struct HubSettingsView: View {
                         HubActionLabel(title: localized("同步文件夹：%@", syncFolder), symbol: "icloud", navigates: false)
                         Button { syncNow() } label: {
                             HubActionLabel(title: syncing ? "正在同步…" : "立即同步全部存档", symbol: "arrow.triangle.2.circlepath", navigates: false)
-                        }.buttonStyle(.plain).disabled(syncing)
+                        }.buttonStyle(.plain).disabled(syncing || !sessions.entries.isEmpty)
                         Button { choosingSyncFolder = true } label: {
                             HubActionLabel(title: "更换同步文件夹", symbol: "folder")
-                        }.buttonStyle(.plain).disabled(syncing)
+                        }.buttonStyle(.plain).disabled(syncing || !sessions.entries.isEmpty)
                         Button {
                             syncing = true
                             SaveSyncFolder.enqueue {
@@ -207,22 +195,22 @@ struct HubSettingsView: View {
                             }
                         } label: {
                             HubActionLabel(title: "停用存档同步", symbol: "icloud.slash", destructive: true, navigates: false)
-                        }.buttonStyle(.plain).disabled(syncing)
+                        }.buttonStyle(.plain).disabled(syncing || !sessions.entries.isEmpty)
                     } else {
                         Button { choosingSyncFolder = true } label: {
                             HubActionLabel(title: "选择同步文件夹", symbol: "icloud")
-                        }.buttonStyle(.plain).disabled(syncing)
+                        }.buttonStyle(.plain).disabled(syncing || !sessions.entries.isEmpty)
                     }
                     Button { exportAllSaves() } label: {
                         HubActionLabel(title: "导出全部存档 (ZIP)", symbol: "square.and.arrow.up", navigates: false)
-                    }.buttonStyle(.plain).disabled(syncing)
+                    }.buttonStyle(.plain).disabled(syncing || !sessions.entries.isEmpty)
                     Button { confirmImportAllSaves = true } label: {
                         HubActionLabel(title: "导入全部存档 (ZIP)", symbol: "square.and.arrow.down", navigates: false)
-                    }.buttonStyle(.plain).disabled(syncing)
+                    }.buttonStyle(.plain).disabled(syncing || !sessions.entries.isEmpty)
                 } header: {
                     Text("存档同步")
                 } footer: {
-                    Text("選擇 Finder 中的同步資料夾。啟動前雙向同步，遊戲結束後上傳；發生衝突時保留兩份，覆蓋前會備份。亦可使用 ZIP 匯入與匯出。")
+                    Text(macLocalized("選擇 Finder 中的同步資料夾。啟動前雙向同步，遊戲結束後上傳；發生衝突時保留兩份，覆蓋前會備份。亦可使用 ZIP 匯入與匯出。"))
                 }.listRowBackground(HubTheme.surface)
                 Section("工具") {
                     NavigationLink { HubCacheView(games: games, busy: $clearingCache) } label: {
@@ -313,6 +301,7 @@ struct HubSettingsView: View {
     }
 
     private func syncNow(picking folder: URL? = nil) {
+        guard sessions.entries.isEmpty else { return }
         let capturedBookmark: Data?
         if let folder {
             do {
@@ -350,6 +339,7 @@ struct HubSettingsView: View {
     }
 
     private func exportAllSaves() {
+        guard sessions.entries.isEmpty else { return }
         syncing = true
         SaveSyncFolder.enqueue {
             do {
@@ -370,6 +360,7 @@ struct HubSettingsView: View {
     }
 
     private func importAllSaves(from url: URL) {
+        guard sessions.entries.isEmpty else { return }
         syncing = true
         let access = url.startAccessingSecurityScopedResource()
         SaveSyncFolder.enqueue {

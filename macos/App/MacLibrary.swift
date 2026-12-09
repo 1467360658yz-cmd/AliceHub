@@ -3,7 +3,7 @@ import Combine
 
 struct MacGame: Identifiable {
     let game: Game
-    var id: String { game.url.standardizedFileURL.path }
+    var id: String { MacPaths.identity(game.url) }
 }
 
 struct MacLaunchPlan {
@@ -26,6 +26,9 @@ struct MacLaunchPlan {
         var env = ProcessInfo.processInfo.environment
         // Keep SDL from promoting the per-game agent to a separate Dock application.
         env["SDL_MAC_BACKGROUND_APP"] = "1"
+        env["ALICEHUB_LAUNCHER_PID"] = String(ProcessInfo.processInfo.processIdentifier)
+        env["ALICEHUB_MODIFIER_LABEL"] = hubText("修改器")
+        env["ALICEHUB_GAME_SPEED"] = String(UserDefaults.standard.object(forKey: "modifier.speed." + game.id) as? Int ?? 100)
         env["ALICEHUB_ROOT"] = root.path
         env["ALICEHUB_DATA_DIR"] = root.path
         env["ALICEHUB_ASSET_DIR"] = resources.path
@@ -35,6 +38,9 @@ struct MacLaunchPlan {
         env["XSYSTEM4_CRASH_LOG_PATH"] = errorFile.deletingLastPathComponent().appendingPathComponent("crash.log").path
         env["ALICEHUB_GAMEPAD_JSON"] = GamepadProfiles().active(game.id).engineJSON()
         env["ALICEHUB_LONG_PRESS_CTRL"] = UserDefaults.standard.bool(forKey: "hub.longPressCtrl") ? "1" : "0"
+        let modifierID = GameLibrary.catalogIDResolver?(game) ?? game.artworkKey ?? game.id
+        env["XSYSTEM35_MODIFIER_GAME"] = modifierID
+        env["XSYSTEM35_MODIFIER_LOCKS"] = String(UserDefaults.standard.integer(forKey: "modifier.s35.locks.\(modifierID)"))
         env["XSYS4_MOD_GAME_KEY"] = game.id
         env["XSYS4_MOD_CONFIG_FILE"] = root.appendingPathComponent("xsystem4/GameConfigs").appendingPathComponent(library.saveDirectoryName(for: game)).appendingPathComponent("modifier_config.json").path
         env["XSYS4_DATA_DIR"] = resources.path
@@ -60,6 +66,8 @@ struct MacLaunchPlan {
     var runningID: String? { sessions.entries.first?.id }
     @Published var error: String?
     @Published var lastStatus = ""
+    private(set) var pendingUploads = 0
+    var lastSyncError: String?
     @Published var favorites: Set<String>
     private var subscriptions = Set<AnyCancellable>()
 
@@ -131,9 +139,9 @@ struct MacLaunchPlan {
     }
 
     func launch(_ item: MacGame) {
-        guard !library.importing && !library.launching else { return }
+        guard !library.importing && !library.launching && !HubTransferActivity.isActive else { return }
         let localSaves = saves(for: item)
-        let savePath = localSaves.resolvingSymlinksInPath().path
+        let savePath = MacPaths.identity(localSaves)
         let name = saveSyncName(for: item)
         let syncSaveKey: String? = SaveSyncFolder.isConfigured ? name.lowercased() : nil
         guard !sessions.entries.contains(where: { entry in
@@ -184,7 +192,7 @@ struct MacLaunchPlan {
             child.executableURL = try MacGameBundle.prepare(engine: plan.executable, game: item.game, title: title, root: root, resources: resources)
             child.arguments = plan.arguments
             let visibilityDirectory = root.appendingPathComponent("Runtime.noindex/Visibility/" + UUID().uuidString)
-            try FileManager.default.createDirectory(at: visibilityDirectory, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: visibilityDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             var environment = plan.environment
             environment["ALICEHUB_VISIBILITY_DIR"] = visibilityDirectory.path
             child.environment = environment
@@ -193,13 +201,20 @@ struct MacLaunchPlan {
             child.standardError = handle
             let saveName = saveSyncName(for: item)
             let syncSaveKey: String? = SaveSyncFolder.isConfigured ? saveName.lowercased() : nil
-            try sessions.start(id: item.id, name: title, savePath: saves.resolvingSymlinksInPath().path, syncSaveKey: syncSaveKey, process: child, output: handle, visibilityDirectory: visibilityDirectory) { [weak self] child in
+            try sessions.start(id: item.id, name: title, savePath: MacPaths.identity(saves), syncSaveKey: syncSaveKey, process: child, output: handle, visibilityDirectory: visibilityDirectory) { [weak self] child in
                     guard let self else { return }
                     let transfer = UUID(); HubTransferActivity.setActive(true, token: transfer)
+                    self.pendingUploads += 1
                     SaveSyncFolder.enqueue {
-                        defer { HubTransferActivity.setActive(false, token: transfer) }
+                        var failure: String?
                         do { _ = try SaveSyncFolder.sync(game: saveName, mode: .uploadOnly, localDirectory: saves) }
-                        catch { DispatchQueue.main.async { self.error = error.localizedDescription } }
+                        catch { failure = error.localizedDescription }
+                        let result = failure
+                        DispatchQueue.main.async {
+                            if let result { self.lastSyncError = result; self.error = result }
+                            self.pendingUploads -= 1
+                            HubTransferActivity.setActive(false, token: transfer)
+                        }
                     }
                     let detail = (try? String(contentsOf: errorFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     self.lastStatus = macText("遊戲已結束", "Game finished")
@@ -215,6 +230,7 @@ struct MacLaunchPlan {
     }
 
     func stop() { sessions.stopAll() }
+    func forceStop() { sessions.forceStopAll() }
     func stop(_ id: String) { sessions.stop(id) }
     var isRunning: Bool { !sessions.entries.isEmpty }
     private func gameTitle(_ game: Game) -> String { game.resolvedDisplayName }

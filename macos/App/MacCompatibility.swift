@@ -6,29 +6,31 @@ import UniformTypeIdentifiers
 struct MacFilePanel: View {
     var folder = false
     var multiple = false
+    var contentTypes: [UTType] = []
     var exportURL: URL? = nil
     let selected: ([URL]) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var opened = false
     @State private var error: String?
     var body: some View {
-        VStack { ProgressView(); if let error { Text(error); Button("關閉") { dismiss() } } }
+        VStack { ProgressView(); if let error { Text(error); Button(macLocalized("關閉")) { selected([]); dismiss() } } }
             .frame(width: 420, height: 160)
             .onAppear {
                 guard !opened else { return }; opened = true
                 DispatchQueue.main.async {
                     if let exportURL {
                         let panel = NSSavePanel(); panel.nameFieldStringValue = exportURL.lastPathComponent
+                        if let type = UTType(filenameExtension: exportURL.pathExtension) { panel.allowedContentTypes = [type] }
                         panel.begin { response in
                             guard response == .OK, let url = panel.url else { selected([]); dismiss(); return }
                             do {
-                                if FileManager.default.fileExists(atPath: url.path) { _ = try FileManager.default.replaceItemAt(url, withItemAt: exportURL) }
-                                else { try FileManager.default.copyItem(at: exportURL, to: url) }
+                                try MacFileExport.copyAtomically(from: exportURL, to: url)
                                 selected([url]); dismiss()
                             } catch { self.error = error.localizedDescription }
                         }
                     } else {
                         let panel = NSOpenPanel(); panel.canChooseFiles = !folder; panel.canChooseDirectories = folder; panel.allowsMultipleSelection = multiple
+                        if !contentTypes.isEmpty { panel.allowedContentTypes = contentTypes }
                         panel.begin { response in selected(response == .OK ? panel.urls : []); dismiss() }
                     }
                 }
@@ -41,9 +43,9 @@ struct HubUpdateSheet: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View { ScrollView { VStack(alignment: .leading, spacing: 16) {
         Text(release.tag).font(.title); Text(release.notes).textSelection(.enabled)
-        Text("這是上游版本資訊。macOS 移植版請使用 Xcode 原始碼更新，iOS 安裝包不適用於 Mac。")
-        Link("開啟上游發行頁", destination: URL(string: "https://github.com/TomorrowX6/AliceHub/releases")!)
-        Button("完成") { dismiss() }
+        Text(macLocalized("這是上游版本資訊。macOS 移植版請使用 Xcode 原始碼更新，iOS 安裝包不適用於 Mac。"))
+        Link(macLocalized("開啟上游發行頁"), destination: URL(string: "https://github.com/TomorrowX6/AliceHub/releases")!)
+        Button(macLocalized("完成")) { dismiss() }
     }.padding(24) }.frame(minWidth: 620, minHeight: 440) }
 }
 
@@ -79,7 +81,7 @@ struct MacOnlineTerms: View {
             Divider()
             HStack {
                 Spacer()
-                Button(hubText("取消"), role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(macLocalized("取消"), role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(hubText("已阅读并同意"), action: agree).buttonStyle(.borderedProminent)
             }.padding(16)
         }

@@ -2,7 +2,7 @@ import Foundation
 import Combine
 
 // All state transitions run on the main thread. Workers retain their existing atomic installers.
-final class DownloadQueue: ObservableObject {
+@MainActor final class DownloadQueue: ObservableObject {
     enum State: String, Codable { case waiting, running, stopping, paused, completed, failed, cancelled }
     struct Snapshot {
         var running: Bool
@@ -15,7 +15,7 @@ final class DownloadQueue: ObservableObject {
     }
     struct Record: Codable, Identifiable {
         var id = UUID()
-        let key: String
+        var key: String
         let title: String
         var state: State = .waiting
         var detail = ""
@@ -61,15 +61,16 @@ final class DownloadQueue: ObservableObject {
         workers[record.id] = worker; records.append(record); save(); beginTimer(); tick()
         return record.id
     }
-    func restore(makeWorker: (Data) -> Worker?) {
+    func restore(normalizeKey: (String) -> String = { $0 }, makeWorker: (Data) -> Worker?) {
         guard records.isEmpty, let store, FileManager.default.fileExists(atPath: store.path) else { return }
         do {
             records = try JSONDecoder().decode([Record].self, from: Data(contentsOf: store))
             for i in records.indices {
+                records[i].key = normalizeKey(records[i].key)
                 if let data = records[i].payload { workers[records[i].id] = makeWorker(data) }
                 if [.waiting, .running, .stopping].contains(records[i].state) { records[i].state = .paused }
                 if records[i].state != .completed && workers[records[i].id] == nil {
-                    records[i].state = .failed; records[i].detail = "此任務無法恢復，請從遊戲頁面重新加入。"
+                    records[i].state = .failed; records[i].detail = macLocalized("此任務無法恢復，請從遊戲頁面重新加入。")
                 }
             }
         } catch { storageError = error.localizedDescription }
@@ -98,11 +99,11 @@ final class DownloadQueue: ObservableObject {
         records.insert(record, at: position); save()
     }
     func clearFinished() {
-        let removed = records.filter { [.completed, .cancelled].contains($0.state) }.map(\.id)
+        let removed = records.filter { [.completed, .failed, .cancelled].contains($0.state) }.map(\.id)
         records.removeAll { removed.contains($0.id) }; removed.forEach { workers[$0] = nil }; save()
     }
     private func beginTimer() {
-        if timer == nil { timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.tick() } }
+        if timer == nil { timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in Task { @MainActor in self?.tick() } } }
     }
     func tick() {
         if let id = active, let i = records.firstIndex(where: { $0.id == id }), let worker = workers[id] {
@@ -112,7 +113,7 @@ final class DownloadQueue: ObservableObject {
             if !value.running {
                 records[i].state = value.succeeded ? .completed : stopTargets[id] ?? .failed
                 if records[i].state == .completed { records[i].detail = ""; records[i].fraction = 1; records[i].completedBytes = records[i].totalBytes }
-                if records[i].state == .failed { records[i].detail = value.failure ?? "任務未完成，請重試。" }
+                if records[i].state == .failed { records[i].detail = value.failure ?? macLocalized("任務未完成，請重試。") }
                 stopTargets[id] = nil; active = nil; activeChanged(false)
                 if let activity { ProcessInfo.processInfo.endActivity(activity); self.activity = nil }
                 save(); didFinish()

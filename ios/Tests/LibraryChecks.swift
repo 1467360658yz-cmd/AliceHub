@@ -173,7 +173,8 @@ struct LibraryChecks {
             let isRance04 = marker.lowercased() == "rance4sa.ald"
             precondition(GameLibrary.isRance04(source) == isRance04)
             precondition(Game(url: source).name == source.lastPathComponent)
-            precondition(Game(url: source).displayName == (isRance04 ? "兰斯IV 教团的遗产" : source.lastPathComponent))
+            let expected = isRance04 ? "兰斯IV 教团的遗产" : marker == "RANCE41SA.ALD" ? "兰斯4.1 拯救制药厂！" : "兰斯4.2 天使组"
+            precondition(Game(url: source).displayName == expected)
             try files.removeItem(at: file)
         }
         let ranceCopy = root.appendingPathComponent("Rance IV copy")
@@ -218,7 +219,7 @@ struct LibraryChecks {
         try files.createDirectory(at: dsrSaveDir, withIntermediateDirectories: true)
         let dsrSlot = dsrSaveDir.appendingPathComponent("Save001.asd")
         try Data("dsr-save".utf8).write(to: dsrSlot)
-        precondition(try Data(contentsOf: vanillaSlot) == Data("vanilla-save".utf8))
+        throwingCheck(try Data(contentsOf: vanillaSlot) == Data("vanilla-save".utf8))
 
         try Data().write(to: srDir.appendingPathComponent("DaiSengoku.ain"))
         try Data().write(to: srDir.appendingPathComponent("Unknown.ain"))
@@ -226,7 +227,7 @@ struct LibraryChecks {
         defer { library.setBootEntry("", for: srGame) }
         for (entry, expectedSaves) in [("System40.ini", dsrSaveDir), ("AliceCN.ain", vanillaSaveDir), ("Unknown.ain", dsrSaveDir)] {
             library.setBootEntry(entry, for: srGame)
-            precondition(library.savesDirectory(for: srGame) == expectedSaves)
+            precondition(samePath(library.savesDirectory(for: srGame), expectedSaves))
             precondition(library.saveDirectoryName(for: srGame) == expectedSaves.lastPathComponent)
             let previousLaunches = engineLaunches.count
             library.launch(srGame)
@@ -243,9 +244,9 @@ struct LibraryChecks {
 
         try Data("GameName = \"战国兰斯中文版\"\nCodeName = \"AliceCN.ain\"\nSaveFolder = \"SaveData\"\n".utf8).write(to: srIni)
         let restoredSaveDir = library.savesDirectory(for: srGame)
-        precondition(restoredSaveDir == vanillaSaveDir)
-        precondition(try Data(contentsOf: restoredSaveDir.appendingPathComponent("Save001.asd")) == Data("vanilla-save".utf8))
-        precondition(try Data(contentsOf: dsrSlot) == Data("dsr-save".utf8))
+        precondition(samePath(restoredSaveDir, vanillaSaveDir))
+        throwingCheck(try Data(contentsOf: restoredSaveDir.appendingPathComponent("Save001.asd")) == Data("vanilla-save".utf8))
+        throwingCheck(try Data(contentsOf: dsrSlot) == Data("dsr-save".utf8))
         try files.removeItem(at: source.appendingPathComponent("RANCE4SA.ALD"))
         for marker in ["R5D_SA.ALD", "r5d_sa.ald", "R5D_GA.ALD", "RANCE42SA.ALD"] {
             let file = source.appendingPathComponent(marker)
@@ -253,7 +254,7 @@ struct LibraryChecks {
             let isRance5d = marker.lowercased() == "r5d_sa.ald"
             precondition(GameLibrary.isRance5d(source) == isRance5d)
             precondition(Game(url: source).name == source.lastPathComponent)
-            precondition(Game(url: source).displayName == (isRance5d ? "兰斯5D" : source.lastPathComponent))
+            precondition(Game(url: source).displayName == (isRance5d ? "兰斯5D" : marker == "RANCE42SA.ALD" ? "兰斯4.2 天使组" : source.lastPathComponent))
             if isRance5d {
                 try Data().write(to: firstAIN)
                 precondition(!GameLibrary.isRance5d(source))
@@ -660,7 +661,7 @@ struct LibraryChecks {
             let archive = root.appendingPathComponent(name)
             var arguments = ["--format", format, "-cf", archive.path, "-C", directory.path, "."]
             if name.hasSuffix(".gz") { arguments.insert("-z", at: 0) }
-            try run("/opt/homebrew/opt/libarchive/bin/bsdtar", arguments)
+            try run((ProcessInfo.processInfo.environment["BSDTAR"] ?? "/opt/homebrew/opt/libarchive/bin/bsdtar"), arguments)
             return archive
         }
         let games = documents.appendingPathComponent("Games")
@@ -671,7 +672,7 @@ struct LibraryChecks {
             precondition(library.error == error, library.error ?? "Expected an error")
             precondition(library.importProgress.isEmpty)
             if let expected {
-                precondition(library.games.contains { $0.name == expected })
+                precondition(library.games.contains { $0.name == expected }, "Expected \(expected), found \(library.games.map(\.name))")
                 let body = try Data(contentsOf: games.appendingPathComponent(expected + "/dummy.dat"))
                 precondition(body == Data("payload".utf8))
             }
@@ -781,10 +782,10 @@ struct LibraryChecks {
         precondition(library.error == nil, library.error ?? "Clone failed")
         precondition(clonedGame?.name == "Rance10-原版")
         let clonedDir = games.appendingPathComponent("Rance10-原版")
-        precondition((try Data(contentsOf: clonedDir.appendingPathComponent("Rance10.ain"))) == Data("VANILLA".utf8))
+        throwingCheck((try Data(contentsOf: clonedDir.appendingPathComponent("Rance10.ain"))) == Data("VANILLA".utf8))
         precondition(!files.fileExists(atPath: clonedDir.appendingPathComponent("Rance10.ain.vanilla.bak").path))
         precondition(!files.fileExists(atPath: clonedDir.appendingPathComponent(".mod_apply_1.tmp").path))
-        precondition((try Data(contentsOf: r10Src.appendingPathComponent("Rance10.ain"))) == Data("MOD".utf8))
+        throwingCheck((try Data(contentsOf: r10Src.appendingPathComponent("Rance10.ain"))) == Data("MOD".utf8))
         precondition(library.suggestNextDirectoryName(basePrefix: "Rance10") == "Rance10-1")
         library.cloneDirectory(from: r10Game, named: "Rance10-1")
         awaitImport()
@@ -1011,10 +1012,28 @@ struct LibraryChecks {
 
         let standaloneWithBonus = root.appendingPathComponent("Standalone With Bonus")
         try fixture(standaloneWithBonus, "MainGame.ain", "main")
+        try fixture(standaloneWithBonus, "dummy.dat", "payload")
         try fixture(standaloneWithBonus, "BonusDemo/System40.ini", "GameName = \"Bonus\"\nCodeName = \"Demo.ain\"\n")
         try fixture(standaloneWithBonus, "BonusDemo/Demo.ain", "demo")
         try importArchive(makeArchive(standaloneWithBonus, name: "StandaloneMain.zip"), expected: "StandaloneMain")
         precondition(installed("StandaloneMain/MainGame.ain"))
+
+        let bonusBeforeMain = root.appendingPathComponent("Bonus Before Main")
+        try fixture(bonusBeforeMain, "Bonus/Demo.ain", "demo")
+        try fixture(bonusBeforeMain, "MainGame/System40.ini", "GameName = \"Main\"\nCodeName = \"Game.ain\"\n")
+        try fixture(bonusBeforeMain, "MainGame/Game.ain", "main")
+        try fixture(bonusBeforeMain, "MainGame/dummy.dat", "payload")
+        try importArchive(makeArchive(bonusBeforeMain, name: "BonusBeforeMain.zip"), expected: "MainGame")
+        precondition(installed("MainGame/Game.ain"))
+
+        let readmeWrappedStandalone = root.appendingPathComponent("Readme Wrapped Standalone")
+        try fixture(readmeWrappedStandalone, "README.txt", "notes")
+        try fixture(readmeWrappedStandalone, "WrappedMain/MainGame.ain", "main")
+        try fixture(readmeWrappedStandalone, "WrappedMain/dummy.dat", "payload")
+        try fixture(readmeWrappedStandalone, "WrappedMain/BonusDemo/System40.ini", "GameName = \"Bonus\"\nCodeName = \"Demo.ain\"\n")
+        try fixture(readmeWrappedStandalone, "WrappedMain/BonusDemo/Demo.ain", "demo")
+        try importArchive(makeArchive(readmeWrappedStandalone, name: "ReadmeWrapped.zip"), expected: "WrappedMain")
+        precondition(installed("WrappedMain/MainGame.ain"))
         for catalogID in ["kichikuou", "rance02", "ixseal", "galzoo"] {
             library.setSelectedInstallation(nil, for: catalogID)
         }
@@ -1048,8 +1067,16 @@ struct LibraryChecks {
 
     static func checkHubTools() throws {
         precondition(HubLanguage.system.resolved(preferredLanguages: ["fr-FR", "ja-JP"]) == .japanese)
-        precondition(HubLanguage.system.resolved(preferredLanguages: ["zh-Hant-TW"]) == .chinese)
+        precondition(HubLanguage.system.resolved(preferredLanguages: ["zh-Hant-TW"]) == .traditionalChinese)
         precondition(HubLanguage.system.resolved(preferredLanguages: ["de-DE"]) == .english)
+        let translations = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".bundle")
+        defer { try? FileManager.default.removeItem(at: translations) }
+        let hans = translations.appendingPathComponent("zh-Hans.lproj")
+        try FileManager.default.createDirectory(at: hans, withIntermediateDirectories: true)
+        try Data("\"fallback-key\" = \"下载游戏\";".utf8).write(to: hans.appendingPathComponent("Localizable.strings"))
+        let translationBundle = Bundle(url: translations)!
+        precondition(HubLanguage.traditionalChinese.text("fallback-key", bundle: translationBundle) == "下載遊戲")
+
         precondition(HubLanguage.english.resolved(preferredLanguages: ["ja"]) == .english)
 
         let files = FileManager.default
@@ -1081,6 +1108,17 @@ struct LibraryChecks {
         precondition(!files.fileExists(atPath: resume.path))
         precondition(!files.fileExists(atPath: cached.path) && !files.fileExists(atPath: scratch.path))
         precondition(files.fileExists(atPath: fresh.path) && files.fileExists(atPath: save.path))
+        let freshCacheRoot = root.appendingPathComponent("FreshCacheRoot")
+        let freshCacheGames = freshCacheRoot.appendingPathComponent("Games")
+        let freshResume = freshCacheGames.appendingPathComponent(".online-game-partial")
+        try files.createDirectory(at: freshResume, withIntermediateDirectories: true)
+        let missingCachesCleanup = HubCacheFiles(
+            caches: freshCacheRoot.appendingPathComponent("Caches", isDirectory: true),
+            games: freshCacheGames,
+            allowedRoot: freshCacheRoot
+        )
+        try missingCachesCleanup.clear(includeDownloads: true)
+        precondition(!files.fileExists(atPath: freshResume.path))
         let viewer = HubToolFiles.manual(in: game)
         precondition(viewer?.index.path == index.path)
         precondition(!HubToolFiles.contains(save, in: manual))
@@ -1276,7 +1314,7 @@ struct LibraryChecks {
         try files.removeItem(at: nested.appendingPathComponent(original))
         try LocalGameImport.stageFolder(wrapper, to: installed)
         let customDefault = try GameLibrary.launchArguments(installed, saves: saves)
-        precondition(customDefault.last == installed.appendingPathComponent(patch).path)
+        precondition(customDefault.last.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath() } == installed.appendingPathComponent(patch).resolvingSymlinksInPath())
 
         let bilingual = root.appendingPathComponent("Bilingual")
         let data = bilingual.appendingPathComponent("Data")
@@ -1573,3 +1611,5 @@ struct LibraryChecks {
         print("Text encoding checks passed")
     }
 }
+
+private func throwingCheck(_ value: Bool) { precondition(value) }

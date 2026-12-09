@@ -594,6 +594,13 @@ int main(void) {
             subprocess.run(cmd, check=True)
             subprocess.run([str(bin_file)], check=True)
 
+    def test_xsystem35_desktop_main_initializes_modifier_locks(self):
+        src = (XSYS35_SRC / "xsystem35.c").read_text(encoding="utf-8")
+        self.assertIn('#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX)\n#include "escalayer_modifier.h"', src)
+        linux_block_start = src.index("#ifdef ALICEHUB_LINUX\n\t{\n\t\tconst char *game_dir")
+        linux_block_end = src.index("#endif", linux_block_start)
+        self.assertIn("escalayer_modifier_reset(true);", src[linux_block_start:linux_block_end])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -23,7 +23,7 @@ struct Game: Identifiable, Equatable {
     let hasExplicitNonChineseEdition: Bool
     let hasInstalledCnPatch: Bool
     var id: String {
-#if os(macOS)
+#if os(macOS) && !ALICEHUB_IOS_TESTS
         let parent = url.standardizedFileURL.deletingLastPathComponent()
         let grandParent = parent.deletingLastPathComponent().lastPathComponent
         if parent.lastPathComponent == "games" && ["system3", "xsystem35", "xsystem4"].contains(grandParent) {
@@ -942,7 +942,7 @@ final class GameLibrary: ObservableObject {
         didSet { HubTransferActivity.setActive(importing, token: transferToken) }
     }
     @Published var importProgress = ""
-#if os(macOS)
+#if os(macOS) && !ALICEHUB_IOS_TESTS
     @Published var macRunningGamePaths: Set<String> = []
     var macLaunch: ((Game) -> Void)?
     func launch(_ game: Game) { macLaunch?(game) }
@@ -1245,7 +1245,7 @@ final class GameLibrary: ObservableObject {
         if let value = UserDefaults.standard.string(forKey: key) {
             return value
         }
-#if os(macOS)
+#if os(macOS) && !ALICEHUB_IOS_TESTS
         if game.id != game.name &&
             !FileManager.default.fileExists(atPath: gamesDirectory.appendingPathComponent(game.name).path) &&
             games.filter({ $0.name == game.name }).count <= 1 {
@@ -1272,7 +1272,7 @@ final class GameLibrary: ObservableObject {
         if let raw = UserDefaults.standard.string(forKey: key) {
             return GameTextEncoding.normalize(raw)
         }
-#if os(macOS)
+#if os(macOS) && !ALICEHUB_IOS_TESTS
         if game.id != game.name &&
             !FileManager.default.fileExists(atPath: gamesDirectory.appendingPathComponent(game.name).path) &&
             games.filter({ $0.name == game.name }).count <= 1 {
@@ -1350,7 +1350,7 @@ final class GameLibrary: ObservableObject {
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         var candidates = try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)
-#if os(macOS)
+#if os(macOS) && !ALICEHUB_IOS_TESTS
         for engine in ["system3", "xsystem35", "xsystem4"] {
             let legacy = directory.deletingLastPathComponent().appendingPathComponent(engine + "/games")
             candidates += (try? fm.contentsOfDirectory(at: legacy, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)) ?? []
@@ -1849,7 +1849,7 @@ final class GameLibrary: ObservableObject {
         documents.appendingPathComponent("Saves").appendingPathComponent(name)
     }
 
-#if os(macOS)
+#if os(macOS) && !ALICEHUB_IOS_TESTS
     private static func legacyIniSaveFolderValue(_ iniURL: URL) -> String? {
         guard let values = try? iniURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
               values.isRegularFile == true, values.isSymbolicLink != true,
@@ -1944,7 +1944,7 @@ final class GameLibrary: ObservableObject {
 #endif
 
     func savesDirectory(for game: Game) -> URL {
-#if os(macOS)
+#if os(macOS) && !ALICEHUB_IOS_TESTS
         let parent = game.url.standardizedFileURL.deletingLastPathComponent()
         let engineDir = parent.deletingLastPathComponent()
         if parent.lastPathComponent == "games" && ["system3", "xsystem35", "xsystem4"].contains(engineDir.lastPathComponent) {
@@ -1962,7 +1962,7 @@ final class GameLibrary: ObservableObject {
         return savesDirectory(named: saveDirectoryName(for: game))
     }
 
-#if os(iOS)
+#if os(iOS) || ALICEHUB_IOS_TESTS
     func launch(_ game: Game) {
         guard !launching else { return }
         do {

@@ -57,7 +57,7 @@ enum ModManagerPolicy {
     }
 }
 
-final class ModManagerModel: ObservableObject {
+@MainActor final class ModManagerModel: ObservableObject {
     let descriptor: ModGameDescriptor
     let installer = ModInstaller()
     @Published private(set) var directory: URL

@@ -20,7 +20,7 @@ enum MacGameBundle {
         if files.fileExists(atPath: executable.path) { try files.removeItem(at: executable) }
         try files.copyItem(at: engine, to: executable)
         let info: [String: Any] = ["CFBundleName": displayTitle, "CFBundleDisplayName": displayTitle,
-            "CFBundleIdentifier": "io.github.tomorrowx6.alicehub.game." + key,
+            "CFBundleIdentifier": "io.github.alicehub.game." + key,
             "CFBundleExecutable": safeExecutableName, "CFBundlePackageType": "APPL", "CFBundleIconFile": "Game.icns",
             "LSUIElement": true, "NSHighResolutionCapable": true, "LSMinimumSystemVersion": "13.0"]
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: contents.appendingPathComponent("Info.plist"), options: .atomic)

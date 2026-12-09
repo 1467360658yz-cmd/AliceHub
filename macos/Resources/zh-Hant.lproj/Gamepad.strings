@@ -1,0 +1,172 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Action</key>
+	<string>動作</string>
+	<key>Add control</key>
+	<string>新增控件</string>
+	<key>Apply Combo</key>
+	<string>應用</string>
+	<key>Arrow keys</key>
+	<string>方向鍵</string>
+	<key>Back</key>
+	<string>返回</string>
+	<key>Backspace</key>
+	<string>退格</string>
+	<key>Button</key>
+	<string>按鈕</string>
+	<key>Button Mapping</key>
+	<string>按鍵映射</string>
+	<key>Cancel</key>
+	<string>取消</string>
+	<key>Circle</key>
+	<string>圓形</string>
+	<key>Close</key>
+	<string>關閉</string>
+	<key>Control deleted</key>
+	<string>已刪除控件</string>
+	<key>Ctrl</key>
+	<string>Ctrl 鍵</string>
+	<key>Ctrl (toggle)</key>
+	<string>Ctrl（切換）</string>
+	<key>Cursor</key>
+	<string>光標</string>
+	<key>Cursor speed</key>
+	<string>光標速度</string>
+	<key>Custom Combo</key>
+	<string>自定義組合鍵</string>
+	<key>D-Pad</key>
+	<string>方向鍵</string>
+	<key>Dead zone</key>
+	<string>死區</string>
+	<key>Delete</key>
+	<string>刪除</string>
+	<key>Disable Controller</key>
+	<string>禁用實體手柄</string>
+	<key>Drag controls to move them</key>
+	<string>拖動控件調整位置</string>
+	<key>Edit Layout</key>
+	<string>編輯佈局</string>
+	<key>Empty Layout</key>
+	<string>空白佈局</string>
+	<key>Enable Controller</key>
+	<string>啓用實體手柄</string>
+	<key>Enable Virtual Gamepad</key>
+	<string>啓用虛擬手柄</string>
+	<key>Enter</key>
+	<string>回車</string>
+	<key>Esc</key>
+	<string>退出</string>
+	<key>First Key</key>
+	<string>按鍵一</string>
+	<key>Gamepad</key>
+	<string>手柄設置</string>
+	<key>Global opacity</key>
+	<string>全局不透明度</string>
+	<key>Global scale</key>
+	<string>全局縮放</string>
+	<key>Guide</key>
+	<string>主頁鍵</string>
+	<key>Hide Virtual Gamepad</key>
+	<string>隱藏虛擬手柄</string>
+	<key>Insert</key>
+	<string>插入</string>
+	<key>Label</key>
+	<string>標籤</string>
+	<key>Layout Preset</key>
+	<string>佈局預設</string>
+	<key>Left click</key>
+	<string>鼠標左鍵</string>
+	<key>Left stick</key>
+	<string>左搖桿</string>
+	<key>Lock Combo</key>
+	<string>鎖定</string>
+	<key>Long Press to Skip (Hold Ctrl)</key>
+	<string>長按快進（按住 Ctrl）</string>
+	<key>Menu</key>
+	<string>菜單</string>
+	<key>Middle click</key>
+	<string>鼠標中鍵</string>
+	<key>Mode</key>
+	<string>模式</string>
+	<key>Mouse</key>
+	<string>鼠標</string>
+	<key>None</key>
+	<string>無</string>
+	<key>Opacity</key>
+	<string>不透明度</string>
+	<key>Page Down</key>
+	<string>下一頁</string>
+	<key>Page Up</key>
+	<string>上一頁</string>
+	<key>Per-game override</key>
+	<string>按遊戲單獨設置</string>
+	<key>Physical Controller</key>
+	<string>實體手柄</string>
+	<key>Pill</key>
+	<string>膠囊形</string>
+	<key>Quit Game</key>
+	<string>退出遊戲</string>
+	<key>RPG / Dungeon</key>
+	<string>RPG / 迷宮</string>
+	<key>Remove Control</key>
+	<string>移除控件</string>
+	<key>Reset Button Mapping</key>
+	<string>重置按鍵映射</string>
+	<key>Reset to Default</key>
+	<string>恢復默認</string>
+	<key>Right click</key>
+	<string>鼠標右鍵</string>
+	<key>Right stick</key>
+	<string>右搖桿</string>
+	<key>Save</key>
+	<string>保存</string>
+	<key>Screenshot</key>
+	<string>截圖</string>
+	<key>Scroll</key>
+	<string>滾輪</string>
+	<key>Scroll down</key>
+	<string>滾輪↓</string>
+	<key>Scroll up</key>
+	<string>回看↑</string>
+	<key>Second Key</key>
+	<string>按鍵二</string>
+	<key>Selected control</key>
+	<string>選中的控件</string>
+	<key>Sensitivity</key>
+	<string>靈敏度</string>
+	<key>Shape</key>
+	<string>形狀</string>
+	<key>Shift</key>
+	<string>Shift 鍵</string>
+	<key>Shift (toggle)</key>
+	<string>Shift（切換）</string>
+	<key>Show Virtual Gamepad</key>
+	<string>顯示虛擬手柄</string>
+	<key>Size</key>
+	<string>大小</string>
+	<key>Snap to grid</key>
+	<string>吸附到網格</string>
+	<key>Space</key>
+	<string>空格</string>
+	<key>Square</key>
+	<string>方形</string>
+	<key>Start</key>
+	<string>開始</string>
+	<key>Swap A/B and X/Y</key>
+	<string>交換 A/B 和 X/Y</string>
+	<key>Tab</key>
+	<string>制表鍵</string>
+	<key>Toggle Virtual Gamepad</key>
+	<string>切換虛擬手柄</string>
+	<key>Undo</key>
+	<string>撤銷</string>
+	<key>Virtual Gamepad</key>
+	<string>虛擬手柄</string>
+	<key>Visible</key>
+	<string>可見</string>
+	<key>Visual Novel / Mouse</key>
+	<string>文字冒險 / 鼠標</string>
+</dict>
+</plist>

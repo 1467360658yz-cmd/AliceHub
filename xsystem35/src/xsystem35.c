@@ -22,8 +22,10 @@
 /* $Id: xsystem35.c,v 1.77 2003/11/16 15:29:52 chikama Exp $ */
 
 #include "config.h"
-#ifdef ALICEHUB_IOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX)
 #include "escalayer_modifier.h"
+#endif
+#ifdef ALICEHUB_IOS
 #include "xsystem35_main.h"
 #include <setjmp.h>
 #endif
@@ -797,6 +799,7 @@ int main(int argc, char **argv) {
 		if (game_dir && *game_dir)
 			switch_controls_load("xsystem35", game_dir);
 	}
+	escalayer_modifier_reset(true);
 #endif
 	
 #ifdef __SWITCH__

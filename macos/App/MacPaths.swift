@@ -1,6 +1,16 @@
 import CryptoKit
 import Foundation
 enum MacPaths {
+    static func identity(_ url: URL) -> String {
+        let resolved = canonical(url)
+        var ancestor = resolved
+        while !FileManager.default.fileExists(atPath: ancestor.path), ancestor.path != "/" { ancestor.deleteLastPathComponent() }
+        let sensitive = (try? ancestor.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames) ?? true
+        let path = resolved.path.precomposedStringWithCanonicalMapping
+        return sensitive ? path : path.lowercased()
+    }
+
+
     struct SaveLocation {
         let syncName: String
         let directory: URL
@@ -17,7 +27,7 @@ enum MacPaths {
 
     private static func canonical(_ url: URL) -> URL {
         let fm = FileManager.default
-        var ancestor = url
+        var ancestor = url.standardizedFileURL
         var suffix: [String] = []
         while !fm.fileExists(atPath: ancestor.path), ancestor.path != "/" {
             suffix.append(ancestor.lastPathComponent)

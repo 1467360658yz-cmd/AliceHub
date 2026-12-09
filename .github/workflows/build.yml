@@ -433,6 +433,7 @@ jobs:
           codesign --verify --deep --strict "$APP"
           for binary in AliceHub system3 xsystem35 xsystem4; do
             lipo "$APP/Contents/MacOS/$binary" -verify_arch arm64
+            python3 macos/Scripts/check-system-libraries.py "$APP/Contents/MacOS/$binary"
             BAD_DEPS=$(otool -L "$APP/Contents/MacOS/$binary" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/System/Library/|/usr/lib/|@executable_path/|@loader_path/|@rpath/)' || true)
             if [ -n "$BAD_DEPS" ]; then
               echo "::error::Unexpected non-system dynamic library dependency in ${binary}:"
@@ -446,8 +447,14 @@ jobs:
           set -euo pipefail
           bash macos/Tests/run.sh
           bash macos/Tests/run-queue.sh
-          xcrun swiftc macos/App/MacGameSessions.swift macos/App/MacGameBundle.swift macos/Tests/SessionChecks.swift -o build-macos-native.noindex/checks/SessionChecks
+          xcrun swiftc ios/App/HubLanguage.swift macos/App/MacLocalization.swift macos/App/MacGameSessions.swift macos/App/MacGameBundle.swift macos/Tests/SessionChecks.swift -o build-macos-native.noindex/checks/SessionChecks
           ./build-macos-native.noindex/checks/SessionChecks
+          xcrun swiftc macos/App/MacFileExport.swift macos/Tests/ExportChecks.swift -o build-macos-native.noindex/checks/ExportChecks
+          ./build-macos-native.noindex/checks/ExportChecks
+          python3 macos/Tests/test_adapters.py
+          python3 macos/Tests/test_modifier_ipc.py
+          xcrun swiftc macos/App/MacPreferences.swift macos/Tests/PreferencesChecks.swift -o build-macos-native.noindex/checks/PreferencesChecks
+          ./build-macos-native.noindex/checks/PreferencesChecks
 
       - name: Package macOS ZIP
         run: |

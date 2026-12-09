@@ -113,7 +113,7 @@ enum ArchiveChecks {
             let url = root.appendingPathComponent(format + ".archive")
             var args = ["--format", format, "-cf", url.path, "-C", source.path, "."]
             if format == "gnutar" { args.insert("-z", at: 0) }
-            try run("/opt/homebrew/opt/libarchive/bin/bsdtar", args)
+            try run((ProcessInfo.processInfo.environment["BSDTAR"] ?? "/opt/homebrew/opt/libarchive/bin/bsdtar"), args)
             try extract(url, format)
         }
         for replacement in ["original.dat", "copy.dat"] {
@@ -122,9 +122,9 @@ enum ArchiveChecks {
             try Data("old".utf8).write(to: input.appendingPathComponent("original.dat"))
             try files.linkItem(at: input.appendingPathComponent("original.dat"), to: input.appendingPathComponent("copy.dat"))
             let tar = root.appendingPathComponent(replacement + ".tar")
-            try run("/opt/homebrew/opt/libarchive/bin/bsdtar", ["--format", "ustar", "-cf", tar.path, "-C", input.path, "original.dat", "copy.dat"])
+            try run((ProcessInfo.processInfo.environment["BSDTAR"] ?? "/opt/homebrew/opt/libarchive/bin/bsdtar"), ["--format", "ustar", "-cf", tar.path, "-C", input.path, "original.dat", "copy.dat"])
             try Data("new".utf8).write(to: input.appendingPathComponent(replacement))
-            try run("/opt/homebrew/opt/libarchive/bin/bsdtar", ["-rf", tar.path, "-C", input.path, replacement])
+            try run((ProcessInfo.processInfo.environment["BSDTAR"] ?? "/opt/homebrew/opt/libarchive/bin/bsdtar"), ["-rf", tar.path, "-C", input.path, replacement])
             let output = root.appendingPathComponent("replaced-" + replacement)
             let count = try ArchiveExtractor.extract(tar, to: output)
             precondition(count == 3)

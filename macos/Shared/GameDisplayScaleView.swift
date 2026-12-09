@@ -40,6 +40,9 @@ struct GameDisplayScaleRows: View {
         .onAppear {
             saved = Dictionary(uniqueKeysWithValues: GameDisplayScale.allCases.map { ($0, $0.percent(for: gameID)) })
         }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            saved = Dictionary(uniqueKeysWithValues: GameDisplayScale.allCases.map { ($0, $0.percent(for: gameID)) })
+        }
     }
 
     private func editor(for scale: GameDisplayScale) -> some View {

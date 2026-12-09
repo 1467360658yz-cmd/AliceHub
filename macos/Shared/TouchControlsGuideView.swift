@@ -220,21 +220,10 @@ struct TouchControlsGuideView: View {
                     .pickerStyle(.segmented)
                     .padding(.horizontal, 16)
 
-                    TabView(selection: $currentPage) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                            heroPage(
-                                item,
-                                isActive: safeIndex == index,
-                                stageHeight: stageHeight,
-                                compact: isCompactHeight
-                            )
-                            .padding(.horizontal, 16)
-                            .tag(index)
-                        }
-                    }
-                    .tabViewStyle(.automatic)
-                    .frame(height: pagerHeight)
-                    .id(selectedEngine)
+                    heroPage(items[safeIndex], isActive: true, stageHeight: stageHeight, compact: isCompactHeight)
+                        .padding(.horizontal, 16)
+                        .frame(height: pagerHeight)
+                        .id(selectedEngine)
 
                     pagerControls(count: items.count, current: safeIndex)
                 }

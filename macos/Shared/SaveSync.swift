@@ -366,6 +366,12 @@ final class SaveSync {
         _ = try checkedURL([game], under: folder)
         let mine = try scan(local)
         let theirs = try scan(remote)
+        var identities: [String: String] = [:]
+        for path in mine.union(theirs) {
+            let identity = MacPaths.identity(local.appendingPathComponent(path))
+            if let existing = identities[identity], existing != path { throw Failure.unsafePath }
+            identities[identity] = path
+        }
         var records = loadRecords()
         defer { try? saveRecords(records) }
         var backedUp = false

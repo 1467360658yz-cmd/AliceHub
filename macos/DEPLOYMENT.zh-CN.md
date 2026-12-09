@@ -102,6 +102,7 @@ bash macos/build.sh --rebuild-engines
 
 ```bash
 python3 macos/Scripts/port-pages.py
+# XcodeGen 2.49.0 required; alternatively set XCODEGEN=/path/to/xcodegen
 python3 macos/Scripts/generate-project.py
 bash macos/build.sh
 ```
@@ -144,3 +145,5 @@ bash macos/package-release.sh
 4. 发布后核对附件名称、下载链接和源码 tag，再将链接补充到 PR。
 
 原生应用无需部署网页服务器。这里的“部署”指 GitHub 预发布分发与用户安装；自动更新、Developer ID 签名及 Apple 公证尚未配置。正式发布应由维护者安排证书、公证流程及跨版本验证，本实验流程不会请求或保存签名凭据。
+
+工程定义在 `macos/project.yml`，用 XcodeGen 2.49.0 生成。应用标识固定为 `io.github.alicehub.macos`，原生旧版偏好设置自动迁移；游戏、存档仍使用原 Application Support/AliceHub 目录。退出时等待游戏退出与存档上传；上传失败会保留应用以便处理。
