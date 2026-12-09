@@ -440,6 +440,39 @@ static int rsm_hr_check_return_record(const struct ain *a, const struct rsm_hr_h
 	return -1;
 }
 
+/* Return true if non-empty `name` matches any function in `a->functions[0 .. prefix_len - 1]`. */
+static bool rsm_hr_func_name_in_prefix(const struct ain *a, const struct rsm_hr_ht *fn_ht,
+		int32_t prefix_len, const char *name)
+{
+	if (!a || !a->functions || prefix_len <= 0 || !name || !name[0])
+		return false;
+	if (prefix_len > a->nr_functions)
+		prefix_len = a->nr_functions;
+
+	if (fn_ht && fn_ht->slots) {
+		size_t pos = (size_t)rsm_hr_hash_str(name) & fn_ht->mask;
+		for (size_t step = 0; step <= fn_ht->mask; step++) {
+			int32_t idx = fn_ht->slots[(pos + step) & fn_ht->mask];
+			if (idx < 0)
+				break;
+			if (idx >= prefix_len)
+				continue;
+			const char *an = a->functions[idx].name;
+			if (an && strcmp(an, name) == 0)
+				return true;
+		}
+		if (!rsm_hr_has_non_ascii(name))
+			return false;
+	}
+
+	for (int32_t idx = 0; idx < prefix_len; idx++) {
+		const char *an = a->functions[idx].name;
+		if (an && rsm_hr_symbols_equal(an, name))
+			return true;
+	}
+	return false;
+}
+
 /* Verify that external `ext_ain` matches the build that created `rs` before using
  * its schema to stamp array element struct names or re-tag empty delegates. */
 static bool rsm_hr_ain_matches_save(const struct rsave *rs, const struct ain *a,
@@ -468,14 +501,29 @@ static bool rsm_hr_ain_matches_save(const struct rsave *rs, const struct ain *a,
 		}
 	}
 
-	/* 3. Verify saved function-name table (RSM v6+) aligns 1-to-1 with `a->functions` */
+	/* 3. Verify saved function-name table (RSM v6+) aligns 1-to-1 with `a->functions`.
+	 *    Runtime hacks (e.g. apply_rance03_message_layout, set_msgskip_delay, and
+	 *    bold-font wrappers in hacks.c) call ain_dup_function(), which appends copies
+	 *    of existing function entries to the end of `ain->functions`. Allow trailing
+	 *    entries on either side only when every trailing name duplicates an existing
+	 *    function in the aligned prefix, while still rejecting unknown trailing names. */
 	if (rs->nr_func_names > 0 && rs->func_names) {
-		if (rs->nr_func_names != a->nr_functions)
+		if (!a->functions || a->nr_functions <= 0)
 			return false;
-		for (int32_t i = 0; i < rs->nr_func_names; i++) {
+		int32_t min_n = rs->nr_func_names < a->nr_functions
+				? rs->nr_func_names : a->nr_functions;
+		for (int32_t i = 0; i < min_n; i++) {
 			const char *sn = rs->func_names[i] ? rs->func_names[i] : "";
 			const char *an = a->functions[i].name ? a->functions[i].name : "";
 			if (!rsm_hr_symbols_equal(sn, an))
+				return false;
+		}
+		for (int32_t i = min_n; i < rs->nr_func_names; i++) {
+			if (!rsm_hr_func_name_in_prefix(a, fn_ht, min_n, rs->func_names[i]))
+				return false;
+		}
+		for (int32_t i = min_n; i < a->nr_functions; i++) {
+			if (!rsm_hr_func_name_in_prefix(a, fn_ht, min_n, a->functions[i].name))
 				return false;
 		}
 		verified++;

@@ -3957,6 +3957,56 @@ int main(int argc, char **argv) {
     rsave_free(out);
     free(utf8_ain); free(src_gbk); free(dst_gbk);
 
+    /* (D) Legacy RSM v9 save created with runtime ain_dup_function() (e.g. Rance 03
+     * apply_rance03_message_layout / set_msgskip_delay) has rs->nr_func_names > ext_ain->nr_functions
+     * where every trailing name duplicates an existing prefix function: PC export MUST still
+     * repair empty arrays & delegates and clear has_xsystem4_only_state.
+     * By contrast, a trailing UNKNOWN function name must still be rejected. */
+    struct rsave *rs_dup = rsave_read(src, RSAVE_READ_ALL, &err);
+    assert(rs_dup && err == SAVEFILE_SUCCESS && rs_dup->nr_func_names == 1);
+    rs_dup->func_names = xrealloc(rs_dup->func_names, 2 * sizeof(char *));
+    rs_dup->func_names[1] = xstrdup("main");
+    rs_dup->nr_func_names = 2;
+    char *src_dup = savedir_path("legacy_dup_fn_src.asd");
+    char *dst_dup = savedir_path("legacy_dup_fn_dst.asd");
+    fp = fopen(src_dup, "wb");
+    assert(fp && rsave_write(rs_dup, fp, false, 1) == SAVEFILE_SUCCESS);
+    fclose(fp);
+
+    /* Also write a variant whose trailing func_names[1] is a brand-new unknown function */
+    free(rs_dup->func_names[1]);
+    rs_dup->func_names[1] = xstrdup("NewUnknownModFunc");
+    char *src_unk = savedir_path("legacy_unk_fn_src.asd");
+    char *dst_unk = savedir_path("legacy_unk_fn_dst.asd");
+    fp = fopen(src_unk, "wb");
+    assert(fp && rsave_write(rs_dup, fp, false, 1) == SAVEFILE_SUCCESS);
+    fclose(fp);
+    rsave_free(rs_dup);
+
+    assert(savedata_file_has_xsystem4_only_state(src_dup) == true);
+    assert(savedata_export_pc_file_with_ain(src_dup, dst_dup, ain_p));
+    assert(savedata_file_has_xsystem4_only_state(dst_dup) == false);
+    out = rsave_read(dst_dup, RSAVE_READ_ALL, &err);
+    assert(out && err == SAVEFILE_SUCCESS && out->nr_heap_objs == 11);
+    assert(((struct rsave_heap_array *)out->heap[1])->data_type == AIN_ARRAY_INT);
+    assert(((struct rsave_heap_array *)out->heap[2])->data_type == AIN_ARRAY_STRUCT
+        && strcmp(((struct rsave_heap_array *)out->heap[2])->struct_type.name, "Unit") == 0);
+    assert(((struct rsave_heap_delegate *)out->heap[3])->tag == RSAVE_DELEGATE);
+    assert(((struct rsave_heap_array *)out->heap[5])->data_type == AIN_ARRAY_STRING);
+    assert(((struct rsave_heap_delegate *)out->heap[6])->tag == RSAVE_DELEGATE);
+    assert(((struct rsave_heap_array *)out->heap[9])->data_type == AIN_ARRAY_INT);
+    assert(((struct rsave_heap_delegate *)out->heap[10])->tag == RSAVE_DELEGATE);
+    rsave_free(out);
+
+    assert(savedata_export_pc_file_with_ain(src_unk, dst_unk, ain_p));
+    assert(savedata_file_has_xsystem4_only_state(dst_unk) == true);
+    out = rsave_read(dst_unk, RSAVE_READ_ALL, &err);
+    assert(out && err == SAVEFILE_SUCCESS);
+    assert(((struct rsave_heap_array *)out->heap[2])->data_type == AIN_VOID);
+    assert(((struct rsave_heap_array *)out->heap[3])->tag == RSAVE_ARRAY);
+    rsave_free(out);
+    free(src_dup); free(dst_dup); free(src_unk); free(dst_unk);
+
     free(ain_p); free(src); free(dst_noain); free(dst); free(dst2);
     puts("LEGACY_EMPTY_ARRAY_DELEGATE_EXPORT_OK");
     return 0;

@@ -2035,9 +2035,122 @@ static void test_v4_symbol_ids(void) {
     rsave_free(rs);
 }
 
+static struct rsave *make_align_test_rsave(const char *ip_func, int32_t ip_crc,
+        const char **func_names, int32_t nr_func_names) {
+    struct rsave *rs = xcalloc(1, sizeof(*rs));
+    rs->version = 9;
+    rs->key = xstrdup("R03");
+    rs->nr_heap_objs = 3;
+    rs->heap = xcalloc(3, sizeof(void *));
+
+    struct rsave_heap_frame *g0 = xcalloc(1, sizeof(*g0) + 2 * sizeof(int32_t));
+    g0->tag = RSAVE_GLOBALS; g0->ref = 1; g0->seq = 1; g0->func.id = -1;
+    g0->nr_types = 2; g0->types = xcalloc(2, sizeof(int32_t));
+    g0->types[0] = AIN_ARRAY_STRUCT; g0->types[1] = AIN_DELEGATE;
+    g0->nr_slots = 2; g0->slots[0] = 1; g0->slots[1] = 2;
+    rs->heap[0] = g0;
+    rs->heap[1] = make_empty_arr(1, 10, 9);
+    rs->heap[2] = make_empty_arr(2, 11, 9);
+
+    rs->ip.caller_func = xstrdup(ip_func);
+    rs->ip.crc = ip_crc;
+    rs->ip.return_addr = 6;
+    rs->ip.local_addr = 0;
+
+    rs->nr_func_names = nr_func_names;
+    rs->func_names = xcalloc((size_t)nr_func_names, sizeof(char *));
+    for (int32_t i = 0; i < nr_func_names; i++)
+        rs->func_names[i] = xstrdup(func_names[i]);
+    return rs;
+}
+
+static void test_v9_alignment_with_dup_func_names(void) {
+    /* Verify rsm_hr_ain_matches_save() (verify_alignment = true) accepts trailing
+     * runtime-duplicated func_names (e.g. apply_rance03_message_layout / set_msgskip_delay)
+     * on either side while still rejecting unknown or empty trailing names. */
+    struct ain_struct structs[1];
+    memset(structs, 0, sizeof(structs));
+    structs[0].name = "Unit"; structs[0].constructor = -1; structs[0].destructor = -1;
+
+    struct ain_variable globs[2];
+    memset(globs, 0, sizeof(globs));
+    globs[0].name = "g_units"; globs[0].type = (struct ain_type){ .data = AIN_ARRAY_STRUCT, .struc = 0, .rank = 1 };
+    globs[1].name = "g_cb";    globs[1].type = (struct ain_type){ .data = AIN_DELEGATE,     .struc = 0, .rank = 0 };
+
+    struct ain_function funcs[3];
+    memset(funcs, 0, sizeof(funcs));
+    funcs[0].name = "A";                                      funcs[0].address = 6; funcs[0].crc = 101;
+    funcs[1].name = "CMessageTextView@MoveTextPosForLayout";  funcs[1].address = 6; funcs[1].crc = 202;
+    funcs[2].name = "CMessageTextView@MoveTextPosForLayout";  funcs[2].address = 6; funcs[2].crc = 202;
+
+    struct ain a;
+    memset(&a, 0, sizeof(a));
+    a.version = 6;
+    a.code_size = 16;
+    a.nr_structures = 1; a.structures = structs;
+    a.nr_globals = 2;    a.globals = globs;
+    a.nr_functions = 2;  a.functions = funcs;
+
+    /* (a) Save has 2 trailing runtime-duplicated functions -> alignment passes and repairs */
+    const char *f_dup2[] = {
+        "A", "CMessageTextView@MoveTextPosForLayout",
+        "CMessageTextView@MoveTextPosForLayout", "A"
+    };
+    struct rsave *rs = make_align_test_rsave("A", 101, f_dup2, 4);
+    assert(rsm_repair_empty_arrays_and_delegates(rs, &a, true) == true);
+    assert(((struct rsave_heap_array *)rs->heap[1])->data_type == AIN_ARRAY_STRUCT);
+    assert(strcmp(((struct rsave_heap_array *)rs->heap[1])->struct_type.name, "Unit") == 0);
+    assert(((struct rsave_heap_delegate *)rs->heap[2])->tag == RSAVE_DELEGATE);
+    rsave_free(rs);
+
+    /* (b) Save has trailing unknown function -> alignment MUST reject */
+    const char *f_unk[] = { "A", "CMessageTextView@MoveTextPosForLayout", "UnknownModFunc" };
+    rs = make_align_test_rsave("A", 101, f_unk, 3);
+    assert(rsm_repair_empty_arrays_and_delegates(rs, &a, true) == false);
+    assert(((struct rsave_heap_array *)rs->heap[1])->data_type == AIN_VOID);
+    assert(((struct rsave_heap_array *)rs->heap[2])->tag == RSAVE_ARRAY);
+    rsave_free(rs);
+
+    /* (c) Save has trailing empty function name -> alignment MUST reject */
+    const char *f_empty[] = { "A", "CMessageTextView@MoveTextPosForLayout", "" };
+    rs = make_align_test_rsave("A", 101, f_empty, 3);
+    assert(rsm_repair_empty_arrays_and_delegates(rs, &a, true) == false);
+    assert(((struct rsave_heap_array *)rs->heap[1])->data_type == AIN_VOID);
+    rsave_free(rs);
+
+    /* (d) Symmetric: `ain` has trailing duplicate function -> alignment passes */
+    a.nr_functions = 3;
+    const char *f_base[] = { "A", "CMessageTextView@MoveTextPosForLayout" };
+    rs = make_align_test_rsave("A", 101, f_base, 2);
+    assert(rsm_repair_empty_arrays_and_delegates(rs, &a, true) == true);
+    assert(((struct rsave_heap_array *)rs->heap[1])->data_type == AIN_ARRAY_STRUCT);
+    assert(((struct rsave_heap_delegate *)rs->heap[2])->tag == RSAVE_DELEGATE);
+    rsave_free(rs);
+
+    /* (e) Symmetric rejection: `ain` has trailing brand-new function -> MUST reject */
+    funcs[2].name = "AddedInNewPatch";
+    rs = make_align_test_rsave("A", 101, f_base, 2);
+    assert(rsm_repair_empty_arrays_and_delegates(rs, &a, true) == false);
+    assert(((struct rsave_heap_array *)rs->heap[1])->data_type == AIN_VOID);
+    rsave_free(rs);
+
+    /* (f) Non-ASCII encoding-aware trailing duplicate (UTF-8 .ain vs GBK saved names) */
+    const char *fn_utf8 = "\xe9\x98\x9f\xe4\xbc\x8d@\xe4\xbf\x9d\xe5\xad\x98";
+    const char *fn_gbk  = "\xb6\xd3\xce\xe9@\xb1\xa3\xb4\xe6";
+    funcs[0].name = (char *)fn_utf8; funcs[0].crc = 303;
+    a.nr_functions = 1;
+    const char *f_gbk_dup[] = { fn_gbk, fn_gbk };
+    rs = make_align_test_rsave(fn_gbk, 303, f_gbk_dup, 2);
+    assert(rsm_repair_empty_arrays_and_delegates(rs, &a, true) == true);
+    assert(((struct rsave_heap_array *)rs->heap[1])->data_type == AIN_ARRAY_STRUCT);
+    assert(((struct rsave_heap_delegate *)rs->heap[2])->tag == RSAVE_DELEGATE);
+    rsave_free(rs);
+}
+
 int main(void) {
     test_v9_full_graph();
     test_v4_symbol_ids();
+    test_v9_alignment_with_dup_func_names();
     puts("RSM_EMPTY_ARRAY_DELEGATE_REPAIR_OK");
     return 0;
 }
