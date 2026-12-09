@@ -36,7 +36,11 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 import kotlin.Unit;
 
@@ -703,5 +707,482 @@ public class AppStorageTest {
         assertTrue(storage.ensureNoMediaForGameDirectory(context, extGame));
         assertTrue(new File(extGame, AppStorage.NOMEDIA).isFile());
         assertFalse(extPictures.exists());
+
+        // App-external root itself and external volume root must NEVER be marked.
+        assertFalse(storage.ensureNoMediaForGameDirectory(context, extRoot));
+        assertFalse(new File(extRoot, AppStorage.NOMEDIA).exists());
+        File volume = tmp.newFolder("vol-root");
+        ShadowEnvironment.setExternalStorageDirectory(volume.toPath());
+        ShadowEnvironment.setExternalStorageState(Environment.MEDIA_MOUNTED);
+        assertFalse(storage.ensureNoMediaForGameDirectory(context, volume));
+        assertFalse(new File(volume, AppStorage.NOMEDIA).exists());
+    }
+
+    @Test
+    public void backfillMarksExistingOldUserTreesSubdirsTouchesExistingAndIsIdempotent() throws IOException {
+        Context context = RuntimeEnvironment.getApplication();
+        File volume = enableSharedStorage(context);
+        AppStorage storage = AppStorage.INSTANCE;
+
+        File publicRoot = new File(volume, "AliceHub");
+        File publicGames = new File(publicRoot, "games");
+        File publicSaves = new File(publicRoot, "saves");
+        File publicBackups = new File(publicRoot, "save_backups");
+        File publicHome = new File(publicRoot, ".xsystem4");
+        File publicGamesHome = new File(publicGames, ".xsystem4");
+        File oldPublicGame = new File(publicGames, "OldPublicGame");
+        File oldPublicManualImg = new File(oldPublicGame, "Manual/img");
+        File oldPublicMovie = new File(oldPublicGame, "Movie");
+        File partialPublicDir = new File(publicGames, "PartialExtract/CG");
+        File publicSaveSub = new File(publicSaves, "OldPublicGame/SaveData");
+        File publicBackupSub = new File(publicBackups, "OldPublicGame");
+
+        File externalRoot = context.getExternalFilesDir(null);
+        ShadowEnvironment.setExternalStorageState(externalRoot, Environment.MEDIA_MOUNTED);
+        File oldExtGame = new File(externalRoot, "OldExtGame");
+        File oldExtSound = new File(oldExtGame, "Sound/BGM");
+        File extHome = new File(externalRoot, ".xsystem4");
+        File extPictures = new File(externalRoot, Environment.DIRECTORY_PICTURES);
+        File extNonGame = new File(externalRoot, "NotAGame/Sub");
+        File internalGame = new File(context.getFilesDir(), "games/InternalGame/Manual");
+
+        write(new File(oldPublicGame, "System40.ini"), "GameName=OldPublic");
+        write(new File(oldPublicManualImg, "page01.jpg"), "jpg");
+        write(new File(oldPublicMovie, "op.mp4"), "mp4");
+        write(new File(partialPublicDir, "cg01.png"), "png");
+        write(new File(publicSaveSub, "slot01.asd"), "save");
+        write(new File(publicBackupSub, "backup.zip"), "zip");
+        assertTrue(publicHome.mkdirs());
+        assertTrue(publicGamesHome.mkdirs());
+
+        write(new File(oldExtGame, "AliceStart.ini"), "GameName=OldExt");
+        write(new File(oldExtSound, "bgm01.ogg"), "ogg");
+        assertTrue(extHome.mkdirs());
+        write(new File(extPictures, "shot.png"), "png");
+        write(new File(extNonGame, "photo.png"), "png");
+        write(new File(internalGame, "img.png"), "png");
+
+        // Simulate upgrade from PR #225 where top-level .nomedia ALREADY existed with old timestamps.
+        long oldTime = System.currentTimeMillis() - 3_600_000L;
+        File[] preExisting = new File[] {
+                new File(publicRoot, AppStorage.NOMEDIA),
+                new File(publicGames, AppStorage.NOMEDIA),
+                new File(oldPublicGame, AppStorage.NOMEDIA),
+                new File(oldExtGame, AppStorage.NOMEDIA)
+        };
+        for (File marker : preExisting) {
+            assertTrue(marker.createNewFile());
+            assertTrue(marker.setLastModified(oldTime));
+        }
+
+        List<List<String>> recordedBatches = new ArrayList<>();
+        storage.setMediaScanInvoker$app_debug((ctx, paths) -> {
+            recordedBatches.add(new ArrayList<>(Arrays.asList(paths)));
+            return Unit.INSTANCE;
+        });
+        try {
+            assertTrue(storage.backfillNoMediaIfNeeded(context));
+
+            // Every directory under AliceHub/ (including saves, backups, .xsystem4, partial & nested subdirs) is marked.
+            File[] expectedMarked = new File[] {
+                    publicRoot, publicGames, publicSaves, publicBackups, publicHome, publicGamesHome,
+                    oldPublicGame, new File(oldPublicGame, "Manual"), oldPublicManualImg, oldPublicMovie,
+                    new File(publicGames, "PartialExtract"), partialPublicDir,
+                    new File(publicSaves, "OldPublicGame"), publicSaveSub, publicBackupSub,
+                    oldExtGame, new File(oldExtGame, "Sound"), oldExtSound, extHome
+            };
+            Set<String> scanned = new LinkedHashSet<>();
+            for (List<String> batch : recordedBatches) {
+                assertTrue("Scan batch should be bounded", batch.size() <= 64);
+                scanned.addAll(batch);
+            }
+            for (File dir : expectedMarked) {
+                assertTrue("Expected .nomedia in " + dir, new File(dir, AppStorage.NOMEDIA).isFile());
+                assertTrue("Expected MediaStore scan for " + dir, scanned.contains(storage.noMediaScanPath(dir)));
+            }
+
+            // Pre-existing top-level markers were touched so MediaStore does not skip them as unchanged.
+            for (File marker : preExisting) {
+                assertTrue("Expected existing .nomedia mtime to advance: " + marker,
+                        marker.lastModified() > oldTime);
+            }
+
+            // Excluded trees MUST NEVER be marked.
+            assertFalse(new File(externalRoot, AppStorage.NOMEDIA).exists());
+            assertFalse(new File(extPictures, AppStorage.NOMEDIA).exists());
+            assertFalse(new File(externalRoot, "NotAGame/" + AppStorage.NOMEDIA).exists());
+            assertFalse(new File(extNonGame, AppStorage.NOMEDIA).exists());
+            assertFalse(new File(internalGame, AppStorage.NOMEDIA).exists());
+            assertFalse(new File(internalGame.getParentFile(), AppStorage.NOMEDIA).exists());
+
+            // Second run is a fast idempotent no-op: no rescans and no mtime churn.
+            recordedBatches.clear();
+            long afterFirstRunTime = preExisting[0].lastModified();
+            assertFalse(storage.backfillNoMediaIfNeeded(context));
+            assertTrue(recordedBatches.isEmpty());
+            assertEquals(afterFirstRunTime, preExisting[0].lastModified());
+        } finally {
+            storage.resetMediaScanInvokerForTest$app_debug();
+        }
+    }
+
+    @Test
+    public void backfillRunsForSharedRootAfterPermissionGrantedLater() throws IOException {
+        Context context = RuntimeEnvironment.getApplication();
+        File volume = tmp.newFolder();
+        ShadowEnvironment.setExternalStorageDirectory(volume.toPath());
+        ShadowEnvironment.setExternalStorageState(Environment.MEDIA_MOUNTED);
+        AppSettings.INSTANCE.setPublicStorage(context, true);
+        setStorageAccess(context, AppOpsManager.MODE_IGNORED);
+        AppStorage storage = AppStorage.INSTANCE;
+
+        File sharedGameSub = new File(volume, "AliceHub/games/SharedGame/Manual/img");
+        write(new File(volume, "AliceHub/games/SharedGame/System40.ini"), "GameName=Shared");
+        write(new File(sharedGameSub, "cg.png"), "png");
+
+        File externalRoot = context.getExternalFilesDir(null);
+        ShadowEnvironment.setExternalStorageState(externalRoot, Environment.MEDIA_MOUNTED);
+        File legacyGame = new File(externalRoot, "LegacyGame");
+        File legacyMovie = new File(legacyGame, "Movie");
+        write(new File(legacyGame, "System40.ini"), "GameName=Legacy");
+        write(new File(legacyMovie, "intro.mp4"), "mp4");
+
+        List<String> scanned = new ArrayList<>();
+        storage.setMediaScanInvoker$app_debug((ctx, paths) -> {
+            Collections.addAll(scanned, paths);
+            return Unit.INSTANCE;
+        });
+        try {
+            // Run 1 without shared storage permission: backfills legacy root only.
+            assertTrue(storage.backfillNoMediaIfNeeded(context));
+            assertTrue(new File(legacyGame, AppStorage.NOMEDIA).isFile());
+            assertTrue(new File(legacyMovie, AppStorage.NOMEDIA).isFile());
+            assertFalse(new File(volume, "AliceHub/" + AppStorage.NOMEDIA).exists());
+            assertFalse(new File(sharedGameSub, AppStorage.NOMEDIA).exists());
+
+            // Run 2 still without permission: legacy root already recorded -> no-op.
+            scanned.clear();
+            assertFalse(storage.backfillNoMediaIfNeeded(context));
+            assertTrue(scanned.isEmpty());
+
+            // Grant permission later -> Run 3 backfills AliceHub/ without re-scanning legacy root.
+            setStorageAccess(context, AppOpsManager.MODE_ALLOWED);
+            assertTrue(storage.backfillNoMediaIfNeeded(context));
+            assertTrue(new File(volume, "AliceHub/" + AppStorage.NOMEDIA).isFile());
+            assertTrue(new File(volume, "AliceHub/games/" + AppStorage.NOMEDIA).isFile());
+            assertTrue(new File(volume, "AliceHub/games/SharedGame/" + AppStorage.NOMEDIA).isFile());
+            assertTrue(new File(sharedGameSub, AppStorage.NOMEDIA).isFile());
+            assertTrue(scanned.contains(storage.noMediaScanPath(sharedGameSub)));
+            assertFalse(scanned.contains(storage.noMediaScanPath(legacyGame)));
+
+            // Run 4 with permission: both roots recorded -> idempotent no-op.
+            scanned.clear();
+            assertFalse(storage.backfillNoMediaIfNeeded(context));
+            assertTrue(scanned.isEmpty());
+        } finally {
+            storage.resetMediaScanInvokerForTest$app_debug();
+        }
+    }
+
+    @Test
+    public void prefersPublicStorageFalseStillMarksExistingAliceHubWithoutCreatingAbsentDir() throws IOException {
+        Context context = RuntimeEnvironment.getApplication();
+        File volume = tmp.newFolder();
+        ShadowEnvironment.setExternalStorageDirectory(volume.toPath());
+        ShadowEnvironment.setExternalStorageState(Environment.MEDIA_MOUNTED);
+        setStorageAccess(context, AppOpsManager.MODE_ALLOWED);
+        AppSettings.INSTANCE.setPublicStorage(context, false);
+        AppStorage storage = AppStorage.INSTANCE;
+
+        File aliceHub = new File(volume, "AliceHub");
+        assertFalse(aliceHub.exists());
+        storage.ensureNoMediaForPublicStorage(context);
+        storage.backfillNoMediaIfNeeded(context);
+        // Must NEVER create AliceHub/ when prefersPublicStorage is false and it does not exist.
+        assertFalse(aliceHub.exists());
+
+        // If an old user still has AliceHub/ on disk, mark it recursively even while prefersPublicStorage == false.
+        File oldSharedSub = new File(aliceHub, "games/OldShared/CG/Event");
+        write(new File(oldSharedSub, "ev01.png"), "png");
+        assertTrue(storage.backfillNoMediaIfNeeded(context));
+        assertTrue(new File(aliceHub, AppStorage.NOMEDIA).isFile());
+        assertTrue(new File(aliceHub, "games/" + AppStorage.NOMEDIA).isFile());
+        assertTrue(new File(aliceHub, "games/OldShared/" + AppStorage.NOMEDIA).isFile());
+        assertTrue(new File(oldSharedSub, AppStorage.NOMEDIA).isFile());
+    }
+
+    @Test
+    public void recursiveNoMediaNeverFollowsSymlinksOrLoopsAndBatchesLargeTrees() throws IOException {
+        Context context = RuntimeEnvironment.getApplication();
+        File volume = enableSharedStorage(context);
+        AppStorage storage = AppStorage.INSTANCE;
+
+        File outsideUserPhotos = tmp.newFolder("user-dcim");
+        write(new File(outsideUserPhotos, "vacation.jpg"), "jpg");
+
+        File gameDir = new File(volume, "AliceHub/games/SymlinkGame");
+        File realSub = new File(gameDir, "Manual/img");
+        write(new File(gameDir, "System40.ini"), "GameName=SymlinkTest");
+        write(new File(realSub, "p1.png"), "png");
+
+        Files.createSymbolicLink(new File(gameDir, "link_outside").toPath(), outsideUserPhotos.toPath());
+        Files.createSymbolicLink(new File(gameDir, "self_cycle").toPath(), gameDir.toPath());
+
+        // Add 70 real subdirectories to verify batching (MEDIA_SCAN_BATCH_SIZE = 64).
+        for (int i = 0; i < 70; i++) {
+            assertTrue(new File(gameDir, "sub_" + i).mkdir());
+        }
+
+        List<List<String>> batches = new ArrayList<>();
+        storage.setMediaScanInvoker$app_debug((ctx, paths) -> {
+            batches.add(new ArrayList<>(Arrays.asList(paths)));
+            return Unit.INSTANCE;
+        });
+        try {
+            assertTrue(storage.ensureNoMediaForGameDirectory(context, gameDir, true, false));
+            assertTrue(new File(gameDir, AppStorage.NOMEDIA).isFile());
+            assertTrue(new File(realSub, AppStorage.NOMEDIA).isFile());
+            // Symlinked outside directory MUST NOT be touched!
+            assertFalse(new File(outsideUserPhotos, AppStorage.NOMEDIA).exists());
+
+            assertTrue("Expected multiple scan batches for >64 dirs, got " + batches.size(), batches.size() >= 2);
+            Set<String> allScanned = new LinkedHashSet<>();
+            for (List<String> b : batches) {
+                assertTrue(b.size() <= 64);
+                allScanned.addAll(b);
+            }
+            assertTrue(allScanned.contains(storage.noMediaScanPath(gameDir)));
+            assertTrue(allScanned.contains(storage.noMediaScanPath(realSub)));
+            assertFalse(allScanned.contains(storage.noMediaScanPath(outsideUserPhotos)));
+        } finally {
+            storage.resetMediaScanInvokerForTest$app_debug();
+        }
+    }
+
+    @Test
+    public void cloneStagingPreMarksSubdirsAndIgnoresModSubdirNoMedia() throws IOException {
+        Context context = RuntimeEnvironment.getApplication();
+        File volume = enableSharedStorage(context);
+        AppStorage storage = AppStorage.INSTANCE;
+
+        File publicGames = new File(volume, "AliceHub/games");
+        File src = new File(publicGames, "SengokuRance");
+        write(new File(src, "System40.ini"), "GameName = \"大战国兰斯\"\nCodeName = \"戦国ランス.ain\"\n");
+        write(new File(src, "System40.ini.vanilla.bak"), "GameName = \"战国兰斯\"\nCodeName = \"AliceCN.ain\"\n");
+        write(new File(src, "AliceCN.ain"), "vanilla");
+        write(new File(src, "戦国ランス.ain"), "dsr");
+        write(new File(src, "Manual/img/page1.png"), "png");
+        write(new File(src, "NSPicDSR/cg01.qnt"), "mod-cg");
+        write(new File(src, ".mod_installed_files.txt"), "戦国ランス.ain\nNSPicDSR/cg01.qnt\n");
+        // Mark source recursively (including MOD-only NSPicDSR/.nomedia).
+        assertTrue(storage.ensureNoMediaForGameDirectory(context, src));
+        assertTrue(new File(src, "NSPicDSR/" + AppStorage.NOMEDIA).isFile());
+
+        // Presence of NSPicDSR/.nomedia must NOT break clean-vanilla cloning!
+        assertTrue(Rance10InstanceManager.INSTANCE.canCloneCleanVanilla(src));
+        Rance10InstanceManager.CopyPlan plan = Rance10InstanceManager.INSTANCE.planCopy(src, true);
+        assertTrue(plan.getCleanVanilla());
+
+        boolean[] sawStagingRootNoMediaDuringCopy = {false};
+        boolean[] sawStagingSubdirNoMediaDuringCopy = {false};
+        File[] stagingRef = {null};
+        File cloned = Rance10InstanceManager.INSTANCE.executeCopy(
+                plan,
+                publicGames,
+                "SengokuRance-Vanilla",
+                1024L * 1024L * 1024L,
+                staged -> {
+                    stagingRef[0] = staged;
+                    storage.ensureNoMediaForStagingDirectory$app_debug(context, staged, false);
+                    return Unit.INSTANCE;
+                },
+                () -> Unit.INSTANCE,
+                (done, total, rel) -> {
+                    File s = stagingRef[0];
+                    if (s != null && new File(s, AppStorage.NOMEDIA).isFile()) {
+                        sawStagingRootNoMediaDuringCopy[0] = true;
+                    }
+                    if (s != null && rel.equals("Manual/img/page1.png") &&
+                            new File(s, "Manual/img/" + AppStorage.NOMEDIA).isFile()) {
+                        sawStagingSubdirNoMediaDuringCopy[0] = true;
+                    }
+                    return Unit.INSTANCE;
+                }
+        );
+
+        assertTrue("Staging root should have .nomedia before copy completes", sawStagingRootNoMediaDuringCopy[0]);
+        assertTrue("Staging subdir should have .nomedia before writing image", sawStagingSubdirNoMediaDuringCopy[0]);
+        assertTrue(new File(cloned, AppStorage.NOMEDIA).isFile());
+        assertTrue(new File(cloned, "Manual/" + AppStorage.NOMEDIA).isFile());
+        assertTrue(new File(cloned, "Manual/img/" + AppStorage.NOMEDIA).isFile());
+        assertFalse("Clean vanilla clone must not resurrect MOD-only NSPicDSR",
+                new File(cloned, "NSPicDSR").exists());
+
+        // Also verify MOD restore cleanly removes NSPicDSR even when NSPicDSR/.nomedia exists.
+        GameListKt.restoreVanillaFromModDir(src);
+        assertFalse("restoreVanillaFromModDir must prune NSPicDSR even with .nomedia",
+                new File(src, "NSPicDSR").exists());
+    }
+
+    @Test
+    @Config(sdk = 28)
+    public void api28BackfillScansNoMediaFilePathsForSubdirectories() throws IOException {
+        Context context = RuntimeEnvironment.getApplication();
+        File volume = tmp.newFolder();
+        ShadowEnvironment.setExternalStorageDirectory(volume.toPath());
+        ShadowEnvironment.setExternalStorageState(Environment.MEDIA_MOUNTED);
+        Shadows.shadowOf(RuntimeEnvironment.getApplication())
+                .grantPermissions(Manifest.permission.WRITE_EXTERNAL_STORAGE);
+        AppSettings.INSTANCE.setPublicStorage(context, true);
+        AppStorage storage = AppStorage.INSTANCE;
+
+        File sub = new File(volume, "AliceHub/games/LegacyTitle/Manual/img");
+        write(new File(volume, "AliceHub/games/LegacyTitle/System40.ini"), "GameName=LegacyTitle");
+        write(new File(sub, "01.jpg"), "jpg");
+
+        List<String> scanned = new ArrayList<>();
+        storage.setMediaScanInvoker$app_debug((ctx, paths) -> {
+            Collections.addAll(scanned, paths);
+            return Unit.INSTANCE;
+        });
+        try {
+            assertTrue(storage.backfillNoMediaIfNeeded(context));
+            assertTrue(new File(sub, AppStorage.NOMEDIA).isFile());
+            assertTrue(scanned.contains(new File(sub, AppStorage.NOMEDIA).getAbsolutePath()));
+            assertFalse(scanned.contains(sub.getAbsolutePath()));
+        } finally {
+            storage.resetMediaScanInvokerForTest$app_debug();
+        }
+    }
+
+    @Test
+    public void gameListStartupMarksPublicSubdirsAndPartialFoldersWhileKeepingLinkedAndNonGameClean() throws IOException {
+        Context context = RuntimeEnvironment.getApplication();
+        File volume = enableSharedStorage(context);
+        AppStorage storage = AppStorage.INSTANCE;
+
+        File publicGames = new File(volume, "AliceHub/games");
+        File publicGame = new File(publicGames, "Rance10");
+        File publicManualImg = new File(publicGame, "Manual/img");
+        File partialWrapper = new File(publicGames, "UnfinishedArchive/SubCG");
+        write(new File(publicGame, "AliceStart.ini"), "GameName=Rance10");
+        write(new File(publicManualImg, "page.png"), "png");
+        write(new File(partialWrapper, "cg.jpg"), "jpg");
+
+        // Linked user-owned folder outside AliceHub MUST remain untouched (including its subdirs).
+        File userTfDir = tmp.newFolder("user-tf-game");
+        File userTfSub = new File(userTfDir, "Manual/img");
+        write(new File(userTfDir, "System40.ini"), "GameName=UserTf");
+        write(new File(userTfDir, "UserTf.ain"), "ain");
+        write(new File(userTfSub, "page.jpg"), "jpg");
+        assertNull(LinkedGameStorage.linkDirectory(context, userTfDir).getError());
+
+        // App-external root non-game folder MUST remain untouched while detected game subdirs get marked.
+        File extRoot = context.getExternalFilesDir(null);
+        ShadowEnvironment.setExternalStorageState(extRoot, Environment.MEDIA_MOUNTED);
+        File extGameSub = new File(extRoot, "ExtRance/Movie");
+        write(new File(extRoot, "ExtRance/System40.ini"), "GameName=ExtRance");
+        write(new File(extGameSub, "op.mp4"), "mp4");
+        File extNonGame = new File(extRoot, "RandomFolder/Sub");
+        write(new File(extNonGame, "photo.jpg"), "jpg");
+
+        try (org.robolectric.android.controller.ActivityController<Activity> controller =
+                     Robolectric.buildActivity(Activity.class).setup()) {
+            GameList games = new GameList(controller.get());
+            games.close();
+        } finally {
+            LinkedGameStorage.clearAllForTest(context);
+        }
+
+        assertTrue(new File(publicGame, AppStorage.NOMEDIA).isFile());
+        assertTrue(new File(publicManualImg, AppStorage.NOMEDIA).isFile());
+        assertTrue(new File(partialWrapper, AppStorage.NOMEDIA).isFile());
+        assertTrue(new File(extGameSub, AppStorage.NOMEDIA).isFile());
+        assertFalse(new File(extNonGame, AppStorage.NOMEDIA).exists());
+        assertFalse(new File(extNonGame.getParentFile(), AppStorage.NOMEDIA).exists());
+        assertFalse(new File(userTfDir, AppStorage.NOMEDIA).exists());
+        assertFalse(new File(userTfSub, AppStorage.NOMEDIA).exists());
+    }
+
+    @Test
+    public void backfillSkipsRegisteredLinkedGamesAndLibrariesInsideInactiveSharedAliceHub() throws IOException {
+        Context context = RuntimeEnvironment.getApplication();
+        File volume = tmp.newFolder();
+        ShadowEnvironment.setExternalStorageDirectory(volume.toPath());
+        ShadowEnvironment.setExternalStorageState(Environment.MEDIA_MOUNTED);
+        setStorageAccess(context, AppOpsManager.MODE_ALLOWED);
+        AppSettings.INSTANCE.setPublicStorage(context, false);
+        AppStorage storage = AppStorage.INSTANCE;
+
+        File aliceHub = new File(volume, "AliceHub");
+        File sharedGames = new File(aliceHub, "games");
+        File linkedGame = new File(sharedGames, "LinkedGame");
+        File linkedGameSub = new File(linkedGame, "Manual/img");
+        File linkedGameWithMarker = new File(sharedGames, "LinkedGameExisting");
+        File linkedLib = new File(sharedGames, "LinkedLibrary");
+        File linkedLibGameA = new File(linkedLib, "GameA");
+        File linkedLibGameB = new File(linkedLib, "GameB");
+        File unlinkedOldGame = new File(sharedGames, "UnlinkedOldGame");
+        File unlinkedSub = new File(unlinkedOldGame, "CG");
+
+        write(new File(linkedGame, "System40.ini"), "GameName=LinkedGame");
+        write(new File(linkedGame, "LinkedGame.ain"), "ain");
+        write(new File(linkedGameSub, "page.jpg"), "jpg");
+
+        write(new File(linkedGameWithMarker, "System40.ini"), "GameName=LinkedExisting");
+        write(new File(linkedGameWithMarker, "LinkedExisting.ain"), "ain");
+        File existingLinkedMarker = new File(linkedGameWithMarker, AppStorage.NOMEDIA);
+        assertTrue(existingLinkedMarker.createNewFile());
+        long oldMarkerTime = ((System.currentTimeMillis() - 3_600_000L) / 1000L) * 1000L;
+        assertTrue(existingLinkedMarker.setLastModified(oldMarkerTime));
+
+        write(new File(linkedLibGameA, "System40.ini"), "GameName=GameA");
+        write(new File(linkedLibGameA, "GameA.ain"), "ain");
+        write(new File(linkedLibGameA, "Movie/op.mp4"), "mp4");
+        write(new File(linkedLibGameB, "System40.ini"), "GameName=GameB");
+        write(new File(linkedLibGameB, "GameB.ain"), "ain");
+
+        write(new File(unlinkedOldGame, "System40.ini"), "GameName=Unlinked");
+        write(new File(unlinkedSub, "cg.png"), "png");
+
+        List<String> scanned = new ArrayList<>();
+        storage.setMediaScanInvoker$app_debug((ctx, paths) -> {
+            Collections.addAll(scanned, paths);
+            return Unit.INSTANCE;
+        });
+        try {
+            // Private storage is active, so AliceHub/games is inactive and LinkedGameStorage accepts these links.
+            assertNull(LinkedGameStorage.linkDirectory(context, linkedGame).getError());
+            assertNull(LinkedGameStorage.linkDirectory(context, linkedGameWithMarker).getError());
+            LinkApplyResult libRes = LinkedGameStorage.linkDirectory(context, linkedLib);
+            assertNull(libRes.getError());
+            assertTrue(libRes.getLibraryAdded());
+
+            storage.ensureNoMediaForPublicStorage(context);
+            assertTrue(storage.backfillNoMediaIfNeeded(context));
+
+            // Unlinked legacy shared folders still get .nomedia recursively.
+            assertTrue(new File(aliceHub, AppStorage.NOMEDIA).isFile());
+            assertTrue(new File(sharedGames, AppStorage.NOMEDIA).isFile());
+            assertTrue(new File(unlinkedOldGame, AppStorage.NOMEDIA).isFile());
+            assertTrue(new File(unlinkedSub, AppStorage.NOMEDIA).isFile());
+
+            // Linked game and linked library subtrees MUST remain completely untouched.
+            assertFalse(new File(linkedGame, AppStorage.NOMEDIA).exists());
+            assertFalse(new File(linkedGameSub, AppStorage.NOMEDIA).exists());
+            assertFalse(new File(linkedLib, AppStorage.NOMEDIA).exists());
+            assertFalse(new File(linkedLibGameA, AppStorage.NOMEDIA).exists());
+            assertFalse(new File(linkedLibGameA, "Movie/" + AppStorage.NOMEDIA).exists());
+            assertFalse(new File(linkedLibGameB, AppStorage.NOMEDIA).exists());
+
+            // Pre-existing marker inside a linked folder must NOT be touched or rescanned.
+            assertEquals(oldMarkerTime, existingLinkedMarker.lastModified());
+            assertFalse(scanned.contains(storage.noMediaScanPath(linkedGameWithMarker)));
+            assertFalse(scanned.contains(storage.noMediaScanPath(linkedGame)));
+            assertFalse(scanned.contains(storage.noMediaScanPath(linkedLib)));
+        } finally {
+            storage.resetMediaScanInvokerForTest$app_debug();
+            LinkedGameStorage.clearAllForTest(context);
+        }
     }
 }

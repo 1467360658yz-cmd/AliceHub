@@ -802,6 +802,7 @@ object ArchiveExtractor {
         destDir.mkdirs()
         val destCanonical = destDir.canonicalFile
         val rootPrefix = destCanonical.path + File.separator
+        val markSubdirsWithNoMedia = File(destCanonical, AppStorage.NOMEDIA).isFile
 
         var lastProgressMs = 0L
         var currentRelPath = ""
@@ -817,7 +818,10 @@ object ArchiveExtractor {
         val statFsRefreshFiles = 64
 
         val freshlyCreatedDirs = HashSet<String>()
-        val destWasEmpty = destCanonical.list()?.isEmpty() == true
+        val destEntries = destCanonical.list()
+        val destWasEmpty = destEntries != null && destEntries.all { name ->
+            name == AppStorage.NOMEDIA && !Files.isSymbolicLink(File(destCanonical, name).toPath())
+        }
         if (destWasEmpty) {
             freshlyCreatedDirs.add(destCanonical.path)
         }
@@ -834,6 +838,9 @@ object ArchiveExtractor {
                 if (!dirFile.exists()) {
                     dirFile.mkdirs()
                     freshlyCreatedDirs.add(dirFile.path)
+                }
+                if (markSubdirsWithNoMedia) {
+                    AppStorage.ensureNoMediaAncestors(dirFile, destCanonical)
                 }
             }
             verifiedParentDirs[key] = dirFile

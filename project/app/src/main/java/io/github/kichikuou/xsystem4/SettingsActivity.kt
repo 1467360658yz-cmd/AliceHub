@@ -397,6 +397,11 @@ class SettingsActivity : ThemedActivity() {
         refreshStorageLabel()
         if (!LauncherActivity.showStorageMigration(this, retry = true, onComplete = ::refreshStorageLabel)) {
             ErrorReportKit.markExistingCrashesSeen(this)
+            val appCtx = applicationContext
+            scope.launch(Dispatchers.IO) {
+                AppStorage.ensureNoMediaForPublicStorage(appCtx)
+                AppStorage.backfillNoMediaIfNeeded(appCtx)
+            }
         }
     }
 

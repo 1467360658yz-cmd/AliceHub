@@ -900,9 +900,8 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
     ): List<Pair<File, Boolean>> {
         val result = ArrayList<Pair<File, Boolean>>()
         val publicRoot = AppStorage.publicRoot(appContext)
-        if (publicRoot != null && Environment.getExternalStorageState(publicRoot) != Environment.MEDIA_MOUNTED_READ_ONLY) {
-            AppStorage.ensureNoMediaForPublicStorage(appContext)
-        }
+        AppStorage.ensureNoMediaForPublicStorage(appContext)
+        AppStorage.backfillNoMediaIfNeeded(appContext)
         for (storagePath in AppStorage.gameRoots(appContext)) {
             val state = Environment.getExternalStorageState(storagePath)
             val writable = state != Environment.MEDIA_MOUNTED_READ_ONLY
@@ -944,13 +943,8 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
 
     private fun primaryStorageDir(): File = ensureStorageDirs()[0]
 
-    private fun isDetectedGameDirectoryFromChildren(dir: File, children: Array<out File>): Boolean {
-        val files = children.filter { it.isFile }
-        val fileNames = files.map { it.name }
-        if (GameCatalog.isSystem3xGameFiles(fileNames)) return true
-        val ini = resolveLaunchIniFile(dir, files)
-        return files.any { it.name == ini.name } || ini.exists()
-    }
+    private fun isDetectedGameDirectoryFromChildren(dir: File, children: Array<out File>): Boolean =
+        AppStorage.isDetectedGameDirectory(dir, children)
 
     private fun loadStartupCache() {
         val cacheFile = File(appContext.filesDir, STARTUP_CACHE_FILE)
@@ -1209,6 +1203,7 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
         val dir: File,
         val homedir: File,
         val isLinked: Boolean,
+        val isInPublicGames: Boolean = false,
         val prelistedChildren: Array<File>? = null
     )
 
@@ -1228,7 +1223,7 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                 if (root == shared && key in privateNames) continue
                 if (root != shared) privateNames.add(key)
                 seenCanonicalPaths.add(LinkedGameStorage.normalizePath(game))
-                result.add(ScannedGameDir(game, homedir, isLinked = false))
+                result.add(ScannedGameDir(game, homedir, isLinked = false, isInPublicGames = (root == shared)))
             }
         }
         val linkedHome = linkedHomeDir()
@@ -1307,7 +1302,7 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                 val children = entry.prelistedChildren ?: entry.dir.listFiles().orEmpty()
                 if (!entry.isLinked &&
                     children.none { it.name == AppStorage.NOMEDIA } &&
-                    isDetectedGameDirectoryFromChildren(entry.dir, children)
+                    (entry.isInPublicGames || isDetectedGameDirectoryFromChildren(entry.dir, children))
                 ) {
                     AppStorage.ensureNoMediaForGameDirectory(appContext, entry.dir)
                 }
@@ -1495,7 +1490,7 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                         listedByPath[path.absolutePath] = children
                         if (!entry.isLinked &&
                             children.none { it.name == AppStorage.NOMEDIA } &&
-                            isDetectedGameDirectoryFromChildren(path, children)
+                            (entry.isInPublicGames || isDetectedGameDirectoryFromChildren(path, children))
                         ) {
                             AppStorage.ensureNoMediaForGameDirectory(appContext, path)
                         }
@@ -1775,6 +1770,7 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                     } catch (_: Throwable) {
                     }
                     val myJob = kotlin.coroutines.coroutineContext[Job]
+                    AppStorage.ensureNoMediaForPublicStorage(appContext)
                     OnlineInstaller.installBaseGameFromCloud(
                         context = context,
                         storagePath = storagePath,
@@ -1801,7 +1797,12 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                         }
                     ).also { installedDir ->
                         AppStorage.ensureNoMediaForPublicStorage(appContext)
-                        AppStorage.ensureNoMediaForGameDirectory(appContext, installedDir)
+                        AppStorage.ensureNoMediaForGameDirectory(
+                            appContext,
+                            installedDir,
+                            recursive = true,
+                            rescanExisting = true
+                        )
                     }
                 }
                 val homedir = File(storagePath, ".xsystem4")
@@ -1926,13 +1927,17 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                     } catch (_: Throwable) {
                     }
                     val myJob = kotlin.coroutines.coroutineContext[Job]
+                    AppStorage.ensureNoMediaForPublicStorage(appContext)
                     val plan = Rance10InstanceManager.planCopy(sourceItem.path, cleanVanilla)
                     var lastReportMs = 0L
                     Rance10InstanceManager.executeCopy(
                         plan = plan,
                         parentDir = parentDir,
                         targetDirName = finalName,
-                        onStagingDirCreated = { stagingRef.set(it) },
+                        onStagingDirCreated = {
+                            stagingRef.set(it)
+                            AppStorage.ensureNoMediaForStagingDirectory(appContext, it)
+                        },
                         checkCancelled = {
                             if (abortHandle.isAborted || myJob?.isActive == false) {
                                 throw CancellationException()
@@ -1969,7 +1974,12 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                         onFinalDirCommitted = { committedDirRef.set(it) }
                     ).also { clonedDir ->
                         AppStorage.ensureNoMediaForPublicStorage(appContext)
-                        AppStorage.ensureNoMediaForGameDirectory(appContext, clonedDir)
+                        AppStorage.ensureNoMediaForGameDirectory(
+                            appContext,
+                            clonedDir,
+                            recursive = true,
+                            rescanExisting = true
+                        )
                     }
                 }
                 committedDirRef.set(null)
@@ -2038,6 +2048,7 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                         prevBarrier?.join()
                     } catch (_: Throwable) {
                     }
+                    AppStorage.ensureNoMediaForPublicStorage(appContext)
                     val imported = NativeGameImport.copyTree(
                         context = context,
                         tree = uri,
@@ -2077,7 +2088,12 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                     }
                     maybeRecordPreinstalledModMeta(imported, uri)
                     AppStorage.ensureNoMediaForPublicStorage(appContext)
-                    AppStorage.ensureNoMediaForGameDirectory(appContext, imported)
+                    AppStorage.ensureNoMediaForGameDirectory(
+                        appContext,
+                        imported,
+                        recursive = true,
+                        rescanExisting = true
+                    )
                     imported
                 }
                 val created = Item.fromDirectory(path, File(storage, ".xsystem4"), context)
@@ -2121,6 +2137,7 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                     } catch (_: Throwable) {
                     }
                     val myJob = kotlin.coroutines.coroutineContext[Job]
+                    AppStorage.ensureNoMediaForPublicStorage(appContext)
                     val extracted = doInstallArchive(
                         uri = uri,
                         storagePath = storagePath,
@@ -2141,7 +2158,12 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                     }
                     maybeRecordPreinstalledModMeta(extracted, uri)
                     AppStorage.ensureNoMediaForPublicStorage(appContext)
-                    AppStorage.ensureNoMediaForGameDirectory(appContext, extracted)
+                    AppStorage.ensureNoMediaForGameDirectory(
+                        appContext,
+                        extracted,
+                        recursive = true,
+                        rescanExisting = true
+                    )
                     extracted
                 }
                 val homedir = File(storagePath, ".xsystem4")
@@ -2367,7 +2389,11 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
         val tempDir = File(storagePath, ".install_temp_$sessionGen")
         tempDir.deleteRecursively()
         try {
+            tempDir.mkdirs()
+            AppStorage.ensureNoMediaForStagingDirectory(appContext, tempDir)
             var currentStageDir = File(tempDir, "stage0")
+            currentStageDir.mkdirs()
+            AppStorage.ensureNoMediaForStagingDirectory(appContext, currentStageDir)
             ArchiveExtractor.extractUriToDirectory(
                 context = context,
                 uri = uri,
@@ -2424,6 +2450,8 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
 
                 if (chosenDisc != null) {
                     val nextDir = File(tempDir, "stage$stage")
+                    nextDir.mkdirs()
+                    AppStorage.ensureNoMediaForStagingDirectory(appContext, nextDir)
                     ArchiveExtractor.extractFileToDirectory(
                         archiveFile = chosenDisc,
                         destDir = nextDir,
@@ -2482,6 +2510,8 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                 }
                 if (chosenFdi != null) {
                     val nextDir = File(tempDir, "stage$stage")
+                    nextDir.mkdirs()
+                    AppStorage.ensureNoMediaForStagingDirectory(appContext, nextDir)
                     ArchiveExtractor.extractFileToDirectory(
                         archiveFile = chosenFdi,
                         destDir = nextDir,
@@ -2511,6 +2541,8 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                             checkCancelled()
                             val sibOut = File(tempDir, "stage${stage}_fdi_sib$sibIdx")
                             try {
+                                sibOut.mkdirs()
+                                AppStorage.ensureNoMediaForStagingDirectory(appContext, sibOut)
                                 ArchiveExtractor.extractFileToDirectory(
                                     archiveFile = sib,
                                     destDir = sibOut,
@@ -2556,6 +2588,8 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                     .toList()
                 val chosenArchive = archives.firstOrNull() ?: break
                 val nextDir = File(tempDir, "stage$stage")
+                nextDir.mkdirs()
+                AppStorage.ensureNoMediaForStagingDirectory(appContext, nextDir)
                 ArchiveExtractor.extractFileToDirectory(
                     archiveFile = chosenArchive,
                     destDir = nextDir,
@@ -3112,6 +3146,9 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                             group = inferredGroup
                         )
                     )
+                    if (!targetItem.isLinked) {
+                        AppStorage.ensureNoMediaForGameDirectory(appContext, targetItem.path)
+                    }
                 }
                 refreshTargetItemInList(targetItem)
                 setInstallSucceeded(sessionGen)
@@ -3169,6 +3206,8 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                         }
                     }
                     tempDir.deleteRecursively()
+                    tempDir.mkdirs()
+                    AppStorage.ensureNoMediaForStagingDirectory(appContext, tempDir)
                     ArchiveExtractor.extractUriToDirectory(
                         context = context,
                         uri = uri,
@@ -3228,6 +3267,9 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                             group = inferredGroup
                         )
                     )
+                    if (!targetItem.isLinked) {
+                        AppStorage.ensureNoMediaForGameDirectory(appContext, targetItem.path)
+                    }
                 }
                 refreshTargetItemInList(targetItem)
                 setInstallSucceeded(sessionGen)
@@ -3396,6 +3438,9 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                                         group = resolvedGroup
                                     )
                                 )
+                                if (!targetItem.isLinked) {
+                                    AppStorage.ensureNoMediaForGameDirectory(appContext, targetItem.path)
+                                }
                             }
                         )
                         completedCount++
@@ -3545,8 +3590,18 @@ private fun pruneEmptyParentDirs(startDir: File?, stopDir: File) {
         ) {
             break
         }
-        val children = cur.listFiles()
-        if (children == null || children.isNotEmpty() || !cur.delete()) {
+        val children = cur.listFiles() ?: break
+        if (children.size == 1 &&
+            children[0].name == AppStorage.NOMEDIA &&
+            java.nio.file.Files.isRegularFile(children[0].toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        ) {
+            if (!children[0].delete() && children[0].exists()) {
+                break
+            }
+        } else if (children.isNotEmpty()) {
+            break
+        }
+        if (!cur.delete()) {
             break
         }
         cur = cur.parentFile
@@ -3694,6 +3749,7 @@ private fun copyFileBuffered(src: File, dst: File, buf: ByteArray, checkCancelle
     }
 }
 
+@JvmOverloads
 internal fun applyModStagingToGameDirInternal(
     stagingDir: File,
     targetDir: File,

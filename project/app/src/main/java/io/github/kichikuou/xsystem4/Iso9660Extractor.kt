@@ -557,6 +557,8 @@ object Iso9660Extractor {
             throw IOException("Cannot create output directory: ${outDir.path}")
         }
         val outCanonical = outDir.canonicalFile
+        val markSubdirsWithNoMedia = File(outCanonical, AppStorage.NOMEDIA).isFile
+        val markedSubdirs = if (markSubdirsWithNoMedia) hashSetOf(outCanonical) else null
 
         val tasks = mutableListOf<FileExtractTask>()
         val dirQueue = ArrayDeque<Triple<String, Long, Long>>()
@@ -578,6 +580,9 @@ object Iso9660Extractor {
                 if (e.isDir) {
                     if (!dest.exists() && !dest.mkdirs()) {
                         throw IOException("Cannot create directory: $rel")
+                    }
+                    if (markedSubdirs != null && markedSubdirs.add(dest)) {
+                        AppStorage.ensureNoMediaAncestors(dest, outCanonical)
                     }
                     if (e.extents.isNotEmpty()) {
                         val (clba, csize) = e.extents[0]
@@ -617,6 +622,9 @@ object Iso9660Extractor {
             task.target.parentFile?.let { p ->
                 if (!p.exists() && !p.mkdirs()) {
                     throw IOException("Cannot create parent directory for ${task.relPath}")
+                }
+                if (markedSubdirs != null && markedSubdirs.add(p)) {
+                    AppStorage.ensureNoMediaAncestors(p, outCanonical)
                 }
             }
             onEntryAccepted?.invoke(task.target, task.relPath)

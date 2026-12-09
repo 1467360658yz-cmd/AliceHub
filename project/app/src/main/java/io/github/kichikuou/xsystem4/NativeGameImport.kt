@@ -916,6 +916,7 @@ object NativeGameImport {
         if (workDir.parentFile != storageCanonical || !workDir.mkdir()) {
             throw IOException("Cannot create FDI import scratch directory")
         }
+        AppStorage.ensureNoMediaForStagingDirectory(context, workDir)
         try {
             val stagedFdis = mutableListOf<Pair<String, File>>()
             for ((idx, pair) in fdiDocs.withIndex()) {
@@ -955,6 +956,7 @@ object NativeGameImport {
                 currentCoroutineContext().ensureActive()
                 val (chosenDirKey, chosenFile) = candPair
                 val extractDir = File(workDir, "extracted_$candIdx").apply { mkdirs() }
+                AppStorage.ensureNoMediaForStagingDirectory(context, extractDir)
                 Pc98FloppyExtractor.extractFileToDirectory(
                     fdiFile = chosenFile,
                     outDir = extractDir,
@@ -974,6 +976,7 @@ object NativeGameImport {
                     if (dirKey != chosenDirKey || sib.canonicalPath == chosenFile.canonicalPath) continue
                     if (Pc98FloppyExtractor.containsGameRoot(sib, null, null, checkCancel)) continue
                     val sibDir = File(workDir, "sib_${candIdx}_$idx").apply { mkdirs() }
+                    AppStorage.ensureNoMediaForStagingDirectory(context, sibDir)
                     try {
                         Pc98FloppyExtractor.extractFileToDirectory(
                             fdiFile = sib,
@@ -1209,6 +1212,7 @@ object NativeGameImport {
         val staging = File(storageCanonical, ".import-${UUID.randomUUID()}").canonicalFile
         if (staging.parentFile != storageCanonical || !staging.mkdir())
             throw IOException("Cannot create import directory")
+        AppStorage.ensureNoMediaForStagingDirectory(context, staging)
         var copied = 0L
         var lastUpdate = 0L
         try {
@@ -1234,6 +1238,7 @@ object NativeGameImport {
                     if (document.folder) {
                         val subDir = resolveCaseInsensitiveSubdir(destination, name)
                         if (!subDir.isDirectory && !subDir.mkdir()) throw IOException("Cannot create directory: $name")
+                        AppStorage.ensureNoMediaForStagingDirectory(context, subDir)
                         copy(children(context, tree, document.uri), subDir, relPath)
                         continue
                     }
@@ -1277,6 +1282,7 @@ object NativeGameImport {
                 } else if (isGalzooImport) {
                     val subDest = resolveCaseInsensitiveSubdir(staging, targetSubdir)
                     if (!subDest.isDirectory && !subDest.mkdirs()) throw IOException("Cannot create directory: $targetSubdir")
+                    AppStorage.ensureNoMediaForStagingDirectory(context, subDest)
                     copy(docs, subDest, targetSubdir)
                 }
             }
@@ -1315,6 +1321,7 @@ object NativeGameImport {
         val staging = File(storage, ".mod-import-${UUID.randomUUID()}").canonicalFile
         if (staging.parentFile != storage.canonicalFile || !staging.mkdir())
             throw IOException("Cannot create MOD staging directory")
+        AppStorage.ensureNoMediaForStagingDirectory(context, staging)
         var copied = 0L
         var lastUpdate = 0L
         try {
@@ -1328,6 +1335,7 @@ object NativeGameImport {
                     if (document.folder) {
                         val subDir = resolveCaseInsensitiveSubdir(destination, name)
                         if (!subDir.isDirectory && !subDir.mkdir()) throw IOException("Cannot create directory: $name")
+                        AppStorage.ensureNoMediaForStagingDirectory(context, subDir)
                         copy(children(context, tree, document.uri), subDir)
                         continue
                     }

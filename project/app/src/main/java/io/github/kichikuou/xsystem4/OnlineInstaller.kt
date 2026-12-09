@@ -1616,6 +1616,7 @@ object OnlineInstaller {
         if (abortHandle?.isAborted == true) throw CancellationException()
         checkCancelled()
         prepareBaseStagingDir(stagingDir, computeBaseStagingIdentity(canonicalBaseUrl, manifest))
+        AppStorage.ensureNoMediaForStagingDirectory(context, stagingDir)
         onStagingDirReady?.invoke(stagingDir)
         val stagingPrefix = stagingDir.path + File.separator
         val verifiedDoneEntries = HashSet<String>()
@@ -1718,11 +1719,16 @@ object OnlineInstaller {
                         onProgress(OnlineProgressUpdate(msg, extractPermille))
                     }
                 )
+                AppStorage.ensureNoMediaForStagingDirectory(context, stagingDir, recursive = true)
                 markerFileForExtractEntry(stagingDir, item.entry).writeText(item.entry.sha256)
                 item.partFile.delete()
                 item.partMetaFile.delete()
             } else {
-                item.finalFile.parentFile?.mkdirs()
+                val parent = item.finalFile.parentFile
+                parent?.mkdirs()
+                if (parent != null && File(stagingDir, AppStorage.NOMEDIA).isFile) {
+                    AppStorage.ensureNoMediaAncestors(parent, stagingDir)
+                }
                 if (item.finalFile.exists() && !item.finalFile.delete()) {
                     throw IOException("Cannot overwrite target file: ${item.finalFile}")
                 }
@@ -1739,7 +1745,11 @@ object OnlineInstaller {
                 val perFileConns = if (pending.size == 1) effectiveConcurrency else 1
                 for (item in pending) {
                     checkCancelled()
-                    item.finalFile.parentFile?.mkdirs()
+                    val parent = item.finalFile.parentFile
+                    parent?.mkdirs()
+                    if (parent != null && File(stagingDir, AppStorage.NOMEDIA).isFile) {
+                        AppStorage.ensureNoMediaAncestors(parent, stagingDir)
+                    }
                     downloadFileWithResume(
                         url = item.fileUrl,
                         destPartFile = item.partFile,
@@ -1905,7 +1915,11 @@ object OnlineInstaller {
                         pool.execute {
                             try {
                                 workerCheckCancelled()
-                                item.finalFile.parentFile?.mkdirs()
+                                val parent = item.finalFile.parentFile
+                                parent?.mkdirs()
+                                if (parent != null && File(stagingDir, AppStorage.NOMEDIA).isFile) {
+                                    AppStorage.ensureNoMediaAncestors(parent, stagingDir)
+                                }
                                 synchronized(progressLock) { activeNames.add(item.cleanPath) }
                                 reportAggregateProgress(0L, force = true)
                                 val prevFileDone = AtomicLong(entryDone.get(item.index))
@@ -2094,7 +2108,8 @@ object OnlineInstaller {
                 relLower == ".mod_installed_files.txt" ||
                 relLower == ".mod_installed_files.txt.tmp" ||
                 relLower == Item.NON_VANILLA_BASELINE_MARKER.lowercase(Locale.ROOT) ||
-                relLower == "${Item.NON_VANILLA_BASELINE_MARKER}.tmp".lowercase(Locale.ROOT)
+                relLower == "${Item.NON_VANILLA_BASELINE_MARKER}.tmp".lowercase(Locale.ROOT) ||
+                lowerName == AppStorage.NOMEDIA
             ) {
                 return true
             }
@@ -2675,6 +2690,8 @@ object OnlineInstaller {
         var extractedOk = false
         try {
             tempExtractDir.deleteRecursively()
+            tempExtractDir.mkdirs()
+            AppStorage.ensureNoMediaForStagingDirectory(context, tempExtractDir)
             ArchiveExtractor.extractFileToDirectory(
                 archiveFile = partFile,
                 destDir = tempExtractDir,

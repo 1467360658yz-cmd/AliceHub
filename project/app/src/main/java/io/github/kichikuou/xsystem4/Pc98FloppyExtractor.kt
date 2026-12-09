@@ -389,6 +389,8 @@ object Pc98FloppyExtractor {
         val volumes = openVolumes(ch)
         if (volumes.isEmpty()) throw IOException("Not a valid PC-98 FDI/HDM/HDI disk image")
         val maxTotalExtract = volumes.sumOf { it.fddSize }.coerceAtMost(MAX_DISK_DATA_BYTES) * 2L
+        val markSubdirsWithNoMedia = File(outCanonical, AppStorage.NOMEDIA).isFile
+        val markedSubdirs = if (markSubdirsWithNoMedia) hashSetOf(outCanonical) else null
 
         data class ExtractTask(val vol: FloppyVolume, val relPath: String, val target: File, val entry: FatEntry)
 
@@ -412,6 +414,9 @@ object Pc98FloppyExtractor {
                     val target = Iso9660Extractor.resolveSafeExtractTarget(outCanonical, rel, e.isDir)
                     if (e.isDir) {
                         target.mkdirs()
+                        if (markedSubdirs != null && markedSubdirs.add(target)) {
+                            AppStorage.ensureNoMediaAncestors(target, outCanonical)
+                        }
                         if (e.startCluster >= 2) {
                             if (!visitedDirClusters.add(e.startCluster)) {
                                 throw IOException("Cyclic directory cluster in PC-98 disk image: ${e.startCluster}")
@@ -452,7 +457,11 @@ object Pc98FloppyExtractor {
         var extractedCount = 0
         for (task in tasks) {
             checkCancelled?.invoke()
-            task.target.parentFile?.mkdirs()
+            val parent = task.target.parentFile
+            parent?.mkdirs()
+            if (markedSubdirs != null && parent != null && markedSubdirs.add(parent)) {
+                AppStorage.ensureNoMediaAncestors(parent, outCanonical)
+            }
             val data = if (task.entry.size == 0L) {
                 ByteArray(0)
             } else {

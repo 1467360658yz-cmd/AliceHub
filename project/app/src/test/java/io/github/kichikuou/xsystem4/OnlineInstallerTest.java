@@ -634,6 +634,7 @@ public class OnlineInstallerTest {
             "Rance10MODCG.afa\nNSPicDSR/portrait.png\nSubMix/mod_only.dat\n".getBytes(StandardCharsets.UTF_8));
         write(new File(first, "Rance10MODCG.afa"), "mod-cg".getBytes(StandardCharsets.UTF_8));
         write(new File(first, "NSPicDSR/portrait.png"), "mod-pic".getBytes(StandardCharsets.UTF_8));
+        write(new File(first, "NSPicDSR/" + AppStorage.NOMEDIA), new byte[0]);
         write(new File(first, "SubMix/mod_only.dat"), "mod-sub".getBytes(StandardCharsets.UTF_8));
         write(new File(first, "AsraTest.ini"), "mod-generated-asra".getBytes(StandardCharsets.UTF_8));
         // User files and standalone uncensored overlay that must survive reinstall.
@@ -688,5 +689,42 @@ public class OnlineInstallerTest {
         File third = installFromCdn(storage);
         assertArrayEquals("user-asra".getBytes(StandardCharsets.UTF_8),
             Files.readAllBytes(new File(third, "AsraTest.ini").toPath()));
+    }
+
+    @Test
+    public void onlineInstallPreMarksStagingAndNestedSubdirsWithNoMedia() throws Exception {
+        File storage = tmp.newFolder("storage").getCanonicalFile();
+        byte[] ini = "[Game]\n".getBytes(StandardCharsets.UTF_8);
+        byte[] ain = "ain".getBytes(StandardCharsets.UTF_8);
+        byte[] img = "png".getBytes(StandardCharsets.UTF_8);
+        Map<String, byte[]> files = new HashMap<>();
+        files.put("System40.ini", ini);
+        files.put("TestGame.ain", ain);
+        files.put("Manual/img/page01.png", img);
+        JSONObject manifest = manifestJson(
+            fileEntry("System40.ini", ini),
+            fileEntry("TestGame.ain", ain),
+            fileEntry("Manual/img/page01.png", img));
+        serveCdn(manifest, files);
+        registerSpace(storage, new File(storage, ".online_base_staging_TestGame"));
+
+        boolean[] stagingMarkedWhenReady = {false};
+        File installed = OnlineInstaller.INSTANCE.installBaseGameFromCloud(
+            RuntimeEnvironment.getApplication(),
+            storage,
+            url("/cdn"),
+            null,
+            stagingDir -> {
+                stagingMarkedWhenReady[0] = new File(stagingDir, AppStorage.NOMEDIA).isFile();
+                return Unit.INSTANCE;
+            },
+            () -> Unit.INSTANCE,
+            update -> Unit.INSTANCE
+        );
+
+        assertTrue("Staging dir should already have .nomedia when onStagingDirReady fires", stagingMarkedWhenReady[0]);
+        assertTrue(new File(installed, AppStorage.NOMEDIA).isFile());
+        assertTrue(new File(installed, "Manual/" + AppStorage.NOMEDIA).isFile());
+        assertTrue(new File(installed, "Manual/img/" + AppStorage.NOMEDIA).isFile());
     }
 }

@@ -623,4 +623,49 @@ public class FukeiPc98FloppyTest {
         assertTrue(Pc98FloppyExtractor.INSTANCE.containsGameRoot(logicalOnlyFile, null, GameCatalog.ID_NINGYO));
         assertFalse(Pc98FloppyExtractor.INSTANCE.containsGameRoot(logicalOnlyFile, null, GameCatalog.ID_BUNKASAI));
     }
+
+    @Test
+    public void pc98FloppyExtractionMarksSubdirsWithNoMediaBeforeWritingFilesWhenStagingRootIsMarked()
+            throws Exception {
+        byte[] adisk = make256BytesWithCrc32(0xc4d4f100L);
+        byte[] acg = "PC98_CG_BYTES".getBytes(StandardCharsets.US_ASCII);
+        File fdi = tmp.newFile("fukei_nomedia.fdi");
+        Files.write(fdi.toPath(), buildSyntheticFukeiFdi(adisk, acg));
+
+        File markedOut = tmp.newFolder("fdi-marked");
+        assertTrue(new File(markedOut, AppStorage.NOMEDIA).createNewFile());
+        boolean[] sawSubdirNoMediaBeforeAnyFileWritten = {false};
+        int extracted = Pc98FloppyExtractor.INSTANCE.extractFileToDirectory(
+                fdi,
+                markedOut,
+                rel -> false,
+                false,
+                () -> {
+                    File subNoMedia = new File(markedOut, "FUKEI/" + AppStorage.NOMEDIA);
+                    File targetAdisk = new File(markedOut, "FUKEI/ADISK.DAT");
+                    File targetAcg = new File(markedOut, "FUKEI/ACG.DAT");
+                    if (subNoMedia.isFile() && !targetAdisk.exists() && !targetAcg.exists()) {
+                        sawSubdirNoMediaBeforeAnyFileWritten[0] = true;
+                    }
+                    return kotlin.Unit.INSTANCE;
+                },
+                (outFile, relPath) -> {
+                    assertTrue("Subdirectory .nomedia must exist during PC-98 extraction",
+                            new File(outFile.getParentFile(), AppStorage.NOMEDIA).isFile());
+                    return kotlin.Unit.INSTANCE;
+                },
+                null
+        );
+        assertEquals(2, extracted);
+        assertTrue("Expected FUKEI/.nomedia to exist before payload files are written",
+                sawSubdirNoMediaBeforeAnyFileWritten[0]);
+        assertTrue(new File(markedOut, "FUKEI/" + AppStorage.NOMEDIA).isFile());
+        assertArrayEquals(acg, Files.readAllBytes(new File(markedOut, "FUKEI/ACG.DAT").toPath()));
+
+        // Without staging root .nomedia, subdirectories remain unmarked.
+        File unmarkedOut = tmp.newFolder("fdi-unmarked");
+        assertEquals(2, Pc98FloppyExtractor.INSTANCE.extractFileToDirectory(
+                fdi, unmarkedOut, rel -> false, false, null, null, null));
+        assertFalse(new File(unmarkedOut, "FUKEI/" + AppStorage.NOMEDIA).exists());
+    }
 }

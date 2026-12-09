@@ -81,4 +81,87 @@ public class Iso9660ExtractorTest {
             assertEquals(0, extract(iso, null));
         }
     }
+
+    private File nestedFileIso(byte[] payload) throws IOException {
+        byte[] bytes = new byte[25 * 2048];
+        ByteBuffer buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        // Primary Volume Descriptor at sector 16 -> root dir at sector 20
+        bytes[16 * 2048] = 1;
+        System.arraycopy("CD001".getBytes(StandardCharsets.US_ASCII), 0, bytes, 16 * 2048 + 1, 5);
+        buffer.putInt(16 * 2048 + 158, 20);
+        buffer.putInt(16 * 2048 + 166, 2048);
+
+        // Sector 20 (root): directory "MANUAL" at sector 21
+        int off = 20 * 2048;
+        byte[] name = "MANUAL".getBytes(StandardCharsets.US_ASCII);
+        bytes[off] = (byte) (34 + name.length);
+        buffer.putInt(off + 2, 21);
+        buffer.putInt(off + 10, 2048);
+        bytes[off + 25] = 2; // directory
+        bytes[off + 32] = (byte) name.length;
+        System.arraycopy(name, 0, bytes, off + 33, name.length);
+
+        // Sector 21 (MANUAL): directory "IMG" at sector 22
+        off = 21 * 2048;
+        name = "IMG".getBytes(StandardCharsets.US_ASCII);
+        bytes[off] = (byte) (34 + name.length);
+        buffer.putInt(off + 2, 22);
+        buffer.putInt(off + 10, 2048);
+        bytes[off + 25] = 2; // directory
+        bytes[off + 32] = (byte) name.length;
+        System.arraycopy(name, 0, bytes, off + 33, name.length);
+
+        // Sector 22 (MANUAL/IMG): file "PAGE.JPG;1" at sector 23
+        off = 22 * 2048;
+        name = "PAGE.JPG;1".getBytes(StandardCharsets.US_ASCII);
+        bytes[off] = (byte) (34 + name.length);
+        buffer.putInt(off + 2, 23);
+        buffer.putInt(off + 10, payload.length);
+        bytes[off + 25] = 0; // regular file
+        bytes[off + 32] = (byte) name.length;
+        System.arraycopy(name, 0, bytes, off + 33, name.length);
+
+        System.arraycopy(payload, 0, bytes, 23 * 2048, payload.length);
+        File file = temp.newFile("nested.iso");
+        Files.write(file.toPath(), bytes);
+        return file;
+    }
+
+    @Test public void extractionMarksNestedSubdirsWithNoMediaBeforeWritingFilesWhenStagingRootIsMarked()
+            throws IOException {
+        byte[] payload = "FAKE_JPG_DATA".getBytes(StandardCharsets.US_ASCII);
+        File iso = nestedFileIso(payload);
+
+        // When staging root has .nomedia, nested subdirectories get .nomedia BEFORE payload files are written.
+        File markedOut = temp.newFolder("iso-marked");
+        assertTrue(new File(markedOut, AppStorage.NOMEDIA).createNewFile());
+        boolean[] sawNoMediaBeforeFileWrite = {false};
+        int count = Iso9660Extractor.INSTANCE.extractFileToDirectory(
+                iso,
+                markedOut,
+                path -> false,
+                false,
+                null,
+                (outFile, relPath) -> {
+                    assertFalse("Payload file should not exist before write begins", outFile.exists());
+                    assertTrue("Parent MANUAL/.nomedia must exist before write",
+                            new File(markedOut, "MANUAL/" + AppStorage.NOMEDIA).isFile());
+                    assertTrue("Parent MANUAL/IMG/.nomedia must exist before write",
+                            new File(markedOut, "MANUAL/IMG/" + AppStorage.NOMEDIA).isFile());
+                    sawNoMediaBeforeFileWrite[0] = true;
+                    return Unit.INSTANCE;
+                },
+                null
+        );
+        assertEquals(1, count);
+        assertTrue(sawNoMediaBeforeFileWrite[0]);
+        assertArrayEquals(payload, Files.readAllBytes(new File(markedOut, "MANUAL/IMG/PAGE.JPG").toPath()));
+
+        // Without staging root .nomedia, no .nomedia markers are added.
+        File unmarkedOut = temp.newFolder("iso-unmarked");
+        assertEquals(1, Iso9660Extractor.INSTANCE.extractFileToDirectory(
+                iso, unmarkedOut, path -> false, false, null, null, null));
+        assertFalse(new File(unmarkedOut, "MANUAL/" + AppStorage.NOMEDIA).exists());
+        assertFalse(new File(unmarkedOut, "MANUAL/IMG/" + AppStorage.NOMEDIA).exists());
+    }
 }

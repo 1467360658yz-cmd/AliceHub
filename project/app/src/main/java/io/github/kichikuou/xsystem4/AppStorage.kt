@@ -31,7 +31,13 @@ object AppStorage {
     private const val GAMES = "games"
     private const val SAVES = "saves"
     private const val SAVE_BACKUPS = "save_backups"
+    private const val XSYSTEM4_HOME = ".xsystem4"
     private const val PATH_PREFS = "public_storage_paths"
+    private const val NOMEDIA_PREFS = "alicehub_nomedia"
+    private const val NOMEDIA_BACKFILL_VERSION = 2
+    private const val NOMEDIA_BACKFILL_ROOTS_KEY = "backfill_v${NOMEDIA_BACKFILL_VERSION}_roots"
+    private const val MAX_NOMEDIA_WALK_DEPTH = 32
+    private const val MEDIA_SCAN_BATCH_SIZE = 64
     private const val MIGRATION_ROOT_KEY = "attempted_root"
     private const val MIGRATION_LAYOUT_KEY = "attempted_layout"
     private const val MIGRATION_INCOMPLETE_KEY = "migration_incomplete"
@@ -41,6 +47,30 @@ object AppStorage {
     private const val MIGRATION_STAGING_KEY = "active_staging"
     private const val MIGRATION_STAGING_PREFIX = ".alicehub-migration-"
     private val publicDirectories = listOf(GAMES, SAVES, SAVE_BACKUPS)
+    private val noMediaBackfillLock = Any()
+
+    private enum class NoMediaMarkerStatus {
+        CREATED,
+        EXISTING_TOUCHED,
+        EXISTING_UNCHANGED,
+        FAILED
+    }
+
+    private data class NoMediaWalkResult(
+        val anyCreated: Boolean,
+        val hadFailures: Boolean
+    )
+
+    @Volatile
+    internal var mediaScanInvoker: (Context, Array<String>) -> Unit = { ctx, paths ->
+        MediaScannerConnection.scanFile(ctx.applicationContext ?: ctx, paths, null, null)
+    }
+
+    internal fun resetMediaScanInvokerForTest() {
+        mediaScanInvoker = { ctx, paths ->
+            MediaScannerConnection.scanFile(ctx.applicationContext ?: ctx, paths, null, null)
+        }
+    }
 
     fun hasPermission(context: Context): Boolean =
         if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager(Environment.getExternalStorageDirectory())
@@ -138,6 +168,214 @@ object AppStorage {
     fun noMediaScanPath(directory: File, sdkInt: Int = Build.VERSION.SDK_INT): String =
         if (sdkInt >= Build.VERSION_CODES.Q) directory.absolutePath else File(directory, NOMEDIA).absolutePath
 
+    private fun triggerMediaScan(context: Context, directories: Collection<File>) {
+        if (directories.isEmpty()) return
+        val appCtx = context.applicationContext ?: context
+        val scanPaths = LinkedHashSet<String>(directories.size)
+        for (dir in directories) {
+            scanPaths.add(noMediaScanPath(dir))
+        }
+        if (scanPaths.isEmpty()) return
+        val pathList = ArrayList(scanPaths)
+        var offset = 0
+        while (offset < pathList.size) {
+            val end = minOf(offset + MEDIA_SCAN_BATCH_SIZE, pathList.size)
+            val batch = pathList.subList(offset, end).toTypedArray()
+            try {
+                mediaScanInvoker(appCtx, batch)
+            } catch (_: Throwable) {
+            }
+            offset = end
+        }
+    }
+
+    private fun isRealDirectory(file: File): Boolean {
+        val path = file.toPath()
+        return !Files.isSymbolicLink(path) && Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
+    }
+
+    private fun isNoMediaRegularFile(file: File): Boolean =
+        file.name == NOMEDIA && Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)
+
+    private fun ensureNoMediaMarkerOnly(directory: File, touchExisting: Boolean): NoMediaMarkerStatus {
+        if (!isRealDirectory(directory)) return NoMediaMarkerStatus.FAILED
+        val nomedia = File(directory, NOMEDIA)
+        val nomediaPath = nomedia.toPath()
+        if (Files.exists(nomediaPath, LinkOption.NOFOLLOW_LINKS)) {
+            if (touchExisting && Files.isRegularFile(nomediaPath, LinkOption.NOFOLLOW_LINKS)) {
+                runCatching { nomedia.setLastModified(System.currentTimeMillis()) }
+                return NoMediaMarkerStatus.EXISTING_TOUCHED
+            }
+            return NoMediaMarkerStatus.EXISTING_UNCHANGED
+        }
+        return try {
+            Files.createFile(nomediaPath)
+            NoMediaMarkerStatus.CREATED
+        } catch (_: FileAlreadyExistsException) {
+            NoMediaMarkerStatus.EXISTING_UNCHANGED
+        } catch (e: IOException) {
+            Log.w("AppStorage", "Could not create $nomedia", e)
+            NoMediaMarkerStatus.FAILED
+        } catch (e: SecurityException) {
+            Log.w("AppStorage", "Could not create $nomedia", e)
+            NoMediaMarkerStatus.FAILED
+        }
+    }
+
+    private fun activeManagedRootCanonicalPaths(context: Context): List<String> {
+        val roots = ArrayList<String>(4)
+        publicGamesRoot(context)?.let { root ->
+            runCatching { root.canonicalPath }.getOrNull()?.let { roots.add(it) }
+        }
+        for (legacy in mountedLegacyGameRoots(context)) {
+            runCatching { legacy.canonicalPath }.getOrNull()?.let { roots.add(it) }
+        }
+        runCatching { File(context.filesDir, GAMES).canonicalPath }.getOrNull()?.let { roots.add(it) }
+        return roots
+    }
+
+    private fun collectNoMediaExclusions(context: Context): Pair<List<String>, Set<String>> {
+        val excludedPrefixes = ArrayList<String>(8)
+        val exactExcluded = HashSet<String>(4)
+        runCatching { context.filesDir.canonicalPath }.getOrNull()?.let { excludedPrefixes.add(it) }
+        runCatching { Environment.getExternalStorageDirectory().canonicalPath }.getOrNull()?.let { exactExcluded.add(it) }
+        // Derive Pictures path from getExternalFilesDirs(null) instead of calling
+        // getExternalFilesDirs(DIRECTORY_PICTURES), which creates an empty Pictures/ folder on disk.
+        context.getExternalFilesDirs(null)?.filterNotNull()?.forEach { root ->
+            runCatching { root.canonicalPath }.getOrNull()?.let { exactExcluded.add(it) }
+            runCatching { File(root, Environment.DIRECTORY_PICTURES).canonicalPath }
+                .getOrNull()?.let { excludedPrefixes.add(it) }
+        }
+        // Preserve LinkedGameStorage's safety invariant: never write/touch .nomedia inside
+        // user-owned linked game or linked library subtrees (including links pointing into an
+        // inactive shared AliceHub/ directory when prefersPublicStorage is false).
+        val activeManagedRoots = activeManagedRootCanonicalPaths(context)
+        fun isInsideActiveManaged(path: String): Boolean = activeManagedRoots.any { root ->
+            path == root || path.startsWith(root + File.separator)
+        }
+        for (entry in LinkedGameStorage.getEntries(context)) {
+            val entryFile = File(entry.path)
+            val canonical = runCatching { entryFile.canonicalPath }.getOrNull()
+                ?: LinkedGameStorage.normalizePathString(entry.path)
+            if (canonical.isNotEmpty() && !isInsideActiveManaged(canonical)) {
+                excludedPrefixes.add(canonical)
+            }
+            if (entry.type == LinkedEntryType.LIBRARY && entryFile.isDirectory) {
+                entryFile.listFiles()?.forEach { child ->
+                    if (!child.name.startsWith(".") && child.isDirectory) {
+                        val childCanonical = runCatching { child.canonicalPath }.getOrNull()
+                        if (!childCanonical.isNullOrEmpty() && !isInsideActiveManaged(childCanonical)) {
+                            excludedPrefixes.add(childCanonical)
+                        }
+                    }
+                }
+            }
+        }
+        return excludedPrefixes to exactExcluded
+    }
+
+    private fun isNoMediaPathExcluded(
+        canonicalPath: String,
+        excludedPrefixes: List<String>,
+        exactExcluded: Set<String>
+    ): Boolean {
+        if (canonicalPath in exactExcluded) return true
+        return excludedPrefixes.any { root ->
+            canonicalPath == root || canonicalPath.startsWith(root + File.separator)
+        }
+    }
+
+    private fun isTransientSkipDirForNoMediaWalk(name: String): Boolean =
+        name == NOMEDIA ||
+            name.startsWith(MIGRATION_STAGING_PREFIX) ||
+            name.startsWith(".migrated-") ||
+            name.startsWith(".trash_") ||
+            name.startsWith(".restore_staging_") ||
+            name.startsWith(".restore_old_") ||
+            name.startsWith(".reinstall_backup_") ||
+            name == ".online_mod_cache" ||
+            name == UncensoredPatchManager.CACHE_DIR_NAME
+
+    private fun existingWritableSharedRoot(context: Context): File? {
+        if (!hasPermission(context) || Environment.getExternalStorageState() != Environment.MEDIA_MOUNTED) {
+            return null
+        }
+        val shared = sharedStorageDirectory()
+        if (!isRealDirectory(shared)) return null
+        val state = runCatching { Environment.getExternalStorageState(shared) }.getOrNull()
+        if (state == Environment.MEDIA_MOUNTED_READ_ONLY || !shared.canWrite()) return null
+        return shared
+    }
+
+    private fun ensureNoMediaTreeInternal(
+        rootDir: File,
+        excludedPrefixes: List<String>,
+        exactExcluded: Set<String>,
+        touchExisting: Boolean,
+        rescanExisting: Boolean,
+        dirsToScan: MutableCollection<File>?
+    ): NoMediaWalkResult {
+        if (!isRealDirectory(rootDir)) return NoMediaWalkResult(anyCreated = false, hadFailures = true)
+        val rootCanonical = runCatching { rootDir.canonicalPath }.getOrNull()
+            ?: return NoMediaWalkResult(anyCreated = false, hadFailures = true)
+        if (isNoMediaPathExcluded(rootCanonical, excludedPrefixes, exactExcluded)) {
+            return NoMediaWalkResult(anyCreated = false, hadFailures = false)
+        }
+        val rootPrefix = rootCanonical + File.separator
+        val visited = HashSet<String>()
+        val queue = ArrayDeque<Pair<File, Int>>()
+        queue.add(rootDir to 0)
+        var anyCreated = false
+        var hadFailures = false
+        while (queue.isNotEmpty()) {
+            val (dir, depth) = queue.removeFirst()
+            if (!isRealDirectory(dir)) continue
+            val canonical = runCatching { dir.canonicalPath }.getOrNull() ?: continue
+            if (canonical != rootCanonical && !canonical.startsWith(rootPrefix)) continue
+            if (isNoMediaPathExcluded(canonical, excludedPrefixes, exactExcluded)) continue
+            if (!visited.add(canonical)) continue
+            when (ensureNoMediaMarkerOnly(dir, touchExisting)) {
+                NoMediaMarkerStatus.CREATED -> {
+                    anyCreated = true
+                    dirsToScan?.add(dir)
+                }
+                NoMediaMarkerStatus.EXISTING_TOUCHED -> {
+                    dirsToScan?.add(dir)
+                }
+                NoMediaMarkerStatus.EXISTING_UNCHANGED -> {
+                    if (rescanExisting && isNoMediaRegularFile(File(dir, NOMEDIA))) {
+                        dirsToScan?.add(dir)
+                    }
+                }
+                NoMediaMarkerStatus.FAILED -> {
+                    hadFailures = true
+                }
+            }
+            if (depth >= MAX_NOMEDIA_WALK_DEPTH) continue
+            val children = dir.listFiles()
+            if (children == null) {
+                hadFailures = true
+                continue
+            }
+            for (child in children) {
+                if (isTransientSkipDirForNoMediaWalk(child.name)) continue
+                if (!isRealDirectory(child)) continue
+                queue.add(child to (depth + 1))
+            }
+        }
+        return NoMediaWalkResult(anyCreated = anyCreated, hadFailures = hadFailures)
+    }
+
+    internal fun isDetectedGameDirectory(dir: File, prelistedChildren: Array<out File>? = null): Boolean {
+        if (!isRealDirectory(dir)) return false
+        val children = prelistedChildren ?: dir.listFiles() ?: return false
+        val files = children.filter { it.isFile }
+        val fileNames = files.map { it.name }
+        if (GameCatalog.isSystem3xGameFiles(fileNames)) return true
+        val ini = resolveLaunchIniFile(dir, files)
+        return files.any { it.name == ini.name } || ini.exists()
+    }
+
     /**
      * Ensures a `.nomedia` marker exists inside [directory] so Android MediaStore / Gallery
      * skips indexing game resources under this directory. Returns `true` if a new `.nomedia`
@@ -145,73 +383,260 @@ object AppStorage {
      */
     @JvmOverloads
     fun ensureNoMedia(directory: File, context: Context? = null): Boolean {
-        if (!directory.isDirectory) return false
-        val nomedia = File(directory, NOMEDIA)
-        if (exists(nomedia)) return false
-        val created = try {
-            Files.createFile(nomedia.toPath())
-            true
-        } catch (_: FileAlreadyExistsException) {
-            false
-        } catch (e: IOException) {
-            Log.w("AppStorage", "Could not create $nomedia", e)
-            false
-        } catch (e: SecurityException) {
-            Log.w("AppStorage", "Could not create $nomedia", e)
-            false
-        }
+        val created = ensureNoMediaMarkerOnly(directory, touchExisting = false) == NoMediaMarkerStatus.CREATED
         if (created && context != null) {
-            try {
-                MediaScannerConnection.scanFile(
-                    context.applicationContext ?: context,
-                    arrayOf(noMediaScanPath(directory)),
-                    null,
-                    null
-                )
-            } catch (_: Throwable) {
-            }
+            triggerMediaScan(context, listOf(directory))
         }
         return created
     }
 
     /**
-     * Ensures `.nomedia` markers exist in the active shared public root (`AliceHub/`) and its
-     * `games/` directory when public storage is enabled, granted, and mounted writable.
+     * Ensures `.nomedia` markers exist in [dir] and every newly created ancestor directory
+     * strictly below [stopAtExclusive] (non-scanning, symlink-safe). Used during in-progress
+     * copy/extraction into pre-marked staging trees so MediaStore's FileObserver never indexes
+     * newly written subdirectories.
      */
-    fun ensureNoMediaForPublicStorage(context: Context) {
-        val shared = publicRoot(context) ?: return
-        if (shared.isDirectory && shared.canWrite()) {
-            ensureNoMedia(shared, context)
-        }
-        val games = File(shared, GAMES)
-        if (games.isDirectory && games.canWrite()) {
-            ensureNoMedia(games, context)
+    internal fun ensureNoMediaAncestors(dir: File, stopAtExclusive: File) {
+        val stopCanonical = runCatching { stopAtExclusive.canonicalPath }.getOrNull() ?: return
+        val stopPrefix = stopCanonical + File.separator
+        var cur: File? = dir
+        var depth = 0
+        while (cur != null && depth <= MAX_NOMEDIA_WALK_DEPTH) {
+            val current = cur
+            if (!isRealDirectory(current)) break
+            val curCanonical = runCatching { current.canonicalPath }.getOrNull() ?: break
+            if (curCanonical == stopCanonical || !curCanonical.startsWith(stopPrefix)) break
+            ensureNoMediaMarkerOnly(current, touchExisting = false)
+            cur = current.parentFile
+            depth++
         }
     }
 
     /**
-     * Ensures a `.nomedia` marker exists inside an installed game directory on external/shared
-     * storage. Skips internal app-private storage under [Context.getFilesDir] (not scanned by
-     * MediaStore), app-external `Pictures` screenshot directories, and read-only volumes.
+     * Ensures `.nomedia` markers exist on a temporary staging directory before writing or
+     * extracting game assets so MediaStore's inotify FileObserver ignores files as they are
+     * written. Respects internal storage, Pictures/, external root, symlink, and read-only
+     * exclusions, and intentionally skips MediaStore scanning until finalization.
      */
-    fun ensureNoMediaForGameDirectory(context: Context, gameDir: File): Boolean {
-        if (!gameDir.isDirectory) return false
-        if (exists(File(gameDir, NOMEDIA))) return false
-        val gamePath = runCatching { gameDir.canonicalPath }.getOrNull() ?: return false
-        val excludedRoots = ArrayList<String>(4)
-        runCatching { context.filesDir.canonicalPath }.getOrNull()?.let { excludedRoots.add(it) }
-        // Derive Pictures path from getExternalFilesDirs(null) instead of calling
-        // getExternalFilesDirs(DIRECTORY_PICTURES), which creates an empty Pictures/ folder on disk.
-        context.getExternalFilesDirs(null)?.filterNotNull()?.forEach { root ->
-            runCatching { File(root, Environment.DIRECTORY_PICTURES).canonicalPath }
-                .getOrNull()?.let { excludedRoots.add(it) }
+    @JvmOverloads
+    internal fun ensureNoMediaForStagingDirectory(
+        context: Context,
+        stagingDir: File,
+        recursive: Boolean = false
+    ): Boolean {
+        if (!isRealDirectory(stagingDir)) return false
+        val state = runCatching { Environment.getExternalStorageState(stagingDir) }.getOrNull()
+        if (state == Environment.MEDIA_MOUNTED_READ_ONLY) return false
+        val (excludedPrefixes, exactExcluded) = collectNoMediaExclusions(context)
+        if (recursive) {
+            return ensureNoMediaTreeInternal(
+                rootDir = stagingDir,
+                excludedPrefixes = excludedPrefixes,
+                exactExcluded = exactExcluded,
+                touchExisting = false,
+                rescanExisting = false,
+                dirsToScan = null
+            ).anyCreated
         }
-        if (excludedRoots.any { root -> gamePath == root || gamePath.startsWith(root + File.separator) }) {
-            return false
+        val canonical = runCatching { stagingDir.canonicalPath }.getOrNull() ?: return false
+        if (isNoMediaPathExcluded(canonical, excludedPrefixes, exactExcluded)) return false
+        return ensureNoMediaMarkerOnly(stagingDir, touchExisting = false) == NoMediaMarkerStatus.CREATED
+    }
+
+    /**
+     * Ensures `.nomedia` markers exist in shared public storage (`AliceHub/`) and its top-level
+     * managed subdirectories (`games/`, `saves/`, `save_backups/`, `.xsystem4/`, `games/.xsystem4/`)
+     * whenever storage permission is granted and `AliceHub/` exists on mounted writable storage
+     * (even if [AppSettings.prefersPublicStorage] is currently false, so older shared directories
+     * remain hidden without ever creating an absent `AliceHub/` folder).
+     */
+    fun ensureNoMediaForPublicStorage(context: Context) {
+        val shared = existingWritableSharedRoot(context) ?: return
+        val (excludedPrefixes, exactExcluded) = collectNoMediaExclusions(context)
+        val targets = listOf(
+            shared,
+            File(shared, GAMES),
+            File(shared, SAVES),
+            File(shared, SAVE_BACKUPS),
+            File(shared, XSYSTEM4_HOME),
+            File(File(shared, GAMES), XSYSTEM4_HOME)
+        )
+        val createdDirs = ArrayList<File>(targets.size)
+        for (dir in targets) {
+            if (!isRealDirectory(dir) || !dir.canWrite()) continue
+            val canonical = runCatching { dir.canonicalPath }.getOrNull() ?: continue
+            if (isNoMediaPathExcluded(canonical, excludedPrefixes, exactExcluded)) continue
+            if (ensureNoMediaMarkerOnly(dir, touchExisting = false) == NoMediaMarkerStatus.CREATED) {
+                createdDirs.add(dir)
+            }
         }
+        if (createdDirs.isNotEmpty()) {
+            triggerMediaScan(context, createdDirs)
+        }
+    }
+
+    /**
+     * Ensures `.nomedia` markers exist inside an installed game directory (and by default all of
+     * its nested subdirectories) on external/shared storage. Skips internal app-private storage
+     * under [Context.getFilesDir] (not scanned by MediaStore), app-external root directories,
+     * `Pictures` screenshot directories, symlinks, and read-only volumes.
+     *
+     * Returns `true` if at least one new `.nomedia` marker was created.
+     */
+    @JvmOverloads
+    fun ensureNoMediaForGameDirectory(
+        context: Context,
+        gameDir: File,
+        recursive: Boolean = true,
+        rescanExisting: Boolean = false
+    ): Boolean {
+        if (!isRealDirectory(gameDir)) return false
         val state = runCatching { Environment.getExternalStorageState(gameDir) }.getOrNull()
         if (state == Environment.MEDIA_MOUNTED_READ_ONLY) return false
-        return ensureNoMedia(gameDir, context)
+        val (excludedPrefixes, exactExcluded) = collectNoMediaExclusions(context)
+        val dirsToScan = LinkedHashSet<File>()
+        val anyCreated = if (recursive) {
+            ensureNoMediaTreeInternal(
+                rootDir = gameDir,
+                excludedPrefixes = excludedPrefixes,
+                exactExcluded = exactExcluded,
+                touchExisting = false,
+                rescanExisting = rescanExisting,
+                dirsToScan = dirsToScan
+            ).anyCreated
+        } else {
+            val gamePath = runCatching { gameDir.canonicalPath }.getOrNull() ?: return false
+            if (isNoMediaPathExcluded(gamePath, excludedPrefixes, exactExcluded)) return false
+            when (ensureNoMediaMarkerOnly(gameDir, touchExisting = false)) {
+                NoMediaMarkerStatus.CREATED -> {
+                    dirsToScan.add(gameDir)
+                    true
+                }
+                NoMediaMarkerStatus.EXISTING_UNCHANGED -> {
+                    if (rescanExisting && isNoMediaRegularFile(File(gameDir, NOMEDIA))) {
+                        dirsToScan.add(gameDir)
+                    }
+                    false
+                }
+                else -> false
+            }
+        }
+        if (dirsToScan.isNotEmpty()) {
+            triggerMediaScan(context, dirsToScan)
+        }
+        return anyCreated
+    }
+
+    /**
+     * Runs a versioned one-time `.nomedia` backfill for each currently accessible managed storage
+     * root that has not yet been backfilled at [NOMEDIA_BACKFILL_VERSION]:
+     * - Existing shared public `AliceHub/` (when storage permission is granted and `AliceHub/`
+     *   exists writable on disk, regardless of [AppSettings.prefersPublicStorage]), walking ALL
+     *   nested directories (`games/`, `saves/`, `save_backups/`, `.xsystem4/`, and all subdirs).
+     * - Mounted writable app-external roots (`getExternalFilesDirs(null)`), walking every detected
+     *   game directory (and all nested subdirectories) plus `.xsystem4/`, while strictly skipping
+     *   the root itself, `Pictures/`, arbitrary non-game directories, and symlinks.
+     *
+     * Existing regular `.nomedia` files are touched (`setLastModified`) and all marked directories
+     * are submitted in batches to [MediaScannerConnection.scanFile] so Android MediaStore and OEM
+     * Galleries evict previously indexed media buckets without deleting any user files.
+     *
+     * Per-root completion is persisted so subsequent runs are O(1) no-ops, while newly accessible
+     * roots (e.g., granting storage permission later or creating `AliceHub/`) are automatically
+     * backfilled on the next check. Returns `true` if backfill executed for at least one root.
+     */
+    private fun isRootBackfilled(context: Context, root: File): Boolean {
+        val canonical = runCatching { root.canonicalPath }.getOrNull() ?: return false
+        val appCtx = context.applicationContext ?: context
+        val prefs = appCtx.getSharedPreferences(NOMEDIA_PREFS, Context.MODE_PRIVATE)
+        return canonical in prefs.getStringSet(NOMEDIA_BACKFILL_ROOTS_KEY, emptySet()).orEmpty()
+    }
+
+    @JvmOverloads
+    fun backfillNoMediaIfNeeded(context: Context, force: Boolean = false): Boolean = synchronized(noMediaBackfillLock) {
+        val appCtx = context.applicationContext ?: context
+        val prefs = appCtx.getSharedPreferences(NOMEDIA_PREFS, Context.MODE_PRIVATE)
+        val completedRoots = prefs.getStringSet(NOMEDIA_BACKFILL_ROOTS_KEY, emptySet()).orEmpty()
+
+        val sharedRoot = existingWritableSharedRoot(appCtx)
+        val sharedCanonical = sharedRoot?.let { runCatching { it.canonicalPath }.getOrNull() }
+        val needShared = sharedRoot != null && sharedCanonical != null && (force || sharedCanonical !in completedRoots)
+
+        val pendingLegacyRoots = ArrayList<Pair<File, String>>()
+        for (extRoot in mountedLegacyGameRoots(appCtx)) {
+            if (!isRealDirectory(extRoot)) continue
+            val state = runCatching { Environment.getExternalStorageState(extRoot) }.getOrNull()
+            if (state != Environment.MEDIA_MOUNTED || !extRoot.canWrite()) continue
+            val extCanonical = runCatching { extRoot.canonicalPath }.getOrNull() ?: continue
+            if (force || extCanonical !in completedRoots) {
+                pendingLegacyRoots.add(extRoot to extCanonical)
+            }
+        }
+
+        if (!needShared && pendingLegacyRoots.isEmpty()) {
+            return@synchronized false
+        }
+
+        val (excludedPrefixes, exactExcluded) = collectNoMediaExclusions(appCtx)
+        val dirsToScan = LinkedHashSet<File>()
+        val newlyCompleted = LinkedHashSet<String>()
+
+        if (needShared && sharedRoot != null && sharedCanonical != null) {
+            if (sharedRoot.listFiles() != null) {
+                val walk = ensureNoMediaTreeInternal(
+                    rootDir = sharedRoot,
+                    excludedPrefixes = excludedPrefixes,
+                    exactExcluded = exactExcluded,
+                    touchExisting = true,
+                    rescanExisting = true,
+                    dirsToScan = dirsToScan
+                )
+                if (!walk.hadFailures) {
+                    newlyCompleted.add(sharedCanonical)
+                }
+            }
+        }
+
+        for ((extRoot, extCanonical) in pendingLegacyRoots) {
+            val children = extRoot.listFiles() ?: continue
+            var rootHadFailures = false
+            for (child in children) {
+                if (!isRealDirectory(child) || isTransientSkipDirForNoMediaWalk(child.name)) continue
+                val childCanonical = runCatching { child.canonicalPath }.getOrNull() ?: continue
+                if (isNoMediaPathExcluded(childCanonical, excludedPrefixes, exactExcluded)) continue
+                val isManaged = child.name == XSYSTEM4_HOME ||
+                    (!child.name.startsWith(".") && isDetectedGameDirectory(child))
+                if (!isManaged) continue
+                val walk = ensureNoMediaTreeInternal(
+                    rootDir = child,
+                    excludedPrefixes = excludedPrefixes,
+                    exactExcluded = exactExcluded,
+                    touchExisting = true,
+                    rescanExisting = true,
+                    dirsToScan = dirsToScan
+                )
+                if (walk.hadFailures) {
+                    rootHadFailures = true
+                }
+            }
+            if (!rootHadFailures) {
+                newlyCompleted.add(extCanonical)
+            }
+        }
+
+        if (dirsToScan.isNotEmpty()) {
+            triggerMediaScan(appCtx, dirsToScan)
+        }
+
+        if (newlyCompleted.isNotEmpty()) {
+            val updated = HashSet<String>(completedRoots.size + newlyCompleted.size)
+            updated.addAll(completedRoots)
+            updated.addAll(newlyCompleted)
+            prefs.edit().putStringSet(NOMEDIA_BACKFILL_ROOTS_KEY, updated).commit()
+            true
+        } else {
+            false
+        }
     }
 
     fun gameDirectoryKey(name: String): String = name.lowercase(Locale.ROOT)
@@ -378,6 +803,15 @@ object AppStorage {
     private fun isEmptyDirectory(file: File): Boolean =
         Files.isDirectory(file.toPath(), LinkOption.NOFOLLOW_LINKS) && file.list()?.isEmpty() == true
 
+    private fun isNoMediaOnlyDirectory(file: File): Boolean {
+        if (!isRealDirectory(file)) return false
+        val children = file.listFiles() ?: return false
+        return children.size == 1 && isNoMediaRegularFile(children[0])
+    }
+
+    private fun isEmptyOrNoMediaOnlyDirectory(file: File): Boolean =
+        isEmptyDirectory(file) || isNoMediaOnlyDirectory(file)
+
     private fun retainedKey(source: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         fun add(value: String) {
@@ -445,12 +879,17 @@ object AppStorage {
         val previousRetained = if (!retry && paths.getString(MIGRATION_ROOT_KEY, null) == shared.absolutePath &&
             paths.getString(MIGRATION_ATTEMPTED_STAGING_KEY, null) == paths.getString(MIGRATION_STAGING_KEY, null)
         ) paths.getStringSet(MIGRATION_RETAINED_KEY, emptySet()).orEmpty() else emptySet()
+        val preMarkedDirs = LinkedHashSet<File>()
         var complete = (games.isDirectory || games.mkdirs()) && games.canWrite()
-        if (shared.isDirectory && shared.canWrite()) {
-            ensureNoMedia(shared, context)
+        if (shared.isDirectory && shared.canWrite() &&
+            ensureNoMediaMarkerOnly(shared, touchExisting = false) == NoMediaMarkerStatus.CREATED
+        ) {
+            preMarkedDirs.add(shared)
         }
-        if (games.isDirectory && games.canWrite()) {
-            ensureNoMedia(games, context)
+        if (games.isDirectory && games.canWrite() &&
+            ensureNoMediaMarkerOnly(games, touchExisting = false) == NoMediaMarkerStatus.CREATED
+        ) {
+            preMarkedDirs.add(games)
         }
         val retained = mutableSetOf<String>()
         fun recordAttempt(): Boolean {
@@ -481,6 +920,11 @@ object AppStorage {
             val canSkip = previousRetained.isNotEmpty() && previousLayout[target.name] == directoryLayout(target)
             val targetReady = (target.isDirectory || target.mkdirs()) && target.canWrite()
             if (!targetReady) complete = false
+            if (targetReady &&
+                ensureNoMediaMarkerOnly(target, touchExisting = false) == NoMediaMarkerStatus.CREATED
+            ) {
+                preMarkedDirs.add(target)
+            }
             val entries = migrationEntries(source)
             if (entries == null) {
                 complete = false
@@ -528,6 +972,22 @@ object AppStorage {
             }
             report(1.0)
         }
+        val sharedBackfilledBefore = isRootBackfilled(context, shared)
+        backfillNoMediaIfNeeded(context)
+        if (sharedBackfilledBefore) {
+            val (excludedPrefixes, exactExcluded) = collectNoMediaExclusions(context)
+            ensureNoMediaTreeInternal(
+                rootDir = shared,
+                excludedPrefixes = excludedPrefixes,
+                exactExcluded = exactExcluded,
+                touchExisting = false,
+                rescanExisting = false,
+                dirsToScan = preMarkedDirs
+            )
+            if (preMarkedDirs.isNotEmpty()) {
+                triggerMediaScan(context, preMarkedDirs)
+            }
+        }
         return recordAttempt()
     }
 
@@ -551,7 +1011,7 @@ object AppStorage {
                 report((processed / total * 0.99).coerceAtMost(0.99))
             }
         }
-        val replaceEmptyDirectory = source.isDirectory && isEmptyDirectory(destination)
+        val replaceEmptyDirectory = source.isDirectory && isEmptyOrNoMediaOnlyDirectory(destination)
         val alreadyCopied = !replaceEmptyDirectory && exists(destination)
         if (alreadyCopied && !sameContents(source, destination, byteProgress(1))) return false
         if (!alreadyCopied) {
@@ -573,6 +1033,9 @@ object AppStorage {
                 copyEntry(source, copied, countBytes)
                 if (!sameContents(source, copied, countBytes)) return false
                 if (replaceEmptyDirectory) {
+                    if (isNoMediaOnlyDirectory(destination)) {
+                        Files.deleteIfExists(File(destination, NOMEDIA).toPath())
+                    }
                     Files.move(copied.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE)
                 } else {
                     Files.move(copied.toPath(), destination.toPath())
@@ -656,8 +1119,8 @@ object AppStorage {
     private fun sameContents(first: File, second: File, onBytes: (Int) -> Unit): Boolean {
         if (Files.isSymbolicLink(first.toPath()) || Files.isSymbolicLink(second.toPath())) return false
         if (first.isDirectory && second.isDirectory) {
-            val children = first.listFiles() ?: return false
-            val others = second.list()?.toSet() ?: return false
+            val children = first.listFiles()?.filterNot { isNoMediaRegularFile(it) } ?: return false
+            val others = second.listFiles()?.filterNot { isNoMediaRegularFile(it) }?.mapTo(HashSet()) { it.name } ?: return false
             return children.size == others.size && children.all {
                 it.name in others && sameContents(it, File(second, it.name), onBytes)
             }

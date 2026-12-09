@@ -123,6 +123,7 @@ object Rance10InstanceManager {
         val lower = name.lowercase(Locale.ROOT)
         return lower == "crash.log" ||
             lower == "crash_history.log" ||
+            lower == AppStorage.NOMEDIA ||
             name.endsWith(".vanilla.bak.tmp") ||
             (name.startsWith(".mod_apply_") && name.endsWith(".tmp")) ||
             (name.startsWith(".restore_") && name.endsWith(".tmp")) ||
@@ -387,6 +388,8 @@ object Rance10InstanceManager {
                 activeStagingPaths.add(liveStagingKey)
             }
             onStagingDirCreated?.invoke(stagingDir)
+            val markSubdirsWithNoMedia = File(stagingDir, AppStorage.NOMEDIA).isFile
+            val markedSubdirs = if (markSubdirsWithNoMedia) hashSetOf(stagingDir) else null
 
             var doneBytes = 0L
             val buf = ByteArray(COPY_BUFFER_BYTES)
@@ -394,7 +397,11 @@ object Rance10InstanceManager {
             for (entry in plan.entries) {
                 checkCancelled()
                 val dst = File(stagingDir, entry.targetRelPath)
-                dst.parentFile?.mkdirs()
+                val dstParent = dst.parentFile
+                dstParent?.mkdirs()
+                if (markedSubdirs != null && dstParent != null && markedSubdirs.add(dstParent)) {
+                    AppStorage.ensureNoMediaAncestors(dstParent, stagingDir)
+                }
                 var written = 0L
                 FileInputStream(entry.sourceFile).use { input ->
                     FileOutputStream(dst, false).use { output ->
