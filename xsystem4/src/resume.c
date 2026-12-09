@@ -1470,7 +1470,7 @@ static bool load_rsave_frame(int slot, struct rsave_heap_frame *f, int32_t versi
 	return nr_vars > f->nr_slots;
 }
 
-static void load_rsave_string(int slot, struct rsave_heap_string *s, int32_t version, bool src_is_gbk)
+static void load_rsave_string(int slot, struct rsave_heap_string *s, int32_t version, bool src_is_gbk, bool src_is_utf8)
 {
 	if (s->ref <= 0 || s->len < 0)
 		invalid_save_data("Invalid string metadata in VM image");
@@ -1478,7 +1478,11 @@ static void load_rsave_string(int slot, struct rsave_heap_string *s, int32_t ver
 	heap[slot].ref = s->ref;
 	heap[slot].seq = version == 14 ? slot + 1 : s->seq;
 	heap[slot].type = VM_STRING;
-	heap[slot].s = save_decode_vm_string(s->text, s->len > 0 ? (size_t)(s->len - 1) : 0, src_is_gbk);
+	size_t text_len = s->len > 0 ? (size_t)(s->len - 1) : 0;
+	if (src_is_utf8 && text_len > 0 && save_is_strict_utf8(s->text, text_len))
+		heap[slot].s = save_decode_utf8_vm_string(s->text, text_len);
+	else
+		heap[slot].s = save_decode_vm_string(s->text, text_len, src_is_gbk);
 }
 
 static void load_rsave_array(int slot, struct rsave_heap_array *a, int32_t version)
@@ -1670,10 +1674,13 @@ static void load_rsave_delegate(int slot, struct rsave_heap_delegate *d, struct 
 	heap_set_page(slot, page);
 }
 
-static bool rsave_detect_is_gbk(const struct rsave *save, const char *expected_key)
+static bool rsave_detect_encoding(const struct rsave *save, const char *expected_key, bool *src_is_utf8_out)
 {
+	if (src_is_utf8_out)
+		*src_is_utf8_out = false;
 	int native_votes = 0;
 	int opp_votes = 0;
+	int utf8_votes = 0;
 	if (expected_key && save && save->key) {
 		bool ascii = true;
 		for (const unsigned char *p = (const unsigned char *)save->key; *p; p++) {
@@ -1685,13 +1692,19 @@ static bool rsave_detect_is_gbk(const struct rsave *save, const char *expected_k
 		if (!ascii) {
 			if (!strcmp(expected_key, save->key))
 				native_votes += 40;
-			else if (save_names_equal(expected_key, save->key))
-				opp_votes += 40;
+			else if (save_names_equal(expected_key, save->key)) {
+				if (save_is_strict_utf8(save->key, strlen(save->key)))
+					utf8_votes += 40;
+				else
+					opp_votes += 40;
+			}
 		}
 	}
 
 	int checked_syms = 0;
 	int checked_strs = 0;
+	int utf8_str_ok = 0;
+	int utf8_str_fail = 0;
 	int bias = 0;
 	for (int slot = 0; save && slot < save->nr_heap_objs; slot++) {
 		enum rsave_heap_tag *tag = save->heap[slot];
@@ -1711,8 +1724,12 @@ static bool rsave_detect_is_gbk(const struct rsave *save, const char *expected_k
 					checked_syms++;
 					if (ain_get_struct(ain, (char *)name) >= 0)
 						native_votes += 5;
-					else if (resolve_struct_symbol((struct rsave_symbol *)&s->struct_type) >= 0)
-						opp_votes += 5;
+					else if (resolve_struct_symbol((struct rsave_symbol *)&s->struct_type) >= 0) {
+						if (save_is_strict_utf8(name, strlen(name)))
+							utf8_votes += 5;
+						else
+							opp_votes += 5;
+					}
 				}
 			}
 		} else if (*tag == RSAVE_LOCALS && checked_syms < 64) {
@@ -1727,13 +1744,28 @@ static bool rsave_detect_is_gbk(const struct rsave *save, const char *expected_k
 					checked_syms++;
 					if (ain_get_function(ain, (char *)name) >= 0)
 						native_votes += 5;
-					else if (resolve_rsave_function_ex(name, f->func.id, 0, false, f->nr_slots, false) >= 0)
-						opp_votes += 5;
+					else if (resolve_rsave_function_ex(name, f->func.id, 0, false, f->nr_slots, false) >= 0) {
+						if (save_is_strict_utf8(name, strlen(name)))
+							utf8_votes += 5;
+						else
+							opp_votes += 5;
+					}
 				}
 			}
 		} else if (*tag == RSAVE_STRING && checked_strs < 64) {
 			const struct rsave_heap_string *s = save->heap[slot];
 			if (s->len > 1) {
+				size_t slen = (size_t)(s->len - 1);
+				bool has_non_ascii = false;
+				for (size_t i = 0; i < slen; i++) {
+					if ((unsigned char)s->text[i] >= 0x80) { has_non_ascii = true; break; }
+				}
+				if (has_non_ascii) {
+					if (save_text_looks_like_utf8_cjk(s->text, slen))
+						utf8_str_ok++;
+					else
+						utf8_str_fail++;
+				}
 				int b = save_text_gbk_bias(s->text);
 				if (b) {
 					bias += b;
@@ -1744,6 +1776,17 @@ static bool rsave_detect_is_gbk(const struct rsave *save, const char *expected_k
 	}
 	for (int i = 0; save && i < save->nr_comments && checked_strs < 64; i++) {
 		if (save->comments[i] && save->comments[i][0]) {
+			size_t clen = strlen(save->comments[i]);
+			bool has_non_ascii = false;
+			for (size_t j = 0; j < clen; j++) {
+				if ((unsigned char)save->comments[i][j] >= 0x80) { has_non_ascii = true; break; }
+			}
+			if (has_non_ascii) {
+				if (save_text_looks_like_utf8_cjk(save->comments[i], clen))
+					utf8_str_ok++;
+				else
+					utf8_str_fail++;
+			}
 			int b = save_text_gbk_bias(save->comments[i]);
 			if (b) {
 				bias += b;
@@ -1752,6 +1795,16 @@ static bool rsave_detect_is_gbk(const struct rsave *save, const char *expected_k
 		}
 	}
 
+	if (utf8_votes > native_votes && utf8_votes >= opp_votes) {
+		if (src_is_utf8_out)
+			*src_is_utf8_out = true;
+		return sys4_text_is_gbk;
+	}
+	if (native_votes == 0 && opp_votes == 0 && utf8_str_ok > 0 && utf8_str_fail == 0) {
+		if (src_is_utf8_out)
+			*src_is_utf8_out = true;
+		return sys4_text_is_gbk;
+	}
 	if (opp_votes > native_votes)
 		return !sys4_text_is_gbk;
 	if (native_votes > opp_votes)
@@ -1768,7 +1821,8 @@ static void load_rsave_heap(struct rsave *save, const char *expected_key)
 	delete_heap();
 	bool need_pad_init = false;
 	bool id_aligned = rsave_check_id_alignment(save);
-	bool src_is_gbk = rsave_detect_is_gbk(save, expected_key);
+	bool src_is_utf8 = false;
+	bool src_is_gbk = rsave_detect_encoding(save, expected_key, &src_is_utf8);
 
 	for (int slot = 0; slot < save->nr_heap_objs; slot++) {
 		enum rsave_heap_tag *tag = save->heap[slot];
@@ -1777,7 +1831,7 @@ static void load_rsave_heap(struct rsave *save, const char *expected_key)
 		switch (*tag) {
 		case RSAVE_GLOBALS:
 		case RSAVE_LOCALS:   need_pad_init |= load_rsave_frame(slot, save->heap[slot], save->version, id_aligned);  break;
-		case RSAVE_STRING:   load_rsave_string(slot, save->heap[slot], save->version, src_is_gbk); break;
+		case RSAVE_STRING:   load_rsave_string(slot, save->heap[slot], save->version, src_is_gbk, src_is_utf8); break;
 		case RSAVE_ARRAY:    load_rsave_array(slot, save->heap[slot], save->version);  break;
 		case RSAVE_STRUCT:   need_pad_init |= load_rsave_struct(slot, save->heap[slot], save->version, id_aligned); break;
 		case RSAVE_DELEGATE: load_rsave_delegate(slot, save->heap[slot], save);        break;
@@ -2259,14 +2313,19 @@ static struct page *load_rsave_image_comments(const char *key, const char *path,
 	}
 	union vm_value dims = { .i = save->nr_comments };
 	struct page *array = alloc_array(1, &dims, AIN_ARRAY_STRING, 0, false);
-	bool src_is_gbk = rsave_detect_is_gbk(save, key);
+	bool src_is_utf8 = false;
+	bool src_is_gbk = rsave_detect_encoding(save, key, &src_is_utf8);
 	for (int i = 0; i < dims.i; i++) {
 		int slot = array->values[i].i;
 		free_string(heap[slot].s);
 		if (!save->comments[i] || !save->comments[i][0]) {
 			heap[slot].s = string_ref(&EMPTY_STRING);
 		} else {
-			heap[slot].s = save_decode_vm_string(save->comments[i], strlen(save->comments[i]), src_is_gbk);
+			size_t clen = strlen(save->comments[i]);
+			if (src_is_utf8 && save_is_strict_utf8(save->comments[i], clen))
+				heap[slot].s = save_decode_utf8_vm_string(save->comments[i], clen);
+			else
+				heap[slot].s = save_decode_vm_string(save->comments[i], clen, src_is_gbk);
 		}
 	}
 	rsave_free(save);

@@ -1798,7 +1798,7 @@ static bool rsm_convert_xpe_array(struct rsave *rs, int32_t heap_idx,
 
 	struct rsm_ir r = { .slots = a->slots, .n = a->nr_slots, .pos = 4, .err = false };
 	int32_t version = rsm_ir_i32(&r);
-	if (r.err || version < 12 || version > 37)
+	if (r.err || version < 12 || version > 38)
 		return false;
 
 	/* Numeral fonts */
@@ -1861,29 +1861,22 @@ static bool rsm_convert_xpe_array(struct rsave *rs, int32_t heap_idx,
 		if (r.err) goto fail_parts;
 		if (has_live) {
 			int32_t na = rsm_ir_i32(&r);
-			if (r.err || na < 0 || na > 10000) goto fail_parts;
-			for (int32_t i = 0; i < na; i++) {
-				rsm_ir_skip_str(&r, NULL);
-				rsm_ir_skip_str(&r, NULL);
-				rsm_ir_skip_str(&r, NULL);
-				(void)rsm_ir_i32(&r);
-				int32_t nk = rsm_ir_i32(&r);
-				if (r.err || nk < 0 || nk > r.n - r.pos) goto fail_parts;
-				r.pos += nk;
-				int32_t np = rsm_ir_i32(&r);
-				if (r.err || np < 0 || np > 100000) goto fail_parts;
-				for (int32_t j = 0; j < np; j++) {
-					rsm_ir_skip_str(&r, NULL);
-					(void)rsm_ir_i32(&r);
-					(void)rsm_ir_i32(&r);
-					(void)rsm_ir_i32(&r);
-				}
-				if (r.err) goto fail_parts;
-			}
+			if (r.err || na != 0) goto fail_parts;
 			(void)rsm_ir_i32(&r); /* input_depth */
 			(void)rsm_ir_i32(&r); /* began_click */
 			if (version >= 34) {
 				if (!rsm_ir_i32(&r)) /* disabled global input cannot round-trip natively */
+					goto fail_parts;
+			}
+			if (version >= 38) {
+				int32_t is_motion = rsm_ir_i32(&r);
+				int32_t motion_t = rsm_ir_i32(&r);
+				int32_t motion_end_t = rsm_ir_i32(&r);
+				int32_t g_count = rsm_ir_i32(&r);
+				if (r.err || is_motion != 0 || motion_t != 0 || motion_end_t != 0 || g_count != 0)
+					goto fail_parts;
+				int32_t s_count = rsm_ir_i32(&r);
+				if (r.err || s_count != 0)
 					goto fail_parts;
 			}
 		}
@@ -2145,7 +2138,7 @@ static bool rsm_convert_xpp2_array(struct rsave *rs, int32_t heap_idx,
 	struct rsm_ir r = { .slots = a->slots, .n = a->nr_slots, .pos = 5, .err = false };
 	int32_t version = rsm_ir_i32(&r);
 	int32_t total_size = rsm_ir_i32(&r);
-	if (r.err || version < 32 || version > 37 || total_size != a->nr_slots)
+	if (r.err || version < 32 || version > 38 || total_size != a->nr_slots)
 		return false;
 
 	int32_t nfonts = rsm_ir_i32(&r);

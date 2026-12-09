@@ -628,6 +628,109 @@ static void decode_cjk_forms_buf(const char *s, bool canonicalize,
 	}
 }
 
+bool save_is_strict_utf8(const char *s, size_t len)
+{
+	if (!s || len == 0)
+		return false;
+	const uint8_t *p = (const uint8_t *)s;
+	bool has_non_ascii = false;
+	for (size_t i = 0; i < len;) {
+		uint8_t b0 = p[i];
+		if (b0 < 0x80) {
+			i++;
+			continue;
+		}
+		if (b0 >= 0xc2 && b0 <= 0xdf) {
+			if (i + 1 >= len || (p[i + 1] & 0xc0) != 0x80)
+				return false;
+			has_non_ascii = true;
+			i += 2;
+		} else if (b0 >= 0xe0 && b0 <= 0xef) {
+			if (i + 2 >= len)
+				return false;
+			uint8_t b1 = p[i + 1], b2 = p[i + 2];
+			if ((b1 & 0xc0) != 0x80 || (b2 & 0xc0) != 0x80)
+				return false;
+			if (b0 == 0xe0 && b1 < 0xa0)
+				return false;
+			if (b0 == 0xed && b1 >= 0xa0)
+				return false; // reject UTF-16 surrogates
+			has_non_ascii = true;
+			i += 3;
+		} else if (b0 >= 0xf0 && b0 <= 0xf4) {
+			if (i + 3 >= len)
+				return false;
+			uint8_t b1 = p[i + 1], b2 = p[i + 2], b3 = p[i + 3];
+			if ((b1 & 0xc0) != 0x80 || (b2 & 0xc0) != 0x80 || (b3 & 0xc0) != 0x80)
+				return false;
+			if (b0 == 0xf0 && b1 < 0x90)
+				return false;
+			if (b0 == 0xf4 && b1 >= 0x90)
+				return false;
+			has_non_ascii = true;
+			i += 4;
+		} else {
+			return false;
+		}
+	}
+	return has_non_ascii;
+}
+
+bool save_text_looks_like_utf8_cjk(const char *s, size_t len)
+{
+	if (!save_is_strict_utf8(s, len))
+		return false;
+	const uint8_t *p = (const uint8_t *)s;
+	int expected_non_ascii = 0;
+	int total_non_ascii = 0;
+	int cjk_or_punct = 0;
+	for (size_t i = 0; i < len;) {
+		uint32_t cp = 0;
+		uint8_t b0 = p[i];
+		if (b0 < 0x80) {
+			i++;
+			continue;
+		} else if (b0 <= 0xdf) {
+			cp = ((uint32_t)(b0 & 0x1f) << 6) | (p[i + 1] & 0x3f);
+			i += 2;
+		} else if (b0 <= 0xef) {
+			cp = ((uint32_t)(b0 & 0x0f) << 12) | ((uint32_t)(p[i + 1] & 0x3f) << 6) | (p[i + 2] & 0x3f);
+			i += 3;
+		} else {
+			cp = ((uint32_t)(b0 & 0x07) << 18) | ((uint32_t)(p[i + 1] & 0x3f) << 12)
+				| ((uint32_t)(p[i + 2] & 0x3f) << 6) | (p[i + 3] & 0x3f);
+			i += 4;
+		}
+		total_non_ascii++;
+		bool is_cjk_or_punct = (cp >= 0x2000 && cp <= 0x27ff)
+			|| (cp >= 0x3000 && cp <= 0x33ff)
+			|| (cp >= 0x4e00 && cp <= 0x9fff)
+			|| (cp >= 0xf900 && cp <= 0xfaff)
+			|| (cp >= 0xfe30 && cp <= 0xffef);
+		if (is_cjk_or_punct) {
+			expected_non_ascii++;
+			cjk_or_punct++;
+		} else if (cp >= 0x00a0 && cp <= 0x04ff) {
+			expected_non_ascii++;
+		}
+	}
+	return cjk_or_punct > 0 && expected_non_ascii == total_non_ascii;
+}
+
+static void decode_utf8_form_buf(const char *s, size_t slen, bool canonicalize,
+		char *utf_buf, size_t utf_cap, char **utf_out)
+{
+	*utf_out = NULL;
+	if (!save_is_strict_utf8(s, slen))
+		return;
+	char *dst = (utf_buf && slen + 1 <= utf_cap) ? utf_buf : xmalloc(slen + 1);
+	memcpy(dst, s, slen);
+	dst[slen] = '\0';
+	if (canonicalize)
+		canon_kanji_utf8_inplace(dst);
+	*utf_out = dst;
+}
+
 static bool save_cjk_match_impl(const char *a, const char *b, bool canonicalize)
 {
 	if (a == b)
@@ -639,30 +742,47 @@ static bool save_cjk_match_impl(const char *a, const char *b, bool canonicalize)
 	if (cjk_is_ascii_only(a) && cjk_is_ascii_only(b))
 		return false;
 
-	char as_buf[512], ag_buf[512], bs_buf[512], bg_buf[512];
-	char *as = NULL, *ag = NULL, *bs = NULL, *bg = NULL;
+	char as_buf[512], ag_buf[512], au_buf[512];
+	char bs_buf[512], bg_buf[512], bu_buf[512];
+	char *as = NULL, *ag = NULL, *au = NULL;
+	char *bs = NULL, *bg = NULL, *bu = NULL;
 	decode_cjk_forms_buf(a, canonicalize, as_buf, sizeof(as_buf), &as, ag_buf, sizeof(ag_buf), &ag);
 	decode_cjk_forms_buf(b, canonicalize, bs_buf, sizeof(bs_buf), &bs, bg_buf, sizeof(bg_buf), &bg);
+	decode_utf8_form_buf(a, strlen(a), canonicalize, au_buf, sizeof(au_buf), &au);
+	decode_utf8_form_buf(b, strlen(b), canonicalize, bu_buf, sizeof(bu_buf), &bu);
 
-	bool match = (as && bg && !strcmp(as, bg))
-		|| (ag && bs && !strcmp(ag, bs))
-		|| (as && bs && !strcmp(as, bs))
-		|| (ag && bg && !strcmp(ag, bg));
+	const char *a_forms[3] = { as, ag, au };
+	const char *b_forms[3] = { bs, bg, bu };
+	bool match = false;
+	for (int i = 0; i < 3 && !match; i++) {
+		if (!a_forms[i])
+			continue;
+		for (int j = 0; j < 3; j++) {
+			if (b_forms[j] && !strcmp(a_forms[i], b_forms[j])) {
+				match = true;
+				break;
+			}
+		}
+	}
 
 	if (as != as_buf)
 		free(as);
 	if (ag != ag_buf)
 		free(ag);
+	if (au != au_buf)
+		free(au);
 	if (bs != bs_buf)
 		free(bs);
 	if (bg != bg_buf)
 		free(bg);
+	if (bu != bu_buf)
+		free(bu);
 	return match;
 }
 
 bool save_names_equal(const char *a, const char *b)
 {
-	return save_cjk_match_impl(a, b, false);
+	return save_cjk_match_impl(a, b, true);
 }
 
 bool save_symbols_equal(const char *a, const char *b)
@@ -1017,6 +1137,21 @@ char *save_transcode_cstr_strict(const char *s, size_t len, bool src_is_gbk, boo
 	return res;
 }
 
+char *save_transcode_utf8_to_cstr(const char *s, size_t len, bool dst_is_gbk, size_t *out_len)
+{
+	if (!s || len == 0) {
+		if (out_len)
+			*out_len = 0;
+		return xstrdup("");
+	}
+	char *tmp = xmalloc(len + 1);
+	memcpy(tmp, s, len);
+	tmp[len] = '\0';
+	char *res = encode_utf8_to_cjk_fallback(tmp, dst_is_gbk, out_len);
+	free(tmp);
+	return res;
+}
+
 static struct string *save_decode_vm_string_to(const char *s, size_t len, bool src_is_gbk, bool dst_is_gbk)
 {
 	if (!s || len == 0)
@@ -1031,6 +1166,17 @@ static struct string *save_decode_vm_string_to(const char *s, size_t len, bool s
 struct string *save_decode_vm_string(const char *s, size_t len, bool src_is_gbk)
 {
 	return save_decode_vm_string_to(s, len, src_is_gbk, sys4_text_is_gbk);
+}
+
+struct string *save_decode_utf8_vm_string(const char *s, size_t len)
+{
+	if (!s || len == 0)
+		return make_string("", 0);
+	size_t out_len = 0;
+	char *conv = save_transcode_utf8_to_cstr(s, len, sys4_text_is_gbk, &out_len);
+	struct string *str = make_string(conv, out_len);
+	free(conv);
+	return str;
 }
 
 static size_t utf8_to_canon_u32(const char *utf8, uint32_t *out, size_t max_len)
@@ -1061,6 +1207,8 @@ static size_t utf8_to_canon_u32(const char *utf8, uint32_t *out, size_t max_len)
 
 static char *decode_best_utf8(const char *s, bool prefer_gbk)
 {
+	if (s && save_text_looks_like_utf8_cjk(s, strlen(s)))
+		return xstrdup(s);
 	bool ok = false;
 	char *u = cjk2utf_strict(s, prefer_gbk, &ok);
 	if (ok && u)
@@ -1702,8 +1850,12 @@ static int load_globals_from_json(const char *path, const char *keyname, const c
 	}
 
 	cJSON *key = cJSON_GetObjectItem(save, "key");
-	if (!key || !save_names_equal(keyname, cJSON_GetStringValue(key)))
-		VM_ERROR("Attempted to load save data with wrong key: %s", display_sjis0(keyname));
+	if (!key || !save_names_equal(keyname, cJSON_GetStringValue(key))) {
+		WARNING("Attempted to load save data with wrong key: expected '%s', got '%s'",
+				display_sjis0(keyname),
+				display_sjis1(key && cJSON_GetStringValue(key) ? cJSON_GetStringValue(key) : ""));
+		goto cleanup;
+	}
 
 	if (group_name) {
 		// TODO?
@@ -1815,6 +1967,7 @@ static bool ain_has_function_name(const char *name)
 
 struct gsave_str_ctx {
 	bool src_is_gbk;
+	bool src_is_utf8;
 	bool dst_is_gbk;
 	bool raw_lookup_keys;
 };
@@ -1867,6 +2020,15 @@ static struct string *save_decode_raw_lookup_key(const char *s, size_t len,
 
 static struct string *save_decode_gsave_string(const char *s, size_t len, const struct gsave_str_ctx *ctx)
 {
+	if (ctx->src_is_utf8 && s && len > 0 && save_is_strict_utf8(s, len)) {
+		if (ctx->raw_lookup_keys && ain_has_function_name(s))
+			return make_string(s, len);
+		size_t out_len = 0;
+		char *conv = save_transcode_utf8_to_cstr(s, len, ctx->dst_is_gbk, &out_len);
+		struct string *str = make_string(conv, out_len);
+		free(conv);
+		return str;
+	}
 	if (ctx->raw_lookup_keys)
 		return save_decode_raw_lookup_key(s, len, ctx->src_is_gbk, ctx->dst_is_gbk);
 	return save_decode_vm_string_to(s, len, ctx->src_is_gbk, ctx->dst_is_gbk);
@@ -2391,22 +2553,33 @@ static bool gsave_target_is_gbk(const char *keyname, const char *group_name)
 	return bias > 15;
 }
 
-static bool gsave_detect_is_gbk(const struct gsave *save, const int *resolved,
-		const char *keyname, const char *group_name, bool default_is_gbk)
+static bool gsave_detect_encoding(const struct gsave *save, const int *resolved,
+		const char *keyname, const char *group_name, bool default_is_gbk, bool *src_is_utf8_out)
 {
+	if (src_is_utf8_out)
+		*src_is_utf8_out = false;
 	int native_votes = 0;
 	int opp_votes = 0;
+	int utf8_votes = 0;
 	if (keyname && save->key && !cjk_is_ascii_only(save->key)) {
 		if (!strcmp(keyname, save->key))
 			native_votes += 20;
-		else if (save_names_equal(keyname, save->key))
-			opp_votes += 20;
+		else if (save_names_equal(keyname, save->key)) {
+			if (save_is_strict_utf8(save->key, strlen(save->key)))
+				utf8_votes += 20;
+			else
+				opp_votes += 20;
+		}
 	}
 	if (group_name && group_name[0] && save->group && !cjk_is_ascii_only(save->group)) {
 		if (!strcmp(group_name, save->group))
 			native_votes += 20;
-		else if (save_names_equal(group_name, save->group))
-			opp_votes += 20;
+		else if (save_names_equal(group_name, save->group)) {
+			if (save_is_strict_utf8(save->group, strlen(save->group)))
+				utf8_votes += 20;
+			else
+				opp_votes += 20;
+		}
 	}
 	for (int gi = 0; gi < save->nr_globals && resolved; gi++) {
 		int idx = resolved[gi];
@@ -2417,8 +2590,45 @@ static bool gsave_detect_is_gbk(const struct gsave *save, const int *resolved,
 			? ain->globals[idx].name2 : ain->globals[idx].name;
 		if (!strcmp(aname, gname))
 			native_votes += 10;
+		else if (save_is_strict_utf8(gname, strlen(gname)))
+			utf8_votes += 10;
 		else
 			opp_votes += 10;
+	}
+	int utf8_str_ok = 0;
+	int utf8_str_fail = 0;
+	int sampled_utf8 = 0;
+	for (int i = 0; i < save->nr_strings && sampled_utf8 < 64; i++) {
+		if (save->strings[i] && save->strings[i]->size > 0
+				&& !cjk_is_ascii_only(save->strings[i]->text)) {
+			if (save_text_looks_like_utf8_cjk(save->strings[i]->text, (size_t)save->strings[i]->size))
+				utf8_str_ok++;
+			else
+				utf8_str_fail++;
+			sampled_utf8++;
+		}
+	}
+	if (save->nr_comments > 0 && save->comments) {
+		for (int i = 0; i < save->nr_comments && sampled_utf8 < 64; i++) {
+			if (save->comments[i] && save->comments[i]->size > 0
+					&& !cjk_is_ascii_only(save->comments[i]->text)) {
+				if (save_text_looks_like_utf8_cjk(save->comments[i]->text, (size_t)save->comments[i]->size))
+					utf8_str_ok++;
+				else
+					utf8_str_fail++;
+				sampled_utf8++;
+			}
+		}
+	}
+	if (utf8_votes > native_votes && utf8_votes >= opp_votes) {
+		if (src_is_utf8_out)
+			*src_is_utf8_out = true;
+		return default_is_gbk;
+	}
+	if (native_votes == 0 && opp_votes == 0 && utf8_str_ok > 0 && utf8_str_fail == 0) {
+		if (src_is_utf8_out)
+			*src_is_utf8_out = true;
+		return default_is_gbk;
 	}
 	if (opp_votes > native_votes)
 		return !default_is_gbk;
@@ -2440,21 +2650,36 @@ static bool gsave_detect_is_gbk(const struct gsave *save, const int *resolved,
 	return default_is_gbk;
 }
 
+static bool gsave_detect_is_gbk(const struct gsave *save, const int *resolved,
+		const char *keyname, const char *group_name, bool default_is_gbk)
+{
+	return gsave_detect_encoding(save, resolved, keyname, group_name, default_is_gbk, NULL);
+}
+
 int load_globals_from_gsave(struct gsave *save, const char *keyname, const char *group_name, int *n)
 {
-	if (!save_names_equal(keyname, save->key))
-		VM_ERROR("Attempted to load save data with wrong key: %s", display_sjis0(keyname));
+	if (!save_names_equal(keyname, save->key)) {
+		WARNING("Attempted to load save data with wrong key: expected '%s', got '%s'",
+				display_sjis0(keyname), display_sjis1(save->key ? save->key : ""));
+		return 0;
+	}
 	if (!group_name)
 		group_name = "";
 	if (!save->group)
 		save->group = xstrdup("");
-	if (!save_names_equal(group_name, save->group))
-		VM_ERROR("Attempted to load save data with wrong group name: '%s'", display_sjis0(group_name));
+	if (!save_names_equal(group_name, save->group)) {
+		WARNING("Attempted to load save data with wrong group name: expected '%s', got '%s'",
+				display_sjis0(group_name), display_sjis1(save->group));
+		return 0;
+	}
 
 	int *resolved = resolve_gsave_globals(save, group_name);
 	bool dst_is_gbk = gsave_target_is_gbk(keyname, group_name);
+	bool src_is_utf8 = false;
+	bool src_is_gbk = gsave_detect_encoding(save, resolved, keyname, group_name, dst_is_gbk, &src_is_utf8);
 	struct gsave_str_ctx str_ctx = {
-		.src_is_gbk = gsave_detect_is_gbk(save, resolved, keyname, group_name, dst_is_gbk),
+		.src_is_gbk = src_is_gbk,
+		.src_is_utf8 = src_is_utf8,
 		.dst_is_gbk = dst_is_gbk,
 		.raw_lookup_keys = gsave_is_raw_lookup_extra_group(keyname, group_name),
 	};
@@ -2531,7 +2756,10 @@ int load_globals(const char *keyname, const char *filename, const char *group_na
 	enum savefile_error error;
 	struct gsave *save = gsave_read(path, &error);
 	if (error == SAVEFILE_SUCCESS) {
-		primary_valid = true;
+		const char *expected_group = group_name ? group_name : "";
+		const char *actual_group = save->group ? save->group : "";
+		if (save_names_equal(keyname, save->key) && save_names_equal(expected_group, actual_group))
+			primary_valid = true;
 		retval = load_globals_from_gsave(save, keyname, group_name, n);
 		gsave_free(save);
 		if (retval) {
@@ -5845,16 +6073,21 @@ int read_group_save_comment(const char *keyname, const char *filename, struct st
 			if (c->size == 0 || cjk_is_ascii_only(c->text)) {
 				*log_out = string_dup(c);
 			} else {
-				bool src_is_gbk = gsave_detect_is_gbk(gs, NULL, keyname, gs->group, sys4_text_is_gbk);
-				if (gs->nr_strings == 0 && (!gs->key || cjk_is_ascii_only(gs->key))
-						&& (!gs->group || cjk_is_ascii_only(gs->group))) {
-					int bias = save_text_gbk_bias(c->text);
-					if (bias > 15)
-						src_is_gbk = true;
-					else if (bias < -15)
-						src_is_gbk = false;
+				bool src_is_utf8 = false;
+				bool src_is_gbk = gsave_detect_encoding(gs, NULL, keyname, NULL, sys4_text_is_gbk, &src_is_utf8);
+				if (src_is_utf8 && save_is_strict_utf8(c->text, c->size)) {
+					*log_out = save_decode_utf8_vm_string(c->text, c->size);
+				} else {
+					if (gs->nr_strings == 0 && (!gs->key || cjk_is_ascii_only(gs->key))
+							&& (!gs->group || cjk_is_ascii_only(gs->group))) {
+						int bias = save_text_gbk_bias(c->text);
+						if (bias > 15)
+							src_is_gbk = true;
+						else if (bias < -15)
+							src_is_gbk = false;
+					}
+					*log_out = save_decode_vm_string(c->text, c->size, src_is_gbk);
 				}
-				*log_out = save_decode_vm_string(c->text, c->size, src_is_gbk);
 			}
 			gsave_free(gs);
 			free(path);
@@ -5873,6 +6106,8 @@ int read_group_save_comment(const char *keyname, const char *filename, struct st
 		return 0;
 	if (len == 0 || cjk_is_ascii_only((const char *)data)) {
 		*log_out = make_string((const char *)data, (unsigned int)len);
+	} else if (save_text_looks_like_utf8_cjk((const char *)data, len)) {
+		*log_out = save_decode_utf8_vm_string((const char *)data, len);
 	} else {
 		int bias = save_text_gbk_bias((const char *)data);
 		bool src_is_gbk = bias > 15 ? true : (bias < -15 ? false : sys4_text_is_gbk);

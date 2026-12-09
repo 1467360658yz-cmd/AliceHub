@@ -180,6 +180,14 @@ bool switch_menu35_poll(SDL_Renderer *renderer)
     return renderer && switch_menu_poll(&menu, renderer);
 }
 
+bool switch_menu35_confirm_dialog(SDL_Renderer *renderer, const char *title,
+                                  const char *message, const char *ok_label,
+                                  const char *cancel_label, bool *confirmed_out)
+{
+    return renderer && switch_menu_confirm_dialog(&menu, renderer, title, message,
+                                                  ok_label, cancel_label, confirmed_out);
+}
+
 bool switch_menu35_ctrl_skip(void)
 {
     return ctrl_skip;

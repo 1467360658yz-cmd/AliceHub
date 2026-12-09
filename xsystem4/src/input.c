@@ -3574,6 +3574,28 @@ void handle_events_once_per_ms(void)
 	handle_events();
 }
 
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
+void input_reset_after_runtime_menu(void)
+{
+	kbd_ctrl_down = false;
+	memset(kbd_key_state, 0, sizeof(kbd_key_state));
+	memset(sdl_mouse_down, 0, sizeof(sdl_mouse_down));
+	clear_active_touch_fingers();
+	single_touch_down = multi_touch_active = false;
+	cancel_long_touch_click();
+	reset_inputs_on_movie_start();
+	reset_gamepad_transient_state();
+	pthread_mutex_lock(&gp_mutex);
+	for (size_t i = 0; i < MAX_CONTROLLERS; ++i) {
+		memset(pad_slots[i].btn_down, 0, sizeof(pad_slots[i].btn_down));
+		memset(pad_slots[i].hat_dir, 0, sizeof(pad_slots[i].hat_dir));
+		memset(pad_slots[i].axes, 0, sizeof(pad_slots[i].axes));
+	}
+	pthread_mutex_unlock(&gp_mutex);
+	joy_clear_flag();
+}
+#endif
+
 void handle_events(void)
 {
 	s_last_handle_events_tick = SDL_GetTicks();
@@ -3582,22 +3604,7 @@ void handle_events(void)
 	// Keep the video clock running normally; do not park the VM in a modal
 	// while a movie is using the game's input/render loop.
 	if (!movie_has_active_playback() && switch_menu4_poll()) {
-		kbd_ctrl_down = false;
-		memset(kbd_key_state, 0, sizeof(kbd_key_state));
-		memset(sdl_mouse_down, 0, sizeof(sdl_mouse_down));
-		clear_active_touch_fingers();
-		single_touch_down = multi_touch_active = false;
-		cancel_long_touch_click();
-		reset_inputs_on_movie_start();
-		reset_gamepad_transient_state();
-		pthread_mutex_lock(&gp_mutex);
-		for (size_t i = 0; i < MAX_CONTROLLERS; ++i) {
-			memset(pad_slots[i].btn_down, 0, sizeof(pad_slots[i].btn_down));
-			memset(pad_slots[i].hat_dir, 0, sizeof(pad_slots[i].hat_dir));
-			memset(pad_slots[i].axes, 0, sizeof(pad_slots[i].axes));
-		}
-		pthread_mutex_unlock(&gp_mutex);
-		joy_clear_flag();
+		input_reset_after_runtime_menu();
 		if (!switch_menu_lifecycle_pending())
 			gfx_swap();
 	}

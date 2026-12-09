@@ -481,6 +481,9 @@ int main(void) {{
 struct config config;
 const char *display_utf0(const char *s) { return s ? s : ""; }
 bool save_symbols_equal(const char *a, const char *b) { return a && b && strcmp(a, b) == 0; }
+bool save_is_strict_utf8(const char *s, size_t len) { (void)s;(void)len; return false; }
+bool save_text_looks_like_utf8_cjk(const char *s, size_t len) { (void)s;(void)len; return false; }
+char *save_transcode_utf8_to_cstr(const char *s, size_t len, bool dst_is_gbk, size_t *out_len) { (void)s;(void)len;(void)dst_is_gbk;(void)out_len; return NULL; }
 void _vm_error(const char *fmt, ...) { (void)fmt; abort(); }
 char *savedir_path(const char *path) { return path_join(config.save_dir, path); }
 FILE *atomic_save_open(const char *path, const char *mode, char **tmp_out) {

@@ -34,8 +34,9 @@ static bool Sys43VM_WriteGroupSaveComment(struct string *key_name, struct string
 		snprintf(expected, sizeof(expected), "%s", gs->key ? gs->key : "");
 		gsave_free(gs);
 		free(path);
-		VM_ERROR("Attempted to write save comment with wrong key: expected '%s', got '%s'",
+		WARNING("Attempted to write save comment with wrong key: expected '%s', got '%s'",
 				display_sjis0(expected), display_sjis1(key_name->text));
+		return false;
 	}
 	if (gs->comments) {
 		for (int32_t i = 0; i < gs->nr_comments; i++) {
@@ -87,8 +88,9 @@ static bool Sys43VM_ReadGroupSaveComment(struct string *key_name, struct string 
 		char expected[256];
 		snprintf(expected, sizeof(expected), "%s", gs->key ? gs->key : "");
 		gsave_free(gs);
-		VM_ERROR("Attempted to read save comment with wrong key: expected '%s', got '%s'",
+		WARNING("Attempted to read save comment with wrong key: expected '%s', got '%s'",
 				display_sjis0(expected), display_sjis1(key_name->text));
+		return false;
 	}
 	if (*comment)
 		free_string(*comment);

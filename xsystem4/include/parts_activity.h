@@ -59,7 +59,9 @@ void PE_SetUserComponentData(int no, struct string *key, struct string *value);
 struct string *PE_GetUserComponentData(int no, struct string *key);
 struct iarray_writer;
 struct iarray_reader;
+bool parts_has_activities(void);
 void parts_activities_save(struct iarray_writer *w);
 void parts_activities_load(struct iarray_reader *r);
 void parts_activities_reconcile_legacy(void);
+void parts_activity_recover_legacy_named(struct string *name);
 #endif

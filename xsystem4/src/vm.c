@@ -46,6 +46,10 @@
 #include "vm/page.h"
 #include "vm/v12.h"
 #include "xsystem4.h"
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
+#include "hub/runtime_menu.h"
+#include "hub/runtime_menu_engines.h"
+#endif
 #include "ain_stack_analysis.inc"
 
 static inline int32_t lint_clamp(int64_t n)
@@ -1479,7 +1483,28 @@ void vm_system_call(int code)
 	case SYS_MSGBOX: {
 		struct string *str = stack_peek_string(0);
 		char *utf = cjk_dialog_text_to_utf8(str->text, str->size);
-		SDL_ShowSimpleMessageBox(0, "xsystem4", utf, NULL);
+#ifdef __SWITCH__
+		if (switch_menu4_info_dialog("xsystem4", utf, "OK")) {
+			input_reset_after_runtime_menu();
+			if (!switch_menu_lifecycle_pending())
+				gfx_swap();
+		} else {
+			WARNING("Error displaying Switch message overlay: %s", utf);
+		}
+#else
+		if (SDL_ShowSimpleMessageBox(0, "xsystem4", utf, NULL) != 0) {
+#ifdef ALICEHUB_RUNTIME_MENU
+			if (switch_menu4_info_dialog("xsystem4", utf, "OK")) {
+				input_reset_after_runtime_menu();
+				if (!switch_menu_lifecycle_pending())
+					gfx_swap();
+			} else
+#endif
+			{
+				WARNING("Error displaying message box: %s", utf);
+			}
+		}
+#endif
 		free(utf);
 		// XXX: caller S_POPs
 		break;
@@ -1488,7 +1513,18 @@ void vm_system_call(int code)
 		int result = 0;
 		struct string *str = stack_peek_string(0);
 		char *utf = cjk_dialog_text_to_utf8(str->text, str->size);
-
+#ifdef __SWITCH__
+		bool confirmed = false;
+		if (switch_menu4_confirm_dialog("xsystem4", utf, "OK", "Cancel", &confirmed)) {
+			result = confirmed ? 1 : 0;
+			input_reset_after_runtime_menu();
+			if (!switch_menu_lifecycle_pending())
+				gfx_swap();
+		} else {
+			WARNING("Error displaying Switch confirmation overlay");
+			result = 0;
+		}
+#else
 		const SDL_MessageBoxData mbox = {
 			SDL_MESSAGEBOX_INFORMATION,
 			NULL,
@@ -1499,8 +1535,20 @@ void vm_system_call(int code)
 			NULL
 		};
 		if (SDL_ShowMessageBox(&mbox, &result)) {
-			WARNING("Error displaying message box");
+#ifdef ALICEHUB_RUNTIME_MENU
+			bool confirmed = false;
+			if (switch_menu4_confirm_dialog("xsystem4", utf, "OK", "Cancel", &confirmed)) {
+				result = confirmed ? 1 : 0;
+				input_reset_after_runtime_menu();
+				if (!switch_menu_lifecycle_pending())
+					gfx_swap();
+			} else
+#endif
+			{
+				WARNING("Error displaying message box");
+			}
 		}
+#endif
 		free(utf);
 		heap_unref(stack_pop().i);
 		stack_push(result);

@@ -203,6 +203,9 @@ uint64_t input_take_long_touch_click_cancel(void);
 
 void handle_window_events(void);
 void handle_events(void);
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
+void input_reset_after_runtime_menu(void);
+#endif
 void handle_events_once_per_ms(void);
 bool key_is_down(enum sact_keycode code);
 void key_clear_flag(bool no_ctrl);

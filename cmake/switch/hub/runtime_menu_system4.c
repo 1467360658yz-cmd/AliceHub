@@ -363,6 +363,19 @@ bool switch_menu4_poll(void)
     return switch_menu_poll(&menu, NULL);
 }
 
+bool switch_menu4_confirm_dialog(const char *title, const char *message,
+                                 const char *ok_label, const char *cancel_label,
+                                 bool *confirmed_out)
+{
+    return switch_menu_confirm_dialog(&menu, NULL, title, message,
+                                      ok_label, cancel_label, confirmed_out);
+}
+
+bool switch_menu4_info_dialog(const char *title, const char *message, const char *ok_label)
+{
+    return switch_menu_info_dialog(&menu, NULL, title, message, ok_label);
+}
+
 void switch_menu4_screenshot(void)
 {
     char path[SWITCH_MENU_STATUS];

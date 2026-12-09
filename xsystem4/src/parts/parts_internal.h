@@ -888,7 +888,9 @@ void parts_render_family(struct parts *parts);
 // motion.c
 typedef void (*parts_motion_save_snapshot_t)(bool *is_motion_out, int *t_out, int *end_t_out,
 		const struct parts_motion_list **global_out, const struct sound_motion_list **sounds_out);
+typedef void (*parts_motion_add_global_t)(struct parts_motion *motion);
 extern parts_motion_save_snapshot_t parts_motion_save_snapshot_fn;
+extern parts_motion_add_global_t parts_motion_add_global_fn;
 void parts_clear_motion(struct parts *parts);
 void parts_motion_end_session(void);
 void parts_motion_restore_state(bool active, int t, int end_t);

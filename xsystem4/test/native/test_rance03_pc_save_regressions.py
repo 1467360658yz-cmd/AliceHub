@@ -748,9 +748,11 @@ void parts_input_reset(void) {}
 void parts_input_save_state(struct iarray_writer *w) { (void)w; }
 void parts_input_load_state(struct iarray_reader *r, int v) { (void)r;(void)v; }
 void parts_input_load_legacy_state(void) { PE_SetEnableInput(true); }
+bool parts_has_activities(void) { return false; }
 void parts_activities_save(struct iarray_writer *w) { (void)w; }
 void parts_activities_load(struct iarray_reader *r) { (void)r; }
 void parts_activities_reconcile_legacy(void) {}
+void parts_activity_recover_legacy_named(struct string *name) { (void)name; }
 int PE_GetSpecialComponentType(int no) { struct parts *p = parts_try_get(no); return p && (p->widget || p->component_type) ? p->component_type : -1; }
 void PE_SetSpecialComponentType(int no, int t) { (void)no;(void)t; }
 void parts_activity_end_session(void) {}

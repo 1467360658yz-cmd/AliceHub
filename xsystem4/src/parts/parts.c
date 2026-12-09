@@ -49,6 +49,7 @@ struct parts_context *parts_current = &live_context;
 
 bool parts_multi_controller;
 parts_motion_save_snapshot_t parts_motion_save_snapshot_fn = NULL;
+parts_motion_add_global_t parts_motion_add_global_fn = NULL;
 bool parts_v2 = false;
 bool parts_hierarchical_matrix = true;
 

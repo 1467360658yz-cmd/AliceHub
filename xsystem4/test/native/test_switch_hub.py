@@ -767,6 +767,8 @@ static const char *s35_game = "";
 static int s35_locks = 0;
 
 bool switch_menu_poll(const SwitchMenu *menu, void *context) { (void)context; captured_menu = menu; return true; }
+bool switch_menu_confirm_dialog(const SwitchMenu *menu, void *context, const char *t, const char *m, const char *o, const char *c, bool *out) { (void)menu;(void)context;(void)t;(void)m;(void)o;(void)c; if (out) *out = true; return true; }
+bool switch_menu_info_dialog(const SwitchMenu *menu, void *context, const char *t, const char *m, const char *o) { (void)menu;(void)context;(void)t;(void)m;(void)o; return true; }
 bool switch_menu_capture(const SwitchMenu *menu, void *context, char *f, size_t s) { (void)menu;(void)context;(void)f;(void)s; return true; }
 bool switch_menu_present_sdl(SDL_Renderer *r, SDL_Surface *p) { (void)r;(void)p; return true; }
 bool gfx_switch_menu_present(void *c, SDL_Surface *p) { (void)c;(void)p; return true; }

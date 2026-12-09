@@ -188,22 +188,25 @@ static MenuInput read_input(bool capture_input)
         back = HidNpadButton_X;
         chord = HidNpadButton_RightSL | HidNpadButton_RightSR;
     }
-    int num_keys;
+    int num_keys = 0;
     const Uint8 *key = SDL_GetKeyboardState(&num_keys);
     unsigned keys = 0;
-    if (has_chord(buttons, chord) || key[SDL_SCANCODE_F1]) keys |= OPEN;
+    if (has_chord(buttons, chord) || (key && SDL_SCANCODE_F1 < num_keys && key[SDL_SCANCODE_F1]))
+        keys |= OPEN;
     if (capture_input) {
-        if ((buttons & up) || key[SDL_SCANCODE_UP]) keys |= UP;
-        if ((buttons & down) || key[SDL_SCANCODE_DOWN]) keys |= DOWN;
-        if ((buttons & left) || key[SDL_SCANCODE_LEFT]) keys |= LEFT;
-        if ((buttons & right) || key[SDL_SCANCODE_RIGHT]) keys |= RIGHT;
-        if ((buttons & accept) || key[SDL_SCANCODE_RETURN]) keys |= ACCEPT;
-        if ((buttons & back) || key[SDL_SCANCODE_ESCAPE]) keys |= BACK;
+        if ((buttons & up) || (key && SDL_SCANCODE_UP < num_keys && key[SDL_SCANCODE_UP])) keys |= UP;
+        if ((buttons & down) || (key && SDL_SCANCODE_DOWN < num_keys && key[SDL_SCANCODE_DOWN])) keys |= DOWN;
+        if ((buttons & left) || (key && SDL_SCANCODE_LEFT < num_keys && key[SDL_SCANCODE_LEFT])) keys |= LEFT;
+        if ((buttons & right) || (key && SDL_SCANCODE_RIGHT < num_keys && key[SDL_SCANCODE_RIGHT])) keys |= RIGHT;
+        if ((buttons & accept) || (key && SDL_SCANCODE_RETURN < num_keys && key[SDL_SCANCODE_RETURN])) keys |= ACCEPT;
+        if ((buttons & back) || (key && SDL_SCANCODE_ESCAPE < num_keys && key[SDL_SCANCODE_ESCAPE])) keys |= BACK;
     }
     bool neutral = capture_input && !buttons && !keys && !SDL_GetMouseState(NULL, NULL);
     if (neutral) {
-        for (int i = 0; i < num_keys && neutral; ++i)
-            neutral = !key[i];
+        if (key) {
+            for (int i = 0; i < num_keys && neutral; ++i)
+                neutral = !key[i];
+        }
         for (int i = 0, n = SDL_GetNumTouchDevices(); i < n && neutral; ++i)
             neutral = SDL_GetNumTouchFingers(SDL_GetTouchDevice(i)) <= 0;
     }
@@ -257,10 +260,18 @@ static void fill(SDL_Surface *panel, int x, int y, int w, int h, Uint32 rgb)
     SDL_FillRect(panel, &rect, SDL_MapRGBA(panel->format, rgb >> 16, rgb >> 8, rgb, 255));
 }
 
-enum { MENU_GLYPH_CACHE_SIZE = 256 };
+static void fill_border(SDL_Surface *panel, int x, int y, int w, int h, int b, Uint32 rgb)
+{
+    fill(panel, x, y, w, b, rgb);
+    fill(panel, x, y + h - b, w, b, rgb);
+    fill(panel, x, y, b, h, rgb);
+    fill(panel, x + w - b, y, b, h, rgb);
+}
+
+enum { MENU_GLYPH_CACHE_SIZE = 512, MENU_MAX_FALLBACK_FACES = 6 };
 
 typedef struct {
-    unsigned char ch;
+    uint32_t ch;
     int size;
     int advance_x;
     int bitmap_left;
@@ -275,6 +286,9 @@ typedef struct {
 typedef struct {
     FT_Library library;
     FT_Face face;
+    FT_Face fallbacks[MENU_MAX_FALLBACK_FACES];
+    int fallback_pixel_sizes[MENU_MAX_FALLBACK_FACES];
+    size_t nr_fallbacks;
     char font_key[256];
     int pixel_size;
     SDL_Surface *panel;
@@ -316,6 +330,37 @@ static void clear_menu_glyph_cache(void)
         menu_cache.glyphs[i].valid = false;
 }
 
+static void clear_fallback_faces(void)
+{
+    for (size_t i = 0; i < menu_cache.nr_fallbacks; ++i) {
+        if (menu_cache.fallbacks[i]) {
+            FT_Done_Face(menu_cache.fallbacks[i]);
+            menu_cache.fallbacks[i] = NULL;
+        }
+        menu_cache.fallback_pixel_sizes[i] = 0;
+    }
+    menu_cache.nr_fallbacks = 0;
+}
+
+static void add_fallback_face(FT_Face fb)
+{
+    if (!fb)
+        return;
+    if (fb == menu_cache.face)
+        return;
+    for (size_t i = 0; i < menu_cache.nr_fallbacks; ++i) {
+        if (menu_cache.fallbacks[i] == fb)
+            return;
+    }
+    if (menu_cache.nr_fallbacks >= MENU_MAX_FALLBACK_FACES) {
+        FT_Done_Face(fb);
+        return;
+    }
+    menu_cache.fallbacks[menu_cache.nr_fallbacks] = fb;
+    menu_cache.fallback_pixel_sizes[menu_cache.nr_fallbacks] = 0;
+    menu_cache.nr_fallbacks++;
+}
+
 static void cleanup_menu_cache(void)
 {
 #ifdef SDL_MAJOR_VERSION
@@ -335,6 +380,7 @@ static void cleanup_menu_cache(void)
         SDL_FreeSurface(menu_cache.panel);
         menu_cache.panel = NULL;
     }
+    clear_fallback_faces();
     if (menu_cache.face) {
         FT_Done_Face(menu_cache.face);
         menu_cache.face = NULL;
@@ -363,6 +409,7 @@ static bool ensure_menu_font(const char *requested_font)
         atexit(cleanup_menu_cache);
         menu_cache.atexit_registered = true;
     }
+    clear_fallback_faces();
     if (menu_cache.face) {
         FT_Done_Face(menu_cache.face);
         menu_cache.face = NULL;
@@ -429,12 +476,138 @@ static bool ensure_menu_font(const char *requested_font)
         return false;
     menu_cache.face = face;
     snprintf(menu_cache.font_key, sizeof(menu_cache.font_key), "%s", key);
+
+    /* Load CJK fallback faces so UTF-8 Chinese/Japanese dialogs render without missing glyphs. */
+#ifdef ALICEHUB_LINUX
+    {
+        char fb_path[HUB_PATH_SIZE];
+        static const char *const rel_cjk[] = {
+            "fonts/MTLc3m.ttf",
+            "fonts/HanaMinA.ttf",
+        };
+        for (size_t i = 0; i < SDL_arraysize(rel_cjk); ++i) {
+            if (hub_asset_path(fb_path, rel_cjk[i])) {
+                FT_Face fb = NULL;
+                if (FT_New_Face(menu_cache.library, fb_path, 0, &fb) == 0 && fb)
+                    add_fallback_face(fb);
+            }
+        }
+        static const char *const sys_cjk[] = {
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        };
+        for (size_t i = 0; i < SDL_arraysize(sys_cjk) && menu_cache.nr_fallbacks < MENU_MAX_FALLBACK_FACES; ++i) {
+            FT_Face fb = NULL;
+            if (FT_New_Face(menu_cache.library, sys_cjk[i], 0, &fb) == 0 && fb)
+                add_fallback_face(fb);
+        }
+    }
+#else
+    if (!menu_cache.shared_open && R_SUCCEEDED(plInitialize(PlServiceType_User)))
+        menu_cache.shared_open = true;
+    if (menu_cache.shared_open) {
+#ifdef SDL_MAJOR_VERSION
+        static const int shared_order[] = {
+            PlSharedFontType_ChineseSimplified,
+            PlSharedFontType_ExtChineseSimplified,
+            PlSharedFontType_Standard,
+            PlSharedFontType_ChineseTraditional,
+            PlSharedFontType_KO,
+        };
+        for (size_t i = 0; i < SDL_arraysize(shared_order); ++i) {
+            PlFontData font;
+            FT_Face fb = NULL;
+            if (R_SUCCEEDED(plGetSharedFontByType(&font, shared_order[i])) &&
+                FT_New_Memory_Face(menu_cache.library, font.address, font.size, 0, &fb) == 0 && fb)
+                add_fallback_face(fb);
+        }
+#else
+        for (int i = 0; i < PlSharedFontType_Total; ++i) {
+            PlFontData font;
+            FT_Face fb = NULL;
+            if (R_SUCCEEDED(plGetSharedFontByType(&font, i)) &&
+                FT_New_Memory_Face(menu_cache.library, font.address, font.size, 0, &fb) == 0 && fb)
+                add_fallback_face(fb);
+        }
+#endif
+    }
+    if (menu_cache.nr_fallbacks == 0) {
+        static const char *const sd_cjk[] = {
+            "sdmc:/switch/alicehub/assets/fonts/MTLc3m.ttf",
+            "sdmc:/switch/alicehub/assets/fonts/HanaMinA.ttf",
+        };
+        for (size_t i = 0; i < SDL_arraysize(sd_cjk); ++i) {
+            FT_Face fb = NULL;
+            if (FT_New_Face(menu_cache.library, sd_cjk[i], 0, &fb) == 0 && fb)
+                add_fallback_face(fb);
+        }
+    }
+#endif
+
     if (!menu_cache.glyphs)
         menu_cache.glyphs = calloc(MENU_GLYPH_CACHE_SIZE, sizeof(*menu_cache.glyphs));
     return true;
 }
 
-static const MenuCachedGlyph *menu_glyph_cached(FT_Face face, unsigned char ch, int size)
+static uint32_t next_utf8(const char **strp)
+{
+    const unsigned char *s = (const unsigned char *)*strp;
+    unsigned char c0 = s[0];
+    if (c0 < 0x80) {
+        *strp += 1;
+        return c0;
+    }
+    if ((c0 & 0xE0) == 0xC0 && (s[1] & 0xC0) == 0x80) {
+        uint32_t cp = ((uint32_t)(c0 & 0x1F) << 6) | (uint32_t)(s[1] & 0x3F);
+        if (cp >= 0x80) {
+            *strp += 2;
+            return cp;
+        }
+    } else if ((c0 & 0xF0) == 0xE0 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80) {
+        uint32_t cp = ((uint32_t)(c0 & 0x0F) << 12) |
+                      ((uint32_t)(s[1] & 0x3F) << 6) |
+                      (uint32_t)(s[2] & 0x3F);
+        if (cp >= 0x800 && !(cp >= 0xD800 && cp <= 0xDFFF)) {
+            *strp += 3;
+            return cp;
+        }
+    } else if ((c0 & 0xF8) == 0xF0 && (s[1] & 0xC0) == 0x80 &&
+               (s[2] & 0xC0) == 0x80 && (s[3] & 0xC0) == 0x80) {
+        uint32_t cp = ((uint32_t)(c0 & 0x07) << 18) |
+                      ((uint32_t)(s[1] & 0x3F) << 12) |
+                      ((uint32_t)(s[2] & 0x3F) << 6) |
+                      (uint32_t)(s[3] & 0x3F);
+        if (cp >= 0x10000 && cp <= 0x10FFFF) {
+            *strp += 4;
+            return cp;
+        }
+    }
+    *strp += 1;
+    return 0xFFFDu;
+}
+
+static FT_Face select_glyph_face(FT_Face primary, uint32_t ch, int **px_slot_out)
+{
+    *px_slot_out = &menu_cache.pixel_size;
+#ifdef FREETYPE_MAJOR
+    if (FT_Get_Char_Index(primary, ch) == 0) {
+        for (size_t i = 0; i < menu_cache.nr_fallbacks; ++i) {
+            if (menu_cache.fallbacks[i] && FT_Get_Char_Index(menu_cache.fallbacks[i], ch) != 0) {
+                *px_slot_out = &menu_cache.fallback_pixel_sizes[i];
+                return menu_cache.fallbacks[i];
+            }
+        }
+    }
+#else
+    (void)ch;
+#endif
+    return primary;
+}
+
+static const MenuCachedGlyph *menu_glyph_cached(FT_Face face, uint32_t ch, int size)
 {
     if (!menu_cache.glyphs)
         return NULL;
@@ -442,13 +615,15 @@ static const MenuCachedGlyph *menu_glyph_cached(FT_Face face, unsigned char ch, 
     MenuCachedGlyph *e = &menu_cache.glyphs[idx];
     if (e->valid && e->ch == ch && e->size == size)
         return e;
-    if (menu_cache.pixel_size != size) {
-        FT_Set_Pixel_Sizes(face, 0, (unsigned)size);
-        menu_cache.pixel_size = size;
+    int *px_slot = NULL;
+    FT_Face use_face = select_glyph_face(face, ch, &px_slot);
+    if (*px_slot != size) {
+        FT_Set_Pixel_Sizes(use_face, 0, (unsigned)size);
+        *px_slot = size;
     }
-    if (FT_Load_Char(face, ch, FT_LOAD_RENDER))
+    if (FT_Load_Char(use_face, ch, FT_LOAD_RENDER))
         return NULL;
-    FT_GlyphSlot glyph = face->glyph;
+    FT_GlyphSlot glyph = use_face->glyph;
     FT_Bitmap *bmp = &glyph->bitmap;
     unsigned w = bmp->buffer && bmp->pitch >= 0 ? bmp->width : 0;
     unsigned h = bmp->buffer && bmp->pitch >= 0 ? bmp->rows : 0;
@@ -475,47 +650,63 @@ static const MenuCachedGlyph *menu_glyph_cached(FT_Face face, unsigned char ch, 
     return e;
 }
 
+static int glyph_advance(FT_Face face, uint32_t ch, int size)
+{
+    const MenuCachedGlyph *cached = menu_glyph_cached(face, ch, size);
+    if (cached)
+        return cached->advance_x > 0 ? cached->advance_x : (ch >= 0x80 ? size : size / 2);
+    return ch >= 0x80 ? size : (size / 2 > 0 ? size / 2 : 1);
+}
+
+static void draw_glyph(SDL_Surface *panel, const MenuCachedGlyph *cached, int x, int y,
+                       int limit, Uint32 rgb)
+{
+    for (unsigned j = 0; j < cached->rows; ++j) {
+        int py = y - cached->bitmap_top + (int)j;
+        if (py < 0 || py >= panel->h)
+            continue;
+        Uint8 *pixels = (Uint8 *)panel->pixels + py * panel->pitch;
+        const unsigned char *row = cached->bitmap + (size_t)j * cached->width;
+        for (unsigned i = 0; i < cached->width; ++i) {
+            int px = x + cached->bitmap_left + (int)i;
+            if (px < 0 || px >= limit)
+                continue;
+            unsigned a = row[i];
+            if (!a)
+                continue;
+            for (unsigned k = 0; k < 3; ++k) {
+                Uint8 *p = &pixels[px * 4 + k];
+                unsigned color = (rgb >> (16 - 8 * k)) & 255;
+                *p = (*p * (255 - a) + color * a) / 255;
+            }
+        }
+    }
+}
+
 static void text(SDL_Surface *panel, FT_Face face, int x, int y, int limit, int size,
                  Uint32 rgb, const char *str)
 {
     if (!str || !*str)
         return;
-    for (; *str && x < limit; ++str) {
-        unsigned char ch = (unsigned char)*str;
+    while (*str && x < limit) {
+        uint32_t ch = next_utf8(&str);
         const MenuCachedGlyph *cached = menu_glyph_cached(face, ch, size);
         if (cached) {
-            for (unsigned j = 0; j < cached->rows; ++j) {
-                int py = y - cached->bitmap_top + (int)j;
-                if (py < 0 || py >= panel->h)
-                    continue;
-                Uint8 *pixels = (Uint8 *)panel->pixels + py * panel->pitch;
-                const unsigned char *row = cached->bitmap + (size_t)j * cached->width;
-                for (unsigned i = 0; i < cached->width; ++i) {
-                    int px = x + cached->bitmap_left + (int)i;
-                    if (px < 0 || px >= limit)
-                        continue;
-                    unsigned a = row[i];
-                    if (!a)
-                        continue;
-                    for (unsigned k = 0; k < 3; ++k) {
-                        Uint8 *p = &pixels[px * 4 + k];
-                        unsigned color = (rgb >> (16 - 8 * k)) & 255;
-                        *p = (*p * (255 - a) + color * a) / 255;
-                    }
-                }
-            }
+            draw_glyph(panel, cached, x, y, limit, rgb);
             x += cached->advance_x;
             continue;
         }
         if (menu_cache.glyphs)
             continue;
-        if (menu_cache.pixel_size != size) {
-            FT_Set_Pixel_Sizes(face, 0, (unsigned)size);
-            menu_cache.pixel_size = size;
+        int *px_slot = NULL;
+        FT_Face use_face = select_glyph_face(face, ch, &px_slot);
+        if (*px_slot != size) {
+            FT_Set_Pixel_Sizes(use_face, 0, (unsigned)size);
+            *px_slot = size;
         }
-        if (FT_Load_Char(face, ch, FT_LOAD_RENDER))
+        if (FT_Load_Char(use_face, ch, FT_LOAD_RENDER))
             continue;
-        FT_GlyphSlot glyph = face->glyph;
+        FT_GlyphSlot glyph = use_face->glyph;
         FT_Bitmap *bmp = &glyph->bitmap;
         for (unsigned j = 0; j < bmp->rows; ++j) {
             int py = y - glyph->bitmap_top + (int)j;
@@ -537,6 +728,77 @@ static void text(SDL_Surface *panel, FT_Face face, int x, int y, int limit, int 
             }
         }
         x += glyph->advance.x >> 6;
+    }
+}
+
+static int measure_text_width(FT_Face face, int size, const char *str)
+{
+    if (!str || !*str)
+        return 0;
+    int width = 0;
+    while (*str) {
+        uint32_t ch = next_utf8(&str);
+        if (ch == '\r' || ch == '\n')
+            break;
+        width += glyph_advance(face, ch, size);
+    }
+    return width;
+}
+
+static void text_centered(SDL_Surface *panel, FT_Face face, int rx, int ry, int rw, int rh,
+                          int size, Uint32 rgb, const char *str)
+{
+    int w = measure_text_width(face, size, str);
+    int tx = rx + (rw - w) / 2;
+    if (tx < rx + 8)
+        tx = rx + 8;
+    int ty = ry + (rh + size) / 2 - 2;
+    text(panel, face, tx, ty, rx + rw - 8, size, rgb, str);
+}
+
+static void text_wrapped(SDL_Surface *panel, FT_Face face, int x, int y, int max_w,
+                         int line_h, int max_lines, int size, Uint32 rgb, const char *str)
+{
+    if (!str || !*str || max_lines <= 0 || max_w <= 0)
+        return;
+    int line = 0;
+    int cx = x;
+    int cy = y;
+    int limit = x + max_w;
+    while (*str && line < max_lines) {
+        if (*str == '\r') {
+            str++;
+            if (*str == '\n')
+                str++;
+            cx = x;
+            cy += line_h;
+            line++;
+            continue;
+        }
+        if (*str == '\n') {
+            str++;
+            cx = x;
+            cy += line_h;
+            line++;
+            continue;
+        }
+        uint32_t ch = next_utf8(&str);
+        const MenuCachedGlyph *cached = menu_glyph_cached(face, ch, size);
+        int adv = cached
+            ? (cached->advance_x > 0 ? cached->advance_x : (ch >= 0x80 ? size : size / 2))
+            : (ch >= 0x80 ? size : (size / 2 > 0 ? size / 2 : 1));
+        if (cx > x && cx + adv > limit) {
+            cx = x;
+            cy += line_h;
+            line++;
+            if (line >= max_lines)
+                break;
+            if (ch == ' ')
+                continue;
+        }
+        if (cached)
+            draw_glyph(panel, cached, cx, cy, limit, rgb);
+        cx += adv;
     }
 }
 
@@ -723,6 +985,12 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
             count = build_rows(menu, context, page.modifiers, rows);
             if (page.focus >= count)
                 page.focus = count ? count - 1 : 0;
+            if (count <= VISIBLE_ROWS)
+                page.top = 0;
+            else if (page.top > count - VISIBLE_ROWS)
+                page.top = count - VISIBLE_ROWS;
+            if (page.focus < page.top)
+                page.top = page.focus;
             if (page.confirm_armed && !row_is_armed(&page, rows, count, page.focus)) {
                 clear_confirm(&page);
                 page.status[0] = 0;
@@ -855,4 +1123,354 @@ done:
         switch_controls_release_touch();
     last_poll_ms = monotonic_ms();
     return shown;
+}
+
+enum { DIALOG_HIT_NONE = 0, DIALOG_HIT_CANCEL = 1, DIALOG_HIT_OK = 2 };
+
+typedef struct {
+    bool window_dirty;
+    bool input_ready;
+    bool ok_only;
+    SDL_Rect cancel_rc;
+    SDL_Rect ok_rc;
+    int pressed_hit;
+    int tapped_hit;
+    int hover_hit;
+} DialogEventState;
+
+#ifdef SDL_MAJOR_VERSION
+static bool rect_contains_pt(const SDL_Rect *r, int x, int y)
+{
+    return r->w > 0 && r->h > 0 && x >= r->x && x < r->x + r->w && y >= r->y && y < r->y + r->h;
+}
+
+static int dialog_hit_test(const DialogEventState *st, int px, int py)
+{
+    if (rect_contains_pt(&st->ok_rc, px, py))
+        return DIALOG_HIT_OK;
+    if (!st->ok_only && rect_contains_pt(&st->cancel_rc, px, py))
+        return DIALOG_HIT_CANCEL;
+    return DIALOG_HIT_NONE;
+}
+
+static bool map_point_in_letterbox(int px, int py, int area_w, int area_h,
+                                   int content_w, int content_h, int *cx_out, int *cy_out)
+{
+    if (area_w <= 0 || area_h <= 0 || content_w <= 0 || content_h <= 0)
+        return false;
+    int dst_w = area_w;
+    int dst_h = (int)((long long)area_w * content_h / content_w);
+    if (dst_h > area_h) {
+        dst_h = area_h;
+        dst_w = (int)((long long)area_h * content_w / content_h);
+    }
+    if (dst_w <= 0 || dst_h <= 0)
+        return false;
+    int dst_x = (area_w - dst_w) / 2;
+    int dst_y = (area_h - dst_h) / 2;
+    if (px < dst_x || px >= dst_x + dst_w || py < dst_y || py >= dst_y + dst_h)
+        return false;
+    *cx_out = (int)((long long)(px - dst_x) * content_w / dst_w);
+    *cy_out = (int)((long long)(py - dst_y) * content_h / dst_h);
+    return true;
+}
+
+static bool map_mouse_event_to_panel(SDL_Window *win, int mx, int my, int *px_out, int *py_out)
+{
+    if (!win)
+        return false;
+    SDL_Renderer *ren = SDL_GetRenderer(win);
+    if (ren) {
+        int lw = 0, lh = 0;
+        SDL_RenderGetLogicalSize(ren, &lw, &lh);
+        if (lw > 0 && lh > 0)
+            return map_point_in_letterbox(mx, my, lw, lh, PANEL_W, PANEL_H, px_out, py_out);
+    }
+    int ww = 0, wh = 0;
+    SDL_GetWindowSize(win, &ww, &wh);
+    return map_point_in_letterbox(mx, my, ww, wh, PANEL_W, PANEL_H, px_out, py_out);
+}
+
+static bool map_normalized_touch_to_panel(float nx, float ny, int *px_out, int *py_out)
+{
+    if (nx < 0.0f || nx > 1.0f || ny < 0.0f || ny > 1.0f)
+        return false;
+    SDL_Window *win = SDL_GetKeyboardFocus();
+    if (!win)
+        win = SDL_GetMouseFocus();
+    if (win) {
+        SDL_Renderer *ren = SDL_GetRenderer(win);
+        if (ren) {
+            int lw = 0, lh = 0;
+            SDL_RenderGetLogicalSize(ren, &lw, &lh);
+            if (lw > 0 && lh > 0) {
+                int lx = (int)(nx * (float)lw);
+                int ly = (int)(ny * (float)lh);
+                return map_point_in_letterbox(lx, ly, lw, lh, PANEL_W, PANEL_H, px_out, py_out);
+            }
+        }
+        int ww = 0, wh = 0;
+        SDL_GetWindowSize(win, &ww, &wh);
+        if (ww > 0 && wh > 0) {
+            int wx = (int)(nx * (float)ww);
+            int wy = (int)(ny * (float)wh);
+            return map_point_in_letterbox(wx, wy, ww, wh, PANEL_W, PANEL_H, px_out, py_out);
+        }
+    }
+    *px_out = (int)(nx * (float)PANEL_W);
+    *py_out = (int)(ny * (float)PANEL_H);
+    return true;
+}
+#endif
+
+static int SDLCALL dialog_event_filter(void *userdata, SDL_Event *event)
+{
+    DialogEventState *st = (DialogEventState *)userdata;
+#ifdef SDL_MAJOR_VERSION
+    if (st && st->input_ready) {
+        int px = -1, py = -1;
+        if (event->type == SDL_FINGERDOWN) {
+#ifdef SDL_MOUSE_TOUCHID
+            if (event->tfinger.touchId == SDL_MOUSE_TOUCHID)
+                return keep_engine_event(&st->window_dirty, event);
+#endif
+            if (map_normalized_touch_to_panel(event->tfinger.x, event->tfinger.y, &px, &py)) {
+                int hit = dialog_hit_test(st, px, py);
+                st->pressed_hit = hit;
+                if (hit != DIALOG_HIT_NONE)
+                    st->hover_hit = hit;
+            }
+        } else if (event->type == SDL_FINGERUP) {
+#ifdef SDL_MOUSE_TOUCHID
+            if (event->tfinger.touchId == SDL_MOUSE_TOUCHID)
+                return keep_engine_event(&st->window_dirty, event);
+#endif
+            if (map_normalized_touch_to_panel(event->tfinger.x, event->tfinger.y, &px, &py)) {
+                int hit = dialog_hit_test(st, px, py);
+                if (hit != DIALOG_HIT_NONE && st->pressed_hit == hit)
+                    st->tapped_hit = hit;
+            }
+            st->pressed_hit = DIALOG_HIT_NONE;
+        } else if (event->type == SDL_MOUSEBUTTONDOWN && event->button.button == SDL_BUTTON_LEFT) {
+#ifdef SDL_TOUCH_MOUSEID
+            if (event->button.which == SDL_TOUCH_MOUSEID)
+                return keep_engine_event(&st->window_dirty, event);
+#endif
+            SDL_Window *win = SDL_GetWindowFromID(event->button.windowID);
+            if (map_mouse_event_to_panel(win, event->button.x, event->button.y, &px, &py)) {
+                int hit = dialog_hit_test(st, px, py);
+                st->pressed_hit = hit;
+                if (hit != DIALOG_HIT_NONE)
+                    st->hover_hit = hit;
+            }
+        } else if (event->type == SDL_MOUSEBUTTONUP && event->button.button == SDL_BUTTON_LEFT) {
+#ifdef SDL_TOUCH_MOUSEID
+            if (event->button.which == SDL_TOUCH_MOUSEID)
+                return keep_engine_event(&st->window_dirty, event);
+#endif
+            SDL_Window *win = SDL_GetWindowFromID(event->button.windowID);
+            if (map_mouse_event_to_panel(win, event->button.x, event->button.y, &px, &py)) {
+                int hit = dialog_hit_test(st, px, py);
+                if (hit != DIALOG_HIT_NONE && st->pressed_hit == hit)
+                    st->tapped_hit = hit;
+            }
+            st->pressed_hit = DIALOG_HIT_NONE;
+        }
+    }
+#endif
+    return keep_engine_event(st ? &st->window_dirty : NULL, event);
+}
+
+static void draw_dialog(SDL_Surface *panel, FT_Face face,
+                        const char *title, const char *message,
+                        const char *ok_label, const char *cancel_label,
+                        bool ok_only, bool select_ok,
+                        const SDL_Rect *cancel_rc, const SDL_Rect *ok_rc)
+{
+    fill(panel, 0, 0, PANEL_W, PANEL_H, 0x111827);
+    fill(panel, 0, 0, PANEL_W, 64, 0x18233a);
+    text(panel, face, 28, 22, 612, 13, 0x93ace0, "ALICEHUB  /  " ALICEHUB_ENGINE);
+    text(panel, face, 28, 50, 612, 23, 0xf5f7ff,
+         (title && *title) ? title : (ok_only ? "Notice" : "Confirm"));
+
+    fill(panel, 28, 78, 584, 174, 0x162033);
+    fill_border(panel, 28, 78, 584, 174, 1, 0x2b3c5a);
+    text_wrapped(panel, face, 44, 112, 552, 28, 5, 20, 0xf5f7ff, message ? message : "");
+
+    if (!ok_only) {
+        bool cancel_sel = !select_ok;
+        fill(panel, cancel_rc->x, cancel_rc->y, cancel_rc->w, cancel_rc->h,
+             cancel_sel ? 0x2a4777 : 0x1f2d45);
+        fill_border(panel, cancel_rc->x, cancel_rc->y, cancel_rc->w, cancel_rc->h,
+                    cancel_sel ? 2 : 1, cancel_sel ? 0x8db6ff : 0x3a4e70);
+        text_centered(panel, face, cancel_rc->x, cancel_rc->y, cancel_rc->w, cancel_rc->h,
+                      19, 0xf5f7ff, (cancel_label && *cancel_label) ? cancel_label : "Cancel");
+    }
+
+    fill(panel, ok_rc->x, ok_rc->y, ok_rc->w, ok_rc->h, select_ok ? 0x2a4777 : 0x1f2d45);
+    fill_border(panel, ok_rc->x, ok_rc->y, ok_rc->w, ok_rc->h,
+                select_ok ? 2 : 1, select_ok ? 0x8db6ff : 0x3a4e70);
+    text_centered(panel, face, ok_rc->x, ok_rc->y, ok_rc->w, ok_rc->h,
+                  19, 0xf5f7ff, (ok_label && *ok_label) ? ok_label : "OK");
+
+#ifdef ALICEHUB_LINUX
+    text(panel, face, 28, 344, 612, 14, 0xb7c3d9,
+         ok_only ?
+         "Enter/A: OK   Esc/B: Close   Click: Button" :
+         "Left/Right: Select   Enter/A: Confirm   Esc/B: Cancel   Click: Button");
+#else
+    text(panel, face, 28, 344, 612, 14, 0xb7c3d9,
+         ok_only ?
+         "A / B: OK    Touch: Tap button" :
+         "Left/Right: Select    A: Confirm    B: Cancel    Touch: Tap button");
+#endif
+}
+
+static bool run_modal_dialog(const SwitchMenu *menu, void *context,
+                             const char *title, const char *message,
+                             const char *ok_label, const char *cancel_label,
+                             bool ok_only, bool *confirmed_out)
+{
+    if (confirmed_out)
+        *confirmed_out = false;
+    if (!menu || !menu->present || switch_menu_lifecycle_pending())
+        return false;
+    if (!ensure_menu_font(menu->font))
+        return false;
+    FT_Face face = menu_cache.face;
+    if (!menu_cache.panel)
+        menu_cache.panel = SDL_CreateRGBSurfaceWithFormat(0, PANEL_W, PANEL_H, 32, SDL_PIXELFORMAT_RGBA32);
+    SDL_Surface *panel = menu_cache.panel;
+    if (!panel)
+        return false;
+
+    bool shown = false;
+    bool confirmed = false;
+#ifdef SDL_MAJOR_VERSION
+    menu_session_active = true;
+#endif
+
+    DialogEventState ev_state = {0};
+    ev_state.ok_only = ok_only;
+    if (ok_only) {
+        ev_state.ok_rc = (SDL_Rect){208, 268, 224, 46};
+    } else {
+        ev_state.cancel_rc = (SDL_Rect){76, 268, 224, 46};
+        ev_state.ok_rc = (SDL_Rect){340, 268, 224, 46};
+    }
+
+    bool select_ok = true;
+    bool input_ready = false;
+    bool dirty = true;
+    bool closing = false;
+    unsigned previous = read_input(true).keys;
+
+    while (!switch_menu_lifecycle_pending()) {
+        if (dirty && !closing) {
+            draw_dialog(panel, face, title, message, ok_label, cancel_label,
+                        ok_only, select_ok, &ev_state.cancel_rc, &ev_state.ok_rc);
+            if (!menu->present(context, panel))
+                break;
+            shown = true;
+            dirty = false;
+        }
+        SDL_Delay(16);
+        SDL_PumpEvents();
+        ev_state.window_dirty = false;
+        ev_state.input_ready = input_ready && !closing;
+        ev_state.tapped_hit = DIALOG_HIT_NONE;
+        ev_state.hover_hit = DIALOG_HIT_NONE;
+        SDL_FilterEvents(dialog_event_filter, &ev_state);
+        if (ev_state.window_dirty && !closing)
+            dirty = true;
+
+        MenuInput input = read_input(true);
+        if (switch_menu_lifecycle_pending())
+            break;
+        if (closing) {
+            if (input.neutral)
+                break;
+            continue;
+        }
+        if (!input_ready) {
+            input_ready = input.neutral;
+            previous = input.keys;
+            continue;
+        }
+
+        if (ev_state.hover_hit == DIALOG_HIT_OK && !select_ok) {
+            select_ok = true;
+            dirty = true;
+        } else if (ev_state.hover_hit == DIALOG_HIT_CANCEL && select_ok && !ok_only) {
+            select_ok = false;
+            dirty = true;
+        }
+        if (ev_state.tapped_hit == DIALOG_HIT_OK) {
+            confirmed = true;
+            closing = true;
+            continue;
+        }
+        if (ev_state.tapped_hit == DIALOG_HIT_CANCEL && !ok_only) {
+            confirmed = false;
+            closing = true;
+            continue;
+        }
+
+        unsigned edge = input.keys & ~previous;
+        previous = input.keys;
+        if (!edge)
+            continue;
+        if (ok_only) {
+            if (edge & (ACCEPT | BACK)) {
+                confirmed = true;
+                closing = true;
+            }
+            continue;
+        }
+        if (edge & BACK) {
+            confirmed = false;
+            closing = true;
+        } else if (edge & LEFT) {
+            if (select_ok) {
+                select_ok = false;
+                dirty = true;
+            }
+        } else if (edge & RIGHT) {
+            if (!select_ok) {
+                select_ok = true;
+                dirty = true;
+            }
+        } else if (edge & (UP | DOWN)) {
+            select_ok = !select_ok;
+            dirty = true;
+        } else if (edge & ACCEPT) {
+            confirmed = select_ok;
+            closing = true;
+        }
+    }
+
+#ifdef SDL_MAJOR_VERSION
+    reset_sdl_texture();
+    menu_session_active = false;
+#endif
+    if (shown)
+        switch_controls_release_touch();
+    if (confirmed_out)
+        *confirmed_out = confirmed;
+    return shown;
+}
+
+bool switch_menu_confirm_dialog(const SwitchMenu *menu, void *context,
+                                const char *title, const char *message,
+                                const char *ok_label, const char *cancel_label,
+                                bool *confirmed_out)
+{
+    return run_modal_dialog(menu, context, title, message, ok_label, cancel_label, false, confirmed_out);
+}
+
+bool switch_menu_info_dialog(const SwitchMenu *menu, void *context,
+                             const char *title, const char *message,
+                             const char *ok_label)
+{
+    return run_modal_dialog(menu, context, title, message, ok_label, NULL, true, NULL);
 }

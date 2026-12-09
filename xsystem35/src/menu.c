@@ -53,6 +53,12 @@ EM_JS(void, menu_setSkipState, (bool enabled, bool activated), {
 #include "sdl_compat.h"
 
 #include "portab.h"
+#if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
+#include "event.h"
+#include "gfx_private.h"
+#include "hub/runtime_menu.h"
+#include "hub/runtime_menu_engines.h"
+#endif
 #include "event.h"
 #include "system.h"
 #include "nact.h"
@@ -194,6 +200,21 @@ void menu_open(void) {
 #endif  // !_WIN32
 
 static bool confirm_lose_progress(const char *title, const char *confirm_label) {
+#ifdef __SWITCH__
+	bool confirmed = false;
+	if (switch_menu35_confirm_dialog(gfx_renderer, title,
+			_("Any unsaved progress will be lost."),
+			confirm_label, _("Cancel"), &confirmed)) {
+		event_reset_input_state();
+		if (!switch_menu_lifecycle_pending()) {
+			gfx_requestRedraw();
+			gfx_updateScreen();
+		}
+		return confirmed;
+	}
+	WARNING("error displaying Switch confirmation overlay");
+	return false;
+#else
 	const SDL_MessageBoxButtonData buttons[] = {
 		{ SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, confirm_label },
 		{ SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, _("Cancel") },
@@ -208,10 +229,24 @@ static bool confirm_lose_progress(const char *title, const char *confirm_label) 
 	};
 	int buttonid = 0;
 	if (!sdl_ShowMessageBox(&messagebox_data, &buttonid)) {
+#ifdef ALICEHUB_RUNTIME_MENU
+		bool confirmed = false;
+		if (switch_menu35_confirm_dialog(gfx_renderer, title,
+				_("Any unsaved progress will be lost."),
+				confirm_label, _("Cancel"), &confirmed)) {
+			event_reset_input_state();
+			if (!switch_menu_lifecycle_pending()) {
+				gfx_requestRedraw();
+				gfx_updateScreen();
+			}
+			return confirmed;
+		}
+#endif
 		WARNING("error displaying message box");
 		return false;
 	}
 	return buttonid == 1;
+#endif
 }
 
 void menu_quitmenu_open(void) {

@@ -34,6 +34,13 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context);
 bool switch_menu_lifecycle_pending(void);
 bool switch_menu_present_sdl(SDL_Renderer *renderer, SDL_Surface *panel);
 bool switch_menu_capture(const SwitchMenu *menu, void *context, char *filename, size_t size);
+bool switch_menu_confirm_dialog(const SwitchMenu *menu, void *context,
+                                const char *title, const char *message,
+                                const char *ok_label, const char *cancel_label,
+                                bool *confirmed_out);
+bool switch_menu_info_dialog(const SwitchMenu *menu, void *context,
+                             const char *title, const char *message,
+                             const char *ok_label);
 
 #ifdef __cplusplus
 }
