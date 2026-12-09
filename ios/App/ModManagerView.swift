@@ -110,8 +110,8 @@ struct ModManagerView: View {
             Text(localized(cleanLocal ? "完整安装将先还原原版，再安装所选文件。" : "增量安装保留现有 MOD 文件，请先安装对应基础版本。"))
         }
         .confirmationDialog("选择本地安装方式", isPresented: $localMode, titleVisibility: .visible) {
-            Button("完整安装（替换现有 MOD）") { cleanLocal = true; localOptions = true }
-            Button("增量补丁（保留基础版本）") { cleanLocal = false; localOptions = true }
+            Button("完整安装（替换现有 MOD）") { cleanLocal = true; DispatchQueue.main.async { localOptions = true } }
+            Button("增量补丁（保留基础版本）") { cleanLocal = false; DispatchQueue.main.async { localOptions = true } }
             Button("取消", role: .cancel) {}
         }
         .confirmationDialog("切换目录", isPresented: $switching, titleVisibility: .visible) {

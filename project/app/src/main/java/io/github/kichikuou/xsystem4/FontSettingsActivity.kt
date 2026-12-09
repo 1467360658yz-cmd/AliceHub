@@ -272,7 +272,8 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
         if (!state.running) return false
         val key = gameKey ?: return true
         val runningRoot = state.root ?: return true
-        return File(runningRoot).name.equals(key, ignoreCase = true)
+        val runningKey = GameFontSettings.gameKey(this, File(runningRoot)) ?: File(runningRoot).name
+        return runningKey.equals(key, ignoreCase = true)
     }
 
     /**

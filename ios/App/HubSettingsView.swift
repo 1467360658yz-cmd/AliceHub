@@ -247,7 +247,7 @@ struct HubSettingsView: View {
             }
             .listStyle(.insetGrouped).modifier(HubListStyle())
             .navigationTitle(localized("设置")).navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.disabled(clearingCache) } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.disabled(clearingCache || syncing) } }
             .fileImporter(isPresented: $importingAllSaves, allowedContentTypes: [.zip], allowsMultipleSelection: false) { result in
                 switch result {
                 case .success(let urls):
@@ -258,7 +258,7 @@ struct HubSettingsView: View {
                 }
             }
         }.navigationViewStyle(.stack).modifier(HubAppearanceModifier())
-            .interactiveDismissDisabled(clearingCache)
+            .interactiveDismissDisabled(clearingCache || syncing)
             .sheet(isPresented: $gamepad) { GamepadEditor(game: nil).modifier(HubAppearanceModifier()) }
             .sheet(item: $manualUpdateRelease) { release in
                 HubUpdateSheet(release: release).modifier(HubAppearanceModifier())

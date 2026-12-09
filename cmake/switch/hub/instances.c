@@ -57,25 +57,26 @@ static bool append(char *path, size_t len, const char *name)
 
 static bool walk_tree(char *src, char *dst, const Copy *copy, bool make_dir, unsigned depth)
 {
+    if (!dst)
+        return hub_remove_tree(src);
     if (depth > COPY_MAX_DEPTH) {
         errno = ELOOP;
         return false;
     }
-    bool copying = dst != NULL;
-    if (copying && copy->cancelled && copy->cancelled())
+    if (copy->cancelled && copy->cancelled())
         return false;
     struct stat st;
     if (lstat(src, &st))
-        return !copying && errno == ENOENT;
+        return false;
     if (!S_ISDIR(st.st_mode))
-        return copying ? S_ISREG(st.st_mode) && copy_file(src, dst, copy) : !unlink(src);
+        return S_ISREG(st.st_mode) && copy_file(src, dst, copy);
 
-    if (copying && make_dir && mkdir(dst, 0777))
+    if (make_dir && mkdir(dst, 0777))
         return false;
     DIR *dir = opendir(src);
     if (!dir)
         return false;
-    size_t sl = strlen(src), dl = copying ? strlen(dst) : 0;
+    size_t sl = strlen(src), dl = strlen(dst);
     bool ok = true;
     for (;;) {
         errno = 0;
@@ -87,23 +88,22 @@ static bool walk_tree(char *src, char *dst, const Copy *copy, bool make_dir, uns
         const char *name = entry->d_name;
         if (!strcmp(name, ".") || !strcmp(name, ".."))
             continue;
-        if (copying && !make_dir && (!strcasecmp(name, HUB_BOOT_SETTING) ||
+        if (!make_dir && (!strcasecmp(name, HUB_BOOT_SETTING) ||
             !strcasecmp(name, HUB_BOOT_SETTING ".tmp") || !strcasecmp(name, HUB_BOOT_SETTING ".bak") ||
             !strcasecmp(name, HUB_ENCODING_SETTING) ||
             !strcasecmp(name, HUB_ENCODING_SETTING ".tmp") || !strcasecmp(name, HUB_ENCODING_SETTING ".bak")))
             continue;
-        ok = append(src, sl, name) && (!copying || append(dst, dl, name));
+        ok = append(src, sl, name) && append(dst, dl, name);
         if (ok)
             ok = walk_tree(src, dst, copy, true, depth + 1);
         src[sl] = '\0';
-        if (copying)
-            dst[dl] = '\0';
+        dst[dl] = '\0';
         if (!ok)
             break;
     }
     if (closedir(dir))
         ok = false;
-    return ok && (copying || !rmdir(src));
+    return ok;
 }
 
 static HubInstanceResult name_available(const char *path)
@@ -226,6 +226,8 @@ bool hub_instance_recover(const char *root)
                 ok = false;
             continue;
         }
+        char **names = NULL;
+        size_t count = 0, cap = 0;
         for (;;) {
             errno = 0;
             struct dirent *entry = readdir(dir);
@@ -238,12 +240,32 @@ bool hub_instance_recover(const char *root)
             if (strncmp(name, ".hub-copy-", 10) != 0 || !name[10] ||
                 strspn(name + 10, "0123456789") != strlen(name + 10))
                 continue;
-            char stage[TREE_PATH_SIZE];
-            int sn = snprintf(stage, sizeof(stage), "%s/%s", folder, name);
-            if (sn < 0 || (size_t)sn >= sizeof(stage) || !walk_tree(stage, NULL, NULL, false, 0))
+            if (count == cap) {
+                size_t next = cap ? cap * 2 : 8;
+                char **grown = realloc(names, next * sizeof(*names));
+                if (!grown) {
+                    ok = false;
+                    break;
+                }
+                names = grown;
+                cap = next;
+            }
+            char *copy = strdup(name);
+            if (!copy) {
                 ok = false;
+                break;
+            }
+            names[count++] = copy;
         }
         closedir(dir);
+        for (size_t i = 0; i < count; ++i) {
+            char stage[TREE_PATH_SIZE];
+            int sn = snprintf(stage, sizeof(stage), "%s/%s", folder, names[i]);
+            if (sn < 0 || (size_t)sn >= sizeof(stage) || !hub_remove_tree(stage))
+                ok = false;
+            free(names[i]);
+        }
+        free(names);
     }
     return ok;
 }

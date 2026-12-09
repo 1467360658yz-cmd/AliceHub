@@ -258,34 +258,57 @@ object AppSettings {
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    @Volatile private var cachedThemeMode: Int? = null
-    @Volatile private var cachedColorPalette: String? = null
-    @Volatile private var cachedCustomPaletteColor: Int? = null
-    @Volatile private var cachedLanguageMode: String? = null
+    private data class CachedFileValue<T>(val lastModified: Long, val value: T)
+
+    @Volatile private var cachedThemeMode: CachedFileValue<Int>? = null
+    @Volatile private var cachedColorPalette: CachedFileValue<String>? = null
+    @Volatile private var cachedCustomPaletteColor: CachedFileValue<Int>? = null
+    @Volatile private var cachedLanguageMode: CachedFileValue<String>? = null
+
+    private fun fileStamp(f: File): Long = if (f.isFile) f.lastModified() else -1L
+
+    private fun writeCrossProcessFile(f: File, text: String): Long {
+        val prevStamp = fileStamp(f)
+        f.writeText(text, Charsets.UTF_8)
+        var newStamp = fileStamp(f)
+        if (prevStamp > 0L && newStamp == prevStamp) {
+            if (f.setLastModified(prevStamp + 1000L)) {
+                newStamp = fileStamp(f)
+            }
+        }
+        return newStamp
+    }
 
     fun getThemeMode(context: Context): Int {
-        cachedThemeMode?.let { return it }
+        val f = File(context.filesDir, THEME_FILE_NAME)
+        val stamp = fileStamp(f)
+        val cached = cachedThemeMode
+        if (cached != null && cached.lastModified == stamp) return cached.value
         val resolved = try {
-            val f = File(context.filesDir, THEME_FILE_NAME)
             val fromFile = if (f.isFile) f.readText(Charsets.UTF_8).trim().toIntOrNull() else null
             fromFile?.coerceIn(THEME_AUTO, THEME_DARK)
                 ?: prefs(context).getInt(KEY_THEME_MODE, THEME_AUTO).coerceIn(THEME_AUTO, THEME_DARK)
         } catch (_: Throwable) {
             prefs(context).getInt(KEY_THEME_MODE, THEME_AUTO).coerceIn(THEME_AUTO, THEME_DARK)
         }
-        cachedThemeMode = resolved
+        if (cached != null && cached.value != resolved) {
+            CustomPalette.invalidateCache()
+        }
+        cachedThemeMode = CachedFileValue(stamp, resolved)
         return resolved
     }
 
     fun setThemeMode(context: Context, mode: Int) {
         val valid = mode.coerceIn(THEME_AUTO, THEME_DARK)
-        cachedThemeMode = valid
         CustomPalette.invalidateCache()
         prefs(context).edit().putInt(KEY_THEME_MODE, valid).apply()
-        try {
-            File(context.filesDir, THEME_FILE_NAME).writeText(valid.toString(), Charsets.UTF_8)
+        val f = File(context.filesDir, THEME_FILE_NAME)
+        val stamp = try {
+            writeCrossProcessFile(f, valid.toString())
         } catch (_: Throwable) {
+            fileStamp(f)
         }
+        cachedThemeMode = CachedFileValue(stamp, valid)
         applyPlatformNightMode(context, valid)
     }
 
@@ -317,9 +340,11 @@ object AppSettings {
     }
 
     fun getCustomPaletteColor(context: Context): Int {
-        cachedCustomPaletteColor?.let { return it }
+        val f = File(context.filesDir, CUSTOM_PALETTE_COLOR_FILE_NAME)
+        val stamp = fileStamp(f)
+        val cached = cachedCustomPaletteColor
+        if (cached != null && cached.lastModified == stamp) return cached.value
         val resolved = try {
-            val f = File(context.filesDir, CUSTOM_PALETTE_COLOR_FILE_NAME)
             val fromFile = if (f.isFile) CustomPalette.parseHex(f.readText(Charsets.UTF_8)) else null
             fromFile ?: CustomPalette.sanitizeSeed(
                 prefs(context).getInt(KEY_CUSTOM_PALETTE_COLOR, DEFAULT_CUSTOM_PALETTE_COLOR)
@@ -329,26 +354,32 @@ object AppSettings {
                 prefs(context).getInt(KEY_CUSTOM_PALETTE_COLOR, DEFAULT_CUSTOM_PALETTE_COLOR)
             )
         }
-        cachedCustomPaletteColor = resolved
+        if (cached != null && cached.value != resolved) {
+            CustomPalette.invalidateCache()
+        }
+        cachedCustomPaletteColor = CachedFileValue(stamp, resolved)
         return resolved
     }
 
     fun setCustomPaletteColor(context: Context, color: Int) {
         val valid = CustomPalette.sanitizeSeed(color)
-        cachedCustomPaletteColor = valid
         CustomPalette.invalidateCache()
         prefs(context).edit().putInt(KEY_CUSTOM_PALETTE_COLOR, valid).apply()
-        try {
-            File(context.filesDir, CUSTOM_PALETTE_COLOR_FILE_NAME)
-                .writeText(CustomPalette.formatHex(valid), Charsets.UTF_8)
+        val f = File(context.filesDir, CUSTOM_PALETTE_COLOR_FILE_NAME)
+        val stamp = try {
+            writeCrossProcessFile(f, CustomPalette.formatHex(valid))
         } catch (_: Throwable) {
+            fileStamp(f)
         }
+        cachedCustomPaletteColor = CachedFileValue(stamp, valid)
     }
 
     fun getColorPalette(context: Context): String {
-        cachedColorPalette?.let { return it }
+        val f = File(context.filesDir, PALETTE_FILE_NAME)
+        val stamp = fileStamp(f)
+        val cached = cachedColorPalette
+        if (cached != null && cached.lastModified == stamp) return cached.value
         val resolved = try {
-            val f = File(context.filesDir, PALETTE_FILE_NAME)
             if (f.isFile) {
                 normalizeColorPalette(f.readText(Charsets.UTF_8))
             } else {
@@ -357,19 +388,24 @@ object AppSettings {
         } catch (_: Throwable) {
             normalizeColorPalette(prefs(context).getString(KEY_COLOR_PALETTE, null))
         }
-        cachedColorPalette = resolved
+        if (cached != null && cached.value != resolved) {
+            CustomPalette.invalidateCache()
+        }
+        cachedColorPalette = CachedFileValue(stamp, resolved)
         return resolved
     }
 
     fun setColorPalette(context: Context, palette: String) {
         val valid = normalizeColorPalette(palette)
-        cachedColorPalette = valid
         CustomPalette.invalidateCache()
         prefs(context).edit().putString(KEY_COLOR_PALETTE, valid).apply()
-        try {
-            File(context.filesDir, PALETTE_FILE_NAME).writeText(valid, Charsets.UTF_8)
+        val f = File(context.filesDir, PALETTE_FILE_NAME)
+        val stamp = try {
+            writeCrossProcessFile(f, valid)
         } catch (_: Throwable) {
+            fileStamp(f)
         }
+        cachedColorPalette = CachedFileValue(stamp, valid)
     }
 
     fun resolveThemeRes(context: Context, palette: String = getColorPalette(context)): Int =
@@ -406,9 +442,11 @@ object AppSettings {
     }
 
     fun getLanguageMode(context: Context): String {
-        cachedLanguageMode?.let { return it }
+        val f = File(context.filesDir, LANG_FILE_NAME)
+        val stamp = fileStamp(f)
+        val cached = cachedLanguageMode
+        if (cached != null && cached.lastModified == stamp) return cached.value
         val resolved = try {
-            val f = File(context.filesDir, LANG_FILE_NAME)
             if (f.isFile) {
                 normalizeLang(f.readText(Charsets.UTF_8))
             } else {
@@ -417,19 +455,20 @@ object AppSettings {
         } catch (_: Throwable) {
             normalizeLang(prefs(context).getString(KEY_LANGUAGE, LANG_AUTO))
         }
-        cachedLanguageMode = resolved
+        cachedLanguageMode = CachedFileValue(stamp, resolved)
         return resolved
     }
 
     fun setLanguageMode(context: Context, lang: String) {
         val valid = normalizeLang(lang)
-        cachedLanguageMode = valid
         prefs(context).edit().putString(KEY_LANGUAGE, valid).apply()
-        try {
-            val f = File(context.filesDir, LANG_FILE_NAME)
-            f.writeText(valid, Charsets.UTF_8)
+        val f = File(context.filesDir, LANG_FILE_NAME)
+        val stamp = try {
+            writeCrossProcessFile(f, valid)
         } catch (_: Throwable) {
+            fileStamp(f)
         }
+        cachedLanguageMode = CachedFileValue(stamp, valid)
         Locale.setDefault(resolveLocaleForMode(valid))
     }
 

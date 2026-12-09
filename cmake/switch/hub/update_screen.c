@@ -575,7 +575,9 @@ static bool install_switch_update(const HubUpdateRelease *rel)
                 }
                 total += (size_t)got;
             }
-            if (fflush(out) != 0 || fclose(out) != 0)
+            int flush_rc = fflush(out);
+            int close_rc = fclose(out);
+            if (flush_rc != 0 || close_rc != 0)
                 extract_ok = false;
             if (extract_ok && total >= 4096 && hub_update_valid_nro_header(header, header_len)) {
                 extracted[slot] = true;

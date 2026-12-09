@@ -3,7 +3,9 @@
 #include "support_files.h"
 #include "support_text.h"
 
+#include <dirent.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 
 static SupportText document;
@@ -63,14 +65,37 @@ static const char *manual_title(void)
     return support_tr("游戏说明书", "ゲームマニュアル", "Game Manual");
 }
 
+static bool find_child_icase(const char *dir_path, const char *target, bool want_dir,
+                             char out[HUB_PATH_SIZE])
+{
+    int n = snprintf(out, HUB_PATH_SIZE, "%s/%s", dir_path, target);
+    struct stat st;
+    if (n >= 0 && n < HUB_PATH_SIZE && !stat(out, &st) &&
+        (want_dir ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode)))
+        return true;
+    DIR *d = opendir(dir_path);
+    if (!d)
+        return false;
+    bool found = false;
+    for (struct dirent *e; !found && (e = readdir(d));) {
+        if (strcasecmp(e->d_name, target) != 0)
+            continue;
+        n = snprintf(out, HUB_PATH_SIZE, "%s/%s", dir_path, e->d_name);
+        if (n >= 0 && n < HUB_PATH_SIZE && !stat(out, &st) &&
+            (want_dir ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode)))
+            found = true;
+    }
+    closedir(d);
+    return found;
+}
+
 static bool manual_path(const HubGame *game, char out[HUB_PATH_SIZE])
 {
-    char folder[HUB_PATH_SIZE];
+    char folder[HUB_PATH_SIZE], manual_dir[HUB_PATH_SIZE];
     if (!game || !hub_game_path(hub_root(), game, folder))
         return false;
-    int n = snprintf(out, HUB_PATH_SIZE, "%s/Manual/index.html", folder);
-    struct stat st;
-    return n >= 0 && n < HUB_PATH_SIZE && !stat(out, &st) && S_ISREG(st.st_mode);
+    return find_child_icase(folder, "Manual", true, manual_dir) &&
+           find_child_icase(manual_dir, "index.html", false, out);
 }
 
 static bool manual_available(const HubGame *game)

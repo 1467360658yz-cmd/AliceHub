@@ -757,14 +757,19 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 	} else if (!strcmp(name, "Numof") || !strcmp(name, "Count")
 			|| !strcmp(name, "Empty") || !strcmp(name, "Any") || !strcmp(name, "All")) {
 		int count = size;
+		int checked = size;
 		if (f->nr_arguments == 2) {
 			count = 0;
-			for (int i = 0; i < size; i++) count += !!predicate(slot, i, args[1]);
+			checked = 0;
+			for (int i = 0; i < v12_array_length(heap_get_page(slot)); i++) {
+				checked++;
+				count += !!predicate(slot, i, args[1]);
+			}
 		}
 		if (!strcmp(name, "Numof") || !strcmp(name, "Count")) stack_push(count);
 		else if (!strcmp(name, "Empty")) stack_push(count == 0);
 		else if (!strcmp(name, "Any")) stack_push(count > 0);
-		else stack_push(count == size);
+		else stack_push(count == checked);
 	} else if (!strcmp(name, "PushBack") || !strcmp(name, "Add") || !strcmp(name, "EmplaceBack")) {
 		bool is_emplace = !strcmp(name, "EmplaceBack");
 		struct ain_type elem_t = element_type(p);
@@ -927,11 +932,24 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 	} else if (!strcmp(name, "Where")) {
 		struct ain_type type = element_type(p);
 		int width = type_stride(&type), count = 0;
-		struct page *result = alloc_page(ARRAY_PAGE, AIN_ARRAY, size * width);
+		int result_cap = size;
+		struct page *result = alloc_page(ARRAY_PAGE, AIN_ARRAY, result_cap * width);
 		result->array = p->array;
-		for (int i = 0; i < size; i++) {
+		for (int i = 0; i < v12_array_length(heap_get_page(slot)); i++) {
 			if (!predicate(slot, i, args[1])) continue;
 			p = heap_get_page(slot);
+			if (!p || i >= v12_array_length(p)) break;
+			if (count >= result_cap) {
+				int new_cap = result_cap > 0 ? result_cap * 2 : 4;
+				if (new_cap < count + 1) new_cap = count + 1;
+				struct page *grown = alloc_page(ARRAY_PAGE, AIN_ARRAY, new_cap * width);
+				grown->array = result->array;
+				if (count > 0)
+					memcpy(grown->values, result->values, (size_t)count * (size_t)width * sizeof(*result->values));
+				free_page(result);
+				result = grown;
+				result_cap = new_cap;
+			}
 			elem_value_copy(&result->values[count * width], &p->values[i * width], &type);
 			count++;
 		}
@@ -960,10 +978,20 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 				stack_push(0);
 			} else {
 				bool eq = true;
-				for (int i = 0; i < size; i++) {
+				for (int i = 0; ; i++) {
+					struct page *cur_p = heap_get_page(slot);
+					struct page *cur_src = page_index_valid(src_slot) ? heap[src_slot].page : NULL;
+					int cur_len = v12_array_length(cur_p);
+					int cur_src_len = (cur_src && cur_src->type == ARRAY_PAGE) ? v12_array_length(cur_src) : -1;
+					if (cur_len != cur_src_len) {
+						eq = false;
+						break;
+					}
+					if (i >= cur_len)
+						break;
 					bool match = f->nr_arguments == 3
 						? binary_predicate2(slot, i, src_slot, i, args[2])
-						: equal_element(slot, i, heap_get_page(src_slot)->values + i * width);
+						: equal_element(slot, i, cur_src->values + i * width);
 					if (!match) {
 						eq = false;
 						break;
@@ -976,7 +1004,7 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 		int index = !strcmp(name, "At") ? args[1][0].i : !strcmp(name, "Last") ? size - 1 : 0;
 		if (f->nr_arguments == 2 && is_hll_func_type(f->arguments[1].type.data)) {
 			int step = !strcmp(name, "Last") ? -1 : 1;
-			for (; index >= 0 && index < size; index += step)
+			for (; index >= 0 && index < v12_array_length(heap_get_page(slot)); index += step)
 				if (predicate(slot, index, args[1])) break;
 		}
 		return_element(slot, index);
@@ -988,8 +1016,13 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 			int best = 0;
 			int width = type_stride(&type);
 			bool maximum = !strcmp(name, "Max");
-			for (int i = 1; i < size; i++) {
+			for (int i = 1; i < v12_array_length(heap_get_page(slot)); i++) {
 				p = heap_get_page(slot);
+				int cur_len = v12_array_length(p);
+				if (best >= cur_len) {
+					best = -1;
+					break;
+				}
 				bool less = f->nr_arguments == 2
 					? binary_predicate(slot, i, best, args[1])
 					: compare_element(slot, i, p->values + best * width) < 0;
@@ -1004,6 +1037,14 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 		int end = f->nr_arguments == 4 ? min(args[2][0].i, size) : size;
 		bool backwards = !strcmp(name, "FindLast");
 		for (int i = backwards ? end - 1 : begin; i >= begin && i < end; i += backwards ? -1 : 1) {
+			int cur_len = v12_array_length(heap_get_page(slot));
+			if (i >= cur_len) {
+				if (backwards) {
+					i = cur_len;
+					continue;
+				}
+				break;
+			}
 			bool match = is_hll_func_type(f->arguments[arg].type.data)
 				? predicate(slot, i, args[arg]) : equal_element(slot, i, args[arg]);
 			if (match) { found = i; break; }
@@ -1014,13 +1055,17 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 		bool callback = is_hll_func_type(f->arguments[1].type.data);
 		bool upper = !strcmp(name, "UpperBound");
 		while (first < last) {
+			int cur_len = v12_array_length(heap_get_page(slot));
+			if (last > cur_len) last = cur_len;
+			if (first >= last) break;
 			int mid = first + (last - first) / 2;
 			int cmp = callback ? predicate(slot, mid, args[1]) : compare_element(slot, mid, args[1]);
 			if (cmp < 0 || (upper && cmp == 0)) first = mid + 1;
 			else last = mid;
 		}
 		if (!strcmp(name, "BinarySearch")) {
-			if (first == size || (callback ? predicate(slot, first, args[1]) : compare_element(slot, first, args[1])))
+			int cur_len = v12_array_length(heap_get_page(slot));
+			if (first >= cur_len || (callback ? predicate(slot, first, args[1]) : compare_element(slot, first, args[1])))
 				first = -1;
 		}
 		stack_push(first);
@@ -1109,14 +1154,14 @@ static bool array_call(struct ain_hll_function *f, int parameter)
 		// Keep the first occurrence, including when equal values are separated.
 		struct ain_type type = element_type(p);
 		int width = type_stride(&type);
-		for (int i = 0; i < size; i++) {
-			for (int j = i + 1; j < size;) {
+		for (int i = 0; i < v12_array_length(heap_get_page(slot)); i++) {
+			for (int j = i + 1; j < v12_array_length(heap_get_page(slot));) {
 				p = heap_get_page(slot);
 				bool equal = f->nr_arguments == 2 ? binary_predicate(slot, i, j, args[1])
 					: equal_element(slot, j, p->values + i * width);
 				if (equal) {
-					erase_element(slot, j);
-					size--;
+					if (j < v12_array_length(heap_get_page(slot)))
+						erase_element(slot, j);
 				} else j++;
 			}
 		}

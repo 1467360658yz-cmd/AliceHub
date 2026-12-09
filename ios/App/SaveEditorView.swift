@@ -44,7 +44,7 @@ struct SaveEditorView: View {
                     HubSectionHeader(title: "暂无可编辑存档", symbol: "doc.text")
                 }
                 ForEach(files, id: \.self) { url in
-                    NavigationLink(String(url.path.dropFirst(directory.path.count + 1))) {
+                    NavigationLink(url.relativeFilePath(to: directory) ?? url.lastPathComponent) {
                         SaveFileEditor(url: url)
                     }
                 }

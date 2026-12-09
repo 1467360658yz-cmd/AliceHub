@@ -1196,7 +1196,7 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
         snprintf(error, 160, "Failed to resolve AliceHub data directory");
         return false;
     }
-    char engine_bin[HUB_PATH_SIZE];
+    char engine_bin[HUB_PATH_SIZE] = {0};
     if (!hub_engine_path(engine_bin, game->engine) || access(engine_bin, X_OK) != 0) {
         snprintf(error, 160, "Engine executable not found: %.120s",
                  engine_bin[0] ? engine_bin : hub_engines[game->engine].id);

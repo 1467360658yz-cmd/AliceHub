@@ -78,6 +78,7 @@ class SettingsActivity : ThemedActivity() {
     private var cacheScanJob: kotlinx.coroutines.Job? = null
     private var skipInitialResumeRefresh: Boolean = false
     private var clearingCache: Boolean = false
+    private var scanningCacheForClear: Boolean = false
     private var pendingLinkAfterStoragePermission: Boolean = false
     private val trackedDialogs = mutableListOf<Dialog>()
 
@@ -525,17 +526,23 @@ class SettingsActivity : ThemedActivity() {
     }
 
     private fun onClearCacheClicked() {
-        if (clearingCache) return
+        if (clearingCache || scanningCacheForClear) return
         val gameList = LauncherActivity.obtainGameList(this, refresh = false)
         if (gameList.installState is InstallState.Installing || gameList.isRestoringMod || UncensoredPatchManager.isAnyDownloading() || AppUpdater.isDownloadActive()) {
             Toast.makeText(this, R.string.settings_clear_cache_busy_toast, Toast.LENGTH_SHORT).show()
             return
         }
+        scanningCacheForClear = true
         val appCtx = applicationContext
         scope.launch {
-            val scan = withContext(Dispatchers.IO) {
-                scanCacheTargets(appCtx)
+            val scan = try {
+                withContext(Dispatchers.IO) {
+                    scanCacheTargets(appCtx)
+                }
+            } finally {
+                scanningCacheForClear = false
             }
+            if (isFinishing || isDestroyed) return@launch
             findViewById<TextView>(R.id.value_settings_clear_cache)?.text = formatCacheSize(scan.totalBytes)
             if (scan.totalBytes <= 0L) {
                 Toast.makeText(
@@ -604,6 +611,7 @@ class SettingsActivity : ThemedActivity() {
         resumableBytes: Long,
         expectedTotalBytes: Long
     ) {
+        if (isFinishing || isDestroyed) return
         val resumableLabel = formatCacheSize(resumableBytes)
         val warnMsg = GamepadBridge.tr(
             this,
@@ -654,6 +662,7 @@ class SettingsActivity : ThemedActivity() {
             } finally {
                 clearingCache = false
             }
+            if (isFinishing || isDestroyed) return@launch
             findViewById<TextView>(R.id.value_settings_clear_cache)?.text = formatCacheSize(afterTotal)
             val freed = (beforeTotal - afterTotal).coerceAtLeast(0L)
             val freedLabel = formatCacheSize(if (freed > 0L) freed else expectedBytes)

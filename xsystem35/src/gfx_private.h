@@ -39,5 +39,6 @@ extern int view_h;
 
 SDL_Surface *gfx_dib_to_surface_with_alpha(int x, int y, int w, int h);
 SDL_Surface *gfx_dib_to_surface_colorkey(int x, int y, int w, int h, int col);
+void gfx_invalidateStaging(void);
 
 #endif /* __SDL_PRIVATE_H__ */

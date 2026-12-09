@@ -58,8 +58,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         })
         observers.append(NotificationCenter.default.addObserver(forName: Notification.Name("AliceHubOpenModifier"), object: nil, queue: .main) { note in
             guard let engine = note.object as? UIViewController else { return }
-            var host = engine
-            while let presented = host.presentedViewController { host = presented }
+            guard engine.presentedViewController == nil else { return }
+            let host = engine
             weak var weakPanel: UIViewController?
             weak var engineWindow = engine.view.window
             let restoreEngine = {

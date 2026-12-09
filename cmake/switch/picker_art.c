@@ -521,19 +521,11 @@ uint16_t *picker_art_cover(const char *directory, int width, int height)
             const char *ext = dot + 1;
             if (stem_len > 0 && stem_len < 16) {
                 for (size_t i = 0; i < NAME_COUNT; ++i) {
-#ifdef ALICEHUB_LINUX
-                    bool stem_ok = strlen(names[i]) == stem_len && !strncmp(n, names[i], stem_len);
-#else
                     bool stem_ok = strlen(names[i]) == stem_len && !strncasecmp(n, names[i], stem_len);
-#endif
                     if (!stem_ok)
                         continue;
                     for (size_t j = 0; j < EXT_COUNT; ++j) {
-#ifdef ALICEHUB_LINUX
-                        bool ext_ok = !strcmp(ext, extensions[j]);
-#else
                         bool ext_ok = !strcasecmp(ext, extensions[j]);
-#endif
                         if (ext_ok && !cover_found[i][j]) {
                             size_t nlen = strlen(n);
                             if (nlen < sizeof(cover_names[i][j])) {

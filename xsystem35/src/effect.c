@@ -130,12 +130,14 @@ enum effect_type from_sact_effect(enum sact_effect effect) {
 typedef struct {
 	SDL_Texture *tx;
 	SDL_Rect rect;
+	bool is_screen_texture;
 } EffectTexture;
 
 static EffectTexture *create_effect_texture(surface_t *as, int x, int y, int w, int h) {
 	EffectTexture *t = calloc(1, sizeof(EffectTexture));
 	if (!as) {
-		t->tx = gfx_texture;
+		t->is_screen_texture = true;
+		t->tx = NULL;
 		t->rect = (SDL_Rect){ x, y, w, h };
 	} else {
 		SDL_Surface *sf = gfx_createSurfaceView(as->sdl_surface, x, y, w, h);
@@ -156,12 +158,21 @@ static EffectTexture *create_effect_texture_from_surface(SDL_Surface *sf) {
 static void destroy_effect_texture(EffectTexture *t) {
 	if (!t)
 		return;
-	if (t->tx && t->tx != gfx_texture)
+	if (!t->is_screen_texture && t->tx)
 		SDL_DestroyTexture(t->tx);
 	free(t);
 }
 
+static inline SDL_Texture *effect_texture_sdl(const EffectTexture *t) {
+	if (!t)
+		return NULL;
+	return t->is_screen_texture ? gfx_texture : t->tx;
+}
+
 static bool render_effect_texture(EffectTexture *t, const SDL_Rect* srcrect, const SDL_Rect* dstrect) {
+	SDL_Texture *tx = effect_texture_sdl(t);
+	if (!tx)
+		return false;
 	SDL_Rect real_srcrect;
 	if (!srcrect) {
 		real_srcrect = t->rect;
@@ -170,7 +181,7 @@ static bool render_effect_texture(EffectTexture *t, const SDL_Rect* srcrect, con
 		real_srcrect.x += t->rect.x;
 		real_srcrect.y += t->rect.y;
 	}
-	return sdl_RenderTexture(gfx_renderer, t->tx, &real_srcrect, dstrect);
+	return sdl_RenderTexture(gfx_renderer, tx, &real_srcrect, dstrect);
 }
 
 struct effect {
@@ -256,11 +267,14 @@ static struct effect *crossfade_new(SDL_Rect *rect, EffectTexture *old, EffectTe
 
 static void crossfade_draw(struct effect *eff, float progress) {
 	render_effect_texture(eff->tx_old, NULL, &eff->dst_rect);
-	SDL_SetTextureBlendMode(eff->tx_new->tx, SDL_BLENDMODE_BLEND);
-	SDL_SetTextureAlphaMod(eff->tx_new->tx, progress * 255);
+	SDL_Texture *tx = effect_texture_sdl(eff->tx_new);
+	if (!tx)
+		return;
+	SDL_SetTextureBlendMode(tx, SDL_BLENDMODE_BLEND);
+	SDL_SetTextureAlphaMod(tx, progress * 255);
 	render_effect_texture(eff->tx_new, NULL, &eff->dst_rect);
-	SDL_SetTextureAlphaMod(eff->tx_new->tx, 255);
-	SDL_SetTextureBlendMode(eff->tx_new->tx, SDL_BLENDMODE_NONE);
+	SDL_SetTextureAlphaMod(tx, 255);
+	SDL_SetTextureBlendMode(tx, SDL_BLENDMODE_NONE);
 }
 
 static void crossfade_free(struct effect *eff) {
@@ -306,7 +320,10 @@ static void crossfade_animation_draw_sub(SDL_Rect *rect, EffectTexture *tx, int 
 		render_effect_texture(tx, &sr, &dr);
 	}
 
-	SDL_SetTextureBlendMode(tx->tx, SDL_BLENDMODE_BLEND);
+	SDL_Texture *sdl_tx = effect_texture_sdl(tx);
+	if (!sdl_tx)
+		return;
+	SDL_SetTextureBlendMode(sdl_tx, SDL_BLENDMODE_BLEND);
 	for (int i = 0; i < band_width; i++) {
 		SDL_Rect sr;
 		if (lr) {
@@ -327,11 +344,11 @@ static void crossfade_animation_draw_sub(SDL_Rect *rect, EffectTexture *tx, int 
 		SDL_Rect dr = sr;
 		move_rect(&sr, tx_x, tx_y);
 		move_rect(&dr, rect->x, rect->y);
-		SDL_SetTextureAlphaMod(tx->tx, 255 - (i + 1) * (256 / band_width));
+		SDL_SetTextureAlphaMod(sdl_tx, 255 - (i + 1) * (256 / band_width));
 		render_effect_texture(tx, &sr, &dr);
 	}
-	SDL_SetTextureAlphaMod(tx->tx, 255);
-	SDL_SetTextureBlendMode(tx->tx, SDL_BLENDMODE_NONE);
+	SDL_SetTextureAlphaMod(sdl_tx, 255);
+	SDL_SetTextureBlendMode(sdl_tx, SDL_BLENDMODE_NONE);
 }
 
 static void crossfade_animation_draw(struct effect *eff, float progress) {
@@ -413,8 +430,11 @@ static void mosaic(EffectTexture *src, SDL_Texture *tmp, SDL_Texture *dst, int w
 		.w = max(1, (int)(w / scale)),
 		.h = max(1, (int)(h / scale)),
 	};
+	SDL_Texture *src_tx = effect_texture_sdl(src);
+	if (!src_tx)
+		return;
 	SDL_SetRenderTarget(gfx_renderer, tmp);
-	sdl_RenderTexture(gfx_renderer, src->tx, &src->rect, &sample);
+	sdl_RenderTexture(gfx_renderer, src_tx, &src->rect, &sample);
 
 	// Keep software renderers from allocating a full-size, scale-times-larger surface.
 	SDL_Rect dstr = { .w = w, .h = h };
@@ -960,9 +980,12 @@ static void blend_animation_draw(struct effect *eff, float progress) {
 	}
 
 	render_effect_texture(bg, NULL, &eff->dst_rect);
+	SDL_Texture *fg_tx = effect_texture_sdl(fg);
+	if (!fg_tx)
+		return;
 	int k = (lr ? eff->dst_rect.w : eff->dst_rect.h) * progress;
-	SDL_SetTextureBlendMode(fg->tx, SDL_BLENDMODE_BLEND);
-	SDL_SetTextureAlphaMod(fg->tx, 127);
+	SDL_SetTextureBlendMode(fg_tx, SDL_BLENDMODE_BLEND);
+	SDL_SetTextureAlphaMod(fg_tx, 127);
 
 	SDL_Rect sr = {0, 0, eff->dst_rect.w, eff->dst_rect.h};
 	SDL_Rect dr = eff->dst_rect;
@@ -981,8 +1004,8 @@ static void blend_animation_draw(struct effect *eff, float progress) {
 	}
 	render_effect_texture(fg, &sr, &dr);
 
-	SDL_SetTextureAlphaMod(fg->tx, 255);
-	SDL_SetTextureBlendMode(fg->tx, SDL_BLENDMODE_NONE);
+	SDL_SetTextureAlphaMod(fg_tx, 255);
+	SDL_SetTextureBlendMode(fg_tx, SDL_BLENDMODE_NONE);
 }
 
 static void blend_animation_free(struct effect *eff) {
@@ -1046,15 +1069,18 @@ static void zoom_blend_blur_draw(struct effect *eff, float progress) {
 	struct zoom_blend_blur_effect *this = (struct zoom_blend_blur_effect *)eff;
 
 	sdl_RenderFillRect(gfx_renderer, &eff->dst_rect);
-	EffectTexture texture_rect = { NULL, { 0, 0, eff->dst_rect.w, eff->dst_rect.h } };
+	EffectTexture texture_rect = { .tx = NULL, .rect = { 0, 0, eff->dst_rect.w, eff->dst_rect.h }, .is_screen_texture = false };
 	for (int i = 0; i < ZOOM_BLEND_BLUR_STEPS; i++) {
 		texture_rect.tx = this->tx[i];
 		EffectTexture *t = this->tx[i] ? &texture_rect : eff->tx_new;
-		SDL_SetTextureBlendMode(t->tx, SDL_BLENDMODE_ADD);
-		SDL_SetTextureAlphaMod(t->tx, 255 / ZOOM_BLEND_BLUR_STEPS);
+		SDL_Texture *tx = effect_texture_sdl(t);
+		if (!tx)
+			continue;
+		SDL_SetTextureBlendMode(tx, SDL_BLENDMODE_ADD);
+		SDL_SetTextureAlphaMod(tx, 255 / ZOOM_BLEND_BLUR_STEPS);
 		render_effect_texture(t, NULL, &eff->dst_rect);
-		SDL_SetTextureBlendMode(t->tx, SDL_BLENDMODE_NONE);
-		SDL_SetTextureAlphaMod(t->tx, 255);
+		SDL_SetTextureBlendMode(tx, SDL_BLENDMODE_NONE);
+		SDL_SetTextureAlphaMod(tx, 255);
 	}
 }
 
@@ -1105,8 +1131,13 @@ static EffectTexture *blur(struct linear_blur_effect *this, EffectTexture *src, 
 	SDL_SetRenderTarget(gfx_renderer, dst->tx);
 	SDL_SetRenderDrawColor(gfx_renderer, 0, 0, 0, 255);
 	SDL_RenderClear(gfx_renderer);
-	SDL_SetTextureBlendMode(src->tx, SDL_BLENDMODE_ADD);
-	SDL_SetTextureAlphaMod(src->tx, 127);
+	SDL_Texture *src_tx = effect_texture_sdl(src);
+	if (!src_tx) {
+		SDL_SetRenderTarget(gfx_renderer, NULL);
+		return dst;
+	}
+	SDL_SetTextureBlendMode(src_tx, SDL_BLENDMODE_ADD);
+	SDL_SetTextureAlphaMod(src_tx, 127);
 
 	SDL_Rect dr = {0, 0, w, h};
 	*(vertical ? &dr. y : &dr.x) = -stride / 2;
@@ -1130,8 +1161,8 @@ static EffectTexture *blur(struct linear_blur_effect *this, EffectTexture *src, 
 		render_effect_texture(src, &sr, &dr);
 	}
 
-	SDL_SetTextureAlphaMod(src->tx, 255);
-	SDL_SetTextureBlendMode(src->tx, SDL_BLENDMODE_NONE);
+	SDL_SetTextureAlphaMod(src_tx, 255);
+	SDL_SetTextureBlendMode(src_tx, SDL_BLENDMODE_NONE);
 	SDL_SetRenderTarget(gfx_renderer, NULL);
 
 	return dst;
@@ -1481,7 +1512,9 @@ static void rotate_draw(struct effect *eff, float progress) {
 	r.w *= scale;
 	r.h *= scale;
 	render_effect_texture(bg_texture, NULL, &eff->dst_rect);
-	sdl_RenderTextureRotated(gfx_renderer, fg_texture->tx, &fg_texture->rect, &r, angle, NULL, SDL_FLIP_NONE);
+	SDL_Texture *fg_tx = effect_texture_sdl(fg_texture);
+	if (fg_tx)
+		sdl_RenderTextureRotated(gfx_renderer, fg_tx, &fg_texture->rect, &r, angle, NULL, SDL_FLIP_NONE);
 }
 
 static void rotate_free(struct effect *eff) {

@@ -8,6 +8,7 @@
 
 static pthread_t worker;
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+static HubLifecycleNode lifecycle;
 static HubStorage result, display;
 static bool running, done, operation_ok;
 
@@ -27,24 +28,43 @@ static void *storage_job(void *arg)
 
 static void join_storage(void)
 {
-    if (running)
-        pthread_join(worker, NULL);
+    pthread_mutex_lock(&mutex);
+    bool was_running = running;
     running = false;
+    pthread_mutex_unlock(&mutex);
+    if (was_running)
+        pthread_join(worker, NULL);
+}
+
+static void on_storage_lifecycle(bool exiting, void *userdata)
+{
+    (void)userdata;
+    if (exiting)
+        join_storage();
 }
 
 static bool start_storage(HubApp *app, bool clear)
 {
     static int clear_job;
+    pthread_mutex_lock(&mutex);
+    if (running) {
+        pthread_mutex_unlock(&mutex);
+        return false;
+    }
+    pthread_mutex_unlock(&mutex);
     pthread_attr_t attr;
     if (pthread_attr_init(&attr))
         return false;
+    pthread_mutex_lock(&mutex);
     done = false;
     running = !pthread_attr_setstacksize(&attr, 128 * 1024) &&
               !pthread_create(&worker, &attr, storage_job, clear ? &clear_job : NULL);
+    bool started = running;
+    pthread_mutex_unlock(&mutex);
     pthread_attr_destroy(&attr);
-    if (!running)
+    if (!started)
         hub_toast(app, support_tr("无法读取存储", "ストレージを読み込めません", "Could not read storage"));
-    return running;
+    return started;
 }
 
 static void poll_storage(HubApp *app)
@@ -168,6 +188,7 @@ void support_register_storage(HubApp *app)
     static const HubScreen storage = {"support.storage", storage_draw, storage_input};
     static const HubScreen clear = {"support.clear-cache", clear_draw, clear_input};
     static const HubActionEntry action = {.screen_id = "support.storage", .label_fn = storage_title};
+    hub_lifecycle_register(&lifecycle, on_storage_lifecycle, NULL);
     if (atexit(join_storage))
         return;
     hub_register_screen(app, &storage);

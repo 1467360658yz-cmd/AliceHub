@@ -612,6 +612,18 @@ static void dungeon_render(struct sact_sprite *sp)
 	if (ctx->texture.w <= 0 || ctx->texture.h <= 0 || !ctx->texture.handle || !ctx->depth_buffer)
 		return;
 
+	/* Pre-initialize visible character sprite textures before binding the dungeon FBO,
+	 * because lazy sprite_get_texture() calls gfx_reset_framebuffer() and clobbers FBO state. */
+	if (ctx->characters) {
+		for (int i = 0; i < DRAWFIELD_NR_CHARACTERS; i++) {
+			if (!ctx->characters[i].show || ctx->characters[i].sprite <= 0)
+				continue;
+			struct sact_sprite *csp = sact_try_get_sprite(ctx->characters[i].sprite);
+			if (csp)
+				sprite_get_texture(csp);
+		}
+	}
+
 	if (!dungeon_bind_fbo(ctx)) {
 		gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, 0);
 		return;

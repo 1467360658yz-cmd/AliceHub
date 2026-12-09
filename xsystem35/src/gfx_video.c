@@ -605,6 +605,7 @@ void gfx_setViewSize(int w, int h) {
 		SDL_DestroyTexture(gfx_texture);
 	gfx_texture = SDL_CreateTexture(
 		gfx_renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, w, h);
+	gfx_invalidateStaging();
 
 #ifdef __EMSCRIPTEN__
 	EM_ASM( xsystem35.shell.windowSizeChanged(); );
@@ -621,6 +622,7 @@ void gfx_handleRenderReset(void) {
 	}
 	gfx_texture = SDL_CreateTexture(
 		gfx_renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, view_w, view_h);
+	gfx_invalidateStaging();
 	if (gfx_texture && main_surface && nact->ags.view_area.w > 0 && nact->ags.view_area.h > 0) {
 		gfx_updateAll(&nact->ags.view_area);
 	} else {

@@ -1028,6 +1028,7 @@ static void draw_character(struct dungeon_renderer *r, struct dungeon_render_sta
 		return;
 	if (!had_handle) {
 		state->bound_color_tex = 0;
+		state->bound_light_tex = 0;
 		state->active_tex_unit = 0;
 	}
 

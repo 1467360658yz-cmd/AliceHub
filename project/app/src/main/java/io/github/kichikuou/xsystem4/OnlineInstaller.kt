@@ -1307,6 +1307,9 @@ object OnlineInstaller {
         } ?: return false
         val baseRelease = releases[baseIdx]
         val installedIdx = matchInstalledIndex(releases, installed)
+        if (installedIdx in 0 until patchIdx && sameReleaseGroup(patch, releases[installedIdx])) {
+            return false
+        }
         if (installedIdx in patchIdx..baseIdx && sameReleaseGroup(patch, releases[installedIdx])) return true
         return isInstalledMatchingBaseRelease(baseRelease, installed)
     }

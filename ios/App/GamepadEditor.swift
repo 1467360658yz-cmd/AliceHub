@@ -50,8 +50,8 @@ struct GamepadEditor: View {
                                 Text(padText(control.label)).tag(Optional(control.id))
                             }
                         }
-                        if let index = profile.virtual.controls.firstIndex(where: { $0.id == selectedID }) {
-                            controlSettings(at: index)
+                        if let selectedID, let selectedControl = profile.virtual.controls.first(where: { $0.id == selectedID }) {
+                            controlSettings(for: selectedControl)
                         }
                         Menu(padText("Add control")) {
                             addControl("Button", .button)
@@ -218,25 +218,40 @@ struct GamepadEditor: View {
             .position(control.center(in: bounds))
     }
 
+    private func controlBinding<T>(id: String, fallback: T, _ keyPath: WritableKeyPath<PadControl, T>) -> Binding<T> {
+        Binding(
+            get: {
+                guard let idx = profile.virtual.controls.firstIndex(where: { $0.id == id }) else { return fallback }
+                return profile.virtual.controls[idx][keyPath: keyPath]
+            },
+            set: { newValue in
+                guard let idx = profile.virtual.controls.firstIndex(where: { $0.id == id }) else { return }
+                profile.virtual.controls[idx][keyPath: keyPath] = newValue
+            }
+        )
+    }
+
     @ViewBuilder
-    private func controlSettings(at index: Int) -> some View {
-        let binding = $profile.virtual.controls[index]
-        Toggle(padText("Visible"), isOn: binding.visible)
-        slider("Size", value: binding.scale, range: 0.6...1.6)
-        slider("Opacity", value: binding.opacity, range: 0.3...1)
-        if binding.wrappedValue.kind == .button {
-            TextField(padText("Label"), text: binding.label)
-            actionPicker("Action", action: binding.action)
-            Picker(padText("Shape"), selection: binding.shape) {
+    private func controlSettings(for control: PadControl) -> some View {
+        let id = control.id
+        Toggle(padText("Visible"), isOn: controlBinding(id: id, fallback: control.visible, \.visible))
+        slider("Size", value: controlBinding(id: id, fallback: control.scale, \.scale), range: 0.6...1.6)
+        slider("Opacity", value: controlBinding(id: id, fallback: control.opacity, \.opacity), range: 0.3...1)
+        if control.kind == .button {
+            TextField(padText("Label"), text: controlBinding(id: id, fallback: control.label, \.label))
+            actionPicker("Action", action: controlBinding(id: id, fallback: control.action, \.action))
+            Picker(padText("Shape"), selection: controlBinding(id: id, fallback: control.shape, \.shape)) {
                 Text(padText("Circle")).tag(PadControl.Shape.circle)
                 Text(padText("Square")).tag(PadControl.Shape.square)
                 Text(padText("Pill")).tag(PadControl.Shape.pill)
             }
         } else {
-            modePicker("Mode", mode: binding.mode)
+            modePicker("Mode", mode: controlBinding(id: id, fallback: control.mode, \.mode))
         }
         Button(padText("Remove Control"), role: .destructive) {
-            deletion = profile.virtual.deleteControl(at: index)
+            if let idx = profile.virtual.controls.firstIndex(where: { $0.id == id }) {
+                deletion = profile.virtual.deleteControl(at: idx)
+            }
             selectedID = nil
         }
     }

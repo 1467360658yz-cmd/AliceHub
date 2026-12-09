@@ -450,6 +450,8 @@ bool hub_save_recover(const char *destination)
     DIR *dir = opendir(*parent ? parent : "/");
     if (!dir)
         return errno == ENOENT;
+    char **stage_names = NULL;
+    size_t stage_count = 0, stage_cap = 0;
     bool ok = true;
     for (;;) {
         errno = 0;
@@ -462,38 +464,66 @@ bool hub_save_recover(const char *destination)
         if (strlen(name) != 16 || strncmp(name, ".save-stage-", 12) ||
             strspn(name + 12, "0123456789") != 4)
             continue;
-        if (!child_path(stage, parent, name) || !child_path(journal, stage, "publishing") ||
-            !child_path(previous, stage, "previous")) {
+        if (stage_count == stage_cap) {
+            size_t next = stage_cap ? stage_cap * 2 : 8;
+            char **grown = realloc(stage_names, next * sizeof(*stage_names));
+            if (!grown) {
+                errno = ENOMEM;
+                ok = false;
+                break;
+            }
+            stage_names = grown;
+            stage_cap = next;
+        }
+        char *copy = strdup(name);
+        if (!copy) {
+            errno = ENOMEM;
             ok = false;
             break;
         }
-        FILE *file = fopen(journal, "rb");
-        if (!file) {
-            if (errno == ENOENT)
-                continue;
-            ok = false;
-            break;
-        }
-        int flag = fgetc(file);
-        char target[HUB_NAME_SIZE];
-        size_t length = fread(target, 1, sizeof(target), file);
-        bool valid = (flag == '0' || flag == '1') && length && length < sizeof(target) && !ferror(file);
-        fclose(file);
-        if (!valid) {
-            errno = EINVAL;
-            ok = false;
-            break;
-        }
-        if (strlen(leaf) != length || memcmp(leaf, target, length))
-            continue;
-        if (!rollback_save_publish(destination, previous, journal, flag == '1')) {
-            ok = false;
-            break;
-        }
-        remove_save_tree(stage);
+        stage_names[stage_count++] = copy;
     }
     int saved = errno;
     closedir(dir);
+    if (ok) {
+        for (size_t i = 0; i < stage_count; ++i) {
+            if (!child_path(stage, parent, stage_names[i]) || !child_path(journal, stage, "publishing") ||
+                !child_path(previous, stage, "previous")) {
+                saved = errno;
+                ok = false;
+                break;
+            }
+            FILE *file = fopen(journal, "rb");
+            if (!file) {
+                if (errno == ENOENT)
+                    continue;
+                saved = errno;
+                ok = false;
+                break;
+            }
+            int flag = fgetc(file);
+            char target[HUB_NAME_SIZE];
+            size_t length = fread(target, 1, sizeof(target), file);
+            bool valid = (flag == '0' || flag == '1') && length && length < sizeof(target) && !ferror(file);
+            fclose(file);
+            if (!valid) {
+                saved = EINVAL;
+                ok = false;
+                break;
+            }
+            if (strlen(leaf) != length || memcmp(leaf, target, length))
+                continue;
+            if (!rollback_save_publish(destination, previous, journal, flag == '1')) {
+                saved = errno;
+                ok = false;
+                break;
+            }
+            remove_save_tree(stage);
+        }
+    }
+    for (size_t i = 0; i < stage_count; ++i)
+        free(stage_names[i]);
+    free(stage_names);
     errno = saved;
     if (!ok)
         return false;
@@ -503,7 +533,8 @@ bool hub_save_recover(const char *destination)
     if (dest_dir) {
         static const char suffix[] = ".switch-old";
         const size_t suffix_len = sizeof(suffix) - 1;
-        bool recovered = false;
+        char **old_names = NULL;
+        size_t old_count = 0, old_cap = 0;
         for (;;) {
             struct dirent *entry = readdir(dest_dir);
             if (!entry)
@@ -511,23 +542,39 @@ bool hub_save_recover(const char *destination)
             size_t len = strlen(entry->d_name);
             if (len <= suffix_len || strcmp(entry->d_name + len - suffix_len, suffix) != 0)
                 continue;
+            if (old_count == old_cap) {
+                size_t next = old_cap ? old_cap * 2 : 8;
+                char **grown = realloc(old_names, next * sizeof(*old_names));
+                if (!grown)
+                    break;
+                old_names = grown;
+                old_cap = next;
+            }
+            char *copy = strdup(entry->d_name);
+            if (!copy)
+                break;
+            old_names[old_count++] = copy;
+        }
+        closedir(dest_dir);
+        bool recovered = false;
+        for (size_t i = 0; i < old_count; ++i) {
+            size_t len = strlen(old_names[i]);
             char old_path[TREE_PATH_SIZE], target_path[TREE_PATH_SIZE];
             char base[HUB_NAME_SIZE];
             size_t base_len = len - suffix_len;
-            if (base_len >= sizeof(base))
-                continue;
-            memcpy(base, entry->d_name, base_len);
-            base[base_len] = '\0';
-            if (!child_path(old_path, destination, entry->d_name) ||
-                !child_path(target_path, destination, base))
-                continue;
-            struct stat st;
-            if (lstat(target_path, &st) != 0 && errno == ENOENT) {
-                if (rename(old_path, target_path) == 0)
-                    recovered = true;
+            if (base_len < sizeof(base) &&
+                (memcpy(base, old_names[i], base_len), base[base_len] = '\0', true) &&
+                child_path(old_path, destination, old_names[i]) &&
+                child_path(target_path, destination, base)) {
+                struct stat st;
+                if (lstat(target_path, &st) != 0 && errno == ENOENT) {
+                    if (rename(old_path, target_path) == 0)
+                        recovered = true;
+                }
             }
+            free(old_names[i]);
         }
-        closedir(dest_dir);
+        free(old_names);
         if (recovered)
             save_flush();
     }

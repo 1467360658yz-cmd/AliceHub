@@ -384,6 +384,9 @@ void hub_exit_unlock(void)
     pthread_mutex_unlock(&exit_lock_mutex);
 }
 
+static pthread_mutex_t lifecycle_mutex = PTHREAD_MUTEX_INITIALIZER;
+static HubLifecycleNode *lifecycle_head = NULL;
+
 static void switch_applet_bridge(AppletHookType type, void *userdata)
 {
     HubLifecycleNode *node = userdata;
@@ -398,25 +401,64 @@ static void switch_applet_bridge(AppletHookType type, void *userdata)
 
 void hub_lifecycle_register(HubLifecycleNode *node, HubLifecycleCallback cb, void *userdata)
 {
-    if (!node || !cb || node->registered)
+    if (!node || !cb)
         return;
+    pthread_mutex_lock(&lifecycle_mutex);
+    if (node->registered) {
+        pthread_mutex_unlock(&lifecycle_mutex);
+        return;
+    }
     node->callback = cb;
     node->userdata = userdata;
-    node->next = NULL;
+    node->next = lifecycle_head;
+    lifecycle_head = node;
     appletHook(&node->cookie, switch_applet_bridge, node);
     node->registered = true;
+    pthread_mutex_unlock(&lifecycle_mutex);
 }
 
 void hub_lifecycle_unregister(HubLifecycleNode *node)
 {
-    if (!node || !node->registered)
+    if (!node)
         return;
+    pthread_mutex_lock(&lifecycle_mutex);
+    if (!node->registered) {
+        pthread_mutex_unlock(&lifecycle_mutex);
+        return;
+    }
     appletUnhook(&node->cookie);
+    for (HubLifecycleNode **cur = &lifecycle_head; *cur; cur = &(*cur)->next) {
+        if (*cur == node) {
+            *cur = node->next;
+            break;
+        }
+    }
+    node->next = NULL;
     node->registered = false;
+    pthread_mutex_unlock(&lifecycle_mutex);
 }
 
 void hub_lifecycle_notify_exit(void)
 {
+    for (;;) {
+        HubLifecycleCallback cb = NULL;
+        void *userdata = NULL;
+        pthread_mutex_lock(&lifecycle_mutex);
+        HubLifecycleNode *node = lifecycle_head;
+        if (node) {
+            lifecycle_head = node->next;
+            appletUnhook(&node->cookie);
+            node->next = NULL;
+            node->registered = false;
+            cb = node->callback;
+            userdata = node->userdata;
+        }
+        pthread_mutex_unlock(&lifecycle_mutex);
+        if (!node)
+            break;
+        if (cb)
+            cb(true, userdata);
+    }
 }
 
 void hub_curl_apply_ca(void *curl_handle)
@@ -456,9 +498,10 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
         snprintf(error, 160, "This loader does not support launching another NRO.");
         return false;
     }
-    char nro[HUB_PATH_SIZE];
+    char nro[HUB_PATH_SIZE] = {0};
     if (!hub_engine_path(nro, game->engine) || access(nro, R_OK) != 0) {
-        snprintf(error, 160, "Engine NRO not found: %.120s", nro);
+        snprintf(error, 160, "Engine NRO not found: %.120s",
+                 nro[0] ? nro : hub_engines[game->engine].id);
         return false;
     }
     HubHandoff request = {.game = *game};

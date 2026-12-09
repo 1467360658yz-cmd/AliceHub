@@ -1,6 +1,7 @@
 #include "hub.h"
 #include "install_transaction.h"
 #include "instances.h"
+#include "online_download.h"
 #include "platform.h"
 #include "support_files.h"
 #include "update_screen.h"
@@ -423,6 +424,13 @@ static void launch_error(HubApp *app, const HubGame *game, const char *title, co
 
 void hub_launch(HubApp *app, const HubGame *game)
 {
+    if (hub_online_worker_busy()) {
+        hub_dialog(app, hub_tr("无法启动游戏", "ゲームを起動できません", "Cannot start game"),
+                   hub_tr("后台在线任务正在运行，请等待完成或取消后再启动游戏。",
+                          "オンライン処理が進行中です。完了またはキャンセルしてから起動してください。",
+                          "An online task is still running. Wait for it to finish or cancel it before launching."));
+        return;
+    }
     char error[160] = {0};
     if (!hub_launch_game(app, game, error)) {
         launch_error(app, game, hub_tr("无法启动游戏", "ゲームを起動できません", "Cannot start game"),
@@ -1274,6 +1282,7 @@ int main(int argc, char **argv)
         }
         svcSleepThread(16000000);
     }
+    hub_lifecycle_notify_exit();
 #endif
     status = 0;
 finish:

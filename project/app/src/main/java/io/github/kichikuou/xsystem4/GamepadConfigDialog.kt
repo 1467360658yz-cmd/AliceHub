@@ -445,8 +445,10 @@ class GamepadConfigController(
                 GamepadBridge.clearPerGameOverride(uiCtx, normalizedKey)
                 perGameMode = false
                 draft = GamepadBridge.loadProfile(uiCtx, null)
+                GamepadBridge.syncProfileToNative(draft)
                 markDirty(false)
                 refreshAllUi()
+                onSaved(draft)
                 Toast.makeText(uiCtx, tr("已还原全局配置", "共通設定に戻しました", "Restored global"), Toast.LENGTH_SHORT).show()
             }
         }

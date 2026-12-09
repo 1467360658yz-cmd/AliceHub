@@ -2,6 +2,7 @@ package io.github.kichikuou.xsystem4
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Application
 import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -9,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
 import android.util.TypedValue
@@ -41,6 +43,9 @@ object AppUpdater {
     @Volatile
     private var pendingInstallApk: File? = null
 
+    @Volatile
+    private var pendingInstallNeedsPrompt: Boolean = false
+
     private val downloadActive = AtomicBoolean(false)
 
     fun isDownloadActive(): Boolean = downloadActive.get()
@@ -53,6 +58,7 @@ object AppUpdater {
 
     fun clearPendingForTest() {
         pendingInstallApk = null
+        pendingInstallNeedsPrompt = false
         cachedRelease = null
         downloadActive.set(false)
     }
@@ -209,16 +215,6 @@ object AppUpdater {
         val safeName = sanitizeApkFileName(release.apkName, release.tag)
         val targetApk = File(dir, safeName)
 
-        // Reuse already downloaded & verified APK if present.
-        if (targetApk.isFile &&
-            verifyApkIntegrity(targetApk, release.apkSize, release.sha256) &&
-            verifyApkPackage(activity, targetApk)
-        ) {
-            downloadActive.set(false)
-            installApk(activity, targetApk)
-            return
-        }
-
         val cancelled = AtomicBoolean(false)
         val density = activity.resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density + 0.5f).toInt()
@@ -267,74 +263,137 @@ object AppUpdater {
         CustomPalette.applyToDialog(progressDlg)
 
         val appCtx = activity.applicationContext
+        val application = appCtx as? Application
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val lifecycleUnregistered = AtomicBoolean(false)
+        var lifecycleCallbacks: Application.ActivityLifecycleCallbacks? = null
+        var resumedActivityRef: java.lang.ref.WeakReference<Activity>? =
+            if (activity is LauncherActivity || activity is SettingsActivity) java.lang.ref.WeakReference(activity) else null
+        fun unregisterLifecycleCallbacks() {
+            val cb = lifecycleCallbacks ?: return
+            if (lifecycleUnregistered.compareAndSet(false, true)) {
+                application?.unregisterActivityLifecycleCallbacks(cb)
+            }
+        }
+        if (application != null) {
+            val cb = object : Application.ActivityLifecycleCallbacks {
+                override fun onActivityCreated(a: Activity, savedInstanceState: Bundle?) {}
+                override fun onActivityStarted(a: Activity) {}
+                override fun onActivityResumed(a: Activity) {
+                    if (a is LauncherActivity || a is SettingsActivity) {
+                        resumedActivityRef = java.lang.ref.WeakReference(a)
+                    }
+                }
+                override fun onActivityPaused(a: Activity) {
+                    if (resumedActivityRef?.get() === a) {
+                        resumedActivityRef = null
+                    }
+                }
+                override fun onActivityStopped(a: Activity) {}
+                override fun onActivitySaveInstanceState(a: Activity, outState: Bundle) {}
+                override fun onActivityDestroyed(a: Activity) {
+                    if (resumedActivityRef?.get() === a) {
+                        resumedActivityRef = null
+                    }
+                    if (a === activity) {
+                        if (progressDlg.isShowing) {
+                            try {
+                                progressDlg.dismiss()
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+                }
+            }
+            lifecycleCallbacks = cb
+            application.registerActivityLifecycleCallbacks(cb)
+        }
+
         Thread({
             var partFile: File? = null
             var errorMessage: String? = null
             var succeeded = false
             try {
-                if (!dir.exists()) dir.mkdirs()
-                cleanStaleUpdateFiles(dir, keepName = safeName)
-                partFile = File(dir, "$safeName.part")
-                if (partFile.exists()) partFile.delete()
-
-                var lastError: Exception? = null
-                for (url in release.downloadUrls) {
-                    if (cancelled.get()) break
-                    try {
-                        if (partFile.exists()) partFile.delete()
-                        val dl = downloadWithRedirects(
-                            urlStr = url,
-                            destFile = partFile,
-                            expectedSize = release.apkSize,
-                            cancelled = cancelled
-                        ) { downloaded, total ->
-                            activity.runOnUiThread {
-                                if (!progressDlg.isShowing || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
-                                if (total > 0L) {
-                                    val permille = ((downloaded * 1000L) / total).toInt().coerceIn(0, 1000)
-                                    val pct = (permille / 10).coerceIn(0, 100)
-                                    progressBar.isIndeterminate = false
-                                    progressBar.progress = permille
-                                    statusTv.text = activity.getString(R.string.update_downloading_percent, pct)
-                                    detailTv.text = "${formatSize(downloaded)} / ${formatSize(total)}"
-                                } else {
-                                    progressBar.isIndeterminate = true
-                                    statusTv.text = activity.getString(R.string.update_downloading_preparing)
-                                    detailTv.text = formatSize(downloaded)
-                                }
-                            }
+                // Verify any already-cached APK on the background thread (avoids main-thread SHA-256 I/O).
+                if (targetApk.isFile) {
+                    activity.runOnUiThread {
+                        if (progressDlg.isShowing && !activity.isFinishing && !activity.isDestroyed) {
+                            progressBar.isIndeterminate = true
+                            statusTv.text = activity.getString(R.string.update_verifying_package)
                         }
-                        if (cancelled.get()) break
-
-                        activity.runOnUiThread {
-                            if (progressDlg.isShowing && !activity.isFinishing && !activity.isDestroyed) {
-                                progressBar.isIndeterminate = true
-                                statusTv.text = activity.getString(R.string.update_verifying_package)
-                            }
-                        }
-
-                        if (!verifyApkIntegrity(partFile, release.apkSize, release.sha256, precomputedSha256 = dl.sha256Hex)) {
-                            throw IOException("Downloaded APK failed integrity verification")
-                        }
-                        if (!verifyApkPackage(appCtx, partFile)) {
-                            throw IOException("Downloaded APK package name mismatch")
-                        }
-                        if (targetApk.exists() && !targetApk.delete()) {
-                            throw IOException("Could not replace existing cached APK")
-                        }
-                        if (!partFile.renameTo(targetApk)) {
-                            throw IOException("Could not finalize downloaded APK")
-                        }
+                    }
+                    if (verifyApkIntegrity(targetApk, release.apkSize, release.sha256) &&
+                        verifyApkPackage(appCtx, targetApk)
+                    ) {
                         succeeded = true
-                        break
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Update download failed for $url", e)
-                        lastError = e
                     }
                 }
 
                 if (!succeeded && !cancelled.get()) {
-                    errorMessage = lastError?.message
+                    if (!dir.exists()) dir.mkdirs()
+                    cleanStaleUpdateFiles(dir, keepName = safeName)
+                    partFile = File(dir, "$safeName.part")
+                    if (partFile.exists()) partFile.delete()
+
+                    var lastError: Exception? = null
+                    for (url in release.downloadUrls) {
+                        if (cancelled.get()) break
+                        try {
+                            if (partFile.exists()) partFile.delete()
+                            val dl = downloadWithRedirects(
+                                urlStr = url,
+                                destFile = partFile,
+                                expectedSize = release.apkSize,
+                                cancelled = cancelled
+                            ) { downloaded, total ->
+                                activity.runOnUiThread {
+                                    if (!progressDlg.isShowing || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                                    if (total > 0L) {
+                                        val permille = ((downloaded * 1000L) / total).toInt().coerceIn(0, 1000)
+                                        val pct = (permille / 10).coerceIn(0, 100)
+                                        progressBar.isIndeterminate = false
+                                        progressBar.progress = permille
+                                        statusTv.text = activity.getString(R.string.update_downloading_percent, pct)
+                                        detailTv.text = "${formatSize(downloaded)} / ${formatSize(total)}"
+                                    } else {
+                                        progressBar.isIndeterminate = true
+                                        statusTv.text = activity.getString(R.string.update_downloading_preparing)
+                                        detailTv.text = formatSize(downloaded)
+                                    }
+                                }
+                            }
+                            if (cancelled.get()) break
+
+                            activity.runOnUiThread {
+                                if (progressDlg.isShowing && !activity.isFinishing && !activity.isDestroyed) {
+                                    progressBar.isIndeterminate = true
+                                    statusTv.text = activity.getString(R.string.update_verifying_package)
+                                }
+                            }
+
+                            if (!verifyApkIntegrity(partFile, release.apkSize, release.sha256, precomputedSha256 = dl.sha256Hex)) {
+                                throw IOException("Downloaded APK failed integrity verification")
+                            }
+                            if (!verifyApkPackage(appCtx, partFile)) {
+                                throw IOException("Downloaded APK package name mismatch")
+                            }
+                            if (targetApk.exists() && !targetApk.delete()) {
+                                throw IOException("Could not replace existing cached APK")
+                            }
+                            if (!partFile.renameTo(targetApk)) {
+                                throw IOException("Could not finalize downloaded APK")
+                            }
+                            succeeded = true
+                            break
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Update download failed for $url", e)
+                            lastError = e
+                        }
+                    }
+
+                    if (!succeeded && !cancelled.get()) {
+                        errorMessage = lastError?.message
+                    }
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Unexpected update error", e)
@@ -349,36 +408,48 @@ object AppUpdater {
                 downloadActive.set(false)
             }
 
-            activity.runOnUiThread {
+            mainHandler.post {
+                unregisterLifecycleCallbacks()
                 if (progressDlg.isShowing) {
                     try {
                         progressDlg.dismiss()
                     } catch (_: Throwable) {
                     }
                 }
-                if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                val deliveryActivity = if (!activity.isFinishing && !activity.isDestroyed) {
+                    activity
+                } else {
+                    resumedActivityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+                }
+                if (deliveryActivity == null) {
+                    if (succeeded && !cancelled.get()) {
+                        pendingInstallApk = targetApk
+                        pendingInstallNeedsPrompt = true
+                    }
+                    return@post
+                }
                 when {
                     cancelled.get() -> {
                         Toast.makeText(appCtx, R.string.install_cancelled_toast, Toast.LENGTH_SHORT).show()
                     }
                     succeeded -> {
-                        installApk(activity, targetApk)
+                        installApk(deliveryActivity, targetApk)
                     }
                     else -> {
-                        val dlg = AlertDialog.Builder(activity)
+                        val dlg = AlertDialog.Builder(deliveryActivity)
                             .setTitle(R.string.update_download_failed_title)
                             .setMessage(
                                 if (!errorMessage.isNullOrBlank()) {
-                                    activity.getString(R.string.update_download_failed_detail, errorMessage)
+                                    deliveryActivity.getString(R.string.update_download_failed_detail, errorMessage)
                                 } else {
-                                    activity.getString(R.string.update_download_failed_message)
+                                    deliveryActivity.getString(R.string.update_download_failed_message)
                                 }
                             )
                             .setPositiveButton(R.string.update_action_retry) { _, _ ->
-                                startDownloadAndInstall(activity, release)
+                                startDownloadAndInstall(deliveryActivity, release)
                             }
                             .setNeutralButton(R.string.update_action_release_page) { _, _ ->
-                                openUrl(activity, release.releaseUrl)
+                                openUrl(deliveryActivity, release.releaseUrl)
                             }
                             .setNegativeButton(R.string.cancel, null)
                             .show()
@@ -391,6 +462,7 @@ object AppUpdater {
 
     fun installApk(activity: Activity, apkFile: File): Boolean {
         if (activity.isFinishing || activity.isDestroyed || !apkFile.isFile) return false
+        pendingInstallNeedsPrompt = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) {
             pendingInstallApk = apkFile
             val dlg = AlertDialog.Builder(activity)
@@ -409,6 +481,7 @@ object AppUpdater {
                 }
                 .setNegativeButton(R.string.cancel) { _, _ ->
                     pendingInstallApk = null
+                    pendingInstallNeedsPrompt = false
                 }
                 .show()
             CustomPalette.applyToDialog(dlg)
@@ -437,7 +510,12 @@ object AppUpdater {
         if (activity.isFinishing || activity.isDestroyed) return false
         if (!pending.isFile) {
             pendingInstallApk = null
+            pendingInstallNeedsPrompt = false
             return false
+        }
+        if (pendingInstallNeedsPrompt) {
+            pendingInstallNeedsPrompt = false
+            return installApk(activity, pending)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) {
             return false

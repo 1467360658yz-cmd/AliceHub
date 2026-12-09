@@ -868,7 +868,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                 )
             },
             render = { snapshot ->
-                if (!isFinishing) {
+                if (!isFinishing && !isDestroyed) {
                     currentTarget = snapshot.target
                     applyThemeAccent(snapshot.accentColor)
                     syncTopSwitches(snapshot.floatingEnabled, snapshot.ctrlEnabled)
@@ -880,9 +880,11 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                 }
             },
             onError = {
-                if (initial) summary.setText(R.string.error)
-                else setModifierActionsEnabled(true)
-                if (!isFinishing) Toast.makeText(this, R.string.error, Toast.LENGTH_SHORT).show()
+                if (!isFinishing && !isDestroyed) {
+                    if (initial) summary.setText(R.string.error)
+                    else setModifierActionsEnabled(true)
+                    Toast.makeText(this, R.string.error, Toast.LENGTH_SHORT).show()
+                }
             }
         )
     }

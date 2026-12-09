@@ -55,14 +55,20 @@ static SDL_Texture *staging_texture;
 static bool staging_dirty;
 static SDL_Rect staging_dirty_rect;
 
+void gfx_invalidateStaging(void) {
+	staging_texture = NULL;
+	staging_dirty = true;
+}
+
 static void gfx_flushStaging(void) {
 	if (!gfx_texture || !staging_surface)
 		return;
 	if (staging_texture != gfx_texture) {
-		if (staging_surface->w == view_w && staging_surface->h == view_h)
+		if (staging_surface->w == view_w && staging_surface->h == view_h) {
 			SDL_UpdateTexture(gfx_texture, NULL, staging_surface->pixels, staging_surface->pitch);
-		staging_texture = gfx_texture;
-		staging_dirty = false;
+			staging_texture = gfx_texture;
+			staging_dirty = false;
+		}
 		return;
 	}
 	if (!staging_dirty)

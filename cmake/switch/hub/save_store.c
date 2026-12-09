@@ -108,27 +108,8 @@ static bool should_continue(const Store *store)
 
 static void discard_tree(const char *path, unsigned depth)
 {
-    if (depth > SAVE_TREE_DEPTH + 2)
-        return;
-    DIR *dir = opendir(path);
-    if (!dir) {
-        unlink(path);
-        return;
-    }
-    struct dirent *entry;
-    while ((entry = readdir(dir))) {
-        char child[SAVE_PATH_SIZE];
-        mode_t kind;
-        if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..") &&
-            path_join(child, path, entry->d_name) && inspect(child, &kind)) {
-            if (kind == S_IFDIR)
-                discard_tree(child, depth + 1);
-            else if (kind == S_IFREG)
-                unlink(child);
-        }
-    }
-    closedir(dir);
-    rmdir(path);
+    (void)depth;
+    (void)hub_remove_tree(path);
 }
 
 static bool copy_file(Store *store, const char *src, const char *dst)
@@ -317,6 +298,8 @@ static bool latest_backup(const char *backups, char path[SAVE_PATH_SIZE])
     DIR *dir = opendir(backups);
     if (!dir)
         return false;
+    char **candidates = NULL;
+    size_t count = 0, cap = 0;
     char latest[sizeof("SaveData-20260101-000000-0000")] = "";
     bool ok = true;
     for (;;) {
@@ -328,19 +311,50 @@ static bool latest_backup(const char *backups, char path[SAVE_PATH_SIZE])
         }
         const char *name = entry->d_name;
         if (strlen(name) != sizeof(latest) - 1 || strncmp(name, "SaveData-", 9) ||
-            strspn(name + 9, "0123456789-") != sizeof(latest) - 10 || strcmp(name, latest) <= 0)
+            strspn(name + 9, "0123456789-") != sizeof(latest) - 10)
             continue;
-        if (!(ok = path_join(path, backups, name)))
+        if (count == cap) {
+            size_t next = cap ? cap * 2 : 16;
+            char **grown = realloc(candidates, next * sizeof(*candidates));
+            if (!grown) {
+                errno = ENOMEM;
+                ok = false;
+                break;
+            }
+            candidates = grown;
+            cap = next;
+        }
+        char *copy = strdup(name);
+        if (!copy) {
+            errno = ENOMEM;
+            ok = false;
             break;
-        if (!hub_save_recover(path))
-            continue;
-        if (!(ok = inspect(path, &kind)))
-            break;
-        if (kind == S_IFDIR)
-            strcpy(latest, name);
+        }
+        candidates[count++] = copy;
     }
     int failure = errno;
     closedir(dir);
+    if (ok) {
+        for (size_t i = 0; i < count; ++i) {
+            if (strcmp(candidates[i], latest) <= 0)
+                continue;
+            if (!(ok = path_join(path, backups, candidates[i]))) {
+                failure = errno;
+                break;
+            }
+            if (!hub_save_recover(path))
+                continue;
+            if (!(ok = inspect(path, &kind))) {
+                failure = errno;
+                break;
+            }
+            if (kind == S_IFDIR)
+                strcpy(latest, candidates[i]);
+        }
+    }
+    for (size_t i = 0; i < count; ++i)
+        free(candidates[i]);
+    free(candidates);
     errno = failure;
     if (!ok)
         return false;

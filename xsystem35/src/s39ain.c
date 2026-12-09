@@ -81,27 +81,37 @@ bool s39ain_init(const char *path_to_ain, S39AIN *ain) {
 	
 	fseek(fp, 0, SEEK_END);
 	len = ftell(fp);
+	if (len < 20) {
+		WARNING("%s: ain file too small (%ld bytes)", path_to_ain, len);
+		fclose(fp);
+		return false;
+	}
 	fseek(fp, 0, SEEK_SET);
-	buf = malloc(len + 4); /* +4 : VARI/MSGI... 拡張のため */
-	if (fread(buf, len, 1, fp) != 1) {
+	buf = malloc((size_t)len + 4); /* +4 : VARI/MSGI... 拡張のため */
+	if (!buf) {
+		fclose(fp);
+		return false;
+	}
+	if (fread(buf, (size_t)len, 1, fp) != 1) {
 		WARNING("%s: %s", path_to_ain, strerror(errno));
 		free(buf);
 		fclose(fp);
 		return false;
 	}
+	memset(buf + len, 0, 4);
 	fclose(fp);
 	
-	p = buf;
+	p = (unsigned char *)buf;
 	/* first check */
-	if (0 != strncmp(p, "AIN", 3)) {
+	if (0 != memcmp(p, "AIN", 3)) {
 		WARNING("%s is not ain file", path_to_ain);
 		free(buf);
 		return false;
 	}
 	
 	/* decode .ain file (thanx to Tajiri) */
-	i = len -4;
-	p = buf +4;
+	i = (int)(len - 4);
+	p = (unsigned char *)buf + 4;
 	for (; i > 0; i--) {
 		unsigned char b = (*p) >> 6;
 		unsigned char c = (*p) << 2;
@@ -109,8 +119,8 @@ bool s39ain_init(const char *path_to_ain, S39AIN *ain) {
 		p++;
 	}
 	
-	p = buf +8;
-	if (0 != strncmp(p, "HEL0", 4)) {
+	p = (unsigned char *)buf + 8;
+	if (0 != memcmp(p, "HEL0", 4)) {
 		WARNING("%s is illigal ain file", path_to_ain);
 		free(buf);
 		return false;

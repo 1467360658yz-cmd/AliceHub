@@ -3,6 +3,7 @@ package io.github.kichikuou.xsystem4
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.app.Dialog
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -794,15 +795,41 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
                             val chooseTitle = getString(
                                 if (isCnPatch) R.string.cn_patch_choose_zip else R.string.mod_choose_zip
                             )
-                            startActivityForResult(
-                                Intent.createChooser(i, chooseTitle),
-                                REQ_MOD_LOCAL_ARCHIVE
-                            )
+                            try {
+                                startActivityForResult(
+                                    Intent.createChooser(i, chooseTitle),
+                                    REQ_MOD_LOCAL_ARCHIVE
+                                )
+                            } catch (_: ActivityNotFoundException) {
+                                Toast.makeText(
+                                    this,
+                                    GamepadBridge.tr(
+                                        this,
+                                        "未找到可用的文件选择器",
+                                        "ファイルピッカーが見つかりません",
+                                        "No file picker available"
+                                    ),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
                         }
                         1 -> {
-                            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }, REQ_MOD_LOCAL_DIR)
+                            try {
+                                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }, REQ_MOD_LOCAL_DIR)
+                            } catch (_: ActivityNotFoundException) {
+                                Toast.makeText(
+                                    this,
+                                    GamepadBridge.tr(
+                                        this,
+                                        "未找到可用的文件夹选择器",
+                                        "フォルダピッカーが見つかりません",
+                                        "No folder picker available"
+                                    ),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
                         }
                     }
                 }
@@ -937,6 +964,7 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         val switchingGroup = hasMod && OnlineInstaller.groupsConflict(entry.group, installed?.group)
         val switchBlockedByNoBackup = switchingGroup && !canRestore
         val installedIdx = if (hasMod) OnlineInstaller.matchInstalledIndex(visible, installed) else -1
+        val isPatchDowngrade = entry.isPatch && hasMod && !switchingGroup && installedIdx in 0 until index
         val hasMatchingBase = OnlineInstaller.hasMatchingBaseForPatch(visible, index, hasMod, installed)
         val comboSteps = if (entry.isPatch) {
             OnlineInstaller.computeStepsForSelectedRelease(
@@ -989,6 +1017,16 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
             if (switchBlockedByNoBackup) {
                 append("\n\n")
                 append(getString(R.string.mod_mgr_switch_requires_vanilla))
+            } else if (isPatchDowngrade) {
+                append("\n\n")
+                append(
+                    GamepadBridge.tr(
+                        this@ModManagerActivity,
+                        "当前已安装更新版本的补丁，不能直接覆盖旧补丁，需要完整重装基础包及目标补丁。",
+                        "より新しいパッチが導入済みのため、旧パッチのみの適用はできません。ベースと対象パッチの完全再インストールが必要です。",
+                        "A newer patch is currently installed. Applying an older patch directly is disabled; use a full base + patch reinstall instead."
+                    )
+                )
             } else if (entry.isPatch && !hasMatchingBase && !entry.baseVersion.isNullOrBlank()) {
                 append("\n\n")
                 append(getString(R.string.mod_mgr_patch_combo_hint, entry.baseVersion))
@@ -1016,10 +1054,16 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
             builder.setPositiveButton(posLabel) { _, _ ->
                 executeSteps(listOf(entry))
             }
-        } else if (switchingGroup) {
-            // Across conflicting MOD series, only allow full base+patch switch; never patch-only.
+        } else if (switchingGroup || isPatchDowngrade) {
+            // Across conflicting MOD series or when downgrading below a newer installed patch,
+            // only allow full base+patch reinstall; never patch-only overlay.
             if (comboSteps.size > 1) {
-                builder.setPositiveButton(R.string.mod_mgr_action_combo_install) { _, _ ->
+                val labelRes = if (isPatchDowngrade) {
+                    R.string.mod_mgr_action_combo_reinstall
+                } else {
+                    R.string.mod_mgr_action_combo_install
+                }
+                builder.setPositiveButton(labelRes) { _, _ ->
                     executeSteps(comboSteps)
                 }
             }
