@@ -452,6 +452,7 @@ jobs:
           xcrun swiftc macos/App/MacFileExport.swift macos/Tests/ExportChecks.swift -o build-macos-native.noindex/checks/ExportChecks
           ./build-macos-native.noindex/checks/ExportChecks
           python3 macos/Tests/test_adapters.py
+          python3 macos/Tests/test_modifier_ipc.py
           xcrun swiftc macos/App/MacPreferences.swift macos/Tests/PreferencesChecks.swift -o build-macos-native.noindex/checks/PreferencesChecks
           ./build-macos-native.noindex/checks/PreferencesChecks
 

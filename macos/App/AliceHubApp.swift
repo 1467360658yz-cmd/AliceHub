@@ -6,7 +6,20 @@ import AppKit
     @StateObject private var model = MacLibrary()
     @AppStorage(HubLanguage.storageKey) private var language = HubLanguage.system.rawValue
     @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var delegate
+    @State private var modifierEntry: MacGameSessions.Entry?
     init() { MacPreferences.migrate() }
+    private func openModifier(_ entry: MacGameSessions.Entry) {
+        guard modifierEntry == nil, let directory = entry.visibilityDirectory else { return }
+        do {
+            let client = try MacModifierClient.connect(directory: directory)
+            MacModifierClient.current = client
+            let gameID = model.games.first { $0.id == entry.id }?.game.id ?? entry.id
+            ModifierBridge.prepareForLaunch(gameID: gameID)
+            modifierEntry = entry
+            NSApp.activate(ignoringOtherApps: true)
+            NSApp.windows.first(where: { $0.canBecomeMain })?.makeKeyAndOrderFront(nil)
+        } catch { model.error = macLocalized("遊戲已退出或暫停，請恢復遊戲後重新開啟修改器。") }
+    }
     var body: some Scene {
         WindowGroup {
             LauncherView(library: model.library)
@@ -32,6 +45,10 @@ import AppKit
                                             .font(.callout.weight(.medium))
                                             .lineLimit(1)
                                             .fixedSize(horizontal: true, vertical: false)
+                                        if model.games.first(where: { $0.id == entry.id })?.game.engine != .legacySystem3 {
+                                            Button { openModifier(entry) } label: { Image(systemName: "slider.horizontal.3") }
+                                                .buttonStyle(.plain).help(hubText("修改器")).accessibilityLabel(hubText("修改器"))
+                                        }
                                         Button { model.stop(entry.id) } label: {
                                             Image(systemName: "xmark.circle.fill")
                                                 .foregroundStyle(.secondary)
@@ -50,6 +67,20 @@ import AppKit
                         }
                         .fixedSize(horizontal: false, vertical: true)
                         .background(.bar)
+                    }
+                }
+                .onReceive(Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()) { _ in
+                    if let entry = modifierEntry, !model.sessions.entries.contains(where: { $0.id == entry.id }) { modifierEntry = nil }
+                    for entry in model.sessions.entries {
+                        guard let file = entry.visibilityDirectory?.appendingPathComponent("modifier-open"), FileManager.default.fileExists(atPath: file.path) else { continue }
+                        try? FileManager.default.removeItem(at: file)
+                        if modifierEntry == nil { openModifier(entry) }
+                    }
+                }
+                .sheet(item: $modifierEntry, onDismiss: { MacModifierClient.current = nil; ModifierBridge.clearDisplayScaleGame() }) { entry in
+                    if let client = MacModifierClient.current {
+                        MacModifierPanel(client: client, gameID: model.games.first { $0.id == entry.id }?.game.id ?? entry.id)
+                            .environment(\.locale, (HubLanguage(rawValue: language) ?? .system).locale)
                     }
                 }
                 .alert(macLocalized("執行失敗"), isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) { Button(macLocalized("好")) { model.error = nil } } message: { Text(model.error ?? "") }

@@ -1,0 +1,135 @@
+// Session-local mailbox for the native UI. All VM changes use the engine's queued APIs.
+#import <AppKit/AppKit.h>
+#if defined(ALICEHUB_MODIFIER_SYSTEM4)
+#include "../../xsystem4/include/modifier_api.h"
+#else
+#include "../../xsystem35/src/xsystem35_main.h"
+#endif
+
+// Native title-bar entry remains available while the game has keyboard focus.
+@interface AliceHubModifierButton : NSObject
+@property(nonatomic, copy) NSString *directory;
+- (void)open:(id)sender;
+@end
+@implementation AliceHubModifierButton
+- (void)open:(id)sender {
+    [@"open" writeToFile:[self.directory stringByAppendingPathComponent:@"modifier-open"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    pid_t pid = (pid_t)atoi(getenv("ALICEHUB_LAUNCHER_PID") ?: "0");
+    if (pid > 0) [[NSRunningApplication runningApplicationWithProcessIdentifier:pid] activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+}
+@end
+
+static void installModifierButton(NSString *directory) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        static AliceHubModifierButton *target;
+        target = [AliceHubModifierButton new]; target.directory = directory;
+        NSHashTable<NSWindow *> *installed = [NSHashTable weakObjectsHashTable];
+        static dispatch_source_t uiTimer;
+        uiTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        dispatch_source_set_timer(uiTimer, DISPATCH_TIME_NOW, NSEC_PER_SEC, 100*NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(uiTimer, ^{
+            for (NSWindow *window in NSApp.windows) {
+                if (!(window.styleMask & NSWindowStyleMaskTitled) || [installed containsObject:window]) continue;
+                NSString *label = @(getenv("ALICEHUB_MODIFIER_LABEL") ?: "Modifier");
+                NSButton *button = [NSButton buttonWithTitle:label target:target action:@selector(open:)];
+                button.toolTip = [label stringByAppendingString:@" (⌘⇧M)"];
+                button.frame = NSMakeRect(0, 0, 100, 24);
+                NSTitlebarAccessoryViewController *accessory = [NSTitlebarAccessoryViewController new];
+                accessory.view = button; accessory.layoutAttribute = NSLayoutAttributeRight;
+                [window addTitlebarAccessoryViewController:accessory];
+                [installed addObject:window];
+            }
+        });
+        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+            NSEventModifierFlags flags = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+            if (flags == (NSEventModifierFlagCommand | NSEventModifierFlagShift) && [event.charactersIgnoringModifiers.lowercaseString isEqual:@"m"]) {
+                [target open:nil]; return nil;
+            }
+            return event;
+        }];
+        dispatch_resume(uiTimer);
+    });
+}
+
+static NSDictionary *snapshot(void) {
+#if defined(ALICEHUB_MODIFIER_SYSTEM4)
+    char *raw = modifier_api_get_live_state_json();
+    NSString *game = @(modifier_api_current_game());
+    NSString *engine = @"system4";
+#else
+    char *raw = xsystem35_modifier_live_state();
+    NSString *game = @"";
+    NSString *engine = @"system35";
+#endif
+    NSString *state = raw ? [NSString stringWithUTF8String:raw] : @"{}";
+    free(raw);
+    return @{@"engine":engine, @"game":game, @"state":state ?: @"{}"};
+}
+
+static NSDictionary *handle(NSDictionary *q) {
+    NSString *op = q[@"op"];
+    // Reject malformed envelopes before calling typed C entry points.
+    for (NSString *key in @[@"mask", @"game", @"font", @"scrollbar", @"speed", @"enabled"]) {
+        if (q[key] && ![q[key] isKindOfClass:NSNumber.class]) return @{@"error":@"Invalid number"};
+    }
+    if (q[@"gameID"] && ![q[@"gameID"] isKindOfClass:NSString.class]) return @{@"error":@"Invalid game ID"};
+    if (([op isEqual:@"getGameLocks"] || [op isEqual:@"setGameLocks"]) && !q[@"gameID"]) return @{@"error":@"Missing game ID"};
+    int mask = [q[@"mask"] intValue];
+    id value = @YES;
+    if ([op isEqual:@"state"]) return snapshot();
+#if defined(ALICEHUB_MODIFIER_SYSTEM4)
+    int game = [q[@"game"] intValue];
+    if (game < MODIFIER_LOCK_RANCE10 || game > MODIFIER_LOCK_RANCE09) return @{@"error":@"Invalid game"};
+    if ([op isEqual:@"getLocks"]) value = @(modifier_api_get_lock_mask(game));
+    else if ([op isEqual:@"setLocks"]) modifier_api_set_lock_mask(game,mask);
+    else if ([op isEqual:@"getGameLocks"]) value = @(modifier_api_get_game_lock_mask([q[@"gameID"] UTF8String]));
+    else if ([op isEqual:@"setGameLocks"]) modifier_api_set_game_lock_mask([q[@"gameID"] UTF8String],mask);
+    else if ([op isEqual:@"action"] && [q[@"action"] isKindOfClass:NSDictionary.class]) {
+        NSData *data = [NSJSONSerialization dataWithJSONObject:q[@"action"] options:0 error:nil];
+        modifier_api_apply_live_action([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding].UTF8String);
+    } else if ([op isEqual:@"restart"]) modifier_api_restart_game();
+    else if ([op isEqual:@"getControls"]) return @{@"speed":@(modifier_api_get_game_speed()), @"skip":@(modifier_api_get_ctrl_skip())};
+    else if ([op isEqual:@"speed"]) modifier_api_set_game_speed([q[@"speed"] intValue]);
+    else if ([op isEqual:@"skip"]) modifier_api_set_ctrl_skip([q[@"enabled"] boolValue]);
+    else if ([op isEqual:@"scale"]) modifier_api_set_ui_scale([q[@"font"] intValue], [q[@"scrollbar"] intValue]);
+    else return @{@"error":@"Unsupported operation"};
+#else
+    if ([op isEqual:@"getLocks"]) value = @(xsystem35_modifier_get_locks());
+    else if ([op isEqual:@"setLocks"]) xsystem35_modifier_set_locks(mask);
+    else if ([op isEqual:@"action35"] && [q[@"action"] isKindOfClass:NSString.class]) xsystem35_modifier_apply_action([q[@"action"] UTF8String]);
+    else if ([op isEqual:@"restart"]) { xsystem35_modifier_apply_action("sys35_restart_game"); }
+    else return @{@"error":@"Unsupported operation"};
+#endif
+    return @{@"value":value};
+}
+
+__attribute__((constructor)) static void startModifier(void) {
+    const char *path = getenv("ALICEHUB_VISIBILITY_DIR");
+    if (!path || !*path) return;
+    NSString *directory = @(path);
+    installModifierButton(directory);
+    // A serial worker remains responsive when the SDL main thread is busy drawing.
+    dispatch_queue_t queue = dispatch_queue_create("AliceHub.Modifier", DISPATCH_QUEUE_SERIAL);
+    static dispatch_source_t timer;
+    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
+    dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 20*NSEC_PER_MSEC, 5*NSEC_PER_MSEC);
+#if defined(ALICEHUB_MODIFIER_SYSTEM4)
+    if (getenv("ALICEHUB_GAME_SPEED")) modifier_api_set_game_speed(atoi(getenv("ALICEHUB_GAME_SPEED")));
+#endif
+    __block NSString *last = nil;
+    dispatch_source_set_event_handler(timer, ^{
+        @autoreleasepool {
+            NSData *data = [NSData dataWithContentsOfFile:[directory stringByAppendingPathComponent:@"modifier-request.json"]];
+            if (!data || data.length > 1024*1024) return;
+            NSDictionary *q = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if (![q isKindOfClass:NSDictionary.class] || ![q[@"id"] isKindOfClass:NSString.class] || ![q[@"op"] isKindOfClass:NSString.class] || ![q[@"expires"] isKindOfClass:NSNumber.class]) return;
+            if ([q[@"id"] isEqual:last]) return;
+            last = q[@"id"];
+            NSDictionary *result = [q[@"expires"] doubleValue] < NSDate.date.timeIntervalSince1970 ? @{@"error":@"Request expired"} : handle(q);
+            NSMutableDictionary *reply = [result mutableCopy]; reply[@"id"] = last;
+            NSData *output = [NSJSONSerialization dataWithJSONObject:reply options:0 error:nil];
+            [output writeToFile:[directory stringByAppendingPathComponent:@"modifier-response.json"] atomically:YES];
+        }
+    });
+    dispatch_resume(timer);
+}

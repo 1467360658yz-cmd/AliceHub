@@ -5,7 +5,7 @@ import re
 import runpy
 adapt_queue = runpy.run_path(str(Path(__file__).with_name("queue-pages.py")))["adapt_queue"]
 root=Path(__file__).resolve().parents[2]; dst=root/'macos/Shared';dst.mkdir(exist_ok=True)
-names='LauncherView GameDetailView HubSettingsView HubTheme GameArtwork GameExecutableIcon LibraryEntries OnlineGameCatalog OnlineGameDetailView OnlineGameInstaller BackgroundActivity ModCatalog ModInstaller ModManagerModel ModManagerView ModOverlay ModReleaseDetail ModArchiveExtractor UncensoredPatch UncensoredPatchView SaveManager SaveManagerView SaveSync SaveZip GlobalSaveEditor GlobalSaveEditorView SaveEditorView ModifierBridge GamepadEditor GameDisplayScaleView HubToolsView TouchControlsGuideView UpdateCheck'.split()
+names='LauncherView GameDetailView HubSettingsView HubTheme GameArtwork GameExecutableIcon LibraryEntries OnlineGameCatalog OnlineGameDetailView OnlineGameInstaller BackgroundActivity ModCatalog ModInstaller ModManagerModel ModManagerView ModOverlay ModReleaseDetail ModArchiveExtractor UncensoredPatch UncensoredPatchView SaveManager SaveManagerView SaveSync SaveZip GlobalSaveEditor GlobalSaveEditorView SaveEditorView ModifierBridge ModifierView ModifierEditor ModifierGamePanels GamepadEditor GameDisplayScaleView HubToolsView TouchControlsGuideView UpdateCheck'.split()
 def must_replace(s, old, new, count=-1, label=''):
  if old not in s:
   raise AssertionError(f'Expected pattern not found in {label}: {old!r}')
@@ -19,7 +19,7 @@ def block(s,start,replacement):
   i+=1
  return s[:a]+replacement+s[i:]
 adapt_review = runpy.run_path(str(Path(__file__).with_name("review-pages.py")))["adapt_review"]
-direct_shared = 'BackgroundActivity GameExecutableIcon LibraryEntries OnlineGameInstaller ModArchiveExtractor ModOverlay SaveZip GlobalSaveEditor UpdateCheck'.split()
+direct_shared = 'ModifierGamePanels BackgroundActivity GameExecutableIcon LibraryEntries OnlineGameInstaller ModArchiveExtractor ModOverlay SaveZip GlobalSaveEditor UpdateCheck'.split()
 names = [name for name in names if name not in direct_shared]
 outputs = {}
 for name in names:
@@ -37,11 +37,16 @@ for name in names:
  if name in ['UncensoredPatchView', 'ModManagerView', 'SaveManagerView', 'GamepadEditor', 'SaveEditorView', 'HubSettingsView']:
   s=must_replace(s, '.modifier(HubAppearanceModifier())', '.modifier(MacSheetSize()).modifier(HubAppearanceModifier())', 1, name)
  if name=='ModifierBridge':
-  s='import Foundation\nimport CoreFoundation\nenum ModifierBridge {\n'+s[s.index('    static func readLocalSave'):]
+  s=runpy.run_path(str(Path(__file__).with_name('modifier-pages.py')))['adapt_modifier'](s, block)
   s=must_replace(s, 'guard let raw = modifier_api_read_local_save_summary(url.path) else { return [:] }\n        defer { free(raw) }\n        return parse(String(cString: raw))','return parse(MacEngineTool.text(["read-local", url.path]) ?? "{}")', label=name)
   s=must_replace(s, 'guard let raw = modifier_api_read_global_save_summary(global, collection) else { return [:] }\n        defer { free(raw) }\n        return parse(String(cString: raw))','return parse(MacEngineTool.text(["read-global", global, collection]) ?? "{}")', label=name)
   s=must_replace(s, 'modifier_api_write_global_save_mod(global, collection, json)','MacEngineTool.succeeded(["write-global", global, collection, json])', label=name)
   s=must_replace(s, 'modifier_api_write_local_save_mod(url.path, json)','MacEngineTool.succeeded(["write-local", url.path, json])', label=name)
+ if name in ['ModifierView', 'ModifierEditor']:
+  s=must_replace(s, 'Form {', 'List {', label=name)
+ if name=='ModifierView':
+  for old, new in [('xsystem35_modifier_get_locks()', 'MacModifierClient.number("getLocks")'), ('xsystem35_modifier_set_locks(value)', 'MacModifierClient.send("setLocks", ["mask": value])'), ('xsystem35_modifier_apply_action(item.action)', 'MacModifierClient.send("action35", ["action": item.action])')]:
+   s=must_replace(s, old, new, label=name)
  if name=='LauncherView':
   s=must_replace(s, '@StateObject private var library = GameLibrary()', '@ObservedObject var library: GameLibrary', label=name)
   s=must_replace(s, 'init(pendingOpenURL: Binding<URL?> = .constant(nil)) {','init(library: GameLibrary, pendingOpenURL: Binding<URL?> = .constant(nil)) {\n        self.library = library', label=name)

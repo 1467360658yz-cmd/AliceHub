@@ -10,6 +10,12 @@ Download the latest `AliceHub-macos-arm64` artifact from [Actions → Build](htt
 
 For updates, save and close every game, quit AliceHub, then drag the new app into Applications and choose **Replace**, not Keep Both. Retain an older ZIP if you need rollback. User data lives separately in `~/Library/Application Support/AliceHub`. The preview is ad-hoc signed and not notarized, so macOS may block first launch; after verifying the source, use System Settings → Privacy & Security → Open Anyway for this app. See the [Chinese guide](DEPLOYMENT.zh-CN.md#首次打开受系统限制) for the exact steps and exceptions.
 
+## In-game modifier
+
+Open **Modifier** in the game's title bar, press **⌘⇧M** while the game is focused, or use the sliders button beside the running game in AliceHub. The original game-specific panels are reused, including locks, cheats, character/resource edits and restart. System 4 also offers Ctrl skip, game speed and live display scaling. Each game has an isolated control channel; paused/exited games cannot silently retarget another game.
+
+See the [feature parity audit](FEATURE_PARITY.zh-CN.md) for supported scope, validation and remaining Android/iOS differences. This experimental port does **not** yet have full platform-wide feature parity.
+
 ## Build from source
 
 Requirements: Xcode with the macOS SDK and command-line tools selected, Python 3 with venv/pip, network access for the pinned CMake dependencies. Intel, distribution signing and notarization are not implemented.

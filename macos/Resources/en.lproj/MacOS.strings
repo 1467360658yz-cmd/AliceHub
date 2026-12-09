@@ -70,3 +70,9 @@
 "隱藏並暫停全部遊戲" = "Hide and pause all games";
 "隱藏與暫停快捷鍵" = "Hide and pause shortcut";
 "隱藏／恢復 AliceHub 與所有遊戲" = "Hide / restore AliceHub and all games";
+
+"Ctrl 快進" = "Ctrl Skip";
+
+"遊戲倍速" = "Game Speed";
+
+"遊戲已退出或暫停，請恢復遊戲後重新開啟修改器。" = "The game exited or is paused. Resume it and reopen the modifier.";

@@ -44,3 +44,10 @@ target_compile_definitions(alicehub_locale_probe PRIVATE ALICEHUB_LINUX ALICEHUB
 target_include_directories(alicehub_locale_probe PRIVATE $<TARGET_PROPERTY:AliceHub,INCLUDE_DIRECTORIES>)
 target_link_libraries(alicehub_locale_probe PRIVATE SDL2::SDL2 CURL::libcurl Iconv::Iconv)
 target_link_options(alicehub_locale_probe PRIVATE -Wl,-dead_strip)
+
+foreach(engine xsystem4 xsystem35)
+  target_sources(${engine} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/game_modifier.m")
+  set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/game_modifier.m"
+    TARGET_DIRECTORY ${engine} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+endforeach()
+target_compile_definitions(xsystem4 PRIVATE ALICEHUB_MODIFIER_SYSTEM4)
