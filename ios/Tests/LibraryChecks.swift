@@ -1017,6 +1017,14 @@ struct LibraryChecks {
         try fixture(standaloneWithBonus, "BonusDemo/Demo.ain", "demo")
         try importArchive(makeArchive(standaloneWithBonus, name: "StandaloneMain.zip"), expected: "StandaloneMain")
         precondition(installed("StandaloneMain/MainGame.ain"))
+
+        let bonusBeforeMain = root.appendingPathComponent("Bonus Before Main")
+        try fixture(bonusBeforeMain, "Bonus/Demo.ain", "demo")
+        try fixture(bonusBeforeMain, "MainGame/System40.ini", "GameName = \"Main\"\nCodeName = \"Game.ain\"\n")
+        try fixture(bonusBeforeMain, "MainGame/Game.ain", "main")
+        try fixture(bonusBeforeMain, "MainGame/dummy.dat", "payload")
+        try importArchive(makeArchive(bonusBeforeMain, name: "BonusBeforeMain.zip"), expected: "MainGame")
+        precondition(installed("MainGame/Game.ain"))
         for catalogID in ["kichikuou", "rance02", "ixseal", "galzoo"] {
             library.setSelectedInstallation(nil, for: catalogID)
         }
@@ -1091,6 +1099,17 @@ struct LibraryChecks {
         precondition(!files.fileExists(atPath: resume.path))
         precondition(!files.fileExists(atPath: cached.path) && !files.fileExists(atPath: scratch.path))
         precondition(files.fileExists(atPath: fresh.path) && files.fileExists(atPath: save.path))
+        let freshCacheRoot = root.appendingPathComponent("FreshCacheRoot")
+        let freshCacheGames = freshCacheRoot.appendingPathComponent("Games")
+        let freshResume = freshCacheGames.appendingPathComponent(".online-game-partial")
+        try files.createDirectory(at: freshResume, withIntermediateDirectories: true)
+        let missingCachesCleanup = HubCacheFiles(
+            caches: freshCacheRoot.appendingPathComponent("Caches", isDirectory: true),
+            games: freshCacheGames,
+            allowedRoot: freshCacheRoot
+        )
+        try missingCachesCleanup.clear(includeDownloads: true)
+        precondition(!files.fileExists(atPath: freshResume.path))
         let viewer = HubToolFiles.manual(in: game)
         precondition(viewer?.index.path == index.path)
         precondition(!HubToolFiles.contains(save, in: manual))

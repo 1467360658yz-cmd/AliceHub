@@ -1,13 +1,17 @@
 import Foundation
 
 enum MacPreferences {
-    static func migrate(defaults: UserDefaults = .standard) {
-        let marker = "hub.migratedNativeBundleID"
-        guard !defaults.bool(forKey: marker) else { return }
-        let old = defaults.persistentDomain(forName: "io.github.tomorrowx6.alicehub.macos.native") ?? [:]
-        for (key, value) in old where ["hub.", "mac.", "modifier."].contains(where: key.hasPrefix) {
+    static let legacyDomain = "io.github.tomorrowx6.alicehub.macos.native"
+
+    static func migrate(defaults: UserDefaults = .standard, from domain: String = legacyDomain) {
+        let markerV1 = "hub.migratedNativeBundleID"
+        let markerV2 = "hub.migratedNativeBundleID.v2"
+        guard !defaults.bool(forKey: markerV2) else { return }
+        let old = defaults.persistentDomain(forName: domain) ?? [:]
+        for (key, value) in old where key == "gameSortMode" || ["hub.", "mac.", "modifier.", "gamepad."].contains(where: key.hasPrefix) {
             if defaults.object(forKey: key) == nil { defaults.set(value, forKey: key) }
         }
-        defaults.set(true, forKey: marker)
+        defaults.set(true, forKey: markerV1)
+        defaults.set(true, forKey: markerV2)
     }
 }

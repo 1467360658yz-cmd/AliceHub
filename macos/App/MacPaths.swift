@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 enum MacPaths {
     static func identity(_ url: URL) -> String {
-        let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+        let resolved = canonical(url)
         var ancestor = resolved
         while !FileManager.default.fileExists(atPath: ancestor.path), ancestor.path != "/" { ancestor.deleteLastPathComponent() }
         let sensitive = (try? ancestor.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames) ?? true
@@ -27,7 +27,7 @@ enum MacPaths {
 
     private static func canonical(_ url: URL) -> URL {
         let fm = FileManager.default
-        var ancestor = url
+        var ancestor = url.standardizedFileURL
         var suffix: [String] = []
         while !fm.fileExists(atPath: ancestor.path), ancestor.path != "/" {
             suffix.append(ancestor.lastPathComponent)

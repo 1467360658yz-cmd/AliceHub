@@ -159,12 +159,12 @@ enum ModifierBridge {
     static func applyDisplayScale(for gameID: String, preview: (GameDisplayScale, Int)? = nil) {
         guard displayScaleGame == gameID else { return }
         func percent(_ scale: GameDisplayScale) -> Int { preview?.0 == scale ? scale.clamped(preview!.1) : scale.percent(for: gameID) }
-        MacModifierClient.send("scale", ["font": percent(.font), "scrollbar": percent(.scrollbar)])
+        MacModifierClient.sendCoalesced(key: "scale", op: "scale", ["font": percent(.font), "scrollbar": percent(.scrollbar)])
     }
 
     static func currentGame() -> ModifierGame? { games.first { $0.id == MacModifierClient.current?.gameID } }
 
-    static func system35LiveState() -> String? { MacModifierClient.current?.engine == "system35" ? MacModifierClient.state() : nil }
+    static func system35LiveState() -> String? { MacModifierClient.current?.engine == "system35" ? MacModifierClient.current?.initialStateJSON : nil }
 
     static func liveState() -> [String: Any] {
         liveStateJSON().map(parse) ?? [:]
@@ -194,15 +194,15 @@ enum ModifierBridge {
 
     static func lockMask(_ game: modifier_lock_game) -> Int32 { MacModifierClient.number("getLocks", ["game": game.rawValue]) }
 
-    static func setLockMask(_ game: modifier_lock_game, _ mask: Int32) { MacModifierClient.send("setLocks", ["game": game.rawValue, "mask": mask]) }
+    static func setLockMask(_ game: modifier_lock_game, _ mask: Int32) { MacModifierClient.sendAsync("setLocks", ["game": game.rawValue, "mask": mask]) }
 
     static func lockMask(gameID: String) -> Int32 { MacModifierClient.number("getGameLocks", ["gameID": gameID]) }
 
-    static func setLockMask(gameID: String, _ mask: Int32) { MacModifierClient.send("setGameLocks", ["gameID": gameID, "mask": mask]) }
+    static func setLockMask(gameID: String, _ mask: Int32) { MacModifierClient.sendAsync("setGameLocks", ["gameID": gameID, "mask": mask]) }
 
-    static func send(_ action: [String: Any]) { MacModifierClient.send("action", ["action": action]) }
+    static func send(_ action: [String: Any]) { MacModifierClient.sendAsync("action", ["action": action]) }
 
-    static func restartGame(system35: Bool) { MacModifierClient.send("restart") }
+    static func restartGame(system35: Bool) { MacModifierClient.sendAsync("restart") }
 
     /// Mirrors the Android overlay: streamer-mode codes toggle the lock bit, everything else goes to the MOD.
     static func cheatAction(for rawCode: String) -> [String: Any]? {
@@ -238,10 +238,30 @@ enum ModifierBridge {
         return streamerMode(in: state, mask: mask)
     }
 
+    static func setStreamerModeAsync(_ enabled: Bool) async -> Int32? {
+        guard let client = MacModifierClient.current else { MacModifierClient.postFailure(); return nil }
+        return await withCheckedContinuation { continuation in
+            MacModifierClient.ioQueue.async {
+                do {
+                    guard let current = (try client.request("getLocks", ["game": MODIFIER_LOCK_RANCE10.rawValue])["value"] as? NSNumber)?.int32Value else {
+                        MacModifierClient.postFailure(client)
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    let updated = enabled ? (current & ~rance10StreamerModeBit) : (current | rance10StreamerModeBit)
+                    _ = try client.request("setLocks", ["game": MODIFIER_LOCK_RANCE10.rawValue, "mask": updated])
+                    _ = try client.request("action", ["action": enabled ? ["streamerMode": 1] : ["streamerMode": 0, "streamerPopup": true]])
+                    continuation.resume(returning: updated)
+                } catch {
+                    MacModifierClient.postFailure(client)
+                    continuation.resume(returning: nil)
+                }
+            }
+        }
+    }
+
     static func setStreamerMode(_ enabled: Bool) {
-        let mask = lockMask(MODIFIER_LOCK_RANCE10)
-        setLockMask(MODIFIER_LOCK_RANCE10, enabled ? mask & ~rance10StreamerModeBit : mask | rance10StreamerModeBit)
-        send(enabled ? ["streamerMode": 1] : ["streamerMode": 0, "streamerPopup": true])
+        Task { _ = await setStreamerModeAsync(enabled) }
     }
 
     static func applyCheatCode(_ rawCode: String) -> Bool {

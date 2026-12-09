@@ -56,6 +56,18 @@ struct Game { let url: URL; let artworkKey: String? = nil }
         sessions.stopAll()
         for _ in 0..<100 where !sessions.entries.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
         precondition(sessions.entries.isEmpty, "stopped suspended game must terminate")
+        // A child ignoring SIGTERM must be terminated cleanly by forceStopAll (quit escalation).
+        let stubborn = Process()
+        stubborn.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        stubborn.arguments = ["-e", "$SIG{TERM}='IGNORE'; while(1){ select(undef,undef,undef,0.1) }"]
+        var stubbornEnded = false
+        try sessions.start(id: "stubborn", name: "stubborn", savePath: "stubborn", process: stubborn, output: nil) { _ in stubbornEnded = true }
+        try await Task.sleep(nanoseconds: 150_000_000)
+        sessions.stopAll()
+        try await Task.sleep(nanoseconds: 150_000_000)
+        sessions.forceStopAll()
+        for _ in 0..<100 where !sessions.entries.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+        precondition(sessions.entries.isEmpty && stubbornEnded, "forceStopAll must terminate SIGTERM-ignoring child")
         let first = try MacGameBundle.prepare(engine: URL(fileURLWithPath: "/bin/sleep"), game: Game(url: root.appendingPathComponent("A")), title: "遊戲甲", root: root, resources: root)
         let second = try MacGameBundle.prepare(engine: URL(fileURLWithPath: "/bin/sleep"), game: Game(url: root.appendingPathComponent("B")), title: "遊戲乙", root: root, resources: root)
         // Untrusted titles (".", "..", "", >251 bytes) must never escape Contents/MacOS or fail.

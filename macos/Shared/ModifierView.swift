@@ -101,11 +101,11 @@ struct ModifierView: View {
         }
         .task(id: refreshID) {
             if system35 {
-                mask = MacModifierClient.number("getLocks")
+                if let loaded = await MacModifierClient.readNumberAsync("getLocks") { mask = loaded }
             } else if let lockGame = game?.lockGame {
-                mask = ModifierBridge.lockMask(lockGame)
+                if let loaded = await MacModifierClient.readNumberAsync("getLocks", ["game": lockGame.rawValue]) { mask = loaded }
             } else if let game {
-                mask = ModifierBridge.lockMask(gameID: game.id)
+                if let loaded = await MacModifierClient.readNumberAsync("getGameLocks", ["gameID": game.id]) { mask = loaded }
             }
             if system35 || game != nil {
                 await ModifierBridge.observeLiveState(system35: system35) { live = $0 }
@@ -117,10 +117,14 @@ struct ModifierView: View {
         Section {
             if let enabled = ModifierBridge.streamerToggleState(in: live, mask: mask) {
                 Button(localized(enabled ? "主播模式 · 已开启" : "主播模式 · 已关闭")) {
-                    ModifierBridge.setStreamerMode(!enabled)
-                    mask = ModifierBridge.lockMask(MODIFIER_LOCK_RANCE10)
+                    let nextEnabled = !enabled
                     live.removeValue(forKey: "streamerMode")
-                    refreshID += 1
+                    Task {
+                        if let updated = await ModifierBridge.setStreamerModeAsync(nextEnabled) {
+                            mask = updated
+                        }
+                        refreshID += 1
+                    }
                 }
             } else {
                 Text("不支持主播模式").foregroundColor(.secondary)
@@ -280,7 +284,7 @@ struct ModifierView: View {
                     Section {
                         ForEach(panel.actions) { item in
                             Button(localized(item.label)) {
-                                let run = { MacModifierClient.send("action35", ["action": item.action]) }
+                                let run = { MacModifierClient.sendAsync("action35", ["action": item.action]) }
                                 if item.highRisk {
                                     confirmHighRiskAction(label: localized(item.label), isGlobalSave: item.isGlobalSave, perform: run)
                                 } else {
@@ -411,7 +415,7 @@ struct ModifierView: View {
 
     private func setMask(_ value: Int32) {
         if system35 {
-            MacModifierClient.send("setLocks", ["mask": value])
+            MacModifierClient.sendAsync("setLocks", ["mask": value])
             if let gameID = game?.id {
                 UserDefaults.standard.set(Int(value), forKey: "modifier.s35.locks.\(gameID)")
             }

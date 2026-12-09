@@ -45,7 +45,31 @@ for name in names:
  if name in ['ModifierView', 'ModifierEditor']:
   s=must_replace(s, 'Form {', 'List {', label=name)
  if name=='ModifierView':
-  for old, new in [('xsystem35_modifier_get_locks()', 'MacModifierClient.number("getLocks")'), ('xsystem35_modifier_set_locks(value)', 'MacModifierClient.send("setLocks", ["mask": value])'), ('xsystem35_modifier_apply_action(item.action)', 'MacModifierClient.send("action35", ["action": item.action])')]:
+  s=must_replace(s, '''            if system35 {
+                mask = xsystem35_modifier_get_locks()
+            } else if let lockGame = game?.lockGame {
+                mask = ModifierBridge.lockMask(lockGame)
+            } else if let game {
+                mask = ModifierBridge.lockMask(gameID: game.id)
+            }''', '''            if system35 {
+                if let loaded = await MacModifierClient.readNumberAsync("getLocks") { mask = loaded }
+            } else if let lockGame = game?.lockGame {
+                if let loaded = await MacModifierClient.readNumberAsync("getLocks", ["game": lockGame.rawValue]) { mask = loaded }
+            } else if let game {
+                if let loaded = await MacModifierClient.readNumberAsync("getGameLocks", ["gameID": game.id]) { mask = loaded }
+            }''', label=name)
+  s=must_replace(s, '''                    ModifierBridge.setStreamerMode(!enabled)
+                    mask = ModifierBridge.lockMask(MODIFIER_LOCK_RANCE10)
+                    live.removeValue(forKey: "streamerMode")
+                    refreshID += 1''', '''                    let nextEnabled = !enabled
+                    live.removeValue(forKey: "streamerMode")
+                    Task {
+                        if let updated = await ModifierBridge.setStreamerModeAsync(nextEnabled) {
+                            mask = updated
+                        }
+                        refreshID += 1
+                    }''', label=name)
+  for old, new in [('xsystem35_modifier_set_locks(value)', 'MacModifierClient.sendAsync("setLocks", ["mask": value])'), ('xsystem35_modifier_apply_action(item.action)', 'MacModifierClient.sendAsync("action35", ["action": item.action])')]:
    s=must_replace(s, old, new, label=name)
  if name=='LauncherView':
   s=must_replace(s, '@StateObject private var library = GameLibrary()', '@ObservedObject var library: GameLibrary', label=name)

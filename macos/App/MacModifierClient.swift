@@ -9,23 +9,36 @@ final class MacModifierClient {
         set { selectionLock.lock(); defer { selectionLock.unlock() }; selected = newValue }
     }
     static let failure = Notification.Name("AliceHub.ModifierFailure")
+    static let ioQueue = DispatchQueue(label: "AliceHub.Modifier.IO", qos: .userInitiated)
+    private static let coalesceLock = NSLock()
+    private static var coalescedPending: [String: (client: MacModifierClient, op: String, args: [String: Any])] = [:]
+    private static var coalescedScheduled: Set<String> = []
     let directory: URL
     let engine: String
     let gameID: String
+    let initialStateJSON: String
     private let lock = NSLock()
 
     init(directory: URL) throws {
         self.directory = directory
-        engine = ""; gameID = ""
+        engine = ""; gameID = ""; initialStateJSON = "{}"
     }
-    private init(directory: URL, engine: String, gameID: String) {
-        self.directory = directory; self.engine = engine; self.gameID = gameID
+    private init(directory: URL, engine: String, gameID: String, initialStateJSON: String) {
+        self.directory = directory; self.engine = engine; self.gameID = gameID; self.initialStateJSON = initialStateJSON
     }
     static func connect(directory: URL) throws -> MacModifierClient {
         let probe = try MacModifierClient(directory: directory)
         let state = try probe.request("state")
         guard let engine = state["engine"] as? String else { throw CocoaError(.coderReadCorrupt) }
-        return MacModifierClient(directory: directory, engine: engine, gameID: state["game"] as? String ?? "")
+        return MacModifierClient(
+            directory: directory,
+            engine: engine,
+            gameID: state["game"] as? String ?? "",
+            initialStateJSON: state["state"] as? String ?? "{}"
+        )
+    }
+    static func postFailure(_ client: MacModifierClient? = nil) {
+        DispatchQueue.main.async { NotificationCenter.default.post(name: failure, object: client) }
     }
     func request(_ op: String, _ arguments: [String: Any] = [:]) throws -> [String: Any] {
         lock.lock(); defer { lock.unlock() }
@@ -46,15 +59,80 @@ final class MacModifierClient {
     }
     func state() -> String? { try? request("state")["state"] as? String }
     static func state() -> String? { current?.state() }
+    static func readNumber(_ op: String, _ args: [String: Any] = [:]) -> Int32? {
+        guard let client = current else { postFailure(); return nil }
+        do {
+            guard let value = try client.request(op, args)["value"] as? NSNumber else {
+                throw CocoaError(.coderReadCorrupt)
+            }
+            return value.int32Value
+        } catch {
+            postFailure(client)
+            return nil
+        }
+    }
+    static func readNumberAsync(_ op: String, _ args: [String: Any] = [:]) async -> Int32? {
+        guard let client = current else { postFailure(); return nil }
+        return await withCheckedContinuation { continuation in
+            ioQueue.async {
+                do {
+                    guard let value = try client.request(op, args)["value"] as? NSNumber else {
+                        throw CocoaError(.coderReadCorrupt)
+                    }
+                    continuation.resume(returning: value.int32Value)
+                } catch {
+                    postFailure(client)
+                    continuation.resume(returning: nil)
+                }
+            }
+        }
+    }
     static func number(_ op: String, _ args: [String: Any] = [:]) -> Int32 {
-        (try? current?.request(op, args)["value"] as? NSNumber)?.int32Value ?? 0
+        readNumber(op, args) ?? 0
     }
     static func send(_ op: String, _ args: [String: Any] = [:]) {
+        guard let client = current else { postFailure(); return }
         do {
-            guard let current else { throw CocoaError(.fileNoSuchFile) }
-            _ = try current.request(op, args)
+            _ = try client.request(op, args)
         } catch {
-            DispatchQueue.main.async { NotificationCenter.default.post(name: failure, object: nil) }
+            postFailure(client)
+        }
+    }
+    static func sendAsync(_ op: String, _ args: [String: Any] = [:]) {
+        guard let client = current else { postFailure(); return }
+        ioQueue.async {
+            do {
+                _ = try client.request(op, args)
+            } catch {
+                postFailure(client)
+            }
+        }
+    }
+    static func sendCoalesced(key: String, op: String, _ args: [String: Any] = [:]) {
+        guard let client = current else { postFailure(); return }
+        coalesceLock.lock()
+        coalescedPending[key] = (client, op, args)
+        let shouldSchedule = coalescedScheduled.insert(key).inserted
+        coalesceLock.unlock()
+        guard shouldSchedule else { return }
+        ioQueue.async {
+            while true {
+                coalesceLock.lock()
+                let next = coalescedPending.removeValue(forKey: key)
+                if next == nil {
+                    coalescedScheduled.remove(key)
+                    coalesceLock.unlock()
+                    return
+                }
+                coalesceLock.unlock()
+                if let item = next {
+                    do {
+                        _ = try item.client.request(item.op, item.args)
+                    } catch {
+                        postFailure(item.client)
+                    }
+                }
+            }
         }
     }
 }

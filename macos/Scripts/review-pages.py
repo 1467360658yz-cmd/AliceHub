@@ -47,13 +47,25 @@ def adapt_review(name, s, block):
     if name == 'HubToolsView':
         s=required(s, 'HubCacheFiles(caches: MacPaths.caches, games: games)', 'HubCacheFiles(caches: MacPaths.caches, games: games, allowedRoot: MacPaths.root)')
         s=required(s, '["crash.log", "engine.log"].compactMap { name in\n                        HubToolFiles.logTail(directory.appendingPathComponent(name)).map { Log(id: name, text: $0) }\n                    }', '''let files = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])
-                    return (files?.allObjects as? [URL] ?? []).filter {
-                        ["log", "txt"].contains($0.pathExtension) && HubToolFiles.contains($0, in: directory) &&
-                        (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-                    }.sorted { $0.path < $1.path }.compactMap { url in
-                        HubToolFiles.logTail(url).map { Log(id: String(url.path.dropFirst(directory.path.count + 1)), text: $0) }
+                    return (files?.allObjects as? [URL] ?? []).compactMap { url -> (String, URL)? in
+                        guard ["log", "txt"].contains(url.pathExtension.lowercased()),
+                              let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                              values.isRegularFile == true, values.isSymbolicLink != true,
+                              let rel = HubToolFiles.relativePath(of: url, in: directory) else { return nil }
+                        return (rel, url)
+                    }.sorted { $0.0 < $1.0 }.compactMap { rel, url in
+                        HubToolFiles.logTail(url).map { Log(id: rel, text: $0) }
                     }''')
         s=required(s, '}.modifier(HubAppearanceModifier())', '}.modifier(MacSheetSize()).modifier(HubAppearanceModifier())')
+    if name == 'GameDisplayScaleView':
+        s=required(s, '''        .onAppear {
+            saved = Dictionary(uniqueKeysWithValues: GameDisplayScale.allCases.map { ($0, $0.percent(for: gameID)) })
+        }''', '''        .onAppear {
+            saved = Dictionary(uniqueKeysWithValues: GameDisplayScale.allCases.map { ($0, $0.percent(for: gameID)) })
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            saved = Dictionary(uniqueKeysWithValues: GameDisplayScale.allCases.map { ($0, $0.percent(for: gameID)) })
+        }''')
     if name == 'TouchControlsGuideView':
         a=s.index('                    TabView(selection: $currentPage)'); b=s.index('                    pagerControls',a)
         s=s[:a]+'''                    heroPage(items[safeIndex], isActive: true, stageHeight: stageHeight, compact: isCompactHeight)

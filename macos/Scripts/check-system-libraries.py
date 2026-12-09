@@ -13,5 +13,7 @@ def check(binary):
         raise ValueError(f"Non-system dependencies in {binary}: {unexpected}")
 
 if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        raise SystemExit("Usage: check-system-libraries.py <binary> [...]")
     for binary in sys.argv[1:]:
         check(binary)

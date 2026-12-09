@@ -41,7 +41,7 @@ static void installModifierButton(NSString *directory) {
             }
         });
         [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
-            NSEventModifierFlags flags = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+            NSEventModifierFlags flags = event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption);
             if (flags == (NSEventModifierFlagCommand | NSEventModifierFlagShift) && [event.charactersIgnoringModifiers.lowercaseString isEqual:@"m"]) {
                 [target open:nil]; return nil;
             }
@@ -78,15 +78,19 @@ static NSDictionary *handle(NSDictionary *q) {
     id value = @YES;
     if ([op isEqual:@"state"]) return snapshot();
 #if defined(ALICEHUB_MODIFIER_SYSTEM4)
-    int game = [q[@"game"] intValue];
-    if (game < MODIFIER_LOCK_RANCE10 || game > MODIFIER_LOCK_RANCE09) return @{@"error":@"Invalid game"};
-    if ([op isEqual:@"getLocks"]) value = @(modifier_api_get_lock_mask(game));
-    else if ([op isEqual:@"setLocks"]) modifier_api_set_lock_mask(game,mask);
+    if ([op isEqual:@"getLocks"] || [op isEqual:@"setLocks"]) {
+        int game = [q[@"game"] intValue];
+        if (game < MODIFIER_LOCK_RANCE10 || game > MODIFIER_LOCK_RANCE09) return @{@"error":@"Invalid game"};
+        if ([op isEqual:@"getLocks"]) value = @(modifier_api_get_lock_mask(game));
+        else modifier_api_set_lock_mask(game, mask);
+    }
     else if ([op isEqual:@"getGameLocks"]) value = @(modifier_api_get_game_lock_mask([q[@"gameID"] UTF8String]));
     else if ([op isEqual:@"setGameLocks"]) modifier_api_set_game_lock_mask([q[@"gameID"] UTF8String],mask);
     else if ([op isEqual:@"action"] && [q[@"action"] isKindOfClass:NSDictionary.class]) {
         NSData *data = [NSJSONSerialization dataWithJSONObject:q[@"action"] options:0 error:nil];
-        modifier_api_apply_live_action([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding].UTF8String);
+        NSString *json = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+        if (!json) return @{@"error":@"Invalid action"};
+        modifier_api_apply_live_action(json.UTF8String);
     } else if ([op isEqual:@"restart"]) modifier_api_restart_game();
     else if ([op isEqual:@"getControls"]) return @{@"speed":@(modifier_api_get_game_speed()), @"skip":@(modifier_api_get_ctrl_skip())};
     else if ([op isEqual:@"speed"]) modifier_api_set_game_speed([q[@"speed"] intValue]);

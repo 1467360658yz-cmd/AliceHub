@@ -73,4 +73,14 @@ import Darwin
         entry.process.terminate()
     }
     func stopAll() { for entry in entries { stop(entry.id) } }
+    func forceStopAll() {
+        for entry in entries where entry.process.isRunning {
+            let pid = entry.process.processIdentifier
+            if pid > 0 {
+                _ = kill(pid, SIGCONT)
+                _ = kill(pid, SIGKILL)
+            }
+            paused.removeAll { $0 === entry.process }
+        }
+    }
 }

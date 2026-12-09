@@ -23,7 +23,7 @@ struct DownloadQueueView: View {
                 Text(macLocalized("下載隊列")).font(.title2.bold())
                 Spacer()
                 Button(macLocalized("清除完成／失敗／取消記錄")) { queue.clearFinished() }
-                Button(hubText(macLocalized("完成"))) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(macLocalized("完成")) { dismiss() }.keyboardShortcut(.cancelAction)
             }.padding(20)
             Divider()
             ScrollView {

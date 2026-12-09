@@ -32,7 +32,7 @@ struct HubCacheFiles {
     func clear(includeDownloads: Bool) throws {
         if let root = allowedRoot {
             guard HubToolFiles.contains(caches, in: root), HubToolFiles.contains(games, in: root),
-                  caches.standardizedFileURL == root.appendingPathComponent("Caches").standardizedFileURL else {
+                  HubToolFiles.canonical(caches).path == HubToolFiles.canonical(root.appendingPathComponent("Caches")).path else {
                 throw CocoaError(.fileWriteNoPermission)
             }
         }
@@ -93,7 +93,7 @@ enum HubToolFiles {
         return path.count > root.count && path.starts(with: root)
     }
 
-    private static func canonical(_ url: URL) -> URL {
+    static func canonical(_ url: URL) -> URL {
         var ancestor = url.standardizedFileURL
         var missing: [String] = []
         while ancestor.path != "/" && !FileManager.default.fileExists(atPath: ancestor.path) {
@@ -103,6 +103,14 @@ enum HubToolFiles {
         return missing.reversed().reduce(ancestor.resolvingSymlinksInPath().standardizedFileURL) {
             $0.appendingPathComponent($1)
         }
+    }
+
+    static func relativePath(of url: URL, in directory: URL) -> String? {
+        guard url.isFileURL else { return nil }
+        let root = canonical(directory).pathComponents
+        let path = canonical(url).pathComponents
+        guard path.count > root.count && path.starts(with: root) else { return nil }
+        return path.dropFirst(root.count).joined(separator: "/")
     }
 
     static func logTail(_ url: URL, limit: UInt64 = 256 * 1024) -> String? {

@@ -239,11 +239,14 @@ struct HubErrorReportView: View {
                     .appendingPathComponent("Logs", isDirectory: true)
                 logs = await Task.detached(priority: .utility) {
                     let files = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])
-                    return (files?.allObjects as? [URL] ?? []).filter {
-                        ["log", "txt"].contains($0.pathExtension) && HubToolFiles.contains($0, in: directory) &&
-                        (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-                    }.sorted { $0.path < $1.path }.compactMap { url in
-                        HubToolFiles.logTail(url).map { Log(id: String(url.path.dropFirst(directory.path.count + 1)), text: $0) }
+                    return (files?.allObjects as? [URL] ?? []).compactMap { url -> (String, URL)? in
+                        guard ["log", "txt"].contains(url.pathExtension.lowercased()),
+                              let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                              values.isRegularFile == true, values.isSymbolicLink != true,
+                              let rel = HubToolFiles.relativePath(of: url, in: directory) else { return nil }
+                        return (rel, url)
+                    }.sorted { $0.0 < $1.0 }.compactMap { rel, url in
+                        HubToolFiles.logTail(url).map { Log(id: rel, text: $0) }
                     }
                 }.value
             }

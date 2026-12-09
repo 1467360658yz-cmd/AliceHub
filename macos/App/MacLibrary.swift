@@ -230,6 +230,7 @@ struct MacLaunchPlan {
     }
 
     func stop() { sessions.stopAll() }
+    func forceStop() { sessions.forceStopAll() }
     func stop(_ id: String) { sessions.stop(id) }
     var isRunning: Bool { !sessions.entries.isEmpty }
     private func gameTitle(_ game: Game) -> String { game.resolvedDisplayName }

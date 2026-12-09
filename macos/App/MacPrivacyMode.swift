@@ -21,7 +21,12 @@ import SwiftUI
     private var keyCode: UInt32 { UInt32(UserDefaults.standard.object(forKey: "hub.privacy.key") as? Int ?? kVK_ANSI_H) }
     private var modifiers: UInt32 { UInt32(UserDefaults.standard.object(forKey: "hub.privacy.modifiers") as? Int ?? (controlKey | optionKey | cmdKey)) }
 
+    func reloadPreferences() {
+        shortcutLabel = UserDefaults.standard.string(forKey: "hub.privacy.label") ?? "⌃⌥⌘H"
+    }
+
     func register() {
+        reloadPreferences()
         if handler == nil {
             var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
             InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
@@ -134,7 +139,6 @@ import SwiftUI
     func restore(gameID: String? = nil) {
         guard !transition, let model else { return }
         transition = true
-        hidden = false
         NSApp.setActivationPolicy(.regular)
         NSApp.unhide(nil)
         NSApp.activate(ignoringOtherApps: true)

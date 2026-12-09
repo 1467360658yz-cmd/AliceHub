@@ -55,7 +55,7 @@ Normal root: `~/Library/Application Support/AliceHub` (Games, Saves, Downloads, 
 ```sh
 bash macos/Tests/run.sh
 bash macos/Tests/run-queue.sh
-xcrun swiftc macos/App/MacGameSessions.swift macos/App/MacGameBundle.swift macos/Tests/SessionChecks.swift -o /tmp/AliceHub-SessionChecks
+xcrun swiftc ios/App/HubLanguage.swift macos/App/MacLocalization.swift macos/App/MacGameSessions.swift macos/App/MacGameBundle.swift macos/Tests/SessionChecks.swift -o /tmp/AliceHub-SessionChecks
 /tmp/AliceHub-SessionChecks
 python3 macos/Tests/run-upstream.py
 ```

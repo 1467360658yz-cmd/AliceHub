@@ -257,6 +257,67 @@ import Foundation
             precondition(guardTargets.isEmpty, "HubCacheFiles must refuse shared user Caches directory on macOS")
         }
         precondition(MacPaths.caches.path.hasPrefix(MacPaths.root.path))
+
+        // Clearing download caches under Games must succeed even before Caches/ exists (isDirectory: true URL parity).
+        let freshRoot = root.appendingPathComponent("fresh-cache-root")
+        let freshGames = freshRoot.appendingPathComponent("Games")
+        let partialDownload = freshGames.appendingPathComponent(".online-game-partial")
+        try fm.createDirectory(at: partialDownload, withIntermediateDirectories: true)
+        try Data("partial".utf8).write(to: partialDownload.appendingPathComponent("part.bin"))
+        let freshCache = HubCacheFiles(
+            caches: freshRoot.appendingPathComponent("Caches", isDirectory: true),
+            games: freshGames,
+            allowedRoot: freshRoot
+        )
+        try freshCache.clear(includeDownloads: true)
+        precondition(!fm.fileExists(atPath: partialDownload.path), "Cache cleanup must clear Games download cache when Caches/ does not exist")
+
+        // Archive with earlier loose demo .ain subfolder must still select the configured main game.
+        let bonusPack = root.appendingPathComponent("bonus-and-main")
+        let bonusDir = bonusPack.appendingPathComponent("Bonus")
+        let mainDir = bonusPack.appendingPathComponent("MainGame")
+        try fm.createDirectory(at: bonusDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: mainDir, withIntermediateDirectories: true)
+        try Data("demo".utf8).write(to: bonusDir.appendingPathComponent("Demo.ain"))
+        try Data("GameName = \"Main\"\nCodeName = \"Game.ain\"\n".utf8).write(to: mainDir.appendingPathComponent("System40.ini"))
+        try Data("main".utf8).write(to: mainDir.appendingPathComponent("Game.ain"))
+        let bonusZip = root.appendingPathComponent("bonus-and-main.zip")
+        let zip2 = Process(); zip2.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        zip2.arguments = ["-c", "-k", bonusPack.path, bonusZip.path]
+        try zip2.run(); zip2.waitUntilExit(); precondition(zip2.terminationStatus == 0)
+        let stageWork = root.appendingPathComponent("stage-work")
+        try fm.createDirectory(at: stageWork, withIntermediateDirectories: true)
+        let staged = try LocalGameImport.stageArchive(bonusZip, in: stageWork)
+        precondition(staged.name == "MainGame" && fm.fileExists(atPath: staged.root.appendingPathComponent("Game.ain").path),
+                     "Expected MainGame to win over loose Bonus/Demo.ain, got \(staged.name)")
+
+        // Standalone root bare .ain with bundled BonusDemo subfolder must still select the root game.
+        let standalonePack = root.appendingPathComponent("standalone-with-bonus")
+        let bundledDemo = standalonePack.appendingPathComponent("BonusDemo")
+        try fm.createDirectory(at: bundledDemo, withIntermediateDirectories: true)
+        try Data("main".utf8).write(to: standalonePack.appendingPathComponent("MainGame.ain"))
+        try Data("GameName = \"Bonus\"\nCodeName = \"Demo.ain\"\n".utf8).write(to: bundledDemo.appendingPathComponent("System40.ini"))
+        try Data("demo".utf8).write(to: bundledDemo.appendingPathComponent("Demo.ain"))
+        let standaloneZip = root.appendingPathComponent("StandaloneMain.zip")
+        let zip3 = Process(); zip3.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        zip3.arguments = ["-c", "-k", standalonePack.path, standaloneZip.path]
+        try zip3.run(); zip3.waitUntilExit(); precondition(zip3.terminationStatus == 0)
+        let stageWork2 = root.appendingPathComponent("stage-work-2")
+        try fm.createDirectory(at: stageWork2, withIntermediateDirectories: true)
+        let stagedStandalone = try LocalGameImport.stageArchive(standaloneZip, in: stageWork2)
+        precondition(stagedStandalone.name == "StandaloneMain" && fm.fileExists(atPath: stagedStandalone.root.appendingPathComponent("MainGame.ain").path),
+                     "Expected StandaloneMain root to win over BonusDemo, got \(stagedStandalone.name)")
+
+        // MacPaths.identity must match before and after creating a leaf under a symlinked parent.
+        let realParent = root.appendingPathComponent("real-parent")
+        let linkParent = root.appendingPathComponent("link-parent")
+        try fm.createDirectory(at: realParent, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: linkParent, withDestinationURL: realParent)
+        let beforeCreate = MacPaths.identity(linkParent.appendingPathComponent("FutureSave"))
+        try fm.createDirectory(at: realParent.appendingPathComponent("FutureSave"), withIntermediateDirectories: true)
+        let afterCreate = MacPaths.identity(linkParent.appendingPathComponent("FutureSave"))
+        precondition(beforeCreate == afterCreate, "MacPaths.identity diverged across symlinked leaf creation")
+
         print("PASS: native and legacy save sync locations, scoped conflict resolution, legacy custom SaveFolder, same-named Game.id, all-saves export, and macOS cache isolation")
         print("PASS: folder import, Chinese/space paths, engine detection, launch plan, duplicate preservation, ZIP import")
     }

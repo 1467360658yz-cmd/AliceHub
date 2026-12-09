@@ -339,9 +339,29 @@ enum LocalGameImport {
         switch launch.engine {
         case .system4:
             guard let local = try? names(url) else { return false }
-            return hasSystem4Root(local) || !system4Code(local).isEmpty || launch.target.pathExtension.lowercased() == "ini"
+            return hasSystem4Root(local) || launch.target.pathExtension.lowercased() == "ini"
         case .system3, .legacySystem3:
             return true
+        }
+    }
+
+    private static func isStandaloneArchiveRoot(_ url: URL) -> Bool {
+        guard let launch = try? GameLibrary.launchInfo(url), launch.engine == .system4,
+              let local = try? names(url) else { return false }
+        return !system4Code(local).isEmpty
+    }
+
+    private static func topArchiveRoot(in stage: URL) throws -> URL {
+        var current = stage
+        while true {
+            let children = try entries(current)
+            let filesHere = children.filter { !directory($0) }
+            let subdirs = gameDirectories(children)
+            if filesHere.isEmpty && subdirs.count == 1 {
+                current = subdirs[0]
+            } else {
+                return current
+            }
         }
     }
 
@@ -388,7 +408,9 @@ enum LocalGameImport {
         }
         func find(_ stage: URL, depth: Int) throws -> (URL, URL)? {
             let dirs = try directories(stage, forGameDiscovery: true)
-            if let root = dirs.first(where: isArchiveGameRoot) ?? dirs.first(where: GameLibrary.isGame) {
+            let topRoot = try topArchiveRoot(in: stage)
+            let primaryRoot = (isArchiveGameRoot(topRoot) || isStandaloneArchiveRoot(topRoot)) ? topRoot : nil
+            if let root = primaryRoot ?? dirs.first(where: isArchiveGameRoot) ?? dirs.first(where: GameLibrary.isGame) {
                 let installSet = root.deletingLastPathComponent()
                 if leaf(root) == "installdata", leaf(installSet) == "installset" {
                     let outer = installSet.deletingLastPathComponent()

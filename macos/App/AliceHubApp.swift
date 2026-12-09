@@ -2,34 +2,45 @@ import SwiftUI
 import AppKit
 
 @main struct AliceHubMacApp: App {
-    @ObservedObject private var privacy = MacPrivacyMode.shared
-    @StateObject private var model = MacLibrary()
+    @ObservedObject private var privacy: MacPrivacyMode
+    @StateObject private var model: MacLibrary
     @AppStorage(HubLanguage.storageKey) private var language = HubLanguage.system.rawValue
     @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var delegate
-    @State private var modifierEntry: MacGameSessions.Entry?
-    init() { MacPreferences.migrate() }
-    private func openModifier(_ entry: MacGameSessions.Entry) {
-        guard modifierEntry == nil, let directory = entry.visibilityDirectory else { return }
-        do {
-            let client = try MacModifierClient.connect(directory: directory)
-            MacModifierClient.current = client
-            let gameID = model.games.first { $0.id == entry.id }?.game.id ?? entry.id
-            ModifierBridge.prepareForLaunch(gameID: gameID)
-            modifierEntry = entry
-            NSApp.activate(ignoringOtherApps: true)
-            NSApp.windows.first(where: { $0.canBecomeMain })?.makeKeyAndOrderFront(nil)
-        } catch { model.error = macLocalized("遊戲已退出或暫停，請恢復遊戲後重新開啟修改器。") }
+
+    init() {
+        MacPreferences.migrate()
+        GameLibrary.titleResolver = { url, base in
+            ModOverlay.displayName(url, baseName: base)
+        }
+        GameLibrary.cnPatchResolver = { url in
+            InstalledModInfo.read(url)?.kind == "cn_patch"
+        }
+        GameLibrary.catalogIDResolver = { game in
+            OnlineGame.catalogEntry(for: game)?.id
+        }
+        let privacyMode = MacPrivacyMode.shared
+        privacyMode.reloadPreferences()
+        _privacy = ObservedObject(wrappedValue: privacyMode)
+        _model = StateObject(wrappedValue: MacLibrary())
     }
+
     var body: some Scene {
         WindowGroup {
             LauncherView(library: model.library)
                 .environmentObject(model.sessions)
                 .environment(\.locale, (HubLanguage(rawValue: language) ?? .system).locale)
                 .frame(minWidth: 900, minHeight: 640)
-                .onAppear { delegate.model = model; MacPrivacyMode.shared.model = model; MacPrivacyMode.shared.register(); DownloadQueue.shared.configure(library: model.library, isGameRunning: { model.runningID != nil }); model.library.macLaunch = { game in
-                    if DownloadQueue.shared.containsTarget(game.url) { model.error = macLocalized("此遊戲有補丁或 MOD 任務，請先完成或取消。") }
-                    else { model.launch(MacGame(game: game)) }
-                } }
+                .onAppear {
+                    delegate.model = model
+                    MacPrivacyMode.shared.model = model
+                    MacPrivacyMode.shared.register()
+                    MacModifierWindowController.shared.attach(model: model)
+                    DownloadQueue.shared.configure(library: model.library, isGameRunning: { model.runningID != nil })
+                    model.library.macLaunch = { game in
+                        if DownloadQueue.shared.containsTarget(game.url) { model.error = macLocalized("此遊戲有補丁或 MOD 任務，請先完成或取消。") }
+                        else { model.launch(MacGame(game: game)) }
+                    }
+                }
                 .safeAreaInset(edge: .bottom) { DownloadQueueBar() }
                 .safeAreaInset(edge: .bottom) {
                     if !model.sessions.entries.isEmpty {
@@ -46,7 +57,7 @@ import AppKit
                                             .lineLimit(1)
                                             .fixedSize(horizontal: true, vertical: false)
                                         if model.games.first(where: { $0.id == entry.id })?.game.engine != .legacySystem3 {
-                                            Button { openModifier(entry) } label: { Image(systemName: "slider.horizontal.3") }
+                                            Button { MacModifierWindowController.shared.open(entry: entry, model: model) } label: { Image(systemName: "slider.horizontal.3") }
                                                 .buttonStyle(.plain).help(hubText("修改器")).accessibilityLabel(hubText("修改器"))
                                         }
                                         Button { model.stop(entry.id) } label: {
@@ -67,20 +78,6 @@ import AppKit
                         }
                         .fixedSize(horizontal: false, vertical: true)
                         .background(.bar)
-                    }
-                }
-                .onReceive(Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()) { _ in
-                    if let entry = modifierEntry, !model.sessions.entries.contains(where: { $0.id == entry.id }) { modifierEntry = nil }
-                    for entry in model.sessions.entries {
-                        guard let file = entry.visibilityDirectory?.appendingPathComponent("modifier-open"), FileManager.default.fileExists(atPath: file.path) else { continue }
-                        try? FileManager.default.removeItem(at: file)
-                        if modifierEntry == nil { openModifier(entry) }
-                    }
-                }
-                .sheet(item: $modifierEntry, onDismiss: { MacModifierClient.current = nil; ModifierBridge.clearDisplayScaleGame() }) { entry in
-                    if let client = MacModifierClient.current {
-                        MacModifierPanel(client: client, gameID: model.games.first { $0.id == entry.id }?.game.id ?? entry.id)
-                            .environment(\.locale, (HubLanguage(rawValue: language) ?? .system).locale)
                     }
                 }
                 .alert(macLocalized("執行失敗"), isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) { Button(macLocalized("好")) { model.error = nil } } message: { Text(model.error ?? "") }
@@ -107,11 +104,28 @@ import AppKit
             let alert = NSAlert(); alert.messageText = macLocalized("結束所有遊戲並離開？"); alert.addButton(withTitle: macLocalized("取消")); alert.addButton(withTitle: macLocalized("結束"))
             if alert.runModal() != .alertSecondButtonReturn { return .terminateCancel }
             terminating = true
+            MacModifierWindowController.shared.close()
             model?.lastSyncError = nil
             model?.stop()
             Task { @MainActor in
+                let gracefulDeadline = Date().addingTimeInterval(5)
+                while self.model?.isRunning == true && Date() < gracefulDeadline {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                if self.model?.isRunning == true {
+                    self.model?.forceStop()
+                    let killDeadline = Date().addingTimeInterval(2)
+                    while self.model?.isRunning == true && Date() < killDeadline {
+                        try? await Task.sleep(nanoseconds: 100_000_000)
+                    }
+                }
+                if self.model?.isRunning == true {
+                    self.terminating = false
+                    sender.reply(toApplicationShouldTerminate: false)
+                    return
+                }
                 // Termination handlers enqueue upload before removing the final transfer token.
-                while self.model?.isRunning == true || (self.model?.pendingUploads ?? 0) > 0 || HubTransferActivity.isActive {
+                while (self.model?.pendingUploads ?? 0) > 0 || HubTransferActivity.isActive {
                     try? await Task.sleep(nanoseconds: 100_000_000)
                 }
                 self.terminating = false
@@ -123,6 +137,7 @@ import AppKit
             }
             return .terminateLater
         }
+        MacModifierWindowController.shared.close()
         return .terminateNow
     }
 }

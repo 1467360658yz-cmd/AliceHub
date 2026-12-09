@@ -81,7 +81,7 @@ struct MacOnlineTerms: View {
             Divider()
             HStack {
                 Spacer()
-                Button(hubText(macLocalized("取消")), role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(macLocalized("取消"), role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(hubText("已阅读并同意"), action: agree).buttonStyle(.borderedProminent)
             }.padding(16)
         }
