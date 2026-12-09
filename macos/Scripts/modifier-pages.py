@@ -16,7 +16,7 @@ def adapt_modifier(s, block):
  '    static func restartGame(': '    static func restartGame(system35: Bool) { MacModifierClient.sendAsync("restart") }',
  '    static func setStreamerMode(': '''    static func setStreamerModeAsync(_ enabled: Bool) async -> Int32? {
         guard let client = MacModifierClient.current else { MacModifierClient.postFailure(); return nil }
-        return await withCheckedContinuation { continuation in
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Int32?, Never>) in
             MacModifierClient.ioQueue.async {
                 do {
                     guard let current = (try client.request("getLocks", ["game": MODIFIER_LOCK_RANCE10.rawValue])["value"] as? NSNumber)?.int32Value else {

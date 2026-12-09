@@ -354,10 +354,11 @@ enum LocalGameImport {
     private static func topArchiveRoot(in stage: URL) throws -> URL {
         var current = stage
         while true {
-            let children = try entries(current)
-            let filesHere = children.filter { !directory($0) }
-            let subdirs = gameDirectories(children)
-            if filesHere.isEmpty && subdirs.count == 1 {
+            if isArchiveGameRoot(current) || isStandaloneArchiveRoot(current) {
+                return current
+            }
+            let subdirs = gameDirectories(try entries(current))
+            if subdirs.count == 1 {
                 current = subdirs[0]
             } else {
                 return current

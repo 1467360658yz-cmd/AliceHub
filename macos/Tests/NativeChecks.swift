@@ -308,6 +308,25 @@ import Foundation
         precondition(stagedStandalone.name == "StandaloneMain" && fm.fileExists(atPath: stagedStandalone.root.appendingPathComponent("MainGame.ain").path),
                      "Expected StandaloneMain root to win over BonusDemo, got \(stagedStandalone.name)")
 
+        // Outer README.txt beside sole wrapped standalone-AIN game folder with configured BonusDemo subfolder.
+        let readmeWrapped = root.appendingPathComponent("readme-wrapped-standalone")
+        let wrappedMain = readmeWrapped.appendingPathComponent("WrappedMain")
+        let wrappedDemo = wrappedMain.appendingPathComponent("BonusDemo")
+        try fm.createDirectory(at: wrappedDemo, withIntermediateDirectories: true)
+        try Data("readme".utf8).write(to: readmeWrapped.appendingPathComponent("README.txt"))
+        try Data("main".utf8).write(to: wrappedMain.appendingPathComponent("MainGame.ain"))
+        try Data("GameName = \"Bonus\"\nCodeName = \"Demo.ain\"\n".utf8).write(to: wrappedDemo.appendingPathComponent("System40.ini"))
+        try Data("demo".utf8).write(to: wrappedDemo.appendingPathComponent("Demo.ain"))
+        let readmeZip = root.appendingPathComponent("ReadmeWrappedMain.zip")
+        let zip4 = Process(); zip4.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        zip4.arguments = ["-c", "-k", readmeWrapped.path, readmeZip.path]
+        try zip4.run(); zip4.waitUntilExit(); precondition(zip4.terminationStatus == 0)
+        let stageWork3 = root.appendingPathComponent("stage-work-3")
+        try fm.createDirectory(at: stageWork3, withIntermediateDirectories: true)
+        let stagedReadme = try LocalGameImport.stageArchive(readmeZip, in: stageWork3)
+        precondition(stagedReadme.name == "WrappedMain" && fm.fileExists(atPath: stagedReadme.root.appendingPathComponent("MainGame.ain").path),
+                     "Expected WrappedMain beside README.txt to win over BonusDemo, got \(stagedReadme.name)")
+
         // MacPaths.identity must match before and after creating a leaf under a symlinked parent.
         let realParent = root.appendingPathComponent("real-parent")
         let linkParent = root.appendingPathComponent("link-parent")

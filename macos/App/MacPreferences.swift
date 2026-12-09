@@ -7,9 +7,12 @@ enum MacPreferences {
         let markerV1 = "hub.migratedNativeBundleID"
         let markerV2 = "hub.migratedNativeBundleID.v2"
         guard !defaults.bool(forKey: markerV2) else { return }
+        let firstMigration = !defaults.bool(forKey: markerV1)
         let old = defaults.persistentDomain(forName: domain) ?? [:]
-        for (key, value) in old where key == "gameSortMode" || ["hub.", "mac.", "modifier.", "gamepad."].contains(where: key.hasPrefix) {
-            if defaults.object(forKey: key) == nil { defaults.set(value, forKey: key) }
+        for (key, value) in old {
+            let shouldCopy = key == "gameSortMode" || key.hasPrefix("gamepad.") ||
+                (firstMigration && ["hub.", "mac.", "modifier."].contains(where: key.hasPrefix))
+            if shouldCopy && defaults.object(forKey: key) == nil { defaults.set(value, forKey: key) }
         }
         defaults.set(true, forKey: markerV1)
         defaults.set(true, forKey: markerV2)

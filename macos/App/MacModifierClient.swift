@@ -1,7 +1,7 @@
 import Foundation
 
 /// One presented panel at a time; its immutable endpoint belongs to a single launch UUID.
-final class MacModifierClient {
+final class MacModifierClient: @unchecked Sendable {
     private static let selectionLock = NSLock()
     private static var selected: MacModifierClient?
     static var current: MacModifierClient? {
@@ -73,7 +73,7 @@ final class MacModifierClient {
     }
     static func readNumberAsync(_ op: String, _ args: [String: Any] = [:]) async -> Int32? {
         guard let client = current else { postFailure(); return nil }
-        return await withCheckedContinuation { continuation in
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Int32?, Never>) in
             ioQueue.async {
                 do {
                     guard let value = try client.request(op, args)["value"] as? NSNumber else {

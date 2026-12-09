@@ -1025,6 +1025,15 @@ struct LibraryChecks {
         try fixture(bonusBeforeMain, "MainGame/dummy.dat", "payload")
         try importArchive(makeArchive(bonusBeforeMain, name: "BonusBeforeMain.zip"), expected: "MainGame")
         precondition(installed("MainGame/Game.ain"))
+
+        let readmeWrappedStandalone = root.appendingPathComponent("Readme Wrapped Standalone")
+        try fixture(readmeWrappedStandalone, "README.txt", "notes")
+        try fixture(readmeWrappedStandalone, "WrappedMain/MainGame.ain", "main")
+        try fixture(readmeWrappedStandalone, "WrappedMain/dummy.dat", "payload")
+        try fixture(readmeWrappedStandalone, "WrappedMain/BonusDemo/System40.ini", "GameName = \"Bonus\"\nCodeName = \"Demo.ain\"\n")
+        try fixture(readmeWrappedStandalone, "WrappedMain/BonusDemo/Demo.ain", "demo")
+        try importArchive(makeArchive(readmeWrappedStandalone, name: "ReadmeWrapped.zip"), expected: "WrappedMain")
+        precondition(installed("WrappedMain/MainGame.ain"))
         for catalogID in ["kichikuou", "rance02", "ixseal", "galzoo"] {
             library.setSelectedInstallation(nil, for: catalogID)
         }
