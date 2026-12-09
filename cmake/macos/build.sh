@@ -11,7 +11,7 @@ if [[ "$(uname -s)" != Darwin || "$arch" != arm64 ]]; then
   exit 1
 fi
 "$python" -c 'import PIL'  # Artwork generation requires Pillow.
-if [[ "${ALICEHUB_MAC_REBUILD_DEPS:-0}" == "1" || ! -f "$deps/stage/lib/libarchive.a" || ! -f "$deps/stage/lib/libSDL2.a" || ! -x "$deps/stage/bin/bison" ]]; then
+if [[ "${ALICEHUB_MAC_REBUILD_DEPS:-0}" == "1" || ! -f "$deps/stage/lib/libarchive.a" || ! -f "$deps/stage/lib/libSDL2.a" || ! -x "$deps/stage/bin/bison" ]] || ! nm -u "$deps/stage/lib/libSDL2.a" 2>/dev/null | grep alicehub_audio_queue_opened >/dev/null; then
   "$cmake" -S "$root/cmake/macos/deps" -B "$deps" -G Ninja \
     -DCMAKE_OSX_SYSROOT=macosx -DCMAKE_OSX_ARCHITECTURES="$arch" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DCMAKE_BUILD_TYPE=Release

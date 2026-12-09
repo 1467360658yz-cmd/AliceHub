@@ -29,9 +29,11 @@ target_link_libraries(alicehub_gl_smoke PRIVATE SDL2::SDL2 "-framework OpenGL")
 find_package(Iconv REQUIRED)
 find_package(LibLZMA REQUIRED)
 target_link_libraries(AliceHub PRIVATE LibLZMA::LibLZMA Iconv::Iconv)
+# The SDL launcher links the same patched static SDL as the native engines.
+target_sources(AliceHub PRIVATE "${CMAKE_CURRENT_LIST_DIR}/game_audio.c")
 foreach(engine xsystem4 xsystem35 system3)
   target_link_libraries(${engine} PRIVATE Iconv::Iconv "-framework AppKit")
-  target_sources(${engine} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/game_visibility.m")
+  target_sources(${engine} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/game_visibility.m" "${CMAKE_CURRENT_LIST_DIR}/game_audio.c")
   # Source properties are directory-scoped; the engines are created in their
   # own subdirectories. Apply ARC in each target's creation directory.
   set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/game_visibility.m"

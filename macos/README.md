@@ -60,6 +60,8 @@ xcrun swiftc ios/App/HubLanguage.swift macos/App/MacLocalization.swift macos/App
 python3 macos/Tests/run-upstream.py
 ```
 
+For local audio regression testing, run `python3 macos/Tests/test_audio_resume.py` after building the patched SDL dependencies. It uses a real macOS output device with silent buffers, verifies callbacks stop while hidden and resume after three process-suspension cycles, and does not access games or saves. This verifies callback recovery, not audible output quality or sleep/wake/device-switch behavior.
+
 Engine build validation lives in `cmake/macos/tests`. `test_visibility_game.py <engine> <local-game-directory> <resources-directory>` is optional and requires the tester's own game files; it uses isolated saves/configuration and dummy audio.
 
 The original local prototype passed Release builds, local import/save and queue tests, and 20 Rance10 engine hide/suspend/resume/show cycles using isolated saves. These are historical prototype results, not evidence that every upstream revision/platform/game works. Hide/restore/exit had user-reported failures during development and remains experimental. A process-level acknowledgement test does not prove every UI focus/fullscreen/audio edge case. Do not present this as a production-ready official release.

@@ -88,6 +88,11 @@ dependency(libdeflate https://github.com/ebiggers/libdeflate/releases/download/v
   -DLIBDEFLATE_BUILD_SHARED_LIB=OFF -DLIBDEFLATE_GZIP_SUPPORT=OFF -DLIBDEFLATE_BUILD_GZIP=OFF)
 dependency(SDL2 https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-2.30.9.tar.gz SHA256=24b574f71c87a763f50704bbb630cbe38298d544a1f890f099a4696b1d6beba4
   -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF -DSDL_TESTS=OFF)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+ExternalProject_Add_Step(SDL2 alicehub_audio_patch
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/patch-sdl-audio.py <SOURCE_DIR>
+  DEPENDEES patch DEPENDERS configure
+  DEPENDS ${CMAKE_CURRENT_LIST_DIR}/patch-sdl-audio.py)
 dependency(SDL2_mixer https://github.com/libsdl-org/SDL_mixer/releases/download/release-2.8.1/SDL2_mixer-2.8.1.tar.gz SHA256=cb760211b056bfe44f4a1e180cc7cb201137e4d1572f2002cc1be728efd22660
   -DSDL2MIXER_VENDORED=OFF -DSDL2MIXER_DEPS_SHARED=OFF
   -DSDL2MIXER_INSTALL=ON -DSDL2MIXER_SAMPLES=OFF
