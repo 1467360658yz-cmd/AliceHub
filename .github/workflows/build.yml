@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, macos ]
     tags: [ 'v*' ]
     paths-ignore:
       - '**/*.md'
@@ -379,4 +379,93 @@ jobs:
         with:
           name: AliceHub-linux-x86_64
           path: AliceHub-*-x86_64.AppImage
+          if-no-files-found: error
+
+  macos:
+    name: Build macOS arm64 App
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          brew install cmake ninja
+          python3 -m venv "$PWD/build-macos-tools"
+          "$PWD/build-macos-tools/bin/pip" install pillow
+          echo "$PWD/build-macos-tools/bin" >> "$GITHUB_PATH"
+
+      - name: Identify native toolchain
+        id: toolchain
+        run: |
+          uname -m
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          ID=$({ xcodebuild -version; cmake --version; ninja --version; } | shasum -a 256 | cut -d ' ' -f 1)
+          echo "id=$ID" >> "$GITHUB_OUTPUT"
+
+      - name: Cache macOS native dependencies and downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            build-macos-deps/stage
+            build-macos-deps/*-prefix/src/*.tar.*
+          key: macos-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('cmake/macos/deps/CMakeLists.txt', 'cmake/macos/deps/patch-sdl-audio.py', 'cmake/patch-libsndfile-opus.cmake') }}
+
+      - name: Build macOS engines and native app
+        run: |
+          set -euo pipefail
+          export PYTHON="$PWD/build-macos-tools/bin/python"
+          bash cmake/macos/build.sh
+          xcodebuild -project macos/AliceHub.xcodeproj \
+            -scheme AliceHub \
+            -configuration Release \
+            -derivedDataPath build-macos-native.noindex \
+            build
+
+      - name: Verify app bundle, architecture, and dynamic dependencies
+        run: |
+          set -euo pipefail
+          APP="build-macos-native.noindex/Build/Products/Release/AliceHub.app"
+          codesign --verify --deep --strict "$APP"
+          for binary in AliceHub system3 xsystem35 xsystem4; do
+            lipo "$APP/Contents/MacOS/$binary" -verify_arch arm64
+            python3 macos/Scripts/check-system-libraries.py "$APP/Contents/MacOS/$binary"
+            BAD_DEPS=$(otool -L "$APP/Contents/MacOS/$binary" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/System/Library/|/usr/lib/|@executable_path/|@loader_path/|@rpath/)' || true)
+            if [ -n "$BAD_DEPS" ]; then
+              echo "::error::Unexpected non-system dynamic library dependency in ${binary}:"
+              printf '%s\n' "$BAD_DEPS"
+              exit 1
+            fi
+          done
+
+      - name: Run macOS native tests
+        run: |
+          set -euo pipefail
+          bash macos/Tests/run.sh
+          bash macos/Tests/run-queue.sh
+          xcrun swiftc ios/App/HubLanguage.swift macos/App/MacLocalization.swift macos/App/MacGameSessions.swift macos/App/MacGameBundle.swift macos/Tests/SessionChecks.swift -o build-macos-native.noindex/checks/SessionChecks
+          ./build-macos-native.noindex/checks/SessionChecks
+          xcrun swiftc macos/App/MacFileExport.swift macos/Tests/ExportChecks.swift -o build-macos-native.noindex/checks/ExportChecks
+          ./build-macos-native.noindex/checks/ExportChecks
+          python3 macos/Tests/test_adapters.py
+          python3 macos/Tests/test_modifier_ipc.py
+          xcrun swiftc macos/App/MacPreferences.swift macos/Tests/PreferencesChecks.swift -o build-macos-native.noindex/checks/PreferencesChecks
+          ./build-macos-native.noindex/checks/PreferencesChecks
+
+      - name: Package macOS ZIP
+        run: |
+          set -euo pipefail
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          APP="build-macos-native.noindex/Build/Products/Release/AliceHub.app"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "AliceHub-${SHORT_SHA}-macos-arm64.zip"
+
+      - name: Upload macOS App
+        uses: actions/upload-artifact@v4
+        with:
+          name: AliceHub-macos-arm64
+          path: AliceHub-*-macos-arm64.zip
           if-no-files-found: error

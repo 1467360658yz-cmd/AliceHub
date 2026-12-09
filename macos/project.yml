@@ -1,0 +1,168 @@
+{
+  "name": "AliceHub",
+  "options": {
+    "minimumXcodeGenVersion": "2.49.0",
+    "deploymentTarget": {
+      "macOS": "13.0"
+    },
+    "developmentLanguage": "en"
+  },
+  "configs": {
+    "Debug": "debug",
+    "Release": "release"
+  },
+  "settings": {
+    "base": {
+      "SDKROOT": "macosx",
+      "MACOSX_DEPLOYMENT_TARGET": "13.0",
+      "CLANG_ENABLE_MODULES": true,
+      "CLANG_ENABLE_OBJC_ARC": true,
+      "GCC_C_LANGUAGE_STANDARD": "gnu11",
+      "SWIFT_VERSION": "5.0",
+      "ARCHS": "arm64",
+      "PRODUCT_NAME": "AliceHub",
+      "PRODUCT_BUNDLE_IDENTIFIER": "io.github.alicehub.macos",
+      "INFOPLIST_FILE": "App/Info.plist",
+      "GENERATE_INFOPLIST_FILE": false,
+      "CODE_SIGN_IDENTITY": "-",
+      "CODE_SIGN_STYLE": "Manual",
+      "ENABLE_HARDENED_RUNTIME": false,
+      "ENABLE_APP_SANDBOX": false,
+      "ENABLE_USER_SCRIPT_SANDBOXING": false,
+      "SWIFT_OBJC_BRIDGING_HEADER": "$(SRCROOT)/App/MacBridge.h",
+      "HEADER_SEARCH_PATHS": [
+        "$(SRCROOT)/../build-macos-deps/stage/include",
+        "$(inherited)"
+      ],
+      "LIBRARY_SEARCH_PATHS": [
+        "$(SRCROOT)/../build-macos-deps/stage/lib",
+        "$(inherited)"
+      ],
+      "OTHER_LDFLAGS": [
+        "$(SRCROOT)/../build-macos-deps/stage/lib/libarchive.a",
+        "$(SRCROOT)/../build-macos-deps/stage/lib/liblzma.a",
+        "-lz",
+        "-liconv",
+        "-framework",
+        "CoreText",
+        "$(inherited)"
+      ],
+      "SWIFT_STRICT_CONCURRENCY": "minimal",
+      "COMBINE_HIDPI_IMAGES": true,
+      "CURRENT_PROJECT_VERSION": "23",
+      "MARKETING_VERSION": "0.6.4"
+    },
+    "configs": {
+      "Debug": {
+        "SWIFT_OPTIMIZATION_LEVEL": "-Onone"
+      },
+      "Release": {
+        "SWIFT_OPTIMIZATION_LEVEL": "-O",
+        "SWIFT_COMPILATION_MODE": "wholemodule"
+      }
+    }
+  },
+  "targets": {
+    "AliceHub": {
+      "type": "application",
+      "platform": "macOS",
+      "sources": [
+        {
+          "path": "App",
+          "excludes": [
+            "Info.plist"
+          ]
+        },
+        "Shared",
+        {
+          "path": "../ios/App/GameLibrary.swift"
+        },
+        {
+          "path": "../ios/App/LocalGameImport.swift"
+        },
+        {
+          "path": "../ios/App/LocalImportCleanup.swift"
+        },
+        {
+          "path": "../ios/App/GameDisplayScale.swift"
+        },
+        {
+          "path": "../ios/App/GamepadProfile.swift"
+        },
+        {
+          "path": "../ios/App/HubLanguage.swift"
+        },
+        {
+          "path": "../ios/App/HubLocalizedText.swift"
+        },
+        {
+          "path": "../ios/App/HubToolFiles.swift"
+        },
+        {
+          "path": "../ios/App/ArchiveExtractor.swift"
+        },
+        {
+          "path": "../ios/App/Iso9660Extractor.swift"
+        },
+        {
+          "path": "../ios/App/BackgroundActivity.swift"
+        },
+        {
+          "path": "../ios/App/GameExecutableIcon.swift"
+        },
+        {
+          "path": "../ios/App/LibraryEntries.swift"
+        },
+        {
+          "path": "../ios/App/OnlineGameInstaller.swift"
+        },
+        {
+          "path": "../ios/App/ModArchiveExtractor.swift"
+        },
+        {
+          "path": "../ios/App/ModOverlay.swift"
+        },
+        {
+          "path": "../ios/App/SaveZip.swift"
+        },
+        {
+          "path": "../ios/App/GlobalSaveEditor.swift"
+        },
+        {
+          "path": "../ios/App/UpdateCheck.swift"
+        },
+        {
+          "path": "../ios/App/ArchiveExtract.c"
+        },
+        {
+          "path": "../ios/App/ArchiveBridge.c"
+        },
+        {
+          "path": "../ios/App/ModifierGamePanels.swift"
+        }
+      ],
+      "postBuildScripts": [
+        {
+          "name": "Embed game engines and assets",
+          "script": "\"$SRCROOT/Scripts/stage-engines.sh\"",
+          "basedOnDependencyAnalysis": false
+        }
+      ]
+    }
+  },
+  "schemes": {
+    "AliceHub": {
+      "build": {
+        "targets": {
+          "AliceHub": "all"
+        }
+      },
+      "run": {
+        "config": "Debug"
+      },
+      "archive": {
+        "config": "Release"
+      }
+    }
+  }
+}

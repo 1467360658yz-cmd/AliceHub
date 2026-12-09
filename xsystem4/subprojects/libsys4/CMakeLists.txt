@@ -4,7 +4,7 @@ set(CMAKE_C_STANDARD 11)
 
 add_library(sys4 STATIC)
 
-if(ALICEHUB_LINUX)
+if(ALICEHUB_LINUX AND NOT ALICEHUB_MACOS)
   find_package(ZLIB REQUIRED)
   set(ZLIB_DEP ZLIB::ZLIB)
   find_package(PkgConfig REQUIRED)

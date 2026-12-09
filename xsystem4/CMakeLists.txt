@@ -15,7 +15,29 @@ if(NINTENDO_SWITCH)
 endif()
 
 include(FetchContent)
-if(ALICEHUB_LINUX)
+if(ALICEHUB_MACOS)
+  set(BUILD_SHARED_LIBS OFF)
+  set(CGLM_SHARED OFF CACHE BOOL "" FORCE)
+  set(CGLM_STATIC ON CACHE BOOL "" FORCE)
+  FetchContent_Declare(cglm URL https://codeload.github.com/recp/cglm/tar.gz/refs/tags/v0.9.2
+    URL_HASH SHA1=cb8472aa8c2ab67b66378dbaf10c2c7368d4e4c3)
+  FetchContent_MakeAvailable(cglm)
+  set(XSYS4_CGLM_TARGET cglm)
+  find_library(MAC_FFI ffi REQUIRED)
+  find_path(MAC_FFI_INCLUDE ffi.h PATH_SUFFIXES ffi REQUIRED)
+  add_library(alicehub_ffi INTERFACE)
+  target_include_directories(alicehub_ffi INTERFACE "${MAC_FFI_INCLUDE}")
+  target_link_libraries(alicehub_ffi INTERFACE "${MAC_FFI}")
+  set(XSYS4_FFI_TARGET alicehub_ffi)
+  find_package(SDL2 CONFIG REQUIRED)
+  set(XSYS4_SDL2_TARGET SDL2::SDL2)
+  find_package(Freetype REQUIRED)
+  find_package(SndFile REQUIRED)
+  set(XSYS4_SNDFILE_TARGET SndFile::sndfile)
+  find_package(PNG REQUIRED)
+  find_package(ZLIB REQUIRED)
+  find_package(Threads REQUIRED)
+elseif(ALICEHUB_LINUX)
   include(CheckCSourceCompiles)
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(CGLM IMPORTED_TARGET cglm)
@@ -27,7 +49,7 @@ if(ALICEHUB_LINUX)
     set(CGLM_STATIC ON CACHE BOOL "" FORCE)
     FetchContent_Declare(
       cglm
-      URL https://github.com/recp/cglm/archive/refs/tags/v0.9.2.tar.gz
+      URL https://codeload.github.com/recp/cglm/tar.gz/refs/tags/v0.9.2
       URL_HASH SHA1=cb8472aa8c2ab67b66378dbaf10c2c7368d4e4c3
     )
     FetchContent_MakeAvailable(cglm)
@@ -76,7 +98,7 @@ else()
 
   FetchContent_Declare(
     cglm
-    URL https://github.com/recp/cglm/archive/refs/tags/v0.9.2.tar.gz
+    URL https://codeload.github.com/recp/cglm/tar.gz/refs/tags/v0.9.2
     URL_HASH SHA1=cb8472aa8c2ab67b66378dbaf10c2c7368d4e4c3
   )
   FetchContent_MakeAvailable(cglm)
@@ -154,7 +176,7 @@ endif()
 
 target_compile_definitions(xsystem4 PRIVATE
   _DEFAULT_SOURCE
-  USE_GLES
+  $<$<NOT:$<BOOL:${ALICEHUB_MACOS}>>:USE_GLES>
   )
 
 target_include_directories(xsystem4 PRIVATE include)
@@ -375,6 +397,8 @@ elseif(NINTENDO_SWITCH)
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(SWITCH_GLES REQUIRED IMPORTED_TARGET glesv2)
   target_link_libraries(xsystem4 PRIVATE PkgConfig::SWITCH_GLES EGL glapi drm_nouveau stdc++)
+elseif(ALICEHUB_MACOS)
+  target_link_libraries(xsystem4 PRIVATE "-framework OpenGL" PNG::PNG Threads::Threads)
 elseif(ALICEHUB_LINUX)
   target_link_libraries(xsystem4 PRIVATE PkgConfig::LINUX_GLES PNG::PNG Threads::Threads ${CMAKE_DL_LIBS})
   install(DIRECTORY fonts shaders DESTINATION share/alicehub/xsystem4)

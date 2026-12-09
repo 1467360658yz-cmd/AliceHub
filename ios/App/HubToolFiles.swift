@@ -3,10 +3,17 @@ import Foundation
 struct HubCacheFiles {
     let caches: URL
     let games: URL
+    var allowedRoot: URL? = nil
     private let files = FileManager.default
 
     func targets(includeDownloads: Bool) -> [URL] {
+#if os(macOS)
+        let sharedUserCaches = files.urls(for: .cachesDirectory, in: .userDomainMask).first?.standardizedFileURL.resolvingSymlinksInPath().path
+        let resolvedCaches = caches.standardizedFileURL.resolvingSymlinksInPath().path
+        let cachedFiles = (sharedUserCaches != nil && resolvedCaches == sharedUserCaches) ? [] : children(of: caches)
+#else
         let cachedFiles = children(of: caches)
+#endif
         let gameCaches = children(of: games).filter {
             let name = $0.lastPathComponent
             let isScratch = [".import-", ".mod_online_extract_temp_", ".mod_extract_temp_", ".mod_import_temp_"]
@@ -23,6 +30,12 @@ struct HubCacheFiles {
     }
 
     func clear(includeDownloads: Bool) throws {
+        if let root = allowedRoot {
+            guard HubToolFiles.contains(caches, in: root), HubToolFiles.contains(games, in: root),
+                  HubToolFiles.canonical(caches).path == HubToolFiles.canonical(root.appendingPathComponent("Caches")).path else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+        }
         var failure: Error?
         for url in targets(includeDownloads: includeDownloads) {
             do { try files.removeItem(at: url) }
@@ -80,7 +93,7 @@ enum HubToolFiles {
         return path.count > root.count && path.starts(with: root)
     }
 
-    private static func canonical(_ url: URL) -> URL {
+    static func canonical(_ url: URL) -> URL {
         var ancestor = url.standardizedFileURL
         var missing: [String] = []
         while ancestor.path != "/" && !FileManager.default.fileExists(atPath: ancestor.path) {
@@ -90,6 +103,14 @@ enum HubToolFiles {
         return missing.reversed().reduce(ancestor.resolvingSymlinksInPath().standardizedFileURL) {
             $0.appendingPathComponent($1)
         }
+    }
+
+    static func relativePath(of url: URL, in directory: URL) -> String? {
+        guard url.isFileURL else { return nil }
+        let root = canonical(directory).pathComponents
+        let path = canonical(url).pathComponents
+        guard path.count > root.count && path.starts(with: root) else { return nil }
+        return path.dropFirst(root.count).joined(separator: "/")
     }
 
     static func logTail(_ url: URL, limit: UInt64 = 256 * 1024) -> String? {

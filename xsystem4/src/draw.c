@@ -186,7 +186,11 @@ static const GLchar draw_glsl_preamble[] =
 	"precision highp int;\n"
 	"precision highp sampler2D;\n";
 #else
+#ifdef ALICEHUB_MACOS
+	"#version 150\n";
+#else
 	"#version 140\n";
+#endif
 #endif
 
 static const GLchar box_blur_frag_src[] =
