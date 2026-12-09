@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working in **AliceHub** (`TomorrowX6/AliceHub`), a multi-platform native launcher and engine suite for AliceSoft System 1–4 games across **Android, iOS/iPadOS, Nintendo Switch, and Linux**.
+Guidance for coding agents working in **AliceHub** (`TomorrowX6/AliceHub`), a multi-platform native launcher and engine suite for AliceSoft System 1–4 games across **Android, iOS/iPadOS, macOS (Apple Silicon), Nintendo Switch, and Linux**.
 
 ## Repository Layout
 
@@ -10,6 +10,7 @@ Guidance for coding agents working in **AliceHub** (`TomorrowX6/AliceHub`), a mu
 - `cmake/system3/` — System 1–3 (`system3-sdl2`) build integration.
 - `project/` — Android app (`arm64-v8a`, Kotlin/Java, Gradle); `archive_jni/` is the native libarchive JNI bridge; `build-shared-libs.sh` builds Android `.so` libraries via NDK + CMake.
 - `ios/` — iOS/iPadOS SwiftUI app, XcodeGen spec (`ios/project.yml`), native cross-build (`ios/CMakeLists.txt`, `ios/build-app.sh`), and tests (`ios/Tests/`).
+- `macos/` & `cmake/macos/` — macOS Apple Silicon (`arm64`, macOS 13+) native SwiftUI/AppKit launcher, generated shared SwiftUI views (`macos/Shared/`, synced from `ios/App/` via `macos/Scripts/port-pages.py`), engine build (`cmake/macos/build.sh`), and tests (`macos/Tests/`).
 - `cmake/switch/` — Nintendo Switch homebrew build and shared C Hub UI (`cmake/switch/hub/`), also shared by the Linux desktop/Steam Deck Hub.
 - `cmake/linux/` — Linux `x86_64` AppImage build (`CMakeLists.txt`, `build-appimage.sh`).
 - `docs/` — Project website (`alice.000.moe`) and design notes; `scripts/` — self-hosted store builders.
@@ -32,6 +33,7 @@ gcc -std=gnu11 -fsyntax-only -Wall -Wextra -Wno-unused-parameter -DUSE_GLES -D_D
 ### Platform Builds (matches `.github/workflows/build.yml`)
 - **Android**: `./build-shared-libs.sh && (cd project && ./gradlew assembleRelease)` (unit tests: `(cd project && ./gradlew testDebugUnitTest)`).
 - **iOS**: `ios/build-app.sh ipa` or `ios/build-app.sh sim` (requires macOS + Xcode + `xcodegen`); static/Python checks live in `ios/Tests/test_*.py`.
+- **macOS (Apple Silicon)**: `bash cmake/macos/build.sh && xcodebuild -project macos/AliceHub.xcodeproj -scheme AliceHub -configuration Release build` (requires macOS + Xcode); whenever modifying `ios/App/*.swift` files mirrored into `macos/Shared/`, re-run `python3 macos/Scripts/port-pages.py` so `macos/Tests/test_adapters.py` stays reproducible.
 - **Nintendo Switch**:
   ```bash
   aarch64-none-elf-cmake -G Ninja -S cmake/switch -B build-switch -DCMAKE_BUILD_TYPE=Release

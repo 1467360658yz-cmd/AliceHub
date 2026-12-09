@@ -14,17 +14,14 @@
     <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-iOS%2015%2B-007AFF.svg" alt="iOS 15+" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Nintendo%20Switch-E60012.svg" alt="Nintendo Switch homebrew" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Linux%20%28x86__64%20AppImage%29-FCC624.svg" alt="Linux x86_64 AppImage" /></a>
+    <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-macOS%2013%2B%20%28arm64%29-000000.svg" alt="macOS 13+ Apple Silicon" /></a>
   </p>
   <p><a href="README.md"><strong>简体中文</strong></a> | <a href="README.en.md"><strong>English</strong></a> | <strong>日本語</strong></p>
 </div>
 
 ---
 
-## 実験的な macOS 移植
-
-Apple Silicon / macOS 13 以降向けの実験的な移植は `macos` ブランチで開発されています。ad-hoc 署名済みの CI ビルドは [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml) から取得できます。[ビルド説明](macos/README.md) と[デプロイ手順（中国語）](macos/DEPLOYMENT.zh-CN.md)を参照してください。
-
-**AliceHub** は、アリスソフトの **System 1–4** 作品を **Android・iOS / iPadOS・Nintendo Switch（Homebrew）・Linux（Steam Deck 対応）** でネイティブ実行・管理するオープンソースランチャーです。SDL2 でネイティブ動作し、Wine・Winlator・x86 変換は不要です。**ゲームデータは含まれません**。利用権のあるゲームファイルをご用意ください。
+**AliceHub** は、アリスソフトの **System 1–4** 作品を **Android・iOS / iPadOS・macOS（Apple Silicon）・Nintendo Switch（Homebrew）・Linux（Steam Deck 対応）** でネイティブ実行・管理するオープンソースランチャーです。SDL2 でネイティブ動作し、Wine・Winlator・x86 変換は不要です。**ゲームデータは含まれません**。利用権のあるゲームファイルをご用意ください。
 
 ## ダウンロード・公式セルフホストストア
 
@@ -34,11 +31,13 @@ Apple Silicon / macOS 13 以降向けの実験的な移植は `macos` ブラン�
 | :--- | :--- | :--- | :--- |
 | **Android** | Android 8.0+ · `arm64-v8a` | `*.apk`（そのまま導入） | [F-Droid](https://store.000.moe/#fdroid)：`https://store.000.moe/fdroid/repo` |
 | **iOS / iPadOS** | iOS 15+ · `arm64` | `*.ipa`（未署名・要サイドロード） | [SideStore / AltStore](https://store.000.moe/#sidestore)：`https://store.000.moe/altstore/source.json` |
+| **macOS** | macOS 13+ · Apple Silicon (`arm64`) | `*-macos-arm64.zip`（展開して `/Applications` へ） | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) |
 | **Nintendo Switch** | Homebrew（アプリモード推奨） | `*.zip`（4つの NRO を `/switch/` へ） | [HBAS](https://store.000.moe/#hbas)：`https://store.000.moe/hbas`（[`repos.json`](https://store.000.moe/hbas/repos.json)） |
 | **Linux** | Ubuntu 22.04+ / Debian 12+ / Arch / Fedora / Steam Deck · `x86_64`（glibc 2.35+） | `*.AppImage`（単一ファイルで直接実行） | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#linux) |
 
 - **F-Droid SHA-256 フィンガープリント**：`48620D9F64F02B26196550D138B7014D24B3C22C2C2DC168F0838ACC454ACDFA`
 - **Switch HBAS**：[`repos.json`](https://store.000.moe/hbas/repos.json) を SD カードの `/switch/appstore/.get/repos.json` へ配置するか、既存ファイルへリポジトリを追加してください。
+- **macOS（Apple Silicon）**：[@GhotsFDS](https://github.com/GhotsFDS) によるネイティブ SwiftUI/AppKit 移植です。詳細は[ビルド説明](macos/README.md)と[デプロイ手順（中国語）](macos/DEPLOYMENT.zh-CN.md)を参照してください。
 
 ## 主な機能
 

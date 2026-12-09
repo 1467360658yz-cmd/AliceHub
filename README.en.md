@@ -14,17 +14,14 @@
     <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-iOS%2015%2B-007AFF.svg" alt="iOS 15+" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Nintendo%20Switch-E60012.svg" alt="Nintendo Switch homebrew" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Linux%20%28x86__64%20AppImage%29-FCC624.svg" alt="Linux x86_64 AppImage" /></a>
+    <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-macOS%2013%2B%20%28arm64%29-000000.svg" alt="macOS 13+ Apple Silicon" /></a>
   </p>
   <p><a href="README.md"><strong>简体中文</strong></a> | <strong>English</strong> | <a href="README.ja.md"><strong>日本語</strong></a></p>
 </div>
 
 ---
 
-## Experimental macOS port
-
-Experimental Apple Silicon (macOS 13+) support lives on the `macos` branch. Ad-hoc signed CI builds are available from [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml). See [build notes](macos/README.md) and the [deployment guide (Chinese)](macos/DEPLOYMENT.zh-CN.md).
-
-**AliceHub** is an open-source launcher and game manager for running AliceSoft **System 1–4** titles natively on **Android, iOS / iPadOS, Nintendo Switch (homebrew), and Linux (including Steam Deck)** via SDL2 — no Wine, Winlator, or x86 translation. **No game files are included**; use files you have the right to use.
+**AliceHub** is an open-source launcher and game manager for running AliceSoft **System 1–4** titles natively on **Android, iOS / iPadOS, macOS (Apple Silicon), Nintendo Switch (homebrew), and Linux (including Steam Deck)** via SDL2 — no Wine, Winlator, or x86 translation. **No game files are included**; use files you have the right to use.
 
 ## Download & Self-Hosted Repositories
 
@@ -34,11 +31,13 @@ Download from the [website](https://alice.000.moe/), [latest release](https://gi
 | :--- | :--- | :--- | :--- |
 | **Android** | Android 8.0+ · `arm64-v8a` | `*.apk` (ready to install) | [F-Droid](https://store.000.moe/#fdroid): `https://store.000.moe/fdroid/repo` |
 | **iOS / iPadOS** | iOS 15+ · `arm64` | `*.ipa` (unsigned; sign & sideload) | [SideStore / AltStore](https://store.000.moe/#sidestore): `https://store.000.moe/altstore/source.json` |
+| **macOS** | macOS 13+ · Apple Silicon (`arm64`) | `*-macos-arm64.zip` (drag `AliceHub.app` to `/Applications`) | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) |
 | **Nintendo Switch** | Homebrew (app mode recommended) | `*.zip` (extract 4 NROs to `/switch/`) | [HBAS](https://store.000.moe/#hbas): `https://store.000.moe/hbas` ([`repos.json`](https://store.000.moe/hbas/repos.json)) |
 | **Linux** | Ubuntu 22.04+ / Debian 12+ / Arch / Fedora / Steam Deck · `x86_64` (glibc 2.35+) | `*.AppImage` (portable single-file) | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#linux) |
 
 - **F-Droid SHA-256 fingerprint**: `48620D9F64F02B26196550D138B7014D24B3C22C2C2DC168F0838ACC454ACDFA`
 - **Switch HBAS**: Place [`repos.json`](https://store.000.moe/hbas/repos.json) at `/switch/appstore/.get/repos.json` on your SD card, or add the repo URL to your existing file.
+- **macOS (Apple Silicon)**: Native SwiftUI/AppKit port contributed by [@GhotsFDS](https://github.com/GhotsFDS). See [build notes](macos/README.md) and the [deployment guide (Chinese)](macos/DEPLOYMENT.zh-CN.md).
 
 ## Highlights
 

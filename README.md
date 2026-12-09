@@ -15,13 +15,14 @@
     <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-iOS%2015%2B-007AFF.svg" alt="iOS 15+" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Nintendo%20Switch-E60012.svg" alt="Nintendo Switch homebrew" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Linux%20%28x86__64%20AppImage%29-FCC624.svg" alt="Linux x86_64 AppImage" /></a>
+    <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-macOS%2013%2B%20%28arm64%29-000000.svg" alt="macOS 13+ Apple Silicon" /></a>
   </p>
   <p><strong>简体中文</strong> | <a href="README.en.md"><strong>English</strong></a> | <a href="README.ja.md"><strong>日本語</strong></a></p>
 </div>
 
 ---
 
-**AliceHub** 是在 **Android、iOS / iPadOS、Nintendo Switch（Homebrew）与 Linux（含 Steam Deck）** 上原生运行 AliceSoft **System 1–4** 游戏的开源启动器与管理工具。基于 SDL2 原生运行，无需 Wine、Winlator 或 x86 转译。**不包含任何游戏本体**，请自行准备有权使用的游戏文件。
+**AliceHub** 是在 **Android、iOS / iPadOS、macOS（Apple Silicon）、Nintendo Switch（Homebrew）与 Linux（含 Steam Deck）** 上原生运行 AliceSoft **System 1–4** 游戏的开源启动器与管理工具。基于 SDL2 原生运行，无需 Wine、Winlator 或 x86 转译。**不包含任何游戏本体**，请自行准备有权使用的游戏文件。
 
 ## 下载与自建软件源
 
@@ -31,17 +32,18 @@
 | :--- | :--- | :--- | :--- |
 | **Android** | Android 8.0+ · `arm64-v8a` | `*.apk` 直接安装 | [F-Droid](https://store.000.moe/#fdroid)：`https://store.000.moe/fdroid/repo` |
 | **iOS / iPadOS** | iOS 15+ · `arm64` | `*.ipa`（未签名，需自签侧载） | [SideStore / AltStore](https://store.000.moe/#sidestore)：`https://store.000.moe/altstore/source.json` |
+| **macOS** | macOS 13+ · Apple Silicon (`arm64`) | `*-macos-arm64.zip`（解压拖入 `/Applications`） | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) |
 | **Nintendo Switch** | Homebrew（建议应用模式） | `*.zip`（解压 4 个 NRO 至 `/switch/`） | [HBAS](https://store.000.moe/#hbas)：`https://store.000.moe/hbas`（[`repos.json`](https://store.000.moe/hbas/repos.json)） |
 | **Linux** | Ubuntu 22.04+ / Debian 12+ / Arch / Fedora / Steam Deck · `x86_64`（glibc 2.35+） | `*.AppImage`（便携单文件直接运行） | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#linux) |
 
 - **F-Droid 源 SHA-256 指纹**：`48620D9F64F02B26196550D138B7014D24B3C22C2C2DC168F0838ACC454ACDFA`
 - **Switch HBAS**：将 [`repos.json`](https://store.000.moe/hbas/repos.json) 放至 SD 卡 `/switch/appstore/.get/repos.json`，或在现有配置中加入上述仓库地址。
 
-## macOS 实验版（Apple Silicon）
+## macOS（Apple Silicon）
 
-`macos` 实验分支提供 Apple Silicon（`arm64` · macOS 13+）原生 SwiftUI/AppKit 启动器与三个内置引擎，暂不支持 Intel Mac。
+原生 SwiftUI/AppKit 启动器与三个内置引擎支持 Apple Silicon（`arm64` · macOS 13+，暂不支持 Intel Mac），由 [@GhotsFDS](https://github.com/GhotsFDS) 贡献。
 
-- **获取构建**：前往 [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml) 下载最新 `AliceHub-macos-arm64` 构建产物，或按 [macOS 构建与部署说明](macos/DEPLOYMENT.zh-CN.md) 自行从源码构建。
+- **获取构建**：前往 [最新 Release](https://github.com/TomorrowX6/AliceHub/releases/latest) 或 [Actions → Build](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml) 下载 `AliceHub-*-macos-arm64.zip`，或按 [macOS 构建与部署说明](macos/DEPLOYMENT.zh-CN.md) 自行从源码构建。
 - **安装与数据**：解压 ZIP 后将 `AliceHub.app` 拖入 `/Applications`；用户游戏、存档与日志默认保存于 `~/Library/Application Support/AliceHub`。未公证构建首次打开请参见 [macOS 部署说明](macos/DEPLOYMENT.zh-CN.md#首次打开受系统限制)，技术与测试细节见 [macos/README.md](macos/README.md)。
 
 ## 核心特性
