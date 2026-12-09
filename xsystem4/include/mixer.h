@@ -50,6 +50,8 @@ void mixer_handle_device_removed(uint32_t dev);
 void mixer_retry_audio_device(void);
 #ifdef ALICEHUB_IOS
 bool mixer_fini(void);
+#elif defined(__SWITCH__)
+void mixer_switch_fini(void);
 #endif
 int mixer_get_numof(void);
 const char *mixer_get_name(int n);

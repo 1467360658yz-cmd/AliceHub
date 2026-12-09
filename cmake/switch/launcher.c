@@ -589,6 +589,9 @@ static HubHandoff request;
 
 static void return_to_hub(void)
 {
+    /* Stop any lingering SDL audio/timer threads before hbloader unmaps this NRO. */
+    if (SDL_WasInit(0) != 0)
+        SDL_Quit();
     if (!envHasNextLoad() || access(HUB_NRO, R_OK) != 0)
         return;
     snprintf(request.error, sizeof(request.error), "%s", launch_error);

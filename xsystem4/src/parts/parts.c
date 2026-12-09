@@ -17,6 +17,7 @@
 #include <assert.h>
 #include <limits.h>
 #include <math.h>
+#include <stdlib.h>
 #include <cglm/cglm.h>
 
 #include "system4.h"
@@ -192,6 +193,21 @@ struct parts *parts_try_get(int parts_no)
 	return ht_get_int(parts_table, parts_no, NULL);
 }
 
+static int parts_v2_controller_root_id(int controller_no)
+{
+	if (controller_no == PARTS_CONTROLLER_SYSTEM_OVERLAY)
+		return ctrl_stack.overlay_id;
+	if (controller_no >= 0 && controller_no < ctrl_stack.nr_controllers)
+		return ctrl_stack.ids[controller_no];
+	return 0;
+}
+
+static struct parts *parts_v2_controller_root(int controller_no)
+{
+	int root_id = parts_v2_controller_root_id(controller_no);
+	return root_id > 0 ? parts_try_get(root_id) : NULL;
+}
+
 struct parts *parts_get(int parts_no)
 {
 	struct ht_slot *slot = ht_put_int(parts_table, parts_no, NULL);
@@ -204,9 +220,8 @@ struct parts *parts_get(int parts_no)
 	slot->value = parts;
 	parts_list_insert(parts);
 	if (parts_v2) {
-		int root = ctrl_stack.active == PARTS_CONTROLLER_SYSTEM_OVERLAY
-			? ctrl_stack.overlay_id : ctrl_stack.ids[ctrl_stack.active];
-		struct parts *parent = root != parts_no ? parts_try_get(root) : NULL;
+		int root = parts_v2_controller_root_id(ctrl_stack.active);
+		struct parts *parent = (root > 0 && root != parts_no) ? parts_try_get(root) : NULL;
 		if (parent) {
 			parts->parent = parent;
 			TAILQ_INSERT_TAIL(&parent->children, parts, child_list_entry);
@@ -988,6 +1003,8 @@ static int parts_cg_worker_main(void *unused)
 	return 0;
 }
 
+void parts_cg_async_shutdown(void);
+
 static bool parts_cg_async_ensure_started(void)
 {
 	if (cg_async.initialized)
@@ -1049,10 +1066,17 @@ static bool parts_cg_async_ensure_started(void)
 		return false;
 	}
 	cg_async.initialized = true;
+#ifdef __SWITCH__
+	static bool cg_async_atexit_registered = false;
+	if (!cg_async_atexit_registered) {
+		atexit(parts_cg_async_shutdown);
+		cg_async_atexit_registered = true;
+	}
+#endif
 	return true;
 }
 
-static void parts_cg_async_shutdown(void)
+void parts_cg_async_shutdown(void)
 {
 	if (!cg_async.initialized)
 		return;
@@ -2726,7 +2750,27 @@ void parts_release(int parts_no)
 	while (!TAILQ_EMPTY(&parts->children)) {
 		struct parts *child = TAILQ_FIRST(&parts->children);
 		TAILQ_REMOVE(&parts->children, child, child_list_entry);
-		child->parent = NULL;
+		struct parts *reparent = NULL;
+		if (parts_v2) {
+			// In parts_v2 every non-root part stays attached to its controller
+			// tree so PE_RemoveController / ctrl_stack_reindex never miss it.
+			struct parts *croot = parts_v2_controller_root(child->controller_no);
+			if (croot && croot != parts && croot != child) {
+				for (struct parts *p = croot; p; p = p->parent) {
+					if (p == child) {
+						croot = NULL;
+						break;
+					}
+				}
+				reparent = croot;
+			}
+		}
+		child->parent = reparent;
+		if (reparent) {
+			TAILQ_INSERT_TAIL(&reparent->children, child, child_list_entry);
+			parts_component_dirty(child);
+			parts_component_dirty(reparent);
+		}
 	}
 	if (parts->parent) {
 		TAILQ_REMOVE(&parts->parent->children, parts, child_list_entry);
@@ -3230,6 +3274,11 @@ bool PE_SetPartsCGThread(int parts_no, struct string *cg_name, int state)
 	target->state = state;
 	target->gen = gen;
 
+	/* Pre-allocate job outside cg_async.mutex so a fatal OOM exit cannot invoke
+	 * atexit(parts_cg_async_shutdown) while this thread still holds the mutex. */
+	struct parts_cg_async_job *new_job = xcalloc(1, sizeof(*new_job));
+	new_job->cg_name = xstrdup(cg_name->text);
+
 	SDL_LockMutex(cg_async.mutex);
 	struct parts_cg_async_job *job = cg_async_find_job_locked(cg_name->text, archive_gen);
 	if (job) {
@@ -3239,8 +3288,8 @@ bool PE_SetPartsCGThread(int parts_no, struct string *cg_name, int state)
 			job->targets = target;
 		job->targets_tail = target;
 	} else {
-		job = xcalloc(1, sizeof(*job));
-		job->cg_name = xstrdup(cg_name->text);
+		job = new_job;
+		new_job = NULL;
 		job->archive_gen = archive_gen;
 		job->state = CG_JOB_QUEUED;
 		job->targets = job->targets_tail = target;
@@ -3250,6 +3299,10 @@ bool PE_SetPartsCGThread(int parts_no, struct string *cg_name, int state)
 		SDL_CondSignal(cg_async.work_cond);
 	}
 	SDL_UnlockMutex(cg_async.mutex);
+	if (new_job) {
+		free(new_job->cg_name);
+		free(new_job);
+	}
 	return true;
 }
 
@@ -4378,9 +4431,9 @@ void PE_SetParentPartsNumber(int parts_no, int parent_parts_no)
 	struct parts *parts = parts_get(parts_no);
 	if (parts_v2) {
 		if (parent_parts_no <= 0)
-			parent_parts_no = parts->controller_no == PARTS_CONTROLLER_SYSTEM_OVERLAY
-				? ctrl_stack.overlay_id : ctrl_stack.ids[parts->controller_no];
-		struct parts *parent = parent_parts_no == parts_no ? NULL : parts_get(parent_parts_no);
+			parent_parts_no = parts_v2_controller_root_id(parts->controller_no);
+		struct parts *parent = (parent_parts_no <= 0 || parent_parts_no == parts_no)
+			? NULL : parts_get(parent_parts_no);
 		for (struct parts *p = parent; p; p = p->parent)
 			if (p == parts) VM_ERROR("Cyclic parts parent relationship");
 		if (parts->parent == parent) return;
@@ -4907,14 +4960,34 @@ void PE_RemoveController(struct page **erase_number_list, int index)
 		if (pos < 0) pos = ctrl_stack.active == PARTS_CONTROLLER_SYSTEM_OVERLAY
 			? ctrl_stack.nr_controllers - 1 : ctrl_stack.active;
 		struct parts *root = parts_try_get(ctrl_stack.ids[pos]);
+		bool cleared_output = false;
 		if (root) {
 			// The v12 HLL leaves the caller's array unchanged for an empty result.
-			if (!TAILQ_EMPTY(&root->children)) parts_clear_int_output(erase_number_list);
+			if (!TAILQ_EMPTY(&root->children)) {
+				parts_clear_int_output(erase_number_list);
+				cleared_output = true;
+			}
 			parts_release_controller_children(root, erase_number_list);
 			parts_release(root->no);
 		}
 		if (ctrl_stack.input_roots[pos] > 0)
 			parts_release(ctrl_stack.input_roots[pos]);
+		// Defense-in-depth: also release any parts still tagged with this
+		// controller that became detached from `root` (e.g. from older saves).
+		struct parts *orphan = TAILQ_FIRST(&parts_list);
+		while (orphan) {
+			struct parts *next = TAILQ_NEXT(orphan, parts_list_entry);
+			if (orphan->controller_no == pos) {
+				if (!cleared_output) {
+					parts_clear_int_output(erase_number_list);
+					cleared_output = true;
+				}
+				*erase_number_list = array_pushback(*erase_number_list,
+						vm_int(orphan->delegate_index), AIN_ARRAY_INT, -1);
+				parts_release(orphan->no);
+			}
+			orphan = next;
+		}
 		ctrl_stack.nr_controllers--;
 		memmove(&ctrl_stack.ids[pos], &ctrl_stack.ids[pos + 1],
 				(ctrl_stack.nr_controllers - pos) * sizeof(*ctrl_stack.ids));

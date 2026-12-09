@@ -55,6 +55,7 @@ static Texture *switch_menu_surface;
 #endif
 #ifdef __SWITCH__
 #include "input.h"
+#include "mixer.h"
 static uint32_t switch_swap_gen;
 static uint32_t switch_last_scene_swap_tick;
 static bool switch_cursor_swap_in_progress;
@@ -1675,6 +1676,10 @@ void movie_end_session(void);
 void system_service_end_session(void);
 #endif
 
+#ifdef __SWITCH__
+void parts_cg_async_shutdown(void);
+#endif
+
 static int viewport_last_display_w = 0, viewport_last_display_h = 0;
 static int viewport_last_logical_w = 0, viewport_last_logical_h = 0;
 
@@ -1703,6 +1708,8 @@ void gfx_fini(void)
 	android_perf_pacing_fini();
 #endif
 #ifdef __SWITCH__
+	mixer_switch_fini();
+	parts_cg_async_shutdown();
 	switch_release_frame_fences(true);
 #endif
 	if (job_rect_vao)
@@ -1742,13 +1749,24 @@ void gfx_fini(void)
 	free(reset_callbacks);
 	reset_callbacks = NULL;
 	nr_reset_callbacks = 0;
+#if defined(ALICEHUB_IOS) || defined(__SWITCH__)
+	if (sdl.gl.context) {
+		SDL_GL_DeleteContext(sdl.gl.context);
+		sdl.gl.context = NULL;
+	}
+#endif
 #ifdef ALICEHUB_IOS
-	SDL_GL_DeleteContext(sdl.gl.context);
 close_sdl:
 #endif
 	icon_fini();
-	SDL_DestroyWindow(sdl.window);
-	SDL_FreeFormat(sdl.format);
+	if (sdl.window) {
+		SDL_DestroyWindow(sdl.window);
+		sdl.window = NULL;
+	}
+	if (sdl.format) {
+		SDL_FreeFormat(sdl.format);
+		sdl.format = NULL;
+	}
 #ifdef ALICEHUB_IOS
 	memset(&sdl, 0, sizeof(sdl));
 	memset(&default_shader, 0, sizeof(default_shader));

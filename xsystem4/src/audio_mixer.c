@@ -17,6 +17,7 @@
 #include <stdatomic.h>
 #include <assert.h>
 #include <math.h>
+#include <stdlib.h>
 
 #include <sndfile.h>
 #include <SDL.h>
@@ -962,6 +963,13 @@ static void open_default_audio_device(void)
 #else
 	SDL_PauseAudioDevice(audio_device, (app_backgrounded || (!global_focus && !window_focused)) ? 1 : 0);
 #endif
+#ifdef __SWITCH__
+	static bool mixer_atexit_registered = false;
+	if (!mixer_atexit_registered) {
+		atexit(mixer_switch_fini);
+		mixer_atexit_registered = true;
+	}
+#endif
 }
 
 #ifdef ALICEHUB_IOS
@@ -1072,6 +1080,17 @@ void mixer_retry_audio_device(void)
 	if (master && !audio_device && !app_backgrounded)
 		open_default_audio_device();
 }
+
+#ifdef __SWITCH__
+void mixer_switch_fini(void)
+{
+	if (audio_device != 0) {
+		SDL_AudioDeviceID dev = audio_device;
+		audio_device = 0;
+		SDL_CloseAudioDevice(dev);
+	}
+}
+#endif
 #endif
 
 void mixer_handle_device_removed(uint32_t dev)
