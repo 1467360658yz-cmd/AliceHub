@@ -1,0 +1,635 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		03CD128820E6282899CB9147 /* MacGameSessions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 922BC19932832086EBEE5402 /* MacGameSessions.swift */; };
+		07DB35937A9C88D85D86F3FB /* HubTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20E2A9D7236BAB03FA2C5019 /* HubTheme.swift */; };
+		0B0E95BC5D7E48C49C4CBD1A /* DownloadQueueView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68D7DECA8B7F4A8DD1627643 /* DownloadQueueView.swift */; };
+		152142E823F9EC3E9B250490 /* MacCompatibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4F736CE60134062213E0CAD /* MacCompatibility.swift */; };
+		17EDA9B8543B9BD2185938ED /* ArchiveBridge.c in Sources */ = {isa = PBXBuildFile; fileRef = EBA2174E6B78FC460749BEF1 /* ArchiveBridge.c */; };
+		1A18DEAF116D93633B00821F /* ArchiveExtract.c in Sources */ = {isa = PBXBuildFile; fileRef = 1D20338F82797B575375EF12 /* ArchiveExtract.c */; };
+		1C5E4B79806FE2A2B1329F58 /* ModInstaller.swift in Sources */ = {isa = PBXBuildFile; fileRef = E38417030DCE8A4BA6852DA1 /* ModInstaller.swift */; };
+		1FC115A6F03EC1846366314B /* UncensoredPatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 12304061372018D99D3FEE71 /* UncensoredPatch.swift */; };
+		20C45AD504A50EB98E9A5186 /* OnlineGameCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09EA80AEA393D5E667D0FBAD /* OnlineGameCatalog.swift */; };
+		22C39991C3015FFC20254885 /* MacLocalization.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5B2E8D6B64005EBCBAB7D93 /* MacLocalization.swift */; };
+		230F617C5146EB20918CA744 /* SaveSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68833A2BD26A1E5CCD5AF042 /* SaveSync.swift */; };
+		234DE4BB45DE7FEB0C2DC7F0 /* MacLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52D36C21E6CDE40C706215D9 /* MacLibrary.swift */; };
+		23716AB3A74849F9615938B4 /* ModifierView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9843D1D66BEE86912466B3E /* ModifierView.swift */; };
+		2478298EE1B4B5276BF59716 /* GameLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = F62082C49FB6EB8F5474CBC0 /* GameLibrary.swift */; };
+		2E10C23F043FCB166004F3CB /* BackgroundActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 698A234FD94BCFA6D0CC4045 /* BackgroundActivity.swift */; };
+		2FEC632ADB3FAA41BFF79BE7 /* HubLocalizedText.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF4B5628B41E4A88E7DCD6F0 /* HubLocalizedText.swift */; };
+		389FC459A9862DC019965660 /* HubLanguage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A3E8BE0C5EFA9090642E5B9 /* HubLanguage.swift */; };
+		3913A2C1DFCACC0B5D682E83 /* UpdateCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 185F57884491443191C06A32 /* UpdateCheck.swift */; };
+		45B7BD1941A70DA7C087A39A /* MacGameBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1AC56D784727F1B9257D63FC /* MacGameBundle.swift */; };
+		4A8FEB192A42276515C7704E /* GameDisplayScale.swift in Sources */ = {isa = PBXBuildFile; fileRef = 010DFDA9B0062D1D5D999D6C /* GameDisplayScale.swift */; };
+		511139FE53C8B63E2AABE3D2 /* MacPaths.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10F8A06C3665C7CCDB65FC2 /* MacPaths.swift */; };
+		5319CCFA0A34C7D48788B4B0 /* ModArchiveExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78FAC846DE5459025AAA8835 /* ModArchiveExtractor.swift */; };
+		5662E3AC0564C39317A06C5C /* HubSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78E59B2427049CD934D6CEA6 /* HubSettingsView.swift */; };
+		5DDE2978BE2B2B32DBE615A8 /* ModifierEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22CDA878D29B0FAAF7169F7E /* ModifierEditor.swift */; };
+		60D6173894CD1F3B7319BB38 /* MacModifierPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F55E37B462D14964D342DB8 /* MacModifierPanel.swift */; };
+		6CD9700E0AB6FB837E1143AF /* GameDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF8B23196B2C82ECBDA721C5 /* GameDetailView.swift */; };
+		6E13D7714AA545711EE65A9A /* GlobalSaveEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00C2820091A3294789C0E9EF /* GlobalSaveEditor.swift */; };
+		71013B95AE41AE14C4793203 /* MacPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C9342DC7412685CB9A29B4F /* MacPreferences.swift */; };
+		71111CF653470041514522ED /* OnlineGameDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37E36104E4ED8FD11A8ADCA7 /* OnlineGameDetailView.swift */; };
+		77BF1693F1D7C71C7F651F59 /* SaveZip.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CEA33AE88DEDC52C4A6033A /* SaveZip.swift */; };
+		7C22BE893A526E9196B2093A /* LibraryEntries.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0993A267104F8730F6BA4315 /* LibraryEntries.swift */; };
+		7E58E80499009B93F81F33C8 /* GlobalSaveEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0EBF6B752642EF34E2E1330 /* GlobalSaveEditorView.swift */; };
+		7F884567173027D59A82D248 /* ModManagerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 974A379E03DF70BB479F646F /* ModManagerModel.swift */; };
+		80A34FF771C0B8C5A909BD45 /* LauncherView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93ACB5CBABD7BE641CCAA33E /* LauncherView.swift */; };
+		84A7FBECEE47B2D80B5BDF16 /* UncensoredPatchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED71FB2AEF9709F471D19EA6 /* UncensoredPatchView.swift */; };
+		8DFE84066CE2AAFD818E2E79 /* HubToolFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFE618B9892B320518C3C24F /* HubToolFiles.swift */; };
+		8FA13B26FFF9659DB9B65AC6 /* OnlineGameInstaller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72C13D2E52D45378BC6C9FEA /* OnlineGameInstaller.swift */; };
+		90F16B966109A12D34190CA6 /* ModOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E8A805A939DD02EBCF1FFAB /* ModOverlay.swift */; };
+		9774B059FBD17DED703075EC /* DownloadQueueAdapters.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E69D2C9F2DD81A0CB60A048 /* DownloadQueueAdapters.swift */; };
+		9C16E92D389697410E6633AF /* MacModifierClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B336B809E6CAAF25591A5CF5 /* MacModifierClient.swift */; };
+		9E4A62A50FA8C5AFD25BEE7D /* AliceHubApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5A4A6043D2C033A3BC0ED26 /* AliceHubApp.swift */; };
+		A8BD804974FD097ABC6A1F2F /* GameExecutableIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = 583902F877E836C54CD0D2A4 /* GameExecutableIcon.swift */; };
+		A961E2C1B3C3904535B1DB2F /* ModReleaseDetail.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DA9ECF0AA3BB95545A77549 /* ModReleaseDetail.swift */; };
+		AB5F30CB6BD6C61C59E8F00A /* MacFileExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = E274E611EB4F6DA85CEF3E3A /* MacFileExport.swift */; };
+		BA313CA5CE5C1AC733AC7E26 /* LocalGameImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4397315DB83EC01BF4B12700 /* LocalGameImport.swift */; };
+		BA9E36EC233C1EA6DAFB5968 /* DownloadQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51411EF1F6949A6274DF2681 /* DownloadQueue.swift */; };
+		BC5AD634EFCC8702D82CD090 /* LocalImportCleanup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F4171C48BB80AB0669E5261 /* LocalImportCleanup.swift */; };
+		C6F180733CB2F5D6DE3F9E8A /* GameDisplayScaleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E3BF2F2B6A7659FBCB84882 /* GameDisplayScaleView.swift */; };
+		C70144675054F6FA25E01218 /* Localization.swift in Sources */ = {isa = PBXBuildFile; fileRef = 384DE9CE09BA41538E37526C /* Localization.swift */; };
+		CBF22373EEBED58EED6DA654 /* TouchControlsGuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 602E3AA80AFD933699A5BCF9 /* TouchControlsGuideView.swift */; };
+		CCCB3CC8738D67F26BEAB010 /* GamepadEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A58B3F8BEE9D7FA38947B990 /* GamepadEditor.swift */; };
+		D8EC9CAE32A11653ABC8DA7B /* SaveManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 881F5127917130D8C24080C8 /* SaveManager.swift */; };
+		DB87B64CFE9241468163336D /* HubToolsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 967ADD16B0B4C1D42204C029 /* HubToolsView.swift */; };
+		E15C07B4903C76071E591B2A /* ModManagerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC3A66B67B02F5B3DC2E1BE4 /* ModManagerView.swift */; };
+		E25107710FFB46DBA355EBCF /* SaveEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F9F844F19A63C8C19520D96 /* SaveEditorView.swift */; };
+		E25AA2BDF813BC8C18CFFA8D /* ArchiveExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 655FDEEDFB0EF960EF3766F7 /* ArchiveExtractor.swift */; };
+		E3CF498608BCF82C8B866F16 /* ModifierBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 351591E3EE8EFD3D2ECB10F8 /* ModifierBridge.swift */; };
+		E7BD8A9A79EEADD6E98136AC /* ModCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2ADB3F2E2AB953FB86609134 /* ModCatalog.swift */; };
+		E95530BF57A972CE7D06F03E /* GameArtwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = E45617EDA869EDF5FFF72C5E /* GameArtwork.swift */; };
+		F0C30983C901A1C059207DA3 /* Iso9660Extractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B910E3FD1747E4466380F26 /* Iso9660Extractor.swift */; };
+		F11624CE70483DDBE32D1433 /* ModifierGamePanels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6A4D73223E52026D52CA728 /* ModifierGamePanels.swift */; };
+		F3EE11E80DD626073623B26B /* MacPrivacyMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8BA2E9436853513D3A2A508 /* MacPrivacyMode.swift */; };
+		F5F16D1C9563DA59DC117432 /* SaveManagerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4602E6B730696F5A3C50A998 /* SaveManagerView.swift */; };
+		FE0E339CEC3E62D48D452AA1 /* GamepadProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F2189FA4CB3DD8EC5246ABB /* GamepadProfile.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		00C2820091A3294789C0E9EF /* GlobalSaveEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalSaveEditor.swift; sourceTree = "<group>"; };
+		010DFDA9B0062D1D5D999D6C /* GameDisplayScale.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameDisplayScale.swift; sourceTree = "<group>"; };
+		086E1DC46D285704ECBFB571 /* MacBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MacBridge.h; sourceTree = "<group>"; };
+		0993A267104F8730F6BA4315 /* LibraryEntries.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryEntries.swift; sourceTree = "<group>"; };
+		09EA80AEA393D5E667D0FBAD /* OnlineGameCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnlineGameCatalog.swift; sourceTree = "<group>"; };
+		12304061372018D99D3FEE71 /* UncensoredPatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UncensoredPatch.swift; sourceTree = "<group>"; };
+		185F57884491443191C06A32 /* UpdateCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateCheck.swift; sourceTree = "<group>"; };
+		1AC56D784727F1B9257D63FC /* MacGameBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacGameBundle.swift; sourceTree = "<group>"; };
+		1D20338F82797B575375EF12 /* ArchiveExtract.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = ArchiveExtract.c; sourceTree = "<group>"; };
+		1E8A805A939DD02EBCF1FFAB /* ModOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModOverlay.swift; sourceTree = "<group>"; };
+		20E2A9D7236BAB03FA2C5019 /* HubTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubTheme.swift; sourceTree = "<group>"; };
+		22CDA878D29B0FAAF7169F7E /* ModifierEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModifierEditor.swift; sourceTree = "<group>"; };
+		2ADB3F2E2AB953FB86609134 /* ModCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModCatalog.swift; sourceTree = "<group>"; };
+		2F4171C48BB80AB0669E5261 /* LocalImportCleanup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalImportCleanup.swift; sourceTree = "<group>"; };
+		2F55E37B462D14964D342DB8 /* MacModifierPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacModifierPanel.swift; sourceTree = "<group>"; };
+		351591E3EE8EFD3D2ECB10F8 /* ModifierBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModifierBridge.swift; sourceTree = "<group>"; };
+		37E36104E4ED8FD11A8ADCA7 /* OnlineGameDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnlineGameDetailView.swift; sourceTree = "<group>"; };
+		384DE9CE09BA41538E37526C /* Localization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Localization.swift; sourceTree = "<group>"; };
+		4397315DB83EC01BF4B12700 /* LocalGameImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalGameImport.swift; sourceTree = "<group>"; };
+		4602E6B730696F5A3C50A998 /* SaveManagerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveManagerView.swift; sourceTree = "<group>"; };
+		4A3E8BE0C5EFA9090642E5B9 /* HubLanguage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubLanguage.swift; sourceTree = "<group>"; };
+		4F2189FA4CB3DD8EC5246ABB /* GamepadProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GamepadProfile.swift; sourceTree = "<group>"; };
+		4F9F844F19A63C8C19520D96 /* SaveEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveEditorView.swift; sourceTree = "<group>"; };
+		51411EF1F6949A6274DF2681 /* DownloadQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadQueue.swift; sourceTree = "<group>"; };
+		52D36C21E6CDE40C706215D9 /* MacLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacLibrary.swift; sourceTree = "<group>"; };
+		583902F877E836C54CD0D2A4 /* GameExecutableIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameExecutableIcon.swift; sourceTree = "<group>"; };
+		5DA9ECF0AA3BB95545A77549 /* ModReleaseDetail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModReleaseDetail.swift; sourceTree = "<group>"; };
+		5E69D2C9F2DD81A0CB60A048 /* DownloadQueueAdapters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadQueueAdapters.swift; sourceTree = "<group>"; };
+		602E3AA80AFD933699A5BCF9 /* TouchControlsGuideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchControlsGuideView.swift; sourceTree = "<group>"; };
+		655FDEEDFB0EF960EF3766F7 /* ArchiveExtractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveExtractor.swift; sourceTree = "<group>"; };
+		68833A2BD26A1E5CCD5AF042 /* SaveSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveSync.swift; sourceTree = "<group>"; };
+		68D7DECA8B7F4A8DD1627643 /* DownloadQueueView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadQueueView.swift; sourceTree = "<group>"; };
+		698A234FD94BCFA6D0CC4045 /* BackgroundActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundActivity.swift; sourceTree = "<group>"; };
+		6CEA33AE88DEDC52C4A6033A /* SaveZip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveZip.swift; sourceTree = "<group>"; };
+		72C13D2E52D45378BC6C9FEA /* OnlineGameInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnlineGameInstaller.swift; sourceTree = "<group>"; };
+		78E59B2427049CD934D6CEA6 /* HubSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubSettingsView.swift; sourceTree = "<group>"; };
+		78FAC846DE5459025AAA8835 /* ModArchiveExtractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModArchiveExtractor.swift; sourceTree = "<group>"; };
+		7C9342DC7412685CB9A29B4F /* MacPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPreferences.swift; sourceTree = "<group>"; };
+		7E3BF2F2B6A7659FBCB84882 /* GameDisplayScaleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameDisplayScaleView.swift; sourceTree = "<group>"; };
+		881F5127917130D8C24080C8 /* SaveManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveManager.swift; sourceTree = "<group>"; };
+		8B910E3FD1747E4466380F26 /* Iso9660Extractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Iso9660Extractor.swift; sourceTree = "<group>"; };
+		922BC19932832086EBEE5402 /* MacGameSessions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacGameSessions.swift; sourceTree = "<group>"; };
+		93ACB5CBABD7BE641CCAA33E /* LauncherView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LauncherView.swift; sourceTree = "<group>"; };
+		967ADD16B0B4C1D42204C029 /* HubToolsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubToolsView.swift; sourceTree = "<group>"; };
+		974A379E03DF70BB479F646F /* ModManagerModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModManagerModel.swift; sourceTree = "<group>"; };
+		A0EBF6B752642EF34E2E1330 /* GlobalSaveEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalSaveEditorView.swift; sourceTree = "<group>"; };
+		A58B3F8BEE9D7FA38947B990 /* GamepadEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GamepadEditor.swift; sourceTree = "<group>"; };
+		A6A4D73223E52026D52CA728 /* ModifierGamePanels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModifierGamePanels.swift; sourceTree = "<group>"; };
+		A8BA2E9436853513D3A2A508 /* MacPrivacyMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPrivacyMode.swift; sourceTree = "<group>"; };
+		AF8B23196B2C82ECBDA721C5 /* GameDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameDetailView.swift; sourceTree = "<group>"; };
+		B336B809E6CAAF25591A5CF5 /* MacModifierClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacModifierClient.swift; sourceTree = "<group>"; };
+		B5B2E8D6B64005EBCBAB7D93 /* MacLocalization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacLocalization.swift; sourceTree = "<group>"; };
+		CFE618B9892B320518C3C24F /* HubToolFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubToolFiles.swift; sourceTree = "<group>"; };
+		E10F8A06C3665C7CCDB65FC2 /* MacPaths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPaths.swift; sourceTree = "<group>"; };
+		E274E611EB4F6DA85CEF3E3A /* MacFileExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacFileExport.swift; sourceTree = "<group>"; };
+		E38417030DCE8A4BA6852DA1 /* ModInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModInstaller.swift; sourceTree = "<group>"; };
+		E45617EDA869EDF5FFF72C5E /* GameArtwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameArtwork.swift; sourceTree = "<group>"; };
+		E4F736CE60134062213E0CAD /* MacCompatibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacCompatibility.swift; sourceTree = "<group>"; };
+		E9843D1D66BEE86912466B3E /* ModifierView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModifierView.swift; sourceTree = "<group>"; };
+		EBA2174E6B78FC460749BEF1 /* ArchiveBridge.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = ArchiveBridge.c; sourceTree = "<group>"; };
+		ED71FB2AEF9709F471D19EA6 /* UncensoredPatchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UncensoredPatchView.swift; sourceTree = "<group>"; };
+		F5A4A6043D2C033A3BC0ED26 /* AliceHubApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AliceHubApp.swift; sourceTree = "<group>"; };
+		F62082C49FB6EB8F5474CBC0 /* GameLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameLibrary.swift; sourceTree = "<group>"; };
+		F73C91A88AD98EFA5AF28571 /* AliceHub.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AliceHub.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		FC3A66B67B02F5B3DC2E1BE4 /* ModManagerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModManagerView.swift; sourceTree = "<group>"; };
+		FF4B5628B41E4A88E7DCD6F0 /* HubLocalizedText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubLocalizedText.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		1847E731194E0D2FBB5FBB73 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				F5A4A6043D2C033A3BC0ED26 /* AliceHubApp.swift */,
+				51411EF1F6949A6274DF2681 /* DownloadQueue.swift */,
+				5E69D2C9F2DD81A0CB60A048 /* DownloadQueueAdapters.swift */,
+				68D7DECA8B7F4A8DD1627643 /* DownloadQueueView.swift */,
+				384DE9CE09BA41538E37526C /* Localization.swift */,
+				086E1DC46D285704ECBFB571 /* MacBridge.h */,
+				E4F736CE60134062213E0CAD /* MacCompatibility.swift */,
+				E274E611EB4F6DA85CEF3E3A /* MacFileExport.swift */,
+				1AC56D784727F1B9257D63FC /* MacGameBundle.swift */,
+				922BC19932832086EBEE5402 /* MacGameSessions.swift */,
+				52D36C21E6CDE40C706215D9 /* MacLibrary.swift */,
+				B5B2E8D6B64005EBCBAB7D93 /* MacLocalization.swift */,
+				B336B809E6CAAF25591A5CF5 /* MacModifierClient.swift */,
+				2F55E37B462D14964D342DB8 /* MacModifierPanel.swift */,
+				E10F8A06C3665C7CCDB65FC2 /* MacPaths.swift */,
+				7C9342DC7412685CB9A29B4F /* MacPreferences.swift */,
+				A8BA2E9436853513D3A2A508 /* MacPrivacyMode.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		6B568F36996C1A5269CC5477 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				F73C91A88AD98EFA5AF28571 /* AliceHub.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		90EBD957BDA920D38C0D51AA /* App */ = {
+			isa = PBXGroup;
+			children = (
+				EBA2174E6B78FC460749BEF1 /* ArchiveBridge.c */,
+				1D20338F82797B575375EF12 /* ArchiveExtract.c */,
+				655FDEEDFB0EF960EF3766F7 /* ArchiveExtractor.swift */,
+				698A234FD94BCFA6D0CC4045 /* BackgroundActivity.swift */,
+				010DFDA9B0062D1D5D999D6C /* GameDisplayScale.swift */,
+				583902F877E836C54CD0D2A4 /* GameExecutableIcon.swift */,
+				F62082C49FB6EB8F5474CBC0 /* GameLibrary.swift */,
+				4F2189FA4CB3DD8EC5246ABB /* GamepadProfile.swift */,
+				00C2820091A3294789C0E9EF /* GlobalSaveEditor.swift */,
+				4A3E8BE0C5EFA9090642E5B9 /* HubLanguage.swift */,
+				FF4B5628B41E4A88E7DCD6F0 /* HubLocalizedText.swift */,
+				CFE618B9892B320518C3C24F /* HubToolFiles.swift */,
+				8B910E3FD1747E4466380F26 /* Iso9660Extractor.swift */,
+				0993A267104F8730F6BA4315 /* LibraryEntries.swift */,
+				4397315DB83EC01BF4B12700 /* LocalGameImport.swift */,
+				2F4171C48BB80AB0669E5261 /* LocalImportCleanup.swift */,
+				78FAC846DE5459025AAA8835 /* ModArchiveExtractor.swift */,
+				A6A4D73223E52026D52CA728 /* ModifierGamePanels.swift */,
+				1E8A805A939DD02EBCF1FFAB /* ModOverlay.swift */,
+				72C13D2E52D45378BC6C9FEA /* OnlineGameInstaller.swift */,
+				6CEA33AE88DEDC52C4A6033A /* SaveZip.swift */,
+				185F57884491443191C06A32 /* UpdateCheck.swift */,
+			);
+			name = App;
+			path = ../ios/App;
+			sourceTree = "<group>";
+		};
+		92A95245F94A7C437007EE0F = {
+			isa = PBXGroup;
+			children = (
+				1847E731194E0D2FBB5FBB73 /* App */,
+				90EBD957BDA920D38C0D51AA /* App */,
+				9387C55FB53E92BA84C6E586 /* Shared */,
+				6B568F36996C1A5269CC5477 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		9387C55FB53E92BA84C6E586 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				E45617EDA869EDF5FFF72C5E /* GameArtwork.swift */,
+				AF8B23196B2C82ECBDA721C5 /* GameDetailView.swift */,
+				7E3BF2F2B6A7659FBCB84882 /* GameDisplayScaleView.swift */,
+				A58B3F8BEE9D7FA38947B990 /* GamepadEditor.swift */,
+				A0EBF6B752642EF34E2E1330 /* GlobalSaveEditorView.swift */,
+				78E59B2427049CD934D6CEA6 /* HubSettingsView.swift */,
+				20E2A9D7236BAB03FA2C5019 /* HubTheme.swift */,
+				967ADD16B0B4C1D42204C029 /* HubToolsView.swift */,
+				93ACB5CBABD7BE641CCAA33E /* LauncherView.swift */,
+				2ADB3F2E2AB953FB86609134 /* ModCatalog.swift */,
+				351591E3EE8EFD3D2ECB10F8 /* ModifierBridge.swift */,
+				22CDA878D29B0FAAF7169F7E /* ModifierEditor.swift */,
+				E9843D1D66BEE86912466B3E /* ModifierView.swift */,
+				E38417030DCE8A4BA6852DA1 /* ModInstaller.swift */,
+				974A379E03DF70BB479F646F /* ModManagerModel.swift */,
+				FC3A66B67B02F5B3DC2E1BE4 /* ModManagerView.swift */,
+				5DA9ECF0AA3BB95545A77549 /* ModReleaseDetail.swift */,
+				09EA80AEA393D5E667D0FBAD /* OnlineGameCatalog.swift */,
+				37E36104E4ED8FD11A8ADCA7 /* OnlineGameDetailView.swift */,
+				4F9F844F19A63C8C19520D96 /* SaveEditorView.swift */,
+				881F5127917130D8C24080C8 /* SaveManager.swift */,
+				4602E6B730696F5A3C50A998 /* SaveManagerView.swift */,
+				68833A2BD26A1E5CCD5AF042 /* SaveSync.swift */,
+				602E3AA80AFD933699A5BCF9 /* TouchControlsGuideView.swift */,
+				12304061372018D99D3FEE71 /* UncensoredPatch.swift */,
+				ED71FB2AEF9709F471D19EA6 /* UncensoredPatchView.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		CBB8AAE69489E0F609ADA010 /* AliceHub */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7C87E646B20DCA5FAB4DED49 /* Build configuration list for PBXNativeTarget "AliceHub" */;
+			buildPhases = (
+				37A5315164BE3485A469650F /* Sources */,
+				B0BB0865DB55C43DDC935722 /* Embed game engines and assets */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = AliceHub;
+			packageProductDependencies = (
+			);
+			productName = AliceHub;
+			productReference = F73C91A88AD98EFA5AF28571 /* AliceHub.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		AF1E0A2A06A2400A224CA299 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					CBB8AAE69489E0F609ADA010 = {
+						ProvisioningStyle = Manual;
+					};
+				};
+			};
+			buildConfigurationList = D7DE8DAA6C27B4418C24C524 /* Build configuration list for PBXProject "AliceHub" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 92A95245F94A7C437007EE0F;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 6B568F36996C1A5269CC5477 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				CBB8AAE69489E0F609ADA010 /* AliceHub */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		B0BB0865DB55C43DDC935722 /* Embed game engines and assets */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Embed game engines and assets";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"$SRCROOT/Scripts/stage-engines.sh\"";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		37A5315164BE3485A469650F /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				9E4A62A50FA8C5AFD25BEE7D /* AliceHubApp.swift in Sources */,
+				17EDA9B8543B9BD2185938ED /* ArchiveBridge.c in Sources */,
+				1A18DEAF116D93633B00821F /* ArchiveExtract.c in Sources */,
+				E25AA2BDF813BC8C18CFFA8D /* ArchiveExtractor.swift in Sources */,
+				2E10C23F043FCB166004F3CB /* BackgroundActivity.swift in Sources */,
+				BA9E36EC233C1EA6DAFB5968 /* DownloadQueue.swift in Sources */,
+				9774B059FBD17DED703075EC /* DownloadQueueAdapters.swift in Sources */,
+				0B0E95BC5D7E48C49C4CBD1A /* DownloadQueueView.swift in Sources */,
+				E95530BF57A972CE7D06F03E /* GameArtwork.swift in Sources */,
+				6CD9700E0AB6FB837E1143AF /* GameDetailView.swift in Sources */,
+				4A8FEB192A42276515C7704E /* GameDisplayScale.swift in Sources */,
+				C6F180733CB2F5D6DE3F9E8A /* GameDisplayScaleView.swift in Sources */,
+				A8BD804974FD097ABC6A1F2F /* GameExecutableIcon.swift in Sources */,
+				2478298EE1B4B5276BF59716 /* GameLibrary.swift in Sources */,
+				CCCB3CC8738D67F26BEAB010 /* GamepadEditor.swift in Sources */,
+				FE0E339CEC3E62D48D452AA1 /* GamepadProfile.swift in Sources */,
+				6E13D7714AA545711EE65A9A /* GlobalSaveEditor.swift in Sources */,
+				7E58E80499009B93F81F33C8 /* GlobalSaveEditorView.swift in Sources */,
+				389FC459A9862DC019965660 /* HubLanguage.swift in Sources */,
+				2FEC632ADB3FAA41BFF79BE7 /* HubLocalizedText.swift in Sources */,
+				5662E3AC0564C39317A06C5C /* HubSettingsView.swift in Sources */,
+				07DB35937A9C88D85D86F3FB /* HubTheme.swift in Sources */,
+				8DFE84066CE2AAFD818E2E79 /* HubToolFiles.swift in Sources */,
+				DB87B64CFE9241468163336D /* HubToolsView.swift in Sources */,
+				F0C30983C901A1C059207DA3 /* Iso9660Extractor.swift in Sources */,
+				80A34FF771C0B8C5A909BD45 /* LauncherView.swift in Sources */,
+				7C22BE893A526E9196B2093A /* LibraryEntries.swift in Sources */,
+				BA313CA5CE5C1AC733AC7E26 /* LocalGameImport.swift in Sources */,
+				BC5AD634EFCC8702D82CD090 /* LocalImportCleanup.swift in Sources */,
+				C70144675054F6FA25E01218 /* Localization.swift in Sources */,
+				152142E823F9EC3E9B250490 /* MacCompatibility.swift in Sources */,
+				AB5F30CB6BD6C61C59E8F00A /* MacFileExport.swift in Sources */,
+				45B7BD1941A70DA7C087A39A /* MacGameBundle.swift in Sources */,
+				03CD128820E6282899CB9147 /* MacGameSessions.swift in Sources */,
+				234DE4BB45DE7FEB0C2DC7F0 /* MacLibrary.swift in Sources */,
+				22C39991C3015FFC20254885 /* MacLocalization.swift in Sources */,
+				9C16E92D389697410E6633AF /* MacModifierClient.swift in Sources */,
+				60D6173894CD1F3B7319BB38 /* MacModifierPanel.swift in Sources */,
+				511139FE53C8B63E2AABE3D2 /* MacPaths.swift in Sources */,
+				71013B95AE41AE14C4793203 /* MacPreferences.swift in Sources */,
+				F3EE11E80DD626073623B26B /* MacPrivacyMode.swift in Sources */,
+				5319CCFA0A34C7D48788B4B0 /* ModArchiveExtractor.swift in Sources */,
+				E7BD8A9A79EEADD6E98136AC /* ModCatalog.swift in Sources */,
+				1C5E4B79806FE2A2B1329F58 /* ModInstaller.swift in Sources */,
+				7F884567173027D59A82D248 /* ModManagerModel.swift in Sources */,
+				E15C07B4903C76071E591B2A /* ModManagerView.swift in Sources */,
+				90F16B966109A12D34190CA6 /* ModOverlay.swift in Sources */,
+				A961E2C1B3C3904535B1DB2F /* ModReleaseDetail.swift in Sources */,
+				E3CF498608BCF82C8B866F16 /* ModifierBridge.swift in Sources */,
+				5DDE2978BE2B2B32DBE615A8 /* ModifierEditor.swift in Sources */,
+				F11624CE70483DDBE32D1433 /* ModifierGamePanels.swift in Sources */,
+				23716AB3A74849F9615938B4 /* ModifierView.swift in Sources */,
+				20C45AD504A50EB98E9A5186 /* OnlineGameCatalog.swift in Sources */,
+				71111CF653470041514522ED /* OnlineGameDetailView.swift in Sources */,
+				8FA13B26FFF9659DB9B65AC6 /* OnlineGameInstaller.swift in Sources */,
+				E25107710FFB46DBA355EBCF /* SaveEditorView.swift in Sources */,
+				D8EC9CAE32A11653ABC8DA7B /* SaveManager.swift in Sources */,
+				F5F16D1C9563DA59DC117432 /* SaveManagerView.swift in Sources */,
+				230F617C5146EB20918CA744 /* SaveSync.swift in Sources */,
+				77BF1693F1D7C71C7F651F59 /* SaveZip.swift in Sources */,
+				CBF22373EEBED58EED6DA654 /* TouchControlsGuideView.swift in Sources */,
+				1FC115A6F03EC1846366314B /* UncensoredPatch.swift in Sources */,
+				84A7FBECEE47B2D80B5BDF16 /* UncensoredPatchView.swift in Sources */,
+				3913A2C1DFCACC0B5D682E83 /* UpdateCheck.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		363EF92026F7F6BC692D967C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 23;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = NO;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(SRCROOT)/../build-macos-deps/stage/include",
+					"$(inherited)",
+				);
+				INFOPLIST_FILE = App/Info.plist;
+				LIBRARY_SEARCH_PATHS = (
+					"$(SRCROOT)/../build-macos-deps/stage/lib",
+					"$(inherited)",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MARKETING_VERSION = 0.6.4;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				OTHER_LDFLAGS = (
+					"$(SRCROOT)/../build-macos-deps/stage/lib/libarchive.a",
+					"$(SRCROOT)/../build-macos-deps/stage/lib/liblzma.a",
+					"-lz",
+					"-liconv",
+					"-framework",
+					CoreText,
+					"$(inherited)",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.alicehub.macos;
+				PRODUCT_NAME = AliceHub;
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/App/MacBridge.h";
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		9CBEAA58C4E6ECF5899368BC /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 23;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(SRCROOT)/../build-macos-deps/stage/include",
+					"$(inherited)",
+				);
+				INFOPLIST_FILE = App/Info.plist;
+				LIBRARY_SEARCH_PATHS = (
+					"$(SRCROOT)/../build-macos-deps/stage/lib",
+					"$(inherited)",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MARKETING_VERSION = 0.6.4;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				OTHER_LDFLAGS = (
+					"$(SRCROOT)/../build-macos-deps/stage/lib/libarchive.a",
+					"$(SRCROOT)/../build-macos-deps/stage/lib/liblzma.a",
+					"-lz",
+					"-liconv",
+					"-framework",
+					CoreText,
+					"$(inherited)",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.alicehub.macos;
+				PRODUCT_NAME = AliceHub;
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/App/MacBridge.h";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		D00E5E5C000B97E8EA910C9D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				COMBINE_HIDPI_IMAGES = YES;
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
+		E5CF275C4CE6C2C9D3F3642D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				COMBINE_HIDPI_IMAGES = YES;
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		7C87E646B20DCA5FAB4DED49 /* Build configuration list for PBXNativeTarget "AliceHub" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E5CF275C4CE6C2C9D3F3642D /* Debug */,
+				D00E5E5C000B97E8EA910C9D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		D7DE8DAA6C27B4418C24C524 /* Build configuration list for PBXProject "AliceHub" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				9CBEAA58C4E6ECF5899368BC /* Debug */,
+				363EF92026F7F6BC692D967C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = AF1E0A2A06A2400A224CA299 /* Project object */;
+}

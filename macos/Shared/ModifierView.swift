@@ -1,0 +1,429 @@
+// Adapted from ios/App/ModifierView.swift by macos/Scripts/port-pages.py
+import SwiftUI
+
+private struct PendingModifierConfirmation {
+    let title: String
+    let message: String
+    let perform: () -> Void
+}
+
+struct ModifierView: View {
+    let dismiss: () -> Void
+    let editScale: (String, GameDisplayScale) -> Void
+    @HubLocalizedText private var localized
+    private let system35: Bool
+    private let system4Game: ModifierGame?
+    @State private var mask: Int32 = 0
+    @State private var code = ""
+    @State private var status: String?
+    @State private var live: [String: Any] = [:]
+    @State private var refreshID = 0
+    @State private var pendingConfirmation: PendingModifierConfirmation?
+
+    init(dismiss: @escaping () -> Void, editScale: @escaping (String, GameDisplayScale) -> Void) {
+        self.dismiss = dismiss
+        self.editScale = editScale
+        let snapshot = ModifierBridge.system35LiveState()
+        system35 = snapshot != nil
+        system4Game = snapshot == nil ? ModifierBridge.currentGame() : nil
+        _live = State(initialValue: snapshot.map(ModifierBridge.parse) ?? [:])
+    }
+
+    private var system35Panel: System35ModifierPanel? {
+        guard system35, let id = live["game"] as? String else { return nil }
+        return ModifierGamePanel.system35Panels.first { $0.game.id == id }
+    }
+
+    private var game: ModifierGame? {
+        system35 ? system35Panel?.game : system4Game
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HubSectionHeader(title: "局内修改器", subtitle: game.map { localized($0.name) } ?? localized("当前游戏"), symbol: "slider.horizontal.3")
+                }.listRowBackground(HubTheme.surface)
+                Section {
+                    NavigationLink {
+                        TouchControlsGuideView(initialEngine: system35 ? .system35 : .system4)
+                    } label: {
+                        Label("触屏操作说明", systemImage: "hand.tap")
+                    }
+                    Button(role: .destructive) {
+                        pendingConfirmation = PendingModifierConfirmation(
+                            title: localized("快速重启游戏"),
+                            message: localized("要重新开始当前游戏吗？未保存的进度将会丢失。"),
+                            perform: {
+                                ModifierBridge.restartGame(system35: system35)
+                                dismiss()
+                            }
+                        )
+                    } label: {
+                        Label("快速重启游戏", systemImage: "arrow.counterclockwise")
+                    }
+                } header: { Text("操作") }
+                if !system35, let gameID = ModifierBridge.displayScaleGame {
+                    Section {
+                        GameDisplayScaleRows(gameID: gameID) { scale in editScale(gameID, scale) }
+                    } header: { Text("显示") }
+                }
+                if let game {
+                    if game.id == "rance10" { streamerSection }
+                    if game.supportsCheatCodes { cheatCodeSection }
+                    if game.id == "rance10" { rance10Panels }
+                    if game.id == "dohnadohna" { dohnaBattleSection }
+                    if let panel = ModifierGamePanel.all.first(where: { $0.game.id == game.id }) { gamePanels(panel) }
+                    if let s35 = system35Panel { system35Section(s35) }
+                    if !game.locks.isEmpty { lockSection(game) }
+                    if !game.cheats.isEmpty { cheatSection(game) }
+                } else {
+                    Section { Text("当前游戏暂不支持修改器。").foregroundColor(.secondary) }
+                }
+                if ["dohnadohna", "evenicle", "eveniclerance", "eveniclegaiden"].contains(game?.id ?? "") { liveSection }
+            }
+            .modifier(HubListStyle())
+            .navigationTitle(game.map { localized($0.name) } ?? localized("修改器"))
+
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成", action: dismiss) } }
+        }
+
+        .modifier(HubAppearanceModifier())
+        .alert(
+            pendingConfirmation?.title ?? "",
+            isPresented: Binding(get: { pendingConfirmation != nil }, set: { if !$0 { pendingConfirmation = nil } }),
+            presenting: pendingConfirmation
+        ) { item in
+            Button("确认执行", role: .destructive) { item.perform() }
+            Button("取消", role: .cancel) {}
+        } message: { item in
+            Text(item.message)
+        }
+        .task(id: refreshID) {
+            if system35 {
+                if let loaded = await MacModifierClient.readNumberAsync("getLocks") { mask = loaded }
+            } else if let lockGame = game?.lockGame {
+                if let loaded = await MacModifierClient.readNumberAsync("getLocks", ["game": lockGame.rawValue]) { mask = loaded }
+            } else if let game {
+                if let loaded = await MacModifierClient.readNumberAsync("getGameLocks", ["gameID": game.id]) { mask = loaded }
+            }
+            if system35 || game != nil {
+                await ModifierBridge.observeLiveState(system35: system35) { live = $0 }
+            }
+        }
+    }
+
+    private var streamerSection: some View {
+        Section {
+            if let enabled = ModifierBridge.streamerToggleState(in: live, mask: mask) {
+                Button(localized(enabled ? "主播模式 · 已开启" : "主播模式 · 已关闭")) {
+                    let nextEnabled = !enabled
+                    live.removeValue(forKey: "streamerMode")
+                    Task {
+                        if let updated = await ModifierBridge.setStreamerModeAsync(nextEnabled) {
+                            mask = updated
+                        }
+                        refreshID += 1
+                    }
+                }
+            } else {
+                Text("不支持主播模式").foregroundColor(.secondary)
+            }
+        }
+    }
+
+    private var rance10Panels: some View {
+        Section {
+            if live["inGame"] as? Bool != true { Text("请先进入游戏").foregroundColor(.secondary) }
+            NavigationLink("战斗指令") { battlePanel }
+            editorLink("资源与回合", fields: [
+                .init("turn", "回合"), .init("difficulty", "难度"), .init("foodTicket", "食券"),
+                .init("honor", "勋章"), .init("friendPoint", "友情点"), .init("totalExp", "累计经验"),
+                .init("partyRank", "部队等级"), .init("itemStar", "装备星级"), .init("hannyZippo", "悔棋次数"),
+            ])
+            editorLink("部队与属性", fields: [
+                .init("partyHp", "当前 HP"), .init("partyMaxHp", "最大 HP"), .init("partyAvailCount", "出击人数"),
+                .init("partyIsFixStatus", "固定属性（0/1）"), .init("partyAtk", "部队攻击力"),
+                .init("atkPerPhys", "物攻加成 %"), .init("atkPerMag", "魔攻加成 %"),
+                .init("defPerPhys", "物防加成 %"), .init("defPerMag", "魔防加成 %"),
+                .init("perCrit", "暴击率 %"), .init("perMulti", "连击率 %"), .init("perExpUp", "经验加成 %"),
+                .init("perFindTreasure", "宝箱掉落率 %"),
+            ])
+            editorLink("四国与人口", fields: [
+                .init("humanCount", "存活人口"), .init("humanDead", "死亡人口"), .init("seaPlayerArmy", "船团兵力"),
+                .init("leazasPArmy", "利萨斯我军"), .init("helmanPArmy", "赫尔曼我军"),
+                .init("zethPArmy", "赛斯我军"), .init("freeCitiesPArmy", "自由都市我军"),
+                .init("leazasEArmy", "利萨斯魔军"), .init("helmanEArmy", "赫尔曼魔军"),
+                .init("zethEArmy", "赛斯魔军"), .init("freeCitiesEArmy", "自由都市魔军"),
+            ])
+            editorLink("卡牌与角色", fields: [
+                .init("setCardCount", "全卡牌叠卡数"), .init("cardAtkBonus", "全卡牌攻击加成"),
+                .init("cardHpBonus", "全卡牌生命加成"), .init("setCharStar", "全角色星级"),
+                .init("setCharExp", "全角色经验"),
+            ], quickAction: ModifierCheat(title: "全卡牌与角色强化", action: [
+                "setCardCount": 99, "cardAtkBonus": 999, "cardHpBonus": 999, "setCharStar": 5, "setCharExp": 999999,
+            ], done: "", highRisk: true), confirmOnApply: true)
+        } header: { Text("实时修改") }
+    }
+
+    private var battlePanel: some View {
+        let inBattle = live["inBattle"] as? Bool == true
+        return List {
+            Section {
+                editorLink("战斗数值", fields: [
+                    .init("battleAp", "AP"), .init("battleCombo", "连击"), .init("battleRound", "战斗回合"),
+                ], requiresBattle: true)
+                if !inBattle { Text("请先进入战斗").foregroundColor(.secondary) }
+                Button("敌方 HP 设为 1") { ModifierBridge.send(["killEnemy": true]) }.disabled(!inBattle)
+                Button("敌方攻防清零") { ModifierBridge.send(["weakenEnemy": true]) }.disabled(!inBattle)
+                Button("我方生命回满") { ModifierBridge.send(["refillPartyHp": true]) }.disabled(!inBattle)
+                Button("AP 99 · 连击 999 · 回合 1") {
+                    ModifierBridge.send(["battleAp": 99, "battleCombo": 999, "battleRound": 1])
+                }.disabled(!inBattle)
+                Button("全员蓄力并重置技能") { ModifierBridge.send(["cureAndBoostLeaders": true]) }.disabled(!inBattle)
+                Button("宝箱 100% 掉落") {
+                    requestConfirmation(
+                        title: localized("确认高危修改"),
+                        message: localized("即将执行「%@」。此操作会同时开启宝箱掉落锁定并修改本局持续生效的宝箱掉落与幸运参数，生效后难以还原。确定继续吗？", localized("宝箱 100% 掉落"))
+                    ) {
+                        setMask(mask | ModifierBridge.rance10TreasureBit)
+                        ModifierBridge.send(ModifierBridge.rance10TreasureAction)
+                    }
+                }
+            }
+        }
+        .modifier(HubListStyle())
+        .navigationTitle(hubText("战斗指令"))
+
+    }
+
+    private func editorLink(_ title: String, fields: [ModifierField], requiresBattle: Bool = false, summary: [String] = [],
+                            quickAction: ModifierCheat? = nil, confirmOnApply: Bool = false) -> some View {
+        NavigationLink(localized(title)) {
+            ModifierEditor(localized(title), fields: fields, state: live, summary: summary,
+                           quickAction: quickAction, confirmOnApply: confirmOnApply, apply: ModifierBridge.send)
+        }.disabled(live[requiresBattle ? "inBattle" : "inGame"] as? Bool != true)
+    }
+
+    private func gamePanels(_ panel: ModifierGamePanel) -> some View {
+        Section {
+            if live["inGame"] as? Bool != true { Text("请先进入游戏").foregroundColor(.secondary) }
+            if panel.game.id == "sengokurance" {
+                NavigationLink("战斗指令") {
+                    List {
+                        ForEach(ModifierGamePanel.srBattleActions) { action in
+                            Button(action.label(in: localized.language)) { ModifierBridge.send(action.action) }
+                                .disabled(action.action["srResetAllActions"] == nil && live["inBattle"] as? Bool != true)
+                        }
+                    }
+                    .modifier(HubListStyle())
+                    .navigationTitle(hubText("战斗指令"))
+
+                }.disabled(live["inGame"] as? Bool != true)
+            }
+            if !panel.resources.isEmpty || panel.resourceAction != nil {
+                editorLink(panel.resourceTitle, fields: panel.resources, summary: resourceSummary(panel.game.id),
+                           quickAction: panel.resourceAction)
+            }
+            if let characters = panel.characters {
+                NavigationLink(localized(characters.title)) {
+                    characterPanel(characters)
+                }.disabled(live["inGame"] as? Bool != true)
+            }
+        } header: { Text("实时修改") }
+    }
+
+    private func resourceSummary(_ id: String) -> [String] {
+        func value(_ key: String) -> String { ModifierBridge.integer(live[key]).map(String.init) ?? "—" }
+        switch id {
+        case "rance01":
+            return [localized("手持芯片 %@ / %@", value("handChips"), value("handChipCap")),
+                    localized("仓库芯片 %@ / %@", value("storageChips"), value("storageChipCap"))]
+        case "rance02":
+            return [localized("世界药 %@ · 回城树 %@ · 伤药 %@", value("worldDrug"), value("returnTree"), value("potion")),
+                    localized("光玉 %@ · 绳 %@", value("light"), value("rope"))]
+        case "sengokurance":
+            return [localized("回合 %@", value("turn"))]
+        default:
+            return []
+        }
+    }
+
+    private func characterPanel(_ characters: ModifierCharacters) -> some View {
+        let rows = characters.rows(in: live) { localized($0) }
+        return List {
+            if rows.isEmpty { Text("暂无角色数据").foregroundColor(.secondary) }
+            ForEach(rows) { character in
+                NavigationLink {
+                    ModifierEditor(character.name, fields: characters.fields, state: character.state,
+                                   quickAction: ModifierCheat(title: "一键强化", action: characters.boost, done: "", highRisk: true),
+                                   confirmOnApply: character.isAllTargets) {
+                        ModifierBridge.send(characters.action(for: character, values: $0))
+                    }
+                } label: {
+                    Text(character.name)
+                }
+            }
+        }
+        .modifier(HubListStyle())
+        .navigationTitle(localized(characters.title))
+
+    }
+
+    private func system35Section(_ panel: System35ModifierPanel) -> some View {
+        Section {
+            NavigationLink("属性与战斗") {
+                List {
+                    Section {
+                        ForEach(panel.fields, id: \.0) { key, label in
+                            if let value = ModifierBridge.integer(live[key]) {
+                                HStack { Text(localized(label)); Spacer(); Text(String(value)).monospacedDigit() }
+                            }
+                        }
+                    }
+                    Section {
+                        ForEach(panel.actions) { item in
+                            Button(localized(item.label)) {
+                                let run = { MacModifierClient.sendAsync("action35", ["action": item.action]) }
+                                if item.highRisk {
+                                    confirmHighRiskAction(label: localized(item.label), isGlobalSave: item.isGlobalSave, perform: run)
+                                } else {
+                                    run()
+                                }
+                            }
+                        }
+                    }
+                }
+                .modifier(HubListStyle())
+                .navigationTitle(hubText("属性与战斗"))
+
+            }
+        } header: { Text("实时修改") }
+    }
+
+    private var cheatCodeSection: some View {
+        Section {
+            TextField("如 whosyourdaddy / 打败哈尼王 / 餐券10", text: $code)
+                .disableAutocorrection(true)
+                .onSubmit(applyCode)
+            HStack {
+                Menu("常用作弊码…") {
+                    ForEach(ModifierBridge.cheatCodePresets, id: \.code) { preset in
+                        Button("\(hubText(preset.title)) · \(preset.code)") { code = preset.code }
+                    }
+                }
+                Spacer()
+                Button("执行", action: applyCode).buttonStyle(.borderedProminent)
+            }
+            if let status { Text(status).font(.footnote).foregroundColor(.secondary) }
+        } header: { Text("作弊码") }
+    }
+
+    private func lockSection(_ game: ModifierGame) -> some View {
+        Section {
+            ForEach(game.locks) { lock in
+                Toggle(localized(lock.title), isOn: Binding(
+                    get: { mask & lock.bit != 0 },
+                    set: { on in setMask(on ? mask | lock.bit : mask & ~lock.bit) }))
+            }
+            Button("全部关闭", role: .destructive) {
+                setMask(mask & ~game.locks.reduce(0) { $0 | $1.bit })
+            }
+        } header: { Text("实时锁定") }
+    }
+
+    private var dohnaBattleSection: some View {
+        Section {
+            if live["inGame"] as? Bool != true { Text("请先进入游戏").foregroundColor(.secondary) }
+            NavigationLink("战斗指令") {
+                List {
+                    ForEach(ModifierGamePanel.dohnaBattleActions) { action in
+                        Button(action.label(in: localized.language)) {
+                            ModifierBridge.send(action.action)
+                            status = hubText(action.done)
+                        }
+                        .disabled(action.action["ddBattleHealAllies"] == nil
+                                  && live["inBattle"] as? Bool != true)
+                    }
+                }
+                .modifier(HubListStyle())
+                .navigationTitle(hubText("战斗指令"))
+
+            }.disabled(live["inGame"] as? Bool != true)
+        } header: { Text("实时修改") }
+    }
+
+    private func cheatSection(_ game: ModifierGame) -> some View {
+        let requiresInGame = ModifierGamePanel.all.contains(where: { $0.game.id == game.id })
+            || ["dohnadohna", "evenicle", "eveniclerance", "eveniclegaiden"].contains(game.id)
+        return Section {
+            if requiresInGame && live["inGame"] as? Bool != true {
+                Text("请先进入游戏").foregroundColor(.secondary)
+            }
+            ForEach(game.cheats) { cheat in
+                Button(cheat.label(in: localized.language)) {
+                    let run = {
+                        ModifierBridge.send(cheat.action)
+                        status = hubText(cheat.done)
+                    }
+                    if cheat.highRisk {
+                        confirmHighRiskAction(label: cheat.label(in: localized.language), isGlobalSave: cheat.isGlobalSave, perform: run)
+                    } else {
+                        run()
+                    }
+                }.disabled(requiresInGame
+                           && live["inGame"] as? Bool != true
+                           && !cheat.isGlobalSave
+                           && cheat.action["r02EncountRate"] == nil)
+            }
+            if !game.supportsCheatCodes, let status { Text(status).foregroundColor(.secondary) }
+        } header: { Text("常用作弊") }
+    }
+
+    private func requestConfirmation(title: String, message: String, perform: @escaping () -> Void) {
+        pendingConfirmation = PendingModifierConfirmation(title: title, message: message, perform: perform)
+    }
+
+    private func confirmHighRiskAction(label: String, isGlobalSave: Bool = false, perform: @escaping () -> Void) {
+        let message = isGlobalSave
+            ? localized("即将执行「%@」。此操作会写入全局解锁或鉴赏存档，影响范围较大且通常无法直接撤销，建议先备份存档。确定继续吗？", label)
+            : localized("即将执行「%@」。此操作会大幅修改当前游戏进度或批量角色/资源数值，生效后难以还原，建议先手动保存或备份存档。确定继续吗？", label)
+        requestConfirmation(title: localized("确认高危修改"), message: message, perform: perform)
+    }
+
+    private var liveSection: some View {
+        Section {
+            let rows = live.compactMap { key, value -> (String, String)? in
+                guard value is NSNumber || value is String else { return nil }
+                return (key, "\(value)")
+            }.sorted { $0.0 < $1.0 }
+            ForEach(rows, id: \.0) { row in
+                HStack { Text(row.0); Spacer(); Text(row.1).foregroundColor(.secondary).monospacedDigit() }
+            }
+            Button("刷新") { refreshID += 1 }
+        } header: { Text("实时数值") }
+    }
+
+    private func applyCode() {
+        let trimmed = ModifierBridge.normalizeCheatCode(code)
+        if ModifierBridge.applyCheatCode(trimmed) {
+            dismiss()
+        } else {
+            status = hubText("请输入作弊码")
+        }
+    }
+
+    private func setMask(_ value: Int32) {
+        if system35 {
+            MacModifierClient.sendAsync("setLocks", ["mask": value])
+            if let gameID = game?.id {
+                UserDefaults.standard.set(Int(value), forKey: "modifier.s35.locks.\(gameID)")
+            }
+        } else if let lockGame = game?.lockGame {
+            ModifierBridge.setLockMask(lockGame, value)
+        } else if let game {
+            ModifierBridge.setLockMask(gameID: game.id, value)
+        }
+        mask = value
+    }
+}

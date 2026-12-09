@@ -1,0 +1,2280 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>%@
+回到 AliceHub 继续下载</key>
+	<string>%@
+回到 AliceHub 繼續下載</string>
+	<key>%@ 不是有效整数</key>
+	<string>%@ 不是有效整數</string>
+	<key>%@ 最新 %@</key>
+	<string>%@ 最新 %@</string>
+	<key>%@数值无效。</key>
+	<string>%@數值無效。</string>
+	<key>%lld 个文件两边都有不同修改，已保持不变。</key>
+	<string>%lld 個文件兩邊都有不同修改，已保持不變。</string>
+	<key>%lld 个文件正在修改，已跳过。</key>
+	<string>%lld 個文件正在修改，已跳過。</string>
+	<key>%lld 张 CG</key>
+	<string>%lld 張 CG</string>
+	<key>100% 掉落</key>
+	<string>100% 掉落</string>
+	<key>A 路线通关</key>
+	<string>A 路線通關</string>
+	<key>AP 99 · 连击 999 · 回合 1</key>
+	<string>AP 99 · 連擊 999 · 回合 1</string>
+	<key>AliceHub %@ 已发布。</key>
+	<string>AliceHub %@ 已發佈。</string>
+	<key>AmbivalenZ -二律背反-</key>
+	<string>AmbivalenZ -二律背反-</string>
+	<key>Archive hard link target was not previously extracted or is invalid</key>
+	<string>壓縮包硬鏈接的目標尚未解壓或無效。</string>
+	<key>B 路线通关</key>
+	<string>B 路線通關</string>
+	<key>C 路线通关</key>
+	<string>C 路線通關</string>
+	<key>Cannot allocate archive reader</key>
+	<string>無法為壓縮包讀取器分配內存。</string>
+	<key>Cannot allocate extracted path</key>
+	<string>無法為解壓路徑分配內存。</string>
+	<key>Corrupt or unsupported archive</key>
+	<string>壓縮包損壞或格式不受支持。</string>
+	<key>Cosplay柠檬</key>
+	<string>Cosplay檸檬</string>
+	<key>D.P.S. 全部</key>
+	<string>D.P.S. 全部</string>
+	<key>D2 污染</key>
+	<string>D2 污染</string>
+	<key>D2 能量</key>
+	<string>D2 能量</string>
+	<key>DALK外传</key>
+	<string>DALK外傳</string>
+	<key>ENCRYPTED: Archive is password-protected</key>
+	<string>壓縮包受密碼保護。</string>
+	<key>Extraction cancelled</key>
+	<string>已取消解壓。</string>
+	<key>Extraction failed</key>
+	<string>解壓失敗。</string>
+	<key>GALZOO艾兰德</key>
+	<string>GALZOO艾蘭德</string>
+	<key>GBK</key>
+	<string>GBK</string>
+	<key>IPA 下载或校验失败，请重试或前往发布页下载。</key>
+	<string>IPA 下載或校驗失敗，請重試或前往發佈頁下載。</string>
+	<key>Libido 全满</key>
+	<string>Libido 全滿</string>
+	<key>MOD 备份或临时路径不是文件：%@</key>
+	<string>MOD 備份或臨時路徑不是文件：%@</string>
+	<key>MOD 安装</key>
+	<string>MOD 安裝</string>
+	<key>MOD 安装成功</key>
+	<string>MOD 安裝成功</string>
+	<key>MOD 目标路径不是文件：%@</key>
+	<string>MOD 目標路徑不是文件：%@</string>
+	<key>MOD 管理</key>
+	<string>MOD 管理</string>
+	<key>MOD 系列</key>
+	<string>MOD 系列</string>
+	<key>Only You 世纪末的朱丽叶们</key>
+	<string>Only You 世紀末的朱麗葉們</string>
+	<key>PERSIOM 约定汇聚之所</key>
+	<string>PERSIOM 約定匯聚之所</string>
+	<key>SHA-256 校验值无效</key>
+	<string>SHA-256 校驗值無效</string>
+	<key>SHA-256 校验失败</key>
+	<string>SHA-256 校驗失敗</string>
+	<key>SeeIn青 ～Scene AO～</key>
+	<string>SeeIn青 ～Scene AO～</string>
+	<key>Shift-JIS</key>
+	<string>Shift-JIS</string>
+	<key>Super D.P.S 玛利亚和坎潘</key>
+	<string>Super D.P.S 瑪利亞和坎潘</string>
+	<key>UTF-8</key>
+	<string>UTF-8</string>
+	<key>Vanish! 掌中奇缘</key>
+	<string>Vanish! 掌中奇緣</string>
+	<key>Vanish! 消失的王国</key>
+	<string>Vanish! 消失的王國</string>
+	<key>ZIP 压缩包损坏或校验失败。</key>
+	<string>ZIP 壓縮包損壞或校驗失敗。</string>
+	<key>• 卸载或重新签名应用后仍保留存档
+• 通过 iCloud 云盘在多台设备间同步
+• 覆盖本机存档前自动备份，冲突时保留两份</key>
+	<string>• 卸載或重新簽名應用後仍保留存檔
+• 通過 iCloud 雲盤在多台設備間同步
+• 覆蓋本機存檔前自動備份，衝突時保留兩份</string>
+	<key>• 存档仅保存在本机“文件”的 AliceHub 文件夹中
+• 卸载或更换签名重装应用会删除本地存档
+• 之后随时可在设置中开启存档同步</key>
+	<string>• 存檔僅保存在本機“文件”的 AliceHub 文件夾中
+• 卸載或更換簽名重裝應用會刪除本地存檔
+• 之後隨時可在設置中開啓存檔同步</string>
+	<key>一键强化</key>
+	<string>一鍵強化</string>
+	<key>一键拉满数值</key>
+	<string>一鍵拉滿數值</string>
+	<key>丁香</key>
+	<string>丁香</string>
+	<key>丁香紫</key>
+	<string>丁香紫</string>
+	<key>三匹的野望</key>
+	<string>三匹的野望</string>
+	<key>三指轻点</key>
+	<string>三指輕點</string>
+	<key>上一步</key>
+	<string>上一步</string>
+	<key>上一页</key>
+	<string>返回</string>
+	<key>上缴额度</key>
+	<string>上繳額度</string>
+	<key>上缴额度清零</key>
+	<string>上繳額度清零</string>
+	<key>下一步</key>
+	<string>下一步</string>
+	<key>下一页</key>
+	<string>下一頁</string>
+	<key>下次大地图移动将立即遇敌</key>
+	<string>下次大地圖移動將立即遇敵</string>
+	<key>下步立即遇敌</key>
+	<string>下步立即遇敵</string>
+	<key>下载</key>
+	<string>下載</string>
+	<key>下载中</key>
+	<string>下載中</string>
+	<key>下载中 · %lld MB · -- MB/s
+%@</key>
+	<string>下載中 · %lld MB · -- MB/s
+%@</string>
+	<key>下载中 · %lld%%
+%lld / %lld MB · %@</key>
+	<string>下載中 · %lld%%
+%lld / %lld MB · %@</string>
+	<key>下载中 · %lld%% · -- MB/s
+%lld / %lld MB · %@</key>
+	<string>下載中 · %lld%% · -- MB/s
+%lld / %lld MB · %@</string>
+	<key>下载信息</key>
+	<string>下載信息</string>
+	<key>下载分片大小不匹配</key>
+	<string>下載分片大小不匹配</string>
+	<key>下载分片提前结束</key>
+	<string>下載分片提前結束</string>
+	<key>下载失败</key>
+	<string>下載失敗</string>
+	<key>下载失败 HTTP %lld</key>
+	<string>下載失敗 HTTP %lld</string>
+	<key>下载失败，请检查网络与可用空间</key>
+	<string>下載失敗，請檢查網絡與可用空間</string>
+	<key>下载完成</key>
+	<string>下載完成</string>
+	<key>下载已暂停</key>
+	<string>下載已暫停</string>
+	<key>下载已暂停，回到前台会继续。</key>
+	<string>下載已暫停，回到前台會繼續。</string>
+	<key>下载已暂停，重新安装会继续下载。</key>
+	<string>下載已暫停，重新安裝會繼續下載。</string>
+	<key>下载已暂停；重试时会复用已下载的文件。</key>
+	<string>下載已暫停；重試時會復用已下載的文件。</string>
+	<key>下载并分享 IPA 安装包</key>
+	<string>下載並分享 IPA 安裝包</string>
+	<key>下载并安装 · %@</key>
+	<string>下載並安裝 · %@</string>
+	<key>下载文件大小不匹配</key>
+	<string>下載文件大小不匹配</string>
+	<key>下载文件缺失：%@</key>
+	<string>下載文件缺失：%@</string>
+	<key>下载清单过大</key>
+	<string>下載清單過大</string>
+	<key>下载游戏</key>
+	<string>下載遊戲</string>
+	<key>下载续传校验失败</key>
+	<string>下載續傳校驗失敗</string>
+	<key>下载缓存</key>
+	<string>下載緩存</string>
+	<key>不修改</key>
+	<string>不修改</string>
+	<key>不支持主播模式</key>
+	<string>不支持主播模式</string>
+	<key>不支持此 ZIP 格式（仅支持未加密的普通 ZIP）。</key>
+	<string>不支持此 ZIP 格式（僅支持未加密的普通 ZIP）。</string>
+	<key>不支持符号链接：%@</key>
+	<string>不支持符號鏈接：%@</string>
+	<key>不靠谱的胜美大夫</key>
+	<string>不靠譜的勝美大夫</string>
+	<key>世界药 %@ · 回城树 %@ · 伤药 %@</key>
+	<string>世界藥 %@ · 回城樹 %@ · 傷藥 %@</string>
+	<key>临时文件</key>
+	<string>臨時文件</string>
+	<key>主播模式 · 已关闭</key>
+	<string>主播模式 · 已關閉</string>
+	<key>主播模式 · 已开启</key>
+	<string>主播模式 · 已開啓</string>
+	<key>主色</key>
+	<string>主色</string>
+	<key>主角进度</key>
+	<string>主角進度</string>
+	<key>主题模式</key>
+	<string>主題模式</string>
+	<key>主题配色</key>
+	<string>主題配色</string>
+	<key>乙女战记</key>
+	<string>乙女戰記</string>
+	<key>云端存档暂不可读，请在“文件”中下载后重试。</key>
+	<string>雲端存檔暫不可讀，請在“文件”中下載後重試。</string>
+	<key>人妻管理员 NTR篇</key>
+	<string>人妻管理員 NTR篇</string>
+	<key>人妻管理员 纯爱篇</key>
+	<string>人妻管理員 純愛篇</string>
+	<key>人材满精神满避孕药且不崩溃不怀孕</key>
+	<string>人材滿精神滿避孕藥且不崩潰不懷孕</string>
+	<key>人气</key>
+	<string>人氣</string>
+	<key>人间狩猎</key>
+	<string>人間狩獵</string>
+	<key>仅装补丁</key>
+	<string>僅裝補丁</string>
+	<key>从压缩包安装</key>
+	<string>從壓縮包安裝</string>
+	<key>从文件夹安装</key>
+	<string>從文件夾安裝</string>
+	<key>仓库芯片 %@ / %@</key>
+	<string>倉庫芯片 %@ / %@</string>
+	<key>以下字段未能写入：%@</key>
+	<string>以下字段未能寫入：%@</string>
+	<key>作弊码</key>
+	<string>作弊碼</string>
+	<key>使用 SideStore / AltStore 可直接拉取更新；使用 TrollStore、LiveContainer 或其他签名工具可先下载 IPA 后分享安装。</key>
+	<string>使用 SideStore / AltStore 可直接拉取更新；使用 TrollStore、LiveContainer 或其他簽名工具可先下載 IPA 後分享安裝。</string>
+	<key>使用同步文件夹</key>
+	<string>使用同步文件夾</string>
+	<key>例如：Rance10-原版、Rance10-日不落</key>
+	<string>例如：Rance10-原版、Rance10-日不落</string>
+	<key>例如：SengokuRance-原版、SengokuRance-大战兰</key>
+	<string>例如：SengokuRance-原版、SengokuRance-大戰蘭</string>
+	<key>保存</key>
+	<string>保存</string>
+	<key>保存失败</key>
+	<string>保存失敗</string>
+	<key>保留下载进度、游戏和存档。</key>
+	<string>保留下載進度、遊戲和存檔。</string>
+	<key>保留云端</key>
+	<string>保留雲端</string>
+	<key>保留本机</key>
+	<string>保留本機</string>
+	<key>信用点数</key>
+	<string>信用點數</string>
+	<key>修改器</key>
+	<string>修改器</string>
+	<key>修改存档</key>
+	<string>修改存檔</string>
+	<key>债务</key>
+	<string>債務</string>
+	<key>债务清零</key>
+	<string>債務清零</string>
+	<key>停用存档同步</key>
+	<string>停用存檔同步</string>
+	<key>光玉 %@ · 绳 %@</key>
+	<string>光玉 %@ · 繩 %@</string>
+	<key>光盘镜像损坏或格式不受支持。</key>
+	<string>光盤鏡像損壞或格式不受支持。</string>
+	<key>免消耗与经验加成</key>
+	<string>免消耗與經驗加成</string>
+	<key>免疫异常状态</key>
+	<string>免疫異常狀態</string>
+	<key>免责声明与使用条款</key>
+	<string>免責聲明與使用條款</string>
+	<key>全体人材已设为 SS 评级·UR 稀有度·四维拉满</key>
+	<string>全體人材已設為 SS 評級·UR 稀有度·四維拉滿</string>
+	<key>全体人材精神避孕药已回满并治愈异常状态</key>
+	<string>全體人材精神避孕藥已回滿並治癒異常狀態</string>
+	<key>全体春销人材一键 SS 评级·UR 稀有度·四维拉满</key>
+	<string>全體春銷人材一鍵 SS 評級·UR 稀有度·四維拉滿</string>
+	<key>全体春销人材精神避孕药回满并治愈崩溃怀孕</key>
+	<string>全體春銷人材精神避孕藥回滿並治癒崩潰懷孕</string>
+	<key>全体武将</key>
+	<string>全體武將</string>
+	<key>全体角色</key>
+	<string>全體角色</string>
+	<key>全军一键强化</key>
+	<string>全軍一鍵強化</string>
+	<key>全卡牌与角色强化</key>
+	<string>全卡牌與角色強化</string>
+	<key>全卡牌叠卡数</key>
+	<string>全卡牌疊卡數</string>
+	<key>全卡牌攻击加成</key>
+	<string>全卡牌攻擊加成</string>
+	<key>全卡牌生命加成</key>
+	<string>全卡牌生命加成</string>
+	<key>全员一键强化</key>
+	<string>全員一鍵強化</string>
+	<key>全员体力强化 999</key>
+	<string>全員體力強化 999</string>
+	<key>全员回满 HP 与 SP</key>
+	<string>全員回滿 HP 與 SP</string>
+	<key>全员回满 HP 与护盾</key>
+	<string>全員回滿 HP 與護盾</string>
+	<key>全员回血并刷新技能</key>
+	<string>全員回血並刷新技能</string>
+	<key>全员回血并清除冷却</key>
+	<string>全員回血並清除冷卻</string>
+	<key>全员技能强化拉满</key>
+	<string>全員技能強化拉滿</string>
+	<key>全员满经验</key>
+	<string>全員滿經驗</string>
+	<key>全员满血并重置行动</key>
+	<string>全員滿血並重置行動</string>
+	<key>全员蓄力并重置技能</key>
+	<string>全員蓄力並重置技能</string>
+	<key>全员蓄力必暴连击</key>
+	<string>全員蓄力必暴連擊</string>
+	<key>全员装备专属六阶毕业武器</key>
+	<string>全員裝備專屬六階畢業武器</string>
+	<key>全局存档</key>
+	<string>全局存檔</string>
+	<key>全能力强化</key>
+	<string>全能力強化</string>
+	<key>全角色星级</key>
+	<string>全角色星級</string>
+	<key>全角色经验</key>
+	<string>全角色經驗</string>
+	<key>全角色阶级</key>
+	<string>全角色階級</string>
+	<key>全部</key>
+	<string>全部</string>
+	<key>全部关闭</key>
+	<string>全部關閉</string>
+	<key>兰斯01 寻找小光</key>
+	<string>蘭斯01 尋找小光</string>
+	<key>兰斯02 反叛的少女们</key>
+	<string>蘭斯02 反叛的少女們</string>
+	<key>兰斯03 利萨斯陷落</key>
+	<string>蘭斯03 利薩斯陷落</string>
+	<key>兰斯06 后日谈</key>
+	<string>蘭斯06 後日談</string>
+	<key>兰斯06 赛斯崩坏</key>
+	<string>蘭斯06 賽斯崩壞</string>
+	<key>兰斯08 兰斯Quest Magnum</key>
+	<string>蘭斯08 蘭斯Quest Magnum</string>
+	<key>兰斯09 赫尔曼革命</key>
+	<string>蘭斯09 赫爾曼革命</string>
+	<key>兰斯1 摘要版</key>
+	<string>蘭斯1 摘要版</string>
+	<key>兰斯10 决战</key>
+	<string>蘭斯10 決戰</string>
+	<key>兰斯4.1 拯救制药厂！</key>
+	<string>蘭斯4.1 拯救制藥廠！</string>
+	<key>兰斯4.2 天使组</key>
+	<string>蘭斯4.2 天使組</string>
+	<key>兰斯5D</key>
+	<string>蘭斯5D</string>
+	<key>兰斯IV 教团的遗产</key>
+	<string>蘭斯IV 教團的遺產</string>
+	<key>兰斯一键强化</key>
+	<string>蘭斯一鍵強化</string>
+	<key>关于</key>
+	<string>關於</string>
+	<key>关闭</key>
+	<string>關閉</string>
+	<key>关闭主播模式</key>
+	<string>關閉主播模式</string>
+	<key>关闭梗概模式</key>
+	<string>關閉梗概模式</string>
+	<key>兵数上限</key>
+	<string>兵數上限</string>
+	<key>兵数上限设为 9999</key>
+	<string>兵數上限設為 9999</string>
+	<key>内存不足</key>
+	<string>內存不足</string>
+	<key>再婚妈妈</key>
+	<string>再婚媽媽</string>
+	<key>写入全解锁存档</key>
+	<string>寫入全解鎖存檔</string>
+	<key>写入文件失败</key>
+	<string>寫入文件失敗</string>
+	<key>军资金</key>
+	<string>軍資金</string>
+	<key>准备下载 %@…</key>
+	<string>準備下載 %@…</string>
+	<key>准备下载无码补丁…</key>
+	<string>準備下載無碼補丁…</string>
+	<key>出击人数</key>
+	<string>出擊人數</string>
+	<key>出战角色一键强化完成</key>
+	<string>出戰角色一鍵強化完成</string>
+	<key>出战角色一键暴走强化 9999 HP 与 999 四维</key>
+	<string>出戰角色一鍵暴走強化 9999 HP 與 999 四維</string>
+	<key>出战角色全员满 HP 与满 5 BP</key>
+	<string>出戰角色全員滿 HP 與滿 5 BP</string>
+	<key>出战角色已回满 HP 与 BP</key>
+	<string>出戰角色已回滿 HP 與 BP</string>
+	<key>出战角色技能点全部补满 999</key>
+	<string>出戰角色技能點全部補滿 999</string>
+	<key>出战角色技能点已设为 999</key>
+	<string>出戰角色技能點已設為 999</string>
+	<key>击杀当前敌人</key>
+	<string>擊殺當前敵人</string>
+	<key>分享报告</key>
+	<string>分享報告</string>
+	<key>切换安装</key>
+	<string>切換安裝</string>
+	<key>切换版本</key>
+	<string>切換版本</string>
+	<key>切换目录</key>
+	<string>切換目錄</string>
+	<key>创建</key>
+	<string>創建</string>
+	<key>初始设置 · %lld / %lld</key>
+	<string>初始設置 · %lld / %lld</string>
+	<key>删除</key>
+	<string>刪除</string>
+	<key>删除存档</key>
+	<string>刪除存檔</string>
+	<key>删除游戏</key>
+	<string>刪除遊戲</string>
+	<key>删除游戏？</key>
+	<string>刪除遊戲？</string>
+	<key>利萨斯我军</key>
+	<string>利薩斯我軍</string>
+	<key>利萨斯魔军</key>
+	<string>利薩斯魔軍</string>
+	<key>刷新</key>
+	<string>刷新</string>
+	<key>削弱敌方全体</key>
+	<string>削弱敵方全體</string>
+	<key>剩余天数</key>
+	<string>剩餘天數</string>
+	<key>勋章</key>
+	<string>勳章</string>
+	<key>区域治安最佳</key>
+	<string>區域治安最佳</string>
+	<key>十六进制色值</key>
+	<string>十六進制色值</string>
+	<key>千穗等级</key>
+	<string>千穗等級</string>
+	<key>单指点拖</key>
+	<string>單指點拖</string>
+	<key>单指轻点</key>
+	<string>單指輕點</string>
+	<key>单间上限已扩至 10 间且调教点上限扩至 10</key>
+	<string>單間上限已擴至 10 間且調教點上限擴至 10</string>
+	<key>卡牌与角色</key>
+	<string>卡牌與角色</string>
+	<key>卡牌全收集（0/1）</key>
+	<string>卡牌全收集（0/1）</string>
+	<key>即将对「%@」执行「%@」。此操作会大幅修改当前游戏数值，生效后难以还原，建议先手动保存或备份存档。确定继续吗？</key>
+	<string>即將對「%@」執行「%@」。此操作會大幅修改當前遊戲數值，生效後難以還原，建議先手動保存或備份存檔。確定繼續嗎？</string>
+	<key>即将对「%@」批量应用 %lld 项修改，生效后难以还原，建议先手动保存或备份存档。确定继续吗？</key>
+	<string>即將對「%@」批量應用 %lld 項修改，生效後難以還原，建議先手動保存或備份存檔。確定繼續嗎？</string>
+	<key>即将执行「%@」。此操作会写入全局解锁或鉴赏存档，影响范围较大且通常无法直接撤销，建议先备份存档。确定继续吗？</key>
+	<string>即將執行「%@」。此操作會寫入全局解鎖或鑒賞存檔，影響範圍較大且通常無法直接撤銷，建議先備份存檔。確定繼續嗎？</string>
+	<key>即将执行「%@」。此操作会同时开启宝箱掉落锁定并修改本局持续生效的宝箱掉落与幸运参数，生效后难以还原。确定继续吗？</key>
+	<string>即將執行「%@」。此操作會同時開啓寶箱掉落鎖定並修改本局持續生效的寶箱掉落與幸運參數，生效後難以還原。確定繼續嗎？</string>
+	<key>即将执行「%@」。此操作会大幅修改当前游戏进度或批量角色/资源数值，生效后难以还原，建议先手动保存或备份存档。确定继续吗？</key>
+	<string>即將執行「%@」。此操作會大幅修改當前遊戲進度或批量角色/資源數值，生效後難以還原，建議先手動保存或備份存檔。確定繼續嗎？</string>
+	<key>卸载 MOD</key>
+	<string>卸載 MOD</string>
+	<key>卸载无码补丁</key>
+	<string>卸載無碼補丁</string>
+	<key>卸载汉化补丁</key>
+	<string>卸載漢化補丁</string>
+	<key>压缩包 / 光盘</key>
+	<string>壓縮包 / 光盤</string>
+	<key>压缩包中未找到有效存档文件。</key>
+	<string>壓縮包中未找到有效存檔文件。</string>
+	<key>压缩包内的文件路径超出目标目录：%@</key>
+	<string>壓縮包內的文件路徑超出目標目錄：%@</string>
+	<key>压缩包包含不安全的文件路径。</key>
+	<string>壓縮包包含不安全的文件路徑。</string>
+	<key>压缩包包含不安全的硬链接</key>
+	<string>壓縮包包含不安全的硬鏈接</string>
+	<key>压缩包已加密，暂不支持密码</key>
+	<string>壓縮包已加密，暫不支持密碼。</string>
+	<key>压缩包或光盘镜像中未找到 System 3.x / System 4 游戏。</key>
+	<string>壓縮包或光盤鏡像中未找到 System 3.x / System 4 遊戲。</string>
+	<key>压缩包损坏或格式不受支持</key>
+	<string>壓縮包損壞或格式不受支持</string>
+	<key>压缩包硬链接的目标尚未解压</key>
+	<string>壓縮包硬鏈接的目標尚未解壓</string>
+	<key>原版</key>
+	<string>原版</string>
+	<key>原生触控</key>
+	<string>原生觸控</string>
+	<key>去除 MOD，创建为纯净原版（推荐）</key>
+	<string>去除 MOD，創建為純淨原版（推薦）</string>
+	<key>友情点</key>
+	<string>友情點</string>
+	<key>双倍教师生活</key>
+	<string>雙倍教師生活</string>
+	<key>双指滑动</key>
+	<string>雙指滑動</string>
+	<key>双指轻点</key>
+	<string>雙指輕點</string>
+	<key>反应</key>
+	<string>反應</string>
+	<key>反应 +50</key>
+	<string>反應 +50</string>
+	<key>发现新版本</key>
+	<string>發現新版本</string>
+	<key>发行时间</key>
+	<string>發行時間</string>
+	<key>发行时间（由新到旧）</key>
+	<string>發行時間（由新到舊）</string>
+	<key>取消</key>
+	<string>取消</string>
+	<key>取消下载</key>
+	<string>取消下載</string>
+	<key>取消当前下载？</key>
+	<string>取消當前下載？</string>
+	<key>取消收藏</key>
+	<string>取消收藏</string>
+	<key>受孕槽</key>
+	<string>受孕槽</string>
+	<key>另有下载进行中</key>
+	<string>另有下載進行中</string>
+	<key>只属于我的保健室</key>
+	<string>只屬於我的保健室</string>
+	<key>右上角 ×</key>
+	<string>右上角 ×</string>
+	<key>右键</key>
+	<string>右鍵</string>
+	<key>同名存档会被覆盖。导入前会先自动备份当前存档，可在“导入存档”里选择“恢复备份”撤销。</key>
+	<string>同名存檔會被覆蓋。導入前會先自動備份當前存檔，可在“導入存檔”里選擇“恢復備份”撤銷。</string>
+	<key>同名文件已存在。</key>
+	<string>同名文件已存在。</string>
+	<key>同步冲突</key>
+	<string>同步衝突</string>
+	<key>同步完成：上传 %lld 个文件。</key>
+	<string>同步完成：上傳 %lld 個文件。</string>
+	<key>同步文件夹中的存档不同或已有同名文件，未重命名。</key>
+	<string>同步文件夾中的存檔不同或已有同名文件，未重命名。</string>
+	<key>同步文件夹中的存档路径不安全。</key>
+	<string>同步文件夾中的存檔路徑不安全。</string>
+	<key>同步文件夹：%@</key>
+	<string>同步文件夾：%@</string>
+	<key>同步时存档已被修改，未覆盖该文件。请重试。</key>
+	<string>同步時存檔已被修改，未覆蓋該文件。請重試。</string>
+	<key>名称</key>
+	<string>名稱</string>
+	<key>名称（升序）</key>
+	<string>名稱（升序）</string>
+	<key>启动入口</key>
+	<string>啓動入口</string>
+	<key>周</key>
+	<string>周</string>
+	<key>周回 CP</key>
+	<string>周回 CP</string>
+	<key>周回次数</key>
+	<string>周回次數</string>
+	<key>命中</key>
+	<string>命中</string>
+	<key>和平度</key>
+	<string>和平度</string>
+	<key>和平度设为 100</key>
+	<string>和平度設為 100</string>
+	<key>和平点 +50000</key>
+	<string>和平點 +50000</string>
+	<key>四国与人口</key>
+	<string>四國與人口</string>
+	<key>回合</key>
+	<string>回合</string>
+	<key>回合 %@</key>
+	<string>回合 %@</string>
+	<key>回家扭·帕扭</key>
+	<string>回家扭·帕扭</string>
+	<key>回满体力精力与好感</key>
+	<string>回滿體力精力與好感</string>
+	<key>回满精力并清除情敌</key>
+	<string>回滿精力並清除情敵</string>
+	<key>回避</key>
+	<string>回避</string>
+	<key>回避上限</key>
+	<string>回避上限</string>
+	<key>因果律</key>
+	<string>因果律</string>
+	<key>固定属性（0/1）</key>
+	<string>固定屬性（0/1）</string>
+	<key>圣魔点</key>
+	<string>聖魔點</string>
+	<key>圣魔点 9999 · 圣魔石 999</key>
+	<string>聖魔點 9999 · 聖魔石 999</string>
+	<key>圣魔石</key>
+	<string>聖魔石</string>
+	<key>在 AltStore 中更新</key>
+	<string>在 AltStore 中更新</string>
+	<key>在 SideStore 中更新</key>
+	<string>在 SideStore 中更新</string>
+	<key>在 iOS 设备上游玩 AliceSoft 的游戏。只需几步即可完成设置。</key>
+	<string>在 iOS 設備上遊玩 AliceSoft 的遊戲。只需幾步即可完成設置。</string>
+	<key>在“文件”中进入或新建一个子文件夹后再点“打开”（不可直接选根目录）。启动游戏前双向同步；手动同步、切到后台和退出游戏时只上传。两边都有不同修改时保留两份，覆盖本机存档前会自动备份。若因 LiveContainer 或签名限制无法选文件夹，请开启 Fix File Picker、改用个人账号直接自签，或使用上方 ZIP 导出/导入与“文件 → 我的 iPhone → AliceHub → Saves”。</key>
+	<string>在“文件”中進入或新建一個子文件夾後再點“打開”（不可直接選根目錄）。啓動遊戲前雙向同步；手動同步、切到後台和退出遊戲時只上傳。兩邊都有不同修改時保留兩份，覆蓋本機存檔前會自動備份。若因 LiveContainer 或簽名限制無法選文件夾，請開啓 Fix File Picker、改用個人賬號直接自簽，或使用上方 ZIP 導出/導入與“文件 → 我的 iPhone → AliceHub → Saves”。</string>
+	<key>在“文件”中进入或新建子文件夹后点“打开”</key>
+	<string>在“文件”中進入或新建子文件夾後點“打開”</string>
+	<key>在“文件”中选择一个同步文件夹（例如 iCloud 云盘），之后也可以在设置中更改。</key>
+	<string>在“文件”中選擇一個同步文件夾（例如 iCloud 雲盤），之後也可以在設置中更改。</string>
+	<key>在“文件”中选择一个文件夹（例如 iCloud 云盘）。启动游戏前双向同步；手动同步、切到后台和退出游戏时只上传。两边都有不同修改时保留两份，覆盖本机存档前会自动备份。删除操作不会同步。</key>
+	<string>在“文件”中選擇一個文件夾（例如 iCloud 雲盤）。啓動遊戲前雙向同步；手動同步、切到後台和退出遊戲時只上傳。兩邊都有不同修改時保留兩份，覆蓋本機存檔前會自動備份。刪除操作不會同步。</string>
+	<key>在“文件”中选择文件夹（如 iCloud 云盘）</key>
+	<string>在“文件”中選擇文件夾（如 iCloud 雲盤）</string>
+	<key>在籍战斗成员全员 HP·MP·怒气回满</key>
+	<string>在籍戰鬥成員全員 HP·MP·怒氣回滿</string>
+	<key>在线下载</key>
+	<string>在線下載</string>
+	<key>在线安装</key>
+	<string>在線安裝</string>
+	<key>在线游戏</key>
+	<string>在線遊戲</string>
+	<key>在线版本</key>
+	<string>在線版本</string>
+	<key>基于现有目录</key>
+	<string>基於現有目錄</string>
+	<key>基础</key>
+	<string>基礎</string>
+	<key>增加10张餐券（受 MOD 上限限制）</key>
+	<string>增加10張餐券（受 MOD 上限限制）</string>
+	<key>增加10点部队点数</key>
+	<string>增加10點部隊點數</string>
+	<key>增量安装保留现有 MOD 文件，请先安装对应基础版本。</key>
+	<string>增量安裝保留現有 MOD 文件，請先安裝對應基礎版本。</string>
+	<key>增量补丁</key>
+	<string>增量補丁</string>
+	<key>增量补丁 · 需 %@</key>
+	<string>增量補丁 · 需 %@</string>
+	<key>增量补丁（保留基础版本）</key>
+	<string>增量補丁（保留基礎版本）</string>
+	<key>声望</key>
+	<string>聲望</string>
+	<key>声望上限</key>
+	<string>聲望上限</string>
+	<key>备份存档</key>
+	<string>備份存檔</string>
+	<key>夏娃年代记</key>
+	<string>夏娃年代記</string>
+	<key>夏娃年代记 兰斯版</key>
+	<string>夏娃年代記 蘭斯版</string>
+	<key>夏娃年代记2</key>
+	<string>夏娃年代記2</string>
+	<key>夏娃年代记2 兰斯版</key>
+	<string>夏娃年代記2 蘭斯版</string>
+	<key>夏娃年代记外典</key>
+	<string>夏娃年代記外典</string>
+	<key>外观</key>
+	<string>外觀</string>
+	<key>多娜多娜 一起来干坏事吧</key>
+	<string>多娜多娜 一起來乾壞事吧</string>
+	<key>夜来了！</key>
+	<string>夜來了！</string>
+	<key>大小</key>
+	<string>大小</string>
+	<key>大小：</key>
+	<string>大小：</string>
+	<key>大小：%@</key>
+	<string>大小：%@</string>
+	<key>大帝国</key>
+	<string>大帝國</string>
+	<key>大恶司</key>
+	<string>大惡司</string>
+	<key>大番长</key>
+	<string>大番長</string>
+	<key>大番长 -Big Bang Age-</key>
+	<string>大番長 -Big Bang Age-</string>
+	<key>大番长外传</key>
+	<string>大番長外傳</string>
+	<key>太太的恢复术 夺爱篇</key>
+	<string>太太的恢復術 奪愛篇</string>
+	<key>太太的恢复术 纯爱篇</key>
+	<string>太太的恢復術 純愛篇</string>
+	<key>女主好感度全满</key>
+	<string>女主好感度全滿</string>
+	<key>女主满好感零嫉妒</key>
+	<string>女主滿好感零嫉妒</string>
+	<key>女主等级全满</key>
+	<string>女主等級全滿</string>
+	<key>女仆的推荐</key>
+	<string>女僕的推薦</string>
+	<key>奶油哈尼</key>
+	<string>奶油哈尼</string>
+	<key>好</key>
+	<string>好</string>
+	<key>好感度</key>
+	<string>好感度</string>
+	<key>如 whosyourdaddy / 打败哈尼王 / 餐券10</key>
+	<string>如 whosyourdaddy / 打敗哈尼王 / 餐券10</string>
+	<key>妈妈托托 ～a record of war～</key>
+	<string>媽媽托托 ～a record of war～</string>
+	<key>妈妈软软</key>
+	<string>媽媽軟軟</string>
+	<key>妻中蜜</key>
+	<string>妻中蜜</string>
+	<key>妻中蜜 3</key>
+	<string>妻中蜜 3</string>
+	<key>妻中蜜2</key>
+	<string>妻中蜜2</string>
+	<key>妻中蜜3 番外 寝取篇</key>
+	<string>妻中蜜3 番外 寢取篇</string>
+	<key>妻中蜜3 番外 纯爱篇</key>
+	<string>妻中蜜3 番外 純愛篇</string>
+	<key>妻中蜜３</key>
+	<string>妻中蜜３</string>
+	<key>妻们的樱贝</key>
+	<string>妻們的櫻貝</string>
+	<key>妻管严</key>
+	<string>妻管嚴</string>
+	<key>姐妹。</key>
+	<string>姐妹。</string>
+	<key>字体大小</key>
+	<string>字體大小</string>
+	<key>存储空间不足</key>
+	<string>存儲空間不足</string>
+	<key>存储空间不足，请清理空间后重试。</key>
+	<string>存儲空間不足，請清理空間後重試。</string>
+	<key>存档压缩包超过 128 MB 上限，请在单款游戏的“存档管理”中分别导出，或前往“文件 → 我的 iPhone → AliceHub → Saves”直接备份。</key>
+	<string>存檔壓縮包超過 128 MB 上限，請在單款遊戲的“存檔管理”中分別導出，或前往“文件 → 我的 iPhone → AliceHub → Saves”直接備份。</string>
+	<key>存档同步</key>
+	<string>存檔同步</string>
+	<key>存档导入完成</key>
+	<string>存檔導入完成</string>
+	<key>存档管理</key>
+	<string>存檔管理</string>
+	<key>存档路径不安全。</key>
+	<string>存檔路徑不安全。</string>
+	<key>存活人口</key>
+	<string>存活人口</string>
+	<key>学园KING</key>
+	<string>學園KING</string>
+	<key>学园KING 番外篇</key>
+	<string>學園KING 番外篇</string>
+	<key>学园漂流战记</key>
+	<string>學園漂流戰記</string>
+	<key>宇宙快盗Funny Bee</key>
+	<string>宇宙快盜Funny Bee</string>
+	<key>守护神大人</key>
+	<string>守護神大人</string>
+	<key>安装</key>
+	<string>安裝</string>
+	<key>安装包大小</key>
+	<string>安裝包大小</string>
+	<key>安装失败，恢复文件保留在：%@</key>
+	<string>安裝失敗，恢復文件保留在：%@</string>
+	<key>安装已暂停，请重新安装。</key>
+	<string>安裝已暫停，請重新安裝。</string>
+	<key>安装最新</key>
+	<string>安裝最新</string>
+	<key>安装汉化补丁</key>
+	<string>安裝漢化補丁</string>
+	<key>完成</key>
+	<string>完成</string>
+	<key>完整安装将先还原原版，再安装所选文件。</key>
+	<string>完整安裝將先還原原版，再安裝所選文件。</string>
+	<key>完整安装（替换现有 MOD）</key>
+	<string>完整安裝（替換現有 MOD）</string>
+	<key>完整汉化补丁</key>
+	<string>完整漢化補丁</string>
+	<key>完整版本</key>
+	<string>完整版本</string>
+	<key>完整重装</key>
+	<string>完整重裝</string>
+	<key>宝箱 100% 掉落</key>
+	<string>寶箱 100% 掉落</string>
+	<key>宝箱100%掉落</key>
+	<string>寶箱100%掉落</string>
+	<key>宝箱掉落率 %</key>
+	<string>寶箱掉落率 %</string>
+	<key>实时修改</key>
+	<string>實時修改</string>
+	<key>实时数值</key>
+	<string>實時數值</string>
+	<key>实时锁定</key>
+	<string>實時鎖定</string>
+	<key>实绩全达成（0/1）</key>
+	<string>實績全達成（0/1）</string>
+	<key>实绩点数</key>
+	<string>實績點數</string>
+	<key>实绩经验加成 %</key>
+	<string>實績經驗加成 %</string>
+	<key>容器</key>
+	<string>容器</string>
+	<key>导入全部存档 (ZIP)</key>
+	<string>導入全部存檔 (ZIP)</string>
+	<key>导入文件 / 压缩包</key>
+	<string>導入文件 / 壓縮包</string>
+	<key>导入文件夹</key>
+	<string>導入文件夾</string>
+	<key>导入游戏</key>
+	<string>導入遊戲</string>
+	<key>导出 PC 存档</key>
+	<string>導出 PC 存檔</string>
+	<key>导出 PC 存档 · ZIP</key>
+	<string>導出 PC 存檔 · ZIP</string>
+	<key>导出 PC 存档到文件夹</key>
+	<string>導出 PC 存檔到文件夾</string>
+	<key>导出全部存档 (ZIP)</key>
+	<string>導出全部存檔 (ZIP)</string>
+	<key>导出原始存档</key>
+	<string>導出原始存檔</string>
+	<key>导出原始存档 · ZIP</key>
+	<string>導出原始存檔 · ZIP</string>
+	<key>导出原始存档到文件夹</key>
+	<string>導出原始存檔到文件夾</string>
+	<key>导出存档</key>
+	<string>導出存檔</string>
+	<key>射程</key>
+	<string>射程</string>
+	<key>将从 ZIP 压缩包恢复多款游戏的存档。覆盖已存在的游戏存档前会自动备份。</key>
+	<string>將從 ZIP 壓縮包恢復多款遊戲的存檔。覆蓋已存在的遊戲存檔前會自動備份。</string>
+	<key>将删除游戏文件夹，存档不会被删除。</key>
+	<string>將刪除遊戲文件夾，存檔不會被刪除。</string>
+	<key>将基于「%@」创建独立原版目录，用于原版游玩或安装其他版本 MOD。不同目录的存档与 MOD 互不影响。</key>
+	<string>將基於「%@」創建獨立原版目錄，用於原版遊玩或安裝其他版本 MOD。不同目錄的存檔與 MOD 互不影響。</string>
+	<key>将复制「%@」的当前游戏文件（含已安装 MOD）作为新目录。不同目录的存档与 MOD 互不影响。</key>
+	<string>將複製「%@」的當前遊戲文件（含已安裝 MOD）作為新目錄。不同目錄的存檔與 MOD 互不影響。</string>
+	<key>将替换全局解锁进度，不影响进度存档。</key>
+	<string>將替換全局解鎖進度，不影響進度存檔。</string>
+	<key>尚未选择同步文件夹。</key>
+	<string>尚未選擇同步文件夾。</string>
+	<key>局内修改器</key>
+	<string>局內修改器</string>
+	<key>属性上限加成 %</key>
+	<string>屬性上限加成 %</string>
+	<key>属性与战斗</key>
+	<string>屬性與戰鬥</string>
+	<key>工具</key>
+	<string>工具</string>
+	<key>左键</key>
+	<string>左鍵</string>
+	<key>巫女的圣域</key>
+	<string>巫女的聖域</string>
+	<key>已下载内容会保留，下次可继续下载。</key>
+	<string>已下載內容會保留，下次可繼續下載。</string>
+	<key>已为全员装备六阶毕业武器</key>
+	<string>已為全員裝備六階畢業武器</string>
+	<key>已保存</key>
+	<string>已保存</string>
+	<key>已保存 %lld 项</key>
+	<string>已保存 %lld 項</string>
+	<key>已保留本机版本：%@</key>
+	<string>已保留本機版本：%@</string>
+	<key>已入队成员全能力与好感度已强化</key>
+	<string>已入隊成員全能力與好感度已強化</string>
+	<key>已入队成员全能力永久强化并满好感度</key>
+	<string>已入隊成員全能力永久強化並滿好感度</string>
+	<key>已入队成员已升至 Lv99</key>
+	<string>已入隊成員已升至 Lv99</string>
+	<key>已入队战斗成员一键满级 Lv99</key>
+	<string>已入隊戰鬥成員一鍵滿級 Lv99</string>
+	<key>已写入全解锁存档</key>
+	<string>已寫入全解鎖存檔</string>
+	<key>已删除 %@</key>
+	<string>已刪除 %@</string>
+	<key>已卸载 MOD</key>
+	<string>已卸載 MOD</string>
+	<key>已卸载无码补丁</key>
+	<string>已卸載無碼補丁</string>
+	<key>已卸载汉化补丁</key>
+	<string>已卸載漢化補丁</string>
+	<key>已取消</key>
+	<string>已取消</string>
+	<key>已取消下载；重试时会复用已下载的文件。</key>
+	<string>已取消下載；重試時會復用已下載的文件。</string>
+	<key>已取消导入。</key>
+	<string>已取消導入。</string>
+	<key>已取消解压</key>
+	<string>已取消解壓</string>
+	<key>已增加 100 万资金</key>
+	<string>已增加 100 萬資金</string>
+	<key>已增加 1000 万资金</key>
+	<string>已增加 1000 萬資金</string>
+	<key>已备份为 %@</key>
+	<string>已備份為 %@</string>
+	<key>已备份为 %@.bak</key>
+	<string>已備份為 %@.bak</string>
+	<key>已复制 %lld MB
+%@</key>
+	<string>已複製 %lld MB
+%@</string>
+	<key>已存在同名游戏文件夹，请先删除或重命名后再导入。</key>
+	<string>已存在同名遊戲文件夾，請先刪除或重命名後再導入。</string>
+	<key>已存在同名目录，请换一个名称</key>
+	<string>已存在同名目錄，請換一個名稱</string>
+	<key>已安装</key>
+	<string>已安裝</string>
+	<key>已安装汉化补丁</key>
+	<string>已安裝漢化補丁</string>
+	<key>已导入 %lld 款游戏的 %lld 个存档文件。</key>
+	<string>已導入 %lld 款遊戲的 %lld 個存檔文件。</string>
+	<key>已导出 %lld 个 PC 兼容存档文件</key>
+	<string>已導出 %lld 個 PC 兼容存檔文件</string>
+	<key>已导出 %lld 个 PC 兼容存档文件，其中 %lld 个已自动转换</key>
+	<string>已導出 %lld 個 PC 兼容存檔文件，其中 %lld 個已自動轉換</string>
+	<key>已导出 %lld 个存档文件</key>
+	<string>已導出 %lld 個存檔文件</string>
+	<key>已恢复云端版本：%@</key>
+	<string>已恢復雲端版本：%@</string>
+	<key>已恢复备份</key>
+	<string>已恢復備份</string>
+	<key>已恢复存档</key>
+	<string>已恢復存檔</string>
+	<key>已拉满数值</key>
+	<string>已拉滿數值</string>
+	<key>已持有消耗品与徽章已补满 99 个</key>
+	<string>已持有消耗品與徽章已補滿 99 個</string>
+	<key>已提交修改</key>
+	<string>已提交修改</string>
+	<key>已是最新</key>
+	<string>已是最新</string>
+	<key>已校验 %lld / %lld</key>
+	<string>已校驗 %lld / %lld</string>
+	<key>已清空存档</key>
+	<string>已清空存檔</string>
+	<key>已装</key>
+	<string>已裝</string>
+	<key>已装 %@</key>
+	<string>已裝 %@</string>
+	<key>已装 MOD</key>
+	<string>已裝 MOD</string>
+	<key>已解压 %lld MB
+%@</key>
+	<string>已解壓 %lld MB
+%@</string>
+	<key>已解锁全部消耗品与 31 种正式徽章各 99 个</key>
+	<string>已解鎖全部消耗品與 31 種正式徽章各 99 個</string>
+	<key>已重命名为 %@</key>
+	<string>已重命名為 %@</string>
+	<key>已阅读并同意</key>
+	<string>已閱讀並同意</string>
+	<key>常用作弊</key>
+	<string>常用作弊</string>
+	<key>常用作弊码…</key>
+	<string>常用作弊碼…</string>
+	<key>常驻 Boost 强化</key>
+	<string>常駐 Boost 強化</string>
+	<key>并发下载数</key>
+	<string>併發下載數</string>
+	<key>幸运</key>
+	<string>幸運</string>
+	<key>应用</key>
+	<string>應用</string>
+	<key>应用语言</key>
+	<string>應用語言</string>
+	<key>开启休闲增益</key>
+	<string>開啓休閒增益</string>
+	<key>开启兰斯世界模式</key>
+	<string>開啓蘭斯世界模式</string>
+	<key>开启并使用「在线安装」功能前，请您完整阅读并确认以下全部条款。点击「已阅读并同意」即视为您已充分理解并自愿受本条款约束。
+
+第一条 · 应用性质与非商业声明
+1. AliceHub 为免费开源的跨平台运行环境与本地文件管理工具，仅用于引擎兼容性研究、个人技术学习及本地资源管理。
+2. 本应用安装包本身不包含、不内置、不附带任何商业游戏本体、剧本、图像、音频、字体或其他受著作权保护的资产。
+3. 本项目为非营利开源项目，开发者不提供任何付费会员、有偿资源、代下载或商业化服务。任何以本应用名义进行的收费、倒卖或引流行为均与开发者无关。
+
+第二条 · 远程资源与知识产权归属
+1. 「在线安装」默认处于关闭状态，仅在用户主动阅读同意本条款并手动触发下载后，按用户指令连接远程索引与文件节点获取数据。
+2. 通过该通道获取的数据包、汉化补丁、MOD、扩展补丁及相关元信息均整理或来源于互联网公开渠道及第三方社区，开发者不制作、不主张、不享有上述内容的任何权利。
+3. 相关游戏作品及其美术、音乐、文本、商标与程序之全部知识产权均归原著作权人、发行商及对应制作团队所有。AliceHub 及其开发者与原权利人无任何隶属、授权、背书或合作关系。
+
+第三条 · 合法授权与禁止行为
+1. 用户声明并保证，仅在已通过合法渠道取得对应作品正版授权的前提下，将本功能用于个人跨平台运行验证、兼容性测试与个人备份恢复。
+2. 若您尚未取得对应作品的合法授权，请通过官方渠道购买正版，不得下载、使用或留存相关文件；如不慎下载，应立即停止使用并彻底删除本地全部相关数据。
+3. 严禁将本应用及通过本功能获取的任何文件用于商业用途、有偿代装、打包售卖、付费群分发、广告引流、二次打包再分发、公开传播下载链接，或用于公开直播、公开录屏及其他侵犯权利人权益的行为。
+
+第四条 · 年龄分级与地区法律合规
+1. 部分游戏作品及相关扩展内容可能包含仅面向成年人的题材或画面。
+2. 用户确认自身已年满所在国家或司法辖区规定的法定成年年龄（不低于 18 周岁，如当地法律规定更高年龄标准则从其规定），具备完全民事行为能力，并承诺不向未成年人展示、提供或传播相关内容。
+3. 用户须自行确认并严格遵守所在国家或地区关于数字内容访问、下载、存储及使用的全部适用法律法规。如当地法律禁止使用相关功能或持有相关内容，请立即停止使用。
+
+第五条 · 权利人通知与下架处理
+如任何著作权人或合法权利人认为本应用在线索引中包含涉嫌侵犯其合法权益的条目或链接，请通过项目 GitHub 仓库或公开联系方式提供有效权属证明及具体条目信息。开发者在核实后将第一时间断开对应索引或移除相关条目，且不因此承担任何额外赔偿责任。
+
+第六条 · 隐私、网络与风险免责
+1. 开启本功能后，应用仅在用户主动刷新目录、检查资源或下载文件时发起必要网络请求，不收集用户个人身份信息，不上传用户本地游戏文件或个人存档。
+2. 在线通道、第三方补丁及 MOD 均按「现状」与「现有可用状态」提供，开发者不对网络连通性、下载速度、文件完整性、安全性、适配稳定性及持续可用性作任何明示或暗示担保。
+3. 开发者有权在无需事先通知的情况下，随时对在线通道进行维护、限流、调整条目、暂停或永久终止服务。
+4. 因使用本功能或第三方补丁/MOD 导致的设备异常、存储占用、流量费用、存档损坏或数据丢失，以及因用户违反法律法规或本条款引发的一切纠纷、索赔与法律责任，均由用户本人独立承担，与 AliceHub 及其开发者无关。
+
+第七条 · 条款生效、变更与可分割性
+1. 点击「已阅读并同意」即表示您已完整阅读、充分理解并无条件接受本条款全部内容；如不同意任何一条，请点击「取消」保持关闭状态。
+2. 您可随时在应用设置中关闭「在线安装」功能，关闭后已下载到本地的文件需由您自行管理或删除。
+3. 开发者有权根据法律法规变化或项目需要随时修订本条款，修订后继续使用本功能即视为接受更新后的条款。
+4. 如本条款中任何部分在特定司法辖区被认定为无效或不可执行，该部分应在法律允许范围内作最小限度调整或视为可分割，不影响其余条款的效力与执行。</key>
+	<string>開啓並使用「在線安裝」功能前，請您完整閱讀並確認以下全部條款。點擊「已閱讀並同意」即視為您已充分理解並自願受本條款約束。
+
+第一條 · 應用性質與非商業聲明
+1. AliceHub 為免費開源的跨平台運行環境與本地文件管理工具，僅用於引擎兼容性研究、個人技術學習及本地資源管理。
+2. 本應用安裝包本身不包含、不內置、不附帶任何商業遊戲本體、劇本、圖像、音頻、字體或其他受著作權保護的資產。
+3. 本項目為非營利開源項目，開發者不提供任何付費會員、有償資源、代下載或商業化服務。任何以本應用名義進行的收費、倒賣或引流行為均與開發者無關。
+
+第二條 · 遠程資源與知識產權歸屬
+1. 「在線安裝」默認處於關閉狀態，僅在用戶主動閱讀同意本條款並手動觸發下載後，按用戶指令連接遠程索引與文件節點獲取數據。
+2. 通過該通道獲取的數據包、漢化補丁、MOD、擴展補丁及相關元信息均整理或來源於互聯網公開渠道及第三方社區，開發者不製作、不主張、不享有上述內容的任何權利。
+3. 相關遊戲作品及其美術、音樂、文本、商標與程序之全部知識產權均歸原著作權人、發行商及對應製作團隊所有。AliceHub 及其開發者與原權利人無任何隸屬、授權、背書或合作關係。
+
+第三條 · 合法授權與禁止行為
+1. 用戶聲明並保證，僅在已通過合法渠道取得對應作品正版授權的前提下，將本功能用於個人跨平台運行驗證、兼容性測試與個人備份恢復。
+2. 若您尚未取得對應作品的合法授權，請通過官方渠道購買正版，不得下載、使用或留存相關文件；如不慎下載，應立即停止使用並徹底刪除本地全部相關數據。
+3. 嚴禁將本應用及通過本功能獲取的任何文件用於商業用途、有償代裝、打包售賣、付費群分發、廣告引流、二次打包再分發、公開傳播下載鏈接，或用於公開直播、公開錄屏及其他侵犯權利人權益的行為。
+
+第四條 · 年齡分級與地區法律合規
+1. 部分遊戲作品及相關擴展內容可能包含僅面向成年人的題材或畫面。
+2. 用戶確認自身已年滿所在國家或司法轄區規定的法定成年年齡（不低於 18 週歲，如當地法律規定更高年齡標準則從其規定），具備完全民事行為能力，並承諾不向未成年人展示、提供或傳播相關內容。
+3. 用戶須自行確認並嚴格遵守所在國家或地區關於數字內容訪問、下載、存儲及使用的全部適用法律法規。如當地法律禁止使用相關功能或持有相關內容，請立即停止使用。
+
+第五條 · 權利人通知與下架處理
+如任何著作權人或合法權利人認為本應用在線索引中包含涉嫌侵犯其合法權益的條目或鏈接，請通過項目 GitHub 倉庫或公開聯繫方式提供有效權屬證明及具體條目信息。開發者在覈實後將第一時間斷開對應索引或移除相關條目，且不因此承擔任何額外賠償責任。
+
+第六條 · 隱私、網絡與風險免責
+1. 開啓本功能後，應用僅在用戶主動刷新目錄、檢查資源或下載文件時發起必要網絡請求，不收集用戶個人身份信息，不上傳用戶本地遊戲文件或個人存檔。
+2. 在線通道、第三方補丁及 MOD 均按「現狀」與「現有可用狀態」提供，開發者不對網絡連通性、下載速度、文件完整性、安全性、適配穩定性及持續可用性作任何明示或暗示擔保。
+3. 開發者有權在無需事先通知的情況下，隨時對在線通道進行維護、限流、調整條目、暫停或永久終止服務。
+4. 因使用本功能或第三方補丁/MOD 導致的設備異常、存儲佔用、流量費用、存檔損壞或數據丟失，以及因用戶違反法律法規或本條款引發的一切糾紛、索賠與法律責任，均由用戶本人獨立承擔，與 AliceHub 及其開發者無關。
+
+第七條 · 條款生效、變更與可分割性
+1. 點擊「已閱讀並同意」即表示您已完整閱讀、充分理解並無條件接受本條款全部內容；如不同意任何一條，請點擊「取消」保持關閉狀態。
+2. 您可隨時在應用設置中關閉「在線安裝」功能，關閉後已下載到本地的文件需由您自行管理或刪除。
+3. 開發者有權根據法律法規變化或項目需要隨時修訂本條款，修訂後繼續使用本功能即視為接受更新後的條款。
+4. 如本條款中任何部分在特定司法轄區被認定為無效或不可執行，該部分應在法律允許範圍內作最小限度調整或視為可分割，不影響其餘條款的效力與執行。</string>
+	<key>开启成长加成</key>
+	<string>開啓成長加成</string>
+	<key>开启装备解封模式</key>
+	<string>開啓裝備解封模式</string>
+	<key>开始下载游戏？</key>
+	<string>開始下載遊戲？</string>
+	<key>开始使用 AliceHub</key>
+	<string>開始使用 AliceHub</string>
+	<key>开始游戏</key>
+	<string>開始遊戲</string>
+	<key>开源许可证</key>
+	<string>開源許可證</string>
+	<key>异常耐性</key>
+	<string>異常耐性</string>
+	<key>异空窟探险</key>
+	<string>異空窟探險</string>
+	<key>引擎类型</key>
+	<string>引擎類型</string>
+	<key>当前 HP</key>
+	<string>當前 HP</string>
+	<key>当前 MP</key>
+	<string>當前 MP</string>
+	<key>当前 SP</key>
+	<string>當前 SP</string>
+	<key>当前兵力</key>
+	<string>當前兵力</string>
+	<key>当前已持有消耗品与徽章数量补满 99</key>
+	<string>當前已持有消耗品與徽章數量補滿 99</string>
+	<key>当前已是最新版本（%@）。</key>
+	<string>當前已是最新版本（%@）。</string>
+	<key>当前技数</key>
+	<string>當前技數</string>
+	<key>当前整合包无原版备份，无法原地切换其他 MOD 系列，请先安装原版游戏后再安装。</key>
+	<string>當前整合包無原版備份，無法原地切換其他 MOD 系列，請先安裝原版遊戲後再安裝。</string>
+	<key>当前无原版备份，请删除游戏本体后重装原版。</key>
+	<string>當前無原版備份，請刪除遊戲本體後重裝原版。</string>
+	<key>当前游戏</key>
+	<string>當前遊戲</string>
+	<key>当前游戏暂不支持修改器。</key>
+	<string>當前遊戲暫不支持修改器。</string>
+	<key>当前版本</key>
+	<string>當前版本</string>
+	<key>当前目录为整合包且无原版备份，将完整复制其游戏文件作为新目录。不同目录的存档互不影响。</key>
+	<string>當前目錄為整合包且無原版備份，將完整複製其遊戲文件作為新目錄。不同目錄的存檔互不影響。</string>
+	<key>当前精力</key>
+	<string>當前精力</string>
+	<key>心情</key>
+	<string>心情</string>
+	<key>必杀率</key>
+	<string>必殺率</string>
+	<key>忠诚与人气拉满</key>
+	<string>忠誠與人氣拉滿</string>
+	<key>快进</key>
+	<string>快進</string>
+	<key>快速重启游戏</key>
+	<string>快速重啓遊戲</string>
+	<key>总通关次数</key>
+	<string>總通關次數</string>
+	<key>恋母度</key>
+	<string>戀母度</string>
+	<key>恢复修改前存档</key>
+	<string>恢復修改前存檔</string>
+	<key>恢复备份</key>
+	<string>恢復備份</string>
+	<key>恢复备份（%@）</key>
+	<string>恢復備份（%@）</string>
+	<key>恢复失败；原存档保留在 %@</key>
+	<string>恢復失敗；原存檔保留在 %@</string>
+	<key>恢复满 HP</key>
+	<string>恢復滿 HP</string>
+	<key>恢复点数</key>
+	<string>恢復點數</string>
+	<key>恢复解锁前存档</key>
+	<string>恢復解鎖前存檔</string>
+	<key>恢复默认</key>
+	<string>恢復默認</string>
+	<key>悔棋次数</key>
+	<string>悔棋次數</string>
+	<key>情敌值</key>
+	<string>情敵值</string>
+	<key>情敌精力清零</key>
+	<string>情敵精力清零</string>
+	<key>我想跳过（仅保存在本机）</key>
+	<string>我想跳過（僅保存在本機）</string>
+	<key>我方全员战斗强化</key>
+	<string>我方全員戰鬥強化</string>
+	<key>我方全员满 HP 锁定</key>
+	<string>我方全員滿 HP 鎖定</string>
+	<key>我方回满兵力与技数</key>
+	<string>我方回滿兵力與技數</string>
+	<key>我方提督满 HP</key>
+	<string>我方提督滿 HP</string>
+	<key>我方无伤满 HP</key>
+	<string>我方無傷滿 HP</string>
+	<key>我方无限行动</key>
+	<string>我方無限行動</string>
+	<key>我方星域满治安</key>
+	<string>我方星域滿治安</string>
+	<key>我方满 HP</key>
+	<string>我方滿 HP</string>
+	<key>我方满 HP 与 MP</key>
+	<string>我方滿 HP 與 MP</string>
+	<key>我方满 HP 与 SP</key>
+	<string>我方滿 HP 與 SP</string>
+	<key>我方满 HP 与行动力</key>
+	<string>我方滿 HP 與行動力</string>
+	<key>我方满兵力与技数</key>
+	<string>我方滿兵力與技數</string>
+	<key>我方生命回满</key>
+	<string>我方生命回滿</string>
+	<key>我的收藏</key>
+	<string>我的收藏</string>
+	<key>我的游戏</key>
+	<string>我的遊戲</string>
+	<key>战国兰斯</key>
+	<string>戰國蘭斯</string>
+	<key>战国兰斯 三匹が斬ったり突いたり燃やしたり</key>
+	<string>戰國蘭斯 三匹が斬ったり突いたり燃やしたり</string>
+	<key>战巫女</key>
+	<string>戰巫女</string>
+	<key>战斗中我方血量全满</key>
+	<string>戰鬥中我方血量全滿</string>
+	<key>战斗回合</key>
+	<string>戰鬥回合</string>
+	<key>战斗成员全员状态已回满</key>
+	<string>戰鬥成員全員狀態已回滿</string>
+	<key>战斗指令</key>
+	<string>戰鬥指令</string>
+	<key>战斗敌方全员 1 血秒杀</key>
+	<string>戰鬥敵方全員 1 血秒殺</string>
+	<key>战斗敌方全员1血秒杀</key>
+	<string>戰鬥敵方全員1血秒殺</string>
+	<key>战斗数值</key>
+	<string>戰鬥數值</string>
+	<key>战斗锁定我方全员满HP</key>
+	<string>戰鬥鎖定我方全員滿HP</string>
+	<key>战斗锁定我方全员满MP</key>
+	<string>戰鬥鎖定我方全員滿MP</string>
+	<key>战斗锁定我方全员满怒气VP</key>
+	<string>戰鬥鎖定我方全員滿怒氣VP</string>
+	<key>所持金</key>
+	<string>所持金</string>
+	<key>所持金增加 10 万</key>
+	<string>所持金增加 10 萬</string>
+	<key>所持金增加 100 万</key>
+	<string>所持金增加 100 萬</string>
+	<key>所持金已增加 10 万</key>
+	<string>所持金已增加 10 萬</string>
+	<key>所持金已增加 100 万</key>
+	<string>所持金已增加 100 萬</string>
+	<key>所持金已拉满 99999999</key>
+	<string>所持金已拉滿 99999999</string>
+	<key>所持金拉满 99999999</key>
+	<string>所持金拉滿 99999999</string>
+	<key>所选文件夹不是 System 3.x / System 4 游戏。请确认根目录包含游戏的 INI、AIN、*SA.ALD、ADISK.ALD 或 ADISK.DAT 和 ACG.DAT 文件。</key>
+	<string>所選文件夾不是 System 3.x / System 4 遊戲。請確認根目錄包含遊戲的 INI、AIN、*SA.ALD、ADISK.ALD 或 ADISK.DAT 和 ACG.DAT 文件。</string>
+	<key>手持芯片 %@ / %@</key>
+	<string>手持芯片 %@ / %@</string>
+	<key>手柄设置</key>
+	<string>手柄設置</string>
+	<key>执行</key>
+	<string>執行</string>
+	<key>扩充芯片并回满 HP</key>
+	<string>擴充芯片並回滿 HP</string>
+	<key>扩建店面单间上限至 10 间并扩充调教点上限</key>
+	<string>擴建店面單間上限至 10 間並擴充調教點上限</string>
+	<key>技巧</key>
+	<string>技巧</string>
+	<key>技巧等级全满</key>
+	<string>技巧等級全滿</string>
+	<key>技术</key>
+	<string>技術</string>
+	<key>技术 +10 万</key>
+	<string>技術 +10 萬</string>
+	<key>技能强化点</key>
+	<string>技能強化點</string>
+	<key>技能无限使用次数</key>
+	<string>技能無限使用次數</string>
+	<key>技能点</key>
+	<string>技能點</string>
+	<key>技能零冷却</key>
+	<string>技能零冷卻</string>
+	<key>护盾</key>
+	<string>護盾</string>
+	<key>招架上限</key>
+	<string>招架上限</string>
+	<key>捕获绳</key>
+	<string>捕獲繩</string>
+	<key>排序</key>
+	<string>排序</string>
+	<key>提示：常规槽位存档和全局存档已兼容 PC，但其中 %lld 个中途恢复快照文件（%@）包含仅 xsystem4 支持的界面状态，无法在 Windows PC 版读取。</key>
+	<string>提示：常規槽位存檔和全局存檔已兼容 PC，但其中 %lld 個中途恢復快照文件（%@）包含僅 xsystem4 支持的界面狀態，無法在 Windows PC 版讀取。</string>
+	<key>搜索在线游戏</key>
+	<string>搜索在線遊戲</string>
+	<key>搜索游戏</key>
+	<string>搜索遊戲</string>
+	<key>操作</key>
+	<string>操作</string>
+	<key>操作失败</key>
+	<string>操作失敗</string>
+	<key>操作失败：%@</key>
+	<string>操作失敗：%@</string>
+	<key>收藏</key>
+	<string>收藏</string>
+	<key>攻击</key>
+	<string>攻擊</string>
+	<key>攻击 +100</key>
+	<string>攻擊 +100</string>
+	<key>敌方 1 HP</key>
+	<string>敵方 1 HP</string>
+	<key>敌方 1 兵</key>
+	<string>敵方 1 兵</string>
+	<key>敌方 HP</key>
+	<string>敵方 HP</string>
+	<key>敌方 HP 设为 1</key>
+	<string>敵方 HP 設為 1</string>
+	<key>敌方0攻击0防御</key>
+	<string>敵方0攻擊0防禦</string>
+	<key>敌方1血秒杀</key>
+	<string>敵方1血秒殺</string>
+	<key>敌方一击必杀</key>
+	<string>敵方一擊必殺</string>
+	<key>敌方兵力设为 1</key>
+	<string>敵方兵力設為 1</string>
+	<key>敌方攻防清零</key>
+	<string>敵方攻防清零</string>
+	<key>敌方能力清零</key>
+	<string>敵方能力清零</string>
+	<key>数值与芯片</key>
+	<string>數值與芯片</string>
+	<key>整合包无原版备份，无法原地切换其他 MOD 系列，请先安装原版游戏后再安装。</key>
+	<string>整合包無原版備份，無法原地切換其他 MOD 系列，請先安裝原版遊戲後再安裝。</string>
+	<key>整合包无原版备份，请删除游戏本体后重装原版。</key>
+	<string>整合包無原版備份，請刪除遊戲本體後重裝原版。</string>
+	<key>文件</key>
+	<string>文件</string>
+	<key>文件“%@.bak”已存在，是否覆盖？</key>
+	<string>文件“%@.bak”已存在，是否覆蓋？</string>
+	<key>文件“%@”已存在。</key>
+	<string>文件“%@”已存在。</string>
+	<key>文件名</key>
+	<string>文件名</string>
+	<key>文件名无效。</key>
+	<string>文件名無效。</string>
+	<key>文件夹</key>
+	<string>文件夾</string>
+	<key>文件夹 / 多碟</key>
+	<string>文件夾 / 多碟</string>
+	<key>文件：</key>
+	<string>文件：</string>
+	<key>文件：%@</key>
+	<string>文件：%@</string>
+	<key>文字编码</key>
+	<string>文字編碼</string>
+	<key>斗神都市</key>
+	<string>鬥神都市</string>
+	<key>斗神都市 III</key>
+	<string>鬥神都市 III</string>
+	<key>斗神都市3</key>
+	<string>鬥神都市3</string>
+	<key>斗神都市II</key>
+	<string>鬥神都市II</string>
+	<key>斗神都市II 然后，从那以后…</key>
+	<string>鬥神都市II 然後，從那以後…</string>
+	<key>新建兰斯10目录</key>
+	<string>新建蘭斯10目錄</string>
+	<key>新建战国兰斯目录</key>
+	<string>新建戰國蘭斯目錄</string>
+	<key>新建目录</key>
+	<string>新建目錄</string>
+	<key>新版本已就绪，可通过 SideStore / AltStore 或下载 IPA 安装包完成更新。</key>
+	<string>新版本已就緒，可通過 SideStore / AltStore 或下載 IPA 安裝包完成更新。</string>
+	<key>无效下载地址</key>
+	<string>無效下載地址</string>
+	<key>无效文件路径：%@</key>
+	<string>無效文件路徑：%@</string>
+	<key>无法写入 MOD 文件记录</key>
+	<string>無法寫入 MOD 文件記錄</string>
+	<key>无法写入全局存档。</key>
+	<string>無法寫入全局存檔。</string>
+	<key>无法写入该文件夹（若是 LiveContainer 请开启 Fix File Picker 或直接个人自签；也可改用“导出/导入全部存档”）。</key>
+	<string>無法寫入該文件夾（若是 LiveContainer 請開啓 Fix File Picker 或直接個人自簽；也可改用“導出/導入全部存檔”）。</string>
+	<key>无法创建文件：%@</key>
+	<string>無法創建文件：%@</string>
+	<key>无法创建运行日志。</key>
+	<string>無法創建運行日誌。</string>
+	<key>无法打开游戏说明书</key>
+	<string>無法打開遊戲說明書</string>
+	<key>无法找到游戏引擎资源。</key>
+	<string>無法找到遊戲引擎資源。</string>
+	<key>无法替换存档目录。</key>
+	<string>無法替換存檔目錄。</string>
+	<key>无法获取无码补丁信息</key>
+	<string>無法獲取無碼補丁信息</string>
+	<key>无法获取无码补丁信息，请检查网络</key>
+	<string>無法獲取無碼補丁信息，請檢查網絡</string>
+	<key>无法获取游戏信息</key>
+	<string>無法獲取遊戲信息</string>
+	<key>无法获取游戏清单，请检查网络后重试</key>
+	<string>無法獲取遊戲清單，請檢查網絡後重試</string>
+	<key>无法解码压缩包文件名</key>
+	<string>無法解碼壓縮包文件名</string>
+	<key>无法访问同步文件夹，请在设置中重新选择。</key>
+	<string>無法訪問同步文件夾，請在設置中重新選擇。</string>
+	<key>无法读取全局存档。</key>
+	<string>無法讀取全局存檔。</string>
+	<key>无法读取全解锁存档。</key>
+	<string>無法讀取全解鎖存檔。</string>
+	<key>无法读取备份。</key>
+	<string>無法讀取備份。</string>
+	<key>无法读取存档：%@</key>
+	<string>無法讀取存檔：%@</string>
+	<key>无法读取文件</key>
+	<string>無法讀取文件</string>
+	<key>无法连接到更新服务器，请检查网络后重试。</key>
+	<string>無法連接到更新服務器，請檢查網絡後重試。</string>
+	<key>无码补丁</key>
+	<string>無碼補丁</string>
+	<key>无码补丁 · 已安装</key>
+	<string>無碼補丁 · 已安裝</string>
+	<key>无码补丁以独立资源包方式加载，不会修改游戏本体、MOD 或存档，可随时一键卸载还原。</key>
+	<string>無碼補丁以獨立資源包方式加載，不會修改遊戲本體、MOD 或存檔，可隨時一鍵卸載還原。</string>
+	<key>无码补丁安装成功</key>
+	<string>無碼補丁安裝成功</string>
+	<key>无码补丁清单字段不安全或无效</key>
+	<string>無碼補丁清單字段不安全或無效</string>
+	<key>无码补丁清单无效</key>
+	<string>無碼補丁清單無效</string>
+	<key>无码补丁清单过大</key>
+	<string>無碼補丁清單過大</string>
+	<key>无限 BP</key>
+	<string>無限 BP</string>
+	<key>无限 BP · 战斗 BP 满 5 格</key>
+	<string>無限 BP · 戰鬥 BP 滿 5 格</string>
+	<key>无限体力</key>
+	<string>無限體力</string>
+	<key>无限悔棋打火机</key>
+	<string>無限悔棋打火機</string>
+	<key>无限所持金 · 保底 9999999</key>
+	<string>無限所持金 · 保底 9999999</string>
+	<key>无限技术</key>
+	<string>無限技術</string>
+	<key>无限技能次数</key>
+	<string>無限技能次數</string>
+	<key>无限技能点</key>
+	<string>無限技能點</string>
+	<key>无限技能点 · SkillP 至少 99</key>
+	<string>無限技能點 · SkillP 至少 99</string>
+	<key>无限消耗品</key>
+	<string>無限消耗品</string>
+	<key>无限精力</key>
+	<string>無限精力</string>
+	<key>无限行动</key>
+	<string>無限行動</string>
+	<key>无限行动次数</key>
+	<string>無限行動次數</string>
+	<key>无限调教点 · TP不减</key>
+	<string>無限調教點 · TP不減</string>
+	<key>无限资源</key>
+	<string>無限資源</string>
+	<key>无限资金 · 保底99999999</key>
+	<string>無限資金 · 保底99999999</string>
+	<key>无限道具</key>
+	<string>無限道具</string>
+	<key>无限金钱</key>
+	<string>無限金錢</string>
+	<key>无限魔石板</key>
+	<string>無限魔石板</string>
+	<key>无需设置同步文件夹</key>
+	<string>無需設置同步文件夾</string>
+	<key>日志</key>
+	<string>日誌</string>
+	<key>日本語</key>
+	<string>日本語</string>
+	<key>时间：%@</key>
+	<string>時間：%@</string>
+	<key>星级</key>
+	<string>星級</string>
+	<key>春销营业配对倒计时锁定不减</key>
+	<string>春銷營業配對倒計時鎖定不減</string>
+	<key>春风物语</key>
+	<string>春風物語</string>
+	<key>显示</key>
+	<string>顯示</string>
+	<key>晴海</key>
+	<string>晴海</string>
+	<key>晴海蓝</key>
+	<string>晴海藍</string>
+	<key>智力</key>
+	<string>智力</string>
+	<key>暂无全局存档</key>
+	<string>暫無全局存檔</string>
+	<key>暂无可导出的存档。</key>
+	<string>暫無可導出的存檔。</string>
+	<key>暂无可用汉化补丁</key>
+	<string>暫無可用漢化補丁</string>
+	<key>暂无可用版本</key>
+	<string>暫無可用版本</string>
+	<key>暂无可编辑存档</key>
+	<string>暫無可編輯存檔</string>
+	<key>暂无存档</key>
+	<string>暫無存檔</string>
+	<key>暂无已安装的游戏</key>
+	<string>暫無已安裝的遊戲</string>
+	<key>暂无收藏的游戏</key>
+	<string>暫無收藏的遊戲</string>
+	<key>暂无日志</key>
+	<string>暫無日誌</string>
+	<key>暂无角色数据</key>
+	<string>暫無角色數據</string>
+	<key>暗鸦 DARCROWS</key>
+	<string>暗鴉 DARCROWS</string>
+	<key>暴击率 %</key>
+	<string>暴擊率 %</string>
+	<key>更换</key>
+	<string>更換</string>
+	<key>更换同步文件夹</key>
+	<string>更換同步文件夾</string>
+	<key>更新内容</key>
+	<string>更新內容</string>
+	<key>更新方式</key>
+	<string>更新方式</string>
+	<key>更新补丁</key>
+	<string>更新補丁</string>
+	<key>更新说明</key>
+	<string>更新說明</string>
+	<key>最大 HP</key>
+	<string>最大 HP</string>
+	<key>最大 MP</key>
+	<string>最大 MP</string>
+	<key>最大 SP</key>
+	<string>最大 SP</string>
+	<key>最大兵力</key>
+	<string>最大兵力</string>
+	<key>最大技数</key>
+	<string>最大技數</string>
+	<key>最大满足度</key>
+	<string>最大滿足度</string>
+	<key>最大破坏力</key>
+	<string>最大破壞力</string>
+	<key>最大精力</key>
+	<string>最大精力</string>
+	<key>最大芯片容量</key>
+	<string>最大芯片容量</string>
+	<key>最小破坏力</key>
+	<string>最小破壞力</string>
+	<key>最新</key>
+	<string>最新</string>
+	<key>最新 %@</key>
+	<string>最新 %@</string>
+	<key>最新版本</key>
+	<string>最新版本</string>
+	<key>最高信用度</key>
+	<string>最高信用度</string>
+	<key>最高幸运</key>
+	<string>最高幸運</string>
+	<key>最高得分</key>
+	<string>最高得分</string>
+	<key>月份</key>
+	<string>月份</string>
+	<key>未安装</key>
+	<string>未安裝</string>
+	<key>未安装 %@，建议组合安装</key>
+	<string>未安裝 %@，建議組合安裝</string>
+	<key>未安装 MOD</key>
+	<string>未安裝 MOD</string>
+	<key>未安装汉化补丁</key>
+	<string>未安裝漢化補丁</string>
+	<key>未完成的下载将从头开始。游戏和存档不会被删除。</key>
+	<string>未完成的下載將從頭開始。遊戲和存檔不會被刪除。</string>
+	<key>未找到有效的 MOD 文件</key>
+	<string>未找到有效的 MOD 文件</string>
+	<key>未找到有效的汉化补丁文件</key>
+	<string>未找到有效的漢化補丁文件</string>
+	<key>未知错误</key>
+	<string>未知錯誤</string>
+	<key>本地安装 MOD</key>
+	<string>本地安裝 MOD</string>
+	<key>本地安装汉化补丁</key>
+	<string>本地安裝漢化補丁</string>
+	<key>本机游戏目录</key>
+	<string>本機遊戲目錄</string>
+	<key>本次保存包含全卡牌或全角色批量修改字段（%@），将直接改写 %@。写入前会自动备份为 .mod.bak，确定继续保存吗？</key>
+	<string>本次保存包含全卡牌或全角色批量修改字段（%@），將直接改寫 %@。寫入前會自動備份為 .mod.bak，確定繼續保存嗎？</string>
+	<key>本次保存包含高危全局字段（%@），会批量修改全角色/继承卡或图鉴通关标志。写入前会自动备份，确定继续保存吗？</key>
+	<string>本次保存包含高危全局字段（%@），會批量修改全角色/繼承卡或圖鑒通關標誌。寫入前會自動備份，確定繼續保存嗎？</string>
+	<key>来源目录</key>
+	<string>來源目錄</string>
+	<key>查看全部</key>
+	<string>查看全部</string>
+	<key>查看发布页</key>
+	<string>查看發佈頁</string>
+	<key>查看进度</key>
+	<string>查看進度</string>
+	<key>校内赤线区</key>
+	<string>校內赤線區</string>
+	<key>梦幻泡影</key>
+	<string>夢幻泡影</string>
+	<key>梦鬼 Night Demon</key>
+	<string>夢鬼 Night Demon</string>
+	<key>检查中…</key>
+	<string>檢查中…</string>
+	<key>检查更新</key>
+	<string>檢查更新</string>
+	<key>森屿绿</key>
+	<string>森嶼綠</string>
+	<key>森绿</key>
+	<string>森綠</string>
+	<key>榨精人妻</key>
+	<string>榨精人妻</string>
+	<key>樱粉</key>
+	<string>櫻粉</string>
+	<key>樱花粉</key>
+	<string>櫻花粉</string>
+	<key>欢迎使用 AliceHub</key>
+	<string>歡迎使用 AliceHub</string>
+	<key>正在下载</key>
+	<string>正在下載</string>
+	<key>正在下载 %lld / %lld
+%@</key>
+	<string>正在下載 %lld / %lld
+%@</string>
+	<key>正在下载 %lld / %lld · %lld 并发
+%@</key>
+	<string>正在下載 %lld / %lld · %lld 併發
+%@</string>
+	<key>正在下载 IPA…</key>
+	<string>正在下載 IPA…</string>
+	<key>正在下载或导入中，请完成后再清理缓存。</key>
+	<string>正在下載或導入中，請完成後再清理緩存。</string>
+	<key>正在准备…</key>
+	<string>正在準備…</string>
+	<key>正在准备下载…</key>
+	<string>正在準備下載…</string>
+	<key>正在创建目录：%@</key>
+	<string>正在創建目錄：%@</string>
+	<key>正在加载…</key>
+	<string>正在加載…</string>
+	<key>正在同步…</key>
+	<string>正在同步…</string>
+	<key>正在同步本地存档…</key>
+	<string>正在同步本地存檔…</string>
+	<key>正在启动游戏</key>
+	<string>正在啓動遊戲</string>
+	<key>正在处理…</key>
+	<string>正在處理…</string>
+	<key>正在处理，请稍候…</key>
+	<string>正在處理，請稍候…</string>
+	<key>正在复制游戏文件夹…</key>
+	<string>正在複製遊戲文件夾…</string>
+	<key>正在导入游戏</key>
+	<string>正在導入遊戲</string>
+	<key>正在校验 / 下载 %lld / %lld
+%@</key>
+	<string>正在校驗 / 下載 %lld / %lld
+%@</string>
+	<key>正在获取无码补丁信息…</key>
+	<string>正在獲取無碼補丁信息…</string>
+	<key>正在获取游戏清单…</key>
+	<string>正在獲取遊戲清單…</string>
+	<key>正在解压并安装
+%@</key>
+	<string>正在解壓並安裝
+%@</string>
+	<key>正在解压：%lld MB</key>
+	<string>正在解壓：%lld MB</string>
+	<key>正在解压：%lld MB
+%@</key>
+	<string>正在解壓：%lld MB
+%@</string>
+	<key>此压缩包不是“导出全部存档”生成的备份（单款游戏存档请在对应游戏的“存档管理”中导入）。</key>
+	<string>此壓縮包不是“導出全部存檔”生成的備份（單款遊戲存檔請在對應遊戲的“存檔管理”中導入）。</string>
+	<key>此操作仅修改全局存档。</key>
+	<string>此操作僅修改全局存檔。</string>
+	<key>步美物语</key>
+	<string>步美物語</string>
+	<key>武将属性</key>
+	<string>武將屬性</string>
+	<key>武想少女</key>
+	<string>武想少女</string>
+	<key>死亡人口</key>
+	<string>死亡人口</string>
+	<key>残酷的爱恋</key>
+	<string>殘酷的愛戀</string>
+	<key>母女乱馆</key>
+	<string>母女亂館</string>
+	<key>母娘乱馆</key>
+	<string>母娘亂館</string>
+	<key>母烂漫</key>
+	<string>母爛漫</string>
+	<key>汉化</key>
+	<string>漢化</string>
+	<key>汉化补丁</key>
+	<string>漢化補丁</string>
+	<key>汉化补丁安装成功</key>
+	<string>漢化補丁安裝成功</string>
+	<key>江户乱世 ～Come on!水户姬大人～</key>
+	<string>江戶亂世 ～Come on!水戶姬大人～</string>
+	<key>污染度</key>
+	<string>污染度</string>
+	<key>沙漠的妮卡</key>
+	<string>沙漠的妮卡</string>
+	<key>没有修改</key>
+	<string>沒有修改</string>
+	<key>没有找到相关游戏</key>
+	<string>沒有找到相關遊戲</string>
+	<key>没有许可证</key>
+	<string>沒有許可證</string>
+	<key>治安拉满</key>
+	<string>治安拉滿</string>
+	<key>浅色</key>
+	<string>淺色</string>
+	<key>深色</key>
+	<string>深色</string>
+	<key>清理</key>
+	<string>清理</string>
+	<key>清理临时文件</key>
+	<string>清理臨時文件</string>
+	<key>清理全部缓存</key>
+	<string>清理全部緩存</string>
+	<key>清理完成</key>
+	<string>清理完成</string>
+	<key>清理缓存</key>
+	<string>清理緩存</string>
+	<key>清空受孕槽</key>
+	<string>清空受孕槽</string>
+	<key>清空存档</key>
+	<string>清空存檔</string>
+	<key>清空当前遇敌危险度至安全状态</key>
+	<string>清空當前遇敵危險度至安全狀態</string>
+	<key>清空敌方盾与复生</key>
+	<string>清空敵方盾與復生</string>
+	<key>清空敌方自动恢复次数</key>
+	<string>清空敵方自動恢復次數</string>
+	<key>清空遇敌计数</key>
+	<string>清空遇敵計數</string>
+	<key>清除 D2 污染</key>
+	<string>清除 D2 污染</string>
+	<key>清除情敌痕迹</key>
+	<string>清除情敵痕跡</string>
+	<key>清除搜索</key>
+	<string>清除搜索</string>
+	<key>清除污染度</key>
+	<string>清除污染度</string>
+	<key>游戏库</key>
+	<string>遊戲庫</string>
+	<key>游戏清单为空</key>
+	<string>遊戲清單為空</string>
+	<key>游戏清单包含不安全或重复的文件</key>
+	<string>遊戲清單包含不安全或重復的文件</string>
+	<key>游戏清单文件路径冲突</key>
+	<string>遊戲清單文件路徑衝突</string>
+	<key>游戏清单无效</key>
+	<string>遊戲清單無效</string>
+	<key>游戏管理</key>
+	<string>遊戲管理</string>
+	<key>游戏详情</key>
+	<string>遊戲詳情</string>
+	<key>游戏说明书</key>
+	<string>遊戲說明書</string>
+	<key>滚动条</key>
+	<string>滾動條</string>
+	<key>滚轮</key>
+	<string>滾輪</string>
+	<key>满和平点与爱情</key>
+	<string>滿和平點與愛情</string>
+	<key>满星级评价</key>
+	<string>滿星級評價</string>
+	<key>满爱情防卫值</key>
+	<string>滿愛情防衛值</string>
+	<key>满精神与恢复点</key>
+	<string>滿精神與恢復點</string>
+	<key>满能量与 Libido</key>
+	<string>滿能量與 Libido</string>
+	<key>满足度</key>
+	<string>滿足度</string>
+	<key>满足度设为 999</key>
+	<string>滿足度設為 999</string>
+	<key>满野性与心情</key>
+	<string>滿野性與心情</string>
+	<key>灵巧</key>
+	<string>靈巧</string>
+	<key>点击黑边</key>
+	<string>點擊黑邊</string>
+	<key>熟肉</key>
+	<string>熟肉</string>
+	<key>爱丽丝之馆2</key>
+	<string>愛麗絲之館2</string>
+	<key>爱丽丝之馆3</key>
+	<string>愛麗絲之館3</string>
+	<key>爱情与人气拉满</key>
+	<string>愛情與人氣拉滿</string>
+	<key>爱情与调教强化</key>
+	<string>愛情與調教強化</string>
+	<key>爱情度</key>
+	<string>愛情度</string>
+	<key>版本信息</key>
+	<string>版本信息</string>
+	<key>物攻加成 %</key>
+	<string>物攻加成 %</string>
+	<key>物理</key>
+	<string>物理</string>
+	<key>物防</key>
+	<string>物防</string>
+	<key>物防加成 %</key>
+	<string>物防加成 %</string>
+	<key>独立增量无码资源包，不修改游戏本体与存档。</key>
+	<string>獨立增量無碼資源包，不修改遊戲本體與存檔。</string>
+	<key>猫娘大冒险</key>
+	<string>貓娘大冒險</string>
+	<key>王道勇者</key>
+	<string>王道勇者</string>
+	<key>琥珀</key>
+	<string>琥珀</string>
+	<key>琥珀金</key>
+	<string>琥珀金</string>
+	<key>生肉</key>
+	<string>生肉</string>
+	<key>用 %@ 的备份替换当前存档吗？当前存档会先自动备份。</key>
+	<string>用 %@ 的備份替換當前存檔嗎？當前存檔會先自動備份。</string>
+	<key>目录名称</key>
+	<string>目錄名稱</string>
+	<key>目录名称不能包含非法字符或以点号开头</key>
+	<string>目錄名稱不能包含非法字符或以點號開頭</string>
+	<key>目录名称过长（最多 80 个字符）</key>
+	<string>目錄名稱過長（最多 80 個字符）</string>
+	<key>目标文件已存在且不属于 AliceHub 无码补丁，已取消覆盖</key>
+	<string>目標文件已存在且不屬於 AliceHub 無碼補丁，已取消覆蓋</string>
+	<key>直接在 AliceHub 中下载游戏与更新，之后可在设置中开启或关闭。</key>
+	<string>直接在 AliceHub 中下載遊戲與更新，之後可在設置中開啓或關閉。</string>
+	<key>眼镜梅与暑假</key>
+	<string>眼鏡梅與暑假</string>
+	<key>确定</key>
+	<string>確定</string>
+	<key>确定删除 %@？</key>
+	<string>確定刪除 %@？</string>
+	<key>确定卸载</key>
+	<string>確定卸載</string>
+	<key>确定卸载 MOD 并还原原版吗？存档会保留。</key>
+	<string>確定卸載 MOD 並還原原版嗎？存檔會保留。</string>
+	<key>确定卸载无码补丁吗？仅删除独立无码资源文件，不影响游戏本体、MOD 与存档。</key>
+	<string>確定卸載無碼補丁嗎？僅刪除獨立無碼資源文件，不影響遊戲本體、MOD 與存檔。</string>
+	<key>确定卸载汉化补丁并还原原版吗？存档会保留。</key>
+	<string>確定卸載漢化補丁並還原原版嗎？存檔會保留。</string>
+	<key>确认</key>
+	<string>確認</string>
+	<key>确认保存</key>
+	<string>確認保存</string>
+	<key>确认保存高危修改</key>
+	<string>確認保存高危修改</string>
+	<key>确认执行</key>
+	<string>確認執行</string>
+	<key>确认批量修改</key>
+	<string>確認批量修改</string>
+	<key>确认高危修改</key>
+	<string>確認高危修改</string>
+	<key>神武 -卡姆纳加拉-</key>
+	<string>神武 -卡姆納加拉-</string>
+	<key>禁止随机遇敌</key>
+	<string>禁止隨機遇敵</string>
+	<key>禁止随机遇敌 · 安全步数锁定满值</key>
+	<string>禁止隨機遇敵 · 安全步數鎖定滿值</string>
+	<key>移动力</key>
+	<string>移動力</string>
+	<key>立即同步全部存档</key>
+	<string>立即同步全部存檔</string>
+	<key>立即更新</key>
+	<string>立即更新</string>
+	<key>立即检查更新</key>
+	<string>立即檢查更新</string>
+	<key>立即触发下次移动遇敌</key>
+	<string>立即觸發下次移動遇敵</string>
+	<key>第 %lld / %lld 页</key>
+	<string>第 %lld / %lld 頁</string>
+	<key>第二部最少回合</key>
+	<string>第二部最少回合</string>
+	<key>第二部最高 CP</key>
+	<string>第二部最高 CP</string>
+	<key>第二部通关（0/1）</key>
+	<string>第二部通關（0/1）</string>
+	<key>等级</key>
+	<string>等級</string>
+	<key>等级上限</key>
+	<string>等級上限</string>
+	<key>等级上限额外+200</key>
+	<string>等級上限額外+200</string>
+	<key>简体中文</key>
+	<string>簡體中文</string>
+	<key>粉彩铃音</key>
+	<string>粉彩鈴音</string>
+	<key>粉彩铃音 3</key>
+	<string>粉彩鈴音 3</string>
+	<key>粉彩铃音 C++</key>
+	<string>粉彩鈴音 C++</string>
+	<key>粉彩铃音 Continue</key>
+	<string>粉彩鈴音 Continue</string>
+	<key>粉彩铃音3 封神追寻者</key>
+	<string>粉彩鈴音3 封神追尋者</string>
+	<key>精力</key>
+	<string>精力</string>
+	<key>精神力</key>
+	<string>精神力</string>
+	<key>系列：%@</key>
+	<string>系列：%@</string>
+	<key>索敌</key>
+	<string>索敵</string>
+	<key>累计经验</key>
+	<string>累計經驗</string>
+	<key>组合安装</key>
+	<string>組合安裝</string>
+	<key>经典靛蓝</key>
+	<string>經典靛藍</string>
+	<key>经验</key>
+	<string>經驗</string>
+	<key>经验 +500</key>
+	<string>經驗 +500</string>
+	<key>经验加成 %</key>
+	<string>經驗加成 %</string>
+	<key>经验玉</key>
+	<string>經驗玉</string>
+	<key>继承卡张数</key>
+	<string>繼承卡張數</string>
+	<key>继续下载</key>
+	<string>繼續下載</string>
+	<key>继续导入</key>
+	<string>繼續導入</string>
+	<key>缓存</key>
+	<string>緩存</string>
+	<key>耐久力</key>
+	<string>耐久力</string>
+	<key>耐久力设为 999</key>
+	<string>耐久力設為 999</string>
+	<key>职业GRX</key>
+	<string>職業GRX</string>
+	<key>职业学生G</key>
+	<string>職業學生G</string>
+	<key>职业学生Good</key>
+	<string>職業學生Good</string>
+	<key>背景</key>
+	<string>背景</string>
+	<key>能源与魔石板拉满</key>
+	<string>能源與魔石板拉滿</string>
+	<key>能量</key>
+	<string>能量</string>
+	<key>自动</key>
+	<string>自動</string>
+	<key>自动战斗勋章</key>
+	<string>自動戰鬥勳章</string>
+	<key>自定义</key>
+	<string>自定義</string>
+	<key>自定义数值</key>
+	<string>自定義數值</string>
+	<key>自定义调色板</key>
+	<string>自定義調色板</string>
+	<key>自由都市我军</key>
+	<string>自由都市我軍</string>
+	<key>自由都市魔军</key>
+	<string>自由都市魔軍</string>
+	<key>船团兵力</key>
+	<string>船團兵力</string>
+	<key>艾尔梅花</key>
+	<string>艾爾梅花</string>
+	<key>艾尔梅花 ～别离之夜～</key>
+	<string>艾爾梅花 ～別離之夜～</string>
+	<key>获取失败，请检查网络</key>
+	<string>獲取失敗，請檢查網絡</string>
+	<key>获得1个EXP道具</key>
+	<string>獲得1個EXP道具</string>
+	<key>获得游戏管理者卡牌</key>
+	<string>獲得遊戲管理者卡牌</string>
+	<key>菜单</key>
+	<string>菜單</string>
+	<key>萌兽岛</key>
+	<string>萌獸島</string>
+	<key>蕾切尔的樱贝</key>
+	<string>蕾切爾的櫻貝</string>
+	<key>虚拟手柄</key>
+	<string>虛擬手柄</string>
+	<key>蛙国爱丽丝</key>
+	<string>蛙國愛麗絲</string>
+	<key>行动上限</key>
+	<string>行動上限</string>
+	<key>行动次数</key>
+	<string>行動次數</string>
+	<key>行动次数设为 9</key>
+	<string>行動次數設為 9</string>
+	<key>行动点</key>
+	<string>行動點</string>
+	<key>行动速度</key>
+	<string>行動速度</string>
+	<key>补丁</key>
+	<string>補丁</string>
+	<key>补助金</key>
+	<string>補助金</string>
+	<key>补满 D2 能量</key>
+	<string>補滿 D2 能量</string>
+	<key>补满消耗品</key>
+	<string>補滿消耗品</string>
+	<key>补满行动次数</key>
+	<string>補滿行動次數</string>
+	<key>补满道具并回血</key>
+	<string>補滿道具並回血</string>
+	<key>补满道具耐久</key>
+	<string>補滿道具耐久</string>
+	<key>补满金块与经验玉</key>
+	<string>補滿金塊與經驗玉</string>
+	<key>装备星级</key>
+	<string>裝備星級</string>
+	<key>装备星级上限</key>
+	<string>裝備星級上限</string>
+	<key>装甲上限</key>
+	<string>裝甲上限</string>
+	<key>要重新开始当前游戏吗？未保存的进度将会丢失。</key>
+	<string>要重新開始當前遊戲嗎？未保存的進度將會丟失。</string>
+	<key>覆盖</key>
+	<string>覆蓋</string>
+	<key>覆盖备份？</key>
+	<string>覆蓋備份？</string>
+	<key>角色属性</key>
+	<string>角色屬性</string>
+	<key>解压失败：%@</key>
+	<string>解壓失敗：%@</string>
+	<key>解禁全部作弊码限制</key>
+	<string>解禁全部作弊碼限制</string>
+	<key>解锁 EX 道具</key>
+	<string>解鎖 EX 道具</string>
+	<key>解锁二周目与通关奖励</key>
+	<string>解鎖二周目與通關獎勵</string>
+	<key>解锁全 CG 与 BGM</key>
+	<string>解鎖全 CG 與 BGM</string>
+	<key>解锁全消耗品与全 31 种正式徽章各 99 个</key>
+	<string>解鎖全消耗品與全 31 種正式徽章各 99 個</string>
+	<key>解锁全部商品</key>
+	<string>解鎖全部商品</string>
+	<key>解锁全部战舰</key>
+	<string>解鎖全部戰艦</string>
+	<key>解锁全部特殊道具</key>
+	<string>解鎖全部特殊道具</string>
+	<key>解锁鉴赏</key>
+	<string>解鎖鑒賞</string>
+	<key>解除时段限制</key>
+	<string>解除時段限制</string>
+	<key>触屏操作说明</key>
+	<string>觸屏操作說明</string>
+	<key>让大小姐言听计从的游戏</key>
+	<string>讓大小姐言聽計從的遊戲</string>
+	<key>设置</key>
+	<string>設置</string>
+	<key>设置开启</key>
+	<string>設置開啓</string>
+	<key>评分</key>
+	<string>評分</string>
+	<key>评分（高到低）</key>
+	<string>評分（高到低）</string>
+	<key>识别当前武器与防具代码</key>
+	<string>識別當前武器與防具代碼</string>
+	<key>识别正中间角色技能编号</key>
+	<string>識別正中間角色技能編號</string>
+	<key>该引擎分类下暂无游戏</key>
+	<string>該引擎分類下暫無遊戲</string>
+	<key>语言</key>
+	<string>語言</string>
+	<key>请先进入战斗</key>
+	<string>請先進入戰鬥</string>
+	<key>请先进入游戏</key>
+	<string>請先進入遊戲</string>
+	<key>请确认合法拥有此游戏。下载消耗流量，请使用 Wi-Fi 并预留空间。</key>
+	<string>請確認合法擁有此遊戲。下載消耗流量，請使用 Wi-Fi 並預留空間。</string>
+	<key>请确认合法拥有此游戏。下载消耗流量，请使用 Wi-Fi 并预留空间；后台会暂停。</key>
+	<string>請確認合法擁有此遊戲。下載消耗流量，請使用 Wi-Fi 並預留空間；後台會暫停。</string>
+	<key>请输入作弊码</key>
+	<string>請輸入作弊碼</string>
+	<key>请输入目录名称</key>
+	<string>請輸入目錄名稱</string>
+	<key>调色盘</key>
+	<string>調色盤</string>
+	<key>贪心仙人掌</key>
+	<string>貪心仙人掌</string>
+	<key>资源</key>
+	<string>資源</string>
+	<key>资源 +10 万</key>
+	<string>資源 +10 萬</string>
+	<key>资源不低于999</key>
+	<string>資源不低於999</string>
+	<key>资源与回合</key>
+	<string>資源與回合</string>
+	<key>资源与技术拉满</key>
+	<string>資源與技術拉滿</string>
+	<key>资源与行动</key>
+	<string>資源與行動</string>
+	<key>资源修改</key>
+	<string>資源修改</string>
+	<key>资金 +1000</key>
+	<string>資金 +1000</string>
+	<key>资金 +10000</key>
+	<string>資金 +10000</string>
+	<key>资金增加 100 万</key>
+	<string>資金增加 100 萬</string>
+	<key>资金增加 1000 万</key>
+	<string>資金增加 1000 萬</string>
+	<key>资金已拉满并回满调教点</key>
+	<string>資金已拉滿並回滿調教點</string>
+	<key>资金拉满</key>
+	<string>資金拉滿</string>
+	<key>资金拉满 9.99 亿并回满调教点</key>
+	<string>資金拉滿 9.99 億並回滿調教點</string>
+	<key>赛斯我军</key>
+	<string>賽斯我軍</string>
+	<key>赛斯魔军</key>
+	<string>賽斯魔軍</string>
+	<key>赫尔曼我军</key>
+	<string>赫爾曼我軍</string>
+	<key>赫尔曼魔军</key>
+	<string>赫爾曼魔軍</string>
+	<key>超昂天使</key>
+	<string>超昂天使</string>
+	<key>超昂天使 R</key>
+	<string>超昂天使 R</string>
+	<key>超昂天使 艾斯卡蕾雅</key>
+	<string>超昂天使 艾斯卡蕾雅</string>
+	<key>超昂天使 艾斯卡蕾雅 Reboot</key>
+	<string>超昂天使 艾斯卡蕾雅 Reboot</string>
+	<key>超昂神骑</key>
+	<string>超昂神騎</string>
+	<key>超昂闪忍遥</key>
+	<string>超昂閃忍遙</string>
+	<key>超昂闪忍遥 疾风！？忍者大作战</key>
+	<string>超昂閃忍遙 疾風！？忍者大作戰</string>
+	<key>超昂闪忍遥 遥VS艾斯卡蕾雅</key>
+	<string>超昂閃忍遙 遙VS艾斯卡蕾雅</string>
+	<key>超级魔法少女玛娜娜 Vol.1</key>
+	<string>超級魔法少女瑪娜娜 Vol.1</string>
+	<key>超级魔法少女玛娜娜 Vol.2</key>
+	<string>超級魔法少女瑪娜娜 Vol.2</string>
+	<key>超级魔法少女玛娜娜 Vol.3</key>
+	<string>超級魔法少女瑪娜娜 Vol.3</string>
+	<key>超级魔法少女玛娜娜 Vol.4</key>
+	<string>超級魔法少女瑪娜娜 Vol.4</string>
+	<key>超级魔法少女玛娜娜 Vol.5</key>
+	<string>超級魔法少女瑪娜娜 Vol.5</string>
+	<key>跟随系统</key>
+	<string>跟隨系統</string>
+	<key>转换 PC 存档失败。</key>
+	<string>轉換 PC 存檔失敗。</string>
+	<key>转换 PC 存档失败：%@</key>
+	<string>轉換 PC 存檔失敗：%@</string>
+	<key>还没有游戏</key>
+	<string>還沒有遊戲</string>
+	<key>这是D.P.S.？</key>
+	<string>這是D.P.S.？</string>
+	<key>连击</key>
+	<string>連擊</string>
+	<key>连击率 %</key>
+	<string>連擊率 %</string>
+	<key>追加指定卡牌模板</key>
+	<string>追加指定卡牌模板</string>
+	<key>退出</key>
+	<string>退出</string>
+	<key>退出游戏</key>
+	<string>退出遊戲</string>
+	<key>选择同步文件夹</key>
+	<string>選擇同步文件夾</string>
+	<key>选择本地安装方式</key>
+	<string>選擇本地安裝方式</string>
+	<key>选择游戏目录</key>
+	<string>選擇遊戲目錄</string>
+	<key>选择颜色</key>
+	<string>選擇顏色</string>
+	<key>透色</key>
+	<string>透色</string>
+	<key>速度</key>
+	<string>速度</string>
+	<key>遇敌危险度已重置为安全状态</key>
+	<string>遇敵危險度已重置為安全狀態</string>
+	<key>遇敌率 100%</key>
+	<string>遇敵率 100%</string>
+	<key>遇敌率 200%</key>
+	<string>遇敵率 200%</string>
+	<key>遇敌率 25%</key>
+	<string>遇敵率 25%</string>
+	<key>遇敌率 50%</key>
+	<string>遇敵率 50%</string>
+	<key>道具数</key>
+	<string>道具數</string>
+	<key>道具满耐久</key>
+	<string>道具滿耐久</string>
+	<key>遗物图鉴全展示</key>
+	<string>遺物圖鑒全展示</string>
+	<key>邪夜将至 Remastered</key>
+	<string>邪夜將至 Remastered</string>
+	<key>部下满体力与精力</key>
+	<string>部下滿體力與精力</string>
+	<key>部下满忠诚度</key>
+	<string>部下滿忠誠度</string>
+	<key>部下满状态与忠诚</key>
+	<string>部下滿狀態與忠誠</string>
+	<key>部分缓存无法清理</key>
+	<string>部分緩存無法清理</string>
+	<key>部队与属性</key>
+	<string>部隊與屬性</string>
+	<key>部队攻击力</key>
+	<string>部隊攻擊力</string>
+	<key>部队等级</key>
+	<string>部隊等級</string>
+	<key>重命名</key>
+	<string>重命名</string>
+	<key>重新安装</key>
+	<string>重新安裝</string>
+	<key>重新安装 · %@</key>
+	<string>重新安裝 · %@</string>
+	<key>重新开始当前战斗</key>
+	<string>重新開始當前戰鬥</string>
+	<key>重新获取</key>
+	<string>重新獲取</string>
+	<key>重置任务技能状态</key>
+	<string>重置任務技能狀態</string>
+	<key>重置我方行动</key>
+	<string>重置我方行動</string>
+	<key>重置行动（1）</key>
+	<string>重置行動（1）</string>
+	<key>重装补丁</key>
+	<string>重裝補丁</string>
+	<key>重试</key>
+	<string>重試</string>
+	<key>野性度</key>
+	<string>野性度</string>
+	<key>金块</key>
+	<string>金塊</string>
+	<key>金块与经验玉满额</key>
+	<string>金塊與經驗玉滿額</string>
+	<key>金币与因果律</key>
+	<string>金幣與因果律</string>
+	<key>金币必掉</key>
+	<string>金幣必掉</string>
+	<key>金钱</key>
+	<string>金錢</string>
+	<key>金钱 +%lld 万</key>
+	<string>金錢 +%lld 萬</string>
+	<key>金钱设为 %lld</key>
+	<string>金錢設為 %lld</string>
+	<key>铃宫刑务娼馆</key>
+	<string>鈴宮刑務娼館</string>
+	<key>锁定999连击加成</key>
+	<string>鎖定999連擊加成</string>
+	<key>锁定回合为 1</key>
+	<string>鎖定回合為 1</string>
+	<key>锁定我方满生命</key>
+	<string>鎖定我方滿生命</string>
+	<key>锁定战斗回合为1</key>
+	<string>鎖定戰鬥回合為1</string>
+	<key>锁定无限AP</key>
+	<string>鎖定無限AP</string>
+	<key>锁定满 HP</key>
+	<string>鎖定滿 HP</string>
+	<key>锁定满 Libido</key>
+	<string>鎖定滿 Libido</string>
+	<key>锁定满忠诚与人气</key>
+	<string>鎖定滿忠誠與人氣</string>
+	<key>锁定高爱情度</key>
+	<string>鎖定高愛情度</string>
+	<key>错误</key>
+	<string>錯誤</string>
+	<key>错误报告</key>
+	<string>錯誤報告</string>
+	<key>长按 1 秒</key>
+	<string>長按 1 秒</string>
+	<key>防卫值</key>
+	<string>防衛值</string>
+	<key>防御</key>
+	<string>防禦</string>
+	<key>防御 +100</key>
+	<string>防禦 +100</string>
+	<key>阿特拉克=纳克亚</key>
+	<string>阿特拉克=納克亞</string>
+	<key>降级并完整重装</key>
+	<string>降級並完整重裝</string>
+	<key>难度</key>
+	<string>難度</string>
+	<key>难度+4</key>
+	<string>難度+4</string>
+	<key>零式</key>
+	<string>零式</string>
+	<key>需 %@</key>
+	<string>需 %@</string>
+	<key>需原版切换</key>
+	<string>需原版切換</string>
+	<key>青蛙王国</key>
+	<string>青蛙王國</string>
+	<key>靛蓝</key>
+	<string>靛藍</string>
+	<key>音频仍在关闭，请稍后重试。</key>
+	<string>音頻仍在關閉，請稍後重試。</string>
+	<key>顶部手柄</key>
+	<string>頂部手柄</string>
+	<key>食券</key>
+	<string>食券</string>
+	<key>饥饿的龙</key>
+	<string>飢餓的龍</string>
+	<key>首领攻击倍率</key>
+	<string>首領攻擊倍率</string>
+	<key>香苗等级</key>
+	<string>香苗等級</string>
+	<key>鬼女</key>
+	<string>鬼女</string>
+	<key>鬼畜王兰斯</key>
+	<string>鬼畜王蘭斯</string>
+	<key>魅力</key>
+	<string>魅力</string>
+	<key>魔剑满蓄力</key>
+	<string>魔劍滿蓄力</string>
+	<key>魔力</key>
+	<string>魔力</string>
+	<key>魔力知性</key>
+	<string>魔力知性</string>
+	<key>魔女的赎罪</key>
+	<string>魔女的贖罪</string>
+	<key>魔攻加成 %</key>
+	<string>魔攻加成 %</string>
+	<key>魔法</key>
+	<string>魔法</string>
+	<key>魔物图鉴（0/1）</key>
+	<string>魔物圖鑒（0/1）</string>
+	<key>魔王最少回合</key>
+	<string>魔王最少回合</string>
+	<key>魔石板</key>
+	<string>魔石板</string>
+	<key>魔石板 +50000</key>
+	<string>魔石板 +50000</string>
+	<key>魔石板拉满 (12)</key>
+	<string>魔石板拉滿 (12)</string>
+	<key>魔防</key>
+	<string>魔防</string>
+	<key>魔防加成 %</key>
+	<string>魔防加成 %</string>
+	<key>魔鬼恋曲 DiaboLiQuE</key>
+	<string>魔鬼戀曲 DiaboLiQuE</string>
+	<key>默认</key>
+	<string>默認</string>
+	<key>默认主页</key>
+	<string>默認主頁</string>
+	<key>默认启动入口</key>
+	<string>默認啓動入口</string>
+	<key>默认（目录顺序）</key>
+	<string>默認（目錄順序）</string>
+</dict>
+</plist>

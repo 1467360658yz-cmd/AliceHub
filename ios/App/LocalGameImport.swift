@@ -345,6 +345,27 @@ enum LocalGameImport {
         }
     }
 
+    private static func isStandaloneArchiveRoot(_ url: URL) -> Bool {
+        guard let launch = try? GameLibrary.launchInfo(url), launch.engine == .system4,
+              let local = try? names(url) else { return false }
+        return !system4Code(local).isEmpty
+    }
+
+    private static func topArchiveRoot(in stage: URL) throws -> URL {
+        var current = stage
+        while true {
+            if isArchiveGameRoot(current) || isStandaloneArchiveRoot(current) {
+                return current
+            }
+            let subdirs = gameDirectories(try entries(current))
+            if subdirs.count == 1 {
+                current = subdirs[0]
+            } else {
+                return current
+            }
+        }
+    }
+
     private static func mergeSiblingFloppyVolumes(primaryArchive: URL, into root: URL, work: URL) throws {
         let dir = primaryArchive.deletingLastPathComponent()
         let siblings = (try? entries(dir))?.filter {
@@ -388,7 +409,9 @@ enum LocalGameImport {
         }
         func find(_ stage: URL, depth: Int) throws -> (URL, URL)? {
             let dirs = try directories(stage, forGameDiscovery: true)
-            if let root = dirs.first(where: isArchiveGameRoot) ?? dirs.first(where: GameLibrary.isGame) {
+            let topRoot = try topArchiveRoot(in: stage)
+            let primaryRoot = (isArchiveGameRoot(topRoot) || isStandaloneArchiveRoot(topRoot)) ? topRoot : nil
+            if let root = primaryRoot ?? dirs.first(where: isArchiveGameRoot) ?? dirs.first(where: GameLibrary.isGame) {
                 let installSet = root.deletingLastPathComponent()
                 if leaf(root) == "installdata", leaf(installSet) == "installset" {
                     let outer = installSet.deletingLastPathComponent()
