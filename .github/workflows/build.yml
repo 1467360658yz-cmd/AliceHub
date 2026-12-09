@@ -447,7 +447,7 @@ jobs:
           set -euo pipefail
           bash macos/Tests/run.sh
           bash macos/Tests/run-queue.sh
-          xcrun swiftc macos/App/MacGameSessions.swift macos/App/MacGameBundle.swift macos/Tests/SessionChecks.swift -o build-macos-native.noindex/checks/SessionChecks
+          xcrun swiftc ios/App/HubLanguage.swift macos/App/MacLocalization.swift macos/App/MacGameSessions.swift macos/App/MacGameBundle.swift macos/Tests/SessionChecks.swift -o build-macos-native.noindex/checks/SessionChecks
           ./build-macos-native.noindex/checks/SessionChecks
           xcrun swiftc macos/App/MacFileExport.swift macos/Tests/ExportChecks.swift -o build-macos-native.noindex/checks/ExportChecks
           ./build-macos-native.noindex/checks/ExportChecks

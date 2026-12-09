@@ -1,3 +1,4 @@
+"MOD 已加入隊列" = "MOD queued";
 "macOS 使用滑鼠、鍵盤與實體手柄；手柄設定在下次啟動 System 4 遊戲時套用。其他引擎可使用遊戲內控制選單。" = "Use a mouse, keyboard, or controller. Controller settings apply on the next System 4 launch. Other engines use their in-game controls.";
 "下一個下載" = "Download next";
 "下載失敗" = "Failed";
@@ -8,6 +9,8 @@
 "依序下載與安裝。可離開頁面或縮小視窗；重新開啟應用後，按「繼續」恢復未完成任務。" = "Downloads install one at a time. You can browse or minimize the window. After reopening the app, resume unfinished tasks here.";
 "保留任務" = "Keep task";
 "全域生效；隱藏時暫停遊戲與聲音，再按一次恢復。" = "Works globally. Hiding pauses games and audio; press again to resume.";
+"加入下載隊列" = "Add to downloads";
+"加入下載隊列 · " = "Add to downloads · ";
 "匯入" = "Import";
 "匯入壓縮檔或光碟映像" = "Import archive or disc image";
 "匯入遊戲資料夾" = "Import game folder";
@@ -20,6 +23,7 @@
 "存檔同步未完成" = "Save sync incomplete";
 "完成" = "Done";
 "尚無下載任務" = "No downloads yet";
+"已加入隊列" = "Queued";
 "已暫停" = "Paused";
 "引擎意外結束，請查看執行記錄。" = "The engine stopped unexpectedly. Please check the logs.";
 "引擎結束代碼：" = "Engine exit code: ";

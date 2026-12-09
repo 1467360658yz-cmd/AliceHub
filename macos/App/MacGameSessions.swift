@@ -39,7 +39,7 @@ import Darwin
     }
     enum SessionError: LocalizedError {
         case alreadyRunning
-        var errorDescription: String? { "此遊戲或共用同一存檔的遊戲已在執行中。" }
+        var errorDescription: String? { macLocalized("此遊戲或共用同一存檔的遊戲已在執行中。") }
     }
     func start(id: String, name: String, savePath: String, syncSaveKey: String? = nil, process: Process, output: FileHandle?, visibilityDirectory: URL? = nil, onExit: @escaping (Process) -> Void) throws {
         let conflict = entries.contains { entry in
