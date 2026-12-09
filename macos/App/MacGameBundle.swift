@@ -5,7 +5,8 @@ import CryptoKit
 enum MacGameBundle {
     static func prepare(engine: URL, game: Game, title: String, root: URL, resources: URL) throws -> URL {
         let key = SHA256.hash(data: Data(game.url.resolvingSymlinksInPath().path.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
-        let name = title.replacingOccurrences(of: "/", with: "／").replacingOccurrences(of: ":", with: "：")
+        // Untrusted display titles must never become filesystem components.
+        let name = "Game"
         let bundle = root.appendingPathComponent("Runtime.noindex/\(key)/\(name).app")
         let contents = bundle.appendingPathComponent("Contents")
         let executable = contents.appendingPathComponent("MacOS/\(name)")
@@ -16,7 +17,7 @@ enum MacGameBundle {
         if files.fileExists(atPath: executable.path) { try files.removeItem(at: executable) }
         try files.copyItem(at: engine, to: executable)
         let info: [String: Any] = ["CFBundleName": title, "CFBundleDisplayName": title,
-            "CFBundleIdentifier": "io.github.tomorrowx6.alicehub.game." + key,
+            "CFBundleIdentifier": "io.github.alicehub.game." + key,
             "CFBundleExecutable": name, "CFBundlePackageType": "APPL", "CFBundleIconFile": "Game.icns",
             "LSUIElement": true, "NSHighResolutionCapable": true, "LSMinimumSystemVersion": "13.0"]
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: contents.appendingPathComponent("Info.plist"), options: .atomic)

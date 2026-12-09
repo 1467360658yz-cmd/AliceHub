@@ -253,7 +253,7 @@ struct GameDetailView: View {
                     }
                     Button { library.launch(active) } label: {
                         Label("开始游戏", systemImage: "play.fill")
-                    }.buttonStyle(HubPrimaryButton()).disabled((queue.containsTarget(active.url) || library.macRunningGamePaths.contains(active.url.standardizedFileURL.path))).padding(.top, 8)
+                    }.buttonStyle(HubPrimaryButton()).disabled((queue.containsTarget(active.url) || library.macRunningGamePaths.contains(MacPaths.identity(active.url)))).padding(.top, 8)
                     bootEntryPicker(for: active, entries: state?.bootEntries ?? [])
                     textEncodingPicker(for: active)
                 }.frame(maxWidth: .infinity).modifier(HubCard())
@@ -320,13 +320,13 @@ struct GameDetailView: View {
                         Divider()
                     }
                     Button {
-                        guard let resolved = bootMatchedState else { return }
+                        guard library.macRunningGamePaths.isEmpty, let resolved = bootMatchedState else { return }
                         destination = .saves(saveDirectoryName: resolved.saveDirectoryName)
                     } label: {
                         HubActionLabel(title: "存档管理", symbol: "externaldrive")
                     }
                     .buttonStyle(.plain)
-                    .disabled(bootMatchedState == nil)
+                    .disabled(bootMatchedState == nil || !library.macRunningGamePaths.isEmpty)
                     .opacity(bootMatchedState == nil ? 0.5 : 1)
                     Divider()
                     if let descriptor = state?.modDescriptor {
@@ -345,13 +345,13 @@ struct GameDetailView: View {
                     if state?.supportsSaveEditor == true {
                         Divider()
                         Button {
-                            guard let resolved = bootMatchedState else { return }
+                            guard library.macRunningGamePaths.isEmpty, let resolved = bootMatchedState else { return }
                             destination = .editor(savesDirectory: resolved.savesDirectory)
                         } label: {
                             HubActionLabel(title: "修改存档", symbol: "slider.horizontal.3")
                         }
                         .buttonStyle(.plain)
-                        .disabled(bootMatchedState == nil)
+                        .disabled(bootMatchedState == nil || !library.macRunningGamePaths.isEmpty)
                         .opacity(bootMatchedState == nil ? 0.5 : 1)
                     }
                     if let manual {
@@ -382,13 +382,13 @@ struct GameDetailView: View {
                     }
                     .buttonStyle(.plain)
 
-                    Button(role: .destructive) { if !(queue.containsTarget(active.url) || library.macRunningGamePaths.contains(active.url.standardizedFileURL.path)) { deleting = true } } label: {
-                        Label("删除游戏", systemImage: "trash").opacity((queue.containsTarget(active.url) || library.macRunningGamePaths.contains(active.url.standardizedFileURL.path)) ? 0.35 : 1)
+                    Button(role: .destructive) { if !(queue.containsTarget(active.url) || library.macRunningGamePaths.contains(MacPaths.identity(active.url))) { deleting = true } } label: {
+                        Label("删除游戏", systemImage: "trash").opacity((queue.containsTarget(active.url) || library.macRunningGamePaths.contains(MacPaths.identity(active.url))) ? 0.35 : 1)
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity, minHeight: 48)
                             .background(HubTheme.surface)
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    }.disabled((queue.containsTarget(active.url) || library.macRunningGamePaths.contains(active.url.standardizedFileURL.path)))
+                    }.disabled((queue.containsTarget(active.url) || library.macRunningGamePaths.contains(MacPaths.identity(active.url))))
                 }
             }.padding(20).frame(maxWidth: 700).frame(maxWidth: .infinity)
         }

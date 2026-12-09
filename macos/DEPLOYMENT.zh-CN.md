@@ -1,19 +1,15 @@
 # macOS 实验版：安装、构建与发布
 
-本移植面向 Apple Silicon（arm64）和 macOS 13+，尚在上游 PR #247 审查中。Intel 不受支持。贡献者预发布包位于：
+本移植面向 Apple Silicon（arm64）和 macOS 13+，Intel 暂不支持。应用不包含游戏本体。
 
-https://github.com/GhotsFDS/AliceHub/releases/tag/macos-experimental-0.6.4-r1
+## 安装预构建应用
 
-此页面属于贡献者 fork，不是 TomorrowX6 的官方版本。应用不包含游戏本体；包内包含启动器所需的上游图标、字体、许可和配套资源。
-
-## 直接安装完整应用（无需编译）
-
-**普通用户下载 [AliceHub-macOS-arm64.zip](https://github.com/GhotsFDS/AliceHub/releases/download/macos-experimental-0.6.4-r1/AliceHub-macOS-arm64.zip) 即可。它包含已构建好的 `AliceHub.app` 和三个游戏引擎，不需要安装 Xcode、Python 或另行下载引擎。** 游戏本体需自行准备。
+若维护者提供与你的系统匹配的 macOS 发布包，下载该发布页的 `AliceHub-macOS-arm64.zip`。它包含 `.app` 和三个引擎，无需自行编译；没有适用发布包时，按本文从源码构建。
 
 ### 首次安装
 
 1. 确认电脑是 Apple Silicon Mac，系统为 macOS 13 或更新版本。Intel Mac 不适用。
-2. 下载上面的 `AliceHub-macOS-arm64.zip`。不要选择 `AliceHub-macOS-source.zip` 或 GitHub 自动生成的 `Source code`；这些是供开发者使用的源码。
+2. 从维护者的发布页下载 `AliceHub-macOS-arm64.zip`。不要选择 `AliceHub-macOS-source.zip` 或 GitHub 自动生成的 `Source code`；这些是供开发者使用的源码。
 3. 打开 Finder 的“下载”文件夹，双击 ZIP 解压，得到 `AliceHub.app`。Finder 可能隐藏 `.app` 后缀而只显示 `AliceHub`，这是同一个应用。
 4. 将解压出的 `AliceHub.app` 拖到 Finder 侧边栏的“应用程序”（Applications，即 `/Applications`）。如系统要求确认写入权限，按系统提示处理。
 5. 从“应用程序”打开 AliceHub；不要继续运行“下载”文件夹里的副本。
@@ -54,21 +50,9 @@ https://github.com/GhotsFDS/AliceHub/releases/tag/macos-experimental-0.6.4-r1
 - 离开详情页、缩小或关闭主窗口后，只要应用仍在运行，队列可继续工作。完全退出后不会继续下载，重新启动需手动继续未完成任务。
 - 游戏运行、导入或其他传输占用时，暂不启动下一个下载／安装任务；同一目标上的重复或冲突操作会受限。MOD 页面不再重复放置整套队列 UI。
 
-**下载队列：** 游戏与补丁的实际完成记录，显示百分比及已下载／总大小。
-
-![下载队列实际记录](docs/screenshots/download-queue.jpg)
-
 ### 多游戏同时运行
 
 可以依次启动不同游戏，各自使用独立引擎进程。主窗口底部横向显示“游戏图标＋名称＋×”；点击名称显示对应游戏，点击“×”结束该游戏，不影响其他游戏。结束前请先在游戏内存档，“×”不会自动保存进度。为避免存档冲突，同一游戏或共用同一存档路径的实例不能重复启动。
-
-**多游戏运行栏：** Rance03 与 Rance10 同时运行，各自具有独立的显示与结束入口。
-
-![两个游戏同时运行](docs/screenshots/multiple-games.jpg)
-
-**多游戏窗口：** Rance10 与 Rance03 同时打开，AliceHub 保留各自的游戏控制入口。
-
-![多游戏窗口同时打开](docs/screenshots/multiple-game-windows.png)
 
 ### 自定义隐藏与恢复快捷键
 
@@ -77,8 +61,6 @@ https://github.com/GhotsFDS/AliceHub/releases/tag/macos-experimental-0.6.4-r1
 快捷键全局生效：隐藏 AliceHub 与其启动的游戏窗口，并暂停这些游戏进程及声音；AliceHub 隐藏期间也不显示在 Dock。再次按同一快捷键恢复窗口与游戏执行。**这是隐藏／暂停与恢复，不是退出游戏，也不是自动存档。** AliceHub 本身仍运行，下载队列遵循上面的调度规则；其他应用及其声音不受控制。
 
 隐藏／恢复仍为实验功能。旧游戏进程未载入新版控制时，需要先存档后重新启动游戏；遇到确认超时会显示错误，不能保证所有引擎、全屏或睡眠唤醒场景均恢复成功。
-
-![隐藏快捷键设置](docs/screenshots/settings-shortcut.jpg)
 
 ## 更新、数据与回滚
 
@@ -106,9 +88,9 @@ bash macos/install.sh /path/to/AliceHub.app
 需要 Apple Silicon Mac、完整 Xcode/macOS SDK、已选中的 Xcode 命令行工具、Python 3（含 venv/pip）及网络。先在 Xcode 中完成其首次启动配置。可用 `xcode-select -p` 和 `xcodebuild -version` 检查环境。
 
 ```bash
-git clone https://github.com/GhotsFDS/AliceHub.git
+git clone https://github.com/TomorrowX6/AliceHub.git
 cd AliceHub
-git switch contrib/macos-native
+git switch macos
 # 重现预发布时应改为 checkout BUILD-INFO.txt 中的准确提交。
 bash macos/build.sh --rebuild-engines
 ```
@@ -121,6 +103,7 @@ bash macos/build.sh --rebuild-engines
 
 ```bash
 python3 macos/Scripts/port-pages.py
+# 先安装 XcodeGen 2.49.0，或设置 XCODEGEN=/path/to/xcodegen
 python3 macos/Scripts/generate-project.py
 bash macos/build.sh
 ```
@@ -163,3 +146,5 @@ bash macos/package-release.sh
 4. 发布后核对附件名称、下载链接和源码 tag，再将链接补充到 PR。
 
 原生应用无需部署网页服务器。这里的“部署”指 GitHub 预发布分发与用户安装；自动更新、Developer ID 签名及 Apple 公证尚未配置。正式发布应由维护者安排证书、公证流程及跨版本验证，本实验流程不会请求或保存签名凭据。
+
+项目使用 `macos/project.yml` 生成 Xcode 工程。应用标识固定为 `io.github.alicehub.macos`，游戏进程使用 `io.github.alicehub.game.*`；旧版本数据仍从原 Application Support/AliceHub 目录读取。退出前会等待游戏结束与存档上传，上传失败会保留应用以便处理。

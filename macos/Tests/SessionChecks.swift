@@ -12,10 +12,11 @@ struct Game { let url: URL; let artworkKey: String? = nil }
         func process(_ path: String = "/bin/sleep") -> Process { let p = Process(); p.executableURL = URL(fileURLWithPath: path); p.arguments = ["10"]; return p }
         let a = process(), b = process()
         try sessions.start(id: "a", name: "遊戲甲", savePath: "saves/a", process: a, output: nil) { _ in ended.append("a") }
-        try sessions.start(id: "b", name: "遊戲乙", savePath: "saves/b", process: b, output: nil) { _ in ended.append("b") }
+        try sessions.start(id: "b", name: "遊戲乙", savePath: "saves/b", syncKey: "shared-cloud-name", process: b, output: nil) { _ in ended.append("b") }
         precondition(sessions.entries.count == 2 && a.isRunning && b.isRunning)
         do { try sessions.start(id: "a", name: "duplicate", savePath: "saves/c", process: process(), output: nil) { _ in }; preconditionFailure("duplicate accepted") } catch MacGameSessions.SessionError.alreadyRunning {}
         do { try sessions.start(id: "c", name: "shared save", savePath: "saves/b", process: process(), output: nil) { _ in }; preconditionFailure("shared saves accepted") } catch MacGameSessions.SessionError.alreadyRunning {}
+        do { try sessions.start(id: "remote-conflict", name: "remote", savePath: "different/local", syncKey: "shared-cloud-name", process: process(), output: nil) { _ in }; preconditionFailure("remote save collision accepted") } catch MacGameSessions.SessionError.alreadyRunning {}
         sessions.stop("a")
         for _ in 0..<100 where ended.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
         precondition(ended == ["a"] && sessions.entries.map(\.id) == ["b"] && b.isRunning)
@@ -30,17 +31,19 @@ struct Game { let url: URL; let artworkKey: String? = nil }
         ticker.arguments = ["-e", "open(F, '>>', $ARGV[0]) or die; select(F); $|=1; while(1){print F 'x'; select(undef,undef,undef,0.02)}", heartbeat.path]
         try sessions.start(id: "ticker", name: "ticker", savePath: "ticker", process: ticker, output: nil) { _ in }
         try await Task.sleep(nanoseconds: 200_000_000)
-        precondition(sessions.pauseAll())
-        try await Task.sleep(nanoseconds: 100_000_000)
-        let frozen = try Data(contentsOf: heartbeat).count
-        precondition(frozen > 0)
-        try await Task.sleep(nanoseconds: 200_000_000)
-        let stillFrozen = try Data(contentsOf: heartbeat).count
-        precondition(stillFrozen == frozen)
-        sessions.resumeAll()
-        try await Task.sleep(nanoseconds: 200_000_000)
-        let resumed = try Data(contentsOf: heartbeat).count
-        precondition(resumed > frozen)
+        for _ in 0..<3 {
+            precondition(sessions.pauseAll())
+            try await Task.sleep(nanoseconds: 100_000_000)
+            let frozen = try Data(contentsOf: heartbeat).count
+            precondition(frozen > 0)
+            try await Task.sleep(nanoseconds: 150_000_000)
+            let stillFrozen = try Data(contentsOf: heartbeat).count
+            precondition(stillFrozen == frozen, "every hide must suspend execution")
+            precondition(sessions.resumeAll())
+            try await Task.sleep(nanoseconds: 150_000_000)
+            let resumed = try Data(contentsOf: heartbeat).count
+            precondition(resumed > frozen)
+        }
         precondition(sessions.pauseAll())
         sessions.stopAll()
         for _ in 0..<100 where !sessions.entries.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }

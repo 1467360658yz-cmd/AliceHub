@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+shopt -s nullglob
 root=$(cd "$(dirname "$0")/../.." && pwd)
 built="$root/build-macos/AliceHub-engine-assets/Contents"
 if [[ ! -x "$built/MacOS/xsystem4" || ! -x "$built/MacOS/xsystem35" || ! -x "$built/MacOS/system3" ]]; then
@@ -8,6 +9,7 @@ if [[ ! -x "$built/MacOS/xsystem4" || ! -x "$built/MacOS/xsystem35" || ! -x "$bu
 fi
 mkdir -p "$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
 for engine in system3 xsystem35 xsystem4; do
+  rm -f "$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH/$engine"
   cp "$built/MacOS/$engine" "$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH/$engine"
 done
 ditto "$built/Resources" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"

@@ -42,7 +42,7 @@ struct GamepadEditor: View {
                     }
                 }
                 Group {
-                    Section { Text("macOS 使用滑鼠、鍵盤與實體手柄；手柄設定在下次啟動 System 4 遊戲時套用。其他引擎可使用遊戲內控制選單。") }
+                    Section { Text(macLocalized("macOS 使用滑鼠、鍵盤與實體手柄；手柄設定在下次啟動 System 4 遊戲時套用。其他引擎可使用遊戲內控制選單。")) }
                     if allowsPhysicalMapping { physicalSettings }
                     Section {
                         Button(padText("Reset to Default"), role: .destructive) { resetting = true }

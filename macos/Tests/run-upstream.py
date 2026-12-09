@@ -4,6 +4,8 @@ from pathlib import Path
 import sys
 root=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(root/'ios/Tests'))
+(root/"build-macos-native/checks").mkdir(parents=True, exist_ok=True)
+
 for name in sys.argv[1:] or ['test_online_games.py','test_mods.py']:
  p=root/'ios/Tests'/name
  if name == 'test_mods.py':

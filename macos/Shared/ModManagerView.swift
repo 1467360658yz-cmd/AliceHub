@@ -47,9 +47,9 @@ struct ModManagerView: View {
                     }
                     Button { localMode = true } label: {
                         HubActionLabel(title: model.descriptor.isCnPatch ? "本地安装汉化补丁" : "本地安装 MOD", symbol: "archivebox")
-                    }.buttonStyle(.plain).disabled(queued || library.macRunningGamePaths.contains(model.directory.standardizedFileURL.path))
+                    }.buttonStyle(.plain).disabled(queued || library.macRunningGamePaths.contains(MacPaths.identity(model.directory)))
                     Button(localized(model.descriptor.isCnPatch ? "卸载汉化补丁" : "卸载 MOD"), role: .destructive) { confirmRestore = true }
-                        .disabled(!model.canRestore || queued || library.macRunningGamePaths.contains(model.directory.standardizedFileURL.path))
+                        .disabled(!model.canRestore || queued || library.macRunningGamePaths.contains(MacPaths.identity(model.directory)))
                     if model.switchBlockedByNoBackup {
                         Text("当前整合包无原版备份，无法原地切换其他 MOD 系列，请先安装原版游戏后再安装。")
                             .font(.footnote)

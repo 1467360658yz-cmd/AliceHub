@@ -52,10 +52,52 @@ import Foundation
         let legacy = syncRoot.appendingPathComponent("xsystem35/saves/Legacy/slot.asd")
         try fm.createDirectory(at: legacy.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("legacy-save".utf8).write(to: legacy)
-        let legacySync = SaveSync(game: "Legacy", documents: syncRoot, folder: cloud)
+        let legacySync = SaveSync(game: "Legacy", documents: syncRoot, folder: cloud, directoryURL: legacy.deletingLastPathComponent())
         _ = try legacySync.sync()
         let uploadedLegacy = try Data(contentsOf: cloud.appendingPathComponent("Legacy/slot.asd"))
         precondition(uploadedLegacy == Data("legacy-save".utf8))
+        // A same-name modern directory must never redirect an explicit legacy sync.
+        let modern = syncRoot.appendingPathComponent("Saves/Legacy/slot.asd")
+        try fm.createDirectory(at: modern.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("modern-untouched".utf8).write(to: modern)
+        _ = try legacySync.sync()
+        let modernData = try Data(contentsOf: modern)
+        precondition(modernData == Data("modern-untouched".utf8))
+        // First launch restores remote saves into the exact, not-yet-created directory.
+        let fresh = syncRoot.appendingPathComponent("xsystem4/saves/Fresh")
+        let remoteFresh = cloud.appendingPathComponent("Fresh/slot.asd")
+        try fm.createDirectory(at: remoteFresh.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("cloud-save".utf8).write(to: remoteFresh)
+        let firstSync = SaveSync(game: "Fresh", documents: syncRoot, folder: cloud, directoryURL: fresh)
+        _ = try firstSync.sync()
+        let restored = try Data(contentsOf: fresh.appendingPathComponent("slot.asd"))
+        precondition(restored == Data("cloud-save".utf8))
+        precondition(!fm.fileExists(atPath: syncRoot.appendingPathComponent("Saves/Fresh").path))
+        let manager = SaveManager(game: "Legacy", directoryURL: legacy.deletingLastPathComponent(), documents: syncRoot, support: root.appendingPathComponent("backup-support")) { _, _ in }
+        try manager.backup()
+        let backups = try fm.contentsOfDirectory(atPath: manager.backupDirectory.path)
+        precondition(!backups.isEmpty)
+        let cacheRoot = root.appendingPathComponent("private")
+        let privateCache = cacheRoot.appendingPathComponent("Caches")
+        let privateGames = cacheRoot.appendingPathComponent("Games")
+        let otherCache = root.appendingPathComponent("other-cache")
+        for dir in [privateCache, privateGames, otherCache] { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+        try Data("keep".utf8).write(to: otherCache.appendingPathComponent("marker"))
+        try Data("clear".utf8).write(to: privateCache.appendingPathComponent("marker"))
+        try HubCacheFiles(caches: privateCache, games: privateGames, allowedRoot: cacheRoot).clear(includeDownloads: false)
+        precondition(!fm.fileExists(atPath: privateCache.appendingPathComponent("marker").path))
+        do {
+            try HubCacheFiles(caches: otherCache, games: privateGames, allowedRoot: cacheRoot).clear(includeDownloads: true)
+            preconditionFailure("outside cache accepted")
+        } catch {}
+        precondition(fm.fileExists(atPath: otherCache.appendingPathComponent("marker").path))
+        try fm.removeItem(at: privateCache)
+        try fm.createSymbolicLink(at: privateCache, withDestinationURL: otherCache)
+        do {
+            try HubCacheFiles(caches: privateCache, games: privateGames, allowedRoot: cacheRoot).clear(includeDownloads: true)
+            preconditionFailure("symlink cache accepted")
+        } catch {}
+        precondition(fm.fileExists(atPath: otherCache.appendingPathComponent("marker").path))
         print("PASS: native and legacy save sync locations")
         print("PASS: folder import, Chinese/space paths, engine detection, launch plan, duplicate preservation, ZIP import")
     }

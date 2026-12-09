@@ -45,7 +45,10 @@ enum HubLanguage: String, CaseIterable, Identifiable {
         let language = resolved()
         let url = bundle.resourceURL?.appendingPathComponent(language.rawValue + ".lproj", isDirectory: true)
         let localizedBundle = url.flatMap(Bundle.init(url:))
-        let rawFormat = localizedBundle?.localizedString(forKey: key, value: key, table: table) ?? key
+        let fallbackURL = bundle.resourceURL?.appendingPathComponent("zh-Hans.lproj", isDirectory: true)
+        let fallbackBundle = language == .traditionalChinese ? fallbackURL.flatMap(Bundle.init(url:)) : nil
+        let fallback = fallbackBundle?.localizedString(forKey: key, value: key, table: table) ?? key
+        let rawFormat = localizedBundle?.localizedString(forKey: key, value: fallback, table: table) ?? fallback
         let format = language == .traditionalChinese ? (rawFormat.applyingTransform(StringTransform("Simplified-Traditional"), reverse: false) ?? rawFormat) : rawFormat
         return arguments.isEmpty ? format : String(format: format, locale: language.locale, arguments: arguments)
     }

@@ -1,3 +1,4 @@
+from checked_replace import replace_required as required
 """macOS app-owned downloads and platform control styling."""
 def adapt_queue(name, s, block):
  if name=='OnlineGameCatalog':
@@ -33,7 +34,7 @@ def adapt_queue(name, s, block):
   s=s.replace('.interactiveDismissDisabled(installer.isRunning)', '').replace('Button("完成") { dismiss() }.disabled(installer.isRunning)', 'Button("完成") { dismiss() }')
   s=s.replace('.listStyle(.inset).modifier(HubListStyle())\n            .disabled(installer.isRunning)', '.listStyle(.inset).modifier(HubListStyle())')
   s=s.replace('installer.isRunning', 'queued')
-  s=s.replace('Button("卸载无码补丁", role: .destructive) { confirmUninstall = true }\n                            .disabled(queued)', 'Button("卸载无码补丁", role: .destructive) { confirmUninstall = true }\n                            .disabled(queued || library.macRunningGamePaths.contains(game.url.standardizedFileURL.path))')
+  s=s.replace('Button("卸载无码补丁", role: .destructive) { confirmUninstall = true }\n                            .disabled(queued)', 'Button("卸载无码补丁", role: .destructive) { confirmUninstall = true }\n                            .disabled(queued || library.macRunningGamePaths.contains(MacPaths.identity(game.url)))')
   s=s.replace('if let notice {', 'Section { DownloadQueueStatus(key: DownloadQueue.patchKey(game.url)) }.listRowBackground(HubTheme.surface)\n                if let notice {',1)
  if name=='ModManagerModel':
   s=s.replace('installer.installOnlinePlan(steps, to: directory, descriptor: descriptor)', 'DownloadQueue.shared.addMod(steps, to: directory, descriptor: descriptor)')
@@ -42,8 +43,8 @@ def adapt_queue(name, s, block):
   s=s.replace('.disabled(model.updateDisabled)', '.disabled(model.updateDisabled || queue.contains(DownloadQueue.modKey(model.directory)))')
   s=s.replace('Label(model.updateTitle(in: localized.language)', 'Label(queue.contains(DownloadQueue.modKey(model.directory)) ? macText("MOD 已加入隊列", "MOD queued") : model.updateTitle(in: localized.language)')
   s=s.replace('}.buttonStyle(.plain)\n                    Button(localized(model.descriptor', '}.buttonStyle(.plain).disabled(queued)\n                    Button(localized(model.descriptor')
-  s=s.replace('.disabled(!model.canRestore)', '.disabled(!model.canRestore || queued || library.macRunningGamePaths.contains(model.directory.standardizedFileURL.path))')
-  s=s.replace('.disabled(queued)', '.disabled(queued || library.macRunningGamePaths.contains(model.directory.standardizedFileURL.path))')
+  s=s.replace('.disabled(!model.canRestore)', '.disabled(!model.canRestore || queued || library.macRunningGamePaths.contains(MacPaths.identity(model.directory)))')
+  s=s.replace('.disabled(queued)', '.disabled(queued || library.macRunningGamePaths.contains(MacPaths.identity(model.directory)))')
   s=s.replace('Button("完成") { dismiss() }.disabled(model.busy || queued)', 'Button("完成") { dismiss() }.disabled(model.busy)')
   s=s.replace('.onChange(of: model.busy)', '.onChange(of: queue.records.map { $0.state }) { _ in model.refreshInstalled(); library.refresh() }\n        .onChange(of: model.busy)',1)
  if name=='ModReleaseDetail':
@@ -55,9 +56,9 @@ def adapt_queue(name, s, block):
   s=s.replace('Button(role: .destructive) { deleting = true }', 'Button(role: .destructive) { if !queue.containsTarget(active.url) { deleting = true } }')
   s=s.replace('                    }\n                }\n            }.padding(20)', '                    }.disabled(queue.containsTarget(active.url))\n                }\n            }.padding(20)')
   s=s.replace('Label("删除游戏", systemImage: "trash")', 'Label("删除游戏", systemImage: "trash").opacity(queue.containsTarget(active.url) ? 0.35 : 1)')
-  s=s.replace('queue.containsTarget(active.url)', '(queue.containsTarget(active.url) || library.macRunningGamePaths.contains(active.url.standardizedFileURL.path))')
-  s=s.replace('action("存档管理", "externaldrive", .saves)', 'action("存档管理", "externaldrive", .saves).disabled(library.macRunningGamePaths.contains(active.url.standardizedFileURL.path))')
-  s=s.replace('action("修改存档", "slider.horizontal.3", .editor)', 'action("修改存档", "slider.horizontal.3", .editor).disabled(library.macRunningGamePaths.contains(active.url.standardizedFileURL.path))')
+  s=s.replace('queue.containsTarget(active.url)', '(queue.containsTarget(active.url) || library.macRunningGamePaths.contains(MacPaths.identity(active.url)))')
+  s=required(s, '.disabled(bootMatchedState == nil)', '.disabled(bootMatchedState == nil || !library.macRunningGamePaths.isEmpty)', count=2)
+  s=required(s, 'guard let resolved = bootMatchedState else { return }', 'guard library.macRunningGamePaths.isEmpty, let resolved = bootMatchedState else { return }', count=2)
  if name=='LauncherView':
   s=s.replace('private struct LauncherGameStatusBadge: View {', 'private struct LauncherGameStatusBadge: View {\n    @ObservedObject private var queue = DownloadQueue.shared')
   s=s.replace('let installing = catalogID != nil && download.running && download.activeID == catalogID', 'let queued = catalogID.flatMap { id in queue.records.last { $0.key == "game:" + id && [.waiting, .running, .stopping, .paused].contains($0.state) } }\n        let installing = queued != nil')

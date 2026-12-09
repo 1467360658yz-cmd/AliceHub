@@ -3,6 +3,7 @@
 from pathlib import Path
 import re
 import runpy
+from checked_replace import replace_required as required
 adapt_queue = runpy.run_path(str(Path(__file__).with_name("queue-pages.py")))["adapt_queue"]
 root=Path(__file__).resolve().parents[2]; dst=root/'macos/Shared';dst.mkdir(exist_ok=True)
 names='LauncherView GameDetailView HubSettingsView HubTheme GameArtwork GameExecutableIcon LibraryEntries OnlineGameCatalog OnlineGameDetailView OnlineGameInstaller BackgroundActivity ModCatalog ModInstaller ModManagerModel ModManagerView ModOverlay ModReleaseDetail ModArchiveExtractor UncensoredPatch UncensoredPatchView SaveManager SaveManagerView SaveSync SaveZip GlobalSaveEditor GlobalSaveEditorView SaveEditorView ModifierBridge GamepadEditor GameDisplayScaleView HubToolsView TouchControlsGuideView UpdateCheck'.split()
@@ -13,6 +14,10 @@ def block(s,start,replacement):
   elif s[i]=='}':depth-=1
   i+=1
  return s[:a]+replacement+s[i:]
+adapt_review = runpy.run_path(str(Path(__file__).with_name("review-pages.py")))["adapt_review"]
+direct_shared = ['GameLibrary', 'LocalGameImport', 'LocalImportCleanup', 'GameDisplayScale', 'GamepadProfile', 'HubLanguage', 'HubLocalizedText', 'HubToolFiles', 'ArchiveExtractor', 'Iso9660Extractor', 'BackgroundActivity', 'GameExecutableIcon', 'LibraryEntries', 'OnlineGameInstaller', 'ModArchiveExtractor', 'ModOverlay', 'SaveZip', 'GlobalSaveEditor', 'UpdateCheck']
+names = [name for name in names if name not in direct_shared]
+outputs = {}
 for name in names:
  s=(root/'ios/App'/f'{name}.swift').read_text()
  s=re.sub(r'\.navigationTitle\("([^"\n]*)"\)', lambda m: '.navigationTitle(hubText("' + m.group(1) + '"))', s)
@@ -35,7 +40,7 @@ for name in names:
   s=block(s,'struct FolderPicker:', '''struct FolderPicker: View {
     var contentTypes: [UTType] = [.folder]
     let selected: (URL) -> Void
-    var body: some View { MacFilePanel(folder: contentTypes.contains(.folder)) { urls in if let url = urls.first { selected(url) } } }
+    var body: some View { MacFilePanel(folder: contentTypes.contains(.folder), contentTypes: contentTypes) { urls in if let url = urls.first { selected(url) } } }
 }''')
  if name=='HubTheme':
   s=s.replace('struct HubAppearanceModifier: ViewModifier {', 'struct HubAppearanceModifier: ViewModifier {\n    @AppStorage(HubLanguage.storageKey) private var selectedLanguage = HubLanguage.system.rawValue')
@@ -54,8 +59,25 @@ for name in names:
  if name in ['SaveManager', 'SaveSync']:
   s=s.replace('FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]', 'MacPaths.root.appendingPathComponent("Support")').replace('files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]', 'MacPaths.root.appendingPathComponent("Support")')
  if name=='SaveSync':
-  s=s.replace('    private let game: String', '    private var localParts: [String] { MacPaths.saveComponents(name: game, root: documents) }\n    private let game: String')
-  s=s.replace('local = documents.appendingPathComponent("Saves").appendingPathComponent(game)', 'local = documents.appendingPathComponent(MacPaths.saveComponents(name: game, root: documents).joined(separator: "/"))').replace('["Saves", game]', 'localParts')
+  s=required(s, '    private let game: String', '    private let localParts: [String]\n    private let game: String')
+  s=required(s, 'init(game: String, documents: URL, folder: URL,', 'init(game: String, documents: URL, folder: URL, directoryURL: URL? = nil,')
+  s=required(s, 'self.documents = documents', 'self.documents = directoryURL?.deletingLastPathComponent() ?? documents\n        self.localParts = directoryURL.map { [$0.lastPathComponent] } ?? ["Saves", game]')
+  s=required(s, 'local = documents.appendingPathComponent("Saves").appendingPathComponent(game)', 'local = directoryURL ?? documents.appendingPathComponent("Saves").appendingPathComponent(game)')
+  # Replace only path use sites; the initializer's fallback must remain literal.
+  s=required(s, 'checkedURL(["Saves", game]', 'checkedURL(localParts', count=3)
+  s=required(s, 'let localPath = ["Saves", game] + parts', 'let localPath = localParts + parts', count=2)
+  s=required(s, 'private static func make(game: String, folder: URL, documents: URL?, support: URL?)', 'private static func make(game: String, folder: URL, documents: URL?, support: URL?, directoryURL: URL? = nil)')
+  s=required(s, 'let manager = SaveManager(game: game, documents: root, support: support) { _, _ in }\n        return SaveSync(game: game, documents: root, folder: folder, state: state(game: game, support: support)) { try manager.backup() }', 'let local = directoryURL ?? root.appendingPathComponent("Saves").appendingPathComponent(game)\n        let manager = SaveManager(game: game, directoryURL: local, documents: root, support: support) { _, _ in }\n        return SaveSync(game: game, documents: root, folder: folder, directoryURL: local, state: state(game: game, support: support, directoryURL: local)) { try manager.backup() }')
+  s=required(s, 'static func sync(game: String, mode:', 'static func sync(game: String, directoryURL: URL? = nil, mode:')
+  s=required(s, 'make(game: game, folder: folder, documents: documents, support: support).sync(mode: mode', 'make(game: game, folder: folder, documents: documents, support: support, directoryURL: directoryURL).sync(mode: mode')
+  s=required(s, 'make(game: manager.game, folder: folder, documents: documents, support: support)', 'make(game: manager.game, folder: folder, documents: documents, support: support, directoryURL: manager.directory)', count=3)
+  s=required(s, 'private static func state(game: String, support: URL?) -> URL {', 'private static func state(game: String, support: URL?, directoryURL: URL? = nil) -> URL {\n        let local = directoryURL ?? MacPaths.root.appendingPathComponent("Saves").appendingPathComponent(game)\n        let identity = SHA256.hash(data: Data(local.resolvingSymlinksInPath().path.utf8)).map { String(format: "%02x", $0) }.joined()')
+  s=required(s, 'save_sync/\\(id)/\\(game).json', 'save_sync/\\(id)/\\(identity).json')
+  s=required(s, 'static func conflictedPaths(game: String, support:', 'static func conflictedPaths(game: String, directoryURL: URL? = nil, support:')
+  s=required(s, 'let stateURL = state(game: game, support: support)', 'let stateURL = state(game: game, support: support, directoryURL: directoryURL)')
+  s=required(s, 'static func clearConflictsAfterLocalReplace(game: String, paths:', 'static func clearConflictsAfterLocalReplace(game: String, directoryURL: URL? = nil, paths:')
+  s=required(s, 'static func resolveConflict(game: String, path:', 'static func resolveConflict(game: String, directoryURL: URL? = nil, path:')
+  s=required(s, 'make(game: game, folder: folder, documents: documents, support: support)\n                .', 'make(game: game, folder: folder, documents: documents, support: support, directoryURL: directoryURL)\n                .', count=2)
  if name=='GamepadEditor':
   s=block(s, 'Section(header: Text(padText("Virtual Gamepad")))', 'Section { Text("macOS 使用滑鼠、鍵盤與實體手柄；手柄設定在下次啟動 System 4 遊戲時套用。其他引擎可使用遊戲內控制選單。") }')
  if name=='HubSettingsView':
@@ -64,8 +86,8 @@ for name in names:
   import re
   s=re.sub(r'Text\("在“文件”.*?\)\n', 'Text("選擇 Finder 中的同步資料夾。啟動前雙向同步，遊戲結束後上傳；發生衝突時保留兩份，覆蓋前會備份。亦可使用 ZIP 匯入與匯出。")\n', s)
  if name=='SaveManager':
-  s=s.replace('init(game: String, documents:', 'init(game: String, directoryURL: URL? = nil, documents:').replace('directory = (documents ??', 'directory = directoryURL ?? (documents ??')
-  s=s.replace('(documents ?? MacPaths.root).appendingPathComponent("Saves").appendingPathComponent(game)', '(documents ?? MacPaths.root).appendingPathComponent(MacPaths.saveComponents(name: game, root: documents ?? MacPaths.root).joined(separator: "/"))')
+  s=required(s, 'init(game: String, documents:', 'init(game: String, directoryURL: URL? = nil, documents:')
+  s=required(s, 'directory = (documents ??', 'directory = directoryURL ?? (documents ??')
  if name=='GameArtwork':
   s=s.replace('raw.preparingForDisplay() ?? raw', 'raw').replace('decoded.cgImage.map', 'decoded.cgImage(forProposedRect: nil, context: nil, hints: nil).map').replace('UIImage(cgImage: cgImage)', 'NSImage(cgImage: cgImage, size: .zero)')
   s=s.replace('UIImage','NSImage').replace('Image(uiImage:', 'Image(nsImage:').replace('NSImage(cgImage: $0)','NSImage(cgImage: $0, size: .zero)')
@@ -84,6 +106,8 @@ for name in names:
     var body: some View { MacFilePanel(folder: folder) { selected($0.first) } }
 }''')
  if name=='SaveManagerView':
+  for method, hits in [('resolveConflict', 2), ('clearConflictsAfterLocalReplace', 2), ('conflictedPaths', 1)]:
+   s=required(s, 'SaveSyncFolder.' + method + '(game: saveDirectoryName', 'SaveSyncFolder.' + method + '(game: saveDirectoryName, directoryURL: manager.directory', count=hits)
   s=s.replace('return SaveManager(\n            game: saveDirectoryName,','return SaveManager(\n            game: saveDirectoryName, directoryURL: MacPaths.saves(game: game, name: saveDirectoryName), documents: MacPaths.root,')
   s=block(s,'private struct SaveDocumentPicker:', '''private struct SaveDocumentPicker: View {
     let request: SavePickerRequest
@@ -97,6 +121,7 @@ for name in names:
     }
 }''')
  if name=='HubToolsView':
+  s=required(s, 'HubCacheFiles(caches: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0], games: games)', 'HubCacheFiles(caches: MacPaths.root.appendingPathComponent("Caches"), games: games, allowedRoot: MacPaths.root)')
   s=s.replace('iOS \\(UIDevice.current.systemVersion)','macOS \\(ProcessInfo.processInfo.operatingSystemVersionString)')
   s=block(s,'private struct ReportShareSheet:', '''private struct ReportShareSheet: View {
     let text: String
@@ -109,6 +134,9 @@ for name in names:
  if name == "HubSettingsView":
   s=s.replace('Section("操作") {', 'MacPrivacyShortcutSettings()\n                Section("操作") {')
  s=adapt_queue(name, s, block)
+ s=adapt_review(name, s, block)
  s="\n".join(line.rstrip() for line in s.split("\n"))
- (dst/f'{name}.swift').write_text('// Adapted from ios/App/'+name+'.swift by macos/Scripts/port-pages.py\n'+s)
+ outputs[dst/f'{name}.swift'] = ('// Adapted from ios/App/'+name+'.swift by macos/Scripts/port-pages.py\n'+s)
+for path, content in outputs.items():
+ path.write_text(content)
 print('Ported',len(names),'upstream Swift files')

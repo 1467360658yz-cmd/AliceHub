@@ -39,68 +39,7 @@
 
 ## macOS 实验版（Apple Silicon）
 
-macOS 原生移植正在 [PR #247](https://github.com/TomorrowX6/AliceHub/pull/247) 中审查，**尚非上游正式支持平台**。需要 Apple Silicon（arm64）与 macOS 13 或更新版本；不支持 Intel。
-
-- **完整应用下载**：[AliceHub-macOS-arm64.zip](https://github.com/GhotsFDS/AliceHub/releases/download/macos-experimental-0.6.4-r1/AliceHub-macOS-arm64.zip)，内含已构建好的 `.app` 和三个引擎，**无需 Xcode、Python 或自行编译**，不包含游戏本体。源码 ZIP 和 GitHub 的 `Source code` 供开发者使用。
-- **首次安装**：在 Finder 的“下载”中双击 ZIP → 将解压得到的 `AliceHub.app` 拖进侧边栏“应用程序”（`/Applications`）→ 从“应用程序”打开 → 导入自己的游戏。Finder 隐藏后缀时可能只显示 `AliceHub`。这是 ZIP 包，不是 DMG。
-- **覆盖更新**：先保存并退出所有游戏、完全退出 AliceHub → 解压新版 ZIP → 拖入“应用程序”并选择“替换” → 重新打开。不要“保留两者”或同时运行下载目录里的副本。需要回滚时先保留旧版 ZIP。
-- **发布来源**：[贡献者预发布页面](https://github.com/GhotsFDS/AliceHub/releases/tag/macos-experimental-0.6.4-r1)提供完整应用、源码、建置资讯与 SHA-256 校验文件；属于贡献者 fork，并非作者官方 Release。
-- **数据**：游戏、存档、下载缓存及日志默认保存在 `~/Library/Application Support/AliceHub`，替换 `.app` 不会替换该目录。升级前建议备份存档。
-- **功能**：原生 SwiftUI/AppKit 界面、下载队列及进度、多游戏管理、MOD/补丁/存档页面和中文支持。隐藏/暂停/恢复仍为实验性。
-- **签名状态**：本预览包仅 ad-hoc 签名，未经 Apple Developer ID 签名和公证，不保证能像正式公证应用一样直接打开。若因未公证被阻止，确认来源后可在“系统设置 → 隐私与安全性 → 仍要打开”中单独允许 AliceHub；[详细步骤](macos/DEPLOYMENT.zh-CN.md#首次打开受系统限制)。不需要关闭系统安全保护。
-
-完整的构建、打包、安装、更新、发布与回滚流程见 [macOS 部署说明](macos/DEPLOYMENT.zh-CN.md)，技术说明见 [macos/README.md](macos/README.md)。
-
-### macOS 实机界面
-
-**游戏库：** 搜索、引擎筛选、安装状态与主窗口下载队列入口。
-
-![macOS 原生游戏库](macos/docs/screenshots/library.jpg)
-
-**游戏详情：** 启动入口、文字编码及下载、存档管理入口。
-
-![macOS 原生游戏详情](macos/docs/screenshots/game-details.jpg)
-
-
-**隐藏快捷键设置：** 点击组合键即可自定义，支持恢复默认。
-
-![隐藏快捷键设置](macos/docs/screenshots/settings-shortcut.jpg)
-
-### 下载队列与补丁安装
-
-游戏、MOD、汉化补丁和无码补丁共用主窗口的下载队列。补丁页点击“加入下载队列”后即可返回游戏库；MOD 页选择在线版本或安装最新版本，会把安装计划交给同一队列，不需要停留在弹窗等待。
-
-- 可以添加多个任务，当前逐项下载与安装；设置中的“并发下载数”控制单项下载的连接数，不代表同时安装多个游戏。
-- 主窗口底部统一查看任务、百分比和已下载／总大小，例如 `13% · 0.29 GB / 2.13 GB`；总大小未知时不显示虚假的百分比。
-- **暂停下载**：保留任务和缓存，之后点“继续下载”；其他等待任务可以继续。
-- **取消任务**：经确认后退出待下载队列，不会自动恢复；缓存保留，可从历史记录“重新加入”。暂停与取消均不会删除已安装游戏或存档。
-- 等待任务可选“下一个下载”；失败任务可重试，完成／取消记录可清除。
-- 离开详情页、缩小或关闭主窗口后，只要应用仍在运行，队列可继续工作。完全退出后不会继续下载，重新启动需手动继续未完成任务。
-- 游戏运行、导入或其他传输占用时，暂不启动下一个下载／安装任务；同一目标上的重复或冲突操作会受限。MOD 页面不再重复放置整套队列 UI。
-
-**下载队列：** 游戏与补丁的实际完成记录，显示百分比及已下载／总大小。
-
-![下载队列实际记录](macos/docs/screenshots/download-queue.jpg)
-
-### 多游戏同时运行
-
-可以依次启动不同游戏，各自使用独立引擎进程。主窗口底部横向显示“游戏图标＋名称＋×”；点击名称显示对应游戏，点击“×”结束该游戏，不影响其他游戏。结束前请先在游戏内存档，“×”不会自动保存进度。为避免存档冲突，同一游戏或共用同一存档路径的实例不能重复启动。
-
-**多游戏运行栏：** Rance03 与 Rance10 同时运行，各自具有独立的显示与结束入口。
-
-![两个游戏同时运行](macos/docs/screenshots/multiple-games.jpg)
-
-**多游戏窗口：** Rance10 与 Rance03 同时打开，AliceHub 保留各自的游戏控制入口。
-
-![多游戏窗口同时打开](macos/docs/screenshots/multiple-game-windows.png)
-
-### 自定义隐藏与恢复快捷键
-
-打开右上角“设置”，找到“隐藏与暂停快捷键”，点击组合键按钮后按下新组合键即可保存。至少包含 Command、Control 或 Option 之一；Esc 取消录制，“恢复默认”恢复 `Control + Option + Command + H`。组合键被占用时会提示，原快捷键保持不变。
-
-快捷键全局生效：隐藏 AliceHub 与其启动的游戏窗口，并暂停这些游戏进程及声音；AliceHub 隐藏期间也不显示在 Dock。再次按同一快捷键恢复窗口与游戏执行。**这是隐藏／暂停与恢复，不是退出游戏，也不是自动存档。** AliceHub 本身仍运行，下载队列遵循上面的调度规则；其他应用及其声音不受控制。
-
-隐藏／恢复仍为实验功能。旧游戏进程未载入新版控制时，需要先存档后重新启动游戏；遇到确认超时会显示错误，不能保证所有引擎、全屏或睡眠唤醒场景均恢复成功。
+提供 macOS 13+ 原生启动器及三引擎支持，面向 Apple Silicon；Intel 暂不支持。安装、构建、下载队列、多游戏管理与实验性隐藏快捷键见 [macOS 说明](macos/README.md) 和[部署与操作指南](macos/DEPLOYMENT.zh-CN.md)。
 
 ## 核心特性
 

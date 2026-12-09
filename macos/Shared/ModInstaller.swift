@@ -9,13 +9,13 @@ final class ModInstaller: ObservableObject {
     private static let minSegmentSizeBytes: Int64 = 4 * 1024 * 1024
     private static let segmentMetaPersistBytes: Int64 = 2 * 1024 * 1024
 
-    @Published private(set) var isRunning = false
-    @Published private(set) var progressText = ""
-    @Published private(set) var completedBytes: Int64 = 0
-    @Published private(set) var totalBytes: Int64 = 0
-    @Published private(set) var fraction: Double?
-    @Published private(set) var succeeded = false
-    @Published private(set) var failure: String?
+    @MainActor @Published private(set) var isRunning = false
+    @MainActor @Published private(set) var progressText = ""
+    @MainActor @Published private(set) var completedBytes: Int64 = 0
+    @MainActor @Published private(set) var totalBytes: Int64 = 0
+    @MainActor @Published private(set) var fraction: Double?
+    @MainActor @Published private(set) var succeeded = false
+    @MainActor @Published private(set) var failure: String?
     private let queue = DispatchQueue(label: "io.github.alicehub.mod-install", qos: .userInitiated)
     private let lock = NSLock()
     private var running = false
@@ -51,12 +51,12 @@ final class ModInstaller: ObservableObject {
         DispatchQueue.main.async { self.progressText = text; self.fraction = fraction.map { min(1, max(0, $0)) } }
     }
     @discardableResult
-    private func start(_ work: @escaping () throws -> Void) -> Bool {
+    @MainActor private func start(_ work: @escaping () throws -> Void) -> Bool {
         lock.lock()
         guard !running else { lock.unlock(); return false }
         running = true; cancelled = false; lock.unlock()
-        let publishStart = { self.isRunning = true; self.succeeded = false; self.failure = nil; self.progressText = hubText("正在加载…"); self.fraction = nil }
-        if Thread.isMainThread { publishStart() } else { DispatchQueue.main.async(execute: publishStart) }
+        let publishStart: @MainActor () -> Void = { self.isRunning = true; self.succeeded = false; self.failure = nil; self.progressText = hubText("正在加载…"); self.fraction = nil }
+        publishStart()
         let activity = BackgroundActivity(title: hubText("MOD 安装")) { [weak self] in self?.cancel() }
         lock.lock(); self.activity = activity; lock.unlock()
         queue.async {
@@ -79,7 +79,7 @@ final class ModInstaller: ObservableObject {
     }
 
     @discardableResult
-    func installOnlinePlan(_ steps: [ModReleaseEntry], to game: URL, descriptor: ModGameDescriptor) -> Bool {
+    @MainActor func installOnlinePlan(_ steps: [ModReleaseEntry], to game: URL, descriptor: ModGameDescriptor) -> Bool {
         guard !steps.isEmpty else { return false }
         return start {
             for (index, release) in steps.enumerated() {
@@ -121,7 +121,7 @@ final class ModInstaller: ObservableObject {
     }
 
     @discardableResult
-    func installLocalArchive(_ source: URL, to game: URL, descriptor: ModGameDescriptor, cleanReplace: Bool = false) -> Bool {
+    @MainActor func installLocalArchive(_ source: URL, to game: URL, descriptor: ModGameDescriptor, cleanReplace: Bool = false) -> Bool {
         start {
             let access = source.startAccessingSecurityScopedResource()
             defer { if access { source.stopAccessingSecurityScopedResource() } }
@@ -133,7 +133,7 @@ final class ModInstaller: ObservableObject {
     }
 
     @discardableResult
-    func installLocalDirectory(_ source: URL, to game: URL, descriptor: ModGameDescriptor, cleanReplace: Bool = false) -> Bool {
+    @MainActor func installLocalDirectory(_ source: URL, to game: URL, descriptor: ModGameDescriptor, cleanReplace: Bool = false) -> Bool {
         start {
             let access = source.startAccessingSecurityScopedResource()
             defer { if access { source.stopAccessingSecurityScopedResource() } }
@@ -165,7 +165,7 @@ final class ModInstaller: ObservableObject {
     }
 
     @discardableResult
-    func restoreVanilla(_ game: URL, descriptor: ModGameDescriptor) -> Bool {
+    @MainActor func restoreVanilla(_ game: URL, descriptor: ModGameDescriptor) -> Bool {
         start {
             guard ModOverlay.canRestoreVanilla(game) else { throw ModError.message(descriptor.isCnPatch ? hubText("当前无原版备份，请删除游戏本体后重装原版。") : hubText("整合包无原版备份，请删除游戏本体后重装原版。")) }
             try self.checkCancelled()

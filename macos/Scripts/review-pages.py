@@ -1,0 +1,63 @@
+"""Small, checked macOS presentation adapters; fail when upstream structure changes."""
+from checked_replace import replace_required as required
+
+def adapt_review(name, s, block):
+    if name == 'ModManagerModel':
+        s=required(s, 'final class ModManagerModel:', '@MainActor final class ModManagerModel:')
+    if name == 'ModInstaller':
+        s=required(s, '@Published private(set)', '@MainActor @Published private(set)', count=7)
+        s=required(s, 'private func start(', '@MainActor private func start(')
+        for method in ['installOnlinePlan', 'installLocalArchive', 'installLocalDirectory', 'restoreVanilla']:
+            s=required(s, '    func '+method+'(', '    @MainActor func '+method+'(')
+        s=required(s, 'let publishStart = {', 'let publishStart: @MainActor () -> Void = {')
+        s=required(s, 'if Thread.isMainThread { publishStart() } else { DispatchQueue.main.async(execute: publishStart) }', 'publishStart()')
+    if name == 'SaveSync':
+        # Refuse ambiguous case-only filenames before any writes on insensitive local volumes.
+        s=required(s, 'let theirs = try scan(remote)', '''let theirs = try scan(remote)
+        var identities: [String: String] = [:]
+        for path in mine.union(theirs) {
+            let identity = MacPaths.identity(local.appendingPathComponent(path))
+            if let existing = identities[identity], existing != path { throw Failure.unsafePath }
+            identities[identity] = path
+        }''')
+    if name == 'HubTheme':
+        marker='(color.usingColorSpace(.deviceRGB) ?? color).getRed('
+        # Each conversion has an explicit fallback suitable for its return type.
+        for signature, fallback in [('static func formatHex', 'defaultCustomHex'), ('private static func relativeLuminance', '0'), ('private static func contrastOn', '.white')]:
+            start=s.index(signature); end=s.index('\n    }', start)
+            body=s[start:end]
+            body=required(body, marker, 'guard let rgbColor = color.usingColorSpace(.sRGB) else { return '+fallback+' }\n        rgbColor.getRed(')
+            s=s[:start]+body+s[end:]
+        s=required(s, '(seed.usingColorSpace(.deviceRGB) ?? seed).getHue(', 'let rgbSeed = seed.usingColorSpace(.sRGB) ?? rgb(0x4455AA)\n        rgbSeed.getHue(')
+        s=required(s, '(from.usingColorSpace(.deviceRGB) ?? from).getRed(', 'guard let rgbFrom = from.usingColorSpace(.sRGB), let rgbTo = to.usingColorSpace(.sRGB) else { return rgb(0x4455AA) }\n        rgbFrom.getRed(')
+        s=required(s, '(to.usingColorSpace(.deviceRGB) ?? to).getRed(', 'rgbTo.getRed(')
+    if name == 'HubSettingsView':
+        s=required(s, 'struct HubSettingsView: View {', 'struct HubSettingsView: View {\n    @EnvironmentObject private var sessions: MacGameSessions')
+        s=required(s, '.disabled(syncing)', '.disabled(syncing || !sessions.entries.isEmpty)', count=6)
+        for signature in ['private func syncNow(picking folder: URL? = nil) {', 'private func exportAllSaves() {', 'private func importAllSaves(from url: URL) {']:
+            s=required(s, signature, signature+'\n        guard sessions.entries.isEmpty else { return }')
+        a=s.index('                    Toggle("检查更新"'); b=s.index('                    Toggle("在线安装"', a)
+        s=s[:a]+s[b:]
+    if name == 'LauncherView':
+        a=s.index('        .task {\n            guard !didCheckForUpdates'); b=s.index('        .onChange(of: defaultHomeFilterRaw)',a)
+        s=s[:a]+s[b:]
+    if name == 'HubToolsView':
+        s=required(s, '["crash.log", "engine.log"].compactMap { name in\n                        HubToolFiles.logTail(directory.appendingPathComponent(name)).map { Log(id: name, text: $0) }\n                    }', '''let files = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])
+                    return (files?.allObjects as? [URL] ?? []).filter {
+                        ["log", "txt"].contains($0.pathExtension) && HubToolFiles.contains($0, in: directory) &&
+                        (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+                    }.sorted { $0.path < $1.path }.compactMap { url in
+                        HubToolFiles.logTail(url).map { Log(id: String(url.path.dropFirst(directory.path.count + 1)), text: $0) }
+                    }''')
+        s=required(s, '}.modifier(HubAppearanceModifier())', '}.modifier(MacSheetSize()).modifier(HubAppearanceModifier())')
+    if name == 'TouchControlsGuideView':
+        a=s.index('                    TabView(selection: $currentPage)'); b=s.index('                    pagerControls',a)
+        s=s[:a]+'''                    heroPage(items[safeIndex], isActive: true, stageHeight: stageHeight, compact: isCompactHeight)
+                        .padding(.horizontal, 16)
+                        .frame(height: pagerHeight)
+                        .id(selectedEngine)
+
+'''+s[b:]
+    for key in ['macOS 使用滑鼠、鍵盤與實體手柄；手柄設定在下次啟動 System 4 遊戲時套用。其他引擎可使用遊戲內控制選單。', '選擇 Finder 中的同步資料夾。啟動前雙向同步，遊戲結束後上傳；發生衝突時保留兩份，覆蓋前會備份。亦可使用 ZIP 匯入與匯出。', '拷貝報告']:
+        s=s.replace('"'+key+'"', 'macLocalized("'+key+'")')
+    return s

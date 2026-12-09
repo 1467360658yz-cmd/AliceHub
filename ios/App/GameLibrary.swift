@@ -933,7 +933,7 @@ final class GameLibrary: ObservableObject {
         didSet { HubTransferActivity.setActive(importing, token: transferToken) }
     }
     @Published var importProgress = ""
-#if os(macOS)
+#if os(macOS) && !ALICEHUB_IOS_TESTS
     @Published var macRunningGamePaths: Set<String> = []
     var macLaunch: ((Game) -> Void)?
     func launch(_ game: Game) { macLaunch?(game) }
@@ -1818,7 +1818,7 @@ final class GameLibrary: ObservableObject {
         return savesDirectory(named: saveDirectoryName(for: game))
     }
 
-#if os(iOS)
+#if os(iOS) || ALICEHUB_IOS_TESTS
     func launch(_ game: Game) {
         guard !launching else { return }
         do {

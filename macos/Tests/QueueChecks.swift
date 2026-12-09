@@ -1,6 +1,6 @@
 import Foundation
 
-@main struct QueueChecks {
+@main @MainActor struct QueueChecks {
     final class Fake {
         var value = DownloadQueue.Snapshot(running: false)
         var starts = 0
@@ -63,6 +63,10 @@ import Foundation
         precondition(f.starts == 1 && e.starts == 0, "cancelled task rejoins at queue tail")
         f.finish(true); order.tick(); precondition(e.starts == 1)
         e.finish(true); order.tick()
+        let failedQueue = DownloadQueue(); let failedWorker = Fake()
+        _ = failedQueue.enqueue(key: "failed", title: "Failure", worker: failedWorker.worker)
+        failedWorker.finish(false); failedQueue.tick(); failedQueue.clearFinished()
+        precondition(failedQueue.records.isEmpty, "failed history can be cleared")
         print("PASS: serial queue, deduplication, reorder, pending cancellation, stop barrier, pause/resume, failure retry, progress, durable restore, commit race, external-operation gate")
     }
 }

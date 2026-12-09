@@ -15,7 +15,7 @@ struct HubCacheView: View {
     }
 
     private var cache: HubCacheFiles {
-        HubCacheFiles(caches: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0], games: games)
+        HubCacheFiles(caches: MacPaths.root.appendingPathComponent("Caches"), games: games, allowedRoot: MacPaths.root)
     }
 
     var body: some View {
@@ -238,8 +238,12 @@ struct HubErrorReportView: View {
                 let directory = MacPaths.root
                     .appendingPathComponent("Logs", isDirectory: true)
                 logs = await Task.detached(priority: .utility) {
-                    ["crash.log", "engine.log"].compactMap { name in
-                        HubToolFiles.logTail(directory.appendingPathComponent(name)).map { Log(id: name, text: $0) }
+                    let files = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])
+                    return (files?.allObjects as? [URL] ?? []).filter {
+                        ["log", "txt"].contains($0.pathExtension) && HubToolFiles.contains($0, in: directory) &&
+                        (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+                    }.sorted { $0.path < $1.path }.compactMap { url in
+                        HubToolFiles.logTail(url).map { Log(id: String(url.path.dropFirst(directory.path.count + 1)), text: $0) }
                     }
                 }.value
             }
@@ -283,7 +287,7 @@ private struct ReportShareButton: View {
 private struct ReportShareSheet: View {
     let text: String
     @Environment(\.dismiss) private var dismiss
-    var body: some View { VStack { TextEditor(text: .constant(text)).frame(minWidth: 600, minHeight: 300); Button("拷貝報告") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }; Button("完成") { dismiss() } }.padding() }
+    var body: some View { VStack { TextEditor(text: .constant(text)).frame(minWidth: 600, minHeight: 300); Button(macLocalized("拷貝報告")) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }; Button("完成") { dismiss() } }.padding() }
 }
 
 struct HubManualView: View {
@@ -317,7 +321,7 @@ struct HubManualView: View {
                     }
                 }
                 .task { await browser.load() }
-        }.modifier(HubAppearanceModifier())
+        }.modifier(MacSheetSize()).modifier(HubAppearanceModifier())
     }
 }
 

@@ -19,7 +19,10 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         FILE *f = fopen(argv[i], "rb");
         if (!f) { perror(argv[i]); failures++; continue; }
-        fseek(f, 0, SEEK_END); long size = ftell(f); rewind(f);
+        if (fseek(f, 0, SEEK_END) != 0) { fclose(f); failures++; continue; }
+        long size = ftell(f);
+        if (size < 0) { fclose(f); failures++; continue; }
+        rewind(f);
         char *src = calloc((size_t)size + 1, 1);
         if (!src || fread(src, 1, (size_t)size, f) != (size_t)size) { fclose(f); free(src); failures++; continue; }
         fclose(f);

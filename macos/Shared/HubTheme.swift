@@ -139,7 +139,8 @@ enum HubPalette: String, CaseIterable, Identifiable {
 
     static func formatHex(_ color: NSColor) -> String {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        (color.usingColorSpace(.deviceRGB) ?? color).getRed(&r, green: &g, blue: &b, alpha: &a)
+        guard let rgbColor = color.usingColorSpace(.sRGB) else { return defaultCustomHex }
+        rgbColor.getRed(&r, green: &g, blue: &b, alpha: &a)
         return String(
             format: "#%02X%02X%02X",
             Int(round(max(0, min(1, r)) * 255)),
@@ -159,7 +160,8 @@ enum HubPalette: String, CaseIterable, Identifiable {
 
     private static func deriveCustomTokens(seed: NSColor, isDark: Bool) -> HubPaletteTokens {
         var h: CGFloat = 0, s: CGFloat = 0, v: CGFloat = 0, a: CGFloat = 0
-        (seed.usingColorSpace(.deviceRGB) ?? seed).getHue(&h, saturation: &s, brightness: &v, alpha: &a)
+        let rgbSeed = seed.usingColorSpace(.sRGB) ?? rgb(0x4455AA)
+        rgbSeed.getHue(&h, saturation: &s, brightness: &v, alpha: &a)
         let isNeutral = s < 0.08
         let tintSat = isNeutral ? s : max(0.30, min(0.85, s))
 
@@ -228,7 +230,8 @@ enum HubPalette: String, CaseIterable, Identifiable {
 
     private static func relativeLuminance(_ color: NSColor) -> CGFloat {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        (color.usingColorSpace(.deviceRGB) ?? color).getRed(&r, green: &g, blue: &b, alpha: &a)
+        guard let rgbColor = color.usingColorSpace(.sRGB) else { return 0 }
+        rgbColor.getRed(&r, green: &g, blue: &b, alpha: &a)
         func lin(_ c: CGFloat) -> CGFloat {
             c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
         }
@@ -243,7 +246,8 @@ enum HubPalette: String, CaseIterable, Identifiable {
 
     private static func contrastOn(_ color: NSColor) -> NSColor {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        (color.usingColorSpace(.deviceRGB) ?? color).getRed(&r, green: &g, blue: &b, alpha: &a)
+        guard let rgbColor = color.usingColorSpace(.sRGB) else { return .white }
+        rgbColor.getRed(&r, green: &g, blue: &b, alpha: &a)
         let luma = 0.299 * r + 0.587 * g + 0.114 * b
         return luma > 0.62 ? rgb(0x10141C) : .white
     }
@@ -253,8 +257,9 @@ enum HubPalette: String, CaseIterable, Identifiable {
         let inv = 1 - t
         var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
         var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
-        (from.usingColorSpace(.deviceRGB) ?? from).getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
-        (to.usingColorSpace(.deviceRGB) ?? to).getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+        guard let rgbFrom = from.usingColorSpace(.sRGB), let rgbTo = to.usingColorSpace(.sRGB) else { return rgb(0x4455AA) }
+        rgbFrom.getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
+        rgbTo.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
         return NSColor(red: r1 * inv + r2 * t, green: g1 * inv + g2 * t, blue: b1 * inv + b2 * t, alpha: 1)
     }
 }

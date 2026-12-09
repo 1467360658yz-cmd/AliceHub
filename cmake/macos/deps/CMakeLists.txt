@@ -3,6 +3,7 @@ project(alicehub-macos-deps LANGUAGES C CXX)
 
 include(ExternalProject)
 set(stage "${CMAKE_BINARY_DIR}/stage")
+set(CMAKE_IGNORE_PREFIX_PATH "/opt/homebrew;/usr/local")
 set(common
   -DCMAKE_SYSTEM_NAME=Darwin
   -DCMAKE_SYSTEM_PROCESSOR=arm64
@@ -12,6 +13,7 @@ set(common
   -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
   -DCMAKE_INSTALL_PREFIX=${stage}
   -DCMAKE_STAGING_PREFIX=${stage}
+  "-DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew|/usr/local"
   -DCMAKE_PREFIX_PATH=${stage}
   -DCMAKE_FIND_ROOT_PATH=${stage}
   -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=BOTH
@@ -21,10 +23,10 @@ set(common
   -DBUILD_SHARED_LIBS=OFF
   -DBUILD_TESTING=OFF)
 function(dependency name url hash)
-  ExternalProject_Add(${name} URL ${url} URL_HASH ${hash}
+  ExternalProject_Add(${name} URL ${url} URL_HASH ${hash} LIST_SEPARATOR |
     CMAKE_ARGS ${common} ${ARGN})
 endfunction()
-dependency(libogg https://github.com/xiph/ogg/releases/download/v1.3.5/libogg-1.3.5.tar.xz SHA1=5a368421a636f7faa4c2f662857cb507dffd7c99)
+dependency(libogg https://github.com/xiph/ogg/releases/download/v1.3.5/libogg-1.3.5.tar.xz SHA256=c4d91be36fc8e54deae7575241e03f4211eb102afb3fc0775fbbc1b740016705)
 dependency(xz https://github.com/tukaani-project/xz/releases/download/v5.8.4/xz-5.8.4.tar.xz SHA256=4ce24038fd4221e0d13bc1a2de7a4db56e90b92b3bf75321f6c14be73f65de4b
   -DCMAKE_POSITION_INDEPENDENT_CODE=ON
   -DXZ_TOOL_XZ=OFF -DXZ_TOOL_XZDEC=OFF -DXZ_TOOL_LZMADEC=OFF
@@ -38,17 +40,17 @@ dependency(libarchive https://github.com/libarchive/libarchive/releases/download
   -DENABLE_PCREPOSIX=OFF -DENABLE_PCRE2POSIX=OFF -DENABLE_ICONV=OFF
   -DENABLE_ACL=OFF -DENABLE_XATTR=OFF -DENABLE_LZMA=ON -DENABLE_ZLIB=ON)
 ExternalProject_Add_StepDependencies(libarchive configure xz)
-dependency(libvorbis https://github.com/xiph/vorbis/releases/download/v1.3.7/libvorbis-1.3.7.tar.xz SHA1=0a2dd71a999656b8091506839e8007a61a8fda1f)
+dependency(libvorbis https://github.com/xiph/vorbis/releases/download/v1.3.7/libvorbis-1.3.7.tar.xz SHA256=b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b)
 ExternalProject_Add_StepDependencies(libvorbis configure libogg)
 dependency(libopus https://github.com/xiph/opus/releases/download/v1.5.2/opus-1.5.2.tar.gz SHA256=65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1
   -DCMAKE_INSTALL_LIBDIR=lib
   -DOPUS_BUILD_SHARED_LIBRARY=OFF -DOPUS_BUILD_PROGRAMS=OFF
   -DOPUS_DISABLE_INTRINSICS=ON
   -DOPUS_INSTALL_PKG_CONFIG_MODULE=ON -DOPUS_INSTALL_CMAKE_CONFIG_MODULE=ON)
-dependency(libjpeg-turbo https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.1.0/libjpeg-turbo-3.1.0.tar.gz SHA1=ba3c0152f14a504018de19c9f62250d8f3351525
+dependency(libjpeg-turbo https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.1.0/libjpeg-turbo-3.1.0.tar.gz SHA256=9564c72b1dfd1d6fe6274c5f95a8d989b59854575d4bbee44ade7bc17aa9bc93
 
   -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_TOOLS=OFF -DWITH_TESTS=OFF)
-dependency(libwebp https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.3.2.tar.gz SHA1=f941661a869df7347d7ca9208acb4e6d41f614de
+dependency(libwebp https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.3.2.tar.gz SHA256=2a499607df669e40258e53d0ade8035ba4ec0175244869d1025d460562aa09b4
   -DWEBP_BUILD_ANIM_UTILS=OFF -DWEBP_BUILD_CWEBP=OFF -DWEBP_BUILD_DWEBP=OFF
   -DWEBP_BUILD_GIF2WEBP=OFF -DWEBP_BUILD_IMG2WEBP=OFF -DWEBP_BUILD_VWEBP=OFF
   -DWEBP_BUILD_WEBPINFO=OFF -DWEBP_BUILD_WEBPMUX=OFF -DWEBP_BUILD_EXTRAS=OFF)
@@ -63,7 +65,7 @@ endif()
 set(ffi_cc "${CMAKE_C_COMPILER} -target ${ffi_target} -isysroot ${sdk_path}")
 ExternalProject_Add(libffi
   URL https://github.com/libffi/libffi/releases/download/v3.4.6/libffi-3.4.6.tar.gz
-  URL_HASH SHA1=19251dfee520dff42acefe36bfe76d7168071e01
+  URL_HASH SHA256=b0dea9df23c863a7a50e825440f3ebffabd65df1497108e5d437747843895a4e
   CONFIGURE_COMMAND <SOURCE_DIR>/configure --host=aarch64-apple-darwin
     --prefix=${stage} --with-pic --disable-shared --disable-exec-static-tramp
     --disable-dependency-tracking --disable-builddir
@@ -74,7 +76,7 @@ ExternalProject_Add(libffi
 ExternalProject_Add(libsndfile
   URL https://codeload.github.com/kichikuou/libsndfile/tar.gz/be82f4be73c77f1e759bda9dfe1625204441465a
   URL_HASH SHA256=926d146673bb6a9a9c1b600289e911e0f08cdc90bb9c6e54aef3a33c9e9bccb5
-  CMAKE_ARGS ${common} -DENABLE_EXTERNAL_LIBS=ON -DENABLE_MPEG=OFF
+  LIST_SEPARATOR | CMAKE_ARGS ${common} -DENABLE_EXTERNAL_LIBS=ON -DENABLE_MPEG=OFF
     -DBUILD_PROGRAMS=OFF -DBUILD_EXAMPLES=OFF -DENABLE_CPACK=OFF)
 ExternalProject_Add_Step(libsndfile alicehub_opus_patch
   COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=<SOURCE_DIR>
@@ -82,11 +84,11 @@ ExternalProject_Add_Step(libsndfile alicehub_opus_patch
   DEPENDEES patch DEPENDERS configure
   DEPENDS ${CMAKE_CURRENT_LIST_DIR}/../../patch-libsndfile-opus.cmake)
 ExternalProject_Add_StepDependencies(libsndfile configure libvorbis libopus)
-dependency(libdeflate https://github.com/ebiggers/libdeflate/releases/download/v1.25/libdeflate-1.25.tar.gz SHA1=7e70557d094b54c3ee16f6c012976dc8d685b22a
+dependency(libdeflate https://github.com/ebiggers/libdeflate/releases/download/v1.25/libdeflate-1.25.tar.gz SHA256=fed5cd22f00f30cc4c2e5329f94e2b8a901df9fa45ee255cb70e2b0b42344477
   -DLIBDEFLATE_BUILD_SHARED_LIB=OFF -DLIBDEFLATE_GZIP_SUPPORT=OFF -DLIBDEFLATE_BUILD_GZIP=OFF)
-dependency(SDL2 https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-2.30.9.tar.gz SHA1=9403df0573d47f62f2de074b582b87576bb4abbc
+dependency(SDL2 https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-2.30.9.tar.gz SHA256=24b574f71c87a763f50704bbb630cbe38298d544a1f890f099a4696b1d6beba4
   -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF -DSDL_TESTS=OFF)
-dependency(SDL2_mixer https://github.com/libsdl-org/SDL_mixer/releases/download/release-2.8.1/SDL2_mixer-2.8.1.tar.gz SHA1=b38a337de10b04c51053ca0d17b57c31f5dcdd96
+dependency(SDL2_mixer https://github.com/libsdl-org/SDL_mixer/releases/download/release-2.8.1/SDL2_mixer-2.8.1.tar.gz SHA256=cb760211b056bfe44f4a1e180cc7cb201137e4d1572f2002cc1be728efd22660
   -DSDL2MIXER_VENDORED=OFF -DSDL2MIXER_DEPS_SHARED=OFF
   -DSDL2MIXER_INSTALL=ON -DSDL2MIXER_SAMPLES=OFF
   -DSDL2MIXER_FLAC=OFF -DSDL2MIXER_GME=OFF -DSDL2MIXER_MOD=OFF
@@ -97,7 +99,7 @@ ExternalProject_Add_StepDependencies(SDL2_mixer configure SDL2 libogg libvorbis)
 ExternalProject_Add(freetype
   URL https://codeload.github.com/freetype/freetype/tar.gz/refs/tags/VER-2-15-0
   URL_HASH SHA256=87c7f1f8699b91e89f773f7dcfa505b044e1dae67f62a55d4e29c3afdcac4fb8
-  CMAKE_ARGS ${common} -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BROTLI=ON
+  LIST_SEPARATOR | CMAKE_ARGS ${common} -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BROTLI=ON
     -DFT_DISABLE_BZIP2=ON -DFT_DISABLE_PNG=ON)
 # macOS ships Bison 2.3; the engine grammar requires modern Bison.
 ExternalProject_Add(bison

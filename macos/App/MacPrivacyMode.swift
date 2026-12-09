@@ -8,7 +8,8 @@ import SwiftUI
     weak var model: MacLibrary?
     private var hotKey: EventHotKeyRef?
     private var handler: EventHandlerRef?
-    private var hidden = false
+    @Published private(set) var hidden = false
+    @Published private(set) var shortcutAvailable = false
     private var transition = false
     private var hiddenApps: [NSRunningApplication] = []
     private var previousApp: NSRunningApplication?
@@ -29,12 +30,14 @@ import SwiftUI
             }, 1, &spec, nil, &handler)
         }
         guard hotKey == nil, !recording else { return }
-        if install(keyCode, modifiers) != noErr { shortcutError = "快捷鍵已被佔用，請重新設定。"; model?.error = shortcutError }
+        if install(keyCode, modifiers) != noErr { shortcutError = macLocalized("快捷鍵已被佔用，請重新設定。"); model?.error = shortcutError }
     }
     private func install(_ key: UInt32, _ mods: UInt32) -> OSStatus {
-        RegisterEventHotKey(key, mods, EventHotKeyID(signature: 0x414C4842, id: 1), GetApplicationEventTarget(), 0, &hotKey)
+        let result = RegisterEventHotKey(key, mods, EventHotKeyID(signature: 0x414C4842, id: 1), GetApplicationEventTarget(), 0, &hotKey)
+        shortcutAvailable = result == noErr && handler != nil
+        return result
     }
-    private func unregister() { if let hotKey { UnregisterEventHotKey(hotKey) }; hotKey = nil }
+    private func unregister() { if let hotKey { UnregisterEventHotKey(hotKey) }; hotKey = nil; shortcutAvailable = false }
     func beginRecording() {
         guard !recording else { return }
         unregister(); recording = true; shortcutError = nil
@@ -51,7 +54,7 @@ import SwiftUI
         guard recording, !event.isARepeat else { return }
         if event.keyCode == UInt16(kVK_Escape) { cancelRecording(); return }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        guard !flags.intersection([.command, .control, .option]).isEmpty else { shortcutError = "請至少搭配 Command、Control 或 Option。"; return }
+        guard !flags.intersection([.command, .control, .option]).isEmpty else { shortcutError = macLocalized("請至少搭配 Command、Control 或 Option。"); return }
         var mods: UInt32 = 0
         if flags.contains(.control) { mods |= UInt32(controlKey) }
         if flags.contains(.option) { mods |= UInt32(optionKey) }
@@ -66,7 +69,7 @@ import SwiftUI
     private func saveShortcut(_ key: UInt32, _ mods: UInt32, _ label: String) {
         unregister()
         guard install(key, mods) == noErr else {
-            shortcutError = "此組合鍵已被佔用，原快捷鍵未變更。"
+            shortcutError = macLocalized("此組合鍵已被佔用，原快捷鍵未變更。")
             cancelRecording(); return
         }
         UserDefaults.standard.set(Int(key), forKey: "hub.privacy.key")
@@ -79,8 +82,9 @@ import SwiftUI
     func toggle() {
         guard !transition, let model else { return }
         if hidden { restore(); return }
+        guard shortcutAvailable else { model.error = shortcutError ?? macLocalized("請先設定可用的恢復快捷鍵。"); return }
         // Avoid starting a new engine while hiding the current set.
-        guard !model.library.launching else { model.error = "請等遊戲啟動完成後再隱藏。"; return }
+        guard !model.library.launching else { model.error = macLocalized("請等遊戲啟動完成後再隱藏。"); return }
         transition = true
         previousApp = NSWorkspace.shared.frontmostApplication
         hiddenApps = model.sessions.entries.compactMap { NSRunningApplication(processIdentifier: $0.process.processIdentifier) }.filter { !$0.isHidden }
@@ -93,7 +97,7 @@ import SwiftUI
             }
         } catch {
             showGames(); transition = false
-            model.error = "此遊戲尚未載入新版隱藏控制，請存檔後重新開啟遊戲。"
+            model.error = macLocalized("此遊戲尚未載入新版隱藏控制，請存檔後重新開啟遊戲。")
             return
         }
         Task { @MainActor in
@@ -109,7 +113,7 @@ import SwiftUI
             guard acknowledged(), model.sessions.pauseAll() else {
                 model.sessions.resumeAll(); self.showGames()
                 self.hiddenApps = []; self.transition = false
-                model.error = "遊戲未回覆隱藏確認，已恢復；請稍後重試。"
+                model.error = macLocalized("遊戲未回覆隱藏確認，已恢復；請稍後重試。")
                 return
             }
             self.hidden = true
@@ -130,11 +134,12 @@ import SwiftUI
     func restore(gameID: String? = nil) {
         guard !transition, let model else { return }
         transition = true
+        hidden = false
         NSApp.setActivationPolicy(.regular)
         NSApp.unhide(nil)
         NSApp.activate(ignoringOtherApps: true)
         guard model.sessions.resumeAll() else {
-            transition = false; model.error = "未能解除遊戲暫停，請再次點擊遊戲名稱重試。"; return
+            transition = false; model.error = macLocalized("未能解除遊戲暫停，請再次點擊遊戲名稱重試。"); return
         }
         let entries = model.sessions.entries
         let request = "show:" + UUID().uuidString
@@ -143,7 +148,7 @@ import SwiftUI
                 guard let directory = entry.visibilityDirectory else { throw CocoaError(.fileNoSuchFile) }
                 try request.write(to: directory.appendingPathComponent("request"), atomically: true, encoding: .utf8)
             }
-        } catch { transition = false; model.error = "無法送出恢復指令，請點擊遊戲名稱重試。"; return }
+        } catch { transition = false; model.error = macLocalized("無法送出恢復指令，請點擊遊戲名稱重試。"); return }
         Task { @MainActor in
             func acknowledged() -> Bool {
                 entries.allSatisfy { entry in !entry.process.isRunning || entry.visibilityDirectory.map {
@@ -156,7 +161,7 @@ import SwiftUI
             }
             self.transition = false
             guard acknowledged() else {
-                model.error = "遊戲尚未回覆恢復確認；程序已解除暫停，可點擊底部遊戲名稱重試或結束遊戲。"
+                model.error = macLocalized("遊戲尚未回覆恢復確認；程序已解除暫停，可點擊底部遊戲名稱重試或結束遊戲。")
                 return
             }
             self.hidden = false
@@ -173,19 +178,19 @@ import SwiftUI
 struct MacPrivacyShortcutSettings: View {
     @ObservedObject private var privacy = MacPrivacyMode.shared
     var body: some View {
-        Section("隱藏與暫停快捷鍵") {
+        Section(macLocalized("隱藏與暫停快捷鍵")) {
             HStack {
-                Text("隱藏／恢復 AliceHub 與所有遊戲")
+                Text(macLocalized("隱藏／恢復 AliceHub 與所有遊戲"))
                 Spacer()
-                Button(privacy.recording ? "請按組合鍵…" : privacy.shortcutLabel) { privacy.beginRecording() }
-                    .accessibilityLabel("錄製隱藏快捷鍵")
+                Button(privacy.recording ? macLocalized("請按組合鍵…") : privacy.shortcutLabel) { privacy.beginRecording() }
+                    .accessibilityLabel(macLocalized("錄製隱藏快捷鍵"))
             }
             HStack {
-                Text("全域生效；隱藏時暫停遊戲與聲音，再按一次恢復。")
+                Text(macLocalized("全域生效；隱藏時暫停遊戲與聲音，再按一次恢復。"))
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                if privacy.recording { Button("取消（Esc）") { privacy.cancelRecording() } }
-                Button("恢復預設") { privacy.resetShortcut() }
+                if privacy.recording { Button(macLocalized("取消（Esc）")) { privacy.cancelRecording() } }
+                Button(macLocalized("恢復預設")) { privacy.resetShortcut() }
             }
             if let error = privacy.shortcutError { Text(error).foregroundStyle(.red).font(.caption) }
         }

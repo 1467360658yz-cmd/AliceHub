@@ -1308,6 +1308,7 @@ static void write_crash_report(const char *kind, const char *msg, int sig,
 		ucontext_t *uc = (ucontext_t *)ucontext_ptr;
 		if (uc) {
 #if defined(ALICEHUB_MACOS) && defined(__aarch64__)
+            if (uc->uc_mcontext) {
             cbuf_puts(crash_report_buf, cap, &off, "Registers   : PC=0x");
             cbuf_put_hex(crash_report_buf, cap, &off, arm_thread_state64_get_pc(uc->uc_mcontext->__ss), 16);
             cbuf_puts(crash_report_buf, cap, &off, " LR=0x");
@@ -1317,6 +1318,7 @@ static void write_crash_report(const char *kind, const char *msg, int sig,
             cbuf_puts(crash_report_buf, cap, &off, " FP=0x");
             cbuf_put_hex(crash_report_buf, cap, &off, arm_thread_state64_get_fp(uc->uc_mcontext->__ss), 16);
             cbuf_puts(crash_report_buf, cap, &off, "\n");
+            }
 #elif defined(__aarch64__)
 			cbuf_puts(crash_report_buf, cap, &off, "Registers   : PC=0x");
 			cbuf_put_hex(crash_report_buf, cap, &off, (uint64_t)uc->uc_mcontext.pc, 16);

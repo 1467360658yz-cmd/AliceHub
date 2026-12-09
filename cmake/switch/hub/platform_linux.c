@@ -77,8 +77,8 @@ static bool get_exe_dir(char out[HUB_PATH_SIZE])
     uint32_t size = sizeof(exe);
     if (_NSGetExecutablePath(exe, &size) != 0)
         return false;
-    char resolved[HUB_PATH_SIZE];
-    if (!realpath(exe, resolved))
+    char resolved[PATH_MAX];
+    if (!realpath(exe, resolved) || strlen(resolved) >= sizeof(exe))
         return false;
     memcpy(exe, resolved, strlen(resolved) + 1);
     ssize_t len = (ssize_t)strlen(exe);

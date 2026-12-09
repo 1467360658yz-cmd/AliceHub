@@ -3,6 +3,7 @@ import Foundation
 struct HubCacheFiles {
     let caches: URL
     let games: URL
+    var allowedRoot: URL? = nil
     private let files = FileManager.default
 
     func targets(includeDownloads: Bool) -> [URL] {
@@ -23,6 +24,12 @@ struct HubCacheFiles {
     }
 
     func clear(includeDownloads: Bool) throws {
+        if let root = allowedRoot {
+            guard HubToolFiles.contains(caches, in: root), HubToolFiles.contains(games, in: root),
+                  caches.standardizedFileURL == root.appendingPathComponent("Caches").standardizedFileURL else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+        }
         var failure: Error?
         for url in targets(includeDownloads: includeDownloads) {
             do { try files.removeItem(at: url) }

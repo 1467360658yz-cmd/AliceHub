@@ -118,17 +118,6 @@ struct LauncherView: View {
             .overlay { if library.importing || library.launching { progressOverlay } }
         }
 
-        .task {
-            guard !didCheckForUpdates else { return }
-            didCheckForUpdates = true
-            guard checkForUpdates else { return }
-            if case .updateAvailable(let release) = await UpdateCheck.checkForUpdate(), checkForUpdates {
-                availableRelease = release
-            }
-        }
-        .onChange(of: checkForUpdates) { enabled in
-            if !enabled { availableRelease = nil }
-        }
         .onChange(of: defaultHomeFilterRaw) { raw in
             activeFilter = LibraryHomeFilter.resolve(raw)
         }
@@ -535,7 +524,7 @@ private struct LibraryGameDestination: View {
 struct FolderPicker: View {
     var contentTypes: [UTType] = [.folder]
     let selected: (URL) -> Void
-    var body: some View { MacFilePanel(folder: contentTypes.contains(.folder)) { urls in if let url = urls.first { selected(url) } } }
+    var body: some View { MacFilePanel(folder: contentTypes.contains(.folder), contentTypes: contentTypes) { urls in if let url = urls.first { selected(url) } } }
 }
 
 private enum ArchivePicker {

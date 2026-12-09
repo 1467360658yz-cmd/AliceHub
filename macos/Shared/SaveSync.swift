@@ -44,16 +44,17 @@ final class SaveSync {
     let state: URL?
     private let documents: URL
     private let folder: URL
-    private var localParts: [String] { MacPaths.saveComponents(name: game, root: documents) }
+    private let localParts: [String]
     private let game: String
     private let beforeLocalChange: () throws -> Void
 
-    init(game: String, documents: URL, folder: URL,
+    init(game: String, documents: URL, folder: URL, directoryURL: URL? = nil,
          state: URL? = nil, beforeLocalChange: @escaping () throws -> Void = {}) {
         self.game = game
-        self.documents = documents
+        self.documents = directoryURL?.deletingLastPathComponent() ?? documents
+        self.localParts = directoryURL.map { [$0.lastPathComponent] } ?? ["Saves", game]
         self.folder = folder
-        local = documents.appendingPathComponent(MacPaths.saveComponents(name: game, root: documents).joined(separator: "/"))
+        local = directoryURL ?? documents.appendingPathComponent("Saves").appendingPathComponent(game)
         remote = folder.appendingPathComponent(game)
         self.state = state
         self.beforeLocalChange = beforeLocalChange
@@ -364,6 +365,12 @@ final class SaveSync {
         _ = try checkedURL([game], under: folder)
         let mine = try scan(local)
         let theirs = try scan(remote)
+        var identities: [String: String] = [:]
+        for path in mine.union(theirs) {
+            let identity = MacPaths.identity(local.appendingPathComponent(path))
+            if let existing = identities[identity], existing != path { throw Failure.unsafePath }
+            identities[identity] = path
+        }
         var records = loadRecords()
         defer { try? saveRecords(records) }
         var backedUp = false
@@ -757,16 +764,19 @@ enum SaveSyncFolder {
     }
 
     /// Last synced versions, kept per folder so picking a new folder starts fresh.
-    private static func state(game: String, support: URL?) -> URL {
+    private static func state(game: String, support: URL?, directoryURL: URL? = nil) -> URL {
+        let local = directoryURL ?? MacPaths.root.appendingPathComponent("Saves").appendingPathComponent(game)
+        let identity = SHA256.hash(data: Data(local.resolvingSymlinksInPath().path.utf8)).map { String(format: "%02x", $0) }.joined()
         let id = UserDefaults.standard.string(forKey: folderIDKey) ?? "default"
         return (support ?? MacPaths.root.appendingPathComponent("Support"))
-            .appendingPathComponent("save_sync/\(id)/\(game).json")
+            .appendingPathComponent("save_sync/\(id)/\(identity).json")
     }
 
-    private static func make(game: String, folder: URL, documents: URL?, support: URL?) -> SaveSync {
+    private static func make(game: String, folder: URL, documents: URL?, support: URL?, directoryURL: URL? = nil) -> SaveSync {
         let root = documents ?? MacPaths.root
-        let manager = SaveManager(game: game, documents: root, support: support) { _, _ in }
-        return SaveSync(game: game, documents: root, folder: folder, state: state(game: game, support: support)) { try manager.backup() }
+        let local = directoryURL ?? root.appendingPathComponent("Saves").appendingPathComponent(game)
+        let manager = SaveManager(game: game, directoryURL: local, documents: root, support: support) { _, _ in }
+        return SaveSync(game: game, documents: root, folder: folder, directoryURL: local, state: state(game: game, support: support, directoryURL: local)) { try manager.backup() }
     }
 
     static var displayName: String? {
@@ -792,19 +802,19 @@ enum SaveSyncFolder {
 
     /// Syncs one game's saves. Local files are backed up through SaveManager before
     /// the first one is overwritten.
-    @discardableResult static func sync(game: String, mode: SaveSync.Mode = .twoWay,
+    @discardableResult static func sync(game: String, directoryURL: URL? = nil, mode: SaveSync.Mode = .twoWay,
                                        documents: URL? = nil, support: URL? = nil,
                                        isCancelled: () -> Bool = { false }) throws -> SaveSync.Summary? {
         guard !isCancelled() else { return nil }
         return try withFolder { folder in
-            try make(game: game, folder: folder, documents: documents, support: support).sync(mode: mode, isCancelled: isCancelled)
+            try make(game: game, folder: folder, documents: documents, support: support, directoryURL: directoryURL).sync(mode: mode, isCancelled: isCancelled)
         }
     }
 
     static func rename(_ entry: SaveManager.FileEntry, named name: String, using manager: SaveManager,
                        documents: URL? = nil, support: URL? = nil) throws {
         let synced: Void? = try withFolder { folder in
-            try make(game: manager.game, folder: folder, documents: documents, support: support)
+            try make(game: manager.game, folder: folder, documents: documents, support: support, directoryURL: manager.directory)
                 .rename(entry, named: name, using: manager)
         }
         if synced == nil { try manager.rename(entry, named: name) }
@@ -813,7 +823,7 @@ enum SaveSyncFolder {
     static func delete(_ entry: SaveManager.FileEntry, using manager: SaveManager,
                        documents: URL? = nil, support: URL? = nil) throws {
         let synced: Void? = try withFolder { folder in
-            try make(game: manager.game, folder: folder, documents: documents, support: support)
+            try make(game: manager.game, folder: folder, documents: documents, support: support, directoryURL: manager.directory)
                 .delete(entry, using: manager)
         }
         if synced == nil { try manager.delete(entry) }
@@ -822,31 +832,31 @@ enum SaveSyncFolder {
     static func clear(using manager: SaveManager,
                       documents: URL? = nil, support: URL? = nil) throws {
         let synced: Void? = try withFolder { folder in
-            try make(game: manager.game, folder: folder, documents: documents, support: support)
+            try make(game: manager.game, folder: folder, documents: documents, support: support, directoryURL: manager.directory)
                 .clear(using: manager)
         }
         if synced == nil { try manager.clear() }
     }
 
-    static func conflictedPaths(game: String, support: URL? = nil) -> [String] {
+    static func conflictedPaths(game: String, directoryURL: URL? = nil, support: URL? = nil) -> [String] {
         guard isConfigured else { return [] }
-        let stateURL = state(game: game, support: support)
+        let stateURL = state(game: game, support: support, directoryURL: directoryURL)
         let dummy = URL(fileURLWithPath: "/")
         return SaveSync(game: game, documents: dummy, folder: dummy, state: stateURL).conflictedPaths()
     }
 
-    static func clearConflictsAfterLocalReplace(game: String, paths: Set<String>? = nil,
+    static func clearConflictsAfterLocalReplace(game: String, directoryURL: URL? = nil, paths: Set<String>? = nil,
                                                 documents: URL? = nil, support: URL? = nil) {
         _ = try? withFolder { folder in
-            make(game: game, folder: folder, documents: documents, support: support)
+            make(game: game, folder: folder, documents: documents, support: support, directoryURL: directoryURL)
                 .clearConflictsAfterLocalReplace(paths: paths)
         }
     }
 
-    static func resolveConflict(game: String, path: String, keepLocal: Bool,
+    static func resolveConflict(game: String, directoryURL: URL? = nil, path: String, keepLocal: Bool,
                                 documents: URL? = nil, support: URL? = nil) throws {
         let resolved: Void? = try withFolder { folder in
-            try make(game: game, folder: folder, documents: documents, support: support)
+            try make(game: game, folder: folder, documents: documents, support: support, directoryURL: directoryURL)
                 .resolveConflict(path: path, keepLocal: keepLocal)
         }
         if resolved == nil { throw SaveSync.Failure.folderUnavailable }

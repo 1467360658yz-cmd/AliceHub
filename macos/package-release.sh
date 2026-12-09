@@ -12,6 +12,7 @@ fi
 codesign --verify --deep --strict "$app"
 for binary in AliceHub system3 xsystem35 xsystem4; do
   lipo -verify_arch arm64 "$app/Contents/MacOS/$binary"
+  python3 "$root/macos/Scripts/check-system-libraries.py" "$app/Contents/MacOS/$binary"
 done
 mkdir -p "$out"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$out/AliceHub-macOS-arm64.zip"

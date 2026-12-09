@@ -3604,7 +3604,8 @@ class SwitchSharedAssetsTest(unittest.TestCase):
         self.assertIn("-Wl,--gc-sections", pkg_cm)
 
         xs4_cm = (ENGINE / "CMakeLists.txt").read_text(encoding="utf-8")
-        xs4_sw = xs4_cm[xs4_cm.index("elseif(NINTENDO_SWITCH)"):xs4_cm.index("elseif(ALICEHUB_LINUX)")]
+        sw_start = xs4_cm.index("elseif(NINTENDO_SWITCH)")
+        xs4_sw = xs4_cm[sw_start:xs4_cm.index("\nelseif(", sw_start + 1)]
         self.assertNotIn("file(COPY fonts", xs4_sw)
         self.assertIn("file(COPY shaders", xs4_sw)
 

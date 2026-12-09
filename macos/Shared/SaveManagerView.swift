@@ -88,13 +88,13 @@ struct SaveManagerView: View {
                                 HStack(spacing: 12) {
                                     Button("保留本机") {
                                         operate {
-                                            try SaveSyncFolder.resolveConflict(game: saveDirectoryName, path: path, keepLocal: true)
+                                            try SaveSyncFolder.resolveConflict(game: saveDirectoryName, directoryURL: manager.directory, path: path, keepLocal: true)
                                             return hubText("已保留本机版本：%@", path)
                                         }
                                     }.buttonStyle(.bordered)
                                     Button("保留云端") {
                                         operate {
-                                            try SaveSyncFolder.resolveConflict(game: saveDirectoryName, path: path, keepLocal: false)
+                                            try SaveSyncFolder.resolveConflict(game: saveDirectoryName, directoryURL: manager.directory, path: path, keepLocal: false)
                                             return hubText("已恢复云端版本：%@", path)
                                         }
                                     }.buttonStyle(.bordered)
@@ -110,7 +110,7 @@ struct SaveManagerView: View {
                                 confirmation = SaveConfirmation("用 %@ 的备份替换当前存档吗？当前存档会先自动备份。", backupTime(backup)) {
                                     operate {
                                         try manager.restore(backup)
-                                        SaveSyncFolder.clearConflictsAfterLocalReplace(game: saveDirectoryName)
+                                        SaveSyncFolder.clearConflictsAfterLocalReplace(game: saveDirectoryName, directoryURL: manager.directory)
                                         return hubText("已恢复备份")
                                     }
                                 }
@@ -174,7 +174,7 @@ struct SaveManagerView: View {
                     guard !urls.isEmpty else { return }
                     operate {
                         try manager.importURLs(urls, folder: request.kind == .importFolder)
-                        SaveSyncFolder.clearConflictsAfterLocalReplace(game: saveDirectoryName)
+                        SaveSyncFolder.clearConflictsAfterLocalReplace(game: saveDirectoryName, directoryURL: manager.directory)
                         return hubText("存档导入完成")
                     }
                 case .folder(let pc):
@@ -212,7 +212,7 @@ struct SaveManagerView: View {
         do {
             entries = try manager.list()
             backups = try manager.backups()
-            conflicts = SaveSyncFolder.conflictedPaths(game: saveDirectoryName)
+            conflicts = SaveSyncFolder.conflictedPaths(game: saveDirectoryName, directoryURL: manager.directory)
         } catch { message = error.localizedDescription }
     }
 

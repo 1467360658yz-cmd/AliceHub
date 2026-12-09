@@ -77,7 +77,7 @@ struct UncensoredPatchView: View {
 
                     if installed {
                         Button("卸载无码补丁", role: .destructive) { confirmUninstall = true }
-                            .disabled(queued || library.macRunningGamePaths.contains(game.url.standardizedFileURL.path))
+                            .disabled(queued || library.macRunningGamePaths.contains(MacPaths.identity(game.url)))
                     }
                 }.listRowBackground(HubTheme.surface)
 
