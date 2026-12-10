@@ -24,7 +24,7 @@ public class GenericModifierRegistryTest {
         Set<String> seenIds = new HashSet<>();
         List<GenericModifierSpec> all = GenericModifierRegistry.INSTANCE.getAll();
 
-        assertEquals(28, all.size());
+        assertEquals(29, all.size());
         int sys4Count = 0;
         int sys35Count = 0;
         for (GenericModifierSpec spec : all) {
@@ -57,7 +57,7 @@ public class GenericModifierRegistryTest {
                 }
             }
         }
-        assertEquals(23, sys4Count);
+        assertEquals(24, sys4Count);
         assertEquals(5, sys35Count);
     }
 
@@ -80,6 +80,11 @@ public class GenericModifierRegistryTest {
         assertNotNull(GenericModifierRegistry.find(GameCatalog.ID_OKUSAMAJUN));
         assertNotNull(GenericModifierRegistry.find(GameCatalog.ID_OKUSAMANTR));
         assertNotNull(GenericModifierRegistry.find(GameCatalog.ID_IXSEAL));
+        assertNotNull(GenericModifierRegistry.find(GameCatalog.ID_HARUKA));
+        assertEquals(
+                GameCatalog.ID_HARUKA,
+                GameModifierBridge.INSTANCE.resolveGenericModifierGameId(null, "Haruka", null)
+        );
         assertNotNull(GenericModifierRegistry.find(GameCatalog.ID_DAIAKUJI));
         assertNotNull(GenericModifierRegistry.find(GameCatalog.ID_RANCE5D));
         assertNotNull(GenericModifierRegistry.find(GameCatalog.ID_TSUMAMIGUI));
@@ -148,6 +153,7 @@ public class GenericModifierRegistryTest {
         expectedHighRisk.put(GameCatalog.ID_HAHARANMAN, setOf("开启全部官方辅助"));
         expectedHighRisk.put(GameCatalog.ID_TSUMAMIGUI3, setOf("金钱设为 999999", "持有道具补满 99", "全员一键强化"));
         expectedHighRisk.put(GameCatalog.ID_MAMAN, setOf("补满道具与心情", "全属性与好感强化"));
+        expectedHighRisk.put(GameCatalog.ID_HARUKA, setOf("和平度 100 且鬼畜度清零", "清除败北与凌辱计数", "全员一键强化"));
         expectedHighRisk.put(GameCatalog.ID_DAIAKUJI, setOf(
                 "资金设为 60000", "债务清零", "全员体力强化 999", "满忠诚与店铺人气", "区域治安最佳", "解锁全部特殊道具"));
         expectedHighRisk.put(GameCatalog.ID_RANCE5D, setOf(
@@ -157,8 +163,8 @@ public class GenericModifierRegistryTest {
         expectedHighRisk.put(GameCatalog.ID_KAERUNYO, setOf("金钱拉满 60000", "捕获绳与命中羽补满 99"));
 
         List<GenericModifierSpec> all = GenericModifierRegistry.INSTANCE.getAll();
-        assertEquals(28, expectedHighRisk.size());
-        assertEquals(28, all.size());
+        assertEquals(29, expectedHighRisk.size());
+        assertEquals(29, all.size());
 
         int totalHighRisk = 0;
         int totalLowRisk = 0;

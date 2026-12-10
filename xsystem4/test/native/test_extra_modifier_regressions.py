@@ -151,3 +151,248 @@ int main(void)
     assert(!hhr_assists.active_mask);
 }
 """, [])
+
+    def test_haruka_mirrored_anti_cheat_and_battle_sync(self):
+        source = "src/modifier_extra.inc"
+        functions = "\n".join(extract_function(source, fn) for fn in (
+            "ex_json_int", "ex_json_cheat_is",
+            "ex_hk_base_status_arr", "ex_hk_chara_arr", "ex_hk_in_battle",
+            "ex_hk_get_base_status", "ex_hk_set_base_status",
+            "ex_hk_set_chara_field", "ex_hk_chara_name",
+            "ex_hk_populate", "ex_hk_locks", "ex_hk_action",
+        ))
+        compile_and_run(r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "cJSON.h"
+
+enum page_kind {
+    PK_BS_WRAP = 1, PK_BS_ARR, PK_BS_ELEM,
+    PK_CH_WRAP, PK_CH_ARR, PK_CH_ELEM,
+    PK_BC, PK_BE, PK_BC_HIT, PK_BE_HIT
+};
+
+struct page {
+    int kind;
+    int len;
+    int base_slot;
+    int b_data_error;
+    int id, hp, hp_base, energy, energy_base, love, atk, def, react, border;
+    int defeat_cnt, rape_cnt, kitiku_cnt, paralysis, use_special_cnt;
+    int sai, limit_time, turn, peace, dark, libido;
+};
+
+static struct page g_bs_wrap = { .kind = PK_BS_WRAP, .b_data_error = 1 };
+static struct page g_bs_arr  = { .kind = PK_BS_ARR,  .len = 0, .base_slot = 100 };
+static struct page g_bs_elems[5];
+
+static struct page g_ch_wrap = { .kind = PK_CH_WRAP, .b_data_error = 1 };
+static struct page g_ch_arr  = { .kind = PK_CH_ARR,  .len = 0, .base_slot = 200 };
+static struct page g_ch_elems[15];
+
+static struct page g_bc      = { .kind = PK_BC };
+static struct page g_be      = { .kind = PK_BE };
+static struct page g_bc_hit  = { .kind = PK_BC_HIT, .len = 0 };
+static struct page g_be_hit  = { .kind = PK_BE_HIT, .len = 0 };
+
+static struct page *vm_get_global_page(const char *name, const char *alt)
+{
+    (void)alt;
+    if (!strcmp(name, "g_cBaseStatus")) return &g_bs_wrap;
+    if (!strcmp(name, "g_cCharacter")) return &g_ch_wrap;
+    if (!strcmp(name, "g_cBattleCharaData")) return &g_bc;
+    if (!strcmp(name, "g_cBattleEnemyData")) return &g_be;
+    return NULL;
+}
+
+static struct page *vm_get_field_page(struct page *p, const char *name, const char *alt)
+{
+    (void)alt;
+    if (!p) return NULL;
+    if (p->kind == PK_BS_WRAP && !strcmp(name, "m_acBaseStatus")) return &g_bs_arr;
+    if (p->kind == PK_CH_WRAP && !strcmp(name, "m_acCharaBase")) return &g_ch_arr;
+    if (p->kind == PK_BC && !strcmp(name, "m_abHitTable")) return &g_bc_hit;
+    if (p->kind == PK_BE && !strcmp(name, "m_abHitTable")) return &g_be_hit;
+    return NULL;
+}
+
+static int vm_dd_array_len(struct page *p) { return p ? p->len : 0; }
+static int vm_dd_array_elem_slot(struct page *p, int idx)
+{
+    if (!p || idx < 0 || idx >= p->len) return -1;
+    return p->base_slot + idx;
+}
+static struct page *vm_safe_get_page(int slot)
+{
+    if (slot >= 100 && slot < 105) return &g_bs_elems[slot - 100];
+    if (slot >= 200 && slot < 215) return &g_ch_elems[slot - 200];
+    return NULL;
+}
+
+static int *field_ptr(struct page *p, const char *name)
+{
+    if (!p) return NULL;
+    if (!strcmp(name, "m_bDataError")) return &p->b_data_error;
+    if (!strcmp(name, "m_nID")) return &p->id;
+    if (!strcmp(name, "m_nHitPoint")) return &p->hp;
+    if (!strcmp(name, "m_nHitPointBase")) return &p->hp_base;
+    if (!strcmp(name, "m_nEnergy")) return &p->energy;
+    if (!strcmp(name, "m_nEnergyBase")) return &p->energy_base;
+    if (!strcmp(name, "m_nLovePoint")) return &p->love;
+    if (!strcmp(name, "m_nAttack")) return &p->atk;
+    if (!strcmp(name, "m_nDeffense")) return &p->def;
+    if (!strcmp(name, "m_nReact")) return &p->react;
+    if (!strcmp(name, "m_nBorderPoint")) return &p->border;
+    if (!strcmp(name, "m_nDefeatCount")) return &p->defeat_cnt;
+    if (!strcmp(name, "m_nRapeCount")) return &p->rape_cnt;
+    if (!strcmp(name, "m_nKitikuCount")) return &p->kitiku_cnt;
+    if (!strcmp(name, "m_nParalysis")) return &p->paralysis;
+    if (!strcmp(name, "m_nUseSpecialCnt")) return &p->use_special_cnt;
+    if (!strcmp(name, "m_nNowSai")) return &p->sai;
+    if (!strcmp(name, "m_nLimitTime")) return &p->limit_time;
+    if (!strcmp(name, "m_nTurn")) return &p->turn;
+    if (!strcmp(name, "m_nPeacePoint")) return &p->peace;
+    if (!strcmp(name, "m_nDarkPoint")) return &p->dark;
+    if (!strcmp(name, "m_nLibido")) return &p->libido;
+    return NULL;
+}
+
+static int32_t vm_get_field_int(struct page *p, const char *name, const char *alt, int32_t def)
+{
+    (void)alt;
+    int *fp = field_ptr(p, name);
+    return fp ? *fp : def;
+}
+static void vm_set_field_int(struct page *p, const char *name, const char *alt, int32_t val)
+{
+    (void)alt;
+    int *fp = field_ptr(p, name);
+    assert(fp != NULL);
+    *fp = val;
+}
+static int32_t vm_dd_clamp(int32_t n, int32_t lo, int32_t hi)
+{
+    return n < lo ? lo : (n > hi ? hi : n);
+}
+
+""" + functions + r"""
+
+static void send(const char *json)
+{
+    cJSON *act = cJSON_Parse(json);
+    assert(act != NULL);
+    ex_hk_action(act);
+    cJSON_Delete(act);
+}
+
+int main(void)
+{
+    /* 1. Title screen (empty arrays) -> inGame=false, inBattle=false, no crash. */
+    cJSON *st0 = cJSON_CreateObject();
+    ex_hk_populate(st0);
+    assert(!cJSON_IsTrue(cJSON_GetObjectItem(st0, "inGame")));
+    assert(!cJSON_IsTrue(cJSON_GetObjectItem(st0, "inBattle")));
+    assert(cJSON_GetArraySize(cJSON_GetObjectItem(st0, "exCharacters")) == 0);
+    cJSON_Delete(st0);
+
+    /* 2. Populate 5x mirrored base status + 3 heroines x 5 mirror copies. */
+    g_bs_arr.len = 5;
+    for (int i = 0; i < 5; i++) {
+        g_bs_elems[i] = (struct page){
+            .kind = PK_BS_ELEM, .sai = 3, .limit_time = 90, .turn = 5,
+            .peace = 50, .dark = 12, .libido = 20, .defeat_cnt = 4
+        };
+    }
+    g_ch_arr.len = 15;
+    for (int c = 0; c < 3; c++) {
+        for (int m = 0; m < 5; m++) {
+            g_ch_elems[c * 5 + m] = (struct page){
+                .kind = PK_CH_ELEM, .id = c + 1,
+                .hp = 8, .hp_base = 30, .energy = 5, .love = 25,
+                .atk = 15 + c, .def = 12 + c, .react = 18 + c, .border = 2,
+                .defeat_cnt = 3, .rape_cnt = 2, .kitiku_cnt = 1
+            };
+        }
+    }
+    /* Stale post-battle enemy data while m_abHitTable is freed (len == 0). */
+    g_be.hp = 50;
+    g_be.hp_base = 50;
+    g_bc.id = 1;
+    g_bc.hp = 10;
+    g_bc.hp_base = 30;
+    g_bc.paralysis = 2;
+
+    cJSON *st1 = cJSON_CreateObject();
+    ex_hk_populate(st1);
+    assert(cJSON_IsTrue(cJSON_GetObjectItem(st1, "inGame")));
+    assert(!cJSON_IsTrue(cJSON_GetObjectItem(st1, "inBattle")));
+    cJSON *chars = cJSON_GetObjectItem(st1, "exCharacters");
+    assert(cJSON_GetArraySize(chars) == 3);
+    cJSON *c0 = cJSON_GetArrayItem(chars, 0);
+    assert(cJSON_GetObjectItem(c0, "index")->valueint == 1);
+    assert(cJSON_GetObjectItem(c0, "lv")->valueint == 12); /* min(15, 12, 18) */
+    cJSON_Delete(st1);
+
+    /* Outside battle, lock bit 1 must NOT mutate stale g_cBattleEnemyData. */
+    ex_hk_locks(1 << 1);
+    assert(g_be.hp == 50);
+
+    /* 3. Locks 0,2,3,4,5 update ALL 5 mirror copies identically and clear m_bDataError. */
+    g_bs_wrap.b_data_error = 1;
+    g_ch_wrap.b_data_error = 1;
+    ex_hk_locks((1 << 0) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5));
+    assert(g_bs_wrap.b_data_error == 0);
+    assert(g_ch_wrap.b_data_error == 0);
+    for (int i = 0; i < 5; i++) {
+        assert(g_bs_elems[i].sai == 8);
+        assert(g_bs_elems[i].peace == 100);
+        assert(g_bs_elems[i].dark == 0);
+    }
+    for (int i = 0; i < 15; i++) {
+        assert(g_ch_elems[i].hp == 30);
+        assert(g_ch_elems[i].love == 99);
+        assert(g_ch_elems[i].energy == 99);
+    }
+
+    /* 4. Enter battle (m_abHitTable len == 5): bit 0 heals & cures, bit 1 -> 1 HP, 0 stays 0. */
+    g_bc_hit.len = 5;
+    g_be_hit.len = 5;
+    g_bc.id = 1; g_bc.hp = 10; g_bc.hp_base = 30; g_bc.energy = 4; g_bc.energy_base = 40;
+    g_bc.paralysis = 3; g_bc.use_special_cnt = 4;
+    g_be.hp = 80;
+    ex_hk_locks((1 << 0) | (1 << 1) | (1 << 5));
+    assert(g_bc.hp == 30 && g_bc.energy_base == 99 && g_bc.energy == 99);
+    assert(g_bc.paralysis == 0 && g_bc.use_special_cnt == 0);
+    assert(g_be.hp == 1);
+    g_be.hp = 0; /* Dead enemy must never be revived to 1 HP. */
+    ex_hk_locks(1 << 1);
+    assert(g_be.hp == 0);
+
+    /* 5. exCharEdit single target (ID 1) updates all 5 copies + live battle chara, ignores ID 2/3. */
+    send("{\"exCharEdit\":{\"target\":1,\"hpMax\":99,\"hp\":99,\"love\":80,\"energy\":95,\"atk\":88,\"def\":77,\"spd\":66,\"border\":10}}");
+    for (int m = 0; m < 5; m++) {
+        assert(g_ch_elems[m].hp_base == 99 && g_ch_elems[m].hp == 99);
+        assert(g_ch_elems[m].love == 80 && g_ch_elems[m].energy == 80); /* energy clamped to love */
+        assert(g_ch_elems[m].atk == 88 && g_ch_elems[m].def == 77 && g_ch_elems[m].react == 66);
+        assert(g_ch_elems[m].border == 10);
+    }
+    assert(g_bc.hp_base == 99 && g_bc.hp == 99 && g_bc.energy_base == 80 && g_bc.energy == 80);
+    assert(g_bc.atk == 88 && g_bc.def == 77 && g_bc.react == 66);
+    assert(g_ch_elems[5].atk == 16); /* ID 2 untouched */
+
+    /* 6. clearDefeats zeroes defeat/rape/kitiku across all 5 mirror copies and base status. */
+    send("{\"cheat\":\"clearDefeats\",\"libido\":55,\"days\":120}");
+    for (int i = 0; i < 5; i++) {
+        assert(g_bs_elems[i].defeat_cnt == 0);
+        assert(g_bs_elems[i].libido == 55);
+        assert(g_bs_elems[i].limit_time == 120);
+    }
+    for (int i = 0; i < 15; i++) {
+        assert(g_ch_elems[i].defeat_cnt == 0 && g_ch_elems[i].rape_cnt == 0 && g_ch_elems[i].kitiku_cnt == 0);
+    }
+    return 0;
+}
+""", [ROOT / "src/cJSON.c"], ["-lm"])
