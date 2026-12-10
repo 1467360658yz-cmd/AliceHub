@@ -987,6 +987,10 @@ static bool parse_url_origin(const char *url, UrlOrigin *out, const char **out_p
     if (auth_end <= auth)
         return false;
 
+    /* Reject userinfo (@) in authority so redirected credentials can never be spoofed across origins */
+    if (memchr(auth, '@', (size_t)(auth_end - auth)) != NULL)
+        return false;
+
     const char *host_start = auth;
     const char *host_end = auth_end;
     if (*host_start == '[') {
@@ -1023,6 +1027,44 @@ static bool resolve_same_origin_redirect(const char *current_url, const char *lo
     const char *cur_path = NULL;
     if (!parse_url_origin(current_url, &cur_orig, &cur_path))
         return false;
+
+#if LIBCURL_VERSION_NUM >= 0x073E00
+    CURLU *u = curl_url();
+    if (!u)
+        return false;
+    bool ok = false;
+    if (curl_url_set(u, CURLUPART_URL, current_url, 0) == CURLUE_OK &&
+        curl_url_set(u, CURLUPART_URL, location, 0) == CURLUE_OK) {
+        char *user = NULL, *pass = NULL, *scheme = NULL, *host = NULL, *port_str = NULL, *path = NULL, *full = NULL;
+        bool has_userinfo = (curl_url_get(u, CURLUPART_USER, &user, 0) == CURLUE_OK && user && *user) ||
+                            (curl_url_get(u, CURLUPART_PASSWORD, &pass, 0) == CURLUE_OK && pass && *pass);
+        if (!has_userinfo &&
+            curl_url_get(u, CURLUPART_SCHEME, &scheme, 0) == CURLUE_OK && scheme &&
+            curl_url_get(u, CURLUPART_HOST, &host, 0) == CURLUE_OK && host &&
+            curl_url_get(u, CURLUPART_PATH, &path, 0) == CURLUE_OK && path &&
+            curl_url_get(u, CURLUPART_URL, &full, 0) == CURLUE_OK && full) {
+            int port = !strcasecmp(scheme, "https") ? 443 : 80;
+            if (curl_url_get(u, CURLUPART_PORT, &port_str, 0) == CURLUE_OK && port_str && *port_str)
+                port = atoi(port_str);
+            if (!strcasecmp(cur_orig.scheme, scheme) &&
+                !strcasecmp(cur_orig.host, host) &&
+                cur_orig.port == port &&
+                (size_t)snprintf(next_url, WEBDAV_URL_BUF, "%s", full) < WEBDAV_URL_BUF &&
+                (size_t)snprintf(next_encoded_path, WEBDAV_URL_BUF, "%s", path) < WEBDAV_URL_BUF) {
+                ok = true;
+            }
+        }
+        curl_free(user);
+        curl_free(pass);
+        curl_free(scheme);
+        curl_free(host);
+        curl_free(port_str);
+        curl_free(path);
+        curl_free(full);
+    }
+    curl_url_cleanup(u);
+    return ok;
+#else
     const char *cur_origin_end = strstr(current_url, "://");
     cur_origin_end = strchr(cur_origin_end + 3, '/');
     size_t orig_len = cur_origin_end ? (size_t)(cur_origin_end - current_url) : strlen(current_url);
@@ -1055,6 +1097,17 @@ static bool resolve_same_origin_redirect(const char *current_url, const char *lo
     }
     if (location[0] == '/' && location[1] == '/')
         return false;
+    if (location[0] == '?') {
+        size_t cplen = strcspn(cur_path, "?#");
+        char base_path[WEBDAV_URL_BUF];
+        if (cplen >= sizeof(base_path)) cplen = sizeof(base_path) - 1;
+        memcpy(base_path, cur_path, cplen);
+        base_path[cplen] = '\0';
+        if ((size_t)snprintf(next_url, WEBDAV_URL_BUF, "%s%s%s", origin_prefix, base_path, location) >= WEBDAV_URL_BUF)
+            return false;
+        snprintf(next_encoded_path, WEBDAV_URL_BUF, "%s", base_path);
+        return true;
+    }
     if (location[0] == '/') {
         if ((size_t)snprintf(next_url, WEBDAV_URL_BUF, "%s%s", origin_prefix, location) >= WEBDAV_URL_BUF)
             return false;
@@ -1064,7 +1117,6 @@ static bool resolve_same_origin_redirect(const char *current_url, const char *lo
         next_encoded_path[plen] = '\0';
         return true;
     }
-    /* Relative redirect against current directory */
     char base_dir[WEBDAV_URL_BUF];
     size_t cplen = strcspn(cur_path, "?#");
     if (cplen >= sizeof(base_dir)) cplen = sizeof(base_dir) - 1;
@@ -1085,6 +1137,7 @@ static bool resolve_same_origin_redirect(const char *current_url, const char *lo
     memcpy(next_encoded_path, combined, plen);
     next_encoded_path[plen] = '\0';
     return true;
+#endif
 }
 
 static bool is_strong_etag(const char *etag)

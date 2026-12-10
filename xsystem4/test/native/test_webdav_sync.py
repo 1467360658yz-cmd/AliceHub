@@ -140,6 +140,19 @@ class _MiniWebDavHandler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if path == "/dav/AliceHub/Saves/QueryGame/slot.asd" and "dl=1" not in self.path:
+            self.send_response(307)
+            self.send_header("Location", "?dl=1")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if path == "/dav/AliceHub/Saves/QueryGame":
+            body = b"WRONG-PARENT-INDEX"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         st = self.server.state
         with st["lock"]:
             st["gets"] += 1
@@ -528,6 +541,16 @@ int main(int argc, char **argv) {
     read_str(alias_file, content, sizeof(content));
     assert(!strcmp(content, "via-alias"));
 
+    /* 9b. Query-only redirect (?dl=1) preserves file path and does NOT download parent directory index */
+    seed_remote_file(url, "AliceHub/Saves/QueryGame/slot.asd", "exact-query-save");
+    char q_dir[512], q_file[600];
+    snprintf(q_dir, sizeof(q_dir), "%s/xsystem4/saves/QueryGame", root); mkdir(q_dir, 0777);
+    snprintf(q_file, sizeof(q_file), "%s/slot.asd", q_dir);
+    assert(hub_webdav_sync_dir(root, &loaded, "QueryGame", q_dir, NULL, HUB_WEBDAV_TWO_WAY, &stop, &s));
+    assert(s.pulled == 1);
+    read_str(q_file, content, sizeof(content));
+    assert(!strcmp(content, "exact-query-save"));
+
     /* 10. Per-game selection filter: sync_all syncs ONLY selected games */
     char ga_dir[512], gb_dir[512], ga_file[600], gb_file[600];
     snprintf(ga_dir, sizeof(ga_dir), "%s/xsystem4/saves/PickGameA", root); mkdir(ga_dir, 0777);
@@ -611,8 +634,8 @@ class WebDavCSyncTests(unittest.TestCase):
                     self.assertNotIn("/dav/AliceHub/Saves/PickGameB/b.asd", srv.state["files"])
                     # Exactly 3 non-seed PUTs: LocalSave1.asd + BackupFailGame/slot.asd + PickGameA/a.asd
                     self.assertEqual(srv.state["puts"], 3)
-                    # Exactly 6 GETs: remote-v2 + conflict-v3 + conflict-v3 re-check + GlobalSave.asd + BackupFailGame remote-v2 + AliasGame/save.asd
-                    self.assertEqual(srv.state["gets"], 6)
+                    # Exactly 7 GETs: remote-v2 + conflict-v3 + conflict-v3 re-check + GlobalSave.asd + BackupFailGame remote-v2 + AliasGame/save.asd + QueryGame/slot.asd
+                    self.assertEqual(srv.state["gets"], 7)
         finally:
             srv.shutdown()
             srv.server_close()

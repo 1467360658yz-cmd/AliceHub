@@ -2092,7 +2092,8 @@ enum WebDavSaveSync {
         )
     }
 
-    static func availableGameKeys(gamesDir: URL? = nil, documents: URL? = nil, extraSelected: [String] = []) -> [String] {
+    static func availableGameKeys(gamesDir: URL? = nil, documents: URL? = nil, extraSelected: [String] = [],
+                                  resolveGameKey: (URL) -> String = { $0.lastPathComponent }) -> [String] {
         let root = documents ?? MacPaths.root
         var keys: Set<String> = []
         for location in MacPaths.allSaveLocations(root: root) {
@@ -2108,9 +2109,11 @@ enum WebDavSaveSync {
         for dir in scanGameDirs {
             if let gameChildren = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey]) {
                 for child in gameChildren {
-                    let name = child.lastPathComponent
-                    if !name.hasPrefix("."), isSafeSegment(name), (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-                        keys.insert(name)
+                    let rawName = child.lastPathComponent
+                    guard !rawName.hasPrefix("."), (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+                    let resolved = resolveGameKey(child)
+                    if !resolved.hasPrefix("."), isSafeSegment(resolved) {
+                        keys.insert(resolved)
                     }
                 }
             }

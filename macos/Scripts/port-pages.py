@@ -417,9 +417,11 @@ for name in names:
         }
         if let gamesDir, let gameChildren = try? FileManager.default.contentsOfDirectory(at: gamesDir, includingPropertiesForKeys: [.isDirectoryKey]) {
             for child in gameChildren {
-                let name = child.lastPathComponent
-                if !name.hasPrefix("."), isSafeSegment(name), (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-                    keys.insert(name)
+                let rawName = child.lastPathComponent
+                guard !rawName.hasPrefix("."), (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+                let resolved = resolveGameKey(child)
+                if !resolved.hasPrefix("."), isSafeSegment(resolved) {
+                    keys.insert(resolved)
                 }
             }
         }''', '''        var keys: Set<String> = []
@@ -436,9 +438,11 @@ for name in names:
         for dir in scanGameDirs {
             if let gameChildren = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey]) {
                 for child in gameChildren {
-                    let name = child.lastPathComponent
-                    if !name.hasPrefix("."), isSafeSegment(name), (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-                        keys.insert(name)
+                    let rawName = child.lastPathComponent
+                    guard !rawName.hasPrefix("."), (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+                    let resolved = resolveGameKey(child)
+                    if !resolved.hasPrefix("."), isSafeSegment(resolved) {
+                        keys.insert(resolved)
                     }
                 }
             }

@@ -121,6 +121,50 @@ static void picker_refresh(HubApp *app)
             picker_add_unique(ent->d_name);
         }
         closedir(dp);
+
+        /* Also include custom launch entry saves under <saves_dir>/.launch-entries/<game>/<hash> */
+        char entry_root[HUB_PATH_SIZE];
+        if ((size_t)snprintf(entry_root, sizeof(entry_root), "%s/%s", saves_dir, HUB_ENTRY_SAVES) < sizeof(entry_root)) {
+            DIR *edp = opendir(entry_root);
+            if (edp) {
+                char (*egames)[HUB_WEBDAV_KEY_SIZE] = NULL;
+                size_t ecount = 0, ecap = 0;
+                for (struct dirent *ent; (ent = readdir(edp));) {
+                    if (ent->d_name[0] == '.')
+                        continue;
+                    if (ecount == ecap) {
+                        size_t next_cap = ecap ? ecap * 2 : 8;
+                        char (*next)[HUB_WEBDAV_KEY_SIZE] = realloc(egames, next_cap * sizeof(*next));
+                        if (!next)
+                            break;
+                        egames = next;
+                        ecap = next_cap;
+                    }
+                    snprintf(egames[ecount++], HUB_WEBDAV_KEY_SIZE, "%s", ent->d_name);
+                }
+                closedir(edp);
+                for (size_t i = 0; i < ecount; ++i) {
+                    char gdir[HUB_PATH_SIZE];
+                    if ((size_t)snprintf(gdir, sizeof(gdir), "%s/%s", entry_root, egames[i]) >= sizeof(gdir))
+                        continue;
+                    DIR *hdp = opendir(gdir);
+                    if (!hdp)
+                        continue;
+                    for (struct dirent *ent; (ent = readdir(hdp));) {
+                        if (ent->d_name[0] == '.')
+                            continue;
+                        char full[HUB_PATH_SIZE];
+                        char key[HUB_WEBDAV_KEY_SIZE];
+                        if ((size_t)snprintf(full, sizeof(full), "%s/%s", gdir, ent->d_name) < sizeof(full) &&
+                            hub_webdav_derive_game_key(full, NULL, key)) {
+                            picker_add_unique(key);
+                        }
+                    }
+                    closedir(hdp);
+                }
+                free(egames);
+            }
+        }
     }
     for (size_t i = 0; i < ui_cfg.selected_count && i < HUB_WEBDAV_MAX_SELECTED; ++i) {
         picker_add_unique(ui_cfg.selected_games[i]);
@@ -619,10 +663,15 @@ static bool picker_input(HubApp *app, size_t *focus, const HubGame *unused, HubI
     ensure_ui_cfg();
     size_t count = ui_cfg.sync_all_games ? 1 : (1 + picker_count);
     if (event == HUB_ACTION && !ui_cfg.sync_all_games && picker_count > 0) {
-        bool all_checked = (ui_cfg.selected_count >= picker_count);
-        ui_cfg.selected_count = 0;
-        if (!all_checked) {
-            for (size_t i = 0; i < picker_count && ui_cfg.selected_count < HUB_WEBDAV_MAX_SELECTED; ++i) {
+        size_t max_selectable = picker_count < HUB_WEBDAV_MAX_SELECTED ? picker_count : HUB_WEBDAV_MAX_SELECTED;
+        if (ui_cfg.selected_count >= max_selectable) {
+            ui_cfg.selected_count = 0;
+        } else if (picker_count > HUB_WEBDAV_MAX_SELECTED) {
+            ui_cfg.sync_all_games = true;
+            ui_cfg.selected_count = 0;
+        } else {
+            ui_cfg.selected_count = 0;
+            for (size_t i = 0; i < picker_count; ++i) {
                 snprintf(ui_cfg.selected_games[ui_cfg.selected_count], HUB_WEBDAV_KEY_SIZE, "%s", picker_keys[i]);
                 ui_cfg.selected_count++;
             }
@@ -640,9 +689,13 @@ static bool picker_input(HubApp *app, size_t *focus, const HubGame *unused, HubI
     if (event != HUB_CONFIRM)
         return hub_move_focus(focus, count, 1, 5, event);
     if (!ui_cfg.sync_all_games && *focus > 0 && (*focus - 1) < picker_count) {
-        (void)hub_webdav_toggle_selected_game(&ui_cfg, picker_keys[*focus - 1]);
-        if (hub_webdav_config_is_configured(&ui_cfg))
+        if (!hub_webdav_toggle_selected_game(&ui_cfg, picker_keys[*focus - 1])) {
+            hub_toast(app, hub_tr("最多选择 64 款游戏，更多请开启“同步全部游戏”",
+                                  "最大64件までです。「すべてのゲームを同期」を使用してください",
+                                  "Max 64 games; enable Sync All Games for more"));
+        } else if (hub_webdav_config_is_configured(&ui_cfg)) {
             save_ui_cfg(app);
+        }
     }
     return true;
 }

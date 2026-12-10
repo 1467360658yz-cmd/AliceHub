@@ -38,6 +38,7 @@ def adapt_review(name, s, block):
         s=required(s, 'struct HubSettingsView: View {', 'struct HubSettingsView: View {\n    @EnvironmentObject private var sessions: MacGameSessions')
         s=required(s, '.disabled(syncing)', '.disabled(syncing || !sessions.entries.isEmpty)', count=6)
         s=required(s, 'WebDavSettingsView(gamesDir: games, parentSyncing: $syncing, canSync: true)', 'WebDavSettingsView(gamesDir: games, parentSyncing: $syncing, canSync: sessions.entries.isEmpty)')
+        s=required(s, '{ GameLibrary.resolvedSaveDirectoryName(for: $0, documents: docs) }', '{ MacPaths.saveSyncName(game: Game(url: $0), name: GameLibrary.resolvedSaveDirectoryName(for: $0, documents: docs), bootEntry: GameLibrary.storedBootEntry(for: $0)) }')
         for signature in ['private func syncNow(picking folder: URL? = nil) {', 'private func exportAllSaves() {', 'private func importAllSaves(from url: URL) {']:
             s=required(s, signature, signature+'\n        guard sessions.entries.isEmpty else { return }')
         a=s.index('                    Toggle("检查更新"'); b=s.index('                    Toggle("在线安装"', a)

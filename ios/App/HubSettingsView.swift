@@ -511,11 +511,6 @@ private struct WebDavSettingsView: View {
             feedbackText = localized("请输入 WebDAV 服务器地址。")
             return
         }
-        guard cfg.syncAllGames || !cfg.selectedGames.isEmpty else {
-            feedbackIsError = true
-            feedbackText = localized("请先选择至少一款要同步的游戏。")
-            return
-        }
         busy = true
         feedbackIsError = false
         feedbackText = localized("正在测试连接…")
@@ -759,10 +754,12 @@ private struct WebDavGamePickerView: View {
         .listStyle(.insetGrouped).modifier(HubListStyle())
         .navigationTitle("选择同步游戏").navigationBarTitleDisplayMode(.inline)
         .onAppear {
+            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             availableGames = WebDavSaveSync.availableGameKeys(
                 gamesDir: gamesDir,
+                documents: docs,
                 extraSelected: Array(selectedGames)
-            )
+            ) { GameLibrary.resolvedSaveDirectoryName(for: $0, documents: docs) }
         }
     }
 }

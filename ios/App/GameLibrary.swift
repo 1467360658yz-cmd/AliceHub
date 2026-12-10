@@ -1816,6 +1816,36 @@ final class GameLibrary: ObservableObject {
         return false
     }
 
+    static func storedBootEntry(for gameURL: URL) -> String {
+        let game = Game(url: gameURL)
+        return UserDefaults.standard.string(forKey: bootEntryKey(game))
+            ?? UserDefaults.standard.string(forKey: "hub.system4BootEntry." + game.name)
+            ?? ""
+    }
+
+    static func resolvedSaveDirectoryName(for gameURL: URL, documents: URL) -> String {
+        let base = gameURL.lastPathComponent
+        let bootEntry = storedBootEntry(for: gameURL)
+        let target = (try? launchInfo(gameURL, bootEntry: bootEntry))?.target ?? gameURL
+        let dsrName = "\(base)\(daiSengokuSaveDirSuffix)"
+        if target.path == gameURL.path {
+            let status = daiSengokuIniStatus(gameURL)
+            guard status.usesDSR else { return base }
+            let savesRoot = documents.appendingPathComponent("Saves")
+            if status.nonCanonicalCaseOnly &&
+                !directoryHasFiles(savesRoot.appendingPathComponent(dsrName)) &&
+                directoryHasFiles(savesRoot.appendingPathComponent(base)) &&
+                system4BootEntries(gameURL).count <= 1 {
+                return base
+            }
+            return dsrName
+        } else if target.pathExtension.lowercased() == "ini" || target.lastPathComponent.lowercased() == "alicestart.chs" {
+            return iniUsesDaiSengokuSaveFolder(target) == true ? dsrName : base
+        } else {
+            return base
+        }
+    }
+
     private func saveDirectoryName(for gameURL: URL, target: URL) -> String {
         let base = gameURL.lastPathComponent
         let dsrName = "\(base)\(Self.daiSengokuSaveDirSuffix)"
