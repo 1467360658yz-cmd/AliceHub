@@ -20,6 +20,10 @@
 #ifndef __TEXTHOOK__
 #define __TEXTHOOK__
 
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
 enum texthook_mode {
 	TEXTHOOK_NONE,
 	TEXTHOOK_PRINT,
@@ -32,5 +36,9 @@ void texthook_message(const char *m);
 void texthook_newline(void);
 void texthook_nextpage(void);
 void texthook_keywait(void);
+#ifdef __ANDROID__
+void texthook_android_set_capture_enabled(bool enabled);
+uint8_t *texthook_android_poll_captured(int64_t after_seq, size_t *out_len);
+#endif
 
 #endif /* __TEXTHOOK__ */

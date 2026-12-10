@@ -2105,6 +2105,13 @@ static enum opcode execute_instruction(enum opcode opcode)
 			VM_ERROR("Invalid message index: %d", get_argument(0));
 		if (config.echo)
 			echo_message(get_argument(0));
+#ifdef __ANDROID__
+		if (unlikely(text_capture_is_enabled())) {
+			struct string *msg_str = ain->messages[get_argument(0)];
+			if (msg_str && msg_str->size > 0)
+				text_capture_push_vm_string(msg_str->text, (size_t)msg_str->size);
+		}
+#endif
 		if (ain->msgf < 0)
 			break;
 		if (ain->msgf >= ain->nr_functions || !ain->functions[ain->msgf].address)

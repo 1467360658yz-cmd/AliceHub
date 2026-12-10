@@ -31,6 +31,7 @@
 #include "nact.h"
 #include "s39ain.h"
 #include "system.h"
+#include "texthook.h"
 #include "variable.h"
 #include "alicehub_bridge.h"
 #include "escalayer_modifier.h"
@@ -1315,6 +1316,31 @@ Java_io_github_kichikuou_xsystem4_FontStatusBridge_nativeGetFontStatus(
 	JNIEnv *env, jclass clazz) {
 	(void)env; (void)clazz;
 	return (jint)font_user_font_status();
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetTextCaptureEnabled(
+	JNIEnv *env, jclass clazz, jboolean enabled) {
+	(void)env; (void)clazz;
+	texthook_android_set_capture_enabled(enabled == JNI_TRUE);
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativePollCapturedText(
+	JNIEnv *env, jclass clazz, jlong afterSeq) {
+	(void)clazz;
+	size_t len = 0;
+	uint8_t *buf = texthook_android_poll_captured((int64_t)afterSeq, &len);
+	if (!buf || len == 0) {
+		free(buf);
+		return NULL;
+	}
+	jbyteArray arr = (*env)->NewByteArray(env, (jsize)len);
+	if (arr) {
+		(*env)->SetByteArrayRegion(env, arr, 0, (jsize)len, (const jbyte *)buf);
+	}
+	free(buf);
+	return arr;
 }
 
 #endif // __ANDROID__

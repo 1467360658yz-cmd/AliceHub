@@ -32,6 +32,7 @@
 #include "gfx/font.h"
 #ifdef __ANDROID__
 #include <jni.h>
+#include <pthread.h>
 #endif
 #ifdef ALICEHUB_IOS
 #include "sact.h"
@@ -1145,6 +1146,158 @@ int gfx_user_font_status(void)
 }
 
 #ifdef __ANDROID__
+#define TEXT_CAPTURE_RING_CAP 64
+#define TEXT_CAPTURE_ENTRY_MAX 4096
+
+struct text_capture_entry {
+	int64_t seq;
+	char kind;
+	char *text;
+	size_t len;
+};
+
+static int text_capture_enabled = 0;
+static pthread_mutex_t text_capture_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct text_capture_entry text_capture_ring[TEXT_CAPTURE_RING_CAP];
+static int text_capture_head = 0;
+static int text_capture_count = 0;
+static int64_t text_capture_seq = 0;
+
+bool text_capture_is_enabled(void)
+{
+	return __atomic_load_n(&text_capture_enabled, __ATOMIC_RELAXED) != 0;
+}
+
+static void text_capture_store_utf8(char kind, const char *utf, size_t utf_len)
+{
+	if (!utf || utf_len == 0)
+		return;
+	while (utf_len > 0 && ((unsigned char)utf[0] <= 0x20)) {
+		utf++;
+		utf_len--;
+	}
+	while (utf_len > 0 && ((unsigned char)utf[utf_len - 1] <= 0x20)) {
+		utf_len--;
+	}
+	if (utf_len == 0)
+		return;
+	if (utf_len > TEXT_CAPTURE_ENTRY_MAX) {
+		utf_len = TEXT_CAPTURE_ENTRY_MAX;
+		while (utf_len > 0 && (((unsigned char)utf[utf_len] & 0xC0) == 0x80))
+			utf_len--;
+	}
+	if (utf_len == 0)
+		return;
+
+	char *copy = (char *)malloc(utf_len + 1);
+	if (!copy)
+		return;
+	for (size_t i = 0; i < utf_len; i++) {
+		unsigned char ch = (unsigned char)utf[i];
+		copy[i] = (ch == 0x1e || ch == 0x00) ? ' ' : (char)ch;
+	}
+	copy[utf_len] = '\0';
+
+	pthread_mutex_lock(&text_capture_lock);
+	int slot = (text_capture_head + text_capture_count) % TEXT_CAPTURE_RING_CAP;
+	if (text_capture_count == TEXT_CAPTURE_RING_CAP) {
+		free(text_capture_ring[text_capture_head].text);
+		text_capture_ring[text_capture_head].text = NULL;
+		text_capture_head = (text_capture_head + 1) % TEXT_CAPTURE_RING_CAP;
+	} else {
+		text_capture_count++;
+	}
+	text_capture_seq++;
+	text_capture_ring[slot].seq = text_capture_seq;
+	text_capture_ring[slot].kind = kind;
+	text_capture_ring[slot].text = copy;
+	text_capture_ring[slot].len = utf_len;
+	pthread_mutex_unlock(&text_capture_lock);
+}
+
+void text_capture_push_vm_string(const char *raw, size_t len)
+{
+	if (!raw || len == 0 || !text_capture_is_enabled())
+		return;
+	char *utf = mai_sjis2utf(raw, len);
+	if (!utf)
+		return;
+	text_capture_store_utf8('L', utf, strlen(utf));
+	free(utf);
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetTextCaptureEnabled(
+		JNIEnv *env, jclass clazz, jboolean enabled)
+{
+	(void)env;
+	(void)clazz;
+	__atomic_store_n(&text_capture_enabled, enabled ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativePollCapturedText(
+		JNIEnv *env, jclass clazz, jlong afterSeq)
+{
+	(void)clazz;
+	pthread_mutex_lock(&text_capture_lock);
+	if (text_capture_count == 0 || text_capture_seq <= (int64_t)afterSeq) {
+		pthread_mutex_unlock(&text_capture_lock);
+		return NULL;
+	}
+
+	char header[32];
+	int hlen = snprintf(header, sizeof(header), "%lld\n", (long long)text_capture_seq);
+	if (hlen < 0)
+		hlen = 0;
+
+	size_t total = (size_t)hlen;
+	int matched = 0;
+	for (int i = 0; i < text_capture_count; i++) {
+		int idx = (text_capture_head + i) % TEXT_CAPTURE_RING_CAP;
+		if (text_capture_ring[idx].seq > (int64_t)afterSeq && text_capture_ring[idx].text) {
+			if (matched > 0)
+				total += 1;
+			total += 2 + text_capture_ring[idx].len;
+			matched++;
+		}
+	}
+	if (matched == 0) {
+		pthread_mutex_unlock(&text_capture_lock);
+		return NULL;
+	}
+
+	uint8_t *buf = (uint8_t *)malloc(total);
+	if (!buf) {
+		pthread_mutex_unlock(&text_capture_lock);
+		return NULL;
+	}
+	size_t pos = 0;
+	memcpy(buf + pos, header, (size_t)hlen);
+	pos += (size_t)hlen;
+	int emitted = 0;
+	for (int i = 0; i < text_capture_count; i++) {
+		int idx = (text_capture_head + i) % TEXT_CAPTURE_RING_CAP;
+		if (text_capture_ring[idx].seq > (int64_t)afterSeq && text_capture_ring[idx].text) {
+			if (emitted > 0)
+				buf[pos++] = 0x1e;
+			buf[pos++] = (uint8_t)text_capture_ring[idx].kind;
+			buf[pos++] = '\t';
+			memcpy(buf + pos, text_capture_ring[idx].text, text_capture_ring[idx].len);
+			pos += text_capture_ring[idx].len;
+			emitted++;
+		}
+	}
+	pthread_mutex_unlock(&text_capture_lock);
+
+	jbyteArray arr = (*env)->NewByteArray(env, (jsize)pos);
+	if (arr) {
+		(*env)->SetByteArrayRegion(env, arr, 0, (jsize)pos, (const jbyte *)buf);
+	}
+	free(buf);
+	return arr;
+}
+
 JNIEXPORT jint JNICALL
 Java_io_github_kichikuou_xsystem4_FontStatusBridge_nativeGetFontStatus(JNIEnv *env, jclass clazz)
 {

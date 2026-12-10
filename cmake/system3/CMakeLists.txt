@@ -6735,13 +6735,86 @@ if(NOT DEFINED sdlmain_source)
   set(sdlmain_source "${CMAKE_CURRENT_BINARY_DIR}/sdlmain.cpp")
   file(CONFIGURE OUTPUT "${sdlmain_source}" CONTENT "${patched_sdlmain_cpp}" @ONLY)
 endif()
+file(READ "${src}/texthook.cpp" patched_texthook_cpp)
+alicehub_patch_replace(patched_texthook_cpp
+  [=[#include "texthook.h"]=]
+  [=[#include "texthook.h"
+#ifdef __ANDROID__
+extern "C" {
+void alicehub_sys3_texthook_char(int page, int c);
+void alicehub_sys3_texthook_newline(void);
+void alicehub_sys3_texthook_nextpage(void);
+void alicehub_sys3_texthook_keywait(void);
+}
+#endif]=]
+  "texthook.cpp Android capture forward declarations")
+alicehub_patch_replace(patched_texthook_cpp
+  [=[void texthook_character(int page, int c) {
+	if (suppression_state == INIT)
+		suppression_state = suppression_set.count(page) ? SUPPRESSING : EMITTING;
+	if (suppression_state == SUPPRESSING)
+		return;
+	handler->character(page, c);
+}
+
+void texthook_newline(void) {
+	handler->newline();
+	suppression_state = INIT;
+}
+
+void texthook_nextpage(void) {
+	handler->nextpage();
+	suppression_state = INIT;
+}
+
+void texthook_keywait(void) {
+	handler->keywait();
+	suppression_state = INIT;
+}]=]
+  [=[void texthook_character(int page, int c) {
+	if (suppression_state == INIT)
+		suppression_state = suppression_set.count(page) ? SUPPRESSING : EMITTING;
+	if (suppression_state == SUPPRESSING)
+		return;
+#ifdef __ANDROID__
+	alicehub_sys3_texthook_char(page, c);
+#endif
+	handler->character(page, c);
+}
+
+void texthook_newline(void) {
+#ifdef __ANDROID__
+	alicehub_sys3_texthook_newline();
+#endif
+	handler->newline();
+	suppression_state = INIT;
+}
+
+void texthook_nextpage(void) {
+#ifdef __ANDROID__
+	alicehub_sys3_texthook_nextpage();
+#endif
+	handler->nextpage();
+	suppression_state = INIT;
+}
+
+void texthook_keywait(void) {
+#ifdef __ANDROID__
+	alicehub_sys3_texthook_keywait();
+#endif
+	handler->keywait();
+	suppression_state = INIT;
+}]=]
+  "texthook.cpp Android AI translation text capture hooks")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/texthook.cpp" CONTENT "${patched_texthook_cpp}" @ONLY)
+
 target_sources(system3 PRIVATE
   platform.cpp
   "${sdlmain_source}"
   "${CMAKE_CURRENT_BINARY_DIR}/config.cpp"
   "${CMAKE_CURRENT_BINARY_DIR}/fileio.cpp"
   "${CMAKE_CURRENT_BINARY_DIR}/encoding.cpp"
-  "${src}/texthook.cpp"
+  "${CMAKE_CURRENT_BINARY_DIR}/texthook.cpp"
   "${CMAKE_CURRENT_BINARY_DIR}/fm/makofm.cpp"
   "${CMAKE_CURRENT_BINARY_DIR}/fm/mako_ymfm.cpp"
   "${CMAKE_CURRENT_BINARY_DIR}/mako.cpp"

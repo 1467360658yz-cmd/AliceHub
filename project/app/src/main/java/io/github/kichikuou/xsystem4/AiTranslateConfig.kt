@@ -1,0 +1,382 @@
+package io.github.kichikuou.xsystem4
+
+import android.content.Context
+import org.json.JSONObject
+import java.io.File
+import java.util.Locale
+
+/**
+ * Cross-process AI machine translation configuration stored in app-private storage
+ * (`filesDir/ai_translate_config.json`, mode 0600).
+ *
+ * File-based atomic storage is used instead of SharedPreferences because the game
+ * runs in `:game` while settings are edited in the main UI process.
+ */
+object AiTranslateConfig {
+    private const val CONFIG_FILE_NAME = "ai_translate_config.json"
+
+    const val DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
+    const val DEFAULT_MODEL = "deepseek-chat"
+    const val DEFAULT_TARGET_LANG = "简体中文"
+    const val SOURCE_AUTO = "auto"
+    const val DEFAULT_CONTEXT_TURNS = 4
+    const val MIN_CONTEXT_TURNS = 0
+    const val MAX_CONTEXT_TURNS = 10
+    const val DEFAULT_TIMEOUT_SECONDS = 20
+    const val MIN_TIMEOUT_SECONDS = 5
+    const val MAX_TIMEOUT_SECONDS = 60
+    const val DEFAULT_TEMPERATURE = 0.2
+    const val DEFAULT_FONT_SIZE_SP = 15
+    const val MIN_FONT_SIZE_SP = 11
+    const val MAX_FONT_SIZE_SP = 24
+    const val DEFAULT_ALPHA_PERCENT = 78
+    const val MIN_ALPHA_PERCENT = 35
+    const val MAX_ALPHA_PERCENT = 100
+
+    data class ProviderPreset(
+        val id: String,
+        val label: String,
+        val baseUrl: String,
+        val defaultModel: String,
+        val requiresApiKey: Boolean = true
+    )
+
+    val PROVIDER_PRESETS: List<ProviderPreset> = listOf(
+        ProviderPreset(
+            id = "deepseek",
+            label = "DeepSeek",
+            baseUrl = "https://api.deepseek.com/v1",
+            defaultModel = "deepseek-chat"
+        ),
+        ProviderPreset(
+            id = "openai",
+            label = "OpenAI",
+            baseUrl = "https://api.openai.com/v1",
+            defaultModel = "gpt-4o-mini"
+        ),
+        ProviderPreset(
+            id = "siliconflow",
+            label = "硅基流动",
+            baseUrl = "https://api.siliconflow.cn/v1",
+            defaultModel = "Qwen/Qwen2.5-14B-Instruct"
+        ),
+        ProviderPreset(
+            id = "openrouter",
+            label = "OpenRouter",
+            baseUrl = "https://openrouter.ai/api/v1",
+            defaultModel = "google/gemini-2.0-flash-001"
+        ),
+        ProviderPreset(
+            id = "ollama",
+            label = "Ollama",
+            baseUrl = "http://127.0.0.1:11434/v1",
+            defaultModel = "qwen2.5:7b",
+            requiresApiKey = false
+        )
+    )
+
+    val TARGET_LANGUAGE_OPTIONS: List<String> = listOf(
+        "简体中文",
+        "繁體中文",
+        "English",
+        "日本語",
+        "한국어"
+    )
+
+    val SOURCE_LANGUAGE_OPTIONS: List<String> = listOf(
+        SOURCE_AUTO,
+        "日本語",
+        "English",
+        "简体中文",
+        "繁體中文"
+    )
+
+    data class GameSettings(
+        val enabled: Boolean = false,
+        val sourceLanguage: String = SOURCE_AUTO,
+        val targetLanguageOverride: String = "",
+        val glossary: String = "",
+        val customPrompt: String = ""
+    )
+
+    data class GlobalConfig(
+        val revision: Long = 0L,
+        val apiBaseUrl: String = DEFAULT_BASE_URL,
+        val apiKey: String = "",
+        val model: String = DEFAULT_MODEL,
+        val targetLanguage: String = DEFAULT_TARGET_LANG,
+        val contextTurns: Int = DEFAULT_CONTEXT_TURNS,
+        val timeoutSeconds: Int = DEFAULT_TIMEOUT_SECONDS,
+        val temperature: Double = DEFAULT_TEMPERATURE,
+        val showOriginalText: Boolean = true,
+        val overlayFontSizeSp: Int = DEFAULT_FONT_SIZE_SP,
+        val overlayAlphaPercent: Int = DEFAULT_ALPHA_PERCENT,
+        val overlayPosXFraction: Float = -1f,
+        val overlayPosYFraction: Float = -1f,
+        val games: Map<String, GameSettings> = emptyMap()
+    ) {
+        fun forGame(gameKey: String?): GameSettings {
+            val norm = normalizeGameKey(gameKey) ?: return GameSettings()
+            return games[norm] ?: GameSettings()
+        }
+
+        fun effectiveForGame(gameKey: String?): EffectiveConfig {
+            val game = forGame(gameKey)
+            return EffectiveConfig(
+                revision = revision,
+                gameKey = normalizeGameKey(gameKey).orEmpty(),
+                enabled = game.enabled,
+                apiBaseUrl = apiBaseUrl.trim(),
+                apiKey = apiKey.trim(),
+                model = model.trim(),
+                sourceLanguage = game.sourceLanguage.trim().ifEmpty { SOURCE_AUTO },
+                targetLanguage = game.targetLanguageOverride.trim()
+                    .ifEmpty { targetLanguage.trim().ifEmpty { DEFAULT_TARGET_LANG } },
+                glossary = game.glossary.trim(),
+                customPrompt = game.customPrompt.trim(),
+                contextTurns = contextTurns.coerceIn(MIN_CONTEXT_TURNS, MAX_CONTEXT_TURNS),
+                timeoutSeconds = timeoutSeconds.coerceIn(MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS),
+                temperature = temperature.coerceIn(0.0, 1.5),
+                showOriginalText = showOriginalText,
+                overlayFontSizeSp = overlayFontSizeSp.coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP),
+                overlayAlphaPercent = overlayAlphaPercent.coerceIn(MIN_ALPHA_PERCENT, MAX_ALPHA_PERCENT),
+                overlayPosXFraction = overlayPosXFraction,
+                overlayPosYFraction = overlayPosYFraction
+            )
+        }
+    }
+
+    data class EffectiveConfig(
+        val revision: Long,
+        val gameKey: String,
+        val enabled: Boolean,
+        val apiBaseUrl: String,
+        val apiKey: String,
+        val model: String,
+        val sourceLanguage: String,
+        val targetLanguage: String,
+        val glossary: String,
+        val customPrompt: String,
+        val contextTurns: Int,
+        val timeoutSeconds: Int,
+        val temperature: Double,
+        val showOriginalText: Boolean,
+        val overlayFontSizeSp: Int,
+        val overlayAlphaPercent: Int,
+        val overlayPosXFraction: Float,
+        val overlayPosYFraction: Float
+    ) {
+        fun isEndpointConfigured(): Boolean =
+            apiBaseUrl.isNotBlank() && model.isNotBlank()
+
+        fun isLikelyLocalEndpoint(): Boolean {
+            val lower = apiBaseUrl.trim().lowercase(Locale.ROOT)
+            return lower.startsWith("http://127.0.0.1") ||
+                lower.startsWith("http://localhost") ||
+                lower.startsWith("http://10.") ||
+                lower.startsWith("http://192.168.") ||
+                lower.startsWith("http://[::1]")
+        }
+
+        fun isReadyToTranslate(): Boolean =
+            isEndpointConfigured() && (apiKey.isNotBlank() || isLikelyLocalEndpoint())
+    }
+
+    private val fileLock = Any()
+
+    fun normalizeGameKey(raw: String?): String? =
+        raw?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun parseGlossaryEntries(glossary: String): List<Pair<String, String>> {
+        if (glossary.isBlank()) return emptyList()
+        val result = ArrayList<Pair<String, String>>()
+        for (rawLine in glossary.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#") || line.startsWith("//")) continue
+            val sep = when {
+                line.contains('=') -> '='
+                line.contains("->") -> null
+                line.contains('：') -> '：'
+                line.contains(':') -> ':'
+                else -> null
+            }
+            val pair = if (sep != null) {
+                val idx = line.indexOf(sep)
+                line.substring(0, idx).trim() to line.substring(idx + 1).trim()
+            } else if (line.contains("->")) {
+                val idx = line.indexOf("->")
+                line.substring(0, idx).trim() to line.substring(idx + 2).trim()
+            } else {
+                continue
+            }
+            if (pair.first.isNotEmpty() && pair.second.isNotEmpty()) {
+                result.add(pair)
+            }
+        }
+        return result
+    }
+
+    private fun configFile(context: Context): File =
+        File(context.applicationContext.filesDir, CONFIG_FILE_NAME)
+
+    fun load(context: Context): GlobalConfig = synchronized(fileLock) {
+        val file = configFile(context)
+        if (!file.isFile) return GlobalConfig()
+        return try {
+            fromJson(JSONObject(file.readText(Charsets.UTF_8)))
+        } catch (_: Throwable) {
+            GlobalConfig()
+        }
+    }
+
+    fun isEnabledForGame(context: Context, gameKey: String?): Boolean {
+        val norm = normalizeGameKey(gameKey) ?: return false
+        return load(context).forGame(norm).enabled
+    }
+
+    fun save(context: Context, config: GlobalConfig): GlobalConfig = synchronized(fileLock) {
+        val existingRev = try {
+            val f = configFile(context)
+            if (f.isFile) JSONObject(f.readText(Charsets.UTF_8)).optLong("revision", 0L) else 0L
+        } catch (_: Throwable) {
+            0L
+        }
+        val next = config.copy(
+            revision = maxOf(existingRev, config.revision) + 1L,
+            apiBaseUrl = config.apiBaseUrl.trim(),
+            apiKey = config.apiKey.trim(),
+            model = config.model.trim(),
+            targetLanguage = config.targetLanguage.trim().ifEmpty { DEFAULT_TARGET_LANG },
+            contextTurns = config.contextTurns.coerceIn(MIN_CONTEXT_TURNS, MAX_CONTEXT_TURNS),
+            timeoutSeconds = config.timeoutSeconds.coerceIn(MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS),
+            temperature = config.temperature.coerceIn(0.0, 1.5),
+            overlayFontSizeSp = config.overlayFontSizeSp.coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP),
+            overlayAlphaPercent = config.overlayAlphaPercent.coerceIn(MIN_ALPHA_PERCENT, MAX_ALPHA_PERCENT)
+        )
+        writeAtomically(configFile(context), toJson(next).toString(2))
+        next
+    }
+
+    fun updateOverlayPosition(context: Context, xFraction: Float, yFraction: Float) {
+        synchronized(fileLock) {
+            val current = load(context)
+            val clampedX = xFraction.coerceIn(0f, 1f)
+            val clampedY = yFraction.coerceIn(0f, 1f)
+            if (kotlin.math.abs(current.overlayPosXFraction - clampedX) < 0.005f &&
+                kotlin.math.abs(current.overlayPosYFraction - clampedY) < 0.005f
+            ) {
+                return
+            }
+            save(context, current.copy(overlayPosXFraction = clampedX, overlayPosYFraction = clampedY))
+        }
+    }
+
+    fun updateShowOriginalText(context: Context, showOriginal: Boolean): GlobalConfig = synchronized(fileLock) {
+        val current = load(context)
+        if (current.showOriginalText == showOriginal) {
+            current
+        } else {
+            save(context, current.copy(showOriginalText = showOriginal))
+        }
+    }
+
+    fun toJson(config: GlobalConfig): JSONObject {
+        val root = JSONObject()
+        root.put("revision", config.revision)
+        root.put("apiBaseUrl", config.apiBaseUrl)
+        root.put("apiKey", config.apiKey)
+        root.put("model", config.model)
+        root.put("targetLanguage", config.targetLanguage)
+        root.put("contextTurns", config.contextTurns)
+        root.put("timeoutSeconds", config.timeoutSeconds)
+        root.put("temperature", config.temperature)
+        root.put("showOriginalText", config.showOriginalText)
+        root.put("overlayFontSizeSp", config.overlayFontSizeSp)
+        root.put("overlayAlphaPercent", config.overlayAlphaPercent)
+        root.put("overlayPosXFraction", config.overlayPosXFraction.toDouble())
+        root.put("overlayPosYFraction", config.overlayPosYFraction.toDouble())
+        val gamesObj = JSONObject()
+        for ((key, gs) in config.games) {
+            val norm = normalizeGameKey(key) ?: continue
+            val g = JSONObject()
+            g.put("enabled", gs.enabled)
+            g.put("sourceLanguage", gs.sourceLanguage)
+            g.put("targetLanguageOverride", gs.targetLanguageOverride)
+            g.put("glossary", gs.glossary)
+            g.put("customPrompt", gs.customPrompt)
+            gamesObj.put(norm, g)
+        }
+        root.put("games", gamesObj)
+        return root
+    }
+
+    fun fromJson(root: JSONObject): GlobalConfig {
+        val games = LinkedHashMap<String, GameSettings>()
+        val gamesObj = root.optJSONObject("games")
+        if (gamesObj != null) {
+            val keys = gamesObj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val norm = normalizeGameKey(key) ?: continue
+                val g = gamesObj.optJSONObject(key) ?: continue
+                games[norm] = GameSettings(
+                    enabled = g.optBoolean("enabled", false),
+                    sourceLanguage = g.optString("sourceLanguage", SOURCE_AUTO).ifBlank { SOURCE_AUTO },
+                    targetLanguageOverride = g.optString("targetLanguageOverride", ""),
+                    glossary = g.optString("glossary", ""),
+                    customPrompt = g.optString("customPrompt", "")
+                )
+            }
+        }
+        return GlobalConfig(
+            revision = root.optLong("revision", 0L),
+            apiBaseUrl = root.optString("apiBaseUrl", DEFAULT_BASE_URL),
+            apiKey = root.optString("apiKey", ""),
+            model = root.optString("model", DEFAULT_MODEL),
+            targetLanguage = root.optString("targetLanguage", DEFAULT_TARGET_LANG).ifBlank { DEFAULT_TARGET_LANG },
+            contextTurns = root.optInt("contextTurns", DEFAULT_CONTEXT_TURNS)
+                .coerceIn(MIN_CONTEXT_TURNS, MAX_CONTEXT_TURNS),
+            timeoutSeconds = root.optInt("timeoutSeconds", DEFAULT_TIMEOUT_SECONDS)
+                .coerceIn(MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS),
+            temperature = root.optDouble("temperature", DEFAULT_TEMPERATURE).coerceIn(0.0, 1.5),
+            showOriginalText = root.optBoolean("showOriginalText", true),
+            overlayFontSizeSp = root.optInt("overlayFontSizeSp", DEFAULT_FONT_SIZE_SP)
+                .coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP),
+            overlayAlphaPercent = root.optInt("overlayAlphaPercent", DEFAULT_ALPHA_PERCENT)
+                .coerceIn(MIN_ALPHA_PERCENT, MAX_ALPHA_PERCENT),
+            overlayPosXFraction = root.optDouble("overlayPosXFraction", -1.0).toFloat(),
+            overlayPosYFraction = root.optDouble("overlayPosYFraction", -1.0).toFloat(),
+            games = games
+        )
+    }
+
+    private fun writeAtomically(target: File, content: String) {
+        val parent = target.parentFile ?: return
+        if (!parent.isDirectory) {
+            parent.mkdirs()
+        }
+        val tmp = File(parent, "${target.name}.${System.nanoTime()}.tmp")
+        try {
+            tmp.writeText(content, Charsets.UTF_8)
+            applyPrivatePermissions(tmp)
+            if (!tmp.renameTo(target)) {
+                target.writeText(content, Charsets.UTF_8)
+                applyPrivatePermissions(target)
+            }
+        } finally {
+            if (tmp.exists()) {
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun applyPrivatePermissions(file: File) {
+        try {
+            file.setReadable(false, false)
+            file.setReadable(true, true)
+            file.setWritable(false, false)
+            file.setWritable(true, true)
+        } catch (_: Throwable) {
+        }
+    }
+}

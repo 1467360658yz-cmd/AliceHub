@@ -220,6 +220,8 @@ class XSystem4Activity : SDLActivity() {
 
     private var loadingLabel: TextView? = null
     private var modifierOverlay: FloatingModifierOverlay? = null
+    private var aiTranslatorOverlay: FloatingTranslatorOverlay? = null
+    private var isActivityResumed = false
     private var ctrlOverlayContainer: FrameLayout? = null
     private var ctrlPill: TextView? = null
     @Volatile
@@ -508,6 +510,7 @@ class XSystem4Activity : SDLActivity() {
         applyImmersiveFullscreen()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (isLegacySystem3Game) {
+            window.decorView.postDelayed({ ensureAiTranslatorAttached() }, 1200L)
             registerModernBackCallback()
             return
         }
@@ -557,6 +560,11 @@ class XSystem4Activity : SDLActivity() {
 
     fun currentUiScaleGameKey(): String? =
         GameModifierBridge.normalizeUiScaleGameKey(
+            launchedInstanceKey ?: effectiveGameRootFile()?.name ?: effectiveSaveDirFile()?.name
+        )
+
+    fun currentAiTranslateGameKey(): String? =
+        AiTranslateConfig.normalizeGameKey(
             launchedInstanceKey ?: effectiveGameRootFile()?.name ?: effectiveSaveDirFile()?.name
         )
 
@@ -843,6 +851,15 @@ class XSystem4Activity : SDLActivity() {
         }
     }
 
+    private fun ensureAiTranslatorAttached() {
+        if (isFinishing || isDestroyed) return
+        if (aiTranslatorOverlay == null) {
+            aiTranslatorOverlay = FloatingTranslatorOverlay(this).also { it.attach(isActivityResumed) }
+        } else {
+            aiTranslatorOverlay?.reloadConfigAndSync()
+        }
+    }
+
     private fun ensureOverlaysAttached() {
         if (isFinishing || isDestroyed) return
         attachVirtualGamepadOverlays()
@@ -852,6 +869,7 @@ class XSystem4Activity : SDLActivity() {
         if (modifierOverlay == null) {
             modifierOverlay = FloatingModifierOverlay(this).also { it.attach() }
         }
+        ensureAiTranslatorAttached()
     }
 
     private fun attachCtrlOverlay() {
@@ -1048,6 +1066,7 @@ class XSystem4Activity : SDLActivity() {
             )
             return
         }
+        aiTranslatorOverlay?.reloadConfigAndSync()
         if (isLegacySystem3Game) return
         if (intent.hasExtra(EXTRA_GAME_FONT)) {
             val incomingFont = intent.getStringExtra(EXTRA_GAME_FONT)?.takeIf { it.isNotBlank() }
@@ -1088,6 +1107,8 @@ class XSystem4Activity : SDLActivity() {
 
     override fun onPause() {
         traceEditorReturn("onPause.begin")
+        isActivityResumed = false
+        aiTranslatorOverlay?.onActivityPause()
         releaseActiveInputs()
         resetMovieSkipOverlay()
         if (!isLegacySystem3Game && isSystem3xGame()) {
@@ -1113,6 +1134,8 @@ class XSystem4Activity : SDLActivity() {
     override fun onResume() {
         traceEditorReturn("onResume.begin")
         super.onResume()
+        isActivityResumed = true
+        aiTranslatorOverlay?.onActivityResume()
         if (isLegacySystem3Game) return
         if (isSystem3xGame()) {
             xsystem35Midi.onActivityResume()
@@ -1780,6 +1803,8 @@ class XSystem4Activity : SDLActivity() {
 
     override fun onDestroy() {
         isDestroying = true
+        aiTranslatorOverlay?.destroy()
+        aiTranslatorOverlay = null
         fontStatusHandler.removeCallbacks(fontStatusCheck)
         unregisterModernBackCallback()
         unregisterControllerListener()
