@@ -65,6 +65,8 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
     private lateinit var btnSourceLang: Button
     private lateinit var labelContextTurns: TextView
     private lateinit var seekContextTurns: SeekBar
+    private lateinit var labelPrefetch: TextView
+    private lateinit var seekPrefetch: SeekBar
     private lateinit var labelTimeout: TextView
     private lateinit var seekTimeout: SeekBar
     private lateinit var inputGlossary: EditText
@@ -141,6 +143,8 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
         btnSourceLang = findViewById(R.id.btn_ai_source_lang)
         labelContextTurns = findViewById(R.id.label_ai_context_turns)
         seekContextTurns = findViewById(R.id.seek_ai_context_turns)
+        labelPrefetch = findViewById(R.id.label_ai_prefetch)
+        seekPrefetch = findViewById(R.id.seek_ai_prefetch)
         labelTimeout = findViewById(R.id.label_ai_timeout)
         seekTimeout = findViewById(R.id.seek_ai_timeout)
         inputGlossary = findViewById(R.id.input_ai_glossary)
@@ -204,6 +208,8 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
 
         seekContextTurns.progress = (globalConfig.contextTurns - AiTranslateConfig.MIN_CONTEXT_TURNS)
             .coerceIn(0, seekContextTurns.max)
+        seekPrefetch.progress = (globalConfig.prefetchCount - AiTranslateConfig.MIN_PREFETCH_COUNT)
+            .coerceIn(0, seekPrefetch.max)
         seekTimeout.progress = (globalConfig.timeoutSeconds - AiTranslateConfig.MIN_TIMEOUT_SECONDS)
             .coerceIn(0, seekTimeout.max)
         inputGlossary.setText(game.glossary)
@@ -225,7 +231,7 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
             UiKit.accentCard(this, accent, R.dimen.ui_radius_card, clickable = false)
         UiKit.tintSwitch(switchEnabled, accent)
         UiKit.tintSwitch(switchShowOriginal, accent)
-        listOf(seekContextTurns, seekTimeout, seekFontSize, seekAlpha).forEach {
+        listOf(seekContextTurns, seekPrefetch, seekTimeout, seekFontSize, seekAlpha).forEach {
             UiKit.tintSeekBar(it, accent)
         }
         listOf(btnTestConnection, btnClearCache, btnTargetLang, btnSourceLang).forEach {
@@ -279,6 +285,7 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         }
         seekContextTurns.setOnSeekBarChangeListener(sliderListener)
+        seekPrefetch.setOnSeekBarChangeListener(sliderListener)
         seekTimeout.setOnSeekBarChangeListener(sliderListener)
         seekFontSize.setOnSeekBarChangeListener(sliderListener)
         seekAlpha.setOnSeekBarChangeListener(sliderListener)
@@ -315,11 +322,17 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
 
     private fun updateSliderLabels() {
         val turns = AiTranslateConfig.MIN_CONTEXT_TURNS + seekContextTurns.progress
+        val prefetch = AiTranslateConfig.MIN_PREFETCH_COUNT + seekPrefetch.progress
         val timeout = AiTranslateConfig.MIN_TIMEOUT_SECONDS + seekTimeout.progress
         val fontSp = AiTranslateConfig.MIN_FONT_SIZE_SP + seekFontSize.progress
         val alphaPct = AiTranslateConfig.MIN_ALPHA_PERCENT + seekAlpha.progress
 
         labelContextTurns.text = getString(R.string.ai_translate_context_turns_fmt, turns)
+        labelPrefetch.text = if (prefetch <= 0) {
+            getString(R.string.ai_translate_prefetch_off)
+        } else {
+            getString(R.string.ai_translate_prefetch_fmt, prefetch)
+        }
         labelTimeout.text = getString(R.string.ai_translate_timeout_fmt, timeout)
         labelFontSize.text = getString(R.string.ai_translate_font_size_fmt, fontSp)
         labelAlpha.text = getString(R.string.ai_translate_alpha_fmt, alphaPct)
@@ -358,6 +371,7 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
             model = inputModel.text?.toString()?.trim().orEmpty(),
             targetLanguage = selectedTargetLang,
             contextTurns = AiTranslateConfig.MIN_CONTEXT_TURNS + seekContextTurns.progress,
+            prefetchCount = AiTranslateConfig.MIN_PREFETCH_COUNT + seekPrefetch.progress,
             timeoutSeconds = AiTranslateConfig.MIN_TIMEOUT_SECONDS + seekTimeout.progress,
             showOriginalText = switchShowOriginal.isChecked,
             overlayFontSizeSp = AiTranslateConfig.MIN_FONT_SIZE_SP + seekFontSize.progress,

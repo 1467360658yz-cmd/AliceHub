@@ -60,6 +60,18 @@ public class AiTranslateTest {
             }
 
             @Override
+            public String beginTranslateForInject(String sourceUtf8, boolean cacheOnly) {
+                if (cacheOnly) return null;
+                if ("ASYNC".equals(sourceUtf8)) return "";
+                return "译:" + sourceUtf8;
+            }
+
+            @Override
+            public String pollTranslateForInject(String sourceUtf8) {
+                return "ASYNC".equals(sourceUtf8) ? "译:异步完成" : null;
+            }
+
+            @Override
             public void prefetchBatchForInject(List<String> sourcesUtf8, boolean blocking) {
                 prefetched.clear();
                 prefetched.addAll(sourcesUtf8);
@@ -71,6 +83,13 @@ public class AiTranslateTest {
             assertNotNull(out);
             assertEquals("译:ランス「行くぞ！」", new String(out, StandardCharsets.UTF_8));
             assertNull(AiTranslateBridge.translateForInject("ランス「行くぞ！」".getBytes(StandardCharsets.UTF_8), true));
+
+            byte[] pending = AiTranslateBridge.beginTranslateForInject("ASYNC".getBytes(StandardCharsets.UTF_8), false);
+            assertNotNull(pending);
+            assertEquals(0, pending.length);
+            byte[] polled = AiTranslateBridge.pollTranslateForInject("ASYNC".getBytes(StandardCharsets.UTF_8));
+            assertNotNull(polled);
+            assertEquals("译:异步完成", new String(polled, StandardCharsets.UTF_8));
 
             AiTranslateBridge.prefetchBatchForInject("第一句\u001E第二句\u001E\u001E第三句".getBytes(StandardCharsets.UTF_8), true);
             assertEquals(3, prefetched.size());
@@ -368,6 +387,14 @@ public class AiTranslateTest {
                 rules.contains("translateForInject(byte[], boolean)")
         );
         assertTrue(
+                "ProGuard rules must keep beginTranslateForInject(byte[], boolean) for JNI GetStaticMethodID",
+                rules.contains("beginTranslateForInject(byte[], boolean)")
+        );
+        assertTrue(
+                "ProGuard rules must keep pollTranslateForInject(byte[]) for JNI GetStaticMethodID",
+                rules.contains("pollTranslateForInject(byte[])")
+        );
+        assertTrue(
                 "ProGuard rules must keep prefetchBatchForInject(byte[], boolean) for JNI GetStaticMethodID",
                 rules.contains("prefetchBatchForInject(byte[], boolean)")
         );
@@ -411,11 +438,14 @@ public class AiTranslateTest {
                                 "",
                                 ""
                         )
-                )
+                ),
+                16
         );
         AiTranslateConfig.GlobalConfig loaded =
                 AiTranslateConfig.INSTANCE.fromJson(AiTranslateConfig.INSTANCE.toJson(orig));
         assertTrue(loaded.getOverlayTransparent());
+        assertEquals(16, loaded.getPrefetchCount());
+        assertEquals(16, loaded.effectiveForGame("Ayumi").getPrefetchCount());
         assertTrue(loaded.effectiveForGame("Ayumi").getOverlayTransparent());
         assertTrue(loaded.effectiveForGame("Ayumi").getEnabled());
         assertTrue(loaded.effectiveForGame("Ayumi").isInjectMode());

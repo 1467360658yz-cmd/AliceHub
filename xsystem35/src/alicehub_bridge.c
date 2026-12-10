@@ -1322,10 +1322,27 @@ static int s35_inject_enabled = 0;
 static JavaVM *s35_inject_jvm = NULL;
 static jclass s35_inject_bridge_cls = NULL;
 static jmethodID s35_inject_mid = NULL;
+static jmethodID s35_begin_mid = NULL;
+static jmethodID s35_poll_mid = NULL;
+static jmethodID s35_prefetch_mid = NULL;
 static pthread_mutex_t s35_inject_jni_lock = PTHREAD_MUTEX_INITIALIZER;
 
 bool texthook_android_is_inject_enabled(void) {
 	return __atomic_load_n(&s35_inject_enabled, __ATOMIC_RELAXED) != 0;
+}
+
+static char *s35_copy_jbytearray(JNIEnv *env, jbyteArray arr) {
+	if (!arr)
+		return NULL;
+	jsize len = (*env)->GetArrayLength(env, arr);
+	if (len <= 0)
+		return NULL;
+	char *buf = (char *)malloc((size_t)len + 1);
+	if (!buf)
+		return NULL;
+	(*env)->GetByteArrayRegion(env, arr, 0, len, (jbyte *)buf);
+	buf[len] = '\0';
+	return buf;
 }
 
 char *texthook_android_translate_for_inject(const char *utf8, bool cache_only) {
@@ -1337,13 +1354,17 @@ char *texthook_android_translate_for_inject(const char *utf8, bool cache_only) {
 
 	JavaVM *jvm = NULL;
 	jclass cls = NULL;
-	jmethodID mid = NULL;
+	jmethodID begin_mid = NULL;
+	jmethodID poll_mid = NULL;
+	jmethodID sync_mid = NULL;
 	pthread_mutex_lock(&s35_inject_jni_lock);
 	jvm = s35_inject_jvm;
 	cls = s35_inject_bridge_cls;
-	mid = s35_inject_mid;
+	begin_mid = s35_begin_mid;
+	poll_mid = s35_poll_mid;
+	sync_mid = s35_inject_mid;
 	pthread_mutex_unlock(&s35_inject_jni_lock);
-	if (!jvm || !cls || !mid)
+	if (!jvm || !cls || (!begin_mid && !sync_mid))
 		return NULL;
 
 	JNIEnv *env = NULL;
@@ -1361,28 +1382,102 @@ char *texthook_android_translate_for_inject(const char *utf8, bool cache_only) {
 	jbyteArray in_arr = (*env)->NewByteArray(env, (jsize)utf_len);
 	if (in_arr) {
 		(*env)->SetByteArrayRegion(env, in_arr, 0, (jsize)utf_len, (const jbyte *)utf8);
-		jbyteArray out_arr = (jbyteArray)(*env)->CallStaticObjectMethod(
-			env, cls, mid, in_arr, cache_only ? JNI_TRUE : JNI_FALSE);
-		if ((*env)->ExceptionCheck(env)) {
-			(*env)->ExceptionClear(env);
-		} else if (out_arr) {
-			jsize out_len = (*env)->GetArrayLength(env, out_arr);
-			if (out_len > 0) {
-				result = (char *)malloc((size_t)out_len + 1);
-				if (result) {
-					(*env)->GetByteArrayRegion(env, out_arr, 0, out_len, (jbyte *)result);
-					result[out_len] = '\0';
+		if (begin_mid && poll_mid) {
+			jbyteArray out_arr = (jbyteArray)(*env)->CallStaticObjectMethod(
+				env, cls, begin_mid, in_arr, cache_only ? JNI_TRUE : JNI_FALSE);
+			bool pending = false;
+			if ((*env)->ExceptionCheck(env)) {
+				(*env)->ExceptionClear(env);
+			} else if (out_arr) {
+				if ((*env)->GetArrayLength(env, out_arr) > 0) {
+					result = s35_copy_jbytearray(env, out_arr);
+				} else {
+					pending = true;
 				}
 			}
+			if (out_arr)
+				(*env)->DeleteLocalRef(env, out_arr);
+
+			if (pending && !cache_only) {
+				Uint32 start_ticks = SDL_GetTicks();
+				while (texthook_android_is_inject_enabled() &&
+				       (Uint32)(SDL_GetTicks() - start_ticks) < 15000U) {
+					SDL_PumpEvents();
+					SDL_Delay(16);
+					jbyteArray poll_arr = (jbyteArray)(*env)->CallStaticObjectMethod(env, cls, poll_mid, in_arr);
+					bool still_running = false;
+					if ((*env)->ExceptionCheck(env)) {
+						(*env)->ExceptionClear(env);
+					} else if (poll_arr) {
+						if ((*env)->GetArrayLength(env, poll_arr) > 0) {
+							result = s35_copy_jbytearray(env, poll_arr);
+						} else {
+							still_running = true;
+						}
+					}
+					if (poll_arr)
+						(*env)->DeleteLocalRef(env, poll_arr);
+					if (result || !still_running)
+						break;
+				}
+			}
+		} else if (sync_mid) {
+			jbyteArray out_arr = (jbyteArray)(*env)->CallStaticObjectMethod(
+				env, cls, sync_mid, in_arr, cache_only ? JNI_TRUE : JNI_FALSE);
+			if ((*env)->ExceptionCheck(env)) {
+				(*env)->ExceptionClear(env);
+			} else if (out_arr) {
+				result = s35_copy_jbytearray(env, out_arr);
+			}
+			if (out_arr)
+				(*env)->DeleteLocalRef(env, out_arr);
 		}
-		if (out_arr)
-			(*env)->DeleteLocalRef(env, out_arr);
 		(*env)->DeleteLocalRef(env, in_arr);
 	}
 
 	if (attached)
 		(*jvm)->DetachCurrentThread(jvm);
 	return result;
+}
+
+void texthook_android_prefetch_batch(const char *payload_utf8, size_t len, bool blocking) {
+	if (!payload_utf8 || len == 0 || !texthook_android_is_inject_enabled())
+		return;
+
+	JavaVM *jvm = NULL;
+	jclass cls = NULL;
+	jmethodID mid = NULL;
+	pthread_mutex_lock(&s35_inject_jni_lock);
+	jvm = s35_inject_jvm;
+	cls = s35_inject_bridge_cls;
+	mid = s35_prefetch_mid;
+	pthread_mutex_unlock(&s35_inject_jni_lock);
+	if (!jvm || !cls || !mid)
+		return;
+
+	JNIEnv *env = NULL;
+	bool attached = false;
+	jint rc = (*jvm)->GetEnv(jvm, (void **)&env, JNI_VERSION_1_6);
+	if (rc == JNI_EDETACHED) {
+		if ((*jvm)->AttachCurrentThread(jvm, &env, NULL) != JNI_OK || !env)
+			return;
+		attached = true;
+	} else if (rc != JNI_OK || !env) {
+		return;
+	}
+
+	jbyteArray in_arr = (*env)->NewByteArray(env, (jsize)len);
+	if (in_arr) {
+		(*env)->SetByteArrayRegion(env, in_arr, 0, (jsize)len, (const jbyte *)payload_utf8);
+		(*env)->CallStaticVoidMethod(env, cls, mid, in_arr, blocking ? JNI_TRUE : JNI_FALSE);
+		if ((*env)->ExceptionCheck(env)) {
+			(*env)->ExceptionClear(env);
+		}
+		(*env)->DeleteLocalRef(env, in_arr);
+	}
+
+	if (attached)
+		(*jvm)->DetachCurrentThread(jvm);
 }
 
 JNIEXPORT void JNICALL
@@ -1407,6 +1502,27 @@ Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetInjectEnabled(
 		if ((*env)->ExceptionCheck(env)) {
 			(*env)->ExceptionClear(env);
 			s35_inject_mid = NULL;
+		}
+	}
+	if (!s35_begin_mid && s35_inject_bridge_cls) {
+		s35_begin_mid = (*env)->GetStaticMethodID(env, s35_inject_bridge_cls, "beginTranslateForInject", "([BZ)[B");
+		if ((*env)->ExceptionCheck(env)) {
+			(*env)->ExceptionClear(env);
+			s35_begin_mid = NULL;
+		}
+	}
+	if (!s35_poll_mid && s35_inject_bridge_cls) {
+		s35_poll_mid = (*env)->GetStaticMethodID(env, s35_inject_bridge_cls, "pollTranslateForInject", "([B)[B");
+		if ((*env)->ExceptionCheck(env)) {
+			(*env)->ExceptionClear(env);
+			s35_poll_mid = NULL;
+		}
+	}
+	if (!s35_prefetch_mid && s35_inject_bridge_cls) {
+		s35_prefetch_mid = (*env)->GetStaticMethodID(env, s35_inject_bridge_cls, "prefetchBatchForInject", "([BZ)V");
+		if ((*env)->ExceptionCheck(env)) {
+			(*env)->ExceptionClear(env);
+			s35_prefetch_mid = NULL;
 		}
 	}
 	pthread_mutex_unlock(&s35_inject_jni_lock);

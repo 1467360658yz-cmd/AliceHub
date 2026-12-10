@@ -43,5 +43,7 @@
 # AiTranslateBridge JNI callbacks invoked from xsystem4, xsystem35, and system3 via GetStaticMethodID.
 -keep class io.github.kichikuou.xsystem4.AiTranslateBridge {
     public static byte[] translateForInject(byte[], boolean);
+    public static byte[] beginTranslateForInject(byte[], boolean);
+    public static byte[] pollTranslateForInject(byte[]);
     public static void prefetchBatchForInject(byte[], boolean);
 }

@@ -33,6 +33,7 @@
 #include "input.h"
 #include "msgskip.h"
 #include "message.h"
+#include "texthook.h"
 #include "utfsjis.h"
 #include "selection.h"
 
@@ -314,6 +315,55 @@ static void init_selwindow() {
 		NOTICE("frameType is Default");
 		break;
 	}
+#ifdef __ANDROID__
+	if (texthook_android_is_inject_enabled() && regnum > 0) {
+		char *utfs[ELEMENT_MAX];
+		size_t total = 0;
+		int valid_cnt = 0;
+		for (i = 0; i < regnum; i++) {
+			utfs[i] = (elm[i][0] != '\0') ? toUTF8(elm[i]) : NULL;
+			if (utfs[i] && utfs[i][0] != '\0') {
+				total += strlen(utfs[i]) + (valid_cnt > 0 ? 1 : 0);
+				valid_cnt++;
+			}
+		}
+		if (total > 0) {
+			char *payload = (char *)malloc(total);
+			if (payload) {
+				size_t off = 0;
+				int emitted = 0;
+				for (i = 0; i < regnum; i++) {
+					if (!utfs[i] || utfs[i][0] == '\0')
+						continue;
+					if (emitted > 0)
+						payload[off++] = (char)0x1e;
+					size_t l = strlen(utfs[i]);
+					memcpy(payload + off, utfs[i], l);
+					off += l;
+					emitted++;
+				}
+				texthook_android_prefetch_batch(payload, off, false);
+				free(payload);
+			}
+		}
+		for (i = 0; i < regnum; i++) {
+			TRACE_MESSAGE("%d:%s\n", i + 1, elm[i]);
+			char *tr_utf = (utfs[i] && utfs[i][0] != '\0')
+				? texthook_android_translate_for_inject(utfs[i], false)
+				: NULL;
+			if (tr_utf && tr_utf[0] != '\0') {
+				for (char *p = tr_utf; *p; p++) {
+					if (*p == '\r' || *p == '\n') *p = ' ';
+				}
+				ags_drawStringUtf8(r.x + 2, r.y + i * (sel.MsgFontSize + 2) + 2, tr_utf, sel.MsgFontColor, sel.MsgFontSize, NULL);
+			} else {
+				ags_drawString(r.x + 2, r.y + i * (sel.MsgFontSize + 2) + 2, elm[i], sel.MsgFontColor, sel.MsgFontSize, NULL);
+			}
+			free(tr_utf);
+			free(utfs[i]);
+		}
+	} else
+#endif
 	for (i = 0; i < regnum; i++) {
 		TRACE_MESSAGE("%d:%s\n", i +1, elm[i]);
 		ags_drawString(r.x +2, r.y + i * (sel.MsgFontSize +2) +2, elm[i], sel.MsgFontColor, sel.MsgFontSize, NULL);

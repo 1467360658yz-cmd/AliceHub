@@ -320,6 +320,21 @@
                 android:max="10" />
 
             <TextView
+                android:id="@+id/label_ai_prefetch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:textAppearance="@style/TextAppearance.Launcher.Caption"
+                android:textSize="13sp" />
+
+            <SeekBar
+                android:id="@+id/seek_ai_prefetch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:max="24" />
+
+            <TextView
                 android:id="@+id/label_ai_timeout"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

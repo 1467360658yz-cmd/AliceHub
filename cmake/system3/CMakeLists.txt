@@ -4626,31 +4626,65 @@ void NACT::prefetch_upcoming_paragraphs()
 		return;
 
 	size_t pos = static_cast<size_t>(cur);
-	const size_t limit = std::min(size, pos + static_cast<size_t>(2048));
+	const size_t limit = std::min(size, pos + static_cast<size_t>(8192));
+	const size_t max_items = 16;
 	std::vector<std::string> upcoming;
-	upcoming.reserve(4);
+	upcoming.reserve(max_items);
 	std::string cur_para;
 	bool cur_translatable = false;
+	bool in_menu = false;
+	std::string menu_item;
+	bool menu_translatable = false;
 
 	auto finish_para = [&]() {
-		if (cur_translatable && !cur_para.empty()) {
+		if (cur_translatable && !cur_para.empty() && upcoming.size() < max_items) {
 			upcoming.push_back(std::move(cur_para));
 		}
 		cur_para.clear();
 		cur_translatable = false;
 	};
+	auto finish_menu = [&]() {
+		if (menu_translatable && !menu_item.empty() && upcoming.size() < max_items) {
+			upcoming.push_back(std::move(menu_item));
+		}
+		menu_item.clear();
+		menu_translatable = false;
+	};
+	auto skip_cali = [&]() -> bool {
+		int p = 1;
+		while (p > 0 && pos < limit) {
+			uint8_t d = data[pos++];
+			if (0x80 <= d && d <= 0xbf) {
+				p++;
+			} else if ((0xc0 <= d && d <= 0xff) || (0x00 <= d && d <= 0x3f)) {
+				if (pos >= limit) return false;
+				pos++;
+				p++;
+			} else if (0x40 <= d && d <= 0x76) {
+				p++;
+			} else if (0x77 <= d && d <= 0x7e) {
+				p--;
+			} else if (d == 0x7f) {
+				return p == 2;
+			} else {
+				return false;
+			}
+		}
+		return false;
+	};
+	auto skip_calis = [&](int n) -> bool {
+		for (int i = 0; i < n; ++i) {
+			if (!skip_cali())
+				return false;
+		}
+		return true;
+	};
 
-	while (pos < limit && upcoming.size() < 4) {
+	const bool is_sys3 = (game_id.sys_ver == 3);
+	int steps = 0;
+	while (pos < limit && upcoming.size() < max_items && steps < 800) {
+		steps++;
 		uint8_t c = data[pos];
-		if (c == 'A') {
-			finish_para();
-			++pos;
-			continue;
-		}
-		if (c == 'R') {
-			++pos;
-			continue;
-		}
 		if (is_message(c)) {
 			size_t seg_start = pos;
 			while (pos < limit && is_message(data[pos])) {
@@ -4661,25 +4695,155 @@ void NACT::prefetch_upcoming_paragraphs()
 			}
 			if (pos > seg_start) {
 				std::string line_utf;
-				if (ags_android_decode_sys3_text(
+				bool tr = ags_android_decode_sys3_text(
 						std::string_view(reinterpret_cast<const char*>(data + seg_start), pos - seg_start),
-						ags->draw_hankaku, line_utf)) {
-					cur_translatable = true;
-				}
-				if (!line_utf.empty()) {
-					if (!cur_para.empty())
-						cur_para.push_back('\n');
-					cur_para.append(line_utf);
+						ags->draw_hankaku, line_utf);
+				if (in_menu) {
+					if (tr) menu_translatable = true;
+					menu_item.append(line_utf);
+				} else {
+					if (tr) cur_translatable = true;
+					if (!line_utf.empty()) {
+						if (!cur_para.empty())
+							cur_para.push_back('\n');
+						cur_para.append(line_utf);
+					}
 				}
 			} else {
 				break;
 			}
 			continue;
 		}
-		break;
+		pos++;
+		if (c == 'A') {
+			finish_para();
+			continue;
+		}
+		if (c == 'R') {
+			continue;
+		}
+		if (!is_sys3) {
+			break;
+		}
+		switch (c) {
+		case '$':
+			finish_para();
+			if (in_menu) {
+				finish_menu();
+				in_menu = false;
+			} else {
+				if (pos + 2 > limit) { pos = limit; break; }
+				pos += 2;
+				in_menu = true;
+			}
+			break;
+		case ']':
+		case '}':
+		case 'F':
+			finish_para();
+			break;
+		case '!': {
+			finish_para();
+			if (pos >= limit) { pos = limit; break; }
+			uint8_t idx = data[pos++];
+			if (idx >= 0xc0) {
+				if (pos >= limit) { pos = limit; break; }
+				pos++;
+			}
+			if (!skip_cali()) pos = limit;
+			break;
+		}
+		case '{':
+			finish_para();
+			if (!skip_cali() || pos + 2 > limit) { pos = limit; break; }
+			pos += 2;
+			break;
+		case '@':
+		case '\\':
+			finish_para();
+			if (pos + 2 > limit) { pos = limit; break; }
+			pos += 2;
+			break;
+		case '&':
+		case '%':
+		case 'G':
+		case 'L':
+		case 'Q':
+			finish_para();
+			if (!skip_cali()) pos = limit;
+			break;
+		case 'S':
+		case 'X':
+			finish_para();
+			if (pos >= limit) { pos = limit; break; }
+			pos++;
+			break;
+		case '[':
+			finish_para();
+			if (pos + 4 > limit) { pos = limit; break; }
+			pos += 4;
+			break;
+		case ':':
+			finish_para();
+			if (!skip_cali() || pos + 4 > limit) { pos = limit; break; }
+			pos += 4;
+			break;
+		case 'B':
+			finish_para();
+			if (pos >= limit) { pos = limit; break; }
+			pos++;
+			if (!skip_calis(6)) pos = limit;
+			break;
+		case 'E':
+		case 'I':
+			finish_para();
+			if (!skip_calis(6)) pos = limit;
+			break;
+		case 'H':
+			finish_para();
+			if (pos >= limit) { pos = limit; break; }
+			pos++;
+			if (!skip_cali()) pos = limit;
+			break;
+		case 'J':
+		case 'T':
+		case 'U':
+		case 'V':
+		case 'Y':
+		case 'Z':
+			finish_para();
+			if (!skip_calis(2)) pos = limit;
+			break;
+		case 'N':
+			finish_para();
+			if (pos >= limit) { pos = limit; break; }
+			pos++;
+			if (!skip_calis(2)) pos = limit;
+			break;
+		case 'P':
+			finish_para();
+			if (!skip_calis(4)) pos = limit;
+			break;
+		case 'W':
+			finish_para();
+			if (!skip_calis(3)) pos = limit;
+			break;
+		case 'M':
+			finish_para();
+			while (pos < limit && data[pos] != ':') {
+				int mbl = encoding->mblen(data[pos]);
+				if (mbl <= 0 || pos + static_cast<size_t>(mbl) > limit) { pos = limit; break; }
+				pos += static_cast<size_t>(mbl);
+			}
+			if (pos < limit) pos++;
+			break;
+		default:
+			pos = limit;
+			break;
+		}
 	}
-	if (upcoming.size() < 4)
-		finish_para();
+	finish_menu();
+	finish_para();
 	if (upcoming.empty())
 		return;
 
@@ -4795,6 +4959,57 @@ alicehub_patch_replace(patched_nact_cpp
 	TRACE("A");]=]
   "NACT::cmd_a flush paragraph and trigger non-blocking lookahead prefetch")
 alicehub_patch_replace(patched_nact_cpp
+  [=[void NACT::cmd_page_jump()
+{
+	int next_page = cali();
+	sco.page_jump(next_page, 2);
+
+	TRACE("&%d:", next_page);
+}
+
+void NACT::cmd_page_call()
+{
+	int next_page = cali();
+	sco.page_call(next_page);
+
+	TRACE("%%%d:", next_page);
+}]=]
+  [=[void NACT::cmd_page_jump()
+{
+	int next_page = cali();
+	sco.page_jump(next_page, 2);
+#ifdef __ANDROID__
+	prefetch_upcoming_paragraphs();
+#endif
+
+	TRACE("&%d:", next_page);
+}
+
+void NACT::cmd_page_call()
+{
+	int next_page = cali();
+	sco.page_call(next_page);
+#ifdef __ANDROID__
+	prefetch_upcoming_paragraphs();
+#endif
+
+	TRACE("%%%d:", next_page);
+}]=]
+  "NACT::cmd_page_jump and cmd_page_call pre-translate upcoming scene")
+alicehub_patch_replace(patched_nact_cpp
+  [=[	if (selection != -1) {
+		sco.jump_to(menu_items[selection].addr);
+	}
+	menu_items.clear();]=]
+  [=[	if (selection != -1) {
+		sco.jump_to(menu_items[selection].addr);
+#ifdef __ANDROID__
+		prefetch_upcoming_paragraphs();
+#endif
+	}
+	menu_items.clear();]=]
+  "NACT::cmd_open_menu pre-translate chosen branch")
+alicehub_patch_replace(patched_nact_cpp
   [=[	sco.page_jump(next_page, next_addr);
 
 	mako->play_music(next_music);
@@ -4804,10 +5019,13 @@ alicehub_patch_replace(patched_nact_cpp
 	ags_android_clear_pending_menu_draws();
 #endif
 	sco.page_jump(next_page, next_addr);
+#ifdef __ANDROID__
+	prefetch_upcoming_paragraphs();
+#endif
 
 	mako->play_music(next_music);
 	return true;]=]
-  "NACT::load clear buffered Android inject state")
+  "NACT::load clear buffered Android inject state and pre-translate loaded page")
 alicehub_patch_replace(patched_nact_cpp
   [=[	delete ags;
 	delete mako;
@@ -6170,7 +6388,14 @@ void ags_android_flush_pending_menu_draws(AGS* ags)
 			payload.append(item.decoded_utf8);
 		}
 		if (!payload.empty()) {
-			alicehub_sys3_prefetch_batch(payload.data(), payload.size(), true);
+			// Submit menu batch asynchronously, then wait smoothly while pumping SDL events.
+			alicehub_sys3_prefetch_batch(payload.data(), payload.size(), false);
+			for (const auto& item : items) {
+				if (item.decoded_utf8.empty())
+					continue;
+				char *tr = alicehub_sys3_translate_for_inject(item.decoded_utf8.c_str(), false);
+				std::free(tr);
+			}
 		}
 	}
 

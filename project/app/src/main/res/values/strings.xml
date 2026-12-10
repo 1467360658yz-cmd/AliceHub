@@ -46,6 +46,8 @@
     <string name="ai_translate_source_lang">Source Language</string>
     <string name="ai_translate_source_auto">Auto detect</string>
     <string name="ai_translate_context_turns_fmt">Context history: %1$d turns</string>
+    <string name="ai_translate_prefetch_fmt">Pre-translate ahead: %1$d lines (anti-stutter)</string>
+    <string name="ai_translate_prefetch_off">Pre-translate ahead: Off</string>
     <string name="ai_translate_timeout_fmt">Request timeout: %1$d s</string>
     <string name="ai_translate_section_game">Per-Game Tuning (Optional)</string>
     <string name="ai_translate_glossary">Glossary / Character Names (one per line: source=target)</string>
@@ -81,6 +83,7 @@
     <string name="ai_translate_btn_retry_short">Retry</string>
     <string name="ai_translate_btn_pause_short">Pause</string>
     <string name="ai_translate_btn_resume_short">Play</string>
+    <string name="ai_translate_transparent_enabled_toast">Transparent mode ON (text only). Turn off in Game Modifier.</string>
     <string name="action_game_modifier">Game Modifier</string>
     <string name="action_github">GitHub</string>
     <string name="action_licenses">Open Source Licenses</string>

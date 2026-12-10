@@ -409,25 +409,49 @@ class FloatingModifierOverlay(private val activity: Activity) {
             Toast.makeText(activity, msg, duration).show()
         }
 
+        val showTransparentToggle = aiCfg.enabled && !aiCfg.isInjectMode
+        val transparentItemLabel = if (aiCfg.overlayTransparent) {
+            tr("译文透明模式（仅译文）· 开", "透明字幕モード（訳文のみ）· ON", "Transparent Subtitle · ON")
+        } else {
+            tr("译文透明模式（仅译文）· 关", "透明字幕モード（訳文のみ）· OFF", "Transparent Subtitle · OFF")
+        }
+        val transparentItemAction: () -> Unit = {
+            val updated = xsAct?.toggleAiOverlayTransparent()
+            val onNow = updated?.overlayTransparent == true
+            Toast.makeText(
+                activity,
+                if (onNow) tr("已开启透明模式（仅显示译文）", "透明モードON（訳文のみ表示）", "Transparent mode ON")
+                else tr("已关闭透明模式（恢复控制栏）", "透明モードOFF（ツールバー表示）", "Transparent mode OFF"),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
         if (isLegacySystem3) {
-            val sys3Entries = listOf<Pair<String, () -> Unit>>(
-                aiItemLabel to aiItemAction,
-                tr("触屏操作说明…", "タッチ操作ガイド…", "Touch Controls Guide…") to {
-                    TouchControlsGuide.showDialog(
-                        activity = activity,
-                        initialEngine = TouchControlsGuide.resolveEngine(
-                            gameDir = null,
-                            isSystem3x = true,
-                            isLegacySystem3 = true
-                        ),
-                        accentColor = currentGameAccentColor(),
-                        onDialogCreated = ::trackDialog
-                    )
-                },
-                tr("隐藏悬浮图标", "アイコンを非表示", "Hide Floating Icon") to {
-                    floatingBtn?.visibility = View.GONE
-                    Toast.makeText(activity, tr("已隐藏悬浮图标", "非表示にしました", "Hidden"), Toast.LENGTH_SHORT).show()
-                }
+            val sys3Entries = mutableListOf<Pair<String, () -> Unit>>(
+                aiItemLabel to aiItemAction
+            )
+            if (showTransparentToggle || aiCfg.overlayTransparent) {
+                sys3Entries.add(transparentItemLabel to transparentItemAction)
+            }
+            sys3Entries.addAll(
+                listOf(
+                    tr("触屏操作说明…", "タッチ操作ガイド…", "Touch Controls Guide…") to {
+                        TouchControlsGuide.showDialog(
+                            activity = activity,
+                            initialEngine = TouchControlsGuide.resolveEngine(
+                                gameDir = null,
+                                isSystem3x = true,
+                                isLegacySystem3 = true
+                            ),
+                            accentColor = currentGameAccentColor(),
+                            onDialogCreated = ::trackDialog
+                        )
+                    },
+                    tr("隐藏悬浮图标", "アイコンを非表示", "Hide Floating Icon") to {
+                        floatingBtn?.visibility = View.GONE
+                        Toast.makeText(activity, tr("已隐藏悬浮图标", "非表示にしました", "Hidden"), Toast.LENGTH_SHORT).show()
+                    }
+                )
             )
             dialogBuilder()
                 .setTitle(tr("修改器", "ゲームメニュー", "Menu"))
@@ -829,6 +853,9 @@ class FloatingModifierOverlay(private val activity: Activity) {
             }
         )
         menuEntries.add(aiItemLabel to aiItemAction)
+        if (showTransparentToggle || aiCfg.overlayTransparent) {
+            menuEntries.add(transparentItemLabel to transparentItemAction)
+        }
         menuEntries.add(
             ctrlItemLabel to {
                 val nextVisible = !ctrlVisible

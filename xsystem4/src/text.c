@@ -31,6 +31,7 @@
 #include "gfx/gfx.h"
 #include "gfx/font.h"
 #ifdef __ANDROID__
+#include <SDL.h>
 #include <jni.h>
 #include <pthread.h>
 #include "input.h"
@@ -1204,6 +1205,8 @@ static int text_inject_enabled = 0;
 static JavaVM *text_inject_jvm = NULL;
 static jclass text_inject_bridge_cls = NULL;
 static jmethodID text_inject_mid = NULL;
+static jmethodID text_inject_begin_mid = NULL;
+static jmethodID text_inject_poll_mid = NULL;
 static jmethodID text_inject_prefetch_mid = NULL;
 static pthread_mutex_t text_inject_jni_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t text_capture_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -1222,6 +1225,28 @@ bool text_inject_is_enabled(void)
 	return __atomic_load_n(&text_inject_enabled, __ATOMIC_RELAXED) != 0;
 }
 
+static struct string *text_inject_decode_jbytearray(JNIEnv *env, jbyteArray out_arr)
+{
+	if (!out_arr)
+		return NULL;
+	jsize out_len = (*env)->GetArrayLength(env, out_arr);
+	if (out_len <= 0)
+		return NULL;
+	char *out_utf = (char *)malloc((size_t)out_len + 1);
+	if (!out_utf)
+		return NULL;
+	(*env)->GetByteArrayRegion(env, out_arr, 0, out_len, (jbyte *)out_utf);
+	out_utf[out_len] = '\0';
+	struct string *result = NULL;
+	char *encoded = sys4_utf8_to_vm_inject(out_utf, (size_t)out_len);
+	if (encoded && encoded[0] != '\0') {
+		result = make_string(encoded, strlen(encoded));
+	}
+	free(encoded);
+	free(out_utf);
+	return result;
+}
+
 struct string *text_inject_translate_vm_string(const char *raw, size_t len)
 {
 	if (!raw || len == 0 || !text_inject_is_enabled())
@@ -1229,13 +1254,17 @@ struct string *text_inject_translate_vm_string(const char *raw, size_t len)
 
 	JavaVM *jvm = NULL;
 	jclass cls = NULL;
-	jmethodID mid = NULL;
+	jmethodID begin_mid = NULL;
+	jmethodID poll_mid = NULL;
+	jmethodID sync_mid = NULL;
 	pthread_mutex_lock(&text_inject_jni_lock);
 	jvm = text_inject_jvm;
 	cls = text_inject_bridge_cls;
-	mid = text_inject_mid;
+	begin_mid = text_inject_begin_mid;
+	poll_mid = text_inject_poll_mid;
+	sync_mid = text_inject_mid;
 	pthread_mutex_unlock(&text_inject_jni_lock);
-	if (!jvm || !cls || !mid)
+	if (!jvm || !cls || (!begin_mid && !sync_mid))
 		return NULL;
 
 	char *utf = mai_sjis2utf(raw, len);
@@ -1266,27 +1295,56 @@ struct string *text_inject_translate_vm_string(const char *raw, size_t len)
 	if (in_arr) {
 		(*env)->SetByteArrayRegion(env, in_arr, 0, (jsize)utf_len, (const jbyte *)utf);
 		jboolean cache_only = (input_get_touch_ctrl_skip() || msgskip_is_active()) ? JNI_TRUE : JNI_FALSE;
-		jbyteArray out_arr = (jbyteArray)(*env)->CallStaticObjectMethod(env, cls, mid, in_arr, cache_only);
-		if ((*env)->ExceptionCheck(env)) {
-			(*env)->ExceptionClear(env);
-		} else if (out_arr) {
-			jsize out_len = (*env)->GetArrayLength(env, out_arr);
-			if (out_len > 0) {
-				char *out_utf = (char *)malloc((size_t)out_len + 1);
-				if (out_utf) {
-					(*env)->GetByteArrayRegion(env, out_arr, 0, out_len, (jbyte *)out_utf);
-					out_utf[out_len] = '\0';
-					char *encoded = sys4_utf8_to_vm_inject(out_utf, (size_t)out_len);
-					if (encoded && encoded[0] != '\0') {
-						result = make_string(encoded, strlen(encoded));
-					}
-					free(encoded);
-					free(out_utf);
+		if (begin_mid && poll_mid) {
+			jbyteArray out_arr = (jbyteArray)(*env)->CallStaticObjectMethod(env, cls, begin_mid, in_arr, cache_only);
+			bool pending = false;
+			if ((*env)->ExceptionCheck(env)) {
+				(*env)->ExceptionClear(env);
+			} else if (out_arr) {
+				if ((*env)->GetArrayLength(env, out_arr) > 0) {
+					result = text_inject_decode_jbytearray(env, out_arr);
+				} else {
+					pending = true;
 				}
 			}
+			if (out_arr)
+				(*env)->DeleteLocalRef(env, out_arr);
+
+			if (pending && !cache_only) {
+				Uint32 start_ticks = SDL_GetTicks();
+				while (text_inject_is_enabled() &&
+				       !input_get_touch_ctrl_skip() &&
+				       !msgskip_is_active() &&
+				       (Uint32)(SDL_GetTicks() - start_ticks) < 15000U) {
+					SDL_PumpEvents();
+					SDL_Delay(16);
+					jbyteArray poll_arr = (jbyteArray)(*env)->CallStaticObjectMethod(env, cls, poll_mid, in_arr);
+					bool still_running = false;
+					if ((*env)->ExceptionCheck(env)) {
+						(*env)->ExceptionClear(env);
+					} else if (poll_arr) {
+						if ((*env)->GetArrayLength(env, poll_arr) > 0) {
+							result = text_inject_decode_jbytearray(env, poll_arr);
+						} else {
+							still_running = true;
+						}
+					}
+					if (poll_arr)
+						(*env)->DeleteLocalRef(env, poll_arr);
+					if (result || !still_running)
+						break;
+				}
+			}
+		} else if (sync_mid) {
+			jbyteArray out_arr = (jbyteArray)(*env)->CallStaticObjectMethod(env, cls, sync_mid, in_arr, cache_only);
+			if ((*env)->ExceptionCheck(env)) {
+				(*env)->ExceptionClear(env);
+			} else if (out_arr) {
+				result = text_inject_decode_jbytearray(env, out_arr);
+			}
+			if (out_arr)
+				(*env)->DeleteLocalRef(env, out_arr);
 		}
-		if (out_arr)
-			(*env)->DeleteLocalRef(env, out_arr);
 		(*env)->DeleteLocalRef(env, in_arr);
 	}
 
@@ -1314,11 +1372,12 @@ void text_inject_prefetch_vm_strings(struct string **msgs, int start_idx, int nr
 	if (!jvm || !cls || !mid)
 		return;
 
-	char *utfs[4] = { NULL, NULL, NULL, NULL };
-	size_t lens[4] = { 0, 0, 0, 0 };
+	enum { MAX_PREFETCH = 12 };
+	char *utfs[MAX_PREFETCH];
+	size_t lens[MAX_PREFETCH];
 	int count = 0;
 	size_t total = 0;
-	for (int i = start_idx; i < nr_messages && i < start_idx + 8 && count < 4; i++) {
+	for (int i = start_idx; i < nr_messages && i < start_idx + 24 && count < MAX_PREFETCH; i++) {
 		struct string *s = msgs[i];
 		if (!s || s->size <= 0)
 			continue;
@@ -1468,6 +1527,20 @@ Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetInjectEnabled(
 		if ((*env)->ExceptionCheck(env)) {
 			(*env)->ExceptionClear(env);
 			text_inject_mid = NULL;
+		}
+	}
+	if (!text_inject_begin_mid && text_inject_bridge_cls) {
+		text_inject_begin_mid = (*env)->GetStaticMethodID(env, text_inject_bridge_cls, "beginTranslateForInject", "([BZ)[B");
+		if ((*env)->ExceptionCheck(env)) {
+			(*env)->ExceptionClear(env);
+			text_inject_begin_mid = NULL;
+		}
+	}
+	if (!text_inject_poll_mid && text_inject_bridge_cls) {
+		text_inject_poll_mid = (*env)->GetStaticMethodID(env, text_inject_bridge_cls, "pollTranslateForInject", "([B)[B");
+		if ((*env)->ExceptionCheck(env)) {
+			(*env)->ExceptionClear(env);
+			text_inject_poll_mid = NULL;
 		}
 	}
 	if (!text_inject_prefetch_mid && text_inject_bridge_cls) {

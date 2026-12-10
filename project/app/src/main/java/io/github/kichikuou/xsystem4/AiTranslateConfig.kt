@@ -24,6 +24,9 @@ object AiTranslateConfig {
     const val DEFAULT_CONTEXT_TURNS = 4
     const val MIN_CONTEXT_TURNS = 0
     const val MAX_CONTEXT_TURNS = 10
+    const val DEFAULT_PREFETCH_COUNT = 12
+    const val MIN_PREFETCH_COUNT = 0
+    const val MAX_PREFETCH_COUNT = 24
     const val DEFAULT_TIMEOUT_SECONDS = 20
     const val MIN_TIMEOUT_SECONDS = 5
     const val MAX_TIMEOUT_SECONDS = 60
@@ -102,7 +105,7 @@ object AiTranslateConfig {
         val customPrompt: String = ""
     )
 
-    data class GlobalConfig(
+    data class GlobalConfig @JvmOverloads constructor(
         val revision: Long = 0L,
         val apiBaseUrl: String = DEFAULT_BASE_URL,
         val apiKey: String = "",
@@ -117,7 +120,8 @@ object AiTranslateConfig {
         val overlayAlphaPercent: Int = DEFAULT_ALPHA_PERCENT,
         val overlayPosXFraction: Float = -1f,
         val overlayPosYFraction: Float = -1f,
-        val games: Map<String, GameSettings> = emptyMap()
+        val games: Map<String, GameSettings> = emptyMap(),
+        val prefetchCount: Int = DEFAULT_PREFETCH_COUNT
     ) {
         fun forGame(gameKey: String?): GameSettings {
             val norm = normalizeGameKey(gameKey) ?: return GameSettings()
@@ -147,12 +151,13 @@ object AiTranslateConfig {
                 overlayFontSizeSp = overlayFontSizeSp.coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP),
                 overlayAlphaPercent = overlayAlphaPercent.coerceIn(MIN_ALPHA_PERCENT, MAX_ALPHA_PERCENT),
                 overlayPosXFraction = overlayPosXFraction,
-                overlayPosYFraction = overlayPosYFraction
+                overlayPosYFraction = overlayPosYFraction,
+                prefetchCount = prefetchCount.coerceIn(MIN_PREFETCH_COUNT, MAX_PREFETCH_COUNT)
             )
         }
     }
 
-    data class EffectiveConfig(
+    data class EffectiveConfig @JvmOverloads constructor(
         val revision: Long,
         val gameKey: String,
         val enabled: Boolean,
@@ -172,7 +177,8 @@ object AiTranslateConfig {
         val overlayFontSizeSp: Int,
         val overlayAlphaPercent: Int,
         val overlayPosXFraction: Float,
-        val overlayPosYFraction: Float
+        val overlayPosYFraction: Float,
+        val prefetchCount: Int = DEFAULT_PREFETCH_COUNT
     ) {
         fun isEndpointConfigured(): Boolean =
             apiBaseUrl.isNotBlank() && model.isNotBlank()
@@ -289,6 +295,7 @@ object AiTranslateConfig {
             model = config.model.trim(),
             targetLanguage = config.targetLanguage.trim().ifEmpty { DEFAULT_TARGET_LANG },
             contextTurns = config.contextTurns.coerceIn(MIN_CONTEXT_TURNS, MAX_CONTEXT_TURNS),
+            prefetchCount = config.prefetchCount.coerceIn(MIN_PREFETCH_COUNT, MAX_PREFETCH_COUNT),
             timeoutSeconds = config.timeoutSeconds.coerceIn(MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS),
             temperature = config.temperature.coerceIn(0.0, 1.5),
             overlayFontSizeSp = config.overlayFontSizeSp.coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP),
@@ -338,6 +345,7 @@ object AiTranslateConfig {
         root.put("model", config.model)
         root.put("targetLanguage", config.targetLanguage)
         root.put("contextTurns", config.contextTurns)
+        root.put("prefetchCount", config.prefetchCount)
         root.put("timeoutSeconds", config.timeoutSeconds)
         root.put("temperature", config.temperature)
         root.put("showOriginalText", config.showOriginalText)
@@ -400,7 +408,9 @@ object AiTranslateConfig {
                 .coerceIn(MIN_ALPHA_PERCENT, MAX_ALPHA_PERCENT),
             overlayPosXFraction = root.optDouble("overlayPosXFraction", -1.0).toFloat(),
             overlayPosYFraction = root.optDouble("overlayPosYFraction", -1.0).toFloat(),
-            games = games
+            games = games,
+            prefetchCount = root.optInt("prefetchCount", DEFAULT_PREFETCH_COUNT)
+                .coerceIn(MIN_PREFETCH_COUNT, MAX_PREFETCH_COUNT)
         )
     }
 

@@ -45,6 +45,8 @@
     <string name="ai_translate_source_lang">原文言語</string>
     <string name="ai_translate_source_auto">自動判定</string>
     <string name="ai_translate_context_turns_fmt">文脈履歴：%1$d 件</string>
+    <string name="ai_translate_prefetch_fmt">先読み翻訳：先読み %1$d 件（カクつき防止）</string>
+    <string name="ai_translate_prefetch_off">先読み翻訳：オフ</string>
     <string name="ai_translate_timeout_fmt">タイムアウト：%1$d 秒</string>
     <string name="ai_translate_section_game">ゲーム別調整（任意）</string>
     <string name="ai_translate_glossary">用語・人名辞書（1行ごと：原文=訳文）</string>
@@ -80,6 +82,7 @@
     <string name="ai_translate_btn_retry_short">再</string>
     <string name="ai_translate_btn_pause_short">停</string>
     <string name="ai_translate_btn_resume_short">続</string>
+    <string name="ai_translate_transparent_enabled_toast">透明モードON（訳文のみ表示）。改造メニューから解除できます</string>
     <string name="action_game_modifier">ゲーム改造</string>
     <string name="action_github">GitHub</string>
     <string name="action_licenses">オープンソースライセンス</string>

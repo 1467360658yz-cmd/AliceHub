@@ -153,6 +153,8 @@ std::atomic<bool> g_sys3_inject_enabled{false};
 JavaVM *g_sys3_inject_jvm = nullptr;
 jclass g_sys3_inject_bridge_cls = nullptr;
 jmethodID g_sys3_inject_mid = nullptr;
+jmethodID g_sys3_begin_mid = nullptr;
+jmethodID g_sys3_poll_mid = nullptr;
 jmethodID g_sys3_prefetch_mid = nullptr;
 std::mutex g_sys3_inject_jni_mutex;
 std::mutex g_sys3_cap_mutex;
@@ -277,14 +279,18 @@ char *alicehub_sys3_translate_for_inject(const char *utf8, bool cache_only)
 
     JavaVM *jvm = nullptr;
     jclass cls = nullptr;
-    jmethodID mid = nullptr;
+    jmethodID begin_mid = nullptr;
+    jmethodID poll_mid = nullptr;
+    jmethodID sync_mid = nullptr;
     {
         std::lock_guard<std::mutex> lock(g_sys3_inject_jni_mutex);
         jvm = g_sys3_inject_jvm;
         cls = g_sys3_inject_bridge_cls;
-        mid = g_sys3_inject_mid;
+        begin_mid = g_sys3_begin_mid;
+        poll_mid = g_sys3_poll_mid;
+        sync_mid = g_sys3_inject_mid;
     }
-    if (!jvm || !cls || !mid)
+    if (!jvm || !cls || (!begin_mid && !sync_mid))
         return nullptr;
 
     JNIEnv *env = nullptr;
@@ -298,29 +304,75 @@ char *alicehub_sys3_translate_for_inject(const char *utf8, bool cache_only)
         return nullptr;
     }
 
+    auto extract_bytes = [&](jbyteArray arr) -> char * {
+        jsize out_len = env->GetArrayLength(arr);
+        if (out_len <= 0)
+            return nullptr;
+        char *buf = static_cast<char *>(std::malloc(static_cast<size_t>(out_len) + 1));
+        if (buf) {
+            env->GetByteArrayRegion(arr, 0, out_len, reinterpret_cast<jbyte *>(buf));
+            buf[out_len] = '\0';
+        }
+        return buf;
+    };
+
     char *result = nullptr;
     jbyteArray in_arr = env->NewByteArray(static_cast<jsize>(utf_len));
     if (in_arr) {
         env->SetByteArrayRegion(
                 in_arr, 0, static_cast<jsize>(utf_len),
                 reinterpret_cast<const jbyte *>(utf8));
-        jbyteArray out_arr = static_cast<jbyteArray>(
-                env->CallStaticObjectMethod(cls, mid, in_arr, cache_only ? JNI_TRUE : JNI_FALSE));
-        if (env->ExceptionCheck()) {
-            env->ExceptionClear();
-        } else if (out_arr) {
-            jsize out_len = env->GetArrayLength(out_arr);
-            if (out_len > 0) {
-                result = static_cast<char *>(std::malloc(static_cast<size_t>(out_len) + 1));
-                if (result) {
-                    env->GetByteArrayRegion(
-                            out_arr, 0, out_len, reinterpret_cast<jbyte *>(result));
-                    result[out_len] = '\0';
+        if (begin_mid && poll_mid) {
+            jbyteArray out_arr = static_cast<jbyteArray>(
+                    env->CallStaticObjectMethod(cls, begin_mid, in_arr, cache_only ? JNI_TRUE : JNI_FALSE));
+            bool pending = false;
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+            } else if (out_arr) {
+                if (env->GetArrayLength(out_arr) > 0) {
+                    result = extract_bytes(out_arr);
+                } else {
+                    pending = true;
                 }
             }
+            if (out_arr)
+                env->DeleteLocalRef(out_arr);
+
+            // Non-freezing wait: pump SDL events every 16ms while background worker finishes.
+            if (pending && !cache_only) {
+                const int64_t deadline_ms = sys3_cap_now_ms() + 15000;
+                while (alicehub_sys3_is_inject_enabled() && sys3_cap_now_ms() < deadline_ms) {
+                    SDL_PumpEvents();
+                    SDL_Delay(16);
+                    jbyteArray poll_arr = static_cast<jbyteArray>(
+                            env->CallStaticObjectMethod(cls, poll_mid, in_arr));
+                    bool still_running = false;
+                    if (env->ExceptionCheck()) {
+                        env->ExceptionClear();
+                    } else if (poll_arr) {
+                        if (env->GetArrayLength(poll_arr) > 0) {
+                            result = extract_bytes(poll_arr);
+                        } else {
+                            still_running = true;
+                        }
+                    }
+                    if (poll_arr)
+                        env->DeleteLocalRef(poll_arr);
+                    if (result || !still_running)
+                        break;
+                }
+            }
+        } else if (sync_mid) {
+            jbyteArray out_arr = static_cast<jbyteArray>(
+                    env->CallStaticObjectMethod(cls, sync_mid, in_arr, cache_only ? JNI_TRUE : JNI_FALSE));
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+            } else if (out_arr) {
+                result = extract_bytes(out_arr);
+            }
+            if (out_arr)
+                env->DeleteLocalRef(out_arr);
         }
-        if (out_arr)
-            env->DeleteLocalRef(out_arr);
         env->DeleteLocalRef(in_arr);
     }
 
@@ -391,6 +443,22 @@ Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetInjectEnabled(
             if (env->ExceptionCheck()) {
                 env->ExceptionClear();
                 g_sys3_inject_mid = nullptr;
+            }
+        }
+        if (!g_sys3_begin_mid && g_sys3_inject_bridge_cls) {
+            g_sys3_begin_mid = env->GetStaticMethodID(
+                    g_sys3_inject_bridge_cls, "beginTranslateForInject", "([BZ)[B");
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                g_sys3_begin_mid = nullptr;
+            }
+        }
+        if (!g_sys3_poll_mid && g_sys3_inject_bridge_cls) {
+            g_sys3_poll_mid = env->GetStaticMethodID(
+                    g_sys3_inject_bridge_cls, "pollTranslateForInject", "([B)[B");
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                g_sys3_poll_mid = nullptr;
             }
         }
         if (!g_sys3_prefetch_mid && g_sys3_inject_bridge_cls) {
