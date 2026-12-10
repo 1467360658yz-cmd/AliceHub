@@ -37,6 +37,9 @@ object AiTranslateConfig {
     const val DEFAULT_ALPHA_PERCENT = 78
     const val MIN_ALPHA_PERCENT = 35
     const val MAX_ALPHA_PERCENT = 100
+    const val UNSET_OVERLAY_POS = -10f
+    const val MIN_OVERLAY_POS_FRACTION = -0.95f
+    const val MAX_OVERLAY_POS_FRACTION = 1.50f
 
     data class ProviderPreset(
         val id: String,
@@ -118,10 +121,11 @@ object AiTranslateConfig {
         val overlayTransparent: Boolean = false,
         val overlayFontSizeSp: Int = DEFAULT_FONT_SIZE_SP,
         val overlayAlphaPercent: Int = DEFAULT_ALPHA_PERCENT,
-        val overlayPosXFraction: Float = -1f,
-        val overlayPosYFraction: Float = -1f,
+        val overlayPosXFraction: Float = UNSET_OVERLAY_POS,
+        val overlayPosYFraction: Float = UNSET_OVERLAY_POS,
         val games: Map<String, GameSettings> = emptyMap(),
-        val prefetchCount: Int = DEFAULT_PREFETCH_COUNT
+        val prefetchCount: Int = DEFAULT_PREFETCH_COUNT,
+        val overlayLocked: Boolean = false
     ) {
         fun forGame(gameKey: String?): GameSettings {
             val norm = normalizeGameKey(gameKey) ?: return GameSettings()
@@ -152,7 +156,8 @@ object AiTranslateConfig {
                 overlayAlphaPercent = overlayAlphaPercent.coerceIn(MIN_ALPHA_PERCENT, MAX_ALPHA_PERCENT),
                 overlayPosXFraction = overlayPosXFraction,
                 overlayPosYFraction = overlayPosYFraction,
-                prefetchCount = prefetchCount.coerceIn(MIN_PREFETCH_COUNT, MAX_PREFETCH_COUNT)
+                prefetchCount = prefetchCount.coerceIn(MIN_PREFETCH_COUNT, MAX_PREFETCH_COUNT),
+                overlayLocked = overlayLocked
             )
         }
     }
@@ -178,7 +183,8 @@ object AiTranslateConfig {
         val overlayAlphaPercent: Int,
         val overlayPosXFraction: Float,
         val overlayPosYFraction: Float,
-        val prefetchCount: Int = DEFAULT_PREFETCH_COUNT
+        val prefetchCount: Int = DEFAULT_PREFETCH_COUNT,
+        val overlayLocked: Boolean = false
     ) {
         fun isEndpointConfigured(): Boolean =
             apiBaseUrl.isNotBlank() && model.isNotBlank()
@@ -305,13 +311,23 @@ object AiTranslateConfig {
         next
     }
 
+    fun hasCustomOverlayPosition(xFraction: Float, yFraction: Float): Boolean {
+        if (xFraction <= -5f || yFraction <= -5f) return false
+        // Backward compatibility with legacy unset sentinel (-1f, -1f).
+        if (kotlin.math.abs(xFraction + 1f) < 0.001f && kotlin.math.abs(yFraction + 1f) < 0.001f) {
+            return false
+        }
+        return xFraction in MIN_OVERLAY_POS_FRACTION..MAX_OVERLAY_POS_FRACTION &&
+            yFraction in MIN_OVERLAY_POS_FRACTION..MAX_OVERLAY_POS_FRACTION
+    }
+
     fun updateOverlayPosition(context: Context, xFraction: Float, yFraction: Float) {
         synchronized(fileLock) {
             val current = load(context)
-            val clampedX = xFraction.coerceIn(0f, 1f)
-            val clampedY = yFraction.coerceIn(0f, 1f)
-            if (kotlin.math.abs(current.overlayPosXFraction - clampedX) < 0.005f &&
-                kotlin.math.abs(current.overlayPosYFraction - clampedY) < 0.005f
+            val clampedX = xFraction.coerceIn(MIN_OVERLAY_POS_FRACTION, MAX_OVERLAY_POS_FRACTION)
+            val clampedY = yFraction.coerceIn(MIN_OVERLAY_POS_FRACTION, MAX_OVERLAY_POS_FRACTION)
+            if (kotlin.math.abs(current.overlayPosXFraction - clampedX) < 0.003f &&
+                kotlin.math.abs(current.overlayPosYFraction - clampedY) < 0.003f
             ) {
                 return
             }
@@ -337,6 +353,15 @@ object AiTranslateConfig {
         }
     }
 
+    fun updateOverlayLocked(context: Context, locked: Boolean): GlobalConfig = synchronized(fileLock) {
+        val current = load(context)
+        if (current.overlayLocked == locked) {
+            current
+        } else {
+            save(context, current.copy(overlayLocked = locked))
+        }
+    }
+
     fun toJson(config: GlobalConfig): JSONObject {
         val root = JSONObject()
         root.put("revision", config.revision)
@@ -350,6 +375,7 @@ object AiTranslateConfig {
         root.put("temperature", config.temperature)
         root.put("showOriginalText", config.showOriginalText)
         root.put("overlayTransparent", config.overlayTransparent)
+        root.put("overlayLocked", config.overlayLocked)
         root.put("overlayFontSizeSp", config.overlayFontSizeSp)
         root.put("overlayAlphaPercent", config.overlayAlphaPercent)
         root.put("overlayPosXFraction", config.overlayPosXFraction.toDouble())
@@ -406,11 +432,12 @@ object AiTranslateConfig {
                 .coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP),
             overlayAlphaPercent = root.optInt("overlayAlphaPercent", DEFAULT_ALPHA_PERCENT)
                 .coerceIn(MIN_ALPHA_PERCENT, MAX_ALPHA_PERCENT),
-            overlayPosXFraction = root.optDouble("overlayPosXFraction", -1.0).toFloat(),
-            overlayPosYFraction = root.optDouble("overlayPosYFraction", -1.0).toFloat(),
+            overlayPosXFraction = root.optDouble("overlayPosXFraction", UNSET_OVERLAY_POS.toDouble()).toFloat(),
+            overlayPosYFraction = root.optDouble("overlayPosYFraction", UNSET_OVERLAY_POS.toDouble()).toFloat(),
             games = games,
             prefetchCount = root.optInt("prefetchCount", DEFAULT_PREFETCH_COUNT)
-                .coerceIn(MIN_PREFETCH_COUNT, MAX_PREFETCH_COUNT)
+                .coerceIn(MIN_PREFETCH_COUNT, MAX_PREFETCH_COUNT),
+            overlayLocked = root.optBoolean("overlayLocked", false)
         )
     }
 

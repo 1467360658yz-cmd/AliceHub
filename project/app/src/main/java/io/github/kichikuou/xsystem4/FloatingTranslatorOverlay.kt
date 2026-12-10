@@ -14,7 +14,6 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
@@ -134,6 +133,7 @@ internal class FloatingTranslatorOverlay(
     private var statusLabel: TextView? = null
     private var btnToggleOriginal: ImageView? = null
     private var btnToggleTransparent: ImageView? = null
+    private var btnToggleLock: ImageView? = null
     private var btnRetry: ImageView? = null
     private var btnPause: ImageView? = null
     private var originalTextView: TextView? = null
@@ -190,6 +190,8 @@ internal class FloatingTranslatorOverlay(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
+            clipChildren = false
+            clipToPadding = false
             isClickable = false
             isFocusable = false
             visibility = View.GONE
@@ -208,8 +210,16 @@ internal class FloatingTranslatorOverlay(
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
-        container.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            clampViewsIntoParent()
+        var lastParentW = 0
+        var lastParentH = 0
+        container.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+            val w = right - left
+            val h = bottom - top
+            if (w > 0 && h > 0 && (w != lastParentW || h != lastParentH)) {
+                lastParentW = w
+                lastParentH = h
+                positionCardFromConfig()
+            }
         }
         reloadConfigAndSync()
     }
@@ -766,7 +776,7 @@ internal class FloatingTranslatorOverlay(
     }
 
     private fun updateControlButtonStyles() {
-        listOfNotNull(btnToggleOriginal, btnToggleTransparent, btnRetry, btnPause).forEach { btn ->
+        listOfNotNull(btnToggleOriginal, btnToggleTransparent, btnToggleLock, btnRetry, btnPause).forEach { btn ->
             btn.background = GradientDrawable().apply {
                 cornerRadius = dp(8).toFloat()
                 setColor(0x28FFFFFF)
@@ -774,6 +784,14 @@ internal class FloatingTranslatorOverlay(
         }
         btnToggleOriginal?.alpha = if (config.showOriginalText) 1.0f else 0.45f
         btnToggleTransparent?.alpha = if (config.overlayTransparent) 1.0f else 0.55f
+        btnToggleLock?.alpha = if (config.overlayLocked) 1.0f else 0.55f
+        btnToggleLock?.setImageResource(
+            if (config.overlayLocked) R.drawable.ic_ai_lock else R.drawable.ic_ai_unlock
+        )
+        btnToggleLock?.contentDescription = activity.getString(
+            if (config.overlayLocked) R.string.ai_translate_btn_unlock_short
+            else R.string.ai_translate_btn_lock_short
+        )
         btnRetry?.alpha = 0.92f
         btnPause?.alpha = if (isPausedByUser) 1.0f else 0.92f
         btnPause?.setImageResource(
@@ -840,6 +858,23 @@ internal class FloatingTranslatorOverlay(
         }
         btnToggleTransparent = transparentBtn
 
+        val lockBtn = makeIconActionButton(
+            R.drawable.ic_ai_unlock,
+            activity.getString(R.string.ai_translate_btn_lock_short)
+        ) {
+            val nextLocked = !config.overlayLocked
+            val updated = AiTranslateConfig.updateOverlayLocked(activity, nextLocked)
+            config = updated.effectiveForGame(config.gameKey)
+            updateControlButtonStyles()
+            Toast.makeText(
+                activity,
+                if (nextLocked) R.string.ai_translate_locked_toast
+                else R.string.ai_translate_unlocked_toast,
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        btnToggleLock = lockBtn
+
         val retryBtn = makeIconActionButton(
             R.drawable.ic_ai_retry,
             activity.getString(R.string.ai_translate_btn_retry_short)
@@ -863,6 +898,7 @@ internal class FloatingTranslatorOverlay(
         header.addView(statusTv)
         header.addView(origBtn)
         header.addView(transparentBtn)
+        header.addView(lockBtn)
         header.addView(retryBtn)
         header.addView(pauseBtn)
 
@@ -882,8 +918,12 @@ internal class FloatingTranslatorOverlay(
         }
         originalTextView = origTv
 
-        val scroll = ScrollView(activity).apply {
-            isVerticalScrollBarEnabled = false
+        val transTv = TextView(activity).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, config.overlayFontSizeSp.toFloat())
+            setLineSpacing(0f, 1.22f)
+            maxLines = 5
+            ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -891,19 +931,11 @@ internal class FloatingTranslatorOverlay(
                 topMargin = dp(4)
             }
         }
-        val transTv = TextView(activity).apply {
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, config.overlayFontSizeSp.toFloat())
-            setLineSpacing(0f, 1.22f)
-            maxLines = 5
-            ellipsize = TextUtils.TruncateAt.END
-        }
         translatedTextView = transTv
-        scroll.addView(transTv)
 
         card.addView(header)
         card.addView(origTv)
-        card.addView(scroll)
+        card.addView(transTv)
 
         val screenW = activity.resources.displayMetrics.widthPixels
         val cardW = minOf(screenW - dp(28), dp(580)).coerceAtLeast(dp(260))
@@ -963,43 +995,54 @@ internal class FloatingTranslatorOverlay(
     private fun attachDragListener(target: View) {
         var downRawX = 0f
         var downRawY = 0f
-        var startLeft = 0
-        var startTop = 0
+        var startTx = 0f
+        var startTy = 0f
         var dragging = false
 
         target.setOnTouchListener { v, event ->
+            // When locked, prevent dragging and let taps pass straight through to the game.
+            if (config.overlayLocked) return@setOnTouchListener false
             val parent = rootContainer ?: return@setOnTouchListener false
-            val lp = v.layoutParams as FrameLayout.LayoutParams
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = event.rawX
                     downRawY = event.rawY
-                    startLeft = lp.leftMargin
-                    startTop = lp.topMargin
+                    startTx = v.translationX
+                    startTy = v.translationY
                     dragging = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downRawX
                     val dy = event.rawY - downRawY
-                    if (!dragging && (abs(dx) > dp(6) || abs(dy) > dp(6))) {
+                    if (!dragging && (abs(dx) > dp(4) || abs(dy) > dp(4))) {
                         dragging = true
                     }
                     if (dragging) {
-                        val maxLeft = (parent.width - v.width).coerceAtLeast(0)
-                        val maxTop = (parent.height - v.height).coerceAtLeast(0)
-                        lp.leftMargin = (startLeft + dx.roundToInt()).coerceIn(0, maxLeft)
-                        lp.topMargin = (startTop + dy.roundToInt()).coerceIn(0, maxTop)
-                        v.layoutParams = lp
+                        // Allow free dragging anywhere on screen and past all 4 screen edges,
+                        // keeping a 24dp sliver reachable so the box can always be pulled back.
+                        val keepReachable = dp(24).toFloat()
+                        val minX = -(v.width.toFloat() - keepReachable).coerceAtLeast(0f)
+                        val maxX = (parent.width.toFloat() - keepReachable).coerceAtLeast(0f)
+                        val minY = -(v.height.toFloat() - keepReachable).coerceAtLeast(0f)
+                        val maxY = (parent.height.toFloat() - keepReachable).coerceAtLeast(0f)
+                        v.translationX = (startTx + dx).coerceIn(minX, maxX)
+                        v.translationY = (startTy + dy).coerceIn(minY, maxY)
                     }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
                     if (dragging) {
-                        val maxLeft = (parent.width - v.width).coerceAtLeast(1)
-                        val maxTop = (parent.height - v.height).coerceAtLeast(1)
-                        val xf = lp.leftMargin.toFloat() / maxLeft.toFloat()
-                        val yf = lp.topMargin.toFloat() / maxTop.toFloat()
+                        val pw = parent.width.coerceAtLeast(1).toFloat()
+                        val ph = parent.height.coerceAtLeast(1).toFloat()
+                        val xf = (v.translationX / pw).coerceIn(
+                            AiTranslateConfig.MIN_OVERLAY_POS_FRACTION,
+                            AiTranslateConfig.MAX_OVERLAY_POS_FRACTION
+                        )
+                        val yf = (v.translationY / ph).coerceIn(
+                            AiTranslateConfig.MIN_OVERLAY_POS_FRACTION,
+                            AiTranslateConfig.MAX_OVERLAY_POS_FRACTION
+                        )
                         AiTranslateConfig.updateOverlayPosition(activity, xf, yf)
                         config = config.copy(overlayPosXFraction = xf, overlayPosYFraction = yf)
                     }
@@ -1021,39 +1064,26 @@ internal class FloatingTranslatorOverlay(
             if (pw <= 0 || ph <= 0) return@post
             val lp = card.layoutParams as FrameLayout.LayoutParams
             val desiredW = minOf(pw - dp(28), dp(580)).coerceAtLeast(dp(240))
-            if (lp.width != desiredW) {
+            if (lp.width != desiredW || lp.leftMargin != 0 || lp.topMargin != 0) {
                 lp.width = desiredW
+                lp.leftMargin = 0
+                lp.topMargin = 0
+                card.layoutParams = lp
             }
             val cw = if (card.width > 0) card.width else desiredW
             val ch = if (card.height > 0) card.height else dp(96)
-            val maxLeft = (pw - cw).coerceAtLeast(0)
-            val maxTop = (ph - ch).coerceAtLeast(0)
-            if (config.overlayPosXFraction >= 0f && config.overlayPosYFraction >= 0f) {
-                lp.leftMargin = (config.overlayPosXFraction * maxLeft).roundToInt().coerceIn(0, maxLeft)
-                lp.topMargin = (config.overlayPosYFraction * maxTop).roundToInt().coerceIn(0, maxTop)
+            val keepReachable = dp(24).toFloat()
+            val minX = -(cw.toFloat() - keepReachable).coerceAtLeast(0f)
+            val maxX = (pw.toFloat() - keepReachable).coerceAtLeast(0f)
+            val minY = -(ch.toFloat() - keepReachable).coerceAtLeast(0f)
+            val maxY = (ph.toFloat() - keepReachable).coerceAtLeast(0f)
+            if (AiTranslateConfig.hasCustomOverlayPosition(config.overlayPosXFraction, config.overlayPosYFraction)) {
+                card.translationX = (config.overlayPosXFraction * pw.toFloat()).coerceIn(minX, maxX)
+                card.translationY = (config.overlayPosYFraction * ph.toFloat()).coerceIn(minY, maxY)
             } else {
-                lp.leftMargin = ((pw - cw) / 2).coerceIn(0, maxLeft)
-                lp.topMargin = dp(12).coerceIn(0, maxTop)
+                card.translationX = ((pw - cw) / 2f).coerceIn(0f, maxX)
+                card.translationY = dp(12).toFloat().coerceIn(0f, maxY)
             }
-            card.layoutParams = lp
-        }
-    }
-
-    private fun clampViewsIntoParent() {
-        val parent = rootContainer ?: return
-        val v = subtitleCard ?: return
-        val pw = parent.width
-        val ph = parent.height
-        if (pw <= 0 || ph <= 0 || v.width <= 0 || v.height <= 0) return
-        val lp = v.layoutParams as FrameLayout.LayoutParams
-        val maxLeft = (pw - v.width).coerceAtLeast(0)
-        val maxTop = (ph - v.height).coerceAtLeast(0)
-        val nl = lp.leftMargin.coerceIn(0, maxLeft)
-        val nt = lp.topMargin.coerceIn(0, maxTop)
-        if (nl != lp.leftMargin || nt != lp.topMargin) {
-            lp.leftMargin = nl
-            lp.topMargin = nt
-            v.layoutParams = lp
         }
     }
 

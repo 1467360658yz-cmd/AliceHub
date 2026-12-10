@@ -425,6 +425,21 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 Toast.LENGTH_SHORT
             ).show()
         }
+        val lockItemLabel = if (aiCfg.overlayLocked) {
+            tr("译文位置锁定 · 开", "字幕位置ロック · ON", "Subtitle Position Lock · ON")
+        } else {
+            tr("译文位置锁定 · 关", "字幕位置ロック · OFF", "Subtitle Position Lock · OFF")
+        }
+        val lockItemAction: () -> Unit = {
+            val updated = xsAct?.toggleAiOverlayLocked()
+            val lockedNow = updated?.overlayLocked == true
+            Toast.makeText(
+                activity,
+                if (lockedNow) activity.getString(R.string.ai_translate_locked_toast)
+                else activity.getString(R.string.ai_translate_unlocked_toast),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
 
         if (isLegacySystem3) {
             val sys3Entries = mutableListOf<Pair<String, () -> Unit>>(
@@ -432,6 +447,9 @@ class FloatingModifierOverlay(private val activity: Activity) {
             )
             if (showTransparentToggle || aiCfg.overlayTransparent) {
                 sys3Entries.add(transparentItemLabel to transparentItemAction)
+            }
+            if (showTransparentToggle || aiCfg.overlayLocked) {
+                sys3Entries.add(lockItemLabel to lockItemAction)
             }
             sys3Entries.addAll(
                 listOf(
@@ -855,6 +873,9 @@ class FloatingModifierOverlay(private val activity: Activity) {
         menuEntries.add(aiItemLabel to aiItemAction)
         if (showTransparentToggle || aiCfg.overlayTransparent) {
             menuEntries.add(transparentItemLabel to transparentItemAction)
+        }
+        if (showTransparentToggle || aiCfg.overlayLocked) {
+            menuEntries.add(lockItemLabel to lockItemAction)
         }
         menuEntries.add(
             ctrlItemLabel to {

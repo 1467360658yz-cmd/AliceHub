@@ -83,6 +83,10 @@
     <string name="ai_translate_btn_pause_short">停</string>
     <string name="ai_translate_btn_resume_short">续</string>
     <string name="ai_translate_transparent_enabled_toast">已开启透明纯净字幕（仅显示译文），可在修改器中关闭</string>
+    <string name="ai_translate_btn_lock_short">锁定位置</string>
+    <string name="ai_translate_btn_unlock_short">解锁位置</string>
+    <string name="ai_translate_locked_toast">已锁定译文条位置</string>
+    <string name="ai_translate_unlocked_toast">已解锁译文条位置</string>
     <string name="action_game_modifier">游戏修改器</string>
     <string name="action_github">GitHub</string>
     <string name="action_licenses">开源许可证</string>

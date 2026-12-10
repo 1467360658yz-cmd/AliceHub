@@ -83,6 +83,10 @@
     <string name="ai_translate_btn_pause_short">停</string>
     <string name="ai_translate_btn_resume_short">続</string>
     <string name="ai_translate_transparent_enabled_toast">透明モードON（訳文のみ表示）。改造メニューから解除できます</string>
+    <string name="ai_translate_btn_lock_short">位置をロック</string>
+    <string name="ai_translate_btn_unlock_short">ロック解除</string>
+    <string name="ai_translate_locked_toast">字幕バーの位置をロックしました</string>
+    <string name="ai_translate_unlocked_toast">字幕バーの位置ロックを解除しました</string>
     <string name="action_game_modifier">ゲーム改造</string>
     <string name="action_github">GitHub</string>
     <string name="action_licenses">オープンソースライセンス</string>

@@ -593,6 +593,15 @@ class XSystem4Activity : SDLActivity() {
         return updated.effectiveForGame(key)
     }
 
+    fun toggleAiOverlayLocked(): AiTranslateConfig.EffectiveConfig {
+        val key = currentAiTranslateGameKey()
+        val cur = AiTranslateConfig.load(this).effectiveForGame(key)
+        val updated = AiTranslateConfig.updateOverlayLocked(this, !cur.overlayLocked)
+        ensureAiTranslatorAttached()
+        aiTranslatorOverlay?.reloadConfigAndSync()
+        return updated.effectiveForGame(key)
+    }
+
     fun currentGameAccentColor(): Int {
         val gameDir = effectiveGameRootFile()
         val saveDir = effectiveSaveDirFile()

@@ -439,15 +439,30 @@ public class AiTranslateTest {
                                 ""
                         )
                 ),
-                16
+                16,
+                true
         );
         AiTranslateConfig.GlobalConfig loaded =
                 AiTranslateConfig.INSTANCE.fromJson(AiTranslateConfig.INSTANCE.toJson(orig));
         assertTrue(loaded.getOverlayTransparent());
+        assertTrue(loaded.getOverlayLocked());
+        assertTrue(loaded.effectiveForGame("Ayumi").getOverlayLocked());
         assertEquals(16, loaded.getPrefetchCount());
         assertEquals(16, loaded.effectiveForGame("Ayumi").getPrefetchCount());
         assertTrue(loaded.effectiveForGame("Ayumi").getOverlayTransparent());
         assertTrue(loaded.effectiveForGame("Ayumi").getEnabled());
         assertTrue(loaded.effectiveForGame("Ayumi").isInjectMode());
+
+        // Off-screen coordinates beyond screen edges must persist without clamping to [0, 1].
+        Context context = RuntimeEnvironment.getApplication();
+        AiTranslateConfig.INSTANCE.updateOverlayPosition(context, -0.45f, 1.15f);
+        AiTranslateConfig.GlobalConfig moved = AiTranslateConfig.INSTANCE.load(context);
+        assertEquals(-0.45f, moved.getOverlayPosXFraction(), 0.005f);
+        assertEquals(1.15f, moved.getOverlayPosYFraction(), 0.005f);
+        assertTrue(AiTranslateConfig.INSTANCE.hasCustomOverlayPosition(
+                moved.getOverlayPosXFraction(), moved.getOverlayPosYFraction()));
+        assertFalse(AiTranslateConfig.INSTANCE.hasCustomOverlayPosition(-1f, -1f));
+        assertFalse(AiTranslateConfig.INSTANCE.hasCustomOverlayPosition(
+                AiTranslateConfig.UNSET_OVERLAY_POS, AiTranslateConfig.UNSET_OVERLAY_POS));
     }
 }

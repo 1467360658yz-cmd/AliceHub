@@ -84,6 +84,10 @@
     <string name="ai_translate_btn_pause_short">Pause</string>
     <string name="ai_translate_btn_resume_short">Play</string>
     <string name="ai_translate_transparent_enabled_toast">Transparent mode ON (text only). Turn off in Game Modifier.</string>
+    <string name="ai_translate_btn_lock_short">Lock position</string>
+    <string name="ai_translate_btn_unlock_short">Unlock position</string>
+    <string name="ai_translate_locked_toast">Subtitle position locked</string>
+    <string name="ai_translate_unlocked_toast">Subtitle position unlocked</string>
     <string name="action_game_modifier">Game Modifier</string>
     <string name="action_github">GitHub</string>
     <string name="action_licenses">Open Source Licenses</string>
