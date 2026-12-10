@@ -666,6 +666,14 @@ static bool sco_scan_valid_utf8(const uint8_t *sco, int start, int page_size, in
 	return true;
 }
 
+// True when the run [start, end) ends on a GB2312 character (lead 0xa1-0xf7, trail 0xa1-0xfe)
+// rather than on a GBK extension pair.
+static bool sco_run_ends_with_gb2312(const uint8_t *sco, int start, int end) {
+	return end - start >= 2 &&
+	       sco[end - 2] >= 0xa1 && sco[end - 2] <= 0xf7 &&
+	       sco[end - 1] >= 0xa1 && sco[end - 1] <= 0xfe;
+}
+
 CharacterEncoding cjk_detect_sco_message_encoding(CharacterEncoding active_enc,
 												  const uint8_t *sco,
 												  int start,
@@ -713,10 +721,7 @@ CharacterEncoding cjk_detect_sco_message_encoding(CharacterEncoding active_enc,
 		    (sco[gbk_end] == 'R' || sco[gbk_end] == 'A') &&
 		    gbk_end + 1 < sjis_end &&
 		    (sco[gbk_end + 1] == 0x20 || sco[gbk_end + 1] >= 0x80)) {
-			bool ends_with_gb2312 = (gbk_end - start >= 2 &&
-			                         sco[gbk_end - 2] >= 0xa1 && sco[gbk_end - 2] <= 0xf7 &&
-			                         sco[gbk_end - 1] >= 0xa1 && sco[gbk_end - 1] <= 0xfe);
-			if (!(ends_with_gb2312 && cjk_looks_like_gbk(gbk_probe))) {
+			if (!(sco_run_ends_with_gb2312(sco, start, gbk_end) && cjk_looks_like_gbk(gbk_probe))) {
 				int next_gbk_end = sco_scan_message_end(sco, gbk_end + 1, page_size, GBK, NULL, 0);
 				if (!sco_is_valid_cmd_at(sco, next_gbk_end, page_size))
 					return SHIFT_JIS;
@@ -736,6 +741,19 @@ bool cjk_sco_probe_is_gbk(const uint8_t *sco, int start, int page_size) {
 		return false;
 	if (cjk_detect_sco_message_encoding(GBK, sco, start, page_size) != GBK)
 		return false;
+	// The probe stops where the GBK run stops. When GBK ends on an extension pair (trail byte
+	// below 0xA1) whose trail byte Shift-JIS reads as a lead (e.g. 0xb6 0x81 then '？' 0x81 0x48),
+	// that Shift-JIS character is cut in half and its lone lead scores as an error the text does
+	// not have. Add the next byte, which completes it; nothing further is scored. A GBK run
+	// always stops on a byte below 0x80, so both scorings ignore that byte unless it follows a
+	// Shift-JIS lead. A run ending on a GB2312 character keeps the probe as is, as in
+	// cjk_detect_sco_message_encoding().
+	size_t n = strlen((const char *)gbk_probe);
+	if ((int)n == gbk_end - start && gbk_end < page_size && n + 1 < sizeof(gbk_probe) &&
+	    !sco_run_ends_with_gb2312(sco, start, gbk_end)) {
+		gbk_probe[n] = sco[gbk_end];
+		gbk_probe[n + 1] = '\0';
+	}
 	return cjk_looks_like_gbk(gbk_probe);
 }
 
