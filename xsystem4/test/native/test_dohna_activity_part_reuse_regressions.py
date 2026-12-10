@@ -87,42 +87,6 @@ struct ain *ain = &fake_ain;
 
 struct string EMPTY_STRING = { .size = 0, .ref = 1 };
 
-struct fake_ht {
-    struct ht_slot slots[1024];
-    int keys[1024];
-    int count;
-};
-static struct fake_ht live_ht, bg_ht;
-
-static struct fake_ht *ht_for(struct hash_table *ht)
-{
-    return (struct fake_ht *)ht;
-}
-
-void *ht_get_int(struct hash_table *ht, int key, void *dflt)
-{
-    struct fake_ht *f = ht_for(ht);
-    for (int i = 0; i < f->count; i++) {
-        if (f->keys[i] == key)
-            return f->slots[i].value ? f->slots[i].value : dflt;
-    }
-    return dflt;
-}
-
-struct ht_slot *ht_put_int(struct hash_table *ht, int key, void *dflt)
-{
-    struct fake_ht *f = ht_for(ht);
-    for (int i = 0; i < f->count; i++) {
-        if (f->keys[i] == key)
-            return &f->slots[i];
-    }
-    assert(f->count < 1024);
-    int idx = f->count++;
-    f->keys[idx] = key;
-    f->slots[idx].value = dflt;
-    return &f->slots[idx];
-}
-
 void *_xcalloc(size_t nmemb, size_t size, const char *func)
 {
     (void)func;
@@ -317,9 +281,113 @@ static void parts_change_controller(struct parts *parts, int index);
 int PE_GetFreeNumber(void);
 bool PE_IsExist(int parts_no);
 void parts_release(int parts_no);
+void parts_release_keep_activity(int parts_no);
+
+/* Minimal stubs for exercising production PE_LoadParts() and PE_LoadPartsNative() */
+#define MIN_SINGLE_PART_SAVE_VERSION 1
+#define CURRENT_SAVE_VERSION 9
+#define PARTS_SAVED_FONTS 1
+#define NATIVE_PE_MAX_VERSION 7
+
+struct iarray_reader {
+    struct page *page;
+    size_t pos;
+    bool error;
+};
+struct numeral_font_map { int unused; };
+struct native_pe_reader {
+    const uint8_t *data;
+    size_t size;
+    size_t pos;
+    int version;
+    bool movie_legacy_21b;
+    bool error;
+};
+
+static bool stub_xpp_fail_after_release = false;
+static bool stub_npe_fail_after_release = false;
+static bool stub_npe_create_before_fail = false;
+
+static bool iarray_init_reader(struct iarray_reader *r, struct page *p, const char *magic)
+{
+    (void)magic;
+    r->page = p;
+    r->pos = 0;
+    r->error = false;
+    return p && p->nr_vars >= 3;
+}
+static int iarray_read(struct iarray_reader *r)
+{
+    if (r->pos >= (size_t)r->page->nr_vars) {
+        r->error = true;
+        return 0;
+    }
+    return r->page->values[r->pos++].i;
+}
+static struct string *iarray_read_string(struct iarray_reader *r)
+{
+    if (stub_xpp_fail_after_release)
+        r->error = true;
+    r->pos = (size_t)r->page->nr_vars;
+    return s_lit("reloaded_xpp");
+}
+static bool iarray_end(struct iarray_reader *r)
+{
+    return r->pos == (size_t)r->page->nr_vars;
+}
+static bool load_part_fonts(struct iarray_reader *r, int version, struct numeral_font_map *fonts)
+{
+    (void)r; (void)version; (void)fonts;
+    return true;
+}
+static void load_parts(struct iarray_reader *r, int version, int parts_no, const struct numeral_font_map *fonts)
+{
+    (void)r; (void)version; (void)fonts;
+    struct parts *p = parts_get(parts_no);
+    p->states[0].type = PARTS_HGAUGE;
+}
+static uint32_t LittleEndian_getDW(const uint8_t *b, int idx)
+{
+    return (uint32_t)b[idx] | ((uint32_t)b[idx + 1] << 8)
+        | ((uint32_t)b[idx + 2] << 16) | ((uint32_t)b[idx + 3] << 24);
+}
+static uint8_t *npe_decompress_buffer(struct page *buf, size_t *out_len)
+{
+    (void)buf;
+    uint8_t *raw = xcalloc(1, 8);
+    raw[0] = 7; /* version 7 */
+    *out_len = 8;
+    return raw;
+}
+static bool npe_read_single_part(struct native_pe_reader *r, int parts_no, bool apply, void *ctx)
+{
+    (void)ctx;
+    if (!apply) {
+        r->pos = r->size;
+        return true;
+    }
+    if (stub_npe_fail_after_release) {
+        if (stub_npe_create_before_fail)
+            (void)parts_get(parts_no);
+        return false;
+    }
+    struct parts *p = parts_get(parts_no);
+    p->states[0].type = PARTS_HGAUGE;
+    r->pos = r->size;
+    return true;
+}
+void parts_set_posf(struct parts *parts, SDL_FPoint pos) { parts->local.pos = pos; }
+void PE_UpdateComponent(int passed_time) { (void)passed_time; }
+void parts_recalculate_hitbox(struct parts *parts) { (void)parts; }
 """
 
 HARNESS_MAIN = r"""
+static void count_ht_slots(struct ht_slot *slot, void *data)
+{
+    (void)slot;
+    (*(size_t *)data)++;
+}
+
 static void reset_state(void)
 {
     PE_ReleaseActivities();
@@ -329,12 +397,19 @@ static void reset_state(void)
         TAILQ_REMOVE(&parts_list, p, parts_list_entry);
         free(p);
     }
+    while (!TAILQ_EMPTY(&bg_context.list)) {
+        struct parts *p = TAILQ_FIRST(&bg_context.list);
+        TAILQ_REMOVE(&bg_context.list, p, parts_list_entry);
+        free(p);
+    }
     TAILQ_INIT(&parts_list);
     TAILQ_INIT(&dirty_list);
-    memset(&live_ht, 0, sizeof(live_ht));
-    memset(&bg_ht, 0, sizeof(bg_ht));
-    live_context.table = (struct hash_table *)&live_ht;
-    bg_context.table = (struct hash_table *)&bg_ht;
+    if (live_context.table)
+        ht_free_int(live_context.table);
+    if (bg_context.table)
+        ht_free_int(bg_context.table);
+    live_context.table = ht_create(256);
+    bg_context.table = ht_create(256);
     TAILQ_INIT(&bg_context.list);
     TAILQ_INIT(&bg_context.dirty);
     memset(&ctrl_stack, 0, sizeof(ctrl_stack));
@@ -530,12 +605,116 @@ static void test_background_context_release_does_not_detach_live_activity(void)
     free_string(pname);
 }
 
+/* Releasing monotonically allocated parts_v2 IDs must remove retired keys from
+ * parts_table so memory and bucket chains stay O(live_parts) across long runs. */
+static void test_monotonic_alloc_release_reclaims_hash_table_slots(void)
+{
+    reset_state();
+    size_t base_slots = 0;
+    ht_foreach(parts_table, count_ht_slots, &base_slots);
+    int kept[10];
+    for (int i = 0; i < 10; i++) {
+        kept[i] = PE_GetFreeNumber();
+        (void)parts_get(kept[i]);
+    }
+    for (int i = 0; i < 10000; i++) {
+        int tmp = PE_GetFreeNumber();
+        (void)parts_get(tmp);
+        PE_ReleaseParts(tmp);
+    }
+    size_t slot_count = 0;
+    ht_foreach(parts_table, count_ht_slots, &slot_count);
+    assert(slot_count == base_slots + 10);
+    for (int i = 0; i < 10; i++)
+        assert(parts_try_get(kept[i]) != NULL);
+    for (int i = 0; i < 10; i++)
+        PE_ReleaseParts(kept[i]);
+    slot_count = 0;
+    ht_foreach(parts_table, count_ht_slots, &slot_count);
+    assert(slot_count == base_slots);
+}
+
+/* Reloading an already-bound activity part via PE_LoadParts (XPP2) or
+ * PE_LoadPartsNative must preserve its activity binding & flags on success,
+ * and detach the binding if the loader fails after destroying the old part. */
+static void test_load_parts_preserves_activity_binding_and_detaches_on_failure(void)
+{
+    reset_state();
+    struct string *act = s_lit("HudAct");
+    struct string *pname = s_lit("GaugeHp");
+    int no = 42;
+    assert(PE_CreateActivity(act));
+    assert(PE_AddActivityParts(act, pname, no));
+    struct activity_part *ap = find_part(find_activity(act), pname);
+    assert(ap != NULL);
+    ap->closed = true;
+    ap->locked = true;
+
+    struct page *buf = alloc_page(ARRAY_PAGE, AIN_ARRAY_INT, 3);
+    buf->array.rank = 1;
+    buf->values[0].i = CURRENT_SAVE_VERSION;
+    buf->values[1].i = 3;
+    buf->values[2].i = 0;
+
+    // 1. PE_LoadParts (AliceHub XPP2) success preserves binding + flags
+    stub_xpp_fail_after_release = false;
+    assert(PE_LoadParts(no, &buf));
+    assert(parts_try_get(no) != NULL);
+    assert(PE_GetActivityPartsNumber(act, pname) == no);
+    assert(PE_IsExistActivityPartsByNumber(act, no));
+    ap = find_part(find_activity(act), pname);
+    assert(ap && ap->closed && ap->locked);
+
+    // 2. PE_LoadPartsNative (native PC) success preserves binding + flags
+    stub_npe_fail_after_release = false;
+    assert(PE_LoadPartsNative(no, &buf));
+    assert(parts_try_get(no) != NULL);
+    assert(PE_GetActivityPartsNumber(act, pname) == no);
+    assert(PE_IsExistActivityPartsByNumber(act, no));
+    ap = find_part(find_activity(act), pname);
+    assert(ap && ap->closed && ap->locked);
+
+    // 3. PE_LoadParts failure after teardown destroys part AND detaches binding
+    stub_xpp_fail_after_release = true;
+    assert(!PE_LoadParts(no, &buf));
+    assert(parts_try_get(no) == NULL);
+    assert(PE_GetActivityPartsNumber(act, pname) == 0);
+    assert(!PE_IsExistActivityPartsByNumber(act, no));
+    stub_xpp_fail_after_release = false;
+
+    // 4. PE_LoadPartsNative failure (without creating replacement) also detaches
+    assert(PE_AddActivityParts(act, pname, no));
+    assert(PE_GetActivityPartsNumber(act, pname) == no);
+    stub_npe_fail_after_release = true;
+    stub_npe_create_before_fail = false;
+    assert(!PE_LoadPartsNative(no, &buf));
+    assert(parts_try_get(no) == NULL);
+    assert(PE_GetActivityPartsNumber(act, pname) == 0);
+
+    // 5. PE_LoadPartsNative failure (after creating partial replacement) also detaches
+    assert(PE_AddActivityParts(act, pname, no));
+    stub_npe_create_before_fail = true;
+    assert(!PE_LoadPartsNative(no, &buf));
+    assert(parts_try_get(no) == NULL);
+    assert(PE_GetActivityPartsNumber(act, pname) == 0);
+    stub_npe_fail_after_release = false;
+
+    free_page(buf);
+    free_string(act);
+    free_string(pname);
+}
+
 int main(void)
 {
     test_remove_controller_then_delayed_release_activity_preserves_new_scene();
     test_monotonic_get_free_number_protects_delayed_cparts_release();
     test_save_load_parts_get_advances_next_free_no();
     test_background_context_release_does_not_detach_live_activity();
+    test_monotonic_alloc_release_reclaims_hash_table_slots();
+    test_load_parts_preserves_activity_binding_and_detaches_on_failure();
+    reset_state();
+    ht_free_int(live_context.table);
+    ht_free_int(bg_context.table);
     puts("test_dohna_activity_part_reuse_regressions: OK");
     return 0;
 }
@@ -548,7 +727,9 @@ class DohnaActivityPartReuseRegressionTests(unittest.TestCase):
             "parts_v2_controller_root_id",
             "parts_v2_controller_root",
             "parts_get",
+            "parts_release_internal",
             "parts_release",
+            "parts_release_keep_activity",
             "PE_ReleaseParts",
             "PE_SetParentPartsNumber",
             "PE_GetComponentType",
@@ -584,6 +765,10 @@ class DohnaActivityPartReuseRegressionTests(unittest.TestCase):
         code += "\n".join(extract_function("xsystem4/src/parts/activity.c", f) for f in activity_funcs)
         code += "\n"
         code += "\n".join(extract_function("xsystem4/src/parts/parts.c", f) for f in parts_funcs)
+        code += "\n"
+        code += extract_function("xsystem4/src/parts/save.c", "PE_LoadParts")
+        code += "\n"
+        code += extract_function("xsystem4/src/parts/save_native.inc", "PE_LoadPartsNative")
         code += "\n" + HARNESS_MAIN
 
         sdl_cflags = subprocess.check_output(["pkg-config", "--cflags", "sdl2"], text=True).split()
@@ -599,7 +784,9 @@ class DohnaActivityPartReuseRegressionTests(unittest.TestCase):
                     f"-I{XS4_ROOT / 'include'}",
                     f"-I{XS4_ROOT / 'src'}",
                     f"-I{XS4_ROOT / 'subprojects/libsys4/include'}",
-                    str(src), "-lm", "-o", str(exe),
+                    str(src),
+                    str(XS4_ROOT / "subprojects/libsys4/src/hashtable.c"),
+                    "-lm", "-o", str(exe),
                 ],
                 check=True,
             )

@@ -2724,13 +2724,15 @@ static void parts_update_animation(int passed_time, int scaled_time)
 	}
 }
 
-void parts_release(int parts_no)
+static void parts_release_internal(int parts_no, bool detach_activity)
 {
-	struct ht_slot *slot = ht_put_int(parts_table, parts_no, NULL);
-	if (!slot->value)
+	struct parts *parts = ht_get_int(parts_table, parts_no, NULL);
+	if (!parts) {
+		if (detach_activity && !parts_current->background)
+			parts_activity_on_part_released(parts_no);
 		return;
+	}
 
-	struct parts *parts = slot->value;
 	struct parts *root = parts;
 	while (root->parent) root = root->parent;
 	if (root->active_part == parts_no) root->active_part = 0;
@@ -2795,10 +2797,20 @@ void parts_release(int parts_no)
 		free(v);
 	}
 	free(parts);
-	slot->value = NULL;
-	if (!parts_current->background)
+	ht_remove_int(parts_table, parts_no);
+	if (detach_activity && !parts_current->background)
 		parts_activity_on_part_released(parts_no);
 	parts_engine_dirty();
+}
+
+void parts_release(int parts_no)
+{
+	parts_release_internal(parts_no, true);
+}
+
+void parts_release_keep_activity(int parts_no)
+{
+	parts_release_internal(parts_no, false);
 }
 
 void parts_release_all(void)
