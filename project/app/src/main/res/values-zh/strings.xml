@@ -720,4 +720,10 @@
     <string name="webdav_error_missing_url">请输入 WebDAV 服务器地址</string>
     <string name="webdav_error_game_running">请先关闭正在运行的游戏再执行全量同步</string>
     <string name="webdav_skip_launch_sync">跳过</string>
+    <string name="webdav_sync_games">同步游戏</string>
+    <string name="webdav_games_all">全部游戏</string>
+    <string name="webdav_games_selected">已选 %1$d 款</string>
+    <string name="webdav_select_games_title">选择同步游戏</string>
+    <string name="webdav_no_games_available">暂未发现已安装游戏或本地存档</string>
+    <string name="webdav_error_no_games_selected">请先选择至少一款要同步的游戏</string>
 </resources>

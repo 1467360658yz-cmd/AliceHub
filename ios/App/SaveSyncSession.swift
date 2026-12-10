@@ -86,7 +86,8 @@ enum SaveSyncSession {
     @MainActor
     private static func observe(_ game: String) {
         removeObservers()
-        guard SaveSyncFolder.isConfigured || WebDavSaveSync.loadConfig().isAutoSyncActive else { return }
+        let webdav = WebDavSaveSync.loadConfig()
+        guard SaveSyncFolder.isConfigured || (webdav.isAutoSyncActive && webdav.shouldSync(game: game)) else { return }
         Self.game = game
         let notifications = NotificationCenter.default
         observers.append(notifications.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
@@ -146,7 +147,7 @@ enum SaveSyncSession {
             print("Save sync (\(reason)) failed: \(error.localizedDescription)")
         }
         let webdav = WebDavSaveSync.loadConfig()
-        if webdav.isAutoSyncActive && !isCancelled() {
+        if webdav.isAutoSyncActive && webdav.shouldSync(game: game) && !isCancelled() {
             do {
                 let summary = try WebDavSaveSync.sync(game: game, mode: mode, configOverride: webdav, isCancelled: isCancelled)
                 print("WebDAV sync (\(reason)): pulled \(summary.pulled), pushed \(summary.pushed), conflicts \(summary.conflicts), skipped \(summary.skipped)")

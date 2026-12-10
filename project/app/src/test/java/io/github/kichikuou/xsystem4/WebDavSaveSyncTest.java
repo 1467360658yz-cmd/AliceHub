@@ -1,15 +1,23 @@
 package io.github.kichikuou.xsystem4;
 
+import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Context;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.Button;
 
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.ConscryptMode;
+import org.robolectric.shadows.ShadowAlertDialog;
+import org.robolectric.shadows.ShadowLooper;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -20,8 +28,11 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -29,10 +40,13 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 @RunWith(RobolectricTestRunner.class)
@@ -84,13 +98,26 @@ public class WebDavSaveSyncTest {
                 "alice",
                 "s3cr3t",
                 "/AliceHub/Saves",
-                0L
+                0L,
+                true,
+                Collections.emptySet()
         );
     }
 
     @Test
     public void configRoundTripAndClear() {
-        WebDavConfig cfg = testConfig(false);
+        Set<String> selected = new LinkedHashSet<>(Arrays.asList("兰斯10", "妻中蜜3"));
+        WebDavConfig cfg = new WebDavConfig(
+                true,
+                false,
+                "http://127.0.0.1:" + server.getPort() + "/dav",
+                "alice",
+                "s3cr3t",
+                "/AliceHub/Saves",
+                0L,
+                false,
+                selected
+        );
         WebDavSaveSync.INSTANCE.saveConfig(context, cfg);
         WebDavConfig loaded = WebDavSaveSync.INSTANCE.loadConfig(context);
         assertTrue(loaded.getEnabled());
@@ -99,6 +126,10 @@ public class WebDavSaveSyncTest {
         assertEquals("alice", loaded.getUsername());
         assertEquals("s3cr3t", loaded.getPassword());
         assertEquals("/AliceHub/Saves", loaded.getRemotePath());
+        assertFalse(loaded.getSyncAllGames());
+        assertEquals(selected, loaded.getSelectedGames());
+        assertTrue(loaded.shouldSyncGame("兰斯10"));
+        assertFalse(loaded.shouldSyncGame("OtherGame"));
 
         WebDavSaveSync.INSTANCE.clearConfig(context);
         assertFalse(WebDavSaveSync.INSTANCE.loadConfig(context).isConfigured());
@@ -113,7 +144,7 @@ public class WebDavSaveSyncTest {
         try {
             WebDavConfig bad = new WebDavConfig(
                     true, true, "http://127.0.0.1:" + server.getPort() + "/dav",
-                    "alice", "wrong", "/AliceHub/Saves", 0L);
+                    "alice", "wrong", "/AliceHub/Saves", 0L, true, Collections.emptySet());
             WebDavSaveSync.INSTANCE.testConnection(bad);
         } catch (Exception e) {
             threwAuth = (e instanceof WebDavHttpException && ((WebDavHttpException) e).getStatusCode() == 401);
@@ -163,13 +194,19 @@ public class WebDavSaveSyncTest {
         assertEquals(0, s3.getConflicts());
         assertArrayEquals(remoteV2, Files.readAllBytes(slot1.toPath()));
         File[] backups = AppStorage.INSTANCE.backupDir(context, "兰斯10").listFiles();
-        boolean hasAutoBackup = false;
+        File autoBackupZip = null;
         if (backups != null) {
             for (File b : backups) {
-                if (b.getName().startsWith("webdav_auto_")) hasAutoBackup = true;
+                if (b.getName().startsWith("SaveData_") && b.getName().endsWith(".zip")) {
+                    autoBackupZip = b;
+                }
             }
         }
-        assertTrue("Expected auto-backup before overwrite", hasAutoBackup);
+        assertNotNull("Expected SaveData_*.zip auto-backup before overwrite", autoBackupZip);
+        try (ZipFile zf = new ZipFile(autoBackupZip)) {
+            ZipEntry nested = zf.getEntry("SaveData/SaveData/LocalSave1.asd");
+            assertNotNull("Auto-backup must preserve SaveData/ wrapper for SaveBackupRestore", nested);
+        }
 
         // 4. Both local and remote modify slot1 differently -> conflict preserves both without duplicate on re-sync
         byte[] localV3 = "local-branch-v3".getBytes(StandardCharsets.UTF_8);
@@ -247,6 +284,91 @@ public class WebDavSaveSyncTest {
         assertEquals("\"abc-1\"", file.getEtag());
     }
 
+    @Test
+    public void selectedGamesFilterAndConditionalPut412AndAliasRedirect() throws Exception {
+        File gameA = AppStorage.INSTANCE.saveDir(context, "GameA");
+        File gameB = AppStorage.INSTANCE.saveDir(context, "GameB");
+        writeBytes(new File(gameA, "slot.asd"), "a-v1".getBytes(StandardCharsets.UTF_8));
+        writeBytes(new File(gameB, "slot.asd"), "b-v1".getBytes(StandardCharsets.UTF_8));
+
+        // 1. Selected games filter: only GameA should sync
+        WebDavConfig onlyA = new WebDavConfig(
+                true, true, "http://127.0.0.1:" + server.getPort() + "/dav",
+                "alice", "s3cr3t", "/AliceHub/Saves", 0L,
+                false, Collections.singleton("GameA")
+        );
+        WebDavSaveSync.Summary filtered = WebDavSaveSync.INSTANCE.syncAll(context, WebDavSaveSync.Mode.TWO_WAY, onlyA);
+        assertEquals(1, filtered.getPushed());
+        assertTrue(server.hasFile("/dav/AliceHub/Saves/GameA/slot.asd"));
+        assertFalse(server.hasFile("/dav/AliceHub/Saves/GameB/slot.asd"));
+
+        // 2. Concurrent remote change causes HTTP 412 on conditional PUT -> preserves conflict copy, does NOT clobber remote
+        byte[] otherDeviceV2 = "other-device-v2".getBytes(StandardCharsets.UTF_8);
+        byte[] localV2 = "local-concurrent-v2".getBytes(StandardCharsets.UTF_8);
+        writeBytes(new File(gameA, "slot.asd"), localV2);
+        server.force412OnNextPut.set(true);
+        server.concurrentPayloadOn412 = otherDeviceV2;
+        WebDavSaveSync.Summary s412 = WebDavSaveSync.INSTANCE.syncGame(context, gameA, WebDavSaveSync.Mode.TWO_WAY, onlyA);
+        assertEquals(0, s412.getPushed());
+        assertEquals(1, s412.getConflicts());
+        assertArrayEquals(otherDeviceV2, server.getFile("/dav/AliceHub/Saves/GameA/slot.asd"));
+        boolean foundConflict = false;
+        for (File f : gameA.listFiles()) {
+            if (f.getName().contains(".conflict-")) {
+                foundConflict = true;
+                assertArrayEquals(otherDeviceV2, Files.readAllBytes(f.toPath()));
+            }
+        }
+        assertTrue("Expected conflict copy after HTTP 412", foundConflict);
+
+        // 3. Same-origin alias redirect (/alias -> /dav) still discovers children cleanly
+        server.putFile("/dav/AliceHub/Saves/AliasGame/save.asd", "alias-save".getBytes(StandardCharsets.UTF_8));
+        WebDavConfig aliasCfg = new WebDavConfig(
+                true, true, "http://127.0.0.1:" + server.getPort() + "/alias",
+                "alice", "s3cr3t", "/AliceHub/Saves", 0L,
+                true, Collections.emptySet()
+        );
+        File aliasLocal = AppStorage.INSTANCE.saveDir(context, "AliasGame");
+        WebDavSaveSync.Summary aliasRes = WebDavSaveSync.INSTANCE.syncGame(context, aliasLocal, WebDavSaveSync.Mode.TWO_WAY, aliasCfg);
+        assertEquals(1, aliasRes.getPulled());
+        assertArrayEquals("alias-save".getBytes(StandardCharsets.UTF_8),
+                Files.readAllBytes(new File(aliasLocal, "save.asd").toPath()));
+
+        // 4. CancelHandle blocks all local writes once cancelled
+        WebDavCancelHandle handle = new WebDavCancelHandle();
+        handle.cancel();
+        AtomicBoolean writeRan = new AtomicBoolean(false);
+        assertFalse(handle.runWriteIfActive$app_debug(() -> {
+            writeRan.set(true);
+            return kotlin.Unit.INSTANCE;
+        }));
+        assertFalse(writeRan.get());
+    }
+
+    @Test
+    public void webDavSettingsDialogButtonsCenteredAndGameRowPresent() {
+        SettingsActivity activity = Robolectric.buildActivity(SettingsActivity.class).create().start().resume().get();
+        View row = activity.findViewById(R.id.row_settings_webdav);
+        assertNotNull(row);
+        row.performClick();
+        ShadowLooper.idleMainLooper();
+
+        AlertDialog dlg = ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull("Expected WebDAV dialog to be shown", dlg);
+        Button btnTest = dlg.findViewById(R.id.btn_webdav_test);
+        Button btnSync = dlg.findViewById(R.id.btn_webdav_sync_now);
+        View gamesRow = dlg.findViewById(R.id.row_webdav_games);
+        assertNotNull(btnTest);
+        assertNotNull(btnSync);
+        assertNotNull(gamesRow);
+        assertEquals(Gravity.CENTER, btnTest.getGravity());
+        assertEquals(Gravity.CENTER, btnSync.getGravity());
+        assertTrue("Expected horizontal padding on Test button", btnTest.getPaddingLeft() > 0 && btnTest.getPaddingRight() > 0);
+        assertTrue("Expected horizontal padding on Sync button", btnSync.getPaddingLeft() > 0 && btnSync.getPaddingRight() > 0);
+        assertTrue("Expected vertical padding on Test button", btnTest.getPaddingTop() > 0 && btnTest.getPaddingBottom() > 0);
+        dlg.dismiss();
+    }
+
     private static final class MiniWebDavServer {
         private final String expectedUser;
         private final String expectedPass;
@@ -256,6 +378,8 @@ public class WebDavSaveSyncTest {
         private final AtomicInteger etagSeq = new AtomicInteger(1);
         final AtomicInteger getCount = new AtomicInteger(0);
         final AtomicInteger putCount = new AtomicInteger(0);
+        final AtomicBoolean force412OnNextPut = new AtomicBoolean(false);
+        volatile byte[] concurrentPayloadOn412 = null;
         private final AtomicBoolean running = new AtomicBoolean(false);
         private ServerSocket serverSocket;
 
@@ -361,6 +485,14 @@ public class WebDavSaveSyncTest {
                 return;
             }
             String path = norm(target);
+            if (path.equals("/alias") || path.startsWith("/alias/")) {
+                String canonical = "/dav" + path.substring("/alias".length());
+                if (target.endsWith("/") && !canonical.endsWith("/")) canonical += "/";
+                Map<String, String> h = new LinkedHashMap<>();
+                h.put("Location", encodeHref(canonical, target.endsWith("/")));
+                send(out, 307, "Temporary Redirect", h, new byte[0]);
+                return;
+            }
             switch (method) {
                 case "OPTIONS":
                     send(out, 200, "OK", new LinkedHashMap<>(), new byte[0]);
@@ -374,6 +506,23 @@ public class WebDavSaveSyncTest {
                     }
                     break;
                 case "PUT": {
+                    if (force412OnNextPut.compareAndSet(true, false)) {
+                        if (concurrentPayloadOn412 != null) {
+                            putFile(path, concurrentPayloadOn412);
+                        }
+                        send(out, 412, "Precondition Failed", new LinkedHashMap<>(), new byte[0]);
+                        break;
+                    }
+                    String ifNoneMatch = headers.get("if-none-match");
+                    String ifMatch = headers.get("if-match");
+                    if ("*".equals(ifNoneMatch) && files.containsKey(path)) {
+                        send(out, 412, "Precondition Failed", new LinkedHashMap<>(), new byte[0]);
+                        break;
+                    }
+                    if (ifMatch != null && !ifMatch.equals(etags.get(path))) {
+                        send(out, 412, "Precondition Failed", new LinkedHashMap<>(), new byte[0]);
+                        break;
+                    }
                     putCount.incrementAndGet();
                     putFile(path, body);
                     Map<String, String> h = new LinkedHashMap<>();

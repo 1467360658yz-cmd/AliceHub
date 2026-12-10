@@ -15,16 +15,21 @@ extern "C" {
 #define HUB_WEBDAV_USER_SIZE 160
 #define HUB_WEBDAV_PASS_SIZE 256
 #define HUB_WEBDAV_PATH_SIZE 256
+#define HUB_WEBDAV_KEY_SIZE 192
+#define HUB_WEBDAV_MAX_SELECTED 64
 #define HUB_WEBDAV_DEFAULT_REMOTE_PATH "/AliceHub/Saves"
 
 typedef struct {
     bool enabled;
     bool auto_sync;
+    bool sync_all_games;
     char server_url[HUB_WEBDAV_URL_SIZE];
     char username[HUB_WEBDAV_USER_SIZE];
     char password[HUB_WEBDAV_PASS_SIZE];
     char remote_path[HUB_WEBDAV_PATH_SIZE];
     int64_t last_sync_time;
+    size_t selected_count;
+    char selected_games[HUB_WEBDAV_MAX_SELECTED][HUB_WEBDAV_KEY_SIZE];
 } HubWebDavConfig;
 
 typedef enum {
@@ -59,6 +64,10 @@ void hub_webdav_config_defaults(HubWebDavConfig *cfg);
 bool hub_webdav_config_is_configured(const HubWebDavConfig *cfg);
 bool hub_webdav_config_is_active(const HubWebDavConfig *cfg);
 bool hub_webdav_config_is_auto_active(const HubWebDavConfig *cfg);
+bool hub_webdav_should_sync_game(const HubWebDavConfig *cfg, const char *game_key);
+bool hub_webdav_is_game_selected(const HubWebDavConfig *cfg, const char *game_key);
+bool hub_webdav_toggle_selected_game(HubWebDavConfig *cfg, const char *game_key);
+bool hub_webdav_derive_game_key(const char *save_dir, const char *fallback_name, char out[HUB_WEBDAV_KEY_SIZE]);
 bool hub_webdav_normalize_url(const char *raw, char out[HUB_WEBDAV_URL_SIZE]);
 bool hub_webdav_normalize_remote_path(const char *raw, char out[HUB_WEBDAV_PATH_SIZE]);
 

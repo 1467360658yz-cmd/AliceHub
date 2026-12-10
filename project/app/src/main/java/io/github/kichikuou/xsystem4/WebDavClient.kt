@@ -18,6 +18,8 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLSocket
@@ -128,6 +130,14 @@ class WebDavClient(
         }
 
         @JvmStatic
+        fun isStrongEtag(etag: String?): Boolean {
+            if (etag.isNullOrBlank()) return false
+            val trimmed = etag.trim()
+            if (trimmed.startsWith("W/", ignoreCase = true)) return false
+            return trimmed.startsWith("\"") && trimmed.endsWith("\"") && trimmed.length >= 2
+        }
+
+        @JvmStatic
         fun parsePropfindXml(
             xmlBytes: ByteArray,
             requestedEncodedPath: String,
@@ -159,10 +169,14 @@ class WebDavClient(
             val results = mutableListOf<WebDavEntry>()
             val seen = HashSet<String>()
             val responses = collectElementsByLocalName(doc.documentElement, "response")
+            var matchedCollection = responses.isEmpty()
             for (resp in responses) {
                 val hrefText = firstChildTextByLocalName(resp, "href")?.trim() ?: continue
                 val decoded = normalizeDecodedPath(decodePath(hrefText))
-                if (decoded == reqDecoded) continue
+                if (decoded == reqDecoded) {
+                    matchedCollection = true
+                    continue
+                }
 
                 val parts = decoded.split('/').filter { it.isNotEmpty() }
                 if (parts.size != reqParts.size + 1) continue
@@ -174,6 +188,7 @@ class WebDavClient(
                     }
                 }
                 if (!prefixMatches) continue
+                matchedCollection = true
 
                 val name = parts.last()
                 if (name.isEmpty() || name == "." || name == "..") continue
@@ -198,6 +213,9 @@ class WebDavClient(
                         )
                     )
                 }
+            }
+            if (!matchedCollection) {
+                throw IOException("WebDAV PROPFIND listing does not match requested collection ($reqDecoded)")
             }
             return results
         }
@@ -265,7 +283,8 @@ class WebDavClient(
         val statusCode: Int,
         val reason: String,
         val headers: Map<String, List<String>>,
-        val body: ByteArray
+        val body: ByteArray,
+        val effectivePath: String
     ) {
         fun firstHeader(name: String): String? = headers[name.lowercase(Locale.ROOT)]?.firstOrNull()
     }
@@ -273,6 +292,16 @@ class WebDavClient(
     private val baseUri: URI
     private val basePathSegments: List<String>
     private val nonceRng = SecureRandom()
+    private val cancelled = AtomicBoolean(false)
+    private val activeSocket = AtomicReference<Socket?>(null)
+
+    fun cancel() {
+        cancelled.set(true)
+        try {
+            activeSocket.getAndSet(null)?.close()
+        } catch (_: Throwable) {
+        }
+    }
 
     init {
         val normalized = normalizeServerUrl(rawBaseUrl)
@@ -372,7 +401,7 @@ class WebDavClient(
         if (resp.statusCode != 207 && resp.statusCode !in 200..299) {
             throw WebDavHttpException(resp.statusCode, "PROPFIND $encoded failed (HTTP ${resp.statusCode})")
         }
-        return parsePropfindXml(resp.body, encoded, parentRelPath)
+        return parsePropfindXml(resp.body, resp.effectivePath, parentRelPath)
     }
 
     fun download(relativeFilePath: String): ByteArray {
@@ -387,12 +416,25 @@ class WebDavClient(
         return resp.body
     }
 
-    fun upload(relativeFilePath: String, data: ByteArray): Pair<String?, String?> {
+    @JvmOverloads
+    fun upload(
+        relativeFilePath: String,
+        data: ByteArray,
+        expectedEtag: String? = null,
+        createOnly: Boolean = false
+    ): Pair<String?, String?> {
         val encoded = buildEncodedPath(relativeFilePath, trailingSlash = false)
+        val headers = LinkedHashMap<String, String>()
+        headers["Content-Type"] = "application/octet-stream"
+        if (createOnly) {
+            headers["If-None-Match"] = "*"
+        } else if (isStrongEtag(expectedEtag)) {
+            headers["If-Match"] = expectedEtag!!.trim()
+        }
         val resp = request(
             method = "PUT",
             encodedPath = encoded,
-            headers = mapOf("Content-Type" to "application/octet-stream"),
+            headers = headers,
             body = data,
             maxResponseBytes = MAX_PROPFIND_BYTES
         )
@@ -579,74 +621,87 @@ class WebDavClient(
         val hostHeader = if (port == defaultPort) host else "$host:$port"
 
         val socket = openSocket(host, port, isHttps)
-        socket.use { sock ->
-            sock.soTimeout = readTimeoutMs
-            val out = BufferedOutputStream(sock.getOutputStream())
-            val req = StringBuilder()
-            req.append(method).append(' ').append(requestTarget).append(" HTTP/1.1\r\n")
-            req.append("Host: ").append(hostHeader).append("\r\n")
-            req.append("User-Agent: AliceHub-WebDAV/1.0\r\n")
-            req.append("Connection: close\r\n")
-            req.append("Accept-Encoding: identity\r\n")
-            if (authHeader != null) {
-                req.append("Authorization: ").append(authHeader).append("\r\n")
+        activeSocket.set(socket)
+        if (cancelled.get()) {
+            activeSocket.compareAndSet(socket, null)
+            try {
+                socket.close()
+            } catch (_: Throwable) {
             }
-            for ((k, v) in extraHeaders) {
-                req.append(k).append(": ").append(v).append("\r\n")
-            }
-            val payload = body ?: ByteArray(0)
-            if (body != null || method == "PUT" || method == "PROPFIND") {
-                req.append("Content-Length: ").append(payload.size).append("\r\n")
-            }
-            req.append("\r\n")
-            out.write(req.toString().toByteArray(StandardCharsets.ISO_8859_1))
-            if (payload.isNotEmpty()) {
-                out.write(payload)
-            }
-            out.flush()
+            throw IOException("WebDAV request cancelled")
+        }
+        try {
+            socket.use { sock ->
+                sock.soTimeout = readTimeoutMs
+                val out = BufferedOutputStream(sock.getOutputStream())
+                val req = StringBuilder()
+                req.append(method).append(' ').append(requestTarget).append(" HTTP/1.1\r\n")
+                req.append("Host: ").append(hostHeader).append("\r\n")
+                req.append("User-Agent: AliceHub-WebDAV/1.0\r\n")
+                req.append("Connection: close\r\n")
+                req.append("Accept-Encoding: identity\r\n")
+                if (authHeader != null) {
+                    req.append("Authorization: ").append(authHeader).append("\r\n")
+                }
+                for ((k, v) in extraHeaders) {
+                    req.append(k).append(": ").append(v).append("\r\n")
+                }
+                val payload = body ?: ByteArray(0)
+                if (body != null || method == "PUT" || method == "PROPFIND") {
+                    req.append("Content-Length: ").append(payload.size).append("\r\n")
+                }
+                req.append("\r\n")
+                out.write(req.toString().toByteArray(StandardCharsets.ISO_8859_1))
+                if (payload.isNotEmpty()) {
+                    out.write(payload)
+                }
+                out.flush()
 
-            val input = BufferedInputStream(sock.getInputStream())
-            var statusLine = readAsciiLine(input) ?: throw EOFException("Empty HTTP response")
-            // Skip 100 Continue interim status responses if sent by server.
-            while (statusLine.startsWith("HTTP/1.1 100", ignoreCase = true) ||
-                statusLine.startsWith("HTTP/1.0 100", ignoreCase = true)
-            ) {
+                val input = BufferedInputStream(sock.getInputStream())
+                var statusLine = readAsciiLine(input) ?: throw EOFException("Empty HTTP response")
+                // Skip 100 Continue interim status responses if sent by server.
+                while (statusLine.startsWith("HTTP/1.1 100", ignoreCase = true) ||
+                    statusLine.startsWith("HTTP/1.0 100", ignoreCase = true)
+                ) {
+                    while (true) {
+                        val hdr = readAsciiLine(input) ?: throw EOFException("Truncated 100 Continue response")
+                        if (hdr.isEmpty()) break
+                    }
+                    statusLine = readAsciiLine(input) ?: throw EOFException("Empty HTTP response after 100 Continue")
+                }
+                val parts = statusLine.split(' ', limit = 3)
+                if (parts.size < 2) throw IOException("Malformed HTTP status line: $statusLine")
+                val code = parts[1].toIntOrNull() ?: throw IOException("Invalid HTTP status code: $statusLine")
+                val reason = parts.getOrNull(2).orEmpty()
+
+                val respHeaders = LinkedHashMap<String, MutableList<String>>()
+                var headerCount = 0
                 while (true) {
-                    val hdr = readAsciiLine(input) ?: throw EOFException("Truncated 100 Continue response")
-                    if (hdr.isEmpty()) break
+                    val line = readAsciiLine(input) ?: break
+                    if (line.isEmpty()) break
+                    if (++headerCount > 256) throw IOException("Too many HTTP response headers")
+                    val colon = line.indexOf(':')
+                    if (colon <= 0) continue
+                    val key = line.substring(0, colon).trim().lowercase(Locale.ROOT)
+                    val value = line.substring(colon + 1).trim()
+                    respHeaders.getOrPut(key) { mutableListOf() }.add(value)
                 }
-                statusLine = readAsciiLine(input) ?: throw EOFException("Empty HTTP response after 100 Continue")
-            }
-            val parts = statusLine.split(' ', limit = 3)
-            if (parts.size < 2) throw IOException("Malformed HTTP status line: $statusLine")
-            val code = parts[1].toIntOrNull() ?: throw IOException("Invalid HTTP status code: $statusLine")
-            val reason = parts.getOrNull(2).orEmpty()
 
-            val respHeaders = LinkedHashMap<String, MutableList<String>>()
-            var headerCount = 0
-            while (true) {
-                val line = readAsciiLine(input) ?: break
-                if (line.isEmpty()) break
-                if (++headerCount > 256) throw IOException("Too many HTTP response headers")
-                val colon = line.indexOf(':')
-                if (colon <= 0) continue
-                val key = line.substring(0, colon).trim().lowercase(Locale.ROOT)
-                val value = line.substring(colon + 1).trim()
-                respHeaders.getOrPut(key) { mutableListOf() }.add(value)
-            }
-
-            val respBody = if (method == "HEAD" || code == 204 || code == 304) {
-                ByteArray(0)
-            } else {
-                val transferEncoding = respHeaders["transfer-encoding"]?.joinToString(",").orEmpty()
-                val contentLength = respHeaders["content-length"]?.firstOrNull()?.toLongOrNull()
-                when {
-                    transferEncoding.contains("chunked", ignoreCase = true) -> readChunkedBody(input, maxResponseBytes)
-                    contentLength != null -> readFixedBody(input, contentLength, maxResponseBytes)
-                    else -> readToEof(input, maxResponseBytes)
+                val respBody = if (method == "HEAD" || code == 204 || code == 304) {
+                    ByteArray(0)
+                } else {
+                    val transferEncoding = respHeaders["transfer-encoding"]?.joinToString(",").orEmpty()
+                    val contentLength = respHeaders["content-length"]?.firstOrNull()?.toLongOrNull()
+                    when {
+                        transferEncoding.contains("chunked", ignoreCase = true) -> readChunkedBody(input, maxResponseBytes)
+                        contentLength != null -> readFixedBody(input, contentLength, maxResponseBytes)
+                        else -> readToEof(input, maxResponseBytes)
+                    }
                 }
+                return RawResponse(code, reason, respHeaders, respBody, requestTarget)
             }
-            return RawResponse(code, reason, respHeaders, respBody)
+        } finally {
+            activeSocket.compareAndSet(socket, null)
         }
     }
 

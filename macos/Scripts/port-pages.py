@@ -406,6 +406,44 @@ for name in names:
             }
         }''', label=name)
   s=must_replace(s, '''        let savesRoot = root.appendingPathComponent("Saves")
+        var keys: Set<String> = []
+        if let children = try? FileManager.default.contentsOfDirectory(at: savesRoot, includingPropertiesForKeys: [.isDirectoryKey]) {
+            for child in children {
+                let name = child.lastPathComponent
+                if !name.hasPrefix("."), isSafeSegment(name), (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                    keys.insert(name)
+                }
+            }
+        }
+        if let gamesDir, let gameChildren = try? FileManager.default.contentsOfDirectory(at: gamesDir, includingPropertiesForKeys: [.isDirectoryKey]) {
+            for child in gameChildren {
+                let name = child.lastPathComponent
+                if !name.hasPrefix("."), isSafeSegment(name), (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                    keys.insert(name)
+                }
+            }
+        }''', '''        var keys: Set<String> = []
+        for location in MacPaths.allSaveLocations(root: root) {
+            if isSafeSegment(location.syncName) && !location.syncName.hasPrefix(".") {
+                keys.insert(location.syncName)
+            }
+        }
+        var scanGameDirs: [URL] = []
+        if let gamesDir { scanGameDirs.append(gamesDir) }
+        for engine in ["system3", "xsystem35", "xsystem4"] {
+            scanGameDirs.append(root.appendingPathComponent("\\(engine)/games"))
+        }
+        for dir in scanGameDirs {
+            if let gameChildren = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey]) {
+                for child in gameChildren {
+                    let name = child.lastPathComponent
+                    if !name.hasPrefix("."), isSafeSegment(name), (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                        keys.insert(name)
+                    }
+                }
+            }
+        }''', label=name)
+  s=must_replace(s, '''        let savesRoot = root.appendingPathComponent("Saves")
 
         var localDirs: [String: URL] = [:]
         if let children = try? FileManager.default.contentsOfDirectory(at: savesRoot, includingPropertiesForKeys: [.isDirectoryKey]) {

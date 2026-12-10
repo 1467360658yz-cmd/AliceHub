@@ -46,6 +46,7 @@ typedef struct {
 typedef struct {
     char etag[192];
     char last_modified[96];
+    char location[WEBDAV_URL_BUF];
 } RespHeaders;
 
 typedef struct {
@@ -160,7 +161,106 @@ void hub_webdav_config_defaults(HubWebDavConfig *cfg)
     memset(cfg, 0, sizeof(*cfg));
     cfg->enabled = false;
     cfg->auto_sync = true;
+    cfg->sync_all_games = true;
     snprintf(cfg->remote_path, sizeof(cfg->remote_path), "%s", HUB_WEBDAV_DEFAULT_REMOTE_PATH);
+}
+
+bool hub_webdav_is_game_selected(const HubWebDavConfig *cfg, const char *game_key)
+{
+    if (!cfg || !game_key || !*game_key)
+        return false;
+    for (size_t i = 0; i < cfg->selected_count && i < HUB_WEBDAV_MAX_SELECTED; ++i) {
+        if (!strcmp(cfg->selected_games[i], game_key))
+            return true;
+    }
+    return false;
+}
+
+bool hub_webdav_should_sync_game(const HubWebDavConfig *cfg, const char *game_key)
+{
+    if (!cfg || !game_key || !*game_key)
+        return false;
+    if (cfg->sync_all_games)
+        return true;
+    return hub_webdav_is_game_selected(cfg, game_key);
+}
+
+bool hub_webdav_toggle_selected_game(HubWebDavConfig *cfg, const char *game_key)
+{
+    if (!cfg || !game_key || !is_safe_segment(game_key) || game_key[0] == '.')
+        return false;
+    for (size_t i = 0; i < cfg->selected_count && i < HUB_WEBDAV_MAX_SELECTED; ++i) {
+        if (!strcmp(cfg->selected_games[i], game_key)) {
+            for (size_t j = i + 1; j < cfg->selected_count; ++j)
+                memcpy(cfg->selected_games[j - 1], cfg->selected_games[j], HUB_WEBDAV_KEY_SIZE);
+            cfg->selected_count--;
+            cfg->selected_games[cfg->selected_count][0] = '\0';
+            return true;
+        }
+    }
+    if (cfg->selected_count >= HUB_WEBDAV_MAX_SELECTED)
+        return false;
+    snprintf(cfg->selected_games[cfg->selected_count], HUB_WEBDAV_KEY_SIZE, "%s", game_key);
+    cfg->selected_count++;
+    return true;
+}
+
+bool hub_webdav_derive_game_key(const char *save_dir, const char *fallback_name, char out[HUB_WEBDAV_KEY_SIZE])
+{
+    out[0] = '\0';
+    if (save_dir && *save_dir) {
+        static const char marker[] = "/" HUB_ENTRY_SAVES "/";
+        const char *hit = strstr(save_dir, marker);
+        if (hit) {
+            const char *game_start = hit + sizeof(marker) - 1;
+            const char *sep = strchr(game_start, '/');
+            if (sep && sep > game_start && sep[1]) {
+                size_t glen = (size_t)(sep - game_start);
+                const char *hash_start = sep + 1;
+                const char *hash_end = strchr(hash_start, '/');
+                size_t hlen = hash_end ? (size_t)(hash_end - hash_start) : strlen(hash_start);
+                if (glen > 0 && hlen > 0) {
+                    char gbuf[HUB_WEBDAV_KEY_SIZE];
+                    char hbuf[HUB_WEBDAV_KEY_SIZE];
+                    if (glen >= sizeof(gbuf)) glen = sizeof(gbuf) - 1;
+                    if (hlen >= sizeof(hbuf)) hlen = sizeof(hbuf) - 1;
+                    memcpy(gbuf, game_start, glen);
+                    gbuf[glen] = '\0';
+                    memcpy(hbuf, hash_start, hlen);
+                    hbuf[hlen] = '\0';
+                    if (is_safe_segment(gbuf) && is_safe_segment(hbuf)) {
+                        int n = snprintf(out, HUB_WEBDAV_KEY_SIZE, "%s__%s", gbuf, hbuf);
+                        if (n > 0 && (size_t)n < HUB_WEBDAV_KEY_SIZE)
+                            return true;
+                    }
+                }
+            }
+        }
+        /* Strip trailing slashes before taking leaf */
+        size_t len = strlen(save_dir);
+        while (len > 1 && save_dir[len - 1] == '/')
+            --len;
+        const char *leaf = save_dir;
+        for (size_t i = len; i > 0; --i) {
+            if (save_dir[i - 1] == '/') {
+                leaf = save_dir + i;
+                break;
+            }
+        }
+        size_t llen = (size_t)(save_dir + len - leaf);
+        if (llen > 0 && llen < HUB_WEBDAV_KEY_SIZE) {
+            memcpy(out, leaf, llen);
+            out[llen] = '\0';
+            if (is_safe_segment(out))
+                return true;
+            out[0] = '\0';
+        }
+    }
+    if (fallback_name && is_safe_segment(fallback_name)) {
+        snprintf(out, HUB_WEBDAV_KEY_SIZE, "%s", fallback_name);
+        return true;
+    }
+    return false;
 }
 
 bool hub_webdav_normalize_url(const char *raw, char out[HUB_WEBDAV_URL_SIZE])
@@ -346,10 +446,14 @@ bool hub_webdav_config_load(const char *root, HubWebDavConfig *cfg)
     const cJSON *pwd = cJSON_GetObjectItemCaseSensitive(json, "password");
     const cJSON *rp = cJSON_GetObjectItemCaseSensitive(json, "remotePath");
     const cJSON *ts = cJSON_GetObjectItemCaseSensitive(json, "lastSyncTime");
+    const cJSON *sa = cJSON_GetObjectItemCaseSensitive(json, "syncAllGames");
+    const cJSON *sg = cJSON_GetObjectItemCaseSensitive(json, "selectedGames");
     if (cJSON_IsBool(en))
         cfg->enabled = cJSON_IsTrue(en);
     if (cJSON_IsBool(au))
         cfg->auto_sync = cJSON_IsTrue(au);
+    if (cJSON_IsBool(sa))
+        cfg->sync_all_games = cJSON_IsTrue(sa);
     if (cJSON_IsString(url) && url->valuestring)
         (void)hub_webdav_normalize_url(url->valuestring, cfg->server_url);
     if (cJSON_IsString(usr) && usr->valuestring)
@@ -363,6 +467,17 @@ bool hub_webdav_config_load(const char *root, HubWebDavConfig *cfg)
     }
     if (cJSON_IsNumber(ts))
         cfg->last_sync_time = (int64_t)ts->valuedouble;
+    if (cJSON_IsArray(sg)) {
+        for (const cJSON *item = sg->child; item; item = item->next) {
+            if (cJSON_IsString(item) && item->valuestring &&
+                is_safe_segment(item->valuestring) && item->valuestring[0] != '.' &&
+                !hub_webdav_is_game_selected(cfg, item->valuestring) &&
+                cfg->selected_count < HUB_WEBDAV_MAX_SELECTED) {
+                snprintf(cfg->selected_games[cfg->selected_count], HUB_WEBDAV_KEY_SIZE, "%s", item->valuestring);
+                cfg->selected_count++;
+            }
+        }
+    }
     cJSON_Delete(json);
     return true;
 }
@@ -385,11 +500,19 @@ bool hub_webdav_config_save(const char *root, const HubWebDavConfig *cfg)
         return false;
     cJSON_AddBoolToObject(json, "enabled", cfg->enabled);
     cJSON_AddBoolToObject(json, "autoSync", cfg->auto_sync);
+    cJSON_AddBoolToObject(json, "syncAllGames", cfg->sync_all_games);
     cJSON_AddStringToObject(json, "serverUrl", norm_url);
     cJSON_AddStringToObject(json, "username", cfg->username);
     cJSON_AddStringToObject(json, "password", cfg->password);
     cJSON_AddStringToObject(json, "remotePath", norm_path);
     cJSON_AddNumberToObject(json, "lastSyncTime", (double)cfg->last_sync_time);
+    cJSON *arr = cJSON_AddArrayToObject(json, "selectedGames");
+    if (arr) {
+        for (size_t i = 0; i < cfg->selected_count && i < HUB_WEBDAV_MAX_SELECTED; ++i) {
+            if (cfg->selected_games[i][0])
+                cJSON_AddItemToArray(arr, cJSON_CreateString(cfg->selected_games[i]));
+        }
+    }
 
     char *text = cJSON_PrintUnformatted(json);
     cJSON_Delete(json);
@@ -616,12 +739,15 @@ void hub_webdav_entry_list_free(HubWebDavEntryList *list)
     memset(list, 0, sizeof(*list));
 }
 
-bool hub_webdav_parse_propfind(const char *xml, size_t xml_len,
-                               const char *requested_encoded_path,
-                               const char *parent_rel_path,
-                               HubWebDavEntryList *out)
+static bool parse_propfind_internal(const char *xml, size_t xml_len,
+                                    const char *requested_encoded_path,
+                                    const char *parent_rel_path,
+                                    HubWebDavEntryList *out,
+                                    bool *out_matched)
 {
     memset(out, 0, sizeof(*out));
+    if (out_matched)
+        *out_matched = true;
     if (!xml || !xml_len || !requested_encoded_path)
         return true;
 
@@ -634,6 +760,8 @@ bool hub_webdav_parse_propfind(const char *xml, size_t xml_len,
 
     bool in_response = false, in_propstat = false, in_prop = false, in_resourcetype = false;
     bool has_propstat = false, chosen_ok = false, chosen_dir = false;
+    size_t response_count = 0;
+    bool matched_collection = false;
     int64_t chosen_size = -1;
     char chosen_etag[192] = {0}, chosen_lm[96] = {0};
 
@@ -718,9 +846,12 @@ bool hub_webdav_parse_propfind(const char *xml, size_t xml_len,
                 in_propstat = false;
             } else if (!strcmp(lname, "response") && in_response) {
                 if (href_raw[0] && has_propstat) {
+                    response_count++;
                     char decoded[WEBDAV_URL_BUF];
                     decode_href_path(href_raw, decoded, sizeof(decoded));
-                    if (strcmp(decoded, req_decoded) != 0) {
+                    if (strcmp(decoded, req_decoded) == 0) {
+                        matched_collection = true;
+                    } else {
                         const char *child = NULL;
                         if (req_len == 1 && req_decoded[0] == '/') {
                             if (decoded[0] == '/' && decoded[1] && !strchr(decoded + 1, '/'))
@@ -732,6 +863,7 @@ bool hub_webdav_parse_propfind(const char *xml, size_t xml_len,
                             child = decoded + req_len + 1;
                         }
                         if (child && is_safe_segment(child)) {
+                            matched_collection = true;
                             HubWebDavEntry e;
                             memset(&e, 0, sizeof(e));
                             snprintf(e.name, sizeof(e.name), "%s", child);
@@ -756,7 +888,17 @@ bool hub_webdav_parse_propfind(const char *xml, size_t xml_len,
         }
         cur = te;
     }
+    if (out_matched)
+        *out_matched = (response_count == 0 || matched_collection);
     return true;
+}
+
+bool hub_webdav_parse_propfind(const char *xml, size_t xml_len,
+                               const char *requested_encoded_path,
+                               const char *parent_rel_path,
+                               HubWebDavEntryList *out)
+{
+    return parse_propfind_internal(xml, xml_len, requested_encoded_path, parent_rel_path, out, NULL);
 }
 
 /* ---------------- libcurl WebDAV HTTP transport ---------------- */
@@ -803,8 +945,158 @@ static size_t header_callback(char *buf, size_t size, size_t nitems, void *userd
         memcpy(h->last_modified, buf + 14, len);
         h->last_modified[len] = '\0';
         trim_inplace(h->last_modified);
+    } else if (n > 9 && !strncasecmp(buf, "location:", 9)) {
+        size_t len = n - 9;
+        if (len >= sizeof(h->location)) len = sizeof(h->location) - 1;
+        memcpy(h->location, buf + 9, len);
+        h->location[len] = '\0';
+        trim_inplace(h->location);
     }
     return n;
+}
+
+typedef struct {
+    char scheme[16];
+    char host[256];
+    int port;
+} UrlOrigin;
+
+static bool parse_url_origin(const char *url, UrlOrigin *out, const char **out_path)
+{
+    memset(out, 0, sizeof(*out));
+    const char *sep = strstr(url, "://");
+    if (!sep)
+        return false;
+    size_t slen = (size_t)(sep - url);
+    if (slen == 0 || slen >= sizeof(out->scheme))
+        return false;
+    for (size_t i = 0; i < slen; ++i)
+        out->scheme[i] = (char)tolower((unsigned char)url[i]);
+    if (strcmp(out->scheme, "http") != 0 && strcmp(out->scheme, "https") != 0)
+        return false;
+    out->port = !strcmp(out->scheme, "https") ? 443 : 80;
+
+    const char *auth = sep + 3;
+    const char *path = strchr(auth, '/');
+    const char *q = strchr(auth, '?');
+    const char *h = strchr(auth, '#');
+    const char *auth_end = auth + strlen(auth);
+    if (path && path < auth_end) auth_end = path;
+    if (q && q < auth_end) auth_end = q;
+    if (h && h < auth_end) auth_end = h;
+    if (auth_end <= auth)
+        return false;
+
+    const char *host_start = auth;
+    const char *host_end = auth_end;
+    if (*host_start == '[') {
+        const char *rb = memchr(host_start, ']', (size_t)(auth_end - host_start));
+        if (!rb)
+            return false;
+        host_end = rb + 1;
+        if (rb + 1 < auth_end && rb[1] == ':')
+            out->port = atoi(rb + 2);
+    } else {
+        const char *colon = memchr(host_start, ':', (size_t)(auth_end - host_start));
+        if (colon) {
+            host_end = colon;
+            out->port = atoi(colon + 1);
+        }
+    }
+    size_t hlen = (size_t)(host_end - host_start);
+    if (hlen == 0 || hlen >= sizeof(out->host) || out->port <= 0 || out->port > 65535)
+        return false;
+    for (size_t i = 0; i < hlen; ++i)
+        out->host[i] = (char)tolower((unsigned char)host_start[i]);
+    if (out_path)
+        *out_path = path ? path : "/";
+    return true;
+}
+
+static bool resolve_same_origin_redirect(const char *current_url, const char *location,
+                                         char next_url[WEBDAV_URL_BUF],
+                                         char next_encoded_path[WEBDAV_URL_BUF])
+{
+    if (!location || !*location)
+        return false;
+    UrlOrigin cur_orig;
+    const char *cur_path = NULL;
+    if (!parse_url_origin(current_url, &cur_orig, &cur_path))
+        return false;
+    const char *cur_origin_end = strstr(current_url, "://");
+    cur_origin_end = strchr(cur_origin_end + 3, '/');
+    size_t orig_len = cur_origin_end ? (size_t)(cur_origin_end - current_url) : strlen(current_url);
+    char origin_prefix[HUB_WEBDAV_URL_SIZE];
+    if (orig_len >= sizeof(origin_prefix))
+        return false;
+    memcpy(origin_prefix, current_url, orig_len);
+    origin_prefix[orig_len] = '\0';
+
+    if (strstr(location, "://")) {
+        UrlOrigin target_orig;
+        const char *target_path = NULL;
+        if (!parse_url_origin(location, &target_orig, &target_path))
+            return false;
+        if (strcmp(cur_orig.scheme, target_orig.scheme) != 0 ||
+            strcmp(cur_orig.host, target_orig.host) != 0 ||
+            cur_orig.port != target_orig.port)
+            return false;
+        if ((size_t)snprintf(next_url, WEBDAV_URL_BUF, "%s", location) >= WEBDAV_URL_BUF)
+            return false;
+        size_t plen = strcspn(target_path, "?#");
+        if (plen == 0) {
+            strcpy(next_encoded_path, "/");
+        } else {
+            if (plen >= WEBDAV_URL_BUF) plen = WEBDAV_URL_BUF - 1;
+            memcpy(next_encoded_path, target_path, plen);
+            next_encoded_path[plen] = '\0';
+        }
+        return true;
+    }
+    if (location[0] == '/' && location[1] == '/')
+        return false;
+    if (location[0] == '/') {
+        if ((size_t)snprintf(next_url, WEBDAV_URL_BUF, "%s%s", origin_prefix, location) >= WEBDAV_URL_BUF)
+            return false;
+        size_t plen = strcspn(location, "?#");
+        if (plen >= WEBDAV_URL_BUF) plen = WEBDAV_URL_BUF - 1;
+        memcpy(next_encoded_path, location, plen);
+        next_encoded_path[plen] = '\0';
+        return true;
+    }
+    /* Relative redirect against current directory */
+    char base_dir[WEBDAV_URL_BUF];
+    size_t cplen = strcspn(cur_path, "?#");
+    if (cplen >= sizeof(base_dir)) cplen = sizeof(base_dir) - 1;
+    memcpy(base_dir, cur_path, cplen);
+    base_dir[cplen] = '\0';
+    char *slash = strrchr(base_dir, '/');
+    if (slash)
+        slash[1] = '\0';
+    else
+        strcpy(base_dir, "/");
+    char combined[WEBDAV_URL_BUF];
+    if ((size_t)snprintf(combined, sizeof(combined), "%s%s", base_dir, location) >= sizeof(combined))
+        return false;
+    if ((size_t)snprintf(next_url, WEBDAV_URL_BUF, "%s%s", origin_prefix, combined) >= WEBDAV_URL_BUF)
+        return false;
+    size_t plen = strcspn(combined, "?#");
+    if (plen >= WEBDAV_URL_BUF) plen = WEBDAV_URL_BUF - 1;
+    memcpy(next_encoded_path, combined, plen);
+    next_encoded_path[plen] = '\0';
+    return true;
+}
+
+static bool is_strong_etag(const char *etag)
+{
+    if (!etag || !*etag)
+        return false;
+    size_t len = strlen(etag);
+    if (len < 2)
+        return false;
+    if ((etag[0] == 'W' || etag[0] == 'w') && etag[1] == '/')
+        return false;
+    return etag[0] == '"' && etag[len - 1] == '"';
 }
 
 static int xfer_progress(void *userdata, curl_off_t dlt, curl_off_t dln, curl_off_t ult, curl_off_t uln)
@@ -887,6 +1179,161 @@ static bool build_full_url(const HubWebDavConfig *cfg, const char *rel_path, boo
     return (size_t)snprintf(full_url, WEBDAV_URL_BUF, "%s%s", origin, encoded_path) < WEBDAV_URL_BUF;
 }
 
+static bool webdav_request_ex(const HubWebDavConfig *cfg,
+                              const char *method,
+                              const char *rel_path,
+                              bool trailing_slash,
+                              const char *depth_header,
+                              const char *content_type,
+                              const char *extra_header,
+                              const void *req_body,
+                              size_t req_len,
+                              size_t max_resp_bytes,
+                              const atomic_bool *stop,
+                              long *out_http_code,
+                              MemBuf *out_body,
+                              RespHeaders *out_headers,
+                              char out_encoded_path[WEBDAV_URL_BUF],
+                              char error[160])
+{
+    if (out_http_code) *out_http_code = 0;
+    if (out_headers) memset(out_headers, 0, sizeof(*out_headers));
+    if (out_body) {
+        memset(out_body, 0, sizeof(*out_body));
+        out_body->limit = max_resp_bytes;
+        out_body->stop = stop;
+    }
+    if (is_stopped(stop)) {
+        set_error(error, "Sync cancelled");
+        return false;
+    }
+
+    char current_url[WEBDAV_URL_BUF];
+    char current_enc_path[WEBDAV_URL_BUF];
+    if (!build_full_url(cfg, rel_path, trailing_slash, current_url, current_enc_path)) {
+        set_error(error, "Invalid WebDAV URL");
+        return false;
+    }
+
+    for (int hop = 0; hop <= 3; ++hop) {
+        if (is_stopped(stop)) {
+            set_error(error, "Sync cancelled");
+            return false;
+        }
+        CURL *curl = curl_easy_init();
+        if (!curl) {
+            set_error(error, "Could not initialize HTTP client");
+            return false;
+        }
+
+        struct curl_slist *hdrs = NULL;
+        if (depth_header) {
+            char line[64];
+            snprintf(line, sizeof(line), "Depth: %s", depth_header);
+            hdrs = curl_slist_append(hdrs, line);
+        }
+        if (content_type) {
+            char line[128];
+            snprintf(line, sizeof(line), "Content-Type: %s", content_type);
+            hdrs = curl_slist_append(hdrs, line);
+        }
+        if (extra_header && *extra_header) {
+            hdrs = curl_slist_append(hdrs, extra_header);
+        }
+        /* Disable Expect: 100-continue which stalls some WebDAV servers on PUT */
+        hdrs = curl_slist_append(hdrs, "Expect:");
+
+        curl_easy_setopt(curl, CURLOPT_URL, current_url);
+        curl_easy_setopt(curl, CURLOPT_USERAGENT, "AliceHub-WebDAV/1.0");
+        curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method);
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 8L);
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
+        curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+        /* Handle redirects manually so cross-origin redirects never receive upload payloads */
+        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+#if LIBCURL_VERSION_NUM >= 0x075500
+        curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http,https");
+#else
+        curl_easy_setopt(curl, CURLOPT_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
+#endif
+        hub_curl_apply_ca(curl);
+
+        if (cfg->username[0] || cfg->password[0]) {
+            curl_easy_setopt(curl, CURLOPT_HTTPAUTH, (long)(CURLAUTH_BASIC | CURLAUTH_DIGEST));
+            curl_easy_setopt(curl, CURLOPT_USERNAME, cfg->username);
+            curl_easy_setopt(curl, CURLOPT_PASSWORD, cfg->password);
+        }
+
+        if (req_body && req_len > 0) {
+            curl_easy_setopt(curl, CURLOPT_POSTFIELDS, req_body);
+            curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)req_len);
+        } else if (!strcmp(method, "PUT")) {
+            curl_easy_setopt(curl, CURLOPT_POSTFIELDS, "");
+            curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)0);
+        }
+
+        MemBuf body_buf = {.limit = out_body ? max_resp_bytes : 65536, .stop = stop};
+        RespHeaders rh = {0};
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_membuf);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body_buf);
+        curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_callback);
+        curl_easy_setopt(curl, CURLOPT_HEADERDATA, &rh);
+        if (stop) {
+            curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+            curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, xfer_progress);
+            curl_easy_setopt(curl, CURLOPT_XFERINFODATA, (void *)stop);
+        }
+
+        CURLcode rc = curl_easy_perform(curl);
+        long code = 0;
+        if (rc == CURLE_OK)
+            curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
+        curl_slist_free_all(hdrs);
+        curl_easy_cleanup(curl);
+
+        if (rc != CURLE_OK) {
+            free(body_buf.data);
+            if (is_stopped(stop))
+                set_error(error, "Sync cancelled");
+            else if (body_buf.overflow)
+                set_error(error, "Remote file exceeds 64 MB limit");
+            else
+                set_error(error, curl_easy_strerror(rc));
+            return false;
+        }
+
+        if ((code == 301 || code == 302 || code == 307 || code == 308) && rh.location[0] && hop < 3) {
+            char next_url[WEBDAV_URL_BUF];
+            char next_enc[WEBDAV_URL_BUF];
+            if (resolve_same_origin_redirect(current_url, rh.location, next_url, next_enc)) {
+                free(body_buf.data);
+                snprintf(current_url, sizeof(current_url), "%s", next_url);
+                snprintf(current_enc_path, sizeof(current_enc_path), "%s", next_enc);
+                continue;
+            }
+        }
+
+        if (out_encoded_path)
+            snprintf(out_encoded_path, WEBDAV_URL_BUF, "%s", current_enc_path);
+        if (out_headers)
+            *out_headers = rh;
+        if (out_body) {
+            *out_body = body_buf;
+        } else {
+            free(body_buf.data);
+        }
+        if (out_http_code)
+            *out_http_code = code;
+        return true;
+    }
+
+    set_error(error, "Too many WebDAV redirects");
+    return false;
+}
+
 static bool webdav_request(const HubWebDavConfig *cfg,
                            const char *method,
                            const char *rel_path,
@@ -903,121 +1350,9 @@ static bool webdav_request(const HubWebDavConfig *cfg,
                            char out_encoded_path[WEBDAV_URL_BUF],
                            char error[160])
 {
-    if (out_http_code) *out_http_code = 0;
-    if (out_headers) memset(out_headers, 0, sizeof(*out_headers));
-    if (out_body) {
-        memset(out_body, 0, sizeof(*out_body));
-        out_body->limit = max_resp_bytes;
-        out_body->stop = stop;
-    }
-    if (is_stopped(stop)) {
-        set_error(error, "Sync cancelled");
-        return false;
-    }
-
-    char full_url[WEBDAV_URL_BUF];
-    char enc_path[WEBDAV_URL_BUF];
-    if (!build_full_url(cfg, rel_path, trailing_slash, full_url, enc_path)) {
-        set_error(error, "Invalid WebDAV URL");
-        return false;
-    }
-    if (out_encoded_path)
-        snprintf(out_encoded_path, WEBDAV_URL_BUF, "%s", enc_path);
-
-    CURL *curl = curl_easy_init();
-    if (!curl) {
-        set_error(error, "Could not initialize HTTP client");
-        return false;
-    }
-
-    struct curl_slist *hdrs = NULL;
-    if (depth_header) {
-        char line[64];
-        snprintf(line, sizeof(line), "Depth: %s", depth_header);
-        hdrs = curl_slist_append(hdrs, line);
-    }
-    if (content_type) {
-        char line[128];
-        snprintf(line, sizeof(line), "Content-Type: %s", content_type);
-        hdrs = curl_slist_append(hdrs, line);
-    }
-    /* Disable Expect: 100-continue which stalls some WebDAV servers on PUT */
-    hdrs = curl_slist_append(hdrs, "Expect:");
-
-    curl_easy_setopt(curl, CURLOPT_URL, full_url);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "AliceHub-WebDAV/1.0");
-    curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method);
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 8L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
-    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 3L);
-    curl_easy_setopt(curl, CURLOPT_UNRESTRICTED_AUTH, 0L);
-#if LIBCURL_VERSION_NUM >= 0x075500
-    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http,https");
-    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
-#else
-    curl_easy_setopt(curl, CURLOPT_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
-    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
-#endif
-    hub_curl_apply_ca(curl);
-
-    if (cfg->username[0] || cfg->password[0]) {
-        curl_easy_setopt(curl, CURLOPT_HTTPAUTH, (long)(CURLAUTH_BASIC | CURLAUTH_DIGEST));
-        curl_easy_setopt(curl, CURLOPT_USERNAME, cfg->username);
-        curl_easy_setopt(curl, CURLOPT_PASSWORD, cfg->password);
-    }
-
-    if (req_body && req_len > 0) {
-        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, req_body);
-        curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)req_len);
-    } else if (!strcmp(method, "PUT")) {
-        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, "");
-        curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)0);
-    }
-
-    MemBuf dummy = {.limit = 65536, .stop = stop};
-    MemBuf *sink = out_body ? out_body : &dummy;
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_membuf);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, sink);
-    if (out_headers) {
-        curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_callback);
-        curl_easy_setopt(curl, CURLOPT_HEADERDATA, out_headers);
-    }
-    if (stop) {
-        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, xfer_progress);
-        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, (void *)stop);
-    }
-
-    CURLcode rc = curl_easy_perform(curl);
-    long code = 0;
-    if (rc == CURLE_OK)
-        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
-    curl_slist_free_all(hdrs);
-    curl_easy_cleanup(curl);
-    if (!out_body)
-        free(dummy.data);
-
-    if (rc != CURLE_OK) {
-        if (out_body) {
-            free(out_body->data);
-            memset(out_body, 0, sizeof(*out_body));
-        }
-        if (is_stopped(stop))
-            set_error(error, "Sync cancelled");
-        else if (sink->overflow)
-            set_error(error, "Remote file exceeds 64 MB limit");
-        else
-            set_error(error, curl_easy_strerror(rc));
-        return false;
-    }
-    if (out_http_code)
-        *out_http_code = code;
-    return true;
+    return webdav_request_ex(cfg, method, rel_path, trailing_slash, depth_header, content_type,
+                             NULL, req_body, req_len, max_resp_bytes, stop,
+                             out_http_code, out_body, out_headers, out_encoded_path, error);
 }
 
 static bool webdav_ensure_dir(const HubWebDavConfig *cfg, const char *rel_dir,
@@ -1093,10 +1428,16 @@ static bool webdav_list_dir(const HubWebDavConfig *cfg, const char *rel_dir,
         snprintf(error, 160, "PROPFIND failed (HTTP %ld)", code);
         return false;
     }
-    bool ok = hub_webdav_parse_propfind((const char *)body.data, body.len, enc_path, parent_rel, out);
+    bool matched = false;
+    bool ok = parse_propfind_internal((const char *)body.data, body.len, enc_path, parent_rel, out, &matched);
     free(body.data);
     if (!ok) {
         set_error(error, "Out of memory parsing WebDAV listing");
+        return false;
+    }
+    if (!matched) {
+        hub_webdav_entry_list_free(out);
+        set_error(error, "WebDAV listing path mismatch");
         return false;
     }
     *found = true;
@@ -1512,6 +1853,139 @@ static bool make_conflict_path(const char *local_dir, const char *rel_path, char
     return false;
 }
 
+static bool ensure_safe_local_target(const char *local_dir, const char *rel_path, char out_full[WEBDAV_PATH_BUF])
+{
+    out_full[0] = '\0';
+    if (!local_dir || !*local_dir || !rel_path || !*rel_path)
+        return false;
+
+    /* Ensure local_dir itself exists and is not a symlink */
+    char dir_copy[WEBDAV_PATH_BUF];
+    if ((size_t)snprintf(dir_copy, sizeof(dir_copy), "%s", local_dir) >= sizeof(dir_copy))
+        return false;
+    for (char *p = dir_copy + 1; (p = strchr(p, '/')); ++p) {
+        if (p[-1] == ':')
+            continue;
+        *p = '\0';
+        if (mkdir(dir_copy, 0777) != 0 && errno != EEXIST)
+            return false;
+        *p = '/';
+    }
+    if (mkdir(dir_copy, 0777) != 0 && errno != EEXIST)
+        return false;
+
+#ifndef __SWITCH__
+    struct stat base_st;
+    if (lstat(local_dir, &base_st) != 0 || S_ISLNK(base_st.st_mode) || !S_ISDIR(base_st.st_mode))
+        return false;
+    char *base_real = realpath(local_dir, NULL);
+    if (!base_real)
+        return false;
+    size_t base_real_len = strlen(base_real);
+#endif
+
+    char cur[WEBDAV_PATH_BUF];
+    if ((size_t)snprintf(cur, sizeof(cur), "%s", local_dir) >= sizeof(cur)) {
+#ifndef __SWITCH__
+        free(base_real);
+#endif
+        return false;
+    }
+
+    char rel_copy[512];
+    if ((size_t)snprintf(rel_copy, sizeof(rel_copy), "%s", rel_path) >= sizeof(rel_copy)) {
+#ifndef __SWITCH__
+        free(base_real);
+#endif
+        return false;
+    }
+
+    char *saveptr = NULL;
+    char *tok = strtok_r(rel_copy, "/", &saveptr);
+    if (!tok) {
+#ifndef __SWITCH__
+        free(base_real);
+#endif
+        return false;
+    }
+    while (tok) {
+        char *next = strtok_r(NULL, "/", &saveptr);
+        if (!is_safe_segment(tok)) {
+#ifndef __SWITCH__
+            free(base_real);
+#endif
+            return false;
+        }
+        size_t clen = strlen(cur);
+        int n = snprintf(cur + clen, sizeof(cur) - clen, "/%s", tok);
+        if (n < 0 || (size_t)n >= sizeof(cur) - clen) {
+#ifndef __SWITCH__
+            free(base_real);
+#endif
+            return false;
+        }
+        if (next) {
+            /* Intermediate directory: reject symlink, create if missing, check containment */
+            struct stat st;
+#ifdef __SWITCH__
+            if (stat(cur, &st) == 0) {
+                if (!S_ISDIR(st.st_mode))
+                    return false;
+            } else if (mkdir(cur, 0777) != 0 && errno != EEXIST) {
+                return false;
+            }
+#else
+            if (lstat(cur, &st) == 0) {
+                if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) {
+                    free(base_real);
+                    return false;
+                }
+            } else if (errno == ENOENT) {
+                if (mkdir(cur, 0777) != 0 && errno != EEXIST) {
+                    free(base_real);
+                    return false;
+                }
+                if (lstat(cur, &st) != 0 || S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) {
+                    free(base_real);
+                    return false;
+                }
+            } else {
+                free(base_real);
+                return false;
+            }
+            char *sub_real = realpath(cur, NULL);
+            if (!sub_real) {
+                free(base_real);
+                return false;
+            }
+            bool inside = !strncmp(sub_real, base_real, base_real_len) &&
+                          (sub_real[base_real_len] == '/' || sub_real[base_real_len] == '\0');
+            free(sub_real);
+            if (!inside) {
+                free(base_real);
+                return false;
+            }
+#endif
+        } else {
+            /* Final target leaf: reject if symlink or directory */
+#ifndef __SWITCH__
+            struct stat st;
+            if (lstat(cur, &st) == 0 && (S_ISLNK(st.st_mode) || S_ISDIR(st.st_mode))) {
+                free(base_real);
+                return false;
+            }
+#endif
+        }
+        tok = next;
+    }
+
+#ifndef __SWITCH__
+    free(base_real);
+#endif
+    snprintf(out_full, WEBDAV_PATH_BUF, "%s", cur);
+    return true;
+}
+
 static bool backup_local_dir_fallback(const char *root, const char *game_name, const LocalFileList *locals)
 {
     if (!locals || locals->count == 0)
@@ -1526,13 +2000,14 @@ static bool backup_local_dir_fallback(const char *root, const char *game_name, c
         size_t len = 0;
         unsigned char *bytes = read_file_all(locals->items[i].full_path, &len);
         if (!bytes)
-            continue;
+            return false;
         char dst[WEBDAV_PATH_BUF];
-        if ((size_t)snprintf(dst, sizeof(dst), "%s/webdav_backups/%s/%s/%s",
-                             root, game_name, stamp, locals->items[i].rel_path) < sizeof(dst)) {
-            (void)write_file_atomic(dst, bytes, len, 0);
-        }
+        bool ok = (size_t)snprintf(dst, sizeof(dst), "%s/webdav_backups/%s/%s/%s",
+                                   root, game_name, stamp, locals->items[i].rel_path) < sizeof(dst) &&
+                  write_file_atomic(dst, bytes, len, 0);
         free(bytes);
+        if (!ok)
+            return false;
     }
     return true;
 }
@@ -1542,6 +2017,124 @@ static int cmp_str_ptr(const void *a, const void *b)
     const char *sa = *(const char *const *)a;
     const char *sb = *(const char *const *)b;
     return strcmp(sa, sb);
+}
+
+static bool upload_with_conflict_check(const HubWebDavConfig *cfg,
+                                       const char *local_dir,
+                                       const char *remote_file,
+                                       const char *rel,
+                                       const unsigned char *loc_bytes,
+                                       size_t loc_len,
+                                       const char loc_hash[65],
+                                       const char *expected_etag,
+                                       bool create_only,
+                                       HubWebDavMode mode,
+                                       StrList *ensured_dirs,
+                                       SyncRecordList *records,
+                                       SyncRecord *base,
+                                       bool *state_dirty,
+                                       const atomic_bool *stop,
+                                       HubWebDavSummary *summary)
+{
+    char remote_parent[WEBDAV_PATH_BUF];
+    const char *slash = strrchr(remote_file, '/');
+    if (slash && (size_t)(slash - remote_file) < sizeof(remote_parent)) {
+        memcpy(remote_parent, remote_file, (size_t)(slash - remote_file));
+        remote_parent[slash - remote_file] = '\0';
+        bool already = false;
+        for (size_t d = 0; d < ensured_dirs->count; ++d)
+            if (!strcmp(ensured_dirs->items[d], remote_parent)) already = true;
+        if (!already) {
+            if (!webdav_ensure_dir(cfg, remote_parent, stop, summary->error))
+                return false;
+            str_list_add_unique(ensured_dirs, remote_parent);
+        }
+    }
+
+    char cond_hdr[256] = {0};
+    if (create_only) {
+        snprintf(cond_hdr, sizeof(cond_hdr), "If-None-Match: *");
+    } else if (is_strong_etag(expected_etag)) {
+        snprintf(cond_hdr, sizeof(cond_hdr), "If-Match: %.220s", expected_etag);
+    }
+
+    long code = 0;
+    RespHeaders rh = {0};
+    if (!webdav_request_ex(cfg, "PUT", remote_file, false, NULL, "application/octet-stream",
+                           cond_hdr[0] ? cond_hdr : NULL,
+                           loc_bytes, loc_len, 65536, stop, &code, NULL, &rh, NULL, summary->error))
+        return false;
+
+    if (code == 412) {
+        /* Concurrent modification on server since PROPFIND: re-fetch & preserve conflict */
+        MemBuf rbuf;
+        long gcode = 0;
+        if (!webdav_request(cfg, "GET", remote_file, false, NULL, NULL, NULL, 0,
+                            WEBDAV_MAX_FILE_BYTES, stop, &gcode, &rbuf, NULL, NULL, summary->error))
+            return false;
+        if (gcode < 200 || gcode >= 300) {
+            free(rbuf.data);
+            snprintf(summary->error, sizeof(summary->error), "GET after 412 failed (HTTP %ld)", gcode);
+            return false;
+        }
+        char rem_hash[65];
+        sha256_hex_bytes(rbuf.data, rbuf.len, rem_hash);
+        if (!strcmp(rem_hash, loc_hash)) {
+            SyncRecord *rec = sync_record_upsert(records, rel);
+            if (rec) {
+                snprintf(rec->hash, sizeof(rec->hash), "%s", loc_hash);
+                rec->etag[0] = '\0';
+                rec->last_modified[0] = '\0';
+                rec->size = (int64_t)rbuf.len;
+                rec->has_conflict = false;
+                *state_dirty = true;
+            }
+            free(rbuf.data);
+            return true;
+        }
+        if (mode == HUB_WEBDAV_TWO_WAY) {
+            bool same_conflict = base && base->has_conflict &&
+                                 !strcmp(base->conflict_local, loc_hash) &&
+                                 !strcmp(base->conflict_remote, rem_hash);
+            if (!same_conflict) {
+                char safe_orig[WEBDAV_PATH_BUF];
+                char cpath[WEBDAV_PATH_BUF];
+                if (ensure_safe_local_target(local_dir, rel, safe_orig) &&
+                    make_conflict_path(local_dir, rel, cpath)) {
+                    (void)write_file_atomic(cpath, rbuf.data, rbuf.len, 0);
+                }
+                SyncRecord *rec = sync_record_upsert(records, rel);
+                if (rec) {
+                    rec->etag[0] = '\0';
+                    rec->last_modified[0] = '\0';
+                    rec->size = (int64_t)rbuf.len;
+                    rec->has_conflict = true;
+                    snprintf(rec->conflict_local, sizeof(rec->conflict_local), "%s", loc_hash);
+                    snprintf(rec->conflict_remote, sizeof(rec->conflict_remote), "%s", rem_hash);
+                    *state_dirty = true;
+                }
+            }
+        }
+        free(rbuf.data);
+        summary->conflicts++;
+        return true;
+    }
+
+    if (code < 200 || code >= 300) {
+        snprintf(summary->error, sizeof(summary->error), "PUT failed (HTTP %ld)", code);
+        return false;
+    }
+    SyncRecord *rec = sync_record_upsert(records, rel);
+    if (rec) {
+        snprintf(rec->hash, sizeof(rec->hash), "%s", loc_hash);
+        snprintf(rec->etag, sizeof(rec->etag), "%s", rh.etag);
+        snprintf(rec->last_modified, sizeof(rec->last_modified), "%s", rh.last_modified);
+        rec->size = (int64_t)loc_len;
+        rec->has_conflict = false;
+        *state_dirty = true;
+    }
+    summary->pushed++;
+    return true;
 }
 
 static bool sync_dir_locked(const char *root,
@@ -1649,44 +2242,12 @@ static bool sync_dir_locked(const char *root,
                 continue;
             }
             if (loc_changed && rem_unchanged) {
-                /* Only local changed -> push directly */
-                char remote_parent[WEBDAV_PATH_BUF];
-                const char *slash = strrchr(remote_file, '/');
-                if (slash && (size_t)(slash - remote_file) < sizeof(remote_parent)) {
-                    memcpy(remote_parent, remote_file, (size_t)(slash - remote_file));
-                    remote_parent[slash - remote_file] = '\0';
-                    bool already = false;
-                    for (size_t d = 0; d < ensured_dirs.count; ++d)
-                        if (!strcmp(ensured_dirs.items[d], remote_parent)) already = true;
-                    if (!already) {
-                        if (!webdav_ensure_dir(cfg, remote_parent, stop, summary->error)) {
-                            free(loc_bytes);
-                            goto cleanup;
-                        }
-                        str_list_add_unique(&ensured_dirs, remote_parent);
-                    }
-                }
-                long code = 0;
-                RespHeaders rh;
-                bool req_ok = webdav_request(cfg, "PUT", remote_file, false, NULL, "application/octet-stream",
-                                             loc_bytes, loc_len, 65536, stop, &code, NULL, &rh, NULL, summary->error);
+                bool up_ok = upload_with_conflict_check(
+                    cfg, local_dir, remote_file, rel, loc_bytes, loc_len, loc_hash,
+                    rem->etag, false, mode, &ensured_dirs, &records, base, &state_dirty, stop, summary);
                 free(loc_bytes);
-                if (!req_ok)
+                if (!up_ok)
                     goto cleanup;
-                if (code < 200 || code >= 300) {
-                    snprintf(summary->error, sizeof(summary->error), "PUT failed (HTTP %ld)", code);
-                    goto cleanup;
-                }
-                SyncRecord *rec = sync_record_upsert(&records, rel);
-                if (rec) {
-                    snprintf(rec->hash, sizeof(rec->hash), "%s", loc_hash);
-                    snprintf(rec->etag, sizeof(rec->etag), "%s", rh.etag);
-                    snprintf(rec->last_modified, sizeof(rec->last_modified), "%s", rh.last_modified);
-                    rec->size = (int64_t)loc_len;
-                    rec->has_conflict = false;
-                    state_dirty = true;
-                }
-                summary->pushed++;
                 continue;
             }
 
@@ -1728,8 +2289,10 @@ static bool sync_dir_locked(const char *root,
                                          !strcmp(base->conflict_local, loc_hash) &&
                                          !strcmp(base->conflict_remote, rem_hash);
                     if (!same_conflict) {
+                        char safe_orig[WEBDAV_PATH_BUF];
                         char cpath[WEBDAV_PATH_BUF];
-                        if (make_conflict_path(local_dir, rel, cpath))
+                        if (ensure_safe_local_target(local_dir, rel, safe_orig) &&
+                            make_conflict_path(local_dir, rel, cpath))
                             (void)write_file_atomic(cpath, rbuf.data, rbuf.len, 0);
                         SyncRecord *rec = sync_record_upsert(&records, rel);
                         if (rec) {
@@ -1751,16 +2314,30 @@ static bool sync_dir_locked(const char *root,
 
             if (rem_changed) {
                 if (mode == HUB_WEBDAV_TWO_WAY) {
+                    char safe_dst[WEBDAV_PATH_BUF];
+                    if (!ensure_safe_local_target(local_dir, rel, safe_dst)) {
+                        free(loc_bytes);
+                        free(rbuf.data);
+                        set_error(summary->error, "Unsafe local save path");
+                        goto cleanup;
+                    }
                     if (!backed_up) {
+                        bool b_ok = false;
                         if (backup_game) {
                             HubSaveResult bres = {0};
-                            (void)hub_save_run(root, backup_game, HUB_SAVE_BACKUP, stop, &bres);
+                            b_ok = hub_save_run(root, backup_game, HUB_SAVE_BACKUP, stop, &bres);
                         } else {
-                            (void)backup_local_dir_fallback(root, game_name, &locals);
+                            b_ok = backup_local_dir_fallback(root, game_name, &locals);
+                        }
+                        if (!b_ok) {
+                            free(loc_bytes);
+                            free(rbuf.data);
+                            set_error(summary->error, "Failed to create local save backup");
+                            goto cleanup;
                         }
                         backed_up = true;
                     }
-                    if (!write_file_atomic(loc->full_path, rbuf.data, rbuf.len, 0)) {
+                    if (!write_file_atomic(safe_dst, rbuf.data, rbuf.len, 0)) {
                         free(loc_bytes);
                         free(rbuf.data);
                         set_error(summary->error, "Failed to write local save file");
@@ -1781,42 +2358,12 @@ static bool sync_dir_locked(const char *root,
                 free(rbuf.data);
             } else if (loc_changed) {
                 free(rbuf.data);
-                char remote_parent[WEBDAV_PATH_BUF];
-                const char *slash = strrchr(remote_file, '/');
-                if (slash && (size_t)(slash - remote_file) < sizeof(remote_parent)) {
-                    memcpy(remote_parent, remote_file, (size_t)(slash - remote_file));
-                    remote_parent[slash - remote_file] = '\0';
-                    bool already = false;
-                    for (size_t d = 0; d < ensured_dirs.count; ++d)
-                        if (!strcmp(ensured_dirs.items[d], remote_parent)) already = true;
-                    if (!already) {
-                        if (!webdav_ensure_dir(cfg, remote_parent, stop, summary->error)) {
-                            free(loc_bytes);
-                            goto cleanup;
-                        }
-                        str_list_add_unique(&ensured_dirs, remote_parent);
-                    }
-                }
-                RespHeaders rh;
-                bool req_ok = webdav_request(cfg, "PUT", remote_file, false, NULL, "application/octet-stream",
-                                             loc_bytes, loc_len, 65536, stop, &code, NULL, &rh, NULL, summary->error);
+                bool up_ok = upload_with_conflict_check(
+                    cfg, local_dir, remote_file, rel, loc_bytes, loc_len, loc_hash,
+                    rem->etag, false, mode, &ensured_dirs, &records, base, &state_dirty, stop, summary);
                 free(loc_bytes);
-                if (!req_ok)
+                if (!up_ok)
                     goto cleanup;
-                if (code < 200 || code >= 300) {
-                    snprintf(summary->error, sizeof(summary->error), "PUT failed (HTTP %ld)", code);
-                    goto cleanup;
-                }
-                SyncRecord *rec = sync_record_upsert(&records, rel);
-                if (rec) {
-                    snprintf(rec->hash, sizeof(rec->hash), "%s", loc_hash);
-                    snprintf(rec->etag, sizeof(rec->etag), "%s", rh.etag);
-                    snprintf(rec->last_modified, sizeof(rec->last_modified), "%s", rh.last_modified);
-                    rec->size = (int64_t)loc_len;
-                    rec->has_conflict = false;
-                    state_dirty = true;
-                }
-                summary->pushed++;
             } else {
                 free(loc_bytes);
                 free(rbuf.data);
@@ -1830,48 +2377,18 @@ static bool sync_dir_locked(const char *root,
             }
             char loc_hash[65];
             sha256_hex_bytes(loc_bytes, loc_len, loc_hash);
-
-            char remote_parent[WEBDAV_PATH_BUF];
-            const char *slash = strrchr(remote_file, '/');
-            if (slash && (size_t)(slash - remote_file) < sizeof(remote_parent)) {
-                memcpy(remote_parent, remote_file, (size_t)(slash - remote_file));
-                remote_parent[slash - remote_file] = '\0';
-                bool already = false;
-                for (size_t d = 0; d < ensured_dirs.count; ++d)
-                    if (!strcmp(ensured_dirs.items[d], remote_parent)) already = true;
-                if (!already) {
-                    if (!webdav_ensure_dir(cfg, remote_parent, stop, summary->error)) {
-                        free(loc_bytes);
-                        goto cleanup;
-                    }
-                    str_list_add_unique(&ensured_dirs, remote_parent);
-                }
-            }
-            long code = 0;
-            RespHeaders rh;
-            bool req_ok = webdav_request(cfg, "PUT", remote_file, false, NULL, "application/octet-stream",
-                                         loc_bytes, loc_len, 65536, stop, &code, NULL, &rh, NULL, summary->error);
+            bool up_ok = upload_with_conflict_check(
+                cfg, local_dir, remote_file, rel, loc_bytes, loc_len, loc_hash,
+                NULL, true, mode, &ensured_dirs, &records, base, &state_dirty, stop, summary);
             free(loc_bytes);
-            if (!req_ok)
+            if (!up_ok)
                 goto cleanup;
-            if (code < 200 || code >= 300) {
-                snprintf(summary->error, sizeof(summary->error), "PUT failed (HTTP %ld)", code);
-                goto cleanup;
-            }
-            SyncRecord *rec = sync_record_upsert(&records, rel);
-            if (rec) {
-                snprintf(rec->hash, sizeof(rec->hash), "%s", loc_hash);
-                snprintf(rec->etag, sizeof(rec->etag), "%s", rh.etag);
-                snprintf(rec->last_modified, sizeof(rec->last_modified), "%s", rh.last_modified);
-                rec->size = (int64_t)loc_len;
-                rec->has_conflict = false;
-                state_dirty = true;
-            }
-            summary->pushed++;
         } else if (rem && mode == HUB_WEBDAV_TWO_WAY) {
             char dst[WEBDAV_PATH_BUF];
-            if ((size_t)snprintf(dst, sizeof(dst), "%s/%s", local_dir, rel) >= sizeof(dst))
-                continue;
+            if (!ensure_safe_local_target(local_dir, rel, dst)) {
+                set_error(summary->error, "Unsafe local save path");
+                goto cleanup;
+            }
             long code = 0;
             MemBuf rbuf;
             if (!webdav_request(cfg, "GET", remote_file, false, NULL, NULL, NULL, 0,
@@ -2005,14 +2522,14 @@ bool hub_webdav_sync_all(const char *root,
             char save_path[HUB_PATH_SIZE];
             if (!hub_game_save_path(root, &library->games[i], save_path))
                 continue;
-            const char *slash = strrchr(save_path, '/');
-            const char *key = slash ? slash + 1 : library->games[i].name;
-            if (is_safe_segment(key))
+            char key[HUB_WEBDAV_KEY_SIZE];
+            if (hub_webdav_derive_game_key(save_path, library->games[i].name, key) &&
+                hub_webdav_should_sync_game(cfg, key))
                 (void)target_list_add(&targets, &count, &cap, key, save_path, &library->games[i]);
         }
     }
 
-    /* 2. Any populated save directories under <root>/<engine>/saves/ */
+    /* 2. Any populated save directories under <root>/<engine>/saves/ (including .launch-entries) */
     for (int eng = 0; eng < HUB_ENGINE_COUNT; ++eng) {
         char saves_dir[WEBDAV_PATH_BUF];
         if ((size_t)snprintf(saves_dir, sizeof(saves_dir), "%s/%s/saves",
@@ -2033,10 +2550,55 @@ bool hub_webdav_sync_all(const char *root,
             if ((size_t)snprintf(full, sizeof(full), "%s/%s", saves_dir, names.items[i]) >= sizeof(full))
                 continue;
             struct stat st;
-            if (stat(full, &st) == 0 && S_ISDIR(st.st_mode))
+            if (stat(full, &st) == 0 && S_ISDIR(st.st_mode) &&
+                hub_webdav_should_sync_game(cfg, names.items[i]))
                 (void)target_list_add(&targets, &count, &cap, names.items[i], full, NULL);
         }
         str_list_free(&names);
+
+        /* Also scan custom launch entry saves under <saves_dir>/.launch-entries/<game>/<hash> */
+        char entry_root[WEBDAV_PATH_BUF];
+        if ((size_t)snprintf(entry_root, sizeof(entry_root), "%s/%s", saves_dir, HUB_ENTRY_SAVES) < sizeof(entry_root)) {
+            DIR *edp = opendir(entry_root);
+            if (edp) {
+                StrList egames = {0};
+                for (struct dirent *ent; (ent = readdir(edp));) {
+                    if (ent->d_name[0] == '.' || !is_safe_segment(ent->d_name))
+                        continue;
+                    (void)str_list_add_unique(&egames, ent->d_name);
+                }
+                closedir(edp);
+                for (size_t i = 0; i < egames.count; ++i) {
+                    char gdir[WEBDAV_PATH_BUF];
+                    if ((size_t)snprintf(gdir, sizeof(gdir), "%s/%s", entry_root, egames.items[i]) >= sizeof(gdir))
+                        continue;
+                    DIR *hdp = opendir(gdir);
+                    if (!hdp)
+                        continue;
+                    StrList hashes = {0};
+                    for (struct dirent *ent; (ent = readdir(hdp));) {
+                        if (ent->d_name[0] == '.' || !is_safe_segment(ent->d_name))
+                            continue;
+                        (void)str_list_add_unique(&hashes, ent->d_name);
+                    }
+                    closedir(hdp);
+                    for (size_t j = 0; j < hashes.count; ++j) {
+                        char full[HUB_PATH_SIZE];
+                        if ((size_t)snprintf(full, sizeof(full), "%s/%s", gdir, hashes.items[j]) >= sizeof(full))
+                            continue;
+                        struct stat st;
+                        char key[HUB_WEBDAV_KEY_SIZE];
+                        if (stat(full, &st) == 0 && S_ISDIR(st.st_mode) &&
+                            hub_webdav_derive_game_key(full, NULL, key) &&
+                            hub_webdav_should_sync_game(cfg, key)) {
+                            (void)target_list_add(&targets, &count, &cap, key, full, NULL);
+                        }
+                    }
+                    str_list_free(&hashes);
+                }
+                str_list_free(&egames);
+            }
+        }
     }
 
     /* 3. Sync each target */

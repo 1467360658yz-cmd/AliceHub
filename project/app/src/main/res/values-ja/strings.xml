@@ -720,4 +720,10 @@
     <string name="webdav_error_missing_url">WebDAV サーバー URL を入力してください</string>
     <string name="webdav_error_game_running">実行中のゲームを終了してから一括同期してください</string>
     <string name="webdav_skip_launch_sync">スキップ</string>
+    <string name="webdav_sync_games">同期対象ゲーム</string>
+    <string name="webdav_games_all">すべてのゲーム</string>
+    <string name="webdav_games_selected">%1$d 件選択</string>
+    <string name="webdav_select_games_title">同期するゲームを選択</string>
+    <string name="webdav_no_games_available">同期可能なゲームやセーブがありません</string>
+    <string name="webdav_error_no_games_selected">同期するゲームを1つ以上選択してください</string>
 </resources>

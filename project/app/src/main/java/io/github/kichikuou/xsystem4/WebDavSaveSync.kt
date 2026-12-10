@@ -19,8 +19,8 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -33,7 +33,9 @@ data class WebDavConfig(
     val username: String = "",
     val password: String = "",
     val remotePath: String = DEFAULT_REMOTE_PATH,
-    val lastSyncTimeMs: Long = 0L
+    val lastSyncTimeMs: Long = 0L,
+    val syncAllGames: Boolean = true,
+    val selectedGames: Set<String> = emptySet()
 ) {
     companion object {
         const val DEFAULT_REMOTE_PATH = "/AliceHub/Saves"
@@ -48,6 +50,9 @@ data class WebDavConfig(
     val isAutoSyncActive: Boolean
         get() = isActive && autoSync
 
+    fun shouldSyncGame(gameKey: String): Boolean =
+        syncAllGames || selectedGames.contains(gameKey)
+
     fun normalizedRemotePath(): String =
         WebDavClient.normalizeRemotePath(remotePath.ifBlank { DEFAULT_REMOTE_PATH })
 
@@ -60,14 +65,53 @@ data class WebDavConfig(
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 }
 
+/**
+ * Thread-safe cancellation gate that aborts active network I/O and guarantees no further local
+ * save file mutations can occur once [cancel] returns.
+ */
+class WebDavCancelHandle {
+    private val cancelled = AtomicBoolean(false)
+    private val writeGate = Any()
+    private var writesDisallowed = false
+    private val activeClient = AtomicReference<WebDavClient?>(null)
+
+    val isCancelled: Boolean
+        get() = cancelled.get()
+
+    internal fun attach(client: WebDavClient) {
+        activeClient.set(client)
+        if (cancelled.get()) {
+            client.cancel()
+        }
+    }
+
+    internal fun detach(client: WebDavClient) {
+        activeClient.compareAndSet(client, null)
+    }
+
+    fun cancel() {
+        cancelled.set(true)
+        synchronized(writeGate) {
+            writesDisallowed = true
+        }
+        activeClient.get()?.cancel()
+    }
+
+    internal fun runWriteIfActive(block: () -> Unit): Boolean {
+        synchronized(writeGate) {
+            if (writesDisallowed || cancelled.get()) return false
+            block()
+            return true
+        }
+    }
+}
+
 object WebDavSaveSync {
     private const val TAG = "WebDavSaveSync"
     private const val CONFIG_FILE_NAME = ".webdav_sync_config.json"
     private const val PENDING_UPLOAD_FILE = ".webdav_pending_upload"
     private const val STATE_DIR_NAME = "webdav_sync_state"
     private const val KEYSTORE_ALIAS = "alicehub_webdav_aes_v1"
-    private const val AUTO_BACKUP_PREFIX = "webdav_auto_"
-    private const val MAX_AUTO_BACKUPS = 5
     private const val MAX_SCAN_DEPTH = 16
 
     enum class Mode { TWO_WAY, UPLOAD_ONLY }
@@ -106,6 +150,14 @@ object WebDavSaveSync {
             val json = JSONObject(file.readText(StandardCharsets.UTF_8))
             val encPass = json.optString("password_enc", "")
             val password = if (encPass.isNotEmpty()) decryptPassword(encPass) else json.optString("password", "")
+            val selectedArr = json.optJSONArray("selectedGames")
+            val selected = LinkedHashSet<String>()
+            if (selectedArr != null) {
+                for (i in 0 until selectedArr.length()) {
+                    val item = selectedArr.optString(i, "").trim()
+                    if (isSafeSegment(item)) selected.add(item)
+                }
+            }
             WebDavConfig(
                 enabled = json.optBoolean("enabled", false),
                 autoSync = json.optBoolean("autoSync", true),
@@ -114,7 +166,9 @@ object WebDavSaveSync {
                 password = password,
                 remotePath = json.optString("remotePath", WebDavConfig.DEFAULT_REMOTE_PATH)
                     .ifBlank { WebDavConfig.DEFAULT_REMOTE_PATH },
-                lastSyncTimeMs = json.optLong("lastSyncTimeMs", 0L)
+                lastSyncTimeMs = json.optLong("lastSyncTimeMs", 0L),
+                syncAllGames = json.optBoolean("syncAllGames", true),
+                selectedGames = selected
             )
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to read WebDAV config", t)
@@ -123,10 +177,12 @@ object WebDavSaveSync {
     }
 
     fun saveConfig(context: Context, config: WebDavConfig) {
+        val cleanSelected = config.selectedGames.map { it.trim() }.filter { isSafeSegment(it) }.toSortedSet()
         val normalized = config.copy(
             serverUrl = WebDavClient.normalizeServerUrl(config.serverUrl),
             username = config.username.trim(),
-            remotePath = config.normalizedRemotePath().ifEmpty { WebDavConfig.DEFAULT_REMOTE_PATH }
+            remotePath = config.normalizedRemotePath().ifEmpty { WebDavConfig.DEFAULT_REMOTE_PATH },
+            selectedGames = cleanSelected
         )
         val json = JSONObject().apply {
             put("enabled", normalized.enabled)
@@ -136,6 +192,8 @@ object WebDavSaveSync {
             put("password_enc", encryptPassword(normalized.password))
             put("remotePath", normalized.remotePath)
             put("lastSyncTimeMs", normalized.lastSyncTimeMs)
+            put("syncAllGames", normalized.syncAllGames)
+            put("selectedGames", JSONArray(normalized.selectedGames.toList()))
         }
         writeAtomicBytes(configFile(context), json.toString().toByteArray(StandardCharsets.UTF_8))
     }
@@ -145,12 +203,46 @@ object WebDavSaveSync {
         pendingUploadFile(context).delete()
     }
 
+    fun availableGameKeys(context: Context, extraSelected: Set<String> = emptySet()): List<String> {
+        val appCtx = context.applicationContext ?: context
+        val keys = LinkedHashSet<String>()
+        for (root in AppStorage.saveRoots(appCtx)) {
+            val children = root.listFiles() ?: continue
+            for (child in children) {
+                if (child.isDirectory && isSafeSegment(child.name) && !child.name.startsWith(".")) {
+                    keys.add(child.name)
+                }
+            }
+        }
+        for (root in AppStorage.gameScanRoots(appCtx)) {
+            val children = root.listFiles() ?: continue
+            for (child in children) {
+                if (!child.isDirectory || child.name.startsWith(".")) continue
+                val saveName = try {
+                    Item.resolveSaveDir(appCtx, child).name
+                } catch (_: Throwable) {
+                    child.name
+                }
+                if (isSafeSegment(saveName) && !saveName.startsWith(".")) {
+                    keys.add(saveName)
+                }
+            }
+        }
+        for (sel in extraSelected) {
+            if (isSafeSegment(sel) && !sel.startsWith(".")) keys.add(sel)
+        }
+        return keys.sortedWith(String.CASE_INSENSITIVE_ORDER)
+    }
+
     fun markGameSessionStarted(context: Context, saveDir: File) {
-        if (!loadConfig(context).isAutoSyncActive) return
+        val config = loadConfig(context)
+        if (!config.isAutoSyncActive || !config.shouldSyncGame(saveDir.name)) return
         try {
+            val token = UUID.randomUUID().toString()
+            val payload = "$token\n${saveDir.absolutePath}"
             writeAtomicBytes(
                 pendingUploadFile(context),
-                saveDir.absolutePath.toByteArray(StandardCharsets.UTF_8)
+                payload.toByteArray(StandardCharsets.UTF_8)
             )
         } catch (_: Throwable) {
         }
@@ -159,7 +251,7 @@ object WebDavSaveSync {
     fun triggerBackgroundUploadAsync(context: Context, saveDir: File) {
         val appCtx = context.applicationContext ?: context
         val config = loadConfig(appCtx)
-        if (!config.isAutoSyncActive) return
+        if (!config.isAutoSyncActive || !config.shouldSyncGame(saveDir.name)) return
         backgroundExecutor.execute {
             try {
                 syncGame(appCtx, saveDir, Mode.UPLOAD_ONLY, configOverride = config)
@@ -169,28 +261,69 @@ object WebDavSaveSync {
         }
     }
 
+    private val flushQueued = AtomicBoolean(false)
+
+    private fun parsePendingMarker(file: File): Pair<String, String>? {
+        if (!file.isFile) return null
+        val text = try {
+            file.readText(StandardCharsets.UTF_8).trim()
+        } catch (_: Throwable) {
+            return null
+        }
+        if (text.isEmpty()) return null
+        val nl = text.indexOf('\n')
+        return if (nl > 0) {
+            Pair(text.substring(0, nl).trim(), text.substring(nl + 1).trim())
+        } else {
+            Pair("", text)
+        }
+    }
+
     fun flushPendingExitUploadAsync(context: Context) {
         val appCtx = context.applicationContext ?: context
         val marker = pendingUploadFile(appCtx)
         if (!marker.isFile) return
-        if (GameCatalog.isGameProcessRunning(appCtx)) return
-        val savePath = try {
-            marker.readText(StandardCharsets.UTF_8).trim()
-        } catch (_: Throwable) {
-            ""
-        }
-        marker.delete()
-        if (savePath.isEmpty()) return
-        val saveDir = File(savePath)
-        if (!saveDir.isDirectory) return
-        val config = loadConfig(appCtx)
-        if (!config.isAutoSyncActive) return
+        if (!flushQueued.compareAndSet(false, true)) return
         backgroundExecutor.execute {
             try {
+                // Wait boundedly if :game process is still tearing down SDL on return to hub.
+                val deadline = System.currentTimeMillis() + 10_000L
+                while (GameCatalog.isGameProcessRunning(appCtx) && System.currentTimeMillis() < deadline) {
+                    try {
+                        Thread.sleep(200L)
+                    } catch (_: InterruptedException) {
+                        return@execute
+                    }
+                }
+                if (GameCatalog.isGameProcessRunning(appCtx)) return@execute
+
+                val parsed = parsePendingMarker(marker) ?: return@execute
+                val (token, savePath) = parsed
+                if (savePath.isEmpty()) {
+                    marker.delete()
+                    return@execute
+                }
+                val saveDir = File(savePath)
+                if (!saveDir.isDirectory) {
+                    marker.delete()
+                    return@execute
+                }
+                val config = loadConfig(appCtx)
+                if (!config.isAutoSyncActive || !config.shouldSyncGame(saveDir.name)) {
+                    marker.delete()
+                    return@execute
+                }
                 val summary = syncGame(appCtx, saveDir, Mode.UPLOAD_ONLY, configOverride = config)
                 Log.i(TAG, "Exit WebDAV upload (${saveDir.name}): pushed=${summary.pushed}, skipped=${summary.skipped}")
+                // Delete marker only if no newer session overwrote it during upload.
+                val current = parsePendingMarker(marker)
+                if (current != null && current.first == token && current.second == savePath) {
+                    marker.delete()
+                }
             } catch (t: Throwable) {
-                Log.w(TAG, "Exit WebDAV upload failed for ${saveDir.name}: ${t.message}")
+                Log.w(TAG, "Exit WebDAV upload failed: ${t.message}")
+            } finally {
+                flushQueued.set(false)
             }
         }
     }
@@ -206,25 +339,34 @@ object WebDavSaveSync {
         saveDir: File,
         mode: Mode = Mode.TWO_WAY,
         configOverride: WebDavConfig? = null,
-        isCancelled: () -> Boolean = { false }
+        isCancelled: () -> Boolean = { false },
+        cancelHandle: WebDavCancelHandle? = null
     ): Summary = synchronized(syncLock) {
         val appCtx = context.applicationContext ?: context
         val config = configOverride ?: loadConfig(appCtx)
-        if (!config.isConfigured) {
+        if (!config.isConfigured || isCancelled() || cancelHandle?.isCancelled == true) {
             return@synchronized Summary()
         }
         val client = createClient(config)
-        val summary = syncGameInternal(
-            context = appCtx,
-            client = client,
-            config = config,
-            gameName = saveDir.name,
-            localDir = saveDir,
-            mode = mode,
-            isCancelled = isCancelled
-        )
-        touchLastSyncTime(appCtx, config)
-        summary
+        cancelHandle?.attach(client)
+        try {
+            val summary = syncGameInternal(
+                context = appCtx,
+                client = client,
+                config = config,
+                gameName = saveDir.name,
+                localDir = saveDir,
+                mode = mode,
+                isCancelled = { isCancelled() || cancelHandle?.isCancelled == true },
+                cancelHandle = cancelHandle
+            )
+            if (!isCancelled() && cancelHandle?.isCancelled != true) {
+                touchLastSyncTime(appCtx, config)
+            }
+            summary
+        } finally {
+            cancelHandle?.detach(client)
+        }
     }
 
     @JvmOverloads
@@ -233,7 +375,8 @@ object WebDavSaveSync {
         mode: Mode = Mode.TWO_WAY,
         configOverride: WebDavConfig? = null,
         isCancelled: () -> Boolean = { false },
-        onProgress: ((current: Int, total: Int, gameName: String) -> Unit)? = null
+        onProgress: ((current: Int, total: Int, gameName: String) -> Unit)? = null,
+        cancelHandle: WebDavCancelHandle? = null
     ): Summary = synchronized(syncLock) {
         val appCtx = context.applicationContext ?: context
         val config = configOverride ?: loadConfig(appCtx)
@@ -241,50 +384,63 @@ object WebDavSaveSync {
             throw IOException("WebDAV is not configured")
         }
         val client = createClient(config)
-        val remoteRoot = config.normalizedRemotePath().trimStart('/')
+        cancelHandle?.attach(client)
+        try {
+            val remoteRoot = config.normalizedRemotePath().trimStart('/')
 
-        val localGames = LinkedHashMap<String, File>()
-        for (root in AppStorage.saveRoots(appCtx)) {
-            val children = root.listFiles() ?: continue
-            for (child in children) {
-                if (!child.isDirectory || child.name.startsWith(".")) continue
-                if (!localGames.containsKey(child.name)) {
-                    localGames[child.name] = AppStorage.saveDir(appCtx, child.name)
-                }
-            }
-        }
-
-        val remoteGames = LinkedHashSet<String>()
-        if (mode == Mode.TWO_WAY) {
-            val entries = client.listDirectory(remoteRoot)
-            if (entries != null) {
-                for (entry in entries) {
-                    if (entry.isDirectory && isSafeSegment(entry.name) && !entry.name.startsWith(".")) {
-                        remoteGames.add(entry.name)
+            val localGames = LinkedHashMap<String, File>()
+            for (root in AppStorage.saveRoots(appCtx)) {
+                val children = root.listFiles() ?: continue
+                for (child in children) {
+                    if (!child.isDirectory || child.name.startsWith(".")) continue
+                    if (!localGames.containsKey(child.name)) {
+                        localGames[child.name] = AppStorage.saveDir(appCtx, child.name)
                     }
                 }
             }
-        }
 
-        val allNames = (localGames.keys + remoteGames).toSortedSet(String.CASE_INSENSITIVE_ORDER).toList()
-        val total = Summary()
-        allNames.forEachIndexed { idx, name ->
-            if (isCancelled()) return@synchronized total
-            onProgress?.invoke(idx + 1, allNames.size, name)
-            val localDir = localGames[name] ?: AppStorage.saveDir(appCtx, name)
-            val gameSummary = syncGameInternal(
-                context = appCtx,
-                client = client,
-                config = config,
-                gameName = name,
-                localDir = localDir,
-                mode = mode,
-                isCancelled = isCancelled
-            )
-            total.merge(gameSummary)
+            val remoteGames = LinkedHashSet<String>()
+            if (mode == Mode.TWO_WAY && config.syncAllGames) {
+                val entries = client.listDirectory(remoteRoot)
+                if (entries != null) {
+                    for (entry in entries) {
+                        if (entry.isDirectory && isSafeSegment(entry.name) && !entry.name.startsWith(".")) {
+                            remoteGames.add(entry.name)
+                        }
+                    }
+                }
+            }
+
+            val candidateNames = if (config.syncAllGames) {
+                (localGames.keys + remoteGames)
+            } else {
+                config.selectedGames.filter { isSafeSegment(it) }
+            }
+            val allNames = candidateNames.toSortedSet(String.CASE_INSENSITIVE_ORDER).toList()
+            val total = Summary()
+            allNames.forEachIndexed { idx, name ->
+                if (isCancelled() || cancelHandle?.isCancelled == true) return@synchronized total
+                onProgress?.invoke(idx + 1, allNames.size, name)
+                val localDir = localGames[name] ?: AppStorage.saveDir(appCtx, name)
+                val gameSummary = syncGameInternal(
+                    context = appCtx,
+                    client = client,
+                    config = config,
+                    gameName = name,
+                    localDir = localDir,
+                    mode = mode,
+                    isCancelled = { isCancelled() || cancelHandle?.isCancelled == true },
+                    cancelHandle = cancelHandle
+                )
+                total.merge(gameSummary)
+            }
+            if (!isCancelled() && cancelHandle?.isCancelled != true) {
+                touchLastSyncTime(appCtx, config)
+            }
+            total
+        } finally {
+            cancelHandle?.detach(client)
         }
-        touchLastSyncTime(appCtx, config)
-        total
     }
 
     private fun createClient(config: WebDavConfig): WebDavClient =
@@ -301,7 +457,8 @@ object WebDavSaveSync {
         gameName: String,
         localDir: File,
         mode: Mode,
-        isCancelled: () -> Boolean
+        isCancelled: () -> Boolean,
+        cancelHandle: WebDavCancelHandle? = null
     ): Summary {
         val summary = Summary()
         if (!isSafeSegment(gameName) || isCancelled()) return summary
@@ -328,6 +485,87 @@ object WebDavSaveSync {
             }
         }
 
+        fun guardedWrite(target: File, data: ByteArray): Boolean {
+            if (isCancelled()) return false
+            return if (cancelHandle != null) {
+                cancelHandle.runWriteIfActive { writeAtomicBytes(target, data) }
+            } else {
+                writeAtomicBytes(target, data)
+                true
+            }
+        }
+
+        fun recordConflict(
+            relPath: String,
+            base: FileRecord?,
+            localHash: String,
+            remoteBytes: ByteArray,
+            remoteHash: String,
+            etag: String?,
+            lastMod: String?
+        ) {
+            if (mode == Mode.TWO_WAY) {
+                val pair = listOf(localHash, remoteHash)
+                if (base?.conflictHashes != pair) {
+                    val conflictFile = uniqueConflictFile(localDir, relPath)
+                    if (!guardedWrite(conflictFile, remoteBytes)) return
+                    records[relPath] = FileRecord(
+                        hash = base?.hash.orEmpty(),
+                        remoteEtag = etag,
+                        remoteModified = lastMod,
+                        remoteSize = remoteBytes.size.toLong(),
+                        conflictHashes = pair
+                    )
+                    stateDirty = true
+                }
+            }
+            summary.conflicts++
+        }
+
+        fun uploadWithConflictCheck(
+            relPath: String,
+            localBytes: ByteArray,
+            localHash: String,
+            base: FileRecord?,
+            expectedEtag: String?,
+            createOnly: Boolean
+        ) {
+            ensureRemoteParent(relPath)
+            try {
+                val (etag, lastMod) = client.upload(
+                    "$remoteGamePath/$relPath",
+                    localBytes,
+                    expectedEtag = expectedEtag,
+                    createOnly = createOnly
+                )
+                records[relPath] = FileRecord(
+                    hash = localHash,
+                    remoteEtag = etag,
+                    remoteModified = lastMod,
+                    remoteSize = localBytes.size.toLong()
+                )
+                stateDirty = true
+                summary.pushed++
+            } catch (e: WebDavHttpException) {
+                if (e.statusCode != 412) throw e
+                // Concurrent modification on server since PROPFIND: re-download and preserve conflict.
+                val remoteBytes = client.download("$remoteGamePath/$relPath")
+                if (isCancelled()) return
+                val remoteHash = sha256Hex(remoteBytes)
+                if (remoteHash == localHash) {
+                    records[relPath] = FileRecord(
+                        hash = localHash,
+                        remoteEtag = null,
+                        remoteModified = null,
+                        remoteSize = remoteBytes.size.toLong()
+                    )
+                    stateDirty = true
+                } else {
+                    recordConflict(relPath, base, localHash, remoteBytes, remoteHash, null, null)
+                }
+            }
+        }
+
         val allPaths = (localFiles.keys + remoteFiles.keys).sorted()
         for (relPath in allPaths) {
             if (isCancelled()) break
@@ -350,22 +588,20 @@ object WebDavSaveSync {
                     continue
                 }
                 if (localChanged && remoteMetaUnchanged) {
-                    // Only local changed -> push directly without GET.
-                    ensureRemoteParent(relPath)
-                    val (etag, lastMod) = client.upload("$remoteGamePath/$relPath", localBytes)
-                    records[relPath] = FileRecord(
-                        hash = localHash,
-                        remoteEtag = etag,
-                        remoteModified = lastMod,
-                        remoteSize = localBytes.size.toLong()
+                    uploadWithConflictCheck(
+                        relPath = relPath,
+                        localBytes = localBytes,
+                        localHash = localHash,
+                        base = base,
+                        expectedEtag = remoteEntry.etag,
+                        createOnly = false
                     )
-                    stateDirty = true
-                    summary.pushed++
                     continue
                 }
 
                 // Remote may have changed (or first sync): download to compare exact content hash.
                 val remoteBytes = client.download("$remoteGamePath/$relPath")
+                if (isCancelled()) break
                 val remoteHash = sha256Hex(remoteBytes)
                 if (remoteHash == localHash) {
                     records[relPath] = FileRecord(
@@ -380,33 +616,21 @@ object WebDavSaveSync {
 
                 val remoteChanged = base == null || remoteHash != base.hash
                 if (localChanged && remoteChanged) {
-                    if (mode == Mode.TWO_WAY) {
-                        val pair = listOf(localHash, remoteHash)
-                        if (base?.conflictHashes != pair) {
-                            val conflictFile = uniqueConflictFile(localDir, relPath)
-                            writeAtomicBytes(conflictFile, remoteBytes)
-                            records[relPath] = FileRecord(
-                                hash = base?.hash.orEmpty(),
-                                remoteEtag = remoteEntry.etag,
-                                remoteModified = remoteEntry.lastModified,
-                                remoteSize = remoteBytes.size.toLong(),
-                                conflictHashes = pair
-                            )
-                            stateDirty = true
-                        }
-                    }
-                    summary.conflicts++
+                    recordConflict(
+                        relPath, base, localHash, remoteBytes, remoteHash,
+                        remoteEntry.etag, remoteEntry.lastModified
+                    )
                     continue
                 }
 
                 if (remoteChanged) {
-                    if (mode != Mode.TWO_WAY) continue
+                    if (mode != Mode.TWO_WAY || isCancelled()) continue
                     if (!backedUp) {
-                        createAutoBackup(context, localDir)
+                        createAutoBackupOrThrow(context, localDir)
                         backedUp = true
                     }
                     val target = safeLocalFile(localDir, relPath) ?: continue
-                    writeAtomicBytes(target, remoteBytes)
+                    if (!guardedWrite(target, remoteBytes)) break
                     records[relPath] = FileRecord(
                         hash = remoteHash,
                         remoteEtag = remoteEntry.etag,
@@ -416,16 +640,14 @@ object WebDavSaveSync {
                     stateDirty = true
                     summary.pulled++
                 } else if (localChanged) {
-                    ensureRemoteParent(relPath)
-                    val (etag, lastMod) = client.upload("$remoteGamePath/$relPath", localBytes)
-                    records[relPath] = FileRecord(
-                        hash = localHash,
-                        remoteEtag = etag,
-                        remoteModified = lastMod,
-                        remoteSize = localBytes.size.toLong()
+                    uploadWithConflictCheck(
+                        relPath = relPath,
+                        localBytes = localBytes,
+                        localHash = localHash,
+                        base = base,
+                        expectedEtag = remoteEntry.etag,
+                        createOnly = false
                     )
-                    stateDirty = true
-                    summary.pushed++
                 }
             } else if (localFile != null) {
                 val localBytes = readStableBytes(localFile)
@@ -434,21 +656,20 @@ object WebDavSaveSync {
                     continue
                 }
                 val localHash = sha256Hex(localBytes)
-                ensureRemoteParent(relPath)
-                val (etag, lastMod) = client.upload("$remoteGamePath/$relPath", localBytes)
-                records[relPath] = FileRecord(
-                    hash = localHash,
-                    remoteEtag = etag,
-                    remoteModified = lastMod,
-                    remoteSize = localBytes.size.toLong()
+                uploadWithConflictCheck(
+                    relPath = relPath,
+                    localBytes = localBytes,
+                    localHash = localHash,
+                    base = base,
+                    expectedEtag = null,
+                    createOnly = true
                 )
-                stateDirty = true
-                summary.pushed++
             } else if (remoteEntry != null && mode == Mode.TWO_WAY) {
                 val target = safeLocalFile(localDir, relPath) ?: continue
                 val remoteBytes = client.download("$remoteGamePath/$relPath")
+                if (isCancelled()) break
                 val remoteHash = sha256Hex(remoteBytes)
-                writeAtomicBytes(target, remoteBytes)
+                if (!guardedWrite(target, remoteBytes)) break
                 records[relPath] = FileRecord(
                     hash = remoteHash,
                     remoteEtag = remoteEntry.etag,
@@ -580,41 +801,13 @@ object WebDavSaveSync {
         }
     }
 
-    private fun createAutoBackup(context: Context, localDir: File) {
+    private fun createAutoBackupOrThrow(context: Context, localDir: File) {
         if (!localDir.isDirectory) return
         val files = scanLocalFiles(localDir)
         if (files.isEmpty()) return
-        try {
-            val backupRoot = AppStorage.backupDir(context, localDir.name)
-            if (!backupRoot.isDirectory && !backupRoot.mkdirs()) return
-            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val tmp = File(backupRoot, ".${AUTO_BACKUP_PREFIX}$stamp.zip.tmp")
-            val dst = File(backupRoot, "${AUTO_BACKUP_PREFIX}$stamp.zip")
-            ZipOutputStream(FileOutputStream(tmp).buffered()).use { zos ->
-                for ((rel, file) in files) {
-                    val entry = ZipEntry(rel).apply { time = file.lastModified() }
-                    zos.putNextEntry(entry)
-                    file.inputStream().use { it.copyTo(zos) }
-                    zos.closeEntry()
-                }
-            }
-            if (!tmp.renameTo(dst)) {
-                tmp.delete()
-            } else {
-                pruneAutoBackups(backupRoot)
-            }
-        } catch (t: Throwable) {
-            Log.w(TAG, "Auto-backup before WebDAV overwrite failed for ${localDir.name}", t)
-        }
-    }
-
-    private fun pruneAutoBackups(backupRoot: File) {
-        val autoFiles = backupRoot.listFiles()
-            ?.filter { it.isFile && it.name.startsWith(AUTO_BACKUP_PREFIX) && it.name.endsWith(".zip") }
-            ?.sortedByDescending { it.lastModified() }
-            ?: return
-        for (old in autoFiles.drop(MAX_AUTO_BACKUPS)) {
-            old.delete()
+        val backup = SaveManagerActivity.backupSavesInDir(context, localDir, localDir.name)
+        if (backup == null || !backup.isFile || backup.length() <= 0L) {
+            throw IOException("Failed to create local save backup before WebDAV overwrite")
         }
     }
 

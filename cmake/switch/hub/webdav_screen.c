@@ -2,11 +2,13 @@
 #include "platform.h"
 #include "webdav_sync.h"
 
+#include <dirent.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 typedef enum {
     WD_JOB_NONE = 0,
@@ -18,6 +20,7 @@ typedef enum {
 enum {
     ROW_ENABLE = 0,
     ROW_AUTO,
+    ROW_GAMES,
     ROW_URL,
     ROW_USER,
     ROW_PASS,
@@ -43,13 +46,88 @@ static HubWebDavConfig job_cfg;
 static char job_root[HUB_PATH_SIZE];
 static HubGame job_game;
 static char job_save_dir[HUB_PATH_SIZE];
-static char job_game_key[HUB_NAME_SIZE];
+static char job_game_key[HUB_WEBDAV_KEY_SIZE];
 static HubGame *job_lib_games;
 static size_t job_lib_count;
 
 static HubWebDavConfig ui_cfg;
 static bool ui_cfg_loaded;
-static char ui_status[160];
+static char ui_test_status[160];
+static char ui_sync_status[160];
+static char ui_games_summary[64];
+static char (*picker_keys)[HUB_WEBDAV_KEY_SIZE];
+static size_t picker_count;
+static size_t picker_cap;
+
+static void picker_clear(void)
+{
+    free(picker_keys);
+    picker_keys = NULL;
+    picker_count = 0;
+    picker_cap = 0;
+}
+
+static void picker_add_unique(const char *key)
+{
+    if (!key || !*key || key[0] == '.')
+        return;
+    for (size_t i = 0; i < picker_count; ++i) {
+        if (!strcmp(picker_keys[i], key))
+            return;
+    }
+    if (picker_count == picker_cap) {
+        size_t next_cap = picker_cap ? picker_cap * 2 : 16;
+        char (*next)[HUB_WEBDAV_KEY_SIZE] = realloc(picker_keys, next_cap * sizeof(*next));
+        if (!next)
+            return;
+        picker_keys = next;
+        picker_cap = next_cap;
+    }
+    snprintf(picker_keys[picker_count], HUB_WEBDAV_KEY_SIZE, "%s", key);
+    picker_count++;
+}
+
+static int cmp_picker_key(const void *a, const void *b)
+{
+    return strcmp((const char *)a, (const char *)b);
+}
+
+static void picker_refresh(HubApp *app)
+{
+    picker_count = 0;
+    const char *root = hub_root();
+    const HubLibrary *lib = hub_library(app);
+    if (lib) {
+        for (size_t i = 0; i < lib->count; ++i) {
+            char save_path[HUB_PATH_SIZE];
+            char key[HUB_WEBDAV_KEY_SIZE];
+            if (hub_game_save_path(root, &lib->games[i], save_path) &&
+                hub_webdav_derive_game_key(save_path, lib->games[i].name, key)) {
+                picker_add_unique(key);
+            }
+        }
+    }
+    for (int eng = 0; eng < HUB_ENGINE_COUNT; ++eng) {
+        char saves_dir[HUB_PATH_SIZE];
+        if ((size_t)snprintf(saves_dir, sizeof(saves_dir), "%s/%s/saves",
+                             root, hub_engines[eng].id) >= sizeof(saves_dir))
+            continue;
+        DIR *dp = opendir(saves_dir);
+        if (!dp)
+            continue;
+        for (struct dirent *ent; (ent = readdir(dp));) {
+            if (ent->d_name[0] == '.')
+                continue;
+            picker_add_unique(ent->d_name);
+        }
+        closedir(dp);
+    }
+    for (size_t i = 0; i < ui_cfg.selected_count && i < HUB_WEBDAV_MAX_SELECTED; ++i) {
+        picker_add_unique(ui_cfg.selected_games[i]);
+    }
+    if (picker_count > 1)
+        qsort(picker_keys, picker_count, sizeof(*picker_keys), cmp_picker_key);
+}
 
 static void ensure_ui_cfg(void)
 {
@@ -157,7 +235,11 @@ static void finish_worker_if_done(HubApp *app)
 
     WebDavJobKind done_kind = active_job;
     active_job = WD_JOB_NONE;
-    snprintf(ui_status, sizeof(ui_status), "%s", worker_status);
+    if (done_kind == WD_JOB_TEST) {
+        snprintf(ui_test_status, sizeof(ui_test_status), "%s", worker_status);
+    } else if (done_kind == WD_JOB_SYNC_ALL) {
+        snprintf(ui_sync_status, sizeof(ui_sync_status), "%s", worker_status);
+    }
     if (app && (done_kind == WD_JOB_TEST || done_kind == WD_JOB_SYNC_ALL))
         hub_toast(app, worker_status);
 }
@@ -177,6 +259,7 @@ static void on_lifecycle(bool exiting, void *userdata)
         job_lib_count = 0;
         hub_progress_remove("webdav");
     }
+    picker_clear();
 }
 
 static bool start_job(HubApp *app, WebDavJobKind kind)
@@ -222,8 +305,11 @@ void hub_webdav_sync_before_launch(const char *root, const HubGame *game)
     char save_dir[HUB_PATH_SIZE];
     if (!hub_game_save_path(root, game, save_dir))
         return;
-    const char *slash = strrchr(save_dir, '/');
-    const char *key = slash ? slash + 1 : game->name;
+    char key[HUB_WEBDAV_KEY_SIZE];
+    if (!hub_webdav_derive_game_key(save_dir, game->name, key))
+        return;
+    if (!hub_webdav_should_sync_game(&cfg, key))
+        return;
     HubWebDavSummary s = {0};
     atomic_bool stop = false;
     (void)hub_webdav_sync_dir(root, &cfg, key, save_dir, game, HUB_WEBDAV_TWO_WAY, &stop, &s);
@@ -242,8 +328,11 @@ void hub_webdav_start_exit_upload(const char *root, const HubGame *game)
     char save_dir[HUB_PATH_SIZE];
     if (!hub_game_save_path(root, game, save_dir))
         return;
-    const char *slash = strrchr(save_dir, '/');
-    const char *key = slash ? slash + 1 : game->name;
+    char key[HUB_WEBDAV_KEY_SIZE];
+    if (!hub_webdav_derive_game_key(save_dir, game->name, key))
+        return;
+    if (!hub_webdav_should_sync_game(&cfg, key))
+        return;
 
     job_cfg = cfg;
     snprintf(job_root, sizeof(job_root), "%s", root);
@@ -275,8 +364,21 @@ static HubItem row_item(const void *data, size_t index)
         return (HubItem){
             hub_tr("自动同步", "自動同期", "Auto Sync"),
             ui_cfg.auto_sync
-                ? hub_tr("开启（启动前双向同步，退出时自动上传）", "ON（起動前同期・終了時送信）", "On (sync on launch, upload on exit)")
+                ? hub_tr("开启（启动前同步、退出时上传）", "ON（起動前同期・終了時送信）", "On (sync launch, upload exit)")
                 : hub_tr("关闭（仅手动同步）", "OFF（手動のみ）", "Off (manual only)")
+        };
+    case ROW_GAMES:
+        if (ui_cfg.sync_all_games) {
+            snprintf(ui_games_summary, sizeof(ui_games_summary), "%s",
+                     hub_tr("全部游戏", "すべてのゲーム", "All games"));
+        } else {
+            snprintf(ui_games_summary, sizeof(ui_games_summary),
+                     hub_tr("已选 %zu 款", "%zu 件選択", "%zu selected"),
+                     ui_cfg.selected_count);
+        }
+        return (HubItem){
+            hub_tr("同步游戏", "同期対象ゲーム", "Sync Games"),
+            ui_games_summary
         };
     case ROW_URL:
         return (HubItem){
@@ -303,14 +405,15 @@ static HubItem row_item(const void *data, size_t index)
             hub_tr("测试连接", "接続テスト", "Test Connection"),
             (worker_running && active_job == WD_JOB_TEST)
                 ? hub_tr("正在测试…", "接続確認中…", "Testing...")
-                : (ui_status[0] ? ui_status : NULL)
+                : (ui_test_status[0] ? ui_test_status : NULL)
         };
     case ROW_SYNC_NOW:
         return (HubItem){
-            hub_tr("立即同步全部存档", "全セーブを今すぐ同期", "Sync All Saves Now"),
+            hub_tr("立即同步存档", "セーブを今すぐ同期", "Sync Saves Now"),
             (worker_running && active_job == WD_JOB_SYNC_ALL)
                 ? hub_tr("正在同步…", "同期中…", "Syncing...")
-                : hub_tr("冲突保留副本，覆盖前自动备份", "競合時はコピー保持・上書き前バックアップ", "Keeps conflict copies & auto-backups")
+                : (ui_sync_status[0] ? ui_sync_status
+                   : hub_tr("冲突保留副本，覆盖前自动备份", "競合時はコピー保持・上書き前バックアップ", "Keeps conflict copies & auto-backups"))
         };
     case ROW_CLEAR:
         return (HubItem){
@@ -372,6 +475,9 @@ static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput ev
         ui_cfg.auto_sync = !ui_cfg.auto_sync;
         if (hub_webdav_config_is_configured(&ui_cfg))
             save_ui_cfg(app);
+    } else if (*focus == ROW_GAMES) {
+        picker_refresh(app);
+        hub_push(app, "settings.webdav.games", NULL);
     } else if (*focus == ROW_URL) {
         char buf[HUB_WEBDAV_URL_SIZE] = {0};
         if (hub_text_prompt(app,
@@ -438,6 +544,12 @@ static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput ev
             hub_toast(app, hub_tr("请先填写服务器地址", "先にサーバー URL を入力してください", "Set a server URL first"));
             return true;
         }
+        if (!ui_cfg.sync_all_games && ui_cfg.selected_count == 0) {
+            hub_toast(app, hub_tr("请先选择至少一款要同步的游戏",
+                                  "同期するゲームを1つ以上選択してください",
+                                  "Select at least one game to sync"));
+            return true;
+        }
         save_ui_cfg(app);
         job_cfg = ui_cfg;
         snprintf(job_root, sizeof(job_root), "%s", hub_root());
@@ -455,8 +567,82 @@ static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput ev
     } else if (*focus == ROW_CLEAR) {
         hub_webdav_config_clear(hub_root());
         hub_webdav_config_defaults(&ui_cfg);
-        ui_status[0] = '\0';
+        ui_test_status[0] = '\0';
+        ui_sync_status[0] = '\0';
         hub_toast(app, hub_tr("已清除 WebDAV 配置", "WebDAV 設定を削除しました", "WebDAV settings cleared"));
+    }
+    return true;
+}
+
+static HubItem picker_row_item(const void *data, size_t index)
+{
+    (void)data;
+    ensure_ui_cfg();
+    if (index == 0) {
+        return (HubItem){
+            hub_tr("同步全部游戏", "すべてのゲームを同期", "Sync All Games"),
+            ui_cfg.sync_all_games ? hub_tr("已开启", "ON", "Enabled") : hub_tr("已停用", "OFF", "Disabled")
+        };
+    }
+    size_t gi = index - 1;
+    if (gi < picker_count) {
+        bool selected = hub_webdav_is_game_selected(&ui_cfg, picker_keys[gi]);
+        return (HubItem){
+            picker_keys[gi],
+            selected ? hub_tr("已选择", "選択済み", "Selected") : hub_tr("未选择", "未選択", "Not selected")
+        };
+    }
+    return (HubItem){"", NULL};
+}
+
+static void picker_draw(HubApp *app, size_t *focus, const HubGame *unused)
+{
+    (void)unused;
+    ensure_ui_cfg();
+    size_t count = ui_cfg.sync_all_games ? 1 : (1 + picker_count);
+    if (*focus >= count)
+        *focus = 0;
+    hub_heading(app,
+                hub_tr("选择同步游戏", "同期するゲームを選択", "Select Games to Sync"),
+                hub_tr("WEBDAV  /  同步范围", "WEBDAV  /  同期範囲", "WEBDAV  /  SYNC SCOPE"));
+    hub_list(app, count, *focus, picker_row_item, NULL);
+    const char *action = (!ui_cfg.sync_all_games && picker_count > 0)
+        ? hub_tr("全选/清空", "全選択/解除", "All / None")
+        : NULL;
+    hub_hints_extra(app, hub_tr("切换", "切替", "Toggle"), hub_tr("返回", "戻る", "Back"),
+                    action, NULL, count > 5);
+}
+
+static bool picker_input(HubApp *app, size_t *focus, const HubGame *unused, HubInput event)
+{
+    (void)unused;
+    ensure_ui_cfg();
+    size_t count = ui_cfg.sync_all_games ? 1 : (1 + picker_count);
+    if (event == HUB_ACTION && !ui_cfg.sync_all_games && picker_count > 0) {
+        bool all_checked = (ui_cfg.selected_count >= picker_count);
+        ui_cfg.selected_count = 0;
+        if (!all_checked) {
+            for (size_t i = 0; i < picker_count && ui_cfg.selected_count < HUB_WEBDAV_MAX_SELECTED; ++i) {
+                snprintf(ui_cfg.selected_games[ui_cfg.selected_count], HUB_WEBDAV_KEY_SIZE, "%s", picker_keys[i]);
+                ui_cfg.selected_count++;
+            }
+        }
+        if (hub_webdav_config_is_configured(&ui_cfg))
+            save_ui_cfg(app);
+        return true;
+    }
+    if (*focus == 0 && (event == HUB_LEFT || event == HUB_RIGHT || event == HUB_CONFIRM)) {
+        ui_cfg.sync_all_games = !ui_cfg.sync_all_games;
+        if (hub_webdav_config_is_configured(&ui_cfg))
+            save_ui_cfg(app);
+        return true;
+    }
+    if (event != HUB_CONFIRM)
+        return hub_move_focus(focus, count, 1, 5, event);
+    if (!ui_cfg.sync_all_games && *focus > 0 && (*focus - 1) < picker_count) {
+        (void)hub_webdav_toggle_selected_game(&ui_cfg, picker_keys[*focus - 1]);
+        if (hub_webdav_config_is_configured(&ui_cfg))
+            save_ui_cfg(app);
     }
     return true;
 }
@@ -469,8 +655,10 @@ static const char *setting_label(void)
 bool hub_register_webdav(HubApp *app)
 {
     static const HubScreen screen = {"settings.webdav", draw, input};
+    static const HubScreen picker_screen = {"settings.webdav.games", picker_draw, picker_input};
     static const HubActionEntry entry = {NULL, "settings.webdav", NULL, setting_label};
     hub_lifecycle_register(&lifecycle_node, on_lifecycle, NULL);
     return hub_register_screen(app, &screen) &&
+           hub_register_screen(app, &picker_screen) &&
            hub_register_action(app, HUB_SETTING_ENTRY, &entry);
 }

@@ -37,7 +37,7 @@ def adapt_review(name, s, block):
     if name == 'HubSettingsView':
         s=required(s, 'struct HubSettingsView: View {', 'struct HubSettingsView: View {\n    @EnvironmentObject private var sessions: MacGameSessions')
         s=required(s, '.disabled(syncing)', '.disabled(syncing || !sessions.entries.isEmpty)', count=6)
-        s=required(s, 'WebDavSettingsView(parentSyncing: $syncing, canSync: true)', 'WebDavSettingsView(parentSyncing: $syncing, canSync: sessions.entries.isEmpty)')
+        s=required(s, 'WebDavSettingsView(gamesDir: games, parentSyncing: $syncing, canSync: true)', 'WebDavSettingsView(gamesDir: games, parentSyncing: $syncing, canSync: sessions.entries.isEmpty)')
         for signature in ['private func syncNow(picking folder: URL? = nil) {', 'private func exportAllSaves() {', 'private func importAllSaves(from url: URL) {']:
             s=required(s, signature, signature+'\n        guard sessions.entries.isEmpty else { return }')
         a=s.index('                    Toggle("检查更新"'); b=s.index('                    Toggle("在线安装"', a)

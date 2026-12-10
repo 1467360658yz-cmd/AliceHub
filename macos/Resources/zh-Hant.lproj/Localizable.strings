@@ -2346,5 +2346,25 @@
 	<string>同步完成：拉取 %lld，上傳 %lld，衝突保留副本 %lld。</string>
 	<key>同步失败：%@</key>
 	<string>同步失敗：%@</string>
+	<key>服务器返回的目录路径与请求不匹配。</key>
+	<string>伺服器回傳的目錄路徑與請求不相符。</string>
+	<key>请先选择至少一款要同步的游戏。</key>
+	<string>請先選擇至少一款要同步的遊戲。</string>
+	<key>同步游戏</key>
+	<string>同步遊戲</string>
+	<key>全部游戏</key>
+	<string>全部遊戲</string>
+	<key>已选 %lld 款</key>
+	<string>已選 %lld 款</string>
+	<key>同步全部游戏</key>
+	<string>同步全部遊戲</string>
+	<key>暂未发现已安装游戏或本地存档。</key>
+	<string>暫未發現已安裝遊戲或本機存檔。</string>
+	<key>选择同步游戏</key>
+	<string>選擇同步遊戲</string>
+	<key>清空</key>
+	<string>清空</string>
+	<key>全选</key>
+	<string>全選</string>
 </dict>
 </plist>

@@ -455,14 +455,19 @@ struct SaveSyncChecks {
             serverUrl: "dav.example.com/dav/",
             username: "alice",
             password: "secret",
-            remotePath: "AliceHub//Saves/"
+            remotePath: "AliceHub//Saves/",
+            syncAllGames: false,
+            selectedGames: ["ランス10", "妻中蜜3"]
         )
         check(wdCfg.normalizedServerUrl() == "https://dav.example.com/dav")
         check(wdCfg.normalizedRemotePath() == "/AliceHub/Saves")
+        check(wdCfg.shouldSync(game: "ランス10") && !wdCfg.shouldSync(game: "OtherGame"))
+        check(WebDavClient.isStrongEtag("\"v1\"") && !WebDavClient.isStrongEtag("W/\"v1\"") && !WebDavClient.isStrongEtag(nil))
         try WebDavSaveSync.saveConfig(wdCfg, support: webdavSupport)
         let loadedWd = WebDavSaveSync.loadConfig(support: webdavSupport)
         check(loadedWd.enabled && loadedWd.autoSync && loadedWd.serverUrl == "https://dav.example.com/dav")
         check(loadedWd.username == "alice" && loadedWd.password == "secret" && loadedWd.remotePath == "/AliceHub/Saves")
+        check(!loadedWd.syncAllGames && Set(loadedWd.selectedGames) == Set(["ランス10", "妻中蜜3"]))
         WebDavSaveSync.clearConfig(support: webdavSupport)
         check(!WebDavSaveSync.loadConfig(support: webdavSupport).isConfigured)
 

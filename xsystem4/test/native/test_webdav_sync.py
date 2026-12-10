@@ -80,8 +80,42 @@ class _MiniWebDavHandler(http.server.BaseHTTPRequestHandler):
         body = self._read_body()
         path = self._norm(self.path)
         st = self.server.state
+        if path.startswith("/cross/"):
+            self.send_response(307)
+            self.send_header("Location", "http://127.0.0.1:9/leak")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if path == "/alias" or path.startswith("/alias/"):
+            canon = "/dav" + path[len("/alias"):]
+            self.send_response(307)
+            self.send_header("Location", self._encode_href(canon, self.path.endswith("/")))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         with st["lock"]:
             if not self.headers.get("X-Test-Seed"):
+                if st.get("force_412_once"):
+                    st["force_412_once"] = False
+                    if st.get("concurrent_412_body") is not None:
+                        st["etag_seq"] += 1
+                        st["files"][path] = (st["concurrent_412_body"], f'"e-{st["etag_seq"]}"')
+                    self.send_response(412)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if_none = self.headers.get("If-None-Match")
+                if_match = self.headers.get("If-Match")
+                if if_none == "*" and path in st["files"]:
+                    self.send_response(412)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if if_match and (path not in st["files"] or st["files"][path][1] != if_match):
+                    self.send_response(412)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 st["puts"] += 1
             cur = path.rsplit("/", 1)[0]
             while cur:
@@ -99,6 +133,13 @@ class _MiniWebDavHandler(http.server.BaseHTTPRequestHandler):
         if not self._check_auth():
             return
         path = self._norm(self.path)
+        if path == "/alias" or path.startswith("/alias/"):
+            canon = "/dav" + path[len("/alias"):]
+            self.send_response(307)
+            self.send_header("Location", self._encode_href(canon, self.path.endswith("/")))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         st = self.server.state
         with st["lock"]:
             st["gets"] += 1
@@ -120,6 +161,13 @@ class _MiniWebDavHandler(http.server.BaseHTTPRequestHandler):
             return
         self._read_body()
         path = self._norm(self.path)
+        if path == "/alias" or path.startswith("/alias/"):
+            canon = "/dav" + path[len("/alias"):]
+            self.send_response(307)
+            self.send_header("Location", self._encode_href(canon, self.path.endswith("/")))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         depth = self.headers.get("Depth", "1")
         st = self.server.state
         with st["lock"]:
@@ -173,6 +221,7 @@ HARNESS_C = r"""
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 /* Minimal platform & save_store stubs (SHA-256 uses real algorithm below) */
 static const uint32_t k256[64] = {
@@ -241,9 +290,16 @@ bool hub_game_save_path(const char *root, const HubGame *game, char path[HUB_PAT
     return (size_t)snprintf(path, HUB_PATH_SIZE, "%s/%s/saves/%s", root, hub_engines[game->engine].id, game->name) < HUB_PATH_SIZE;
 }
 static int backup_calls = 0;
+static bool fail_next_backup = false;
 bool hub_save_run(const char *root, const HubGame *game, HubSaveOp op, const atomic_bool *c, HubSaveResult *r) {
     (void)root; (void)game; (void)c; if (r) memset(r, 0, sizeof(*r));
-    if (op == HUB_SAVE_BACKUP) backup_calls++;
+    if (op == HUB_SAVE_BACKUP) {
+        backup_calls++;
+        if (fail_next_backup) {
+            fail_next_backup = false;
+            return false;
+        }
+    }
     return true;
 }
 
@@ -419,6 +475,78 @@ int main(int argc, char **argv) {
     read_str(dohna_file, content, sizeof(content));
     assert(!strcmp(content, "from-android-device"));
 
+    /* 6. Custom launch entry key derivation matches macOS <game>__<hash> (no collisions!) */
+    char k1[HUB_WEBDAV_KEY_SIZE], k2[HUB_WEBDAV_KEY_SIZE], k3[HUB_WEBDAV_KEY_SIZE];
+    assert(hub_webdav_derive_game_key("/root/xsystem4/saves/.launch-entries/GameA/0123456789abcdef", "GameA", k1));
+    assert(hub_webdav_derive_game_key("/root/xsystem4/saves/.launch-entries/GameB/0123456789abcdef", "GameB", k2));
+    assert(!strcmp(k1, "GameA__0123456789abcdef"));
+    assert(!strcmp(k2, "GameB__0123456789abcdef"));
+    assert(hub_webdav_derive_game_key("/root/xsystem4/saves/Rance10", "Rance10", k3));
+    assert(!strcmp(k3, "Rance10"));
+
+    /* 7. Symlink escape protection: download into symlinked subdir MUST fail closed */
+    char outside_dir[512], outside_victim[600], sym_game[512], sym_link[600];
+    snprintf(outside_dir, sizeof(outside_dir), "%s/outside", root); mkdir(outside_dir, 0777);
+    snprintf(outside_victim, sizeof(outside_victim), "%s/victim.asd", outside_dir);
+    write_str(outside_victim, "do-not-overwrite");
+    snprintf(sym_game, sizeof(sym_game), "%s/xsystem4/saves/SymGame", root); mkdir(sym_game, 0777);
+    snprintf(sym_link, sizeof(sym_link), "%s/linked", sym_game);
+    assert(symlink(outside_dir, sym_link) == 0);
+    seed_remote_file(url, "AliceHub/Saves/SymGame/linked/victim.asd", "evil-payload");
+    assert(!hub_webdav_sync_dir(root, &loaded, "SymGame", sym_game, NULL, HUB_WEBDAV_TWO_WAY, &stop, &s));
+    read_str(outside_victim, content, sizeof(content));
+    assert(!strcmp(content, "do-not-overwrite"));
+
+    /* 8. Fail-closed backup: when HUB_SAVE_BACKUP fails, local save MUST NOT be overwritten */
+    char bfail_dir[512], bfail_slot[600];
+    snprintf(bfail_dir, sizeof(bfail_dir), "%s/xsystem4/saves/BackupFailGame", root); mkdir(bfail_dir, 0777);
+    snprintf(bfail_slot, sizeof(bfail_slot), "%s/slot.asd", bfail_dir);
+    write_str(bfail_slot, "orig-v1");
+    HubGame bf_game = { .engine = HUB_XSYSTEM4 };
+    snprintf(bf_game.name, sizeof(bf_game.name), "BackupFailGame");
+    assert(hub_webdav_sync_dir(root, &loaded, "BackupFailGame", bfail_dir, &bf_game, HUB_WEBDAV_TWO_WAY, &stop, &s));
+    assert(s.pushed == 1);
+    seed_remote_file(url, "AliceHub/Saves/BackupFailGame/slot.asd", "remote-v2");
+    fail_next_backup = true;
+    assert(!hub_webdav_sync_dir(root, &loaded, "BackupFailGame", bfail_dir, &bf_game, HUB_WEBDAV_TWO_WAY, &stop, &s));
+    read_str(bfail_slot, content, sizeof(content));
+    assert(!strcmp(content, "orig-v1"));
+
+    /* 9. Same-origin alias redirect (/alias -> /dav) discovers remote children properly */
+    char alias_url[512];
+    const char *dav_pos = strstr(url, "/dav");
+    assert(dav_pos != NULL);
+    snprintf(alias_url, sizeof(alias_url), "%.*s/alias", (int)(dav_pos - url), url);
+    HubWebDavConfig alias_cfg = loaded;
+    snprintf(alias_cfg.server_url, sizeof(alias_cfg.server_url), "%s", alias_url);
+    seed_remote_file(url, "AliceHub/Saves/AliasGame/save.asd", "via-alias");
+    char alias_dir[512], alias_file[600];
+    snprintf(alias_dir, sizeof(alias_dir), "%s/xsystem4/saves/AliasGame", root); mkdir(alias_dir, 0777);
+    snprintf(alias_file, sizeof(alias_file), "%s/save.asd", alias_dir);
+    assert(hub_webdav_sync_dir(root, &alias_cfg, "AliasGame", alias_dir, NULL, HUB_WEBDAV_TWO_WAY, &stop, &s));
+    assert(s.pulled == 1);
+    read_str(alias_file, content, sizeof(content));
+    assert(!strcmp(content, "via-alias"));
+
+    /* 10. Per-game selection filter: sync_all syncs ONLY selected games */
+    char ga_dir[512], gb_dir[512], ga_file[600], gb_file[600];
+    snprintf(ga_dir, sizeof(ga_dir), "%s/xsystem4/saves/PickGameA", root); mkdir(ga_dir, 0777);
+    snprintf(gb_dir, sizeof(gb_dir), "%s/xsystem4/saves/PickGameB", root); mkdir(gb_dir, 0777);
+    snprintf(ga_file, sizeof(ga_file), "%s/a.asd", ga_dir); write_str(ga_file, "pick-a");
+    snprintf(gb_file, sizeof(gb_file), "%s/b.asd", gb_dir); write_str(gb_file, "pick-b");
+    HubWebDavConfig filtered = loaded;
+    filtered.sync_all_games = false;
+    filtered.selected_count = 0;
+    assert(hub_webdav_toggle_selected_game(&filtered, "PickGameA"));
+    assert(hub_webdav_config_save(root, &filtered));
+    HubWebDavConfig reloaded = {0};
+    assert(hub_webdav_config_load(root, &reloaded));
+    assert(!reloaded.sync_all_games && reloaded.selected_count == 1);
+    assert(hub_webdav_should_sync_game(&reloaded, "PickGameA"));
+    assert(!hub_webdav_should_sync_game(&reloaded, "PickGameB"));
+    assert(hub_webdav_sync_all(root, NULL, &reloaded, HUB_WEBDAV_TWO_WAY, &stop, &s));
+    assert(s.pushed == 1);
+
     /* Clear config */
     hub_webdav_config_clear(root);
     assert(!hub_webdav_config_load(root, &loaded));
@@ -479,10 +607,12 @@ class WebDavCSyncTests(unittest.TestCase):
                 with srv.state["lock"]:
                     self.assertIn("/dav/AliceHub/Saves/兰斯10/SaveData/LocalSave1.asd", srv.state["files"])
                     self.assertNotIn("/dav/AliceHub/Saves/兰斯10/crash.log", srv.state["files"])
-                    # Only 1 PUT for LocalSave1.asd (fast-path skip issued 0 extra PUTs)
-                    self.assertEqual(srv.state["puts"], 1)
-                    # Exactly 4 GETs: remote-v2 pull + conflict-v3 + conflict-v3 re-check + GlobalSave.asd (0 on fast-path skip)
-                    self.assertEqual(srv.state["gets"], 4)
+                    self.assertIn("/dav/AliceHub/Saves/PickGameA/a.asd", srv.state["files"])
+                    self.assertNotIn("/dav/AliceHub/Saves/PickGameB/b.asd", srv.state["files"])
+                    # Exactly 3 non-seed PUTs: LocalSave1.asd + BackupFailGame/slot.asd + PickGameA/a.asd
+                    self.assertEqual(srv.state["puts"], 3)
+                    # Exactly 6 GETs: remote-v2 + conflict-v3 + conflict-v3 re-check + GlobalSave.asd + BackupFailGame remote-v2 + AliasGame/save.asd
+                    self.assertEqual(srv.state["gets"], 6)
         finally:
             srv.shutdown()
             srv.server_close()
