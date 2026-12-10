@@ -328,4 +328,22 @@ public class AiTranslateTest {
         assertEquals("https://api.openai.com/v1", loaded.getApiBaseUrl());
         assertEquals("gpt-4o-mini", loaded.getModel());
     }
+
+    @Test
+    public void proguardRulesKeepAiTranslateBridgeJniCallback() throws Exception {
+        java.io.File proguard = new java.io.File("proguard-rules.pro");
+        if (!proguard.isFile()) {
+            proguard = new java.io.File("app/proguard-rules.pro");
+        }
+        assertTrue("proguard-rules.pro must exist", proguard.isFile());
+        String rules = new String(java.nio.file.Files.readAllBytes(proguard.toPath()), StandardCharsets.UTF_8);
+        assertTrue(
+                "ProGuard rules must keep AiTranslateBridge",
+                rules.contains("io.github.kichikuou.xsystem4.AiTranslateBridge")
+        );
+        assertTrue(
+                "ProGuard rules must keep translateForInject(byte[], boolean) for JNI GetStaticMethodID",
+                rules.contains("translateForInject(byte[], boolean)")
+        );
+    }
 }

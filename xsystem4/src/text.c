@@ -120,6 +120,11 @@ static struct font *load_font(enum font_face type)
 #ifdef __ANDROID__
 		"/system/fonts/NotoSansCJK-Regular.ttc",
 		"/system/fonts/NotoSansSC-Regular.otf",
+		"/system/fonts/NotoSansSC-VF.ttf",
+		"/system/fonts/NotoSansHans-Regular.otf",
+		"/system/fonts/SourceHanSansCN-Regular.otf",
+		"/system/fonts/MiSans-Regular.ttf",
+		"/system/fonts/HarmonyOS_Sans_SC_Regular.ttf",
 		"/system/fonts/DroidSansFallback.ttf",
 #else
 		"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",

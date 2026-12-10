@@ -39,3 +39,8 @@
     public java.lang.String onEntry(byte[], long);
     public void onProgress(long);
 }
+
+# AiTranslateBridge JNI callback invoked from xsystem4, xsystem35, and system3 via GetStaticMethodID.
+-keep class io.github.kichikuou.xsystem4.AiTranslateBridge {
+    public static byte[] translateForInject(byte[], boolean);
+}
