@@ -1204,6 +1204,7 @@ static int text_inject_enabled = 0;
 static JavaVM *text_inject_jvm = NULL;
 static jclass text_inject_bridge_cls = NULL;
 static jmethodID text_inject_mid = NULL;
+static jmethodID text_inject_prefetch_mid = NULL;
 static pthread_mutex_t text_inject_jni_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t text_capture_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct text_capture_entry text_capture_ring[TEXT_CAPTURE_RING_CAP];
@@ -1295,6 +1296,95 @@ struct string *text_inject_translate_vm_string(const char *raw, size_t len)
 	return result;
 }
 
+void text_inject_prefetch_vm_strings(struct string **msgs, int start_idx, int nr_messages)
+{
+	if (!msgs || start_idx < 0 || start_idx >= nr_messages || !text_inject_is_enabled())
+		return;
+	if (input_get_touch_ctrl_skip() || msgskip_is_active())
+		return;
+
+	JavaVM *jvm = NULL;
+	jclass cls = NULL;
+	jmethodID mid = NULL;
+	pthread_mutex_lock(&text_inject_jni_lock);
+	jvm = text_inject_jvm;
+	cls = text_inject_bridge_cls;
+	mid = text_inject_prefetch_mid;
+	pthread_mutex_unlock(&text_inject_jni_lock);
+	if (!jvm || !cls || !mid)
+		return;
+
+	char *utfs[4] = { NULL, NULL, NULL, NULL };
+	size_t lens[4] = { 0, 0, 0, 0 };
+	int count = 0;
+	size_t total = 0;
+	for (int i = start_idx; i < nr_messages && i < start_idx + 8 && count < 4; i++) {
+		struct string *s = msgs[i];
+		if (!s || s->size <= 0)
+			continue;
+		char *u = mai_sjis2utf(s->text, (size_t)s->size);
+		if (!u)
+			continue;
+		size_t ulen = strlen(u);
+		if (ulen == 0 || ulen > 1500) {
+			free(u);
+			continue;
+		}
+		utfs[count] = u;
+		lens[count] = ulen;
+		total += ulen + (count > 0 ? 1 : 0);
+		count++;
+	}
+	if (count == 0 || total == 0) {
+		for (int i = 0; i < count; i++)
+			free(utfs[i]);
+		return;
+	}
+
+	char *payload = (char *)malloc(total);
+	if (!payload) {
+		for (int i = 0; i < count; i++)
+			free(utfs[i]);
+		return;
+	}
+	size_t off = 0;
+	for (int i = 0; i < count; i++) {
+		if (i > 0)
+			payload[off++] = (char)0x1e;
+		memcpy(payload + off, utfs[i], lens[i]);
+		off += lens[i];
+		free(utfs[i]);
+	}
+
+	JNIEnv *env = NULL;
+	bool attached = false;
+	jint env_rc = (*jvm)->GetEnv(jvm, (void **)&env, JNI_VERSION_1_6);
+	if (env_rc == JNI_EDETACHED) {
+		if ((*jvm)->AttachCurrentThread(jvm, &env, NULL) != JNI_OK || !env) {
+			free(payload);
+			return;
+		}
+		attached = true;
+	} else if (env_rc != JNI_OK || !env) {
+		free(payload);
+		return;
+	}
+
+	jbyteArray in_arr = (*env)->NewByteArray(env, (jsize)off);
+	if (in_arr) {
+		(*env)->SetByteArrayRegion(env, in_arr, 0, (jsize)off, (const jbyte *)payload);
+		(*env)->CallStaticVoidMethod(env, cls, mid, in_arr, JNI_FALSE);
+		if ((*env)->ExceptionCheck(env)) {
+			(*env)->ExceptionClear(env);
+		}
+		(*env)->DeleteLocalRef(env, in_arr);
+	}
+
+	if (attached)
+		(*jvm)->DetachCurrentThread(jvm);
+	free(payload);
+}
+
 static void text_capture_store_utf8(char kind, const char *utf, size_t utf_len)
 {
 	if (!utf || utf_len == 0)
@@ -1378,6 +1468,13 @@ Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetInjectEnabled(
 		if ((*env)->ExceptionCheck(env)) {
 			(*env)->ExceptionClear(env);
 			text_inject_mid = NULL;
+		}
+	}
+	if (!text_inject_prefetch_mid && text_inject_bridge_cls) {
+		text_inject_prefetch_mid = (*env)->GetStaticMethodID(env, text_inject_bridge_cls, "prefetchBatchForInject", "([BZ)V");
+		if ((*env)->ExceptionCheck(env)) {
+			(*env)->ExceptionClear(env);
+			text_inject_prefetch_mid = NULL;
 		}
 	}
 	pthread_mutex_unlock(&text_inject_jni_lock);

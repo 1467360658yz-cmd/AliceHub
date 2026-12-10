@@ -2366,6 +2366,8 @@ alicehub_patch_replace(patched_scenario_h
 	void skip_syseng_string(Encoding *enc, uint8_t terminator);
 	void get_syseng_string(char* buf, int size, Encoding *enc, uint8_t terminator);]=]
   [=[	bool eof() const { return !data_ || addr_ < 0 || static_cast<size_t>(addr_) >= data_size_; }
+	const uint8_t* raw_data() const { return data_; }
+	size_t raw_size() const { return data_size_; }
 	uint8_t getd() { return data_[addr_++]; }
 	uint8_t getd_checked();
 	uint16_t getw() {
@@ -2560,7 +2562,11 @@ file(READ "${_nact_h_src}" patched_nact_h)
 alicehub_patch_replace(patched_nact_h
   [=[	int get_scenario_page() const { return sco.page(); }]=]
   [=[	int get_scenario_page() const { return sco.page(); }
-	bool is_msgskip_active() const;]=]
+	bool is_msgskip_active() const;
+#ifdef __ANDROID__
+	void flush_inject_paragraph(bool next_is_a = false);
+	void prefetch_upcoming_paragraphs();
+#endif]=]
   "NACT::is_msgskip_active public declaration")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/nact.h" CONTENT "${patched_nact_h}" @ONLY)
 
@@ -3788,6 +3794,37 @@ alicehub_patch_replace(patched_ags_window_cpp
 		case GameId::GAKUEN_KING:
 			switch (i) {]=]
   "AGS::init_windows Nise Naguri window layout (upstream 4aec5db)")
+alicehub_patch_replace(patched_ags_window_cpp
+  [=[void AGS::clear_menu_window()
+{
+	SDL_Rect rect = {0, 0, 640, 480};
+	SDL_FillRect(hBmpScreen[2], &rect, menu.back_color);
+	menu.reset_pos(2, 2);
+}
+
+void AGS::open_menu_window(int index)
+{]=]
+  [=[#ifdef __ANDROID__
+void ags_android_clear_pending_menu_draws();
+void ags_android_flush_pending_menu_draws(AGS* ags);
+#endif
+
+void AGS::clear_menu_window()
+{
+#ifdef __ANDROID__
+	ags_android_clear_pending_menu_draws();
+#endif
+	SDL_Rect rect = {0, 0, 640, 480};
+	SDL_FillRect(hBmpScreen[2], &rect, menu.back_color);
+	menu.reset_pos(2, 2);
+}
+
+void AGS::open_menu_window(int index)
+{
+#ifdef __ANDROID__
+	ags_android_flush_pending_menu_draws(this);
+#endif]=]
+  "AGS menu batching hooks in clear_menu_window and open_menu_window")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ags_window.cpp" CONTENT "${patched_ags_window_cpp}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/ags_window.cpp")
 
@@ -4496,14 +4533,293 @@ bool NACT::save(int index, const char header[112])
 }]=]
   "NACT::load validate 9510-byte save and clear call_stack; NACT::save check write errors")
 alicehub_patch_replace(patched_nact_cpp
+  [=[#include "texthook.h"]=]
+  [=[#include "texthook.h"
+#ifdef __ANDROID__
+#include <algorithm>
+#include <cstdlib>
+extern "C" {
+bool alicehub_sys3_is_inject_enabled(void);
+char *alicehub_sys3_translate_for_inject(const char *utf8, bool cache_only);
+void alicehub_sys3_prefetch_batch(const char *payload_utf8, size_t len, bool blocking);
+}
+bool ags_android_decode_sys3_text(std::string_view raw, bool draw_hankaku, std::string& out_utf8);
+void ags_android_draw_prebuilt_utf8(AGS* ags, std::string_view utf8, bool text_wait);
+void ags_android_draw_raw_no_inject(AGS* ags, std::string_view raw, bool text_wait);
+void ags_android_clear_pending_menu_draws();
+
+namespace {
+struct Sys3InjectParaBuf {
+	std::vector<std::string> raw_lines;
+	bool trailing_newline = false;
+	bool text_wait_enb = false;
+	bool active = false;
+};
+Sys3InjectParaBuf g_sys3_para_buf;
+} // namespace
+#endif]=]
+  "nact.cpp Android inject declarations and paragraph buffer")
+alicehub_patch_replace(patched_nact_cpp
   [=[void NACT::text_wait()]=]
   [=[bool NACT::is_msgskip_active() const
 {
 	return msgskip && msgskip->is_activated();
 }
 
+#ifdef __ANDROID__
+void NACT::flush_inject_paragraph(bool next_is_a)
+{
+	if (!g_sys3_para_buf.active)
+		return;
+	Sys3InjectParaBuf para = std::move(g_sys3_para_buf);
+	g_sys3_para_buf = Sys3InjectParaBuf{};
+
+	std::string merged_utf;
+	bool any_translatable = false;
+	for (size_t i = 0; i < para.raw_lines.size(); ++i) {
+		std::string line_utf;
+		if (ags_android_decode_sys3_text(para.raw_lines[i], ags->draw_hankaku, line_utf))
+			any_translatable = true;
+		if (!line_utf.empty()) {
+			if (!merged_utf.empty())
+				merged_utf.push_back('\n');
+			merged_utf.append(line_utf);
+		}
+	}
+
+	bool drew_translated = false;
+	if (any_translatable && !merged_utf.empty() && alicehub_sys3_is_inject_enabled()) {
+		bool skipping = is_msgskip_active();
+		char *tr_utf = alicehub_sys3_translate_for_inject(merged_utf.c_str(), skipping);
+		if (tr_utf && tr_utf[0] != '\0') {
+			ags_android_draw_prebuilt_utf8(ags, tr_utf, para.text_wait_enb);
+			drew_translated = true;
+		}
+		std::free(tr_utf);
+	}
+	if (drew_translated) {
+		if (para.trailing_newline && !next_is_a) {
+			if (ags->return_text_line(text_window))
+				cmd_a();
+		}
+		return;
+	}
+
+	for (size_t i = 0; i < para.raw_lines.size(); ++i) {
+		ags_android_draw_raw_no_inject(ags, para.raw_lines[i], para.text_wait_enb);
+		bool emit_nl = (i + 1 < para.raw_lines.size()) || (para.trailing_newline && !next_is_a);
+		if (emit_nl) {
+			if (ags->return_text_line(text_window))
+				cmd_a();
+		}
+	}
+}
+
+void NACT::prefetch_upcoming_paragraphs()
+{
+	if (!alicehub_sys3_is_inject_enabled() || is_msgskip_active() || !encoding)
+		return;
+	const uint8_t* data = sco.raw_data();
+	const size_t size = sco.raw_size();
+	int cur = sco.current_addr();
+	if (!data || cur < 0 || static_cast<size_t>(cur) >= size)
+		return;
+
+	size_t pos = static_cast<size_t>(cur);
+	const size_t limit = std::min(size, pos + static_cast<size_t>(2048));
+	std::vector<std::string> upcoming;
+	upcoming.reserve(4);
+	std::string cur_para;
+	bool cur_translatable = false;
+
+	auto finish_para = [&]() {
+		if (cur_translatable && !cur_para.empty()) {
+			upcoming.push_back(std::move(cur_para));
+		}
+		cur_para.clear();
+		cur_translatable = false;
+	};
+
+	while (pos < limit && upcoming.size() < 4) {
+		uint8_t c = data[pos];
+		if (c == 'A') {
+			finish_para();
+			++pos;
+			continue;
+		}
+		if (c == 'R') {
+			++pos;
+			continue;
+		}
+		if (is_message(c)) {
+			size_t seg_start = pos;
+			while (pos < limit && is_message(data[pos])) {
+				int mbl = encoding->mblen(data[pos]);
+				if (mbl <= 0 || pos + static_cast<size_t>(mbl) > limit)
+					break;
+				pos += static_cast<size_t>(mbl);
+			}
+			if (pos > seg_start) {
+				std::string line_utf;
+				if (ags_android_decode_sys3_text(
+						std::string_view(reinterpret_cast<const char*>(data + seg_start), pos - seg_start),
+						ags->draw_hankaku, line_utf)) {
+					cur_translatable = true;
+				}
+				if (!line_utf.empty()) {
+					if (!cur_para.empty())
+						cur_para.push_back('\n');
+					cur_para.append(line_utf);
+				}
+			} else {
+				break;
+			}
+			continue;
+		}
+		break;
+	}
+	if (upcoming.size() < 4)
+		finish_para();
+	if (upcoming.empty())
+		return;
+
+	std::string payload;
+	for (size_t i = 0; i < upcoming.size(); ++i) {
+		if (i > 0)
+			payload.push_back(static_cast<char>(0x1e));
+		payload.append(upcoming[i]);
+	}
+	alicehub_sys3_prefetch_batch(payload.data(), payload.size(), false);
+}
+#endif
+
 void NACT::text_wait()]=]
-  "NACT::is_msgskip_active implementation")
+  "NACT::is_msgskip_active and Android inject coalescing/prefetch")
+alicehub_patch_replace(patched_nact_cpp
+  [=[	// １コマンド実行
+	uint8 cmd = sco.fetch_command();
+
+	if(verb_obj && cmd != '[' && cmd != ':') {
+		// 動詞-目的語メニューの表示
+		sco.ungetd();
+		cmd_open_verb();
+		return;
+	}]=]
+  [=[	// １コマンド実行
+	uint8 cmd = sco.fetch_command();
+
+#ifdef __ANDROID__
+	if (g_sys3_para_buf.active) {
+		bool is_text_or_nl = (cmd == 'R' || cmd == '\'' || cmd == '"' || is_message(cmd));
+		if ((verb_obj && cmd != '[' && cmd != ':') || !is_text_or_nl) {
+			flush_inject_paragraph(cmd == 'A');
+		}
+	}
+#endif
+
+	if(verb_obj && cmd != '[' && cmd != ':') {
+		// 動詞-目的語メニューの表示
+		sco.ungetd();
+		cmd_open_verb();
+		return;
+	}]=]
+  "NACT::execute flush coalesced Android inject paragraph before non-text command")
+alicehub_patch_replace(patched_nact_cpp
+  [=[	ags->draw_text(buf, text_wait_enb);]=]
+  [=[#ifdef __ANDROID__
+	if (!ags->draw_menu && alicehub_sys3_is_inject_enabled()) {
+		if (g_sys3_para_buf.active && !g_sys3_para_buf.trailing_newline && !g_sys3_para_buf.raw_lines.empty()) {
+			g_sys3_para_buf.raw_lines.back().append(buf);
+		} else {
+			if (!g_sys3_para_buf.active) {
+				g_sys3_para_buf.raw_lines.clear();
+				g_sys3_para_buf.active = true;
+			}
+			g_sys3_para_buf.raw_lines.push_back(buf);
+			g_sys3_para_buf.trailing_newline = false;
+		}
+		g_sys3_para_buf.text_wait_enb = text_wait_enb;
+	} else
+#endif
+	ags->draw_text(buf, text_wait_enb);]=]
+  "NACT::message coalesce consecutive dialogue lines for Android inject")
+alicehub_patch_replace(patched_nact_cpp
+  [=[void NACT::cmd_r()
+{
+	texthook_newline();
+
+	TRACE("R");
+
+	// ウィンドウの表示範囲外の場合は改ページ
+	if(ags->return_text_line(text_window)) {
+		cmd_a();
+	}
+}]=]
+  [=[void NACT::cmd_r()
+{
+	texthook_newline();
+
+	TRACE("R");
+
+#ifdef __ANDROID__
+	if (g_sys3_para_buf.active) {
+		if (!g_sys3_para_buf.trailing_newline) {
+			g_sys3_para_buf.trailing_newline = true;
+			return;
+		}
+		flush_inject_paragraph(false);
+	}
+#endif
+
+	// ウィンドウの表示範囲外の場合は改ページ
+	if(ags->return_text_line(text_window)) {
+		cmd_a();
+	}
+}]=]
+  "NACT::cmd_r coalesce paragraph newlines for Android inject")
+alicehub_patch_replace(patched_nact_cpp
+  [=[void NACT::cmd_a()
+{
+	texthook_nextpage();
+
+	TRACE("A");]=]
+  [=[void NACT::cmd_a()
+{
+#ifdef __ANDROID__
+	if (g_sys3_para_buf.active)
+		flush_inject_paragraph(true);
+	prefetch_upcoming_paragraphs();
+#endif
+	texthook_nextpage();
+
+	TRACE("A");]=]
+  "NACT::cmd_a flush paragraph and trigger non-blocking lookahead prefetch")
+alicehub_patch_replace(patched_nact_cpp
+  [=[	sco.page_jump(next_page, next_addr);
+
+	mako->play_music(next_music);
+	return true;]=]
+  [=[#ifdef __ANDROID__
+	g_sys3_para_buf = Sys3InjectParaBuf{};
+	ags_android_clear_pending_menu_draws();
+#endif
+	sco.page_jump(next_page, next_addr);
+
+	mako->play_music(next_music);
+	return true;]=]
+  "NACT::load clear buffered Android inject state")
+alicehub_patch_replace(patched_nact_cpp
+  [=[	delete ags;
+	delete mako;
+	delete msgskip;]=]
+  [=[#ifdef __ANDROID__
+	g_sys3_para_buf = Sys3InjectParaBuf{};
+	ags_android_clear_pending_menu_draws();
+#endif
+	delete ags;
+	delete mako;
+	delete msgskip;]=]
+  "NACT::~NACT clear buffered Android inject state")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/nact.cpp" CONTENT "${patched_nact_cpp}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact.cpp")
 
@@ -5061,7 +5377,9 @@ namespace {]=]
 extern "C" {
 bool alicehub_sys3_is_inject_enabled(void);
 char *alicehub_sys3_translate_for_inject(const char *utf8, bool cache_only);
+void alicehub_sys3_prefetch_batch(const char *payload_utf8, size_t len, bool blocking);
 }
+bool ags_android_decode_sys3_text(std::string_view raw, bool hankaku, std::string& out_utf8);
 #endif
 
 namespace {
@@ -5079,6 +5397,19 @@ constexpr size_t MAX_TTF_GLYPH_CACHE_ENTRIES = 4096;
 std::unordered_map<uint64_t, CachedTtfGlyph> g_ttf_glyph_cache;
 #ifdef __ANDROID__
 std::unordered_map<int, TTF_Font*> g_android_cjk_fallback_fonts;
+struct PendingMenuDraw {
+	int pos_x = 0;
+	int pos_y = 0;
+	int font_size = 16;
+	uint8 font_color = 0;
+	bool draw_hankaku = false;
+	std::string raw_string;
+	std::string decoded_utf8;
+};
+std::vector<PendingMenuDraw> g_pending_menu_draws;
+thread_local bool g_prebuilt_utf8_mode = false;
+thread_local bool g_bypass_inject_mode = false;
+thread_local bool g_replay_menu_cache_only = false;
 
 TTF_Font* get_android_cjk_fallback_font(int font_size)
 {
@@ -5457,36 +5788,32 @@ alicehub_patch_replace(patched_ags_text
   [=[#ifdef __ANDROID__
 	std::string injected_utf8_storage;
 	bool draw_utf8 = false;
-	if (alicehub_sys3_is_inject_enabled() && g_nact && g_nact->encoding) {
-		std::vector<uint32_t> cps;
-		cps.reserve(string.size());
-		std::string_view sv = string;
-		while (!sv.empty()) {
-			int mbl = g_nact->encoding->mblen(static_cast<unsigned char>(sv[0]));
-			if (mbl <= 0 || static_cast<size_t>(mbl) > sv.size()) {
-				sv.remove_prefix(1);
-				continue;
-			}
-			int cp = g_nact->encoding->next_codepoint(sv);
-			if (cp <= 0 || (GAIJI_FIRST <= cp && cp <= GAIJI_LAST))
-				continue;
-			cp = draw_hankaku ? convert_to_hankaku(cp) : convert_to_zenkaku(cp);
-			if (!cps.empty()) {
-				uint32_t combined = combine_voiced_kana(cps.back(), static_cast<uint32_t>(cp));
-				if (combined != 0) {
-					cps.back() = combined;
-					continue;
+	if (g_prebuilt_utf8_mode) {
+		draw_utf8 = true;
+	} else if (!g_bypass_inject_mode && alicehub_sys3_is_inject_enabled() && g_nact && g_nact->encoding) {
+		std::string src_utf;
+		bool translatable = ags_android_decode_sys3_text(string, draw_hankaku, src_utf);
+		if (draw_menu && !g_replay_menu_cache_only) {
+			if (translatable && !src_utf.empty()) {
+				if (!g_pending_menu_draws.empty() && g_pending_menu_draws.back().pos_y == menu.pos.y) {
+					g_pending_menu_draws.back().raw_string.append(string.data(), string.size());
+					g_pending_menu_draws.back().decoded_utf8.append(src_utf);
+				} else {
+					PendingMenuDraw item;
+					item.pos_x = menu.pos.x;
+					item.pos_y = menu.pos.y;
+					item.font_size = menu.font_size;
+					item.font_color = menu.font_color;
+					item.draw_hankaku = draw_hankaku;
+					item.raw_string.assign(string.data(), string.size());
+					item.decoded_utf8 = std::move(src_utf);
+					g_pending_menu_draws.push_back(std::move(item));
 				}
+				return;
 			}
-			cps.push_back(static_cast<uint32_t>(cp));
-		}
-		if (has_translatable_cp(cps)) {
-			std::string src_utf;
-			src_utf.reserve(cps.size() * 3);
-			for (uint32_t cp : cps)
-				append_utf8_cp(src_utf, cp);
-			bool skipping = (!draw_menu && g_nact->is_msgskip_active());
-			char *tr_utf = alicehub_sys3_translate_for_inject(src_utf.c_str(), skipping);
+		} else if (translatable && !src_utf.empty()) {
+			bool cache_only = g_replay_menu_cache_only || (!draw_menu && g_nact->is_msgskip_active());
+			char *tr_utf = alicehub_sys3_translate_for_inject(src_utf.c_str(), cache_only);
 			if (tr_utf && tr_utf[0] != '\0') {
 				injected_utf8_storage.assign(tr_utf);
 				string = injected_utf8_storage;
@@ -5759,6 +6086,7 @@ void EMSCRIPTEN_KEEPALIVE ags_setAntialiasedStringMode(int on) {
 {
 	g_ttf_glyph_cache.clear();
 #ifdef __ANDROID__
+	g_pending_menu_draws.clear();
 	for (auto& kv : g_android_cjk_fallback_fonts) {
 		if (kv.second)
 			TTF_CloseFont(kv.second);
@@ -5766,6 +6094,113 @@ void EMSCRIPTEN_KEEPALIVE ags_setAntialiasedStringMode(int on) {
 	g_android_cjk_fallback_fonts.clear();
 #endif
 }
+
+#ifdef __ANDROID__
+bool ags_android_decode_sys3_text(std::string_view raw, bool hankaku, std::string& out_utf8)
+{
+	out_utf8.clear();
+	if (!g_nact || !g_nact->encoding || raw.empty())
+		return false;
+	std::vector<uint32_t> cps;
+	cps.reserve(raw.size());
+	std::string_view sv = raw;
+	while (!sv.empty()) {
+		int mbl = g_nact->encoding->mblen(static_cast<unsigned char>(sv[0]));
+		if (mbl <= 0 || static_cast<size_t>(mbl) > sv.size()) {
+			sv.remove_prefix(1);
+			continue;
+		}
+		int cp = g_nact->encoding->next_codepoint(sv);
+		if (cp <= 0 || (GAIJI_FIRST <= cp && cp <= GAIJI_LAST))
+			continue;
+		cp = hankaku ? convert_to_hankaku(cp) : convert_to_zenkaku(cp);
+		if (!cps.empty()) {
+			uint32_t combined = combine_voiced_kana(cps.back(), static_cast<uint32_t>(cp));
+			if (combined != 0) {
+				cps.back() = combined;
+				continue;
+			}
+		}
+		cps.push_back(static_cast<uint32_t>(cp));
+	}
+	bool translatable = has_translatable_cp(cps);
+	out_utf8.reserve(cps.size() * 3);
+	for (uint32_t cp : cps)
+		append_utf8_cp(out_utf8, cp);
+	return translatable;
+}
+
+void ags_android_draw_prebuilt_utf8(AGS* ags, std::string_view utf8, bool text_wait)
+{
+	if (!ags || utf8.empty())
+		return;
+	g_prebuilt_utf8_mode = true;
+	ags->draw_text(utf8, text_wait);
+	g_prebuilt_utf8_mode = false;
+}
+
+void ags_android_draw_raw_no_inject(AGS* ags, std::string_view raw, bool text_wait)
+{
+	if (!ags || raw.empty())
+		return;
+	g_bypass_inject_mode = true;
+	ags->draw_text(raw, text_wait);
+	g_bypass_inject_mode = false;
+}
+
+void ags_android_clear_pending_menu_draws()
+{
+	g_pending_menu_draws.clear();
+}
+
+void ags_android_flush_pending_menu_draws(AGS* ags)
+{
+	if (!ags || g_pending_menu_draws.empty())
+		return;
+	std::vector<PendingMenuDraw> items = std::move(g_pending_menu_draws);
+	g_pending_menu_draws.clear();
+
+	if (alicehub_sys3_is_inject_enabled()) {
+		std::string payload;
+		for (const auto& item : items) {
+			if (item.decoded_utf8.empty())
+				continue;
+			if (!payload.empty())
+				payload.push_back(static_cast<char>(0x1e));
+			payload.append(item.decoded_utf8);
+		}
+		if (!payload.empty()) {
+			alicehub_sys3_prefetch_batch(payload.data(), payload.size(), true);
+		}
+	}
+
+	const SDL_Point saved_pos = ags->menu.pos;
+	const int saved_font_size = ags->menu.font_size;
+	const uint8 saved_font_color = ags->menu.font_color;
+	const int saved_line_h = ags->menu.current_line_height;
+	const bool saved_draw_menu = ags->draw_menu;
+	const bool saved_hankaku = ags->draw_hankaku;
+
+	ags->draw_menu = true;
+	g_replay_menu_cache_only = true;
+	for (const auto& item : items) {
+		ags->menu.pos.x = item.pos_x;
+		ags->menu.pos.y = item.pos_y;
+		ags->menu.font_size = item.font_size;
+		ags->menu.font_color = item.font_color;
+		ags->draw_hankaku = item.draw_hankaku;
+		ags->draw_text(item.raw_string, false);
+	}
+	g_replay_menu_cache_only = false;
+
+	ags->menu.pos = saved_pos;
+	ags->menu.font_size = saved_font_size;
+	ags->menu.font_color = saved_font_color;
+	ags->menu.current_line_height = saved_line_h;
+	ags->draw_menu = saved_draw_menu;
+	ags->draw_hankaku = saved_hankaku;
+}
+#endif
 
 void ags_pc98_font_unload()
 {

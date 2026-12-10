@@ -2108,9 +2108,12 @@ static enum opcode execute_instruction(enum opcode opcode)
 #ifdef __ANDROID__
 		struct string *injected_msg = NULL;
 		if (unlikely(text_inject_is_enabled())) {
-			struct string *msg_str = ain->messages[get_argument(0)];
-			if (msg_str && msg_str->size > 0)
+			int msg_idx = get_argument(0);
+			struct string *msg_str = ain->messages[msg_idx];
+			if (msg_str && msg_str->size > 0) {
 				injected_msg = text_inject_translate_vm_string(msg_str->text, (size_t)msg_str->size);
+				text_inject_prefetch_vm_strings(ain->messages, msg_idx + 1, ain->nr_messages);
+			}
 		} else if (unlikely(text_capture_is_enabled())) {
 			struct string *msg_str = ain->messages[get_argument(0)];
 			if (msg_str && msg_str->size > 0)

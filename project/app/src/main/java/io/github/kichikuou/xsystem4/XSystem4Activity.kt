@@ -511,6 +511,9 @@ class XSystem4Activity : SDLActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (isLegacySystem3Game) {
             ensureAiTranslatorAttached()
+            if (modifierOverlay == null) {
+                modifierOverlay = FloatingModifierOverlay(this).also { it.attach() }
+            }
             registerModernBackCallback()
             return
         }
@@ -568,6 +571,18 @@ class XSystem4Activity : SDLActivity() {
         AiTranslateConfig.normalizeGameKey(
             launchedInstanceKey ?: effectiveGameRootFile()?.name ?: effectiveSaveDirFile()?.name
         )
+
+    fun currentAiTranslateEffectiveConfig(): AiTranslateConfig.EffectiveConfig =
+        AiTranslateConfig.load(this).effectiveForGame(currentAiTranslateGameKey())
+
+    fun toggleAiTranslateEnabled(): AiTranslateConfig.EffectiveConfig {
+        val key = currentAiTranslateGameKey()
+        val cur = AiTranslateConfig.load(this).effectiveForGame(key)
+        val updated = AiTranslateConfig.updateEnabledForGame(this, key, !cur.enabled)
+        ensureAiTranslatorAttached()
+        aiTranslatorOverlay?.reloadConfigAndSync()
+        return updated.effectiveForGame(key)
+    }
 
     fun currentGameAccentColor(): Int {
         val gameDir = effectiveGameRootFile()
@@ -1744,7 +1759,7 @@ class XSystem4Activity : SDLActivity() {
         val crashLogPath = java.io.File(getExternalFilesDir(null) ?: filesDir, "crash.log").absolutePath
         SDLActivity.nativeSetenv("XSYSTEM4_CRASH_LOG_PATH", crashLogPath)
         val aiLaunchCfg = AiTranslateConfig.load(this).effectiveForGame(currentAiTranslateGameKey())
-        if (aiLaunchCfg.enabled && aiLaunchCfg.isInjectMode) {
+        if (aiLaunchCfg.isInjectMode && (aiLaunchCfg.enabled || aiLaunchCfg.isReadyToTranslate())) {
             SDLActivity.nativeSetenv("XSYSTEM4_AI_INJECT_FONTS", "1")
         }
         if (Build.SUPPORTED_ABIS.any { it == "x86_64" || it == "x86" }) {

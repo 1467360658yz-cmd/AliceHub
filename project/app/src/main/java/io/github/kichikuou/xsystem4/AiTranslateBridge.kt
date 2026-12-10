@@ -31,6 +31,13 @@ internal object AiTranslateBridge {
          * the engine's original text.
          */
         fun translateForInject(sourceUtf8: String, cacheOnly: Boolean): String?
+
+        /**
+         * Prefetches or batch-translates a list of upcoming/menu UTF-8 strings into the
+         * shared translation cache in a single API call. When [blocking] is false, work
+         * runs asynchronously in the background and returns immediately.
+         */
+        fun prefetchBatchForInject(sourcesUtf8: List<String>, blocking: Boolean) {}
     }
 
     @Volatile
@@ -82,6 +89,30 @@ internal object AiTranslateBridge {
         } ?: return null
         if (translated.isBlank()) return null
         return translated.toByteArray(Charsets.UTF_8)
+    }
+
+    /**
+     * Invoked from native C/C++ via JNI to batch-translate menu entries (blocking=true)
+     * or asynchronously prefetch upcoming dialogue lines (blocking=false).
+     * Items in [payloadUtf8] are separated by ASCII Record Separator (0x1E).
+     */
+    @JvmStatic
+    fun prefetchBatchForInject(payloadUtf8: ByteArray?, blocking: Boolean) {
+        if (payloadUtf8 == null || payloadUtf8.isEmpty()) return
+        val handler = injectTranslator ?: return
+        val items = try {
+            payloadUtf8.toString(Charsets.UTF_8)
+                .split('\u001E')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+        } catch (_: Throwable) {
+            return
+        }
+        if (items.isEmpty()) return
+        try {
+            handler.prefetchBatchForInject(items, blocking)
+        } catch (_: Throwable) {
+        }
     }
 
     fun pollCapturedText(afterSeq: Long): CapturedBatch? {

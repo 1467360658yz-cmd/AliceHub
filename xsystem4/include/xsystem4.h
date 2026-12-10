@@ -189,6 +189,7 @@ void text_capture_push_vm_string(const char *raw, size_t len);
 bool text_inject_is_enabled(void);
 struct string;
 struct string *text_inject_translate_vm_string(const char *raw, size_t len);
+void text_inject_prefetch_vm_strings(struct string **msgs, int start_idx, int nr_messages);
 #endif
 
 #endif /* XSYSTEM4_H */

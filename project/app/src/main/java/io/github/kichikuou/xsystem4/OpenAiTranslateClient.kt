@@ -95,43 +95,57 @@ object OpenAiTranslateClient {
         return "$trimmed/chat/completions"
     }
 
+    @JvmOverloads
     fun buildSystemPrompt(
         targetLanguage: String,
         sourceLanguage: String,
         glossary: String,
-        customPrompt: String
+        customPrompt: String,
+        compact: Boolean = false
     ): String {
         val sb = StringBuilder()
-        sb.append("You are an accurate, natural visual novel and RPG dialogue translator.\n")
-        if (sourceLanguage.isNotBlank() && sourceLanguage != AiTranslateConfig.SOURCE_AUTO) {
-            sb.append("Translate the user's game dialogue from ").append(sourceLanguage)
-                .append(" into ").append(targetLanguage).append(".\n")
+        if (compact) {
+            if (sourceLanguage.isNotBlank() && sourceLanguage != AiTranslateConfig.SOURCE_AUTO) {
+                sb.append("Translate game text from ").append(sourceLanguage)
+                    .append(" to ").append(targetLanguage).append(". ")
+            } else {
+                sb.append("Translate game text to ").append(targetLanguage).append(". ")
+            }
+            sb.append("Output ONLY natural translated text without notes, quotes, or markdown. Merge mid-sentence line breaks naturally.")
         } else {
-            sb.append("Translate the user's game dialogue into ").append(targetLanguage).append(".\n")
+            sb.append("You are an accurate, natural visual novel and RPG dialogue translator.\n")
+            if (sourceLanguage.isNotBlank() && sourceLanguage != AiTranslateConfig.SOURCE_AUTO) {
+                sb.append("Translate the user's game dialogue from ").append(sourceLanguage)
+                    .append(" into ").append(targetLanguage).append(".\n")
+            } else {
+                sb.append("Translate the user's game dialogue into ").append(targetLanguage).append(".\n")
+            }
+            sb.append("Rules:\n")
+            sb.append("- Output ONLY the translated text. Never add notes, explanations, quotes, or markdown.\n")
+            sb.append("- Keep speaker names, dialogue brackets, tone, line breaks, and numeric/symbol tokens faithful.\n")
+            sb.append("- If the input is already in ").append(targetLanguage)
+                .append(", return it unchanged.\n")
         }
-        sb.append("Rules:\n")
-        sb.append("- Output ONLY the translated text. Never add notes, explanations, quotes, or markdown.\n")
-        sb.append("- Keep speaker names, dialogue brackets, tone, line breaks, and numeric/symbol tokens faithful.\n")
-        sb.append("- If the input is already in ").append(targetLanguage)
-            .append(", return it unchanged.\n")
 
         val glossaryEntries = AiTranslateConfig.parseGlossaryEntries(glossary)
         if (glossaryEntries.isNotEmpty()) {
-            sb.append("\nTerminology / Name Glossary (always follow strictly):\n")
+            sb.append("\nGlossary:\n")
             for ((src, dst) in glossaryEntries) {
                 sb.append("- ").append(src).append(" => ").append(dst).append('\n')
             }
         }
         if (customPrompt.isNotBlank()) {
-            sb.append("\nAdditional instructions:\n").append(customPrompt.trim()).append('\n')
+            sb.append("\nExtra:\n").append(customPrompt.trim()).append('\n')
         }
         return sb.toString().trim()
     }
 
+    @JvmOverloads
     fun buildRequestBody(
         config: AiTranslateConfig.EffectiveConfig,
         sourceText: String,
-        recentHistory: List<Pair<String, String>>
+        recentHistory: List<Pair<String, String>>,
+        compact: Boolean = false
     ): JSONObject {
         val messages = JSONArray()
         messages.put(
@@ -143,12 +157,14 @@ object OpenAiTranslateClient {
                         targetLanguage = config.targetLanguage,
                         sourceLanguage = config.sourceLanguage,
                         glossary = config.glossary,
-                        customPrompt = config.customPrompt
+                        customPrompt = config.customPrompt,
+                        compact = compact
                     )
                 )
         )
-        val historySlice = if (config.contextTurns > 0) {
-            recentHistory.takeLast(config.contextTurns)
+        val maxTurns = if (compact) minOf(config.contextTurns, 2) else config.contextTurns
+        val historySlice = if (maxTurns > 0) {
+            recentHistory.takeLast(maxTurns)
         } else {
             emptyList()
         }
@@ -165,6 +181,70 @@ object OpenAiTranslateClient {
             .put("temperature", config.temperature)
             .put("stream", false)
             .put("messages", messages)
+    }
+
+    fun buildBatchRequestBody(
+        config: AiTranslateConfig.EffectiveConfig,
+        items: List<String>
+    ): JSONObject {
+        val sb = StringBuilder()
+        if (config.sourceLanguage.isNotBlank() && config.sourceLanguage != AiTranslateConfig.SOURCE_AUTO) {
+            sb.append("Translate each numbered game text item from ").append(config.sourceLanguage)
+                .append(" into ").append(config.targetLanguage).append(".\n")
+        } else {
+            sb.append("Translate each numbered game text item into ").append(config.targetLanguage).append(".\n")
+        }
+        sb.append("Keep the exact tags [1], [2], ... in order. Output ONLY the tagged translations without notes or markdown.")
+        val glossaryEntries = AiTranslateConfig.parseGlossaryEntries(config.glossary)
+        if (glossaryEntries.isNotEmpty()) {
+            sb.append("\nGlossary:\n")
+            for ((src, dst) in glossaryEntries) {
+                sb.append(src).append('=').append(dst).append('\n')
+            }
+        }
+        if (config.customPrompt.isNotBlank()) {
+            sb.append("\nExtra:\n").append(config.customPrompt.trim())
+        }
+        val userPayload = buildString {
+            items.forEachIndexed { idx, text ->
+                if (idx > 0) append('\n')
+                append('[').append(idx + 1).append("] ").append(text.trim())
+            }
+        }
+        val messages = JSONArray()
+        messages.put(JSONObject().put("role", "system").put("content", sb.toString().trim()))
+        messages.put(JSONObject().put("role", "user").put("content", userPayload))
+        return JSONObject()
+            .put("model", config.model)
+            .put("temperature", config.temperature)
+            .put("stream", false)
+            .put("messages", messages)
+    }
+
+    fun parseBatchTranslatedText(rawText: String, expectedCount: Int): Map<Int, String> {
+        if (expectedCount <= 0) return emptyMap()
+        val cleaned = cleanModelOutput(rawText)
+        if (cleaned.isEmpty()) return emptyMap()
+        val tagRegex = Regex("(?m)^\\s*\\[(\\d+)]\\s*")
+        val matches = tagRegex.findAll(cleaned).toList()
+        if (matches.isEmpty()) {
+            return if (expectedCount == 1) mapOf(0 to cleaned) else emptyMap()
+        }
+        val out = LinkedHashMap<Int, String>()
+        for (i in matches.indices) {
+            val idx1 = matches[i].groupValues[1].toIntOrNull() ?: continue
+            val zeroIdx = idx1 - 1
+            if (zeroIdx !in 0 until expectedCount) continue
+            val contentStart = matches[i].range.last + 1
+            val contentEnd = if (i + 1 < matches.size) matches[i + 1].range.first else cleaned.length
+            if (contentStart <= contentEnd) {
+                val value = cleaned.substring(contentStart, contentEnd).trim()
+                if (value.isNotEmpty()) {
+                    out[zeroIdx] = value
+                }
+            }
+        }
+        return out
     }
 
     fun extractTranslatedText(responseJson: String): String {
@@ -231,12 +311,45 @@ object OpenAiTranslateClient {
         return msg.ifEmpty { null }
     }
 
+    @JvmOverloads
     fun translate(
         config: AiTranslateConfig.EffectiveConfig,
         sourceText: String,
         recentHistory: List<Pair<String, String>> = emptyList(),
-        cancelHandle: CancelHandle? = null
+        cancelHandle: CancelHandle? = null,
+        compact: Boolean = false
     ): TranslateResult {
+        val payloadBytes = buildRequestBody(config, sourceText, recentHistory, compact = compact)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        val (body, elapsed) = executeChatRequest(config, payloadBytes, cancelHandle)
+        val translated = extractTranslatedText(body)
+        return TranslateResult(translated, elapsed)
+    }
+
+    fun translateBatch(
+        config: AiTranslateConfig.EffectiveConfig,
+        items: List<String>,
+        cancelHandle: CancelHandle? = null
+    ): Map<Int, String> {
+        if (items.isEmpty()) return emptyMap()
+        if (items.size == 1) {
+            val res = translate(config, items[0], emptyList(), cancelHandle, compact = true)
+            return mapOf(0 to res.translatedText)
+        }
+        val payloadBytes = buildBatchRequestBody(config, items)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        val (body, _) = executeChatRequest(config, payloadBytes, cancelHandle)
+        val raw = extractTranslatedText(body)
+        return parseBatchTranslatedText(raw, items.size)
+    }
+
+    private fun executeChatRequest(
+        config: AiTranslateConfig.EffectiveConfig,
+        payloadBytes: ByteArray,
+        cancelHandle: CancelHandle?
+    ): Pair<String, Long> {
         if (!config.isEndpointConfigured()) {
             throw TranslateException(0, "请先填写 API 地址与模型名称")
         }
@@ -244,26 +357,26 @@ object OpenAiTranslateClient {
             throw TranslateException(0, "请先填写 API Key")
         }
         val endpoint = resolveCompletionsEndpoint(config.apiBaseUrl)
-        val payloadBytes = buildRequestBody(config, sourceText, recentHistory)
-            .toString()
-            .toByteArray(Charsets.UTF_8)
 
         val startMs = System.nanoTime() / 1_000_000L
         val timeoutMs = config.timeoutSeconds * 1000
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = minOf(timeoutMs, 15_000)
+            connectTimeout = minOf(timeoutMs, 8_000)
             readTimeout = timeoutMs
             doInput = true
             doOutput = true
             useCaches = false
+            setFixedLengthStreamingMode(payloadBytes.size)
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("Accept", "application/json")
+            setRequestProperty("Connection", "keep-alive")
             if (config.apiKey.isNotBlank()) {
                 setRequestProperty("Authorization", "Bearer ${config.apiKey}")
             }
         }
         cancelHandle?.attach(conn)
+        var keepAliveReusable = false
         try {
             if (cancelHandle?.cancelled == true) {
                 throw TranslateException(0, "已取消")
@@ -275,6 +388,8 @@ object OpenAiTranslateClient {
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.use { readBoundedUtf8(it) }.orEmpty()
+            // Draining and closing the response stream returns the socket to HTTP keep-alive pool.
+            keepAliveReusable = (code in 200..299 && body.length < MAX_RESPONSE_BYTES)
             if (code !in 200..299) {
                 val detail = try {
                     extractApiErrorMessage(JSONObject(body))
@@ -283,9 +398,8 @@ object OpenAiTranslateClient {
                 }
                 throw TranslateException(code, formatHttpError(code, detail))
             }
-            val translated = extractTranslatedText(body)
             val elapsed = maxOf(1L, (System.nanoTime() / 1_000_000L) - startMs)
-            return TranslateResult(translated, elapsed)
+            return body to elapsed
         } catch (e: TranslateException) {
             throw e
         } catch (e: SocketTimeoutException) {
@@ -297,9 +411,11 @@ object OpenAiTranslateClient {
             throw TranslateException(0, "网络请求失败：${e.message ?: e.javaClass.simpleName}", e)
         } finally {
             cancelHandle?.detach(conn)
-            try {
-                conn.disconnect()
-            } catch (_: Throwable) {
+            if (!keepAliveReusable) {
+                try {
+                    conn.disconnect()
+                } catch (_: Throwable) {
+                }
             }
         }
     }

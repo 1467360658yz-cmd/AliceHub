@@ -51,13 +51,33 @@ public class AiTranslateTest {
         assertFalse(AiTranslateBridge.INSTANCE.setInjectEnabled(true));
         assertNull(AiTranslateBridge.INSTANCE.pollCapturedText(0L));
 
-        AiTranslateBridge.INSTANCE.setInjectTranslator((src, cacheOnly) ->
-                cacheOnly ? null : ("译:" + src));
+        final java.util.List<String> prefetched = new java.util.ArrayList<>();
+        final boolean[] lastBlocking = { false };
+        AiTranslateBridge.INSTANCE.setInjectTranslator(new AiTranslateBridge.InjectTranslator() {
+            @Override
+            public String translateForInject(String sourceUtf8, boolean cacheOnly) {
+                return cacheOnly ? null : ("译:" + sourceUtf8);
+            }
+
+            @Override
+            public void prefetchBatchForInject(List<String> sourcesUtf8, boolean blocking) {
+                prefetched.clear();
+                prefetched.addAll(sourcesUtf8);
+                lastBlocking[0] = blocking;
+            }
+        });
         try {
             byte[] out = AiTranslateBridge.translateForInject("ランス「行くぞ！」".getBytes(StandardCharsets.UTF_8), false);
             assertNotNull(out);
             assertEquals("译:ランス「行くぞ！」", new String(out, StandardCharsets.UTF_8));
             assertNull(AiTranslateBridge.translateForInject("ランス「行くぞ！」".getBytes(StandardCharsets.UTF_8), true));
+
+            AiTranslateBridge.prefetchBatchForInject("第一句\u001E第二句\u001E\u001E第三句".getBytes(StandardCharsets.UTF_8), true);
+            assertEquals(3, prefetched.size());
+            assertEquals("第一句", prefetched.get(0));
+            assertEquals("第二句", prefetched.get(1));
+            assertEquals("第三句", prefetched.get(2));
+            assertTrue(lastBlocking[0]);
         } finally {
             AiTranslateBridge.INSTANCE.setInjectTranslator(null);
         }
@@ -93,6 +113,7 @@ public class AiTranslateTest {
                 25,
                 0.2,
                 true,
+                false,
                 16,
                 82,
                 0.25f,
@@ -243,6 +264,7 @@ public class AiTranslateTest {
                     10,
                     0.2,
                     true,
+                    false,
                     15,
                     78,
                     -1f,
@@ -345,5 +367,57 @@ public class AiTranslateTest {
                 "ProGuard rules must keep translateForInject(byte[], boolean) for JNI GetStaticMethodID",
                 rules.contains("translateForInject(byte[], boolean)")
         );
+        assertTrue(
+                "ProGuard rules must keep prefetchBatchForInject(byte[], boolean) for JNI GetStaticMethodID",
+                rules.contains("prefetchBatchForInject(byte[], boolean)")
+        );
+    }
+
+    @Test
+    public void parseBatchTranslatedTextParsesNumberedItemsAndStripsThink() {
+        String raw = "<think>reasoning</think>\n[1] 开始游戏\n[2] 读取存档\n[3] 设定选项\n第二行说明";
+        java.util.Map<Integer, String> parsed =
+                OpenAiTranslateClient.INSTANCE.parseBatchTranslatedText(raw, 3);
+        assertEquals(3, parsed.size());
+        assertEquals("开始游戏", parsed.get(0));
+        assertEquals("读取存档", parsed.get(1));
+        assertEquals("设定选项\n第二行说明", parsed.get(2));
+    }
+
+    @Test
+    public void configPersistsOverlayTransparentAndPerGameEnabledToggle() {
+        AiTranslateConfig.GlobalConfig orig = new AiTranslateConfig.GlobalConfig(
+                1L,
+                "https://api.openai.com/v1",
+                "sk-test",
+                "gpt-4o-mini",
+                "简体中文",
+                2,
+                15,
+                0.2,
+                true,
+                true,
+                16,
+                80,
+                0.25f,
+                0.15f,
+                java.util.Collections.singletonMap(
+                        "Ayumi",
+                        new AiTranslateConfig.GameSettings(
+                                true,
+                                AiTranslateConfig.MODE_INJECT,
+                                AiTranslateConfig.SOURCE_AUTO,
+                                "",
+                                "",
+                                ""
+                        )
+                )
+        );
+        AiTranslateConfig.GlobalConfig loaded =
+                AiTranslateConfig.INSTANCE.fromJson(AiTranslateConfig.INSTANCE.toJson(orig));
+        assertTrue(loaded.getOverlayTransparent());
+        assertTrue(loaded.effectiveForGame("Ayumi").getOverlayTransparent());
+        assertTrue(loaded.effectiveForGame("Ayumi").getEnabled());
+        assertTrue(loaded.effectiveForGame("Ayumi").isInjectMode());
     }
 }

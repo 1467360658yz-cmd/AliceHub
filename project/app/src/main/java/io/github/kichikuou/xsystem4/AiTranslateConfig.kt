@@ -112,6 +112,7 @@ object AiTranslateConfig {
         val timeoutSeconds: Int = DEFAULT_TIMEOUT_SECONDS,
         val temperature: Double = DEFAULT_TEMPERATURE,
         val showOriginalText: Boolean = true,
+        val overlayTransparent: Boolean = false,
         val overlayFontSizeSp: Int = DEFAULT_FONT_SIZE_SP,
         val overlayAlphaPercent: Int = DEFAULT_ALPHA_PERCENT,
         val overlayPosXFraction: Float = -1f,
@@ -142,6 +143,7 @@ object AiTranslateConfig {
                 timeoutSeconds = timeoutSeconds.coerceIn(MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS),
                 temperature = temperature.coerceIn(0.0, 1.5),
                 showOriginalText = showOriginalText,
+                overlayTransparent = overlayTransparent,
                 overlayFontSizeSp = overlayFontSizeSp.coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP),
                 overlayAlphaPercent = overlayAlphaPercent.coerceIn(MIN_ALPHA_PERCENT, MAX_ALPHA_PERCENT),
                 overlayPosXFraction = overlayPosXFraction,
@@ -166,6 +168,7 @@ object AiTranslateConfig {
         val timeoutSeconds: Int,
         val temperature: Double,
         val showOriginalText: Boolean,
+        val overlayTransparent: Boolean = false,
         val overlayFontSizeSp: Int,
         val overlayAlphaPercent: Int,
         val overlayPosXFraction: Float,
@@ -245,6 +248,19 @@ object AiTranslateConfig {
         return load(context).forGame(norm).enabled
     }
 
+    fun updateEnabledForGame(context: Context, gameKey: String?, enabled: Boolean): GlobalConfig = synchronized(fileLock) {
+        val norm = normalizeGameKey(gameKey) ?: return load(context)
+        val current = load(context)
+        val oldGame = current.forGame(norm)
+        if (oldGame.enabled == enabled) {
+            current
+        } else {
+            val updatedGames = LinkedHashMap(current.games)
+            updatedGames[norm] = oldGame.copy(enabled = enabled)
+            save(context, current.copy(games = updatedGames))
+        }
+    }
+
     fun updateDisplayModeForGame(context: Context, gameKey: String?, mode: String): GlobalConfig = synchronized(fileLock) {
         val norm = normalizeGameKey(gameKey) ?: return load(context)
         val current = load(context)
@@ -305,6 +321,15 @@ object AiTranslateConfig {
         }
     }
 
+    fun updateOverlayTransparent(context: Context, transparent: Boolean): GlobalConfig = synchronized(fileLock) {
+        val current = load(context)
+        if (current.overlayTransparent == transparent) {
+            current
+        } else {
+            save(context, current.copy(overlayTransparent = transparent))
+        }
+    }
+
     fun toJson(config: GlobalConfig): JSONObject {
         val root = JSONObject()
         root.put("revision", config.revision)
@@ -316,6 +341,7 @@ object AiTranslateConfig {
         root.put("timeoutSeconds", config.timeoutSeconds)
         root.put("temperature", config.temperature)
         root.put("showOriginalText", config.showOriginalText)
+        root.put("overlayTransparent", config.overlayTransparent)
         root.put("overlayFontSizeSp", config.overlayFontSizeSp)
         root.put("overlayAlphaPercent", config.overlayAlphaPercent)
         root.put("overlayPosXFraction", config.overlayPosXFraction.toDouble())
@@ -367,6 +393,7 @@ object AiTranslateConfig {
                 .coerceIn(MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS),
             temperature = root.optDouble("temperature", DEFAULT_TEMPERATURE).coerceIn(0.0, 1.5),
             showOriginalText = root.optBoolean("showOriginalText", true),
+            overlayTransparent = root.optBoolean("overlayTransparent", false),
             overlayFontSizeSp = root.optInt("overlayFontSizeSp", DEFAULT_FONT_SIZE_SP)
                 .coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP),
             overlayAlphaPercent = root.optInt("overlayAlphaPercent", DEFAULT_ALPHA_PERCENT)

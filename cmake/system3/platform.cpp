@@ -153,6 +153,7 @@ std::atomic<bool> g_sys3_inject_enabled{false};
 JavaVM *g_sys3_inject_jvm = nullptr;
 jclass g_sys3_inject_bridge_cls = nullptr;
 jmethodID g_sys3_inject_mid = nullptr;
+jmethodID g_sys3_prefetch_mid = nullptr;
 std::mutex g_sys3_inject_jni_mutex;
 std::mutex g_sys3_cap_mutex;
 std::deque<Sys3CapEntry> g_sys3_cap_ring;
@@ -328,6 +329,50 @@ char *alicehub_sys3_translate_for_inject(const char *utf8, bool cache_only)
     return result;
 }
 
+void alicehub_sys3_prefetch_batch(const char *payload_utf8, size_t len, bool blocking)
+{
+    if (!payload_utf8 || len == 0 || !alicehub_sys3_is_inject_enabled())
+        return;
+
+    JavaVM *jvm = nullptr;
+    jclass cls = nullptr;
+    jmethodID mid = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_sys3_inject_jni_mutex);
+        jvm = g_sys3_inject_jvm;
+        cls = g_sys3_inject_bridge_cls;
+        mid = g_sys3_prefetch_mid;
+    }
+    if (!jvm || !cls || !mid)
+        return;
+
+    JNIEnv *env = nullptr;
+    bool attached = false;
+    jint rc = jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+    if (rc == JNI_EDETACHED) {
+        if (jvm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env)
+            return;
+        attached = true;
+    } else if (rc != JNI_OK || !env) {
+        return;
+    }
+
+    jbyteArray in_arr = env->NewByteArray(static_cast<jsize>(len));
+    if (in_arr) {
+        env->SetByteArrayRegion(
+                in_arr, 0, static_cast<jsize>(len),
+                reinterpret_cast<const jbyte *>(payload_utf8));
+        env->CallStaticVoidMethod(cls, mid, in_arr, blocking ? JNI_TRUE : JNI_FALSE);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+        env->DeleteLocalRef(in_arr);
+    }
+
+    if (attached)
+        jvm->DetachCurrentThread();
+}
+
 JNIEXPORT void JNICALL
 Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetInjectEnabled(
         JNIEnv *env, jclass clazz, jboolean enabled)
@@ -346,6 +391,14 @@ Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetInjectEnabled(
             if (env->ExceptionCheck()) {
                 env->ExceptionClear();
                 g_sys3_inject_mid = nullptr;
+            }
+        }
+        if (!g_sys3_prefetch_mid && g_sys3_inject_bridge_cls) {
+            g_sys3_prefetch_mid = env->GetStaticMethodID(
+                    g_sys3_inject_bridge_cls, "prefetchBatchForInject", "([BZ)V");
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                g_sys3_prefetch_mid = nullptr;
             }
         }
     }
