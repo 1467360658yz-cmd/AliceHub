@@ -2106,19 +2106,38 @@ static enum opcode execute_instruction(enum opcode opcode)
 		if (config.echo)
 			echo_message(get_argument(0));
 #ifdef __ANDROID__
-		if (unlikely(text_capture_is_enabled())) {
+		struct string *injected_msg = NULL;
+		if (unlikely(text_inject_is_enabled())) {
+			struct string *msg_str = ain->messages[get_argument(0)];
+			if (msg_str && msg_str->size > 0)
+				injected_msg = text_inject_translate_vm_string(msg_str->text, (size_t)msg_str->size);
+		} else if (unlikely(text_capture_is_enabled())) {
 			struct string *msg_str = ain->messages[get_argument(0)];
 			if (msg_str && msg_str->size > 0)
 				text_capture_push_vm_string(msg_str->text, (size_t)msg_str->size);
 		}
 #endif
-		if (ain->msgf < 0)
+		if (ain->msgf < 0) {
+#ifdef __ANDROID__
+			if (injected_msg)
+				free_string(injected_msg);
+#endif
 			break;
-		if (ain->msgf >= ain->nr_functions || !ain->functions[ain->msgf].address)
+		}
+		if (ain->msgf >= ain->nr_functions || !ain->functions[ain->msgf].address) {
+#ifdef __ANDROID__
+			if (injected_msg)
+				free_string(injected_msg);
+#endif
 			VM_ERROR("Invalid message handler: %d", ain->msgf);
+		}
 		stack_push(get_argument(0));
 		stack_push(ain->nr_messages);
+#ifdef __ANDROID__
+		stack_push_string(injected_msg ? injected_msg : string_ref(ain->messages[get_argument(0)]));
+#else
 		stack_push_string(string_ref(ain->messages[get_argument(0)]));
+#endif
 		function_call(ain->msgf, instr_ptr + instruction_width(_MSG));
 		break;
 	}

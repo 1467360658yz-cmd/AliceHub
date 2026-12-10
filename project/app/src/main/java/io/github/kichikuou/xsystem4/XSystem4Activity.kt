@@ -510,7 +510,7 @@ class XSystem4Activity : SDLActivity() {
         applyImmersiveFullscreen()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (isLegacySystem3Game) {
-            window.decorView.postDelayed({ ensureAiTranslatorAttached() }, 1200L)
+            ensureAiTranslatorAttached()
             registerModernBackCallback()
             return
         }
@@ -540,6 +540,7 @@ class XSystem4Activity : SDLActivity() {
         } catch (_: Throwable) {
         }
         registerControllerListener()
+        ensureAiTranslatorAttached()
         window.decorView.postDelayed({ ensureOverlaysAttached() }, 1800L)
         startFontStatusCheck()
         registerModernBackCallback()
@@ -1742,6 +1743,10 @@ class XSystem4Activity : SDLActivity() {
         GameCatalog.writeRunningGameRoot(this, gameRoot)
         val crashLogPath = java.io.File(getExternalFilesDir(null) ?: filesDir, "crash.log").absolutePath
         SDLActivity.nativeSetenv("XSYSTEM4_CRASH_LOG_PATH", crashLogPath)
+        val aiLaunchCfg = AiTranslateConfig.load(this).effectiveForGame(currentAiTranslateGameKey())
+        if (aiLaunchCfg.enabled && aiLaunchCfg.isInjectMode) {
+            SDLActivity.nativeSetenv("XSYSTEM4_AI_INJECT_FONTS", "1")
+        }
         if (Build.SUPPORTED_ABIS.any { it == "x86_64" || it == "x86" }) {
             // x86/x86_64 Android emulators can hang in AAudio STARTING on first write;
             // fall back to SDL's Java AudioTrack backend on x86 hosts.

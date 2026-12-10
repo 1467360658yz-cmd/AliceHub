@@ -20,6 +20,13 @@
     <string name="action_font_settings">字体设置</string>
     <string name="action_ai_translate">AI 机器翻译</string>
     <string name="action_ai_translate_enabled">AI 机器翻译 · 已开启</string>
+    <string name="action_ai_translate_enabled_overlay">AI 机器翻译 · 浮窗</string>
+    <string name="action_ai_translate_enabled_inject">AI 机器翻译 · 注入</string>
+    <string name="ai_translate_mode_label">译文显示方式</string>
+    <string name="ai_translate_mode_overlay">浮窗翻译</string>
+    <string name="ai_translate_mode_inject">注入翻译</string>
+    <string name="ai_translate_mode_overlay_hint">在游戏画面上方显示可拖拽译文条，支持对照原文与重译，不改动游戏内文字。</string>
+    <string name="ai_translate_mode_inject_hint">直接将译文注入替换到游戏原文本框内渲染，无大浮窗遮挡（支持 System 1-3 / 3.x / 4.x）。</string>
     <string name="ai_translate_enable_for_game">为本游戏开启 AI 实时翻译</string>
     <string name="ai_translate_header_summary">模型：%1$s · 目标：%2$s · 已缓存 %3$d 句</string>
     <string name="ai_translate_test_connection">测试连接</string>
@@ -71,6 +78,10 @@
     <string name="ai_translate_btn_orig_short">原</string>
     <string name="ai_translate_btn_history_short">录</string>
     <string name="ai_translate_pill_short">译</string>
+    <string name="ai_translate_inject_pill_short">注</string>
+    <string name="ai_translate_menu_pause">暂停翻译</string>
+    <string name="ai_translate_menu_resume">恢复翻译</string>
+    <string name="ai_translate_menu_switch_overlay">切换为浮窗翻译</string>
     <string name="ai_translate_history_title">最近译文记录</string>
     <string name="ai_translate_history_empty">暂未捕获到对话译文。</string>
     <string name="action_game_modifier">游戏修改器</string>

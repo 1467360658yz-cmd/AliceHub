@@ -21,6 +21,13 @@
     <string name="action_font_settings">Font Settings</string>
     <string name="action_ai_translate">AI Translation</string>
     <string name="action_ai_translate_enabled">AI Translation · On</string>
+    <string name="action_ai_translate_enabled_overlay">AI Translation · Overlay</string>
+    <string name="action_ai_translate_enabled_inject">AI Translation · Inject</string>
+    <string name="ai_translate_mode_label">Translation Display Mode</string>
+    <string name="ai_translate_mode_overlay">Floating Bar</string>
+    <string name="ai_translate_mode_inject">In-Game Inject</string>
+    <string name="ai_translate_mode_overlay_hint">Shows translations in a draggable bar above the game without modifying in-game text.</string>
+    <string name="ai_translate_mode_inject_hint">Replaces dialogue directly inside the game’s own text box (supports System 1-3, 3.x, and 4.x).</string>
     <string name="ai_translate_enable_for_game">Enable AI live translation for this game</string>
     <string name="ai_translate_header_summary">Model: %1$s · Target: %2$s · Cached: %3$d lines</string>
     <string name="ai_translate_test_connection">Test API</string>
@@ -72,6 +79,10 @@
     <string name="ai_translate_btn_orig_short">Src</string>
     <string name="ai_translate_btn_history_short">Log</string>
     <string name="ai_translate_pill_short">AI</string>
+    <string name="ai_translate_inject_pill_short">Inj</string>
+    <string name="ai_translate_menu_pause">Pause translation</string>
+    <string name="ai_translate_menu_resume">Resume translation</string>
+    <string name="ai_translate_menu_switch_overlay">Switch to floating bar</string>
     <string name="ai_translate_history_title">Recent Translations</string>
     <string name="ai_translate_history_empty">No translations captured yet.</string>
     <string name="action_game_modifier">Game Modifier</string>

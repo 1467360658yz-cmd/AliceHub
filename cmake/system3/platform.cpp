@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <jni.h>
 #include <mutex>
@@ -148,6 +149,11 @@ struct Sys3CapEntry {
 };
 
 std::atomic<bool> g_sys3_cap_enabled{false};
+std::atomic<bool> g_sys3_inject_enabled{false};
+JavaVM *g_sys3_inject_jvm = nullptr;
+jclass g_sys3_inject_bridge_cls = nullptr;
+jmethodID g_sys3_inject_mid = nullptr;
+std::mutex g_sys3_inject_jni_mutex;
 std::mutex g_sys3_cap_mutex;
 std::deque<Sys3CapEntry> g_sys3_cap_ring;
 int64_t g_sys3_cap_seq = 0;
@@ -253,6 +259,97 @@ void alicehub_sys3_texthook_keywait(void)
         return;
     std::lock_guard<std::mutex> lock(g_sys3_cap_mutex);
     sys3_cap_flush_locked();
+}
+
+bool alicehub_sys3_is_inject_enabled(void)
+{
+    return g_sys3_inject_enabled.load(std::memory_order_relaxed);
+}
+
+char *alicehub_sys3_translate_for_inject(const char *utf8, bool cache_only)
+{
+    if (!utf8 || !*utf8 || !alicehub_sys3_is_inject_enabled())
+        return nullptr;
+    size_t utf_len = std::strlen(utf8);
+    if (utf_len == 0)
+        return nullptr;
+
+    JavaVM *jvm = nullptr;
+    jclass cls = nullptr;
+    jmethodID mid = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_sys3_inject_jni_mutex);
+        jvm = g_sys3_inject_jvm;
+        cls = g_sys3_inject_bridge_cls;
+        mid = g_sys3_inject_mid;
+    }
+    if (!jvm || !cls || !mid)
+        return nullptr;
+
+    JNIEnv *env = nullptr;
+    bool attached = false;
+    jint rc = jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+    if (rc == JNI_EDETACHED) {
+        if (jvm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env)
+            return nullptr;
+        attached = true;
+    } else if (rc != JNI_OK || !env) {
+        return nullptr;
+    }
+
+    char *result = nullptr;
+    jbyteArray in_arr = env->NewByteArray(static_cast<jsize>(utf_len));
+    if (in_arr) {
+        env->SetByteArrayRegion(
+                in_arr, 0, static_cast<jsize>(utf_len),
+                reinterpret_cast<const jbyte *>(utf8));
+        jbyteArray out_arr = static_cast<jbyteArray>(
+                env->CallStaticObjectMethod(cls, mid, in_arr, cache_only ? JNI_TRUE : JNI_FALSE));
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        } else if (out_arr) {
+            jsize out_len = env->GetArrayLength(out_arr);
+            if (out_len > 0) {
+                result = static_cast<char *>(std::malloc(static_cast<size_t>(out_len) + 1));
+                if (result) {
+                    env->GetByteArrayRegion(
+                            out_arr, 0, out_len, reinterpret_cast<jbyte *>(result));
+                    result[out_len] = '\0';
+                }
+            }
+        }
+        if (out_arr)
+            env->DeleteLocalRef(out_arr);
+        env->DeleteLocalRef(in_arr);
+    }
+
+    if (attached)
+        jvm->DetachCurrentThread();
+    return result;
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetInjectEnabled(
+        JNIEnv *env, jclass clazz, jboolean enabled)
+{
+    {
+        std::lock_guard<std::mutex> lock(g_sys3_inject_jni_mutex);
+        if (!g_sys3_inject_jvm) {
+            env->GetJavaVM(&g_sys3_inject_jvm);
+        }
+        if (!g_sys3_inject_bridge_cls && clazz) {
+            g_sys3_inject_bridge_cls = static_cast<jclass>(env->NewGlobalRef(clazz));
+        }
+        if (!g_sys3_inject_mid && g_sys3_inject_bridge_cls) {
+            g_sys3_inject_mid = env->GetStaticMethodID(
+                    g_sys3_inject_bridge_cls, "translateForInject", "([BZ)[B");
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                g_sys3_inject_mid = nullptr;
+            }
+        }
+    }
+    g_sys3_inject_enabled.store(enabled == JNI_TRUE, std::memory_order_release);
 }
 
 JNIEXPORT void JNICALL

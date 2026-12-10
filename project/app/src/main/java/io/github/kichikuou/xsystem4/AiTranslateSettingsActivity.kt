@@ -41,6 +41,7 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
     private var gameKey: String = ""
     private var accentColor: Int? = null
     private var globalConfig: AiTranslateConfig.GlobalConfig = AiTranslateConfig.GlobalConfig()
+    private var selectedDisplayMode: String = AiTranslateConfig.MODE_OVERLAY
     private var selectedTargetLang: String = AiTranslateConfig.DEFAULT_TARGET_LANG
     private var selectedSourceLang: String = AiTranslateConfig.SOURCE_AUTO
     private var apiKeyVisible = false
@@ -49,6 +50,10 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
 
     private lateinit var switchEnabled: Switch
     private lateinit var headerSummary: TextView
+    private lateinit var btnModeOverlay: Button
+    private lateinit var btnModeInject: Button
+    private lateinit var modeHintView: TextView
+    private lateinit var overlayCard: View
     private lateinit var btnTestConnection: Button
     private lateinit var btnClearCache: Button
     private lateinit var testResultView: TextView
@@ -121,6 +126,10 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
     private fun bindViews() {
         switchEnabled = findViewById(R.id.switch_ai_enabled)
         headerSummary = findViewById(R.id.ai_header_summary)
+        btnModeOverlay = findViewById(R.id.btn_ai_mode_overlay)
+        btnModeInject = findViewById(R.id.btn_ai_mode_inject)
+        modeHintView = findViewById(R.id.ai_mode_hint)
+        overlayCard = findViewById(R.id.ai_overlay_card)
         btnTestConnection = findViewById(R.id.btn_ai_test_connection)
         btnClearCache = findViewById(R.id.btn_ai_clear_cache)
         testResultView = findViewById(R.id.ai_test_result)
@@ -184,6 +193,7 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
         val game = globalConfig.forGame(gameKey)
 
         switchEnabled.isChecked = game.enabled
+        selectedDisplayMode = AiTranslateConfig.normalizeDisplayMode(game.displayMode)
         inputBaseUrl.setText(globalConfig.apiBaseUrl)
         inputApiKey.setText(globalConfig.apiKey)
         inputModel.setText(globalConfig.model)
@@ -224,6 +234,25 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
         btnToggleKey.setTextColor(UiKit.accentOnSurface(this, accent))
         btnSave.background = UiKit.accentButtonBackground(this, accent, 14f)
         btnSave.setTextColor(UiKit.contrastOn(accent))
+        updateModeButtonsUi()
+    }
+
+    private fun updateModeButtonsUi() {
+        val accent = accentColor ?: UiKit.primaryColor(this)
+        val isInject = selectedDisplayMode == AiTranslateConfig.MODE_INJECT
+        if (isInject) {
+            btnModeInject.background = UiKit.accentButtonBackground(this, accent, 12f)
+            btnModeInject.setTextColor(UiKit.contrastOn(accent))
+            UiKit.styleTonalAccentButton(btnModeOverlay, accent)
+            modeHintView.setText(R.string.ai_translate_mode_inject_hint)
+            overlayCard.visibility = View.GONE
+        } else {
+            btnModeOverlay.background = UiKit.accentButtonBackground(this, accent, 12f)
+            btnModeOverlay.setTextColor(UiKit.contrastOn(accent))
+            UiKit.styleTonalAccentButton(btnModeInject, accent)
+            modeHintView.setText(R.string.ai_translate_mode_overlay_hint)
+            overlayCard.visibility = View.VISIBLE
+        }
     }
 
     private fun wireListeners() {
@@ -257,6 +286,23 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
         switchEnabled.setOnCheckedChangeListener { _, _ ->
             saveConfig(showToast = false)
             refreshHeaderSummary()
+        }
+
+        btnModeOverlay.setOnClickListener {
+            if (selectedDisplayMode != AiTranslateConfig.MODE_OVERLAY) {
+                selectedDisplayMode = AiTranslateConfig.MODE_OVERLAY
+                updateModeButtonsUi()
+                saveConfig(showToast = false)
+                refreshHeaderSummary()
+            }
+        }
+        btnModeInject.setOnClickListener {
+            if (selectedDisplayMode != AiTranslateConfig.MODE_INJECT) {
+                selectedDisplayMode = AiTranslateConfig.MODE_INJECT
+                updateModeButtonsUi()
+                saveConfig(showToast = false)
+                refreshHeaderSummary()
+            }
         }
 
         btnTestConnection.setOnClickListener { runConnectionTest() }
@@ -300,6 +346,7 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
         val updatedGames = LinkedHashMap(latest.games)
         updatedGames[gameKey] = AiTranslateConfig.GameSettings(
             enabled = switchEnabled.isChecked,
+            displayMode = selectedDisplayMode,
             sourceLanguage = selectedSourceLang,
             targetLanguageOverride = "",
             glossary = inputGlossary.text?.toString()?.trim().orEmpty(),

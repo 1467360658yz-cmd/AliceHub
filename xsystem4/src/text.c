@@ -33,6 +33,7 @@
 #ifdef __ANDROID__
 #include <jni.h>
 #include <pthread.h>
+#include "input.h"
 #endif
 #ifdef ALICEHUB_IOS
 #include "sact.h"
@@ -146,6 +147,11 @@ static struct font *load_font(enum font_face type)
 
 	struct font *font;
 	bool use_sc_fonts = sys4_text_is_gbk || sys4_has_mai_word_table();
+#ifdef __ANDROID__
+	const char *ai_inject_env = getenv("XSYSTEM4_AI_INJECT_FONTS");
+	if (ai_inject_env && strcmp(ai_inject_env, "1") == 0)
+		use_sc_fonts = true;
+#endif
 	user_font_loaded[type] = false;
 	// user specified font
 	if (config.font_paths[type] && (font = ft_font_load(config.font_paths[type]))) {
@@ -223,6 +229,23 @@ static struct font *load_font(enum font_face type)
 	}
 	// installed / relocatable / local default font
 	if ((font = load_bundled_font(local_font_paths[type]))) {
+#ifdef __ANDROID__
+		struct font *fallback = NULL;
+		if (type == FONT_MINCHO) {
+			for (size_t i = 0; i < sizeof(gbk_mincho_paths) / sizeof(gbk_mincho_paths[0]); i++) {
+				if ((fallback = ft_font_load(gbk_mincho_paths[i])))
+					break;
+			}
+		}
+		if (!fallback) {
+			for (size_t i = 0; i < sizeof(gbk_gothic_paths) / sizeof(gbk_gothic_paths[0]); i++) {
+				if ((fallback = ft_font_load(gbk_gothic_paths[i])))
+					break;
+			}
+		}
+		if (fallback)
+			ft_font_set_fallback(font, fallback);
+#endif
 #ifdef ALICEHUB_LINUX
 		const char *env_fallback = getenv("XSYSTEM4_FONT_FALLBACK");
 		if (env_fallback && *env_fallback)
@@ -258,6 +281,13 @@ static bool fnl_uses_ttf_substitute(void)
 {
 	// Only bypass a usable .fnl bitmap library when a user-picked Gothic TTF
 	// actually loaded (get_font() routes .fnl face >= 256 to font_ttf[FONT_GOTHIC]).
+#ifdef __ANDROID__
+	if (text_inject_is_enabled())
+		return true;
+	const char *ai_inject_env = getenv("XSYSTEM4_AI_INJECT_FONTS");
+	if (ai_inject_env && strcmp(ai_inject_env, "1") == 0)
+		return true;
+#endif
 	return sys4_text_is_gbk || sys4_has_mai_word_table() || !config.fnl_path
 		|| user_font_loaded[FONT_GOTHIC];
 }
@@ -474,6 +504,14 @@ struct font_size *gfx_font_get_size(unsigned face, float size)
 
 static struct font_size *text_style_font_size(struct text_style *ts)
 {
+#ifdef __ANDROID__
+	if (ts->font_size && text_inject_is_enabled() &&
+			ts->font_size->font && ts->font_size->font->charmap == CHARMAP_SJIS) {
+		if (fnl_substitute_count == 0)
+			init_fnl_substitute_scale();
+		ts->font_size = NULL;
+	}
+#endif
 	if (ts->font_size)
 		return ts->font_size;
 	return ts->font_size = gfx_font_get_size(ts->face, ts->size);
@@ -1157,6 +1195,11 @@ struct text_capture_entry {
 };
 
 static int text_capture_enabled = 0;
+static int text_inject_enabled = 0;
+static JavaVM *text_inject_jvm = NULL;
+static jclass text_inject_bridge_cls = NULL;
+static jmethodID text_inject_mid = NULL;
+static pthread_mutex_t text_inject_jni_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t text_capture_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct text_capture_entry text_capture_ring[TEXT_CAPTURE_RING_CAP];
 static int text_capture_head = 0;
@@ -1166,6 +1209,85 @@ static int64_t text_capture_seq = 0;
 bool text_capture_is_enabled(void)
 {
 	return __atomic_load_n(&text_capture_enabled, __ATOMIC_RELAXED) != 0;
+}
+
+bool text_inject_is_enabled(void)
+{
+	return __atomic_load_n(&text_inject_enabled, __ATOMIC_RELAXED) != 0;
+}
+
+struct string *text_inject_translate_vm_string(const char *raw, size_t len)
+{
+	if (!raw || len == 0 || !text_inject_is_enabled())
+		return NULL;
+
+	JavaVM *jvm = NULL;
+	jclass cls = NULL;
+	jmethodID mid = NULL;
+	pthread_mutex_lock(&text_inject_jni_lock);
+	jvm = text_inject_jvm;
+	cls = text_inject_bridge_cls;
+	mid = text_inject_mid;
+	pthread_mutex_unlock(&text_inject_jni_lock);
+	if (!jvm || !cls || !mid)
+		return NULL;
+
+	char *utf = mai_sjis2utf(raw, len);
+	if (!utf)
+		return NULL;
+	size_t utf_len = strlen(utf);
+	if (utf_len == 0) {
+		free(utf);
+		return NULL;
+	}
+
+	JNIEnv *env = NULL;
+	bool attached = false;
+	jint env_rc = (*jvm)->GetEnv(jvm, (void **)&env, JNI_VERSION_1_6);
+	if (env_rc == JNI_EDETACHED) {
+		if ((*jvm)->AttachCurrentThread(jvm, &env, NULL) != JNI_OK || !env) {
+			free(utf);
+			return NULL;
+		}
+		attached = true;
+	} else if (env_rc != JNI_OK || !env) {
+		free(utf);
+		return NULL;
+	}
+
+	struct string *result = NULL;
+	jbyteArray in_arr = (*env)->NewByteArray(env, (jsize)utf_len);
+	if (in_arr) {
+		(*env)->SetByteArrayRegion(env, in_arr, 0, (jsize)utf_len, (const jbyte *)utf);
+		jboolean cache_only = (input_get_touch_ctrl_skip() || msgskip_is_active()) ? JNI_TRUE : JNI_FALSE;
+		jbyteArray out_arr = (jbyteArray)(*env)->CallStaticObjectMethod(env, cls, mid, in_arr, cache_only);
+		if ((*env)->ExceptionCheck(env)) {
+			(*env)->ExceptionClear(env);
+		} else if (out_arr) {
+			jsize out_len = (*env)->GetArrayLength(env, out_arr);
+			if (out_len > 0) {
+				char *out_utf = (char *)malloc((size_t)out_len + 1);
+				if (out_utf) {
+					(*env)->GetByteArrayRegion(env, out_arr, 0, out_len, (jbyte *)out_utf);
+					out_utf[out_len] = '\0';
+					char *encoded = sys4_utf8_to_vm_inject(out_utf, (size_t)out_len);
+					if (encoded && encoded[0] != '\0') {
+						result = make_string(encoded, strlen(encoded));
+					}
+					free(encoded);
+					free(out_utf);
+				}
+			}
+		}
+		if (out_arr)
+			(*env)->DeleteLocalRef(env, out_arr);
+		(*env)->DeleteLocalRef(env, in_arr);
+	}
+
+	if (attached)
+		(*jvm)->DetachCurrentThread(jvm);
+	free(utf);
+	return result;
 }
 
 static void text_capture_store_utf8(char kind, const char *utf, size_t utf_len)
@@ -1233,6 +1355,28 @@ Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetTextCaptureEnabled(
 	(void)env;
 	(void)clazz;
 	__atomic_store_n(&text_capture_enabled, enabled ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetInjectEnabled(
+		JNIEnv *env, jclass clazz, jboolean enabled)
+{
+	pthread_mutex_lock(&text_inject_jni_lock);
+	if (!text_inject_jvm) {
+		(*env)->GetJavaVM(env, &text_inject_jvm);
+	}
+	if (!text_inject_bridge_cls && clazz) {
+		text_inject_bridge_cls = (jclass)(*env)->NewGlobalRef(env, clazz);
+	}
+	if (!text_inject_mid && text_inject_bridge_cls) {
+		text_inject_mid = (*env)->GetStaticMethodID(env, text_inject_bridge_cls, "translateForInject", "([BZ)[B");
+		if ((*env)->ExceptionCheck(env)) {
+			(*env)->ExceptionClear(env);
+			text_inject_mid = NULL;
+		}
+	}
+	pthread_mutex_unlock(&text_inject_jni_lock);
+	__atomic_store_n(&text_inject_enabled, enabled ? 1 : 0, __ATOMIC_RELEASE);
 }
 
 JNIEXPORT jbyteArray JNICALL

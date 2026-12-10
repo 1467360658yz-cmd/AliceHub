@@ -1318,11 +1318,99 @@ Java_io_github_kichikuou_xsystem4_FontStatusBridge_nativeGetFontStatus(
 	return (jint)font_user_font_status();
 }
 
+static int s35_inject_enabled = 0;
+static JavaVM *s35_inject_jvm = NULL;
+static jclass s35_inject_bridge_cls = NULL;
+static jmethodID s35_inject_mid = NULL;
+static pthread_mutex_t s35_inject_jni_lock = PTHREAD_MUTEX_INITIALIZER;
+
+bool texthook_android_is_inject_enabled(void) {
+	return __atomic_load_n(&s35_inject_enabled, __ATOMIC_RELAXED) != 0;
+}
+
+char *texthook_android_translate_for_inject(const char *utf8, bool cache_only) {
+	if (!utf8 || !*utf8 || !texthook_android_is_inject_enabled())
+		return NULL;
+	size_t utf_len = strlen(utf8);
+	if (utf_len == 0)
+		return NULL;
+
+	JavaVM *jvm = NULL;
+	jclass cls = NULL;
+	jmethodID mid = NULL;
+	pthread_mutex_lock(&s35_inject_jni_lock);
+	jvm = s35_inject_jvm;
+	cls = s35_inject_bridge_cls;
+	mid = s35_inject_mid;
+	pthread_mutex_unlock(&s35_inject_jni_lock);
+	if (!jvm || !cls || !mid)
+		return NULL;
+
+	JNIEnv *env = NULL;
+	bool attached = false;
+	jint rc = (*jvm)->GetEnv(jvm, (void **)&env, JNI_VERSION_1_6);
+	if (rc == JNI_EDETACHED) {
+		if ((*jvm)->AttachCurrentThread(jvm, &env, NULL) != JNI_OK || !env)
+			return NULL;
+		attached = true;
+	} else if (rc != JNI_OK || !env) {
+		return NULL;
+	}
+
+	char *result = NULL;
+	jbyteArray in_arr = (*env)->NewByteArray(env, (jsize)utf_len);
+	if (in_arr) {
+		(*env)->SetByteArrayRegion(env, in_arr, 0, (jsize)utf_len, (const jbyte *)utf8);
+		jbyteArray out_arr = (jbyteArray)(*env)->CallStaticObjectMethod(
+			env, cls, mid, in_arr, cache_only ? JNI_TRUE : JNI_FALSE);
+		if ((*env)->ExceptionCheck(env)) {
+			(*env)->ExceptionClear(env);
+		} else if (out_arr) {
+			jsize out_len = (*env)->GetArrayLength(env, out_arr);
+			if (out_len > 0) {
+				result = (char *)malloc((size_t)out_len + 1);
+				if (result) {
+					(*env)->GetByteArrayRegion(env, out_arr, 0, out_len, (jbyte *)result);
+					result[out_len] = '\0';
+				}
+			}
+		}
+		if (out_arr)
+			(*env)->DeleteLocalRef(env, out_arr);
+		(*env)->DeleteLocalRef(env, in_arr);
+	}
+
+	if (attached)
+		(*jvm)->DetachCurrentThread(jvm);
+	return result;
+}
+
 JNIEXPORT void JNICALL
 Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetTextCaptureEnabled(
 	JNIEnv *env, jclass clazz, jboolean enabled) {
 	(void)env; (void)clazz;
 	texthook_android_set_capture_enabled(enabled == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetInjectEnabled(
+	JNIEnv *env, jclass clazz, jboolean enabled) {
+	pthread_mutex_lock(&s35_inject_jni_lock);
+	if (!s35_inject_jvm) {
+		(*env)->GetJavaVM(env, &s35_inject_jvm);
+	}
+	if (!s35_inject_bridge_cls && clazz) {
+		s35_inject_bridge_cls = (jclass)(*env)->NewGlobalRef(env, clazz);
+	}
+	if (!s35_inject_mid && s35_inject_bridge_cls) {
+		s35_inject_mid = (*env)->GetStaticMethodID(env, s35_inject_bridge_cls, "translateForInject", "([BZ)[B");
+		if ((*env)->ExceptionCheck(env)) {
+			(*env)->ExceptionClear(env);
+			s35_inject_mid = NULL;
+		}
+	}
+	pthread_mutex_unlock(&s35_inject_jni_lock);
+	__atomic_store_n(&s35_inject_enabled, enabled == JNI_TRUE ? 1 : 0, __ATOMIC_RELEASE);
 }
 
 JNIEXPORT jbyteArray JNICALL

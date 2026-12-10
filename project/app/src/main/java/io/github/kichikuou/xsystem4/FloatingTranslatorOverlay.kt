@@ -69,14 +69,17 @@ internal object AiTranslateTextPipeline {
 }
 
 /**
- * In-game floating subtitle bar that polls native dialogue capture across all three
- * engines (System 1-3, System 3.x, System 4.x), queries the per-game translation cache,
- * calls the configured OpenAI-compatible API asynchronously, and displays results cleanly
- * without blocking game touches outside the bar.
+ * In-game AI translator controller supporting two mutually exclusive modes across
+ * System 1-3, System 3.x, and System 4.x:
+ * - [AiTranslateConfig.MODE_OVERLAY]: polls native text capture and displays results in
+ *   a draggable floating subtitle bar.
+ * - [AiTranslateConfig.MODE_INJECT]: intercepts dialogue synchronously on `SDLThread`
+ *   via [AiTranslateBridge.InjectTranslator] and injects translated text directly into
+ *   the game's own text box, showing only a tiny edge status pill.
  */
 internal class FloatingTranslatorOverlay(
     private val activity: XSystem4Activity
-) {
+) : AiTranslateBridge.InjectTranslator {
     companion object {
         private const val POLL_INTERVAL_MS = 120L
         private const val LINE_DEBOUNCE_MS = 160L
@@ -93,6 +96,7 @@ internal class FloatingTranslatorOverlay(
 
     private val handler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val historyLock = Any()
 
     private var rootContainer: FrameLayout? = null
     private var subtitleCard: LinearLayout? = null
@@ -104,29 +108,39 @@ internal class FloatingTranslatorOverlay(
     private var originalTextView: TextView? = null
     private var translatedTextView: TextView? = null
 
+    @Volatile
     private var config: AiTranslateConfig.EffectiveConfig =
         AiTranslateConfig.GlobalConfig().effectiveForGame(null)
+    @Volatile
     private var cache: AiTranslateCache? = null
     private var cacheGameKey: String? = null
+    @Volatile
     private var isResumed = true
+    @Volatile
     private var isPausedByUser = false
     private var isCollapsed = false
+    @Volatile
     private var isDestroyed = false
 
     private var lastCapturedSeq = 0L
     private val pendingLines = ArrayList<String>()
     private var lastTranslatedSource: String? = null
     private var currentSourceText: String? = null
+    @Volatile
+    private var lastInjectError: String? = null
     private var activeJob: Job? = null
+    @Volatile
     private var activeCancelHandle: OpenAiTranslateClient.CancelHandle? = null
-    private var historyDialog: AlertDialog? = null
+    @Volatile
+    private var activeInjectCancelHandle: OpenAiTranslateClient.CancelHandle? = null
+    private var activeDialog: AlertDialog? = null
 
     private val history = ArrayDeque<HistoryItem>()
     private val recentContext = ArrayDeque<Pair<String, String>>()
 
     private val pollRunnable = object : Runnable {
         override fun run() {
-            if (isDestroyed || !isResumed || !config.enabled || isPausedByUser) return
+            if (isDestroyed || !isResumed || !config.enabled || config.isInjectMode || isPausedByUser) return
             pollOnce()
             handler.postDelayed(this, POLL_INTERVAL_MS)
         }
@@ -182,6 +196,8 @@ internal class FloatingTranslatorOverlay(
             stopPolling()
             cancelInFlight()
             AiTranslateBridge.setCaptureEnabled(false)
+            AiTranslateBridge.setInjectEnabled(false)
+            AiTranslateBridge.setInjectTranslator(null)
             rootContainer?.visibility = View.GONE
             if (prevEnabled) {
                 flushCacheAsync()
@@ -197,8 +213,37 @@ internal class FloatingTranslatorOverlay(
 
         applyVisualStyle()
         rootContainer?.visibility = View.VISIBLE
+
+        val activeNow = isResumed && !isPausedByUser
+        if (next.isInjectMode) {
+            // In-place injection mode: hide the large subtitle bar and keep only a tiny edge pill.
+            stopPolling()
+            cancelOverlayInFlight()
+            AiTranslateBridge.setCaptureEnabled(false)
+            AiTranslateBridge.setInjectTranslator(if (activeNow) this else null)
+            AiTranslateBridge.setInjectEnabled(activeNow)
+
+            subtitleCard?.visibility = View.GONE
+            collapsedPill?.visibility = View.VISIBLE
+            updateInjectPillStyle(
+                when {
+                    isPausedByUser -> PillState.PAUSED
+                    !next.isReadyToTranslate() -> PillState.ERROR
+                    else -> PillState.READY
+                }
+            )
+            clampViewsIntoParent()
+            return
+        }
+
+        // Floating subtitle overlay mode.
+        AiTranslateBridge.setInjectEnabled(false)
+        AiTranslateBridge.setInjectTranslator(null)
+        cancelInjectInFlight()
+
         subtitleCard?.visibility = if (isCollapsed) View.GONE else View.VISIBLE
         collapsedPill?.visibility = if (isCollapsed) View.VISIBLE else View.GONE
+        updateOverlayPillStyle()
         positionCardFromConfig()
 
         if (!next.isReadyToTranslate()) {
@@ -211,9 +256,8 @@ internal class FloatingTranslatorOverlay(
             originalTextView?.visibility = View.GONE
         }
 
-        val shouldCapture = isResumed && !isPausedByUser
-        AiTranslateBridge.setCaptureEnabled(shouldCapture)
-        if (shouldCapture) {
+        AiTranslateBridge.setCaptureEnabled(activeNow)
+        if (activeNow) {
             startPolling()
         } else {
             stopPolling()
@@ -230,6 +274,8 @@ internal class FloatingTranslatorOverlay(
         stopPolling()
         cancelInFlight()
         AiTranslateBridge.setCaptureEnabled(false)
+        AiTranslateBridge.setInjectEnabled(false)
+        AiTranslateBridge.setInjectTranslator(null)
         flushCacheAsync()
     }
 
@@ -239,13 +285,9 @@ internal class FloatingTranslatorOverlay(
         stopPolling()
         cancelInFlight()
         AiTranslateBridge.setCaptureEnabled(false)
-        historyDialog?.let { dlg ->
-            try {
-                if (dlg.isShowing) dlg.dismiss()
-            } catch (_: Throwable) {
-            }
-        }
-        historyDialog = null
+        AiTranslateBridge.setInjectEnabled(false)
+        AiTranslateBridge.setInjectTranslator(null)
+        dismissActiveDialog()
         val c = cache
         cache = null
         if (c != null) {
@@ -256,6 +298,120 @@ internal class FloatingTranslatorOverlay(
             (v.parent as? ViewGroup)?.removeView(v)
         }
         rootContainer = null
+    }
+
+    /**
+     * Synchronous callback invoked on native `SDLThread` in [AiTranslateConfig.MODE_INJECT].
+     * Never touches Android UI views directly; posts lightweight pill state updates to main thread.
+     */
+    override fun translateForInject(sourceUtf8: String, cacheOnly: Boolean): String? {
+        if (isDestroyed || !isResumed || isPausedByUser) return null
+        val cfg = config
+        if (!cfg.enabled || !cfg.isInjectMode) return null
+
+        val source = AiTranslateTextPipeline.normalizeCapturedText(sourceUtf8)
+        if (!AiTranslateTextPipeline.isMeaningfulText(source)) return null
+
+        val cached = cache?.get(source, cfg.targetLanguage, cfg.glossary)
+        if (!cached.isNullOrEmpty()) {
+            recordHistory(source, cached, fromCache = true)
+            lastInjectError = null
+            handler.post {
+                if (!isDestroyed && config.isInjectMode && !isPausedByUser) {
+                    updateInjectPillStyle(PillState.READY)
+                }
+            }
+            return cached
+        }
+
+        if (cacheOnly) return null
+        if (!cfg.isReadyToTranslate()) {
+            lastInjectError = activity.getString(R.string.ai_translate_overlay_need_setup)
+            handler.post {
+                if (!isDestroyed && config.isInjectMode) {
+                    updateInjectPillStyle(PillState.ERROR)
+                }
+            }
+            return null
+        }
+
+        val cancelHandle = OpenAiTranslateClient.CancelHandle()
+        activeInjectCancelHandle?.cancel()
+        activeInjectCancelHandle = cancelHandle
+        val contextSnapshot = synchronized(historyLock) { recentContext.toList() }
+
+        handler.post {
+            if (!isDestroyed && config.isInjectMode && !isPausedByUser) {
+                updateInjectPillStyle(PillState.BUSY)
+            }
+        }
+
+        return try {
+            val res = OpenAiTranslateClient.translate(
+                config = cfg,
+                sourceText = source,
+                recentHistory = contextSnapshot,
+                cancelHandle = cancelHandle
+            )
+            if (isDestroyed || cancelHandle.cancelled) return null
+            cache?.put(source, cfg.targetLanguage, cfg.glossary, res.translatedText)
+            flushCacheAsync()
+            recordHistory(source, res.translatedText, fromCache = false)
+            lastInjectError = null
+            handler.post {
+                if (!isDestroyed && config.isInjectMode && !isPausedByUser) {
+                    updateInjectPillStyle(PillState.READY)
+                }
+            }
+            res.translatedText
+        } catch (e: Throwable) {
+            if (!cancelHandle.cancelled) {
+                lastInjectError = e.message ?: activity.getString(R.string.ai_translate_status_error)
+                handler.post {
+                    if (!isDestroyed && config.isInjectMode) {
+                        updateInjectPillStyle(PillState.ERROR)
+                    }
+                }
+            }
+            null
+        } finally {
+            if (activeInjectCancelHandle === cancelHandle) {
+                activeInjectCancelHandle = null
+            }
+        }
+    }
+
+    private enum class PillState {
+        READY,
+        BUSY,
+        ERROR,
+        PAUSED
+    }
+
+    private fun updateInjectPillStyle(state: PillState) {
+        val pill = collapsedPill ?: return
+        pill.text = activity.getString(R.string.ai_translate_inject_pill_short)
+        val (bgColor, strokeColor) = when (state) {
+            PillState.READY -> 0xC814221B.toInt() to 0xCC4CD964.toInt()
+            PillState.BUSY -> 0xD82A2010.toInt() to 0xEEFFB74D.toInt()
+            PillState.ERROR -> 0xD82E1414.toInt() to 0xEEE86A5A.toInt()
+            PillState.PAUSED -> 0xB81E2228.toInt() to 0x889AA4B2.toInt()
+        }
+        pill.background = GradientDrawable().apply {
+            cornerRadius = dp(18).toFloat()
+            setColor(bgColor)
+            setStroke(dp(1), strokeColor)
+        }
+    }
+
+    private fun updateOverlayPillStyle() {
+        val pill = collapsedPill ?: return
+        pill.text = activity.getString(R.string.ai_translate_pill_short)
+        pill.background = GradientDrawable().apply {
+            cornerRadius = dp(18).toFloat()
+            setColor(0xC0141A24.toInt())
+            setStroke(dp(1), 0x77FFFFFF)
+        }
     }
 
     private fun startPolling() {
@@ -269,11 +425,21 @@ internal class FloatingTranslatorOverlay(
         pendingLines.clear()
     }
 
-    private fun cancelInFlight() {
+    private fun cancelOverlayInFlight() {
         activeCancelHandle?.cancel()
         activeCancelHandle = null
         activeJob?.cancel()
         activeJob = null
+    }
+
+    private fun cancelInjectInFlight() {
+        activeInjectCancelHandle?.cancel()
+        activeInjectCancelHandle = null
+    }
+
+    private fun cancelInFlight() {
+        cancelOverlayInFlight()
+        cancelInjectInFlight()
     }
 
     private fun pollOnce() {
@@ -332,7 +498,7 @@ internal class FloatingTranslatorOverlay(
         if (!forceRefresh) {
             val cached = cache?.get(source, cfg.targetLanguage, cfg.glossary)
             if (!cached.isNullOrEmpty()) {
-                cancelInFlight()
+                cancelOverlayInFlight()
                 setStatus(0xFF4CD964.toInt(), activity.getString(R.string.ai_translate_status_cached))
                 translatedTextView?.text = cached
                 recordHistory(source, cached, fromCache = true)
@@ -340,11 +506,11 @@ internal class FloatingTranslatorOverlay(
             }
         }
 
-        cancelInFlight()
+        cancelOverlayInFlight()
         val cancelHandle = OpenAiTranslateClient.CancelHandle()
         activeCancelHandle = cancelHandle
         setStatus(0xFFFFB74D.toInt(), activity.getString(R.string.ai_translate_status_translating))
-        val contextSnapshot = recentContext.toList()
+        val contextSnapshot = synchronized(historyLock) { recentContext.toList() }
 
         activeJob = scope.launch {
             val outcome = withContext(Dispatchers.IO) {
@@ -378,16 +544,18 @@ internal class FloatingTranslatorOverlay(
     }
 
     private fun recordHistory(source: String, translated: String, fromCache: Boolean) {
-        if (history.peekFirst()?.source != source || history.peekFirst()?.translated != translated) {
-            history.addFirst(HistoryItem(source, translated, fromCache))
-            while (history.size > MAX_HISTORY_ITEMS) {
-                history.removeLast()
+        synchronized(historyLock) {
+            if (history.peekFirst()?.source != source || history.peekFirst()?.translated != translated) {
+                history.addFirst(HistoryItem(source, translated, fromCache))
+                while (history.size > MAX_HISTORY_ITEMS) {
+                    history.removeLast()
+                }
             }
-        }
-        if (recentContext.peekLast()?.first != source) {
-            recentContext.addLast(source to translated)
-            while (recentContext.size > AiTranslateConfig.MAX_CONTEXT_TURNS) {
-                recentContext.removeFirst()
+            if (recentContext.peekLast()?.first != source) {
+                recentContext.addLast(source to translated)
+                while (recentContext.size > AiTranslateConfig.MAX_CONTEXT_TURNS) {
+                    recentContext.removeFirst()
+                }
             }
         }
     }
@@ -438,6 +606,15 @@ internal class FloatingTranslatorOverlay(
         btnPause?.text = if (isPausedByUser) "▶" else "⏸"
     }
 
+    private fun switchDisplayModeLive(newMode: String) {
+        val key = config.gameKey.ifEmpty { activity.currentAiTranslateGameKey().orEmpty() }
+        if (key.isNotEmpty()) {
+            AiTranslateConfig.updateDisplayModeForGame(activity, key, newMode)
+        }
+        isCollapsed = false
+        reloadConfigAndSync()
+    }
+
     private fun buildSubtitleCard(): LinearLayout {
         val card = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -483,18 +660,7 @@ internal class FloatingTranslatorOverlay(
         }
 
         val pauseBtn = makeTinyActionButton("⏸") {
-            isPausedByUser = !isPausedByUser
-            updateControlButtonStyles()
-            if (isPausedByUser) {
-                stopPolling()
-                cancelInFlight()
-                AiTranslateBridge.setCaptureEnabled(false)
-                setStatus(0xFF9AA4B2.toInt(), activity.getString(R.string.ai_translate_status_paused))
-            } else {
-                AiTranslateBridge.setCaptureEnabled(true)
-                setStatus(0xFF4CD964.toInt(), activity.getString(R.string.ai_translate_status_ready))
-                startPolling()
-            }
+            togglePause()
         }
         btnPause = pauseBtn
 
@@ -502,10 +668,15 @@ internal class FloatingTranslatorOverlay(
             showHistoryDialog()
         }
 
+        val modeBtn = makeTinyActionButton(activity.getString(R.string.ai_translate_inject_pill_short)) {
+            switchDisplayModeLive(AiTranslateConfig.MODE_INJECT)
+        }
+
         val collapseBtn = makeTinyActionButton("—") {
             isCollapsed = true
             subtitleCard?.visibility = View.GONE
             collapsedPill?.visibility = View.VISIBLE
+            updateOverlayPillStyle()
             clampViewsIntoParent()
         }
 
@@ -515,6 +686,7 @@ internal class FloatingTranslatorOverlay(
         headerRow.addView(retryBtn)
         headerRow.addView(pauseBtn)
         headerRow.addView(histBtn)
+        headerRow.addView(modeBtn)
         headerRow.addView(collapseBtn)
 
         val origTv = TextView(activity).apply {
@@ -568,6 +740,36 @@ internal class FloatingTranslatorOverlay(
         return card
     }
 
+    private fun togglePause() {
+        isPausedByUser = !isPausedByUser
+        updateControlButtonStyles()
+        if (config.isInjectMode) {
+            if (isPausedByUser) {
+                cancelInjectInFlight()
+                AiTranslateBridge.setInjectEnabled(false)
+                AiTranslateBridge.setInjectTranslator(null)
+                updateInjectPillStyle(PillState.PAUSED)
+            } else {
+                AiTranslateBridge.setInjectTranslator(this)
+                AiTranslateBridge.setInjectEnabled(true)
+                updateInjectPillStyle(
+                    if (config.isReadyToTranslate()) PillState.READY else PillState.ERROR
+                )
+            }
+            return
+        }
+        if (isPausedByUser) {
+            stopPolling()
+            cancelOverlayInFlight()
+            AiTranslateBridge.setCaptureEnabled(false)
+            setStatus(0xFF9AA4B2.toInt(), activity.getString(R.string.ai_translate_status_paused))
+        } else {
+            AiTranslateBridge.setCaptureEnabled(true)
+            setStatus(0xFF4CD964.toInt(), activity.getString(R.string.ai_translate_status_ready))
+            startPolling()
+        }
+    }
+
     private fun buildCollapsedPill(): TextView {
         val pill = TextView(activity).apply {
             text = activity.getString(R.string.ai_translate_pill_short)
@@ -592,12 +794,43 @@ internal class FloatingTranslatorOverlay(
             }
         }
         attachDragListener(pill, persistPosition = false) {
-            isCollapsed = false
-            collapsedPill?.visibility = View.GONE
-            subtitleCard?.visibility = View.VISIBLE
-            clampViewsIntoParent()
+            if (config.isInjectMode) {
+                showInjectQuickMenu()
+            } else {
+                isCollapsed = false
+                collapsedPill?.visibility = View.GONE
+                subtitleCard?.visibility = View.VISIBLE
+                clampViewsIntoParent()
+            }
         }
         return pill
+    }
+
+    private fun showInjectQuickMenu() {
+        if (activity.isFinishing || activity.isDestroyed) return
+        dismissActiveDialog()
+        val pauseLabel = activity.getString(
+            if (isPausedByUser) R.string.ai_translate_menu_resume else R.string.ai_translate_menu_pause
+        )
+        val items = arrayOf(
+            activity.getString(R.string.ai_translate_history_title),
+            pauseLabel,
+            activity.getString(R.string.ai_translate_menu_switch_overlay)
+        )
+        val errSuffix = lastInjectError?.takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty()
+        val title = activity.getString(R.string.ai_translate_mode_inject) + errSuffix
+        val dlg = AlertDialog.Builder(activity)
+            .setTitle(title)
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> showHistoryDialog()
+                    1 -> togglePause()
+                    2 -> switchDisplayModeLive(AiTranslateConfig.MODE_OVERLAY)
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .create()
+        showImmersiveDialog(dlg)
     }
 
     private fun makeTinyActionButton(label: String, onClick: () -> Unit): TextView {
@@ -730,11 +963,12 @@ internal class FloatingTranslatorOverlay(
 
     private fun showHistoryDialog() {
         if (activity.isFinishing || activity.isDestroyed) return
-        historyDialog?.let { if (it.isShowing) it.dismiss() }
-        val text = if (history.isEmpty()) {
+        dismissActiveDialog()
+        val snapshot = synchronized(historyLock) { history.toList() }
+        val text = if (snapshot.isEmpty()) {
             activity.getString(R.string.ai_translate_history_empty)
         } else {
-            history.joinToString("\n\n") { item ->
+            snapshot.joinToString("\n\n") { item ->
                 buildString {
                     append(item.translated)
                     append("\n")
@@ -757,6 +991,10 @@ internal class FloatingTranslatorOverlay(
             .setView(scroll)
             .setPositiveButton(R.string.ok, null)
             .create()
+        showImmersiveDialog(dlg)
+    }
+
+    private fun showImmersiveDialog(dlg: AlertDialog) {
         dlg.window?.setFlags(
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
@@ -766,9 +1004,19 @@ internal class FloatingTranslatorOverlay(
             @Suppress("DEPRECATION")
             dlg.window?.decorView?.systemUiVisibility = activity.window.decorView.systemUiVisibility
             dlg.window?.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
-            historyDialog = dlg
+            activeDialog = dlg
         } catch (_: Throwable) {
         }
+    }
+
+    private fun dismissActiveDialog() {
+        activeDialog?.let { dlg ->
+            try {
+                if (dlg.isShowing) dlg.dismiss()
+            } catch (_: Throwable) {
+            }
+        }
+        activeDialog = null
     }
 
     private fun dp(value: Int): Int =

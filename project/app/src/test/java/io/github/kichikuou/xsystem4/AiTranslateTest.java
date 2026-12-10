@@ -2,6 +2,7 @@ package io.github.kichikuou.xsystem4;
 
 import android.content.Context;
 import android.content.Intent;
+import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.Switch;
@@ -47,7 +48,19 @@ public class AiTranslateTest {
     @Test
     public void bridgeFallsBackGracefullyWithoutNativeLibraryAndParsesUtf8Payload() {
         assertFalse(AiTranslateBridge.INSTANCE.setCaptureEnabled(true));
+        assertFalse(AiTranslateBridge.INSTANCE.setInjectEnabled(true));
         assertNull(AiTranslateBridge.INSTANCE.pollCapturedText(0L));
+
+        AiTranslateBridge.INSTANCE.setInjectTranslator((src, cacheOnly) ->
+                cacheOnly ? null : ("译:" + src));
+        try {
+            byte[] out = AiTranslateBridge.translateForInject("ランス「行くぞ！」".getBytes(StandardCharsets.UTF_8), false);
+            assertNotNull(out);
+            assertEquals("译:ランス「行くぞ！」", new String(out, StandardCharsets.UTF_8));
+            assertNull(AiTranslateBridge.translateForInject("ランス「行くぞ！」".getBytes(StandardCharsets.UTF_8), true));
+        } finally {
+            AiTranslateBridge.INSTANCE.setInjectTranslator(null);
+        }
 
         String raw = "42\nL\tランス「行くぞ！」\u001EF\tシィル「はい、ご主人様✨」";
         AiTranslateBridge.CapturedBatch batch =
@@ -66,9 +79,9 @@ public class AiTranslateTest {
         Context context = RuntimeEnvironment.getApplication();
         Map<String, AiTranslateConfig.GameSettings> games = new LinkedHashMap<>();
         games.put("Rance10", new AiTranslateConfig.GameSettings(
-                true, "日本語", "", "ランス=兰斯\nシィル->希露\n# comment\n魔人：魔人", "保留口癖"));
+                true, AiTranslateConfig.MODE_INJECT, "日本語", "", "ランス=兰斯\nシィル->希露\n# comment\n魔人：魔人", "保留口癖"));
         games.put("Rance01", new AiTranslateConfig.GameSettings(
-                false, AiTranslateConfig.SOURCE_AUTO, "", "", ""));
+                false, AiTranslateConfig.MODE_OVERLAY, AiTranslateConfig.SOURCE_AUTO, "", "", ""));
 
         AiTranslateConfig.GlobalConfig initial = new AiTranslateConfig.GlobalConfig(
                 0L,
@@ -94,7 +107,9 @@ public class AiTranslateTest {
         assertEquals("sk-test-1234", reloaded.getApiKey());
         assertEquals("deepseek-chat", reloaded.getModel());
         assertTrue(reloaded.forGame("Rance10").getEnabled());
+        assertEquals(AiTranslateConfig.MODE_INJECT, reloaded.forGame("Rance10").getDisplayMode());
         assertFalse(reloaded.forGame("Rance01").getEnabled());
+        assertEquals(AiTranslateConfig.MODE_OVERLAY, reloaded.forGame("Rance01").getDisplayMode());
         assertEquals(16, reloaded.getOverlayFontSizeSp());
         assertEquals(82, reloaded.getOverlayAlphaPercent());
 
@@ -216,6 +231,7 @@ public class AiTranslateTest {
                     1L,
                     "Rance10",
                     true,
+                    AiTranslateConfig.MODE_INJECT,
                     "http://127.0.0.1:" + port + "/v1",
                     "sk-loopback-key",
                     "test-model",
@@ -282,9 +298,24 @@ public class AiTranslateTest {
         assertEquals(expectedAccent, (int) activity.activeGameAccentColor());
 
         Switch toggle = activity.findViewById(R.id.switch_ai_enabled);
+        Button modeOverlay = activity.findViewById(R.id.btn_ai_mode_overlay);
+        Button modeInject = activity.findViewById(R.id.btn_ai_mode_inject);
+        View overlayCard = activity.findViewById(R.id.ai_overlay_card);
         EditText baseUrl = activity.findViewById(R.id.input_ai_base_url);
         EditText model = activity.findViewById(R.id.input_ai_model);
         Button saveBtn = activity.findViewById(R.id.btn_ai_save);
+
+        assertEquals(View.VISIBLE, overlayCard.getVisibility());
+        modeInject.performClick();
+        assertEquals(View.GONE, overlayCard.getVisibility());
+        assertEquals(
+                AiTranslateConfig.MODE_INJECT,
+                AiTranslateConfig.INSTANCE.load(context).forGame("Rance10AiTest").getDisplayMode()
+        );
+
+        modeOverlay.performClick();
+        assertEquals(View.VISIBLE, overlayCard.getVisibility());
+        modeInject.performClick();
 
         toggle.setChecked(true);
         baseUrl.setText("https://api.openai.com/v1");
@@ -293,6 +324,7 @@ public class AiTranslateTest {
 
         AiTranslateConfig.GlobalConfig loaded = AiTranslateConfig.INSTANCE.load(context);
         assertTrue(loaded.forGame("Rance10AiTest").getEnabled());
+        assertEquals(AiTranslateConfig.MODE_INJECT, loaded.forGame("Rance10AiTest").getDisplayMode());
         assertEquals("https://api.openai.com/v1", loaded.getApiBaseUrl());
         assertEquals("gpt-4o-mini", loaded.getModel());
     }

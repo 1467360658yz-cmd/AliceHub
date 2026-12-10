@@ -19,6 +19,8 @@ object AiTranslateConfig {
     const val DEFAULT_MODEL = "deepseek-chat"
     const val DEFAULT_TARGET_LANG = "简体中文"
     const val SOURCE_AUTO = "auto"
+    const val MODE_OVERLAY = "overlay"
+    const val MODE_INJECT = "inject"
     const val DEFAULT_CONTEXT_TURNS = 4
     const val MIN_CONTEXT_TURNS = 0
     const val MAX_CONTEXT_TURNS = 10
@@ -93,6 +95,7 @@ object AiTranslateConfig {
 
     data class GameSettings(
         val enabled: Boolean = false,
+        val displayMode: String = MODE_OVERLAY,
         val sourceLanguage: String = SOURCE_AUTO,
         val targetLanguageOverride: String = "",
         val glossary: String = "",
@@ -126,6 +129,7 @@ object AiTranslateConfig {
                 revision = revision,
                 gameKey = normalizeGameKey(gameKey).orEmpty(),
                 enabled = game.enabled,
+                displayMode = normalizeDisplayMode(game.displayMode),
                 apiBaseUrl = apiBaseUrl.trim(),
                 apiKey = apiKey.trim(),
                 model = model.trim(),
@@ -150,6 +154,7 @@ object AiTranslateConfig {
         val revision: Long,
         val gameKey: String,
         val enabled: Boolean,
+        val displayMode: String = MODE_OVERLAY,
         val apiBaseUrl: String,
         val apiKey: String,
         val model: String,
@@ -180,9 +185,15 @@ object AiTranslateConfig {
 
         fun isReadyToTranslate(): Boolean =
             isEndpointConfigured() && (apiKey.isNotBlank() || isLikelyLocalEndpoint())
+
+        val isInjectMode: Boolean
+            get() = normalizeDisplayMode(displayMode) == MODE_INJECT
     }
 
     private val fileLock = Any()
+
+    fun normalizeDisplayMode(raw: String?): String =
+        if (raw?.trim().equals(MODE_INJECT, ignoreCase = true)) MODE_INJECT else MODE_OVERLAY
 
     fun normalizeGameKey(raw: String?): String? =
         raw?.trim()?.takeIf { it.isNotEmpty() }
@@ -232,6 +243,20 @@ object AiTranslateConfig {
     fun isEnabledForGame(context: Context, gameKey: String?): Boolean {
         val norm = normalizeGameKey(gameKey) ?: return false
         return load(context).forGame(norm).enabled
+    }
+
+    fun updateDisplayModeForGame(context: Context, gameKey: String?, mode: String): GlobalConfig = synchronized(fileLock) {
+        val norm = normalizeGameKey(gameKey) ?: return load(context)
+        val current = load(context)
+        val normalizedMode = normalizeDisplayMode(mode)
+        val oldGame = current.forGame(norm)
+        if (oldGame.displayMode == normalizedMode) {
+            current
+        } else {
+            val updatedGames = LinkedHashMap(current.games)
+            updatedGames[norm] = oldGame.copy(displayMode = normalizedMode)
+            save(context, current.copy(games = updatedGames))
+        }
     }
 
     fun save(context: Context, config: GlobalConfig): GlobalConfig = synchronized(fileLock) {
@@ -300,6 +325,7 @@ object AiTranslateConfig {
             val norm = normalizeGameKey(key) ?: continue
             val g = JSONObject()
             g.put("enabled", gs.enabled)
+            g.put("displayMode", normalizeDisplayMode(gs.displayMode))
             g.put("sourceLanguage", gs.sourceLanguage)
             g.put("targetLanguageOverride", gs.targetLanguageOverride)
             g.put("glossary", gs.glossary)
@@ -321,6 +347,7 @@ object AiTranslateConfig {
                 val g = gamesObj.optJSONObject(key) ?: continue
                 games[norm] = GameSettings(
                     enabled = g.optBoolean("enabled", false),
+                    displayMode = normalizeDisplayMode(g.optString("displayMode", MODE_OVERLAY)),
                     sourceLanguage = g.optString("sourceLanguage", SOURCE_AUTO).ifBlank { SOURCE_AUTO },
                     targetLanguageOverride = g.optString("targetLanguageOverride", ""),
                     glossary = g.optString("glossary", ""),
