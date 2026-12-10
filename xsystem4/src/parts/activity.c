@@ -200,6 +200,24 @@ void PE_ReleaseActivities(void)
 	while (activities) PE_ReleaseActivity(activities->name, NULL);
 }
 
+void parts_activity_on_part_released(int no)
+{
+	if (!activities)
+		return;
+	for (struct activity *a = activities; a; a = a->next) {
+		for (struct activity_part **at = &a->parts; *at; ) {
+			struct activity_part *p = *at;
+			if (p->no == no) {
+				*at = p->next;
+				free_string(p->name);
+				free(p);
+			} else {
+				at = &p->next;
+			}
+		}
+	}
+}
+
 int PE_NumofActivityParts(struct string *name)
 {
 	struct activity *a = find_activity(name);

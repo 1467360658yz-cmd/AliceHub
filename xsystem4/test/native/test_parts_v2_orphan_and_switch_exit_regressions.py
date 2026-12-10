@@ -106,6 +106,7 @@ _Noreturn void _vm_error(const char *fmt, ...) { (void)fmt; abort(); }
 void sys_warning(const char *fmt, ...) { (void)fmt; }
 
 void parts_engine_dirty(void) {}
+void parts_activity_on_part_released(int no) { (void)no; }
 void parts_sprite_render(struct sprite *sp) { (void)sp; }
 cJSON *parts_sprite_to_json(struct sprite *sp, bool verbose) { (void)sp; (void)verbose; return NULL; }
 void scene_register_sprite(struct sprite *sp) { (void)sp; }
