@@ -705,14 +705,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         padBtn.visibility = if (isLegacySystem3) View.GONE else View.VISIBLE
         fontBtn.visibility = if (isLegacySystem3) View.GONE else View.VISIBLE
         aiTranslateBtn.visibility = View.VISIBLE
-        val aiGameKey = selectedItem?.let { LinkedGameStorage.resolveSaveDirBaseName(this, it.path) }
-            ?: descriptor.defaultDirName
-        val aiEffective = AiTranslateConfig.load(this).effectiveForGame(aiGameKey)
-        aiTranslateBtn.text = when {
-            !aiEffective.enabled -> getString(R.string.action_ai_translate)
-            aiEffective.isInjectMode -> getString(R.string.action_ai_translate_enabled_inject)
-            else -> getString(R.string.action_ai_translate_enabled_overlay)
-        }
+        aiTranslateBtn.text = getString(R.string.action_ai_translate)
         UiKit.styleActionRow(findViewById(R.id.btn_hub_save_manager), R.drawable.ic_save, rowAccent)
         UiKit.styleActionRow(fontBtn, R.drawable.ic_font, rowAccent)
         UiKit.styleActionRow(aiTranslateBtn, R.drawable.ic_language, rowAccent)

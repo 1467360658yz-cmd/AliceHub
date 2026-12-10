@@ -16,7 +16,7 @@ object AiTranslateConfig {
     private const val CONFIG_FILE_NAME = "ai_translate_config.json"
 
     const val DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
-    const val DEFAULT_MODEL = "deepseek-chat"
+    const val DEFAULT_MODEL = "deepseek-flash"
     const val DEFAULT_TARGET_LANG = "简体中文"
     const val SOURCE_AUTO = "auto"
     const val MODE_OVERLAY = "overlay"
@@ -54,31 +54,92 @@ object AiTranslateConfig {
             id = "deepseek",
             label = "DeepSeek",
             baseUrl = "https://api.deepseek.com/v1",
-            defaultModel = "deepseek-chat"
+            defaultModel = "deepseek-flash"
+        ),
+        ProviderPreset(
+            id = "gemini",
+            label = "Gemini",
+            baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
+            defaultModel = "gemini-3.8-flash"
         ),
         ProviderPreset(
             id = "openai",
             label = "OpenAI",
             baseUrl = "https://api.openai.com/v1",
-            defaultModel = "gpt-4o-mini"
+            defaultModel = "gpt-6-luna"
+        ),
+        ProviderPreset(
+            id = "claude",
+            label = "Claude",
+            baseUrl = "https://api.anthropic.com/v1",
+            defaultModel = "claude-haiku-5-5"
+        ),
+        ProviderPreset(
+            id = "qwen",
+            label = "通义千问",
+            baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            defaultModel = "qwen3.8-flash"
+        ),
+        ProviderPreset(
+            id = "zhipu",
+            label = "智谱 GLM",
+            baseUrl = "https://open.bigmodel.cn/api/paas/v4",
+            defaultModel = "glm-5.3-flash"
+        ),
+        ProviderPreset(
+            id = "kimi",
+            label = "Kimi",
+            baseUrl = "https://api.moonshot.cn/v1",
+            defaultModel = "kimi-k3.1-pro-highspeed"
+        ),
+        ProviderPreset(
+            id = "doubao",
+            label = "火山方舟",
+            baseUrl = "https://ark.cn-beijing.volces.com/api/v3",
+            defaultModel = "doubao-seed-2-1-lite-260915"
+        ),
+        ProviderPreset(
+            id = "minimax",
+            label = "MiniMax",
+            baseUrl = "https://api.minimaxi.com/v1",
+            defaultModel = "MiniMax-M3.1-Flash"
         ),
         ProviderPreset(
             id = "siliconflow",
             label = "硅基流动",
             baseUrl = "https://api.siliconflow.cn/v1",
-            defaultModel = "Qwen/Qwen2.5-14B-Instruct"
+            defaultModel = "Qwen/Qwen3.8-27B"
         ),
         ProviderPreset(
             id = "openrouter",
             label = "OpenRouter",
             baseUrl = "https://openrouter.ai/api/v1",
-            defaultModel = "google/gemini-2.0-flash-001"
+            defaultModel = "google/gemini-3.8-flash"
+        ),
+        ProviderPreset(
+            id = "groq",
+            label = "Groq",
+            baseUrl = "https://api.groq.com/openai/v1",
+            defaultModel = "qwen/qwen3.8-27b"
+        ),
+        ProviderPreset(
+            id = "xai",
+            label = "xAI Grok",
+            baseUrl = "https://api.x.ai/v1",
+            defaultModel = "grok-4.7"
+        ),
+        ProviderPreset(
+            id = "sakura",
+            label = "SakuraLLM",
+            baseUrl = "http://127.0.0.1:8080/v1",
+            defaultModel = "sakura",
+            requiresApiKey = false
         ),
         ProviderPreset(
             id = "ollama",
             label = "Ollama",
             baseUrl = "http://127.0.0.1:11434/v1",
-            defaultModel = "qwen2.5:7b",
+            defaultModel = "qwen3.5:9b",
             requiresApiKey = false
         )
     )
@@ -101,7 +162,7 @@ object AiTranslateConfig {
 
     data class GameSettings(
         val enabled: Boolean = false,
-        val displayMode: String = MODE_OVERLAY,
+        val displayMode: String = MODE_INJECT,
         val sourceLanguage: String = SOURCE_AUTO,
         val targetLanguageOverride: String = "",
         val glossary: String = "",
@@ -166,7 +227,7 @@ object AiTranslateConfig {
         val revision: Long,
         val gameKey: String,
         val enabled: Boolean,
-        val displayMode: String = MODE_OVERLAY,
+        val displayMode: String = MODE_INJECT,
         val apiBaseUrl: String,
         val apiKey: String,
         val model: String,
@@ -208,7 +269,7 @@ object AiTranslateConfig {
     private val fileLock = Any()
 
     fun normalizeDisplayMode(raw: String?): String =
-        if (raw?.trim().equals(MODE_INJECT, ignoreCase = true)) MODE_INJECT else MODE_OVERLAY
+        if (raw?.trim().equals(MODE_OVERLAY, ignoreCase = true)) MODE_OVERLAY else MODE_INJECT
 
     fun normalizeGameKey(raw: String?): String? =
         raw?.trim()?.takeIf { it.isNotEmpty() }
@@ -407,7 +468,7 @@ object AiTranslateConfig {
                 val g = gamesObj.optJSONObject(key) ?: continue
                 games[norm] = GameSettings(
                     enabled = g.optBoolean("enabled", false),
-                    displayMode = normalizeDisplayMode(g.optString("displayMode", MODE_OVERLAY)),
+                    displayMode = normalizeDisplayMode(g.optString("displayMode", MODE_INJECT)),
                     sourceLanguage = g.optString("sourceLanguage", SOURCE_AUTO).ifBlank { SOURCE_AUTO },
                     targetLanguageOverride = g.optString("targetLanguageOverride", ""),
                     glossary = g.optString("glossary", ""),

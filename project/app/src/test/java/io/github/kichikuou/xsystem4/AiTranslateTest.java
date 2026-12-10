@@ -1,7 +1,10 @@
 package io.github.kichikuou.xsystem4;
 
+import android.app.AlertDialog;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
+import android.os.Looper;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
@@ -14,8 +17,10 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.ConscryptMode;
+import org.robolectric.shadows.ShadowAlertDialog;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
@@ -196,6 +201,46 @@ public class AiTranslateTest {
                 "https://proxy.example.com/custom/chat/completions",
                 OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint("https://proxy.example.com/custom/chat/completions")
         );
+        assertEquals(
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint("https://generativelanguage.googleapis.com/v1beta/openai")
+        );
+        assertEquals(
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint("https://generativelanguage.googleapis.com/v1beta")
+        );
+        assertEquals(
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint("https://generativelanguage.googleapis.com")
+        );
+        assertEquals(
+                "API key not valid.",
+                OpenAiTranslateClient.INSTANCE.extractApiErrorMessageFromBody$app_debug(
+                        "[{\"error\":{\"code\":400,\"message\":\"API key not valid.\"}}]"
+                )
+        );
+        assertEquals(
+                "invalid_token",
+                OpenAiTranslateClient.INSTANCE.extractApiErrorMessageFromBody$app_debug(
+                        "{\"error\":\"invalid_token\"}"
+                )
+        );
+        boolean foundGemini = false;
+        for (AiTranslateConfig.ProviderPreset preset : AiTranslateConfig.INSTANCE.getPROVIDER_PRESETS()) {
+            assertFalse("Preset label empty: " + preset.getId(), preset.getLabel().trim().isEmpty());
+            assertFalse("Preset model empty: " + preset.getId(), preset.getDefaultModel().trim().isEmpty());
+            String resolved = OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint(preset.getBaseUrl());
+            assertTrue("Resolved endpoint invalid: " + resolved, resolved.endsWith("/chat/completions"));
+            if ("gemini".equals(preset.getId())) {
+                foundGemini = true;
+                assertEquals(
+                        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                        resolved
+                );
+            }
+        }
+        assertTrue("Gemini preset must be present", foundGemini);
+        assertTrue("Should expose expanded provider presets", AiTranslateConfig.INSTANCE.getPROVIDER_PRESETS().size() >= 12);
         try {
             OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint("file:///etc/passwd");
             fail("Expected TranslateException for non-http scheme");
@@ -346,9 +391,9 @@ public class AiTranslateTest {
         EditText model = activity.findViewById(R.id.input_ai_model);
         Button saveBtn = activity.findViewById(R.id.btn_ai_save);
 
-        assertEquals(View.VISIBLE, overlayCard.getVisibility());
-        modeInject.performClick();
+        // Default mode is now MODE_INJECT, so overlay appearance card starts hidden.
         assertEquals(View.GONE, overlayCard.getVisibility());
+        assertFalse(activity.hasUnsavedChanges$app_debug());
         assertEquals(
                 AiTranslateConfig.MODE_INJECT,
                 AiTranslateConfig.INSTANCE.load(context).forGame("Rance10AiTest").getDisplayMode()
@@ -356,18 +401,87 @@ public class AiTranslateTest {
 
         modeOverlay.performClick();
         assertEquals(View.VISIBLE, overlayCard.getVisibility());
+        assertTrue(activity.hasUnsavedChanges$app_debug());
+        assertEquals(
+                AiTranslateConfig.MODE_INJECT,
+                AiTranslateConfig.INSTANCE.load(context).forGame("Rance10AiTest").getDisplayMode()
+        );
         modeInject.performClick();
+        assertEquals(View.GONE, overlayCard.getVisibility());
+        assertFalse(activity.hasUnsavedChanges$app_debug());
 
         toggle.setChecked(true);
         baseUrl.setText("https://api.openai.com/v1");
-        model.setText("gpt-4o-mini");
+        model.setText("gpt-6-luna");
+        assertTrue(activity.hasUnsavedChanges$app_debug());
         saveBtn.performClick();
+        assertFalse(activity.hasUnsavedChanges$app_debug());
 
         AiTranslateConfig.GlobalConfig loaded = AiTranslateConfig.INSTANCE.load(context);
         assertTrue(loaded.forGame("Rance10AiTest").getEnabled());
         assertEquals(AiTranslateConfig.MODE_INJECT, loaded.forGame("Rance10AiTest").getDisplayMode());
         assertEquals("https://api.openai.com/v1", loaded.getApiBaseUrl());
-        assertEquals("gpt-4o-mini", loaded.getModel());
+        assertEquals("gpt-6-luna", loaded.getModel());
+    }
+
+    @Test
+    public void settingsActivityPromptsOnBackWhenUnsavedAndSupportsSaveOrDiscard() {
+        Context context = RuntimeEnvironment.getApplication();
+        String gameKey = "Rance10UnsavedTest";
+        Intent intent = new Intent(context, AiTranslateSettingsActivity.class);
+        intent.putExtra(AiTranslateSettingsActivity.EXTRA_GAME_ID, GameCatalog.ID_RANCE10);
+        intent.putExtra(AiTranslateSettingsActivity.EXTRA_GAME_KEY, gameKey);
+
+        // 1. Clean back press finishes immediately without showing a dialog.
+        AiTranslateSettingsActivity cleanActivity = Robolectric
+                .buildActivity(AiTranslateSettingsActivity.class, intent).create().resume().get();
+        assertFalse(cleanActivity.hasUnsavedChanges$app_debug());
+        cleanActivity.onBackPressed();
+        assertTrue(cleanActivity.isFinishing());
+
+        // 2. Editing without saving shows dialog; Cancel stays, Discard closes without saving.
+        AiTranslateSettingsActivity discardActivity = Robolectric
+                .buildActivity(AiTranslateSettingsActivity.class, intent).create().resume().get();
+        EditText modelEdit = discardActivity.findViewById(R.id.input_ai_model);
+        String originalModel = modelEdit.getText().toString();
+        modelEdit.setText("gemini-3.8-flash");
+        assertTrue(discardActivity.hasUnsavedChanges$app_debug());
+
+        discardActivity.onBackPressed();
+        assertFalse(discardActivity.isFinishing());
+        AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull(dialog);
+        assertTrue(dialog.isShowing());
+        dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertFalse(discardActivity.isFinishing());
+
+        discardActivity.onBackPressed();
+        AlertDialog dialog2 = ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull(dialog2);
+        dialog2.getButton(DialogInterface.BUTTON_NEUTRAL).performClick();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue(discardActivity.isFinishing());
+        assertEquals(originalModel, AiTranslateConfig.INSTANCE.load(context).getModel());
+
+        // 3. Positive button saves changes and finishes.
+        AiTranslateSettingsActivity saveActivity = Robolectric
+                .buildActivity(AiTranslateSettingsActivity.class, intent).create().resume().get();
+        EditText baseUrlEdit = saveActivity.findViewById(R.id.input_ai_base_url);
+        EditText saveModelEdit = saveActivity.findViewById(R.id.input_ai_model);
+        baseUrlEdit.setText("https://generativelanguage.googleapis.com/v1beta/openai");
+        saveModelEdit.setText("gemini-3.8-flash");
+        saveActivity.onBackPressed();
+        assertFalse(saveActivity.isFinishing());
+        AlertDialog saveDialog = ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull(saveDialog);
+        saveDialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue(saveActivity.isFinishing());
+
+        AiTranslateConfig.GlobalConfig persisted = AiTranslateConfig.INSTANCE.load(context);
+        assertEquals("https://generativelanguage.googleapis.com/v1beta/openai", persisted.getApiBaseUrl());
+        assertEquals("gemini-3.8-flash", persisted.getModel());
     }
 
     @Test

@@ -1,6 +1,7 @@
 package io.github.kichikuou.xsystem4
 
 import android.app.AlertDialog
+import android.os.Build
 import android.os.Bundle
 import android.text.method.HideReturnsTransformationMethod
 import android.text.method.PasswordTransformationMethod
@@ -14,6 +15,8 @@ import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -34,19 +37,43 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
         const val EXTRA_GAME_ID = "EXTRA_AI_GAME_ID"
         const val EXTRA_GAME_TITLE = "EXTRA_AI_GAME_TITLE"
         private const val STATE_GAME_KEY = "STATE_AI_GAME_KEY"
+        private const val STATE_DISPLAY_MODE = "STATE_AI_DISPLAY_MODE"
+        private const val STATE_TARGET_LANG = "STATE_AI_TARGET_LANG"
+        private const val STATE_SOURCE_LANG = "STATE_AI_SOURCE_LANG"
     }
+
+    private data class FormSnapshot(
+        val enabled: Boolean = false,
+        val displayMode: String = AiTranslateConfig.MODE_INJECT,
+        val apiBaseUrl: String = AiTranslateConfig.DEFAULT_BASE_URL,
+        val apiKey: String = "",
+        val model: String = AiTranslateConfig.DEFAULT_MODEL,
+        val targetLanguage: String = AiTranslateConfig.DEFAULT_TARGET_LANG,
+        val sourceLanguage: String = AiTranslateConfig.SOURCE_AUTO,
+        val contextTurns: Int = AiTranslateConfig.DEFAULT_CONTEXT_TURNS,
+        val prefetchCount: Int = AiTranslateConfig.DEFAULT_PREFETCH_COUNT,
+        val timeoutSeconds: Int = AiTranslateConfig.DEFAULT_TIMEOUT_SECONDS,
+        val glossary: String = "",
+        val customPrompt: String = "",
+        val showOriginalText: Boolean = true,
+        val overlayFontSizeSp: Int = AiTranslateConfig.DEFAULT_FONT_SIZE_SP,
+        val overlayAlphaPercent: Int = AiTranslateConfig.DEFAULT_ALPHA_PERCENT
+    )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var gameKey: String = ""
     private var accentColor: Int? = null
     private var globalConfig: AiTranslateConfig.GlobalConfig = AiTranslateConfig.GlobalConfig()
-    private var selectedDisplayMode: String = AiTranslateConfig.MODE_OVERLAY
+    private var savedSnapshot: FormSnapshot = FormSnapshot()
+    private var selectedDisplayMode: String = AiTranslateConfig.MODE_INJECT
     private var selectedTargetLang: String = AiTranslateConfig.DEFAULT_TARGET_LANG
     private var selectedSourceLang: String = AiTranslateConfig.SOURCE_AUTO
     private var apiKeyVisible = false
     private var testInFlight = false
     private var activeTestCancel: OpenAiTranslateClient.CancelHandle? = null
+    private var backInvokedCallback: Any? = null
+    private var unsavedDialog: AlertDialog? = null
 
     private lateinit var switchEnabled: Switch
     private lateinit var headerSummary: TextView
@@ -101,16 +128,36 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
         bindViews()
         populatePresets()
         loadIntoViews()
+        if (savedInstanceState != null) {
+            savedInstanceState.getString(STATE_DISPLAY_MODE)?.let {
+                selectedDisplayMode = AiTranslateConfig.normalizeDisplayMode(it)
+            }
+            savedInstanceState.getString(STATE_TARGET_LANG)?.takeIf { it.isNotBlank() }?.let {
+                selectedTargetLang = it
+                btnTargetLang.text = it
+            }
+            savedInstanceState.getString(STATE_SOURCE_LANG)?.takeIf { it.isNotBlank() }?.let {
+                selectedSourceLang = it
+                btnSourceLang.text = sourceLanguageDisplayLabel(it)
+            }
+        }
         applyAccent()
         wireListeners()
+        registerModernBackCallback()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(STATE_GAME_KEY, gameKey)
+        outState.putString(STATE_DISPLAY_MODE, selectedDisplayMode)
+        outState.putString(STATE_TARGET_LANG, selectedTargetLang)
+        outState.putString(STATE_SOURCE_LANG, selectedSourceLang)
     }
 
     override fun onDestroy() {
+        unsavedDialog?.dismiss()
+        unsavedDialog = null
+        unregisterModernBackCallback()
         activeTestCancel?.cancel()
         activeTestCancel = null
         scope.cancel()
@@ -119,10 +166,64 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         if (item.itemId == android.R.id.home) {
-            finish()
+            handleNavigateBack()
             return true
         }
         return super.onOptionsItemSelected(item)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        handleNavigateBack()
+    }
+
+    private fun registerModernBackCallback() {
+        if (Build.VERSION.SDK_INT >= 33 && backInvokedCallback == null) {
+            val cb = OnBackInvokedCallback {
+                handleNavigateBack()
+            }
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                cb
+            )
+            backInvokedCallback = cb
+        }
+    }
+
+    private fun unregisterModernBackCallback() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            val cb = backInvokedCallback as? OnBackInvokedCallback ?: return
+            try {
+                onBackInvokedDispatcher.unregisterOnBackInvokedCallback(cb)
+            } catch (_: Throwable) {
+            }
+            backInvokedCallback = null
+        }
+    }
+
+    internal fun hasUnsavedChanges(): Boolean = captureFormSnapshot() != savedSnapshot
+
+    private fun handleNavigateBack() {
+        if (!hasUnsavedChanges()) {
+            finish()
+            return
+        }
+        if (unsavedDialog?.isShowing == true) return
+        val dlg = AlertDialog.Builder(this)
+            .setTitle(R.string.ai_translate_unsaved_title)
+            .setMessage(R.string.ai_translate_unsaved_msg)
+            .setPositiveButton(R.string.ai_translate_unsaved_save) { _, _ ->
+                saveConfig(showToast = true)
+                finish()
+            }
+            .setNeutralButton(R.string.ai_translate_unsaved_discard) { _, _ ->
+                finish()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .setOnDismissListener { unsavedDialog = null }
+            .show()
+        accentColor?.let { UiKit.tintAlertDialog(dlg, it) }
+        unsavedDialog = dlg
     }
 
     private fun bindViews() {
@@ -181,6 +282,7 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
                 setOnClickListener {
                     inputBaseUrl.setText(preset.baseUrl)
                     inputModel.setText(preset.defaultModel)
+                    refreshHeaderSummary()
                     Toast.makeText(
                         this@AiTranslateSettingsActivity,
                         getString(R.string.ai_translate_preset_applied, preset.label),
@@ -192,33 +294,94 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
         }
     }
 
+    private fun snapshotFromConfig(
+        config: AiTranslateConfig.GlobalConfig,
+        game: AiTranslateConfig.GameSettings
+    ): FormSnapshot = FormSnapshot(
+        enabled = game.enabled,
+        displayMode = AiTranslateConfig.normalizeDisplayMode(game.displayMode),
+        apiBaseUrl = config.apiBaseUrl.trim(),
+        apiKey = config.apiKey.trim(),
+        model = config.model.trim(),
+        targetLanguage = game.targetLanguageOverride.trim()
+            .ifEmpty { config.targetLanguage.trim().ifEmpty { AiTranslateConfig.DEFAULT_TARGET_LANG } },
+        sourceLanguage = game.sourceLanguage.trim().ifEmpty { AiTranslateConfig.SOURCE_AUTO },
+        contextTurns = config.contextTurns.coerceIn(
+            AiTranslateConfig.MIN_CONTEXT_TURNS,
+            AiTranslateConfig.MAX_CONTEXT_TURNS
+        ),
+        prefetchCount = config.prefetchCount.coerceIn(
+            AiTranslateConfig.MIN_PREFETCH_COUNT,
+            AiTranslateConfig.MAX_PREFETCH_COUNT
+        ),
+        timeoutSeconds = config.timeoutSeconds.coerceIn(
+            AiTranslateConfig.MIN_TIMEOUT_SECONDS,
+            AiTranslateConfig.MAX_TIMEOUT_SECONDS
+        ),
+        glossary = game.glossary.trim(),
+        customPrompt = game.customPrompt.trim(),
+        showOriginalText = config.showOriginalText,
+        overlayFontSizeSp = config.overlayFontSizeSp.coerceIn(
+            AiTranslateConfig.MIN_FONT_SIZE_SP,
+            AiTranslateConfig.MAX_FONT_SIZE_SP
+        ),
+        overlayAlphaPercent = config.overlayAlphaPercent.coerceIn(
+            AiTranslateConfig.MIN_ALPHA_PERCENT,
+            AiTranslateConfig.MAX_ALPHA_PERCENT
+        )
+    )
+
+    private fun captureFormSnapshot(): FormSnapshot = FormSnapshot(
+        enabled = switchEnabled.isChecked,
+        displayMode = AiTranslateConfig.normalizeDisplayMode(selectedDisplayMode),
+        apiBaseUrl = inputBaseUrl.text?.toString()?.trim().orEmpty(),
+        apiKey = inputApiKey.text?.toString()?.trim().orEmpty(),
+        model = inputModel.text?.toString()?.trim().orEmpty(),
+        targetLanguage = selectedTargetLang.trim().ifEmpty { AiTranslateConfig.DEFAULT_TARGET_LANG },
+        sourceLanguage = selectedSourceLang.trim().ifEmpty { AiTranslateConfig.SOURCE_AUTO },
+        contextTurns = (AiTranslateConfig.MIN_CONTEXT_TURNS + seekContextTurns.progress)
+            .coerceIn(AiTranslateConfig.MIN_CONTEXT_TURNS, AiTranslateConfig.MAX_CONTEXT_TURNS),
+        prefetchCount = (AiTranslateConfig.MIN_PREFETCH_COUNT + seekPrefetch.progress)
+            .coerceIn(AiTranslateConfig.MIN_PREFETCH_COUNT, AiTranslateConfig.MAX_PREFETCH_COUNT),
+        timeoutSeconds = (AiTranslateConfig.MIN_TIMEOUT_SECONDS + seekTimeout.progress)
+            .coerceIn(AiTranslateConfig.MIN_TIMEOUT_SECONDS, AiTranslateConfig.MAX_TIMEOUT_SECONDS),
+        glossary = inputGlossary.text?.toString()?.trim().orEmpty(),
+        customPrompt = inputCustomPrompt.text?.toString()?.trim().orEmpty(),
+        showOriginalText = switchShowOriginal.isChecked,
+        overlayFontSizeSp = (AiTranslateConfig.MIN_FONT_SIZE_SP + seekFontSize.progress)
+            .coerceIn(AiTranslateConfig.MIN_FONT_SIZE_SP, AiTranslateConfig.MAX_FONT_SIZE_SP),
+        overlayAlphaPercent = (AiTranslateConfig.MIN_ALPHA_PERCENT + seekAlpha.progress)
+            .coerceIn(AiTranslateConfig.MIN_ALPHA_PERCENT, AiTranslateConfig.MAX_ALPHA_PERCENT)
+    )
+
     private fun loadIntoViews() {
         globalConfig = AiTranslateConfig.load(this)
         val game = globalConfig.forGame(gameKey)
+        savedSnapshot = snapshotFromConfig(globalConfig, game)
 
-        switchEnabled.isChecked = game.enabled
-        selectedDisplayMode = AiTranslateConfig.normalizeDisplayMode(game.displayMode)
-        inputBaseUrl.setText(globalConfig.apiBaseUrl)
-        inputApiKey.setText(globalConfig.apiKey)
-        inputModel.setText(globalConfig.model)
-        selectedTargetLang = game.targetLanguageOverride.ifBlank { globalConfig.targetLanguage }
-        selectedSourceLang = game.sourceLanguage.ifBlank { AiTranslateConfig.SOURCE_AUTO }
+        switchEnabled.isChecked = savedSnapshot.enabled
+        selectedDisplayMode = savedSnapshot.displayMode
+        inputBaseUrl.setText(savedSnapshot.apiBaseUrl)
+        inputApiKey.setText(savedSnapshot.apiKey)
+        inputModel.setText(savedSnapshot.model)
+        selectedTargetLang = savedSnapshot.targetLanguage
+        selectedSourceLang = savedSnapshot.sourceLanguage
         btnTargetLang.text = selectedTargetLang
         btnSourceLang.text = sourceLanguageDisplayLabel(selectedSourceLang)
 
-        seekContextTurns.progress = (globalConfig.contextTurns - AiTranslateConfig.MIN_CONTEXT_TURNS)
+        seekContextTurns.progress = (savedSnapshot.contextTurns - AiTranslateConfig.MIN_CONTEXT_TURNS)
             .coerceIn(0, seekContextTurns.max)
-        seekPrefetch.progress = (globalConfig.prefetchCount - AiTranslateConfig.MIN_PREFETCH_COUNT)
+        seekPrefetch.progress = (savedSnapshot.prefetchCount - AiTranslateConfig.MIN_PREFETCH_COUNT)
             .coerceIn(0, seekPrefetch.max)
-        seekTimeout.progress = (globalConfig.timeoutSeconds - AiTranslateConfig.MIN_TIMEOUT_SECONDS)
+        seekTimeout.progress = (savedSnapshot.timeoutSeconds - AiTranslateConfig.MIN_TIMEOUT_SECONDS)
             .coerceIn(0, seekTimeout.max)
-        inputGlossary.setText(game.glossary)
-        inputCustomPrompt.setText(game.customPrompt)
+        inputGlossary.setText(savedSnapshot.glossary)
+        inputCustomPrompt.setText(savedSnapshot.customPrompt)
 
-        switchShowOriginal.isChecked = globalConfig.showOriginalText
-        seekFontSize.progress = (globalConfig.overlayFontSizeSp - AiTranslateConfig.MIN_FONT_SIZE_SP)
+        switchShowOriginal.isChecked = savedSnapshot.showOriginalText
+        seekFontSize.progress = (savedSnapshot.overlayFontSizeSp - AiTranslateConfig.MIN_FONT_SIZE_SP)
             .coerceIn(0, seekFontSize.max)
-        seekAlpha.progress = (globalConfig.overlayAlphaPercent - AiTranslateConfig.MIN_ALPHA_PERCENT)
+        seekAlpha.progress = (savedSnapshot.overlayAlphaPercent - AiTranslateConfig.MIN_ALPHA_PERCENT)
             .coerceIn(0, seekAlpha.max)
 
         updateSliderLabels()
@@ -291,7 +454,6 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
         seekAlpha.setOnSeekBarChangeListener(sliderListener)
 
         switchEnabled.setOnCheckedChangeListener { _, _ ->
-            saveConfig(showToast = false)
             refreshHeaderSummary()
         }
 
@@ -299,7 +461,6 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
             if (selectedDisplayMode != AiTranslateConfig.MODE_OVERLAY) {
                 selectedDisplayMode = AiTranslateConfig.MODE_OVERLAY
                 updateModeButtonsUi()
-                saveConfig(showToast = false)
                 refreshHeaderSummary()
             }
         }
@@ -307,7 +468,6 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
             if (selectedDisplayMode != AiTranslateConfig.MODE_INJECT) {
                 selectedDisplayMode = AiTranslateConfig.MODE_INJECT
                 updateModeButtonsUi()
-                saveConfig(showToast = false)
                 refreshHeaderSummary()
             }
         }
@@ -383,6 +543,7 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
     private fun saveConfig(showToast: Boolean): AiTranslateConfig.GlobalConfig {
         val saved = AiTranslateConfig.save(this, buildConfigFromInputs())
         globalConfig = saved
+        savedSnapshot = snapshotFromConfig(saved, saved.forGame(gameKey))
         if (showToast) {
             Toast.makeText(this, R.string.ai_translate_saved, Toast.LENGTH_SHORT).show()
         }
@@ -400,7 +561,6 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
             showTestMessage(getString(R.string.ai_translate_err_missing_key), isError = true)
             return
         }
-        saveConfig(showToast = false)
         testInFlight = true
         btnTestConnection.isEnabled = false
         showTestMessage(getString(R.string.ai_translate_testing), isError = false)

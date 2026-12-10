@@ -73,22 +73,22 @@
                 android:orientation="horizontal">
 
                 <Button
-                    android:id="@+id/btn_ai_mode_overlay"
+                    android:id="@+id/btn_ai_mode_inject"
                     style="@style/Widget.Launcher.Button"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_marginEnd="4dp"
                     android:layout_weight="1"
-                    android:text="@string/ai_translate_mode_overlay" />
+                    android:text="@string/ai_translate_mode_inject" />
 
                 <Button
-                    android:id="@+id/btn_ai_mode_inject"
+                    android:id="@+id/btn_ai_mode_overlay"
                     style="@style/Widget.Launcher.Button"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_marginStart="4dp"
                     android:layout_weight="1"
-                    android:text="@string/ai_translate_mode_inject" />
+                    android:text="@string/ai_translate_mode_overlay" />
             </LinearLayout>
 
             <TextView
@@ -162,6 +162,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
+                android:fadingEdgeLength="16dp"
+                android:requiresFadingEdge="horizontal"
                 android:scrollbars="none">
 
                 <LinearLayout

@@ -88,7 +88,16 @@ object OpenAiTranslateClient {
         if (lower.endsWith("/chat/completions")) {
             return trimmed
         }
+        val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
         val path = uri.rawPath.orEmpty().trimEnd('/')
+        if (host == "generativelanguage.googleapis.com") {
+            if (path.isEmpty()) {
+                return "$trimmed/v1beta/openai/chat/completions"
+            }
+            if (path.equals("/v1beta", ignoreCase = true) || path.equals("/v1", ignoreCase = true)) {
+                return "$trimmed/openai/chat/completions"
+            }
+        }
         if (path.isEmpty()) {
             return "$trimmed/v1/chat/completions"
         }
@@ -307,8 +316,29 @@ object OpenAiTranslateClient {
             val msg = errObj.optString("message", "").trim()
             if (msg.isNotEmpty()) return msg
         }
+        val errStr = root.opt("error") as? String
+        if (!errStr.isNullOrBlank()) return errStr.trim()
         val msg = root.optString("message", "").trim()
         return msg.ifEmpty { null }
+    }
+
+    internal fun extractApiErrorMessageFromBody(body: String): String? {
+        val trimmed = body.trim()
+        if (trimmed.isEmpty()) return null
+        return try {
+            if (trimmed.startsWith("[")) {
+                val arr = JSONArray(trimmed)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    extractApiErrorMessage(obj)?.let { return it }
+                }
+                null
+            } else {
+                extractApiErrorMessage(JSONObject(trimmed))
+            }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     @JvmOverloads
@@ -391,11 +421,7 @@ object OpenAiTranslateClient {
             // Draining and closing the response stream returns the socket to HTTP keep-alive pool.
             keepAliveReusable = (code in 200..299 && body.length < MAX_RESPONSE_BYTES)
             if (code !in 200..299) {
-                val detail = try {
-                    extractApiErrorMessage(JSONObject(body))
-                } catch (_: Throwable) {
-                    null
-                }
+                val detail = extractApiErrorMessageFromBody(body)
                 throw TranslateException(code, formatHttpError(code, detail))
             }
             val elapsed = maxOf(1L, (System.nanoTime() / 1_000_000L) - startMs)
