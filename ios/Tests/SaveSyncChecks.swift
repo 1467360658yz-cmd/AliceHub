@@ -446,6 +446,57 @@ struct SaveSyncChecks {
 
         SaveSyncFolder.clear()
         check(!SaveSyncFolder.isConfigured)
-        print("PASS: pull/push, upload only, unchanged rewrite, restores, conflicts, hidden skip, backups, idempotence, placeholder safety, sync-all, symlink roots, /private paths, target/source rechecks, upload cancellation, transactional replace rollback, bookmark capture, read-only check, all-saves zip fallback")
+
+        // WebDAV config persistence, URL/path normalization, ignore rules, and PROPFIND XML parsing.
+        let webdavSupport = root.appendingPathComponent("webdav-support")
+        let wdCfg = WebDavConfig(
+            enabled: true,
+            autoSync: true,
+            serverUrl: "dav.example.com/dav/",
+            username: "alice",
+            password: "secret",
+            remotePath: "AliceHub//Saves/"
+        )
+        check(wdCfg.normalizedServerUrl() == "https://dav.example.com/dav")
+        check(wdCfg.normalizedRemotePath() == "/AliceHub/Saves")
+        try WebDavSaveSync.saveConfig(wdCfg, support: webdavSupport)
+        let loadedWd = WebDavSaveSync.loadConfig(support: webdavSupport)
+        check(loadedWd.enabled && loadedWd.autoSync && loadedWd.serverUrl == "https://dav.example.com/dav")
+        check(loadedWd.username == "alice" && loadedWd.password == "secret" && loadedWd.remotePath == "/AliceHub/Saves")
+        WebDavSaveSync.clearConfig(support: webdavSupport)
+        check(!WebDavSaveSync.loadConfig(support: webdavSupport).isConfigured)
+
+        check(WebDavSaveSync.shouldIgnoreEntry(".nomedia"))
+        check(WebDavSaveSync.shouldIgnoreEntry("crash.log"))
+        check(WebDavSaveSync.shouldIgnoreEntry("LocalSave1.asd.hub-edit.bak"))
+        check(WebDavSaveSync.shouldIgnoreEntry("LocalSave1.conflict-20261210-120000.asd"))
+        check(!WebDavSaveSync.shouldIgnoreEntry("LocalSave1.asd"))
+
+        let propXml = Data("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <D:multistatus xmlns:D="DAV:">
+          <D:response>
+            <D:href>/dav/AliceHub/Saves/</D:href>
+            <D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
+          </D:response>
+          <D:response>
+            <D:href>/dav/AliceHub/Saves/%E5%85%B0%E6%96%AF10/</D:href>
+            <D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
+          </D:response>
+          <D:response>
+            <D:href>https://dav.example.com/dav/AliceHub/Saves/save%201.asd</D:href>
+            <D:propstat>
+              <D:prop><D:resourcetype/><D:getcontentlength>128</D:getcontentlength><D:getetag>"v1"</D:getetag></D:prop>
+              <D:status>HTTP/1.1 200 OK</D:status>
+            </D:propstat>
+          </D:response>
+        </D:multistatus>
+        """.utf8)
+        let parsedEntries = WebDavClient.parsePropfindXml(propXml, requestedPath: "/dav/AliceHub/Saves/", parentRelPath: "")
+        check(parsedEntries.count == 2)
+        check(parsedEntries.contains { $0.isDirectory && $0.name == "兰斯10" })
+        check(parsedEntries.contains { !$0.isDirectory && $0.name == "save 1.asd" && $0.size == 128 && $0.etag == "\"v1\"" })
+
+        print("PASS: pull/push, upload only, unchanged rewrite, restores, conflicts, hidden skip, backups, idempotence, placeholder safety, sync-all, symlink roots, /private paths, target/source rechecks, upload cancellation, transactional replace rollback, bookmark capture, read-only check, all-saves zip fallback, webdav config/xml")
     }
 }

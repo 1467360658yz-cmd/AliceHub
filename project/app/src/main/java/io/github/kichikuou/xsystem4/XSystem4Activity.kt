@@ -1106,6 +1106,11 @@ class XSystem4Activity : SDLActivity() {
                 GameModifierBridge.syncLockMaskFromNative(this, localSeq)
             }
         }
+        if (!isDestroying) {
+            launchedSaveDir?.takeIf { it.isNotBlank() }?.let { dirPath ->
+                WebDavSaveSync.triggerBackgroundUploadAsync(this, java.io.File(dirPath))
+            }
+        }
         super.onPause()
         traceEditorReturn("onPause.end")
     }

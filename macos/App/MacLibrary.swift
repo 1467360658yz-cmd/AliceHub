@@ -143,7 +143,7 @@ struct MacLaunchPlan {
         let localSaves = saves(for: item)
         let savePath = MacPaths.identity(localSaves)
         let name = saveSyncName(for: item)
-        let syncSaveKey: String? = SaveSyncFolder.isConfigured ? name.lowercased() : nil
+        let syncSaveKey: String? = (SaveSyncFolder.isConfigured || WebDavSaveSync.loadConfig().isAutoSyncActive) ? name.lowercased() : nil
         guard !sessions.entries.contains(where: { entry in
             entry.id == item.id ||
             entry.savePath == savePath ||
@@ -156,6 +156,11 @@ struct MacLaunchPlan {
             do {
                 try FileManager.default.createDirectory(at: localSaves, withIntermediateDirectories: true)
                 _ = try SaveSyncFolder.sync(game: name, localDirectory: localSaves)
+                let wdCfg = WebDavSaveSync.loadConfig()
+                if wdCfg.isAutoSyncActive {
+                    do { _ = try WebDavSaveSync.sync(game: name, mode: .twoWay, localDirectory: localSaves, configOverride: wdCfg) }
+                    catch { print("WebDAV launch sync failed: \(error.localizedDescription)") }
+                }
                 DispatchQueue.main.async { self?.launchReady(item) }
             } catch { DispatchQueue.main.async { self?.library.launching = false; self?.error = error.localizedDescription } }
         }
@@ -200,7 +205,7 @@ struct MacLaunchPlan {
             child.standardOutput = handle
             child.standardError = handle
             let saveName = saveSyncName(for: item)
-            let syncSaveKey: String? = SaveSyncFolder.isConfigured ? saveName.lowercased() : nil
+            let syncSaveKey: String? = (SaveSyncFolder.isConfigured || WebDavSaveSync.loadConfig().isAutoSyncActive) ? saveName.lowercased() : nil
             try sessions.start(id: item.id, name: title, savePath: MacPaths.identity(saves), syncSaveKey: syncSaveKey, process: child, output: handle, visibilityDirectory: visibilityDirectory) { [weak self] child in
                     guard let self else { return }
                     let transfer = UUID(); HubTransferActivity.setActive(true, token: transfer)
@@ -209,6 +214,11 @@ struct MacLaunchPlan {
                         var failure: String?
                         do { _ = try SaveSyncFolder.sync(game: saveName, mode: .uploadOnly, localDirectory: saves) }
                         catch { failure = error.localizedDescription }
+                        let wdCfg = WebDavSaveSync.loadConfig()
+                        if wdCfg.isAutoSyncActive {
+                            do { _ = try WebDavSaveSync.sync(game: saveName, mode: .uploadOnly, localDirectory: saves, configOverride: wdCfg) }
+                            catch { if failure == nil { failure = error.localizedDescription } }
+                        }
                         let result = failure
                         DispatchQueue.main.async {
                             if let result { self.lastSyncError = result; self.error = result }

@@ -2276,5 +2276,75 @@
 	<string>默認啓動入口</string>
 	<key>默认（目录顺序）</key>
 	<string>默認（目錄順序）</string>
+	<key>WebDAV 存档同步</key>
+	<string>WebDAV 存檔同步</string>
+	<key>WebDAV 服务器地址无效。</key>
+	<string>WebDAV 伺服器位址無效。</string>
+	<key>WebDAV 认证失败（HTTP %lld），请检查用户名和密码。</key>
+	<string>WebDAV 驗證失敗（HTTP %lld），請檢查使用者名稱和密碼。</string>
+	<key>WebDAV 请求失败（%@：HTTP %lld）。</key>
+	<string>WebDAV 請求失敗（%@：HTTP %lld）。</string>
+	<key>同步已取消。</key>
+	<string>同步已取消。</string>
+	<key>服务器响应异常。</key>
+	<string>伺服器回應異常。</string>
+	<key>未配置</key>
+	<string>未設定</string>
+	<key>已停用</key>
+	<string>已停用</string>
+	<key>自动同步</key>
+	<string>自動同步</string>
+	<key>手动同步</key>
+	<string>手動同步</string>
+	<key>同步选项</key>
+	<string>同步選項</string>
+	<key>启用 WebDAV 同步</key>
+	<string>啟用 WebDAV 同步</string>
+	<key>启动游戏前双向同步，切到后台或退出游戏时自动上传；冲突时保留副本，覆盖前自动备份。</key>
+	<string>啟動遊戲前雙向同步，切至背景或結束遊戲時自動上傳；發生衝突時保留副本，覆蓋前自動備份。</string>
+	<key>服务器</key>
+	<string>伺服器</string>
+	<key>服务器地址</key>
+	<string>伺服器位址</string>
+	<key>用户名</key>
+	<string>使用者名稱</string>
+	<key>密码</key>
+	<string>密碼</string>
+	<key>显示</key>
+	<string>顯示</string>
+	<key>隐藏</key>
+	<string>隱藏</string>
+	<key>远程路径</key>
+	<string>遠端路徑</string>
+	<key>保存配置</key>
+	<string>儲存設定</string>
+	<key>测试连接</key>
+	<string>測試連線</string>
+	<key>清除配置</key>
+	<string>清除設定</string>
+	<key>仅移除本地 WebDAV 配置，不会删除本机或云端存档。</key>
+	<string>僅移除本機 WebDAV 設定，不會刪除本機或雲端存檔。</string>
+	<key>请输入 WebDAV 服务器地址。</key>
+	<string>請輸入 WebDAV 伺服器位址。</string>
+	<key>已保存 WebDAV 设置。</key>
+	<string>已儲存 WebDAV 設定。</string>
+	<key>正在测试连接…</key>
+	<string>正在測試連線…</string>
+	<key>连接成功。</key>
+	<string>連線成功。</string>
+	<key>连接失败：%@</key>
+	<string>連線失敗：%@</string>
+	<key>请先关闭正在运行的游戏再执行全量同步。</key>
+	<string>請先關閉正在執行的遊戲再執行全量同步。</string>
+	<key>正在同步存档…</key>
+	<string>正在同步存檔…</string>
+	<key>存档已是最新。</key>
+	<string>存檔已是最新。</string>
+	<key>同步完成：拉取 %lld，上传 %lld。</key>
+	<string>同步完成：拉取 %lld，上傳 %lld。</string>
+	<key>同步完成：拉取 %lld，上传 %lld，冲突保留副本 %lld。</key>
+	<string>同步完成：拉取 %lld，上傳 %lld，衝突保留副本 %lld。</string>
+	<key>同步失败：%@</key>
+	<string>同步失敗：%@</string>
 </dict>
 </plist>

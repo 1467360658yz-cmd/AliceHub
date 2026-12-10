@@ -405,6 +405,25 @@ for name in names:
                 SaveSyncFolder.clearConflictsAfterLocalReplace(game: entry.syncName, paths: restoredPaths, documents: root, support: support, localDirectory: gameDir)
             }
         }''', label=name)
+  s=must_replace(s, '''        let savesRoot = root.appendingPathComponent("Saves")
+
+        var localDirs: [String: URL] = [:]
+        if let children = try? FileManager.default.contentsOfDirectory(at: savesRoot, includingPropertiesForKeys: [.isDirectoryKey]) {
+            for child in children {
+                let name = child.lastPathComponent
+                if !name.hasPrefix("."), (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                    localDirs[name] = child
+                }
+            }
+        }''', '''        let savesRoot = root.appendingPathComponent("Saves")
+
+        var localDirs: [String: URL] = [:]
+        for location in MacPaths.allSaveLocations(root: root) {
+            if localDirs[location.syncName] == nil {
+                localDirs[location.syncName] = location.directory
+            }
+        }''', label=name)
+  s=must_replace(s, '''                        let manager = SaveManager(game: game, documents: documents, support: support) { _, _ in }''', '''                        let manager = SaveManager(game: game, directoryURL: localDir, documents: documents, support: support) { _, _ in }''', label=name)
  if name=='GamepadEditor':
   s=block(s, 'Section(header: Text(padText("Virtual Gamepad")))', 'Section { Text("macOS 使用滑鼠、鍵盤與實體手柄；手柄設定在下次啟動 System 4 遊戲時套用。其他引擎可使用遊戲內控制選單。") }')
  if name=='HubSettingsView':
