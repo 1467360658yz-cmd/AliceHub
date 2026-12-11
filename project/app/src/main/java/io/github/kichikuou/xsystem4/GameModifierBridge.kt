@@ -147,14 +147,21 @@ object GameModifierBridge {
     private var loadedEngineIsSystem35 = false
 
     @Volatile
+    private var loadedEngineIsSystem3 = false
+
+    private val loadedEngineIsSystem4: Boolean
+        get() = loaded && !loadedEngineIsSystem35 && !loadedEngineIsSystem3
+
+    @Volatile
     private var activeUiScaleGameKey: String? = null
 
     @Volatile
     private var activeGameSpeedKey: String? = null
 
     @JvmOverloads
-    fun markAlreadyLoaded(isSystem35: Boolean = false) {
+    fun markAlreadyLoaded(isSystem35: Boolean = false, isSystem3: Boolean = false) {
         loadedEngineIsSystem35 = isSystem35
+        loadedEngineIsSystem3 = isSystem3
         loaded = true
     }
 
@@ -165,6 +172,7 @@ object GameModifierBridge {
             System.loadLibrary("SDL2")
             System.loadLibrary("xsystem4")
             loadedEngineIsSystem35 = false
+            loadedEngineIsSystem3 = false
             loaded = true
             true
         } catch (t: Throwable) {
@@ -1748,7 +1756,7 @@ object GameModifierBridge {
     }
 
     fun syncNativeConfigPath(context: Context) {
-        if (!loaded) return
+        if (!loaded || loadedEngineIsSystem3) return
         try {
             nativeSetConfigPath(getConfigFilePath(context))
         } catch (_: Throwable) {
@@ -2147,14 +2155,14 @@ object GameModifierBridge {
     }
 
     private fun syncUiScaleToNativeIfActive(context: Context, key: String) {
-        if (!loaded || activeUiScaleGameKey != key) return
+        if (!loadedEngineIsSystem4 || activeUiScaleGameKey != key) return
         syncUiScaleToNative(context, key)
     }
 
     fun syncUiScaleToNative(context: Context, gameKey: String?) {
         val key = normalizeUiScaleGameKey(gameKey)
         activeUiScaleGameKey = key
-        if (!loaded) return
+        if (!loadedEngineIsSystem4) return
         try {
             val (fontPct, sbPct) = synchronized(configLock) {
                 if (key == null) {
@@ -2198,13 +2206,13 @@ object GameModifierBridge {
                 writeConfigJson(context, json)
             }
         }
-        if (loaded && (key == null || activeGameSpeedKey == null || activeGameSpeedKey == key)) {
+        if (loaded && !loadedEngineIsSystem3 && (key == null || activeGameSpeedKey == null || activeGameSpeedKey == key)) {
             applyLiveGameSpeedPreview(clamped)
         }
     }
 
     fun applyLiveGameSpeedPreview(pct: Int) {
-        if (!loaded) return
+        if (!loaded || loadedEngineIsSystem3) return
         try {
             nativeSetGameSpeed(clampGameSpeed(pct))
         } catch (_: Throwable) {
@@ -2214,7 +2222,7 @@ object GameModifierBridge {
     fun syncGameSpeedToNative(context: Context, gameKey: String?) {
         val key = normalizeUiScaleGameKey(gameKey)
         activeGameSpeedKey = key
-        if (!loaded) return
+        if (!loaded || loadedEngineIsSystem3) return
         try {
             nativeSetGameSpeed(getGameSpeedPercent(context, key))
         } catch (_: Throwable) {
@@ -2227,7 +2235,7 @@ object GameModifierBridge {
 
     @JvmOverloads
     fun syncLockMaskFromNative(context: Context, expectedConfigSeq: Int = -1): Int {
-        if (!loaded) return if (expectedConfigSeq >= 0) expectedConfigSeq else getConfigSeq(context)
+        if (!loadedEngineIsSystem4) return if (expectedConfigSeq >= 0) expectedConfigSeq else getConfigSeq(context)
         return try {
             val liveMask = nativeGetLiveLocks()
             val dohnaLiveMask = getDohnaLiveLocks()
@@ -2240,7 +2248,7 @@ object GameModifierBridge {
             val r09LiveMask = getR09LiveLocks()
             val extraLiveMasks = LinkedHashMap<String, Int>()
             for (spec in GenericModifierRegistry.all) {
-                if (!spec.isSystem35) {
+                if (!spec.usesStringActions) {
                     val key = normalizeGenericLockKey(spec.id)
                     val m = try {
                         nativeGetGameLiveLocks(key) and spec.allLocksMask
@@ -2371,7 +2379,7 @@ object GameModifierBridge {
             json.put(KEY_LOCK_MASK, mask)
             writeConfigJson(context, json)
         }
-        if (loaded && !loadedEngineIsSystem35) {
+        if (loadedEngineIsSystem4) {
             try {
                 nativeSetConfigPath(getConfigFilePath(context))
                 nativeSetLiveLocks(mask)
@@ -2469,7 +2477,7 @@ object GameModifierBridge {
             json.put(KEY_DOHNA_LOCK_MASK, clean)
             writeConfigJson(context, json)
         }
-        if (loaded && !loadedEngineIsSystem35) {
+        if (loadedEngineIsSystem4) {
             try {
                 nativeSetConfigPath(getConfigFilePath(context))
                 setDohnaLiveLocks(clean)
@@ -2479,7 +2487,7 @@ object GameModifierBridge {
     }
 
     fun setDohnaLiveLocks(mask: Int) {
-        if (!loaded || loadedEngineIsSystem35) return
+        if (!loadedEngineIsSystem4) return
         try {
             nativeSetDohnaLiveLocks(mask and LOCK_DD_ALL_MASK)
         } catch (_: Throwable) {
@@ -2487,7 +2495,7 @@ object GameModifierBridge {
     }
 
     fun getDohnaLiveLocks(): Int {
-        if (!loaded || loadedEngineIsSystem35) return 0
+        if (!loadedEngineIsSystem4) return 0
         return try {
             nativeGetDohnaLiveLocks() and LOCK_DD_ALL_MASK
         } catch (_: Throwable) {
@@ -2510,7 +2518,7 @@ object GameModifierBridge {
             json.put(KEY_EVENICLE_LOCK_MASK, clean)
             writeConfigJson(context, json)
         }
-        if (loaded && !loadedEngineIsSystem35) {
+        if (loadedEngineIsSystem4) {
             try {
                 nativeSetConfigPath(getConfigFilePath(context))
                 setEvenicleLiveLocks(clean)
@@ -2520,7 +2528,7 @@ object GameModifierBridge {
     }
 
     fun setEvenicleLiveLocks(mask: Int) {
-        if (!loaded || loadedEngineIsSystem35) return
+        if (!loadedEngineIsSystem4) return
         try {
             nativeSetEvenicleLiveLocks(mask and LOCK_EV_ALL_MASK)
         } catch (_: Throwable) {
@@ -2528,7 +2536,7 @@ object GameModifierBridge {
     }
 
     fun getEvenicleLiveLocks(): Int {
-        if (!loaded || loadedEngineIsSystem35) return 0
+        if (!loadedEngineIsSystem4) return 0
         return try {
             nativeGetEvenicleLiveLocks() and LOCK_EV_ALL_MASK
         } catch (_: Throwable) {
@@ -2554,7 +2562,7 @@ object GameModifierBridge {
             json.put(key, clean)
             writeConfigJson(context, json)
         }
-        if (loaded && loadedEngineIsSystem35 == isSystem35) {
+        if (loaded && !loadedEngineIsSystem3 && loadedEngineIsSystem35 == isSystem35) {
             try {
                 if (!isSystem35) {
                     nativeSetConfigPath(getConfigFilePath(context))
@@ -2566,7 +2574,7 @@ object GameModifierBridge {
     }
 
     private fun safeGetNativeMask(allMask: Int, reader: () -> Int): Int {
-        if (!loaded || loadedEngineIsSystem35) return 0
+        if (!loadedEngineIsSystem4) return 0
         return try {
             reader() and allMask
         } catch (_: Throwable) {
@@ -2580,7 +2588,7 @@ object GameModifierBridge {
         setSavedMaskedLock(context, KEY_SR_LOCK_MASK, LOCK_SR_ALL_MASK, mask, ::setSrLiveLocks)
 
     fun setSrLiveLocks(mask: Int) {
-        if (!loaded || loadedEngineIsSystem35) return
+        if (!loadedEngineIsSystem4) return
         try {
             nativeSetSrLiveLocks(mask and LOCK_SR_ALL_MASK)
         } catch (_: Throwable) {
@@ -2595,7 +2603,7 @@ object GameModifierBridge {
         setSavedMaskedLock(context, KEY_R01_LOCK_MASK, LOCK_R01_ALL_MASK, mask, ::setR01LiveLocks)
 
     fun setR01LiveLocks(mask: Int) {
-        if (!loaded || loadedEngineIsSystem35) return
+        if (!loadedEngineIsSystem4) return
         try {
             nativeSetR01LiveLocks(mask and LOCK_R01_ALL_MASK)
         } catch (_: Throwable) {
@@ -2603,7 +2611,7 @@ object GameModifierBridge {
     }
 
     fun getR01LiveLocks(): Int {
-        if (!loaded || loadedEngineIsSystem35) return 0
+        if (!loadedEngineIsSystem4) return 0
         return try {
             nativeGetR01LiveLocks() and LOCK_R01_ALL_MASK
         } catch (_: Throwable) {
@@ -2617,7 +2625,7 @@ object GameModifierBridge {
         setSavedMaskedLock(context, KEY_R02_LOCK_MASK, LOCK_R02_ALL_MASK, mask, ::setR02LiveLocks)
 
     fun setR02LiveLocks(mask: Int) {
-        if (!loaded || loadedEngineIsSystem35) return
+        if (!loadedEngineIsSystem4) return
         try {
             nativeSetR02LiveLocks(mask and LOCK_R02_ALL_MASK)
         } catch (_: Throwable) {
@@ -2625,7 +2633,7 @@ object GameModifierBridge {
     }
 
     fun getR02LiveLocks(): Int {
-        if (!loaded || loadedEngineIsSystem35) return 0
+        if (!loadedEngineIsSystem4) return 0
         return try {
             nativeGetR02LiveLocks() and LOCK_R02_ALL_MASK
         } catch (_: Throwable) {
@@ -2639,7 +2647,7 @@ object GameModifierBridge {
         setSavedMaskedLock(context, KEY_R03_LOCK_MASK, LOCK_R03_ALL_MASK, mask, ::setR03LiveLocks)
 
     fun setR03LiveLocks(mask: Int) {
-        if (!loaded || loadedEngineIsSystem35) return
+        if (!loadedEngineIsSystem4) return
         try {
             nativeSetR03LiveLocks(mask and LOCK_R03_ALL_MASK)
         } catch (_: Throwable) {
@@ -2654,7 +2662,7 @@ object GameModifierBridge {
         setSavedMaskedLock(context, KEY_R08_LOCK_MASK, LOCK_R08_ALL_MASK, mask, ::setR08LiveLocks)
 
     fun setR08LiveLocks(mask: Int) {
-        if (!loaded || loadedEngineIsSystem35) return
+        if (!loadedEngineIsSystem4) return
         try {
             nativeSetR08LiveLocks(mask and LOCK_R08_ALL_MASK)
         } catch (_: Throwable) {
@@ -2669,7 +2677,7 @@ object GameModifierBridge {
         setSavedMaskedLock(context, KEY_R09_LOCK_MASK, LOCK_R09_ALL_MASK, mask, ::setR09LiveLocks)
 
     fun setR09LiveLocks(mask: Int) {
-        if (!loaded || loadedEngineIsSystem35) return
+        if (!loadedEngineIsSystem4) return
         try {
             nativeSetR09LiveLocks(mask and LOCK_R09_ALL_MASK)
         } catch (_: Throwable) {
@@ -2706,6 +2714,7 @@ object GameModifierBridge {
         if (gameId == GameCatalog.ID_ESCALAYER_REBOOT) "escalayerreboot" else gameId
 
     fun syncAllSavedSystem4LocksToNative(context: Context) {
+        if (!loadedEngineIsSystem4) return
         val json = readConfigJson(context)
         nativeSetLiveLocks(json.optInt(KEY_LOCK_MASK, 0))
         setDohnaLiveLocks(json.optInt(KEY_DOHNA_LOCK_MASK, 0) and LOCK_DD_ALL_MASK)
@@ -2718,7 +2727,7 @@ object GameModifierBridge {
         setR09LiveLocks(json.optInt(KEY_R09_LOCK_MASK, 0) and LOCK_R09_ALL_MASK)
         val extraMap = json.optJSONObject(KEY_EXTRA_LOCKS)
         for (spec in GenericModifierRegistry.all) {
-            if (!spec.isSystem35) {
+            if (!spec.usesStringActions) {
                 val mask = if (extraMap != null) {
                     val key = normalizeGenericLockKey(spec.id)
                     extraMap.optInt(key, extraMap.optInt(spec.id, 0)) and spec.allLocksMask
@@ -2741,10 +2750,12 @@ object GameModifierBridge {
     fun getGenericLiveLockCount(context: Context, gameId: String): Int =
         Integer.bitCount(getSavedGenericLockMask(context, gameId))
 
+    @JvmOverloads
     fun setSavedGenericLockMask(context: Context, gameId: String, mask: Int, isSystem35: Boolean = false) {
         val spec = GenericModifierRegistry.find(gameId)
         val clean = if (spec != null) (mask and spec.allLocksMask) else mask
         val key = normalizeGenericLockKey(gameId)
+        val isStringActionGame = isSystem35 || (spec?.usesStringActions == true)
         synchronized(configLock) {
             val json = readConfigJson(context)
             val map = json.optJSONObject(KEY_EXTRA_LOCKS) ?: JSONObject()
@@ -2757,13 +2768,25 @@ object GameModifierBridge {
             json.put(KEY_EXTRA_LOCKS, map)
             writeConfigJson(context, json)
         }
-        if (loaded && loadedEngineIsSystem35 == isSystem35) {
+        if (loaded) {
             try {
-                if (isSystem35) {
-                    nativeSetLiveLocks(clean)
-                } else {
-                    nativeSetConfigPath(getConfigFilePath(context))
-                    nativeSetGameLiveLocks(key, clean)
+                val isSys3Spec = spec?.isSystem3 == true
+                val isSys35Spec = if (spec != null) spec.isSystem35 else isSystem35
+                when {
+                    loadedEngineIsSystem3 && isSys3Spec -> {
+                        nativeSetGameLiveLocks(key, clean)
+                        try {
+                            org.libsdl.app.SDLActivity.nativeSetenv("ALICEHUB_SYS3_MODIFIER_LOCKS", clean.toString())
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    loadedEngineIsSystem35 && isSys35Spec -> {
+                        nativeSetLiveLocks(clean)
+                    }
+                    loadedEngineIsSystem4 && !isStringActionGame -> {
+                        nativeSetConfigPath(getConfigFilePath(context))
+                        nativeSetGameLiveLocks(key, clean)
+                    }
                 }
             } catch (_: Throwable) {
             }
@@ -2773,16 +2796,27 @@ object GameModifierBridge {
     fun setGenericLiveLocks(gameId: String, mask: Int) {
         if (!loaded || loadedEngineIsSystem35) return
         val spec = GenericModifierRegistry.find(gameId)
+        if (loadedEngineIsSystem3) {
+            if (spec == null || !spec.isSystem3) return
+        } else {
+            if (spec != null && spec.usesStringActions) return
+        }
         val clean = if (spec != null) (mask and spec.allLocksMask) else mask
         try {
             nativeSetGameLiveLocks(normalizeGenericLockKey(gameId), clean)
+            if (loadedEngineIsSystem3) {
+                try {
+                    org.libsdl.app.SDLActivity.nativeSetenv("ALICEHUB_SYS3_MODIFIER_LOCKS", clean.toString())
+                } catch (_: Throwable) {
+                }
+            }
         } catch (_: Throwable) {
         }
     }
 
     @JvmOverloads
     fun syncGenericS35LockMaskFromNative(context: Context, gameId: String, expectedConfigSeq: Int = -1): Int {
-        if (!loaded) return if (expectedConfigSeq >= 0) expectedConfigSeq else getConfigSeq(context)
+        if (!loaded || !loadedEngineIsSystem35) return if (expectedConfigSeq >= 0) expectedConfigSeq else getConfigSeq(context)
         val spec = GenericModifierRegistry.find(gameId)
             ?: return if (expectedConfigSeq >= 0) expectedConfigSeq else getConfigSeq(context)
         val key = normalizeGenericLockKey(gameId)
@@ -2811,7 +2845,7 @@ object GameModifierBridge {
 
     @JvmOverloads
     fun syncEscLockMaskFromNative(context: Context, expectedConfigSeq: Int = -1): Int {
-        if (!loaded) return if (expectedConfigSeq >= 0) expectedConfigSeq else getConfigSeq(context)
+        if (!loaded || !loadedEngineIsSystem35) return if (expectedConfigSeq >= 0) expectedConfigSeq else getConfigSeq(context)
         return try {
             val escLive = nativeGetLiveLocks() and LOCK_ESC_ALL_MASK
             synchronized(configLock) {

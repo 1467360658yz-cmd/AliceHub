@@ -40,6 +40,7 @@ data class GenericModifierSpec(
     val id: String,
     val name: TrText,
     val isSystem35: Boolean = false,
+    val isSystem3: Boolean = false,
     val locks: List<ModLockSpec>,
     val resources: List<ModFieldSpec> = emptyList(),
     val cheats: List<ModCheatSpec> = emptyList(),
@@ -49,6 +50,9 @@ data class GenericModifierSpec(
 ) {
     val allLocksMask: Int
         get() = locks.fold(0) { acc, l -> acc or l.bit }
+
+    val usesStringActions: Boolean
+        get() = isSystem35 || isSystem3
 }
 
 object GenericModifierRegistry {
@@ -160,9 +164,51 @@ object GenericModifierRegistry {
         summaryFields = listOf("gold" to t("金", "金", "Gold"))
     )
 
+    private val pc2Boost = mapOf(
+        "lv" to 50, "hp" to 9999, "hpMax" to 9999, "mp" to 999, "mpMax" to 999,
+        "cp" to 999, "cpMax" to 999, "atk" to 999, "spd" to 999, "mag" to 999, "hit" to 999
+    )
+
+    private fun makePastelChime2Spec(
+        id: String,
+        name: TrText,
+        includeDungeonTimerLock: Boolean
+    ) = GenericModifierSpec(
+        id = id,
+        name = name,
+        locks = buildList {
+            add(lock(0, "全员满 HP/MP/CP", "全員HP・MP・CP最大", "Party Full HP/MP/CP"))
+            add(lock(1, "敌方 1 HP 秒杀", "敵全員HP1", "Enemy 1 HP"))
+            if (includeDungeonTimerLock) {
+                add(lock(2, "迷宫时间冻结", "迷宮時間停止", "Freeze Dungeon Timer"))
+            }
+        },
+        resources = listOf(fGold, field("credits", "学分", "単位", "Credits")),
+        cheats = listOf(
+            cheat("金钱 +10 万", "所持金 +10万", "Gold +100K", "addGold" to 100_000),
+            cheat("金钱设为 9999999", "所持金 9999999", "Set Gold 9,999,999", "gold" to 9_999_999, highRisk = true),
+            cheat("学分 +100", "単位 +100", "Credits +100", "addCredits" to 100),
+            cheat("全员回满 HP/MP/CP", "全員HP・MP・CP全回復", "Full Heal HP/MP/CP", "cheat" to "fullHeal"),
+            cheat("敌方 HP 设为 1", "敵HPを1にする", "Enemy HP = 1", "cheat" to "enemy1Hp"),
+            cheat("已持有道具补满 99", "所持アイテム99補充", "Refill Held Items to 99", "cheat" to "maxItems", highRisk = true),
+            cheat("全女主好感与恋爱值拉满", "全ヒロイン好感・恋愛値最大", "Max Heroine Affection & Romance", "cheat" to "maxAffection", highRisk = true),
+            boostCheat(pc2Boost)
+        ),
+        charFields = listOf(
+            fLv, fExp, fHp, fHpMax, fMp, fMpMax,
+            field("cp", "当前 CP", "現在 CP", "Current CP"),
+            field("cpMax", "最大 CP", "最大 CP", "Max CP"),
+            fAtk, fSpd, fMag, fHit, fLove,
+            field("romance", "恋爱值", "恋愛値", "Romance"),
+            field("credits", "学分", "単位", "Credits")
+        ),
+        charBoost = pc2Boost,
+        summaryFields = listOf("gold" to t("金", "金", "Gold"), "credits" to t("学分", "単位", "Credits"))
+    )
+
     val all: List<GenericModifierSpec> = listOf(
         // =====================================================================
-        // System 4 Extended Games (23 games)
+        // System 4 Extended Games (30 games)
         // =====================================================================
         run {
             val boost = mapOf(
@@ -683,9 +729,140 @@ object GenericModifierRegistry {
                 )
             )
         },
+        makePastelChime2Spec(
+            GameCatalog.ID_PASTELCHIME2,
+            t("帕斯蒂尔的铃音 Continue", "ぱすてるチャイムContinue", "Pastel Chime Continue"),
+            includeDungeonTimerLock = true
+        ),
+        makePastelChime2Spec(
+            GameCatalog.ID_PASCHACPP,
+            t("帕斯蒂尔的铃音 Continue++", "ぱすてるチャイムContinue++", "Pastel Chime Continue++"),
+            includeDungeonTimerLock = false
+        ),
+        run {
+            val dgBoost = mapOf(
+                "lv" to 50, "hp" to 9999, "hpMax" to 9999, "atk" to 999, "def" to 999,
+                "mag" to 999, "mdef" to 999, "hit" to 999, "eva" to 999,
+                "mov" to 20, "movMax" to 20, "special" to 99
+            )
+            GenericModifierSpec(
+                id = GameCatalog.ID_DALKGAIDEN,
+                name = t("DALK 外传", "DALK外伝", "DALK Gaiden"),
+                locks = listOf(
+                    lock(0, "全员满体力/移动/必杀", "全員体力・移動・必殺最大", "Full HP, MOV & Special"),
+                    lock(1, "敌方 1 HP 秒杀", "敵全員HP1", "Enemy 1 HP")
+                ),
+                cheats = listOf(
+                    cheat("全员回满体力与行动", "全員体力・行動全回復", "Full Heal HP & Actions", "cheat" to "fullHeal"),
+                    cheat("敌方 HP 设为 1", "敵HPを1にする", "Enemy HP = 1", "cheat" to "enemy1Hp"),
+                    cheat("重置当前回合为 1", "現在ターンを1にリセット", "Reset Turn to 1", "cheat" to "resetTurn", highRisk = true),
+                    boostCheat(dgBoost)
+                ),
+                charFields = listOf(
+                    fLv, fExp, fHp, fHpMax, fAtk, fDef, fMag,
+                    field("mdef", "魔抵", "魔抵力", "MDEF"),
+                    fHit, fEva,
+                    field("mov", "移动", "移動", "MOV"),
+                    field("movMax", "最大移动", "最大移動", "Max MOV"),
+                    field("special", "必杀次数", "必殺回数", "Special")
+                ),
+                charBoost = dgBoost,
+                summaryFields = listOf("floor" to t("层", "階", "Fl"), "turn" to t("T", "T", "T"))
+            )
+        },
+        run {
+            val dndBoost = mapOf("lv" to 99, "hp" to 9999, "hpMax" to 9999, "atk" to 999)
+            GenericModifierSpec(
+                id = GameCatalog.ID_DUNGEONSDOLLS,
+                name = t("地下城与人偶", "Dungeons & Dolls", "Dungeons & Dolls"),
+                locks = listOf(
+                    lock(0, "全员满 HP 并解麻痹", "全員HP最大・麻痺解除", "Full HP & Cure Palsy"),
+                    lock(1, "敌方 1 HP 秒杀", "敵HP1", "Enemy 1 HP"),
+                    lock(2, "禁止随机遇敌", "ランダムエンカウント無効", "Disable Encounters")
+                ),
+                cheats = listOf(
+                    cheat("全员回满 HP 与槽位", "全員HP・ゲージ全回復", "Full Heal HP & Gauges", "cheat" to "fullHeal"),
+                    cheat("敌方 HP 设为 1", "敵HPを1にする", "Enemy HP = 1", "cheat" to "enemy1Hp"),
+                    cheat("解锁全部人偶", "全ドール解放", "Unlock All Dolls", "cheat" to "unlockDolls", highRisk = true),
+                    boostCheat(dndBoost)
+                ),
+                charFields = listOf(fLv, fExp, fHp, fHpMax, fAtk),
+                charBoost = dndBoost,
+                summaryFields = listOf(
+                    "floor" to t("层", "階", "Fl"),
+                    "cleanup" to t("扫", "掃", "Clean"),
+                    "detox" to t("净", "浄", "Detox")
+                )
+            )
+        },
+        run {
+            val ssBoost = mapOf(
+                "hp" to 9999, "hpMax" to 9999, "mp" to 999, "mpMax" to 999,
+                "ki" to 999, "kiMax" to 999, "atk" to 999, "mag" to 999,
+                "def" to 999, "mdef" to 999, "hit" to 999, "eva" to 999,
+                "act" to 999, "pts" to 999
+            )
+            GenericModifierSpec(
+                id = GameCatalog.ID_SHAMANSSANCTUARY,
+                name = t("巫女之圣域", "しゃーまんず・さんくちゅあり", "Shaman's Sanctuary"),
+                locks = listOf(
+                    lock(0, "全员满体力/精神/气合", "全員体力・精神・気合最大", "Full HP, MP & Ki"),
+                    lock(1, "敌方 1 HP 秒杀", "敵全員HP1", "Enemy 1 HP")
+                ),
+                resources = listOf(field("exp", "共享经验", "共有EXP", "Shared EXP")),
+                cheats = listOf(
+                    cheat("共享经验 +50000", "共有EXP +50000", "Shared EXP +50,000", "addExp" to 50_000),
+                    cheat("共享经验设为 999999", "共有EXP 999999", "Set Shared EXP 999,999", "exp" to 999_999, highRisk = true),
+                    cheat("全员回满体力/精神/气合", "全員体力・精神・気合全回復", "Full Heal HP, MP & Ki", "cheat" to "fullHeal"),
+                    cheat("敌方 HP 设为 1", "敵HPを1にする", "Enemy HP = 1", "cheat" to "enemy1Hp"),
+                    boostCheat(ssBoost)
+                ),
+                charFields = listOf(
+                    fHp, fHpMax, fMp, fMpMax,
+                    field("ki", "气合", "気合", "Ki"),
+                    field("kiMax", "气合上限", "気合上限", "Max Ki"),
+                    fAtk, fMag, fDef,
+                    field("mdef", "抵抗", "抵抗力", "RES"),
+                    fHit, fEva,
+                    field("act", "行动", "行動", "ACT"),
+                    field("pts", "加点", "振り分け", "Pts")
+                ),
+                charBoost = ssBoost,
+                summaryFields = listOf("exp" to t("经验", "EXP", "EXP"), "day" to t("日", "日", "Day"))
+            )
+        },
+        run {
+            val hnBoost = mapOf(
+                "lv" to 99, "hp" to 9999, "hpMax" to 9999, "sp" to 999, "spMax" to 999,
+                "atk" to 999, "def" to 999, "spd" to 999, "skillSpace" to 99
+            )
+            GenericModifierSpec(
+                id = GameCatalog.ID_HARUKANINJA,
+                name = t("超昂闪忍遥 疾风！？忍者大作战", "疾風！？忍者大作戦", "Shippuu!? Ninja Daisakusen"),
+                locks = listOf(
+                    lock(0, "全员满 HP 与 SP", "全員HP・SP最大", "Party Full HP & SP"),
+                    lock(1, "敌方 1 HP 秒杀", "敵全員HP1", "Enemy 1 HP")
+                ),
+                resources = listOf(field("tickets", "技能券", "スキルチケット", "Tickets")),
+                cheats = listOf(
+                    cheat("技能券 +100", "スキルチケット +100", "Tickets +100", "addTickets" to 100),
+                    cheat("技能券设为 9999", "スキルチケット 9999", "Set Tickets 9,999", "tickets" to 9999, highRisk = true),
+                    cheat("全员回满 HP 与 SP", "全員HP・SP全回復", "Full Heal HP & SP", "cheat" to "fullHeal"),
+                    cheat("敌方 HP 设为 1", "敵HPを1にする", "Enemy HP = 1", "cheat" to "enemy1Hp"),
+                    cheat("技能与被动补满", "スキル・パッシブ最大補充", "Max Skills & Passives", "cheat" to "maxItems", highRisk = true),
+                    boostCheat(hnBoost)
+                ),
+                charFields = listOf(
+                    fLv, fExp, fHp, fHpMax, fSp, fSpMax, fAtk, fDef, fSpd,
+                    field("skillSpace", "技能槽", "スキル枠", "Skill Space")
+                ),
+                charBoost = hnBoost,
+                summaryFields = listOf("tickets" to t("券", "券", "Tkt"))
+            )
+        },
 
         // =====================================================================
-        // System 3.5 Extended Games (5 games; Escalayer keeps its dedicated UI)
+        // System 3.5 Extended Games (13 games; Escalayer keeps its dedicated UI)
         // =====================================================================
         GenericModifierSpec(
             id = GameCatalog.ID_DAIAKUJI,
@@ -772,6 +949,227 @@ object GenericModifierRegistry {
                 s35Cheat("捕获绳与命中羽补满 99", "ロープ・羽 99補充", "Refill Ropes & Feathers", "kn_items_max", highRisk = true)
             ),
             summaryFields = listOf("gold" to t("金", "金", "Gold"), "ropes" to t("绳", "縄", "Ropes"))
+        ),
+        GenericModifierSpec(
+            id = GameCatalog.ID_RANCE04,
+            name = t("兰斯 4", "ランスIV", "Rance IV"),
+            isSystem35 = true,
+            locks = listOf(
+                lock(0, "全员满 HP 与气力", "全員HP・気力最大", "Party Full HP & SP"),
+                lock(1, "敌方 1 HP 秒杀", "敵全員HP1", "Enemy 1 HP"),
+                lock(2, "无限金钱", "所持金無限", "Infinite Gold")
+            ),
+            cheats = listOf(
+                s35Cheat("金钱 +10000", "所持金 +10000", "Gold +10,000", "r04_gold_add=10000"),
+                s35Cheat("金钱拉满", "所持金最大", "Max Gold", "r04_gold_max", highRisk = true),
+                s35Cheat("全员回满 HP 与气力", "全員HP・気力全回復", "Full Heal HP & SP", "r04_heal"),
+                s35Cheat("敌方 HP 设为 1", "敵HPを1にする", "Enemy HP = 1", "r04_enemy_onehit"),
+                s35Cheat("重置全员行动", "全員行動リセット", "Reset Party Actions", "r04_reset_actions"),
+                s35Cheat("经验值 +5000", "EXP +5000", "EXP +5,000", "r04_exp_add=5000", highRisk = true),
+                s35Cheat("全员属性强化", "全員ステータス強化", "Boost All Stats", "r04_stats_boost", highRisk = true)
+            ),
+            summaryFields = listOf("gold" to t("金", "金", "Gold"), "hp" to t("HP", "HP", "HP"), "sp" to t("气", "気", "SP"))
+        ),
+        GenericModifierSpec(
+            id = GameCatalog.ID_TSUMAMIGUI2,
+            name = t("妻中蜜 2", "妻みぐい2", "Tsumamigui 2"),
+            isSystem35 = true,
+            locks = listOf(
+                lock(0, "无限体力", "体力無限", "Infinite Stamina"),
+                lock(1, "无限金钱", "所持金無限", "Infinite Gold"),
+                lock(2, "零惩罚与零优树不满度", "ペナルティ・優樹不満度0", "Zero Penalty & Discontent")
+            ),
+            cheats = listOf(
+                s35Cheat("体力回满", "体力全回復", "Max Stamina", "tm2_stamina_max"),
+                s35Cheat("金钱 +1000", "所持金 +1000", "Gold +1,000", "tm2_gold_add=1000"),
+                s35Cheat("金钱拉满", "所持金最大", "Max Gold", "tm2_gold_max", highRisk = true),
+                s35Cheat("全属性拉满", "全ステータス最大", "Max All Stats", "tm2_stats_max", highRisk = true),
+                s35Cheat("全女主好感拉满", "全ヒロイン好感度最大", "Max Heroine Affection", "tm2_love_max", highRisk = true),
+                s35Cheat("清除惩罚与不满度", "ペナルティ・不満度クリア", "Clear Penalty & Discontent", "tm2_clear_penalty"),
+                s35Cheat("解锁全回想", "全回想解放", "Unlock All Recalls", "tm2_unlock_recall", highRisk = true)
+            ),
+            summaryFields = listOf("stamina" to t("体力", "体", "Sta"), "gold" to t("金", "金", "Gold"), "penalty" to t("罚", "罰", "Pen"))
+        ),
+        GenericModifierSpec(
+            id = GameCatalog.ID_TOUSHIN1,
+            name = t("斗神都市", "闘神都市", "Toushin Toshi"),
+            isSystem35 = true,
+            locks = listOf(
+                lock(0, "锁定满 HP 与气力", "HP・気力最大ロック", "Lock Full HP & VT"),
+                lock(1, "敌方 1 HP 秒杀", "敵HP1", "Enemy 1 HP"),
+                lock(2, "无限金钱", "所持金無限", "Infinite Gold")
+            ),
+            cheats = listOf(
+                s35Cheat("金钱 +10000", "所持金 +10000", "Gold +10,000", "t1_gold_add=10000"),
+                s35Cheat("金钱拉满", "所持金最大", "Max Gold", "t1_gold_max", highRisk = true),
+                s35Cheat("回满 HP 与气力", "HP・気力全回復", "Full Heal HP & VT", "t1_heal"),
+                s35Cheat("敌方 HP 设为 1", "敵HPを1にする", "Enemy HP = 1", "t1_enemy_onehit"),
+                s35Cheat("经验值 +5000", "EXP +5000", "EXP +5,000", "t1_exp_add=5000", highRisk = true),
+                s35Cheat("消耗道具补满", "消費アイテム補充", "Max Consumable Items", "t1_items_max", highRisk = true),
+                s35Cheat("角色属性强化", "ステータス強化", "Boost Stats", "t1_stats_boost", highRisk = true)
+            ),
+            summaryFields = listOf("hp" to t("HP", "HP", "HP"), "vt" to t("气", "気", "VT"), "gold" to t("金", "金", "Gold"))
+        ),
+        GenericModifierSpec(
+            id = GameCatalog.ID_TOUSHIN2,
+            name = t("斗神都市 II", "闘神都市II", "Toushin Toshi II"),
+            isSystem35 = true,
+            locks = listOf(
+                lock(0, "锁定满 HP 与 SP", "HP・SP最大ロック", "Lock Full HP & SP"),
+                lock(1, "敌方 1 HP 秒杀", "敵HP1", "Enemy 1 HP"),
+                lock(2, "无限金钱", "所持金無限", "Infinite Gold")
+            ),
+            cheats = listOf(
+                s35Cheat("金钱 +10000", "所持金 +10000", "Gold +10,000", "t2_gold_add=10000"),
+                s35Cheat("金钱拉满", "所持金最大", "Max Gold", "t2_gold_max", highRisk = true),
+                s35Cheat("回满 HP 与 SP", "HP・SP全回復", "Full Heal HP & SP", "t2_heal"),
+                s35Cheat("敌方 HP 设为 1", "敵HPを1にする", "Enemy HP = 1", "t2_enemy_onehit"),
+                s35Cheat("经验值 +5000", "EXP +5000", "EXP +5,000", "t2_exp_add=5000", highRisk = true),
+                s35Cheat("角色属性强化", "ステータス強化", "Boost Stats", "t2_stats_boost", highRisk = true)
+            ),
+            summaryFields = listOf("hp" to t("HP", "HP", "HP"), "sp" to t("SP", "SP", "SP"), "gold" to t("金", "金", "Gold"))
+        ),
+        GenericModifierSpec(
+            id = GameCatalog.ID_ONLYYOURECROSS,
+            name = t("Only You -Re Cross-", "Only you -リ・クルス-", "Only You -Re Cross-"),
+            isSystem35 = true,
+            locks = listOf(
+                lock(0, "全员满 HP", "全員HP最大", "Party Full HP"),
+                lock(1, "敌方 1 HP 秒杀", "敵HP1", "Enemy 1 HP"),
+                lock(2, "冻结大王倒计时", "魔王カウント停止", "Freeze Timer"),
+                lock(3, "满汉值", "漢度最大", "Max Otoko")
+            ),
+            cheats = listOf(
+                s35Cheat("全员回满 HP", "全員HP全回復", "Full Heal Party", "oyr_heal"),
+                s35Cheat("敌方 HP 设为 1", "敵HPを1にする", "Enemy HP = 1", "oyr_enemy_onehit"),
+                s35Cheat("重置大王倒计时", "魔王カウント回復", "Max Timer", "oyr_timer_max"),
+                s35Cheat("汉值拉满", "漢度最大", "Max Otoko", "oyr_otoko_max"),
+                s35Cheat("全员属性强化", "全員ステータス強化", "Boost All Stats", "oyr_stats_boost", highRisk = true),
+                s35Cheat("解锁全部技能", "全スキル解放", "Unlock All Skills", "oyr_skills_unlock", highRisk = true),
+                s35Cheat("解锁全鉴赏", "全ギャラリー解放", "Unlock All Gallery", "oyr_unlock_gallery", highRisk = true)
+            ),
+            summaryFields = listOf("hp" to t("HP", "HP", "HP"), "otoko" to t("汉", "漢", "Otk"), "timer" to t("时", "時", "Tmr"))
+        ),
+        GenericModifierSpec(
+            id = GameCatalog.ID_PASTELCHIME,
+            name = t("粉彩铃音", "ぱすてるチャイム", "Pastel Chime"),
+            isSystem35 = true,
+            locks = listOf(
+                lock(0, "全员满 HP/MP/CP", "全員HP・MP・CP最大", "Party Full HP/MP/CP"),
+                lock(1, "敌方 1 HP 秒杀", "敵全員HP1", "Enemy 1 HP"),
+                lock(2, "无限金钱", "所持金無限", "Infinite Gold")
+            ),
+            cheats = listOf(
+                s35Cheat("金钱 +10000", "所持金 +10000", "Gold +10,000", "pc1_gold_add=10000"),
+                s35Cheat("金钱拉满", "所持金最大", "Max Gold", "pc1_gold_max", highRisk = true),
+                s35Cheat("学分 +100", "単位 +100", "Credits +100", "pc1_credits_add=100"),
+                s35Cheat("全员回满 HP/MP/CP", "全員HP・MP・CP全回復", "Full Heal HP/MP/CP", "pc1_heal"),
+                s35Cheat("敌方 HP 设为 1", "敵HPを1にする", "Enemy HP = 1", "pc1_enemy_onehit"),
+                s35Cheat("经验值 +5000", "EXP +5000", "EXP +5,000", "pc1_exp_add=5000", highRisk = true),
+                s35Cheat("全女主好感拉满", "全ヒロイン好感度最大", "Max Heroine Affection", "pc1_love_max", highRisk = true),
+                s35Cheat("全员属性强化", "全員ステータス強化", "Boost All Stats", "pc1_stats_boost", highRisk = true)
+            ),
+            summaryFields = listOf("gold" to t("金", "金", "Gold"), "credits" to t("学分", "単位", "Cr"), "hp" to t("HP", "HP", "HP"))
+        ),
+        GenericModifierSpec(
+            id = GameCatalog.ID_DALK,
+            name = t("DALK", "DALK", "DALK"),
+            isSystem35 = true,
+            locks = listOf(
+                lock(0, "全员满 HP", "全員HP最大", "Party Full HP"),
+                lock(1, "敌方 1 HP 秒杀", "敵全員HP1", "Enemy 1 HP"),
+                lock(2, "无限金钱", "所持金無限", "Infinite Gold")
+            ),
+            cheats = listOf(
+                s35Cheat("金钱 +10000", "所持金 +10000", "Gold +10,000", "dk_gold_add=10000"),
+                s35Cheat("金钱拉满", "所持金最大", "Max Gold", "dk_gold_max", highRisk = true),
+                s35Cheat("DIP +5000", "DIP +5000", "DIP +5,000", "dk_dip_add=5000"),
+                s35Cheat("全员回满 HP", "全員HP全回復", "Full Heal Party", "dk_heal"),
+                s35Cheat("敌方 HP 设为 1", "敵HPを1にする", "Enemy HP = 1", "dk_enemy_onehit"),
+                s35Cheat("回复药补满", "回復薬補充", "Max Potions", "dk_potions_max", highRisk = true),
+                s35Cheat("经验值 +5000", "EXP +5000", "EXP +5,000", "dk_exp_add=5000", highRisk = true),
+                s35Cheat("全员属性强化", "全員ステータス強化", "Boost All Stats", "dk_stats_boost", highRisk = true)
+            ),
+            summaryFields = listOf("gold" to t("金", "金", "Gold"), "dip" to t("DIP", "DIP", "DIP"), "hp" to t("HP", "HP", "HP"))
+        ),
+        GenericModifierSpec(
+            id = GameCatalog.ID_OUDOUYUUSHA,
+            name = t("王道勇者", "王道勇者", "Oudou Yuusha"),
+            isSystem35 = true,
+            locks = listOf(
+                lock(0, "锁定满 HP 与 MP", "HP・MP最大ロック", "Lock Full HP & MP"),
+                lock(1, "敌方 1 HP 秒杀", "敵HP1", "Enemy 1 HP"),
+                lock(2, "无限金钱", "所持金無限", "Infinite Gold")
+            ),
+            cheats = listOf(
+                s35Cheat("金钱 +10000", "所持金 +10000", "Gold +10,000", "oy_gold_add=10000"),
+                s35Cheat("金钱拉满", "所持金最大", "Max Gold", "oy_gold_max", highRisk = true),
+                s35Cheat("回满 HP 与 MP", "HP・MP全回復", "Full Heal HP & MP", "oy_heal"),
+                s35Cheat("敌方 HP 设为 1", "敵HPを1にする", "Enemy HP = 1", "oy_enemy_onehit"),
+                s35Cheat("经验值 +5000", "EXP +5000", "EXP +5,000", "oy_exp_add=5000", highRisk = true),
+                s35Cheat("解锁全部技能", "全スキル解放", "Unlock All Skills", "oy_skills_unlock", highRisk = true),
+                s35Cheat("消耗道具补满", "アイテム補充", "Max Items", "oy_items_max", highRisk = true),
+                s35Cheat("全员属性强化", "全員ステータス強化", "Boost All Stats", "oy_stats_boost", highRisk = true)
+            ),
+            summaryFields = listOf("hp" to t("HP", "HP", "HP"), "mp" to t("MP", "MP", "MP"), "gold" to t("金", "金", "Gold"))
+        ),
+
+        // =====================================================================
+        // System 1-3 Extended Games (3 games)
+        // =====================================================================
+        GenericModifierSpec(
+            id = GameCatalog.ID_RANCE41,
+            name = t("兰斯 4.1", "ランス4.1", "Rance 4.1"),
+            isSystem3 = true,
+            locks = listOf(
+                lock(0, "全员满体力/生命/气力", "全員体力・生命・気力最大", "Full HP, Life & Spirit"),
+                lock(1, "敌方 1 HP 秒杀", "敵HP1", "Enemy 1 HP")
+            ),
+            cheats = listOf(
+                s35Cheat("全员回满体力/生命/气力", "全員全回復", "Full Heal Party", "r41_heal"),
+                s35Cheat("敌方 HP 设为 1", "敵HPを1にする", "Enemy HP = 1", "r41_enemy_onehit"),
+                s35Cheat("道具补满", "アイテム補充", "Max Items", "r41_items_max", highRisk = true),
+                s35Cheat("经验值拉满", "経験値最大", "Max EXP", "r41_exp_max", highRisk = true),
+                s35Cheat("全员属性强化", "全員ステータス強化", "Boost All Stats", "r41_stats_boost", highRisk = true)
+            ),
+            summaryFields = listOf("hp" to t("体", "体", "HP"), "life" to t("命", "命", "Life"), "spirit" to t("气", "気", "Sp"))
+        ),
+        GenericModifierSpec(
+            id = GameCatalog.ID_RANCE42,
+            name = t("兰斯 4.2", "ランス4.2", "Rance 4.2"),
+            isSystem3 = true,
+            locks = listOf(
+                lock(0, "全员满体力/生命/气力", "全員体力・生命・気力最大", "Full HP, Life & Spirit"),
+                lock(1, "敌方 1 HP 秒杀", "敵HP1", "Enemy 1 HP")
+            ),
+            cheats = listOf(
+                s35Cheat("全员回满体力/生命/气力", "全員全回復", "Full Heal Party", "r42_heal"),
+                s35Cheat("敌方 HP 设为 1", "敵HPを1にする", "Enemy HP = 1", "r42_enemy_onehit"),
+                s35Cheat("道具补满", "アイテム補充", "Max Items", "r42_items_max", highRisk = true),
+                s35Cheat("经验值拉满", "経験値最大", "Max EXP", "r42_exp_max", highRisk = true),
+                s35Cheat("全员属性强化", "全員ステータス強化", "Boost All Stats", "r42_stats_boost", highRisk = true)
+            ),
+            summaryFields = listOf("hp" to t("体", "体", "HP"), "life" to t("命", "命", "Life"), "medals" to t("勋", "勲", "Med"))
+        ),
+        GenericModifierSpec(
+            id = GameCatalog.ID_GAKUENKING,
+            name = t("学园 KING", "学園KING", "Gakuen King"),
+            isSystem3 = true,
+            locks = listOf(
+                lock(0, "满兵力与必杀槽", "兵力・必殺ゲージ最大", "Full Troops & Special"),
+                lock(1, "敌方 1 兵力秒杀", "敵兵力1", "Enemy 1 Troop"),
+                lock(2, "无限资金", "資金無限", "Infinite Money")
+            ),
+            cheats = listOf(
+                s35Cheat("资金 +10000", "資金 +10000", "Money +10,000", "gk_money_add=10000"),
+                s35Cheat("资金拉满", "資金最大", "Max Money", "gk_money_max", highRisk = true),
+                s35Cheat("补满兵力与必杀槽", "兵力・必殺全回復", "Fill Troops & Special", "gk_troops_fill"),
+                s35Cheat("预备兵 +5000", "予備兵 +5000", "Reserve +5,000", "gk_reserve_add=5000"),
+                s35Cheat("敌方兵力设为 1", "敵兵力を1にする", "Enemy Troops = 1", "gk_enemy_onehit"),
+                s35Cheat("道具补满", "アイテム補充", "Max Items", "gk_items_max", highRisk = true),
+                s35Cheat("全员属性强化", "全員ステータス強化", "Boost All Stats", "gk_stats_boost", highRisk = true)
+            ),
+            summaryFields = listOf("money" to t("金", "金", "Money"), "troops" to t("兵", "兵", "Troops"), "reserve" to t("备", "備", "Res"))
         )
     )
 

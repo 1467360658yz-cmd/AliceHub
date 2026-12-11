@@ -559,6 +559,32 @@ int main(void) {
 	assert(!escalayer_modifier_available());
 	assert(strcmp(xsystem35_modifier_current_game(), "") == 0);
 
+	/* 8. Tsumamigui 2 tm2_stamina_max refills to existing stamina cap without overwriting cap */
+	setenv("XSYSTEM35_MODIFIER_GAME", "tsumamigui2", 1);
+	v_reset();
+	memset(&nact_data, 0, sizeof(nact_data));
+	escalayer_modifier_reset(true);
+	assert(escalayer_modifier_available());
+	assert(strcmp(xsystem35_modifier_current_game(), "tsumamigui2") == 0);
+	sysVar[171] = 150; /* stamina_max */
+	sysVar[173] = 40;  /* stamina */
+	xsystem35_modifier_apply_action("tm2_stamina_max");
+	escalayer_modifier_tick();
+	assert(sysVar[171] == 150);
+	assert(sysVar[173] == 150);
+	sysVar[171] = 60;
+	sysVar[173] = 20;
+	xsystem35_modifier_apply_action("tm2_heal");
+	escalayer_modifier_tick();
+	assert(sysVar[171] == 60);
+	assert(sysVar[173] == 60);
+	/* Cap == 0 (pre-game) is a safe no-op */
+	sysVar[171] = 0;
+	sysVar[173] = 0;
+	xsystem35_modifier_apply_action("tm2_stamina_max");
+	escalayer_modifier_tick();
+	assert(sysVar[171] == 0 && sysVar[173] == 0);
+
 	unsetenv("XSYSTEM35_MODIFIER_GAME");
 	return 0;
 }

@@ -418,9 +418,27 @@ class XSystem4Activity : SDLActivity() {
     private val isLegacySystem3Game: Boolean
         get() = isLegacySystem3GameCached()
 
+    private fun currentLegacySystem3ModifierId(): String? =
+        currentGenericModifierGameId()?.takeIf { GenericModifierRegistry.find(it)?.isSystem3 == true }
+
+    private fun currentSystem35ModifierId(): String? =
+        currentGenericModifierGameId()?.takeIf { GenericModifierRegistry.find(it)?.isSystem35 == true }
+
     private fun syncAllLocksToNative() {
+        if (isLegacySystem3Game) {
+            val sys3ModId = currentLegacySystem3ModifierId()
+            if (sys3ModId != null) {
+                val mask = GameModifierBridge.getSavedGenericLockMask(this, sys3ModId)
+                try {
+                    GameModifierBridge.nativeSetGameLiveLocks(sys3ModId, mask)
+                    SDLActivity.nativeSetenv("ALICEHUB_SYS3_MODIFIER_LOCKS", mask.toString())
+                } catch (_: Throwable) {
+                }
+            }
+            return
+        }
         if (isSystem3xGame()) {
-            val gid = currentGenericModifierGameId()
+            val gid = currentSystem35ModifierId()
             val mask = when {
                 gid != null -> GameModifierBridge.getSavedGenericLockMask(this, gid)
                 isEscalayerGame() -> GameModifierBridge.getSavedEscLockMask(this)
@@ -519,6 +537,12 @@ class XSystem4Activity : SDLActivity() {
             SDLActivity.setResumeTraceOverride(false, null)
         }
         if (isLegacySystem3Game) {
+            GameModifierBridge.markAlreadyLoaded(isSystem35 = false, isSystem3 = true)
+            try {
+                syncAllLocksToNative()
+                lastSyncedConfigSeq = GameModifierBridge.getConfigSeq(this)
+            } catch (_: Throwable) {
+            }
             ensureAiTranslatorAttached()
             if (modifierOverlay == null) {
                 modifierOverlay = FloatingModifierOverlay(this).also { it.attach() }
@@ -1131,7 +1155,18 @@ class XSystem4Activity : SDLActivity() {
             return
         }
         aiTranslatorOverlay?.reloadConfigAndSync()
-        if (isLegacySystem3Game) return
+        if (isLegacySystem3Game) {
+            try {
+                val curSeq = GameModifierBridge.getConfigSeq(this)
+                if (curSeq != lastSyncedConfigSeq) {
+                    syncAllLocksToNative()
+                    modifierOverlay?.syncVisibility()
+                    lastSyncedConfigSeq = curSeq
+                }
+            } catch (_: Throwable) {
+            }
+            return
+        }
         if (intent.hasExtra(EXTRA_GAME_FONT)) {
             val incomingFont = intent.getStringExtra(EXTRA_GAME_FONT)?.takeIf { it.isNotBlank() }
             if (incomingFont != launchedGameFont) {
@@ -1181,7 +1216,7 @@ class XSystem4Activity : SDLActivity() {
         if (launchedGameRoot != null && !isLegacySystem3Game) {
             val localSeq = maxOf(lastSyncedConfigSeq, GameModifierBridge.getLastWrittenConfigSeq())
             lastSyncedConfigSeq = if (isSystem3xGame()) {
-                val s35Gid = currentGenericModifierGameId()
+                val s35Gid = currentSystem35ModifierId()
                 when {
                     s35Gid != null -> GameModifierBridge.syncGenericS35LockMaskFromNative(this, s35Gid, localSeq)
                     isEscalayerGame() -> GameModifierBridge.syncEscLockMaskFromNative(this, localSeq)
@@ -1205,7 +1240,18 @@ class XSystem4Activity : SDLActivity() {
         super.onResume()
         isActivityResumed = true
         aiTranslatorOverlay?.onActivityResume()
-        if (isLegacySystem3Game) return
+        if (isLegacySystem3Game) {
+            try {
+                val curSeq = GameModifierBridge.getConfigSeq(this)
+                if (curSeq != lastSyncedConfigSeq) {
+                    syncAllLocksToNative()
+                    modifierOverlay?.syncVisibility()
+                    lastSyncedConfigSeq = curSeq
+                }
+            } catch (_: Throwable) {
+            }
+            return
+        }
         if (isSystem3xGame()) {
             xsystem35Midi.onActivityResume()
         }
@@ -1851,6 +1897,17 @@ class XSystem4Activity : SDLActivity() {
             SDLActivity.nativeSetenv("SDL_AUDIODRIVER", "android")
         }
         if (isLegacySystem3Game) {
+            GameModifierBridge.markAlreadyLoaded(isSystem35 = false, isSystem3 = true)
+            val sys3ModId = currentLegacySystem3ModifierId()
+            if (sys3ModId != null) {
+                val mask = GameModifierBridge.getSavedGenericLockMask(this, sys3ModId)
+                SDLActivity.nativeSetenv("ALICEHUB_SYS3_MODIFIER_LOCKS", mask.toString())
+                try {
+                    GameModifierBridge.nativeSetGameLiveLocks(sys3ModId, mask)
+                } catch (_: Throwable) {
+                }
+            }
+            lastSyncedConfigSeq = GameModifierBridge.getConfigSeq(this)
             val sys13Args = mutableListOf("-gamedir", gameRoot, "-savedir", saveFolder)
             sys13Args.addAll(DeveloperConfig.parseExtraArgs(devCfg.extraEngineArgs))
             if (devCfg.fullLogEnabled) {
@@ -1878,8 +1935,15 @@ class XSystem4Activity : SDLActivity() {
         } catch (_: Throwable) {
         }
         if (sys3x) {
-            val s35ModGame = currentGenericModifierGameId() ?: if (isEscalayerGame()) "escalayer" else ""
+            val s35Gid = currentSystem35ModifierId()
+            val s35ModGame = s35Gid ?: if (isEscalayerGame()) "escalayer" else ""
             SDLActivity.nativeSetenv("XSYSTEM35_MODIFIER_GAME", s35ModGame)
+            val s35LocksMask = when {
+                s35Gid != null -> GameModifierBridge.getSavedGenericLockMask(this, s35Gid)
+                isEscalayerGame() -> GameModifierBridge.getSavedEscLockMask(this)
+                else -> 0
+            }
+            SDLActivity.nativeSetenv("XSYSTEM35_MODIFIER_LOCKS", s35LocksMask.toString())
             val rootFile = java.io.File(gameRoot)
             val isSys39 = rootFile.listFiles()?.any { f ->
                 f.isFile && (
@@ -1980,7 +2044,7 @@ class XSystem4Activity : SDLActivity() {
                 when {
                     isLegacySystem3Game -> Unit
                     isSystem3xGame() -> {
-                        val s35Gid = currentGenericModifierGameId()
+                        val s35Gid = currentSystem35ModifierId()
                         when {
                             s35Gid != null -> GameModifierBridge.syncGenericS35LockMaskFromNative(this, s35Gid, localSeq)
                             isEscalayerGame() -> GameModifierBridge.syncEscLockMaskFromNative(this, localSeq)

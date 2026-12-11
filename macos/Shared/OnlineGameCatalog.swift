@@ -255,7 +255,7 @@ struct OnlineGame: Identifiable, Codable {
         Self(id: "sabakunika", title: "沙漠的妮卡", directory: "SabakuNika"),
         Self(id: "vanishpalm", title: "Vanish! 掌中奇缘", directory: "VanishPalm"),
         Self(id: "bladebriders", title: "武想少女队", directory: "BladeBriders", hasChinese: true),
-        Self(id: "dorapeko", title: "饥饿龙娘！", directory: "Dorapeko", hasChinese: true),
+        Self(id: "dorapeko", title: "饥饿龙娘！", directory: "Dorapeko"),
         Self(id: "haniwapetit", title: "哈尼瓦暗黑开发室 迷你版", directory: "HaniwaPetit", hasChinese: true),
         Self(id: "yakata456", title: "爱丽丝之馆4・5・6", directory: "Yakata456"),
         Self(id: "uminiochite", title: "坠入苍海…", directory: "UmiNiOchite"),

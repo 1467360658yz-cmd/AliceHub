@@ -219,7 +219,7 @@ static bool g_has_r01_lock_mask_init = false;
 static int g_r02_lock_mask = 0;
 static bool g_has_r02_lock_mask_init = false;
 static int g_r02_encount_rate = 100;
-#define EX_MAX_GAMES 32
+#define EX_MAX_GAMES 40
 static void ex_snapshot_locks_locked(int *out_masks, bool *out_init);
 static bool ex_all_locks_initialized_locked(void);
 static void ex_load_locks_from_json_locked(cJSON *root);
