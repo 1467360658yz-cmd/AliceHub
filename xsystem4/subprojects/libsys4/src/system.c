@@ -230,8 +230,23 @@ _Noreturn void sys_error(const char *fmt, ...)
 	sys_verror(fmt, ap);
 }
 
+static int sys_engine_log_level(void)
+{
+#ifdef __ANDROID__
+	const char *env = getenv("ALICEHUB_ENGINE_LOG_LEVEL");
+	if (env && *env) {
+		int lv = atoi(env);
+		if (lv >= 1 && lv <= 5)
+			return lv;
+	}
+#endif
+	return 3;
+}
+
 void sys_vwarning(const char *fmt, va_list ap)
 {
+	if (sys_engine_log_level() < 2)
+		return;
 	if (sys_warning_handler) {
 		char msg[1024];
 		va_list copy;
@@ -259,7 +274,7 @@ void sys_warning(const char *fmt, ...)
 
 void sys_vmessage(const char *fmt, va_list ap)
 {
-	if (sys_silent)
+	if (sys_silent || sys_engine_log_level() < 3)
 		return;
 #ifdef __ANDROID__
 	sys_full_log_vwrite("libsys4", "INFO", fmt, ap);

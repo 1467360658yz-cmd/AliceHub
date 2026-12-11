@@ -160,10 +160,18 @@ static void android_init_dev_logging(int argc, char **argv)
 	const char *full_log = getenv("ALICEHUB_FULL_LOG_PATH");
 	const char *sdl_verbose = getenv("ALICEHUB_SDL_VERBOSE");
 	const char *verbose = getenv("ALICEHUB_VERBOSE_LOG");
-	if (sdl_verbose && !strcmp(sdl_verbose, "1")) {
+	const char *level_env = getenv("ALICEHUB_ENGINE_LOG_LEVEL");
+	int engine_lv = (level_env && *level_env) ? atoi(level_env) : 0;
+	if ((sdl_verbose && !strcmp(sdl_verbose, "1")) || engine_lv >= 5) {
 		SDL_LogSetAllPriority(SDL_LOG_PRIORITY_VERBOSE);
-	} else if (verbose && !strcmp(verbose, "1")) {
+	} else if (engine_lv == 4) {
+		SDL_LogSetAllPriority(SDL_LOG_PRIORITY_DEBUG);
+	} else if (engine_lv == 3 || (verbose && !strcmp(verbose, "1"))) {
 		SDL_LogSetAllPriority(SDL_LOG_PRIORITY_INFO);
+	} else if (engine_lv == 2) {
+		SDL_LogSetAllPriority(SDL_LOG_PRIORITY_WARN);
+	} else if (engine_lv == 1) {
+		SDL_LogSetAllPriority(SDL_LOG_PRIORITY_ERROR);
 	}
 	if (full_log && *full_log) {
 		if (!android_sdl_log_hooked) {

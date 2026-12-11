@@ -6366,11 +6366,29 @@ alicehub_patch_replace(patched_sdlmain_cpp
 	SDL_SetHint(SDL_HINT_RENDER_VSYNC, "1");]=]
   "sdlmain.cpp mobile hints and vsync")
 alicehub_patch_replace(patched_sdlmain_cpp
+  [=[int main(int argc, char *argv[])
+{]=]
+  [=[#ifdef __ANDROID__
+void alicehub_sys3_init_android_logging(int argc, char **argv);
+SDL_Renderer *alicehub_sys3_create_android_renderer(SDL_Window *window);
+#endif
+
+int main(int argc, char *argv[])
+{
+#ifdef __ANDROID__
+	alicehub_sys3_init_android_logging(argc, argv);
+#endif]=]
+  "sdlmain.cpp Android developer logging hook")
+alicehub_patch_replace(patched_sdlmain_cpp
   [=[	g_renderer = SDL_CreateRenderer(g_window, -1, 0);]=]
-  [=[	g_renderer = SDL_CreateRenderer(g_window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+  [=[#ifdef __ANDROID__
+	g_renderer = alicehub_sys3_create_android_renderer(g_window);
+#else
+	g_renderer = SDL_CreateRenderer(g_window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
 	if (!g_renderer)
-		g_renderer = SDL_CreateRenderer(g_window, -1, 0);]=]
-  "sdlmain.cpp VSync renderer with fallback")
+		g_renderer = SDL_CreateRenderer(g_window, -1, 0);
+#endif]=]
+  "sdlmain.cpp VSync and Android developer renderer with fallback")
 alicehub_patch_replace(patched_sdlmain_cpp
   [=[		FILEIO::set_savedir(path);
 	}]=]

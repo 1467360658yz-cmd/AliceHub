@@ -56,9 +56,27 @@ object DeveloperConfig {
         val sys4SaveFormatOverride: String = SAVE_FORMAT_RSM,
         val extraEngineArgs: String = ""
     ) {
-        fun effectiveXsystem35DebugLevel(): Int {
+        /**
+         * Unified engine log level exposed via `ALICEHUB_ENGINE_LOG_LEVEL` to System 1-3 & System 4:
+         * 0 = engine default, 1 = Error only, 2 = Warning+, 3 = Info+, 4 = Debug+, 5 = Verbose.
+         */
+        fun effectiveEngineLogLevel(): Int {
             val clamped = xsystem35DebugLevel.coerceIn(MIN_SYS35_DEBUG_LEVEL, MAX_SYS35_DEBUG_LEVEL)
             return if (fullLogEnabled && clamped == 0) 4 else clamped
+        }
+
+        /**
+         * Maps the unified 0..5 engine log level to System 3.x `-debuglv 0..5`:
+         * 0 (Default) -> 0 (or 4 when fullLogEnabled), 1 (Error) -> 0, 2 (Warn) -> 1,
+         * 3 (Info) -> 2, 4 (Debug) -> 4, 5 (Verbose) -> 5.
+         */
+        fun effectiveXsystem35DebugLevel(): Int = when (xsystem35DebugLevel.coerceIn(MIN_SYS35_DEBUG_LEVEL, MAX_SYS35_DEBUG_LEVEL)) {
+            0 -> if (fullLogEnabled) 4 else 0
+            1 -> 0
+            2 -> 1
+            3 -> 2
+            4 -> 4
+            else -> 5
         }
 
         fun hasAnyNonDefaultOption(): Boolean = this != Config()
@@ -70,13 +88,13 @@ object DeveloperConfig {
             if (glesDebugEnabled) tags.add("GLES_DEBUG")
             if (resumeTraceEnabled) tags.add("RESUME_TRACE")
             if (xsystem4EchoMessages) tags.add("SYS4_ECHO")
-            if (xsystem35DebugLevel > 0) tags.add("SYS35_LV=$xsystem35DebugLevel")
+            if (xsystem35DebugLevel > 0) tags.add("LOG_LV=$xsystem35DebugLevel")
             if (showPerfHud) tags.add("PERF_HUD")
             if (showTouchDebug) tags.add("TOUCH_DEBUG")
             if (forceRgbaFbo) tags.add("FORCE_RGBA_FBO")
             if (vsyncOverride != VSYNC_AUTO) tags.add("VSYNC=$vsyncOverride")
             if (audioDriverOverride != AUDIO_AUTO) tags.add("AUDIO=$audioDriverOverride")
-            if (sys35RendererOverride != RENDERER_AUTO) tags.add("SYS35_RENDERER=$sys35RendererOverride")
+            if (sys35RendererOverride != RENDERER_AUTO) tags.add("2D_RENDERER=$sys35RendererOverride")
             if (sys4SaveFormatOverride != SAVE_FORMAT_RSM) tags.add("SAVE_FMT=$sys4SaveFormatOverride")
             if (extraEngineArgs.isNotBlank()) tags.add("EXTRA_ARGS")
             return tags

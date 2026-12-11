@@ -73,7 +73,7 @@ public class DeveloperSettingsTest {
                 tokens
         );
 
-        // Full log elevates default sys35 level 0 -> 4 automatically.
+        // Full log elevates default level 0 -> 4 automatically across all engines.
         DeveloperConfig.Config fullLogOnly = new DeveloperConfig.Config(
                 true, false, false, false, false, 0,
                 false, false, false,
@@ -81,6 +81,26 @@ public class DeveloperSettingsTest {
                 DeveloperConfig.RENDERER_AUTO, DeveloperConfig.SAVE_FORMAT_RSM, ""
         );
         assertEquals(4, fullLogOnly.effectiveXsystem35DebugLevel());
+        assertEquals(4, fullLogOnly.effectiveEngineLogLevel());
+
+        // Unified engine log level mapping: 1=Error, 2=Warn, 3=Info, 4=Debug, 5=Verbose.
+        DeveloperConfig.Config errorOnly = new DeveloperConfig.Config(
+                false, false, false, false, false, 1,
+                false, false, false,
+                DeveloperConfig.VSYNC_AUTO, DeveloperConfig.AUDIO_AUTO,
+                DeveloperConfig.RENDERER_AUTO, DeveloperConfig.SAVE_FORMAT_RSM, ""
+        );
+        assertEquals(1, errorOnly.effectiveEngineLogLevel());
+        assertEquals(0, errorOnly.effectiveXsystem35DebugLevel());
+
+        DeveloperConfig.Config infoLv = new DeveloperConfig.Config(
+                false, false, false, false, false, 3,
+                false, false, false,
+                DeveloperConfig.VSYNC_AUTO, DeveloperConfig.AUDIO_AUTO,
+                DeveloperConfig.RENDERER_AUTO, DeveloperConfig.SAVE_FORMAT_RSM, ""
+        );
+        assertEquals(3, infoLv.effectiveEngineLogLevel());
+        assertEquals(2, infoLv.effectiveXsystem35DebugLevel());
 
         DeveloperConfig.INSTANCE.reset(context);
         assertFalse(DeveloperConfig.INSTANCE.load(context).hasAnyNonDefaultOption());

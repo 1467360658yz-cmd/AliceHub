@@ -1807,6 +1807,13 @@ class XSystem4Activity : SDLActivity() {
         if (devCfg.forceRgbaFbo) {
             SDLActivity.nativeSetenv("ALICEHUB_FORCE_RGBA_FBO", "1")
         }
+        val effectiveEngineLogLv = devCfg.effectiveEngineLogLevel()
+        if (effectiveEngineLogLv > 0) {
+            SDLActivity.nativeSetenv("ALICEHUB_ENGINE_LOG_LEVEL", effectiveEngineLogLv.toString())
+        }
+        if (devCfg.sys35RendererOverride != DeveloperConfig.RENDERER_AUTO) {
+            SDLActivity.nativeSetenv("ALICEHUB_2D_RENDERER", devCfg.sys35RendererOverride)
+        }
         if (devCfg.vsyncOverride != DeveloperConfig.VSYNC_AUTO) {
             SDLActivity.nativeSetenv("ALICEHUB_FORCE_VSYNC", devCfg.vsyncOverride)
         }
