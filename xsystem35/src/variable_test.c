@@ -41,7 +41,8 @@ static void array_reference_test(void) {
 	ASSERT_FALSE(v_bindArray(10, &index, 0, 0));
 	ASSERT_FALSE(v_bindArray(10, &index, 0, 256));
 	ASSERT_FALSE(v_bindArray(10, &index, -1, 1));
-	ASSERT_FALSE(v_bindArray(10, &index, 5, 1));
+	ASSERT_TRUE(v_bindArray(10, &index, 5, 1));
+	ASSERT_NULL(v_ref_indexed(10, 0, NULL));
 
 	ASSERT_TRUE(v_bindArray(10, &index, 1, 1));
 	ASSERT_EQUAL_PTR(v_ref_indexed(10, 0, &ref), varPage[1].value + 1);
@@ -62,6 +63,33 @@ static void array_reference_test(void) {
 	ASSERT_TRUE(v_unbindArray(10));
 	ASSERT_EQUAL_PTR(v_ref(10, &ref), sysVar + 10);
 	ASSERT_EQUAL(ref.page, 0);
+}
+
+// Pastel Chime: DS var601,var602,0,20 binds var602 (indexed by var601) before
+// DC 20,2000,1 allocates page 20; DS var733,var734,0,20 then binds var734 to
+// the same page. Its battle script clears var602[0..19], which must not touch
+// the plain variables 603..621.
+static void bind_before_allocate_test(void) {
+	struct VarRef ref;
+
+	sysVar[601] = 1;
+	ASSERT_TRUE(v_bindArray(602, &sysVar[601], 0, 20));
+	ASSERT_NULL(v_ref_indexed(602, 0, &ref));
+	ASSERT_EQUAL(ref.page, 20);
+	ASSERT_NULL(v_ref(602, NULL));
+
+	ASSERT_TRUE(v_allocatePage(20, 2000, true));
+	ASSERT_EQUAL_PTR(v_ref_indexed(602, 3, &ref), varPage[20].value + 3);
+	ASSERT_EQUAL(ref.page, 20);
+	ASSERT_EQUAL_PTR(v_ref(602, NULL), varPage[20].value + 1);
+
+	ASSERT_TRUE(v_bindArray(734, &sysVar[733], 0, 20));
+	sysVar[618] = 7;
+	vmvar_t *p = v_ref_indexed(602, 0, NULL);
+	for (int i = 0; i < 20; i++)
+		p[i] = 42;
+	ASSERT_EQUAL(*v_ref_indexed(734, 5, NULL), 42);
+	ASSERT_EQUAL(sysVar[618], 7);
 }
 
 static void string_variable_conversion_test(void) {
@@ -169,6 +197,8 @@ void variable_test(void) {
 	allocate_page_test();
 	v_reset();
 	array_reference_test();
+	v_reset();
+	bind_before_allocate_test();
 	v_reset();
 	bound_slice_size_test();
 	v_reset();

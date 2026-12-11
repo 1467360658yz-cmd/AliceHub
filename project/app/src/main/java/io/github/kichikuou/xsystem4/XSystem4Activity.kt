@@ -159,45 +159,6 @@ class XSystem4Activity : SDLActivity() {
     @Volatile
     private var launchedInstanceKey: String? = null
 
-    // Polls the engine for the font load result after launch (the font is loaded lazily
-    // on the first text render, so it can take a moment).
-    private val fontStatusHandler = android.os.Handler(android.os.Looper.getMainLooper())
-    private var fontStatusChecks = 0
-    private val fontStatusCheck = object : Runnable {
-        override fun run() {
-            if (isFinishing || isDestroyed) return
-            val status = FontStatusBridge.query()
-            when (status) {
-                FontStatusBridge.STATUS_LOADED, FontStatusBridge.STATUS_FALLBACK -> {
-                    val name = launchedGameFont?.let { java.io.File(it).name }.orEmpty()
-                    Toast.makeText(
-                        this@XSystem4Activity,
-                        if (status == FontStatusBridge.STATUS_LOADED) {
-                            getString(R.string.font_status_loaded, name)
-                        } else {
-                            getString(R.string.font_status_fallback, name)
-                        },
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-                else -> {
-                    fontStatusChecks++
-                    if (fontStatusChecks < 15) {
-                        fontStatusHandler.postDelayed(this, 800L)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun startFontStatusCheck() {
-        val font = launchedGameFont ?: return
-        if (font.isBlank()) return
-        fontStatusChecks = 0
-        fontStatusHandler.removeCallbacks(fontStatusCheck)
-        fontStatusHandler.postDelayed(fontStatusCheck, 1200L)
-    }
-
     private external fun nativeRequestRedraw()
     private external fun nativePartsTextInputSession(): Int
 
@@ -545,7 +506,6 @@ class XSystem4Activity : SDLActivity() {
         registerControllerListener()
         ensureAiTranslatorAttached()
         window.decorView.postDelayed({ ensureOverlaysAttached() }, 1800L)
-        startFontStatusCheck()
         registerModernBackCallback()
     }
 
@@ -1159,6 +1119,11 @@ class XSystem4Activity : SDLActivity() {
                 }
             } else {
                 GameModifierBridge.syncLockMaskFromNative(this, localSeq)
+            }
+        }
+        if (!isDestroying) {
+            launchedSaveDir?.takeIf { it.isNotBlank() }?.let { dirPath ->
+                WebDavSaveSync.triggerBackgroundUploadAsync(this, java.io.File(dirPath))
             }
         }
         super.onPause()
@@ -1843,7 +1808,6 @@ class XSystem4Activity : SDLActivity() {
         isDestroying = true
         aiTranslatorOverlay?.destroy()
         aiTranslatorOverlay = null
-        fontStatusHandler.removeCallbacks(fontStatusCheck)
         unregisterModernBackCallback()
         unregisterControllerListener()
         virtualGamepadView?.releaseAllInputs()

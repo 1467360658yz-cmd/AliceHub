@@ -218,6 +218,9 @@ struct parts *parts_get(int parts_no)
 	parts->no = parts_no;
 	parts->controller_no = ctrl_stack.active;
 	slot->value = parts;
+	if (parts_v2 && parts_no >= 1000010000 && parts_no >= parts_current->next_free_no
+			&& parts_no < 1900000000)
+		parts_current->next_free_no = parts_no + 1;
 	parts_list_insert(parts);
 	if (parts_v2) {
 		int root = parts_v2_controller_root_id(ctrl_stack.active);
@@ -2721,13 +2724,15 @@ static void parts_update_animation(int passed_time, int scaled_time)
 	}
 }
 
-void parts_release(int parts_no)
+static void parts_release_internal(int parts_no, bool detach_activity)
 {
-	struct ht_slot *slot = ht_put_int(parts_table, parts_no, NULL);
-	if (!slot->value)
+	struct parts *parts = ht_get_int(parts_table, parts_no, NULL);
+	if (!parts) {
+		if (detach_activity && !parts_current->background)
+			parts_activity_on_part_released(parts_no);
 		return;
+	}
 
-	struct parts *parts = slot->value;
 	struct parts *root = parts;
 	while (root->parent) root = root->parent;
 	if (root->active_part == parts_no) root->active_part = 0;
@@ -2792,10 +2797,20 @@ void parts_release(int parts_no)
 		free(v);
 	}
 	free(parts);
-	slot->value = NULL;
-	if (parts_no >= 1000010000 && parts_no < parts_current->next_free_no)
-		parts_current->next_free_no = parts_no;
+	ht_remove_int(parts_table, parts_no);
+	if (detach_activity && !parts_current->background)
+		parts_activity_on_part_released(parts_no);
 	parts_engine_dirty();
+}
+
+void parts_release(int parts_no)
+{
+	parts_release_internal(parts_no, true);
+}
+
+void parts_release_keep_activity(int parts_no)
+{
+	parts_release_internal(parts_no, false);
 }
 
 void parts_release_all(void)
@@ -4828,11 +4843,16 @@ bool PE_SetPartsCGDetectionSize(int parts_no, struct string *cg_name, int state)
 int PE_GetFreeNumber(void)
 {
 	if (parts_v2) {
-		if (parts_current->next_free_no < 1000010000)
+		if (parts_current->next_free_no < 1000010000 || parts_current->next_free_no >= INT_MAX - 1)
 			parts_current->next_free_no = 1000010000;
-		int no = parts_current->next_free_no;
-		while (PE_IsExist(no)) no++;
-		parts_current->next_free_no = no;
+		int start = parts_current->next_free_no;
+		int no = start;
+		while (PE_IsExist(no)) {
+			no = (no >= INT_MAX - 1) ? 1000010000 : no + 1;
+			if (no == start)
+				VM_ERROR("Out of free parts numbers");
+		}
+		parts_current->next_free_no = (no >= INT_MAX - 1) ? 1000010000 : no + 1;
 		return no;
 	}
 	// NOTE: per GUIEngine.dll (Rance 01)

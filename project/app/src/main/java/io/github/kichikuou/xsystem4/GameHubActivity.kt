@@ -271,6 +271,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         val postAction = pendingPostResumeAction
         pendingPostResumeAction = null
         postAction?.invoke()
+        WebDavSaveSync.flushPendingExitUploadAsync(this)
         ErrorReportKit.checkAndShowPendingCrash(this)
     }
 

@@ -12145,7 +12145,9 @@ object GameCatalog {
                     waitForGameProcessExit(
                         activity = activity,
                         onExited = {
-                            startXSystem4Activity(activity, targetRoot, saveDir.path, effectiveBootEntry, selectedEncoding, selectedFont, instanceKey)
+                            WebDavSettingsDialog.syncBeforeLaunch(activity, saveDir) {
+                                startXSystem4Activity(activity, targetRoot, saveDir.path, effectiveBootEntry, selectedEncoding, selectedFont, instanceKey)
+                            }
                         }
                     )
                 }
@@ -12159,9 +12161,18 @@ object GameCatalog {
             waitForGameProcessExit(
                 activity = activity,
                 onExited = {
-                    startXSystem4Activity(activity, targetRoot, saveDir.path, effectiveBootEntry, selectedEncoding, selectedFont, instanceKey)
+                    WebDavSettingsDialog.syncBeforeLaunch(activity, saveDir) {
+                        startXSystem4Activity(activity, targetRoot, saveDir.path, effectiveBootEntry, selectedEncoding, selectedFont, instanceKey)
+                    }
                 }
             )
+            return
+        }
+
+        if (!running) {
+            WebDavSettingsDialog.syncBeforeLaunch(activity, saveDir) {
+                startXSystem4Activity(activity, targetRoot, saveDir.path, effectiveBootEntry, selectedEncoding, selectedFont, instanceKey)
+            }
             return
         }
 
@@ -12240,6 +12251,7 @@ object GameCatalog {
         gameFont: String? = null,
         instanceKey: String? = null
     ) {
+        WebDavSaveSync.markGameSessionStarted(context, File(saveDir))
         val normalizedEncoding = GameTextEncoding.normalize(textEncoding)
         val i = Intent().apply {
             setClass(context.applicationContext, XSystem4Activity::class.java)

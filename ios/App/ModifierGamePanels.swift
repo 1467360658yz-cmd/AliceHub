@@ -214,6 +214,11 @@ struct ModifierGamePanel {
         level, .init("love", "好感度"), .init("seed", "主角进度"), .init("rival", "情敌值"),
     ], boost: ["lv": 10, "love": 999, "rival": 0])
 
+    private static let exHk = ModifierCharacters(prefix: "ex", fields: hp + [
+        .init("energy", "淫力"), .init("love", "好感度"), .init("atk", "攻击"),
+        .init("def", "防御"), .init("spd", "反应"), .init("border", "恋爱值"),
+    ], boost: ["hp": 99, "hpMax": 99, "energy": 99, "love": 99, "atk": 99, "def": 99, "spd": 99, "border": 10])
+
     private static func evenicle2Panel(_ id: String, _ name: String) -> ModifierGamePanel {
         ModifierGamePanel(id, name,
             locks: ["禁止随机遇敌", "我方满 HP", "无限技能点", "无限 BP", "敌方 1 HP", "无限金钱"],
@@ -411,6 +416,19 @@ struct ModifierGamePanel {
                 .init("condom", "道具数"), .init("wild", "野性度"),
                 .init("mcon", "恋母度"), .init("humor", "心情"),
             ]),
+        ModifierGamePanel("haruka", "超昂闪忍遥",
+            locks: ["我方满障壁与淫力", "敌方 1 HP", "行动骰子满 (8)", "和平度锁定 100", "鬼畜度锁定 0", "女主满好感度"],
+            cheats: [
+                cheat("全员回满障壁与淫力", ["cheat": "fullHeal"]),
+                cheat("敌方 HP 设为 1", ["cheat": "enemy1Hp"]),
+                cheat("和平度 100 且鬼畜度清零", ["peace": 100, "dark": 0], highRisk: true),
+                cheat("清除败北与凌辱计数", ["cheat": "clearDefeats"], highRisk: true),
+                boostAll(exHk),
+            ],
+            resources: [
+                .init("sai", "行动骰子"), .init("peace", "和平度"),
+                .init("dark", "鬼畜度"), .init("libido", "欲求度"), .init("days", "期限天数"),
+            ], characters: exHk),
     ]
 
     static let all: [ModifierGamePanel] = corePanels + extraPanels
