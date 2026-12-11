@@ -265,6 +265,7 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
         seekContextTurns = findViewById(R.id.seek_ai_context_turns)
         labelPrefetch = findViewById(R.id.label_ai_prefetch)
         seekPrefetch = findViewById(R.id.seek_ai_prefetch)
+        seekPrefetch.max = AiTranslateConfig.MAX_PREFETCH_COUNT - AiTranslateConfig.MIN_PREFETCH_COUNT
         labelTimeout = findViewById(R.id.label_ai_timeout)
         seekTimeout = findViewById(R.id.seek_ai_timeout)
         inputGlossary = findViewById(R.id.input_ai_glossary)

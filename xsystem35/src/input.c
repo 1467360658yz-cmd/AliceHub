@@ -143,16 +143,35 @@ int sys_keywait(int msec, unsigned flags) {
 	return key;
 }
 
+static int sys_wait_key_release_once(int key, int release_mask, bool skippable) {
+	while (!nact->is_quit && !sys_is_quit_requested() && !menu_skip() &&
+	       !(skippable && msgskip_isSkipping()) && (key & release_mask)) {
+		sys_wait_vsync();
+		nact->callback();
+		key = sys_getInputInfo();
+		cancel_yield();
+	}
+	if (sys_is_quit_requested())
+		nact_quit(false);
+	return key;
+}
+
 void sys_hit_any_key() {
 	int key=0;
 	if (menu_skip()) {
 		nact->messagewait_cancelled = false;
+#ifdef __ANDROID__
+		msg_cancelAsyncInjectSwap();
+#endif
 		return;
 	}
 	if (msgskip_isSkipping()) {
 		if (msgskip_getFlags() & MSGSKIP_STOP_ON_CLICK && sys_getInputInfo())
 			msgskip_activate(false);
 		sys_sleep(30);
+#ifdef __ANDROID__
+		msg_cancelAsyncInjectSwap();
+#endif
 		return;
 	}
 
@@ -165,18 +184,37 @@ void sys_hit_any_key() {
 		while (!nact->is_quit && !menu_skip() && !(key & hak_ignore_mask)) {
 			key = sys_keywait(INT_MAX, KEYWAIT_CANCELABLE | KEYWAIT_MENU_SKIP);
 		}
-		while (!nact->is_quit && !menu_skip() && key & hak_releasewait_mask) {
-			key = sys_keywait(100, KEYWAIT_CANCELABLE | KEYWAIT_MENU_SKIP);
-		}
+		int cancel_release_mask = hak_releasewait_mask;
+		if (event_is_touch_button_active())
+			cancel_release_mask |= (key & hak_ignore_mask);
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS)
+		cancel_release_mask |= (key & (SYS35KEY_RET | SYS35KEY_SPC));
+#endif
+		key = sys_wait_key_release_once(key, cancel_release_mask, false);
 	}
 
 	while (!nact->is_quit && !menu_skip() && !msgskip_isSkipping() && 0 == (key & hak_ignore_mask)) {
+#ifdef __ANDROID__
+		if (msg_hasPendingAsyncInjectSwap()) {
+			msg_pollAsyncInjectSwap();
+			key = sys_keywait(16, KEYWAIT_CANCELABLE | KEYWAIT_SKIPPABLE | KEYWAIT_MENU_SKIP);
+			continue;
+		}
+#endif
 		key = sys_keywait(100, KEYWAIT_CANCELABLE | KEYWAIT_SKIPPABLE | KEYWAIT_MENU_SKIP);
 	}
-	
-	while (!nact->is_quit && !menu_skip() && !msgskip_isSkipping() && (key & hak_releasewait_mask)) {
-		key = sys_keywait(100, KEYWAIT_CANCELABLE | KEYWAIT_SKIPPABLE | KEYWAIT_MENU_SKIP);
+
+	int release_mask = hak_releasewait_mask;
+	if (event_is_touch_button_active()) {
+		release_mask |= (key & hak_ignore_mask);
 	}
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS)
+	release_mask |= (key & (SYS35KEY_RET | SYS35KEY_SPC));
+#endif
+	sys_wait_key_release_once(key, release_mask, true);
+#ifdef __ANDROID__
+	msg_cancelAsyncInjectSwap();
+#endif
 }
 
 void sys_key_releasewait(int key, bool zi_mask_enabled) {

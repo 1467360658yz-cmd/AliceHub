@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.ArrayDeque
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -32,6 +33,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -76,6 +78,89 @@ internal object AiTranslateTextPipeline {
 }
 
 /**
+ * Pure sliding-window planner for dynamic rolling lookahead pre-translation.
+ *
+ * Maintains a target ahead-of-cursor buffer (default 16 lines) and automatically dispatches
+ * refill batches of `refillStep = (target / 2).coerceIn(4, 8)` (8 lines for target=16) as soon
+ * as cached/in-flight headroom drops by `refillStep` or immediate runway gets low, avoiding
+ * both single-line click spam and pauses between lookahead batches.
+ */
+internal object PrefetchWindowPlanner {
+    const val FIRST_WAVE_SIZE = 4
+    const val MIN_REFILL_STEP = 4
+    const val MAX_REFILL_STEP = 8
+
+    data class Plan(
+        val chunkSizes: List<Int>,
+        val hasOverflow: Boolean
+    ) {
+        val totalPlanned: Int get() = chunkSizes.sum()
+    }
+
+    fun computeRefillStep(targetCount: Int): Int {
+        if (targetCount <= 0) return 0
+        if (targetCount <= MIN_REFILL_STEP) return targetCount
+        return (targetCount / 2).coerceIn(MIN_REFILL_STEP, MAX_REFILL_STEP)
+    }
+
+    /**
+     * Computes which uncached batches to dispatch next.
+     *
+     * @param targetCount Configured lookahead buffer size (e.g. 16).
+     * @param readyFlags Ordered flags for upcoming meaningful lines (`true` = cached or in-flight,
+     *        `false` = uncached and eligible to translate). Length <= [targetCount].
+     * @param availableSlots Remaining concurrent prefetch worker slots (>= 0).
+     */
+    fun plan(
+        targetCount: Int,
+        readyFlags: List<Boolean>,
+        availableSlots: Int
+    ): Plan {
+        if (targetCount <= 0 || availableSlots <= 0 || readyFlags.isEmpty()) {
+            return Plan(emptyList(), false)
+        }
+        val windowSize = minOf(targetCount, readyFlags.size)
+        var contiguousReady = 0
+        var uncachedCount = 0
+        for (i in 0 until windowSize) {
+            if (readyFlags[i]) {
+                if (uncachedCount == 0) {
+                    contiguousReady++
+                }
+            } else {
+                uncachedCount++
+            }
+        }
+        if (uncachedCount == 0) {
+            return Plan(emptyList(), false)
+        }
+
+        val refillStep = computeRefillStep(targetCount)
+        val runwayFloor = minOf(refillStep, windowSize)
+        // Steady state: at least `refillStep` (e.g. 8) unbroken lines are already ready right
+        // ahead of the player and fewer than `refillStep` slots are uncached out of `targetCount`
+        // (e.g. 9..16 ready out of 16). Hold until `refillStep` (8) uncached lines accumulate so
+        // refills fire as clean 8-line rolling batches instead of 1-line click storms.
+        if (contiguousReady >= runwayFloor && uncachedCount < refillStep) {
+            return Plan(emptyList(), false)
+        }
+
+        val chunks = ArrayList<Int>(availableSlots)
+        var offset = 0
+        if (contiguousReady == 0 && uncachedCount > FIRST_WAVE_SIZE) {
+            chunks.add(FIRST_WAVE_SIZE)
+            offset = FIRST_WAVE_SIZE
+        }
+        while (offset < uncachedCount && chunks.size < availableSlots) {
+            val take = minOf(refillStep, uncachedCount - offset)
+            chunks.add(take)
+            offset += take
+        }
+        return Plan(chunks, hasOverflow = offset < uncachedCount)
+    }
+}
+
+/**
  * In-game AI translator controller supporting two mutually exclusive modes across
  * System 1-3, System 3.x, and System 4.x:
  * - [AiTranslateConfig.MODE_OVERLAY]: polls native text capture and displays results in
@@ -94,12 +179,9 @@ internal class FloatingTranslatorOverlay(
         private const val MAX_BATCHED_LINES = 6
         private const val MAX_BATCHED_CHARS = 600
         private const val MAX_MENU_BATCH_ITEMS = 16
-        private const val PREFETCH_FIRST_WAVE_SIZE = 4
-        private const val PREFETCH_CHUNK_SIZE = 6
-        private const val PREFETCH_LOW_WATERMARK = 6
-        private const val PREFETCH_MIN_BATCH_FILL = 4
-        private const val MAX_CONCURRENT_PREFETCH_CHUNKS = 2
-        private const val MAX_IN_FLIGHT_PREFETCH_KEYS = 24
+        private const val MAX_CONCURRENT_PREFETCH_CHUNKS = 3
+        private const val MAX_IN_FLIGHT_PREFETCH_KEYS = 40
+        private const val FAST_HIT_CACHE_MAX = 2048
         private const val CACHE_FLUSH_DEBOUNCE_MS = 5_000L
         private const val URGENT_FAILED_KEY_TTL_MS = 5_000L
         private const val PREFETCH_FAILED_KEY_TTL_MS = 6_000L
@@ -139,14 +221,28 @@ internal class FloatingTranslatorOverlay(
 
     private val handler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private data class FastHitEntry(
+        val key: String,
+        val normalizedSource: String,
+        val translated: String
+    )
+
     /** Dedicated foreground pool so on-screen dialogue & active choice menus never wait behind lookahead prefetch. */
     private val urgentExecutor: ExecutorService = Executors.newFixedThreadPool(2) { r ->
         Thread(r, "AiTranslateUrgent").apply { isDaemon = true }
     }
     /** Dedicated background pool strictly for speculative lookahead batches. */
-    private val prefetchExecutor: ExecutorService = Executors.newFixedThreadPool(2) { r ->
+    private val prefetchExecutor: ExecutorService = Executors.newFixedThreadPool(3) { r ->
         Thread(r, "AiTranslatePrefetch").apply { isDaemon = true }
     }
+    /** Offloads lookahead window scanning, SHA-256 key generation, and planning off SDLThread. */
+    private val prefetchPlannerExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "AiTranslatePlan").apply { isDaemon = true }
+    }
+    private val queuedPrefetchWindow = AtomicReference<List<String>?>(null)
+    private val prefetchPlannerScheduled = AtomicBoolean(false)
+    /** Lock-free hot cache (raw source -> key + sanitized translation) for sub-millisecond SDLThread hits & polls. */
+    private val fastHitCache = ConcurrentHashMap<String, FastHitEntry>(256)
     private val activePrefetchChunks = AtomicInteger(0)
     private val consecutiveApiErrors = AtomicInteger(0)
     private val prefetchBackoffUntilMs = AtomicLong(0L)
@@ -196,6 +292,7 @@ internal class FloatingTranslatorOverlay(
 
     private val recentContext = ArrayDeque<Pair<String, String>>()
     private val inFlightSlots = HashMap<String, PendingSlot>()
+    private val statelessVerifiedKeys = LinkedHashSet<String>()
 
     private val pollRunnable = object : Runnable {
         override fun run() {
@@ -263,6 +360,19 @@ internal class FloatingTranslatorOverlay(
         reloadConfigAndSync()
     }
 
+    internal fun configureForTest(
+        effectiveConfig: AiTranslateConfig.EffectiveConfig,
+        testCache: AiTranslateCache
+    ) {
+        config = effectiveConfig
+        cache = testCache
+        cacheGameKey = effectiveConfig.gameKey.ifEmpty { "__test__" }
+        fastHitCache.clear()
+        isResumed = true
+        isPausedByUser = false
+        isDestroyed = false
+    }
+
     fun reloadConfigAndSync() {
         if (isDestroyed) return
         val gameKey = activity.currentAiTranslateGameKey()
@@ -271,6 +381,7 @@ internal class FloatingTranslatorOverlay(
         val prevRevision = config.revision
         config = next
         if (next.revision != prevRevision) {
+            fastHitCache.clear()
             clearErrorBackoff()
         }
 
@@ -291,11 +402,13 @@ internal class FloatingTranslatorOverlay(
         val effectiveCacheKey = next.gameKey.ifEmpty { "__default__" }
         if (currentCache == null || cacheGameKey != effectiveCacheKey) {
             flushCacheNowAsync()
+            fastHitCache.clear()
             cache = AiTranslateCache.open(activity, effectiveCacheKey)
             cacheGameKey = effectiveCacheKey
         } else if (currentCache.wasClearedExternally()) {
             handler.removeCallbacks(flushCacheRunnable)
             cacheFlushScheduled = false
+            fastHitCache.clear()
             cache = AiTranslateCache.open(activity, effectiveCacheKey)
         }
 
@@ -371,6 +484,8 @@ internal class FloatingTranslatorOverlay(
         }
         urgentExecutor.shutdownNow()
         prefetchExecutor.shutdownNow()
+        prefetchPlannerExecutor.shutdownNow()
+        fastHitCache.clear()
         scope.cancel()
         rootContainer?.let { v ->
             (v.parent as? ViewGroup)?.removeView(v)
@@ -395,13 +510,37 @@ internal class FloatingTranslatorOverlay(
             null
         }
 
+    private fun putFastHit(rawSource: String, normalizedSource: String, key: String, translated: String) {
+        if (translated.isEmpty()) return
+        if (fastHitCache.size >= FAST_HIT_CACHE_MAX) {
+            fastHitCache.clear()
+        }
+        val entry = FastHitEntry(key, normalizedSource, translated)
+        fastHitCache[normalizedSource] = entry
+        if (rawSource != normalizedSource) {
+            fastHitCache[rawSource] = entry
+        }
+    }
+
+    private fun removeFastHit(rawSource: String, normalizedSource: String, key: String) {
+        fastHitCache.remove(rawSource)
+        fastHitCache.remove(normalizedSource)
+        fastHitCache.entries.removeIf { it.value.key == key }
+    }
+
     private fun cacheGetByKey(key: String, source: String, cfg: AiTranslateConfig.EffectiveConfig): String? {
-        val raw = cache?.getByKey(key, legacyCacheKeyFor(source, cfg)) ?: return null
+        val c = cache ?: return null
+        val raw = c.getByKey(key, legacyCacheKeyFor(source, cfg)) ?: return null
+        if (c.isKeySanitized(key)) {
+            return raw
+        }
         val cleaned = OpenAiTranslateClient.sanitizeSingleTranslation(source, raw)
         if (cleaned.isEmpty()) return null
         if (cleaned != raw) {
-            cache?.putByKey(key, cleaned)
+            c.putByKey(key, cleaned, sanitized = true)
             scheduleCacheFlush()
+        } else {
+            c.markKeySanitized(key)
         }
         return cleaned
     }
@@ -409,8 +548,28 @@ internal class FloatingTranslatorOverlay(
     private fun cacheGet(source: String, cfg: AiTranslateConfig.EffectiveConfig): String? =
         cacheGetByKey(cacheKeyFor(source, cfg), source, cfg)
 
-    private fun cachePutByKey(key: String, translated: String) {
-        cache?.putByKey(key, translated)
+    private fun cachePutByKey(
+        key: String,
+        translated: String,
+        normalizedSource: String? = null,
+        rawSource: String? = null
+    ) {
+        cache?.putByKey(key, translated, sanitized = true)
+        if (normalizedSource != null && translated.isNotBlank()) {
+            val trimmed = translated.trim()
+            val prev = fastHitCache[normalizedSource]
+            if (prev != null && prev.translated != trimmed) {
+                fastHitCache.entries.removeIf { it.value.key == key }
+            }
+            putFastHit(rawSource ?: normalizedSource, normalizedSource, key, trimmed)
+        }
+    }
+
+    private fun cacheRemoveByKey(key: String, source: String, cfg: AiTranslateConfig.EffectiveConfig, rawSource: String = source) {
+        removeFastHit(rawSource, source, key)
+        if (cache?.removeByKey(key, legacyCacheKeyFor(source, cfg)) == true) {
+            scheduleCacheFlush()
+        }
     }
 
     private fun cachePut(source: String, cfg: AiTranslateConfig.EffectiveConfig, translated: String) {
@@ -424,6 +583,7 @@ internal class FloatingTranslatorOverlay(
         synchronized(inFlightLock) {
             recentUrgentFailedKeys.clear()
             recentPrefetchFailedKeys.clear()
+            statelessVerifiedKeys.clear()
         }
     }
 
@@ -488,25 +648,107 @@ internal class FloatingTranslatorOverlay(
         val cfg = config
         val source = AiTranslateTextPipeline.normalizeCapturedText(sourceUtf8)
         val key = cacheKeyFor(source, cfg)
-        val slot = synchronized(inFlightLock) { inFlightSlots[key] }
-        if (slot != null) {
-            val waitMs = (cfg.timeoutSeconds * 1000L).coerceIn(5_000L, 65_000L)
-            val waited = slot.await(waitMs)
-            if (!waited.isNullOrEmpty()) {
-                recordContext(source, waited)
-                return waited
+        val deadlineMs = System.currentTimeMillis() + (cfg.timeoutSeconds * 1000L).coerceIn(5_000L, 65_000L)
+        while (!isDestroyed && isResumed && !isPausedByUser) {
+            val slot = synchronized(inFlightLock) { inFlightSlots[key] }
+            if (slot != null) {
+                val remaining = (deadlineMs - System.currentTimeMillis()).coerceAtLeast(1L)
+                slot.await(remaining)
             }
+            val polled = pollTranslateForInject(sourceUtf8) ?: return null
+            if (polled.isNotEmpty()) return polled
+            if (System.currentTimeMillis() >= deadlineMs) return null
         }
-        return cacheGetByKey(key, source, cfg)
+        return null
+    }
+
+    /**
+     * Validates a cached or freshly prefetched translation against recently displayed foreground
+     * dialogue on first foreground delivery (both [beginTranslateForInject] and [pollTranslateForInject]).
+     *
+     * Returns:
+     * - non-empty String: verified translation ready to display immediately
+     * - `""` (empty String): suspect echo detected and stateless verification is running (keep polling)
+     */
+    private fun verifyOrDeliverForegroundHit(
+        rawSourceUtf8: String,
+        source: String,
+        key: String,
+        translated: String,
+        cfg: AiTranslateConfig.EffectiveConfig,
+        cacheOnly: Boolean
+    ): String {
+        val alreadyVerified = synchronized(inFlightLock) { statelessVerifiedKeys.contains(key) }
+        if (alreadyVerified) {
+            recordContext(source, translated)
+            return translated
+        }
+        val ctxSnap = synchronized(contextLock) { recentContext.toList() }
+        if (!OpenAiTranslateClient.isContextEchoDuplicate(source, translated, ctxSnap)) {
+            recordContext(source, translated)
+            return translated
+        }
+        // Suspect echo from cache or cross-batch prefetch: trigger a single stateless verification
+        // when live & online, and never destructively overwrite cache hits based on overlap alone.
+        val nowMs = System.currentTimeMillis()
+        if (cacheOnly || !cfg.isReadyToTranslate() || nowMs < urgentBackoffUntilMs.get()) {
+            recordContext(source, translated)
+            return translated
+        }
+        val slotToRun: PendingSlot
+        synchronized(inFlightLock) {
+            if (statelessVerifiedKeys.contains(key)) {
+                val latest = cacheGetByKey(key, source, cfg) ?: translated
+                recordContext(source, latest)
+                return latest
+            }
+            val existing = inFlightSlots[key]
+            if (existing != null && !existing.completed) {
+                // Either stateless verification is already running or the finishing prefetch
+                // worker is about to release this key; keep native polling.
+                return ""
+            }
+            if (isKeyRecentlyFailedLocked(recentUrgentFailedKeys, key, nowMs)) {
+                recordContext(source, translated)
+                return translated
+            }
+            val created = PendingSlot()
+            created.started.set(true)
+            created.urgentRequested.set(true)
+            inFlightSlots[key] = created
+            slotToRun = created
+        }
+        // Keep the existing cached translation intact while stateless verification runs;
+        // only replace it on a non-blank verified response so failed checks never discard usable cache.
+        return if (dispatchUrgentSingleLine(
+                source = source,
+                key = key,
+                ownedSlot = slotToRun,
+                cfg = cfg,
+                useContext = false,
+                rawSource = rawSourceUtf8
+            )
+        ) {
+            ""
+        } else {
+            recordContext(source, translated)
+            translated
+        }
     }
 
     private fun dispatchUrgentSingleLine(
         source: String,
         key: String,
         ownedSlot: PendingSlot,
-        cfg: AiTranslateConfig.EffectiveConfig
+        cfg: AiTranslateConfig.EffectiveConfig,
+        useContext: Boolean = true,
+        rawSource: String = source
     ): Boolean {
-        val contextSnapshot = synchronized(contextLock) { recentContext.toList() }
+        val contextSnapshot = if (useContext) {
+            synchronized(contextLock) { recentContext.toList() }
+        } else {
+            emptyList()
+        }
         return try {
             urgentExecutor.execute {
                 val cancelHandle = OpenAiTranslateClient.CancelHandle()
@@ -523,20 +765,46 @@ internal class FloatingTranslatorOverlay(
                         )
                         if (!isDestroyed && !cancelHandle.cancelled && res.translatedText.isNotBlank()) {
                             translatedOut = res.translatedText
-                            cachePutByKey(key, res.translatedText)
+                            cachePutByKey(
+                                key = key,
+                                translated = res.translatedText,
+                                normalizedSource = source,
+                                rawSource = rawSource
+                            )
+                            if (!useContext || res.verifiedStateless) {
+                                synchronized(inFlightLock) {
+                                    if (statelessVerifiedKeys.size >= 512) {
+                                        val first = statelessVerifiedKeys.iterator()
+                                        if (first.hasNext()) {
+                                            first.next()
+                                            first.remove()
+                                        }
+                                    }
+                                    statelessVerifiedKeys.add(key)
+                                }
+                            }
                             scheduleCacheFlush()
-                            recordContext(source, res.translatedText)
                             recordApiSuccess()
                         }
                     }
                 } catch (e: Throwable) {
                     if (!cancelHandle.cancelled && !isDestroyed) {
                         recordApiFailure(e, isUrgent = true)
-                        markKeyRecentlyFailed(recentUrgentFailedKeys, key, URGENT_FAILED_KEY_TTL_MS)
                     }
                 } finally {
                     activeInjectHandles.remove(cancelHandle)
+                    val failedNow = translatedOut == null && !cancelHandle.cancelled && !isDestroyed
+                    val nowMs = System.currentTimeMillis()
                     synchronized(inFlightLock) {
+                        if (failedNow) {
+                            if (recentUrgentFailedKeys.size > 128) {
+                                val it = recentUrgentFailedKeys.entries.iterator()
+                                while (it.hasNext()) {
+                                    if (it.next().value <= nowMs) it.remove()
+                                }
+                            }
+                            recentUrgentFailedKeys[key] = nowMs + URGENT_FAILED_KEY_TTL_MS
+                        }
                         if (inFlightSlots[key] === ownedSlot) {
                             inFlightSlots.remove(key)
                         }
@@ -569,14 +837,25 @@ internal class FloatingTranslatorOverlay(
         val cfg = config
         if (!cfg.enabled || !cfg.isInjectMode) return null
 
-        val source = AiTranslateTextPipeline.normalizeCapturedText(sourceUtf8)
-        if (!AiTranslateTextPipeline.isMeaningfulText(source)) return null
-
-        val key = cacheKeyFor(source, cfg)
-        val cached = cacheGetByKey(key, source, cfg)
+        val fastHit = fastHitCache[sourceUtf8]
+        val source: String
+        val key: String
+        val cached: String?
+        if (fastHit != null) {
+            source = fastHit.normalizedSource
+            key = fastHit.key
+            cached = fastHit.translated
+        } else {
+            source = AiTranslateTextPipeline.normalizeCapturedText(sourceUtf8)
+            if (!AiTranslateTextPipeline.isMeaningfulText(source)) return null
+            key = cacheKeyFor(source, cfg)
+            cached = cacheGetByKey(key, source, cfg)
+            if (!cached.isNullOrEmpty()) {
+                putFastHit(sourceUtf8, source, key, cached)
+            }
+        }
         if (!cached.isNullOrEmpty()) {
-            recordContext(source, cached)
-            return cached
+            return verifyOrDeliverForegroundHit(sourceUtf8, source, key, cached, cfg, cacheOnly)
         }
 
         if (cacheOnly) return null
@@ -585,7 +864,8 @@ internal class FloatingTranslatorOverlay(
         val nowMs = System.currentTimeMillis()
         if (nowMs < urgentBackoffUntilMs.get()) return null
 
-        val slotToRun: PendingSlot
+        var completedResult: String? = null
+        val slotToRun: PendingSlot?
         synchronized(inFlightLock) {
             val existing = inFlightSlots[key]
             if (existing != null && !existing.completed) {
@@ -599,7 +879,8 @@ internal class FloatingTranslatorOverlay(
                 // Promoted from a queued prefetch chunk straight to urgent foreground execution!
                 slotToRun = existing
             } else if (existing != null && !existing.result.isNullOrEmpty()) {
-                return existing.result
+                completedResult = existing.result
+                slotToRun = null
             } else {
                 if (isKeyRecentlyFailedLocked(recentUrgentFailedKeys, key, nowMs)) return null
                 val created = PendingSlot()
@@ -609,8 +890,12 @@ internal class FloatingTranslatorOverlay(
                 slotToRun = created
             }
         }
+        val readyFromSlot = completedResult
+        if (!readyFromSlot.isNullOrEmpty()) {
+            return verifyOrDeliverForegroundHit(sourceUtf8, source, key, readyFromSlot, cfg, cacheOnly = false)
+        }
 
-        return if (dispatchUrgentSingleLine(source, key, slotToRun, cfg)) "" else null
+        return if (slotToRun != null && dispatchUrgentSingleLine(source, key, slotToRun, cfg, useContext = true)) "" else null
     }
 
     /**
@@ -620,31 +905,75 @@ internal class FloatingTranslatorOverlay(
         if (isDestroyed || !isResumed || isPausedByUser) return null
         val cfg = config
         if (!cfg.enabled || !cfg.isInjectMode) return null
+        val fastHit = fastHitCache[sourceUtf8]
+        if (fastHit != null) {
+            return verifyOrDeliverForegroundHit(
+                rawSourceUtf8 = sourceUtf8,
+                source = fastHit.normalizedSource,
+                key = fastHit.key,
+                translated = fastHit.translated,
+                cfg = cfg,
+                cacheOnly = false
+            )
+        }
         val source = AiTranslateTextPipeline.normalizeCapturedText(sourceUtf8)
         if (source.isEmpty()) return null
 
         val key = cacheKeyFor(source, cfg)
         val cached = cacheGetByKey(key, source, cfg)
         if (!cached.isNullOrEmpty()) {
-            recordContext(source, cached)
-            return cached
+            putFastHit(sourceUtf8, source, key, cached)
+            return verifyOrDeliverForegroundHit(
+                rawSourceUtf8 = sourceUtf8,
+                source = source,
+                key = key,
+                translated = cached,
+                cfg = cfg,
+                cacheOnly = false
+            )
         }
         val stillRunning = synchronized(inFlightLock) { inFlightSlots.containsKey(key) }
         return if (stillRunning) "" else null
     }
 
-    /**
-     * Pre-translates upcoming dialogue/menu lines in chunked batches so lines are already
-     * cached before the player advances to them.
-     *
-     * - When [blocking] is true (active choice menu), runs immediately on [urgentExecutor]
-     *   so menu items never queue behind background lookahead traffic.
-     * - When [blocking] is false (speculative lookahead), uses a low-watermark sliding window
-     *   plus staggered wave chunking (first wave 4 lines for rapid cold start, second wave up
-     *   to 8 lines in parallel) and caps concurrent background batches to avoid 1-line click
-     *   storms and API rate-limit congestion.
-     */
     override fun prefetchBatchForInject(sourcesUtf8: List<String>, blocking: Boolean) {
+        if (isDestroyed || !isResumed || isPausedByUser || sourcesUtf8.isEmpty()) return
+        val cfg = config
+        if (!cfg.enabled || !cfg.isInjectMode || !cfg.isReadyToTranslate()) return
+        if (!blocking && cfg.prefetchCount <= 0) return
+
+        if (!blocking) {
+            if (System.currentTimeMillis() < prefetchBackoffUntilMs.get()) return
+            // Hand off scanning, SHA-256 key generation, cache checks, and planning off SDLThread
+            // immediately with coalescing so rapid clicks never block the engine render loop.
+            queuedPrefetchWindow.set(sourcesUtf8)
+            if (prefetchPlannerScheduled.compareAndSet(false, true)) {
+                try {
+                    prefetchPlannerExecutor.execute { drainQueuedPrefetchWindows() }
+                } catch (_: Throwable) {
+                    prefetchPlannerScheduled.set(false)
+                }
+            }
+            return
+        }
+        runPrefetchBatchInternal(sourcesUtf8, blocking = true)
+    }
+
+    private fun drainQueuedPrefetchWindows() {
+        while (!isDestroyed) {
+            val batch = queuedPrefetchWindow.getAndSet(null)
+            if (batch != null) {
+                runPrefetchBatchInternal(batch, blocking = false)
+            }
+            prefetchPlannerScheduled.set(false)
+            if (queuedPrefetchWindow.get() == null || !prefetchPlannerScheduled.compareAndSet(false, true)) {
+                return
+            }
+        }
+        prefetchPlannerScheduled.set(false)
+    }
+
+    private fun runPrefetchBatchInternal(sourcesUtf8: List<String>, blocking: Boolean) {
         if (isDestroyed || !isResumed || isPausedByUser) return
         val cfg = config
         if (!cfg.enabled || !cfg.isInjectMode || !cfg.isReadyToTranslate()) return
@@ -655,25 +984,21 @@ internal class FloatingTranslatorOverlay(
             if (nowMs < urgentBackoffUntilMs.get()) return
         } else {
             if (nowMs < prefetchBackoffUntilMs.get()) return
-            if (activePrefetchChunks.get() >= MAX_CONCURRENT_PREFETCH_CHUNKS) {
-                // Coalesce the newest lookahead window instead of dropping it so the next
-                // worker to finish immediately pre-translates the player's current position.
-                synchronized(inFlightLock) {
-                    latestPendingPrefetch = sourcesUtf8.toList()
-                }
-                return
-            }
         }
 
         val maxItems = if (blocking) MAX_MENU_BATCH_ITEMS else cfg.prefetchCount.coerceIn(1, AiTranslateConfig.MAX_PREFETCH_COUNT)
         val pendingItems = ArrayList<Triple<String, String, PendingSlot>>()
+        val readyFlags = ArrayList<Boolean>(maxItems)
         val seenKeys = HashSet<String>()
-        var readyImmediateCount = 0
         var scannedMeaningful = 0
-        val immediateWindow = minOf(PREFETCH_LOW_WATERMARK, maxItems)
+        var plan: PrefetchWindowPlanner.Plan? = null
 
         synchronized(inFlightLock) {
-            if (!blocking && inFlightSlots.size >= MAX_IN_FLIGHT_PREFETCH_KEYS) {
+            if (!blocking && (activePrefetchChunks.get() >= MAX_CONCURRENT_PREFETCH_CHUNKS ||
+                    inFlightSlots.size >= MAX_IN_FLIGHT_PREFETCH_KEYS)
+            ) {
+                // Coalesce the newest lookahead window instead of dropping it so the next
+                // worker to finish immediately pre-translates the player's current position.
                 latestPendingPrefetch = sourcesUtf8.toList()
                 return
             }
@@ -686,7 +1011,7 @@ internal class FloatingTranslatorOverlay(
                 scannedMeaningful++
 
                 if (!cacheGetByKey(key, source, cfg).isNullOrEmpty()) {
-                    if (scannedMeaningful <= immediateWindow) readyImmediateCount++
+                    readyFlags.add(true)
                     continue
                 }
                 val existing = inFlightSlots[key]
@@ -694,32 +1019,48 @@ internal class FloatingTranslatorOverlay(
                     if (blocking && !existing.completed && existing.started.compareAndSet(false, true)) {
                         // Promote queued lookahead menu item into the immediate urgent menu batch.
                         pendingItems.add(Triple(source, key, existing))
-                    } else if (scannedMeaningful <= immediateWindow) {
-                        readyImmediateCount++
                     }
+                    readyFlags.add(true)
                     continue
                 }
                 val failMap = if (blocking) recentUrgentFailedKeys else recentPrefetchFailedKeys
-                if (isKeyRecentlyFailedLocked(failMap, key, nowMs)) continue
+                if (isKeyRecentlyFailedLocked(failMap, key, nowMs)) {
+                    readyFlags.add(true)
+                    continue
+                }
                 val slot = PendingSlot()
                 if (blocking) {
                     slot.started.set(true)
                 }
                 pendingItems.add(Triple(source, key, slot))
+                readyFlags.add(false)
             }
 
             if (pendingItems.isEmpty()) return
 
-            // Low-watermark batching for lookahead: when all 6 immediately upcoming lines are
-            // already cached/in-flight, wait until at least 4 new uncached lines accumulate so
-            // single clicks never spam 1-line HTTP requests.
-            if (!blocking && readyImmediateCount >= immediateWindow && pendingItems.size < PREFETCH_MIN_BATCH_FILL) {
-                return
-            }
-
-            for ((_, key, slot) in pendingItems) {
-                if (!inFlightSlots.containsKey(key)) {
-                    inFlightSlots[key] = slot
+            if (!blocking) {
+                val availableSlots = (MAX_CONCURRENT_PREFETCH_CHUNKS - activePrefetchChunks.get()).coerceAtLeast(0)
+                val computed = PrefetchWindowPlanner.plan(maxItems, readyFlags, availableSlots)
+                if (computed.chunkSizes.isEmpty()) {
+                    return
+                }
+                plan = computed
+                val plannedCount = minOf(computed.totalPlanned, pendingItems.size)
+                for (i in 0 until plannedCount) {
+                    val (_, key, slot) = pendingItems[i]
+                    if (!inFlightSlots.containsKey(key)) {
+                        inFlightSlots[key] = slot
+                    }
+                }
+                if (computed.hasOverflow || plannedCount < pendingItems.size) {
+                    latestPendingPrefetch = sourcesUtf8.toList()
+                }
+                activePrefetchChunks.addAndGet(computed.chunkSizes.size)
+            } else {
+                for ((_, key, slot) in pendingItems) {
+                    if (!inFlightSlots.containsKey(key)) {
+                        inFlightSlots[key] = slot
+                    }
                 }
             }
         }
@@ -767,7 +1108,7 @@ internal class FloatingTranslatorOverlay(
                         for ((idx, tr) in translated) {
                             val item = claimed.getOrNull(idx) ?: continue
                             if (tr.isNotBlank()) {
-                                cachePutByKey(item.second, tr)
+                                cachePutByKey(item.second, tr, normalizedSource = item.first)
                                 resolvedMap[item.second] = tr
                                 storedAny = true
                             }
@@ -844,40 +1185,21 @@ internal class FloatingTranslatorOverlay(
             return
         }
 
-        // Staggered lookahead chunking: cap total queued chunks to available background slots
-        // (<= 2), and use a compact 4-line first wave on cold scenes so the next 4 clicks become
-        // instant cache hits in ~1s while the remaining wave runs in parallel.
-        val availableSlots = (MAX_CONCURRENT_PREFETCH_CHUNKS - activePrefetchChunks.get()).coerceAtLeast(1)
-        val chunks = ArrayList<List<Triple<String, String, PendingSlot>>>(availableSlots)
+        val activePlan = plan ?: return
+        val chunks = ArrayList<List<Triple<String, String, PendingSlot>>>(activePlan.chunkSizes.size)
         var offset = 0
-        if (readyImmediateCount == 0 && pendingItems.size > PREFETCH_FIRST_WAVE_SIZE) {
-            chunks.add(pendingItems.subList(0, PREFETCH_FIRST_WAVE_SIZE).toList())
-            offset = PREFETCH_FIRST_WAVE_SIZE
-        }
-        while (offset < pendingItems.size && chunks.size < availableSlots) {
-            val end = minOf(offset + PREFETCH_CHUNK_SIZE, pendingItems.size)
+        for (size in activePlan.chunkSizes) {
+            if (offset >= pendingItems.size) break
+            val end = minOf(offset + size, pendingItems.size)
             chunks.add(pendingItems.subList(offset, end).toList())
             offset = end
         }
-        // Release slots for any trailing items beyond the active wave cap and stash the
-        // full window in latestPendingPrefetch so the next finished worker translates them.
-        if (offset < pendingItems.size) {
-            val dropped = pendingItems.subList(offset, pendingItems.size)
-            synchronized(inFlightLock) {
-                for ((_, key, slot) in dropped) {
-                    if (inFlightSlots[key] === slot) {
-                        inFlightSlots.remove(key)
-                    }
-                }
-                latestPendingPrefetch = sourcesUtf8.toList()
-            }
-            for ((_, _, slot) in dropped) {
-                slot.complete(null)
-            }
+        val unusedReserved = activePlan.chunkSizes.size - chunks.size
+        if (unusedReserved > 0) {
+            activePrefetchChunks.addAndGet(-unusedReserved)
         }
 
         for (chunk in chunks) {
-            activePrefetchChunks.incrementAndGet()
             try {
                 prefetchExecutor.execute {
                     try {
@@ -927,6 +1249,7 @@ internal class FloatingTranslatorOverlay(
     }
 
     private fun cancelInjectInFlight() {
+        queuedPrefetchWindow.set(null)
         val handles: List<OpenAiTranslateClient.CancelHandle>
         synchronized(activeInjectHandles) {
             handles = activeInjectHandles.toList()

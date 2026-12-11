@@ -433,8 +433,12 @@ bool alicehub_sys3_is_inject_enabled(void)
     return g_sys3_inject_enabled.load(std::memory_order_relaxed);
 }
 
-char *alicehub_sys3_translate_for_inject(const char *utf8, bool cache_only)
+extern void system3_drain_stale_taps_after_wait(void);
+
+char *alicehub_sys3_begin_inject(const char *utf8, bool cache_only, bool *out_pending)
 {
+    if (out_pending)
+        *out_pending = false;
     if (!utf8 || !*utf8 || !alicehub_sys3_is_inject_enabled())
         return nullptr;
     size_t utf_len = std::strlen(utf8);
@@ -489,43 +493,17 @@ char *alicehub_sys3_translate_for_inject(const char *utf8, bool cache_only)
         if (begin_mid && poll_mid) {
             jbyteArray out_arr = static_cast<jbyteArray>(
                     env->CallStaticObjectMethod(cls, begin_mid, in_arr, cache_only ? JNI_TRUE : JNI_FALSE));
-            bool pending = false;
             if (env->ExceptionCheck()) {
                 env->ExceptionClear();
             } else if (out_arr) {
                 if (env->GetArrayLength(out_arr) > 0) {
                     result = extract_bytes(out_arr);
-                } else {
-                    pending = true;
+                } else if (out_pending && !cache_only) {
+                    *out_pending = true;
                 }
             }
             if (out_arr)
                 env->DeleteLocalRef(out_arr);
-
-            // Non-freezing wait: pump SDL events every 16ms while background worker finishes.
-            if (pending && !cache_only) {
-                const int64_t deadline_ms = sys3_cap_now_ms() + 65000;
-                while (alicehub_sys3_is_inject_enabled() && sys3_cap_now_ms() < deadline_ms) {
-                    SDL_PumpEvents();
-                    SDL_Delay(6);
-                    jbyteArray poll_arr = static_cast<jbyteArray>(
-                            env->CallStaticObjectMethod(cls, poll_mid, in_arr));
-                    bool still_running = false;
-                    if (env->ExceptionCheck()) {
-                        env->ExceptionClear();
-                    } else if (poll_arr) {
-                        if (env->GetArrayLength(poll_arr) > 0) {
-                            result = extract_bytes(poll_arr);
-                        } else {
-                            still_running = true;
-                        }
-                    }
-                    if (poll_arr)
-                        env->DeleteLocalRef(poll_arr);
-                    if (result || !still_running)
-                        break;
-                }
-            }
         } else if (sync_mid) {
             jbyteArray out_arr = static_cast<jbyteArray>(
                     env->CallStaticObjectMethod(cls, sync_mid, in_arr, cache_only ? JNI_TRUE : JNI_FALSE));
@@ -542,6 +520,98 @@ char *alicehub_sys3_translate_for_inject(const char *utf8, bool cache_only)
 
     if (attached)
         jvm->DetachCurrentThread();
+    return result;
+}
+
+char *alicehub_sys3_poll_inject(const char *utf8, bool *out_still_running)
+{
+    if (out_still_running)
+        *out_still_running = false;
+    if (!utf8 || !*utf8 || !alicehub_sys3_is_inject_enabled())
+        return nullptr;
+    size_t utf_len = std::strlen(utf8);
+    if (utf_len == 0)
+        return nullptr;
+
+    JavaVM *jvm = nullptr;
+    jclass cls = nullptr;
+    jmethodID poll_mid = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_sys3_inject_jni_mutex);
+        jvm = g_sys3_inject_jvm;
+        cls = g_sys3_inject_bridge_cls;
+        poll_mid = g_sys3_poll_mid;
+    }
+    if (!jvm || !cls || !poll_mid)
+        return nullptr;
+
+    JNIEnv *env = nullptr;
+    bool attached = false;
+    jint rc = jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+    if (rc == JNI_EDETACHED) {
+        if (jvm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env)
+            return nullptr;
+        attached = true;
+    } else if (rc != JNI_OK || !env) {
+        return nullptr;
+    }
+
+    char *result = nullptr;
+    jbyteArray in_arr = env->NewByteArray(static_cast<jsize>(utf_len));
+    if (in_arr) {
+        env->SetByteArrayRegion(
+                in_arr, 0, static_cast<jsize>(utf_len),
+                reinterpret_cast<const jbyte *>(utf8));
+        jbyteArray poll_arr = static_cast<jbyteArray>(
+                env->CallStaticObjectMethod(cls, poll_mid, in_arr));
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        } else if (poll_arr) {
+            jsize out_len = env->GetArrayLength(poll_arr);
+            if (out_len > 0) {
+                result = static_cast<char *>(std::malloc(static_cast<size_t>(out_len) + 1));
+                if (result) {
+                    env->GetByteArrayRegion(poll_arr, 0, out_len, reinterpret_cast<jbyte *>(result));
+                    result[out_len] = '\0';
+                }
+            } else if (out_still_running) {
+                *out_still_running = true;
+            }
+        }
+        if (poll_arr)
+            env->DeleteLocalRef(poll_arr);
+        env->DeleteLocalRef(in_arr);
+    }
+
+    if (attached)
+        jvm->DetachCurrentThread();
+    return result;
+}
+
+char *alicehub_sys3_translate_for_inject(const char *utf8, bool cache_only)
+{
+    bool pending = false;
+    char *result = alicehub_sys3_begin_inject(utf8, cache_only, &pending);
+    if (result || !pending || cache_only)
+        return result;
+
+    // Non-freezing wait: pump SDL events while background worker finishes, then discard stale taps.
+    const int64_t start_ms = sys3_cap_now_ms();
+    const int64_t deadline_ms = start_ms + 65000;
+    bool waited_significantly = false;
+    while (alicehub_sys3_is_inject_enabled() && sys3_cap_now_ms() < deadline_ms) {
+        SDL_PumpEvents();
+        SDL_Delay(6);
+        if (sys3_cap_now_ms() - start_ms >= 20)
+            waited_significantly = true;
+        bool still_running = false;
+        result = alicehub_sys3_poll_inject(utf8, &still_running);
+        if (result || !still_running)
+            break;
+    }
+    if (waited_significantly) {
+        system3_drain_stale_taps_after_wait();
+    }
     return result;
 }
 

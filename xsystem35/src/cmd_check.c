@@ -255,6 +255,15 @@ void exec_command(void) {
 			return;
 	}
 
+#ifdef __ANDROID__
+	if (msg_hasPendingInjectParagraph()) {
+		bool is_text_or_nl = (c0 == 0x20 || c0 >= 0x80 || c0 == 'R' || c0 == 'X' || c0 == 'H');
+		if (!is_text_or_nl) {
+			msg_flushInjectParagraph(c0 == 'A');
+		}
+	}
+#endif
+
 	if (c0 == 0x20 || c0 >= 0x80) {
 		message(c0);
 		return;
@@ -298,10 +307,16 @@ void exec_command(void) {
 		} else {
 			sl_callFar(page);
 		}
+#ifdef __ANDROID__
+		msg_prefetchUpcoming();
+#endif
 		break;
 	case '&':
 		/* ページジャンプ */
 		sl_jmpFar(getCaliValue());
+#ifdef __ANDROID__
+		msg_prefetchUpcoming();
+#endif
 		break;
 	case '@':
 		/* puts("ラベルジャンプ") */
