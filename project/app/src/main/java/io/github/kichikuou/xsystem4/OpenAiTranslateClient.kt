@@ -283,7 +283,7 @@ object OpenAiTranslateClient {
         } else {
             sb.append("Translate each numbered game text item into ").append(config.targetLanguage).append(".\n")
         }
-        sb.append("Keep the exact tags [1], [2], ... in order. Output ONLY the tagged translations without notes or markdown.")
+        sb.append("Format each item strictly on its own line starting with ASCII [1], [2], ... (never use 【1】 or markdown). Output ONLY the tagged translations without notes.")
         val glossaryEntries = AiTranslateConfig.parseGlossaryEntries(config.glossary)
         if (glossaryEntries.isNotEmpty()) {
             sb.append("\nGlossary:\n")
@@ -315,26 +315,101 @@ object OpenAiTranslateClient {
         if (expectedCount <= 0) return emptyMap()
         val cleaned = cleanModelOutput(rawText)
         if (cleaned.isEmpty()) return emptyMap()
-        val tagRegex = Regex("(?m)^\\s*\\[(\\d+)]\\s*")
-        val matches = tagRegex.findAll(cleaned).toList()
-        if (matches.isEmpty()) {
-            return if (expectedCount == 1) mapOf(0 to cleaned) else emptyMap()
-        }
-        val out = LinkedHashMap<Int, String>()
-        for (i in matches.indices) {
-            val idx1 = matches[i].groupValues[1].toIntOrNull() ?: continue
-            val zeroIdx = idx1 - 1
-            if (zeroIdx !in 0 until expectedCount) continue
-            val contentStart = matches[i].range.last + 1
-            val contentEnd = if (i + 1 < matches.size) matches[i + 1].range.first else cleaned.length
-            if (contentStart <= contentEnd) {
-                val value = cleaned.substring(contentStart, contentEnd).trim()
-                if (value.isNotEmpty()) {
-                    out[zeroIdx] = value
+
+        fun extractWithRegex(regex: Regex): Map<Int, String> {
+            val matches = regex.findAll(cleaned).toList()
+            if (matches.isEmpty()) return emptyMap()
+            val out = LinkedHashMap<Int, String>()
+            for (i in matches.indices) {
+                val idx1 = matches[i].groupValues[1].toIntOrNull() ?: continue
+                val zeroIdx = idx1 - 1
+                if (zeroIdx !in 0 until expectedCount) continue
+                val contentStart = matches[i].range.last + 1
+                val contentEnd = if (i + 1 < matches.size) matches[i + 1].range.first else cleaned.length
+                if (contentStart <= contentEnd) {
+                    val value = cleaned.substring(contentStart, contentEnd).trim()
+                    if (value.isNotEmpty()) {
+                        out[zeroIdx] = value
+                    }
                 }
             }
+            return out
         }
-        return out
+
+        // Strategy 1: Bracketed / tagged markers: [1], 【1】, ［1］, (1), （1）, **[1]**, - [1]:
+        val bracketTagRegex = Regex(
+            "(?m)^[ \\t]*(?:[-*•][ \\t]*)?(?:\\*\\*)?(?:\\[|【|［|\\(|（)(\\d+)(?:\\]|】|］|\\)|）)(?:\\*\\*)?[ \\t]*[:：]?[ \\t]*"
+        )
+        val bracketParsed = extractWithRegex(bracketTagRegex)
+        if (bracketParsed.size >= expectedCount || (bracketParsed.isNotEmpty() && expectedCount == 1)) {
+            return bracketParsed
+        }
+
+        // Strategy 1b: Inline bracketed markers on a single line: "[1] foo [2] bar" or "【1】foo 【2】bar"
+        if (expectedCount > 1) {
+            val inlineBracketRegex = Regex(
+                "(?:^|\\s)(?:\\*\\*)?(?:\\[|【|［)(\\d+)(?:\\]|】|］)(?:\\*\\*)?[ \\t]*[:：]?[ \\t]*"
+            )
+            val inlineParsed = extractWithRegex(inlineBracketRegex)
+            if (inlineParsed.size > bracketParsed.size) {
+                return inlineParsed
+            }
+        }
+        if (bracketParsed.isNotEmpty()) {
+            return bracketParsed
+        }
+
+        // Strategy 2: Standard numbered list: "1. ", "1、", "1) ", "1: ", "1： "
+        val numberedListRegex = Regex(
+            "(?m)^[ \\t]*(?:[-*•][ \\t]*)?(?:\\*\\*)?(\\d+)(?:\\.|、|\\)|）|:|：)(?:\\*\\*)?[ \\t]*"
+        )
+        val numberedParsed = extractWithRegex(numberedListRegex)
+        if (numberedParsed.isNotEmpty()) {
+            return numberedParsed
+        }
+
+        // Strategy 3: JSON array or JSON object {"1": "...", "2": "..."}
+        if (cleaned.startsWith("[")) {
+            try {
+                val arr = JSONArray(cleaned)
+                if (arr.length() > 0) {
+                    val out = LinkedHashMap<Int, String>()
+                    val limit = minOf(arr.length(), expectedCount)
+                    for (i in 0 until limit) {
+                        val v = arr.optString(i, "").trim()
+                        if (v.isNotEmpty()) out[i] = v
+                    }
+                    if (out.isNotEmpty()) return out
+                }
+            } catch (_: Throwable) {
+            }
+        } else if (cleaned.startsWith("{")) {
+            try {
+                val obj = JSONObject(cleaned)
+                val out = LinkedHashMap<Int, String>()
+                for (i in 0 until expectedCount) {
+                    val v = obj.optString((i + 1).toString(), "").trim()
+                        .ifEmpty { obj.optString(i.toString(), "").trim() }
+                    if (v.isNotEmpty()) out[i] = v
+                }
+                if (out.isNotEmpty()) return out
+            } catch (_: Throwable) {
+            }
+        }
+
+        // Strategy 4: Single item or exact non-blank line count match
+        if (expectedCount == 1) {
+            return mapOf(0 to cleaned)
+        }
+        val nonBlankLines = cleaned.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (nonBlankLines.size == expectedCount) {
+            val out = LinkedHashMap<Int, String>(expectedCount)
+            for (i in 0 until expectedCount) {
+                out[i] = nonBlankLines[i]
+            }
+            return out
+        }
+        return emptyMap()
     }
 
     fun extractTranslatedText(responseJson: String): String {
@@ -365,8 +440,8 @@ object OpenAiTranslateClient {
 
     internal fun cleanModelOutput(raw: String): String {
         var text = raw.replace("\r\n", "\n").replace('\r', '\n').trim()
-        // Strip <think>...</think> reasoning blocks produced by reasoning models (e.g. DeepSeek-R1/QwQ)
-        text = text.replace(Regex("(?is)<think>.*?</think>"), "").trim()
+        // Strip <think>...</think> or <thought>...</thought> reasoning blocks produced by reasoning models
+        text = text.replace(Regex("(?is)<(?:think|thought)>.*?</(?:think|thought)>"), "").trim()
         if (text.startsWith("```") && text.endsWith("```") && text.length >= 6) {
             val firstNl = text.indexOf('\n')
             if (firstNl in 3 until text.length - 3) {

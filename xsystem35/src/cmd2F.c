@@ -31,6 +31,7 @@
 #include "input_modal.h"
 #include "input.h"
 #include "msgskip.h"
+#include "message.h"
 #include "selection.h"
 #include "music.h"
 #include "utfsjis.h"
@@ -1043,6 +1044,11 @@ void commands2F7C() {
 		WARNING("message id out of bounds (%d)", index);
 		return;
 	}
+#ifdef __ANDROID__
+	if (!nact->sel.in_setting) {
+		msg_prefetchAinMessages(index + 1);
+	}
+#endif
 	sys_addMsg(nact->ain.msg[index]);
 	msgskip_onAinMessage(index);
 

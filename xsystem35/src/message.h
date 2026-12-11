@@ -32,6 +32,9 @@ struct SDL_Point;
 extern void msg_init();
 extern void msg_setFontSize(int size);
 extern void msg_putMessage(const char *msg);
+#ifdef __ANDROID__
+extern void msg_prefetchAinMessages(int start_idx);
+#endif
 extern void msg_nextLine();
 extern void msg_nextPage(bool clear);
 extern void msg_hitAnyKey();

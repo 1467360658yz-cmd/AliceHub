@@ -687,4 +687,165 @@ public class AiTranslateTest {
                 customBody, "https://proxy.example.com/v1", "gemini-2.5-flash"));
         assertEquals(0, customBody.length());
     }
+
+    @Test
+    public void batchParserHandlesChineseBracketsMarkdownNumberedListsInlineJsonAndPlainLines() {
+        // Full-width Chinese brackets 【1】
+        java.util.Map<Integer, String> cnBrackets = OpenAiTranslateClient.INSTANCE.parseBatchTranslatedText(
+                "【1】早上好！\n【2】今天天气真好。\n【3】我们出发吧。", 3);
+        assertEquals(3, cnBrackets.size());
+        assertEquals("早上好！", cnBrackets.get(0));
+        assertEquals("今天天气真好。", cnBrackets.get(1));
+        assertEquals("我们出发吧。", cnBrackets.get(2));
+
+        // Markdown bold + colon
+        java.util.Map<Integer, String> mdTags = OpenAiTranslateClient.INSTANCE.parseBatchTranslatedText(
+                "**[1]**：第一行\n第二行\n**[2]**：下一句", 2);
+        assertEquals(2, mdTags.size());
+        assertEquals("第一行\n第二行", mdTags.get(0));
+        assertEquals("下一句", mdTags.get(1));
+
+        // Standard numbered list ("1. ", "2. ") and Chinese enumeration ("1、")
+        java.util.Map<Integer, String> numbered = OpenAiTranslateClient.INSTANCE.parseBatchTranslatedText(
+                "1. 你好\n2. 再见", 2);
+        assertEquals("你好", numbered.get(0));
+        assertEquals("再见", numbered.get(1));
+
+        java.util.Map<Integer, String> cnEnum = OpenAiTranslateClient.INSTANCE.parseBatchTranslatedText(
+                "1、测试一\n2、测试二", 2);
+        assertEquals("测试一", cnEnum.get(0));
+        assertEquals("测试二", cnEnum.get(1));
+
+        // Inline bracketed tags on a single line
+        java.util.Map<Integer, String> inline = OpenAiTranslateClient.INSTANCE.parseBatchTranslatedText(
+                "[1] 攻击 [2] 防御 [3] 逃跑", 3);
+        assertEquals(3, inline.size());
+        assertEquals("攻击", inline.get(0));
+        assertEquals("防御", inline.get(1));
+        assertEquals("逃跑", inline.get(2));
+
+        // JSON array and JSON object outputs
+        java.util.Map<Integer, String> jsonArr = OpenAiTranslateClient.INSTANCE.parseBatchTranslatedText(
+                "[\"选项A\", \"选项B\"]", 2);
+        assertEquals("选项A", jsonArr.get(0));
+        assertEquals("选项B", jsonArr.get(1));
+
+        java.util.Map<Integer, String> jsonObj = OpenAiTranslateClient.INSTANCE.parseBatchTranslatedText(
+                "{\"1\": \"开战\", \"2\": \"撤退\"}", 2);
+        assertEquals("开战", jsonObj.get(0));
+        assertEquals("撤退", jsonObj.get(1));
+
+        // Plain non-blank lines matching expectedCount
+        java.util.Map<Integer, String> plain = OpenAiTranslateClient.INSTANCE.parseBatchTranslatedText(
+                "第一句\n第二句\n第三句", 3);
+        assertEquals(3, plain.size());
+        assertEquals("第一句", plain.get(0));
+        assertEquals("第三句", plain.get(2));
+
+        // Strips <thought>...</thought> reasoning wrapper before parsing batch items
+        java.util.Map<Integer, String> thoughtWrapped = OpenAiTranslateClient.INSTANCE.parseBatchTranslatedText(
+                "<thought>translating two lines...</thought>\n【1】你好\n【2】世界", 2);
+        assertEquals(2, thoughtWrapped.size());
+        assertEquals("你好", thoughtWrapped.get(0));
+        assertEquals("世界", thoughtWrapped.get(1));
+    }
+
+    @Test
+    public void translateBatchOverLocalHttpHandlesChineseBracketResponses() throws Exception {
+        ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+        AtomicReference<Throwable> serverErr = new AtomicReference<>();
+        Thread worker = new Thread(() -> {
+            try (Socket sock = server.accept()) {
+                InputStream in = new BufferedInputStream(sock.getInputStream());
+                ByteArrayOutputStream req = new ByteArrayOutputStream();
+                byte[] buf = new byte[1024];
+                int headerEnd = -1;
+                int contentLen = 0;
+                while (true) {
+                    int n = in.read(buf);
+                    if (n < 0) break;
+                    req.write(buf, 0, n);
+                    byte[] arr = req.toByteArray();
+                    String s = new String(arr, StandardCharsets.ISO_8859_1);
+                    if (headerEnd < 0) {
+                        int idx = s.indexOf("\r\n\r\n");
+                        if (idx >= 0) {
+                            headerEnd = idx + 4;
+                            for (String line : s.substring(0, idx).split("\r\n")) {
+                                if (line.toLowerCase(java.util.Locale.ROOT).startsWith("content-length:")) {
+                                    contentLen = Integer.parseInt(line.substring("content-length:".length()).trim());
+                                }
+                            }
+                        }
+                    }
+                    if (headerEnd >= 0 && arr.length >= headerEnd + contentLen) {
+                        break;
+                    }
+                }
+                JSONObject resp = new JSONObject();
+                JSONArray choices = new JSONArray();
+                JSONObject msg = new JSONObject().put("content", "【1】早上好。\n【2】我们出发吧。");
+                choices.put(new JSONObject().put("message", msg));
+                resp.put("choices", choices);
+                byte[] body = resp.toString().getBytes(StandardCharsets.UTF_8);
+                String headers = "HTTP/1.1 200 OK\r\n"
+                        + "Content-Type: application/json; charset=utf-8\r\n"
+                        + "Content-Length: " + body.length + "\r\n"
+                        + "Connection: close\r\n\r\n";
+                OutputStream os = sock.getOutputStream();
+                os.write(headers.getBytes(StandardCharsets.ISO_8859_1));
+                os.write(body);
+                os.flush();
+            } catch (Throwable t) {
+                serverErr.set(t);
+            }
+        });
+        worker.setDaemon(true);
+        worker.start();
+        try {
+            int port = server.getLocalPort();
+            AiTranslateConfig.GlobalConfig g = new AiTranslateConfig.GlobalConfig(
+                    1L,
+                    "http://127.0.0.1:" + port + "/v1",
+                    "",
+                    "local-test-model",
+                    "简体中文",
+                    2,
+                    15,
+                    0.3,
+                    false,
+                    false,
+                    15,
+                    82,
+                    0.5f,
+                    0.8f,
+                    Collections.singletonMap(
+                            "test-game",
+                            new AiTranslateConfig.GameSettings(
+                                    true,
+                                    AiTranslateConfig.MODE_INJECT,
+                                    AiTranslateConfig.SOURCE_AUTO,
+                                    "",
+                                    "",
+                                    ""
+                            )
+                    ),
+                    12,
+                    false
+            );
+            AiTranslateConfig.EffectiveConfig cfg = g.effectiveForGame("test-game");
+            Map<Integer, String> res = OpenAiTranslateClient.INSTANCE.translateBatch(
+                    cfg,
+                    java.util.Arrays.asList("おはよう。", "出発しよう。"),
+                    null
+            );
+            assertEquals(2, res.size());
+            assertEquals("早上好。", res.get(0));
+            assertEquals("我们出发吧。", res.get(1));
+            worker.join(3000);
+            assertNull(serverErr.get());
+        } finally {
+            server.close();
+        }
+    }
 }

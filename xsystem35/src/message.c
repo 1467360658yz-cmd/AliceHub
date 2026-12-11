@@ -37,9 +37,11 @@
 #include "ags.h"
 #include "nact.h"
 #include "texthook.h"
-
-/* ショートカット */
-#define msg nact->msg
+#ifdef __ANDROID__
+#include "scenario.h"
+#include "hankaku.h"
+#include "utfsjis.h"
+#endif
 
 /* Private Variables */
 /* 現在使用中のメッセージWindow情報 */
@@ -57,6 +59,279 @@ static void copyMsgToStrVar(const char *m);
 static void msgget_at_r();
 static void msgget_at_a();
 
+#ifdef __ANDROID__
+static int s35_last_prefetch_page = -1;
+static int s35_last_prefetch_addr = -1;
+static Uint32 s35_last_prefetch_ticks = 0;
+static int s35_last_ain_prefetch_start = -1;
+static Uint32 s35_last_ain_prefetch_ticks = 0;
+
+static char *s35_normalize_to_utf8(const char *raw_src, CharacterEncoding token_enc, int hankaku_mode) {
+	char *converted = NULL;
+	const char *encoded_src = raw_src;
+	if (token_enc != nact->encoding) {
+		const char *conv_in = raw_src;
+		uint8_t *zen_tmp = NULL;
+		if (token_enc == SHIFT_JIS && hankaku_mode == 0) {
+			zen_tmp = han2zen((const uint8_t *)raw_src, SHIFT_JIS);
+			if (zen_tmp)
+				conv_in = (const char *)zen_tmp;
+		}
+		converted = codeconv(nact->encoding, token_enc, conv_in);
+		if (zen_tmp && (const char *)zen_tmp != raw_src)
+			free(zen_tmp);
+		if (converted)
+			encoded_src = converted;
+	}
+
+	const char *norm_msg = encoded_src;
+	uint8_t *norm_alloc = NULL;
+	if (hankaku_mode == 0) {
+		norm_alloc = han2zen((const uint8_t *)encoded_src, nact->encoding);
+		if (norm_alloc)
+			norm_msg = (const char *)norm_alloc;
+	} else if (hankaku_mode == 1) {
+		norm_alloc = zen2han((const uint8_t *)encoded_src, nact->encoding);
+		if (norm_alloc)
+			norm_msg = (const char *)norm_alloc;
+	}
+
+	char *utf = toUTF8(norm_msg);
+	if (norm_alloc && (const char *)norm_alloc != encoded_src)
+		free(norm_alloc);
+	free(converted);
+	return utf;
+}
+
+void msg_prefetchAinMessages(int start_idx) {
+	if (!texthook_android_is_inject_enabled() || msgskip_isSkipping())
+		return;
+	if (!nact->ain.msg || start_idx < 0 || start_idx >= nact->ain.msgnum)
+		return;
+
+	Uint32 now_ticks = SDL_GetTicks();
+	if (start_idx == s35_last_ain_prefetch_start &&
+	    (Uint32)(now_ticks - s35_last_ain_prefetch_ticks) < 3000U) {
+		return;
+	}
+
+	enum { S35_MAX_PREFETCH = 24 };
+	char *utfs[S35_MAX_PREFETCH];
+	size_t lens[S35_MAX_PREFETCH];
+	int count = 0;
+	size_t total = 0;
+	int hankaku_mode = sys_getHankakuMode();
+
+	for (int i = start_idx; i < nact->ain.msgnum && i < start_idx + 48 && count < S35_MAX_PREFETCH; i++) {
+		const char *raw = nact->ain.msg[i];
+		if (!raw || !raw[0])
+			continue;
+		char *utf = s35_normalize_to_utf8(raw, nact->encoding, hankaku_mode);
+		if (!utf)
+			continue;
+		size_t ulen = strlen(utf);
+		if (ulen == 0 || ulen > 1500) {
+			free(utf);
+			continue;
+		}
+		utfs[count] = utf;
+		lens[count] = ulen;
+		total += ulen + (count > 0 ? 1 : 0);
+		count++;
+	}
+
+	if (count == 0 || total == 0) {
+		for (int i = 0; i < count; i++)
+			free(utfs[i]);
+		return;
+	}
+
+	char *payload = (char *)malloc(total);
+	if (payload) {
+		size_t off = 0;
+		for (int i = 0; i < count; i++) {
+			if (i > 0)
+				payload[off++] = (char)0x1e;
+			memcpy(payload + off, utfs[i], lens[i]);
+			off += lens[i];
+		}
+		s35_last_ain_prefetch_start = start_idx;
+		s35_last_ain_prefetch_ticks = now_ticks;
+		texthook_android_prefetch_batch(payload, off, false);
+		free(payload);
+	}
+	for (int i = 0; i < count; i++)
+		free(utfs[i]);
+}
+
+static bool s35_is_prefetch_boundary_byte(uint8_t b) {
+	return b == 'A' || b == 'R' || b == 'F' || b == ':' || b == '}' || b == '{' ||
+	       b == ']' || b == '\'' || b == '"' || b == ')' || b == ',' || b == ';' ||
+	       b == '$' || b == 0x7f || b == 0x00 || b == '\n' || b == '\r';
+}
+
+static bool s35_is_valid_sjis_pair(uint8_t b1, uint8_t b2) {
+	bool lead = (b1 >= 0x81 && b1 <= 0x9f) || (b1 >= 0xe0 && b1 <= 0xef);
+	bool trail = (b2 >= 0x40 && b2 <= 0x7e) || (b2 >= 0x80 && b2 <= 0xfc);
+	return lead && trail;
+}
+
+static void s35_prefetch_upcoming_messages(void) {
+	if (!texthook_android_is_inject_enabled() || msgskip_isSkipping() || !sl_sco)
+		return;
+	Uint32 now_ticks = SDL_GetTicks();
+	// System 3.9 AIN games already prefetch exact upcoming messages via msg_prefetchAinMessages().
+	if (nact->ain.msg && nact->ain.msgnum > 0 &&
+	    s35_last_ain_prefetch_start >= 0 &&
+	    (Uint32)(now_ticks - s35_last_ain_prefetch_ticks) < 250U) {
+		return;
+	}
+	int cur_page = sl_getPage();
+	int cur_idx = sl_getIndex();
+	int page_size = sl_getPageSize();
+	if (cur_idx < 0 || cur_idx >= page_size)
+		return;
+
+	if (cur_page == s35_last_prefetch_page &&
+	    cur_idx == s35_last_prefetch_addr &&
+	    (Uint32)(now_ticks - s35_last_prefetch_ticks) < 3000U) {
+		return;
+	}
+
+	enum { S35_MAX_PREFETCH = 24 };
+	char *utfs[S35_MAX_PREFETCH];
+	size_t lens[S35_MAX_PREFETCH];
+	int count = 0;
+	size_t total = 0;
+
+	int limit = cur_idx + 6144;
+	if (limit > page_size)
+		limit = page_size;
+	int pos = cur_idx;
+	int hankaku_mode = sys_getHankakuMode();
+
+	while (pos < limit && count < S35_MAX_PREFETCH) {
+		uint8_t c0 = sl_sco[pos];
+		if (!(c0 == 0x20 || c0 >= 0x80)) {
+			pos++;
+			continue;
+		}
+		if (pos > cur_idx && !s35_is_prefetch_boundary_byte(sl_sco[pos - 1])) {
+			pos++;
+			continue;
+		}
+
+		CharacterEncoding token_enc = cjk_detect_sco_message_encoding(
+			nact->encoding, sl_sco, pos, page_size);
+		int seg_start = pos;
+		int multibyte_chars = 0;
+		bool valid = true;
+
+		while (pos < limit) {
+			uint8_t b = sl_sco[pos];
+			if (!(b == 0x20 || b >= 0x80))
+				break;
+			if (b == 0x20) {
+				pos++;
+				continue;
+			}
+			if (token_enc == UTF8) {
+				if ((b & 0xe0) == 0xc0 && pos + 1 < limit && (sl_sco[pos + 1] & 0xc0) == 0x80) {
+					pos += 2;
+					multibyte_chars++;
+				} else if ((b & 0xf0) == 0xe0 && pos + 2 < limit &&
+				           (sl_sco[pos + 1] & 0xc0) == 0x80 && (sl_sco[pos + 2] & 0xc0) == 0x80) {
+					pos += 3;
+					multibyte_chars++;
+				} else if ((b & 0xf8) == 0xf0 && pos + 3 < limit &&
+				           (sl_sco[pos + 1] & 0xc0) == 0x80 && (sl_sco[pos + 2] & 0xc0) == 0x80 &&
+				           (sl_sco[pos + 3] & 0xc0) == 0x80) {
+					pos += 4;
+					multibyte_chars++;
+				} else {
+					valid = false;
+					pos++;
+					break;
+				}
+			} else if (token_enc == GBK) {
+				if (b >= 0x81 && b <= 0xfe && pos + 1 < limit &&
+				    sl_sco[pos + 1] >= 0x40 && sl_sco[pos + 1] <= 0xfe && sl_sco[pos + 1] != 0x7f) {
+					pos += 2;
+					multibyte_chars++;
+				} else {
+					valid = false;
+					pos++;
+					break;
+				}
+			} else {
+				// Shift-JIS
+				if (b >= 0xa1 && b <= 0xdf) {
+					pos++;
+					multibyte_chars++;
+				} else if (pos + 1 < limit && s35_is_valid_sjis_pair(b, sl_sco[pos + 1])) {
+					pos += 2;
+					multibyte_chars++;
+				} else {
+					valid = false;
+					pos++;
+					break;
+				}
+			}
+		}
+
+		size_t seg_len = (size_t)(pos - seg_start);
+		if (!valid || seg_len < 4 || seg_len > 1024 || multibyte_chars < 2)
+			continue;
+		if (pos < page_size && sl_sco[pos] >= 0x80)
+			continue;
+
+		char raw_buf[1028];
+		memcpy(raw_buf, sl_sco + seg_start, seg_len);
+		raw_buf[seg_len] = '\0';
+
+		char *utf = s35_normalize_to_utf8(raw_buf, token_enc, hankaku_mode);
+		if (!utf)
+			continue;
+		size_t ulen = strlen(utf);
+		if (ulen == 0 || ulen > 1500) {
+			free(utf);
+			continue;
+		}
+		utfs[count] = utf;
+		lens[count] = ulen;
+		total += ulen + (count > 0 ? 1 : 0);
+		count++;
+	}
+
+	if (count == 0 || total == 0) {
+		for (int i = 0; i < count; i++)
+			free(utfs[i]);
+		return;
+	}
+
+	char *payload = (char *)malloc(total);
+	if (payload) {
+		size_t off = 0;
+		for (int i = 0; i < count; i++) {
+			if (i > 0)
+				payload[off++] = (char)0x1e;
+			memcpy(payload + off, utfs[i], lens[i]);
+			off += lens[i];
+		}
+		s35_last_prefetch_page = cur_page;
+		s35_last_prefetch_addr = cur_idx;
+		s35_last_prefetch_ticks = now_ticks;
+		texthook_android_prefetch_batch(payload, off, false);
+		free(payload);
+	}
+	for (int i = 0; i < count; i++)
+		free(utfs[i]);
+}
+#endif
+
+
+/* ショートカット */
+#define msg nact->msg
 
 void msg_init() {
 	/* メッセージフォントの大きさ */
@@ -125,6 +400,9 @@ void msg_putMessage(const char *m) {
 
 #ifdef __ANDROID__
 	if (texthook_android_is_inject_enabled() && m && *m) {
+		// Launch non-blocking dialogue lookahead BEFORE waiting on the current line so
+		// line 0 and upcoming lines translate in parallel.
+		s35_prefetch_upcoming_messages();
 		char *src_utf = toUTF8(m);
 		char *tr_utf = src_utf ? texthook_android_translate_for_inject(src_utf, msgskip_isSkipping()) : NULL;
 		free(src_utf);
