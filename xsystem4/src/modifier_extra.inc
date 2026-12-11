@@ -3270,7 +3270,7 @@ static void ex_hk_action(cJSON *act)
 		ex_hk_set_base_status("m_nLimitTime", vm_dd_clamp(v, 0, 999));
 
 	if (ex_json_cheat_is(act, "fullHeal"))
-		ex_hk_locks((1 << 0) | (1 << 2));
+		ex_hk_locks(1 << 0);
 	if (ex_json_cheat_is(act, "enemy1Hp"))
 		ex_hk_locks(1 << 1);
 	if (ex_json_cheat_is(act, "clearDefeats")) {
