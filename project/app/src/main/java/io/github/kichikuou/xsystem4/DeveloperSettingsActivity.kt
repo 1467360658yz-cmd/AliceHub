@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.app.AlertDialog
 import android.app.Dialog
 import android.content.Context
+import android.content.Intent
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
@@ -232,6 +233,9 @@ class DeveloperSettingsActivity : ThemedActivity() {
         findViewById<View>(R.id.row_dev_sys4_save_format).setOnClickListener { showSys4SaveFormatPicker() }
         findViewById<View>(R.id.row_dev_extra_args).setOnClickListener { showExtraArgsEditor() }
 
+        findViewById<View>(R.id.row_dev_render_test).setOnClickListener {
+            startActivity(Intent(this, RenderTestActivity::class.java))
+        }
         btnKillGame.setOnClickListener { killGameProcessAction() }
         btnTestError.setOnClickListener { generateTestErrorAction() }
         btnResetAll.setOnClickListener { confirmResetAll() }

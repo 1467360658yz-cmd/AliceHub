@@ -82,6 +82,16 @@
     <string name="dev_extra_args_dialog_hint">エンジンに渡す追加引数をスペース区切りで入力（例: --msgskip-delay 50）。</string>
     <string name="dev_btn_clear_args">クリア</string>
     <string name="dev_section_tools">環境・ツール</string>
+    <string name="dev_render_test_title">レンダーテスト</string>
+    <string name="dev_render_test_desc">OpenGL ES 回転キューブと FPS 負荷テスト</string>
+    <string name="dev_render_test_hint">ドラッグしてキューブを回転</string>
+    <string name="dev_render_test_pause">一時停止</string>
+    <string name="dev_render_test_resume">再開</string>
+    <string name="dev_render_test_wireframe">ワイヤー</string>
+    <string name="dev_render_test_solid">ソリッド</string>
+    <string name="dev_render_test_reset">リセット</string>
+    <string name="dev_render_test_initializing">OpenGL ES を初期化中…</string>
+    <string name="dev_render_test_error_title">OpenGL ES 初期化エラー</string>
     <string name="dev_env_label_app">バージョン</string>
     <string name="dev_env_label_device">端末</string>
     <string name="dev_env_label_ram">メモリ</string>

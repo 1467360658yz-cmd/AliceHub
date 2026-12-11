@@ -268,4 +268,93 @@ public class DeveloperSettingsTest {
             tmpDir.delete();
         }
     }
+
+    @Test
+    public void renderTestCubeGeometryHasValidOutwardCcwWindingAndPresets() {
+        float[] verts = RenderTestCube.CUBE_VERTICES;
+        assertEquals(RenderTestCube.CUBE_VERTEX_COUNT * RenderTestCube.FLOATS_PER_VERTEX, verts.length);
+        assertEquals(
+                RenderTestCube.EDGE_VERTEX_COUNT * RenderTestCube.FLOATS_PER_VERTEX,
+                RenderTestCube.EDGE_VERTICES.length
+        );
+
+        int stride = RenderTestCube.FLOATS_PER_VERTEX;
+        for (int tri = 0; tri < RenderTestCube.CUBE_TRIANGLE_COUNT; tri++) {
+            int i0 = (tri * 3) * stride;
+            int i1 = (tri * 3 + 1) * stride;
+            int i2 = (tri * 3 + 2) * stride;
+
+            float e1x = verts[i1] - verts[i0];
+            float e1y = verts[i1 + 1] - verts[i0 + 1];
+            float e1z = verts[i1 + 2] - verts[i0 + 2];
+
+            float e2x = verts[i2] - verts[i0];
+            float e2y = verts[i2 + 1] - verts[i0 + 1];
+            float e2z = verts[i2 + 2] - verts[i0 + 2];
+
+            // Cross product (e1 x e2) must match the outward unit normal (CCW winding)
+            float cx = e1y * e2z - e1z * e2y;
+            float cy = e1z * e2x - e1x * e2z;
+            float cz = e1x * e2y - e1y * e2x;
+
+            float nx = verts[i0 + 3];
+            float ny = verts[i0 + 4];
+            float nz = verts[i0 + 5];
+            float nLen = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+            assertEquals("Unit normal length", 1.0f, nLen, 1e-4f);
+
+            float dot = cx * nx + cy * ny + cz * nz;
+            assertTrue("Triangle " + tri + " must be CCW outward-facing, dot=" + dot, dot > 0.99f);
+        }
+
+        List<RenderTestCube.StressPreset> presets = RenderTestCube.STRESS_PRESETS;
+        assertEquals(4, presets.size());
+        assertEquals(1, presets.get(0).getCubeCount());
+        assertEquals(64, presets.get(1).getCubeCount());
+        assertEquals(512, presets.get(2).getCubeCount());
+        assertEquals(1728, presets.get(3).getCubeCount());
+        assertEquals(1728 * 12, presets.get(3).getTriangleCount());
+
+        float portraitDist = RenderTestCube.computeCameraDistance(1080, 2400);
+        float landscapeDist = RenderTestCube.computeCameraDistance(2400, 1080);
+        assertTrue(Float.isFinite(portraitDist) && Float.isFinite(landscapeDist));
+        assertTrue("Portrait camera should pull back farther than landscape", portraitDist > landscapeDist);
+    }
+
+    @Test
+    public void developerSettingsLaunchesRenderTestActivityAndControlsWork() {
+        try (ActivityController<DeveloperSettingsActivity> controller =
+                     Robolectric.buildActivity(DeveloperSettingsActivity.class).setup()) {
+            DeveloperSettingsActivity activity = controller.get();
+            View renderRow = activity.findViewById(R.id.row_dev_render_test);
+            assertNotNull(renderRow);
+            renderRow.performClick();
+            Intent started = Shadows.shadowOf(activity).getNextStartedActivity();
+            assertNotNull(started);
+            assertEquals(RenderTestActivity.class.getName(), started.getComponent().getClassName());
+        }
+
+        try (ActivityController<RenderTestActivity> controller =
+                     Robolectric.buildActivity(RenderTestActivity.class).setup()) {
+            RenderTestActivity activity = controller.get();
+            assertNotNull(activity.findViewById(R.id.render_test_surface));
+            android.widget.TextView btnPause = activity.findViewById(R.id.btn_render_pause);
+            android.widget.TextView btnWire = activity.findViewById(R.id.btn_render_wireframe);
+            View btnPreset512 = activity.findViewById(R.id.btn_render_preset_512);
+            View btnReset = activity.findViewById(R.id.btn_render_reset);
+
+            assertEquals(activity.getString(R.string.dev_render_test_pause), btnPause.getText().toString());
+            btnPause.performClick();
+            assertEquals(activity.getString(R.string.dev_render_test_resume), btnPause.getText().toString());
+
+            assertEquals(activity.getString(R.string.dev_render_test_wireframe), btnWire.getText().toString());
+            btnWire.performClick();
+            assertEquals(activity.getString(R.string.dev_render_test_solid), btnWire.getText().toString());
+
+            btnPreset512.performClick();
+            btnReset.performClick();
+            assertEquals(activity.getString(R.string.dev_render_test_pause), btnPause.getText().toString());
+            assertEquals(activity.getString(R.string.dev_render_test_wireframe), btnWire.getText().toString());
+        }
+    }
 }

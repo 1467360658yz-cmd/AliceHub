@@ -82,6 +82,16 @@
     <string name="dev_extra_args_dialog_hint">输入传递给引擎的额外命令行参数（空格分隔），如 --msgskip-delay 50。</string>
     <string name="dev_btn_clear_args">清空</string>
     <string name="dev_section_tools">运行环境与工具</string>
+    <string name="dev_render_test_title">渲染测试</string>
+    <string name="dev_render_test_desc">OpenGL ES 旋转立方体与帧率压力测试</string>
+    <string name="dev_render_test_hint">拖动屏幕可旋转立方体</string>
+    <string name="dev_render_test_pause">暂停</string>
+    <string name="dev_render_test_resume">继续</string>
+    <string name="dev_render_test_wireframe">线框</string>
+    <string name="dev_render_test_solid">实心</string>
+    <string name="dev_render_test_reset">重置</string>
+    <string name="dev_render_test_initializing">正在初始化 OpenGL ES…</string>
+    <string name="dev_render_test_error_title">OpenGL ES 初始化失败</string>
     <string name="dev_env_label_app">版本</string>
     <string name="dev_env_label_device">设备</string>
     <string name="dev_env_label_ram">内存</string>
