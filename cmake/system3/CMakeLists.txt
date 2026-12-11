@@ -2566,7 +2566,12 @@ alicehub_patch_replace(patched_nact_h
 #ifdef __ANDROID__
 	void flush_inject_paragraph(bool next_is_a = false);
 	void prefetch_upcoming_paragraphs();
-	void handle_translated_page_break() { cmd_a(); }
+	void handle_translated_page_break() {
+		cmd_a();
+		if (game_id.is_system1_dps()) {
+			text_refresh = false;
+		}
+	}
 	int current_text_window() const { return text_window; }
 #endif]=]
   "NACT::is_msgskip_active public declaration")
