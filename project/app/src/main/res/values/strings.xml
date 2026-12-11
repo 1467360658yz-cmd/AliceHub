@@ -73,7 +73,6 @@
     <string name="font_settings_in_use">In use</string>
     <string name="font_settings_import">Import Font</string>
     <string name="font_settings_reset">Reset to Default</string>
-    <string name="font_settings_empty">No fonts yet. Tap "Import Font" to add a .ttf/.otf file.</string>
     <string name="font_settings_applied">Now using %1$s for this game</string>
     <string name="font_settings_reset_done">Switched back to the system default font</string>
     <string name="font_settings_restart_hint">The game is running. Quit the game and relaunch it from the hub to apply the font.</string>
@@ -86,8 +85,6 @@
     <string name="font_delete_in_use">That font was in use; the game now uses the system default font</string>
     <string name="font_file_meta">%1$s · %2$s</string>
     <string name="font_settings_hint">Long-press a font to delete it. Fonts are stored in the folder shown above.</string>
-    <string name="font_status_loaded">Custom font applied: %1$s</string>
-    <string name="font_status_fallback">Could not load the custom font; using the default font: %1$s</string>
 
     <string name="save_tag_global">Global</string>
     <string name="save_tag_collection">Collection</string>

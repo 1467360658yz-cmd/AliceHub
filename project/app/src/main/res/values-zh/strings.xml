@@ -72,7 +72,6 @@
     <string name="font_settings_in_use">使用中</string>
     <string name="font_settings_import">导入字体</string>
     <string name="font_settings_reset">恢复默认</string>
-    <string name="font_settings_empty">字体目录为空，点击「导入字体」添加字体文件</string>
     <string name="font_settings_applied">已将 %1$s 设为该游戏的字体</string>
     <string name="font_settings_reset_done">已恢复为系统默认字体</string>
     <string name="font_settings_restart_hint">游戏正在运行，请退出游戏并从启动器重新进入以应用新字体</string>
@@ -85,8 +84,6 @@
     <string name="font_delete_in_use">该字体正在被本游戏使用，已恢复为系统默认字体</string>
     <string name="font_file_meta">%1$s · %2$s</string>
     <string name="font_settings_hint">长按字体可删除；字体文件保存在上方目录中</string>
-    <string name="font_status_loaded">已应用自定义字体：%1$s</string>
-    <string name="font_status_fallback">字体加载失败，已回退为系统默认字体：%1$s</string>
 
     <string name="save_tag_global">全局存档</string>
     <string name="save_tag_collection">收集存档</string>

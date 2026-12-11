@@ -247,8 +247,6 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
                 selectedName ?: getString(R.string.font_settings_default),
                 library.absolutePath
             )
-            headerView.findViewById<View>(R.id.font_empty_view).visibility =
-                if (fonts.isEmpty()) View.VISIBLE else View.GONE
             setActionsEnabled(!importInProgress)
         }
     }

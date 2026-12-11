@@ -72,7 +72,6 @@
     <string name="font_settings_in_use">使用中</string>
     <string name="font_settings_import">フォントを追加</string>
     <string name="font_settings_reset">標準に戻す</string>
-    <string name="font_settings_empty">フォントがありません。「フォントを追加」から .ttf/.otf ファイルを追加してください</string>
     <string name="font_settings_applied">%1$s をこのゲームのフォントに設定しました</string>
     <string name="font_settings_reset_done">システム標準フォントに戻しました</string>
     <string name="font_settings_restart_hint">ゲーム起動中です。ゲームを終了し、ランチャーから起動し直すとフォントが反映されます</string>
@@ -85,8 +84,6 @@
     <string name="font_delete_in_use">使用中のフォントを削除したため、システム標準フォントに戻しました</string>
     <string name="font_file_meta">%1$s · %2$s</string>
     <string name="font_settings_hint">フォントを長押しすると削除できます。フォントは上のフォルダに保存されます。</string>
-    <string name="font_status_loaded">カスタムフォントを適用しました：%1$s</string>
-    <string name="font_status_fallback">フォントを読み込めなかったため、標準フォントを使用します：%1$s</string>
 
     <string name="save_tag_global">全体セーブ</string>
     <string name="save_tag_collection">回想データ</string>
