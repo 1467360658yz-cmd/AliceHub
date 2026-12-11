@@ -395,8 +395,16 @@ internal class FloatingTranslatorOverlay(
             null
         }
 
-    private fun cacheGetByKey(key: String, source: String, cfg: AiTranslateConfig.EffectiveConfig): String? =
-        cache?.getByKey(key, legacyCacheKeyFor(source, cfg))
+    private fun cacheGetByKey(key: String, source: String, cfg: AiTranslateConfig.EffectiveConfig): String? {
+        val raw = cache?.getByKey(key, legacyCacheKeyFor(source, cfg)) ?: return null
+        val cleaned = OpenAiTranslateClient.sanitizeSingleTranslation(source, raw)
+        if (cleaned.isEmpty()) return null
+        if (cleaned != raw) {
+            cache?.putByKey(key, cleaned)
+            scheduleCacheFlush()
+        }
+        return cleaned
+    }
 
     private fun cacheGet(source: String, cfg: AiTranslateConfig.EffectiveConfig): String? =
         cacheGetByKey(cacheKeyFor(source, cfg), source, cfg)

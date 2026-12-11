@@ -118,12 +118,12 @@ object OpenAiTranslateClient {
         val sb = StringBuilder()
         if (compact) {
             if (sourceLanguage.isNotBlank() && sourceLanguage != AiTranslateConfig.SOURCE_AUTO) {
-                sb.append("Translate game text from ").append(sourceLanguage)
+                sb.append("Translate ONLY the current game text from ").append(sourceLanguage)
                     .append(" to ").append(targetLanguage).append(". ")
             } else {
-                sb.append("Translate game text to ").append(targetLanguage).append(". ")
+                sb.append("Translate ONLY the current game text to ").append(targetLanguage).append(". ")
             }
-            sb.append("Output ONLY natural translated text without notes, quotes, or markdown. Merge mid-sentence line breaks naturally.")
+            sb.append("Output ONLY one natural translation of the current input without notes, quotes, or markdown. Never repeat previous lines or output duplicate sentences. Merge mid-sentence line breaks naturally.")
         } else {
             sb.append("You are an accurate, natural visual novel and RPG dialogue translator.\n")
             if (sourceLanguage.isNotBlank() && sourceLanguage != AiTranslateConfig.SOURCE_AUTO) {
@@ -133,7 +133,8 @@ object OpenAiTranslateClient {
                 sb.append("Translate the user's game dialogue into ").append(targetLanguage).append(".\n")
             }
             sb.append("Rules:\n")
-            sb.append("- Output ONLY the translated text. Never add notes, explanations, quotes, or markdown.\n")
+            sb.append("- Output ONLY the translated text for the latest user message. Never add notes, explanations, quotes, or markdown.\n")
+            sb.append("- Never repeat previous dialogue and never output the same sentence twice.\n")
             sb.append("- Keep speaker names, dialogue brackets, tone, line breaks, and numeric/symbol tokens faithful.\n")
             sb.append("- If the input is already in ").append(targetLanguage)
                 .append(", return it unchanged.\n")
@@ -160,19 +161,12 @@ object OpenAiTranslateClient {
         compact: Boolean = false
     ): JSONObject {
         val messages = JSONArray()
-        messages.put(
-            JSONObject()
-                .put("role", "system")
-                .put(
-                    "content",
-                    buildSystemPrompt(
-                        targetLanguage = config.targetLanguage,
-                        sourceLanguage = config.sourceLanguage,
-                        glossary = config.glossary,
-                        customPrompt = config.customPrompt,
-                        compact = compact
-                    )
-                )
+        var systemContent = buildSystemPrompt(
+            targetLanguage = config.targetLanguage,
+            sourceLanguage = config.sourceLanguage,
+            glossary = config.glossary,
+            customPrompt = config.customPrompt,
+            compact = compact
         )
         val maxTurns = if (compact) minOf(config.contextTurns, 1) else config.contextTurns
         val historySlice = if (maxTurns > 0) {
@@ -180,10 +174,29 @@ object OpenAiTranslateClient {
         } else {
             emptyList()
         }
-        for ((src, dst) in historySlice) {
-            if (src.isNotBlank() && dst.isNotBlank()) {
-                messages.put(JSONObject().put("role", "user").put("content", src))
-                messages.put(JSONObject().put("role", "assistant").put("content", dst))
+        if (compact) {
+            // In inject mode, attach the previous line strictly as read-only reference in the
+            // system prompt rather than an assistant turn so models never echo or continue the
+            // previous line's translation onto the current line.
+            val prev = historySlice.lastOrNull()
+            if (prev != null && prev.first.isNotBlank() && prev.second.isNotBlank()) {
+                val prevSrc = prev.first.replace('\n', ' ').trim().take(200)
+                val prevDst = prev.second.replace('\n', ' ').trim().take(200)
+                systemContent = buildString {
+                    append(systemContent)
+                    append("\n\nPrevious line (reference ONLY — do NOT translate, merge, or repeat it):\n")
+                    append("Source: ").append(prevSrc).append('\n')
+                    append("Translation: ").append(prevDst)
+                }
+            }
+            messages.put(JSONObject().put("role", "system").put("content", systemContent))
+        } else {
+            messages.put(JSONObject().put("role", "system").put("content", systemContent))
+            for ((src, dst) in historySlice) {
+                if (src.isNotBlank() && dst.isNotBlank()) {
+                    messages.put(JSONObject().put("role", "user").put("content", src))
+                    messages.put(JSONObject().put("role", "assistant").put("content", dst))
+                }
             }
         }
         messages.put(JSONObject().put("role", "user").put("content", sourceText))
@@ -278,12 +291,15 @@ object OpenAiTranslateClient {
     ): JSONObject {
         val sb = StringBuilder()
         if (config.sourceLanguage.isNotBlank() && config.sourceLanguage != AiTranslateConfig.SOURCE_AUTO) {
-            sb.append("Translate each numbered game text item from ").append(config.sourceLanguage)
+            sb.append("Translate each numbered game text item independently from ").append(config.sourceLanguage)
                 .append(" into ").append(config.targetLanguage).append(".\n")
         } else {
-            sb.append("Translate each numbered game text item into ").append(config.targetLanguage).append(".\n")
+            sb.append("Translate each numbered game text item independently into ").append(config.targetLanguage).append(".\n")
         }
-        sb.append("Format each item strictly on its own line starting with ASCII [1], [2], ... (never use 【1】 or markdown). Output ONLY the tagged translations without notes.")
+        sb.append("Rules:\n")
+        sb.append("- Keep strict 1-to-1 alignment: [N] must translate ONLY item [N].\n")
+        sb.append("- Never merge adjacent items, never copy another item's translation, and never repeat the same sentence twice.\n")
+        sb.append("- Format each item strictly on its own line starting with ASCII [1], [2], ... (never use 【1】 or markdown). Output ONLY the tagged translations without notes.")
         val glossaryEntries = AiTranslateConfig.parseGlossaryEntries(config.glossary)
         if (glossaryEntries.isNotEmpty()) {
             sb.append("\nGlossary:\n")
@@ -311,7 +327,12 @@ object OpenAiTranslateClient {
         return body
     }
 
-    fun parseBatchTranslatedText(rawText: String, expectedCount: Int): Map<Int, String> {
+    @JvmOverloads
+    fun parseBatchTranslatedText(
+        rawText: String,
+        expectedCount: Int,
+        allowPlainLineFallback: Boolean = true
+    ): Map<Int, String> {
         if (expectedCount <= 0) return emptyMap()
         val cleaned = cleanModelOutput(rawText)
         if (cleaned.isEmpty()) return emptyMap()
@@ -319,13 +340,33 @@ object OpenAiTranslateClient {
         fun extractWithRegex(regex: Regex): Map<Int, String> {
             val matches = regex.findAll(cleaned).toList()
             if (matches.isEmpty()) return emptyMap()
-            val out = LinkedHashMap<Int, String>()
-            for (i in matches.indices) {
-                val idx1 = matches[i].groupValues[1].toIntOrNull() ?: continue
+            val accepted = ArrayList<Pair<Int, MatchResult>>(minOf(matches.size, expectedCount))
+            var lastZeroIdx = -1
+            var tailCutoff = cleaned.length
+            for (m in matches) {
+                val idx1 = m.groupValues[1].toIntOrNull() ?: continue
                 val zeroIdx = idx1 - 1
                 if (zeroIdx !in 0 until expectedCount) continue
-                val contentStart = matches[i].range.last + 1
-                val contentEnd = if (i + 1 < matches.size) matches[i + 1].range.first else cleaned.length
+                if (zeroIdx <= lastZeroIdx) {
+                    // Model restarted the list (e.g. echoed [1]..[N] a second time) or repeated
+                    // the current tag: stop slicing the last item right before the duplicate block
+                    // so neither earlier items are overwritten nor the last item swallows a repeat.
+                    if (zeroIdx == 0 || zeroIdx == lastZeroIdx) {
+                        tailCutoff = m.range.first
+                        break
+                    }
+                    // Ignore out-of-order stray numeric markers inside an item's body.
+                    continue
+                }
+                accepted.add(zeroIdx to m)
+                lastZeroIdx = zeroIdx
+            }
+            if (accepted.isEmpty()) return emptyMap()
+            val out = LinkedHashMap<Int, String>(accepted.size)
+            for (i in accepted.indices) {
+                val (zeroIdx, match) = accepted[i]
+                val contentStart = match.range.last + 1
+                val contentEnd = if (i + 1 < accepted.size) accepted[i + 1].second.range.first else tailCutoff
                 if (contentStart <= contentEnd) {
                     val value = cleaned.substring(contentStart, contentEnd).trim()
                     if (value.isNotEmpty()) {
@@ -351,7 +392,7 @@ object OpenAiTranslateClient {
                 "(?:^|\\s)(?:\\*\\*)?(?:\\[|【|［)(\\d+)(?:\\]|】|］)(?:\\*\\*)?[ \\t]*[:：]?[ \\t]*"
             )
             val inlineParsed = extractWithRegex(inlineBracketRegex)
-            if (inlineParsed.size > bracketParsed.size) {
+            if (inlineParsed.size >= 2 && inlineParsed.containsKey(0) && inlineParsed.size > bracketParsed.size) {
                 return inlineParsed
             }
         }
@@ -397,19 +438,400 @@ object OpenAiTranslateClient {
             }
         }
 
-        // Strategy 4: Single item or exact non-blank line count match
+        // Strategy 4: Single item or exact non-blank line count match (only when source items are single-line)
         if (expectedCount == 1) {
             return mapOf(0 to cleaned)
         }
-        val nonBlankLines = cleaned.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        if (nonBlankLines.size == expectedCount) {
-            val out = LinkedHashMap<Int, String>(expectedCount)
-            for (i in 0 until expectedCount) {
-                out[i] = nonBlankLines[i]
+        if (allowPlainLineFallback) {
+            val nonBlankLines = cleaned.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            if (nonBlankLines.size == expectedCount) {
+                val out = LinkedHashMap<Int, String>(expectedCount)
+                for (i in 0 until expectedCount) {
+                    out[i] = nonBlankLines[i]
+                }
+                return out
             }
-            return out
         }
         return emptyMap()
+    }
+
+    internal fun canonicalForDupCheck(text: String): String {
+        val sb = StringBuilder(text.length)
+        for (ch in text) {
+            if (ch.isWhitespace()) continue
+            if (ch in "「」『』“”‘’\"'（）()【】[]《》〈〉。．.！!？?、，,：:；;…・～~—―‐-–_♪★☆♡♥") continue
+            sb.append(ch.lowercaseChar())
+        }
+        return sb.toString()
+    }
+
+    internal fun charOverlapRatio(a: String, b: String): Double {
+        if (a.isEmpty() || b.isEmpty()) return 0.0
+        if (a == b) return 1.0
+        val counts = HashMap<Char, Int>(a.length)
+        for (ch in a) {
+            counts[ch] = (counts[ch] ?: 0) + 1
+        }
+        var shared = 0
+        for (ch in b) {
+            val left = counts[ch] ?: 0
+            if (left > 0) {
+                shared++
+                counts[ch] = left - 1
+            }
+        }
+        return (2.0 * shared) / (a.length + b.length).toDouble()
+    }
+
+    private fun stripOuterQuotes(s: String): String {
+        var t = s.trim()
+        while (t.length >= 2) {
+            val first = t.first()
+            val last = t.last()
+            val matched = (first == '「' && last == '」') ||
+                (first == '『' && last == '』') ||
+                (first == '“' && last == '”') ||
+                (first == '（' && last == '）') ||
+                (first == '(' && last == ')') ||
+                (first == '"' && last == '"') ||
+                (first == '\'' && last == '\'')
+            if (!matched) break
+            t = t.substring(1, t.length - 1).trim()
+        }
+        return t
+    }
+
+    private fun isWholeTextDoubled(text: String): Boolean {
+        val unified = text.replace("\r\n", "\n").replace('\r', '\n').trim()
+        if (unified.isEmpty()) return false
+        val lines = unified.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.size >= 2 && lines.size % 2 == 0) {
+            val half = lines.size / 2
+            var allMatch = true
+            var totalLen = 0
+            for (i in 0 until half) {
+                val c1 = canonicalForDupCheck(lines[i])
+                val c2 = canonicalForDupCheck(lines[i + half])
+                if (c1.isEmpty() || c1 != c2) {
+                    allMatch = false
+                    break
+                }
+                totalLen += c1.length
+            }
+            if (allMatch && totalLen >= 2) return true
+        }
+        val inner = stripOuterQuotes(unified)
+        val canon = canonicalForDupCheck(inner)
+        if (canon.length >= 4 && canon.length % 2 == 0) {
+            val half = canon.length / 2
+            if (canon.substring(0, half) == canon.substring(half)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun sourceHasAdjacentRepeatedLine(source: String): Boolean {
+        val lines = source.replace("\r\n", "\n").replace('\r', '\n')
+            .lines().map { canonicalForDupCheck(it) }.filter { it.isNotEmpty() }
+        for (i in 1 until lines.size) {
+            if (lines[i] == lines[i - 1]) return true
+        }
+        return false
+    }
+
+    private fun sourceHasBuiltInRepetition(source: String): Boolean {
+        if (isWholeTextDoubled(source) || sourceHasAdjacentRepeatedLine(source)) return true
+        val tokens = source.split(Regex("[\\s「」『』“”‘’\"'（）()【】\\[\\]。．.！!？?、，,：:；;…・～~—―‐\\-–]+"))
+            .map { canonicalForDupCheck(it) }
+            .filter { it.length >= 2 }
+        for (i in 1 until tokens.size) {
+            if (tokens[i] == tokens[i - 1]) return true
+        }
+        return false
+    }
+
+    private fun collapseSingleLineDoubling(line: String): String {
+        var cur = line.trim()
+        repeat(2) {
+            val collapsed = collapseSingleLineDoublingOnce(cur)
+            if (collapsed == cur) return cur
+            cur = collapsed
+        }
+        return cur
+    }
+
+    private fun matchingClosingQuote(open: Char): Char? = when (open) {
+        '「' -> '」'
+        '『' -> '』'
+        '“' -> '”'
+        '（' -> '）'
+        '(' -> ')'
+        '"' -> '"'
+        '\'' -> '\''
+        else -> null
+    }
+
+    private fun collapseSingleLineDoublingOnce(line: String): String {
+        val trimmed = line.trim()
+        if (trimmed.length < 4) return trimmed
+
+        // If the entire line is wrapped in a single matching outer quote pair whose interior
+        // does not close early (e.g. "「什么啊那是！什么啊那是！」"), deduplicate the interior
+        // and preserve the enclosing quotes.
+        val expectedClose = matchingClosingQuote(trimmed.first())
+        if (expectedClose != null && trimmed.last() == expectedClose && trimmed.length >= 6) {
+            val inner = trimmed.substring(1, trimmed.length - 1)
+            if (inner.indexOf(expectedClose) < 0) {
+                val collapsedInner = collapseSingleLineDoublingOnce(inner)
+                if (collapsedInner != inner.trim()) {
+                    return "${trimmed.first()}$collapsedInner$expectedClose"
+                }
+            }
+        }
+
+        // Collect plausible split indices where a duplicated sentence/clause could meet.
+        val splitCandidates = LinkedHashSet<Int>()
+        for (i in 1 until trimmed.length) {
+            val prev = trimmed[i - 1]
+            val next = trimmed[i]
+            val afterQuoteClose = prev in "」』”’”）)】\"'"
+            val afterSentenceEnd = prev in "。．.！!？?…"
+            val beforeQuoteOpen = next in "「『“‘“（(【\"'"
+            if ((afterQuoteClose && (beforeQuoteOpen || next.isWhitespace())) ||
+                (afterSentenceEnd && !next.let { it in "。．.！!？?…」』”’”）)】\"'" }) ||
+                prev.isWhitespace()
+            ) {
+                splitCandidates.add(i)
+            }
+        }
+        // Also check exact midpoint for unpunctuated/unspaced concatenations ("快逃吧快逃吧").
+        if (trimmed.length % 2 == 0) {
+            splitCandidates.add(trimmed.length / 2)
+        }
+
+        for (split in splitCandidates) {
+            val left = trimmed.substring(0, split).trim()
+            val right = trimmed.substring(split).trim()
+            if (left.isEmpty() || right.isEmpty()) continue
+            val cl = canonicalForDupCheck(left)
+            val cr = canonicalForDupCheck(right)
+            if (cl.isEmpty() || cl != cr) continue
+            val hasClauseEnd = left.last() in "」』”’”）)】。．.！!？?\"'"
+            val minLen = if (hasClauseEnd) 2 else 3
+            if (cl.length >= minLen) {
+                val leftOpen = matchingClosingQuote(left.first())
+                return if (leftOpen != null && !left.contains(leftOpen) && right.last() == leftOpen) {
+                    left + leftOpen
+                } else {
+                    left
+                }
+            }
+        }
+        return trimmed
+    }
+
+    private fun collapseAdjacentDuplicateSentences(line: String): String {
+        val segmentRegex = Regex("(?:「[^」]+」|『[^』]+』|[^。！？!?\\n]+[。！？!?]+(?:[」』”’”）)])?)")
+        val matches = segmentRegex.findAll(line).toList()
+        if (matches.size < 2) return line
+        val sb = StringBuilder(line.length)
+        var cursor = 0
+        var prevCanon = ""
+        var droppedAny = false
+        for (m in matches) {
+            val gap = if (m.range.first > cursor) line.substring(cursor, m.range.first) else ""
+            val seg = m.value
+            val canon = canonicalForDupCheck(seg)
+            val isAdjacentDup = gap.isBlank() && canon.length >= 4 && canon == prevCanon
+            if (isAdjacentDup) {
+                droppedAny = true
+            } else {
+                sb.append(gap).append(seg)
+                prevCanon = canon
+            }
+            cursor = m.range.last + 1
+        }
+        if (!droppedAny) return line
+        if (cursor < line.length) {
+            sb.append(line.substring(cursor))
+        }
+        return sb.toString().trim()
+    }
+
+    /**
+     * Removes accidental LLM self-duplication (repeated identical lines, doubled sentences such as
+     * `"「快逃！」「快逃！」"` or `"别过来！\n别过来！"`, or adjacent repeated sentences) while
+     * preserving genuinely repetitive source text (e.g. `"「ハァ……ハァ……」"`, `"「だめ、だめ！」"`).
+     */
+    fun sanitizeSingleTranslation(sourceText: String, rawTranslated: String): String {
+        val normalized = rawTranslated.replace("\r\n", "\n").replace('\r', '\n').trim()
+        if (normalized.isEmpty()) return ""
+
+        val sourceWholeDoubled = isWholeTextDoubled(sourceText)
+        val sourceLineDup = sourceHasAdjacentRepeatedLine(sourceText)
+        val sourceAnyRep = sourceHasBuiltInRepetition(sourceText)
+
+        var lines = normalized.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return ""
+
+        // Pass 1: Whole multi-line block repeated verbatim (e.g. 2 lines repeated into 4 lines,
+        // or 1 line repeated into 2 lines).
+        if (!sourceWholeDoubled && lines.size >= 2 && lines.size % 2 == 0) {
+            val half = lines.size / 2
+            var matchesAll = true
+            var canonTotal = 0
+            for (i in 0 until half) {
+                val c1 = canonicalForDupCheck(lines[i])
+                val c2 = canonicalForDupCheck(lines[i + half])
+                if (c1.isEmpty() || c1 != c2) {
+                    matchesAll = false
+                    break
+                }
+                canonTotal += c1.length
+            }
+            if (matchesAll && canonTotal >= 2) {
+                lines = lines.subList(0, half)
+            }
+        }
+
+        // Pass 2: Consecutive identical lines inside a multi-line output.
+        if (!sourceLineDup && lines.size >= 2) {
+            val deduped = ArrayList<String>(lines.size)
+            var prevCanon = ""
+            for (l in lines) {
+                val c = canonicalForDupCheck(l)
+                if (c.length >= 2 && c == prevCanon) continue
+                deduped.add(l)
+                prevCanon = c
+            }
+            if (deduped.isNotEmpty()) {
+                lines = deduped
+            }
+        }
+
+        // Pass 3 & 4: Per-line whole doubling and adjacent duplicate sentences.
+        val cleanedLines = lines.map { line ->
+            var s = if (!sourceWholeDoubled) collapseSingleLineDoubling(line) else line
+            if (!sourceAnyRep) {
+                s = collapseAdjacentDuplicateSentences(s)
+            }
+            s
+        }.filter { it.isNotEmpty() }
+
+        val joined = cleanedLines.joinToString("\n").trim()
+        return if (joined.isNotEmpty()) joined else normalized
+    }
+
+    /**
+     * Returns true when the model appears to have echoed the immediately preceding history turn
+     * (either verbatim or as a leaked prefix) even though [sourceText] is distinct from that turn.
+     */
+    fun isContextEchoDuplicate(
+        sourceText: String,
+        translatedText: String,
+        recentHistory: List<Pair<String, String>>
+    ): Boolean {
+        if (recentHistory.isEmpty()) return false
+        val cSrc = canonicalForDupCheck(sourceText)
+        val cDst = canonicalForDupCheck(translatedText)
+        if (cSrc.isEmpty() || cDst.isEmpty()) return false
+        val firstLineCanon = canonicalForDupCheck(
+            translatedText.replace("\r\n", "\n").substringBefore('\n')
+        )
+
+        for ((prevSrc, prevDst) in recentHistory.takeLast(2)) {
+            val cPrevSrc = canonicalForDupCheck(prevSrc)
+            val cPrevDst = canonicalForDupCheck(prevDst)
+            if (cPrevSrc.isEmpty() || cPrevDst.isEmpty()) continue
+            if (cSrc == cPrevSrc || charOverlapRatio(cSrc, cPrevSrc) >= 0.65) continue
+
+            if (cPrevDst.length >= 4 && cDst == cPrevDst) {
+                return true
+            }
+            if (cPrevDst.length >= 5 && cDst.length > cPrevDst.length + 1 &&
+                cDst.startsWith(cPrevDst) && !cSrc.startsWith(cPrevSrc)
+            ) {
+                return true
+            }
+            if (translatedText.contains('\n') && cPrevDst.length >= 4 && firstLineCanon == cPrevDst) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Sanitizes parsed batch translations and drops cross-item duplicate/merged items where two
+     * distinct source lines accidentally received the identical translation (or where an item
+     * swallowed its neighbor's translation), so poisoned items are never cached and will instead
+     * be cleanly translated on demand.
+     */
+    fun sanitizeBatchTranslations(
+        sources: List<String>,
+        parsed: Map<Int, String>
+    ): Map<Int, String> {
+        if (parsed.isEmpty()) return emptyMap()
+        val cleaned = LinkedHashMap<Int, String>(parsed.size)
+        for ((idx, raw) in parsed) {
+            if (idx !in sources.indices) continue
+            val sanitized = sanitizeSingleTranslation(sources[idx], raw)
+            if (sanitized.isNotEmpty()) {
+                cleaned[idx] = sanitized
+            }
+        }
+        if (cleaned.size < 2) return cleaned
+
+        val srcCanon = sources.map { canonicalForDupCheck(it) }
+        val dstCanon = HashMap<Int, String>(cleaned.size)
+        for ((idx, tr) in cleaned) {
+            dstCanon[idx] = canonicalForDupCheck(tr)
+        }
+
+        val rejected = HashSet<Int>()
+        val keys = cleaned.keys.sorted()
+        for (a in keys.indices) {
+            val i = keys[a]
+            val cDstI = dstCanon[i].orEmpty()
+            val cSrcI = srcCanon[i]
+            if (cDstI.isEmpty() || cSrcI.isEmpty()) continue
+            for (b in a + 1 until keys.size) {
+                val j = keys[b]
+                val cDstJ = dstCanon[j].orEmpty()
+                val cSrcJ = srcCanon[j]
+                if (cDstJ.isEmpty() || cSrcJ.isEmpty()) continue
+                val srcSim = charOverlapRatio(cSrcI, cSrcJ)
+                if (cSrcI == cSrcJ || srcSim >= 0.65) continue
+
+                if (cDstI == cDstJ) {
+                    if ((j == i + 1 && cDstI.length >= 4) ||
+                        (j > i + 1 && cDstI.length >= 8 && srcSim < 0.50)
+                    ) {
+                        rejected.add(i)
+                        rejected.add(j)
+                    }
+                } else if (j == i + 1) {
+                    if (cDstI.length >= 5 && cDstJ.length > cDstI.length + 2 &&
+                        cDstJ.startsWith(cDstI) && !cSrcJ.startsWith(cSrcI)
+                    ) {
+                        rejected.add(j)
+                    } else if (cDstJ.length >= 5 && cDstI.length > cDstJ.length + 2 &&
+                        cDstI.endsWith(cDstJ) && !cSrcI.endsWith(cSrcJ)
+                    ) {
+                        rejected.add(i)
+                    }
+                }
+            }
+        }
+
+        if (rejected.isEmpty()) return cleaned
+        val out = LinkedHashMap<Int, String>(cleaned.size - rejected.size)
+        for ((idx, tr) in cleaned) {
+            if (idx !in rejected) {
+                out[idx] = tr
+            }
+        }
+        return out
     }
 
     fun extractTranslatedText(responseJson: String): String {
@@ -508,8 +930,18 @@ object OpenAiTranslateClient {
     ): TranslateResult {
         val baseBody = buildRequestBody(config, sourceText, recentHistory, compact = compact)
         val (body, elapsed) = executeChatWithFallback(config, baseBody, cancelHandle)
-        val translated = extractTranslatedText(body)
-        return TranslateResult(translated, elapsed)
+        var translated = sanitizeSingleTranslation(sourceText, extractTranslatedText(body))
+        var totalElapsed = elapsed
+        if (recentHistory.isNotEmpty() &&
+            cancelHandle?.cancelled != true &&
+            isContextEchoDuplicate(sourceText, translated, recentHistory)
+        ) {
+            val retryBody = buildRequestBody(config, sourceText, emptyList(), compact = compact)
+            val (retryResp, retryElapsed) = executeChatWithFallback(config, retryBody, cancelHandle)
+            translated = sanitizeSingleTranslation(sourceText, extractTranslatedText(retryResp))
+            totalElapsed += retryElapsed
+        }
+        return TranslateResult(translated, totalElapsed)
     }
 
     fun translateBatch(
@@ -525,7 +957,12 @@ object OpenAiTranslateClient {
         val baseBody = buildBatchRequestBody(config, items)
         val (body, _) = executeChatWithFallback(config, baseBody, cancelHandle)
         val raw = extractTranslatedText(body)
-        return parseBatchTranslatedText(raw, items.size)
+        val parsed = parseBatchTranslatedText(
+            raw,
+            items.size,
+            allowPlainLineFallback = items.none { it.contains('\n') }
+        )
+        return sanitizeBatchTranslations(items, parsed)
     }
 
     private fun executeChatRequest(
