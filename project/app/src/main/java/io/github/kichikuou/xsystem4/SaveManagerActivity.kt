@@ -311,7 +311,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
          * overwrites them, keeping the newest [SAVE_BACKUP_KEEP]. Returns null if there was
          * nothing to back up. Runs on an IO thread without capturing an Activity reference.
          */
-        private fun backupSavesInDir(context: Context, saveDir: File, dirName: String): File? {
+        internal fun backupSavesInDir(context: Context, saveDir: File, dirName: String): File? {
             val files = saveDir.walkTopDown().filter(::isBackupableSaveFile).toList()
             if (files.isEmpty()) return null
             val dir = AppStorage.backupDir(context, dirName)
