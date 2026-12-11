@@ -429,10 +429,10 @@ void ags_delRegion(void *region) {
 	gfx_delRegion(region);
 }
 
-int ags_drawString(int x, int y, const char *src, int col, int size, SDL_Rect *rect_out) {
+int ags_drawStringUtf8(int x, int y, const char *utf8, int col, int size, SDL_Rect *rect_out) {
 	FontSpec font = { nact->ags.font_type, nact->ags.font_weight, size };
 
-	if (!ags_check_param_xy(&x, &y)) {
+	if (!utf8 || !*utf8 || !ags_check_param_xy(&x, &y)) {
 		if (rect_out) {
 			rect_out->x = x;
 			rect_out->y = y;
@@ -441,9 +441,8 @@ int ags_drawString(int x, int y, const char *src, int col, int size, SDL_Rect *r
 		}
 		return 0;
 	}
-	
+
 	SDL_Rect adj;
-	char *utf8 = toUTF8(src);
 	switch(nact->ags.text_decoration_type) {
 	case TEXT_DECORATION_NONE:
 	default:
@@ -493,8 +492,23 @@ int ags_drawString(int x, int y, const char *src, int col, int size, SDL_Rect *r
 		rect_out->w = r.w + adj.w;
 		rect_out->h = r.h + adj.h;
 	}
-	free(utf8);
 	return r.w;
+}
+
+int ags_drawString(int x, int y, const char *src, int col, int size, SDL_Rect *rect_out) {
+	if (!ags_check_param_xy(&x, &y)) {
+		if (rect_out) {
+			rect_out->x = x;
+			rect_out->y = y;
+			rect_out->w = 0;
+			rect_out->h = 0;
+		}
+		return 0;
+	}
+	char *utf8 = toUTF8(src);
+	int w = ags_drawStringUtf8(x, y, utf8, col, size, rect_out);
+	free(utf8);
+	return w;
 }
 
 SDL_Surface *ags_drawStringToSurface(const char *str, int r, int g, int b, FontSpec font) {

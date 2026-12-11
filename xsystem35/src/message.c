@@ -122,6 +122,56 @@ void msg_putMessage(const char *m) {
 	
 	// fprintf(stdout, "x=%d, y = %d, msg=%s\n", msgcur.x,msgcur.y,msg);
 	if (!msg.mg_dspMsg) return;
+
+#ifdef __ANDROID__
+	if (texthook_android_is_inject_enabled() && m && *m) {
+		char *src_utf = toUTF8(m);
+		char *tr_utf = src_utf ? texthook_android_translate_for_inject(src_utf, msgskip_isSkipping()) : NULL;
+		free(src_utf);
+		if (tr_utf) {
+			const char *p = tr_utf;
+			int max_x = msg.win->x + msg.win->width;
+			while (*p) {
+				if (*p == '\r') {
+					p++;
+					continue;
+				}
+				if (*p == '\n') {
+					p++;
+					msg_nextLine();
+					if (nextLineIsAfterKaigyou) {
+						sys_hit_any_key();
+						msg_nextPage(true);
+					}
+					continue;
+				}
+				unsigned char b = (unsigned char)*p;
+				size_t clen = 1;
+				if ((b & 0xe0) == 0xc0 && p[1]) clen = 2;
+				else if ((b & 0xf0) == 0xe0 && p[1] && p[2]) clen = 3;
+				else if ((b & 0xf8) == 0xf0 && p[1] && p[2] && p[3]) clen = 4;
+				int est_w = (b < 0x80) ? (msg.MsgFontSize / 2) : msg.MsgFontSize;
+				if (msgcur.x > msg.win->x && msgcur.x + est_w > max_x) {
+					msg_nextLine();
+					if (nextLineIsAfterKaigyou) {
+						sys_hit_any_key();
+						msg_nextPage(true);
+					}
+				}
+				char chbuf[8];
+				memcpy(chbuf, p, clen);
+				chbuf[clen] = '\0';
+				p += clen;
+
+				SDL_Rect drawn;
+				msgcur.x += ags_drawStringUtf8(msgcur.x, msgcur.y, chbuf, msg.MsgFontColor, msg.MsgFontSize, &drawn);
+				ags_updateArea(drawn.x, drawn.y, drawn.w, drawn.h);
+			}
+			free(tr_utf);
+			return;
+		}
+	}
+#endif
 	
 	SDL_Rect drawn;
 	msgcur.x += ags_drawString(msgcur.x, msgcur.y, m, msg.MsgFontColor, msg.MsgFontSize, &drawn);

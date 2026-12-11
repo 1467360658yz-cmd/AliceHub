@@ -75,6 +75,7 @@
         android:theme="@style/Theme.Launcher"
         android:allowBackup="false"
         android:hasFragileUserData="true"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:requestLegacyExternalStorage="true" >
 
         <!-- Example of setting SDL hints from AndroidManifest.xml:
@@ -135,6 +136,13 @@
         <activity android:name="io.github.kichikuou.xsystem4.FontSettingsActivity"
             android:label="@string/action_font_settings"
             android:parentActivityName="io.github.kichikuou.xsystem4.GameHubActivity"
+            android:exported="false">
+        </activity>
+
+        <activity android:name="io.github.kichikuou.xsystem4.AiTranslateSettingsActivity"
+            android:label="@string/action_ai_translate"
+            android:parentActivityName="io.github.kichikuou.xsystem4.GameHubActivity"
+            android:windowSoftInputMode="adjustResize|stateHidden"
             android:exported="false">
         </activity>
 

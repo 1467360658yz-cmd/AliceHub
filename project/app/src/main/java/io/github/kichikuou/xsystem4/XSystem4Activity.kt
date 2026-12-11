@@ -181,6 +181,8 @@ class XSystem4Activity : SDLActivity() {
 
     private var loadingLabel: TextView? = null
     private var modifierOverlay: FloatingModifierOverlay? = null
+    private var aiTranslatorOverlay: FloatingTranslatorOverlay? = null
+    private var isActivityResumed = false
     private var ctrlOverlayContainer: FrameLayout? = null
     private var ctrlPill: TextView? = null
     @Volatile
@@ -469,6 +471,10 @@ class XSystem4Activity : SDLActivity() {
         applyImmersiveFullscreen()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (isLegacySystem3Game) {
+            ensureAiTranslatorAttached()
+            if (modifierOverlay == null) {
+                modifierOverlay = FloatingModifierOverlay(this).also { it.attach() }
+            }
             registerModernBackCallback()
             return
         }
@@ -498,6 +504,7 @@ class XSystem4Activity : SDLActivity() {
         } catch (_: Throwable) {
         }
         registerControllerListener()
+        ensureAiTranslatorAttached()
         window.decorView.postDelayed({ ensureOverlaysAttached() }, 1800L)
         registerModernBackCallback()
     }
@@ -519,6 +526,41 @@ class XSystem4Activity : SDLActivity() {
         GameModifierBridge.normalizeUiScaleGameKey(
             launchedInstanceKey ?: effectiveGameRootFile()?.name ?: effectiveSaveDirFile()?.name
         )
+
+    fun currentAiTranslateGameKey(): String? =
+        AiTranslateConfig.normalizeGameKey(
+            launchedInstanceKey ?: effectiveGameRootFile()?.name ?: effectiveSaveDirFile()?.name
+        )
+
+    fun currentAiTranslateEffectiveConfig(): AiTranslateConfig.EffectiveConfig =
+        AiTranslateConfig.load(this).effectiveForGame(currentAiTranslateGameKey())
+
+    fun toggleAiTranslateEnabled(): AiTranslateConfig.EffectiveConfig {
+        val key = currentAiTranslateGameKey()
+        val cur = AiTranslateConfig.load(this).effectiveForGame(key)
+        val updated = AiTranslateConfig.updateEnabledForGame(this, key, !cur.enabled)
+        ensureAiTranslatorAttached()
+        aiTranslatorOverlay?.reloadConfigAndSync()
+        return updated.effectiveForGame(key)
+    }
+
+    fun toggleAiOverlayTransparent(): AiTranslateConfig.EffectiveConfig {
+        val key = currentAiTranslateGameKey()
+        val cur = AiTranslateConfig.load(this).effectiveForGame(key)
+        val updated = AiTranslateConfig.updateOverlayTransparent(this, !cur.overlayTransparent)
+        ensureAiTranslatorAttached()
+        aiTranslatorOverlay?.reloadConfigAndSync()
+        return updated.effectiveForGame(key)
+    }
+
+    fun toggleAiOverlayLocked(): AiTranslateConfig.EffectiveConfig {
+        val key = currentAiTranslateGameKey()
+        val cur = AiTranslateConfig.load(this).effectiveForGame(key)
+        val updated = AiTranslateConfig.updateOverlayLocked(this, !cur.overlayLocked)
+        ensureAiTranslatorAttached()
+        aiTranslatorOverlay?.reloadConfigAndSync()
+        return updated.effectiveForGame(key)
+    }
 
     fun currentGameAccentColor(): Int {
         val gameDir = effectiveGameRootFile()
@@ -803,6 +845,15 @@ class XSystem4Activity : SDLActivity() {
         }
     }
 
+    private fun ensureAiTranslatorAttached() {
+        if (isFinishing || isDestroyed) return
+        if (aiTranslatorOverlay == null) {
+            aiTranslatorOverlay = FloatingTranslatorOverlay(this).also { it.attach(isActivityResumed) }
+        } else {
+            aiTranslatorOverlay?.reloadConfigAndSync()
+        }
+    }
+
     private fun ensureOverlaysAttached() {
         if (isFinishing || isDestroyed) return
         attachVirtualGamepadOverlays()
@@ -812,6 +863,7 @@ class XSystem4Activity : SDLActivity() {
         if (modifierOverlay == null) {
             modifierOverlay = FloatingModifierOverlay(this).also { it.attach() }
         }
+        ensureAiTranslatorAttached()
     }
 
     private fun attachCtrlOverlay() {
@@ -1008,6 +1060,7 @@ class XSystem4Activity : SDLActivity() {
             )
             return
         }
+        aiTranslatorOverlay?.reloadConfigAndSync()
         if (isLegacySystem3Game) return
         if (intent.hasExtra(EXTRA_GAME_FONT)) {
             val incomingFont = intent.getStringExtra(EXTRA_GAME_FONT)?.takeIf { it.isNotBlank() }
@@ -1048,6 +1101,8 @@ class XSystem4Activity : SDLActivity() {
 
     override fun onPause() {
         traceEditorReturn("onPause.begin")
+        isActivityResumed = false
+        aiTranslatorOverlay?.onActivityPause()
         releaseActiveInputs()
         resetMovieSkipOverlay()
         if (!isLegacySystem3Game && isSystem3xGame()) {
@@ -1078,6 +1133,8 @@ class XSystem4Activity : SDLActivity() {
     override fun onResume() {
         traceEditorReturn("onResume.begin")
         super.onResume()
+        isActivityResumed = true
+        aiTranslatorOverlay?.onActivityResume()
         if (isLegacySystem3Game) return
         if (isSystem3xGame()) {
             xsystem35Midi.onActivityResume()
@@ -1684,6 +1741,10 @@ class XSystem4Activity : SDLActivity() {
         GameCatalog.writeRunningGameRoot(this, gameRoot)
         val crashLogPath = java.io.File(getExternalFilesDir(null) ?: filesDir, "crash.log").absolutePath
         SDLActivity.nativeSetenv("XSYSTEM4_CRASH_LOG_PATH", crashLogPath)
+        val aiLaunchCfg = AiTranslateConfig.load(this).effectiveForGame(currentAiTranslateGameKey())
+        if (aiLaunchCfg.enabled && aiLaunchCfg.isInjectMode) {
+            SDLActivity.nativeSetenv("XSYSTEM4_AI_INJECT_FONTS", "1")
+        }
         if (Build.SUPPORTED_ABIS.any { it == "x86_64" || it == "x86" }) {
             // x86/x86_64 Android emulators can hang in AAudio STARTING on first write;
             // fall back to SDL's Java AudioTrack backend on x86 hosts.
@@ -1745,6 +1806,8 @@ class XSystem4Activity : SDLActivity() {
 
     override fun onDestroy() {
         isDestroying = true
+        aiTranslatorOverlay?.destroy()
+        aiTranslatorOverlay = null
         unregisterModernBackCallback()
         unregisterControllerListener()
         virtualGamepadView?.releaseAllInputs()

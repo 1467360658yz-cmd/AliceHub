@@ -189,6 +189,10 @@ class FloatingModifierOverlay(private val activity: Activity) {
 
     fun refreshSpeedBadge(previewPct: Int? = null) {
         val badge = speedBadge ?: return
+        if ((activity as? XSystem4Activity)?.isLegacySystem3GameCached() == true) {
+            badge.visibility = View.GONE
+            return
+        }
         val pct = GameModifierBridge.clampGameSpeed(
             previewPct ?: GameModifierBridge.getGameSpeedPercent(activity, currentUiScaleGameKey())
         )
@@ -373,6 +377,110 @@ class FloatingModifierOverlay(private val activity: Activity) {
     private fun showMainModifierDialog() {
         if (activity.isFinishing || activity.isDestroyed) return
         val xsAct = activity as? XSystem4Activity
+        val isLegacySystem3 = xsAct?.isLegacySystem3GameCached() == true
+        val aiCfg = xsAct?.currentAiTranslateEffectiveConfig()
+            ?: AiTranslateConfig.load(activity).effectiveForGame(null)
+        val aiModeShort = if (aiCfg.isInjectMode) {
+            tr("注入", "注入", "Inject")
+        } else {
+            tr("浮窗", "字幕", "Overlay")
+        }
+        val aiItemLabel = if (aiCfg.enabled) {
+            tr("AI 翻译 · 开（$aiModeShort）", "AI 翻訳 · ON（$aiModeShort）", "AI Translate · ON ($aiModeShort)")
+        } else {
+            tr("AI 翻译 · 关", "AI 翻訳 · OFF", "AI Translate · OFF")
+        }
+        val aiItemAction: () -> Unit = {
+            val updated = xsAct?.toggleAiTranslateEnabled()
+            val enabledNow = updated?.enabled == true
+            val msg = when {
+                enabledNow && !updated!!.isReadyToTranslate() ->
+                    activity.getString(R.string.ai_translate_overlay_need_setup)
+                enabledNow ->
+                    tr("AI 翻译已开启（$aiModeShort）", "AI 翻訳 ON（$aiModeShort）", "AI Translate ON ($aiModeShort)")
+                else ->
+                    tr("AI 翻译已关闭", "AI 翻訳 OFF", "AI Translate OFF")
+            }
+            val duration = if (enabledNow && updated?.isReadyToTranslate() == false) {
+                Toast.LENGTH_LONG
+            } else {
+                Toast.LENGTH_SHORT
+            }
+            Toast.makeText(activity, msg, duration).show()
+        }
+
+        val showTransparentToggle = aiCfg.enabled && !aiCfg.isInjectMode
+        val transparentItemLabel = if (aiCfg.overlayTransparent) {
+            tr("译文透明模式（仅译文）· 开", "透明字幕モード（訳文のみ）· ON", "Transparent Subtitle · ON")
+        } else {
+            tr("译文透明模式（仅译文）· 关", "透明字幕モード（訳文のみ）· OFF", "Transparent Subtitle · OFF")
+        }
+        val transparentItemAction: () -> Unit = {
+            val updated = xsAct?.toggleAiOverlayTransparent()
+            val onNow = updated?.overlayTransparent == true
+            Toast.makeText(
+                activity,
+                if (onNow) tr("已开启透明模式（仅显示译文）", "透明モードON（訳文のみ表示）", "Transparent mode ON")
+                else tr("已关闭透明模式（恢复控制栏）", "透明モードOFF（ツールバー表示）", "Transparent mode OFF"),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        val lockItemLabel = if (aiCfg.overlayLocked) {
+            tr("译文位置锁定 · 开", "字幕位置ロック · ON", "Subtitle Position Lock · ON")
+        } else {
+            tr("译文位置锁定 · 关", "字幕位置ロック · OFF", "Subtitle Position Lock · OFF")
+        }
+        val lockItemAction: () -> Unit = {
+            val updated = xsAct?.toggleAiOverlayLocked()
+            val lockedNow = updated?.overlayLocked == true
+            Toast.makeText(
+                activity,
+                if (lockedNow) activity.getString(R.string.ai_translate_locked_toast)
+                else activity.getString(R.string.ai_translate_unlocked_toast),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        if (isLegacySystem3) {
+            val sys3Entries = mutableListOf<Pair<String, () -> Unit>>(
+                aiItemLabel to aiItemAction
+            )
+            if (showTransparentToggle || aiCfg.overlayTransparent) {
+                sys3Entries.add(transparentItemLabel to transparentItemAction)
+            }
+            if (showTransparentToggle || aiCfg.overlayLocked) {
+                sys3Entries.add(lockItemLabel to lockItemAction)
+            }
+            sys3Entries.addAll(
+                listOf(
+                    tr("触屏操作说明…", "タッチ操作ガイド…", "Touch Controls Guide…") to {
+                        TouchControlsGuide.showDialog(
+                            activity = activity,
+                            initialEngine = TouchControlsGuide.resolveEngine(
+                                gameDir = null,
+                                isSystem3x = true,
+                                isLegacySystem3 = true
+                            ),
+                            accentColor = currentGameAccentColor(),
+                            onDialogCreated = ::trackDialog
+                        )
+                    },
+                    tr("隐藏悬浮图标", "アイコンを非表示", "Hide Floating Icon") to {
+                        floatingBtn?.visibility = View.GONE
+                        Toast.makeText(activity, tr("已隐藏悬浮图标", "非表示にしました", "Hidden"), Toast.LENGTH_SHORT).show()
+                    }
+                )
+            )
+            dialogBuilder()
+                .setTitle(tr("修改器", "ゲームメニュー", "Menu"))
+                .setItems(sys3Entries.map { it.first }.toTypedArray()) { _, which ->
+                    sys3Entries.getOrNull(which)?.second?.invoke()
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+            return
+        }
+
         xsAct?.setCtrlSkipLatched(false)
         val ctrlEnabled = GameModifierBridge.isCtrlOverlayEnabled(activity)
         val ctrlVisible = ctrlEnabled && (xsAct?.isCtrlOverlayCurrentlyVisible()
@@ -762,6 +870,13 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 )
             }
         )
+        menuEntries.add(aiItemLabel to aiItemAction)
+        if (showTransparentToggle || aiCfg.overlayTransparent) {
+            menuEntries.add(transparentItemLabel to transparentItemAction)
+        }
+        if (showTransparentToggle || aiCfg.overlayLocked) {
+            menuEntries.add(lockItemLabel to lockItemAction)
+        }
         menuEntries.add(
             ctrlItemLabel to {
                 val nextVisible = !ctrlVisible
