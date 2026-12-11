@@ -96,6 +96,15 @@
     <string name="action_discord">Discord</string>
     <string name="action_error_log">エラーログ</string>
     <string name="action_developer_settings">開発者設定</string>
+    <string name="action_about">このアプリについて</string>
+    <string name="about_tagline">オープンソースのクロスプラットフォーム AliceSoft ゲーム実行環境</string>
+    <string name="about_section_developer">開発者</string>
+    <string name="about_section_contributors">貢献者</string>
+    <string name="about_section_community">コミュニティ</string>
+    <string name="about_section_project">プロジェクトとオープンソース</string>
+    <string name="about_role_developer">開発者</string>
+    <string name="about_version_copied">バージョンをコピーしました：AliceHub %1$s</string>
+    <string name="about_link_copied">リンクをコピーしました：%1$s</string>
     <string name="dev_section_logging">ログ</string>
     <string name="dev_log_status_label">ログ状態</string>
     <string name="dev_log_status_fmt">%1$s · %2$d 行</string>
