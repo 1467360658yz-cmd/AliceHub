@@ -74,9 +74,10 @@ public class MonetThemeAndSettingsTest {
             assertNotNull(onlineSwitch.getThumbTintList());
             assertNotNull(updatesSwitch.getThumbTintList());
 
-            // Version footer shows AliceHub version
-            TextView version = activity.findViewById(R.id.text_settings_version);
-            assertTrue(version.getText().toString().startsWith("AliceHub"));
+            // Bottom card keeps Error Log, Developer Settings, and About
+            ViewGroup aboutCard = activity.findViewById(R.id.settings_about_card);
+            assertEquals(3, aboutCard.getChildCount());
+            assertNotNull(activity.findViewById(R.id.btn_settings_about));
         }
     }
 
@@ -287,10 +288,10 @@ public class MonetThemeAndSettingsTest {
 
     @Test
     public void qqGroupSheetShowsCopyButtonAndCopiesGroupNumber() {
-        try (ActivityController<SettingsActivity> controller =
-                     Robolectric.buildActivity(SettingsActivity.class).setup()) {
-            SettingsActivity activity = controller.get();
-            activity.findViewById(R.id.btn_settings_qq_group).performClick();
+        try (ActivityController<AboutActivity> controller =
+                     Robolectric.buildActivity(AboutActivity.class).setup()) {
+            AboutActivity activity = controller.get();
+            activity.findViewById(R.id.btn_about_qq_group).performClick();
             Shadows.shadowOf(Looper.getMainLooper()).idle();
 
             Dialog dialog = ShadowDialog.getLatestDialog();
@@ -329,10 +330,10 @@ public class MonetThemeAndSettingsTest {
 
     @Test
     public void telegramSheetShowsQrCopiesLinkAndOpensTelegram() {
-        try (ActivityController<SettingsActivity> controller =
-                     Robolectric.buildActivity(SettingsActivity.class).setup()) {
-            SettingsActivity activity = controller.get();
-            activity.findViewById(R.id.btn_settings_telegram).performClick();
+        try (ActivityController<AboutActivity> controller =
+                     Robolectric.buildActivity(AboutActivity.class).setup()) {
+            AboutActivity activity = controller.get();
+            activity.findViewById(R.id.btn_about_telegram).performClick();
             Shadows.shadowOf(Looper.getMainLooper()).idle();
 
             Dialog dialog = ShadowDialog.getLatestDialog();
@@ -370,10 +371,10 @@ public class MonetThemeAndSettingsTest {
 
     @Test
     public void discordSheetShowsQrCopiesLinkAndOpensDiscord() {
-        try (ActivityController<SettingsActivity> controller =
-                     Robolectric.buildActivity(SettingsActivity.class).setup()) {
-            SettingsActivity activity = controller.get();
-            activity.findViewById(R.id.btn_settings_discord).performClick();
+        try (ActivityController<AboutActivity> controller =
+                     Robolectric.buildActivity(AboutActivity.class).setup()) {
+            AboutActivity activity = controller.get();
+            activity.findViewById(R.id.btn_about_discord).performClick();
             Shadows.shadowOf(Looper.getMainLooper()).idle();
 
             Dialog dialog = ShadowDialog.getLatestDialog();
@@ -415,14 +416,11 @@ public class MonetThemeAndSettingsTest {
                      Robolectric.buildActivity(SettingsActivity.class).setup()) {
             SettingsActivity activity = controller.get();
             ViewGroup aboutCard = activity.findViewById(R.id.settings_about_card);
-            int qqIdx = aboutCard.indexOfChild(activity.findViewById(R.id.btn_settings_qq_group));
-            int tgIdx = aboutCard.indexOfChild(activity.findViewById(R.id.btn_settings_telegram));
-            int dcIdx = aboutCard.indexOfChild(activity.findViewById(R.id.btn_settings_discord));
             int errIdx = aboutCard.indexOfChild(activity.findViewById(R.id.btn_settings_error_log));
             int devIdx = aboutCard.indexOfChild(activity.findViewById(R.id.btn_settings_developer));
-            int licIdx = aboutCard.indexOfChild(activity.findViewById(R.id.btn_settings_licenses));
-            assertTrue(qqIdx >= 0 && tgIdx == qqIdx + 1 && dcIdx == tgIdx + 1
-                    && errIdx == dcIdx + 1 && devIdx == errIdx + 1 && licIdx == devIdx + 1);
+            int aboutIdx = aboutCard.indexOfChild(activity.findViewById(R.id.btn_settings_about));
+            assertEquals(3, aboutCard.getChildCount());
+            assertTrue(errIdx == 0 && devIdx == 1 && aboutIdx == 2);
 
             // Clean state: clicking Error Log shows an empty-state toast without opening a dialog.
             ShadowDialog.reset();

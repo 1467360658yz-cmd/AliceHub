@@ -7,12 +7,7 @@ import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.ColorStateList
-import android.graphics.BitmapFactory
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Rect
-import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -26,8 +21,6 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
-import android.view.animation.LinearInterpolator
-import android.view.animation.OvershootInterpolator
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -38,12 +31,8 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
-import kotlin.math.abs
-import kotlin.math.roundToInt
-import kotlin.random.Random
 
 internal const val STORAGE_PERMISSION_REQUEST = 33
-private const val WELCOME_DURATION_MS = 1750L
 
 internal fun Activity.requestSharedStorageAccess(): Boolean {
     if (AppStorage.hasPermission(this)) return false
@@ -236,7 +225,7 @@ class OnboardingActivity : ThemedActivity() {
     }
 
     private fun showIntro(content: LinearLayout) {
-        val icon = WelcomeIcon().apply {
+        val icon = AliceHubLogoView(this).apply {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         content.addView(icon, LinearLayout.LayoutParams(dp(170), dp(170)).apply {
@@ -244,106 +233,16 @@ class OnboardingActivity : ThemedActivity() {
             bottomMargin = dp(8)
         })
         val (title, subtitle) = content.addHeading(R.string.onboarding_welcome, R.string.onboarding_intro, center = true)
-        if (!ValueAnimator.areAnimatorsEnabled()) return
         val ease = DecelerateInterpolator()
         val textOffset = dp(16)
         fun reveal(view: View, time: Float, start: Float, end: Float) {
-            val fraction = ease.getInterpolation(phase(time, start, end))
+            val fraction = ease.getInterpolation(AliceHubLogoView.phase(time, start, end))
             view.alpha = fraction
             view.translationY = textOffset * (1f - fraction)
         }
-        fun render(time: Float) {
-            icon.playTime = time
+        welcomeAnimation = icon.startIntroAnimation { time ->
             reveal(title, time, 1110f, 1510f)
-            reveal(subtitle, time, 1300f, WELCOME_DURATION_MS.toFloat())
-        }
-        render(0f)
-        welcomeAnimation = ValueAnimator.ofFloat(0f, WELCOME_DURATION_MS.toFloat()).apply {
-            duration = WELCOME_DURATION_MS
-            interpolator = LinearInterpolator()
-            addUpdateListener { render(it.animatedValue as Float) }
-            start()
-        }
-    }
-
-    private fun phase(time: Float, start: Float, end: Float): Float =
-        ((time - start) / (end - start)).coerceIn(0f, 1f)
-
-    private data class Tile(val source: Rect, val start: Float, val offsetX: Int, val offsetY: Int)
-
-    private inner class WelcomeIcon : View(this@OnboardingActivity) {
-        private val bitmap = BitmapFactory.decodeResource(resources, R.mipmap.ic_launcher,
-            BitmapFactory.Options().apply { inScaled = false })
-        private val paint = Paint().apply { isFilterBitmap = false }
-        private val destination = RectF()
-        private val bounce = OvershootInterpolator(2f)
-        private val tiles = buildList {
-            val random = Random(42)
-            val pixels = IntArray(bitmap.width * bitmap.height)
-            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-            for (y in 0 until bitmap.height step 16) {
-                for (x in 0 until bitmap.width step 16) {
-                    val right = minOf(x + 16, bitmap.width)
-                    val bottom = minOf(y + 16, bitmap.height)
-                    if (!(y until bottom).any { row ->
-                            (x until right).any { column -> pixels[row * bitmap.width + column] ushr 24 != 0 }
-                        }) continue
-                    val start = 360f * (x + y) / (bitmap.width + bitmap.height) + random.nextInt(125)
-                    add(Tile(Rect(x, y, right, bottom), start, random.nextInt(-20, 21), random.nextInt(-20, 21)))
-                }
-            }
-        }
-        var playTime = WELCOME_DURATION_MS.toFloat()
-            set(value) {
-                field = value
-                invalidate()
-            }
-
-        override fun onDraw(canvas: Canvas) {
-            val x = width / 2f
-            val y = height / 2f
-            val size = minOf(width, height) * (112f / 170f)
-            val left = x - size / 2f
-            val top = y - size / 2f
-            if (playTime < 940f) {
-                val scaleX = size / bitmap.width
-                val scaleY = size / bitmap.height
-                for (tile in tiles) {
-                    val progress = phase(playTime, tile.start, tile.start + 450f)
-                    if (progress == 0f) continue
-                    val remaining = 1f - progress
-                    val dx = (tile.offsetX * size / 112f * remaining * remaining).roundToInt()
-                    val dy = (tile.offsetY * size / 112f * remaining * remaining).roundToInt()
-                    val src = tile.source
-                    destination.set(left + src.left * scaleX + dx, top + src.top * scaleY + dy,
-                        left + src.right * scaleX + dx, top + src.bottom * scaleY + dy)
-                    paint.alpha = (255 * (1f - remaining * remaining)).toInt()
-                    canvas.drawBitmap(bitmap, src, destination, paint)
-                }
-            } else {
-                val settle = bounce.getInterpolation(phase(playTime, 940f, 1220f))
-                val scale = 1f + 0.14f * (settle - 1f) * phase(playTime, 940f, 990f)
-                canvas.save()
-                canvas.scale(scale, scale, x, y)
-                destination.set(left, top, left + size, top + size)
-                paint.alpha = 255
-                canvas.drawBitmap(bitmap, null, destination, paint)
-                canvas.restore()
-            }
-            val glint = phase(playTime, 1140f, 1390f)
-            if (glint > 0f && glint < 1f) {
-                val peak = 1f - abs(2f * glint - 1f)
-                val pixel = size / 38f
-                val cx = x + 0.48f * size
-                val cy = y - 0.46f * size
-                val arm = pixel * (1f + 2f * peak)
-                paint.color = withOpacity(Color.DKGRAY, (220 * peak).toInt())
-                canvas.drawRect(cx - arm, cy - pixel, cx + arm, cy + pixel, paint)
-                canvas.drawRect(cx - pixel, cy - arm, cx + pixel, cy + arm, paint)
-                paint.color = withOpacity(Color.WHITE, (255 * peak).toInt())
-                canvas.drawRect(cx - pixel / 2, cy - arm, cx + pixel / 2, cy + arm, paint)
-                canvas.drawRect(cx - arm, cy - pixel / 2, cx + arm, cy + pixel / 2, paint)
-            }
+            reveal(subtitle, time, 1300f, AliceHubLogoView.INTRO_DURATION_MS.toFloat())
         }
     }
 

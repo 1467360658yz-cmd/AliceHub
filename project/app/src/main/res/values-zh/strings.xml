@@ -26,6 +26,15 @@
     <string name="action_discord">Discord</string>
     <string name="action_error_log">错误日志</string>
     <string name="action_developer_settings">开发者设置</string>
+    <string name="action_about">关于</string>
+    <string name="about_tagline">开源跨平台 AliceSoft 游戏运行环境</string>
+    <string name="about_section_developer">开发者</string>
+    <string name="about_section_contributors">贡献者</string>
+    <string name="about_section_community">社区交流</string>
+    <string name="about_section_project">项目与开源</string>
+    <string name="about_role_developer">开发者</string>
+    <string name="about_version_copied">已复制版本号：AliceHub %1$s</string>
+    <string name="about_link_copied">已复制链接：%1$s</string>
     <string name="dev_section_logging">日志与抓取</string>
     <string name="dev_log_status_label">日志状态</string>
     <string name="dev_log_status_fmt">%1$s · %2$d 行</string>

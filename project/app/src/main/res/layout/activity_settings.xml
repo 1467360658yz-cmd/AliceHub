@@ -797,7 +797,7 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Section 4: About -->
+        <!-- Section 4: Diagnostics & About -->
         <TextView
             android:id="@+id/header_settings_about"
             android:layout_width="match_parent"
@@ -824,27 +824,6 @@
             android:showDividers="middle">
 
             <Button
-                android:id="@+id/btn_settings_qq_group"
-                style="@style/Widget.Launcher.ActionRow"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/action_qq_group" />
-
-            <Button
-                android:id="@+id/btn_settings_telegram"
-                style="@style/Widget.Launcher.ActionRow"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/action_telegram" />
-
-            <Button
-                android:id="@+id/btn_settings_discord"
-                style="@style/Widget.Launcher.ActionRow"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/action_discord" />
-
-            <Button
                 android:id="@+id/btn_settings_error_log"
                 style="@style/Widget.Launcher.ActionRow"
                 android:layout_width="match_parent"
@@ -859,27 +838,11 @@
                 android:text="@string/action_developer_settings" />
 
             <Button
-                android:id="@+id/btn_settings_licenses"
+                android:id="@+id/btn_settings_about"
                 style="@style/Widget.Launcher.ActionRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/action_licenses" />
-
-            <Button
-                android:id="@+id/btn_settings_github"
-                style="@style/Widget.Launcher.ActionRow"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/action_github" />
+                android:text="@string/action_about" />
         </LinearLayout>
-
-        <TextView
-            android:id="@+id/text_settings_version"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="18dp"
-            android:gravity="center"
-            android:textColor="@color/ui_text_tertiary"
-            android:textSize="12sp" />
     </LinearLayout>
 </ScrollView>
