@@ -64,4 +64,5 @@ void parts_activities_save(struct iarray_writer *w);
 void parts_activities_load(struct iarray_reader *r);
 void parts_activities_reconcile_legacy(void);
 void parts_activity_recover_legacy_named(struct string *name);
+void parts_activity_on_part_released(int no);
 #endif

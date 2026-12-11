@@ -1788,7 +1788,7 @@ bool PE_LoadParts(int parts_no, struct page **buffer)
 	struct numeral_font_map fonts[PARTS_SAVED_FONTS];
 	if (!load_part_fonts(&r, version, fonts))
 		return false;
-	parts_release(parts_no);
+	parts_release_keep_activity(parts_no);
 	load_parts(&r, version, parts_no, fonts);
 	struct parts *parts = parts_get(parts_no);
 	free_string(parts->comment);

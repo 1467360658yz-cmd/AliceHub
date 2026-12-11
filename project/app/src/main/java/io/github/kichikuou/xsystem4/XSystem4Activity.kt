@@ -195,45 +195,6 @@ class XSystem4Activity : SDLActivity() {
     @Volatile
     private var launchedInstanceKey: String? = null
 
-    // Polls the engine for the font load result after launch (the font is loaded lazily
-    // on the first text render, so it can take a moment).
-    private val fontStatusHandler = android.os.Handler(android.os.Looper.getMainLooper())
-    private var fontStatusChecks = 0
-    private val fontStatusCheck = object : Runnable {
-        override fun run() {
-            if (isFinishing || isDestroyed) return
-            val status = FontStatusBridge.query()
-            when (status) {
-                FontStatusBridge.STATUS_LOADED, FontStatusBridge.STATUS_FALLBACK -> {
-                    val name = launchedGameFont?.let { java.io.File(it).name }.orEmpty()
-                    Toast.makeText(
-                        this@XSystem4Activity,
-                        if (status == FontStatusBridge.STATUS_LOADED) {
-                            getString(R.string.font_status_loaded, name)
-                        } else {
-                            getString(R.string.font_status_fallback, name)
-                        },
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-                else -> {
-                    fontStatusChecks++
-                    if (fontStatusChecks < 15) {
-                        fontStatusHandler.postDelayed(this, 800L)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun startFontStatusCheck() {
-        val font = launchedGameFont ?: return
-        if (font.isBlank()) return
-        fontStatusChecks = 0
-        fontStatusHandler.removeCallbacks(fontStatusCheck)
-        fontStatusHandler.postDelayed(fontStatusCheck, 1200L)
-    }
-
     private external fun nativeRequestRedraw()
     private external fun nativePartsTextInputSession(): Int
 
@@ -257,6 +218,8 @@ class XSystem4Activity : SDLActivity() {
     private var loadingLabel: TextView? = null
     private var modifierOverlay: FloatingModifierOverlay? = null
     private var developerDebugHud: DeveloperDebugHud? = null
+    private var aiTranslatorOverlay: FloatingTranslatorOverlay? = null
+    private var isActivityResumed = false
     private var ctrlOverlayContainer: FrameLayout? = null
     private var ctrlPill: TextView? = null
     @Volatile
@@ -556,6 +519,10 @@ class XSystem4Activity : SDLActivity() {
             SDLActivity.setResumeTraceOverride(false, null)
         }
         if (isLegacySystem3Game) {
+            ensureAiTranslatorAttached()
+            if (modifierOverlay == null) {
+                modifierOverlay = FloatingModifierOverlay(this).also { it.attach() }
+            }
             if (devCfg.showPerfHud || devCfg.showTouchDebug) {
                 window.decorView.postDelayed({ ensureDeveloperHudAttached(devCfg) }, 800L)
             }
@@ -588,8 +555,8 @@ class XSystem4Activity : SDLActivity() {
         } catch (_: Throwable) {
         }
         registerControllerListener()
+        ensureAiTranslatorAttached()
         window.decorView.postDelayed({ ensureOverlaysAttached() }, 1800L)
-        startFontStatusCheck()
         registerModernBackCallback()
     }
 
@@ -610,6 +577,41 @@ class XSystem4Activity : SDLActivity() {
         GameModifierBridge.normalizeUiScaleGameKey(
             launchedInstanceKey ?: effectiveGameRootFile()?.name ?: effectiveSaveDirFile()?.name
         )
+
+    fun currentAiTranslateGameKey(): String? =
+        AiTranslateConfig.normalizeGameKey(
+            launchedInstanceKey ?: effectiveGameRootFile()?.name ?: effectiveSaveDirFile()?.name
+        )
+
+    fun currentAiTranslateEffectiveConfig(): AiTranslateConfig.EffectiveConfig =
+        AiTranslateConfig.load(this).effectiveForGame(currentAiTranslateGameKey())
+
+    fun toggleAiTranslateEnabled(): AiTranslateConfig.EffectiveConfig {
+        val key = currentAiTranslateGameKey()
+        val cur = AiTranslateConfig.load(this).effectiveForGame(key)
+        val updated = AiTranslateConfig.updateEnabledForGame(this, key, !cur.enabled)
+        ensureAiTranslatorAttached()
+        aiTranslatorOverlay?.reloadConfigAndSync()
+        return updated.effectiveForGame(key)
+    }
+
+    fun toggleAiOverlayTransparent(): AiTranslateConfig.EffectiveConfig {
+        val key = currentAiTranslateGameKey()
+        val cur = AiTranslateConfig.load(this).effectiveForGame(key)
+        val updated = AiTranslateConfig.updateOverlayTransparent(this, !cur.overlayTransparent)
+        ensureAiTranslatorAttached()
+        aiTranslatorOverlay?.reloadConfigAndSync()
+        return updated.effectiveForGame(key)
+    }
+
+    fun toggleAiOverlayLocked(): AiTranslateConfig.EffectiveConfig {
+        val key = currentAiTranslateGameKey()
+        val cur = AiTranslateConfig.load(this).effectiveForGame(key)
+        val updated = AiTranslateConfig.updateOverlayLocked(this, !cur.overlayLocked)
+        ensureAiTranslatorAttached()
+        aiTranslatorOverlay?.reloadConfigAndSync()
+        return updated.effectiveForGame(key)
+    }
 
     fun currentGameAccentColor(): Int {
         val gameDir = effectiveGameRootFile()
@@ -912,6 +914,15 @@ class XSystem4Activity : SDLActivity() {
         return super.dispatchTouchEvent(ev)
     }
 
+    private fun ensureAiTranslatorAttached() {
+        if (isFinishing || isDestroyed) return
+        if (aiTranslatorOverlay == null) {
+            aiTranslatorOverlay = FloatingTranslatorOverlay(this).also { it.attach(isActivityResumed) }
+        } else {
+            aiTranslatorOverlay?.reloadConfigAndSync()
+        }
+    }
+
     private fun ensureOverlaysAttached() {
         if (isFinishing || isDestroyed) return
         attachVirtualGamepadOverlays()
@@ -922,6 +933,7 @@ class XSystem4Activity : SDLActivity() {
             modifierOverlay = FloatingModifierOverlay(this).also { it.attach() }
         }
         ensureDeveloperHudAttached()
+        ensureAiTranslatorAttached()
     }
 
     private fun attachCtrlOverlay() {
@@ -1118,6 +1130,7 @@ class XSystem4Activity : SDLActivity() {
             )
             return
         }
+        aiTranslatorOverlay?.reloadConfigAndSync()
         if (isLegacySystem3Game) return
         if (intent.hasExtra(EXTRA_GAME_FONT)) {
             val incomingFont = intent.getStringExtra(EXTRA_GAME_FONT)?.takeIf { it.isNotBlank() }
@@ -1158,6 +1171,8 @@ class XSystem4Activity : SDLActivity() {
 
     override fun onPause() {
         traceEditorReturn("onPause.begin")
+        isActivityResumed = false
+        aiTranslatorOverlay?.onActivityPause()
         releaseActiveInputs()
         resetMovieSkipOverlay()
         if (!isLegacySystem3Game && isSystem3xGame()) {
@@ -1176,6 +1191,11 @@ class XSystem4Activity : SDLActivity() {
                 GameModifierBridge.syncLockMaskFromNative(this, localSeq)
             }
         }
+        if (!isDestroying) {
+            launchedSaveDir?.takeIf { it.isNotBlank() }?.let { dirPath ->
+                WebDavSaveSync.triggerBackgroundUploadAsync(this, java.io.File(dirPath))
+            }
+        }
         super.onPause()
         traceEditorReturn("onPause.end")
     }
@@ -1183,6 +1203,8 @@ class XSystem4Activity : SDLActivity() {
     override fun onResume() {
         traceEditorReturn("onResume.begin")
         super.onResume()
+        isActivityResumed = true
+        aiTranslatorOverlay?.onActivityResume()
         if (isLegacySystem3Game) return
         if (isSystem3xGame()) {
             xsystem35Midi.onActivityResume()
@@ -1790,6 +1812,10 @@ class XSystem4Activity : SDLActivity() {
         val devCfg = DeveloperConfig.load(this)
         val crashLogPath = java.io.File(getExternalFilesDir(null) ?: filesDir, "crash.log").absolutePath
         SDLActivity.nativeSetenv("XSYSTEM4_CRASH_LOG_PATH", crashLogPath)
+        val aiLaunchCfg = AiTranslateConfig.load(this).effectiveForGame(currentAiTranslateGameKey())
+        if (aiLaunchCfg.enabled && aiLaunchCfg.isInjectMode) {
+            SDLActivity.nativeSetenv("XSYSTEM4_AI_INJECT_FONTS", "1")
+        }
         if (devCfg.fullLogEnabled) {
             val fullLogPath = DeveloperLogger.fullLogFile(this).absolutePath
             SDLActivity.nativeSetenv("ALICEHUB_FULL_LOG_PATH", fullLogPath)
@@ -1911,7 +1937,8 @@ class XSystem4Activity : SDLActivity() {
 
     override fun onDestroy() {
         isDestroying = true
-        fontStatusHandler.removeCallbacks(fontStatusCheck)
+        aiTranslatorOverlay?.destroy()
+        aiTranslatorOverlay = null
         developerDebugHud?.detach()
         developerDebugHud = null
         SDLActivity.setResumeTraceOverride(false, null)

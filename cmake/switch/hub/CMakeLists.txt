@@ -82,7 +82,7 @@ endif()
 target_compile_definitions(AliceHub PRIVATE
   ALICEHUB_GIT_COMMIT="${git_commit}"
   ALICEHUB_GIT_TIMESTAMP=${git_commit_ts}LL)
-target_sources(AliceHub PRIVATE update_check.c update_screen.c)
+target_sources(AliceHub PRIVATE update_check.c update_screen.c webdav_sync.c webdav_screen.c)
 target_sources(AliceHub PRIVATE fs_util.c)
 target_sources(AliceHub PRIVATE import_screen.c local_import.c import_zip.c import_iso.c import_fdi.c)
 

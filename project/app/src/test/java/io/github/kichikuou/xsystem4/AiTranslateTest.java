@@ -1,0 +1,646 @@
+package io.github.kichikuou.xsystem4;
+
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.os.Looper;
+import android.view.View;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.Switch;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.ConscryptMode;
+import org.robolectric.shadows.ShadowAlertDialog;
+
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+
+import kotlin.Pair;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 34)
+@ConscryptMode(ConscryptMode.Mode.OFF)
+public class AiTranslateTest {
+
+    @Test
+    public void bridgeFallsBackGracefullyWithoutNativeLibraryAndParsesUtf8Payload() {
+        assertFalse(AiTranslateBridge.INSTANCE.setCaptureEnabled(true));
+        assertFalse(AiTranslateBridge.INSTANCE.setInjectEnabled(true));
+        assertNull(AiTranslateBridge.INSTANCE.pollCapturedText(0L));
+
+        final java.util.List<String> prefetched = new java.util.ArrayList<>();
+        final boolean[] lastBlocking = { false };
+        AiTranslateBridge.INSTANCE.setInjectTranslator(new AiTranslateBridge.InjectTranslator() {
+            @Override
+            public String translateForInject(String sourceUtf8, boolean cacheOnly) {
+                return cacheOnly ? null : ("译:" + sourceUtf8);
+            }
+
+            @Override
+            public String beginTranslateForInject(String sourceUtf8, boolean cacheOnly) {
+                if (cacheOnly) return null;
+                if ("ASYNC".equals(sourceUtf8)) return "";
+                return "译:" + sourceUtf8;
+            }
+
+            @Override
+            public String pollTranslateForInject(String sourceUtf8) {
+                return "ASYNC".equals(sourceUtf8) ? "译:异步完成" : null;
+            }
+
+            @Override
+            public void prefetchBatchForInject(List<String> sourcesUtf8, boolean blocking) {
+                prefetched.clear();
+                prefetched.addAll(sourcesUtf8);
+                lastBlocking[0] = blocking;
+            }
+        });
+        try {
+            byte[] out = AiTranslateBridge.translateForInject("ランス「行くぞ！」".getBytes(StandardCharsets.UTF_8), false);
+            assertNotNull(out);
+            assertEquals("译:ランス「行くぞ！」", new String(out, StandardCharsets.UTF_8));
+            assertNull(AiTranslateBridge.translateForInject("ランス「行くぞ！」".getBytes(StandardCharsets.UTF_8), true));
+
+            byte[] pending = AiTranslateBridge.beginTranslateForInject("ASYNC".getBytes(StandardCharsets.UTF_8), false);
+            assertNotNull(pending);
+            assertEquals(0, pending.length);
+            byte[] polled = AiTranslateBridge.pollTranslateForInject("ASYNC".getBytes(StandardCharsets.UTF_8));
+            assertNotNull(polled);
+            assertEquals("译:异步完成", new String(polled, StandardCharsets.UTF_8));
+
+            AiTranslateBridge.prefetchBatchForInject("第一句\u001E第二句\u001E\u001E第三句".getBytes(StandardCharsets.UTF_8), true);
+            assertEquals(3, prefetched.size());
+            assertEquals("第一句", prefetched.get(0));
+            assertEquals("第二句", prefetched.get(1));
+            assertEquals("第三句", prefetched.get(2));
+            assertTrue(lastBlocking[0]);
+        } finally {
+            AiTranslateBridge.INSTANCE.setInjectTranslator(null);
+        }
+
+        String raw = "42\nL\tランス「行くぞ！」\u001EF\tシィル「はい、ご主人様✨」";
+        AiTranslateBridge.CapturedBatch batch =
+                AiTranslateBridge.INSTANCE.parseCapturedPayload(raw.getBytes(StandardCharsets.UTF_8));
+        assertNotNull(batch);
+        assertEquals(42L, batch.getLatestSeq());
+        assertEquals(2, batch.getChunks().size());
+        assertEquals('L', batch.getChunks().get(0).getKind());
+        assertEquals("ランス「行くぞ！」", batch.getChunks().get(0).getText());
+        assertEquals('F', batch.getChunks().get(1).getKind());
+        assertEquals("シィル「はい、ご主人様✨」", batch.getChunks().get(1).getText());
+    }
+
+    @Test
+    public void configPersistsPerGameSettingsAndParsesGlossary() {
+        Context context = RuntimeEnvironment.getApplication();
+        Map<String, AiTranslateConfig.GameSettings> games = new LinkedHashMap<>();
+        games.put("Rance10", new AiTranslateConfig.GameSettings(
+                true, AiTranslateConfig.MODE_INJECT, "日本語", "", "ランス=兰斯\nシィル->希露\n# comment\n魔人：魔人", "保留口癖"));
+        games.put("Rance01", new AiTranslateConfig.GameSettings(
+                false, AiTranslateConfig.MODE_OVERLAY, AiTranslateConfig.SOURCE_AUTO, "", "", ""));
+
+        AiTranslateConfig.GlobalConfig initial = new AiTranslateConfig.GlobalConfig(
+                0L,
+                "https://api.deepseek.com/v1",
+                "sk-test-1234",
+                "deepseek-chat",
+                "简体中文",
+                5,
+                25,
+                0.2,
+                true,
+                false,
+                16,
+                82,
+                0.25f,
+                0.15f,
+                games
+        );
+        AiTranslateConfig.GlobalConfig saved = AiTranslateConfig.INSTANCE.save(context, initial);
+        assertTrue(saved.getRevision() >= 1L);
+
+        AiTranslateConfig.GlobalConfig reloaded = AiTranslateConfig.INSTANCE.load(context);
+        assertEquals("https://api.deepseek.com/v1", reloaded.getApiBaseUrl());
+        assertEquals("sk-test-1234", reloaded.getApiKey());
+        assertEquals("deepseek-chat", reloaded.getModel());
+        assertTrue(reloaded.forGame("Rance10").getEnabled());
+        assertEquals(AiTranslateConfig.MODE_INJECT, reloaded.forGame("Rance10").getDisplayMode());
+        assertFalse(reloaded.forGame("Rance01").getEnabled());
+        assertEquals(AiTranslateConfig.MODE_OVERLAY, reloaded.forGame("Rance01").getDisplayMode());
+        assertEquals(16, reloaded.getOverlayFontSizeSp());
+        assertEquals(82, reloaded.getOverlayAlphaPercent());
+
+        List<Pair<String, String>> glossary =
+                AiTranslateConfig.INSTANCE.parseGlossaryEntries(reloaded.forGame("Rance10").getGlossary());
+        assertEquals(3, glossary.size());
+        assertEquals("兰斯", glossary.get(0).getSecond());
+        assertEquals("希露", glossary.get(1).getSecond());
+        assertEquals("魔人", glossary.get(2).getSecond());
+    }
+
+    @Test
+    public void cachePersistsAcrossInstancesAndRespectsGlossaryChanges() {
+        Context context = RuntimeEnvironment.getApplication();
+        String gameKey = "../unsafe/Rance1_Sys1";
+        AiTranslateCache.Companion.clear(context, gameKey);
+
+        AiTranslateCache cache = AiTranslateCache.Companion.open(context, gameKey);
+        cache.put("こんにちは", "简体中文", "ランス=兰斯", "你好");
+        cache.flushToDisk();
+
+        assertEquals(1, AiTranslateCache.Companion.count(context, gameKey));
+
+        AiTranslateCache reopened = AiTranslateCache.Companion.open(context, gameKey);
+        assertEquals("你好", reopened.get("こんにちは", "简体中文", "ランス=兰斯"));
+        assertNull(reopened.get("こんにちは", "简体中文", "ランス=蓝斯"));
+        assertNull(reopened.get("こんにちは", "English", "ランス=兰斯"));
+        assertNull(reopened.get("こんにちは", "简体中文", "ランス=兰斯", "更热血一点", AiTranslateConfig.SOURCE_AUTO, ""));
+        assertNull(reopened.get("こんにちは", "简体中文", "ランス=兰斯", "", "日本語", ""));
+        assertNull(reopened.get("こんにちは", "简体中文", "ランス=兰斯", "", AiTranslateConfig.SOURCE_AUTO, "gemini-3.8-flash"));
+
+        // External clear (from settings process) must prevent an already-open cache from resurrecting entries.
+        reopened.put("さようなら", "简体中文", "ランス=兰斯", "再见");
+        assertTrue(AiTranslateCache.Companion.clear(context, gameKey));
+        assertTrue(reopened.wasClearedExternally());
+        reopened.flushToDisk();
+        assertEquals(0, AiTranslateCache.Companion.count(context, gameKey));
+    }
+
+    @Test
+    public void endpointNormalizationAndOutputCleaningWorkCorrectly() {
+        assertEquals(
+                "https://api.deepseek.com/v1/chat/completions",
+                OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint("https://api.deepseek.com")
+        );
+        assertEquals(
+                "https://api.deepseek.com/v1/chat/completions",
+                OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint("https://api.deepseek.com/v1/")
+        );
+        assertEquals(
+                "https://proxy.example.com/custom/chat/completions",
+                OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint("https://proxy.example.com/custom/chat/completions")
+        );
+        assertEquals(
+                "https://proxy.example.com/v1/chat/completions?api-version=2026-01-01",
+                OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint("https://proxy.example.com/v1?api-version=2026-01-01")
+        );
+        assertEquals(
+                "http://192.168.1.50:11434/v1/chat/completions",
+                OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint("http://192.168.1.50:11434/v1")
+        );
+        assertEquals(
+                "http://[::1]:11434/v1/chat/completions",
+                OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint("http://[::1]:11434/v1")
+        );
+        try {
+            OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint("http://api.example.com/v1");
+            fail("Expected TranslateException for non-LAN cleartext HTTP");
+        } catch (Throwable expected) {
+            assertTrue(expected instanceof OpenAiTranslateClient.TranslateException);
+        }
+        assertEquals(
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint("https://generativelanguage.googleapis.com/v1beta/openai")
+        );
+        assertEquals(
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint("https://generativelanguage.googleapis.com/v1beta")
+        );
+        assertEquals(
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint("https://generativelanguage.googleapis.com")
+        );
+        assertEquals(
+                "API key not valid.",
+                OpenAiTranslateClient.INSTANCE.extractApiErrorMessageFromBody$app_debug(
+                        "[{\"error\":{\"code\":400,\"message\":\"API key not valid.\"}}]"
+                )
+        );
+        assertEquals(
+                "invalid_token",
+                OpenAiTranslateClient.INSTANCE.extractApiErrorMessageFromBody$app_debug(
+                        "{\"error\":\"invalid_token\"}"
+                )
+        );
+        boolean foundGemini = false;
+        for (AiTranslateConfig.ProviderPreset preset : AiTranslateConfig.INSTANCE.getPROVIDER_PRESETS()) {
+            assertFalse("Preset label empty: " + preset.getId(), preset.getLabel().trim().isEmpty());
+            assertFalse("Preset model empty: " + preset.getId(), preset.getDefaultModel().trim().isEmpty());
+            String resolved = OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint(preset.getBaseUrl());
+            assertTrue("Resolved endpoint invalid: " + resolved, resolved.endsWith("/chat/completions"));
+            if ("gemini".equals(preset.getId())) {
+                foundGemini = true;
+                assertEquals(
+                        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                        resolved
+                );
+            }
+        }
+        assertTrue("Gemini preset must be present", foundGemini);
+        assertTrue("Should expose expanded provider presets", AiTranslateConfig.INSTANCE.getPROVIDER_PRESETS().size() >= 12);
+        try {
+            OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint("file:///etc/passwd");
+            fail("Expected TranslateException for non-http scheme");
+        } catch (Throwable expected) {
+            assertTrue(expected instanceof OpenAiTranslateClient.TranslateException);
+            assertTrue(expected.getMessage().contains("http"));
+        }
+
+        assertEquals(
+                "你好，世界！",
+                OpenAiTranslateClient.INSTANCE.extractTranslatedText(
+                        "{\"choices\":[{\"message\":{\"content\":\"<think>internal reasoning</think>\\n```\\n你好，世界！\\n```\"}}]}"
+                )
+        );
+        try {
+            OpenAiTranslateClient.INSTANCE.extractTranslatedText(
+                    "{\"choices\":[{\"message\":{\"content\":null}}]}"
+            );
+            fail("Expected TranslateException for null message content");
+        } catch (Throwable expected) {
+            assertTrue(expected instanceof OpenAiTranslateClient.TranslateException);
+        }
+    }
+
+    @Test
+    public void openAiClientSendsAuthContextGlossaryAndParsesResponse() throws Exception {
+        AtomicReference<String> receivedHeaders = new AtomicReference<>();
+        AtomicReference<String> receivedBody = new AtomicReference<>();
+
+        ServerSocket server = new ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"));
+        Thread serverThread = new Thread(() -> {
+            try (Socket socket = server.accept()) {
+                InputStream in = new BufferedInputStream(socket.getInputStream());
+                ByteArrayOutputStream headerBuf = new ByteArrayOutputStream();
+                int prev3 = 0, prev2 = 0, prev1 = 0;
+                int b;
+                while ((b = in.read()) != -1) {
+                    headerBuf.write(b);
+                    if (prev3 == '\r' && prev2 == '\n' && prev1 == '\r' && b == '\n') {
+                        break;
+                    }
+                    prev3 = prev2;
+                    prev2 = prev1;
+                    prev1 = b;
+                }
+                String headers = new String(headerBuf.toByteArray(), StandardCharsets.UTF_8);
+                receivedHeaders.set(headers);
+                int contentLength = 0;
+                for (String line : headers.split("\r\n")) {
+                    if (line.toLowerCase().startsWith("content-length:")) {
+                        contentLength = Integer.parseInt(line.substring("content-length:".length()).trim());
+                    }
+                }
+                byte[] bodyBytes = new byte[contentLength];
+                int read = 0;
+                while (read < contentLength) {
+                    int n = in.read(bodyBytes, read, contentLength - read);
+                    if (n < 0) break;
+                    read += n;
+                }
+                receivedBody.set(new String(bodyBytes, 0, read, StandardCharsets.UTF_8));
+
+                byte[] jsonOut = "{\"choices\":[{\"message\":{\"content\":\"<think>ok</think>兰斯：「出发吧！」\"}}]}"
+                        .getBytes(StandardCharsets.UTF_8);
+                String httpResp = "HTTP/1.1 200 OK\r\n"
+                        + "Content-Type: application/json; charset=utf-8\r\n"
+                        + "Content-Length: " + jsonOut.length + "\r\n"
+                        + "Connection: close\r\n\r\n";
+                OutputStream os = socket.getOutputStream();
+                os.write(httpResp.getBytes(StandardCharsets.US_ASCII));
+                os.write(jsonOut);
+                os.flush();
+            } catch (Throwable ignored) {
+            }
+        });
+        serverThread.setDaemon(true);
+        serverThread.start();
+        try {
+            int port = server.getLocalPort();
+            AiTranslateConfig.EffectiveConfig cfg = new AiTranslateConfig.EffectiveConfig(
+                    1L,
+                    "Rance10",
+                    true,
+                    AiTranslateConfig.MODE_INJECT,
+                    "http://127.0.0.1:" + port + "/v1",
+                    "sk-loopback-key",
+                    "test-model",
+                    "日本語",
+                    "简体中文",
+                    "ランス=兰斯",
+                    "保持热血风格",
+                    3,
+                    10,
+                    0.2,
+                    true,
+                    false,
+                    15,
+                    78,
+                    -1f,
+                    -1f
+            );
+            List<Pair<String, String>> history = Collections.singletonList(
+                    new Pair<>("おはよう", "早上好")
+            );
+            OpenAiTranslateClient.TranslateResult result = OpenAiTranslateClient.INSTANCE.translate(
+                    cfg, "ランス「行くぞ！」", history, null);
+            serverThread.join(3000L);
+            assertEquals("兰斯：「出发吧！」", result.getTranslatedText());
+            assertTrue(receivedHeaders.get().contains("Authorization: Bearer sk-loopback-key"));
+
+            JSONObject sent = new JSONObject(receivedBody.get());
+            assertEquals("test-model", sent.getString("model"));
+            JSONArray messages = sent.getJSONArray("messages");
+            assertEquals(4, messages.length());
+            assertEquals("system", messages.getJSONObject(0).getString("role"));
+            assertTrue(messages.getJSONObject(0).getString("content").contains("ランス => 兰斯"));
+            assertTrue(messages.getJSONObject(0).getString("content").contains("保持热血风格"));
+            assertEquals("おはよう", messages.getJSONObject(1).getString("content"));
+            assertEquals("早上好", messages.getJSONObject(2).getString("content"));
+            assertEquals("ランス「行くぞ！」", messages.getJSONObject(3).getString("content"));
+        } finally {
+            server.close();
+        }
+    }
+
+    @Test
+    public void textPipelineFiltersNoiseAndPreservesDialogue() {
+        assertFalse(AiTranslateTextPipeline.INSTANCE.isMeaningfulText(""));
+        assertFalse(AiTranslateTextPipeline.INSTANCE.isMeaningfulText("   \n  "));
+        assertFalse(AiTranslateTextPipeline.INSTANCE.isMeaningfulText("……！？▼"));
+        assertFalse(AiTranslateTextPipeline.INSTANCE.isMeaningfulText("12345"));
+        assertTrue(AiTranslateTextPipeline.INSTANCE.isMeaningfulText("えっ"));
+        assertTrue(AiTranslateTextPipeline.INSTANCE.isMeaningfulText("ランス「行くぞ！」"));
+        assertTrue(AiTranslateTextPipeline.INSTANCE.isMeaningfulText("Hello!"));
+    }
+
+    @Test
+    public void settingsActivitySavesPerGameToggleAndAppliesGameAccent() {
+        Context context = RuntimeEnvironment.getApplication();
+        Intent intent = new Intent(context, AiTranslateSettingsActivity.class);
+        intent.putExtra(AiTranslateSettingsActivity.EXTRA_GAME_ID, GameCatalog.ID_RANCE10);
+        intent.putExtra(AiTranslateSettingsActivity.EXTRA_GAME_KEY, "Rance10AiTest");
+        AiTranslateSettingsActivity activity = Robolectric
+                .buildActivity(AiTranslateSettingsActivity.class, intent).create().resume().get();
+
+        int expectedAccent = GameCatalog.INSTANCE
+                .descriptorFor(context, GameCatalog.ID_RANCE10, null)
+                .getAccentColor();
+        assertEquals(expectedAccent, (int) activity.activeGameAccentColor());
+
+        Switch toggle = activity.findViewById(R.id.switch_ai_enabled);
+        Button modeOverlay = activity.findViewById(R.id.btn_ai_mode_overlay);
+        Button modeInject = activity.findViewById(R.id.btn_ai_mode_inject);
+        View overlayCard = activity.findViewById(R.id.ai_overlay_card);
+        EditText baseUrl = activity.findViewById(R.id.input_ai_base_url);
+        EditText model = activity.findViewById(R.id.input_ai_model);
+        Button saveBtn = activity.findViewById(R.id.btn_ai_save);
+
+        // Default mode is now MODE_INJECT, so overlay appearance card starts hidden.
+        assertEquals(View.GONE, overlayCard.getVisibility());
+        assertFalse(activity.hasUnsavedChanges$app_debug());
+        assertEquals(
+                AiTranslateConfig.MODE_INJECT,
+                AiTranslateConfig.INSTANCE.load(context).forGame("Rance10AiTest").getDisplayMode()
+        );
+
+        modeOverlay.performClick();
+        assertEquals(View.VISIBLE, overlayCard.getVisibility());
+        assertTrue(activity.hasUnsavedChanges$app_debug());
+        assertEquals(
+                AiTranslateConfig.MODE_INJECT,
+                AiTranslateConfig.INSTANCE.load(context).forGame("Rance10AiTest").getDisplayMode()
+        );
+        modeInject.performClick();
+        assertEquals(View.GONE, overlayCard.getVisibility());
+        assertFalse(activity.hasUnsavedChanges$app_debug());
+
+        toggle.setChecked(true);
+        baseUrl.setText("https://api.openai.com/v1");
+        model.setText("gpt-6-luna");
+        assertTrue(activity.hasUnsavedChanges$app_debug());
+        saveBtn.performClick();
+        assertFalse(activity.hasUnsavedChanges$app_debug());
+
+        AiTranslateConfig.GlobalConfig loaded = AiTranslateConfig.INSTANCE.load(context);
+        assertTrue(loaded.forGame("Rance10AiTest").getEnabled());
+        assertEquals(AiTranslateConfig.MODE_INJECT, loaded.forGame("Rance10AiTest").getDisplayMode());
+        assertEquals("https://api.openai.com/v1", loaded.getApiBaseUrl());
+        assertEquals("gpt-6-luna", loaded.getModel());
+    }
+
+    @Test
+    public void settingsActivityPromptsOnBackWhenUnsavedAndSupportsSaveOrDiscard() {
+        Context context = RuntimeEnvironment.getApplication();
+        String gameKey = "Rance10UnsavedTest";
+        Intent intent = new Intent(context, AiTranslateSettingsActivity.class);
+        intent.putExtra(AiTranslateSettingsActivity.EXTRA_GAME_ID, GameCatalog.ID_RANCE10);
+        intent.putExtra(AiTranslateSettingsActivity.EXTRA_GAME_KEY, gameKey);
+
+        // 1. Clean back press finishes immediately without showing a dialog.
+        AiTranslateSettingsActivity cleanActivity = Robolectric
+                .buildActivity(AiTranslateSettingsActivity.class, intent).create().resume().get();
+        assertFalse(cleanActivity.hasUnsavedChanges$app_debug());
+        cleanActivity.onBackPressed();
+        assertTrue(cleanActivity.isFinishing());
+
+        // 2. Editing without saving shows dialog; Cancel stays, Discard closes without saving.
+        AiTranslateSettingsActivity discardActivity = Robolectric
+                .buildActivity(AiTranslateSettingsActivity.class, intent).create().resume().get();
+        EditText modelEdit = discardActivity.findViewById(R.id.input_ai_model);
+        String originalModel = modelEdit.getText().toString();
+        modelEdit.setText("gemini-3.8-flash");
+        assertTrue(discardActivity.hasUnsavedChanges$app_debug());
+
+        discardActivity.onBackPressed();
+        assertFalse(discardActivity.isFinishing());
+        AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull(dialog);
+        assertTrue(dialog.isShowing());
+        dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertFalse(discardActivity.isFinishing());
+
+        discardActivity.onBackPressed();
+        AlertDialog dialog2 = ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull(dialog2);
+        dialog2.getButton(DialogInterface.BUTTON_NEUTRAL).performClick();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue(discardActivity.isFinishing());
+        assertEquals(originalModel, AiTranslateConfig.INSTANCE.load(context).getModel());
+
+        // 3. Positive button saves changes and finishes.
+        AiTranslateSettingsActivity saveActivity = Robolectric
+                .buildActivity(AiTranslateSettingsActivity.class, intent).create().resume().get();
+        EditText baseUrlEdit = saveActivity.findViewById(R.id.input_ai_base_url);
+        EditText saveModelEdit = saveActivity.findViewById(R.id.input_ai_model);
+        baseUrlEdit.setText("https://generativelanguage.googleapis.com/v1beta/openai");
+        saveModelEdit.setText("gemini-3.8-flash");
+        saveActivity.onBackPressed();
+        assertFalse(saveActivity.isFinishing());
+        AlertDialog saveDialog = ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull(saveDialog);
+        saveDialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue(saveActivity.isFinishing());
+
+        AiTranslateConfig.GlobalConfig persisted = AiTranslateConfig.INSTANCE.load(context);
+        assertEquals("https://generativelanguage.googleapis.com/v1beta/openai", persisted.getApiBaseUrl());
+        assertEquals("gemini-3.8-flash", persisted.getModel());
+    }
+
+    @Test
+    public void proguardRulesKeepAiTranslateBridgeJniCallback() throws Exception {
+        java.io.File proguard = new java.io.File("proguard-rules.pro");
+        if (!proguard.isFile()) {
+            proguard = new java.io.File("app/proguard-rules.pro");
+        }
+        assertTrue("proguard-rules.pro must exist", proguard.isFile());
+        String rules = new String(java.nio.file.Files.readAllBytes(proguard.toPath()), StandardCharsets.UTF_8);
+        assertTrue(
+                "ProGuard rules must keep AiTranslateBridge",
+                rules.contains("io.github.kichikuou.xsystem4.AiTranslateBridge")
+        );
+        assertTrue(
+                "ProGuard rules must keep translateForInject(byte[], boolean) for JNI GetStaticMethodID",
+                rules.contains("translateForInject(byte[], boolean)")
+        );
+        assertTrue(
+                "ProGuard rules must keep beginTranslateForInject(byte[], boolean) for JNI GetStaticMethodID",
+                rules.contains("beginTranslateForInject(byte[], boolean)")
+        );
+        assertTrue(
+                "ProGuard rules must keep pollTranslateForInject(byte[]) for JNI GetStaticMethodID",
+                rules.contains("pollTranslateForInject(byte[])")
+        );
+        assertTrue(
+                "ProGuard rules must keep prefetchBatchForInject(byte[], boolean) for JNI GetStaticMethodID",
+                rules.contains("prefetchBatchForInject(byte[], boolean)")
+        );
+    }
+
+    @Test
+    public void parseBatchTranslatedTextParsesNumberedItemsAndStripsThink() {
+        String raw = "<think>reasoning</think>\n[1] 开始游戏\n[2] 读取存档\n[3] 设定选项\n第二行说明";
+        java.util.Map<Integer, String> parsed =
+                OpenAiTranslateClient.INSTANCE.parseBatchTranslatedText(raw, 3);
+        assertEquals(3, parsed.size());
+        assertEquals("开始游戏", parsed.get(0));
+        assertEquals("读取存档", parsed.get(1));
+        assertEquals("设定选项\n第二行说明", parsed.get(2));
+    }
+
+    @Test
+    public void configPersistsOverlayTransparentAndPerGameEnabledToggle() {
+        AiTranslateConfig.GlobalConfig orig = new AiTranslateConfig.GlobalConfig(
+                1L,
+                "https://api.openai.com/v1",
+                "sk-test",
+                "gpt-4o-mini",
+                "简体中文",
+                2,
+                15,
+                0.2,
+                true,
+                true,
+                16,
+                80,
+                0.25f,
+                0.15f,
+                java.util.Collections.singletonMap(
+                        "Ayumi",
+                        new AiTranslateConfig.GameSettings(
+                                true,
+                                AiTranslateConfig.MODE_INJECT,
+                                AiTranslateConfig.SOURCE_AUTO,
+                                "",
+                                "",
+                                ""
+                        )
+                ),
+                16,
+                true
+        );
+        AiTranslateConfig.GlobalConfig loaded =
+                AiTranslateConfig.INSTANCE.fromJson(AiTranslateConfig.INSTANCE.toJson(orig));
+        assertTrue(loaded.getOverlayTransparent());
+        assertTrue(loaded.getOverlayLocked());
+        assertTrue(loaded.effectiveForGame("Ayumi").getOverlayLocked());
+        assertEquals(16, loaded.getPrefetchCount());
+        assertEquals(16, loaded.effectiveForGame("Ayumi").getPrefetchCount());
+        assertTrue(loaded.effectiveForGame("Ayumi").getOverlayTransparent());
+        assertTrue(loaded.effectiveForGame("Ayumi").getEnabled());
+        assertTrue(loaded.effectiveForGame("Ayumi").isInjectMode());
+
+        // Off-screen coordinates beyond screen edges must persist without clamping to [0, 1].
+        Context context = RuntimeEnvironment.getApplication();
+        AiTranslateConfig.INSTANCE.updateOverlayPosition(context, -0.45f, 1.15f);
+        AiTranslateConfig.GlobalConfig moved = AiTranslateConfig.INSTANCE.load(context);
+        assertEquals(-0.45f, moved.getOverlayPosXFraction(), 0.005f);
+        assertEquals(1.15f, moved.getOverlayPosYFraction(), 0.005f);
+        assertTrue(AiTranslateConfig.INSTANCE.hasCustomOverlayPosition(
+                moved.getOverlayPosXFraction(), moved.getOverlayPosYFraction()));
+        assertFalse(AiTranslateConfig.INSTANCE.hasCustomOverlayPosition(-1f, -1f));
+        assertFalse(AiTranslateConfig.INSTANCE.hasCustomOverlayPosition(
+                AiTranslateConfig.UNSET_OVERLAY_POS, AiTranslateConfig.UNSET_OVERLAY_POS));
+    }
+
+    @Test
+    public void presetSwitchClearsApiKeyForDifferentHostAndDialogsDismissOnDestroy() {
+        Context context = RuntimeEnvironment.getApplication();
+        Intent intent = new Intent(context, AiTranslateSettingsActivity.class);
+        intent.putExtra(AiTranslateSettingsActivity.EXTRA_GAME_ID, GameCatalog.ID_RANCE10);
+        intent.putExtra(AiTranslateSettingsActivity.EXTRA_GAME_KEY, "Rance10PresetKeyTest");
+        org.robolectric.android.controller.ActivityController<AiTranslateSettingsActivity> controller =
+                Robolectric.buildActivity(AiTranslateSettingsActivity.class, intent).create().resume();
+        AiTranslateSettingsActivity activity = controller.get();
+
+        EditText baseUrl = activity.findViewById(R.id.input_ai_base_url);
+        EditText apiKey = activity.findViewById(R.id.input_ai_api_key);
+        baseUrl.setText("https://api.deepseek.com/v1");
+        apiKey.setText("sk-deepseek-secret");
+
+        android.widget.LinearLayout presetRow = activity.findViewById(R.id.ai_preset_row);
+        assertTrue(presetRow.getChildCount() >= 2);
+        // Click Gemini preset (index 1, different host) -> key must be cleared.
+        presetRow.getChildAt(1).performClick();
+        assertEquals("", apiKey.getText().toString());
+        assertTrue(baseUrl.getText().toString().contains("generativelanguage.googleapis.com"));
+
+        // Opening target language picker and destroying activity must dismiss the tracked dialog.
+        activity.findViewById(R.id.btn_ai_target_lang).performClick();
+        AlertDialog dlg = ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull(dlg);
+        assertTrue(dlg.isShowing());
+        controller.pause().stop().destroy();
+        assertFalse(dlg.isShowing());
+    }
+}

@@ -56,9 +56,13 @@ void commandDS() {
 	
 	TRACE("DS %p,%d,%d,%d:",point_var, data_var.var, offset, page);
 	if (!v_bindArray(data_var.var, point_var, offset, page)) {
-		WARNING("commandDS(): Array allocate failed");
-		WARNING("if you are playing 'Pastel Chime', please patch to scenario(see patch/README.TXT for detail)");
+		WARNING("commandDS(): invalid binding (var=%d offset=%d page=%d)", data_var.var, offset, page);
+		return;
 	}
+	vmvar_t in_use, size;
+	v_getPageStatus(page, &in_use, &size);
+	if (!in_use)
+		WARNING("commandDS(): page %d is not allocated yet", page);
 }
 
 

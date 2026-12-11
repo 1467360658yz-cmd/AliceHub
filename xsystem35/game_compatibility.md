@@ -29,7 +29,7 @@ Game Compatibility
 | AmbivalenZ                                  | Supported   | Win95 edition |
 | DiaboLiQuE                                  | Supported   | Normal / Low-priced edition |
 | 夢幻泡影                                    | Unknown     | Win98 edition |
-| ぱすてるチャイム                            | Supported   | See [patch/README.TXT](patch/README.TXT) |
+| ぱすてるチャイム                            | Supported   | Runs unpatched; [misc/patch/README.TXT](misc/patch/README.TXT) is no longer needed |
 | ぷろすちゅーでんとGood                      | Supported   |       |
 | 守り神様                                    | Supported   |       |
 | ママトト                                    | Supported   |       |

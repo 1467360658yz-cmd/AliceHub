@@ -314,6 +314,8 @@
 	<string>全員回滿 HP 與 SP</string>
 	<key>全员回满 HP 与护盾</key>
 	<string>全員回滿 HP 與護盾</string>
+	<key>全员回满障壁与淫力</key>
+	<string>全員回滿障壁與淫力</string>
 	<key>全员回血并刷新技能</key>
 	<string>全員回血並刷新技能</string>
 	<key>全员回血并清除冷却</key>
@@ -570,8 +572,12 @@
 	<string>命中</string>
 	<key>和平度</key>
 	<string>和平度</string>
+	<key>和平度 100 且鬼畜度清零</key>
+	<string>和平度 100 且鬼畜度清零</string>
 	<key>和平度设为 100</key>
 	<string>和平度設為 100</string>
+	<key>和平度锁定 100</key>
+	<string>和平度鎖定 100</string>
 	<key>和平点 +50000</key>
 	<string>和平點 +50000</string>
 	<key>四国与人口</key>
@@ -686,6 +692,8 @@
 	<string>太太的恢復術 純愛篇</string>
 	<key>女主好感度全满</key>
 	<string>女主好感度全滿</string>
+	<key>女主满好感度</key>
+	<string>女主滿好感度</string>
 	<key>女主满好感零嫉妒</key>
 	<string>女主滿好感零嫉妒</string>
 	<key>女主等级全满</key>
@@ -1092,6 +1100,8 @@
 	<string>總通關次數</string>
 	<key>恋母度</key>
 	<string>戀母度</string>
+	<key>恋爱值</key>
+	<string>戀愛值</string>
 	<key>恢复修改前存档</key>
 	<string>恢復修改前存檔</string>
 	<key>恢复备份</key>
@@ -1140,6 +1150,8 @@
 	<string>我方滿 HP 與行動力</string>
 	<key>我方满兵力与技数</key>
 	<string>我方滿兵力與技數</string>
+	<key>我方满障壁与淫力</key>
+	<string>我方滿障壁與淫力</string>
 	<key>我方生命回满</key>
 	<string>我方生命回滿</string>
 	<key>我的收藏</key>
@@ -1492,6 +1504,8 @@
 	<string>最高得分</string>
 	<key>月份</key>
 	<string>月份</string>
+	<key>期限天数</key>
+	<string>期限天數</string>
 	<key>未安装</key>
 	<string>未安裝</string>
 	<key>未安装 %@，建议组合安装</key>
@@ -1548,6 +1562,8 @@
 	<string>櫻花粉</string>
 	<key>欢迎使用 AliceHub</key>
 	<string>歡迎使用 AliceHub</string>
+	<key>欲求度</key>
+	<string>欲求度</string>
 	<key>正在下载</key>
 	<string>正在下載</string>
 	<key>正在下载 %lld / %lld
@@ -1644,6 +1660,8 @@
 	<string>治安拉滿</string>
 	<key>浅色</key>
 	<string>淺色</string>
+	<key>淫力</key>
+	<string>淫力</string>
 	<key>深色</key>
 	<string>深色</string>
 	<key>清理</key>
@@ -1676,6 +1694,8 @@
 	<string>清除搜索</string>
 	<key>清除污染度</key>
 	<string>清除污染度</string>
+	<key>清除败北与凌辱计数</key>
+	<string>清除敗北與凌辱計數</string>
 	<key>游戏库</key>
 	<string>遊戲庫</string>
 	<key>游戏清单为空</key>
@@ -1922,6 +1942,10 @@
 	<string>行動點</string>
 	<key>行动速度</key>
 	<string>行動速度</string>
+	<key>行动骰子</key>
+	<string>行動骰子</string>
+	<key>行动骰子满 (8)</key>
+	<string>行動骰子滿 (8)</string>
 	<key>补丁</key>
 	<string>補丁</string>
 	<key>补助金</key>
@@ -2236,6 +2260,10 @@
 	<string>香苗等級</string>
 	<key>鬼女</key>
 	<string>鬼女</string>
+	<key>鬼畜度</key>
+	<string>鬼畜度</string>
+	<key>鬼畜度锁定 0</key>
+	<string>鬼畜度鎖定 0</string>
 	<key>鬼畜王兰斯</key>
 	<string>鬼畜王蘭斯</string>
 	<key>魅力</key>
@@ -2276,5 +2304,95 @@
 	<string>默認啓動入口</string>
 	<key>默认（目录顺序）</key>
 	<string>默認（目錄順序）</string>
+	<key>WebDAV 存档同步</key>
+	<string>WebDAV 存檔同步</string>
+	<key>WebDAV 服务器地址无效。</key>
+	<string>WebDAV 伺服器位址無效。</string>
+	<key>WebDAV 认证失败（HTTP %lld），请检查用户名和密码。</key>
+	<string>WebDAV 驗證失敗（HTTP %lld），請檢查使用者名稱和密碼。</string>
+	<key>WebDAV 请求失败（%@：HTTP %lld）。</key>
+	<string>WebDAV 請求失敗（%@：HTTP %lld）。</string>
+	<key>同步已取消。</key>
+	<string>同步已取消。</string>
+	<key>服务器响应异常。</key>
+	<string>伺服器回應異常。</string>
+	<key>未配置</key>
+	<string>未設定</string>
+	<key>已停用</key>
+	<string>已停用</string>
+	<key>自动同步</key>
+	<string>自動同步</string>
+	<key>手动同步</key>
+	<string>手動同步</string>
+	<key>同步选项</key>
+	<string>同步選項</string>
+	<key>启用 WebDAV 同步</key>
+	<string>啟用 WebDAV 同步</string>
+	<key>启动游戏前双向同步，切到后台或退出游戏时自动上传；冲突时保留副本，覆盖前自动备份。</key>
+	<string>啟動遊戲前雙向同步，切至背景或結束遊戲時自動上傳；發生衝突時保留副本，覆蓋前自動備份。</string>
+	<key>服务器</key>
+	<string>伺服器</string>
+	<key>服务器地址</key>
+	<string>伺服器位址</string>
+	<key>用户名</key>
+	<string>使用者名稱</string>
+	<key>密码</key>
+	<string>密碼</string>
+	<key>显示</key>
+	<string>顯示</string>
+	<key>隐藏</key>
+	<string>隱藏</string>
+	<key>远程路径</key>
+	<string>遠端路徑</string>
+	<key>保存配置</key>
+	<string>儲存設定</string>
+	<key>测试连接</key>
+	<string>測試連線</string>
+	<key>清除配置</key>
+	<string>清除設定</string>
+	<key>仅移除本地 WebDAV 配置，不会删除本机或云端存档。</key>
+	<string>僅移除本機 WebDAV 設定，不會刪除本機或雲端存檔。</string>
+	<key>请输入 WebDAV 服务器地址。</key>
+	<string>請輸入 WebDAV 伺服器位址。</string>
+	<key>已保存 WebDAV 设置。</key>
+	<string>已儲存 WebDAV 設定。</string>
+	<key>正在测试连接…</key>
+	<string>正在測試連線…</string>
+	<key>连接成功。</key>
+	<string>連線成功。</string>
+	<key>连接失败：%@</key>
+	<string>連線失敗：%@</string>
+	<key>请先关闭正在运行的游戏再执行全量同步。</key>
+	<string>請先關閉正在執行的遊戲再執行全量同步。</string>
+	<key>正在同步存档…</key>
+	<string>正在同步存檔…</string>
+	<key>存档已是最新。</key>
+	<string>存檔已是最新。</string>
+	<key>同步完成：拉取 %lld，上传 %lld。</key>
+	<string>同步完成：拉取 %lld，上傳 %lld。</string>
+	<key>同步完成：拉取 %lld，上传 %lld，冲突保留副本 %lld。</key>
+	<string>同步完成：拉取 %lld，上傳 %lld，衝突保留副本 %lld。</string>
+	<key>同步失败：%@</key>
+	<string>同步失敗：%@</string>
+	<key>服务器返回的目录路径与请求不匹配。</key>
+	<string>伺服器回傳的目錄路徑與請求不相符。</string>
+	<key>请先选择至少一款要同步的游戏。</key>
+	<string>請先選擇至少一款要同步的遊戲。</string>
+	<key>同步游戏</key>
+	<string>同步遊戲</string>
+	<key>全部游戏</key>
+	<string>全部遊戲</string>
+	<key>已选 %lld 款</key>
+	<string>已選 %lld 款</string>
+	<key>同步全部游戏</key>
+	<string>同步全部遊戲</string>
+	<key>暂未发现已安装游戏或本地存档。</key>
+	<string>暫未發現已安裝遊戲或本機存檔。</string>
+	<key>选择同步游戏</key>
+	<string>選擇同步遊戲</string>
+	<key>清空</key>
+	<string>清空</string>
+	<key>全选</key>
+	<string>全選</string>
 </dict>
 </plist>
