@@ -72,7 +72,7 @@ struct ModifierChecks {
         precondition(masks[0] == ModifierBridge.rance10TreasureBit)
 
         precondition(ModifierGamePanel.corePanels.map(\.game.id) == ["sengokurance", "rance01", "rance02", "rance03", "rance08", "rance09"])
-        precondition(ModifierGamePanel.extraPanels.count == 23)
+        precondition(ModifierGamePanel.extraPanels.count == 24)
         precondition(ModifierGamePanel.system35Panels.count == 6)
         ModifierBridge.setLockMask(gameID: "rance06", 5)
         precondition(ModifierBridge.lockMask(gameID: "rance06") == 5)
@@ -287,6 +287,12 @@ struct ModifierChecks {
         precondition(cheat("escalayerreboot", key: "cheat", value: "boostAll").highRisk)
         precondition(!cheat("tsumamigui3", key: "cheat", value: "fullHeal").highRisk)
         precondition(cheat("tsumamigui3", key: "cheat", value: "maxItems").highRisk)
+        precondition(gameByID("haruka").locks.count == 6)
+        precondition(!cheat("haruka", key: "cheat", value: "fullHeal").highRisk)
+        precondition(!cheat("haruka", key: "cheat", value: "enemy1Hp").highRisk)
+        precondition(cheat("haruka", key: "peace").highRisk)
+        precondition(cheat("haruka", key: "cheat", value: "clearDefeats").highRisk)
+        precondition(cheat("haruka", key: "exCharEdit").highRisk)
 
         // System 3.5 panels high-risk, global save, and low-risk flags
         for action in ["esc_stats_boost", "esc_peace_100", "esc_love_max"] {

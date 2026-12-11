@@ -147,6 +147,10 @@ static const LiveLocks supported_locks[] = {
     {"maman",
      {"Infinite condoms", "Lock wild & humor", "Max fondness"},
      0, (1u << 0) | (1u << 2)},
+    {"haruka",
+     {"Lock ally HP & energy", "One-hit defeats", "Max action dice (8)",
+      "Lock Peace at 100", "Zero Dark Point", "Max affection"},
+     0, (1u << 3) | (1u << 4) | (1u << 5)},
 };
 
 static const LiveGameActions supported_actions[] = {

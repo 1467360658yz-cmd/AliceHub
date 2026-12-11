@@ -1162,7 +1162,7 @@ static bool game_daiteikoku, game_galzoo, game_toushin3, game_bladebriders;
 static bool game_night_remaster, game_waidonyo, game_sanbiki, game_dorapeko;
 static bool game_haruurare, game_oyakorankan, game_tsumashibori, game_okusama;
 static bool game_okusama_ntr, game_escalayer_reboot, game_ixseal = true;
-static bool game_pascha3, game_haharanman, game_tsumamigui3, game_maman;
+static bool game_pascha3, game_haharanman, game_tsumamigui3, game_maman, game_haruka;
 
 static int ui_scale_calls = 0;
 static int persist_calls = 0;
@@ -1204,6 +1204,7 @@ static void ex_p3_action(cJSON *a) { (void)a; }
 static void ex_hhr_action(cJSON *a) { (void)a; }
 static void ex_t3g_action(cJSON *a) { (void)a; }
 static void ex_mm_action(cJSON *a) { (void)a; }
+static void ex_hk_action(cJSON *a) { (void)a; }
 
 """ + slots_decl + "\n" + funcs + r"""
 

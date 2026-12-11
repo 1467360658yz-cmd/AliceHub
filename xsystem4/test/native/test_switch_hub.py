@@ -911,6 +911,7 @@ int main(void)
         {"haharanman", (1u << 2), 0},
         {"tsumamigui3", (1u << 0) | (1u << 3), 0},
         {"maman", (1u << 0) | (1u << 2), 0},
+        {"haruka", (1u << 3) | (1u << 4) | (1u << 5), 0},
     };
     for (size_t i = 0; i < SDL_arraysize(sys4_cases); ++i)
         check_sys4_game(s4, sys4_cases[i].game, sys4_cases[i].high_risk, sys4_cases[i].action_confirm);
