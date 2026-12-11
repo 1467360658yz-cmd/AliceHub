@@ -438,7 +438,11 @@ static void window_init(const char *render_driver) {
 #ifdef __ANDROID__
 	SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
 	SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE_PAUSEAUDIO, "1");
-	SDL_SetHint(SDL_HINT_RENDER_VSYNC, "1");
+	{
+		const char *vsync_env = getenv("ALICEHUB_FORCE_VSYNC");
+		const char *vsync_val = (vsync_env && (!strcmp(vsync_env, "off") || !strcmp(vsync_env, "0"))) ? "0" : "1";
+		SDL_SetHint(SDL_HINT_RENDER_VSYNC, vsync_val);
+	}
 	SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
 	// SDL3 hides the system bars only for a fullscreen window.
 	flags |= SDL_WINDOW_FULLSCREEN;

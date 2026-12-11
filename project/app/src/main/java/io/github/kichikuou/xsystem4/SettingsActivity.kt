@@ -151,12 +151,14 @@ class SettingsActivity : ThemedActivity() {
         val btnTelegram = findViewById<Button>(R.id.btn_settings_telegram)
         val btnDiscord = findViewById<Button>(R.id.btn_settings_discord)
         val btnErrorLog = findViewById<Button>(R.id.btn_settings_error_log)
+        val btnDeveloper = findViewById<Button>(R.id.btn_settings_developer)
         val btnLicenses = findViewById<Button>(R.id.btn_settings_licenses)
         val btnGithub = findViewById<Button>(R.id.btn_settings_github)
         UiKit.styleActionRow(btnQqGroup, R.drawable.ic_qq_group, accent)
         UiKit.styleActionRow(btnTelegram, R.drawable.ic_telegram, accent)
         UiKit.styleActionRow(btnDiscord, R.drawable.ic_discord, accent)
         UiKit.styleActionRow(btnErrorLog, R.drawable.ic_error_report, accent)
+        UiKit.styleActionRow(btnDeveloper, R.drawable.ic_developer_mode, accent)
         UiKit.styleActionRow(btnLicenses, R.drawable.ic_licenses, accent)
         UiKit.styleActionRow(btnGithub, R.drawable.ic_github, accent)
 
@@ -229,6 +231,9 @@ class SettingsActivity : ThemedActivity() {
         }
         btnErrorLog.setOnClickListener {
             ErrorReportKit.showLatestErrorLogAsync(this) { trackDialog(it) }
+        }
+        btnDeveloper.setOnClickListener {
+            startActivity(Intent(this, DeveloperSettingsActivity::class.java))
         }
         btnLicenses.setOnClickListener {
             startActivity(Intent(this, LicensesMenuActivity::class.java))

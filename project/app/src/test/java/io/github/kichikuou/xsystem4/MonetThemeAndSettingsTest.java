@@ -419,9 +419,10 @@ public class MonetThemeAndSettingsTest {
             int tgIdx = aboutCard.indexOfChild(activity.findViewById(R.id.btn_settings_telegram));
             int dcIdx = aboutCard.indexOfChild(activity.findViewById(R.id.btn_settings_discord));
             int errIdx = aboutCard.indexOfChild(activity.findViewById(R.id.btn_settings_error_log));
+            int devIdx = aboutCard.indexOfChild(activity.findViewById(R.id.btn_settings_developer));
             int licIdx = aboutCard.indexOfChild(activity.findViewById(R.id.btn_settings_licenses));
             assertTrue(qqIdx >= 0 && tgIdx == qqIdx + 1 && dcIdx == tgIdx + 1
-                    && errIdx == dcIdx + 1 && licIdx == errIdx + 1);
+                    && errIdx == dcIdx + 1 && devIdx == errIdx + 1 && licIdx == devIdx + 1);
 
             // Clean state: clicking Error Log shows an empty-state toast without opening a dialog.
             ShadowDialog.reset();

@@ -128,6 +128,57 @@ static int android_clean_return(int code)
 	gfx_android_fini();
 	return code;
 }
+
+static SDL_LogOutputFunction android_prev_sdl_log_fn = NULL;
+static void *android_prev_sdl_log_ud = NULL;
+static bool android_sdl_log_hooked = false;
+
+static const char *android_sdl_prio_str(SDL_LogPriority prio)
+{
+	switch (prio) {
+	case SDL_LOG_PRIORITY_VERBOSE:  return "VERBOSE";
+	case SDL_LOG_PRIORITY_DEBUG:    return "DEBUG";
+	case SDL_LOG_PRIORITY_INFO:     return "INFO";
+	case SDL_LOG_PRIORITY_WARN:     return "WARN";
+	case SDL_LOG_PRIORITY_ERROR:    return "ERROR";
+	case SDL_LOG_PRIORITY_CRITICAL: return "FATAL";
+	default:                        return "INFO";
+	}
+}
+
+static void android_sdl_log_cb(void *userdata, int category, SDL_LogPriority priority, const char *message)
+{
+	(void)userdata;
+	if (android_prev_sdl_log_fn)
+		android_prev_sdl_log_fn(android_prev_sdl_log_ud, category, priority, message);
+	if (message && *message)
+		sys_full_log_write("SDL2", android_sdl_prio_str(priority), message);
+}
+
+static void android_init_dev_logging(int argc, char **argv)
+{
+	const char *full_log = getenv("ALICEHUB_FULL_LOG_PATH");
+	const char *sdl_verbose = getenv("ALICEHUB_SDL_VERBOSE");
+	const char *verbose = getenv("ALICEHUB_VERBOSE_LOG");
+	if (sdl_verbose && !strcmp(sdl_verbose, "1")) {
+		SDL_LogSetAllPriority(SDL_LOG_PRIORITY_VERBOSE);
+	} else if (verbose && !strcmp(verbose, "1")) {
+		SDL_LogSetAllPriority(SDL_LOG_PRIORITY_INFO);
+	}
+	if (full_log && *full_log) {
+		if (!android_sdl_log_hooked) {
+			SDL_LogGetOutputFunction(&android_prev_sdl_log_fn, &android_prev_sdl_log_ud);
+			SDL_LogSetOutputFunction(android_sdl_log_cb, NULL);
+			android_sdl_log_hooked = true;
+		}
+		char banner[512];
+		snprintf(banner, sizeof(banner),
+			"=== xsystem4 session start (version=%s pid=%d argc=%d arg_last=%s) ===",
+			XSYSTEM4_VERSION, (int)getpid(), argc,
+			(argc > 0 && argv[argc - 1]) ? argv[argc - 1] : "");
+		sys_full_log_write("xsystem4", "INFO", banner);
+	}
+}
 #endif
 
 #ifdef ALICEHUB_IOS
@@ -1742,6 +1793,7 @@ int main(int argc, char *argv[])
 		return 0;
 	}
 	sdl_main_entered = true;
+	android_init_dev_logging(argc, argv);
 #endif
 #ifdef __SWITCH__
 	sys_error_handler = switch_startup_error;

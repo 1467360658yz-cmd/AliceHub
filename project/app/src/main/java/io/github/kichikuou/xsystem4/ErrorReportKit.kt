@@ -1414,6 +1414,31 @@ internal object ErrorReportKit {
         }
     }
 
+    fun recordDeveloperTestError(context: Context): File {
+        val appCtx = context.applicationContext ?: context
+        val lctx = AppSettings.wrapThemeContext(appCtx)
+        val now = System.currentTimeMillis()
+        val tsHuman = formatHumanTime(now)
+        val report = buildString {
+            append("============================================================\n")
+            append("AliceHub Error Report\n")
+            append("============================================================\n")
+            append("Timestamp   : ").append(tsHuman).append('\n')
+            append("App         : AliceHub ").append(appVersionName(lctx)).append('\n')
+            append("Device      : ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
+                .append(" · Android ").append(Build.VERSION.RELEASE)
+                .append(" · SDK ").append(Build.VERSION.SDK_INT).append('\n')
+            append("Process     : ").append(currentProcessName(appCtx))
+                .append(" (pid=").append(Process.myPid()).append(")\n")
+            append("Crash Type  : DEVELOPER DIAGNOSTIC TEST\n")
+            append("Error       : Synthetic test error generated from Developer Settings\n")
+            append("============================================================\n")
+        }
+        writeLastErrorLog(appCtx, report)
+        DeveloperLogger.logIfEnabled(appCtx, "ErrorReportKit", "INFO", "Generated synthetic test error report")
+        return File(appCtx.filesDir, LAST_ERROR_LOG_FILE)
+    }
+
     private fun writeLastErrorLog(context: Context, text: String) {
         val bytes = text.toByteArray(Charsets.UTF_8)
         try {

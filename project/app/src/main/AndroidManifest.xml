@@ -171,6 +171,12 @@
             android:exported="false">
         </activity>
 
+        <activity android:name="io.github.kichikuou.xsystem4.DeveloperSettingsActivity"
+            android:label="@string/action_developer_settings"
+            android:parentActivityName="io.github.kichikuou.xsystem4.SettingsActivity"
+            android:exported="false">
+        </activity>
+
         <activity android:name="io.github.kichikuou.xsystem4.LicensesMenuActivity"
             android:label="@string/action_licenses"
             android:parentActivityName="io.github.kichikuou.xsystem4.SettingsActivity"
