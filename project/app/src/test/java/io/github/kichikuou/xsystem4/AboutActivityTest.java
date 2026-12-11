@@ -120,6 +120,21 @@ public class AboutActivityTest {
             assertNotNull(ghIntent);
             assertEquals(Intent.ACTION_VIEW, ghIntent.getAction());
             assertEquals(GameCatalog.GITHUB_URL, ghIntent.getDataString());
+
+            // ScrollView must have an ID to preserve scroll position across rotation.
+            assertNotNull(activity.findViewById(R.id.about_scroll_view));
+
+            // Tapping the logo during initial reveal must ensure title/version/tagline stay visible.
+            TextView titleView = activity.findViewById(R.id.about_app_title);
+            TextView taglineView = activity.findViewById(R.id.about_tagline);
+            titleView.setAlpha(0f);
+            versionBadge.setAlpha(0f);
+            taglineView.setAlpha(0f);
+            logo.performClick();
+            assertEquals(1f, titleView.getAlpha(), 0.001f);
+            assertEquals(1f, versionBadge.getAlpha(), 0.001f);
+            assertEquals(1f, taglineView.getAlpha(), 0.001f);
+            assertEquals(0f, titleView.getTranslationY(), 0.001f);
         }
     }
 }

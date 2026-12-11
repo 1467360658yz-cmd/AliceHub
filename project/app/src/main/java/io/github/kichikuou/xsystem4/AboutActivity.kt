@@ -183,6 +183,10 @@ class AboutActivity : ThemedActivity() {
 
     private fun playLogoIntro(revealText: Boolean) {
         if (!revealText) {
+            for (view in listOf(titleView, versionBadge, taglineView)) {
+                view.alpha = 1f
+                view.translationY = 0f
+            }
             logoView.startIntroAnimation()
             return
         }
