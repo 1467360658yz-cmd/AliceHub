@@ -1158,23 +1158,61 @@ public class AiTranslateTest {
                 )
         );
 
-        // Short 3-char clause prefix bleed ("他说着，")
-        List<Pair<String, String>> shortHist = Collections.singletonList(
-                new Pair<>("彼はそう言って、", "他说着，")
+        // 4-char CJK clause prefix bleed ("马鲁什说，") is caught
+        List<Pair<String, String>> cjk4Hist = Collections.singletonList(
+                new Pair<>("マルーシュは言って、", "马鲁什说，")
         );
         assertTrue(OpenAiTranslateClient.INSTANCE.isContextEchoDuplicate(
                 "部屋に入っていった。",
-                "他说着，走进了房间。",
-                shortHist
+                "马鲁什说，走进了房间。",
+                cjk4Hist
         ));
         assertEquals(
                 "走进了房间。",
                 OpenAiTranslateClient.INSTANCE.stripLeakedContextPrefix(
                         "部屋に入っていった。",
-                        "他说着，走进了房间。",
-                        shortHist
+                        "马鲁什说，走进了房间。",
+                        cjk4Hist
                 )
         );
+
+        // Legitimate shared short English interjections ("Hey!" -> "Hey, come here!") must NOT be flagged or stripped
+        List<Pair<String, String>> heyHist = Collections.singletonList(
+                new Pair<>("おい！", "Hey!")
+        );
+        assertFalse(OpenAiTranslateClient.INSTANCE.isContextEchoDuplicate(
+                "ねえ、こっちに来て！",
+                "Hey, come here!",
+                heyHist
+        ));
+        assertNull(OpenAiTranslateClient.INSTANCE.stripLeakedContextPrefix(
+                "ねえ、こっちに来て！",
+                "Hey, come here!",
+                heyHist
+        ));
+
+        // Semantically opposite / negated clauses ("我喜欢你。" -> "我不喜欢你，别再和我说话。") must NOT be flagged, stripped, or dropped from batch
+        List<Pair<String, String>> negHist = Collections.singletonList(
+                new Pair<>("好きだよ。", "我喜欢你。")
+        );
+        assertFalse(OpenAiTranslateClient.INSTANCE.isContextEchoDuplicate(
+                "嫌いだ、もう話しかけるな。",
+                "我不喜欢你，别再和我说话。",
+                negHist
+        ));
+        assertNull(OpenAiTranslateClient.INSTANCE.stripLeakedContextPrefix(
+                "嫌いだ、もう話しかけるな。",
+                "我不喜欢你，别再和我说话。",
+                negHist
+        ));
+        List<String> negBatchSrc = java.util.Arrays.asList("好きだよ。", "嫌いだ、もう話しかけるな。");
+        Map<Integer, String> negBatchTr = new LinkedHashMap<>();
+        negBatchTr.put(0, "我喜欢你。");
+        negBatchTr.put(1, "我不喜欢你，别再和我说话。");
+        Map<Integer, String> negBatchOut = OpenAiTranslateClient.INSTANCE.sanitizeBatchTranslations(negBatchSrc, negBatchTr);
+        assertEquals(2, negBatchOut.size());
+        assertEquals("我喜欢你。", negBatchOut.get(0));
+        assertEquals("我不喜欢你，别再和我说话。", negBatchOut.get(1));
 
         // Lightly paraphrased leading-clause bleed ("马鲁什这么说着，" vs "马鲁什这样说着，...")
         List<Pair<String, String>> fuzzyHist = Collections.singletonList(
@@ -1280,5 +1318,42 @@ public class AiTranslateTest {
         PrefetchWindowPlanner.Plan tailPlan = PrefetchWindowPlanner.INSTANCE.plan(16, tailFlags, 2);
         assertEquals(Collections.singletonList(3), tailPlan.getChunkSizes());
         assertFalse(tailPlan.getHasOverflow());
+
+        // 6. Cold start with 3 concurrent slots fills all 16 lines in one parallel wave [4, 8, 4]
+        PrefetchWindowPlanner.Plan coldPlan3 = PrefetchWindowPlanner.INSTANCE.plan(16, coldFlags, 3);
+        assertEquals(java.util.Arrays.asList(4, 8, 4), coldPlan3.getChunkSizes());
+        assertFalse(coldPlan3.getHasOverflow());
+    }
+
+    @Test
+    public void cacheSanitizedFlagAndExtendedFastThinkingHintsWork() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        String gameKey = "unit_test_sanitized_flag_" + System.nanoTime();
+        AiTranslateCache cache = AiTranslateCache.Companion.open(context, gameKey);
+        String key = AiTranslateCache.Companion.buildKey("おはよう", "简体中文", "", "", AiTranslateConfig.SOURCE_AUTO, "m");
+        assertFalse(cache.isKeySanitized(key));
+        cache.putByKey(key, "早上好", true);
+        assertTrue(cache.isKeySanitized(key));
+        cache.flushToDisk();
+
+        // Reloaded disk entries start unmarked until sanitized once on first read.
+        AiTranslateCache reopened = AiTranslateCache.Companion.open(context, gameKey);
+        assertEquals("早上好", reopened.getByKey(key, null));
+        assertFalse(reopened.isKeySanitized(key));
+        reopened.markKeySanitized(key);
+        assertTrue(reopened.isKeySanitized(key));
+        reopened.removeByKey(key, null);
+        assertFalse(reopened.isKeySanitized(key));
+        AiTranslateCache.Companion.clear(context, gameKey);
+
+        JSONObject sfQwen = new JSONObject();
+        assertTrue(OpenAiTranslateClient.INSTANCE.applyFastThinkingHint$app_debug(
+                sfQwen, "https://api.siliconflow.cn/v1", "Qwen/Qwen3-32B"));
+        assertFalse(sfQwen.getBoolean("enable_thinking"));
+
+        JSONObject orGem = new JSONObject();
+        assertTrue(OpenAiTranslateClient.INSTANCE.applyFastThinkingHint$app_debug(
+                orGem, "https://openrouter.ai/api/v1", "google/gemini-2.5-flash"));
+        assertEquals("none", orGem.getString("reasoning_effort"));
     }
 }

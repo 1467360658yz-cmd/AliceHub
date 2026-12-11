@@ -2879,6 +2879,24 @@ alicehub_patch_replace(patched_ags_h
 	}]=]
   "AGS::get_pixel and set_pixel bounds and invalidate_screen")
 alicehub_patch_replace(patched_ags_h
+  [=[	void set_text_window_frame(int index, bool frame) {
+		text_w[index - 1].frame = frame;
+	}]=]
+  [=[	void set_text_window_frame(int index, bool frame) {
+		text_w[index - 1].frame = frame;
+	}
+	bool get_text_window_rect(int index, int* sx, int* sy, int* ex, int* ey) const {
+		if (index < 1 || index > 10)
+			return false;
+		const Window& w = text_w[index - 1];
+		*sx = w.sx;
+		*sy = w.sy;
+		*ex = w.ex;
+		*ey = w.ey;
+		return true;
+	}]=]
+  "AGS::get_text_window_rect helper for Android async live-swap")
+alicehub_patch_replace(patched_ags_h
   [=[	void set_box(int index, uint8 color, int sx, int sy, int ex, int ey) {
 		box[index - 1] = {color, sx, sy, ex, ey};
 	}]=]
@@ -4540,8 +4558,11 @@ alicehub_patch_replace(patched_nact_cpp
 #include <cstdlib>
 extern "C" {
 bool alicehub_sys3_is_inject_enabled(void);
+char *alicehub_sys3_begin_inject(const char *utf8, bool cache_only, bool *out_pending);
+char *alicehub_sys3_poll_inject(const char *utf8, bool *out_still_running);
 char *alicehub_sys3_translate_for_inject(const char *utf8, bool cache_only);
 void alicehub_sys3_prefetch_batch(const char *payload_utf8, size_t len, bool blocking);
+void system3_drain_stale_taps_after_wait(void);
 }
 bool ags_android_decode_sys3_text(std::string_view raw, bool draw_hankaku, std::string& out_utf8);
 void ags_android_draw_prebuilt_utf8(AGS* ags, std::string_view utf8, bool text_wait);
@@ -4555,10 +4576,65 @@ struct Sys3InjectParaBuf {
 	bool text_wait_enb = false;
 	bool active = false;
 };
+struct Sys3AsyncSwap {
+	bool active = false;
+	std::string source_utf;
+	int win_sx = 0;
+	int win_sy = 0;
+	int win_w = 0;
+	int win_h = 0;
+	std::vector<uint8_t> saved_pixels;
+	AGS::TextContext saved_text = {};
+	Uint32 start_ticks = 0;
+};
 Sys3InjectParaBuf g_sys3_para_buf;
+Sys3AsyncSwap g_sys3_async_swap;
 int g_sys3_last_prefetch_page = -1;
 int g_sys3_last_prefetch_start = -1;
 Uint32 g_sys3_last_prefetch_ticks = 0;
+
+void sys3_cancel_async_swap()
+{
+	g_sys3_async_swap.active = false;
+	g_sys3_async_swap.source_utf.clear();
+	g_sys3_async_swap.saved_pixels.clear();
+}
+
+bool sys3_poll_async_swap(AGS* ags, int text_window, bool show_push)
+{
+	if (!g_sys3_async_swap.active || !ags)
+		return false;
+	if (!alicehub_sys3_is_inject_enabled() ||
+	    static_cast<Uint32>(SDL_GetTicks() - g_sys3_async_swap.start_ticks) >= 35000u) {
+		sys3_cancel_async_swap();
+		return false;
+	}
+	bool still_running = false;
+	char *tr_utf = alicehub_sys3_poll_inject(g_sys3_async_swap.source_utf.c_str(), &still_running);
+	if (tr_utf && tr_utf[0] != '\0') {
+		Sys3AsyncSwap swap = std::move(g_sys3_async_swap);
+		g_sys3_async_swap = Sys3AsyncSwap{};
+		for (int dy = 0; dy < swap.win_h; ++dy) {
+			for (int dx = 0; dx < swap.win_w; ++dx) {
+				ags->set_pixel(0, swap.win_sx + dx, swap.win_sy + dy,
+					swap.saved_pixels[static_cast<size_t>(dy * swap.win_w + dx)]);
+			}
+		}
+		ags->text = swap.saved_text;
+		ags_android_draw_prebuilt_utf8(ags, tr_utf, false);
+		if (show_push)
+			ags->draw_push(text_window);
+		ags->invalidate_screen(swap.win_sx, swap.win_sy, swap.win_w, swap.win_h);
+		ags->update_screen();
+		std::free(tr_utf);
+		return true;
+	}
+	std::free(tr_utf);
+	if (!still_running) {
+		sys3_cancel_async_swap();
+	}
+	return false;
+}
 } // namespace
 #endif]=]
   "nact.cpp Android inject declarations and paragraph buffer")
@@ -4574,6 +4650,7 @@ void NACT::flush_inject_paragraph(bool next_is_a)
 {
 	if (!g_sys3_para_buf.active)
 		return;
+	sys3_cancel_async_swap();
 	Sys3InjectParaBuf para = std::move(g_sys3_para_buf);
 	g_sys3_para_buf = Sys3InjectParaBuf{};
 
@@ -4591,14 +4668,72 @@ void NACT::flush_inject_paragraph(bool next_is_a)
 	}
 
 	bool drew_translated = false;
+	bool armed_async_swap = false;
 	if (any_translatable && !merged_utf.empty() && alicehub_sys3_is_inject_enabled()) {
 		bool skipping = is_msgskip_active();
 		if (!skipping) {
-			// Kick off non-blocking lookahead BEFORE waiting on the current paragraph so
+			// Kick off non-blocking lookahead BEFORE checking the current paragraph so
 			// current and upcoming paragraphs translate in parallel.
 			prefetch_upcoming_paragraphs();
 		}
-		char *tr_utf = alicehub_sys3_translate_for_inject(merged_utf.c_str(), skipping);
+		bool pending = false;
+		char *tr_utf = alicehub_sys3_begin_inject(merged_utf.c_str(), skipping, &pending);
+		if (!tr_utf && pending && !skipping) {
+			const Uint32 join_start = SDL_GetTicks();
+			bool still_running = true;
+			while (alicehub_sys3_is_inject_enabled() && !terminate &&
+			       static_cast<Uint32>(SDL_GetTicks() - join_start) < 75u) {
+				SDL_PumpEvents();
+				SDL_Delay(6);
+				tr_utf = alicehub_sys3_poll_inject(merged_utf.c_str(), &still_running);
+				if (tr_utf || !still_running)
+					break;
+			}
+			if (static_cast<Uint32>(SDL_GetTicks() - join_start) >= 20u) {
+				system3_drain_stale_taps_after_wait();
+			}
+			if (!tr_utf && still_running && next_is_a) {
+				int sx = 0, sy = 0, ex = 0, ey = 0;
+				if (ags->get_text_window_rect(text_window, &sx, &sy, &ex, &ey)) {
+					int c_sx = std::max(0, sx);
+					int c_sy = std::max(0, sy);
+					int c_ex = std::min(639, ex);
+					int c_ey = std::min(479, ey);
+					int w = c_ex - c_sx + 1;
+					int h = c_ey - c_sy + 1;
+					if (w > 0 && h > 0) {
+						g_sys3_async_swap.saved_pixels.resize(static_cast<size_t>(w * h));
+						for (int dy = 0; dy < h; ++dy) {
+							for (int dx = 0; dx < w; ++dx) {
+								g_sys3_async_swap.saved_pixels[static_cast<size_t>(dy * w + dx)] =
+									ags->get_pixel(0, c_sx + dx, c_sy + dy);
+							}
+						}
+						g_sys3_async_swap.active = true;
+						g_sys3_async_swap.source_utf = merged_utf;
+						g_sys3_async_swap.win_sx = c_sx;
+						g_sys3_async_swap.win_sy = c_sy;
+						g_sys3_async_swap.win_w = w;
+						g_sys3_async_swap.win_h = h;
+						g_sys3_async_swap.saved_text = ags->text;
+						g_sys3_async_swap.start_ticks = SDL_GetTicks();
+						armed_async_swap = true;
+					}
+				}
+			}
+			if (!tr_utf && still_running && !armed_async_swap) {
+				const Uint32 wait_start = SDL_GetTicks();
+				while (alicehub_sys3_is_inject_enabled() && !terminate &&
+				       static_cast<Uint32>(SDL_GetTicks() - wait_start) < 65000u) {
+					SDL_PumpEvents();
+					SDL_Delay(6);
+					tr_utf = alicehub_sys3_poll_inject(merged_utf.c_str(), &still_running);
+					if (tr_utf || !still_running)
+						break;
+				}
+				system3_drain_stale_taps_after_wait();
+			}
+		}
 		if (tr_utf && tr_utf[0] != '\0') {
 			ags_android_draw_prebuilt_utf8(ags, tr_utf, para.text_wait_enb);
 			drew_translated = true;
@@ -4614,7 +4749,7 @@ void NACT::flush_inject_paragraph(bool next_is_a)
 	}
 
 	for (size_t i = 0; i < para.raw_lines.size(); ++i) {
-		ags_android_draw_raw_no_inject(ags, para.raw_lines[i], para.text_wait_enb);
+		ags_android_draw_raw_no_inject(ags, para.raw_lines[i], armed_async_swap ? false : para.text_wait_enb);
 		bool emit_nl = (i + 1 < para.raw_lines.size()) || (para.trailing_newline && !next_is_a);
 		if (emit_nl) {
 			if (ags->return_text_line(text_window))
@@ -5023,7 +5158,31 @@ alicehub_patch_replace(patched_nact_cpp
 {
 	texthook_nextpage();
 
-	TRACE("A");]=]
+	TRACE("A");
+
+	if (msgskip->skipping()) {
+		if (msgskip->get_flags() & MSGSKIP_STOP_ON_CLICK && get_key())
+			msgskip->activate(false);
+	} else if (show_push) {
+		ags->draw_push(text_window);
+	}
+
+	get_wheel();  // clear wheel input
+
+	// キーが押されて離されるまで待機
+	while (!msgskip->skipping()) {
+		if(terminate) {
+			return;
+		}
+		if (get_key() || get_wheel() < 0) {
+			break;
+		}
+		sys_sleep(16);
+	}
+	sys_sleep(30);
+	if (!msgskip->skipping()) {
+		wait_key_release(0x1f);
+	}]=]
   [=[void NACT::cmd_a()
 {
 #ifdef __ANDROID__
@@ -5033,8 +5192,41 @@ alicehub_patch_replace(patched_nact_cpp
 #endif
 	texthook_nextpage();
 
-	TRACE("A");]=]
-  "NACT::cmd_a flush paragraph and trigger non-blocking lookahead prefetch")
+	TRACE("A");
+
+	if (msgskip->skipping()) {
+		if (msgskip->get_flags() & MSGSKIP_STOP_ON_CLICK && get_key())
+			msgskip->activate(false);
+	} else if (show_push) {
+		ags->draw_push(text_window);
+	}
+
+	get_wheel();  // clear wheel input
+
+	// キーが押されて離されるまで待機
+	while (!msgskip->skipping()) {
+		if(terminate) {
+#ifdef __ANDROID__
+			sys3_cancel_async_swap();
+#endif
+			return;
+		}
+#ifdef __ANDROID__
+		sys3_poll_async_swap(ags, text_window, show_push);
+#endif
+		if (get_key() || get_wheel() < 0) {
+			break;
+		}
+		sys_sleep(16);
+	}
+#ifdef __ANDROID__
+	sys3_cancel_async_swap();
+#endif
+	sys_sleep(30);
+	if (!msgskip->skipping()) {
+		wait_key_release(0x3f);
+	}]=]
+  "NACT::cmd_a flush/poll async live-swap, prefetch, and wait release on 0x3f")
 alicehub_patch_replace(patched_nact_cpp
   [=[void NACT::cmd_page_jump()
 {
@@ -5092,6 +5284,7 @@ alicehub_patch_replace(patched_nact_cpp
 	mako->play_music(next_music);
 	return true;]=]
   [=[#ifdef __ANDROID__
+	sys3_cancel_async_swap();
 	g_sys3_para_buf = Sys3InjectParaBuf{};
 	g_sys3_last_prefetch_page = -1;
 	g_sys3_last_prefetch_start = -1;
@@ -5110,6 +5303,7 @@ alicehub_patch_replace(patched_nact_cpp
 	delete mako;
 	delete msgskip;]=]
   [=[#ifdef __ANDROID__
+	sys3_cancel_async_swap();
 	g_sys3_para_buf = Sys3InjectParaBuf{};
 	g_sys3_last_prefetch_page = -1;
 	g_sys3_last_prefetch_start = -1;
@@ -7250,6 +7444,17 @@ void system3_reset_input_state()
 	mousey = 0;
 	wheel = 0;
 	last_key_from_pointer = false;
+	clear_touch_tracking();
+}
+
+extern "C" void system3_drain_stale_taps_after_wait(void)
+{
+	SDL_PumpEvents();
+	SDL_FlushEvent(SDL_FINGERDOWN);
+	SDL_FlushEvent(SDL_FINGERUP);
+	SDL_FlushEvent(SDL_FINGERMOTION);
+	SDL_FlushEvent(SDL_MOUSEBUTTONDOWN);
+	SDL_FlushEvent(SDL_MOUSEBUTTONUP);
 	clear_touch_tracking();
 }
 

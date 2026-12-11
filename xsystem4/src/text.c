@@ -1312,6 +1312,7 @@ struct string *text_inject_translate_vm_string(const char *raw, size_t len)
 
 			if (pending && !cache_only) {
 				Uint32 start_ticks = SDL_GetTicks();
+				bool waited_significantly = false;
 				while (text_inject_is_enabled() &&
 				       !input_get_touch_ctrl_skip() &&
 				       !key_is_down(VK_CONTROL) &&
@@ -1319,6 +1320,8 @@ struct string *text_inject_translate_vm_string(const char *raw, size_t len)
 				       (Uint32)(SDL_GetTicks() - start_ticks) < 65000U) {
 					SDL_PumpEvents();
 					SDL_Delay(6);
+					if ((Uint32)(SDL_GetTicks() - start_ticks) >= 20U)
+						waited_significantly = true;
 					jbyteArray poll_arr = (jbyteArray)(*env)->CallStaticObjectMethod(env, cls, poll_mid, in_arr);
 					bool still_running = false;
 					if ((*env)->ExceptionCheck(env)) {
@@ -1334,6 +1337,9 @@ struct string *text_inject_translate_vm_string(const char *raw, size_t len)
 						(*env)->DeleteLocalRef(env, poll_arr);
 					if (result || !still_running)
 						break;
+				}
+				if (waited_significantly) {
+					input_drain_stale_taps_after_wait();
 				}
 			}
 		} else if (sync_mid) {

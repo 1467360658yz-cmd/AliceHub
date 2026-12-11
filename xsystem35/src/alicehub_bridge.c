@@ -24,6 +24,7 @@
 
 #include "sdl_compat.h"
 #include "cJSON.h"
+#include "event.h"
 #include "font.h"
 #include "gfx.h"
 #include "input.h"
@@ -1352,7 +1353,9 @@ static char *s35_copy_jbytearray(JNIEnv *env, jbyteArray arr) {
 	return buf;
 }
 
-char *texthook_android_translate_for_inject(const char *utf8, bool cache_only) {
+char *texthook_android_begin_inject(const char *utf8, bool cache_only, bool *out_pending) {
+	if (out_pending)
+		*out_pending = false;
 	if (!utf8 || !*utf8 || !texthook_android_is_inject_enabled())
 		return NULL;
 	size_t utf_len = strlen(utf8);
@@ -1392,42 +1395,17 @@ char *texthook_android_translate_for_inject(const char *utf8, bool cache_only) {
 		if (begin_mid && poll_mid) {
 			jbyteArray out_arr = (jbyteArray)(*env)->CallStaticObjectMethod(
 				env, cls, begin_mid, in_arr, cache_only ? JNI_TRUE : JNI_FALSE);
-			bool pending = false;
 			if ((*env)->ExceptionCheck(env)) {
 				(*env)->ExceptionClear(env);
 			} else if (out_arr) {
 				if ((*env)->GetArrayLength(env, out_arr) > 0) {
 					result = s35_copy_jbytearray(env, out_arr);
-				} else {
-					pending = true;
+				} else if (out_pending && !cache_only) {
+					*out_pending = true;
 				}
 			}
 			if (out_arr)
 				(*env)->DeleteLocalRef(env, out_arr);
-
-			if (pending && !cache_only) {
-				Uint32 start_ticks = SDL_GetTicks();
-				while (texthook_android_is_inject_enabled() &&
-				       (Uint32)(SDL_GetTicks() - start_ticks) < 65000U) {
-					SDL_PumpEvents();
-					SDL_Delay(6);
-					jbyteArray poll_arr = (jbyteArray)(*env)->CallStaticObjectMethod(env, cls, poll_mid, in_arr);
-					bool still_running = false;
-					if ((*env)->ExceptionCheck(env)) {
-						(*env)->ExceptionClear(env);
-					} else if (poll_arr) {
-						if ((*env)->GetArrayLength(env, poll_arr) > 0) {
-							result = s35_copy_jbytearray(env, poll_arr);
-						} else {
-							still_running = true;
-						}
-					}
-					if (poll_arr)
-						(*env)->DeleteLocalRef(env, poll_arr);
-					if (result || !still_running)
-						break;
-				}
-			}
 		} else if (sync_mid) {
 			jbyteArray out_arr = (jbyteArray)(*env)->CallStaticObjectMethod(
 				env, cls, sync_mid, in_arr, cache_only ? JNI_TRUE : JNI_FALSE);
@@ -1444,6 +1422,89 @@ char *texthook_android_translate_for_inject(const char *utf8, bool cache_only) {
 
 	if (attached)
 		(*jvm)->DetachCurrentThread(jvm);
+	return result;
+}
+
+char *texthook_android_poll_inject(const char *utf8, bool *out_still_running) {
+	if (out_still_running)
+		*out_still_running = false;
+	if (!utf8 || !*utf8 || !texthook_android_is_inject_enabled())
+		return NULL;
+	size_t utf_len = strlen(utf8);
+	if (utf_len == 0)
+		return NULL;
+
+	JavaVM *jvm = NULL;
+	jclass cls = NULL;
+	jmethodID poll_mid = NULL;
+	pthread_mutex_lock(&s35_inject_jni_lock);
+	jvm = s35_inject_jvm;
+	cls = s35_inject_bridge_cls;
+	poll_mid = s35_poll_mid;
+	pthread_mutex_unlock(&s35_inject_jni_lock);
+	if (!jvm || !cls || !poll_mid)
+		return NULL;
+
+	JNIEnv *env = NULL;
+	bool attached = false;
+	jint rc = (*jvm)->GetEnv(jvm, (void **)&env, JNI_VERSION_1_6);
+	if (rc == JNI_EDETACHED) {
+		if ((*jvm)->AttachCurrentThread(jvm, &env, NULL) != JNI_OK || !env)
+			return NULL;
+		attached = true;
+	} else if (rc != JNI_OK || !env) {
+		return NULL;
+	}
+
+	char *result = NULL;
+	jbyteArray in_arr = (*env)->NewByteArray(env, (jsize)utf_len);
+	if (in_arr) {
+		(*env)->SetByteArrayRegion(env, in_arr, 0, (jsize)utf_len, (const jbyte *)utf8);
+		jbyteArray poll_arr = (jbyteArray)(*env)->CallStaticObjectMethod(env, cls, poll_mid, in_arr);
+		if ((*env)->ExceptionCheck(env)) {
+			(*env)->ExceptionClear(env);
+		} else if (poll_arr) {
+			if ((*env)->GetArrayLength(env, poll_arr) > 0) {
+				result = s35_copy_jbytearray(env, poll_arr);
+			} else if (out_still_running) {
+				*out_still_running = true;
+			}
+		}
+		if (poll_arr)
+			(*env)->DeleteLocalRef(env, poll_arr);
+		(*env)->DeleteLocalRef(env, in_arr);
+	}
+
+	if (attached)
+		(*jvm)->DetachCurrentThread(jvm);
+	return result;
+}
+
+char *texthook_android_translate_for_inject(const char *utf8, bool cache_only) {
+	bool pending = false;
+	char *result = texthook_android_begin_inject(utf8, cache_only, &pending);
+	if (result || !pending || cache_only)
+		return result;
+
+	Uint32 start_ticks = SDL_GetTicks();
+	bool waited_significantly = false;
+	while (texthook_android_is_inject_enabled() &&
+	       !sys_is_quit_requested() &&
+	       (Uint32)(SDL_GetTicks() - start_ticks) < 65000U) {
+		SDL_PumpEvents();
+		if (nact && nact->callback)
+			nact->callback();
+		SDL_Delay(6);
+		if ((Uint32)(SDL_GetTicks() - start_ticks) >= 20U)
+			waited_significantly = true;
+		bool still_running = false;
+		result = texthook_android_poll_inject(utf8, &still_running);
+		if (result || !still_running)
+			break;
+	}
+	if (waited_significantly) {
+		event_drain_stale_input_after_wait();
+	}
 	return result;
 }
 

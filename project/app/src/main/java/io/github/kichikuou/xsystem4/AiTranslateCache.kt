@@ -111,23 +111,36 @@ class AiTranslateCache private constructor(
             }
         }
 
+        private val HEX_CHARS = "0123456789abcdef".toCharArray()
+        private val SHA256_DIGEST = object : ThreadLocal<MessageDigest>() {
+            override fun initialValue(): MessageDigest = MessageDigest.getInstance("SHA-256")
+        }
+
         private fun sha256Hex(input: String): String {
-            val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-            val sb = StringBuilder(digest.size * 2)
-            for (b in digest) {
-                val v = b.toInt() and 0xFF
-                sb.append("0123456789abcdef"[v ushr 4])
-                sb.append("0123456789abcdef"[v and 0x0F])
+            val md = SHA256_DIGEST.get() ?: MessageDigest.getInstance("SHA-256")
+            md.reset()
+            val digest = md.digest(input.toByteArray(Charsets.UTF_8))
+            val chars = CharArray(digest.size * 2)
+            for (i in digest.indices) {
+                val v = digest[i].toInt() and 0xFF
+                chars[i * 2] = HEX_CHARS[v ushr 4]
+                chars[i * 2 + 1] = HEX_CHARS[v and 0x0F]
             }
-            return sb.toString()
+            return String(chars)
         }
     }
 
     private val lock = Any()
     private val entries = object : LinkedHashMap<String, String>(128, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
-            size > MAX_ENTRIES
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean {
+            if (size > MAX_ENTRIES) {
+                eldest?.key?.let { sanitizedKeys.remove(it) }
+                return true
+            }
+            return false
+        }
     }
+    private val sanitizedKeys = HashSet<String>(256)
     private var dirty = false
     @Volatile
     private var loadedClearGen: String = ""
@@ -145,16 +158,34 @@ class AiTranslateCache private constructor(
         null
     }
 
-    fun putByKey(key: String, translated: String) = synchronized(lock) {
+    fun isKeySanitized(key: String): Boolean = synchronized(lock) {
+        sanitizedKeys.contains(key)
+    }
+
+    fun markKeySanitized(key: String) = synchronized(lock) {
+        if (entries.containsKey(key)) {
+            sanitizedKeys.add(key)
+        }
+    }
+
+    @JvmOverloads
+    fun putByKey(key: String, translated: String, sanitized: Boolean = true) = synchronized(lock) {
         val clean = translated.trim()
         if (clean.isEmpty()) return
         entries[key] = clean
+        if (sanitized) {
+            sanitizedKeys.add(key)
+        } else {
+            sanitizedKeys.remove(key)
+        }
         dirty = true
     }
 
     fun removeByKey(key: String, legacyKey: String? = null): Boolean = synchronized(lock) {
         var removed = entries.remove(key) != null
+        sanitizedKeys.remove(key)
         if (legacyKey != null && entries.remove(legacyKey) != null) {
+            sanitizedKeys.remove(legacyKey)
             removed = true
         }
         if (removed) {
@@ -199,6 +230,7 @@ class AiTranslateCache private constructor(
 
     fun clearAll() = synchronized(lock) {
         entries.clear()
+        sanitizedKeys.clear()
         dirty = false
         if (cacheFile.exists()) {
             cacheFile.delete()

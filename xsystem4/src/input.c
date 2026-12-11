@@ -3574,6 +3574,38 @@ void handle_events_once_per_ms(void)
 	handle_events();
 }
 
+void input_drain_stale_taps_after_wait(void)
+{
+	SDL_PumpEvents();
+	SDL_FlushEvent(SDL_FINGERDOWN);
+	SDL_FlushEvent(SDL_FINGERUP);
+	SDL_FlushEvent(SDL_FINGERMOTION);
+	SDL_FlushEvent(SDL_MOUSEBUTTONDOWN);
+	SDL_FlushEvent(SDL_MOUSEBUTTONUP);
+	clear_active_touch_fingers();
+	single_touch_down = false;
+	multi_touch_active = false;
+	two_finger_tap_candidate = false;
+	two_finger_scrolled = false;
+	nr_deferred_synthetic_mouse_events = 0;
+	synthetic_mouse_hover_observed = false;
+	synthetic_mouse_down_observed = false;
+	synthetic_mouse_up_observed = true;
+	synthetic_mouse_release_pos_observed = false;
+	synthetic_mouse_release_pos_obs_count = 0;
+	synthetic_mouse_release_queued_before_down_obs = false;
+	has_last_touch_down_pos = false;
+	static const enum sact_keycode mbtns[] = { VK_LBUTTON, VK_RBUTTON, VK_MBUTTON };
+	for (size_t i = 0; i < sizeof(mbtns) / sizeof(mbtns[0]); i++) {
+		enum sact_keycode code = mbtns[i];
+		sdl_mouse_down[code] = false;
+		mouse_down_unobserved[code] = false;
+		deferred_mouse_release[code] = false;
+		if (!vpad_vk_down[code] && !pad_vk_down[code])
+			key_state[code] = false;
+	}
+}
+
 #if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 void input_reset_after_runtime_menu(void)
 {

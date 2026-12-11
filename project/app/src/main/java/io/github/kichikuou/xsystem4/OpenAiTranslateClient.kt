@@ -23,6 +23,37 @@ object OpenAiTranslateClient {
     private const val MAX_RESPONSE_BYTES = 512 * 1024
     private val thinkingHintUnsupported = Collections.synchronizedSet(HashSet<String>())
 
+    // Pre-compiled regexes so hot-path cache checks and batch parsing avoid per-call compilation.
+    private val BRACKET_TAG_REGEX = Regex(
+        "(?m)^[ \\t]*(?:[-*•][ \\t]*)?(?:\\*\\*)?(?:\\[|【|［)(\\d+)(?:\\]|】|］)(?:\\*\\*)?[ \\t]*[:：]?[ \\t]*"
+    )
+    private val INLINE_BRACKET_REGEX = Regex(
+        "(?:^|\\s)(?:\\*\\*)?(?:\\[|【|［)(\\d+)(?:\\]|】|］)(?:\\*\\*)?[ \\t]*[:：]?[ \\t]*"
+    )
+    private val PAREN_TAG_REGEX = Regex(
+        "(?m)^[ \\t]*(?:[-*•][ \\t]*)?(?:\\*\\*)?(?:\\(|（)(\\d+)(?:\\)|）)(?:\\*\\*)?[ \\t]*[:：]?[ \\t]*"
+    )
+    private val NUMBERED_LIST_REGEX = Regex(
+        "(?m)^[ \\t]*(?:[-*•][ \\t]*)?(?:\\*\\*)?(\\d+)(?:\\.|、|\\)|）|:|：)(?:\\*\\*)?[ \\t]*"
+    )
+    private val SOURCE_SPLIT_REGEX = Regex(
+        "[\\s「」『』“”‘’\"'（）()【】\\[\\]。．.！!？?、，,：:；;…・～~—―‐\\-–]+"
+    )
+    private val COMMA_CLAUSE_REGEX = Regex("[^，,、。！？!?\\n]+[，,、]+")
+    private val SENTENCE_SEGMENT_REGEX = Regex(
+        "(?:「[^」]+」|『[^』]+』|[^。！？!?\\n]+[。！？!?]+(?:[」』”’”）)])?)"
+    )
+    private val THINK_BLOCK_REGEX = Regex("(?is)<(?:think|thought)>.*?</(?:think|thought)>")
+
+    init {
+        try {
+            if (System.getProperty("http.maxConnections").isNullOrBlank()) {
+                System.setProperty("http.maxConnections", "8")
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     data class TranslateResult(
         val translatedText: String,
         val latencyMs: Long
@@ -237,12 +268,12 @@ object OpenAiTranslateClient {
         if (thinkingHintUnsupported.contains(cacheKey)) return false
 
         return when {
-            host == "generativelanguage.googleapis.com" &&
-                (m.startsWith("gemini-2.5") || m.startsWith("gemini-3")) -> {
+            (host == "generativelanguage.googleapis.com" || host == "openrouter.ai") &&
+                (m.contains("gemini-2.5") || m.contains("gemini-3")) -> {
                 body.put("reasoning_effort", "none")
                 true
             }
-            host == "dashscope.aliyuncs.com" && m.contains("qwen3") -> {
+            (host == "dashscope.aliyuncs.com" || host == "api.siliconflow.cn") && m.contains("qwen3") -> {
                 body.put("enable_thinking", false)
                 true
             }
@@ -394,20 +425,14 @@ object OpenAiTranslateClient {
         // Strategy 1a: Square / lenticular bracketed tags: [1], 【1】, ［1］, **[1]**, - [1]:
         // Tested before parenthesized (1)/(１) so numbered dialogue lines inside a [1]-tagged item
         // are never misread as batch item boundaries.
-        val bracketTagRegex = Regex(
-            "(?m)^[ \\t]*(?:[-*•][ \\t]*)?(?:\\*\\*)?(?:\\[|【|［)(\\d+)(?:\\]|】|］)(?:\\*\\*)?[ \\t]*[:：]?[ \\t]*"
-        )
-        val bracketParsed = extractWithRegex(bracketTagRegex)
+        val bracketParsed = extractWithRegex(BRACKET_TAG_REGEX)
         if (bracketParsed.size >= expectedCount || (bracketParsed.isNotEmpty() && expectedCount == 1)) {
             return bracketParsed
         }
 
         // Strategy 1b: Inline bracketed markers on a single line: "[1] foo [2] bar" or "【1】foo 【2】bar"
         if (expectedCount > 1) {
-            val inlineBracketRegex = Regex(
-                "(?:^|\\s)(?:\\*\\*)?(?:\\[|【|［)(\\d+)(?:\\]|】|］)(?:\\*\\*)?[ \\t]*[:：]?[ \\t]*"
-            )
-            val inlineParsed = extractWithRegex(inlineBracketRegex)
+            val inlineParsed = extractWithRegex(INLINE_BRACKET_REGEX)
             if (inlineParsed.size >= 2 && inlineParsed.containsKey(0) && inlineParsed.size > bracketParsed.size) {
                 return inlineParsed
             }
@@ -417,19 +442,13 @@ object OpenAiTranslateClient {
         }
 
         // Strategy 1c: Parenthesized tags: (1), （1）
-        val parenTagRegex = Regex(
-            "(?m)^[ \\t]*(?:[-*•][ \\t]*)?(?:\\*\\*)?(?:\\(|（)(\\d+)(?:\\)|）)(?:\\*\\*)?[ \\t]*[:：]?[ \\t]*"
-        )
-        val parenParsed = extractWithRegex(parenTagRegex)
+        val parenParsed = extractWithRegex(PAREN_TAG_REGEX)
         if (parenParsed.isNotEmpty()) {
             return parenParsed
         }
 
         // Strategy 2: Standard numbered list: "1. ", "1、", "1) ", "1: ", "1： "
-        val numberedListRegex = Regex(
-            "(?m)^[ \\t]*(?:[-*•][ \\t]*)?(?:\\*\\*)?(\\d+)(?:\\.|、|\\)|）|:|：)(?:\\*\\*)?[ \\t]*"
-        )
-        val numberedParsed = extractWithRegex(numberedListRegex)
+        val numberedParsed = extractWithRegex(NUMBERED_LIST_REGEX)
         if (numberedParsed.isNotEmpty()) {
             return numberedParsed
         }
@@ -571,7 +590,7 @@ object OpenAiTranslateClient {
 
     private fun sourceHasBuiltInRepetition(source: String): Boolean {
         if (isWholeTextDoubled(source) || sourceHasAdjacentRepeatedLine(source)) return true
-        val tokens = source.split(Regex("[\\s「」『』“”‘’\"'（）()【】\\[\\]。．.！!？?、，,：:；;…・～~—―‐\\-–]+"))
+        val tokens = source.split(SOURCE_SPLIT_REGEX)
             .map { canonicalForDupCheck(it) }
             .filter { it.length >= 2 }
         for (i in 1 until tokens.size) {
@@ -665,8 +684,7 @@ object OpenAiTranslateClient {
     }
 
     private fun collapseAdjacentDuplicateCommaClauses(line: String): String {
-        val clauseRegex = Regex("[^，,、。！？!?\\n]+[，,、]+")
-        val matches = clauseRegex.findAll(line).toList()
+        val matches = COMMA_CLAUSE_REGEX.findAll(line).toList()
         if (matches.size < 2) return line
         val sb = StringBuilder(line.length)
         var cursor = 0
@@ -696,8 +714,7 @@ object OpenAiTranslateClient {
     }
 
     private fun collapseAdjacentDuplicateSentences(line: String): String {
-        val segmentRegex = Regex("(?:「[^」]+」|『[^』]+』|[^。！？!?\\n]+[。！？!?]+(?:[」』”’”）)])?)")
-        val matches = segmentRegex.findAll(line).toList()
+        val matches = SENTENCE_SEGMENT_REGEX.findAll(line).toList()
         val afterSentences = if (matches.size < 2) {
             line
         } else {
@@ -865,6 +882,50 @@ object OpenAiTranslateClient {
         return null
     }
 
+    private fun countCjkChars(text: String): Int {
+        var count = 0
+        for (ch in text) {
+            if ((ch in '\u3040'..'\u30FF') || (ch in '\u4E00'..'\u9FFF') || (ch in '\uAC00'..'\uD7AF')) {
+                count++
+            }
+        }
+        return count
+    }
+
+    private fun isSubstantialClauseForEcho(canon: String, fuzzy: Boolean): Boolean {
+        val cjk = countCjkChars(canon)
+        return if (fuzzy) {
+            (cjk >= 5 && canon.length >= 5) || canon.length >= 10
+        } else {
+            (cjk >= 4 && canon.length >= 4) || canon.length >= 8
+        }
+    }
+
+    private val latinNegationRegex = Regex(
+        "(?i)\\b(?:not|no|never|none|neither|nor|without|don't|doesn't|didn't|won't|wouldn't|can't|cannot|couldn't|shouldn't|isn't|aren't|wasn't|weren't|haven't|hasn't|hadn't)\\b"
+    )
+
+    private fun countNegationMarkers(text: String): Int {
+        var count = 0
+        for (ch in text) {
+            if (ch in "不没沒非无無别別勿莫未否") {
+                count++
+            }
+        }
+        var idx = 0
+        while (true) {
+            val hit = text.indexOf("ない", idx)
+            if (hit < 0) break
+            count++
+            idx = hit + 2
+        }
+        count += latinNegationRegex.findAll(text).count()
+        return count
+    }
+
+    internal fun hasNegationDifference(a: String, b: String): Boolean =
+        countNegationMarkers(a) != countNegationMarkers(b)
+
     /**
      * Returns true when the model appears to have echoed the immediately preceding history turn
      * (either verbatim or as a leaked leading clause, exact or lightly paraphrased) even though
@@ -879,11 +940,11 @@ object OpenAiTranslateClient {
         val cSrc = canonicalForDupCheck(sourceText)
         val cDst = canonicalForDupCheck(translatedText)
         if (cSrc.isEmpty() || cDst.isEmpty()) return false
-        val firstLineCanon = canonicalForDupCheck(
-            translatedText.replace("\r\n", "\n").substringBefore('\n')
-        )
+        val firstLine = translatedText.replace("\r\n", "\n").substringBefore('\n')
+        val firstLineCanon = canonicalForDupCheck(firstLine)
         val leadingClause = extractLeadingClause(translatedText)
-        val cLead = leadingClause?.first?.let { canonicalForDupCheck(it) }.orEmpty()
+        val leadRaw = leadingClause?.first.orEmpty()
+        val cLead = canonicalForDupCheck(leadRaw)
         val cLeadRem = leadingClause?.second?.let { canonicalForDupCheck(it) }.orEmpty()
 
         for ((prevSrc, prevDst) in recentHistory.takeLast(2)) {
@@ -893,24 +954,36 @@ object OpenAiTranslateClient {
             val srcOverlap = charOverlapRatio(cSrc, cPrevSrc)
             if (cSrc == cPrevSrc || srcOverlap >= 0.65) continue
 
-            if (cPrevDst.length >= 4 && cDst == cPrevDst) {
+            if (cPrevDst.length >= 4 && cDst == cPrevDst &&
+                hasQuestionMood(translatedText) == hasQuestionMood(prevDst)
+            ) {
                 return true
             }
             if (cDst.length > cPrevDst.length + 1 && cDst.startsWith(cPrevDst) && !cSrc.startsWith(cPrevSrc)) {
                 if (cPrevDst.length >= 5 ||
-                    (cPrevDst.length >= 3 && hasClauseBoundaryAfterPrefix(translatedText, cPrevDst.length))
+                    (isSubstantialClauseForEcho(cPrevDst, fuzzy = false) &&
+                        hasClauseBoundaryAfterPrefix(translatedText, cPrevDst.length))
                 ) {
                     return true
                 }
             }
-            if (translatedText.contains('\n') && cPrevDst.length >= 3 && firstLineCanon == cPrevDst) {
+            if (translatedText.contains('\n') &&
+                isSubstantialClauseForEcho(cPrevDst, fuzzy = false) &&
+                firstLineCanon == cPrevDst &&
+                hasQuestionMood(firstLine) == hasQuestionMood(prevDst)
+            ) {
                 return true
             }
             // Catch lightly paraphrased leading-clause echoes (e.g. prev="马鲁什这么说着，" followed by
-            // "马鲁什这样说着，眼里泛着泪光走进了房间。") when the Japanese source lines are distinct.
-            if (cLead.length >= 4 && cPrevDst.length >= 4 && cLeadRem.length >= 2 &&
+            // "马鲁什这样说着，眼里泛着泪光走进了房间。") while preserving negated/opposite clauses
+            // (e.g. "我喜欢你。" followed by "我不喜欢你，别再和我说话。") and short interjections.
+            if (isSubstantialClauseForEcho(cLead, fuzzy = true) &&
+                isSubstantialClauseForEcho(cPrevDst, fuzzy = true) &&
+                cLeadRem.length >= 2 &&
                 srcOverlap < 0.55 && !cSrc.startsWith(cPrevSrc) &&
-                charOverlapRatio(cLead, cPrevDst) >= 0.72
+                !hasNegationDifference(leadRaw, prevDst) &&
+                hasQuestionMood(leadRaw) == hasQuestionMood(prevDst) &&
+                charOverlapRatio(cLead, cPrevDst) >= 0.78
             ) {
                 return true
             }
@@ -920,8 +993,8 @@ object OpenAiTranslateClient {
 
     /**
      * When [translatedText] starts with a clause-bounded echo of the immediately preceding line
-     * in [recentHistory], returns the remaining non-duplicated tail cleanly (used as a zero-latency
-     * fallback when a poisoned cached line is read in cache-only/offline mode).
+     * in [recentHistory], returns the remaining non-duplicated tail cleanly. Never strips short
+     * interjections or clauses whose negation polarity / question mood differs from [recentHistory].
      */
     fun stripLeakedContextPrefix(
         sourceText: String,
@@ -937,7 +1010,7 @@ object OpenAiTranslateClient {
         val rem = leadingClause.second.trim()
         val cLead = canonicalForDupCheck(lead)
         val cRem = canonicalForDupCheck(rem)
-        if (cLead.length < 3 || cRem.length < 2) return null
+        if (!isSubstantialClauseForEcho(cLead, fuzzy = false) || cRem.length < 2) return null
 
         for ((prevSrc, prevDst) in recentHistory.takeLast(2)) {
             val cPrevSrc = canonicalForDupCheck(prevSrc)
@@ -945,14 +1018,14 @@ object OpenAiTranslateClient {
             if (cPrevSrc.isEmpty() || cPrevDst.isEmpty()) continue
             val srcOverlap = charOverlapRatio(cSrc, cPrevSrc)
             if (cSrc == cPrevSrc || srcOverlap >= 0.55 || cSrc.startsWith(cPrevSrc)) continue
+            if (hasNegationDifference(lead, prevDst) || hasQuestionMood(lead) != hasQuestionMood(prevDst)) continue
 
-            val exactClauseEcho = cLead == cPrevDst && cPrevDst.length >= 3
-            val fuzzyClauseEcho = cLead.length >= 4 && cPrevDst.length >= 4 &&
-                charOverlapRatio(cLead, cPrevDst) >= 0.72
+            val exactClauseEcho = cLead == cPrevDst && isSubstantialClauseForEcho(cPrevDst, fuzzy = false)
+            val fuzzyClauseEcho = isSubstantialClauseForEcho(cLead, fuzzy = true) &&
+                isSubstantialClauseForEcho(cPrevDst, fuzzy = true) &&
+                charOverlapRatio(cLead, cPrevDst) >= 0.78
             if (!exactClauseEcho && !fuzzyClauseEcho) continue
 
-            // Preserve a matching opening quote if the current line itself opened & closed a quote
-            // while the previous line did NOT leave that quote unclosed.
             val trimmedFull = translatedText.trim()
             val open = trimmedFull.firstOrNull()
             val close = open?.let { matchingClosingQuote(it) }
@@ -1065,32 +1138,42 @@ object OpenAiTranslateClient {
                 } else if (j == i + 1) {
                     // Only treat adjacent prefix/suffix containment or fuzzy clause echo as a batch
                     // merge leak when separated by a real clause/sentence/line boundary (never
-                    // reject negated choice pairs such as "Don't open it" / "Open it").
+                    // reject short interjections or negated/opposite pairs like "我喜欢你" / "我不喜欢你").
                     val leadJ = extractLeadingClause(trJ)
-                    val cLeadJ = leadJ?.first?.let { canonicalForDupCheck(it) }.orEmpty()
+                    val leadJRaw = leadJ?.first.orEmpty()
+                    val cLeadJ = canonicalForDupCheck(leadJRaw)
                     val cLeadJRem = leadJ?.second?.let { canonicalForDupCheck(it) }.orEmpty()
                     val tailI = extractTrailingClause(trI)
-                    val cTailI = tailI?.second?.let { canonicalForDupCheck(it) }.orEmpty()
+                    val tailIRaw = tailI?.second.orEmpty()
+                    val cTailI = canonicalForDupCheck(tailIRaw)
                     val cTailIHead = tailI?.first?.let { canonicalForDupCheck(it) }.orEmpty()
 
-                    if (cDstI.length >= 3 && cDstJ.length > cDstI.length + 1 &&
+                    if (isSubstantialClauseForEcho(cDstI, fuzzy = false) && cDstJ.length > cDstI.length + 1 &&
                         cDstJ.startsWith(cDstI) && !cSrcJ.startsWith(cSrcI) &&
                         hasClauseBoundaryAfterPrefix(trJ, cDstI.length)
                     ) {
                         rejected.add(j)
-                    } else if (cDstJ.length >= 3 && cDstI.length > cDstJ.length + 1 &&
+                    } else if (isSubstantialClauseForEcho(cDstJ, fuzzy = false) && cDstI.length > cDstJ.length + 1 &&
                         cDstI.endsWith(cDstJ) && !cSrcI.endsWith(cSrcJ) &&
                         hasClauseBoundaryBeforeSuffix(trI, cDstJ.length)
                     ) {
                         rejected.add(i)
-                    } else if (srcSim < 0.50 && cDstI.length >= 4 && cLeadJ.length >= 4 &&
+                    } else if (srcSim < 0.50 &&
+                        isSubstantialClauseForEcho(cDstI, fuzzy = true) &&
+                        isSubstantialClauseForEcho(cLeadJ, fuzzy = true) &&
                         cLeadJRem.length >= 2 && !cSrcJ.startsWith(cSrcI) &&
-                        charOverlapRatio(cLeadJ, cDstI) >= 0.72
+                        !hasNegationDifference(leadJRaw, trI) &&
+                        hasQuestionMood(leadJRaw) == hasQuestionMood(trI) &&
+                        charOverlapRatio(cLeadJ, cDstI) >= 0.78
                     ) {
                         rejected.add(j)
-                    } else if (srcSim < 0.50 && cDstJ.length >= 4 && cTailI.length >= 4 &&
+                    } else if (srcSim < 0.50 &&
+                        isSubstantialClauseForEcho(cDstJ, fuzzy = true) &&
+                        isSubstantialClauseForEcho(cTailI, fuzzy = true) &&
                         cTailIHead.length >= 2 && !cSrcI.endsWith(cSrcJ) &&
-                        charOverlapRatio(cTailI, cDstJ) >= 0.72
+                        !hasNegationDifference(tailIRaw, trJ) &&
+                        hasQuestionMood(tailIRaw) == hasQuestionMood(trJ) &&
+                        charOverlapRatio(cTailI, cDstJ) >= 0.78
                     ) {
                         rejected.add(i)
                     }
@@ -1137,7 +1220,7 @@ object OpenAiTranslateClient {
     internal fun cleanModelOutput(raw: String): String {
         var text = raw.replace("\r\n", "\n").replace('\r', '\n').trim()
         // Strip <think>...</think> or <thought>...</thought> reasoning blocks produced by reasoning models
-        text = text.replace(Regex("(?is)<(?:think|thought)>.*?</(?:think|thought)>"), "").trim()
+        text = text.replace(THINK_BLOCK_REGEX, "").trim()
         if (text.startsWith("```") && text.endsWith("```") && text.length >= 6) {
             val firstNl = text.indexOf('\n')
             if (firstNl in 3 until text.length - 3) {

@@ -203,6 +203,7 @@ uint64_t input_take_long_touch_click_cancel(void);
 
 void handle_window_events(void);
 void handle_events(void);
+void input_drain_stale_taps_after_wait(void);
 #if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 void input_reset_after_runtime_menu(void);
 #endif
