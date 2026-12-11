@@ -68,7 +68,7 @@ object OpenAiTranslateClient {
      * `/chat/completions` endpoint URL.
      */
     fun resolveCompletionsEndpoint(rawBaseUrl: String): String {
-        val trimmed = rawBaseUrl.trim().trimEnd('/')
+        val trimmed = rawBaseUrl.trim()
         if (trimmed.isEmpty()) {
             throw TranslateException(0, "API Base URL 不能为空")
         }
@@ -81,27 +81,28 @@ object OpenAiTranslateClient {
         if (scheme != "http" && scheme != "https") {
             throw TranslateException(0, "API Base URL 必须以 http:// 或 https:// 开头")
         }
-        if (uri.host.isNullOrBlank()) {
+        val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+        if (host.isBlank()) {
             throw TranslateException(0, "API Base URL 缺少主机名")
         }
-        val lower = trimmed.lowercase(Locale.ROOT)
-        if (lower.endsWith("/chat/completions")) {
-            return trimmed
+        if (scheme == "http" && !AiTranslateConfig.isLocalOrLanHost(host)) {
+            throw TranslateException(0, "非本机/局域网地址请使用 https:// 协议")
         }
-        val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+        val authority = uri.rawAuthority
+            ?: throw TranslateException(0, "API Base URL 缺少主机名")
         val path = uri.rawPath.orEmpty().trimEnd('/')
-        if (host == "generativelanguage.googleapis.com") {
-            if (path.isEmpty()) {
-                return "$trimmed/v1beta/openai/chat/completions"
-            }
-            if (path.equals("/v1beta", ignoreCase = true) || path.equals("/v1", ignoreCase = true)) {
-                return "$trimmed/openai/chat/completions"
-            }
+        val resolvedPath = when {
+            path.lowercase(Locale.ROOT).endsWith("/chat/completions") -> path
+            host == "generativelanguage.googleapis.com" && path.isEmpty() ->
+                "/v1beta/openai/chat/completions"
+            host == "generativelanguage.googleapis.com" &&
+                (path.equals("/v1beta", ignoreCase = true) || path.equals("/v1", ignoreCase = true)) ->
+                "$path/openai/chat/completions"
+            path.isEmpty() -> "/v1/chat/completions"
+            else -> "$path/chat/completions"
         }
-        if (path.isEmpty()) {
-            return "$trimmed/v1/chat/completions"
-        }
-        return "$trimmed/chat/completions"
+        val querySuffix = uri.rawQuery?.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
+        return "$scheme://$authority$resolvedPath$querySuffix"
     }
 
     @JvmOverloads
@@ -297,6 +298,7 @@ object OpenAiTranslateClient {
 
     private fun extractMessageContent(msg: JSONObject): String {
         val raw = msg.opt("content") ?: return ""
+        if (raw === JSONObject.NULL) return ""
         if (raw is String) return raw
         if (raw is JSONArray) {
             val sb = StringBuilder()
@@ -307,7 +309,7 @@ object OpenAiTranslateClient {
             }
             return sb.toString()
         }
-        return raw.toString()
+        return ""
     }
 
     private fun extractApiErrorMessage(root: JSONObject): String? {

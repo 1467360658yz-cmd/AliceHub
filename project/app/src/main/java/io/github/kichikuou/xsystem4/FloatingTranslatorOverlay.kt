@@ -221,6 +221,13 @@ internal class FloatingTranslatorOverlay(
                 positionCardFromConfig()
             }
         }
+        card.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            val h = bottom - top
+            val oldH = oldBottom - oldTop
+            if (h > 0 && h != oldH) {
+                clampCardToParent(card)
+            }
+        }
         reloadConfigAndSync()
     }
 
@@ -244,10 +251,15 @@ internal class FloatingTranslatorOverlay(
             return
         }
 
-        if (cache == null || cacheGameKey != next.gameKey) {
+        val currentCache = cache
+        if (currentCache == null || cacheGameKey != next.gameKey) {
             flushCacheNowAsync()
             cache = if (next.gameKey.isNotEmpty()) AiTranslateCache.open(activity, next.gameKey) else null
             cacheGameKey = next.gameKey
+        } else if (currentCache.wasClearedExternally()) {
+            handler.removeCallbacks(flushCacheRunnable)
+            cacheFlushScheduled = false
+            cache = if (next.gameKey.isNotEmpty()) AiTranslateCache.open(activity, next.gameKey) else null
         }
 
         val activeNow = isResumed && !isPausedByUser
@@ -328,6 +340,38 @@ internal class FloatingTranslatorOverlay(
         rootContainer = null
     }
 
+    private fun cacheKeyFor(source: String, cfg: AiTranslateConfig.EffectiveConfig): String =
+        AiTranslateCache.buildKey(
+            sourceText = source,
+            targetLanguage = cfg.targetLanguage,
+            glossary = cfg.glossary,
+            customPrompt = cfg.customPrompt,
+            sourceLanguage = cfg.sourceLanguage,
+            model = cfg.model
+        )
+
+    private fun cacheGet(source: String, cfg: AiTranslateConfig.EffectiveConfig): String? =
+        cache?.get(
+            sourceText = source,
+            targetLanguage = cfg.targetLanguage,
+            glossary = cfg.glossary,
+            customPrompt = cfg.customPrompt,
+            sourceLanguage = cfg.sourceLanguage,
+            model = cfg.model
+        )
+
+    private fun cachePut(source: String, cfg: AiTranslateConfig.EffectiveConfig, translated: String) {
+        cache?.put(
+            sourceText = source,
+            targetLanguage = cfg.targetLanguage,
+            glossary = cfg.glossary,
+            translated = translated,
+            customPrompt = cfg.customPrompt,
+            sourceLanguage = cfg.sourceLanguage,
+            model = cfg.model
+        )
+    }
+
     /**
      * Synchronous fallback callback for callers that wait directly inside JNI.
      */
@@ -336,17 +380,17 @@ internal class FloatingTranslatorOverlay(
         if (started.isNotEmpty()) return started
         val cfg = config
         val source = AiTranslateTextPipeline.normalizeCapturedText(sourceUtf8)
-        val key = AiTranslateCache.buildKey(source, cfg.targetLanguage, cfg.glossary)
+        val key = cacheKeyFor(source, cfg)
         val slot = synchronized(inFlightLock) { inFlightSlots[key] }
         if (slot != null) {
-            val waitMs = (cfg.timeoutSeconds * 1000L).coerceAtMost(15_000L)
+            val waitMs = (cfg.timeoutSeconds * 1000L).coerceIn(5_000L, 65_000L)
             val waited = slot.await(waitMs)
             if (!waited.isNullOrEmpty()) {
                 recordContext(source, waited)
                 return waited
             }
         }
-        return cache?.get(source, cfg.targetLanguage, cfg.glossary)
+        return cacheGet(source, cfg)
     }
 
     /**
@@ -363,7 +407,7 @@ internal class FloatingTranslatorOverlay(
         val source = AiTranslateTextPipeline.normalizeCapturedText(sourceUtf8)
         if (!AiTranslateTextPipeline.isMeaningfulText(source)) return null
 
-        val cached = cache?.get(source, cfg.targetLanguage, cfg.glossary)
+        val cached = cacheGet(source, cfg)
         if (!cached.isNullOrEmpty()) {
             recordContext(source, cached)
             return cached
@@ -372,7 +416,7 @@ internal class FloatingTranslatorOverlay(
         if (cacheOnly) return null
         if (!cfg.isReadyToTranslate()) return null
 
-        val key = AiTranslateCache.buildKey(source, cfg.targetLanguage, cfg.glossary)
+        val key = cacheKeyFor(source, cfg)
         val ownedSlot: PendingSlot?
         synchronized(inFlightLock) {
             if (inFlightSlots.containsKey(key)) {
@@ -400,7 +444,7 @@ internal class FloatingTranslatorOverlay(
                         )
                         if (!isDestroyed && !cancelHandle.cancelled && res.translatedText.isNotBlank()) {
                             translatedOut = res.translatedText
-                            cache?.put(source, cfg.targetLanguage, cfg.glossary, res.translatedText)
+                            cachePut(source, cfg, res.translatedText)
                             scheduleCacheFlush()
                             recordContext(source, res.translatedText)
                         }
@@ -438,12 +482,12 @@ internal class FloatingTranslatorOverlay(
         val source = AiTranslateTextPipeline.normalizeCapturedText(sourceUtf8)
         if (source.isEmpty()) return null
 
-        val cached = cache?.get(source, cfg.targetLanguage, cfg.glossary)
+        val cached = cacheGet(source, cfg)
         if (!cached.isNullOrEmpty()) {
             recordContext(source, cached)
             return cached
         }
-        val key = AiTranslateCache.buildKey(source, cfg.targetLanguage, cfg.glossary)
+        val key = cacheKeyFor(source, cfg)
         val stillRunning = synchronized(inFlightLock) { inFlightSlots.containsKey(key) }
         return if (stillRunning) "" else null
     }
@@ -451,6 +495,10 @@ internal class FloatingTranslatorOverlay(
     /**
      * Pre-translates upcoming dialogue/menu lines in parallel chunked batches so lines are
      * already cached before the player advances to them.
+     *
+     * When [blocking] is true (active choice menu batch), the batch always runs even if
+     * lookahead prefetch is disabled (`prefetchCount == 0`), while still executing on the
+     * background worker so native callers polling [pollTranslateForInject] keep pumping SDL events.
      */
     override fun prefetchBatchForInject(sourcesUtf8: List<String>, blocking: Boolean) {
         if (isDestroyed || !isResumed || isPausedByUser) return
@@ -469,9 +517,9 @@ internal class FloatingTranslatorOverlay(
                 if (pendingItems.size >= maxItems) break
                 val source = AiTranslateTextPipeline.normalizeCapturedText(raw)
                 if (!AiTranslateTextPipeline.isMeaningfulText(source)) continue
-                val key = AiTranslateCache.buildKey(source, cfg.targetLanguage, cfg.glossary)
+                val key = cacheKeyFor(source, cfg)
                 if (!seenKeys.add(key)) continue
-                if (!cache?.get(source, cfg.targetLanguage, cfg.glossary).isNullOrEmpty()) continue
+                if (!cacheGet(source, cfg).isNullOrEmpty()) continue
                 if (inFlightSlots.containsKey(key)) continue
                 val slot = PendingSlot()
                 inFlightSlots[key] = slot
@@ -493,7 +541,7 @@ internal class FloatingTranslatorOverlay(
                         for ((idx, tr) in translated) {
                             val item = chunk.getOrNull(idx) ?: continue
                             if (tr.isNotBlank()) {
-                                cache?.put(item.first, cfg.targetLanguage, cfg.glossary, tr)
+                                cachePut(item.first, cfg, tr)
                                 resolvedMap[item.second] = tr
                                 storedAny = true
                             }
@@ -520,7 +568,22 @@ internal class FloatingTranslatorOverlay(
         }
 
         if (blocking) {
-            runChunk(pendingItems)
+            // Priority menu batch: submit all items in a single worker request so callers
+            // immediately polling in-flight slots pump SDL events without stalling the UI.
+            try {
+                injectExecutor.execute { runChunk(pendingItems) }
+            } catch (_: Throwable) {
+                synchronized(inFlightLock) {
+                    for ((_, key, slot) in pendingItems) {
+                        if (inFlightSlots[key] === slot) {
+                            inFlightSlots.remove(key)
+                        }
+                    }
+                }
+                for ((_, _, slot) in pendingItems) {
+                    slot.complete(null)
+                }
+            }
             return
         }
 
@@ -644,7 +707,7 @@ internal class FloatingTranslatorOverlay(
         }
 
         if (!forceRefresh) {
-            val cached = cache?.get(source, cfg.targetLanguage, cfg.glossary)
+            val cached = cacheGet(source, cfg)
             if (!cached.isNullOrEmpty()) {
                 cancelOverlayInFlight()
                 setStatus(0xFF4CD964.toInt(), activity.getString(R.string.ai_translate_status_cached))
@@ -679,7 +742,7 @@ internal class FloatingTranslatorOverlay(
             activeCancelHandle = null
             activeJob = null
             outcome.onSuccess { res ->
-                cache?.put(source, cfg.targetLanguage, cfg.glossary, res.translatedText)
+                cachePut(source, cfg, res.translatedText)
                 scheduleCacheFlush()
                 setStatus(0xFF4CD964.toInt(), activity.getString(R.string.ai_translate_status_done_ms, res.latencyMs))
                 translatedTextView?.text = res.translatedText
@@ -998,6 +1061,13 @@ internal class FloatingTranslatorOverlay(
         var startTx = 0f
         var startTy = 0f
         var dragging = false
+        val restoreToolbarRunnable = Runnable {
+            if (!isDestroyed && !dragging && config.overlayTransparent) {
+                val updated = AiTranslateConfig.updateOverlayTransparent(activity, false)
+                config = updated.effectiveForGame(config.gameKey)
+                applyVisualStyle()
+            }
+        }
 
         target.setOnTouchListener { v, event ->
             // When locked, prevent dragging and let taps pass straight through to the game.
@@ -1010,6 +1080,10 @@ internal class FloatingTranslatorOverlay(
                     startTx = v.translationX
                     startTy = v.translationY
                     dragging = false
+                    handler.removeCallbacks(restoreToolbarRunnable)
+                    if (config.overlayTransparent) {
+                        handler.postDelayed(restoreToolbarRunnable, 600L)
+                    }
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -1017,6 +1091,7 @@ internal class FloatingTranslatorOverlay(
                     val dy = event.rawY - downRawY
                     if (!dragging && (abs(dx) > dp(4) || abs(dy) > dp(4))) {
                         dragging = true
+                        handler.removeCallbacks(restoreToolbarRunnable)
                     }
                     if (dragging) {
                         // Allow free dragging anywhere on screen and past all 4 screen edges,
@@ -1032,6 +1107,7 @@ internal class FloatingTranslatorOverlay(
                     true
                 }
                 MotionEvent.ACTION_UP -> {
+                    handler.removeCallbacks(restoreToolbarRunnable)
                     if (dragging) {
                         val pw = parent.width.coerceAtLeast(1).toFloat()
                         val ph = parent.height.coerceAtLeast(1).toFloat()
@@ -1048,10 +1124,27 @@ internal class FloatingTranslatorOverlay(
                     }
                     true
                 }
-                MotionEvent.ACTION_CANCEL -> true
+                MotionEvent.ACTION_CANCEL -> {
+                    handler.removeCallbacks(restoreToolbarRunnable)
+                    true
+                }
                 else -> false
             }
         }
+    }
+
+    private fun clampCardToParent(card: View) {
+        val parent = rootContainer ?: return
+        val pw = parent.width
+        val ph = parent.height
+        if (pw <= 0 || ph <= 0 || card.width <= 0 || card.height <= 0) return
+        val keepReachable = dp(24).toFloat()
+        val minX = -(card.width.toFloat() - keepReachable).coerceAtLeast(0f)
+        val maxX = (pw.toFloat() - keepReachable).coerceAtLeast(0f)
+        val minY = -(card.height.toFloat() - keepReachable).coerceAtLeast(0f)
+        val maxY = (ph.toFloat() - keepReachable).coerceAtLeast(0f)
+        card.translationX = card.translationX.coerceIn(minX, maxX)
+        card.translationY = card.translationY.coerceIn(minY, maxY)
     }
 
     private fun positionCardFromConfig() {

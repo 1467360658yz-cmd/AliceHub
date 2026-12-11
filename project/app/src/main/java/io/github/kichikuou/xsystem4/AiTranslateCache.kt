@@ -13,7 +13,8 @@ import java.security.MessageDigest
  * immediately without spending API calls or tokens.
  */
 class AiTranslateCache private constructor(
-    private val cacheFile: File
+    private val cacheFile: File,
+    private val clearGenFile: File
 ) {
     companion object {
         private const val CACHE_DIR_NAME = "ai_translate_cache"
@@ -21,7 +22,8 @@ class AiTranslateCache private constructor(
 
         fun open(context: Context, gameKey: String): AiTranslateCache {
             val file = cacheFileFor(context, gameKey)
-            return AiTranslateCache(file).apply { loadFromDisk() }
+            val genFile = clearGenFileFor(context, gameKey)
+            return AiTranslateCache(file, genFile).apply { loadFromDisk() }
         }
 
         fun count(context: Context, gameKey: String?): Int {
@@ -39,13 +41,26 @@ class AiTranslateCache private constructor(
         fun clear(context: Context, gameKey: String?): Boolean {
             val norm = AiTranslateConfig.normalizeGameKey(gameKey) ?: return false
             val file = cacheFileFor(context, norm)
-            return !file.exists() || file.delete()
+            val deleted = !file.exists() || file.delete()
+            bumpClearGen(clearGenFileFor(context, norm))
+            return deleted
         }
 
-        fun buildKey(sourceText: String, targetLanguage: String, glossary: String): String {
+        @JvmOverloads
+        fun buildKey(
+            sourceText: String,
+            targetLanguage: String,
+            glossary: String,
+            customPrompt: String = "",
+            sourceLanguage: String = AiTranslateConfig.SOURCE_AUTO,
+            model: String = ""
+        ): String {
             val normalizedSource = normalizeSource(sourceText)
             val normGlossary = glossary.trim()
-            val payload = "${targetLanguage.trim()}\u0000$normGlossary\u0000$normalizedSource"
+            val normPrompt = customPrompt.trim()
+            val normSourceLang = sourceLanguage.trim().ifEmpty { AiTranslateConfig.SOURCE_AUTO }
+            val normModel = model.trim()
+            val payload = "${targetLanguage.trim()}\u0000$normSourceLang\u0000$normModel\u0000$normGlossary\u0000$normPrompt\u0000$normalizedSource"
             return sha256Hex(payload)
         }
 
@@ -56,6 +71,29 @@ class AiTranslateCache private constructor(
             val dir = File(context.applicationContext.filesDir, CACHE_DIR_NAME)
             val safeId = sha256Hex(gameKey.trim().lowercase()).take(24)
             return File(dir, "cache_$safeId.json")
+        }
+
+        internal fun clearGenFileFor(context: Context, gameKey: String): File {
+            val dir = File(context.applicationContext.filesDir, CACHE_DIR_NAME)
+            val safeId = sha256Hex(gameKey.trim().lowercase()).take(24)
+            return File(dir, "cache_$safeId.gen")
+        }
+
+        private fun readClearGen(file: File): String = try {
+            if (file.isFile) file.readText(Charsets.UTF_8).trim() else ""
+        } catch (_: Throwable) {
+            ""
+        }
+
+        private fun bumpClearGen(file: File) {
+            try {
+                val parent = file.parentFile
+                if (parent != null && !parent.isDirectory) {
+                    parent.mkdirs()
+                }
+                file.writeText("${System.currentTimeMillis()}:${System.nanoTime()}", Charsets.UTF_8)
+            } catch (_: Throwable) {
+            }
         }
 
         private fun sha256Hex(input: String): String {
@@ -76,15 +114,36 @@ class AiTranslateCache private constructor(
             size > MAX_ENTRIES
     }
     private var dirty = false
+    @Volatile
+    private var loadedClearGen: String = ""
 
-    fun get(sourceText: String, targetLanguage: String, glossary: String): String? = synchronized(lock) {
-        entries[buildKey(sourceText, targetLanguage, glossary)]
+    fun wasClearedExternally(): Boolean = readClearGen(clearGenFile) != loadedClearGen
+
+    @JvmOverloads
+    fun get(
+        sourceText: String,
+        targetLanguage: String,
+        glossary: String,
+        customPrompt: String = "",
+        sourceLanguage: String = AiTranslateConfig.SOURCE_AUTO,
+        model: String = ""
+    ): String? = synchronized(lock) {
+        entries[buildKey(sourceText, targetLanguage, glossary, customPrompt, sourceLanguage, model)]
     }
 
-    fun put(sourceText: String, targetLanguage: String, glossary: String, translated: String) = synchronized(lock) {
+    @JvmOverloads
+    fun put(
+        sourceText: String,
+        targetLanguage: String,
+        glossary: String,
+        translated: String,
+        customPrompt: String = "",
+        sourceLanguage: String = AiTranslateConfig.SOURCE_AUTO,
+        model: String = ""
+    ) = synchronized(lock) {
         val clean = translated.trim()
         if (clean.isEmpty()) return
-        entries[buildKey(sourceText, targetLanguage, glossary)] = clean
+        entries[buildKey(sourceText, targetLanguage, glossary, customPrompt, sourceLanguage, model)] = clean
         dirty = true
     }
 
@@ -96,11 +155,21 @@ class AiTranslateCache private constructor(
         if (cacheFile.exists()) {
             cacheFile.delete()
         }
+        bumpClearGen(clearGenFile)
+        loadedClearGen = readClearGen(clearGenFile)
     }
 
     fun flushToDisk() {
         val snapshot: LinkedHashMap<String, String>
         synchronized(lock) {
+            val diskGen = readClearGen(clearGenFile)
+            if (diskGen != loadedClearGen) {
+                // Another process cleared this cache; drop in-memory entries instead of resurrecting them.
+                entries.clear()
+                dirty = false
+                loadedClearGen = diskGen
+                return
+            }
             if (!dirty) return
             snapshot = LinkedHashMap(entries)
             dirty = false
@@ -141,6 +210,7 @@ class AiTranslateCache private constructor(
     private fun loadFromDisk() = synchronized(lock) {
         entries.clear()
         dirty = false
+        loadedClearGen = readClearGen(clearGenFile)
         if (!cacheFile.isFile) return
         try {
             val root = JSONObject(cacheFile.readText(Charsets.UTF_8))

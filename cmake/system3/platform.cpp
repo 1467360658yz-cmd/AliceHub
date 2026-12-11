@@ -340,7 +340,7 @@ char *alicehub_sys3_translate_for_inject(const char *utf8, bool cache_only)
 
             // Non-freezing wait: pump SDL events every 16ms while background worker finishes.
             if (pending && !cache_only) {
-                const int64_t deadline_ms = sys3_cap_now_ms() + 15000;
+                const int64_t deadline_ms = sys3_cap_now_ms() + 65000;
                 while (alicehub_sys3_is_inject_enabled() && sys3_cap_now_ms() < deadline_ms) {
                     SDL_PumpEvents();
                     SDL_Delay(16);

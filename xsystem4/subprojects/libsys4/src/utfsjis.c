@@ -1149,7 +1149,10 @@ int sjis_index(const char *_src, int index)
 #define DYN_SJIS_TRAILS 125u
 #define DYN_SJIS_SLOTS (17u * DYN_SJIS_TRAILS)
 #define DYN_GBK_TRAILS 94u
-#define DYN_GBK_SLOTS (6u * DYN_GBK_TRAILS)
+/* Reserve the leading 16 codes (0xAAA1..0xAAB0) so dynamic Unicode slots never
+ * collide with static gbk_extras[] (0xAAA1..0xAAA4). */
+#define DYN_GBK_RESERVED 16u
+#define DYN_GBK_SLOTS (6u * DYN_GBK_TRAILS - DYN_GBK_RESERVED)
 
 static int dyn_unicode_active = 0;
 static pthread_mutex_t dyn_unicode_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -1162,8 +1165,12 @@ static uint32_t dyn_lru_tick = 0;
 static int dyn_slot_index(uint8_t b1, uint8_t b2, bool gbk)
 {
 	if (gbk) {
-		if (b1 >= 0xaa && b1 <= 0xaf && b2 >= 0xa1 && b2 <= 0xfe)
-			return (int)((b1 - 0xaa) * DYN_GBK_TRAILS + (b2 - 0xa1));
+		if (b1 >= 0xaa && b1 <= 0xaf && b2 >= 0xa1 && b2 <= 0xfe) {
+			unsigned raw = (unsigned)(b1 - 0xaa) * DYN_GBK_TRAILS + (unsigned)(b2 - 0xa1);
+			if (raw < DYN_GBK_RESERVED)
+				return -1;
+			return (int)(raw - DYN_GBK_RESERVED);
+		}
 		return -1;
 	}
 	if (b2 < 0x80 || b2 > 0xfc)
@@ -1178,8 +1185,9 @@ static int dyn_slot_index(uint8_t b1, uint8_t b2, bool gbk)
 static uint16_t dyn_slot_to_bytes(int slot, bool gbk)
 {
 	if (gbk) {
-		uint8_t b1 = (uint8_t)(0xaa + (slot / (int)DYN_GBK_TRAILS));
-		uint8_t b2 = (uint8_t)(0xa1 + (slot % (int)DYN_GBK_TRAILS));
+		int raw = slot + (int)DYN_GBK_RESERVED;
+		uint8_t b1 = (uint8_t)(0xaa + (raw / (int)DYN_GBK_TRAILS));
+		uint8_t b2 = (uint8_t)(0xa1 + (raw % (int)DYN_GBK_TRAILS));
 		return (uint16_t)((b1 << 8) | b2);
 	}
 	int lead_idx = slot / (int)DYN_SJIS_TRAILS;

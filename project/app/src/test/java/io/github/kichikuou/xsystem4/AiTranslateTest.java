@@ -182,8 +182,15 @@ public class AiTranslateTest {
         assertEquals("你好", reopened.get("こんにちは", "简体中文", "ランス=兰斯"));
         assertNull(reopened.get("こんにちは", "简体中文", "ランス=蓝斯"));
         assertNull(reopened.get("こんにちは", "English", "ランス=兰斯"));
+        assertNull(reopened.get("こんにちは", "简体中文", "ランス=兰斯", "更热血一点", AiTranslateConfig.SOURCE_AUTO, ""));
+        assertNull(reopened.get("こんにちは", "简体中文", "ランス=兰斯", "", "日本語", ""));
+        assertNull(reopened.get("こんにちは", "简体中文", "ランス=兰斯", "", AiTranslateConfig.SOURCE_AUTO, "gemini-3.8-flash"));
 
+        // External clear (from settings process) must prevent an already-open cache from resurrecting entries.
+        reopened.put("さようなら", "简体中文", "ランス=兰斯", "再见");
         assertTrue(AiTranslateCache.Companion.clear(context, gameKey));
+        assertTrue(reopened.wasClearedExternally());
+        reopened.flushToDisk();
         assertEquals(0, AiTranslateCache.Companion.count(context, gameKey));
     }
 
@@ -201,6 +208,24 @@ public class AiTranslateTest {
                 "https://proxy.example.com/custom/chat/completions",
                 OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint("https://proxy.example.com/custom/chat/completions")
         );
+        assertEquals(
+                "https://proxy.example.com/v1/chat/completions?api-version=2026-01-01",
+                OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint("https://proxy.example.com/v1?api-version=2026-01-01")
+        );
+        assertEquals(
+                "http://192.168.1.50:11434/v1/chat/completions",
+                OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint("http://192.168.1.50:11434/v1")
+        );
+        assertEquals(
+                "http://[::1]:11434/v1/chat/completions",
+                OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint("http://[::1]:11434/v1")
+        );
+        try {
+            OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint("http://api.example.com/v1");
+            fail("Expected TranslateException for non-LAN cleartext HTTP");
+        } catch (Throwable expected) {
+            assertTrue(expected instanceof OpenAiTranslateClient.TranslateException);
+        }
         assertEquals(
                 "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
                 OpenAiTranslateClient.INSTANCE.resolveCompletionsEndpoint("https://generativelanguage.googleapis.com/v1beta/openai")
@@ -255,6 +280,14 @@ public class AiTranslateTest {
                         "{\"choices\":[{\"message\":{\"content\":\"<think>internal reasoning</think>\\n```\\n你好，世界！\\n```\"}}]}"
                 )
         );
+        try {
+            OpenAiTranslateClient.INSTANCE.extractTranslatedText(
+                    "{\"choices\":[{\"message\":{\"content\":null}}]}"
+            );
+            fail("Expected TranslateException for null message content");
+        } catch (Throwable expected) {
+            assertTrue(expected instanceof OpenAiTranslateClient.TranslateException);
+        }
     }
 
     @Test
@@ -578,5 +611,36 @@ public class AiTranslateTest {
         assertFalse(AiTranslateConfig.INSTANCE.hasCustomOverlayPosition(-1f, -1f));
         assertFalse(AiTranslateConfig.INSTANCE.hasCustomOverlayPosition(
                 AiTranslateConfig.UNSET_OVERLAY_POS, AiTranslateConfig.UNSET_OVERLAY_POS));
+    }
+
+    @Test
+    public void presetSwitchClearsApiKeyForDifferentHostAndDialogsDismissOnDestroy() {
+        Context context = RuntimeEnvironment.getApplication();
+        Intent intent = new Intent(context, AiTranslateSettingsActivity.class);
+        intent.putExtra(AiTranslateSettingsActivity.EXTRA_GAME_ID, GameCatalog.ID_RANCE10);
+        intent.putExtra(AiTranslateSettingsActivity.EXTRA_GAME_KEY, "Rance10PresetKeyTest");
+        org.robolectric.android.controller.ActivityController<AiTranslateSettingsActivity> controller =
+                Robolectric.buildActivity(AiTranslateSettingsActivity.class, intent).create().resume();
+        AiTranslateSettingsActivity activity = controller.get();
+
+        EditText baseUrl = activity.findViewById(R.id.input_ai_base_url);
+        EditText apiKey = activity.findViewById(R.id.input_ai_api_key);
+        baseUrl.setText("https://api.deepseek.com/v1");
+        apiKey.setText("sk-deepseek-secret");
+
+        android.widget.LinearLayout presetRow = activity.findViewById(R.id.ai_preset_row);
+        assertTrue(presetRow.getChildCount() >= 2);
+        // Click Gemini preset (index 1, different host) -> key must be cleared.
+        presetRow.getChildAt(1).performClick();
+        assertEquals("", apiKey.getText().toString());
+        assertTrue(baseUrl.getText().toString().contains("generativelanguage.googleapis.com"));
+
+        // Opening target language picker and destroying activity must dismiss the tracked dialog.
+        activity.findViewById(R.id.btn_ai_target_lang).performClick();
+        AlertDialog dlg = ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull(dlg);
+        assertTrue(dlg.isShowing());
+        controller.pause().stop().destroy();
+        assertFalse(dlg.isShowing());
     }
 }

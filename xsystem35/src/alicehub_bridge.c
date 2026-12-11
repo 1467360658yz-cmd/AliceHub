@@ -1401,7 +1401,7 @@ char *texthook_android_translate_for_inject(const char *utf8, bool cache_only) {
 			if (pending && !cache_only) {
 				Uint32 start_ticks = SDL_GetTicks();
 				while (texthook_android_is_inject_enabled() &&
-				       (Uint32)(SDL_GetTicks() - start_ticks) < 15000U) {
+				       (Uint32)(SDL_GetTicks() - start_ticks) < 65000U) {
 					SDL_PumpEvents();
 					SDL_Delay(16);
 					jbyteArray poll_arr = (jbyteArray)(*env)->CallStaticObjectMethod(env, cls, poll_mid, in_arr);

@@ -76,6 +76,43 @@ static int default_element;
 static int last_selected_element;
 /* キーボードによる選択操作用 */
 static int keymode = 0;
+#ifdef __ANDROID__
+/* 翻译后的选项文本缓存（用于高亮重绘及宽度截断） */
+static char *sel_tr_utf[ELEMENT_MAX];
+
+static void sel_clear_translated(void) {
+	for (int i = 0; i < ELEMENT_MAX; i++) {
+		free(sel_tr_utf[i]);
+		sel_tr_utf[i] = NULL;
+	}
+}
+
+static void sel_draw_utf8_clamped(int x, int y, const char *utf8, int col, int size, int max_w) {
+	if (!utf8 || !*utf8) return;
+	if (max_w <= 0) {
+		ags_drawStringUtf8(x, y, utf8, col, size, NULL);
+		return;
+	}
+	int cur_x = x;
+	int end_x = x + max_w;
+	const char *p = utf8;
+	while (*p) {
+		unsigned char b = (unsigned char)*p;
+		size_t clen = 1;
+		if ((b & 0xe0) == 0xc0 && p[1]) clen = 2;
+		else if ((b & 0xf0) == 0xe0 && p[1] && p[2]) clen = 3;
+		else if ((b & 0xf8) == 0xf0 && p[1] && p[2] && p[3]) clen = 4;
+		int est_w = (b < 0x80) ? (size / 2) : size;
+		if (cur_x > x && cur_x + est_w > end_x)
+			break;
+		char chbuf[8];
+		memcpy(chbuf, p, clen);
+		chbuf[clen] = '\0';
+		cur_x += ags_drawStringUtf8(cur_x, y, chbuf, col, size, NULL);
+		p += clen;
+	}
+}
+#endif
 
 
 /**************** Private Instance Methods **********************/
@@ -316,6 +353,7 @@ static void init_selwindow() {
 		break;
 	}
 #ifdef __ANDROID__
+	sel_clear_translated();
 	if (texthook_android_is_inject_enabled() && regnum > 0) {
 		char *utfs[ELEMENT_MAX];
 		size_t total = 0;
@@ -342,7 +380,7 @@ static void init_selwindow() {
 					off += l;
 					emitted++;
 				}
-				texthook_android_prefetch_batch(payload, off, false);
+				texthook_android_prefetch_batch(payload, off, true);
 				free(payload);
 			}
 		}
@@ -355,11 +393,13 @@ static void init_selwindow() {
 				for (char *p = tr_utf; *p; p++) {
 					if (*p == '\r' || *p == '\n') *p = ' ';
 				}
-				ags_drawStringUtf8(r.x + 2, r.y + i * (sel.MsgFontSize + 2) + 2, tr_utf, sel.MsgFontColor, sel.MsgFontSize, NULL);
+				sel_tr_utf[i] = tr_utf;
+				sel_draw_utf8_clamped(r.x + 2, r.y + i * (sel.MsgFontSize + 2) + 2,
+						      tr_utf, sel.MsgFontColor, sel.MsgFontSize, r.w - 4);
 			} else {
+				free(tr_utf);
 				ags_drawString(r.x + 2, r.y + i * (sel.MsgFontSize + 2) + 2, elm[i], sel.MsgFontColor, sel.MsgFontSize, NULL);
 			}
-			free(tr_utf);
 			free(utfs[i]);
 		}
 	} else
@@ -395,6 +435,9 @@ static void init_selwindow() {
 }
 
 static void remove_selwindow() {
+#ifdef __ANDROID__
+	sel_clear_translated();
+#endif
 	if (sel.win->save) {
 		ags_restoreRegion(saveimg, saveArea.x, saveArea.y);
 		ags_updateArea(saveArea.x, saveArea.y, saveArea.w, saveArea.h);
@@ -452,6 +495,12 @@ static void encloseElement(int sw, int no) {
 			lineEncloseElement(r, 255, false); break;
 		case 2:
 			ags_fillRectangle(r->x, r->y, r->w +2, r->h +2, sel.MsgFontColor);
+#ifdef __ANDROID__
+			if (no >= 0 && no < ELEMENT_MAX && sel_tr_utf[no] && sel_tr_utf[no][0] != '\0') {
+				sel_draw_utf8_clamped(r->x + 2, r->y + 2, sel_tr_utf[no],
+						      sel.WinBackgroundColor, sel.MsgFontSize, r->w - 2);
+			} else
+#endif
 			ags_drawString(r->x +2, r->y +2, elm[no], sel.WinBackgroundColor, sel.MsgFontSize, NULL);
 			ags_updateArea(r->x, r->y, r->w +2, r->h +2);
 			break;

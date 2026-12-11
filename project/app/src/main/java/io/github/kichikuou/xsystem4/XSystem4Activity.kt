@@ -1777,7 +1777,7 @@ class XSystem4Activity : SDLActivity() {
         val crashLogPath = java.io.File(getExternalFilesDir(null) ?: filesDir, "crash.log").absolutePath
         SDLActivity.nativeSetenv("XSYSTEM4_CRASH_LOG_PATH", crashLogPath)
         val aiLaunchCfg = AiTranslateConfig.load(this).effectiveForGame(currentAiTranslateGameKey())
-        if (aiLaunchCfg.isInjectMode && (aiLaunchCfg.enabled || aiLaunchCfg.isReadyToTranslate())) {
+        if (aiLaunchCfg.enabled && aiLaunchCfg.isInjectMode) {
             SDLActivity.nativeSetenv("XSYSTEM4_AI_INJECT_FONTS", "1")
         }
         if (Build.SUPPORTED_ABIS.any { it == "x86_64" || it == "x86" }) {

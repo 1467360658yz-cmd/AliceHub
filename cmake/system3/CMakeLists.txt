@@ -4627,7 +4627,7 @@ void NACT::prefetch_upcoming_paragraphs()
 
 	size_t pos = static_cast<size_t>(cur);
 	const size_t limit = std::min(size, pos + static_cast<size_t>(8192));
-	const size_t max_items = 16;
+	const size_t max_items = 24;
 	std::vector<std::string> upcoming;
 	upcoming.reserve(max_items);
 	std::string cur_para;
@@ -4759,12 +4759,18 @@ void NACT::prefetch_upcoming_paragraphs()
 			pos += 2;
 			break;
 		case '@':
+			finish_para();
+			pos = limit;
+			break;
 		case '\\':
 			finish_para();
 			if (pos + 2 > limit) { pos = limit; break; }
 			pos += 2;
 			break;
 		case '&':
+			finish_para();
+			pos = limit;
+			break;
 		case '%':
 		case 'G':
 		case 'L':
@@ -6388,8 +6394,8 @@ void ags_android_flush_pending_menu_draws(AGS* ags)
 			payload.append(item.decoded_utf8);
 		}
 		if (!payload.empty()) {
-			// Submit menu batch asynchronously, then wait smoothly while pumping SDL events.
-			alicehub_sys3_prefetch_batch(payload.data(), payload.size(), false);
+			// Submit priority menu batch asynchronously (even with lookahead off), then wait while pumping SDL events.
+			alicehub_sys3_prefetch_batch(payload.data(), payload.size(), true);
 			for (const auto& item : items) {
 				if (item.decoded_utf8.empty())
 					continue;

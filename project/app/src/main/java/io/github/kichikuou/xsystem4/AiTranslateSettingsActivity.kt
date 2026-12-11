@@ -73,6 +73,7 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
     private var testInFlight = false
     private var activeTestCancel: OpenAiTranslateClient.CancelHandle? = null
     private var backInvokedCallback: Any? = null
+    private var activeDialog: AlertDialog? = null
     private var unsavedDialog: AlertDialog? = null
 
     private lateinit var switchEnabled: Switch
@@ -155,6 +156,8 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
     }
 
     override fun onDestroy() {
+        activeDialog?.dismiss()
+        activeDialog = null
         unsavedDialog?.dismiss()
         unsavedDialog = null
         unregisterModernBackCallback()
@@ -162,6 +165,23 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
         activeTestCancel = null
         scope.cancel()
         super.onDestroy()
+    }
+
+    private fun showTrackedDialog(builder: AlertDialog.Builder, isUnsavedPrompt: Boolean = false): AlertDialog? {
+        if (isFinishing || isDestroyed) return null
+        activeDialog?.dismiss()
+        val dlg = builder.create()
+        dlg.setOnDismissListener {
+            if (activeDialog === dlg) activeDialog = null
+            if (isUnsavedPrompt && unsavedDialog === dlg) unsavedDialog = null
+        }
+        dlg.show()
+        accentColor?.let { UiKit.tintAlertDialog(dlg, it) }
+        activeDialog = dlg
+        if (isUnsavedPrompt) {
+            unsavedDialog = dlg
+        }
+        return dlg
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
@@ -209,21 +229,20 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
             return
         }
         if (unsavedDialog?.isShowing == true) return
-        val dlg = AlertDialog.Builder(this)
-            .setTitle(R.string.ai_translate_unsaved_title)
-            .setMessage(R.string.ai_translate_unsaved_msg)
-            .setPositiveButton(R.string.ai_translate_unsaved_save) { _, _ ->
-                saveConfig(showToast = true)
-                finish()
-            }
-            .setNeutralButton(R.string.ai_translate_unsaved_discard) { _, _ ->
-                finish()
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .setOnDismissListener { unsavedDialog = null }
-            .show()
-        accentColor?.let { UiKit.tintAlertDialog(dlg, it) }
-        unsavedDialog = dlg
+        showTrackedDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.ai_translate_unsaved_title)
+                .setMessage(R.string.ai_translate_unsaved_msg)
+                .setPositiveButton(R.string.ai_translate_unsaved_save) { _, _ ->
+                    saveConfig(showToast = true)
+                    finish()
+                }
+                .setNeutralButton(R.string.ai_translate_unsaved_discard) { _, _ ->
+                    finish()
+                }
+                .setNegativeButton(R.string.cancel, null),
+            isUnsavedPrompt = true
+        )
     }
 
     private fun bindViews() {
@@ -280,6 +299,14 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
                 }
                 UiKit.styleTonalAccentButton(this, accent)
                 setOnClickListener {
+                    val prevHost = extractHost(inputBaseUrl.text?.toString())
+                    val nextHost = extractHost(preset.baseUrl)
+                    if (!prevHost.isNullOrEmpty() && !nextHost.isNullOrEmpty() &&
+                        !prevHost.equals(nextHost, ignoreCase = true) &&
+                        !inputApiKey.text.isNullOrBlank()
+                    ) {
+                        inputApiKey.setText("")
+                    }
                     inputBaseUrl.setText(preset.baseUrl)
                     inputModel.setText(preset.defaultModel)
                     refreshHeaderSummary()
@@ -602,58 +629,68 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
     }
 
     private fun confirmClearCache() {
-        val dlg = AlertDialog.Builder(this)
-            .setTitle(R.string.ai_translate_clear_cache_title)
-            .setMessage(R.string.ai_translate_clear_cache_msg)
-            .setPositiveButton(R.string.ok) { _, _ ->
-                val appCtx = applicationContext
-                val key = gameKey
-                scope.launch {
-                    withContext(Dispatchers.IO) { AiTranslateCache.clear(appCtx, key) }
-                    if (isFinishing || isDestroyed) return@launch
-                    Toast.makeText(
-                        this@AiTranslateSettingsActivity,
-                        R.string.ai_translate_cache_cleared,
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    refreshHeaderSummary()
+        showTrackedDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.ai_translate_clear_cache_title)
+                .setMessage(R.string.ai_translate_clear_cache_msg)
+                .setPositiveButton(R.string.ok) { _, _ ->
+                    val appCtx = applicationContext
+                    val key = gameKey
+                    scope.launch {
+                        withContext(Dispatchers.IO) { AiTranslateCache.clear(appCtx, key) }
+                        if (isFinishing || isDestroyed) return@launch
+                        Toast.makeText(
+                            this@AiTranslateSettingsActivity,
+                            R.string.ai_translate_cache_cleared,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        refreshHeaderSummary()
+                    }
                 }
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-        accentColor?.let { UiKit.tintAlertDialog(dlg, it) }
+                .setNegativeButton(R.string.cancel, null)
+        )
     }
 
     private fun showTargetLanguagePicker() {
         val options = AiTranslateConfig.TARGET_LANGUAGE_OPTIONS.toTypedArray()
         val checked = options.indexOf(selectedTargetLang).coerceAtLeast(0)
-        val dlg = AlertDialog.Builder(this)
-            .setTitle(R.string.ai_translate_target_lang)
-            .setSingleChoiceItems(options, checked) { dialog, which ->
-                selectedTargetLang = options[which]
-                btnTargetLang.text = selectedTargetLang
-                dialog.dismiss()
-                refreshHeaderSummary()
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-        accentColor?.let { UiKit.tintAlertDialog(dlg, it) }
+        showTrackedDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.ai_translate_target_lang)
+                .setSingleChoiceItems(options, checked) { dialog, which ->
+                    selectedTargetLang = options[which]
+                    btnTargetLang.text = selectedTargetLang
+                    dialog.dismiss()
+                    refreshHeaderSummary()
+                }
+                .setNegativeButton(R.string.cancel, null)
+        )
     }
 
     private fun showSourceLanguagePicker() {
         val rawOptions = AiTranslateConfig.SOURCE_LANGUAGE_OPTIONS
         val labels = rawOptions.map { sourceLanguageDisplayLabel(it) }.toTypedArray()
         val checked = rawOptions.indexOf(selectedSourceLang).coerceAtLeast(0)
-        val dlg = AlertDialog.Builder(this)
-            .setTitle(R.string.ai_translate_source_lang)
-            .setSingleChoiceItems(labels, checked) { dialog, which ->
-                selectedSourceLang = rawOptions[which]
-                btnSourceLang.text = labels[which]
-                dialog.dismiss()
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-        accentColor?.let { UiKit.tintAlertDialog(dlg, it) }
+        showTrackedDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.ai_translate_source_lang)
+                .setSingleChoiceItems(labels, checked) { dialog, which ->
+                    selectedSourceLang = rawOptions[which]
+                    btnSourceLang.text = labels[which]
+                    dialog.dismiss()
+                }
+                .setNegativeButton(R.string.cancel, null)
+        )
+    }
+
+    private fun extractHost(rawUrl: String?): String? {
+        val trimmed = rawUrl?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        return try {
+            java.net.URI(trimmed).host?.lowercase(java.util.Locale.ROOT)
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun sourceLanguageDisplayLabel(code: String): String =

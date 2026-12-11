@@ -251,7 +251,17 @@ object AiTranslateConfig {
             apiBaseUrl.isNotBlank() && model.isNotBlank()
 
         fun isLikelyLocalEndpoint(): Boolean {
-            val lower = apiBaseUrl.trim().lowercase(Locale.ROOT)
+            val trimmed = apiBaseUrl.trim()
+            if (trimmed.isEmpty()) return false
+            val host = try {
+                java.net.URI(trimmed).host
+            } catch (_: Throwable) {
+                null
+            }
+            if (!host.isNullOrBlank()) {
+                return isLocalOrLanHost(host)
+            }
+            val lower = trimmed.lowercase(Locale.ROOT)
             return lower.startsWith("http://127.0.0.1") ||
                 lower.startsWith("http://localhost") ||
                 lower.startsWith("http://10.") ||
@@ -270,6 +280,23 @@ object AiTranslateConfig {
 
     fun normalizeDisplayMode(raw: String?): String =
         if (raw?.trim().equals(MODE_OVERLAY, ignoreCase = true)) MODE_OVERLAY else MODE_INJECT
+
+    fun isLocalOrLanHost(rawHost: String): Boolean {
+        val h = rawHost.trim().lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]")
+        if (h.isEmpty()) return false
+        if (h == "localhost" || h == "127.0.0.1" || h == "::1" || h.startsWith("127.")) return true
+        if (h.endsWith(".local") || h.endsWith(".lan") || h.endsWith(".localhost")) return true
+        if (h.startsWith("10.") || h.startsWith("192.168.")) return true
+        if (h.startsWith("172.")) {
+            val parts = h.split('.')
+            if (parts.size == 4) {
+                val second = parts[1].toIntOrNull()
+                if (second != null && second in 16..31) return true
+            }
+        }
+        if (h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80:")) return true
+        return false
+    }
 
     fun normalizeGameKey(raw: String?): String? =
         raw?.trim()?.takeIf { it.isNotEmpty() }

@@ -1294,7 +1294,7 @@ struct string *text_inject_translate_vm_string(const char *raw, size_t len)
 	jbyteArray in_arr = (*env)->NewByteArray(env, (jsize)utf_len);
 	if (in_arr) {
 		(*env)->SetByteArrayRegion(env, in_arr, 0, (jsize)utf_len, (const jbyte *)utf);
-		jboolean cache_only = (input_get_touch_ctrl_skip() || msgskip_is_active()) ? JNI_TRUE : JNI_FALSE;
+		jboolean cache_only = (input_get_touch_ctrl_skip() || key_is_down(VK_CONTROL) || msgskip_is_active()) ? JNI_TRUE : JNI_FALSE;
 		if (begin_mid && poll_mid) {
 			jbyteArray out_arr = (jbyteArray)(*env)->CallStaticObjectMethod(env, cls, begin_mid, in_arr, cache_only);
 			bool pending = false;
@@ -1314,8 +1314,9 @@ struct string *text_inject_translate_vm_string(const char *raw, size_t len)
 				Uint32 start_ticks = SDL_GetTicks();
 				while (text_inject_is_enabled() &&
 				       !input_get_touch_ctrl_skip() &&
+				       !key_is_down(VK_CONTROL) &&
 				       !msgskip_is_active() &&
-				       (Uint32)(SDL_GetTicks() - start_ticks) < 15000U) {
+				       (Uint32)(SDL_GetTicks() - start_ticks) < 65000U) {
 					SDL_PumpEvents();
 					SDL_Delay(16);
 					jbyteArray poll_arr = (jbyteArray)(*env)->CallStaticObjectMethod(env, cls, poll_mid, in_arr);
@@ -1358,7 +1359,7 @@ void text_inject_prefetch_vm_strings(struct string **msgs, int start_idx, int nr
 {
 	if (!msgs || start_idx < 0 || start_idx >= nr_messages || !text_inject_is_enabled())
 		return;
-	if (input_get_touch_ctrl_skip() || msgskip_is_active())
+	if (input_get_touch_ctrl_skip() || key_is_down(VK_CONTROL) || msgskip_is_active())
 		return;
 
 	JavaVM *jvm = NULL;
@@ -1372,12 +1373,12 @@ void text_inject_prefetch_vm_strings(struct string **msgs, int start_idx, int nr
 	if (!jvm || !cls || !mid)
 		return;
 
-	enum { MAX_PREFETCH = 12 };
+	enum { MAX_PREFETCH = 24 };
 	char *utfs[MAX_PREFETCH];
 	size_t lens[MAX_PREFETCH];
 	int count = 0;
 	size_t total = 0;
-	for (int i = start_idx; i < nr_messages && i < start_idx + 24 && count < MAX_PREFETCH; i++) {
+	for (int i = start_idx; i < nr_messages && i < start_idx + 48 && count < MAX_PREFETCH; i++) {
 		struct string *s = msgs[i];
 		if (!s || s->size <= 0)
 			continue;
