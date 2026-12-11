@@ -548,10 +548,20 @@ internal class FloatingTranslatorOverlay(
     private fun cacheGet(source: String, cfg: AiTranslateConfig.EffectiveConfig): String? =
         cacheGetByKey(cacheKeyFor(source, cfg), source, cfg)
 
-    private fun cachePutByKey(key: String, translated: String, normalizedSource: String? = null) {
+    private fun cachePutByKey(
+        key: String,
+        translated: String,
+        normalizedSource: String? = null,
+        rawSource: String? = null
+    ) {
         cache?.putByKey(key, translated, sanitized = true)
         if (normalizedSource != null && translated.isNotBlank()) {
-            putFastHit(normalizedSource, normalizedSource, key, translated.trim())
+            val trimmed = translated.trim()
+            val prev = fastHitCache[normalizedSource]
+            if (prev != null && prev.translated != trimmed) {
+                fastHitCache.entries.removeIf { it.value.key == key }
+            }
+            putFastHit(rawSource ?: normalizedSource, normalizedSource, key, trimmed)
         }
     }
 
@@ -708,8 +718,17 @@ internal class FloatingTranslatorOverlay(
             inFlightSlots[key] = created
             slotToRun = created
         }
-        cacheRemoveByKey(key, source, cfg, rawSource = rawSourceUtf8)
-        return if (dispatchUrgentSingleLine(source, key, slotToRun, cfg, useContext = false)) {
+        // Keep the existing cached translation intact while stateless verification runs;
+        // only replace it on a non-blank verified response so failed checks never discard usable cache.
+        return if (dispatchUrgentSingleLine(
+                source = source,
+                key = key,
+                ownedSlot = slotToRun,
+                cfg = cfg,
+                useContext = false,
+                rawSource = rawSourceUtf8
+            )
+        ) {
             ""
         } else {
             recordContext(source, translated)
@@ -722,7 +741,8 @@ internal class FloatingTranslatorOverlay(
         key: String,
         ownedSlot: PendingSlot,
         cfg: AiTranslateConfig.EffectiveConfig,
-        useContext: Boolean = true
+        useContext: Boolean = true,
+        rawSource: String = source
     ): Boolean {
         val contextSnapshot = if (useContext) {
             synchronized(contextLock) { recentContext.toList() }
@@ -745,6 +765,12 @@ internal class FloatingTranslatorOverlay(
                         )
                         if (!isDestroyed && !cancelHandle.cancelled && res.translatedText.isNotBlank()) {
                             translatedOut = res.translatedText
+                            cachePutByKey(
+                                key = key,
+                                translated = res.translatedText,
+                                normalizedSource = source,
+                                rawSource = rawSource
+                            )
                             if (!useContext || res.verifiedStateless) {
                                 synchronized(inFlightLock) {
                                     if (statelessVerifiedKeys.size >= 512) {
@@ -757,7 +783,6 @@ internal class FloatingTranslatorOverlay(
                                     statelessVerifiedKeys.add(key)
                                 }
                             }
-                            cachePutByKey(key, res.translatedText, normalizedSource = source)
                             scheduleCacheFlush()
                             recordApiSuccess()
                         }
@@ -765,11 +790,21 @@ internal class FloatingTranslatorOverlay(
                 } catch (e: Throwable) {
                     if (!cancelHandle.cancelled && !isDestroyed) {
                         recordApiFailure(e, isUrgent = true)
-                        markKeyRecentlyFailed(recentUrgentFailedKeys, key, URGENT_FAILED_KEY_TTL_MS)
                     }
                 } finally {
                     activeInjectHandles.remove(cancelHandle)
+                    val failedNow = translatedOut == null && !cancelHandle.cancelled && !isDestroyed
+                    val nowMs = System.currentTimeMillis()
                     synchronized(inFlightLock) {
+                        if (failedNow) {
+                            if (recentUrgentFailedKeys.size > 128) {
+                                val it = recentUrgentFailedKeys.entries.iterator()
+                                while (it.hasNext()) {
+                                    if (it.next().value <= nowMs) it.remove()
+                                }
+                            }
+                            recentUrgentFailedKeys[key] = nowMs + URGENT_FAILED_KEY_TTL_MS
+                        }
                         if (inFlightSlots[key] === ownedSlot) {
                             inFlightSlots.remove(key)
                         }

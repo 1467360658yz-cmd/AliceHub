@@ -1586,4 +1586,110 @@ public class AiTranslateTest {
             AiTranslateCache.Companion.clear(appCtx, gameKey);
         }
     }
+
+    @Test
+    public void failedStatelessVerificationPreservesExistingCachedTranslationForOfflinePlayback() throws Exception {
+        final java.util.concurrent.atomic.AtomicInteger verifyAttempts = new java.util.concurrent.atomic.AtomicInteger(0);
+        final java.util.concurrent.atomic.AtomicBoolean serverRunning = new java.util.concurrent.atomic.AtomicBoolean(true);
+
+        final java.net.ServerSocket server = new java.net.ServerSocket(0, 16, java.net.InetAddress.getByName("127.0.0.1"));
+        final java.util.concurrent.ExecutorService serverPool = java.util.concurrent.Executors.newCachedThreadPool();
+        serverPool.execute(() -> {
+            while (serverRunning.get()) {
+                try {
+                    final java.net.Socket sock = server.accept();
+                    serverPool.execute(() -> {
+                        try (java.net.Socket s = sock) {
+                            verifyAttempts.incrementAndGet();
+                            String httpResp = "HTTP/1.1 500 Internal Server Error\r\n" +
+                                    "Content-Type: application/json\r\n" +
+                                    "Content-Length: 2\r\n" +
+                                    "Connection: close\r\n\r\n{}";
+                            java.io.OutputStream os = s.getOutputStream();
+                            os.write(httpResp.getBytes(StandardCharsets.US_ASCII));
+                            os.flush();
+                        } catch (Throwable ignored) {
+                        }
+                    });
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+
+        FloatingTranslatorOverlay overlay = null;
+        Context appCtx = RuntimeEnvironment.getApplication();
+        String gameKey = "failed_verify_keep_cache_" + System.nanoTime();
+        try {
+            AiTranslateCache.Companion.clear(appCtx, gameKey);
+            AiTranslateCache testCache = AiTranslateCache.Companion.open(appCtx, gameKey);
+            AiTranslateConfig.EffectiveConfig eff = new AiTranslateConfig.EffectiveConfig(
+                    1L,
+                    gameKey,
+                    true,
+                    AiTranslateConfig.MODE_INJECT,
+                    "http://127.0.0.1:" + server.getLocalPort() + "/v1",
+                    "test-key",
+                    "test-model",
+                    AiTranslateConfig.SOURCE_AUTO,
+                    AiTranslateConfig.DEFAULT_TARGET_LANG,
+                    "",
+                    "",
+                    AiTranslateConfig.DEFAULT_CONTEXT_TURNS,
+                    AiTranslateConfig.DEFAULT_TIMEOUT_SECONDS,
+                    AiTranslateConfig.DEFAULT_TEMPERATURE,
+                    true,
+                    false,
+                    AiTranslateConfig.DEFAULT_FONT_SIZE_SP,
+                    AiTranslateConfig.DEFAULT_ALPHA_PERCENT,
+                    AiTranslateConfig.UNSET_OVERLAY_POS,
+                    AiTranslateConfig.UNSET_OVERLAY_POS,
+                    16,
+                    false
+            );
+
+            String line1Src = "もう話しかけないで。";
+            String line2Src = "本当に疲れたから放っておいて。";
+            String line1Key = AiTranslateCache.Companion.buildKey(
+                    line1Src, eff.getTargetLanguage(), eff.getGlossary(),
+                    eff.getCustomPrompt(), eff.getSourceLanguage(), eff.getModel());
+            String line2Key = AiTranslateCache.Companion.buildKey(
+                    line2Src, eff.getTargetLanguage(), eff.getGlossary(),
+                    eff.getCustomPrompt(), eff.getSourceLanguage(), eff.getModel());
+            testCache.putByKey(line1Key, "别再跟我说话。", true);
+            testCache.putByKey(line2Key, "别再跟我说话，我累了。", true);
+            testCache.flushToDisk();
+
+            overlay = new FloatingTranslatorOverlay(new XSystem4Activity());
+            overlay.configureForTest$app_debug(eff, testCache);
+
+            assertEquals("别再跟我说话。", overlay.beginTranslateForInject(line1Src, false));
+            assertEquals("", overlay.beginTranslateForInject(line2Src, false));
+
+            String delivered = null;
+            long deadline = System.currentTimeMillis() + 5000L;
+            while (System.currentTimeMillis() < deadline) {
+                String polled = overlay.pollTranslateForInject(line2Src);
+                assertNotNull("Failed verification must not drop usable cache hit", polled);
+                if (!polled.isEmpty()) {
+                    delivered = polled;
+                    break;
+                }
+                Thread.sleep(15L);
+            }
+            assertEquals("别再跟我说话，我累了。", delivered);
+            assertEquals(1, verifyAttempts.get());
+
+            testCache.flushToDisk();
+            AiTranslateCache reopened = AiTranslateCache.Companion.open(appCtx, gameKey);
+            assertEquals("别再跟我说话，我累了。", reopened.getByKey(line2Key, null));
+        } finally {
+            serverRunning.set(false);
+            try { server.close(); } catch (Throwable ignored) {}
+            serverPool.shutdownNow();
+            if (overlay != null) {
+                overlay.destroy();
+            }
+            AiTranslateCache.Companion.clear(appCtx, gameKey);
+        }
+    }
 }

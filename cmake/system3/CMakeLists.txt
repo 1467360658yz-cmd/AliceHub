@@ -2566,6 +2566,8 @@ alicehub_patch_replace(patched_nact_h
 #ifdef __ANDROID__
 	void flush_inject_paragraph(bool next_is_a = false);
 	void prefetch_upcoming_paragraphs();
+	void handle_translated_page_break() { cmd_a(); }
+	int current_text_window() const { return text_window; }
 #endif]=]
   "NACT::is_msgskip_active public declaration")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/nact.h" CONTENT "${patched_nact_h}" @ONLY)
@@ -6525,16 +6527,40 @@ alicehub_patch_replace(patched_ags_text
 		}
 	}
 	int wrap_right_x = screen_width > 16 ? (screen_width - 8) : 632;
+	int wrap_bottom_y = -1;
 	if (draw_utf8 && !draw_menu) {
-		for (int wi = 0; wi < 10; ++wi) {
-			if (text_w[wi].ex > text_w[wi].sx &&
-			    ctx.origin_x >= text_w[wi].sx - 16 && ctx.origin_x <= text_w[wi].ex &&
-			    ctx.pos.y >= text_w[wi].sy - 16 && ctx.pos.y <= text_w[wi].ey) {
-				wrap_right_x = text_w[wi].ex - 4;
-				break;
+		int tw = g_nact ? g_nact->current_text_window() : 0;
+		if (tw >= 1 && tw <= 10 && text_w[tw - 1].ex > text_w[tw - 1].sx) {
+			wrap_right_x = text_w[tw - 1].ex - 4;
+			wrap_bottom_y = text_w[tw - 1].ey;
+		} else {
+			for (int wi = 0; wi < 10; ++wi) {
+				if (text_w[wi].ex > text_w[wi].sx &&
+				    ctx.origin_x >= text_w[wi].sx - 16 && ctx.origin_x <= text_w[wi].ex &&
+				    ctx.pos.y >= text_w[wi].sy - 16 && ctx.pos.y <= text_w[wi].ey) {
+					wrap_right_x = text_w[wi].ex - 4;
+					wrap_bottom_y = text_w[wi].ey;
+					break;
+				}
 			}
 		}
 	}
+	auto advance_utf8_line = [&](bool has_more_text) -> bool {
+		if (screen == 0)
+			invalidate_screen(ctx.pos.x, dest_y, std::max(0, dest_x - ctx.pos.x), ascent - descent);
+		ctx.newline();
+		if (has_more_text && screen == 0 && wrap_bottom_y > 0 &&
+		    ctx.pos.y + ctx.font_size > wrap_bottom_y && g_nact) {
+			g_nact->handle_translated_page_break();
+			if (g_nact->is_terminating())
+				return false;
+			if (ctx.current_line_height < ctx.font_size)
+				ctx.current_line_height = ctx.font_size;
+		}
+		dest_x = ctx.pos.x;
+		dest_y = ctx.pos.y - (ascent - descent - ctx.font_size) / 2;
+		return true;
+	};
 #endif
 	while (!string.empty()) {
 #ifdef __ANDROID__
@@ -6547,22 +6573,16 @@ alicehub_patch_replace(patched_ags_text
 				if (draw_menu) {
 					code = ' ';
 				} else {
-					if (screen == 0)
-						invalidate_screen(ctx.pos.x, dest_y, std::max(0, dest_x - ctx.pos.x), ascent - descent);
-					ctx.newline();
-					dest_x = ctx.pos.x;
-					dest_y = ctx.pos.y - (ascent - descent - ctx.font_size) / 2;
+					if (!advance_utf8_line(!string.empty()))
+						break;
 					continue;
 				}
 			}
 			if (!draw_menu) {
 				int est_adv = (code < 0x80) ? (effective_font_size / 2) : effective_font_size;
 				if (dest_x > ctx.origin_x && dest_x + est_adv > wrap_right_x) {
-					if (screen == 0)
-						invalidate_screen(ctx.pos.x, dest_y, std::max(0, dest_x - ctx.pos.x), ascent - descent);
-					ctx.newline();
-					dest_x = ctx.pos.x;
-					dest_y = ctx.pos.y - (ascent - descent - ctx.font_size) / 2;
+					if (!advance_utf8_line(true))
+						break;
 				}
 			}
 		} else {
