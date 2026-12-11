@@ -1298,6 +1298,193 @@ int main(void)
 }
 """, [])
 
+    def test_pastelchime2_battle_sync(self):
+        defines = extract_defines(EXTRA_INC, r"PC2_")
+        extra_src = (ROOT / EXTRA_INC).read_text(encoding="utf-8")
+        m_struct = re.search(r"struct pc2_battle_patch \{[\s\S]*?\};", extra_src)
+        assert m_struct is not None, "struct pc2_battle_patch not found"
+        funcs = "\n\n".join(extract_function(EXTRA_INC, fn) for fn in (
+            "ex_json_int",
+            "ex_json_cheat_is",
+            "ex_arr_int_get",
+            "ex_arr_int_set",
+            "ex_pc2_heal_all",
+            "ex_pc2_onehit_enemies",
+            "ex_pc2_sync_battle_ally",
+            "ex_pc2_action",
+        ))
+        compile_and_run(r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include "cJSON.h"
+
+enum page_type { STRUCT_PAGE = 1, ARRAY_PAGE = 2 };
+union vm_value { int32_t i; float f; };
+struct page {
+    enum page_type type;
+    int nr_vars;
+    union vm_value values[8];
+    int32_t lv, exp, str, spd, mag, hit, like, love, unit, gold;
+    int32_t side, no;
+    struct page *cur, *mx, *real;
+};
+
+static int32_t g_btype = 1;
+static struct page chr_arr = { .type = ARRAY_PAGE, .nr_vars = 3 };
+static struct page chr_u[3], chr_cur[3], chr_mx[3], chr_real[3];
+static struct page bchr_arr = { .type = ARRAY_PAGE, .nr_vars = 3 };
+static struct page bchr_u[3], bchr_cur[3], bchr_mx[3];
+
+static int32_t vm_dd_clamp(int64_t v, int32_t lo, int32_t hi)
+{
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return (int32_t)v;
+}
+
+static int32_t ex_get_global_int(const char *n1, const char *n2, int32_t def)
+{
+    (void)n2;
+    if (!strcmp(n1, "\x67\x5f\x90\xed\x93\xac\x89\xe6\x96\xca\x83\x5e\x83\x43\x83\x76")) return g_btype;
+    return def;
+}
+
+static struct page *vm_get_global_page(const char *n1, const char *n2)
+{
+    (void)n2;
+    if (!strcmp(n1, "CHR")) return &chr_arr;
+    if (!strcmp(n1, "\x42\x83\x4c\x83\x83\x83\x89")) return &bchr_arr;
+    return NULL;
+}
+
+static int vm_dd_array_len(struct page *p) { return p ? p->nr_vars : 0; }
+static int vm_dd_array_elem_slot(struct page *p, int i)
+{
+    if (p == &chr_arr && i >= 0 && i < 3) return 10 + i;
+    if (p == &bchr_arr && i >= 0 && i < 3) return 20 + i;
+    return -1;
+}
+
+static struct page *vm_safe_get_page(int slot)
+{
+    if (slot >= 10 && slot < 13) return &chr_u[slot - 10];
+    if (slot >= 20 && slot < 23) return &bchr_u[slot - 20];
+    return NULL;
+}
+
+static struct page *vm_get_field_page(struct page *p, const char *n1, const char *n2)
+{
+    (void)n2;
+    if (!p || !n1) return NULL;
+    if (!strcmp(n1, "\x63\x8c\xbb\x8d\xdd") || !strcmp(n1, "\x62\x8c\xbb\x8d\xdd")) return p->cur;
+    if (!strcmp(n1, "\x63\x8d\xc5\x91\xe5") || !strcmp(n1, "\x62\x8d\xc5\x91\xe5")) return p->mx;
+    if (!strcmp(n1, "\x63\x8e\xc0\x90\x94")) return p->real;
+    return NULL;
+}
+
+static int32_t *pc2_field(struct page *p, const char *n)
+{
+    if (!p || !n) return NULL;
+    if (!strcmp(n, "\x63\x82\x6b\x82\x75") || !strcmp(n, "\x62\x4c\x56")) return &p->lv;
+    if (!strcmp(n, "\x63\x8c\x6f\x8c\xb1\x92\x6c")) return &p->exp;
+    if (!strcmp(n, "\x63\x97\xcd") || !strcmp(n, "\x62\x97\xcd")) return &p->str;
+    if (!strcmp(n, "\x63\x91\x66\x91\x81\x82\xb3") || !strcmp(n, "\x62\x91\x66\x91\x81\x82\xb3")) return &p->spd;
+    if (!strcmp(n, "\x63\x89\x72\x8f\xa5") || !strcmp(n, "\x62\x89\x72\x8f\xa5")) return &p->mag;
+    if (!strcmp(n, "\x63\x90\xb3\x8a\x6d\x82\xb3") || !strcmp(n, "\x62\x96\xbd\x92\x86")) return &p->hit;
+    if (!strcmp(n, "\x63\x8d\x44\x8a\xb4\x92\x6c")) return &p->like;
+    if (!strcmp(n, "\x63\x97\xf6\x88\xa4\x92\x6c")) return &p->love;
+    if (!strcmp(n, "\x63\x92\x50\x88\xca")) return &p->unit;
+    if (!strcmp(n, "\x63\x83\x55\x83\x62\x83\x4a")) return &p->gold;
+    if (!strcmp(n, "\x62\x93\x47\x96\xa1\x95\xfb")) return &p->side;
+    if (!strcmp(n, "\x62\x94\xd4\x8d\x86")) return &p->no;
+    return NULL;
+}
+
+static int32_t vm_get_field_int(struct page *p, const char *n1, const char *n2, int32_t def)
+{
+    (void)n2;
+    int32_t *f = pc2_field(p, n1);
+    return f ? *f : def;
+}
+
+static void vm_set_field_int(struct page *p, const char *n1, const char *n2, int32_t v)
+{
+    (void)n2;
+    int32_t *f = pc2_field(p, n1);
+    if (f) *f = v;
+}
+
+""" + defines + "\n" + m_struct.group(0) + "\n" + funcs + r"""
+
+static void send(const char *json)
+{
+    cJSON *act = cJSON_Parse(json);
+    assert(act != NULL);
+    ex_pc2_action(act, false);
+    cJSON_Delete(act);
+}
+
+int main(void)
+{
+    for (int i = 1; i < 3; i++) {
+        chr_u[i].type = STRUCT_PAGE;
+        chr_u[i].cur = &chr_cur[i]; chr_cur[i].type = ARRAY_PAGE; chr_cur[i].nr_vars = 5;
+        chr_u[i].mx  = &chr_mx[i];  chr_mx[i].type  = ARRAY_PAGE; chr_mx[i].nr_vars  = 5;
+        chr_u[i].real = &chr_real[i]; chr_real[i].type = ARRAY_PAGE; chr_real[i].nr_vars = 5;
+        chr_u[i].lv = 10; chr_u[i].str = 200; chr_u[i].spd = 150; chr_u[i].mag = 120; chr_u[i].hit = 110;
+        chr_cur[i].values[1].i = 50; chr_mx[i].values[1].i = 200;
+        chr_cur[i].values[2].i = 20; chr_mx[i].values[2].i = 80;
+        chr_cur[i].values[3].i = 10; chr_mx[i].values[3].i = 40;
+    }
+    /* Battle records: [0]=ally CHR[1], [1]=ally CHR[2], [2]=enemy with b番号=1 */
+    for (int j = 0; j < 3; j++) {
+        bchr_u[j].type = STRUCT_PAGE;
+        bchr_u[j].cur = &bchr_cur[j]; bchr_cur[j].type = ARRAY_PAGE; bchr_cur[j].nr_vars = 5;
+        bchr_u[j].mx  = &bchr_mx[j];  bchr_mx[j].type  = ARRAY_PAGE; bchr_mx[j].nr_vars  = 5;
+        bchr_u[j].lv = 10; bchr_u[j].str = 20; bchr_u[j].spd = 15; bchr_u[j].mag = 12; bchr_u[j].hit = 11;
+        bchr_cur[j].values[1].i = 45; bchr_mx[j].values[1].i = 200;
+        bchr_cur[j].values[2].i = 15; bchr_mx[j].values[2].i = 80;
+        bchr_cur[j].values[3].i = 5;  bchr_mx[j].values[3].i = 40;
+    }
+    bchr_u[0].side = 1; bchr_u[0].no = 1;
+    bchr_u[1].side = 1; bchr_u[1].no = 2;
+    bchr_u[2].side = 2; bchr_u[2].no = 1; /* enemy: must never be modified */
+
+    /* 1. Single-character exCharEdit updates CHR[1] AND active ally battle record Bキャラ[0]. */
+    send("{\"exCharEdit\":{\"target\":1,\"hp\":100,\"hpMax\":500,\"mp\":77,\"mpMax\":120,\"cp\":33,\"cpMax\":60,\"atk\":321,\"lv\":25}}");
+    assert(chr_cur[1].values[1].i == 100 && chr_mx[1].values[1].i == 500);
+    assert(bchr_cur[0].values[1].i == 100 && bchr_mx[0].values[1].i == 500);
+    assert(bchr_cur[0].values[2].i == 77 && bchr_mx[0].values[2].i == 120);
+    assert(bchr_cur[0].values[3].i == 33 && bchr_mx[0].values[3].i == 60);
+    assert(bchr_u[0].str == 321 && bchr_u[0].lv == 25);
+    /* Untouched fields on ally[0], other ally[1], and enemy[2] remain unchanged. */
+    assert(bchr_u[0].spd == 15);
+    assert(bchr_cur[1].values[1].i == 45 && bchr_u[1].str == 20);
+    assert(bchr_cur[2].values[1].i == 45 && bchr_u[2].str == 20);
+
+    /* 2. Batch boostAll updates all roster allies AND their active battle records, not enemy. */
+    send("{\"cheat\":\"boostAll\"}");
+    for (int j = 0; j < 2; j++) {
+        assert(bchr_u[j].lv == 50);
+        assert(bchr_cur[j].values[1].i == 9999 && bchr_mx[j].values[1].i == 9999);
+        assert(bchr_cur[j].values[2].i == 999 && bchr_mx[j].values[2].i == 999);
+        assert(bchr_cur[j].values[3].i == 999 && bchr_mx[j].values[3].i == 999);
+        assert(bchr_u[j].str == 999 && bchr_u[j].spd == 999 && bchr_u[j].mag == 999 && bchr_u[j].hit == 999);
+    }
+    assert(bchr_cur[2].values[1].i == 45 && bchr_u[2].lv == 10 && bchr_u[2].str == 20);
+
+    /* 3. Outside battle (g_btype < 0), exCharEdit updates roster only. */
+    g_btype = -1;
+    send("{\"exCharEdit\":{\"target\":1,\"hp\":123}}");
+    assert(chr_cur[1].values[1].i == 123);
+    assert(bchr_cur[0].values[1].i == 9999);
+    return 0;
+}
+""", [ROOT / "src/cJSON.c"], ["-lm"])
+
 
 if __name__ == "__main__":
     unittest.main()

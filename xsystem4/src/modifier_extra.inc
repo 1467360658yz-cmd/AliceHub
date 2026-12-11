@@ -3420,6 +3420,12 @@ static void ex_hk_action(cJSON *act)
 #define PC2_F_MAG        "\x63\x89\x72\x8f\xa5" /* c詠唱 */
 #define PC2_F_HIT        "\x63\x90\xb3\x8a\x6d\x82\xb3" /* c正確さ */
 #define PC2_BF_SIDE      "\x62\x93\x47\x96\xa1\x95\xfb" /* b敵味方 */
+#define PC2_BF_NO        "\x62\x94\xd4\x8d\x86" /* b番号 */
+#define PC2_BF_LV        "\x62\x4c\x56" /* bLV */
+#define PC2_BF_STR       "\x62\x97\xcd" /* b力 */
+#define PC2_BF_SPD       "\x62\x91\x66\x91\x81\x82\xb3" /* b素早さ */
+#define PC2_BF_MAG       "\x62\x89\x72\x8f\xa5" /* b詠唱 */
+#define PC2_BF_HIT       "\x62\x96\xbd\x92\x86" /* b命中 */
 #define PC2_BF_CUR       "\x62\x8c\xbb\x8d\xdd" /* b現在 */
 #define PC2_BF_MAX       "\x62\x8d\xc5\x91\xe5" /* b最大 */
 #define PC2_IF_NO        "\x69\x94\xd4\x8d\x86" /* i番号 */
@@ -3542,6 +3548,42 @@ static void ex_pc2_locks(int mask, bool is_plus)
 	}
 }
 
+struct pc2_battle_patch {
+	bool set_lv, set_hp_max, set_hp, set_mp_max, set_mp, set_cp_max, set_cp;
+	bool set_atk, set_spd, set_mag, set_hit;
+	int32_t lv, hp_max, hp, mp_max, mp, cp_max, cp, atk, spd, mag, hit;
+};
+
+static void ex_pc2_sync_battle_ally(int chr_idx, const struct pc2_battle_patch *p)
+{
+	if (!p || ex_get_global_int(PC2_G_BTYPE, NULL, -1) < 0)
+		return;
+	struct page *bchr = vm_get_global_page(PC2_G_BCHR, NULL);
+	int bn = vm_dd_array_len(bchr);
+	for (int j = 0; j < bn; j++) {
+		struct page *b = vm_safe_get_page(vm_dd_array_elem_slot(bchr, j));
+		if (!b || vm_get_field_int(b, PC2_BF_SIDE, NULL, 0) != 1) continue;
+		if (vm_get_field_int(b, PC2_BF_NO, NULL, -1) != chr_idx) continue;
+		struct page *bcur = vm_get_field_page(b, PC2_BF_CUR, NULL);
+		struct page *bmx  = vm_get_field_page(b, PC2_BF_MAX, NULL);
+		if (p->set_lv) vm_set_field_int(b, PC2_BF_LV, NULL, p->lv);
+		if (bmx) {
+			if (p->set_hp_max) ex_arr_int_set(bmx, 1, p->hp_max);
+			if (p->set_mp_max) ex_arr_int_set(bmx, 2, p->mp_max);
+			if (p->set_cp_max) ex_arr_int_set(bmx, 3, p->cp_max);
+		}
+		if (bcur) {
+			if (p->set_hp) ex_arr_int_set(bcur, 1, p->hp);
+			if (p->set_mp) ex_arr_int_set(bcur, 2, p->mp);
+			if (p->set_cp) ex_arr_int_set(bcur, 3, p->cp);
+		}
+		if (p->set_atk) vm_set_field_int(b, PC2_BF_STR, NULL, p->atk);
+		if (p->set_spd) vm_set_field_int(b, PC2_BF_SPD, NULL, p->spd);
+		if (p->set_mag) vm_set_field_int(b, PC2_BF_MAG, NULL, p->mag);
+		if (p->set_hit) vm_set_field_int(b, PC2_BF_HIT, NULL, p->hit);
+	}
+}
+
 static void ex_pc2_action(cJSON *act, bool is_plus)
 {
 	(void)is_plus;
@@ -3595,8 +3637,11 @@ static void ex_pc2_action(cJSON *act, bool is_plus)
 			struct page *mx   = vm_get_field_page(c, PC2_F_MAX, NULL);
 			struct page *real = vm_get_field_page(c, PC2_F_REAL, NULL);
 			if (ex_arr_int_get(mx, 1, 0) <= 0) continue;
-			if (vm_get_field_int(c, PC2_F_LV, NULL, 0) < 50)
-				vm_set_field_int(c, PC2_F_LV, NULL, 50);
+			int32_t lv = vm_get_field_int(c, PC2_F_LV, NULL, 0);
+			if (lv < 50) {
+				lv = 50;
+				vm_set_field_int(c, PC2_F_LV, NULL, lv);
+			}
 			ex_arr_int_set(mx, 1, 9999); ex_arr_int_set(cur, 1, 9999); ex_arr_int_set(real, 1, 99990);
 			ex_arr_int_set(mx, 2, 999);  ex_arr_int_set(cur, 2, 999);  ex_arr_int_set(real, 2, 9990);
 			ex_arr_int_set(mx, 3, 999);  ex_arr_int_set(cur, 3, 999);  ex_arr_int_set(real, 3, 9990);
@@ -3604,6 +3649,20 @@ static void ex_pc2_action(cJSON *act, bool is_plus)
 			vm_set_field_int(c, PC2_F_SPD, NULL, 9990);
 			vm_set_field_int(c, PC2_F_MAG, NULL, 9990);
 			vm_set_field_int(c, PC2_F_HIT, NULL, 9990);
+			struct pc2_battle_patch bp = {
+				.set_lv = true, .lv = lv,
+				.set_hp_max = true, .hp_max = 9999,
+				.set_hp = true, .hp = 9999,
+				.set_mp_max = true, .mp_max = 999,
+				.set_mp = true, .mp = 999,
+				.set_cp_max = true, .cp_max = 999,
+				.set_cp = true, .cp = 999,
+				.set_atk = true, .atk = 999,
+				.set_spd = true, .spd = 999,
+				.set_mag = true, .mag = 999,
+				.set_hit = true, .hit = 999,
+			};
+			ex_pc2_sync_battle_ally(i, &bp);
 		}
 	}
 
@@ -3620,33 +3679,70 @@ static void ex_pc2_action(cJSON *act, bool is_plus)
 			struct page *mx   = vm_get_field_page(c, PC2_F_MAX, NULL);
 			struct page *real = vm_get_field_page(c, PC2_F_REAL, NULL);
 			if (ex_arr_int_get(mx, 1, 0) <= 0) continue;
-			if (ex_json_int(ce, "lv", &v)) vm_set_field_int(c, PC2_F_LV, NULL, vm_dd_clamp(v, 1, 999));
+			struct pc2_battle_patch bp = {0};
+			if (ex_json_int(ce, "lv", &v)) {
+				int32_t nv = vm_dd_clamp(v, 1, 999);
+				vm_set_field_int(c, PC2_F_LV, NULL, nv);
+				bp.set_lv = true; bp.lv = nv;
+			}
 			if (ex_json_int(ce, "exp", &v)) vm_set_field_int(c, PC2_F_EXP, NULL, vm_dd_clamp(v, 0, 99999999));
 			if (ex_json_int(ce, "hpMax", &v)) {
 				int32_t nv = vm_dd_clamp(v, 1, 99999);
 				ex_arr_int_set(mx, 1, nv);
 				ex_arr_int_set(real, 1, nv * 10);
+				bp.set_hp_max = true; bp.hp_max = nv;
 			}
-			if (ex_json_int(ce, "hp", &v)) ex_arr_int_set(cur, 1, vm_dd_clamp(v, 0, 99999));
+			if (ex_json_int(ce, "hp", &v)) {
+				int32_t nv = vm_dd_clamp(v, 0, 99999);
+				ex_arr_int_set(cur, 1, nv);
+				bp.set_hp = true; bp.hp = nv;
+			}
 			if (ex_json_int(ce, "mpMax", &v)) {
 				int32_t nv = vm_dd_clamp(v, 0, 9999);
 				ex_arr_int_set(mx, 2, nv);
 				ex_arr_int_set(real, 2, nv * 10);
+				bp.set_mp_max = true; bp.mp_max = nv;
 			}
-			if (ex_json_int(ce, "mp", &v)) ex_arr_int_set(cur, 2, vm_dd_clamp(v, 0, 9999));
+			if (ex_json_int(ce, "mp", &v)) {
+				int32_t nv = vm_dd_clamp(v, 0, 9999);
+				ex_arr_int_set(cur, 2, nv);
+				bp.set_mp = true; bp.mp = nv;
+			}
 			if (ex_json_int(ce, "cpMax", &v)) {
 				int32_t nv = vm_dd_clamp(v, 0, 9999);
 				ex_arr_int_set(mx, 3, nv);
 				ex_arr_int_set(real, 3, nv * 10);
+				bp.set_cp_max = true; bp.cp_max = nv;
 			}
-			if (ex_json_int(ce, "cp", &v)) ex_arr_int_set(cur, 3, vm_dd_clamp(v, 0, 9999));
-			if (ex_json_int(ce, "atk", &v)) vm_set_field_int(c, PC2_F_STR, NULL, vm_dd_clamp(v, 1, 9999) * 10);
-			if (ex_json_int(ce, "spd", &v)) vm_set_field_int(c, PC2_F_SPD, NULL, vm_dd_clamp(v, 1, 9999) * 10);
-			if (ex_json_int(ce, "mag", &v)) vm_set_field_int(c, PC2_F_MAG, NULL, vm_dd_clamp(v, 1, 9999) * 10);
-			if (ex_json_int(ce, "hit", &v)) vm_set_field_int(c, PC2_F_HIT, NULL, vm_dd_clamp(v, 1, 9999) * 10);
+			if (ex_json_int(ce, "cp", &v)) {
+				int32_t nv = vm_dd_clamp(v, 0, 9999);
+				ex_arr_int_set(cur, 3, nv);
+				bp.set_cp = true; bp.cp = nv;
+			}
+			if (ex_json_int(ce, "atk", &v)) {
+				int32_t nv = vm_dd_clamp(v, 1, 9999);
+				vm_set_field_int(c, PC2_F_STR, NULL, nv * 10);
+				bp.set_atk = true; bp.atk = nv;
+			}
+			if (ex_json_int(ce, "spd", &v)) {
+				int32_t nv = vm_dd_clamp(v, 1, 9999);
+				vm_set_field_int(c, PC2_F_SPD, NULL, nv * 10);
+				bp.set_spd = true; bp.spd = nv;
+			}
+			if (ex_json_int(ce, "mag", &v)) {
+				int32_t nv = vm_dd_clamp(v, 1, 9999);
+				vm_set_field_int(c, PC2_F_MAG, NULL, nv * 10);
+				bp.set_mag = true; bp.mag = nv;
+			}
+			if (ex_json_int(ce, "hit", &v)) {
+				int32_t nv = vm_dd_clamp(v, 1, 9999);
+				vm_set_field_int(c, PC2_F_HIT, NULL, nv * 10);
+				bp.set_hit = true; bp.hit = nv;
+			}
 			if (ex_json_int(ce, "love", &v)) vm_set_field_int(c, PC2_F_LIKE, NULL, vm_dd_clamp(v, 0, 9999));
 			if (ex_json_int(ce, "romance", &v)) vm_set_field_int(c, PC2_F_LOVE, NULL, vm_dd_clamp(v, 0, 9999));
 			if (ex_json_int(ce, "credits", &v)) vm_set_field_int(c, PC2_F_UNIT, NULL, vm_dd_clamp(v, 0, 9999));
+			ex_pc2_sync_battle_ally(i, &bp);
 		}
 	}
 }

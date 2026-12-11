@@ -1529,8 +1529,11 @@ static void apply_single_action_locked(const char *spec) {
 
 	if (esc_cache.game == S35_GAME_TSUMAMIGUI2) {
 		if (strcmp(spec, "tm2_stamina_max") == 0 || strcmp(spec, "tm2_heal") == 0) {
-			if (esc_valid_var(esc_cache.tm2_stamina_max)) sysVar[esc_cache.tm2_stamina_max] = 100;
-			if (esc_valid_var(esc_cache.tm2_stamina)) sysVar[esc_cache.tm2_stamina] = 100;
+			if (esc_valid_var(esc_cache.tm2_stamina_max) && esc_valid_var(esc_cache.tm2_stamina)) {
+				vmvar_t max_stamina = sysVar[esc_cache.tm2_stamina_max];
+				if (max_stamina > 0 && sysVar[esc_cache.tm2_stamina] < max_stamina)
+					sysVar[esc_cache.tm2_stamina] = max_stamina;
+			}
 		} else if (strncmp(spec, "tm2_gold_add=", 13) == 0 && esc_valid_var(esc_cache.tm2_gold)) {
 			int next = (int)sysVar[esc_cache.tm2_gold] + atoi(spec + 13);
 			if (next > 60000) next = 60000;
