@@ -2111,8 +2111,10 @@ static enum opcode execute_instruction(enum opcode opcode)
 			int msg_idx = get_argument(0);
 			struct string *msg_str = ain->messages[msg_idx];
 			if (msg_str && msg_str->size > 0) {
-				injected_msg = text_inject_translate_vm_string(msg_str->text, (size_t)msg_str->size);
+				// Start non-blocking lookahead BEFORE waiting on the current line so
+				// line 0 and upcoming lines translate in parallel on cold scenes.
 				text_inject_prefetch_vm_strings(ain->messages, msg_idx + 1, ain->nr_messages);
+				injected_msg = text_inject_translate_vm_string(msg_str->text, (size_t)msg_str->size);
 			}
 		} else if (unlikely(text_capture_is_enabled())) {
 			struct string *msg_str = ain->messages[get_argument(0)];

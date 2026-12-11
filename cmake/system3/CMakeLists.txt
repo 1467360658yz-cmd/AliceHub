@@ -4558,7 +4558,6 @@ struct Sys3InjectParaBuf {
 Sys3InjectParaBuf g_sys3_para_buf;
 int g_sys3_last_prefetch_page = -1;
 int g_sys3_last_prefetch_start = -1;
-int g_sys3_last_prefetch_end = -1;
 Uint32 g_sys3_last_prefetch_ticks = 0;
 } // namespace
 #endif]=]
@@ -4594,6 +4593,11 @@ void NACT::flush_inject_paragraph(bool next_is_a)
 	bool drew_translated = false;
 	if (any_translatable && !merged_utf.empty() && alicehub_sys3_is_inject_enabled()) {
 		bool skipping = is_msgskip_active();
+		if (!skipping) {
+			// Kick off non-blocking lookahead BEFORE waiting on the current paragraph so
+			// current and upcoming paragraphs translate in parallel.
+			prefetch_upcoming_paragraphs();
+		}
 		char *tr_utf = alicehub_sys3_translate_for_inject(merged_utf.c_str(), skipping);
 		if (tr_utf && tr_utf[0] != '\0') {
 			ags_android_draw_prebuilt_utf8(ags, tr_utf, para.text_wait_enb);
@@ -4632,19 +4636,19 @@ void NACT::prefetch_upcoming_paragraphs()
 	int cur_page = sco.page();
 	Uint32 now_ticks = SDL_GetTicks();
 	if (cur_page == g_sys3_last_prefetch_page &&
-	    cur >= g_sys3_last_prefetch_start &&
-	    cur + 128 < g_sys3_last_prefetch_end &&
-	    static_cast<Uint32>(now_ticks - g_sys3_last_prefetch_ticks) < 15000U) {
+	    cur == g_sys3_last_prefetch_start &&
+	    static_cast<Uint32>(now_ticks - g_sys3_last_prefetch_ticks) < 3000U) {
 		return;
 	}
 
 	size_t pos = static_cast<size_t>(cur);
-	const size_t limit = std::min(size, pos + static_cast<size_t>(6144));
-	const size_t max_items = 16;
+	const size_t limit = std::min(size, pos + static_cast<size_t>(8192));
+	const size_t max_items = 24;
 	std::vector<std::string> upcoming;
 	upcoming.reserve(max_items);
 	std::string cur_para;
 	bool cur_translatable = false;
+	bool cur_para_trailing_r = false;
 	bool in_menu = false;
 	std::string menu_item;
 	bool menu_translatable = false;
@@ -4655,6 +4659,7 @@ void NACT::prefetch_upcoming_paragraphs()
 		}
 		cur_para.clear();
 		cur_translatable = false;
+		cur_para_trailing_r = false;
 	};
 	auto finish_menu = [&]() {
 		if (menu_translatable && !menu_item.empty() && upcoming.size() < max_items) {
@@ -4717,10 +4722,11 @@ void NACT::prefetch_upcoming_paragraphs()
 				} else {
 					if (tr) cur_translatable = true;
 					if (!line_utf.empty()) {
-						if (!cur_para.empty())
+						if (!cur_para.empty() && cur_para_trailing_r)
 							cur_para.push_back('\n');
 						cur_para.append(line_utf);
 					}
+					cur_para_trailing_r = false;
 				}
 			} else {
 				break;
@@ -4728,11 +4734,60 @@ void NACT::prefetch_upcoming_paragraphs()
 			continue;
 		}
 		pos++;
+		if (c == '\'' || c == '"') {
+			std::string raw_seg;
+			while (pos < limit) {
+				uint8_t ch = data[pos++];
+				if (ch == c)
+					break;
+				if (ch == '\\') {
+					if (pos >= limit) { pos = limit; break; }
+					ch = data[pos++];
+				}
+				int mbl = encoding->mblen(ch);
+				if (mbl <= 0) mbl = 1;
+				if (pos + static_cast<size_t>(mbl - 1) > limit) { pos = limit; break; }
+				raw_seg.push_back(static_cast<char>(ch));
+				for (int j = 1; j < mbl; ++j)
+					raw_seg.push_back(static_cast<char>(data[pos++]));
+			}
+			if (!raw_seg.empty()) {
+				std::string line_utf;
+				bool tr = ags_android_decode_sys3_text(
+						std::string_view(raw_seg.data(), raw_seg.size()),
+						ags->draw_hankaku, line_utf);
+				if (in_menu) {
+					if (tr) menu_translatable = true;
+					menu_item.append(line_utf);
+				} else {
+					if (tr) cur_translatable = true;
+					if (!line_utf.empty()) {
+						if (!cur_para.empty() && cur_para_trailing_r)
+							cur_para.push_back('\n');
+						cur_para.append(line_utf);
+					}
+					cur_para_trailing_r = false;
+				}
+			}
+			continue;
+		}
 		if (c == 'A') {
 			finish_para();
 			continue;
 		}
 		if (c == 'R') {
+			// Match NACT::cmd_r(): a single R keeps lines in the same paragraph; a second
+			// consecutive R flushes the paragraph so prefetched keys match runtime keys.
+			if (!cur_para.empty()) {
+				if (!cur_para_trailing_r) {
+					cur_para_trailing_r = true;
+				} else {
+					finish_para();
+				}
+			}
+			continue;
+		}
+		if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
 			continue;
 		}
 		if (!is_sys3) {
@@ -4874,7 +4929,6 @@ void NACT::prefetch_upcoming_paragraphs()
 	}
 	g_sys3_last_prefetch_page = cur_page;
 	g_sys3_last_prefetch_start = cur;
-	g_sys3_last_prefetch_end = static_cast<int>(pos);
 	g_sys3_last_prefetch_ticks = now_ticks;
 	alicehub_sys3_prefetch_batch(payload.data(), payload.size(), false);
 }
@@ -5041,7 +5095,6 @@ alicehub_patch_replace(patched_nact_cpp
 	g_sys3_para_buf = Sys3InjectParaBuf{};
 	g_sys3_last_prefetch_page = -1;
 	g_sys3_last_prefetch_start = -1;
-	g_sys3_last_prefetch_end = -1;
 	ags_android_clear_pending_menu_draws();
 #endif
 	sco.page_jump(next_page, next_addr);
@@ -5060,7 +5113,6 @@ alicehub_patch_replace(patched_nact_cpp
 	g_sys3_para_buf = Sys3InjectParaBuf{};
 	g_sys3_last_prefetch_page = -1;
 	g_sys3_last_prefetch_start = -1;
-	g_sys3_last_prefetch_end = -1;
 	ags_android_clear_pending_menu_draws();
 #endif
 	delete ags;

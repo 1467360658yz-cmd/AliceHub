@@ -1357,7 +1357,6 @@ struct string *text_inject_translate_vm_string(const char *raw, size_t len)
 
 static struct string **text_inject_last_prefetch_msgs = NULL;
 static int text_inject_last_prefetch_start = -1;
-static int text_inject_last_prefetch_end = -1;
 static Uint32 text_inject_last_prefetch_ticks = 0;
 
 void text_inject_prefetch_vm_strings(struct string **msgs, int start_idx, int nr_messages)
@@ -1367,13 +1366,12 @@ void text_inject_prefetch_vm_strings(struct string **msgs, int start_idx, int nr
 	if (input_get_touch_ctrl_skip() || key_is_down(VK_CONTROL) || msgskip_is_active())
 		return;
 
-	// Skip redundant JNI + Shift-JIS->UTF-8 conversions while advancing inside an already
-	// prefetched window; re-trigger once runway drops to <= 4 lines or cursor jumps.
+	// Deduplicate only exact same start_idx within 3s; Kotlin manages sliding-window
+	// watermarks and coalescing so no lookahead window is ever silently dropped.
 	Uint32 now_ticks = SDL_GetTicks();
 	if (msgs == text_inject_last_prefetch_msgs &&
-	    start_idx >= text_inject_last_prefetch_start &&
-	    start_idx + 4 < text_inject_last_prefetch_end &&
-	    (Uint32)(now_ticks - text_inject_last_prefetch_ticks) < 15000U) {
+	    start_idx == text_inject_last_prefetch_start &&
+	    (Uint32)(now_ticks - text_inject_last_prefetch_ticks) < 3000U) {
 		return;
 	}
 
@@ -1388,13 +1386,12 @@ void text_inject_prefetch_vm_strings(struct string **msgs, int start_idx, int nr
 	if (!jvm || !cls || !mid)
 		return;
 
-	enum { MAX_PREFETCH = 16 };
+	enum { MAX_PREFETCH = 24 };
 	char *utfs[MAX_PREFETCH];
 	size_t lens[MAX_PREFETCH];
 	int count = 0;
-	int last_collected_idx = start_idx;
 	size_t total = 0;
-	for (int i = start_idx; i < nr_messages && i < start_idx + 32 && count < MAX_PREFETCH; i++) {
+	for (int i = start_idx; i < nr_messages && i < start_idx + 48 && count < MAX_PREFETCH; i++) {
 		struct string *s = msgs[i];
 		if (!s || s->size <= 0)
 			continue;
@@ -1409,7 +1406,6 @@ void text_inject_prefetch_vm_strings(struct string **msgs, int start_idx, int nr
 		utfs[count] = u;
 		lens[count] = ulen;
 		total += ulen + (count > 0 ? 1 : 0);
-		last_collected_idx = i;
 		count++;
 	}
 	if (count == 0 || total == 0) {
@@ -1420,7 +1416,6 @@ void text_inject_prefetch_vm_strings(struct string **msgs, int start_idx, int nr
 
 	text_inject_last_prefetch_msgs = msgs;
 	text_inject_last_prefetch_start = start_idx;
-	text_inject_last_prefetch_end = last_collected_idx + 1;
 	text_inject_last_prefetch_ticks = now_ticks;
 
 	char *payload = (char *)malloc(total);
@@ -1576,7 +1571,6 @@ Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetInjectEnabled(
 	pthread_mutex_unlock(&text_inject_jni_lock);
 	text_inject_last_prefetch_msgs = NULL;
 	text_inject_last_prefetch_start = -1;
-	text_inject_last_prefetch_end = -1;
 	__atomic_store_n(&text_inject_enabled, enabled ? 1 : 0, __ATOMIC_RELEASE);
 }
 
