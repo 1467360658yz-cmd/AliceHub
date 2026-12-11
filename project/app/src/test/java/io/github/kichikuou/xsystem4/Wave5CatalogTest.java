@@ -16,7 +16,7 @@ import java.util.List;
 
 /**
  * Unit tests for Wave 5 AliceSoft port catalog additions (127 -> 157 built-in titles):
- * 3 System 4 CN titles (bladebriders, dorapeko, haniwapetit),
+ * 2 System 4 CN titles (bladebriders, haniwapetit) + 1 System 4 JP title (dorapeko),
  * 7 official System 3.x titles (yakata456, uminiochite, gakuenhyouryuu2, yousei, tobira, buroburo, kudakero),
  * 12 classic System 1/2/3 titles (littlevampire, intruder, crescent, tengu, dps, yakata1,
  *   sdpstono, sdpskaizoku, progomake, ayumihint, ayumilive, nisenaguri),
@@ -34,7 +34,7 @@ public class Wave5CatalogTest {
 
         Object[][] specs = new Object[][]{
             {GameCatalog.ID_BLADEBRIDERS, "BladeBriders", true, "2014-10-24", 67.1, "https://vndb.org/v15652", "https://vndb.org/v15652"},
-            {GameCatalog.ID_DORAPEKO, "Dorapeko", true, "2013-06-28", 73.6, "https://vndb.org/v12418", "https://vndb.org/v12418"},
+            {GameCatalog.ID_DORAPEKO, "Dorapeko", false, "2013-06-28", 73.6, "https://vndb.org/v12418", "https://vndb.org/v12418"},
             {GameCatalog.ID_HANIWAPETIT, "HaniwaPetit", true, "2012-12-25", null, null, "https://vndb.org/v49509"},
             {GameCatalog.ID_YAKATA456, "Yakata456", false, "1997-12-18", null, null, "https://www.alicesoft.com/"},
             {GameCatalog.ID_UMINIOCHITE, "UmiNiOchite", false, "1998-11-26", null, null, "https://vndb.org/v20391"},

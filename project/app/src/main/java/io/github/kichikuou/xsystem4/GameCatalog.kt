@@ -10862,7 +10862,7 @@ object GameCatalog {
                 supportsOnlineMod = false,
                 supportsLocalMod = false,
                 isRance10 = false,
-                hasChinese = true
+                hasChinese = false
             )
             ID_HANIWAPETIT -> GameDescriptor(
                 id = ID_HANIWAPETIT,
