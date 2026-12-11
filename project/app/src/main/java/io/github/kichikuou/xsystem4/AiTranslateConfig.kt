@@ -24,9 +24,9 @@ object AiTranslateConfig {
     const val DEFAULT_CONTEXT_TURNS = 4
     const val MIN_CONTEXT_TURNS = 0
     const val MAX_CONTEXT_TURNS = 10
-    const val DEFAULT_PREFETCH_COUNT = 12
+    const val DEFAULT_PREFETCH_COUNT = 16
     const val MIN_PREFETCH_COUNT = 0
-    const val MAX_PREFETCH_COUNT = 24
+    const val MAX_PREFETCH_COUNT = 32
     const val DEFAULT_TIMEOUT_SECONDS = 20
     const val MIN_TIMEOUT_SECONDS = 5
     const val MAX_TIMEOUT_SECONDS = 60

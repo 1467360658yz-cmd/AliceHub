@@ -115,14 +115,14 @@ void msg_prefetchAinMessages(int start_idx) {
 		return;
 	}
 
-	enum { S35_MAX_PREFETCH = 24 };
+	enum { S35_MAX_PREFETCH = 32 };
 	char *utfs[S35_MAX_PREFETCH];
 	size_t lens[S35_MAX_PREFETCH];
 	int count = 0;
 	size_t total = 0;
 	int hankaku_mode = sys_getHankakuMode();
 
-	for (int i = start_idx; i < nact->ain.msgnum && i < start_idx + 48 && count < S35_MAX_PREFETCH; i++) {
+	for (int i = start_idx; i < nact->ain.msgnum && i < start_idx + 64 && count < S35_MAX_PREFETCH; i++) {
 		const char *raw = nact->ain.msg[i];
 		if (!raw || !raw[0])
 			continue;
@@ -176,6 +176,90 @@ static bool s35_is_valid_sjis_pair(uint8_t b1, uint8_t b2) {
 	return lead && trail;
 }
 
+static int s35_scan_sco_segment(int start_pos, int limit, int page_size, int min_mb_chars,
+                                int hankaku_mode, char **out_utf, int *out_next_pos) {
+	CharacterEncoding token_enc = cjk_detect_sco_message_encoding(
+		nact->encoding, sl_sco, start_pos, page_size);
+	int pos = start_pos;
+	int multibyte_chars = 0;
+	bool valid = true;
+
+	while (pos < limit) {
+		uint8_t b = sl_sco[pos];
+		if (!(b == 0x20 || b >= 0x80))
+			break;
+		if (b == 0x20) {
+			pos++;
+			continue;
+		}
+		if (token_enc == UTF8) {
+			if ((b & 0xe0) == 0xc0 && pos + 1 < limit && (sl_sco[pos + 1] & 0xc0) == 0x80) {
+				pos += 2;
+				multibyte_chars++;
+			} else if ((b & 0xf0) == 0xe0 && pos + 2 < limit &&
+			           (sl_sco[pos + 1] & 0xc0) == 0x80 && (sl_sco[pos + 2] & 0xc0) == 0x80) {
+				pos += 3;
+				multibyte_chars++;
+			} else if ((b & 0xf8) == 0xf0 && pos + 3 < limit &&
+			           (sl_sco[pos + 1] & 0xc0) == 0x80 && (sl_sco[pos + 2] & 0xc0) == 0x80 &&
+			           (sl_sco[pos + 3] & 0xc0) == 0x80) {
+				pos += 4;
+				multibyte_chars++;
+			} else {
+				valid = false;
+				pos++;
+				break;
+			}
+		} else if (token_enc == GBK) {
+			if (b >= 0x81 && b <= 0xfe && pos + 1 < limit &&
+			    sl_sco[pos + 1] >= 0x40 && sl_sco[pos + 1] <= 0xfe && sl_sco[pos + 1] != 0x7f) {
+				pos += 2;
+				multibyte_chars++;
+			} else {
+				valid = false;
+				pos++;
+				break;
+			}
+		} else {
+			// Shift-JIS
+			if (b >= 0xa1 && b <= 0xdf) {
+				pos++;
+				multibyte_chars++;
+			} else if (pos + 1 < limit && s35_is_valid_sjis_pair(b, sl_sco[pos + 1])) {
+				pos += 2;
+				multibyte_chars++;
+			} else {
+				valid = false;
+				pos++;
+				break;
+			}
+		}
+	}
+
+	*out_next_pos = pos;
+	size_t seg_len = (size_t)(pos - start_pos);
+	size_t min_bytes = (min_mb_chars <= 1) ? 2 : 4;
+	if (!valid || seg_len < min_bytes || seg_len > 1024 || multibyte_chars < min_mb_chars)
+		return 0;
+	if (pos < page_size && sl_sco[pos] >= 0x80)
+		return 0;
+
+	char raw_buf[1028];
+	memcpy(raw_buf, sl_sco + start_pos, seg_len);
+	raw_buf[seg_len] = '\0';
+
+	char *utf = s35_normalize_to_utf8(raw_buf, token_enc, hankaku_mode);
+	if (!utf)
+		return 0;
+	size_t ulen = strlen(utf);
+	if (ulen == 0 || ulen > 1500) {
+		free(utf);
+		return 0;
+	}
+	*out_utf = utf;
+	return 1;
+}
+
 static void s35_prefetch_upcoming_messages(void) {
 	if (!texthook_android_is_inject_enabled() || msgskip_isSkipping() || !sl_sco)
 		return;
@@ -198,17 +282,18 @@ static void s35_prefetch_upcoming_messages(void) {
 		return;
 	}
 
-	enum { S35_MAX_PREFETCH = 24 };
+	enum { S35_MAX_PREFETCH = 32, S35_MAX_PARA_LINES = 8 };
 	char *utfs[S35_MAX_PREFETCH];
 	size_t lens[S35_MAX_PREFETCH];
 	int count = 0;
 	size_t total = 0;
 
-	int limit = cur_idx + 6144;
+	int limit = cur_idx + 12288;
 	if (limit > page_size)
 		limit = page_size;
 	int pos = cur_idx;
 	int hankaku_mode = sys_getHankakuMode();
+	bool coalesce_r = !(nact->ain.msg && nact->ain.msgnum > 0);
 
 	while (pos < limit && count < S35_MAX_PREFETCH) {
 		uint8_t c0 = sl_sco[pos];
@@ -221,85 +306,50 @@ static void s35_prefetch_upcoming_messages(void) {
 			continue;
 		}
 
-		CharacterEncoding token_enc = cjk_detect_sco_message_encoding(
-			nact->encoding, sl_sco, pos, page_size);
-		int seg_start = pos;
-		int multibyte_chars = 0;
-		bool valid = true;
+		char *para_utf = NULL;
+		int next_pos = pos;
+		if (!s35_scan_sco_segment(pos, limit, page_size, 2, hankaku_mode, &para_utf, &next_pos)) {
+			pos = (next_pos > pos) ? next_pos : (pos + 1);
+			continue;
+		}
+		pos = next_pos;
+		size_t para_len = strlen(para_utf);
 
-		while (pos < limit) {
-			uint8_t b = sl_sco[pos];
-			if (!(b == 0x20 || b >= 0x80))
-				break;
-			if (b == 0x20) {
-				pos++;
-				continue;
-			}
-			if (token_enc == UTF8) {
-				if ((b & 0xe0) == 0xc0 && pos + 1 < limit && (sl_sco[pos + 1] & 0xc0) == 0x80) {
-					pos += 2;
-					multibyte_chars++;
-				} else if ((b & 0xf0) == 0xe0 && pos + 2 < limit &&
-				           (sl_sco[pos + 1] & 0xc0) == 0x80 && (sl_sco[pos + 2] & 0xc0) == 0x80) {
-					pos += 3;
-					multibyte_chars++;
-				} else if ((b & 0xf8) == 0xf0 && pos + 3 < limit &&
-				           (sl_sco[pos + 1] & 0xc0) == 0x80 && (sl_sco[pos + 2] & 0xc0) == 0x80 &&
-				           (sl_sco[pos + 3] & 0xc0) == 0x80) {
-					pos += 4;
-					multibyte_chars++;
-				} else {
-					valid = false;
-					pos++;
+		// Coalesce consecutive SCO text lines separated by single 'R' newlines into the exact
+		// same '\n'-joined paragraph key produced at runtime by msg_flushInjectParagraph().
+		if (coalesce_r) {
+			int joined_lines = 1;
+			while (joined_lines < S35_MAX_PARA_LINES &&
+			       pos < limit && sl_sco[pos] == 'R' &&
+			       pos + 1 < limit && (sl_sco[pos + 1] == 0x20 || sl_sco[pos + 1] >= 0x80)) {
+				char *cont_utf = NULL;
+				int cont_next = pos + 1;
+				if (!s35_scan_sco_segment(pos + 1, limit, page_size, 1, hankaku_mode, &cont_utf, &cont_next))
+					break;
+				size_t cont_len = strlen(cont_utf);
+				if (para_len + 1 + cont_len > 1500) {
+					free(cont_utf);
 					break;
 				}
-			} else if (token_enc == GBK) {
-				if (b >= 0x81 && b <= 0xfe && pos + 1 < limit &&
-				    sl_sco[pos + 1] >= 0x40 && sl_sco[pos + 1] <= 0xfe && sl_sco[pos + 1] != 0x7f) {
-					pos += 2;
-					multibyte_chars++;
-				} else {
-					valid = false;
-					pos++;
+				char *merged = (char *)realloc(para_utf, para_len + 1 + cont_len + 1);
+				if (!merged) {
+					free(cont_utf);
 					break;
 				}
-			} else {
-				// Shift-JIS
-				if (b >= 0xa1 && b <= 0xdf) {
-					pos++;
-					multibyte_chars++;
-				} else if (pos + 1 < limit && s35_is_valid_sjis_pair(b, sl_sco[pos + 1])) {
-					pos += 2;
-					multibyte_chars++;
-				} else {
-					valid = false;
-					pos++;
-					break;
-				}
+				para_utf = merged;
+				para_utf[para_len++] = '\n';
+				memcpy(para_utf + para_len, cont_utf, cont_len);
+				para_len += cont_len;
+				para_utf[para_len] = '\0';
+				free(cont_utf);
+				pos = cont_next;
+				joined_lines++;
 			}
 		}
 
-		size_t seg_len = (size_t)(pos - seg_start);
-		if (!valid || seg_len < 4 || seg_len > 1024 || multibyte_chars < 2)
-			continue;
-		if (pos < page_size && sl_sco[pos] >= 0x80)
-			continue;
-
-		char raw_buf[1028];
-		memcpy(raw_buf, sl_sco + seg_start, seg_len);
-		raw_buf[seg_len] = '\0';
-
-		char *utf = s35_normalize_to_utf8(raw_buf, token_enc, hankaku_mode);
-		if (!utf)
-			continue;
-		size_t ulen = strlen(utf);
-		if (ulen == 0 || ulen > 1500) {
-			free(utf);
-			continue;
-		}
-		utfs[count] = utf;
-		lens[count] = ulen;
-		total += ulen + (count > 0 ? 1 : 0);
+		utfs[count] = para_utf;
+		lens[count] = para_len;
+		total += para_len + (count > 0 ? 1 : 0);
 		count++;
 	}
 
@@ -326,6 +376,51 @@ static void s35_prefetch_upcoming_messages(void) {
 	}
 	for (int i = 0; i < count; i++)
 		free(utfs[i]);
+}
+
+enum { S35_PARA_MAX_LINES = 16 };
+typedef struct {
+	char *raw_lines[S35_PARA_MAX_LINES];
+	char *utf_lines[S35_PARA_MAX_LINES];
+	int count;
+	bool trailing_newline;
+	bool active;
+} S35InjectParaBuf;
+
+static S35InjectParaBuf s35_para_buf;
+
+static void s35_para_buf_clear(S35InjectParaBuf *buf) {
+	if (!buf)
+		return;
+	for (int i = 0; i < buf->count; i++) {
+		free(buf->raw_lines[i]);
+		free(buf->utf_lines[i]);
+		buf->raw_lines[i] = NULL;
+		buf->utf_lines[i] = NULL;
+	}
+	buf->count = 0;
+	buf->trailing_newline = false;
+	buf->active = false;
+}
+
+static char *s35_append_str(char *dst, const char *src) {
+	if (!src)
+		return dst;
+	size_t dlen = dst ? strlen(dst) : 0;
+	size_t slen = strlen(src);
+	char *next = (char *)realloc(dst, dlen + slen + 1);
+	if (!next)
+		return dst;
+	memcpy(next + dlen, src, slen + 1);
+	return next;
+}
+
+bool msg_hasPendingInjectParagraph(void) {
+	return s35_para_buf.active;
+}
+
+static bool s35_is_ain_game(void) {
+	return nact->ain.msg != NULL && nact->ain.msgnum > 0;
 }
 #endif
 
@@ -376,14 +471,202 @@ void msg_init() {
 	msgcur.x = 0;
 	msgcur.y = 0;
 	nextLineIsAfterKaigyou = false;
+#ifdef __ANDROID__
+	s35_para_buf_clear(&s35_para_buf);
+	s35_last_prefetch_page = -1;
+	s35_last_prefetch_addr = -1;
+	s35_last_ain_prefetch_start = -1;
+#endif
 }
 
+static void s35_advance_cursor_line(void) {
+	msgcur.x  = msg.win->x;
+	msgcur.y += (msg.MsgFontSize + msg.LineIncrement);
+
+	if ((msgcur.y + msg.MsgFontSize) > (msg.win->y + msg.win->height)) {
+		nextLineIsAfterKaigyou = true;
+	}
+}
+
+static void s35_draw_raw_message(const char *m) {
+	if (!m || !*m)
+		return;
+	SDL_Rect drawn;
+	msgcur.x += ags_drawString(msgcur.x, msgcur.y, m, msg.MsgFontColor, msg.MsgFontSize, &drawn);
+
+	if (nact->messagewait_enable && nact->messagewait_time > 0 &&
+		!nact->messagewait_cancelled && !msgskip_isSkipping()) {
+		int x;
+		for (x = 0; x < drawn.w; x += 16) {
+			ags_updateArea(drawn.x + x, drawn.y, 16, drawn.h);
+			int key = sys_getInputInfo();
+			if (nact->messagewait_cancel && key) {
+				nact->messagewait_cancelled = true;
+				ags_updateArea(drawn.x, drawn.y, drawn.w, drawn.h);
+				break;
+			}
+			sys_sleep(nact->messagewait_time * 10);
+			nact->callback();
+		}
+	} else {
+		ags_updateArea(drawn.x, drawn.y, drawn.w, drawn.h);
+	}
+}
+
+#ifdef __ANDROID__
+static void s35_draw_utf8_message(const char *tr_utf) {
+	if (!tr_utf || !*tr_utf)
+		return;
+	const char *p = tr_utf;
+	int max_x = msg.win->x + msg.win->width;
+	char linebuf[1024];
+	size_t linelen = 0;
+	int est_cur_x = msgcur.x;
+
+	while (*p) {
+		if (*p == '\r') {
+			p++;
+			continue;
+		}
+		if (*p == '\n') {
+			if (linelen > 0) {
+				linebuf[linelen] = '\0';
+				SDL_Rect drawn;
+				msgcur.x += ags_drawStringUtf8(msgcur.x, msgcur.y, linebuf, msg.MsgFontColor, msg.MsgFontSize, &drawn);
+				ags_updateArea(drawn.x, drawn.y, drawn.w, drawn.h);
+				linelen = 0;
+			}
+			p++;
+			s35_advance_cursor_line();
+			if (nextLineIsAfterKaigyou) {
+				sys_hit_any_key();
+				msg_nextPage(true);
+			}
+			est_cur_x = msgcur.x;
+			continue;
+		}
+		unsigned char b = (unsigned char)*p;
+		size_t clen = 1;
+		if ((b & 0xe0) == 0xc0 && p[1]) clen = 2;
+		else if ((b & 0xf0) == 0xe0 && p[1] && p[2]) clen = 3;
+		else if ((b & 0xf8) == 0xf0 && p[1] && p[2] && p[3]) clen = 4;
+		int est_w = (b < 0x80) ? (msg.MsgFontSize / 2) : msg.MsgFontSize;
+		if (est_cur_x > msg.win->x && est_cur_x + est_w > max_x) {
+			if (linelen > 0) {
+				linebuf[linelen] = '\0';
+				SDL_Rect drawn;
+				msgcur.x += ags_drawStringUtf8(msgcur.x, msgcur.y, linebuf, msg.MsgFontColor, msg.MsgFontSize, &drawn);
+				ags_updateArea(drawn.x, drawn.y, drawn.w, drawn.h);
+				linelen = 0;
+			}
+			s35_advance_cursor_line();
+			if (nextLineIsAfterKaigyou) {
+				sys_hit_any_key();
+				msg_nextPage(true);
+			}
+			est_cur_x = msgcur.x;
+		}
+		if (linelen + clen >= sizeof(linebuf) - 1) {
+			linebuf[linelen] = '\0';
+			SDL_Rect drawn;
+			msgcur.x += ags_drawStringUtf8(msgcur.x, msgcur.y, linebuf, msg.MsgFontColor, msg.MsgFontSize, &drawn);
+			ags_updateArea(drawn.x, drawn.y, drawn.w, drawn.h);
+			linelen = 0;
+			est_cur_x = msgcur.x;
+		}
+		memcpy(linebuf + linelen, p, clen);
+		linelen += clen;
+		est_cur_x += est_w;
+		p += clen;
+	}
+	if (linelen > 0) {
+		linebuf[linelen] = '\0';
+		SDL_Rect drawn;
+		msgcur.x += ags_drawStringUtf8(msgcur.x, msgcur.y, linebuf, msg.MsgFontColor, msg.MsgFontSize, &drawn);
+		ags_updateArea(drawn.x, drawn.y, drawn.w, drawn.h);
+	}
+}
+
+void msg_flushInjectParagraph(bool next_is_a) {
+	if (!s35_para_buf.active)
+		return;
+	S35InjectParaBuf para = s35_para_buf;
+	memset(&s35_para_buf, 0, sizeof(s35_para_buf));
+
+	size_t merged_len = 0;
+	for (int i = 0; i < para.count; i++) {
+		if (para.utf_lines[i] && para.utf_lines[i][0]) {
+			if (merged_len > 0) merged_len++;
+			merged_len += strlen(para.utf_lines[i]);
+		}
+	}
+
+	bool drew_translated = false;
+	if (merged_len > 0 && texthook_android_is_inject_enabled()) {
+		char *merged_utf = (char *)malloc(merged_len + 1);
+		if (merged_utf) {
+			size_t off = 0;
+			for (int i = 0; i < para.count; i++) {
+				if (para.utf_lines[i] && para.utf_lines[i][0]) {
+					if (off > 0) merged_utf[off++] = '\n';
+					size_t l = strlen(para.utf_lines[i]);
+					memcpy(merged_utf + off, para.utf_lines[i], l);
+					off += l;
+				}
+			}
+			merged_utf[off] = '\0';
+			// Launch non-blocking dialogue lookahead BEFORE waiting on the current paragraph
+			// so current and upcoming paragraphs translate in parallel.
+			s35_prefetch_upcoming_messages();
+			char *tr_utf = texthook_android_translate_for_inject(merged_utf, msgskip_isSkipping());
+			free(merged_utf);
+			if (tr_utf && tr_utf[0] != '\0') {
+				s35_draw_utf8_message(tr_utf);
+				drew_translated = true;
+			}
+			free(tr_utf);
+		}
+	}
+
+	if (drew_translated) {
+		if (para.trailing_newline && !next_is_a) {
+			s35_advance_cursor_line();
+		}
+		s35_para_buf_clear(&para);
+		return;
+	}
+
+	for (int i = 0; i < para.count; i++) {
+		if (nextLineIsAfterKaigyou) {
+			sys_hit_any_key();
+			msg_nextPage(true);
+		}
+		if (para.raw_lines[i]) {
+			s35_draw_raw_message(para.raw_lines[i]);
+		}
+		bool emit_nl = (i + 1 < para.count) || (para.trailing_newline && !next_is_a);
+		if (emit_nl) {
+			s35_advance_cursor_line();
+		}
+	}
+	s35_para_buf_clear(&para);
+}
+#endif
+
 void msg_setFontSize(int size) {
+#ifdef __ANDROID__
+	if (s35_para_buf.active)
+		msg_flushInjectParagraph(false);
+#endif
 	msg.MsgFontSize = size;
 }
 
 void msg_putMessage(const char *m) {
 	if (nextLineIsAfterKaigyou) {
+#ifdef __ANDROID__
+		if (s35_para_buf.active)
+			msg_flushInjectParagraph(true);
+#endif
 		sys_hit_any_key();
 		msg_nextPage(true);
 	}
@@ -400,107 +683,47 @@ void msg_putMessage(const char *m) {
 
 #ifdef __ANDROID__
 	if (texthook_android_is_inject_enabled() && m && *m) {
-		// Launch non-blocking dialogue lookahead BEFORE waiting on the current line so
-		// line 0 and upcoming lines translate in parallel.
+		if (!s35_is_ain_game()) {
+			// Coalesce consecutive System 3.5 SCO lines separated by single 'R' newlines
+			// into a single paragraph so multi-line sentences translate once without cross-line
+			// clause duplication (matching cmake/system3's paragraph buffer).
+			if (s35_para_buf.active && s35_para_buf.trailing_newline &&
+			    s35_para_buf.count >= S35_PARA_MAX_LINES) {
+				msg_flushInjectParagraph(false);
+			}
+			char *src_utf = toUTF8(m);
+			if (s35_para_buf.active && !s35_para_buf.trailing_newline && s35_para_buf.count > 0) {
+				int idx = s35_para_buf.count - 1;
+				s35_para_buf.raw_lines[idx] = s35_append_str(s35_para_buf.raw_lines[idx], m);
+				if (src_utf) {
+					s35_para_buf.utf_lines[idx] = s35_append_str(s35_para_buf.utf_lines[idx], src_utf);
+					free(src_utf);
+				}
+			} else if (s35_para_buf.count < S35_PARA_MAX_LINES) {
+				int idx = s35_para_buf.count++;
+				s35_para_buf.raw_lines[idx] = strdup(m);
+				s35_para_buf.utf_lines[idx] = src_utf ? src_utf : strdup("");
+				s35_para_buf.active = true;
+				s35_para_buf.trailing_newline = false;
+			} else {
+				free(src_utf);
+			}
+			return;
+		}
+		// System 3.9 AIN messages are already keyed individually via msg_prefetchAinMessages().
 		s35_prefetch_upcoming_messages();
 		char *src_utf = toUTF8(m);
 		char *tr_utf = src_utf ? texthook_android_translate_for_inject(src_utf, msgskip_isSkipping()) : NULL;
 		free(src_utf);
 		if (tr_utf) {
-			const char *p = tr_utf;
-			int max_x = msg.win->x + msg.win->width;
-			char linebuf[1024];
-			size_t linelen = 0;
-			int est_cur_x = msgcur.x;
-
-			while (*p) {
-				if (*p == '\r') {
-					p++;
-					continue;
-				}
-				if (*p == '\n') {
-					if (linelen > 0) {
-						linebuf[linelen] = '\0';
-						SDL_Rect drawn;
-						msgcur.x += ags_drawStringUtf8(msgcur.x, msgcur.y, linebuf, msg.MsgFontColor, msg.MsgFontSize, &drawn);
-						ags_updateArea(drawn.x, drawn.y, drawn.w, drawn.h);
-						linelen = 0;
-					}
-					p++;
-					msg_nextLine();
-					if (nextLineIsAfterKaigyou) {
-						sys_hit_any_key();
-						msg_nextPage(true);
-					}
-					est_cur_x = msgcur.x;
-					continue;
-				}
-				unsigned char b = (unsigned char)*p;
-				size_t clen = 1;
-				if ((b & 0xe0) == 0xc0 && p[1]) clen = 2;
-				else if ((b & 0xf0) == 0xe0 && p[1] && p[2]) clen = 3;
-				else if ((b & 0xf8) == 0xf0 && p[1] && p[2] && p[3]) clen = 4;
-				int est_w = (b < 0x80) ? (msg.MsgFontSize / 2) : msg.MsgFontSize;
-				if (est_cur_x > msg.win->x && est_cur_x + est_w > max_x) {
-					if (linelen > 0) {
-						linebuf[linelen] = '\0';
-						SDL_Rect drawn;
-						msgcur.x += ags_drawStringUtf8(msgcur.x, msgcur.y, linebuf, msg.MsgFontColor, msg.MsgFontSize, &drawn);
-						ags_updateArea(drawn.x, drawn.y, drawn.w, drawn.h);
-						linelen = 0;
-					}
-					msg_nextLine();
-					if (nextLineIsAfterKaigyou) {
-						sys_hit_any_key();
-						msg_nextPage(true);
-					}
-					est_cur_x = msgcur.x;
-				}
-				if (linelen + clen >= sizeof(linebuf) - 1) {
-					linebuf[linelen] = '\0';
-					SDL_Rect drawn;
-					msgcur.x += ags_drawStringUtf8(msgcur.x, msgcur.y, linebuf, msg.MsgFontColor, msg.MsgFontSize, &drawn);
-					ags_updateArea(drawn.x, drawn.y, drawn.w, drawn.h);
-					linelen = 0;
-					est_cur_x = msgcur.x;
-				}
-				memcpy(linebuf + linelen, p, clen);
-				linelen += clen;
-				est_cur_x += est_w;
-				p += clen;
-			}
-			if (linelen > 0) {
-				linebuf[linelen] = '\0';
-				SDL_Rect drawn;
-				msgcur.x += ags_drawStringUtf8(msgcur.x, msgcur.y, linebuf, msg.MsgFontColor, msg.MsgFontSize, &drawn);
-				ags_updateArea(drawn.x, drawn.y, drawn.w, drawn.h);
-			}
+			s35_draw_utf8_message(tr_utf);
 			free(tr_utf);
 			return;
 		}
 	}
 #endif
 	
-	SDL_Rect drawn;
-	msgcur.x += ags_drawString(msgcur.x, msgcur.y, m, msg.MsgFontColor, msg.MsgFontSize, &drawn);
-
-	if (nact->messagewait_enable && nact->messagewait_time > 0 &&
-		!nact->messagewait_cancelled && !msgskip_isSkipping()) {
-		int x;
-		for (x = 0; x < drawn.w; x+=16) {
-			ags_updateArea(drawn.x + x, drawn.y, 16, drawn.h);
-			int key = sys_getInputInfo();
-			if (nact->messagewait_cancel && key) {
-				nact->messagewait_cancelled = true;
-				ags_updateArea(drawn.x, drawn.y, drawn.w, drawn.h);
-				break;
-			}
-			sys_sleep(nact->messagewait_time * 10);
-			nact->callback();
-		}
-	} else {
-		ags_updateArea(drawn.x, drawn.y, drawn.w, drawn.h);
-	}
+	s35_draw_raw_message(m);
 }
 
 void msg_nextLine() {
@@ -514,16 +737,23 @@ void msg_nextLine() {
 		if (!msg.mg_dspMsg)
 			return;
 	}
-	
-	msgcur.x  = msg.win->x;
-	msgcur.y += (msg.MsgFontSize + msg.LineIncrement);
-	
-	if ((msgcur.y + msg.MsgFontSize) > (msg.win->y + msg.win->height)) {
-		nextLineIsAfterKaigyou = true;
+#ifdef __ANDROID__
+	if (s35_para_buf.active) {
+		if (!s35_para_buf.trailing_newline) {
+			s35_para_buf.trailing_newline = true;
+			return;
+		}
+		msg_flushInjectParagraph(false);
 	}
+#endif
+	s35_advance_cursor_line();
 }
 
 void msg_nextPage(bool innerclear) {
+#ifdef __ANDROID__
+	if (s35_para_buf.active)
+		msg_flushInjectParagraph(true);
+#endif
 	texthook_nextpage();
 
 	// puts("next Page");
@@ -563,6 +793,10 @@ void msg_nextPage(bool innerclear) {
 }
 
 void msg_openWindow(int W, int C1, int C2, int N, int M) {
+#ifdef __ANDROID__
+	if (s35_para_buf.active)
+		msg_flushInjectParagraph(false);
+#endif
 	// winInfo    = *info;
 	frameType  = W;
 	
@@ -617,6 +851,10 @@ void msg_openWindow(int W, int C1, int C2, int N, int M) {
 }
 
 void msg_setMessageLocation(int x, int y) {
+#ifdef __ANDROID__
+	if (s35_para_buf.active)
+		msg_flushInjectParagraph(false);
+#endif
 	texthook_newline();
 	msgcur.x = x;
 	msgcur.y = y;

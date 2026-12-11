@@ -914,19 +914,37 @@ public class AiTranslateTest {
                 "日本語", "简体中文", "", "", 2, 15, 0.2,
                 true, false, 15, 80, -1f, -1f
         );
-        List<Pair<String, String>> history = Collections.singletonList(
-                new Pair<>("「ねえ、ちょっと待ってよ", "「喂，等一下啊")
+        List<Pair<String, String>> completeHistory = Collections.singletonList(
+                new Pair<>("「ねえ、ちょっと待ってよ！」", "「喂，等一下啊！」")
         );
         JSONObject compactBody = OpenAiTranslateClient.INSTANCE.buildRequestBody(
-                cfg, "　そんなのひどいじゃない！」", history, true);
+                cfg, "「そんなのひどいじゃない！」", completeHistory, true);
         JSONArray msgs = compactBody.getJSONArray("messages");
         // Compact inject mode must NOT send fake assistant turns that models accidentally echo.
         assertEquals(2, msgs.length());
         assertEquals("system", msgs.getJSONObject(0).getString("role"));
         assertTrue(msgs.getJSONObject(0).getString("content").contains("reference ONLY"));
-        assertTrue(msgs.getJSONObject(0).getString("content").contains("「喂，等一下啊"));
+        assertTrue(msgs.getJSONObject(0).getString("content").contains("「喂，等一下啊！」"));
         assertEquals("user", msgs.getJSONObject(1).getString("role"));
-        assertEquals("　そんなのひどいじゃない！」", msgs.getJSONObject(1).getString("content"));
+        assertEquals("「そんなのひどいじゃない！」", msgs.getJSONObject(1).getString("content"));
+
+        // Incomplete / dangling mid-sentence clauses MUST NOT be injected as reference context
+        // (prevents fast LLMs from repeating clause 1 at the start of clause 2).
+        List<Pair<String, String>> danglingHistory = Collections.singletonList(
+                new Pair<>("マルーシュはそう言って、", "马鲁什这样说着，")
+        );
+        JSONObject danglingBody = OpenAiTranslateClient.INSTANCE.buildRequestBody(
+                cfg, "目に涙を浮かべて部屋に入っていった。", danglingHistory, true);
+        assertFalse(danglingBody.getJSONArray("messages").getJSONObject(0).getString("content")
+                .contains("马鲁什这样说着"));
+
+        List<Pair<String, String>> unclosedQuoteHistory = Collections.singletonList(
+                new Pair<>("「ねえ、ちょっと待ってよ", "「喂，等一下啊")
+        );
+        JSONObject unclosedBody = OpenAiTranslateClient.INSTANCE.buildRequestBody(
+                cfg, "　そんなのひどいじゃない！」", unclosedQuoteHistory, true);
+        assertFalse(unclosedBody.getJSONArray("messages").getJSONObject(0).getString("content")
+                .contains("「喂，等一下啊"));
 
         // Repeated full list in batch output must stop before the duplicate tail without overwriting [1]
         Map<Integer, String> truncated = OpenAiTranslateClient.INSTANCE.parseBatchTranslatedText(
@@ -1118,5 +1136,149 @@ public class AiTranslateTest {
         } finally {
             server.close();
         }
+    }
+
+    @Test
+    public void clauseEchoDeduplicationHandlesExactShortAndFuzzyCrossLineBleedAcrossEngines() {
+        // Exact clause prefix bleed (Oudou Yuusha screenshot regression)
+        List<Pair<String, String>> oudouHist = Collections.singletonList(
+                new Pair<>("マルーシュはそう言って、", "马鲁什这样说着，")
+        );
+        assertTrue(OpenAiTranslateClient.INSTANCE.isContextEchoDuplicate(
+                "目に涙を浮かべて部屋に入っていった。",
+                "马鲁什这样说着，眼里泛着泪光走进了房间。",
+                oudouHist
+        ));
+        assertEquals(
+                "眼里泛着泪光走进了房间。",
+                OpenAiTranslateClient.INSTANCE.stripLeakedContextPrefix(
+                        "目に涙を浮かべて部屋に入っていった。",
+                        "马鲁什这样说着，眼里泛着泪光走进了房间。",
+                        oudouHist
+                )
+        );
+
+        // Short 3-char clause prefix bleed ("他说着，")
+        List<Pair<String, String>> shortHist = Collections.singletonList(
+                new Pair<>("彼はそう言って、", "他说着，")
+        );
+        assertTrue(OpenAiTranslateClient.INSTANCE.isContextEchoDuplicate(
+                "部屋に入っていった。",
+                "他说着，走进了房间。",
+                shortHist
+        ));
+        assertEquals(
+                "走进了房间。",
+                OpenAiTranslateClient.INSTANCE.stripLeakedContextPrefix(
+                        "部屋に入っていった。",
+                        "他说着，走进了房间。",
+                        shortHist
+                )
+        );
+
+        // Lightly paraphrased leading-clause bleed ("马鲁什这么说着，" vs "马鲁什这样说着，...")
+        List<Pair<String, String>> fuzzyHist = Collections.singletonList(
+                new Pair<>("マルーシュはそう言って、", "马鲁什这么说着，")
+        );
+        assertTrue(OpenAiTranslateClient.INSTANCE.isContextEchoDuplicate(
+                "目に涙を浮かべて部屋に入っていった。",
+                "马鲁什这样说着，眼里泛着泪光走进了房间。",
+                fuzzyHist
+        ));
+        assertEquals(
+                "眼里泛着泪光走进了房间。",
+                OpenAiTranslateClient.INSTANCE.stripLeakedContextPrefix(
+                        "目に涙を浮かべて部屋に入っていった。",
+                        "马鲁什这样说着，眼里泛着泪光走进了房间。",
+                        fuzzyHist
+                )
+        );
+
+        // Batch sanitizer drops both short exact and fuzzy paraphrased adjacent clause bleed
+        List<String> batchSrc = java.util.Arrays.asList(
+                "マルーシュはそう言って、",
+                "目に涙を浮かべて部屋に入っていった。",
+                "俺は何も言えなかった。"
+        );
+        Map<Integer, String> fuzzyBatch = new LinkedHashMap<>();
+        fuzzyBatch.put(0, "马鲁什这么说着，");
+        fuzzyBatch.put(1, "马鲁什这样说着，眼里泛着泪光走进了房间。");
+        fuzzyBatch.put(2, "我什么也说不出来。");
+        Map<Integer, String> sanitizedFuzzy = OpenAiTranslateClient.INSTANCE.sanitizeBatchTranslations(batchSrc, fuzzyBatch);
+        assertEquals("马鲁什这么说着，", sanitizedFuzzy.get(0));
+        assertNull(sanitizedFuzzy.get(1));
+        assertEquals("我什么也说不出来。", sanitizedFuzzy.get(2));
+
+        // Comma-delimited repeated clause inside a single line is collapsed when source has no repetition
+        assertEquals(
+                "马鲁什这样说着，眼里泛着泪光走进了房间。",
+                OpenAiTranslateClient.INSTANCE.sanitizeSingleTranslation(
+                        "マルーシュはそう言って、目に涙を浮かべて部屋に入っていった。",
+                        "马鲁什这样说着，马鲁什这样说着，眼里泛着泪光走进了房间。"
+                )
+        );
+
+        // Poisoned cache entry removal persists cleanly
+        Context context = RuntimeEnvironment.getApplication();
+        String gameKey = "PoisonedCacheRemoveTest";
+        AiTranslateCache.Companion.clear(context, gameKey);
+        AiTranslateCache cache = AiTranslateCache.Companion.open(context, gameKey);
+        String key = AiTranslateCache.Companion.buildKey(
+                "目に涙を浮かべて部屋に入っていった。", "简体中文", "", "", AiTranslateConfig.SOURCE_AUTO, "deepseek-flash");
+        cache.putByKey(key, "马鲁什这样说着，眼里泛着泪光走进了房间。");
+        assertNotNull(cache.getByKey(key, null));
+        assertTrue(cache.removeByKey(key, null));
+        assertNull(cache.getByKey(key, null));
+        cache.flushToDisk();
+        AiTranslateCache reopened = AiTranslateCache.Companion.open(context, gameKey);
+        assertNull(reopened.getByKey(key, null));
+        AiTranslateCache.Companion.clear(context, gameKey);
+    }
+
+    @Test
+    public void dynamicRollingPrefetchWindowMaintains16BufferAndRefillsBy8() {
+        assertEquals(16, AiTranslateConfig.DEFAULT_PREFETCH_COUNT);
+        assertEquals(32, AiTranslateConfig.MAX_PREFETCH_COUNT);
+
+        assertEquals(8, PrefetchWindowPlanner.INSTANCE.computeRefillStep(16));
+        assertEquals(8, PrefetchWindowPlanner.INSTANCE.computeRefillStep(24));
+        assertEquals(8, PrefetchWindowPlanner.INSTANCE.computeRefillStep(32));
+        assertEquals(6, PrefetchWindowPlanner.INSTANCE.computeRefillStep(12));
+        assertEquals(4, PrefetchWindowPlanner.INSTANCE.computeRefillStep(8));
+        assertEquals(3, PrefetchWindowPlanner.INSTANCE.computeRefillStep(3));
+
+        // 1. Cold start (0/16 ready, 2 slots): fast 4-line Wave 1 + 8-line Wave 2 + overflow for remaining 4
+        List<Boolean> coldFlags = Collections.nCopies(16, Boolean.FALSE);
+        PrefetchWindowPlanner.Plan coldPlan = PrefetchWindowPlanner.INSTANCE.plan(16, coldFlags, 2);
+        assertEquals(java.util.Arrays.asList(4, 8), coldPlan.getChunkSizes());
+        assertTrue(coldPlan.getHasOverflow());
+
+        // 2. Steady state with 15..9 ready ahead (1..7 uncached): hold off, no 1-line spam
+        for (int ready = 15; ready >= 9; ready--) {
+            List<Boolean> flags = new java.util.ArrayList<>(16);
+            for (int i = 0; i < 16; i++) flags.add(i < ready);
+            PrefetchWindowPlanner.Plan holdPlan = PrefetchWindowPlanner.INSTANCE.plan(16, flags, 2);
+            assertTrue("Expected hold at ready=" + ready, holdPlan.getChunkSizes().isEmpty());
+        }
+
+        // 3. Buffer dropped by 8 (8 ready, 8 uncached): automatically fire ONE 8-line refill batch!
+        List<Boolean> refillFlags = new java.util.ArrayList<>(16);
+        for (int i = 0; i < 16; i++) refillFlags.add(i < 8);
+        PrefetchWindowPlanner.Plan refillPlan = PrefetchWindowPlanner.INSTANCE.plan(16, refillFlags, 2);
+        assertEquals(Collections.singletonList(8), refillPlan.getChunkSizes());
+        assertFalse(refillPlan.getHasOverflow());
+
+        // 4. Fast-reader low runway (only 3 ready, 13 uncached, 2 slots): recover immediately back to 16
+        List<Boolean> fastFlags = new java.util.ArrayList<>(16);
+        for (int i = 0; i < 16; i++) fastFlags.add(i < 3);
+        PrefetchWindowPlanner.Plan fastPlan = PrefetchWindowPlanner.INSTANCE.plan(16, fastFlags, 2);
+        assertEquals(java.util.Arrays.asList(8, 5), fastPlan.getChunkSizes());
+        assertFalse(fastPlan.getHasOverflow());
+
+        // 5. Short end-of-scene window (5 lines left, 2 ready, 3 uncached): fetch tail immediately
+        List<Boolean> tailFlags = java.util.Arrays.asList(true, true, false, false, false);
+        PrefetchWindowPlanner.Plan tailPlan = PrefetchWindowPlanner.INSTANCE.plan(16, tailFlags, 2);
+        assertEquals(Collections.singletonList(3), tailPlan.getChunkSizes());
+        assertFalse(tailPlan.getHasOverflow());
     }
 }

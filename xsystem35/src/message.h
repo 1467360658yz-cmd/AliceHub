@@ -34,6 +34,8 @@ extern void msg_setFontSize(int size);
 extern void msg_putMessage(const char *msg);
 #ifdef __ANDROID__
 extern void msg_prefetchAinMessages(int start_idx);
+extern bool msg_hasPendingInjectParagraph(void);
+extern void msg_flushInjectParagraph(bool next_is_a);
 #endif
 extern void msg_nextLine();
 extern void msg_nextPage(bool clear);

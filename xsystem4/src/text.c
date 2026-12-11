@@ -1386,12 +1386,12 @@ void text_inject_prefetch_vm_strings(struct string **msgs, int start_idx, int nr
 	if (!jvm || !cls || !mid)
 		return;
 
-	enum { MAX_PREFETCH = 24 };
+	enum { MAX_PREFETCH = 32 };
 	char *utfs[MAX_PREFETCH];
 	size_t lens[MAX_PREFETCH];
 	int count = 0;
 	size_t total = 0;
-	for (int i = start_idx; i < nr_messages && i < start_idx + 48 && count < MAX_PREFETCH; i++) {
+	for (int i = start_idx; i < nr_messages && i < start_idx + 64 && count < MAX_PREFETCH; i++) {
 		struct string *s = msgs[i];
 		if (!s || s->size <= 0)
 			continue;

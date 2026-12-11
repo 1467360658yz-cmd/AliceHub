@@ -255,6 +255,15 @@ void exec_command(void) {
 			return;
 	}
 
+#ifdef __ANDROID__
+	if (msg_hasPendingInjectParagraph()) {
+		bool is_text_or_nl = (c0 == 0x20 || c0 >= 0x80 || c0 == 'R');
+		if (!is_text_or_nl) {
+			msg_flushInjectParagraph(c0 == 'A');
+		}
+	}
+#endif
+
 	if (c0 == 0x20 || c0 >= 0x80) {
 		message(c0);
 		return;

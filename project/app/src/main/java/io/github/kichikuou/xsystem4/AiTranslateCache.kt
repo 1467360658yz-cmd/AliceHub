@@ -152,6 +152,17 @@ class AiTranslateCache private constructor(
         dirty = true
     }
 
+    fun removeByKey(key: String, legacyKey: String? = null): Boolean = synchronized(lock) {
+        var removed = entries.remove(key) != null
+        if (legacyKey != null && entries.remove(legacyKey) != null) {
+            removed = true
+        }
+        if (removed) {
+            dirty = true
+        }
+        removed
+    }
+
     @JvmOverloads
     fun get(
         sourceText: String,

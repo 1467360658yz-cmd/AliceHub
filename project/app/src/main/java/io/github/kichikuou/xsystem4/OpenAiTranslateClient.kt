@@ -177,9 +177,13 @@ object OpenAiTranslateClient {
         if (compact) {
             // In inject mode, attach the previous line strictly as read-only reference in the
             // system prompt rather than an assistant turn so models never echo or continue the
-            // previous line's translation onto the current line.
+            // previous line's translation onto the current line. Also skip dangling mid-sentence
+            // fragments (e.g. lines ending with a comma or unclosed quote) which strongly tempt
+            // fast LLMs to repeat the first clause before translating the continuation line.
             val prev = historySlice.lastOrNull()
-            if (prev != null && prev.first.isNotBlank() && prev.second.isNotBlank()) {
+            if (prev != null && prev.first.isNotBlank() && prev.second.isNotBlank() &&
+                !isIncompleteTrailingClause(prev.first) && !isIncompleteTrailingClause(prev.second)
+            ) {
                 val prevSrc = prev.first.replace('\n', ' ').trim().take(200)
                 val prevDst = prev.second.replace('\n', ' ').trim().take(200)
                 systemContent = buildString {
@@ -299,6 +303,7 @@ object OpenAiTranslateClient {
         sb.append("Rules:\n")
         sb.append("- Keep strict 1-to-1 alignment: [N] must translate ONLY item [N].\n")
         sb.append("- Never merge adjacent items, never copy another item's translation, and never repeat the same sentence twice.\n")
+        sb.append("- If [N-1] ends mid-sentence or with a comma, NEVER repeat [N-1]'s words at the start of [N].\n")
         sb.append("- Format each item strictly on its own line starting with ASCII [1], [2], ... (never use 【1】 or markdown). Output ONLY the tagged translations without notes.")
         val glossaryEntries = AiTranslateConfig.parseGlossaryEntries(config.glossary)
         if (glossaryEntries.isNotEmpty()) {
@@ -659,9 +664,9 @@ object OpenAiTranslateClient {
         return trimmed
     }
 
-    private fun collapseAdjacentDuplicateSentences(line: String): String {
-        val segmentRegex = Regex("(?:「[^」]+」|『[^』]+』|[^。！？!?\\n]+[。！？!?]+(?:[」』”’”）)])?)")
-        val matches = segmentRegex.findAll(line).toList()
+    private fun collapseAdjacentDuplicateCommaClauses(line: String): String {
+        val clauseRegex = Regex("[^，,、。！？!?\\n]+[，,、]+")
+        val matches = clauseRegex.findAll(line).toList()
         if (matches.size < 2) return line
         val sb = StringBuilder(line.length)
         var cursor = 0
@@ -688,6 +693,44 @@ object OpenAiTranslateClient {
             sb.append(line.substring(cursor))
         }
         return sb.toString().trim()
+    }
+
+    private fun collapseAdjacentDuplicateSentences(line: String): String {
+        val segmentRegex = Regex("(?:「[^」]+」|『[^』]+』|[^。！？!?\\n]+[。！？!?]+(?:[」』”’”）)])?)")
+        val matches = segmentRegex.findAll(line).toList()
+        val afterSentences = if (matches.size < 2) {
+            line
+        } else {
+            val sb = StringBuilder(line.length)
+            var cursor = 0
+            var prevCanon = ""
+            var prevQuestion = false
+            var droppedAny = false
+            for (m in matches) {
+                val gap = if (m.range.first > cursor) line.substring(cursor, m.range.first) else ""
+                val seg = m.value
+                val canon = canonicalForDupCheck(seg)
+                val q = hasQuestionMood(seg)
+                val isAdjacentDup = gap.isBlank() && canon.length >= 4 && canon == prevCanon && q == prevQuestion
+                if (isAdjacentDup) {
+                    droppedAny = true
+                } else {
+                    sb.append(gap).append(seg)
+                    prevCanon = canon
+                    prevQuestion = q
+                }
+                cursor = m.range.last + 1
+            }
+            if (!droppedAny) {
+                line
+            } else {
+                if (cursor < line.length) {
+                    sb.append(line.substring(cursor))
+                }
+                sb.toString().trim()
+            }
+        }
+        return collapseAdjacentDuplicateCommaClauses(afterSentences)
     }
 
     /**
@@ -764,9 +807,68 @@ object OpenAiTranslateClient {
         return if (joined.isNotEmpty()) joined else normalized
     }
 
+    internal fun isIncompleteTrailingClause(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return false
+        val last = trimmed.last()
+        if (last in "、，,:：;；—―ー-～~") return true
+        // Unclosed opening dialogue / parenthetical bracket strongly signals a multi-line split.
+        if (trimmed.count { it == '「' } > trimmed.count { it == '」' }) return true
+        if (trimmed.count { it == '『' } > trimmed.count { it == '』' }) return true
+        if (trimmed.count { it == '（' } > trimmed.count { it == '）' }) return true
+        if (trimmed.count { it == '(' } > trimmed.count { it == ')' }) return true
+        // Japanese mid-sentence conjunctive endings without sentence-closing punctuation.
+        if (last !in "。．.！!？?」』”’”）)】\"'") {
+            val canon = canonicalForDupCheck(trimmed)
+            if (canon.length >= 5) {
+                val trailingJpClauses = listOf(
+                    "て", "で", "が", "は", "を", "に", "の", "と",
+                    "から", "けど", "けれど", "ので", "のに", "ながら", "たり", "れば"
+                )
+                if (trailingJpClauses.any { trimmed.endsWith(it) }) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    internal fun extractLeadingClause(text: String): Pair<String, String>? {
+        val trimmed = text.trim()
+        if (trimmed.length < 4) return null
+        for (i in 1 until trimmed.length) {
+            val ch = trimmed[i]
+            if (ch in "，,、。．.！!？?；;：:\n") {
+                val lead = trimmed.substring(0, i).trim()
+                val rem = trimmed.substring(i + 1).trimStart(' ', '\t', '　', '，', ',', '、', '；', ';', '：', ':', '\n')
+                if (lead.isNotEmpty() && rem.isNotEmpty()) {
+                    return lead to rem
+                }
+            }
+        }
+        return null
+    }
+
+    internal fun extractTrailingClause(text: String): Pair<String, String>? {
+        val trimmed = text.trim()
+        if (trimmed.length < 4) return null
+        for (i in trimmed.length - 2 downTo 1) {
+            val ch = trimmed[i]
+            if (ch in "，,、。．.！!？?；;：:\n") {
+                val head = trimmed.substring(0, i).trim()
+                val tail = trimmed.substring(i + 1).trim()
+                if (head.isNotEmpty() && tail.isNotEmpty()) {
+                    return head to tail
+                }
+            }
+        }
+        return null
+    }
+
     /**
      * Returns true when the model appears to have echoed the immediately preceding history turn
-     * (either verbatim or as a leaked prefix) even though [sourceText] is distinct from that turn.
+     * (either verbatim or as a leaked leading clause, exact or lightly paraphrased) even though
+     * [sourceText] is distinct from that turn.
      */
     fun isContextEchoDuplicate(
         sourceText: String,
@@ -780,26 +882,91 @@ object OpenAiTranslateClient {
         val firstLineCanon = canonicalForDupCheck(
             translatedText.replace("\r\n", "\n").substringBefore('\n')
         )
+        val leadingClause = extractLeadingClause(translatedText)
+        val cLead = leadingClause?.first?.let { canonicalForDupCheck(it) }.orEmpty()
+        val cLeadRem = leadingClause?.second?.let { canonicalForDupCheck(it) }.orEmpty()
 
         for ((prevSrc, prevDst) in recentHistory.takeLast(2)) {
             val cPrevSrc = canonicalForDupCheck(prevSrc)
             val cPrevDst = canonicalForDupCheck(prevDst)
             if (cPrevSrc.isEmpty() || cPrevDst.isEmpty()) continue
-            if (cSrc == cPrevSrc || charOverlapRatio(cSrc, cPrevSrc) >= 0.65) continue
+            val srcOverlap = charOverlapRatio(cSrc, cPrevSrc)
+            if (cSrc == cPrevSrc || srcOverlap >= 0.65) continue
 
             if (cPrevDst.length >= 4 && cDst == cPrevDst) {
                 return true
             }
-            if (cPrevDst.length >= 5 && cDst.length > cPrevDst.length + 1 &&
-                cDst.startsWith(cPrevDst) && !cSrc.startsWith(cPrevSrc)
-            ) {
+            if (cDst.length > cPrevDst.length + 1 && cDst.startsWith(cPrevDst) && !cSrc.startsWith(cPrevSrc)) {
+                if (cPrevDst.length >= 5 ||
+                    (cPrevDst.length >= 3 && hasClauseBoundaryAfterPrefix(translatedText, cPrevDst.length))
+                ) {
+                    return true
+                }
+            }
+            if (translatedText.contains('\n') && cPrevDst.length >= 3 && firstLineCanon == cPrevDst) {
                 return true
             }
-            if (translatedText.contains('\n') && cPrevDst.length >= 4 && firstLineCanon == cPrevDst) {
+            // Catch lightly paraphrased leading-clause echoes (e.g. prev="马鲁什这么说着，" followed by
+            // "马鲁什这样说着，眼里泛着泪光走进了房间。") when the Japanese source lines are distinct.
+            if (cLead.length >= 4 && cPrevDst.length >= 4 && cLeadRem.length >= 2 &&
+                srcOverlap < 0.55 && !cSrc.startsWith(cPrevSrc) &&
+                charOverlapRatio(cLead, cPrevDst) >= 0.72
+            ) {
                 return true
             }
         }
         return false
+    }
+
+    /**
+     * When [translatedText] starts with a clause-bounded echo of the immediately preceding line
+     * in [recentHistory], returns the remaining non-duplicated tail cleanly (used as a zero-latency
+     * fallback when a poisoned cached line is read in cache-only/offline mode).
+     */
+    fun stripLeakedContextPrefix(
+        sourceText: String,
+        translatedText: String,
+        recentHistory: List<Pair<String, String>>
+    ): String? {
+        if (recentHistory.isEmpty()) return null
+        val cSrc = canonicalForDupCheck(sourceText)
+        val cDst = canonicalForDupCheck(translatedText)
+        if (cSrc.isEmpty() || cDst.isEmpty()) return null
+        val leadingClause = extractLeadingClause(translatedText) ?: return null
+        val lead = leadingClause.first
+        val rem = leadingClause.second.trim()
+        val cLead = canonicalForDupCheck(lead)
+        val cRem = canonicalForDupCheck(rem)
+        if (cLead.length < 3 || cRem.length < 2) return null
+
+        for ((prevSrc, prevDst) in recentHistory.takeLast(2)) {
+            val cPrevSrc = canonicalForDupCheck(prevSrc)
+            val cPrevDst = canonicalForDupCheck(prevDst)
+            if (cPrevSrc.isEmpty() || cPrevDst.isEmpty()) continue
+            val srcOverlap = charOverlapRatio(cSrc, cPrevSrc)
+            if (cSrc == cPrevSrc || srcOverlap >= 0.55 || cSrc.startsWith(cPrevSrc)) continue
+
+            val exactClauseEcho = cLead == cPrevDst && cPrevDst.length >= 3
+            val fuzzyClauseEcho = cLead.length >= 4 && cPrevDst.length >= 4 &&
+                charOverlapRatio(cLead, cPrevDst) >= 0.72
+            if (!exactClauseEcho && !fuzzyClauseEcho) continue
+
+            // Preserve a matching opening quote if the current line itself opened & closed a quote
+            // while the previous line did NOT leave that quote unclosed.
+            val trimmedFull = translatedText.trim()
+            val open = trimmedFull.firstOrNull()
+            val close = open?.let { matchingClosingQuote(it) }
+            val prevLeftUnclosed = open != null && close != null &&
+                prevDst.count { it == open } > prevDst.count { it == close }
+            return if (open != null && close != null && !prevLeftUnclosed &&
+                rem.endsWith(close) && !rem.contains(open)
+            ) {
+                "$open$rem"
+            } else {
+                rem
+            }
+        }
+        return null
     }
 
     private fun hasClauseBoundaryAfterPrefix(fullText: String, prefixCanonLen: Int): Boolean {
@@ -896,17 +1063,34 @@ object OpenAiTranslateClient {
                         rejected.add(j)
                     }
                 } else if (j == i + 1) {
-                    // Only treat adjacent prefix/suffix containment as a batch merge leak when
-                    // the repeated segment is separated by a real clause/sentence/line boundary
-                    // (never reject negated choice pairs such as "Don't open it" / "Open it").
-                    if (cDstI.length >= 6 && cDstJ.length > cDstI.length + 2 &&
+                    // Only treat adjacent prefix/suffix containment or fuzzy clause echo as a batch
+                    // merge leak when separated by a real clause/sentence/line boundary (never
+                    // reject negated choice pairs such as "Don't open it" / "Open it").
+                    val leadJ = extractLeadingClause(trJ)
+                    val cLeadJ = leadJ?.first?.let { canonicalForDupCheck(it) }.orEmpty()
+                    val cLeadJRem = leadJ?.second?.let { canonicalForDupCheck(it) }.orEmpty()
+                    val tailI = extractTrailingClause(trI)
+                    val cTailI = tailI?.second?.let { canonicalForDupCheck(it) }.orEmpty()
+                    val cTailIHead = tailI?.first?.let { canonicalForDupCheck(it) }.orEmpty()
+
+                    if (cDstI.length >= 3 && cDstJ.length > cDstI.length + 1 &&
                         cDstJ.startsWith(cDstI) && !cSrcJ.startsWith(cSrcI) &&
                         hasClauseBoundaryAfterPrefix(trJ, cDstI.length)
                     ) {
                         rejected.add(j)
-                    } else if (cDstJ.length >= 6 && cDstI.length > cDstJ.length + 2 &&
+                    } else if (cDstJ.length >= 3 && cDstI.length > cDstJ.length + 1 &&
                         cDstI.endsWith(cDstJ) && !cSrcI.endsWith(cSrcJ) &&
                         hasClauseBoundaryBeforeSuffix(trI, cDstJ.length)
+                    ) {
+                        rejected.add(i)
+                    } else if (srcSim < 0.50 && cDstI.length >= 4 && cLeadJ.length >= 4 &&
+                        cLeadJRem.length >= 2 && !cSrcJ.startsWith(cSrcI) &&
+                        charOverlapRatio(cLeadJ, cDstI) >= 0.72
+                    ) {
+                        rejected.add(j)
+                    } else if (srcSim < 0.50 && cDstJ.length >= 4 && cTailI.length >= 4 &&
+                        cTailIHead.length >= 2 && !cSrcI.endsWith(cSrcJ) &&
+                        charOverlapRatio(cTailI, cDstJ) >= 0.72
                     ) {
                         rejected.add(i)
                     }

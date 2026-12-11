@@ -4642,8 +4642,8 @@ void NACT::prefetch_upcoming_paragraphs()
 	}
 
 	size_t pos = static_cast<size_t>(cur);
-	const size_t limit = std::min(size, pos + static_cast<size_t>(8192));
-	const size_t max_items = 24;
+	const size_t limit = std::min(size, pos + static_cast<size_t>(12288));
+	const size_t max_items = 32;
 	std::vector<std::string> upcoming;
 	upcoming.reserve(max_items);
 	std::string cur_para;
