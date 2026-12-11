@@ -40,6 +40,8 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 #endif
 
@@ -59,6 +61,68 @@
 #endif /* DEBUG */
 
 static int debuglv = DEBUGLEVEL;
+
+#ifdef __ANDROID__
+#define ALICEHUB_SYS35_FULL_LOG_MAX_BYTES (6 * 1024 * 1024)
+static pthread_mutex_t sys35_full_log_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+void sys35_full_log_write(const char *tag, const char *level, const char *msg) {
+	const char *path = getenv("ALICEHUB_FULL_LOG_PATH");
+	if (!path || !*path || !msg)
+		return;
+	size_t msg_len = strlen(msg);
+	while (msg_len > 0 && (msg[msg_len - 1] == '\n' || msg[msg_len - 1] == '\r'))
+		msg_len--;
+	if (msg_len == 0)
+		return;
+
+	struct timeval tv;
+	gettimeofday(&tv, NULL);
+	struct tm tm_buf;
+	localtime_r(&tv.tv_sec, &tm_buf);
+
+	char line[2048];
+	int n = snprintf(line, sizeof(line), "%04d-%02d-%02d %02d:%02d:%02d.%03d [%s/%s] %.*s\n",
+		tm_buf.tm_year + 1900, tm_buf.tm_mon + 1, tm_buf.tm_mday,
+		tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec, (int)(tv.tv_usec / 1000),
+		level ? level : "INFO", tag ? tag : "xsystem35",
+		(int)(msg_len > 1900 ? 1900 : msg_len), msg);
+	if (n <= 0)
+		return;
+	size_t write_len = (size_t)n < sizeof(line) ? (size_t)n : sizeof(line) - 1;
+	if (line[write_len - 1] != '\n')
+		line[write_len - 1] = '\n';
+
+	bool is_fatal = (level && level[0] == 'F');
+	if (is_fatal) {
+		if (pthread_mutex_trylock(&sys35_full_log_mutex) != 0)
+			return;
+	} else {
+		pthread_mutex_lock(&sys35_full_log_mutex);
+	}
+
+	/* Re-open with O_APPEND per write so clears or rotations from the UI process
+	 * never strand native logs in an unlinked inode or rotated .1 backup. */
+	int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0600);
+	if (fd >= 0) {
+		struct stat st;
+		if (fstat(fd, &st) == 0 && st.st_size >= ALICEHUB_SYS35_FULL_LOG_MAX_BYTES) {
+			close(fd);
+			char backup[PATH_MAX + 4];
+			snprintf(backup, sizeof(backup), "%s.1", path);
+			rename(path, backup);
+			fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0600);
+		}
+		if (fd >= 0) {
+			ssize_t unused_r = write(fd, line, write_len);
+			(void)unused_r;
+			close(fd);
+		}
+	}
+
+	pthread_mutex_unlock(&sys35_full_log_mutex);
+}
+#endif
 
 void sys_set_debug_level(int level) {
 	debuglv = level;
@@ -80,7 +144,19 @@ void sys_message(int lv, char *format, ...) {
 		ANDROID_LOG_INFO,
 		ANDROID_LOG_VERBOSE,
 	};
-	int prio = prio_table[min(lv, 5)];
+	const char *lvl_table[] = { "FATAL", "ERROR", "WARN", "INFO", "DEBUG", "VERBOSE" };
+	int idx = min(lv, 5);
+	if (idx < 0) idx = 0;
+	const char *full_log = getenv("ALICEHUB_FULL_LOG_PATH");
+	if (full_log && *full_log) {
+		char fbuf[1536];
+		va_list copy;
+		va_copy(copy, args);
+		vsnprintf(fbuf, sizeof(fbuf), format, copy);
+		va_end(copy);
+		sys35_full_log_write("xsystem35", lvl_table[idx], fbuf);
+	}
+	int prio = prio_table[idx];
 	__android_log_vprint(prio, "xsystem35", format, args);
 #else
 	if (!dbg_console_vprintf(lv, format, args))
@@ -140,6 +216,7 @@ void sys_write_crash_log(const char *reason) {
 		}
 	}
 	__android_log_write(ANDROID_LOG_FATAL, "XSystem35Crash", buf);
+	sys35_full_log_write("XSystem35Crash", "FATAL", buf);
 #else
 	(void)reason;
 #endif

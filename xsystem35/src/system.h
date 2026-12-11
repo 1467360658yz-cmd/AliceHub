@@ -51,6 +51,9 @@ enum messagebox_type {
 };
 void sys_show_message_box(enum messagebox_type type, const char* title_utf8, const char* message_utf8);
 void sys_write_crash_log(const char *reason);
+#ifdef __ANDROID__
+void sys35_full_log_write(const char *tag, const char *level, const char *msg);
+#endif
 
 void sys35_remove(void);
 bool sys_is_quit_requested(void);

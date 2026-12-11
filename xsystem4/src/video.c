@@ -37,7 +37,10 @@
 #include <sys/resource.h>
 #include <sys/system_properties.h>
 #include <android/log.h>
+#include <jni.h>
+static volatile uint64_t android_rendered_frames = 0;
 #endif
+static bool effective_wait_vsync(bool requested);
 
 #include "system4.h"
 #include "system4/cg.h"
@@ -1210,13 +1213,15 @@ static void GL_APIENTRY gl_diagnostic_message(GLenum source, GLenum type, GLuint
 
 static bool gl_diagnostics_requested(void)
 {
+	const char *env = SDL_getenv("ALICEHUB_GLES_DEBUG");
+	if (env && !strcmp(env, "1"))
+		return true;
 #ifdef __ANDROID__
 	char value[PROP_VALUE_MAX] = {0};
 	__system_property_get("log.tag.AliceHubGLES", value);
 	return !strcmp(value, "DEBUG") || !strcmp(value, "VERBOSE");
 #else
-	const char *value = SDL_getenv("ALICEHUB_GLES_DEBUG");
-	return value && !strcmp(value, "1");
+	return false;
 #endif
 }
 
@@ -1382,13 +1387,8 @@ static GLuint create_job_vao(GLuint vbo, GLuint ibo)
 static int gl_initialize(void)
 {
 #ifdef USE_GLES
-#ifdef __ANDROID__
-	__android_log_print(ANDROID_LOG_INFO, "libsys4", "GLES driver: vendor=%s renderer=%s version=%s",
-		glGetString(GL_VENDOR), glGetString(GL_RENDERER), glGetString(GL_VERSION));
-#else
 	NOTICE("GLES driver: vendor=%s renderer=%s version=%s", glGetString(GL_VENDOR),
 		glGetString(GL_RENDERER), glGetString(GL_VERSION));
-#endif
 #endif
 #if defined(USE_GLES) && defined(__linux__)
 	gl_enable_diagnostics();
@@ -1460,6 +1460,9 @@ static unsigned resume_trace_seq;
 
 static bool resume_trace_enabled(void)
 {
+	const char *env = SDL_getenv("ALICEHUB_RESUME_TRACE");
+	if (env && !strcmp(env, "1"))
+		return true;
 	char value[PROP_VALUE_MAX];
 	__system_property_get("log.tag.AliceHubResume", value);
 	return !strcmp(value, "DEBUG") || !strcmp(value, "VERBOSE");
@@ -1478,7 +1481,8 @@ static void trace_resume_gl_state(const char *phase)
 	void *win_surf = android_get_window_egl_surface(sdl.window, NULL);
 	void *egl_ctx = s_pfn_egl_cur_ctx ? s_pfn_egl_cur_ctx() : NULL;
 	void *egl_draw = s_pfn_egl_cur_surf ? s_pfn_egl_cur_surf(EGL_DRAW_SURFACE_ENUM) : NULL;
-	__android_log_print(ANDROID_LOG_DEBUG, "AliceHubResume",
+	char trace_buf[512];
+	snprintf(trace_buf, sizeof(trace_buf),
 		"render.%s seq=%u ticks=%u context=%d retained=%d egl_ctx=%d win_surf=%d surf_match=%d bg=%d texture=%d program=%d fbo=%d bound=%d viewport=%dx%d renderer=%s sdl_error_may_be_stale=%s",
 		phase, resume_trace_seq, SDL_GetTicks(), current != NULL,
 		current && current == sdl.gl.context, egl_ctx != NULL, win_surf != NULL,
@@ -1487,6 +1491,8 @@ static void trace_resume_gl_state(const char *phase)
 		ready && glIsFramebuffer(main_surface_fb), framebuffer,
 		sdl.viewport.w, sdl.viewport.h,
 		renderer ? (const char *)renderer : "none", SDL_GetError());
+	__android_log_write(ANDROID_LOG_DEBUG, "AliceHubResume", trace_buf);
+	sys_full_log_write("AliceHubResume", "DEBUG", trace_buf);
 }
 #endif
 
@@ -1650,6 +1656,7 @@ int gfx_init(void)
 		ERROR("glewInit failed");
 #endif
 
+	wait_vsync = effective_wait_vsync(wait_vsync);
 	SDL_GL_SetSwapInterval(wait_vsync ? 1 : 0);
 #ifdef __ANDROID__
 	android_perf_pacing_init();
@@ -1927,11 +1934,23 @@ void gfx_update_screen_scale(void)
 	}
 }
 
+static bool effective_wait_vsync(bool requested)
+{
+	const char *override = SDL_getenv("ALICEHUB_FORCE_VSYNC");
+	if (override) {
+		if (!strcmp(override, "on") || !strcmp(override, "1"))
+			return true;
+		if (!strcmp(override, "off") || !strcmp(override, "0"))
+			return false;
+	}
+	return requested;
+}
+
 void gfx_set_wait_vsync(bool wait)
 {
-	wait_vsync = wait;
+	wait_vsync = effective_wait_vsync(wait);
 	if (gfx_initialized)
-		SDL_GL_SetSwapInterval(wait ? 1 : 0);
+		SDL_GL_SetSwapInterval(wait_vsync ? 1 : 0);
 	gfx_reset_frame_pacer();
 }
 
@@ -1939,6 +1958,7 @@ void gfx_reset_frame_pacer(void)
 {
 #ifdef __ANDROID__
 	android_reset_pacer_timestamps();
+	wait_vsync = effective_wait_vsync(wait_vsync);
 	if (gfx_initialized)
 		SDL_GL_SetSwapInterval(wait_vsync ? 1 : 0);
 	android_apply_render_thread_sched();
@@ -1966,6 +1986,7 @@ void gfx_android_on_foreground(void)
 	bool should_reopen = s_android_in_background || !s_adpf_session || s_adpf_needs_focus_refresh;
 	s_android_in_background = false;
 	SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
+	wait_vsync = effective_wait_vsync(wait_vsync);
 	if (gfx_initialized)
 		SDL_GL_SetSwapInterval(wait_vsync ? 1 : 0);
 	android_apply_render_thread_sched();
@@ -2417,6 +2438,7 @@ void gfx_swap(void)
 		return;
 	}
 	last_swap_succeeded = true;
+	__atomic_fetch_add(&android_rendered_frames, 1, __ATOMIC_RELAXED);
 	if ((backup_tex_list || has_backup_main_surface) && !is_app_in_background())
 		gfx_release_context_backup();
 #else
@@ -2699,6 +2721,7 @@ bool gfx_recover_gl_if_needed(void)
 		glViewport(0, 0, sdl.w, sdl.h);
 	apply_draw_target_color_mask(main_surface.handle);
 #ifdef __ANDROID__
+	wait_vsync = effective_wait_vsync(wait_vsync);
 	SDL_GL_SetSwapInterval(wait_vsync ? 1 : 0);
 #endif
 	frame_presented_for_update_view = false;
@@ -3333,3 +3356,13 @@ int gfx_save_texture(Texture *t, const char *path, enum cg_type format)
 	free(pixels);
 	return r;
 }
+
+#ifdef __ANDROID__
+JNIEXPORT jlong JNICALL
+Java_io_github_kichikuou_xsystem4_DeveloperDebugHud_nativeGetRenderedFrameCount(
+	JNIEnv *env, jclass clazz)
+{
+	(void)env; (void)clazz;
+	return (jlong)__atomic_load_n(&android_rendered_frames, __ATOMIC_RELAXED);
+}
+#endif

@@ -721,18 +721,42 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     }
 
     /* Transition to next state */
-    // Opt in with: adb shell setprop log.tag.AliceHubResume DEBUG
+    // Opt in with: adb shell setprop log.tag.AliceHubResume DEBUG or Developer Settings
     // No JNI/GL calls here: this must also work while the render thread is stuck.
+    public interface ResumeTraceSink {
+        void onTrace(String line);
+    }
+
+    private static volatile boolean sResumeTraceOverride = false;
+    private static volatile ResumeTraceSink sResumeTraceSink = null;
+
+    public static void setResumeTraceOverride(boolean enabled, ResumeTraceSink sink) {
+        sResumeTraceOverride = enabled;
+        sResumeTraceSink = enabled ? sink : null;
+    }
+
+    public static boolean isResumeTraceActive() {
+        return sResumeTraceOverride || Log.isLoggable("AliceHubResume", Log.DEBUG);
+    }
+
     public static void traceResumeState(String phase) {
-        if (!Log.isLoggable("AliceHubResume", Log.DEBUG)) return;
+        if (!isResumeTraceActive()) return;
         SDLSurface surface = mSurface;
         Thread thread = mSDLThread;
-        Log.d("AliceHubResume", phase
+        String line = phase
             + " current=" + mCurrentNativeState + " next=" + mNextNativeState
             + " resumed=" + mIsResumedCalled + " focus=" + mHasFocus
             + " ready=" + (surface != null && surface.mIsSurfaceReady)
             + " surfaceValid=" + (surface != null && surface.getHolder().getSurface().isValid())
-            + " thread=" + (thread == null ? "none" : thread.getState()));
+            + " thread=" + (thread == null ? "none" : thread.getState());
+        Log.d("AliceHubResume", line);
+        ResumeTraceSink sink = sResumeTraceSink;
+        if (sink != null) {
+            try {
+                sink.onTrace(line);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     public static void handleNativeState() {

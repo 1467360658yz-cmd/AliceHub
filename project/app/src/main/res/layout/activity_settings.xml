@@ -899,6 +899,13 @@
                 android:text="@string/action_error_log" />
 
             <Button
+                android:id="@+id/btn_settings_developer"
+                style="@style/Widget.Launcher.ActionRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/action_developer_settings" />
+
+            <Button
                 android:id="@+id/btn_settings_licenses"
                 style="@style/Widget.Launcher.ActionRow"
                 android:layout_width="match_parent"

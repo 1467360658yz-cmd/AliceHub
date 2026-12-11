@@ -72,6 +72,42 @@ class XSystem4Activity : SDLActivity() {
          * pointed at the same file so all text rendered by the engine uses the picked font.
          */
         @JvmStatic
+        fun appendDeveloperSystem4Args(
+            args: MutableList<String>,
+            devConfig: DeveloperConfig.Config
+        ) {
+            if (devConfig.xsystem4EchoMessages) {
+                args.add("--echo-message")
+            }
+            args.addAll(DeveloperConfig.parseExtraArgs(devConfig.extraEngineArgs))
+        }
+
+        @JvmStatic
+        fun appendDeveloperSystem35Args(
+            args: MutableList<String>,
+            devConfig: DeveloperConfig.Config
+        ) {
+            val dbgLv = devConfig.effectiveXsystem35DebugLevel()
+            if (dbgLv > 0) {
+                args.add("-debuglv")
+                args.add(dbgLv.toString())
+            }
+            if (devConfig.sys35RendererOverride != DeveloperConfig.RENDERER_AUTO) {
+                args.add("-renderer")
+                args.add(devConfig.sys35RendererOverride)
+            }
+            args.addAll(DeveloperConfig.parseExtraArgs(devConfig.extraEngineArgs))
+        }
+
+        @JvmStatic
+        fun resolveSystem4SaveFormat(devConfig: DeveloperConfig.Config): String =
+            if (devConfig.sys4SaveFormatOverride == DeveloperConfig.SAVE_FORMAT_JSON) {
+                DeveloperConfig.SAVE_FORMAT_JSON
+            } else {
+                DeveloperConfig.SAVE_FORMAT_RSM
+            }
+
+        @JvmStatic
         fun appendGameFontArgs(args: MutableList<String>, fontPath: String?, system35: Boolean) {
             if (fontPath.isNullOrBlank()) return
             if (system35) {
@@ -181,6 +217,7 @@ class XSystem4Activity : SDLActivity() {
 
     private var loadingLabel: TextView? = null
     private var modifierOverlay: FloatingModifierOverlay? = null
+    private var developerDebugHud: DeveloperDebugHud? = null
     private var aiTranslatorOverlay: FloatingTranslatorOverlay? = null
     private var isActivityResumed = false
     private var ctrlOverlayContainer: FrameLayout? = null
@@ -470,10 +507,24 @@ class XSystem4Activity : SDLActivity() {
         // Apply immersive fullscreen directly without blocking UI thread on SDL wait(500)
         applyImmersiveFullscreen()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val devCfg = DeveloperConfig.load(this)
+        if (devCfg.resumeTraceEnabled || devCfg.fullLogEnabled) {
+            val appCtx = applicationContext
+            SDLActivity.setResumeTraceOverride(true) { line ->
+                if (devCfg.fullLogEnabled) {
+                    DeveloperLogger.appendLine(appCtx, "AliceHubResume", "DEBUG", line)
+                }
+            }
+        } else {
+            SDLActivity.setResumeTraceOverride(false, null)
+        }
         if (isLegacySystem3Game) {
             ensureAiTranslatorAttached()
             if (modifierOverlay == null) {
                 modifierOverlay = FloatingModifierOverlay(this).also { it.attach() }
+            }
+            if (devCfg.showPerfHud || devCfg.showTouchDebug) {
+                window.decorView.postDelayed({ ensureDeveloperHudAttached(devCfg) }, 800L)
             }
             registerModernBackCallback()
             return
@@ -658,7 +709,7 @@ class XSystem4Activity : SDLActivity() {
     }
 
     private fun traceEditorReturn(phase: String) {
-        if (!android.util.Log.isLoggable("AliceHubResume", android.util.Log.DEBUG)) return
+        if (!SDLActivity.isResumeTraceActive()) return
         SDLActivity.traceResumeState("game.$phase version=${resumeTraceVersion} " +
             "finishing=$isFinishing pad=${virtualGamepadView?.resumeVisibilityState()}")
     }
@@ -845,6 +896,24 @@ class XSystem4Activity : SDLActivity() {
         }
     }
 
+    private fun ensureDeveloperHudAttached(devCfg: DeveloperConfig.Config = DeveloperConfig.load(this)) {
+        if (isFinishing || isDestroyed) return
+        if (!devCfg.showPerfHud && !devCfg.showTouchDebug) return
+        if (developerDebugHud == null) {
+            val engineLabel = when {
+                isLegacySystem3Game -> "Sys1-3"
+                isSystem3xGame() -> "Sys3.5"
+                else -> "Sys4"
+            }
+            developerDebugHud = DeveloperDebugHud(this, engineLabel, devCfg).also { it.attach() }
+        }
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        developerDebugHud?.observeTouch(ev)
+        return super.dispatchTouchEvent(ev)
+    }
+
     private fun ensureAiTranslatorAttached() {
         if (isFinishing || isDestroyed) return
         if (aiTranslatorOverlay == null) {
@@ -863,6 +932,7 @@ class XSystem4Activity : SDLActivity() {
         if (modifierOverlay == null) {
             modifierOverlay = FloatingModifierOverlay(this).also { it.attach() }
         }
+        ensureDeveloperHudAttached()
         ensureAiTranslatorAttached()
     }
 
@@ -1739,19 +1809,59 @@ class XSystem4Activity : SDLActivity() {
             return emptyArray()
         }
         GameCatalog.writeRunningGameRoot(this, gameRoot)
+        val devCfg = DeveloperConfig.load(this)
         val crashLogPath = java.io.File(getExternalFilesDir(null) ?: filesDir, "crash.log").absolutePath
         SDLActivity.nativeSetenv("XSYSTEM4_CRASH_LOG_PATH", crashLogPath)
         val aiLaunchCfg = AiTranslateConfig.load(this).effectiveForGame(currentAiTranslateGameKey())
         if (aiLaunchCfg.enabled && aiLaunchCfg.isInjectMode) {
             SDLActivity.nativeSetenv("XSYSTEM4_AI_INJECT_FONTS", "1")
         }
-        if (Build.SUPPORTED_ABIS.any { it == "x86_64" || it == "x86" }) {
+        if (devCfg.fullLogEnabled) {
+            val fullLogPath = DeveloperLogger.fullLogFile(this).absolutePath
+            SDLActivity.nativeSetenv("ALICEHUB_FULL_LOG_PATH", fullLogPath)
+            SDLActivity.nativeSetenv("ALICEHUB_VERBOSE_LOG", "1")
+        }
+        if (devCfg.sdlVerboseLog) {
+            SDLActivity.nativeSetenv("ALICEHUB_SDL_VERBOSE", "1")
+        }
+        if (devCfg.glesDebugEnabled) {
+            SDLActivity.nativeSetenv("ALICEHUB_GLES_DEBUG", "1")
+        }
+        if (devCfg.resumeTraceEnabled || devCfg.fullLogEnabled) {
+            SDLActivity.nativeSetenv("ALICEHUB_RESUME_TRACE", "1")
+        }
+        if (devCfg.forceRgbaFbo) {
+            SDLActivity.nativeSetenv("ALICEHUB_FORCE_RGBA_FBO", "1")
+        }
+        val effectiveEngineLogLv = devCfg.effectiveEngineLogLevel()
+        if (effectiveEngineLogLv > 0) {
+            SDLActivity.nativeSetenv("ALICEHUB_ENGINE_LOG_LEVEL", effectiveEngineLogLv.toString())
+        }
+        if (devCfg.sys35RendererOverride != DeveloperConfig.RENDERER_AUTO) {
+            SDLActivity.nativeSetenv("ALICEHUB_2D_RENDERER", devCfg.sys35RendererOverride)
+        }
+        if (devCfg.vsyncOverride != DeveloperConfig.VSYNC_AUTO) {
+            SDLActivity.nativeSetenv("ALICEHUB_FORCE_VSYNC", devCfg.vsyncOverride)
+        }
+        if (devCfg.audioDriverOverride != DeveloperConfig.AUDIO_AUTO) {
+            SDLActivity.nativeSetenv("SDL_AUDIODRIVER", devCfg.audioDriverOverride)
+        } else if (Build.SUPPORTED_ABIS.any { it == "x86_64" || it == "x86" }) {
             // x86/x86_64 Android emulators can hang in AAudio STARTING on first write;
             // fall back to SDL's Java AudioTrack backend on x86 hosts.
             SDLActivity.nativeSetenv("SDL_AUDIODRIVER", "android")
         }
         if (isLegacySystem3Game) {
-            return arrayOf("-gamedir", gameRoot, "-savedir", saveFolder)
+            val sys13Args = mutableListOf("-gamedir", gameRoot, "-savedir", saveFolder)
+            sys13Args.addAll(DeveloperConfig.parseExtraArgs(devCfg.extraEngineArgs))
+            if (devCfg.fullLogEnabled) {
+                DeveloperLogger.appendLine(
+                    this,
+                    "XSystem4Activity",
+                    "INFO",
+                    "Launching System 1-3: root=$gameRoot save=$saveFolder args=$sys13Args overrides=${devCfg.activeOverrideTags()}"
+                )
+            }
+            return sys13Args.toTypedArray()
         }
         val sys3x = isSystem3xGame()
         GameModifierBridge.markAlreadyLoaded(isSystem35 = sys3x)
@@ -1785,16 +1895,37 @@ class XSystem4Activity : SDLActivity() {
                 mutableListOf("-gamedir", gameRoot, "-savedir", saveFolder)
             }
             appendGameFontArgs(baseArgs, launchedGameFont, system35 = true)
-            return GameTextEncoding.applySystem35Args(baseArgs, launchedTextEncoding)
+            appendDeveloperSystem35Args(baseArgs, devCfg)
+            val finalArgs = GameTextEncoding.applySystem35Args(baseArgs, launchedTextEncoding)
+            if (devCfg.fullLogEnabled) {
+                DeveloperLogger.appendLine(
+                    this,
+                    "XSystem4Activity",
+                    "INFO",
+                    "Launching System 3.x: root=$gameRoot save=$saveFolder args=${finalArgs.toList()} overrides=${devCfg.activeOverrideTags()}"
+                )
+            }
+            return finalArgs
         }
         val launchTarget = resolveSystem4LaunchArg(gameRoot, launchedBootEntry)
         GameCatalog.writeRunningLaunchTarget(this, launchTarget)
         GameCatalog.writeRunningTextEncoding(this, launchedTextEncoding)
         GameCatalog.writeRunningGameFont(this, launchedGameFont)
-        val baseArgs = mutableListOf("--save-folder", saveFolder, "--save-format=rsm")
+        val saveFmt = resolveSystem4SaveFormat(devCfg)
+        val baseArgs = mutableListOf("--save-folder", saveFolder, "--save-format=$saveFmt")
         appendGameFontArgs(baseArgs, launchedGameFont, system35 = false)
+        appendDeveloperSystem4Args(baseArgs, devCfg)
         baseArgs.add(launchTarget)
-        return GameTextEncoding.applySystem4Args(baseArgs, launchedTextEncoding)
+        val finalArgs = GameTextEncoding.applySystem4Args(baseArgs, launchedTextEncoding)
+        if (devCfg.fullLogEnabled) {
+            DeveloperLogger.appendLine(
+                this,
+                "XSystem4Activity",
+                "INFO",
+                "Launching System 4.x: root=$gameRoot save=$saveFolder target=$launchTarget args=${finalArgs.toList()} overrides=${devCfg.activeOverrideTags()}"
+            )
+        }
+        return finalArgs
     }
 
     override fun finish() {
@@ -1808,6 +1939,9 @@ class XSystem4Activity : SDLActivity() {
         isDestroying = true
         aiTranslatorOverlay?.destroy()
         aiTranslatorOverlay = null
+        developerDebugHud?.detach()
+        developerDebugHud = null
+        SDLActivity.setResumeTraceOverride(false, null)
         unregisterModernBackCallback()
         unregisterControllerListener()
         virtualGamepadView?.releaseAllInputs()

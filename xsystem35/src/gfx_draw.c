@@ -111,6 +111,18 @@ SDL_Color gfx_getPaletteColor(uint8_t color) {
 	return gfx_palette->colors[color];
 }
 
+#ifdef __ANDROID__
+static volatile uint64_t s35_android_rendered_frames = 0;
+
+uint64_t gfx_android_get_rendered_frame_count(void) {
+	return __atomic_load_n(&s35_android_rendered_frames, __ATOMIC_RELAXED);
+}
+#else
+uint64_t gfx_android_get_rendered_frame_count(void) {
+	return 0;
+}
+#endif
+
 void gfx_updateScreen(void) {
 	if (!gfx_dirty)
 		return;
@@ -128,6 +140,9 @@ void gfx_updateScreen(void) {
 	switch_controls_draw_sdl(gfx_renderer);
 #endif
 	SDL_RenderPresent(gfx_renderer);
+#ifdef __ANDROID__
+	__atomic_fetch_add(&s35_android_rendered_frames, 1, __ATOMIC_RELAXED);
+#endif
 	gfx_dirty = false;
 }
 

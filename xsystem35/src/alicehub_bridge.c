@@ -1318,6 +1318,13 @@ Java_io_github_kichikuou_xsystem4_FontStatusBridge_nativeGetFontStatus(
 	return (jint)font_user_font_status();
 }
 
+JNIEXPORT jlong JNICALL
+Java_io_github_kichikuou_xsystem4_DeveloperDebugHud_nativeGetRenderedFrameCount(
+	JNIEnv *env, jclass clazz) {
+	(void)env; (void)clazz;
+	return (jlong)gfx_android_get_rendered_frame_count();
+}
+
 static int s35_inject_enabled = 0;
 static JavaVM *s35_inject_jvm = NULL;
 static jclass s35_inject_bridge_cls = NULL;
