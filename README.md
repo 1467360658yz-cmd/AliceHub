@@ -1,7 +1,7 @@
 <div align="center">
   <img src="project/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="96" height="96" alt="AliceHub Icon" />
   <h1>AliceHub</h1>
-  <p><strong>AliceSoft System 1–4 多平台原生启动器</strong></p>
+  <p><strong>开源跨平台 AliceSoft System 1–4 游戏原生运行环境</strong></p>
   <p>
     <a href="https://alice.000.moe/"><img src="https://img.shields.io/badge/Website-alice.000.moe-111116.svg" alt="Website" /></a>
     <a href="https://store.000.moe/"><img src="https://img.shields.io/badge/Store-store.000.moe-E14B86.svg" alt="Self-Hosted Store" /></a>
