@@ -332,6 +332,7 @@ void parts_release(int no) {
         }
     }
 }
+void parts_release_keep_activity(int no) { parts_release(no); }
 
 struct page *array_pushback(struct page *page, union vm_value val, enum ain_data_type type, int struct_type) {
     (void)type; (void)struct_type;

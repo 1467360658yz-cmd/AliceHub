@@ -98,6 +98,21 @@ struct ht_slot *ht_put_int(struct hash_table *ht, int key, void *dflt)
     return &fake_slots[idx];
 }
 
+void ht_remove_int(struct hash_table *ht, int key)
+{
+    (void)ht;
+    for (int i = 0; i < fake_slot_count; i++) {
+        if (fake_slot_keys[i] == key) {
+            fake_slot_count--;
+            if (i < fake_slot_count) {
+                fake_slot_keys[i] = fake_slot_keys[fake_slot_count];
+                fake_slots[i] = fake_slots[fake_slot_count];
+            }
+            return;
+        }
+    }
+}
+
 void *_xcalloc(size_t n, size_t s, const char *f) { (void)f; return calloc(n, s); }
 void *_xmalloc(size_t n, const char *f) { (void)f; return malloc(n); }
 struct string *string_ref(struct string *s) { return s; }
@@ -106,6 +121,7 @@ _Noreturn void _vm_error(const char *fmt, ...) { (void)fmt; abort(); }
 void sys_warning(const char *fmt, ...) { (void)fmt; }
 
 void parts_engine_dirty(void) {}
+void parts_activity_on_part_released(int no) { (void)no; }
 void parts_sprite_render(struct sprite *sp) { (void)sp; }
 cJSON *parts_sprite_to_json(struct sprite *sp, bool verbose) { (void)sp; (void)verbose; return NULL; }
 void scene_register_sprite(struct sprite *sp) { (void)sp; }
@@ -436,6 +452,7 @@ class TestPartsV2OrphanAndSwitchExitRegressions(unittest.TestCase):
             "parts_v2_controller_root_id",
             "parts_v2_controller_root",
             "parts_get",
+            "parts_release_internal",
             "parts_release",
             "PE_SetParentPartsNumber",
             "PE_GetFreeNumber",

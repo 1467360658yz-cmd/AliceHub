@@ -3518,7 +3518,7 @@ bool PE_LoadPartsNative(int parts_no, struct page **buffer)
 		return false;
 	}
 
-	parts_release(parts_no);
+	parts_release_keep_activity(parts_no);
 	struct native_pe_reader r = {
 		.data = raw, .size = raw_len, .pos = matched_ver == 0 ? 0 : 4,
 		.version = matched_ver, .movie_legacy_21b = matched_movie_21b, .error = false
