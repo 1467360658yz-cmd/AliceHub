@@ -638,6 +638,51 @@ object GenericModifierRegistry {
             ),
             summaryFields = listOf("condom" to t("道具", "道具", "Item"), "wild" to t("野性", "W", "Wild"))
         ),
+        run {
+            val boost = mapOf(
+                "hp" to 99, "hpMax" to 99, "energy" to 99, "love" to 99,
+                "atk" to 99, "def" to 99, "spd" to 99, "border" to 10
+            )
+            GenericModifierSpec(
+                id = GameCatalog.ID_HARUKA,
+                name = t("超昂闪忍遥", "超昂閃忍ハルカ", "Beat Blades Haruka"),
+                locks = listOf(
+                    lock(0, "我方满障壁与淫力", "味方障壁・淫力最大", "Full Barrier HP & Energy"),
+                    lock(1, "敌方 1 HP 秒杀", "敵HP1・一撃撃破", "Enemy 1 HP"),
+                    lock(2, "行动骰子满 (8)", "サイコロ数最大 (8)", "Max Action Dice (8)"),
+                    lock(3, "和平度锁定 100", "ピースポイント100固定", "Lock Peace at 100"),
+                    lock(4, "鬼畜度锁定 0", "鬼畜度ゼロ固定", "Lock Dark Point at 0"),
+                    lock(5, "女主满好感度", "ヒロイン好感度最大", "Max Affection")
+                ),
+                resources = listOf(
+                    field("sai", "行动骰子", "サイコロ", "Dice"),
+                    field("peace", "和平度", "ピース", "Peace"),
+                    field("dark", "鬼畜度", "鬼畜度", "Dark"),
+                    field("libido", "欲求度", "リビドー", "Libido"),
+                    field("days", "期限天数", "リミット日数", "Limit Days")
+                ),
+                cheats = listOf(
+                    cheat("全员回满障壁与淫力", "全員障壁・淫力全回復", "Full Heal & Energy", "cheat" to "fullHeal"),
+                    cheat("敌方 HP 设为 1", "敵HPを1にする", "Set Enemy HP to 1", "cheat" to "enemy1Hp"),
+                    cheat("和平度 100 且鬼畜度清零", "ピース100・鬼畜度0", "Max Peace & Zero Dark", "peace" to 100, "dark" to 0, highRisk = true),
+                    cheat("清除败北与凌辱计数", "敗北・凌辱回数クリア", "Clear Defeat & Abuse Counts", "cheat" to "clearDefeats", highRisk = true),
+                    boostCheat(boost)
+                ),
+                charFields = listOf(
+                    fHp, fHpMax,
+                    field("energy", "淫力", "淫力", "Energy"),
+                    fLove, fAtk, fDef,
+                    field("spd", "反应", "反応力", "Reaction"),
+                    field("border", "恋爱值", "恋愛値", "Romance")
+                ),
+                charBoost = boost,
+                summaryFields = listOf(
+                    "sai" to t("骰子", "賽", "Dice"),
+                    "peace" to t("和平", "P", "Peace"),
+                    "dark" to t("鬼畜", "鬼", "Dark")
+                )
+            )
+        },
 
         // =====================================================================
         // System 3.5 Extended Games (5 games; Escalayer keeps its dedicated UI)

@@ -4,6 +4,9 @@ import Foundation
 #if canImport(Darwin)
 import Darwin
 #endif
+#if canImport(Security)
+import Security
+#endif
 
 /// Two-way mirror between Documents/Saves/<game> and
 /// <sync folder>/<game>, where the sync folder is any folder the user picked in
@@ -1165,5 +1168,1166 @@ enum SaveSyncFolder {
             }
         }
         return ArchiveSummary(url: nil, fileCount: written, gameCount: grouped.count)
+    }
+}
+
+// MARK: - WebDAV Save Sync
+
+struct WebDavConfig: Codable, Equatable {
+    static let defaultRemotePath = "/AliceHub/Saves"
+
+    var enabled: Bool = false
+    var autoSync: Bool = true
+    var serverUrl: String = ""
+    var username: String = ""
+    var password: String = ""
+    var remotePath: String = WebDavConfig.defaultRemotePath
+    var lastSyncTime: TimeInterval = 0
+    var syncAllGames: Bool = true
+    var selectedGames: [String] = []
+
+    var isConfigured: Bool {
+        !serverUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var isActive: Bool {
+        enabled && isConfigured
+    }
+
+    var isAutoSyncActive: Bool {
+        isActive && autoSync
+    }
+
+    func shouldSync(game: String) -> Bool {
+        syncAllGames || selectedGames.contains(game)
+    }
+
+    func normalizedServerUrl() -> String {
+        WebDavClient.normalizeServerUrl(serverUrl)
+    }
+
+    func normalizedRemotePath() -> String {
+        let trimmed = remotePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        return WebDavClient.normalizeRemotePath(trimmed.isEmpty ? Self.defaultRemotePath : trimmed)
+    }
+
+    func serverFingerprint() -> String {
+        let key = "\(normalizedServerUrl())|\(username.trimmingCharacters(in: .whitespacesAndNewlines))|\(normalizedRemotePath())"
+        let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        return String(digest.prefix(16))
+    }
+}
+
+struct WebDavEntry: Equatable {
+    let name: String
+    let relativePath: String
+    let isDirectory: Bool
+    let size: Int64
+    let etag: String?
+    let lastModified: String?
+}
+
+enum WebDavError: LocalizedError {
+    case invalidURL
+    case authenticationFailed(Int)
+    case httpStatus(Int, String)
+    case network(String)
+    case cancelled
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidURL:
+            return hubText("WebDAV 服务器地址无效。")
+        case .authenticationFailed(let code):
+            return hubText("WebDAV 认证失败（HTTP %lld），请检查用户名和密码。", code)
+        case .httpStatus(let code, let op):
+            return hubText("WebDAV 请求失败（%@：HTTP %lld）。", op, code)
+        case .network(let detail):
+            return detail
+        case .cancelled:
+            return hubText("同步已取消。")
+        }
+    }
+}
+
+final class WebDavClient {
+    private static let propfindBody = Data(
+        ("<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+            + "<D:propfind xmlns:D=\"DAV:\">"
+            + "<D:prop><D:resourcetype/><D:getcontentlength/><D:getetag/><D:getlastmodified/></D:prop>"
+            + "</D:propfind>").utf8
+    )
+
+    private static let segmentAllowed: CharacterSet = {
+        var set = CharacterSet()
+        set.insert(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        return set
+    }()
+
+    static func normalizeServerUrl(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let withScheme = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
+        return withScheme.hasSuffix("/") ? String(withScheme.dropLast()) : withScheme
+    }
+
+    static func normalizeRemotePath(_ raw: String) -> String {
+        let parts = raw.replacingOccurrences(of: "\\", with: "/")
+            .split(separator: "/")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0 != "." && $0 != ".." }
+        return parts.isEmpty ? "" : "/" + parts.joined(separator: "/")
+    }
+
+    static func encodeSegment(_ segment: String) -> String {
+        segment.addingPercentEncoding(withAllowedCharacters: segmentAllowed) ?? segment
+    }
+
+    static func decodeHrefPath(_ rawHref: String) -> String {
+        let rawPath: String
+        if rawHref.lowercased().hasPrefix("http://") || rawHref.lowercased().hasPrefix("https://"),
+           let components = URLComponents(string: rawHref) {
+            rawPath = components.percentEncodedPath
+        } else {
+            let noQuery = rawHref.split(separator: "?", maxSplits: 1).first.map(String.init) ?? rawHref
+            rawPath = noQuery.split(separator: "#", maxSplits: 1).first.map(String.init) ?? noQuery
+        }
+        let decoded = rawPath.removingPercentEncoding ?? rawPath
+        let parts = decoded.split(separator: "/").map(String.init)
+        return parts.isEmpty ? "/" : "/" + parts.joined(separator: "/")
+    }
+
+    private final class PropfindParser: NSObject, XMLParserDelegate {
+        private let requestedDecodedPath: String
+        private let requestedParts: [String]
+        private let parentRelPath: String
+
+        var entries: [WebDavEntry] = []
+        var responseCount = 0
+        var matchedCollection = false
+        private var seen: Set<String> = []
+
+        private var inResponse = false
+        private var inPropstat = false
+        private var inProp = false
+        private var inResourcetype = false
+        private var currentText = ""
+
+        private var href = ""
+        private var propstatStatus = ""
+        private var propstatIsDir = false
+        private var propstatSize: Int64 = -1
+        private var propstatEtag: String?
+        private var propstatLastMod: String?
+
+        private var chosenOk = false
+        private var chosenIsDir = false
+        private var chosenSize: Int64 = -1
+        private var chosenEtag: String?
+        private var chosenLastMod: String?
+        private var hasPropstat = false
+
+        init(requestedPath: String, parentRelPath: String) {
+            self.requestedDecodedPath = WebDavClient.decodeHrefPath(requestedPath)
+            self.requestedParts = self.requestedDecodedPath.split(separator: "/").map(String.init)
+            self.parentRelPath = parentRelPath
+        }
+
+        private func localName(_ qName: String) -> String {
+            (qName.split(separator: ":").last.map(String.init) ?? qName).lowercased()
+        }
+
+        func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+                    qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+            let name = localName(elementName)
+            currentText = ""
+            switch name {
+            case "response":
+                inResponse = true
+                href = ""
+                chosenOk = false
+                chosenIsDir = false
+                chosenSize = -1
+                chosenEtag = nil
+                chosenLastMod = nil
+                hasPropstat = false
+            case "propstat" where inResponse:
+                inPropstat = true
+                propstatStatus = ""
+                propstatIsDir = false
+                propstatSize = -1
+                propstatEtag = nil
+                propstatLastMod = nil
+            case "prop" where inPropstat:
+                inProp = true
+            case "resourcetype" where inProp:
+                inResourcetype = true
+            case "collection" where inResourcetype:
+                propstatIsDir = true
+            default:
+                break
+            }
+        }
+
+        func parser(_ parser: XMLParser, foundCharacters string: String) {
+            currentText += string
+        }
+
+        func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+            let name = localName(elementName)
+            let trimmed = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if inResponse && !inPropstat && name == "href" {
+                href = trimmed
+            } else if inPropstat && !inProp && name == "status" {
+                propstatStatus = trimmed
+            } else if inProp {
+                switch name {
+                case "getcontentlength":
+                    if let parsed = Int64(trimmed) { propstatSize = parsed }
+                case "getetag":
+                    if !trimmed.isEmpty { propstatEtag = trimmed }
+                case "getlastmodified":
+                    if !trimmed.isEmpty { propstatLastMod = trimmed }
+                case "resourcetype":
+                    inResourcetype = false
+                case "prop":
+                    inProp = false
+                default:
+                    break
+                }
+            }
+            if name == "propstat" && inPropstat {
+                let is200 = propstatStatus.contains(" 200 ") || propstatStatus.hasSuffix(" 200") || propstatStatus.isEmpty
+                if !hasPropstat || (is200 && !chosenOk) {
+                    hasPropstat = true
+                    chosenOk = is200
+                    chosenIsDir = propstatIsDir
+                    chosenSize = propstatSize
+                    chosenEtag = propstatEtag
+                    chosenLastMod = propstatLastMod
+                }
+                inPropstat = false
+            } else if name == "response" && inResponse {
+                commitResponse()
+                inResponse = false
+            }
+            currentText = ""
+        }
+
+        private func commitResponse() {
+            guard !href.isEmpty, hasPropstat else { return }
+            responseCount += 1
+            let decoded = WebDavClient.decodeHrefPath(href)
+            if decoded == requestedDecodedPath {
+                matchedCollection = true
+                return
+            }
+            let parts = decoded.split(separator: "/").map(String.init)
+            guard parts.count == requestedParts.count + 1 else { return }
+            for i in requestedParts.indices {
+                if parts[i] != requestedParts[i] { return }
+            }
+            matchedCollection = true
+            let name = parts[parts.count - 1]
+            guard !name.isEmpty, name != ".", name != ".." else { return }
+            let rel = parentRelPath.isEmpty ? name : "\(parentRelPath)/\(name)"
+            guard seen.insert(rel).inserted else { return }
+            let isDir = chosenIsDir || href.hasSuffix("/")
+            entries.append(WebDavEntry(
+                name: name,
+                relativePath: rel,
+                isDirectory: isDir,
+                size: chosenSize,
+                etag: chosenEtag,
+                lastModified: chosenLastMod
+            ))
+        }
+    }
+
+    static func isStrongEtag(_ raw: String?) -> Bool {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              trimmed.count >= 2,
+              !trimmed.lowercased().hasPrefix("w/") else { return false }
+        return trimmed.hasPrefix("\"") && trimmed.hasSuffix("\"")
+    }
+
+    static func parsePropfindXml(_ data: Data, requestedPath: String, parentRelPath: String) -> [WebDavEntry] {
+        parsePropfindResult(data, requestedPath: requestedPath, parentRelPath: parentRelPath).entries
+    }
+
+    private static func parsePropfindResult(_ data: Data, requestedPath: String, parentRelPath: String) -> (entries: [WebDavEntry], matchedCollection: Bool) {
+        let delegate = PropfindParser(requestedPath: requestedPath, parentRelPath: parentRelPath)
+        let parser = XMLParser(data: data)
+        parser.shouldResolveExternalEntities = false
+        parser.delegate = delegate
+        _ = parser.parse()
+        let matched = delegate.responseCount == 0 || delegate.matchedCollection
+        return (delegate.entries, matched)
+    }
+
+    private final class SessionDelegate: NSObject, URLSessionTaskDelegate {
+        let username: String
+        let password: String
+        let originScheme: String
+        let originHost: String
+        let originPort: Int
+
+        init(username: String, password: String, baseURL: URL) {
+            self.username = username
+            self.password = password
+            self.originScheme = (baseURL.scheme ?? "https").lowercased()
+            self.originHost = (baseURL.host ?? "").lowercased()
+            self.originPort = baseURL.port ?? (self.originScheme == "https" ? 443 : 80)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        didReceive challenge: URLAuthenticationChallenge,
+                        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+            let method = challenge.protectionSpace.authenticationMethod
+            if (method == NSURLAuthenticationMethodHTTPBasic || method == NSURLAuthenticationMethodHTTPDigest),
+               challenge.previousFailureCount == 0,
+               (!username.isEmpty || !password.isEmpty) {
+                completionHandler(.useCredential, URLCredential(user: username, password: password, persistence: .forSession))
+                return
+            }
+            completionHandler(.performDefaultHandling, nil)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            guard let url = request.url,
+                  let scheme = url.scheme?.lowercased(),
+                  let host = url.host?.lowercased() else {
+                completionHandler(nil)
+                return
+            }
+            let port = url.port ?? (scheme == "https" ? 443 : 80)
+            if scheme == originScheme && host == originHost && port == originPort {
+                completionHandler(request)
+            } else {
+                completionHandler(nil)
+            }
+        }
+    }
+
+    private let baseURL: URL
+    private let basePathSegments: [String]
+    private let username: String
+    private let password: String
+    private let session: URLSession
+
+    init(config: WebDavConfig, timeout: TimeInterval = 12) throws {
+        let normalized = config.normalizedServerUrl()
+        guard let url = URL(string: normalized),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = url.host, !host.isEmpty else {
+            throw WebDavError.invalidURL
+        }
+        self.baseURL = url
+        self.username = config.username.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.password = config.password
+        let decodedBase = Self.decodeHrefPath(url.path)
+        self.basePathSegments = decodedBase.split(separator: "/").map(String.init)
+
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.timeoutIntervalForRequest = timeout
+        sessionConfig.timeoutIntervalForResource = max(timeout * 2, 30)
+        sessionConfig.requestCachePolicy = .reloadIgnoringLocalCacheData
+        sessionConfig.urlCache = nil
+        sessionConfig.httpCookieStorage = nil
+        let delegate = SessionDelegate(username: self.username, password: self.password, baseURL: url)
+        self.session = URLSession(configuration: sessionConfig, delegate: delegate, delegateQueue: nil)
+    }
+
+    deinit {
+        session.finishTasksAndInvalidate()
+    }
+
+    private func buildURL(relativePath: String, trailingSlash: Bool) throws -> (url: URL, encodedPath: String) {
+        let relSegments = relativePath.replacingOccurrences(of: "\\", with: "/")
+            .split(separator: "/")
+            .map(String.init)
+            .filter { !$0.isEmpty && $0 != "." && $0 != ".." }
+        let all = basePathSegments + relSegments
+        let joined = all.isEmpty ? "/" : "/" + all.map(Self.encodeSegment).joined(separator: "/")
+        let encodedPath = (trailingSlash && !joined.hasSuffix("/")) ? joined + "/" : joined
+        var comps = URLComponents()
+        comps.scheme = baseURL.scheme
+        comps.host = baseURL.host
+        comps.port = baseURL.port
+        comps.percentEncodedPath = encodedPath
+        guard let url = comps.url else { throw WebDavError.invalidURL }
+        return (url, encodedPath)
+    }
+
+    private final class DataTaskResult: @unchecked Sendable {
+        private let lock = NSLock()
+        private var data: Data?
+        private var response: URLResponse?
+        private var error: Error?
+
+        func set(data: Data?, response: URLResponse?, error: Error?) {
+            lock.lock()
+            self.data = data
+            self.response = response
+            self.error = error
+            lock.unlock()
+        }
+
+        func get() -> (data: Data?, response: URLResponse?, error: Error?) {
+            lock.lock()
+            defer { lock.unlock() }
+            return (data, response, error)
+        }
+    }
+
+    private func performOnce(method: String, url: URL, encodedPath: String,
+                             headers: [String: String], body: Data?,
+                             sendPreemptiveBasic: Bool,
+                             isCancelled: () -> Bool) throws -> (status: Int, headers: [String: String], body: Data, encodedPath: String) {
+        if isCancelled() { throw WebDavError.cancelled }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("AliceHub-WebDAV/1.0", forHTTPHeaderField: "User-Agent")
+        if sendPreemptiveBasic && (!username.isEmpty || !password.isEmpty) {
+            let token = Data("\(username):\(password)".utf8).base64EncodedString()
+            request.setValue("Basic \(token)", forHTTPHeaderField: "Authorization")
+        }
+        for (k, v) in headers {
+            request.setValue(v, forHTTPHeaderField: k)
+        }
+        request.httpBody = body
+
+        let semaphore = DispatchSemaphore(value: 0)
+        let box = DataTaskResult()
+        let task = session.dataTask(with: request) { data, response, error in
+            box.set(data: data, response: response, error: error)
+            semaphore.signal()
+        }
+        task.resume()
+        while semaphore.wait(timeout: .now() + 0.15) == .timedOut {
+            if isCancelled() {
+                task.cancel()
+                throw WebDavError.cancelled
+            }
+        }
+        let outcome = box.get()
+        if let outError = outcome.error {
+            throw WebDavError.network(outError.localizedDescription)
+        }
+        guard let http = outcome.response as? HTTPURLResponse else {
+            throw WebDavError.network(hubText("服务器响应异常。"))
+        }
+        var lowerHeaders: [String: String] = [:]
+        for (k, v) in http.allHeaderFields {
+            lowerHeaders["\(k)".lowercased()] = "\(v)"
+        }
+        let effectivePath: String
+        if let finalURL = http.url,
+           let comps = URLComponents(url: finalURL, resolvingAgainstBaseURL: true),
+           !comps.percentEncodedPath.isEmpty {
+            effectivePath = comps.percentEncodedPath
+        } else {
+            effectivePath = encodedPath
+        }
+        return (http.statusCode, lowerHeaders, outcome.data ?? Data(), effectivePath)
+    }
+
+    private func perform(method: String, relativePath: String, trailingSlash: Bool,
+                         headers: [String: String] = [:], body: Data? = nil,
+                         isCancelled: () -> Bool = { false }) throws -> (status: Int, headers: [String: String], body: Data, encodedPath: String) {
+        if isCancelled() { throw WebDavError.cancelled }
+        let (url, encodedPath) = try buildURL(relativePath: relativePath, trailingSlash: trailingSlash)
+        let first = try performOnce(
+            method: method, url: url, encodedPath: encodedPath,
+            headers: headers, body: body, sendPreemptiveBasic: true, isCancelled: isCancelled
+        )
+        if first.status == 401,
+           (!username.isEmpty || !password.isEmpty),
+           let authChallenge = first.headers["www-authenticate"]?.lowercased(),
+           authChallenge.contains("digest") {
+            return try performOnce(
+                method: method, url: url, encodedPath: encodedPath,
+                headers: headers, body: body, sendPreemptiveBasic: false, isCancelled: isCancelled
+            )
+        }
+        return first
+    }
+
+    func testConnection(remoteRoot: String) throws {
+        let resp = try perform(
+            method: "PROPFIND",
+            relativePath: "",
+            trailingSlash: true,
+            headers: ["Depth": "0", "Content-Type": "application/xml; charset=utf-8"],
+            body: Self.propfindBody
+        )
+        if resp.status == 401 || resp.status == 403 {
+            throw WebDavError.authenticationFailed(resp.status)
+        }
+        if !(200...299).contains(resp.status) && resp.status != 207 {
+            let opt = try perform(method: "OPTIONS", relativePath: "", trailingSlash: true)
+            if opt.status == 401 || opt.status == 403 {
+                throw WebDavError.authenticationFailed(opt.status)
+            }
+            if !(200...299).contains(opt.status) {
+                throw WebDavError.httpStatus(resp.status, "PROPFIND")
+            }
+        }
+        let clean = Self.normalizeRemotePath(remoteRoot)
+        if !clean.isEmpty {
+            try ensureDirectory(clean)
+        }
+    }
+
+    func ensureDirectory(_ relativeDirPath: String, isCancelled: () -> Bool = { false }) throws {
+        let segments = relativeDirPath.replacingOccurrences(of: "\\", with: "/")
+            .split(separator: "/")
+            .map(String.init)
+            .filter { !$0.isEmpty && $0 != "." && $0 != ".." }
+        guard !segments.isEmpty else { return }
+        var built = ""
+        for seg in segments {
+            built = built.isEmpty ? seg : "\(built)/\(seg)"
+            let resp = try perform(method: "MKCOL", relativePath: built, trailingSlash: true, isCancelled: isCancelled)
+            if [200, 201, 204, 301, 405].contains(resp.status) { continue }
+            if resp.status == 401 || resp.status == 403 {
+                throw WebDavError.authenticationFailed(resp.status)
+            }
+            let probe = try perform(
+                method: "PROPFIND",
+                relativePath: built,
+                trailingSlash: true,
+                headers: ["Depth": "0", "Content-Type": "application/xml; charset=utf-8"],
+                body: Self.propfindBody,
+                isCancelled: isCancelled
+            )
+            if probe.status == 207 || (200...299).contains(probe.status) { continue }
+            throw WebDavError.httpStatus(resp.status, "MKCOL")
+        }
+    }
+
+    func listDirectory(_ relativeDirPath: String, parentRelPath: String = "",
+                       isCancelled: () -> Bool = { false }) throws -> [WebDavEntry]? {
+        let resp = try perform(
+            method: "PROPFIND",
+            relativePath: relativeDirPath,
+            trailingSlash: true,
+            headers: ["Depth": "1", "Content-Type": "application/xml; charset=utf-8"],
+            body: Self.propfindBody,
+            isCancelled: isCancelled
+        )
+        if resp.status == 404 { return nil }
+        if resp.status == 401 || resp.status == 403 {
+            throw WebDavError.authenticationFailed(resp.status)
+        }
+        if resp.status != 207 && !(200...299).contains(resp.status) {
+            throw WebDavError.httpStatus(resp.status, "PROPFIND")
+        }
+        let parsed = Self.parsePropfindResult(resp.body, requestedPath: resp.encodedPath, parentRelPath: parentRelPath)
+        guard parsed.matchedCollection else {
+            throw WebDavError.network(hubText("服务器返回的目录路径与请求不匹配。"))
+        }
+        return parsed.entries
+    }
+
+    func download(_ relativeFilePath: String, isCancelled: () -> Bool = { false }) throws -> Data {
+        let resp = try perform(method: "GET", relativePath: relativeFilePath, trailingSlash: false, isCancelled: isCancelled)
+        if resp.status == 401 || resp.status == 403 {
+            throw WebDavError.authenticationFailed(resp.status)
+        }
+        guard (200...299).contains(resp.status) else {
+            throw WebDavError.httpStatus(resp.status, "GET")
+        }
+        return resp.body
+    }
+
+    func upload(_ relativeFilePath: String, data: Data,
+                expectedEtag: String? = nil,
+                createOnly: Bool = false,
+                isCancelled: () -> Bool = { false }) throws -> (etag: String?, lastModified: String?) {
+        var headers = ["Content-Type": "application/octet-stream"]
+        if createOnly {
+            headers["If-None-Match"] = "*"
+        } else if Self.isStrongEtag(expectedEtag), let etag = expectedEtag?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            headers["If-Match"] = etag
+        }
+        let resp = try perform(
+            method: "PUT",
+            relativePath: relativeFilePath,
+            trailingSlash: false,
+            headers: headers,
+            body: data,
+            isCancelled: isCancelled
+        )
+        if resp.status == 401 || resp.status == 403 {
+            throw WebDavError.authenticationFailed(resp.status)
+        }
+        guard (200...299).contains(resp.status) else {
+            throw WebDavError.httpStatus(resp.status, "PUT")
+        }
+        let etag = resp.headers["etag"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lastMod = resp.headers["last-modified"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (etag?.isEmpty == false ? etag : nil, lastMod?.isEmpty == false ? lastMod : nil)
+    }
+}
+
+enum WebDavSaveSync {
+    private static let configFileName = "webdav_sync.json"
+    private static let keychainService = "io.github.alicehub.webdav"
+    private static let keychainAccount = "default"
+    private static let maxScanDepth = 16
+    private static let diagnosticLogs: Set<String> = ["crash.log", "crash_history.log", "last_error.log"]
+
+    private struct StoredConfig: Codable {
+        var enabled: Bool
+        var autoSync: Bool
+        var serverUrl: String
+        var username: String
+        var passwordFallback: String?
+        var remotePath: String
+        var lastSyncTime: TimeInterval
+        var syncAllGames: Bool?
+        var selectedGames: [String]?
+    }
+
+    private struct FileRecord: Codable {
+        var hash: String
+        var etag: String?
+        var lastModified: String?
+        var size: Int64
+        var conflict: [String]?
+    }
+
+    private struct StateStore: Codable {
+        var files: [String: FileRecord]
+    }
+
+    private static func supportRoot(_ override: URL? = nil) -> URL {
+        override ?? MacPaths.root.appendingPathComponent("Support")
+    }
+
+    private static func configURL(support: URL? = nil) -> URL {
+        supportRoot(support).appendingPathComponent(configFileName)
+    }
+
+    #if os(iOS) && canImport(Security)
+    private static func saveKeychainPassword(_ password: String) -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainAccount,
+        ]
+        SecItemDelete(query as CFDictionary)
+        guard !password.isEmpty else { return true }
+        var item = query
+        item[kSecValueData as String] = Data(password.utf8)
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+    }
+
+    private static func loadKeychainPassword() -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainAccount,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private static func deleteKeychainPassword() {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainAccount,
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+    #endif
+
+    static func loadConfig(support: URL? = nil) -> WebDavConfig {
+        let url = configURL(support: support)
+        guard let data = try? Data(contentsOf: url),
+              let stored = try? JSONDecoder().decode(StoredConfig.self, from: data) else {
+            return WebDavConfig()
+        }
+        var password = stored.passwordFallback ?? ""
+        #if os(iOS) && canImport(Security)
+        if support == nil, let kc = loadKeychainPassword() {
+            password = kc
+        }
+        #endif
+        return WebDavConfig(
+            enabled: stored.enabled,
+            autoSync: stored.autoSync,
+            serverUrl: stored.serverUrl,
+            username: stored.username,
+            password: password,
+            remotePath: stored.remotePath.isEmpty ? WebDavConfig.defaultRemotePath : stored.remotePath,
+            lastSyncTime: stored.lastSyncTime,
+            syncAllGames: stored.syncAllGames ?? true,
+            selectedGames: (stored.selectedGames ?? []).filter { isSafeSegment($0) && !$0.hasPrefix(".") }
+        )
+    }
+
+    static func saveConfig(_ config: WebDavConfig, support: URL? = nil) throws {
+        let normalizedUrl = config.normalizedServerUrl()
+        let normalizedPath = config.normalizedRemotePath()
+        let trimmedUser = config.username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSelected = Array(Set(config.selectedGames.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { isSafeSegment($0) && !$0.hasPrefix(".") }))
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        var passwordFallback: String? = config.password
+        #if os(iOS) && canImport(Security)
+        if support == nil, saveKeychainPassword(config.password) {
+            passwordFallback = nil
+        }
+        #endif
+        let stored = StoredConfig(
+            enabled: config.enabled,
+            autoSync: config.autoSync,
+            serverUrl: normalizedUrl,
+            username: trimmedUser,
+            passwordFallback: passwordFallback,
+            remotePath: normalizedPath.isEmpty ? WebDavConfig.defaultRemotePath : normalizedPath,
+            lastSyncTime: config.lastSyncTime,
+            syncAllGames: config.syncAllGames,
+            selectedGames: cleanSelected
+        )
+        let url = configURL(support: support)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(stored)
+        try data.write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    static func clearConfig(support: URL? = nil) {
+        try? FileManager.default.removeItem(at: configURL(support: support))
+        #if os(iOS) && canImport(Security)
+        if support == nil { deleteKeychainPassword() }
+        #endif
+    }
+
+    static func testConnection(config: WebDavConfig) throws {
+        let client = try WebDavClient(config: config, timeout: 10)
+        try client.testConnection(remoteRoot: config.normalizedRemotePath())
+    }
+
+    private static func sha256Hex(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func isSafeSegment(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\\")
+    }
+
+    static func shouldIgnoreEntry(_ name: String) -> Bool {
+        if name.isEmpty || name.hasPrefix(".") { return true }
+        let lower = name.lowercased()
+        if diagnosticLogs.contains(lower) { return true }
+        if lower.hasSuffix(".hub-edit.bak") || lower.hasSuffix(".tmp") || lower.hasSuffix(".part") { return true }
+        if lower.contains(".conflict-") { return true }
+        return false
+    }
+
+    private static func stateURL(config: WebDavConfig, game: String, support: URL? = nil) -> URL {
+        let gameHash = String(sha256Hex(Data(game.utf8)).prefix(24))
+        return supportRoot(support)
+            .appendingPathComponent("webdav_sync_state")
+            .appendingPathComponent(config.serverFingerprint())
+            .appendingPathComponent("\(gameHash).json")
+    }
+
+    private static func loadState(_ url: URL) -> [String: FileRecord] {
+        guard let data = try? Data(contentsOf: url),
+              let store = try? JSONDecoder().decode(StateStore.self, from: data) else {
+            return [:]
+        }
+        return store.files
+    }
+
+    private static func saveState(_ records: [String: FileRecord], to url: URL) {
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(StateStore(files: records))
+            try data.write(to: url, options: .atomic)
+        } catch {}
+    }
+
+    private static func scanLocalFiles(at root: URL) -> [String: URL] {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: root.path) else { return [:] }
+        var out: [String: URL] = [:]
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+        func visit(_ dir: URL, _ prefix: String, _ depth: Int) {
+            guard depth <= maxScanDepth,
+                  let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys) else { return }
+            for item in items {
+                let name = item.lastPathComponent
+                if shouldIgnoreEntry(name) || !isSafeSegment(name) { continue }
+                guard let vals = try? item.resourceValues(forKeys: Set(keys)), vals.isSymbolicLink != true else { continue }
+                let rel = prefix.isEmpty ? name : "\(prefix)/\(name)"
+                if vals.isDirectory == true {
+                    visit(item, rel, depth + 1)
+                } else if vals.isRegularFile == true {
+                    out[rel] = item
+                }
+            }
+        }
+        visit(root, "", 0)
+        return out
+    }
+
+    private static func scanRemoteFiles(client: WebDavClient, remoteGamePath: String,
+                                        isCancelled: () -> Bool) throws -> [String: WebDavEntry] {
+        var out: [String: WebDavEntry] = [:]
+        func visit(_ dir: String, _ prefix: String, _ depth: Int) throws {
+            guard depth <= maxScanDepth, !isCancelled() else { return }
+            guard let entries = try client.listDirectory(dir, parentRelPath: prefix, isCancelled: isCancelled) else { return }
+            for entry in entries {
+                if isCancelled() { return }
+                if !isSafeSegment(entry.name) || shouldIgnoreEntry(entry.name) { continue }
+                if entry.isDirectory {
+                    try visit("\(dir)/\(entry.name)", entry.relativePath, depth + 1)
+                } else {
+                    out[entry.relativePath] = entry
+                }
+            }
+        }
+        try visit(remoteGamePath, "", 0)
+        return out
+    }
+
+    private static func remoteMetadataMatches(_ entry: WebDavEntry, _ record: FileRecord) -> Bool {
+        if record.conflict != nil { return false }
+        if let e1 = entry.etag, !e1.isEmpty, let e2 = record.etag, !e2.isEmpty {
+            return e1 == e2
+        }
+        if let m1 = entry.lastModified, !m1.isEmpty, let m2 = record.lastModified, !m2.isEmpty,
+           entry.size >= 0, record.size >= 0 {
+            return m1 == m2 && entry.size == record.size
+        }
+        return false
+    }
+
+    private static func safeTargetURL(root: URL, relPath: String) -> URL? {
+        let parts = relPath.split(separator: "/").map(String.init)
+        guard !parts.isEmpty, parts.allSatisfy(isSafeSegment) else { return nil }
+        let base = root.resolvingSymlinksInPath().standardizedFileURL
+        var target = base
+        for part in parts {
+            target = target.appendingPathComponent(part)
+        }
+        let resolved = target.resolvingSymlinksInPath().standardizedFileURL
+        guard resolved.pathComponents.starts(with: base.pathComponents) else { return nil }
+        return target
+    }
+
+    private static func uniqueConflictURL(root: URL, relPath: String) -> URL? {
+        guard let original = safeTargetURL(root: root, relPath: relPath) else { return nil }
+        let ext = original.pathExtension
+        let stem = original.deletingPathExtension().lastPathComponent
+        let parent = original.deletingLastPathComponent()
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyyMMdd-HHmmss"
+        let stamp = df.string(from: Date())
+        let suffix = ext.isEmpty ? "" : ".\(ext)"
+        var candidate = parent.appendingPathComponent("\(stem).conflict-\(stamp)\(suffix)")
+        var idx = 2
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            candidate = parent.appendingPathComponent("\(stem).conflict-\(stamp)-\(idx)\(suffix)")
+            idx += 1
+        }
+        return candidate
+    }
+
+    private static func readStableData(_ url: URL) -> Data? {
+        let fm = FileManager.default
+        guard let attr1 = try? fm.attributesOfItem(atPath: url.path),
+              let size1 = attr1[.size] as? NSNumber,
+              let mod1 = attr1[.modificationDate] as? Date,
+              let data = try? Data(contentsOf: url),
+              data.count == size1.intValue,
+              let attr2 = try? fm.attributesOfItem(atPath: url.path),
+              let mod2 = attr2[.modificationDate] as? Date,
+              mod1 == mod2 else {
+            return nil
+        }
+        return data
+    }
+
+    @discardableResult
+    static func sync(game: String, mode: SaveSync.Mode = .twoWay,
+                     documents: URL? = nil, support: URL? = nil,
+                     localDirectory: URL? = nil,
+                     configOverride: WebDavConfig? = nil,
+                     isCancelled: () -> Bool = { false }) throws -> SaveSync.Summary {
+        guard !isCancelled(), isSafeSegment(game) else { return SaveSync.Summary() }
+        let config = configOverride ?? loadConfig(support: support)
+        guard config.isConfigured else { return SaveSync.Summary() }
+
+        let root = documents ?? MacPaths.root
+        let localDir = localDirectory ?? root.appendingPathComponent("Saves").appendingPathComponent(game)
+        let client = try WebDavClient(config: config, timeout: 10)
+        return try syncGameInternal(
+            client: client,
+            config: config,
+            game: game,
+            localDir: localDir,
+            documents: root,
+            support: support,
+            mode: mode,
+            isCancelled: isCancelled
+        )
+    }
+
+    static func availableGameKeys(gamesDir: URL? = nil, documents: URL? = nil, extraSelected: [String] = [],
+                                  resolveGameKey: (URL) -> String = { $0.lastPathComponent }) -> [String] {
+        let root = documents ?? MacPaths.root
+        var keys: Set<String> = []
+        for location in MacPaths.allSaveLocations(root: root) {
+            if isSafeSegment(location.syncName) && !location.syncName.hasPrefix(".") {
+                keys.insert(location.syncName)
+            }
+        }
+        var scanGameDirs: [URL] = []
+        if let gamesDir { scanGameDirs.append(gamesDir) }
+        for engine in ["system3", "xsystem35", "xsystem4"] {
+            scanGameDirs.append(root.appendingPathComponent("\(engine)/games"))
+        }
+        for dir in scanGameDirs {
+            if let gameChildren = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey]) {
+                for child in gameChildren {
+                    let rawName = child.lastPathComponent
+                    guard !rawName.hasPrefix("."), (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+                    let resolved = resolveGameKey(child)
+                    if !resolved.hasPrefix("."), isSafeSegment(resolved) {
+                        keys.insert(resolved)
+                    }
+                }
+            }
+        }
+        for sel in extraSelected where isSafeSegment(sel) && !sel.hasPrefix(".") {
+            keys.insert(sel)
+        }
+        return keys.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    @discardableResult
+    static func syncAll(mode: SaveSync.Mode = .twoWay,
+                        documents: URL? = nil, support: URL? = nil,
+                        configOverride: WebDavConfig? = nil,
+                        isCancelled: () -> Bool = { false }) throws -> SaveSync.Summary {
+        let config = configOverride ?? loadConfig(support: support)
+        guard config.isConfigured else { throw WebDavError.invalidURL }
+        let client = try WebDavClient(config: config, timeout: 12)
+        let root = documents ?? MacPaths.root
+        let savesRoot = root.appendingPathComponent("Saves")
+
+        var localDirs: [String: URL] = [:]
+        for location in MacPaths.allSaveLocations(root: root) {
+            if localDirs[location.syncName] == nil {
+                localDirs[location.syncName] = location.directory
+            }
+        }
+
+        let remoteRoot = String(config.normalizedRemotePath().drop(while: { $0 == "/" }))
+        var remoteGames: Set<String> = []
+        if mode == .twoWay && config.syncAllGames, let entries = try client.listDirectory(remoteRoot, isCancelled: isCancelled) {
+            for entry in entries where entry.isDirectory && isSafeSegment(entry.name) && !entry.name.hasPrefix(".") {
+                remoteGames.insert(entry.name)
+            }
+        }
+
+        let allGames: [String]
+        if config.syncAllGames {
+            allGames = Set(localDirs.keys).union(remoteGames).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        } else {
+            allGames = Array(Set(config.selectedGames.filter { isSafeSegment($0) && !$0.hasPrefix(".") }))
+                .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        }
+        var total = SaveSync.Summary()
+        for game in allGames {
+            if isCancelled() { break }
+            let localDir = localDirs[game] ?? savesRoot.appendingPathComponent(game)
+            let part = try syncGameInternal(
+                client: client,
+                config: config,
+                game: game,
+                localDir: localDir,
+                documents: root,
+                support: support,
+                mode: mode,
+                isCancelled: isCancelled
+            )
+            total.pulled += part.pulled
+            total.pushed += part.pushed
+            total.conflicts += part.conflicts
+            total.skipped += part.skipped
+        }
+        return total
+    }
+
+    private static func syncGameInternal(client: WebDavClient, config: WebDavConfig,
+                                         game: String, localDir: URL,
+                                         documents: URL, support: URL?,
+                                         mode: SaveSync.Mode,
+                                         isCancelled: () -> Bool) throws -> SaveSync.Summary {
+        var summary = SaveSync.Summary()
+        guard !isCancelled(), isSafeSegment(game) else { return summary }
+        let remoteRoot = String(config.normalizedRemotePath().drop(while: { $0 == "/" }))
+        let remoteGamePath = remoteRoot.isEmpty ? game : "\(remoteRoot)/\(game)"
+
+        let localFiles = scanLocalFiles(at: localDir)
+        let remoteFiles = try scanRemoteFiles(client: client, remoteGamePath: remoteGamePath, isCancelled: isCancelled)
+        if isCancelled() || (localFiles.isEmpty && remoteFiles.isEmpty) { return summary }
+
+        let stateFile = stateURL(config: config, game: game, support: support)
+        var records = loadState(stateFile)
+        var stateDirty = false
+        var backedUp = false
+        var ensuredDirs: Set<String> = []
+        let fm = FileManager.default
+
+        func ensureRemoteParent(_ relPath: String) throws {
+            let parts = relPath.split(separator: "/").dropLast()
+            let targetDir = parts.isEmpty ? remoteGamePath : "\(remoteGamePath)/\(parts.joined(separator: "/"))"
+            if ensuredDirs.insert(targetDir).inserted {
+                try client.ensureDirectory(targetDir, isCancelled: isCancelled)
+            }
+        }
+
+        func recordConflict(relPath: String, base: FileRecord?, localHash: String,
+                            remoteData: Data, remoteHash: String, etag: String?, lastMod: String?) throws {
+            if mode == .twoWay {
+                let pair = [localHash, remoteHash]
+                if base?.conflict != pair, let conflictURL = uniqueConflictURL(root: localDir, relPath: relPath) {
+                    try fm.createDirectory(at: conflictURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try remoteData.write(to: conflictURL, options: .atomic)
+                    records[relPath] = FileRecord(hash: base?.hash ?? "", etag: etag, lastModified: lastMod, size: Int64(remoteData.count), conflict: pair)
+                    stateDirty = true
+                }
+            }
+            summary.conflicts += 1
+        }
+
+        func uploadWithConflictCheck(relPath: String, localData: Data, localHash: String,
+                                     base: FileRecord?, expectedEtag: String?, createOnly: Bool) throws {
+            try ensureRemoteParent(relPath)
+            do {
+                let (etag, lastMod) = try client.upload(
+                    "\(remoteGamePath)/\(relPath)",
+                    data: localData,
+                    expectedEtag: expectedEtag,
+                    createOnly: createOnly,
+                    isCancelled: isCancelled
+                )
+                records[relPath] = FileRecord(hash: localHash, etag: etag, lastModified: lastMod, size: Int64(localData.count), conflict: nil)
+                stateDirty = true
+                summary.pushed += 1
+            } catch WebDavError.httpStatus(412, _) {
+                let remoteData = try client.download("\(remoteGamePath)/\(relPath)", isCancelled: isCancelled)
+                let remoteHash = sha256Hex(remoteData)
+                if remoteHash == localHash {
+                    records[relPath] = FileRecord(hash: localHash, etag: nil, lastModified: nil, size: Int64(remoteData.count), conflict: nil)
+                    stateDirty = true
+                } else {
+                    try recordConflict(relPath: relPath, base: base, localHash: localHash,
+                                       remoteData: remoteData, remoteHash: remoteHash, etag: nil, lastMod: nil)
+                }
+            }
+        }
+
+        for relPath in Set(localFiles.keys).union(remoteFiles.keys).sorted() {
+            if isCancelled() { break }
+            let localURL = localFiles[relPath]
+            let remoteEntry = remoteFiles[relPath]
+            if mode == .uploadOnly && localURL == nil { continue }
+
+            let base = records[relPath]
+            if let localURL, let remoteEntry {
+                guard let localData = readStableData(localURL) else {
+                    summary.skipped += 1
+                    continue
+                }
+                let localHash = sha256Hex(localData)
+                let localChanged = (base == nil || localHash != base?.hash)
+                let remoteMetaUnchanged = base.map { remoteMetadataMatches(remoteEntry, $0) } ?? false
+
+                if !localChanged && remoteMetaUnchanged { continue }
+                if localChanged && remoteMetaUnchanged {
+                    try uploadWithConflictCheck(relPath: relPath, localData: localData, localHash: localHash,
+                                                base: base, expectedEtag: remoteEntry.etag, createOnly: false)
+                    continue
+                }
+
+                let remoteData = try client.download("\(remoteGamePath)/\(relPath)", isCancelled: isCancelled)
+                let remoteHash = sha256Hex(remoteData)
+                if remoteHash == localHash {
+                    records[relPath] = FileRecord(hash: localHash, etag: remoteEntry.etag, lastModified: remoteEntry.lastModified, size: Int64(remoteData.count), conflict: nil)
+                    stateDirty = true
+                    continue
+                }
+
+                let remoteChanged = (base == nil || remoteHash != base?.hash)
+                if localChanged && remoteChanged {
+                    try recordConflict(relPath: relPath, base: base, localHash: localHash,
+                                       remoteData: remoteData, remoteHash: remoteHash,
+                                       etag: remoteEntry.etag, lastMod: remoteEntry.lastModified)
+                    continue
+                }
+
+                if remoteChanged {
+                    guard mode == .twoWay else { continue }
+                    if !backedUp {
+                        let manager = SaveManager(game: game, directoryURL: localDir, documents: documents, support: support) { _, _ in }
+                        try manager.backup()
+                        backedUp = true
+                    }
+                    guard let target = safeTargetURL(root: localDir, relPath: relPath) else { continue }
+                    try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try remoteData.write(to: target, options: .atomic)
+                    records[relPath] = FileRecord(hash: remoteHash, etag: remoteEntry.etag, lastModified: remoteEntry.lastModified, size: Int64(remoteData.count), conflict: nil)
+                    stateDirty = true
+                    summary.pulled += 1
+                } else if localChanged {
+                    try uploadWithConflictCheck(relPath: relPath, localData: localData, localHash: localHash,
+                                                base: base, expectedEtag: remoteEntry.etag, createOnly: false)
+                }
+            } else if let localURL {
+                guard let localData = readStableData(localURL) else {
+                    summary.skipped += 1
+                    continue
+                }
+                let localHash = sha256Hex(localData)
+                try uploadWithConflictCheck(relPath: relPath, localData: localData, localHash: localHash,
+                                            base: base, expectedEtag: nil, createOnly: true)
+            } else if remoteEntry != nil, mode == .twoWay {
+                guard let target = safeTargetURL(root: localDir, relPath: relPath) else { continue }
+                let remoteData = try client.download("\(remoteGamePath)/\(relPath)", isCancelled: isCancelled)
+                let remoteHash = sha256Hex(remoteData)
+                try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try remoteData.write(to: target, options: .atomic)
+                records[relPath] = FileRecord(hash: remoteHash, etag: remoteEntry?.etag, lastModified: remoteEntry?.lastModified, size: Int64(remoteData.count), conflict: nil)
+                stateDirty = true
+                summary.pulled += 1
+            }
+        }
+
+        if stateDirty {
+            saveState(records, to: stateFile)
+        }
+        return summary
     }
 }

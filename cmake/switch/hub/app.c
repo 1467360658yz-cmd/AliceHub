@@ -5,6 +5,7 @@
 #include "platform.h"
 #include "support_files.h"
 #include "update_screen.h"
+#include "webdav_sync.h"
 #include "../picker_art.h"
 #include "../picker_renderer.h"
 
@@ -424,18 +425,24 @@ static void launch_error(HubApp *app, const HubGame *game, const char *title, co
 
 void hub_launch(HubApp *app, const HubGame *game)
 {
-    if (hub_online_worker_busy()) {
+    if (hub_online_worker_busy() || hub_webdav_worker_busy()) {
         hub_dialog(app, hub_tr("无法启动游戏", "ゲームを起動できません", "Cannot start game"),
                    hub_tr("后台在线任务正在运行，请等待完成或取消后再启动游戏。",
                           "オンライン処理が進行中です。完了またはキャンセルしてから起動してください。",
                           "An online task is still running. Wait for it to finish or cancel it before launching."));
         return;
     }
+    hub_webdav_sync_before_launch(hub_root(), game);
     char error[160] = {0};
     if (!hub_launch_game(app, game, error)) {
         launch_error(app, game, hub_tr("无法启动游戏", "ゲームを起動できません", "Cannot start game"),
                      *error ? error : hub_tr("引擎启动失败。", "エンジンの起動に失敗しました。", "Engine launch failed."));
     }
+#ifdef ALICEHUB_LINUX
+    else {
+        hub_webdav_start_exit_upload(hub_root(), game);
+    }
+#endif
 }
 
 bool hub_move_focus(size_t *focus, size_t count, size_t columns, size_t page, HubInput event)
@@ -1041,6 +1048,8 @@ int main(int argc, char **argv)
             hub_toast(&app, hub_tr("无法读取引擎返回结果", "エンジンの終了結果を読めません", "Could not read the engine result"));
         else if (*app.returned.error)
             launch_error(&app, &app.returned.game, app.returned.game.name, app.returned.error);
+        else
+            hub_webdav_start_exit_upload(hub_root(), &app.returned.game);
     } else {
         hub_start_update_check();
 #ifndef ALICEHUB_LINUX

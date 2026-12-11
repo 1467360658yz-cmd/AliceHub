@@ -62,12 +62,4 @@
             android:textAppearance="@style/TextAppearance.Launcher.Caption"
             android:textSize="12sp" />
     </LinearLayout>
-
-    <TextView
-        android:id="@+id/font_empty_view"
-        style="@style/Widget.Launcher.EmptyText"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="@string/font_settings_empty"
-        android:visibility="gone" />
 </LinearLayout>

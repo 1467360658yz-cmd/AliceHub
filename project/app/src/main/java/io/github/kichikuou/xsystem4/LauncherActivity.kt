@@ -1135,6 +1135,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         val didInitialize = !::gameList.isInitialized
         val initialRunningRoot = if (didInitialize) initializeLauncher() else null
         resumeLauncher(initialRunningRoot, hasPrecomputedRunningRoot = didInitialize)
+        WebDavSaveSync.flushPendingExitUploadAsync(this)
         AppUpdater.resumePendingInstall(this)
     }
 

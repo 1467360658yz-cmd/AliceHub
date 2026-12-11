@@ -156,6 +156,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         findViewById<View>(R.id.btn_hub_uncensored_patch).setOnClickListener { openUncensoredPatchDialog() }
         findViewById<View>(R.id.btn_hub_save_manager).setOnClickListener { openSaveManager() }
         findViewById<View>(R.id.btn_hub_font_settings).setOnClickListener { openFontSettings() }
+        findViewById<View>(R.id.btn_hub_ai_translate).setOnClickListener { openAiTranslateSettings() }
         findViewById<View>(R.id.btn_hub_game_modifier).setOnClickListener { openGameModifier() }
         findViewById<View>(R.id.btn_hub_gamepad_settings).setOnClickListener { openGamepadSettings() }
         findViewById<View>(R.id.btn_hub_touch_guide).setOnClickListener {
@@ -270,6 +271,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         val postAction = pendingPostResumeAction
         pendingPostResumeAction = null
         postAction?.invoke()
+        WebDavSaveSync.flushPendingExitUploadAsync(this)
         ErrorReportKit.checkAndShowPendingCrash(this)
     }
 
@@ -699,11 +701,15 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         val modBtn = findViewById<Button>(R.id.btn_hub_game_modifier)
         val padBtn = findViewById<Button>(R.id.btn_hub_gamepad_settings)
         val fontBtn = findViewById<Button>(R.id.btn_hub_font_settings)
+        val aiTranslateBtn = findViewById<Button>(R.id.btn_hub_ai_translate)
         modBtn.visibility = if (isLegacySystem3) View.GONE else View.VISIBLE
         padBtn.visibility = if (isLegacySystem3) View.GONE else View.VISIBLE
         fontBtn.visibility = if (isLegacySystem3) View.GONE else View.VISIBLE
+        aiTranslateBtn.visibility = View.VISIBLE
+        aiTranslateBtn.text = getString(R.string.action_ai_translate)
         UiKit.styleActionRow(findViewById(R.id.btn_hub_save_manager), R.drawable.ic_save, rowAccent)
         UiKit.styleActionRow(fontBtn, R.drawable.ic_font, rowAccent)
+        UiKit.styleActionRow(aiTranslateBtn, R.drawable.ic_language, rowAccent)
         UiKit.styleActionRow(modBtn, R.drawable.ic_tune, rowAccent)
         UiKit.styleActionRow(padBtn, R.drawable.ic_gamepad, rowAccent)
         UiKit.styleActionRow(findViewById(R.id.btn_hub_touch_guide), R.drawable.ic_touch_guide, rowAccent)
@@ -1567,6 +1573,18 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
             .putExtra(FontSettingsActivity.EXTRA_GAME_KEY, targetDirName)
             .putExtra(FontSettingsActivity.EXTRA_GAME_ID, descriptor.id)
             .putExtra(FontSettingsActivity.EXTRA_GAME_TITLE, displayTitle)
+        startActivity(intent)
+    }
+
+    private fun openAiTranslateSettings() {
+        val targetGameKey = selectedItem?.let { LinkedGameStorage.resolveSaveDirBaseName(this, it.path) }
+            ?: descriptor.defaultDirName
+        val displayTitle = findViewById<TextView>(R.id.hub_title).text?.toString()?.takeIf { it.isNotBlank() }
+            ?: descriptor.title
+        val intent = Intent(this, AiTranslateSettingsActivity::class.java)
+            .putExtra(AiTranslateSettingsActivity.EXTRA_GAME_KEY, targetGameKey)
+            .putExtra(AiTranslateSettingsActivity.EXTRA_GAME_ID, descriptor.id)
+            .putExtra(AiTranslateSettingsActivity.EXTRA_GAME_TITLE, displayTitle)
         startActivity(intent)
     }
 

@@ -138,6 +138,8 @@ class SettingsActivity : ThemedActivity() {
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_folder_open, accent))
         findViewById<ImageView>(R.id.icon_settings_linked_paths)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_folder_open, accent))
+        findViewById<ImageView>(R.id.icon_settings_webdav)
+            .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_cloud_sync, accent))
 
         UiKit.tintSwitch(findViewById(R.id.switch_online_install), accent)
         UiKit.tintSwitch(findViewById(R.id.switch_updates), accent)
@@ -203,6 +205,14 @@ class SettingsActivity : ThemedActivity() {
         }
         findViewById<View>(R.id.row_settings_linked_paths).setOnClickListener {
             showLinkedPathsManagerDialog()
+        }
+        findViewById<View>(R.id.row_settings_webdav).setOnClickListener {
+            WebDavSettingsDialog.show(
+                activity = this,
+                scope = scope,
+                onConfigChanged = { refreshWebDavLabel() },
+                onTrackDialog = { trackDialog(it) }
+            )
         }
         btnErrorLog.setOnClickListener {
             ErrorReportKit.showLatestErrorLogAsync(this) { trackDialog(it) }
@@ -283,6 +293,17 @@ class SettingsActivity : ThemedActivity() {
         } else {
             getString(R.string.settings_linked_paths_count, count)
         }
+    }
+
+    private fun refreshWebDavLabel() {
+        val cfg = WebDavSaveSync.loadConfig(this)
+        val label = when {
+            !cfg.isConfigured -> getString(R.string.webdav_status_off)
+            !cfg.enabled -> getString(R.string.webdav_status_disabled)
+            cfg.autoSync -> getString(R.string.webdav_status_auto)
+            else -> getString(R.string.webdav_status_manual)
+        }
+        findViewById<TextView>(R.id.value_settings_webdav)?.text = label
     }
 
     private fun startDirectPathLinkFlow() {
@@ -465,6 +486,7 @@ class SettingsActivity : ThemedActivity() {
             AppSettings.isOnlineInstallEnabled(this)
         refreshStorageLabel()
         refreshLinkedPathsLabel()
+        refreshWebDavLabel()
         findViewById<Switch>(R.id.switch_updates).isChecked = AppSettings.isUpdateCheckEnabled(this)
         refreshUpdateNowLabel()
         val concurrencyLabel = downloadConcurrencyLabel(AppSettings.getDownloadConcurrency(this))
