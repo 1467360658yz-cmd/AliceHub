@@ -769,7 +769,7 @@
     <string name="settings_section_appearance">外观与显示</string>
     <string name="settings_section_storage">下载与储存</string>
     <string name="settings_section_controls">操控</string>
-    <string name="settings_section_about">关于</string>
+    <string name="settings_section_about">其他</string>
     <string name="settings_color_palette">主题配色</string>
     <string name="palette_monet">莫奈取色</string>
     <string name="palette_monet_short">莫奈</string>

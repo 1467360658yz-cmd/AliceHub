@@ -769,7 +769,7 @@
     <string name="settings_section_appearance">外観と表示</string>
     <string name="settings_section_storage">ダウンロードと保存先</string>
     <string name="settings_section_controls">操作</string>
-    <string name="settings_section_about">このアプリについて</string>
+    <string name="settings_section_about">その他</string>
     <string name="settings_color_palette">カラーパレット</string>
     <string name="palette_monet">モネ動的配色</string>
     <string name="palette_monet_short">モネ</string>

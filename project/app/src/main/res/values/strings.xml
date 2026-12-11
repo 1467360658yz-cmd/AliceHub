@@ -770,7 +770,7 @@
     <string name="settings_section_appearance">Appearance</string>
     <string name="settings_section_storage">Downloads &amp; storage</string>
     <string name="settings_section_controls">Controls</string>
-    <string name="settings_section_about">About</string>
+    <string name="settings_section_about">Other</string>
     <string name="settings_color_palette">Color palette</string>
     <string name="palette_monet">Dynamic (Monet)</string>
     <string name="palette_monet_short">Monet</string>
