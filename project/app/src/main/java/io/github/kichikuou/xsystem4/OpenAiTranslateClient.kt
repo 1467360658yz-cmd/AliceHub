@@ -346,7 +346,16 @@ object OpenAiTranslateClient {
             for (m in matches) {
                 val idx1 = m.groupValues[1].toIntOrNull() ?: continue
                 val zeroIdx = idx1 - 1
-                if (zeroIdx !in 0 until expectedCount) continue
+                if (zeroIdx < 0) continue
+                if (zeroIdx >= expectedCount) {
+                    // Stop right before any out-of-range trailing tag (e.g. [3] when only 2 items
+                    // were requested) so extra model rows never bleed into the last valid item.
+                    if (accepted.isNotEmpty()) {
+                        tailCutoff = m.range.first
+                        break
+                    }
+                    continue
+                }
                 if (zeroIdx <= lastZeroIdx) {
                     // Model restarted the list (e.g. echoed [1]..[N] a second time) or repeated
                     // the current tag: stop slicing the last item right before the duplicate block
@@ -377,9 +386,11 @@ object OpenAiTranslateClient {
             return out
         }
 
-        // Strategy 1: Bracketed / tagged markers: [1], 【1】, ［1］, (1), （1）, **[1]**, - [1]:
+        // Strategy 1a: Square / lenticular bracketed tags: [1], 【1】, ［1］, **[1]**, - [1]:
+        // Tested before parenthesized (1)/(１) so numbered dialogue lines inside a [1]-tagged item
+        // are never misread as batch item boundaries.
         val bracketTagRegex = Regex(
-            "(?m)^[ \\t]*(?:[-*•][ \\t]*)?(?:\\*\\*)?(?:\\[|【|［|\\(|（)(\\d+)(?:\\]|】|］|\\)|）)(?:\\*\\*)?[ \\t]*[:：]?[ \\t]*"
+            "(?m)^[ \\t]*(?:[-*•][ \\t]*)?(?:\\*\\*)?(?:\\[|【|［)(\\d+)(?:\\]|】|］)(?:\\*\\*)?[ \\t]*[:：]?[ \\t]*"
         )
         val bracketParsed = extractWithRegex(bracketTagRegex)
         if (bracketParsed.size >= expectedCount || (bracketParsed.isNotEmpty() && expectedCount == 1)) {
@@ -398,6 +409,15 @@ object OpenAiTranslateClient {
         }
         if (bracketParsed.isNotEmpty()) {
             return bracketParsed
+        }
+
+        // Strategy 1c: Parenthesized tags: (1), （1）
+        val parenTagRegex = Regex(
+            "(?m)^[ \\t]*(?:[-*•][ \\t]*)?(?:\\*\\*)?(?:\\(|（)(\\d+)(?:\\)|）)(?:\\*\\*)?[ \\t]*[:：]?[ \\t]*"
+        )
+        val parenParsed = extractWithRegex(parenTagRegex)
+        if (parenParsed.isNotEmpty()) {
+            return parenParsed
         }
 
         // Strategy 2: Standard numbered list: "1. ", "1、", "1) ", "1: ", "1： "
@@ -427,10 +447,14 @@ object OpenAiTranslateClient {
         } else if (cleaned.startsWith("{")) {
             try {
                 val obj = JSONObject(cleaned)
+                // Choose a single indexing convention for the entire JSON object so sparse
+                // 1-based objects (e.g. {"1":"A","3":"C"}) never fall back and copy "1" into "2".
+                val zeroBased = obj.has("0") && !obj.has(expectedCount.toString())
                 val out = LinkedHashMap<Int, String>()
                 for (i in 0 until expectedCount) {
-                    val v = obj.optString((i + 1).toString(), "").trim()
-                        .ifEmpty { obj.optString(i.toString(), "").trim() }
+                    val key = if (zeroBased) i.toString() else (i + 1).toString()
+                    if (!obj.has(key) || obj.isNull(key)) continue
+                    val v = obj.optString(key, "").trim()
                     if (v.isNotEmpty()) out[i] = v
                 }
                 if (out.isNotEmpty()) return out
@@ -572,6 +596,9 @@ object OpenAiTranslateClient {
         else -> null
     }
 
+    private fun hasQuestionMood(text: String): Boolean =
+        text.contains('?') || text.contains('？')
+
     private fun collapseSingleLineDoublingOnce(line: String): String {
         val trimmed = line.trim()
         if (trimmed.length < 4) return trimmed
@@ -614,6 +641,7 @@ object OpenAiTranslateClient {
             val left = trimmed.substring(0, split).trim()
             val right = trimmed.substring(split).trim()
             if (left.isEmpty() || right.isEmpty()) continue
+            if (hasQuestionMood(left) != hasQuestionMood(right)) continue
             val cl = canonicalForDupCheck(left)
             val cr = canonicalForDupCheck(right)
             if (cl.isEmpty() || cl != cr) continue
@@ -638,17 +666,20 @@ object OpenAiTranslateClient {
         val sb = StringBuilder(line.length)
         var cursor = 0
         var prevCanon = ""
+        var prevQuestion = false
         var droppedAny = false
         for (m in matches) {
             val gap = if (m.range.first > cursor) line.substring(cursor, m.range.first) else ""
             val seg = m.value
             val canon = canonicalForDupCheck(seg)
-            val isAdjacentDup = gap.isBlank() && canon.length >= 4 && canon == prevCanon
+            val q = hasQuestionMood(seg)
+            val isAdjacentDup = gap.isBlank() && canon.length >= 4 && canon == prevCanon && q == prevQuestion
             if (isAdjacentDup) {
                 droppedAny = true
             } else {
                 sb.append(gap).append(seg)
                 prevCanon = canon
+                prevQuestion = q
             }
             cursor = m.range.last + 1
         }
@@ -662,7 +693,8 @@ object OpenAiTranslateClient {
     /**
      * Removes accidental LLM self-duplication (repeated identical lines, doubled sentences such as
      * `"「快逃！」「快逃！」"` or `"别过来！\n别过来！"`, or adjacent repeated sentences) while
-     * preserving genuinely repetitive source text (e.g. `"「ハァ……ハァ……」"`, `"「だめ、だめ！」"`).
+     * preserving genuinely repetitive source text (e.g. `"「ハァ……ハァ……」"`, `"「だめ、だめ！」"`)
+     * and question/answer pairs differing in punctuation (`"Really?"` / `"Really!"`).
      */
     fun sanitizeSingleTranslation(sourceText: String, rawTranslated: String): String {
         val normalized = rawTranslated.replace("\r\n", "\n").replace('\r', '\n').trim()
@@ -676,12 +708,16 @@ object OpenAiTranslateClient {
         if (lines.isEmpty()) return ""
 
         // Pass 1: Whole multi-line block repeated verbatim (e.g. 2 lines repeated into 4 lines,
-        // or 1 line repeated into 2 lines).
+        // or 1 line repeated into 2 lines). Preserve question/answer pairs differing in '?'/'？'.
         if (!sourceWholeDoubled && lines.size >= 2 && lines.size % 2 == 0) {
             val half = lines.size / 2
             var matchesAll = true
             var canonTotal = 0
             for (i in 0 until half) {
+                if (hasQuestionMood(lines[i]) != hasQuestionMood(lines[i + half])) {
+                    matchesAll = false
+                    break
+                }
                 val c1 = canonicalForDupCheck(lines[i])
                 val c2 = canonicalForDupCheck(lines[i + half])
                 if (c1.isEmpty() || c1 != c2) {
@@ -699,11 +735,14 @@ object OpenAiTranslateClient {
         if (!sourceLineDup && lines.size >= 2) {
             val deduped = ArrayList<String>(lines.size)
             var prevCanon = ""
+            var prevQuestion = false
             for (l in lines) {
                 val c = canonicalForDupCheck(l)
-                if (c.length >= 2 && c == prevCanon) continue
+                val q = hasQuestionMood(l)
+                if (c.length >= 2 && c == prevCanon && q == prevQuestion) continue
                 deduped.add(l)
                 prevCanon = c
+                prevQuestion = q
             }
             if (deduped.isNotEmpty()) {
                 lines = deduped
@@ -711,8 +750,10 @@ object OpenAiTranslateClient {
         }
 
         // Pass 3 & 4: Per-line whole doubling and adjacent duplicate sentences.
+        // Skip per-line collapse whenever the source contains built-in repetition so an
+        // intentionally repeated line inside a multi-line passage is never shortened.
         val cleanedLines = lines.map { line ->
-            var s = if (!sourceWholeDoubled) collapseSingleLineDoubling(line) else line
+            var s = if (!sourceWholeDoubled && !sourceAnyRep) collapseSingleLineDoubling(line) else line
             if (!sourceAnyRep) {
                 s = collapseAdjacentDuplicateSentences(s)
             }
@@ -761,11 +802,53 @@ object OpenAiTranslateClient {
         return false
     }
 
+    private fun hasClauseBoundaryAfterPrefix(fullText: String, prefixCanonLen: Int): Boolean {
+        var seen = 0
+        for (idx in fullText.indices) {
+            val ch = fullText[idx]
+            val isIgnored = ch.isWhitespace() ||
+                ch in "「」『』“”‘’\"'（）()【】[]《》〈〉。．.！!？?、，,：:；;…・～~—―‐-–_♪★☆♡♥"
+            if (!isIgnored) {
+                seen++
+                if (seen == prefixCanonLen) {
+                    for (k in idx + 1 until fullText.length) {
+                        val next = fullText[k]
+                        if (next in "\n。．.！!？?，,、：:；;」』”’）)") return true
+                        if (!next.isWhitespace()) return false
+                    }
+                    return false
+                }
+            }
+        }
+        return false
+    }
+
+    private fun hasClauseBoundaryBeforeSuffix(fullText: String, suffixCanonLen: Int): Boolean {
+        var seen = 0
+        for (idx in fullText.length - 1 downTo 0) {
+            val ch = fullText[idx]
+            val isIgnored = ch.isWhitespace() ||
+                ch in "「」『』“”‘’\"'（）()【】[]《》〈〉。．.！!？?、，,：:；;…・～~—―‐-–_♪★☆♡♥"
+            if (!isIgnored) {
+                seen++
+                if (seen == suffixCanonLen) {
+                    for (k in idx - 1 downTo 0) {
+                        val prev = fullText[k]
+                        if (prev in "\n。．.！!？?，,、：:；;「『“‘（(") return true
+                        if (!prev.isWhitespace()) return false
+                    }
+                    return false
+                }
+            }
+        }
+        return false
+    }
+
     /**
      * Sanitizes parsed batch translations and drops cross-item duplicate/merged items where two
      * distinct source lines accidentally received the identical translation (or where an item
-     * swallowed its neighbor's translation), so poisoned items are never cached and will instead
-     * be cleanly translated on demand.
+     * swallowed its neighbor's translation across a clause/sentence boundary), so poisoned items
+     * are never cached and will instead be cleanly translated on demand.
      */
     fun sanitizeBatchTranslations(
         sources: List<String>,
@@ -792,11 +875,13 @@ object OpenAiTranslateClient {
         val keys = cleaned.keys.sorted()
         for (a in keys.indices) {
             val i = keys[a]
+            val trI = cleaned[i].orEmpty()
             val cDstI = dstCanon[i].orEmpty()
             val cSrcI = srcCanon[i]
             if (cDstI.isEmpty() || cSrcI.isEmpty()) continue
             for (b in a + 1 until keys.size) {
                 val j = keys[b]
+                val trJ = cleaned[j].orEmpty()
                 val cDstJ = dstCanon[j].orEmpty()
                 val cSrcJ = srcCanon[j]
                 if (cDstJ.isEmpty() || cSrcJ.isEmpty()) continue
@@ -811,12 +896,17 @@ object OpenAiTranslateClient {
                         rejected.add(j)
                     }
                 } else if (j == i + 1) {
-                    if (cDstI.length >= 5 && cDstJ.length > cDstI.length + 2 &&
-                        cDstJ.startsWith(cDstI) && !cSrcJ.startsWith(cSrcI)
+                    // Only treat adjacent prefix/suffix containment as a batch merge leak when
+                    // the repeated segment is separated by a real clause/sentence/line boundary
+                    // (never reject negated choice pairs such as "Don't open it" / "Open it").
+                    if (cDstI.length >= 6 && cDstJ.length > cDstI.length + 2 &&
+                        cDstJ.startsWith(cDstI) && !cSrcJ.startsWith(cSrcI) &&
+                        hasClauseBoundaryAfterPrefix(trJ, cDstI.length)
                     ) {
                         rejected.add(j)
-                    } else if (cDstJ.length >= 5 && cDstI.length > cDstJ.length + 2 &&
-                        cDstI.endsWith(cDstJ) && !cSrcI.endsWith(cSrcJ)
+                    } else if (cDstJ.length >= 6 && cDstI.length > cDstJ.length + 2 &&
+                        cDstI.endsWith(cDstJ) && !cSrcI.endsWith(cSrcJ) &&
+                        hasClauseBoundaryBeforeSuffix(trI, cDstJ.length)
                     ) {
                         rejected.add(i)
                     }

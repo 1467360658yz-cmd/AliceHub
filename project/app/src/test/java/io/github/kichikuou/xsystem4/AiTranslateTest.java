@@ -971,6 +971,72 @@ public class AiTranslateTest {
         assertEquals("「要是你穿着勇者铠甲", fixedPrefix.get(0));
         assertNull(fixedPrefix.get(1));
         assertEquals("「没办法吧」", fixedPrefix.get(2));
+
+        // Review regression tests:
+        // 1) Sparse 1-based JSON object must not copy item "1" into missing item "2"
+        Map<Integer, String> sparseJson = OpenAiTranslateClient.INSTANCE.parseBatchTranslatedText(
+                "{\"1\":\"攻击\",\"3\":\"逃跑\"}", 3);
+        assertEquals(2, sparseJson.size());
+        assertEquals("攻击", sparseJson.get(0));
+        assertNull(sparseJson.get(1));
+        assertEquals("逃跑", sparseJson.get(2));
+
+        // 2) Zero-based JSON object maps cleanly without shifting or duplicating last item
+        Map<Integer, String> zeroJson = OpenAiTranslateClient.INSTANCE.parseBatchTranslatedText(
+                "{\"0\":\"开始\",\"1\":\"继续\"}", 2);
+        assertEquals(2, zeroJson.size());
+        assertEquals("开始", zeroJson.get(0));
+        assertEquals("继续", zeroJson.get(1));
+
+        // 3) Extra out-of-range batch row [3] must terminate [2] cleanly rather than bleed into [2]
+        Map<Integer, String> extraRow = OpenAiTranslateClient.INSTANCE.parseBatchTranslatedText(
+                "[1] 环顾四周\n[2] 离开\n[3] 存档并退出", 2);
+        assertEquals(2, extraRow.size());
+        assertEquals("环顾四周", extraRow.get(0));
+        assertEquals("离开", extraRow.get(1));
+
+        // 4) Multiline item with parenthesized list inside [1]-tagged batch must not split/truncate
+        Map<Integer, String> parenInsideBracket = OpenAiTranslateClient.INSTANCE.parseBatchTranslatedText(
+                "[1] 规则如下：\n(1) 不许逃跑\n(2) 全力战斗\n[2] 明白了吗？", 2);
+        assertEquals(2, parenInsideBracket.size());
+        assertEquals("规则如下：\n(1) 不许逃跑\n(2) 全力战斗", parenInsideBracket.get(0));
+        assertEquals("明白了吗？", parenInsideBracket.get(1));
+
+        // 5) Question/answer pair differing only in '?' vs '!' must NOT be collapsed
+        assertEquals(
+                "真的吗？\n真的吗！",
+                OpenAiTranslateClient.INSTANCE.sanitizeSingleTranslation(
+                        "本当か？\nそうだ！",
+                        "真的吗？\n真的吗！"
+                )
+        );
+        assertEquals(
+                "「真的吗？」「真的吗！」",
+                OpenAiTranslateClient.INSTANCE.sanitizeSingleTranslation(
+                        "「本当？」「本当だ！」",
+                        "「真的吗？」「真的吗！」"
+                )
+        );
+
+        // 6) Multi-line passage containing one intentionally repeated line preserves that line
+        assertEquals(
+                "「等等！等等！」\n不要走！",
+                OpenAiTranslateClient.INSTANCE.sanitizeSingleTranslation(
+                        "「待って！待って！」\n行かないで！",
+                        "「等等！等等！」\n不要走！"
+                )
+        );
+
+        // 7) Negated menu choice pairs ("Don't open it" before "Open it") must both be preserved
+        List<String> choiceSources = java.util.Arrays.asList("開けない", "開ける");
+        Map<Integer, String> choiceParsed = new LinkedHashMap<>();
+        choiceParsed.put(0, "Don't open it");
+        choiceParsed.put(1, "Open it");
+        Map<Integer, String> choiceClean = OpenAiTranslateClient.INSTANCE.sanitizeBatchTranslations(
+                choiceSources, choiceParsed);
+        assertEquals(2, choiceClean.size());
+        assertEquals("Don't open it", choiceClean.get(0));
+        assertEquals("Open it", choiceClean.get(1));
     }
 
     @Test

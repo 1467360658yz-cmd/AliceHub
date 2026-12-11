@@ -4721,12 +4721,12 @@ void NACT::prefetch_upcoming_paragraphs()
 					menu_item.append(line_utf);
 				} else {
 					if (tr) cur_translatable = true;
-					cur_para_trailing_r = false;
 					if (!line_utf.empty()) {
-						if (!cur_para.empty())
+						if (!cur_para.empty() && cur_para_trailing_r)
 							cur_para.push_back('\n');
 						cur_para.append(line_utf);
 					}
+					cur_para_trailing_r = false;
 				}
 			} else {
 				break;
@@ -4735,30 +4735,38 @@ void NACT::prefetch_upcoming_paragraphs()
 		}
 		pos++;
 		if (c == '\'' || c == '"') {
-			size_t seg_start = pos;
-			while (pos < limit && data[pos] != c) {
-				int mbl = encoding->mblen(data[pos]);
-				if (mbl <= 0 || pos + static_cast<size_t>(mbl) > limit) { pos = limit; break; }
-				pos += static_cast<size_t>(mbl);
+			std::string raw_seg;
+			while (pos < limit) {
+				uint8_t ch = data[pos++];
+				if (ch == c)
+					break;
+				if (ch == '\\') {
+					if (pos >= limit) { pos = limit; break; }
+					ch = data[pos++];
+				}
+				int mbl = encoding->mblen(ch);
+				if (mbl <= 0) mbl = 1;
+				if (pos + static_cast<size_t>(mbl - 1) > limit) { pos = limit; break; }
+				raw_seg.push_back(static_cast<char>(ch));
+				for (int j = 1; j < mbl; ++j)
+					raw_seg.push_back(static_cast<char>(data[pos++]));
 			}
-			size_t seg_end = pos;
-			if (pos < limit && data[pos] == c) pos++;
-			if (seg_end > seg_start) {
+			if (!raw_seg.empty()) {
 				std::string line_utf;
 				bool tr = ags_android_decode_sys3_text(
-						std::string_view(reinterpret_cast<const char*>(data + seg_start), seg_end - seg_start),
+						std::string_view(raw_seg.data(), raw_seg.size()),
 						ags->draw_hankaku, line_utf);
 				if (in_menu) {
 					if (tr) menu_translatable = true;
 					menu_item.append(line_utf);
 				} else {
 					if (tr) cur_translatable = true;
-					cur_para_trailing_r = false;
 					if (!line_utf.empty()) {
-						if (!cur_para.empty())
+						if (!cur_para.empty() && cur_para_trailing_r)
 							cur_para.push_back('\n');
 						cur_para.append(line_utf);
 					}
+					cur_para_trailing_r = false;
 				}
 			}
 			continue;
