@@ -1816,16 +1816,26 @@ final class GameLibrary: ObservableObject {
         return false
     }
 
-    static func storedBootEntry(for gameURL: URL) -> String {
+    static func storedBootEntry(for gameURL: URL, documents: URL? = nil) -> String {
         let game = Game(url: gameURL)
-        return UserDefaults.standard.string(forKey: bootEntryKey(game))
-            ?? UserDefaults.standard.string(forKey: "hub.system4BootEntry." + game.name)
-            ?? ""
+        if let value = UserDefaults.standard.string(forKey: bootEntryKey(game)) {
+            return value
+        }
+        if game.id == game.name {
+            return UserDefaults.standard.string(forKey: "hub.system4BootEntry." + game.name) ?? ""
+        }
+        if let docs = documents {
+            let modernURL = docs.appendingPathComponent("Games").appendingPathComponent(game.name)
+            if !FileManager.default.fileExists(atPath: modernURL.path) {
+                return UserDefaults.standard.string(forKey: "hub.system4BootEntry." + game.name) ?? ""
+            }
+        }
+        return ""
     }
 
     static func resolvedSaveDirectoryName(for gameURL: URL, documents: URL) -> String {
         let base = gameURL.lastPathComponent
-        let bootEntry = storedBootEntry(for: gameURL)
+        let bootEntry = storedBootEntry(for: gameURL, documents: documents)
         let target = (try? launchInfo(gameURL, bootEntry: bootEntry))?.target ?? gameURL
         let dsrName = "\(base)\(daiSengokuSaveDirSuffix)"
         if target.path == gameURL.path {

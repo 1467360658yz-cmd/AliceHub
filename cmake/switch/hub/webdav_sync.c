@@ -1033,34 +1033,45 @@ static bool resolve_same_origin_redirect(const char *current_url, const char *lo
     if (!u)
         return false;
     bool ok = false;
-    if (curl_url_set(u, CURLUPART_URL, current_url, 0) == CURLUE_OK &&
-        curl_url_set(u, CURLUPART_URL, location, 0) == CURLUE_OK) {
-        char *user = NULL, *pass = NULL, *scheme = NULL, *host = NULL, *port_str = NULL, *path = NULL, *full = NULL;
-        bool has_userinfo = (curl_url_get(u, CURLUPART_USER, &user, 0) == CURLUE_OK && user && *user) ||
-                            (curl_url_get(u, CURLUPART_PASSWORD, &pass, 0) == CURLUE_OK && pass && *pass);
-        if (!has_userinfo &&
-            curl_url_get(u, CURLUPART_SCHEME, &scheme, 0) == CURLUE_OK && scheme &&
-            curl_url_get(u, CURLUPART_HOST, &host, 0) == CURLUE_OK && host &&
-            curl_url_get(u, CURLUPART_PATH, &path, 0) == CURLUE_OK && path &&
-            curl_url_get(u, CURLUPART_URL, &full, 0) == CURLUE_OK && full) {
-            int port = !strcasecmp(scheme, "https") ? 443 : 80;
-            if (curl_url_get(u, CURLUPART_PORT, &port_str, 0) == CURLUE_OK && port_str && *port_str)
-                port = atoi(port_str);
-            if (!strcasecmp(cur_orig.scheme, scheme) &&
-                !strcasecmp(cur_orig.host, host) &&
-                cur_orig.port == port &&
-                (size_t)snprintf(next_url, WEBDAV_URL_BUF, "%s", full) < WEBDAV_URL_BUF &&
-                (size_t)snprintf(next_encoded_path, WEBDAV_URL_BUF, "%s", path) < WEBDAV_URL_BUF) {
-                ok = true;
+    if (curl_url_set(u, CURLUPART_URL, current_url, 0) == CURLUE_OK) {
+        char *cur_scheme = NULL, *cur_host = NULL, *cur_port_str = NULL;
+        bool cur_ok = curl_url_get(u, CURLUPART_SCHEME, &cur_scheme, 0) == CURLUE_OK && cur_scheme &&
+                      curl_url_get(u, CURLUPART_HOST, &cur_host, 0) == CURLUE_OK && cur_host;
+        int cur_port = (cur_ok && !strcasecmp(cur_scheme, "https")) ? 443 : 80;
+        if (cur_ok && curl_url_get(u, CURLUPART_PORT, &cur_port_str, 0) == CURLUE_OK && cur_port_str && *cur_port_str)
+            cur_port = atoi(cur_port_str);
+
+        if (cur_ok && curl_url_set(u, CURLUPART_URL, location, 0) == CURLUE_OK) {
+            char *user = NULL, *pass = NULL, *scheme = NULL, *host = NULL, *port_str = NULL, *path = NULL, *full = NULL;
+            bool has_userinfo = (curl_url_get(u, CURLUPART_USER, &user, 0) == CURLUE_OK && user && *user) ||
+                                (curl_url_get(u, CURLUPART_PASSWORD, &pass, 0) == CURLUE_OK && pass && *pass);
+            if (!has_userinfo &&
+                curl_url_get(u, CURLUPART_SCHEME, &scheme, 0) == CURLUE_OK && scheme &&
+                curl_url_get(u, CURLUPART_HOST, &host, 0) == CURLUE_OK && host &&
+                curl_url_get(u, CURLUPART_PATH, &path, 0) == CURLUE_OK && path &&
+                curl_url_get(u, CURLUPART_URL, &full, 0) == CURLUE_OK && full) {
+                int port = !strcasecmp(scheme, "https") ? 443 : 80;
+                if (curl_url_get(u, CURLUPART_PORT, &port_str, 0) == CURLUE_OK && port_str && *port_str)
+                    port = atoi(port_str);
+                if (!strcasecmp(cur_scheme, scheme) &&
+                    !strcasecmp(cur_host, host) &&
+                    cur_port == port &&
+                    (size_t)snprintf(next_url, WEBDAV_URL_BUF, "%s", full) < WEBDAV_URL_BUF &&
+                    (size_t)snprintf(next_encoded_path, WEBDAV_URL_BUF, "%s", path) < WEBDAV_URL_BUF) {
+                    ok = true;
+                }
             }
+            curl_free(user);
+            curl_free(pass);
+            curl_free(scheme);
+            curl_free(host);
+            curl_free(port_str);
+            curl_free(path);
+            curl_free(full);
         }
-        curl_free(user);
-        curl_free(pass);
-        curl_free(scheme);
-        curl_free(host);
-        curl_free(port_str);
-        curl_free(path);
-        curl_free(full);
+        curl_free(cur_scheme);
+        curl_free(cur_host);
+        curl_free(cur_port_str);
     }
     curl_url_cleanup(u);
     return ok;

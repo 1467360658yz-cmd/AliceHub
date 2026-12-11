@@ -668,7 +668,6 @@ static bool picker_input(HubApp *app, size_t *focus, const HubGame *unused, HubI
             ui_cfg.selected_count = 0;
         } else if (picker_count > HUB_WEBDAV_MAX_SELECTED) {
             ui_cfg.sync_all_games = true;
-            ui_cfg.selected_count = 0;
         } else {
             ui_cfg.selected_count = 0;
             for (size_t i = 0; i < picker_count; ++i) {
