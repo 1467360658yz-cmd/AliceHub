@@ -3,14 +3,12 @@ package io.github.kichikuou.xsystem4
 import android.app.ActivityManager
 import android.app.AlertDialog
 import android.app.Dialog
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MenuItem
@@ -19,7 +17,6 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
@@ -31,12 +28,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Comprehensive Developer & Debugging Settings screen opened from [SettingsActivity].
+ * Developer & Debugging Settings screen opened from [SettingsActivity].
  *
  * Provides persistent full logging across UI and `:game` processes, live logcat capture,
- * 7-category engine self-check, in-game performance/touch HUD toggles, low-level engine
- * runtime overrides (RGBA FBO, VSync, SDL audio driver, System 3.x renderer, JSON saves,
- * extra CLI args), and recovery/maintenance tools.
+ * diagnostic bundle export, in-game performance/touch HUD toggles, low-level engine runtime
+ * overrides (RGBA FBO, VSync, SDL audio driver, System 3.x renderer, JSON saves, extra CLI
+ * args), and runtime process tools.
  */
 class DeveloperSettingsActivity : ThemedActivity() {
 
@@ -44,15 +41,7 @@ class DeveloperSettingsActivity : ThemedActivity() {
     private val trackedDialogs = mutableListOf<Dialog>()
 
     private var config: DeveloperConfig.Config = DeveloperConfig.Config()
-    private var latestSelfCheck: EngineSelfCheck.SelfCheckReport? = null
-    private var selfCheckRunning = false
     private var busyExportOrLogcat = false
-
-    private lateinit var selfCheckSummary: TextView
-    private lateinit var selfCheckResultsContainer: LinearLayout
-    private lateinit var btnRunSelfCheck: Button
-    private lateinit var btnViewSelfCheck: Button
-    private lateinit var btnExportBundleTop: Button
 
     private lateinit var logStatusView: TextView
     private lateinit var switchFullLog: Switch
@@ -76,7 +65,7 @@ class DeveloperSettingsActivity : ThemedActivity() {
     private lateinit var valueSys4SaveFormat: TextView
     private lateinit var valueExtraArgs: TextView
 
-    private lateinit var envSnapshotView: TextView
+    private lateinit var envSnapshotContainer: LinearLayout
     private lateinit var btnKillGame: Button
     private lateinit var btnTestError: Button
     private lateinit var btnResetAll: Button
@@ -112,7 +101,6 @@ class DeveloperSettingsActivity : ThemedActivity() {
         setContentView(R.layout.activity_developer_settings)
         actionBar?.setDisplayHomeAsUpEnabled(true)
 
-        findViewById<View>(R.id.dev_card_self_check).clipToOutline = true
         findViewById<View>(R.id.dev_card_logging).clipToOutline = true
         findViewById<View>(R.id.dev_card_overlay).clipToOutline = true
         findViewById<View>(R.id.dev_card_engine).clipToOutline = true
@@ -144,12 +132,6 @@ class DeveloperSettingsActivity : ThemedActivity() {
     }
 
     private fun bindViews() {
-        selfCheckSummary = findViewById(R.id.dev_self_check_summary)
-        selfCheckResultsContainer = findViewById(R.id.dev_self_check_results)
-        btnRunSelfCheck = findViewById(R.id.btn_dev_run_self_check)
-        btnViewSelfCheck = findViewById(R.id.btn_dev_view_self_check)
-        btnExportBundleTop = findViewById(R.id.btn_dev_export_bundle_top)
-
         logStatusView = findViewById(R.id.dev_log_status)
         switchFullLog = findViewById(R.id.switch_dev_full_log)
         switchSdlVerbose = findViewById(R.id.switch_dev_sdl_verbose)
@@ -172,7 +154,7 @@ class DeveloperSettingsActivity : ThemedActivity() {
         valueSys4SaveFormat = findViewById(R.id.value_dev_sys4_save_format)
         valueExtraArgs = findViewById(R.id.value_dev_extra_args)
 
-        envSnapshotView = findViewById(R.id.dev_env_snapshot)
+        envSnapshotContainer = findViewById(R.id.dev_env_snapshot)
         btnKillGame = findViewById(R.id.btn_dev_kill_game)
         btnTestError = findViewById(R.id.btn_dev_test_error)
         btnResetAll = findViewById(R.id.btn_dev_reset_all)
@@ -191,32 +173,23 @@ class DeveloperSettingsActivity : ThemedActivity() {
             switchForceRgba
         ).forEach { UiKit.tintSwitch(it, accent) }
 
-        btnRunSelfCheck.background = UiKit.accentButtonBackground(this, accent, 12f)
-        btnRunSelfCheck.setTextColor(UiKit.contrastOn(accent))
+        UiKit.styleChip(logStatusView, UiKit.Tone.NEUTRAL)
 
         listOf(
-            btnViewSelfCheck,
-            btnExportBundleTop,
             btnViewFullLog,
             btnCaptureLogcat,
             btnExportBundle,
             btnClearLogs,
             btnKillGame,
-            btnTestError,
-            btnResetAll
+            btnTestError
         ).forEach { UiKit.styleTonalAccentButton(it, accent) }
+
+        UiKit.styleWhiteDangerButton(btnResetAll)
     }
 
     private fun wireListeners() {
-        btnRunSelfCheck.setOnClickListener { runEngineSelfCheck() }
-        btnViewSelfCheck.setOnClickListener { showSelfCheckFullReport() }
-        btnExportBundleTop.setOnClickListener { exportDiagnosticBundle() }
-
         findViewById<View>(R.id.row_dev_full_log).setOnClickListener {
-            updateConfig {
-                val enabled = !it.fullLogEnabled
-                it.copy(fullLogEnabled = enabled)
-            }
+            updateConfig { it.copy(fullLogEnabled = !it.fullLogEnabled) }
             if (config.fullLogEnabled) {
                 DeveloperLogger.appendLine(this, "DeveloperSettings", "INFO", "Full logging enabled by user")
             }
@@ -297,18 +270,20 @@ class DeveloperSettingsActivity : ThemedActivity() {
 
     private fun refreshLogStatusAsync() {
         val appCtx = applicationContext
+        val accent = UiKit.primaryColor(this)
         scope.launch {
             val stats = withContext(Dispatchers.IO) { DeveloperLogger.stats(appCtx) }
             if (isFinishing || isDestroyed) return@launch
-            logStatusView.text = if (stats.exists) {
-                getString(
+            if (stats.exists) {
+                logStatusView.text = getString(
                     R.string.dev_log_status_fmt,
-                    EngineSelfCheck.formatBytes(stats.totalBytes),
-                    stats.activeLines,
-                    stats.file.absolutePath
+                    DeveloperLogger.formatBytes(stats.totalBytes),
+                    stats.activeLines
                 )
+                UiKit.styleAccentChip(logStatusView, accent, dot = true)
             } else {
-                getString(R.string.dev_log_status_empty, stats.file.absolutePath)
+                logStatusView.text = getString(R.string.dev_log_status_empty)
+                UiKit.styleChip(logStatusView, UiKit.Tone.NEUTRAL)
             }
         }
     }
@@ -326,185 +301,78 @@ class DeveloperSettingsActivity : ThemedActivity() {
         } else {
             getString(R.string.dev_game_proc_running, pids.joinToString(", "))
         }
-        val ramLine = if (hasMem) {
-            "${EngineSelfCheck.formatBytes(memInfo.availMem)} / ${EngineSelfCheck.formatBytes(memInfo.totalMem)}"
+        val ramText = if (hasMem) {
+            "${DeveloperLogger.formatBytes(memInfo.availMem)} / ${DeveloperLogger.formatBytes(memInfo.totalMem)}"
         } else {
             "N/A"
         }
-        envSnapshotView.text = buildString {
-            append("App     : AliceHub ").append(BuildConfig.VERSION_NAME)
-                .append(" (").append(BuildConfig.VERSION_CODE).append(")\n")
-            append("Device  : ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
-                .append(" · API ").append(Build.VERSION.SDK_INT).append('\n')
-            append("ABI     : ").append(Build.SUPPORTED_ABIS.joinToString(", "))
-                .append(if (Process.is64Bit()) " (64-bit)" else " (32-bit)").append('\n')
-            append("RAM     : ").append(ramLine).append('\n')
-            append("Storage : ").append(AppStorage.activeDisplayPath(this@DeveloperSettingsActivity)).append('\n')
-            append(":game   : ").append(pidText)
-        }
-    }
+        val primaryAbi = Build.SUPPORTED_ABIS.firstOrNull().orEmpty().ifEmpty { "unknown" }
+        val bits = if (Process.is64Bit()) "64-bit" else "32-bit"
 
-    private fun runEngineSelfCheck() {
-        if (selfCheckRunning) return
-        selfCheckRunning = true
-        btnRunSelfCheck.isEnabled = false
-        selfCheckSummary.text = getString(R.string.dev_self_check_running)
-        val appCtx = applicationContext
-        scope.launch {
-            val report = withContext(Dispatchers.IO) {
-                val res = EngineSelfCheck.runAll(appCtx)
-                DeveloperLogger.logIfEnabled(
-                    appCtx,
-                    "EngineSelfCheck",
-                    "INFO",
-                    "Completed in ${res.durationMs}ms: PASS=${res.passCount} WARN=${res.warnCount} FAIL=${res.failCount}"
-                )
-                res
-            }
-            selfCheckRunning = false
-            if (isFinishing || isDestroyed) return@launch
-            btnRunSelfCheck.isEnabled = true
-            latestSelfCheck = report
-            btnViewSelfCheck.isEnabled = true
-            selfCheckSummary.text = getString(
-                R.string.dev_self_check_done_fmt,
-                report.passCount,
-                report.warnCount,
-                report.failCount,
-                report.durationMs
+        val rows = listOf(
+            Triple(
+                getString(R.string.dev_env_label_app),
+                "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                TextUtils.TruncateAt.END
+            ),
+            Triple(
+                getString(R.string.dev_env_label_device),
+                "${Build.MODEL} · API ${Build.VERSION.SDK_INT} · $primaryAbi ($bits)",
+                TextUtils.TruncateAt.END
+            ),
+            Triple(
+                getString(R.string.dev_env_label_ram),
+                ramText,
+                TextUtils.TruncateAt.END
+            ),
+            Triple(
+                getString(R.string.dev_env_label_storage),
+                AppStorage.activeDisplayPath(this),
+                TextUtils.TruncateAt.MIDDLE
+            ),
+            Triple(
+                getString(R.string.dev_env_label_game_proc),
+                pidText,
+                TextUtils.TruncateAt.END
             )
-            renderSelfCheckItems(report)
-            refreshLogStatusAsync()
-            refreshEnvSnapshot()
-        }
-    }
+        )
 
-    private fun renderSelfCheckItems(report: EngineSelfCheck.SelfCheckReport) {
-        selfCheckResultsContainer.removeAllViews()
-        selfCheckResultsContainer.visibility = View.VISIBLE
-        val dp4 = UiKit.dpInt(this, 4)
-        val dp8 = UiKit.dpInt(this, 8)
-        val dp10 = UiKit.dpInt(this, 10)
-        for (item in report.items) {
+        envSnapshotContainer.removeAllViews()
+        val rowPadV = UiKit.dpInt(this, 4)
+        val gap = UiKit.dpInt(this, 12)
+        for ((label, value, truncate) in rows) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setBackgroundResource(R.drawable.bg_card_row)
-                setPadding(dp4, dp10, dp4, dp10)
-                setOnClickListener { showCheckItemDetailDialog(item) }
+                setPadding(0, rowPadV, 0, rowPadV)
             }
-            val (bgRes, fgRes, badgeTextRes) = when (item.status) {
-                EngineSelfCheck.Status.PASS -> Triple(
-                    R.color.tone_success_bg,
-                    R.color.tone_success_fg,
-                    R.string.dev_status_pass
-                )
-                EngineSelfCheck.Status.WARN -> Triple(
-                    R.color.tone_warning_bg,
-                    R.color.tone_warning_fg,
-                    R.string.dev_status_warn
-                )
-                EngineSelfCheck.Status.FAIL -> Triple(
-                    R.color.tone_danger_bg,
-                    R.color.tone_danger_fg,
-                    R.string.dev_status_fail
-                )
-            }
-            val badge = TextView(this).apply {
-                text = getString(badgeTextRes)
-                setTextColor(getColor(fgRes))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                minWidth = UiKit.dpInt(this@DeveloperSettingsActivity, 44)
-                setPadding(dp8, dp4, dp8, dp4)
-                background = GradientDrawable().apply {
-                    cornerRadius = UiKit.dpInt(this@DeveloperSettingsActivity, 10).toFloat()
-                    setColor(getColor(bgRes))
-                }
-            }
-            val textCol = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp10, 0, 0, 0)
-            }
-            val titleTv = TextView(this).apply {
-                text = item.title
-                setTextColor(getColor(R.color.ui_text_primary))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            }
-            val summaryTv = TextView(this).apply {
-                text = item.summary
+            val labelTv = TextView(this).apply {
+                text = label
                 setTextColor(getColor(R.color.ui_text_secondary))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                maxLines = 1
             }
-            textCol.addView(titleTv)
-            textCol.addView(summaryTv)
+            val valueTv = TextView(this).apply {
+                text = value
+                setTextColor(getColor(R.color.ui_text_primary))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                gravity = Gravity.END
+                maxLines = 1
+                ellipsize = truncate
+            }
             row.addView(
-                badge,
+                labelTv,
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                )
+                ).apply { marginEnd = gap }
             )
             row.addView(
-                textCol,
+                valueTv,
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             )
-            selfCheckResultsContainer.addView(
-                row,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-            )
+            envSnapshotContainer.addView(row)
         }
-    }
-
-    private fun showCheckItemDetailDialog(item: EngineSelfCheck.CheckItem) {
-        val body = TextView(this).apply {
-            text = "${item.summary}\n\n${item.details}"
-            typeface = Typeface.MONOSPACE
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(getColor(R.color.ui_text_primary))
-            setTextIsSelectable(true)
-            val pad = UiKit.dpInt(this@DeveloperSettingsActivity, 18)
-            setPadding(pad, UiKit.dpInt(this@DeveloperSettingsActivity, 12), pad, pad)
-        }
-        val scroll = ScrollView(this).apply { addView(body) }
-        showTrackedDialog(
-            AlertDialog.Builder(this)
-                .setTitle("[${item.status.name}] ${item.title}")
-                .setView(scroll)
-                .setPositiveButton(R.string.ok, null)
-                .setNeutralButton(R.string.dev_btn_copy) { _, _ ->
-                    copyTextToClipboard(item.title, "[${item.status.name}] ${item.title}\n${item.summary}\n${item.details}")
-                }
-        )
-    }
-
-    private fun showSelfCheckFullReport() {
-        val report = latestSelfCheck ?: return
-        val fullText = EngineSelfCheck.formatReportText(report)
-        val kind = when {
-            report.failCount > 0 -> ErrorReportKit.ErrorKind.FATAL
-            report.warnCount > 0 -> ErrorReportKit.ErrorKind.RUNTIME
-            else -> ErrorReportKit.ErrorKind.RUNTIME
-        }
-        val reportData = DeveloperLogger.buildReportData(
-            kind = kind,
-            subtitle = getString(R.string.dev_self_check_title),
-            summary = getString(
-                R.string.dev_self_check_done_fmt,
-                report.passCount,
-                report.warnCount,
-                report.failCount,
-                report.durationMs
-            ),
-            fullText = fullText,
-            filePrefix = "AliceHub_SelfCheck"
-        )
-        ErrorReportKit.showReportDialog(this, reportData)?.let { trackDialog(it) }
     }
 
     private fun openFullLogViewer() {
@@ -519,7 +387,7 @@ class DeveloperSettingsActivity : ThemedActivity() {
             val report = DeveloperLogger.buildReportData(
                 kind = ErrorReportKit.ErrorKind.RUNTIME,
                 subtitle = getString(R.string.dev_full_log_title),
-                summary = DeveloperLogger.fullLogFile(appCtx).absolutePath,
+                summary = DeveloperLogger.fullLogFile(appCtx).name,
                 fullText = text,
                 filePrefix = "AliceHub_FullLog"
             )
@@ -552,32 +420,15 @@ class DeveloperSettingsActivity : ThemedActivity() {
         Toast.makeText(this, R.string.dev_building_bundle, Toast.LENGTH_SHORT).show()
         val appCtx = applicationContext
         scope.launch {
-            val (selfCheck, bundleText) = withContext(Dispatchers.IO) {
-                val sc = latestSelfCheck ?: EngineSelfCheck.runAll(appCtx)
-                sc to DeveloperLogger.buildDiagnosticBundleText(appCtx, sc, includeLogcat = true)
+            val bundleText = withContext(Dispatchers.IO) {
+                DeveloperLogger.buildDiagnosticBundleText(appCtx, includeLogcat = true)
             }
             busyExportOrLogcat = false
             if (isFinishing || isDestroyed) return@launch
-            latestSelfCheck = selfCheck
-            btnViewSelfCheck.isEnabled = true
-            selfCheckSummary.text = getString(
-                R.string.dev_self_check_done_fmt,
-                selfCheck.passCount,
-                selfCheck.warnCount,
-                selfCheck.failCount,
-                selfCheck.durationMs
-            )
-            renderSelfCheckItems(selfCheck)
             val report = DeveloperLogger.buildReportData(
                 kind = ErrorReportKit.ErrorKind.RUNTIME,
                 subtitle = getString(R.string.dev_btn_export_bundle),
-                summary = getString(
-                    R.string.dev_self_check_done_fmt,
-                    selfCheck.passCount,
-                    selfCheck.warnCount,
-                    selfCheck.failCount,
-                    selfCheck.durationMs
-                ),
+                summary = "AliceHub v${BuildConfig.VERSION_NAME}",
                 fullText = bundleText,
                 filePrefix = "AliceHub_Diagnostics"
             )
@@ -744,12 +595,6 @@ class DeveloperSettingsActivity : ThemedActivity() {
         )
     }
 
-    private fun copyTextToClipboard(label: String, text: String) {
-        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
-        Toast.makeText(this, R.string.dev_copied_toast, Toast.LENGTH_SHORT).show()
-    }
-
     private fun sys35DebugLevelLabel(level: Int): String = when (level) {
         0 -> getString(R.string.dev_sys35_lv_0)
         1 -> getString(R.string.dev_sys35_lv_1)
@@ -768,7 +613,7 @@ class DeveloperSettingsActivity : ThemedActivity() {
     private fun audioDriverLabel(value: String): String = when (value) {
         DeveloperConfig.AUDIO_AAUDIO -> "AAudio"
         DeveloperConfig.AUDIO_OPENSLES -> "OpenSL ES"
-        DeveloperConfig.AUDIO_ANDROID -> "AudioTrack (android)"
+        DeveloperConfig.AUDIO_ANDROID -> "AudioTrack"
         DeveloperConfig.AUDIO_DUMMY -> getString(R.string.dev_audio_dummy)
         else -> getString(R.string.dev_option_auto)
     }

@@ -270,9 +270,18 @@ object DeveloperLogger {
         )
     }
 
+    fun formatBytes(bytes: Long): String {
+        if (bytes < 1024L) return "$bytes B"
+        val kb = bytes / 1024.0
+        if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
+        val mb = kb / 1024.0
+        if (mb < 1024.0) return String.format(Locale.US, "%.1f MB", mb)
+        return String.format(Locale.US, "%.2f GB", mb / 1024.0)
+    }
+
+    @JvmOverloads
     fun buildDiagnosticBundleText(
         context: Context,
-        selfCheck: EngineSelfCheck.SelfCheckReport,
         includeLogcat: Boolean = true
     ): String {
         val appCtx = context.applicationContext ?: context
@@ -281,10 +290,17 @@ object DeveloperLogger {
         val latestErrorFile = ErrorReportKit.findLatestErrorLogFile(appCtx)
         val fullLogText = readFullLogText(appCtx, 256 * 1024)
         val logcatText = if (includeLogcat) captureLogcat(1500) else ""
+        val am = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val memInfo = ActivityManager.MemoryInfo()
+        val ramSummary = if (am != null && run { am.getMemoryInfo(memInfo); memInfo.totalMem > 0L }) {
+            "${formatBytes(memInfo.availMem)} / ${formatBytes(memInfo.totalMem)}"
+        } else {
+            "N/A"
+        }
 
         return buildString {
             append("============================================================\n")
-            append("AliceHub Full Diagnostic Bundle\n")
+            append("AliceHub Diagnostic Bundle\n")
             append("============================================================\n")
             append("Generated   : ").append(ts).append('\n')
             append("App Version : ").append(BuildConfig.VERSION_NAME)
@@ -297,11 +313,10 @@ object DeveloperLogger {
                 .append(" (SDK ").append(Build.VERSION.SDK_INT).append(")\n")
             append("ABIs        : ").append(Build.SUPPORTED_ABIS.joinToString(", "))
                 .append(" | 64-bit=").append(Process.is64Bit()).append('\n')
+            append("RAM         : ").append(ramSummary).append('\n')
             append("Storage Mode: ").append(if (AppSettings.prefersPublicStorage(appCtx)) "Public" else "Private")
                 .append(" | Active=").append(AppStorage.activeDisplayPath(appCtx)).append('\n')
             append("Dev Settings: ").append(DeveloperConfig.toJson(devCfg).toString()).append("\n\n")
-
-            append(EngineSelfCheck.formatReportText(selfCheck)).append("\n\n")
 
             append("============================================================\n")
             append("Latest Crash / Error Log\n")

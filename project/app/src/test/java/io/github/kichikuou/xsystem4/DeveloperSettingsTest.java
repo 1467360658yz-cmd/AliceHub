@@ -2,7 +2,6 @@ package io.github.kichikuou.xsystem4;
 
 import android.content.Context;
 import android.content.Intent;
-import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
@@ -18,8 +17,6 @@ import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.ConscryptMode;
 
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -133,53 +130,13 @@ public class DeveloperSettingsTest {
         assertTrue(text.contains("hello full log line 1"));
         assertTrue(text.contains("second line"));
 
-        EngineSelfCheck.SelfCheckReport report = EngineSelfCheck.INSTANCE.runAll(context);
-        assertEquals(7, report.getItems().size());
-        String formatted = EngineSelfCheck.INSTANCE.formatReportText(report);
-        assertTrue(formatted.contains("AliceHub Engine Self-Check Report"));
-
-        String bundle = DeveloperLogger.INSTANCE.buildDiagnosticBundleText(context, report, false);
-        assertTrue(bundle.contains("AliceHub Full Diagnostic Bundle"));
+        String bundle = DeveloperLogger.INSTANCE.buildDiagnosticBundleText(context, false);
+        assertTrue(bundle.contains("AliceHub Diagnostic Bundle"));
         assertTrue(bundle.contains("hello full log line 1"));
-        assertTrue(bundle.contains("AliceHub Engine Self-Check Report"));
 
         int deleted = DeveloperLogger.INSTANCE.clearDebugLogs(context);
         assertEquals(1, deleted);
         assertFalse(DeveloperLogger.INSTANCE.stats(context).getExists());
-    }
-
-    @Test
-    public void elfHeaderInspectionValidates64BitAlignmentAndRejectsCorruptData() {
-        // Synthetic ELF64 AArch64 with 1 PT_LOAD aligned to 16384 bytes
-        ByteBuffer elf16k = ByteBuffer.allocate(128).order(ByteOrder.LITTLE_ENDIAN);
-        elf16k.put(0, (byte) 0x7f);
-        elf16k.put(1, (byte) 'E');
-        elf16k.put(2, (byte) 'L');
-        elf16k.put(3, (byte) 'F');
-        elf16k.put(4, (byte) 2); // ELF64
-        elf16k.put(5, (byte) 1); // Little Endian
-        elf16k.putShort(18, (short) 183); // EM_AARCH64
-        elf16k.putLong(32, 64L); // e_phoff
-        elf16k.putShort(54, (short) 56); // e_phentsize
-        elf16k.putShort(56, (short) 1); // e_phnum
-        elf16k.putInt(64, 1); // PT_LOAD
-        elf16k.putLong(64 + 48, 16384L); // p_align
-
-        EngineSelfCheck.ElfInspectResult ok = EngineSelfCheck.INSTANCE.inspectElfHeader$app_debug(elf16k.array());
-        assertTrue(ok.getValidElf());
-        assertTrue(ok.is64Bit());
-        assertEquals("AArch64", ok.getMachineName());
-        assertTrue(ok.is16KbAligned());
-
-        // Same ELF64 with 4096 alignment should fail 16KB check
-        elf16k.putLong(64 + 48, 4096L);
-        EngineSelfCheck.ElfInspectResult unaligned = EngineSelfCheck.INSTANCE.inspectElfHeader$app_debug(elf16k.array());
-        assertTrue(unaligned.getValidElf());
-        assertFalse(unaligned.is16KbAligned());
-
-        // Non-ELF garbage
-        EngineSelfCheck.ElfInspectResult bad = EngineSelfCheck.INSTANCE.inspectElfHeader$app_debug(new byte[64]);
-        assertFalse(bad.getValidElf());
     }
 
     @Test
@@ -201,12 +158,14 @@ public class DeveloperSettingsTest {
     }
 
     @Test
-    public void developerSettingsActivityTogglesOptionsAndRunsSelfCheck() throws Exception {
+    public void developerSettingsActivityTogglesOptionsAndRendersEnvRows() {
         Context context = RuntimeEnvironment.getApplication();
         DeveloperConfig.INSTANCE.reset(context);
         try (ActivityController<DeveloperSettingsActivity> controller =
                      Robolectric.buildActivity(DeveloperSettingsActivity.class).setup()) {
             DeveloperSettingsActivity activity = controller.get();
+            assertNotNull(activity.findViewById(R.id.dev_scroll_view));
+
             Switch fullLog = activity.findViewById(R.id.switch_dev_full_log);
             Switch perfHud = activity.findViewById(R.id.switch_dev_perf_hud);
             assertFalse(fullLog.isChecked());
@@ -221,18 +180,9 @@ public class DeveloperSettingsTest {
             assertTrue(persisted.getFullLogEnabled());
             assertTrue(persisted.getShowPerfHud());
 
-            LinearLayout resultsContainer = activity.findViewById(R.id.dev_self_check_results);
-            assertEquals(View.GONE, resultsContainer.getVisibility());
-            activity.findViewById(R.id.btn_dev_run_self_check).performClick();
-
-            long deadline = System.currentTimeMillis() + 5000L;
-            while (resultsContainer.getVisibility() != View.VISIBLE && System.currentTimeMillis() < deadline) {
-                Shadows.shadowOf(Looper.getMainLooper()).idle();
-                Thread.sleep(25L);
-            }
-            assertEquals(View.VISIBLE, resultsContainer.getVisibility());
-            assertEquals(7, resultsContainer.getChildCount());
-            assertTrue(activity.findViewById(R.id.btn_dev_view_self_check).isEnabled());
+            LinearLayout envContainer = activity.findViewById(R.id.dev_env_snapshot);
+            assertNotNull(envContainer);
+            assertEquals(5, envContainer.getChildCount());
         } finally {
             DeveloperConfig.INSTANCE.reset(context);
             DeveloperLogger.INSTANCE.clearDebugLogs(context);
@@ -275,7 +225,7 @@ public class DeveloperSettingsTest {
     }
 
     @Test
-    public void jsonDebugSaveIsFlaggedAsXSystem4OnlyAndIniOnlyFolderWarnsSelfCheck() throws Exception {
+    public void jsonDebugSaveIsFlaggedAsXSystem4Only() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
         java.io.File tmpDir = new java.io.File(context.getCacheDir(), "dev_review_test_" + System.nanoTime());
         assertTrue(tmpDir.mkdirs());
@@ -291,38 +241,8 @@ public class DeveloperSettingsTest {
             java.io.File binSave = new java.io.File(tmpDir, "Save02.asd");
             java.nio.file.Files.write(binSave.toPath(), new byte[] { 'R', 'S', 'M', 0, 14, 0, 0, 0 });
             assertFalse(GameModifierBridge.INSTANCE.isJsonDebugSaveFile(binSave));
-
-            // System 4 folder with only System40.ini and no .ain script must warn in self-check.
-            java.util.List<java.io.File> roots = AppStorage.INSTANCE.gameRoots(context);
-            assertFalse(roots.isEmpty());
-            java.io.File brokenGameDir = new java.io.File(roots.get(0), "BrokenSys4Game_" + System.nanoTime());
-            assertTrue(brokenGameDir.mkdirs());
-            java.io.File iniFile = new java.io.File(brokenGameDir, "System40.ini");
-            java.nio.file.Files.write(
-                    iniFile.toPath(),
-                    "CodeName = \"Missing.ain\"\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)
-            );
-            try {
-                EngineSelfCheck.SelfCheckReport sc = EngineSelfCheck.INSTANCE.runAll(context);
-                EngineSelfCheck.CheckItem gamesItem = null;
-                for (EngineSelfCheck.CheckItem item : sc.getItems()) {
-                    if ("installed_games".equals(item.getId())) {
-                        gamesItem = item;
-                        break;
-                    }
-                }
-                assertNotNull(gamesItem);
-                assertEquals(EngineSelfCheck.Status.WARN, gamesItem.getStatus());
-                assertTrue(gamesItem.getDetails().contains("missing script"));
-            } finally {
-                iniFile.delete();
-                brokenGameDir.delete();
-            }
         } finally {
             for (java.io.File f : tmpDir.listFiles()) {
-                if (f.isDirectory()) {
-                    for (java.io.File child : f.listFiles()) child.delete();
-                }
                 f.delete();
             }
             tmpDir.delete();
