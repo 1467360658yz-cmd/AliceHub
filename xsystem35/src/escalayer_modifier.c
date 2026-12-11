@@ -25,6 +25,14 @@ enum s35_mod_game {
 	S35_GAME_TSUMAMIGUI,
 	S35_GAME_KICHIKUOU,
 	S35_GAME_KAERUNYO,
+	S35_GAME_RANCE04,
+	S35_GAME_TSUMAMIGUI2,
+	S35_GAME_TOUSHIN1,
+	S35_GAME_TOUSHIN2,
+	S35_GAME_ONLYYOURECROSS,
+	S35_GAME_PASTELCHIME,
+	S35_GAME_DALK,
+	S35_GAME_OUDOUYUUSHA,
 };
 
 static pthread_mutex_t live_state_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -91,6 +99,16 @@ static struct {
 	/* Kichikuou Rance */
 	bool kr_probed;
 	int kr_gold, kr_month, kr_week, kr_cmd_base, kr_sub_base;
+	/* Tsumamigui 2 */
+	int tm2_stamina_max, tm2_stamina, tm2_gold;
+	int tm2_endurance, tm2_tech, tm2_kindness, tm2_penalty, tm2_day;
+	int tm2_chr_arr, tm2_recall_arr, tm2_clear;
+	/* Only You -Re Cross- */
+	int oyr_timer, oyr_in_battle, oyr_enemy_id, oyr_otoko;
+	int oyr_skill_enable, oyr_skill_flags, oyr_cg;
+	int oyr_hp_max, oyr_hp;
+	int oyr_atk_base, oyr_atk, oyr_def_base, oyr_def, oyr_spd_base, oyr_spd;
+	int oyr_enemy_hp;
 } esc_cache;
 
 static bool str_contains_icase(const char *hay, const char *needle) {
@@ -118,10 +136,26 @@ static enum s35_mod_game parse_catalog_game_id(const char *catalog_id) {
 		return S35_GAME_RANCE5D;
 	if (strcmp(catalog_id, "tsumamigui") == 0)
 		return S35_GAME_TSUMAMIGUI;
+	if (strcmp(catalog_id, "tsumamigui2") == 0)
+		return S35_GAME_TSUMAMIGUI2;
 	if (strcmp(catalog_id, "kichikuou") == 0)
 		return S35_GAME_KICHIKUOU;
 	if (strcmp(catalog_id, "kaerunyo") == 0)
 		return S35_GAME_KAERUNYO;
+	if (strcmp(catalog_id, "rance04") == 0)
+		return S35_GAME_RANCE04;
+	if (strcmp(catalog_id, "toushin1") == 0)
+		return S35_GAME_TOUSHIN1;
+	if (strcmp(catalog_id, "toushin2") == 0)
+		return S35_GAME_TOUSHIN2;
+	if (strcmp(catalog_id, "onlyyourecross") == 0)
+		return S35_GAME_ONLYYOURECROSS;
+	if (strcmp(catalog_id, "pastelchime") == 0)
+		return S35_GAME_PASTELCHIME;
+	if (strcmp(catalog_id, "dalk") == 0)
+		return S35_GAME_DALK;
+	if (strcmp(catalog_id, "oudouyuusha") == 0)
+		return S35_GAME_OUDOUYUUSHA;
 	return S35_GAME_NONE;
 }
 
@@ -133,8 +167,34 @@ static enum s35_mod_game detect_sco_game(const char *sco, const char *catalog_id
 			return S35_GAME_KICHIKUOU;
 		if (strcmp(catalog_id, "kaerunyo") == 0)
 			return S35_GAME_KAERUNYO;
-		if (str_contains_icase(catalog_id, "kaerualice"))
+		if (str_contains_icase(catalog_id, "kaerualice") ||
+		    str_contains_icase(catalog_id, "toushin2sp") ||
+		    str_contains_icase(catalog_id, "toushin2_sp") ||
+		    str_contains_icase(catalog_id, "soshitesorekara") ||
+		    str_contains_icase(catalog_id, "toushin3") ||
+		    str_contains_icase(catalog_id, "rance41") ||
+		    str_contains_icase(catalog_id, "rance42") ||
+		    str_contains_icase(catalog_id, "pastelchime2") ||
+		    str_contains_icase(catalog_id, "pascha3") ||
+		    str_contains_icase(catalog_id, "paschacpp") ||
+		    str_contains_icase(catalog_id, "dalkgaiden"))
 			return S35_GAME_NONE;
+		if (strcmp(catalog_id, "rance04") == 0)
+			return S35_GAME_RANCE04;
+		if (strcmp(catalog_id, "tsumamigui2") == 0)
+			return S35_GAME_TSUMAMIGUI2;
+		if (strcmp(catalog_id, "toushin1") == 0)
+			return S35_GAME_TOUSHIN1;
+		if (strcmp(catalog_id, "toushin2") == 0)
+			return S35_GAME_TOUSHIN2;
+		if (strcmp(catalog_id, "onlyyourecross") == 0)
+			return S35_GAME_ONLYYOURECROSS;
+		if (strcmp(catalog_id, "pastelchime") == 0)
+			return S35_GAME_PASTELCHIME;
+		if (strcmp(catalog_id, "dalk") == 0)
+			return S35_GAME_DALK;
+		if (strcmp(catalog_id, "oudouyuusha") == 0)
+			return S35_GAME_OUDOUYUUSHA;
 	}
 	if (str_contains_icase(sco, "kichiku") || strstr(sco, "鬼畜王") || strstr(sco, "\x8b\x53\x92\x7b\x89\xa4"))
 		return S35_GAME_KICHIKUOU;
@@ -151,6 +211,60 @@ static enum s35_mod_game detect_sco_game(const char *sco, const char *catalog_id
 		return S35_GAME_ESCALAYER;
 	if (str_contains_icase(sco, "daiaku") || strstr(sco, "大悪司") || strstr(sco, "大恶司"))
 		return S35_GAME_DAIAKUJI;
+	if ((str_contains_icase(sco, "rance4sa") || str_contains_icase(sco, "rance04") ||
+	     str_contains_icase(sco, "ranceiv")) &&
+	    !str_contains_icase(sco, "rance41") && !str_contains_icase(sco, "rance42") &&
+	    !str_contains_icase(sco, "rance5d"))
+		return S35_GAME_RANCE04;
+	if (str_contains_icase(sco, "tsumamigui2") ||
+	    strstr(sco, "妻みぐい２") || strstr(sco, "妻みぐい2") ||
+	    strstr(sco, "\x8d\xc8\x82\xdd\x82\xae\x82\xa2\x82\x51") ||
+	    strstr(sco, "\x8d\xc8\x82\xdd\x82\xae\x82\xa2\x32"))
+		return S35_GAME_TSUMAMIGUI2;
+	if ((str_contains_icase(sco, "tt2sa") || str_contains_icase(sco, "toushin2") ||
+	     strstr(sco, "闘神都市2") || strstr(sco, "闘神都市２") || str_contains_icase(sco, "闘神都市ii") ||
+	     strstr(sco, "斗神都市2") || strstr(sco, "斗神都市２") || str_contains_icase(sco, "斗神都市ii") ||
+	     strstr(sco, "\x93\xac\x90\x5f\x93\x73\x8e\x73\x32") ||
+	     strstr(sco, "\x93\xac\x90\x5f\x93\x73\x8e\x73\x82\x51")) &&
+	    !str_contains_icase(sco, "toushin2sp") &&
+	    !str_contains_icase(sco, "toushin2_sp") &&
+	    !str_contains_icase(sco, "soshite") &&
+	    !str_contains_icase(sco, "2sp") &&
+	    !strstr(sco, "そして") && !strstr(sco, "然后") && !strstr(sco, "然後"))
+		return S35_GAME_TOUSHIN2;
+	if ((str_contains_icase(sco, "toushinsa") || str_contains_icase(sco, "toushin1") ||
+	     strstr(sco, "闘神都市") || strstr(sco, "斗神都市") ||
+	     strstr(sco, "\x93\xac\x90\x5f\x93\x73\x8e\x73")) &&
+	    !str_contains_icase(sco, "toushin2") && !str_contains_icase(sco, "toushin2sp") &&
+	    !str_contains_icase(sco, "toushin3") && !str_contains_icase(sco, "tt2sa") &&
+	    !str_contains_icase(sco, "soshite") &&
+	    !strstr(sco, "2") && !strstr(sco, "２") && !strstr(sco, "\x82\x51") &&
+	    !str_contains_icase(sco, "II") &&
+	    !strstr(sco, "闘神都市3") && !strstr(sco, "闘神都市３") &&
+	    !strstr(sco, "斗神都市3") &&
+	    !strstr(sco, "\x93\xac\x90\x5f\x93\x73\x8e\x73\x33") &&
+	    !strstr(sco, "\x93\xac\x90\x5f\x93\x73\x8e\x73\x82\x52"))
+		return S35_GAME_TOUSHIN1;
+	if (str_contains_icase(sco, "オンリーsa") || str_contains_icase(sco, "onlyyourecross") ||
+	    str_contains_icase(sco, "recross") || strstr(sco, "\x83\x49\x83\x93\x83\x8a\x81\x5b"))
+		return S35_GAME_ONLYYOURECROSS;
+	if ((str_contains_icase(sco, "ぱすてるsa") ||
+	     strstr(sco, "\x82\xcf\x82\xb7\x82\xc4\x82\xe9") ||
+	     str_contains_icase(sco, "pastelchime") ||
+	     str_contains_icase(sco, "pascha")) &&
+	    !str_contains_icase(sco, "pastelchime2") &&
+	    !str_contains_icase(sco, "pascha3") &&
+	    !str_contains_icase(sco, "paschacpp"))
+		return S35_GAME_PASTELCHIME;
+	if ((str_contains_icase(sco, "dalk_sa") || str_contains_icase(sco, "dalk")) &&
+	    !str_contains_icase(sco, "dalkgaiden") && !str_contains_icase(sco, "gaiden") &&
+	    !strstr(sco, "外伝") && !strstr(sco, "外传"))
+		return S35_GAME_DALK;
+	if (str_contains_icase(sco, "王道sa") ||
+	    strstr(sco, "\x89\xa4\x93\xb9") ||
+	    str_contains_icase(sco, "oudouyuusha") ||
+	    str_contains_icase(sco, "oudou"))
+		return S35_GAME_OUDOUYUUSHA;
 	return S35_GAME_NONE;
 }
 
@@ -204,12 +318,23 @@ static void var_table_cache_free(struct s35_var_table_cache *tc) {
 	memset(tc, 0, sizeof(*tc));
 }
 
+static bool str_has_non_ascii(const char *s) {
+	if (!s)
+		return false;
+	for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+		if (*p >= 0x80)
+			return true;
+	}
+	return false;
+}
+
 static int find_var_multi_cached(const struct s35_var_table_cache *tc,
 		const char *sjis_name, const char *utf8_name, const char *sc_utf8_name) {
 	if (!nact || nact->ain.varnum <= 0 || !nact->ain.var)
 		return -1;
-	uint8_t *gbk_name = utf8_name ? utf2gbk((const uint8_t *)utf8_name) : NULL;
-	uint8_t *sc_gbk_name = sc_utf8_name ? utf2gbk((const uint8_t *)sc_utf8_name) : NULL;
+	bool need_decode = str_has_non_ascii(utf8_name) || str_has_non_ascii(sc_utf8_name);
+	uint8_t *gbk_name = (utf8_name && need_decode) ? utf2gbk((const uint8_t *)utf8_name) : NULL;
+	uint8_t *sc_gbk_name = (sc_utf8_name && need_decode) ? utf2gbk((const uint8_t *)sc_utf8_name) : NULL;
 	int found = -1;
 	for (int i = 0; i < nact->ain.varnum; i++) {
 		const char *n = v_name(i);
@@ -226,7 +351,7 @@ static int find_var_multi_cached(const struct s35_var_table_cache *tc,
 	}
 	free(gbk_name);
 	free(sc_gbk_name);
-	if (found >= 0 || (!utf8_name && !sc_utf8_name))
+	if (found >= 0 || !need_decode)
 		return found;
 	/* Fallback for GBK or CHS.TBL-remapped Shift-JIS VARI tables */
 	int n = tc && tc->count == nact->ain.varnum ? tc->count : nact->ain.varnum;
@@ -270,6 +395,10 @@ static int find_var_names_cached(const struct s35_var_table_cache *tc,
 	return find_var_multi_cached(tc, sjis_name, utf8_name, NULL);
 }
 
+static int find_var_names(const char *sjis_name, const char *utf8_name) {
+	return find_var_multi_cached(NULL, sjis_name, utf8_name, NULL);
+}
+
 static void reset_cache_indices_locked(void) {
 	memset(&esc_cache, 0, sizeof(esc_cache));
 	esc_cache.hp = esc_cache.hp_max = esc_cache.hp_max_cap = -1;
@@ -295,6 +424,15 @@ static void reset_cache_indices_locked(void) {
 	esc_cache.kr_probed = false;
 	esc_cache.kr_gold = esc_cache.kr_month = esc_cache.kr_week = -1;
 	esc_cache.kr_cmd_base = esc_cache.kr_sub_base = -1;
+	esc_cache.tm2_stamina_max = esc_cache.tm2_stamina = esc_cache.tm2_gold = -1;
+	esc_cache.tm2_endurance = esc_cache.tm2_tech = esc_cache.tm2_kindness = -1;
+	esc_cache.tm2_penalty = esc_cache.tm2_day = -1;
+	esc_cache.tm2_chr_arr = esc_cache.tm2_recall_arr = esc_cache.tm2_clear = -1;
+	esc_cache.oyr_timer = esc_cache.oyr_in_battle = esc_cache.oyr_enemy_id = esc_cache.oyr_otoko = -1;
+	esc_cache.oyr_skill_enable = esc_cache.oyr_skill_flags = esc_cache.oyr_cg = -1;
+	esc_cache.oyr_hp_max = esc_cache.oyr_hp = -1;
+	esc_cache.oyr_atk_base = esc_cache.oyr_atk = esc_cache.oyr_def_base = esc_cache.oyr_def = -1;
+	esc_cache.oyr_spd_base = esc_cache.oyr_spd = esc_cache.oyr_enemy_hp = -1;
 }
 
 static void esc_apply_fixed_indices_locked(void) {
@@ -352,6 +490,41 @@ static void da_apply_fixed_indices_locked(void) {
 	if (esc_cache.da_debt_monthly < 0) esc_cache.da_debt_monthly = 335;
 	if (esc_cache.da_subsidy < 0) esc_cache.da_subsidy = 337;
 	if (esc_cache.da_popular < 0) esc_cache.da_popular = 446;
+}
+
+static void tm2_apply_fixed_indices_locked(void) {
+	/* Verified against Tsumamigui 2 System39.ain (378 VARI entries). */
+	if (esc_cache.tm2_recall_arr < 0) esc_cache.tm2_recall_arr = 98;
+	if (esc_cache.tm2_day < 0) esc_cache.tm2_day = 165;
+	if (esc_cache.tm2_stamina_max < 0) esc_cache.tm2_stamina_max = 171;
+	if (esc_cache.tm2_stamina < 0) esc_cache.tm2_stamina = 173;
+	if (esc_cache.tm2_gold < 0) esc_cache.tm2_gold = 174;
+	if (esc_cache.tm2_endurance < 0) esc_cache.tm2_endurance = 176;
+	if (esc_cache.tm2_tech < 0) esc_cache.tm2_tech = 177;
+	if (esc_cache.tm2_kindness < 0) esc_cache.tm2_kindness = 178;
+	if (esc_cache.tm2_penalty < 0) esc_cache.tm2_penalty = 181;
+	if (esc_cache.tm2_chr_arr < 0) esc_cache.tm2_chr_arr = 187;
+	if (esc_cache.tm2_clear < 0) esc_cache.tm2_clear = 211;
+}
+
+static void oyr_apply_fixed_indices_locked(void) {
+	/* Verified against Only You -Re Cross- System39.ain. */
+	if (esc_cache.oyr_cg < 0) esc_cache.oyr_cg = 182;
+	if (esc_cache.oyr_timer < 0) esc_cache.oyr_timer = 233;
+	if (esc_cache.oyr_in_battle < 0) esc_cache.oyr_in_battle = 255;
+	if (esc_cache.oyr_enemy_id < 0) esc_cache.oyr_enemy_id = 499;
+	if (esc_cache.oyr_otoko < 0) esc_cache.oyr_otoko = 505;
+	if (esc_cache.oyr_skill_enable < 0) esc_cache.oyr_skill_enable = 650;
+	if (esc_cache.oyr_skill_flags < 0) esc_cache.oyr_skill_flags = 651;
+	if (esc_cache.oyr_hp_max < 0) esc_cache.oyr_hp_max = 695;
+	if (esc_cache.oyr_atk_base < 0) esc_cache.oyr_atk_base = 696;
+	if (esc_cache.oyr_def_base < 0) esc_cache.oyr_def_base = 697;
+	if (esc_cache.oyr_spd_base < 0) esc_cache.oyr_spd_base = 698;
+	if (esc_cache.oyr_hp < 0) esc_cache.oyr_hp = 705;
+	if (esc_cache.oyr_atk < 0) esc_cache.oyr_atk = 706;
+	if (esc_cache.oyr_def < 0) esc_cache.oyr_def = 707;
+	if (esc_cache.oyr_spd < 0) esc_cache.oyr_spd = 708;
+	if (esc_cache.oyr_enemy_hp < 0) esc_cache.oyr_enemy_hp = 729;
 }
 
 static void refresh_escalayer_cache_locked(void) {
@@ -425,7 +598,7 @@ static void refresh_escalayer_cache_locked(void) {
 		}
 
 		/* 2. Daiakuji (probe 3 signature vars first) */
-		esc_cache.da_gold = find_var_names_cached(&tc, "GOLD", "GOLD");
+		esc_cache.da_gold = find_var_names("GOLD", "GOLD");
 		esc_cache.da_debt = esc_cache.da_gold >= 0 ? find_var_names_cached(&tc, "\x81\x99\x8e\xd8\x8b\xe0", "☆借金") : -1;
 		esc_cache.da_hp = esc_cache.da_debt >= 0 ? find_var_names_cached(&tc, "B\x91\xcc\x97\xcd", "B体力") : -1;
 		if (esc_cache.da_gold >= 0 && esc_cache.da_debt >= 0 && esc_cache.da_hp >= 0) {
@@ -469,7 +642,28 @@ static void refresh_escalayer_cache_locked(void) {
 			goto done;
 		}
 
-		/* 4. Tsumamigui 1 (probe 3 signature vars first) */
+		/* 4. Tsumamigui 2 (probe 3 unique vars BEFORE Tsumamigui 1) */
+		esc_cache.tm2_stamina_max = find_var_multi_cached(&tc, "\x81\x99\x8c\xbb\x8d\xc5\x91\xe5\x91\xcc\x97\xcd", "☆現最大体力", "☆现最大体力");
+		int tm2_yuuki = esc_cache.tm2_stamina_max >= 0 ? find_var_multi_cached(&tc, "\x81\x99\x8b\x8c\x97\x44\x8e\xf7\x95\x73\x96\x9e\x93\x78", "☆旧優樹不満度", "☆旧优树不满度") : -1;
+		int tm2_binta = tm2_yuuki >= 0 ? find_var_names_cached(&tc, "\x81\x99\x96\x7b\x93\xfa\x82\xcc\x83\x72\x83\x93\x83\x5e", "☆本日のビンタ") : -1;
+		if (esc_cache.tm2_stamina_max >= 0 && tm2_yuuki >= 0 && tm2_binta >= 0) {
+			esc_cache.tm2_stamina = find_var_names_cached(&tc, "\x81\x99\x91\xcc\x97\xcd", "☆体力");
+			esc_cache.tm2_gold = find_var_names_cached(&tc, "\x81\x99\x82\xa8\x8b\xe0", "☆お金");
+			esc_cache.tm2_endurance = find_var_names_cached(&tc, "\x81\x99\x91\xcf\x8b\x76\x97\xcd", "☆耐久力");
+			esc_cache.tm2_tech = find_var_names_cached(&tc, "\x81\x99\x83\x65\x83\x4e\x83\x6a\x83\x62\x83\x4e", "☆テクニック");
+			esc_cache.tm2_kindness = find_var_names_cached(&tc, "\x81\x99\x82\xe2\x82\xb3\x82\xb5\x82\xb3", "☆やさしさ");
+			esc_cache.tm2_penalty = find_var_names_cached(&tc, "\x81\x99\x83\x79\x83\x69\x83\x8b\x83\x65\x83\x42\x81\x5b", "☆ペナルティー");
+			esc_cache.tm2_day = find_var_names_cached(&tc, "\x81\x99\x93\xfa", "☆日");
+			esc_cache.tm2_chr_arr = find_var_names_cached(&tc, "\x81\x99", "☆");
+			esc_cache.tm2_recall_arr = find_var_names_cached(&tc, "\x81\x99\x83\x43\x83\x78\x83\x93\x83\x67\x89\xf1\x91\x7a", "☆イベント回想");
+			esc_cache.game = S35_GAME_TSUMAMIGUI2;
+			if (nact->ain.varnum >= 212)
+				tm2_apply_fixed_indices_locked();
+			var_table_cache_free(&tc);
+			goto done;
+		}
+
+		/* 5. Tsumamigui 1 (probe 3 signature vars first) */
 		esc_cache.tm1_stamina = find_var_names_cached(&tc, "\x91\xcf\x8b\x76\x97\xcd", "耐久力");
 		esc_cache.tm1_kanae = esc_cache.tm1_stamina >= 0 ? find_var_names_cached(&tc, "\x8d\x81\x95\x63\x83\x8c\x83\x78\x83\x8b", "香苗レベル") : -1;
 		esc_cache.tm1_chiho = esc_cache.tm1_kanae >= 0 ? find_var_multi_cached(&tc, "\x90\xe7\x95\xe4\x83\x8c\x83\x78\x83\x8b", "千穂レベル", "千穗レベル") : -1;
@@ -484,24 +678,77 @@ static void refresh_escalayer_cache_locked(void) {
 			var_table_cache_free(&tc);
 			goto done;
 		}
+
+		/* 6. Only You -Re Cross- (probe 3 signature vars) */
+		esc_cache.oyr_timer = find_var_names_cached(&tc, "\x91\xe5\x89\xa4\x83\x4a\x83\x45\x83\x93\x83\x5e", "大王カウンタ");
+		esc_cache.oyr_hp_max = esc_cache.oyr_timer >= 0 ? find_var_names_cached(&tc, "\x95\xdb\x82\x67\x82\x6f", "保ＨＰ") : -1;
+		esc_cache.oyr_enemy_hp = esc_cache.oyr_hp_max >= 0 ? find_var_multi_cached(&tc, "\x93\x47\x82\x67\x82\x6f", "敵ＨＰ", "敌ＨＰ") : -1;
+		if (esc_cache.oyr_timer >= 0 && esc_cache.oyr_hp_max >= 0 && esc_cache.oyr_enemy_hp >= 0) {
+			esc_cache.oyr_in_battle = find_var_multi_cached(&tc, "\x90\xed\x93\xac\x92\x86", "戦闘中", "战斗中");
+			esc_cache.oyr_enemy_id = find_var_multi_cached(&tc, "\x93\x47\x91\xa4", "敵側", "敌侧");
+			esc_cache.oyr_otoko = find_var_multi_cached(&tc, "\x8a\xbf", "漢", "汉");
+			esc_cache.oyr_skill_enable = find_var_multi_cached(&tc, "\x95\x4b\x8e\x45\x8e\x67\x97\x70\x89\xc2", "必殺使用可", "必杀使用可");
+			esc_cache.oyr_skill_flags = find_var_multi_cached(&tc, "\x95\x4b\x93\x60\x8e\xf6", "必伝授", "必传授");
+			esc_cache.oyr_cg = find_var_multi_cached(&tc, "\x82\x62\x82\x66\x8c\xa9\x82\xbd", "ＣＧ見た", "ＣＧ见た");
+			esc_cache.oyr_hp = find_var_names_cached(&tc, "\x82\x67\x82\x6f", "ＨＰ");
+			esc_cache.oyr_atk_base = find_var_multi_cached(&tc, "\x95\xdb\x8d\x55\x8c\x82\x97\xcd", "保攻撃力", "保攻击力");
+			esc_cache.oyr_atk = find_var_multi_cached(&tc, "\x8d\x55\x8c\x82\x97\xcd", "攻撃力", "攻击力");
+			esc_cache.oyr_def_base = find_var_names_cached(&tc, "\x95\xdb\x96\x68\x8c\xe4\x97\xcd", "保防御力");
+			esc_cache.oyr_def = find_var_names_cached(&tc, "\x96\x68\x8c\xe4\x97\xcd", "防御力");
+			esc_cache.oyr_spd_base = find_var_names_cached(&tc, "\x95\xdb\x91\x66\x91\x81\x82\xb3", "保素早さ");
+			esc_cache.oyr_spd = find_var_names_cached(&tc, "\x91\x66\x91\x81\x82\xb3", "素早さ");
+			if (esc_cache.oyr_hp_max + 3 < nact->ain.varnum) {
+				if (esc_cache.oyr_atk_base < 0) esc_cache.oyr_atk_base = esc_cache.oyr_hp_max + 1;
+				if (esc_cache.oyr_def_base < 0) esc_cache.oyr_def_base = esc_cache.oyr_hp_max + 2;
+				if (esc_cache.oyr_spd_base < 0) esc_cache.oyr_spd_base = esc_cache.oyr_hp_max + 3;
+			}
+			if (esc_cache.oyr_hp >= 0 && esc_cache.oyr_hp + 3 < nact->ain.varnum) {
+				if (esc_cache.oyr_atk < 0) esc_cache.oyr_atk = esc_cache.oyr_hp + 1;
+				if (esc_cache.oyr_def < 0) esc_cache.oyr_def = esc_cache.oyr_hp + 2;
+				if (esc_cache.oyr_spd < 0) esc_cache.oyr_spd = esc_cache.oyr_hp + 3;
+			}
+			esc_cache.game = S35_GAME_ONLYYOURECROSS;
+			if (nact->ain.varnum >= 730)
+				oyr_apply_fixed_indices_locked();
+			var_table_cache_free(&tc);
+			goto done;
+		}
+
+		/* 7. Rance 04 (VARI probe) */
+		int r04_cur = find_var_names_cached(&tc, "VAR0118_currentCharacter", "VAR0118_currentCharacter");
+		int r04_skl = r04_cur >= 0 ? find_var_names_cached(&tc, "VAR0363_selectedSkill", "VAR0363_selectedSkill") : -1;
+		if (r04_cur >= 0 && r04_skl >= 0) {
+			esc_cache.game = S35_GAME_RANCE04;
+			var_table_cache_free(&tc);
+			goto done;
+		}
+
 		var_table_cache_free(&tc);
 	}
 
-	/* 5. SCO filename or verified fixed-layout catalog hint fallback
+	/* 8. SCO filename or verified fixed-layout catalog hint fallback
 	 *    (only games with verified fixed variable layouts fall back without VARI;
-	 *     titles like Rance 5D / Tsumamigui require confirmed VARI matches so sequels
-	 *     such as Tsumamigui 2 never inherit first-game cheats). */
+	 *     titles like Rance 5D / Tsumamigui 1 require confirmed VARI matches so sequels
+	 *     never inherit first-game cheats). */
 	const char *mod_game_env = SDL_getenv("XSYSTEM35_MODIFIER_GAME");
 	esc_cache.game = detect_sco_game(sco0, mod_game_env);
 	if (esc_cache.game == S35_GAME_NONE) {
 		enum s35_mod_game hinted = parse_catalog_game_id(mod_game_env);
-		if (hinted == S35_GAME_ESCALAYER || hinted == S35_GAME_DAIAKUJI)
+		if (hinted == S35_GAME_ESCALAYER || hinted == S35_GAME_DAIAKUJI ||
+		    hinted == S35_GAME_RANCE04 || hinted == S35_GAME_TSUMAMIGUI2 ||
+		    hinted == S35_GAME_TOUSHIN1 || hinted == S35_GAME_TOUSHIN2 ||
+		    hinted == S35_GAME_ONLYYOURECROSS || hinted == S35_GAME_PASTELCHIME ||
+		    hinted == S35_GAME_DALK || hinted == S35_GAME_OUDOUYUUSHA)
 			esc_cache.game = hinted;
 	}
 	if (esc_cache.game == S35_GAME_ESCALAYER)
 		esc_apply_fixed_indices_locked();
 	else if (esc_cache.game == S35_GAME_DAIAKUJI)
 		da_apply_fixed_indices_locked();
+	else if (esc_cache.game == S35_GAME_TSUMAMIGUI2)
+		tm2_apply_fixed_indices_locked();
+	else if (esc_cache.game == S35_GAME_ONLYYOURECROSS)
+		oyr_apply_fixed_indices_locked();
 
 done:
 	esc_cache.checked = true;
@@ -509,13 +756,21 @@ done:
 
 static const char *game_id_str(enum s35_mod_game g) {
 	switch (g) {
-	case S35_GAME_ESCALAYER:  return "escalayer";
-	case S35_GAME_DAIAKUJI:   return "daiakuji";
-	case S35_GAME_RANCE5D:    return "rance5d";
-	case S35_GAME_TSUMAMIGUI: return "tsumamigui";
-	case S35_GAME_KICHIKUOU:  return "kichikuou";
-	case S35_GAME_KAERUNYO:   return "kaerunyo";
-	default:                  return "";
+	case S35_GAME_ESCALAYER:      return "escalayer";
+	case S35_GAME_DAIAKUJI:       return "daiakuji";
+	case S35_GAME_RANCE5D:        return "rance5d";
+	case S35_GAME_TSUMAMIGUI:     return "tsumamigui";
+	case S35_GAME_KICHIKUOU:      return "kichikuou";
+	case S35_GAME_KAERUNYO:       return "kaerunyo";
+	case S35_GAME_RANCE04:        return "rance04";
+	case S35_GAME_TSUMAMIGUI2:    return "tsumamigui2";
+	case S35_GAME_TOUSHIN1:       return "toushin1";
+	case S35_GAME_TOUSHIN2:       return "toushin2";
+	case S35_GAME_ONLYYOURECROSS: return "onlyyourecross";
+	case S35_GAME_PASTELCHIME:    return "pastelchime";
+	case S35_GAME_DALK:           return "dalk";
+	case S35_GAME_OUDOUYUUSHA:    return "oudouyuusha";
+	default:                      return "";
 	}
 }
 
@@ -527,6 +782,43 @@ static vmvar_t clamp_u16(int v) {
 	if (v < 0) return 0;
 	if (v > 65535) return 65535;
 	return (vmvar_t)v;
+}
+
+static vmvar_t boost_stat_val(vmvar_t cur, vmvar_t floor_val, vmvar_t step, vmvar_t cap) {
+	if (cur < floor_val)
+		return floor_val;
+	if (cur >= cap)
+		return cur;
+	int next = (int)cur + (int)step;
+	if (next > (int)cap)
+		next = (int)cap;
+	return (vmvar_t)next;
+}
+
+static vmvar_t s35_arr_get(int var, int idx) {
+	if (var < 0 || var >= SYSVAR_MAX || idx < 0)
+		return 0;
+	struct VarRef ref;
+	if (!v_ref_indexed(var, idx, &ref))
+		return 0;
+	if (ref.page > 0 && ref.page < 256 && varPage[ref.page].value &&
+	    ref.index >= 0 && ref.index < varPage[ref.page].size)
+		return varPage[ref.page].value[ref.index];
+	return 0;
+}
+
+static bool s35_arr_set(int var, int idx, vmvar_t val) {
+	if (var < 0 || var >= SYSVAR_MAX || idx < 0)
+		return false;
+	struct VarRef ref;
+	if (!v_ref_indexed(var, idx, &ref))
+		return false;
+	if (ref.page > 0 && ref.page < 256 && varPage[ref.page].value &&
+	    ref.index >= 0 && ref.index < varPage[ref.page].size) {
+		varPage[ref.page].value[ref.index] = val;
+		return true;
+	}
+	return false;
 }
 
 static void esc_unlock_var_all(int var) {
@@ -909,6 +1201,106 @@ static void kr_reset_actions_locked(void) {
 	}
 }
 
+static void r04_heal_party(void) {
+	for (int i = 1; i <= 13; i++) {
+		vmvar_t mhp = s35_arr_get(129, i);
+		if (mhp > 0) {
+			if (s35_arr_get(128, i) < mhp)
+				s35_arr_set(128, i, mhp);
+			vmvar_t msp = s35_arr_get(131, i);
+			if (msp > 0 && s35_arr_get(130, i) < msp)
+				s35_arr_set(130, i, msp);
+		}
+	}
+}
+
+static void r04_enemy_onehit(void) {
+	for (int i = 1; i <= 10; i++) {
+		if (s35_arr_get(178, i) == 1 && s35_arr_get(187, i) > 1)
+			s35_arr_set(187, i, 1);
+	}
+}
+
+static void t2_enemy_onehit(void) {
+	vmvar_t emax = sysVar[599];
+	if (emax == 0)
+		return;
+	if (sysVar[552] > 1 && sysVar[552] <= emax)
+		sysVar[552] = 1;
+	if (sysVar[552] > 0) {
+		for (int k = 41; k <= 43; k++) {
+			if (sysVar[k] > 1 && sysVar[k] <= emax)
+				sysVar[k] = 1;
+		}
+	}
+}
+
+static void oyr_heal_party(void) {
+	for (int i = 1; i <= 4; i++) {
+		vmvar_t mhp = s35_arr_get(esc_cache.oyr_hp_max, i);
+		if (mhp > 0 && s35_arr_get(esc_cache.oyr_hp, i) < mhp)
+			s35_arr_set(esc_cache.oyr_hp, i, mhp);
+	}
+}
+
+static void oyr_enemy_onehit(void) {
+	if (esc_valid_var(esc_cache.oyr_in_battle) && sysVar[esc_cache.oyr_in_battle] == 1 &&
+	    esc_valid_var(esc_cache.oyr_enemy_id)) {
+		int eid = (int)sysVar[esc_cache.oyr_enemy_id];
+		if (eid > 0 && s35_arr_get(esc_cache.oyr_enemy_hp, eid) > 1)
+			s35_arr_set(esc_cache.oyr_enemy_hp, eid, 1);
+	}
+}
+
+static void pc1_heal_party(void) {
+	for (int i = 0; i <= 11; i++) {
+		vmvar_t mhp = s35_arr_get(408, i);
+		if (mhp > 0) {
+			if (s35_arr_get(407, i) < mhp)
+				s35_arr_set(407, i, mhp);
+			vmvar_t mmp = s35_arr_get(410, i);
+			if (mmp > 0 && s35_arr_get(409, i) < mmp)
+				s35_arr_set(409, i, mmp);
+			vmvar_t mcp = s35_arr_get(412, i);
+			if (mcp > 0 && s35_arr_get(411, i) < mcp)
+				s35_arr_set(411, i, mcp);
+		}
+	}
+	if (sysVar[184] != 0) {
+		for (int i = 10; i <= 12; i++) {
+			vmvar_t bmhp = s35_arr_get(567, i);
+			if (bmhp > 0 && s35_arr_get(568, i) < bmhp)
+				s35_arr_set(568, i, bmhp);
+		}
+	}
+}
+
+static void pc1_enemy_onehit(void) {
+	if (sysVar[184] != 0) {
+		for (int i = 1; i <= 9; i++) {
+			if (s35_arr_get(567, i) > 0 && s35_arr_get(568, i) > 1)
+				s35_arr_set(568, i, 1);
+		}
+	}
+}
+
+static void dk_heal_party(void) {
+	for (int i = 1; i <= 15; i++) {
+		vmvar_t mhp = s35_arr_get(169, i);
+		if (mhp > 0 && s35_arr_get(156, i) < mhp)
+			s35_arr_set(156, i, mhp);
+	}
+	if (sysVar[497] < 99 && s35_arr_get(169, 1) > 0)
+		sysVar[497] = 99;
+}
+
+static void dk_enemy_onehit(void) {
+	for (int i = 1; i <= 99; i++) {
+		if (s35_arr_get(195, i) > 1)
+			s35_arr_set(195, i, 1);
+	}
+}
+
 static void apply_single_action_locked(const char *spec) {
 	refresh_escalayer_cache_locked();
 	if (esc_cache.game == S35_GAME_NONE || !spec || !spec[0])
@@ -1081,6 +1473,350 @@ static void apply_single_action_locked(const char *spec) {
 		}
 		return;
 	}
+
+	if (esc_cache.game == S35_GAME_RANCE04) {
+		if (strncmp(spec, "r04_gold_add=", 13) == 0) {
+			sysVar[462] = clamp_u16((int)sysVar[462] + atoi(spec + 13));
+		} else if (strcmp(spec, "r04_gold_max") == 0) {
+			sysVar[462] = 60000;
+		} else if (strcmp(spec, "r04_heal") == 0) {
+			r04_heal_party();
+		} else if (strcmp(spec, "r04_enemy_onehit") == 0) {
+			r04_enemy_onehit();
+		} else if (strcmp(spec, "r04_reset_actions") == 0) {
+			for (int i = 1; i <= 13; i++) {
+				if (s35_arr_get(119, i) == 1 && s35_arr_get(120, i) == 1)
+					s35_arr_set(120, i, 0);
+			}
+		} else if (strncmp(spec, "r04_exp_add=", 12) == 0) {
+			int delta = atoi(spec + 12);
+			for (int i = 1; i <= 13; i++) {
+				if (s35_arr_get(129, i) > 0) {
+					int next = (int)s35_arr_get(126, i) + delta;
+					if (next > 60000) next = 60000;
+					s35_arr_set(126, i, clamp_u16(next));
+				}
+			}
+		} else if (strcmp(spec, "r04_stats_boost") == 0) {
+			static const int r04_stat_vars[] = { 132, 133, 134, 135 };
+			for (int i = 1; i <= 13; i++) {
+				vmvar_t mhp = s35_arr_get(129, i);
+				if (mhp == 0)
+					continue;
+				if (mhp < 999) {
+					mhp = 999;
+					s35_arr_set(129, i, mhp);
+				}
+				if (s35_arr_get(128, i) < mhp)
+					s35_arr_set(128, i, mhp);
+				vmvar_t msp = s35_arr_get(131, i);
+				if (msp < 999) {
+					msp = 999;
+					s35_arr_set(131, i, msp);
+				}
+				if (s35_arr_get(130, i) < msp)
+					s35_arr_set(130, i, msp);
+				for (size_t k = 0; k < sizeof(r04_stat_vars) / sizeof(r04_stat_vars[0]); k++) {
+					int v = r04_stat_vars[k];
+					s35_arr_set(v, i, boost_stat_val(s35_arr_get(v, i), 500, 50, 999));
+				}
+				if (s35_arr_get(124, i) < 9999)
+					s35_arr_set(124, i, 9999);
+			}
+		}
+		return;
+	}
+
+	if (esc_cache.game == S35_GAME_TSUMAMIGUI2) {
+		if (strcmp(spec, "tm2_stamina_max") == 0 || strcmp(spec, "tm2_heal") == 0) {
+			if (esc_valid_var(esc_cache.tm2_stamina_max)) sysVar[esc_cache.tm2_stamina_max] = 100;
+			if (esc_valid_var(esc_cache.tm2_stamina)) sysVar[esc_cache.tm2_stamina] = 100;
+		} else if (strncmp(spec, "tm2_gold_add=", 13) == 0 && esc_valid_var(esc_cache.tm2_gold)) {
+			int next = (int)sysVar[esc_cache.tm2_gold] + atoi(spec + 13);
+			if (next > 60000) next = 60000;
+			sysVar[esc_cache.tm2_gold] = clamp_u16(next);
+		} else if (strcmp(spec, "tm2_gold_max") == 0 && esc_valid_var(esc_cache.tm2_gold)) {
+			sysVar[esc_cache.tm2_gold] = 50000;
+		} else if (strcmp(spec, "tm2_stats_max") == 0) {
+			if (esc_valid_var(esc_cache.tm2_endurance)) sysVar[esc_cache.tm2_endurance] = 100;
+			if (esc_valid_var(esc_cache.tm2_tech)) sysVar[esc_cache.tm2_tech] = 100;
+			if (esc_valid_var(esc_cache.tm2_kindness)) sysVar[esc_cache.tm2_kindness] = 100;
+		} else if (strcmp(spec, "tm2_love_max") == 0) {
+			/* Never touch ☆[22], ☆[23], or ☆[29] (triggers Shota/Yuuki ending). */
+			for (int c = 1; c <= 4; c++) {
+				s35_arr_set(esc_cache.tm2_chr_arr, c * 10 + 0, 100);
+				s35_arr_set(esc_cache.tm2_chr_arr, c * 10 + 1, 4);
+			}
+			s35_arr_set(esc_cache.tm2_chr_arr, 14, 100);
+			s35_arr_set(esc_cache.tm2_chr_arr, 15, 4);
+			s35_arr_set(esc_cache.tm2_chr_arr, 87, 0);
+		} else if (strcmp(spec, "tm2_clear_penalty") == 0) {
+			if (esc_valid_var(esc_cache.tm2_penalty)) sysVar[esc_cache.tm2_penalty] = 0;
+			s35_arr_set(esc_cache.tm2_chr_arr, 87, 0);
+		} else if (strcmp(spec, "tm2_unlock_recall") == 0) {
+			esc_unlock_var_all(esc_cache.tm2_recall_arr);
+			if (esc_valid_var(esc_cache.tm2_clear))
+				sysVar[esc_cache.tm2_clear] = 1;
+		}
+		return;
+	}
+
+	if (esc_cache.game == S35_GAME_TOUSHIN1) {
+		if (strncmp(spec, "t1_gold_add=", 12) == 0 || strncmp(spec, "tt1_gold_add=", 13) == 0) {
+			int off = spec[1] == 't' ? 13 : 12;
+			sysVar[30] = clamp_u16((int)sysVar[30] + atoi(spec + off));
+		} else if (strcmp(spec, "t1_gold_max") == 0 || strcmp(spec, "tt1_gold_max") == 0) {
+			sysVar[30] = 60000;
+		} else if (strcmp(spec, "t1_heal") == 0 || strcmp(spec, "tt1_heal") == 0) {
+			if (sysVar[27] > 0 && sysVar[26] < sysVar[27]) sysVar[26] = sysVar[27];
+			if (sysVar[29] > 0 && sysVar[28] < sysVar[29]) sysVar[28] = sysVar[29];
+		} else if (strcmp(spec, "t1_enemy_onehit") == 0 || strcmp(spec, "tt1_enemy_onehit") == 0) {
+			if (sysVar[200] > 0 && sysVar[202] > 1) sysVar[202] = 1;
+		} else if (strncmp(spec, "t1_exp_add=", 11) == 0 || strncmp(spec, "tt1_exp_add=", 12) == 0) {
+			int delta = atoi(spec + (spec[1] == 't' ? 12 : 11));
+			sysVar[40] = clamp_u16((int)sysVar[40] + delta);
+			sysVar[42] = clamp_u16((int)sysVar[42] + delta);
+		} else if (strcmp(spec, "t1_items_max") == 0 || strcmp(spec, "tt1_items_max") == 0) {
+			sysVar[92] = sysVar[93] = sysVar[94] = sysVar[95] = sysVar[144] = 99;
+		} else if (strcmp(spec, "t1_stats_boost") == 0 || strcmp(spec, "tt1_stats_boost") == 0) {
+			if (sysVar[27] < 999) sysVar[27] = 999;
+			if (sysVar[26] < sysVar[27]) sysVar[26] = sysVar[27];
+			if (sysVar[29] < 999) sysVar[29] = 999;
+			if (sysVar[28] < sysVar[29]) sysVar[28] = sysVar[29];
+			static const int t1_stat_vars[] = { 32, 33, 34, 37, 38 };
+			for (size_t k = 0; k < sizeof(t1_stat_vars) / sizeof(t1_stat_vars[0]); k++) {
+				int v = t1_stat_vars[k];
+				sysVar[v] = boost_stat_val(sysVar[v], 250, 50, 999);
+			}
+		}
+		return;
+	}
+
+	if (esc_cache.game == S35_GAME_TOUSHIN2) {
+		if (strncmp(spec, "t2_gold_add=", 12) == 0 || strncmp(spec, "tt2_gold_add=", 13) == 0) {
+			int off = spec[1] == 't' ? 13 : 12;
+			sysVar[182] = clamp_u16((int)sysVar[182] + atoi(spec + off));
+		} else if (strcmp(spec, "t2_gold_max") == 0 || strcmp(spec, "tt2_gold_max") == 0) {
+			sysVar[182] = 60000;
+		} else if (strcmp(spec, "t2_heal") == 0 || strcmp(spec, "tt2_heal") == 0) {
+			if (sysVar[172] > 0 && sysVar[171] < sysVar[172]) sysVar[171] = sysVar[172];
+			if (sysVar[174] > 0 && sysVar[173] < sysVar[174]) sysVar[173] = sysVar[174];
+		} else if (strcmp(spec, "t2_enemy_onehit") == 0 || strcmp(spec, "tt2_enemy_onehit") == 0) {
+			t2_enemy_onehit();
+		} else if (strncmp(spec, "t2_exp_add=", 11) == 0 || strncmp(spec, "tt2_exp_add=", 12) == 0) {
+			int off = spec[1] == 't' ? 12 : 11;
+			sysVar[170] = clamp_u16((int)sysVar[170] + atoi(spec + off));
+		} else if (strcmp(spec, "t2_stats_boost") == 0 || strcmp(spec, "tt2_stats_boost") == 0) {
+			if (sysVar[172] < 999) sysVar[172] = 999;
+			if (sysVar[171] < sysVar[172]) sysVar[171] = sysVar[172];
+			if (sysVar[174] < 999) sysVar[174] = 999;
+			if (sysVar[173] < sysVar[174]) sysVar[173] = sysVar[174];
+			for (int v = 175; v <= 181; v++)
+				sysVar[v] = boost_stat_val(sysVar[v], 250, 50, 999);
+		}
+		return;
+	}
+
+	if (esc_cache.game == S35_GAME_ONLYYOURECROSS) {
+		if (strcmp(spec, "oyr_heal") == 0) {
+			oyr_heal_party();
+		} else if (strcmp(spec, "oyr_enemy_onehit") == 0) {
+			oyr_enemy_onehit();
+		} else if (strcmp(spec, "oyr_timer_max") == 0 || strcmp(spec, "oyr_timer_reset") == 0) {
+			if (esc_valid_var(esc_cache.oyr_timer) &&
+			    sysVar[esc_cache.oyr_timer] > 0 && sysVar[esc_cache.oyr_timer] <= 9999)
+				sysVar[esc_cache.oyr_timer] = 9999;
+		} else if (strcmp(spec, "oyr_otoko_max") == 0) {
+			if (esc_valid_var(esc_cache.oyr_otoko))
+				sysVar[esc_cache.oyr_otoko] = 20;
+		} else if (strcmp(spec, "oyr_stats_boost") == 0) {
+			const int base_vars[3] = { esc_cache.oyr_atk_base, esc_cache.oyr_def_base, esc_cache.oyr_spd_base };
+			const int cur_vars[3]  = { esc_cache.oyr_atk,      esc_cache.oyr_def,      esc_cache.oyr_spd };
+			for (int i = 1; i <= 4; i++) {
+				vmvar_t mhp = s35_arr_get(esc_cache.oyr_hp_max, i);
+				if (mhp == 0)
+					continue;
+				if (mhp < 999) {
+					mhp = 999;
+					s35_arr_set(esc_cache.oyr_hp_max, i, mhp);
+				}
+				if (s35_arr_get(esc_cache.oyr_hp, i) < mhp)
+					s35_arr_set(esc_cache.oyr_hp, i, mhp);
+				for (int s = 0; s < 3; s++) {
+					vmvar_t bv = s35_arr_get(base_vars[s], i);
+					vmvar_t cv = s35_arr_get(cur_vars[s], i);
+					vmvar_t target = bv > cv ? bv : cv;
+					if (target < 500) target = 500;
+					if (bv < target) s35_arr_set(base_vars[s], i, target);
+					if (cv < target) s35_arr_set(cur_vars[s], i, target);
+				}
+			}
+		} else if (strcmp(spec, "oyr_skills_unlock") == 0) {
+			if (esc_valid_var(esc_cache.oyr_skill_enable))
+				sysVar[esc_cache.oyr_skill_enable] = 1;
+			if (esc_cache.oyr_skill_flags >= 0) {
+				for (int k = 1; k <= 10; k++) {
+					if (esc_valid_var(esc_cache.oyr_skill_flags + k))
+						sysVar[esc_cache.oyr_skill_flags + k] = 1;
+				}
+			}
+		} else if (strcmp(spec, "oyr_unlock_gallery") == 0) {
+			struct VarPage *pg = da_bound_page(esc_cache.oyr_cg);
+			if (pg && pg->size > 1) {
+				int end = pg->size - 1;
+				if (end > 7999)
+					end = 7999;
+				for (int i = 1; i <= end; i++) {
+					if (pg->value[i] == 0)
+						pg->value[i] = 1;
+				}
+			}
+		}
+		return;
+	}
+
+	if (esc_cache.game == S35_GAME_PASTELCHIME) {
+		if (strncmp(spec, "pc1_gold_add=", 13) == 0) {
+			sysVar[400] = clamp_u16((int)sysVar[400] + atoi(spec + 13));
+		} else if (strcmp(spec, "pc1_gold_max") == 0) {
+			sysVar[400] = 60000;
+		} else if (strncmp(spec, "pc1_credits_add=", 16) == 0) {
+			sysVar[401] = clamp_u16((int)sysVar[401] + atoi(spec + 16));
+		} else if (strcmp(spec, "pc1_heal") == 0) {
+			pc1_heal_party();
+		} else if (strcmp(spec, "pc1_enemy_onehit") == 0) {
+			pc1_enemy_onehit();
+		} else if (strncmp(spec, "pc1_exp_add=", 12) == 0) {
+			int delta = atoi(spec + 12);
+			for (int i = 0; i <= 11; i++) {
+				if (s35_arr_get(408, i) > 0)
+					s35_arr_set(416, i, clamp_u16((int)s35_arr_get(416, i) + delta));
+			}
+		} else if (strcmp(spec, "pc1_love_max") == 0) {
+			for (int v = 143; v <= 147; v++) {
+				if (sysVar[v] < 100)
+					sysVar[v] = 100;
+			}
+		} else if (strcmp(spec, "pc1_stats_boost") == 0) {
+			for (int i = 0; i <= 11; i++) {
+				vmvar_t mhp = s35_arr_get(408, i);
+				if (mhp == 0)
+					continue;
+				if (mhp < 999) {
+					mhp = 999;
+					s35_arr_set(408, i, mhp);
+				}
+				if (s35_arr_get(407, i) < mhp) s35_arr_set(407, i, mhp);
+				vmvar_t mmp = s35_arr_get(410, i);
+				if (mmp < 999) {
+					mmp = 999;
+					s35_arr_set(410, i, mmp);
+				}
+				if (s35_arr_get(409, i) < mmp) s35_arr_set(409, i, mmp);
+				vmvar_t mcp = s35_arr_get(412, i);
+				if (mcp < 999) {
+					mcp = 999;
+					s35_arr_set(412, i, mcp);
+				}
+				if (s35_arr_get(411, i) < mcp) s35_arr_set(411, i, mcp);
+			}
+			if (sysVar[184] != 0) {
+				for (int i = 10; i <= 12; i++) {
+					vmvar_t bmhp = s35_arr_get(567, i);
+					if (bmhp > 0) {
+						if (bmhp < 999) {
+							bmhp = 999;
+							s35_arr_set(567, i, bmhp);
+						}
+						if (s35_arr_get(568, i) < bmhp)
+							s35_arr_set(568, i, bmhp);
+					}
+				}
+			}
+		}
+		return;
+	}
+
+	if (esc_cache.game == S35_GAME_DALK) {
+		if (strncmp(spec, "dk_gold_add=", 12) == 0 || strncmp(spec, "dk1_gold_add=", 13) == 0) {
+			int off = spec[2] == '1' ? 13 : 12;
+			sysVar[263] = clamp_u16((int)sysVar[263] + atoi(spec + off));
+		} else if (strcmp(spec, "dk_gold_max") == 0 || strcmp(spec, "dk1_gold_max") == 0) {
+			sysVar[263] = 60000;
+		} else if (strncmp(spec, "dk_dip_add=", 11) == 0 || strncmp(spec, "dk1_dip_add=", 12) == 0) {
+			int off = spec[2] == '1' ? 12 : 11;
+			sysVar[280] = clamp_u16((int)sysVar[280] + atoi(spec + off));
+		} else if (strcmp(spec, "dk_heal") == 0 || strcmp(spec, "dk1_heal") == 0) {
+			dk_heal_party();
+		} else if (strcmp(spec, "dk_enemy_onehit") == 0 || strcmp(spec, "dk1_enemy_onehit") == 0) {
+			dk_enemy_onehit();
+		} else if (strcmp(spec, "dk_potions_max") == 0 || strcmp(spec, "dk1_items_max") == 0) {
+			for (int v = 485; v <= 494; v++)
+				sysVar[v] = 99;
+		} else if (strncmp(spec, "dk_exp_add=", 11) == 0 || strncmp(spec, "dk1_exp_add=", 12) == 0) {
+			int delta = atoi(spec + (spec[2] == '1' ? 12 : 11));
+			for (int i = 1; i <= 15; i++) {
+				if (s35_arr_get(169, i) > 0)
+					s35_arr_set(152, i, clamp_u16((int)s35_arr_get(152, i) + delta));
+			}
+		} else if (strcmp(spec, "dk_stats_boost") == 0 || strcmp(spec, "dk1_stats_boost") == 0) {
+			static const int dk_stat_vars[] = { 165, 166, 167, 168, 171, 172 };
+			for (int i = 1; i <= 15; i++) {
+				vmvar_t mhp = s35_arr_get(169, i);
+				if (mhp == 0)
+					continue;
+				if (mhp < 999) {
+					mhp = 999;
+					s35_arr_set(169, i, mhp);
+				}
+				if (s35_arr_get(156, i) < mhp)
+					s35_arr_set(156, i, mhp);
+				for (size_t k = 0; k < sizeof(dk_stat_vars) / sizeof(dk_stat_vars[0]); k++) {
+					int v = dk_stat_vars[k];
+					s35_arr_set(v, i, boost_stat_val(s35_arr_get(v, i), 200, 50, 999));
+				}
+			}
+		}
+		return;
+	}
+
+	if (esc_cache.game == S35_GAME_OUDOUYUUSHA) {
+		if (strncmp(spec, "oy_gold_add=", 12) == 0 || strncmp(spec, "ody_gold_add=", 13) == 0) {
+			int off = spec[1] == 'd' ? 13 : 12;
+			sysVar[580] = clamp_u16((int)sysVar[580] + atoi(spec + off));
+		} else if (strcmp(spec, "oy_gold_max") == 0 || strcmp(spec, "ody_gold_max") == 0) {
+			sysVar[580] = 60000;
+		} else if (strcmp(spec, "oy_heal") == 0 || strcmp(spec, "ody_heal") == 0) {
+			if (sysVar[575] > 0 && sysVar[574] < sysVar[575]) sysVar[574] = sysVar[575];
+			if (sysVar[577] > 0 && sysVar[576] < sysVar[577]) sysVar[576] = sysVar[577];
+		} else if (strcmp(spec, "oy_enemy_onehit") == 0 || strcmp(spec, "ody_enemy_onehit") == 0) {
+			if (sysVar[575] > 0 && sysVar[617] > 0 && sysVar[616] > 1 && sysVar[616] <= sysVar[617])
+				sysVar[616] = 1;
+		} else if (strncmp(spec, "oy_exp_add=", 11) == 0 || strncmp(spec, "ody_exp_add=", 12) == 0) {
+			int off = spec[1] == 'd' ? 12 : 11;
+			sysVar[578] = clamp_u16((int)sysVar[578] + atoi(spec + off));
+		} else if (strcmp(spec, "oy_skills_unlock") == 0 || strcmp(spec, "ody_skills_unlock") == 0) {
+			for (int v = 602; v <= 612; v++)
+				sysVar[v] = 1;
+		} else if (strcmp(spec, "oy_items_max") == 0 || strcmp(spec, "ody_items_max") == 0) {
+			for (int v = 333; v <= 348; v++) {
+				if (sysVar[v] < 99) sysVar[v] = 99;
+			}
+			for (int v = 369; v <= 372; v++) {
+				if (sysVar[v] < 99) sysVar[v] = 99;
+			}
+		} else if (strcmp(spec, "oy_stats_boost") == 0 || strcmp(spec, "ody_stats_boost") == 0) {
+			if (sysVar[575] < 9999) sysVar[575] = 9999;
+			if (sysVar[574] < sysVar[575]) sysVar[574] = sysVar[575];
+			if (sysVar[577] < 999) sysVar[577] = 999;
+			if (sysVar[576] < sysVar[577]) sysVar[576] = sysVar[577];
+			for (int v = 583; v <= 588; v++) {
+				if (sysVar[v] < 999) sysVar[v] = 999;
+			}
+			if (sysVar[589] < 100) sysVar[589] = 100;
+		}
+		return;
+	}
 }
 
 static void apply_single_action_sdl_thread(const char *spec) {
@@ -1164,6 +1900,84 @@ static void apply_escalayer_locks_locked(int locks) {
 			    varPage[r0.page].value[r0.index] < 99)
 				varPage[r0.page].value[r0.index] = 99;
 		}
+	} else if (esc_cache.game == S35_GAME_RANCE04) {
+		if (locks & (1 << 0))
+			r04_heal_party();
+		if (locks & (1 << 1))
+			r04_enemy_onehit();
+		if ((locks & (1 << 2)) && sysVar[462] < 50000 && s35_arr_get(129, 1) > 0)
+			sysVar[462] = 50000;
+	} else if (esc_cache.game == S35_GAME_TSUMAMIGUI2) {
+		if ((locks & (1 << 0)) && esc_valid_var(esc_cache.tm2_stamina_max) && esc_valid_var(esc_cache.tm2_stamina)) {
+			vmvar_t m = sysVar[esc_cache.tm2_stamina_max];
+			if (m > 0 && sysVar[esc_cache.tm2_stamina] < m)
+				sysVar[esc_cache.tm2_stamina] = m;
+		}
+		if ((locks & (1 << 1)) && esc_valid_var(esc_cache.tm2_stamina_max) &&
+		    sysVar[esc_cache.tm2_stamina_max] > 0 && esc_valid_var(esc_cache.tm2_gold) &&
+		    sysVar[esc_cache.tm2_gold] < 50000)
+			sysVar[esc_cache.tm2_gold] = 50000;
+		if (locks & (1 << 2)) {
+			if (esc_valid_var(esc_cache.tm2_penalty))
+				sysVar[esc_cache.tm2_penalty] = 0;
+			s35_arr_set(esc_cache.tm2_chr_arr, 87, 0);
+		}
+	} else if (esc_cache.game == S35_GAME_TOUSHIN1) {
+		if (locks & (1 << 0)) {
+			if (sysVar[27] > 0 && sysVar[26] < sysVar[27]) sysVar[26] = sysVar[27];
+			if (sysVar[29] > 0 && sysVar[28] < sysVar[29]) sysVar[28] = sysVar[29];
+		}
+		if ((locks & (1 << 1)) && sysVar[200] > 0 && sysVar[202] > 1)
+			sysVar[202] = 1;
+		if ((locks & (1 << 2)) && sysVar[27] > 0 && sysVar[30] < 50000)
+			sysVar[30] = 50000;
+	} else if (esc_cache.game == S35_GAME_TOUSHIN2) {
+		if (sysVar[172] > 0) {
+			if (locks & (1 << 0)) {
+				if (sysVar[171] < sysVar[172]) sysVar[171] = sysVar[172];
+				if (sysVar[174] > 0 && sysVar[173] < sysVar[174]) sysVar[173] = sysVar[174];
+			}
+			if (locks & (1 << 1))
+				t2_enemy_onehit();
+			if ((locks & (1 << 2)) && sysVar[182] < 50000)
+				sysVar[182] = 50000;
+		}
+	} else if (esc_cache.game == S35_GAME_ONLYYOURECROSS) {
+		if (locks & (1 << 0))
+			oyr_heal_party();
+		if (locks & (1 << 1))
+			oyr_enemy_onehit();
+		if ((locks & (1 << 2)) && esc_valid_var(esc_cache.oyr_timer) &&
+		    sysVar[esc_cache.oyr_timer] > 0 && sysVar[esc_cache.oyr_timer] <= 9999)
+			sysVar[esc_cache.oyr_timer] = 9999;
+		if ((locks & (1 << 3)) && esc_valid_var(esc_cache.oyr_otoko) &&
+		    sysVar[esc_cache.oyr_otoko] < 20)
+			sysVar[esc_cache.oyr_otoko] = 20;
+	} else if (esc_cache.game == S35_GAME_PASTELCHIME) {
+		if (locks & (1 << 0))
+			pc1_heal_party();
+		if (locks & (1 << 1))
+			pc1_enemy_onehit();
+		if ((locks & (1 << 2)) && (s35_arr_get(408, 0) > 0 || s35_arr_get(408, 1) > 0) &&
+		    sysVar[400] < 50000)
+			sysVar[400] = 50000;
+	} else if (esc_cache.game == S35_GAME_DALK) {
+		if (locks & (1 << 0))
+			dk_heal_party();
+		if (locks & (1 << 1))
+			dk_enemy_onehit();
+		if ((locks & (1 << 2)) && s35_arr_get(169, 1) > 0 && sysVar[263] < 50000)
+			sysVar[263] = 50000;
+	} else if (esc_cache.game == S35_GAME_OUDOUYUUSHA) {
+		if ((locks & (1 << 0)) && sysVar[575] > 0) {
+			if (sysVar[574] < sysVar[575]) sysVar[574] = sysVar[575];
+			if (sysVar[577] > 0 && sysVar[576] < sysVar[577]) sysVar[576] = sysVar[577];
+		}
+		if ((locks & (1 << 1)) && sysVar[575] > 0 && sysVar[617] > 0 &&
+		    sysVar[616] > 1 && sysVar[616] <= sysVar[617])
+			sysVar[616] = 1;
+		if ((locks & (1 << 2)) && sysVar[575] > 0 && sysVar[580] < 50000)
+			sysVar[580] = 50000;
 	}
 }
 
@@ -1253,6 +2067,74 @@ static void update_live_state_sdl_thread(int locks, bool force) {
 		struct VarRef r0;
 		if (v_ref_indexed(399, 0, &r0) && r0.page > 0 && varPage[r0.page].value)
 			cJSON_AddNumberToObject(root, "ropes", varPage[r0.page].value[r0.index]);
+	} else if (esc_cache.game == S35_GAME_RANCE04) {
+		cJSON_AddNumberToObject(root, "gold", sysVar[462]);
+		cJSON_AddNumberToObject(root, "hp", s35_arr_get(128, 1));
+		cJSON_AddNumberToObject(root, "hpMax", s35_arr_get(129, 1));
+		cJSON_AddNumberToObject(root, "sp", s35_arr_get(130, 1));
+		cJSON_AddNumberToObject(root, "lv", s35_arr_get(123, 1));
+	} else if (esc_cache.game == S35_GAME_TSUMAMIGUI2) {
+		if (esc_valid_var(esc_cache.tm2_stamina)) cJSON_AddNumberToObject(root, "stamina", sysVar[esc_cache.tm2_stamina]);
+		if (esc_valid_var(esc_cache.tm2_stamina_max)) cJSON_AddNumberToObject(root, "staminaMax", sysVar[esc_cache.tm2_stamina_max]);
+		if (esc_valid_var(esc_cache.tm2_gold)) cJSON_AddNumberToObject(root, "gold", sysVar[esc_cache.tm2_gold]);
+		if (esc_valid_var(esc_cache.tm2_endurance)) cJSON_AddNumberToObject(root, "endurance", sysVar[esc_cache.tm2_endurance]);
+		if (esc_valid_var(esc_cache.tm2_tech)) cJSON_AddNumberToObject(root, "tech", sysVar[esc_cache.tm2_tech]);
+		if (esc_valid_var(esc_cache.tm2_kindness)) cJSON_AddNumberToObject(root, "kindness", sysVar[esc_cache.tm2_kindness]);
+		if (esc_valid_var(esc_cache.tm2_penalty)) cJSON_AddNumberToObject(root, "penalty", sysVar[esc_cache.tm2_penalty]);
+		if (esc_valid_var(esc_cache.tm2_day)) cJSON_AddNumberToObject(root, "day", sysVar[esc_cache.tm2_day]);
+	} else if (esc_cache.game == S35_GAME_TOUSHIN1) {
+		cJSON_AddNumberToObject(root, "hp", sysVar[26]);
+		cJSON_AddNumberToObject(root, "hpMax", sysVar[27]);
+		cJSON_AddNumberToObject(root, "mp", sysVar[28]);
+		cJSON_AddNumberToObject(root, "mpMax", sysVar[29]);
+		cJSON_AddNumberToObject(root, "vt", sysVar[28]);
+		cJSON_AddNumberToObject(root, "vtMax", sysVar[29]);
+		cJSON_AddNumberToObject(root, "gold", sysVar[30]);
+		cJSON_AddNumberToObject(root, "lv", sysVar[39]);
+		cJSON_AddNumberToObject(root, "enemyHp", sysVar[200] > 0 ? sysVar[202] : 0);
+	} else if (esc_cache.game == S35_GAME_TOUSHIN2) {
+		cJSON_AddNumberToObject(root, "hp", sysVar[171]);
+		cJSON_AddNumberToObject(root, "hpMax", sysVar[172]);
+		cJSON_AddNumberToObject(root, "sp", sysVar[173]);
+		cJSON_AddNumberToObject(root, "spMax", sysVar[174]);
+		cJSON_AddNumberToObject(root, "gold", sysVar[182]);
+		cJSON_AddNumberToObject(root, "lv", sysVar[169]);
+		cJSON_AddNumberToObject(root, "enemyHp", (sysVar[599] > 0 && sysVar[552] <= sysVar[599]) ? sysVar[552] : 0);
+	} else if (esc_cache.game == S35_GAME_ONLYYOURECROSS) {
+		cJSON_AddNumberToObject(root, "hp", s35_arr_get(esc_cache.oyr_hp, 1));
+		cJSON_AddNumberToObject(root, "hpMax", s35_arr_get(esc_cache.oyr_hp_max, 1));
+		if (esc_valid_var(esc_cache.oyr_otoko)) cJSON_AddNumberToObject(root, "otoko", sysVar[esc_cache.oyr_otoko]);
+		if (esc_valid_var(esc_cache.oyr_timer)) cJSON_AddNumberToObject(root, "timer", sysVar[esc_cache.oyr_timer]);
+		int oyr_ehp = 0;
+		if (esc_valid_var(esc_cache.oyr_in_battle) && sysVar[esc_cache.oyr_in_battle] == 1 &&
+		    esc_valid_var(esc_cache.oyr_enemy_id)) {
+			int eid = (int)sysVar[esc_cache.oyr_enemy_id];
+			if (eid > 0)
+				oyr_ehp = s35_arr_get(esc_cache.oyr_enemy_hp, eid);
+		}
+		cJSON_AddNumberToObject(root, "enemyHp", oyr_ehp);
+	} else if (esc_cache.game == S35_GAME_PASTELCHIME) {
+		int pc_slot = (s35_arr_get(408, 0) > 0) ? 0 : 1;
+		cJSON_AddNumberToObject(root, "gold", sysVar[400]);
+		cJSON_AddNumberToObject(root, "credits", sysVar[401]);
+		cJSON_AddNumberToObject(root, "hp", s35_arr_get(407, pc_slot));
+		cJSON_AddNumberToObject(root, "hpMax", s35_arr_get(408, pc_slot));
+		cJSON_AddNumberToObject(root, "mp", s35_arr_get(409, pc_slot));
+		cJSON_AddNumberToObject(root, "cp", s35_arr_get(411, pc_slot));
+	} else if (esc_cache.game == S35_GAME_DALK) {
+		cJSON_AddNumberToObject(root, "gold", sysVar[263]);
+		cJSON_AddNumberToObject(root, "dip", sysVar[280]);
+		cJSON_AddNumberToObject(root, "hp", s35_arr_get(156, 1));
+		cJSON_AddNumberToObject(root, "hpMax", s35_arr_get(169, 1));
+		cJSON_AddNumberToObject(root, "lv", s35_arr_get(151, 1));
+	} else if (esc_cache.game == S35_GAME_OUDOUYUUSHA) {
+		cJSON_AddNumberToObject(root, "hp", sysVar[574]);
+		cJSON_AddNumberToObject(root, "hpMax", sysVar[575]);
+		cJSON_AddNumberToObject(root, "mp", sysVar[576]);
+		cJSON_AddNumberToObject(root, "mpMax", sysVar[577]);
+		cJSON_AddNumberToObject(root, "gold", sysVar[580]);
+		cJSON_AddNumberToObject(root, "lv", sysVar[573]);
+		cJSON_AddNumberToObject(root, "enemyHp", (sysVar[617] > 0 && sysVar[616] <= sysVar[617]) ? sysVar[616] : 0);
 	}
 	pthread_mutex_unlock(&esc_cache_lock);
 

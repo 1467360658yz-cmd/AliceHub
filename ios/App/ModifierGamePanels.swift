@@ -219,6 +219,51 @@ struct ModifierGamePanel {
         .init("def", "防御"), .init("spd", "反应"), .init("border", "恋爱值"),
     ], boost: ["hp": 99, "hpMax": 99, "energy": 99, "love": 99, "atk": 99, "def": 99, "spd": 99, "border": 10])
 
+    private static let exPc2 = ModifierCharacters(prefix: "ex", fields: [level, experience] + hp + [
+        .init("mp", "当前 MP"), .init("mpMax", "最大 MP"), .init("cp", "当前 CP"), .init("cpMax", "最大 CP"),
+        .init("atk", "攻击"), .init("spd", "速度"), .init("mag", "魔力"), .init("hit", "命中"),
+        .init("love", "好感度"), .init("romance", "恋爱值"), .init("credits", "学分"),
+    ], boost: ["lv": 99, "hp": 9999, "hpMax": 9999, "mp": 999, "mpMax": 999, "cp": 999, "cpMax": 999,
+               "atk": 999, "spd": 999, "mag": 999, "hit": 999])
+
+    private static let exDg = ModifierCharacters(prefix: "ex", fields: [level, experience] + hp + [
+        .init("atk", "攻击"), .init("def", "防御"), .init("mag", "魔力"), .init("mdef", "魔防"),
+        .init("hit", "命中"), .init("eva", "回避"), .init("mov", "移动力"), .init("movMax", "最大移动"),
+        .init("special", "必杀次数"),
+    ], boost: ["lv": 99, "hp": 9999, "hpMax": 9999, "atk": 999, "def": 999, "mag": 999, "mdef": 999,
+               "hit": 999, "eva": 999, "mov": 20, "movMax": 20, "special": 99])
+
+    private static let exDnd = ModifierCharacters(prefix: "ex", fields: [level, experience] + hp + [
+        .init("atk", "攻击"),
+    ], boost: ["lv": 99, "hp": 9999, "hpMax": 9999, "atk": 999])
+
+    private static let exSs = ModifierCharacters(prefix: "ex", fields: hp + [
+        .init("mp", "当前 MP"), .init("mpMax", "最大 MP"), .init("ki", "当前气合"), .init("kiMax", "最大气合"),
+        .init("atk", "攻击"), .init("mag", "魔力"), .init("def", "防御"), .init("mdef", "魔防"),
+        .init("hit", "命中"), .init("eva", "回避"), .init("act", "行动速度"), .init("pts", "分配点"),
+    ], boost: ["hp": 9999, "hpMax": 9999, "mp": 999, "mpMax": 999, "ki": 999, "kiMax": 999,
+               "atk": 999, "mag": 999, "def": 999, "mdef": 999, "hit": 999, "eva": 999, "act": 999, "pts": 999])
+
+    private static let exHn = ModifierCharacters(prefix: "ex", fields: [level, experience] + hp + [
+        .init("sp", "当前 SP"), .init("spMax", "最大 SP"), .init("atk", "攻击"), .init("def", "防御"),
+        .init("spd", "速度"), .init("skillSpace", "技能栏"),
+    ], boost: ["lv": 99, "hp": 9999, "hpMax": 9999, "sp": 999, "spMax": 999,
+               "atk": 999, "def": 999, "spd": 999, "skillSpace": 99])
+
+    private static func pastelChime2Panel(_ id: String, _ name: String, locks: [String]) -> ModifierGamePanel {
+        ModifierGamePanel(id, name,
+            locks: locks,
+            cheats: exGoldCheats() + [
+                cheat("学分 +100", ["addCredits": 100]),
+                cheat("全员回满 HP/MP/CP", ["cheat": "fullHeal"]),
+                cheat("敌方 HP 设为 1", ["cheat": "enemy1Hp"]),
+                cheat("已持有道具补满 99", ["cheat": "maxItems"], highRisk: true),
+                cheat("全女主好感与恋爱值拉满", ["cheat": "maxAffection"], highRisk: true),
+                boostAll(exPc2),
+            ],
+            resources: [ModifierField("gold", "金钱"), ModifierField("credits", "学分")], characters: exPc2)
+    }
+
     private static func evenicle2Panel(_ id: String, _ name: String) -> ModifierGamePanel {
         ModifierGamePanel(id, name,
             locks: ["禁止随机遇敌", "我方满 HP", "无限技能点", "无限 BP", "敌方 1 HP", "无限金钱"],
@@ -429,6 +474,47 @@ struct ModifierGamePanel {
                 .init("sai", "行动骰子"), .init("peace", "和平度"),
                 .init("dark", "鬼畜度"), .init("libido", "欲求度"), .init("days", "期限天数"),
             ], characters: exHk),
+        pastelChime2Panel("pastelchime2", "帕斯蒂尔的铃音 Continue",
+            locks: ["全员满 HP/MP/CP", "敌方 1 HP 秒杀", "迷宫时间冻结"]),
+        pastelChime2Panel("paschacpp", "帕斯蒂尔的铃音 Continue++",
+            locks: ["全员满 HP/MP/CP", "敌方 1 HP 秒杀"]),
+        ModifierGamePanel("dalkgaiden", "DALK 外传",
+            locks: ["全员满体力/移动/必杀", "敌方 1 HP 秒杀"],
+            cheats: [
+                cheat("全员回满体力与行动", ["cheat": "fullHeal"]),
+                cheat("敌方 HP 设为 1", ["cheat": "enemy1Hp"]),
+                cheat("重置当前回合为 1", ["cheat": "resetTurn"], highRisk: true),
+                boostAll(exDg),
+            ], characters: exDg),
+        ModifierGamePanel("dungeonsdolls", "地下城与人偶",
+            locks: ["全员满 HP 并解麻痹", "敌方 1 HP 秒杀", "禁止随机遇敌"],
+            cheats: [
+                cheat("全员回满 HP 与槽位", ["cheat": "fullHeal"]),
+                cheat("敌方 HP 设为 1", ["cheat": "enemy1Hp"]),
+                cheat("解锁全部人偶", ["cheat": "unlockDolls"], highRisk: true),
+                boostAll(exDnd),
+            ], characters: exDnd),
+        ModifierGamePanel("shamanssanctuary", "巫女之圣域",
+            locks: ["全员满体力/精神/气合", "敌方 1 HP 秒杀"],
+            cheats: [
+                cheat("共享经验 +50000", ["addExp": 50_000]),
+                cheat("共享经验设为 999999", ["exp": 999_999], highRisk: true),
+                cheat("全员回满体力/精神/气合", ["cheat": "fullHeal"]),
+                cheat("敌方 HP 设为 1", ["cheat": "enemy1Hp"]),
+                boostAll(exSs),
+            ],
+            resources: [ModifierField("exp", "共享经验")], characters: exSs),
+        ModifierGamePanel("harukaninja", "超昂闪忍遥 疾风！？忍者大作战",
+            locks: ["全员满 HP 与 SP", "敌方 1 HP 秒杀"],
+            cheats: [
+                cheat("技能券 +100", ["addTickets": 100]),
+                cheat("技能券设为 9999", ["tickets": 9999], highRisk: true),
+                cheat("全员回满 HP 与 SP", ["cheat": "fullHeal"]),
+                cheat("敌方 HP 设为 1", ["cheat": "enemy1Hp"]),
+                cheat("技能与被动补满", ["cheat": "maxItems"], highRisk: true),
+                boostAll(exHn),
+            ],
+            resources: [ModifierField("tickets", "技能券")], characters: exHn),
     ]
 
     static let all: [ModifierGamePanel] = corePanels + extraPanels
@@ -578,6 +664,106 @@ struct ModifierGamePanel {
             actions: [
                 .init("资金 +10000", "kn_gold_add=10000"), .init("资金拉满", "kn_gold_max", highRisk: true),
                 .init("补满消耗品", "kn_items_max", highRisk: true),
+            ]
+        ),
+        System35ModifierPanel(
+            game: ModifierGame(id: "rance04", name: "兰斯 4", lockGame: nil,
+                locks: locks(["全员满 HP 与气力", "敌方 1 HP 秒杀", "无限金钱"]),
+                cheats: [], supportsCheatCodes: false),
+            fields: [("gold", "金钱"), ("hp", "当前 HP"), ("hpMax", "最大 HP"), ("sp", "气力"), ("lv", "等级")],
+            actions: [
+                .init("资金 +10000", "r04_gold_add=10000"), .init("资金拉满", "r04_gold_max", highRisk: true),
+                .init("全员回满 HP 与气力", "r04_heal"), .init("敌方 HP 设为 1", "r04_enemy_onehit"),
+                .init("重置我方行动", "r04_reset_actions"), .init("经验 +5000", "r04_exp_add=5000", highRisk: true),
+                .init("全能力强化", "r04_stats_boost", highRisk: true),
+            ]
+        ),
+        System35ModifierPanel(
+            game: ModifierGame(id: "tsumamigui2", name: "妻中蜜 2", lockGame: nil,
+                locks: locks(["无限体力", "无限金钱", "零惩罚与零优树不满度"]),
+                cheats: [], supportsCheatCodes: false),
+            fields: [("stamina", "体力"), ("staminaMax", "最大体力"), ("gold", "金钱"),
+                     ("endurance", "耐久力"), ("tech", "技巧"), ("kindness", "温柔"), ("penalty", "惩罚")],
+            actions: [
+                .init("回满体力", "tm2_stamina_max"), .init("资金 +1000", "tm2_gold_add=1000"),
+                .init("资金拉满", "tm2_gold_max", highRisk: true), .init("全能力强化", "tm2_stats_max", highRisk: true),
+                .init("女主好感度全满", "tm2_love_max", highRisk: true), .init("清除惩罚与不满度", "tm2_clear_penalty"),
+                .init("解锁回想与鉴赏", "tm2_unlock_recall", highRisk: true),
+            ]
+        ),
+        System35ModifierPanel(
+            game: ModifierGame(id: "toushin1", name: "斗神都市", lockGame: nil,
+                locks: locks(["锁定满 HP 与气力", "敌方 1 HP 秒杀", "无限金钱"]),
+                cheats: [], supportsCheatCodes: false),
+            fields: [("hp", "当前 HP"), ("hpMax", "最大 HP"), ("vt", "气力"), ("vtMax", "最大气力"),
+                     ("gold", "金钱"), ("lv", "等级"), ("enemyHp", "敌方 HP")],
+            actions: [
+                .init("资金 +10000", "t1_gold_add=10000"), .init("资金拉满", "t1_gold_max", highRisk: true),
+                .init("恢复满 HP 与气力", "t1_heal"), .init("敌方 HP 设为 1", "t1_enemy_onehit"),
+                .init("经验 +5000", "t1_exp_add=5000", highRisk: true), .init("补满消耗品", "t1_items_max", highRisk: true),
+                .init("全能力强化", "t1_stats_boost", highRisk: true),
+            ]
+        ),
+        System35ModifierPanel(
+            game: ModifierGame(id: "toushin2", name: "斗神都市 II", lockGame: nil,
+                locks: locks(["锁定满 HP 与 SP", "敌方 1 HP 秒杀", "无限金钱"]),
+                cheats: [], supportsCheatCodes: false),
+            fields: [("hp", "当前 HP"), ("hpMax", "最大 HP"), ("sp", "当前 SP"), ("spMax", "最大 SP"),
+                     ("gold", "金钱"), ("lv", "等级"), ("enemyHp", "敌方 HP")],
+            actions: [
+                .init("资金 +10000", "t2_gold_add=10000"), .init("资金拉满", "t2_gold_max", highRisk: true),
+                .init("恢复满 HP 与 SP", "t2_heal"), .init("敌方 HP 设为 1", "t2_enemy_onehit"),
+                .init("经验 +5000", "t2_exp_add=5000", highRisk: true), .init("全能力强化", "t2_stats_boost", highRisk: true),
+            ]
+        ),
+        System35ModifierPanel(
+            game: ModifierGame(id: "onlyyourecross", name: "Only You -Re Cross-", lockGame: nil,
+                locks: locks(["全员满 HP", "敌方 1 HP 秒杀", "冻结大王倒计时", "满汉值"]),
+                cheats: [], supportsCheatCodes: false),
+            fields: [("hp", "当前 HP"), ("hpMax", "最大 HP"), ("otoko", "汉值"), ("timer", "倒计时"), ("enemyHp", "敌方 HP")],
+            actions: [
+                .init("恢复满 HP", "oyr_heal"), .init("敌方 HP 设为 1", "oyr_enemy_onehit"),
+                .init("重置倒计时", "oyr_timer_max"), .init("汉值拉满", "oyr_otoko_max"),
+                .init("全能力强化", "oyr_stats_boost", highRisk: true), .init("解锁全部技能", "oyr_skills_unlock", highRisk: true),
+                .init("解锁鉴赏", "oyr_unlock_gallery", highRisk: true),
+            ]
+        ),
+        System35ModifierPanel(
+            game: ModifierGame(id: "pastelchime", name: "帕斯蒂尔的铃音", lockGame: nil,
+                locks: locks(["全员满 HP/MP/CP", "敌方 1 HP 秒杀", "无限金钱"]),
+                cheats: [], supportsCheatCodes: false),
+            fields: [("gold", "金钱"), ("credits", "学分"), ("hp", "当前 HP"),
+                     ("hpMax", "最大 HP"), ("mp", "当前 MP"), ("cp", "当前 CP")],
+            actions: [
+                .init("资金 +10000", "pc1_gold_add=10000"), .init("资金拉满", "pc1_gold_max", highRisk: true),
+                .init("学分 +100", "pc1_credits_add=100"), .init("全员回满 HP/MP/CP", "pc1_heal"),
+                .init("敌方 HP 设为 1", "pc1_enemy_onehit"), .init("经验 +5000", "pc1_exp_add=5000", highRisk: true),
+                .init("女主好感度全满", "pc1_love_max", highRisk: true), .init("全能力强化", "pc1_stats_boost", highRisk: true),
+            ]
+        ),
+        System35ModifierPanel(
+            game: ModifierGame(id: "dalk", name: "DALK", lockGame: nil,
+                locks: locks(["全员满 HP", "敌方 1 HP 秒杀", "无限金钱"]),
+                cheats: [], supportsCheatCodes: false),
+            fields: [("gold", "金钱"), ("dip", "DIP"), ("hp", "当前 HP"), ("hpMax", "最大 HP"), ("lv", "等级")],
+            actions: [
+                .init("资金 +10000", "dk_gold_add=10000"), .init("资金拉满", "dk_gold_max", highRisk: true),
+                .init("DIP +5000", "dk_dip_add=5000"), .init("恢复满 HP", "dk_heal"),
+                .init("敌方 HP 设为 1", "dk_enemy_onehit"), .init("补满药水", "dk_potions_max", highRisk: true),
+                .init("经验 +5000", "dk_exp_add=5000", highRisk: true), .init("全能力强化", "dk_stats_boost", highRisk: true),
+            ]
+        ),
+        System35ModifierPanel(
+            game: ModifierGame(id: "oudouyuusha", name: "王道勇者", lockGame: nil,
+                locks: locks(["锁定满 HP 与 MP", "敌方 1 HP 秒杀", "无限金钱"]),
+                cheats: [], supportsCheatCodes: false),
+            fields: [("hp", "当前 HP"), ("hpMax", "最大 HP"), ("mp", "当前 MP"), ("mpMax", "最大 MP"),
+                     ("gold", "金钱"), ("lv", "等级"), ("enemyHp", "敌方 HP")],
+            actions: [
+                .init("资金 +10000", "oy_gold_add=10000"), .init("资金拉满", "oy_gold_max", highRisk: true),
+                .init("恢复满 HP 与 MP", "oy_heal"), .init("敌方 HP 设为 1", "oy_enemy_onehit"),
+                .init("经验 +5000", "oy_exp_add=5000", highRisk: true), .init("解锁全部技能", "oy_skills_unlock", highRisk: true),
+                .init("补满消耗品", "oy_items_max", highRisk: true), .init("全能力强化", "oy_stats_boost", highRisk: true),
             ]
         ),
     ]

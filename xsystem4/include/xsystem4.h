@@ -178,6 +178,11 @@ extern bool game_dorapeko;
 extern bool game_pascha3;
 extern bool game_sanbiki;
 extern bool game_haniwapetit;
+extern bool game_pastelchime2;
+extern bool game_paschacpp;
+extern bool game_dalkgaiden;
+extern bool game_shamanssanctuary;
+extern bool game_harukaninja;
 
 bool sys_is_sdl_main_thread(void);
 bool msgskip_get_flag(int msgnum);

@@ -441,7 +441,22 @@ class FloatingModifierOverlay(private val activity: Activity) {
             ).show()
         }
 
-        if (isLegacySystem3) {
+        val legacySys3CatalogSpec = if (isLegacySystem3) {
+            xsAct?.currentGenericModifierGameId()
+                ?.let { GenericModifierRegistry.find(it) }
+                ?.takeIf { it.isSystem3 }
+        } else {
+            null
+        }
+        val j = readLiveJson()
+        val legacySys3Spec = if (isLegacySystem3) {
+            legacySys3CatalogSpec
+                ?: GenericModifierRegistry.find(j.optString("game"))?.takeIf { it.isSystem3 }
+        } else {
+            null
+        }
+
+        if (isLegacySystem3 && legacySys3Spec == null) {
             val sys3Entries = mutableListOf<Pair<String, () -> Unit>>(
                 aiItemLabel to aiItemAction
             )
@@ -481,13 +496,21 @@ class FloatingModifierOverlay(private val activity: Activity) {
             return
         }
 
-        xsAct?.setCtrlSkipLatched(false)
+        if (!isLegacySystem3) {
+            xsAct?.setCtrlSkipLatched(false)
+        }
         val ctrlEnabled = GameModifierBridge.isCtrlOverlayEnabled(activity)
         val ctrlVisible = ctrlEnabled && (xsAct?.isCtrlOverlayCurrentlyVisible()
             ?: GameModifierBridge.isCtrlOverlayVisible(activity))
-        val j = readLiveJson()
-        val genericSpec = GenericModifierRegistry.find(j.optString("game"))
+        val isSys35Engine = !isLegacySystem3 && (xsAct?.isSystem3xGame() == true)
+        val rawGenericSpec = legacySys3Spec
+            ?: GenericModifierRegistry.find(j.optString("game"))
             ?: xsAct?.currentGenericModifierGameId()?.let { GenericModifierRegistry.find(it) }
+        val genericSpec = when {
+            isLegacySystem3 -> rawGenericSpec?.takeIf { it.isSystem3 }
+            isSys35Engine -> rawGenericSpec?.takeIf { it.isSystem35 }
+            else -> rawGenericSpec
+        }
         val isEvenicleFamily = genericSpec == null &&
             (j.optBoolean("isEvenicle", false) || (xsAct?.isEvenicleFamilyGame() ?: false))
         val isNonModifierBuiltIn = genericSpec == null && !isEvenicleFamily && (xsAct?.isNonModifierBuiltInGame() ?: false)
@@ -501,7 +524,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
         val isRance09 = genericSpec == null && !isNonModifierBuiltIn && !isDohnaDohna && !isEvenicle && !isSengokuRance && !isRance01 && !isRance02 && !isRance03 && !isRance08 && j.optBoolean("isRance09", xsAct?.isRance09Game() ?: false)
         val isEscalayer = genericSpec == null && !isNonModifierBuiltIn && !isDohnaDohna && !isEvenicle && !isSengokuRance && !isRance01 && !isRance02 && !isRance03 && !isRance08 && !isRance09 &&
             (j.optString("game") == "escalayer" || (xsAct?.isEscalayerGame() ?: false))
-        val isSys3x = xsAct?.isSystem3xGame() ?: (isEscalayer || (genericSpec?.isSystem35 == true))
+        val isSys3x = xsAct?.isSystem3xGame() ?: (isEscalayer || (genericSpec?.usesStringActions == true))
         val isRance10 = genericSpec == null && !isNonModifierBuiltIn && !isDohnaDohna && !isEvenicle && !isSengokuRance && !isRance01 && !isRance02 && !isRance03 && !isRance08 && !isRance09 && !isEscalayer && !isSys3x &&
             j.optBoolean("isRance10", xsAct?.isRance10Game() ?: false)
         val inGame = j.optBoolean("inGame", false)
@@ -524,7 +547,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
 
         val titleText = if (genericSpec != null) {
             val gName = genericSpec.name.resolve(isZh, isJa)
-            if (!genericSpec.isSystem35 && !inGame) {
+            if (!genericSpec.usesStringActions && !inGame) {
                 tr("$gName · 未进入游戏", "$gName · 未開始", "$gName · Title")
             } else {
                 val stats = genericSpec.summaryFields.mapNotNull { (k, lbl) ->
@@ -727,9 +750,11 @@ class FloatingModifierOverlay(private val activity: Activity) {
         val sbPct = GameModifierBridge.getScrollbarScalePercent(activity, uiScaleGameKey)
 
         val menuEntries = mutableListOf<Pair<String, () -> Unit>>()
-        menuEntries.add(
-            tr("游戏倍速 · $speedLabel…", "ゲーム速度 · $speedLabel…", "Game Speed · $speedLabel…") to { showGameSpeedDialog() }
-        )
+        if (!isLegacySystem3) {
+            menuEntries.add(
+                tr("游戏倍速 · $speedLabel…", "ゲーム速度 · $speedLabel…", "Game Speed · $speedLabel…") to { showGameSpeedDialog() }
+            )
+        }
         if (isRance10) {
             menuEntries.add(
                 tr("实时锁定 · $lockCount 项…", "リアルタイムロック · $lockCount 項目…", "Live Locks · $lockCount…") to { showLocksDialog() }
@@ -833,18 +858,18 @@ class FloatingModifierOverlay(private val activity: Activity) {
                     tr("常用作弊…", "定番チート…", "Common Cheats…") to { showGenericCheatsDialog(genericSpec) }
                 )
             }
-            if (!genericSpec.isSystem35 && genericSpec.resources.isNotEmpty()) {
+            if (!genericSpec.usesStringActions && genericSpec.resources.isNotEmpty()) {
                 menuEntries.add(
                     tr("数值与资源…", "数値・リソース…", "Edit Resources…") to { showGenericResourcesDialog(genericSpec) }
                 )
             }
-            if (!genericSpec.isSystem35 && genericSpec.charFields.isNotEmpty()) {
+            if (!genericSpec.usesStringActions && genericSpec.charFields.isNotEmpty()) {
                 menuEntries.add(
                     tr("角色属性…", "キャラ編集…", "Edit Characters…") to { showGenericSelectCharDialog(genericSpec) }
                 )
             }
         }
-        if (!isSys3x) {
+        if (!isSys3x && !isLegacySystem3) {
             menuEntries.add(
                 tr("字体大小 · $fontPct%…", "文字サイズ · $fontPct%…", "Font Size · $fontPct%…") to { showFontScaleDialog() }
             )
@@ -877,75 +902,77 @@ class FloatingModifierOverlay(private val activity: Activity) {
         if (showTransparentToggle || aiCfg.overlayLocked) {
             menuEntries.add(lockItemLabel to lockItemAction)
         }
-        menuEntries.add(
-            ctrlItemLabel to {
-                val nextVisible = !ctrlVisible
-                if (!GameModifierBridge.isCtrlOverlayEnabled(activity) && nextVisible) {
-                    GameModifierBridge.setCtrlOverlayEnabled(activity, true)
+        if (!isLegacySystem3) {
+            menuEntries.add(
+                ctrlItemLabel to {
+                    val nextVisible = !ctrlVisible
+                    if (!GameModifierBridge.isCtrlOverlayEnabled(activity) && nextVisible) {
+                        GameModifierBridge.setCtrlOverlayEnabled(activity, true)
+                    }
+                    val applied = if (xsAct != null) {
+                        xsAct.setCtrlOverlayVisible(nextVisible)
+                        xsAct.isCtrlOverlayCurrentlyVisible()
+                    } else {
+                        GameModifierBridge.setCtrlOverlayVisible(activity, nextVisible)
+                        nextVisible
+                    }
+                    Toast.makeText(
+                        activity,
+                        if (applied) tr("已显示 Ctrl 快进键", "Ctrl早送りを表示しました", "Ctrl skip shown")
+                        else tr("已隐藏 Ctrl 快进键", "Ctrl早送りを非表示にしました", "Ctrl skip hidden"),
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
-                val applied = if (xsAct != null) {
-                    xsAct.setCtrlOverlayVisible(nextVisible)
-                    xsAct.isCtrlOverlayCurrentlyVisible()
-                } else {
-                    GameModifierBridge.setCtrlOverlayVisible(activity, nextVisible)
-                    nextVisible
-                }
-                Toast.makeText(
-                    activity,
-                    if (applied) tr("已显示 Ctrl 快进键", "Ctrl早送りを表示しました", "Ctrl skip shown")
-                    else tr("已隐藏 Ctrl 快进键", "Ctrl早送りを非表示にしました", "Ctrl skip hidden"),
-                    Toast.LENGTH_SHORT
-                ).show()
+            )
+            val curPadProfile = xsAct?.getActiveGamepadProfile() ?: GamepadBridge.loadProfile(activity, null)
+            val vpadLabel = if (curPadProfile.virtual.enabled) {
+                tr("虚拟手柄 · 开", "仮想パッド · ON", "Virtual Pad · ON")
+            } else {
+                tr("虚拟手柄 · 关", "仮想パッド · OFF", "Virtual Pad · OFF")
             }
-        )
-        val curPadProfile = xsAct?.getActiveGamepadProfile() ?: GamepadBridge.loadProfile(activity, null)
-        val vpadLabel = if (curPadProfile.virtual.enabled) {
-            tr("虚拟手柄 · 开", "仮想パッド · ON", "Virtual Pad · ON")
-        } else {
-            tr("虚拟手柄 · 关", "仮想パッド · OFF", "Virtual Pad · OFF")
+            menuEntries.add(
+                vpadLabel to {
+                    val shown = if (xsAct != null) {
+                        xsAct.toggleVirtualGamepadEnabled()
+                    } else {
+                        val next = curPadProfile.copy(
+                            virtual = curPadProfile.virtual.copy(enabled = !curPadProfile.virtual.enabled)
+                        )
+                        GamepadBridge.saveProfile(activity, next, null, false)
+                        GamepadBridge.syncProfileToNative(next)
+                        next.virtual.enabled
+                    }
+                    Toast.makeText(
+                        activity,
+                        if (shown) tr("虚拟手柄已开启", "仮想パッドON", "Virtual Pad ON")
+                        else tr("虚拟手柄已关闭", "仮想パッドOFF", "Virtual Pad OFF"),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            )
+            menuEntries.add(
+                tr(
+                    "手柄灵敏度 · ${curPadProfile.physical.cursorSpeedPct}%",
+                    "パッド感度 · ${curPadProfile.physical.cursorSpeedPct}%",
+                    "Gamepad Sensitivity · ${curPadProfile.physical.cursorSpeedPct}%"
+                ) to {
+                    showGamepadSensitivityDialog(curPadProfile, xsAct)
+                }
+            )
+            // Keep the menu entry so players can learn where to edit, but both
+            // branches refuse in-session button/layout changes (settings/hub only).
+            menuEntries.add(
+                tr("手柄与按键…", "パッド設定…", "Gamepad…") to {
+                    if (xsAct != null) {
+                        xsAct.openGamepadConfigDialog()
+                    } else {
+                        GamepadConfigDialog.show(activity, null, onProfileUpdated = { saved ->
+                            GamepadBridge.syncProfileToNative(saved)
+                        })
+                    }
+                }
+            )
         }
-        menuEntries.add(
-            vpadLabel to {
-                val shown = if (xsAct != null) {
-                    xsAct.toggleVirtualGamepadEnabled()
-                } else {
-                    val next = curPadProfile.copy(
-                        virtual = curPadProfile.virtual.copy(enabled = !curPadProfile.virtual.enabled)
-                    )
-                    GamepadBridge.saveProfile(activity, next, null, false)
-                    GamepadBridge.syncProfileToNative(next)
-                    next.virtual.enabled
-                }
-                Toast.makeText(
-                    activity,
-                    if (shown) tr("虚拟手柄已开启", "仮想パッドON", "Virtual Pad ON")
-                    else tr("虚拟手柄已关闭", "仮想パッドOFF", "Virtual Pad OFF"),
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        )
-        menuEntries.add(
-            tr(
-                "手柄灵敏度 · ${curPadProfile.physical.cursorSpeedPct}%",
-                "パッド感度 · ${curPadProfile.physical.cursorSpeedPct}%",
-                "Gamepad Sensitivity · ${curPadProfile.physical.cursorSpeedPct}%"
-            ) to {
-                showGamepadSensitivityDialog(curPadProfile, xsAct)
-            }
-        )
-        // Keep the menu entry so players can learn where to edit, but both
-        // branches refuse in-session button/layout changes (settings/hub only).
-        menuEntries.add(
-            tr("手柄与按键…", "パッド設定…", "Gamepad…") to {
-                if (xsAct != null) {
-                    xsAct.openGamepadConfigDialog()
-                } else {
-                    GamepadConfigDialog.show(activity, null, onProfileUpdated = { saved ->
-                        GamepadBridge.syncProfileToNative(saved)
-                    })
-                }
-            }
-        )
         if (isRance10) {
             menuEntries.addAll(
                 listOf(
@@ -1112,11 +1139,11 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 mask = if (isChecked) (mask or bit) else (mask and bit.inv())
             }
             .setPositiveButton(R.string.ok) { _, _ ->
-                GameModifierBridge.setSavedGenericLockMask(activity, spec.id, mask, spec.isSystem35)
+                GameModifierBridge.setSavedGenericLockMask(activity, spec.id, mask, spec.usesStringActions)
                 Toast.makeText(activity, tr("已更新锁定项", "ロックを更新しました", "Locks updated"), Toast.LENGTH_SHORT).show()
             }
             .setNeutralButton(tr("全部关闭", "全解除", "Clear All")) { _, _ ->
-                GameModifierBridge.setSavedGenericLockMask(activity, spec.id, 0, spec.isSystem35)
+                GameModifierBridge.setSavedGenericLockMask(activity, spec.id, 0, spec.usesStringActions)
                 Toast.makeText(activity, tr("已关闭全部锁定", "全解除しました", "All locks cleared"), Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton(R.string.cancel, null)
@@ -1125,11 +1152,11 @@ class FloatingModifierOverlay(private val activity: Activity) {
 
     private fun showGenericCheatsDialog(spec: GenericModifierSpec) {
         val j = readLiveJson()
-        if (!spec.isSystem35 && !j.optBoolean("inGame", false)) {
+        if (!spec.usesStringActions && !j.optBoolean("inGame", false)) {
             Toast.makeText(activity, tr("请先进入游戏", "先にゲームを開始してください", "Please enter game first"), Toast.LENGTH_SHORT).show()
             return
         }
-        if (spec.isSystem35 && j.optString("game") == "system3") {
+        if (spec.usesStringActions && j.optString("game") == "system3") {
             Toast.makeText(
                 activity,
                 tr("尚未识别游戏变量表，请进入游戏后再试", "ゲーム変数を認識できませんでした。ゲーム開始後に再試行してください", "Game variables not recognized yet; enter game and retry"),

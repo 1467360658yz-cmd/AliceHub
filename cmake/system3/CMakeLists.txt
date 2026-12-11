@@ -5119,6 +5119,75 @@ alicehub_patch_replace(patched_nact_cpp
 	delete mako;
 	delete msgskip;]=]
   "NACT::~NACT clear buffered Android inject state")
+alicehub_patch_replace(patched_nact_cpp
+  [=[#include "nact.h"]=]
+  [=[#include "nact.h"
+#include "system3_modifier.h"]=]
+  "nact.cpp include system3_modifier.h")
+alicehub_patch_replace(patched_nact_cpp
+  [=[NACT::~NACT()
+{
+	if (sdl_gamecontroller) {]=]
+  [=[NACT::~NACT()
+{
+	system3_modifier_reset(nullptr);
+	if (sdl_gamecontroller) {]=]
+  "NACT::~NACT reset system3 modifier state")
+alicehub_patch_replace(patched_nact_cpp
+  [=[int NACT::mainloop()
+{
+	msgskip->load_from_file();
+
+	int sleep_cnt = 0;
+	while(!terminate) {
+#ifdef ENABLE_DEBUGGER
+		if (g_debugger && g_debugger->trapped()) {
+			sco.update_cmd_addr();
+			ags->update_screen();
+			g_debugger->repl(0);
+		}
+#endif
+		execute();
+		// 512コマンド実行毎にSleep(10)
+		if(!(sleep_cnt = (sleep_cnt + 1) & 0x1ff)) {
+			sys_sleep(10);
+		}
+	}]=]
+  [=[int NACT::mainloop()
+{
+	msgskip->load_from_file();
+	system3_modifier_reset(this);
+
+	int sleep_cnt = 0;
+	while(!terminate) {
+#ifdef ENABLE_DEBUGGER
+		if (g_debugger && g_debugger->trapped()) {
+			sco.update_cmd_addr();
+			ags->update_screen();
+			g_debugger->repl(0);
+		}
+#endif
+		execute();
+		if ((sleep_cnt & 0x3f) == 0) {
+			system3_modifier_tick(this);
+		}
+		// 512コマンド実行毎にSleep(10)
+		if(!terminate && !(sleep_cnt = (sleep_cnt + 1) & 0x1ff)) {
+			sys_sleep(10);
+		}
+	}]=]
+  "NACT::mainloop reset and throttled tick for system3 modifier")
+alicehub_patch_replace(patched_nact_cpp
+  [=[void NACT::sys_sleep(int ms) {
+	Uint32 t0 = SDL_GetTicks();
+	pump_events();
+	ags->update_screen();]=]
+  [=[void NACT::sys_sleep(int ms) {
+	Uint32 t0 = SDL_GetTicks();
+	pump_events();
+	system3_modifier_tick(this);
+	ags->update_screen();]=]
+  "NACT::sys_sleep tick system3 modifier")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/nact.cpp" CONTENT "${patched_nact_cpp}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/nact.cpp")
 
@@ -7901,6 +7970,7 @@ file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/texthook.cpp" CONTENT "${patc
 
 target_sources(system3 PRIVATE
   platform.cpp
+  system3_modifier.cpp
   "${sdlmain_source}"
   "${CMAKE_CURRENT_BINARY_DIR}/config.cpp"
   "${CMAKE_CURRENT_BINARY_DIR}/fileio.cpp"
@@ -7916,7 +7986,8 @@ target_sources(system3 PRIVATE
   ${vm_sources})
 target_include_directories(system3 PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${src}" "${src}/sys"
   "${ymfm_SOURCE_DIR}/src" "${sdl2_ttf_SOURCE_DIR}"
-  "${system3_source_SOURCE_DIR}/deps/dr_libs" "${system3_source_SOURCE_DIR}/deps/stb")
+  "${system3_source_SOURCE_DIR}/deps/dr_libs" "${system3_source_SOURCE_DIR}/deps/stb"
+  "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(system3 PRIVATE cxx_std_17)
 target_link_libraries(system3 PRIVATE SDL2::SDL2 Freetype::Freetype)
 set_target_properties(system3 PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden

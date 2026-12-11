@@ -703,10 +703,11 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
             (genericSpec != null && genericSpec.locks.isNotEmpty())
         val resolvedGameId = resolvedGameIdForCurrentTarget(target)
         val isSystem3x = isEscalayer ||
-            genericSpec?.isSystem35 == true ||
+            genericSpec?.usesStringActions == true ||
             resolvedGameId == GameCatalog.ID_KICHIKUOU ||
             resolvedGameId == GameCatalog.ID_DAIAKUJI ||
-            GameCatalog.isSystem3xGameDir(target.externalGameDir)
+            GameCatalog.isSystem3xGameDir(target.externalGameDir) ||
+            GameCatalog.isLegacySystem3GameDir(target.externalGameDir)
 
         val summary = if (isRance10) {
             val hasGlobal = GameModifierBridge.hasGlobalSaveFiles(saveDir)
@@ -1457,7 +1458,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
             showBitmaskLockDialog(
                 lockDefs,
                 GameModifierBridge.getSavedGenericLockMask(this, genericSpec.id)
-            ) { GameModifierBridge.setSavedGenericLockMask(this, genericSpec.id, it, genericSpec.isSystem35) }
+            ) { GameModifierBridge.setSavedGenericLockMask(this, genericSpec.id, it, genericSpec.usesStringActions) }
             return
         }
         if (!isCurrentTargetRance10() && isCurrentTargetDohnaDohna()) {

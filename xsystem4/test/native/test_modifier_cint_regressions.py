@@ -26,8 +26,14 @@ and xsystem4/src/modifier.c:
 
 Run: PYTHONPATH=xsystem4/test/native python3 -m unittest xsystem4/test/native/test_modifier_cint_regressions.py
 """
+from pathlib import Path
 import re
+import sys
 import unittest
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
 
 from test_evenicle2_regressions import ROOT, compile_and_run
 from test_vm_reign_regressions import extract_function
@@ -766,8 +772,8 @@ static struct page bb_uo[2], bb_ud[2], bb_bst[2];
 static int32_t vm_dd_clamp(int32_t n, int32_t lo, int32_t hi) { return n < lo ? lo : n > hi ? hi : n; }
 static int32_t ex_get_global_int(const char *n1, const char *n2, int32_t def) { (void)n1; (void)n2; return def; }
 static bool ex_set_global_int(const char *n1, const char *n2, int32_t v) { (void)n1; (void)n2; (void)v; return true; }
-static void ex_t3_locks(int mask) { (void)mask; }
-static void ex_bb_locks(int mask) { (void)mask; }
+static void ex_t3_locks(int mask, bool one_shot) { (void)mask; (void)one_shot; }
+static void ex_bb_locks(int mask, bool one_shot) { (void)mask; (void)one_shot; }
 
 static struct page *vm_get_global_page(const char *n1, const char *n2)
 {
@@ -949,7 +955,7 @@ static bool ex_set_global_int(const char *n1, const char *n2, int32_t v) { (void
 static int32_t ex_db_get_gold(struct page *gv) { (void)gv; return 0; }
 static void ex_db_set_gold(struct page *gv, int32_t v) { (void)gv; (void)v; }
 static void ex_dt_locks(int m) { (void)m; }
-static void ex_yk_locks(int m) { (void)m; }
+static void ex_yk_locks(int m, bool one_shot) { (void)m; (void)one_shot; }
 static void ex_wd_locks(int m) { (void)m; }
 static void ex_sb_locks(int m) { (void)m; }
 static void ex_ok_locks(int m) { (void)m; }
@@ -1153,7 +1159,7 @@ int main(void)
 #include <string.h>
 #include "cJSON.h"
 
-#define EX_MAX_GAMES 32
+#define EX_MAX_GAMES 40
 static pthread_mutex_t g_mod_mutex = PTHREAD_MUTEX_INITIALIZER;
 static int g_live_lock_mask = 7;
 
@@ -1163,6 +1169,8 @@ static bool game_night_remaster, game_waidonyo, game_sanbiki, game_dorapeko;
 static bool game_haruurare, game_oyakorankan, game_tsumashibori, game_okusama;
 static bool game_okusama_ntr, game_escalayer_reboot, game_ixseal = true;
 static bool game_pascha3, game_haharanman, game_tsumamigui3, game_maman, game_haruka;
+static bool game_pastelchime2, game_paschacpp, game_dalkgaiden;
+static bool game_dungeons_and_dolls, game_shamanssanctuary, game_harukaninja;
 
 static int ui_scale_calls = 0;
 static int persist_calls = 0;
@@ -1205,6 +1213,11 @@ static void ex_hhr_action(cJSON *a) { (void)a; }
 static void ex_t3g_action(cJSON *a) { (void)a; }
 static void ex_mm_action(cJSON *a) { (void)a; }
 static void ex_hk_action(cJSON *a) { (void)a; }
+static void ex_pc2_action(cJSON *a, bool is_plus) { (void)a; (void)is_plus; }
+static void ex_dg_action(cJSON *a) { (void)a; }
+static void ex_dnd_action(cJSON *a) { (void)a; }
+static void ex_ss_action(cJSON *a) { (void)a; }
+static void ex_hn_action(cJSON *a) { (void)a; }
 
 """ + slots_decl + "\n" + funcs + r"""
 
@@ -1226,6 +1239,64 @@ int main(void)
     return 0;
 }
 """, [ROOT / "src/cJSON.c"], ["-lm", "-pthread"])
+
+    def test_harukaninja_cint_roundtrip(self):
+        defines = extract_defines(EXTRA_INC, r"EX_KEY_HARUKANINJA")
+        funcs = "\n\n".join(extract_function(EXTRA_INC, fn) for fn in (
+            "ex_hn_cint_read",
+            "ex_hn_cint_write",
+        ))
+        compile_and_run(r"""
+#include <assert.h>
+#include <limits.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+enum page_type { STRUCT_PAGE = 1, ARRAY_PAGE = 2 };
+union vm_value { int32_t i; float f; };
+struct page {
+    enum page_type type;
+    int nr_vars;
+    union vm_value values[4];
+};
+
+""" + defines + "\n" + funcs + r"""
+
+static uint32_t expected_hn_code(int32_t val)
+{
+    uint32_t u = (uint32_t)val;
+    uint32_t b0 = (u & 0xFFu) ^ 0xFFu;
+    uint32_t b1 = (u >> 8) & 0xFFu;
+    uint32_t b2 = (u >> 16) & 0xFFu;
+    uint32_t b3 = ((u >> 24) & 0xFFu) ^ 0xFFu;
+    return ((b2 << 24) | (b0 << 16) | (b3 << 8) | b1) ^ 0xD35C1E5Du;
+}
+
+int main(void)
+{
+    const int32_t vals[] = { 0, 1, 9999, -1, 0x12345678, INT32_MIN, INT32_MAX, (int32_t)0xA55A1234u };
+    for (size_t i = 0; i < sizeof(vals) / sizeof(vals[0]); i++) {
+        struct page ci = { .type = STRUCT_PAGE, .nr_vars = 2 };
+        ex_hn_cint_write(&ci, vals[i]);
+        assert(ci.values[0].i == vals[i]);
+        assert((uint32_t)ci.values[1].i == expected_hn_code(vals[i]));
+        assert(ex_hn_cint_read(&ci, -999) == vals[i]);
+
+        /* Verify read decrypts values[1].i rather than returning plaintext values[0].i. */
+        ci.values[0].i = 0x55555555;
+        assert(ex_hn_cint_read(&ci, -999) == vals[i]);
+    }
+
+    /* Invalid / undersized pages return default value safely. */
+    struct page bad_type = { .type = ARRAY_PAGE, .nr_vars = 2 };
+    struct page short_pg = { .type = STRUCT_PAGE, .nr_vars = 1 };
+    assert(ex_hn_cint_read(NULL, 42) == 42);
+    assert(ex_hn_cint_read(&bad_type, 42) == 42);
+    assert(ex_hn_cint_read(&short_pg, 42) == 42);
+    return 0;
+}
+""", [])
 
 
 if __name__ == "__main__":

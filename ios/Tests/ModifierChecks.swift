@@ -72,8 +72,8 @@ struct ModifierChecks {
         precondition(masks[0] == ModifierBridge.rance10TreasureBit)
 
         precondition(ModifierGamePanel.corePanels.map(\.game.id) == ["sengokurance", "rance01", "rance02", "rance03", "rance08", "rance09"])
-        precondition(ModifierGamePanel.extraPanels.count == 24)
-        precondition(ModifierGamePanel.system35Panels.count == 6)
+        precondition(ModifierGamePanel.extraPanels.count == 30)
+        precondition(ModifierGamePanel.system35Panels.count == 14)
         ModifierBridge.setLockMask(gameID: "rance06", 5)
         precondition(ModifierBridge.lockMask(gameID: "rance06") == 5)
         let sr = ModifierGamePanel.all[0]
@@ -253,7 +253,7 @@ struct ModifierChecks {
         precondition(cheats("rance09", key: "r09AddGold").allSatisfy { !$0.highRisk })
         precondition(!cheat("rance09", key: "r09HealAllParty").highRisk)
 
-        // Extra 23 panels representative high-risk vs low-risk assertions
+        // Extra 30 panels representative high-risk vs low-risk assertions
         precondition(cheat("rance06", key: "gold").highRisk)
         precondition(cheat("rance06", key: "cheat", value: "maxItems").highRisk)
         precondition(cheat("rance06", key: "exCharEdit").highRisk)
@@ -294,6 +294,41 @@ struct ModifierChecks {
         precondition(cheat("haruka", key: "cheat", value: "clearDefeats").highRisk)
         precondition(cheat("haruka", key: "exCharEdit").highRisk)
 
+        for (gameID, expectedLocks) in [("pastelchime2", 3), ("paschacpp", 2)] {
+            precondition(gameByID(gameID).locks.count == expectedLocks, gameID)
+            precondition(cheats(gameID, key: "addGold").allSatisfy { !$0.highRisk }, gameID)
+            precondition(cheat(gameID, key: "gold").highRisk, gameID)
+            precondition(!cheat(gameID, key: "addCredits").highRisk, gameID)
+            precondition(!cheat(gameID, key: "cheat", value: "fullHeal").highRisk, gameID)
+            precondition(!cheat(gameID, key: "cheat", value: "enemy1Hp").highRisk, gameID)
+            precondition(cheat(gameID, key: "cheat", value: "maxItems").highRisk, gameID)
+            precondition(cheat(gameID, key: "cheat", value: "maxAffection").highRisk, gameID)
+            precondition(cheat(gameID, key: "exCharEdit").highRisk, gameID)
+        }
+        precondition(gameByID("dalkgaiden").locks.count == 2)
+        precondition(!cheat("dalkgaiden", key: "cheat", value: "fullHeal").highRisk)
+        precondition(!cheat("dalkgaiden", key: "cheat", value: "enemy1Hp").highRisk)
+        precondition(cheat("dalkgaiden", key: "cheat", value: "resetTurn").highRisk)
+        precondition(cheat("dalkgaiden", key: "exCharEdit").highRisk)
+        precondition(gameByID("dungeonsdolls").locks.count == 3)
+        precondition(!cheat("dungeonsdolls", key: "cheat", value: "fullHeal").highRisk)
+        precondition(!cheat("dungeonsdolls", key: "cheat", value: "enemy1Hp").highRisk)
+        precondition(cheat("dungeonsdolls", key: "cheat", value: "unlockDolls").highRisk)
+        precondition(cheat("dungeonsdolls", key: "exCharEdit").highRisk)
+        precondition(gameByID("shamanssanctuary").locks.count == 2)
+        precondition(!cheat("shamanssanctuary", key: "addExp").highRisk)
+        precondition(cheat("shamanssanctuary", key: "exp").highRisk)
+        precondition(!cheat("shamanssanctuary", key: "cheat", value: "fullHeal").highRisk)
+        precondition(!cheat("shamanssanctuary", key: "cheat", value: "enemy1Hp").highRisk)
+        precondition(cheat("shamanssanctuary", key: "exCharEdit").highRisk)
+        precondition(gameByID("harukaninja").locks.count == 2)
+        precondition(!cheat("harukaninja", key: "addTickets").highRisk)
+        precondition(cheat("harukaninja", key: "tickets").highRisk)
+        precondition(!cheat("harukaninja", key: "cheat", value: "fullHeal").highRisk)
+        precondition(!cheat("harukaninja", key: "cheat", value: "enemy1Hp").highRisk)
+        precondition(cheat("harukaninja", key: "cheat", value: "maxItems").highRisk)
+        precondition(cheat("harukaninja", key: "exCharEdit").highRisk)
+
         // System 3.5 panels high-risk, global save, and low-risk flags
         for action in ["esc_stats_boost", "esc_peace_100", "esc_love_max"] {
             let item = s35Action("escalayer", action)
@@ -323,6 +358,66 @@ struct ModifierChecks {
         precondition(s35Action("kaerunyo", "kn_gold_max").highRisk)
         precondition(s35Action("kaerunyo", "kn_items_max").highRisk)
         precondition(!s35Action("kaerunyo", "kn_gold_add=10000").highRisk)
+
+        func s35Panel(_ gameID: String) -> System35ModifierPanel {
+            ModifierGamePanel.system35Panels.first { $0.game.id == gameID }!
+        }
+        precondition(s35Panel("rance04").game.locks.count == 3)
+        for action in ["r04_gold_max", "r04_exp_add=5000", "r04_stats_boost"] {
+            precondition(s35Action("rance04", action).highRisk, action)
+        }
+        for action in ["r04_gold_add=10000", "r04_heal", "r04_enemy_onehit", "r04_reset_actions"] {
+            precondition(!s35Action("rance04", action).highRisk, action)
+        }
+        precondition(s35Panel("tsumamigui2").game.locks.count == 3)
+        for action in ["tm2_gold_max", "tm2_stats_max", "tm2_love_max", "tm2_unlock_recall"] {
+            precondition(s35Action("tsumamigui2", action).highRisk, action)
+        }
+        for action in ["tm2_stamina_max", "tm2_gold_add=1000", "tm2_clear_penalty"] {
+            precondition(!s35Action("tsumamigui2", action).highRisk, action)
+        }
+        precondition(s35Panel("toushin1").game.locks.count == 3)
+        for action in ["t1_gold_max", "t1_exp_add=5000", "t1_items_max", "t1_stats_boost"] {
+            precondition(s35Action("toushin1", action).highRisk, action)
+        }
+        for action in ["t1_gold_add=10000", "t1_heal", "t1_enemy_onehit"] {
+            precondition(!s35Action("toushin1", action).highRisk, action)
+        }
+        precondition(s35Panel("toushin2").game.locks.count == 3)
+        for action in ["t2_gold_max", "t2_exp_add=5000", "t2_stats_boost"] {
+            precondition(s35Action("toushin2", action).highRisk, action)
+        }
+        for action in ["t2_gold_add=10000", "t2_heal", "t2_enemy_onehit"] {
+            precondition(!s35Action("toushin2", action).highRisk, action)
+        }
+        precondition(s35Panel("onlyyourecross").game.locks.count == 4)
+        for action in ["oyr_stats_boost", "oyr_skills_unlock", "oyr_unlock_gallery"] {
+            precondition(s35Action("onlyyourecross", action).highRisk, action)
+        }
+        for action in ["oyr_heal", "oyr_enemy_onehit", "oyr_timer_max", "oyr_otoko_max"] {
+            precondition(!s35Action("onlyyourecross", action).highRisk, action)
+        }
+        precondition(s35Panel("pastelchime").game.locks.count == 3)
+        for action in ["pc1_gold_max", "pc1_exp_add=5000", "pc1_love_max", "pc1_stats_boost"] {
+            precondition(s35Action("pastelchime", action).highRisk, action)
+        }
+        for action in ["pc1_gold_add=10000", "pc1_credits_add=100", "pc1_heal", "pc1_enemy_onehit"] {
+            precondition(!s35Action("pastelchime", action).highRisk, action)
+        }
+        precondition(s35Panel("dalk").game.locks.count == 3)
+        for action in ["dk_gold_max", "dk_potions_max", "dk_exp_add=5000", "dk_stats_boost"] {
+            precondition(s35Action("dalk", action).highRisk, action)
+        }
+        for action in ["dk_gold_add=10000", "dk_dip_add=5000", "dk_heal", "dk_enemy_onehit"] {
+            precondition(!s35Action("dalk", action).highRisk, action)
+        }
+        precondition(s35Panel("oudouyuusha").game.locks.count == 3)
+        for action in ["oy_gold_max", "oy_exp_add=5000", "oy_skills_unlock", "oy_items_max", "oy_stats_boost"] {
+            precondition(s35Action("oudouyuusha", action).highRisk, action)
+        }
+        for action in ["oy_gold_add=10000", "oy_heal", "oy_enemy_onehit"] {
+            precondition(!s35Action("oudouyuusha", action).highRisk, action)
+        }
 
         // Save-editor high-risk key detection helpers
         precondition(ModifierBridge.highRiskLocalSaveKeys.isSubset(of: ModifierBridge.writableSaveKeys))
