@@ -11,6 +11,7 @@ import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
+import java.util.ArrayDeque
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -40,8 +41,7 @@ object DeveloperLogger {
 
     fun fullLogFile(context: Context): File {
         val appCtx = context.applicationContext ?: context
-        val baseDir = appCtx.getExternalFilesDir(null) ?: appCtx.filesDir
-        return File(baseDir, FULL_LOG_FILE_NAME)
+        return File(appCtx.filesDir, FULL_LOG_FILE_NAME)
     }
 
     fun backupLogFile(context: Context): File {
@@ -139,12 +139,50 @@ object DeveloperLogger {
 
     fun clearDebugLogs(context: Context): Int {
         var deleted = 0
+        val appCtx = context.applicationContext ?: context
         synchronized(writeLock) {
-            for (f in listOf(fullLogFile(context), backupLogFile(context))) {
+            val targets = LinkedHashSet<File>()
+            targets.add(fullLogFile(appCtx))
+            targets.add(backupLogFile(appCtx))
+            appCtx.getExternalFilesDir(null)?.let { extDir ->
+                targets.add(File(extDir, FULL_LOG_FILE_NAME))
+                targets.add(File(extDir, "${FULL_LOG_FILE_NAME}.1"))
+            }
+            for (f in targets) {
                 if (f.isFile && f.delete()) deleted++
             }
         }
         return deleted
+    }
+
+    internal fun readTailLinesBounded(reader: BufferedReader, maxBytes: Int): String {
+        val limit = maxBytes.coerceAtLeast(1)
+        val ring = ArrayDeque<Pair<String, Int>>()
+        var totalBytes = 0
+        var line: String?
+        while (reader.readLine().also { line = it } != null) {
+            val l = line ?: break
+            val lineBytes = l.toByteArray(Charsets.UTF_8).size + 1
+            if (lineBytes >= limit) {
+                ring.clear()
+                val trimmed = if (l.length > limit) l.takeLast(limit) else l
+                val trimmedBytes = trimmed.toByteArray(Charsets.UTF_8).size + 1
+                ring.addLast(trimmed to trimmedBytes)
+                totalBytes = trimmedBytes
+                continue
+            }
+            while (ring.isNotEmpty() && totalBytes + lineBytes > limit) {
+                totalBytes -= ring.removeFirst().second
+            }
+            ring.addLast(l to lineBytes)
+            totalBytes += lineBytes
+        }
+        if (ring.isEmpty()) return ""
+        val sb = StringBuilder(totalBytes.coerceAtLeast(64))
+        for ((l, _) in ring) {
+            sb.append(l).append('\n')
+        }
+        return sb.toString().trimEnd()
     }
 
     fun captureLogcat(maxLines: Int = 2500): String {
@@ -153,17 +191,11 @@ object DeveloperLogger {
             val proc = ProcessBuilder("logcat", "-d", "-v", "threadtime", "-t", clamped.toString())
                 .redirectErrorStream(true)
                 .start()
-            val sb = StringBuilder()
-            val reader = BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8))
+            var captured = ""
             val readerThread = Thread {
                 try {
-                    var line: String?
-                    var bytes = 0
-                    while (reader.readLine().also { line = it } != null) {
-                        val l = line ?: break
-                        if (bytes + l.length + 1 > DEFAULT_READ_LIMIT_BYTES) break
-                        sb.append(l).append('\n')
-                        bytes += l.length + 1
+                    BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8)).use { reader ->
+                        captured = readTailLinesBounded(reader, DEFAULT_READ_LIMIT_BYTES)
                     }
                 } catch (_: Throwable) {
                 }
@@ -174,7 +206,7 @@ object DeveloperLogger {
                 proc.destroyForcibly()
             }
             readerThread.join(1000L)
-            sb.toString().trimEnd()
+            captured
         } catch (t: Throwable) {
             "logcat unavailable: ${t.javaClass.simpleName}: ${t.message}"
         }

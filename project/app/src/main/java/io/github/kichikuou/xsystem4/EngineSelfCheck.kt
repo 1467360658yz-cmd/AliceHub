@@ -614,6 +614,18 @@ object EngineSelfCheck {
 
         for (dir in gameDirs.sortedBy { it.name.lowercase(Locale.ROOT) }) {
             val fileNames = dir.listFiles()?.mapNotNull { if (it.isFile) it.name else null }.orEmpty()
+            val hasDirectSys4Ain = fileNames.any {
+                it.endsWith(".ain", ignoreCase = true) && !it.equals("System39.ain", ignoreCase = true)
+            }
+            val hasSys4BootConfig = !hasDirectSys4Ain && System4BootEntry.bootConfigurations(dir).isNotEmpty()
+            val hasChsScript = !hasDirectSys4Ain && !hasSys4BootConfig &&
+                fileNames.any { it.equals("chs.tbl", ignoreCase = true) } &&
+                fileNames.any {
+                    it.endsWith(".chs", ignoreCase = true) && !it.equals("AliceStart.CHS", ignoreCase = true)
+                }
+            val hasSys4IniOnly = !hasDirectSys4Ain && !hasSys4BootConfig && !hasChsScript && fileNames.any {
+                it.endsWith(".ini", ignoreCase = true) || it.equals("AliceStart.CHS", ignoreCase = true)
+            }
             val engine = when {
                 GameCatalog.isLegacySystem3GameFiles(fileNames) -> {
                     sys13Count++
@@ -623,17 +635,13 @@ object EngineSelfCheck {
                     sys3xCount++
                     "System 3.x"
                 }
-                fileNames.any {
-                    it.endsWith(".ain", ignoreCase = true) ||
-                        it.endsWith(".ini", ignoreCase = true) ||
-                        it.equals("AliceStart.CHS", ignoreCase = true)
-                } -> {
+                hasDirectSys4Ain || hasSys4BootConfig || hasChsScript -> {
                     sys4Count++
                     "System 4.x"
                 }
                 else -> {
                     unknownCount++
-                    "Unknown/Incomplete"
+                    if (hasSys4IniOnly) "System 4.x (missing script)" else "Unknown/Incomplete"
                 }
             }
             val selectedFont = GameFontSettings.getSelectedFontName(context, GameFontSettings.gameKey(context, dir))

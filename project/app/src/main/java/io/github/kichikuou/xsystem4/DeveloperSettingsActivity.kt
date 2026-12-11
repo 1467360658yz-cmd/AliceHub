@@ -88,6 +88,13 @@ class DeveloperSettingsActivity : ThemedActivity() {
         return dlg
     }
 
+    private fun showTrackedDialog(builder: AlertDialog.Builder): AlertDialog? {
+        if (isFinishing || isDestroyed) return null
+        val dlg = builder.create()
+        dlg.show()
+        return trackDialog(dlg)
+    }
+
     private fun dismissTrackedDialogs() {
         for (dlg in trackedDialogs.toList()) {
             if (dlg.isShowing) {
@@ -465,15 +472,15 @@ class DeveloperSettingsActivity : ThemedActivity() {
             setPadding(pad, UiKit.dpInt(this@DeveloperSettingsActivity, 12), pad, pad)
         }
         val scroll = ScrollView(this).apply { addView(body) }
-        val dlg = AlertDialog.Builder(this)
-            .setTitle("[${item.status.name}] ${item.title}")
-            .setView(scroll)
-            .setPositiveButton(R.string.ok, null)
-            .setNeutralButton(R.string.dev_btn_copy) { _, _ ->
-                copyTextToClipboard(item.title, "[${item.status.name}] ${item.title}\n${item.summary}\n${item.details}")
-            }
-            .show()
-        trackDialog(dlg)
+        showTrackedDialog(
+            AlertDialog.Builder(this)
+                .setTitle("[${item.status.name}] ${item.title}")
+                .setView(scroll)
+                .setPositiveButton(R.string.ok, null)
+                .setNeutralButton(R.string.dev_btn_copy) { _, _ ->
+                    copyTextToClipboard(item.title, "[${item.status.name}] ${item.title}\n${item.summary}\n${item.details}")
+                }
+        )
     }
 
     private fun showSelfCheckFullReport() {
@@ -579,98 +586,98 @@ class DeveloperSettingsActivity : ThemedActivity() {
     }
 
     private fun confirmClearDebugLogs() {
-        val dlg = AlertDialog.Builder(this)
-            .setTitle(R.string.dev_clear_logs_title)
-            .setMessage(R.string.dev_clear_logs_msg)
-            .setPositiveButton(R.string.ok) { _, _ ->
-                val appCtx = applicationContext
-                scope.launch {
-                    val count = withContext(Dispatchers.IO) { DeveloperLogger.clearDebugLogs(appCtx) }
-                    if (isFinishing || isDestroyed) return@launch
-                    Toast.makeText(
-                        this@DeveloperSettingsActivity,
-                        getString(R.string.dev_clear_logs_done, count),
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    refreshLogStatusAsync()
+        showTrackedDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.dev_clear_logs_title)
+                .setMessage(R.string.dev_clear_logs_msg)
+                .setPositiveButton(R.string.ok) { _, _ ->
+                    val appCtx = applicationContext
+                    scope.launch {
+                        val count = withContext(Dispatchers.IO) { DeveloperLogger.clearDebugLogs(appCtx) }
+                        if (isFinishing || isDestroyed) return@launch
+                        Toast.makeText(
+                            this@DeveloperSettingsActivity,
+                            getString(R.string.dev_clear_logs_done, count),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        refreshLogStatusAsync()
+                    }
                 }
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-        trackDialog(dlg)
+                .setNegativeButton(R.string.cancel, null)
+        )
     }
 
     private fun showSys35DebugLevelDialog() {
         val levels = (0..5).map { sys35DebugLevelLabel(it) }.toTypedArray()
-        val dlg = AlertDialog.Builder(this)
-            .setTitle(R.string.dev_sys35_debug_level_title)
-            .setSingleChoiceItems(levels, config.xsystem35DebugLevel.coerceIn(0, 5)) { dialog, which ->
-                updateConfig { it.copy(xsystem35DebugLevel = which) }
-                dialog.dismiss()
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-        trackDialog(dlg)
+        showTrackedDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.dev_sys35_debug_level_title)
+                .setSingleChoiceItems(levels, config.xsystem35DebugLevel.coerceIn(0, 5)) { dialog, which ->
+                    updateConfig { it.copy(xsystem35DebugLevel = which) }
+                    dialog.dismiss()
+                }
+                .setNegativeButton(R.string.cancel, null)
+        )
     }
 
     private fun showVsyncPicker() {
         val opts = DeveloperConfig.VSYNC_OPTIONS
         val labels = opts.map { vsyncLabel(it) }.toTypedArray()
         val checked = opts.indexOf(config.vsyncOverride).coerceAtLeast(0)
-        val dlg = AlertDialog.Builder(this)
-            .setTitle(R.string.dev_vsync_title)
-            .setSingleChoiceItems(labels, checked) { dialog, which ->
-                updateConfig { it.copy(vsyncOverride = opts[which]) }
-                dialog.dismiss()
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-        trackDialog(dlg)
+        showTrackedDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.dev_vsync_title)
+                .setSingleChoiceItems(labels, checked) { dialog, which ->
+                    updateConfig { it.copy(vsyncOverride = opts[which]) }
+                    dialog.dismiss()
+                }
+                .setNegativeButton(R.string.cancel, null)
+        )
     }
 
     private fun showAudioDriverPicker() {
         val opts = DeveloperConfig.AUDIO_DRIVER_OPTIONS
         val labels = opts.map { audioDriverLabel(it) }.toTypedArray()
         val checked = opts.indexOf(config.audioDriverOverride).coerceAtLeast(0)
-        val dlg = AlertDialog.Builder(this)
-            .setTitle(R.string.dev_audio_driver_title)
-            .setSingleChoiceItems(labels, checked) { dialog, which ->
-                updateConfig { it.copy(audioDriverOverride = opts[which]) }
-                dialog.dismiss()
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-        trackDialog(dlg)
+        showTrackedDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.dev_audio_driver_title)
+                .setSingleChoiceItems(labels, checked) { dialog, which ->
+                    updateConfig { it.copy(audioDriverOverride = opts[which]) }
+                    dialog.dismiss()
+                }
+                .setNegativeButton(R.string.cancel, null)
+        )
     }
 
     private fun showSys35RendererPicker() {
         val opts = DeveloperConfig.SYS35_RENDERER_OPTIONS
         val labels = opts.map { sys35RendererLabel(it) }.toTypedArray()
         val checked = opts.indexOf(config.sys35RendererOverride).coerceAtLeast(0)
-        val dlg = AlertDialog.Builder(this)
-            .setTitle(R.string.dev_sys35_renderer_title)
-            .setSingleChoiceItems(labels, checked) { dialog, which ->
-                updateConfig { it.copy(sys35RendererOverride = opts[which]) }
-                dialog.dismiss()
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-        trackDialog(dlg)
+        showTrackedDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.dev_sys35_renderer_title)
+                .setSingleChoiceItems(labels, checked) { dialog, which ->
+                    updateConfig { it.copy(sys35RendererOverride = opts[which]) }
+                    dialog.dismiss()
+                }
+                .setNegativeButton(R.string.cancel, null)
+        )
     }
 
     private fun showSys4SaveFormatPicker() {
         val opts = DeveloperConfig.SYS4_SAVE_FORMAT_OPTIONS
         val labels = opts.map { sys4SaveFormatLabel(it) }.toTypedArray()
         val checked = opts.indexOf(config.sys4SaveFormatOverride).coerceAtLeast(0)
-        val dlg = AlertDialog.Builder(this)
-            .setTitle(R.string.dev_sys4_save_format_title)
-            .setSingleChoiceItems(labels, checked) { dialog, which ->
-                updateConfig { it.copy(sys4SaveFormatOverride = opts[which]) }
-                dialog.dismiss()
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-        trackDialog(dlg)
+        showTrackedDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.dev_sys4_save_format_title)
+                .setSingleChoiceItems(labels, checked) { dialog, which ->
+                    updateConfig { it.copy(sys4SaveFormatOverride = opts[which]) }
+                    dialog.dismiss()
+                }
+                .setNegativeButton(R.string.cancel, null)
+        )
     }
 
     private fun showExtraArgsEditor() {
@@ -693,18 +700,18 @@ class DeveloperSettingsActivity : ThemedActivity() {
         }
         container.addView(hintTv)
         container.addView(edit)
-        val dlg = AlertDialog.Builder(this)
-            .setTitle(R.string.dev_extra_args_title)
-            .setView(container)
-            .setPositiveButton(R.string.ok) { _, _ ->
-                updateConfig { it.copy(extraEngineArgs = edit.text?.toString()?.trim().orEmpty()) }
-            }
-            .setNeutralButton(R.string.dev_btn_clear_args) { _, _ ->
-                updateConfig { it.copy(extraEngineArgs = "") }
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-        trackDialog(dlg)
+        showTrackedDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.dev_extra_args_title)
+                .setView(container)
+                .setPositiveButton(R.string.ok) { _, _ ->
+                    updateConfig { it.copy(extraEngineArgs = edit.text?.toString()?.trim().orEmpty()) }
+                }
+                .setNeutralButton(R.string.dev_btn_clear_args) { _, _ ->
+                    updateConfig { it.copy(extraEngineArgs = "") }
+                }
+                .setNegativeButton(R.string.cancel, null)
+        )
     }
 
     private fun killGameProcessAction() {
@@ -719,23 +726,22 @@ class DeveloperSettingsActivity : ThemedActivity() {
     }
 
     private fun generateTestErrorAction() {
-        val file = ErrorReportKit.recordDeveloperTestError(this)
-        val report = ErrorReportKit.buildFromLogFile(this, file)
+        val report = ErrorReportKit.buildDeveloperTestReport(this)
         ErrorReportKit.showReportDialog(this, report)?.let { trackDialog(it) }
     }
 
     private fun confirmResetAll() {
-        val dlg = AlertDialog.Builder(this)
-            .setTitle(R.string.dev_reset_all_title)
-            .setMessage(R.string.dev_reset_all_msg)
-            .setPositiveButton(R.string.ok) { _, _ ->
-                config = DeveloperConfig.reset(this)
-                bindConfigToUi()
-                Toast.makeText(this, R.string.dev_reset_all_done, Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-        trackDialog(dlg)
+        showTrackedDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.dev_reset_all_title)
+                .setMessage(R.string.dev_reset_all_msg)
+                .setPositiveButton(R.string.ok) { _, _ ->
+                    config = DeveloperConfig.reset(this)
+                    bindConfigToUi()
+                    Toast.makeText(this, R.string.dev_reset_all_done, Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton(R.string.cancel, null)
+        )
     }
 
     private fun copyTextToClipboard(label: String, text: String) {

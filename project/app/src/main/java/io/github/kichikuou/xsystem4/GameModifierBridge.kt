@@ -3241,8 +3241,38 @@ object GameModifierBridge {
         }
     }
 
+    fun isJsonDebugSaveFile(file: File): Boolean {
+        if (!file.isFile || file.length() < 2L) return false
+        val lower = file.name.lowercase(java.util.Locale.ROOT)
+        if (!lower.endsWith(".asd") && !lower.endsWith(".sav") && !lower.endsWith(".rsm")) return false
+        return try {
+            file.inputStream().use { input ->
+                val buf = ByteArray(64)
+                val n = input.read(buf)
+                if (n <= 0) return@use false
+                var idx = 0
+                if (n >= 3 && buf[0] == 0xEF.toByte() && buf[1] == 0xBB.toByte() && buf[2] == 0xBF.toByte()) {
+                    idx = 3
+                }
+                while (idx < n) {
+                    val b = buf[idx].toInt() and 0xFF
+                    if (b == ' '.code || b == '\t'.code || b == '\r'.code || b == '\n'.code) {
+                        idx++
+                    } else {
+                        return@use b == '{'.code
+                    }
+                }
+                false
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     fun hasXSystem4OnlyState(file: File): Boolean {
-        if (!file.isFile || file.length() < 4L) return false
+        if (!file.isFile || file.length() < 2L) return false
+        if (isJsonDebugSaveFile(file)) return true
+        if (file.length() < 4L) return false
         if (!ensureLoaded()) return false
         return try {
             nativeSaveFileHasXSystem4OnlyState(file.absolutePath)

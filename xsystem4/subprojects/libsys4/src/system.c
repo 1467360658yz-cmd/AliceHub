@@ -46,9 +46,6 @@ void (*sys_exit_handler)(int code) = NULL;
 #ifdef __ANDROID__
 #define ALICEHUB_FULL_LOG_MAX_BYTES (6 * 1024 * 1024)
 static pthread_mutex_t sys_full_log_mutex = PTHREAD_MUTEX_INITIALIZER;
-static int sys_full_log_fd = -1;
-static char sys_full_log_path_cache[PATH_MAX] = {0};
-static unsigned int sys_full_log_write_count = 0;
 
 void sys_full_log_write(const char *tag, const char *level, const char *msg)
 {
@@ -87,29 +84,22 @@ void sys_full_log_write(const char *tag, const char *level, const char *msg)
 		pthread_mutex_lock(&sys_full_log_mutex);
 	}
 
-	if (sys_full_log_fd < 0 || strcmp(sys_full_log_path_cache, path) != 0) {
-		if (sys_full_log_fd >= 0) {
-			close(sys_full_log_fd);
-			sys_full_log_fd = -1;
+	/* Re-open with O_APPEND per write so clears or rotations from the UI process
+	 * never strand native logs in an unlinked inode or rotated .1 backup. */
+	int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0600);
+	if (fd >= 0) {
+		struct stat st;
+		if (fstat(fd, &st) == 0 && st.st_size >= ALICEHUB_FULL_LOG_MAX_BYTES) {
+			close(fd);
+			char backup[PATH_MAX + 4];
+			snprintf(backup, sizeof(backup), "%s.1", path);
+			rename(path, backup);
+			fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0600);
 		}
-		snprintf(sys_full_log_path_cache, sizeof(sys_full_log_path_cache), "%s", path);
-		sys_full_log_fd = open(sys_full_log_path_cache, O_WRONLY | O_CREAT | O_APPEND, 0644);
-	}
-
-	if (sys_full_log_fd >= 0) {
-		if ((++sys_full_log_write_count & 63u) == 0u) {
-			struct stat st;
-			if (fstat(sys_full_log_fd, &st) == 0 && st.st_size >= ALICEHUB_FULL_LOG_MAX_BYTES) {
-				close(sys_full_log_fd);
-				char backup[PATH_MAX + 4];
-				snprintf(backup, sizeof(backup), "%s.1", sys_full_log_path_cache);
-				rename(sys_full_log_path_cache, backup);
-				sys_full_log_fd = open(sys_full_log_path_cache, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-			}
-		}
-		if (sys_full_log_fd >= 0) {
-			ssize_t unused_r = write(sys_full_log_fd, line, write_len);
+		if (fd >= 0) {
+			ssize_t unused_r = write(fd, line, write_len);
 			(void)unused_r;
+			close(fd);
 		}
 	}
 

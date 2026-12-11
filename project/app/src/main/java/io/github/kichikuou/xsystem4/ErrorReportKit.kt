@@ -1414,14 +1414,18 @@ internal object ErrorReportKit {
         }
     }
 
-    fun recordDeveloperTestError(context: Context): File {
+    /**
+     * Builds an in-memory synthetic error report for testing the report viewer/export UI
+     * without overwriting any real persisted `last_error.log`.
+     */
+    fun buildDeveloperTestReport(context: Context): ReportData {
         val appCtx = context.applicationContext ?: context
         val lctx = AppSettings.wrapThemeContext(appCtx)
         val now = System.currentTimeMillis()
         val tsHuman = formatHumanTime(now)
         val report = buildString {
             append("============================================================\n")
-            append("AliceHub Error Report\n")
+            append("AliceHub Error Report (Developer Test)\n")
             append("============================================================\n")
             append("Timestamp   : ").append(tsHuman).append('\n')
             append("App         : AliceHub ").append(appVersionName(lctx)).append('\n')
@@ -1434,9 +1438,14 @@ internal object ErrorReportKit {
             append("Error       : Synthetic test error generated from Developer Settings\n")
             append("============================================================\n")
         }
-        writeLastErrorLog(appCtx, report)
         DeveloperLogger.logIfEnabled(appCtx, "ErrorReportKit", "INFO", "Generated synthetic test error report")
-        return File(appCtx.filesDir, LAST_ERROR_LOG_FILE)
+        return DeveloperLogger.buildReportData(
+            kind = ErrorKind.RUNTIME,
+            subtitle = "DEVELOPER DIAGNOSTIC TEST",
+            summary = "Synthetic test error generated from Developer Settings",
+            fullText = report,
+            filePrefix = "AliceHub_TestError"
+        )
     }
 
     private fun writeLastErrorLog(context: Context, text: String) {

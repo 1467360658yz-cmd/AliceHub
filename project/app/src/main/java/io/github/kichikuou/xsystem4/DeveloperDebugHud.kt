@@ -34,21 +34,38 @@ internal class DeveloperDebugHud(
     private val engineLabel: String,
     private val config: DeveloperConfig.Config
 ) {
+    companion object {
+        @JvmStatic
+        external fun nativeGetRenderedFrameCount(): Long
+
+        internal fun readNativeRenderedFrameCount(): Long = try {
+            nativeGetRenderedFrameCount()
+        } catch (_: Throwable) {
+            -1L
+        }
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private var rootContainer: FrameLayout? = null
     private var hudTextView: TextView? = null
     private var touchOverlayView: TouchDebugOverlayView? = null
 
     private var attached = false
+    private var usingNativeFrameCounter = false
+    private var lastNativeFrameCount = -1L
+    private var lastNativeSampleNs = 0L
+    private var nativeRenderedFps = 0.0
+    private var nativeFrameMs = 0.0
+
     private var lastFrameNs = 0L
     private var emaFrameMs = 16.67
     private var frameCountWindow = 0
     private var fpsWindowStartNs = 0L
-    private var measuredFps = 0.0
+    private var measuredUiHz = 0.0
 
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
-            if (!attached || activity.isFinishing || activity.isDestroyed) return
+            if (!attached || usingNativeFrameCounter || activity.isFinishing || activity.isDestroyed) return
             if (lastFrameNs > 0L) {
                 val deltaMs = (frameTimeNanos - lastFrameNs) / 1_000_000.0
                 if (deltaMs in 0.5..500.0) {
@@ -63,7 +80,7 @@ internal class DeveloperDebugHud(
                 frameCountWindow++
                 val windowNs = frameTimeNanos - fpsWindowStartNs
                 if (windowNs >= 500_000_000L) {
-                    measuredFps = frameCountWindow * 1_000_000_000.0 / windowNs.toDouble()
+                    measuredUiHz = frameCountWindow * 1_000_000_000.0 / windowNs.toDouble()
                     fpsWindowStartNs = frameTimeNanos
                     frameCountWindow = 0
                     updateHudText()
@@ -73,11 +90,38 @@ internal class DeveloperDebugHud(
         }
     }
 
-    private val fallbackTicker = object : Runnable {
+    private val hudTicker = object : Runnable {
         override fun run() {
             if (!attached || activity.isFinishing || activity.isDestroyed) return
+            sampleNativeFrameCounter()
             updateHudText()
-            mainHandler.postDelayed(this, 1000L)
+            mainHandler.postDelayed(this, 500L)
+        }
+    }
+
+    private fun sampleNativeFrameCounter() {
+        val count = readNativeRenderedFrameCount()
+        if (count < 0L) return
+        val nowNs = System.nanoTime()
+        if (!usingNativeFrameCounter) {
+            usingNativeFrameCounter = true
+            try {
+                Choreographer.getInstance().removeFrameCallback(frameCallback)
+            } catch (_: Throwable) {
+            }
+            lastNativeFrameCount = count
+            lastNativeSampleNs = nowNs
+            nativeRenderedFps = 0.0
+            nativeFrameMs = 0.0
+            return
+        }
+        val elapsedNs = nowNs - lastNativeSampleNs
+        if (elapsedNs >= 200_000_000L) {
+            val delta = (count - lastNativeFrameCount).coerceAtLeast(0L)
+            nativeRenderedFps = delta * 1_000_000_000.0 / elapsedNs.toDouble()
+            nativeFrameMs = if (delta > 0L) (elapsedNs / 1_000_000.0) / delta.toDouble() else 0.0
+            lastNativeFrameCount = count
+            lastNativeSampleNs = nowNs
         }
     }
 
@@ -148,12 +192,15 @@ internal class DeveloperDebugHud(
         attached = true
 
         if (config.showPerfHud) {
+            sampleNativeFrameCounter()
             updateHudText()
-            try {
-                Choreographer.getInstance().postFrameCallback(frameCallback)
-            } catch (_: Throwable) {
+            if (!usingNativeFrameCounter) {
+                try {
+                    Choreographer.getInstance().postFrameCallback(frameCallback)
+                } catch (_: Throwable) {
+                }
             }
-            mainHandler.postDelayed(fallbackTicker, 1000L)
+            mainHandler.postDelayed(hudTicker, 500L)
         }
     }
 
@@ -169,7 +216,7 @@ internal class DeveloperDebugHud(
             Choreographer.getInstance().removeFrameCallback(frameCallback)
         } catch (_: Throwable) {
         }
-        mainHandler.removeCallbacks(fallbackTicker)
+        mainHandler.removeCallbacks(hudTicker)
         rootContainer?.let { view ->
             (view.parent as? ViewGroup)?.removeView(view)
         }
@@ -184,7 +231,6 @@ internal class DeveloperDebugHud(
         val nativeMb = Debug.getNativeHeapAllocatedSize() / (1024.0 * 1024.0)
         val rt = Runtime.getRuntime()
         val jvmMb = (rt.totalMemory() - rt.freeMemory()) / (1024.0 * 1024.0)
-        val fpsVal = if (measuredFps > 0.1) measuredFps else (1000.0 / emaFrameMs.coerceAtLeast(1.0))
         val flags = buildList {
             if (config.fullLogEnabled) add("LOG")
             if (config.glesDebugEnabled) add("GLDBG")
@@ -193,13 +239,28 @@ internal class DeveloperDebugHud(
             if (config.audioDriverOverride != DeveloperConfig.AUDIO_AUTO) add("AUD:${config.audioDriverOverride}")
             if (config.showTouchDebug) add("TOUCH")
         }
-        val line1 = String.format(
-            Locale.US,
-            "%s  %.1f FPS (%.1f ms)",
-            engineLabel,
-            fpsVal,
-            emaFrameMs
-        )
+        val line1 = if (usingNativeFrameCounter) {
+            if (nativeRenderedFps > 0.05) {
+                String.format(
+                    Locale.US,
+                    "%s  %.1f FPS (%.1f ms)",
+                    engineLabel,
+                    nativeRenderedFps,
+                    nativeFrameMs
+                )
+            } else {
+                String.format(Locale.US, "%s  0.0 FPS (idle)", engineLabel)
+            }
+        } else {
+            val hzVal = if (measuredUiHz > 0.1) measuredUiHz else (1000.0 / emaFrameMs.coerceAtLeast(1.0))
+            String.format(
+                Locale.US,
+                "%s  %.1f UI-Hz (%.1f ms)",
+                engineLabel,
+                hzVal,
+                emaFrameMs
+            )
+        }
         val line2 = String.format(
             Locale.US,
             "%dx%d  Nat:%.0fM  JVM:%.0fM",

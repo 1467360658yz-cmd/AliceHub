@@ -238,4 +238,94 @@ public class DeveloperSettingsTest {
             DeveloperLogger.INSTANCE.clearDebugLogs(context);
         }
     }
+
+    @Test
+    public void fullLogUsesPrivateFilesDirAndLogcatKeepsNewestLines() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        java.io.File logFile = DeveloperLogger.INSTANCE.fullLogFile(context);
+        assertEquals(context.getFilesDir().getCanonicalFile(), logFile.getParentFile().getCanonicalFile());
+
+        StringBuilder fakeLogcat = new StringBuilder();
+        for (int i = 1; i <= 50; i++) {
+            fakeLogcat.append("line-").append(i).append("-payload-0123456789\n");
+        }
+        java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.StringReader(fakeLogcat.toString()));
+        String tail = DeveloperLogger.INSTANCE.readTailLinesBounded$app_debug(reader, 120);
+        assertFalse("Oldest line must be evicted", tail.contains("line-1-"));
+        assertTrue("Newest line must be preserved", tail.contains("line-50-"));
+    }
+
+    @Test
+    public void developerTestErrorDoesNotOverwriteRealLastErrorLog() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        java.io.File realLog = new java.io.File(context.getFilesDir(), "last_error.log");
+        String sentinel = "REAL CRASH LOG SENTINEL 12345\n";
+        java.nio.file.Files.write(realLog.toPath(), sentinel.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        try {
+            ErrorReportKit.ReportData testReport = ErrorReportKit.INSTANCE.buildDeveloperTestReport(context);
+            assertTrue(testReport.getExportText().contains("DEVELOPER DIAGNOSTIC TEST"));
+            String after = new String(
+                    java.nio.file.Files.readAllBytes(realLog.toPath()),
+                    java.nio.charset.StandardCharsets.UTF_8
+            );
+            assertEquals("Existing last_error.log must remain untouched", sentinel, after);
+        } finally {
+            realLog.delete();
+        }
+    }
+
+    @Test
+    public void jsonDebugSaveIsFlaggedAsXSystem4OnlyAndIniOnlyFolderWarnsSelfCheck() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        java.io.File tmpDir = new java.io.File(context.getCacheDir(), "dev_review_test_" + System.nanoTime());
+        assertTrue(tmpDir.mkdirs());
+        try {
+            java.io.File jsonSave = new java.io.File(tmpDir, "Save01.asd");
+            java.nio.file.Files.write(
+                    jsonSave.toPath(),
+                    "{\n  \"key\": \"test\",\n  \"globals\": []\n}".getBytes(java.nio.charset.StandardCharsets.UTF_8)
+            );
+            assertTrue(GameModifierBridge.INSTANCE.isJsonDebugSaveFile(jsonSave));
+            assertTrue(GameModifierBridge.INSTANCE.hasXSystem4OnlyState(jsonSave));
+
+            java.io.File binSave = new java.io.File(tmpDir, "Save02.asd");
+            java.nio.file.Files.write(binSave.toPath(), new byte[] { 'R', 'S', 'M', 0, 14, 0, 0, 0 });
+            assertFalse(GameModifierBridge.INSTANCE.isJsonDebugSaveFile(binSave));
+
+            // System 4 folder with only System40.ini and no .ain script must warn in self-check.
+            java.util.List<java.io.File> roots = AppStorage.INSTANCE.gameRoots(context);
+            assertFalse(roots.isEmpty());
+            java.io.File brokenGameDir = new java.io.File(roots.get(0), "BrokenSys4Game_" + System.nanoTime());
+            assertTrue(brokenGameDir.mkdirs());
+            java.io.File iniFile = new java.io.File(brokenGameDir, "System40.ini");
+            java.nio.file.Files.write(
+                    iniFile.toPath(),
+                    "CodeName = \"Missing.ain\"\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)
+            );
+            try {
+                EngineSelfCheck.SelfCheckReport sc = EngineSelfCheck.INSTANCE.runAll(context);
+                EngineSelfCheck.CheckItem gamesItem = null;
+                for (EngineSelfCheck.CheckItem item : sc.getItems()) {
+                    if ("installed_games".equals(item.getId())) {
+                        gamesItem = item;
+                        break;
+                    }
+                }
+                assertNotNull(gamesItem);
+                assertEquals(EngineSelfCheck.Status.WARN, gamesItem.getStatus());
+                assertTrue(gamesItem.getDetails().contains("missing script"));
+            } finally {
+                iniFile.delete();
+                brokenGameDir.delete();
+            }
+        } finally {
+            for (java.io.File f : tmpDir.listFiles()) {
+                if (f.isDirectory()) {
+                    for (java.io.File child : f.listFiles()) child.delete();
+                }
+                f.delete();
+            }
+            tmpDir.delete();
+        }
+    }
 }

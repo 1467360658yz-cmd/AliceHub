@@ -37,7 +37,10 @@
 #include <sys/resource.h>
 #include <sys/system_properties.h>
 #include <android/log.h>
+#include <jni.h>
+static volatile uint64_t android_rendered_frames = 0;
 #endif
+static bool effective_wait_vsync(bool requested);
 
 #include "system4.h"
 #include "system4/cg.h"
@@ -1653,6 +1656,7 @@ int gfx_init(void)
 		ERROR("glewInit failed");
 #endif
 
+	wait_vsync = effective_wait_vsync(wait_vsync);
 	SDL_GL_SetSwapInterval(wait_vsync ? 1 : 0);
 #ifdef __ANDROID__
 	android_perf_pacing_init();
@@ -1954,8 +1958,9 @@ void gfx_reset_frame_pacer(void)
 {
 #ifdef __ANDROID__
 	android_reset_pacer_timestamps();
+	wait_vsync = effective_wait_vsync(wait_vsync);
 	if (gfx_initialized)
-		SDL_GL_SetSwapInterval(effective_wait_vsync(wait_vsync) ? 1 : 0);
+		SDL_GL_SetSwapInterval(wait_vsync ? 1 : 0);
 	android_apply_render_thread_sched();
 	if (!s_android_in_background && !s_adpf_session)
 		android_adpf_open_session();
@@ -1981,6 +1986,7 @@ void gfx_android_on_foreground(void)
 	bool should_reopen = s_android_in_background || !s_adpf_session || s_adpf_needs_focus_refresh;
 	s_android_in_background = false;
 	SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
+	wait_vsync = effective_wait_vsync(wait_vsync);
 	if (gfx_initialized)
 		SDL_GL_SetSwapInterval(wait_vsync ? 1 : 0);
 	android_apply_render_thread_sched();
@@ -2432,6 +2438,7 @@ void gfx_swap(void)
 		return;
 	}
 	last_swap_succeeded = true;
+	__atomic_fetch_add(&android_rendered_frames, 1, __ATOMIC_RELAXED);
 	if ((backup_tex_list || has_backup_main_surface) && !is_app_in_background())
 		gfx_release_context_backup();
 #else
@@ -2714,6 +2721,7 @@ bool gfx_recover_gl_if_needed(void)
 		glViewport(0, 0, sdl.w, sdl.h);
 	apply_draw_target_color_mask(main_surface.handle);
 #ifdef __ANDROID__
+	wait_vsync = effective_wait_vsync(wait_vsync);
 	SDL_GL_SetSwapInterval(wait_vsync ? 1 : 0);
 #endif
 	frame_presented_for_update_view = false;
@@ -3348,3 +3356,13 @@ int gfx_save_texture(Texture *t, const char *path, enum cg_type format)
 	free(pixels);
 	return r;
 }
+
+#ifdef __ANDROID__
+JNIEXPORT jlong JNICALL
+Java_io_github_kichikuou_xsystem4_DeveloperDebugHud_nativeGetRenderedFrameCount(
+	JNIEnv *env, jclass clazz)
+{
+	(void)env; (void)clazz;
+	return (jlong)__atomic_load_n(&android_rendered_frames, __ATOMIC_RELAXED);
+}
+#endif
