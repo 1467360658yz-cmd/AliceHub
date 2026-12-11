@@ -189,10 +189,14 @@ bool v_allocatePage(int page, int size, bool saveflag) {
 }
 
 // DS command
+// SYSTEM35.EXE (0x423a53) stores the binding before it looks at the page, so a
+// binding to a page that a later DC allocates still works. Pastel Chime binds
+// var602 to page 20 before it allocates page 20. Indexes past the page size,
+// including every index of a page not allocated yet, resolve to NULL.
 bool v_bindArray(int datavar, vmvar_t *pointvar, int offset, int page) {
-	if (datavar <  0 || datavar >= SYSVAR_MAX)         { return false; }
-	if (page    <= 0 || page    >= PAGE_MAX)           { return false; }
-	if (offset  <  0 || offset  >= varPage[page].size) { return false; }
+	if (datavar <  0 || datavar >= SYSVAR_MAX) { return false; }
+	if (page    <= 0 || page    >= PAGE_MAX)   { return false; }
+	if (offset  <  0)                          { return false; }
 
 	int old_page = attributes[datavar].page;
 	if (old_page != page) {

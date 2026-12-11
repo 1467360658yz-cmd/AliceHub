@@ -26,6 +26,7 @@ struct HubSettingsView: View {
     @State private var exportedSavesArchive: ExportedSavesArchive?
     @State private var pendingExportedArchiveURL: URL?
     @State private var syncFolder: String? = nil
+    @State private var webdavConfig: WebDavConfig = WebDavSaveSync.loadConfig()
     @State private var syncing = false
     @State private var syncMessage: String?
     @State private var clearingCache = false
@@ -100,6 +101,16 @@ struct HubSettingsView: View {
                 updateStatusMessage = localized("无法连接到更新服务器，请检查网络后重试。")
             }
         }
+    }
+
+    private var webdavStatusLabel: String {
+        if !webdavConfig.isConfigured { return localized("未配置") }
+        if !webdavConfig.enabled { return localized("已停用") }
+        return webdavConfig.autoSync ? localized("自动同步") : localized("手动同步")
+    }
+
+    private func refreshWebDavStatus() {
+        webdavConfig = WebDavSaveSync.loadConfig()
     }
 
     private func applyPendingCustomPalette() {
@@ -201,6 +212,26 @@ struct HubSettingsView: View {
                             HubActionLabel(title: "选择同步文件夹", symbol: "icloud")
                         }.buttonStyle(.plain).disabled(syncing || !sessions.entries.isEmpty)
                     }
+                    NavigationLink {
+                        WebDavSettingsView(gamesDir: games, parentSyncing: $syncing, canSync: sessions.entries.isEmpty) {
+                            refreshWebDavStatus()
+                        }
+                    } label: {
+                        HStack(spacing: 14) {
+                            Image(systemName: "icloud.and.arrow.up").font(.system(size: 18, weight: .medium))
+                                .foregroundColor(HubTheme.primary)
+                                .frame(width: 42, height: 42).background(HubTheme.variant)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                            Text("WebDAV 存档同步").font(.body.weight(.semibold)).foregroundColor(HubTheme.text)
+                            Spacer(minLength: 8)
+                            Text(webdavStatusLabel)
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(HubTheme.primaryChip)
+                                .padding(.horizontal, 9).padding(.vertical, 5)
+                                .background(HubTheme.primaryChipBackground)
+                                .clipShape(Capsule())
+                        }.padding(.vertical, 4).contentShape(Rectangle())
+                    }
                     Button { exportAllSaves() } label: {
                         HubActionLabel(title: "导出全部存档 (ZIP)", symbol: "square.and.arrow.up", navigates: false)
                     }.buttonStyle(.plain).disabled(syncing || !sessions.entries.isEmpty)
@@ -294,6 +325,7 @@ struct HubSettingsView: View {
                 Button("好", role: .cancel) { syncMessage = nil }
             } message: { Text(syncMessage ?? "") }
             .task {
+                refreshWebDavStatus()
                 guard SaveSyncFolder.isConfigured else { syncFolder = nil; return }
                 let name = await Task.detached(priority: .userInitiated) { SaveSyncFolder.displayName }.value
                 if !Task.isCancelled { syncFolder = name }
@@ -383,6 +415,341 @@ struct HubSettingsView: View {
         if let url = pendingExportedArchiveURL {
             try? FileManager.default.removeItem(at: url)
             pendingExportedArchiveURL = nil
+        }
+    }
+}
+
+private struct WebDavSettingsView: View {
+    let gamesDir: URL
+    @Binding var parentSyncing: Bool
+    let canSync: Bool
+    let onChanged: () -> Void
+    @HubLocalizedText private var localized
+    @State private var enabled = true
+    @State private var autoSync = true
+    @State private var syncAllGames = true
+    @State private var selectedGames: Set<String> = []
+    @State private var serverUrl = ""
+    @State private var username = ""
+    @State private var password = ""
+    @State private var remotePath = WebDavConfig.defaultRemotePath
+    @State private var showPassword = false
+    @State private var hasSavedConfig = false
+    @State private var busy = false
+    @State private var feedbackText: String?
+    @State private var feedbackIsError = false
+    @State private var confirmClear = false
+    @State private var loadedOnce = false
+
+    private func loadInitial(force: Bool = false) {
+        if loadedOnce && !force { return }
+        loadedOnce = true
+        let cfg = WebDavSaveSync.loadConfig()
+        hasSavedConfig = cfg.isConfigured
+        enabled = cfg.isConfigured ? cfg.enabled : true
+        autoSync = cfg.autoSync
+        syncAllGames = cfg.syncAllGames
+        selectedGames = Set(cfg.selectedGames)
+        serverUrl = cfg.serverUrl
+        username = cfg.username
+        password = cfg.password
+        remotePath = cfg.remotePath.isEmpty ? WebDavConfig.defaultRemotePath : cfg.remotePath
+    }
+
+    private func draftConfig() -> WebDavConfig {
+        let trimmedPath = remotePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        return WebDavConfig(
+            enabled: enabled,
+            autoSync: autoSync,
+            serverUrl: serverUrl.trimmingCharacters(in: .whitespacesAndNewlines),
+            username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+            password: password,
+            remotePath: trimmedPath.isEmpty ? WebDavConfig.defaultRemotePath : trimmedPath,
+            syncAllGames: syncAllGames,
+            selectedGames: syncAllGames ? [] : Array(selectedGames).sorted()
+        )
+    }
+
+    private func saveSettings() {
+        let cfg = draftConfig()
+        if cfg.enabled && !cfg.isConfigured {
+            feedbackIsError = true
+            feedbackText = localized("请输入 WebDAV 服务器地址。")
+            return
+        }
+        do {
+            if cfg.isConfigured {
+                try WebDavSaveSync.saveConfig(cfg)
+                hasSavedConfig = true
+            } else {
+                WebDavSaveSync.clearConfig()
+                hasSavedConfig = false
+            }
+            feedbackIsError = false
+            feedbackText = localized("已保存 WebDAV 设置。")
+            onChanged()
+        } catch {
+            feedbackIsError = true
+            feedbackText = error.localizedDescription
+        }
+    }
+
+    private func testConnection() {
+        let cfg = draftConfig()
+        guard cfg.isConfigured else {
+            feedbackIsError = true
+            feedbackText = localized("请输入 WebDAV 服务器地址。")
+            return
+        }
+        busy = true
+        feedbackIsError = false
+        feedbackText = localized("正在测试连接…")
+        SaveSyncFolder.enqueue {
+            let err: String?
+            do {
+                try WebDavSaveSync.testConnection(config: cfg)
+                err = nil
+            } catch {
+                err = error.localizedDescription
+            }
+            DispatchQueue.main.async {
+                busy = false
+                if let err {
+                    feedbackIsError = true
+                    feedbackText = localized("连接失败：%@", err)
+                } else {
+                    feedbackIsError = false
+                    feedbackText = localized("连接成功。")
+                }
+            }
+        }
+    }
+
+    private func syncNow() {
+        guard canSync else {
+            feedbackIsError = true
+            feedbackText = localized("请先关闭正在运行的游戏再执行全量同步。")
+            return
+        }
+        let cfg = draftConfig()
+        guard cfg.isConfigured else {
+            feedbackIsError = true
+            feedbackText = localized("请输入 WebDAV 服务器地址。")
+            return
+        }
+        guard cfg.syncAllGames || !cfg.selectedGames.isEmpty else {
+            feedbackIsError = true
+            feedbackText = localized("请先选择至少一款要同步的游戏。")
+            return
+        }
+        do {
+            try WebDavSaveSync.saveConfig(cfg)
+            hasSavedConfig = true
+            onChanged()
+        } catch {
+            feedbackIsError = true
+            feedbackText = error.localizedDescription
+            return
+        }
+        busy = true
+        parentSyncing = true
+        feedbackIsError = false
+        feedbackText = localized("正在同步存档…")
+        SaveSyncFolder.enqueue {
+            let text: String
+            let isError: Bool
+            do {
+                let summary = try WebDavSaveSync.syncAll(mode: .twoWay, configOverride: cfg)
+                if summary.pulled == 0 && summary.pushed == 0 && summary.conflicts == 0 {
+                    text = hubText("存档已是最新。")
+                } else if summary.conflicts > 0 {
+                    text = hubText("同步完成：拉取 %lld，上传 %lld，冲突保留副本 %lld。", summary.pulled, summary.pushed, summary.conflicts)
+                } else {
+                    text = hubText("同步完成：拉取 %lld，上传 %lld。", summary.pulled, summary.pushed)
+                }
+                isError = false
+            } catch {
+                text = hubText("同步失败：%@", error.localizedDescription)
+                isError = true
+            }
+            DispatchQueue.main.async {
+                busy = false
+                parentSyncing = false
+                feedbackIsError = isError
+                feedbackText = text
+                onChanged()
+            }
+        }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                Toggle("启用 WebDAV 同步", isOn: $enabled)
+                Toggle("自动同步", isOn: $autoSync)
+                NavigationLink {
+                    WebDavGamePickerView(
+                        gamesDir: gamesDir,
+                        syncAllGames: $syncAllGames,
+                        selectedGames: $selectedGames
+                    )
+                } label: {
+                    HStack {
+                        Text("同步游戏").foregroundColor(HubTheme.text)
+                        Spacer()
+                        Text(syncAllGames ? localized("全部游戏") : localized("已选 %lld 款", selectedGames.count))
+                            .foregroundColor(HubTheme.secondary)
+                    }
+                }
+            } header: {
+                Text("同步选项")
+            } footer: {
+                Text("启动游戏前双向同步，切到后台或退出游戏时自动上传；冲突时保留副本，覆盖前自动备份。")
+            }.listRowBackground(HubTheme.surface).disabled(busy)
+
+            Section("服务器") {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("服务器地址").font(.caption).foregroundColor(HubTheme.secondary)
+                    TextField("", text: $serverUrl, prompt: Text(verbatim: "https://example.com/dav/"))
+                        .disableAutocorrection(true)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("用户名").font(.caption).foregroundColor(HubTheme.secondary)
+                    TextField("", text: $username)
+                        .disableAutocorrection(true)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("密码").font(.caption).foregroundColor(HubTheme.secondary)
+                    HStack {
+                        if showPassword {
+                            TextField("", text: $password)
+                                .disableAutocorrection(true)
+                        } else {
+                            SecureField("", text: $password)
+                                .disableAutocorrection(true)
+                        }
+                        Button(localized(showPassword ? "隐藏" : "显示")) {
+                            showPassword.toggle()
+                        }.font(.caption.weight(.medium)).foregroundColor(HubTheme.primary)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("远程路径").font(.caption).foregroundColor(HubTheme.secondary)
+                    TextField("", text: $remotePath, prompt: Text(verbatim: "/AliceHub/Saves"))
+                        .disableAutocorrection(true)
+                }
+            }.listRowBackground(HubTheme.surface).disabled(busy)
+
+            Section {
+                Button { saveSettings() } label: {
+                    HubActionLabel(title: "保存配置", symbol: "checkmark.circle", navigates: false)
+                }.buttonStyle(.plain).disabled(busy)
+                Button { testConnection() } label: {
+                    HubActionLabel(title: "测试连接", symbol: "network", navigates: false)
+                }.buttonStyle(.plain).disabled(busy)
+                Button { syncNow() } label: {
+                    HStack {
+                        HubActionLabel(title: busy ? "正在同步…" : "立即同步全部存档", symbol: "arrow.triangle.2.circlepath", navigates: false)
+                        if busy { ProgressView() }
+                    }
+                }.buttonStyle(.plain).disabled(busy || !canSync)
+                if hasSavedConfig {
+                    Button { confirmClear = true } label: {
+                        HubActionLabel(title: "清除配置", symbol: "trash", destructive: true, navigates: false)
+                    }.buttonStyle(.plain).disabled(busy)
+                }
+            } footer: {
+                if let feedbackText {
+                    Text(feedbackText)
+                        .foregroundColor(feedbackIsError ? .red : HubTheme.secondary)
+                }
+            }.listRowBackground(HubTheme.surface)
+        }
+        .listStyle(.inset).modifier(HubListStyle())
+        .navigationTitle(hubText("WebDAV 存档同步"))
+
+        .onAppear { loadInitial() }
+        .alert("清除配置", isPresented: $confirmClear) {
+            Button("取消", role: .cancel) {}
+            Button("清除配置", role: .destructive) {
+                WebDavSaveSync.clearConfig()
+                loadInitial(force: true)
+                feedbackIsError = false
+                feedbackText = nil
+                onChanged()
+            }
+        } message: {
+            Text("仅移除本地 WebDAV 配置，不会删除本机或云端存档。")
+        }
+    }
+}
+
+private struct WebDavGamePickerView: View {
+    let gamesDir: URL
+    @Binding var syncAllGames: Bool
+    @Binding var selectedGames: Set<String>
+    @HubLocalizedText private var localized
+    @State private var availableGames: [String] = []
+
+    var body: some View {
+        List {
+            Section {
+                Toggle("同步全部游戏", isOn: $syncAllGames)
+            }.listRowBackground(HubTheme.surface)
+
+            if !syncAllGames {
+                Section {
+                    if availableGames.isEmpty {
+                        Text("暂未发现已安装游戏或本地存档。")
+                            .foregroundColor(HubTheme.secondary)
+                    } else {
+                        ForEach(availableGames, id: \.self) { key in
+                            let isSelected = selectedGames.contains(key)
+                            Button {
+                                if isSelected {
+                                    selectedGames.remove(key)
+                                } else {
+                                    selectedGames.insert(key)
+                                }
+                            } label: {
+                                HStack {
+                                    Text(key).foregroundColor(HubTheme.text)
+                                    Spacer()
+                                    if isSelected {
+                                        Image(systemName: "checkmark")
+                                            .font(.body.weight(.semibold))
+                                            .foregroundColor(HubTheme.primary)
+                                    }
+                                }.contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                } header: {
+                    HStack {
+                        Text("选择同步游戏")
+                        Spacer()
+                        if !availableGames.isEmpty {
+                            Button(localized(selectedGames.count == availableGames.count ? "清空" : "全选")) {
+                                if selectedGames.count == availableGames.count {
+                                    selectedGames.removeAll()
+                                } else {
+                                    selectedGames = Set(availableGames)
+                                }
+                            }.font(.caption.weight(.medium)).foregroundColor(HubTheme.primary)
+                        }
+                    }
+                }.listRowBackground(HubTheme.surface)
+            }
+        }
+        .listStyle(.inset).modifier(HubListStyle())
+        .navigationTitle(hubText("选择同步游戏"))
+        .onAppear {
+            let docs = MacPaths.root
+            availableGames = WebDavSaveSync.availableGameKeys(
+                gamesDir: gamesDir,
+                documents: docs,
+                extraSelected: Array(selectedGames)
+            ) { MacPaths.saveSyncName(game: Game(url: $0), name: GameLibrary.resolvedSaveDirectoryName(for: $0, documents: docs), bootEntry: GameLibrary.storedBootEntry(for: $0)) }
         }
     }
 }

@@ -756,6 +756,7 @@ void parts_activity_recover_legacy_named(struct string *name) { (void)name; }
 int PE_GetSpecialComponentType(int no) { struct parts *p = parts_try_get(no); return p && (p->widget || p->component_type) ? p->component_type : -1; }
 void PE_SetSpecialComponentType(int no, int t) { (void)no;(void)t; }
 void parts_activity_end_session(void) {}
+void parts_activity_on_part_released(int no) { (void)no; }
 void parts_scrollbar_end_session(void) {}
 void parts_motion_end_session(void) {}
 void parts_motion_restore_state(bool active, int t, int end_t) {

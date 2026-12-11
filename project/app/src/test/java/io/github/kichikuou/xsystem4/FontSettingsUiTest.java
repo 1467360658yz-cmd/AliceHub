@@ -4,6 +4,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.view.LayoutInflater;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ListView;
 import android.widget.TextView;
 
 import org.junit.Rule;
@@ -14,6 +16,7 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.ConscryptMode;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -21,6 +24,7 @@ import static org.junit.Assert.assertTrue;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34)
+@ConscryptMode(ConscryptMode.Mode.OFF)
 public class FontSettingsUiTest {
     @Rule
     public final TemporaryFolder tmp = new TemporaryFolder();
@@ -62,6 +66,23 @@ public class FontSettingsUiTest {
                 .descriptorFor(context, GameCatalog.ID_RANCE10, null)
                 .getAccentColor();
         assertEquals(expected, (int) activity.activeGameAccentColor());
+    }
+
+    @Test
+    public void headerOmitsEmptyDirectoryPlaceholder() {
+        Context context = RuntimeEnvironment.getApplication();
+        Intent intent = new Intent(context, FontSettingsActivity.class);
+        intent.putExtra(FontSettingsActivity.EXTRA_GAME_KEY, "EmptyFontGame");
+        FontSettingsActivity activity = Robolectric
+                .buildActivity(FontSettingsActivity.class, intent).create().resume().get();
+
+        ViewGroup header = (ViewGroup) LayoutInflater.from(activity)
+                .inflate(R.layout.font_settings_header, null, false);
+        assertEquals(1, header.getChildCount());
+        assertEquals(R.id.font_header_card, header.getChildAt(0).getId());
+        ListView listView = activity.findViewById(R.id.font_file_list);
+        assertNotNull(listView);
+        assertEquals(1, listView.getHeaderViewsCount());
     }
 
     @Test

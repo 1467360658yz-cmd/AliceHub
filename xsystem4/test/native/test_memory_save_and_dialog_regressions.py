@@ -494,6 +494,7 @@ void global_set(int i, union vm_value val, bool dtors) { (void)dtors; heap[0].pa
 union vm_value stack_pop(void) { abort(); }
 union vm_value vm_copy(union vm_value val, enum ain_data_type type) { (void)val; (void)type; abort(); }
 void vm_call(int fno, int struct_page) { (void)fno; (void)struct_page; abort(); }
+void vm_delegate_on_remove(struct page *page, int index) { (void)page; (void)index; }
 struct string *heap_get_delegate_file(int slot) { (void)slot; return NULL; }
 
 int main(void)

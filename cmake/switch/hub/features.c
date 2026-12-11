@@ -1,6 +1,7 @@
 #include "hub.h"
 #include "local_import.h"
 #include "update_screen.h"
+#include "webdav_sync.h"
 
 void hub_register_save_manager(HubApp *);
 void hub_register_save_editor(HubApp *);
@@ -18,6 +19,7 @@ void hub_register_features(HubApp *app)
     hub_register_save_manager(app);
     hub_register_save_editor(app);
     hub_register_support(app);
+    hub_register_webdav(app);
     hub_register_update_check(app);
     hub_register_local_import(app);
     hub_register_instances(app);
