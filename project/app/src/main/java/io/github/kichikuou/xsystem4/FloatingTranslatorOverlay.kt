@@ -360,6 +360,19 @@ internal class FloatingTranslatorOverlay(
         reloadConfigAndSync()
     }
 
+    internal fun configureForTest(
+        effectiveConfig: AiTranslateConfig.EffectiveConfig,
+        testCache: AiTranslateCache
+    ) {
+        config = effectiveConfig
+        cache = testCache
+        cacheGameKey = effectiveConfig.gameKey.ifEmpty { "__test__" }
+        fastHitCache.clear()
+        isResumed = true
+        isPausedByUser = false
+        isDestroyed = false
+    }
+
     fun reloadConfigAndSync() {
         if (isDestroyed) return
         val gameKey = activity.currentAiTranslateGameKey()
@@ -625,16 +638,83 @@ internal class FloatingTranslatorOverlay(
         val cfg = config
         val source = AiTranslateTextPipeline.normalizeCapturedText(sourceUtf8)
         val key = cacheKeyFor(source, cfg)
-        val slot = synchronized(inFlightLock) { inFlightSlots[key] }
-        if (slot != null) {
-            val waitMs = (cfg.timeoutSeconds * 1000L).coerceIn(5_000L, 65_000L)
-            val waited = slot.await(waitMs)
-            if (!waited.isNullOrEmpty()) {
-                recordContext(source, waited)
-                return waited
+        val deadlineMs = System.currentTimeMillis() + (cfg.timeoutSeconds * 1000L).coerceIn(5_000L, 65_000L)
+        while (!isDestroyed && isResumed && !isPausedByUser) {
+            val slot = synchronized(inFlightLock) { inFlightSlots[key] }
+            if (slot != null) {
+                val remaining = (deadlineMs - System.currentTimeMillis()).coerceAtLeast(1L)
+                slot.await(remaining)
             }
+            val polled = pollTranslateForInject(sourceUtf8) ?: return null
+            if (polled.isNotEmpty()) return polled
+            if (System.currentTimeMillis() >= deadlineMs) return null
         }
-        return cacheGetByKey(key, source, cfg)
+        return null
+    }
+
+    /**
+     * Validates a cached or freshly prefetched translation against recently displayed foreground
+     * dialogue on first foreground delivery (both [beginTranslateForInject] and [pollTranslateForInject]).
+     *
+     * Returns:
+     * - non-empty String: verified translation ready to display immediately
+     * - `""` (empty String): suspect echo detected and stateless verification is running (keep polling)
+     */
+    private fun verifyOrDeliverForegroundHit(
+        rawSourceUtf8: String,
+        source: String,
+        key: String,
+        translated: String,
+        cfg: AiTranslateConfig.EffectiveConfig,
+        cacheOnly: Boolean
+    ): String {
+        val alreadyVerified = synchronized(inFlightLock) { statelessVerifiedKeys.contains(key) }
+        if (alreadyVerified) {
+            recordContext(source, translated)
+            return translated
+        }
+        val ctxSnap = synchronized(contextLock) { recentContext.toList() }
+        if (!OpenAiTranslateClient.isContextEchoDuplicate(source, translated, ctxSnap)) {
+            recordContext(source, translated)
+            return translated
+        }
+        // Suspect echo from cache or cross-batch prefetch: trigger a single stateless verification
+        // when live & online, and never destructively overwrite cache hits based on overlap alone.
+        val nowMs = System.currentTimeMillis()
+        if (cacheOnly || !cfg.isReadyToTranslate() || nowMs < urgentBackoffUntilMs.get()) {
+            recordContext(source, translated)
+            return translated
+        }
+        val slotToRun: PendingSlot
+        synchronized(inFlightLock) {
+            if (statelessVerifiedKeys.contains(key)) {
+                val latest = cacheGetByKey(key, source, cfg) ?: translated
+                recordContext(source, latest)
+                return latest
+            }
+            val existing = inFlightSlots[key]
+            if (existing != null && !existing.completed) {
+                // Either stateless verification is already running or the finishing prefetch
+                // worker is about to release this key; keep native polling.
+                return ""
+            }
+            if (isKeyRecentlyFailedLocked(recentUrgentFailedKeys, key, nowMs)) {
+                recordContext(source, translated)
+                return translated
+            }
+            val created = PendingSlot()
+            created.started.set(true)
+            created.urgentRequested.set(true)
+            inFlightSlots[key] = created
+            slotToRun = created
+        }
+        cacheRemoveByKey(key, source, cfg, rawSource = rawSourceUtf8)
+        return if (dispatchUrgentSingleLine(source, key, slotToRun, cfg, useContext = false)) {
+            ""
+        } else {
+            recordContext(source, translated)
+            translated
+        }
     }
 
     private fun dispatchUrgentSingleLine(
@@ -665,7 +745,7 @@ internal class FloatingTranslatorOverlay(
                         )
                         if (!isDestroyed && !cancelHandle.cancelled && res.translatedText.isNotBlank()) {
                             translatedOut = res.translatedText
-                            if (!useContext) {
+                            if (!useContext || res.verifiedStateless) {
                                 synchronized(inFlightLock) {
                                     if (statelessVerifiedKeys.size >= 512) {
                                         val first = statelessVerifiedKeys.iterator()
@@ -679,7 +759,6 @@ internal class FloatingTranslatorOverlay(
                             }
                             cachePutByKey(key, res.translatedText, normalizedSource = source)
                             scheduleCacheFlush()
-                            recordContext(source, res.translatedText)
                             recordApiSuccess()
                         }
                     }
@@ -740,23 +819,8 @@ internal class FloatingTranslatorOverlay(
                 putFastHit(sourceUtf8, source, key, cached)
             }
         }
-        var poisonedCacheEvicted = false
         if (!cached.isNullOrEmpty()) {
-            val alreadyVerified = synchronized(inFlightLock) { statelessVerifiedKeys.contains(key) }
-            val ctxSnap = if (alreadyVerified) emptyList() else synchronized(contextLock) { recentContext.toList() }
-            if (!alreadyVerified && OpenAiTranslateClient.isContextEchoDuplicate(source, cached, ctxSnap)) {
-                // Suspect cached echo: trigger a stateless network verification when live & online,
-                // but NEVER destructively overwrite cache hits based on target-language overlap alone.
-                if (cacheOnly || !cfg.isReadyToTranslate() || System.currentTimeMillis() < urgentBackoffUntilMs.get()) {
-                    recordContext(source, cached)
-                    return cached
-                }
-                cacheRemoveByKey(key, source, cfg, rawSource = sourceUtf8)
-                poisonedCacheEvicted = true
-            } else {
-                recordContext(source, cached)
-                return cached
-            }
+            return verifyOrDeliverForegroundHit(sourceUtf8, source, key, cached, cfg, cacheOnly)
         }
 
         if (cacheOnly) return null
@@ -765,7 +829,8 @@ internal class FloatingTranslatorOverlay(
         val nowMs = System.currentTimeMillis()
         if (nowMs < urgentBackoffUntilMs.get()) return null
 
-        val slotToRun: PendingSlot
+        var completedResult: String? = null
+        val slotToRun: PendingSlot?
         synchronized(inFlightLock) {
             val existing = inFlightSlots[key]
             if (existing != null && !existing.completed) {
@@ -779,7 +844,8 @@ internal class FloatingTranslatorOverlay(
                 // Promoted from a queued prefetch chunk straight to urgent foreground execution!
                 slotToRun = existing
             } else if (existing != null && !existing.result.isNullOrEmpty()) {
-                return existing.result
+                completedResult = existing.result
+                slotToRun = null
             } else {
                 if (isKeyRecentlyFailedLocked(recentUrgentFailedKeys, key, nowMs)) return null
                 val created = PendingSlot()
@@ -789,8 +855,12 @@ internal class FloatingTranslatorOverlay(
                 slotToRun = created
             }
         }
+        val readyFromSlot = completedResult
+        if (!readyFromSlot.isNullOrEmpty()) {
+            return verifyOrDeliverForegroundHit(sourceUtf8, source, key, readyFromSlot, cfg, cacheOnly = false)
+        }
 
-        return if (dispatchUrgentSingleLine(source, key, slotToRun, cfg, useContext = !poisonedCacheEvicted)) "" else null
+        return if (slotToRun != null && dispatchUrgentSingleLine(source, key, slotToRun, cfg, useContext = true)) "" else null
     }
 
     /**
@@ -802,8 +872,14 @@ internal class FloatingTranslatorOverlay(
         if (!cfg.enabled || !cfg.isInjectMode) return null
         val fastHit = fastHitCache[sourceUtf8]
         if (fastHit != null) {
-            recordContext(fastHit.normalizedSource, fastHit.translated)
-            return fastHit.translated
+            return verifyOrDeliverForegroundHit(
+                rawSourceUtf8 = sourceUtf8,
+                source = fastHit.normalizedSource,
+                key = fastHit.key,
+                translated = fastHit.translated,
+                cfg = cfg,
+                cacheOnly = false
+            )
         }
         val source = AiTranslateTextPipeline.normalizeCapturedText(sourceUtf8)
         if (source.isEmpty()) return null
@@ -812,8 +888,14 @@ internal class FloatingTranslatorOverlay(
         val cached = cacheGetByKey(key, source, cfg)
         if (!cached.isNullOrEmpty()) {
             putFastHit(sourceUtf8, source, key, cached)
-            recordContext(source, cached)
-            return cached
+            return verifyOrDeliverForegroundHit(
+                rawSourceUtf8 = sourceUtf8,
+                source = source,
+                key = key,
+                translated = cached,
+                cfg = cfg,
+                cacheOnly = false
+            )
         }
         val stillRunning = synchronized(inFlightLock) { inFlightSlots.containsKey(key) }
         return if (stillRunning) "" else null

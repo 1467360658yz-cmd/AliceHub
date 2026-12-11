@@ -819,6 +819,8 @@ void msg_flushInjectParagraph(bool next_is_a) {
 
 	bool drew_translated = false;
 	bool armed_async_swap = false;
+	S35AsyncSwap pending_swap;
+	memset(&pending_swap, 0, sizeof(pending_swap));
 	if (merged_len > 0 && texthook_android_is_inject_enabled()) {
 		char *merged_utf = (char *)malloc(merged_len + 1);
 		if (merged_utf) {
@@ -859,23 +861,35 @@ void msg_flushInjectParagraph(bool next_is_a) {
 				if ((Uint32)(SDL_GetTicks() - join_start) >= 20U) {
 					event_drain_stale_input_after_wait();
 				}
-				if (!tr_utf && still_running && next_is_a && !s35_in_utf8_wrap_page &&
-				    msg.win && msg.win->width > 0 && msg.win->height > 0 &&
-				    (para.script_cursor_y + msg.MsgFontSize) <= (msg.win->y + msg.win->height)) {
+				bool fits_single_page = !nextLineIsAfterKaigyou && msg.win &&
+				    msg.win->width > 0 && msg.win->height > 0 &&
+				    (msgcur.y + msg.MsgFontSize) <= (msg.win->y + msg.win->height) &&
+				    (para.script_cursor_y + msg.MsgFontSize) <= (msg.win->y + msg.win->height);
+				if (fits_single_page) {
+					int sim_y = msgcur.y;
+					for (int i = 0; i + 1 < para.count; i++) {
+						sim_y += (msg.MsgFontSize + msg.LineIncrement);
+						if ((sim_y + msg.MsgFontSize) > (msg.win->y + msg.win->height)) {
+							fits_single_page = false;
+							break;
+						}
+					}
+				}
+				if (!tr_utf && still_running && next_is_a && !s35_in_utf8_wrap_page && fits_single_page) {
 					void *snap = ags_saveRegion(msg.win->x, msg.win->y, msg.win->width, msg.win->height);
 					if (snap) {
 						char *src_copy = strdup(merged_utf);
 						if (src_copy) {
-							s35_async_swap.active = true;
-							s35_async_swap.source_utf = src_copy;
-							s35_async_swap.saved_win_region = snap;
-							s35_async_swap.win_x = msg.win->x;
-							s35_async_swap.win_y = msg.win->y;
-							s35_async_swap.win_w = msg.win->width;
-							s35_async_swap.win_h = msg.win->height;
-							s35_async_swap.start_x = msgcur.x;
-							s35_async_swap.start_y = msgcur.y;
-							s35_async_swap.start_ticks = SDL_GetTicks();
+							pending_swap.active = true;
+							pending_swap.source_utf = src_copy;
+							pending_swap.saved_win_region = snap;
+							pending_swap.win_x = msg.win->x;
+							pending_swap.win_y = msg.win->y;
+							pending_swap.win_w = msg.win->width;
+							pending_swap.win_h = msg.win->height;
+							pending_swap.start_x = msgcur.x;
+							pending_swap.start_y = msgcur.y;
+							pending_swap.start_ticks = SDL_GetTicks();
 							armed_async_swap = true;
 						} else {
 							ags_delRegion(snap);
@@ -883,8 +897,9 @@ void msg_flushInjectParagraph(bool next_is_a) {
 					}
 				}
 				if (!tr_utf && still_running && !armed_async_swap) {
-					// Non-'A' mid-page fragment: wait cleanly with callback pumping and drain
-					// any buffered taps so waiting never causes accidental multi-skip.
+					// Non-'A' mid-page fragment or multi-page paragraph: wait cleanly with
+					// callback pumping and drain any buffered taps so waiting never causes
+					// accidental multi-skip.
 					Uint32 wait_start = SDL_GetTicks();
 					while (texthook_android_is_inject_enabled() &&
 					       !sys_is_quit_requested() &&
@@ -917,10 +932,14 @@ void msg_flushInjectParagraph(bool next_is_a) {
 		return;
 	}
 
+	bool auto_page_broke = false;
 	for (int i = 0; i < para.count; i++) {
 		if (nextLineIsAfterKaigyou) {
+			auto_page_broke = true;
 			sys_hit_any_key();
+			s35_in_utf8_wrap_page = true;
 			msg_nextPage(true);
+			s35_in_utf8_wrap_page = false;
 		}
 		if (para.raw_lines[i]) {
 			s35_draw_raw_message_ex(para.raw_lines[i], !armed_async_swap);
@@ -928,6 +947,15 @@ void msg_flushInjectParagraph(bool next_is_a) {
 		bool emit_nl = (i + 1 < para.count) || (para.trailing_newline && !next_is_a);
 		if (emit_nl) {
 			s35_advance_cursor_line();
+		}
+	}
+	if (armed_async_swap) {
+		if (!auto_page_broke) {
+			s35_async_swap = pending_swap;
+		} else {
+			if (pending_swap.saved_win_region)
+				ags_delRegion(pending_swap.saved_win_region);
+			free(pending_swap.source_utf);
 		}
 	}
 	s35_para_buf_clear(&para);
@@ -1030,9 +1058,10 @@ void msg_nextLine() {
 #ifdef __ANDROID__
 	bool script_overflow = false;
 	if (s35_para_buf.active) {
+		int next_y = s35_para_buf.script_cursor_y + (msg.MsgFontSize + msg.LineIncrement);
+		bool overflows = (next_y + msg.MsgFontSize) > (msg.win->y + msg.win->height);
 		if (!s35_para_buf.trailing_newline) {
-			int next_y = s35_para_buf.script_cursor_y + (msg.MsgFontSize + msg.LineIncrement);
-			if ((next_y + msg.MsgFontSize) <= (msg.win->y + msg.win->height)) {
+			if (!overflows) {
 				s35_para_buf.script_cursor_y = next_y;
 				s35_para_buf.trailing_newline = true;
 				return;
@@ -1042,6 +1071,8 @@ void msg_nextLine() {
 			script_overflow = true;
 			msg_flushInjectParagraph(false);
 		} else {
+			if (overflows)
+				script_overflow = true;
 			msg_flushInjectParagraph(false);
 		}
 	}

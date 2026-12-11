@@ -54,9 +54,10 @@ object OpenAiTranslateClient {
         }
     }
 
-    data class TranslateResult(
+    data class TranslateResult @JvmOverloads constructor(
         val translatedText: String,
-        val latencyMs: Long
+        val latencyMs: Long,
+        val verifiedStateless: Boolean = false
     )
 
     class TranslateException(
@@ -850,16 +851,29 @@ object OpenAiTranslateClient {
         return false
     }
 
-    internal fun extractLeadingClause(text: String): Pair<String, String>? {
+    internal data class LeadingClause(
+        val clause: String,
+        val separator: String,
+        val remainder: String
+    ) {
+        val clauseWithSeparator: String get() = "$clause$separator"
+    }
+
+    internal fun extractLeadingClause(text: String): LeadingClause? {
         val trimmed = text.trim()
         if (trimmed.length < 4) return null
         for (i in 1 until trimmed.length) {
             val ch = trimmed[i]
             if (ch in "，,、。．.！!？?；;：:\n") {
+                var sepEnd = i + 1
+                while (sepEnd < trimmed.length && trimmed[sepEnd] in "，,、。．.！!？?；;：:\n") {
+                    sepEnd++
+                }
                 val lead = trimmed.substring(0, i).trim()
-                val rem = trimmed.substring(i + 1).trimStart(' ', '\t', '　', '，', ',', '、', '；', ';', '：', ':', '\n')
+                val sep = trimmed.substring(i, sepEnd)
+                val rem = trimmed.substring(sepEnd).trimStart(' ', '\t', '　', '，', ',', '、', '；', ';', '：', ':', '\n')
                 if (lead.isNotEmpty() && rem.isNotEmpty()) {
-                    return lead to rem
+                    return LeadingClause(lead, sep, rem)
                 }
             }
         }
@@ -943,9 +957,10 @@ object OpenAiTranslateClient {
         val firstLine = translatedText.replace("\r\n", "\n").substringBefore('\n')
         val firstLineCanon = canonicalForDupCheck(firstLine)
         val leadingClause = extractLeadingClause(translatedText)
-        val leadRaw = leadingClause?.first.orEmpty()
+        val leadRaw = leadingClause?.clause.orEmpty()
+        val leadWithSep = leadingClause?.clauseWithSeparator.orEmpty()
         val cLead = canonicalForDupCheck(leadRaw)
-        val cLeadRem = leadingClause?.second?.let { canonicalForDupCheck(it) }.orEmpty()
+        val cLeadRem = leadingClause?.remainder?.let { canonicalForDupCheck(it) }.orEmpty()
 
         for ((prevSrc, prevDst) in recentHistory.takeLast(2)) {
             val cPrevSrc = canonicalForDupCheck(prevSrc)
@@ -960,9 +975,12 @@ object OpenAiTranslateClient {
                 return true
             }
             if (cDst.length > cPrevDst.length + 1 && cDst.startsWith(cPrevDst) && !cSrc.startsWith(cPrevSrc)) {
-                if (cPrevDst.length >= 5 ||
-                    (isSubstantialClauseForEcho(cPrevDst, fuzzy = false) &&
-                        hasClauseBoundaryAfterPrefix(translatedText, cPrevDst.length))
+                val questionMoodMismatch = leadingClause != null &&
+                    cLead == cPrevDst &&
+                    hasQuestionMood(leadWithSep) != hasQuestionMood(prevDst)
+                if (!questionMoodMismatch && (cPrevDst.length >= 5 ||
+                        (isSubstantialClauseForEcho(cPrevDst, fuzzy = false) &&
+                            hasClauseBoundaryAfterPrefix(translatedText, cPrevDst.length)))
                 ) {
                     return true
                 }
@@ -982,7 +1000,7 @@ object OpenAiTranslateClient {
                 cLeadRem.length >= 2 &&
                 srcOverlap < 0.55 && !cSrc.startsWith(cPrevSrc) &&
                 !hasNegationDifference(leadRaw, prevDst) &&
-                hasQuestionMood(leadRaw) == hasQuestionMood(prevDst) &&
+                hasQuestionMood(leadWithSep) == hasQuestionMood(prevDst) &&
                 charOverlapRatio(cLead, cPrevDst) >= 0.78
             ) {
                 return true
@@ -1006,8 +1024,9 @@ object OpenAiTranslateClient {
         val cDst = canonicalForDupCheck(translatedText)
         if (cSrc.isEmpty() || cDst.isEmpty()) return null
         val leadingClause = extractLeadingClause(translatedText) ?: return null
-        val lead = leadingClause.first
-        val rem = leadingClause.second.trim()
+        val lead = leadingClause.clause
+        val leadWithSep = leadingClause.clauseWithSeparator
+        val rem = leadingClause.remainder.trim()
         val cLead = canonicalForDupCheck(lead)
         val cRem = canonicalForDupCheck(rem)
         if (!isSubstantialClauseForEcho(cLead, fuzzy = false) || cRem.length < 2) return null
@@ -1018,7 +1037,7 @@ object OpenAiTranslateClient {
             if (cPrevSrc.isEmpty() || cPrevDst.isEmpty()) continue
             val srcOverlap = charOverlapRatio(cSrc, cPrevSrc)
             if (cSrc == cPrevSrc || srcOverlap >= 0.55 || cSrc.startsWith(cPrevSrc)) continue
-            if (hasNegationDifference(lead, prevDst) || hasQuestionMood(lead) != hasQuestionMood(prevDst)) continue
+            if (hasNegationDifference(lead, prevDst) || hasQuestionMood(leadWithSep) != hasQuestionMood(prevDst)) continue
 
             val exactClauseEcho = cLead == cPrevDst && isSubstantialClauseForEcho(cPrevDst, fuzzy = false)
             val fuzzyClauseEcho = isSubstantialClauseForEcho(cLead, fuzzy = true) &&
@@ -1140,9 +1159,10 @@ object OpenAiTranslateClient {
                     // merge leak when separated by a real clause/sentence/line boundary (never
                     // reject short interjections or negated/opposite pairs like "我喜欢你" / "我不喜欢你").
                     val leadJ = extractLeadingClause(trJ)
-                    val leadJRaw = leadJ?.first.orEmpty()
+                    val leadJRaw = leadJ?.clause.orEmpty()
+                    val leadJWithSep = leadJ?.clauseWithSeparator.orEmpty()
                     val cLeadJ = canonicalForDupCheck(leadJRaw)
-                    val cLeadJRem = leadJ?.second?.let { canonicalForDupCheck(it) }.orEmpty()
+                    val cLeadJRem = leadJ?.remainder?.let { canonicalForDupCheck(it) }.orEmpty()
                     val tailI = extractTrailingClause(trI)
                     val tailIRaw = tailI?.second.orEmpty()
                     val cTailI = canonicalForDupCheck(tailIRaw)
@@ -1150,12 +1170,14 @@ object OpenAiTranslateClient {
 
                     if (isSubstantialClauseForEcho(cDstI, fuzzy = false) && cDstJ.length > cDstI.length + 1 &&
                         cDstJ.startsWith(cDstI) && !cSrcJ.startsWith(cSrcI) &&
-                        hasClauseBoundaryAfterPrefix(trJ, cDstI.length)
+                        hasClauseBoundaryAfterPrefix(trJ, cDstI.length) &&
+                        !(leadJ != null && cLeadJ == cDstI && hasQuestionMood(leadJWithSep) != hasQuestionMood(trI))
                     ) {
                         rejected.add(j)
                     } else if (isSubstantialClauseForEcho(cDstJ, fuzzy = false) && cDstI.length > cDstJ.length + 1 &&
                         cDstI.endsWith(cDstJ) && !cSrcI.endsWith(cSrcJ) &&
-                        hasClauseBoundaryBeforeSuffix(trI, cDstJ.length)
+                        hasClauseBoundaryBeforeSuffix(trI, cDstJ.length) &&
+                        !(tailI != null && cTailI == cDstJ && hasQuestionMood(tailIRaw) != hasQuestionMood(trJ))
                     ) {
                         rejected.add(i)
                     } else if (srcSim < 0.50 &&
@@ -1163,7 +1185,7 @@ object OpenAiTranslateClient {
                         isSubstantialClauseForEcho(cLeadJ, fuzzy = true) &&
                         cLeadJRem.length >= 2 && !cSrcJ.startsWith(cSrcI) &&
                         !hasNegationDifference(leadJRaw, trI) &&
-                        hasQuestionMood(leadJRaw) == hasQuestionMood(trI) &&
+                        hasQuestionMood(leadJWithSep) == hasQuestionMood(trI) &&
                         charOverlapRatio(cLeadJ, cDstI) >= 0.78
                     ) {
                         rejected.add(j)
@@ -1289,6 +1311,7 @@ object OpenAiTranslateClient {
         val (body, elapsed) = executeChatWithFallback(config, baseBody, cancelHandle)
         var translated = sanitizeSingleTranslation(sourceText, extractTranslatedText(body))
         var totalElapsed = elapsed
+        var verifiedStateless = recentHistory.isEmpty()
         if (recentHistory.isNotEmpty() &&
             cancelHandle?.cancelled != true &&
             isContextEchoDuplicate(sourceText, translated, recentHistory)
@@ -1297,8 +1320,9 @@ object OpenAiTranslateClient {
             val (retryResp, retryElapsed) = executeChatWithFallback(config, retryBody, cancelHandle)
             translated = sanitizeSingleTranslation(sourceText, extractTranslatedText(retryResp))
             totalElapsed += retryElapsed
+            verifiedStateless = true
         }
-        return TranslateResult(translated, totalElapsed)
+        return TranslateResult(translated, totalElapsed, verifiedStateless)
     }
 
     fun translateBatch(

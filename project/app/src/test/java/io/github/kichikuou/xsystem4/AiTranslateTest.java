@@ -1356,4 +1356,234 @@ public class AiTranslateTest {
                 orGem, "https://openrouter.ai/api/v1", "google/gemini-2.5-flash"));
         assertEquals("none", orGem.getString("reasoning_effort"));
     }
+
+    @Test
+    public void paraphrasedQuestionsDetectedWhileStatementVsQuestionPreserved() {
+        List<Pair<String, String>> qHist = Collections.singletonList(
+                new Pair<>("もう帰るの？", "现在就回家吗？")
+        );
+        // Paraphrased question echo keeps its trailing '?' / '？' metadata so mood matches -> caught!
+        assertTrue(OpenAiTranslateClient.INSTANCE.isContextEchoDuplicate(
+                "門はもう閉まっていた。",
+                "现在要回家吗？门已经关了。",
+                qHist
+        ));
+        assertEquals(
+                "门已经关了。",
+                OpenAiTranslateClient.INSTANCE.stripLeakedContextPrefix(
+                        "門はもう閉まっていた。",
+                        "现在要回家吗？门已经关了。",
+                        qHist
+                )
+        );
+        // Combined '！？' separator also preserves question mood.
+        assertTrue(OpenAiTranslateClient.INSTANCE.isContextEchoDuplicate(
+                "門はもう閉まっていた。",
+                "现在要回家吗！？门已经关了。",
+                qHist
+        ));
+        // Legitimate statement vs previous question has mismatched question mood -> preserved!
+        assertFalse(OpenAiTranslateClient.INSTANCE.isContextEchoDuplicate(
+                "今すぐ帰る。門はもう閉まっていた。",
+                "现在要回家了。门已经关了。",
+                qHist
+        ));
+        assertNull(OpenAiTranslateClient.INSTANCE.stripLeakedContextPrefix(
+                "今すぐ帰る。門はもう閉まっていた。",
+                "现在要回家了。门已经关了。",
+                qHist
+        ));
+
+        // Batch sanitizer mirrors the same question-mood preservation & paraphrased question rejection.
+        List<String> batchSrc = java.util.Arrays.asList(
+                "もう帰るの？",
+                "門はもう閉まっていた。",
+                "俺は何も言えなかった。"
+        );
+        Map<Integer, String> echoQBatch = new LinkedHashMap<>();
+        echoQBatch.put(0, "现在就回家吗？");
+        echoQBatch.put(1, "现在要回家吗？门已经关了。");
+        echoQBatch.put(2, "我什么也说不出来。");
+        Map<Integer, String> echoQOut = OpenAiTranslateClient.INSTANCE.sanitizeBatchTranslations(batchSrc, echoQBatch);
+        assertEquals("现在就回家吗？", echoQOut.get(0));
+        assertNull(echoQOut.get(1));
+        assertEquals("我什么也说不出来。", echoQOut.get(2));
+
+        Map<Integer, String> stmtBatch = new LinkedHashMap<>();
+        stmtBatch.put(0, "现在就回家吗？");
+        stmtBatch.put(1, "现在要回家了。门已经关了。");
+        stmtBatch.put(2, "我什么也说不出来。");
+        Map<Integer, String> stmtOut = OpenAiTranslateClient.INSTANCE.sanitizeBatchTranslations(batchSrc, stmtBatch);
+        assertEquals(3, stmtOut.size());
+        assertEquals("现在要回家了。门已经关了。", stmtOut.get(1));
+    }
+
+    @Test
+    public void pollTranslateForInjectVerifiesCrossBatchPrefetchEchoStatelesslyWithoutLooping() throws Exception {
+        final java.util.concurrent.CountDownLatch allowPrefetchReply = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch prefetchStarted = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicInteger singleCallCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        final java.util.concurrent.atomic.AtomicInteger batchCallCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        final java.util.concurrent.atomic.AtomicBoolean serverRunning = new java.util.concurrent.atomic.AtomicBoolean(true);
+
+        final java.net.ServerSocket server = new java.net.ServerSocket(0, 16, java.net.InetAddress.getByName("127.0.0.1"));
+        final java.util.concurrent.ExecutorService serverPool = java.util.concurrent.Executors.newCachedThreadPool();
+        serverPool.execute(() -> {
+            while (serverRunning.get()) {
+                try {
+                    final java.net.Socket sock = server.accept();
+                    serverPool.execute(() -> {
+                        try (java.net.Socket s = sock) {
+                            java.io.InputStream in = s.getInputStream();
+                            java.io.ByteArrayOutputStream headerBuf = new java.io.ByteArrayOutputStream();
+                            int prev = 0, b;
+                            int crlfStage = 0;
+                            while ((b = in.read()) != -1) {
+                                headerBuf.write(b);
+                                if ((crlfStage == 0 && b == '\r') || (crlfStage == 1 && b == '\n') ||
+                                        (crlfStage == 2 && b == '\r') || (crlfStage == 3 && b == '\n')) {
+                                    crlfStage++;
+                                    if (crlfStage == 4) break;
+                                } else {
+                                    crlfStage = (b == '\r') ? 1 : 0;
+                                }
+                                prev = b;
+                            }
+                            String headers = headerBuf.toString("UTF-8");
+                            int contentLength = 0;
+                            for (String line : headers.split("\r\n")) {
+                                if (line.toLowerCase(java.util.Locale.ROOT).startsWith("content-length:")) {
+                                    contentLength = Integer.parseInt(line.substring("content-length:".length()).trim());
+                                }
+                            }
+                            byte[] bodyBytes = new byte[contentLength];
+                            int off = 0;
+                            while (off < contentLength) {
+                                int n = in.read(bodyBytes, off, contentLength - off);
+                                if (n < 0) break;
+                                off += n;
+                            }
+                            String reqBody = new String(bodyBytes, 0, off, StandardCharsets.UTF_8);
+                            String replyContent;
+                            if (reqBody.contains("[1]") && reqBody.contains("[2]")) {
+                                batchCallCount.incrementAndGet();
+                                prefetchStarted.countDown();
+                                allowPrefetchReply.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                                replyContent = "[1] 马鲁什这样说着，眼里泛着泪光走进了房间。\n[2] 我什么也说不出来。";
+                            } else {
+                                int call = singleCallCount.incrementAndGet();
+                                replyContent = (call == 1) ? "眼里泛着泪光走进了房间。" : "意外重复调用";
+                            }
+                            JSONObject resp = new JSONObject();
+                            org.json.JSONArray choices = new org.json.JSONArray();
+                            JSONObject choice = new JSONObject();
+                            JSONObject msg = new JSONObject();
+                            msg.put("content", replyContent);
+                            choice.put("message", msg);
+                            choices.put(choice);
+                            resp.put("choices", choices);
+                            byte[] out = resp.toString().getBytes(StandardCharsets.UTF_8);
+                            String httpHead = "HTTP/1.1 200 OK\r\n" +
+                                    "Content-Type: application/json\r\n" +
+                                    "Content-Length: " + out.length + "\r\n" +
+                                    "Connection: close\r\n\r\n";
+                            java.io.OutputStream os = s.getOutputStream();
+                            os.write(httpHead.getBytes(StandardCharsets.US_ASCII));
+                            os.write(out);
+                            os.flush();
+                        } catch (Throwable ignored) {
+                        }
+                    });
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+
+        FloatingTranslatorOverlay overlay = null;
+        Context appCtx = RuntimeEnvironment.getApplication();
+        String gameKey = "poll_echo_verify_" + System.nanoTime();
+        try {
+            AiTranslateCache.Companion.clear(appCtx, gameKey);
+            AiTranslateCache testCache = AiTranslateCache.Companion.open(appCtx, gameKey);
+            AiTranslateConfig.EffectiveConfig eff = new AiTranslateConfig.EffectiveConfig(
+                    1L,
+                    gameKey,
+                    true,
+                    AiTranslateConfig.MODE_INJECT,
+                    "http://127.0.0.1:" + server.getLocalPort() + "/v1",
+                    "test-key",
+                    "test-model",
+                    AiTranslateConfig.SOURCE_AUTO,
+                    AiTranslateConfig.DEFAULT_TARGET_LANG,
+                    "",
+                    "",
+                    AiTranslateConfig.DEFAULT_CONTEXT_TURNS,
+                    AiTranslateConfig.DEFAULT_TIMEOUT_SECONDS,
+                    AiTranslateConfig.DEFAULT_TEMPERATURE,
+                    true,
+                    false,
+                    AiTranslateConfig.DEFAULT_FONT_SIZE_SP,
+                    AiTranslateConfig.DEFAULT_ALPHA_PERCENT,
+                    AiTranslateConfig.UNSET_OVERLAY_POS,
+                    AiTranslateConfig.UNSET_OVERLAY_POS,
+                    16,
+                    false
+            );
+
+            // Pre-populate line 1 in cache so it displays immediately and seeds recentContext.
+            String line1Src = "マルーシュはそう言って、";
+            String line1Key = AiTranslateCache.Companion.buildKey(
+                    line1Src, eff.getTargetLanguage(), eff.getGlossary(),
+                    eff.getCustomPrompt(), eff.getSourceLanguage(), eff.getModel());
+            testCache.putByKey(line1Key, "马鲁什这么说着，", true);
+
+            overlay = new FloatingTranslatorOverlay(new XSystem4Activity());
+            overlay.configureForTest$app_debug(eff, testCache);
+
+            // Step 1: Display line 1 -> records ("マルーシュはそう言って、", "马鲁什这么说着，") in recentContext.
+            assertEquals("马鲁什这么说着，", overlay.beginTranslateForInject(line1Src, false));
+
+            // Step 2: Launch background prefetch for line 2 + line 3 (held on server until begin runs).
+            String line2Src = "目に涙を浮かべて部屋に入っていった。";
+            String line3Src = "俺は何も言えなかった。";
+            overlay.prefetchBatchForInject(java.util.Arrays.asList(line2Src, line3Src), false);
+            assertTrue("Prefetch batch should start", prefetchStarted.await(5, java.util.concurrent.TimeUnit.SECONDS));
+
+            // Step 3: Player advances to line 2 while prefetch is still running -> begin returns pending "".
+            assertEquals("", overlay.beginTranslateForInject(line2Src, false));
+
+            // Step 4: Release prefetch response containing the cross-batch echo.
+            allowPrefetchReply.countDown();
+
+            // Step 5: Poll until stateless verification completes; must NEVER deliver the echoed text!
+            String finalDelivered = null;
+            long deadline = System.currentTimeMillis() + 5000L;
+            while (System.currentTimeMillis() < deadline) {
+                String polled = overlay.pollTranslateForInject(line2Src);
+                assertNotNull("Poll must stay pending during stateless verification, not abort with null", polled);
+                if (!polled.isEmpty()) {
+                    assertFalse("Poll must not deliver unchecked cross-batch echo",
+                            polled.contains("马鲁什这样说着"));
+                    finalDelivered = polled;
+                    break;
+                }
+                Thread.sleep(15L);
+            }
+            assertEquals("眼里泛着泪光走进了房间。", finalDelivered);
+            assertEquals(1, batchCallCount.get());
+            assertEquals("Stateless verification should run exactly once", 1, singleCallCount.get());
+
+            // Step 6: Polling/beginning the verified line again delivers immediately without re-verifying.
+            assertEquals("眼里泛着泪光走进了房间。", overlay.pollTranslateForInject(line2Src));
+            assertEquals(1, singleCallCount.get());
+        } finally {
+            serverRunning.set(false);
+            try { server.close(); } catch (Throwable ignored) {}
+            serverPool.shutdownNow();
+            if (overlay != null) {
+                overlay.destroy();
+            }
+            AiTranslateCache.Companion.clear(appCtx, gameKey);
+        }
+    }
 }

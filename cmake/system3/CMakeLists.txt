@@ -4669,6 +4669,7 @@ void NACT::flush_inject_paragraph(bool next_is_a)
 
 	bool drew_translated = false;
 	bool armed_async_swap = false;
+	Sys3AsyncSwap pending_swap;
 	if (any_translatable && !merged_utf.empty() && alicehub_sys3_is_inject_enabled()) {
 		bool skipping = is_msgskip_active();
 		if (!skipping) {
@@ -4695,28 +4696,44 @@ void NACT::flush_inject_paragraph(bool next_is_a)
 			if (!tr_utf && still_running && next_is_a) {
 				int sx = 0, sy = 0, ex = 0, ey = 0;
 				if (ags->get_text_window_rect(text_window, &sx, &sy, &ex, &ey)) {
+					// Only use live-swap when the original paragraph fits on a single page;
+					// multi-page paragraphs fall through to synchronous wait so an inner
+					// overflow cmd_a() can never prematurely swap the whole paragraph onto page 1.
+					bool fits_single_page = (ags->text.pos.y + ags->text.font_size <= ey);
+					if (fits_single_page) {
+						AGS::TextContext sim = ags->text;
+						for (size_t i = 0; i + 1 < para.raw_lines.size(); ++i) {
+							if (sim.current_line_height < sim.font_size)
+								sim.current_line_height = sim.font_size;
+							sim.newline();
+							if (sim.pos.y + sim.font_size > ey) {
+								fits_single_page = false;
+								break;
+							}
+						}
+					}
 					int c_sx = std::max(0, sx);
 					int c_sy = std::max(0, sy);
 					int c_ex = std::min(639, ex);
 					int c_ey = std::min(479, ey);
 					int w = c_ex - c_sx + 1;
 					int h = c_ey - c_sy + 1;
-					if (w > 0 && h > 0) {
-						g_sys3_async_swap.saved_pixels.resize(static_cast<size_t>(w * h));
+					if (fits_single_page && w > 0 && h > 0) {
+						pending_swap.saved_pixels.resize(static_cast<size_t>(w * h));
 						for (int dy = 0; dy < h; ++dy) {
 							for (int dx = 0; dx < w; ++dx) {
-								g_sys3_async_swap.saved_pixels[static_cast<size_t>(dy * w + dx)] =
+								pending_swap.saved_pixels[static_cast<size_t>(dy * w + dx)] =
 									ags->get_pixel(0, c_sx + dx, c_sy + dy);
 							}
 						}
-						g_sys3_async_swap.active = true;
-						g_sys3_async_swap.source_utf = merged_utf;
-						g_sys3_async_swap.win_sx = c_sx;
-						g_sys3_async_swap.win_sy = c_sy;
-						g_sys3_async_swap.win_w = w;
-						g_sys3_async_swap.win_h = h;
-						g_sys3_async_swap.saved_text = ags->text;
-						g_sys3_async_swap.start_ticks = SDL_GetTicks();
+						pending_swap.active = true;
+						pending_swap.source_utf = merged_utf;
+						pending_swap.win_sx = c_sx;
+						pending_swap.win_sy = c_sy;
+						pending_swap.win_w = w;
+						pending_swap.win_h = h;
+						pending_swap.saved_text = ags->text;
+						pending_swap.start_ticks = SDL_GetTicks();
 						armed_async_swap = true;
 					}
 				}
@@ -4748,13 +4765,19 @@ void NACT::flush_inject_paragraph(bool next_is_a)
 		return;
 	}
 
+	bool auto_page_broke = false;
 	for (size_t i = 0; i < para.raw_lines.size(); ++i) {
 		ags_android_draw_raw_no_inject(ags, para.raw_lines[i], armed_async_swap ? false : para.text_wait_enb);
 		bool emit_nl = (i + 1 < para.raw_lines.size()) || (para.trailing_newline && !next_is_a);
 		if (emit_nl) {
-			if (ags->return_text_line(text_window))
+			if (ags->return_text_line(text_window)) {
+				auto_page_broke = true;
 				cmd_a();
+			}
 		}
+	}
+	if (armed_async_swap && !auto_page_broke) {
+		g_sys3_async_swap = std::move(pending_swap);
 	}
 }
 
