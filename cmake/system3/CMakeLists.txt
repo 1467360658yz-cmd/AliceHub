@@ -4556,6 +4556,10 @@ struct Sys3InjectParaBuf {
 	bool active = false;
 };
 Sys3InjectParaBuf g_sys3_para_buf;
+int g_sys3_last_prefetch_page = -1;
+int g_sys3_last_prefetch_start = -1;
+int g_sys3_last_prefetch_end = -1;
+Uint32 g_sys3_last_prefetch_ticks = 0;
 } // namespace
 #endif]=]
   "nact.cpp Android inject declarations and paragraph buffer")
@@ -4625,9 +4629,18 @@ void NACT::prefetch_upcoming_paragraphs()
 	if (!data || cur < 0 || static_cast<size_t>(cur) >= size)
 		return;
 
+	int cur_page = sco.page();
+	Uint32 now_ticks = SDL_GetTicks();
+	if (cur_page == g_sys3_last_prefetch_page &&
+	    cur >= g_sys3_last_prefetch_start &&
+	    cur + 128 < g_sys3_last_prefetch_end &&
+	    static_cast<Uint32>(now_ticks - g_sys3_last_prefetch_ticks) < 15000U) {
+		return;
+	}
+
 	size_t pos = static_cast<size_t>(cur);
-	const size_t limit = std::min(size, pos + static_cast<size_t>(8192));
-	const size_t max_items = 24;
+	const size_t limit = std::min(size, pos + static_cast<size_t>(6144));
+	const size_t max_items = 16;
 	std::vector<std::string> upcoming;
 	upcoming.reserve(max_items);
 	std::string cur_para;
@@ -4859,6 +4872,10 @@ void NACT::prefetch_upcoming_paragraphs()
 			payload.push_back(static_cast<char>(0x1e));
 		payload.append(upcoming[i]);
 	}
+	g_sys3_last_prefetch_page = cur_page;
+	g_sys3_last_prefetch_start = cur;
+	g_sys3_last_prefetch_end = static_cast<int>(pos);
+	g_sys3_last_prefetch_ticks = now_ticks;
 	alicehub_sys3_prefetch_batch(payload.data(), payload.size(), false);
 }
 #endif
@@ -5022,6 +5039,9 @@ alicehub_patch_replace(patched_nact_cpp
 	return true;]=]
   [=[#ifdef __ANDROID__
 	g_sys3_para_buf = Sys3InjectParaBuf{};
+	g_sys3_last_prefetch_page = -1;
+	g_sys3_last_prefetch_start = -1;
+	g_sys3_last_prefetch_end = -1;
 	ags_android_clear_pending_menu_draws();
 #endif
 	sco.page_jump(next_page, next_addr);
@@ -5038,6 +5058,9 @@ alicehub_patch_replace(patched_nact_cpp
 	delete msgskip;]=]
   [=[#ifdef __ANDROID__
 	g_sys3_para_buf = Sys3InjectParaBuf{};
+	g_sys3_last_prefetch_page = -1;
+	g_sys3_last_prefetch_start = -1;
+	g_sys3_last_prefetch_end = -1;
 	ags_android_clear_pending_menu_draws();
 #endif
 	delete ags;

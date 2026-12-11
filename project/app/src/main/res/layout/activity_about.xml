@@ -67,58 +67,11 @@
                 android:textSize="13.5sp" />
         </LinearLayout>
 
-        <!-- Section 1: Developer -->
+        <!-- Section 1: Community -->
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:fontFamily="sans-serif-medium"
-            android:letterSpacing="0.04"
-            android:paddingStart="12dp"
-            android:paddingTop="6dp"
-            android:paddingEnd="12dp"
-            android:paddingBottom="8dp"
-            android:text="@string/about_section_developer"
-            android:textColor="?attr/uiPrimary"
-            android:textSize="12.5sp" />
-
-        <LinearLayout
-            android:id="@+id/about_developer_card"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_card"
-            android:orientation="vertical" />
-
-        <!-- Section 2: Contributors -->
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:fontFamily="sans-serif-medium"
-            android:letterSpacing="0.04"
-            android:paddingStart="12dp"
-            android:paddingTop="6dp"
-            android:paddingEnd="12dp"
-            android:paddingBottom="8dp"
-            android:text="@string/about_section_contributors"
-            android:textColor="?attr/uiPrimary"
-            android:textSize="12.5sp" />
-
-        <LinearLayout
-            android:id="@+id/about_contributors_card"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_card"
-            android:divider="@drawable/divider_line"
-            android:dividerPadding="16dp"
-            android:orientation="vertical"
-            android:showDividers="middle" />
-
-        <!-- Section 3: Community -->
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
+            android:layout_marginTop="16dp"
             android:fontFamily="sans-serif-medium"
             android:letterSpacing="0.04"
             android:paddingStart="12dp"
@@ -161,11 +114,11 @@
                 android:text="@string/action_discord" />
         </LinearLayout>
 
-        <!-- Section 4: Project & Open Source -->
+        <!-- Section 2: Project & Open Source -->
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
+            android:layout_marginTop="16dp"
             android:fontFamily="sans-serif-medium"
             android:letterSpacing="0.04"
             android:paddingStart="12dp"
@@ -200,5 +153,52 @@
                 android:layout_height="wrap_content"
                 android:text="@string/action_github" />
         </LinearLayout>
+
+        <!-- Section 3: Developer -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:fontFamily="sans-serif-medium"
+            android:letterSpacing="0.04"
+            android:paddingStart="12dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="8dp"
+            android:text="@string/about_section_developer"
+            android:textColor="?attr/uiPrimary"
+            android:textSize="12.5sp" />
+
+        <LinearLayout
+            android:id="@+id/about_developer_card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical" />
+
+        <!-- Section 4: Contributors -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:fontFamily="sans-serif-medium"
+            android:letterSpacing="0.04"
+            android:paddingStart="12dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="8dp"
+            android:text="@string/about_section_contributors"
+            android:textColor="?attr/uiPrimary"
+            android:textSize="12.5sp" />
+
+        <LinearLayout
+            android:id="@+id/about_contributors_card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_card"
+            android:divider="@drawable/divider_line"
+            android:dividerPadding="16dp"
+            android:orientation="vertical"
+            android:showDividers="middle" />
     </LinearLayout>
 </ScrollView>

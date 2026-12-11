@@ -643,4 +643,48 @@ public class AiTranslateTest {
         controller.pause().stop().destroy();
         assertFalse(dlg.isShowing());
     }
+
+    @Test
+    public void cacheFallsBackToLegacyV1KeysAndThinkingHintsTargetKnownProvidersOnly() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        String gameKey = "LegacyCacheCompatTest";
+        AiTranslateCache.Companion.clear(context, gameKey);
+
+        AiTranslateCache cache = AiTranslateCache.Companion.open(context, gameKey);
+        String legacyKey = AiTranslateCache.Companion.buildLegacyKey("こんにちは", "简体中文", "");
+        cache.putByKey(legacyKey, "你好");
+        cache.flushToDisk();
+
+        AiTranslateCache reopened = AiTranslateCache.Companion.open(context, gameKey);
+        // Existing v1 cache entries remain warm under default auto/no-prompt lookups even with a model name.
+        assertEquals(
+                "你好",
+                reopened.get("こんにちは", "简体中文", "", "", AiTranslateConfig.SOURCE_AUTO, "deepseek-flash")
+        );
+        // Custom prompt still isolates cleanly and does not hit legacy key.
+        assertNull(
+                reopened.get("こんにちは", "简体中文", "", "古风", AiTranslateConfig.SOURCE_AUTO, "deepseek-flash")
+        );
+        AiTranslateCache.Companion.clear(context, gameKey);
+
+        JSONObject gemBody = new JSONObject();
+        assertTrue(OpenAiTranslateClient.INSTANCE.applyFastThinkingHint$app_debug(
+                gemBody, "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"));
+        assertEquals("none", gemBody.getString("reasoning_effort"));
+
+        JSONObject qwenBody = new JSONObject();
+        assertTrue(OpenAiTranslateClient.INSTANCE.applyFastThinkingHint$app_debug(
+                qwenBody, "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3.8-flash"));
+        assertFalse(qwenBody.getBoolean("enable_thinking"));
+
+        JSONObject glmBody = new JSONObject();
+        assertTrue(OpenAiTranslateClient.INSTANCE.applyFastThinkingHint$app_debug(
+                glmBody, "https://open.bigmodel.cn/api/paas/v4", "glm-5.3-flash"));
+        assertEquals("disabled", glmBody.getJSONObject("thinking").getString("type"));
+
+        JSONObject customBody = new JSONObject();
+        assertFalse(OpenAiTranslateClient.INSTANCE.applyFastThinkingHint$app_debug(
+                customBody, "https://proxy.example.com/v1", "gemini-2.5-flash"));
+        assertEquals(0, customBody.length());
+    }
 }

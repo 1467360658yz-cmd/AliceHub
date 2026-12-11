@@ -118,7 +118,7 @@ class AboutActivity : ThemedActivity() {
         versionBadge = findViewById(R.id.about_version_badge)
         taglineView = findViewById(R.id.about_tagline)
 
-        versionBadge.text = "v${BuildConfig.VERSION_NAME}"
+        versionBadge.text = BuildConfig.VERSION_NAME
         versionBadge.setTextColor(UiKit.accentOnSurface(this, accent))
         versionBadge.background = GradientDrawable().apply {
             cornerRadius = UiKit.dp(this@AboutActivity, 12f)
@@ -259,13 +259,13 @@ class AboutActivity : ThemedActivity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundResource(R.drawable.bg_card_row)
-            minimumHeight = UiKit.dpInt(this@AboutActivity, 60)
+            setBackgroundResource(R.drawable.bg_row_action)
+            minimumHeight = UiKit.dpInt(this@AboutActivity, 64)
             setPadding(
-                UiKit.dpInt(this@AboutActivity, 14),
-                UiKit.dpInt(this@AboutActivity, 10),
+                UiKit.dpInt(this@AboutActivity, 16),
                 UiKit.dpInt(this@AboutActivity, 12),
-                UiKit.dpInt(this@AboutActivity, 10)
+                UiKit.dpInt(this@AboutActivity, 14),
+                UiKit.dpInt(this@AboutActivity, 12)
             )
             tag = profile.login
             setOnClickListener { openExternalUrl(profile.profileUrl, profile.displayName) }
@@ -287,7 +287,7 @@ class AboutActivity : ThemedActivity() {
 
         val textCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(UiKit.dpInt(this@AboutActivity, 14), 0, UiKit.dpInt(this@AboutActivity, 8), 0)
+            setPadding(UiKit.dpInt(this@AboutActivity, 14), 0, UiKit.dpInt(this@AboutActivity, 10), 0)
         }
 
         val titleRow = LinearLayout(this).apply {
@@ -347,7 +347,7 @@ class AboutActivity : ThemedActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = UiKit.dpInt(this@AboutActivity, 2)
+                topMargin = UiKit.dpInt(this@AboutActivity, 3)
             }
         )
         row.addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))

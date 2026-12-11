@@ -93,8 +93,7 @@ static void sel_draw_utf8_clamped(int x, int y, const char *utf8, int col, int s
 		ags_drawStringUtf8(x, y, utf8, col, size, NULL);
 		return;
 	}
-	int cur_x = x;
-	int end_x = x + max_w;
+	int est_w_acc = 0;
 	const char *p = utf8;
 	while (*p) {
 		unsigned char b = (unsigned char)*p;
@@ -103,14 +102,23 @@ static void sel_draw_utf8_clamped(int x, int y, const char *utf8, int col, int s
 		else if ((b & 0xf0) == 0xe0 && p[1] && p[2]) clen = 3;
 		else if ((b & 0xf8) == 0xf0 && p[1] && p[2] && p[3]) clen = 4;
 		int est_w = (b < 0x80) ? (size / 2) : size;
-		if (cur_x > x && cur_x + est_w > end_x)
+		if (est_w_acc > 0 && est_w_acc + est_w > max_w)
 			break;
-		char chbuf[8];
-		memcpy(chbuf, p, clen);
-		chbuf[clen] = '\0';
-		cur_x += ags_drawStringUtf8(cur_x, y, chbuf, col, size, NULL);
+		est_w_acc += est_w;
 		p += clen;
 	}
+	if (!*p) {
+		ags_drawStringUtf8(x, y, utf8, col, size, NULL);
+		return;
+	}
+	size_t keep = (size_t)(p - utf8);
+	if (keep == 0) return;
+	char buf[512];
+	if (keep >= sizeof(buf))
+		keep = sizeof(buf) - 1;
+	memcpy(buf, utf8, keep);
+	buf[keep] = '\0';
+	ags_drawStringUtf8(x, y, buf, col, size, NULL);
 }
 #endif
 

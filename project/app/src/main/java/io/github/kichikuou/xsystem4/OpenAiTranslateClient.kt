@@ -9,6 +9,7 @@ import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 
@@ -20,6 +21,7 @@ import java.util.concurrent.atomic.AtomicReference
  */
 object OpenAiTranslateClient {
     private const val MAX_RESPONSE_BYTES = 512 * 1024
+    private val thinkingHintUnsupported = Collections.synchronizedSet(HashSet<String>())
 
     data class TranslateResult(
         val translatedText: String,
@@ -172,7 +174,7 @@ object OpenAiTranslateClient {
                     )
                 )
         )
-        val maxTurns = if (compact) minOf(config.contextTurns, 2) else config.contextTurns
+        val maxTurns = if (compact) minOf(config.contextTurns, 1) else config.contextTurns
         val historySlice = if (maxTurns > 0) {
             recentHistory.takeLast(maxTurns)
         } else {
@@ -186,11 +188,88 @@ object OpenAiTranslateClient {
         }
         messages.put(JSONObject().put("role", "user").put("content", sourceText))
 
-        return JSONObject()
+        val body = JSONObject()
             .put("model", config.model)
             .put("temperature", config.temperature)
             .put("stream", false)
             .put("messages", messages)
+        return body
+    }
+
+    /**
+     * Attaches a provider-specific "disable hidden thinking" parameter for known
+     * reasoning-by-default models (Gemini 2.5/3 Flash, Qwen3, GLM-4.5+/5, Doubao Seed)
+     * so short dialogue translations return in <1s instead of spending 5-15s on chain-of-thought.
+     *
+     * Returns true if a hint was attached (so [executeChatWithFallback] can retry cleanly
+     * without the hint if a proxy/provider ever rejects it with HTTP 400/422).
+     */
+    internal fun applyFastThinkingHint(
+        body: JSONObject,
+        apiBaseUrl: String,
+        model: String
+    ): Boolean {
+        val host = try {
+            URI(apiBaseUrl.trim()).host?.lowercase(Locale.ROOT).orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+        val m = model.trim().lowercase(Locale.ROOT)
+        if (host.isEmpty() || m.isEmpty()) return false
+        val cacheKey = "$host|$m"
+        if (thinkingHintUnsupported.contains(cacheKey)) return false
+
+        return when {
+            host == "generativelanguage.googleapis.com" &&
+                (m.startsWith("gemini-2.5") || m.startsWith("gemini-3")) -> {
+                body.put("reasoning_effort", "none")
+                true
+            }
+            host == "dashscope.aliyuncs.com" && m.contains("qwen3") -> {
+                body.put("enable_thinking", false)
+                true
+            }
+            (host == "open.bigmodel.cn" && (m.startsWith("glm-4.5") || m.startsWith("glm-4.6") || m.startsWith("glm-5"))) ||
+                (host == "ark.cn-beijing.volces.com" && m.contains("seed")) -> {
+                body.put("thinking", JSONObject().put("type", "disabled"))
+                true
+            }
+            else -> false
+        }
+    }
+
+    private fun markThinkingHintUnsupported(apiBaseUrl: String, model: String) {
+        val host = try {
+            URI(apiBaseUrl.trim()).host?.lowercase(Locale.ROOT).orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+        val m = model.trim().lowercase(Locale.ROOT)
+        if (host.isNotEmpty() && m.isNotEmpty()) {
+            thinkingHintUnsupported.add("$host|$m")
+        }
+    }
+
+    private fun executeChatWithFallback(
+        config: AiTranslateConfig.EffectiveConfig,
+        baseBody: JSONObject,
+        cancelHandle: CancelHandle?
+    ): Pair<String, Long> {
+        val hintedBody = JSONObject(baseBody.toString())
+        val appliedHint = applyFastThinkingHint(hintedBody, config.apiBaseUrl, config.model)
+        if (!appliedHint) {
+            return executeChatRequest(config, baseBody.toString().toByteArray(Charsets.UTF_8), cancelHandle)
+        }
+        return try {
+            executeChatRequest(config, hintedBody.toString().toByteArray(Charsets.UTF_8), cancelHandle)
+        } catch (e: TranslateException) {
+            if ((e.httpCode == 400 || e.httpCode == 422) && cancelHandle?.cancelled != true) {
+                markThinkingHintUnsupported(config.apiBaseUrl, config.model)
+                executeChatRequest(config, baseBody.toString().toByteArray(Charsets.UTF_8), cancelHandle)
+            } else {
+                throw e
+            }
+        }
     }
 
     fun buildBatchRequestBody(
@@ -224,11 +303,12 @@ object OpenAiTranslateClient {
         val messages = JSONArray()
         messages.put(JSONObject().put("role", "system").put("content", sb.toString().trim()))
         messages.put(JSONObject().put("role", "user").put("content", userPayload))
-        return JSONObject()
+        val body = JSONObject()
             .put("model", config.model)
             .put("temperature", config.temperature)
             .put("stream", false)
             .put("messages", messages)
+        return body
     }
 
     fun parseBatchTranslatedText(rawText: String, expectedCount: Int): Map<Int, String> {
@@ -351,10 +431,8 @@ object OpenAiTranslateClient {
         cancelHandle: CancelHandle? = null,
         compact: Boolean = false
     ): TranslateResult {
-        val payloadBytes = buildRequestBody(config, sourceText, recentHistory, compact = compact)
-            .toString()
-            .toByteArray(Charsets.UTF_8)
-        val (body, elapsed) = executeChatRequest(config, payloadBytes, cancelHandle)
+        val baseBody = buildRequestBody(config, sourceText, recentHistory, compact = compact)
+        val (body, elapsed) = executeChatWithFallback(config, baseBody, cancelHandle)
         val translated = extractTranslatedText(body)
         return TranslateResult(translated, elapsed)
     }
@@ -369,10 +447,8 @@ object OpenAiTranslateClient {
             val res = translate(config, items[0], emptyList(), cancelHandle, compact = true)
             return mapOf(0 to res.translatedText)
         }
-        val payloadBytes = buildBatchRequestBody(config, items)
-            .toString()
-            .toByteArray(Charsets.UTF_8)
-        val (body, _) = executeChatRequest(config, payloadBytes, cancelHandle)
+        val baseBody = buildBatchRequestBody(config, items)
+        val (body, _) = executeChatWithFallback(config, baseBody, cancelHandle)
         val raw = extractTranslatedText(body)
         return parseBatchTranslatedText(raw, items.size)
     }

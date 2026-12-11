@@ -316,7 +316,7 @@ class DeveloperSettingsActivity : ThemedActivity() {
         val rows = listOf(
             Triple(
                 getString(R.string.dev_env_label_app),
-                "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
                 TextUtils.TruncateAt.END
             ),
             Triple(

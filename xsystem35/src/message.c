@@ -131,18 +131,30 @@ void msg_putMessage(const char *m) {
 		if (tr_utf) {
 			const char *p = tr_utf;
 			int max_x = msg.win->x + msg.win->width;
+			char linebuf[1024];
+			size_t linelen = 0;
+			int est_cur_x = msgcur.x;
+
 			while (*p) {
 				if (*p == '\r') {
 					p++;
 					continue;
 				}
 				if (*p == '\n') {
+					if (linelen > 0) {
+						linebuf[linelen] = '\0';
+						SDL_Rect drawn;
+						msgcur.x += ags_drawStringUtf8(msgcur.x, msgcur.y, linebuf, msg.MsgFontColor, msg.MsgFontSize, &drawn);
+						ags_updateArea(drawn.x, drawn.y, drawn.w, drawn.h);
+						linelen = 0;
+					}
 					p++;
 					msg_nextLine();
 					if (nextLineIsAfterKaigyou) {
 						sys_hit_any_key();
 						msg_nextPage(true);
 					}
+					est_cur_x = msgcur.x;
 					continue;
 				}
 				unsigned char b = (unsigned char)*p;
@@ -151,20 +163,38 @@ void msg_putMessage(const char *m) {
 				else if ((b & 0xf0) == 0xe0 && p[1] && p[2]) clen = 3;
 				else if ((b & 0xf8) == 0xf0 && p[1] && p[2] && p[3]) clen = 4;
 				int est_w = (b < 0x80) ? (msg.MsgFontSize / 2) : msg.MsgFontSize;
-				if (msgcur.x > msg.win->x && msgcur.x + est_w > max_x) {
+				if (est_cur_x > msg.win->x && est_cur_x + est_w > max_x) {
+					if (linelen > 0) {
+						linebuf[linelen] = '\0';
+						SDL_Rect drawn;
+						msgcur.x += ags_drawStringUtf8(msgcur.x, msgcur.y, linebuf, msg.MsgFontColor, msg.MsgFontSize, &drawn);
+						ags_updateArea(drawn.x, drawn.y, drawn.w, drawn.h);
+						linelen = 0;
+					}
 					msg_nextLine();
 					if (nextLineIsAfterKaigyou) {
 						sys_hit_any_key();
 						msg_nextPage(true);
 					}
+					est_cur_x = msgcur.x;
 				}
-				char chbuf[8];
-				memcpy(chbuf, p, clen);
-				chbuf[clen] = '\0';
+				if (linelen + clen >= sizeof(linebuf) - 1) {
+					linebuf[linelen] = '\0';
+					SDL_Rect drawn;
+					msgcur.x += ags_drawStringUtf8(msgcur.x, msgcur.y, linebuf, msg.MsgFontColor, msg.MsgFontSize, &drawn);
+					ags_updateArea(drawn.x, drawn.y, drawn.w, drawn.h);
+					linelen = 0;
+					est_cur_x = msgcur.x;
+				}
+				memcpy(linebuf + linelen, p, clen);
+				linelen += clen;
+				est_cur_x += est_w;
 				p += clen;
-
+			}
+			if (linelen > 0) {
+				linebuf[linelen] = '\0';
 				SDL_Rect drawn;
-				msgcur.x += ags_drawStringUtf8(msgcur.x, msgcur.y, chbuf, msg.MsgFontColor, msg.MsgFontSize, &drawn);
+				msgcur.x += ags_drawStringUtf8(msgcur.x, msgcur.y, linebuf, msg.MsgFontColor, msg.MsgFontSize, &drawn);
 				ags_updateArea(drawn.x, drawn.y, drawn.w, drawn.h);
 			}
 			free(tr_utf);

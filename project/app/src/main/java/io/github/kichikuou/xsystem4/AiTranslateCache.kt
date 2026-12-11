@@ -64,6 +64,21 @@ class AiTranslateCache private constructor(
             return sha256Hex(payload)
         }
 
+        /**
+         * Legacy v1 cache key format used prior to adding sourceLanguage/model/customPrompt
+         * scoping. Kept for transparent read fallback so existing user caches remain warm.
+         */
+        fun buildLegacyKey(
+            sourceText: String,
+            targetLanguage: String,
+            glossary: String
+        ): String {
+            val normalizedSource = normalizeSource(sourceText)
+            val normGlossary = glossary.trim()
+            val payload = "${targetLanguage.trim()}\u0000$normGlossary\u0000$normalizedSource"
+            return sha256Hex(payload)
+        }
+
         fun normalizeSource(sourceText: String): String =
             sourceText.replace("\r\n", "\n").replace('\r', '\n').trim()
 
@@ -119,6 +134,24 @@ class AiTranslateCache private constructor(
 
     fun wasClearedExternally(): Boolean = readClearGen(clearGenFile) != loadedClearGen
 
+    fun getByKey(key: String, legacyKey: String? = null): String? = synchronized(lock) {
+        entries[key]?.let { return@synchronized it }
+        if (legacyKey != null) {
+            entries[legacyKey]?.let { hit ->
+                entries[key] = hit
+                return@synchronized hit
+            }
+        }
+        null
+    }
+
+    fun putByKey(key: String, translated: String) = synchronized(lock) {
+        val clean = translated.trim()
+        if (clean.isEmpty()) return
+        entries[key] = clean
+        dirty = true
+    }
+
     @JvmOverloads
     fun get(
         sourceText: String,
@@ -127,8 +160,15 @@ class AiTranslateCache private constructor(
         customPrompt: String = "",
         sourceLanguage: String = AiTranslateConfig.SOURCE_AUTO,
         model: String = ""
-    ): String? = synchronized(lock) {
-        entries[buildKey(sourceText, targetLanguage, glossary, customPrompt, sourceLanguage, model)]
+    ): String? {
+        val key = buildKey(sourceText, targetLanguage, glossary, customPrompt, sourceLanguage, model)
+        val normSource = sourceLanguage.trim().ifEmpty { AiTranslateConfig.SOURCE_AUTO }
+        val legacyKey = if (customPrompt.isBlank() && normSource == AiTranslateConfig.SOURCE_AUTO) {
+            buildLegacyKey(sourceText, targetLanguage, glossary)
+        } else {
+            null
+        }
+        return getByKey(key, legacyKey)
     }
 
     @JvmOverloads
@@ -140,11 +180,8 @@ class AiTranslateCache private constructor(
         customPrompt: String = "",
         sourceLanguage: String = AiTranslateConfig.SOURCE_AUTO,
         model: String = ""
-    ) = synchronized(lock) {
-        val clean = translated.trim()
-        if (clean.isEmpty()) return
-        entries[buildKey(sourceText, targetLanguage, glossary, customPrompt, sourceLanguage, model)] = clean
-        dirty = true
+    ) {
+        putByKey(buildKey(sourceText, targetLanguage, glossary, customPrompt, sourceLanguage, model), translated)
     }
 
     fun size(): Int = synchronized(lock) { entries.size }

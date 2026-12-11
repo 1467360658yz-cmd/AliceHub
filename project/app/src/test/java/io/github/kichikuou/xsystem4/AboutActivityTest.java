@@ -87,7 +87,15 @@ public class AboutActivityTest {
             assertNotNull(logo);
 
             TextView versionBadge = activity.findViewById(R.id.about_version_badge);
-            assertEquals("v" + BuildConfig.VERSION_NAME, versionBadge.getText().toString());
+            assertEquals(BuildConfig.VERSION_NAME, versionBadge.getText().toString());
+
+            ViewGroup scrollRoot = (ViewGroup) ((ViewGroup) activity.findViewById(R.id.about_scroll_view)).getChildAt(0);
+            int commIdx = scrollRoot.indexOfChild(activity.findViewById(R.id.about_community_card));
+            int projIdx = scrollRoot.indexOfChild(activity.findViewById(R.id.about_project_card));
+            int devIdx = scrollRoot.indexOfChild(activity.findViewById(R.id.about_developer_card));
+            int contribIdx = scrollRoot.indexOfChild(activity.findViewById(R.id.about_contributors_card));
+            assertTrue("Developer and Contributors should be placed below Community and Project cards",
+                    commIdx >= 0 && projIdx > commIdx && devIdx > projIdx && contribIdx > devIdx);
 
             LinearLayout devCard = activity.findViewById(R.id.about_developer_card);
             assertEquals(1, devCard.getChildCount());
