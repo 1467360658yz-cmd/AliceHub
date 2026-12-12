@@ -26,6 +26,20 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+private fun ByteArray.digestHex(): String {
+    val digits = "0123456789abcdef"
+    return buildString(size * 2) {
+        for (byte in this@digestHex) {
+            val value = byte.toInt() and 0xff
+            append(digits[value ushr 4])
+            append(digits[value and 0xf])
+        }
+    }
+}
+
+private fun sha256Hex(bytes: ByteArray): String =
+    MessageDigest.getInstance("SHA-256").digest(bytes).digestHex()
+
 data class WebDavConfig(
     val enabled: Boolean = false,
     val autoSync: Boolean = true,
@@ -60,9 +74,6 @@ data class WebDavConfig(
         val key = "${WebDavClient.normalizeServerUrl(serverUrl)}|${username.trim()}|${normalizedRemotePath()}"
         return sha256Hex(key.toByteArray(StandardCharsets.UTF_8)).take(16)
     }
-
-    private fun sha256Hex(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 }
 
 /**
@@ -485,14 +496,22 @@ object WebDavSaveSync {
             }
         }
 
-        fun guardedWrite(target: File, data: ByteArray): Boolean {
+        // Reuse one buffer per game. A metadata match still needs a content check.
+        val hashBuffer by lazy(LazyThreadSafetyMode.NONE) { ByteArray(64 * 1024) }
+
+        fun guardedWrite(target: File, data: ByteArray, expectedHash: String? = null): Boolean {
             if (isCancelled()) return false
-            return if (cancelHandle != null) {
-                cancelHandle.runWriteIfActive { writeAtomicBytes(target, data) }
-            } else {
-                writeAtomicBytes(target, data)
-                true
+            val commit = {
+                writeAtomicBytes(target, data) {
+                    // The game can save while GET, backup or fsync is in progress.
+                    val unchanged = if (expectedHash == null) !target.exists()
+                        else readStableHash(target, hashBuffer) == expectedHash
+                    if (!unchanged) throw IOException("Local save changed during WebDAV sync: $target")
+                }
             }
+            if (cancelHandle != null) return cancelHandle.runWriteIfActive(commit)
+            commit()
+            return true
         }
 
         fun recordConflict(
@@ -524,12 +543,17 @@ object WebDavSaveSync {
 
         fun uploadWithConflictCheck(
             relPath: String,
-            localBytes: ByteArray,
-            localHash: String,
+            localFile: File,
             base: FileRecord?,
             expectedEtag: String?,
             createOnly: Boolean
         ) {
+            val localBytes = readStableBytes(localFile)
+            if (localBytes == null) {
+                summary.skipped++
+                return
+            }
+            val localHash = sha256Hex(localBytes)
             ensureRemoteParent(relPath)
             try {
                 val (etag, lastMod) = client.upload(
@@ -575,12 +599,11 @@ object WebDavSaveSync {
 
             val base = records[relPath]
             if (localFile != null && remoteEntry != null) {
-                val localBytes = readStableBytes(localFile)
-                if (localBytes == null) {
+                val localHash = readStableHash(localFile, hashBuffer)
+                if (localHash == null) {
                     summary.skipped++
                     continue
                 }
-                val localHash = sha256Hex(localBytes)
                 val localChanged = base == null || localHash != base.hash
                 val remoteMetaUnchanged = base != null && remoteMetadataMatches(remoteEntry, base)
 
@@ -590,8 +613,7 @@ object WebDavSaveSync {
                 if (localChanged && remoteMetaUnchanged) {
                     uploadWithConflictCheck(
                         relPath = relPath,
-                        localBytes = localBytes,
-                        localHash = localHash,
+                        localFile = localFile,
                         base = base,
                         expectedEtag = remoteEntry.etag,
                         createOnly = false
@@ -630,7 +652,7 @@ object WebDavSaveSync {
                         backedUp = true
                     }
                     val target = safeLocalFile(localDir, relPath) ?: continue
-                    if (!guardedWrite(target, remoteBytes)) break
+                    if (!guardedWrite(target, remoteBytes, localHash)) break
                     records[relPath] = FileRecord(
                         hash = remoteHash,
                         remoteEtag = remoteEntry.etag,
@@ -642,24 +664,16 @@ object WebDavSaveSync {
                 } else if (localChanged) {
                     uploadWithConflictCheck(
                         relPath = relPath,
-                        localBytes = localBytes,
-                        localHash = localHash,
+                        localFile = localFile,
                         base = base,
                         expectedEtag = remoteEntry.etag,
                         createOnly = false
                     )
                 }
             } else if (localFile != null) {
-                val localBytes = readStableBytes(localFile)
-                if (localBytes == null) {
-                    summary.skipped++
-                    continue
-                }
-                val localHash = sha256Hex(localBytes)
                 uploadWithConflictCheck(
                     relPath = relPath,
-                    localBytes = localBytes,
-                    localHash = localHash,
+                    localFile = localFile,
                     base = base,
                     expectedEtag = null,
                     createOnly = true
@@ -790,6 +804,30 @@ object WebDavSaveSync {
         return candidate
     }
 
+    private fun readStableHash(file: File, buffer: ByteArray): String? {
+        return try {
+            val length = file.length()
+            val modified = file.lastModified()
+            val digest = MessageDigest.getInstance("SHA-256")
+            var total = 0L
+            file.inputStream().use { input ->
+                while (true) {
+                    val size = input.read(buffer)
+                    if (size < 0) break
+                    digest.update(buffer, 0, size)
+                    total += size
+                }
+            }
+            if (total == length && file.length() == length && file.lastModified() == modified) {
+                digest.digest().digestHex()
+            } else null
+        } catch (_: IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
     private fun readStableBytes(file: File): ByteArray? {
         return try {
             val lenBefore = file.length()
@@ -811,7 +849,7 @@ object WebDavSaveSync {
         }
     }
 
-    private fun writeAtomicBytes(target: File, data: ByteArray) {
+    private fun writeAtomicBytes(target: File, data: ByteArray, beforeCommit: () -> Unit = {}) {
         val parent = target.parentFile
         if (parent != null && !parent.isDirectory && !parent.mkdirs()) {
             throw IOException("Cannot create directory: $parent")
@@ -821,18 +859,13 @@ object WebDavSaveSync {
             FileOutputStream(tmp).use { fos ->
                 fos.write(data)
                 fos.flush()
-                try {
-                    fos.fd.sync()
-                } catch (_: Throwable) {
-                }
+                fos.fd.sync()
             }
+            beforeCommit()
+            // Android uses POSIX rename for same-directory replacement. A failure
+            // must leave the previous save (or a colliding directory) intact.
             if (!tmp.renameTo(target)) {
-                if (target.exists() && !target.delete()) {
-                    throw IOException("Cannot replace file: $target")
-                }
-                if (!tmp.renameTo(target)) {
-                    throw IOException("Cannot commit file: $target")
-                }
+                throw IOException("Cannot commit file: $target")
             }
         } catch (t: Throwable) {
             tmp.delete()
@@ -906,9 +939,6 @@ object WebDavSaveSync {
         val gameHash = sha256Hex(gameName.toByteArray(StandardCharsets.UTF_8)).take(24)
         return File(File(File(context.filesDir, STATE_DIR_NAME), config.serverFingerprint()), "$gameHash.json")
     }
-
-    private fun sha256Hex(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     private fun getOrCreateSecretKey(): SecretKey? {
         return try {

@@ -24,6 +24,7 @@ import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -48,6 +49,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertThrows;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33)
@@ -240,6 +242,52 @@ public class WebDavSaveSyncTest {
     }
 
     @Test
+    public void downloadsDoNotOverwriteSavesWrittenDuringGet() throws Exception {
+        WebDavConfig cfg = testConfig(true);
+        for (boolean existing : new boolean[]{true, false}) {
+            String gameName = existing ? "UpdatedSlot" : "NewSlot";
+            File game = AppStorage.INSTANCE.saveDir(context, gameName);
+            assertTrue(game.mkdirs() || game.isDirectory());
+            File slot = new File(game, "slot.asd");
+            String path = "/dav/AliceHub/Saves/" + gameName + "/slot.asd";
+            if (existing) {
+                Files.write(slot.toPath(), new byte[]{1, 2, 3});
+                WebDavSaveSync.INSTANCE.syncGame(context, game, WebDavSaveSync.Mode.TWO_WAY, cfg);
+            }
+            byte[] newer = {4, 5, 6};
+            server.putFile(path, new byte[]{7, 8, 9});
+            server.writeDuringGet = slot;
+            assertThrows(IOException.class, () -> WebDavSaveSync.INSTANCE.syncGame(
+                    context, game, WebDavSaveSync.Mode.TWO_WAY, cfg));
+            assertArrayEquals(newer, Files.readAllBytes(slot.toPath()));
+            WebDavSaveSync.Summary retry = WebDavSaveSync.INSTANCE.syncGame(
+                    context, game, WebDavSaveSync.Mode.TWO_WAY, cfg);
+            assertEquals(1, retry.getConflicts());
+            assertArrayEquals(newer, Files.readAllBytes(slot.toPath()));
+        }
+    }
+
+    @Test
+    public void failedRemoteInstallPreservesExistingDirectoryAndCanRetry() throws Exception {
+        WebDavConfig cfg = testConfig(true);
+        byte[] remote = "from-remote".getBytes(StandardCharsets.UTF_8);
+        server.putFile("/dav/AliceHub/Saves/Collision/slot.asd", remote);
+        File game = AppStorage.INSTANCE.saveDir(context, "Collision");
+        File directory = new File(game, "slot.asd");
+        assertTrue(directory.mkdirs());
+
+        assertThrows(IOException.class, () -> WebDavSaveSync.INSTANCE.syncGame(
+                context, game, WebDavSaveSync.Mode.TWO_WAY, cfg));
+        assertTrue(directory.isDirectory());
+        assertEquals(1, game.listFiles().length);
+        assertTrue(directory.delete());
+        WebDavSaveSync.Summary retry = WebDavSaveSync.INSTANCE.syncGame(
+                context, game, WebDavSaveSync.Mode.TWO_WAY, cfg);
+        assertEquals(1, retry.getPulled());
+        assertArrayEquals(remote, Files.readAllBytes(directory.toPath()));
+    }
+
+    @Test
     public void uploadOnlyDoesNotPullRemoteOnlyFilesAndSyncAllPullsRemoteGames() throws Exception {
         WebDavConfig cfg = testConfig(true);
         byte[] remoteOnlyData = "from-ios-device".getBytes(StandardCharsets.UTF_8);
@@ -380,6 +428,7 @@ public class WebDavSaveSyncTest {
         final AtomicInteger putCount = new AtomicInteger(0);
         final AtomicBoolean force412OnNextPut = new AtomicBoolean(false);
         volatile byte[] concurrentPayloadOn412 = null;
+        volatile File writeDuringGet;
         private final AtomicBoolean running = new AtomicBoolean(false);
         private ServerSocket serverSocket;
 
@@ -532,6 +581,11 @@ public class WebDavSaveSyncTest {
                 }
                 case "GET": {
                     getCount.incrementAndGet();
+                    File pending = writeDuringGet;
+                    if (pending != null) {
+                        writeDuringGet = null;
+                        Files.write(pending.toPath(), new byte[]{4, 5, 6});
+                    }
                     byte[] data = files.get(path);
                     if (data == null) {
                         send(out, 404, "Not Found", new LinkedHashMap<>(), new byte[0]);
