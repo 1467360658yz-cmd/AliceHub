@@ -268,6 +268,100 @@ public class WebDavSaveSyncTest {
     }
 
     @Test
+    public void partialAndStaleDownloadsCannotReplaceSavesOrAdvanceSyncState() throws Exception {
+        WebDavConfig cfg = testConfig(true);
+        File game = AppStorage.INSTANCE.saveDir(context, "Complete");
+        File slot = new File(game, "slot.asd");
+        byte[] original = {1, 2, 3};
+        byte[] remote = {4, 5, 6, 7};
+        writeBytes(slot, original);
+        WebDavSaveSync.INSTANCE.syncGame(context, game, WebDavSaveSync.Mode.TWO_WAY, cfg);
+        server.putFile("/dav/AliceHub/Saves/Complete/slot.asd", remote);
+
+        org.junit.function.ThrowingRunnable sync = () ->
+                WebDavSaveSync.INSTANCE.syncGame(context, game, WebDavSaveSync.Mode.TWO_WAY, cfg);
+        server.getStatus = 206;
+        assertThrows(WebDavHttpException.class, sync);
+        server.getStatus = 204;
+        assertThrows(WebDavHttpException.class, sync);
+        server.getStatus = 200;
+        server.getRange = "bytes 0-3/8";
+        assertThrows(IOException.class, sync);
+        server.getRange = null;
+        server.getBody = new byte[]{4, 5};
+        assertThrows(IOException.class, sync);
+        server.getBody = null;
+        server.getEtag = "\"another-version\"";
+        assertThrows(IOException.class, sync);
+        server.getEtag = null;
+
+        assertArrayEquals(original, Files.readAllBytes(slot.toPath()));
+        assertEquals(1, WebDavSaveSync.INSTANCE.syncGame(
+                context, game, WebDavSaveSync.Mode.TWO_WAY, cfg).getPulled());
+        assertArrayEquals(remote, Files.readAllBytes(slot.toPath()));
+    }
+
+    @Test
+    public void remoteOnlyDownloadChecksKnownSizeAndRecoversOldShortRecords() throws Exception {
+        WebDavConfig cfg = testConfig(true);
+        File game = AppStorage.INSTANCE.saveDir(context, "RemoteOnly");
+        File slot = new File(game, "slot.asd");
+        String remote = "/dav/AliceHub/Saves/RemoteOnly/slot.asd";
+        byte[] complete = {1, 2, 3};
+        server.putFile(remote, complete);
+        server.getBody = new byte[]{1};
+        assertThrows(IOException.class, () -> WebDavSaveSync.INSTANCE.syncGame(
+                context, game, WebDavSaveSync.Mode.TWO_WAY, cfg));
+        assertFalse(slot.exists());
+
+        // A server omitting the size leaves only the GET body to go on.
+        server.omitSize = true;
+        WebDavSaveSync.INSTANCE.syncGame(context, game, WebDavSaveSync.Mode.TWO_WAY, cfg);
+        assertArrayEquals(new byte[]{1}, Files.readAllBytes(slot.toPath()));
+        // The size is now known. The unchanged ETag must not hide the short local copy.
+        server.omitSize = false;
+        server.getBody = null;
+        server.putFile("/dav/AliceHub/Saves/RemoteOnly/empty.asd", new byte[0]);
+        assertEquals(2, WebDavSaveSync.INSTANCE.syncGame(
+                context, game, WebDavSaveSync.Mode.TWO_WAY, cfg).getPulled());
+        assertArrayEquals(complete, Files.readAllBytes(slot.toPath()));
+        assertArrayEquals(new byte[0], Files.readAllBytes(new File(game, "empty.asd").toPath()));
+    }
+
+    @Test
+    public void failedSyncStateWriteDoesNotReportSuccess() throws Exception {
+        WebDavConfig cfg = testConfig(true);
+        WebDavSaveSync.INSTANCE.saveConfig(context, cfg);
+        File game = AppStorage.INSTANCE.saveDir(context, "State");
+        writeBytes(new File(game, "slot.asd"), new byte[]{1, 2, 3});
+        File blocker = new File(context.getFilesDir(), "webdav_sync_state");
+        assertTrue(blocker.createNewFile());
+        assertThrows(IOException.class, () -> WebDavSaveSync.INSTANCE.syncGame(
+                context, game, WebDavSaveSync.Mode.TWO_WAY, cfg));
+        assertEquals(0L, WebDavSaveSync.INSTANCE.loadConfig(context).getLastSyncTimeMs());
+        assertTrue(blocker.delete());
+        WebDavSaveSync.INSTANCE.syncGame(context, game, WebDavSaveSync.Mode.TWO_WAY, cfg);
+        assertTrue(WebDavSaveSync.INSTANCE.loadConfig(context).getLastSyncTimeMs() > 0L);
+    }
+
+    @Test
+    public void laterFailureDoesNotDuplicateAnEarlierConflictOnRetry() throws Exception {
+        WebDavConfig cfg = testConfig(true);
+        File game = AppStorage.INSTANCE.saveDir(context, "Partial");
+        writeBytes(new File(game, "a.asd"), new byte[]{1});
+        server.putFile("/dav/AliceHub/Saves/Partial/a.asd", new byte[]{2});
+        server.putFile("/dav/AliceHub/Saves/Partial/b.asd", new byte[]{3});
+        assertTrue(new File(game, "b.asd").mkdir());
+        for (int i = 0; i < 2; i++) {
+            assertThrows(IOException.class, () -> WebDavSaveSync.INSTANCE.syncGame(
+                    context, game, WebDavSaveSync.Mode.TWO_WAY, cfg));
+        }
+        File[] copies = game.listFiles(f -> f.getName().contains(".conflict-"));
+        assertEquals(1, copies.length);
+        assertArrayEquals(new byte[]{2}, Files.readAllBytes(copies[0].toPath()));
+    }
+
+    @Test
     public void failedRemoteInstallPreservesExistingDirectoryAndCanRetry() throws Exception {
         WebDavConfig cfg = testConfig(true);
         byte[] remote = "from-remote".getBytes(StandardCharsets.UTF_8);
@@ -429,6 +523,11 @@ public class WebDavSaveSyncTest {
         final AtomicBoolean force412OnNextPut = new AtomicBoolean(false);
         volatile byte[] concurrentPayloadOn412 = null;
         volatile File writeDuringGet;
+        volatile int getStatus = 200;
+        volatile String getRange;
+        volatile String getEtag;
+        volatile byte[] getBody;
+        volatile boolean omitSize;
         private final AtomicBoolean running = new AtomicBoolean(false);
         private ServerSocket serverSocket;
 
@@ -591,8 +690,10 @@ public class WebDavSaveSyncTest {
                         send(out, 404, "Not Found", new LinkedHashMap<>(), new byte[0]);
                     } else {
                         Map<String, String> h = new LinkedHashMap<>();
-                        h.put("ETag", etags.get(path));
-                        send(out, 200, "OK", h, data);
+                        h.put("ETag", getEtag != null ? getEtag : etags.get(path));
+                        if (getRange != null) h.put("Content-Range", getRange);
+                        send(out, getStatus, "GET", h, getStatus == 204 ? new byte[0]
+                                : (getBody != null ? getBody : data));
                     }
                     break;
                 }
@@ -634,9 +735,11 @@ public class WebDavSaveSyncTest {
                         String f = entry.getKey();
                         if (f.startsWith(prefix) && !f.substring(prefix.length()).contains("/")) {
                             sb.append("<D:response><D:href>").append(encodeHref(f, false))
-                                    .append("</D:href><D:propstat><D:prop><D:resourcetype/>")
-                                    .append("<D:getcontentlength>").append(entry.getValue().length).append("</D:getcontentlength>")
-                                    .append("<D:getetag>").append(etags.get(f)).append("</D:getetag>")
+                                    .append("</D:href><D:propstat><D:prop><D:resourcetype/>");
+                            if (!omitSize) {
+                                sb.append("<D:getcontentlength>").append(entry.getValue().length).append("</D:getcontentlength>");
+                            }
+                            sb.append("<D:getetag>").append(etags.get(f)).append("</D:getetag>")
                                     .append("</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>");
                         }
                     }

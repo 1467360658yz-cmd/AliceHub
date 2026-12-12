@@ -404,14 +404,27 @@ class WebDavClient(
         return parsePropfindXml(resp.body, resp.effectivePath, parentRelPath)
     }
 
-    fun download(relativeFilePath: String): ByteArray {
+    @JvmOverloads
+    fun download(relativeFilePath: String, expected: WebDavEntry? = null): ByteArray {
         val encoded = buildEncodedPath(relativeFilePath, trailingSlash = false)
         val resp = request("GET", encoded, emptyMap(), null, MAX_FILE_BYTES)
         if (resp.statusCode == 401 || resp.statusCode == 403) {
             throw WebDavHttpException(resp.statusCode, "Authentication failed (HTTP ${resp.statusCode})")
         }
-        if (resp.statusCode !in 200..299) {
+        // Save sync never requests a range. Only a complete representation can
+        // replace the local save or become the basis for future comparisons.
+        if (resp.statusCode != 200) {
             throw WebDavHttpException(resp.statusCode, "GET $encoded failed (HTTP ${resp.statusCode})")
+        }
+        if (resp.firstHeader("content-range") != null) {
+            throw IOException("Unexpected partial GET response for $encoded")
+        }
+        if (expected != null && expected.size >= 0 && resp.body.size.toLong() != expected.size) {
+            throw IOException("GET $encoded returned ${resp.body.size} bytes, expected ${expected.size}")
+        }
+        val etag = resp.firstHeader("etag")
+        if (isStrongEtag(expected?.etag) && isStrongEtag(etag) && expected?.etag != etag) {
+            throw IOException("Remote save changed during GET: $encoded")
         }
         return resp.body
     }
