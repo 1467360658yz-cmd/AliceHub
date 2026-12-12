@@ -69,7 +69,7 @@ def compile_and_run(c_source: str) -> None:
         subprocess.run([str(exe)], check=True)
 
 
-def build_input_harness(body: str) -> str:
+def build_input_harness(body: str, *, extra_helpers: str = "") -> str:
     fns = "\n\n".join([
         extract_function("src/input.c", "sync_gamepad_cursor_norm_from_window"),
         extract_function("src/input.c", "sync_gamepad_cursor_from_window"),
@@ -305,6 +305,7 @@ static void handle_events(void) {{
 }}
 
 {fns}
+{extra_helpers}
 
 MAYBE_UNUSED static void sim_touch_down_btn(int x, int y, uint8_t button) {{
     fake_sdl_mouse_x = x;
@@ -432,6 +433,88 @@ int main(void) {{
 
 
 class TouchDragRegressionTests(unittest.TestCase):
+    def test_focus_loss_and_background_cancel_deferred_and_held_touches(self) -> None:
+        lifecycle = r"""
+#include <string.h>
+#define __ANDROID__
+enum { SDL_WINDOWEVENT_EXPOSED, SDL_WINDOWEVENT_ENTER, SDL_WINDOWEVENT_LEAVE,
+       SDL_WINDOWEVENT_RESTORED, SDL_WINDOWEVENT_FOCUS_GAINED,
+       SDL_WINDOWEVENT_FOCUS_LOST, SDL_WINDOWEVENT_SIZE_CHANGED, SDL_APP_WILLENTERBACKGROUND };
+typedef struct { struct { int event; } window; } SDL_Event;
+static bool mouse_focus, keyboard_focus;
+static void gfx_trace_resume(const char *phase) { (void)phase; }
+static void gfx_android_on_background(void) {}
+static void gfx_android_on_foreground(void) {}
+static void gfx_restore_window(void) {}
+static void gfx_reset_frame_pacer(void) {}
+static void gfx_swap(void) {}
+static void gfx_update_screen_scale(void) {}
+static bool gfx_android_consume_lifecycle_event(int type) { (void)type; return false; }
+static void mixer_set_app_backgrounded(bool bg) { (void)bg; }
+static void mixer_set_window_focus(bool focus) { (void)focus; }
+static void mixer_retry_audio_device(void) {}
+static void movie_on_background(bool bg) { (void)bg; }
+static void savedata_flush_on_background(void) {}
+static void reset_gamepad_transient_state(void) {}
+static void reset_movie_hold_state(void) { single_touch_down = false; }
+""" + "\n".join(extract_function("src/input.c", name) for name in [
+            "input_take_long_touch_click_cancel", "rebuild_effective_keys",
+            "reset_pointer_input", "reset_input_on_focus_loss",
+            "on_app_will_enter_background", "handle_window_event",
+        ]) + r"""
+static void interrupt(bool background) {
+    bool did_swap = false, returned_fg = false;
+    SDL_Event e = { .window.event = SDL_WINDOWEVENT_FOCUS_LOST };
+    multi_touch_active = true;
+    two_finger_tap_candidate = true;
+    two_finger_scrolled = true;
+    synthetic_mouse_warped = true;
+    track_touch_finger_down(1, 1);
+    if (background)
+        on_app_will_enter_background(&returned_fg);
+    else
+        handle_window_event(&e, &did_swap, &returned_fg);
+    assert(nr_active_touch_fingers == 0 && !multi_touch_active);
+    assert(!two_finger_tap_candidate && !two_finger_scrolled && !synthetic_mouse_warped);
+    fake_ticks += 1000;
+    e.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
+    handle_window_event(&e, &did_swap, &returned_fg);
+    handle_events();
+    rebuild_effective_keys(fake_ticks);
+}
+"""
+        compile_and_run(build_input_harness(r"""
+    for (int bg = 0; bg <= 1; bg++) {
+        reset_test_state();
+        // Focus changes before the delayed DOWN becomes visible. The OS need not send UP.
+        sim_touch_down(80, 90);
+        assert(nr_deferred_synthetic_mouse_events == 1 && !key_is_down(VK_LBUTTON));
+        interrupt(bg);
+        assert(!key_is_down(VK_LBUTTON));
+        assert(!nr_deferred_synthetic_mouse_events && !has_last_touch_down_pos);
+
+        // A new tap still reaches Parts. Interrupted drags must not turn into click releases.
+        bool clicking;
+        sim_touch_down(400, 120);
+        sim_pe_update(true, NULL, NULL, &clicking);
+        assert(!clicking);
+        sim_pe_update(true, NULL, NULL, &clicking);
+        assert(clicking);
+        uint64_t captured = touch_press_id;
+        interrupt(bg);
+        assert(!key_is_down(VK_LBUTTON));
+        assert(captured && input_take_long_touch_click_cancel() == captured);
+        assert(!input_take_long_touch_click_cancel());
+
+        sim_touch_down_btn(200, 100, SDL_BUTTON_RIGHT);
+        fake_ticks += 100;
+        handle_events();
+        assert(key_is_down(VK_RBUTTON));
+        interrupt(bg);
+        assert(!key_is_down(VK_RBUTTON));
+    }
+""", extra_helpers=lifecycle))
+
     def test_rance9_party_drag_tracks_pointer_with_pe_update_without_begin_input(self) -> None:
         c_code = build_input_harness("""
     reset_test_state();
@@ -1862,7 +1945,6 @@ static bool prev_gamepad_mouse[VK_NR_KEYCODES];
 static bool suppressed_movie_keys[VK_NR_KEYCODES];
 static bool kbd_ctrl_down = false;
 static atomic_bool touch_ctrl_skip = false;
-static atomic_bool long_press_ctrl_enabled = false;
 static bool long_touch_armed = false;
 static bool long_touch_ctrl_down = false;
 static uint64_t next_touch_press_id = 0, touch_press_id = 0;

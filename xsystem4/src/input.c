@@ -1099,8 +1099,8 @@ static void synthetic_mouse_event(SDL_MouseButtonEvent *e)
 		}
 		SDL_Point p = { .x = e->x, .y = e->y };
 		if (SDL_PointInRect(&p, &sdl.viewport)) {
-			if (atomic_load(&long_press_ctrl_enabled))
-				touch_press_id = ++next_touch_press_id;
+			// Parts also needs to cancel a captured touch if focus is lost mid-drag.
+			touch_press_id = ++next_touch_press_id;
 			sdl_mouse_down[VK_LBUTTON] = true;
 			key_state[VK_LBUTTON] = true;
 		} else {
@@ -3002,7 +3002,7 @@ static void update_long_touch_ctrl(void)
 	sync_ctrl_key_state();
 }
 
-static void reset_inputs_on_movie_start(void)
+static void reset_pointer_input(void)
 {
 	touch_press_id = 0;
 	key_state[VK_LBUTTON] = false;
@@ -3026,6 +3026,11 @@ static void reset_inputs_on_movie_start(void)
 	two_finger_tap_candidate = false;
 	two_finger_scrolled = false;
 	release_long_touch_ctrl();
+}
+
+static void reset_inputs_on_movie_start(void)
+{
+	reset_pointer_input();
 	movie_pad_holding = false;
 	for (int s = 0; s < NR_PAD_SLOTS; s++) {
 		if (phys_slot_prev_raw[s])
@@ -3174,25 +3179,29 @@ static void on_render_device_reset(bool *did_swap)
 	}
 }
 
+static void reset_input_on_focus_loss(void)
+{
+	kbd_ctrl_down = false;
+	atomic_store(&touch_ctrl_skip, false);
+	memset(kbd_key_state, 0, sizeof(kbd_key_state));
+	memset(sdl_mouse_down, 0, sizeof(sdl_mouse_down));
+	// The platform may never deliver UP after a pause. Drop any queued DOWN
+	// and cancel the Parts capture rather than reporting a click on return.
+	cancel_long_touch_click();
+	reset_pointer_input();
+	key_state[VK_CONTROL] = false;
+	clear_active_touch_fingers();
+	multi_touch_active = false;
+	reset_gamepad_transient_state();
+	reset_movie_hold_state();
+}
+
 static void on_app_will_enter_background(bool *returned_foreground)
 {
 	if (returned_foreground)
 		*returned_foreground = false;
 	gfx_trace_resume("app.background");
-	kbd_ctrl_down = false;
-	atomic_store(&touch_ctrl_skip, false);
-	memset(kbd_key_state, 0, sizeof(kbd_key_state));
-	memset(sdl_mouse_down, 0, sizeof(sdl_mouse_down));
-	touch_press_id = 0;
-	key_state[VK_CONTROL] = false;
-	clear_active_touch_fingers();
-	multi_touch_active = false;
-	two_finger_tap_candidate = false;
-	two_finger_scrolled = false;
-	synthetic_mouse_warped = false;
-	release_long_touch_ctrl();
-	reset_gamepad_transient_state();
-	reset_movie_hold_state();
+	reset_input_on_focus_loss();
 	movie_on_background(true);
 	mixer_set_app_backgrounded(true);
 	if (!gfx_android_consume_lifecycle_event(SDL_APP_WILLENTERBACKGROUND)) {
@@ -3284,20 +3293,7 @@ static void handle_window_event(SDL_Event *e, bool *did_swap, bool *returned_for
 #ifndef __ANDROID__
 		keyboard_focus = false;
 #endif
-		kbd_ctrl_down = false;
-		atomic_store(&touch_ctrl_skip, false);
-		memset(kbd_key_state, 0, sizeof(kbd_key_state));
-		memset(sdl_mouse_down, 0, sizeof(sdl_mouse_down));
-		touch_press_id = 0;
-		key_state[VK_CONTROL] = false;
-		clear_active_touch_fingers();
-		multi_touch_active = false;
-		two_finger_tap_candidate = false;
-		two_finger_scrolled = false;
-		synthetic_mouse_warped = false;
-		release_long_touch_ctrl();
-		reset_gamepad_transient_state();
-		reset_movie_hold_state();
+		reset_input_on_focus_loss();
 		mixer_set_window_focus(false);
 		break;
 	case SDL_WINDOWEVENT_SIZE_CHANGED:
