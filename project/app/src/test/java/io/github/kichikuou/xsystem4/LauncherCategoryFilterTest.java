@@ -135,11 +135,23 @@ public class LauncherCategoryFilterTest {
             TextView chipAll = launcher.findViewById(R.id.filter_chip_all);
             TextView chipFav = launcher.findViewById(R.id.filter_chip_favorites);
             TextView chipInstalled = launcher.findViewById(R.id.filter_chip_installed);
+            TextView engine = launcher.findViewById(R.id.filter_chip_engine);
             TextView chipSys4 = launcher.findViewById(R.id.filter_chip_system4);
             TextView chipSys35 = launcher.findViewById(R.id.filter_chip_system35);
             TextView chipSys13 = launcher.findViewById(R.id.filter_chip_system13);
 
             assertTrue(chipAll.isSelected());
+            assertFalse(engine.isSelected());
+            assertEquals(View.GONE, chipSys4.getVisibility());
+            assertEquals(View.GONE, chipSys35.getVisibility());
+            assertEquals(View.GONE, chipSys13.getVisibility());
+            engine.performClick();
+            assertTrue(chipAll.isSelected());
+            assertEquals(View.VISIBLE, chipSys4.getVisibility());
+            assertEquals(View.VISIBLE, chipSys35.getVisibility());
+            assertEquals(View.VISIBLE, chipSys13.getVisibility());
+            engine.performClick();
+            assertEquals(View.GONE, chipSys4.getVisibility());
             assertEquals(173, adapter.getCount());
             assertEquals(View.GONE, emptyView.getVisibility());
 
@@ -174,7 +186,7 @@ public class LauncherCategoryFilterTest {
             assertTrue(adapter.getItem(1) instanceof GameSelectEntry);
 
             // System 4 tab shows only the 81 System 4 games (with 2 headers for starred rance10).
-            chipSys4.performClick();
+            chooseEngine(engine, chipSys4);
             List<String> sys4Ids = collectGameIds(adapter);
             assertEquals(81, sys4Ids.size());
             assertTrue(sys4Ids.contains(GameCatalog.ID_RANCE10));
@@ -182,7 +194,7 @@ public class LauncherCategoryFilterTest {
             assertFalse(sys4Ids.contains(GameCatalog.ID_RANCE41));
 
             // System 3.5 tab shows only the 53 System 3.5 games.
-            chipSys35.performClick();
+            chooseEngine(engine, chipSys35);
             List<String> sys35Ids = collectGameIds(adapter);
             assertEquals(53, sys35Ids.size());
             assertTrue(sys35Ids.contains(GameCatalog.ID_KICHIKUOU));
@@ -190,7 +202,7 @@ public class LauncherCategoryFilterTest {
             assertFalse(sys35Ids.contains(GameCatalog.ID_RANCE41));
 
             // System 1-3 tab shows only the 39 System 1-3 games (flat, no starred System 1-3 games).
-            chipSys13.performClick();
+            chooseEngine(engine, chipSys13);
             assertEquals(39, adapter.getCount());
             List<String> sys13Ids = collectGameIds(adapter);
             assertEquals(39, sys13Ids.size());
@@ -249,18 +261,21 @@ public class LauncherCategoryFilterTest {
             LauncherActivity launcher = controller.get();
             ListView listView = launcher.findViewById(R.id.list);
             TextView chipSys35 = launcher.findViewById(R.id.filter_chip_system35);
+            TextView engine = launcher.findViewById(R.id.filter_chip_engine);
             TextView chipSys4 = launcher.findViewById(R.id.filter_chip_system4);
             TextView chipInstalled = launcher.findViewById(R.id.filter_chip_installed);
 
-            assertTrue(chipSys35.isSelected());
+            assertTrue(engine.isSelected());
+            assertTrue(engine.getText().toString().startsWith(chipSys35.getText().toString()));
+            assertEquals(View.GONE, chipSys35.getVisibility());
             assertEquals(53, collectGameIds(listView.getAdapter()).size());
 
             // Manual chip switch is preserved across pause/resume when Settings did not change.
-            chipSys4.performClick();
-            assertTrue(chipSys4.isSelected());
+            chooseEngine(engine, chipSys4);
             controller.pause().resume();
             Shadows.shadowOf(Looper.getMainLooper()).idle();
-            assertTrue(chipSys4.isSelected());
+            assertTrue(engine.isSelected());
+            assertTrue(engine.getText().toString().startsWith(chipSys4.getText().toString()));
             assertEquals(81, collectGameIds(listView.getAdapter()).size());
 
             // Changing default home in Settings applies on next resume.
@@ -268,8 +283,46 @@ public class LauncherCategoryFilterTest {
             controller.pause().resume();
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             assertTrue(chipInstalled.isSelected());
+            assertFalse(engine.isSelected());
+            assertTrue(engine.getText().toString().startsWith(launcher.getString(R.string.launcher_filter_engine)));
             assertEquals(0, listView.getAdapter().getCount());
         }
+    }
+
+    @Test
+    public void engineSelectionSurvivesReopeningTheChoicesAndActivityRecreation() {
+        try (ActivityController<LauncherActivity> controller =
+                     Robolectric.buildActivity(LauncherActivity.class).setup()) {
+            LauncherActivity launcher = controller.get();
+            TextView engine = launcher.findViewById(R.id.filter_chip_engine);
+            TextView system35 = launcher.findViewById(R.id.filter_chip_system35);
+            chooseEngine(engine, system35);
+            engine.performClick();
+            assertTrue(system35.isSelected());
+            assertEquals(View.VISIBLE, system35.getVisibility());
+            engine.performClick();
+            assertTrue(engine.isSelected());
+
+            controller.recreate();
+            LauncherActivity recreated = controller.get();
+            TextView restored = recreated.findViewById(R.id.filter_chip_engine);
+            assertTrue(restored.isSelected());
+            assertTrue(restored.getText().toString().startsWith(recreated.getString(R.string.launcher_filter_system35)));
+            assertEquals(View.GONE, recreated.findViewById(R.id.filter_chip_system35).getVisibility());
+            ListView list = recreated.findViewById(R.id.list);
+            assertEquals(53, collectGameIds(list.getAdapter()).size());
+        }
+    }
+
+    private static void chooseEngine(TextView engine, TextView option) {
+        assertEquals(View.GONE, option.getVisibility());
+        engine.performClick();
+        assertFalse(engine.isSelected());
+        assertEquals(View.VISIBLE, option.getVisibility());
+        option.performClick();
+        assertEquals(View.GONE, option.getVisibility());
+        assertTrue(engine.isSelected());
+        assertTrue(engine.getText().toString().startsWith(option.getText().toString()));
     }
 
     private static List<String> collectGameIds(ListAdapter adapter) {
