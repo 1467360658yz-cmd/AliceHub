@@ -108,7 +108,10 @@ public class Rance04CatalogTest {
 
     @Test public void reinstallUsesRetainedLegacySavesAndKeepsCopiesSeparate() throws Exception {
         android.content.Context context = RuntimeEnvironment.getApplication();
-        File home = tmp.newFolder("home");
+        // A normal reinstall lives under a managed root. External directories
+        // use linked-game keys to isolate case-insensitive name collisions.
+        File home = new File(context.getFilesDir(), "games");
+        assertTrue(home.mkdirs() || home.isDirectory());
         for (String scenario : Arrays.asList("RANCE4SA.ALD", "rance4sa.ald")) {
             String legacyName = scenario.substring(0, scenario.lastIndexOf('.'));
             File retained = new File(context.getFilesDir(), "saves/" + legacyName);

@@ -518,15 +518,15 @@ static int g_vs_compiles = 0;
 static int g_fs_compiles = 0;
 static char g_last_fs[128] = "";
 
-GLuint __real_gfx_load_shader_file(const char *path, GLenum type);
-GLuint __wrap_gfx_load_shader_file(const char *path, GLenum type) {
+GLuint __real_gfx_load_shader_file(const char *path, GLenum type, const char *defines);
+GLuint __wrap_gfx_load_shader_file(const char *path, GLenum type, const char *defines) {
     if (type == GL_VERTEX_SHADER && path && strstr(path, "render.v.glsl"))
         g_vs_compiles++;
     else if (type == GL_FRAGMENT_SHADER && path) {
         g_fs_compiles++;
         snprintf(g_last_fs, sizeof(g_last_fs), "%s", path);
     }
-    return __real_gfx_load_shader_file(path, type);
+    return __real_gfx_load_shader_file(path, type, defines);
 }
 
 static void verify_lazy_flow(void) {
@@ -1295,15 +1295,27 @@ void gfx_delete_texture(Texture *t) {{ (void)t; }}
 
 int main(void) {{
     memset(&g_sp, 0, sizeof(g_sp));
-    g_sp.texture.w = 128;
-    g_sp.texture.h = 96;
     assert(DrawRipple_Init(1));
+    struct draw_ripple_plugin *pl = get_draw_ripple_plugin(1);
+    assert(pl != NULL);
+    DrawRipple_SetNumof(1, -1);
+    DrawRipple_Start(1);
+    assert(!pl->ripples);
     DrawRipple_SetNumof(1, 1);
     DrawRipple_SetSize(1, 40.0f, 30.0f);
     DrawRipple_SetTime(1, 1000);
+    DrawRipple_SetTime(1, 0);
+    assert(pl->time == 1000);
     DrawRipple_Start(1);
-    struct draw_ripple_plugin *pl = get_draw_ripple_plugin(1);
-    assert(pl != NULL);
+    DrawRipple_update(&g_sp);
+    assert(!pl->ripples && !g_upload_calls);
+    // The texture may become available before the display rectangle.
+    g_sp.texture.w = 128;
+    g_sp.texture.h = 96;
+    DrawRipple_update(&g_sp);
+    assert(pl->ripples && pl->ripples[0].x < 128 && pl->ripples[0].y < 96);
+    DrawRipple_SetTime(1, -1);
+    assert(pl->time == 1000);
 
     // Frame 1: allocates persistent pixel buffer
     pl->ripples[0].x = 64.0f;
@@ -1347,6 +1359,15 @@ int main(void) {{
     DrawRipple_update(&g_sp);
     assert(pl->pixels == grown_buf && pl->pixels_cap == 256u * 192u);
 
+    // Large radii used to overflow the midpoint algorithm's 32-bit products.
+    draw_ellipse(pl->pixels, 64, 64, 32, 32, 512, 384);
+    DrawRipple_free(&pl->p);
+
+    g_sp.plugin = NULL;
+    assert(DrawRipple_Init(1));
+    DrawRipple_Start(1);
+    pl = get_draw_ripple_plugin(1);
+    assert(pl && pl->ripples);
     DrawRipple_free(&pl->p);
     puts("PASS: N10 DrawRipple persistent pixel buffer reuse & ASan-clean teardown");
     return 0;

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Host C regression tests for AJP decode, EX hash lookup, and MainEXFile_v12 name_list optimizations."""
 
+import os
 import shutil
 import struct
 import subprocess
@@ -966,7 +967,7 @@ int main(int argc, char **argv) {
             )
             self.assertEqual(out.strip(), "OK_V12")
 
-    @unittest.skipUnless(DOHNA_CG_AFA.exists() and DOHNA_EX.exists(), "Host Dohna Dohna assets not present")
+    @unittest.skipUnless(os.access(DOHNA_CG_AFA, os.R_OK) and os.access(DOHNA_EX, os.R_OK), "Host Dohna Dohna assets not present")
     def test_host_dohnadohna_ajp_and_ex_parity(self):
         harness = r"""
 #define _POSIX_C_SOURCE 200809L

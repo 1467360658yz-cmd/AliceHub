@@ -14,6 +14,7 @@
  * along with this program; if not, see <http://gnu.org/licenses/>.
  */
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -41,6 +42,7 @@ struct draw_ripple_plugin {
 	int clip_surface;
 	int nr_ripples;
 	struct ripple *ripples;
+	bool pending_start;
 	uint32_t timestamp;
 	uint32_t *pixels;
 	size_t pixels_cap;
@@ -68,23 +70,23 @@ static void draw_point(uint32_t *pixels, int w, int h, int x, int y)
 {
 	if (x < 0 || x >= w || y < 0 || y >= h)
 		return;
-	pixels[y * w + x] = 0xffffffff;
+	pixels[(size_t)y * w + x] = 0xffffffff;
 }
 
 static void draw_ellipse(uint32_t *pixels, int dst_w, int dst_h, int cx, int cy, int rx, int ry)
 {
 	// Midpoint Ellipse Algorithm.
-	if (rx == 0 || ry == 0)
+	if (rx <= 0 || ry <= 0)
 		return;
-	const int rx2 = rx * rx;
-	const int ry2 = ry * ry;
+	const int64_t rx2 = (int64_t)rx * rx;
+	const int64_t ry2 = (int64_t)ry * ry;
 	int x = 0;
 	int y = ry;
-	int px = 0;
-	int py = 2 * rx2 * y;
+	int64_t px = 0;
+	int64_t py = 2 * rx2 * y;
 
 	// Region 1
-	int p = ry2 - (rx2 * ry) + (0.25 * rx2);
+	int64_t p = ry2 - (rx2 * ry) + (0.25 * rx2);
 	while (px < py) {
 		draw_point(pixels, dst_w, dst_h, cx + x, cy + y);
 		draw_point(pixels, dst_w, dst_h, cx - x, cy + y);
@@ -122,9 +124,29 @@ static void draw_ellipse(uint32_t *pixels, int dst_w, int dst_h, int cx, int cy,
 	draw_point(pixels, dst_w, dst_h, cx - rx, cy);
 }
 
+static void start_ripples(struct draw_ripple_plugin *plugin, struct sact_sprite *sp)
+{
+	// Sprite bounds may lag behind the texture, or both may still be empty.
+	int w = sp->rect.w > 0 ? sp->rect.w : sp->texture.w;
+	int h = sp->rect.h > 0 ? sp->rect.h : sp->texture.h;
+	plugin->pending_start = w <= 0 || h <= 0;
+	if (plugin->pending_start || plugin->nr_ripples <= 0)
+		return;
+
+	plugin->ripples = xcalloc(plugin->nr_ripples, sizeof(*plugin->ripples));
+	uint32_t now = (uint32_t)vm_time();
+	for (int i = 0; i < plugin->nr_ripples; i++) {
+		plugin->ripples[i].x = rand() % w;
+		plugin->ripples[i].y = rand() % h;
+		plugin->ripples[i].start_time = now - rand() % plugin->time;
+	}
+}
+
 static void DrawRipple_update(struct sact_sprite *sp)
 {
 	struct draw_ripple_plugin *plugin = (struct draw_ripple_plugin *)sp->plugin;
+	if (plugin->pending_start)
+		start_ripples(plugin, sp);
 	if (!plugin->ripples)
 		return;
 	uint32_t timestamp = (uint32_t)vm_time();
@@ -134,6 +156,8 @@ static void DrawRipple_update(struct sact_sprite *sp)
 
 	struct texture *dst = sprite_get_texture(sp);
 	if (!dst || dst->w <= 0 || dst->h <= 0)
+		return;
+	if ((size_t)dst->w > SIZE_MAX / sizeof(uint32_t) / (size_t)dst->h)
 		return;
 	size_t needed = (size_t)dst->w * (size_t)dst->h;
 	if (needed > plugin->pixels_cap) {
@@ -145,13 +169,14 @@ static void DrawRipple_update(struct sact_sprite *sp)
 	memset(pixels, 0, needed * sizeof(uint32_t));
 	for (int i = 0; i < plugin->nr_ripples; i++) {
 		struct ripple *r = &plugin->ripples[i];
-		float rate = (float)(timestamp - r->start_time) / plugin->time;
-		if (rate >= 1.f) {
+		uint32_t elapsed = timestamp - r->start_time;
+		if (elapsed >= (uint32_t)plugin->time) {
 			r->x = rand() % dst->w;
 			r->y = rand() % dst->h;
-			r->start_time += plugin->time * floorf(rate);
+			r->start_time = timestamp - elapsed % plugin->time;
 			continue;
 		}
+		float rate = (float)elapsed / plugin->time;
 		draw_ellipse(pixels, dst->w, dst->h, r->x, r->y, plugin->width * rate, plugin->height * rate);
 	}
 	gfx_update_texture_with_pixels(dst, pixels);
@@ -212,13 +237,15 @@ static void DrawRipple_SetNumof(int surface, int numof)
 	struct draw_ripple_plugin *plugin = get_draw_ripple_plugin(surface);
 	if (!plugin || plugin->ripples)
 		return;
-	plugin->nr_ripples = numof;
+	plugin->nr_ripples = numof > 0 ? numof : 0;
 }
 
 static void DrawRipple_SetSize(int surface, float width, float height)
 {
 	struct draw_ripple_plugin *plugin = get_draw_ripple_plugin(surface);
-	if (!plugin)
+	// Bound the fourth-order products in the midpoint calculation.
+	if (!plugin || !isfinite(width) || !isfinite(height) ||
+	    width < 0 || height < 0 || width > INT16_MAX || height > INT16_MAX)
 		return;
 	plugin->width = width;
 	plugin->height = height;
@@ -227,7 +254,7 @@ static void DrawRipple_SetSize(int surface, float width, float height)
 static void DrawRipple_SetTime(int surface, int time)
 {
 	struct draw_ripple_plugin *plugin = get_draw_ripple_plugin(surface);
-	if (!plugin)
+	if (!plugin || time <= 0)
 		return;
 	plugin->time = time;
 }
@@ -245,18 +272,9 @@ static void DrawRipple_SetClipAMap(int surface, int clip_surface)
 static void DrawRipple_Start(int surface)
 {
 	struct draw_ripple_plugin *plugin = get_draw_ripple_plugin(surface);
-	if (!plugin)
+	if (!plugin || plugin->ripples || plugin->nr_ripples <= 0)
 		return;
-	if (plugin->ripples)
-		return;  // already started
-	plugin->ripples = xmalloc(plugin->nr_ripples * sizeof(struct ripple));
-	struct sact_sprite *sp = sact_get_sprite(surface);
-	uint32_t now = (uint32_t)vm_time();
-	for (int i = 0; i < plugin->nr_ripples; i++) {
-		plugin->ripples[i].x = rand() % sp->rect.w;
-		plugin->ripples[i].y = rand() % sp->rect.h;
-		plugin->ripples[i].start_time = now - rand() % plugin->time;
-	}
+	start_ripples(plugin, sact_get_sprite(surface));
 }
 
 HLL_LIBRARY(DrawRipple,

@@ -3677,6 +3677,7 @@ internal fun restoreVanillaFromModDir(targetDir: File) {
 
     val manifestFile = File(targetDir, ".mod_installed_files.txt")
     if (manifestFile.exists()) {
+        val parentsToPrune = linkedSetOf<File>()
         for (rel in manifestFile.readLines()) {
             val trimmed = rel.trim().replace('\\', '/')
             if (trimmed.isEmpty() || trimmed.startsWith("/") || trimmed.contains("..")) continue
@@ -3691,10 +3692,12 @@ internal fun restoreVanillaFromModDir(targetDir: File) {
                 val hasBak = File(f.parentFile, "${f.name}.vanilla.bak").isFile
                 if (!hasBak) {
                     f.delete()
-                    pruneEmptyParentDirs(f.parentFile, targetDir)
+                    f.parentFile?.let { parentsToPrune.add(it) }
                 }
             }
         }
+        // Batch sibling removals so a large asset directory is not listed for every file.
+        for (parent in parentsToPrune) pruneEmptyParentDirs(parent, targetDir)
         manifestFile.delete()
     }
     val asraIni = File(targetDir, "AsraTest.ini")
@@ -3858,7 +3861,7 @@ internal fun applyModStagingToGameDirInternal(
         }
     }
     val addedFileNames = java.util.TreeSet(String.CASE_INSENSITIVE_ORDER).apply { addAll(addedFiles) }
-    val dirListingCache = HashMap<String, List<File>>()
+    val dirListingCache = HashMap<String, ModDirectoryIndex>()
     val plannedDestByKey = HashMap<String, File>()
     val resolvedDestinations = ArrayList<Triple<File, String, File>>(acceptedFiles.size)
     val copyBuf = ByteArray(256 * 1024)
@@ -3980,40 +3983,64 @@ internal fun applyModStagingToGameDirInternal(
     return effectiveCleanReplace || isFullStandalone
 }
 
+private fun File.isModDestination(file: Boolean): Boolean =
+    if (file) isFile && !name.endsWith(".vanilla.bak") && !name.endsWith(".vanilla.bak.tmp")
+    else isDirectory
+
+// Only the planning pass has a stable directory listing. Callers that write files as
+// they go must see the latest directory contents on every lookup.
+internal class ModDirectoryIndex(dir: File) {
+    private val children = dir.listFiles().orEmpty()
+    private val files by lazy(LazyThreadSafetyMode.NONE) { index(file = true) }
+    private val directories by lazy(LazyThreadSafetyMode.NONE) { index(file = false) }
+    private val repairedFiles by lazy(LazyThreadSafetyMode.NONE) { index(file = true, repair = true) }
+    private val repairedDirectories by lazy(LazyThreadSafetyMode.NONE) { index(file = false, repair = true) }
+
+    private fun index(file: Boolean, repair: Boolean = false): Map<String, File> {
+        val names = java.util.TreeMap<String, File>(String.CASE_INSENSITIVE_ORDER)
+        for (child in children) {
+            val name = child.name
+            if (repair && name.all { it.code < 0x80 }) continue
+            if (!child.isModDestination(file)) continue
+            val key = if (repair) ArchiveExtractor.repairSjisAsGbkMojibake(name) else name
+            // Keep the first eligible entry from listFiles(), even if two names fold to one key.
+            names.putIfAbsent(key, child)
+        }
+        return names
+    }
+
+    fun find(name: String, file: Boolean): File? {
+        (if (file) files else directories)[name]?.let { return it }
+        if (name.all { it.code < 0x80 }) return null
+        return (if (file) repairedFiles else repairedDirectories)[ArchiveExtractor.repairSjisAsGbkMojibake(name)]
+    }
+}
+
+private fun File.findModDestination(name: String, file: Boolean): File? {
+    val children = listFiles() ?: return null
+    children.firstOrNull { it.name.equals(name, ignoreCase = true) && it.isModDestination(file) }
+        ?.let { return it }
+    if (name.all { it.code < 0x80 }) return null
+    val repaired = ArchiveExtractor.repairSjisAsGbkMojibake(name)
+    return children.firstOrNull { child ->
+        child.name.any { it.code >= 0x80 } && child.isModDestination(file) &&
+            ArchiveExtractor.repairSjisAsGbkMojibake(child.name).equals(repaired, ignoreCase = true)
+    }
+}
+
 internal fun resolveCaseInsensitiveDest(
     targetDir: File,
     relPath: String,
-    listingCache: MutableMap<String, List<File>>? = null
+    listingCache: MutableMap<String, ModDirectoryIndex>? = null
 ): File {
     val parts = relPath.replace('\\', '/').split('/').filter { it.isNotEmpty() && it != "." }
     var cur = targetDir
     for ((idx, seg) in parts.withIndex()) {
         val isLast = idx == parts.lastIndex
-        val rawChildren = if (listingCache != null) {
-            listingCache.getOrPut(cur.path) { cur.listFiles()?.toList() ?: emptyList() }
+        val matched = if (listingCache == null) {
+            cur.findModDestination(seg, isLast)
         } else {
-            cur.listFiles()?.toList() ?: emptyList()
-        }
-        val children = rawChildren.filter { child ->
-            if (isLast) {
-                child.isFile &&
-                    !child.name.endsWith(".vanilla.bak") &&
-                    !child.name.endsWith(".vanilla.bak.tmp")
-            } else {
-                child.isDirectory
-            }
-        }
-        val exactMatch = children.firstOrNull { child ->
-            child.name.equals(seg, ignoreCase = true)
-        }
-        val matched = exactMatch ?: if (seg.any { it.code >= 0x80 }) {
-            val repairedSeg = ArchiveExtractor.repairSjisAsGbkMojibake(seg)
-            children.firstOrNull { child ->
-                child.name.any { it.code >= 0x80 } &&
-                    ArchiveExtractor.repairSjisAsGbkMojibake(child.name).equals(repairedSeg, ignoreCase = true)
-            }
-        } else {
-            null
+            listingCache.getOrPut(cur.path) { ModDirectoryIndex(cur) }.find(seg, isLast)
         }
         cur = matched ?: File(cur, seg)
     }

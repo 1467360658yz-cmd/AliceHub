@@ -962,6 +962,9 @@ int main(void) {{
         null_handle_fn = extract_function("src/vm.c", "ain_type_is_null_handle")
         dg_ret_width_fn = extract_function("src/vm.c", "delegate_return_width")
         dg_slot_valid_fn = extract_function("src/vm.c", "delegate_slot_valid")
+        vm_source = (ROOT / "src/vm.c").read_text(encoding="utf-8")
+        resumed_frame = vm_source[vm_source.index("struct resumed_dg_frame {"):]
+        resumed_frame = resumed_frame[:resumed_frame.index("};") + 2]
         dg_on_remove_fn = extract_function("src/vm.c", "vm_delegate_on_remove")
         dg_push_fn = extract_function("src/vm.c", "dg_call_stack_push")
         dg_sync_fn = extract_function("src/vm.c", "dg_call_sync_page")
@@ -1036,6 +1039,9 @@ static size_t instr_ptr = 0;
 static bool dg_callbegin_pending = false;
 static struct dg_call_frame *dg_call_stack = NULL;
 static int dg_call_stack_ptr = 0, dg_call_stack_cap = 0;
+{resumed_frame}
+static struct resumed_dg_frame *resumed_dg_stack = NULL;
+static int resumed_dg_stack_ptr = 0;
 static unsigned int invalid_var_warn_count = 0;
 #define INVALID_VAR_WARN_LIMIT 64
 #define WARNING(...) do {{}} while (0)

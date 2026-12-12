@@ -213,7 +213,7 @@ static bool unlink_if_present(const char *path)
     return !unlink(path) || errno == ENOENT;
 }
 
-static bool replace(const char *temp, const char *path)
+bool hub_save_replace_file(const char *temp, const char *path, bool create_only)
 {
     char *old = with_suffix(path, ".hub-old");
     if (!old)
@@ -228,7 +228,7 @@ static bool replace(const char *temp, const char *path)
         }
         if (!state) {
             ok = !rename(temp, path);
-        } else if (unlink_if_present(old) && !rename(path, old)) {
+        } else if (!create_only && unlink_if_present(old) && !rename(path, old)) {
             ok = !rename(temp, path);
             if (ok)
                 unlink_if_present(old);
@@ -289,7 +289,7 @@ static bool copy_to(const char *src, const char *dst)
     if (in && fclose(in))
         ok = false;
     if (out) {
-        ok = finish_write(out) && ok && replace(temp, dst);
+        ok = finish_write(out) && ok && hub_save_replace_file(temp, dst, false);
         if (!ok)
             unlink(temp);
         free(temp);
@@ -318,7 +318,7 @@ static bool backup(const char *path, HubSaveBackup kind)
 bool atomic_save_commit(FILE *fp, const char *path, char *tmp_path, bool keep_backup)
 {
     (void)keep_backup;
-    bool ok = finish_write(fp) && backup(path, HUB_SAVE_EDIT_BACKUP) && replace(tmp_path, path);
+    bool ok = finish_write(fp) && backup(path, HUB_SAVE_EDIT_BACKUP) && hub_save_replace_file(tmp_path, path, false);
     if (!ok)
         unlink(tmp_path);
     free(tmp_path);

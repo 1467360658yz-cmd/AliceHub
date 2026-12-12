@@ -1487,7 +1487,7 @@ int main(int argc, char **argv) {
             self.assertEqual(repaired["arrays"][2][1], [-1, 2])
             self.assertEqual(repaired["arrays"][1][1], [2, -1])
 
-    @unittest.skipUnless(DOHNADOHNA_AIN.exists(), "dohnadohna.ain not present")
+    @unittest.skipUnless(os.access(DOHNADOHNA_AIN, os.R_OK), "dohnadohna.ain not present")
     def test_real_dohnadohna_ain_live_schema_and_localgame_roundtrip(self):
         """Verify live serialize/deserialize & export repair against real dohnadohna.ain."""
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -3633,7 +3633,7 @@ int main(int argc, char **argv) {
 }
 """
             real_r03 = Path("/root/Rance10_CN/Rance03/Rance03.ain")
-            args = [str(tmp_path), str(real_r03) if real_r03.is_file() else ""]
+            args = [str(tmp_path), str(real_r03) if os.access(real_r03, os.R_OK) and real_r03.is_file() else ""]
             out = self.run_harness(harness, args=args)
             self.assertEqual(out.strip(), "LARGE_ADV_AND_STRUCT_TYPE_OK")
 

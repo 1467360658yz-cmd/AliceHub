@@ -316,14 +316,18 @@ static void SDL_DestroyTexture(SDL_Texture *t) { (void)t; }
             + r"""
 int main(void)
 {
+	int fake_renderer = 0;
 	SDL_Surface panel = { .w = 640, .h = 360 };
-	assert(switch_menu_present_sdl(NULL, &panel));
+	assert(!switch_menu_present_sdl(NULL, &panel));
+	assert(!switch_menu_present_sdl(&fake_renderer, NULL));
+	assert(!cleared && !presented);
+	assert(switch_menu_present_sdl(&fake_renderer, &panel));
 	assert(cleared == 1 && presented == 1);
 	assert(last_dst.x == 0 && last_dst.y == 60 && last_dst.w == 640 && last_dst.h == 360);
 
 	/* Output-size fallback when logical size is 0 (16:9 1280x720) */
 	logical_w = logical_h = 0;
-	assert(switch_menu_present_sdl(NULL, &panel));
+	assert(switch_menu_present_sdl(&fake_renderer, &panel));
 	assert(last_dst.x == 0 && last_dst.y == 0 && last_dst.w == 1280 && last_dst.h == 720);
 	puts("OK");
 	return 0;
