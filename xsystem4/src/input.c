@@ -584,7 +584,7 @@ static uint32_t movie_pad_hold_start_tick = 0;
 
 static void ensure_gamepad_config_defaults_locked(void);
 static void process_gamepad_frame(void);
-static void reset_gamepad_transient_state(void);
+static void reset_gamepad_transient_state(bool focus_lost);
 
 #ifdef __ANDROID__
 struct deferred_keyevent {
@@ -2213,7 +2213,7 @@ static void rebuild_effective_keys(uint32_t now)
 		|| pad_vk_down[VK_LBUTTON] || pad_vk_down[VK_RBUTTON];
 }
 
-static void reset_gamepad_transient_state(void)
+static void reset_gamepad_transient_state(bool focus_lost)
 {
 	pthread_mutex_lock(&gp_mutex);
 	for (int i = 0; i < MAX_VPAD_SLOTS; i++) {
@@ -2227,12 +2227,31 @@ static void reset_gamepad_transient_state(void)
 	phys_latch_reset_gen++;
 	seen_vpad_latch_reset_gen = vpad_latch_reset_gen;
 	seen_phys_latch_reset_gen = phys_latch_reset_gen;
+	memset(phys_slot_movie_suppressed, 0, sizeof(phys_slot_movie_suppressed));
+	if (focus_lost && gp_cfg.phys_enabled) {
+		// Reuse the movie hold guard: leave physical state intact, but don't
+		// map an already-held button to a fresh click until its release.
+		bool fallback = !get_active_pad_slot_locked(0) && android_pad.active;
+		for (int b = 0; b < NR_PAD_SLOTS; b++) {
+			int slot = remap_abxy_slot(b, gp_cfg.swap_ab_xy);
+			const struct input_action_spec *act = &gp_cfg.phys_bindings[slot];
+			bool mouse_key = act->type == INPUT_ACTION_VK && (act->code == VK_LBUTTON ||
+					act->code == VK_RBUTTON || act->code == VK_MBUTTON);
+			if (act->type != INPUT_ACTION_MOUSE_BTN && !mouse_key)
+				continue;
+			bool held = fallback && raw_android_pad_btn_locked(b);
+			if (fallback && (b == PAD_SLOT_LT || b == PAD_SLOT_RT))
+				held |= android_pad.trigger_latched[b - PAD_SLOT_LT];
+			for (int i = 0; i < MAX_CONTROLLERS && !held; i++)
+				held = raw_joy_btn_slot_locked(&pad_slots[i], b);
+			phys_slot_movie_suppressed[slot] = held;
+		}
+	}
 	pthread_mutex_unlock(&gp_mutex);
 
 	memset(vpad_rt_slots, 0, sizeof(vpad_rt_slots));
 	memset(phys_slot_latched, 0, sizeof(phys_slot_latched));
 	memset(phys_slot_prev_raw, 0, sizeof(phys_slot_prev_raw));
-	memset(phys_slot_movie_suppressed, 0, sizeof(phys_slot_movie_suppressed));
 	for (int b = 0; b < NR_PAD_SLOTS; b++) {
 		if (prev_mapped_joybtn[b]) {
 			joybutton_state[b] = false;
@@ -2750,7 +2769,7 @@ void input_end_session(void)
 			SDL_JoystickClose(joys[i]);
 	}
 
-	reset_gamepad_transient_state();
+	reset_gamepad_transient_state(false);
 	input_reset_close_hook();
 
 	memset(key_state, 0, sizeof(key_state));
@@ -3202,7 +3221,7 @@ static void reset_input_on_focus_loss(void)
 	key_state[VK_CONTROL] = false;
 	clear_active_touch_fingers();
 	multi_touch_active = false;
-	reset_gamepad_transient_state();
+	reset_gamepad_transient_state(true);
 	reset_movie_hold_state();
 }
 
@@ -3623,7 +3642,7 @@ void input_reset_after_runtime_menu(void)
 	single_touch_down = multi_touch_active = false;
 	cancel_long_touch_click();
 	reset_inputs_on_movie_start();
-	reset_gamepad_transient_state();
+	reset_gamepad_transient_state(false);
 	pthread_mutex_lock(&gp_mutex);
 	for (size_t i = 0; i < MAX_CONTROLLERS; ++i) {
 		memset(pad_slots[i].btn_down, 0, sizeof(pad_slots[i].btn_down));

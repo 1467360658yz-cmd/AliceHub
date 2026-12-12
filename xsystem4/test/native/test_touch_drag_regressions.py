@@ -456,7 +456,7 @@ static void mixer_set_window_focus(bool focus) { (void)focus; }
 static void mixer_retry_audio_device(void) {}
 static void movie_on_background(bool bg) { (void)bg; }
 static void savedata_flush_on_background(void) {}
-static void reset_gamepad_transient_state(void) {}
+static void reset_gamepad_transient_state(bool focus_lost) { assert(focus_lost); }
 static void reset_movie_hold_state(void) { single_touch_down = false; }
 """ + "\n".join(extract_function("src/input.c", name) for name in [
             "input_take_long_touch_click_cancel", "input_take_pointer_focus_loss", "rebuild_effective_keys",
@@ -524,7 +524,7 @@ static void interrupt(bool background) {
 #include <string.h>
 #include <stdarg.h>
 static bool pointer_focus_lost;
-static void reset_gamepad_transient_state(void) {}
+static void reset_gamepad_transient_state(bool focus_lost) { assert(focus_lost); }
 static void reset_movie_hold_state(void) { single_touch_down = false; }
 
 typedef SDL_Point Point;
@@ -558,10 +558,19 @@ enum { PARTS_MSG_MOUSE_ENTER, PARTS_MSG_MOUSE_ON, PARTS_MSG_MOUSE_LEAVE,
        PARTS_MSG_KEY_DOWN, PARTS_MSG_KEY_PRESS, PARTS_MSG_KEY_TRIGGER, PARTS_MSG_KEY_UP,
        PARTS_MSG_SWIPE_BEGIN, PARTS_MSG_SWIPING, PARTS_MSG_SWIPE_END,
        PARTS_MSG_DRAG_BEGIN, PARTS_MSG_DRAGGING, PARTS_MSG_DRAG_END,
-       PARTS_MSG_DROPPED, PARTS_MSG_DROP_LEAVE, MSG_COUNT };
+       PARTS_MSG_DROPPED, PARTS_MSG_DROP_LEAVE, PARTS_MSG_DROP_ENTER, PARTS_MSG_DROP_ON, MSG_COUNT };
 static int events[3][MSG_COUNT], key_ups[VK_NR_KEYCODES];
 static void parts_msg_push(struct parts *p, int msg, const char *fmt, ...) {
     events[p ? p->no : 0][msg]++;
+    if (msg == PARTS_MSG_DRAG_END) {
+        assert(p == &targets[1] && !strcmp(fmt, "ii"));
+        va_list ap;
+        va_start(ap, fmt);
+        assert(va_arg(ap, int) == VK_LBUTTON);
+        assert(va_arg(ap, int) == 1); // AIN 14 drag ended without dropping.
+        va_end(ap);
+        assert(events[1][PARTS_MSG_DROP_LEAVE] == 1);
+    }
     if (!p && msg == PARTS_MSG_KEY_UP) {
         va_list ap;
         va_start(ap, fmt);
@@ -585,7 +594,6 @@ static void parts_msg_push(struct parts *p, int msg, const char *fmt, ...) {
 #define parts_input_reset_part(p) ((void)0)
 #define parts_set_posf(p,point) ((p)->local.pos = (point))
 #define PE_SetFocus(id) ((void)0)
-#define update_drop_target(pos) ((void)0)
 #define kiwi_play_system_sound(sound) ((void)0)
 #define mouse_get_wheel(f,b) (*(f) = *(b) = 0)
 """
@@ -599,7 +607,8 @@ static void parts_msg_push(struct parts *p, int msg, const char *fmt, ...) {
                                   parts_src.index("static struct parts *text_box_focus")]
         helpers += "\n".join(extract_function("src/parts/input.c", name) for name in [
             "drag_state_reset", "swipe_state_reset", "PE_Parts_StopSwipe",
-            "parts_update_mouse", "update_touch_click_capture", "PE_UpdateInputState",
+            "parts_update_mouse", "update_drop_target", "notify_drag_end",
+            "update_touch_click_capture", "PE_UpdateInputState",
         ])
         compile_and_run(build_input_harness(r"""
     reset_test_state();
@@ -650,6 +659,9 @@ static void parts_msg_push(struct parts *p, int msg, const char *fmt, ...) {
     sim_touch_move(610, 80);
     PE_UpdateInputState(16);
     assert(is_dragging && drag_parts == &targets[1] && click_touch_press_id);
+    sim_touch_move(180, 80);
+    PE_UpdateInputState(16);
+    assert(drop_target == &targets[0] && events[1][PARTS_MSG_DROP_ENTER] == 1);
     int drag_moves = events[2][PARTS_MSG_DRAGGING];
     reset_input_on_focus_loss();
     PE_UpdateInputState(16);
@@ -660,6 +672,8 @@ static void parts_msg_push(struct parts *p, int msg, const char *fmt, ...) {
     PE_UpdateInputState(16);
     assert(drag_parts == &targets[0] && click_down_parts == 1);
     assert(events[2][PARTS_MSG_DRAGGING] == drag_moves);
+    assert(events[2][PARTS_MSG_DRAG_END] == 1);
+    assert(events[1][PARTS_MSG_DROP_LEAVE] == 1 && !events[1][PARTS_MSG_DROPPED]);
 """, extra_helpers=helpers))
 
     def test_rance9_party_drag_tracks_pointer_with_pe_update_without_begin_input(self) -> None:
