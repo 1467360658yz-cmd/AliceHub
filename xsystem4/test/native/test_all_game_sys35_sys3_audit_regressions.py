@@ -2699,6 +2699,8 @@ int main() {
         if cache.exists() and "CMAKE_ANDROID_ARCH_ABI:" in cache.read_text():
             self.assertIn("\talicehub_sys3_reset_pacing();", ags_cpp)
             self.assertIn("\talicehub_sys3_frame_presented();", ags_cpp)
+            self.assertLess(ags_cpp.index("\talicehub_sys3_before_present();"),
+                            ags_cpp.index("SDL_RenderPresent(g_renderer);"))
             self.assertLess(ags_cpp.index("SDL_RenderPresent(g_renderer);"),
                             ags_cpp.index("\talicehub_sys3_frame_presented();"))
         self.assertIn("if (SDL_LockTextureToSurface(sdlTexture, &dirty_rect, &sf) != 0 || !sf)", ags_cpp)

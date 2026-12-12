@@ -334,6 +334,7 @@ void alicehub_sys3_init_android_logging(int argc, char **argv)
 }
 
 static android_frame_pacer sys3_pacer;
+static bool sys3_vsync;
 static std::atomic<uint64_t> sys3_rendered_frames{0};
 
 void alicehub_sys3_reset_pacing()
@@ -342,12 +343,17 @@ void alicehub_sys3_reset_pacing()
     frame_stats_reset();
 }
 
+void alicehub_sys3_before_present()
+{
+    frame_pacer_before_swap(&sys3_pacer, sys3_vsync);
+}
+
 void alicehub_sys3_frame_presented()
 {
     int64_t now = android_monotonic_ns();
     sys3_rendered_frames.fetch_add(1, std::memory_order_relaxed);
     frame_stats_record(now);
-    frame_pacer_wait(&sys3_pacer, now);
+    frame_pacer_after_swap(&sys3_pacer, sys3_vsync, now);
 }
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -360,9 +366,9 @@ SDL_Renderer *alicehub_sys3_create_android_renderer(SDL_Window *window)
 {
     frame_pacer_init(&sys3_pacer, SDL_getenv("ALICEHUB_TARGET_FPS"));
     frame_stats_reset();
-    bool use_vsync = frame_pacer_vsync(SDL_getenv("ALICEHUB_FORCE_VSYNC"), true);
-    SDL_SetHint(SDL_HINT_RENDER_VSYNC, use_vsync ? "1" : "0");
-    Uint32 vsync_flag = use_vsync ? SDL_RENDERER_PRESENTVSYNC : 0;
+    sys3_vsync = frame_pacer_vsync(SDL_getenv("ALICEHUB_FORCE_VSYNC"), true);
+    SDL_SetHint(SDL_HINT_RENDER_VSYNC, sys3_vsync ? "1" : "0");
+    Uint32 vsync_flag = sys3_vsync ? SDL_RENDERER_PRESENTVSYNC : 0;
 
     const char *driver = std::getenv("ALICEHUB_2D_RENDERER");
     SDL_Renderer *renderer = nullptr;
@@ -382,7 +388,7 @@ SDL_Renderer *alicehub_sys3_create_android_renderer(SDL_Window *window)
     if (renderer) {
         SDL_RendererInfo info;
         if (SDL_GetRendererInfo(renderer, &info) == 0 && info.name) {
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "system3 renderer: %s (vsync=%d)", info.name, use_vsync ? 1 : 0);
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "system3 renderer: %s (vsync=%d)", info.name, sys3_vsync ? 1 : 0);
         }
     }
     return renderer;

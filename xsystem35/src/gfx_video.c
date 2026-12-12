@@ -280,6 +280,7 @@ static void android_report_work(void) {
 
 void gfx_android_on_pre_swap(void) {
 	android_report_work();
+	frame_pacer_before_swap(&s_pacer, s_vsync);
 	if (!s_vsync || !s_pacer.last_end_ns ||
 	    !s_pfn_egl_pres_time || !s_pfn_egl_cur_dpy || !s_pfn_egl_cur_surf)
 		return;
@@ -301,8 +302,8 @@ void gfx_android_on_pre_swap(void) {
 void gfx_android_post_present_wait(void) {
 	int64_t after_swap_ns = android_monotonic_ns();
 	frame_stats_record(after_swap_ns);
-	s_work_start_ns = frame_pacer_wait(&s_pacer, after_swap_ns);
-	s_idle_pacer.last_end_ns = s_pacer.last_end_ns;
+	s_work_start_ns = frame_pacer_after_swap(&s_pacer, s_vsync, after_swap_ns);
+	s_idle_pacer.last_end_ns = s_vsync ? s_pacer.last_end_ns : after_swap_ns;
 	s_work_cputime_start_ns = android_thread_cputime_ns();
 	s_frame_sleep_ns = 0;
 }

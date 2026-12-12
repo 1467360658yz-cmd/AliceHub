@@ -2371,6 +2371,8 @@ void gfx_swap(void)
 #endif
 #ifdef __ANDROID__
 	static int swap_retry_depth = 0;
+	if (!swap_retry_depth)
+		frame_pacer_before_swap(&s_pacer, wait_vsync);
 	SDL_ClearError();
 	SDL_GL_SwapWindow(sdl.window);
 	const char *swap_err = SDL_GetError();
@@ -2454,7 +2456,7 @@ void gfx_swap(void)
 #ifdef __ANDROID__
 	int64_t after_swap_ns = android_monotonic_ns();
 	frame_stats_record(after_swap_ns);
-	s_work_start_ns = frame_pacer_wait(&s_pacer, after_swap_ns);
+	s_work_start_ns = frame_pacer_after_swap(&s_pacer, wait_vsync, after_swap_ns);
 	s_work_cputime_start_ns = android_thread_cputime_ns();
 	s_frame_sleep_ns = 0;
 #endif

@@ -80,6 +80,24 @@ int main(void) {
     assert(!frame_pacer_vsync(NULL, false) && frame_pacer_vsync("auto", true));
 
     struct android_frame_pacer p;
+    // A blocking VSync swap already covers the whole period. Pacing it
+    // again before submission or after completion can halve the frame rate.
+    frame_pacer_init(&p, "60");
+    jitter = 0;
+    calls = 0;
+    p.last_end_ns = now;
+    now += 3000000LL;
+    frame_pacer_before_swap(&p, true);
+    assert(calls == 0);
+    now = p.last_end_ns + p.period_ns;
+    assert(frame_pacer_after_swap(&p, true, now) == now && calls == 0);
+    // A short VSync swap only waits for the remainder.
+    int64_t target = now + p.period_ns;
+    now += 4000000LL;
+    frame_pacer_before_swap(&p, true);
+    now += 1000000LL;
+    assert(frame_pacer_after_swap(&p, true, now) == target && calls == 1);
+
     frame_pacer_init(&p, "60");
     assert(frame_pacer_presentation(&p, 120, now) == 0);
     p.last_end_ns = now;

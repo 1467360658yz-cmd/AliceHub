@@ -79,4 +79,19 @@ static inline int64_t frame_pacer_wait(struct android_frame_pacer *p, int64_t no
 	return now_ns;
 }
 
+// Without VSync, space actual submissions so variable render costs do not
+// produce alternating short and long frames. With VSync, give the driver the
+// frame first and wait only for any budget left after the blocking swap.
+static inline void frame_pacer_before_swap(struct android_frame_pacer *p, bool vsync)
+{
+	if (!vsync)
+		frame_pacer_wait(p, android_monotonic_ns());
+}
+
+static inline int64_t frame_pacer_after_swap(struct android_frame_pacer *p, bool vsync,
+		int64_t after_swap_ns)
+{
+	return vsync ? frame_pacer_wait(p, after_swap_ns) : after_swap_ns;
+}
+
 #endif

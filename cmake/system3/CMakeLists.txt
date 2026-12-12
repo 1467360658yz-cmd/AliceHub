@@ -7801,10 +7801,12 @@ alicehub_patch_replace(patched_sdlmain_cpp
 if(ANDROID)
   alicehub_patch_replace(patched_ags_cpp
     [=[	SDL_RenderPresent(g_renderer);]=]
-    [=[	SDL_RenderPresent(g_renderer);
+    [=[	extern void alicehub_sys3_before_present();
+	alicehub_sys3_before_present();
+	SDL_RenderPresent(g_renderer);
 	extern void alicehub_sys3_frame_presented();
 	alicehub_sys3_frame_presented();]=]
-    "ags.cpp Android frame pacing and HUD sampling after a dirty present")
+    "ags.cpp Android frame pacing and HUD sampling around a dirty present")
 endif()
 
 if(NOT NINTENDO_SWITCH AND NOT ALICEHUB_LINUX)
