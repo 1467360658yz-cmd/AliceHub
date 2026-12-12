@@ -154,6 +154,8 @@ int main(void) {
             '                }\n'
         )
         uikit_orig = (
+            '    if (!UIKit_IsSystemVersionAtLeast(9.0)) {\n        self.frame = self.screen.bounds;\n    }\n'
+            '    viewcontroller.view.frame = UIKit_ComputeViewFrame(window, data.uiwindow.screen);\n'
             '#ifdef SDL_IPHONE_KEYBOARD\n'
             '    [viewcontroller updateKeyboard];\n'
             '#endif\n'
@@ -176,15 +178,37 @@ int main(void) {
 
             video_path.write_text(video_orig)
             uikit_path.write_text(uikit_orig)
+            modes = uikit_path.with_name('SDL_uikitmodes.m')
+            modes.write_text('            CFRelease(SDL_GetDisplayDriverData(i));\n            SDL_DelVideoDisplay(i);')
+            controller = uikit_path.with_name('SDL_uikitviewcontroller.m')
+            controller.write_text("""    BOOL shouldStartTextInput = NO;
+
+    if (!SDL_IsTextInputActive() && !hidingKeyboard && !rotatingOrientation) {
+        shouldStartTextInput = YES;
+    }
+    if (shouldStartTextInput) {
+        SDL_StartTextInput();
+    }""")
             first = run_patch()
             self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertIn('SDL_GetDisplay(i)->driverdata = NULL;', modes.read_text())
+            self.assertNotIn("SDL_StartTextInput();", controller.read_text())
             video_patched = video_path.read_text()
             uikit_patched = uikit_path.read_text()
             self.assertIn('SDL_strcmp(_this->name, "uikit") != 0', video_patched)
             self.assertIn('SDL_SendWindowEvent(window, SDL_WINDOWEVENT_RESIZED, w, h);', uikit_patched)
 
+            expected = controller.read_text()
+            guard = '!SDL_IsTextInputActive() || !textField.isFirstResponder'
+            self.assertIn(guard, expected)
+            controller.write_text(expected.replace(guard, '!keyboardVisible || !textField.isFirstResponder'))
+            migrated = run_patch()
+            self.assertEqual(migrated.returncode, 0, migrated.stderr)
+            self.assertEqual(controller.read_text(), expected)
+
             second = run_patch()
             self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertEqual(controller.read_text(), expected)
             self.assertEqual(video_path.read_text(), video_patched)
             self.assertEqual(uikit_path.read_text(), uikit_patched)
 
@@ -198,7 +222,7 @@ int main(void) {
             uikit_path.write_text('unexpected uikit source')
             bad_uikit = run_patch()
             self.assertNotEqual(bad_uikit.returncode, 0)
-            self.assertIn('Unexpected SDL UIKit window border source', bad_uikit.stderr)
+            self.assertIn('Unexpected SDL scene window frame source', bad_uikit.stderr)
 
     def compile_and_run(self, code):
         with tempfile.TemporaryDirectory() as temporary:

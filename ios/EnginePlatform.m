@@ -263,6 +263,8 @@ void alicehub_ios_prepare_window(SDL_Window *window)
                             }];
                         }
                     }
+                    [win setNeedsLayout];
+                    [win layoutIfNeeded];
                     [win.rootViewController.view setNeedsLayout];
                     [win.rootViewController.view layoutIfNeeded];
                     clamp_modifier_button(win.rootViewController.view);

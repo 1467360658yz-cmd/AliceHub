@@ -2042,7 +2042,7 @@ final class GameLibrary: ObservableObject {
                         if previousStdout >= 0 { dup2(previousStdout, STDOUT_FILENO); close(previousStdout) }
                         if previousStderr >= 0 { dup2(previousStderr, STDERR_FILENO); close(previousStderr) }
                         close(descriptor)
-                        SaveSyncSession.end()
+                        MainActor.assumeIsolated { SaveSyncSession.end() }
                         self.launching = false
                     }
                     guard previousDirectory >= 0, chdir(workingDirectory) == 0 else {

@@ -118,6 +118,8 @@ SDL_Renderer *alicehub_system3_create_renderer(SDL_Window *window, int index, Ui
                         [win.windowScene requestGeometryUpdateWithPreferences:preferences errorHandler:nil];
                     }
                 }
+                [win setNeedsLayout];
+                [win layoutIfNeeded];
                 [win.rootViewController.view setNeedsLayout];
                 [win.rootViewController.view layoutIfNeeded];
             }
