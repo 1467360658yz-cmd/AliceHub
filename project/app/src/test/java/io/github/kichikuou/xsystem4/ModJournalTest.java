@@ -120,4 +120,65 @@ public class ModJournalTest {
         GameListKt.restoreVanillaFromModDir(game);
         assertEquals(0, game.list().length);
     }
+
+    @Test public void planningChecksEachFileTypeOncePerDirectory() throws Exception {
+        int[] checks = {0};
+        File[] entries = new File[128];
+        File game = new File(temp.newFolder().getPath()) {
+            @Override public File[] listFiles() { return entries; }
+        };
+        for (int i = 0; i < entries.length; i++) {
+            entries[i] = new File(game, "CG" + i + ".PNG") {
+                @Override public boolean isFile() {
+                    checks[0]++;
+                    return true;
+                }
+            };
+        }
+        java.util.HashMap<String, ModDirectoryIndex> cache = new java.util.HashMap<>();
+        for (int i = 0; i < entries.length; i++) {
+            assertEquals(entries[i], GameListKt.resolveCaseInsensitiveDest(game, "cg" + i + ".png", cache));
+        }
+        assertEquals(entries.length, checks[0]);
+    }
+
+    @Test public void directoryIndexPreservesNamePriorityAndBackupExclusions() throws Exception {
+        File root = temp.newFolder();
+        File garbled = new File(root, "愴崙儔儞僗GA.ald");
+        File original = new File(root, "戦国ランスGA.ald");
+        File backup = new File(root, "orig.afa.vanilla.bak");
+        File directory = new File(root, "data");
+        File asset = new File(root, "DATA");
+        for (File file : new File[]{garbled, original, backup, asset}) write(file, "content");
+        assertTrue(directory.mkdir());
+        File game = new File(root.getPath()) {
+            @Override public File[] listFiles() {
+                return new File[]{garbled, original, backup, directory, asset};
+            }
+        };
+        java.util.HashMap<String, ModDirectoryIndex> cache = new java.util.HashMap<>();
+        assertEquals(original, GameListKt.resolveCaseInsensitiveDest(game, "戦国ランスga.ALD", cache));
+        assertEquals(garbled, GameListKt.resolveCaseInsensitiveDest(game, "愴崙儔儞僗ga.ALD", cache));
+        assertEquals(asset, GameListKt.resolveCaseInsensitiveDest(game, "Data", cache));
+        assertEquals(new File(directory, "new.afa"),
+                GameListKt.resolveCaseInsensitiveDest(game, "Data/new.afa", cache));
+        assertEquals(new File(root, "ORIG.afa.vanilla.bak"),
+                GameListKt.resolveCaseInsensitiveDest(game, "ORIG.afa.vanilla.bak", cache));
+    }
+
+    @Test public void rollbackPrunesOnlyEmptyParentsAfterRemovingSiblings() throws Exception {
+        File game = temp.newFolder();
+        assertTrue(new File(game, "NSPic/sub").mkdirs());
+        assertTrue(new File(game, "Data").mkdir());
+        for (String path : new String[]{"NSPic/one", "NSPic/.nomedia", "NSPic/sub/two",
+                "NSPic/sub/three", "Data/four", "Data/.nomedia", "Data/keep"}) {
+            write(new File(game, path), path);
+        }
+        write(new File(game, ".mod_installed_files.txt"),
+                "NSPic/one\nNSPic/sub/two\nData/four\nNSPic/sub/three\nNSPic/missing");
+        GameListKt.restoreVanillaFromModDir(game);
+        assertFalse(new File(game, "NSPic").exists());
+        assertTrue(new File(game, "Data/keep").isFile());
+        assertTrue(new File(game, "Data/.nomedia").isFile());
+    }
 }

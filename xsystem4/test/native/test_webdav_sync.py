@@ -95,7 +95,7 @@ class _MiniWebDavHandler(http.server.BaseHTTPRequestHandler):
             return
         with st["lock"]:
             if not self.headers.get("X-Test-Seed"):
-                if path.endswith("/RaceGame/slot.asd") and path not in st["files"]:
+                if path.endswith(("/RaceGame/slot.asd", "/RacePartial/slot.asd", "/RaceShort/slot.asd")) and path not in st["files"]:
                     st["force_412_once"] = True
                     st["concurrent_412_body"] = b"concurrent"
                 if st.get("force_412_once"):
@@ -163,13 +163,22 @@ class _MiniWebDavHandler(http.server.BaseHTTPRequestHandler):
                 game = path.split("/")[-2]
                 (st["root"] / "xsystem4/saves" / game / "slot.asd").write_bytes(b"newer")
             entry = st["files"].get(path)
+            fault = st.get("get_faults", {}).pop(path, None)
         if entry is None:
             self.send_response(404)
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
         body, etag = entry
-        self.send_response(200)
+        if fault in ("partial", "short"):
+            body = body[:2]
+        elif fault == "empty":
+            body = b""
+        elif fault == "changed":
+            etag = '"changed"'
+        self.send_response({"partial": 206, "empty": 204}.get(fault, 200))
+        if fault in ("range", "partial"):
+            self.send_header("Content-Range", f"bytes 0-{len(body)-1}/{len(entry[0])}")
         self.send_header("ETag", etag)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -213,9 +222,10 @@ class _MiniWebDavHandler(http.server.BaseHTTPRequestHandler):
                             )
                     for f, (data, etag) in sorted(st["files"].items()):
                         if f.startswith(prefix) and "/" not in f[len(prefix):]:
+                            size = "" if f.endswith("/Unknown/slot.asd") else str(len(data))
                             parts.append(
                                 f"<D:response><D:href>{self._encode_href(f, False)}</D:href>"
-                                f"<D:propstat><D:prop><D:resourcetype/><D:getcontentlength>{len(data)}</D:getcontentlength>"
+                                f"<D:propstat><D:prop><D:resourcetype/><D:getcontentlength>{size}</D:getcontentlength>"
                                 f"<D:getetag>{etag}</D:getetag></D:prop>"
                                 "<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
                             )
@@ -253,6 +263,9 @@ static int test_rename(const char *from, const char *to) {
     return rename(from, to);
 }
 #define rename test_rename
+#ifdef TEST_SWITCH_STORAGE
+#include "save_storage.c"
+#endif
 #include "webdav_sync.c"
 #undef rename
 
@@ -582,6 +595,21 @@ int main(int argc, char **argv) {
     assert(hub_webdav_derive_game_key("/root/xsystem4/saves/Rance10", "Rance10", k3));
     assert(!strcmp(k3, "Rance10"));
 
+#ifdef TEST_SWITCH_STORAGE
+    /* An interrupted replacement may leave the only local save under .hub-old. */
+    char recovery_dir[512], recovery_file[600], old[640];
+    snprintf(recovery_dir, sizeof(recovery_dir), "%s/Recovery", root); mkdir(recovery_dir, 0777);
+    snprintf(recovery_file, sizeof(recovery_file), "%s/slot.asd", recovery_dir);
+    snprintf(old, sizeof(old), "%s.hub-old", recovery_file);
+    write_str(old, "only-local");
+    seed_remote_file(url, "AliceHub/Saves/Recovery/slot.asd", "remote");
+    assert(!hub_webdav_sync_dir(root, &loaded, "Recovery", recovery_dir, NULL, HUB_WEBDAV_TWO_WAY, &stop, &s));
+    assert(!s.pulled && s.error[0]);
+    read_str(recovery_file, content, sizeof(content));
+    assert(!strcmp(content, "only-local"));
+    assert(hub_webdav_sync_dir(root, &loaded, "Recovery", recovery_dir, NULL, HUB_WEBDAV_TWO_WAY, &stop, &s));
+    assert(!s.pulled && s.conflicts == 1 && count_conflict_files(recovery_dir, NULL) == 1);
+#else
     /* 7. Symlink escape protection: download into symlinked subdir MUST fail closed */
     char outside_dir[512], outside_victim[600], sym_game[512], sym_link[600];
     snprintf(outside_dir, sizeof(outside_dir), "%s/outside", root); mkdir(outside_dir, 0777);
@@ -594,6 +622,7 @@ int main(int argc, char **argv) {
     assert(!hub_webdav_sync_dir(root, &loaded, "SymGame", sym_game, NULL, HUB_WEBDAV_TWO_WAY, &stop, &s));
     read_str(outside_victim, content, sizeof(content));
     assert(!strcmp(content, "do-not-overwrite"));
+#endif
 
     /* 8. Fail-closed backup: when HUB_SAVE_BACKUP fails, local save MUST NOT be overwritten */
     char bfail_dir[512], bfail_slot[600];
@@ -698,6 +727,63 @@ int main(int argc, char **argv) {
         assert(!strcmp(content, "remote"));
     }
 
+    /* A bad response must not be published or cached, even on the 412 path. */
+    const char *faults[] = {"Partial", "Empty", "Short", "Range", "Changed", "RacePartial", "RaceShort"};
+    for (size_t i = 0; i < sizeof(faults) / sizeof(faults[0]); ++i) {
+        const char *name = faults[i];
+        bool race = !strncmp(name, "Race", 4);
+        snprintf(race_dir, sizeof(race_dir), "%s/%s", root, name); mkdir(race_dir, 0777);
+        snprintf(race_file, sizeof(race_file), "%s/slot.asd", race_dir);
+        write_str(race_file, "original");
+        if (!race) {
+            assert(hub_webdav_sync_dir(root, &loaded, name, race_dir, NULL, HUB_WEBDAV_TWO_WAY, &stop, &s));
+            assert(s.pushed == 1);
+            char remote_path[128];
+            snprintf(remote_path, sizeof(remote_path), "AliceHub/Saves/%s/slot.asd", name);
+            seed_remote_file(url, remote_path, "updated-save");
+        }
+        assert(!hub_webdav_sync_dir(root, &loaded, name, race_dir, NULL, HUB_WEBDAV_TWO_WAY, &stop, &s));
+        assert(s.error[0] && !s.pulled && !count_conflict_files(race_dir, NULL));
+        read_str(race_file, content, sizeof(content));
+        assert(!strcmp(content, "original"));
+        assert(hub_webdav_sync_dir(root, &loaded, name, race_dir, NULL, HUB_WEBDAV_TWO_WAY, &stop, &s));
+        assert(race ? s.conflicts == 1 : s.pulled == 1);
+        read_str(race_file, content, sizeof(content));
+        assert(!strcmp(content, race ? "original" : "updated-save"));
+    }
+
+    /* A valid zero-byte save and a missing listing length are both supported. */
+    for (int empty = 0; empty < 2; ++empty) {
+        const char *name = empty ? "Zero" : "Unknown";
+        const char *body = empty ? "" : "nonempty";
+        snprintf(race_dir, sizeof(race_dir), "%s/%s", root, name); mkdir(race_dir, 0777);
+        snprintf(race_file, sizeof(race_file), "%s/slot.asd", race_dir);
+        char remote_path[128];
+        snprintf(remote_path, sizeof(remote_path), "AliceHub/Saves/%s/slot.asd", name);
+        seed_remote_file(url, remote_path, body);
+        assert(hub_webdav_sync_dir(root, &loaded, name, race_dir, NULL, HUB_WEBDAV_TWO_WAY, &stop, &s));
+        assert(s.pulled == 1);
+        read_str(race_file, content, sizeof(content));
+        assert(!strcmp(content, body));
+    }
+    /* Old sync records may have pinned a truncated response under the correct ETag. */
+    HubWebDavEntry listed = {.size = 10, .etag = "same"};
+    SyncRecord stale = {.size = 2, .etag = "same"};
+    assert(!remote_meta_matches(&listed, &stale));
+
+    /* A later write failure must not create duplicate conflict copies on retry. */
+    snprintf(race_dir, sizeof(race_dir), "%s/Multi", root); mkdir(race_dir, 0777);
+    snprintf(race_file, sizeof(race_file), "%s/a.asd", race_dir);
+    write_str(race_file, "local");
+    seed_remote_file(url, "AliceHub/Saves/Multi/a.asd", "remote");
+    seed_remote_file(url, "AliceHub/Saves/Multi/b.asd", "second");
+    fail_rename = "b.asd";
+    for (int i = 0; i < 2; ++i) {
+        assert(!hub_webdav_sync_dir(root, &loaded, "Multi", race_dir, NULL, HUB_WEBDAV_TWO_WAY, &stop, &s));
+        assert(s.conflicts == 1 && s.error[0] && count_conflict_files(race_dir, NULL) == 1);
+    }
+    fail_rename = NULL;
+
     /* Clear config */
     hub_webdav_config_clear(root);
     assert(!hub_webdav_config_load(root, &loaded));
@@ -711,6 +797,12 @@ int main(int argc, char **argv) {
 
 class WebDavCSyncTests(unittest.TestCase):
     def test_c_webdav_sync_end_to_end(self):
+        self._run_sync(switch=False)
+
+    def test_switch_webdav_sync_end_to_end(self):
+        self._run_sync(switch=True)
+
+    def _run_sync(self, switch):
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MiniWebDavHandler)
         srv.state = {
             "lock": threading.Lock(),
@@ -718,6 +810,10 @@ class WebDavCSyncTests(unittest.TestCase):
                      "/dav/AliceHub/Saves/多娜多娜", "/dav/AliceHub/Saves/多娜多娜/SaveData"},
             "files": {
                 "/dav/AliceHub/Saves/多娜多娜/SaveData/GlobalSave.asd": (b"from-android-device", '"e-init"')
+            },
+            "get_faults": {
+                f"/dav/AliceHub/Saves/{game}/slot.asd": game.removeprefix("Race").lower()
+                for game in ("Partial", "Empty", "Short", "Range", "Changed", "RacePartial", "RaceShort")
             },
             "etag_seq": 10,
             "gets": 0,
@@ -737,9 +833,17 @@ class WebDavCSyncTests(unittest.TestCase):
                 root_dir.mkdir()
                 srv.state["root"] = root_dir
                 driver.write_text(HARNESS_C, encoding="utf-8")
+                flags = ["-DALICEHUB_LINUX"]
+                if switch:
+                    (tmp_path / "switch.h").write_text(
+                        "typedef struct { uint32_t state[8]; uint64_t count; uint8_t buf[64]; } Sha256Context;\n"
+                        "typedef struct { int unused; } AppletHookCookie;\n"
+                    )
+                    flags = ["-D__SWITCH__", "-DTEST_SWITCH_STORAGE", f"-I{tmp_path}",
+                             f"-I{XS4_DIR / 'subprojects/libsys4/include'}"]
                 subprocess.run(
                     [
-                        "cc", "-std=gnu11", "-D_DEFAULT_SOURCE", "-DALICEHUB_LINUX",
+                        "cc", "-std=gnu11", "-D_DEFAULT_SOURCE", *flags,
                         "-Wall", "-Wextra", "-Werror",
                         *curl_cflags,
                         f"-I{HUB_DIR}",
@@ -761,10 +865,10 @@ class WebDavCSyncTests(unittest.TestCase):
                     self.assertNotIn("/dav/AliceHub/Saves/兰斯10/crash.log", srv.state["files"])
                     self.assertIn("/dav/AliceHub/Saves/PickGameA/a.asd", srv.state["files"])
                     self.assertNotIn("/dav/AliceHub/Saves/PickGameB/b.asd", srv.state["files"])
-                    # Initial uploads for LocalSave1, BackupFailGame, PickGameA, UpdatedSlot.
-                    self.assertEqual(srv.state["puts"], 4)
-                    # Seven normal downloads, three failed writes, three races with one retry each.
-                    self.assertEqual(srv.state["gets"], 16)
+                    # Four initial uploads and five slots before the injected faults.
+                    self.assertEqual(srv.state["puts"], 4 + 5)
+                    # Existing cases, fault + retry, two valid downloads, multi-file failures, recovery.
+                    self.assertEqual(srv.state["gets"], 16 + 14 + 2 + 4 + (2 if switch else 0))
         finally:
             srv.shutdown()
             srv.server_close()

@@ -1734,13 +1734,20 @@ final class WebDavClient {
         return parsed.entries
     }
 
-    func download(_ relativeFilePath: String, isCancelled: () -> Bool = { false }) throws -> Data {
+    func download(_ relativeFilePath: String, expected: WebDavEntry, isCancelled: () -> Bool = { false }) throws -> Data {
         let resp = try perform(method: "GET", relativePath: relativeFilePath, trailingSlash: false, isCancelled: isCancelled)
         if resp.status == 401 || resp.status == 403 {
             throw WebDavError.authenticationFailed(resp.status)
         }
-        guard (200...299).contains(resp.status) else {
+        // No byte range was requested. Never commit a partial body under the listing's ETag.
+        guard resp.status == 200 else {
             throw WebDavError.httpStatus(resp.status, "GET")
+        }
+        let etag = resp.headers["etag"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard resp.headers["content-range"] == nil,
+              expected.size < 0 || expected.size == Int64(resp.body.count),
+              !Self.isStrongEtag(expected.etag) || !Self.isStrongEtag(etag) || expected.etag == etag else {
+            throw WebDavError.network(hubText("服务器响应异常。"))
         }
         return resp.body
     }
@@ -1956,12 +1963,10 @@ enum WebDavSaveSync {
         return store.files
     }
 
-    private static func saveState(_ records: [String: FileRecord], to url: URL) {
-        do {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let data = try JSONEncoder().encode(StateStore(files: records))
-            try data.write(to: url, options: .atomic)
-        } catch {}
+    private static func saveState(_ records: [String: FileRecord], to url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(StateStore(files: records))
+        try data.write(to: url, options: .atomic)
     }
 
     private static func scanLocalFiles(at root: URL) -> [String: URL] {
@@ -2010,6 +2015,7 @@ enum WebDavSaveSync {
 
     private static func remoteMetadataMatches(_ entry: WebDavEntry, _ record: FileRecord) -> Bool {
         if record.conflict != nil { return false }
+        if entry.size >= 0 && record.size >= 0 && entry.size != record.size { return false }
         if let e1 = entry.etag, !e1.isEmpty, let e2 = record.etag, !e2.isEmpty {
             return e1 == e2
         }
@@ -2208,13 +2214,33 @@ enum WebDavSaveSync {
             }
         }
 
+        func install(_ data: Data, at target: URL, replacing original: Data? = nil) throws {
+            if isCancelled() { throw WebDavError.cancelled }
+            let parent = target.deletingLastPathComponent()
+            try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+            let staged = parent.appendingPathComponent(".\(UUID().uuidString).tmp")
+            defer { try? fm.removeItem(at: staged) }
+            try data.write(to: staged)
+            // The game may have saved while GET, backup or staging was in progress.
+            if let original {
+                guard readStableData(target) == original else { throw SaveSync.Failure.targetChanged }
+                if isCancelled() { throw WebDavError.cancelled }
+                guard rename(staged.path, target.path) == 0 else {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+            } else {
+                if isCancelled() { throw WebDavError.cancelled }
+                // moveItem refuses to overwrite a newly created save.
+                try fm.moveItem(at: staged, to: target)
+            }
+        }
+
         func recordConflict(relPath: String, base: FileRecord?, localHash: String,
                             remoteData: Data, remoteHash: String, etag: String?, lastMod: String?) throws {
             if mode == .twoWay {
                 let pair = [localHash, remoteHash]
                 if base?.conflict != pair, let conflictURL = uniqueConflictURL(root: localDir, relPath: relPath) {
-                    try fm.createDirectory(at: conflictURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try remoteData.write(to: conflictURL, options: .atomic)
+                    try install(remoteData, at: conflictURL)
                     records[relPath] = FileRecord(hash: base?.hash ?? "", etag: etag, lastModified: lastMod, size: Int64(remoteData.count), conflict: pair)
                     stateDirty = true
                 }
@@ -2237,7 +2263,15 @@ enum WebDavSaveSync {
                 stateDirty = true
                 summary.pushed += 1
             } catch WebDavError.httpStatus(412, _) {
-                let remoteData = try client.download("\(remoteGamePath)/\(relPath)", isCancelled: isCancelled)
+                // A failed conditional PUT invalidates the previous size and ETag.
+                let path = "\(remoteGamePath)/\(relPath)"
+                let parent = (path as NSString).deletingLastPathComponent
+                let name = (path as NSString).lastPathComponent
+                guard let fresh = try client.listDirectory(parent, isCancelled: isCancelled)?
+                    .first(where: { !$0.isDirectory && $0.name == name }) else {
+                    throw WebDavError.httpStatus(412, "PUT")
+                }
+                let remoteData = try client.download(path, expected: fresh, isCancelled: isCancelled)
                 let remoteHash = sha256Hex(remoteData)
                 if remoteHash == localHash {
                     records[relPath] = FileRecord(hash: localHash, etag: nil, lastModified: nil, size: Int64(remoteData.count), conflict: nil)
@@ -2249,35 +2283,34 @@ enum WebDavSaveSync {
             }
         }
 
-        for relPath in Set(localFiles.keys).union(remoteFiles.keys).sorted() {
-            if isCancelled() { break }
+        func syncPath(_ relPath: String) throws {
             let localURL = localFiles[relPath]
             let remoteEntry = remoteFiles[relPath]
-            if mode == .uploadOnly && localURL == nil { continue }
+            if mode == .uploadOnly && localURL == nil { return }
 
             let base = records[relPath]
             if let localURL, let remoteEntry {
                 guard let localData = readStableData(localURL) else {
                     summary.skipped += 1
-                    continue
+                    return
                 }
                 let localHash = sha256Hex(localData)
                 let localChanged = (base == nil || localHash != base?.hash)
                 let remoteMetaUnchanged = base.map { remoteMetadataMatches(remoteEntry, $0) } ?? false
 
-                if !localChanged && remoteMetaUnchanged { continue }
+                if !localChanged && remoteMetaUnchanged { return }
                 if localChanged && remoteMetaUnchanged {
                     try uploadWithConflictCheck(relPath: relPath, localData: localData, localHash: localHash,
                                                 base: base, expectedEtag: remoteEntry.etag, createOnly: false)
-                    continue
+                    return
                 }
 
-                let remoteData = try client.download("\(remoteGamePath)/\(relPath)", isCancelled: isCancelled)
+                let remoteData = try client.download("\(remoteGamePath)/\(relPath)", expected: remoteEntry, isCancelled: isCancelled)
                 let remoteHash = sha256Hex(remoteData)
                 if remoteHash == localHash {
                     records[relPath] = FileRecord(hash: localHash, etag: remoteEntry.etag, lastModified: remoteEntry.lastModified, size: Int64(remoteData.count), conflict: nil)
                     stateDirty = true
-                    continue
+                    return
                 }
 
                 let remoteChanged = (base == nil || remoteHash != base?.hash)
@@ -2285,19 +2318,18 @@ enum WebDavSaveSync {
                     try recordConflict(relPath: relPath, base: base, localHash: localHash,
                                        remoteData: remoteData, remoteHash: remoteHash,
                                        etag: remoteEntry.etag, lastMod: remoteEntry.lastModified)
-                    continue
+                    return
                 }
 
                 if remoteChanged {
-                    guard mode == .twoWay else { continue }
+                    guard mode == .twoWay else { return }
                     if !backedUp {
                         let manager = SaveManager(game: game, directoryURL: localDir, documents: documents, support: support) { _, _ in }
                         try manager.backup()
                         backedUp = true
                     }
-                    guard let target = safeTargetURL(root: localDir, relPath: relPath) else { continue }
-                    try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try remoteData.write(to: target, options: .atomic)
+                    guard let target = safeTargetURL(root: localDir, relPath: relPath) else { return }
+                    try install(remoteData, at: target, replacing: localData)
                     records[relPath] = FileRecord(hash: remoteHash, etag: remoteEntry.etag, lastModified: remoteEntry.lastModified, size: Int64(remoteData.count), conflict: nil)
                     stateDirty = true
                     summary.pulled += 1
@@ -2308,25 +2340,34 @@ enum WebDavSaveSync {
             } else if let localURL {
                 guard let localData = readStableData(localURL) else {
                     summary.skipped += 1
-                    continue
+                    return
                 }
                 let localHash = sha256Hex(localData)
                 try uploadWithConflictCheck(relPath: relPath, localData: localData, localHash: localHash,
                                             base: base, expectedEtag: nil, createOnly: true)
-            } else if remoteEntry != nil, mode == .twoWay {
-                guard let target = safeTargetURL(root: localDir, relPath: relPath) else { continue }
-                let remoteData = try client.download("\(remoteGamePath)/\(relPath)", isCancelled: isCancelled)
+            } else if let remoteEntry, mode == .twoWay {
+                guard let target = safeTargetURL(root: localDir, relPath: relPath) else { return }
+                let remoteData = try client.download("\(remoteGamePath)/\(relPath)", expected: remoteEntry, isCancelled: isCancelled)
                 let remoteHash = sha256Hex(remoteData)
-                try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try remoteData.write(to: target, options: .atomic)
-                records[relPath] = FileRecord(hash: remoteHash, etag: remoteEntry?.etag, lastModified: remoteEntry?.lastModified, size: Int64(remoteData.count), conflict: nil)
+                try install(remoteData, at: target)
+                records[relPath] = FileRecord(hash: remoteHash, etag: remoteEntry.etag, lastModified: remoteEntry.lastModified, size: Int64(remoteData.count), conflict: nil)
                 stateDirty = true
                 summary.pulled += 1
             }
         }
 
+        do {
+            for relPath in Set(localFiles.keys).union(remoteFiles.keys).sorted() {
+                if isCancelled() { break }
+                try syncPath(relPath)
+            }
+        } catch {
+            // Preserve completed conflict copies on retry without masking the original error.
+            if stateDirty { try? saveState(records, to: stateFile) }
+            throw error
+        }
         if stateDirty {
-            saveState(records, to: stateFile)
+            try saveState(records, to: stateFile)
         }
         return summary
     }

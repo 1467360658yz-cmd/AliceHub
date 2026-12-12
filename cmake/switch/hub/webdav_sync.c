@@ -48,6 +48,7 @@ typedef struct {
     char etag[192];
     char last_modified[96];
     char location[WEBDAV_URL_BUF];
+    bool content_range;
 } RespHeaders;
 
 typedef struct {
@@ -421,7 +422,7 @@ static bool write_file_atomic(const char *path, const void *data, size_t len, mo
 #ifdef __SWITCH__
     (void)mode;
     /* fsdev cannot replace an existing file with a single rename. */
-    ok = ok && hub_save_replace_file(tmp, path);
+    ok = ok && hub_save_replace_file(tmp, path, expected_hash && !*expected_hash);
 #else
     if (ok && mode && chmod(tmp, mode) != 0)
         ok = false;
@@ -863,7 +864,7 @@ static bool parse_propfind_internal(const char *xml, size_t xml_len,
             } else if (!strcmp(text_capture_tag, "status") && in_propstat && !in_prop) {
                 snprintf(ps_status, sizeof(ps_status), "%.95s", val);
             } else if (!strcmp(text_capture_tag, "getcontentlength") && in_prop) {
-                if (val[0])
+                if (val[0] && val[strspn(val, "0123456789")] == '\0')
                     ps_size = strtoll(val, NULL, 10);
             } else if (!strcmp(text_capture_tag, "getetag") && in_prop) {
                 snprintf(ps_etag, sizeof(ps_etag), "%.191s", val);
@@ -1015,7 +1016,12 @@ static size_t header_callback(char *buf, size_t size, size_t nitems, void *userd
 {
     RespHeaders *h = userdata;
     size_t n = size * nitems;
-    if (n > 5 && !strncasecmp(buf, "etag:", 5)) {
+    if (n >= 5 && !strncasecmp(buf, "HTTP/", 5)) {
+        /* libcurl can deliver several header blocks during authentication. */
+        memset(h, 0, sizeof(*h));
+    } else if (n >= 14 && !strncasecmp(buf, "content-range:", 14)) {
+        h->content_range = true;
+    } else if (n > 5 && !strncasecmp(buf, "etag:", 5)) {
         size_t len = n - 5;
         if (len >= sizeof(h->etag)) len = sizeof(h->etag) - 1;
         memcpy(h->etag, buf + 5, len);
@@ -1501,6 +1507,30 @@ static bool webdav_request(const HubWebDavConfig *cfg,
                              out_http_code, out_body, out_headers, out_encoded_path, error);
 }
 
+/* A partial response must never be published or cached under the listing's ETag. */
+static bool download_save(const HubWebDavConfig *cfg, const char *remote_file,
+                          const HubWebDavEntry *listed, const atomic_bool *stop,
+                          MemBuf *body, char error[160])
+{
+    long code = 0;
+    RespHeaders headers;
+    if (!webdav_request(cfg, "GET", remote_file, false, NULL, NULL, NULL, 0,
+                        WEBDAV_MAX_FILE_BYTES, stop, &code, body, &headers, NULL, error))
+        return false;
+    if (code != 200) {
+        snprintf(error, 160, "GET failed (HTTP %ld)", code);
+    } else if (headers.content_range || (listed->size >= 0 && listed->size != (int64_t)body->len)) {
+        set_error(error, "Incomplete WebDAV download or file size changed");
+    } else if (is_strong_etag(listed->etag) && is_strong_etag(headers.etag) &&
+               strcmp(listed->etag, headers.etag)) {
+        set_error(error, "Remote save changed during download");
+    } else {
+        return true;
+    }
+    free(body->data);
+    return false;
+}
+
 static bool webdav_ensure_dir(const HubWebDavConfig *cfg, const char *rel_dir,
                               const atomic_bool *stop, char error[160])
 {
@@ -1972,6 +2002,9 @@ static bool remote_meta_matches(const HubWebDavEntry *entry, const SyncRecord *r
 {
     if (!rec || rec->has_conflict)
         return false;
+    /* Older versions could cache a short GET under the full file's ETag. */
+    if (entry->size >= 0 && rec->size >= 0 && entry->size != rec->size)
+        return false;
     if (entry->etag[0] && rec->etag[0])
         return !strcmp(entry->etag, rec->etag);
     if (entry->last_modified[0] && rec->last_modified[0] && entry->size >= 0 && rec->size >= 0)
@@ -2245,6 +2278,26 @@ static SyncPath *merge_sync_paths(const LocalFileList *locals, const HubWebDavEn
     return paths;
 }
 
+/* The old listing is no longer authoritative after a failed conditional PUT. */
+static bool refresh_remote_file(const HubWebDavConfig *cfg, const char *parent, const char *name,
+                                const atomic_bool *stop, HubWebDavEntry *entry, char error[160])
+{
+    HubWebDavEntryList children = {0};
+    bool found;
+    if (!webdav_list_dir(cfg, parent, "", stop, &children, &found, error))
+        return false;
+    for (size_t i = 0; i < children.count; ++i) {
+        if (!children.items[i].is_dir && !strcmp(children.items[i].name, name)) {
+            *entry = children.items[i];
+            hub_webdav_entry_list_free(&children);
+            return true;
+        }
+    }
+    hub_webdav_entry_list_free(&children);
+    set_error(error, "Remote save disappeared after a concurrent update");
+    return false;
+}
+
 static bool upload_with_conflict_check(const HubWebDavConfig *cfg,
                                        const char *local_dir,
                                        const char *remote_file,
@@ -2264,17 +2317,19 @@ static bool upload_with_conflict_check(const HubWebDavConfig *cfg,
 {
     char remote_parent[WEBDAV_PATH_BUF];
     const char *slash = strrchr(remote_file, '/');
-    if (slash && (size_t)(slash - remote_file) < sizeof(remote_parent)) {
-        memcpy(remote_parent, remote_file, (size_t)(slash - remote_file));
-        remote_parent[slash - remote_file] = '\0';
-        bool already = false;
-        for (size_t d = 0; d < ensured_dirs->count; ++d)
-            if (!strcmp(ensured_dirs->items[d], remote_parent)) already = true;
-        if (!already) {
-            if (!webdav_ensure_dir(cfg, remote_parent, stop, summary->error))
-                return false;
-            str_list_append(ensured_dirs, remote_parent);
-        }
+    if (!slash || (size_t)(slash - remote_file) >= sizeof(remote_parent)) {
+        set_error(summary->error, "Invalid remote file path");
+        return false;
+    }
+    memcpy(remote_parent, remote_file, (size_t)(slash - remote_file));
+    remote_parent[slash - remote_file] = '\0';
+    bool already = false;
+    for (size_t d = 0; d < ensured_dirs->count; ++d)
+        if (!strcmp(ensured_dirs->items[d], remote_parent)) already = true;
+    if (!already) {
+        if (!webdav_ensure_dir(cfg, remote_parent, stop, summary->error))
+            return false;
+        str_list_append(ensured_dirs, remote_parent);
     }
 
     char cond_hdr[256] = {0};
@@ -2292,25 +2347,19 @@ static bool upload_with_conflict_check(const HubWebDavConfig *cfg,
         return false;
 
     if (code == 412) {
-        /* Concurrent modification on server since PROPFIND: re-fetch & preserve conflict */
+        HubWebDavEntry fresh;
         MemBuf rbuf;
-        long gcode = 0;
-        if (!webdav_request(cfg, "GET", remote_file, false, NULL, NULL, NULL, 0,
-                            WEBDAV_MAX_FILE_BYTES, stop, &gcode, &rbuf, NULL, NULL, summary->error))
+        if (!refresh_remote_file(cfg, remote_parent, slash + 1, stop, &fresh, summary->error) ||
+            !download_save(cfg, remote_file, &fresh, stop, &rbuf, summary->error))
             return false;
-        if (gcode < 200 || gcode >= 300) {
-            free(rbuf.data);
-            snprintf(summary->error, sizeof(summary->error), "GET after 412 failed (HTTP %ld)", gcode);
-            return false;
-        }
         char rem_hash[65];
         sha256_hex_bytes(rbuf.data, rbuf.len, rem_hash);
         if (!strcmp(rem_hash, loc_hash)) {
             SyncRecord *rec = sync_record_upsert(records, rel);
             if (rec) {
                 snprintf(rec->hash, sizeof(rec->hash), "%s", loc_hash);
-                rec->etag[0] = '\0';
-                rec->last_modified[0] = '\0';
+                snprintf(rec->etag, sizeof(rec->etag), "%s", fresh.etag);
+                snprintf(rec->last_modified, sizeof(rec->last_modified), "%s", fresh.last_modified);
                 rec->size = (int64_t)rbuf.len;
                 rec->has_conflict = false;
                 *state_dirty = true;
@@ -2329,8 +2378,8 @@ static bool upload_with_conflict_check(const HubWebDavConfig *cfg,
                 }
                 SyncRecord *rec = sync_record_upsert(records, rel);
                 if (rec) {
-                    rec->etag[0] = '\0';
-                    rec->last_modified[0] = '\0';
+                    snprintf(rec->etag, sizeof(rec->etag), "%s", fresh.etag);
+                    snprintf(rec->last_modified, sizeof(rec->last_modified), "%s", fresh.last_modified);
                     rec->size = (int64_t)rbuf.len;
                     rec->has_conflict = true;
                     snprintf(rec->conflict_local, sizeof(rec->conflict_local), "%s", loc_hash);
@@ -2391,6 +2440,8 @@ static bool sync_dir_locked(const char *root,
     SyncPath *paths = NULL;
     size_t path_count = 0;
     StrList ensured_dirs = {0};
+    char st_path[WEBDAV_PATH_BUF];
+    bool state_dirty = false;
     bool ok = false;
 
     if (!scan_local_recursive(local_dir, "", 0, &locals)) {
@@ -2409,13 +2460,11 @@ static bool sync_dir_locked(const char *root,
     if (!paths)
         goto oom;
 
-    char st_path[WEBDAV_PATH_BUF];
     state_file_path(root, cfg, game_name, st_path);
     load_sync_state(st_path, &records);
     if (records.incomplete)
         goto oom;
 
-    bool state_dirty = false;
     bool backed_up = false;
 
     for (size_t i = 0; i < path_count; ++i) {
@@ -2465,17 +2514,9 @@ static bool sync_dir_locked(const char *root,
             }
 
             /* Download remote file to compare exact SHA-256 */
-            long code = 0;
             MemBuf rbuf;
-            if (!webdav_request(cfg, "GET", remote_file, false, NULL, NULL, NULL, 0,
-                                WEBDAV_MAX_FILE_BYTES, stop, &code, &rbuf, NULL, NULL, summary->error)) {
+            if (!download_save(cfg, remote_file, rem, stop, &rbuf, summary->error)) {
                 free(loc_bytes);
-                goto cleanup;
-            }
-            if (code < 200 || code >= 300) {
-                free(loc_bytes);
-                free(rbuf.data);
-                snprintf(summary->error, sizeof(summary->error), "GET failed (HTTP %ld)", code);
                 goto cleanup;
             }
             char rem_hash[65];
@@ -2602,16 +2643,9 @@ static bool sync_dir_locked(const char *root,
                 set_error(summary->error, "Unsafe local save path");
                 goto cleanup;
             }
-            long code = 0;
             MemBuf rbuf;
-            if (!webdav_request(cfg, "GET", remote_file, false, NULL, NULL, NULL, 0,
-                                WEBDAV_MAX_FILE_BYTES, stop, &code, &rbuf, NULL, NULL, summary->error))
+            if (!download_save(cfg, remote_file, rem, stop, &rbuf, summary->error))
                 goto cleanup;
-            if (code < 200 || code >= 300) {
-                free(rbuf.data);
-                snprintf(summary->error, sizeof(summary->error), "GET failed (HTTP %ld)", code);
-                goto cleanup;
-            }
             if (!write_file_atomic(dst, rbuf.data, rbuf.len, 0, "")) {
                 free(rbuf.data);
                 set_error(summary->error, "Failed to write local save file");
@@ -2635,16 +2669,19 @@ static bool sync_dir_locked(const char *root,
 
     if (records.incomplete)
         goto oom;
-    if (state_dirty && !save_sync_state(st_path, &records)) {
-        set_error(summary->error, "Could not persist WebDAV sync state");
-        goto cleanup;
-    }
     ok = true;
     goto cleanup;
 
 oom:
     set_error(summary->error, "Out of memory");
 cleanup:
+    /* Completed changes (especially conflict copies) survive later errors.
+     * Keep the original error if persisting the partial progress also fails. */
+    if (state_dirty && !records.incomplete && !save_sync_state(st_path, &records)) {
+        if (ok)
+            set_error(summary->error, "Could not persist WebDAV sync state");
+        ok = false;
+    }
     str_list_free(&ensured_dirs);
     free(paths);
     sync_record_list_free(&records);

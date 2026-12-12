@@ -572,8 +572,13 @@ object WebDavSaveSync {
                 summary.pushed++
             } catch (e: WebDavHttpException) {
                 if (e.statusCode != 412) throw e
-                // Concurrent modification on server since PROPFIND: re-download and preserve conflict.
-                val remoteBytes = client.download("$remoteGamePath/$relPath")
+                // A failed conditional PUT invalidates the old listing. Validate
+                // the conflict copy against a fresh size and ETag.
+                val remotePath = "$remoteGamePath/$relPath"
+                val fresh = client.listDirectory(remotePath.substringBeforeLast('/'))
+                    ?.firstOrNull { !it.isDirectory && it.name == relPath.substringAfterLast('/') }
+                    ?: throw IOException("Remote save disappeared after HTTP 412: $remotePath")
+                val remoteBytes = client.download(remotePath, fresh)
                 if (isCancelled()) return
                 val remoteHash = sha256Hex(remoteBytes)
                 if (remoteHash == localHash) {
@@ -590,25 +595,24 @@ object WebDavSaveSync {
             }
         }
 
-        val allPaths = (localFiles.keys + remoteFiles.keys).sorted()
-        for (relPath in allPaths) {
-            if (isCancelled()) break
+        // Return false when cancellation stops the batch.
+        fun syncPath(relPath: String): Boolean {
             val localFile = localFiles[relPath]
             val remoteEntry = remoteFiles[relPath]
-            if (mode == Mode.UPLOAD_ONLY && localFile == null) continue
+            if (mode == Mode.UPLOAD_ONLY && localFile == null) return true
 
             val base = records[relPath]
             if (localFile != null && remoteEntry != null) {
                 val localHash = readStableHash(localFile, hashBuffer)
                 if (localHash == null) {
                     summary.skipped++
-                    continue
+                    return true
                 }
                 val localChanged = base == null || localHash != base.hash
                 val remoteMetaUnchanged = base != null && remoteMetadataMatches(remoteEntry, base)
 
                 if (!localChanged && remoteMetaUnchanged) {
-                    continue
+                    return true
                 }
                 if (localChanged && remoteMetaUnchanged) {
                     uploadWithConflictCheck(
@@ -618,12 +622,12 @@ object WebDavSaveSync {
                         expectedEtag = remoteEntry.etag,
                         createOnly = false
                     )
-                    continue
+                    return true
                 }
 
                 // Remote may have changed (or first sync): download to compare exact content hash.
-                val remoteBytes = client.download("$remoteGamePath/$relPath")
-                if (isCancelled()) break
+                val remoteBytes = client.download("$remoteGamePath/$relPath", remoteEntry)
+                if (isCancelled()) return false
                 val remoteHash = sha256Hex(remoteBytes)
                 if (remoteHash == localHash) {
                     records[relPath] = FileRecord(
@@ -633,7 +637,7 @@ object WebDavSaveSync {
                         remoteSize = remoteBytes.size.toLong()
                     )
                     stateDirty = true
-                    continue
+                    return true
                 }
 
                 val remoteChanged = base == null || remoteHash != base.hash
@@ -642,17 +646,17 @@ object WebDavSaveSync {
                         relPath, base, localHash, remoteBytes, remoteHash,
                         remoteEntry.etag, remoteEntry.lastModified
                     )
-                    continue
+                    return true
                 }
 
                 if (remoteChanged) {
-                    if (mode != Mode.TWO_WAY || isCancelled()) continue
+                    if (mode != Mode.TWO_WAY || isCancelled()) return true
                     if (!backedUp) {
                         createAutoBackupOrThrow(context, localDir)
                         backedUp = true
                     }
-                    val target = safeLocalFile(localDir, relPath) ?: continue
-                    if (!guardedWrite(target, remoteBytes, localHash)) break
+                    val target = safeLocalFile(localDir, relPath) ?: return true
+                    if (!guardedWrite(target, remoteBytes, localHash)) return false
                     records[relPath] = FileRecord(
                         hash = remoteHash,
                         remoteEtag = remoteEntry.etag,
@@ -679,11 +683,11 @@ object WebDavSaveSync {
                     createOnly = true
                 )
             } else if (remoteEntry != null && mode == Mode.TWO_WAY) {
-                val target = safeLocalFile(localDir, relPath) ?: continue
-                val remoteBytes = client.download("$remoteGamePath/$relPath")
-                if (isCancelled()) break
+                val target = safeLocalFile(localDir, relPath) ?: return true
+                val remoteBytes = client.download("$remoteGamePath/$relPath", remoteEntry)
+                if (isCancelled()) return false
                 val remoteHash = sha256Hex(remoteBytes)
-                if (!guardedWrite(target, remoteBytes)) break
+                if (!guardedWrite(target, remoteBytes)) return false
                 records[relPath] = FileRecord(
                     hash = remoteHash,
                     remoteEtag = remoteEntry.etag,
@@ -693,20 +697,33 @@ object WebDavSaveSync {
                 stateDirty = true
                 summary.pulled++
             }
+            return true
         }
 
-        if (stateDirty) {
-            try {
-                saveRecords(stateFile, records)
-            } catch (t: Throwable) {
-                Log.w(TAG, "Failed to persist WebDAV sync state for $gameName", t)
+        // Keep already committed files (especially conflict copies) on record
+        // if a later path fails, without hiding either I/O error.
+        try {
+            for (relPath in (localFiles.keys + remoteFiles.keys).sorted()) {
+                if (isCancelled() || !syncPath(relPath)) break
             }
+        } catch (failure: Exception) {
+            if (stateDirty) {
+                try {
+                    saveRecords(stateFile, records)
+                } catch (saveFailure: Exception) {
+                    failure.addSuppressed(saveFailure)
+                }
+            }
+            throw failure
         }
+        if (stateDirty) saveRecords(stateFile, records)
         return summary
     }
 
     private fun remoteMetadataMatches(entry: WebDavEntry, record: FileRecord): Boolean {
         if (record.conflictHashes != null) return false
+        // Older clients could associate a short response with the full file's ETag.
+        if (entry.size >= 0L && record.remoteSize >= 0L && entry.size != record.remoteSize) return false
         if (!entry.etag.isNullOrEmpty() && !record.remoteEtag.isNullOrEmpty()) {
             return entry.etag == record.remoteEtag
         }

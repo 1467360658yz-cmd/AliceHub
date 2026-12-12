@@ -12,6 +12,16 @@ struct SaveSyncChecks {
         let root = URL(fileURLWithPath: path.hasPrefix("/private/var/") ? String(path.dropFirst("/private".count)) : path)
         let documents = root.appendingPathComponent("Documents")
         let support = root.appendingPathComponent("Support")
+        if CommandLine.arguments.count == 3 {
+            let config = WebDavConfig(enabled: true, serverUrl: CommandLine.arguments[2])
+            do {
+                try WebDavSaveSync.sync(game: "Test", documents: documents, support: support, configOverride: config)
+            } catch {
+                print(error)
+                exit(1)
+            }
+            return
+        }
         let cloudRoot = root.path.hasPrefix("/var/") ? URL(fileURLWithPath: "/private" + root.path) : root
         let cloud = cloudRoot.appendingPathComponent("iCloud Drive/AliceHub")
         try files.createDirectory(at: cloud, withIntermediateDirectories: true)
