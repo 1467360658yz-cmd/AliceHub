@@ -84,7 +84,7 @@ struct UncensoredPatchView: View {
                 Section { DownloadQueueStatus(key: DownloadQueue.patchKey(game.url)) }.listRowBackground(HubTheme.surface)
                 if let notice {
                     Section {
-                        Label(notice, systemImage: "checkmark.circle").foregroundColor(.green)
+                        Label(notice, systemImage: "checkmark.circle").foregroundColor(HubTheme.success)
                     }.listRowBackground(HubTheme.surface)
                 }
 

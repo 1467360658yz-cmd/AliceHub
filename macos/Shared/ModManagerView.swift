@@ -53,11 +53,11 @@ struct ModManagerView: View {
                     if model.switchBlockedByNoBackup {
                         Text("当前整合包无原版备份，无法原地切换其他 MOD 系列，请先安装原版游戏后再安装。")
                             .font(.footnote)
-                            .foregroundColor(.orange)
+                            .foregroundColor(HubTheme.warning)
                     }
                 }.listRowBackground(HubTheme.surface)
                 if let notice = model.notice {
-                    Section { Label(notice, systemImage: "checkmark.circle").foregroundColor(.green) }
+                    Section { Label(notice, systemImage: "checkmark.circle").foregroundColor(HubTheme.success) }
                 }
                 if onlineInstall {
                     Section("在线版本") {
