@@ -75,6 +75,7 @@ static bool long_touch_ctrl_down = false;
 static uint64_t next_touch_press_id;
 static uint64_t touch_press_id;
 static uint64_t long_touch_click_cancel;
+static bool pointer_focus_lost;
 #define LONG_TOUCH_DURATION 1000
 
 #define MOVIE_HOLD_SKIP_MS 800
@@ -682,6 +683,13 @@ void input_cancel_long_touch(void)
 uint64_t input_get_touch_press_id(void)
 {
 	return touch_press_id;
+}
+
+bool input_take_pointer_focus_loss(void)
+{
+	bool lost = pointer_focus_lost;
+	pointer_focus_lost = false;
+	return lost;
 }
 
 uint64_t input_take_long_touch_click_cancel(void)
@@ -2756,6 +2764,7 @@ void input_end_session(void)
 	long_touch_ctrl_down = false;
 	touch_press_id = 0;
 	long_touch_click_cancel = 0;
+	pointer_focus_lost = false;
 
 	movie_mode_active = false;
 	movie_mode_seq = 0;
@@ -3185,8 +3194,9 @@ static void reset_input_on_focus_loss(void)
 	atomic_store(&touch_ctrl_skip, false);
 	memset(kbd_key_state, 0, sizeof(kbd_key_state));
 	memset(sdl_mouse_down, 0, sizeof(sdl_mouse_down));
-	// The platform may never deliver UP after a pause. Drop any queued DOWN
-	// and cancel the Parts capture rather than reporting a click on return.
+	// A pause can swallow UP. Also invalidate Parts captures from physical
+	// mouse buttons, which have no synthetic touch ID.
+	pointer_focus_lost = true;
 	cancel_long_touch_click();
 	reset_pointer_input();
 	key_state[VK_CONTROL] = false;

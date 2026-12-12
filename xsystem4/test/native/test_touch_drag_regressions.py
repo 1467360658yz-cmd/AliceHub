@@ -26,6 +26,7 @@ SDL/input fixtures to verify:
    without SDL_WarpMouseInWindow while real mouse warps continue normally.
 9. Non-Parts quick single taps (<50ms) and unobserved button holds preserve
    fallback timeouts when key_is_down() is not polled yet.
+10. Focus loss cancels queued taps, real mouse captures, drags and swipes in Parts.
 
 Run: python3 xsystem4/test/native/test_touch_drag_regressions.py
 """
@@ -63,7 +64,7 @@ def compile_and_run(c_source: str) -> None:
         exe = Path(tmp) / "test_bin"
         src.write_text(c_source, encoding="utf-8")
         subprocess.run(
-            ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", str(src), "-o", str(exe)],
+            ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", str(src), "-lm", "-o", str(exe)],
             check=True,
         )
         subprocess.run([str(exe)], check=True)
@@ -441,7 +442,7 @@ enum { SDL_WINDOWEVENT_EXPOSED, SDL_WINDOWEVENT_ENTER, SDL_WINDOWEVENT_LEAVE,
        SDL_WINDOWEVENT_RESTORED, SDL_WINDOWEVENT_FOCUS_GAINED,
        SDL_WINDOWEVENT_FOCUS_LOST, SDL_WINDOWEVENT_SIZE_CHANGED, SDL_APP_WILLENTERBACKGROUND };
 typedef struct { struct { int event; } window; } SDL_Event;
-static bool mouse_focus, keyboard_focus;
+static bool mouse_focus, keyboard_focus, pointer_focus_lost;
 static void gfx_trace_resume(const char *phase) { (void)phase; }
 static void gfx_android_on_background(void) {}
 static void gfx_android_on_foreground(void) {}
@@ -458,7 +459,7 @@ static void savedata_flush_on_background(void) {}
 static void reset_gamepad_transient_state(void) {}
 static void reset_movie_hold_state(void) { single_touch_down = false; }
 """ + "\n".join(extract_function("src/input.c", name) for name in [
-            "input_take_long_touch_click_cancel", "rebuild_effective_keys",
+            "input_take_long_touch_click_cancel", "input_take_pointer_focus_loss", "rebuild_effective_keys",
             "reset_pointer_input", "reset_input_on_focus_loss",
             "on_app_will_enter_background", "handle_window_event",
         ]) + r"""
@@ -474,6 +475,7 @@ static void interrupt(bool background) {
         on_app_will_enter_background(&returned_fg);
     else
         handle_window_event(&e, &did_swap, &returned_fg);
+    assert(input_take_pointer_focus_loss() && !input_take_pointer_focus_loss());
     assert(nr_active_touch_fingers == 0 && !multi_touch_active);
     assert(!two_finger_tap_candidate && !two_finger_scrolled && !synthetic_mouse_warped);
     fake_ticks += 1000;
@@ -514,6 +516,151 @@ static void interrupt(bool background) {
         assert(!key_is_down(VK_RBUTTON));
     }
 """, extra_helpers=lifecycle))
+
+    def test_parts_focus_loss_cancels_captures_without_click_or_swipe_replay(self) -> None:
+        # Run the Parts input loop against two hit regions. Record messages before
+        # game scripts see them, including button events sent to the whole screen.
+        helpers = r"""
+#include <string.h>
+#include <stdarg.h>
+static bool pointer_focus_lost;
+static void reset_gamepad_transient_state(void) {}
+static void reset_movie_hold_state(void) { single_touch_down = false; }
+
+typedef SDL_Point Point;
+typedef struct { float x, y; } SDL_FPoint;
+struct parts {
+    int no, controller_no, linked_from, delegate_index, component_type, swipe_type, hover_time;
+    bool enable_input, is_hovered, clickable, draggable, pass_cursor, wheelable;
+    struct { SDL_FPoint pos; } local;
+    struct { bool enabled, checked; } *widget;
+    struct { int pressed; } *scrollbar;
+};
+static struct parts targets[] = {
+    { .no=1, .enable_input=true, .clickable=true, .swipe_type=1, .linked_from=-1 },
+    { .no=2, .enable_input=true, .clickable=true, .linked_from=-1 },
+};
+#define PARTS_LIST_FOREACH_REVERSE(p) for (int i=1; i>=0 && ((p)=&targets[i]); --i)
+static struct parts *parts_try_get(int no) { return no == 1 || no == 2 ? &targets[no-1] : NULL; }
+static struct parts *find_swipe_target(Point pos) { return pos.x < 300 ? &targets[0] : NULL; }
+static bool parts_hittest(struct parts *p, int state, Point pos) {
+    (void)state;
+    return p->no == (pos.x < 300 ? 1 : 2);
+}
+static struct { int version; } game = {14}, *ain = &game;
+static struct { int active, overlay_id, nr_controllers, ids[1]; } ctrl_stack;
+static bool parts_v2 = true, game_dohnadohna = false, game_rance10 = false;
+static bool parts_began_click, parts_input_enabled = true;
+struct string { int size; };
+enum { VK_BACK=8, PARTS_STATE_DEFAULT, PARTS_STATE_HOVERED, PARTS_STATE_CLICKED };
+enum { PARTS_MSG_MOUSE_ENTER, PARTS_MSG_MOUSE_ON, PARTS_MSG_MOUSE_LEAVE,
+       PARTS_MSG_MOUSE_MOVE, PARTS_MSG_MOUSE_CLICK, PARTS_MSG_MOUSE_WHEEL,
+       PARTS_MSG_KEY_DOWN, PARTS_MSG_KEY_PRESS, PARTS_MSG_KEY_TRIGGER, PARTS_MSG_KEY_UP,
+       PARTS_MSG_SWIPE_BEGIN, PARTS_MSG_SWIPING, PARTS_MSG_SWIPE_END,
+       PARTS_MSG_DRAG_BEGIN, PARTS_MSG_DRAGGING, PARTS_MSG_DRAG_END,
+       PARTS_MSG_DROPPED, PARTS_MSG_DROP_LEAVE, MSG_COUNT };
+static int events[3][MSG_COUNT], key_ups[VK_NR_KEYCODES];
+static void parts_msg_push(struct parts *p, int msg, const char *fmt, ...) {
+    events[p ? p->no : 0][msg]++;
+    if (!p && msg == PARTS_MSG_KEY_UP) {
+        va_list ap;
+        va_start(ap, fmt);
+        key_ups[va_arg(ap, int)]++;
+        va_end(ap);
+    }
+}
+#define parts_is_visible(p) true
+#define parts_needs_mouse_hittest(p) true
+#define text_box_can_edit(p) false
+#define text_box_set_focus(p) ((void)0)
+#define text_box_update_focus() ((void)0)
+#define parts_update_focus(id) ((void)0)
+#define parts_clear_focus(id) ((void)0)
+#define parts_set_state(p,state) ((void)0)
+#define parts_engine_dirty() ((void)0)
+#define parts_dirty(p) ((void)0)
+#define parts_play_sound(p,state) ((void)0)
+#define parts_widget_check(p,on) ((void)0)
+#define parts_scrollbar_input(...) ((void)0)
+#define parts_input_reset_part(p) ((void)0)
+#define parts_set_posf(p,point) ((p)->local.pos = (point))
+#define PE_SetFocus(id) ((void)0)
+#define update_drop_target(pos) ((void)0)
+#define kiwi_play_system_sound(sound) ((void)0)
+#define mouse_get_wheel(f,b) (*(f) = *(b) = 0)
+"""
+        helpers += "\n".join(extract_function("src/input.c", name) for name in [
+            "input_get_touch_press_id", "input_take_long_touch_click_cancel",
+            "input_take_pointer_focus_loss", "reset_pointer_input", "reset_input_on_focus_loss",
+        ])
+        parts_src = (ROOT / "src/parts/input.c").read_text(encoding="utf-8")
+        # Reuse the actual pointer state declarations, key repeat and reset functions.
+        helpers += "\n" + parts_src[parts_src.index("static Point parts_prev_pos"):
+                                  parts_src.index("static struct parts *text_box_focus")]
+        helpers += "\n".join(extract_function("src/parts/input.c", name) for name in [
+            "drag_state_reset", "swipe_state_reset", "PE_Parts_StopSwipe",
+            "parts_update_mouse", "update_touch_click_capture", "PE_UpdateInputState",
+        ])
+        compile_and_run(build_input_harness(r"""
+    reset_test_state();
+    parts_began_click = true;
+    // Physical mouse presses have no touch ID. No stale release may synthesize a click.
+    key_state[VK_LBUTTON] = key_state[VK_MBUTTON] = key_state[VK_RBUTTON] = true;
+    fake_sdl_mouse_x = 100;
+    PE_UpdateInputState(16);
+    assert(prev_clicking && prev_mclicking && prev_rclicking && !click_touch_press_id);
+    assert(click_down_parts == 1);
+    reset_input_on_focus_loss();
+    PE_UpdateInputState(16);
+    assert(!prev_clicking && !prev_mclicking && !prev_rclicking);
+    assert(!whole_lclick_down && !whole_mclick_down && !whole_rclick_down);
+    assert(key_ups[VK_LBUTTON] == 1 && key_ups[VK_MBUTTON] == 1 && key_ups[VK_RBUTTON] == 1);
+    assert(events[1][PARTS_MSG_KEY_UP] == 1 && !events[1][PARTS_MSG_MOUSE_CLICK]);
+    assert(!events[0][PARTS_MSG_MOUSE_CLICK] && !click_down_parts && !drag_parts);
+
+    // Start an actual touch swipe. Losing focus must end it even if the next
+    // poll already sees a new DOWN, without another SWIPING or inertia step.
+    sim_touch_down(110, 80);
+    PE_UpdateInputState(16);
+    PE_UpdateInputState(16);
+    sim_touch_move(165, 80);
+    PE_UpdateInputState(16);
+    assert(is_swiping && swipe_parts == &targets[0] && click_touch_press_id);
+    int moves = events[1][PARTS_MSG_SWIPING];
+    reset_input_on_focus_loss();
+    has_synthetic_mouse_pos = false;
+    fake_sdl_mouse_x = 550;
+    key_state[VK_LBUTTON] = true;
+    PE_UpdateInputState(16);
+    assert(events[1][PARTS_MSG_SWIPE_END] == 1 && events[1][PARTS_MSG_SWIPING] == moves);
+    assert(!is_swiping && !swipe_inertia && !swipe_parts && !swipe_candidate);
+    assert(!is_dragging && drag_parts == &targets[1] && click_down_parts == 2);
+    assert(!events[0][PARTS_MSG_MOUSE_CLICK]);
+
+    // The new target still receives a normal click and only one swipe end was sent.
+    key_state[VK_LBUTTON] = false;
+    PE_UpdateInputState(16);
+    assert(events[2][PARTS_MSG_MOUSE_CLICK] == 1 && events[0][PARTS_MSG_MOUSE_CLICK] == 1);
+    assert(!events[1][PARTS_MSG_MOUSE_CLICK] && events[1][PARTS_MSG_SWIPE_END] == 1);
+
+    // Interrupt a drag on the non-swipe target. No drop, click, or stale movement.
+    sim_touch_down(550, 80);
+    PE_UpdateInputState(16);
+    PE_UpdateInputState(16);
+    sim_touch_move(610, 80);
+    PE_UpdateInputState(16);
+    assert(is_dragging && drag_parts == &targets[1] && click_touch_press_id);
+    int drag_moves = events[2][PARTS_MSG_DRAGGING];
+    reset_input_on_focus_loss();
+    PE_UpdateInputState(16);
+    assert(!is_dragging && !drag_parts && !click_down_parts);
+    assert(events[2][PARTS_MSG_MOUSE_CLICK] == 1 && events[0][PARTS_MSG_MOUSE_CLICK] == 1);
+    sim_touch_down(120, 80);
+    PE_UpdateInputState(16);
+    PE_UpdateInputState(16);
+    assert(drag_parts == &targets[0] && click_down_parts == 1);
+    assert(events[2][PARTS_MSG_DRAGGING] == drag_moves);
+""", extra_helpers=helpers))
 
     def test_rance9_party_drag_tracks_pointer_with_pe_update_without_begin_input(self) -> None:
         c_code = build_input_harness("""

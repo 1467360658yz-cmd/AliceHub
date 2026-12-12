@@ -200,6 +200,7 @@ bool input_get_touch_ctrl_skip(void);
 void input_set_long_press_ctrl(bool enabled);
 uint64_t input_get_touch_press_id(void);
 uint64_t input_take_long_touch_click_cancel(void);
+bool input_take_pointer_focus_loss(void);
 
 void handle_window_events(void);
 void handle_events(void);

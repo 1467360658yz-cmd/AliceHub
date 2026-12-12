@@ -806,8 +806,21 @@ bool PE_IsEnableInput(void)
 
 static void update_touch_click_capture(bool cur_clicking)
 {
+	bool lost_focus = input_take_pointer_focus_loss();
 	uint64_t canceled_press = input_take_long_touch_click_cancel();
-	if (prev_clicking && canceled_press && click_touch_press_id == canceled_press) {
+	if (lost_focus) {
+		if (parts_v2 && parts_began_click) {
+			if (whole_rclick_down)
+				parts_msg_push(NULL, PARTS_MSG_KEY_UP, "i", VK_RBUTTON);
+			if (whole_mclick_down)
+				parts_msg_push(NULL, PARTS_MSG_KEY_UP, "i", VK_MBUTTON);
+		}
+		prev_rclicking = prev_mclicking = false;
+		whole_rclick_down = whole_mclick_down = false;
+		whole_key_repeat_ms[VK_RBUTTON] = whole_key_repeat_ms[VK_MBUTTON] = 0;
+		whole_key_repeating[VK_RBUTTON] = whole_key_repeating[VK_MBUTTON] = false;
+	}
+	if (lost_focus || (prev_clicking && canceled_press && click_touch_press_id == canceled_press)) {
 		struct parts *down = click_down_parts ? parts_try_get(click_down_parts) : NULL;
 		if (down)
 			parts_msg_push(down, PARTS_MSG_KEY_UP, "i", VK_LBUTTON);
@@ -821,7 +834,8 @@ static void update_touch_click_capture(bool cur_clicking)
 		click_down_repeat_ms = 0;
 		click_down_repeating = false;
 		drag_state_reset();
-		swipe_candidate = NULL;
+		// Cancellation bypasses the normal release path that ends a swipe.
+		PE_Parts_StopSwipe();
 	}
 	if (!cur_clicking || !parts_began_click)
 		click_touch_press_id = 0;
