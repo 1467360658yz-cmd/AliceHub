@@ -3,6 +3,7 @@
 #include "fs_util.h"
 #include "platform.h"
 #include "save_store.h"
+#include "save_storage.h"
 
 #include <ctype.h>
 #include <curl/curl.h>
@@ -72,7 +73,14 @@ typedef struct {
 } SyncRecord;
 
 typedef struct {
+    const char *path;
+    size_t index;
+} PathSlot;
+
+typedef struct {
     SyncRecord *items;
+    PathSlot *slots;
+    bool incomplete;
     size_t count;
     size_t capacity;
 } SyncRecordList;
@@ -95,21 +103,56 @@ static bool is_stopped(const atomic_bool *stop)
     return stop && atomic_load(stop);
 }
 
-static void sha256_hex_bytes(const void *data, size_t len, char hex[65])
+static void sha256_finish_hex(HubSha256 *ctx, char hex[65])
 {
     static const char digits[] = "0123456789abcdef";
-    HubSha256 ctx;
     uint8_t digest[32];
-    hub_sha256_init(&ctx);
-    if (len > 0)
-        hub_sha256_update(&ctx, data, len);
-    hub_sha256_final(&ctx, digest);
+    hub_sha256_final(ctx, digest);
     for (int i = 0; i < 32; ++i) {
         hex[i * 2] = digits[digest[i] >> 4];
         hex[i * 2 + 1] = digits[digest[i] & 0x0f];
     }
     hex[64] = '\0';
 }
+
+static void sha256_hex_bytes(const void *data, size_t len, char hex[65])
+{
+    HubSha256 ctx;
+    hub_sha256_init(&ctx);
+    if (len > 0)
+        hub_sha256_update(&ctx, data, len);
+    sha256_finish_hex(&ctx, hex);
+}
+
+/* An empty expected hash means the destination must still be absent. */
+static bool local_save_matches(const char *path, const char *expected_hash)
+{
+    struct stat st;
+    if (lstat(path, &st) != 0)
+        return !*expected_hash && errno == ENOENT;
+    if (!*expected_hash || !S_ISREG(st.st_mode) || (uint64_t)st.st_size > WEBDAV_MAX_FILE_BYTES)
+        return false;
+    FILE *fp = fopen(path, "rb");
+    if (!fp)
+        return false;
+    HubSha256 ctx;
+    hub_sha256_init(&ctx);
+    unsigned char buf[8192];
+    size_t total = 0, len;
+    while ((len = fread(buf, 1, sizeof(buf), fp)) != 0) {
+        total += len;
+        if (total > (size_t)st.st_size)
+            break;
+        hub_sha256_update(&ctx, buf, len);
+    }
+    bool ok = !ferror(fp) && total == (size_t)st.st_size;
+    if (fclose(fp) != 0 || !ok)
+        return false;
+    char hash[65];
+    sha256_finish_hex(&ctx, hash);
+    return !strcmp(hash, expected_hash);
+}
+
 
 static void trim_inplace(char *s)
 {
@@ -145,6 +188,8 @@ bool hub_webdav_should_ignore_name(const char *name)
         return true;
     size_t len = strlen(name);
     if ((len >= 13 && !strcasecmp(name + len - 13, ".hub-edit.bak")) ||
+        (len >= 8 && !strcasecmp(name + len - 8, ".hub-old")) ||
+        (len >= 8 && !strcasecmp(name + len - 8, ".hub-tmp")) ||
         (len >= 4 && !strcasecmp(name + len - 4, ".tmp")) ||
         (len >= 5 && !strcasecmp(name + len - 5, ".part")))
         return true;
@@ -339,7 +384,8 @@ bool hub_webdav_config_is_auto_active(const HubWebDavConfig *cfg)
     return hub_webdav_config_is_active(cfg) && cfg->auto_sync;
 }
 
-static bool write_file_atomic(const char *path, const void *data, size_t len, mode_t mode)
+static bool write_file_atomic(const char *path, const void *data, size_t len, mode_t mode,
+                              const char *expected_hash)
 {
     char parent[WEBDAV_PATH_BUF];
     if ((size_t)snprintf(parent, sizeof(parent), "%s", path) >= sizeof(parent))
@@ -355,6 +401,8 @@ static bool write_file_atomic(const char *path, const void *data, size_t len, mo
     char tmp[WEBDAV_PATH_BUF + 32];
     if ((size_t)snprintf(tmp, sizeof(tmp), "%s.webdav.tmp", path) >= sizeof(tmp))
         return false;
+    if (unlink(tmp) != 0 && errno != ENOENT)
+        return false;
     FILE *fp = fopen(tmp, "wb");
     if (!fp)
         return false;
@@ -362,29 +410,26 @@ static bool write_file_atomic(const char *path, const void *data, size_t len, mo
     if (ok && fflush(fp) != 0)
         ok = false;
 #ifndef __SWITCH__
-    if (ok)
-        (void)fsync(fileno(fp));
+    if (ok && fsync(fileno(fp)) != 0 && errno != EINVAL && errno != ENOSYS)
+        ok = false;
 #endif
     if (fclose(fp) != 0)
         ok = false;
-    if (!ok) {
-        unlink(tmp);
-        return false;
-    }
-#ifndef __SWITCH__
-    if (mode)
-        (void)chmod(tmp, mode);
-#else
+    /* Recheck after slow GET, backup and flush, just before publishing. */
+    if (ok && expected_hash && !local_save_matches(path, expected_hash))
+        ok = false;
+#ifdef __SWITCH__
     (void)mode;
+    /* fsdev cannot replace an existing file with a single rename. */
+    ok = ok && hub_save_replace_file(tmp, path);
+#else
+    if (ok && mode && chmod(tmp, mode) != 0)
+        ok = false;
+    ok = ok && rename(tmp, path) == 0;
 #endif
-    if (rename(tmp, path) != 0) {
-        unlink(path);
-        if (rename(tmp, path) != 0) {
-            unlink(tmp);
-            return false;
-        }
-    }
-    return true;
+    if (!ok)
+        unlink(tmp);
+    return ok;
 }
 
 static unsigned char *read_file_all(const char *path, size_t *out_len)
@@ -521,7 +566,7 @@ bool hub_webdav_config_save(const char *root, const HubWebDavConfig *cfg)
 
     char path[WEBDAV_PATH_BUF];
     bool ok = (size_t)snprintf(path, sizeof(path), "%s/%s", root, WEBDAV_CONFIG_FILE) < sizeof(path) &&
-              write_file_atomic(path, text, strlen(text), 0600);
+              write_file_atomic(path, text, strlen(text), 0600, NULL);
     free(text);
     return ok;
 }
@@ -713,21 +758,51 @@ static bool xml_next_tag(const char *cur, const char *end,
     return false;
 }
 
-static bool entry_list_push(HubWebDavEntryList *list, const HubWebDavEntry *entry)
+/* Arrays grow in powers of two. Keep the table at most half full and
+ * rebuild its borrowed path pointers whenever the backing array moves. */
+static PathSlot *path_slot(PathSlot *slots, size_t capacity, const char *path)
 {
-    for (size_t i = 0; i < list->count; ++i) {
-        if (!strcmp(list->items[i].rel_path, entry->rel_path))
-            return true;
-    }
+    uint32_t hash = 2166136261u;
+    for (const unsigned char *p = (const unsigned char *)path; *p; ++p)
+        hash = (hash ^ *p) * 16777619u;
+    size_t mask = 2 * capacity - 1;
+    size_t pos = hash & mask;
+    while (slots[pos].path && strcmp(slots[pos].path, path))
+        pos = (pos + 1) & mask;
+    return &slots[pos];
+}
+
+/* A PROPFIND can list the same child more than once. The recursive scan
+ * appends already deduplicated children from disjoint directories. */
+static bool entry_list_push(HubWebDavEntryList *list, const HubWebDavEntry *entry, PathSlot **seen)
+{
+    if (seen && *seen && path_slot(*seen, list->capacity, entry->rel_path)->path)
+        return true;
     if (list->count == list->capacity) {
         size_t n = list->capacity ? list->capacity * 2 : 16;
-        HubWebDavEntry *next = realloc(list->items, n * sizeof(*next));
-        if (!next)
+        PathSlot *slots = seen ? calloc(2 * n, sizeof(*slots)) : NULL;
+        if (seen && !slots)
             return false;
+        HubWebDavEntry *next = realloc(list->items, n * sizeof(*next));
+        if (!next) {
+            free(slots);
+            return false;
+        }
         list->items = next;
         list->capacity = n;
+        if (seen) {
+            free(*seen);
+            *seen = slots;
+            for (size_t i = 0; i < list->count; ++i) {
+                const char *path = next[i].rel_path;
+                path_slot(slots, n, path)->path = path;
+            }
+        }
     }
-    list->items[list->count++] = *entry;
+    HubWebDavEntry *added = &list->items[list->count++];
+    *added = *entry;
+    if (seen)
+        path_slot(*seen, list->capacity, added->rel_path)->path = added->rel_path;
     return true;
 }
 
@@ -760,6 +835,7 @@ static bool parse_propfind_internal(const char *xml, size_t xml_len,
 
     bool in_response = false, in_propstat = false, in_prop = false, in_resourcetype = false;
     bool has_propstat = false, chosen_ok = false, chosen_dir = false;
+    PathSlot *seen = NULL;
     size_t response_count = 0;
     bool matched_collection = false;
     int64_t chosen_size = -1;
@@ -866,17 +942,22 @@ static bool parse_propfind_internal(const char *xml, size_t xml_len,
                             matched_collection = true;
                             HubWebDavEntry e;
                             memset(&e, 0, sizeof(e));
-                            snprintf(e.name, sizeof(e.name), "%s", child);
-                            if (parent_rel_path && *parent_rel_path)
-                                snprintf(e.rel_path, sizeof(e.rel_path), "%s/%s", parent_rel_path, child);
-                            else
-                                snprintf(e.rel_path, sizeof(e.rel_path), "%s", child);
+                            int n = parent_rel_path && *parent_rel_path
+                                ? snprintf(e.rel_path, sizeof(e.rel_path), "%s/%s", parent_rel_path, child)
+                                : snprintf(e.rel_path, sizeof(e.rel_path), "%s", child);
+                            if (n < 0 || (size_t)n >= sizeof(e.rel_path) ||
+                                (size_t)snprintf(e.name, sizeof(e.name), "%s", child) >= sizeof(e.name)) {
+                                free(seen);
+                                hub_webdav_entry_list_free(out);
+                                return false;
+                            }
                             size_t hlen = strlen(href_raw);
                             e.is_dir = chosen_dir || (hlen > 0 && href_raw[hlen - 1] == '/');
                             e.size = chosen_size;
                             snprintf(e.etag, sizeof(e.etag), "%s", chosen_etag);
                             snprintf(e.last_modified, sizeof(e.last_modified), "%s", chosen_lm);
-                            if (!entry_list_push(out, &e)) {
+                            if (!entry_list_push(out, &e, &seen)) {
+                                free(seen);
                                 hub_webdav_entry_list_free(out);
                                 return false;
                             }
@@ -888,6 +969,7 @@ static bool parse_propfind_internal(const char *xml, size_t xml_len,
         }
         cur = te;
     }
+    free(seen);
     if (out_matched)
         *out_matched = (response_count == 0 || matched_collection);
     return true;
@@ -1496,7 +1578,7 @@ static bool webdav_list_dir(const HubWebDavConfig *cfg, const char *rel_dir,
     bool ok = parse_propfind_internal((const char *)body.data, body.len, enc_path, parent_rel, out, &matched);
     free(body.data);
     if (!ok) {
-        set_error(error, "Out of memory parsing WebDAV listing");
+        set_error(error, "Cannot parse WebDAV listing or path is too long");
         return false;
     }
     if (!matched) {
@@ -1569,12 +1651,8 @@ static void str_list_free(StrList *l)
     memset(l, 0, sizeof(*l));
 }
 
-static bool str_list_add_unique(StrList *l, const char *s)
+static bool str_list_append(StrList *l, const char *s)
 {
-    for (size_t i = 0; i < l->count; ++i) {
-        if (!strcmp(l->items[i], s))
-            return true;
-    }
     if (l->count == l->capacity) {
         size_t n = l->capacity ? l->capacity * 2 : 16;
         char **next = realloc(l->items, n * sizeof(*next));
@@ -1588,6 +1666,15 @@ static bool str_list_add_unique(StrList *l, const char *s)
         return false;
     l->items[l->count++] = dup;
     return true;
+}
+
+static bool str_list_add_unique(StrList *l, const char *s)
+{
+    for (size_t i = 0; i < l->count; ++i) {
+        if (!strcmp(l->items[i], s))
+            return true;
+    }
+    return str_list_append(l, s);
 }
 
 static void local_list_free(LocalFileList *list)
@@ -1609,7 +1696,7 @@ static bool scan_local_recursive(const char *dir, const char *prefix, unsigned d
     for (struct dirent *ent; (ent = readdir(dp));) {
         if (hub_webdav_should_ignore_name(ent->d_name) || !is_safe_segment(ent->d_name))
             continue;
-        if (!str_list_add_unique(&names, ent->d_name)) {
+        if (!str_list_append(&names, ent->d_name)) {
             closedir(dp);
             str_list_free(&names);
             return false;
@@ -1698,7 +1785,7 @@ static bool scan_remote_recursive(const HubWebDavConfig *cfg,
                 return false;
             }
         } else {
-            if (!entry_list_push(out, e)) {
+            if (!entry_list_push(out, e, NULL)) {
                 hub_webdav_entry_list_free(&children);
                 set_error(error, "Out of memory");
                 return false;
@@ -1713,17 +1800,17 @@ static bool scan_remote_recursive(const HubWebDavConfig *cfg,
 
 static void sync_record_list_free(SyncRecordList *list)
 {
+    free(list->slots);
     free(list->items);
     memset(list, 0, sizeof(*list));
 }
 
 static SyncRecord *sync_record_find(SyncRecordList *list, const char *rel_path)
 {
-    for (size_t i = 0; i < list->count; ++i) {
-        if (!strcmp(list->items[i].rel_path, rel_path))
-            return &list->items[i];
-    }
-    return NULL;
+    if (!list->slots)
+        return NULL;
+    const PathSlot *slot = path_slot(list->slots, list->capacity, rel_path);
+    return slot->path ? &list->items[slot->index] : NULL;
 }
 
 static SyncRecord *sync_record_upsert(SyncRecordList *list, const char *rel_path)
@@ -1733,16 +1820,32 @@ static SyncRecord *sync_record_upsert(SyncRecordList *list, const char *rel_path
         return existing;
     if (list->count == list->capacity) {
         size_t n = list->capacity ? list->capacity * 2 : 16;
-        SyncRecord *next = realloc(list->items, n * sizeof(*next));
-        if (!next)
+        PathSlot *slots = calloc(2 * n, sizeof(*slots));
+        if (!slots) {
+            list->incomplete = true;
             return NULL;
+        }
+        SyncRecord *next = realloc(list->items, n * sizeof(*next));
+        if (!next) {
+            free(slots);
+            list->incomplete = true;
+            return NULL;
+        }
+        free(list->slots);
+        list->slots = slots;
         list->items = next;
         list->capacity = n;
+        for (size_t i = 0; i < list->count; ++i) {
+            const char *path = next[i].rel_path;
+            *path_slot(slots, n, path) = (PathSlot){path, i};
+        }
     }
-    SyncRecord *rec = &list->items[list->count++];
+    SyncRecord *rec = &list->items[list->count];
     memset(rec, 0, sizeof(*rec));
     rec->size = -1;
     snprintf(rec->rel_path, sizeof(rec->rel_path), "%s", rel_path);
+    *path_slot(list->slots, list->capacity, rec->rel_path) = (PathSlot){rec->rel_path, list->count};
+    list->count++;
     return rec;
 }
 
@@ -1781,7 +1884,7 @@ static void load_sync_state(const char *path, SyncRecordList *out)
     const cJSON *files = cJSON_GetObjectItemCaseSensitive(json, "files");
     if (cJSON_IsObject(files)) {
         for (const cJSON *item = files->child; item; item = item->next) {
-            if (!item->string || !cJSON_IsObject(item))
+            if (!item->string || strlen(item->string) >= sizeof(out->items->rel_path) || !cJSON_IsObject(item))
                 continue;
             SyncRecord *rec = sync_record_upsert(out, item->string);
             if (!rec)
@@ -1813,42 +1916,56 @@ static void load_sync_state(const char *path, SyncRecordList *out)
     cJSON_Delete(json);
 }
 
-static void save_sync_state(const char *path, const SyncRecordList *list)
+static bool save_sync_state(const char *path, const SyncRecordList *list)
 {
     cJSON *root = cJSON_CreateObject();
     if (!root)
-        return;
+        return false;
     cJSON *files = cJSON_AddObjectToObject(root, "files");
-    if (!files) {
-        cJSON_Delete(root);
-        return;
-    }
+    if (!files)
+        goto fail;
+
+    /* Bundled cJSON walks the entire sibling chain on each append. Keep a
+     * tail here and borrow keys from records until serialization finishes. */
+    cJSON *tail = NULL;
     for (size_t i = 0; i < list->count; ++i) {
         const SyncRecord *rec = &list->items[i];
-        cJSON *obj = cJSON_AddObjectToObject(files, rec->rel_path);
+        cJSON *obj = cJSON_CreateObject();
         if (!obj)
-            continue;
-        cJSON_AddStringToObject(obj, "hash", rec->hash);
-        if (rec->etag[0])
-            cJSON_AddStringToObject(obj, "etag", rec->etag);
-        if (rec->last_modified[0])
-            cJSON_AddStringToObject(obj, "lastModified", rec->last_modified);
-        if (rec->size >= 0)
-            cJSON_AddNumberToObject(obj, "size", (double)rec->size);
+            goto fail;
+        obj->type |= cJSON_StringIsConst;
+        obj->string = (char *)rec->rel_path;
+        obj->prev = tail;
+        if (tail)
+            tail->next = obj;
+        else
+            files->child = obj;
+        tail = obj;
+
+        if (!cJSON_AddStringToObject(obj, "hash", rec->hash) ||
+            (rec->etag[0] && !cJSON_AddStringToObject(obj, "etag", rec->etag)) ||
+            (rec->last_modified[0] && !cJSON_AddStringToObject(obj, "lastModified", rec->last_modified)) ||
+            (rec->size >= 0 && !cJSON_AddNumberToObject(obj, "size", (double)rec->size)))
+            goto fail;
         if (rec->has_conflict) {
-            cJSON *arr = cJSON_AddArrayToObject(obj, "conflict");
-            if (arr) {
-                cJSON_AddItemToArray(arr, cJSON_CreateString(rec->conflict_local));
-                cJSON_AddItemToArray(arr, cJSON_CreateString(rec->conflict_remote));
-            }
+            const char *pair[] = {rec->conflict_local, rec->conflict_remote};
+            cJSON *arr = cJSON_CreateStringArray(pair, 2);
+            if (!arr)
+                goto fail;
+            cJSON_AddItemToObjectCS(obj, "conflict", arr);
         }
     }
     char *text = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     if (!text)
-        return;
-    (void)write_file_atomic(path, text, strlen(text), 0600);
+        return false;
+    bool ok = write_file_atomic(path, text, strlen(text), 0600, NULL);
     free(text);
+    return ok;
+
+fail:
+    cJSON_Delete(root);
+    return false;
 }
 
 static bool remote_meta_matches(const HubWebDavEntry *entry, const SyncRecord *rec)
@@ -2068,7 +2185,7 @@ static bool backup_local_dir_fallback(const char *root, const char *game_name, c
         char dst[WEBDAV_PATH_BUF];
         bool ok = (size_t)snprintf(dst, sizeof(dst), "%s/webdav_backups/%s/%s/%s",
                                    root, game_name, stamp, locals->items[i].rel_path) < sizeof(dst) &&
-                  write_file_atomic(dst, bytes, len, 0);
+                  write_file_atomic(dst, bytes, len, 0, NULL);
         free(bytes);
         if (!ok)
             return false;
@@ -2076,11 +2193,56 @@ static bool backup_local_dir_fallback(const char *root, const char *game_name, c
     return true;
 }
 
-static int cmp_str_ptr(const void *a, const void *b)
+static bool preserve_conflict(const char *local_dir, const char *rel, const MemBuf *remote,
+                              HubWebDavSummary *summary)
 {
-    const char *sa = *(const char *const *)a;
-    const char *sb = *(const char *const *)b;
-    return strcmp(sa, sb);
+    char path[WEBDAV_PATH_BUF];
+    if (!ensure_safe_local_target(local_dir, rel, path) ||
+        !make_conflict_path(local_dir, rel, path) ||
+        !write_file_atomic(path, remote->data, remote->len, 0, "")) {
+        set_error(summary->error, "Could not save WebDAV conflict copy");
+        return false;
+    }
+    return true;
+}
+
+typedef struct {
+    const char *rel;
+    const LocalFileEntry *local;
+    const HubWebDavEntry *remote;
+} SyncPath;
+
+static int compare_sync_paths(const void *a, const void *b)
+{
+    const SyncPath *left = a, *right = b;
+    return strcmp(left->rel, right->rel);
+}
+
+/* Both scans have finished, so paths and entries stay valid throughout sync. */
+static SyncPath *merge_sync_paths(const LocalFileList *locals, const HubWebDavEntryList *remotes,
+                                  size_t *count)
+{
+    size_t n = locals->count + remotes->count;
+    SyncPath *paths = calloc(n, sizeof(*paths));
+    if (!paths)
+        return NULL;
+    for (size_t i = 0; i < locals->count; ++i)
+        paths[i] = (SyncPath){locals->items[i].rel_path, &locals->items[i], NULL};
+    for (size_t i = 0; i < remotes->count; ++i)
+        paths[locals->count + i] = (SyncPath){remotes->items[i].rel_path, NULL, &remotes->items[i]};
+    qsort(paths, n, sizeof(*paths), compare_sync_paths);
+    size_t used = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (used && !strcmp(paths[used - 1].rel, paths[i].rel)) {
+            SyncPath *prev = &paths[used - 1];
+            if (!prev->local) prev->local = paths[i].local;
+            if (!prev->remote) prev->remote = paths[i].remote;
+        } else {
+            paths[used++] = paths[i];
+        }
+    }
+    *count = used;
+    return paths;
 }
 
 static bool upload_with_conflict_check(const HubWebDavConfig *cfg,
@@ -2111,7 +2273,7 @@ static bool upload_with_conflict_check(const HubWebDavConfig *cfg,
         if (!already) {
             if (!webdav_ensure_dir(cfg, remote_parent, stop, summary->error))
                 return false;
-            str_list_add_unique(ensured_dirs, remote_parent);
+            str_list_append(ensured_dirs, remote_parent);
         }
     }
 
@@ -2161,11 +2323,9 @@ static bool upload_with_conflict_check(const HubWebDavConfig *cfg,
                                  !strcmp(base->conflict_local, loc_hash) &&
                                  !strcmp(base->conflict_remote, rem_hash);
             if (!same_conflict) {
-                char safe_orig[WEBDAV_PATH_BUF];
-                char cpath[WEBDAV_PATH_BUF];
-                if (ensure_safe_local_target(local_dir, rel, safe_orig) &&
-                    make_conflict_path(local_dir, rel, cpath)) {
-                    (void)write_file_atomic(cpath, rbuf.data, rbuf.len, 0);
+                if (!preserve_conflict(local_dir, rel, &rbuf, summary)) {
+                    free(rbuf.data);
+                    return false;
                 }
                 SyncRecord *rec = sync_record_upsert(records, rel);
                 if (rec) {
@@ -2228,7 +2388,8 @@ static bool sync_dir_locked(const char *root,
     LocalFileList locals = {0};
     HubWebDavEntryList remotes = {0};
     SyncRecordList records = {0};
-    StrList all_paths = {0};
+    SyncPath *paths = NULL;
+    size_t path_count = 0;
     StrList ensured_dirs = {0};
     bool ok = false;
 
@@ -2244,42 +2405,27 @@ static bool sync_dir_locked(const char *root,
         goto cleanup;
     }
 
-    for (size_t i = 0; i < locals.count; ++i)
-        if (!str_list_add_unique(&all_paths, locals.items[i].rel_path))
-            goto oom;
-    for (size_t i = 0; i < remotes.count; ++i)
-        if (!str_list_add_unique(&all_paths, remotes.items[i].rel_path))
-            goto oom;
-    if (all_paths.count > 1)
-        qsort(all_paths.items, all_paths.count, sizeof(char *), cmp_str_ptr);
+    paths = merge_sync_paths(&locals, &remotes, &path_count);
+    if (!paths)
+        goto oom;
 
     char st_path[WEBDAV_PATH_BUF];
     state_file_path(root, cfg, game_name, st_path);
     load_sync_state(st_path, &records);
+    if (records.incomplete)
+        goto oom;
 
     bool state_dirty = false;
     bool backed_up = false;
 
-    for (size_t i = 0; i < all_paths.count; ++i) {
+    for (size_t i = 0; i < path_count; ++i) {
         if (is_stopped(stop)) {
             set_error(summary->error, "Sync cancelled");
             goto cleanup;
         }
-        const char *rel = all_paths.items[i];
-        const LocalFileEntry *loc = NULL;
-        for (size_t j = 0; j < locals.count; ++j) {
-            if (!strcmp(locals.items[j].rel_path, rel)) {
-                loc = &locals.items[j];
-                break;
-            }
-        }
-        const HubWebDavEntry *rem = NULL;
-        for (size_t j = 0; j < remotes.count; ++j) {
-            if (!strcmp(remotes.items[j].rel_path, rel)) {
-                rem = &remotes.items[j];
-                break;
-            }
-        }
+        const char *rel = paths[i].rel;
+        const LocalFileEntry *loc = paths[i].local;
+        const HubWebDavEntry *rem = paths[i].remote;
         if (mode == HUB_WEBDAV_UPLOAD_ONLY && !loc)
             continue;
 
@@ -2290,6 +2436,10 @@ static bool sync_dir_locked(const char *root,
         SyncRecord *base = sync_record_find(&records, rel);
 
         if (loc && rem) {
+            bool rem_unchanged = remote_meta_matches(rem, base);
+            if (rem_unchanged && base->hash[0] && local_save_matches(loc->full_path, base->hash))
+                continue;
+
             size_t loc_len = 0;
             unsigned char *loc_bytes = read_file_all(loc->full_path, &loc_len);
             if (!loc_bytes) {
@@ -2299,7 +2449,6 @@ static bool sync_dir_locked(const char *root,
             char loc_hash[65];
             sha256_hex_bytes(loc_bytes, loc_len, loc_hash);
             bool loc_changed = (!base || strcmp(loc_hash, base->hash) != 0);
-            bool rem_unchanged = remote_meta_matches(rem, base);
 
             if (!loc_changed && rem_unchanged) {
                 free(loc_bytes);
@@ -2353,11 +2502,11 @@ static bool sync_dir_locked(const char *root,
                                          !strcmp(base->conflict_local, loc_hash) &&
                                          !strcmp(base->conflict_remote, rem_hash);
                     if (!same_conflict) {
-                        char safe_orig[WEBDAV_PATH_BUF];
-                        char cpath[WEBDAV_PATH_BUF];
-                        if (ensure_safe_local_target(local_dir, rel, safe_orig) &&
-                            make_conflict_path(local_dir, rel, cpath))
-                            (void)write_file_atomic(cpath, rbuf.data, rbuf.len, 0);
+                        if (!preserve_conflict(local_dir, rel, &rbuf, summary)) {
+                            free(loc_bytes);
+                            free(rbuf.data);
+                            goto cleanup;
+                        }
                         SyncRecord *rec = sync_record_upsert(&records, rel);
                         if (rec) {
                             snprintf(rec->etag, sizeof(rec->etag), "%s", rem->etag);
@@ -2401,7 +2550,7 @@ static bool sync_dir_locked(const char *root,
                         }
                         backed_up = true;
                     }
-                    if (!write_file_atomic(safe_dst, rbuf.data, rbuf.len, 0)) {
+                    if (!write_file_atomic(safe_dst, rbuf.data, rbuf.len, 0, loc_hash)) {
                         free(loc_bytes);
                         free(rbuf.data);
                         set_error(summary->error, "Failed to write local save file");
@@ -2463,7 +2612,7 @@ static bool sync_dir_locked(const char *root,
                 snprintf(summary->error, sizeof(summary->error), "GET failed (HTTP %ld)", code);
                 goto cleanup;
             }
-            if (!write_file_atomic(dst, rbuf.data, rbuf.len, 0)) {
+            if (!write_file_atomic(dst, rbuf.data, rbuf.len, 0, "")) {
                 free(rbuf.data);
                 set_error(summary->error, "Failed to write local save file");
                 goto cleanup;
@@ -2484,8 +2633,12 @@ static bool sync_dir_locked(const char *root,
         }
     }
 
-    if (state_dirty)
-        save_sync_state(st_path, &records);
+    if (records.incomplete)
+        goto oom;
+    if (state_dirty && !save_sync_state(st_path, &records)) {
+        set_error(summary->error, "Could not persist WebDAV sync state");
+        goto cleanup;
+    }
     ok = true;
     goto cleanup;
 
@@ -2493,7 +2646,7 @@ oom:
     set_error(summary->error, "Out of memory");
 cleanup:
     str_list_free(&ensured_dirs);
-    str_list_free(&all_paths);
+    free(paths);
     sync_record_list_free(&records);
     hub_webdav_entry_list_free(&remotes);
     local_list_free(&locals);

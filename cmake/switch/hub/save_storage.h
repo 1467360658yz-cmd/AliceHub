@@ -15,6 +15,8 @@ typedef struct {
 typedef enum { HUB_SAVE_EDIT_BACKUP, HUB_SAVE_UNLOCK_BACKUP } HubSaveBackup;
 
 bool hub_save_join(HubSavePath path, const char *dir, const char *name);
+/* Publish a closed temporary file with rollback on filesystems lacking rename-overwrite. */
+bool hub_save_replace_file(const char *temp, const char *path);
 bool hub_save_supported(const char *game_dir);
 bool hub_save_scan(const char *save_dir, HubSaveSlots *slots);
 bool hub_save_global_paths(const char *dir, HubSavePath global, HubSavePath collection);
