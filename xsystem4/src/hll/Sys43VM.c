@@ -60,8 +60,7 @@ static bool Sys43VM_WriteGroupSaveComment(struct string *key_name, struct string
 
 	bool encrypt = !AIN_VERSION_GTE(ain, 6, 0);
 	int compression_level = AIN_VERSION_GTE(ain, 6, 0) ? 1 : 9;
-	err = gsave_write(gs, fp, encrypt, compression_level);
-	gsave_free(gs);
+	err = gsave_write_and_free(gs, fp, encrypt, compression_level);
 	if (err != SAVEFILE_SUCCESS) {
 		WARNING("Failed to write save file: %s", savefile_strerror(err));
 		atomic_save_abort(fp, tmp_path);

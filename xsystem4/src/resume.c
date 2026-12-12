@@ -32,6 +32,9 @@
 #include "system4/utfsjis.h"
 
 #include "modifier.h"
+#ifdef ALICEHUB_IOS
+#include "parts.h"
+#endif
 #include "savedata.h"
 #include "vm.h"
 #include "vm/heap.h"
@@ -1073,14 +1076,18 @@ static struct rsave *vm_image_to_rsave(const char *key)
 	save_heap_to_rsave(save);
 	save_call_stack_to_rsave(save);
 	save_stack_to_rsave(save);
-	save_func_names_to_rsave(save);
-	if (save->version < 14)
+	if (save->version < 14) {
+		save_func_names_to_rsave(save);
 		rsm_repair_empty_arrays_and_delegates(save, ain, false);
+	}
 	return save;
 }
 
 static int save_rsave_image(const char *key, const char *path)
 {
+#ifdef ALICEHUB_IOS
+	parts_evict_idle_caches();
+#endif
 	struct rsave *save = vm_image_to_rsave(key);
 	if (!save)
 		return 0;
@@ -1096,8 +1103,7 @@ static int save_rsave_image(const char *key, const char *path)
 
 	bool encrypt = !AIN_VERSION_GTE(ain, 6, 0);
 	int compression_level = 1;
-	enum savefile_error error = rsave_write(save, fp, encrypt, compression_level);
-	rsave_free(save);
+	enum savefile_error error = rsave_write_and_free(save, fp, encrypt, compression_level);
 	if (error != SAVEFILE_SUCCESS) {
 		WARNING("Failed to write save file: %s", savefile_strerror(error));
 		atomic_save_abort(fp, tmp_path);
@@ -2400,8 +2406,7 @@ static int write_rsave_image_comments(const char *key, const char *path, struct 
 
 	bool encrypt = !AIN_VERSION_GTE(ain, 6, 0);
 	int compression_level = 1;
-	error = rsave_write(save, fp, encrypt, compression_level);
-	rsave_free(save);
+	error = rsave_write_and_free(save, fp, encrypt, compression_level);
 	if (error != SAVEFILE_SUCCESS) {
 		WARNING("Failed to write save file: %s", savefile_strerror(error));
 		atomic_save_abort(fp, tmp_path);

@@ -18,6 +18,7 @@
 #include <limits.h>
 #include <math.h>
 #include <stdlib.h>
+#include <SDL.h>
 #include <cglm/cglm.h>
 
 #include "system4.h"
@@ -538,6 +539,17 @@ void parts_configure_switch_memory_budgets(bool applet_mode)
 		applet_mode ? (8u * 1024u * 1024u) : (16u * 1024u * 1024u),
 		applet_mode ? 6 : 16);
 }
+
+#ifdef ALICEHUB_IOS
+void parts_evict_idle_caches(void)
+{
+	if (!SDL_GL_GetCurrentContext())
+		return;
+	parts_cg_asset_evict_idle(0, 0);
+	parts_flat_evict_idle_all();
+	parts_cproc_cache_clear();
+}
+#endif
 
 static struct parts_cg_asset *parts_cg_asset_find_by_name(const char *name)
 {

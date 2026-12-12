@@ -126,7 +126,7 @@ void screenshot_save(void);
 #define XSYS4_DATA_DIR "/usr/local/share/xsystem4"
 #endif
 
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ALICEHUB_IOS)
 #define MMAP_IF_64BIT 0
 #else
 #define MMAP_IF_64BIT (sizeof(void*) >= 8 ? ARCHIVE_MMAP : 0)

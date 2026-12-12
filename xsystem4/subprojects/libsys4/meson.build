@@ -13,11 +13,13 @@ if host_machine.system() == 'darwin'
     platform_deps += [dependency('appleframeworks', modules : 'CoreFoundation')]
 endif
 
+zlib_stream = dependency('zlib', static : static_libs)
 zlib_backend = dependency('libdeflate', required: false, static : static_libs)
 if zlib_backend.found()
     add_project_arguments('-DHAVE_LIBDEFLATE', language : 'c')
+    zlib_deps = [zlib_backend, zlib_stream]
 else
-    zlib_backend = dependency('zlib', static : static_libs)
+    zlib_deps = [zlib_stream]
 endif
 libm = meson.get_compiler('c').find_library('m', required: false)
 tj = dependency('libturbojpeg', static : static_libs)
@@ -80,7 +82,7 @@ system4 += flexgen.process('src/ini_lexer.l')
 system4 += bisongen.process('src/ini_parser.y')
 
 libsys4 = library('sys4', system4,
-                  dependencies : [libm, zlib_backend, tj, webp, png] + platform_deps,
+                  dependencies : [libm, tj, webp, png] + zlib_deps + platform_deps,
                   include_directories : [inc, local_inc])
 
 libsys4_dep = declare_dependency(include_directories : inc,
