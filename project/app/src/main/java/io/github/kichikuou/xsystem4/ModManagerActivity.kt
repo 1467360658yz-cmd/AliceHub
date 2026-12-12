@@ -64,6 +64,7 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
     private var selectedGroup: String = ""
     private var userPickedGroup: Boolean = false
     private var renderedGroupKey: String? = null
+    private var appliedAccentColor: Int? = null
     private var isLoadingCatalog: Boolean = false
     private var catalogLoadError: Boolean = false
 
@@ -158,6 +159,7 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
 
         adapter = ModReleaseAdapter()
         listView.adapter = adapter
+        applyThemeAccent(descriptor.accentColor)
 
         findViewById<View>(R.id.btn_mod_mgr_switch_game).setOnClickListener {
             showSwitchGameDialog()
@@ -184,6 +186,14 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
             loadCatalog()
         } else {
             updateUi()
+        }
+    }
+
+    override fun onPostCreate(savedInstanceState: Bundle?) {
+        super.onPostCreate(savedInstanceState)
+        if (::descriptor.isInitialized) {
+            appliedAccentColor = null
+            applyThemeAccent(descriptor.accentColor)
         }
     }
 
@@ -502,6 +512,23 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         }
     }
 
+    private fun applyThemeAccent(accent: Int) {
+        if (appliedAccentColor == accent) return
+        appliedAccentColor = accent
+        findViewById<View>(R.id.mod_mgr_header_card)?.background =
+            UiKit.accentCard(this, accent, R.dimen.ui_radius_card, clickable = false)
+        findViewById<Button>(R.id.btn_mod_mgr_update)?.let {
+            UiKit.styleFilledAccentButton(it, accent)
+        }
+        for (id in intArrayOf(R.id.btn_mod_mgr_local, R.id.btn_mod_mgr_switch_game)) {
+            findViewById<Button>(id)?.let { UiKit.styleTonalAccentButton(it, accent) }
+        }
+        if (::adapter.isInitialized) {
+            adapter.accentColor = accent
+        }
+        renderedGroupKey = null
+    }
+
     private fun renderGroupTabs(groups: List<String>, visible: Boolean, enabled: Boolean) {
         val container = findViewById<LinearLayout>(R.id.mod_mgr_group_tabs) ?: return
         if (!visible || groups.size <= 1) {
@@ -513,7 +540,8 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
             return
         }
         container.visibility = View.VISIBLE
-        val renderKey = "${groups.joinToString("\u0001")}|$selectedGroup|$enabled"
+        val accent = descriptor.accentColor
+        val renderKey = "${groups.joinToString("\u0001")}|$selectedGroup|$enabled|$accent"
         if (renderedGroupKey == renderKey && container.childCount == groups.size) {
             return
         }
@@ -530,6 +558,11 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
             val btn = Button(this, null, 0, styleRes).apply {
                 text = group
                 isEnabled = enabled
+                if (isSelected) {
+                    UiKit.styleFilledAccentButton(this, accent)
+                } else {
+                    UiKit.styleTonalAccentButton(this, accent)
+                }
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
                     if (i > 0) marginStart = gap
                 }
@@ -547,6 +580,7 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
 
     private fun updateUi() {
         val target = currentTarget ?: return
+        applyThemeAccent(descriptor.accentColor)
         val onlineEnabled = AppSettings.isOnlineInstallEnabled(this)
         val hasMod = gameList.hasInstalledMod(target)
         val installed = gameList.getInstalledModInfo(target)
@@ -920,6 +954,7 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
                     "Restoring vanilla files…"
                 )
                 show()
+                UiKit.tintProgressDialog(this, descriptor.accentColor)
             }
             scope.launch {
                 while (gameList.isRestoringMod) {
@@ -1233,6 +1268,7 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
                     gameList.cancelInstall()
                 }
                 show()
+                UiKit.tintProgressDialog(this, descriptor.accentColor)
             }
         }
         val dlg = progressDialog ?: return
@@ -1277,9 +1313,13 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
 
         private inner class ViewHolder(
             val title: TextView,
+            val chip1: TextView?,
+            val chip2: TextView?,
+            val chip3: TextView?,
             val meta: TextView
         )
 
+        var accentColor: Int? = null
         private val inflater: LayoutInflater = LayoutInflater.from(this@ModManagerActivity)
         private var rows: List<BoundRow> = emptyList()
 
@@ -1358,6 +1398,9 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
                 view = inflater.inflate(R.layout.list_item_entry, parent, false)
                 holder = ViewHolder(
                     title = view.findViewById(R.id.title),
+                    chip1 = view.findViewById(R.id.chip1),
+                    chip2 = view.findViewById(R.id.chip2),
+                    chip3 = view.findViewById(R.id.chip3),
                     meta = view.findViewById(R.id.meta)
                 )
                 view.tag = holder
@@ -1365,6 +1408,15 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
             val row = rows[position]
             holder.title.text = row.entry.version
             UiKit.bindChips(view, row.tags)
+            val customAccent = accentColor
+            if (customAccent != null) {
+                val chipViews = arrayOf(holder.chip1, holder.chip2, holder.chip3)
+                for ((idx, tag) in row.tags.withIndex()) {
+                    if (tag.tone == UiKit.Tone.PRIMARY) {
+                        chipViews.getOrNull(idx)?.let { UiKit.styleAccentChip(it, customAccent) }
+                    }
+                }
+            }
             holder.meta.text = row.metaText
             return view
         }

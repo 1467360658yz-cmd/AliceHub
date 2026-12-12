@@ -26,12 +26,13 @@ def adapt_review(name, s, block):
     if name == 'HubTheme':
         marker='(color.usingColorSpace(.deviceRGB) ?? color).getRed('
         # Each conversion has an explicit fallback suitable for its return type.
-        for signature, fallback in [('static func formatHex', 'defaultCustomHex'), ('private static func relativeLuminance', '0'), ('private static func contrastOn', '.white')]:
+        for signature, fallback in [('static func formatHex', 'defaultCustomHex'), ('private static func relativeLuminance', '0')]:
             start=s.index(signature); end=s.index('\n    }', start)
             body=s[start:end]
             body=required(body, marker, 'guard let rgbColor = color.usingColorSpace(.sRGB) else { return '+fallback+' }\n        rgbColor.getRed(')
             s=s[:start]+body+s[end:]
         s=required(s, '(seed.usingColorSpace(.deviceRGB) ?? seed).getHue(', 'let rgbSeed = seed.usingColorSpace(.sRGB) ?? rgb(0x4455AA)\n        rgbSeed.getHue(')
+        s=required(s, 'base.getHue(', 'guard let rgbBase = base.usingColorSpace(.sRGB) else { return rgb(0x4455AA) }\n        rgbBase.getHue(')
         s=required(s, '(from.usingColorSpace(.deviceRGB) ?? from).getRed(', 'guard let rgbFrom = from.usingColorSpace(.sRGB), let rgbTo = to.usingColorSpace(.sRGB) else { return rgb(0x4455AA) }\n        rgbFrom.getRed(')
         s=required(s, '(to.usingColorSpace(.deviceRGB) ?? to).getRed(', 'rgbTo.getRed(')
     if name == 'HubSettingsView':

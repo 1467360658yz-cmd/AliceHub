@@ -555,22 +555,25 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         UiKit.styleChip(statusView, statusTone, dot = true)
 
         val playBtn = findViewById<Button>(R.id.btn_hub_play)
-        playBtn.setTextColor(Color.WHITE)
+        val playBgColor = if (curItem != null) {
+            descriptor.accentColor
+        } else {
+            UiKit.blend(UiKit.bgColor(this), descriptor.accentColor, 0.85f)
+        }
+        val playFgColor = UiKit.contrastOn(playBgColor)
+        playBtn.setTextColor(playFgColor)
         if (curItem != null) {
             playBtn.text = UiKit.iconLabel(
-                this, R.drawable.ic_play_arrow, Color.WHITE,
+                this, R.drawable.ic_play_arrow, playFgColor,
                 getString(if (isRunning) R.string.hub_btn_resume_game else R.string.hub_btn_start_game)
             )
-            playBtn.background = UiKit.accentButtonBackground(this, descriptor.accentColor, 18f)
         } else {
             playBtn.text = UiKit.iconLabel(
-                this, R.drawable.ic_download, Color.WHITE,
+                this, R.drawable.ic_download, playFgColor,
                 getString(R.string.hub_btn_install_first)
             )
-            playBtn.background = UiKit.accentButtonBackground(
-                this, UiKit.withAlpha(descriptor.accentColor, 215), 18f
-            )
         }
+        playBtn.background = UiKit.accentButtonBackground(this, playBgColor, 18f)
     }
 
     private fun refreshUi() {
@@ -580,6 +583,13 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         findViewById<View>(R.id.hub_hero_card).background = UiKit.accentCard(
             this, descriptor.accentColor, R.dimen.ui_radius_card, clickable = false
         )
+        for (id in intArrayOf(
+            R.id.btn_hub_switch_instance,
+            R.id.btn_hub_switch_boot_entry,
+            R.id.btn_hub_text_encoding
+        )) {
+            findViewById<Button>(id)?.let { UiKit.styleTonalAccentButton(it, descriptor.accentColor) }
+        }
 
         val curItem = selectedItem
         UiKit.bindGameIcon(
@@ -689,7 +699,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         }
         applyUncensoredRowUi(onlineEnabled, initialUncensored)
 
-        val rowAccent = UiKit.accentOnSurface(this, descriptor.accentColor)
+        val rowAccent = descriptor.accentColor
         UiKit.styleActionRow(onlineBtn, R.drawable.ic_cloud_download, rowAccent)
         UiKit.styleActionRow(localBtn, R.drawable.ic_folder_open, rowAccent)
         UiKit.styleActionRow(
@@ -1510,6 +1520,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
                     setOnClickListener { UncensoredPatchManager.cancelActiveInstall() }
                 }
                 show()
+                UiKit.tintProgressDialog(this, descriptor.accentColor)
             }
         }
         val dlg = uncensoredProgressDialog ?: return
@@ -1748,6 +1759,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
                     "Restoring vanilla files…"
                 )
                 show()
+                UiKit.tintProgressDialog(this, descriptor.accentColor)
             }
             scope.launch {
                 while (gameList.isRestoringMod) {
@@ -1906,6 +1918,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
                     gameList.cancelInstall()
                 }
                 show()
+                UiKit.tintProgressDialog(this, descriptor.accentColor)
             }
         }
         val dlg = progressDialog ?: return

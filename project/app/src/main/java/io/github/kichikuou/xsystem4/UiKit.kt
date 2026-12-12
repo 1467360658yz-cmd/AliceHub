@@ -1,6 +1,7 @@
 package io.github.kichikuou.xsystem4
 
 import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -42,6 +43,7 @@ import java.io.File
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
@@ -108,28 +110,173 @@ internal object UiKit {
     fun primaryToneFgColor(context: Context): Int =
         CustomPalette.activeTokens(context)?.tonePrimaryFg ?: themeColor(context, R.attr.tonePrimaryFg, R.color.tone_primary_fg)
 
+    private const val DARK_INK = 0xFF10141C.toInt()
+    private const val DARK_RIPPLE_ON_COLOR = 0x2610141C
+    private const val LIGHT_SURFACE_PASS_CONTRAST = 4.75f
+    private const val LIGHT_SURFACE_TARGET_CONTRAST = 5.15f
+    private const val DARK_SURFACE_PASS_CONTRAST = 6.5f
+    private const val DARK_SURFACE_TARGET_CONTRAST = 6.8f
+    private const val DEFAULT_DARK_SURFACE = 0xFF181B21.toInt()
+
     fun withAlpha(color: Int, alpha: Int): Int =
         (color and 0x00FFFFFF) or (alpha.coerceIn(0, 255) shl 24)
 
-    private fun blend(from: Int, to: Int, ratio: Float): Int {
-        val inv = 1f - ratio
+    private fun opaqueRgb(color: Int): Int =
+        (color and 0x00FFFFFF) or 0xFF000000.toInt()
+
+    fun blend(from: Int, to: Int, ratio: Float): Int {
+        val clamped = ratio.coerceIn(0f, 1f)
+        val inv = 1f - clamped
         return Color.rgb(
-            (Color.red(from) * inv + Color.red(to) * ratio).toInt(),
-            (Color.green(from) * inv + Color.green(to) * ratio).toInt(),
-            (Color.blue(from) * inv + Color.blue(to) * ratio).toInt()
+            (Color.red(from) * inv + Color.red(to) * clamped).roundToInt(),
+            (Color.green(from) * inv + Color.green(to) * clamped).roundToInt(),
+            (Color.blue(from) * inv + Color.blue(to) * clamped).roundToInt()
         )
     }
 
+    fun relativeLuminance(color: Int): Float {
+        fun linearize(channel: Int): Float {
+            val c = channel / 255f
+            return if (c <= 0.04045f) c / 12.92f else ((c + 0.055f) / 1.055f).toDouble().pow(2.4).toFloat()
+        }
+        return 0.2126f * linearize(Color.red(color)) +
+            0.7152f * linearize(Color.green(color)) +
+            0.0722f * linearize(Color.blue(color))
+    }
+
+    fun contrastRatio(fg: Int, bg: Int): Float {
+        val l1 = relativeLuminance(fg)
+        val l2 = relativeLuminance(bg)
+        val hi = maxOf(l1, l2)
+        val lo = minOf(l1, l2)
+        return (hi + 0.05f) / (lo + 0.05f)
+    }
+
     /**
-     * A game's accent color tuned for use as a foreground (icons, text) on the current
-     * surface: the catalog colors are picked for light backgrounds and get too dim on dark.
+     * Adjusts [accent] so it meets [targetContrast] against [background].
+     *
+     * Colors that already reach [passThroughContrast] are returned unchanged, making the helper
+     * idempotent whenever [targetContrast] >= [passThroughContrast]. When darkening bright yellows
+     * for light surfaces, a gentle warm hue shift (Bezold-Brucke compensation) turns lemon/yellow
+     * into rich golden-amber instead of muddy olive-green.
      */
-    fun accentOnSurface(context: Context, accent: Int): Int =
-        if (isNight(context)) blend(accent, Color.WHITE, 0.38f) else accent
+    fun tuneAccentForBackground(
+        accent: Int,
+        background: Int,
+        darkBackground: Boolean,
+        targetContrast: Float,
+        passThroughContrast: Float = targetContrast
+    ): Int {
+        val opaque = opaqueRgb(accent)
+        val opaqueBg = opaqueRgb(background)
+        if (contrastRatio(opaque, opaqueBg) >= passThroughContrast) {
+            return opaque
+        }
+
+        val hsv = FloatArray(3)
+        Color.colorToHSV(opaque, hsv)
+        val hDeg = hsv[0]
+        val sat = hsv[1]
+        val value = hsv[2]
+        val scratch = FloatArray(3)
+
+        if (!darkBackground) {
+            fun candidate(v: Float): Int {
+                val drop = (value - v).coerceAtLeast(0f)
+                var hAdj = hDeg
+                var sAdj = sat
+                if (sat >= 0.25f && hDeg in 38f..72f) {
+                    val weight = if (hDeg <= 55f) (hDeg - 38f) / 17f else (72f - hDeg) / 17f
+                    val shift = (drop * 32f).coerceAtMost(14f) * weight
+                    hAdj = (hDeg - shift).coerceAtLeast(34f)
+                    sAdj = (sat + drop * 0.45f * weight).coerceAtMost(1f)
+                } else if (sat >= 0.25f) {
+                    sAdj = (sat + drop * 0.25f).coerceAtMost(0.95f)
+                }
+                scratch[0] = hAdj
+                scratch[1] = sAdj
+                scratch[2] = v
+                return Color.HSVToColor(scratch)
+            }
+
+            var lo = 0f
+            var hi = value
+            repeat(18) {
+                val mid = (lo + hi) * 0.5f
+                if (contrastRatio(candidate(mid), opaqueBg) >= targetContrast) {
+                    lo = mid
+                } else {
+                    hi = mid
+                }
+            }
+            return candidate(lo)
+        } else {
+            val targetV = maxOf(value, 0.96f)
+            fun candidate(t: Float): Int {
+                val vAdj = value + (targetV - value) * (t * 2f).coerceAtMost(1f)
+                val desat = ((t - 0.35f) / 0.65f).coerceIn(0f, 1f) * 0.85f
+                scratch[0] = hDeg
+                scratch[1] = sat * (1f - desat)
+                scratch[2] = vAdj.coerceIn(0f, 1f)
+                return Color.HSVToColor(scratch)
+            }
+
+            var lo = 0f
+            var hi = 1f
+            repeat(18) {
+                val mid = (lo + hi) * 0.5f
+                if (contrastRatio(candidate(mid), opaqueBg) >= targetContrast) {
+                    hi = mid
+                } else {
+                    lo = mid
+                }
+            }
+            return candidate(hi)
+        }
+    }
+
+    /**
+     * A game's accent color tuned for use as a foreground (icons, text, switches, dialog buttons)
+     * on the current surface: darkens bright accents (such as yellow) in light mode and lifts
+     * deep accents in dark mode so readability always stays high.
+     */
+    fun accentOnSurface(context: Context, accent: Int): Int {
+        val night = isNight(context)
+        val surface = surfaceColor(context)
+        return if (night) {
+            tuneAccentForBackground(
+                accent = accent,
+                background = surface,
+                darkBackground = true,
+                targetContrast = DARK_SURFACE_TARGET_CONTRAST,
+                passThroughContrast = DARK_SURFACE_PASS_CONTRAST
+            )
+        } else {
+            tuneAccentForBackground(
+                accent = accent,
+                background = surface,
+                darkBackground = false,
+                targetContrast = LIGHT_SURFACE_TARGET_CONTRAST,
+                passThroughContrast = LIGHT_SURFACE_PASS_CONTRAST
+            )
+        }
+    }
+
+    /** Tunes an accent for always-dark surfaces regardless of system day/night mode. */
+    fun accentOnDarkSurface(accent: Int, darkSurface: Int = DEFAULT_DARK_SURFACE): Int =
+        tuneAccentForBackground(
+            accent = accent,
+            background = darkSurface,
+            darkBackground = true,
+            targetContrast = DARK_SURFACE_TARGET_CONTRAST,
+            passThroughContrast = DARK_SURFACE_PASS_CONTRAST
+        )
 
     fun contrastOn(color: Int): Int {
-        val luma = (0.299f * Color.red(color) + 0.587f * Color.green(color) + 0.114f * Color.blue(color)) / 255f
-        return if (luma > 0.62f) 0xFF10141C.toInt() else Color.WHITE
+        val opaque = opaqueRgb(color)
+        val whiteContrast = contrastRatio(Color.WHITE, opaque)
+        val darkContrast = contrastRatio(DARK_INK, opaque)
+        return if (whiteContrast >= 3.5f || whiteContrast >= darkContrast) Color.WHITE else DARK_INK
     }
 
     fun resolveGameAccentColor(
@@ -260,11 +407,28 @@ internal object UiKit {
         return dialog
     }
 
+    private fun tonalTintBackground(surface: Int, accent: Int, fg: Int, night: Boolean, lightRatio: Float, darkRatio: Float): Int {
+        val opaqueAccent = opaqueRgb(accent)
+        return if (night) {
+            val tintBase = if (contrastRatio(opaqueAccent, surface) < 2.0f) fg else opaqueAccent
+            blend(surface, tintBase, darkRatio)
+        } else {
+            val baseContrast = contrastRatio(opaqueAccent, surface)
+            when {
+                baseContrast < 1.25f -> blend(surface, fg, lightRatio)
+                baseContrast < 2.2f -> blend(surface, blend(opaqueAccent, fg, 0.25f), (lightRatio + 0.03f).coerceAtMost(0.18f))
+                else -> blend(surface, opaqueAccent, lightRatio)
+            }
+        }
+    }
+
     fun styleTonalAccentButton(button: Button, accent: Int) {
         val ctx = button.context
+        val night = isNight(ctx)
+        val surface = surfaceColor(ctx)
         val onColor = accentOnSurface(ctx, accent)
         val radius = ctx.resources.getDimension(R.dimen.ui_radius_button)
-        val bgTint = blend(surfaceColor(ctx), accent, if (isNight(ctx)) 0.22f else 0.11f)
+        val bgTint = tonalTintBackground(surface, accent, onColor, night, lightRatio = 0.11f, darkRatio = 0.22f)
         val bgStates = android.graphics.drawable.StateListDrawable().apply {
             addState(
                 intArrayOf(-android.R.attr.state_enabled),
@@ -290,6 +454,82 @@ internal object UiKit {
                 intArrayOf(ctx.getColor(R.color.ui_text_disabled), onColor)
             )
         )
+    }
+
+    /** Solid filled accent CTA button with contrast-aware foreground/ripple and disabled state. */
+    fun styleFilledAccentButton(button: Button, accent: Int) {
+        val ctx = button.context
+        val opaque = opaqueRgb(accent)
+        val fgColor = contrastOn(opaque)
+        val radius = ctx.resources.getDimension(R.dimen.ui_radius_button)
+        val bgStates = android.graphics.drawable.StateListDrawable().apply {
+            addState(
+                intArrayOf(-android.R.attr.state_enabled),
+                GradientDrawable().apply {
+                    cornerRadius = radius
+                    setColor(ctx.getColor(R.color.ui_btn_disabled))
+                }
+            )
+            addState(
+                IntArray(0),
+                GradientDrawable().apply {
+                    cornerRadius = radius
+                    setColor(opaque)
+                }
+            )
+        }
+        val rippleColor = if (fgColor == Color.WHITE) {
+            ctx.getColor(R.color.ui_ripple_on_color)
+        } else {
+            DARK_RIPPLE_ON_COLOR
+        }
+        button.background = RippleDrawable(
+            ColorStateList.valueOf(rippleColor), bgStates, null
+        )
+        button.setTextColor(
+            ColorStateList(
+                arrayOf(intArrayOf(-android.R.attr.state_enabled), IntArray(0)),
+                intArrayOf(ctx.getColor(R.color.ui_text_disabled), fgColor)
+            )
+        )
+    }
+
+    /** Tints a progress [Dialog]'s spinners, horizontal progress bars, and non-danger action buttons. */
+    fun tintProgressDialog(dialog: Dialog, accent: Int): Dialog {
+        val ctx = dialog.context
+        val onColor = accentOnSurface(ctx, accent)
+        val dangerColor = ctx.getColor(R.color.tone_danger_fg)
+        val disabledColor = ctx.getColor(R.color.ui_text_disabled)
+        val progressTint = ColorStateList.valueOf(onColor)
+        val btnColors = ColorStateList(
+            arrayOf(intArrayOf(-android.R.attr.state_enabled), IntArray(0)),
+            intArrayOf(disabledColor, onColor)
+        )
+
+        fun tintTree(view: View) {
+            when (view) {
+                is ProgressBar -> {
+                    view.progressTintList = progressTint
+                    view.indeterminateTintList = progressTint
+                    (view.progressDrawable?.mutate() as? LayerDrawable)
+                        ?.findDrawableByLayerId(android.R.id.progress)
+                        ?.setTint(onColor)
+                }
+                is Button -> {
+                    if (view.currentTextColor != dangerColor) {
+                        view.setTextColor(btnColors)
+                    }
+                }
+            }
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) {
+                    tintTree(view.getChildAt(i))
+                }
+            }
+        }
+
+        dialog.window?.decorView?.let(::tintTree)
+        return dialog
     }
 
     /** Surface/tonal background + crisp danger label button with subtle danger-tinted border. */
@@ -334,8 +574,17 @@ internal object UiKit {
 
     fun styleAccentChip(view: TextView, accent: Int, dot: Boolean = false) {
         val ctx = view.context
-        val fg = accentOnSurface(ctx, accent)
-        val bg = blend(surfaceColor(ctx), accent, if (isNight(ctx)) 0.30f else 0.15f)
+        val night = isNight(ctx)
+        val surface = surfaceColor(ctx)
+        val surfaceFg = accentOnSurface(ctx, accent)
+        val bg = tonalTintBackground(surface, accent, surfaceFg, night, lightRatio = 0.15f, darkRatio = 0.30f)
+        val fg = tuneAccentForBackground(
+            accent = accent,
+            background = bg,
+            darkBackground = night,
+            targetContrast = if (night) 4.8f else 4.75f,
+            passThroughContrast = 4.5f
+        )
         view.setTextColor(fg)
         view.background = GradientDrawable().apply {
             cornerRadius = dp(ctx, 100f)
@@ -601,13 +850,24 @@ internal object UiKit {
     fun tonalIcon(context: Context, iconRes: Int, color: Int): Drawable {
         val size = dpInt(context, 38)
         val iconSize = dpInt(context, 20)
+        val night = isNight(context)
+        val surface = surfaceColor(context)
+        val fg = accentOnSurface(context, color)
+        val opaqueColor = opaqueRgb(color)
+        val plateColor = if (night) {
+            withAlpha(fg, 0x30)
+        } else if (opaqueColor != fg && contrastRatio(opaqueColor, surface) >= 1.25f) {
+            withAlpha(blend(opaqueColor, fg, 0.20f), 0x26)
+        } else {
+            withAlpha(fg, 0x1F)
+        }
         val plate = GradientDrawable().apply {
             cornerRadius = dp(context, 12f)
-            setColor(withAlpha(color, if (isNight(context)) 0x30 else 0x1F))
+            setColor(plateColor)
             setSize(size, size)
         }
         val icon = context.getDrawable(iconRes)!!.mutate()
-        icon.setTint(color)
+        icon.setTint(fg)
         return LayerDrawable(arrayOf(plate, icon)).apply {
             setLayerSize(1, iconSize, iconSize)
             setLayerGravity(1, Gravity.CENTER)
@@ -624,14 +884,19 @@ internal object UiKit {
         )
     }
 
-    /** Solid accent-colored button background with a light ripple. */
+    /** Solid accent-colored button background with a contrast-aware ripple. */
     fun accentButtonBackground(context: Context, color: Int, radiusDp: Float): Drawable {
         val shape = GradientDrawable().apply {
             cornerRadius = dp(context, radiusDp)
             setColor(color)
         }
+        val rippleColor = if (contrastOn(color) == Color.WHITE) {
+            context.getColor(R.color.ui_ripple_on_color)
+        } else {
+            DARK_RIPPLE_ON_COLOR
+        }
         return RippleDrawable(
-            ColorStateList.valueOf(context.getColor(R.color.ui_ripple_on_color)), shape, null
+            ColorStateList.valueOf(rippleColor), shape, null
         )
     }
 

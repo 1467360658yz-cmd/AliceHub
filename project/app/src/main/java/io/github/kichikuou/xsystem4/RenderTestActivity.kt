@@ -330,6 +330,8 @@ class RenderTestActivity : ThemedActivity() {
         val inactiveBg = Color.argb(38, 255, 255, 255)
         val inactiveStroke = Color.argb(36, 255, 255, 255)
         val activeStroke = Color.argb(140, 255, 255, 255)
+        val inactiveText = Color.argb(220, 229, 231, 235)
+        val selectedText = UiKit.contrastOn(accentColor)
 
         presetButtons.forEachIndexed { idx, tv ->
             val selected = idx == activePresetIndex
@@ -338,7 +340,7 @@ class RenderTestActivity : ThemedActivity() {
                 fillColor = if (selected) accentColor else inactiveBg,
                 strokeColor = if (selected) activeStroke else inactiveStroke
             )
-            tv.setTextColor(if (selected) Color.WHITE else Color.argb(220, 229, 231, 235))
+            tv.setTextColor(if (selected) selectedText else inactiveText)
         }
 
         btnPause.text = getString(
@@ -349,6 +351,7 @@ class RenderTestActivity : ThemedActivity() {
             fillColor = if (paused) accentColor else inactiveBg,
             strokeColor = if (paused) activeStroke else inactiveStroke
         )
+        btnPause.setTextColor(if (paused) selectedText else inactiveText)
 
         btnWireframe.text = getString(
             if (wireframe) R.string.dev_render_test_solid else R.string.dev_render_test_wireframe
@@ -358,12 +361,14 @@ class RenderTestActivity : ThemedActivity() {
             fillColor = if (wireframe) accentColor else inactiveBg,
             strokeColor = if (wireframe) activeStroke else inactiveStroke
         )
+        btnWireframe.setTextColor(if (wireframe) selectedText else inactiveText)
 
         btnReset.background = makeGlassBg(
             radiusDp = 10,
             fillColor = inactiveBg,
             strokeColor = inactiveStroke
         )
+        btnReset.setTextColor(inactiveText)
     }
 
     @android.annotation.SuppressLint("ClickableViewAccessibility")

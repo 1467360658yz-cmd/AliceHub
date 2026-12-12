@@ -81,7 +81,7 @@ struct UncensoredPatchView: View {
 
                 if let notice {
                     Section {
-                        Label(notice, systemImage: "checkmark.circle").foregroundColor(.green)
+                        Label(notice, systemImage: "checkmark.circle").foregroundColor(HubTheme.success)
                     }.listRowBackground(HubTheme.surface)
                 }
 

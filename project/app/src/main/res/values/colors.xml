@@ -15,8 +15,8 @@
     <color name="ui_ripple_on_color">#40FFFFFF</color>
 
     <color name="ui_text_primary">#171A21</color>
-    <color name="ui_text_secondary">#5B6170</color>
-    <color name="ui_text_tertiary">#8C92A0</color>
+    <color name="ui_text_secondary">#505666</color>
+    <color name="ui_text_tertiary">#666D7D</color>
     <color name="ui_text_disabled">#A9AEBA</color>
 
     <color name="ui_primary">#3F51B5</color>
@@ -38,5 +38,5 @@
     <color name="tone_danger_fg">#BF2B23</color>
     <color name="tone_primary_bg">#E4E7F8</color>
     <color name="tone_primary_fg">#2F3FA6</color>
-    <color name="favorite_star_active">#E69500</color>
+    <color name="favorite_star_active">#CC7A00</color>
 </resources>

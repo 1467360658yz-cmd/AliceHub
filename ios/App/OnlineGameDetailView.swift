@@ -62,7 +62,7 @@ struct OnlineGameDetailView: View {
                     }.modifier(HubCard())
                     if !(selected && download.running) && !installed {
                         if selected, let error = download.failure {
-                            Text(error).font(.footnote).foregroundColor(.orange)
+                            Text(error).font(.footnote).foregroundColor(HubTheme.warning)
                                 .fixedSize(horizontal: false, vertical: true).modifier(HubCard())
                         }
                         Button { confirmDownload = true } label: {
