@@ -583,6 +583,13 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         findViewById<View>(R.id.hub_hero_card).background = UiKit.accentCard(
             this, descriptor.accentColor, R.dimen.ui_radius_card, clickable = false
         )
+        for (id in intArrayOf(
+            R.id.btn_hub_switch_instance,
+            R.id.btn_hub_switch_boot_entry,
+            R.id.btn_hub_text_encoding
+        )) {
+            findViewById<Button>(id)?.let { UiKit.styleTonalAccentButton(it, descriptor.accentColor) }
+        }
 
         val curItem = selectedItem
         UiKit.bindGameIcon(
@@ -1513,6 +1520,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
                     setOnClickListener { UncensoredPatchManager.cancelActiveInstall() }
                 }
                 show()
+                UiKit.tintProgressDialog(this, descriptor.accentColor)
             }
         }
         val dlg = uncensoredProgressDialog ?: return
@@ -1751,6 +1759,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
                     "Restoring vanilla files…"
                 )
                 show()
+                UiKit.tintProgressDialog(this, descriptor.accentColor)
             }
             scope.launch {
                 while (gameList.isRestoringMod) {
@@ -1909,6 +1918,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
                     gameList.cancelInstall()
                 }
                 show()
+                UiKit.tintProgressDialog(this, descriptor.accentColor)
             }
         }
         val dlg = progressDialog ?: return

@@ -6,9 +6,11 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.os.Looper;
+import android.view.View;
 import android.widget.Button;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -17,11 +19,15 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowAlertDialog;
 
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
@@ -133,6 +139,18 @@ public class AccentReadabilityTest {
                     "Play button contrast against yellow fill should exceed 10:1",
                     UiKit.INSTANCE.contrastRatio(playTextColor, lemon) >= 10.0f
             );
+
+            // Hero card tonal buttons (encoding / directory / boot entry) follow game accent.
+            int expectedHubAccent = UiKit.INSTANCE.accentOnSurface(hub, lemon);
+            for (int id : new int[]{
+                    R.id.btn_hub_text_encoding,
+                    R.id.btn_hub_switch_instance,
+                    R.id.btn_hub_switch_boot_entry
+            }) {
+                Button heroBtn = hub.findViewById(id);
+                assertNotNull(heroBtn);
+                assertEquals(expectedHubAccent, heroBtn.getCurrentTextColor());
+            }
         }
 
         Intent modIntent = new Intent();
@@ -289,6 +307,102 @@ public class AccentReadabilityTest {
             assertTrue("Night tertiary on surface >= 4.5", UiKit.INSTANCE.contrastRatio(tertiary, surface) >= 4.5f);
             assertTrue("Night tertiary on surfaceVariant >= 4.5", UiKit.INSTANCE.contrastRatio(tertiary, surfaceVariant) >= 4.5f);
         }
+    }
+
+    @Test
+    public void modManagerAndCnPatchFollowGameAccentColor() throws Exception {
+        android.content.Context appCtx = RuntimeEnvironment.getApplication();
+        AppSettings.INSTANCE.setOnlineInstallEnabled(appCtx, false);
+        File gamesRoot = AppStorage.INSTANCE.gameRoots(appCtx).get(0);
+        File rance10Dir = new File(gamesRoot, "Rance10AccentTest");
+        File evenicle2Dir = new File(gamesRoot, "Evenicle2AccentTest");
+        try {
+            assertTrue(rance10Dir.mkdirs() || rance10Dir.isDirectory());
+            Files.write(
+                    new File(rance10Dir, "System40.ini").toPath(),
+                    "GameName = \"Rance10\"\nCodeName = \"Rance10.ain\"\n".getBytes(StandardCharsets.UTF_8)
+            );
+            Files.write(new File(rance10Dir, "Rance10.ain").toPath(), new byte[]{0});
+
+            assertTrue(evenicle2Dir.mkdirs() || evenicle2Dir.isDirectory());
+            Files.write(
+                    new File(evenicle2Dir, "System40.ini").toPath(),
+                    "GameName = \"Evenicle2\"\nCodeName = \"Evenicle2.ain\"\n".getBytes(StandardCharsets.UTF_8)
+            );
+            Files.write(new File(evenicle2Dir, "Evenicle2.ain").toPath(), new byte[]{0});
+
+            try (ActivityController<SettingsActivity> seedCtrl =
+                         Robolectric.buildActivity(SettingsActivity.class).setup()) {
+                LauncherActivity.Companion.obtainGameList(seedCtrl.get(), true);
+            }
+
+            // 1. MOD manager (Rance 10, accent #D84315)
+            Intent modIntent = new Intent();
+            modIntent.putExtra(ModManagerActivity.EXTRA_GAME_ID, GameCatalog.ID_RANCE10);
+            modIntent.putExtra(ModManagerActivity.EXTRA_GAME_PATH, rance10Dir.getPath());
+            try (ActivityController<ModManagerActivity> controller =
+                         Robolectric.buildActivity(ModManagerActivity.class, modIntent).setup()) {
+                ModManagerActivity activity = controller.get();
+                int rance10Accent = GameCatalog.INSTANCE.descriptorFor(activity, GameCatalog.ID_RANCE10, null).getAccentColor();
+                int expectedOnSurface = UiKit.INSTANCE.accentOnSurface(activity, rance10Accent);
+
+                View headerCard = activity.findViewById(R.id.mod_mgr_header_card);
+                assertNotNull(headerCard);
+                assertTrue("Header card must use accentCard LayerDrawable", headerCard.getBackground() instanceof LayerDrawable);
+
+                Button btnUpdate = activity.findViewById(R.id.btn_mod_mgr_update);
+                Button btnLocal = activity.findViewById(R.id.btn_mod_mgr_local);
+                Button btnSwitch = activity.findViewById(R.id.btn_mod_mgr_switch_game);
+                assertNotNull(btnUpdate);
+                assertNotNull(btnLocal);
+                assertNotNull(btnSwitch);
+
+                assertEquals(rance10Accent, extractTonalButtonFill(btnUpdate.getBackground()).intValue());
+                assertEquals(
+                        UiKit.INSTANCE.contrastOn(rance10Accent),
+                        btnUpdate.getTextColors().getColorForState(new int[]{android.R.attr.state_enabled}, 0)
+                );
+                assertEquals(expectedOnSurface, btnLocal.getCurrentTextColor());
+                assertEquals(expectedOnSurface, btnSwitch.getCurrentTextColor());
+            }
+
+            // 2. CN Patch manager (Evenicle 2, accent #00838F)
+            Intent cnIntent = new Intent();
+            cnIntent.putExtra(ModManagerActivity.EXTRA_GAME_ID, GameCatalog.ID_EVENICLE2);
+            cnIntent.putExtra(ModManagerActivity.EXTRA_GAME_PATH, evenicle2Dir.getPath());
+            try (ActivityController<ModManagerActivity> controller =
+                         Robolectric.buildActivity(ModManagerActivity.class, cnIntent).setup()) {
+                ModManagerActivity activity = controller.get();
+                int ev2Accent = GameCatalog.INSTANCE.descriptorFor(activity, GameCatalog.ID_EVENICLE2, null).getAccentColor();
+                int expectedOnSurface = UiKit.INSTANCE.accentOnSurface(activity, ev2Accent);
+
+                View headerCard = activity.findViewById(R.id.mod_mgr_header_card);
+                assertNotNull(headerCard);
+                assertTrue("CN patch header card must use accentCard", headerCard.getBackground() instanceof LayerDrawable);
+
+                Button btnUpdate = activity.findViewById(R.id.btn_mod_mgr_update);
+                Button btnLocal = activity.findViewById(R.id.btn_mod_mgr_local);
+                Button btnSwitch = activity.findViewById(R.id.btn_mod_mgr_switch_game);
+                assertEquals(ev2Accent, extractTonalButtonFill(btnUpdate.getBackground()).intValue());
+                assertEquals(expectedOnSurface, btnLocal.getCurrentTextColor());
+                assertEquals(expectedOnSurface, btnSwitch.getCurrentTextColor());
+            }
+        } finally {
+            AppSettings.INSTANCE.setOnlineInstallEnabled(appCtx, true);
+            deleteRecursively(rance10Dir);
+            deleteRecursively(evenicle2Dir);
+        }
+    }
+
+    private static void deleteRecursively(File f) {
+        if (f == null || !f.exists()) return;
+        File[] children = f.listFiles();
+        if (children != null) {
+            for (File c : children) {
+                deleteRecursively(c);
+            }
+        }
+        f.delete();
     }
 
     private static Integer extractTonalButtonFill(Drawable bg) {

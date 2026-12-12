@@ -1,6 +1,7 @@
 package io.github.kichikuou.xsystem4
 
 import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -453,6 +454,82 @@ internal object UiKit {
                 intArrayOf(ctx.getColor(R.color.ui_text_disabled), onColor)
             )
         )
+    }
+
+    /** Solid filled accent CTA button with contrast-aware foreground/ripple and disabled state. */
+    fun styleFilledAccentButton(button: Button, accent: Int) {
+        val ctx = button.context
+        val opaque = opaqueRgb(accent)
+        val fgColor = contrastOn(opaque)
+        val radius = ctx.resources.getDimension(R.dimen.ui_radius_button)
+        val bgStates = android.graphics.drawable.StateListDrawable().apply {
+            addState(
+                intArrayOf(-android.R.attr.state_enabled),
+                GradientDrawable().apply {
+                    cornerRadius = radius
+                    setColor(ctx.getColor(R.color.ui_btn_disabled))
+                }
+            )
+            addState(
+                IntArray(0),
+                GradientDrawable().apply {
+                    cornerRadius = radius
+                    setColor(opaque)
+                }
+            )
+        }
+        val rippleColor = if (fgColor == Color.WHITE) {
+            ctx.getColor(R.color.ui_ripple_on_color)
+        } else {
+            DARK_RIPPLE_ON_COLOR
+        }
+        button.background = RippleDrawable(
+            ColorStateList.valueOf(rippleColor), bgStates, null
+        )
+        button.setTextColor(
+            ColorStateList(
+                arrayOf(intArrayOf(-android.R.attr.state_enabled), IntArray(0)),
+                intArrayOf(ctx.getColor(R.color.ui_text_disabled), fgColor)
+            )
+        )
+    }
+
+    /** Tints a progress [Dialog]'s spinners, horizontal progress bars, and non-danger action buttons. */
+    fun tintProgressDialog(dialog: Dialog, accent: Int): Dialog {
+        val ctx = dialog.context
+        val onColor = accentOnSurface(ctx, accent)
+        val dangerColor = ctx.getColor(R.color.tone_danger_fg)
+        val disabledColor = ctx.getColor(R.color.ui_text_disabled)
+        val progressTint = ColorStateList.valueOf(onColor)
+        val btnColors = ColorStateList(
+            arrayOf(intArrayOf(-android.R.attr.state_enabled), IntArray(0)),
+            intArrayOf(disabledColor, onColor)
+        )
+
+        fun tintTree(view: View) {
+            when (view) {
+                is ProgressBar -> {
+                    view.progressTintList = progressTint
+                    view.indeterminateTintList = progressTint
+                    (view.progressDrawable?.mutate() as? LayerDrawable)
+                        ?.findDrawableByLayerId(android.R.id.progress)
+                        ?.setTint(onColor)
+                }
+                is Button -> {
+                    if (view.currentTextColor != dangerColor) {
+                        view.setTextColor(btnColors)
+                    }
+                }
+            }
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) {
+                    tintTree(view.getChildAt(i))
+                }
+            }
+        }
+
+        dialog.window?.decorView?.let(::tintTree)
+        return dialog
     }
 
     /** Surface/tonal background + crisp danger label button with subtle danger-tinted border. */

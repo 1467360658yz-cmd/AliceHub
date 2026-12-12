@@ -2081,6 +2081,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                 // Save operations are short and cannot be moved to the background or cancelled.
                 findViewById<View>(R.id.action_bar)?.visibility = View.GONE
                 show()
+                activeGameAccentColor()?.let { UiKit.tintProgressDialog(this, it) }
             }
         }
         progressDialog?.findViewById<TextView>(R.id.text)?.text = message
