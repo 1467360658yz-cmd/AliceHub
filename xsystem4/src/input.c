@@ -352,6 +352,7 @@ static void handle_quit_event(void)
 		return;
 	}
 #endif
+	mixer_flush_state(true);
 	savedata_flush_on_background();
 	vm_exit(0);
 }
@@ -3630,6 +3631,7 @@ void input_reset_after_runtime_menu(void)
 
 void handle_events(void)
 {
+	mixer_flush_state(false);
 	s_last_handle_events_tick = SDL_GetTicks();
 	s_has_handled_events = true;
 #if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)

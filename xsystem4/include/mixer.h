@@ -46,6 +46,7 @@ int mixer_get_stream_capacity(void);
 void mixer_set_global_focus(bool enabled);
 void mixer_set_window_focus(bool focused);
 void mixer_set_app_backgrounded(bool backgrounded);
+void mixer_flush_state(bool force);
 void mixer_handle_device_removed(uint32_t dev);
 void mixer_retry_audio_device(void);
 #ifdef ALICEHUB_IOS

@@ -2132,6 +2132,7 @@ int alicehub_switch_engine_main(int argc, char *argv[])
 	optind = 0;
 	if (!setjmp(switch_startup)) {
 		int result = run_xsystem4(argc, argv);
+		mixer_flush_state(true);
 		clear_preloaded_ain();
 		savedir_cleanup_memory_saves();
 		sys_error_handler = NULL;
@@ -2140,6 +2141,7 @@ int alicehub_switch_engine_main(int argc, char *argv[])
 		set_utf8_release(false);
 		return result;
 	}
+	mixer_flush_state(true);
 	clear_preloaded_ain();
 	savedir_cleanup_memory_saves();
 	sys_error_handler = NULL;
