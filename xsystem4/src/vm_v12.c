@@ -103,15 +103,40 @@ static void resize_array_mode(int slot, int count, bool construct)
 	struct page *old = heap_get_page(slot);
 	struct ain_type type = element_type(old);
 	int width = type_stride(&type), old_count = v12_array_length(old);
-	if (count < 0 || count > INT_MAX / (3 * (int)sizeof(union vm_value)))
+	if (count < 0 || count > INT_MAX / (int)sizeof(union vm_value) / max(3, width))
 		VM_ERROR("Invalid AIN v12 array size: %d", count);
-	struct page *page = alloc_page(ARRAY_PAGE, AIN_ARRAY, count * width);
+	int needed = count * width;
+	bool typed = old->a_type == AIN_ARRAY;
+	if (typed && needed == old->nr_vars && (needed || !old->capacity))
+		return;
+
+	// Detach the last element before running its destructor. It may resize
+	// or destroy this same page, so nothing below the callback can use old.
+	if (typed && count == old_count - 1 && width <= 3 && count > 0 &&
+	    needed >= old->capacity / 4) {
+		union vm_value removed[3];
+		memcpy(removed, old->values + needed, (size_t)width * sizeof(*removed));
+		old->nr_vars = needed;
+		elem_value_fini(removed, &type, true);
+		return;
+	}
+
+	// Grow geometrically for PushBack, Add and Insert. Shrinks outside the
+	// PopBack path still detach the old page to protect re-entrant cleanup.
+	bool growing = typed && count > old_count;
+	struct page *page = old;
+	if (!growing || needed > old->capacity) {
+		int capacity = growing ? array_grown_capacity(old->nr_vars, needed) : needed;
+		page = alloc_page(ARRAY_PAGE, AIN_ARRAY, capacity);
+	}
+	page->nr_vars = needed;
 	page->array.rank = 1;
 	page->array.struct_type = type.struc;
 	page->array.element_type = type;
 	int keep_elems = min(count, old_count);
 	int keep = keep_elems * width;
-	memcpy(page->values, old->values, keep * sizeof(*page->values));
+	if (page != old)
+		memcpy(page->values, old->values, keep * sizeof(*page->values));
 	for (int i = keep_elems; i < count; i++) {
 		if (type.data == AIN_STRUCT) {
 			if (!construct && ain->version < 14)
@@ -124,10 +149,12 @@ static void resize_array_mode(int slot, int count, bool construct)
 	}
 	// Publish the resized page before running element destructors or
 	// constructors so re-entrant array mutations cannot access or free `old`.
-	heap_set_page(slot, page);
-	for (int i = keep_elems; i < old_count; i++)
-		elem_value_fini(&old->values[i * width], &type, true);
-	free_page(old);
+	if (page != old) {
+		heap_set_page(slot, page);
+		for (int i = keep_elems; i < old_count; i++)
+			elem_value_fini(&old->values[i * width], &type, true);
+		free_page(old);
+	}
 	if (type.data == AIN_STRUCT && construct) {
 		for (int i = keep_elems; i < count; i++) {
 			struct page *cur = heap_get_page(slot);
