@@ -83,7 +83,11 @@ public class Batch1CatalogTest {
                     GameCatalog.INSTANCE.validateImportedGameDir(dir, null, GameCatalog.ID_RANCE10));
             assertEquals(expectedBaseNames[i], OnlineInstaller.INSTANCE.resolveInstallDirBaseName(dir, expectedBaseNames[i]));
 
-            assertTrue(id + " must be non-modifier built-in", GameModifierBridge.INSTANCE.isNonModifierBuiltInGameDir(dir));
+            boolean hasGenericModifier = id.equals(GameCatalog.ID_TSUMAMIGUI) || id.equals(GameCatalog.ID_KAERUNYO);
+            assertEquals(id, !hasGenericModifier, GameModifierBridge.INSTANCE.isNonModifierBuiltInGameDir(dir));
+            if (hasGenericModifier) {
+                assertNotNull(id, GenericModifierRegistry.find(id));
+            }
             assertFalse(id + " must not match Rance10 modifier", GameModifierBridge.INSTANCE.isRance10GameDir(dir, null, null));
             assertFalse(id + " must not match DohnaDohna modifier", GameModifierBridge.INSTANCE.isDohnaDohnaGameDir(dir, null, null));
             assertFalse(id + " must not match Evenicle modifier", GameModifierBridge.INSTANCE.isEvenicleGameDir(dir, null, null));

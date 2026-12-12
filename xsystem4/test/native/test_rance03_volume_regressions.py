@@ -77,58 +77,71 @@ def sdl_cflags() -> list[str]:
     return subprocess.check_output(["pkg-config", "--cflags", "sdl2", "sndfile"], text=True).split()
 
 
+def compile_probe(
+    tmp: Path,
+    c_src: str,
+    extra_sources: list[Path],
+    extra_flags: list[str] | None = None,
+) -> Path:
+    cc = shutil.which("cc") or shutil.which("gcc")
+    assert cc, "C compiler required"
+    src_path = tmp / "harness.c"
+    bin_path = tmp / "harness"
+    src_path.write_text(c_src, encoding="utf-8")
+    cmd = [
+        cc,
+        "-std=c11",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror=implicit-function-declaration",
+        "-Wno-unused-parameter",
+        "-Wno-unused-function",
+        "-Wno-sign-compare",
+        "-Wno-type-limits",
+        "-D_DEFAULT_SOURCE",
+        "-DUSE_GLES",
+        f"-I{ROOT / 'include'}",
+        f"-I{ROOT / 'src'}",
+        f"-I{ROOT / 'src' / 'hll'}",
+        f"-I{ROOT / 'subprojects' / 'libsys4' / 'include'}",
+        *sdl_cflags(),
+        str(src_path),
+        *[str(p) for p in extra_sources],
+        *(extra_flags or []),
+        *(["-framework", "CoreFoundation"] if sys.platform == "darwin" else []),
+        "-o",
+        str(bin_path),
+    ]
+    res_c = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if res_c.returncode != 0:
+        raise AssertionError(f"Compile failed ({res_c.returncode}):\n{res_c.stderr}")
+    return bin_path
+
+
+def run_probe_binary(bin_path: Path, args: list[str] | None = None) -> str:
+    res_r = subprocess.run(
+        [str(bin_path), *(args or [])],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if res_r.returncode != 0:
+        raise AssertionError(
+            f"Run failed ({res_r.returncode}):\nstdout:\n{res_r.stdout}\nstderr:\n{res_r.stderr}"
+        )
+    return res_r.stdout
+
+
 def compile_and_run(
     c_src: str,
     extra_sources: list[Path],
     extra_flags: list[str] | None = None,
     args: list[str] | None = None,
 ) -> str:
-    cc = shutil.which("cc") or shutil.which("gcc")
-    assert cc, "C compiler required"
     with tempfile.TemporaryDirectory() as tmpdir:
-        tmp = Path(tmpdir)
-        src_path = tmp / "harness.c"
-        bin_path = tmp / "harness"
-        src_path.write_text(c_src, encoding="utf-8")
-        cmd = [
-            cc,
-            "-std=c11",
-            "-O2",
-            "-Wall",
-            "-Wextra",
-            "-Werror=implicit-function-declaration",
-            "-Wno-unused-parameter",
-            "-Wno-unused-function",
-            "-Wno-sign-compare",
-            "-Wno-type-limits",
-            "-D_DEFAULT_SOURCE",
-            "-DUSE_GLES",
-            f"-I{ROOT / 'include'}",
-            f"-I{ROOT / 'src'}",
-            f"-I{ROOT / 'src' / 'hll'}",
-            f"-I{ROOT / 'subprojects' / 'libsys4' / 'include'}",
-            *sdl_cflags(),
-            str(src_path),
-            *[str(p) for p in extra_sources],
-            *(extra_flags or []),
-            *(["-framework", "CoreFoundation"] if sys.platform == "darwin" else []),
-            "-o",
-            str(bin_path),
-        ]
-        res_c = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        if res_c.returncode != 0:
-            raise AssertionError(f"Compile failed ({res_c.returncode}):\n{res_c.stderr}")
-        res_r = subprocess.run(
-            [str(bin_path), *(args or [])],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        if res_r.returncode != 0:
-            raise AssertionError(
-                f"Run failed ({res_r.returncode}):\nstdout:\n{res_r.stdout}\nstderr:\n{res_r.stderr}"
-            )
-        return res_r.stdout
+        binary = compile_probe(Path(tmpdir), c_src, extra_sources, extra_flags)
+        return run_probe_binary(binary, args)
 
 
 LIBSYS4_CORE = [

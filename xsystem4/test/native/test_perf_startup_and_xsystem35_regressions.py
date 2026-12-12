@@ -518,15 +518,15 @@ static int g_vs_compiles = 0;
 static int g_fs_compiles = 0;
 static char g_last_fs[128] = "";
 
-GLuint __real_gfx_load_shader_file(const char *path, GLenum type);
-GLuint __wrap_gfx_load_shader_file(const char *path, GLenum type) {
+GLuint __real_gfx_load_shader_file(const char *path, GLenum type, const char *defines);
+GLuint __wrap_gfx_load_shader_file(const char *path, GLenum type, const char *defines) {
     if (type == GL_VERTEX_SHADER && path && strstr(path, "render.v.glsl"))
         g_vs_compiles++;
     else if (type == GL_FRAGMENT_SHADER && path) {
         g_fs_compiles++;
         snprintf(g_last_fs, sizeof(g_last_fs), "%s", path);
     }
-    return __real_gfx_load_shader_file(path, type);
+    return __real_gfx_load_shader_file(path, type, defines);
 }
 
 static void verify_lazy_flow(void) {

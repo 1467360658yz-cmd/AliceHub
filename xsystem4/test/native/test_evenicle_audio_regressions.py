@@ -14,7 +14,8 @@ from test_rance03_volume_regressions import (
     _ex_pstr,
     _ex_soundinfo_table,
     build_extf,
-    compile_and_run,
+    compile_probe,
+    run_probe_binary,
 )
 
 
@@ -76,6 +77,9 @@ struct archive_data *asset_get_by_name(enum asset_type t, const char *name, int 
 void asset_foreach_file(enum asset_type t, void (*cb)(struct archive_data*, void*), void *u) {}
 const char *display_utf0(const char *s) { return s; }
 const char *display_sjis0(const char *s) { return s; }
+char *gamedir_path(const char *name) {
+    return strdup(!strcmp(name, "missing") ? name : wave_path);
+}
 char *gamedir_path_icase(const char *name) {
     return strcmp(name, "missing") ? strdup(wave_path) : NULL;
 }
@@ -534,6 +538,17 @@ int main(int argc, char **argv) {
 
 
 class EvenicleAudioTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Each mode runs in a fresh process with separate input files.
+        build = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(build.cleanup)
+        cls.binary = compile_probe(
+            Path(build.name), HARNESS,
+            [*LIBSYS4_CORE, ROOT / "src/id_pool.c", ROOT / "src/audio_meta.c"],
+            ["-lz", "-lm", "-lsndfile"],
+        )
+
     def run_probe(self, mode, invalid=False):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
@@ -566,12 +581,7 @@ class EvenicleAudioTests(unittest.TestCase):
             with wave.open(str(audio), "wb") as stream:
                 stream.setparams((1, 2, 44100, 22050, "NONE", "not compressed"))
                 stream.writeframes(struct.pack("<h", 8192) * 22050)
-            output = compile_and_run(
-                HARNESS,
-                [*LIBSYS4_CORE, ROOT / "src/id_pool.c", ROOT / "src/audio_meta.c"],
-                ["-lz", "-lm", "-lsndfile"],
-                [str(groups), str(metadata), str(audio), mode],
-            )
+            output = run_probe_binary(self.binary, [str(groups), str(metadata), str(audio), mode])
             print(output, end="", flush=True)
 
     def test_ex_extends_ini_and_voice_volume_routing(self):
