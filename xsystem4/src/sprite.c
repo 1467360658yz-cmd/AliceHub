@@ -626,7 +626,14 @@ bool sprite_is_point_in(struct sact_sprite *sp, int x, int y)
 
 int sprite_get_amap_value(struct sact_sprite *sp, int x, int y)
 {
-	return gfx_get_pixel(sprite_get_texture(sp), x, y).a;
+	struct texture *t = sprite_get_texture(sp);
+	if (!t->handle || x < 0 || y < 0 || x >= t->w || y >= t->h)
+		return 0;
+	// A hit mask proves a zero exactly. A nonzero bit can still be any
+	// partial alpha, and plugin textures can change outside the tracker.
+	if (!sp->plugin && gfx_texture_test_alpha(t, x, y) == 0)
+		return 0;
+	return gfx_get_pixel(t, x, y).a;
 }
 
 void sprite_get_pixel_value(struct sact_sprite *sp, int x, int y, int *r, int *g, int *b)

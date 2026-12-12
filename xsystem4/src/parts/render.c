@@ -48,6 +48,7 @@ static struct {
 	GLint use_clipper;
 	GLint clipper_tex;
 	GLint inv_clipper_transform;
+	bool supports_instances;
 } parts_shader;
 
 uint64_t parts_render_gen = 1;
@@ -91,6 +92,37 @@ static bool pass_flash_blend = false;
 static int pass_clip_no = 0;
 static uint64_t pass_clip_gen = 0;
 static struct parts_context *pass_clip_ctx = NULL;
+
+// FLAT timelines and emitters produce runs of quads from one atlas. Keep their
+// traversal order, including overlapping transparent particles. A run never
+// crosses a FLAT, a pass boundary or a change to shared GL state.
+#define FLAT_BATCH_CAPACITY 24
+static struct {
+	bool active;
+	int count;
+	mat4 world[FLAT_BATCH_CAPACITY];
+	vec4 uv[FLAT_BATCH_CAPACITY];
+	float alpha[FLAT_BATCH_CAPACITY];
+	float add[FLAT_BATCH_CAPACITY][3];
+	float multiply[FLAT_BATCH_CAPACITY][3];
+} flat_batch;
+
+static void flush_flat_batch(void)
+{
+	int n = flat_batch.count;
+	if (!n)
+		return;
+	glUniformMatrix4fv(parts_shader.shader.world_transform, n, GL_FALSE, flat_batch.world[0][0]);
+	glUniform4fv(parts_shader.uv_rect, n, flat_batch.uv[0]);
+	glUniform1fv(parts_shader.blend_rate, n, flat_batch.alpha);
+	glUniform3fv(parts_shader.add_color, n, flat_batch.add[0]);
+	glUniform3fv(parts_shader.multiply_color, n, flat_batch.multiply[0]);
+	if (n == 1)
+		glDrawElements(GL_TRIANGLE_FAN, 4, GL_UNSIGNED_INT, NULL);
+	else
+		glDrawElementsInstanced(GL_TRIANGLE_FAN, 4, GL_UNSIGNED_INT, NULL, n);
+	flat_batch.count = 0;
+}
 
 static void apply_draw_filter_blend_func(int draw_filter)
 {
@@ -154,6 +186,7 @@ void parts_render_pass_end(void)
 {
 	if (!parts_pass_active)
 		return;
+	flush_flat_batch();
 	parts_pass_active = false;
 	if (!pass_blend_enabled) {
 		glEnable(GL_BLEND);
@@ -284,6 +317,7 @@ static bool get_alpha_clipper_info(int alpha_clipper, GLuint *tex_out, vec4 **in
 	if (cached_clip_gen != parts_render_gen || cached_clip_no != alpha_clipper || cached_clip_ctx != parts_current) {
 		struct parts_state *c_state = &clipper->states[clipper->state];
 		if (c_state->type == PARTS_CONSTRUCTION_PROCESS && c_state->cproc.needs_build && !clipper->textures_suspended) {
+			flush_flat_batch();
 			parts_build_construction_process(clipper, &c_state->cproc);
 		}
 		struct parts_common *c_common = &c_state->common;
@@ -348,6 +382,13 @@ static void parts_render_texture_deform(struct texture *texture, mat4 mw_transfo
 
 	bool want_blend = pass_flash_blend || !(texture->opaque && blend_rate >= 1.0f &&
 			draw_filter == PARTS_DRAW_FILTER_NORMAL && !has_clipper);
+	bool clip_changed = has_clipper && (pass_clip_no != alpha_clipper ||
+			pass_clip_gen != parts_render_gen || pass_clip_ctx != parts_current);
+	if (flat_batch.count && (pass_tex0 != texture->handle || draw_filter != pass_draw_filter ||
+			want_blend != pass_blend_enabled || has_clipper != pass_use_clipper ||
+			(has_clipper && pass_tex1 != clip_tex) || clip_changed))
+		flush_flat_batch();
+
 	if (want_blend != pass_blend_enabled) {
 		if (want_blend)
 			glEnable(GL_BLEND);
@@ -367,12 +408,6 @@ static void parts_render_texture_deform(struct texture *texture, mat4 mw_transfo
 		pass_tex0 = texture->handle;
 	}
 
-	glUniformMatrix4fv(parts_shader.shader.world_transform, 1, GL_FALSE, sub_mw[0]);
-	glUniform4fv(parts_shader.uv_rect, 1, uv_rect);
-	glUniform1f(parts_shader.blend_rate, blend_rate);
-	glUniform3fv(parts_shader.add_color, 1, add_color);
-	glUniform3fv(parts_shader.multiply_color, 1, multiply_color);
-
 	if (has_clipper) {
 		if (pass_tex1 != clip_tex) {
 			glActiveTexture(GL_TEXTURE1);
@@ -384,7 +419,7 @@ static void parts_render_texture_deform(struct texture *texture, mat4 mw_transfo
 			glUniform1i(parts_shader.use_clipper, 1);
 			pass_use_clipper = 1;
 		}
-		if (pass_clip_no != alpha_clipper || pass_clip_gen != parts_render_gen || pass_clip_ctx != parts_current) {
+		if (clip_changed) {
 			glUniformMatrix4fv(parts_shader.inv_clipper_transform, 1, GL_FALSE, clip_inv[0]);
 			pass_clip_no = alpha_clipper;
 			pass_clip_gen = parts_render_gen;
@@ -395,7 +430,23 @@ static void parts_render_texture_deform(struct texture *texture, mat4 mw_transfo
 		pass_use_clipper = 0;
 	}
 
-	glDrawElements(GL_TRIANGLE_FAN, 4, GL_UNSIGNED_INT, NULL);
+	if (flat_batch.active) {
+		int i = flat_batch.count++;
+		glm_mat4_copy(sub_mw, flat_batch.world[i]);
+		glm_vec4_copy(uv_rect, flat_batch.uv[i]);
+		flat_batch.alpha[i] = blend_rate;
+		glm_vec3_copy(add_color, flat_batch.add[i]);
+		glm_vec3_copy(multiply_color, flat_batch.multiply[i]);
+		if (flat_batch.count == FLAT_BATCH_CAPACITY)
+			flush_flat_batch();
+	} else {
+		glUniformMatrix4fv(parts_shader.shader.world_transform, 1, GL_FALSE, sub_mw[0]);
+		glUniform4fv(parts_shader.uv_rect, 1, uv_rect);
+		glUniform1f(parts_shader.blend_rate, blend_rate);
+		glUniform3fv(parts_shader.add_color, 1, add_color);
+		glUniform3fv(parts_shader.multiply_color, 1, multiply_color);
+		glDrawElements(GL_TRIANGLE_FAN, 4, GL_UNSIGNED_INT, NULL);
+	}
 
 	if (auto_pass)
 		parts_render_pass_end();
@@ -925,11 +976,19 @@ static void parts_render_flat(struct parts *parts, struct parts_flat *f)
 	ctx.mul_color[2] = parts->global.multiply_color.b / 255.0f;
 	ctx.draw_filter = parts->draw_filter;
 
+	bool auto_pass = !parts_pass_active;
+	if (auto_pass)
+		parts_render_pass_begin();
+	flat_batch.active = parts_shader.supports_instances;
 	struct flat_key_stack key_stack = { .count = 0 };
 	render_flat_layer(parts, f, f->root_state,
 			f->flat->timelines, f->flat->nr_timelines,
 			f->asset ? f->asset->root_timeline_lib_idx : NULL,
 			&ctx, ctx.matrix, &key_stack);
+	flush_flat_batch();
+	flat_batch.active = false;
+	if (auto_pass)
+		parts_render_pass_end();
 }
 
 static void parts_render_3dlayer(struct parts *parts, struct parts_3dlayer *l)
@@ -1538,10 +1597,17 @@ static void parts_render_load_shader(void)
 	parts_shader.use_clipper = glGetUniformLocation(parts_shader.shader.program, "use_clipper");
 	parts_shader.clipper_tex = glGetUniformLocation(parts_shader.shader.program, "clipper_tex");
 	parts_shader.inv_clipper_transform = glGetUniformLocation(parts_shader.shader.program, "inv_clipper_transform");
+	// Older external shader packs only accept single-quad uniforms.
+	char last[32];
+	snprintf(last, sizeof(last), "world_transform[%d]", FLAT_BATCH_CAPACITY - 1);
+	parts_shader.supports_instances = glGetUniformLocation(parts_shader.shader.program, last) >= 0;
 }
 
 static void parts_render_on_gl_reset(possibly_unused void *user)
 {
+	parts_pass_active = false;
+	flat_batch.count = 0;
+	flat_batch.active = false;
 	pass_tex0 = 0;
 	pass_tex1 = 0;
 	pass_draw_filter = -1;
