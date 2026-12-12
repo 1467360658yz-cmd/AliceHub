@@ -70,6 +70,7 @@
     <string name="ai_translate_clear_cache_title">Clear Translation Cache</string>
     <string name="ai_translate_clear_cache_msg">Delete all cached translations for this game?</string>
     <string name="ai_translate_cache_cleared">Translation cache cleared</string>
+    <string name="ai_translate_cache_clear_failed">Could not clear the translation cache</string>
     <string name="ai_translate_status_ready">AI Translate</string>
     <string name="ai_translate_status_unconfigured">Not configured</string>
     <string name="ai_translate_status_translating">Translating…</string>

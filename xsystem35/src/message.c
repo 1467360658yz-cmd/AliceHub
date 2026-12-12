@@ -107,7 +107,7 @@ static char *s35_normalize_to_utf8(const char *raw_src, CharacterEncoding token_
 }
 
 void msg_prefetchAinMessages(int start_idx) {
-	if (!texthook_android_is_inject_enabled() || msgskip_isSkipping())
+	if (!texthook_android_is_prefetch_enabled() || msgskip_isSkipping())
 		return;
 	if (!nact->ain.msg || start_idx < 0 || start_idx >= nact->ain.msgnum)
 		return;
@@ -346,7 +346,7 @@ static int s35_scan_sco_segment(int start_pos, int limit, int page_size, int min
 }
 
 static void s35_prefetch_upcoming_messages_ex(bool force) {
-	if (!texthook_android_is_inject_enabled() || msgskip_isSkipping() || !sl_sco)
+	if (!texthook_android_is_prefetch_enabled() || msgskip_isSkipping() || !sl_sco)
 		return;
 	Uint32 now_ticks = SDL_GetTicks();
 	// System 3.9 AIN games already prefetch exact upcoming messages via msg_prefetchAinMessages().
@@ -361,14 +361,14 @@ static void s35_prefetch_upcoming_messages_ex(bool force) {
 	if (cur_idx < 0 || cur_idx >= page_size)
 		return;
 
-	if (!force && cur_page == s35_last_prefetch_page) {
+	if (cur_page == s35_last_prefetch_page) {
 		if (cur_idx == s35_last_prefetch_addr &&
 		    (Uint32)(now_ticks - s35_last_prefetch_ticks) < 3000U) {
 			return;
 		}
 		// Skip redundant 12 KiB SCO scans on SDLThread for adjacent paragraphs when the
 		// previous lookahead window already covers well ahead of the cursor.
-		if (cur_idx > s35_last_prefetch_addr &&
+		if (!force && cur_idx > s35_last_prefetch_addr &&
 		    (cur_idx - s35_last_prefetch_addr) < 2048 &&
 		    s35_paras_since_prefetch < 4 &&
 		    (Uint32)(now_ticks - s35_last_prefetch_ticks) < 3000U) {
@@ -835,14 +835,11 @@ void msg_flushInjectParagraph(bool next_is_a) {
 			}
 			merged_utf[off] = '\0';
 			bool skipping = msgskip_isSkipping();
-			// Launch off-thread lookahead BEFORE checking current paragraph so current and
-			// upcoming paragraphs translate in parallel without stalling SDLThread.
-			s35_prefetch_upcoming_messages_ex(false);
 			bool pending = false;
 			char *tr_utf = texthook_android_begin_inject(merged_utf, skipping, &pending);
+			// Start the current request first, then scan once even on a cold miss.
+			s35_prefetch_upcoming_messages_ex(!tr_utf && pending);
 			if (!tr_utf && pending && !skipping) {
-				// Force lookahead sync on a cache miss so subsequent lines warm up immediately.
-				s35_prefetch_upcoming_messages_ex(true);
 				// Fast-join brief in-flight prefetch completions (<= 75ms) to avoid a 2-frame
 				// JP->CN flicker; beyond 75ms, hand off to true non-blocking async live-swap!
 				Uint32 join_start = SDL_GetTicks();

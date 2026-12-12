@@ -72,7 +72,7 @@ internal object AiTranslateBridge {
     external fun nativePollCapturedText(afterSeq: Long): ByteArray?
 
     @JvmStatic
-    external fun nativeSetInjectEnabled(enabled: Boolean)
+    external fun nativeSetInjectEnabled(enabled: Boolean, prefetchEnabled: Boolean)
 
     fun setCaptureEnabled(enabled: Boolean): Boolean = try {
         nativeSetTextCaptureEnabled(enabled)
@@ -81,8 +81,9 @@ internal object AiTranslateBridge {
         false
     }
 
-    fun setInjectEnabled(enabled: Boolean): Boolean = try {
-        nativeSetInjectEnabled(enabled)
+    @JvmOverloads
+    fun setInjectEnabled(enabled: Boolean, prefetchEnabled: Boolean = false): Boolean = try {
+        nativeSetInjectEnabled(enabled, enabled && prefetchEnabled)
         true
     } catch (_: Throwable) {
         false

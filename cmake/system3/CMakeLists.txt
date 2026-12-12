@@ -4565,6 +4565,7 @@ alicehub_patch_replace(patched_nact_cpp
 #include <cstdlib>
 extern "C" {
 bool alicehub_sys3_is_inject_enabled(void);
+bool alicehub_sys3_is_prefetch_enabled(void);
 char *alicehub_sys3_begin_inject(const char *utf8, bool cache_only, bool *out_pending);
 char *alicehub_sys3_poll_inject(const char *utf8, bool *out_still_running);
 char *alicehub_sys3_translate_for_inject(const char *utf8, bool cache_only);
@@ -4790,7 +4791,7 @@ void NACT::flush_inject_paragraph(bool next_is_a)
 
 void NACT::prefetch_upcoming_paragraphs()
 {
-	if (!alicehub_sys3_is_inject_enabled() || is_msgskip_active() || !encoding)
+	if (!alicehub_sys3_is_prefetch_enabled() || is_msgskip_active() || !encoding)
 		return;
 	const uint8_t* data = sco.raw_data();
 	const size_t size = sco.raw_size();

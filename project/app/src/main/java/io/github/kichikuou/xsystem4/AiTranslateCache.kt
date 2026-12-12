@@ -3,6 +3,7 @@ package io.github.kichikuou.xsystem4
 import android.content.Context
 import org.json.JSONObject
 import java.io.File
+import java.io.RandomAccessFile
 import java.security.MessageDigest
 
 /**
@@ -41,9 +42,7 @@ class AiTranslateCache private constructor(
         fun clear(context: Context, gameKey: String?): Boolean {
             val norm = AiTranslateConfig.normalizeGameKey(gameKey) ?: return false
             val file = cacheFileFor(context, norm)
-            val deleted = !file.exists() || file.delete()
-            bumpClearGen(clearGenFileFor(context, norm))
-            return deleted
+            return clearFiles(file, clearGenFileFor(context, norm))
         }
 
         @JvmOverloads
@@ -100,15 +99,29 @@ class AiTranslateCache private constructor(
             ""
         }
 
-        private fun bumpClearGen(file: File) {
-            try {
-                val parent = file.parentFile
-                if (parent != null && !parent.isDirectory) {
-                    parent.mkdirs()
+        // Serialize the final rename with settings-process clears. The JVM monitor also
+        // prevents overlapping FileLocks when two game-process flushes finish together.
+        @Synchronized
+        private fun <T> withPublicationLock(gen: File, action: () -> T): T {
+            gen.parentFile?.mkdirs()
+            return RandomAccessFile(File(gen.path + ".lock"), "rw").use { file ->
+                val fileLock = file.channel.lock()
+                try {
+                    action()
+                } finally {
+                    fileLock.release()
                 }
-                file.writeText("${System.currentTimeMillis()}:${System.nanoTime()}", Charsets.UTF_8)
-            } catch (_: Throwable) {
             }
+        }
+
+        private fun clearFiles(cache: File, gen: File): Boolean = try {
+            withPublicationLock(gen) {
+                val deleted = !cache.exists() || cache.delete()
+                gen.writeText("${System.currentTimeMillis()}:${System.nanoTime()}", Charsets.UTF_8)
+                deleted
+            }
+        } catch (_: java.io.IOException) {
+            false
         }
 
         private val HEX_CHARS = "0123456789abcdef".toCharArray()
@@ -145,7 +158,19 @@ class AiTranslateCache private constructor(
     @Volatile
     private var loadedClearGen: String = ""
 
-    fun wasClearedExternally(): Boolean = readClearGen(clearGenFile) != loadedClearGen
+    @Volatile
+    internal var invalidated = false
+        private set
+
+    fun wasClearedExternally(): Boolean = invalidated || readClearGen(clearGenFile) != loadedClearGen
+
+    private fun invalidateLocked() {
+        // Keep the clear visible until the owner has also discarded its fast hits and context.
+        invalidated = true
+        entries.clear()
+        sanitizedKeys.clear()
+        dirty = false
+    }
 
     fun getByKey(key: String, legacyKey: String? = null): String? = synchronized(lock) {
         entries[key]?.let { return@synchronized it }
@@ -170,6 +195,7 @@ class AiTranslateCache private constructor(
 
     @JvmOverloads
     fun putByKey(key: String, translated: String, sanitized: Boolean = true) = synchronized(lock) {
+        if (invalidated) return@synchronized
         val clean = translated.trim()
         if (clean.isEmpty()) return
         entries[key] = clean
@@ -228,28 +254,26 @@ class AiTranslateCache private constructor(
 
     fun size(): Int = synchronized(lock) { entries.size }
 
+    @Synchronized
     fun clearAll() = synchronized(lock) {
         entries.clear()
         sanitizedKeys.clear()
         dirty = false
-        if (cacheFile.exists()) {
-            cacheFile.delete()
+        if (clearFiles(cacheFile, clearGenFile)) {
+            loadedClearGen = readClearGen(clearGenFile)
+            invalidated = false
         }
-        bumpClearGen(clearGenFile)
-        loadedClearGen = readClearGen(clearGenFile)
     }
 
+    // Only other flushes and clearAll share this monitor. In-memory hits never wait for disk I/O.
+    @Synchronized
     fun flushToDisk() {
+        if (wasClearedExternally()) {
+            synchronized(lock) { invalidateLocked() }
+            return
+        }
         val snapshot: LinkedHashMap<String, String>
         synchronized(lock) {
-            val diskGen = readClearGen(clearGenFile)
-            if (diskGen != loadedClearGen) {
-                // Another process cleared this cache; drop in-memory entries instead of resurrecting them.
-                entries.clear()
-                dirty = false
-                loadedClearGen = diskGen
-                return
-            }
             if (!dirty) return
             snapshot = LinkedHashMap(entries)
             dirty = false
@@ -275,8 +299,12 @@ class AiTranslateCache private constructor(
                 tmp.setWritable(true, true)
             } catch (_: Throwable) {
             }
-            if (!tmp.renameTo(cacheFile)) {
-                cacheFile.writeText(obj.toString(), Charsets.UTF_8)
+            withPublicationLock(clearGenFile) {
+                if (wasClearedExternally()) {
+                    synchronized(lock) { invalidateLocked() }
+                } else if (!tmp.renameTo(cacheFile)) {
+                    synchronized(lock) { dirty = true }
+                }
             }
         } catch (_: Throwable) {
             synchronized(lock) { dirty = true }

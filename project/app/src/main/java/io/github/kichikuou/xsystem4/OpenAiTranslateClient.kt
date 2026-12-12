@@ -57,7 +57,8 @@ object OpenAiTranslateClient {
     data class TranslateResult @JvmOverloads constructor(
         val translatedText: String,
         val latencyMs: Long,
-        val verifiedStateless: Boolean = false
+        val verifiedStateless: Boolean = false,
+        val verificationFailed: Boolean = false
     )
 
     class TranslateException(
@@ -185,12 +186,37 @@ object OpenAiTranslateClient {
         return sb.toString().trim()
     }
 
+    // Retry only against text the model actually saw, including the compact prompt's limits.
+    private fun requestHistory(
+        config: AiTranslateConfig.EffectiveConfig,
+        history: List<Pair<String, String>>,
+        compact: Boolean
+    ): List<Pair<String, String>> {
+        if (config.contextTurns <= 0) return emptyList()
+        if (!compact) {
+            return history.takeLast(config.contextTurns).filter { (src, dst) -> src.isNotBlank() && dst.isNotBlank() }
+        }
+        val (src, dst) = history.lastOrNull() ?: return emptyList()
+        if (src.isBlank() || dst.isBlank() || isIncompleteTrailingClause(src) || isIncompleteTrailingClause(dst)) {
+            return emptyList()
+        }
+        fun reference(line: String) = line.replace('\n', ' ').trim().take(200)
+        return listOf(reference(src) to reference(dst))
+    }
+
     @JvmOverloads
     fun buildRequestBody(
         config: AiTranslateConfig.EffectiveConfig,
         sourceText: String,
         recentHistory: List<Pair<String, String>>,
         compact: Boolean = false
+    ): JSONObject = buildBodyWithHistory(config, sourceText, requestHistory(config, recentHistory, compact), compact)
+
+    private fun buildBodyWithHistory(
+        config: AiTranslateConfig.EffectiveConfig,
+        sourceText: String,
+        historySlice: List<Pair<String, String>>,
+        compact: Boolean
     ): JSONObject {
         val messages = JSONArray()
         var systemContent = buildSystemPrompt(
@@ -200,24 +226,9 @@ object OpenAiTranslateClient {
             customPrompt = config.customPrompt,
             compact = compact
         )
-        val maxTurns = if (compact) minOf(config.contextTurns, 1) else config.contextTurns
-        val historySlice = if (maxTurns > 0) {
-            recentHistory.takeLast(maxTurns)
-        } else {
-            emptyList()
-        }
         if (compact) {
-            // In inject mode, attach the previous line strictly as read-only reference in the
-            // system prompt rather than an assistant turn so models never echo or continue the
-            // previous line's translation onto the current line. Also skip dangling mid-sentence
-            // fragments (e.g. lines ending with a comma or unclosed quote) which strongly tempt
-            // fast LLMs to repeat the first clause before translating the continuation line.
-            val prev = historySlice.lastOrNull()
-            if (prev != null && prev.first.isNotBlank() && prev.second.isNotBlank() &&
-                !isIncompleteTrailingClause(prev.first) && !isIncompleteTrailingClause(prev.second)
-            ) {
-                val prevSrc = prev.first.replace('\n', ' ').trim().take(200)
-                val prevDst = prev.second.replace('\n', ' ').trim().take(200)
+            // A read-only reference avoids continuing an earlier assistant turn in inject mode.
+            historySlice.lastOrNull()?.let { (prevSrc, prevDst) ->
                 systemContent = buildString {
                     append(systemContent)
                     append("\n\nPrevious line (reference ONLY — do NOT translate, merge, or repeat it):\n")
@@ -229,10 +240,8 @@ object OpenAiTranslateClient {
         } else {
             messages.put(JSONObject().put("role", "system").put("content", systemContent))
             for ((src, dst) in historySlice) {
-                if (src.isNotBlank() && dst.isNotBlank()) {
-                    messages.put(JSONObject().put("role", "user").put("content", src))
-                    messages.put(JSONObject().put("role", "assistant").put("content", dst))
-                }
+                messages.put(JSONObject().put("role", "user").put("content", src))
+                messages.put(JSONObject().put("role", "assistant").put("content", dst))
             }
         }
         messages.put(JSONObject().put("role", "user").put("content", sourceText))
@@ -1307,22 +1316,25 @@ object OpenAiTranslateClient {
         cancelHandle: CancelHandle? = null,
         compact: Boolean = false
     ): TranslateResult {
-        val baseBody = buildRequestBody(config, sourceText, recentHistory, compact = compact)
+        val history = requestHistory(config, recentHistory, compact)
+        val baseBody = buildBodyWithHistory(config, sourceText, history, compact)
         val (body, elapsed) = executeChatWithFallback(config, baseBody, cancelHandle)
-        var translated = sanitizeSingleTranslation(sourceText, extractTranslatedText(body))
-        var totalElapsed = elapsed
-        var verifiedStateless = recentHistory.isEmpty()
-        if (recentHistory.isNotEmpty() &&
-            cancelHandle?.cancelled != true &&
-            isContextEchoDuplicate(sourceText, translated, recentHistory)
+        val translated = sanitizeSingleTranslation(sourceText, extractTranslatedText(body))
+        if (history.isEmpty() || cancelHandle?.cancelled == true ||
+            !isContextEchoDuplicate(sourceText, translated, history)
         ) {
-            val retryBody = buildRequestBody(config, sourceText, emptyList(), compact = compact)
-            val (retryResp, retryElapsed) = executeChatWithFallback(config, retryBody, cancelHandle)
-            translated = sanitizeSingleTranslation(sourceText, extractTranslatedText(retryResp))
-            totalElapsed += retryElapsed
-            verifiedStateless = true
+            return TranslateResult(translated, elapsed, verifiedStateless = history.isEmpty())
         }
-        return TranslateResult(translated, totalElapsed, verifiedStateless)
+        // An optional echo check must not discard an otherwise usable response on network failure.
+        try {
+            val retryBody = buildBodyWithHistory(config, sourceText, emptyList(), compact)
+            val (retryResp, retryElapsed) = executeChatWithFallback(config, retryBody, cancelHandle)
+            val verified = sanitizeSingleTranslation(sourceText, extractTranslatedText(retryResp))
+            if (verified.isNotBlank()) return TranslateResult(verified, elapsed + retryElapsed, verifiedStateless = true)
+        } catch (e: TranslateException) {
+            if (cancelHandle?.cancelled == true) throw e
+        }
+        return TranslateResult(translated, elapsed, verificationFailed = true)
     }
 
     fun translateBatch(

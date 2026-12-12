@@ -638,11 +638,11 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
                     val appCtx = applicationContext
                     val key = gameKey
                     scope.launch {
-                        withContext(Dispatchers.IO) { AiTranslateCache.clear(appCtx, key) }
+                        val cleared = withContext(Dispatchers.IO) { AiTranslateCache.clear(appCtx, key) }
                         if (isFinishing || isDestroyed) return@launch
                         Toast.makeText(
                             this@AiTranslateSettingsActivity,
-                            R.string.ai_translate_cache_cleared,
+                            if (cleared) R.string.ai_translate_cache_cleared else R.string.ai_translate_cache_clear_failed,
                             Toast.LENGTH_SHORT
                         ).show()
                         refreshHeaderSummary()

@@ -69,6 +69,7 @@
     <string name="ai_translate_clear_cache_title">清空本游戏译文缓存</string>
     <string name="ai_translate_clear_cache_msg">确定清除本游戏已保存的本地翻译缓存吗？清除后再次遇到相同对话会重新请求 API。</string>
     <string name="ai_translate_cache_cleared">已清空本游戏译文缓存</string>
+    <string name="ai_translate_cache_clear_failed">清空译文缓存失败</string>
     <string name="ai_translate_status_ready">AI 翻译</string>
     <string name="ai_translate_status_unconfigured">未配置 API</string>
     <string name="ai_translate_status_translating">翻译中…</string>

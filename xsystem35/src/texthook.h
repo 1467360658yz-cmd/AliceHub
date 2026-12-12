@@ -40,6 +40,7 @@ void texthook_keywait(void);
 void texthook_android_set_capture_enabled(bool enabled);
 uint8_t *texthook_android_poll_captured(int64_t after_seq, size_t *out_len);
 bool texthook_android_is_inject_enabled(void);
+bool texthook_android_is_prefetch_enabled(void);
 char *texthook_android_begin_inject(const char *utf8, bool cache_only, bool *out_pending);
 char *texthook_android_poll_inject(const char *utf8, bool *out_still_running);
 char *texthook_android_translate_for_inject(const char *utf8, bool cache_only);

@@ -69,6 +69,7 @@
     <string name="ai_translate_clear_cache_title">翻訳キャッシュを削除</string>
     <string name="ai_translate_clear_cache_msg">このゲームのローカル翻訳キャッシュをすべて削除しますか？</string>
     <string name="ai_translate_cache_cleared">翻訳キャッシュを削除しました</string>
+    <string name="ai_translate_cache_clear_failed">翻訳キャッシュを削除できませんでした</string>
     <string name="ai_translate_status_ready">AI 翻訳</string>
     <string name="ai_translate_status_unconfigured">API 未設定</string>
     <string name="ai_translate_status_translating">翻訳中…</string>

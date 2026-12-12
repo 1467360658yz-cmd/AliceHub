@@ -1202,6 +1202,7 @@ struct text_capture_entry {
 
 static int text_capture_enabled = 0;
 static int text_inject_enabled = 0;
+static int text_prefetch_enabled = 0;
 static JavaVM *text_inject_jvm = NULL;
 static jclass text_inject_bridge_cls = NULL;
 static jmethodID text_inject_mid = NULL;
@@ -1367,7 +1368,8 @@ static Uint32 text_inject_last_prefetch_ticks = 0;
 
 void text_inject_prefetch_vm_strings(struct string **msgs, int start_idx, int nr_messages)
 {
-	if (!msgs || start_idx < 0 || start_idx >= nr_messages || !text_inject_is_enabled())
+	if (!msgs || start_idx < 0 || start_idx >= nr_messages ||
+	    !__atomic_load_n(&text_prefetch_enabled, __ATOMIC_RELAXED))
 		return;
 	if (input_get_touch_ctrl_skip() || key_is_down(VK_CONTROL) || msgskip_is_active())
 		return;
@@ -1537,7 +1539,7 @@ Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetTextCaptureEnabled(
 
 JNIEXPORT void JNICALL
 Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetInjectEnabled(
-		JNIEnv *env, jclass clazz, jboolean enabled)
+		JNIEnv *env, jclass clazz, jboolean enabled, jboolean prefetch_enabled)
 {
 	pthread_mutex_lock(&text_inject_jni_lock);
 	if (!text_inject_jvm) {
@@ -1577,6 +1579,7 @@ Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetInjectEnabled(
 	pthread_mutex_unlock(&text_inject_jni_lock);
 	text_inject_last_prefetch_msgs = NULL;
 	text_inject_last_prefetch_start = -1;
+	__atomic_store_n(&text_prefetch_enabled, prefetch_enabled == JNI_TRUE, __ATOMIC_RELEASE);
 	__atomic_store_n(&text_inject_enabled, enabled ? 1 : 0, __ATOMIC_RELEASE);
 }
 

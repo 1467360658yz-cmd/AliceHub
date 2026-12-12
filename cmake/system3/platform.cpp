@@ -244,6 +244,7 @@ struct Sys3CapEntry {
 
 std::atomic<bool> g_sys3_cap_enabled{false};
 std::atomic<bool> g_sys3_inject_enabled{false};
+std::atomic<bool> g_sys3_prefetch_enabled{false};
 JavaVM *g_sys3_inject_jvm = nullptr;
 jclass g_sys3_inject_bridge_cls = nullptr;
 jmethodID g_sys3_inject_mid = nullptr;
@@ -431,6 +432,11 @@ void alicehub_sys3_texthook_keywait(void)
 bool alicehub_sys3_is_inject_enabled(void)
 {
     return g_sys3_inject_enabled.load(std::memory_order_relaxed);
+}
+
+bool alicehub_sys3_is_prefetch_enabled(void)
+{
+    return g_sys3_prefetch_enabled.load(std::memory_order_relaxed);
 }
 
 extern void system3_drain_stale_taps_after_wait(void);
@@ -661,7 +667,7 @@ void alicehub_sys3_prefetch_batch(const char *payload_utf8, size_t len, bool blo
 
 JNIEXPORT void JNICALL
 Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetInjectEnabled(
-        JNIEnv *env, jclass clazz, jboolean enabled)
+        JNIEnv *env, jclass clazz, jboolean enabled, jboolean prefetch_enabled)
 {
     {
         std::lock_guard<std::mutex> lock(g_sys3_inject_jni_mutex);
@@ -704,6 +710,7 @@ Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetInjectEnabled(
             }
         }
     }
+    g_sys3_prefetch_enabled.store(prefetch_enabled == JNI_TRUE, std::memory_order_release);
     g_sys3_inject_enabled.store(enabled == JNI_TRUE, std::memory_order_release);
 }
 

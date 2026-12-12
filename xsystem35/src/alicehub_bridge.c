@@ -1327,6 +1327,7 @@ Java_io_github_kichikuou_xsystem4_DeveloperDebugHud_nativeGetRenderedFrameCount(
 }
 
 static int s35_inject_enabled = 0;
+static int s35_prefetch_enabled = 0;
 static JavaVM *s35_inject_jvm = NULL;
 static jclass s35_inject_bridge_cls = NULL;
 static jmethodID s35_inject_mid = NULL;
@@ -1337,6 +1338,10 @@ static pthread_mutex_t s35_inject_jni_lock = PTHREAD_MUTEX_INITIALIZER;
 
 bool texthook_android_is_inject_enabled(void) {
 	return __atomic_load_n(&s35_inject_enabled, __ATOMIC_RELAXED) != 0;
+}
+
+bool texthook_android_is_prefetch_enabled(void) {
+	return __atomic_load_n(&s35_prefetch_enabled, __ATOMIC_RELAXED) != 0;
 }
 
 static char *s35_copy_jbytearray(JNIEnv *env, jbyteArray arr) {
@@ -1557,7 +1562,7 @@ Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetTextCaptureEnabled(
 
 JNIEXPORT void JNICALL
 Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetInjectEnabled(
-	JNIEnv *env, jclass clazz, jboolean enabled) {
+	JNIEnv *env, jclass clazz, jboolean enabled, jboolean prefetch_enabled) {
 	pthread_mutex_lock(&s35_inject_jni_lock);
 	if (!s35_inject_jvm) {
 		(*env)->GetJavaVM(env, &s35_inject_jvm);
@@ -1594,6 +1599,7 @@ Java_io_github_kichikuou_xsystem4_AiTranslateBridge_nativeSetInjectEnabled(
 		}
 	}
 	pthread_mutex_unlock(&s35_inject_jni_lock);
+	__atomic_store_n(&s35_prefetch_enabled, prefetch_enabled == JNI_TRUE, __ATOMIC_RELEASE);
 	__atomic_store_n(&s35_inject_enabled, enabled == JNI_TRUE ? 1 : 0, __ATOMIC_RELEASE);
 }
 

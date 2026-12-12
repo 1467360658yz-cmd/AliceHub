@@ -217,6 +217,8 @@ typedef union SDL_Event {
 
 // Test-controlled hooks
 Uint32 SDL_GetTicks(void);
+void SDL_PumpEvents(void);
+void SDL_FlushEvent(Uint32 type);
 int SDL_PollEvent(SDL_Event *e);
 int SDL_PushEvent(SDL_Event *e);
 Uint32 SDL_RegisterEvents(int numevents);
@@ -320,6 +322,17 @@ static void eq_push(SDL_Event e) {
 }
 
 Uint32 SDL_GetTicks(void) { return g_ticks; }
+
+void SDL_PumpEvents(void) {}
+
+void SDL_FlushEvent(Uint32 type) {
+    int dst = g_eq_head;
+    for (int i = g_eq_head; i < g_eq_tail; ++i) {
+        if (g_eq[i].type != type)
+            g_eq[dst++] = g_eq[i];
+    }
+    g_eq_tail = dst;
+}
 
 int SDL_PollEvent(SDL_Event *e) {
     if (g_eq_head >= g_eq_tail)
@@ -812,6 +825,23 @@ static void test_13_two_finger_right_click_preserves_cursor_position(void) {
     assert(p.x == 320 && p.y == 240);
 }
 
+static void test_14_translation_wait_drains_taps_only(void) {
+    reset_env();
+    eq_push(mk_finger(SDL_EVENT_FINGER_DOWN, 1, 0.3f, 0.4f));
+    eq_push((SDL_Event){ .type = SDL_KEYDOWN });
+    eq_push(mk_finger(SDL_EVENT_FINGER_MOTION, 1, 0.4f, 0.4f));
+    eq_push(mk_finger(SDL_EVENT_FINGER_UP, 1, 0.4f, 0.4f));
+    eq_push((SDL_Event){ .type = SDL_MOUSEBUTTONDOWN });
+    eq_push((SDL_Event){ .type = SDL_QUIT });
+    eq_push((SDL_Event){ .type = SDL_MOUSEBUTTONUP });
+    event_drain_stale_input_after_wait();
+    assert(!event_is_touch_button_active());
+    SDL_Event e;
+    assert(SDL_PollEvent(&e) && e.type == SDL_KEYDOWN);
+    assert(SDL_PollEvent(&e) && e.type == SDL_QUIT);
+    assert(!SDL_PollEvent(&e));
+}
+
 int main(void) {
     event_init();
     test_1_fast_two_finger_tap_when_os_count_is_zero();
@@ -827,8 +857,9 @@ int main(void) {
     test_11_held_finger_plus_second_finger_cancels_left_without_release_edge();
     test_12_quick_single_batch_drag_drops_at_end_position();
     test_13_two_finger_right_click_preserves_cursor_position();
+    test_14_translation_wait_drains_taps_only();
     event_remove();
-    printf("ALL 13 xsystem35 touch right-click ASan/UBSan tests PASSED!\n");
+    printf("ALL 14 xsystem35 touch right-click ASan/UBSan tests PASSED!\n");
     return 0;
 }
 """
@@ -862,7 +893,7 @@ class XSystem35TouchRightClickRegressions(unittest.TestCase):
             ]
             subprocess.run(cmd, check=True)
             res = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
-            self.assertIn("ALL 13 xsystem35 touch right-click ASan/UBSan tests PASSED!", res.stdout)
+            self.assertIn("ALL 14 xsystem35 touch right-click ASan/UBSan tests PASSED!", res.stdout)
 
 
 if __name__ == "__main__":
