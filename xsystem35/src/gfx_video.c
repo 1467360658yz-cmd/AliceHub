@@ -31,6 +31,8 @@
 #endif
 #ifdef __ANDROID__
 #include <dlfcn.h>
+#include "../../cmake/android/frame_pacer.h"
+#include "../../cmake/android/frame_stats.h"
 #include <errno.h>
 #include <time.h>
 #include <unistd.h>
@@ -66,8 +68,6 @@ static void makeDIB(int width, int height, int depth);
 
 #ifdef __ANDROID__
 #define EGL_DRAW_SURFACE_ENUM 0x3059
-#define ANDROID_ADPF_TARGET_NS 12500000LL
-#define ANDROID_FRAME_PERIOD_NS 16666667LL
 
 typedef void *(*pfn_eglGetCurrentDisplay_t)(void);
 typedef void *(*pfn_eglGetCurrentSurface_t)(int readdraw);
@@ -98,19 +98,16 @@ static pfn_adpf_close_session_t s_pfn_adpf_close = NULL;
 static int64_t s_adpf_min_interval_ns = 16000000LL;
 static int64_t s_last_adpf_report_ns = 0;
 
-static int64_t s_last_frame_end_ns = 0;
+static struct android_frame_pacer s_pacer;
+static int s_refresh_hz;
+static int64_t s_refresh_check_ns;
+static struct android_frame_pacer s_idle_pacer;
+static bool s_vsync = true;
 static int64_t s_work_start_ns = 0;
 static int64_t s_frame_sleep_ns = 0;
 static int64_t s_work_cputime_start_ns = 0;
 static bool s_android_in_background = false;
 static bool s_adpf_needs_focus_refresh = false;
-
-static inline int64_t android_monotonic_ns(void) {
-	struct timespec ts;
-	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
-		return 0;
-	return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
-}
 
 static inline int64_t android_thread_cputime_ns(void) {
 	struct timespec ts;
@@ -128,12 +125,15 @@ static void android_apply_render_thread_sched(void) {
 static void android_apply_vsync(void) {
 #if XSYSTEM35_SDL_VERSION == 2 && SDL_VERSION_ATLEAST(2, 0, 18)
 	if (gfx_renderer)
-		SDL_RenderSetVSync(gfx_renderer, 1);
+		SDL_RenderSetVSync(gfx_renderer, s_vsync ? 1 : 0);
 #endif
 }
 
 static void android_reset_pacer_timestamps(void) {
-	s_last_frame_end_ns = 0;
+	s_pacer.last_end_ns = 0;
+	s_refresh_check_ns = 0;
+	frame_stats_reset();
+	s_idle_pacer.last_end_ns = 0;
 	s_work_start_ns = 0;
 	s_frame_sleep_ns = 0;
 	s_work_cputime_start_ns = 0;
@@ -160,10 +160,15 @@ static void android_adpf_open_session(void) {
 			s_adpf_min_interval_ns = rate;
 	}
 	int32_t tid = (int32_t)gettid();
-	s_adpf_session = s_pfn_adpf_create(mgr, &tid, 1, ANDROID_ADPF_TARGET_NS);
+	s_adpf_session = s_pfn_adpf_create(mgr, &tid, 1, s_pacer.period_ns * 3 / 4);
 }
 
 static void android_perf_pacing_init(void) {
+	frame_pacer_init(&s_pacer, SDL_getenv("ALICEHUB_TARGET_FPS"));
+	// Polling a static screen should not speed up game logic on a high-refresh panel.
+	frame_pacer_init(&s_idle_pacer, "60");
+	android_apply_vsync();
+	android_reset_pacer_timestamps();
 	SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
 	SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE_PAUSEAUDIO, "1");
 	android_apply_render_thread_sched();
@@ -245,8 +250,8 @@ void gfx_android_delay(Uint32 ms) {
 #endif
 }
 
-void gfx_android_pre_present(void) {
 #ifdef __ANDROID__
+static void android_report_work(void) {
 	int64_t work_end_ns = android_monotonic_ns();
 	if (!s_android_in_background && s_adpf_session && s_pfn_adpf_report &&
 	    s_work_start_ns > 0 && work_end_ns > s_work_start_ns) {
@@ -262,74 +267,54 @@ void gfx_android_pre_present(void) {
 		}
 		if (actual_ns < 500000LL)
 			actual_ns = 500000LL;
-		else if (actual_ns > 20000000LL)
-			actual_ns = 20000000LL;
-		if (actual_ns >= 10500000LL ||
+		else if (actual_ns > s_pacer.period_ns * 2)
+			actual_ns = s_pacer.period_ns * 2;
+		if (actual_ns >= s_pacer.period_ns * 5 / 8 ||
 		    (work_end_ns - s_last_adpf_report_ns) >= s_adpf_min_interval_ns) {
 			s_pfn_adpf_report(s_adpf_session, actual_ns);
 			s_last_adpf_report_ns = work_end_ns;
 		}
 	}
 	s_frame_sleep_ns = 0;
-#endif
 }
 
 void gfx_android_on_pre_swap(void) {
-#ifdef __ANDROID__
-	if (s_last_frame_end_ns > 0 &&
-	    s_pfn_egl_pres_time && s_pfn_egl_cur_dpy && s_pfn_egl_cur_surf) {
-		static bool s_high_hz_cached = false;
-		static int64_t s_high_hz_checked_ns = 0;
-		int64_t now_ns = android_monotonic_ns();
-		if (gfx_window && (s_high_hz_checked_ns == 0 || (now_ns - s_high_hz_checked_ns) >= 2000000000LL)) {
-			s_high_hz_checked_ns = now_ns;
-			SDL_DisplayMode dm;
-			s_high_hz_cached = (sdl_GetCurrentDisplayMode(&dm) && dm.refresh_rate >= 105);
-		}
-		if (s_high_hz_cached) {
-			int64_t present_ns = s_last_frame_end_ns + 12000000LL;
-			if (now_ns > 0 && present_ns > now_ns && (present_ns - now_ns) < 25000000LL) {
-				void *dpy = s_pfn_egl_cur_dpy();
-				void *surf = dpy ? s_pfn_egl_cur_surf(EGL_DRAW_SURFACE_ENUM) : NULL;
-				if (dpy && surf)
-					s_pfn_egl_pres_time(dpy, surf, present_ns);
-			}
-		}
+	android_report_work();
+	if (!s_vsync || !s_pacer.last_end_ns ||
+	    !s_pfn_egl_pres_time || !s_pfn_egl_cur_dpy || !s_pfn_egl_cur_surf)
+		return;
+	int64_t now_ns = android_monotonic_ns();
+	if (!s_refresh_check_ns || now_ns - s_refresh_check_ns >= 2000000000LL) {
+		SDL_DisplayMode dm;
+		s_refresh_hz = gfx_window && sdl_GetCurrentDisplayMode(&dm) ? dm.refresh_rate : 0;
+		s_refresh_check_ns = now_ns;
 	}
-#endif
+	int64_t present_ns = frame_pacer_presentation(&s_pacer, s_refresh_hz, now_ns);
+	if (present_ns) {
+		void *dpy = s_pfn_egl_cur_dpy();
+		void *surf = dpy ? s_pfn_egl_cur_surf(EGL_DRAW_SURFACE_ENUM) : NULL;
+		if (dpy && surf)
+			s_pfn_egl_pres_time(dpy, surf, present_ns);
+	}
 }
 
 void gfx_android_post_present_wait(void) {
-#ifdef __ANDROID__
 	int64_t after_swap_ns = android_monotonic_ns();
-	if (after_swap_ns > 0) {
-		int64_t target_end_ns = (s_last_frame_end_ns > 0)
-			? (s_last_frame_end_ns + ANDROID_FRAME_PERIOD_NS) : 0;
-		if (target_end_ns > after_swap_ns + 300000LL &&
-		    (target_end_ns - after_swap_ns) < 17000000LL) {
-			struct timespec ts = {
-				.tv_sec  = (time_t)(target_end_ns / 1000000000LL),
-				.tv_nsec = (long)(target_end_ns % 1000000000LL),
-			};
-			while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {
-			}
-			after_swap_ns = android_monotonic_ns();
-		}
-		if (target_end_ns > 0 && after_swap_ns >= target_end_ns &&
-		    (after_swap_ns - target_end_ns) < 1500000LL)
-			s_last_frame_end_ns = target_end_ns;
-		else
-			s_last_frame_end_ns = after_swap_ns;
-	} else {
-		s_last_frame_end_ns = 0;
-	}
-	s_work_start_ns = after_swap_ns;
+	frame_stats_record(after_swap_ns);
+	s_work_start_ns = frame_pacer_wait(&s_pacer, after_swap_ns);
+	s_idle_pacer.last_end_ns = s_pacer.last_end_ns;
 	s_work_cputime_start_ns = android_thread_cputime_ns();
 	s_frame_sleep_ns = 0;
-#endif
 }
 
-/* SDL の初期化 */
+void gfx_android_wait_idle(void) {
+	int64_t now_ns = android_monotonic_ns();
+	int64_t end_ns = frame_pacer_wait(&s_idle_pacer, now_ns);
+	if (end_ns > now_ns)
+		s_frame_sleep_ns += end_ns - now_ns;
+}
+#endif
+
 int gfx_Initialize(const char *render_driver) {
 	window_init(render_driver);
 	
@@ -438,11 +423,8 @@ static void window_init(const char *render_driver) {
 #ifdef __ANDROID__
 	SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
 	SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE_PAUSEAUDIO, "1");
-	{
-		const char *vsync_env = getenv("ALICEHUB_FORCE_VSYNC");
-		const char *vsync_val = (vsync_env && (!strcmp(vsync_env, "off") || !strcmp(vsync_env, "0"))) ? "0" : "1";
-		SDL_SetHint(SDL_HINT_RENDER_VSYNC, vsync_val);
-	}
+	s_vsync = frame_pacer_vsync(SDL_getenv("ALICEHUB_FORCE_VSYNC"), true);
+	SDL_SetHint(SDL_HINT_RENDER_VSYNC, s_vsync ? "1" : "0");
 	SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
 	// SDL3 hides the system bars only for a fullscreen window.
 	flags |= SDL_WINDOW_FULLSCREEN;

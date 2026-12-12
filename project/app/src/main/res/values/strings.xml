@@ -146,6 +146,10 @@
     <string name="dev_section_engine">Engine Overrides</string>
     <string name="dev_force_rgba_title">Force RGBA FBO</string>
     <string name="dev_force_rgba_desc">Workaround for broken RGB render targets</string>
+    <string name="target_fps_title">Target frame rate</string>
+    <string name="target_fps_global">Global (%1$d FPS)</string>
+    <string name="target_fps_desc">The cap defaults to 60 FPS and takes effect on the next game launch. Actual FPS depends on the device and game. Higher rates may cause compatibility issues. VSync controls display synchronization separately.</string>
+    <string name="target_fps_value">%1$d FPS</string>
     <string name="dev_vsync_title">VSync</string>
     <string name="dev_vsync_on">On</string>
     <string name="dev_vsync_off">Off</string>

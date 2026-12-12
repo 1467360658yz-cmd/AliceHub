@@ -494,7 +494,13 @@ int main(void) {
 
 #define EGL_DRAW_SURFACE_ENUM 0x3059
 #define ANDROID_LOG_WARN 5
-#define ANDROID_FRAME_PERIOD_NS 16666667LL
+#include "frame_pacer.h"
+static uint64_t android_rendered_frames;
+static struct android_frame_pacer s_pacer;
+static int s_refresh_hz;
+static int64_t s_refresh_check_ns;
+static unsigned collected_frames;
+static void frame_stats_record(int64_t now_ns) { assert(now_ns > 0); collected_frames++; }
 #define SDL_SYSWM_ANDROID 5
 #define SDL_VERSION(x) do { (x)->major = 2; } while (0)
 
@@ -564,7 +570,6 @@ static unsigned int (*s_pfn_egl_pres_time)(void *, void *, int64_t) = NULL;
 static void *(*s_pfn_egl_cur_dpy)(void) = NULL;
 static int64_t s_adpf_min_interval_ns = 16000000LL;
 static int64_t s_last_adpf_report_ns = 0;
-static int64_t s_last_frame_end_ns = 0;
 static int64_t s_work_start_ns = 0;
 static int64_t s_frame_sleep_ns = 0;
 static int64_t s_work_cputime_start_ns = 0;
@@ -594,9 +599,8 @@ static void *(*s_pfn_egl_cur_surf)(int) = mock_get_cur_surf;
 static bool is_app_in_background(void) { return s_android_in_background; }
 static int __android_log_print(int prio, const char *tag, const char *fmt, ...) { (void)prio; (void)tag; (void)fmt; return 0; }
 static void trace_resume_gl_state(const char *p) { (void)p; }
-static int64_t android_monotonic_ns(void) { return 1000000LL; }
 static int64_t android_thread_cputime_ns(void) { return 1000000LL; }
-static void android_reset_pacer_timestamps(void) { s_last_frame_end_ns = 0; }
+static void android_reset_pacer_timestamps(void) { s_pacer.last_end_ns = 0; }
 static int SDL_GetWindowDisplayIndex(SDL_Window *w) { (void)w; return 0; }
 static int SDL_GetCurrentDisplayMode(int idx, SDL_DisplayMode *dm) { (void)idx; dm->refresh_rate = 60; return 0; }
 static bool SDL_GetWindowWMInfo(SDL_Window *w, SDL_SysWMinfo *info) {
@@ -731,10 +735,12 @@ int main(void) {
     assert(swap_call_idx == 2);
     assert(last_swap_succeeded == false);
     assert(has_backup_main_surface == true);
+    // Only successful swaps contribute to performance statistics, even on retries.
+    assert(android_rendered_frames == 2 && collected_frames == 2);
     return 0;
 }
 """
-        run_c_program(code, ["-D__ANDROID__"])
+        run_c_program(code, ["-D__ANDROID__", "-I", str(ROOT / "cmake/android")])
 
     def test_android_lifecycle_and_effect_invariants(self):
         sdl_act = (ROOT / "project/app/src/main/java/org/libsdl/app/SDLActivity.java").read_text(encoding="utf-8")

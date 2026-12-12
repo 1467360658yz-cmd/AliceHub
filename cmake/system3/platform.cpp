@@ -12,6 +12,8 @@
 #include <deque>
 #include <fcntl.h>
 #include <jni.h>
+#include "../android/frame_pacer.h"
+#include "../android/frame_stats.h"
 #include <limits.h>
 #include <mutex>
 #include <pthread.h>
@@ -331,13 +333,34 @@ void alicehub_sys3_init_android_logging(int argc, char **argv)
     }
 }
 
+static android_frame_pacer sys3_pacer;
+static std::atomic<uint64_t> sys3_rendered_frames{0};
+
+void alicehub_sys3_reset_pacing()
+{
+    sys3_pacer.last_end_ns = 0;
+    frame_stats_reset();
+}
+
+void alicehub_sys3_frame_presented()
+{
+    int64_t now = android_monotonic_ns();
+    sys3_rendered_frames.fetch_add(1, std::memory_order_relaxed);
+    frame_stats_record(now);
+    frame_pacer_wait(&sys3_pacer, now);
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_io_github_kichikuou_xsystem4_DeveloperDebugHud_nativeGetRenderedFrameCount(JNIEnv *, jclass)
+{
+    return static_cast<jlong>(sys3_rendered_frames.load(std::memory_order_relaxed));
+}
+
 SDL_Renderer *alicehub_sys3_create_android_renderer(SDL_Window *window)
 {
-    const char *vsync_env = std::getenv("ALICEHUB_FORCE_VSYNC");
-    bool use_vsync = true;
-    if (vsync_env && (std::strcmp(vsync_env, "off") == 0 || std::strcmp(vsync_env, "0") == 0)) {
-        use_vsync = false;
-    }
+    frame_pacer_init(&sys3_pacer, SDL_getenv("ALICEHUB_TARGET_FPS"));
+    frame_stats_reset();
+    bool use_vsync = frame_pacer_vsync(SDL_getenv("ALICEHUB_FORCE_VSYNC"), true);
     SDL_SetHint(SDL_HINT_RENDER_VSYNC, use_vsync ? "1" : "0");
     Uint32 vsync_flag = use_vsync ? SDL_RENDERER_PRESENTVSYNC : 0;
 

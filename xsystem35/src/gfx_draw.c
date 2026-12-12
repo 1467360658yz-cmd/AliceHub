@@ -142,6 +142,7 @@ void gfx_updateScreen(void) {
 	SDL_RenderPresent(gfx_renderer);
 #ifdef __ANDROID__
 	__atomic_fetch_add(&s35_android_rendered_frames, 1, __ATOMIC_RELAXED);
+	gfx_android_post_present_wait();
 #endif
 	gfx_dirty = false;
 }

@@ -145,6 +145,9 @@
     <string name="dev_section_engine">エンジン上書き</string>
     <string name="dev_force_rgba_title">RGBA FBO 強制</string>
     <string name="dev_force_rgba_desc">一部 GPU の RGB 描画不具合を回避</string>
+    <string name="target_fps_title">目標フレームレート</string>
+    <string name="target_fps_global">全体設定（%1$d FPS）</string>
+    <string name="target_fps_desc">上限は標準で 60 FPS です。次回のゲーム起動時に適用されます。実際のフレームレートは端末とゲームに依存し、高い値では互換性の問題が起こる場合があります。垂直同期は別に設定できます。</string>
     <string name="dev_vsync_title">VSync 垂直同期</string>
     <string name="dev_vsync_on">オン</string>
     <string name="dev_vsync_off">オフ</string>

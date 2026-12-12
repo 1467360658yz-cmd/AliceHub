@@ -344,12 +344,17 @@ void sys_sleep(int msec) {
 		return;
 	}
 	msec = sys_scale_sleep_ms(msec);
+#ifdef __ANDROID__
+	Uint32 start = SDL_GetTicks();
+#endif
 	gfx_updateScreen();
 	dbg_onsleep();
 #ifdef __EMSCRIPTEN__
 	emscripten_sleep(msec);
 #elif defined(__ANDROID__)
-	gfx_android_delay(msec);
+	// Drawing may have already consumed the requested sleep budget.
+	Uint32 elapsed = SDL_GetTicks() - start;
+	gfx_android_delay(elapsed < (Uint32)msec ? (Uint32)msec - elapsed : 0);
 #else
 	while (msec > 0 && !sys_is_quit_requested()) {
 		int chunk = msec > 50 ? 50 : msec;
@@ -379,10 +384,11 @@ void sys_wait_vsync(void) {
 		return;
 	}
 #ifdef __ANDROID__
-	gfx_android_pre_present();
+	uint64_t before = gfx_android_get_rendered_frame_count();
 	gfx_updateScreen();
 	dbg_onsleep();
-	gfx_android_post_present_wait();
+	if (gfx_android_get_rendered_frame_count() == before)
+		gfx_android_wait_idle();
 #else
 	static Uint32 s_last_vsync_tick = 0;
 	gfx_updateScreen();

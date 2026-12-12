@@ -1551,6 +1551,8 @@ int main(void) {
 #include <stdarg.h>
 
 typedef uint8_t jboolean;
+typedef int8_t jbyte;
+typedef int64_t jlong;
 typedef uint16_t jchar;
 typedef int32_t jint;
 typedef int32_t jsize;
@@ -1558,8 +1560,12 @@ typedef float jfloat;
 typedef void *jobject;
 typedef jobject jclass;
 typedef jobject jstring;
+typedef jobject jbyteArray;
 typedef void *jmethodID;
 
+#define JNI_VERSION_1_6 0x00010006
+#define JNI_OK 0
+#define JNI_EDETACHED (-2)
 #define JNI_FALSE 0
 #define JNI_TRUE 1
 #define JNIEXPORT
@@ -1568,7 +1574,23 @@ typedef void *jmethodID;
 struct JNINativeInterface_;
 typedef const struct JNINativeInterface_ *JNIEnv;
 
+typedef const struct JNIInvokeInterface_ *JavaVM;
+struct JNIInvokeInterface_ {
+    jint (*GetEnv)(JavaVM *, void **, jint);
+    jint (*AttachCurrentThread)(JavaVM *, JNIEnv **, void *);
+    jint (*DetachCurrentThread)(JavaVM *);
+};
+
 struct JNINativeInterface_ {
+    jint (*GetJavaVM)(JNIEnv *, JavaVM **);
+    jobject (*NewGlobalRef)(JNIEnv *, jobject);
+    jmethodID (*GetStaticMethodID)(JNIEnv *, jclass, const char *, const char *);
+    jobject (*CallStaticObjectMethod)(JNIEnv *, jclass, jmethodID, ...);
+    void (*CallStaticVoidMethod)(JNIEnv *, jclass, jmethodID, ...);
+    jbyteArray (*NewByteArray)(JNIEnv *, jsize);
+    jsize (*GetArrayLength)(JNIEnv *, jbyteArray);
+    void (*GetByteArrayRegion)(JNIEnv *, jbyteArray, jsize, jsize, jbyte *);
+    void (*SetByteArrayRegion)(JNIEnv *, jbyteArray, jsize, jsize, const jbyte *);
     jint (*PushLocalFrame)(JNIEnv *env, jint capacity);
     jobject (*PopLocalFrame)(JNIEnv *env, jobject result);
     void (*DeleteLocalRef)(JNIEnv *env, jobject ref);
@@ -2017,6 +2039,9 @@ int main(void) {
 
 #include "sdl_compat.h"
 #include "alicehub_bridge.h"
+#include "nact.h"
+
+extern jlong Java_io_github_kichikuou_xsystem4_DeveloperDebugHud_nativeGetRenderedFrameCount(JNIEnv *, jclass);
 
 extern void Java_io_github_kichikuou_xsystem4_GamepadBridge_nativeSetGamepadConfigJson(JNIEnv *, jclass, jstring);
 extern void Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeApplyLiveAction(JNIEnv *, jclass, jstring);
@@ -2027,6 +2052,17 @@ extern jint Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeGetGameSp
 extern jboolean Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeExportPcSaveFile(JNIEnv *, jclass, jstring, jstring);
 
 // Stubs for xsystem35 runtime hooks used by alicehub_bridge.c
+NACTINFO *nact;
+int font_user_font_status(void) { return 0; }
+uint64_t gfx_android_get_rendered_frame_count(void) { return UINT64_C(0x100000005); }
+void texthook_android_set_capture_enabled(bool enabled) { (void)enabled; }
+uint8_t *texthook_android_poll_captured(int64_t seq, size_t *len) {
+    (void)seq; *len = 0; return NULL;
+}
+bool sys_is_quit_requested(void) { return false; }
+void SDL_PumpEvents(void) {}
+void SDL_Delay(Uint32 ms) { (void)ms; }
+void event_drain_stale_input_after_wait(void) {}
 static int stub_game_speed = 100;
 int sys_set_game_speed_percent(int pct) { stub_game_speed = pct; return pct; }
 int sys_get_game_speed_percent(void) { return stub_game_speed; }
@@ -2140,6 +2176,10 @@ int main(void) {
     // 5. Game speed JNI bridge round-trip
     Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetGameSpeed(&g_env, NULL, 250);
     assert(Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeGetGameSpeed(&g_env, NULL) == 250);
+
+    // The HUD's JNI return type must preserve frame counts beyond 32 bits.
+    assert(Java_io_github_kichikuou_xsystem4_DeveloperDebugHud_nativeGetRenderedFrameCount(
+               &g_env, NULL) == INT64_C(0x100000005));
     return 0;
 }
 """
@@ -2652,11 +2692,19 @@ int main() {
         ags_cpp = (sys3_build / "ags.cpp").read_text(encoding="utf-8")
         self.assertIn("ags_setAntialiasedStringMode(!config.no_antialias);", ags_cpp)
         self.assertIn("SDL_DestroyTexture(scanline_texture);", ags_cpp)
-        self.assertIn("SDL_QueryTexture(sdlTexture, NULL, NULL, &tex_w, &tex_h)", ags_cpp)
+        self.assertIn("g_ags_tex_w != screen_width || g_ags_tex_h != screen_height", ags_cpp)
+        self.assertIn("g_ags_tex_w = sdlTexture ? screen_width : 0;", ags_cpp)
+        self.assertIn("g_ags_tex_h = sdlTexture ? screen_height : 0;", ags_cpp)
+        cache = sys3_build / "CMakeCache.txt"
+        if cache.exists() and "CMAKE_ANDROID_ARCH_ABI:" in cache.read_text():
+            self.assertIn("\talicehub_sys3_reset_pacing();", ags_cpp)
+            self.assertIn("\talicehub_sys3_frame_presented();", ags_cpp)
+            self.assertLess(ags_cpp.index("SDL_RenderPresent(g_renderer);"),
+                            ags_cpp.index("\talicehub_sys3_frame_presented();"))
         self.assertIn("if (SDL_LockTextureToSurface(sdlTexture, &dirty_rect, &sf) != 0 || !sf)", ags_cpp)
 
         mako_cpp = (sys3_build / "mako.cpp").read_text(encoding="utf-8")
-        self.assertIn("if (g_device && !midi->is_available())", mako_cpp)
+        self.assertIn("if (!midi->is_available())\n\t\tuse_fm = true;", mako_cpp)
         self.assertIn("data.size() < 4 + 9 * 4", mako_cpp)
 
         nact_input = (sys3_build / "nact_input.cpp").read_text(encoding="utf-8")

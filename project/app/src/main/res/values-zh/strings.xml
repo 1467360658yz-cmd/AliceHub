@@ -145,6 +145,9 @@
     <string name="dev_section_engine">引擎覆写</string>
     <string name="dev_force_rgba_title">强制 RGBA 帧缓冲</string>
     <string name="dev_force_rgba_desc">兼容部分手机 RGB 渲染异常</string>
+    <string name="target_fps_title">目标帧率</string>
+    <string name="target_fps_global">跟随全局（%1$d FPS）</string>
+    <string name="target_fps_desc">帧率上限默认为 60 FPS，下次启动游戏时生效。实际帧率受设备和游戏限制，高帧率可能引发兼容性问题。垂直同步可单独设置。</string>
     <string name="dev_vsync_title">VSync 垂直同步</string>
     <string name="dev_vsync_on">开启</string>
     <string name="dev_vsync_off">关闭</string>

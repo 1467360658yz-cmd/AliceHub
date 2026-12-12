@@ -7146,6 +7146,10 @@ bool read_rwops_all(SDL_RWops* rw, std::vector<uint8_t>& out)
 void ags_set_backgrounded(bool backgrounded)
 {
 	g_ags_backgrounded = backgrounded;
+#ifdef __ANDROID__
+	extern void alicehub_sys3_reset_pacing();
+	alicehub_sys3_reset_pacing();
+#endif
 	if (!backgrounded)
 		g_ags_force_present = true;
 }
@@ -7793,6 +7797,15 @@ alicehub_patch_replace(patched_sdlmain_cpp
 		FILEIO::set_savedir(".");
 	}]=]
   "sdlmain.cpp reset FILEIO::savedir when save_dir is empty")
+
+if(ANDROID)
+  alicehub_patch_replace(patched_ags_cpp
+    [=[	SDL_RenderPresent(g_renderer);]=]
+    [=[	SDL_RenderPresent(g_renderer);
+	extern void alicehub_sys3_frame_presented();
+	alicehub_sys3_frame_presented();]=]
+    "ags.cpp Android frame pacing and HUD sampling after a dirty present")
+endif()
 
 if(NOT NINTENDO_SWITCH AND NOT ALICEHUB_LINUX)
   file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ags.cpp" CONTENT "${patched_ags_cpp}" @ONLY)

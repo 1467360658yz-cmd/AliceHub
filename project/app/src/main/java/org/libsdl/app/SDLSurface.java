@@ -42,8 +42,15 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
     public boolean mIsSurfaceReady;
 
     // Startup
+    private final int mTargetFps;
+
     public SDLSurface(Context context) {
+        this(context, 60);
+    }
+
+    public SDLSurface(Context context, int targetFps) {
         super(context);
+        mTargetFps = targetFps;
         getHolder().addCallback(this);
 
         setFocusable(true);
@@ -121,19 +128,19 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         return getHolder().getSurface();
     }
 
-    private static void applyPreferredFrameRate(SurfaceHolder holder) {
+    private void applyPreferredFrameRate(SurfaceHolder holder) {
         if (Build.VERSION.SDK_INT >= 30 && holder != null) {
             try {
                 Surface surface = holder.getSurface();
                 if (surface != null && surface.isValid()) {
                     if (Build.VERSION.SDK_INT >= 31) {
                         surface.setFrameRate(
-                            60.0f,
+                            mTargetFps,
                             Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
                             Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS
                         );
                     } else {
-                        surface.setFrameRate(60.0f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+                        surface.setFrameRate(mTargetFps, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
                     }
                 }
             } catch (Throwable ignored) {
