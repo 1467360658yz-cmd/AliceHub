@@ -1293,7 +1293,7 @@ private class TouchGestureAnimationView(
             tmpRect.set(px, py, px + pw, py + ph)
             fillPaint.color = withAlpha(accentColor, 0.92f * pillVis)
             canvas.drawRoundRect(tmpRect, ph / 2f, ph / 2f, fillPaint)
-            textPaint.color = withAlpha(Color.WHITE, pillVis)
+            textPaint.color = withAlpha(UiKit.contrastOn(accentColor), pillVis)
             textPaint.textSize = 8f * u
             canvas.drawText("Ctrl ▸▸", tmpRect.centerX(), tmpRect.centerY() + 2.8f * u, textPaint)
         }

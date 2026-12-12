@@ -195,19 +195,48 @@ enum HubPalette: String, CaseIterable, Identifiable {
     }
 
     private static func tuneLightPrimary(hue: CGFloat, rawSat: CGFloat, rawVal: CGFloat, original: UIColor) -> UIColor {
-        if contrastRatio(original, .white) >= 4.2 && rawVal >= 0.20 {
-            return original
+        let base: UIColor
+        if rawVal < 0.20 {
+            let sat = rawSat < 0.08 ? rawSat : max(0.35, min(0.92, rawSat))
+            base = UIColor(hue: hue, saturation: sat, brightness: 0.24, alpha: 1)
+        } else {
+            base = original
         }
-        let sat = rawSat < 0.08 ? rawSat : max(0.35, min(0.92, rawSat))
-        var val = max(0.24, min(0.78, rawVal))
-        var candidate = UIColor(hue: hue, saturation: sat, brightness: val, alpha: 1)
-        var steps = 0
-        while contrastRatio(candidate, .white) < 4.2 && val > 0.24 && steps < 18 {
-            val = max(0.24, val - 0.035)
-            candidate = UIColor(hue: hue, saturation: sat, brightness: val, alpha: 1)
-            steps += 1
+        if contrastRatio(base, .white) >= 4.75 {
+            return base
         }
-        return candidate
+
+        var h: CGFloat = 0, s: CGFloat = 0, v: CGFloat = 0, a: CGFloat = 0
+        base.getHue(&h, saturation: &s, brightness: &v, alpha: &a)
+        let hDeg = h * 360.0
+        let target: CGFloat = 5.15
+
+        func candidate(for val: CGFloat) -> UIColor {
+            let drop = max(0, v - val)
+            var hAdj = hDeg
+            var sAdj = s
+            if s >= 0.25 && hDeg >= 38.0 && hDeg <= 72.0 {
+                let weight = hDeg <= 55.0 ? (hDeg - 38.0) / 17.0 : (72.0 - hDeg) / 17.0
+                let shift = min(14.0, drop * 32.0) * weight
+                hAdj = max(34.0, hDeg - shift)
+                sAdj = min(1.0, s + drop * 0.45 * weight)
+            } else if s >= 0.25 {
+                sAdj = min(0.95, s + drop * 0.25)
+            }
+            return UIColor(hue: hAdj / 360.0, saturation: sAdj, brightness: val, alpha: 1)
+        }
+
+        var lo: CGFloat = 0
+        var hi: CGFloat = v
+        for _ in 0..<18 {
+            let mid = (lo + hi) * 0.5
+            if contrastRatio(candidate(for: mid), .white) >= target {
+                lo = mid
+            } else {
+                hi = mid
+            }
+        }
+        return candidate(for: lo)
     }
 
     private static func tuneDarkPrimary(hue: CGFloat, sat: CGFloat) -> UIColor {
@@ -229,7 +258,7 @@ enum HubPalette: String, CaseIterable, Identifiable {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         color.getRed(&r, green: &g, blue: &b, alpha: &a)
         func lin(_ c: CGFloat) -> CGFloat {
-            c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+            c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
         }
         return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
     }
@@ -241,10 +270,10 @@ enum HubPalette: String, CaseIterable, Identifiable {
     }
 
     private static func contrastOn(_ color: UIColor) -> UIColor {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        color.getRed(&r, green: &g, blue: &b, alpha: &a)
-        let luma = 0.299 * r + 0.587 * g + 0.114 * b
-        return luma > 0.62 ? rgb(0x10141C) : .white
+        let darkInk = rgb(0x10141C)
+        let whiteContrast = contrastRatio(.white, color)
+        let darkContrast = contrastRatio(darkInk, color)
+        return (whiteContrast >= 3.5 || whiteContrast >= darkContrast) ? .white : darkInk
     }
 
     private static func blend(_ from: UIColor, _ to: UIColor, ratio: CGFloat) -> UIColor {
@@ -276,7 +305,7 @@ enum HubTheme {
     static var primary: Color { dynamicPalette { $0.primary } }
     static var onPrimary: Color { dynamicPalette { $0.onPrimary } }
     static let text = adaptive(0x171A21, 0xECEEF4)
-    static let secondary = adaptive(0x5B6170, 0xA4AAB8)
+    static let secondary = adaptive(0x505666, 0xA4AAB8)
     static let success = adaptive(0x1F7A3D, 0x7FD79A)
     static let successBackground = adaptive(0xE0F4E6, 0x12301D)
     static var primaryChip: Color { dynamicPalette { $0.primaryChip } }

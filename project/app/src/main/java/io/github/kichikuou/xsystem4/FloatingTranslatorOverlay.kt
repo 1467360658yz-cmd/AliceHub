@@ -1450,10 +1450,25 @@ internal class FloatingTranslatorOverlay(
         translatedTextView?.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
         originalTextView?.setTextSize(TypedValue.COMPLEX_UNIT_SP, (sp - 3f).coerceAtLeast(10f))
 
-        val shadowRadius = if (transparent) dp(3).toFloat().coerceAtLeast(4f) else 0f
-        val shadowDy = if (transparent) dp(1).toFloat().coerceAtLeast(1f) else 0f
-        val shadowColor = if (transparent) 0xF5000000.toInt() else Color.TRANSPARENT
+        val lowBackdropContrast = transparent || config.overlayAlphaPercent <= 60
+        val shadowRadius = when {
+            transparent -> dp(3).toFloat().coerceAtLeast(4f)
+            lowBackdropContrast -> dp(2).toFloat().coerceAtLeast(2.5f)
+            else -> 0f
+        }
+        val shadowDy = if (lowBackdropContrast) dp(1).toFloat().coerceAtLeast(1f) else 0f
+        val shadowColor = when {
+            transparent -> 0xF5000000.toInt()
+            lowBackdropContrast -> 0xCC000000.toInt()
+            else -> Color.TRANSPARENT
+        }
         translatedTextView?.setShadowLayer(shadowRadius, 0f, shadowDy, shadowColor)
+        originalTextView?.setShadowLayer(
+            if (lowBackdropContrast) dp(1).toFloat().coerceAtLeast(1.5f) else 0f,
+            0f,
+            if (lowBackdropContrast) dp(1).toFloat().coerceAtLeast(1f) else 0f,
+            if (lowBackdropContrast) 0xBB000000.toInt() else Color.TRANSPARENT
+        )
 
         renderOriginalText(currentSourceText)
         updateControlButtonStyles()
@@ -1466,9 +1481,9 @@ internal class FloatingTranslatorOverlay(
                 setColor(0x28FFFFFF)
             }
         }
-        btnToggleOriginal?.alpha = if (config.showOriginalText) 1.0f else 0.45f
-        btnToggleTransparent?.alpha = if (config.overlayTransparent) 1.0f else 0.55f
-        btnToggleLock?.alpha = if (config.overlayLocked) 1.0f else 0.55f
+        btnToggleOriginal?.alpha = if (config.showOriginalText) 1.0f else 0.62f
+        btnToggleTransparent?.alpha = if (config.overlayTransparent) 1.0f else 0.64f
+        btnToggleLock?.alpha = if (config.overlayLocked) 1.0f else 0.64f
         btnToggleLock?.setImageResource(
             if (config.overlayLocked) R.drawable.ic_ai_lock else R.drawable.ic_ai_unlock
         )

@@ -28,11 +28,11 @@ struct ModReleaseDetail: View {
                     if switchBlocked {
                         Section {
                             Text("当前整合包无原版备份，无法原地切换其他 MOD 系列，请先安装原版游戏后再安装。")
-                                .foregroundColor(.orange)
+                                .foregroundColor(HubTheme.warning)
                         }
                     } else if entry.isPatch, let base = entry.baseVersion,
                        !ModCatalog.hasMatchingBaseForPatch(releases, patchIdx: index, hasMod: model.hasMod, installed: model.installed) {
-                        Section { Text(localized("未安装 %@，建议组合安装", base)).foregroundColor(.orange) }
+                        Section { Text(localized("未安装 %@，建议组合安装", base)).foregroundColor(HubTheme.warning) }
                     }
                     if !entry.changelog.isEmpty { Section("更新说明") { Text(entry.changelog).textSelection(.enabled) } }
                     if !detailActions.isEmpty {
@@ -62,16 +62,16 @@ struct ModReleaseRow: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(entry.version).font(.headline).foregroundColor(.primary)
             HStack {
-                if latest { chip(localized("最新"), .blue) }
-                if installed { chip(localized("已装"), .green) }
-                else if base { chip(localized("基础"), .green) }
-                if entry.isPatch { chip(localized("补丁"), .secondary) }
+                if latest { chip(localized("最新"), HubTheme.primaryChip, HubTheme.primaryChipBackground) }
+                if installed { chip(localized("已装"), HubTheme.success, HubTheme.successBackground) }
+                else if base { chip(localized("基础"), HubTheme.success, HubTheme.successBackground) }
+                if entry.isPatch { chip(localized("补丁"), HubTheme.secondary, HubTheme.variant) }
             }
-            Text(ModManagerPolicy.meta(entry, language: localized.language)).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(ModManagerPolicy.meta(entry, language: localized.language)).font(.caption).foregroundColor(HubTheme.secondary).fixedSize(horizontal: false, vertical: true)
         }.padding(.vertical, 5)
     }
-    private func chip(_ title: String, _ color: Color) -> some View {
-        Text(title).font(.caption).padding(.horizontal, 7).padding(.vertical, 3)
-            .foregroundColor(color).background(color.opacity(0.12)).clipShape(Capsule())
+    private func chip(_ title: String, _ fg: Color, _ bg: Color) -> some View {
+        Text(title).font(.caption.weight(.medium)).padding(.horizontal, 7).padding(.vertical, 3)
+            .foregroundColor(fg).background(bg).clipShape(Capsule())
     }
 }

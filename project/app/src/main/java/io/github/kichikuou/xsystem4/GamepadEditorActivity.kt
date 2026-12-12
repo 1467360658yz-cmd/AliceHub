@@ -68,7 +68,7 @@ class GamepadEditorActivity : Activity() {
         private const val COL_PRIMARY = 0xFFA9B6FF.toInt()
         private const val COL_TEXT_MAIN = 0xFFECEEF4.toInt()
         private const val COL_TEXT_SUB = 0xFFA4AAB8.toInt()
-        private const val COL_TEXT_DIM = 0xFF737988.toInt()
+        private const val COL_TEXT_DIM = 0xFF8E95A6.toInt()
         private const val COL_SUCCESS = 0xFF7FD79A.toInt()
         private const val COL_DANGER = 0xFFFF9C92.toInt()
 
@@ -249,7 +249,7 @@ class GamepadEditorActivity : Activity() {
             ?: profileKey?.let { key -> GameCatalog.classifyDirectory(null, key, null, key) }
         if (explicitGameId != null) {
             val rawAcc = GameCatalog.descriptorFor(this, explicitGameId).accentColor
-            themePrimary = UiKit.accentOnSurface(this, rawAcc)
+            themePrimary = UiKit.accentOnDarkSurface(rawAcc, COL_SURFACE)
             themeOnPrimary = UiKit.contrastOn(themePrimary)
             themeTileActive = UiKit.withAlpha(themePrimary, 0x3D)
         }
@@ -2097,7 +2097,7 @@ class GamepadEditorActivity : Activity() {
             val mag = hypot(ax.toDouble(), ay.toDouble()).toFloat()
             val px = cx + ax.coerceIn(-1f, 1f) * r * 0.84f
             val py = cy + ay.coerceIn(-1f, 1f) * r * 0.84f
-            dotPaint.color = if (mag > deadzone) accentColor else 0xFF6B7385.toInt()
+            dotPaint.color = if (mag > deadzone) accentColor else 0xFF8E95A6.toInt()
             canvas.drawCircle(px, py, UiKit.dp(context, 4.5f), dotPaint)
         }
     }

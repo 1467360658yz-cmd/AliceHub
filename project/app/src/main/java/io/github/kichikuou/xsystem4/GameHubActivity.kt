@@ -555,22 +555,25 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         UiKit.styleChip(statusView, statusTone, dot = true)
 
         val playBtn = findViewById<Button>(R.id.btn_hub_play)
-        playBtn.setTextColor(Color.WHITE)
+        val playBgColor = if (curItem != null) {
+            descriptor.accentColor
+        } else {
+            UiKit.blend(UiKit.bgColor(this), descriptor.accentColor, 0.85f)
+        }
+        val playFgColor = UiKit.contrastOn(playBgColor)
+        playBtn.setTextColor(playFgColor)
         if (curItem != null) {
             playBtn.text = UiKit.iconLabel(
-                this, R.drawable.ic_play_arrow, Color.WHITE,
+                this, R.drawable.ic_play_arrow, playFgColor,
                 getString(if (isRunning) R.string.hub_btn_resume_game else R.string.hub_btn_start_game)
             )
-            playBtn.background = UiKit.accentButtonBackground(this, descriptor.accentColor, 18f)
         } else {
             playBtn.text = UiKit.iconLabel(
-                this, R.drawable.ic_download, Color.WHITE,
+                this, R.drawable.ic_download, playFgColor,
                 getString(R.string.hub_btn_install_first)
             )
-            playBtn.background = UiKit.accentButtonBackground(
-                this, UiKit.withAlpha(descriptor.accentColor, 215), 18f
-            )
         }
+        playBtn.background = UiKit.accentButtonBackground(this, playBgColor, 18f)
     }
 
     private fun refreshUi() {
@@ -689,7 +692,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         }
         applyUncensoredRowUi(onlineEnabled, initialUncensored)
 
-        val rowAccent = UiKit.accentOnSurface(this, descriptor.accentColor)
+        val rowAccent = descriptor.accentColor
         UiKit.styleActionRow(onlineBtn, R.drawable.ic_cloud_download, rowAccent)
         UiKit.styleActionRow(localBtn, R.drawable.ic_folder_open, rowAccent)
         UiKit.styleActionRow(

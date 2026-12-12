@@ -20,7 +20,6 @@ import android.widget.ImageButton
 import android.widget.ProgressBar
 import android.widget.TextView
 import java.util.Locale
-import kotlin.math.pow
 
 /**
  * Derives balanced Material You-inspired light and dark color tokens from an
@@ -187,13 +186,18 @@ object CustomPalette {
     fun applyToViewTree(context: Context, root: View, tokens: Tokens) {
         val defaultPrimary = context.getColor(R.color.ui_primary)
         val defaultOnPrimary = context.getColor(R.color.ui_on_primary)
+        val defaultTonePrimaryFg = context.getColor(R.color.tone_primary_fg)
         val defaultSurface = context.getColor(R.color.ui_surface)
         val defaultBtnTonal = context.getColor(R.color.ui_btn_tonal)
         val disabledBtnBg = context.getColor(R.color.ui_btn_disabled)
         val disabledText = context.getColor(R.color.ui_text_disabled)
         val outlineColor = context.getColor(R.color.ui_outline)
         val rippleColor = context.getColor(R.color.ui_ripple)
-        val rippleOnColor = context.getColor(R.color.ui_ripple_on_color)
+        val rippleOnColor = if (UiKit.contrastOn(tokens.primary) == Color.WHITE) {
+            context.getColor(R.color.ui_ripple_on_color)
+        } else {
+            0x2610141C
+        }
 
         fun walk(view: View) {
             if (view.id == R.id.fab_import_game && view is ImageButton) {
@@ -221,7 +225,14 @@ object CustomPalette {
             when (view) {
                 is Button -> {
                     val baseColor = view.textColors?.defaultColor ?: view.currentTextColor
-                    if (baseColor == defaultPrimary) {
+                    if (baseColor == defaultTonePrimaryFg) {
+                        view.setTextColor(
+                            ColorStateList(
+                                arrayOf(intArrayOf(-android.R.attr.state_enabled), IntArray(0)),
+                                intArrayOf(disabledText, tokens.tonePrimaryFg)
+                            )
+                        )
+                    } else if (baseColor == defaultPrimary) {
                         view.setTextColor(
                             ColorStateList(
                                 arrayOf(intArrayOf(-android.R.attr.state_enabled), IntArray(0)),
@@ -355,19 +366,19 @@ object CustomPalette {
     }
 
     private fun tuneLightPrimary(hue: Float, rawSat: Float, rawVal: Float, original: Int): Int {
-        if (contrastRatio(original, Color.WHITE) >= 4.2f && rawVal >= 0.20f) {
-            return original
+        val base = if (rawVal < 0.20f) {
+            val sat = if (rawSat < 0.08f) rawSat else rawSat.coerceIn(0.35f, 0.92f)
+            Color.HSVToColor(floatArrayOf(hue, sat, 0.24f))
+        } else {
+            original
         }
-        val sat = if (rawSat < 0.08f) rawSat else rawSat.coerceIn(0.35f, 0.92f)
-        var v = rawVal.coerceIn(0.24f, 0.78f)
-        var candidate = Color.HSVToColor(floatArrayOf(hue, sat, v))
-        var steps = 0
-        while (contrastRatio(candidate, Color.WHITE) < 4.2f && v > 0.24f && steps < 18) {
-            v = (v - 0.035f).coerceAtLeast(0.24f)
-            candidate = Color.HSVToColor(floatArrayOf(hue, sat, v))
-            steps++
-        }
-        return candidate
+        return UiKit.tuneAccentForBackground(
+            accent = base,
+            background = Color.WHITE,
+            darkBackground = false,
+            targetContrast = 5.15f,
+            passThroughContrast = 4.75f
+        )
     }
 
     private fun tuneDarkPrimary(hue: Float, sat: Float): Int {
@@ -375,7 +386,7 @@ object CustomPalette {
         var s = sat
         var candidate = Color.HSVToColor(floatArrayOf(hue, s, v))
         var steps = 0
-        while (contrastRatio(candidate, 0xFF181B21.toInt()) < 6.5f && steps < 16) {
+        while (UiKit.contrastRatio(candidate, 0xFF181B21.toInt()) < 6.5f && steps < 16) {
             s = (s - 0.03f).coerceAtLeast(0.18f)
             v = (v + 0.02f).coerceAtMost(1.0f)
             candidate = Color.HSVToColor(floatArrayOf(hue, s, v))
@@ -384,31 +395,5 @@ object CustomPalette {
         return candidate
     }
 
-    private fun relativeLuminance(color: Int): Float {
-        fun linearize(channel: Int): Float {
-            val c = channel / 255f
-            return if (c <= 0.03928f) c / 12.92f else ((c + 0.055f) / 1.055f).toDouble().pow(2.4).toFloat()
-        }
-        return 0.2126f * linearize(Color.red(color)) +
-            0.7152f * linearize(Color.green(color)) +
-            0.0722f * linearize(Color.blue(color))
-    }
-
-    private fun contrastRatio(fg: Int, bg: Int): Float {
-        val l1 = relativeLuminance(fg)
-        val l2 = relativeLuminance(bg)
-        val hi = maxOf(l1, l2)
-        val lo = minOf(l1, l2)
-        return (hi + 0.05f) / (lo + 0.05f)
-    }
-
-    private fun blend(from: Int, to: Int, ratio: Float): Int {
-        val clamped = ratio.coerceIn(0f, 1f)
-        val inv = 1f - clamped
-        return Color.rgb(
-            (Color.red(from) * inv + Color.red(to) * clamped).toInt(),
-            (Color.green(from) * inv + Color.green(to) * clamped).toInt(),
-            (Color.blue(from) * inv + Color.blue(to) * clamped).toInt(),
-        )
-    }
+    private fun blend(from: Int, to: Int, ratio: Float): Int = UiKit.blend(from, to, ratio)
 }
