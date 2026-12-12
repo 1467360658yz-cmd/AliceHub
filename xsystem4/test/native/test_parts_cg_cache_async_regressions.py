@@ -216,6 +216,7 @@ static struct mock_tex mock_textures[MAX_MOCK_TEX];
 static GLuint next_tex_handle = 1;
 static uint32_t mock_ctx_gen = 1;
 static int mock_upload_count = 0;
+static SDL_threadID render_thread;
 static int mock_delete_count = 0;
 static int mock_live_textures = 0;
 static int mock_get_pixels_calls = 0;
@@ -248,6 +249,7 @@ bool gfx_remap_texture(struct texture *t) {
 }
 
 void gfx_init_texture_with_pixels(struct texture *t, int w, int h, void *pixels) {
+    assert(SDL_ThreadID() == render_thread);
     assert(next_tex_handle < MAX_MOCK_TEX);
     GLuint id = next_tex_handle++;
     mock_textures[id].alive = true;
@@ -362,6 +364,7 @@ int ReignEngine_create_plugin_at(int h, enum RE_plugin_version t) { (void)h;(voi
 bool ReignEngine_BindPlugin(int h, int s) { (void)h;(void)s; return false; }
 bool ReignEngine_ReleasePlugin(int h) { (void)h; return false; }
 struct RE_plugin *RE_get_plugin(int h) { (void)h; return NULL; }
+bool RE_set_viewport(struct RE_plugin *p, int x, int y, int w, int h) { return false; }
 void RE_plugin_save(struct RE_plugin *p, struct iarray_writer *w) { (void)p;(void)w; }
 bool RE_plugin_load(struct RE_plugin *p, struct iarray_reader *r) { (void)p;(void)r; return false; }
 struct page *array_pushback(struct page *p, union vm_value v, enum ain_data_type t, int s) {
@@ -483,6 +486,7 @@ void parts_add_cp_op(struct parts_construction_process *c, struct parts_cp_op *o
 bool parts_clear_construction_process(struct parts_construction_process *c) { (void)c; return true; }
 bool parts_build_construction_process(struct parts *p, struct parts_construction_process *c) { (void)p;(void)c; return true; }
 void parts_flat_cache_clear(void) {}
+void parts_flat_evict_idle_all(void) {}
 void parts_flat_set_idle_limit(int max_idle) { (void)max_idle; }
 void parts_flat_set_idle_vram_budget(size_t max_bytes) { (void)max_bytes; }
 void asset_cg_clear_base_cache(void) {}
@@ -532,7 +536,12 @@ void parts_update_layout_tree(struct parts *p) { (void)p; }
 void PE_SetSpecialComponentType(int n, int t) { (void)n;(void)t; }
 int PE_GetSpecialComponentType(int n) { (void)n; return -1; }
 struct string *string_format(struct string *f, union vm_value a, enum string_format_type t) {
-    (void)f;(void)a;(void)t; return make_string("", 0);
+    (void)t;
+    assert(SDL_ThreadID() == render_thread);
+    char name[64];
+    int len = snprintf(name, sizeof(name), f->text, a.i);
+    assert(len >= 0 && len < (int)sizeof(name));
+    return make_string(name, len);
 }
 bool asset_exists(enum asset_type t, int no) { (void)t;(void)no; return true; }
 bool asset_exists_by_name(enum asset_type t, const char *n, int *id) { (void)t;(void)n; if (id) *id = 1; return true; }
@@ -546,6 +555,7 @@ void cg_free(struct cg *cg) { if (cg) { free(cg->pixels); free(cg); } }
 
 /* --- Thread-safe Mock CG Loader --- */
 static atomic_int mock_decode_total = 0;
+static atomic_int mock_worker_decodes = 0;
 static atomic_int mock_in_flight = 0;
 static atomic_int mock_max_concurrent = 0;
 static atomic_int mock_async_delay_ms = 0;
@@ -602,6 +612,8 @@ struct cg *asset_cg_load(int no) {
 
 struct cg *asset_cg_load_by_name(const char *name, int *id_out) {
     assert(mock_cg_supports_name && "asset_cg_load_by_name must not be called when ASSET_CG lacks name lookup (ALD)");
+    if (SDL_ThreadID() != render_thread)
+        atomic_fetch_add(&mock_worker_decodes, 1);
     uint64_t gen_at_start = atomic_load(&mock_cg_archive_gen);
     if (mock_barrier_name && !strcmp(name, mock_barrier_name)) {
         uint64_t bgen = atomic_load(&mock_barrier_gen);
@@ -615,7 +627,13 @@ struct cg *asset_cg_load_by_name(const char *name, int *id_out) {
     atomic_fetch_add(&mock_decode_total, 1);
     struct cg *res = NULL;
     int id = 0;
-    if (!strcmp(name, "missing_cg") || !strcmp(name, "9001")) {
+    if (!strncmp(name, "frame_", 6)) {
+        id = atoi(name + 6);
+        if (id != 13) {
+            res = make_mock_cg(16, 16, true, false);
+            ((uint8_t *)res->pixels)[0] = (uint8_t)id;
+        }
+    } else if (!strcmp(name, "missing_cg") || !strcmp(name, "9001")) {
         res = NULL;
     } else if (!strcmp(name, "a") || !strcmp(name, "bg") || !strcmp(name, "<save")) {
         id = 8100 + (unsigned char)name[0];
@@ -686,6 +704,7 @@ struct cg *asset_cg_load_by_name(const char *name, int *id_out) {
 
 static void reset_counters(void) {
     atomic_store(&mock_decode_total, 0);
+    atomic_store(&mock_worker_decodes, 0);
     atomic_store(&mock_in_flight, 0);
     atomic_store(&mock_max_concurrent, 0);
     atomic_store(&mock_async_delay_ms, 0);
@@ -1435,7 +1454,84 @@ static void test_async_cg_flushed_before_single_part_and_scene_save(void) {
     assert(mock_live_textures == 0);
 }
 
+static void test_cached_detection_mask(void) {
+    reset_counters();
+    PE_Init();
+    struct string *alpha = make_string("alpha_btn", 9);
+    struct string *opaque = make_string("opaque_bg", 9);
+    assert(PE_SetPartsCG(1, alpha, 0, 1));
+    assert(PE_SetPartsCG(2, opaque, 0, 1));
+    assert(PE_SetPartsCGDetectionSize(3, alpha, 1));
+    assert(PE_SetPartsCGDetectionSize(4, opaque, 1));
+    assert(atomic_load(&mock_decode_total) == 2 && mock_upload_count == 2);
+    struct parts_state *rect = &parts_try_get(3)->states[0];
+    assert(rect->common.w == 16 && rect->common.h == 16);
+    assert(!parts_common_check_alpha(rect, 0, 0) && parts_common_check_alpha(rect, 15, 15));
+    assert(parts_common_check_alpha(&parts_try_get(4)->states[0], 0, 0));
+    parts_common_free_alpha_mask(&rect->common);
+    assert(!parts_common_check_alpha(rect, 0, 0));
+    assert(atomic_load(&mock_decode_total) == 2);
+    PE_ReleaseParts(1);
+    PE_FlushCGCache();
+    assert(!parts_common_check_alpha(rect, 0, 0) && parts_common_check_alpha(rect, 15, 15));
+    atomic_fetch_add(&mock_cg_archive_gen, 1);
+    assert(PE_SetPartsCGDetectionSize(4, opaque, 1));
+    assert(atomic_load(&mock_decode_total) == 3);
+    free_string(alpha);
+    free_string(opaque);
+    parts_end_session();
+    assert(mock_live_textures == 0);
+}
+
+static void test_loop_frame_prefetch(void) {
+    reset_counters();
+    PE_Init();
+    struct string *fmt = make_string("frame_%d", 8);
+    assert(PE_SetLoopCG(5, fmt, 0, 10, 16, 1));
+    struct parts_animation *anim = &parts_try_get(5)->states[0].anim;
+    assert(atomic_load(&mock_worker_decodes) > 0);
+    assert(atomic_load(&mock_decode_total) == 10 && mock_upload_count == 10);
+    assert(anim->nr_frames == 10 && !PE_IsExistWorkerThread());
+    Texture *previous = anim->frames;
+    // Fail on either the prefetched or the foreground frame. Roll back partial textures.
+    assert(!PE_SetLoopCG(5, fmt, 10, 5, 16, 1));
+    assert(!PE_SetLoopCG(5, fmt, 11, 5, 16, 1));
+    assert(!PE_IsExistWorkerThread() && atomic_load(&mock_in_flight) == 0);
+    assert(anim->frames == previous && anim->nr_frames == 10 && mock_live_textures == 10);
+    for (int i = 0; i < 10; ++i)
+        assert(mock_textures[anim->frames[i].handle].pixels[0] == i);
+
+    // Tiny budgets and mutable save CGs stay synchronous.
+    size_t limit = cg_async.max_ready_bytes;
+    atomic_store(&mock_worker_decodes, 0);
+    parts_cg_async_set_ready_budget(1, cg_async.max_ready_count);
+    assert(PE_SetLoopCG(5, fmt, 0, 5, 16, 1));
+    parts_cg_async_set_ready_budget(limit, cg_async.max_ready_count);
+    struct string *save = make_string("<save>%d", 8);
+    assert(PE_SetLoopCG(5, save, 0, 5, 16, 1));
+    free_string(save);
+    assert(!atomic_load(&mock_worker_decodes));
+    assert(!PE_SetLoopCG(5, fmt, INT_MAX, 2, 16, 1));
+    assert(!PE_SetLoopCG_by_index(5, INT_MAX, 2, 16, 1));
+
+    // A busy pool must not block the renderer or evict an unrelated queued texture.
+    mock_barrier_name = "busy";
+    struct string *busy = make_string("busy", 4);
+    assert(PE_SetPartsCGThread(6, busy, 1));
+    assert(PE_SetLoopCG(5, fmt, 0, 4, 16, 1));
+    atomic_store(&mock_barrier_release, 1);
+    parts_cg_async_flush_all();
+    assert(!PE_IsExistWorkerThread() && parts_try_get(6)->states[0].common.texture.handle);
+    free_string(busy);
+    free_string(fmt);
+    parts_end_session();
+    assert(!cg_async.initialized && mock_live_textures == 0);
+}
+
 int main(void) {
+    render_thread = SDL_ThreadID();
+    test_cached_detection_mask();
+    test_loop_frame_prefetch();
     test_shared_cache_lru_suspend_gl_reset();
     test_lazy_alpha_mask();
     test_async_worker_pool_dedup_cancel_sync_collision();

@@ -664,6 +664,36 @@ static void parts_cg_asset_ensure_alpha_mask(struct parts_cg_asset *asset)
 	}
 }
 
+/* Detection rectangles can outlive their source texture. Copy the compact
+ * mask, never the texture or an unowned pointer into the idle cache. */
+static bool parts_load_detection_mask(struct parts_common *common, const char *name, int *w, int *h)
+{
+	parts_cg_cache_sync_archive_gen();
+	struct parts_cg_asset *asset = parts_cg_asset_find_by_name(name);
+	if (asset && asset->alpha_mask_built && asset->alpha_w != 0) {
+		parts_common_free_alpha_mask(common);
+		common->alpha_w = asset->alpha_w;
+		common->alpha_h = asset->alpha_h;
+		if (asset->alpha_mask) {
+			size_t bytes = ((size_t)asset->alpha_w * asset->alpha_h + 7) / 8;
+			common->alpha_mask = xmalloc(bytes);
+			memcpy(common->alpha_mask, asset->alpha_mask, bytes);
+		}
+		*w = asset->w;
+		*h = asset->h;
+		return true;
+	}
+	int cg_no;
+	struct cg *cg = asset_cg_load_by_name(name, &cg_no);
+	if (!cg)
+		return false;
+	parts_common_set_alpha_from_cg(common, cg);
+	*w = cg->metrics.w;
+	*h = cg->metrics.h;
+	cg_free(cg);
+	return true;
+}
+
 bool parts_common_check_alpha(struct parts_state *state, int px, int py)
 {
 	struct parts_common *common = &state->common;
@@ -685,12 +715,8 @@ bool parts_common_check_alpha(struct parts_state *state, int px, int py)
 	if (common->alpha_w == 0) {
 		if (state->type == PARTS_RECT_DETECTION && state->rect.is_cg_detection
 				&& state->rect.cg_name && state->rect.cg_name->size > 0) {
-			int cg_no;
-			struct cg *cg = asset_cg_load_by_name(state->rect.cg_name->text, &cg_no);
-			if (cg) {
-				parts_common_set_alpha_from_cg(common, cg);
-				cg_free(cg);
-			} else {
+			int w, h;
+			if (!parts_load_detection_mask(common, state->rect.cg_name->text, &w, &h)) {
 				common->alpha_w = -1;
 				common->alpha_h = -1;
 			}
@@ -983,6 +1009,7 @@ static int parts_cg_worker_main(void *unused)
 		job->state = CG_JOB_DECODING;
 		cg_async.nr_decoding++;
 		const char *name = job->cg_name;
+		bool needs_mask = job->targets != NULL;
 		SDL_UnlockMutex(cg_async.mutex);
 
 		int cg_no = 0;
@@ -990,7 +1017,7 @@ static int parts_cg_worker_main(void *unused)
 		uint8_t *alpha_mask = NULL;
 		int alpha_w = 0, alpha_h = 0;
 		bool alpha_built = false;
-		if (cg) {
+		if (cg && needs_mask) {
 			build_alpha_mask_bits(cg->pixels, cg->metrics.w, cg->metrics.h,
 					cg->metrics.has_alpha, &alpha_mask, &alpha_w, &alpha_h);
 			alpha_built = true;
@@ -3462,7 +3489,7 @@ static bool _parts_animation_set_cg(struct parts *parts, struct parts_animation 
 		int start_no, int nr_frames, int frame_time,
 		struct cg *(*load_cg)(int no, void *data), void *data)
 {
-	if (nr_frames <= 0)
+	if (nr_frames <= 0 || start_no > INT32_MAX - (nr_frames - 1))
 		return false;
 	int w = 0, h = 0;
 	Texture *frames = xcalloc(nr_frames, sizeof(Texture));
@@ -3549,6 +3576,73 @@ bool parts_animation_set_cg(struct parts *parts, struct parts_animation *anim,
 	return r;
 }
 
+/* Keep at most one extra frame in flight. The renderer owns it directly
+ * (sync_claimed), outside the named texture cache and the ready queue. */
+struct loop_cg_stream {
+	struct string *format;
+	int last_no;
+	size_t frame_bytes;
+	struct parts_cg_async_job *next;
+};
+
+static void prefetch_loop_frame(struct loop_cg_stream *stream, int no)
+{
+	/* The first synchronous decode supplies the size estimate. Avoid opening
+	 * another worker window while normal Parts CG jobs occupy the budget. */
+	if (!stream->frame_bytes || stream->frame_bytes > cg_async.max_ready_bytes / 2 ||
+			!parts_cg_async_ensure_started())
+		return;
+
+	/* Only the render thread enqueues work. If the pool is idle it stays
+	 * idle while we allocate, outside the lock used by the shutdown hook. */
+	SDL_LockMutex(cg_async.mutex);
+	bool busy = cg_async.shutdown || cg_async.nr_queued || cg_async.nr_decoding || cg_async.nr_ready;
+	SDL_UnlockMutex(cg_async.mutex);
+	if (busy)
+		return;
+
+	struct string *name = string_format(stream->format, (union vm_value){.i=no}, STRFMT_INT);
+	struct parts_cg_async_job *job = xcalloc(1, sizeof(*job));
+	job->cg_name = xstrdup(name->text);
+	free_string(name);
+	job->sync_claimed = true;
+	stream->next = job;
+	SDL_LockMutex(cg_async.mutex);
+	TAILQ_INSERT_TAIL(&cg_async.pending_q, job, queue_entry);
+	cg_async.nr_queued++;
+	SDL_CondSignal(cg_async.work_cond);
+	SDL_UnlockMutex(cg_async.mutex);
+}
+
+static struct cg *take_loop_frame(struct loop_cg_stream *stream)
+{
+	struct parts_cg_async_job *job = stream->next;
+	SDL_LockMutex(cg_async.mutex);
+	while (job->state != CG_JOB_DONE)
+		SDL_CondWait(cg_async.done_cond, cg_async.mutex);
+	SDL_UnlockMutex(cg_async.mutex);
+	struct cg *cg = job->cg;
+	job->cg = NULL;
+	parts_cg_async_free_job(job);
+	stream->next = NULL;
+	return cg;
+}
+
+static struct cg *load_loop_frame(int no, void *data)
+{
+	struct loop_cg_stream *stream = data;
+	struct cg *cg;
+	if (stream->next) {
+		cg = take_loop_frame(stream);
+	} else {
+		if (no < stream->last_no)
+			prefetch_loop_frame(stream, no + 1);
+		cg = load_loop_cg_by_name(no, stream->format);
+	}
+	stream->frame_bytes = parts_cg_async_job_bytes(cg, 0, 0, false);
+	return cg;
+}
+
 bool PE_SetLoopCG(int parts_no, struct string *cg_name, int start_no, int nr_frames,
 	int frame_time, int state)
 {
@@ -3559,9 +3653,26 @@ bool PE_SetLoopCG(int parts_no, struct string *cg_name, int start_no, int nr_fra
 		return false;
 	}
 
+	if (!cg_name || start_no > INT32_MAX - (nr_frames - 1))
+		return false;
 	struct parts *parts = parts_get(parts_no);
 	struct parts_animation *anim = parts_get_animation(parts, state);
-	return parts_animation_set_cg(parts, anim, cg_name, start_no, nr_frames, frame_time);
+	if (nr_frames < 3 || parts_current != &live_context || is_save_cg_name(cg_name->text))
+		return parts_animation_set_cg(parts, anim, cg_name, start_no, nr_frames, frame_time);
+
+	struct loop_cg_stream stream = {.format = cg_name, .last_no = start_no + (nr_frames - 1)};
+	bool ok = _parts_animation_set_cg(parts, anim, start_no, nr_frames, frame_time, load_loop_frame, &stream);
+	if (stream.next) {
+		/* A foreground decode failed. Join and release the unused lookahead. */
+		cg_free(take_loop_frame(&stream));
+	}
+	if (ok) {
+		struct string *name = string_dup(cg_name);
+		if (anim->cg_name)
+			free_string(anim->cg_name);
+		anim->cg_name = name;
+	}
+	return ok;
 }
 
 bool PE_SetLoopCGSurfaceArea(int parts_no, int x, int y, int w, int h, int state)
@@ -4839,17 +4950,11 @@ bool PE_SetPartsCGDetectionSize(int parts_no, struct string *cg_name, int state)
 	if (rect->cg_name)
 		free_string(rect->cg_name);
 	rect->cg_name = cg_name ? string_dup(cg_name) : string_ref(&EMPTY_STRING);
-	if (cg_name && cg_name->size > 0) {
-		int cg_no;
-		struct cg *cg = asset_cg_load_by_name(cg_name->text, &cg_no);
-		if (cg) {
-			parts_common_set_alpha_from_cg(&rect->common, cg);
-			parts_set_dims(parts, &rect->common, cg->metrics.w, cg->metrics.h);
-			cg_free(cg);
-			return true;
-		}
-	}
-	return false;
+	int w, h;
+	if (rect->cg_name->size <= 0 || !parts_load_detection_mask(&rect->common, rect->cg_name->text, &w, &h))
+		return false;
+	parts_set_dims(parts, &rect->common, w, h);
+	return true;
 }
 
 int PE_GetFreeNumber(void)
