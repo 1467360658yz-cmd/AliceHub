@@ -1065,6 +1065,19 @@ int main(void) {
     svar_fromVars(2, vars);
     assert(strcmp(svar_get(2), "\xe4\xb8\xad\xe6\x96\x87" "A") == 0);
 
+    // strGetCharType must agree with strGetLengthASCII even when UTF-8
+    // represents a single-column character with two or three bytes.
+    svar_set(3, "AｱéЯ中Ａ");
+    assert(svar_length(3) == 6);
+    assert(svar_width(3) == 8);
+    assert(svar_getCharType(3, 0) == 1);
+    assert(svar_getCharType(3, 1) == 1);
+    assert(svar_getCharType(3, 2) == 1);
+    assert(svar_getCharType(3, 3) == 1);
+    assert(svar_getCharType(3, 4) == 2);
+    assert(svar_getCharType(3, 5) == 2);
+    assert(svar_getCharType(3, 6) == 0);
+
     // 3. sjis2utf invalid trail byte (< 0x40) must not OOB read s2u
     const uint8_t bad_sjis[] = { 0x81, 0x01, 0x82, 0x3f, 0x00 };
     uint8_t *u = sjis2utf(bad_sjis);
