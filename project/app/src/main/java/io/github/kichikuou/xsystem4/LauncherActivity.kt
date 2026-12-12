@@ -611,6 +611,9 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
     private lateinit var searchInput: EditText
     private lateinit var searchEmptyView: TextView
     private lateinit var filterScrollView: HorizontalScrollView
+    private lateinit var engineChip: TextView
+    private val engineFilters = setOf(LauncherHomeFilter.SYSTEM4, LauncherHomeFilter.SYSTEM35, LauncherHomeFilter.SYSTEM13)
+    private var enginesExpanded = false
     private var filterChips: Map<LauncherHomeFilter, TextView> = emptyMap()
     private var activeFilter: LauncherHomeFilter = LauncherHomeFilter.ALL
     private var lastAppliedDefaultHomeFilter: LauncherHomeFilter = LauncherHomeFilter.ALL
@@ -664,6 +667,17 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
 
     private fun bindFilterChipViews() {
         filterScrollView = findViewById(R.id.engine_filter_scroll)
+        engineChip = findViewById(R.id.filter_chip_engine)
+        engineChip.setOnClickListener {
+            enginesExpanded = !enginesExpanded
+            renderFilterChips()
+        }
+        // Scroll only after the newly visible engine choices have been measured.
+        findViewById<View>(R.id.engine_filter_container).addOnLayoutChangeListener { _, _, _, right, _, _, _, oldRight, _ ->
+            if (enginesExpanded && right != oldRight) {
+                filterScrollView.smoothScrollTo(engineChip.left, 0)
+            }
+        }
         filterChips = linkedMapOf(
             LauncherHomeFilter.ALL to findViewById(R.id.filter_chip_all),
             LauncherHomeFilter.FAVORITES to findViewById(R.id.filter_chip_favorites),
@@ -676,13 +690,18 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
 
     private fun renderFilterChips() {
         for ((filter, chip) in filterChips) {
+            if (filter in engineFilters) chip.visibility = if (enginesExpanded) View.VISIBLE else View.GONE
             UiKit.styleFilterChip(chip, filter == activeFilter)
         }
+        val selected = activeFilter in engineFilters && !enginesExpanded
+        val label = if (selected) filterChips.getValue(activeFilter).text else getString(R.string.launcher_filter_engine)
+        engineChip.text = if (enginesExpanded) "$label  ▴" else "$label  ▾"
+        UiKit.styleFilterChip(engineChip, selected)
     }
 
     private fun scrollSelectedFilterChipIntoView() {
         if (!::filterScrollView.isInitialized) return
-        val chip = filterChips[activeFilter] ?: return
+        val chip = if (!enginesExpanded && activeFilter in engineFilters) engineChip else filterChips.getValue(activeFilter)
         filterScrollView.post {
             val targetX = (chip.left - (filterScrollView.width - chip.width) / 2).coerceAtLeast(0)
             filterScrollView.smoothScrollTo(targetX, 0)
@@ -691,6 +710,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
 
     private fun selectCategoryFilter(filter: LauncherHomeFilter, scrollChip: Boolean = false) {
         activeFilter = filter
+        enginesExpanded = false
         renderFilterChips()
         if (::adapter.isInitialized) {
             adapter.setCategoryFilter(filter)

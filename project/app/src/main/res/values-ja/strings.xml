@@ -803,6 +803,7 @@
     <string name="launcher_filter_all">すべて</string>
     <string name="launcher_filter_favorites">お気に入り</string>
     <string name="launcher_filter_installed">インストール済み</string>
+    <string name="launcher_filter_engine">エンジン</string>
     <string name="launcher_empty_favorites">お気に入りのゲームはありません</string>
     <string name="launcher_empty_installed">インストール済みのゲームはありません</string>
     <string name="launcher_empty_engine">このエンジン分類にゲームはありません</string>
