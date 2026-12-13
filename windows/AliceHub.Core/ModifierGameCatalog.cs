@@ -1266,7 +1266,7 @@ public static class ModifierGameCatalog
             [
                 Str("金钱 +10000", "所持金 +10000", "Gold +10,000", "dk_gold_add=10000"),
                 Str("金钱拉满", "所持金最大", "Max Gold", "dk_gold_max", highRisk: true),
-                Str("外交点 DIP +5000", "DIP +5000 増加", "DIP +5,000", "dk_dip_add=5000"),
+                Str("DIP 点数 +5000", "DIP +5000 増加", "DIP +5,000", "dk_dip_add=5000"),
                 Str("全员回满 HP", "全員HP全回復", "Full Heal Party", "dk_heal"),
                 Str("敌方 HP 设为 1", "敵HPを1にする", "Enemy HP = 1", "dk_enemy_onehit"),
                 Str("回复药补满", "回復薬補充", "Max Potions", "dk_potions_max", highRisk: true),
