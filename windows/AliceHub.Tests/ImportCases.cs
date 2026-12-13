@@ -183,8 +183,8 @@ static class ImportCases
             "Unlink removes healthy and broken junctions without deleting source or saves");
         Directory.Move(moved, source);
         GameEntry third = await GameImporter.ImportFolderAsync(profile, source, true);
-        check(third.SaveDirectory != first.SaveDirectory && third.SaveDirectory != second.SaveDirectory,
-            "Reusing a source after unlink allocates a fresh save identity");
+        check(third.SaveDirectory == second.SaveDirectory && third.SaveDirectory != first.SaveDirectory,
+            "Re-linking the former source of a broken link reclaims only that source's saves");
         GameEntry libraryLink = GameLibrary.ScanGames(profile).Single();
         bool blocked = false;
         using (RunningGameTracker.Shared.AcquireMutationLock(libraryLink.InstanceId, libraryLink.FolderPath, libraryLink.SaveDirectory))
@@ -199,7 +199,63 @@ static class ImportCases
             File.ReadAllText(Path.Combine(oldSaves, "slot.asd")) == "original" &&
             Directory.Exists(libraryLink.SaveDirectory),
             "Library unlink removes the junction with one guard and preserves the source and isolated saves");
+        await CheckRelinkSavesAsync(root, check);
         Console.WriteLine("Linked fixtures: independent saves, broken link discovery, relink and unlink");
+    }
+
+    private static async Task CheckRelinkSavesAsync(string root, Action<bool, string> check)
+    {
+        string library = Path.Combine(root, "relink-library");
+        string firstSource = CreateSource("source-one", "original one");
+        string secondSource = CreateSource("source-two", "original two");
+        GameEntry local = await GameImporter.ImportFolderAsync(library, firstSource, false);
+        GameEntry first = await GameImporter.ImportFolderAsync(library, firstSource, true);
+        var service = new SaveManagementService(library);
+        var target = service.CreateTarget(first, "再読込");
+        service.SelectTarget(first, target.Id);
+        Directory.CreateDirectory(target.Directory);
+        File.WriteAllText(Path.Combine(target.Directory, "slot.asd"), "first custom");
+        var backup = await service.CreateBackupAsync(target.Id, default);
+
+        LinkedFolders.Unlink(library, first.FolderPath);
+        GameEntry other = await GameImporter.ImportFolderAsync(library, secondSource, true);
+        GameEntry relinked = await GameImporter.ImportFolderAsync(library, firstSource, true);
+        service = new SaveManagementService(library);
+        var selected = service.ListTargets(relinked).Single(entry => entry.IsSelected);
+        check(local.Id == "intr" && first.Id == "intr_2" && relinked.FolderPath == first.FolderPath &&
+            relinked.InstanceId == first.InstanceId && relinked.SaveIdentityKey == first.SaveIdentityKey,
+            "Re-linking the same external path reuses intr_2 and preserves its instance and save identity");
+        check(other.FolderPath != first.FolderPath && other.InstanceId != first.InstanceId &&
+            other.SaveIdentityKey != first.SaveIdentityKey &&
+            File.ReadAllText(Path.Combine(other.SaveDirectory!, "slot.asd")) == "original two",
+            "A different external path with the same leaf cannot claim the removed link's saves");
+        check(selected.Id == target.Id && service.ListFiles(selected.Id).SingleOrDefault()?.RelativePath == "slot.asd" &&
+            service.ListBackups(selected.Id).Any(entry => entry.Id == backup.Id),
+            "Re-link retains the selected custom target, its saves and its backup history");
+        if (selected.Id == target.Id)
+        {
+            string slot = Path.Combine(selected.Directory, "slot.asd");
+            File.Delete(slot);
+            var restore = await service.PlanRestoreAsync(selected.Id, backup.Id, default);
+            await service.ApplyAsync(restore, SaveConflictPolicy.Reject, default);
+            check(File.ReadAllText(slot) == "first custom", "A backup created before unlink restores to the re-linked instance");
+        }
+
+        LinkedFolders.Unlink(library, relinked.FolderPath);
+        GameLibrary.UninstallGame(local);
+        GameEntry afterFreeingBaseName = await GameImporter.ImportFolderAsync(library, firstSource, true);
+        check(afterFreeingBaseName.FolderPath == first.FolderPath,
+            "Re-link prefers the saved alias even after the unsuffixed folder name becomes free");
+
+        string CreateSource(string parent, string save)
+        {
+            string source = Path.Combine(root, parent, "intr");
+            string saveDir = Path.Combine(source, "SaveData");
+            Directory.CreateDirectory(saveDir);
+            File.WriteAllText(Path.Combine(source, "AliceStart.ini"), "GameName = \"Links\"");
+            File.WriteAllText(Path.Combine(saveDir, "slot.asd"), save);
+            return source;
+        }
     }
 
     private static byte[] MakeIso(int stride, int offset, string name, byte[] payload)

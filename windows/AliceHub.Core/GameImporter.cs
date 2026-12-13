@@ -44,24 +44,26 @@ public static class GameImporter
         }
 
         string folderName = SanitizeFolderName(Path.GetFileName(resolvedSource.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)));
-        string destPath = AllocateUniqueTarget(PortablePaths.GetGamesDirectory(dataRoot), folderName,
-            linkWithJunction ? path => Directory.Exists(LinkedFolders.SavePath(dataRoot, path)) : null);
+        string gamesDir = PortablePaths.GetGamesDirectory(dataRoot);
 
         if (linkWithJunction)
         {
             ct.ThrowIfCancellationRequested();
             string target = LinkedFolders.ValidateTarget(dataRoot, resolvedSource);
-            CreateDirectoryJunction(destPath, target);
-            try { LinkedFolders.InitializeSaves(dataRoot, destPath, target, engine); }
+            string linkPath = LinkedFolders.FindRemovedLink(dataRoot, gamesDir, target) ??
+                AllocateUniqueTarget(gamesDir, folderName, path => Directory.Exists(LinkedFolders.SavePath(dataRoot, path)));
+            CreateDirectoryJunction(linkPath, target);
+            try { LinkedFolders.InitializeSaves(dataRoot, linkPath, target, engine); }
             catch
             {
-                Directory.Delete(destPath, recursive: false);
+                Directory.Delete(linkPath, recursive: false);
                 throw;
             }
             progress?.Report(new ImportProgress("Linked", 1, 1) { IsLink = true });
-            return BuildEntry(destPath, engine, dataRoot);
+            return BuildEntry(linkPath, engine, dataRoot);
         }
 
+        string destPath = AllocateUniqueTarget(gamesDir, folderName);
         string stagingRoot = PortablePaths.GetStagingDirectory(dataRoot);
         string stageDir = Path.Combine(stagingRoot, $"import-{Guid.NewGuid():N}");
         Directory.CreateDirectory(stageDir);

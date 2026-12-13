@@ -495,13 +495,9 @@ public sealed partial class LibraryPage : Page
         try
         {
             if (game.IsLinked)
-            {
                 LinkedFolders.Unlink(App.DataRoot, game.FolderPath);
-            }
             else
-            {
                 GameLibrary.UninstallGame(game, RunningGameTracker.Shared);
-            }
             LoadGames();
             App.MainAppWindow?.ShowBanner(App.T($"已移除 {displayTitle}。", $"Removed {displayTitle}.", $"{displayTitle} を削除しました。"));
         }

@@ -400,7 +400,10 @@ public sealed partial class GameHubPage : Page
 
         try
         {
-            GameLibrary.UninstallGame(_activeInstance, RunningGameTracker.Shared);
+            if (_activeInstance.IsLinked)
+                LinkedFolders.Unlink(App.DataRoot, _activeInstance.FolderPath);
+            else
+                GameLibrary.UninstallGame(_activeInstance, RunningGameTracker.Shared);
             App.MainAppWindow?.ShowBanner(Strings.T(lang, $"已卸载 {_activeInstance.Id}", $"Uninstalled {_activeInstance.Id}", $"{_activeInstance.Id} をアンインストールしました。"));
             Reload();
         }

@@ -5,11 +5,36 @@ public sealed record LinkedFolder(string Path, string Target, bool IsAvailable);
 public static class LinkedFolders
 {
     internal static string SavePath(string dataRoot, string link)
+        => Path.Combine(dataRoot, "linked-saves", LibraryRelativePath(dataRoot, link));
+
+    private static string LibraryRelativePath(string dataRoot, string path)
     {
-        string relative = Path.GetRelativePath(dataRoot, link);
+        string relative = Path.GetRelativePath(dataRoot, path);
         if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar))
-            throw new ArgumentException("Linked game path is outside the game library.", nameof(link));
-        return Path.Combine(dataRoot, "linked-saves", relative);
+            throw new ArgumentException("Linked game path is outside the game library.", nameof(path));
+        return relative;
+    }
+
+    private static string TargetRecordPath(string dataRoot, string path) =>
+        Path.Combine(dataRoot, "linked-saves", ".link-targets", LibraryRelativePath(dataRoot, path));
+
+    internal static string? FindRemovedLink(string dataRoot, string gamesDir, string target)
+    {
+        string records = TargetRecordPath(dataRoot, gamesDir);
+        SaveManager.CheckLinks(records);
+        if (!Directory.Exists(records))
+            return null;
+
+        foreach (FileInfo record in new DirectoryInfo(records).EnumerateFiles("*.txt")
+                     .OrderBy(file => file.Name.Length).ThenBy(file => file.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            string candidate = Path.Combine(gamesDir, Path.GetFileNameWithoutExtension(record.Name));
+            if ((record.Attributes & FileAttributes.ReparsePoint) == 0 &&
+                !Path.Exists(candidate) && !GameLibrary.IsReparsePoint(candidate) &&
+                string.Equals(File.ReadAllText(record.FullName), target, StringComparison.OrdinalIgnoreCase))
+                return candidate;
+        }
+        return null;
     }
 
     public static IReadOnlyList<LinkedFolder> List(string dataRoot)
@@ -25,11 +50,7 @@ public static class LinkedFolders
                 if (entry.LinkTarget is null) continue;
                 if (entry.ResolveLinkTarget(returnFinalTarget: false) is { } target)
                 {
-                    string path = target.FullName;
-                    if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
-                        path = @"\\" + path[8..];
-                    else if (path.StartsWith(@"\\?\", StringComparison.Ordinal) && path.Length > 5 && path[5] == ':')
-                        path = path[4..];
+                    string path = NormalizeTarget(target.FullName);
                     links.Add(new LinkedFolder(entry.FullName, path, Directory.Exists(path)));
                 }
             }
@@ -72,7 +93,13 @@ public static class LinkedFolders
         LinkedFolder link = RequireLink(dataRoot, linkPath);
         string instanceId = GameInstanceIdentity.ComputeInstanceId(link.Path, dataRoot, isLinked: true);
         using IDisposable guard = RunningGameTracker.Shared.AcquireMutationLock(instanceId, link.Path, SavePath(dataRoot, link.Path), "unlink");
-        Directory.CreateDirectory(SavePath(dataRoot, link.Path));
+        string save = SavePath(dataRoot, link.Path);
+        string record = TargetRecordPath(dataRoot, link.Path) + ".txt";
+        SaveManager.CheckLinks(save);
+        SaveManager.CheckLinks(record);
+        Directory.CreateDirectory(save);
+        Directory.CreateDirectory(Path.GetDirectoryName(record)!);
+        File.WriteAllText(record, link.Target);
         Directory.Delete(link.Path, recursive: false);
     }
 
@@ -82,9 +109,9 @@ public static class LinkedFolders
 
     internal static string ValidateTarget(string dataRoot, string target)
     {
-        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(target));
+        string full = NormalizeTarget(Path.GetFullPath(target));
         if (Directory.Exists(full) && new DirectoryInfo(full).ResolveLinkTarget(returnFinalTarget: true) is { } actual)
-            full = Path.TrimEndingDirectorySeparator(actual.FullName);
+            full = NormalizeTarget(actual.FullName);
         string gamesDir = Path.GetFullPath(PortablePaths.GetGamesDirectory(dataRoot));
         if (gamesDir.Equals(full, StringComparison.OrdinalIgnoreCase) ||
             gamesDir.StartsWith(Path.EndsInDirectorySeparator(full) ? full : full + Path.DirectorySeparatorChar,
@@ -93,6 +120,15 @@ public static class LinkedFolders
         if (GameLibrary.DetectEngine(full) == GameEngine.Unknown)
             throw new InvalidDataException("No supported AliceSoft game files were found in the linked folder.");
         return full;
+    }
+
+    private static string NormalizeTarget(string path)
+    {
+        if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+            path = @"\\" + path[8..];
+        else if (path.StartsWith(@"\\?\", StringComparison.Ordinal) && path.Length > 5 && path[5] == ':')
+            path = path[4..];
+        return Path.TrimEndingDirectorySeparator(path);
     }
 
     internal static void InitializeSaves(string dataRoot, string link, string source, GameEngine engine)
