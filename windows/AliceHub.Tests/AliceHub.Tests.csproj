@@ -8,5 +8,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\AliceHub.Core\AliceHub.Core.csproj" />
+    <Content Include="..\..\project\app\src\main\res\drawable-nodpi\ic_game_*.webp"
+             Link="Artwork\%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

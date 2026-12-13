@@ -34,7 +34,12 @@ string baseTestRoot = args.Length > 0 && !string.IsNullOrWhiteSpace(args[0])
     : Path.Combine(Path.GetTempPath(), $"alicehub-winui-test-{Guid.NewGuid():N}");
 string root = Path.Combine(baseTestRoot, $"run-{Guid.NewGuid():N}");
 string expectedHeadSha = args.Length > 1 ? args[1] : "";
-string? winuiDllPath = args.Length > 2 && File.Exists(args[2]) ? Path.GetFullPath(args[2]) : null;
+string? winuiDllPath = args.Length > 2 ? Path.GetFullPath(args[2]) : null;
+if (winuiDllPath is not null && !File.Exists(winuiDllPath))
+{
+    Console.Error.WriteLine($"FAIL: Packaged WinUI DLL not found: {winuiDllPath}");
+    return 1;
+}
 string? packagedAppDir = winuiDllPath is not null ? Path.GetDirectoryName(winuiDllPath) : null;
 Directory.CreateDirectory(root);
 
@@ -442,12 +447,12 @@ try
     Check(catalog.Count >= 150, $"BuiltInOnlineCatalog has >= 150 real titles (got {catalog.Count})");
     Check(catalog.Any(c => c.Id == "rance10" && c.Summary == "https://alicehub.000.moe/rance10/manifest.json"),
         "BuiltInOnlineCatalog contains rance10 with alicehub.000.moe manifest URL");
-    string artworkSource = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,
-        "..", "..", "..", "..", "..", "project", "app", "src", "main", "res", "drawable-nodpi"));
-    string artworkDirectory = packagedAppDir is null ? artworkSource : Path.Combine(packagedAppDir, "Artwork");
+    string artworkDirectory = Path.Combine(packagedAppDir ?? AppContext.BaseDirectory, "Artwork");
     foreach (var game in catalog)
-        Check(File.Exists(Path.Combine(artworkDirectory, GameArtwork.GetBundledFileName(game.Id))),
-            $"Game artwork exists for {game.Id}");
+    {
+        string artworkPath = Path.Combine(artworkDirectory, GameArtwork.GetBundledFileName(game.Id));
+        Check(File.Exists(artworkPath), $"Game artwork exists for {game.Id}: {artworkPath}");
+    }
     Check(GameArtwork.GetBundledFileName("Escalayer Reboot") == "ic_game_escalayer_reboot.webp",
         "Library folder names normalize to the shared artwork key");
 
