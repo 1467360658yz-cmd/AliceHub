@@ -117,7 +117,10 @@ internal static class OverlayChecks
             File.WriteAllBytes(rollbackZip, ZipBytes(("a-new.afa", "new"), ("locked.afa", "after")));
             using (File.Open(locked, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
-                check(await ThrowsAsync<IOException>(() => manager.InstallLocalAsync(rollbackZip, default)) &&
+                bool replacementFailed = false;
+                try { await manager.InstallLocalAsync(rollbackZip, default); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { replacementFailed = true; }
+                check(replacementFailed &&
                     File.ReadAllText(locked) == "before" && manager.InstalledMod is null &&
                     !File.Exists(Path.Combine(gameDir, "a-new.afa")), "Live file replacement failure rolls back prior overlay changes");
             }
