@@ -9,18 +9,26 @@ enum ReleaseNotes {
         var code = false
     }
 
+    private static func fenceDelimiter(_ start: Substring) -> Substring? {
+        guard let first = start.first, first == "`" || first == "~" else { return nil }
+        let delimiter = start.prefix { $0 == first }
+        guard delimiter.count >= 3, first == "~" || !start[delimiter.endIndex...].contains("`") else {
+            return nil
+        }
+        return delimiter
+    }
+
     static func lines(_ notes: String, sectionTitle: String? = nil) -> [Line] {
         var result: [Line] = []
-        var fence: Substring?
+        var fence: (delimiter: Substring, marker: String?, maxIndent: Int)?
         var code: [Substring] = []
         for raw in notes.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
-            // Fences can be indented up to three spaces. Keep their contents verbatim.
-            let start = raw.drop { $0 == " " }
-            let validIndent = !raw.hasPrefix("    ")
+            let indent = raw.prefix { $0 == " " }.count
+            let start = raw.dropFirst(indent)
             if let opening = fence {
-                if validIndent, start.hasPrefix(opening),
-                   start.drop(while: { $0 == opening.first }).allSatisfy(\.isWhitespace) {
-                    result.append(Line(content: code.joined(separator: "\n"), code: true))
+                if indent <= opening.maxIndent, start.hasPrefix(opening.delimiter),
+                   start.drop(while: { $0 == opening.delimiter.first }).allSatisfy(\.isWhitespace) {
+                    result.append(Line(content: code.joined(separator: "\n"), marker: opening.marker, code: true))
                     code.removeAll()
                     fence = nil
                 } else {
@@ -28,12 +36,9 @@ enum ReleaseNotes {
                 }
                 continue
             }
-            if validIndent, let first = start.first, first == "`" || first == "~" {
-                let delimiter = start.prefix { $0 == first }
-                if delimiter.count >= 3, first == "~" || !start[delimiter.endIndex...].contains("`") {
-                    fence = delimiter
-                    continue
-                }
+            if indent <= 3, let delimiter = fenceDelimiter(start) {
+                fence = (delimiter, nil, 3)
+                continue
             }
             let text = raw.trimmingCharacters(in: .whitespaces)
             guard !text.isEmpty else { continue }
@@ -57,14 +62,22 @@ enum ReleaseNotes {
                 marker = nil
             }
             if let marker = marker, token.endIndex < text.endIndex {
-                let indent = raw.prefix(while: \.isWhitespace)
-                result.append(Line(content: text[token.endIndex...].trimmingCharacters(in: .whitespaces),
-                                   marker: String(indent) + marker))
+                let label = String(raw.prefix(while: \.isWhitespace)) + marker
+                let remainder = text[token.endIndex...]
+                let padding = remainder.prefix(while: \.isWhitespace).count
+                let content = remainder.dropFirst(padding)
+                if padding <= 4, let delimiter = fenceDelimiter(content) {
+                    fence = (delimiter, label, indent + token.count + padding + 3)
+                } else {
+                    result.append(Line(content: String(content), marker: label))
+                }
             } else {
                 result.append(Line(content: text))
             }
         }
-        if fence != nil { result.append(Line(content: code.joined(separator: "\n"), code: true)) }
+        if let opening = fence {
+            result.append(Line(content: code.joined(separator: "\n"), marker: opening.marker, code: true))
+        }
         return result
     }
 

@@ -89,6 +89,15 @@ struct LibraryChecks {
         let literal = ReleaseNotes.formatted(fenced)
         precondition(String(literal.characters) == "# keep\n\n  - [详情](https://example.org)  \n• 正文")
         precondition(literal.runs.allSatisfy { $0.link == nil })
+        let listFence = ReleaseNotes.lines(
+            "- ```sh\n  [literal](https://example.org/code)\n  ```\n\n"
+                + "  [Details](https://example.org/details)\n\n### Assets\n[Download](https://example.org/download)"
+        )
+        precondition(listFence.map(\.marker) == ["•", nil, nil, nil])
+        precondition(listFence.filter(\.heading).map(\.content) == ["Assets"])
+        let afterListFence = ReleaseNotes.formatted(listFence)
+        precondition(afterListFence.runs.compactMap { $0.link?.absoluteString }
+                     == ["https://example.org/details", "https://example.org/download"])
         let styled = ReleaseNotes.inline("**修复** *强调* `AliceHub.ipa` [详情](https://example.org/notes) [镜像](http://example.org/ipa) [忽略](sidestore://open) ![图片](https://example.org/image)")
         precondition(styled.runs.compactMap { $0.link?.absoluteString } == ["https://example.org/notes", "http://example.org/ipa"])
         precondition(styled.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
