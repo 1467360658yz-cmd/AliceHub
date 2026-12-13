@@ -90,6 +90,7 @@ public static class GameLibrary
                     SaveDirectory = ResolveSaveDirectory(full, engine, dataRoot),
                     IsLinked = isLinked,
                     LastModifiedUtc = Directory.GetLastWriteTimeUtc(full),
+                    OnlineInstall = OnlineInstallMetadata.Read(full),
                     InstanceId = instanceId,
                     CatalogGameId = catalogGameId,
                     SourceKind = sourceMeta.SourceKind,

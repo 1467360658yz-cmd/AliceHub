@@ -50,7 +50,7 @@ public sealed partial class DownloadsPage : Page
                 (task.State == OnlineInstallState.Downloading && task.TotalBytes == 0);
             row.Progress.Value = task.TotalBytes > 0 ? 100.0 * task.DownloadedBytes / task.TotalBytes : 0;
             row.Status.Text = StateLabel(task.State) +
-                (task.TotalBytes > 0 ? $" · {StorePage.FormatSize(task.DownloadedBytes)} / {StorePage.FormatSize(task.TotalBytes)}" : "") +
+                (task.TotalBytes > 0 ? $" · {OnlineInstallMetadata.FormatSize(task.DownloadedBytes)} / {OnlineInstallMetadata.FormatSize(task.TotalBytes)}" : "") +
                 (task.Error is not null ? " · " + T(
                     "请检查网络、可用空间和目录权限后重试。",
                     "Check your connection, available space, and folder permissions, then try again.",

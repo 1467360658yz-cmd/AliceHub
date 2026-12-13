@@ -246,6 +246,10 @@ public static class BinaryInstaller
                 throw new InvalidOperationException($"Installed files for '{manifest.BaseName}' do not contain a recognized AliceSoft engine marker.");
 
             ct.ThrowIfCancellationRequested();
+            var onlineInstall = new OnlineInstallMetadata(manifest.Version, manifest.TotalBytes);
+            onlineInstall.Write(stagingDir);
+            string? catalogGameId = GameCatalogMetadata.FindById(manifest.Slug)?.Id;
+            GameInstanceIdentity.WriteSourceMetadata(stagingDir, new GameSourceMetadata(GameSourceKind.Online, catalogGameId));
             stageMetadata?.Invoke(stagingDir, targetDir);
             mutationLock = beforePublish?.Invoke();
 
@@ -285,6 +289,11 @@ public static class BinaryInstaller
                 CoverPath = GameLibrary.FindCoverImage(targetDir),
                 SaveDirectory = GameLibrary.ResolveSaveDirectory(targetDir, engine, dataRoot),
                 IsLinked = false,
+                InstanceId = GameInstanceIdentity.ComputeInstanceId(targetDir, dataRoot, isLinked: false),
+                CatalogGameId = catalogGameId,
+                SourceKind = GameSourceKind.Online,
+                SaveIdentityKey = GameInstanceIdentity.ComputeSaveIdentityKey(targetDir, dataRoot, engine, isLinked: false),
+                OnlineInstall = onlineInstall,
                 LastModifiedUtc = DateTime.UtcNow,
             };
         }

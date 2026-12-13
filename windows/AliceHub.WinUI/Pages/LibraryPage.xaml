@@ -123,6 +123,9 @@
                                                    Style="{ThemeResource CaptionTextBlockStyle}" />
                                     </Border>
                                 </StackPanel>
+                                <TextBlock Text="{Binding OnlineInstallText}" Visibility="{Binding OnlineInstallVisibility}"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           Style="{ThemeResource CaptionTextBlockStyle}" />
                             </StackPanel>
                             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                                 <Button Style="{StaticResource HubSecondaryButton}" Padding="8,6" Tag="{Binding}"

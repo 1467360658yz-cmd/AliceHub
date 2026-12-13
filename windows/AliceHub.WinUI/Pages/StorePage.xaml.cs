@@ -125,7 +125,7 @@ public sealed partial class StorePage : Page
         if (!App.Settings.OnlineFeaturesEnabled || text.DataContext is not OnlineCatalogItem item || !text.IsLoaded)
             return;
         string lang = Strings.ResolveLanguage(App.Settings.Language);
-        text.Text = item.SizeBytes > 0 ? FormatSize(item.SizeBytes) : string.Empty;
+        text.Text = item.SizeBytes > 0 ? OnlineInstallMetadata.FormatSize(item.SizeBytes) : string.Empty;
         CancellationToken ct = _metadataStop.Token;
         try
         {
@@ -133,8 +133,7 @@ public sealed partial class StorePage : Page
                 _metadata[item.Id] = request = FetchDetailsAsync(item.Id, ct);
             OnlineManifest manifest = await request;
             if (!ct.IsCancellationRequested && ReferenceEquals(text.DataContext, item))
-                text.Text = string.IsNullOrWhiteSpace(manifest.Version)
-                    ? FormatSize(manifest.TotalBytes) : $"v{manifest.Version} · {FormatSize(manifest.TotalBytes)}";
+                text.Text = new OnlineInstallMetadata(manifest.Version, manifest.TotalBytes).DisplayText;
         }
         catch (Exception)
         {
@@ -149,9 +148,6 @@ public sealed partial class StorePage : Page
         try { return await App.Downloads.FetchManifestAsync(slug, ct); }
         finally { _metadataSlots.Release(); }
     }
-
-    internal static string FormatSize(long bytes) => bytes >= 1024L * 1024 * 1024
-        ? $"{bytes / (1024.0 * 1024 * 1024):0.##} GiB" : $"{bytes / (1024.0 * 1024):0.##} MiB";
 
     private void InstallCatalogButton_Click(object sender, RoutedEventArgs e)
     {

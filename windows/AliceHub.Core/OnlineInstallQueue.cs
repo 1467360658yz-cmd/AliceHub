@@ -24,6 +24,7 @@ public sealed class OnlineInstallQueue
     {
         public OnlineInstallTask Task = task;
         public CancellationTokenSource? Stop;
+        public int ActiveTransfers;
     }
 
     private readonly object _gate = new();
@@ -106,7 +107,8 @@ public sealed class OnlineInstallQueue
     public IReadOnlyList<OnlineInstallTask> Snapshot()
     {
         lock (_gate)
-            return _jobs.Values.Select(job => job.Task).ToArray();
+            return _jobs.Values.Select(job => job.Task.State == OnlineInstallState.Downloading && job.ActiveTransfers == 0
+                ? job.Task with { State = OnlineInstallState.Queued } : job.Task).ToArray();
     }
 
     public void SetConcurrency(int limit)
@@ -223,7 +225,7 @@ public sealed class OnlineInstallQueue
         Exception? failure = null;
         try
         {
-            OnlineManifest manifest = await InSlotAsync(() => FetchManifestAsync(task.Slug, ct), ct);
+            OnlineManifest manifest = await InSlotAsync(job, () => FetchManifestAsync(task.Slug, ct), ct);
             string payload = PayloadDirectory(task.Id);
             Directory.CreateDirectory(payload);
             string identity = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(manifest)));
@@ -247,7 +249,7 @@ public sealed class OnlineInstallQueue
             }, async (file, token) =>
             {
                 long previous = 0;
-                await InSlotAsync(async () =>
+                await InSlotAsync(job, async () =>
                 {
                     await OnlineTransfer.DownloadAsync(_http, file, FilePath(file), bytes =>
                     {
@@ -322,7 +324,7 @@ public sealed class OnlineInstallQueue
             Installed?.Invoke(installed);
     }
 
-    private async Task<T> InSlotAsync<T>(Func<Task<T>> operation, CancellationToken ct)
+    private async Task<T> InSlotAsync<T>(Job job, Func<Task<T>> operation, CancellationToken ct)
     {
         while (true)
         {
@@ -333,6 +335,7 @@ public sealed class OnlineInstallQueue
                 if (_transfers < _limit)
                 {
                     _transfers++;
+                    job.ActiveTransfers++;
                     break;
                 }
                 changed = _slotChanged.Task;
@@ -346,6 +349,7 @@ public sealed class OnlineInstallQueue
             lock (_gate)
             {
                 _transfers--;
+                job.ActiveTransfers--;
                 SignalSlots();
             }
         }

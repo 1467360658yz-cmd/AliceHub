@@ -17,6 +17,8 @@ public sealed class LibraryCardViewModel
     public Visibility SecondaryBadgeVisibility =>
         string.IsNullOrWhiteSpace(SecondaryBadgeText) ? Visibility.Collapsed : Visibility.Visible;
     public string FavoriteGlyph => Item.IsFavorite ? "\uE735" : "\uE734";
+    public string? OnlineInstallText => Item.PrimaryInstance?.OnlineInstall?.DisplayText;
+    public Visibility OnlineInstallVisibility => OnlineInstallText is null ? Visibility.Collapsed : Visibility.Visible;
     public string TooltipText => Item.PrimaryInstance?.FolderPath ?? Item.DisplayTitle;
 }
 

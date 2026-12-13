@@ -3,7 +3,7 @@ namespace AliceHub.Core;
 
 public static class BuiltInOnlineCatalog
 {
-    public static IReadOnlyList<OnlineCatalogItem> Items { get; } =
+    private static readonly OnlineCatalogItem[] GeneratedItems =
     [
         new OnlineCatalogItem("rance10", "Rance 10: Showdown", "https://alicehub.000.moe/rance10/manifest.json", "System 4", 0),
         new OnlineCatalogItem("dohnadohna", "Dohna Dohna: Let's Do Bad Things Together", "https://alicehub.000.moe/dohnadohna/manifest.json", "System 4", 0),
@@ -179,4 +179,10 @@ public static class BuiltInOnlineCatalog
         new OnlineCatalogItem("bunkasai", "Abunai Bunkasai Zenya", "https://alicehub.000.moe/bunkasai/manifest.json", "System 4", 0),
         new OnlineCatalogItem("ningyo", "Ningyo -Tsutako-", "https://alicehub.000.moe/ningyo/manifest.json", "System 4", 0),
     ];
+
+    public static IReadOnlyList<OnlineCatalogItem> Items { get; } = GeneratedItems
+        .Select(item => GameCatalogMetadata.FindById(item.Id) is { } descriptor
+            ? item with { Engine = descriptor.EngineDisplayName }
+            : item)
+        .ToArray();
 }

@@ -37,6 +37,26 @@ internal static class OnlineHttpTests
             "HTTP 429 Retry-After, HTTP 503, and truncated response retry with Range/If-Range");
         check((await File.ReadAllBytesAsync(GameFile(root, "retry"))).SequenceEqual(Payload),
             "Resumed HTTP installation publishes exactly the manifest bytes");
+        var installedEntry = GameLibrary.ScanGames(root).Single(game => game.Id == "retry");
+        check(installedEntry.SourceKind == GameSourceKind.Online &&
+            installedEntry.OnlineInstall == new OnlineInstallMetadata("1.2.3", Payload.Length) &&
+            installedEntry.OnlineInstall?.DisplayText == "v1.2.3 · 1 MiB",
+            "Installed version and download size survive a library rescan");
+
+        Guid kichikuou = queue.Enqueue(BinaryInstaller.GetBuiltInCatalog().Single(item => item.Id == "kichikuou"));
+        await State(queue, kichikuou, OnlineInstallState.Installed);
+        var kichikuouEntry = GameLibrary.ScanGames(root).Single(game => game.Id == "KichikuRance");
+        string engineRoot = Path.Combine(root, "launch-layout");
+        Directory.CreateDirectory(engineRoot);
+        string expectedLauncher = Path.Combine(engineRoot, "xsystem35.exe");
+        File.WriteAllBytes(expectedLauncher, []);
+        var launch = EngineLauncher.BuildLaunchInfo(kichikuouEntry, new AppSettings(), root, engineRoot);
+        check(kichikuouEntry.Engine == GameEngine.System35 &&
+            kichikuouEntry.CatalogGameId == "kichikuou" &&
+            kichikuouEntry.EngineDisplayName == BinaryInstaller.GetBuiltInCatalog().Single(item => item.Id == "kichikuou").Engine &&
+            launch.FileName == expectedLauncher && launch.ArgumentList.Contains("-gamedir") &&
+            launch.ArgumentList.Contains(kichikuouEntry.FolderPath),
+            "Kichikuou Store badge, installed ALD detection and xsystem35 launch target agree");
 
         Guid pause = queue.Enqueue(Item("pause"));
         await Until(() => queue.Snapshot().Any(task => task.Id == pause && task.DownloadedBytes >= Cut), "pause partial bytes");
@@ -102,6 +122,29 @@ internal static class OnlineHttpTests
         check(fixture.ParallelRequests == 2, "Increasing the download limit permits only the newly available slot");
         fixture.ReleaseParallel();
         await State(restarted, concurrency, OnlineInstallState.Installed);
+
+        string queueRoot = Path.Combine(root, "queued");
+        var sequential = new OnlineInstallQueue(queueRoot, http, 1, fixture.Url);
+        Guid first = sequential.Enqueue(Item("queued-first"));
+        Guid second = sequential.Enqueue(Item("queued-second"));
+        sequential.Pause(first);
+        sequential.Pause(second);
+        sequential.Start();
+        sequential.Resume(first);
+        await Until(() => fixture.Requests.Any(r => r.Slug == "queued-first" && r.Payload), "first resumed payload");
+        sequential.Resume(second);
+        await Task.Delay(150);
+        check(sequential.Snapshot().Single(task => task.Id == first).State == OnlineInstallState.Downloading &&
+            sequential.Snapshot().Single(task => task.Id == second).State == OnlineInstallState.Queued &&
+            !fixture.Requests.Any(r => r.Slug == "queued-second"),
+            "At concurrency one the second resumed task remains queued without sending requests");
+        sequential.Pause(second);
+        await State(sequential, second, OnlineInstallState.Paused);
+        fixture.ReleaseQueue();
+        await State(sequential, first, OnlineInstallState.Installed);
+        check(!fixture.Requests.Any(r => r.Slug == "queued-second"), "Pausing a waiting task cancels its slot waiter");
+        sequential.Resume(second);
+        await State(sequential, second, OnlineInstallState.Installed);
 
         var settings = new AppSettings { DownloadConcurrency = 2 };
         settings.Save(root);
@@ -185,6 +228,7 @@ internal static class OnlineHttpTests
         private readonly HttpListener _listener = new();
         private readonly CancellationTokenSource _stop = new();
         private readonly TaskCompletionSource _releaseParallel = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _releaseQueue = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly ConcurrentDictionary<string, int> _counts = new();
         private readonly ConcurrentBag<Task> _handlers = [];
         private readonly Stopwatch _clock = Stopwatch.StartNew();
@@ -207,6 +251,8 @@ internal static class OnlineHttpTests
         }
 
         public void ReleaseParallel() => _releaseParallel.TrySetResult();
+
+        public void ReleaseQueue() => _releaseQueue.TrySetResult();
 
         private async Task ListenAsync()
         {
@@ -233,10 +279,16 @@ internal static class OnlineHttpTests
             {
                 if (!isPayload)
                 {
-                    string[] paths = slug == "parallel" ? ["game.ain", "a.bin", "b.bin"] : ["game.ain"];
+                    string[] paths = slug switch
+                    {
+                        "parallel" => ["game.ain", "a.bin", "b.bin"],
+                        "kichikuou" => ["KichikuRanceSA.ALD", "KichikuRanceGA.ald"],
+                        _ => ["game.ain"],
+                    };
                     byte[] json = JsonSerializer.SerializeToUtf8Bytes(new
                     {
-                        version = "1.2.3", baseName = slug, totalBytes = Payload.Length * paths.Length,
+                        version = "1.2.3", baseName = slug == "kichikuou" ? "KichikuRance" : slug,
+                        totalBytes = Payload.Length * paths.Length,
                         files = paths.Select(path => new { path, size = Payload.Length, sha256 = slug == "bad" ? new string('0', 64) : Hash }),
                     });
                     res.StatusCode = 200;
@@ -254,6 +306,8 @@ internal static class OnlineHttpTests
                 }
                 if (slug == "parallel")
                     await _releaseParallel.Task.WaitAsync(_stop.Token);
+                if (slug == "queued-first")
+                    await _releaseQueue.Task.WaitAsync(_stop.Token);
 
                 int offset = slug != "pause" && ifRange == ETag && range == $"bytes={Cut}-" ? Cut : 0;
                 res.StatusCode = offset != 0 ? 206 : 200;

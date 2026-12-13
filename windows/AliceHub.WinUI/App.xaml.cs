@@ -49,7 +49,7 @@ public partial class App : Application
             Settings.DownloadConcurrency,
             acquireMutationLock: (targetDir, manifest) =>
             {
-                string instanceId = GameInstanceIdentity.ComputeInstanceId(targetDir, root, isLinked: false);
+                string instanceId = GameInstanceIdentity.ComputeInstanceId(targetDir, root, GameLibrary.IsReparsePoint(targetDir));
                 return RunningGameTracker.Shared.AcquireMutationLock(instanceId, targetDir, null, "online-install");
             },
             stageOnlineIdentity: (stageDir, targetDir, manifest) =>

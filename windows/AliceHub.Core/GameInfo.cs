@@ -30,6 +30,7 @@ public sealed class GameEntry
     public string? SaveDirectory { get; init; }
     public bool IsLinked { get; init; }
     public DateTime LastModifiedUtc { get; init; }
+    public OnlineInstallMetadata? OnlineInstall { get; init; }
 
     /// <summary>
     /// Stable per-instance identity key shared across library, saves, engine settings, and running-state tracking.
