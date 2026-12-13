@@ -16,7 +16,9 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#ifndef _WIN32
 #include <sys/statvfs.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 

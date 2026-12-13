@@ -1130,9 +1130,13 @@ static GLchar *read_shader_file(const char *path)
 		if (!source) {
 			char *base = SDL_GetBasePath();
 			if (base) {
-				snprintf(full_path, PATH_MAX, "%s../share/alicehub/xsystem4/%s", base, path);
-				SDL_free(base);
+				snprintf(full_path, PATH_MAX, "%sshare/alicehub/xsystem4/%s", base, path);
 				source = SDL_LoadFile(full_path, NULL);
+				if (!source) {
+					snprintf(full_path, PATH_MAX, "%s../share/alicehub/xsystem4/%s", base, path);
+					source = SDL_LoadFile(full_path, NULL);
+				}
+				SDL_free(base);
 			}
 		}
 #endif

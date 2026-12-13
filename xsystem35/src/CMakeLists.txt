@@ -231,13 +231,20 @@ elseif (ALICEHUB_LINUX)
     ../../cmake/switch/hub/runtime_capture.c
     ../../cmake/switch/hub/controller_profile.c
     ../../cmake/switch/hub/controller_runtime.c
-    ../../cmake/switch/hub/model.c
-    ../../cmake/switch/hub/platform_linux.c)
+    ../../cmake/switch/hub/model.c)
+  if (ALICEHUB_WINDOWS)
+    target_sources(xsystem35 PRIVATE ../../cmake/switch/hub/platform_win32.c)
+  else()
+    target_sources(xsystem35 PRIVATE ../../cmake/switch/hub/platform_linux.c)
+  endif()
   target_include_directories(xsystem35 PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/switch"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/switch/hub")
   target_link_libraries(xsystem35 PRIVATE freetype2 PNG::PNG JPEG::JPEG Threads::Threads)
+  if (ALICEHUB_WINDOWS)
+    target_link_libraries(xsystem35 PRIVATE shell32 ole32 uuid ws2_32 comdlg32 gdi32 user32 winmm)
+  endif()
   install(TARGETS xsystem35 RUNTIME DESTINATION bin)
   install(DIRECTORY "${PROJECT_SOURCE_DIR}/fonts" "${PROJECT_SOURCE_DIR}/soundfonts"
     DESTINATION share/alicehub/xsystem35)

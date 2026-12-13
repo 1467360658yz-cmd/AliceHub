@@ -33,7 +33,9 @@ endif()
 
 add_executable(AliceHub app.c features.c install_transaction.c library.c details.c settings.c model.c progress.c
   support_files.c support_storage.c support_text.c support_ui.c ../picker_art.c)
-if(ALICEHUB_LINUX)
+if(ALICEHUB_WINDOWS)
+  target_sources(AliceHub PRIVATE platform_win32.c)
+elseif(ALICEHUB_LINUX)
   target_sources(AliceHub PRIVATE platform_linux.c)
 else()
   target_sources(AliceHub PRIVATE platform_switch.c)
@@ -113,6 +115,9 @@ if(ALICEHUB_LINUX)
     ALICEHUB_LINUX
     ALICEHUB_HUB_APP
     ALICEHUB_APP_VERSION="${ALICEHUB_APP_VERSION}")
+  if(ALICEHUB_WINDOWS)
+    target_compile_definitions(AliceHub PRIVATE ALICEHUB_WINDOWS SDL_MAIN_HANDLED)
+  endif()
   if(TARGET SDL2::SDL2)
     set(hub_sdl2_target SDL2::SDL2)
   else()
@@ -129,6 +134,9 @@ if(ALICEHUB_LINUX)
     ZLIB::ZLIB
     Threads::Threads
     m)
+  if(ALICEHUB_WINDOWS)
+    target_link_libraries(AliceHub PRIVATE shell32 ole32 uuid ws2_32 crypt32 bcrypt)
+  endif()
 
   if(DEFINED ALICEHUB_LINUX_ASSETS_DIR)
     set(linux_assets "${ALICEHUB_LINUX_ASSETS_DIR}")

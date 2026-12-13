@@ -8077,6 +8077,9 @@ elseif(ALICEHUB_LINUX)
     ALICEHUB_RUNTIME_MENU
     ALICEHUB_CONTROLS
     ALICEHUB_ENGINE="system3")
+  if(ALICEHUB_WINDOWS)
+    target_compile_definitions(system3 PRIVATE ALICEHUB_WINDOWS SDL_MAIN_HANDLED)
+  endif()
   target_include_directories(system3 PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../switch"
     "${CMAKE_CURRENT_SOURCE_DIR}/../switch/hub")
@@ -8138,9 +8141,14 @@ elseif(ALICEHUB_LINUX)
     ../switch/hub/runtime_capture.c
     ../switch/hub/controller_profile.c
     ../switch/hub/controller_runtime.c
-    ../switch/hub/model.c
-    ../switch/hub/platform_linux.c)
-  target_link_libraries(system3 PRIVATE ZLIB::ZLIB Threads::Threads m)
+    ../switch/hub/model.c)
+  if(ALICEHUB_WINDOWS)
+    target_sources(system3 PRIVATE ../switch/hub/platform_win32.c)
+    target_link_libraries(system3 PRIVATE ZLIB::ZLIB Threads::Threads m shell32 ole32 uuid ws2_32)
+  else()
+    target_sources(system3 PRIVATE ../switch/hub/platform_linux.c)
+    target_link_libraries(system3 PRIVATE ZLIB::ZLIB Threads::Threads m)
+  endif()
 else()
   add_executable(system3 "${src}/generic/nact_generic.cpp")
 endif()

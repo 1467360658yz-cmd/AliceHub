@@ -1,0 +1,73 @@
+cmake_minimum_required(VERSION 3.18...4.0)
+project(AliceHubWindows LANGUAGES C CXX)
+
+if(NOT WIN32)
+  message(FATAL_ERROR "cmake/windows/CMakeLists.txt must be configured for Windows (e.g. MSYS2 UCRT64).")
+endif()
+
+set(ALICEHUB_LINUX ON CACHE BOOL "Enable desktop Hub/engine runtime integration" FORCE)
+set(ALICEHUB_WINDOWS ON CACHE BOOL "Build native Windows x64 AliceHub" FORCE)
+set(XSYSTEM35_SDL_VERSION 2 CACHE STRING "SDL major version for xsystem35" FORCE)
+set(ENABLE_DEBUGGER OFF CACHE BOOL "Disable xsystem35 debugger in desktop bundle" FORCE)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+find_package(PkgConfig REQUIRED)
+find_package(Threads REQUIRED)
+find_package(ZLIB REQUIRED)
+find_package(PNG REQUIRED)
+find_package(JPEG REQUIRED)
+find_package(Freetype REQUIRED)
+find_package(CURL REQUIRED)
+find_package(LibArchive REQUIRED)
+find_package(OpenGL REQUIRED)
+
+find_package(SDL2 QUIET)
+if(NOT TARGET SDL2::SDL2)
+  pkg_check_modules(WIN_SDL2 REQUIRED IMPORTED_TARGET sdl2)
+  add_library(SDL2::SDL2 ALIAS PkgConfig::WIN_SDL2)
+endif()
+
+# Generate alicehub.ico from the app icon PNG and prepare the Win32 resource
+# script embedding both the app icon and UTF-8 + PerMonitorV2 DPI manifest.
+set(alicehub_icon_png "${CMAKE_CURRENT_LIST_DIR}/../../project/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png")
+set(alicehub_icon_ico "${CMAKE_CURRENT_BINARY_DIR}/alicehub.ico")
+set(alicehub_manifest "${CMAKE_CURRENT_LIST_DIR}/alicehub.manifest")
+set(alicehub_rc "${CMAKE_CURRENT_BINARY_DIR}/alicehub.rc")
+set(alicehub_engine_rc "${CMAKE_CURRENT_BINARY_DIR}/alicehub_engine.rc")
+
+execute_process(
+  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/make-ico.py"
+    "${alicehub_icon_png}" "${alicehub_icon_ico}"
+  RESULT_VARIABLE ico_rc)
+if(NOT ico_rc EQUAL 0)
+  message(FATAL_ERROR "Failed to generate ${alicehub_icon_ico} from ${alicehub_icon_png}")
+endif()
+
+file(WRITE "${alicehub_rc}"
+  "1 ICON \"${alicehub_icon_ico}\"\n"
+  "1 24 \"${alicehub_manifest}\"\n")
+file(WRITE "${alicehub_engine_rc}"
+  "1 24 \"${alicehub_manifest}\"\n")
+
+# Build the Hub and all three native engines into a unified install tree.
+add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../switch/hub" "${CMAKE_CURRENT_BINARY_DIR}/hub")
+add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../../xsystem4" "${CMAKE_CURRENT_BINARY_DIR}/xsystem4")
+add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../../xsystem35" "${CMAKE_CURRENT_BINARY_DIR}/xsystem35")
+add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../system3" "${CMAKE_CURRENT_BINARY_DIR}/system3")
+
+# Embed icon + UTF-8/DPI manifest into AliceHub, and UTF-8/DPI manifest into
+# engines (xsystem35 already compiles its own win/resources.rc).
+target_sources(AliceHub PRIVATE "${alicehub_rc}")
+target_sources(xsystem4 PRIVATE "${alicehub_engine_rc}")
+target_sources(system3 PRIVATE "${alicehub_engine_rc}")
+
+# Build GUI executables without flashing a console window when launched from Explorer.
+set_target_properties(AliceHub xsystem4 xsystem35 system3 PROPERTIES
+  WIN32_EXECUTABLE TRUE)
+
+# Ensure install(TARGETS xsystem4) is present alongside its data files.
+install(TARGETS xsystem4 RUNTIME DESTINATION bin)

@@ -228,7 +228,10 @@ static void run_check_worker(void)
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, receive_json);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, body);
 
-#ifdef ALICEHUB_LINUX
+#ifdef ALICEHUB_WINDOWS
+    const char *asset_suffix = "windows-x86_64.zip";
+    const char *mirror_url = NULL;
+#elif defined(ALICEHUB_LINUX)
     const char *asset_suffix = ".AppImage";
     const char *mirror_url = HUB_STORE_LINUX_URL;
 #else
@@ -246,7 +249,7 @@ static void run_check_worker(void)
         if (hub_update_is_behind(body->data)) {
             pending_release = gh_rel;
             /* Enrich with store.000.moe fast mirror + SHA-256 when synced to the same tag. */
-            if (fetch_json(curl, body, mirror_url)) {
+            if (mirror_url && fetch_json(curl, body, mirror_url)) {
                 HubUpdateRelease mirror;
 #ifdef ALICEHUB_LINUX
                 bool parsed = hub_update_parse_linux_mirror(body->data, &mirror);
@@ -268,7 +271,7 @@ static void run_check_worker(void)
             }
             worker_found_update = true;
         }
-    } else if (!atomic_load(&worker_stop) && fetch_json(curl, body, mirror_url)) {
+    } else if (!atomic_load(&worker_stop) && mirror_url && fetch_json(curl, body, mirror_url)) {
         /* Fallback to self-hosted mirror when GitHub API is unreachable. */
         HubUpdateRelease mirror;
 #ifdef ALICEHUB_LINUX
@@ -791,7 +794,9 @@ static bool can_self_install(void)
 {
     if (!available_release.tag[0] || !available_release.primary_url[0])
         return false;
-#ifdef ALICEHUB_LINUX
+#ifdef ALICEHUB_WINDOWS
+    return false;
+#elif defined(ALICEHUB_LINUX)
     char target[HUB_PATH_SIZE];
     return linux_self_update_target(target);
 #else

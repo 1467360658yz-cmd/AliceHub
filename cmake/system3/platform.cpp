@@ -110,6 +110,12 @@ SDL_RWops *open_resource(const char *name, const char *type)
 #ifdef ALICEHUB_LINUX
     if (SDL_RWops *rw = SDL_RWFromFile((path + type + "/" + name).c_str(), "rb"))
         return rw;
+    if (SDL_RWops *rw = SDL_RWFromFile((path + "share/alicehub/system3/" + type + "/" + name).c_str(), "rb"))
+        return rw;
+    if (SDL_RWops *rw = SDL_RWFromFile((path + "share/alicehub/" + type + "/" + name).c_str(), "rb"))
+        return rw;
+    if (SDL_RWops *rw = SDL_RWFromFile((path + "share/system3/" + type + "/" + name).c_str(), "rb"))
+        return rw;
     if (SDL_RWops *rw = SDL_RWFromFile((path + "../share/alicehub/system3/" + type + "/" + name).c_str(), "rb"))
         return rw;
     if (SDL_RWops *rw = SDL_RWFromFile((path + "../share/alicehub/" + type + "/" + name).c_str(), "rb"))
