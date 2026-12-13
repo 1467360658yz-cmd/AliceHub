@@ -11,6 +11,8 @@ public sealed partial class SettingsPage : Page
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };
     private bool _loading = true;
     private string? _latestReleaseUrl;
+    private int _cacheScanVersion;
+    private string Lang => Strings.ResolveLanguage(App.Settings.Language);
 
     public SettingsPage()
     {
@@ -18,6 +20,7 @@ public sealed partial class SettingsPage : Page
         LoadFromSettings();
         ApplyLocalization();
         _loading = false;
+        Loaded += async (_, _) => await RefreshCacheSizeAsync();
     }
 
     private void LoadFromSettings()
@@ -44,8 +47,15 @@ public sealed partial class SettingsPage : Page
         DownloadConcurrencyLabel.Text = Strings.T(lang, "同时下载数", "Concurrent Downloads", "同時ダウンロード数");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(DownloadConcurrencyCombo, DownloadConcurrencyLabel.Text);
         HeaderTitle.Text = Strings.T(lang, "设置与更新", "Settings & Updates", "設定と更新");
-        DataDirLabel.Text = Strings.T(lang, "便携数据目录", "Portable Data Directory");
+        DataDirLabel.Text = Strings.T(lang, "数据目录", "Data Directory", "データフォルダー");
         OpenDataDirButton.Content = Strings.T(lang, "打开目录", "Open");
+        ChangeDataDirButton.Content = T("更改并迁移…", "Change & Migrate…", "変更して移行…");
+        bool environmentOverride = PortablePaths.GetEnvironmentDataRoot() is not null;
+        ChangeDataDirButton.IsEnabled = !environmentOverride;
+        DataDirNote.Visibility = environmentOverride ? Visibility.Visible : Visibility.Collapsed;
+        DataDirNote.Text = OnboardingDialog.EnvironmentOverrideMessage(lang);
+        CacheLabel.Text = T("可重建缓存", "Rebuildable Cache", "再生成可能なキャッシュ");
+        ClearCacheButton.Content = T("清理缓存", "Clear Cache", "キャッシュを消去");
         LanguageLabel.Text = Strings.T(lang, "界面语言", "Language", "言語");
         ThemeLabel.Text = Strings.T(lang, "外观主题", "Theme", "テーマ");
         EncodingLabel.Text = Strings.T(lang, "默认游戏编码", "Default Text Encoding");
@@ -185,6 +195,158 @@ public sealed partial class SettingsPage : Page
     {
         EngineLauncher.OpenInExplorer(App.DataRoot);
     }
+
+    private async void ChangeDataDirButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (App.MainAppWindow is not MainWindow window || PortablePaths.GetEnvironmentDataRoot() is not null)
+            return;
+
+        try
+        {
+            string? target = await OnboardingDialog.PickFolderAsync(window);
+            if (target is null)
+                return;
+            string source = App.DataRoot;
+            StorageMigration.ValidateTarget(source, target);
+            string? message = await ConfirmStorageActionAsync(
+                T("迁移数据目录", "Migrate Data Directory", "データフォルダーを移行"),
+                T($"将游戏、存档和设置复制到以下位置？原文件及目标位置已有的文件会保留。\n\n{target}",
+                  $"Copy games, saves and settings to the folder below? Originals and existing destination files will be kept.\n\n{target}",
+                  $"以下のフォルダーにゲーム、セーブ、設定をコピーしますか？元のファイルと保存先にあるファイルは残ります。\n\n{target}"),
+                T("迁移", "Migrate", "移行"),
+                T("正在复制数据…", "Copying data…", "データをコピー中…"),
+                async () =>
+                {
+                    StorageMigrationResult result = await Task.Run(() => StorageMigration.MigrateDataRootAsync(source, target));
+                    if (!result.Success)
+                        throw new IOException(result.ErrorMessage);
+                    App.UpdateDataRoot(target);
+                    return result.SkippedExisting == 0
+                        ? T("已迁移数据目录。原文件未删除。", "Data directory migrated. Originals were not deleted.", "保存先を移行しました。元のファイルは削除していません。")
+                        : T($"已迁移数据目录，保留了目标中已有的 {result.SkippedExisting} 项。原文件未删除。",
+                            $"Data directory migrated. Kept {result.SkippedExisting} existing destination items and left the originals in place.",
+                            $"保存先を移行しました。保存先にあった {result.SkippedExisting} 件と元のファイルはそのまま残しました。");
+                });
+            if (message is null)
+                return;
+            _loading = true;
+            try
+            {
+                LoadFromSettings();
+                ApplyLocalization();
+            }
+            finally
+            {
+                _loading = false;
+            }
+            window.ApplyTheme(App.Settings.Theme);
+            window.ApplyLocalization();
+            window.ShowBanner(message);
+            await RefreshCacheSizeAsync();
+        }
+        catch (Exception ex)
+        {
+            window.ShowBanner(T($"无法迁移数据：{ex.Message}", $"Could not migrate data: {ex.Message}",
+                $"データを移行できませんでした：{ex.Message}"), isError: true);
+        }
+    }
+
+    private async void ClearCacheButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            string root = App.DataRoot;
+            string? message = await ConfirmStorageActionAsync(
+                T("清理缓存", "Clear Cache", "キャッシュを消去"),
+                T("删除可重建缓存和暂存下载？游戏、备份和设置不会被删除。",
+                  "Delete rebuildable caches and staged downloads? Games, backups and settings will be kept.",
+                  "再生成可能なキャッシュと一時ダウンロードを削除しますか？ゲーム、バックアップ、設定は残ります。"),
+                T("清理", "Clear", "消去"),
+                T("正在清理缓存…", "Clearing cache…", "キャッシュを消去中…"),
+                async () =>
+                {
+                    CacheCleanResult result = await Task.Run(() => CacheCleaner.Clear(root));
+                    string size = CacheCleaner.FormatBytes(result.FreedBytes);
+                    return T($"已释放 {size}。", $"Freed {size}.", $"{size} 解放しました。");
+                });
+            if (message is not null)
+                App.MainAppWindow?.ShowBanner(message);
+        }
+        catch (Exception ex)
+        {
+            App.MainAppWindow?.ShowBanner(T($"清理缓存失败：{ex.Message}", $"Could not clear cache: {ex.Message}",
+                $"キャッシュを消去できませんでした：{ex.Message}"), isError: true);
+        }
+        finally
+        {
+            await RefreshCacheSizeAsync();
+        }
+    }
+
+    private async Task<string?> ConfirmStorageActionAsync(string title, string prompt, string confirm, string busyText,
+        Func<Task<string>> work)
+    {
+        if (!App.TryBeginStorageOperation())
+            return null;
+        try
+        {
+            string? message = null;
+            Exception? failure = null;
+            bool busy = false;
+            var content = new TextBlock { Text = prompt, TextWrapping = TextWrapping.Wrap };
+            var dialog = new ContentDialog
+            {
+                XamlRoot = XamlRoot, Title = title, Content = content, PrimaryButtonText = confirm,
+                CloseButtonText = T("取消", "Cancel", "キャンセル"), DefaultButton = ContentDialogButton.Close,
+            };
+            dialog.Closing += (_, args) => args.Cancel = busy;
+            dialog.PrimaryButtonClick += async (_, args) =>
+            {
+                var deferral = args.GetDeferral();
+                busy = true;
+                dialog.IsPrimaryButtonEnabled = false;
+                content.Text = busyText;
+                try { message = await work(); }
+                catch (Exception ex) { failure = ex; }
+                finally
+                {
+                    busy = false;
+                    deferral.Complete();
+                }
+            };
+            await dialog.ShowAsync();
+            if (failure is not null)
+                throw failure;
+            return message;
+        }
+        finally
+        {
+            App.StorageOperations.Release();
+        }
+    }
+
+    private async Task RefreshCacheSizeAsync()
+    {
+        string root = App.DataRoot;
+        int version = ++_cacheScanVersion;
+        CacheSizeText.Text = T("正在计算缓存大小…", "Measuring cache…", "キャッシュサイズを計測中…");
+        try
+        {
+            CacheScanResult result = await Task.Run(() => CacheCleaner.Scan(root));
+            if (version == _cacheScanVersion && root == App.DataRoot)
+            {
+                string size = CacheCleaner.FormatBytes(result.TotalBytes);
+                CacheSizeText.Text = T($"可清理：{size}", $"{size} can be cleared", $"{size} を消去できます");
+            }
+        }
+        catch (Exception)
+        {
+            if (version == _cacheScanVersion && root == App.DataRoot)
+                CacheSizeText.Text = T("无法计算缓存大小。", "Could not measure cache.", "キャッシュサイズを計測できませんでした。");
+        }
+    }
+
+    private string T(string zh, string en, string ja) => Strings.T(Lang, zh, en, ja);
 
     private async void CheckUpdatesButton_Click(object sender, RoutedEventArgs e)
     {

@@ -9,14 +9,35 @@ public partial class App : Application
     public static AppSettings Settings { get; private set; } = new();
     public static OnlineInstallQueue Downloads { get; private set; } = null!;
     public static MainWindow? MainAppWindow { get; private set; }
+    internal static SemaphoreSlim StorageOperations { get; } = new(1);
 
     public App()
     {
         InitializeComponent();
-        DataRoot = PortablePaths.ResolveDataRoot();
-        Settings = AppSettings.Load(DataRoot);
-        Downloads = new OnlineInstallQueue(DataRoot, new HttpClient(), Settings.DownloadConcurrency);
+        UpdateDataRoot(PortablePaths.ResolveDataRoot(), persistBootstrap: false);
         UnhandledException += OnUnhandledException;
+    }
+
+    public static void UpdateDataRoot(string newDataRoot, bool persistBootstrap = true)
+    {
+        string root = Path.GetFullPath(newDataRoot);
+        if (persistBootstrap)
+            PortablePaths.SaveConfiguredDataRoot(root);
+        Settings = AppSettings.Load(root);
+        DataRoot = root;
+        Downloads = new OnlineInstallQueue(root, new HttpClient(), Settings.DownloadConcurrency);
+        if (MainAppWindow is not null)
+            Downloads.Start();
+    }
+
+    internal static bool TryBeginStorageOperation()
+    {
+        if (StorageOperations.Wait(0))
+            return true;
+        string lang = Strings.ResolveLanguage(Settings.Language);
+        MainAppWindow?.ShowBanner(Strings.T(lang, "请等待当前存储操作完成。", "Wait for the current storage operation to finish.",
+            "現在のストレージ操作が終わるまでお待ちください。"), isError: true);
+        return false;
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)

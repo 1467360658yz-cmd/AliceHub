@@ -62,6 +62,8 @@ public sealed partial class ImportPage : Page
 
     private async Task RunImportAsync(Func<IProgress<ImportProgress>, Task<GameEntry>> work)
     {
+        if (!App.TryBeginStorageOperation())
+            return;
         SetBusy(true);
         try
         {
@@ -84,6 +86,7 @@ public sealed partial class ImportPage : Page
         }
         finally
         {
+            App.StorageOperations.Release();
             SetBusy(false);
         }
     }

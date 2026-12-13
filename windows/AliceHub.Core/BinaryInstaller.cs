@@ -17,6 +17,7 @@ public sealed record OnlineManifest(string Slug, string BaseName, IReadOnlyList<
 public static class BinaryInstaller
 {
     private static int _activeInstalls;
+    internal const string ReinstallRecoveryPrefix = "reinstall-prev-";
     public const string DefaultCdnBaseUrl = "https://alicehub.000.moe";
 
     static BinaryInstaller()
@@ -263,7 +264,7 @@ public static class BinaryInstaller
                 }
                 else
                 {
-                    prevBackupDir = Path.Combine(stagingRoot, $"reinstall-prev-{manifest.BaseName}-{Guid.NewGuid():N}");
+                    prevBackupDir = Path.Combine(stagingRoot, $"{ReinstallRecoveryPrefix}{manifest.BaseName}-{Guid.NewGuid():N}");
                     CarryOverExistingSaves(targetDir, prevEngine, stagingDir, engine, dataRoot);
                     Directory.Move(targetDir, prevBackupDir);
                 }
@@ -594,12 +595,11 @@ public static class BinaryInstaller
         foreach (string dir in Directory.EnumerateDirectories(stagingRoot))
         {
             string name = Path.GetFileName(dir);
-            const string prevPrefix = "reinstall-prev-";
-            if (name.StartsWith(prevPrefix, StringComparison.OrdinalIgnoreCase) &&
-                name.Length > prevPrefix.Length + 33 &&
+            if (name.StartsWith(ReinstallRecoveryPrefix, StringComparison.OrdinalIgnoreCase) &&
+                name.Length > ReinstallRecoveryPrefix.Length + 33 &&
                 name[name.Length - 33] == '-')
             {
-                string originalName = name.Substring(prevPrefix.Length, name.Length - prevPrefix.Length - 33);
+                string originalName = name.Substring(ReinstallRecoveryPrefix.Length, name.Length - ReinstallRecoveryPrefix.Length - 33);
                 string targetDir = Path.Combine(gamesDir, originalName);
                 try
                 {

@@ -17,8 +17,30 @@
                         </Grid.ColumnDefinitions>
                         <TextBlock x:Name="DataDirValue" VerticalAlignment="Center" TextWrapping="Wrap"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <Button Grid.Column="1" x:Name="OpenDataDirButton" Content="Open"
-                                Style="{StaticResource HubSecondaryButton}" Click="OpenDataDirButton_Click" />
+                        <StackPanel Grid.Column="1" Spacing="8">
+                            <Button x:Name="OpenDataDirButton" Style="{StaticResource HubSecondaryButton}"
+                                    Click="OpenDataDirButton_Click" />
+                            <Button x:Name="ChangeDataDirButton" Style="{StaticResource HubSecondaryButton}"
+                                    Click="ChangeDataDirButton_Click" />
+                        </StackPanel>
+                    </Grid>
+                    <TextBlock x:Name="DataDirNote" TextWrapping="Wrap" Visibility="Collapsed"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource HubCard}">
+                <StackPanel Spacing="8">
+                    <TextBlock x:Name="CacheLabel" Style="{StaticResource HubCardTitle}" />
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="CacheSizeText" VerticalAlignment="Center" TextWrapping="Wrap"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <Button Grid.Column="1" x:Name="ClearCacheButton" Style="{StaticResource HubSecondaryButton}"
+                                Click="ClearCacheButton_Click" />
                     </Grid>
                 </StackPanel>
             </Border>

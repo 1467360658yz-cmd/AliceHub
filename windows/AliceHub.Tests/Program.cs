@@ -97,6 +97,112 @@ try
     Check(!Directory.Exists(parentGame), "SafeDeleteTree removes parent containing nested junction");
     Check(File.Exists(targetSave), "SafeDeleteTree does not traverse nested junction target");
 
+    string bootstrap = Path.Combine(root, "bootstrap", "storage-location.json");
+    string sourceRoot = Path.Combine(root, "migration-source");
+    string destinationRoot = Path.Combine(root, "migration-destination");
+    Directory.CreateDirectory(sourceRoot);
+    Check(PortablePaths.ReadConfiguredDataRoot(bootstrap) is null, "Missing bootstrap has no configured root");
+    File.WriteAllText(Path.Combine(root, "invalid-bootstrap.json"), "{broken");
+    Check(PortablePaths.ReadConfiguredDataRoot(Path.Combine(root, "invalid-bootstrap.json")) is null,
+        "Malformed bootstrap has no configured root");
+    PortablePaths.SaveConfiguredDataRoot(sourceRoot, bootstrap);
+    Check(PortablePaths.ReadConfiguredDataRoot(bootstrap) == sourceRoot, "Bootstrap persists the selected root");
+    string? priorData = Environment.GetEnvironmentVariable("ALICEHUB_DATA_DIR");
+    string? priorRoot = Environment.GetEnvironmentVariable("ALICEHUB_ROOT");
+    try
+    {
+        Environment.SetEnvironmentVariable("ALICEHUB_DATA_DIR", null);
+        Environment.SetEnvironmentVariable("ALICEHUB_ROOT", null);
+        Check(PortablePaths.ResolveDataRoot(bootstrapConfigPath: bootstrap) == sourceRoot, "Configured root is used without overrides");
+        string envRoot = Path.Combine(root, "env-root");
+        string envData = Path.Combine(root, "env-data");
+        Environment.SetEnvironmentVariable("ALICEHUB_ROOT", envRoot);
+        Check(PortablePaths.ResolveDataRoot(bootstrapConfigPath: bootstrap) == envRoot, "ALICEHUB_ROOT overrides bootstrap");
+        Environment.SetEnvironmentVariable("ALICEHUB_DATA_DIR", envData);
+        Check(PortablePaths.ResolveDataRoot(bootstrapConfigPath: bootstrap) == envData, "ALICEHUB_DATA_DIR overrides ALICEHUB_ROOT");
+        Check(PortablePaths.ResolveDataRoot(sourceRoot, bootstrap) == sourceRoot, "Explicit root overrides environment");
+    }
+    finally
+    {
+        Environment.SetEnvironmentVariable("ALICEHUB_DATA_DIR", priorData);
+        Environment.SetEnvironmentVariable("ALICEHUB_ROOT", priorRoot);
+    }
+
+    AppSettings initialSettings = AppSettings.Load(sourceRoot);
+    Check(!initialSettings.OnboardingCompleted && !initialSettings.OnlineInstallEnabled, "Onboarding and online permission default off");
+    initialSettings.OnboardingCompleted = true;
+    initialSettings.OnlineInstallEnabled = true;
+    initialSettings.Save(sourceRoot);
+    AppSettings reloadedSettings = AppSettings.Load(sourceRoot);
+    Check(reloadedSettings.OnboardingCompleted && reloadedSettings.OnlineInstallEnabled, "Onboarding and online permission round-trip");
+
+    string blockingFile = Path.Combine(root, "blocked-migration-target");
+    File.WriteAllText(blockingFile, "not a directory");
+    foreach (string invalid in new[] { "", sourceRoot.ToUpperInvariant(), root, Path.Combine(sourceRoot, "nested"), blockingFile })
+    {
+        bool rejected = false;
+        try { StorageMigration.ValidateTarget(sourceRoot, invalid); }
+        catch (Exception ex) when (ex is ArgumentException or IOException) { rejected = true; }
+        Check(rejected, $"Migration rejects invalid destination: {invalid}");
+    }
+    StorageMigrationResult failedMigration = await StorageMigration.MigrateDataRootAsync(sourceRoot, blockingFile, deleteSourceAfterSuccess: true);
+    Check(!failedMigration.Success && failedMigration.ErrorMessage is not null && File.Exists(PortablePaths.GetSettingsPath(sourceRoot)),
+        "Failed migration reports an error and retains source settings");
+
+    string[] sourceFiles = ["games/Copied/Game.ain", "games/Copied/SaveData/save01.asd", "backups/save.zip",
+        ".cache/artwork/icon.png", ".staging/download.bin", "custom.dat", "games/Copied/conflict.dat"];
+    foreach (string relative in sourceFiles)
+    {
+        string file = Path.Combine(sourceRoot, relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllBytes(file, binaryPayload);
+    }
+    GameImporter.CreateDirectoryJunction(Path.Combine(sourceRoot, "games", "Linked"), targetDir);
+    string destinationConflict = Path.Combine(destinationRoot, "games", "Copied", "conflict.dat");
+    Directory.CreateDirectory(Path.GetDirectoryName(destinationConflict)!);
+    File.WriteAllText(destinationConflict, "existing");
+    StorageMigrationResult migrated = await StorageMigration.MigrateDataRootAsync(sourceRoot, destinationRoot, deleteSourceAfterSuccess: true);
+    Check(migrated.Success && migrated.CopiedFiles == 5 && migrated.PreservedJunctions == 1 && migrated.SkippedExisting == 1 &&
+          migrated.MigratedBytes == 4L * binaryPayload.Length + new FileInfo(PortablePaths.GetSettingsPath(destinationRoot)).Length,
+        $"Migration counts files, bytes, links and conflicts: {migrated}");
+    Check(sourceFiles.Where(relative => !relative.StartsWith('.') && !relative.EndsWith("conflict.dat")).All(relative =>
+            File.ReadAllBytes(Path.Combine(destinationRoot, relative)).SequenceEqual(binaryPayload) && !File.Exists(Path.Combine(sourceRoot, relative))) &&
+          AppSettings.Load(destinationRoot).OnboardingCompleted, "Migration preserves game, legacy PC save, backup, settings and other data");
+    Check(File.ReadAllText(destinationConflict) == "existing" &&
+          File.Exists(Path.Combine(sourceRoot, "games", "Copied", "conflict.dat")), "Migration keeps both versions of a conflicting file");
+    Check(!Directory.Exists(Path.Combine(destinationRoot, ".cache")) && !Directory.Exists(Path.Combine(destinationRoot, ".staging")) &&
+          Directory.Exists(Path.Combine(sourceRoot, ".cache")) && Directory.Exists(Path.Combine(sourceRoot, ".staging")),
+        "Migration does not copy or delete rebuildable directories");
+    string destinationLink = Path.Combine(destinationRoot, "games", "Linked");
+    Check(GameLibrary.IsReparsePoint(destinationLink) && File.Exists(Path.Combine(destinationLink, "SaveData", "save01.asd")) &&
+          !Directory.Exists(Path.Combine(sourceRoot, "games", "Linked")) && File.ReadAllBytes(targetSave).SequenceEqual(binaryPayload),
+        "Migration recreates the NTFS junction and source cleanup preserves its external PC save");
+    string emptyRoot = Path.Combine(root, "empty-migration-source");
+    Directory.CreateDirectory(emptyRoot);
+    Check(await StorageMigration.MigrateDataRootAsync(emptyRoot, Path.Combine(root, "empty-migration-target")) ==
+          new StorageMigrationResult(0, 0, 0, 0, true, null), "Empty data root migrates without data copies");
+
+    string cacheLink = Path.Combine(sourceRoot, ".cache", "linked");
+    GameImporter.CreateDirectoryJunction(cacheLink, targetDir);
+    CacheScanResult cacheScan = CacheCleaner.Scan(sourceRoot);
+    Check(cacheScan.RoutineBytes == binaryPayload.Length && cacheScan.StagingBytes == binaryPayload.Length &&
+          cacheScan.TotalBytes == 2 * binaryPayload.Length && cacheScan.FileCount == 2, "Cache scan counts only rebuildable regular files");
+    CacheCleanResult cacheClear = CacheCleaner.Clear(sourceRoot, includeStaging: false);
+    Check(cacheClear == new CacheCleanResult(binaryPayload.Length, 1, 1) &&
+          Directory.Exists(Path.Combine(sourceRoot, ".staging")), "Routine-only cleanup does not remove staging");
+    cacheClear = CacheCleaner.Clear(sourceRoot);
+    Check(cacheClear == new CacheCleanResult(binaryPayload.Length, 1, 1) && CacheCleaner.Scan(sourceRoot).TotalBytes == 0 &&
+          GameLibrary.IsReparsePoint(cacheLink) && File.Exists(targetSave), "Cache cleanup skips linked targets and removes staged files");
+    Check(CacheCleaner.Clear(destinationRoot) == new CacheCleanResult(0, 0, 0) &&
+          File.Exists(Path.Combine(destinationRoot, "backups", "save.zip")) &&
+          File.Exists(Path.Combine(destinationRoot, "games", "Copied", "SaveData", "save01.asd")) &&
+          File.Exists(PortablePaths.GetSettingsPath(destinationRoot)), "Cache cleanup leaves games, backups and settings alone");
+    Check(CacheCleaner.FormatBytes(0) == "0 B" && CacheCleaner.FormatBytes(1024) == "1 KiB", "Cache size formatting");
+    bool rejectedEmptyCacheRoot = false;
+    try { CacheCleaner.Clear(""); }
+    catch (ArgumentException) { rejectedEmptyCacheRoot = true; }
+    Check(rejectedEmptyCacheRoot, "Cache cleanup rejects a blank root instead of targeting the current directory");
+
     // 3. Large file (>2 GiB) support & ZIP import integrity
     string sparsePath = Path.Combine(root, "large_sparse.afa");
     const long largeSize = (2L * 1024L * 1024L * 1024L) + (128L * 1024L * 1024L);
@@ -870,6 +976,12 @@ try
     Directory.CreateDirectory(crashOrphanStage);
     await File.WriteAllBytesAsync(Path.Combine(crashPrevDir, "game.ain"), ainBytes);
     await File.WriteAllBytesAsync(Path.Combine(crashPrevDir, "SaveData", "slot01.asd"), new byte[] { 0xDE, 0xAD });
+    await File.WriteAllTextAsync(Path.Combine(crashOrphanStage, "partial.tmp"), "incomplete");
+    Check(CacheCleaner.Scan(crashRoot).StagingBytes == new FileInfo(Path.Combine(crashOrphanStage, "partial.tmp")).Length,
+        "Cache scan excludes the only recoverable copy of an interrupted reinstall's game and saves");
+    Check(CacheCleaner.Clear(crashRoot).DeletedFiles == 1 && File.Exists(Path.Combine(crashPrevDir, "SaveData", "slot01.asd")),
+        "Cache cleanup removes staged downloads but preserves interrupted reinstall recovery data");
+    Directory.CreateDirectory(crashOrphanStage);
     await File.WriteAllTextAsync(Path.Combine(crashOrphanStage, "partial.tmp"), "incomplete");
     List<GameEntry> recoveredGames = GameLibrary.ScanGames(crashRoot);
     string recoveredGameDir = Path.Combine(PortablePaths.GetGamesDirectory(crashRoot), "CrashGame");

@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace AliceHub.Core;
 
 public static class PortablePaths
@@ -14,27 +16,75 @@ public static class PortablePaths
         return AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
 
-    public static string ResolveDataRoot(string? customOverride = null)
+    public static string GetDefaultPortableDataRoot(string? exeDir = null) =>
+        Path.Combine(exeDir ?? GetExecutableDirectory(), "AliceHub-data");
+
+    public static string GetDefaultAppDataRoot() =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AliceHub");
+
+    internal static string BootstrapConfigPath => Path.Combine(GetDefaultAppDataRoot(), "storage-location.json");
+
+    public static string? ReadConfiguredDataRoot(string? bootstrapConfigPath = null)
+    {
+        try
+        {
+            string? root = JsonSerializer.Deserialize<StorageLocation>(
+                File.ReadAllText(bootstrapConfigPath ?? BootstrapConfigPath))?.DataRoot;
+            return root is not null && Path.IsPathFullyQualified(root) ? Path.GetFullPath(root) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    public static void SaveConfiguredDataRoot(string dataRoot, string? bootstrapConfigPath = null)
+    {
+        string path = Path.GetFullPath(bootstrapConfigPath ?? BootstrapConfigPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        string tmp = path + $".{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(new StorageLocation(Path.GetFullPath(dataRoot))));
+            File.Move(tmp, path, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(tmp);
+        }
+    }
+
+    private sealed record StorageLocation(string DataRoot);
+
+    public static string? GetEnvironmentDataRoot()
+    {
+        string? root = Environment.GetEnvironmentVariable("ALICEHUB_DATA_DIR");
+        if (!string.IsNullOrWhiteSpace(root))
+            return root;
+        root = Environment.GetEnvironmentVariable("ALICEHUB_ROOT");
+        return string.IsNullOrWhiteSpace(root) ? null : root;
+    }
+
+    public static string ResolveDataRoot(string? customOverride = null, string? bootstrapConfigPath = null)
     {
         if (!string.IsNullOrWhiteSpace(customOverride))
             return EnsureDirectory(customOverride);
 
-        string? envData = Environment.GetEnvironmentVariable("ALICEHUB_DATA_DIR");
-        if (!string.IsNullOrWhiteSpace(envData))
-            return EnsureDirectory(envData);
-
-        string? envRoot = Environment.GetEnvironmentVariable("ALICEHUB_ROOT");
-        if (!string.IsNullOrWhiteSpace(envRoot))
+        string? envRoot = GetEnvironmentDataRoot();
+        if (envRoot is not null)
             return EnsureDirectory(envRoot);
 
-        string exeDir = GetExecutableDirectory();
-        string portableDir = Path.Combine(exeDir, "AliceHub-data");
-        if (Directory.Exists(portableDir) || IsDirectoryWritable(exeDir))
-            return EnsureDirectory(portableDir);
+        string? configured = ReadConfiguredDataRoot(bootstrapConfigPath);
+        if (configured is not null && IsDirectoryWritable(configured))
+            return configured;
 
-        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (!string.IsNullOrWhiteSpace(localAppData))
-            return EnsureDirectory(Path.Combine(localAppData, "AliceHub"));
+        string portable = GetDefaultPortableDataRoot();
+        if (TryEnsureWritable(portable))
+            return portable;
+
+        string appData = GetDefaultAppDataRoot();
+        if (Path.IsPathFullyQualified(appData) && TryEnsureWritable(appData))
+            return appData;
 
         return EnsureDirectory(Path.Combine(Path.GetTempPath(), "AliceHub"));
     }
@@ -117,7 +167,20 @@ public static class PortablePaths
         return Path.GetFullPath(path);
     }
 
-    private static bool IsDirectoryWritable(string dir)
+    internal static bool TryEnsureWritable(string dir)
+    {
+        try
+        {
+            Directory.CreateDirectory(dir);
+            return IsDirectoryWritable(dir);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    public static bool IsDirectoryWritable(string dir)
     {
         try
         {

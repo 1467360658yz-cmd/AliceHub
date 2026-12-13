@@ -11,6 +11,8 @@ public sealed class AppSettings
     public bool PreserveLegacyPcSaves { get; set; } = true;
     public bool AutoCheckUpdates { get; set; } = true;
     public int DownloadConcurrency { get; set; } = OnlineInstallQueue.DefaultConcurrency;
+    public bool OnboardingCompleted { get; set; }
+    public bool OnlineInstallEnabled { get; set; }
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {

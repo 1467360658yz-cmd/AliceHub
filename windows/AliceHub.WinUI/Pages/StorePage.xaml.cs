@@ -139,6 +139,13 @@ public sealed partial class StorePage : Page
     {
         if (sender is not Button { Tag: OnlineCatalogItem item })
             return;
+        if (App.StorageOperations.CurrentCount == 0)
+        {
+            string lang = Strings.ResolveLanguage(App.Settings.Language);
+            App.MainAppWindow?.ShowBanner(Strings.T(lang, "请等待当前存储操作完成。", "Wait for the current storage operation to finish.",
+                "現在のストレージ操作が終わるまでお待ちください。"), isError: true);
+            return;
+        }
         try
         {
             App.Downloads.Enqueue(item);

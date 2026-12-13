@@ -32,7 +32,7 @@ public sealed partial class MainWindow : Window
         ConfigureBorderlessTitleBar();
         HideWindowOutline();
         ApplyLocalization();
-        RootGrid.Loaded += (_, _) => UpdateTitleBarChrome();
+        RootGrid.Loaded += RootGrid_Loaded;
         RootGrid.ActualThemeChanged += (_, _) => UpdateTitleBarChrome();
         SizeChanged += (_, _) => UpdateCaptionInset();
         App.Downloads.Installed += OnlineGameInstalled;
@@ -48,6 +48,21 @@ public sealed partial class MainWindow : Window
             return;
 
         _ = DwmSetWindowAttribute(WindowHandle, DwmBorderColor, DwmColorNone, sizeof(uint));
+    }
+
+    private async void RootGrid_Loaded(object sender, RoutedEventArgs e)
+    {
+        UpdateTitleBarChrome();
+        RootGrid.Loaded -= RootGrid_Loaded;
+        if (App.Settings.OnboardingCompleted)
+            return;
+
+        if (await new OnboardingDialog(this, RootGrid.XamlRoot).ShowAsync())
+        {
+            ApplyTheme(App.Settings.Theme);
+            ApplyLocalization();
+            ContentFrame.Navigate(typeof(LibraryPage));
+        }
     }
 
     private void ConfigureBorderlessTitleBar()
