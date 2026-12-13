@@ -139,7 +139,11 @@ internal sealed class SubtitleWindow : Window
     {
         nint foreground = GetForegroundWindow();
         GetWindowThreadProcessId(foreground, out uint processId);
-        if (_text.Text.Length == 0 || (processId != _processId && foreground != _handle))
+        const uint ownerWindow = 4;
+        bool gameInForeground = processId == _processId;
+        nint owner = gameInForeground ? GetWindow(foreground, ownerWindow) : 0;
+        bool gameModalInForeground = owner != 0 && !IsWindowEnabled(owner);
+        if (_text.Text.Length == 0 || gameModalInForeground || (!gameInForeground && foreground != _handle))
         {
             if (AppWindow.IsVisible)
                 AppWindow.Hide();
@@ -163,6 +167,8 @@ internal sealed class SubtitleWindow : Window
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern nint GetWindow(nint hwnd, uint command);
+    [DllImport("user32.dll")] private static extern bool IsWindowEnabled(nint hwnd);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint hwnd, out uint processId);
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint hwnd);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(nint hwnd, out Rect rect);
