@@ -721,6 +721,36 @@ try
     Check(File.Exists(Path.Combine(logEdgeGame, "NewSaves", "slot01.asd")) &&
           (await File.ReadAllBytesAsync(Path.Combine(logEdgeGame, "NewSaves", "slot01.asd"))).SequenceEqual(new byte[] { 0x5A, 0x01 }),
         "Log-only alternate SaveFolder does not block migrating active ModSaves into replacement NewSaves");
+
+    // 9n. Wrapped game outer loose save preserved on reinstall, and local loose save wins over bundled save
+    string wrapReinstallRoot = Path.Combine(root, "wrap_reinstall");
+    string wrapReinstallGame = Path.Combine(wrapReinstallRoot, "games", "WrapOuter");
+    string wrapInner = Path.Combine(wrapReinstallGame, "Release");
+    Directory.CreateDirectory(wrapInner);
+    await File.WriteAllTextAsync(Path.Combine(wrapInner, "AliceStart.ini"), "GameName = \"WrapOuter\"\n");
+    await File.WriteAllBytesAsync(Path.Combine(wrapReinstallGame, "outer01.asd"), new byte[] { 0x0A, 0x0B, 0x0C });
+    byte[] wrapIniBytes = Encoding.UTF8.GetBytes("GameName = \"WrapOuterV2\"\nSaveFolder = \"SaveDataCN\"\n");
+    string wrapIniSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(wrapIniBytes)).ToLowerInvariant();
+    byte[] bundledSaveBytes = new byte[] { 0xDE, 0xAD };
+    string bundledSaveSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bundledSaveBytes)).ToLowerInvariant();
+    var wrapManifest = new OnlineManifest("WrapOuter", new List<OnlineManifestFile>
+    {
+        new("AliceStart.ini", "mock://wrapini", wrapIniBytes.Length, wrapIniSha, false),
+        new("SaveDataCN/outer01.asd", "mock://bundled", bundledSaveBytes.Length, bundledSaveSha, false),
+    });
+    await BinaryInstaller.InstallFromManifestAsync(
+        wrapManifest,
+        wrapReinstallRoot,
+        async (file, dest, ct) =>
+        {
+            byte[] payload = file.RelativePath.EndsWith(".asd", StringComparison.OrdinalIgnoreCase)
+                ? bundledSaveBytes
+                : wrapIniBytes;
+            await File.WriteAllBytesAsync(dest, payload, ct);
+        });
+    Check(File.Exists(Path.Combine(wrapReinstallGame, "SaveDataCN", "outer01.asd")) &&
+          (await File.ReadAllBytesAsync(Path.Combine(wrapReinstallGame, "SaveDataCN", "outer01.asd"))).SequenceEqual(new byte[] { 0x0A, 0x0B, 0x0C }),
+        "Wrapped game outer loose save is preserved and overwrites bundled save in replacement SaveDataCN");
 }
 finally
 {
