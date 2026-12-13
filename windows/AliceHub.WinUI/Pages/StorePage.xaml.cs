@@ -85,9 +85,9 @@ public sealed partial class StorePage : Page
                 $"「{query}」に一致するカタログ項目がありません。別のキーワードを試すか Esc でクリアしてください。")
             : Strings.T(
                 lang,
-                $"共 {filtered.Count} / {_catalog.Count} 款内置在线目录游戏（清单源：alicehub.000.moe，二进制安全暂存 + SHA-256 校验）。",
-                $"Showing {filtered.Count} of {_catalog.Count} built-in online titles (manifests from alicehub.000.moe with binary-exact staging and SHA-256 verification).",
-                $"オンラインカタログ全 {_catalog.Count} 件中 {filtered.Count} 件を表示（alicehub.000.moe のマニフェストを使用し、SHA-256 で検証します）。");
+                $"共 {filtered.Count} / {_catalog.Count} 款内置在线目录游戏",
+                $"Showing {filtered.Count} of {_catalog.Count} built-in online titles",
+                $"オンラインカタログ全 {_catalog.Count} 件中 {filtered.Count} 件を表示");
     }
 
     private void RefreshStoreButton_Click(object sender, RoutedEventArgs e)
