@@ -416,6 +416,7 @@ elseif(ALICEHUB_WINDOWS)
     OpenGL::GL
     PkgConfig::WINDOWS_GLEW
     PNG::PNG
+    Iconv::Iconv
     Threads::Threads
     shell32
     ole32

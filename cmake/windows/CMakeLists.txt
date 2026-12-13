@@ -24,6 +24,7 @@ find_package(Freetype REQUIRED)
 find_package(CURL REQUIRED)
 find_package(LibArchive REQUIRED)
 find_package(OpenGL REQUIRED)
+find_package(Iconv REQUIRED)
 
 find_package(SDL2 QUIET)
 if(NOT TARGET SDL2::SDL2)
