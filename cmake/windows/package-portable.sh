@@ -50,6 +50,18 @@ for exe in "${EXPECTED_EXES[@]}"; do
   fi
 done
 
+for asset in \
+  "share/alicehub/fonts/VL-Gothic-Regular.ttf" \
+  "share/alicehub/fonts/HanaMinA.ttf" \
+  "share/alicehub/fonts/MTLc3m.ttf" \
+  "share/alicehub/fonts/mincho.ttf" \
+  "share/alicehub/soundfonts/TimGM6mb.sf2"; do
+  if [ ! -f "${ENGINES_DIR}/${asset}" ]; then
+    echo "ERROR: missing bundled engine asset ${ENGINES_DIR}/${asset}" >&2
+    exit 1
+  fi
+done
+
 # Collect runtime DLLs from MSYS2 UCRT64 recursively via ldd,
 # excluding Windows system DLLs under /c/Windows or /windows.
 collect_dlls() {

@@ -72,6 +72,45 @@ public static class PortablePaths
         return null;
     }
 
+    public static string? FindSharedAssetDirectory(string? baseDir = null)
+    {
+        string root = string.IsNullOrWhiteSpace(baseDir) ? GetExecutableDirectory() : baseDir;
+        string[] candidates =
+        [
+            Path.Combine(root, "engines", "share", "alicehub"),
+            Path.Combine(root, "share", "alicehub"),
+            Path.Combine(root, "..", "engines", "share", "alicehub"),
+            Path.Combine(root, "..", "share", "alicehub"),
+        ];
+
+        foreach (string candidate in candidates)
+        {
+            string full = Path.GetFullPath(candidate);
+            if (Directory.Exists(full))
+                return full;
+        }
+        return null;
+    }
+
+    public static string? FindSharedAsset(string relativePath, string? fallbackRelativePath = null, string? baseDir = null)
+    {
+        string? assetDir = FindSharedAssetDirectory(baseDir);
+        if (string.IsNullOrWhiteSpace(assetDir))
+            return null;
+
+        string primary = Path.GetFullPath(Path.Combine(assetDir, relativePath));
+        if (File.Exists(primary))
+            return primary;
+
+        if (!string.IsNullOrWhiteSpace(fallbackRelativePath))
+        {
+            string fallback = Path.GetFullPath(Path.Combine(assetDir, fallbackRelativePath));
+            if (File.Exists(fallback))
+                return fallback;
+        }
+        return null;
+    }
+
     private static string EnsureDirectory(string path)
     {
         Directory.CreateDirectory(path);

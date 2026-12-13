@@ -59,7 +59,7 @@ public sealed partial class LibraryPage : Page
             return;
         try
         {
-            EngineLauncher.LaunchGame(game, App.Settings);
+            EngineLauncher.LaunchGame(game, App.Settings, App.DataRoot);
             App.MainAppWindow?.ShowBanner($"Launched {game.Title} ({game.EngineDisplayName})");
         }
         catch (Exception ex)
