@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using AliceHub.Core;
 using AliceHub.WinUI.Pages;
 using Microsoft.UI;
@@ -11,6 +12,12 @@ namespace AliceHub.WinUI;
 
 public sealed partial class MainWindow : Window
 {
+    private const int DwmBorderColor = 34;
+    private const uint DwmColorNone = 0xFFFFFFFE;
+
+    [DllImport("dwmapi.dll", ExactSpelling = true)]
+    private static extern int DwmSetWindowAttribute(nint hwnd, int attribute, in uint value, int size);
+
     private string _activeTab = "library";
 
     public MainWindow()
@@ -23,6 +30,7 @@ public sealed partial class MainWindow : Window
         if (File.Exists(pngIconPath))
             TitleBarAppIcon.Source = new BitmapImage(new Uri(pngIconPath));
         ConfigureBorderlessTitleBar();
+        HideWindowOutline();
         ApplyLocalization();
         RootGrid.Loaded += (_, _) => UpdateTitleBarChrome();
         RootGrid.ActualThemeChanged += (_, _) => UpdateTitleBarChrome();
@@ -31,6 +39,14 @@ public sealed partial class MainWindow : Window
     }
 
     public nint WindowHandle => WinRT.Interop.WindowNative.GetWindowHandle(this);
+
+    private void HideWindowOutline()
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+            return;
+
+        _ = DwmSetWindowAttribute(WindowHandle, DwmBorderColor, DwmColorNone, sizeof(uint));
+    }
 
     private void ConfigureBorderlessTitleBar()
     {
