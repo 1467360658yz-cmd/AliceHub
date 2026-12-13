@@ -57,9 +57,10 @@
             </GridView.ItemContainerStyle>
             <GridView.ItemTemplate>
                 <DataTemplate>
+                    <!-- The common ItemsWrapGrid slot must fit two title lines even before manifest details arrive. -->
                     <Border
                         Style="{StaticResource HubCard}"
-                        Padding="16" ToolTipService.ToolTip="{Binding Summary}">
+                        MinHeight="132" Padding="16" ToolTipService.ToolTip="{Binding Summary}">
                         <Grid ColumnSpacing="16">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
@@ -76,7 +77,8 @@
                                 </Border>
                                 <TextBlock Loaded="ManifestDetails_Loaded" DataContextChanged="ManifestDetails_Changed"
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                           Style="{ThemeResource CaptionTextBlockStyle}" />
+                                           Style="{ThemeResource CaptionTextBlockStyle}"
+                                           TextTrimming="CharacterEllipsis" />
                             </StackPanel>
                             <Button
                                 Grid.Column="2"

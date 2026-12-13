@@ -101,9 +101,10 @@
             </GridView.ItemContainerStyle>
             <GridView.ItemTemplate>
                 <DataTemplate>
+                    <!-- ItemsWrapGrid derives a common slot from the first card. Leave room for two title lines, two badge rows and install metadata. -->
                     <Border
                         Style="{StaticResource HubCard}"
-                        Padding="14" ToolTipService.ToolTip="{Binding TooltipText}">
+                        MinHeight="152" Padding="14" ToolTipService.ToolTip="{Binding TooltipText}">
                         <Grid ColumnSpacing="12">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
