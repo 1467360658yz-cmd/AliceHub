@@ -2042,6 +2042,9 @@ try
                   unifiedSessions.GetSessionForInstance(firstLaunch.RuntimeSession.InstanceId)?.LaunchId == firstLaunch.RuntimeSession.LaunchId,
                 "Unified launch registers RuntimeGameSession, injects runtime IPC dir, and preserves configureLaunch hooks");
 
+            Check(RuntimeInstanceIdentity.ComputeInstanceId(instA, f23Root) == idIntA,
+                "Recording the custom game's title key at launch preserves its data-root-relative instance ID");
+
             var refocusLaunch = EngineLauncher.LaunchWithRuntimeSession(
                 instA,
                 new AppSettings(),

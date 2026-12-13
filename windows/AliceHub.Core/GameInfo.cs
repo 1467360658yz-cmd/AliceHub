@@ -40,7 +40,7 @@ public sealed class GameEntry
     /// </summary>
     public string InstanceId
     {
-        get => _instanceId ??= GameInstanceIdentity.ComputeInstanceId(FolderPath, null, IsLinked);
+        get => _instanceId ?? GameInstanceIdentity.ComputeInstanceId(FolderPath, null, IsLinked);
         init => _instanceId = value;
     }
 
