@@ -37,9 +37,13 @@ public static class GameLibrary
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
     }
 
-    public static List<GameEntry> ScanGames(string dataRoot)
+    public static List<GameEntry> ScanGames(string dataRoot) => ScanGames(dataRoot, readOnly: false);
+
+    // Reviewing old saves must not trigger a reinstall recovery or populate the icon cache.
+    internal static List<GameEntry> ScanGames(string dataRoot, bool readOnly)
     {
-        BinaryInstaller.RecoverInterruptedReinstalls(dataRoot);
+        if (!readOnly)
+            BinaryInstaller.RecoverInterruptedReinstalls(dataRoot);
         var results = new List<GameEntry>();
         var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -71,7 +75,7 @@ public static class GameLibrary
                 string instanceId = GameInstanceIdentity.ComputeInstanceId(full, dataRoot, isLinked);
                 string saveIdentityKey = GameInstanceIdentity.ComputeSaveIdentityKey(full, dataRoot, engine, isLinked);
                 string? coverPath = FindCoverImage(full);
-                string? extractedIconPath = coverPath is null
+                string? extractedIconPath = !readOnly && coverPath is null
                     ? PEResourceExtractor.ExtractBestIconFromGameDirectory(full, PortablePaths.GetCacheDirectory(dataRoot))
                     : null;
                 string? selectedBootEntry = engine == GameEngine.System4
@@ -103,7 +107,7 @@ public static class GameLibrary
         }
 
         // Primary portable layout: <dataRoot>/games/<game>
-        ScanDirectory(PortablePaths.GetGamesDirectory(dataRoot), null);
+        ScanDirectory(readOnly ? Path.Combine(dataRoot, "games") : PortablePaths.GetGamesDirectory(dataRoot), null);
 
         // Backwards-compatible C Hub / Switch / Linux layout: <dataRoot>/<engine>/games/<game>
         foreach ((string sub, GameEngine eng) in LegacyEngineLayouts)

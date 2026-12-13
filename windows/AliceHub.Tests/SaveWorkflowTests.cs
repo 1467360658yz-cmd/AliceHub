@@ -4,8 +4,173 @@ using AliceHub.Core;
 
 internal static class SaveWorkflowTests
 {
+    private static async Task<GameEntry> LinkRecoveryFixtureAsync(string data, string source, string alias)
+    {
+        if (OperatingSystem.IsWindows())
+            return await GameImporter.ImportFolderAsync(data, source, true);
+
+        // The Windows importer creates an NTFS junction. Exercise the same on-disk layout on Unix.
+        string link = Path.Combine(PortablePaths.GetGamesDirectory(data), alias);
+        Directory.CreateSymbolicLink(link, source);
+        var game = GameLibrary.ScanGames(data).Single(game => game.FolderPath == link);
+        Directory.CreateDirectory(game.SaveDirectory!);
+        return game;
+    }
+
+    private static async Task CheckRecoveryAsync(string root, Action<bool, string> check)
+    {
+        string pending = Path.Combine(root, "review-only");
+        string interrupted = Path.Combine(pending, ".staging", $"reinstall-prev-game-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(interrupted);
+        check(new SaveManagementService(pending).ListUnlinkedSaves().Count == 0 &&
+            Directory.Exists(interrupted) && !Directory.Exists(Path.Combine(pending, "games")),
+            "Reviewing unlinked saves does not publish a pending reinstall or create a game library");
+
+        string data = Path.Combine(root, "legacy-recovery");
+        string source = Path.Combine(root, "recovery-external", "intr");
+        Directory.CreateDirectory(source);
+        byte[] disk = new byte[1024];
+        disk[0] = 1;
+        disk[2] = 2;
+        File.WriteAllBytes(Path.Combine(source, "ADISK.DAT"), disk);
+        await GameImporter.ImportFolderAsync(data, source, false);
+        var old = await LinkRecoveryFixtureAsync(data, source, "intr_2");
+        var service = new SaveManagementService(data);
+        var oldTarget = service.CreateTarget(old, "再読込-外部");
+        byte[] slot = [42, 5, 2];
+        byte[] other = [44, 6];
+        File.WriteAllBytes(Path.Combine(oldTarget.Directory, "ASLEEP_A.DAT"), slot);
+        File.WriteAllBytes(Path.Combine(oldTarget.Directory, "ASLEEP_B.DAT"), other);
+        File.WriteAllBytes(Path.Combine(old.SaveDirectory!, "ASLEEP_C.DAT"), other);
+        await service.CreateBackupAsync(oldTarget.Id, default);
+        string originalZip = Directory.GetFiles(Path.Combine(data, "backups"), "*.zip", SearchOption.AllDirectories).Single();
+        byte[] zipBytes = File.ReadAllBytes(originalZip);
+
+        GameLibrary.UninstallGame(old);
+        var relinked = await LinkRecoveryFixtureAsync(data, source, "intr_3");
+        check(old.Id == "intr_2" && relinked.Id == "intr_3" && relinked.SaveIdentityKey != old.SaveIdentityKey,
+            "Recovery recreates the old build's missing intr_2 and new intr_3 link without a target record");
+        var destination = service.CreateTarget(relinked, "explicit destination");
+        File.WriteAllBytes(Path.Combine(destination.Directory, "ASLEEP_A.DAT"), [99]);
+        await service.CreateBackupAsync(destination.Id, default);
+        var sources = service.ListUnlinkedSaves();
+        var profile = sources.Single(item => item.Kind == SaveRecoveryKind.Profile);
+        var backup = sources.Single(item => item.Kind == SaveRecoveryKind.Backup);
+        var folder = sources.Single(item => item.Kind == SaveRecoveryKind.LinkedFolder);
+        check(profile.StoredIdentity == backup.StoredIdentity && profile.Target == "再読込-外部" && backup.Target == profile.Target &&
+            profile.SaveIdentityKey is null && profile.ExternalPath is null && profile.PcEngine == GameEngine.Unknown &&
+            profile.Files.Select(f => f.Size).SequenceEqual(new long[] { 3, 2 }) && folder.StoredIdentity == "games/intr_2",
+            "Recovery lists orphan profiles, default linked saves and backup metadata without guessing identity or external path");
+
+        string outside = Path.Combine(root, "recovered-output");
+        string exported = Path.Combine(outside, "slot.dat");
+        await service.ExportRecoveryAsync(profile.Location, new(SaveExportLayout.File, SaveExportFormat.Raw, exported, "ASLEEP_A.DAT"), default);
+        string archive = Path.Combine(outside, "archive.zip");
+        await service.ExportRecoveryAsync(backup.Location, new(SaveExportLayout.Zip, SaveExportFormat.Raw, archive), default);
+        string packed = Path.Combine(outside, "profile.zip");
+        await service.ExportRecoveryAsync(profile.Location, new(SaveExportLayout.Zip, SaveExportFormat.Raw, packed), default);
+        using (var zip = ZipFile.OpenRead(packed))
+            check(zip.GetEntry("SaveData/ASLEEP_A.DAT")?.Length == 3 && zip.GetEntry("SaveData/ASLEEP_B.DAT")?.Length == 2,
+                "Recovery ZIP preserves original names and sizes");
+        check(File.ReadAllBytes(exported).SequenceEqual(slot) && File.ReadAllBytes(archive).SequenceEqual(zipBytes),
+            "Recovery exports original file and backup ZIP bytes");
+        check(await Throws<IOException>(() => service.ExportRecoveryAsync(profile.Location,
+                new(SaveExportLayout.File, SaveExportFormat.Raw, exported, "ASLEEP_B.DAT"), default)) &&
+            File.ReadAllBytes(exported).SequenceEqual(slot), "Recovery export never replaces an existing file");
+        string unknownPc = Path.Combine(outside, "unknown-pc.zip");
+        check(await Throws<IOException>(() => service.ExportRecoveryAsync(profile.Location,
+                new(SaveExportLayout.Zip, SaveExportFormat.Pc, unknownPc), default)) && !File.Exists(unknownPc),
+            "A matching game name does not allow PC export without the recorded save identity");
+        check(await Throws<IOException>(() => service.ExportRecoveryAsync(folder.Location,
+                new(SaveExportLayout.Zip, SaveExportFormat.Raw, Path.Combine(data, "unsafe.zip")), default)),
+            "Recovery cannot export into the data directory");
+
+        var plan = await service.PlanRecoveryCopyAsync(backup.Location, destination.Id, default);
+        check(plan.DestinationFiles.SequenceEqual(["ASLEEP_A.DAT", "ASLEEP_B.DAT"]) &&
+            plan.Conflicts.SequenceEqual(["ASLEEP_A.DAT"]) && plan.FilesToRemove == 0 &&
+            !File.Exists(Path.Combine(destination.Directory, "ASLEEP_B.DAT")),
+            "The preview lists all planned slots and conflicts before writing any files");
+        check(await Throws<IOException>(() => service.ApplyAsync(plan, SaveConflictPolicy.Overwrite, default)),
+            "Even a confirmed overwrite cannot replace a save during recovery");
+        var copied = await service.ApplyAsync(plan, SaveConflictPolicy.Skip, default);
+        check(copied is { Written: 1, Skipped: 1 } &&
+            File.ReadAllBytes(Path.Combine(destination.Directory, "ASLEEP_A.DAT")).SequenceEqual(new byte[] { 99 }) &&
+            File.ReadAllBytes(Path.Combine(destination.Directory, "ASLEEP_B.DAT")).SequenceEqual(other) &&
+            File.ReadAllBytes(Path.Combine(oldTarget.Directory, "ASLEEP_A.DAT")).SequenceEqual(slot) &&
+            File.ReadAllBytes(Path.Combine(oldTarget.Directory, "ASLEEP_B.DAT")).SequenceEqual(other) &&
+            File.ReadAllBytes(originalZip).SequenceEqual(zipBytes),
+            "Recovery copies only non-conflicting slots and leaves the orphan save and backup intact");
+        var stale = await service.PlanRecoveryCopyAsync(folder.Location, destination.Id, default);
+        LinkedFolders.Unlink(data, relinked.FolderPath);
+        check(await Throws<IOException>(() => service.ApplyAsync(stale, SaveConflictPolicy.Skip, default)) &&
+            !File.Exists(Path.Combine(destination.Directory, "ASLEEP_C.DAT")),
+            "An unlinked destination invalidates the recovery preview");
+        var recorded = service.ListUnlinkedSaves().Single(item => item.Kind == SaveRecoveryKind.Profile &&
+            item.Target == destination.Name);
+        string pc = Path.Combine(outside, "pc-slot.dat");
+        await service.ExportRecoveryAsync(recorded.Location,
+            new(SaveExportLayout.File, SaveExportFormat.Pc, pc, "ASLEEP_B.DAT"), default);
+        check(recorded.SaveIdentityKey == relinked.SaveIdentityKey && recorded.ExternalPath == source &&
+            recorded.PcEngine == GameEngine.System3 && File.ReadAllBytes(pc).SequenceEqual(other),
+            "An exact recorded linked identity and detectable original game enable byte-preserving System 3 PC export");
+        var installed = GameLibrary.ScanGames(data).Single();
+        var local = service.ListTargets(installed).Single();
+        var reconnectedPlan = await service.PlanRecoveryCopyAsync(recorded.Location, local.Id, default);
+        var reconnected = await LinkRecoveryFixtureAsync(data, source, "intr_3");
+        check(await Throws<IOException>(() => service.ApplyAsync(reconnectedPlan, SaveConflictPolicy.Skip, default)) &&
+            !service.ListUnlinkedSaves().Any(item => item.Location == recorded.Location),
+            "Reconnecting the source removes it from recovery and invalidates stale previews");
+
+        var active = service.ListTargets(reconnected).Single(t => t.Id.Profile == "default");
+        File.WriteAllBytes(Path.Combine(active.Directory, "ASLEEP_A.DAT"), slot);
+        var inherited = await service.CreateBackupAsync(active.Id, default);
+        LinkedFolders.Unlink(data, reconnected.FolderPath);
+        Directory.CreateDirectory(reconnected.FolderPath);
+        File.WriteAllBytes(Path.Combine(reconnected.FolderPath, "ADISK.DAT"), disk);
+        File.WriteAllText(Path.Combine(reconnected.FolderPath, ".alicehub-online.json"),
+            System.Text.Json.JsonSerializer.Serialize(new OnlineInstallMetadata("1", 0)
+                { PreviousLinkedSaveIdentityKey = recorded.SaveIdentityKey }));
+        var converted = GameLibrary.ScanGames(data).Single(game => game.Id == "intr_3");
+        var convertedTarget = service.ListTargets(converted).Single();
+        var unclaimed = service.ListUnlinkedSaves();
+        check(service.ListBackups(convertedTarget.Id).Any(entry => entry.Id.Name == inherited.Id.Name) &&
+            !unclaimed.Any(item => item.Location.EndsWith(inherited.Id.Name, StringComparison.Ordinal)) &&
+            unclaimed.Any(item => item.Kind == SaveRecoveryKind.Backup && item.Target == destination.Name),
+            "Converted installs retain their default backup history while missing custom targets remain recoverable");
+    }
+
+    private static async Task CheckSystem4RecoveryAsync(string root, Action<bool, string> check)
+    {
+        string data = Path.Combine(root, "recovery-system4");
+        string source = Path.Combine(root, "external # 日本語", "oldgame");
+        Directory.CreateDirectory(source);
+        File.WriteAllText(Path.Combine(source, "System40.ini"), "SaveFolder = SaveDataCN");
+        var link = await LinkRecoveryFixtureAsync(data, source, "oldgame");
+        var codec = new CopyCodec();
+        var service = new SaveManagementService(data, codec: codec);
+        var target = service.CreateTarget(link, "slot 2");
+        File.WriteAllBytes(Path.Combine(target.Directory, "slot.asd"), [1, 2, 3]);
+        File.WriteAllText(Path.Combine(target.Directory, "debug.rsm"), """{"debug":true}""");
+        File.WriteAllText(Path.Combine(target.Directory, "slot.asd.bak"), "support");
+        LinkedFolders.Unlink(data, link.FolderPath);
+        var profile = service.ListUnlinkedSaves().Single(item => item.Kind == SaveRecoveryKind.Profile);
+        string output = Path.Combine(root, "recovered-pc.zip");
+        var bundle = await service.ExportRecoveryAsync(profile.Location, new(SaveExportLayout.Zip, SaveExportFormat.Pc, output), default);
+        using (var zip = ZipFile.OpenRead(output))
+            check(profile.PcEngine == GameEngine.System4 && codec.LastGame?.FolderPath == source &&
+                bundle is { Files: 1, Skipped: 2 } && zip.Entries.Single().FullName == "SaveDataCN/slot.asd",
+                "PC recovery uses the verified external System 4 game and SaveFolder, omitting support and debug files (test codec)");
+        Directory.Move(source, source + "-offline");
+        string badOutput = Path.Combine(root, "missing-game.zip");
+        check(await Throws<IOException>(() => service.ExportRecoveryAsync(profile.Location,
+                new(SaveExportLayout.Zip, SaveExportFormat.Pc, badOutput), default)) && !File.Exists(badOutput),
+            "PC export rechecks availability even if the previously selected source was verified");
+    }
+
     public static async Task RunAsync(string root, string? engineDirectory, Action<bool, string> check)
     {
+        await CheckRecoveryAsync(root, check);
+        await CheckSystem4RecoveryAsync(root, check);
         string data = Path.Combine(root, "save-workflows");
         string gameRoot = Path.Combine(data, "games", "fixture");
         string defaultRoot = Path.Combine(gameRoot, "SaveData");
@@ -235,6 +400,20 @@ internal static class SaveWorkflowTests
         await saves.ExportAsync(target.Id, new(SaveExportLayout.File, SaveExportFormat.Pc,
             Path.Combine(root, "pc-global.asd"), "global.asd"), default);
         check(File.Exists(Path.Combine(root, "pc-global.asd")), "Windows offline tool exports the gsave fixture");
+
+        string recoveryData = Path.Combine(root, "recovery-offline-tool");
+        File.WriteAllText(Path.Combine(gameRoot, "System40.ini"), "SaveFolder = SaveData");
+        var linked = await LinkRecoveryFixtureAsync(recoveryData, gameRoot, Path.GetFileName(gameRoot));
+        var recovery = new SaveManagementService(recoveryData, codec: codec);
+        var profile = recovery.CreateTarget(linked, "recorded");
+        File.Copy(Path.Combine(target.Directory, "global.asd"), Path.Combine(profile.Directory, "global.asd"));
+        LinkedFolders.Unlink(recoveryData, linked.FolderPath);
+        var source = recovery.ListUnlinkedSaves().Single(item => item.Kind == SaveRecoveryKind.Profile);
+        string pcRecovered = Path.Combine(root, "pc-recovered-global.asd");
+        var result = await recovery.ExportRecoveryAsync(source.Location,
+            new(SaveExportLayout.File, SaveExportFormat.Pc, pcRecovered, "global.asd"), default);
+        check(result.Files == 1 && new FileInfo(pcRecovered).Length > 0 && source.ExternalPath == gameRoot,
+            "Windows offline tool exports a recovered System 4 gsave with recorded external path metadata");
     }
 
     private static async Task<bool> Throws<T>(Func<Task> operation) where T : Exception
@@ -273,10 +452,12 @@ internal static class SaveWorkflowTests
 
     private sealed class CopyCodec : ISaveCodec
     {
+        public GameEntry? LastGame { get; private set; }
         public Task<SaveIdentification> IdentifyAsync(GameEntry game, string path, SaveFileInfo file, CancellationToken ct) =>
             throw new NotSupportedException();
         public Task<bool> ExportPcAsync(GameEntry game, string source, string destination, CancellationToken ct)
         {
+            LastGame = game;
             File.Copy(source, destination);
             return Task.FromResult(false);
         }

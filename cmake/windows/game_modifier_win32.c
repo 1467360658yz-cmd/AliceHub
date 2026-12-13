@@ -141,6 +141,16 @@ static bool write_file_atomic(const wchar_t *target_path, const char *data, size
 	return false;
 }
 
+#ifdef ALICEHUB_MODIFIER_SYSTEM4
+/* This directory is unique to one launch. Only gfx_init may signal readiness. */
+void alicehub_windows_graphics_ready(void)
+{
+	wchar_t path[4200];
+	if (g_worker_thread && build_ipc_path(path, sizeof(path) / sizeof(path[0]), L"graphics.ready"))
+		write_file_atomic(path, "1", 1);
+}
+#endif
+
 static cJSON *make_error(const char *msg)
 {
 	cJSON *obj = cJSON_CreateObject();

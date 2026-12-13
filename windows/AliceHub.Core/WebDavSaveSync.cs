@@ -165,12 +165,9 @@ public sealed class WebDavSaveSync(string dataRoot)
     private static string? MatchAlias(IWebDavSaveTarget target, IReadOnlyList<WebDavEntry> entries, string scope)
     {
         var aliases = target.LegacyRemoteAliases.Append(target.RemoteAlias).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var existing = entries.Where(entry => aliases.Contains(entry.Name)).ToArray();
         var sharedAliases = target.SharedRemoteAliases;
-        var shared = entries.Where(entry => sharedAliases.Contains(entry.Name)).ToArray();
-        if (shared.Length > 0)
-            throw Ambiguous(shared);
-        if (existing.Length > 1 || existing.Any(entry => !entry.Directory))
+        var existing = entries.Where(entry => aliases.Contains(entry.Name) || sharedAliases.Contains(entry.Name)).ToArray();
+        if (existing.Length > 1 || existing.Any(entry => !entry.Directory || sharedAliases.Contains(entry.Name)))
             throw Ambiguous(existing);
         if (existing.Length == 0 && sharedAliases.Contains(target.RemoteAlias))
             throw Ambiguous([]);
@@ -235,6 +232,7 @@ public sealed class WebDavSaveSync(string dataRoot)
                 local.Add(path, path);
 
         var remote = new Dictionary<string, (string Path, WebDavEntry Entry)>(StringComparer.OrdinalIgnoreCase);
+        var remoteDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         await ScanAsync("", 0);
 
         int uploaded = 0, downloaded = 0, conflicts = 0;
@@ -270,7 +268,7 @@ public sealed class WebDavSaveSync(string dataRoot)
                     continue;
                 var etag = hasRemote ? remoteFile.Entry.ETag : null;
                 if ((hasRemote && etag is not { IsWeak: false }) ||
-                    !await client.UploadAsync(Join(folder, hasRemote ? remoteFile.Path : path), localBytes!, etag, ct))
+                    !await client.UploadAsync(Join(folder, hasRemote ? remoteFile.Path : NewRemotePath(path)), localBytes!, etag, ct))
                 {
                     conflicts++;
                     continue;
@@ -315,6 +313,20 @@ public sealed class WebDavSaveSync(string dataRoot)
         bool Allowed(string path) => path.Split('/').All(name => WebDavClient.SafeSegment(name) && !Ignore(name))
             && target.IsAllowedPath(path);
 
+        // Windows treats Save/ and SAVE/ as one directory. Reuse the longest
+        // existing parent on a case-sensitive server, even for a new subtree.
+        string NewRemotePath(string path)
+        {
+            int slash = path.LastIndexOf('/');
+            while (slash > 0)
+            {
+                if (remoteDirectories.TryGetValue(path[..slash], out string? existing))
+                    return existing + path[slash..];
+                slash = path.LastIndexOf('/', slash - 1);
+            }
+            return path;
+        }
+
         async Task ScanAsync(string prefix, int depth)
         {
             if (depth > 16)
@@ -330,7 +342,10 @@ public sealed class WebDavSaveSync(string dataRoot)
                     throw new IOException("WebDAV has save names that collide on Windows.");
                 string path = Join(prefix, entry.Name);
                 if (entry.Directory)
+                {
+                    remoteDirectories.Add(path);
                     await ScanAsync(path, depth + 1);
+                }
                 else if (Allowed(path))
                     remote.Add(path, (path, entry));
             }

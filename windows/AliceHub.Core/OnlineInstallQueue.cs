@@ -296,6 +296,9 @@ public sealed class OnlineInstallQueue
         {
             OnlineManifest manifest = await InSlotAsync(job, retry =>
                 BinaryInstaller.FetchManifestAsync(_http, task.Slug, _cdnBaseUrl, ct, retry), ct);
+            // A resumed task can outlive the original link or the manifest that the user confirmed.
+            BinaryInstaller.CheckLinkedReinstallConsent(
+                Path.Combine(_dataRoot, "games", manifest.BaseName), task.LinkedReinstallConsent);
             string payload = PayloadDirectory(task.Id);
             Directory.CreateDirectory(payload);
             string identity = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(manifest)));

@@ -23,6 +23,9 @@ extern "C" {
 const char *hub_root(void);
 bool hub_asset_path(char out[HUB_PATH_SIZE], const char *rel);
 void hub_report_launch_error(const char *message);
+#ifdef ALICEHUB_MODIFIER_SYSTEM4
+void alicehub_windows_graphics_ready(void);
+#endif
 uint64_t hub_monotonic_ns(void);
 
 #ifdef ALICEHUB_LINUX

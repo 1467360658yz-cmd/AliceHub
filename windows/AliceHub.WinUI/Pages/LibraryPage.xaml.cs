@@ -438,6 +438,11 @@ public sealed partial class LibraryPage : Page
             App.MainAppWindow?.ShowBanner(message, isError: outcome.SyncError is not null);
             LoadGames();
         }
+        catch (System4GraphicsException ex)
+        {
+            App.Logger.Log("ERROR", "Engine", $"System 4 graphics initialization failed for {game.Title}", ex);
+            App.MainAppWindow?.ShowBanner(ex.GetLocalizedMessage(Strings.ResolveLanguage(App.Settings.Language)), isError: true);
+        }
         catch (Exception ex)
         {
             App.Logger.Log("ERROR", "Engine", $"Could not launch {game.Title}", ex);

@@ -323,6 +323,11 @@ public sealed partial class GameHubPage : Page
             App.MainAppWindow?.ShowBanner(message, isError: outcome.SyncError is not null);
             Reload();
         }
+        catch (System4GraphicsException ex)
+        {
+            App.Logger.Log("ERROR", "Engine", $"System 4 graphics initialization failed for {game.Title}", ex);
+            App.MainAppWindow?.ShowBanner(ex.GetLocalizedMessage(lang), isError: true);
+        }
         catch (Exception ex)
         {
             App.Logger.Log("ERROR", "Engine", $"Could not launch {game.Title}", ex);

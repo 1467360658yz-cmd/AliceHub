@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using AliceHub.Core;
 using Windows.Security.Cryptography;
@@ -27,6 +25,7 @@ internal sealed partial class WebDavCoordinator : IDisposable
 {
     private readonly string dataRoot;
     private readonly WebDavSaveSync sync;
+    private readonly WebDavPendingUploads pending;
     private readonly IWebDavIntegration? integration;
     private WebDavPreferences preferences;
 
@@ -34,6 +33,7 @@ internal sealed partial class WebDavCoordinator : IDisposable
     {
         this.dataRoot = dataRoot;
         sync = new WebDavSaveSync(dataRoot);
+        pending = new WebDavPendingUploads(dataRoot);
         try
         {
             preferences = File.Exists(SettingsPath)
@@ -51,7 +51,6 @@ internal sealed partial class WebDavCoordinator : IDisposable
     static partial void ConnectSharedServices(string dataRoot, ref IWebDavIntegration? bridge);
 
     private string SettingsPath => Path.Combine(dataRoot, "webdav.json");
-    private string PendingDirectory => Path.Combine(dataRoot, "webdav_pending");
     public WebDavPreferences Preferences => preferences;
     public bool IntegrationAvailable => integration is not null;
 
@@ -133,14 +132,10 @@ internal sealed partial class WebDavCoordinator : IDisposable
             return;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         using var storage = await AcquireStorageAsync(timeout.Token);
-        Directory.CreateDirectory(PendingDirectory);
-        string id = integration.GetInstanceId(game);
-        string marker = Path.Combine(PendingDirectory,
-            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id))) + ".json");
-        SaveAtomic(marker, new PendingUpload(id, Scope(config)));
+        var target = integration.OpenTarget(game, GameLibrary.ScanGames(dataRoot));
+        pending.Record(Scope(config), target);
         var endpoint = await GetEndpointAsync(config);
-        var result = await sync.SyncAsync(endpoint,
-            integration.OpenTarget(game, GameLibrary.ScanGames(dataRoot)), ct: timeout.Token);
+        var result = await sync.SyncAsync(endpoint, target, ct: timeout.Token);
         if (result.Conflicts > 0)
             WebDavText.ShowStatus(WebDavSyncStatus.ForResult(Strings.ResolveLanguage(App.Settings.Language), result));
     }
@@ -150,40 +145,36 @@ internal sealed partial class WebDavCoordinator : IDisposable
 
     public async Task RetryPendingAsync(string? onlyInstance = null)
     {
-        if (integration is null || !Directory.Exists(PendingDirectory))
+        if (integration is null || !pending.Exists)
             return;
         try
         {
             using var storage = await AcquireStorageAsync(CancellationToken.None);
             var library = GameLibrary.ScanGames(dataRoot);
-            foreach (string path in Directory.EnumerateFiles(PendingDirectory, "*.json"))
+            var config = preferences;
+            await pending.RetryAsync(Scope(config), OpenSelected, UploadAsync, ex =>
+                WebDavText.ShowStatus(new(WebDavText.Failed(ex), ex is WebDavAmbiguousCollectionException
+                    ? WebDavStatusSeverity.Warning : WebDavStatusSeverity.Error)));
+
+            IWebDavSaveTarget? OpenSelected(string id)
             {
-                var marker = JsonSerializer.Deserialize<PendingUpload>(File.ReadAllText(path));
-                var config = preferences;
-                if (marker is null || !config.IsAutomatic(marker.InstanceId) || marker.Scope != Scope(config) ||
-                    (onlyInstance is not null && !StringComparer.OrdinalIgnoreCase.Equals(onlyInstance, marker.InstanceId)))
-                    continue;
-                var game = library.FirstOrDefault(g =>
-                    StringComparer.OrdinalIgnoreCase.Equals(integration.GetInstanceId(g), marker.InstanceId));
-                if (game is null || integration.IsRunning(game))
-                    continue;
+                if (!preferences.IsAutomatic(id) ||
+                    (onlyInstance is not null && !StringComparer.OrdinalIgnoreCase.Equals(onlyInstance, id)))
+                    return null;
+                var matches = library.Where(g =>
+                    StringComparer.OrdinalIgnoreCase.Equals(integration.GetInstanceId(g), id)).Take(2).ToArray();
+                return matches.Length == 1 && !integration.IsRunning(matches[0])
+                    ? integration.OpenTarget(matches[0], library) : null;
+            }
+
+            async Task<WebDavSyncResult> UploadAsync(IWebDavSaveTarget target)
+            {
                 var endpoint = await GetEndpointAsync(config);
                 using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-                WebDavSyncResult result;
-                try
-                {
-                    result = await sync.SyncAsync(endpoint, integration.OpenTarget(game, library),
-                        uploadOnly: true, ct: timeout.Token);
-                }
-                catch (WebDavAmbiguousCollectionException ex)
-                {
-                    WebDavText.ShowStatus(new(WebDavText.Failed(ex), WebDavStatusSeverity.Warning));
-                    continue;
-                }
-                if (result.Conflicts == 0)
-                    File.Delete(path);
-                else
+                var result = await sync.SyncAsync(endpoint, target, uploadOnly: true, ct: timeout.Token);
+                if (result.Conflicts > 0)
                     WebDavText.ShowStatus(WebDavSyncStatus.ForResult(Strings.ResolveLanguage(App.Settings.Language), result));
+                return result;
             }
         }
         catch (Exception ex)
@@ -238,6 +229,4 @@ internal sealed partial class WebDavCoordinator : IDisposable
 
     private static string Scope(WebDavPreferences config) =>
         JsonSerializer.Serialize(new[] { config.Server, config.User, config.RemotePath });
-
-    private sealed record PendingUpload(string InstanceId, string Scope);
 }

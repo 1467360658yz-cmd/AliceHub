@@ -29,6 +29,7 @@ public sealed partial class SavesPage : Page
         GameBox.DisplayMemberPath = nameof(GameRow.Label);
         TargetBox.Header = T("存档目标", "Save target", "セーブ先");
         NewTargetButton.Content = T("新建", "New Target", "新規");
+        UnlinkedButton.Content = T("找回失联存档…", "Recover unlinked saves…", "未関連付けのセーブを復旧…");
         SyncButton.Content = WebDavText.Sync;
         BatchSyncButton.Content = T("批量同步…", "Batch Sync…", "一括同期…");
         CancelBatchButton.Content = T("取消同步", "Cancel Sync", "同期をキャンセル");
@@ -240,6 +241,7 @@ public sealed partial class SavesPage : Page
         GameBox.IsEnabled = !busy;
         TargetBox.IsEnabled = !busy && Game is not null;
         NewTargetButton.IsEnabled = !busy && Game is not null;
+        UnlinkedButton.IsEnabled = !busy;
         EditSaveButton.IsEnabled = !busy && Game is { Engine: GameEngine.System4 } game &&
             EditorStore is { } store && !store.IsRunning(game);
         TargetCommands.IsEnabled = !busy && Target is not null;
@@ -498,7 +500,11 @@ public sealed partial class SavesPage : Page
 
         var request = new SaveExportRequest(layout, format == ContentDialogResult.Primary ? SaveExportFormat.Raw : SaveExportFormat.Pc,
             destination, relativePath, overwrite);
-        var result = await Task.Run(() => saves.ExportAsync(target.Id, request, default));
+        ShowExportResult(await Task.Run(() => saves.ExportAsync(target.Id, request, default)));
+    }
+
+    private void ShowExportResult(SaveExportResult result)
+    {
         Show(T($"已导出 {result.Files} 个文件，转换 {result.Converted} 个，跳过 {result.Skipped} 个。",
             $"Exported {result.Files} file(s); converted {result.Converted}; skipped {result.Skipped}.",
             $"{result.Files} ファイルをエクスポート（変換 {result.Converted}、スキップ {result.Skipped}）。"));

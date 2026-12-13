@@ -8,6 +8,9 @@ using AliceHub.Core;
 
 Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
+if (args is ["--graphics-fixture", string graphicsMode, "--check-opengl"])
+    return await System4GraphicsChecks.RunFixtureAsync(graphicsMode);
+
 if (args is ["--online-crash-worker", string workerRoot, string fixtureUrl])
 {
     using var http = new HttpClient();
@@ -19,9 +22,11 @@ if (args is ["--online-crash-worker", string workerRoot, string fixtureUrl])
 }
 
 int failures = 0;
+int checks = 0;
 
 void Check(bool condition, string message)
 {
+    checks++;
     if (!condition)
     {
         Console.Error.WriteLine($"FAIL: {message}");
@@ -29,7 +34,8 @@ void Check(bool condition, string message)
     }
 }
 
-string baseTestRoot = args.Length > 0 && !string.IsNullOrWhiteSpace(args[0])
+bool portableChecks = args is ["--portable-checks"];
+string baseTestRoot = !portableChecks && args.Length > 0 && !string.IsNullOrWhiteSpace(args[0])
     ? Path.GetFullPath(args[0])
     : Path.Combine(Path.GetTempPath(), $"alicehub-winui-test-{Guid.NewGuid():N}");
 string root = Path.Combine(baseTestRoot, $"run-{Guid.NewGuid():N}");
@@ -45,6 +51,7 @@ Directory.CreateDirectory(root);
 
 try
 {
+    await System4GraphicsChecks.RunAsync(root, packagedAppDir, Check);
     InputProfileChecks.Run(root, Check);
     await RuntimeControlShutdownChecks.RunAsync(root, Check);
 
@@ -69,11 +76,20 @@ try
         "Shift-JIS System40.ini GameName decodes cleanly");
 
     await ImportCases.RunAsync(root, packagedAppDir, Check);
-    await ImportCases.CheckLinksAsync(root, Check);
+    if (!portableChecks)
+        await ImportCases.CheckLinksAsync(root, Check);
     await OverlayChecks.RunAsync(root, Check);
     await WebDavSyncChecks.RunAsync(root, Check);
     await OfflineSaveEditorCases.RunAsync(root, Check);
     await SaveWorkflowTests.RunAsync(root, packagedAppDir, Check);
+    if (portableChecks)
+    {
+        Console.WriteLine("Portable subset skips NTFS junctions, Windows translation pipes and the packaged app checks.");
+        await OnlineHttpTests.RunAsync(Path.Combine(root, "http-installs"), Check);
+        Console.WriteLine($"Portable workflow checks: {checks - failures}/{checks} passed (excludes Windows-only tests).");
+        return failures == 0 ? 0 : 1;
+    }
+
     await TranslationTests.RunAsync(root, Check);
 
     string appearanceRoot = Path.Combine(root, "appearance");

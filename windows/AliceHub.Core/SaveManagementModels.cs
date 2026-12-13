@@ -32,6 +32,8 @@ public sealed class SaveChangePlan
     public IReadOnlyList<string> Conflicts { get; }
     public int FilesToWrite { get; }
     public int FilesToRemove { get; }
+    public string DestinationDirectory => Changes.Directory;
+    public IEnumerable<string> DestinationFiles => Changes.Writes.Select(file => file.Destination);
     internal SaveManagementService Owner { get; }
     internal SaveManagementService.ChangeSet Changes { get; }
 
@@ -48,6 +50,10 @@ public sealed class SaveChangePlan
 
 public interface ISaveManagementService
 {
+    IReadOnlyList<SaveRecoveryItem> ListUnlinkedSaves();
+    Task<SaveExportResult> ExportRecoveryAsync(string location, SaveExportRequest request, CancellationToken ct);
+    Task<SaveChangePlan> PlanRecoveryCopyAsync(string location, SaveTargetId target, CancellationToken ct);
+
     IReadOnlyList<SaveTarget> ListTargets(GameEntry instance);
     SaveTarget CreateTarget(GameEntry instance, string name);
     void SelectTarget(GameEntry instance, SaveTargetId target);

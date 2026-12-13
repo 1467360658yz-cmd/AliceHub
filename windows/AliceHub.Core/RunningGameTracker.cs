@@ -524,10 +524,9 @@ public sealed class RunningGameTracker : IRunningGameTracker
         _state = RunningGameState.Idle;
         if (proc is not null)
         {
-            if (drain is null || drain.IsCompleted)
-                DisposeProcess(proc);
-            else
-                _ = drain.ContinueWith(_ => DisposeProcess(proc), TaskScheduler.Default);
+            // Process.Close can wait for an Exited callback that needs _gate.
+            // Never dispose inline under this lock, even if output has already drained.
+            _ = (drain ?? Task.CompletedTask).ContinueWith(_ => DisposeProcess(proc), TaskScheduler.Default);
         }
     }
 

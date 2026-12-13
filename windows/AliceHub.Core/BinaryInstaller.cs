@@ -188,8 +188,10 @@ public static class BinaryInstaller
     {
         string gamesDir = PortablePaths.GetGamesDirectory(dataRoot);
         string stagingRoot = PortablePaths.GetStagingDirectory(dataRoot);
-        string stagingDir = Path.Combine(stagingRoot, $"online-{manifest.BaseName}-{Guid.NewGuid():N}");
+        string installId = $"{manifest.BaseName}-{Guid.NewGuid():N}";
+        string stagingDir = Path.Combine(stagingRoot, $"online-{installId}");
         string targetDir = Path.Combine(gamesDir, manifest.BaseName);
+        CheckLinkedReinstallConsent(targetDir, linkedReinstallConsent);
         string? prevBackupDir = null;
         IDisposable? mutationLock = null;
         FileStream? installLock = null;
@@ -259,11 +261,8 @@ public static class BinaryInstaller
             stageMetadata?.Invoke(stagingDir, targetDir);
             mutationLock = beforePublish?.Invoke();
 
-            // Carry over existing local saves before replacing an existing installation.
-            bool targetIsLink = ReadExisting(targetDir, () => GameLibrary.IsReparsePoint(targetDir));
-            if (targetIsLink && !string.Equals(linkedReinstallConsent,
-                    ReadExisting(targetDir, () => LinkedReinstall.GetConsent(targetDir)), StringComparison.Ordinal))
-                throw new LinkedReinstallConfirmationException();
+            // A link may have appeared or changed while the game was being staged.
+            bool targetIsLink = CheckLinkedReinstallConsent(targetDir, linkedReinstallConsent);
 
             if (targetIsLink || ExistingDirectory(targetDir))
             {
@@ -286,7 +285,8 @@ public static class BinaryInstaller
                 }
                 CarryOverExistingSaves(targetDir, prevEngine, stagingDir, engine, dataRoot);
                 onlineInstall.Write(stagingDir);
-                prevBackupDir = Path.Combine(stagingRoot, $"{ReinstallRecoveryPrefix}{manifest.BaseName}-{Guid.NewGuid():N}");
+                // Both sides of the swap belong to the same cross-process install lock.
+                prevBackupDir = Path.Combine(stagingRoot, $"{ReinstallRecoveryPrefix}{installId}");
                 Directory.Move(targetDir, prevBackupDir);
             }
             else
@@ -343,6 +343,22 @@ public static class BinaryInstaller
 
     internal sealed class LinkedReinstallConfirmationException()
         : IOException("Replacing a linked installation requires confirmation.");
+
+    internal static bool CheckLinkedReinstallConsent(string targetDir, string? consent)
+    {
+        string? expected = ReadExisting(targetDir, () =>
+        {
+            FileAttributes attributes;
+            try { attributes = File.GetAttributes(targetDir); }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return null; }
+            return (attributes & FileAttributes.ReparsePoint) != 0 ? LinkedReinstall.GetConsent(targetDir) : null;
+        });
+        if (expected is null)
+            return false;
+        if (!string.Equals(consent, expected, StringComparison.Ordinal))
+            throw new LinkedReinstallConfirmationException();
+        return true;
+    }
 
     private static T ReadExisting<T>(string path, Func<T> read)
     {
@@ -696,6 +712,9 @@ public static class BinaryInstaller
                 name.Length > ReinstallRecoveryPrefix.Length + 33 &&
                 name[name.Length - 33] == '-')
             {
+                string installId = name[ReinstallRecoveryPrefix.Length..];
+                if (IsCrossProcessLockHeld(Path.Combine(stagingRoot, $".online-{installId}.lock")))
+                    continue;
                 string originalName = name.Substring(ReinstallRecoveryPrefix.Length, name.Length - ReinstallRecoveryPrefix.Length - 33);
                 string targetDir = Path.Combine(gamesDir, originalName);
                 try
@@ -732,20 +751,19 @@ public static class BinaryInstaller
 
     private static bool IsCrossProcessLockHeld(string lockPath)
     {
-        if (!File.Exists(lockPath))
-            return false;
         try
         {
             using var probe = new FileStream(lockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
             return false;
         }
-        catch (IOException)
-        {
-            return true;
-        }
-        catch
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
             return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // If we cannot inspect the lock, do not move or delete potentially live data.
+            return true;
         }
     }
 

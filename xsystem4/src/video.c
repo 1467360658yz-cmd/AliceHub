@@ -1586,6 +1586,13 @@ static void windows_gl_error(char *message, size_t size, const char *reason)
 		renderer ? renderer : "unavailable", version ? version : "unavailable", reason);
 }
 
+static void windows_gl_attributes(void)
+{
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+}
+
 static bool windows_gl_ready(char *message, size_t size)
 {
 	glewExperimental = GL_TRUE;
@@ -1602,6 +1609,39 @@ static bool windows_gl_ready(char *message, size_t size)
 		return false;
 	}
 	return true;
+}
+
+/* Use the engine's own SDL, GLEW and DLL search path, including a bundled Mesa.
+ * No game, runtime session, audio or save directory is opened by this command. */
+int gfx_check_opengl(void)
+{
+	SDL_SetMainReady();
+	if (SDL_Init(SDL_INIT_VIDEO) < 0) {
+		fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
+		return 1;
+	}
+	windows_gl_attributes();
+	SDL_Window *window = SDL_CreateWindow("AliceHub OpenGL", SDL_WINDOWPOS_UNDEFINED,
+		SDL_WINDOWPOS_UNDEFINED, 16, 16, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+	SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
+	char message[1024];
+	if (!context)
+		windows_gl_error(message, sizeof(message), SDL_GetError());
+	bool ready = context && windows_gl_ready(message, sizeof(message));
+	if (ready) {
+		puts("ALICEHUB_GL_OK");
+	} else {
+		const char *renderer = context ? (const char *)glGetString(GL_RENDERER) : NULL;
+		const char *version = context ? (const char *)glGetString(GL_VERSION) : NULL;
+		printf("ALICEHUB_GL_FAILED\n%s\n%s\n", renderer ? renderer : "", version ? version : "");
+		fprintf(stderr, "%s\n", message);
+	}
+	if (context)
+		SDL_GL_DeleteContext(context);
+	if (window)
+		SDL_DestroyWindow(window);
+	SDL_Quit();
+	return ready ? 0 : 1;
 }
 #endif
 
@@ -1676,7 +1716,9 @@ int gfx_init(void)
 	if (SDL_Init(flags) < 0)
 		ERROR("SDL_Init failed: %s", SDL_GetError());
 
-#ifdef USE_GLES
+#ifdef ALICEHUB_WINDOWS
+	windows_gl_attributes();
+#elif defined(USE_GLES)
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
@@ -1736,6 +1778,9 @@ int gfx_init(void)
 	gfx_clear();
 	icon_init();
 	gfx_initialized = true;
+#ifdef ALICEHUB_WINDOWS
+	alicehub_windows_graphics_ready();
+#endif
 	return 0;
 }
 
@@ -1772,9 +1817,7 @@ int gfx_run_render_benchmark(const char *preset, const char *output_path)
 		fprintf(stderr, "Benchmark SDL initialization: %s\n", SDL_GetError());
 		return 1;
 	}
-	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
-	SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+	windows_gl_attributes();
 	SDL_Window *window = SDL_CreateWindow("AliceHub Render Benchmark", SDL_WINDOWPOS_CENTERED,
 		SDL_WINDOWPOS_CENTERED, width, height, SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN);
 	SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;

@@ -252,6 +252,7 @@ void gfx_switch_drain_deleted_textures(void);
 #endif
 
 #ifdef ALICEHUB_WINDOWS
+int gfx_check_opengl(void);
 int gfx_run_render_benchmark(const char *preset, const char *output_path);
 #endif
 

@@ -78,8 +78,7 @@ public static class GameInstanceIdentity
         if (isLinked)
         {
             string canonical = ResolveCanonicalPath(normalizedFolder);
-            string hash = ShortHash(canonical.ToLowerInvariant());
-            return $"linked/{safeLeaf}__{hash}";
+            return LinkedId(safeLeaf, canonical);
         }
 
         if (!string.IsNullOrWhiteSpace(dataRoot))
@@ -150,6 +149,17 @@ public static class GameInstanceIdentity
     public static string ComputeSaveIdentityKey(string folderPath, string? dataRoot, GameEngine engine, bool isLinked)
     {
         string instanceId = ComputeInstanceId(folderPath, dataRoot, isLinked);
+        return SaveKey(engine, instanceId);
+    }
+
+    internal static string RecordedLinkedSaveKey(string alias, string target, GameEngine engine) =>
+        SaveKey(engine, LinkedId(SanitizeKeySegment(alias), NormalizePath(target)));
+
+    private static string LinkedId(string safeLeaf, string canonical) =>
+        $"linked/{safeLeaf}__{ShortHash(canonical.ToLowerInvariant())}";
+
+    private static string SaveKey(GameEngine engine, string instanceId)
+    {
         string engineTag = engine switch
         {
             GameEngine.System4 => "s4",

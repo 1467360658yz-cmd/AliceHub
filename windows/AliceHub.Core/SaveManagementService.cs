@@ -6,7 +6,7 @@ using System.Text;
 
 namespace AliceHub.Core;
 
-public sealed class SaveManagementService : ISaveManagementService
+public sealed partial class SaveManagementService : ISaveManagementService
 {
     private static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
     private const string EditorBackupMarker = ".alicehub-offline-edit-absent-v1";
@@ -209,10 +209,11 @@ public sealed class SaveManagementService : ISaveManagementService
                 : new(path, false, 0, default, default);
         }
     }
-    internal sealed record ChangeSet(string Directory, Write[] Writes, string[] Removals, string[] Conflicts, Version[] Versions);
+    internal sealed record ChangeSet(string Directory, Write[] Writes, string[] Removals, string[] Conflicts,
+        Version[] Versions, string? RecoveryLocation = null);
 
     private SaveChangePlan Plan(GameEntry game, SaveTarget target, IEnumerable<Write> writes, IEnumerable<string> removals,
-        string? caseRenameFrom = null)
+        string? caseRenameFrom = null, string? recoveryLocation = null)
     {
         Write[] input = writes.OrderBy(item => item.Destination, Paths).ToArray();
         if (input.Select(item => item.Destination).Distinct(Paths).Count() != input.Length)
@@ -237,7 +238,7 @@ public sealed class SaveManagementService : ISaveManagementService
                 throw new IOException($"The save no longer exists: {rel}");
         }
         return new(this, target.Id, new(target.Directory, input, delete, conflicts.ToArray(),
-            versions.Values.ToArray()));
+            versions.Values.ToArray(), recoveryLocation));
     }
 
     private IEnumerable<Write> ArchiveWrites(string zipPath, SaveImportPaths shapes, bool exact)
@@ -350,6 +351,17 @@ public sealed class SaveManagementService : ISaveManagementService
 
     private SaveChangeResult Apply(GameEntry game, SaveTarget target, ChangeSet changes, SaveConflictPolicy policy, CancellationToken ct)
     {
+        if (changes.RecoveryLocation is { } location)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (policy == SaveConflictPolicy.Overwrite || changes.Removals.Length != 0)
+                throw new IOException("Recovery copies cannot overwrite or delete existing saves.");
+            // The source may have been reconnected or the destination uninstalled during the preview.
+            var current = ResolveRecoveryCopy(location, target.Id);
+            if (!SaveManager.SamePath(current.Entry.Directory, target.Directory))
+                throw new IOException("The recovery destination has changed. Review the changes again.");
+        }
+
         void CheckPlan()
         {
             ct.ThrowIfCancellationRequested();
@@ -579,15 +591,26 @@ public sealed class SaveManagementService : ISaveManagementService
     {
         var (game, entry) = Resolve(target);
         using var guard = tracker.AcquireMutationLock(game.InstanceId, game.FolderPath, entry.Directory, "exporting saves");
+        string[] files = request.Layout == SaveExportLayout.File
+            ? [request.RelativePath ?? throw new ArgumentException("Select a file to export.")]
+            : OwnedFiles(game, entry).OrderBy(rel => rel, Paths).ToArray();
+        string[] otherRoots = Targets(dataRoot, game).Select(item => item.Directory)
+            .Append(ResolveKnownGameLink(game, game.FolderPath)).ToArray();
+        return await ExportFilesAsync(game, request, files, rel => OwnedPath(game, entry, rel), otherRoots, ct)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<SaveExportResult> ExportFilesAsync(GameEntry? game, SaveExportRequest request, string[] files,
+        Func<string, string> sourcePath, string[] otherRoots, CancellationToken ct)
+    {
         string destination = Path.GetFullPath(request.Destination);
-        var shapes = new SaveImportPaths(game);
         bool single = request.Layout == SaveExportLayout.File;
         bool pc = request.Format == SaveExportFormat.Pc;
-        string[] files = single ? [request.RelativePath ?? throw new ArgumentException("Select a file to export.")]
-            : OwnedFiles(game, entry).OrderBy(rel => rel, Paths).ToArray();
         int selectedCount = files.Length;
         if (pc)
         {
+            if (game is null)
+                throw new IOException("The original game and engine cannot be verified. Use raw export.");
             bool Excluded(string rel) => new[] { ".bak", ".log", ".comment", ".mod.absent" }
                 .Any(suffix => rel.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
             if (single && Excluded(files[0]))
@@ -597,7 +620,7 @@ public sealed class SaveManagementService : ISaveManagementService
             {
                 var pcFiles = new List<string>();
                 foreach (string rel in files)
-                    if (!await System4SaveCodec.IsJsonDebugAsync(OwnedPath(game, entry, rel), ct).ConfigureAwait(false))
+                    if (!await System4SaveCodec.IsJsonDebugAsync(sourcePath(rel), ct).ConfigureAwait(false))
                         pcFiles.Add(rel);
                 files = pcFiles.ToArray();
             }
@@ -609,8 +632,6 @@ public sealed class SaveManagementService : ISaveManagementService
         string root = request.Layout == SaveExportLayout.Directory ? destination :
             Path.GetDirectoryName(destination) ?? throw new IOException("Missing export destination.");
         string? container = request.Layout == SaveExportLayout.Directory ? null : Path.GetFileName(destination);
-        string[] otherRoots = Targets(dataRoot, game).Select(item => item.Directory)
-            .Append(ResolveKnownGameLink(game, game.FolderPath)).ToArray();
         string ExportPath(string rel)
         {
             string full = SaveManager.CheckedPath(root, rel);
@@ -618,11 +639,12 @@ public sealed class SaveManagementService : ISaveManagementService
                 throw new IOException("Choose an export location outside the game and its save targets.");
             return full;
         }
-        string wrapper = pc ? shapes.PcFolder : "SaveData";
+        var shapes = pc && game is not null ? new SaveImportPaths(game) : null;
+        string wrapper = shapes?.PcFolder ?? "SaveData";
         string[] relatives = files.Select(rel => single ? container! :
-            request.Layout == SaveExportLayout.Zip ? wrapper + "/" + (pc ? shapes.Normalize(rel) : rel) :
-            pc && game.Engine != GameEngine.System35 ? wrapper + "/" + shapes.Normalize(rel) :
-            pc ? shapes.Normalize(rel) : rel).ToArray();
+            request.Layout == SaveExportLayout.Zip ? wrapper + "/" + (shapes?.Normalize(rel) ?? rel) :
+            shapes is not null && game?.Engine != GameEngine.System35 ? wrapper + "/" + shapes.Normalize(rel) :
+            shapes?.Normalize(rel) ?? rel).ToArray();
         if (relatives.Distinct(Paths).Count() != relatives.Length)
             throw new IOException("Multiple files would export with the same name.");
         string[] outputs = container is not null ? [container] : pc ? relatives :
@@ -640,10 +662,10 @@ public sealed class SaveManagementService : ISaveManagementService
         for (int i = 0; i < files.Length; i++)
         {
             ct.ThrowIfCancellationRequested();
-            string source = OwnedPath(game, entry, files[i]);
+            string source = sourcePath(files[i]);
             string rel = relatives[i];
             string staged = tx.Stage(request.Layout == SaveExportLayout.Zip ? "content/" + rel : rel);
-            if (pc && game.Engine == GameEngine.System4)
+            if (pc && game?.Engine == GameEngine.System4)
             {
                 if (await codec.ExportPcAsync(game, source, staged, ct).ConfigureAwait(false))
                     converted++;

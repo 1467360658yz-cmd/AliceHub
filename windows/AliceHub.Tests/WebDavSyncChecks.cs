@@ -80,6 +80,7 @@ internal static class WebDavSyncChecks
         await CheckDiscoveryAndCancellationAsync(root, check, ct);
         await CheckFullLibraryTargetsAsync(root, check, ct);
         await CheckSharedOwnershipAsync(root, check, ct);
+        await CheckPendingUploadsAsync(root, check, ct);
     }
 
     private static void CheckFinalStatus(Action<bool, string> check)
@@ -183,10 +184,25 @@ internal static class WebDavSyncChecks
             !server.HasCollection(remote + "Legacy Folder"),
             "WebDAV reuses an existing legacy collection and remembers its baseline without creating a duplicate");
         server.AddCollection(remote + "Legacy Folder");
-        bool ambiguous = false;
-        try { await sync.SyncAsync(endpoint, old, ct: ct); }
-        catch (IOException) { ambiguous = true; }
-        check(ambiguous, "WebDAV stops if canonical and historical collections both exist");
+        string[] aliases = ["Legacy Folder", "Legacy Title"];
+        var requests = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        server.OnRequest = (_, path) => requests.Enqueue(path);
+        var checkedGame = await sync.SyncAllAsync(endpoint, library, [legacy.InstanceId], Open, ct);
+        bool blocked = true;
+        foreach (bool uploadOnly in new[] { false, true })
+        {
+            try { await sync.SyncAsync(endpoint, old, uploadOnly, ct); blocked = false; }
+            catch (WebDavAmbiguousCollectionException ex)
+            {
+                blocked &= ex.Collections.Select(item => item.Name).ToHashSet().SetEquals(aliases);
+            }
+        }
+        server.OnRequest = null;
+        check(blocked && checkedGame.Games.Single().Failure is WebDavAmbiguousCollectionException &&
+              checkedGame.RemoteOnly.Select(item => item.Name).ToHashSet().SetEquals(aliases) &&
+              requests.All(path => path == remote) &&
+              server.Get(remote + "Legacy Title/slot.asd").SequenceEqual(new byte[] { 6 }),
+            "WebDAV selected, two-way and exit sync stop before touching either canonical or historical collection and offer both for retrieval");
 
         await Put(a, 2);
         await Put(b, 3);
@@ -276,6 +292,26 @@ internal static class WebDavSyncChecks
             try { await sync.SyncAsync(endpoint, adapter, ct: ct); }
             catch (GameInstanceBusyException) { blocked = true; }
             check(blocked, "Integrated WebDAV uses the same mutation gate as the save service");
+        }
+
+        server.AddCollection(remoteFolder + "/nested/章 #2");
+        server.AddCollection(remoteFolder + "/nested/章 #2/SLOT");
+        const string child = "nested/章 #2/slot/new/セーブ #4.asd";
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(saves, child))!);
+        File.WriteAllBytes(Path.Combine(saves, child), [9]);
+        var mixedUpload = await sync.SyncAsync(endpoint, adapter, ct: ct);
+        const string actual = "nested/章 #2/SLOT/new/セーブ #4.asd";
+        bool reused = !server.HasCollection(remoteFolder + "/nested/章 #2/slot");
+        check(mixedUpload.Uploaded == 1 && reused &&
+              server.Get(remoteFolder + "/" + actual).SequenceEqual(new byte[] { 9 }),
+            "WebDAV uploads new files into existing case-variant subdirectories with spaces, # and Japanese characters");
+        if (reused)
+        {
+            server.Set(remoteFolder + "/" + actual, [10]);
+            var mixedDownload = await new WebDavSaveSync(data).SyncAsync(endpoint, adapter, ct: ct);
+            check(mixedDownload.Downloaded == 1 &&
+                  File.ReadAllBytes(Path.Combine(saves, child)).SequenceEqual(new byte[] { 10 }),
+                "WebDAV download after restart reuses both remote spelling and local spelling");
         }
 
         var profile = saveService.CreateTarget(game, "Separate playthrough");
@@ -547,6 +583,110 @@ internal static class WebDavSyncChecks
               !Directory.EnumerateFiles(slot.Directory).Any() &&
               !requests.Any(r => r.Path.StartsWith(remote + "/" + slotAlias + "/", StringComparison.Ordinal)),
             "WebDAV checked sync refuses a shared named slot even when only one owner is selected");
+    }
+
+    private static async Task CheckPendingUploadsAsync(string root, Action<bool, string> check, CancellationToken ct)
+    {
+        using var server = new TestDav();
+        string data = Path.Combine(root, "webdav-pending");
+        var tracker = new RunningGameTracker();
+        var saves = new SaveManagementService(data, tracker);
+        var endpoint = new WebDavEndpoint(server.Url, "", "", WebDavEndpoint.DefaultRemotePath);
+        string scope = server.Url;
+        const string remote = "/AliceHub/Saves/";
+        string markers = Path.Combine(data, "webdav_pending");
+        int PendingCount() => Directory.GetFiles(markers, "*.json").Length;
+
+        GameEntry Game(string name)
+        {
+            string folder = Path.Combine(data, "games", name);
+            string directory = Path.Combine(folder, "SaveData");
+            Directory.CreateDirectory(directory);
+            return new() { Id = name, Title = name, FolderPath = folder, SaveDirectory = directory,
+                Engine = GameEngine.System4, InstanceId = $"games/{name}", SaveIdentityKey = $"s4:games/{name}" };
+        }
+        GameEntry[] library = [Game("One"), Game("Two")];
+        SharedWebDavSaveTarget Open(GameEntry game) => new(data, tracker, game, library);
+        var pending = new WebDavPendingUploads(data);
+        var errors = new List<Exception>();
+        async Task Retry()
+        {
+            errors.Clear();
+            var sync = new WebDavSaveSync(data);
+            await new WebDavPendingUploads(data).RetryAsync(scope,
+                id => Open(library.Single(game => game.InstanceId == id)),
+                target => sync.SyncAsync(endpoint, target, uploadOnly: true, ct: ct),
+                errors.Add);
+        }
+
+        foreach (var game in library)
+        {
+            string path = Path.Combine(game.SaveDirectory!, "slot.asd");
+            File.WriteAllBytes(path, [1]);
+            await new WebDavSaveSync(data).SyncAsync(endpoint, Open(game), ct: ct);
+            pending.Record(scope, Open(game));
+            File.WriteAllBytes(path, [2, 3]);
+        }
+
+        // Fail the first upload regardless of directory enumeration order.
+        int puts = 0;
+        server.OnRequest = (method, _) =>
+        {
+            if (method == "PUT")
+                server.FailedStage = ++puts == 1;
+        };
+        await Retry();
+        string RemoteFile(GameEntry game) => remote + game.Id + "/slot.asd";
+        var failed = library.Single(game => server.Get(RemoteFile(game)).SequenceEqual(new byte[] { 1 }));
+        var other = library.Single(game => game != failed);
+        check(errors.Single() is HttpRequestException { StatusCode: HttpStatusCode.ServiceUnavailable } &&
+              PendingCount() == 1 && server.Get(RemoteFile(other)).SequenceEqual(new byte[] { 2, 3 }),
+            "WebDAV keeps a failed exit upload after HTTP 503 and continues with the next pending game");
+
+        var original = saves.ListTargets(failed).Single(target => target.IsSelected);
+        var alternate = saves.CreateTarget(failed, "Second");
+        saves.SelectTarget(failed, alternate.Id);
+        File.WriteAllBytes(Path.Combine(alternate.Directory, "slot.asd"), [4]);
+        var requests = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        server.OnRequest = (_, path) => requests.Enqueue(path);
+        await Retry();
+        check(errors.Count == 0 && requests.IsEmpty && PendingCount() == 1,
+            "WebDAV restart after switching profiles leaves the failed profile pending without touching the server");
+        var current = Open(failed);
+        pending.Record(scope, current);
+        pending.Record(scope, current);
+        pending.Record("another endpoint", current);
+        check(PendingCount() == 3, "WebDAV stores one pending marker per endpoint, instance and profile");
+        await Retry();
+        check(PendingCount() == 2 && server.Get(remote + current.RemoteAlias + "/slot.asd").SequenceEqual(new byte[] { 4 }),
+            "WebDAV retry clears only the current profile and endpoint");
+        saves.SelectTarget(failed, original.Id);
+        server.AddCollection(remote + failed.Id.ToUpperInvariant());
+        requests.Clear();
+        await Retry();
+        check(errors.Single() is WebDavAmbiguousCollectionException && PendingCount() == 2 &&
+              requests.All(path => path == remote) && server.Get(RemoteFile(failed)).SequenceEqual(new byte[] { 1 }),
+            "WebDAV exit retry retains its marker and original remote file when two collections match");
+        server.RemoveCollection(remote + failed.Id.ToUpperInvariant(), "slot.asd");
+        server.Set(RemoteFile(failed), [9]);
+        await Retry();
+        check(errors.Count == 0 && PendingCount() == 2 &&
+              server.Get(RemoteFile(failed)).SequenceEqual(new byte[] { 9 }) &&
+              File.ReadAllBytes(Path.Combine(original.Directory, "slot.asd")).SequenceEqual(new byte[] { 2, 3 }),
+            "WebDAV retry keeps the pending marker and both versions on a save conflict");
+        server.Set(RemoteFile(failed), [1]);
+        await Retry();
+        check(errors.Count == 0 && PendingCount() == 1 &&
+              server.Get(RemoteFile(failed)).SequenceEqual(new byte[] { 2, 3 }),
+            "WebDAV resumes a failed upload after restart once both profile and collection are unambiguous");
+
+        foreach (var game in library)
+            File.WriteAllText(Path.Combine(markers, game.Id + ".json"),
+                JsonSerializer.Serialize(new { game.InstanceId, Scope = scope }));
+        await Retry();
+        check(errors.Count == 0 && File.Exists(Path.Combine(markers, failed.Id + ".json")) &&
+              !File.Exists(Path.Combine(markers, other.Id + ".json")),
+            "WebDAV retries legacy profile-less markers only when exactly one save target exists");
     }
 
     private sealed class Target : IWebDavSaveTarget

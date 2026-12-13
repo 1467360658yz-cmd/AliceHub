@@ -15,10 +15,19 @@ internal sealed record GameLaunchOutcome(
 /// </summary>
 internal static class GameLaunchCoordinator
 {
+    // Library and details can both request a launch while the async probe is in flight.
+    private static readonly SemaphoreSlim LaunchGate = new(1, 1);
+
     internal static async Task<GameLaunchOutcome> LaunchOrReturnAsync(GameEntry game)
     {
         ArgumentNullException.ThrowIfNull(game);
+        await LaunchGate.WaitAsync();
+        try { return await LaunchOrReturnCoreAsync(game); }
+        finally { LaunchGate.Release(); }
+    }
 
+    private static async Task<GameLaunchOutcome> LaunchOrReturnCoreAsync(GameEntry game)
+    {
         RunningGameState current = RunningGameTracker.Shared.GetState();
         if (current.IsRunning)
         {
@@ -40,6 +49,9 @@ internal static class GameLaunchCoordinator
             }
         }
 
+        if (game.Engine == GameEngine.System4)
+            await System4GraphicsProbe.EnsureOpenGlReadyAsync(PortablePaths.FindEngineExecutable(GameEngine.System4));
+
         string? syncError = null;
         try
         {
@@ -53,6 +65,8 @@ internal static class GameLaunchCoordinator
         EngineLauncher.EngineLaunchResult launch = TranslationUi.LaunchWithSession(game);
         if (!launch.FocusedExisting)
         {
+            if (game.Engine == GameEngine.System4 && launch.RuntimeSession is { } session)
+                await System4GraphicsProbe.WaitForGraphicsAsync(session);
             App.Logger.Log("INFO", "Engine", $"Launched {game.Title} ({game.EngineDisplayName})");
             if (launch.RuntimeSession is { SupportsRuntimeIpc: true } runtimeSession &&
                 runtimeSession.Preferences.FloatingControlsEnabled)

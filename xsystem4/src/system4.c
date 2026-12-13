@@ -1076,6 +1076,7 @@ static void usage(void)
 	puts("        --encoding       Override script text encoding: auto (default), sjis, gbk, or utf8");
 	puts("        --fullscreen     Start in fullscreen mode");
 #ifdef ALICEHUB_WINDOWS
+	puts("       xsystem4 --check-opengl");
 	puts("       xsystem4 --render-benchmark[=quick|standard|high] [--benchmark-out <path>]");
 #endif
 #ifdef DEBUGGER_ENABLED
@@ -1797,6 +1798,8 @@ int main(int argc, char *argv[])
 #endif
 {
 #ifdef ALICEHUB_WINDOWS
+	if (argc == 2 && !strcmp(argv[1], "--check-opengl"))
+		return gfx_check_opengl();
 	if (argc > 1 && (!strcmp(argv[1], "--render-benchmark") || !strncmp(argv[1], "--render-benchmark=", 19))) {
 		const char *preset = argv[1][18] == '=' ? argv[1] + 19 : "quick";
 		if (argc != 2 && (argc != 4 || strcmp(argv[2], "--benchmark-out")))

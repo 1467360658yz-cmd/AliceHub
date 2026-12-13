@@ -224,6 +224,7 @@ internal static class OnlineHttpTests
 
     private static async Task RunReinstallSafetyAsync(string root, Fixture fixture, HttpClient http, Action<bool, string> check)
     {
+        CheckReinstallRecovery(Path.Combine(root, "recovery"), check);
         var queue = new OnlineInstallQueue(root, http, 1, fixture.Url);
         queue.Start();
         string games = PortablePaths.GetGamesDirectory(root);
@@ -273,33 +274,96 @@ internal static class OnlineHttpTests
             File.ReadAllBytes(save).SequenceEqual(original) && File.ReadAllBytes(GameFile(root, "unreadable-save")).SequenceEqual(Payload),
             "Retry after restoring save access installs the new payload and preserves the old save");
 
-        if (!OperatingSystem.IsWindows())
-            return;
-
         string external = Path.Combine(root, "external", "linked-reinstall");
         Directory.CreateDirectory(external);
         File.WriteAllBytes(Path.Combine(external, "game.ain"), original);
-        GameEntry linked = await GameImporter.ImportFolderAsync(root, external, linkWithJunction: true);
-        string activeSaveDir = GameLibrary.ResolveSaveDirectory(linked.FolderPath, linked.Engine, root);
+        string linkedPath = OperatingSystem.IsWindows()
+            ? (await GameImporter.ImportFolderAsync(root, external, linkWithJunction: true)).FolderPath
+            : Directory.CreateSymbolicLink(Path.Combine(games, "linked-reinstall"), external).FullName;
+        string activeSaveDir = GameLibrary.ResolveSaveDirectory(linkedPath, GameEngine.System4, root);
         Directory.CreateDirectory(activeSaveDir);
         string activeSave = Path.Combine(activeSaveDir, "slot07.asd");
+        byte[] olderProgress = [2, 4, 6];
+        File.WriteAllBytes(activeSave, olderProgress);
+        var history = new SaveManagementService(root);
+        var linkedGame = GameLibrary.ScanGames(root).Single(game => game.Id == "linked-reinstall");
+        var linkedTarget = history.ListTargets(linkedGame).Single(target => target.IsSelected);
+        var backup = await history.CreateBackupAsync(linkedTarget.Id, default);
         File.WriteAllBytes(activeSave, original);
-        var link = LinkedReinstall.Inspect(linked.FolderPath)!;
-        check(queue.Snapshot().Count == 1 && GameLibrary.IsReparsePoint(linked.FolderPath) &&
+        var link = LinkedReinstall.Inspect(linkedPath)!;
+        check(queue.Snapshot().Count == 1 && GameLibrary.IsReparsePoint(linkedPath) &&
             File.ReadAllBytes(activeSave).SequenceEqual(original), "Inspecting a linked reinstall does not enqueue or change the link or saves");
         Guid linkedId = queue.Enqueue(Item("linked-reinstall"));
         await State(queue, linkedId, OnlineInstallState.Failed);
+        queue.Resume(linkedId, "expired-consent");
+        await State(queue, linkedId, OnlineInstallState.Failed);
         check(queue.Snapshot().Single(task => task.Id == linkedId).NeedsLinkedReinstallConfirmation &&
-            GameLibrary.IsReparsePoint(linked.FolderPath) && File.ReadAllBytes(activeSave).SequenceEqual(original),
-            "An unconfirmed queued reinstall cannot replace the link");
+            !fixture.Requests.Any(r => r.Slug == "linked-reinstall" && r.Payload) &&
+            GameLibrary.IsReparsePoint(linkedPath) && File.ReadAllBytes(activeSave).SequenceEqual(original),
+            "Missing or stale consent blocks payload requests and leaves the link and saves untouched");
+        using (File.Open(activeSave, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            queue.Resume(linkedId, link.Consent);
+            await State(queue, linkedId, OnlineInstallState.Failed);
+            check(queue.Snapshot().Single(task => task.Id == linkedId).UnreadableExistingItem == "slot07.asd" &&
+                GameLibrary.IsReparsePoint(linkedPath), "Locked linked saves prevent replacement before the link is removed");
+        }
         queue.Resume(linkedId, link.Consent);
         await State(queue, linkedId, OnlineInstallState.Installed);
         var copy = GameLibrary.ScanGames(root).Single(game => game.Id == "linked-reinstall");
         check(!copy.IsLinked && File.ReadAllBytes(Path.Combine(copy.SaveDirectory!, "slot07.asd")).SequenceEqual(original) &&
+            fixture.Requests.Count(r => r.Slug == "linked-reinstall" && r.Payload) == 1 &&
             File.ReadAllBytes(activeSave).SequenceEqual(original) &&
             File.ReadAllBytes(Path.Combine(external, "game.ain")).SequenceEqual(original),
             "Confirmed linked reinstall publishes a separate copy with readable saves and does not write to the external source");
-        Console.WriteLine("Reinstall safety fixture: locked save, denied directory, retry, and linked consent verified.");
+        var reopened = new SaveManagementService(root);
+        var destination = reopened.ListTargets(copy).Single(target => target.IsSelected);
+        var retained = reopened.ListBackups(destination.Id).Single(item => item.Id.Name == backup.Id.Name);
+        var restore = await reopened.PlanRestoreAsync(destination.Id, retained.Id, default);
+        await reopened.ApplyAsync(restore, SaveConflictPolicy.Overwrite, default);
+        check(File.ReadAllBytes(Path.Combine(destination.Directory, "slot07.asd")).SequenceEqual(olderProgress) &&
+            File.ReadAllBytes(activeSave).SequenceEqual(original),
+            "Restoring linked backup history after reinstall changes only the new library copy");
+
+        var changed = new OnlineInstallQueue(root, http, 1, fixture.Url, stageOnlineIdentity: (_, target, _) =>
+        {
+            if (OperatingSystem.IsWindows())
+                GameImporter.CreateDirectoryJunction(target, external);
+            else
+                Directory.CreateSymbolicLink(target, external);
+        });
+        changed.Start();
+        Guid lateLink = changed.Enqueue(Item("link-after-download"));
+        await State(changed, lateLink, OnlineInstallState.Failed);
+        check(changed.Snapshot().Single(task => task.Id == lateLink).NeedsLinkedReinstallConfirmation &&
+            GameLibrary.IsReparsePoint(Path.Combine(games, "link-after-download")) &&
+            File.ReadAllBytes(Path.Combine(external, "game.ain")).SequenceEqual(original),
+            "Publication rechecks consent if a link appears after download");
+        Console.WriteLine("Completed reinstall recovery, save lock, retry and linked consent checks.");
+    }
+
+    private static void CheckReinstallRecovery(string root, Action<bool, string> check)
+    {
+        string staging = PortablePaths.GetStagingDirectory(root);
+        string suffix = $"Mid-Swap-{Guid.NewGuid():N}";
+        string online = Directory.CreateDirectory(Path.Combine(staging, $"online-{suffix}")).FullName;
+        string previous = Directory.CreateDirectory(Path.Combine(staging, $"reinstall-prev-{suffix}")).FullName;
+        string target = Path.Combine(root, "games", "Mid-Swap");
+        File.WriteAllText(Path.Combine(online, "game.ain"), "verified");
+        File.WriteAllText(Path.Combine(previous, "slot.asd"), "original");
+        // Model another launcher, whose install isn't counted in this process.
+        using (new FileStream(Path.Combine(staging, $".online-{suffix}.lock"),
+            FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose))
+        {
+            check(BinaryInstaller.RecoverInterruptedReinstalls(root) == 0 &&
+                !Directory.Exists(target) && File.Exists(Path.Combine(previous, "slot.asd")) &&
+                File.Exists(Path.Combine(online, "game.ain")),
+                "Recovery leaves both sides of another launcher's in-progress swap alone");
+        }
+        check(BinaryInstaller.RecoverInterruptedReinstalls(root) == 1 &&
+            File.ReadAllText(Path.Combine(target, "slot.asd")) == "original" &&
+            !Directory.Exists(online) && !Directory.Exists(previous),
+            "After the install lock is released, recovery restores the old game and removes orphaned staging");
     }
 
     private static async Task RunSlowTransferTestsAsync(string root, Fixture fixture, HttpClient http, Action<bool, string> check)
