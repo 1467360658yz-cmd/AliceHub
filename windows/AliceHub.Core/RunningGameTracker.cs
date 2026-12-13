@@ -70,6 +70,7 @@ public sealed class RunningGameTracker : IRunningGameTracker
 
     private readonly object _gate = new();
     private readonly Func<ProcessStartInfo, Process> _processStarter;
+    private Task? _outputDrain;
     private readonly Func<int, bool> _windowFocuser;
     private readonly List<ActiveMutation> _mutations = [];
 
@@ -197,15 +198,8 @@ public sealed class RunningGameTracker : IRunningGameTracker
         AppSettings settings,
         string resolvedDataRoot,
         string? baseDir,
-        ProcessStartInfo? customStartInfo = null) =>
-        LaunchProcessInternal(game, settings, resolvedDataRoot, baseDir, customStartInfo, out _);
-
-    internal Process LaunchProcessInternal(
-        GameEntry game,
-        AppSettings settings,
-        string resolvedDataRoot,
-        string? baseDir,
         ProcessStartInfo? customStartInfo,
+        DeveloperLogger? capture,
         out bool focusedExisting)
     {
         focusedExisting = false;
@@ -255,7 +249,17 @@ public sealed class RunningGameTracker : IRunningGameTracker
 
             ProcessStartInfo psi = customStartInfo ?? EngineLauncher.BuildLaunchInfo(game, settings, resolvedDataRoot, baseDir);
             string launchTarget = psi.ArgumentList.Count > 0 ? psi.ArgumentList[^1] : normalizedFolder;
+            if (capture is not null)
+            {
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+            }
             started = _processStarter(psi);
+            if (capture is not null)
+            {
+                capture.BeginEngineCapture(Path.GetFileName(psi.FileName));
+                _outputDrain = CaptureOutput(started, capture);
+            }
             AttachProcessLocked(started, game, resolvedInstanceId, normalizedFolder, resolvedSaveDir, launchTarget);
             changedTo = _state;
         }
@@ -264,6 +268,25 @@ public sealed class RunningGameTracker : IRunningGameTracker
             RaiseStateChanged(changedTo);
 
         return started!;
+    }
+
+    private static Task CaptureOutput(Process process, DeveloperLogger capture)
+    {
+        var stdout = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stderr = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        process.OutputDataReceived += (_, e) =>
+        {
+            if (e.Data is null) stdout.TrySetResult();
+            else capture.AppendEngineOutput("stdout", e.Data);
+        };
+        process.ErrorDataReceived += (_, e) =>
+        {
+            if (e.Data is null) stderr.TrySetResult();
+            else capture.AppendEngineOutput("stderr", e.Data);
+        };
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+        return Task.WhenAll(stdout.Task, stderr.Task);
     }
 
     public bool TryFocusRunningWindow()
@@ -495,12 +518,22 @@ public sealed class RunningGameTracker : IRunningGameTracker
     private void ClearActiveProcessLocked()
     {
         Process? proc = _activeProcess;
+        Task? drain = _outputDrain;
         _activeProcess = null;
+        _outputDrain = null;
         _state = RunningGameState.Idle;
         if (proc is not null)
         {
-            try { proc.Dispose(); } catch { }
+            if (drain is null || drain.IsCompleted)
+                DisposeProcess(proc);
+            else
+                _ = drain.ContinueWith(_ => DisposeProcess(proc), TaskScheduler.Default);
         }
+    }
+
+    private static void DisposeProcess(Process process)
+    {
+        try { process.Dispose(); } catch { }
     }
 
     private void RaiseStateChanged(RunningGameState state)

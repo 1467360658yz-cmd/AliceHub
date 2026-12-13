@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using AliceHub.Core;
 using AliceHub.WinUI.Pages;
 using Microsoft.UI;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -29,6 +30,8 @@ public sealed partial class MainWindow : Window
     private bool _showingUpdateDialog;
     private string _activeTab = "library";
     private bool _separateNavigationRow;
+    private readonly DispatcherQueueTimer _perfHudTimer;
+    private PerfHudWindow? _perfHud;
 
     public MainWindow()
     {
@@ -45,17 +48,51 @@ public sealed partial class MainWindow : Window
         RootGrid.Loaded += RootGrid_Loaded;
         RootGrid.ActualThemeChanged += (_, _) => UpdateTitleBarChrome();
         RootGrid.SizeChanged += (_, e) => UpdateNavigationLayout(e.NewSize.Width);
+        _perfHudTimer = DispatcherQueue.CreateTimer();
+        _perfHudTimer.Interval = TimeSpan.FromMilliseconds(100);
+        _perfHudTimer.Tick += (_, _) => RefreshPerfHud();
+        _perfHudTimer.Start();
         App.Downloads.Installed += OnlineGameInstalled;
         Closed += (_, _) =>
         {
             App.Downloads.Installed -= OnlineGameInstalled;
             _onlineRequests.Cancel();
+            _perfHudTimer.Stop();
+            _perfHud?.Close();
             App.ShutdownServices();
         };
         NavigateTo("library");
     }
 
     public nint WindowHandle => WinRT.Interop.WindowNative.GetWindowHandle(this);
+
+    private void RefreshPerfHud()
+    {
+        if (!App.DevConfig.ShowPerfHud)
+        {
+            _perfHud?.Close();
+            _perfHud = null;
+            return;
+        }
+
+        var processes = PerformanceBenchmark.SampleEngineProcesses();
+        if (processes.Count == 0)
+        {
+            _perfHud?.Close();
+            _perfHud = null;
+            return;
+        }
+
+        if (PerfHudWindow.FindForegroundGame(processes) is not { } game)
+        {
+            _perfHud?.Hide();
+            return;
+        }
+
+        _perfHud ??= new PerfHudWindow();
+        _perfHud.Update(game.Window, game.Process,
+            PerformanceBenchmark.ReadLiveTelemetry(App.DataRoot, activeProcesses: [game.Process]));
+    }
 
     private void HideWindowOutline()
     {

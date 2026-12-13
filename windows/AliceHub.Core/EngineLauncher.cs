@@ -452,7 +452,13 @@ public static class EngineLauncher
         string? baseDir = null,
         Action<ProcessStartInfo>? configureLaunch = null,
         RunningGameTracker? tracker = null,
-        RuntimeSessionManager? sessionManager = null)
+        RuntimeSessionManager? sessionManager = null) =>
+        LaunchWithRuntimeSessionCore(game, settings, dataRoot, baseDir, configureLaunch, tracker, sessionManager, null, null);
+
+    private static EngineLaunchResult LaunchWithRuntimeSessionCore(
+        GameEntry game, AppSettings settings, string? dataRoot, string? baseDir,
+        Action<ProcessStartInfo>? configureLaunch, RunningGameTracker? tracker,
+        RuntimeSessionManager? sessionManager, DeveloperConfig? devConfig, DeveloperLogger? logger)
     {
         string resolvedDataRoot = string.IsNullOrWhiteSpace(dataRoot) ? PortablePaths.ResolveDataRoot() : dataRoot;
         RunningGameTracker effectiveTracker = tracker ?? RunningGameTracker.Shared;
@@ -475,12 +481,13 @@ public static class EngineLauncher
         ResolvedDisplayAudioConfig resolvedConfig;
         try
         {
+            devConfig ??= DeveloperConfig.Load(resolvedDataRoot);
             ProcessStartInfo psi = BuildLaunchInfo(
                 game,
                 settings,
                 resolvedDataRoot,
                 baseDir,
-                DeveloperConfig.Load(resolvedDataRoot),
+                devConfig,
                 out resolvedConfig,
                 ipcDirectory: needsIpc ? ipcDir : null,
                 instanceId: instanceId,
@@ -491,7 +498,10 @@ public static class EngineLauncher
                 psi.Environment.Remove(TranslationSession.ModeVariable);
                 configureLaunch(psi);
             }
-            proc = effectiveTracker.LaunchProcessInternal(game, settings, resolvedDataRoot, baseDir, psi, out focusedExisting);
+            DeveloperLogger? capture = devConfig.FullLogEnabled || devConfig.SdlVerboseLog
+                ? logger ?? new DeveloperLogger(resolvedDataRoot)
+                : null;
+            proc = effectiveTracker.LaunchProcessInternal(game, settings, resolvedDataRoot, baseDir, psi, capture, out focusedExisting);
         }
         catch
         {
@@ -552,45 +562,8 @@ public static class EngineLauncher
         LaunchWithRuntimeSession(game, settings, dataRoot, baseDir, configureLaunch).Process;
 
     public static Process LaunchGame(GameEntry game, AppSettings settings, string? dataRoot, string? baseDir,
-        DeveloperConfig? devConfig, DeveloperLogger? logger = null)
-    {
-        string resolvedDataRoot = string.IsNullOrWhiteSpace(dataRoot) ? PortablePaths.ResolveDataRoot() : dataRoot;
-        if (devConfig is not { FullLogEnabled: true } && devConfig is not { SdlVerboseLog: true })
-            return LaunchGame(game, settings, resolvedDataRoot, baseDir);
-
-        ProcessStartInfo psi = BuildLaunchInfo(game, settings, resolvedDataRoot, baseDir, devConfig, out ResolvedDisplayAudioConfig resolvedConfig);
-        DeveloperLogger captureLogger = logger ?? new(resolvedDataRoot);
-        psi.RedirectStandardOutput = true;
-        psi.RedirectStandardError = true;
-        var process = new Process { StartInfo = psi };
-        process.OutputDataReceived += (_, e) =>
-        {
-            if (e.Data is not null)
-                captureLogger.AppendEngineOutput("stdout", e.Data);
-        };
-        process.ErrorDataReceived += (_, e) =>
-        {
-            if (e.Data is not null)
-                captureLogger.AppendEngineOutput("stderr", e.Data);
-        };
-        try
-        {
-            if (!process.Start())
-                throw new InvalidOperationException($"Failed to start {Path.GetFileName(psi.FileName)}.");
-            captureLogger.BeginEngineCapture(Path.GetFileName(psi.FileName));
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-            RegisterRunningLaunchForPolicy(
-                new ActiveRunningLaunch(game, resolvedConfig.InstanceKey, process.Id, resolvedConfig, DateTimeOffset.UtcNow),
-                process);
-            return process;
-        }
-        catch
-        {
-            process.Dispose();
-            throw;
-        }
-    }
+        DeveloperConfig? devConfig, DeveloperLogger? logger = null) =>
+        LaunchWithRuntimeSessionCore(game, settings, dataRoot, baseDir, null, null, null, devConfig, logger).Process;
 
     public static string? NormalizeEncodingCli(string? encoding)
     {

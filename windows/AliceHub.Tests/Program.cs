@@ -813,6 +813,63 @@ try
     Check(EngineLauncher.BuildLaunchInfo(system4, new(), devRoot, fixtureApp, devConfig: null).ArgumentList.Contains("--save-format=rsm"),
         "An explicit null developer config leaves the System 4 save format at its existing default");
 
+    foreach (string mode in new[] { "full", "tracker-full", "verbose", "off", "failed" })
+    {
+        string captureRoot = Path.Combine(devRoot, mode);
+        new DeveloperConfig { FullLogEnabled = mode is "full" or "tracker-full" or "failed", SdlVerboseLog = mode == "verbose" }.Save(captureRoot);
+        string captureLog = Path.Combine(captureRoot, "logs", "engine-latest.log");
+        void ConfigureOutputFixture(ProcessStartInfo psi)
+        {
+            psi.FileName = mode == "failed" ? Path.Combine(captureRoot, "missing.exe") : "cmd.exe";
+            psi.ArgumentList.Clear();
+            psi.Arguments = "/d /c echo game-out & echo game-err 1>&2";
+            psi.CreateNoWindow = true;
+        }
+
+        if (mode is "full" or "failed")
+        {
+            try
+            {
+                EngineLauncher.LaunchGame(system4, new(), captureRoot, fixtureApp, ConfigureOutputFixture);
+                Check(mode != "failed", "An engine start failure is propagated");
+            }
+            catch (System.ComponentModel.Win32Exception) when (mode == "failed")
+            {
+                Check(!File.Exists(captureLog), "A failed engine start does not create a capture log");
+            }
+        }
+        else
+        {
+            bool redirected = false;
+            var captureTracker = new RunningGameTracker(processStarter: psi =>
+            {
+                redirected = psi.RedirectStandardOutput || psi.RedirectStandardError;
+                ConfigureOutputFixture(psi);
+                return Process.Start(psi)!;
+            });
+            captureTracker.LaunchOrFocus(system4, new(), captureRoot, fixtureApp);
+            Check(redirected == (mode != "off"), $"LaunchOrFocus applies output capture in {mode} mode");
+            for (int i = 0; i < 100 && captureTracker.GetState().IsRunning; i++)
+                await Task.Delay(20);
+        }
+        if (mode is "full" or "tracker-full" or "verbose")
+        {
+            string log = "";
+            for (int i = 0; i < 100; i++)
+            {
+                if (File.Exists(captureLog))
+                    log = File.ReadAllText(captureLog);
+                if (log.Contains("[stdout] game-out") && log.Contains("[stderr] game-err"))
+                    break;
+                await Task.Delay(20);
+            }
+            Check(log.Contains("[stdout] game-out") && log.Contains("[stderr] game-err"),
+                $"Normal engine launch captures both streams in {mode} mode, including output just before exit");
+        }
+        else
+            Check(!File.Exists(captureLog), $"No engine output log is created in {mode} mode");
+    }
+
     var logger = new DeveloperLogger(devRoot);
     Check(logger.GetSummary() == new LogSummary(0, 0, null) && logger.ReadRecentLogs() == "", "Log summary and viewer handle no logs");
     logger.Log("DEBUG", "DeveloperTest", new string('a', 2 * 1024 * 1024));
