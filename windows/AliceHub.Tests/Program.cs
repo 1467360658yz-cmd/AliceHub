@@ -777,6 +777,29 @@ try
         Task.FromResult<Stream>(new MemoryStream(f.RelativePath == "AliceStart.ini" ? nestedIniBytes : ainBytes)));
     Check((await File.ReadAllBytesAsync(Path.Combine(nestedSaveGame, "SaveData", "Default", "slot01.asd"))).SequenceEqual(new byte[] { 0xBB, 0xBB }),
         "Nested replacement SaveFolder preserves its own carried-over local save without ModSaves overwriting it");
+
+    // Moving SaveFolder from child (Profiles/Classic) to parent (Profiles) migrates slot to parent while keeping child copy
+    string parentSaveRoot = Path.Combine(root, "parent_save_reinstall");
+    string parentSaveGame = Path.Combine(parentSaveRoot, "games", "ParentSave");
+    Directory.CreateDirectory(Path.Combine(parentSaveGame, "Profiles", "Classic"));
+    await File.WriteAllTextAsync(Path.Combine(parentSaveGame, "AliceStart.ini"), "SaveFolder = \"Profiles/Classic\"\n");
+    await File.WriteAllBytesAsync(Path.Combine(parentSaveGame, "Profiles", "Classic", "slot01.asd"), new byte[] { 0xCC, 0x01 });
+    byte[] parentIniBytes = Encoding.UTF8.GetBytes("GameName = \"ParentV2\"\nSaveFolder = \"Profiles\"\n");
+    OnlineManifest parentManifest = BinaryInstaller.ParseManifestJson($$"""
+    {
+      "baseName": "ParentSave",
+      "files": [
+        { "path": "AliceStart.ini", "key": "AliceStart.ini", "size": {{parentIniBytes.Length}}, "sha256": "" },
+        { "path": "game.ain", "key": "game.ain", "size": {{ainBytes.Length}}, "sha256": "" }
+      ]
+    }
+    """, "parent");
+    await BinaryInstaller.InstallFromManifestAsync(parentSaveRoot, parentManifest, (f, _) =>
+        Task.FromResult<Stream>(new MemoryStream(f.RelativePath == "AliceStart.ini" ? parentIniBytes : ainBytes)));
+    Check(File.Exists(Path.Combine(parentSaveGame, "Profiles", "slot01.asd")) &&
+          (await File.ReadAllBytesAsync(Path.Combine(parentSaveGame, "Profiles", "slot01.asd"))).SequenceEqual(new byte[] { 0xCC, 0x01 }) &&
+          File.Exists(Path.Combine(parentSaveGame, "Profiles", "Classic", "slot01.asd")),
+        "Reinstall changing SaveFolder from Profiles/Classic to Profiles migrates slot to parent while preserving child copy");
 }
 finally
 {
