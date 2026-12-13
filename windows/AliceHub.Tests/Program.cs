@@ -64,7 +64,7 @@ try
     await File.WriteAllTextAsync(Path.Combine(targetDir, "AliceStart.ini"), "GameName = \"LinkedGame\"\n");
 
     string dataRoot = Path.Combine(root, "data");
-    GameEntry linked = await GameImporter.ImportFolderAsync(dataRoot, targetDir, linkViaJunction: true);
+    GameEntry linked = await GameImporter.ImportFolderAsync(dataRoot, targetDir, linkWithJunction: true);
     Check(linked.IsLinked, "Junction-imported game is detected as IsLinked=true");
     Check(GameLibrary.IsReparsePoint(linked.FolderPath), "Junction directory has FileAttributes.ReparsePoint");
 
@@ -348,10 +348,10 @@ try
       ]
     }
     """;
-    UpdateReleaseInfo? rel = UpdateChecker.ParseGitHubRelease(releaseJson);
+    UpdateReleaseInfo? rel = UpdateChecker.ParseLatestReleaseJson(releaseJson);
     Check(rel is not null, "UpdateChecker parses GitHub release JSON");
     Check(rel?.AssetName == "AliceHub-1234567-windows-x86_64.zip", "UpdateChecker selects windows-x86_64.zip");
-    Check(rel?.AssetSize == 23456789, "UpdateChecker parses asset size");
+    Check(rel?.SizeBytes == 23456789, "UpdateChecker parses asset size");
     if (!string.IsNullOrWhiteSpace(expectedHeadSha))
     {
         Check(UpdateChecker.IsValidCommitSha(expectedHeadSha), "Expected HEAD SHA is valid 40-char hex");
@@ -366,8 +366,8 @@ try
             Check(found, "AliceHub.dll embeds the real 40-char HEAD commit SHA");
         }
     }
-    Check(UpdateChecker.IsBehindComparison("""{"status":"behind","behind_by":3}"""), "UpdateChecker detects behind");
-    Check(!UpdateChecker.IsBehindComparison("""{"status":"identical","behind_by":0}"""), "UpdateChecker detects up-to-date");
+    Check(UpdateChecker.IsCompareBehind("""{"status":"behind","behind_by":3}"""), "UpdateChecker detects behind");
+    Check(!UpdateChecker.IsCompareBehind("""{"status":"identical","behind_by":0}"""), "UpdateChecker detects up-to-date");
 }
 finally
 {
