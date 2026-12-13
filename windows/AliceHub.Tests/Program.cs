@@ -1805,6 +1805,218 @@ try
           ModifierGameCatalog.FindByGameId("evenicle")?.Locks.Count == 6 &&
           ModifierGameCatalog.FindByGameId("escalayer")?.Engine == GameEngine.System35,
         "ModifierGameCatalog covers System 4 and System 3.5 live locks");
+
+    // 11. F29 & F30: Display/Rendering, Engine Capabilities, Per-Instance Overrides, Running Policy, Audio/MIDI Fallback & Diagnostics
+    string f2930Root = Path.Combine(root, "f29_f30_data");
+    string f2930BaseDir = Path.Combine(root, "f29_f30_app");
+    string f2930EnginesDir = Path.Combine(f2930BaseDir, "engines");
+    string f2930SfDir = Path.Combine(f2930EnginesDir, "share", "alicehub", "soundfonts");
+    Directory.CreateDirectory(f2930Root);
+    Directory.CreateDirectory(f2930SfDir);
+
+    // Create stub engine executables and a valid bundled RIFF/sfbk SoundFont
+    await File.WriteAllBytesAsync(Path.Combine(f2930EnginesDir, "xsystem4.exe"), [0x4D, 0x5A]);
+    await File.WriteAllBytesAsync(Path.Combine(f2930EnginesDir, "xsystem35.exe"), [0x4D, 0x5A]);
+    await File.WriteAllBytesAsync(Path.Combine(f2930EnginesDir, "system3.exe"), [0x4D, 0x5A]);
+    byte[] validSf2Header = "RIFF\x24\x00\x00\x00sfbkLIST\x10\x00\x00\x00INFO"u8.ToArray();
+    string bundledSf2Path = Path.Combine(f2930SfDir, "TimGM6mb.sf2");
+    await File.WriteAllBytesAsync(bundledSf2Path, validSf2Header);
+    string customSf2Path = Path.Combine(root, "custom_piano.sf2");
+    await File.WriteAllBytesAsync(customSf2Path, validSf2Header);
+    string corruptSf2Path = Path.Combine(root, "corrupt.sf2");
+    await File.WriteAllBytesAsync(corruptSf2Path, "NOT_A_SOUNDFONT_FILE"u8.ToArray());
+
+    // Create stub games for all 3 engines + two identically named external linked folders
+    string f29S4Dir = Path.Combine(PortablePaths.GetGamesDirectory(f2930Root), "Sys4Game");
+    string f29S35Dir = Path.Combine(PortablePaths.GetGamesDirectory(f2930Root), "Sys35Game");
+    string f29S3Dir = Path.Combine(PortablePaths.GetGamesDirectory(f2930Root), "Sys3Game");
+    string extA = Path.Combine(root, "extA", "SameName");
+    string extB = Path.Combine(root, "extB", "SameName");
+    Directory.CreateDirectory(f29S4Dir);
+    Directory.CreateDirectory(f29S35Dir);
+    Directory.CreateDirectory(f29S3Dir);
+    Directory.CreateDirectory(extA);
+    Directory.CreateDirectory(extB);
+    await File.WriteAllBytesAsync(Path.Combine(f29S4Dir, "game.ain"), binaryPayload);
+    await File.WriteAllTextAsync(Path.Combine(f29S35Dir, "gameSA.ald"), "ald");
+    byte[] validSys3Disk = new byte[512];
+    validSys3Disk[0] = 0x01;
+    validSys3Disk[2] = 0x02;
+    await File.WriteAllBytesAsync(Path.Combine(f29S3Dir, "ADISK.DAT"), validSys3Disk);
+    await File.WriteAllBytesAsync(Path.Combine(extA, "game.ain"), binaryPayload);
+    await File.WriteAllBytesAsync(Path.Combine(extB, "game.ain"), binaryPayload);
+
+    var f29Sys4 = new GameEntry { Id = "Sys4Game", Title = "Sys4Game", FolderPath = f29S4Dir, Engine = GameEngine.System4 };
+    var f29Sys35 = new GameEntry { Id = "Sys35Game", Title = "Sys35Game", FolderPath = f29S35Dir, Engine = GameEngine.System35 };
+    var f29Sys3 = new GameEntry { Id = "Sys3Game", Title = "Sys3Game", FolderPath = f29S3Dir, Engine = GameEngine.System3 };
+    var f29LinkedA = new GameEntry { Id = "SameName", Title = "SameName A", FolderPath = extA, Engine = GameEngine.System4, IsLinked = true };
+    var f29LinkedB = new GameEntry { Id = "SameName", Title = "SameName B", FolderPath = extB, Engine = GameEngine.System4, IsLinked = true };
+
+    // 11a. Engine capabilities matrix & unsupported item reasons
+    EngineDisplayAudioCapabilities capS4 = DisplayAudioSettings.GetCapabilities(GameEngine.System4);
+    EngineDisplayAudioCapabilities capS35 = DisplayAudioSettings.GetCapabilities(GameEngine.System35);
+    EngineDisplayAudioCapabilities capS3 = DisplayAudioSettings.GetCapabilities(GameEngine.System3);
+    Check(!capS4.SupportsLaunchFullscreen && capS4.SupportsTargetFps && capS4.SupportsVsyncOverride && !capS4.SupportsRenderer2D && capS4.SupportsAudioDriver && !capS4.SupportsMidiSoundFont,
+        "F29/F30 capabilities for System 4 disable launch fullscreen, 2D renderer, and MIDI/SoundFont");
+    Check(capS35.SupportsLaunchFullscreen && capS35.SupportsTargetFps && capS35.SupportsVsyncOverride && capS35.SupportsRenderer2D && capS35.SupportsAudioDriver && capS35.SupportsMidiSoundFont,
+        "F29/F30 capabilities for System 3.5 enable fullscreen, FPS, VSync, 2D renderer, audio, and MIDI/SoundFont");
+    Check(!capS3.SupportsLaunchFullscreen && capS3.SupportsTargetFps && !capS3.SupportsVsyncOverride && capS3.SupportsRenderer2D && capS3.SupportsAudioDriver && !capS3.SupportsMidiSoundFont,
+        "F29/F30 capabilities for System 3 disable launch fullscreen, VSync override, and MIDI/SoundFont");
+    Check(!string.IsNullOrWhiteSpace(capS4.GetUnsupportedReason("renderer2d", "zh")) &&
+          !string.IsNullOrWhiteSpace(capS3.GetUnsupportedReason("vsync", "en")) &&
+          !string.IsNullOrWhiteSpace(capS4.GetUnsupportedReason("midi", "ja")),
+        "F29/F30 unsupported capability reasons are localized in zh/en/ja");
+
+    // 11b. Shared InstanceId isolation (local vs same-name linked folders)
+    string localKey = DisplayAudioSettings.ResolveInstanceKey(f29Sys4, f2930Root);
+    string linkedKeyA = DisplayAudioSettings.ResolveInstanceKey(f29LinkedA, f2930Root);
+    string linkedKeyB = DisplayAudioSettings.ResolveInstanceKey(f29LinkedB, f2930Root);
+    Check(localKey == "games/Sys4Game", $"Local InstanceKey uses relative path (got '{localKey}')");
+    Check(linkedKeyA.StartsWith("linked/SameName__", StringComparison.Ordinal) &&
+          linkedKeyB.StartsWith("linked/SameName__", StringComparison.Ordinal) &&
+          linkedKeyA != linkedKeyB,
+        "Same-name linked folders get distinct linked/<name>__<sha256-12> InstanceKeys");
+
+    // 11c. Settings persistence & normalization across Save/Load
+    var f29Settings = new AppSettings
+    {
+        TargetFps = 90,
+        VsyncMode = "off",
+        Renderer2D = "direct3d11",
+        Fullscreen = true,
+        AudioDriver = "wasapi",
+        AutoFallbackToDummyAudio = true,
+        MidiMode = "soundfont",
+        CustomSoundFontPath = customSf2Path,
+    };
+    f29Settings.GameDisplayAudioOverrides[localKey] = new GameDisplayAudioOverride
+    {
+        TargetFps = 120,
+        VsyncMode = "on",
+        AudioDriver = "directsound",
+    };
+    f29Settings.Save(f2930Root);
+    AppSettings f29Reloaded = AppSettings.Load(f2930Root);
+    Check(f29Reloaded.TargetFps == 90 &&
+          f29Reloaded.VsyncMode == "off" &&
+          f29Reloaded.Renderer2D == "direct3d11" &&
+          f29Reloaded.Fullscreen &&
+          f29Reloaded.AudioDriver == "wasapi" &&
+          f29Reloaded.MidiMode == "soundfont" &&
+          f29Reloaded.CustomSoundFontPath == customSf2Path &&
+          f29Reloaded.GameDisplayAudioOverrides.TryGetValue(localKey, out GameDisplayAudioOverride? s4Ov) &&
+          s4Ov.TargetFps == 120 && s4Ov.VsyncMode == "on" && s4Ov.AudioDriver == "directsound",
+        "F29/F30 global and per-instance settings persist cleanly across Save/Load");
+
+    // Corrupt/invalid values normalize safely
+    var badSettings = new AppSettings
+    {
+        TargetFps = 777,
+        VsyncMode = "bogus",
+        Renderer2D = "vulkan-invalid",
+        AudioDriver = "invalid-drv",
+        MidiMode = "invalid-midi",
+    };
+    badSettings.Normalize();
+    Check(badSettings.TargetFps == 60 && badSettings.VsyncMode == "auto" &&
+          badSettings.Renderer2D == "auto" && badSettings.AudioDriver == "auto" && badSettings.MidiMode == "auto",
+        "Invalid F29/F30 setting values normalize safely to defaults");
+
+    try
+    {
+        // 11d. Launch args & env with active audio device present
+        AudioDiagnostics.ProbeOverride = () => new AudioEnvironmentSnapshot(
+            [new AudioOutputDeviceInfo(0, "Speakers (Realtek Audio)", 2)],
+            DateTimeOffset.UtcNow);
+
+        ProcessStartInfo psiS4 = EngineLauncher.BuildLaunchInfo(f29Sys4, f29Reloaded, f2930Root, f2930BaseDir, out ResolvedDisplayAudioConfig resS4);
+        Check(psiS4.Environment["ALICEHUB_TARGET_FPS"] == "120" &&
+              psiS4.Environment["ALICEHUB_FORCE_VSYNC"] == "on" &&
+              psiS4.Environment["SDL_AUDIODRIVER"] == "directsound" &&
+              !psiS4.Environment.ContainsKey("ALICEHUB_2D_RENDERER") &&
+              !psiS4.Environment.ContainsKey("SDL_RENDER_DRIVER") &&
+              !psiS4.ArgumentList.Contains("-fullscreen") &&
+              !psiS4.ArgumentList.Contains("--fullscreen") &&
+              !psiS4.ArgumentList.Contains("-Me") &&
+              resS4.HasInstanceOverride,
+            "System 4 applies per-instance FPS/VSync/AudioDriver and omits unsupported fullscreen/2D-renderer/MIDI flags");
+
+        ProcessStartInfo psiS35 = EngineLauncher.BuildLaunchInfo(f29Sys35, f29Reloaded, f2930Root, f2930BaseDir, out ResolvedDisplayAudioConfig resS35);
+        Check(psiS35.Environment["ALICEHUB_TARGET_FPS"] == "90" &&
+              psiS35.Environment["ALICEHUB_FORCE_VSYNC"] == "off" &&
+              psiS35.Environment["SDL_RENDER_VSYNC"] == "0" &&
+              psiS35.Environment["ALICEHUB_2D_RENDERER"] == "direct3d11" &&
+              psiS35.Environment["SDL_RENDER_DRIVER"] == "direct3d11" &&
+              psiS35.Environment["SDL_AUDIODRIVER"] == "wasapi" &&
+              psiS35.Environment["XSYSTEM35_SOUNDFONT"] == Path.GetFullPath(customSf2Path) &&
+              psiS35.ArgumentList.Contains("-renderer") && psiS35.ArgumentList.Contains("direct3d11") &&
+              psiS35.ArgumentList.Contains("-fullscreen") &&
+              psiS35.ArgumentList.Contains("-Me") &&
+              !resS35.HasFallbacks,
+            "System 3.5 applies FPS, VSync, 2D renderer, fullscreen, WASAPI audio, and custom RIFF/sfbk SoundFont (-Me)");
+
+        ProcessStartInfo psiS3 = EngineLauncher.BuildLaunchInfo(f29Sys3, f29Reloaded, f2930Root, f2930BaseDir, out _);
+        Check(psiS3.Environment["ALICEHUB_TARGET_FPS"] == "90" &&
+              psiS3.Environment["ALICEHUB_2D_RENDERER"] == "direct3d11" &&
+              psiS3.Environment["SDL_RENDER_DRIVER"] == "direct3d11" &&
+              psiS3.Environment["SDL_AUDIODRIVER"] == "wasapi" &&
+              !psiS3.Environment.ContainsKey("ALICEHUB_FORCE_VSYNC") &&
+              !psiS3.ArgumentList.Contains("-fullscreen") &&
+              !psiS3.ArgumentList.Contains("-Me"),
+            "System 3 applies FPS, 2D renderer, and audio driver while omitting unsupported VSync/fullscreen/MIDI overrides");
+
+        // 11e. F29 Running-game policy: detects settings drift while game is running
+        EngineLauncher.RegisterRunningLaunchForPolicy(
+            new ActiveRunningLaunch(f29Sys35, resS35.InstanceKey, 4242, resS35, DateTimeOffset.UtcNow));
+        Check(!EngineLauncher.HasDisplayAudioSettingsDrift(f29Reloaded, f2930Root, f2930BaseDir),
+            "Running-game policy reports no drift before settings change");
+        f29Reloaded.TargetFps = 30;
+        Check(EngineLauncher.HasDisplayAudioSettingsDrift(f29Reloaded, f2930Root, f2930BaseDir),
+            "Running-game policy detects TargetFps change while game is running");
+        f29Reloaded.TargetFps = 90;
+        Check(!EngineLauncher.HasDisplayAudioSettingsDrift(f29Reloaded, f2930Root, f2930BaseDir),
+            "Running-game policy clears drift when settings match launched config");
+        EngineLauncher.ClearRunningLaunchForPolicy();
+
+        // 11f. F30 No-sound-card fallback + corrupt custom SF2 fallback + diagnostics persistence
+        AudioDiagnostics.ProbeOverride = () => new AudioEnvironmentSnapshot([], DateTimeOffset.UtcNow);
+        f29Reloaded.CustomSoundFontPath = corruptSf2Path;
+        ProcessStartInfo psiFallback = EngineLauncher.BuildLaunchInfo(f29Sys35, f29Reloaded, f2930Root, f2930BaseDir, out ResolvedDisplayAudioConfig resFallback);
+        Check(psiFallback.Environment["SDL_AUDIODRIVER"] == "dummy" &&
+              psiFallback.Environment["XSYSTEM35_SOUNDFONT"] == Path.GetFullPath(bundledSf2Path) &&
+              psiFallback.ArgumentList.Contains("-Me") &&
+              resFallback.HasFallbacks &&
+              resFallback.FallbackReasons.Count >= 2,
+            "No-sound-card falls back to dummy audio driver and corrupt custom SF2 falls back to bundled TimGM6mb.sf2");
+
+        EngineLaunchDiagnostics? savedDiag = EngineLaunchDiagnostics.LoadLast(f2930Root);
+        Check(savedDiag is not null &&
+              savedDiag.EffectiveAudioDriver == "dummy" &&
+              savedDiag.RequestedAudioDriver == "wasapi" &&
+              savedDiag.DetectedAudioDeviceCount == 0 &&
+              savedDiag.EffectiveSoundFontPath == Path.GetFullPath(bundledSf2Path) &&
+              savedDiag.FallbackReasons.Count >= 2,
+            "EngineLaunchDiagnostics persists and reloads recorded effective config and fallback reasons");
+
+        // 11g. F30 Device hot-plug recovery & MIDI disabled (-M0)
+        AudioDiagnostics.ProbeOverride = () => new AudioEnvironmentSnapshot(
+            [new AudioOutputDeviceInfo(0, "USB DAC Headset", 2)],
+            DateTimeOffset.UtcNow);
+        f29Reloaded.MidiMode = DisplayAudioSettings.MidiDisabled;
+        f29Reloaded.CustomSoundFontPath = null;
+        ProcessStartInfo psiHotplug = EngineLauncher.BuildLaunchInfo(f29Sys35, f29Reloaded, f2930Root, f2930BaseDir, out ResolvedDisplayAudioConfig resHotplug);
+        Check(psiHotplug.Environment["SDL_AUDIODRIVER"] == "wasapi" &&
+              !psiHotplug.Environment.ContainsKey("XSYSTEM35_SOUNDFONT") &&
+              psiHotplug.ArgumentList.Contains("-M0") &&
+              !psiHotplug.ArgumentList.Contains("-Me") &&
+              !resHotplug.HasFallbacks,
+            "Device hot-plug restores requested WASAPI driver and MIDI disabled passes -M0 without XSYSTEM35_SOUNDFONT");
+    }
+    finally
+    {
+        AudioDiagnostics.ProbeOverride = null;
+        EngineLauncher.ClearRunningLaunchForPolicy();
+    }
 }
 finally
 {

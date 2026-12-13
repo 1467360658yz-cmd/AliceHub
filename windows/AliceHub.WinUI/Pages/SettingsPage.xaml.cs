@@ -8,21 +8,71 @@ namespace AliceHub.WinUI.Pages;
 
 public sealed partial class SettingsPage : Page
 {
+    private const string GlobalScopeTag = "__global__";
+    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };
     private bool _loading = true;
     private UpdateReleaseInfo? _latestRelease;
     private int _cacheScanVersion;
     private string Lang => Strings.ResolveLanguage(App.Settings.Language);
     private Func<string, string>? _updateStatus;
+    private List<GameEntry> _installedGames = [];
+    private AudioEnvironmentSnapshot? _lastAudioProbe;
 
     public SettingsPage()
     {
         InitializeComponent();
+        PopulateEngineScopeChoices();
         LoadFromSettings();
         ApplyLocalization();
         ApplyOnlineFeaturesState();
+        RefreshDiagnostics();
         _loading = false;
         Loaded += async (_, _) => await RefreshCacheSizeAsync();
         _ = LoadWebDavAsync();
+    }
+
+    private void PopulateEngineScopeChoices()
+    {
+        _installedGames = GameLibrary.ScanGames(App.DataRoot);
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+
+        string? previousKey = (EngineScopeCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        EngineScopeCombo.Items.Clear();
+
+        EngineScopeCombo.Items.Add(new ComboBoxItem
+        {
+            Tag = GlobalScopeTag,
+            Content = Strings.T(lang, "全局默认（所有引擎）", "Global Defaults (All Engines)", "グローバル既定（全エンジン）"),
+        });
+
+        foreach (GameEntry game in _installedGames)
+        {
+            string instanceKey = DisplayAudioSettings.ResolveInstanceKey(game, App.DataRoot);
+            bool hasOverride = App.Settings.GameDisplayAudioOverrides.ContainsKey(instanceKey);
+            string marker = hasOverride ? " *" : "";
+            EngineScopeCombo.Items.Add(new ComboBoxItem
+            {
+                Tag = instanceKey,
+                Content = $"{game.Title} ({game.EngineDisplayName}){marker}",
+                DataContext = game,
+            });
+        }
+
+        if (!string.IsNullOrWhiteSpace(previousKey))
+            SelectByTag(EngineScopeCombo, previousKey);
+        else
+            EngineScopeCombo.SelectedIndex = 0;
+    }
+
+    private GameEntry? GetSelectedScopeGame()
+    {
+        return (EngineScopeCombo.SelectedItem as ComboBoxItem)?.DataContext as GameEntry;
+    }
+
+    private string? GetSelectedInstanceKey()
+    {
+        string? tag = (EngineScopeCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        return string.IsNullOrWhiteSpace(tag) || tag == GlobalScopeTag ? null : tag;
     }
 
     private void LoadFromSettings()
@@ -35,7 +85,6 @@ public sealed partial class SettingsPage : Page
         SelectByTag(EncodingCombo, EngineLauncher.NormalizeEncodingCli(App.Settings.DefaultEncoding) ?? GameTextEncoding.Auto);
         SelectByTag(DefaultHomeCombo, App.Settings.DefaultHomeCategory);
         SelectByTag(DefaultSortCombo, App.Settings.LibrarySortMode);
-        FullscreenToggle.IsOn = App.Settings.Fullscreen;
         LegacySaveToggle.IsOn = App.Settings.PreserveLegacyPcSaves;
         DownloadConcurrencyCombo.ItemsSource = Enumerable.Range(OnlineInstallQueue.MinConcurrency,
             OnlineInstallQueue.MaxConcurrency - OnlineInstallQueue.MinConcurrency + 1).ToArray();
@@ -43,6 +92,253 @@ public sealed partial class SettingsPage : Page
             OnlineInstallQueue.MinConcurrency, OnlineInstallQueue.MaxConcurrency);
         OnlineFeaturesToggle.IsOn = App.Settings.OnlineFeaturesEnabled;
         AutoCheckUpdatesToggle.IsOn = App.Settings.AutoCheckUpdates;
+        LoadDisplayAudioForCurrentScope();
+    }
+
+    private void LoadDisplayAudioForCurrentScope()
+    {
+        GameEntry? game = GetSelectedScopeGame();
+        string? instanceKey = GetSelectedInstanceKey();
+        GameDisplayAudioOverride? ov = null;
+        if (instanceKey is not null)
+            App.Settings.GameDisplayAudioOverrides.TryGetValue(instanceKey, out ov);
+
+        int fps = DisplayAudioSettings.NormalizeTargetFps(ov?.TargetFps ?? App.Settings.TargetFps);
+        string vsync = DisplayAudioSettings.NormalizeVsync(ov?.VsyncMode ?? App.Settings.VsyncMode);
+        string renderer = DisplayAudioSettings.NormalizeRenderer2D(ov?.Renderer2D ?? App.Settings.Renderer2D);
+        bool fullscreen = ov?.Fullscreen ?? App.Settings.Fullscreen;
+        string audioDriver = DisplayAudioSettings.NormalizeAudioDriver(ov?.AudioDriver ?? App.Settings.AudioDriver);
+        bool audioFallback = ov?.AutoFallbackToDummyAudio ?? App.Settings.AutoFallbackToDummyAudio;
+        string midiMode = DisplayAudioSettings.NormalizeMidiMode(ov?.MidiMode ?? App.Settings.MidiMode);
+        string? customSf2 = DisplayAudioSettings.NormalizeSoundFontPath(ov?.CustomSoundFontPath ?? App.Settings.CustomSoundFontPath);
+
+        SelectByTag(TargetFpsCombo, fps.ToString());
+        SelectByTag(VsyncCombo, vsync);
+        SelectByTag(Renderer2DCombo, renderer);
+        FullscreenToggle.IsOn = fullscreen;
+        SelectByTag(AudioDriverCombo, audioDriver);
+        AudioFallbackToggle.IsOn = audioFallback;
+        SelectByTag(MidiModeCombo, midiMode);
+
+        UpdateSoundFontUi(customSf2);
+        ApplyEngineCapabilityState(game, ov is not null && !ov.IsEmpty);
+        UpdateRunningGamePolicyBanner();
+    }
+
+    private void ApplyEngineCapabilityState(GameEntry? game, bool hasOverride)
+    {
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        ResetScopeOverrideButton.Visibility = game is not null && hasOverride
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        EngineDisplayAudioCapabilities caps = game is not null
+            ? DisplayAudioSettings.GetCapabilities(game.Engine)
+            : DisplayAudioSettings.GetCapabilities(GameEngine.Unknown);
+
+        TargetFpsCombo.IsEnabled = caps.SupportsTargetFps;
+        VsyncCombo.IsEnabled = caps.SupportsVsyncOverride;
+        Renderer2DCombo.IsEnabled = caps.SupportsRenderer2D;
+        FullscreenToggle.IsEnabled = caps.SupportsLaunchFullscreen;
+        AudioDriverCombo.IsEnabled = caps.SupportsAudioDriver;
+        AudioFallbackToggle.IsEnabled = caps.SupportsAudioDriver;
+        MidiModeCombo.IsEnabled = caps.SupportsMidiSoundFont;
+        BrowseSoundFontButton.IsEnabled = caps.SupportsMidiSoundFont;
+        ClearSoundFontButton.IsEnabled = caps.SupportsMidiSoundFont &&
+            !string.IsNullOrWhiteSpace(GetCurrentScopeCustomSoundFont());
+
+        if (game is null)
+        {
+            DisplayScopeHint.Text = Strings.T(
+                lang,
+                "配置全局默认值；也可选择具体已安装游戏以按引擎能力单独覆盖。",
+                "Configure global defaults, or select an installed game for per-instance engine overrides.",
+                "グローバル既定値を設定します。インストール済みゲームを選ぶと個別に上書きできます。");
+            TargetFpsHint.Text = Strings.T(
+                lang,
+                "通过 ALICEHUB_TARGET_FPS 传递给所有支持帧率上限的引擎。",
+                "Passed via ALICEHUB_TARGET_FPS to engines that support frame pacing.",
+                "ALICEHUB_TARGET_FPS 経由でフレーム上限対応エンジンに渡されます。");
+            VsyncHint.Text = Strings.T(
+                lang,
+                "适用于 System 4 与 System 3.5（System 3 在 Windows 固定开启 VSync）。",
+                "Applies to System 4 and System 3.5 (System 3 uses fixed VSync on Windows).",
+                "System 4 と System 3.5 に適用（System 3 は Windows で VSync 固定）。");
+            Renderer2DHint.Text = Strings.T(
+                lang,
+                "适用于 System 3.5 与 System 3（System 4 直接使用 OpenGL）。",
+                "Applies to System 3.5 and System 3 (System 4 renders via OpenGL directly).",
+                "System 3.5 と System 3 に適用（System 4 は OpenGL を直接使用）。");
+            FullscreenHint.Text = Strings.T(
+                lang,
+                "启动时自动应用到 System 3.5（System 4 / System 3 可在运行中按 Alt+Enter 切换）。",
+                "Applied at launch for System 3.5 (System 4 / System 3 toggle fullscreen with Alt+Enter).",
+                "System 3.5 の起動時に適用（System 4 / System 3 は実行中に Alt+Enter で切替）。");
+            AudioDriverHint.Text = Strings.T(
+                lang,
+                "适用于所有三个引擎（SDL_AUDIODRIVER），切换后下次启动生效。",
+                "Applies to all three engines via SDL_AUDIODRIVER on next launch.",
+                "3 エンジンすべてに SDL_AUDIODRIVER 経由で次回起動時から適用されます。");
+            MidiModeHint.Text = Strings.T(
+                lang,
+                "适用于 System 3.5（TinySoundFont 合成器，默认使用内置 TimGM6mb.sf2）。",
+                "Applies to System 3.5 (TinySoundFont synth, using bundled TimGM6mb.sf2 by default).",
+                "System 3.5 に適用（TinySoundFont シンセ、既定で TimGM6mb.sf2 を使用）。");
+            return;
+        }
+
+        DisplayScopeHint.Text = Strings.T(
+            lang,
+            $"当前作用域：{game.Title}（{game.EngineDisplayName}），不支持的选项已自动禁用。",
+            $"Active scope: {game.Title} ({game.EngineDisplayName}). Unsupported options are disabled.",
+            $"対象：{game.Title}（{game.EngineDisplayName}）。未対応項目は自動的に無効化されます。");
+
+        TargetFpsHint.Text = Strings.T(
+            lang,
+            "将通过 ALICEHUB_TARGET_FPS 应用于此实例。",
+            "Applied to this instance via ALICEHUB_TARGET_FPS.",
+            "ALICEHUB_TARGET_FPS 経由でこのインスタンスに適用されます。");
+        VsyncHint.Text = caps.SupportsVsyncOverride
+            ? Strings.T(lang, "已启用：启动时应用此 VSync 策略。", "Supported: applied at launch.", "対応：起動時に適用されます。")
+            : caps.GetUnsupportedReason("vsync", lang);
+        Renderer2DHint.Text = caps.SupportsRenderer2D
+            ? Strings.T(lang, "已启用：启动时传递 SDL 2D 渲染驱动。", "Supported: sets SDL 2D render driver at launch.", "対応：起動時に SDL 2D レンダードライバーを指定します。")
+            : caps.GetUnsupportedReason("renderer2d", lang);
+        FullscreenHint.Text = caps.SupportsLaunchFullscreen
+            ? Strings.T(lang, "已启用：启动时传递 -fullscreen。", "Supported: passes -fullscreen at launch.", "対応：起動時に -fullscreen を渡します。")
+            : caps.GetUnsupportedReason("fullscreen", lang);
+        AudioDriverHint.Text = Strings.T(
+            lang,
+            "已启用：启动时应用所选 Windows 音频驱动，并在无声卡时可自动回退。",
+            "Supported: applies selected Windows audio driver with optional headless fallback.",
+            "対応：選択した Windows オーディオドライバーを適用します。");
+        MidiModeHint.Text = caps.SupportsMidiSoundFont
+            ? Strings.T(lang, "已启用：控制 System 3.5 MIDI 合成器与 SoundFont。", "Supported: controls System 3.5 MIDI synth and SoundFont.", "対応：System 3.5 の MIDI シンセと SoundFont を設定します。")
+            : caps.GetUnsupportedReason("midi", lang);
+    }
+
+    private string? GetCurrentScopeCustomSoundFont()
+    {
+        string? instanceKey = GetSelectedInstanceKey();
+        if (instanceKey is not null &&
+            App.Settings.GameDisplayAudioOverrides.TryGetValue(instanceKey, out GameDisplayAudioOverride? ov) &&
+            ov.CustomSoundFontPath is not null)
+        {
+            return ov.CustomSoundFontPath;
+        }
+        return App.Settings.CustomSoundFontPath;
+    }
+
+    private void UpdateSoundFontUi(string? customSf2)
+    {
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        string? bundledSf2 = PortablePaths.FindSharedAsset(Path.Combine("soundfonts", "TimGM6mb.sf2"));
+
+        if (!string.IsNullOrWhiteSpace(customSf2))
+        {
+            SoundFontPathText.Text = customSf2;
+            SoundFontValidationResult check = AudioDiagnostics.ValidateSoundFont(customSf2);
+            if (check.IsValid)
+            {
+                SoundFontStatusText.Text = Strings.T(
+                    lang,
+                    $"自定义 SoundFont 有效（{check.FileSizeBytes / 1024.0:F0} KB）",
+                    $"Custom SoundFont valid ({check.FileSizeBytes / 1024.0:F0} KB)",
+                    $"カスタム SoundFont は有効です（{check.FileSizeBytes / 1024.0:F0} KB）");
+            }
+            else
+            {
+                SoundFontStatusText.Text = Strings.T(
+                    lang,
+                    $"自定义 SoundFont 无效（{check.StatusCode}），启动时将回退到内置 TimGM6mb.sf2。",
+                    $"Custom SoundFont invalid ({check.StatusCode}); will fall back to bundled TimGM6mb.sf2 at launch.",
+                    $"カスタム SoundFont が無効です（{check.StatusCode}）。起動時は内蔵 TimGM6mb.sf2 にフォールバックします。");
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(bundledSf2))
+        {
+            SoundFontValidationResult check = AudioDiagnostics.ValidateSoundFont(bundledSf2);
+            SoundFontPathText.Text = Strings.T(
+                lang,
+                $"内置默认：{Path.GetFileName(bundledSf2)}",
+                $"Bundled default: {Path.GetFileName(bundledSf2)}",
+                $"内蔵既定：{Path.GetFileName(bundledSf2)}");
+            SoundFontStatusText.Text = check.IsValid
+                ? Strings.T(lang, $"内置 SoundFont 正常（{check.FileSizeBytes / 1024.0:F0} KB）", $"Bundled SoundFont ready ({check.FileSizeBytes / 1024.0:F0} KB)", $"内蔵 SoundFont 利用可能（{check.FileSizeBytes / 1024.0:F0} KB）")
+                : Strings.T(lang, $"内置 SoundFont 校验异常：{check.StatusCode}", $"Bundled SoundFont check failed: {check.StatusCode}", $"内蔵 SoundFont 検証エラー：{check.StatusCode}");
+        }
+        else
+        {
+            SoundFontPathText.Text = Strings.T(lang, "未检测到内置 TimGM6mb.sf2", "Bundled TimGM6mb.sf2 not found", "内蔵 TimGM6mb.sf2 が見つかりません");
+            SoundFontStatusText.Text = Strings.T(
+                lang,
+                "可手动选择本地 .sf2 文件以启用 System 3.5 MIDI 音乐。",
+                "Browse for a local .sf2 file to enable System 3.5 MIDI music.",
+                "ローカルの .sf2 ファイルを選択すると System 3.5 MIDI 音楽を有効化できます。");
+        }
+    }
+
+    private void UpdateRunningGamePolicyBanner()
+    {
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        bool drifted = EngineLauncher.HasDisplayAudioSettingsDrift(App.Settings, App.DataRoot);
+        if (!drifted)
+        {
+            RunningRestartInfoBar.IsOpen = false;
+            return;
+        }
+
+        ActiveRunningLaunch? active = EngineLauncher.GetActiveRunningLaunch();
+        string gameName = active?.Game.Title ?? "";
+        RunningRestartInfoBar.Title = Strings.T(lang, "运行中策略提示", "Running Game Policy", "実行中ポリシー");
+        RunningRestartInfoBar.Message = Strings.T(
+            lang,
+            $"设置已保存；“{gameName}”正在运行，重启游戏后将应用新的显示与音频设置。",
+            $"Settings saved. \"{gameName}\" is currently running; restart the game to apply display/audio changes.",
+            $"設定を保存しました。「{gameName}」の実行中のため、再起動後に表示・音声設定が反映されます。");
+        RunningRestartInfoBar.IsOpen = true;
+    }
+
+    private void RefreshDiagnostics()
+    {
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        _lastAudioProbe = AudioDiagnostics.ProbeAudioEnvironment();
+
+        if (_lastAudioProbe.HasAudioOutput)
+        {
+            string names = string.Join(", ", _lastAudioProbe.OutputDevices.Select(d => d.Name));
+            AudioDevicesText.Text = Strings.T(
+                lang,
+                $"检测到 {_lastAudioProbe.OutputDevices.Count} 个 Windows 音频输出设备：{names}",
+                $"Detected {_lastAudioProbe.OutputDevices.Count} Windows audio output device(s): {names}",
+                $"{_lastAudioProbe.OutputDevices.Count} 台の Windows 音声出力デバイスを検出：{names}");
+        }
+        else
+        {
+            string fallbackNote = App.Settings.AutoFallbackToDummyAudio
+                ? Strings.T(lang, "已开启自动回退，启动时将使用 dummy 静音驱动。", "Auto-fallback enabled: launches will use dummy audio driver.", "自動フォールバック有効：起動時は dummy ドライバーを使用します。")
+                : Strings.T(lang, "未开启自动回退。", "Auto-fallback disabled.", "自動フォールバック無効。");
+            AudioDevicesText.Text = Strings.T(
+                lang,
+                $"未检测到 Windows 音频输出设备。{fallbackNote}",
+                $"No Windows audio output device detected. {fallbackNote}",
+                $"Windows 音声出力デバイスが検出されません。{fallbackNote}");
+        }
+
+        EngineLaunchDiagnostics? last = EngineLauncher.LastLaunchDiagnostics ?? EngineLaunchDiagnostics.LoadLast(App.DataRoot);
+        if (last is not null)
+        {
+            LastLaunchConfigText.Text = Strings.T(lang, "最近一次实际启动配置：", "Last recorded launch config: ", "直近の起動設定：")
+                + last.FormatSummary(lang);
+        }
+        else
+        {
+            LastLaunchConfigText.Text = Strings.T(
+                lang,
+                "最近一次实际启动配置：尚无启动记录。",
+                "Last recorded launch config: no launches recorded yet.",
+                "直近の起動設定：まだ起動履歴がありません。");
+        }
     }
 
     private void ApplyLocalization()
@@ -61,6 +357,7 @@ public sealed partial class SettingsPage : Page
         DataDirNote.Text = OnboardingDialog.EnvironmentOverrideMessage(lang);
         CacheLabel.Text = T("可重建缓存", "Rebuildable Cache", "再生成可能なキャッシュ");
         ClearCacheButton.Content = T("清理缓存", "Clear Cache", "キャッシュを消去");
+        GeneralHeader.Text = Strings.T(lang, "通用设置", "General", "一般");
         LanguageLabel.Text = Strings.T(lang, "界面语言", "Language", "言語");
         ThemeLabel.Text = Strings.T(lang, "外观主题", "Theme", "テーマ");
         PaletteLabel.Text = Strings.T(lang, "配色方案", "Palette", "カラーパレット");
@@ -87,12 +384,47 @@ public sealed partial class SettingsPage : Page
             "従来の Windows PC セーブ先との互換性を維持");
         OnlineFeaturesToggle.Header = Strings.T(lang, "启用在线功能（在线商店与自动更新检查）", "Enable Online Features (Store & Update Checks)", "オンライン機能を有効化（ストアと更新確認）");
         AutoCheckUpdatesToggle.Header = Strings.T(lang, "启动时自动检查更新", "Automatically Check for Updates on Startup", "起動時に自動で更新を確認");
-        foreach (ToggleSwitch toggle in new[] { FullscreenToggle, LegacySaveToggle, OnlineFeaturesToggle, AutoCheckUpdatesToggle })
+        foreach (ToggleSwitch toggle in new[] { FullscreenToggle, LegacySaveToggle, OnlineFeaturesToggle, AutoCheckUpdatesToggle, AudioFallbackToggle })
         {
             toggle.OnContent = Strings.T(lang, "开", "On", "オン");
             toggle.OffContent = Strings.T(lang, "关", "Off", "オフ");
         }
         TranslationButton.Content = TranslationUi.Label;
+
+        DisplayHeader.Text = Strings.T(lang, "显示与渲染", "Display & Rendering", "表示とレンダリング");
+        EngineScopeLabel.Text = Strings.T(lang, "配置作用域", "Settings Scope", "設定スコープ");
+        ResetScopeOverrideButton.Content = Strings.T(lang, "恢复全局默认", "Reset to Global", "既定に戻す");
+        TargetFpsLabel.Text = Strings.T(lang, "目标帧率", "Target Frame Rate", "目標フレームレート");
+        VsyncLabel.Text = Strings.T(lang, "垂直同步 (VSync)", "VSync", "垂直同期 (VSync)");
+        Renderer2DLabel.Text = Strings.T(lang, "2D 渲染器", "2D Renderer", "2D レンダラー");
+
+        LocalizeComboItem(VsyncCombo, DisplayAudioSettings.VsyncAuto, Strings.T(lang, "自动", "Auto", "自動"));
+        LocalizeComboItem(VsyncCombo, DisplayAudioSettings.VsyncOn, Strings.T(lang, "强制开启", "Force On", "強制オン"));
+        LocalizeComboItem(VsyncCombo, DisplayAudioSettings.VsyncOff, Strings.T(lang, "强制关闭", "Force Off", "強制オフ"));
+
+        LocalizeComboItem(Renderer2DCombo, DisplayAudioSettings.RendererAuto, Strings.T(lang, "自动", "Auto", "自動"));
+        LocalizeComboItem(Renderer2DCombo, DisplayAudioSettings.RendererSoftware, Strings.T(lang, "软件渲染 (Software)", "Software", "ソフトウェア"));
+
+        AudioHeader.Text = Strings.T(lang, "音频、MIDI 与诊断", "Audio, MIDI & Diagnostics", "オーディオ・MIDI・診断");
+        AudioDriverLabel.Text = Strings.T(lang, "音频驱动 (SDL)", "Audio Driver (SDL)", "オーディオドライバー (SDL)");
+        LocalizeComboItem(AudioDriverCombo, DisplayAudioSettings.AudioAuto, Strings.T(lang, "自动", "Auto", "自動"));
+        LocalizeComboItem(AudioDriverCombo, DisplayAudioSettings.AudioDummy, Strings.T(lang, "静音占位 (Dummy)", "Dummy (Silent)", "ダミー（無音）"));
+        AudioFallbackToggle.Header = Strings.T(
+            lang,
+            "无声卡或设备断开时自动回退至 Dummy 静音驱动",
+            "Auto-fallback to Dummy driver when no audio device is available",
+            "音声デバイス未検出時に自動で Dummy ドライバーへフォールバック");
+
+        MidiModeLabel.Text = Strings.T(lang, "MIDI 输出模式", "MIDI Output Mode", "MIDI 出力モード");
+        LocalizeComboItem(MidiModeCombo, DisplayAudioSettings.MidiAuto, Strings.T(lang, "自动 (SoundFont)", "Auto (SoundFont)", "自動 (SoundFont)"));
+        LocalizeComboItem(MidiModeCombo, DisplayAudioSettings.MidiSoundFont, Strings.T(lang, "内置 SoundFont 合成 (-Me)", "SoundFont Synth (-Me)", "SoundFont シンセ (-Me)"));
+        LocalizeComboItem(MidiModeCombo, DisplayAudioSettings.MidiDisabled, Strings.T(lang, "禁用 MIDI (-M0)", "Disabled (-M0)", "MIDI 無効 (-M0)"));
+
+        SoundFontLabel.Text = Strings.T(lang, "MIDI 音色库 (.sf2)", "MIDI SoundFont (.sf2)", "MIDI サウンドフォント (.sf2)");
+        BrowseSoundFontButton.Content = Strings.T(lang, "选择 .sf2...", "Browse .sf2...", ".sf2 を選択...");
+        ClearSoundFontButton.Content = Strings.T(lang, "恢复默认", "Reset", "既定に戻す");
+        DiagnosticsHeader.Text = Strings.T(lang, "音频与启动诊断", "Audio & Launch Diagnostics", "オーディオ・起動診断");
+        RefreshDiagnosticsButton.Content = Strings.T(lang, "刷新检测", "Refresh", "再検出");
         UpdateHeader.Text = Strings.T(lang, "版本更新", "Updates", "アップデート");
         CheckUpdatesButton.Content = Strings.T(lang, "检查更新", "Check for Updates", "更新を確認");
         InstallUpdateButton.Content = Strings.T(lang, "下载并安装", "Download & Install", "ダウンロードしてインストール");
@@ -116,6 +448,13 @@ public sealed partial class SettingsPage : Page
         LinkedFoldersTitle.Text = Strings.T(lang, "已链接文件夹", "Linked Folders", "リンク済みフォルダー");
         RefreshLinksButton.Content = Strings.T(lang, "刷新", "Refresh", "更新");
         LoadLinkedFolders();
+
+        bool prevLoading = _loading;
+        _loading = true;
+        PopulateEngineScopeChoices();
+        LoadDisplayAudioForCurrentScope();
+        _loading = prevLoading;
+        RefreshDiagnostics();
     }
 
     private void RefreshLinksButton_Click(object sender, RoutedEventArgs e) => LoadLinkedFolders();
@@ -227,6 +566,17 @@ public sealed partial class SettingsPage : Page
     private void OpenDeveloperButton_Click(object sender, RoutedEventArgs e) =>
         App.MainAppWindow?.NavigateTo("developer");
 
+    private static void LocalizeComboItem(ComboBox combo, string tag, string content)
+    {
+        foreach (object item in combo.Items)
+        {
+            if (item is ComboBoxItem cbi && string.Equals(cbi.Tag as string, tag, StringComparison.OrdinalIgnoreCase))
+            {
+                cbi.Content = content;
+                return;
+            }
+        }
+    }
     private static void SelectByTag(ComboBox combo, string value)
     {
         foreach (object item in combo.Items)
@@ -237,7 +587,17 @@ public sealed partial class SettingsPage : Page
                 return;
             }
         }
-        combo.SelectedIndex = 0;
+        if (combo.Items.Count > 0)
+            combo.SelectedIndex = 0;
+    }
+
+    private void EngineScopeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading)
+            return;
+        _loading = true;
+        LoadDisplayAudioForCurrentScope();
+        _loading = false;
     }
 
     private async Task LoadWebDavAsync()
@@ -297,7 +657,6 @@ public sealed partial class SettingsPage : Page
         App.Settings.DefaultEncoding = (EncodingCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "auto";
         App.Settings.DefaultHomeCategory = (DefaultHomeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "all";
         App.Settings.LibrarySortMode = (DefaultSortCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "catalog";
-        App.Settings.Fullscreen = FullscreenToggle.IsOn;
         App.Settings.PreserveLegacyPcSaves = LegacySaveToggle.IsOn;
         App.Settings.OnlineFeaturesEnabled = OnlineFeaturesToggle.IsOn;
         App.Settings.AutoCheckUpdates = AutoCheckUpdatesToggle.IsOn;
@@ -330,6 +689,133 @@ public sealed partial class SettingsPage : Page
         App.ApplyPalette();
     }
 
+    private void DisplayAudioControl_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loading)
+            return;
+
+        int fps = int.TryParse((TargetFpsCombo.SelectedItem as ComboBoxItem)?.Tag as string, out int parsedFps)
+            ? DisplayAudioSettings.NormalizeTargetFps(parsedFps)
+            : DisplayAudioSettings.DefaultTargetFps;
+        string vsync = DisplayAudioSettings.NormalizeVsync((VsyncCombo.SelectedItem as ComboBoxItem)?.Tag as string);
+        string renderer = DisplayAudioSettings.NormalizeRenderer2D((Renderer2DCombo.SelectedItem as ComboBoxItem)?.Tag as string);
+        bool fullscreen = FullscreenToggle.IsOn;
+        string audioDriver = DisplayAudioSettings.NormalizeAudioDriver((AudioDriverCombo.SelectedItem as ComboBoxItem)?.Tag as string);
+        bool audioFallback = AudioFallbackToggle.IsOn;
+        string midiMode = DisplayAudioSettings.NormalizeMidiMode((MidiModeCombo.SelectedItem as ComboBoxItem)?.Tag as string);
+
+        string? instanceKey = GetSelectedInstanceKey();
+        if (instanceKey is null)
+        {
+            App.Settings.TargetFps = fps;
+            App.Settings.VsyncMode = vsync;
+            App.Settings.Renderer2D = renderer;
+            App.Settings.Fullscreen = fullscreen;
+            App.Settings.AudioDriver = audioDriver;
+            App.Settings.AutoFallbackToDummyAudio = audioFallback;
+            App.Settings.MidiMode = midiMode;
+        }
+        else
+        {
+            if (!App.Settings.GameDisplayAudioOverrides.TryGetValue(instanceKey, out GameDisplayAudioOverride? ov))
+            {
+                ov = new GameDisplayAudioOverride();
+                App.Settings.GameDisplayAudioOverrides[instanceKey] = ov;
+            }
+            ov.TargetFps = fps;
+            ov.VsyncMode = vsync;
+            ov.Renderer2D = renderer;
+            ov.Fullscreen = fullscreen;
+            ov.AudioDriver = audioDriver;
+            ov.AutoFallbackToDummyAudio = audioFallback;
+            ov.MidiMode = midiMode;
+        }
+
+        App.Settings.Save(App.DataRoot);
+
+        _loading = true;
+        PopulateEngineScopeChoices();
+        LoadDisplayAudioForCurrentScope();
+        _loading = false;
+        RefreshDiagnostics();
+    }
+
+    private void ResetScopeOverrideButton_Click(object sender, RoutedEventArgs e)
+    {
+        string? instanceKey = GetSelectedInstanceKey();
+        if (instanceKey is null)
+            return;
+
+        App.Settings.GameDisplayAudioOverrides.Remove(instanceKey);
+        App.Settings.Save(App.DataRoot);
+
+        _loading = true;
+        PopulateEngineScopeChoices();
+        LoadDisplayAudioForCurrentScope();
+        _loading = false;
+        RefreshDiagnostics();
+    }
+
+    private async void BrowseSoundFontButton_Click(object sender, RoutedEventArgs e)
+    {
+        var picker = new FileOpenPicker();
+        picker.FileTypeFilter.Add(".sf2");
+        if (App.MainAppWindow is not null)
+            InitializeWithWindow.Initialize(picker, App.MainAppWindow.WindowHandle);
+
+        var file = await picker.PickSingleFileAsync();
+        if (file is null)
+            return;
+
+        string? instanceKey = GetSelectedInstanceKey();
+        if (instanceKey is null)
+        {
+            App.Settings.CustomSoundFontPath = file.Path;
+        }
+        else
+        {
+            if (!App.Settings.GameDisplayAudioOverrides.TryGetValue(instanceKey, out GameDisplayAudioOverride? ov))
+            {
+                ov = new GameDisplayAudioOverride();
+                App.Settings.GameDisplayAudioOverrides[instanceKey] = ov;
+            }
+            ov.CustomSoundFontPath = file.Path;
+        }
+
+        App.Settings.Save(App.DataRoot);
+        _loading = true;
+        PopulateEngineScopeChoices();
+        LoadDisplayAudioForCurrentScope();
+        _loading = false;
+        RefreshDiagnostics();
+    }
+
+    private void ClearSoundFontButton_Click(object sender, RoutedEventArgs e)
+    {
+        string? instanceKey = GetSelectedInstanceKey();
+        if (instanceKey is null)
+        {
+            App.Settings.CustomSoundFontPath = null;
+        }
+        else if (App.Settings.GameDisplayAudioOverrides.TryGetValue(instanceKey, out GameDisplayAudioOverride? ov))
+        {
+            ov.CustomSoundFontPath = null;
+            if (ov.IsEmpty)
+                App.Settings.GameDisplayAudioOverrides.Remove(instanceKey);
+        }
+
+        App.Settings.Save(App.DataRoot);
+        _loading = true;
+        PopulateEngineScopeChoices();
+        LoadDisplayAudioForCurrentScope();
+        _loading = false;
+        RefreshDiagnostics();
+    }
+
+    private void RefreshDiagnosticsButton_Click(object sender, RoutedEventArgs e)
+    {
+        RefreshDiagnostics();
+    }
     private void OpenDataDirButton_Click(object sender, RoutedEventArgs e)
     {
         EngineLauncher.OpenInExplorer(App.DataRoot);

@@ -3,8 +3,94 @@ using System.Globalization;
 
 namespace AliceHub.Core;
 
+public sealed record ActiveRunningLaunch(
+    GameEntry Game,
+    string InstanceKey,
+    int ProcessId,
+    ResolvedDisplayAudioConfig LaunchConfig,
+    DateTimeOffset StartedAtUtc);
+
 public static class EngineLauncher
 {
+    private static readonly object RunningLock = new();
+    private static ActiveRunningLaunch? _activeLaunch;
+    private static Process? _activeProcess;
+
+    public static EngineLaunchDiagnostics? LastLaunchDiagnostics { get; private set; }
+
+    public static ActiveRunningLaunch? GetActiveRunningLaunch()
+    {
+        lock (RunningLock)
+        {
+            if (_activeLaunch is null)
+                return null;
+            if (_activeProcess is not null)
+            {
+                try
+                {
+                    if (_activeProcess.HasExited)
+                    {
+                        _activeProcess = null;
+                        _activeLaunch = null;
+                        return null;
+                    }
+                }
+                catch
+                {
+                    _activeProcess = null;
+                    _activeLaunch = null;
+                    return null;
+                }
+            }
+            return _activeLaunch;
+        }
+    }
+
+    public static void RegisterRunningLaunchForPolicy(ActiveRunningLaunch launch, Process? process = null)
+    {
+        lock (RunningLock)
+        {
+            _activeLaunch = launch;
+            _activeProcess = process;
+        }
+    }
+
+    public static void ClearRunningLaunchForPolicy()
+    {
+        lock (RunningLock)
+        {
+            _activeLaunch = null;
+            _activeProcess = null;
+        }
+    }
+
+    /// <summary>
+    /// Returns true when a game is currently running and its effective display/audio
+    /// configuration under the current settings differs from the configuration it launched with.
+    /// </summary>
+    public static bool HasDisplayAudioSettingsDrift(AppSettings settings, string dataRoot, string? baseDir = null)
+    {
+        ActiveRunningLaunch? active = GetActiveRunningLaunch();
+        if (active is null)
+            return false;
+
+        ResolvedDisplayAudioConfig current = DisplayAudioSettings.ResolveForGame(
+            active.Game,
+            settings,
+            dataRoot,
+            baseDir,
+            active.LaunchConfig.AudioEnvironment);
+
+        ResolvedDisplayAudioConfig launched = active.LaunchConfig;
+        return current.EffectiveFullscreen != launched.EffectiveFullscreen ||
+               current.EffectiveTargetFps != launched.EffectiveTargetFps ||
+               !string.Equals(current.EffectiveVsyncMode, launched.EffectiveVsyncMode, StringComparison.OrdinalIgnoreCase) ||
+               !string.Equals(current.EffectiveRenderer2D, launched.EffectiveRenderer2D, StringComparison.OrdinalIgnoreCase) ||
+               !string.Equals(current.EffectiveAudioDriver, launched.EffectiveAudioDriver, StringComparison.OrdinalIgnoreCase) ||
+               !string.Equals(current.EffectiveMidiMode, launched.EffectiveMidiMode, StringComparison.OrdinalIgnoreCase) ||
+               !string.Equals(current.EffectiveSoundFontPath, launched.EffectiveSoundFontPath, StringComparison.OrdinalIgnoreCase);
+    }
+
     public static ProcessStartInfo BuildLaunchInfo(
         GameEntry game,
         AppSettings settings,
@@ -24,6 +110,16 @@ public static class EngineLauncher
         string? ipcDirectory = null,
         string? instanceId = null,
         RuntimeControlPreferences? preferences = null)
+    {
+        return BuildLaunchInfo(game, settings, dataRoot, baseDir, out _);
+    }
+
+    public static ProcessStartInfo BuildLaunchInfo(
+        GameEntry game,
+        AppSettings settings,
+        string dataRoot,
+        string? baseDir,
+        out ResolvedDisplayAudioConfig resolvedConfig)
     {
         string? engineExe = PortablePaths.FindEngineExecutable(game.Engine, baseDir);
         if (string.IsNullOrWhiteSpace(engineExe))
@@ -49,7 +145,7 @@ public static class EngineLauncher
             ? instanceId
             : RuntimeInstanceIdentity.ComputeInstanceId(game, dataRoot);
         RuntimeControlPreferences resolvedPrefs = preferences ?? RuntimeControlPreferences.Load(dataRoot, resolvedInstanceId);
-
+        resolvedConfig = DisplayAudioSettings.ResolveForGame(game, settings, dataRoot, baseDir);
         string? assetDir = PortablePaths.FindSharedAssetDirectory(baseDir);
         string xs4Home = Path.Combine(dataRoot, "xsystem4");
         Directory.CreateDirectory(xs4Home);
@@ -62,7 +158,7 @@ public static class EngineLauncher
         string? xs4Mincho = PortablePaths.FindSharedAsset(Path.Combine("fonts", "HanaMinA.ttf"), Path.Combine("fonts", "HanaMinA.ttf.gz"), baseDir);
         string? xs4Fallback = xs4Mincho;
 
-        string? xs35Soundfont = PortablePaths.FindSharedAsset(Path.Combine("soundfonts", "TimGM6mb.sf2"), null, baseDir);
+        string? xs35Soundfont = resolvedConfig.EffectiveSoundFontPath;
         string? xs35Gothic = PortablePaths.FindSharedAsset(Path.Combine("fonts", "MTLc3m.ttf"), Path.Combine("fonts", "VL-Gothic-Regular.ttf"), baseDir);
         string? xs35Mincho = PortablePaths.FindSharedAsset(Path.Combine("fonts", "mincho.ttf"), Path.Combine("fonts", "HanaMinA.ttf"), baseDir);
         string? xs35Fallback = PortablePaths.FindSharedAsset(Path.Combine("fonts", "HanaMinA.ttf"), Path.Combine("fonts", "HanaMinA.ttf.gz"), baseDir);
@@ -110,6 +206,9 @@ public static class EngineLauncher
 
         if (!string.IsNullOrWhiteSpace(xs35Soundfont))
             psi.Environment["XSYSTEM35_SOUNDFONT"] = xs35Soundfont;
+        else
+            psi.Environment.Remove("XSYSTEM35_SOUNDFONT");
+
         if (!string.IsNullOrWhiteSpace(xs35Gothic))
             psi.Environment["XSYSTEM35_FONT_GOTHIC"] = xs35Gothic;
         if (!string.IsNullOrWhiteSpace(xs35Mincho))
@@ -117,13 +216,64 @@ public static class EngineLauncher
         if (!string.IsNullOrWhiteSpace(xs35Fallback))
             psi.Environment["XSYSTEM35_FONT_FALLBACK"] = xs35Fallback;
 
+        // Track display/audio environment overrides for diagnostics.
+        var appliedDisplayAudioEnv = new Dictionary<string, string>(StringComparer.Ordinal);
+        void SetTrackedEnv(string key, string value)
+        {
+            psi.Environment[key] = value;
+            appliedDisplayAudioEnv[key] = value;
+        }
+
+        // F29: Target FPS (all engines)
+        SetTrackedEnv("ALICEHUB_TARGET_FPS", resolvedConfig.EffectiveTargetFps.ToString(CultureInfo.InvariantCulture));
+
+        // F29: VSync override (System 4 and System 3.5)
+        if (resolvedConfig.Capabilities.SupportsVsyncOverride &&
+            resolvedConfig.EffectiveVsyncMode != DisplayAudioSettings.VsyncAuto)
+        {
+            SetTrackedEnv("ALICEHUB_FORCE_VSYNC", resolvedConfig.EffectiveVsyncMode);
+            if (game.Engine == GameEngine.System35)
+            {
+                string sdlVsync = resolvedConfig.EffectiveVsyncMode == DisplayAudioSettings.VsyncOn ? "1" : "0";
+                SetTrackedEnv("SDL_RENDER_VSYNC", sdlVsync);
+            }
+        }
+        else
+        {
+            psi.Environment.Remove("ALICEHUB_FORCE_VSYNC");
+            psi.Environment.Remove("SDL_RENDER_VSYNC");
+        }
+
+        // F29: 2D Renderer override (System 3.5 and System 3 only)
+        if (resolvedConfig.Capabilities.SupportsRenderer2D &&
+            resolvedConfig.EffectiveRenderer2D != DisplayAudioSettings.RendererAuto)
+        {
+            SetTrackedEnv("ALICEHUB_2D_RENDERER", resolvedConfig.EffectiveRenderer2D);
+            SetTrackedEnv("SDL_RENDER_DRIVER", resolvedConfig.EffectiveRenderer2D);
+        }
+        else
+        {
+            psi.Environment.Remove("ALICEHUB_2D_RENDERER");
+            psi.Environment.Remove("SDL_RENDER_DRIVER");
+        }
+
+        // F30: SDL Audio Driver override / headless fallback (all engines)
+        if (resolvedConfig.EffectiveAudioDriver != DisplayAudioSettings.AudioAuto)
+            SetTrackedEnv("SDL_AUDIODRIVER", resolvedConfig.EffectiveAudioDriver);
+        else
+            psi.Environment.Remove("SDL_AUDIODRIVER");
+
+        if (!string.IsNullOrWhiteSpace(xs35Soundfont))
+            appliedDisplayAudioEnv["XSYSTEM35_SOUNDFONT"] = xs35Soundfont;
+
         string? normalizedEncoding = GameTextEncoding.ResolveEffectiveCliEncoding(settings, game, dataRoot);
         IReadOnlyList<string> extraArgs = DeveloperConfig.ParseExtraArgs(devConfig?.ExtraEngineArgs);
         if (devConfig is not null)
         {
-            psi.Environment["ALICEHUB_TARGET_FPS"] = devConfig.TargetFps.ToString(CultureInfo.InvariantCulture);
+            if (devConfig.TargetFps != 60)
+                SetTrackedEnv("ALICEHUB_TARGET_FPS", devConfig.TargetFps.ToString(CultureInfo.InvariantCulture));
             if (devConfig.VsyncOverride != "auto")
-                psi.Environment["ALICEHUB_FORCE_VSYNC"] = devConfig.VsyncOverride;
+                SetTrackedEnv("ALICEHUB_FORCE_VSYNC", devConfig.VsyncOverride);
             if (devConfig.ForceRgbaFbo)
                 psi.Environment["ALICEHUB_FORCE_RGBA_FBO"] = "1";
             if (devConfig.GlesDebugEnabled)
@@ -136,9 +286,9 @@ public static class EngineLauncher
             if (devConfig.SdlVerboseLog)
                 psi.Environment["SDL_LOGGING"] = "*=verbose";
             if (devConfig.AudioDriverOverride != "auto")
-                psi.Environment["SDL_AUDIODRIVER"] = devConfig.AudioDriverOverride;
+                SetTrackedEnv("SDL_AUDIODRIVER", devConfig.AudioDriverOverride);
             if (game.Engine == GameEngine.System35 && devConfig.Sys35RendererOverride != "auto")
-                psi.Environment["SDL_RENDER_DRIVER"] = devConfig.Sys35RendererOverride;
+                SetTrackedEnv("SDL_RENDER_DRIVER", devConfig.Sys35RendererOverride);
         }
 
         switch (game.Engine)
@@ -200,9 +350,20 @@ public static class EngineLauncher
                     psi.ArgumentList.Add("-encoding");
                     psi.ArgumentList.Add(normalizedEncoding);
                 }
-                if (!string.IsNullOrWhiteSpace(xs35Soundfont))
+                if (resolvedConfig.EffectiveRenderer2D != DisplayAudioSettings.RendererAuto)
+                {
+                    psi.ArgumentList.Add("-renderer");
+                    psi.ArgumentList.Add(resolvedConfig.EffectiveRenderer2D);
+                }
+                if (resolvedConfig.EffectiveMidiMode == DisplayAudioSettings.MidiDisabled)
+                {
+                    psi.ArgumentList.Add("-M0");
+                }
+                else if (!string.IsNullOrWhiteSpace(xs35Soundfont))
+                {
                     psi.ArgumentList.Add("-Me");
-                if (settings.Fullscreen)
+                }
+                if (resolvedConfig.EffectiveFullscreen)
                     psi.ArgumentList.Add("-fullscreen");
                 if (devConfig?.EffectiveXsystem35DebugLevel() is int debugLevel && debugLevel > 0)
                 {
@@ -224,6 +385,13 @@ public static class EngineLauncher
             foreach (string arg in extraArgs)
                 psi.ArgumentList.Add(arg);
 
+        EngineLaunchDiagnostics diag = EngineLaunchDiagnostics.FromResolved(
+            game,
+            resolvedConfig,
+            psi.ArgumentList,
+            appliedDisplayAudioEnv);
+        LastLaunchDiagnostics = diag;
+        diag.Save(dataRoot);
         return psi;
     }
 
@@ -231,14 +399,18 @@ public static class EngineLauncher
         Action<ProcessStartInfo>? configureLaunch = null)
     {
         string resolvedDataRoot = string.IsNullOrWhiteSpace(dataRoot) ? PortablePaths.ResolveDataRoot() : dataRoot;
-        if (configureLaunch is null)
-            return RunningGameTracker.Shared.LaunchProcessInternal(game, settings, resolvedDataRoot, baseDir);
-
-        ProcessStartInfo psi = BuildLaunchInfo(game, settings, resolvedDataRoot, baseDir);
-        psi.Environment.Remove(TranslationSession.PipeVariable);
-        psi.Environment.Remove(TranslationSession.ModeVariable);
-        configureLaunch(psi);
-        return RunningGameTracker.Shared.LaunchProcessInternal(game, settings, resolvedDataRoot, baseDir, psi);
+        ProcessStartInfo psi = BuildLaunchInfo(game, settings, resolvedDataRoot, baseDir, out ResolvedDisplayAudioConfig resolvedConfig);
+        if (configureLaunch is not null)
+        {
+            psi.Environment.Remove(TranslationSession.PipeVariable);
+            psi.Environment.Remove(TranslationSession.ModeVariable);
+            configureLaunch(psi);
+        }
+        Process proc = RunningGameTracker.Shared.LaunchProcessInternal(game, settings, resolvedDataRoot, baseDir, psi);
+        RegisterRunningLaunchForPolicy(
+            new ActiveRunningLaunch(game, resolvedConfig.InstanceKey, proc.Id, resolvedConfig, DateTimeOffset.UtcNow),
+            proc);
+        return proc;
     }
 
     public static Process LaunchGame(GameEntry game, AppSettings settings, string? dataRoot, string? baseDir,
@@ -246,9 +418,9 @@ public static class EngineLauncher
     {
         string resolvedDataRoot = string.IsNullOrWhiteSpace(dataRoot) ? PortablePaths.ResolveDataRoot() : dataRoot;
         if (devConfig is not { FullLogEnabled: true } && devConfig is not { SdlVerboseLog: true })
-            return RunningGameTracker.Shared.LaunchProcessInternal(game, settings, resolvedDataRoot, baseDir);
+            return LaunchGame(game, settings, resolvedDataRoot, baseDir);
 
-        ProcessStartInfo psi = BuildLaunchInfo(game, settings, resolvedDataRoot, baseDir, devConfig);
+        ProcessStartInfo psi = BuildLaunchInfo(game, settings, resolvedDataRoot, baseDir, devConfig, out ResolvedDisplayAudioConfig resolvedConfig);
         DeveloperLogger captureLogger = logger ?? new(resolvedDataRoot);
         psi.RedirectStandardOutput = true;
         psi.RedirectStandardError = true;
@@ -270,6 +442,9 @@ public static class EngineLauncher
             captureLogger.BeginEngineCapture(Path.GetFileName(psi.FileName));
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
+            RegisterRunningLaunchForPolicy(
+                new ActiveRunningLaunch(game, resolvedConfig.InstanceKey, process.Id, resolvedConfig, DateTimeOffset.UtcNow),
+                process);
             return process;
         }
         catch

@@ -4,10 +4,11 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <ScrollViewer>
-        <StackPanel Spacing="14" MaxWidth="720">
+        <StackPanel Spacing="14" MaxWidth="720" Padding="0,0,0,24">
             <TextBlock x:Name="HeaderTitle" Style="{StaticResource HubPageTitle}" Text="Settings" />
             <Button x:Name="InputProfileButton" Style="{StaticResource HubSecondaryButton}" Click="InputProfile_Click" />
 
+            <!-- Portable Data Directory -->
             <Border Style="{StaticResource HubCard}">
                 <StackPanel Spacing="8">
                     <TextBlock x:Name="DataDirLabel" Style="{StaticResource HubCardTitle}" />
@@ -46,6 +47,7 @@
                 </StackPanel>
             </Border>
 
+            <!-- General Settings -->
             <Border Style="{StaticResource HubCard}">
             <StackPanel Spacing="14">
             <Grid ColumnSpacing="14">
@@ -159,12 +161,201 @@
                 <TextBlock x:Name="FontLibraryLabel" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
                 <Button Grid.Column="1" x:Name="OpenFontsDirButton" Style="{StaticResource HubSecondaryButton}" Click="OpenFontsDirButton_Click" />
             </Grid>
-            <ToggleSwitch x:Name="FullscreenToggle" Toggled="SettingsControl_Changed" />
             <ToggleSwitch x:Name="LegacySaveToggle" Toggled="SettingsControl_Changed" />
             <Button x:Name="TranslationButton" Style="{StaticResource HubSecondaryButton}" Click="TranslationButton_Click" />
             </StackPanel>
             </Border>
 
+            <!-- F29: Display & Rendering -->
+            <Border Style="{StaticResource HubCard}">
+                <StackPanel Spacing="14">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2">
+                            <TextBlock x:Name="DisplayHeader" Style="{StaticResource HubCardTitle}" />
+                            <TextBlock x:Name="DisplayScopeHint" FontSize="12" TextWrapping="Wrap"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+                        <Button Grid.Column="1" x:Name="ResetScopeOverrideButton"
+                                Style="{StaticResource HubSecondaryButton}"
+                                Visibility="Collapsed"
+                                Click="ResetScopeOverrideButton_Click" />
+                    </Grid>
+
+                    <Grid ColumnSpacing="14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="EngineScopeLabel" VerticalAlignment="Center" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                        <ComboBox Grid.Column="1" x:Name="EngineScopeCombo" Width="236" SelectionChanged="EngineScopeCombo_SelectionChanged" />
+                    </Grid>
+
+                    <InfoBar x:Name="RunningRestartInfoBar"
+                             Severity="Informational"
+                             IsOpen="False"
+                             IsClosable="False" />
+
+                    <!-- Target FPS -->
+                    <StackPanel Spacing="4">
+                        <Grid ColumnSpacing="14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="TargetFpsLabel" VerticalAlignment="Center" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <ComboBox Grid.Column="1" x:Name="TargetFpsCombo" Width="196" SelectionChanged="DisplayAudioControl_Changed">
+                                <ComboBoxItem Tag="30" Content="30 FPS" />
+                                <ComboBoxItem Tag="60" Content="60 FPS" />
+                                <ComboBoxItem Tag="90" Content="90 FPS" />
+                                <ComboBoxItem Tag="120" Content="120 FPS" />
+                            </ComboBox>
+                        </Grid>
+                        <TextBlock x:Name="TargetFpsHint" FontSize="12" TextWrapping="Wrap"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+
+                    <!-- VSync -->
+                    <StackPanel Spacing="4">
+                        <Grid ColumnSpacing="14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="VsyncLabel" VerticalAlignment="Center" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <ComboBox Grid.Column="1" x:Name="VsyncCombo" Width="196" SelectionChanged="DisplayAudioControl_Changed">
+                                <ComboBoxItem Tag="auto" Content="Auto" />
+                                <ComboBoxItem Tag="on" Content="Force On" />
+                                <ComboBoxItem Tag="off" Content="Force Off" />
+                            </ComboBox>
+                        </Grid>
+                        <TextBlock x:Name="VsyncHint" FontSize="12" TextWrapping="Wrap"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+
+                    <!-- 2D Renderer -->
+                    <StackPanel Spacing="4">
+                        <Grid ColumnSpacing="14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="Renderer2DLabel" VerticalAlignment="Center" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <ComboBox Grid.Column="1" x:Name="Renderer2DCombo" Width="196" SelectionChanged="DisplayAudioControl_Changed">
+                                <ComboBoxItem Tag="auto" Content="Auto" />
+                                <ComboBoxItem Tag="direct3d11" Content="Direct3D 11" />
+                                <ComboBoxItem Tag="direct3d" Content="Direct3D 9" />
+                                <ComboBoxItem Tag="opengl" Content="OpenGL" />
+                                <ComboBoxItem Tag="software" Content="Software" />
+                            </ComboBox>
+                        </Grid>
+                        <TextBlock x:Name="Renderer2DHint" FontSize="12" TextWrapping="Wrap"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+
+                    <!-- Fullscreen -->
+                    <StackPanel Spacing="4">
+                        <ToggleSwitch x:Name="FullscreenToggle" Toggled="DisplayAudioControl_Changed" />
+                        <TextBlock x:Name="FullscreenHint" FontSize="12" TextWrapping="Wrap"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- F30: Audio, MIDI & Diagnostics -->
+            <Border Style="{StaticResource HubCard}">
+                <StackPanel Spacing="14">
+                    <TextBlock x:Name="AudioHeader" Style="{StaticResource HubCardTitle}" />
+
+                    <!-- Audio Driver -->
+                    <StackPanel Spacing="4">
+                        <Grid ColumnSpacing="14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="AudioDriverLabel" VerticalAlignment="Center" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <ComboBox Grid.Column="1" x:Name="AudioDriverCombo" Width="196" SelectionChanged="DisplayAudioControl_Changed">
+                                <ComboBoxItem Tag="auto" Content="Auto" />
+                                <ComboBoxItem Tag="wasapi" Content="WASAPI" />
+                                <ComboBoxItem Tag="directsound" Content="DirectSound" />
+                                <ComboBoxItem Tag="winmm" Content="WinMM" />
+                                <ComboBoxItem Tag="dummy" Content="Dummy (Silent)" />
+                            </ComboBox>
+                        </Grid>
+                        <TextBlock x:Name="AudioDriverHint" FontSize="12" TextWrapping="Wrap"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+
+                    <ToggleSwitch x:Name="AudioFallbackToggle" Toggled="DisplayAudioControl_Changed" />
+
+                    <!-- MIDI Mode (System 3.5) -->
+                    <StackPanel Spacing="4">
+                        <Grid ColumnSpacing="14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="MidiModeLabel" VerticalAlignment="Center" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <ComboBox Grid.Column="1" x:Name="MidiModeCombo" Width="196" SelectionChanged="DisplayAudioControl_Changed">
+                                <ComboBoxItem Tag="auto" Content="Auto (SoundFont)" />
+                                <ComboBoxItem Tag="soundfont" Content="SoundFont Synth (-Me)" />
+                                <ComboBoxItem Tag="disabled" Content="Disabled (-M0)" />
+                            </ComboBox>
+                        </Grid>
+                        <TextBlock x:Name="MidiModeHint" FontSize="12" TextWrapping="Wrap"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+
+                    <!-- Custom SoundFont -->
+                    <StackPanel Spacing="6">
+                        <TextBlock x:Name="SoundFontLabel" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="SoundFontPathText" VerticalAlignment="Center" TextWrapping="Wrap"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <Button Grid.Column="1" x:Name="BrowseSoundFontButton"
+                                    Style="{StaticResource HubSecondaryButton}"
+                                    Click="BrowseSoundFontButton_Click" />
+                            <Button Grid.Column="2" x:Name="ClearSoundFontButton"
+                                    Style="{StaticResource HubSecondaryButton}"
+                                    Click="ClearSoundFontButton_Click" />
+                        </Grid>
+                        <TextBlock x:Name="SoundFontStatusText" FontSize="12" TextWrapping="Wrap"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+
+                    <!-- Diagnostics Sub-panel -->
+                    <Border Background="{ThemeResource HubVariantBrush}" CornerRadius="14" Padding="14">
+                        <StackPanel Spacing="8">
+                            <Grid ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="DiagnosticsHeader" VerticalAlignment="Center"
+                                           Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <Button Grid.Column="1" x:Name="RefreshDiagnosticsButton"
+                                        Style="{StaticResource HubSecondaryButton}"
+                                        Click="RefreshDiagnosticsButton_Click" />
+                            </Grid>
+                            <TextBlock x:Name="AudioDevicesText" FontSize="12" TextWrapping="Wrap"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock x:Name="LastLaunchConfigText" FontSize="12" TextWrapping="Wrap"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Border>
+
+            <!-- Linked Folders -->
             <Border Style="{StaticResource HubCard}">
                 <StackPanel Spacing="8">
                     <StackPanel Orientation="Horizontal" Spacing="12">
@@ -175,6 +366,7 @@
                 </StackPanel>
             </Border>
 
+            <!-- WebDAV -->
             <Border Style="{StaticResource HubCard}">
                 <StackPanel Spacing="8">
                     <TextBlock x:Name="WebDavHeader" Style="{StaticResource HubCardTitle}" />
@@ -191,6 +383,7 @@
                 </StackPanel>
             </Border>
 
+            <!-- Updates -->
             <Border Style="{StaticResource HubCard}">
             <StackPanel Spacing="8">
                 <TextBlock x:Name="UpdateHeader" Style="{StaticResource HubCardTitle}" />

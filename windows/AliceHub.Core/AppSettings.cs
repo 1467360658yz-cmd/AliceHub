@@ -10,6 +10,15 @@ public sealed class AppSettings
     public string CustomPaletteColor { get; set; } = "#3F51B5";
     public string DefaultEncoding { get; set; } = "auto";
     public bool Fullscreen { get; set; }
+    public int TargetFps { get; set; } = DisplayAudioSettings.DefaultTargetFps;
+    public string VsyncMode { get; set; } = DisplayAudioSettings.VsyncAuto;
+    public string Renderer2D { get; set; } = DisplayAudioSettings.RendererAuto;
+    public string AudioDriver { get; set; } = DisplayAudioSettings.AudioAuto;
+    public bool AutoFallbackToDummyAudio { get; set; } = true;
+    public string MidiMode { get; set; } = DisplayAudioSettings.MidiAuto;
+    public string? CustomSoundFontPath { get; set; }
+    public Dictionary<string, GameDisplayAudioOverride> GameDisplayAudioOverrides { get; set; } =
+        new(StringComparer.OrdinalIgnoreCase);
     public bool PreserveLegacyPcSaves { get; set; } = true;
     public bool OnlineFeaturesEnabled { get; set; } = true;
     public bool AutoCheckUpdates { get; set; } = true;
@@ -109,6 +118,33 @@ public sealed class AppSettings
         PropertyNameCaseInsensitive = true,
     };
 
+    public void Normalize()
+    {
+        TargetFps = DisplayAudioSettings.NormalizeTargetFps(TargetFps);
+        VsyncMode = DisplayAudioSettings.NormalizeVsync(VsyncMode);
+        Renderer2D = DisplayAudioSettings.NormalizeRenderer2D(Renderer2D);
+        AudioDriver = DisplayAudioSettings.NormalizeAudioDriver(AudioDriver);
+        MidiMode = DisplayAudioSettings.NormalizeMidiMode(MidiMode);
+        CustomSoundFontPath = DisplayAudioSettings.NormalizeSoundFontPath(CustomSoundFontPath);
+
+        if (GameDisplayAudioOverrides is null)
+        {
+            GameDisplayAudioOverrides = new Dictionary<string, GameDisplayAudioOverride>(StringComparer.OrdinalIgnoreCase);
+            return;
+        }
+
+        var cleaned = new Dictionary<string, GameDisplayAudioOverride>(StringComparer.OrdinalIgnoreCase);
+        foreach ((string key, GameDisplayAudioOverride? value) in GameDisplayAudioOverrides)
+        {
+            if (string.IsNullOrWhiteSpace(key) || value is null)
+                continue;
+            value.Normalize();
+            if (!value.IsEmpty)
+                cleaned[key.Trim()] = value;
+        }
+        GameDisplayAudioOverrides = cleaned;
+    }
+
     public static AppSettings Load(string dataRoot)
     {
         string path = PortablePaths.GetSettingsPath(dataRoot);
@@ -117,7 +153,9 @@ public sealed class AppSettings
         try
         {
             string json = File.ReadAllText(path);
-            return JsonSerializer.Deserialize<AppSettings>(json, JsonOptions) ?? new AppSettings();
+            AppSettings loaded = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions) ?? new AppSettings();
+            loaded.Normalize();
+            return loaded;
         }
         catch
         {
@@ -127,6 +165,7 @@ public sealed class AppSettings
 
     public void Save(string dataRoot)
     {
+        Normalize();
         string path = PortablePaths.GetSettingsPath(dataRoot);
         string tmp = path + ".tmp";
         string json = JsonSerializer.Serialize(this, JsonOptions);
