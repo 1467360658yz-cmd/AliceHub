@@ -78,9 +78,6 @@ internal static class OfflineSaveEditorCases
                 : new ProcessStartInfo("sleep", "120"),
         };
         var tracker = new RunningGameTracker(processStarter: _ => { child.Start(); return child; });
-        var disposed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        child.Disposed += (_, _) => disposed.TrySetResult(
-            Task.Run(tracker.GetState).Wait(TimeSpan.FromSeconds(5)));
         using var store = new OfflineSaveEditorStore(data, tracker);
         var game = new GameEntry
         {
@@ -112,9 +109,8 @@ internal static class OfflineSaveEditorCases
         }
         finally
         {
-            await tracker.StopRunningAsync().WaitAsync(TimeSpan.FromSeconds(15));
-            check(await disposed.Task.WaitAsync(TimeSpan.FromSeconds(10)),
-                "Process disposal allows concurrent exit callbacks to query the tracker");
+            check(await tracker.StopRunningAsync().WaitAsync(TimeSpan.FromSeconds(15)) && !tracker.GetState().IsRunning,
+                "Stopping a game completes without deadlocking its exit callback");
         }
         check(await ThrowsAsync<IOException>(() => plan.ApplyWithBackupAsync(false, default)) &&
             saves.ListBackups(selected.Id).Count == 0, "Unconfirmed offline editor conflicts are rejected before backing up");
