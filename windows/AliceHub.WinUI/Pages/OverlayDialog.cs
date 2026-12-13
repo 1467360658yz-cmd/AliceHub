@@ -85,6 +85,7 @@ internal static class OverlayDialog
         };
         var controls = new List<Control>();
         CancellationTokenSource? operation = null;
+        bool pickingLocal = false;
         var series = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinWidth = 124 };
         AutomationProperties.SetName(series, T("版本系列", "Series", "シリーズ"));
         var versions = new ListView { SelectionMode = ListViewSelectionMode.Single, MaxHeight = 186 };
@@ -151,7 +152,11 @@ internal static class OverlayDialog
                 {
                     var release = visible[i];
                     bool active = IsInstalled(release, installed);
-                    var chips = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+                    var chips = new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal, Spacing = 5,
+                        HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
+                    };
                     if (active)
                         chips.Children.Add(Chip(T("已启用", "Active", "有効")));
                     if (i == 0)
@@ -161,16 +166,24 @@ internal static class OverlayDialog
                     if (!active && OverlayCatalog.PlanSelected(releases, release, installed) is null)
                         chips.Children.Add(Chip(T("不可安装", "Blocked", "適用不可")));
 
-                    var releaseTitle = Heading(release.Version);
-                    releaseTitle.VerticalAlignment = VerticalAlignment.Center;
-                    releaseTitle.HorizontalAlignment = HorizontalAlignment.Right;
-                    releaseTitle.TextAlignment = TextAlignment.Right;
-                    releaseTitle.MaxWidth = 96;
+                    var releaseTitle = new TextBlock
+                    {
+                        Text = release.Version, Style = ResourceStyle("HubCardTitle"),
+                        TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis,
+                        TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    var row = new Grid { ColumnSpacing = 8 };
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    row.Children.Add(chips);
+                    Grid.SetColumn(releaseTitle, 1);
+                    row.Children.Add(releaseTitle);
                     var item = new ListViewItem
                     {
-                        Content = Split(chips, releaseTitle, 252),
+                        Content = row,
                         Style = OverlayStyle("OverlayReleaseRow"),
                     };
+                    ToolTipService.SetToolTip(item, release.Version);
                     AutomationProperties.SetName(item, release.Version + " · " +
                         string.Join(" · ", chips.Children.Cast<Border>().Select(chip => ((TextBlock)chip.Child).Text)));
                     versions.Items.Add(item);
@@ -244,7 +257,7 @@ internal static class OverlayDialog
                     planText.Text += "\n" + notes;
             }
             activity.Visibility = idle ? Visibility.Collapsed : Visibility.Visible;
-            dialog.IsSecondaryButtonEnabled = idle;
+            dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = idle && !pickingLocal;
             dialog.CloseButtonText = idle ? T("关闭", "Close", "閉じる") : T("取消", "Cancel", "キャンセル");
         }
 
@@ -367,17 +380,28 @@ internal static class OverlayDialog
                 catalogCard.Children.Add(Split(installRelease, installLatest, 320));
             }
 
-            dialog.SecondaryButtonText = T("安装本地压缩包…", "Install local archive…", "ローカルからインストール…");
-            dialog.SecondaryButtonClick += async (_, args) =>
+            async Task PickLocalAsync(bool folder)
             {
-                args.Cancel = true;
-                dialog.IsSecondaryButtonEnabled = false;
+                if (pickingLocal || operation is not null)
+                    return;
+                pickingLocal = true;
+                dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = false;
                 try
                 {
                     await RunActionAsync(async () =>
                     {
                         if (App.MainAppWindow is null)
                             return;
+                        string staging = T("正在暂存本地文件…", "Staging local files…", "ローカルファイルを準備しています…");
+                        if (folder)
+                        {
+                            var folderPicker = new FolderPicker();
+                            folderPicker.FileTypeFilter.Add("*");
+                            InitializeWithWindow.Initialize(folderPicker, App.MainAppWindow.WindowHandle);
+                            if (await folderPicker.PickSingleFolderAsync() is { } source)
+                                await RunAsync(ct => manager.InstallLocalFolderAsync(source.Path, ct), staging);
+                            return;
+                        }
                         var picker = new FileOpenPicker();
                         foreach (string extension in OverlayCatalog.ArchiveExtensions.Where(ext => ext.Count(c => c == '.') == 1))
                             picker.FileTypeFilter.Add(extension);
@@ -386,14 +410,26 @@ internal static class OverlayDialog
                         InitializeWithWindow.Initialize(picker, App.MainAppWindow.WindowHandle);
                         var file = await picker.PickSingleFileAsync();
                         if (file is not null)
-                            await RunAsync(ct => manager.InstallLocalAsync(file.Path, ct),
-                                T("正在暂存本地文件…", "Staging local files…", "ローカルファイルを準備しています…"));
+                            await RunAsync(ct => manager.InstallLocalAsync(file.Path, ct), staging);
                     });
                 }
                 finally
                 {
-                    dialog.IsSecondaryButtonEnabled = operation is null;
+                    pickingLocal = false;
+                    dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = operation is null;
                 }
+            }
+            dialog.PrimaryButtonText = T("安装文件夹…", "Install folder…", "フォルダを選択…");
+            dialog.SecondaryButtonText = T("安装压缩包…", "Install archive…", "アーカイブを選択…");
+            dialog.PrimaryButtonClick += async (_, args) =>
+            {
+                args.Cancel = true;
+                await PickLocalAsync(true);
+            };
+            dialog.SecondaryButtonClick += async (_, args) =>
+            {
+                args.Cancel = true;
+                await PickLocalAsync(false);
             };
             restore = ActionButton(T("恢复原版", "Restore vanilla", "オリジナルに戻す"), () =>
                 RunAsync(manager.RestoreVanillaAsync, restoring));

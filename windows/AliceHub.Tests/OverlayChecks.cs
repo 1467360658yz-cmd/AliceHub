@@ -109,6 +109,42 @@ internal static class OverlayChecks
         check(await ThrowsAsync<InvalidOperationException>(() => manager.InstallLocalAsync(overlapZip, default)) &&
             File.ReadAllText(patchPath) == "independent", "MOD cannot replace a managed standalone patch");
 
+        string localFolder = Directory.CreateDirectory(Path.Combine(parent, "local-folder")).FullName;
+        string payload = Directory.CreateDirectory(Path.Combine(localFolder, "Wrapper")).FullName;
+        string sourceScript = Path.Combine(payload, "Rance10.ain");
+        string added = Path.Combine(gameDir, "folder.afa");
+        File.WriteAllText(sourceScript, "from folder");
+        File.WriteAllText(Path.Combine(payload, "folder.afa"), "added by folder");
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(payload, "Profiles")).FullName, "slot.dat"), "overwrite");
+        File.WriteAllText(Path.Combine(payload, "slot.rsm"), "overwrite");
+        await manager.InstallLocalFolderAsync(localFolder, default);
+        check(manager.InstalledMod is { Version: "local-folder", ReleaseId: -1 } &&
+            File.ReadAllText(script) == "from folder" && File.ReadAllText(added) == "added by folder" &&
+            File.ReadAllText(save) == "legacy" && File.ReadAllText(loose) == "loose",
+            "Local MOD folder overlays its wrapper without touching saves");
+        check(await ThrowsAsync<InvalidDataException>(() => manager.InstallLocalFolderAsync(parent, default)),
+            "Local MOD folder cannot contain the game or its staging area");
+        if (OperatingSystem.IsWindows())
+        {
+            string failedFolder = Directory.CreateDirectory(Path.Combine(parent, "failed-folder")).FullName;
+            File.WriteAllText(Path.Combine(failedFolder, "a-new.afa"), "new");
+            File.WriteAllText(Path.Combine(failedFolder, "Rance10.ain"), "blocked");
+            string state = Path.Combine(gameDir, ".alicehub-overlays", "mod.json");
+            byte[] before = File.ReadAllBytes(state);
+            using var gate = File.Open(script, FileMode.Open, FileAccess.Read, FileShare.Read);
+            bool failed = false;
+            try { await manager.InstallLocalFolderAsync(failedFolder, default); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { failed = true; }
+            check(failed && before.SequenceEqual(File.ReadAllBytes(state)) && File.ReadAllText(script) == "from folder" &&
+                File.ReadAllText(added) == "added by folder" && !File.Exists(Path.Combine(gameDir, "a-new.afa")),
+                "A locked file rolls back a folder replacement and preserves the installed MOD manifest");
+        }
+        Directory.Delete(localFolder, recursive: true);
+        await manager.RestoreVanillaAsync(default);
+        check(manager.InstalledMod is null && File.ReadAllText(script) == "vanilla" && !File.Exists(added) &&
+            File.ReadAllText(save) == "legacy" && File.ReadAllText(loose) == "loose" && File.ReadAllText(patchPath) == "independent",
+            "Restoring a folder MOD does not require its source and preserves saves and the standalone patch");
+
         if (OperatingSystem.IsWindows())
         {
             string locked = Path.Combine(gameDir, "locked.afa");

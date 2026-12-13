@@ -58,6 +58,32 @@ public sealed class OverlayManager
         RunAsync(false, new(Path.GetFileName(archive), ReleaseId: -1), false,
             (work, files) => StageArchiveAsync(archive, work, files, ct), ct);
 
+    public async Task InstallLocalFolderAsync(string folder, CancellationToken ct)
+    {
+        string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+        string name = Path.GetFileName(root);
+        if (name.Length == 0 || Paths.Equals(root, Path.TrimEndingDirectorySeparator(_gameDir)) ||
+            IsWithin(_gameDir, root) || IsWithin(root, _gameDir))
+            throw new InvalidDataException("The local MOD folder must be separate from the game folder.");
+        for (DirectoryInfo? ancestor = new(root); ancestor is not null; ancestor = ancestor.Parent)
+            RejectReparsePoint(ancestor.FullName);
+
+        await RunAsync(false, new(name, ReleaseId: -1), false, async (work, files) =>
+        {
+            CollectPayloadFiles(root, files, ct);
+            foreach (string path in files.Keys.ToArray())
+            {
+                ct.ThrowIfCancellationRequested();
+                string source = files[path];
+                CheckedPath(root, Path.GetRelativePath(root, source).Replace('\\', '/'));
+                string staged = Path.Combine(work, $"folder-{Guid.NewGuid():N}");
+                await using var input = File.OpenRead(source);
+                await BinaryInstaller.StageAndVerifyFileAsync(input, staged, input.Length, ct: ct).ConfigureAwait(false);
+                files[path] = staged;
+            }
+        }, ct).ConfigureAwait(false);
+    }
+
     public Task InstallOnlineAsync(HttpClient http, OverlayPlan plan, IProgress<string>? progress, CancellationToken ct) =>
         RunAsync(false, plan.Version, plan.Incremental, async (work, files) =>
         {
@@ -307,10 +333,15 @@ public sealed class OverlayManager
                 throw new InvalidDataException(await error.ConfigureAwait(false));
         }
 
-        var archiveFiles = EnumerateSafeFiles(extract, ct).ToArray();
+        CollectPayloadFiles(extract, files, ct);
+    }
+
+    private void CollectPayloadFiles(string sourceRoot, Dictionary<string, string> files, CancellationToken ct)
+    {
+        var payloadFiles = EnumerateSafeFiles(sourceRoot, ct).ToArray();
         bool evenicle2 = OverlayCatalog.IdentifyGame(_game) == "evenicle2";
-        string root = SelectPayloadRoot(extract, archiveFiles, evenicle2);
-        bool daiSengoku = archiveFiles.Where(f => Paths.Equals(Path.GetDirectoryName(f), root)).Any(f =>
+        string root = SelectPayloadRoot(sourceRoot, payloadFiles, evenicle2);
+        bool daiSengoku = payloadFiles.Where(f => Paths.Equals(Path.GetDirectoryName(f), root)).Any(f =>
             new[] { "DaiSengoku.ain", "DaiSengokuGA.ald", "DaiSengokuGM.ald", "愴崙儔儞僗GM.ald",
                 "戦国ランスGM.ald", "战国兰斯GM.ald", "SengokuRanceGM.ald", "Rance7GM.ald", "AliceCNGM.ald" }
                 .Contains(Path.GetFileName(f), Paths));
@@ -318,7 +349,7 @@ public sealed class OverlayManager
         if (_game.SaveDirectory is not null)
             protectedFolders.Add(_game.SaveDirectory);
         var seenPaths = new HashSet<string>(Paths);
-        foreach (string file in archiveFiles)
+        foreach (string file in payloadFiles)
         {
             ct.ThrowIfCancellationRequested();
             if (!IsWithin(root, file))
@@ -349,7 +380,7 @@ public sealed class OverlayManager
             if (protectedFolders.Any(dir => IsWithin(dir, dest) || Paths.Equals(dir, dest)))
                 continue;
             if (!seenPaths.Add(rel))
-                throw new InvalidDataException($"Duplicate archive entry: '{rel}'.");
+                throw new InvalidDataException($"Duplicate overlay entry: '{rel}'.");
             files[rel] = file;
         }
     }
@@ -377,7 +408,7 @@ public sealed class OverlayManager
             ct.ThrowIfCancellationRequested();
             FileAttributes attributes = File.GetAttributes(path);
             if ((attributes & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidDataException($"Archive links are not supported: '{path}'.");
+                throw new InvalidDataException($"Overlay links are not supported: '{path}'.");
             if ((attributes & FileAttributes.Directory) == 0)
                 yield return path;
             else
