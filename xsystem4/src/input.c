@@ -2298,6 +2298,12 @@ static void process_gamepad_frame(void)
 				for (unsigned b = 0; b < CP_BUTTONS; ++b)
 					if (pad_slots[i].btn_down[switch_slots[b]])
 						switch_physical |= 1u << b;
+#ifdef ALICEHUB_WINDOWS
+				if (windows_controls_profile())
+					for (unsigned b = CP_UP; b <= CP_RIGHT; ++b)
+						if (pad_slots[i].hat_dir[b])
+							switch_physical |= 1u << b;
+#endif
 			}
 		}
 #endif

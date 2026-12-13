@@ -279,7 +279,6 @@ bool switch_controls_touch(const SDL_Event *event)
                 fingers[i].directions =
                     (dx < -threshold ? 1u << CP_LEFT : dx > threshold ? 1u << CP_RIGHT : 0) |
                     (dy < -threshold ? 1u << CP_UP : dy > threshold ? 1u << CP_DOWN : 0);
-                new_touch_buttons |= fingers[i].directions;
             }
 #endif
             if (event->type == SDL_FINGERUP)

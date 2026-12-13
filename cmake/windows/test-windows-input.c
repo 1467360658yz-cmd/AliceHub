@@ -18,6 +18,32 @@ static void check(bool result, const char *message)
     }
 }
 
+static void test_virtual_controller(void)
+{
+    SDL_SetMainReady();
+    int initialized = SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
+    check(initialized == 0, "initialize SDL game controller subsystem");
+    if (initialized != 0)
+        return;
+    int device = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,
+                                           SDL_CONTROLLER_AXIS_MAX, SDL_CONTROLLER_BUTTON_MAX, 0);
+    SDL_GameController *pad = device >= 0 ? SDL_GameControllerOpen(device) : NULL;
+    check(pad != NULL, "hot-plug a virtual standard controller");
+    if (pad) {
+        SDL_Joystick *stick = SDL_GameControllerGetJoystick(pad);
+        SDL_JoystickSetVirtualButton(stick, SDL_CONTROLLER_BUTTON_A, 1);
+        SDL_GameControllerUpdate();
+        check(switch_controls_buttons(switch_controls_gamecontroller(pad)) == (1u << CP_B),
+              "SDL controller input uses the configured Windows mapping");
+        SDL_JoystickDetachVirtual(device);
+        SDL_GameControllerUpdate();
+        check(!SDL_GameControllerGetAttached(pad) && switch_controls_gamecontroller(pad) == 0,
+              "unplugged virtual controller no longer produces input");
+        SDL_GameControllerClose(pad);
+    }
+    SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER);
+}
+
 int test_windows_input(void)
 {
     _putenv(payload);
@@ -44,6 +70,7 @@ int test_windows_input(void)
     SDL_Event focus = {.window = {.type = SDL_WINDOWEVENT, .event = SDL_WINDOWEVENT_FOCUS_LOST}};
     check(!switch_controls_touch(&focus) && switch_controls_buttons(0) == 0,
           "loss of focus releases the virtual stick without consuming window event");
+    test_virtual_controller();
     _putenv("ALICEHUB_WINDOWS_INPUT=");
     if (!failures)
         puts("WINDOWS CONTROLLER AND SIMULATED TOUCH TESTS PASSED");

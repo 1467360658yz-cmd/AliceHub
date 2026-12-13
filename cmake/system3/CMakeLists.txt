@@ -8154,6 +8154,11 @@ elseif(ALICEHUB_LINUX)
     endif()
   endforeach()
   string(REPLACE "${main_entry}" "${main_entry}\n\t{\n\t\tconst char *game_dir = getenv(\"ALICEHUB_GAME_DIR\");\n\t\tif (game_dir && *game_dir)\n\t\t\tswitch_controls_load(\"system3\", game_dir);\n\t}" linux_main "${linux_main}")
+  if(ALICEHUB_WINDOWS)
+    string(REPLACE "switch_controls_load(\"system3\", game_dir);"
+      "switch_controls_load(\"system3\", game_dir);\n\t\tif (windows_controls_profile() && switch_controls_touch_enabled())\n\t\t\tSDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, \"0\");"
+      linux_main "${linux_main}")
+  endif()
   string(REPLACE "${fatal_dialog}" "\talicehub_switch_set_launch_error(buf);\n\t{\n\t\tconst char *err_file = getenv(\"ALICEHUB_ERROR_FILE\");\n\t\tif (!err_file || !*err_file)\n\t\t\tSDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, \"system3\", buf, g_window);\n\t}" linux_main "${linux_main}")
   set(sdlmain_source "${CMAKE_CURRENT_BINARY_DIR}/sdlmain.cpp")
   file(CONFIGURE OUTPUT "${sdlmain_source}" CONTENT "#include <stdlib.h>\n#include \"launcher.h\"\n#include \"hub/controller_runtime.h\"\n${linux_main}" @ONLY)
