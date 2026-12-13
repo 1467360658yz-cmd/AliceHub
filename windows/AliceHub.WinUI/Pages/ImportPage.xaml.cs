@@ -26,6 +26,7 @@ public sealed partial class ImportPage : Page
         ImportFolderCopyButton.Content = Strings.T(lang, "复制文件夹导入", "Copy Folder", "フォルダーをコピー");
         ImportFolderLinkButton.Content = Strings.T(lang, "链接文件夹 (Junction)", "Link Folder (Junction)", "フォルダーをリンク（ジャンクション）");
         ImportMediaButton.Content = Strings.T(lang, "导入压缩包或磁盘镜像", "Import Archive or Disk Image", "アーカイブ・ディスクイメージのインポート");
+        ErrorDetails.Header = Strings.T(lang, "技术详情（原始信息）", "Technical details (original message)", "技術情報（元のメッセージ）");
     }
 
     private async void ImportFolderCopyButton_Click(object sender, RoutedEventArgs e) => await PickAndImportFolderAsync(linkWithJunction: false);
@@ -65,6 +66,9 @@ public sealed partial class ImportPage : Page
         if (!App.TryBeginStorageOperation())
             return;
         SetBusy(true);
+        ErrorDetails.IsExpanded = false;
+        ErrorDetails.Visibility = Visibility.Collapsed;
+        DiagnosticText.Text = string.Empty;
         try
         {
             var progress = new Progress<ImportProgress>(p =>
@@ -81,12 +85,10 @@ public sealed partial class ImportPage : Page
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Trace.TraceError(ex.ToString());
-            ResultText.Text = ex is InvalidDataException
-                ? App.T($"无法导入：{ex.Message}", $"Could not import: {ex.Message}", $"インポートできませんでした：{ex.Message}")
-                : App.T("无法导入。请确认输入包含受支持的游戏，并检查可用空间和权限。",
-                    "Could not import. Make sure the selected files contain a supported game, and check free space and permissions.",
-                    "インポートできませんでした。選択したファイルに対応ゲームが含まれていること、空き容量と権限を確認してください。");
+            App.Logger.Log("ERROR", "Import", "Import failed", ex);
+            ResultText.Text = Strings.ImportError(App.Language, ex);
+            DiagnosticText.Text = ex.Message;
+            ErrorDetails.Visibility = Visibility.Visible;
             App.MainAppWindow?.ShowBanner(ResultText.Text, isError: true);
         }
         finally

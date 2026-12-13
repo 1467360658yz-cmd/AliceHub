@@ -49,9 +49,12 @@ internal static class ArchiveFiles
         try { archive = Native.archive_read_new(); }
         catch (DllNotFoundException ex)
         {
-            throw new IOException("The archive reader (libarchive) is missing. Extract the complete AliceHub Windows distribution and try again.", ex);
+            throw new ImportFailure(ImportFailureKind.ArchiveReader, source,
+                new IOException("The archive reader (libarchive) is missing. Extract the complete AliceHub Windows distribution and try again.", ex));
         }
-        if (archive == IntPtr.Zero) throw new IOException("Failed to initialize the archive reader.");
+        if (archive == IntPtr.Zero)
+            throw new ImportFailure(ImportFailureKind.ArchiveReader, source,
+                new IOException("Failed to initialize the archive reader."));
         try
         {
             Check(Native.archive_read_support_filter_gzip(archive), archive);

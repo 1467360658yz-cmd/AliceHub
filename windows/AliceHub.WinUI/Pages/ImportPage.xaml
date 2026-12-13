@@ -25,6 +25,10 @@
             </StackPanel>
 
             <TextBlock x:Name="ResultText" TextWrapping="Wrap" />
+            <Expander x:Name="ErrorDetails" Visibility="Collapsed" HorizontalAlignment="Stretch"
+                      HorizontalContentAlignment="Stretch">
+                <TextBlock x:Name="DiagnosticText" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+            </Expander>
         </StackPanel>
     </ScrollViewer>
 </Page>

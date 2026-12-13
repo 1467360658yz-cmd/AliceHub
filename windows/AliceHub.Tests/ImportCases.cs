@@ -96,13 +96,44 @@ static class ImportCases
         string corruptIso = Path.Combine(fixtureDir, "corrupt.iso");
         File.WriteAllBytes(corruptIso, new byte[512]);
         string? isoDiagnostic = null;
+        ImportFailure? isoFailure = null;
         try { await GameImporter.ImportMediaAsync(installDir, [corruptIso]); }
-        catch (InvalidDataException ex) { isoDiagnostic = ex.Message; }
+        catch (ImportFailure ex) { isoFailure = ex; isoDiagnostic = ex.Message; }
         check(isoDiagnostic == "No supported ISO 9660 data track found in corrupt.iso.",
             "Corrupt ISO returns a specific invalid-media diagnostic for the import UI");
+        check(isoFailure?.Kind == ImportFailureKind.IsoTrack &&
+            Strings.ImportError("zh", isoFailure) == "在「corrupt.iso」中找不到受支持的 ISO 9660 数据轨道。" &&
+            Strings.ImportError("ja", isoFailure) == "「corrupt.iso」に対応する ISO 9660 データトラックが見つかりません。",
+            "Corrupt ISO uses translated track errors without the original English message");
         check(GameLibrary.ScanGames(installDir).Count == before &&
             !Directory.EnumerateFileSystemEntries(PortablePaths.GetStagingDirectory(installDir)).Any(),
             "Invalid disk reports an error and leaves no staged or installed data");
+
+        string badZip = Path.Combine(fixtureDir, "bad.zip");
+        File.WriteAllBytes(badZip, new byte[512]);
+        await CheckFailure(() => GameImporter.ImportMediaAsync(installDir, [badZip]), ImportFailureKind.Zip);
+        await CheckFailure(() => GameImporter.ImportMediaAsync(installDir, [badZip, iso]), ImportFailureKind.Selection);
+        await CheckFailure(() => GameImporter.ImportMediaAsync(installDir, [Path.ChangeExtension(badZip, ".bin")]), ImportFailureKind.UnsupportedMedia);
+        await CheckFailure(() => GameImporter.ImportMediaAsync(installDir, [Path.Combine(fixtureDir, "missing.mdf")]), ImportFailureKind.SourceMissing);
+        string empty = Directory.CreateDirectory(Path.Combine(fixtureDir, "empty-folder")).FullName;
+        await CheckFailure(() => GameImporter.ImportFolderAsync(installDir, empty, true), ImportFailureKind.NoGame);
+
+        foreach (ImportFailureKind kind in Enum.GetValues<ImportFailureKind>())
+        {
+            const string diagnostic = "Raw diagnostic from the reader";
+            var original = new InvalidDataException(diagnostic);
+            var error = new ImportFailure(kind, Path.Combine(fixtureDir, "資料.bin"), original);
+            string[] messages = ["zh", "en", "ja"];
+            string[] localized = messages.Select(lang => Strings.ImportError(lang, error)).ToArray();
+            check(localized.Distinct().Count() == 3 &&
+                localized.All(message => message.Contains("資料.bin") && !message.Contains(diagnostic)) &&
+                localized[0].Any(c => c is >= '\u4e00' and <= '\u9fff') &&
+                localized[2].Any(c => c is >= '\u3040' and <= '\u30ff') &&
+                error.Message == diagnostic && error.InnerException == original,
+                $"Import failure {kind} localizes the filename and preserves the original diagnostic separately");
+        }
+        check(!Strings.ImportError("zh", new IOException("Raw diagnostic")).Contains("Raw diagnostic"),
+            "Unknown import errors retain the generic localized fallback");
 
         string testEngines = Path.Combine(AppContext.BaseDirectory, "engines");
         if (packagedAppDir is not null)
@@ -129,6 +160,11 @@ static class ImportCases
             File.WriteAllBytes(rar, Convert.FromBase64String(
                 "UmFyIRoHAM+QcwAADQAAAAAAAACFsnQAgCgABwAAAAcAAAAC7kDlBQAAAAAUMAgAIAAAAGdhbWUuYWluZml4dHVyZQSwewAABwA="));
             await CheckMedia(rar, "game.ain");
+            string badArchive = Path.Combine(fixtureDir, "unsupported-entry.tar");
+            using (var output = File.Create(badArchive))
+            using (var writer = new TarWriter(output))
+                writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "link") { LinkName = "target" });
+            await CheckFailure(() => GameImporter.ImportMediaAsync(installDir, [badArchive]), ImportFailureKind.Archive);
 
             string unsafeTar = Path.Combine(fixtureDir, "unsafe.tar");
             using (var writer = new TarWriter(File.Create(unsafeTar)))
@@ -143,8 +179,17 @@ static class ImportCases
         {
             bool rejected = false;
             try { await GameImporter.ImportMediaAsync(installDir, source); }
-            catch (InvalidDataException) { rejected = true; }
+            catch (ImportFailure ex) when (ex.InnerException is InvalidDataException) { rejected = true; }
             check(rejected, $"Rejects invalid media: {Path.GetFileName(source[0])}");
+        }
+
+        async Task CheckFailure(Func<Task<GameEntry>> import, ImportFailureKind expected)
+        {
+            ImportFailure? failure = null;
+            try { await import(); }
+            catch (ImportFailure ex) { failure = ex; }
+            check(failure?.Kind == expected && failure.InnerException?.Message == failure.Message,
+                $"Importer returns {expected} with its original diagnostic (got {failure?.Kind}: {failure?.Message})");
         }
     }
 

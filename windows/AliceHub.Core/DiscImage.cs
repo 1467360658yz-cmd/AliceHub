@@ -20,7 +20,8 @@ internal static class DiscImage
                 image.Read(sector, 0, 7) == 7 && IsDescriptor(sector);
         });
         if (layout.Stride == 0)
-            throw new InvalidDataException($"No supported ISO 9660 data track found in {Path.GetFileName(source)}.");
+            throw new ImportFailure(ImportFailureKind.IsoTrack, source,
+                new InvalidDataException($"No supported ISO 9660 data track found in {Path.GetFileName(source)}."));
 
         (uint Lba, uint Size)? primary = null;
         (uint Lba, uint Size)? joliet = null;

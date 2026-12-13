@@ -32,7 +32,8 @@ public static class GameImporter
         CancellationToken ct = default)
     {
         if (!Directory.Exists(sourceFolder))
-            throw new DirectoryNotFoundException($"Source folder not found: {sourceFolder}");
+            throw new ImportFailure(ImportFailureKind.SourceMissing, sourceFolder,
+                new DirectoryNotFoundException($"Source folder not found: {sourceFolder}"));
 
         string resolvedSource = Path.GetFullPath(sourceFolder);
         GameEngine engine = GameLibrary.DetectEngine(resolvedSource);
@@ -40,7 +41,8 @@ public static class GameImporter
         {
             if (!linkWithJunction && FindFloppyImages(resolvedSource) is { Length: > 0 } images)
                 return await ImportMediaAsync(dataRoot, images, progress, ct);
-            throw new InvalidOperationException("No supported AliceSoft game files (.ain, AliceStart.ini, .ald, adisk.dat) found in the selected folder.");
+            throw new ImportFailure(ImportFailureKind.NoGame, resolvedSource,
+                new InvalidOperationException("No supported AliceSoft game files (.ain, AliceStart.ini, .ald, adisk.dat) found in the selected folder."));
         }
 
         string folderName = SanitizeFolderName(Path.GetFileName(resolvedSource.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)));
@@ -49,10 +51,20 @@ public static class GameImporter
         if (linkWithJunction)
         {
             ct.ThrowIfCancellationRequested();
-            string target = LinkedFolders.ValidateTarget(dataRoot, resolvedSource);
+            string target;
+            try { target = LinkedFolders.ValidateTarget(dataRoot, resolvedSource); }
+            catch (Exception ex) when (ex is IOException or InvalidDataException)
+            {
+                throw new ImportFailure(ImportFailureKind.LinkTarget, resolvedSource, ex);
+            }
             string linkPath = LinkedFolders.FindRemovedLink(dataRoot, gamesDir, target) ??
                 AllocateUniqueTarget(gamesDir, folderName, path => Directory.Exists(LinkedFolders.SavePath(dataRoot, path)));
-            CreateDirectoryJunction(linkPath, target);
+            try { CreateDirectoryJunction(linkPath, target); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException
+                or PlatformNotSupportedException or System.ComponentModel.Win32Exception)
+            {
+                throw new ImportFailure(ImportFailureKind.LinkCreation, resolvedSource, ex);
+            }
             try { LinkedFolders.InitializeSaves(dataRoot, linkPath, target, engine); }
             catch
             {
@@ -107,7 +119,8 @@ public static class GameImporter
         CancellationToken ct = default)
     {
         if (!File.Exists(zipPath))
-            throw new FileNotFoundException($"Archive not found: {zipPath}", zipPath);
+            throw new ImportFailure(ImportFailureKind.SourceMissing, zipPath,
+                new FileNotFoundException($"Archive not found: {zipPath}", zipPath));
 
         string baseName = SanitizeFolderName(Path.GetFileNameWithoutExtension(zipPath));
         string stagingRoot = PortablePaths.GetStagingDirectory(dataRoot);
@@ -164,7 +177,11 @@ public static class GameImporter
                 }
             }
 
-            return CommitImport(dataRoot, stageDir, baseName, progress, ct);
+            return CommitImport(dataRoot, stageDir, baseName, zipPath, progress, ct);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException)
+        {
+            throw new ImportFailure(ImportFailureKind.Zip, zipPath, ex);
         }
         finally
         {
@@ -179,13 +196,20 @@ public static class GameImporter
         if (sources.Count == 0)
             throw new ArgumentException("Select an archive, disc image, or PC-98 disk bundle.", nameof(sources));
         if (sources.Count > 1 && !sources.All(IsFloppyImage))
-            throw new ArgumentException("Select only one archive or disc image, or select PC-98 floppy images belonging to one game.");
+            throw new ImportFailure(ImportFailureKind.Selection, sources.First(s => !IsFloppyImage(s)),
+                new ArgumentException("Select only one archive or disc image, or select PC-98 floppy images belonging to one game."));
 
         string source = sources[0];
         string name = Path.GetFileName(source);
         string? suffix = ArchiveSuffixes.FirstOrDefault(s => name.EndsWith(s, StringComparison.OrdinalIgnoreCase));
-        if (suffix is null) throw new InvalidDataException($"Unsupported game archive or disk image: {name}");
+        if (suffix is null)
+            throw new ImportFailure(ImportFailureKind.UnsupportedMedia, source,
+                new InvalidDataException($"Unsupported game archive or disk image: {name}"));
         if (suffix == ".zip") return ImportZipAsync(dataRoot, source, progress, ct);
+        foreach (string path in sources)
+            if (!File.Exists(path))
+                throw new ImportFailure(ImportFailureKind.SourceMissing, path,
+                    new FileNotFoundException($"Archive or disk image not found: {path}", path));
 
         return Task.Run(() =>
         {
@@ -195,35 +219,50 @@ public static class GameImporter
             {
                 string baseName = SanitizeFolderName(name[..^suffix.Length]);
                 if (IsFloppyImage(source))
-                    return CommitGame(dataRoot, AssembleFloppies(sources, stage, progress, ct), baseName, ct);
+                    return CommitGame(dataRoot, AssembleFloppies(sources, stage, progress, ct), baseName, source, ct);
                 if (suffix is ".iso" or ".mdf")
                 {
                     progress?.Report(new ImportProgress(name, 0, 0));
-                    DiscImage.Extract(source, stage, ct);
+                    try { DiscImage.Extract(source, stage, ct); }
+                    catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException)
+                    {
+                        throw new ImportFailure(ImportFailureKind.DiscImage, source, ex);
+                    }
                 }
                 else
-                    ArchiveFiles.Extract(source, stage, progress, ct);
-                return CommitImport(dataRoot, stage, baseName, progress, ct);
+                {
+                    try { ArchiveFiles.Extract(source, stage, progress, ct); }
+                    catch (InvalidDataException ex)
+                    {
+                        throw new ImportFailure(ImportFailureKind.Archive, source, ex);
+                    }
+                    catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+                    {
+                        throw new ImportFailure(ImportFailureKind.ArchiveReader, source, ex);
+                    }
+                }
+                return CommitImport(dataRoot, stage, baseName, source, progress, ct);
             }
             finally { GameLibrary.SafeDeleteTree(stage); }
         }, ct);
     }
 
-    private static GameEntry CommitImport(string dataRoot, string stage, string baseName,
+    private static GameEntry CommitImport(string dataRoot, string stage, string baseName, string source,
         IProgress<ImportProgress>? progress, CancellationToken ct)
     {
         string gameRoot = UnwrapSingleSubdirectory(stage);
         if (GameLibrary.DetectEngine(gameRoot) == GameEngine.Unknown && FindFloppyImages(gameRoot) is { Length: > 0 } images)
             gameRoot = AssembleFloppies(images, stage, progress, ct);
-        return CommitGame(dataRoot, gameRoot, baseName, ct);
+        return CommitGame(dataRoot, gameRoot, baseName, source, ct);
     }
 
-    private static GameEntry CommitGame(string dataRoot, string gameRoot, string baseName, CancellationToken ct)
+    private static GameEntry CommitGame(string dataRoot, string gameRoot, string baseName, string source, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         GameEngine engine = GameLibrary.DetectEngine(gameRoot);
         if (engine == GameEngine.Unknown)
-            throw new InvalidOperationException("Import extracted successfully, but no supported AliceSoft game files were found.");
+            throw new ImportFailure(ImportFailureKind.NoGame, source,
+                new InvalidOperationException("Import extracted successfully, but no supported AliceSoft game files were found."));
         string dest = AllocateUniqueTarget(PortablePaths.GetGamesDirectory(dataRoot), baseName);
         Directory.Move(gameRoot, dest);
         return BuildEntry(dest, engine, dataRoot);
@@ -247,7 +286,11 @@ public static class GameImporter
             ct.ThrowIfCancellationRequested();
             progress?.Report(new ImportProgress(Path.GetFileName(source), disks.Count, sources.Count));
             string disk = Path.Combine(workspace, disks.Count.ToString());
-            Pc98Disk.Extract(source, disk, ct);
+            try { Pc98Disk.Extract(source, disk, ct); }
+            catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException)
+            {
+                throw new ImportFailure(ImportFailureKind.Pc98Disk, source, ex);
+            }
             var gameRoots = Directory.EnumerateDirectories(disk, "*", SearchOption.AllDirectories).Prepend(disk)
                 .Where(d => Directory.EnumerateFiles(d).Any(f => GameLibrary.IsSystem3DiskName(Path.GetFileName(f)) &&
                     GameLibrary.IsValidSystem3DiskFile(f))).ToArray();
@@ -255,7 +298,8 @@ public static class GameImporter
         }
         var boot = disks.FirstOrDefault(d => d.Games.Length != 0);
         if (boot.Source is null)
-            throw new InvalidDataException("No boot disk with valid AliceSoft System 1–3 game data was found in the PC-98 images.");
+            throw new ImportFailure(ImportFailureKind.Pc98Boot, sources[0],
+                new InvalidDataException("No boot disk with valid AliceSoft System 1–3 game data was found in the PC-98 images."));
         string game = boot.Games[0];
         foreach (var disk in disks.Where(d => d.Games.Length == 0 &&
             string.Equals(Path.GetDirectoryName(d.Source), Path.GetDirectoryName(boot.Source), StringComparison.OrdinalIgnoreCase)))
