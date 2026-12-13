@@ -1263,6 +1263,7 @@ struct page {{
     union {{ int index; enum ain_data_type a_type; }};
     struct {{ int struct_type; int rank; struct ain_type element_type; }} array;
     int nr_vars;
+    int capacity;
     union vm_value values[];
 }};
 struct vm_pointer {{ int ref; struct page *page; }};
@@ -1281,7 +1282,7 @@ static void heap_unref(int s) {{ assert(page_index_valid(s)); heap[s].ref--; if 
 static int heap_alloc_slot(enum vm_pointer_type t) {{ (void)t; for (int i = 1; i < 64; i++) if (!heap[i].ref) {{ heap[i].ref = 1; return i; }} abort(); }}
 static struct page *alloc_page(enum page_type t, int idx, int n) {{
     struct page *p = calloc(1, sizeof(*p) + sizeof(union vm_value) * (size_t)(n ? n : 1));
-    p->type = t; p->index = idx; p->nr_vars = n; return p;
+    p->type = t; p->index = idx; p->nr_vars = p->capacity = n; return p;
 }}
 static void free_page(struct page *p) {{ free(p); }}
 static void delete_page_vars(struct page *p) {{ (void)p; }}

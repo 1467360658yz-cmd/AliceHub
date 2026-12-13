@@ -18,7 +18,7 @@
         android:layout_width="64dp"
         android:layout_height="64dp">
 
-        <ImageView
+        <io.github.kichikuou.xsystem4.LauncherIconView
             android:id="@+id/icon"
             android:layout_width="match_parent"
             android:layout_height="match_parent"

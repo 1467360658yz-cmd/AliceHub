@@ -185,6 +185,17 @@
             android:exported="false">
         </activity>
 
+        <!-- SDL and the engine have process-global state. Never share it with a live game. -->
+        <activity android:name="io.github.kichikuou.xsystem4.System4RenderActivity"
+            android:label="@string/dev_render_test_title"
+            android:process=":render_test"
+            android:configChanges="density|fontScale|layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:theme="@style/AppTheme"
+            android:preferMinimalPostProcessing="true"
+            android:hardwareAccelerated="true"
+            android:screenOrientation="sensorLandscape"
+            android:exported="false" />
+
         <activity android:name="io.github.kichikuou.xsystem4.RenderTestActivity"
             android:label="@string/dev_render_test_title"
             android:parentActivityName="io.github.kichikuou.xsystem4.DeveloperSettingsActivity"

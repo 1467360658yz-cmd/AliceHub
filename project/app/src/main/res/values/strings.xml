@@ -146,6 +146,9 @@
     <string name="dev_section_engine">Engine Overrides</string>
     <string name="dev_force_rgba_title">Force RGBA FBO</string>
     <string name="dev_force_rgba_desc">Workaround for broken RGB render targets</string>
+    <string name="target_fps_title">Frame rate limit</string>
+    <string name="target_fps_desc">Applies to all games on their next launch. The default is 60 FPS. Actual FPS depends on the game and device. Higher rates may cause compatibility issues.</string>
+    <string name="target_fps_value">%1$d FPS</string>
     <string name="dev_vsync_title">VSync</string>
     <string name="dev_vsync_on">On</string>
     <string name="dev_vsync_off">Off</string>
@@ -163,16 +166,32 @@
     <string name="dev_extra_args_dialog_hint">Space-separated flags passed to the engine, e.g. --msgskip-delay 50.</string>
     <string name="dev_btn_clear_args">Clear</string>
     <string name="dev_section_tools">Runtime &amp; Tools</string>
-    <string name="dev_render_test_title">Render Test</string>
-    <string name="dev_render_test_desc">OpenGL ES rotating cube &amp; frame-rate stress test</string>
-    <string name="dev_render_test_hint">Drag anywhere to rotate the cube</string>
-    <string name="dev_render_test_pause">Pause</string>
-    <string name="dev_render_test_resume">Resume</string>
-    <string name="dev_render_test_wireframe">Wireframe</string>
-    <string name="dev_render_test_solid">Solid</string>
-    <string name="dev_render_test_reset">Reset</string>
-    <string name="dev_render_test_initializing">Initializing OpenGL ES…</string>
-    <string name="dev_render_test_error_title">OpenGL ES init failed</string>
+    <string name="dev_render_test_title">System 4 render test</string>
+    <string name="dev_render_test_desc">Measure frame rate and frame times at different sprite counts and resolutions</string>
+    <string name="dev_render_test_scene">Moonlit Torii</string>
+    <string name="dev_render_test_duration">2 s warm-up  ·  15 s measurement</string>
+    <string name="dev_render_test_count">%1$d sprites</string>
+    <string name="dev_render_test_hint">The built-in scene runs in a separate process. No game files needed.</string>
+    <string name="dev_render_test_settings">Target %1$d FPS  ·  VSync %2$s</string>
+    <string name="dev_render_test_resolution">Render resolution</string>
+    <string name="dev_render_test_load">Scene load</string>
+    <string name="dev_render_test_light">Light</string>
+    <string name="dev_render_test_normal">Normal</string>
+    <string name="dev_render_test_stress">Stress</string>
+    <string name="dev_render_test_start">Start test</string>
+    <string name="dev_render_test_interrupted">The test did not finish. Run it again to get a new result.</string>
+    <string name="dev_render_test_result">Last result</string>
+    <string name="dev_render_test_profile">%1$dp · %2$d sprites · Target %3$d FPS</string>
+    <string name="dev_render_test_average">Average</string>
+    <string name="dev_render_test_minimum">Lowest 1-second average</string>
+    <string name="dev_render_test_frame_time">Frame time (ms)</string>
+    <string name="dev_render_test_memory">Memory · Native %1$d MB · Java %2$d MB</string>
+    <string name="dev_render_test_refresh">Display refresh rate · %1$.1f Hz</string>
+    <string name="dev_render_test_720p" translatable="false">720p</string>
+    <string name="dev_render_test_1080p" translatable="false">1080p</string>
+    <string name="dev_render_test_1440p" translatable="false">1440p</string>
+    <string name="dev_render_test_fps" translatable="false">%1$.1f FPS</string>
+    <string name="dev_render_test_percentiles" translatable="false">P95 %1$.2f ms · P99 %2$.2f ms</string>
     <string name="dev_env_label_app">Version</string>
     <string name="dev_env_label_device">Device</string>
     <string name="dev_env_label_ram">Memory</string>
@@ -770,7 +789,7 @@
     <string name="onboarding_online_intro">Download games and updates directly from AliceHub. You can enable or disable this anytime in Settings.</string>
     <string name="settings_section_appearance">Appearance</string>
     <string name="settings_section_storage">Downloads &amp; storage</string>
-    <string name="settings_section_controls">Controls</string>
+    <string name="settings_section_controls">Gameplay</string>
     <string name="settings_section_about">Other</string>
     <string name="settings_color_palette">Color palette</string>
     <string name="palette_monet">Dynamic (Monet)</string>

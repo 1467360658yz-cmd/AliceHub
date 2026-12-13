@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="render_progress_preparing">Preparing</string>
+    <string name="render_progress_warmup">Warming up</string>
+    <string name="render_progress_measuring">Measuring</string>
+    <string name="render_progress_finishing">Finalizing</string>
+    <plurals name="render_progress_remaining">
+        <item quantity="one">%1$d second left</item>
+        <item quantity="other">%1$d seconds left</item>
+    </plurals>
+</resources>

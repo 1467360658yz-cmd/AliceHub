@@ -88,6 +88,9 @@ void gfx_set_wait_vsync(bool wait);
 void gfx_reset_frame_pacer(void);
 void gfx_android_on_background(void);
 void gfx_android_on_foreground(void);
+#ifdef __ANDROID__
+int64_t gfx_android_last_swap_ns(void);
+#endif
 void gfx_android_delay(Uint32 ms);
 void gfx_android_pump_lifecycle(void);
 void gfx_idle_frame_sleep(Uint32 ms);
@@ -106,6 +109,9 @@ void gfx_swap(void);
 void gfx_switch_present_cursor(void);
 uint32_t gfx_switch_swap_generation(void);
 uint32_t gfx_switch_last_scene_swap_tick(void);
+#endif
+#ifdef __ANDROID__
+bool gfx_consume_high_fps_swap(void);
 #endif
 void gfx_mark_frame_presented(void);
 void gfx_clear_frame_presented(void);

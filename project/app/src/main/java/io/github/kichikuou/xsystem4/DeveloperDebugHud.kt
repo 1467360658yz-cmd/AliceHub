@@ -10,6 +10,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Debug
 import android.os.Handler
 import android.os.Looper
+import android.util.Size
 import android.util.TypedValue
 import android.view.Choreographer
 import android.view.Gravity
@@ -19,24 +20,40 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.TextView
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * Click-through in-game developer debug overlay attached to [XSystem4Activity] when
  * [DeveloperConfig.Config.showPerfHud] or [DeveloperConfig.Config.showTouchDebug] is enabled.
  *
- * - Performance HUD: displays real-time FPS, frame time, engine type, resolution, native/JVM
+ * - Performance HUD: displays FPS, mean and P95/P99 frame times, engine type, resolution, native/JVM
  *   heap usage, and active developer overrides in the top-right corner without blocking input.
  * - Touch Debug Overlay: draws live crosshairs, pointer IDs, raw pixel coordinates, and
  *   normalized viewport coordinates on every touch event without consuming the event.
  */
-internal class DeveloperDebugHud(
+internal class DeveloperDebugHud @JvmOverloads constructor(
     private val activity: Activity,
     private val engineLabel: String,
-    private val config: DeveloperConfig.Config
+    private val config: DeveloperConfig.Config,
+    private val renderSize: Size? = null
 ) {
     companion object {
         @JvmStatic
         external fun nativeGetRenderedFrameCount(): Long
+
+        @JvmStatic
+        private external fun nativeSetFrameStatsEnabled(enabled: Boolean)
+
+        @JvmStatic
+        private external fun nativeGetFramePercentiles(): Long
+
+        // The native snapshot packs P95 and P99 in microseconds, high word first.
+        fun formatFramePercentiles(packed: Long): String? {
+            val p95 = packed ushr 32
+            val p99 = packed and 0xffffffffL
+            if (p95 == 0L || p99 < p95) return null
+            return String.format(Locale.US, "P95 %.1f ms  P99 %.1f ms", p95 / 1000.0, p99 / 1000.0)
+        }
 
         internal fun readNativeRenderedFrameCount(): Long = try {
             nativeGetRenderedFrameCount()
@@ -51,7 +68,10 @@ internal class DeveloperDebugHud(
     private var touchOverlayView: TouchDebugOverlayView? = null
 
     private var attached = false
+    private var sampling = false
     private var usingNativeFrameCounter = false
+    private var collectingFrameStats = false
+    private var framePercentiles = 0L
     private var lastNativeFrameCount = -1L
     private var lastNativeSampleNs = 0L
     private var nativeRenderedFps = 0.0
@@ -65,7 +85,7 @@ internal class DeveloperDebugHud(
 
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
-            if (!attached || usingNativeFrameCounter || activity.isFinishing || activity.isDestroyed) return
+            if (!sampling || usingNativeFrameCounter || activity.isFinishing || activity.isDestroyed) return
             if (lastFrameNs > 0L) {
                 val deltaMs = (frameTimeNanos - lastFrameNs) / 1_000_000.0
                 if (deltaMs in 0.5..500.0) {
@@ -83,7 +103,6 @@ internal class DeveloperDebugHud(
                     measuredUiHz = frameCountWindow * 1_000_000_000.0 / windowNs.toDouble()
                     fpsWindowStartNs = frameTimeNanos
                     frameCountWindow = 0
-                    updateHudText()
                 }
             }
             Choreographer.getInstance().postFrameCallback(this)
@@ -92,19 +111,31 @@ internal class DeveloperDebugHud(
 
     private val hudTicker = object : Runnable {
         override fun run() {
-            if (!attached || activity.isFinishing || activity.isDestroyed) return
+            if (!sampling || activity.isFinishing || activity.isDestroyed) return
             sampleNativeFrameCounter()
             updateHudText()
             mainHandler.postDelayed(this, 500L)
         }
     }
 
+    private fun setFrameStatsEnabled(enabled: Boolean) {
+        collectingFrameStats = try {
+            nativeSetFrameStatsEnabled(enabled)
+            enabled
+        } catch (_: UnsatisfiedLinkError) {
+            // Older native engines may expose only the FPS counter.
+            false
+        }
+        framePercentiles = 0L
+    }
+
     private fun sampleNativeFrameCounter() {
         val count = readNativeRenderedFrameCount()
         if (count < 0L) return
         val nowNs = System.nanoTime()
-        if (!usingNativeFrameCounter) {
+        if (!usingNativeFrameCounter || count < lastNativeFrameCount) {
             usingNativeFrameCounter = true
+            setFrameStatsEnabled(true)
             try {
                 Choreographer.getInstance().removeFrameCallback(frameCallback)
             } catch (_: Throwable) {
@@ -120,6 +151,14 @@ internal class DeveloperDebugHud(
             val delta = (count - lastNativeFrameCount).coerceAtLeast(0L)
             nativeRenderedFps = delta * 1_000_000_000.0 / elapsedNs.toDouble()
             nativeFrameMs = if (delta > 0L) (elapsedNs / 1_000_000.0) / delta.toDouble() else 0.0
+            framePercentiles = if (collectingFrameStats && delta > 0) {
+                try {
+                    nativeGetFramePercentiles()
+                } catch (_: UnsatisfiedLinkError) {
+                    setFrameStatsEnabled(false)
+                    0L
+                }
+            } else 0L
             lastNativeFrameCount = count
             lastNativeSampleNs = nowNs
         }
@@ -191,17 +230,31 @@ internal class DeveloperDebugHud(
         rootContainer = container
         attached = true
 
-        if (config.showPerfHud) {
-            sampleNativeFrameCounter()
-            updateHudText()
-            if (!usingNativeFrameCounter) {
-                try {
-                    Choreographer.getInstance().postFrameCallback(frameCallback)
-                } catch (_: Throwable) {
-                }
-            }
-            mainHandler.postDelayed(hudTicker, 500L)
+        onResume()
+    }
+
+    fun onResume() {
+        if (!attached || sampling || !config.showPerfHud || activity.isFinishing || activity.isDestroyed) return
+        sampling = true
+        sampleNativeFrameCounter()
+        updateHudText()
+        if (!usingNativeFrameCounter) {
+            Choreographer.getInstance().postFrameCallback(frameCallback)
         }
+        mainHandler.postDelayed(hudTicker, 500L)
+    }
+
+    fun onPause() {
+        if (!sampling) return
+        sampling = false
+        mainHandler.removeCallbacks(hudTicker)
+        Choreographer.getInstance().removeFrameCallback(frameCallback)
+        if (collectingFrameStats) setFrameStatsEnabled(false)
+        usingNativeFrameCounter = false
+        lastFrameNs = 0L
+        fpsWindowStartNs = 0L
+        measuredUiHz = 0.0
+        emaFrameMs = 16.67
     }
 
     fun observeTouch(event: MotionEvent?) {
@@ -211,12 +264,8 @@ internal class DeveloperDebugHud(
 
     fun detach() {
         if (!attached) return
+        onPause()
         attached = false
-        try {
-            Choreographer.getInstance().removeFrameCallback(frameCallback)
-        } catch (_: Throwable) {
-        }
-        mainHandler.removeCallbacks(hudTicker)
         rootContainer?.let { view ->
             (view.parent as? ViewGroup)?.removeView(view)
         }
@@ -264,15 +313,22 @@ internal class DeveloperDebugHud(
         val line2 = String.format(
             Locale.US,
             "%dx%d  Nat:%.0fM  JVM:%.0fM",
-            dm.widthPixels,
-            dm.heightPixels,
+            renderSize?.width ?: dm.widthPixels,
+            renderSize?.height ?: dm.heightPixels,
             nativeMb,
             jvmMb
         )
-        tv.text = if (flags.isNotEmpty()) {
-            "$line1\n$line2\n${flags.joinToString(" · ")}"
-        } else {
-            "$line1\n$line2"
+        tv.text = buildString {
+            appendLine(line1)
+            // The app-visible refresh rate may change without a surface resize.
+            append("Cap ").append(config.targetFps).append(" FPS")
+            tv.display?.refreshRate?.takeIf { it.isFinite() && it > 0f }?.let {
+                append("  App ").append(it.roundToInt()).append(" Hz")
+            }
+            appendLine()
+            formatFramePercentiles(framePercentiles)?.let { appendLine(it) }
+            append(line2)
+            if (flags.isNotEmpty()) append("\n").append(flags.joinToString(" · "))
         }
     }
 

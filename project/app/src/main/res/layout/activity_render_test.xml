@@ -1,200 +1,349 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/render_test_scroll"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#FF0D1117">
+    android:clipToPadding="false"
+    android:fillViewport="true">
 
-    <android.opengl.GLSurfaceView
-        android:id="@+id/render_test_surface"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent" />
-
-    <!-- Top-left translucent GPU / FPS HUD -->
     <LinearLayout
-        android:id="@+id/render_test_hud_card"
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_gravity="top|start"
-        android:layout_marginStart="12dp"
-        android:layout_marginTop="12dp"
-        android:layout_marginEnd="12dp"
         android:orientation="vertical"
-        android:paddingStart="12dp"
+        android:paddingHorizontal="@dimen/ui_screen_padding_h"
         android:paddingTop="8dp"
-        android:paddingEnd="12dp"
-        android:paddingBottom="8dp">
+        android:paddingBottom="28dp">
 
         <TextView
-            android:id="@+id/render_test_hud_fps"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:fontFamily="monospace"
-            android:includeFontPadding="false"
-            android:textColor="#FF6EE7B7"
-            android:textSize="13.5sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/render_test_hud_info"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:fontFamily="monospace"
-            android:lineSpacingExtra="2dp"
-            android:textColor="#FFE5E7EB"
-            android:textSize="11sp" />
-    </LinearLayout>
-
-    <!-- Bottom floating controls -->
-    <LinearLayout
-        android:id="@+id/render_test_controls"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_gravity="bottom"
-        android:layout_marginStart="12dp"
-        android:layout_marginEnd="12dp"
-        android:layout_marginBottom="16dp"
-        android:orientation="vertical"
-        android:padding="10dp">
-
-        <TextView
-            android:id="@+id/render_test_hint"
+            android:id="@+id/render_test_interrupted"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="8dp"
+            android:layout_marginBottom="@dimen/ui_card_gap"
+            android:accessibilityLiveRegion="polite"
+            android:background="@drawable/bg_card"
+            android:padding="16dp"
+            android:text="@string/dev_render_test_interrupted"
+            android:textColor="@color/tone_warning_fg"
+            android:textSize="14sp"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/render_test_result"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="@dimen/ui_card_gap"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="16dp"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:drawableStart="@drawable/ic_render_result"
+                android:drawablePadding="10dp"
+                android:drawableTint="?attr/uiPrimary"
+                android:fontFamily="sans-serif-medium"
+                android:gravity="center_vertical"
+                android:text="@string/dev_render_test_result"
+                android:textColor="?attr/uiPrimary"
+                android:textSize="15sp" />
+
+            <TextView
+                android:id="@+id/render_test_profile"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:textAppearance="@style/TextAppearance.Launcher.Caption"
+                android:textSize="13sp" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="14dp"
+                android:background="@color/ui_outline" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:baselineAligned="false"
+                android:orientation="horizontal">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/dev_render_test_average"
+                        android:textAppearance="@style/TextAppearance.Launcher.Caption" />
+
+                    <TextView
+                        android:id="@+id/render_test_average"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="sans-serif-medium"
+                        android:textColor="?attr/uiPrimary"
+                        android:textSize="23sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/dev_render_test_minimum"
+                        android:textAppearance="@style/TextAppearance.Launcher.Caption" />
+
+                    <TextView
+                        android:id="@+id/render_test_minimum"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="sans-serif-medium"
+                        android:textColor="@color/ui_text_primary"
+                        android:textSize="23sp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:fontFamily="sans-serif-medium"
+                android:text="@string/dev_render_test_frame_time"
+                android:textAppearance="@style/TextAppearance.Launcher.Body" />
+
+            <io.github.kichikuou.xsystem4.FrameTimeChart
+                android:id="@+id/render_test_chart"
+                android:layout_width="match_parent"
+                android:layout_height="124dp"
+                android:layout_marginVertical="8dp"
+                android:importantForAccessibility="no" />
+
+            <TextView
+                android:id="@+id/render_test_percentiles"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textAppearance="@style/TextAppearance.Launcher.Body" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginVertical="12dp"
+                android:background="@color/ui_outline" />
+
+            <TextView
+                android:id="@+id/render_test_memory"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textAppearance="@style/TextAppearance.Launcher.Caption" />
+
+            <TextView
+                android:id="@+id/render_test_refresh"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:textAppearance="@style/TextAppearance.Launcher.Caption" />
+        </LinearLayout>
+
+        <!-- A frame from the built-in System 4 scene. Only the preview is static. -->
+        <FrameLayout
+            android:id="@+id/render_test_preview"
+            android:layout_width="match_parent"
+            android:layout_height="172dp"
+            android:layout_marginBottom="@dimen/ui_card_gap"
+            android:background="@drawable/bg_card">
+
+            <ImageView
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:importantForAccessibility="no"
+                android:scaleType="centerCrop"
+                android:src="@drawable/render_test_scene" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@drawable/bg_render_test_scrim"
+                android:gravity="bottom"
+                android:orientation="vertical"
+                android:paddingHorizontal="18dp"
+                android:paddingVertical="16dp">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="@string/dev_render_test_scene"
+                    android:textColor="#FFFFFF"
+                    android:textSize="21sp" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:text="@string/dev_render_test_duration"
+                    android:textColor="#F1F0FF"
+                    android:textSize="13sp" />
+            </LinearLayout>
+        </FrameLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:paddingHorizontal="16dp"
+            android:paddingBottom="16dp">
+
+            <TextView
+                android:id="@+id/render_test_settings"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:drawableStart="@drawable/ic_tune"
+                android:drawablePadding="10dp"
+                android:drawableTint="?attr/uiPrimary"
+                android:fontFamily="sans-serif-medium"
+                android:gravity="center_vertical"
+                android:minHeight="52dp"
+                android:textColor="?attr/uiPrimary"
+                android:textSize="14sp" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:background="@color/ui_outline" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="@string/dev_render_test_resolution"
+                    android:textColor="@color/ui_text_primary"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:text="16∶9"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:textAppearance="@style/TextAppearance.Launcher.Caption"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <RadioGroup
+                android:id="@+id/render_test_resolution"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:baselineAligned="false"
+                android:orientation="horizontal">
+
+                <RadioButton
+                    android:id="@+id/render_test_720p"
+                    style="@style/RenderTestOption"
+                    android:checked="true"
+                    android:text="@string/dev_render_test_720p" />
+
+                <RadioButton
+                    android:id="@+id/render_test_1080p"
+                    style="@style/RenderTestOption"
+                    android:layout_marginStart="8dp"
+                    android:text="@string/dev_render_test_1080p" />
+
+                <RadioButton
+                    android:id="@+id/render_test_1440p"
+                    style="@style/RenderTestOption"
+                    android:layout_marginStart="8dp"
+                    android:text="@string/dev_render_test_1440p" />
+            </RadioGroup>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="@string/dev_render_test_load"
+                    android:textColor="@color/ui_text_primary"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:id="@+id/render_test_count"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:textAppearance="@style/TextAppearance.Launcher.Caption"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <RadioGroup
+                android:id="@+id/render_test_load"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:baselineAligned="false"
+                android:orientation="horizontal">
+
+                <RadioButton
+                    android:id="@+id/render_test_light"
+                    style="@style/RenderTestOption"
+                    android:text="@string/dev_render_test_light" />
+
+                <RadioButton
+                    android:id="@+id/render_test_normal"
+                    style="@style/RenderTestOption"
+                    android:layout_marginStart="8dp"
+                    android:checked="true"
+                    android:text="@string/dev_render_test_normal" />
+
+                <RadioButton
+                    android:id="@+id/render_test_stress"
+                    style="@style/RenderTestOption"
+                    android:layout_marginStart="8dp"
+                    android:text="@string/dev_render_test_stress" />
+            </RadioGroup>
+        </LinearLayout>
+
+        <Button
+            android:id="@+id/render_test_start"
+            style="@style/Widget.Launcher.Button.Filled"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/ui_card_gap"
+            android:minHeight="56dp"
+            android:text="@string/dev_render_test_start"
+            android:textSize="16sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
             android:gravity="center"
-            android:maxLines="1"
-            android:ellipsize="end"
+            android:paddingHorizontal="8dp"
             android:text="@string/dev_render_test_hint"
-            android:textColor="#B3E5E7EB"
-            android:textSize="11.5sp" />
-
-        <!-- Stress load presets -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:baselineAligned="false"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/btn_render_preset_1"
-                android:layout_width="0dp"
-                android:layout_height="34dp"
-                android:layout_marginEnd="4dp"
-                android:layout_weight="1"
-                android:clickable="true"
-                android:focusable="true"
-                android:fontFamily="sans-serif-medium"
-                android:gravity="center"
-                android:maxLines="1"
-                android:text="1×"
-                android:textColor="#FFFFFFFF"
-                android:textSize="12.5sp" />
-
-            <TextView
-                android:id="@+id/btn_render_preset_64"
-                android:layout_width="0dp"
-                android:layout_height="34dp"
-                android:layout_marginStart="4dp"
-                android:layout_marginEnd="4dp"
-                android:layout_weight="1"
-                android:clickable="true"
-                android:focusable="true"
-                android:fontFamily="sans-serif-medium"
-                android:gravity="center"
-                android:maxLines="1"
-                android:text="64×"
-                android:textColor="#FFFFFFFF"
-                android:textSize="12.5sp" />
-
-            <TextView
-                android:id="@+id/btn_render_preset_512"
-                android:layout_width="0dp"
-                android:layout_height="34dp"
-                android:layout_marginStart="4dp"
-                android:layout_marginEnd="4dp"
-                android:layout_weight="1"
-                android:clickable="true"
-                android:focusable="true"
-                android:fontFamily="sans-serif-medium"
-                android:gravity="center"
-                android:maxLines="1"
-                android:text="512×"
-                android:textColor="#FFFFFFFF"
-                android:textSize="12.5sp" />
-
-            <TextView
-                android:id="@+id/btn_render_preset_1728"
-                android:layout_width="0dp"
-                android:layout_height="34dp"
-                android:layout_marginStart="4dp"
-                android:layout_weight="1"
-                android:clickable="true"
-                android:focusable="true"
-                android:fontFamily="sans-serif-medium"
-                android:gravity="center"
-                android:maxLines="1"
-                android:text="1728×"
-                android:textColor="#FFFFFFFF"
-                android:textSize="12.5sp" />
-        </LinearLayout>
-
-        <!-- Playback & display toggles -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:baselineAligned="false"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/btn_render_pause"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="4dp"
-                android:layout_weight="1"
-                android:clickable="true"
-                android:ellipsize="end"
-                android:focusable="true"
-                android:fontFamily="sans-serif-medium"
-                android:gravity="center"
-                android:maxLines="1"
-                android:text="@string/dev_render_test_pause"
-                android:textColor="#FFFFFFFF"
-                android:textSize="13sp" />
-
-            <TextView
-                android:id="@+id/btn_render_wireframe"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginStart="4dp"
-                android:layout_marginEnd="4dp"
-                android:layout_weight="1"
-                android:clickable="true"
-                android:ellipsize="end"
-                android:focusable="true"
-                android:fontFamily="sans-serif-medium"
-                android:gravity="center"
-                android:maxLines="1"
-                android:text="@string/dev_render_test_wireframe"
-                android:textColor="#FFFFFFFF"
-                android:textSize="13sp" />
-
-            <TextView
-                android:id="@+id/btn_render_reset"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginStart="4dp"
-                android:layout_weight="1"
-                android:clickable="true"
-                android:ellipsize="end"
-                android:focusable="true"
-                android:fontFamily="sans-serif-medium"
-                android:gravity="center"
-                android:maxLines="1"
-                android:text="@string/dev_render_test_reset"
-                android:textColor="#FFFFFFFF"
-                android:textSize="13sp" />
-        </LinearLayout>
+            android:textAppearance="@style/TextAppearance.Launcher.Caption" />
     </LinearLayout>
-</FrameLayout>
+</ScrollView>

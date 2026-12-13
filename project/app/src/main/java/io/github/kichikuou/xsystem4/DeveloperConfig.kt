@@ -35,6 +35,8 @@ object DeveloperConfig {
     const val MIN_SYS35_DEBUG_LEVEL = 0
     const val MAX_SYS35_DEBUG_LEVEL = 5
 
+    const val DEFAULT_TARGET_FPS = 60
+    val TARGET_FPS_OPTIONS = listOf(30, DEFAULT_TARGET_FPS, 90, 120)
     val VSYNC_OPTIONS = listOf(VSYNC_AUTO, VSYNC_ON, VSYNC_OFF)
     val AUDIO_DRIVER_OPTIONS = listOf(AUDIO_AUTO, AUDIO_AAUDIO, AUDIO_OPENSLES, AUDIO_ANDROID, AUDIO_DUMMY)
     val SYS35_RENDERER_OPTIONS = listOf(RENDERER_AUTO, RENDERER_OPENGLES2, RENDERER_SOFTWARE)
@@ -54,8 +56,17 @@ object DeveloperConfig {
         val audioDriverOverride: String = AUDIO_AUTO,
         val sys35RendererOverride: String = RENDERER_AUTO,
         val sys4SaveFormatOverride: String = SAVE_FORMAT_RSM,
-        val extraEngineArgs: String = ""
+        val extraEngineArgs: String = "",
+        val targetFps: Int = DEFAULT_TARGET_FPS,
     ) {
+        /** Applied on the SDL thread before both gameplay and the System 4 benchmark. */
+        internal fun applyRenderSettings(setEnv: (String, String) -> Unit) {
+            setEnv("ALICEHUB_TARGET_FPS", targetFps.toString())
+            if (vsyncOverride != VSYNC_AUTO) setEnv("ALICEHUB_FORCE_VSYNC", vsyncOverride)
+            if (forceRgbaFbo) setEnv("ALICEHUB_FORCE_RGBA_FBO", "1")
+            if (glesDebugEnabled) setEnv("ALICEHUB_GLES_DEBUG", "1")
+        }
+
         /**
          * Unified engine log level exposed via `ALICEHUB_ENGINE_LOG_LEVEL` to System 1-3 & System 4:
          * 0 = engine default, 1 = Error only, 2 = Warning+, 3 = Info+, 4 = Debug+, 5 = Verbose.
@@ -79,7 +90,7 @@ object DeveloperConfig {
             else -> 5
         }
 
-        fun hasAnyNonDefaultOption(): Boolean = this != Config()
+        fun hasAnyNonDefaultOption(): Boolean = this != Config(targetFps = targetFps)
 
         fun activeOverrideTags(): List<String> {
             val tags = ArrayList<String>()
@@ -202,6 +213,7 @@ object DeveloperConfig {
 
     fun save(context: Context, config: Config): Config = synchronized(fileLock) {
         val normalized = config.copy(
+            targetFps = config.targetFps.takeIf { it in TARGET_FPS_OPTIONS } ?: DEFAULT_TARGET_FPS,
             xsystem35DebugLevel = config.xsystem35DebugLevel.coerceIn(MIN_SYS35_DEBUG_LEVEL, MAX_SYS35_DEBUG_LEVEL),
             vsyncOverride = normalizeVsync(config.vsyncOverride),
             audioDriverOverride = normalizeAudioDriver(config.audioDriverOverride),
@@ -235,7 +247,9 @@ object DeveloperConfig {
         save(context, transform(load(context)))
     }
 
-    fun reset(context: Context): Config = save(context, Config())
+    // Keep the user's global frame rate in the original cross-process file.
+    // Resetting developer options must leave this ordinary setting intact.
+    fun reset(context: Context): Config = update(context) { Config(targetFps = it.targetFps) }
 
     internal fun toJson(config: Config): JSONObject = JSONObject().apply {
         put("full_log_enabled", config.fullLogEnabled)
@@ -247,6 +261,7 @@ object DeveloperConfig {
         put("show_perf_hud", config.showPerfHud)
         put("show_touch_debug", config.showTouchDebug)
         put("force_rgba_fbo", config.forceRgbaFbo)
+        put("target_fps", config.targetFps)
         put("vsync_override", config.vsyncOverride)
         put("audio_driver_override", config.audioDriverOverride)
         put("sys35_renderer_override", config.sys35RendererOverride)
@@ -265,6 +280,7 @@ object DeveloperConfig {
         showPerfHud = root.optBoolean("show_perf_hud", false),
         showTouchDebug = root.optBoolean("show_touch_debug", false),
         forceRgbaFbo = root.optBoolean("force_rgba_fbo", false),
+        targetFps = root.optInt("target_fps").takeIf { it in TARGET_FPS_OPTIONS } ?: DEFAULT_TARGET_FPS,
         vsyncOverride = normalizeVsync(root.optString("vsync_override", VSYNC_AUTO)),
         audioDriverOverride = normalizeAudioDriver(root.optString("audio_driver_override", AUDIO_AUTO)),
         sys35RendererOverride = normalizeSys35Renderer(root.optString("sys35_renderer_override", RENDERER_AUTO)),

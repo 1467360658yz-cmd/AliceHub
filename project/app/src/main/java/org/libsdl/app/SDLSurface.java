@@ -1,6 +1,7 @@
 package org.libsdl.app;
 
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.pm.ActivityInfo;
 import android.hardware.Sensor;
@@ -18,6 +19,7 @@ import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
+import android.view.Window;
 import android.view.WindowManager;
 
 
@@ -42,8 +44,15 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
     public boolean mIsSurfaceReady;
 
     // Startup
+    private final int mTargetFps;
+
     public SDLSurface(Context context) {
+        this(context, 60);
+    }
+
+    public SDLSurface(Context context, int targetFps) {
         super(context);
+        mTargetFps = targetFps;
         getHolder().addCallback(this);
 
         setFocusable(true);
@@ -121,22 +130,67 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         return getHolder().getSurface();
     }
 
-    private static void applyPreferredFrameRate(SurfaceHolder holder) {
+    // A window-level vote can override the child Surface. Android 8-10 also
+    // have no Surface.setFrameRate API, so request a mode on the game window.
+    private void requestHighRefreshWindowMode() {
+        if (mTargetFps <= 60 || !(getContext() instanceof Activity)) {
+            return;
+        }
+        Activity activity = (Activity) getContext();
+        if (activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        Display display = getDisplay();
+        if (display == null) display = mDisplay;
+        Display.Mode current = display.getMode();
+        Display.Mode matching = null;
+        Display.Mode fastest = null;
+        for (Display.Mode mode : display.getSupportedModes()) {
+            float hz = mode.getRefreshRate();
+            if (hz <= 60.5f || mode.getPhysicalWidth() != current.getPhysicalWidth()
+                    || mode.getPhysicalHeight() != current.getPhysicalHeight()) {
+                continue;
+            }
+            // Prefer the lowest mode that covers the cap (119.88 Hz counts
+            // as 120). Otherwise use the fastest mode at this resolution.
+            if (hz >= mTargetFps - 0.5f && (matching == null || hz < matching.getRefreshRate())) {
+                matching = mode;
+            }
+            if (fastest == null || hz > fastest.getRefreshRate()) fastest = mode;
+        }
+        Display.Mode selected = matching != null ? matching : fastest;
+        Window window = activity.getWindow();
+        WindowManager.LayoutParams attrs = window.getAttributes();
+        int modeId = selected == null ? 0 : selected.getModeId();
+        float hz = selected == null ? 0f : selected.getRefreshRate();
+        // Avoid a layout loop when surfaceChanged follows a mode change.
+        if (attrs.preferredDisplayModeId != modeId || attrs.preferredRefreshRate != hz) {
+            attrs.preferredDisplayModeId = modeId;
+            attrs.preferredRefreshRate = hz;
+            window.setAttributes(attrs);
+        }
+    }
+
+    private void applyPreferredFrameRate(SurfaceHolder holder) {
+        try {
+            requestHighRefreshWindowMode();
+        } catch (RuntimeException e) {
+            Log.w("SDL", "Unable to request high refresh on the game window", e);
+        }
         if (Build.VERSION.SDK_INT >= 30 && holder != null) {
             try {
                 Surface surface = holder.getSurface();
                 if (surface != null && surface.isValid()) {
+                    int compatibility = mTargetFps > 60 ? Surface.FRAME_RATE_COMPATIBILITY_DEFAULT
+                            : Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE;
                     if (Build.VERSION.SDK_INT >= 31) {
-                        surface.setFrameRate(
-                            60.0f,
-                            Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
-                            Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS
-                        );
+                        surface.setFrameRate(mTargetFps, compatibility, Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS);
                     } else {
-                        surface.setFrameRate(60.0f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+                        surface.setFrameRate(mTargetFps, compatibility);
                     }
                 }
-            } catch (Throwable ignored) {
+            } catch (RuntimeException e) {
+                Log.w("SDL", "Unable to request frame rate on the game surface", e);
             }
         }
     }

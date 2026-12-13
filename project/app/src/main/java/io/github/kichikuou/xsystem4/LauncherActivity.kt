@@ -94,21 +94,30 @@ private class GameSelectAdapter(
 
     private class RowViewHolder(
         val card: View,
+        val colors: UiKit.ListColors,
+        val night: Boolean,
+        var boundAccent: Int,
+        var boundGameId: String,
         val iconFrame: View,
         val icon: ImageView,
         val title: TextView,
         val badge: TextView,
         val translationBadge: TextView
     ) {
-        var boundAccent: Int = 0
-        var boundNight: Boolean? = null
+        val cardStyle = UiKit.AccentCard(card.context, boundAccent, R.dimen.ui_radius_card, clickable = true, colors = colors)
         var boundIconKey: String? = null
         var boundChipTone: UiKit.Tone? = null
         var boundTranslationTone: UiKit.Tone? = null
+
+        init {
+            card.background = cardStyle.background
+        }
     }
 
     private val context: Context = activity
     private val inflater: LayoutInflater = LayoutInflater.from(context)
+    // ThemedActivity recreates this adapter on palette and night-mode changes.
+    private val colors = UiKit.ListColors(context)
     private var runningRoot: String? = initialRunningRoot
     private var allRows: List<BoundRow> = buildRows(GameCatalog.buildSelectEntries(activity, gameList))
     private var filterQuery: String = ""
@@ -464,7 +473,7 @@ private class GameSelectAdapter(
                 }
                 holder.icon.visibility = if (item.isFavorites) View.VISIBLE else View.GONE
                 holder.title.setText(item.titleRes)
-                holder.title.setTextColor(UiKit.primaryColor(context))
+                holder.title.setTextColor(colors.primary)
                 holder.count.text = item.count.toString()
                 val sidePad = UiKit.dpInt(context, 4)
                 val topPad = UiKit.dpInt(context, if (item.isFavorites) 4 else 12)
@@ -478,13 +487,19 @@ private class GameSelectAdapter(
                 val primary = entry.primaryItem
                 val view: View
                 val holder: RowViewHolder
-                if (convertView != null && convertView.tag is RowViewHolder) {
+                val night = UiKit.isNight(context)
+                val recycled = convertView?.tag as? RowViewHolder
+                if (convertView != null && recycled != null && recycled.colors === colors && recycled.night == night) {
                     view = convertView
-                    holder = view.tag as RowViewHolder
+                    holder = recycled
                 } else {
                     view = inflater.inflate(R.layout.launcher_item, parent, false)
                     holder = RowViewHolder(
                         card = view.findViewById(R.id.card_container),
+                        colors = colors,
+                        night = night,
+                        boundAccent = desc.accentColor,
+                        boundGameId = desc.id,
                         iconFrame = view.findViewById(R.id.icon_frame),
                         icon = view.findViewById(R.id.icon),
                         title = view.findViewById(R.id.title),
@@ -494,11 +509,14 @@ private class GameSelectAdapter(
                     view.tag = holder
                 }
 
-                val night = UiKit.isNight(context)
-                if (holder.boundAccent != desc.accentColor || holder.boundNight != night) {
-                    holder.card.background = UiKit.accentCard(
-                        context, desc.accentColor, R.dimen.ui_radius_card, clickable = true
-                    )
+                if (holder.boundGameId != desc.id) {
+                    // End the outgoing row's ripple even when the next game has the same accent.
+                    if (holder.card.isPressed) holder.card.isPressed = false
+                    holder.cardStyle.background.jumpToCurrentState()
+                    holder.boundGameId = desc.id
+                }
+                if (holder.boundAccent != desc.accentColor) {
+                    holder.cardStyle.setAccent(desc.accentColor)
                     holder.boundAccent = desc.accentColor
                 }
 
@@ -519,18 +537,17 @@ private class GameSelectAdapter(
                 if (holder.badge.text != row.badgeLabel) {
                     holder.badge.text = row.badgeLabel
                 }
-                if (holder.boundChipTone != row.badgeTone || holder.boundNight != night) {
-                    UiKit.styleChip(holder.badge, row.badgeTone, dot = true)
+                if (holder.boundChipTone != row.badgeTone) {
+                    UiKit.styleChip(holder.badge, row.badgeTone, dot = true, colors = colors)
                     holder.boundChipTone = row.badgeTone
                 }
                 if (holder.translationBadge.text != row.translationLabel) {
                     holder.translationBadge.text = row.translationLabel
                 }
-                if (holder.boundTranslationTone != row.translationTone || holder.boundNight != night) {
-                    UiKit.styleChip(holder.translationBadge, row.translationTone, dot = false)
+                if (holder.boundTranslationTone != row.translationTone) {
+                    UiKit.styleChip(holder.translationBadge, row.translationTone, dot = false, colors = colors)
                     holder.boundTranslationTone = row.translationTone
                 }
-                holder.boundNight = night
 
                 return view
             }
@@ -644,6 +661,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         AppSettings.clearLegacyDownloadRoutePref(this)
         AppSettings.applyPlatformNightMode(this)
         setContentView(R.layout.launcher)
+        enableScrollRefresh(findViewById<ListView>(R.id.list))
         title = getString(R.string.select_game_title)
         initialState = savedInstanceState
         availableRelease = savedInstanceState?.getString(STATE_AVAILABLE_RELEASE)

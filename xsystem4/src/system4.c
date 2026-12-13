@@ -48,6 +48,8 @@
 #endif
 #ifdef __ANDROID__
 #include <android/log.h>
+#include <jni.h>
+#include "render_test.h"
 #endif
 #if defined(__ANDROID__) || defined(ALICEHUB_IOS)
 #include <pthread.h>
@@ -127,6 +129,42 @@ static int android_clean_return(int code)
 	mixer_set_app_backgrounded(true);
 	gfx_android_fini();
 	return code;
+}
+
+// One SDL invocation per process. Keep samples on the render thread and cross
+// JNI only once, before SDLMain automatically finishes the calling Activity.
+static jint render_samples[4096]; // 15 seconds at the highest cap (120 FPS) plus headroom
+static unsigned render_sample_count;
+
+static void record_render_sample(int64_t us)
+{
+	if (render_sample_count < SDL_arraysize(render_samples))
+		render_samples[render_sample_count++] = (jint)us;
+}
+
+static int android_render_test(const char *resolution, const char *load)
+{
+	int height = !strcmp(resolution, "720") ? 720 : !strcmp(resolution, "1080") ? 1080 :
+		!strcmp(resolution, "1440") ? 1440 : 0;
+	int sprites = !strcmp(load, "24") ? 24 : !strcmp(load, "96") ? 96 :
+		!strcmp(load, "384") ? 384 : 0;
+	if (!height || !sprites)
+		return 1;
+	JNIEnv *env = SDL_AndroidGetJNIEnv();
+	jobject activity = SDL_AndroidGetActivity();
+	if (!env || !activity)
+		return 1;
+	jclass cls = (*env)->GetObjectClass(env, activity);
+	jmethodID done = (*env)->GetMethodID(env, cls, "onRenderTestComplete", "([I)V");
+	if (!done || render_test_run(height, sprites, record_render_sample) != 0 ||
+	    !render_sample_count || render_sample_count == SDL_arraysize(render_samples))
+		return 1;
+	jintArray times = (*env)->NewIntArray(env, render_sample_count);
+	if (!times)
+		return 1;
+	(*env)->SetIntArrayRegion(env, times, 0, render_sample_count, render_samples);
+	(*env)->CallVoidMethod(env, activity, done, times);
+	return 0;
 }
 
 static SDL_LogOutputFunction android_prev_sdl_log_fn = NULL;
@@ -1827,6 +1865,8 @@ int main(int argc, char *argv[])
 	if (sigsetjmp(android_exit_jmp, 0) != 0)
 		return android_clean_return(android_exit_code);
 	android_exit_jmp_active = 1;
+	if (argc == 4 && !strcmp(argv[1], "--render-test"))
+		return android_clean_return(android_render_test(argv[2], argv[3]));
 #endif
 
 	char *ainfile;

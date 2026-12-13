@@ -254,6 +254,7 @@ struct page {
         } delegate;
     };
     int nr_vars;
+    int capacity;
     union vm_value values[];
 };
 
@@ -365,7 +366,7 @@ static struct page *alloc_page(enum page_type type, int type_index, int nr_vars)
     assert(p != NULL);
     p->type = type;
     p->index = type_index;
-    p->nr_vars = nr_vars;
+    p->nr_vars = p->capacity = nr_vars;
     return p;
 }
 

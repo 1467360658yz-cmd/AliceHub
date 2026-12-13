@@ -10,6 +10,9 @@ import android.content.res.Resources
 import android.os.Build
 import android.os.Bundle
 import android.view.ContextThemeWrapper
+import android.view.MotionEvent
+import android.view.View
+import android.widget.AbsListView
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -949,6 +952,25 @@ open class ThemedActivity : Activity() {
         private val activityLabelResCache = ConcurrentHashMap<ComponentName, Int>()
     }
 
+    private var scrollRate: ScrollRefreshRate? = null
+
+    protected fun enableScrollRefresh(view: View) {
+        val rate = ScrollRefreshRate(window)
+        scrollRate = rate
+        if (view is AbsListView) view.setOnScrollListener(rate)
+        else view.setOnScrollChangeListener(rate)
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) scrollRate?.onTouchDown()
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun onPause() {
+        scrollRate?.active = false
+        super.onPause()
+    }
+
     private var appliedThemeMode: Int = AppSettings.THEME_AUTO
     private var appliedNightBits: Int = Configuration.UI_MODE_NIGHT_UNDEFINED
     private var appliedColorPalette: String = AppSettings.PALETTE_INDIGO
@@ -1017,6 +1039,7 @@ open class ThemedActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        scrollRate?.active = true
         val currentMode = AppSettings.getThemeMode(this)
         val expectedBits = AppSettings.effectiveNightBits(currentMode)
         val actualBits = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK

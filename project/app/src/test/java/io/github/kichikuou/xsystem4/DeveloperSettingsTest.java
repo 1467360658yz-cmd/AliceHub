@@ -1,11 +1,13 @@
 package io.github.kichikuou.xsystem4;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.Switch;
+import android.widget.TextView;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -16,6 +18,7 @@ import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.ConscryptMode;
+import org.robolectric.shadows.ShadowActivity;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -270,91 +273,104 @@ public class DeveloperSettingsTest {
     }
 
     @Test
-    public void renderTestCubeGeometryHasValidOutwardCcwWindingAndPresets() {
-        float[] verts = RenderTestCube.CUBE_VERTICES;
-        assertEquals(RenderTestCube.CUBE_VERTEX_COUNT * RenderTestCube.FLOATS_PER_VERTEX, verts.length);
-        assertEquals(
-                RenderTestCube.EDGE_VERTEX_COUNT * RenderTestCube.FLOATS_PER_VERTEX,
-                RenderTestCube.EDGE_VERTICES.length
-        );
-
-        int stride = RenderTestCube.FLOATS_PER_VERTEX;
-        for (int tri = 0; tri < RenderTestCube.CUBE_TRIANGLE_COUNT; tri++) {
-            int i0 = (tri * 3) * stride;
-            int i1 = (tri * 3 + 1) * stride;
-            int i2 = (tri * 3 + 2) * stride;
-
-            float e1x = verts[i1] - verts[i0];
-            float e1y = verts[i1 + 1] - verts[i0 + 1];
-            float e1z = verts[i1 + 2] - verts[i0 + 2];
-
-            float e2x = verts[i2] - verts[i0];
-            float e2y = verts[i2 + 1] - verts[i0 + 1];
-            float e2z = verts[i2 + 2] - verts[i0 + 2];
-
-            // Cross product (e1 x e2) must match the outward unit normal (CCW winding)
-            float cx = e1y * e2z - e1z * e2y;
-            float cy = e1z * e2x - e1x * e2z;
-            float cz = e1x * e2y - e1y * e2x;
-
-            float nx = verts[i0 + 3];
-            float ny = verts[i0 + 4];
-            float nz = verts[i0 + 5];
-            float nLen = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
-            assertEquals("Unit normal length", 1.0f, nLen, 1e-4f);
-
-            float dot = cx * nx + cy * ny + cz * nz;
-            assertTrue("Triangle " + tri + " must be CCW outward-facing, dot=" + dot, dot > 0.99f);
-        }
-
-        List<RenderTestCube.StressPreset> presets = RenderTestCube.STRESS_PRESETS;
-        assertEquals(4, presets.size());
-        assertEquals(1, presets.get(0).getCubeCount());
-        assertEquals(64, presets.get(1).getCubeCount());
-        assertEquals(512, presets.get(2).getCubeCount());
-        assertEquals(1728, presets.get(3).getCubeCount());
-        assertEquals(1728 * 12, presets.get(3).getTriangleCount());
-
-        float portraitDist = RenderTestCube.computeCameraDistance(1080, 2400);
-        float landscapeDist = RenderTestCube.computeCameraDistance(2400, 1080);
-        assertTrue(Float.isFinite(portraitDist) && Float.isFinite(landscapeDist));
-        assertTrue("Portrait camera should pull back farther than landscape", portraitDist > landscapeDist);
-    }
-
-    @Test
-    public void developerSettingsLaunchesRenderTestActivityAndControlsWork() {
+    public void developerSettingsOpensSystem4RenderTest() {
         try (ActivityController<DeveloperSettingsActivity> controller =
                      Robolectric.buildActivity(DeveloperSettingsActivity.class).setup()) {
             DeveloperSettingsActivity activity = controller.get();
-            View renderRow = activity.findViewById(R.id.row_dev_render_test);
-            assertNotNull(renderRow);
-            renderRow.performClick();
+            activity.findViewById(R.id.row_dev_render_test).performClick();
             Intent started = Shadows.shadowOf(activity).getNextStartedActivity();
             assertNotNull(started);
             assertEquals(RenderTestActivity.class.getName(), started.getComponent().getClassName());
         }
+    }
 
+    private static void assertRenderLoad(RenderTestActivity activity, int selected, int sprites) {
+        assertTrue(activity.findViewById(R.id.render_test_preview).getClipToOutline());
+        assertEquals(activity.getString(R.string.dev_render_test_count, sprites),
+                activity.<TextView>findViewById(R.id.render_test_count).getText().toString());
+        for (int id : new int[]{R.id.render_test_light, R.id.render_test_normal, R.id.render_test_stress}) {
+            TextView option = activity.findViewById(id);
+            assertEquals(id == selected, option.isSelected());
+            String label = option.getText().toString();
+            assertTrue(label, label.matches("[^\\p{Nd}\\r\\n]+"));
+        }
+    }
+
+    private static int startRenderTest(RenderTestActivity activity, int height, int sprites) {
+        View start = activity.findViewById(R.id.render_test_start);
+        assertTrue(start.isEnabled());
+        start.performClick();
+        assertFalse(start.isEnabled());
+        ShadowActivity.IntentForResult run =
+                Shadows.shadowOf(activity).getNextStartedActivityForResult();
+        assertNotNull(run);
+        assertEquals(System4RenderActivity.class.getName(), run.intent.getComponent().getClassName());
+        assertEquals(height, run.intent.getIntExtra(System4RenderActivity.EXTRA_HEIGHT, -1));
+        assertEquals(sprites, run.intent.getIntExtra(System4RenderActivity.EXTRA_SPRITES, -1));
+        return run.requestCode;
+    }
+
+    @Test
+    @Config(qualifiers = "port")
+    public void renderTestDefaultsAndCancellationAllowRetryWithDifferentLoad() {
         try (ActivityController<RenderTestActivity> controller =
                      Robolectric.buildActivity(RenderTestActivity.class).setup()) {
             RenderTestActivity activity = controller.get();
-            assertNotNull(activity.findViewById(R.id.render_test_surface));
-            android.widget.TextView btnPause = activity.findViewById(R.id.btn_render_pause);
-            android.widget.TextView btnWire = activity.findViewById(R.id.btn_render_wireframe);
-            View btnPreset512 = activity.findViewById(R.id.btn_render_preset_512);
-            View btnReset = activity.findViewById(R.id.btn_render_reset);
+            assertEquals(View.GONE, activity.findViewById(R.id.render_test_result).getVisibility());
+            assertTrue(activity.findViewById(R.id.render_test_720p).isSelected());
+            assertRenderLoad(activity, R.id.render_test_normal, 96);
+            int request = startRenderTest(activity, 720, 96);
+            activity.onActivityResult(request, Activity.RESULT_CANCELED, null);
+            assertEquals(View.VISIBLE, activity.findViewById(R.id.render_test_interrupted).getVisibility());
+            assertEquals(View.GONE, activity.findViewById(R.id.render_test_result).getVisibility());
 
-            assertEquals(activity.getString(R.string.dev_render_test_pause), btnPause.getText().toString());
-            btnPause.performClick();
-            assertEquals(activity.getString(R.string.dev_render_test_resume), btnPause.getText().toString());
+            activity.findViewById(R.id.render_test_1080p).performClick();
+            activity.findViewById(R.id.render_test_light).performClick();
+            assertRenderLoad(activity, R.id.render_test_light, 24);
+            controller.recreate();
+            activity = controller.get();
+            assertRenderLoad(activity, R.id.render_test_light, 24);
+            assertTrue(activity.findViewById(R.id.render_test_1080p).isSelected());
+            request = startRenderTest(activity, 1080, 24);
+            activity.onActivityResult(request, Activity.RESULT_OK, null);
+            assertEquals(View.VISIBLE, activity.findViewById(R.id.render_test_interrupted).getVisibility());
+            assertTrue(activity.findViewById(R.id.render_test_start).isEnabled());
+        }
+    }
 
-            assertEquals(activity.getString(R.string.dev_render_test_wireframe), btnWire.getText().toString());
-            btnWire.performClick();
-            assertEquals(activity.getString(R.string.dev_render_test_solid), btnWire.getText().toString());
+    @Test
+    @Config(qualifiers = "land")
+    public void renderTestKeepsMeasuredProfileWhenChangingNextRunAndRecreating() {
+        try (ActivityController<RenderTestActivity> controller =
+                     Robolectric.buildActivity(RenderTestActivity.class).setup()) {
+            RenderTestActivity activity = controller.get();
+            activity.findViewById(R.id.render_test_1440p).performClick();
+            activity.findViewById(R.id.render_test_stress).performClick();
+            assertRenderLoad(activity, R.id.render_test_stress, 384);
+            int request = startRenderTest(activity, 1440, 384);
+            RenderTestResult result = new RenderTestResult(1440, 384, 90, 86.4, 73.0,
+                    14.25, 20.5, 123L, 45L, 120f, new float[]{11f, 12f, 15f, 20.5f});
+            activity.onActivityResult(request, Activity.RESULT_OK, result.toIntent());
+            assertEquals(View.VISIBLE, activity.findViewById(R.id.render_test_result).getVisibility());
+            assertEquals(View.GONE, activity.findViewById(R.id.render_test_interrupted).getVisibility());
+            assertTrue(activity.findViewById(R.id.render_test_chart) instanceof FrameTimeChart);
+            assertEquals(activity.getString(R.string.dev_render_test_fps, 86.4),
+                    activity.<TextView>findViewById(R.id.render_test_average).getText().toString());
+            assertEquals(activity.getString(R.string.dev_render_test_fps, 73.0),
+                    activity.<TextView>findViewById(R.id.render_test_minimum).getText().toString());
+            assertEquals(activity.getString(R.string.dev_render_test_percentiles, 14.25, 20.5),
+                    activity.<TextView>findViewById(R.id.render_test_percentiles).getText().toString());
 
-            btnPreset512.performClick();
-            btnReset.performClick();
-            assertEquals(activity.getString(R.string.dev_render_test_pause), btnPause.getText().toString());
-            assertEquals(activity.getString(R.string.dev_render_test_wireframe), btnWire.getText().toString());
+            activity.findViewById(R.id.render_test_light).performClick();
+            controller.recreate();
+            activity = controller.get();
+            assertRenderLoad(activity, R.id.render_test_light, 24);
+            assertTrue(activity.findViewById(R.id.render_test_1440p).isSelected());
+            assertEquals(View.VISIBLE, activity.findViewById(R.id.render_test_result).getVisibility());
+            assertEquals(activity.getString(R.string.dev_render_test_profile, 1440, 384, 90),
+                    activity.<TextView>findViewById(R.id.render_test_profile).getText().toString());
+            assertEquals(activity.getString(R.string.dev_render_test_memory, 123L, 45L),
+                    activity.<TextView>findViewById(R.id.render_test_memory).getText().toString());
         }
     }
 }

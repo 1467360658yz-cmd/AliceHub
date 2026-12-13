@@ -332,6 +332,8 @@ int main(void) {
         self._compile_and_run(source)
 
     def test_rance02_encounter_rate_modifier_and_fast_path(self):
+        clamp = extract_function("src/modifier.c", "vm_dd_clamp")
+        clamp_double = extract_function("src/modifier.c", "vm_dd_clamp_double")
         fn_on_enc = extract_function("src/modifier.c", "r02_on_rand_encount")
         fn_locks = extract_function("src/modifier.c", "vm_enforce_r02_locks")
         fn_action = extract_function("src/modifier.c", "vm_execute_r02_action")
@@ -360,6 +362,7 @@ int main(void) {
 
         source = r"""
 #include <assert.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -421,9 +424,7 @@ static struct page *r03_checked_page(int slot, int type, int subtype, int vars) 
     if (slot == 4 && type == ARRAY_PAGE) return &g_ab;
     return NULL;
 }
-static int vm_dd_clamp(double n, int low, int high) { return n < low ? low : n > high ? high : (int)n; }
-
-""" + fn_on_enc + "\n" + fn_locks + "\n" + fn_action + "\n" + fn_live + r"""
+""" + clamp + "\n" + clamp_double + "\n" + fn_on_enc + "\n" + fn_locks + "\n" + fn_action + "\n" + fn_live + r"""
 
 static void r02_after_return_hook(void) {
 """ + r02_after_body + r"""
@@ -795,6 +796,12 @@ char *savedir_path(const char *filename) {
 }
 const char *display_utf0(const char *s) { return s ? s : ""; }
 bool save_symbols_equal(const char *a, const char *b) { return strcmp(a, b) == 0; }
+// Numeric registers should never enter the text migration path.
+bool save_text_looks_like_utf8_cjk(const char *s, size_t n) { (void)s; (void)n; abort(); }
+bool save_is_strict_utf8(const char *s, size_t n) { (void)s; (void)n; abort(); }
+char *save_transcode_utf8_to_cstr(const char *s, size_t n, bool gbk, size_t *out) {
+    (void)s; (void)n; (void)gbk; (void)out; abort();
+}
 FILE *atomic_save_open(const char *path, const char *mode, char **tmp_path_out) {
     char *tmp = malloc(strlen(path) + 8);
     sprintf(tmp, "%s.tmp", path);

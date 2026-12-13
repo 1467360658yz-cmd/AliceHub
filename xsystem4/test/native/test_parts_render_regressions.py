@@ -36,6 +36,7 @@ class FontSessionTests(unittest.TestCase):
         harness = r'''
 #include <assert.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #define ALICEHUB_IOS
@@ -52,6 +53,8 @@ static struct font_metrics font_metrics;
 static struct { const char *fnl_path; } config;
 static struct { int version; } *ain;
 static bool font_initialized, gfx_text_advance_edges, game_rance7_mg;
+static bool user_font_loaded[2], user_font_failed;
+static uint64_t glyph_lru_clock;
 static struct font *font_ttf[2], *font_fnl[MAX_FNL_FONTS];
 static struct fnl *session_fnl;
 static float fnl_substitute_scales[MAX_FNL_FONTS];
@@ -97,8 +100,11 @@ int main(void) {
     assert(gfx_text_advance_edges && fnl_substitute_count == 1);
     glyph_cache_trackers = malloc(16);
     nr_glyph_cache_trackers = cap_glyph_cache_trackers = 1;
+    glyph_lru_clock = 7;
+    user_font_loaded[0] = user_font_loaded[1] = user_font_failed = true;
     font_metrics.size = 99;
     gfx_font_fini();
+    assert(!glyph_lru_clock && !user_font_loaded[0] && !user_font_loaded[1] && !user_font_failed);
     assert(released == 2 && !glyph_cache_trackers && !nr_glyph_cache_trackers);
     assert(!font_ttf[0] && !gfx_text_advance_edges && font_metrics.size == 16);
     assert(!text_sprite_ts.font_size && text_sprite_ts.face == 0 && text_sprite_ts.size == 16);
@@ -1422,7 +1428,7 @@ int main(void) {
 
     def test_save_flags_have_version_gate(self):
         save = (ROOT / 'src/parts/save.c').read_text()
-        self.assertIn('#define CURRENT_SAVE_VERSION 36', save)
+        self.assertIn('#define CURRENT_SAVE_VERSION 38', save)
         for axis in ('lr', 'tb'):
             self.assertIn(f'iarray_write(w, parts->reverse_{axis});', save)
             self.assertIn(f'parts->reverse_{axis} = version >= 32 ? !!iarray_read(r) : false;', save)

@@ -494,7 +494,33 @@ int main(void) {
 
 #define EGL_DRAW_SURFACE_ENUM 0x3059
 #define ANDROID_LOG_WARN 5
-#define ANDROID_FRAME_PERIOD_NS 16666667LL
+static int64_t now_ns = 1000000000LL, submit_ns;
+static unsigned sleeps;
+static int simulated_clock(clockid_t id, struct timespec *out) {
+    assert(id == CLOCK_MONOTONIC);
+    out->tv_sec = now_ns / 1000000000LL;
+    out->tv_nsec = now_ns % 1000000000LL;
+    return 0;
+}
+static int simulated_sleep(clockid_t id, int flags, const struct timespec *deadline, struct timespec *unused) {
+    assert(id == CLOCK_MONOTONIC && flags == TIMER_ABSTIME && !unused);
+    now_ns = deadline->tv_sec * 1000000000LL + deadline->tv_nsec;
+    ++sleeps;
+    return 0;
+}
+#define clock_gettime simulated_clock
+#define clock_nanosleep simulated_sleep
+#include "frame_pacer.h"
+static uint64_t android_rendered_frames;
+static int64_t last_swap_ns;
+static struct android_frame_pacer s_pacer;
+static int s_refresh_hz;
+static int64_t s_refresh_check_ns;
+static unsigned collected_frames;
+static void frame_stats_record(int64_t now_ns) {
+    assert(now_ns > 0 && last_swap_ns == now_ns);
+    collected_frames++;
+}
 #define SDL_SYSWM_ANDROID 5
 #define SDL_VERSION(x) do { (x)->major = 2; } while (0)
 
@@ -564,7 +590,6 @@ static unsigned int (*s_pfn_egl_pres_time)(void *, void *, int64_t) = NULL;
 static void *(*s_pfn_egl_cur_dpy)(void) = NULL;
 static int64_t s_adpf_min_interval_ns = 16000000LL;
 static int64_t s_last_adpf_report_ns = 0;
-static int64_t s_last_frame_end_ns = 0;
 static int64_t s_work_start_ns = 0;
 static int64_t s_frame_sleep_ns = 0;
 static int64_t s_work_cputime_start_ns = 0;
@@ -594,9 +619,8 @@ static void *(*s_pfn_egl_cur_surf)(int) = mock_get_cur_surf;
 static bool is_app_in_background(void) { return s_android_in_background; }
 static int __android_log_print(int prio, const char *tag, const char *fmt, ...) { (void)prio; (void)tag; (void)fmt; return 0; }
 static void trace_resume_gl_state(const char *p) { (void)p; }
-static int64_t android_monotonic_ns(void) { return 1000000LL; }
 static int64_t android_thread_cputime_ns(void) { return 1000000LL; }
-static void android_reset_pacer_timestamps(void) { s_last_frame_end_ns = 0; }
+static void android_reset_pacer_timestamps(void) { s_pacer.last_end_ns = 0; }
 static int SDL_GetWindowDisplayIndex(SDL_Window *w) { (void)w; return 0; }
 static int SDL_GetCurrentDisplayMode(int idx, SDL_DisplayMode *dm) { (void)idx; dm->refresh_rate = 60; return 0; }
 static bool SDL_GetWindowWMInfo(SDL_Window *w, SDL_SysWMinfo *info) {
@@ -630,6 +654,7 @@ static SDL_GLContext SDL_GL_CreateContext(SDL_Window *w) {
 static void SDL_GL_DeleteContext(SDL_GLContext ctx) { (void)ctx; }
 static void SDL_GL_SwapWindow(SDL_Window *w) {
     (void)w;
+    submit_ns = now_ns;
     const char *err = (swap_call_idx < 4) ? next_swap_errors[swap_call_idx] : NULL;
     swap_call_idx++;
     if (err)
@@ -731,10 +756,44 @@ int main(void) {
     assert(swap_call_idx == 2);
     assert(last_swap_succeeded == false);
     assert(has_backup_main_surface == true);
+    // Only successful swaps contribute to performance statistics, even on retries.
+    assert(android_rendered_frames == 2 && collected_frames == 2);
+
+    // The cap must space submissions, even if rendering alternates between
+    // cheap and expensive frames. The swap returns immediately with VSync off.
+    frame_pacer_init(&s_pacer, "30");
+    swap_call_idx = 4;
+    gfx_swap();
+    for (int i = 0; i < 10; ++i) {
+        int64_t prev = submit_ns;
+        now_ns += i % 2 ? 4000000LL : 24000000LL;
+        gfx_swap();
+        assert(submit_ns - prev == s_pacer.period_ns);
+        assert(now_ns == submit_ns && s_work_start_ns == submit_ns);
+    }
+    assert(sleeps == 10);
+    now_ns += 55000000LL; // An over-budget frame must not wait again.
+    gfx_swap();
+    assert(sleeps == 10 && submit_ns == now_ns);
+
+    // Retrying a failed swap must not wait for another frame.
+    swap_call_idx = 0;
+    next_swap_errors[0] = "EGL_BAD_SURFACE";
+    next_swap_errors[1] = NULL;
+    gfx_swap();
+    assert(sleeps == 11 && swap_call_idx == 2 && last_swap_succeeded);
+
+    // With VSync, the test and HUD must use the successful swap timestamp,
+    // even if the limiter subsequently sleeps until the next deadline.
+    wait_vsync = true;
+    swap_call_idx = 4;
+    now_ns += 4000000LL;
+    gfx_swap();
+    assert(sleeps == 12 && last_swap_ns == submit_ns && last_swap_ns < now_ns);
     return 0;
 }
 """
-        run_c_program(code, ["-D__ANDROID__"])
+        run_c_program(code, ["-D__ANDROID__", "-I", str(ROOT / "cmake/android")])
 
     def test_android_lifecycle_and_effect_invariants(self):
         sdl_act = (ROOT / "project/app/src/main/java/org/libsdl/app/SDLActivity.java").read_text(encoding="utf-8")

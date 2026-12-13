@@ -102,6 +102,7 @@ class SettingsActivity : ThemedActivity() {
         super.onCreate(savedInstanceState)
         pendingLinkAfterStoragePermission = savedInstanceState?.getBoolean(STATE_PENDING_LINK_PERMISSION) == true
         setContentView(R.layout.activity_settings)
+        enableScrollRefresh(findViewById<ScrollView>(R.id.settings_scroll_view))
         actionBar?.setDisplayHomeAsUpEnabled(true)
 
         findViewById<View>(R.id.settings_appearance_card).clipToOutline = true
@@ -128,8 +129,8 @@ class SettingsActivity : ThemedActivity() {
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_refresh, accent))
         findViewById<ImageView>(R.id.icon_settings_download_concurrency)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_download_concurrency, accent))
-        findViewById<ImageView>(R.id.icon_settings_touch_guide)
-            .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_touch_guide, accent))
+        findViewById<ImageView>(R.id.icon_settings_target_fps)
+            .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_tune, accent))
         findViewById<ImageView>(R.id.icon_settings_gamepad)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_gamepad, accent))
         findViewById<ImageView>(R.id.icon_settings_clear_cache)
@@ -186,13 +187,9 @@ class SettingsActivity : ThemedActivity() {
         findViewById<View>(R.id.row_settings_download_concurrency).setOnClickListener {
             showDownloadConcurrencyDialog()
         }
-        findViewById<View>(R.id.row_settings_touch_guide).setOnClickListener {
-            TouchControlsGuide.showDialog(
-                activity = this,
-                initialEngine = TouchGuideEngine.SYSTEM_35,
-                accentColor = UiKit.primaryColor(this),
-                onDialogCreated = { trackDialog(it) }
-            )
+        findViewById<View>(R.id.row_settings_target_fps).setOnClickListener {
+            if (isFinishing || isDestroyed) return@setOnClickListener
+            trackDialog(targetFpsPicker(this) { bindTargetFps(it.targetFps) }.show())
         }
         findViewById<View>(R.id.row_settings_gamepad).setOnClickListener {
             startActivity(Intent(this, GamepadSettingsActivity::class.java))
@@ -454,7 +451,15 @@ class SettingsActivity : ThemedActivity() {
         return super.onOptionsItemSelected(item)
     }
 
+    private fun bindTargetFps(fps: Int) {
+        val label = getString(R.string.target_fps_value, fps)
+        findViewById<TextView>(R.id.value_settings_target_fps).text = label
+        findViewById<View>(R.id.row_settings_target_fps).contentDescription =
+            getString(R.string.target_fps_title) + ", " + label
+    }
+
     private fun refreshSettingsUi() {
+        bindTargetFps(DeveloperConfig.load(this).targetFps)
         val mode = AppSettings.getThemeMode(this)
         findViewById<TextView>(R.id.value_settings_theme).text = when (mode) {
             AppSettings.THEME_LIGHT -> getString(R.string.theme_light)
@@ -893,7 +898,7 @@ class SettingsActivity : ThemedActivity() {
         else -> R.string.palette_indigo_short
     })
 
-    private fun palettePreviewColors(palette: String): PalettePreview = when (palette) {
+    private fun palettePreviewColors(palette: String, state: PaletteStripState): PalettePreview = when (palette) {
         AppSettings.PALETTE_MONET -> PalettePreview(
             primary = getColor(R.color.monet_primary),
             onPrimary = getColor(R.color.monet_on_primary),
@@ -931,7 +936,7 @@ class SettingsActivity : ThemedActivity() {
             canvasBg = getColor(R.color.violet_bg)
         )
         AppSettings.PALETTE_CUSTOM -> {
-            val tokens = CustomPalette.derive(AppSettings.getCustomPaletteColor(this), UiKit.isNight(this))
+            val tokens = CustomPalette.derive(state.seed, state.night)
             PalettePreview(
                 primary = tokens.primary,
                 onPrimary = tokens.onPrimary,
@@ -947,8 +952,14 @@ class SettingsActivity : ThemedActivity() {
         )
     }
 
+    private data class PaletteStripState(val palette: String, val seed: Int, val night: Boolean)
+    private var paletteStripState: PaletteStripState? = null
+
     private fun rebuildPaletteStrip(activePalette: String) {
         val strip = findViewById<LinearLayout>(R.id.settings_palette_strip) ?: return
+        val state = PaletteStripState(activePalette, AppSettings.getCustomPaletteColor(this), UiKit.isNight(this))
+        if (paletteStripState == state) return
+        paletteStripState = state
         strip.removeAllViews()
         val swatchSize = UiKit.dpInt(this, 48)
         val itemWidth = UiKit.dpInt(this, 62)
@@ -961,7 +972,7 @@ class SettingsActivity : ThemedActivity() {
         val palettes = AppSettings.availableColorPalettes()
         palettes.forEachIndexed { idx, palette ->
             val selected = palette == activePalette
-            val colors = palettePreviewColors(palette)
+            val colors = palettePreviewColors(palette, state)
             val fullName = colorPaletteLabel(palette)
             val shortName = colorPaletteShortLabel(palette)
 

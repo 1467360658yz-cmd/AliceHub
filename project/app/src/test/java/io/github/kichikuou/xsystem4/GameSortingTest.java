@@ -3,6 +3,8 @@ package io.github.kichikuou.xsystem4;
 import android.app.Activity;
 import android.content.Context;
 import android.content.res.Configuration;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.view.ContextThemeWrapper;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -13,6 +15,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -270,6 +273,56 @@ public class GameSortingTest {
                 .getDeclaredConstructor(Activity.class, GameList.class, String.class);
         ctor.setAccessible(true); return (BaseAdapter) ctor.newInstance(activity, list, GameCatalog.INSTANCE.getRunningGameRoot(activity));
     }
+
+    public static class CountingActivity extends Activity {
+        int filesDirLookups;
+        @Override public File getFilesDir() {
+            filesDirLookups++;
+            return super.getFilesDir();
+        }
+    }
+
+    @Test @Config(qualifiers = "night")
+    public void launcherBindsRowsWithoutRecheckingPaletteFiles() throws Exception {
+        try (ActivityController<CountingActivity> controller =
+                     Robolectric.buildActivity(CountingActivity.class).setup()) {
+            CountingActivity host = controller.get();
+            host.setTheme(R.style.Theme_Launcher);
+            activity = host;
+            AppSettings.INSTANCE.setGameFavorite(host, GameCatalog.ID_RANCE10, true);
+            AppSettings.INSTANCE.setColorPalette(host, AppSettings.PALETTE_CUSTOM);
+            AppSettings.INSTANCE.setCustomPaletteColor(host, 0xff3068cc);
+            CustomPalette.Tokens colors = CustomPalette.activeTokens(host);
+            GameList list = new GameList(host);
+            try {
+                BaseAdapter rows = adapter(list);
+                AppSettings.INSTANCE.setCustomPaletteColor(host, 0xffca3050);
+                host.filesDirLookups = 0;
+                View header = rows.getView(0, null, null);
+                View card = rows.getView(1, null, null);
+                assertEquals(0, host.filesDirLookups);
+                assertEquals(colors.getPrimary(),
+                        ((TextView) header.findViewById(R.id.section_header_title)).getCurrentTextColor());
+                TextView chip = card.findViewById(R.id.translation_badge);
+                assertEquals(colors.getTonePrimaryFg(), chip.getCurrentTextColor());
+                assertEquals(colors.getTonePrimaryBg(),
+                        ((GradientDrawable) chip.getBackground()).getColor().getDefaultColor());
+                LayerDrawable ripple = (LayerDrawable) card.findViewById(R.id.card_container).getBackground();
+                LayerDrawable layers = (LayerDrawable) ripple.getDrawable(0);
+                assertEquals(colors.getSurface(),
+                        ((GradientDrawable) layers.getDrawable(0)).getColor().getDefaultColor());
+
+                // A recreated launcher must pick up the new seed.
+                View fresh = adapter(list).getView(0, null, null);
+                int primary = ((TextView) fresh.findViewById(R.id.section_header_title)).getCurrentTextColor();
+                assertNotEquals(colors.getPrimary(), primary);
+                assertEquals(UiKit.INSTANCE.primaryColor(host), primary);
+            } finally {
+                list.close();
+            }
+        }
+    }
+
     private void call(Object target, String name, Object... args) throws Exception {
         Class<?>[] types = Arrays.stream(args).map(Object::getClass).toArray(Class<?>[]::new);
         java.lang.reflect.Method method = target.getClass().getDeclaredMethod(name, types);

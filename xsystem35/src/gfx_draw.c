@@ -133,15 +133,16 @@ void gfx_updateScreen(void) {
 	else
 		sdl_RenderTexture(gfx_renderer, gfx_texture, NULL, NULL);
 	modal_render_overlay();
-#ifdef __ANDROID__
-	gfx_android_on_pre_swap();
-#endif
 #if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 	switch_controls_draw_sdl(gfx_renderer);
+#endif
+#ifdef __ANDROID__
+	gfx_android_on_pre_swap();
 #endif
 	SDL_RenderPresent(gfx_renderer);
 #ifdef __ANDROID__
 	__atomic_fetch_add(&s35_android_rendered_frames, 1, __ATOMIC_RELAXED);
+	gfx_android_post_present_wait();
 #endif
 	gfx_dirty = false;
 }

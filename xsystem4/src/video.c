@@ -31,6 +31,8 @@
 #ifdef __ANDROID__
 #include <SDL_syswm.h>
 #include <dlfcn.h>
+#include "../../cmake/android/frame_pacer.h"
+#include "../../cmake/android/frame_stats.h"
 #include <time.h>
 #include <unistd.h>
 #include <sys/prctl.h>
@@ -39,6 +41,12 @@
 #include <android/log.h>
 #include <jni.h>
 static volatile uint64_t android_rendered_frames = 0;
+// Render thread only. The test uses the same instant as the HUD, before limiter sleep.
+static int64_t last_swap_ns;
+int64_t gfx_android_last_swap_ns(void)
+{
+	return last_swap_ns;
+}
 #endif
 static bool effective_wait_vsync(bool requested);
 
@@ -797,8 +805,6 @@ static bool frame_presented_for_update_view = false;
 static bool wait_vsync = true;
 
 #define EGL_DRAW_SURFACE_ENUM 0x3059
-#define ANDROID_ADPF_TARGET_NS 12500000LL
-#define ANDROID_FRAME_PERIOD_NS 16666667LL
 #define ANDROID_CONTEXT_BACKUP_BUDGET_NS 200000000LL
 typedef void *(*pfn_eglGetCurrentDisplay_t)(void);
 typedef void *(*pfn_eglGetCurrentSurface_t)(int readdraw);
@@ -831,20 +837,14 @@ static pfn_adpf_close_session_t s_pfn_adpf_close = NULL;
 static int64_t s_adpf_min_interval_ns = 16000000LL;
 static int64_t s_last_adpf_report_ns = 0;
 
-static int64_t s_last_frame_end_ns = 0;
+static struct android_frame_pacer s_pacer;
+static int s_refresh_hz;
+static int64_t s_refresh_check_ns;
 static int64_t s_work_start_ns = 0;
 static int64_t s_frame_sleep_ns = 0;
 static int64_t s_work_cputime_start_ns = 0;
 static bool s_android_in_background = false;
 static bool s_adpf_needs_focus_refresh = false;
-
-static inline int64_t android_monotonic_ns(void)
-{
-	struct timespec ts;
-	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
-		return 0;
-	return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
-}
 
 static void *android_get_window_egl_surface(SDL_Window *window, void **out_native_window)
 {
@@ -1024,7 +1024,9 @@ static void android_apply_render_thread_sched(void)
 
 static void android_reset_pacer_timestamps(void)
 {
-	s_last_frame_end_ns = 0;
+	s_pacer.last_end_ns = 0;
+	s_refresh_check_ns = 0;
+	frame_stats_reset();
 	s_work_start_ns = 0;
 	s_frame_sleep_ns = 0;
 	s_work_cputime_start_ns = 0;
@@ -1053,11 +1055,13 @@ static void android_adpf_open_session(void)
 			s_adpf_min_interval_ns = rate;
 	}
 	int32_t tid = (int32_t)gettid();
-	s_adpf_session = s_pfn_adpf_create(mgr, &tid, 1, ANDROID_ADPF_TARGET_NS);
+	s_adpf_session = s_pfn_adpf_create(mgr, &tid, 1, s_pacer.period_ns * 3 / 4);
 }
 
 static void android_perf_pacing_init(void)
 {
+	frame_pacer_init(&s_pacer, SDL_getenv("ALICEHUB_TARGET_FPS"));
+	android_reset_pacer_timestamps();
 	SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
 	SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE_PAUSEAUDIO, "1");
 	android_apply_render_thread_sched();
@@ -1949,9 +1953,12 @@ static bool effective_wait_vsync(bool requested)
 void gfx_set_wait_vsync(bool wait)
 {
 	wait_vsync = effective_wait_vsync(wait);
+#ifdef __ANDROID__
+	gfx_reset_frame_pacer();
+#else
 	if (gfx_initialized)
 		SDL_GL_SetSwapInterval(wait_vsync ? 1 : 0);
-	gfx_reset_frame_pacer();
+#endif
 }
 
 void gfx_reset_frame_pacer(void)
@@ -2137,6 +2144,19 @@ static inline bool texture_targets_view(const Texture *t)
 		return true;
 	return false;
 }
+
+#ifdef __ANDROID__
+// Render thread only. At most one sprite-engine wait is redundant per swap.
+// Keep this separate from the UpdateView marker, which may already be consumed.
+bool gfx_consume_high_fps_swap(void)
+{
+	static uint64_t previous;
+	uint64_t current = __atomic_load_n(&android_rendered_frames, __ATOMIC_RELAXED);
+	bool presented = current != previous;
+	previous = current;
+	return presented && last_swap_succeeded && s_pacer.last_end_ns > 0 && s_pacer.fps > 60;
+}
+#endif
 
 void gfx_mark_frame_presented(void)
 {
@@ -2326,9 +2346,9 @@ void gfx_swap(void)
 		}
 		if (actual_ns < 500000LL)
 			actual_ns = 500000LL;
-		else if (actual_ns > 20000000LL)
-			actual_ns = 20000000LL;
-		if (actual_ns >= 10500000LL ||
+		else if (actual_ns > s_pacer.period_ns * 2)
+			actual_ns = s_pacer.period_ns * 2;
+		if (actual_ns >= s_pacer.period_ns * 5 / 8 ||
 		    (work_end_ns - s_last_adpf_report_ns) >= s_adpf_min_interval_ns) {
 			s_pfn_adpf_report(s_adpf_session, actual_ns);
 			s_last_adpf_report_ns = work_end_ns;
@@ -2336,38 +2356,21 @@ void gfx_swap(void)
 	}
 	s_frame_sleep_ns = 0;
 
-	if (wait_vsync && s_last_frame_end_ns > 0 &&
+	if (wait_vsync && s_pacer.last_end_ns > 0 &&
 	    s_pfn_egl_pres_time && s_pfn_egl_cur_dpy && s_pfn_egl_cur_surf) {
-		/*
-		 * Only hint presentation time on >=105Hz panels (e.g. 120Hz/144Hz that
-		 * did not switch to 60Hz). Use +12.0ms so it skips the +8.33ms intermediate
-		 * 120Hz VSync while keeping ~4.7ms headroom before SurfaceFlinger's 16.67ms
-		 * latch window. On 60Hz/90Hz panels, a future timestamp misses VSync and
-		 * halves output to 30fps/45fps.
-		 */
-		static int s_cached_disp_idx = -2;
-		static int s_cached_vp_w = -1;
-		static int s_cached_vp_h = -1;
-		static int64_t s_cached_hz_ts = 0;
-		static bool s_cached_high_hz = false;
-		int disp_idx = sdl.window ? SDL_GetWindowDisplayIndex(sdl.window) : -1;
-		if (disp_idx != s_cached_disp_idx || sdl.viewport.w != s_cached_vp_w ||
-		    sdl.viewport.h != s_cached_vp_h || (work_end_ns - s_cached_hz_ts) >= 2000000000LL) {
+		if (!s_refresh_check_ns || work_end_ns - s_refresh_check_ns >= 2000000000LL) {
+			int display = sdl.window ? SDL_GetWindowDisplayIndex(sdl.window) : -1;
 			SDL_DisplayMode dm;
-			s_cached_high_hz = (disp_idx >= 0 && SDL_GetCurrentDisplayMode(disp_idx, &dm) == 0 && dm.refresh_rate >= 105);
-			s_cached_disp_idx = disp_idx;
-			s_cached_vp_w = sdl.viewport.w;
-			s_cached_vp_h = sdl.viewport.h;
-			s_cached_hz_ts = work_end_ns;
+			s_refresh_hz = display >= 0 && SDL_GetCurrentDisplayMode(display, &dm) == 0
+				? dm.refresh_rate : 0;
+			s_refresh_check_ns = work_end_ns;
 		}
-		if (s_cached_high_hz) {
-			int64_t present_ns = s_last_frame_end_ns + 12000000LL;
-			if (present_ns > work_end_ns && (present_ns - work_end_ns) < 25000000LL) {
-				void *dpy = s_pfn_egl_cur_dpy();
-				void *surf = dpy ? s_pfn_egl_cur_surf(EGL_DRAW_SURFACE_ENUM) : NULL;
-				if (dpy && surf)
-					s_pfn_egl_pres_time(dpy, surf, present_ns);
-			}
+		int64_t present_ns = frame_pacer_presentation(&s_pacer, s_refresh_hz, work_end_ns);
+		if (present_ns) {
+			void *dpy = s_pfn_egl_cur_dpy();
+			void *surf = dpy ? s_pfn_egl_cur_surf(EGL_DRAW_SURFACE_ENUM) : NULL;
+			if (dpy && surf)
+				s_pfn_egl_pres_time(dpy, surf, present_ns);
 		}
 	}
 #endif
@@ -2387,6 +2390,8 @@ void gfx_swap(void)
 #endif
 #ifdef __ANDROID__
 	static int swap_retry_depth = 0;
+	if (!swap_retry_depth)
+		frame_pacer_before_swap(&s_pacer, wait_vsync);
 	SDL_ClearError();
 	SDL_GL_SwapWindow(sdl.window);
 	const char *swap_err = SDL_GetError();
@@ -2469,28 +2474,9 @@ void gfx_swap(void)
 
 #ifdef __ANDROID__
 	int64_t after_swap_ns = android_monotonic_ns();
-	if (wait_vsync && after_swap_ns > 0) {
-		int64_t target_end_ns = (s_last_frame_end_ns > 0)
-			? (s_last_frame_end_ns + ANDROID_FRAME_PERIOD_NS) : 0;
-		if (target_end_ns > after_swap_ns + 300000LL &&
-		    (target_end_ns - after_swap_ns) < 17000000LL) {
-			struct timespec ts = {
-				.tv_sec  = (time_t)(target_end_ns / 1000000000LL),
-				.tv_nsec = (long)(target_end_ns % 1000000000LL),
-			};
-			while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {
-			}
-			after_swap_ns = android_monotonic_ns();
-		}
-		if (target_end_ns > 0 && after_swap_ns >= target_end_ns &&
-		    (after_swap_ns - target_end_ns) < 1500000LL)
-			s_last_frame_end_ns = target_end_ns;
-		else
-			s_last_frame_end_ns = after_swap_ns;
-	} else {
-		s_last_frame_end_ns = 0;
-	}
-	s_work_start_ns = after_swap_ns;
+	last_swap_ns = after_swap_ns;
+	frame_stats_record(after_swap_ns);
+	s_work_start_ns = frame_pacer_after_swap(&s_pacer, wait_vsync, after_swap_ns);
 	s_work_cputime_start_ns = android_thread_cputime_ns();
 	s_frame_sleep_ns = 0;
 #endif

@@ -47,6 +47,7 @@ import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import org.libsdl.app.SDLActivity
+import org.libsdl.app.SDLSurface
 import kotlin.math.abs
 
 // Intent for this activity must have the following extras:
@@ -218,6 +219,8 @@ class XSystem4Activity : SDLActivity() {
     private var loadingLabel: TextView? = null
     private var modifierOverlay: FloatingModifierOverlay? = null
     private var developerDebugHud: DeveloperDebugHud? = null
+    private var launchConfig = DeveloperConfig.Config()
+    val targetFps: Int get() = launchConfig.targetFps
     private var aiTranslatorOverlay: FloatingTranslatorOverlay? = null
     private var isActivityResumed = false
     private var ctrlOverlayContainer: FrameLayout? = null
@@ -479,6 +482,8 @@ class XSystem4Activity : SDLActivity() {
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     }
 
+    override fun createSDLSurface(context: Context): SDLSurface = SDLSurface(context, targetFps)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         ErrorReportKit.installUncaughtExceptionHandler(this)
         ErrorReportKit.ensureSeenBaselineInitialized(this, offsetMs = -1000L)
@@ -512,6 +517,10 @@ class XSystem4Activity : SDLActivity() {
         launchedInstanceKey = (intent?.getStringExtra(EXTRA_INSTANCE_KEY)
             ?: savedInstanceState?.getString(EXTRA_INSTANCE_KEY))
             ?.takeIf { it.isNotBlank() }
+        // SDL constructs the surface in super.onCreate(), before the SDL thread calls getArguments().
+        // Both must use the same launch-time value, including after a surface recreation.
+        launchConfig = DeveloperConfig.load(this)
+        GameCatalog.writeRunningTargetFps(this, targetFps)
         GameCatalog.writeRunningGameRoot(this, root)
         if (!isLegacySystem3Game) {
             GameCatalog.writeRunningTextEncoding(this, textEncoding)
@@ -525,7 +534,7 @@ class XSystem4Activity : SDLActivity() {
         // Apply immersive fullscreen directly without blocking UI thread on SDL wait(500)
         applyImmersiveFullscreen()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val devCfg = DeveloperConfig.load(this)
+        val devCfg = launchConfig
         if (devCfg.resumeTraceEnabled || devCfg.fullLogEnabled) {
             val appCtx = applicationContext
             SDLActivity.setResumeTraceOverride(true) { line ->
@@ -920,7 +929,7 @@ class XSystem4Activity : SDLActivity() {
         }
     }
 
-    private fun ensureDeveloperHudAttached(devCfg: DeveloperConfig.Config = DeveloperConfig.load(this)) {
+    private fun ensureDeveloperHudAttached(devCfg: DeveloperConfig.Config = launchConfig) {
         if (isFinishing || isDestroyed) return
         if (!devCfg.showPerfHud && !devCfg.showTouchDebug) return
         if (developerDebugHud == null) {
@@ -929,7 +938,10 @@ class XSystem4Activity : SDLActivity() {
                 isSystem3xGame() -> "Sys3.5"
                 else -> "Sys4"
             }
-            developerDebugHud = DeveloperDebugHud(this, engineLabel, devCfg).also { it.attach() }
+            developerDebugHud = DeveloperDebugHud(this, engineLabel, devCfg).also {
+                it.attach()
+                if (!isActivityResumed) it.onPause()
+            }
         }
     }
 
@@ -1207,6 +1219,7 @@ class XSystem4Activity : SDLActivity() {
     override fun onPause() {
         traceEditorReturn("onPause.begin")
         isActivityResumed = false
+        developerDebugHud?.onPause()
         aiTranslatorOverlay?.onActivityPause()
         releaseActiveInputs()
         resetMovieSkipOverlay()
@@ -1239,6 +1252,7 @@ class XSystem4Activity : SDLActivity() {
         traceEditorReturn("onResume.begin")
         super.onResume()
         isActivityResumed = true
+        developerDebugHud?.onResume()
         aiTranslatorOverlay?.onActivityResume()
         if (isLegacySystem3Game) {
             try {
@@ -1855,7 +1869,8 @@ class XSystem4Activity : SDLActivity() {
             return emptyArray()
         }
         GameCatalog.writeRunningGameRoot(this, gameRoot)
-        val devCfg = DeveloperConfig.load(this)
+        val devCfg = launchConfig
+        devCfg.applyRenderSettings(SDLActivity::nativeSetenv)
         val crashLogPath = java.io.File(getExternalFilesDir(null) ?: filesDir, "crash.log").absolutePath
         SDLActivity.nativeSetenv("XSYSTEM4_CRASH_LOG_PATH", crashLogPath)
         val aiLaunchCfg = AiTranslateConfig.load(this).effectiveForGame(currentAiTranslateGameKey())
@@ -1870,14 +1885,8 @@ class XSystem4Activity : SDLActivity() {
         if (devCfg.sdlVerboseLog) {
             SDLActivity.nativeSetenv("ALICEHUB_SDL_VERBOSE", "1")
         }
-        if (devCfg.glesDebugEnabled) {
-            SDLActivity.nativeSetenv("ALICEHUB_GLES_DEBUG", "1")
-        }
         if (devCfg.resumeTraceEnabled || devCfg.fullLogEnabled) {
             SDLActivity.nativeSetenv("ALICEHUB_RESUME_TRACE", "1")
-        }
-        if (devCfg.forceRgbaFbo) {
-            SDLActivity.nativeSetenv("ALICEHUB_FORCE_RGBA_FBO", "1")
         }
         val effectiveEngineLogLv = devCfg.effectiveEngineLogLevel()
         if (effectiveEngineLogLv > 0) {
@@ -1885,9 +1894,6 @@ class XSystem4Activity : SDLActivity() {
         }
         if (devCfg.sys35RendererOverride != DeveloperConfig.RENDERER_AUTO) {
             SDLActivity.nativeSetenv("ALICEHUB_2D_RENDERER", devCfg.sys35RendererOverride)
-        }
-        if (devCfg.vsyncOverride != DeveloperConfig.VSYNC_AUTO) {
-            SDLActivity.nativeSetenv("ALICEHUB_FORCE_VSYNC", devCfg.vsyncOverride)
         }
         if (devCfg.audioDriverOverride != DeveloperConfig.AUDIO_AUTO) {
             SDLActivity.nativeSetenv("SDL_AUDIODRIVER", devCfg.audioDriverOverride)
