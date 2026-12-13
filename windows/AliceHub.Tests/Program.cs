@@ -434,9 +434,9 @@ try
     using (var zip = new ZipArchive(zfs, ZipArchiveMode.Create))
     {
         var d1 = zip.CreateEntry("slot01.asd");
-        await using (var s = d1.Open()) await s.WriteAsync([0x11, 0x11]);
+        await using (var s = d1.Open()) await s.WriteAsync(new byte[] { 0x11, 0x11 });
         var d2 = zip.CreateEntry("slot01.asd");
-        await using (var s = d2.Open()) await s.WriteAsync([0x22, 0x22]);
+        await using (var s = d2.Open()) await s.WriteAsync(new byte[] { 0x22, 0x22 });
     }
     bool dupRejected = false;
     try { SaveManager.RestoreGameSaves(installedV2, dupSaveZip); } catch { dupRejected = true; }
@@ -449,9 +449,9 @@ try
     using (var zip = new ZipArchive(zfs, ZipArchiveMode.Create))
     {
         var c1 = zip.CreateEntry("Slot01.asd");
-        await using (var s = c1.Open()) await s.WriteAsync([0x33, 0x33]);
+        await using (var s = c1.Open()) await s.WriteAsync(new byte[] { 0x33, 0x33 });
         var c2 = zip.CreateEntry("slot01.asd");
-        await using (var s = c2.Open()) await s.WriteAsync([0x44, 0x44]);
+        await using (var s = c2.Open()) await s.WriteAsync(new byte[] { 0x44, 0x44 });
     }
     bool caseRejected = false;
     try { SaveManager.RestoreGameSaves(installedV2, caseAliasZip); } catch { caseRejected = true; }
@@ -494,7 +494,7 @@ try
     using (var zip = new ZipArchive(zfs, ZipArchiveMode.Create))
     {
         var bad = zip.CreateEntry("ADISK.DAT");
-        await using (var s = bad.Open()) await s.WriteAsync([0xFF, 0xFF]);
+        await using (var s = bad.Open()) await s.WriteAsync(new byte[] { 0xFF, 0xFF });
     }
     bool gameFileProtected = false;
     try { SaveManager.RestoreGameSaves(s3RootEntry, overwriteGameZip); } catch { gameFileProtected = true; }
@@ -573,6 +573,73 @@ try
     Check(legacyDsr is not null &&
           string.Equals(Path.GetFullPath(legacyDsr.SaveDirectory!), expectedDsrSave, StringComparison.OrdinalIgnoreCase),
         $"Legacy Hub System 4 DSR game resolves saves to xsystem4/saves/RanceDSR__SaveDataDSR (got '{legacyDsr?.SaveDirectory}')");
+
+    // 9h. Inline INI comments stripped for SaveFolder (quoted & unquoted)
+    string commentIniDir = Path.Combine(root, "comment_ini");
+    Directory.CreateDirectory(commentIniDir);
+    await File.WriteAllTextAsync(Path.Combine(commentIniDir, "AliceStart.ini"), "GameName = \"CommentTest\" ; inline\nSaveFolder = SaveDataCN ; translated saves\n");
+    Check(GameLibrary.ReadSystem4SaveFolder(commentIniDir) == "SaveDataCN",
+        $"Unquoted SaveFolder with semicolon comment strips comment (got '{GameLibrary.ReadSystem4SaveFolder(commentIniDir)}')");
+    await File.WriteAllTextAsync(Path.Combine(commentIniDir, "AliceStart.ini"), "GameName = \"CommentTest\"\nSaveFolder = \"SaveDataCN\" ; quoted comment\n");
+    Check(GameLibrary.ReadSystem4SaveFolder(commentIniDir) == "SaveDataCN",
+        $"Quoted SaveFolder with trailing comment strips comment (got '{GameLibrary.ReadSystem4SaveFolder(commentIniDir)}')");
+
+    // 9i. Separate primary & legacy installations with same name do NOT share saves
+    string dualInstallRoot = Path.Combine(root, "dual_install_saves");
+    string legacyPattonDir = Path.Combine(dualInstallRoot, "system3", "games", "Patton");
+    string legacyPattonSaves = Path.Combine(dualInstallRoot, "system3", "saves", "Patton");
+    string primaryPattonDir = Path.Combine(dualInstallRoot, "games", "Patton");
+    Directory.CreateDirectory(legacyPattonDir);
+    Directory.CreateDirectory(legacyPattonSaves);
+    Directory.CreateDirectory(primaryPattonDir);
+    await File.WriteAllBytesAsync(Path.Combine(legacyPattonDir, "ADISK.DAT"), adiskBytes);
+    await File.WriteAllBytesAsync(Path.Combine(legacyPattonSaves, "PSLEEP.DAT"), psleepBytes);
+    await File.WriteAllBytesAsync(Path.Combine(primaryPattonDir, "ADISK.DAT"), adiskBytes);
+    var dualScanned = GameLibrary.ScanGames(dualInstallRoot);
+    var dualLegacy = dualScanned.First(g => g.FolderPath.Contains("system3"));
+    var dualPrimary = dualScanned.First(g => !g.FolderPath.Contains("system3"));
+    Check(!string.Equals(Path.GetFullPath(dualLegacy.SaveDirectory!), Path.GetFullPath(dualPrimary.SaveDirectory!), StringComparison.OrdinalIgnoreCase),
+        $"Separate primary and legacy installations keep independent save paths ('{dualLegacy.SaveDirectory}' vs '{dualPrimary.SaveDirectory}')");
+
+    // 9j. Loose root saves carried over into configured SaveDataCN subfolder on reinstall
+    string looseReinstallRoot = Path.Combine(root, "loose_reinstall");
+    string looseGameDir = Path.Combine(looseReinstallRoot, "games", "LooseUpgrade");
+    Directory.CreateDirectory(looseGameDir);
+    await File.WriteAllTextAsync(Path.Combine(looseGameDir, "AliceStart.ini"), "GameName = \"LooseV1\"\n");
+    await File.WriteAllBytesAsync(Path.Combine(looseGameDir, "game.ain"), ainBytes);
+    await File.WriteAllBytesAsync(Path.Combine(looseGameDir, "slot01.asd"), localProgress);
+    byte[] iniCn = Encoding.UTF8.GetBytes("GameName = \"LooseV2\"\nSaveFolder = \"SaveDataCN\"\n");
+    string looseManifestJson = $$"""
+    {
+      "baseName": "LooseUpgrade",
+      "files": [
+        { "path": "AliceStart.ini", "key": "AliceStart.ini", "size": {{iniCn.Length}}, "sha256": "" },
+        { "path": "game.ain", "key": "game.ain", "size": {{ainBytes.Length}}, "sha256": "" }
+      ]
+    }
+    """;
+    OnlineManifest looseManifest = BinaryInstaller.ParseManifestJson(looseManifestJson, "demo");
+    GameEntry upgradedLoose = await BinaryInstaller.InstallFromManifestAsync(looseReinstallRoot, looseManifest, (f, _) =>
+        Task.FromResult<Stream>(new MemoryStream(f.RelativePath == "AliceStart.ini" ? iniCn : ainBytes)));
+    string carriedCnSave = Path.Combine(upgradedLoose.SaveDirectory!, "slot01.asd");
+    Check(upgradedLoose.SaveDirectory!.EndsWith("SaveDataCN", StringComparison.OrdinalIgnoreCase) &&
+          File.Exists(carriedCnSave) && (await File.ReadAllBytesAsync(carriedCnSave)).SequenceEqual(localProgress),
+        "Loose root saves are carried over into replacement's configured SaveDataCN subfolder");
+
+    // 9k. Persisted legacy .alicehub-launch-entry honored for both launch target and save key
+    string modLegacyRoot = Path.Combine(root, "mod_legacy_boot");
+    string modLegacyDir = Path.Combine(modLegacyRoot, "xsystem4", "games", "SengokuMod");
+    Directory.CreateDirectory(modLegacyDir);
+    await File.WriteAllTextAsync(Path.Combine(modLegacyDir, "AliceStart.ini"), "GameName = \"Base\"\nSaveFolder = \"SaveData\"\n");
+    await File.WriteAllTextAsync(Path.Combine(modLegacyDir, "ModAlt.ini"), "GameName = \"ModAlt\"\nSaveFolder = \"SaveDataDSR\"\n");
+    await File.WriteAllTextAsync(Path.Combine(modLegacyDir, ".alicehub-launch-entry"), "ModAlt.ini\n");
+    Check(GameLibrary.ValidateEngineTarget(GameEngine.System4, modLegacyDir, out string modTarget) &&
+          modTarget.EndsWith("ModAlt.ini", StringComparison.OrdinalIgnoreCase),
+        $"Persisted .alicehub-launch-entry selects ModAlt.ini for launch (got '{modTarget}')");
+    var modEntry = GameLibrary.ScanGames(modLegacyRoot).First(g => g.Id == "SengokuMod");
+    string expectedModSave = Path.GetFullPath(Path.Combine(modLegacyRoot, "xsystem4", "saves", "SengokuMod__SaveDataDSR"));
+    Check(string.Equals(Path.GetFullPath(modEntry.SaveDirectory!), expectedModSave, StringComparison.OrdinalIgnoreCase),
+        $"Persisted .alicehub-launch-entry drives legacy save key (got '{modEntry.SaveDirectory}')");
 }
 finally
 {

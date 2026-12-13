@@ -282,12 +282,69 @@ public static class GameLibrary
     }
 
     /// <summary>
-    /// Selects the active System 4 INI file matching xsystem4/src/system4.c config_init_with_dir:
-    /// prefers AliceStart.CHS (+ CHS.TBL) and AliceStart2.ini (+ haru_c.ain) for Chinese patches.
+    /// Reads the native C Hub persisted launch entry (.alicehub-launch-entry or .bak),
+    /// returning the validated full path inside effectiveDir if it points to an existing .ini/.chs/.ain.
+    /// </summary>
+    public static string? ReadPersistedSystem4LaunchEntry(string directory)
+    {
+        string effectiveDir = ResolveEffectiveGameDirectory(directory);
+        string[] candidates = [".alicehub-launch-entry", ".alicehub-launch-entry.bak"];
+        foreach (string metaName in candidates)
+        {
+            string metaPath = Path.Combine(effectiveDir, metaName);
+            if (!File.Exists(metaPath))
+                continue;
+            try
+            {
+                string raw = File.ReadAllText(metaPath, Encoding.UTF8);
+                string? firstLine = raw.Split('\n').FirstOrDefault()?.Trim();
+                if (string.IsNullOrWhiteSpace(firstLine))
+                    return null;
+                if (firstLine.Contains('/') || firstLine.Contains('\\') || firstLine.Contains(':') ||
+                    firstLine.Contains('\0') || firstLine == "." || firstLine == "..")
+                {
+                    return null;
+                }
+                string? resolved = FindFileIgnoreCase(effectiveDir, firstLine);
+                if (resolved is null)
+                    return null;
+                string ext = Path.GetExtension(resolved);
+                if (ext.Equals(".ini", StringComparison.OrdinalIgnoreCase) ||
+                    ext.Equals(".chs", StringComparison.OrdinalIgnoreCase) ||
+                    ext.Equals(".ain", StringComparison.OrdinalIgnoreCase))
+                {
+                    return resolved;
+                }
+                return null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Selects the active System 4 INI file matching xsystem4/src/system4.c config_init_with_dir
+    /// and cmake/switch/hub/model.c persisted .alicehub-launch-entry:
+    /// honors persisted launch entry first, then prefers AliceStart.CHS (+ CHS.TBL) and
+    /// AliceStart2.ini (+ haru_c.ain) for Chinese patches.
     /// </summary>
     public static string? SelectSystem4Ini(string directory)
     {
         string effectiveDir = ResolveEffectiveGameDirectory(directory);
+
+        string? persisted = ReadPersistedSystem4LaunchEntry(effectiveDir);
+        if (persisted is not null)
+        {
+            string ext = Path.GetExtension(persisted);
+            if (ext.Equals(".ini", StringComparison.OrdinalIgnoreCase) ||
+                ext.Equals(".chs", StringComparison.OrdinalIgnoreCase))
+            {
+                return persisted;
+            }
+        }
 
         string? chsIni = FindFileIgnoreCase(effectiveDir, "AliceStart.CHS");
         if (chsIni is not null && FindFileIgnoreCase(effectiveDir, "CHS.TBL") is not null)
@@ -330,6 +387,12 @@ public static class GameLibrary
 
         if (engine == GameEngine.System4)
         {
+            string? persisted = ReadPersistedSystem4LaunchEntry(effectiveDir);
+            if (persisted is not null)
+            {
+                resolvedTarget = persisted;
+                return true;
+            }
             if (SelectSystem4Ini(effectiveDir) is not null)
             {
                 resolvedTarget = effectiveDir;
@@ -444,10 +507,22 @@ public static class GameLibrary
                 if (!key.Equals(targetKey, StringComparison.OrdinalIgnoreCase))
                     continue;
                 string val = line[(eq + 1)..].Trim();
-                int commentIdx = val.IndexOf("//", StringComparison.Ordinal);
-                if (commentIdx >= 0 && !val.StartsWith('"'))
-                    val = val[..commentIdx].Trim();
-                val = val.Trim().Trim('"');
+                if (val.StartsWith('"'))
+                {
+                    int closeQuote = val.IndexOf('"', 1);
+                    val = closeQuote > 0 ? val[1..closeQuote].Trim() : val.Trim('"').Trim();
+                }
+                else
+                {
+                    int cut = val.Length;
+                    int semi = val.IndexOf(';');
+                    if (semi >= 0 && semi < cut) cut = semi;
+                    int hash = val.IndexOf('#');
+                    if (hash >= 0 && hash < cut) cut = hash;
+                    int slashes = val.IndexOf("//", StringComparison.Ordinal);
+                    if (slashes >= 0 && slashes < cut) cut = slashes;
+                    val = val[..cut].Trim();
+                }
                 if (!string.IsNullOrWhiteSpace(val))
                     return val;
             }
@@ -619,13 +694,25 @@ public static class GameLibrary
             if (IsUnderLegacyEngineGamesDir(gameDir, dataRoot, out string legacyName))
                 return ResolveLegacyHubSaveDirectory(dataRoot, legacyName, engine, effectiveDir);
 
-            // Also honor an existing populated legacy save dir if the user migrated a game folder.
+            // Reuse orphaned legacy saves only when the legacy game installation itself is absent,
+            // so two separate installations with the same folder name never share/clobber each other's saves.
             string name = Path.GetFileName(gameDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
             if (!string.IsNullOrWhiteSpace(name))
             {
-                string legacyCandidate = ResolveLegacyHubSaveDirectory(dataRoot, name, engine, effectiveDir);
-                if (Directory.Exists(legacyCandidate) && Directory.EnumerateFileSystemEntries(legacyCandidate).Any())
-                    return legacyCandidate;
+                string engineId = engine switch
+                {
+                    GameEngine.System4 => "xsystem4",
+                    GameEngine.System35 => "xsystem35",
+                    GameEngine.System3 => "system3",
+                    _ => "xsystem4",
+                };
+                string legacyGamePath = Path.Combine(dataRoot, engineId, "games", name);
+                if (!Directory.Exists(legacyGamePath))
+                {
+                    string legacyCandidate = ResolveLegacyHubSaveDirectory(dataRoot, name, engine, effectiveDir);
+                    if (Directory.Exists(legacyCandidate) && Directory.EnumerateFileSystemEntries(legacyCandidate).Any())
+                        return legacyCandidate;
+                }
             }
         }
 

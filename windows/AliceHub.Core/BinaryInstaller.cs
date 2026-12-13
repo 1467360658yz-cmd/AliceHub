@@ -315,12 +315,32 @@ public static class BinaryInstaller
         if (oldSameAsRoot)
         {
             string newEffective = Path.GetFullPath(GameLibrary.ResolveEffectiveGameDirectory(newStagedGameDir));
+            // Check whether the replacement has a higher-priority save subfolder (configured SaveFolder
+            // such as SaveDataCN, or an existing save subfolder shipped in the replacement).
+            bool replacementUsesSubfolder =
+                Directory.Exists(newSaveDir) &&
+                !string.Equals(newSaveDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                    newEffective.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                    StringComparison.OrdinalIgnoreCase);
+
+            if (!replacementUsesSubfolder && newEngine == GameEngine.System4)
+            {
+                string? configured = GameLibrary.ReadSystem4SaveFolder(newEffective);
+                if (!string.IsNullOrWhiteSpace(configured) &&
+                    !configured.Equals("SaveData", StringComparison.OrdinalIgnoreCase))
+                {
+                    replacementUsesSubfolder = true;
+                }
+            }
+
+            string looseDestDir = replacementUsesSubfolder ? newSaveDir : newEffective;
+            Directory.CreateDirectory(looseDestDir);
             foreach (string src in Directory.EnumerateFiles(oldSaveDir, "*", SearchOption.TopDirectoryOnly))
             {
                 string fileName = Path.GetFileName(src);
                 if (!GameLibrary.IsLooseSaveFileName(fileName, oldEngine))
                     continue;
-                string dst = Path.Combine(newEffective, fileName);
+                string dst = Path.Combine(looseDestDir, fileName);
                 File.Copy(src, dst, overwrite: true);
             }
             return;
