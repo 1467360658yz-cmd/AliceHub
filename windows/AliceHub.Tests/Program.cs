@@ -640,6 +640,33 @@ try
     string expectedModSave = Path.GetFullPath(Path.Combine(modLegacyRoot, "xsystem4", "saves", "SengokuMod__SaveDataDSR"));
     Check(string.Equals(Path.GetFullPath(modEntry.SaveDirectory!), expectedModSave, StringComparison.OrdinalIgnoreCase),
         $"Persisted .alicehub-launch-entry drives legacy save key (got '{modEntry.SaveDirectory}')");
+
+    // 9l. Repeated SaveFolder takes last value, embedded '#' preserved, stale mod CodeName ignored, direct .ain script uses plain save key
+    string iniEdgeDir = Path.Combine(root, "ini_edge");
+    Directory.CreateDirectory(iniEdgeDir);
+    await File.WriteAllTextAsync(Path.Combine(iniEdgeDir, "AliceStart.ini"), "SaveFolder = SaveBase\nSaveFolder = Saves#2\n");
+    Check(GameLibrary.ReadSystem4SaveFolder(iniEdgeDir) == "Saves#2",
+        $"Repeated SaveFolder takes last value and preserves '#' (got '{GameLibrary.ReadSystem4SaveFolder(iniEdgeDir)}')");
+
+    string staleModDir = Path.Combine(root, "stale_mod");
+    Directory.CreateDirectory(staleModDir);
+    await File.WriteAllTextAsync(Path.Combine(staleModDir, "AliceStart.ini"), "GameName = \"DefaultOK\"\n");
+    await File.WriteAllTextAsync(Path.Combine(staleModDir, "BrokenMod.ini"), "CodeName = \"missing_mod.ain\"\n");
+    await File.WriteAllTextAsync(Path.Combine(staleModDir, ".alicehub-launch-entry"), "BrokenMod.ini\n");
+    Check(GameLibrary.ValidateEngineTarget(GameEngine.System4, staleModDir, out string staleTarget) &&
+          string.Equals(Path.GetFullPath(staleTarget), Path.GetFullPath(staleModDir), StringComparison.OrdinalIgnoreCase),
+        "Stale mod INI with missing CodeName script falls back to default game directory");
+
+    string scriptBootRoot = Path.Combine(root, "script_boot");
+    string scriptBootDir = Path.Combine(scriptBootRoot, "xsystem4", "games", "ScriptGame");
+    Directory.CreateDirectory(scriptBootDir);
+    await File.WriteAllTextAsync(Path.Combine(scriptBootDir, "AliceStart.ini"), "SaveFolder = \"SaveDataDSR\"\n");
+    await File.WriteAllBytesAsync(Path.Combine(scriptBootDir, "alt.ain"), ainBytes);
+    await File.WriteAllTextAsync(Path.Combine(scriptBootDir, ".alicehub-launch-entry"), "alt.ain\n");
+    var scriptEntry = GameLibrary.ScanGames(scriptBootRoot).First(g => g.Id == "ScriptGame");
+    string expectedPlainSave = Path.GetFullPath(Path.Combine(scriptBootRoot, "xsystem4", "saves", "ScriptGame"));
+    Check(string.Equals(Path.GetFullPath(scriptEntry.SaveDirectory!), expectedPlainSave, StringComparison.OrdinalIgnoreCase),
+        $"Directly selected .ain script uses plain legacy save key (got '{scriptEntry.SaveDirectory}')");
 }
 finally
 {

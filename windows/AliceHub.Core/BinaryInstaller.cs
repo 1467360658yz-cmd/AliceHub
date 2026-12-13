@@ -346,17 +346,51 @@ public static class BinaryInstaller
             return;
         }
 
-        // Subdirectory save folder: carry over all files into the new game's resolved save directory.
-        Directory.CreateDirectory(newSaveDir);
-        foreach (string src in Directory.EnumerateFiles(oldSaveDir, "*", SearchOption.AllDirectories))
+        // Subdirectory save folder: carry over both the active save folder and any standard
+        // base-game save folders (e.g. SaveData/save when reinstalling over a mod-selected copy).
+        static void CopyDirFiles(string srcDir, string dstDir)
         {
-            string rel = Path.GetRelativePath(oldSaveDir, src);
-            string dst = Path.Combine(newSaveDir, rel);
-            string? dstParent = Path.GetDirectoryName(dst);
-            if (!string.IsNullOrEmpty(dstParent))
-                Directory.CreateDirectory(dstParent);
-            File.Copy(src, dst, overwrite: true);
+            if (!Directory.Exists(srcDir))
+                return;
+            Directory.CreateDirectory(dstDir);
+            foreach (string src in Directory.EnumerateFiles(srcDir, "*", SearchOption.AllDirectories))
+            {
+                string rel = Path.GetRelativePath(srcDir, src);
+                string dst = Path.Combine(dstDir, rel);
+                string? dstParent = Path.GetDirectoryName(dst);
+                if (!string.IsNullOrEmpty(dstParent))
+                    Directory.CreateDirectory(dstParent);
+                File.Copy(src, dst, overwrite: true);
+            }
         }
+
+        string newEffectiveDir = Path.GetFullPath(GameLibrary.ResolveEffectiveGameDirectory(newStagedGameDir));
+        string[] standardSaveSubs = ["SaveData", "save", "Savedata", "SAVE"];
+        bool copiedStandardToNewSave = false;
+        foreach (string sub in standardSaveSubs)
+        {
+            string candidate = Path.Combine(oldEffective, sub);
+            if (!Directory.Exists(candidate))
+                continue;
+            string dest = Path.Combine(newEffectiveDir, sub);
+            CopyDirFiles(candidate, dest);
+            if (string.Equals(Path.GetFullPath(dest).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                newSaveDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                StringComparison.OrdinalIgnoreCase))
+            {
+                copiedStandardToNewSave = true;
+            }
+        }
+
+        // Preserve active oldSaveDir under its relative folder name, and into newSaveDir if not already populated.
+        string oldRelSave = Path.GetRelativePath(oldEffective, oldSaveDir);
+        if (!oldRelSave.StartsWith("..", StringComparison.Ordinal) && !Path.IsPathRooted(oldRelSave))
+        {
+            string matchingNewDir = Path.Combine(newEffectiveDir, oldRelSave);
+            CopyDirFiles(oldSaveDir, matchingNewDir);
+        }
+        if (!copiedStandardToNewSave)
+            CopyDirFiles(oldSaveDir, newSaveDir);
     }
 
     public static List<OnlineCatalogItem> ParseCatalogJson(string json)

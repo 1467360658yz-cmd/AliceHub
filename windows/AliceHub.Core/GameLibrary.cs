@@ -309,10 +309,19 @@ public static class GameLibrary
                 if (resolved is null)
                     return null;
                 string ext = Path.GetExtension(resolved);
+                if (ext.Equals(".ain", StringComparison.OrdinalIgnoreCase))
+                    return resolved;
                 if (ext.Equals(".ini", StringComparison.OrdinalIgnoreCase) ||
-                    ext.Equals(".chs", StringComparison.OrdinalIgnoreCase) ||
-                    ext.Equals(".ain", StringComparison.OrdinalIgnoreCase))
+                    ext.Equals(".chs", StringComparison.OrdinalIgnoreCase))
                 {
+                    // Ignore stale mod INIs whose configured CodeName script was removed.
+                    string? codeName = ReadIniKey(resolved, "CodeName");
+                    if (!string.IsNullOrWhiteSpace(codeName))
+                    {
+                        string codeLeaf = Path.GetFileName(codeName.Replace('\\', '/'));
+                        if (!string.IsNullOrWhiteSpace(codeLeaf) && FindFileIgnoreCase(effectiveDir, codeLeaf) is null)
+                            return null;
+                    }
                     return resolved;
                 }
                 return null;
@@ -339,6 +348,9 @@ public static class GameLibrary
         if (persisted is not null)
         {
             string ext = Path.GetExtension(persisted);
+            // A directly selected .ain script has no INI (uses the plain game save key).
+            if (ext.Equals(".ain", StringComparison.OrdinalIgnoreCase))
+                return null;
             if (ext.Equals(".ini", StringComparison.OrdinalIgnoreCase) ||
                 ext.Equals(".chs", StringComparison.OrdinalIgnoreCase))
             {
@@ -495,6 +507,7 @@ public static class GameLibrary
         {
             byte[] bytes = File.ReadAllBytes(iniPath);
             string text = DecodeIniBytes(bytes);
+            string? lastVal = null;
             foreach (string rawLine in text.Split('\n'))
             {
                 string line = rawLine.Trim().TrimStart('\uFEFF');
@@ -514,18 +527,18 @@ public static class GameLibrary
                 }
                 else
                 {
+                    // System 4 ini_lexer.l strips ';' and '//' inline comments, but preserves embedded '#'.
                     int cut = val.Length;
                     int semi = val.IndexOf(';');
                     if (semi >= 0 && semi < cut) cut = semi;
-                    int hash = val.IndexOf('#');
-                    if (hash >= 0 && hash < cut) cut = hash;
                     int slashes = val.IndexOf("//", StringComparison.Ordinal);
                     if (slashes >= 0 && slashes < cut) cut = slashes;
                     val = val[..cut].Trim();
                 }
                 if (!string.IsNullOrWhiteSpace(val))
-                    return val;
+                    lastVal = val;
             }
+            return lastVal;
         }
         catch
         {
