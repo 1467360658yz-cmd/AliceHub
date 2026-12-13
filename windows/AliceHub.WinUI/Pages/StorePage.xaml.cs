@@ -36,6 +36,8 @@ public sealed partial class StorePage : Page
     internal void ApplyOnlineFeaturesState()
     {
         bool enabled = App.Settings.OnlineFeaturesEnabled;
+        if (!enabled)
+            ResetMetadata();
         Visibility catalogVisibility = enabled ? Visibility.Visible : Visibility.Collapsed;
         RefreshStoreButton.Visibility = catalogVisibility;
         StoreSearchPanel.Visibility = catalogVisibility;
@@ -151,7 +153,7 @@ public sealed partial class StorePage : Page
 
     private void InstallCatalogButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: OnlineCatalogItem item })
+        if (!App.Settings.OnlineFeaturesEnabled || sender is not Button { Tag: OnlineCatalogItem item })
             return;
         if (App.StorageOperations.CurrentCount == 0)
         {

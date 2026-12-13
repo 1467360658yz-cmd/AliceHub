@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace AliceHub.Core;
 
@@ -20,7 +21,10 @@ public sealed class AppSettings
     public Dictionary<string, GameDisplayAudioOverride> GameDisplayAudioOverrides { get; set; } =
         new(StringComparer.OrdinalIgnoreCase);
     public bool PreserveLegacyPcSaves { get; set; } = true;
-    public bool OnlineFeaturesEnabled { get; set; } = true;
+    [JsonInclude]
+    public bool OnlineFeaturesEnabled { get; private set; }
+    [JsonInclude]
+    public bool OnlineInstallAgreementAccepted { get; private set; }
     public bool AutoCheckUpdates { get; set; } = true;
     public int DownloadConcurrency { get; set; } = OnlineInstallQueue.DefaultConcurrency;
     public bool OnboardingCompleted { get; set; }
@@ -126,6 +130,7 @@ public sealed class AppSettings
 
     public void Normalize()
     {
+        SetOnlineInstallConsent(OnlineFeaturesEnabled && OnlineInstallAgreementAccepted);
         TargetFps = DisplayAudioSettings.NormalizeTargetFps(TargetFps);
         VsyncMode = DisplayAudioSettings.NormalizeVsync(VsyncMode);
         Renderer2D = DisplayAudioSettings.NormalizeRenderer2D(Renderer2D);
@@ -219,6 +224,12 @@ public sealed class AppSettings
             }
         }
         return result;
+    }
+
+    internal void SetOnlineInstallConsent(bool agreed)
+    {
+        OnlineFeaturesEnabled = agreed;
+        OnlineInstallAgreementAccepted = agreed;
     }
 
     public static AppSettings Load(string dataRoot)

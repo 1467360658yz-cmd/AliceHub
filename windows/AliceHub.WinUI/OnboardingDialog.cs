@@ -50,7 +50,18 @@ internal sealed class OnboardingDialog
         RenderStep();
     }
 
-    public async Task<bool> ShowAsync() => await _dialog.ShowAsync() == ContentDialogResult.Primary;
+    public async Task<bool> ShowAsync()
+    {
+        if (await _dialog.ShowAsync() != ContentDialogResult.Primary)
+            return false;
+
+        if (_online.IsOn && !App.Settings.OnlineFeaturesEnabled)
+        {
+            try { await OnlineInstallAgreementDialog.PromptAndApplyAsync(_dialog.XamlRoot); }
+            catch (Exception ex) { _window.ShowBanner(ex.Message, isError: true); }
+        }
+        return true;
+    }
 
     private void RenderStep()
     {
@@ -199,7 +210,6 @@ internal sealed class OnboardingDialog
             }
             AppSettings settings = AppSettings.Load(_selectedRoot);
             settings.OnboardingCompleted = true;
-            settings.OnlineInstallEnabled = _online.IsOn;
             settings.Save(_selectedRoot);
             App.UpdateDataRoot(_selectedRoot, persistBootstrap: !_environmentOverride);
             if (skipped > 0)

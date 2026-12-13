@@ -389,7 +389,7 @@
             <StackPanel Spacing="8">
                 <TextBlock x:Name="UpdateHeader" Style="{StaticResource HubCardTitle}" />
                 <TextBlock x:Name="VersionText" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                <ToggleSwitch x:Name="OnlineFeaturesToggle" Toggled="SettingsControl_Changed" />
+                <ToggleSwitch x:Name="OnlineFeaturesToggle" Toggled="OnlineFeaturesToggle_Toggled" />
                 <ToggleSwitch x:Name="AutoCheckUpdatesToggle" Toggled="SettingsControl_Changed" />
                 <VariableSizedWrapGrid Orientation="Horizontal">
                     <Button x:Name="CheckUpdatesButton" Style="{StaticResource HubPrimaryButton}" Click="CheckUpdatesButton_Click" />

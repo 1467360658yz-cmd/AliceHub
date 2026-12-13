@@ -85,9 +85,9 @@ public sealed partial class DownloadsPage : Page
             OnlineInstallState.Queued or OnlineInstallState.Preparing)
             AddAction(T("暂停", "Pause", "一時停止"), queue.Pause);
         if (task.State == OnlineInstallState.Paused)
-            AddAction(T("继续", "Resume", "再開"), queue.Resume);
+            AddAction(T("继续", "Resume", "再開"), queue.Resume, needsOnline: true);
         if (task.State == OnlineInstallState.Failed)
-            AddAction(T("重试", "Retry", "再試行"), queue.Resume);
+            AddAction(T("重试", "Retry", "再試行"), queue.Resume, needsOnline: true);
         if (task.State is OnlineInstallState.Installed or OnlineInstallState.Canceled)
             AddAction(T("移除记录", "Dismiss", "履歴から削除"), queue.Dismiss);
         else if (task.State is not (OnlineInstallState.Installing or OnlineInstallState.Canceling))
@@ -95,7 +95,7 @@ public sealed partial class DownloadsPage : Page
 
         return new Row(task, progress, status);
 
-        void AddAction(string label, Action<Guid> action)
+        void AddAction(string label, Action<Guid> action, bool needsOnline = false)
         {
             var button = new Button
             {
@@ -104,6 +104,11 @@ public sealed partial class DownloadsPage : Page
             };
             button.Click += (_, _) =>
             {
+                if (needsOnline && !App.Settings.OnlineFeaturesEnabled)
+                {
+                    App.MainAppWindow?.NavigateToSettings();
+                    return;
+                }
                 try
                 {
                     if (queue == App.Downloads)

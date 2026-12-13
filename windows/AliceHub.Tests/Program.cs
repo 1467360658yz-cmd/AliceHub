@@ -2460,9 +2460,40 @@ async Task TestAppUpdaterAsync()
     Directory.CreateDirectory(dataRoot);
     File.WriteAllText(PortablePaths.GetSettingsPath(dataRoot), """{"theme":"dark"}""");
     AppSettings settings = AppSettings.Load(dataRoot);
-    Check(settings.OnlineFeaturesEnabled && settings.AutoCheckUpdates && settings.IgnoredUpdateTag is null,
-        "Old settings keep online and startup update defaults");
-    settings.OnlineFeaturesEnabled = false;
+    Check(!settings.OnlineFeaturesEnabled && settings.AutoCheckUpdates && settings.IgnoredUpdateTag is null,
+        "Old settings require online consent and keep startup update defaults");
+    File.WriteAllText(PortablePaths.GetSettingsPath(dataRoot), """{"onlineFeaturesEnabled":true}""");
+    settings = AppSettings.Load(dataRoot);
+    Check(!settings.OnlineFeaturesEnabled, "Legacy online preference is not agreement");
+    Check(!OnlineInstallConsent.ApplyDecision(settings, dataRoot, agreed: false) &&
+        !AppSettings.Load(dataRoot).OnlineFeaturesEnabled, "Dismissal leaves online features off");
+    Check(OnlineInstallConsent.ApplyDecision(settings, dataRoot, agreed: true) &&
+        AppSettings.Load(dataRoot).OnlineFeaturesEnabled, "Explicit agreement enables and persists online features");
+    try
+    {
+        OnlineInstallConsent.ApplyDecision(settings, Path.Combine(dataRoot, "missing"), agreed: false);
+        Check(false, "Consent save failure surfaced");
+    }
+    catch (DirectoryNotFoundException)
+    {
+        Check(settings.OnlineFeaturesEnabled, "Consent save failure restores the previous decision");
+    }
+    Check(!OnlineInstallConsent.ApplyDecision(settings, dataRoot, agreed: false) &&
+        !AppSettings.Load(dataRoot).OnlineFeaturesEnabled, "Turning off revokes consent");
+    foreach (var (language, title, agree, cancel, heading) in new[]
+    {
+        ("en", "Disclaimer & Terms of Use", "Read & Agree", "Cancel", "Article 1"),
+        ("zh", "免责声明与使用条款", "已阅读并同意", "取消", "第一条"),
+        ("ja", "免責事項および利用規約", "同意して有効化", "キャンセル", "第1条"),
+    })
+    {
+        OnlineInstallAgreementContent agreement = OnlineInstallConsent.GetAgreementContent(language);
+        Check(agreement.Title == title && agreement.AgreeButtonText == agree &&
+            agreement.DeclineButtonText == cancel && agreement.Body.Contains(heading),
+            $"Android online agreement copy in {language}");
+    }
+    Check(OnlineInstallConsent.GetAgreementContent(null) ==
+        OnlineInstallConsent.GetAgreementContent(Strings.ResolveLanguage(null)), "Missing language uses application language resolution");
     settings.AutoCheckUpdates = false;
     settings.IgnoredUpdateTag = "v2";
     settings.Save(dataRoot);

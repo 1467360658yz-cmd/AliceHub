@@ -71,9 +71,18 @@ public partial class App : Application
         Pages.SavesPage.EditorStore = new OfflineSaveEditorStore(root, RunningGameTracker.Shared, () => Settings.DefaultEncoding);
         if (MainAppWindow is not null)
         {
-            Downloads.Start();
+            MainAppWindow.ApplyOnlineFeaturesState();
             _ = WebDav.RetryPendingAsync();
         }
+    }
+
+    internal static void ApplyOnlineInstallState()
+    {
+        if (Settings.OnlineFeaturesEnabled)
+            Downloads.Start();
+        else
+            foreach (OnlineInstallTask task in Downloads.Snapshot())
+                Downloads.Pause(task.Id);
     }
 
     internal static void EnsureDownloadQueueIdle()
@@ -104,7 +113,7 @@ public partial class App : Application
         MainAppWindow = new MainWindow();
         MainAppWindow.ApplyTheme(Settings.Theme);
         MainAppWindow.Activate();
-        Downloads.Start();
+        MainAppWindow.ApplyOnlineFeaturesState();
         _ = WebDav.RetryPendingAsync();
         if (Settings.OnlineFeaturesEnabled && Settings.AutoCheckUpdates)
             _ = MainAppWindow.RunStartupUpdateCheckAsync();

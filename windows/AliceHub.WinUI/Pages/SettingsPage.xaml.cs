@@ -11,6 +11,7 @@ public sealed partial class SettingsPage : Page
     private const string GlobalScopeTag = "__global__";
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };
     private bool _loading = true;
+    private bool _syncingOnlineToggle;
     private UpdateReleaseInfo? _latestRelease;
     private int _cacheScanVersion;
     private string Lang => Strings.ResolveLanguage(App.Settings.Language);
@@ -663,7 +664,6 @@ public sealed partial class SettingsPage : Page
         App.Settings.DefaultHomeCategory = (DefaultHomeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "all";
         App.Settings.LibrarySortMode = (DefaultSortCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "catalog";
         App.Settings.PreserveLegacyPcSaves = LegacySaveToggle.IsOn;
-        App.Settings.OnlineFeaturesEnabled = OnlineFeaturesToggle.IsOn;
         App.Settings.AutoCheckUpdates = AutoCheckUpdatesToggle.IsOn;
         App.Settings.Save(App.DataRoot);
 
@@ -672,6 +672,42 @@ public sealed partial class SettingsPage : Page
         App.MainAppWindow?.ApplyLocalization();
         ApplyLocalization();
         App.MainAppWindow?.ApplyOnlineFeaturesState();
+    }
+
+    private async void OnlineFeaturesToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading || _syncingOnlineToggle)
+            return;
+
+        try
+        {
+            if (OnlineFeaturesToggle.IsOn)
+            {
+                SyncOnlineFeaturesToggle();
+                if (XamlRoot is { } xamlRoot)
+                    await OnlineInstallAgreementDialog.PromptAndApplyAsync(xamlRoot);
+            }
+            else
+            {
+                OnlineInstallConsent.ApplyDecision(App.Settings, App.DataRoot, agreed: false);
+                App.MainAppWindow?.ApplyOnlineFeaturesState();
+            }
+        }
+        catch (Exception ex)
+        {
+            App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+        }
+        finally
+        {
+            SyncOnlineFeaturesToggle();
+        }
+    }
+
+    private void SyncOnlineFeaturesToggle()
+    {
+        _syncingOnlineToggle = true;
+        try { OnlineFeaturesToggle.IsOn = App.Settings.OnlineFeaturesEnabled; }
+        finally { _syncingOnlineToggle = false; }
     }
 
     private void DownloadConcurrency_Changed(object sender, SelectionChangedEventArgs e)
@@ -988,7 +1024,11 @@ public sealed partial class SettingsPage : Page
 
     private string T(string zh, string en, string ja) => Strings.T(Lang, zh, en, ja);
 
-    internal void ApplyOnlineFeaturesState() => DisplayUpdateResult(App.LatestUpdateCheck);
+    internal void ApplyOnlineFeaturesState()
+    {
+        SyncOnlineFeaturesToggle();
+        DisplayUpdateResult(App.LatestUpdateCheck);
+    }
 
     private void DisplayUpdateResult(UpdateCheckResult? result)
     {

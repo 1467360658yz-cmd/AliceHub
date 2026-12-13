@@ -276,6 +276,7 @@ public sealed partial class MainWindow : Window
 
     public void ApplyOnlineFeaturesState()
     {
+        App.ApplyOnlineInstallState();
         if (!App.Settings.OnlineFeaturesEnabled)
         {
             _onlineRequests.Cancel();
