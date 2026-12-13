@@ -608,6 +608,10 @@ jobs:
       - name: Build and test Windows x64 installer
         shell: pwsh
         run: |
+          $stage = "build-windows/portable-stage/AliceHub/engines/share"
+          foreach ($path in 'system3/fonts/MTLc3m.ttf', 'xsystem35/fonts/mincho.ttf', 'alicehub/xsystem4/fonts/HanaMinA.ttf', 'alicehub/xsystem35/soundfonts/TimGM6mb.sf2') {
+            if (Test-Path "$stage/$path") { throw "Redundant asset in installer input: $path" }
+          }
           $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (!(Test-Path $compiler)) {
             choco install innosetup --version=6.4.3 -y --no-progress

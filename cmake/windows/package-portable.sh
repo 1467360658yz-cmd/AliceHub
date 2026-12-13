@@ -64,17 +64,20 @@ done
 # Keep distinct engine assets, shader trees, and bundled license notices.
 if [ -n "${WINUI_PUBLISH_DIR}" ]; then
   find "${APP_DIR}" -type f -iname '*.pdb' -delete
-  share="${ENGINES_DIR}/share"
-  for engine in alicehub/xsystem4 alicehub/xsystem35 system3 xsystem35; do
-    dir="${share}/${engine}"
-    for file in "$dir"/fonts/*.ttf "$dir"/soundfonts/*.sf2; do
-      [ -f "$file" ] || continue
-      shared="${share}/alicehub/${file#"$dir/"}"
-      if [ -f "$shared" ] && cmp -s "$file" "$shared"; then
-        rm -- "$file"
-      fi
-    done
-  done
+  python3 - "${ENGINES_DIR}/share" <<'PYTHON'
+import filecmp
+import sys
+from pathlib import Path
+
+share = Path(sys.argv[1])
+for engine in ("alicehub/xsystem4", "alicehub/xsystem35", "system3", "xsystem35"):
+    directory = share / engine
+    for pattern in ("fonts/*.ttf", "soundfonts/*.sf2"):
+        for asset in directory.glob(pattern):
+            shared = share / "alicehub" / asset.relative_to(directory)
+            if shared.is_file() and filecmp.cmp(asset, shared, shallow=False):
+                asset.unlink()
+PYTHON
 fi
 
 # Collect runtime DLLs from MSYS2 UCRT64 recursively via ldd,
