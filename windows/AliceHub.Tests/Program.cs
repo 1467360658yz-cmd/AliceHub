@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using AliceHub.Core;
 
 Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
@@ -500,6 +502,7 @@ try
     }
     Check(UpdateChecker.IsCompareBehind("""{"status":"behind","behind_by":3}"""), "UpdateChecker detects behind");
     Check(!UpdateChecker.IsCompareBehind("""{"status":"identical","behind_by":0}"""), "UpdateChecker detects up-to-date");
+    await TestAppUpdaterAsync();
 
     // 9. Compatibility regressions (online URL escaping & reinstall save preservation,
     //    duplicate/case-alias save rollback, root-save overwrite protection, System 3 root saves,
@@ -1007,3 +1010,162 @@ if (failures > 0)
 
 Console.WriteLine("ALL WINUI CORE OPS TESTS PASSED (binary install, junction delete, >2GiB + zip, save rollback & migration, game detection, online catalog/manifest, fonts/encoding/MIDI/engine launch, update check, WebDAV sync)");
 return 0;
+
+async Task TestAppUpdaterAsync()
+{
+    string updateRoot = Path.Combine(root, "app_update");
+    string installDir = Path.Combine(updateRoot, "Alice Hub");
+    string dataRoot = Path.Combine(installDir, "Profiles", "アリス's Data");
+    Directory.CreateDirectory(dataRoot);
+    File.WriteAllText(PortablePaths.GetSettingsPath(dataRoot), """{"theme":"dark"}""");
+    AppSettings settings = AppSettings.Load(dataRoot);
+    Check(settings.OnlineFeaturesEnabled && settings.AutoCheckUpdates && settings.IgnoredUpdateTag is null,
+        "Old settings keep online and startup update defaults");
+    settings.OnlineFeaturesEnabled = false;
+    settings.AutoCheckUpdates = false;
+    settings.IgnoredUpdateTag = "v2";
+    settings.Save(dataRoot);
+    settings = AppSettings.Load(dataRoot);
+    Check(!settings.OnlineFeaturesEnabled && !settings.AutoCheckUpdates && settings.IgnoredUpdateTag == "v2",
+        "Online, auto-check and ignored version settings round-trip");
+
+    byte[] zip = CreateUpdateZip(
+        ("AliceHub/AliceHub.exe", "new launcher"),
+        ("AliceHub/engines/xsystem4.exe", "new engine"),
+        ("AliceHub/AliceHub-data/settings.json", "must not overwrite"),
+        ("AliceHub/AliceHub-data/games/injected.ain", "must not install"),
+        ("AliceHub/SaveData/new.asd", "must not install"),
+        ("AliceHub/GAMES/manual.ain", "must not overwrite"),
+        ("AliceHub/Profiles/アリス's Data/account.txt", "must not overwrite"),
+        ("AliceHub/Profiles/a.dat", "unprotected sibling"));
+    string sha = Convert.ToHexString(SHA256.HashData(zip));
+    const string assetName = "AliceHub-v2-windows-x86_64.zip";
+    const string notes = "\r\n## What’s new\r\n\r\n\r\n - [Engine fixes](https://example.test)\r\n* More\n ";
+    string MakeReleaseJson(string asset, string? title = "AliceHub 2.0", string? body = notes, string? digest = null) =>
+        JsonSerializer.Serialize(new
+        {
+            tag_name = "v2", name = title, body,
+            assets = new[] { new { name = asset, size = zip.Length, browser_download_url = "https://example.test/" + assetName, digest } },
+        });
+
+    UpdateReleaseInfo release = UpdateChecker.ParseLatestReleaseJson(MakeReleaseJson(assetName, digest: $"sha256:{sha}"))!;
+    Check(release.Title == "AliceHub 2.0" && release.Notes == notes.Trim() && release.Sha256 == sha,
+        "Update release parses name, trimmed notes and SHA-256");
+    UpdateReleaseInfo fallback = UpdateChecker.ParseLatestReleaseJson(MakeReleaseJson(assetName, null, null, "sha256:invalid"))!;
+    Check(fallback.Title == "AliceHub v2" && fallback.Notes == "" && fallback.Sha256 is null,
+        "Update release handles missing metadata and invalid digest");
+    foreach (string unsafeName in new[] { "../" + assetName, "dir\\" + assetName, ".." + assetName, "/" + assetName })
+        Check(UpdateChecker.ParseLatestReleaseJson(MakeReleaseJson(unsafeName)) is null, $"Unsafe release asset is rejected: {unsafeName}");
+    var available = new UpdateCheckResult(true, new string('a', 40), release, "");
+    Check(UpdateChecker.ShouldNotifyUpdate(available, null)
+        && !UpdateChecker.ShouldNotifyUpdate(available, "V2")
+        && !UpdateChecker.ShouldNotifyUpdate(available with { LatestRelease = null }, null)
+        && !UpdateChecker.ShouldNotifyUpdate(available with { UpdateAvailable = false }, null),
+        "Update notification respects availability, release metadata and case-insensitive ignored tag");
+    Check(UpdateChecker.FormatReleaseNotes(notes) == "What’s new\n\n• Engine fixes\n• More"
+        && UpdateChecker.FormatReleaseNotes(null) == "" && UpdateChecker.FormatReleaseNotes("  \r\n") == "",
+        "Release notes are formatted for plain-text display");
+
+    using var http = new HttpClient(new TestUpdateHandler(zip, request =>
+        Check(request.Headers.UserAgent.ToString() == "AliceHub-WinUI/1.0", "Update request sends the AliceHub user agent")));
+    StagedAppUpdate staged = await AppUpdater.DownloadAndStageUpdateAsync(http, release, dataRoot);
+    Check(File.ReadAllBytes(staged.ZipPath).SequenceEqual(zip) && !File.Exists(staged.ZipPath + ".part")
+        && staged.ExtractedRoot == Path.Combine(staged.StagingRoot, "extracted", "AliceHub"),
+        "ZIP is published and a wrapped payload root resolved");
+    using var flatHttp = new HttpClient(new TestUpdateHandler(CreateUpdateZip(("AliceHub.exe", "flat launcher"))));
+    StagedAppUpdate flat = await AppUpdater.DownloadAndStageUpdateAsync(flatHttp,
+        release with { TagName = "flat", SizeBytes = 0, Sha256 = null }, dataRoot);
+    Check(flat.ExtractedRoot == Path.Combine(flat.StagingRoot, "extracted"), "Flat update payload is resolved");
+    await CheckRejectedAsync("bad-sha", zip, sha256: new string('0', 64));
+    await CheckRejectedAsync("bad-size", zip, size: zip.Length + 1);
+    await CheckRejectedAsync("empty", []);
+    await CheckRejectedAsync("zip-slip", CreateUpdateZip(("AliceHub.exe", "launcher"), ("dir/../../escaped.txt", "bad")));
+    await CheckRejectedAsync("rooted-zip", CreateUpdateZip(("C:/outside.txt", "bad")));
+    await CheckRejectedAsync("no-launcher", CreateUpdateZip(("engines/xsystem4.exe", "engine only")));
+
+    string[] protectedFiles =
+    [
+        "AliceHub-data/settings.json", "AliceHub-data/games/local/SaveData/slot.0", "AliceHub-data/backups/local.zip",
+        "games/manual.ain", "backups/manual.zip", "saves/old.0", "SaveData/old.asd", "settings.json",
+        "Profiles/アリス's Data/account.txt",
+    ];
+    foreach (string path in protectedFiles)
+        WriteInstallFile(path, path);
+    WriteInstallFile("AliceHub.exe", "old launcher");
+    WriteInstallFile("engines/xsystem4.exe", "old engine");
+    WriteInstallFile("legacy-notes.txt", "unrelated file");
+    AppUpdater.ApplyStagedUpdateToDirectory(staged.ExtractedRoot, installDir, dataRoot);
+    Check(File.ReadAllText(Path.Combine(installDir, "AliceHub.exe")) == "new launcher"
+        && File.ReadAllText(Path.Combine(installDir, "engines", "xsystem4.exe")) == "new engine"
+        && File.ReadAllText(Path.Combine(installDir, "Profiles", "a.dat")) == "unprotected sibling"
+        && File.ReadAllText(Path.Combine(installDir, "legacy-notes.txt")) == "unrelated file",
+        "Apply updates the launcher and native engine, adds assets and leaves unrelated files");
+    Check(protectedFiles.All(path => File.ReadAllText(Path.Combine(installDir, path)) == path)
+        && !File.Exists(Path.Combine(installDir, "AliceHub-data", "games", "injected.ain"))
+        && !File.Exists(Path.Combine(installDir, "SaveData", "new.asd")),
+        "Apply preserves all protected settings, games, saves, backups and the custom data root");
+
+    File.WriteAllText(Path.Combine(flat.ExtractedRoot, "z-conflict"), "cannot replace directory");
+    Directory.CreateDirectory(Path.Combine(installDir, "z-conflict"));
+    bool rolledBack = false;
+    try { AppUpdater.ApplyStagedUpdateToDirectory(flat.ExtractedRoot, installDir, dataRoot); }
+    catch (IOException) { rolledBack = true; }
+    Check(rolledBack && File.ReadAllText(Path.Combine(installDir, "AliceHub.exe")) == "new launcher"
+        && !Directory.EnumerateDirectories(installDir, ".alicehub-rollback-*").Any(),
+        "Copy conflict rolls back and preserves the installed launcher");
+
+    string scriptPath = AppUpdater.CreateWindowsUpdateScript(staged, installDir, dataRoot, Environment.ProcessId);
+    string script = File.ReadAllText(scriptPath);
+    Check(Path.GetDirectoryName(scriptPath) == staged.StagingRoot
+        && new[] { "AliceHub-data", "games", "backups", "saves", "SaveData", "settings.json" }.All(n => script.Contains($"'{n}'"))
+        && script.Contains(Path.GetRelativePath(installDir, dataRoot).Replace("'", "''"))
+        && script.Contains("WaitForExit(30000)") && script.Contains("Start-Process -FilePath (Join-Path $installDir 'AliceHub.exe')"),
+        "PowerShell updater contains preserved paths, process wait and relaunch");
+
+    async Task CheckRejectedAsync(string tag, byte[] body, long size = 0, string? sha256 = null)
+    {
+        using var invalidHttp = new HttpClient(new TestUpdateHandler(body));
+        bool rejected = false;
+        try
+        {
+            await AppUpdater.DownloadAndStageUpdateAsync(invalidHttp,
+                release with { TagName = tag, SizeBytes = size, Sha256 = sha256 }, dataRoot);
+        }
+        catch (InvalidDataException)
+        {
+            rejected = true;
+        }
+        Check(rejected && !Directory.Exists(Path.Combine(dataRoot, ".staging", "app-update", tag)),
+            $"Updater rejects {tag} and removes the incomplete stage");
+    }
+
+    void WriteInstallFile(string path, string contents)
+    {
+        string file = Path.Combine(installDir, path);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, contents);
+    }
+}
+
+static byte[] CreateUpdateZip(params (string Path, string Contents)[] files)
+{
+    using var destination = new MemoryStream();
+    using (var archive = new ZipArchive(destination, ZipArchiveMode.Create, leaveOpen: true))
+    {
+        foreach (var (path, contents) in files)
+        {
+            using var writer = new StreamWriter(archive.CreateEntry(path).Open());
+            writer.Write(contents);
+        }
+    }
+    return destination.ToArray();
+}
+
+sealed class TestUpdateHandler(byte[] body, Action<HttpRequestMessage>? inspect = null) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        inspect?.Invoke(request);
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(body) });
+    }
+}

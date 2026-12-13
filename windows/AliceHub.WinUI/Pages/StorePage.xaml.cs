@@ -19,6 +19,7 @@ public sealed partial class StorePage : Page
         ApplyLocalization();
         LoadBuiltInCatalog();
         Unloaded += (_, _) => ResetMetadata();
+        ApplyOnlineFeaturesState();
     }
 
     private void ApplyLocalization()
@@ -27,7 +28,23 @@ public sealed partial class StorePage : Page
         HeaderTitle.Text = Strings.T(lang, "在线商店", "Online Store", "オンラインストア");
         RefreshStoreButton.Content = Strings.T(lang, "刷新目录", "Refresh Catalog", "カタログを更新");
         StoreSearchBox.PlaceholderText = Strings.T(lang, "搜索在线目录...", "Search online catalog...", "カタログを検索...");
+        StoreDisabledTitle.Text = Strings.T(lang, "在线功能已关闭", "Online features are disabled", "オンライン機能は無効です");
+        StoreDisabledMessage.Text = Strings.T(lang, "在设置中启用在线功能后即可浏览和安装在线游戏。", "Enable online features in Settings to browse and install games from the store.", "設定でオンライン機能を有効にすると、ストアのゲームを閲覧・インストールできます。");
+        StoreSettingsButton.Content = Strings.T(lang, "打开设置", "Open Settings", "設定を開く");
     }
+
+    internal void ApplyOnlineFeaturesState()
+    {
+        bool enabled = App.Settings.OnlineFeaturesEnabled;
+        Visibility catalogVisibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        RefreshStoreButton.Visibility = catalogVisibility;
+        StoreSearchPanel.Visibility = catalogVisibility;
+        StoreStatusText.Visibility = catalogVisibility;
+        CatalogList.Visibility = catalogVisibility;
+        StoreDisabledCard.Visibility = enabled ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void StoreSettingsButton_Click(object sender, RoutedEventArgs e) => App.MainAppWindow?.NavigateToSettings();
 
     private void LoadBuiltInCatalog()
     {
@@ -104,7 +121,7 @@ public sealed partial class StorePage : Page
 
     private async void LoadManifestDetails(TextBlock text)
     {
-        if (text.DataContext is not OnlineCatalogItem item || !text.IsLoaded)
+        if (!App.Settings.OnlineFeaturesEnabled || text.DataContext is not OnlineCatalogItem item || !text.IsLoaded)
             return;
         string lang = Strings.ResolveLanguage(App.Settings.Language);
         text.Text = item.SizeBytes > 0 ? FormatSize(item.SizeBytes) : string.Empty;

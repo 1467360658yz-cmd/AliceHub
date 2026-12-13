@@ -68,13 +68,14 @@
             </Button>
         </Grid>
 
-        <InfoBar
-            x:Name="StatusBanner"
-            Grid.Row="1"
-            IsOpen="False"
-            IsClosable="True"
-            MaxWidth="1000"
-            Margin="20,6,20,0" />
+        <StackPanel Grid.Row="1" Spacing="6" MaxWidth="1000" Margin="20,6,20,0">
+            <InfoBar x:Name="StatusBanner" IsOpen="False" IsClosable="True" />
+            <InfoBar x:Name="UpdateBanner" IsOpen="False" IsClosable="True">
+                <InfoBar.ActionButton>
+                    <Button x:Name="ViewUpdateButton" Click="ViewUpdateButton_Click" />
+                </InfoBar.ActionButton>
+            </InfoBar>
+        </StackPanel>
 
         <Border Grid.Row="2" Padding="20,12,20,0">
             <Frame x:Name="ContentFrame" />

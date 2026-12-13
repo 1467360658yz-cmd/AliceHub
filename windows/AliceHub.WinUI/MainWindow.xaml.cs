@@ -18,6 +18,11 @@ public sealed partial class MainWindow : Window
     [DllImport("dwmapi.dll", ExactSpelling = true)]
     private static extern int DwmSetWindowAttribute(nint hwnd, int attribute, in uint value, int size);
 
+    private static readonly HttpClient UpdateHttp = new() { Timeout = TimeSpan.FromSeconds(15) };
+    private CancellationTokenSource _onlineRequests = new();
+    private Task<UpdateCheckResult>? _updateCheck;
+    private UpdateReleaseInfo? _notifiedRelease;
+    private bool _showingUpdateDialog;
     private string _activeTab = "library";
 
     public MainWindow()
@@ -36,7 +41,11 @@ public sealed partial class MainWindow : Window
         RootGrid.ActualThemeChanged += (_, _) => UpdateTitleBarChrome();
         SizeChanged += (_, _) => UpdateCaptionInset();
         App.Downloads.Installed += OnlineGameInstalled;
-        Closed += (_, _) => App.Downloads.Installed -= OnlineGameInstalled;
+        Closed += (_, _) =>
+        {
+            App.Downloads.Installed -= OnlineGameInstalled;
+            _onlineRequests.Cancel();
+        };
         NavigateTo("library");
     }
 
@@ -143,6 +152,8 @@ public sealed partial class MainWindow : Window
         NavDownloadsLabel.Text = Strings.T(lang, "下载任务", "Downloads", "ダウンロード");
         NavSavesLabel.Text = Strings.T(lang, "存档管理", "Saves", "セーブ管理");
         NavSettingsLabel.Text = Strings.T(lang, "设置与更新", "Settings", "設定");
+        UpdateBanner.Title = Strings.T(lang, "发现新版本", "Update available", "新しいバージョンがあります");
+        ViewUpdateButton.Content = Strings.T(lang, "查看更新", "View Update", "更新を表示");
         ToolTipService.SetToolTip(NavLibraryButton, NavLibraryLabel.Text);
         ToolTipService.SetToolTip(NavStoreButton, NavStoreLabel.Text);
         ToolTipService.SetToolTip(NavDownloadsButton, NavDownloadsLabel.Text);
@@ -221,6 +232,213 @@ public sealed partial class MainWindow : Window
         ShowBanner(Strings.T(lang, $"已安装 {game.Title}", $"Installed {game.Title}", $"{game.Title} をインストールしました"));
     });
 
+    public void NavigateToSettings() => NavigateTo("settings");
+
+    internal CancellationToken OnlineRequestsToken => _onlineRequests.Token;
+
+    public void ApplyOnlineFeaturesState()
+    {
+        if (!App.Settings.OnlineFeaturesEnabled)
+        {
+            _onlineRequests.Cancel();
+            _updateCheck = null;
+            UpdateBanner.IsOpen = false;
+        }
+        else if (_onlineRequests.IsCancellationRequested)
+        {
+            _onlineRequests.Dispose();
+            _onlineRequests = new CancellationTokenSource();
+        }
+
+        if (ContentFrame.Content is StorePage store)
+            store.ApplyOnlineFeaturesState();
+        if (ContentFrame.Content is SettingsPage settings)
+            settings.ApplyOnlineFeaturesState();
+    }
+
+    internal async Task<UpdateCheckResult?> CheckForUpdatesAsync()
+    {
+        if (!App.Settings.OnlineFeaturesEnabled)
+            return null;
+
+        CancellationToken ct = OnlineRequestsToken;
+        Task<UpdateCheckResult> check = _updateCheck ??=
+            UpdateChecker.CheckForUpdatesAsync(UpdateHttp, AliceHubBuildInfo.GitCommit, ct);
+        try
+        {
+            UpdateCheckResult result = await check;
+            if (ct.IsCancellationRequested)
+                return null;
+            App.LatestUpdateCheck = result;
+            if (ContentFrame.Content is SettingsPage settings)
+                settings.ApplyOnlineFeaturesState();
+            return result;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return null;
+        }
+        finally
+        {
+            if (_updateCheck == check)
+                _updateCheck = null;
+        }
+    }
+
+    public async Task RunStartupUpdateCheckAsync()
+    {
+        if (!App.Settings.OnlineFeaturesEnabled || !App.Settings.AutoCheckUpdates)
+            return;
+
+        try
+        {
+            UpdateCheckResult? result = await CheckForUpdatesAsync();
+            if (App.Settings.OnlineFeaturesEnabled && App.Settings.AutoCheckUpdates && result is not null
+                && UpdateChecker.ShouldNotifyUpdate(result, App.Settings.IgnoredUpdateTag))
+            {
+                _notifiedRelease = result.LatestRelease;
+                UpdateBanner.Message = _notifiedRelease?.Title;
+                UpdateBanner.IsOpen = true;
+            }
+        }
+        catch (HttpRequestException) { }
+        catch (OperationCanceledException) { }
+        catch (System.Text.Json.JsonException) { }
+    }
+
+    private async void ViewUpdateButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_notifiedRelease is { } release)
+            await ShowUpdateDialogAsync(release);
+    }
+
+    public async Task ShowUpdateDialogAsync(UpdateReleaseInfo release)
+    {
+        if (_showingUpdateDialog || !App.Settings.OnlineFeaturesEnabled || RootGrid.XamlRoot is not { } xamlRoot)
+            return;
+
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        string T(string zh, string en, string ja) => Strings.T(lang, zh, en, ja);
+        string notes = UpdateChecker.FormatReleaseNotes(release.Notes);
+        string size = release.SizeBytes > 0 ? $"{release.SizeBytes / 1048576.0:N1} MiB" : T("未知大小", "Size unknown", "サイズ不明");
+        var skip = new CheckBox { Content = T("忽略此版本", "Skip this version", "このバージョンをスキップ") };
+        var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var progressBar = new ProgressBar { Visibility = Visibility.Collapsed };
+        string later = T("稍后", "Later", "後で");
+        var dialog = new ContentDialog
+        {
+            XamlRoot = xamlRoot,
+            RequestedTheme = RootGrid.RequestedTheme,
+            Title = string.IsNullOrWhiteSpace(release.Title) ? $"AliceHub {release.TagName}" : release.Title,
+            PrimaryButtonText = T("下载并安装", "Download & Install", "ダウンロードしてインストール"),
+            SecondaryButtonText = T("打开发布页", "Open Release Page", "リリースページを開く"),
+            CloseButtonText = later,
+            Content = new StackPanel
+            {
+                Spacing = 8,
+                Children =
+                {
+                    new TextBlock { Text = $"{release.TagName} · {size}", TextWrapping = TextWrapping.Wrap },
+                    new ScrollViewer
+                    {
+                        MaxHeight = 240,
+                        Content = new TextBlock
+                        {
+                            Text = notes.Length == 0 ? T("暂无发行说明。", "No release notes.", "リリースノートはありません。") : notes,
+                            TextWrapping = TextWrapping.Wrap,
+                            IsTextSelectionEnabled = true,
+                        },
+                    },
+                    progressBar, status, skip,
+                },
+            },
+        };
+        CancellationTokenSource? download = null;
+        dialog.CloseButtonClick += (_, args) =>
+        {
+            if (download is not null)
+            {
+                args.Cancel = true;
+                download.Cancel();
+            }
+        };
+        dialog.SecondaryButtonClick += (_, args) =>
+        {
+            args.Cancel = true;
+            if (App.Settings.OnlineFeaturesEnabled)
+                EngineLauncher.OpenUrl(release.HtmlUrl);
+        };
+        dialog.PrimaryButtonClick += async (_, args) =>
+        {
+            args.Cancel = true;
+            if (!App.Settings.OnlineFeaturesEnabled)
+                return;
+
+            var deferral = args.GetDeferral();
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(OnlineRequestsToken);
+            download = cancellation;
+            dialog.IsPrimaryButtonEnabled = false;
+            dialog.IsSecondaryButtonEnabled = false;
+            dialog.CloseButtonText = T("取消下载", "Cancel Download", "ダウンロードをキャンセル");
+            skip.IsEnabled = false;
+            progressBar.Visibility = Visibility.Visible;
+            progressBar.IsIndeterminate = true;
+            status.Text = T("正在下载…", "Downloading…", "ダウンロード中…");
+            try
+            {
+                var progress = new Progress<AppUpdateProgress>(p =>
+                {
+                    if (download != cancellation || cancellation.IsCancellationRequested)
+                        return;
+                    progressBar.IsIndeterminate = p.Percent is null;
+                    progressBar.Value = p.Percent ?? 0;
+                    if (p.Stage == "extract")
+                        status.Text = T("正在解压更新…", "Extracting update…", "更新を展開中…");
+                });
+                StagedAppUpdate staged = await AppUpdater.DownloadAndStageUpdateAsync(UpdateHttp, release, App.DataRoot, progress, cancellation.Token);
+                string script = AppUpdater.CreateWindowsUpdateScript(staged, PortablePaths.GetExecutableDirectory(), App.DataRoot, Environment.ProcessId);
+                AppUpdater.LaunchWindowsUpdateScript(script);
+                Application.Current.Exit();
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                status.Text = T("下载已取消。", "Download canceled.", "ダウンロードをキャンセルしました。");
+            }
+            catch (Exception ex)
+            {
+                status.Text = T($"无法准备安装：{ex.Message}", $"Could not prepare the update: {ex.Message}", $"更新を準備できませんでした: {ex.Message}");
+            }
+            finally
+            {
+                download = null;
+                dialog.IsPrimaryButtonEnabled = true;
+                dialog.IsSecondaryButtonEnabled = true;
+                dialog.CloseButtonText = later;
+                skip.IsEnabled = true;
+                progressBar.Visibility = Visibility.Collapsed;
+                deferral.Complete();
+            }
+        };
+
+        _showingUpdateDialog = true;
+        try
+        {
+            await dialog.ShowAsync();
+            if (skip.IsChecked == true)
+            {
+                App.Settings.IgnoredUpdateTag = release.TagName;
+                App.Settings.Save(App.DataRoot);
+                if (string.Equals(_notifiedRelease?.TagName, release.TagName, StringComparison.OrdinalIgnoreCase))
+                    UpdateBanner.IsOpen = false;
+            }
+        }
+        finally
+        {
+            _showingUpdateDialog = false;
+        }
+    }
+
+>>>>>>> theirs
     public void ShowBanner(string message, bool isError = false)
     {
         DispatcherQueue.TryEnqueue(() =>

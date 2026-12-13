@@ -11,6 +11,7 @@ public partial class App : Application
     internal static WebDavCoordinator WebDav { get; private set; } = null!;
     public static MainWindow? MainAppWindow { get; private set; }
     internal static SemaphoreSlim StorageOperations { get; } = new(1);
+    public static UpdateCheckResult? LatestUpdateCheck { get; set; }
 
     public App()
     {
@@ -53,6 +54,8 @@ public partial class App : Application
         MainAppWindow.Activate();
         Downloads.Start();
         _ = WebDav.RetryPendingAsync();
+        if (Settings.OnlineFeaturesEnabled && Settings.AutoCheckUpdates)
+            _ = MainAppWindow.RunStartupUpdateCheckAsync();
     }
 
     private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)

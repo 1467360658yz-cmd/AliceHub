@@ -21,7 +21,7 @@
             <Button x:Name="RefreshStoreButton" Grid.Column="1" Content="Refresh" Style="{StaticResource HubSecondaryButton}" Click="RefreshStoreButton_Click" />
         </Grid>
 
-        <Grid Grid.Row="1">
+        <Grid x:Name="StoreSearchPanel" Grid.Row="1">
             <TextBox x:Name="StoreSearchBox" Style="{StaticResource HubSearchBox}"
                      PlaceholderText="Search online catalog..." TextChanged="StoreSearchBox_TextChanged" KeyDown="StoreSearchBox_KeyDown" />
             <FontIcon Glyph="&#xE721;" FontSize="16" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="16,0,0,0"
@@ -30,6 +30,15 @@
         </Grid>
 
         <TextBlock x:Name="StoreStatusText" Grid.Row="2" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+
+        <Border x:Name="StoreDisabledCard" Grid.Row="1" Grid.RowSpan="3" Style="{StaticResource HubCard}"
+                VerticalAlignment="Top" Visibility="Collapsed">
+            <StackPanel Spacing="12">
+                <TextBlock x:Name="StoreDisabledTitle" Style="{StaticResource HubCardTitle}" TextWrapping="Wrap" />
+                <TextBlock x:Name="StoreDisabledMessage" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <Button x:Name="StoreSettingsButton" Style="{StaticResource HubPrimaryButton}" Click="StoreSettingsButton_Click" />
+            </StackPanel>
+        </Border>
 
         <GridView x:Name="CatalogList" Grid.Row="3" SelectionMode="None" SizeChanged="GameCards_SizeChanged"
                   ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled">

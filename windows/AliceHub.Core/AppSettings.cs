@@ -9,10 +9,12 @@ public sealed class AppSettings
     public string DefaultEncoding { get; set; } = "auto";
     public bool Fullscreen { get; set; }
     public bool PreserveLegacyPcSaves { get; set; } = true;
+    public bool OnlineFeaturesEnabled { get; set; } = true;
     public bool AutoCheckUpdates { get; set; } = true;
     public int DownloadConcurrency { get; set; } = OnlineInstallQueue.DefaultConcurrency;
     public bool OnboardingCompleted { get; set; }
     public bool OnlineInstallEnabled { get; set; }
+    public string? IgnoredUpdateTag { get; set; }
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {

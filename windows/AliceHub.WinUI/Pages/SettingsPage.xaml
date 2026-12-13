@@ -132,11 +132,16 @@
             <StackPanel Spacing="8">
                 <TextBlock x:Name="UpdateHeader" Style="{StaticResource HubCardTitle}" />
                 <TextBlock x:Name="VersionText" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                <StackPanel Orientation="Horizontal" Spacing="12">
+                <ToggleSwitch x:Name="OnlineFeaturesToggle" Toggled="SettingsControl_Changed" />
+                <ToggleSwitch x:Name="AutoCheckUpdatesToggle" Toggled="SettingsControl_Changed" />
+                <VariableSizedWrapGrid Orientation="Horizontal">
                     <Button x:Name="CheckUpdatesButton" Style="{StaticResource HubPrimaryButton}" Click="CheckUpdatesButton_Click" />
+                    <Button x:Name="InstallUpdateButton" Style="{StaticResource HubPrimaryButton}" Visibility="Collapsed" Click="InstallUpdateButton_Click" />
                     <Button x:Name="OpenReleaseButton" Style="{StaticResource HubSecondaryButton}" Visibility="Collapsed" Click="OpenReleaseButton_Click" />
-                </StackPanel>
+                </VariableSizedWrapGrid>
                 <TextBlock x:Name="UpdateStatusText" TextWrapping="Wrap" />
+                <TextBlock x:Name="ReleaseNotesPreview" TextWrapping="Wrap" MaxLines="6" TextTrimming="CharacterEllipsis"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" />
             </StackPanel>
             </Border>
         </StackPanel>

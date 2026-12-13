@@ -1,10 +1,15 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace AliceHub.Core;
 
-public sealed record UpdateReleaseInfo(string TagName, string AssetName, string DownloadUrl, long SizeBytes, string HtmlUrl);
+public sealed record UpdateReleaseInfo(string TagName, string AssetName, string DownloadUrl, long SizeBytes, string HtmlUrl,
+    string Title = "", string Notes = "", string? Sha256 = null);
 
-public sealed record UpdateCheckResult(bool UpdateAvailable, string CurrentCommit, UpdateReleaseInfo? LatestRelease, string Message);
+public sealed record UpdateCheckResult(bool UpdateAvailable, string CurrentCommit, UpdateReleaseInfo? LatestRelease, string Message)
+{
+    public bool ComparisonSucceeded { get; init; }
+}
 
 public static class UpdateChecker
 {
@@ -34,25 +39,55 @@ public static class UpdateChecker
         if (string.IsNullOrWhiteSpace(tag))
             return null;
 
-        string htmlUrl = root.TryGetProperty("html_url", out JsonElement htmlEl)
-            ? htmlEl.GetString() ?? $"https://github.com/TomorrowX6/AliceHub/releases/tag/{tag}"
-            : $"https://github.com/TomorrowX6/AliceHub/releases/tag/{tag}";
+        string? releaseUrl = ReadString(root, "html_url");
+        string htmlUrl = IsHttpsUrl(releaseUrl) ? releaseUrl!
+            : $"https://github.com/TomorrowX6/AliceHub/releases/tag/{Uri.EscapeDataString(tag)}";
+        string? title = ReadString(root, "name");
+        string notes = ReadString(root, "body")?.Trim() ?? "";
 
         if (root.TryGetProperty("assets", out JsonElement assets) && assets.ValueKind == JsonValueKind.Array)
         {
             foreach (JsonElement asset in assets.EnumerateArray())
             {
                 string? name = asset.TryGetProperty("name", out JsonElement nameEl) ? nameEl.GetString() : null;
-                if (string.IsNullOrWhiteSpace(name) || !name.EndsWith(assetSuffix, StringComparison.OrdinalIgnoreCase))
+                if (string.IsNullOrWhiteSpace(name) || !name.EndsWith(assetSuffix, StringComparison.OrdinalIgnoreCase)
+                    || name.Contains("..", StringComparison.Ordinal) || !AppUpdater.IsSafePathComponent(name))
                     continue;
-                string? url = asset.TryGetProperty("browser_download_url", out JsonElement urlEl) ? urlEl.GetString() : null;
+                string? url = ReadString(asset, "browser_download_url");
                 long size = asset.TryGetProperty("size", out JsonElement sizeEl) && sizeEl.TryGetInt64(out long sz) ? sz : 0;
-                if (!string.IsNullOrWhiteSpace(url))
-                    return new UpdateReleaseInfo(tag, name, url, size, htmlUrl);
+                string? digest = ReadString(asset, "digest");
+                string? sha256 = digest is not null && Regex.IsMatch(digest, @"\Asha256:[0-9a-f]{64}\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+                    ? digest[7..] : null;
+                if (IsHttpsUrl(url))
+                    return new UpdateReleaseInfo(tag, name, url!, size, htmlUrl,
+                        string.IsNullOrWhiteSpace(title) ? $"AliceHub {tag}" : title.Trim(), notes, sha256);
             }
         }
 
         return null;
+    }
+
+    private static string? ReadString(JsonElement obj, string property) =>
+        obj.TryGetProperty(property, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static bool IsHttpsUrl(string? url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) && uri.Scheme == Uri.UriSchemeHttps;
+
+    public static bool ShouldNotifyUpdate(UpdateCheckResult result, string? ignoredTag) =>
+        result.UpdateAvailable && result.LatestRelease is { } release
+        && !string.Equals(release.TagName, ignoredTag, StringComparison.OrdinalIgnoreCase);
+
+    public static string FormatReleaseNotes(string? markdown)
+    {
+        if (string.IsNullOrWhiteSpace(markdown))
+            return "";
+
+        string notes = markdown.ReplaceLineEndings("\n");
+        notes = Regex.Replace(notes, @"(?m)^[ \t]*#{1,6}[ \t]+", "");
+        notes = Regex.Replace(notes, @"!?\[([^\]\n]+)\]\([^\s)]+(?:[ \t]+""[^""\n]*"")?\)", "$1");
+        notes = Regex.Replace(notes, @"(?m)^[ \t]*[-+*][ \t]+", "• ");
+        notes = Regex.Replace(notes, @"(?m)[ \t]+$", "");
+        return Regex.Replace(notes, @"\n{3,}", "\n\n").Trim();
     }
 
     public static string? BuildCompareUrl(string currentCommit, string targetTag)
@@ -101,8 +136,9 @@ public static class UpdateChecker
 
         string cmpJson = await cmpResp.Content.ReadAsStringAsync(ct);
         bool behind = IsCompareBehind(cmpJson);
-        return behind
+        return (behind
             ? new UpdateCheckResult(true, currentCommit, release, $"New version available: {release.TagName}")
-            : new UpdateCheckResult(false, currentCommit, release, $"Up to date ({currentCommit[..7]}).");
+            : new UpdateCheckResult(false, currentCommit, release, $"Up to date ({currentCommit[..7]})."))
+            with { ComparisonSucceeded = true };
     }
 }

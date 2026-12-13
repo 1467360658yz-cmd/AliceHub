@@ -8,9 +8,8 @@ namespace AliceHub.WinUI.Pages;
 
 public sealed partial class SettingsPage : Page
 {
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };
     private bool _loading = true;
-    private string? _latestReleaseUrl;
+    private UpdateReleaseInfo? _latestRelease;
     private int _cacheScanVersion;
     private string Lang => Strings.ResolveLanguage(App.Settings.Language);
 
@@ -19,6 +18,7 @@ public sealed partial class SettingsPage : Page
         InitializeComponent();
         LoadFromSettings();
         ApplyLocalization();
+        ApplyOnlineFeaturesState();
         _loading = false;
         Loaded += async (_, _) => await RefreshCacheSizeAsync();
         _ = LoadWebDavAsync();
@@ -36,6 +36,8 @@ public sealed partial class SettingsPage : Page
             OnlineInstallQueue.MaxConcurrency - OnlineInstallQueue.MinConcurrency + 1).ToArray();
         DownloadConcurrencyCombo.SelectedItem = Math.Clamp(App.Settings.DownloadConcurrency,
             OnlineInstallQueue.MinConcurrency, OnlineInstallQueue.MaxConcurrency);
+        OnlineFeaturesToggle.IsOn = App.Settings.OnlineFeaturesEnabled;
+        AutoCheckUpdatesToggle.IsOn = App.Settings.AutoCheckUpdates;
 
         string commit = AliceHubBuildInfo.GitCommit;
         string shortSha = commit.Length >= 7 ? commit[..7] : commit;
@@ -62,9 +64,12 @@ public sealed partial class SettingsPage : Page
         EncodingLabel.Text = Strings.T(lang, "默认游戏编码", "Default Text Encoding");
         FullscreenToggle.Header = Strings.T(lang, "全屏启动游戏", "Launch Games Fullscreen");
         LegacySaveToggle.Header = Strings.T(lang, "兼容旧版 Windows PC 存档路径", "Preserve Legacy Windows PC Save Paths");
+        OnlineFeaturesToggle.Header = Strings.T(lang, "启用在线功能（在线商店与自动更新检查）", "Enable Online Features (Store & Update Checks)", "オンライン機能を有効化（ストアと更新確認）");
+        AutoCheckUpdatesToggle.Header = Strings.T(lang, "启动时自动检查更新", "Automatically Check for Updates on Startup", "起動時に自動で更新を確認");
         UpdateHeader.Text = Strings.T(lang, "版本更新", "Updates", "アップデート");
         CheckUpdatesButton.Content = Strings.T(lang, "检查更新", "Check for Updates", "更新を確認");
-        OpenReleaseButton.Content = Strings.T(lang, "打开发布页", "Open Release Page");
+        InstallUpdateButton.Content = Strings.T(lang, "下载并安装", "Download & Install", "ダウンロードしてインストール");
+        OpenReleaseButton.Content = Strings.T(lang, "打开发布页", "Open Release Page", "リリースページを開く");
         WebDavHeader.Text = WebDavText.Title;
         WebDavEnabled.Header = WebDavText.T("启用 WebDAV", "Enable WebDAV", "WebDAV を有効化");
         WebDavServer.Header = WebDavText.T("服务器地址", "Server URL", "サーバー URL");
@@ -230,11 +235,14 @@ public sealed partial class SettingsPage : Page
         App.Settings.DefaultEncoding = (EncodingCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "auto";
         App.Settings.Fullscreen = FullscreenToggle.IsOn;
         App.Settings.PreserveLegacyPcSaves = LegacySaveToggle.IsOn;
+        App.Settings.OnlineFeaturesEnabled = OnlineFeaturesToggle.IsOn;
+        App.Settings.AutoCheckUpdates = AutoCheckUpdatesToggle.IsOn;
         App.Settings.Save(App.DataRoot);
 
         App.MainAppWindow?.ApplyTheme(App.Settings.Theme);
         App.MainAppWindow?.ApplyLocalization();
         ApplyLocalization();
+        App.MainAppWindow?.ApplyOnlineFeaturesState();
     }
 
     private void DownloadConcurrency_Changed(object sender, SelectionChangedEventArgs e)
@@ -403,24 +411,72 @@ public sealed partial class SettingsPage : Page
 
     private string T(string zh, string en, string ja) => Strings.T(Lang, zh, en, ja);
 
+    internal void ApplyOnlineFeaturesState() => DisplayUpdateResult(App.LatestUpdateCheck);
+
+    private void DisplayUpdateResult(UpdateCheckResult? result)
+    {
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        string T(string zh, string en, string ja) => Strings.T(lang, zh, en, ja);
+        bool enabled = App.Settings.OnlineFeaturesEnabled;
+        AutoCheckUpdatesToggle.IsEnabled = enabled;
+        _latestRelease = enabled ? result?.LatestRelease : null;
+        InstallUpdateButton.Visibility = _latestRelease is not null && result!.UpdateAvailable ? Visibility.Visible : Visibility.Collapsed;
+        OpenReleaseButton.Visibility = _latestRelease is not null ? Visibility.Visible : Visibility.Collapsed;
+        ReleaseNotesPreview.Text = UpdateChecker.FormatReleaseNotes(_latestRelease?.Notes);
+        ReleaseNotesPreview.Visibility = ReleaseNotesPreview.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        if (!enabled)
+        {
+            UpdateStatusText.Text = T("在线功能已关闭。", "Online features are disabled.", "オンライン機能は無効です。");
+        }
+        else if (result is null)
+        {
+            UpdateStatusText.Text = "";
+        }
+        else if (!UpdateChecker.IsValidCommitSha(result.CurrentCommit))
+        {
+            UpdateStatusText.Text = T("当前构建没有版本信息。", "Current build version metadata is unavailable.", "現在のビルドのバージョン情報がありません。");
+        }
+        else if (_latestRelease is not { } release)
+        {
+            UpdateStatusText.Text = T("最新版本没有 Windows x64 安装包。", "The latest release has no Windows x64 package.", "最新リリースには Windows x64 パッケージがありません。");
+        }
+        else if (result.UpdateAvailable)
+        {
+            UpdateStatusText.Text = T($"发现新版本：{release.TagName}", $"Update available: {release.TagName}", $"新しいバージョン: {release.TagName}");
+        }
+        else if (result.ComparisonSucceeded)
+        {
+            UpdateStatusText.Text = T("当前已是最新版本。", "You’re up to date.", "最新版です。");
+        }
+        else
+        {
+            UpdateStatusText.Text = T($"无法比较版本。最新发布：{release.TagName}", $"Could not compare versions. Latest release: {release.TagName}", $"バージョンを比較できません。最新リリース: {release.TagName}");
+        }
+    }
+
     private async void CheckUpdatesButton_Click(object sender, RoutedEventArgs e)
     {
+        if (!App.Settings.OnlineFeaturesEnabled)
+        {
+            ApplyOnlineFeaturesState();
+            return;
+        }
+        if (App.MainAppWindow is not { } window)
+            return;
+
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        CancellationToken ct = window.OnlineRequestsToken;
         CheckUpdatesButton.IsEnabled = false;
-        UpdateStatusText.Text = "Checking GitHub releases...";
-        OpenReleaseButton.Visibility = Visibility.Collapsed;
+        UpdateStatusText.Text = Strings.T(lang, "正在检查 GitHub 发布…", "Checking GitHub releases…", "GitHub リリースを確認中…");
         try
         {
-            UpdateCheckResult res = await UpdateChecker.CheckForUpdatesAsync(Http, AliceHubBuildInfo.GitCommit);
-            UpdateStatusText.Text = res.Message;
-            if (res.LatestRelease is not null)
-            {
-                _latestReleaseUrl = res.LatestRelease.HtmlUrl;
-                OpenReleaseButton.Visibility = Visibility.Visible;
-            }
+            await window.CheckForUpdatesAsync();
         }
         catch (Exception ex)
         {
-            UpdateStatusText.Text = $"Update check failed: {ex.Message}";
+            if (!ct.IsCancellationRequested)
+                UpdateStatusText.Text = Strings.T(lang, $"检查更新失败：{ex.Message}", $"Update check failed: {ex.Message}", $"更新を確認できませんでした: {ex.Message}");
         }
         finally
         {
@@ -430,7 +486,13 @@ public sealed partial class SettingsPage : Page
 
     private void OpenReleaseButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!string.IsNullOrWhiteSpace(_latestReleaseUrl))
-            EngineLauncher.OpenUrl(_latestReleaseUrl);
+        if (App.Settings.OnlineFeaturesEnabled && _latestRelease is { } release)
+            EngineLauncher.OpenUrl(release.HtmlUrl);
+    }
+
+    private async void InstallUpdateButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (App.Settings.OnlineFeaturesEnabled && _latestRelease is { } release && App.MainAppWindow is { } window)
+            await window.ShowUpdateDialogAsync(release);
     }
 }
