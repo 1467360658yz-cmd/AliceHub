@@ -1157,8 +1157,12 @@ try
     }
     """;
     OnlineManifest linkedRm = BinaryInstaller.ParseManifestJson(linkedManifest, "linked_demo");
+    var linkedSaves = new SaveManagementService(linkedReinstallRoot);
+    var oldTarget = linkedSaves.ListTargets(linkedBeforeReinstall).Single(target => target.IsSelected);
+    var oldBackup = await linkedSaves.CreateBackupAsync(oldTarget.Id, CancellationToken.None);
     GameEntry replacedFromLink = await BinaryInstaller.InstallFromManifestAsync(linkedReinstallRoot, linkedRm, (f, _) =>
-        Task.FromResult<Stream>(new MemoryStream(f.RelativePath == "AliceStart.ini" ? iniV2 : ainBytes)));
+        Task.FromResult<Stream>(new MemoryStream(f.RelativePath == "AliceStart.ini" ? iniV2 : ainBytes)),
+        linkedReinstallConsent: LinkedReinstall.Inspect(linkedBeforeReinstall.FolderPath)!.Consent);
     string replacedSavePath = Path.Combine(replacedFromLink.SaveDirectory!, "slot01.asd");
     Check(!GameLibrary.IsReparsePoint(replacedFromLink.FolderPath) &&
           File.Exists(replacedSavePath) &&
@@ -1168,6 +1172,11 @@ try
           (await File.ReadAllBytesAsync(Path.Combine(linkedExternalSrc, "SaveData", "slot01.asd"))).SequenceEqual(staleExternalSave) &&
           (await File.ReadAllBytesAsync(Path.Combine(linkedExternalSrc, "AliceStart.ini"))).SequenceEqual(iniV1),
         "Store reinstall replacing a live linked game leaves the external target folder and original files untouched");
+    var scannedCopy = GameLibrary.ScanGames(linkedReinstallRoot).Single();
+    var newTarget = linkedSaves.ListTargets(scannedCopy).Single(target => target.IsSelected);
+    Check(File.ReadAllBytes(Path.Combine(linkedActiveSaveDir, "slot01.asd")).SequenceEqual(linkedProgress) &&
+          linkedSaves.ListBackups(newTarget.Id).Any(backup => backup.Id.Name == oldBackup.Id.Name),
+        "Reopening the library copy still exposes linked save history and retains the original linked saves");
 
     // 9b-broken-link. Store reinstall replacing a broken NTFS junction still carries over linked-saves progress
     string brokenLinkRoot = Path.Combine(root, "online_reinstall_broken_link");
@@ -1192,7 +1201,8 @@ try
     """;
     OnlineManifest brokenRm = BinaryInstaller.ParseManifestJson(brokenManifest, "broken_demo");
     GameEntry replacedFromBrokenLink = await BinaryInstaller.InstallFromManifestAsync(brokenLinkRoot, brokenRm, (f, _) =>
-        Task.FromResult<Stream>(new MemoryStream(f.RelativePath == "AliceStart.ini" ? iniV2 : ainBytes)));
+        Task.FromResult<Stream>(new MemoryStream(f.RelativePath == "AliceStart.ini" ? iniV2 : ainBytes)),
+        linkedReinstallConsent: LinkedReinstall.Inspect(brokenLinkedBefore.FolderPath)!.Consent);
     string replacedBrokenSavePath = Path.Combine(replacedFromBrokenLink.SaveDirectory!, "slot02.asd");
     Check(!GameLibrary.IsReparsePoint(replacedFromBrokenLink.FolderPath) &&
           File.Exists(replacedBrokenSavePath) &&

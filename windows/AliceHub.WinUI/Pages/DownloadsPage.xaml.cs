@@ -56,6 +56,14 @@ public sealed partial class DownloadsPage : Page
                     "连接速度持续过低，下载已停止。请在网络好转后重试。",
                     "The download stopped because the connection stayed too slow. Retry when it improves.",
                     "通信速度が低い状態が続いたため、ダウンロードを停止しました。接続が改善してから再試行してください。")
+                : task.UnreadableExistingItem is { } item ? " · " + T(
+                    $"无法读取现有游戏文件或存档（{item}）。请关闭正在使用它的程序，检查读取权限后重试。",
+                    $"Could not read an existing game file or save ({item}). Close any program using it, check read permissions, and retry.",
+                    $"既存のゲームファイルまたはセーブ（{item}）を読み取れませんでした。使用中のプログラムを閉じ、読み取り権限を確認してから再試行してください。")
+                : task.NeedsLinkedReinstallConfirmation ? " · " + T(
+                    "将关联更换为库内副本需要确认。请选择重试以查看详情。",
+                    "Replacing the library link requires confirmation. Select Retry to review the change.",
+                    "ライブラリのリンクを置き換えるには確認が必要です。再試行を選んで内容を確認してください。")
                 : task.Error is not null ? " · " + T(
                     "请检查网络、可用空间和目录权限后重试。",
                     "Check your connection, available space, and folder permissions, then try again.",
@@ -88,7 +96,8 @@ public sealed partial class DownloadsPage : Page
         if (task.State == OnlineInstallState.Paused)
             AddAction(T("继续", "Resume", "再開"), queue.Resume, needsOnline: true);
         if (task.State == OnlineInstallState.Failed)
-            AddAction(T("重试", "Retry", "再試行"), queue.Resume, needsOnline: true);
+            AddAction(T("重试", "Retry", "再試行"), queue.Resume, needsOnline: true,
+                confirmLink: task.NeedsLinkedReinstallConfirmation);
         if (task.State is OnlineInstallState.Installed or OnlineInstallState.Canceled)
             AddAction(T("移除记录", "Dismiss", "履歴から削除"), queue.Dismiss);
         else if (task.State is not (OnlineInstallState.Installing or OnlineInstallState.Canceling))
@@ -96,14 +105,14 @@ public sealed partial class DownloadsPage : Page
 
         return new Row(task, progress, status);
 
-        void AddAction(string label, Action<Guid> action, bool needsOnline = false)
+        void AddAction(string label, Action<Guid> action, bool needsOnline = false, bool confirmLink = false)
         {
             var button = new Button
             {
                 Content = label,
                 Style = (Style)Application.Current.Resources["HubSecondaryButton"],
             };
-            button.Click += (_, _) =>
+            button.Click += async (_, _) =>
             {
                 if (needsOnline && !App.Settings.OnlineFeaturesEnabled)
                 {
@@ -112,7 +121,14 @@ public sealed partial class DownloadsPage : Page
                 }
                 try
                 {
-                    if (queue == App.Downloads)
+                    if (confirmLink)
+                    {
+                        button.IsEnabled = false;
+                        var (proceed, consent) = await StorePage.ConfirmLinkedReinstallAsync(XamlRoot, queue, task.Slug);
+                        if (proceed && queue == App.Downloads && App.StorageOperations.CurrentCount != 0)
+                            queue.Resume(task.Id, consent);
+                    }
+                    else if (queue == App.Downloads)
                         action(task.Id);
                     RefreshTasks();
                 }
@@ -122,6 +138,7 @@ public sealed partial class DownloadsPage : Page
                     App.MainAppWindow?.ShowBanner(T("无法更改下载任务。", "Could not change the download task.",
                         "ダウンロードタスクを変更できませんでした。"), isError: true);
                 }
+                finally { if (confirmLink) button.IsEnabled = true; }
             };
             controls.Children.Add(button);
         }

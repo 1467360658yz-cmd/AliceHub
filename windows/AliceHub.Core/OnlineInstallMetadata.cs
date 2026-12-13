@@ -5,6 +5,7 @@ namespace AliceHub.Core;
 public sealed record OnlineInstallMetadata(string? Version, long SizeBytes)
 {
     private const string FileName = ".alicehub-online.json";
+    public string? PreviousLinkedSaveIdentityKey { get; init; }
 
     public string DisplayText => string.IsNullOrWhiteSpace(Version)
         ? FormatSize(SizeBytes) : $"v{Version} · {FormatSize(SizeBytes)}";
@@ -32,5 +33,5 @@ public sealed record OnlineInstallMetadata(string? Version, long SizeBytes)
     }
 
     internal void Write(string gameDir) => File.WriteAllText(Path.Combine(gameDir, FileName),
-        JsonSerializer.Serialize(new { Version, SizeBytes }));
+        JsonSerializer.Serialize(new { Version, SizeBytes, PreviousLinkedSaveIdentityKey }));
 }

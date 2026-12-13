@@ -183,7 +183,8 @@ public static class BinaryInstaller
         IProgress<string>? progress = null,
         CancellationToken ct = default,
         Func<IDisposable?>? beforePublish = null,
-        Action<string, string>? stageMetadata = null)
+        Action<string, string>? stageMetadata = null,
+        string? linkedReinstallConsent = null)
     {
         string gamesDir = PortablePaths.GetGamesDirectory(dataRoot);
         string stagingRoot = PortablePaths.GetStagingDirectory(dataRoot);
@@ -253,33 +254,43 @@ public static class BinaryInstaller
 
             ct.ThrowIfCancellationRequested();
             var onlineInstall = new OnlineInstallMetadata(manifest.Version, manifest.TotalBytes);
-            onlineInstall.Write(stagingDir);
             string? catalogGameId = GameCatalogMetadata.FindById(manifest.Slug)?.Id;
             GameInstanceIdentity.WriteSourceMetadata(stagingDir, new GameSourceMetadata(GameSourceKind.Online, catalogGameId));
             stageMetadata?.Invoke(stagingDir, targetDir);
             mutationLock = beforePublish?.Invoke();
 
             // Carry over existing local saves before replacing an existing installation.
-            bool targetIsLink = GameLibrary.IsReparsePoint(targetDir);
-            if (targetIsLink || Directory.Exists(targetDir))
+            bool targetIsLink = ReadExisting(targetDir, () => GameLibrary.IsReparsePoint(targetDir));
+            if (targetIsLink && !string.Equals(linkedReinstallConsent,
+                    ReadExisting(targetDir, () => LinkedReinstall.GetConsent(targetDir)), StringComparison.Ordinal))
+                throw new LinkedReinstallConfirmationException();
+
+            if (targetIsLink || ExistingDirectory(targetDir))
             {
                 GameEngine prevEngine = GameLibrary.DetectEngine(targetDir);
                 if (prevEngine == GameEngine.Unknown)
                     prevEngine = engine;
-
                 if (targetIsLink)
                 {
-                    // Linked game (live or broken junction): copy linked-saves into stagingDir before unlinking only the junction.
-                    CarryOverExistingSaves(targetDir, prevEngine, stagingDir, engine, dataRoot);
-                    GameLibrary.SafeDeleteTree(targetDir);
+                    onlineInstall = onlineInstall with
+                    {
+                        PreviousLinkedSaveIdentityKey = GameInstanceIdentity.ComputeSaveIdentityKey(targetDir, dataRoot, prevEngine, isLinked: true),
+                    };
                 }
                 else
                 {
-                    prevBackupDir = Path.Combine(stagingRoot, $"{ReinstallRecoveryPrefix}{manifest.BaseName}-{Guid.NewGuid():N}");
-                    CarryOverExistingSaves(targetDir, prevEngine, stagingDir, engine, dataRoot);
-                    Directory.Move(targetDir, prevBackupDir);
+                    onlineInstall = onlineInstall with
+                    {
+                        PreviousLinkedSaveIdentityKey = OnlineInstallMetadata.Read(targetDir)?.PreviousLinkedSaveIdentityKey,
+                    };
                 }
+                CarryOverExistingSaves(targetDir, prevEngine, stagingDir, engine, dataRoot);
+                onlineInstall.Write(stagingDir);
+                prevBackupDir = Path.Combine(stagingRoot, $"{ReinstallRecoveryPrefix}{manifest.BaseName}-{Guid.NewGuid():N}");
+                Directory.Move(targetDir, prevBackupDir);
             }
+            else
+                onlineInstall.Write(stagingDir);
 
             Directory.Move(stagingDir, targetDir);
             movedToTarget = true;
@@ -306,7 +317,7 @@ public static class BinaryInstaller
         }
         catch
         {
-            if (prevBackupDir is not null && Directory.Exists(prevBackupDir) && !movedToTarget && !Directory.Exists(targetDir))
+            if (prevBackupDir is not null && !movedToTarget)
             {
                 try { Directory.Move(prevBackupDir, targetDir); } catch { }
             }
@@ -324,6 +335,30 @@ public static class BinaryInstaller
         }
     }
 
+    internal sealed class ExistingInstallReadException(string path, Exception inner)
+        : IOException($"Could not read existing installation item '{Path.GetFileName(path)}'.", inner)
+    {
+        public string ItemName { get; } = Path.GetFileName(path);
+    }
+
+    internal sealed class LinkedReinstallConfirmationException()
+        : IOException("Replacing a linked installation requires confirmation.");
+
+    private static T ReadExisting<T>(string path, Func<T> read)
+    {
+        try { return read(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new ExistingInstallReadException(path, ex);
+        }
+    }
+
+    internal static bool ExistingDirectory(string path) => ReadExisting(path, () =>
+    {
+        try { return (File.GetAttributes(path) & FileAttributes.Directory) != 0; }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return false; }
+    });
+
     /// <summary>
     /// Copies existing local saves from a previously installed game folder into the newly staged
     /// folder before swapping, preserving both subdirectory saves (SaveData/SaveDataCN/save) and
@@ -337,25 +372,23 @@ public static class BinaryInstaller
         string dataRoot)
     {
         bool oldIsLinked = GameLibrary.IsReparsePoint(oldGameDir);
-        if (!oldIsLinked && !Directory.Exists(oldGameDir))
+        if (!oldIsLinked && !ExistingDirectory(oldGameDir))
             return;
 
         string oldGameFull = Path.GetFullPath(oldGameDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         string oldRootPrefix = oldGameFull + Path.DirectorySeparatorChar;
         string oldEffective = Path.GetFullPath(GameLibrary.ResolveEffectiveGameDirectory(oldGameDir))
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        bool oldEffectiveExists = Directory.Exists(oldEffective);
-        if (oldEffectiveExists && oldIsLinked)
+        bool oldEffectiveExists;
+        try
         {
-            try
-            {
-                _ = Directory.EnumerateFileSystemEntries(oldEffective).Any();
-            }
-            catch (Exception ex) when (ex is DirectoryNotFoundException or IOException)
-            {
-                // Broken NTFS junction: target directory is unreachable, but linked-saves may still exist.
-                oldEffectiveExists = false;
-            }
+            oldEffectiveExists = ExistingDirectory(oldEffective);
+            if (oldEffectiveExists)
+                ReadExisting(oldEffective, () => Directory.GetFileSystemEntries(oldEffective));
+        }
+        catch (ExistingInstallReadException ex) when (oldIsLinked && ex.InnerException is DirectoryNotFoundException)
+        {
+            oldEffectiveExists = false;
         }
 
         string newStagedFull = Path.GetFullPath(newStagedGameDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -363,9 +396,9 @@ public static class BinaryInstaller
         string newEffective = Path.GetFullPath(GameLibrary.ResolveEffectiveGameDirectory(newStagedGameDir))
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
-        string oldSaveDir = Path.GetFullPath(GameLibrary.ResolveSaveDirectory(oldGameDir, oldEngine, dataRoot))
+        string oldSaveDir = Path.GetFullPath(ReadExisting(oldGameDir, () => GameLibrary.ResolveSaveDirectory(oldGameDir, oldEngine, dataRoot)))
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        if (!oldEffectiveExists && !(oldIsLinked && Directory.Exists(oldSaveDir)))
+        if (!oldEffectiveExists && !(oldIsLinked && ExistingDirectory(oldSaveDir)))
             return;
         bool oldSaveInsideOldGame =
             string.Equals(oldSaveDir, oldGameFull, StringComparison.OrdinalIgnoreCase) ||
@@ -390,7 +423,9 @@ public static class BinaryInstaller
             name.EndsWith(".dat", StringComparison.OrdinalIgnoreCase);
 
         string newSaveDirPrefix = newSaveDir + Path.DirectorySeparatorChar;
-        var configuredDirs = GameLibrary.DiscoverConfiguredSaveFolders(oldEffective);
+        IReadOnlyList<string> configuredDirs = oldEffectiveExists
+            ? ReadExisting(oldEffective, () => GameLibrary.DiscoverConfiguredSaveFolders(oldEffective, strict: true))
+            : [];
 
         // Separate configured save profiles that happen to live inside newSaveDir (e.g. Profiles/Classic
         // when newSaveDir is Profiles) must not be counted as saves belonging to newSaveDir itself.
@@ -411,6 +446,7 @@ public static class BinaryInstaller
             RegisterChildProfile(oldSaveDir);
 
         var copiedLocalFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var buffer = new byte[64 * 1024];
         bool copiedLocalSaveToNewSaveDir = false;
 
         void CopyLocalFile(string src, string dst)
@@ -421,7 +457,14 @@ public static class BinaryInstaller
             string? dstParent = Path.GetDirectoryName(dstFull);
             if (!string.IsNullOrEmpty(dstParent))
                 Directory.CreateDirectory(dstParent);
-            File.Copy(src, dstFull, overwrite: true);
+            using var input = ReadExisting(src, () => File.OpenRead(src));
+            using (var output = File.Create(dstFull))
+            {
+                int count;
+                while ((count = ReadExisting(src, () => input.Read(buffer))) != 0)
+                    output.Write(buffer.AsSpan(0, count));
+            }
+            File.SetLastWriteTimeUtc(dstFull, ReadExisting(src, () => File.GetLastWriteTimeUtc(src)));
             copiedLocalFiles.Add(dstFull);
             bool inSeparateChildProfile = nestedChildProfilePrefixes.Any(p =>
                 dstFull.StartsWith(p, StringComparison.OrdinalIgnoreCase));
@@ -435,9 +478,9 @@ public static class BinaryInstaller
 
         void CopyDirFiles(string srcDir, string dstDir)
         {
-            if (!Directory.Exists(srcDir))
+            if (!ExistingDirectory(srcDir))
                 return;
-            foreach (string src in Directory.EnumerateFiles(srcDir, "*", SearchOption.AllDirectories))
+            foreach (string src in ReadExisting(srcDir, () => Directory.GetFiles(srcDir, "*", SearchOption.AllDirectories)))
             {
                 string rel = Path.GetRelativePath(srcDir, src);
                 CopyLocalFile(src, Path.Combine(dstDir, rel));
@@ -447,7 +490,7 @@ public static class BinaryInstaller
         // 0. If the replaced installation was a linked folder (NTFS junction), its active saves live
         //    outside the game directory under <dataRoot>/linked-saves/. Copy them first so active
         //    linked progress takes precedence over any stale saves inside the external target folder.
-        if (oldIsLinked && !oldSaveInsideOldGame && Directory.Exists(oldSaveDir))
+        if (oldIsLinked && !oldSaveInsideOldGame && ExistingDirectory(oldSaveDir))
         {
             if (newSaveInsideStaged && !newSameAsRoot)
             {
@@ -455,7 +498,7 @@ public static class BinaryInstaller
             }
             else if (newSaveInsideStaged && newSameAsRoot)
             {
-                foreach (string src in Directory.EnumerateFiles(oldSaveDir, "*", SearchOption.TopDirectoryOnly))
+                foreach (string src in ReadExisting(oldSaveDir, () => Directory.GetFiles(oldSaveDir)))
                 {
                     string fileName = Path.GetFileName(src);
                     if (IsActualSaveFileName(fileName, oldEngine, newEngine))
@@ -473,8 +516,6 @@ public static class BinaryInstaller
         foreach (string sub in standardSaveSubs)
         {
             string candidate = Path.Combine(oldEffective, sub);
-            if (!Directory.Exists(candidate))
-                continue;
             CopyDirFiles(candidate, Path.Combine(newEffective, sub));
         }
 
@@ -508,9 +549,9 @@ public static class BinaryInstaller
         string looseDestDir = (oldSameAsRoot && replacementUsesSubfolder) ? newSaveDir : newEffective;
         void CopyLooseSavesFrom(string srcDir)
         {
-            if (!Directory.Exists(srcDir))
+            if (!ExistingDirectory(srcDir))
                 return;
-            foreach (string src in Directory.EnumerateFiles(srcDir, "*", SearchOption.TopDirectoryOnly))
+            foreach (string src in ReadExisting(srcDir, () => Directory.GetFiles(srcDir)))
             {
                 string fileName = Path.GetFileName(src);
                 if (!GameLibrary.IsLooseSaveFileName(fileName, oldEngine))
@@ -539,7 +580,7 @@ public static class BinaryInstaller
         //    When switching to a different save folder that already has its own saves (e.g. parent
         //    Profiles -> populated child Profiles/Classic), keep both folders unmixed AND write a
         //    recoverable pre-reinstall backup ZIP into <dataRoot>/backups/ for one-click restore.
-        if (oldSaveInsideOldGame && !oldSameAsRoot && Directory.Exists(oldSaveDir))
+        if (oldSaveInsideOldGame && !oldSameAsRoot && ExistingDirectory(oldSaveDir))
         {
             string oldRelSave = Path.GetRelativePath(oldEffective, oldSaveDir);
             if (!oldRelSave.StartsWith("..", StringComparison.Ordinal) &&
@@ -660,7 +701,7 @@ public static class BinaryInstaller
                 try
                 {
                     Directory.CreateDirectory(gamesDir);
-                    if (!Directory.Exists(targetDir))
+                    if (!Directory.Exists(targetDir) && !GameLibrary.IsReparsePoint(targetDir))
                     {
                         Directory.Move(dir, targetDir);
                         recovered++;

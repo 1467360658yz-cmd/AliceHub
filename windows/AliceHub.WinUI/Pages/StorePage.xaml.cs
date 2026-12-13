@@ -162,9 +162,9 @@ public sealed partial class StorePage : Page
         finally { _metadataSlots.Release(); }
     }
 
-    private void InstallCatalogButton_Click(object sender, RoutedEventArgs e)
+    private async void InstallCatalogButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!App.Settings.OnlineFeaturesEnabled || sender is not Button { Tag: OnlineCatalogItem item })
+        if (!App.Settings.OnlineFeaturesEnabled || sender is not Button { Tag: OnlineCatalogItem item } button)
             return;
         if (App.StorageOperations.CurrentCount == 0)
         {
@@ -173,9 +173,14 @@ public sealed partial class StorePage : Page
                 "現在のストレージ操作が終わるまでお待ちください。"), isError: true);
             return;
         }
+        var queue = App.Downloads;
+        button.IsEnabled = false;
         try
         {
-            App.Downloads.Enqueue(item);
+            var (proceed, consent) = await ConfirmLinkedReinstallAsync(XamlRoot, queue, item.Id);
+            if (!proceed || queue != App.Downloads || App.StorageOperations.CurrentCount == 0)
+                return;
+            queue.Enqueue(item, consent);
             App.MainAppWindow?.OpenDownloads();
         }
         catch (Exception ex)
@@ -185,5 +190,40 @@ public sealed partial class StorePage : Page
             App.MainAppWindow?.ShowBanner(App.T($"无法将《{displayTitle}》加入下载队列。",
                 $"Could not queue {displayTitle} for download.", $"「{displayTitle}」をダウンロード待ちに追加できませんでした。"), isError: true);
         }
+        finally { button.IsEnabled = true; }
+    }
+
+    internal static async Task<(bool Proceed, string? Consent)> ConfirmLinkedReinstallAsync(
+        XamlRoot root, OnlineInstallQueue queue, string slug)
+    {
+        string games = Path.Combine(App.DataRoot, "games");
+        if (!Directory.Exists(games) || !Directory.EnumerateDirectories(games).Any(GameLibrary.IsReparsePoint))
+            return (true, null);
+
+        OnlineManifest manifest = await queue.FetchManifestAsync(slug);
+        if (queue != App.Downloads)
+            return (false, null);
+
+        var link = LinkedReinstall.Inspect(Path.Combine(games, manifest.BaseName));
+        if (link is null)
+            return (true, null);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = root,
+            Title = App.T("改为库内副本？", "Replace link with a library copy?", "リンクをライブラリ内のコピーに置き換えますか？"),
+            Content = new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap,
+                Text = App.T(
+                    $"将移除库中的关联并安装独立副本，不会修改外部文件夹：\n{link.ExternalPath}\n\n现有存档将复制到新副本的存档目录，原存档和备份保留。取消将保留关联，不会开始下载。",
+                    $"This replaces the library link with a separate installation. The external folder stays untouched:\n{link.ExternalPath}\n\nExisting saves are copied to the new copy’s save folder. Original saves and backups are kept. Cancel keeps the link and does not start the download.",
+                    $"ライブラリのリンクを独立したインストールに置き換えます。外部フォルダーは変更しません：\n{link.ExternalPath}\n\n既存のセーブは新しいコピーのセーブフォルダーに引き継がれます。元のセーブとバックアップは残ります。キャンセルするとリンクは残り、ダウンロードは始まりません。"),
+            },
+            PrimaryButtonText = App.T("安装副本", "Install copy", "コピーをインストール"),
+            CloseButtonText = App.T("取消", "Cancel", "キャンセル"),
+            DefaultButton = ContentDialogButton.Close,
+        };
+        return await dialog.ShowAsync() == ContentDialogResult.Primary ? (true, link.Consent) : (false, null);
     }
 }

@@ -400,12 +400,15 @@ public static class GameLibrary
         return null;
     }
 
-    public static IReadOnlyList<string> DiscoverConfiguredSaveFolders(string directory)
+    public static IReadOnlyList<string> DiscoverConfiguredSaveFolders(string directory) =>
+        DiscoverConfiguredSaveFolders(directory, strict: false);
+
+    internal static IReadOnlyList<string> DiscoverConfiguredSaveFolders(string directory, bool strict)
     {
         var results = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string effectiveDir = ResolveEffectiveGameDirectory(directory);
-        if (!Directory.Exists(effectiveDir))
+        if (!strict && !Directory.Exists(effectiveDir))
             return results;
         try
         {
@@ -417,20 +420,20 @@ public static class GameLibrary
                 {
                     continue;
                 }
-                string? folder = ReadIniKey(file, "SaveFolder");
+                string? folder = ReadIniKey(file, "SaveFolder", strict);
                 string? full = TryResolveConfiguredSaveFolder(effectiveDir, folder);
                 if (full is not null &&
                     !string.Equals(full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
                         effectiveDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
                         StringComparison.OrdinalIgnoreCase) &&
-                    Directory.Exists(full) &&
+                    (strict ? BinaryInstaller.ExistingDirectory(full) : Directory.Exists(full)) &&
                     seen.Add(full))
                 {
                     results.Add(full);
                 }
             }
         }
-        catch
+        catch when (!strict)
         {
         }
         return results;
@@ -617,7 +620,7 @@ public static class GameLibrary
         return candidates.Length == 1 ? candidates[0] : null;
     }
 
-    private static string? ReadIniKey(string iniPath, string targetKey)
+    private static string? ReadIniKey(string iniPath, string targetKey, bool strict = false)
     {
         try
         {
@@ -656,7 +659,7 @@ public static class GameLibrary
             }
             return lastVal;
         }
-        catch
+        catch when (!strict)
         {
         }
         return null;

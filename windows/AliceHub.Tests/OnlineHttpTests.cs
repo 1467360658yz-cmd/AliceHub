@@ -3,7 +3,9 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text.Json;
 using AliceHub.Core;
 
@@ -213,10 +215,91 @@ internal static class OnlineHttpTests
             "Unclean process exit auto-recovers with validated HTTP byte resume on the next launch");
 
         await RunSlowTransferTestsAsync(Path.Combine(root, "slow-transfers"), fixture, http, check);
+        await RunReinstallSafetyAsync(Path.Combine(root, "reinstall-safety"), fixture, http, check);
 
         check(fixture.Requests.All(request => request.UserAgent == UserAgent && request.Encoding == "identity"),
             "Manifest and payload requests send Android's AliceHub CDN User-Agent and request identity encoding");
         Console.WriteLine("Completed Windows online HTTP fixture (retry, pause/resume, cancel, SHA-256, concurrency, process recovery).");
+    }
+
+    private static async Task RunReinstallSafetyAsync(string root, Fixture fixture, HttpClient http, Action<bool, string> check)
+    {
+        var queue = new OnlineInstallQueue(root, http, 1, fixture.Url);
+        queue.Start();
+        string games = PortablePaths.GetGamesDirectory(root);
+        string regular = Path.Combine(games, "unreadable-save");
+        var saves = Directory.CreateDirectory(Path.Combine(regular, "SaveData"));
+        string save = Path.Combine(saves.FullName, "slot07.asd");
+        byte[] original = [1, 3, 5, 7];
+        File.WriteAllBytes(save, original);
+        File.WriteAllBytes(Path.Combine(regular, "game.ain"), original);
+
+        Guid blocked;
+        using (File.Open(save, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            blocked = queue.Enqueue(Item("unreadable-save"));
+            await State(queue, blocked, OnlineInstallState.Failed);
+            var reloaded = new OnlineInstallQueue(root, http, 1, fixture.Url).Snapshot().Single(task => task.Id == blocked);
+            check(reloaded.UnreadableExistingItem == "slot07.asd" && !reloaded.FailedAtLowSpeed &&
+                File.ReadAllBytes(Path.Combine(regular, "game.ain")).SequenceEqual(original),
+                "Exclusive save lock persists the specific read failure without publishing");
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            var acl = saves.GetAccessControl();
+            using var identity = WindowsIdentity.GetCurrent();
+            var deny = new FileSystemAccessRule(identity.User!, FileSystemRights.ListDirectory, AccessControlType.Deny);
+            acl.AddAccessRule(deny);
+            saves.SetAccessControl(acl);
+            try
+            {
+                queue.Resume(blocked);
+                await State(queue, blocked, OnlineInstallState.Failed);
+                check(queue.Snapshot().Single(task => task.Id == blocked).UnreadableExistingItem == "SaveData" &&
+                    File.ReadAllBytes(Path.Combine(regular, "game.ain")).SequenceEqual(original),
+                    "ACL-denied directory enumeration reports the existing folder without publishing");
+            }
+            finally
+            {
+                acl.RemoveAccessRuleSpecific(deny);
+                saves.SetAccessControl(acl);
+            }
+        }
+
+        queue.Resume(blocked);
+        await State(queue, blocked, OnlineInstallState.Installed);
+        check(queue.Snapshot().Single(task => task.Id == blocked).UnreadableExistingItem is null &&
+            File.ReadAllBytes(save).SequenceEqual(original) && File.ReadAllBytes(GameFile(root, "unreadable-save")).SequenceEqual(Payload),
+            "Retry after restoring save access installs the new payload and preserves the old save");
+
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string external = Path.Combine(root, "external", "linked-reinstall");
+        Directory.CreateDirectory(external);
+        File.WriteAllBytes(Path.Combine(external, "game.ain"), original);
+        GameEntry linked = await GameImporter.ImportFolderAsync(root, external, linkWithJunction: true);
+        string activeSaveDir = GameLibrary.ResolveSaveDirectory(linked.FolderPath, linked.Engine, root);
+        Directory.CreateDirectory(activeSaveDir);
+        string activeSave = Path.Combine(activeSaveDir, "slot07.asd");
+        File.WriteAllBytes(activeSave, original);
+        var link = LinkedReinstall.Inspect(linked.FolderPath)!;
+        check(queue.Snapshot().Count == 1 && GameLibrary.IsReparsePoint(linked.FolderPath) &&
+            File.ReadAllBytes(activeSave).SequenceEqual(original), "Inspecting a linked reinstall does not enqueue or change the link or saves");
+        Guid linkedId = queue.Enqueue(Item("linked-reinstall"));
+        await State(queue, linkedId, OnlineInstallState.Failed);
+        check(queue.Snapshot().Single(task => task.Id == linkedId).NeedsLinkedReinstallConfirmation &&
+            GameLibrary.IsReparsePoint(linked.FolderPath) && File.ReadAllBytes(activeSave).SequenceEqual(original),
+            "An unconfirmed queued reinstall cannot replace the link");
+        queue.Resume(linkedId, link.Consent);
+        await State(queue, linkedId, OnlineInstallState.Installed);
+        var copy = GameLibrary.ScanGames(root).Single(game => game.Id == "linked-reinstall");
+        check(!copy.IsLinked && File.ReadAllBytes(Path.Combine(copy.SaveDirectory!, "slot07.asd")).SequenceEqual(original) &&
+            File.ReadAllBytes(activeSave).SequenceEqual(original) &&
+            File.ReadAllBytes(Path.Combine(external, "game.ain")).SequenceEqual(original),
+            "Confirmed linked reinstall publishes a separate copy with readable saves and does not write to the external source");
+        Console.WriteLine("Reinstall safety fixture: locked save, denied directory, retry, and linked consent verified.");
     }
 
     private static async Task RunSlowTransferTestsAsync(string root, Fixture fixture, HttpClient http, Action<bool, string> check)

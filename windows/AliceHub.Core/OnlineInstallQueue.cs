@@ -35,6 +35,12 @@ public sealed record OnlineInstallTask(Guid Id, string Slug, string Title, Onlin
     public OnlineInstallRetry? Retry { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool FailedAtLowSpeed { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? UnreadableExistingItem { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool NeedsLinkedReinstallConfirmation { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LinkedReinstallConsent { get; init; }
 }
 
 public sealed class OnlineInstallQueue
@@ -179,7 +185,9 @@ public sealed class OnlineInstallQueue
     public Task<OnlineManifest> FetchManifestAsync(string slug, CancellationToken ct = default) =>
         BinaryInstaller.FetchManifestAsync(_http, slug, _cdnBaseUrl, ct);
 
-    public Guid Enqueue(OnlineCatalogItem item)
+    public Guid Enqueue(OnlineCatalogItem item) => Enqueue(item, null);
+
+    public Guid Enqueue(OnlineCatalogItem item, string? linkedReinstallConsent)
     {
         lock (_gate)
         {
@@ -189,7 +197,10 @@ public sealed class OnlineInstallQueue
             if (existing is not null)
                 return existing.Task.Id;
 
-            var job = new Job(new OnlineInstallTask(Guid.NewGuid(), item.Id, item.Title, OnlineInstallState.Queued, null));
+            var job = new Job(new OnlineInstallTask(Guid.NewGuid(), item.Id, item.Title, OnlineInstallState.Queued, null)
+            {
+                LinkedReinstallConsent = linkedReinstallConsent,
+            });
             SetState(job, OnlineInstallState.Queued);
             _jobs.Add(job.Task.Id, job);
             if (_started)
@@ -218,14 +229,16 @@ public sealed class OnlineInstallQueue
         }
     }
 
-    public void Resume(Guid id)
+    public void Resume(Guid id) => Resume(id, null);
+
+    public void Resume(Guid id, string? linkedReinstallConsent)
     {
         lock (_gate)
         {
             if (!_jobs.TryGetValue(id, out Job? job) ||
                 job.Task.State is not (OnlineInstallState.Paused or OnlineInstallState.Failed))
                 return;
-            SetState(job, OnlineInstallState.Queued);
+            SetState(job, OnlineInstallState.Queued, linkedReinstallConsent: linkedReinstallConsent);
             if (_started)
                 StartJob(job);
         }
@@ -347,7 +360,8 @@ public sealed class OnlineInstallQueue
                             }
                         }
                     }, stageMetadata: _stageOnlineIdentity is null ? null :
-                        (staging, target) => _stageOnlineIdentity(staging, target, manifest));
+                        (staging, target) => _stageOnlineIdentity(staging, target, manifest),
+                    linkedReinstallConsent: task.LinkedReinstallConsent);
             }
             finally { _publish.Release(); }
         }
@@ -368,7 +382,9 @@ public sealed class OnlineInstallQueue
                 if (next == OnlineInstallState.Failed && failure is not null)
                     System.Diagnostics.Trace.TraceError(failure.ToString());
                 SetState(job, next, next == OnlineInstallState.Failed ? failure?.Message : null,
-                    next == OnlineInstallState.Failed && failure is OnlineTransfer.LowSpeedFailureException);
+                    next == OnlineInstallState.Failed && failure is OnlineTransfer.LowSpeedFailureException,
+                    next == OnlineInstallState.Failed ? (failure as BinaryInstaller.ExistingInstallReadException)?.ItemName : null,
+                    next == OnlineInstallState.Failed && failure is BinaryInstaller.LinkedReinstallConfirmationException);
                 if (next is OnlineInstallState.Canceled or OnlineInstallState.Installed)
                     ClearPayload(task.Id);
             }
@@ -442,9 +458,17 @@ public sealed class OnlineInstallQueue
 
     private void ClearPayload(Guid id) => GameLibrary.SafeDeleteTree(PayloadDirectory(id));
 
-    private void SetState(Job job, OnlineInstallState state, string? error = null, bool failedAtLowSpeed = false)
+    private void SetState(Job job, OnlineInstallState state, string? error = null, bool failedAtLowSpeed = false,
+        string? unreadableExistingItem = null, bool needsLinkedReinstallConfirmation = false,
+        string? linkedReinstallConsent = null)
     {
-        OnlineInstallTask next = job.Task with { State = state, Error = error, FailedAtLowSpeed = failedAtLowSpeed };
+        OnlineInstallTask next = job.Task with
+        {
+            State = state, Error = error, FailedAtLowSpeed = failedAtLowSpeed,
+            UnreadableExistingItem = unreadableExistingItem,
+            NeedsLinkedReinstallConfirmation = needsLinkedReinstallConfirmation,
+            LinkedReinstallConsent = linkedReinstallConsent ?? job.Task.LinkedReinstallConsent,
+        };
         string directory = JobDirectory(next.Id);
         Directory.CreateDirectory(directory);
         string path = Path.Combine(directory, "task.json");

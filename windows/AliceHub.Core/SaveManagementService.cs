@@ -405,6 +405,12 @@ public sealed class SaveManagementService : ISaveManagementService
             foreach (string rel in SaveManager.Files(legacyTargetRoot, false).Where(path => path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)))
                 yield return SaveManager.CheckedPath(legacyTargetRoot, rel);
         }
+        if (!game.IsLinked && game.OnlineInstall?.PreviousLinkedSaveIdentityKey is { } previousKey)
+        {
+            string previousRoot = BackupRoot(new SaveTargetId(previousKey, target.Id.Profile));
+            foreach (string rel in SaveManager.Files(previousRoot, false).Where(path => path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)))
+                yield return SaveManager.CheckedPath(previousRoot, rel);
+        }
         // Old launcher and pre-reinstall backups identify only primary installs by folder name.
         string instanceId = GameInstanceIdentity.ResolveInstanceId(game, dataRoot);
         if (target.Id.Profile != "default" || game.IsLinked ||
