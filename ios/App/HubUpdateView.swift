@@ -18,9 +18,6 @@ struct HubUpdateSheet: View {
     private var cleanNotes: String {
         let trimmed = release.notes.replacingOccurrences(of: "\r\n", with: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            return localized("新版本已就绪，可通过 SideStore / AltStore 或下载 IPA 安装包完成更新。")
-        }
         if trimmed.count > 2400 {
             return String(trimmed.prefix(2400)) + "\n…"
         }
@@ -51,11 +48,14 @@ struct HubUpdateSheet: View {
                 }.listRowBackground(HubTheme.surface)
 
                 Section("更新内容") {
-                    Text(cleanNotes)
-                        .font(.footnote)
-                        .foregroundColor(HubTheme.secondary)
-                        .textSelection(.enabled)
-                        .padding(.vertical, 4)
+                    ReleaseNotesView(
+                        notes: cleanNotes, sectionTitle: "更新内容",
+                        fallback: localized("新版本已就绪，可通过 SideStore / AltStore 或下载 IPA 安装包完成更新。")
+                    )
+                    .font(.footnote)
+                    .foregroundColor(HubTheme.secondary)
+                    .textSelection(.enabled)
+                    .padding(.vertical, 4)
                 }.listRowBackground(HubTheme.surface)
 
                 Section {

@@ -98,6 +98,7 @@ cp "$source_dir/xsystem35/licenses/mincho.txt" "$dest_dir/mincho"
 case "$platform" in
   android)
     cp "$source_dir/licenses/third_party/kotlin.txt" "$dest_dir/kotlin"
+    cp "$source_dir/licenses/third_party/commonmark.txt" "$dest_dir/commonmark"
     ;;
   ios)
     cp "$source_dir/xsystem35/vendor/tinysoundfont/LICENSE" "$dest_dir/TinySoundFont"

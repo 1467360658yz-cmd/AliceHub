@@ -132,6 +132,9 @@
           "path": "../ios/App/UpdateCheck.swift"
         },
         {
+          "path": "../ios/App/ReleaseNotes.swift"
+        },
+        {
           "path": "../ios/App/ArchiveExtract.c"
         },
         {

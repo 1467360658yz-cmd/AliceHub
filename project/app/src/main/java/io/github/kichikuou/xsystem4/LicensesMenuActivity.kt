@@ -65,6 +65,7 @@ class LicensesMenuActivity : ThemedActivity() {
 
             // Android runtime libraries
             Entry("Kotlin Standard Library & Coroutines", "kotlin", "https://kotlinlang.org/", "Apache-2.0"),
+            Entry("commonmark-java", "commonmark", "https://github.com/commonmark/commonmark-java", "BSD-2-Clause"),
 
             // Bundled fonts
             Entry("VL Gothic Regular", "VL-Gothic-Regular", "http://vlgothic.dicey.org/", "BSD / M+"),

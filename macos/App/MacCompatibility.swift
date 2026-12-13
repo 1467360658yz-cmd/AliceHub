@@ -42,7 +42,8 @@ struct HubUpdateSheet: View {
     let release: UpdateCheck.ReleaseInfo
     @Environment(\.dismiss) private var dismiss
     var body: some View { ScrollView { VStack(alignment: .leading, spacing: 16) {
-        Text(release.tag).font(.title); Text(release.notes).textSelection(.enabled)
+        Text(release.tag).font(.title)
+        ReleaseNotesView(notes: release.notes).textSelection(.enabled)
         Text(macLocalized("這是上游版本資訊。macOS 移植版請使用 Xcode 原始碼更新，iOS 安裝包不適用於 Mac。"))
         Link(macLocalized("開啟上游發行頁"), destination: URL(string: "https://github.com/TomorrowX6/AliceHub/releases")!)
         Button(macLocalized("完成")) { dismiss() }

@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.method.LinkMovementMethod
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
@@ -159,8 +160,6 @@ object AppUpdater {
         }
         container.addView(versionTv)
 
-        val notesText = cleanReleaseNotes(release.notes)
-            .ifEmpty { activity.getString(R.string.update_dialog_no_notes) }
         val notesScroll = ScrollView(activity).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -168,7 +167,10 @@ object AppUpdater {
             )
             addView(
                 TextView(activity).apply {
-                    text = notesText
+                    id = R.id.update_release_notes
+                    text = ReleaseNotesMarkdown.render(activity, release.notes)
+                    setLinkTextColor(UiKit.primaryColor(activity))
+                    movementMethod = LinkMovementMethod.getInstance()
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
                     setTextColor(activity.getColor(R.color.ui_text_secondary))
                     setLineSpacing(dp(2).toFloat(), 1f)
@@ -677,12 +679,6 @@ object AppUpdater {
                 }
             }
         }
-    }
-
-    private fun cleanReleaseNotes(raw: String): String {
-        val trimmed = raw.replace("\r\n", "\n").trim()
-        if (trimmed.length <= 2400) return trimmed
-        return trimmed.substring(0, 2400).trimEnd() + "\n…"
     }
 
     private fun formatSize(bytes: Long): String {

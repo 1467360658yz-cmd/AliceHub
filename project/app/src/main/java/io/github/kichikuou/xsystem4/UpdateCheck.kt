@@ -62,7 +62,7 @@ object UpdateCheck {
         if (!releaseTag.matches(tag)) return null
 
         val title = json.optString("name").trim().ifEmpty { "AliceHub $tag" }
-        val notes = json.optString("body").trim()
+        val notes = (json.opt("body") as? String).orEmpty().trim()
         val htmlUrl = json.optString("html_url").trim()
             .takeIf { it.startsWith("https://") }
             ?: releaseUrl(tag)
@@ -192,7 +192,7 @@ object UpdateCheck {
             else -> listOf("en-US", "zh-CN", "ja-JP")
         }
         for (localeKey in preferred) {
-            val text = localized.optJSONObject(localeKey)?.optString("whatsNew")?.trim().orEmpty()
+            val text = (localized.optJSONObject(localeKey)?.opt("whatsNew") as? String).orEmpty().trim()
             if (text.isNotEmpty()) return text
         }
         return ""

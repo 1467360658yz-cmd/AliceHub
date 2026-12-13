@@ -24,6 +24,7 @@
 		2E10C23F043FCB166004F3CB /* BackgroundActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 698A234FD94BCFA6D0CC4045 /* BackgroundActivity.swift */; };
 		2FEC632ADB3FAA41BFF79BE7 /* HubLocalizedText.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF4B5628B41E4A88E7DCD6F0 /* HubLocalizedText.swift */; };
 		389FC459A9862DC019965660 /* HubLanguage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A3E8BE0C5EFA9090642E5B9 /* HubLanguage.swift */; };
+		98E5FF06B7DC4B589D6E3EAC /* ReleaseNotes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67DEDA2C23FC48D1A985AAAC /* ReleaseNotes.swift */; };
 		3913A2C1DFCACC0B5D682E83 /* UpdateCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 185F57884491443191C06A32 /* UpdateCheck.swift */; };
 		45B7BD1941A70DA7C087A39A /* MacGameBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1AC56D784727F1B9257D63FC /* MacGameBundle.swift */; };
 		4A8FEB192A42276515C7704E /* GameDisplayScale.swift in Sources */ = {isa = PBXBuildFile; fileRef = 010DFDA9B0062D1D5D999D6C /* GameDisplayScale.swift */; };
@@ -80,6 +81,7 @@
 		0993A267104F8730F6BA4315 /* LibraryEntries.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryEntries.swift; sourceTree = "<group>"; };
 		09EA80AEA393D5E667D0FBAD /* OnlineGameCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnlineGameCatalog.swift; sourceTree = "<group>"; };
 		12304061372018D99D3FEE71 /* UncensoredPatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UncensoredPatch.swift; sourceTree = "<group>"; };
+		67DEDA2C23FC48D1A985AAAC /* ReleaseNotes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReleaseNotes.swift; sourceTree = "<group>"; };
 		185F57884491443191C06A32 /* UpdateCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateCheck.swift; sourceTree = "<group>"; };
 		1AC56D784727F1B9257D63FC /* MacGameBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacGameBundle.swift; sourceTree = "<group>"; };
 		1D20338F82797B575375EF12 /* ArchiveExtract.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = ArchiveExtract.c; sourceTree = "<group>"; };
@@ -199,6 +201,7 @@
 				1E8A805A939DD02EBCF1FFAB /* ModOverlay.swift */,
 				72C13D2E52D45378BC6C9FEA /* OnlineGameInstaller.swift */,
 				6CEA33AE88DEDC52C4A6033A /* SaveZip.swift */,
+				67DEDA2C23FC48D1A985AAAC /* ReleaseNotes.swift */,
 				185F57884491443191C06A32 /* UpdateCheck.swift */,
 			);
 			name = App;
@@ -392,6 +395,7 @@
 				CBF22373EEBED58EED6DA654 /* TouchControlsGuideView.swift in Sources */,
 				1FC115A6F03EC1846366314B /* UncensoredPatch.swift in Sources */,
 				84A7FBECEE47B2D80B5BDF16 /* UncensoredPatchView.swift in Sources */,
+				98E5FF06B7DC4B589D6E3EAC /* ReleaseNotes.swift in Sources */,
 				3913A2C1DFCACC0B5D682E83 /* UpdateCheck.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
