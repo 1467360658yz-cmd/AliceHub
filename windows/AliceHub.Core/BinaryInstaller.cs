@@ -333,6 +333,8 @@ public static class BinaryInstaller
             name.EndsWith(".xpe", StringComparison.OrdinalIgnoreCase) ||
             name.EndsWith(".dat", StringComparison.OrdinalIgnoreCase);
 
+        string newSaveDirPrefix = newSaveDir + Path.DirectorySeparatorChar;
+        string oldSaveDirPrefix = oldSaveDir + Path.DirectorySeparatorChar;
         var copiedLocalFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         bool copiedLocalSaveToNewSaveDir = false;
 
@@ -346,8 +348,11 @@ public static class BinaryInstaller
                 Directory.CreateDirectory(dstParent);
             File.Copy(src, dstFull, overwrite: true);
             copiedLocalFiles.Add(dstFull);
-            string normalizedParent = (dstParent ?? string.Empty).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            if (string.Equals(normalizedParent, newSaveDir, StringComparison.OrdinalIgnoreCase) &&
+            string srcFull = Path.GetFullPath(src);
+            bool fromOldActiveSubdir = oldSaveInsideOldGame && !oldSameAsRoot &&
+                                       srcFull.StartsWith(oldSaveDirPrefix, StringComparison.OrdinalIgnoreCase);
+            if (!fromOldActiveSubdir &&
+                dstFull.StartsWith(newSaveDirPrefix, StringComparison.OrdinalIgnoreCase) &&
                 IsActualSaveFileName(Path.GetFileName(dstFull), oldEngine, newEngine))
             {
                 copiedLocalSaveToNewSaveDir = true;
