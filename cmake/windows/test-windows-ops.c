@@ -48,8 +48,8 @@ bool online_fetch_manifest(const char *id, OnlineManifest *out, OnlineTransfer *
         return false;
     out->count = 2;
 
-    out->files[0].path = strdup("binary_payload.bin");
-    out->files[0].key = strdup("binary_payload.bin");
+    out->files[0].path = strdup("payload.ain");
+    out->files[0].key = strdup("payload.ain");
     out->files[0].size = mock_payload_size;
     out->files[0].order = 0;
     out->files[0].extract = false;
@@ -170,7 +170,7 @@ static void test_binary_install_integrity(const char *root, const char *zip_path
     CHECK(installed, "online_install completes with binary payload + zip unpack");
 
     char installed_bin[HUB_PATH_SIZE];
-    snprintf(installed_bin, sizeof(installed_bin), "%s/games/win_test_game/binary_payload.bin", data_root);
+    snprintf(installed_bin, sizeof(installed_bin), "%s/games/win_test_game/payload.ain", data_root);
     CHECK(file_equals(installed_bin, payload, sizeof(payload)),
           "copied online payload matches byte-for-byte (no LF->CRLF corruption)");
 
@@ -315,9 +315,9 @@ static void test_update_check(const char *expected_commit)
         "\"published_at\":\"2026-12-13T00:00:00Z\","
         "\"assets\":["
         "{\"name\":\"AliceHub-1234567-linux-x86_64.AppImage\",\"size\":1000,"
-        " \"browser_download_url\":\"https://example.invalid/linux.AppImage\"},"
+        " \"browser_download_url\":\"https://github.com/TomorrowX6/AliceHub/releases/download/v2026.12.13/AliceHub-1234567-linux-x86_64.AppImage\"},"
         "{\"name\":\"AliceHub-1234567-windows-x86_64.zip\",\"size\":23456789,"
-        " \"browser_download_url\":\"https://example.invalid/AliceHub-1234567-windows-x86_64.zip\"}"
+        " \"browser_download_url\":\"https://github.com/TomorrowX6/AliceHub/releases/download/v2026.12.13/AliceHub-1234567-windows-x86_64.zip\"}"
         "]"
         "}";
     HubUpdateRelease rel;

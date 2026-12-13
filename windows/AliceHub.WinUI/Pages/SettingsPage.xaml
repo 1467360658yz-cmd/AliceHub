@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="AliceHub.WinUI.Pages.SettingsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer>
+        <StackPanel Spacing="20" MaxWidth="720" HorizontalAlignment="Left">
+            <TextBlock x:Name="HeaderTitle" Style="{ThemeResource TitleTextBlockStyle}" Text="Settings" />
+
+            <StackPanel Spacing="8">
+                <TextBlock x:Name="DataDirLabel" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock x:Name="DataDirValue" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <Button x:Name="OpenDataDirButton" Content="Open" Click="OpenDataDirButton_Click" />
+                </StackPanel>
+            </StackPanel>
+
+            <StackPanel Spacing="8">
+                <TextBlock x:Name="LanguageLabel" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                <ComboBox x:Name="LanguageCombo" Width="220" SelectionChanged="SettingsControl_Changed">
+                    <ComboBoxItem Tag="auto" Content="Auto" />
+                    <ComboBoxItem Tag="zh" Content="简体中文" />
+                    <ComboBoxItem Tag="en" Content="English" />
+                    <ComboBoxItem Tag="ja" Content="日本語" />
+                </ComboBox>
+            </StackPanel>
+
+            <StackPanel Spacing="8">
+                <TextBlock x:Name="ThemeLabel" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                <ComboBox x:Name="ThemeCombo" Width="220" SelectionChanged="SettingsControl_Changed">
+                    <ComboBoxItem Tag="system" Content="System" />
+                    <ComboBoxItem Tag="light" Content="Light" />
+                    <ComboBoxItem Tag="dark" Content="Dark" />
+                </ComboBox>
+            </StackPanel>
+
+            <StackPanel Spacing="8">
+                <TextBlock x:Name="EncodingLabel" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                <ComboBox x:Name="EncodingCombo" Width="220" SelectionChanged="SettingsControl_Changed">
+                    <ComboBoxItem Tag="auto" Content="Auto" />
+                    <ComboBoxItem Tag="sjis" Content="Shift-JIS (CP932)" />
+                    <ComboBoxItem Tag="gbk" Content="GBK (CP936)" />
+                </ComboBox>
+            </StackPanel>
+
+            <ToggleSwitch x:Name="FullscreenToggle" Toggled="SettingsControl_Changed" />
+            <ToggleSwitch x:Name="LegacySaveToggle" Toggled="SettingsControl_Changed" />
+
+            <StackPanel Spacing="8">
+                <TextBlock x:Name="UpdateHeader" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                <TextBlock x:Name="VersionText" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <Button x:Name="CheckUpdatesButton" Style="{ThemeResource AccentButtonStyle}" Click="CheckUpdatesButton_Click" />
+                    <Button x:Name="OpenReleaseButton" Visibility="Collapsed" Click="OpenReleaseButton_Click" />
+                </StackPanel>
+                <TextBlock x:Name="UpdateStatusText" TextWrapping="Wrap" />
+            </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

@@ -515,7 +515,12 @@ jobs:
             mingw-w64-ucrt-x86_64-cglm
             mingw-w64-ucrt-x86_64-glew
 
-      - name: Configure and Build Windows x64
+      - name: Setup .NET 8 SDK for WinUI 3
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Configure and Build Windows x64 Engines
         run: |
           set -euo pipefail
           SHORT_SHA="${GITHUB_SHA:0:7}"
@@ -537,7 +542,19 @@ jobs:
         env:
           REF_NAME: ${{ github.ref_name }}
 
-      - name: Package Portable ZIP and Verify DLLs
+      - name: Build WinUI 3 Launcher (Self-Contained Unpackaged x64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $headSha = (git rev-parse HEAD).Trim()
+          dotnet publish windows/AliceHub.WinUI/AliceHub.WinUI.csproj `
+            -c Release `
+            -r win-x64 `
+            -p:Platform=x64 `
+            -p:AliceHubGitCommit=$headSha `
+            -o build-windows/winui-publish
+
+      - name: Package Portable ZIP (WinUI 3 + Engines) and Verify DLLs
         run: |
           set -euo pipefail
           SHORT_SHA="${GITHUB_SHA:0:7}"
@@ -545,45 +562,36 @@ jobs:
             SHORT_SHA=$(git rev-parse --short=7 HEAD 2>/dev/null || echo "unknown")
           fi
           chmod +x cmake/windows/package-portable.sh
-          ./cmake/windows/package-portable.sh build-windows "AliceHub-${SHORT_SHA}-windows-x86_64.zip"
+          ./cmake/windows/package-portable.sh \
+            build-windows \
+            "AliceHub-${SHORT_SHA}-windows-x86_64.zip" \
+            build-windows/portable-stage \
+            build-windows/winui-publish
 
-      - name: Smoke Test Windows Binaries
+      - name: Smoke Test Windows Binaries (WinUI 3 + Engines)
         run: |
           set -euo pipefail
           STAGE="build-windows/portable-stage/AliceHub"
-          export SDL_VIDEODRIVER=dummy
-          export SDL_AUDIODRIVER=dummy
-          export ALICEHUB_DATA_DIR="${PWD}/build-windows/smoke-data"
-          mkdir -p "${ALICEHUB_DATA_DIR}"
-
           "${STAGE}/AliceHub.exe" --version
-          "${STAGE}/xsystem4.exe" --version
-          "${STAGE}/xsystem35.exe" -version
+          "${STAGE}/engines/xsystem4.exe" --version
+          "${STAGE}/engines/xsystem35.exe" -version
 
-          set +e
-          timeout 3 "${STAGE}/AliceHub.exe"
-          rc=$?
-          set -e
-          if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 124 ]; then
-            echo "::error::AliceHub.exe smoke test failed (exit ${rc})"
-            exit "${rc}"
-          fi
+      - name: Verify WinUI 3 File Ops, Junctions, >2GiB Import, and Update Metadata
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $headSha = (git rev-parse HEAD).Trim()
+          $testRoot = Join-Path (Get-Location) "build-windows\winui-ops-test"
+          if (Test-Path $testRoot) { Remove-Item -Recurse -Force $testRoot }
+          New-Item -ItemType Directory -Path $testRoot | Out-Null
+          $winuiDll = Join-Path (Get-Location) "build-windows\portable-stage\AliceHub\AliceHub.dll"
+          dotnet run --project windows/AliceHub.Tests/AliceHub.Tests.csproj -c Release -- $testRoot $headSha $winuiDll
+          Remove-Item -Recurse -Force $testRoot
 
-      - name: Verify Windows File Ops, Junctions, >2GiB Import, and Update Metadata
+      - name: Verify C Engine/Compat File Ops, Junctions, >2GiB Import, and Update Metadata
         run: |
           set -euo pipefail
-          STAGE="build-windows/portable-stage/AliceHub"
           HEAD_SHA="$(git rev-parse HEAD)"
-          echo "Verifying embedded commit ${HEAD_SHA} inside AliceHub.exe..."
-          python3 - "${STAGE}/AliceHub.exe" "${HEAD_SHA}" << 'PY'
-          import sys
-          data = open(sys.argv[1], "rb").read()
-          sha = sys.argv[2].encode("ascii")
-          if sha not in data:
-              raise SystemExit(f"ERROR: embedded git commit {sys.argv[2]} not found in {sys.argv[1]}")
-          print(f"OK: found embedded commit {sys.argv[2]} in AliceHub.exe")
-          PY
-
           cmake --build build-windows --target test_windows_ops --parallel
           TEST_ROOT="${PWD}/build-windows/win-ops-test"
           rm -rf "${TEST_ROOT}"

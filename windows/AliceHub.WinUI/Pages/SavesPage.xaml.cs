@@ -1,0 +1,70 @@
+using AliceHub.Core;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Windows.Storage.Pickers;
+using WinRT.Interop;
+
+namespace AliceHub.WinUI.Pages;
+
+public sealed partial class SavesPage : Page
+{
+    public SavesPage()
+    {
+        InitializeComponent();
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        HeaderTitle.Text = Strings.T(lang, "存档管理", "Save Manager", "セーブ管理");
+        DescriptionText.Text = Strings.T(
+            lang,
+            "自动兼容旧版 Windows PC 存档（SaveData / save / 游戏根目录 .asd / .sav）与 AliceHub XPE 存档。",
+            "Preserves compatibility with existing Windows PC saves (SaveData / save / game root .asd / .sav) and AliceHub XPE saves.");
+        SavesList.ItemsSource = GameLibrary.ScanGames(App.DataRoot);
+    }
+
+    private void BackupButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: GameEntry game })
+            return;
+        try
+        {
+            string zip = SaveManager.BackupGameSaves(App.DataRoot, game);
+            App.MainAppWindow?.ShowBanner($"Saved backup: {Path.GetFileName(zip)}");
+        }
+        catch (Exception ex)
+        {
+            App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+        }
+    }
+
+    private async void RestoreButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: GameEntry game })
+            return;
+        var picker = new FileOpenPicker();
+        picker.FileTypeFilter.Add(".zip");
+        if (App.MainAppWindow is not null)
+            InitializeWithWindow.Initialize(picker, App.MainAppWindow.WindowHandle);
+
+        var file = await picker.PickSingleFileAsync();
+        if (file is null)
+            return;
+
+        try
+        {
+            int count = SaveManager.RestoreGameSaves(game, file.Path);
+            App.MainAppWindow?.ShowBanner($"Restored {count} save file(s) for {game.Title}.");
+        }
+        catch (Exception ex)
+        {
+            App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+        }
+    }
+
+    private void OpenSaveFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: GameEntry game } && !string.IsNullOrWhiteSpace(game.SaveDirectory))
+        {
+            Directory.CreateDirectory(game.SaveDirectory);
+            EngineLauncher.OpenInExplorer(game.SaveDirectory);
+        }
+    }
+}

@@ -1,0 +1,115 @@
+using AliceHub.Core;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+
+namespace AliceHub.WinUI.Pages;
+
+public sealed partial class LibraryPage : Page
+{
+    private List<GameEntry> _allGames = [];
+
+    public LibraryPage()
+    {
+        InitializeComponent();
+        ApplyLocalization();
+        LoadGames();
+    }
+
+    private void ApplyLocalization()
+    {
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        HeaderTitle.Text = Strings.T(lang, "游戏库", "Library", "ライブラリ");
+        RefreshButton.Content = Strings.T(lang, "刷新", "Refresh", "更新");
+        SearchBox.PlaceholderText = Strings.T(lang, "搜索游戏...", "Search games...", "ゲームを検索...");
+        EmptyTitle.Text = Strings.T(lang, "暂无游戏", "No games found", "ゲームがありません");
+        EmptySubtitle.Text = Strings.T(
+            lang,
+            "请前往「导入游戏」添加本地文件夹或 ZIP 压缩包，或直接将游戏放入 AliceHub-data\\games 目录。",
+            "Use Import to add a local game folder or ZIP archive, or place games in AliceHub-data\\games.",
+            "「インポート」からフォルダやZIPを追加するか、AliceHub-data\\games に配置してください。");
+    }
+
+    private void LoadGames()
+    {
+        _allGames = GameLibrary.ScanGames(App.DataRoot);
+        ApplyFilter();
+    }
+
+    private void ApplyFilter()
+    {
+        string query = SearchBox.Text?.Trim() ?? string.Empty;
+        var filtered = string.IsNullOrEmpty(query)
+            ? _allGames
+            : _allGames.Where(g => g.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                                   g.Id.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        GamesList.ItemsSource = filtered;
+        bool isEmpty = filtered.Count == 0;
+        EmptyState.Visibility = isEmpty ? Visibility.Visible : Visibility.Collapsed;
+        GamesList.Visibility = isEmpty ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void RefreshButton_Click(object sender, RoutedEventArgs e) => LoadGames();
+
+    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e) => ApplyFilter();
+
+    private void PlayButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: GameEntry game })
+            return;
+        try
+        {
+            EngineLauncher.LaunchGame(game, App.Settings);
+            App.MainAppWindow?.ShowBanner($"Launched {game.Title} ({game.EngineDisplayName})");
+        }
+        catch (Exception ex)
+        {
+            App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+        }
+    }
+
+    private void OpenFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: GameEntry game })
+            EngineLauncher.OpenInExplorer(game.FolderPath);
+    }
+
+    private async void DeleteButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: GameEntry game })
+            return;
+
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        string warning = game.IsLinked
+            ? Strings.T(lang,
+                $"将仅移除「{game.Title}」的目录链接，不会删除原始目标目录中的任何文件。",
+                $"This removes only the link for '{game.Title}'. Target files will NOT be touched.")
+            : Strings.T(lang,
+                $"确定要删除游戏目录「{game.Title}」吗？",
+                $"Delete '{game.Title}' from the library?");
+
+        var dialog = new ContentDialog
+        {
+            Title = Strings.T(lang, "确认删除", "Confirm Delete", "削除の確認"),
+            Content = warning,
+            PrimaryButtonText = Strings.T(lang, "删除", "Delete", "削除"),
+            CloseButtonText = Strings.T(lang, "取消", "Cancel", "キャンセル"),
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot,
+        };
+
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+            return;
+
+        try
+        {
+            GameLibrary.SafeDeleteTree(game.FolderPath);
+            LoadGames();
+            App.MainAppWindow?.ShowBanner(Strings.T(lang, $"已移除 {game.Title}", $"Removed {game.Title}"));
+        }
+        catch (Exception ex)
+        {
+            App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+        }
+    }
+}
