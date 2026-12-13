@@ -22,6 +22,8 @@ public static class EngineLauncher
             !string.IsNullOrWhiteSpace(game.SaveDirectory)
                 ? game.SaveDirectory
                 : GameLibrary.ResolveSaveDirectory(game.FolderPath, game.Engine, dataRoot));
+        if (game.IsLinked && settings.PreserveLegacyPcSaves)
+            LinkedFolders.InitializeSaves(dataRoot, game.FolderPath, game.FolderPath, game.Engine);
         Directory.CreateDirectory(saveDir);
 
         if (game.Engine == GameEngine.System35 && settings.PreserveLegacyPcSaves)

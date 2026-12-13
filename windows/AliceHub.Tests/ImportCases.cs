@@ -1,0 +1,232 @@
+using System.Buffers.Binary;
+using System.Formats.Tar;
+using System.IO.Compression;
+using System.Text;
+using AliceHub.Core;
+
+static class ImportCases
+{
+    public static async Task RunAsync(string root, string? packagedAppDir, Action<bool, string> check)
+    {
+        string fixtureDir = Path.Combine(root, "media-日本語");
+        Directory.CreateDirectory(fixtureDir);
+        string installDir = Path.Combine(root, "media-library");
+        const string jp = "日本語.ain";
+        const string zh = "简体中文.ain";
+        byte[] payload = "fixture"u8.ToArray();
+        await File.WriteAllBytesAsync(Path.Combine(fixtureDir, jp), payload);
+        var copy = await GameImporter.ImportFolderAsync(installDir, fixtureDir, false);
+        check(!copy.IsLinked && File.ReadAllBytes(Path.Combine(copy.FolderPath, jp)).SequenceEqual(payload),
+            "Folder copy preserves CJK filename and content");
+
+        async Task CheckMedia(string file, string name)
+        {
+            var imported = await GameImporter.ImportMediaAsync(installDir, [file]);
+            check(imported.Engine == GameEngine.System4 && File.ReadAllBytes(Path.Combine(imported.FolderPath, name)).SequenceEqual(payload),
+                $"Import preserves filename and contents from {Path.GetFileName(file)}");
+        }
+
+        string zip = Path.Combine(fixtureDir, "legacy.zip");
+        using (var output = File.Create(zip))
+        using (var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: false, entryNameEncoding: Encoding.GetEncoding(932)))
+        using (var entry = archive.CreateEntry("包/" + jp).Open()) entry.Write(payload);
+        await CheckMedia(zip, jp);
+
+        string iso = Path.Combine(fixtureDir, "disc.iso");
+        string mdf = Path.Combine(fixtureDir, "disc.mdf");
+        File.WriteAllBytes(iso, MakeIso(2048, 0, zh, payload));
+        File.WriteAllBytes(mdf, MakeIso(2448, 24, zh, payload));
+        await CheckMedia(iso, zh);
+        await CheckMedia(mdf, zh);
+
+        byte[] scenario = new byte[512];
+        scenario[0] = 1;
+        scenario[2] = 2;
+        string fdi = Path.Combine(fixtureDir, "disk1.fdi");
+        string hdm = Path.Combine(fixtureDir, "disk2.hdm");
+        string hdi = Path.Combine(fixtureDir, "disk3.hdi");
+        File.WriteAllBytes(fdi, MakeFat(512, false, "ADISK", scenario));
+        File.WriteAllBytes(hdm, MakeFat(0, false, "日本語", payload));
+        File.WriteAllBytes(hdi, MakeFat(512, true, "ADISK", scenario));
+        var floppy = await GameImporter.ImportMediaAsync(installDir, [hdm, fdi]);
+        check(floppy.Engine == GameEngine.System3 && File.ReadAllBytes(Path.Combine(floppy.FolderPath, "ADISK.DAT")).SequenceEqual(scenario) &&
+            File.ReadAllBytes(Path.Combine(floppy.FolderPath, "日本語.DAT")).SequenceEqual(payload),
+            "FDI and raw HDM bundle finds boot disk and merges companion data with CP932 names");
+        var hardDisk = await GameImporter.ImportMediaAsync(installDir, [hdi]);
+        check(hardDisk.Engine == GameEngine.System3, "Partitioned Anex86 HDI imports a System 1–3 game");
+
+        string invalid = Path.Combine(fixtureDir, "bad.fdi");
+        File.WriteAllBytes(invalid, new byte[512]);
+        int before = GameLibrary.ScanGames(installDir).Count;
+        await MustReject([invalid]);
+        check(GameLibrary.ScanGames(installDir).Count == before &&
+            !Directory.EnumerateFileSystemEntries(PortablePaths.GetStagingDirectory(installDir)).Any(),
+            "Invalid disk reports an error and leaves no staged or installed data");
+
+        string testEngines = Path.Combine(AppContext.BaseDirectory, "engines");
+        if (packagedAppDir is not null)
+        {
+            Directory.CreateDirectory(testEngines);
+            foreach (string dll in Directory.EnumerateFiles(Path.Combine(packagedAppDir, "engines"), "*.dll"))
+                File.Copy(dll, Path.Combine(testEngines, Path.GetFileName(dll)), overwrite: true);
+        }
+        if (packagedAppDir is not null || File.Exists(Path.Combine(testEngines, "libarchive-13.dll")))
+        {
+            string tar = Path.Combine(fixtureDir, "sample.tar.gz");
+            using (var output = File.Create(tar))
+            using (var compressed = new GZipStream(output, CompressionLevel.Fastest))
+            using (var writer = new TarWriter(compressed))
+                writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "./" + zh) { DataStream = new MemoryStream(payload) });
+            await CheckMedia(tar, zh);
+
+            string sevenZip = Path.Combine(fixtureDir, "sample.7z");
+            File.WriteAllBytes(sevenZip, Convert.FromBase64String(
+                "N3q8ryccAAProoZ4CQAAAAAAAABgAAAAAAAAAAsQxP1Ly6woKS1KBQABBAYAAQkJAAcLAQABAwQBCAwHAAgKAe5A5QUAAAUBEREA5WUsZ56KLgBhAGkAbgAAABQKAQDbAT2TzIrdARIKAQDbAT2TzIrdARMKAQDbAT2TzIrdARUGAQAggLaBAAA="));
+            await CheckMedia(sevenZip, jp);
+
+            string rar = Path.Combine(fixtureDir, "sample.rar");
+            File.WriteAllBytes(rar, Convert.FromBase64String(
+                "UmFyIRoHAM+QcwAADQAAAAAAAACFsnQAgCgABwAAAAcAAAAC7kDlBQAAAAAUMAgAIAAAAGdhbWUuYWluZml4dHVyZQSwewAABwA="));
+            await CheckMedia(rar, "game.ain");
+
+            string unsafeTar = Path.Combine(fixtureDir, "unsafe.tar");
+            using (var writer = new TarWriter(File.Create(unsafeTar)))
+                writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "bad") { LinkName = "../../elsewhere" });
+            await MustReject([unsafeTar]);
+            Console.WriteLine("Archive fixtures: RAR, 7z, TAR.GZ (native libarchive)");
+        }
+        else Console.WriteLine("SKIP archive fixtures: no packaged libarchive was supplied");
+        Console.WriteLine("Media fixtures: folder copy, CP932 ZIP, ISO, MDF, FDI + HDM, partitioned HDI");
+
+        async Task MustReject(string[] source)
+        {
+            bool rejected = false;
+            try { await GameImporter.ImportMediaAsync(installDir, source); }
+            catch (InvalidDataException) { rejected = true; }
+            check(rejected, $"Rejects invalid media: {Path.GetFileName(source[0])}");
+        }
+    }
+
+    public static async Task CheckLinksAsync(string root, Action<bool, string> check)
+    {
+        string source = Path.Combine(root, "原本 %TEMP% & !");
+        Directory.CreateDirectory(source);
+        File.WriteAllText(Path.Combine(source, "AliceStart.ini"), "GameName = \"Links\"");
+        string oldSaves = Path.Combine(source, "SaveData");
+        Directory.CreateDirectory(oldSaves);
+        File.WriteAllText(Path.Combine(oldSaves, "slot.asd"), "original");
+
+        string profile = Path.Combine(root, "links-library");
+        GameEntry first = await GameImporter.ImportFolderAsync(profile, source, true);
+        GameEntry second = await GameImporter.ImportFolderAsync(profile, source, true);
+        check(first.SaveDirectory != second.SaveDirectory && GameLibrary.ScanGames(profile).Count == 2,
+            "Existing source can be linked twice without sharing save paths");
+        File.WriteAllText(Path.Combine(first.SaveDirectory!, "slot.asd"), "first only");
+        check(File.ReadAllText(Path.Combine(second.SaveDirectory!, "slot.asd")) == "original" &&
+            File.ReadAllText(Path.Combine(oldSaves, "slot.asd")) == "original", "Linked save changes do not modify source or second link");
+
+        string moved = Path.Combine(root, "moved source");
+        Directory.Move(source, moved);
+        var broken = LinkedFolders.List(profile);
+        check(broken.Count == 2 && broken.All(link => !link.IsAvailable && link.Target == source),
+            "Broken links remain discoverable with the former source path: " +
+            string.Join(", ", broken.Select(link => $"{link.Target} (available: {link.IsAvailable})")));
+        LinkedFolders.Repair(profile, first.FolderPath, moved);
+        GameEntry? repaired = GameLibrary.ScanGames(profile).SingleOrDefault();
+        check(repaired?.FolderPath == first.FolderPath && repaired?.SaveDirectory == first.SaveDirectory &&
+            File.ReadAllText(Path.Combine(first.SaveDirectory!, "slot.asd")) == "first only",
+            "Repair restores a missing source without changing the instance save directory");
+        LinkedFolders.Unlink(profile, first.FolderPath);
+        LinkedFolders.Unlink(profile, second.FolderPath);
+        check(LinkedFolders.List(profile).Count == 0 && File.Exists(Path.Combine(moved, "AliceStart.ini")) && Directory.Exists(first.SaveDirectory),
+            "Unlink removes healthy and broken junctions without deleting source or saves");
+        Directory.Move(moved, source);
+        GameEntry third = await GameImporter.ImportFolderAsync(profile, source, true);
+        check(third.SaveDirectory != first.SaveDirectory && third.SaveDirectory != second.SaveDirectory,
+            "Reusing a source after unlink allocates a fresh save identity");
+        Console.WriteLine("Linked fixtures: independent saves, broken link discovery, relink and unlink");
+    }
+
+    private static byte[] MakeIso(int stride, int offset, string name, byte[] payload)
+    {
+        byte[] bytes = new byte[stride * 24];
+        var primary = bytes.AsSpan(16 * stride + offset, 2048);
+        Descriptor(primary, 1);
+        var joliet = bytes.AsSpan(17 * stride + offset, 2048);
+        Descriptor(joliet, 2);
+        "%/E"u8.CopyTo(joliet[88..]);
+        Record(joliet[156..], [0], 20, 2048, 2);
+        Descriptor(bytes.AsSpan(18 * stride + offset, 2048), 255);
+        var directory = bytes.AsSpan(20 * stride + offset, 2048);
+        int next = Record(directory, [0], 20, 2048, 2);
+        next += Record(directory[next..], [1], 20, 2048, 2);
+        Record(directory[next..], Encoding.BigEndianUnicode.GetBytes(name + ";1"), 21, payload.Length, 0);
+        payload.CopyTo(bytes.AsSpan(21 * stride + offset));
+        return bytes;
+
+        static void Descriptor(Span<byte> sector, byte type)
+        {
+            sector[0] = type;
+            "CD001"u8.CopyTo(sector[1..]);
+            sector[6] = 1;
+        }
+        static int Record(Span<byte> dest, byte[] id, int lba, int size, byte flags)
+        {
+            int len = 33 + id.Length + (1 - id.Length % 2);
+            dest[0] = (byte)len;
+            Put32(dest[2..], lba);
+            Put32(dest[10..], size);
+            dest[25] = flags;
+            dest[32] = (byte)id.Length;
+            id.CopyTo(dest[33..]);
+            return len;
+        }
+    }
+
+    private static byte[] MakeFat(int headerSize, bool partitioned, string name, byte[] content)
+    {
+        const int sectorBytes = 512;
+        int sectors = partitioned ? 64 : 32;
+        byte[] bytes = new byte[headerSize + sectors * sectorBytes];
+        int volumeOffset = headerSize;
+        if (headerSize != 0)
+        {
+            Put32(bytes.AsSpan(8), headerSize);
+            Put32(bytes.AsSpan(12), sectors * sectorBytes);
+            Put32(bytes.AsSpan(16), sectorBytes);
+            Put32(bytes.AsSpan(20), 16);
+            Put32(bytes.AsSpan(24), 2);
+            Put32(bytes.AsSpan(28), sectors / 32);
+        }
+        if (partitioned)
+        {
+            bytes[headerSize + sectorBytes] = 0xA0;
+            bytes[headerSize + sectorBytes + 8] = 2;
+            volumeOffset += 2 * sectorBytes;
+        }
+        Span<byte> boot = bytes.AsSpan(volumeOffset, sectorBytes);
+        boot[0] = 0xEB;
+        Put16(boot[11..], sectorBytes);
+        boot[13] = 1;
+        Put16(boot[14..], 1);
+        boot[16] = 1;
+        Put16(boot[17..], 16);
+        Put16(boot[19..], 32);
+        boot[21] = 0xF0;
+        Put16(boot[22..], 1);
+        Put16(boot[24..], 16);
+        Put16(boot[26..], 2);
+        new byte[] { 0xF0, 0xFF, 0xFF, 0xFF, 0x0F }.CopyTo(bytes, volumeOffset + sectorBytes);
+        Span<byte> entry = bytes.AsSpan(volumeOffset + sectorBytes * 2, 32);
+        entry[..11].Fill((byte)' ');
+        Encoding.GetEncoding(932).GetBytes(name).CopyTo(entry);
+        "DAT"u8.CopyTo(entry[8..]);
+        Put16(entry[26..], 2);
+        Put32(entry[28..], content.Length);
+        content.CopyTo(bytes.AsSpan(volumeOffset + sectorBytes * 3));
+        return bytes;
+    }
+
+    private static void Put32(Span<byte> bytes, int value) => BinaryPrimitives.WriteInt32LittleEndian(bytes, value);
+    private static void Put16(Span<byte> bytes, int value) => BinaryPrimitives.WriteUInt16LittleEndian(bytes, (ushort)value);
+}

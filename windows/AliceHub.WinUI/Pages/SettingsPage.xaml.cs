@@ -1,6 +1,8 @@
 using AliceHub.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Windows.Storage.Pickers;
+using WinRT.Interop;
 
 namespace AliceHub.WinUI.Pages;
 
@@ -52,6 +54,92 @@ public sealed partial class SettingsPage : Page
         UpdateHeader.Text = Strings.T(lang, "版本更新", "Updates", "アップデート");
         CheckUpdatesButton.Content = Strings.T(lang, "检查更新", "Check for Updates", "更新を確認");
         OpenReleaseButton.Content = Strings.T(lang, "打开发布页", "Open Release Page");
+        LinkedFoldersTitle.Text = Strings.T(lang, "已链接文件夹", "Linked Folders", "リンク済みフォルダー");
+        RefreshLinksButton.Content = Strings.T(lang, "刷新", "Refresh", "更新");
+        LoadLinkedFolders();
+    }
+
+    private void RefreshLinksButton_Click(object sender, RoutedEventArgs e) => LoadLinkedFolders();
+
+    private void LoadLinkedFolders()
+    {
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        LinkedFoldersList.Children.Clear();
+        try
+        {
+            foreach (LinkedFolder link in LinkedFolders.List(App.DataRoot))
+            {
+                var row = new StackPanel { Spacing = 6 };
+                row.Children.Add(new TextBlock
+                {
+                    Text = Path.GetFileName(link.Path),
+                    Style = (Style)Application.Current.Resources["HubCardTitle"],
+                });
+                row.Children.Add(new TextBlock { Text = link.Target, TextWrapping = TextWrapping.Wrap });
+                if (!link.IsAvailable)
+                    row.Children.Add(new TextBlock
+                    {
+                        Text = Strings.T(lang, "找不到源文件夹", "Source folder unavailable", "リンク先が見つかりません"),
+                    });
+
+                var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                var locate = Button(Strings.T(lang, "打开源目录", "Open Source", "リンク先を開く"));
+                locate.IsEnabled = link.IsAvailable;
+                locate.Click += (_, _) => EngineLauncher.OpenInExplorer(link.Target);
+                actions.Children.Add(locate);
+                var repair = Button(Strings.T(lang, "重新定位", "Relink", "再リンク"));
+                repair.Click += async (_, _) => await RunLinkActionAsync(async () =>
+                {
+                    var picker = new FolderPicker();
+                    picker.FileTypeFilter.Add("*");
+                    if (App.MainAppWindow is not null)
+                        InitializeWithWindow.Initialize(picker, App.MainAppWindow.WindowHandle);
+                    var folder = await picker.PickSingleFolderAsync();
+                    if (folder is not null)
+                        LinkedFolders.Repair(App.DataRoot, link.Path, folder.Path);
+                });
+                actions.Children.Add(repair);
+                var unlink = Button(Strings.T(lang, "解除链接", "Unlink", "リンク解除"));
+                unlink.Click += async (_, _) => await RunLinkActionAsync(async () =>
+                {
+                    var dialog = new ContentDialog
+                    {
+                        XamlRoot = XamlRoot,
+                        Title = unlink.Content,
+                        Content = Strings.T(lang, "只移除链接，保留源目录和存档。",
+                            "Remove the link without deleting the source folder or saves.",
+                            "リンクだけを解除します。元のフォルダーとセーブデータは削除されません。"),
+                        PrimaryButtonText = (string)unlink.Content,
+                        CloseButtonText = Strings.T(lang, "取消", "Cancel", "キャンセル"),
+                        DefaultButton = ContentDialogButton.Close,
+                    };
+                    if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+                        LinkedFolders.Unlink(App.DataRoot, link.Path);
+                });
+                actions.Children.Add(unlink);
+                row.Children.Add(actions);
+                LinkedFoldersList.Children.Add(row);
+            }
+            if (LinkedFoldersList.Children.Count == 0)
+                LinkedFoldersList.Children.Add(new TextBlock
+                {
+                    Text = Strings.T(lang, "没有已链接的游戏文件夹。", "No linked game folders.", "リンク済みのゲームフォルダーはありません。"),
+                });
+        }
+        catch (Exception ex) { App.MainAppWindow?.ShowBanner(ex.Message, isError: true); }
+
+        static Button Button(string caption) => new()
+        {
+            Content = caption,
+            Style = (Style)Application.Current.Resources["HubSecondaryButton"],
+        };
+    }
+
+    private async Task RunLinkActionAsync(Func<Task> action)
+    {
+        try { await action(); }
+        catch (Exception ex) { App.MainAppWindow?.ShowBanner(ex.Message, isError: true); }
+        finally { LoadLinkedFolders(); }
     }
 
     private static void SelectByTag(ComboBox combo, string value)

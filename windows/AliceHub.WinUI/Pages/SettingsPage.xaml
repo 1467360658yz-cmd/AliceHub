@@ -81,6 +81,16 @@
             </Border>
 
             <Border Style="{StaticResource HubCard}">
+                <StackPanel Spacing="8">
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <TextBlock x:Name="LinkedFoldersTitle" Style="{StaticResource HubCardTitle}" VerticalAlignment="Center" />
+                        <Button x:Name="RefreshLinksButton" Style="{StaticResource HubSecondaryButton}" Click="RefreshLinksButton_Click" />
+                    </StackPanel>
+                    <StackPanel x:Name="LinkedFoldersList" Spacing="12" />
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource HubCard}">
             <StackPanel Spacing="8">
                 <TextBlock x:Name="UpdateHeader" Style="{StaticResource HubCardTitle}" />
                 <TextBlock x:Name="VersionText" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />

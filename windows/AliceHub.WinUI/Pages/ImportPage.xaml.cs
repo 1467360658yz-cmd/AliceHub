@@ -20,11 +20,12 @@ public sealed partial class ImportPage : Page
         HeaderTitle.Text = Strings.T(lang, "导入游戏", "Import Game", "ゲームのインポート");
         DescriptionText.Text = Strings.T(
             lang,
-            "支持导入 AliceSoft System 1–4 本地游戏文件夹（复制或 NTFS 目录链接）以及大于 2 GiB 的 ZIP64 压缩包。",
-            "Import local AliceSoft System 1-4 folders (copy or NTFS directory junction) or large ZIP/ZIP64 archives (>2 GiB supported).");
+            "支持复制或链接本地游戏文件夹，也可导入 ZIP64、RAR、7z、TAR、ISO/MDF 和 PC-98 磁盘镜像。多盘游戏请一次选中同一游戏的所有磁盘。",
+            "Copy or link a local game folder, or import ZIP64, RAR, 7z, TAR, ISO/MDF, and PC-98 disk images. For a multi-disk game, select all its disks together.",
+            "ゲームフォルダーのコピーやリンク、ZIP64・RAR・7z・TAR・ISO/MDF・PC-98 ディスクイメージのインポートに対応しています。複数枚組はすべてのディスクをまとめて選んでください。");
         ImportFolderCopyButton.Content = Strings.T(lang, "复制文件夹导入", "Copy Folder");
         ImportFolderLinkButton.Content = Strings.T(lang, "链接文件夹 (Junction)", "Link Folder (Junction)");
-        ImportZipButton.Content = Strings.T(lang, "导入 ZIP 压缩包", "Import ZIP Archive");
+        ImportMediaButton.Content = Strings.T(lang, "导入压缩包或磁盘镜像", "Import Archive or Disk Image", "アーカイブ・ディスクイメージのインポート");
     }
 
     private async void ImportFolderCopyButton_Click(object sender, RoutedEventArgs e) => await PickAndImportFolderAsync(linkWithJunction: false);
@@ -44,18 +45,19 @@ public sealed partial class ImportPage : Page
         await RunImportAsync(progress => GameImporter.ImportFolderAsync(App.DataRoot, folder.Path, linkWithJunction, progress));
     }
 
-    private async void ImportZipButton_Click(object sender, RoutedEventArgs e)
+    private async void ImportMediaButton_Click(object sender, RoutedEventArgs e)
     {
         var picker = new FileOpenPicker();
-        picker.FileTypeFilter.Add(".zip");
+        foreach (string extension in GameImporter.ArchiveFileTypes.Select(type => type[type.LastIndexOf('.')..]).Distinct())
+            picker.FileTypeFilter.Add(extension);
         if (App.MainAppWindow is not null)
             InitializeWithWindow.Initialize(picker, App.MainAppWindow.WindowHandle);
 
-        var file = await picker.PickSingleFileAsync();
-        if (file is null)
+        var files = await picker.PickMultipleFilesAsync();
+        if (files.Count == 0)
             return;
 
-        await RunImportAsync(progress => GameImporter.ImportZipAsync(App.DataRoot, file.Path, progress));
+        await RunImportAsync(progress => GameImporter.ImportMediaAsync(App.DataRoot, files.Select(file => file.Path).ToArray(), progress));
     }
 
     private async Task RunImportAsync(Func<IProgress<ImportProgress>, Task<GameEntry>> work)
@@ -63,14 +65,17 @@ public sealed partial class ImportPage : Page
         SetBusy(true);
         try
         {
+            string lang = Strings.ResolveLanguage(App.Settings.Language);
             var progress = new Progress<ImportProgress>(p =>
             {
                 ProgressLabel.Text = p.Stage;
+                ImportProgressBar.IsIndeterminate = p.TotalBytes <= 0;
                 ImportProgressBar.Value = p.TotalBytes > 0 ? Math.Min(100.0, (double)p.CompletedBytes * 100.0 / p.TotalBytes) : 0;
             });
             GameEntry imported = await work(progress);
-            ResultText.Text = $"Imported: {imported.Title} ({imported.BadgeText})\n{imported.FolderPath}";
-            App.MainAppWindow?.ShowBanner($"Imported {imported.Title}");
+            string message = Strings.T(lang, $"已导入 {imported.Title}", $"Imported {imported.Title}", $"{imported.Title} をインポートしました");
+            ResultText.Text = $"{message} ({imported.BadgeText})\n{imported.FolderPath}";
+            App.MainAppWindow?.ShowBanner(message);
         }
         catch (Exception ex)
         {
@@ -87,7 +92,7 @@ public sealed partial class ImportPage : Page
     {
         ImportFolderCopyButton.IsEnabled = !busy;
         ImportFolderLinkButton.IsEnabled = !busy;
-        ImportZipButton.IsEnabled = !busy;
+        ImportMediaButton.IsEnabled = !busy;
         ProgressPanel.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
     }
 }

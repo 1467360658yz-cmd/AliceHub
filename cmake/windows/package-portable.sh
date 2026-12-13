@@ -36,8 +36,6 @@ if [ -d "${ENGINES_DIR}/bin" ]; then
 fi
 
 if [ -n "${WINUI_PUBLISH_DIR}" ]; then
-  # Remove the SDL Hub exe from engines/ since WinUI 3 AliceHub.exe is the primary launcher.
-  rm -f "${ENGINES_DIR}/AliceHub.exe"
   EXPECTED_EXES=(xsystem4.exe xsystem35.exe system3.exe)
 else
   EXPECTED_EXES=(AliceHub.exe xsystem4.exe xsystem35.exe system3.exe)
@@ -86,6 +84,15 @@ collect_dlls() {
 for exe in "${ENGINES_DIR}"/*.exe; do
   collect_dlls "${exe}"
 done
+
+if [ -n "${WINUI_PUBLISH_DIR}" ]; then
+  # WinUI uses the SDL Hub's libarchive DLL and its dependencies, but not its executable.
+  rm -f "${ENGINES_DIR}/AliceHub.exe"
+  if [ ! -f "${ENGINES_DIR}/libarchive-13.dll" ]; then
+    echo "ERROR: missing WinUI archive reader libarchive-13.dll" >&2
+    exit 1
+  fi
+fi
 
 # Verify there are no unresolved DLL dependencies in the MSYS2 engines.
 missing=0

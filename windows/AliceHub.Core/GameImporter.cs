@@ -8,6 +8,14 @@ public sealed record ImportProgress(string Stage, long CompletedBytes, long Tota
 
 public static class GameImporter
 {
+    private static readonly string[] ArchiveSuffixes =
+        [".tar.gz", ".tar.xz", ".zip", ".rar", ".7z", ".tar", ".tgz", ".txz", ".iso", ".mdf", ".fdi", ".hdm", ".hdi"];
+
+    public static IReadOnlyList<string> ArchiveFileTypes { get; } = Array.AsReadOnly(ArchiveSuffixes);
+
+    public static bool IsFloppyImage(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() is ".fdi" or ".hdm" or ".hdi";
+
     static GameImporter()
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
@@ -26,14 +34,27 @@ public static class GameImporter
         string resolvedSource = Path.GetFullPath(sourceFolder);
         GameEngine engine = GameLibrary.DetectEngine(resolvedSource);
         if (engine == GameEngine.Unknown)
+        {
+            if (!linkWithJunction && FindFloppyImages(resolvedSource) is { Length: > 0 } images)
+                return await ImportMediaAsync(dataRoot, images, progress, ct);
             throw new InvalidOperationException("No supported AliceSoft game files (.ain, AliceStart.ini, .ald, adisk.dat) found in the selected folder.");
+        }
 
         string folderName = SanitizeFolderName(Path.GetFileName(resolvedSource.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)));
-        string destPath = AllocateUniqueTarget(PortablePaths.GetGamesDirectory(dataRoot), folderName);
+        string destPath = AllocateUniqueTarget(PortablePaths.GetGamesDirectory(dataRoot), folderName,
+            linkWithJunction ? path => Directory.Exists(LinkedFolders.SavePath(dataRoot, path)) : null);
 
-        if (linkWithJunction && OperatingSystem.IsWindows())
+        if (linkWithJunction)
         {
-            CreateDirectoryJunction(destPath, resolvedSource);
+            ct.ThrowIfCancellationRequested();
+            string target = LinkedFolders.ValidateTarget(dataRoot, resolvedSource);
+            CreateDirectoryJunction(destPath, target);
+            try { LinkedFolders.InitializeSaves(dataRoot, destPath, target, engine); }
+            catch
+            {
+                Directory.Delete(destPath, recursive: false);
+                throw;
+            }
             progress?.Report(new ImportProgress("Linked", 1, 1));
             return BuildEntry(destPath, engine, dataRoot);
         }
@@ -104,13 +125,15 @@ public static class GameImporter
             foreach (ZipArchiveEntry entry in archive.Entries)
             {
                 ct.ThrowIfCancellationRequested();
-                string normalized = entry.FullName.Replace('\\', '/').TrimStart('/');
+                string normalized = entry.FullName.Replace('\\', '/');
                 if (string.IsNullOrWhiteSpace(normalized))
                     continue;
 
-                string destination = Path.GetFullPath(Path.Combine(stageDir, normalized));
+                string destination = Path.GetFullPath(ArchiveFiles.OutputPath(stageDir, normalized));
+                if (normalized.EndsWith('/') && destination == stageDir)
+                    continue;
                 if (!destination.StartsWith(fullStageRoot, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException($"Unsafe archive path: {entry.FullName}");
+                    throw new InvalidDataException($"Unsafe archive path: {entry.FullName}");
 
                 if (normalized.EndsWith('/'))
                 {
@@ -134,23 +157,118 @@ public static class GameImporter
                 }
             }
 
-            string gameRoot = UnwrapSingleSubdirectory(stageDir);
-            GameEngine engine = GameLibrary.DetectEngine(gameRoot);
-            if (engine == GameEngine.Unknown)
-                throw new InvalidOperationException("Archive extracted, but no supported AliceSoft game files were found.");
-
-            string destPath = AllocateUniqueTarget(PortablePaths.GetGamesDirectory(dataRoot), baseName);
-            Directory.Move(gameRoot, destPath);
-            if (!string.Equals(gameRoot, stageDir, StringComparison.OrdinalIgnoreCase))
-                GameLibrary.SafeDeleteTree(stageDir);
-
-            return BuildEntry(destPath, engine, dataRoot);
+            return CommitImport(dataRoot, stageDir, baseName, progress, ct);
         }
-        catch
+        finally
         {
             GameLibrary.SafeDeleteTree(stageDir);
-            throw;
         }
+    }
+
+    public static Task<GameEntry> ImportMediaAsync(
+        string dataRoot, IReadOnlyList<string> sources, IProgress<ImportProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        if (sources.Count == 0)
+            throw new ArgumentException("Select an archive, disc image, or PC-98 disk bundle.", nameof(sources));
+        if (sources.Count > 1 && !sources.All(IsFloppyImage))
+            throw new ArgumentException("Select only one archive or disc image, or select PC-98 floppy images belonging to one game.");
+
+        string source = sources[0];
+        string name = Path.GetFileName(source);
+        string? suffix = ArchiveSuffixes.FirstOrDefault(s => name.EndsWith(s, StringComparison.OrdinalIgnoreCase));
+        if (suffix is null) throw new InvalidDataException($"Unsupported game archive or disk image: {name}");
+        if (suffix == ".zip") return ImportZipAsync(dataRoot, source, progress, ct);
+
+        return Task.Run(() =>
+        {
+            string stage = Path.Combine(PortablePaths.GetStagingDirectory(dataRoot), $"media-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(stage);
+            try
+            {
+                string baseName = SanitizeFolderName(name[..^suffix.Length]);
+                if (IsFloppyImage(source))
+                    return CommitGame(dataRoot, AssembleFloppies(sources, stage, progress, ct), baseName, ct);
+                if (suffix is ".iso" or ".mdf")
+                {
+                    progress?.Report(new ImportProgress(name, 0, 0));
+                    DiscImage.Extract(source, stage, ct);
+                }
+                else
+                    ArchiveFiles.Extract(source, stage, progress, ct);
+                return CommitImport(dataRoot, stage, baseName, progress, ct);
+            }
+            finally { GameLibrary.SafeDeleteTree(stage); }
+        }, ct);
+    }
+
+    private static GameEntry CommitImport(string dataRoot, string stage, string baseName,
+        IProgress<ImportProgress>? progress, CancellationToken ct)
+    {
+        string gameRoot = UnwrapSingleSubdirectory(stage);
+        if (GameLibrary.DetectEngine(gameRoot) == GameEngine.Unknown && FindFloppyImages(gameRoot) is { Length: > 0 } images)
+            gameRoot = AssembleFloppies(images, stage, progress, ct);
+        return CommitGame(dataRoot, gameRoot, baseName, ct);
+    }
+
+    private static GameEntry CommitGame(string dataRoot, string gameRoot, string baseName, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        GameEngine engine = GameLibrary.DetectEngine(gameRoot);
+        if (engine == GameEngine.Unknown)
+            throw new InvalidOperationException("Import extracted successfully, but no supported AliceSoft game files were found.");
+        string dest = AllocateUniqueTarget(PortablePaths.GetGamesDirectory(dataRoot), baseName);
+        Directory.Move(gameRoot, dest);
+        return BuildEntry(dest, engine, dataRoot);
+    }
+
+    private static string[] FindFloppyImages(string root) =>
+        Directory.EnumerateFiles(root, "*", new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+        }).Where(IsFloppyImage).Order(StringComparer.OrdinalIgnoreCase).ToArray();
+
+    private static string AssembleFloppies(IReadOnlyList<string> sources, string stage,
+        IProgress<ImportProgress>? progress, CancellationToken ct)
+    {
+        string workspace = Path.Combine(stage, $".disks-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(workspace);
+        var disks = new List<(string Source, string Extracted, string[] Games)>();
+        foreach (string source in sources.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            ct.ThrowIfCancellationRequested();
+            progress?.Report(new ImportProgress(Path.GetFileName(source), disks.Count, sources.Count));
+            string disk = Path.Combine(workspace, disks.Count.ToString());
+            Pc98Disk.Extract(source, disk, ct);
+            var gameRoots = Directory.EnumerateDirectories(disk, "*", SearchOption.AllDirectories).Prepend(disk)
+                .Where(d => Directory.EnumerateFiles(d).Any(f => GameLibrary.IsSystem3DiskName(Path.GetFileName(f)) &&
+                    GameLibrary.IsValidSystem3DiskFile(f))).ToArray();
+            disks.Add((source, disk, gameRoots));
+        }
+        var boot = disks.FirstOrDefault(d => d.Games.Length != 0);
+        if (boot.Source is null)
+            throw new InvalidDataException("No boot disk with valid AliceSoft System 1–3 game data was found in the PC-98 images.");
+        string game = boot.Games[0];
+        foreach (var disk in disks.Where(d => d.Games.Length == 0 &&
+            string.Equals(Path.GetDirectoryName(d.Source), Path.GetDirectoryName(boot.Source), StringComparison.OrdinalIgnoreCase)))
+        {
+            foreach (string file in Directory.EnumerateFiles(disk.Extracted, "*", SearchOption.AllDirectories))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (Path.GetExtension(file).ToLowerInvariant() is not (".dat" or ".bmp" or ".ini")) continue;
+                string dest = Path.Combine(game, Path.GetFileName(file));
+                if (!File.Exists(dest)) File.Move(file, dest);
+            }
+        }
+        foreach (string font in Directory.EnumerateFiles(Path.GetDirectoryName(Path.GetFullPath(boot.Source))!))
+        {
+            if (!Path.GetFileName(font).Equals("FONT.BMP", StringComparison.OrdinalIgnoreCase)) continue;
+            string dest = Path.Combine(game, "FONT.BMP");
+            if (!File.Exists(dest)) File.Copy(font, dest);
+            break;
+        }
+        return game;
     }
 
     public static void CreateDirectoryJunction(string linkPath, string targetPath)
@@ -161,12 +279,14 @@ public static class GameImporter
         var psi = new ProcessStartInfo
         {
             FileName = "cmd.exe",
-            Arguments = $"/c mklink /J \"{linkPath}\" \"{targetPath}\"",
+            Arguments = "/d /v:off /c mklink /J \"%ALICEHUB_LINK%\" \"%ALICEHUB_TARGET%\"",
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardError = true,
             RedirectStandardOutput = true,
         };
+        psi.Environment["ALICEHUB_LINK"] = Path.GetFullPath(linkPath);
+        psi.Environment["ALICEHUB_TARGET"] = Path.GetFullPath(targetPath);
         using Process proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to launch cmd.exe for mklink /J.");
         proc.WaitForExit();
         if (proc.ExitCode != 0)
@@ -204,18 +324,21 @@ public static class GameImporter
         return current;
     }
 
-    private static string AllocateUniqueTarget(string gamesDir, string baseName)
+    private static string AllocateUniqueTarget(string gamesDir, string baseName, Func<string, bool>? isReserved = null)
     {
         string candidate = Path.Combine(gamesDir, baseName);
-        if (!Directory.Exists(candidate) && !File.Exists(candidate))
+        if (IsAvailable(candidate))
             return candidate;
         for (int i = 2; i < 1000; i++)
         {
             candidate = Path.Combine(gamesDir, $"{baseName}_{i}");
-            if (!Directory.Exists(candidate) && !File.Exists(candidate))
+            if (IsAvailable(candidate))
                 return candidate;
         }
         return Path.Combine(gamesDir, $"{baseName}_{Guid.NewGuid():N}");
+
+        bool IsAvailable(string path) => !Path.Exists(path) && !GameLibrary.IsReparsePoint(path) &&
+            !(isReserved?.Invoke(path) ?? false);
     }
 
     private static string SanitizeFolderName(string raw)

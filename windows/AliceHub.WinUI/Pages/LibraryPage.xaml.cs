@@ -154,7 +154,10 @@ public sealed partial class LibraryPage : Page
 
         try
         {
-            GameLibrary.SafeDeleteTree(game.FolderPath);
+            if (game.IsLinked)
+                LinkedFolders.Unlink(App.DataRoot, game.FolderPath);
+            else
+                GameLibrary.SafeDeleteTree(game.FolderPath);
             LoadGames();
             App.MainAppWindow?.ShowBanner(Strings.T(lang, $"已移除 {game.Title}", $"Removed {game.Title}"));
         }

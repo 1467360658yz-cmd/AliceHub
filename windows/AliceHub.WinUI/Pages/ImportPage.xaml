@@ -14,13 +14,13 @@
                             HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="ImportFolderCopyButton_Click" />
                     <Button x:Name="ImportFolderLinkButton" Style="{StaticResource HubSecondaryButton}"
                             HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="ImportFolderLinkButton_Click" />
-                    <Button x:Name="ImportZipButton" Style="{StaticResource HubSecondaryButton}"
-                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="ImportZipButton_Click" />
+                    <Button x:Name="ImportMediaButton" Style="{StaticResource HubSecondaryButton}"
+                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="ImportMediaButton_Click" />
                 </StackPanel>
             </Border>
 
             <StackPanel x:Name="ProgressPanel" Spacing="8" Visibility="Collapsed">
-                <TextBlock x:Name="ProgressLabel" />
+                <TextBlock x:Name="ProgressLabel" TextWrapping="Wrap" />
                 <ProgressBar x:Name="ImportProgressBar" Minimum="0" Maximum="100" Value="0" />
             </StackPanel>
 

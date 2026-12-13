@@ -777,6 +777,9 @@ public static class GameLibrary
 
     public static string ResolveSaveDirectory(string gameDir, GameEngine engine, string? dataRoot = null)
     {
+        if (!string.IsNullOrWhiteSpace(dataRoot) && IsReparsePoint(gameDir))
+            return LinkedFolders.SavePath(dataRoot, gameDir);
+
         string effectiveDir = ResolveEffectiveGameDirectory(gameDir);
 
         // 1. Legacy C Hub / Switch / Linux layout: <dataRoot>/<engine>/games/<name> -> <dataRoot>/<engine>/saves/<key>
