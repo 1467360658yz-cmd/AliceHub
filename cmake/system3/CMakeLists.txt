@@ -8119,7 +8119,7 @@ elseif(NINTENDO_SWITCH)
       message(FATAL_ERROR "Could not apply System 3 Switch button ${button} patch")
     endif()
     string(REPLACE "${call}"
-      "SDL_GameControllerGetButton(sdl_gamecontroller, alicehub_switch_face_button(SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(sdl_gamecontroller)), SDL_CONTROLLER_BUTTON_${button}))"
+      "SDL_GameControllerGetButton(sdl_gamecontroller, alicehub_switch_face_button(sdl_gamecontroller, SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(sdl_gamecontroller)), SDL_CONTROLLER_BUTTON_${button}))"
       switch_input "${switch_input}")
   endforeach()
   set(touch_dispatch "void NACT::handle_event(SDL_Event e)\n{")
