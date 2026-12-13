@@ -12,6 +12,7 @@ public sealed partial class SettingsPage : Page
     private UpdateReleaseInfo? _latestRelease;
     private int _cacheScanVersion;
     private string Lang => Strings.ResolveLanguage(App.Settings.Language);
+    private Func<string, string>? _updateStatus;
 
     public SettingsPage()
     {
@@ -29,6 +30,8 @@ public sealed partial class SettingsPage : Page
         DataDirValue.Text = App.DataRoot;
         SelectByTag(LanguageCombo, App.Settings.Language);
         SelectByTag(ThemeCombo, App.Settings.Theme);
+        SelectByTag(PaletteCombo, App.Settings.Palette);
+        CustomColorInput.Text = App.Settings.CustomPaletteColor ?? "#3F51B5";
         SelectByTag(EncodingCombo, App.Settings.DefaultEncoding);
         FullscreenToggle.IsOn = App.Settings.Fullscreen;
         LegacySaveToggle.IsOn = App.Settings.PreserveLegacyPcSaves;
@@ -38,10 +41,6 @@ public sealed partial class SettingsPage : Page
             OnlineInstallQueue.MinConcurrency, OnlineInstallQueue.MaxConcurrency);
         OnlineFeaturesToggle.IsOn = App.Settings.OnlineFeaturesEnabled;
         AutoCheckUpdatesToggle.IsOn = App.Settings.AutoCheckUpdates;
-
-        string commit = AliceHubBuildInfo.GitCommit;
-        string shortSha = commit.Length >= 7 ? commit[..7] : commit;
-        VersionText.Text = $"AliceHub WinUI 3 · commit {shortSha}";
     }
 
     private void ApplyLocalization()
@@ -51,7 +50,7 @@ public sealed partial class SettingsPage : Page
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(DownloadConcurrencyCombo, DownloadConcurrencyLabel.Text);
         HeaderTitle.Text = Strings.T(lang, "设置与更新", "Settings & Updates", "設定と更新");
         DataDirLabel.Text = Strings.T(lang, "数据目录", "Data Directory", "データフォルダー");
-        OpenDataDirButton.Content = Strings.T(lang, "打开目录", "Open");
+        OpenDataDirButton.Content = Strings.T(lang, "打开目录", "Open", "フォルダーを開く");
         ChangeDataDirButton.Content = T("更改并迁移…", "Change & Migrate…", "変更して移行…");
         bool environmentOverride = PortablePaths.GetEnvironmentDataRoot() is not null;
         ChangeDataDirButton.IsEnabled = !environmentOverride;
@@ -61,11 +60,31 @@ public sealed partial class SettingsPage : Page
         ClearCacheButton.Content = T("清理缓存", "Clear Cache", "キャッシュを消去");
         LanguageLabel.Text = Strings.T(lang, "界面语言", "Language", "言語");
         ThemeLabel.Text = Strings.T(lang, "外观主题", "Theme", "テーマ");
-        EncodingLabel.Text = Strings.T(lang, "默认游戏编码", "Default Text Encoding");
-        FullscreenToggle.Header = Strings.T(lang, "全屏启动游戏", "Launch Games Fullscreen");
-        LegacySaveToggle.Header = Strings.T(lang, "兼容旧版 Windows PC 存档路径", "Preserve Legacy Windows PC Save Paths");
+        PaletteLabel.Text = Strings.T(lang, "配色方案", "Palette", "カラーパレット");
+        CustomPalettePanel.Visibility = App.Settings.Palette == "custom" ? Visibility.Visible : Visibility.Collapsed;
+        CustomColorInput.Header = Strings.T(lang, "自定义颜色", "Custom color", "カスタム色");
+        ApplyColorButton.Content = Strings.T(lang, "应用", "Apply", "適用");
+        CustomColorError.Text = Strings.T(lang, "请输入十六进制 RGB 颜色，如 #3F51B5。",
+            "Enter an RGB hex color such as #3F51B5.", "#3F51B5 のような16進数の RGB 色を入力してください。");
+        string automatic = Strings.T(lang, "自动", "Automatic", "自動");
+        ((ComboBoxItem)LanguageCombo.Items[0]).Content = automatic;
+        ((ComboBoxItem)EncodingCombo.Items[0]).Content = automatic;
+        SetItems(ThemeCombo, Strings.T(lang, "跟随系统", "System", "システム"),
+            Strings.T(lang, "浅色", "Light", "ライト"), Strings.T(lang, "深色", "Dark", "ダーク"));
+        SetItems(PaletteCombo, Strings.T(lang, "默认", "Default", "既定"),
+            Strings.T(lang, "玫瑰", "Rose", "ローズ"), Strings.T(lang, "翡翠", "Jade", "翡翠"),
+            Strings.T(lang, "琥珀", "Amber", "琥珀"), Strings.T(lang, "自定义", "Custom", "カスタム"));
+        EncodingLabel.Text = Strings.T(lang, "默认游戏编码", "Default Text Encoding", "既定のゲーム文字コード");
+        FullscreenToggle.Header = Strings.T(lang, "全屏启动游戏", "Launch Games Fullscreen", "全画面でゲームを起動");
+        LegacySaveToggle.Header = Strings.T(lang, "兼容旧版 Windows PC 存档路径", "Preserve Legacy Windows PC Save Paths",
+            "従来の Windows PC セーブ先との互換性を維持");
         OnlineFeaturesToggle.Header = Strings.T(lang, "启用在线功能（在线商店与自动更新检查）", "Enable Online Features (Store & Update Checks)", "オンライン機能を有効化（ストアと更新確認）");
         AutoCheckUpdatesToggle.Header = Strings.T(lang, "启动时自动检查更新", "Automatically Check for Updates on Startup", "起動時に自動で更新を確認");
+        foreach (ToggleSwitch toggle in new[] { FullscreenToggle, LegacySaveToggle, OnlineFeaturesToggle, AutoCheckUpdatesToggle })
+        {
+            toggle.OnContent = Strings.T(lang, "开", "On", "オン");
+            toggle.OffContent = Strings.T(lang, "关", "Off", "オフ");
+        }
         UpdateHeader.Text = Strings.T(lang, "版本更新", "Updates", "アップデート");
         CheckUpdatesButton.Content = Strings.T(lang, "检查更新", "Check for Updates", "更新を確認");
         InstallUpdateButton.Content = Strings.T(lang, "下载并安装", "Download & Install", "ダウンロードしてインストール");
@@ -78,6 +97,12 @@ public sealed partial class SettingsPage : Page
         WebDavPassword.Header = WebDavText.T("密码", "Password", "パスワード");
         WebDavTest.Content = WebDavText.T("测试连接", "Test Connection", "接続をテスト");
         WebDavSave.Content = WebDavText.T("保存", "Save", "保存");
+        string commit = AliceHubBuildInfo.GitCommit;
+        string shortSha = commit.Length >= 7 ? commit[..7] : commit;
+        VersionText.Text = Strings.T(lang, $"AliceHub WinUI 3 · 提交 {shortSha}",
+            $"AliceHub WinUI 3 · commit {shortSha}", $"AliceHub WinUI 3 · コミット {shortSha}");
+        UpdateStatusText.Text = _updateStatus?.Invoke(lang) ?? "";
+        HelpButton.Content = HelpPage.PageTitle;
         LinkedFoldersTitle.Text = Strings.T(lang, "已链接文件夹", "Linked Folders", "リンク済みフォルダー");
         RefreshLinksButton.Content = Strings.T(lang, "刷新", "Refresh", "更新");
         LoadLinkedFolders();
@@ -150,7 +175,12 @@ public sealed partial class SettingsPage : Page
                     Text = Strings.T(lang, "没有已链接的游戏文件夹。", "No linked game folders.", "リンク済みのゲームフォルダーはありません。"),
                 });
         }
-        catch (Exception ex) { App.MainAppWindow?.ShowBanner(ex.Message, isError: true); }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceError(ex.ToString());
+            App.MainAppWindow?.ShowBanner(App.T("无法加载已链接文件夹。", "Could not load linked folders.",
+                "リンク済みフォルダーを読み込めませんでした。"), isError: true);
+        }
 
         static Button Button(string caption) => new()
         {
@@ -162,8 +192,20 @@ public sealed partial class SettingsPage : Page
     private async Task RunLinkActionAsync(Func<Task> action)
     {
         try { await action(); }
-        catch (Exception ex) { App.MainAppWindow?.ShowBanner(ex.Message, isError: true); }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceError(ex.ToString());
+            App.MainAppWindow?.ShowBanner(App.T("无法更改文件夹链接。请检查路径和目录权限。",
+                "Could not change the folder link. Check the path and folder permissions.",
+                "フォルダーのリンクを変更できませんでした。パスとフォルダーの権限を確認してください。"), isError: true);
+        }
         finally { LoadLinkedFolders(); }
+    }
+
+    private static void SetItems(ComboBox combo, params string[] labels)
+    {
+        for (int i = 0; i < labels.Length; i++)
+            ((ComboBoxItem)combo.Items[i]).Content = labels[i];
     }
 
     private static void SelectByTag(ComboBox combo, string value)
@@ -232,6 +274,7 @@ public sealed partial class SettingsPage : Page
 
         App.Settings.Language = (LanguageCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "auto";
         App.Settings.Theme = (ThemeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "system";
+        App.Settings.Palette = (PaletteCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "default";
         App.Settings.DefaultEncoding = (EncodingCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "auto";
         App.Settings.Fullscreen = FullscreenToggle.IsOn;
         App.Settings.PreserveLegacyPcSaves = LegacySaveToggle.IsOn;
@@ -239,6 +282,7 @@ public sealed partial class SettingsPage : Page
         App.Settings.AutoCheckUpdates = AutoCheckUpdatesToggle.IsOn;
         App.Settings.Save(App.DataRoot);
 
+        App.ApplyPalette();
         App.MainAppWindow?.ApplyTheme(App.Settings.Theme);
         App.MainAppWindow?.ApplyLocalization();
         ApplyLocalization();
@@ -252,6 +296,17 @@ public sealed partial class SettingsPage : Page
         App.Settings.DownloadConcurrency = limit;
         App.Settings.Save(App.DataRoot);
         App.Downloads.SetConcurrency(limit);
+    }
+
+    private void ApplyColorButton_Click(object sender, RoutedEventArgs e)
+    {
+        bool valid = AppearancePalette.TryParseColor(CustomColorInput.Text, out uint color);
+        CustomColorError.Visibility = valid ? Visibility.Collapsed : Visibility.Visible;
+        if (!valid)
+            return;
+        App.Settings.CustomPaletteColor = CustomColorInput.Text = $"#{color:X6}";
+        App.Settings.Save(App.DataRoot);
+        App.ApplyPalette();
     }
 
     private void OpenDataDirButton_Click(object sender, RoutedEventArgs e)
@@ -468,19 +523,27 @@ public sealed partial class SettingsPage : Page
         string lang = Strings.ResolveLanguage(App.Settings.Language);
         CancellationToken ct = window.OnlineRequestsToken;
         CheckUpdatesButton.IsEnabled = false;
-        UpdateStatusText.Text = Strings.T(lang, "正在检查 GitHub 发布…", "Checking GitHub releases…", "GitHub リリースを確認中…");
+        _updateStatus = l => Strings.T(l, "正在检查 GitHub 发布版本…", "Checking GitHub releases…", "GitHub のリリースを確認中…");
+        UpdateStatusText.Text = _updateStatus(lang);
+        OpenReleaseButton.Visibility = Visibility.Collapsed;
         try
         {
             await window.CheckForUpdatesAsync();
+            _updateStatus = null;
         }
         catch (Exception ex)
         {
+            System.Diagnostics.Trace.TraceError(ex.ToString());
             if (!ct.IsCancellationRequested)
-                UpdateStatusText.Text = Strings.T(lang, $"检查更新失败：{ex.Message}", $"Update check failed: {ex.Message}", $"更新を確認できませんでした: {ex.Message}");
+            {
+                _updateStatus = l => Strings.T(l, $"检查更新失败：{ex.Message}", $"Update check failed: {ex.Message}", $"更新を確認できませんでした: {ex.Message}");
+                UpdateStatusText.Text = _updateStatus(lang);
+            }
         }
         finally
         {
             CheckUpdatesButton.IsEnabled = true;
+            ApplyLocalization();
         }
     }
 
@@ -495,4 +558,6 @@ public sealed partial class SettingsPage : Page
         if (App.Settings.OnlineFeaturesEnabled && _latestRelease is { } release && App.MainAppWindow is { } window)
             await window.ShowUpdateDialogAsync(release);
     }
+
+    private void HelpButton_Click(object sender, RoutedEventArgs e) => App.MainAppWindow?.OpenHelp();
 }

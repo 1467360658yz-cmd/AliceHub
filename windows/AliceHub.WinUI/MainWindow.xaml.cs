@@ -160,19 +160,14 @@ public sealed partial class MainWindow : Window
         ToolTipService.SetToolTip(NavSavesButton, NavSavesLabel.Text);
         ToolTipService.SetToolTip(NavSettingsButton, NavSettingsLabel.Text);
         ImportShortcutLabel.Text = Strings.T(lang, "导入游戏", "Import Game", "ゲームのインポート");
+        StatusBanner.IsOpen = false;
     }
 
     private void UpdateActiveTabStyles()
     {
-        var activeBrush = Application.Current.Resources.TryGetValue("HubChipBrush", out object? chip)
-            ? chip as Brush
-            : null;
-        var primaryBrush = Application.Current.Resources.TryGetValue("HubPrimaryBrush", out object? prim)
-            ? prim as Brush
-            : null;
-        var secondaryFg = Application.Current.Resources.TryGetValue("TextFillColorSecondaryBrush", out object? sec)
-            ? sec as Brush
-            : null;
+        string theme = new global::Windows.UI.ViewManagement.AccessibilitySettings().HighContrast ? "HighContrast"
+            : RootGrid.ActualTheme == ElementTheme.Dark ? "Default" : "Light";
+        var palette = (ResourceDictionary)Application.Current.Resources.ThemeDictionaries[theme];
 
         (Button Button, string Tag)[] tabs =
         [
@@ -186,11 +181,11 @@ public sealed partial class MainWindow : Window
         foreach ((Button btn, string tag) in tabs)
         {
             bool active = string.Equals(_activeTab, tag, StringComparison.OrdinalIgnoreCase);
-            btn.Background = active ? (activeBrush ?? new SolidColorBrush(ColorHelper.FromArgb(30, 63, 81, 181))) : new SolidColorBrush(Colors.Transparent);
-            if (active && primaryBrush is not null)
-                btn.Foreground = primaryBrush;
-            else if (!active && secondaryFg is not null)
-                btn.Foreground = secondaryFg;
+            btn.Background = active ? (Brush)palette["HubChipBrush"] : new SolidColorBrush(Colors.Transparent);
+            if (active)
+                btn.Foreground = (Brush)palette["HubChipTextBrush"];
+            else
+                btn.ClearValue(Control.ForegroundProperty);
         }
     }
 
@@ -207,6 +202,7 @@ public sealed partial class MainWindow : Window
             "downloads" => typeof(DownloadsPage),
             "saves" => typeof(SavesPage),
             "settings" => typeof(SettingsPage),
+            "help" => typeof(HelpPage),
             _ => typeof(LibraryPage),
         };
 
@@ -223,6 +219,8 @@ public sealed partial class MainWindow : Window
     private void ImportShortcut_Click(object sender, RoutedEventArgs e) => NavigateTo("import");
 
     internal void OpenDownloads() => NavigateTo("downloads");
+
+    internal void OpenHelp() => NavigateTo("help");
 
     private void OnlineGameInstalled(GameEntry game) => DispatcherQueue.TryEnqueue(() =>
     {
@@ -438,13 +436,12 @@ public sealed partial class MainWindow : Window
         }
     }
 
->>>>>>> theirs
     public void ShowBanner(string message, bool isError = false)
     {
         DispatcherQueue.TryEnqueue(() =>
         {
             StatusBanner.Severity = isError ? InfoBarSeverity.Error : InfoBarSeverity.Success;
-            StatusBanner.Title = isError ? "Error" : "AliceHub";
+            StatusBanner.Title = isError ? App.T("错误", "Error", "エラー") : "AliceHub";
             StatusBanner.Message = message;
             StatusBanner.IsOpen = true;
         });

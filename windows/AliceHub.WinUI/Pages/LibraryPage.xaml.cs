@@ -74,6 +74,12 @@ public sealed partial class LibraryPage : Page
 
     private void RefreshButton_Click(object sender, RoutedEventArgs e) => LoadGames();
 
+    private void GameBadge_DataContextChanged(FrameworkElement sender, DataContextChangedEventArgs e)
+    {
+        if (sender is TextBlock badge)
+            badge.Text = (e.NewValue as GameEntry)?.GetBadgeText(App.Language) ?? "";
+    }
+
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e) => ApplyFilter();
 
     private void SearchBox_KeyDown(object sender, KeyRoutedEventArgs e)
@@ -151,12 +157,16 @@ public sealed partial class LibraryPage : Page
             try { await App.WebDav.BeforeLaunchAsync(game); }
             catch (Exception ex) { syncError = WebDavText.Failed(ex); }
             EngineLauncher.LaunchGame(game, App.Settings, App.DataRoot);
-            App.MainAppWindow?.ShowBanner(syncError ?? $"Launched {game.Title} ({game.EngineDisplayName})",
-                isError: syncError is not null);
+            string title = $"{game.Title} ({game.EngineDisplayName})";
+            App.MainAppWindow?.ShowBanner(syncError ?? App.T($"已启动 {title}。", $"Launched {title}.",
+                $"{title} を起動しました。"), isError: syncError is not null);
         }
         catch (Exception ex)
         {
-            App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+            System.Diagnostics.Trace.TraceError(ex.ToString());
+            App.MainAppWindow?.ShowBanner(App.T($"无法启动《{game.Title}》。请确认引擎和游戏文件完整。",
+                $"Could not launch {game.Title}. Check that the engine and game files are present.",
+                $"「{game.Title}」を起動できませんでした。エンジンとゲームのファイルを確認してください。"), isError: true);
         }
         finally { item.IsEnabled = true; }
     }
@@ -176,10 +186,11 @@ public sealed partial class LibraryPage : Page
         string warning = game.IsLinked
             ? Strings.T(lang,
                 $"将仅移除「{game.Title}」的目录链接，不会删除原始目标目录中的任何文件。",
-                $"This removes only the link for '{game.Title}'. Target files will NOT be touched.")
+                $"This removes only the link for '{game.Title}'. Target files will NOT be touched.",
+                $"「{game.Title}」のリンクのみ削除します。リンク先のファイルは変更されません。")
             : Strings.T(lang,
                 $"确定要删除游戏目录「{game.Title}」吗？",
-                $"Delete '{game.Title}' from the library?");
+                $"Delete '{game.Title}' from the library?", $"「{game.Title}」をライブラリから削除しますか？");
 
         var dialog = new ContentDialog
         {
@@ -201,11 +212,13 @@ public sealed partial class LibraryPage : Page
             else
                 GameLibrary.SafeDeleteTree(game.FolderPath);
             LoadGames();
-            App.MainAppWindow?.ShowBanner(Strings.T(lang, $"已移除 {game.Title}", $"Removed {game.Title}"));
+            App.MainAppWindow?.ShowBanner(App.T($"已移除 {game.Title}。", $"Removed {game.Title}.", $"{game.Title} を削除しました。"));
         }
         catch (Exception ex)
         {
-            App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+            System.Diagnostics.Trace.TraceError(ex.ToString());
+            App.MainAppWindow?.ShowBanner(App.T($"无法移除《{game.Title}》。", $"Could not remove {game.Title}.",
+                $"「{game.Title}」を削除できませんでした。"), isError: true);
         }
     }
 }

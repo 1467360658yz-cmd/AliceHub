@@ -27,5 +27,7 @@ public sealed class GameEntry
         _ => "Unknown",
     };
 
-    public string BadgeText => IsLinked ? $"{EngineDisplayName} · Linked" : EngineDisplayName;
+    public string BadgeText => GetBadgeText("en");
+    public string GetBadgeText(string lang) =>
+        IsLinked ? $"{EngineDisplayName} · {Strings.T(lang, "已链接", "Linked", "リンク済み")}" : EngineDisplayName;
 }

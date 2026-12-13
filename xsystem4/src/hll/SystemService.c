@@ -43,6 +43,9 @@
 #ifdef ALICEHUB_IOS
 #include "EnginePlatform.h"
 #endif
+#ifdef _WIN32
+#include "manual_win32.h"
+#endif
 
 static int SystemService_GetMixerName(int n, struct string **name)
 {
@@ -560,7 +563,7 @@ static bool SystemService_IsExistPlayingManual(void) {
 	return exists;
 }
 
-#if !defined(_WIN32) && !defined(ALICEHUB_IOS)
+#if !defined(_WIN32) && !defined(ALICEHUB_IOS) && !defined(__ANDROID__)
 static char *percent_encode(const char *str) {
 	const char *hex = "0123456789ABCDEF";
 	// Worst case all characters are percent-encoded
@@ -607,13 +610,14 @@ static void SystemService_OpenPlayingManual(void) {
 	}
 
 #ifdef _WIN32
-	const char *prefix = "file:///";
-	char *path_component = real_path;
+	wchar_t *path = utf8_to_wchar(real_path);
+	if (!open_manual_win32(path)) {
+		WARNING("Failed to open manual at '%s'", real_path);
+	}
+	free(path);
 #else
 	const char *prefix = "file://";
 	char *path_component = percent_encode(real_path);
-	free(real_path);
-#endif
 	char *url = xmalloc(strlen(prefix) + strlen(path_component) + 1);
 	strcpy(url, prefix);
 	strcat(url, path_component);
@@ -624,6 +628,8 @@ static void SystemService_OpenPlayingManual(void) {
 
 	free(url);
 	free(path_component);
+#endif
+	free(real_path);
 #endif
 }
 

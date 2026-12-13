@@ -73,7 +73,8 @@ public sealed partial class StorePage : Page
             : Strings.T(
                 lang,
                 $"共 {filtered.Count} / {_catalog.Count} 款内置在线目录游戏（清单源：alicehub.000.moe，二进制安全暂存 + SHA-256 校验）。",
-                $"Showing {filtered.Count} of {_catalog.Count} built-in online titles (manifests from alicehub.000.moe with binary-exact staging and SHA-256 verification).");
+                $"Showing {filtered.Count} of {_catalog.Count} built-in online titles (manifests from alicehub.000.moe with binary-exact staging and SHA-256 verification).",
+                $"オンラインカタログ全 {_catalog.Count} 件中 {filtered.Count} 件を表示（alicehub.000.moe のマニフェストを使用し、SHA-256 で検証します）。");
     }
 
     private void RefreshStoreButton_Click(object sender, RoutedEventArgs e)
@@ -170,7 +171,9 @@ public sealed partial class StorePage : Page
         }
         catch (Exception ex)
         {
-            App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+            System.Diagnostics.Trace.TraceError(ex.ToString());
+            App.MainAppWindow?.ShowBanner(App.T($"无法将《{item.Title}》加入下载队列。",
+                $"Could not queue {item.Title} for download.", $"「{item.Title}」をダウンロード待ちに追加できませんでした。"), isError: true);
         }
     }
 }

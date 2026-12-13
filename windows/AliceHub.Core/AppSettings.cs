@@ -6,6 +6,8 @@ public sealed class AppSettings
 {
     public string Language { get; set; } = "auto";
     public string Theme { get; set; } = "system";
+    public string Palette { get; set; } = "default";
+    public string CustomPaletteColor { get; set; } = "#3F51B5";
     public string DefaultEncoding { get; set; } = "auto";
     public bool Fullscreen { get; set; }
     public bool PreserveLegacyPcSaves { get; set; } = true;

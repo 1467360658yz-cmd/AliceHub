@@ -23,8 +23,8 @@ public sealed partial class ImportPage : Page
             "支持复制或链接本地游戏文件夹，也可导入 ZIP64、RAR、7z、TAR、ISO/MDF 和 PC-98 磁盘镜像。多盘游戏请一次选中同一游戏的所有磁盘。",
             "Copy or link a local game folder, or import ZIP64, RAR, 7z, TAR, ISO/MDF, and PC-98 disk images. For a multi-disk game, select all its disks together.",
             "ゲームフォルダーのコピーやリンク、ZIP64・RAR・7z・TAR・ISO/MDF・PC-98 ディスクイメージのインポートに対応しています。複数枚組はすべてのディスクをまとめて選んでください。");
-        ImportFolderCopyButton.Content = Strings.T(lang, "复制文件夹导入", "Copy Folder");
-        ImportFolderLinkButton.Content = Strings.T(lang, "链接文件夹 (Junction)", "Link Folder (Junction)");
+        ImportFolderCopyButton.Content = Strings.T(lang, "复制文件夹导入", "Copy Folder", "フォルダーをコピー");
+        ImportFolderLinkButton.Content = Strings.T(lang, "链接文件夹 (Junction)", "Link Folder (Junction)", "フォルダーをリンク（ジャンクション）");
         ImportMediaButton.Content = Strings.T(lang, "导入压缩包或磁盘镜像", "Import Archive or Disk Image", "アーカイブ・ディスクイメージのインポート");
     }
 
@@ -67,22 +67,25 @@ public sealed partial class ImportPage : Page
         SetBusy(true);
         try
         {
-            string lang = Strings.ResolveLanguage(App.Settings.Language);
             var progress = new Progress<ImportProgress>(p =>
             {
-                ProgressLabel.Text = p.Stage;
+                ProgressLabel.Text = p.IsLink ? App.T("已链接", "Linked", "リンク済み") : p.Stage;
                 ImportProgressBar.IsIndeterminate = p.TotalBytes <= 0;
                 ImportProgressBar.Value = p.TotalBytes > 0 ? Math.Min(100.0, (double)p.CompletedBytes * 100.0 / p.TotalBytes) : 0;
             });
             GameEntry imported = await work(progress);
-            string message = Strings.T(lang, $"已导入 {imported.Title}", $"Imported {imported.Title}", $"{imported.Title} をインポートしました");
-            ResultText.Text = $"{message} ({imported.BadgeText})\n{imported.FolderPath}";
-            App.MainAppWindow?.ShowBanner(message);
+            string title = $"{imported.Title} ({imported.GetBadgeText(App.Language)})";
+            string status = App.T($"已导入 {title}。", $"Imported {title}.", $"{title} をインポートしました。");
+            ResultText.Text = $"{status}\n{imported.FolderPath}";
+            App.MainAppWindow?.ShowBanner(status);
         }
         catch (Exception ex)
         {
-            ResultText.Text = ex.Message;
-            App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+            System.Diagnostics.Trace.TraceError(ex.ToString());
+            ResultText.Text = App.T("无法导入。请确认输入包含受支持的游戏，并检查可用空间和权限。",
+                "Could not import. Make sure the selected files contain a supported game, and check free space and permissions.",
+                "インポートできませんでした。選択したファイルに対応ゲームが含まれていること、空き容量と権限を確認してください。");
+            App.MainAppWindow?.ShowBanner(ResultText.Text, isError: true);
         }
         finally
         {

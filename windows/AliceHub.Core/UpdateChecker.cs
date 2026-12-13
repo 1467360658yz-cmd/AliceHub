@@ -6,9 +6,28 @@ namespace AliceHub.Core;
 public sealed record UpdateReleaseInfo(string TagName, string AssetName, string DownloadUrl, long SizeBytes, string HtmlUrl,
     string Title = "", string Notes = "", string? Sha256 = null);
 
-public sealed record UpdateCheckResult(bool UpdateAvailable, string CurrentCommit, UpdateReleaseInfo? LatestRelease, string Message)
+public enum UpdateCheckStatus { MissingCommit, NoWindowsPackage, CannotCompare, LatestRelease, UpdateAvailable, UpToDate }
+
+public sealed record UpdateCheckResult(bool UpdateAvailable, string CurrentCommit, UpdateReleaseInfo? LatestRelease, UpdateCheckStatus Status)
 {
     public bool ComparisonSucceeded { get; init; }
+    public string Message => GetMessage("en");
+
+    public string GetMessage(string lang) => Status switch
+    {
+        UpdateCheckStatus.MissingCommit => Strings.T(lang, "当前构建没有提交信息。",
+            "Current build commit metadata is unavailable.", "現在のビルドのコミット情報がありません。"),
+        UpdateCheckStatus.NoWindowsPackage => Strings.T(lang, "最新版本没有 Windows x64 安装包。",
+            "No Windows x64 package found in the latest release yet.", "最新リリースに Windows x64 パッケージがありません。"),
+        UpdateCheckStatus.CannotCompare => Strings.T(lang, "无法比较版本。",
+            "Unable to compare release version.", "リリースのバージョンを比較できません。"),
+        UpdateCheckStatus.LatestRelease => Strings.T(lang, $"最新版本：{LatestRelease?.TagName}",
+            $"Latest release: {LatestRelease?.TagName}", $"最新リリース：{LatestRelease?.TagName}"),
+        UpdateCheckStatus.UpdateAvailable => Strings.T(lang, $"有新版本：{LatestRelease?.TagName}",
+            $"New version available: {LatestRelease?.TagName}", $"新しいバージョンがあります：{LatestRelease?.TagName}"),
+        _ => Strings.T(lang, $"已是最新版本（{CurrentCommit[..7]}）。",
+            $"Up to date ({CurrentCommit[..7]}).", $"最新版です（{CurrentCommit[..7]}）。"),
+    };
 }
 
 public static class UpdateChecker
@@ -112,7 +131,7 @@ public static class UpdateChecker
     public static async Task<UpdateCheckResult> CheckForUpdatesAsync(HttpClient http, string currentCommit, CancellationToken ct = default)
     {
         if (!IsValidCommitSha(currentCommit))
-            return new UpdateCheckResult(false, currentCommit, null, "Current build commit metadata is unavailable.");
+            return new UpdateCheckResult(false, currentCommit, null, UpdateCheckStatus.MissingCommit);
 
         using var req = new HttpRequestMessage(HttpMethod.Get, $"{RepoApiBase}/releases/latest");
         req.Headers.UserAgent.ParseAdd("AliceHub-WinUI/1.0");
@@ -122,23 +141,21 @@ public static class UpdateChecker
         string releaseJson = await resp.Content.ReadAsStringAsync(ct);
         UpdateReleaseInfo? release = ParseLatestReleaseJson(releaseJson);
         if (release is null)
-            return new UpdateCheckResult(false, currentCommit, null, "No Windows x64 package found in the latest release yet.");
+            return new UpdateCheckResult(false, currentCommit, null, UpdateCheckStatus.NoWindowsPackage);
 
         string? compareUrl = BuildCompareUrl(currentCommit, release.TagName);
         if (compareUrl is null)
-            return new UpdateCheckResult(false, currentCommit, release, "Unable to compare release version.");
+            return new UpdateCheckResult(false, currentCommit, release, UpdateCheckStatus.CannotCompare);
 
         using var cmpReq = new HttpRequestMessage(HttpMethod.Get, compareUrl);
         cmpReq.Headers.UserAgent.ParseAdd("AliceHub-WinUI/1.0");
         using HttpResponseMessage cmpResp = await http.SendAsync(cmpReq, ct);
         if (!cmpResp.IsSuccessStatusCode)
-            return new UpdateCheckResult(false, currentCommit, release, $"Latest release: {release.TagName}");
+            return new UpdateCheckResult(false, currentCommit, release, UpdateCheckStatus.LatestRelease);
 
         string cmpJson = await cmpResp.Content.ReadAsStringAsync(ct);
         bool behind = IsCompareBehind(cmpJson);
-        return (behind
-            ? new UpdateCheckResult(true, currentCommit, release, $"New version available: {release.TagName}")
-            : new UpdateCheckResult(false, currentCommit, release, $"Up to date ({currentCommit[..7]})."))
+        return new UpdateCheckResult(behind, currentCommit, release, behind ? UpdateCheckStatus.UpdateAvailable : UpdateCheckStatus.UpToDate)
             with { ComparisonSucceeded = true };
     }
 }

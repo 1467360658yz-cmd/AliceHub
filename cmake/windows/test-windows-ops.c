@@ -21,6 +21,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <windows.h>
+#include <shellapi.h>
 #include <winioctl.h>
 
 _Static_assert(sizeof(off_t) == 8, "off_t must be 64-bit on Windows");
@@ -34,6 +35,21 @@ static int failures = 0;
         failures++; \
     } \
 } while (0)
+
+static const wchar_t manual_path[] = L"C:/Games/\u904A\u6232 #1/Manual/index.html";
+
+static HINSTANCE mock_open_manual(HWND hwnd, LPCWSTR verb, LPCWSTR path,
+                                  LPCWSTR args, LPCWSTR directory, INT show)
+{
+    CHECK(!hwnd && !args && !directory && show == SW_SHOWNORMAL, "manual opens as a document");
+    CHECK(wcscmp(verb, L"open") == 0, "manual uses the default document action");
+    CHECK(wcscmp(path, manual_path) == 0, "manual forwards the Unicode path unchanged");
+    return (HINSTANCE)(INT_PTR)42;
+}
+
+#define ShellExecuteW mock_open_manual
+#include "../../xsystem4/src/hll/manual_win32.h"
+#undef ShellExecuteW
 
 /* ---- Mock online_download hooks for isolated online_install() test ---- */
 static char mock_payload_path[HUB_PATH_SIZE];
@@ -353,9 +369,10 @@ int main(int argc, char **argv)
     test_junction_safe_deletion(root);
     test_large_file_import(root, zip_path);
     test_update_check(expected_commit);
+    CHECK(open_manual_win32(manual_path), "manual reports successful shell dispatch");
 
     if (failures == 0) {
-        printf("ALL WINDOWS OPS TESTS PASSED (binary install, junction delete, >2GiB stat/seek + zip import, update check)\n");
+        printf("ALL WINDOWS OPS TESTS PASSED (binary install, junction delete, >2GiB stat/seek + zip import, update check, manual opening)\n");
         return 0;
     }
     fprintf(stderr, "WINDOWS OPS TESTS FAILED: %d failure(s)\n", failures);

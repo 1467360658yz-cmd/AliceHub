@@ -39,6 +39,15 @@
     <Content Include="..\..\project\app\src\main\res\drawable-nodpi\ic_game_*.webp"
              Link="Artwork\%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\LICENSE" Link="Licenses\AliceHub.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\xsystem4\COPYING" Link="Licenses\xsystem4.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\xsystem4\subprojects\libsys4\COPYING" Link="Licenses\libsys4.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\xsystem35\COPYING" Link="Licenses\xsystem35.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\xsystem35\vendor\tinysoundfont\LICENSE" Link="Licenses\TinySoundFont.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\xsystem35\soundfonts\COPYING" Link="Licenses\TimGM6mb.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\xsystem35\licenses\*.txt;..\..\licenses\vendored\*.txt;..\..\licenses\third_party\*.txt"
+             Exclude="..\..\licenses\third_party\kotlin.txt;..\..\licenses\third_party\libnx.txt"
+             Link="Licenses\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <Target Name="GenerateAliceHubBuildInfo" BeforeTargets="MarkupCompilePass1;BeforeCompile;CoreCompile">

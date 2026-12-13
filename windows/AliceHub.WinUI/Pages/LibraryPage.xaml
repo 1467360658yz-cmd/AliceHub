@@ -75,7 +75,7 @@
                                 <TextBlock Text="{Binding Title}" Style="{StaticResource HubCardTitle}"
                                            TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
                                 <Border Style="{StaticResource HubBadge}">
-                                    <TextBlock Text="{Binding BadgeText}" Foreground="{ThemeResource HubChipTextBrush}"
+                                    <TextBlock DataContextChanged="GameBadge_DataContextChanged" Foreground="{ThemeResource HubChipTextBrush}"
                                                Style="{ThemeResource CaptionTextBlockStyle}" />
                                 </Border>
                             </StackPanel>

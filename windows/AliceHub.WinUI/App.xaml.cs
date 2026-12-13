@@ -1,10 +1,15 @@
 using AliceHub.Core;
+using Microsoft.UI;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media;
 
 namespace AliceHub.WinUI;
 
 public partial class App : Application
 {
+    internal static string Language => Strings.ResolveLanguage(Settings.Language);
+
+    internal static string T(string zh, string en, string ja) => Strings.T(Language, zh, en, ja);
     public static string DataRoot { get; private set; } = string.Empty;
     public static AppSettings Settings { get; private set; } = new();
     public static OnlineInstallQueue Downloads { get; private set; } = null!;
@@ -26,6 +31,7 @@ public partial class App : Application
         if (persistBootstrap)
             PortablePaths.SaveConfiguredDataRoot(root);
         Settings = AppSettings.Load(root);
+        ApplyPalette();
         DataRoot = root;
         Downloads = new OnlineInstallQueue(root, new HttpClient(), Settings.DownloadConcurrency);
         WebDav?.Dispose();
@@ -58,9 +64,32 @@ public partial class App : Application
             _ = MainAppWindow.RunStartupUpdateCheckAsync();
     }
 
+    internal static void ApplyPalette()
+    {
+        Apply("Light", false);
+        Apply("Default", true);
+
+        void Apply(string key, bool dark)
+        {
+            var dictionary = (ResourceDictionary)Current.Resources.ThemeDictionaries[key];
+            var colors = AppearancePalette.Resolve(Settings.Palette, Settings.CustomPaletteColor, dark);
+            Set("HubBackgroundBrush", colors.Background);
+            Set("HubSurfaceBrush", colors.Surface);
+            Set("HubVariantBrush", colors.Variant);
+            Set("HubPrimaryBrush", colors.Primary);
+            Set("HubOnPrimaryBrush", colors.OnPrimary);
+            Set("HubChipBrush", colors.Chip);
+            Set("HubChipTextBrush", colors.ChipText);
+
+            void Set(string resource, uint rgb) => ((SolidColorBrush)dictionary[resource]).Color =
+                ColorHelper.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+        }
+    }
+
     private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
     {
         e.Handled = true;
-        MainAppWindow?.ShowBanner(e.Exception.Message, isError: true);
+        System.Diagnostics.Trace.TraceError(e.Exception.ToString());
+        MainAppWindow?.ShowBanner(T("操作未能完成。", "The operation could not be completed.", "操作を完了できませんでした。"), isError: true);
     }
 }

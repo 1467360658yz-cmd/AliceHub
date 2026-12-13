@@ -51,7 +51,10 @@ public sealed partial class DownloadsPage : Page
             row.Progress.Value = task.TotalBytes > 0 ? 100.0 * task.DownloadedBytes / task.TotalBytes : 0;
             row.Status.Text = StateLabel(task.State) +
                 (task.TotalBytes > 0 ? $" · {StorePage.FormatSize(task.DownloadedBytes)} / {StorePage.FormatSize(task.TotalBytes)}" : "") +
-                (task.Error is not null ? $" · {task.Error}" : "");
+                (task.Error is not null ? " · " + T(
+                    "请检查网络、可用空间和目录权限后重试。",
+                    "Check your connection, available space, and folder permissions, then try again.",
+                    "接続、空き容量、フォルダーの権限を確認して再試行してください。") : "");
         }
     }
 
@@ -96,7 +99,12 @@ public sealed partial class DownloadsPage : Page
             button.Click += (_, _) =>
             {
                 try { action(task.Id); RefreshTasks(); }
-                catch (Exception ex) { App.MainAppWindow?.ShowBanner(ex.Message, isError: true); }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Trace.TraceError(ex.ToString());
+                    App.MainAppWindow?.ShowBanner(T("无法更改下载任务。", "Could not change the download task.",
+                        "ダウンロードタスクを変更できませんでした。"), isError: true);
+                }
             };
             controls.Children.Add(button);
         }

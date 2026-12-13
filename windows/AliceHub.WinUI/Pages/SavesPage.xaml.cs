@@ -16,7 +16,8 @@ public sealed partial class SavesPage : Page
         DescriptionText.Text = Strings.T(
             lang,
             "自动兼容旧版 Windows PC 存档（SaveData / save / 游戏根目录 .asd / .sav）与 AliceHub XPE 存档。",
-            "Preserves compatibility with existing Windows PC saves (SaveData / save / game root .asd / .sav) and AliceHub XPE saves.");
+            "Preserves compatibility with existing Windows PC saves (SaveData / save / game root .asd / .sav) and AliceHub XPE saves.",
+            "従来の Windows PC セーブ（SaveData、save、ゲーム直下の .asd・.sav）と AliceHub XPE セーブに対応します。");
         SavesList.ItemsSource = GameLibrary.ScanGames(App.DataRoot);
     }
 
@@ -100,11 +101,15 @@ public sealed partial class SavesPage : Page
         try
         {
             string zip = SaveManager.BackupGameSaves(App.DataRoot, game);
-            App.MainAppWindow?.ShowBanner($"Saved backup: {Path.GetFileName(zip)}");
+            string name = Path.GetFileName(zip);
+            App.MainAppWindow?.ShowBanner(App.T($"已保存备份：{name}", $"Backup saved: {name}", $"バックアップを保存しました：{name}"));
         }
         catch (Exception ex)
         {
-            App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+            System.Diagnostics.Trace.TraceError(ex.ToString());
+            App.MainAppWindow?.ShowBanner(App.T("无法备份存档。请检查可用空间和目录权限。",
+                "Could not back up saves. Check available space and folder permissions.",
+                "セーブをバックアップできませんでした。空き容量とフォルダーの権限を確認してください。"), isError: true);
         }
     }
 
@@ -124,11 +129,15 @@ public sealed partial class SavesPage : Page
         try
         {
             int count = SaveManager.RestoreGameSaves(game, file.Path);
-            App.MainAppWindow?.ShowBanner($"Restored {count} save file(s) for {game.Title}.");
+            App.MainAppWindow?.ShowBanner(App.T($"已为《{game.Title}》恢复 {count} 个存档文件。",
+                $"Restored {count} save file(s) for {game.Title}.", $"「{game.Title}」のセーブファイルを {count} 件復元しました。"));
         }
         catch (Exception ex)
         {
-            App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+            System.Diagnostics.Trace.TraceError(ex.ToString());
+            App.MainAppWindow?.ShowBanner(App.T("无法恢复存档。请检查备份 ZIP 和目录权限。",
+                "Could not restore saves. Check the backup ZIP and folder permissions.",
+                "セーブを復元できませんでした。バックアップ ZIP とフォルダーの権限を確認してください。"), isError: true);
         }
     }
 

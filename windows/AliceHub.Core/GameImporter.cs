@@ -4,7 +4,10 @@ using System.Text;
 
 namespace AliceHub.Core;
 
-public sealed record ImportProgress(string Stage, long CompletedBytes, long TotalBytes);
+public sealed record ImportProgress(string Stage, long CompletedBytes, long TotalBytes)
+{
+    public bool IsLink { get; init; }
+}
 
 public static class GameImporter
 {
@@ -55,7 +58,7 @@ public static class GameImporter
                 Directory.Delete(destPath, recursive: false);
                 throw;
             }
-            progress?.Report(new ImportProgress("Linked", 1, 1));
+            progress?.Report(new ImportProgress("Linked", 1, 1) { IsLink = true });
             return BuildEntry(destPath, engine, dataRoot);
         }
 

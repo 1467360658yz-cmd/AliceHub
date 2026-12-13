@@ -306,12 +306,15 @@ public sealed class OnlineInstallQueue
             };
             try
             {
+                if (next == OnlineInstallState.Failed && failure is not null)
+                    System.Diagnostics.Trace.TraceError(failure.ToString());
                 SetState(job, next, next == OnlineInstallState.Failed ? failure?.Message : null);
                 if (next is OnlineInstallState.Canceled or OnlineInstallState.Installed)
                     ClearPayload(task.Id);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+                System.Diagnostics.Trace.TraceError(ex.ToString());
                 job.Task = job.Task with { State = next, Error = ex.Message };
             }
         }

@@ -45,6 +45,35 @@ try
     await OverlayChecks.RunAsync(root, Check);
     await WebDavSyncChecks.RunAsync(root, Check);
     await OfflineSaveEditorCases.RunAsync(root, Check);
+
+    string appearanceRoot = Path.Combine(root, "appearance");
+    Directory.CreateDirectory(appearanceRoot);
+    File.WriteAllText(PortablePaths.GetSettingsPath(appearanceRoot), """{"Language":"ja","Theme":"light"}""");
+    var oldAppearance = AppSettings.Load(appearanceRoot);
+    Check(oldAppearance.Palette == "default" && oldAppearance.Language == "ja" && oldAppearance.Theme == "light",
+        "Legacy settings without palette fields retain language and theme");
+    oldAppearance.Palette = "custom";
+    oldAppearance.CustomPaletteColor = "#AA33CC";
+    oldAppearance.Theme = "dark";
+    oldAppearance.Language = "zh";
+    oldAppearance.Save(appearanceRoot);
+    var savedAppearance = AppSettings.Load(appearanceRoot);
+    Check(savedAppearance.Palette == "custom" && savedAppearance.CustomPaletteColor == "#AA33CC" &&
+        savedAppearance.Theme == "dark" && savedAppearance.Language == "zh", "Custom appearance and language persist together");
+    Check(AppearancePalette.TryParseColor(" #A3C ", out uint color) && color == 0xAA33CC &&
+        !AppearancePalette.TryParseColor("#G00000", out _), "Custom palette parses RGB shorthand and rejects invalid input");
+    var darkCustom = AppearancePalette.Resolve(savedAppearance.Palette, savedAppearance.CustomPaletteColor, true);
+    var lightCustom = AppearancePalette.Resolve(savedAppearance.Palette, savedAppearance.CustomPaletteColor, false);
+    var darkDefault = AppearancePalette.Resolve("default", null, true);
+    Check(darkCustom.Primary != lightCustom.Primary && darkCustom.Primary != darkDefault.Primary &&
+        AppearancePalette.Resolve("rose", null, false) != AppearancePalette.Resolve("jade", null, false),
+        "Custom and preset palettes generate distinct light and dark colors");
+    Check(AppearancePalette.Resolve("custom", "invalid", true) == darkDefault,
+        "Malformed saved custom color falls back to the default palette");
+    var updateStatus = await UpdateChecker.CheckForUpdatesAsync(new HttpClient(), "unknown");
+    Check(updateStatus.Status == UpdateCheckStatus.MissingCommit && updateStatus.GetMessage("zh") != updateStatus.Message &&
+        updateStatus.GetMessage("ja") != updateStatus.Message && updateStatus.GetMessage("zh") != updateStatus.GetMessage("ja"),
+        "Update check statuses are localized independently in Chinese, English and Japanese");
     // 1. Binary install integrity (no LF->CRLF corruption, exact SHA-256 verification)
     byte[] binaryPayload =
     [
@@ -387,6 +416,12 @@ try
     // 7. Engine launch args, default fonts, encoding, MIDI SoundFont, and REAL engine CLI execution
     if (!string.IsNullOrWhiteSpace(packagedAppDir))
     {
+        foreach (string license in new[] { "AliceHub", "xsystem4", "xsystem35", "libsys4", "SDL" })
+            Check(File.Exists(Path.Combine(packagedAppDir, "Licenses", license + ".txt")),
+                $"Help can read packaged license: {license}");
+        Check(File.Exists(Path.Combine(packagedAppDir, "engines", "share", "system3", "licenses", "system3-sdl2")),
+            "Help can read the packaged System 1–3 license");
+
         string? assetDir = PortablePaths.FindSharedAssetDirectory(packagedAppDir);
         Check(!string.IsNullOrWhiteSpace(assetDir), $"FindSharedAssetDirectory found {assetDir}");
 

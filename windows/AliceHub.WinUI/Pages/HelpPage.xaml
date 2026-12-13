@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="AliceHub.WinUI.Pages.HelpPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer>
+        <StackPanel Spacing="14" MaxWidth="720">
+            <TextBlock x:Name="HeaderTitle" Style="{StaticResource HubPageTitle}" />
+            <Border Style="{StaticResource HubCard}">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="AliceHub" Style="{StaticResource HubCardTitle}" />
+                    <TextBlock x:Name="BuildText" IsTextSelectionEnabled="True" TextWrapping="Wrap" />
+                    <TextBlock x:Name="CreditsText" TextWrapping="Wrap" />
+                    <HyperlinkButton x:Name="ContributorsLink" NavigateUri="https://github.com/TomorrowX6/AliceHub/graphs/contributors" />
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource HubCard}">
+                <StackPanel Spacing="8">
+                    <TextBlock x:Name="CommunityTitle" Style="{StaticResource HubCardTitle}" />
+                    <TextBlock x:Name="ManualText" TextWrapping="Wrap" />
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                        <HyperlinkButton x:Name="GuideLink" NavigateUri="https://github.com/TomorrowX6/AliceHub#readme" />
+                        <HyperlinkButton x:Name="IssuesLink" NavigateUri="https://github.com/TomorrowX6/AliceHub/issues" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                        <HyperlinkButton Content="Telegram" NavigateUri="https://t.me/alicehub_xyz" />
+                        <HyperlinkButton Content="Discord" NavigateUri="https://discord.gg/YfSPQUaAZB" />
+                    </StackPanel>
+                    <TextBlock x:Name="QqText" IsTextSelectionEnabled="True" />
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource HubCard}">
+                <StackPanel Spacing="8">
+                    <TextBlock x:Name="LicensesTitle" Style="{StaticResource HubCardTitle}" />
+                    <ComboBox x:Name="LicenseList" MinWidth="200" SelectionChanged="LicenseList_SelectionChanged" />
+                    <TextBlock x:Name="LicenseText" IsTextSelectionEnabled="True" TextWrapping="Wrap"
+                               FontFamily="Consolas" />
+                    <HyperlinkButton Content="System 1–3 (system3-sdl2)"
+                                     NavigateUri="https://github.com/kichikuou/system3-sdl2/blob/master/COPYING.txt" />
+                    <HyperlinkButton Content="Windows App SDK" NavigateUri="https://github.com/microsoft/WindowsAppSDK/blob/main/LICENSE" />
+                    <HyperlinkButton Content="SkiaSharp" NavigateUri="https://github.com/mono/SkiaSharp/blob/main/LICENSE.md" />
+                    <HyperlinkButton Content=".NET" NavigateUri="https://github.com/dotnet/runtime/blob/main/LICENSE.TXT" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>
