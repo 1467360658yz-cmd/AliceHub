@@ -109,6 +109,8 @@ private class GameSelectAdapter(
 
     private val context: Context = activity
     private val inflater: LayoutInflater = LayoutInflater.from(context)
+    // ThemedActivity recreates this adapter on palette and night-mode changes.
+    private val colors = UiKit.ListColors(context)
     private var runningRoot: String? = initialRunningRoot
     private var allRows: List<BoundRow> = buildRows(GameCatalog.buildSelectEntries(activity, gameList))
     private var filterQuery: String = ""
@@ -464,7 +466,7 @@ private class GameSelectAdapter(
                 }
                 holder.icon.visibility = if (item.isFavorites) View.VISIBLE else View.GONE
                 holder.title.setText(item.titleRes)
-                holder.title.setTextColor(UiKit.primaryColor(context))
+                holder.title.setTextColor(colors.primary)
                 holder.count.text = item.count.toString()
                 val sidePad = UiKit.dpInt(context, 4)
                 val topPad = UiKit.dpInt(context, if (item.isFavorites) 4 else 12)
@@ -497,7 +499,7 @@ private class GameSelectAdapter(
                 val night = UiKit.isNight(context)
                 if (holder.boundAccent != desc.accentColor || holder.boundNight != night) {
                     holder.card.background = UiKit.accentCard(
-                        context, desc.accentColor, R.dimen.ui_radius_card, clickable = true
+                        context, desc.accentColor, R.dimen.ui_radius_card, clickable = true, colors = colors
                     )
                     holder.boundAccent = desc.accentColor
                 }
@@ -520,14 +522,14 @@ private class GameSelectAdapter(
                     holder.badge.text = row.badgeLabel
                 }
                 if (holder.boundChipTone != row.badgeTone || holder.boundNight != night) {
-                    UiKit.styleChip(holder.badge, row.badgeTone, dot = true)
+                    UiKit.styleChip(holder.badge, row.badgeTone, dot = true, colors = colors)
                     holder.boundChipTone = row.badgeTone
                 }
                 if (holder.translationBadge.text != row.translationLabel) {
                     holder.translationBadge.text = row.translationLabel
                 }
                 if (holder.boundTranslationTone != row.translationTone || holder.boundNight != night) {
-                    UiKit.styleChip(holder.translationBadge, row.translationTone, dot = false)
+                    UiKit.styleChip(holder.translationBadge, row.translationTone, dot = false, colors = colors)
                     holder.boundTranslationTone = row.translationTone
                 }
                 holder.boundNight = night
@@ -639,11 +641,15 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
     private var pendingSearchRunnable: Runnable? = null
     private val searchDebounceMs = 100L
 
+    private lateinit var scrollRate: ScrollRefreshRate
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppSettings.clearLegacyDownloadRoutePref(this)
         AppSettings.applyPlatformNightMode(this)
         setContentView(R.layout.launcher)
+        scrollRate = ScrollRefreshRate(window)
+        findViewById<ListView>(R.id.list).setOnScrollListener(scrollRate)
         title = getString(R.string.select_game_title)
         initialState = savedInstanceState
         availableRelease = savedInstanceState?.getString(STATE_AVAILABLE_RELEASE)
@@ -1245,6 +1251,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
     }
 
     override fun onPause() {
+        scrollRate.stop()
         resumed = false
         storageCheckJob?.cancel()
         if (::gameList.isInitialized && gameList.observer === this) {

@@ -91,24 +91,36 @@ internal object UiKit {
         }
     }
 
-    fun primaryColor(context: Context): Int =
-        CustomPalette.activeTokens(context)?.primary ?: themeColor(context, R.attr.uiPrimary, R.color.ui_primary)
+    fun primaryColor(context: Context): Int = primaryColor(context, CustomPalette.activeTokens(context))
+    private fun primaryColor(context: Context, custom: CustomPalette.Tokens?): Int =
+        custom?.primary ?: themeColor(context, R.attr.uiPrimary, R.color.ui_primary)
     fun onPrimaryColor(context: Context): Int =
         CustomPalette.activeTokens(context)?.onPrimary ?: themeColor(context, R.attr.uiOnPrimary, R.color.ui_on_primary)
     fun bgColor(context: Context): Int =
         CustomPalette.activeTokens(context)?.bg ?: themeColor(context, R.attr.uiBg, R.color.ui_bg)
-    fun surfaceColor(context: Context): Int =
-        CustomPalette.activeTokens(context)?.surface ?: themeColor(context, R.attr.uiSurface, R.color.ui_surface)
+    fun surfaceColor(context: Context): Int = surfaceColor(context, CustomPalette.activeTokens(context))
+    private fun surfaceColor(context: Context, custom: CustomPalette.Tokens?): Int =
+        custom?.surface ?: themeColor(context, R.attr.uiSurface, R.color.ui_surface)
     fun surfaceVariantColor(context: Context): Int =
         CustomPalette.activeTokens(context)?.surfaceVariant ?: themeColor(context, R.attr.uiSurfaceVariant, R.color.ui_surface_variant)
     fun surfaceDialogColor(context: Context): Int =
         CustomPalette.activeTokens(context)?.surfaceDialog ?: themeColor(context, R.attr.uiSurfaceDialog, R.color.ui_surface_dialog)
     fun btnTonalColor(context: Context): Int =
         CustomPalette.activeTokens(context)?.btnTonal ?: themeColor(context, R.attr.uiBtnTonal, R.color.ui_btn_tonal)
-    fun primaryToneBgColor(context: Context): Int =
-        CustomPalette.activeTokens(context)?.tonePrimaryBg ?: themeColor(context, R.attr.tonePrimaryBg, R.color.tone_primary_bg)
-    fun primaryToneFgColor(context: Context): Int =
-        CustomPalette.activeTokens(context)?.tonePrimaryFg ?: themeColor(context, R.attr.tonePrimaryFg, R.color.tone_primary_fg)
+    fun primaryToneBgColor(context: Context): Int = primaryToneBgColor(context, CustomPalette.activeTokens(context))
+    private fun primaryToneBgColor(context: Context, custom: CustomPalette.Tokens?): Int =
+        custom?.tonePrimaryBg ?: themeColor(context, R.attr.tonePrimaryBg, R.color.tone_primary_bg)
+    fun primaryToneFgColor(context: Context): Int = primaryToneFgColor(context, CustomPalette.activeTokens(context))
+    private fun primaryToneFgColor(context: Context, custom: CustomPalette.Tokens?): Int =
+        custom?.tonePrimaryFg ?: themeColor(context, R.attr.tonePrimaryFg, R.color.tone_primary_fg)
+
+    /** Resolve once per list adapter. No Activity or View is retained. */
+    class ListColors(context: Context, custom: CustomPalette.Tokens? = CustomPalette.activeTokens(context)) {
+        val primary = primaryColor(context, custom)
+        val surface = surfaceColor(context, custom)
+        val primaryToneBg = primaryToneBgColor(context, custom)
+        val primaryToneFg = primaryToneFgColor(context, custom)
+    }
 
     private const val DARK_INK = 0xFF10141C.toInt()
     private const val DARK_RIPPLE_ON_COLOR = 0x2610141C
@@ -601,10 +613,20 @@ internal object UiKit {
     }
 
     /** Pill-shaped status/tag chip. With [dot], a small leading status dot is shown. */
-    fun styleChip(view: TextView, tone: Tone, dot: Boolean = false) {
+    fun styleChip(view: TextView, tone: Tone, dot: Boolean = false) =
+        styleChip(view, tone, dot, colors = null)
+
+    fun styleChip(view: TextView, tone: Tone, dot: Boolean, colors: ListColors?) {
         val ctx = view.context
-        val fg = if (tone == Tone.PRIMARY) primaryToneFgColor(ctx) else ctx.getColor(tone.fgRes)
-        val bg = if (tone == Tone.PRIMARY) primaryToneBgColor(ctx) else ctx.getColor(tone.bgRes)
+        val fg: Int
+        val bg: Int
+        if (tone == Tone.PRIMARY) {
+            fg = colors?.primaryToneFg ?: primaryToneFgColor(ctx)
+            bg = colors?.primaryToneBg ?: primaryToneBgColor(ctx)
+        } else {
+            fg = ctx.getColor(tone.fgRes)
+            bg = ctx.getColor(tone.bgRes)
+        }
         view.setTextColor(fg)
         view.background = GradientDrawable().apply {
             cornerRadius = dp(ctx, 100f)
@@ -658,11 +680,15 @@ internal object UiKit {
      * Card surface with a soft wash of the game's accent color fading out from the start
      * edge. When [clickable], the card also shows a ripple bounded by its rounded shape.
      */
-    fun accentCard(context: Context, accent: Int, radiusRes: Int, clickable: Boolean): Drawable {
+    fun accentCard(context: Context, accent: Int, radiusRes: Int, clickable: Boolean): Drawable =
+        accentCard(context, accent, radiusRes, clickable, colors = null)
+
+    fun accentCard(context: Context, accent: Int, radiusRes: Int, clickable: Boolean, colors: ListColors?): Drawable {
         val radius = context.resources.getDimension(radiusRes)
+        val fill = colors?.surface ?: surfaceColor(context)
         val surface = GradientDrawable().apply {
             cornerRadius = radius
-            setColor(surfaceColor(context))
+            setColor(fill)
             setStroke(dpInt(context, 1), context.getColor(R.color.ui_outline))
         }
         val washAlpha = if (isNight(context)) 0x30 else 0x1C

@@ -98,10 +98,14 @@ class SettingsActivity : ThemedActivity() {
         trackedDialogs.clear()
     }
 
+    private lateinit var scrollRate: ScrollRefreshRate
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingLinkAfterStoragePermission = savedInstanceState?.getBoolean(STATE_PENDING_LINK_PERMISSION) == true
         setContentView(R.layout.activity_settings)
+        scrollRate = ScrollRefreshRate(window)
+        findViewById<ScrollView>(R.id.settings_scroll_view).setOnScrollChangeListener(scrollRate)
         actionBar?.setDisplayHomeAsUpEnabled(true)
 
         findViewById<View>(R.id.settings_appearance_card).clipToOutline = true
@@ -443,6 +447,11 @@ class SettingsActivity : ThemedActivity() {
                 }
             }
             .show())
+    }
+
+    override fun onPause() {
+        scrollRate.stop()
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -907,7 +916,7 @@ class SettingsActivity : ThemedActivity() {
         else -> R.string.palette_indigo_short
     })
 
-    private fun palettePreviewColors(palette: String): PalettePreview = when (palette) {
+    private fun palettePreviewColors(palette: String, state: PaletteStripState): PalettePreview = when (palette) {
         AppSettings.PALETTE_MONET -> PalettePreview(
             primary = getColor(R.color.monet_primary),
             onPrimary = getColor(R.color.monet_on_primary),
@@ -945,7 +954,7 @@ class SettingsActivity : ThemedActivity() {
             canvasBg = getColor(R.color.violet_bg)
         )
         AppSettings.PALETTE_CUSTOM -> {
-            val tokens = CustomPalette.derive(AppSettings.getCustomPaletteColor(this), UiKit.isNight(this))
+            val tokens = CustomPalette.derive(state.seed, state.night)
             PalettePreview(
                 primary = tokens.primary,
                 onPrimary = tokens.onPrimary,
@@ -961,8 +970,14 @@ class SettingsActivity : ThemedActivity() {
         )
     }
 
+    private data class PaletteStripState(val palette: String, val seed: Int, val night: Boolean)
+    private var paletteStripState: PaletteStripState? = null
+
     private fun rebuildPaletteStrip(activePalette: String) {
         val strip = findViewById<LinearLayout>(R.id.settings_palette_strip) ?: return
+        val state = PaletteStripState(activePalette, AppSettings.getCustomPaletteColor(this), UiKit.isNight(this))
+        if (paletteStripState == state) return
+        paletteStripState = state
         strip.removeAllViews()
         val swatchSize = UiKit.dpInt(this, 48)
         val itemWidth = UiKit.dpInt(this, 62)
@@ -975,7 +990,7 @@ class SettingsActivity : ThemedActivity() {
         val palettes = AppSettings.availableColorPalettes()
         palettes.forEachIndexed { idx, palette ->
             val selected = palette == activePalette
-            val colors = palettePreviewColors(palette)
+            val colors = palettePreviewColors(palette, state)
             val fullName = colorPaletteLabel(palette)
             val shortName = colorPaletteShortLabel(palette)
 
