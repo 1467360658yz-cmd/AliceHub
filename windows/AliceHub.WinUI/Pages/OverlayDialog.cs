@@ -20,18 +20,28 @@ internal static class OverlayDialog
 
         var manager = new OverlayManager(game);
         var installedText = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        var statusText = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var statusText = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) };
         var planText = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var spinner = new ProgressRing { IsActive = false, Width = 20, Height = 20, Visibility = Visibility.Collapsed };
-        var stack = new StackPanel { Spacing = 10 };
+        var feedback = new StackPanel { Spacing = 8, Visibility = Visibility.Collapsed };
+        feedback.Children.Add(statusText);
+        feedback.Children.Add(spinner);
+        var stack = new StackPanel { Spacing = 10, Padding = new Thickness(0, 0, 16, 0) };
         stack.Children.Add(installedText);
+        var scroller = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var content = new Grid { MaxHeight = 420 };
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        content.Children.Add(feedback);
+        Grid.SetRow(scroller, 1);
+        content.Children.Add(scroller);
         var dialog = new ContentDialog
         {
             XamlRoot = root,
             Title = patch ? T("无码补丁", "Uncensored Patch", "無修正パッチ") :
                 titleId is not null && OverlayCatalog.IsTranslation(titleId) ?
                 T("汉化补丁管理", "Translation Patch", "翻訳パッチ") : T("MOD 管理", "Manage MODs", "MOD 管理"),
-            Content = new ScrollViewer { Content = stack, MaxHeight = 420, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
+            Content = content,
             CloseButtonText = T("关闭", "Close", "閉じる"),
         };
         var controls = new List<Control>();
@@ -48,6 +58,12 @@ internal static class OverlayDialog
         OverlayPlan? selectedPlan = null;
         OverlayPlan? latestPlan = null;
 
+        void SetStatus(string message)
+        {
+            statusText.Text = message;
+            feedback.Visibility = Visibility.Visible;
+        }
+
         Button AddButton(string label, Func<Task> action)
         {
             var button = new Button { Content = label };
@@ -56,7 +72,7 @@ internal static class OverlayDialog
                 try { await action(); }
                 catch (Exception ex)
                 {
-                    statusText.Text = T("操作失败：", "Operation failed: ", "操作に失敗しました: ") + ex.Message;
+                    SetStatus(T("操作失败：", "Operation failed: ", "操作に失敗しました: ") + ex.Message);
                 }
             };
             controls.Add(button);
@@ -121,13 +137,13 @@ internal static class OverlayDialog
             try
             {
                 Refresh();
-                statusText.Text = pending;
+                SetStatus(pending);
                 await action(cancellation.Token);
-                statusText.Text = T("操作完成。", "Done.", "完了しました。");
+                SetStatus(T("操作完成。", "Done.", "完了しました。"));
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
             {
-                statusText.Text = T("操作已取消。", "Cancelled.", "キャンセルしました。");
+                SetStatus(T("操作已取消。", "Cancelled.", "キャンセルしました。"));
             }
             finally
             {
@@ -209,14 +225,12 @@ internal static class OverlayDialog
 
                 Task InstallAsync(OverlayPlan? plan) => plan is null ? Task.CompletedTask :
                     RunAsync(ct => manager.InstallOnlineAsync(Http, plan,
-                        new Progress<string>(version => statusText.Text = installing + " " + version), ct), installing);
+                        new Progress<string>(version => SetStatus(installing + " " + version)), ct), installing);
                 installRelease = AddButton(T("安装所选版本", "Install selected release", "選択したリリースをインストール"), () => InstallAsync(selectedPlan));
                 installLatest = AddButton(T("更新至最新版本", "Update to latest", "最新版に更新"), () => InstallAsync(latestPlan));
             }
         }
 
-        stack.Children.Add(spinner);
-        stack.Children.Add(statusText);
         Refresh();
         await dialog.ShowAsync();
     }
