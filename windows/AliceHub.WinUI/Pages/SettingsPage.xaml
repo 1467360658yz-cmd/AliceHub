@@ -50,6 +50,7 @@
             <!-- General Settings -->
             <Border Style="{StaticResource HubCard}">
             <StackPanel Spacing="14">
+            <TextBlock x:Name="GeneralHeader" Style="{StaticResource HubCardTitle}" />
             <Grid ColumnSpacing="14">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
