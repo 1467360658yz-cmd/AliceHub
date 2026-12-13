@@ -134,8 +134,6 @@ class SettingsActivity : ThemedActivity() {
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_download_concurrency, accent))
         findViewById<ImageView>(R.id.icon_settings_target_fps)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_tune, accent))
-        findViewById<ImageView>(R.id.icon_settings_touch_guide)
-            .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_touch_guide, accent))
         findViewById<ImageView>(R.id.icon_settings_gamepad)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_gamepad, accent))
         findViewById<ImageView>(R.id.icon_settings_clear_cache)
@@ -195,14 +193,6 @@ class SettingsActivity : ThemedActivity() {
         findViewById<View>(R.id.row_settings_target_fps).setOnClickListener {
             if (isFinishing || isDestroyed) return@setOnClickListener
             trackDialog(targetFpsPicker(this) { bindTargetFps(it.targetFps) }.show())
-        }
-        findViewById<View>(R.id.row_settings_touch_guide).setOnClickListener {
-            TouchControlsGuide.showDialog(
-                activity = this,
-                initialEngine = TouchGuideEngine.SYSTEM_35,
-                accentColor = UiKit.primaryColor(this),
-                onDialogCreated = { trackDialog(it) }
-            )
         }
         findViewById<View>(R.id.row_settings_gamepad).setOnClickListener {
             startActivity(Intent(this, GamepadSettingsActivity::class.java))
