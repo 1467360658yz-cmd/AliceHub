@@ -78,6 +78,7 @@ internal static class WebDavSyncChecks
         await CheckSharedTargetAsync(root, server, endpoint, check, ct);
         await CheckAliasesAsync(root, server, endpoint, check, ct);
         await CheckDiscoveryAndCancellationAsync(root, check, ct);
+        await CheckFullLibraryTargetsAsync(root, check, ct);
     }
 
     private static void CheckFinalStatus(Action<bool, string> check)
@@ -387,6 +388,76 @@ internal static class WebDavSyncChecks
               File.ReadAllBytes(Path.Combine(first.SaveDirectory!, "b.asd")).SequenceEqual(new byte[] { 6 }) &&
               File.ReadAllBytes(Path.Combine(second.SaveDirectory!, "a.asd")).SequenceEqual(new byte[] { 7 }),
             "WebDAV selected retry resumes canceled downloads without rediscovering or duplicating files");
+    }
+
+    private static async Task CheckFullLibraryTargetsAsync(string root, Action<bool, string> check, CancellationToken ct)
+    {
+        using var server = new TestDav();
+        string data = Path.Combine(root, "webdav-remote-only-targets");
+        var tracker = new RunningGameTracker();
+        var saves = new SaveManagementService(data, tracker);
+        var sync = new WebDavSaveSync(data);
+        var endpoint = new WebDavEndpoint(server.Url, "", "", WebDavEndpoint.DefaultRemotePath);
+        const string remote = "/AliceHub/Saves";
+        server.AddCollection(remote);
+
+        GameEntry Game(string leaf, bool linked = false)
+        {
+            string folder = Path.Combine(data, "games", leaf);
+            string directory = Path.Combine(folder, "SaveData");
+            Directory.CreateDirectory(directory);
+            return new() { Id = leaf, Title = leaf, FolderPath = folder, SaveDirectory = directory,
+                Engine = GameEngine.System4, IsLinked = linked,
+                InstanceId = GameInstanceIdentity.ComputeInstanceId(folder, data, linked),
+                SaveIdentityKey = GameInstanceIdentity.ComputeSaveIdentityKey(folder, data, GameEngine.System4, linked) };
+        }
+        var game = Game("Android Case");
+        var linked = Game("Linked", linked: true);
+        var ambiguous = Game("Ambiguous");
+        GameEntry[] library = [game, linked, ambiguous];
+        SharedWebDavSaveTarget Open(GameEntry item) => new(data, tracker, item, library);
+        var alternate = saves.CreateTarget(game, "PC review #2");
+        var inactive = Open(game).InactiveTargets().Single();
+        var linkedTarget = Open(linked);
+        string oldLinkedAlias = linkedTarget.LegacyRemoteAliases.Single();
+        File.WriteAllBytes(Path.Combine(alternate.Directory, "existing.asd"), [4]);
+        string original = Path.Combine(ambiguous.SaveDirectory!, "slot.asd");
+        File.WriteAllBytes(original, [5]);
+        void Remote(string name, string file, byte value)
+        {
+            server.AddCollection(remote + "/" + name);
+            server.Set(remote + "/" + name + "/" + file, [value]);
+        }
+        Remote("android CASE", "slot.asd", 1);
+        Remote(inactive.RemoteAlias, "slot.asd", 2);
+        Remote(inactive.RemoteAlias, "existing.asd", 9);
+        Remote(oldLinkedAlias, "slot.asd", 3);
+        Remote("Ambiguous", "slot.asd", 6);
+        Remote("AMBIGUOUS", "slot.asd", 7);
+        var batch = await sync.SyncAllAsync(endpoint, library, null, Open, ct);
+        check(batch.Games[0].Summary?.Downloaded == 2 &&
+              File.ReadAllBytes(Path.Combine(game.SaveDirectory!, "slot.asd")).SequenceEqual(new byte[] { 1 }) &&
+              File.ReadAllBytes(Path.Combine(alternate.Directory, "slot.asd")).SequenceEqual(new byte[] { 2 }) &&
+              File.ReadAllBytes(Path.Combine(alternate.Directory, "existing.asd")).SequenceEqual(new byte[] { 4 }) &&
+              server.Get(remote + "/" + inactive.RemoteAlias + "/existing.asd").SequenceEqual(new byte[] { 9 }) &&
+              saves.ListTargets(game).Single(item => item.IsSelected).Id.Profile == "default",
+            "WebDAV full sync resolves a unique case-variant directory and restores missing files to an inactive named target");
+        check(batch.Games[1].Summary?.Downloaded == 1 &&
+              File.ReadAllBytes(Path.Combine(linked.SaveDirectory!, "slot.asd")).SequenceEqual(new byte[] { 3 }) &&
+              !server.HasCollection(remote + "/" + linkedTarget.RemoteAlias),
+            "WebDAV full sync restores a legacy linked PC collection into its normal save folder");
+        check(batch.Games[2].Failure is IOException && File.ReadAllBytes(original).SequenceEqual(new byte[] { 5 }) &&
+              batch.RemoteOnly.Select(item => item.Name).ToHashSet(StringComparer.Ordinal).SetEquals(["Ambiguous", "AMBIGUOUS"]),
+            "WebDAV full sync leaves case-colliding collections untouched and available for manual retrieval");
+        var first = await sync.RetrieveAsync(endpoint, batch.RemoteOnly.Single(item => item.Name == "Ambiguous"), tracker, ct);
+        var second = await sync.RetrieveAsync(endpoint, batch.RemoteOnly.Single(item => item.Name == "AMBIGUOUS"), tracker, ct);
+        check(first.Directory != second.Directory &&
+              File.ReadAllBytes(Path.Combine(first.Directory, "slot.asd")).SequenceEqual(new byte[] { 6 }) &&
+              File.ReadAllBytes(Path.Combine(second.Directory, "slot.asd")).SequenceEqual(new byte[] { 7 }) &&
+              File.ReadAllBytes(original).SequenceEqual(new byte[] { 5 }) &&
+              server.Get(remote + "/Ambiguous/slot.asd").SequenceEqual(new byte[] { 6 }) &&
+              server.Get(remote + "/AMBIGUOUS/slot.asd").SequenceEqual(new byte[] { 7 }),
+            "WebDAV exact-name manual retrieval separates both case-colliding collections without overwriting originals");
     }
 
     private sealed class Target : IWebDavSaveTarget

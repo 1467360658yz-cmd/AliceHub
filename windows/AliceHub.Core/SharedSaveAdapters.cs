@@ -173,6 +173,8 @@ public sealed class OfflineSaveEditorStore : IOfflineSaveEditorStore, IDisposabl
 
 public sealed class SharedWebDavSaveTarget : IWebDavSaveTarget
 {
+    private readonly string dataRoot;
+    private readonly IReadOnlyList<GameEntry> library;
     private readonly SaveManagementService service;
     private readonly IRunningGameTracker tracker;
     private readonly GameEntry game;
@@ -184,8 +186,10 @@ public sealed class SharedWebDavSaveTarget : IWebDavSaveTarget
     }
 
     internal SharedWebDavSaveTarget(string dataRoot, IRunningGameTracker tracker, GameEntry game,
-        IReadOnlyList<GameEntry> library, string? retrievalAlias)
+        IReadOnlyList<GameEntry> library, string? retrievalAlias, SaveTarget? explicitTarget = null)
     {
+        this.dataRoot = dataRoot;
+        this.library = library;
         this.tracker = tracker ?? throw new ArgumentNullException(nameof(tracker));
         this.game = game ?? throw new ArgumentNullException(nameof(game));
         service = new SaveManagementService(dataRoot, tracker);
@@ -198,7 +202,7 @@ public sealed class SharedWebDavSaveTarget : IWebDavSaveTarget
             LegacyRemoteAliases = [];
             return;
         }
-        target = targets.FirstOrDefault(t => t.IsSelected)
+        target = explicitTarget ?? targets.FirstOrDefault(t => t.IsSelected)
             ?? targets.FirstOrDefault()
             ?? throw new IOException("No save target is available for this game.");
         bool defaultTarget = string.Equals(target.Id.Profile, "default", StringComparison.OrdinalIgnoreCase);
@@ -245,6 +249,10 @@ public sealed class SharedWebDavSaveTarget : IWebDavSaveTarget
     public string RemoteAlias { get; }
     public IReadOnlyCollection<string> LegacyRemoteAliases { get; }
     public (string InstanceId, string SaveIdentityKey)? LegacyStateIdentity { get; }
+
+    public IEnumerable<IWebDavSaveTarget> InactiveTargets() => service.ListTargets(game)
+        .Where(candidate => candidate.Id != target.Id)
+        .Select(candidate => new SharedWebDavSaveTarget(dataRoot, tracker, game, library, null, candidate));
 
     private static string HashedAlias(string key) =>
         "~win-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))).ToLowerInvariant();
