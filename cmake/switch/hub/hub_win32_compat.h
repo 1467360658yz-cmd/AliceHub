@@ -81,7 +81,10 @@ int hub_win32_statvfs(const char *path, struct hub_win32_statvfs *out);
 #define statvfs hub_win32_statvfs
 
 #define lstat(path, st) hub_win32_lstat((path), (st))
-#define mkdir(path, mode) hub_win32_mkdir((path), (mode))
+#define HUB_WIN32_MKDIR_1(p) _mkdir(p)
+#define HUB_WIN32_MKDIR_2(p, m) hub_win32_mkdir((p), (m))
+#define HUB_WIN32_MKDIR_PICK(_1, _2, NAME, ...) NAME
+#define mkdir(...) HUB_WIN32_MKDIR_PICK(__VA_ARGS__, HUB_WIN32_MKDIR_2, HUB_WIN32_MKDIR_1)(__VA_ARGS__)
 #define fsync(fd) hub_win32_fsync((fd))
 #define gmtime_r(timep, result) hub_win32_gmtime_r((timep), (result))
 #define localtime_r(timep, result) hub_win32_localtime_r((timep), (result))
