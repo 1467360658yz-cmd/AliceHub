@@ -294,98 +294,87 @@ public static class BinaryInstaller
         GameEngine newEngine,
         string dataRoot)
     {
-        string oldSaveDir = Path.GetFullPath(GameLibrary.ResolveSaveDirectory(oldGameDir, oldEngine, dataRoot));
+        if (!Directory.Exists(oldGameDir))
+            return;
+
         string oldGameFull = Path.GetFullPath(oldGameDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         string oldRootPrefix = oldGameFull + Path.DirectorySeparatorChar;
-
-        // If saves live outside oldGameDir (e.g. legacy <dataRoot>/<engine>/saves/<key>), they are already untouched.
-        bool isInsideOldGame =
-            string.Equals(oldSaveDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), oldGameFull, StringComparison.OrdinalIgnoreCase) ||
-            oldSaveDir.StartsWith(oldRootPrefix, StringComparison.OrdinalIgnoreCase);
-        if (!isInsideOldGame || !Directory.Exists(oldSaveDir))
-            return;
-
         string oldEffective = Path.GetFullPath(GameLibrary.ResolveEffectiveGameDirectory(oldGameDir))
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        bool oldSameAsRoot =
-            string.Equals(oldSaveDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), oldGameFull, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(oldSaveDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), oldEffective, StringComparison.OrdinalIgnoreCase);
-
-        string newSaveDir = Path.GetFullPath(GameLibrary.ResolveSaveDirectory(newStagedGameDir, newEngine, dataRoot));
-        if (oldSameAsRoot)
-        {
-            string newEffective = Path.GetFullPath(GameLibrary.ResolveEffectiveGameDirectory(newStagedGameDir));
-            // Check whether the replacement has a higher-priority save subfolder (configured SaveFolder
-            // such as SaveDataCN, or an existing save subfolder shipped in the replacement).
-            bool replacementUsesSubfolder =
-                Directory.Exists(newSaveDir) &&
-                !string.Equals(newSaveDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                    newEffective.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                    StringComparison.OrdinalIgnoreCase);
-
-            if (!replacementUsesSubfolder && newEngine == GameEngine.System4)
-            {
-                string? configured = GameLibrary.ReadSystem4SaveFolder(newEffective);
-                if (!string.IsNullOrWhiteSpace(configured) &&
-                    !configured.Equals("SaveData", StringComparison.OrdinalIgnoreCase))
-                {
-                    replacementUsesSubfolder = true;
-                }
-            }
-
-            string looseDestDir = replacementUsesSubfolder ? newSaveDir : newEffective;
-            Directory.CreateDirectory(looseDestDir);
-            foreach (string src in Directory.EnumerateFiles(oldSaveDir, "*", SearchOption.TopDirectoryOnly))
-            {
-                string fileName = Path.GetFileName(src);
-                if (!GameLibrary.IsLooseSaveFileName(fileName, oldEngine))
-                    continue;
-                string dst = Path.Combine(looseDestDir, fileName);
-                File.Copy(src, dst, overwrite: true);
-            }
+        if (!Directory.Exists(oldEffective))
             return;
-        }
 
-        // Subdirectory save folder: carry over the active save folder, any standard base-game
-        // save folders, and any INI-configured custom save folders (including stale mod folders).
-        static int CopyDirFiles(string srcDir, string dstDir)
+        string newStagedFull = Path.GetFullPath(newStagedGameDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string newStagedPrefix = newStagedFull + Path.DirectorySeparatorChar;
+        string newEffective = Path.GetFullPath(GameLibrary.ResolveEffectiveGameDirectory(newStagedGameDir))
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        string oldSaveDir = Path.GetFullPath(GameLibrary.ResolveSaveDirectory(oldGameDir, oldEngine, dataRoot))
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        bool oldSaveInsideOldGame =
+            string.Equals(oldSaveDir, oldGameFull, StringComparison.OrdinalIgnoreCase) ||
+            oldSaveDir.StartsWith(oldRootPrefix, StringComparison.OrdinalIgnoreCase);
+        bool oldSameAsRoot =
+            string.Equals(oldSaveDir, oldGameFull, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(oldSaveDir, oldEffective, StringComparison.OrdinalIgnoreCase);
+
+        string newSaveDir = Path.GetFullPath(GameLibrary.ResolveSaveDirectory(newStagedGameDir, newEngine, dataRoot))
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        bool newSaveInsideStaged =
+            string.Equals(newSaveDir, newStagedFull, StringComparison.OrdinalIgnoreCase) ||
+            newSaveDir.StartsWith(newStagedPrefix, StringComparison.OrdinalIgnoreCase);
+        bool newSameAsRoot =
+            string.Equals(newSaveDir, newStagedFull, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(newSaveDir, newEffective, StringComparison.OrdinalIgnoreCase);
+
+        static void CopyDirFiles(string srcDir, string dstDir, bool overwrite = true)
         {
             if (!Directory.Exists(srcDir))
-                return 0;
-            int copied = 0;
+                return;
             foreach (string src in Directory.EnumerateFiles(srcDir, "*", SearchOption.AllDirectories))
             {
                 string rel = Path.GetRelativePath(srcDir, src);
                 string dst = Path.Combine(dstDir, rel);
+                if (!overwrite && File.Exists(dst))
+                    continue;
                 string? dstParent = Path.GetDirectoryName(dst);
                 if (!string.IsNullOrEmpty(dstParent))
                     Directory.CreateDirectory(dstParent);
-                File.Copy(src, dst, overwrite: true);
-                copied++;
+                File.Copy(src, dst, overwrite);
             }
-            return copied;
         }
 
-        string newEffectiveDir = Path.GetFullPath(GameLibrary.ResolveEffectiveGameDirectory(newStagedGameDir));
+        static bool HasActualSaveFile(string dir, GameEngine engineA, GameEngine engineB)
+        {
+            if (!Directory.Exists(dir))
+                return false;
+            foreach (string f in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+            {
+                string name = Path.GetFileName(f);
+                if (GameLibrary.IsLooseSaveFileName(name, engineA) ||
+                    GameLibrary.IsLooseSaveFileName(name, engineB) ||
+                    name.EndsWith(".xpe", StringComparison.OrdinalIgnoreCase) ||
+                    name.EndsWith(".dat", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // 1. Preserve all standard base-game save folders (even if the currently selected mod's
+        //    SaveFolder has not been created yet).
         string[] standardSaveSubs = ["SaveData", "save", "Savedata", "SAVE"];
-        bool copiedStandardToNewSave = false;
         foreach (string sub in standardSaveSubs)
         {
             string candidate = Path.Combine(oldEffective, sub);
             if (!Directory.Exists(candidate))
                 continue;
-            string dest = Path.Combine(newEffectiveDir, sub);
-            int copied = CopyDirFiles(candidate, dest);
-            if (copied > 0 &&
-                string.Equals(Path.GetFullPath(dest).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                    newSaveDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                    StringComparison.OrdinalIgnoreCase))
-            {
-                copiedStandardToNewSave = true;
-            }
+            CopyDirFiles(candidate, Path.Combine(newEffective, sub));
         }
 
-        // Also preserve any INI-configured save folders (e.g. SaveDataCN / stale mod SaveFolder).
+        // 2. Preserve all INI-configured custom save subfolders (e.g. SaveDataCN / mod SaveFolder).
+        //    DiscoverConfiguredSaveFolders excludes oldEffective itself so old game files are never copied.
         foreach (string configuredDir in GameLibrary.DiscoverConfiguredSaveFolders(oldEffective))
         {
             string relConfigured = Path.GetRelativePath(oldEffective, configuredDir);
@@ -393,27 +382,52 @@ public static class BinaryInstaller
                 !Path.IsPathRooted(relConfigured) &&
                 relConfigured != ".")
             {
-                string dest = Path.Combine(newEffectiveDir, relConfigured);
-                int copied = CopyDirFiles(configuredDir, dest);
-                if (copied > 0 &&
-                    string.Equals(Path.GetFullPath(dest).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                        newSaveDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                        StringComparison.OrdinalIgnoreCase))
-                {
-                    copiedStandardToNewSave = true;
-                }
+                CopyDirFiles(configuredDir, Path.Combine(newEffective, relConfigured));
             }
         }
 
-        // Preserve active oldSaveDir under its relative folder name, and into newSaveDir if not already populated.
-        string oldRelSave = Path.GetRelativePath(oldEffective, oldSaveDir);
-        if (!oldRelSave.StartsWith("..", StringComparison.Ordinal) && !Path.IsPathRooted(oldRelSave))
+        // 3. Preserve top-level loose save files in oldEffective (even when a save subfolder coexists).
+        bool replacementUsesSubfolder = newSaveInsideStaged && !newSameAsRoot && Directory.Exists(newSaveDir);
+        if (!replacementUsesSubfolder && newEngine == GameEngine.System4 && newSaveInsideStaged && !newSameAsRoot)
         {
-            string matchingNewDir = Path.Combine(newEffectiveDir, oldRelSave);
-            CopyDirFiles(oldSaveDir, matchingNewDir);
+            string? configured = GameLibrary.ReadSystem4SaveFolder(newEffective);
+            if (!string.IsNullOrWhiteSpace(configured) &&
+                !configured.Equals("SaveData", StringComparison.OrdinalIgnoreCase))
+            {
+                replacementUsesSubfolder = true;
+            }
         }
-        if (!copiedStandardToNewSave)
-            CopyDirFiles(oldSaveDir, newSaveDir);
+        string looseDestDir = (oldSameAsRoot && replacementUsesSubfolder) ? newSaveDir : newEffective;
+        bool looseOverwrite = !string.Equals(looseDestDir, newSaveDir, StringComparison.OrdinalIgnoreCase) ||
+                              !HasActualSaveFile(newSaveDir, oldEngine, newEngine);
+        foreach (string src in Directory.EnumerateFiles(oldEffective, "*", SearchOption.TopDirectoryOnly))
+        {
+            string fileName = Path.GetFileName(src);
+            if (!GameLibrary.IsLooseSaveFileName(fileName, oldEngine))
+                continue;
+            Directory.CreateDirectory(looseDestDir);
+            string dst = Path.Combine(looseDestDir, fileName);
+            if (looseOverwrite || !File.Exists(dst))
+                File.Copy(src, dst, overwrite: looseOverwrite);
+        }
+
+        // 4. Preserve the active oldSaveDir (if it is an existing subdirectory inside oldGameDir),
+        //    and migrate it into newSaveDir when newSaveDir does not already contain actual save files
+        //    (so non-save files like crash.log never block save migration).
+        if (oldSaveInsideOldGame && !oldSameAsRoot && Directory.Exists(oldSaveDir))
+        {
+            string oldRelSave = Path.GetRelativePath(oldEffective, oldSaveDir);
+            if (!oldRelSave.StartsWith("..", StringComparison.Ordinal) &&
+                !Path.IsPathRooted(oldRelSave) &&
+                oldRelSave != ".")
+            {
+                CopyDirFiles(oldSaveDir, Path.Combine(newEffective, oldRelSave));
+            }
+            if (newSaveInsideStaged && !newSameAsRoot && !HasActualSaveFile(newSaveDir, oldEngine, newEngine))
+            {
+                CopyDirFiles(oldSaveDir, newSaveDir, overwrite: false);
+            }
+        }
     }
 
     public static List<OnlineCatalogItem> ParseCatalogJson(string json)

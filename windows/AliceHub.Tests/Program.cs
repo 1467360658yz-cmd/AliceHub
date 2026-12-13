@@ -667,6 +667,60 @@ try
     string expectedPlainSave = Path.GetFullPath(Path.Combine(scriptBootRoot, "xsystem4", "saves", "ScriptGame"));
     Check(string.Equals(Path.GetFullPath(scriptEntry.SaveDirectory!), expectedPlainSave, StringComparison.OrdinalIgnoreCase),
         $"Directly selected .ain script uses plain legacy save key (got '{scriptEntry.SaveDirectory}')");
+
+    // 9m. Reinstall preserves base saves when selected mod SaveFolder doesn't exist yet,
+    //     preserves coexisting root loose saves alongside SaveData, and ignores log-only folders
+    string reinstallEdgeRoot = Path.Combine(root, "reinstall_edge");
+    string reinstallEdgeGame = Path.Combine(reinstallEdgeRoot, "games", "ReinstallEdge");
+    Directory.CreateDirectory(Path.Combine(reinstallEdgeGame, "SaveData"));
+    await File.WriteAllTextAsync(Path.Combine(reinstallEdgeGame, "AliceStart.ini"), "GameName = \"EdgeBase\"\nSaveFolder = \"SaveData\"\n");
+    await File.WriteAllTextAsync(Path.Combine(reinstallEdgeGame, "Mod.ini"), "CodeName = \"./mod.ain\"\nSaveFolder = \"ModSaves\"\n");
+    await File.WriteAllBytesAsync(Path.Combine(reinstallEdgeGame, "mod.ain"), ainBytes);
+    await File.WriteAllTextAsync(Path.Combine(reinstallEdgeGame, ".alicehub-launch-entry"), "Mod.ini\n");
+    await File.WriteAllBytesAsync(Path.Combine(reinstallEdgeGame, "SaveData", "base01.asd"), new byte[] { 0xBA, 0x5E });
+    await File.WriteAllBytesAsync(Path.Combine(reinstallEdgeGame, "classic01.asd"), new byte[] { 0xC1, 0xA5 });
+    string edgePayloadIni = "GameName = \"EdgeBaseV2\"\nSaveFolder = \"SaveData\"\n";
+    byte[] edgePayloadBytes = Encoding.UTF8.GetBytes(edgePayloadIni);
+    string edgePayloadSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(edgePayloadBytes)).ToLowerInvariant();
+    var edgeManifest = new OnlineManifest("ReinstallEdge", new List<OnlineManifestFile>
+    {
+        new("AliceStart.ini", "mock://edge", edgePayloadBytes.Length, edgePayloadSha, false),
+    });
+    await BinaryInstaller.InstallFromManifestAsync(
+        edgeManifest,
+        reinstallEdgeRoot,
+        async (file, dest, ct) => { await File.WriteAllBytesAsync(dest, edgePayloadBytes, ct); });
+    Check(File.Exists(Path.Combine(reinstallEdgeGame, "SaveData", "base01.asd")) &&
+          (await File.ReadAllBytesAsync(Path.Combine(reinstallEdgeGame, "SaveData", "base01.asd"))).SequenceEqual(new byte[] { 0xBA, 0x5E }),
+        "Reinstall preserves base SaveData even when selected mod SaveFolder does not exist yet");
+    Check(File.Exists(Path.Combine(reinstallEdgeGame, "classic01.asd")) &&
+          (await File.ReadAllBytesAsync(Path.Combine(reinstallEdgeGame, "classic01.asd"))).SequenceEqual(new byte[] { 0xC1, 0xA5 }),
+        "Reinstall preserves coexisting root loose saves alongside SaveData subfolder");
+
+    // Log-only alternate folder must not block active save migration into replacement SaveFolder
+    string logEdgeRoot = Path.Combine(root, "reinstall_log_edge");
+    string logEdgeGame = Path.Combine(logEdgeRoot, "games", "LogEdge");
+    Directory.CreateDirectory(Path.Combine(logEdgeGame, "ModSaves"));
+    Directory.CreateDirectory(Path.Combine(logEdgeGame, "NewSaves"));
+    await File.WriteAllTextAsync(Path.Combine(logEdgeGame, "AliceStart.ini"), "SaveFolder = \"NewSaves\"\n");
+    await File.WriteAllTextAsync(Path.Combine(logEdgeGame, "Mod.ini"), "CodeName = \"./mod.ain\"\nSaveFolder = \"ModSaves\"\n");
+    await File.WriteAllBytesAsync(Path.Combine(logEdgeGame, "mod.ain"), ainBytes);
+    await File.WriteAllTextAsync(Path.Combine(logEdgeGame, ".alicehub-launch-entry"), "Mod.ini\n");
+    await File.WriteAllBytesAsync(Path.Combine(logEdgeGame, "ModSaves", "slot01.asd"), new byte[] { 0x5A, 0x01 });
+    await File.WriteAllTextAsync(Path.Combine(logEdgeGame, "NewSaves", "crash.log"), "not a save\n");
+    byte[] logNewIniBytes = Encoding.UTF8.GetBytes("GameName = \"LogEdgeV2\"\nSaveFolder = \"NewSaves\"\n");
+    string logNewIniSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(logNewIniBytes)).ToLowerInvariant();
+    var logManifest = new OnlineManifest("LogEdge", new List<OnlineManifestFile>
+    {
+        new("AliceStart.ini", "mock://logedge", logNewIniBytes.Length, logNewIniSha, false),
+    });
+    await BinaryInstaller.InstallFromManifestAsync(
+        logManifest,
+        logEdgeRoot,
+        async (file, dest, ct) => { await File.WriteAllBytesAsync(dest, logNewIniBytes, ct); });
+    Check(File.Exists(Path.Combine(logEdgeGame, "NewSaves", "slot01.asd")) &&
+          (await File.ReadAllBytesAsync(Path.Combine(logEdgeGame, "NewSaves", "slot01.asd"))).SequenceEqual(new byte[] { 0x5A, 0x01 }),
+        "Log-only alternate SaveFolder does not block migrating active ModSaves into replacement NewSaves");
 }
 finally
 {
