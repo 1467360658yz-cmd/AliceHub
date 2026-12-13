@@ -134,7 +134,7 @@ internal sealed partial class WebDavCoordinator : IDisposable
         var result = await sync.SyncAsync(endpoint,
             integration.OpenTarget(game, GameLibrary.ScanGames(dataRoot)), ct: timeout.Token);
         if (result.Conflicts > 0)
-            App.MainAppWindow?.ShowBanner(WebDavText.Summary(result));
+            WebDavText.ShowStatus(WebDavSyncStatus.ForResult(Strings.ResolveLanguage(App.Settings.Language), result));
     }
 
     private void OnGameExited(string id) =>
@@ -166,7 +166,7 @@ internal sealed partial class WebDavCoordinator : IDisposable
                 if (result.Conflicts == 0)
                     File.Delete(path);
                 else
-                    App.MainAppWindow?.ShowBanner(WebDavText.Summary(result));
+                    WebDavText.ShowStatus(WebDavSyncStatus.ForResult(Strings.ResolveLanguage(App.Settings.Language), result));
             }
         }
         catch (Exception ex)

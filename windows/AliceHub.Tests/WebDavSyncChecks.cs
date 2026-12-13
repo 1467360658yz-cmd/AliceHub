@@ -9,6 +9,7 @@ internal static class WebDavSyncChecks
 {
     public static async Task RunAsync(string root, Action<bool, string> check)
     {
+        CheckFinalStatus(check);
         using var server = new TestDav();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var ct = deadline.Token;
@@ -75,6 +76,35 @@ internal static class WebDavSyncChecks
 
         await CheckSharedTargetAsync(root, server, endpoint, check, ct);
         await CheckAliasesAsync(root, server, endpoint, check, ct);
+    }
+
+    private static void CheckFinalStatus(Action<bool, string> check)
+    {
+        var success = WebDavSyncStatus.ForResult("en", new(1, 2, 0));
+        var conflict = WebDavSyncStatus.ForResult("en", new(0, 1, 1));
+        var conflicts = WebDavSyncStatus.ForResult("en", new(0, 0, 2));
+        check(success == new WebDavSyncStatus("WebDAV: 1 uploaded, 2 downloaded, 0 conflicts.", WebDavStatusSeverity.Success) &&
+              conflict == new WebDavSyncStatus("WebDAV: 0 uploaded, 1 downloaded, 1 conflict.", WebDavStatusSeverity.Warning) &&
+              conflicts == new WebDavSyncStatus("WebDAV: 0 uploaded, 0 downloaded, 2 conflicts.", WebDavStatusSeverity.Warning),
+            "WebDAV result text uses English singular only for one conflict and warns on conflicts");
+
+        var game = new GameEntry { Id = "example", Title = "Example", FolderPath = "Example", Engine = GameEngine.System4 };
+        var synced = new WebDavGameSyncResult(game, new(0, 0, 0));
+        var conflicted = new WebDavGameSyncResult(game, new(0, 1, 1));
+        var skipped = new WebDavGameSyncResult(game, null, SkippedBusy: true);
+        var failed = new WebDavGameSyncResult(game, null, Error: "failed");
+        check(WebDavSyncStatus.ForBatch("en", [synced]) ==
+                  new WebDavSyncStatus("WebDAV: 1 game processed, 0 skipped, 0 failed, 0 conflicts.", WebDavStatusSeverity.Success) &&
+              WebDavSyncStatus.ForBatch("en", [synced, conflicted]) ==
+                  new WebDavSyncStatus("WebDAV: 2 games processed, 0 skipped, 0 failed, 1 conflict.", WebDavStatusSeverity.Warning) &&
+              WebDavSyncStatus.ForBatch("en", [synced, conflicted, skipped, failed]) ==
+                  new WebDavSyncStatus("WebDAV: 4 games processed, 1 skipped, 1 failed, 1 conflict.", WebDavStatusSeverity.Error),
+            "WebDAV batch final status summarizes partial results and prioritizes failures over conflicts");
+        check(WebDavSyncStatus.ForBatch("en", [skipped]).Severity == WebDavStatusSeverity.Warning &&
+              WebDavSyncStatus.Skipped("en").Severity == WebDavStatusSeverity.Warning &&
+              WebDavSyncStatus.ForBatch("en", []).Severity == WebDavStatusSeverity.Informational &&
+              WebDavSyncStatus.Cancelled("en").Severity == WebDavStatusSeverity.Informational,
+            "WebDAV final status distinguishes skipped, empty and canceled syncs");
     }
 
     private static async Task CheckAliasesAsync(string root, TestDav server, WebDavEndpoint endpoint,

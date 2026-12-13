@@ -475,14 +475,22 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    public void ShowBanner(string message, bool isError = false)
+    public void ShowBanner(string message, bool isError = false) =>
+        ShowBanner(message, isError ? InfoBarSeverity.Error : InfoBarSeverity.Success);
+
+    public void ShowBanner(string message, InfoBarSeverity severity)
     {
-        DispatcherQueue.TryEnqueue(() =>
+        void Apply()
         {
-            StatusBanner.Severity = isError ? InfoBarSeverity.Error : InfoBarSeverity.Success;
-            StatusBanner.Title = isError ? App.T("错误", "Error", "エラー") : "AliceHub";
+            StatusBanner.Severity = severity;
+            StatusBanner.Title = severity == InfoBarSeverity.Error ? App.T("错误", "Error", "エラー") : "AliceHub";
             StatusBanner.Message = message;
             StatusBanner.IsOpen = true;
-        });
+        }
+
+        if (DispatcherQueue.HasThreadAccess)
+            Apply();
+        else
+            DispatcherQueue.TryEnqueue(Apply);
     }
 }

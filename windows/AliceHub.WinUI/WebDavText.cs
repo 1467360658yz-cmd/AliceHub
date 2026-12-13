@@ -1,4 +1,5 @@
 using AliceHub.Core;
+using Microsoft.UI.Xaml.Controls;
 
 namespace AliceHub.WinUI;
 
@@ -17,8 +18,12 @@ internal static class WebDavText
         "このビルドではセーブ同期サービスを利用できません。");
     public static string Failed(Exception error) => T($"WebDAV 失败：{error.Message}",
         $"WebDAV failed: {error.Message}", $"WebDAV に失敗しました：{error.Message}");
-    public static string Summary(WebDavSyncResult result) => T(
-        $"WebDAV：上传 {result.Uploaded}，下载 {result.Downloaded}，冲突 {result.Conflicts}。",
-        $"WebDAV: {result.Uploaded} uploaded, {result.Downloaded} downloaded, {result.Conflicts} conflicts.",
-        $"WebDAV：アップロード {result.Uploaded}、ダウンロード {result.Downloaded}、競合 {result.Conflicts}。");
+    public static void ShowStatus(WebDavSyncStatus status) =>
+        App.MainAppWindow?.ShowBanner(status.Message, status.Severity switch
+        {
+            WebDavStatusSeverity.Success => InfoBarSeverity.Success,
+            WebDavStatusSeverity.Warning => InfoBarSeverity.Warning,
+            WebDavStatusSeverity.Error => InfoBarSeverity.Error,
+            _ => InfoBarSeverity.Informational,
+        });
 }

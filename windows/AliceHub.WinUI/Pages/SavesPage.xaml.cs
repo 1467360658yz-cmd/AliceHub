@@ -74,21 +74,16 @@ public sealed partial class SavesPage : Page
         return flyout;
     }
 
-    private async void SyncButton_Click(object sender, RoutedEventArgs e)
+    private async void SyncButton_Click(object sender, RoutedEventArgs e) => await RunWebDav(async () =>
     {
         if (Game is not { } game)
             return;
-        SyncButton.IsEnabled = false;
-        try
-        {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
-            var result = await App.WebDav.SyncAsync(game, timeout.Token);
-            ReloadFiles();
-            App.MainAppWindow?.ShowBanner(WebDavText.Summary(result));
-        }
-        catch (Exception ex) { App.MainAppWindow?.ShowBanner(WebDavText.Failed(ex), isError: true); }
-        finally { UpdateButtons(); }
-    }
+        ShowSyncing();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+        var result = await App.WebDav.SyncAsync(game, timeout.Token);
+        ReloadFiles();
+        WebDavText.ShowStatus(WebDavSyncStatus.ForResult(lang, result));
+    });
 
     private void AutoSync_Click(object sender, RoutedEventArgs e)
     {
@@ -102,7 +97,7 @@ public sealed partial class SavesPage : Page
         }
     }
 
-    private async void BatchSync_Click(object sender, RoutedEventArgs e) => await Run(async () =>
+    private async void BatchSync_Click(object sender, RoutedEventArgs e) => await RunWebDav(async () =>
     {
         if (GameBox.ItemsSource is not IEnumerable<GameRow> rows)
             return;
@@ -127,18 +122,22 @@ public sealed partial class SavesPage : Page
         games.SelectionChanged += (_, _) => picker.IsPrimaryButtonEnabled = games.SelectedItems.Count > 0;
         var choice = await picker.ShowAsync();
         if (choice == ContentDialogResult.None)
+        {
+            WebDavText.ShowStatus(WebDavSyncStatus.Cancelled(lang));
             return;
+        }
         string[]? selected = choice == ContentDialogResult.Primary
             ? games.SelectedItems.Cast<GameRow>().Select(row => row.Game.InstanceId).ToArray() : null;
-        Show(T("正在同步存档…", "Synchronizing saves…", "セーブを同期しています…"));
+        ShowSyncing();
         var results = await App.WebDav.SyncAllAsync(selected);
         ReloadFiles();
+        var finalStatus = WebDavSyncStatus.ForBatch(lang, results);
+        WebDavText.ShowStatus(finalStatus);
         var details = new StackPanel { Spacing = 10 };
         foreach (var result in results)
         {
-            string status = result.Summary is { } summary ? WebDavText.Summary(summary)
-                : result.SkippedBusy ? T("已跳过：游戏正在运行或存档正在使用。", "Skipped: game running or saves in use.",
-                    "スキップ：ゲームが実行中、またはセーブを使用中です。")
+            string status = result.Summary is { } summary ? WebDavSyncStatus.ForResult(lang, summary).Message
+                : result.SkippedBusy ? WebDavSyncStatus.Skipped(lang).Message
                 : T($"失败：{result.Error}", $"Failed: {result.Error}", $"失敗：{result.Error}");
             details.Children.Add(new TextBlock
             {
@@ -147,7 +146,7 @@ public sealed partial class SavesPage : Page
             });
         }
         if (results.Count == 0)
-            details.Children.Add(new TextBlock { Text = T("没有可同步的游戏实例。", "No game instances to sync.", "同期対象のゲームがありません。") });
+            details.Children.Add(new TextBlock { Text = finalStatus.Message });
         await new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -155,6 +154,17 @@ public sealed partial class SavesPage : Page
             Content = new ScrollViewer { MaxHeight = 360, Content = details },
             CloseButtonText = T("关闭", "Close", "閉じる"),
         }.ShowAsync();
+    });
+
+    private void ShowSyncing() => App.MainAppWindow?.ShowBanner(
+        T("正在同步存档…", "Synchronizing saves…", "セーブを同期しています…"), InfoBarSeverity.Informational);
+
+    private Task RunWebDav(Func<Task> operation) => Run(async () =>
+    {
+        try { await operation(); }
+        catch (GameInstanceBusyException) { WebDavText.ShowStatus(WebDavSyncStatus.Skipped(lang)); }
+        catch (OperationCanceledException) { WebDavText.ShowStatus(WebDavSyncStatus.Cancelled(lang)); }
+        catch (Exception ex) { Show(WebDavText.Failed(ex), true); }
     });
 
     private void UpdateButtons()
