@@ -430,7 +430,9 @@ public sealed partial class SavesPage : Page
         }
     });
 
-    private async void History_Click(object sender, RoutedEventArgs e) => await Run(async () =>
+    private async void History_Click(object sender, RoutedEventArgs e) => await Run(ShowBackupHistoryAsync);
+
+    private async Task ShowBackupHistoryAsync()
     {
         if (Target is not { } target)
             return;
@@ -447,9 +449,22 @@ public sealed partial class SavesPage : Page
                 $"{backup.CreatedUtc.ToLocalTime():g} · {backup.Size:N0} B")).ToArray(),
         };
         var dialog = Dialog(T("备份历史", "Backup history", "バックアップ履歴"), list, T("恢复", "Restore", "復元"));
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary && list.SelectedItem is BackupRow entry)
-            await Apply(await saves.PlanRestoreAsync(target.Id, entry.Backup.Id, default));
-    });
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary || list.SelectedItem is not BackupRow entry)
+            return;
+        var plan = await saves.PlanRestoreAsync(target.Id, entry.Backup.Id, default);
+        if (plan.FilesToRemove == 0)
+        {
+            await Apply(plan);
+            return;
+        }
+        var confirm = Dialog(T("恢复原始存档", "Restore Original Saves", "元のセーブを復元"),
+            new TextBlock { Text = T($"将覆盖 {plan.Conflicts.Count} 个文件并移除备份中不存在的 {plan.FilesToRemove} 个文件。",
+                $"This replaces {plan.Conflicts.Count} file(s) and removes {plan.FilesToRemove} file(s) absent from this backup.",
+                $"{plan.Conflicts.Count} ファイルを上書きし、バックアップにない {plan.FilesToRemove} ファイルを削除します。"), TextWrapping = TextWrapping.Wrap },
+            T("确认恢复", "Confirm Restore", "復元を確認"));
+        if (await confirm.ShowAsync() == ContentDialogResult.Primary)
+            ShowResult(await saves.ApplyAsync(plan, SaveConflictPolicy.Overwrite, default));
+    }
 
     private async Task ChangeFile(SaveFileAction action)
     {

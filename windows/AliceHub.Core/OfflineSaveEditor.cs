@@ -12,7 +12,7 @@ public sealed class OfflineSaveFormatException() : IOException("This save format
 public sealed record OfflineSaveSnapshot(string TargetName, string Encoding, bool IsRance10, bool HasSaveData,
     IReadOnlyDictionary<string, byte[]> Files);
 
-public interface IOfflineSaveEditPlan
+public interface IOfflineSaveEditPlan : IDisposable
 {
     IReadOnlyList<string> Conflicts { get; }
     Task ApplyWithBackupAsync(bool overwriteConfirmed, CancellationToken ct);

@@ -10,8 +10,8 @@ public sealed class OfflineSaveEditorStore : IOfflineSaveEditorStore, IDisposabl
     private readonly IRunningGameTracker tracker;
     private readonly Func<string?> defaultEncoding;
     private readonly EventHandler<RunningGameState> stateHandler;
-    private readonly Dictionary<OfflineSaveSnapshot, (GameEntry Game, SaveTarget Target)> snapshotTargets = new(ReferenceEqualityComparer.Instance);
-    private readonly object gate = new();
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<OfflineSaveSnapshot, SnapshotTarget> snapshotTargets = new();
+    private sealed record SnapshotTarget(GameEntry Game, SaveTarget Target);
 
     public event EventHandler? RunningStateChanged;
 
@@ -39,11 +39,14 @@ public sealed class OfflineSaveEditorStore : IOfflineSaveEditorStore, IDisposabl
                 "Close the running game before editing its saves.");
 
         SaveTarget target = ResolveSelectedTarget(game);
+        if (tracker.IsPathRunning(target.Directory))
+            throw new GameInstanceBusyException(game.InstanceId, isRunning: true, operation: "offline-save-edit",
+                "Close the running game before editing its saves.");
         var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         foreach (SaveFileInfo file in service.ListFiles(target.Id))
         {
             ct.ThrowIfCancellationRequested();
-            string fullPath = Path.Combine(target.Directory, file.RelativePath.Replace('/', Path.DirectorySeparatorChar));
+            string fullPath = SaveManager.CheckedPath(target.Directory, file.RelativePath);
             if (File.Exists(fullPath))
                 files[file.RelativePath] = await File.ReadAllBytesAsync(fullPath, ct);
         }
@@ -51,15 +54,13 @@ public sealed class OfflineSaveEditorStore : IOfflineSaveEditorStore, IDisposabl
         string encoding = GameTextEncoding.ResolveEffectiveCliEncoding(AppSettings.Load(dataRoot), game, dataRoot)
             ?? EngineLauncher.NormalizeEncodingCli(defaultEncoding())
             ?? "sjis";
-        bool isRance10 = string.Equals(game.CatalogGameId, "rance10", StringComparison.OrdinalIgnoreCase) ||
-            game.Title.Contains("Rance 10", StringComparison.OrdinalIgnoreCase) ||
-            game.Title.Contains("兰斯10", StringComparison.OrdinalIgnoreCase) ||
-            game.Title.Contains("ランス10", StringComparison.OrdinalIgnoreCase);
-        bool hasSaveData = files.Count > 0;
+        bool isRance10 = string.Equals(game.TitleKey, "rance10", StringComparison.OrdinalIgnoreCase);
+        string saveData = SaveManager.CheckedPath(target.Directory, "SaveData");
+        bool hasSaveData = Directory.Exists(saveData) && !SaveManager.InGameRoot(target.Directory, game) && !service.ListTargets(game).Any(other =>
+            other.Id != target.Id && SaveManager.SamePath(other.Directory, saveData));
 
         var snapshot = new OfflineSaveSnapshot(target.Name, encoding, isRance10, hasSaveData, files);
-        lock (gate)
-            snapshotTargets[snapshot] = (game, target);
+        snapshotTargets.Add(snapshot, new(game, target));
         return snapshot;
     }
 
@@ -70,30 +71,27 @@ public sealed class OfflineSaveEditorStore : IOfflineSaveEditorStore, IDisposabl
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(replacements);
-        (GameEntry Game, SaveTarget Target) resolved;
-        lock (gate)
-        {
-            if (!snapshotTargets.TryGetValue(snapshot, out resolved))
-                throw new InvalidOperationException("Save snapshot is no longer bound to a selected save target.");
-        }
+        if (!snapshotTargets.TryGetValue(snapshot, out var resolved))
+            throw new InvalidOperationException("Save snapshot is no longer bound to a selected save target.");
 
-        string stagingDir = Path.Combine(Path.GetTempPath(), $"alicehub-edit-{Guid.NewGuid():N}");
+        string stagingDir = Path.Combine(PortablePaths.GetStagingDirectory(dataRoot), $"alicehub-edit-{Guid.NewGuid():N}");
+        SaveManager.CheckLinks(stagingDir);
         Directory.CreateDirectory(stagingDir);
         try
         {
+            var writes = new List<SaveManagementService.Write>();
             foreach (var (relativePath, content) in replacements)
             {
                 ct.ThrowIfCancellationRequested();
-                string normalized = relativePath.Replace('\\', '/').TrimStart('/');
-                if (normalized.Length == 0 || normalized.Contains("..", StringComparison.Ordinal))
-                    throw new IOException($"Invalid save file path: {relativePath}");
-                string staged = Path.Combine(stagingDir, normalized.Replace('/', Path.DirectorySeparatorChar));
+                string normalized = SaveManager.ValidateRelative(relativePath);
+                string staged = SaveManager.CheckedPath(stagingDir, normalized);
                 Directory.CreateDirectory(Path.GetDirectoryName(staged)!);
                 await File.WriteAllBytesAsync(staged, content, ct);
+                writes.Add(new(normalized, staged));
             }
 
-            SaveChangePlan plan = await service.PlanImportAsync(resolved.Target.Id, new SaveImportSource.Directory(stagingDir), ct);
-            return new OfflineSaveEditPlan(service, tracker, resolved.Game, resolved.Target, stagingDir, plan);
+            SaveChangePlan plan = service.PlanEditorReplacement(resolved.Target.Id, writes, ct);
+            return new OfflineSaveEditPlan(service, tracker, resolved.Game, resolved.Target, stagingDir, plan, snapshot);
         }
         catch
         {
@@ -132,24 +130,42 @@ public sealed class OfflineSaveEditorStore : IOfflineSaveEditorStore, IDisposabl
         GameEntry game,
         SaveTarget target,
         string stagingDir,
-        SaveChangePlan plan) : IOfflineSaveEditPlan
+        SaveChangePlan plan,
+        OfflineSaveSnapshot snapshot) : IOfflineSaveEditPlan
     {
         public IReadOnlyList<string> Conflicts => plan.Conflicts;
 
         public Task ApplyWithBackupAsync(bool overwriteConfirmed, CancellationToken ct) => Task.Run(() =>
         {
-            try
+            using var guard = tracker.AcquireMutationLock(game.InstanceId, game.FolderPath, target.Directory, "offline-save-edit");
+            if (!overwriteConfirmed && Conflicts.Count > 0)
+                throw new IOException("Existing saves would be overwritten. Confirm the conflicts first.");
+            var selected = service.ListTargets(game).Single(item => item.IsSelected);
+            if (selected.Id != target.Id || !SaveManager.SamePath(selected.Directory, target.Directory))
+                throw new IOException("The selected save target changed. Open the editor again.");
+            var paths = snapshot.Files.Keys.Concat(plan.Changes.Writes.Select(write => write.Destination))
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+            foreach (string path in paths)
             {
-                using var guard = tracker.AcquireMutationLock(game.InstanceId, game.FolderPath, target.Directory, "offline-save-edit");
-                if (service.ListFiles(target.Id).Count > 0)
-                    service.CreateBackupLocked(target.Id, ct);
-                service.ApplyLocked(plan, overwriteConfirmed ? SaveConflictPolicy.Overwrite : SaveConflictPolicy.Reject, ct);
+                ct.ThrowIfCancellationRequested();
+                string fullPath = SaveManager.CheckedPath(target.Directory, path);
+                if (!snapshot.Files.TryGetValue(path, out var original))
+                {
+                    if (File.Exists(fullPath))
+                        throw new IOException("The save files changed while editing. Open the editor again.");
+                    continue;
+                }
+                if (!File.Exists(fullPath) || new FileInfo(fullPath).Length != original.LongLength)
+                    throw new IOException("The save files changed while editing. Open the editor again.");
+                using var stream = File.OpenRead(fullPath);
+                if (!SHA256.HashData(stream).AsSpan().SequenceEqual(SHA256.HashData(original)))
+                    throw new IOException("The save files changed while editing. Open the editor again.");
             }
-            finally
-            {
-                TryDeleteDirectory(stagingDir);
-            }
+            service.CreateBackupLocked(target.Id, ct, plan.Changes.Writes.Select(write => write.Destination).ToArray());
+            service.ApplyLocked(plan, overwriteConfirmed ? SaveConflictPolicy.Overwrite : SaveConflictPolicy.Reject, ct);
         }, ct);
+
+        public void Dispose() => TryDeleteDirectory(stagingDir);
     }
 }
 

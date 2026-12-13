@@ -47,7 +47,7 @@ public sealed partial class SavesPage
     private static string RunningMessage() =>
         Translate("请先关闭正在运行的游戏。", "Close the running game before editing its saves.", "編集する前にゲームを終了してください。");
 
-    private async void EditSaveButton_Click(object sender, RoutedEventArgs e)
+    private async void EditSaveButton_Click(object sender, RoutedEventArgs e) => await Run(async () =>
     {
         if (Game is not { } game)
             return;
@@ -71,11 +71,11 @@ public sealed partial class SavesPage
         {
             App.MainAppWindow?.ShowBanner(Translate("不支持此存档格式或版本，或文件已损坏。", "This save format or version is unsupported, or the file is damaged.", "未対応の形式・バージョン、または破損したセーブです。"), isError: true);
         }
-        catch (Exception ex)
+        catch (GameInstanceBusyException ex) when (ex.IsRunning)
         {
-            App.MainAppWindow?.ShowBanner(EditorStore?.IsRunning(game) == true ? RunningMessage() : ex.Message, isError: true);
+            Show(RunningMessage(), true);
         }
-    }
+    });
 
     private async Task EditSelectedSaveAsync(GameEntry game, IOfflineSaveEditorStore store)
     {
@@ -96,6 +96,8 @@ public sealed partial class SavesPage
             }
             options.Add(new(Translate("安装全解锁存档", "Install Full Unlock Save", "全解放セーブを適用"), null, ""));
         }
+        if (Target is { } target && saves.ListBackups(target.Id).Count > 0)
+            options.Add(new(Translate("恢复备份", "Restore Backup", "バックアップを復元"), null, "", Restore: true));
         foreach (string path in files.Keys.Order(StringComparer.OrdinalIgnoreCase))
         {
             if (Path.GetExtension(path).Equals(".rsm", StringComparison.OrdinalIgnoreCase))
@@ -109,6 +111,11 @@ public sealed partial class SavesPage
         var select = EditorDialog($"{game.Title} · {snapshot.TargetName}", list, Translate("继续", "Continue", "続行"));
         if (await ShowGuardedAsync(select, game, store) != ContentDialogResult.Primary || list.SelectedItem is not EditorOption option)
             return;
+        if (option.Restore)
+        {
+            await ShowBackupHistoryAsync();
+            return;
+        }
 
         IReadOnlyDictionary<string, byte[]> replacements;
         if (option.Format is not { } format)
@@ -145,8 +152,11 @@ public sealed partial class SavesPage
             return;
         }
         if (store.IsRunning(game))
-            throw new InvalidOperationException(RunningMessage());
-        var plan = await store.PlanAsync(snapshot, replacements, default);
+        {
+            Show(RunningMessage(), true);
+            return;
+        }
+        using var plan = await store.PlanAsync(snapshot, replacements, default);
         bool overwrite = plan.Conflicts.Count > 0;
         string message = Translate("写入前会备份原存档。", "Original saves will be backed up before writing.", "書き込む前に元のセーブをバックアップします。");
         if (overwrite)
@@ -156,6 +166,7 @@ public sealed partial class SavesPage
         if (await ShowGuardedAsync(confirm, game, store) != ContentDialogResult.Primary)
             return;
         await plan.ApplyWithBackupAsync(overwrite, default);
+        ReloadFiles();
         App.MainAppWindow?.ShowBanner(Translate("已保存离线修改。", "Offline save changes applied.", "オフライン編集を適用しました。"));
     }
 
@@ -276,7 +287,7 @@ public sealed partial class SavesPage
         files.Keys.FirstOrDefault(key => key.Equals(name, StringComparison.OrdinalIgnoreCase)) ??
         files.Keys.FirstOrDefault(key => key.Equals($"SaveData/{name}", StringComparison.OrdinalIgnoreCase));
 
-    private sealed record EditorOption(string Name, OfflineSaveFormat? Format, string Path, string? Collection = null);
+    private sealed record EditorOption(string Name, OfflineSaveFormat? Format, string Path, string? Collection = null, bool Restore = false);
     private sealed record EditorPreset(string Label, string Json);
     private sealed record EditorField(string Key, string Label);
     private static EditorField Field(string key, string zh, string en, string ja) => new(key, Translate(zh, en, ja));

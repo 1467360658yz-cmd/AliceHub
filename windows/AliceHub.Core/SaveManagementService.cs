@@ -9,6 +9,7 @@ namespace AliceHub.Core;
 public sealed class SaveManagementService : ISaveManagementService
 {
     private static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
+    private const string EditorBackupMarker = ".alicehub-offline-edit-absent-v1";
     private readonly string dataRoot;
     private readonly IRunningGameTracker tracker;
     private readonly ISaveCodec codec;
@@ -269,6 +270,14 @@ public sealed class SaveManagementService : ISaveManagementService
         return Plan(game, entry, [new(SaveManager.ValidateRelative(relativePath), stagedFile)], []);
     }
 
+    internal SaveChangePlan PlanEditorReplacement(SaveTargetId target, IReadOnlyList<Write> writes, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (writes.Count == 0)
+            throw new IOException("There are no save changes to plan.");
+        var (game, entry) = Resolve(target);
+        return Plan(game, entry, writes, []);
+    }
     public SaveChangePlan PlanFileChange(SaveTargetId target, SaveFileChange change)
     {
         var (game, entry) = Resolve(target);
@@ -416,7 +425,7 @@ public sealed class SaveManagementService : ISaveManagementService
         return CreateBackupCore(game, entry, ct);
     }, ct);
 
-    internal SaveBackup CreateBackupLocked(SaveTargetId target, CancellationToken ct)
+    internal SaveBackup CreateBackupLocked(SaveTargetId target, CancellationToken ct, IReadOnlyList<string>? editedPaths = null)
     {
         var (game, entry) = Resolve(target);
         if (tracker.IsInstanceRunning(game.InstanceId) || tracker.IsPathRunning(entry.Directory))
@@ -424,22 +433,31 @@ public sealed class SaveManagementService : ISaveManagementService
                 "Cannot back up saves while the game is running.");
         if (!tracker.IsMutating(game.InstanceId))
             throw new InvalidOperationException("CreateBackupLocked requires an active mutation lock on the target instance.");
-        return CreateBackupCore(game, entry, ct);
+        return CreateBackupCore(game, entry, ct, editedPaths);
     }
 
-    private SaveBackup CreateBackupCore(GameEntry game, SaveTarget entry, CancellationToken ct)
+    private SaveBackup CreateBackupCore(GameEntry game, SaveTarget entry, CancellationToken ct, IReadOnlyList<string>? editedPaths = null)
     {
-        var files = OwnedFiles(game, entry).ToArray();
-        if (files.Length == 0)
+        var files = editedPaths is null ? OwnedFiles(game, entry).ToArray() :
+            editedPaths.Where(rel => File.Exists(OwnedPath(game, entry, rel))).ToArray();
+        if (files.Length == 0 && editedPaths is null)
             throw new IOException("There are no saves to back up.");
         string root = BackupRoot(entry.Id);
         string name = $"{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.zip";
         using var tx = new SaveManager.Transaction(root);
-        SaveManager.WriteZip(tx.Stage(name), files.Select(rel =>
+        string staged = tx.Stage(name);
+        SaveManager.WriteZip(staged, files.Select(rel =>
         {
             ct.ThrowIfCancellationRequested();
             return (OwnedPath(game, entry, rel), rel);
         }));
+        if (editedPaths is not null)
+        {
+            using var zip = ZipFile.Open(staged, ZipArchiveMode.Update);
+            using var manifest = new StreamWriter(zip.CreateEntry(EditorBackupMarker).Open());
+            foreach (string relative in editedPaths.Except(files, Paths))
+                manifest.WriteLine(relative);
+        }
         ct.ThrowIfCancellationRequested();
         tx.Commit(root, [name], [], false);
         var info = new FileInfo(Path.Combine(root, name));
@@ -454,10 +472,28 @@ public sealed class SaveManagementService : ISaveManagementService
             throw new IOException("This backup belongs to another save target.");
         string path = BackupFiles(game, entry).FirstOrDefault(path => Paths.Equals(Path.GetFileName(path), backup.Name))
             ?? throw new FileNotFoundException("The backup no longer exists.");
-        var files = ArchiveWrites(path, new SaveImportPaths(game), exact: true).ToArray();
-        if (files.Length == 0)
+        var entries = ArchiveWrites(path, new SaveImportPaths(game), exact: true).ToArray();
+        var files = entries.Where(item => !Paths.Equals(item.Destination, EditorBackupMarker)).ToArray();
+        var marker = entries.SingleOrDefault(item => Paths.Equals(item.Destination, EditorBackupMarker));
+        if (files.Length == 0 && marker is null)
             throw new IOException("The backup has no saves.");
-        return Plan(game, entry, files, []);
+        var removals = new List<string>();
+        if (marker is not null)
+        {
+            using var zip = SaveManager.OpenRead(path);
+            using var manifest = new StreamReader(SaveManager.ZipEntries(zip)[EditorBackupMarker].Open());
+            var included = files.Select(file => file.Destination).ToHashSet(Paths);
+            while (manifest.ReadLine() is { } relative)
+            {
+                ct.ThrowIfCancellationRequested();
+                relative = SaveManager.ValidateRelative(relative);
+                if (!included.Add(relative))
+                    throw new IOException($"Duplicate save path in editor backup: {relative}");
+                if (File.Exists(OwnedPath(game, entry, relative)))
+                    removals.Add(relative);
+            }
+        }
+        return Plan(game, entry, files, removals);
     }, ct);
 
     public Task<SaveChangeResult> MigrateLegacyPcAsync(SaveTargetId target, CancellationToken ct) => Task.Run(() =>

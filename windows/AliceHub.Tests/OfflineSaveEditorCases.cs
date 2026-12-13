@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Text.Json;
 using AliceHub.Core;
@@ -57,6 +58,86 @@ internal static class OfflineSaveEditorCases
         {
             check(true, "Unlock staging rejects unexpected paths");
         }
+        await CheckSelectedTargetAsync(root, files, check);
+    }
+
+    private static async Task CheckSelectedTargetAsync(string root, IReadOnlyDictionary<string, byte[]> replacements,
+        Action<bool, string> check)
+    {
+        string data = Path.Combine(root, "editor-workflow");
+        string folder = Path.Combine(data, "game");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "fixture.ain"), "fixture");
+        string baseDir = Path.Combine(data, "test-engines");
+        Directory.CreateDirectory(baseDir);
+        File.WriteAllBytes(Path.Combine(baseDir, "xsystem4.exe"), []);
+        using var child = new Process
+        {
+            StartInfo = OperatingSystem.IsWindows()
+                ? new ProcessStartInfo("ping.exe", "-n 120 127.0.0.1") { CreateNoWindow = true }
+                : new ProcessStartInfo("sleep", "120"),
+        };
+        var tracker = new RunningGameTracker(processStarter: _ => { child.Start(); return child; });
+        using var store = new OfflineSaveEditorStore(data, tracker);
+        var game = new GameEntry
+        {
+            Id = "fixture", CatalogGameId = "rance10", Title = "Renamed fixture",
+            FolderPath = folder, Engine = GameEngine.System4,
+        };
+        var saves = new SaveManagementService(data, tracker);
+        var primary = saves.ListTargets(game).Single();
+        var selected = saves.CreateTarget(game, "Selected");
+        saves.SelectTarget(game, selected.Id);
+        string nested = Path.Combine(selected.Directory, "SaveData");
+        Directory.CreateDirectory(nested);
+        string original = Path.Combine(nested, "GlobalSave.asd");
+        byte[] before = [8, 9, 10];
+        File.WriteAllBytes(original, before);
+        var snapshot = await store.ReadSelectedTargetAsync(game, default);
+        check(snapshot.IsRance10 && snapshot.HasSaveData && snapshot.TargetName == selected.Name,
+            "Offline editor resolves catalog identity and the selected save target");
+
+        using var plan = await store.PlanAsync(snapshot, replacements, default);
+        check(plan.Conflicts.SequenceEqual(["SaveData/GlobalSave.asd"]) && File.ReadAllBytes(original).SequenceEqual(before),
+            "Offline editor previews exact nested paths without changing the original");
+        try
+        {
+            tracker.LaunchOrFocus(game, new AppSettings(), data, baseDir);
+            check(store.IsRunning(game) && await ThrowsAsync<GameInstanceBusyException>(() =>
+                plan.ApplyWithBackupAsync(true, default)) && saves.ListBackups(selected.Id).Count == 0,
+                "Offline editor refuses a confirmed write while the shared tracker has a live process");
+        }
+        finally
+        {
+            await tracker.StopRunningAsync();
+        }
+        check(await ThrowsAsync<IOException>(() => plan.ApplyWithBackupAsync(false, default)) &&
+            saves.ListBackups(selected.Id).Count == 0, "Unconfirmed offline editor conflicts are rejected before backing up");
+        File.WriteAllBytes(original, [1, 2, 3]);
+        using (var stale = await store.PlanAsync(snapshot, replacements, default))
+            check(await ThrowsAsync<IOException>(() => stale.ApplyWithBackupAsync(true, default)) &&
+                File.ReadAllBytes(original).SequenceEqual(new byte[] { 1, 2, 3 }) &&
+                saves.ListBackups(selected.Id).Count == 0, "An offline edit cannot overwrite changes made before planning");
+        File.WriteAllBytes(original, before);
+        snapshot = await store.ReadSelectedTargetAsync(game, default);
+        using (var fresh = await store.PlanAsync(snapshot, replacements, default))
+            await fresh.ApplyWithBackupAsync(true, default);
+        check(replacements.All(pair => File.ReadAllBytes(Path.Combine(selected.Directory, pair.Key)).SequenceEqual(pair.Value)) &&
+            saves.ListFiles(primary.Id).Count == 0, "Offline editor applies and reads back all unlock files only in the selected target");
+        var backup = saves.ListBackups(selected.Id).Single();
+        string unrelated = Path.Combine(selected.Directory, "new-slot.rsm");
+        File.WriteAllBytes(unrelated, [7]);
+        var restore = await saves.PlanRestoreAsync(selected.Id, backup.Id, default);
+        await saves.ApplyAsync(restore, SaveConflictPolicy.Overwrite, default);
+        check(restore.FilesToRemove == 7 && File.ReadAllBytes(original).SequenceEqual(before) &&
+            saves.ListFiles(selected.Id).Count == 2 && File.Exists(unrelated),
+            "Restoring an offline-edit backup returns original bytes and removes only files introduced by the edit");
+    }
+
+    private static async Task<bool> ThrowsAsync<T>(Func<Task> action) where T : Exception
+    {
+        try { await action(); return false; }
+        catch (T) { return true; }
     }
 
     private static MemoryStream UnlockArchive(string global)
