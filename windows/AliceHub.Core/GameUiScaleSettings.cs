@@ -37,7 +37,7 @@ public static class GameUiScaleSettings
             ClampScrollbarScale(hasScrollbar ? scrollbar : ReadScale(config, ScrollbarMap, key) ?? DefaultScrollbarScalePct));
     }
 
-    public static bool Sync(AppSettings settings, GameEntry game, string dataRoot)
+    public static bool Sync(AppSettings settings, GameEntry game, string dataRoot, string? configPath = null)
     {
         if (!GameTextEncoding.SupportsUiScale(game.Engine))
             return false;
@@ -48,7 +48,7 @@ public static class GameUiScaleSettings
         if (!hasFont && !hasScrollbar)
             return false;
 
-        string path = GetConfigPath(dataRoot);
+        string path = string.IsNullOrWhiteSpace(configPath) ? GetConfigPath(dataRoot) : Path.GetFullPath(configPath);
         lock (ConfigLock)
         {
             JsonObject config = ReadConfig(path);

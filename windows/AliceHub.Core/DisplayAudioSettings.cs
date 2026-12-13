@@ -102,9 +102,7 @@ public static class DisplayAudioSettings
     /// "linked/&lt;name&gt;__&lt;sha256-prefix-12&gt;" for external/linked paths.
     /// </summary>
     public static string ResolveInstanceKey(GameEntry game, string dataRoot) =>
-        !string.IsNullOrWhiteSpace(game.InstanceId)
-            ? game.InstanceId
-            : GameInstanceIdentity.ComputeInstanceId(game.FolderPath, dataRoot, game.IsLinked);
+        GameInstanceIdentity.ResolveInstanceId(game, dataRoot);
 
     public static EngineDisplayAudioCapabilities GetCapabilities(GameEngine engine) =>
         EngineDisplayAudioCapabilities.ForEngine(engine);

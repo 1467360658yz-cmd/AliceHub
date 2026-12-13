@@ -32,6 +32,8 @@ public sealed class GameEntry
     public DateTime LastModifiedUtc { get; init; }
     public OnlineInstallMetadata? OnlineInstall { get; init; }
 
+    internal bool HasExplicitInstanceId => !string.IsNullOrWhiteSpace(_instanceId);
+
     /// <summary>
     /// Stable per-instance identity key shared across library, saves, engine settings, and running-state tracking.
     /// </summary>

@@ -86,13 +86,18 @@ public static class GameInstanceIdentity
                     .Replace('\\', '/')
                     .Trim('/');
                 if (!string.IsNullOrWhiteSpace(rel))
-                    return rel.ToLowerInvariant();
+                    return rel;
             }
         }
 
         string extHash = ShortHash(normalizedFolder.ToLowerInvariant());
-        return $"ext/{safeLeaf}__{extHash}";
+        return $"linked/{safeLeaf}__{extHash}";
     }
+
+    public static string ResolveInstanceId(GameEntry game, string? dataRoot) =>
+        game.HasExplicitInstanceId
+            ? game.InstanceId
+            : ComputeInstanceId(game.FolderPath, dataRoot, game.IsLinked);
 
     public static string ComputeSaveIdentityKey(string folderPath, string? dataRoot, GameEngine engine, bool isLinked)
     {
@@ -157,7 +162,7 @@ public static class GameInstanceIdentity
     private static string SanitizeKeySegment(string segment)
     {
         var sb = new StringBuilder(segment.Length);
-        foreach (char c in segment.Trim().ToLowerInvariant())
+        foreach (char c in segment.Trim())
         {
             if (char.IsLetterOrDigit(c) || c is '-' or '_' or '.')
                 sb.Append(c);

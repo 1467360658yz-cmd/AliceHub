@@ -159,7 +159,13 @@ public static class EngineLauncher
         string? assetDir = PortablePaths.FindSharedAssetDirectory(baseDir);
         string xs4Home = Path.Combine(dataRoot, "xsystem4");
         Directory.CreateDirectory(xs4Home);
-        string xs4ModCfg = RuntimeInstanceIdentity.GetInstanceModifierConfigPath(dataRoot, resolvedInstanceId);
+        bool useRuntimeInstanceModConfig =
+            !string.IsNullOrWhiteSpace(ipcDirectory) ||
+            !string.IsNullOrWhiteSpace(instanceId) ||
+            preferences is not null;
+        string xs4ModCfg = useRuntimeInstanceModConfig
+            ? RuntimeInstanceIdentity.GetInstanceModifierConfigPath(dataRoot, resolvedInstanceId)
+            : GameUiScaleSettings.GetConfigPath(dataRoot);
         string? xs4ModDir = Path.GetDirectoryName(xs4ModCfg);
         if (!string.IsNullOrEmpty(xs4ModDir))
             Directory.CreateDirectory(xs4ModDir);
@@ -305,7 +311,7 @@ public static class EngineLauncher
         {
             case GameEngine.System4:
                 psi.Environment.Remove("XSYS4_LAUNCHER_UI_SCALE");
-                if (GameUiScaleSettings.Sync(settings, game, dataRoot))
+                if (GameUiScaleSettings.Sync(settings, game, dataRoot, xs4ModCfg))
                     psi.Environment["XSYS4_LAUNCHER_UI_SCALE"] = "1";
                 psi.Environment["XSYS4_MOD_GAME_KEY"] = GamePreferenceKey.Get(game, dataRoot);
                 psi.ArgumentList.Add("--save-folder");
