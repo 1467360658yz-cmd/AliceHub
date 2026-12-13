@@ -478,7 +478,7 @@ public static class BinaryInstaller
                 string newRelSave = Path.GetRelativePath(newEffective, newSaveDir);
                 if (!string.Equals(oldRelSave, newRelSave, StringComparison.OrdinalIgnoreCase))
                 {
-                    TryWritePreReinstallBackupZip(dataRoot, Path.GetFileName(oldGameFull), oldSaveDir, oldEffective, newRelSave, oldEngine, newEngine);
+                    TryWritePreReinstallBackupZip(dataRoot, Path.GetFileName(oldGameFull), oldSaveDir, oldEffective, newRelSave, configuredDirs, oldEngine, newEngine);
                 }
             }
         }
@@ -490,23 +490,33 @@ public static class BinaryInstaller
         string oldSaveDir,
         string oldEffective,
         string newRelSave,
+        IReadOnlyList<string> configuredDirs,
         GameEngine oldEngine,
         GameEngine newEngine)
     {
         try
         {
             string oldSaveFull = Path.GetFullPath(oldSaveDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            string newInOld = Path.GetFullPath(Path.Combine(oldEffective, newRelSave))
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            string newInOldPrefix = newInOld + Path.DirectorySeparatorChar;
-            bool newIsChildOfOld = newInOld.StartsWith(oldSaveFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+            string oldSavePrefix = oldSaveFull + Path.DirectorySeparatorChar;
+            var excludedChildPrefixes = new List<string>();
+
+            void ExcludeChildDir(string dir)
+            {
+                string full = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (full.StartsWith(oldSavePrefix, StringComparison.OrdinalIgnoreCase))
+                    excludedChildPrefixes.Add(full + Path.DirectorySeparatorChar);
+            }
+
+            ExcludeChildDir(Path.Combine(oldEffective, newRelSave));
+            foreach (string cfg in configuredDirs)
+                ExcludeChildDir(cfg);
 
             var filesToPack = new List<(string FullPath, string RelPath)>();
             bool hasSave = false;
             foreach (string src in Directory.EnumerateFiles(oldSaveFull, "*", SearchOption.AllDirectories))
             {
                 string srcFull = Path.GetFullPath(src);
-                if (newIsChildOfOld && srcFull.StartsWith(newInOldPrefix, StringComparison.OrdinalIgnoreCase))
+                if (excludedChildPrefixes.Any(p => srcFull.StartsWith(p, StringComparison.OrdinalIgnoreCase)))
                     continue;
                 string rel = Path.GetRelativePath(oldSaveFull, srcFull).Replace('\\', '/');
                 filesToPack.Add((srcFull, rel));

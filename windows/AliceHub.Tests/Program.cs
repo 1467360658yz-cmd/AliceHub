@@ -811,13 +811,17 @@ try
 
     // Switching SaveFolder from parent (Profiles) to populated child (Profiles/Classic) keeps profiles unmixed
     // AND preserves original parent saves on disk + writes a recoverable pre-reinstall backup ZIP
+    // excluding both the target child profile (Profiles/Classic) and any other independent child profiles (Profiles/Alt)
     string childSwitchRoot = Path.Combine(root, "child_switch_reinstall");
     string childSwitchGame = Path.Combine(childSwitchRoot, "games", "ChildSwitch");
     Directory.CreateDirectory(Path.Combine(childSwitchGame, "Profiles", "Classic"));
+    Directory.CreateDirectory(Path.Combine(childSwitchGame, "Profiles", "Alt"));
     await File.WriteAllTextAsync(Path.Combine(childSwitchGame, "AliceStart.ini"), "SaveFolder = \"Profiles\"\n");
+    await File.WriteAllTextAsync(Path.Combine(childSwitchGame, "AliceStart_Alt.ini"), "SaveFolder = \"Profiles/Alt\"\n");
     await File.WriteAllBytesAsync(Path.Combine(childSwitchGame, "Profiles", "slot01.asd"), new byte[] { 0x11, 0x22 });
     await File.WriteAllBytesAsync(Path.Combine(childSwitchGame, "Profiles", "slot02.asd"), new byte[] { 0x33, 0x44 });
     await File.WriteAllBytesAsync(Path.Combine(childSwitchGame, "Profiles", "Classic", "slot01.asd"), new byte[] { 0x99, 0x99 });
+    await File.WriteAllBytesAsync(Path.Combine(childSwitchGame, "Profiles", "Alt", "alt01.asd"), new byte[] { 0xAA, 0xBB });
     byte[] childIniBytes = Encoding.UTF8.GetBytes("GameName = \"ChildSwitchV2\"\nSaveFolder = \"Profiles/Classic\"\n");
     OnlineManifest childManifest = BinaryInstaller.ParseManifestJson($$"""
     {
@@ -833,12 +837,14 @@ try
     Check((await File.ReadAllBytesAsync(Path.Combine(childSwitchGame, "Profiles", "Classic", "slot01.asd"))).SequenceEqual(new byte[] { 0x99, 0x99 }) &&
           !File.Exists(Path.Combine(childSwitchGame, "Profiles", "Classic", "slot02.asd")),
         "Parent-to-child SaveFolder switch keeps child profile unmixed");
-    Check((await File.ReadAllBytesAsync(Path.Combine(childSwitchGame, "Profiles", "slot02.asd"))).SequenceEqual(new byte[] { 0x33, 0x44 }),
-        "Parent-to-child SaveFolder switch preserves original parent saves on disk");
+    Check((await File.ReadAllBytesAsync(Path.Combine(childSwitchGame, "Profiles", "slot02.asd"))).SequenceEqual(new byte[] { 0x33, 0x44 }) &&
+          (await File.ReadAllBytesAsync(Path.Combine(childSwitchGame, "Profiles", "Alt", "alt01.asd"))).SequenceEqual(new byte[] { 0xAA, 0xBB }),
+        "Parent-to-child SaveFolder switch preserves original parent and sibling child profiles on disk");
     string? preReinstallZip = Directory.EnumerateFiles(PortablePaths.GetSavesBackupDirectory(childSwitchRoot), "ChildSwitch-pre-reinstall-*.zip").FirstOrDefault();
     Check(preReinstallZip is not null && SaveManager.RestoreGameSaves(childInstalled, preReinstallZip) >= 2 &&
-          (await File.ReadAllBytesAsync(Path.Combine(childSwitchGame, "Profiles", "Classic", "slot02.asd"))).SequenceEqual(new byte[] { 0x33, 0x44 }),
-        "Parent-to-child SaveFolder switch writes a recoverable pre-reinstall backup ZIP for RestoreGameSaves");
+          (await File.ReadAllBytesAsync(Path.Combine(childSwitchGame, "Profiles", "Classic", "slot02.asd"))).SequenceEqual(new byte[] { 0x33, 0x44 }) &&
+          !File.Exists(Path.Combine(childSwitchGame, "Profiles", "Classic", "Alt", "alt01.asd")),
+        "Parent-to-child SaveFolder switch writes a recoverable pre-reinstall backup ZIP excluding sibling child profiles");
 }
 finally
 {

@@ -48,14 +48,21 @@ public sealed partial class MainWindow : Window
 
     private void UpdateCaptionInset()
     {
+        double widthDip = RootGrid.ActualWidth > 0 ? RootGrid.ActualWidth : Bounds.Width;
+        bool compact = widthDip > 0 && widthDip < 660;
+        Visibility labelVis = compact ? Visibility.Collapsed : Visibility.Visible;
+        NavLibraryLabel.Visibility = labelVis;
+        NavStoreLabel.Visibility = labelVis;
+        NavSavesLabel.Visibility = labelVis;
+        NavSettingsLabel.Visibility = labelVis;
+
         if (!AppWindowTitleBar.IsCustomizationSupported())
             return;
         double scale = RootGrid.XamlRoot?.RasterizationScale ?? 1.0;
         if (scale <= 0)
             scale = 1.0;
         double rightDip = AppWindow.TitleBar.RightInset / scale;
-        if (rightDip > 0)
-            RightCaptionInsetColumn.Width = new GridLength(rightDip);
+        RightCaptionInsetColumn.Width = new GridLength(Math.Max(138, rightDip));
     }
 
     private void UpdateTitleBarChrome()
@@ -101,6 +108,10 @@ public sealed partial class MainWindow : Window
         NavStoreLabel.Text = Strings.T(lang, "在线商店", "Store", "ストア");
         NavSavesLabel.Text = Strings.T(lang, "存档管理", "Saves", "セーブ管理");
         NavSettingsLabel.Text = Strings.T(lang, "设置与更新", "Settings", "設定");
+        ToolTipService.SetToolTip(NavLibraryButton, NavLibraryLabel.Text);
+        ToolTipService.SetToolTip(NavStoreButton, NavStoreLabel.Text);
+        ToolTipService.SetToolTip(NavSavesButton, NavSavesLabel.Text);
+        ToolTipService.SetToolTip(NavSettingsButton, NavSettingsLabel.Text);
         ImportShortcutLabel.Text = Strings.T(lang, "导入游戏", "Import Game", "ゲームのインポート");
     }
 

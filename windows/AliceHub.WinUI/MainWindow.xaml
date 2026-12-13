@@ -49,7 +49,7 @@
             </StackPanel>
 
             <!-- Draggable title bar region -->
-            <Border x:Name="AppTitleBar" Grid.Column="1" Background="Transparent" VerticalAlignment="Stretch" />
+            <Border x:Name="AppTitleBar" Grid.Column="1" MinWidth="24" Background="Transparent" VerticalAlignment="Stretch" />
 
             <Button x:Name="NavSettingsButton" Grid.Column="2" Tag="settings" Style="{StaticResource HubSecondaryButton}"
                     Padding="12,6" MinHeight="34" CornerRadius="14" VerticalAlignment="Center" Margin="0,0,8,0"
