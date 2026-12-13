@@ -109,6 +109,113 @@ static int win32_err_to_errno(DWORD err)
     }
 }
 
+int hub_win32_lstat(const char *path, struct stat *st)
+{
+    if (!path || !*path || !st) {
+        errno = EINVAL;
+        return -1;
+    }
+    char cleaned[HUB_PATH_SIZE];
+    int n = snprintf(cleaned, sizeof(cleaned), "%s", path);
+    if (n < 0 || (size_t)n >= sizeof(cleaned)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    normalize_slashes(cleaned);
+    trim_trailing_slashes(cleaned);
+
+    wchar_t *wpath = utf8_to_wide(cleaned);
+    if (!wpath) {
+        errno = ENOMEM;
+        return -1;
+    }
+    DWORD attrs = GetFileAttributesW(wpath);
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        DWORD err = GetLastError();
+        free(wpath);
+        errno = win32_err_to_errno(err);
+        return -1;
+    }
+    memset(st, 0, sizeof(*st));
+    struct _stat64 tmp;
+    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        if (_wstat64(wpath, &tmp) == 0) {
+            st->st_dev = tmp.st_dev;
+            st->st_ino = tmp.st_ino;
+            st->st_nlink = tmp.st_nlink;
+            st->st_uid = tmp.st_uid;
+            st->st_gid = tmp.st_gid;
+            st->st_rdev = tmp.st_rdev;
+            st->st_atime = tmp.st_atime;
+            st->st_mtime = tmp.st_mtime;
+            st->st_ctime = tmp.st_ctime;
+        }
+        st->st_mode = (mode_t)(S_IFLNK | 0777);
+        free(wpath);
+        return 0;
+    }
+    int rc = _wstat64(wpath, &tmp);
+    free(wpath);
+    if (rc != 0)
+        return -1;
+    st->st_dev = tmp.st_dev;
+    st->st_ino = tmp.st_ino;
+    st->st_mode = tmp.st_mode;
+    st->st_nlink = tmp.st_nlink;
+    st->st_uid = tmp.st_uid;
+    st->st_gid = tmp.st_gid;
+    st->st_rdev = tmp.st_rdev;
+    st->st_size = tmp.st_size;
+    st->st_atime = tmp.st_atime;
+    st->st_mtime = tmp.st_mtime;
+    st->st_ctime = tmp.st_ctime;
+    return 0;
+}
+
+int hub_win32_unlink(const char *path)
+{
+    if (!path || !*path) {
+        errno = EINVAL;
+        return -1;
+    }
+    char cleaned[HUB_PATH_SIZE];
+    int n = snprintf(cleaned, sizeof(cleaned), "%s", path);
+    if (n < 0 || (size_t)n >= sizeof(cleaned)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    normalize_slashes(cleaned);
+    trim_trailing_slashes(cleaned);
+
+    wchar_t *wpath = utf8_to_wide(cleaned);
+    if (!wpath) {
+        errno = ENOMEM;
+        return -1;
+    }
+    DWORD attrs = GetFileAttributesW(wpath);
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        DWORD err = GetLastError();
+        free(wpath);
+        errno = win32_err_to_errno(err);
+        return -1;
+    }
+    BOOL ok;
+    if ((attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ==
+        (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) {
+        ok = RemoveDirectoryW(wpath);
+    } else {
+        ok = DeleteFileW(wpath);
+    }
+    if (!ok) {
+        DWORD err = GetLastError();
+        free(wpath);
+        errno = win32_err_to_errno(err);
+        return -1;
+    }
+    free(wpath);
+    return 0;
+}
+
 int hub_win32_rename(const char *oldpath, const char *newpath)
 {
     if (!oldpath || !newpath) {
@@ -860,7 +967,7 @@ static const char *validate_engine_target(HubEngine engine, const char *game_dir
             if (fread(header, 1, sizeof(header), fp) == sizeof(header)) {
                 int link = header[0] | (header[1] << 8);
                 int data = header[2] | (header[3] << 8);
-                found = link > 0 && data > link && (data - 1) * 256L < st.st_size;
+                found = link > 0 && data > link && (data - 1) * 256LL < st.st_size;
             }
         } else {
             found = fgetc(fp) != EOF;

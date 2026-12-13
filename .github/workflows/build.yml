@@ -492,6 +492,7 @@ jobs:
           msystem: UCRT64
           update: true
           install: >-
+            git
             flex
             bison
             mingw-w64-ucrt-x86_64-gcc
@@ -567,6 +568,38 @@ jobs:
             echo "::error::AliceHub.exe smoke test failed (exit ${rc})"
             exit "${rc}"
           fi
+
+      - name: Verify Windows File Ops, Junctions, >2GiB Import, and Update Metadata
+        run: |
+          set -euo pipefail
+          STAGE="build-windows/portable-stage/AliceHub"
+          HEAD_SHA="$(git rev-parse HEAD)"
+          echo "Verifying embedded commit ${HEAD_SHA} inside AliceHub.exe..."
+          python3 - "${STAGE}/AliceHub.exe" "${HEAD_SHA}" << 'PY'
+          import sys
+          data = open(sys.argv[1], "rb").read()
+          sha = sys.argv[2].encode("ascii")
+          if sha not in data:
+              raise SystemExit(f"ERROR: embedded git commit {sys.argv[2]} not found in {sys.argv[1]}")
+          print(f"OK: found embedded commit {sys.argv[2]} in AliceHub.exe")
+          PY
+
+          cmake --build build-windows --target test_windows_ops --parallel
+          TEST_ROOT="${PWD}/build-windows/win-ops-test"
+          rm -rf "${TEST_ROOT}"
+          mkdir -p "${TEST_ROOT}"
+          TEST_ZIP="${TEST_ROOT}/bundle.zip"
+          python3 - "${TEST_ZIP}" << 'PY'
+          import sys, zipfile
+          ain_bytes = bytes([0x56, 0x45, 0x52, 0x53, 0x0A, 0x00, 0x1A, 0x0A, 0x0D, 0x0A, 0x0A, 0xFF])
+          ini_bytes = b"GameName = WinTest\nCodeName = test.ain\n"
+          with zipfile.ZipFile(sys.argv[1], "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              zf.writestr("test.ain", ain_bytes)
+              zf.writestr("AliceStart.ini", ini_bytes)
+          PY
+
+          ./build-windows/test_windows_ops.exe "$(cygpath -m "${TEST_ROOT}")" "$(cygpath -m "${TEST_ZIP}")" "${HEAD_SHA}"
+          rm -rf "${TEST_ROOT}"
 
       - name: Upload Windows x64 Portable ZIP
         uses: actions/upload-artifact@v4

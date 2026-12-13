@@ -16,9 +16,12 @@
 extern "C" {
 #endif
 
-#ifndef S_ISLNK
-#define S_ISLNK(m) 0
+#ifndef S_IFLNK
+#define S_IFLNK 0120000
 #endif
+
+#undef S_ISLNK
+#define S_ISLNK(m) (((m) & S_IFMT) == S_IFLNK)
 
 #ifndef X_OK
 #define X_OK 0
@@ -36,10 +39,8 @@ extern "C" {
 #define F_OK 0
 #endif
 
-static inline int hub_win32_lstat(const char *path, struct stat *st)
-{
-    return stat(path, st);
-}
+int hub_win32_lstat(const char *path, struct stat *st);
+int hub_win32_unlink(const char *path);
 
 static inline int hub_win32_mkdir(const char *path, unsigned int mode)
 {
@@ -81,6 +82,7 @@ int hub_win32_statvfs(const char *path, struct hub_win32_statvfs *out);
 #define statvfs hub_win32_statvfs
 
 #define lstat(path, st) hub_win32_lstat((path), (st))
+#define unlink(path) hub_win32_unlink((path))
 #define HUB_WIN32_MKDIR_1(p) _mkdir(p)
 #define HUB_WIN32_MKDIR_2(p, m) hub_win32_mkdir((p), (m))
 #define HUB_WIN32_MKDIR_PICK(_1, _2, NAME, ...) NAME

@@ -216,7 +216,11 @@ static int open_stage_output(const char *dest)
     } else if (errno != ENOENT) {
         return -1;
     }
+#ifdef O_BINARY
+    return open(dest, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, 0666);
+#else
     return open(dest, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+#endif
 }
 
 static bool copy_payload(const char *source, const char *dest, const OnlineEntry *entry,
@@ -430,7 +434,7 @@ static bool verify_boot(const char *stage, void *context)
             unsigned char b[4];
             if (fread(b, 1, sizeof(b), f) == sizeof(b)) {
                 int link = b[0] | b[1] << 8, data = b[2] | b[3] << 8;
-                okay = link > 0 && data > link && (data - 1) * 256L < st.st_size;
+                okay = link > 0 && data > link && (data - 1) * 256LL < st.st_size;
             }
         } else {
             okay = fgetc(f) != EOF;

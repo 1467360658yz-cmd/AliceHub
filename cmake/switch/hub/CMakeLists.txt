@@ -70,14 +70,24 @@ endif()
 target_link_libraries(AliceHub PRIVATE AliceHub_save_codec)
 set_target_properties(AliceHub AliceHub_save_codec PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
 
-execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}"
-  RESULT_VARIABLE git_status OUTPUT_VARIABLE git_commit OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(DEFINED ALICEHUB_GIT_COMMIT AND NOT ALICEHUB_GIT_COMMIT STREQUAL "")
+  set(git_commit "${ALICEHUB_GIT_COMMIT}")
+  set(git_status 0)
+else()
+  execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}"
+    RESULT_VARIABLE git_status OUTPUT_VARIABLE git_commit OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+endif()
 string(LENGTH "${git_commit}" git_commit_length)
 if(NOT git_status EQUAL 0 OR NOT git_commit_length EQUAL 40 OR NOT git_commit MATCHES "^[0-9a-f]+$")
   set(git_commit "unknown")
 endif()
-execute_process(COMMAND git show -s --format=%ct HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}"
-  RESULT_VARIABLE git_ts_status OUTPUT_VARIABLE git_commit_ts OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(DEFINED ALICEHUB_GIT_TIMESTAMP AND ALICEHUB_GIT_TIMESTAMP MATCHES "^[0-9]+$")
+  set(git_commit_ts "${ALICEHUB_GIT_TIMESTAMP}")
+  set(git_ts_status 0)
+else()
+  execute_process(COMMAND git show -s --format=%ct HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}"
+    RESULT_VARIABLE git_ts_status OUTPUT_VARIABLE git_commit_ts OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+endif()
 if(NOT git_ts_status EQUAL 0 OR NOT git_commit_ts MATCHES "^[0-9]+$")
   set(git_commit_ts "0")
 endif()

@@ -10,6 +10,9 @@ set(ALICEHUB_WINDOWS ON CACHE BOOL "Build native Windows x64 AliceHub" FORCE)
 set(XSYSTEM35_SDL_VERSION 2 CACHE STRING "SDL major version for xsystem35" FORCE)
 set(ENABLE_DEBUGGER OFF CACHE BOOL "Disable xsystem35 debugger in desktop bundle" FORCE)
 
+# Enable 64-bit off_t / stat / fseeko / ftello on MinGW-w64 so >2 GiB game archives import cleanly.
+add_compile_definitions(_FILE_OFFSET_BITS=64)
+
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
@@ -73,3 +76,39 @@ set_target_properties(AliceHub xsystem4 xsystem35 system3 PROPERTIES
 # Ensure AliceHub, its shared assets, and xsystem4 are installed into the portable tree.
 install(TARGETS AliceHub xsystem4 RUNTIME DESTINATION bin)
 install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/hub/share/alicehub/" DESTINATION share/alicehub)
+
+# Isolated Windows integration test binary (excluded from default install/package).
+set(hub_src_dir "${CMAKE_CURRENT_LIST_DIR}/../switch/hub")
+add_executable(test_windows_ops EXCLUDE_FROM_ALL
+  test-windows-ops.c
+  "${hub_src_dir}/fs_util.c"
+  "${hub_src_dir}/platform_win32.c"
+  "${hub_src_dir}/install_transaction.c"
+  "${hub_src_dir}/local_import.c"
+  "${hub_src_dir}/import_zip.c"
+  "${hub_src_dir}/import_iso.c"
+  "${hub_src_dir}/import_fdi.c"
+  "${hub_src_dir}/model.c"
+  "${hub_src_dir}/online_install.c"
+  "${hub_src_dir}/online_manifest.c"
+  "${hub_src_dir}/update_check.c"
+  "${CMAKE_CURRENT_LIST_DIR}/../../xsystem4/src/cJSON.c")
+target_compile_definitions(test_windows_ops PRIVATE
+  ALICEHUB_LINUX
+  ALICEHUB_WINDOWS
+  SDL_MAIN_HANDLED
+  WIN32_LEAN_AND_MEAN
+  NOMINMAX)
+target_include_directories(test_windows_ops PRIVATE
+  "${hub_src_dir}"
+  "${CMAKE_CURRENT_LIST_DIR}/../switch"
+  "${CMAKE_CURRENT_LIST_DIR}/../../xsystem4/include"
+  "${CMAKE_CURRENT_LIST_DIR}/../../xsystem4/subprojects/libsys4/include")
+target_link_libraries(test_windows_ops PRIVATE
+  SDL2::SDL2
+  LibArchive::LibArchive
+  ZLIB::ZLIB
+  Iconv::Iconv
+  Threads::Threads
+  shell32 ole32 uuid ws2_32 crypt32 bcrypt)
+set_target_properties(test_windows_ops PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
