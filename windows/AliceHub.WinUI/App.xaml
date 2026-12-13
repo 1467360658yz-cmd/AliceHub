@@ -62,10 +62,11 @@
                 <Setter Property="HorizontalAlignment" Value="Left" />
             </Style>
             <Style x:Key="HubSearchBox" TargetType="TextBox">
-                <Setter Property="MinHeight" Value="48" />
+                <Setter Property="MinHeight" Value="0" />
+                <Setter Property="VerticalAlignment" Value="Center" />
                 <Setter Property="FontSize" Value="14" />
                 <Setter Property="CornerRadius" Value="16" />
-                <Setter Property="Padding" Value="44,13,12,13" />
+                <Setter Property="Padding" Value="44,14,12,14" />
                 <Setter Property="VerticalContentAlignment" Value="Center" />
                 <Setter Property="BorderThickness" Value="1" />
                 <Setter Property="Background" Value="{ThemeResource HubSurfaceBrush}" />
