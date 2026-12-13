@@ -260,15 +260,16 @@ public static class BinaryInstaller
             mutationLock = beforePublish?.Invoke();
 
             // Carry over existing local saves before replacing an existing installation.
-            if (Directory.Exists(targetDir))
+            bool targetIsLink = GameLibrary.IsReparsePoint(targetDir);
+            if (targetIsLink || Directory.Exists(targetDir))
             {
                 GameEngine prevEngine = GameLibrary.DetectEngine(targetDir);
                 if (prevEngine == GameEngine.Unknown)
                     prevEngine = engine;
 
-                if (GameLibrary.IsReparsePoint(targetDir))
+                if (targetIsLink)
                 {
-                    // Linked game: copy local saves into stagingDir before unlinking only the junction.
+                    // Linked game (live or broken junction): copy linked-saves into stagingDir before unlinking only the junction.
                     CarryOverExistingSaves(targetDir, prevEngine, stagingDir, engine, dataRoot);
                     GameLibrary.SafeDeleteTree(targetDir);
                 }
@@ -335,15 +336,28 @@ public static class BinaryInstaller
         GameEngine newEngine,
         string dataRoot)
     {
-        if (!Directory.Exists(oldGameDir))
+        bool oldIsLinked = GameLibrary.IsReparsePoint(oldGameDir);
+        if (!oldIsLinked && !Directory.Exists(oldGameDir))
             return;
 
-        bool oldIsLinked = GameLibrary.IsReparsePoint(oldGameDir);
         string oldGameFull = Path.GetFullPath(oldGameDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         string oldRootPrefix = oldGameFull + Path.DirectorySeparatorChar;
         string oldEffective = Path.GetFullPath(GameLibrary.ResolveEffectiveGameDirectory(oldGameDir))
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        bool oldEffectiveExists = Directory.Exists(oldEffective);
+        bool oldEffectiveExists = false;
+        if (Directory.Exists(oldEffective))
+        {
+            try
+            {
+                _ = Directory.EnumerateFileSystemEntries(oldEffective).Any();
+                oldEffectiveExists = true;
+            }
+            catch
+            {
+                // Broken NTFS junction: target directory is unreachable, but linked-saves may still exist.
+                oldEffectiveExists = false;
+            }
+        }
 
         string newStagedFull = Path.GetFullPath(newStagedGameDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         string newStagedPrefix = newStagedFull + Path.DirectorySeparatorChar;

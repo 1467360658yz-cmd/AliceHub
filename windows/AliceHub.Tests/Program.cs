@@ -1086,6 +1086,40 @@ try
           File.Exists(replacedSavePath) &&
           (await File.ReadAllBytesAsync(replacedSavePath)).SequenceEqual(linkedProgress),
         "Store reinstall replacing a linked game carries over active linked-saves progress over stale external saves");
+    Check(Directory.Exists(linkedExternalSrc) &&
+          (await File.ReadAllBytesAsync(Path.Combine(linkedExternalSrc, "SaveData", "slot01.asd"))).SequenceEqual(staleExternalSave) &&
+          (await File.ReadAllBytesAsync(Path.Combine(linkedExternalSrc, "AliceStart.ini"))).SequenceEqual(iniV1),
+        "Store reinstall replacing a live linked game leaves the external target folder and original files untouched");
+
+    // 9b-broken-link. Store reinstall replacing a broken NTFS junction still carries over linked-saves progress
+    string brokenLinkRoot = Path.Combine(root, "online_reinstall_broken_link");
+    string brokenExternalSrc = Path.Combine(root, "external_broken_reinstall", "BrokenLinkedGame");
+    Directory.CreateDirectory(brokenExternalSrc);
+    await File.WriteAllBytesAsync(Path.Combine(brokenExternalSrc, "AliceStart.ini"), iniV1);
+    await File.WriteAllBytesAsync(Path.Combine(brokenExternalSrc, "game.ain"), ainBytes);
+    GameEntry brokenLinkedBefore = await GameImporter.ImportFolderAsync(brokenLinkRoot, brokenExternalSrc, linkWithJunction: true);
+    string brokenActiveSaveDir = GameLibrary.ResolveSaveDirectory(brokenLinkedBefore.FolderPath, GameEngine.System4, brokenLinkRoot);
+    Directory.CreateDirectory(brokenActiveSaveDir);
+    byte[] brokenLinkedProgress = [0xAA, 0xBB, 0xCC, 0xDD, 0x42];
+    await File.WriteAllBytesAsync(Path.Combine(brokenActiveSaveDir, "slot02.asd"), brokenLinkedProgress);
+    Directory.Delete(brokenExternalSrc, recursive: true);
+    string brokenManifest = $$"""
+    {
+      "baseName": "BrokenLinkedGame",
+      "files": [
+        { "path": "AliceStart.ini", "key": "AliceStart.ini", "size": {{iniV2.Length}}, "sha256": "" },
+        { "path": "game.ain", "key": "game.ain", "size": {{ainBytes.Length}}, "sha256": "" }
+      ]
+    }
+    """;
+    OnlineManifest brokenRm = BinaryInstaller.ParseManifestJson(brokenManifest, "broken_demo");
+    GameEntry replacedFromBrokenLink = await BinaryInstaller.InstallFromManifestAsync(brokenLinkRoot, brokenRm, (f, _) =>
+        Task.FromResult<Stream>(new MemoryStream(f.RelativePath == "AliceStart.ini" ? iniV2 : ainBytes)));
+    string replacedBrokenSavePath = Path.Combine(replacedFromBrokenLink.SaveDirectory!, "slot02.asd");
+    Check(!GameLibrary.IsReparsePoint(replacedFromBrokenLink.FolderPath) &&
+          File.Exists(replacedBrokenSavePath) &&
+          (await File.ReadAllBytesAsync(replacedBrokenSavePath)).SequenceEqual(brokenLinkedProgress),
+        "Store reinstall replacing a broken NTFS junction succeeds and preserves linked-saves progress");
 
     // 9c. Duplicate & case-only alias entries in save ZIP are rejected without touching existing save
     string dupSaveZip = Path.Combine(root, "dup_same_name.zip");
