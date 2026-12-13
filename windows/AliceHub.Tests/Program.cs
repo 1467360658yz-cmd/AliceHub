@@ -619,9 +619,9 @@ try
     Check(EngineLauncher.BuildLaunchInfo(local4, launchSettings, detectRoot, fixtureEngineDir).Environment["XSYS4_LAUNCHER_UI_SCALE"] == "1" &&
           !EngineLauncher.BuildLaunchInfo(local4, new AppSettings(), detectRoot, fixtureEngineDir).Environment.ContainsKey("XSYS4_LAUNCHER_UI_SCALE"),
         "An explicit reset still takes priority over legacy display settings; an unset override does not");
-    using (JsonDocument reset = JsonDocument.Parse(File.ReadAllText(modifierPath)))
-        Check(!reset.RootElement.GetProperty("game_font_scale_pct").TryGetProperty(localKey, out _) &&
-              !reset.RootElement.GetProperty("game_scrollbar_scale_pct").TryGetProperty(localKey, out _),
+    using (JsonDocument resetDoc = JsonDocument.Parse(File.ReadAllText(modifierPath)))
+        Check(!resetDoc.RootElement.GetProperty("game_font_scale_pct").TryGetProperty(localKey, out _) &&
+              !resetDoc.RootElement.GetProperty("game_scrollbar_scale_pct").TryGetProperty(localKey, out _),
             "Resetting scale removes only the current game's entries");
     Check(GameUiScaleSettings.ClampFontScale(0) == 75 && GameUiScaleSettings.ClampScrollbarScale(0) == 100,
         "Windows scale settings enforce Android's slider minimums");
@@ -801,7 +801,7 @@ try
                 "System 3 launch appends extra arguments without a System 3.5 debug flag");
     }
     GameEntry system4 = scanned.First(game => game.Engine == GameEngine.System4);
-    Check(EngineLauncher.BuildLaunchInfo(system4, new(), devRoot, fixtureApp, null).ArgumentList.Contains("--save-format=rsm"),
+    Check(EngineLauncher.BuildLaunchInfo(system4, new(), devRoot, fixtureApp, (DeveloperConfig?)null).ArgumentList.Contains("--save-format=rsm"),
         "An explicit null developer config leaves the System 4 save format at its existing default");
 
     var logger = new DeveloperLogger(devRoot);
@@ -1545,13 +1545,13 @@ try
     Check(f59Settings.ToggleFavorite("kichikuou") && f59Settings.IsFavorite("kichikuou"),
         "F06: ToggleFavorite adds favorite");
     f59Settings.Save(f59Root);
-    AppSettings reloadedSettings = AppSettings.Load(f59Root);
-    Check(reloadedSettings.IsFavorite("kichikuou") &&
-          reloadedSettings.DefaultHomeCategory == "favorites" &&
-          reloadedSettings.LibrarySortMode == "rating_desc",
+    AppSettings f59ReloadedSettings = AppSettings.Load(f59Root);
+    Check(f59ReloadedSettings.IsFavorite("kichikuou") &&
+          f59ReloadedSettings.DefaultHomeCategory == "favorites" &&
+          f59ReloadedSettings.LibrarySortMode == "rating_desc",
         "F06: Favorites, default home category, and sort mode persist across reload");
 
-    List<UnifiedLibraryItem> unifiedAll = UnifiedGameCatalog.BuildAll(f59Scanned, reloadedSettings, "zh");
+    List<UnifiedLibraryItem> unifiedAll = UnifiedGameCatalog.BuildAll(f59Scanned, f59ReloadedSettings, "zh");
     Check(unifiedAll.Count == GameCatalogMetadata.All.Count + 1,
         $"F06: Unified catalog combines all {GameCatalogMetadata.All.Count} built-in titles + 1 unknown game (got {unifiedAll.Count})");
     LibraryCategoryCounts counts = UnifiedGameCatalog.ComputeCounts(unifiedAll);
@@ -1926,10 +1926,10 @@ try
         "F29/F30 unsupported capability reasons are localized in zh/en/ja");
 
     // 11b. Shared InstanceId isolation (local vs same-name linked folders)
-    string localKey = DisplayAudioSettings.ResolveInstanceKey(f29Sys4, f2930Root);
+    string f29LocalKey = DisplayAudioSettings.ResolveInstanceKey(f29Sys4, f2930Root);
     string linkedKeyA = DisplayAudioSettings.ResolveInstanceKey(f29LinkedA, f2930Root);
     string linkedKeyB = DisplayAudioSettings.ResolveInstanceKey(f29LinkedB, f2930Root);
-    Check(localKey == "games/Sys4Game", $"Local InstanceKey uses relative path (got '{localKey}')");
+    Check(f29LocalKey == "games/Sys4Game", $"Local InstanceKey uses relative path (got '{f29LocalKey}')");
     Check(linkedKeyA.StartsWith("linked/SameName__", StringComparison.Ordinal) &&
           linkedKeyB.StartsWith("linked/SameName__", StringComparison.Ordinal) &&
           linkedKeyA != linkedKeyB,
@@ -1947,7 +1947,7 @@ try
         MidiMode = "soundfont",
         CustomSoundFontPath = customSf2Path,
     };
-    f29Settings.GameDisplayAudioOverrides[localKey] = new GameDisplayAudioOverride
+    f29Settings.GameDisplayAudioOverrides[f29LocalKey] = new GameDisplayAudioOverride
     {
         TargetFps = 120,
         VsyncMode = "on",
@@ -1962,7 +1962,7 @@ try
           f29Reloaded.AudioDriver == "wasapi" &&
           f29Reloaded.MidiMode == "soundfont" &&
           f29Reloaded.CustomSoundFontPath == customSf2Path &&
-          f29Reloaded.GameDisplayAudioOverrides.TryGetValue(localKey, out GameDisplayAudioOverride? s4Ov) &&
+          f29Reloaded.GameDisplayAudioOverrides.TryGetValue(f29LocalKey, out GameDisplayAudioOverride? s4Ov) &&
           s4Ov.TargetFps == 120 && s4Ov.VsyncMode == "on" && s4Ov.AudioDriver == "directsound",
         "F29/F30 global and per-instance settings persist cleanly across Save/Load");
 
@@ -2135,7 +2135,7 @@ async Task TestAppUpdaterAsync()
         "Update release handles missing metadata and invalid digest");
     foreach (string unsafeName in new[] { "../" + assetName, "dir\\" + assetName, ".." + assetName, "/" + assetName })
         Check(UpdateChecker.ParseLatestReleaseJson(MakeReleaseJson(unsafeName)) is null, $"Unsafe release asset is rejected: {unsafeName}");
-    var available = new UpdateCheckResult(true, new string('a', 40), release, "");
+    var available = new UpdateCheckResult(true, new string('a', 40), release, UpdateCheckStatus.UpdateAvailable);
     Check(UpdateChecker.ShouldNotifyUpdate(available, null)
         && !UpdateChecker.ShouldNotifyUpdate(available, "V2")
         && !UpdateChecker.ShouldNotifyUpdate(available with { LatestRelease = null }, null)
