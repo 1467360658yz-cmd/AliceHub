@@ -17,13 +17,15 @@ internal sealed class SubtitleWindow : Window
     private readonly nint _handle;
     private readonly int _processId;
     private readonly bool _showOriginal;
+    private readonly bool _locked;
     private bool _ended;
     private bool _placed;
 
-    internal SubtitleWindow(int processId, TranslationSettings settings)
+    internal SubtitleWindow(int processId, TranslationSettings settings, Func<bool, Task> setPaused, Func<Task> retranslate)
     {
         _processId = processId;
         _showOriginal = settings.ShowOriginal;
+        _locked = settings.Locked;
         _handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
         Title = TranslationUi.Label;
         var presenter = (OverlappedPresenter)AppWindow.Presenter;
@@ -37,14 +39,53 @@ internal sealed class SubtitleWindow : Window
             FontSize = Math.Clamp(settings.FontSize, 11, 24), Foreground = new SolidColorBrush(Colors.White),
             TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 5,
         };
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        string T(string zh, string en, string ja) => Strings.T(lang, zh, en, ja);
+        var content = new StackPanel { Spacing = 6 };
+        if (!settings.Locked)
+        {
+            var pause = MakeButton(T("暂停翻译", "Pause translation", "翻訳を一時停止"));
+            var retry = MakeButton(T("重译当前句", "Retranslate line", "現在の文を再翻訳"));
+            retry.IsEnabled = false;
+            var status = new TextBlock { Foreground = new SolidColorBrush(Colors.White), FontSize = 12 };
+            var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { pause, retry } };
+            content.Children.Add(toolbar);
+            content.Children.Add(status);
+            bool paused = false;
+            bool retrying = false;
+            void UpdateRetry() => retry.IsEnabled = !paused && !retrying && _text.Text.Length != 0;
+            _text.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => UpdateRetry());
+            pause.Click += async (_, _) =>
+            {
+                paused = !paused;
+                pause.Content = paused
+                    ? T("继续翻译", "Resume translation", "翻訳を再開")
+                    : T("暂停翻译", "Pause translation", "翻訳を一時停止");
+                status.Text = paused ? T("已暂停", "Paused", "一時停止") : "";
+                UpdateRetry();
+                await setPaused(paused);
+            };
+            retry.Click += async (_, _) =>
+            {
+                retrying = true;
+                UpdateRetry();
+                try { await retranslate(); }
+                finally
+                {
+                    retrying = false;
+                    UpdateRetry();
+                }
+            };
+        }
+        content.Children.Add(_text);
         var surface = new Border
         {
-            Background = new SolidColorBrush(Colors.Black), Child = _text,
+            Background = new SolidColorBrush(Colors.Black), Child = content,
             Padding = new Thickness(12, 6, 12, 6), CornerRadius = new CornerRadius(10),
         };
         Content = surface;
         if (!settings.Locked)
-            surface.PointerPressed += (_, e) =>
+            _text.PointerPressed += (_, e) =>
             {
                 if (!e.GetCurrentPoint(surface).Properties.IsLeftButtonPressed)
                     return;
@@ -66,6 +107,17 @@ internal sealed class SubtitleWindow : Window
         _visibility.Tick += (_, _) => UpdateVisibility();
         _visibility.Start();
         Closed += (_, _) => { _ended = true; _visibility.Stop(); };
+
+        static Button MakeButton(string label) => new()
+        {
+            Content = label,
+            Foreground = new SolidColorBrush(Colors.White),
+            Background = new SolidColorBrush(ColorHelper.FromArgb(42, 255, 255, 255)),
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(8),
+            FontSize = 12,
+            Padding = new Thickness(8, 4, 8, 4),
+        };
     }
 
     internal void ShowLine(string source, string translated)
@@ -96,8 +148,10 @@ internal sealed class SubtitleWindow : Window
 
         if (!_placed && GetWindowRect(foreground, out var window))
         {
-            int width = Math.Clamp(window.Right - window.Left - 36, 220, 760);
-            int height = (int)(155 * GetDpiForWindow(_handle) / 96);
+            uint dpi = GetDpiForWindow(_handle);
+            int minWidth = _locked ? 220 : Math.Min((int)(250 * dpi / 96), 760);
+            int width = Math.Clamp(window.Right - window.Left - 36, minWidth, 760);
+            int height = (int)((_locked ? 155 : 210) * dpi / 96);
             AppWindow.MoveAndResize(new RectInt32(window.Left + (window.Right - window.Left - width) / 2,
                 Math.Max(window.Top, window.Bottom - height - 36), width, height));
             _placed = true;

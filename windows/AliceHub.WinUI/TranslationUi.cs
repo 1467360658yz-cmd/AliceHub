@@ -217,7 +217,9 @@ internal static class TranslationUi
                     try { pid = gameProcess.Id; } catch { }
                 }
                 if (entry.Mode == TranslationMode.Subtitles && pid.HasValue)
-                    overlay = new SubtitleWindow(pid.Value, settings);
+                    overlay = new SubtitleWindow(pid.Value, settings,
+                        paused => session.SetSubtitlePausedAsync(paused, client, ShowSubtitle, end.Token),
+                        () => session.RetranslateSubtitleAsync(client, ShowSubtitle, end.Token));
                 try
                 {
                     await gameProcess.WaitForExitAsync();

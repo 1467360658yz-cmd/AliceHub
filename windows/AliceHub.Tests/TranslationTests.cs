@@ -55,12 +55,31 @@ internal static class TranslationTests
         var subtitles = new TranslationSession();
         var subtitleLaunch = new ProcessStartInfo();
         subtitles.ConfigureLaunch(subtitleLaunch, TranslationMode.Subtitles, 20);
-        var serveSubtitles = subtitles.RunAsync(client, TranslationMode.Subtitles,
-            (source, output) => subtitleSource.TrySetResult((source, output)), subtitleLifetime.Token);
+        void ShowSubtitle(string source, string output) => subtitleSource.TrySetResult((source, output));
+        var serveSubtitles = subtitles.RunAsync(client, TranslationMode.Subtitles, ShowSubtitle, subtitleLifetime.Token);
         check(launch.Environment[TranslationSession.PipeVariable] != subtitleLaunch.Environment[TranslationSession.PipeVariable],
             "each native process has a distinct translation channel");
         await SendAsync(subtitleLaunch, "S次の台詞", false);
         check(await subtitleSource.Task.WaitAsync(token) == ("次の台詞", "下一句"), "subtitle pipe emits a source/translation pair");
+
+        subtitleSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await subtitles.SetSubtitlePausedAsync(true, client, ShowSubtitle, subtitleLifetime.Token);
+        await SendAsync(subtitleLaunch, "S一時停止", false);
+        check(await subtitleSource.Task.WaitAsync(token) == ("一時停止", "") && requests.Count == 3,
+            "paused subtitles surface original text without contacting the endpoint");
+
+        subtitleSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await subtitles.SetSubtitlePausedAsync(false, client, ShowSubtitle, subtitleLifetime.Token);
+        check(await subtitleSource.Task.WaitAsync(token) == ("一時停止", "继续翻译") && requests.Count == 4,
+            "resuming translates the latest pending line");
+
+        subtitleSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await subtitles.RetranslateSubtitleAsync(client, ShowSubtitle, subtitleLifetime.Token);
+        check(await subtitleSource.Task.WaitAsync(token) == ("一時停止", "重新翻译") && requests.Count == 5,
+            "retranslate makes one new request for the current cached subtitle");
+        check(await client.TranslateAsync("一時停止", true, token) == "重新翻译" && requests.Count == 5,
+            "retranslate overwrites the cached translation used by injection");
+
         await subtitleLifetime.CancelAsync();
         await serveSubtitles;
         await endpoint;
@@ -88,7 +107,7 @@ internal static class TranslationTests
 
         async Task ServeAsync()
         {
-            foreach (string translation in new[] { "测试成功", "兰斯", "下一句" })
+            foreach (string translation in new[] { "测试成功", "兰斯", "下一句", "继续翻译", "重新翻译" })
             {
                 using var socket = await listener.AcceptTcpClientAsync(token);
                 using var stream = socket.GetStream();

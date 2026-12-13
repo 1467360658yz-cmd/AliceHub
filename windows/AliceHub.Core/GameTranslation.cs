@@ -92,7 +92,7 @@ public sealed class TranslationClient(string dataRoot, string instanceId, Transl
 
     public Task<string> TestAsync(CancellationToken token) => RequestAsync("こんにちは。", false, token);
 
-    public async Task<string> TranslateAsync(string source, bool cacheOnly, CancellationToken token)
+    public async Task<string> TranslateAsync(string source, bool cacheOnly, CancellationToken token, bool forceRefresh = false)
     {
         if (string.IsNullOrWhiteSpace(source) || StrictUtf8.GetByteCount(source) > MaxTextBytes)
             return "";
@@ -105,10 +105,13 @@ public sealed class TranslationClient(string dataRoot, string instanceId, Transl
             }));
             string cacheRoot = CacheRoot(dataRoot);
             string path = Path.Combine(cacheRoot, key);
-            string translated;
-            try { translated = await File.ReadAllTextAsync(path, token).ConfigureAwait(false); }
-            catch (FileNotFoundException) { translated = ""; }
-            catch (DirectoryNotFoundException) { translated = ""; }
+            string translated = "";
+            if (!forceRefresh)
+            {
+                try { translated = await File.ReadAllTextAsync(path, token).ConfigureAwait(false); }
+                catch (FileNotFoundException) { }
+                catch (DirectoryNotFoundException) { }
+            }
 
             if (translated.Length == 0)
             {
@@ -175,7 +178,93 @@ public sealed class TranslationSession
     public const string ModeVariable = "ALICEHUB_TRANSLATION_MODE";
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private readonly string _pipeName = "AliceHub-translation-" + Guid.NewGuid().ToString("N");
-    private long _subtitleRevision;
+    private readonly object _subtitleGate = new();
+    private CancellationTokenSource? _subtitleWork;
+    private string? _subtitleSource;
+    private bool _subtitlePaused;
+    private bool _subtitlePending;
+
+    public Task SetSubtitlePausedAsync(bool paused, TranslationClient client, Action<string, string> subtitle, CancellationToken token)
+    {
+        lock (_subtitleGate)
+        {
+            if (_subtitlePaused == paused)
+                return Task.CompletedTask;
+            _subtitlePaused = paused;
+            if (paused)
+                CancelSubtitleWork();
+            else if (_subtitlePending && _subtitleSource is { } source)
+                return StartSubtitleAsync(source, false, client, subtitle, token);
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task RetranslateSubtitleAsync(TranslationClient client, Action<string, string> subtitle, CancellationToken token)
+    {
+        lock (_subtitleGate)
+            return !_subtitlePaused && _subtitleSource is { } source
+                ? StartSubtitleAsync(source, true, client, subtitle, token)
+                : Task.CompletedTask;
+    }
+
+    private Task CaptureSubtitleAsync(string source, TranslationClient client, Action<string, string> subtitle, CancellationToken token)
+    {
+        lock (_subtitleGate)
+        {
+            CancelSubtitleWork();
+            _subtitleSource = source;
+            _subtitlePending = true;
+            if (!_subtitlePaused)
+                return StartSubtitleAsync(source, false, client, subtitle, token);
+            subtitle(source, "");
+            return Task.CompletedTask;
+        }
+    }
+
+    private Task StartSubtitleAsync(string source, bool forceRefresh, TranslationClient client, Action<string, string> subtitle, CancellationToken token)
+    {
+        CancelSubtitleWork();
+        var work = CancellationTokenSource.CreateLinkedTokenSource(token);
+        _subtitleWork = work;
+        _subtitlePending = true;
+        return RenderSubtitleAsync();
+
+        async Task RenderSubtitleAsync()
+        {
+            using (work)
+            {
+                string output = await TryTranslateAsync(client, source, false, work.Token, forceRefresh).ConfigureAwait(false);
+                lock (_subtitleGate)
+                {
+                    if (_subtitleWork != work)
+                        return;
+                    _subtitleWork = null;
+                    if (!work.IsCancellationRequested)
+                    {
+                        _subtitlePending = false;
+                        if (!forceRefresh || output.Length != 0)
+                            subtitle(source, output);
+                    }
+                }
+            }
+        }
+    }
+
+    private void CancelSubtitleWork()
+    {
+        var work = _subtitleWork;
+        _subtitleWork = null;
+        work?.Cancel();
+    }
+
+    private static async Task<string> TryTranslateAsync(TranslationClient client, string source, bool cacheOnly, CancellationToken token, bool forceRefresh = false)
+    {
+        try { return await client.TranslateAsync(source, cacheOnly, token, forceRefresh).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or ArgumentException or OperationCanceledException)
+        {
+            return "";
+        }
+    }
 
     public void ConfigureLaunch(ProcessStartInfo launch, TranslationMode mode, int timeout)
     {
@@ -227,18 +316,16 @@ public sealed class TranslationSession
                 bool isInject = mode == TranslationMode.InGame && (buffer[0] == 'I' || buffer[0] == 'C');
                 if (!isSubtitle && !isInject)
                     return;
-                long revision = isSubtitle ? Interlocked.Increment(ref _subtitleRevision) : 0;
                 string source = StrictUtf8.GetString(buffer, 1, count - 1);
-                string output;
-                try { output = await client.TranslateAsync(source, buffer[0] == 'C', token).ConfigureAwait(false); }
-                catch (Exception ex) when (ex is HttpRequestException or IOException or ArgumentException or OperationCanceledException)
+                if (isSubtitle)
                 {
-                    output = "";
+                    if (subtitle is not null)
+                        await CaptureSubtitleAsync(source, client, subtitle, token).ConfigureAwait(false);
+                    return;
                 }
+                string output = await TryTranslateAsync(client, source, buffer[0] == 'C', token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
-                if (isSubtitle && revision == Interlocked.Read(ref _subtitleRevision))
-                    subtitle?.Invoke(source, output);
-                if (isInject && output.Length > 0)
+                if (output.Length > 0)
                     await pipe.WriteAsync(StrictUtf8.GetBytes(output), token).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or DecoderFallbackException) { }
