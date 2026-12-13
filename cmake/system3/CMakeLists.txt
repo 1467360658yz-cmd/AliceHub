@@ -6648,6 +6648,15 @@ alicehub_patch_replace(patched_ags_text
 			if (!draw_menu) {
 				int est_adv = (code < 0x80) ? (effective_font_size / 2) : effective_font_size;
 				if (dest_x > ctx.origin_x && dest_x + est_adv > wrap_right_x) {
+					// Preserve script padding that fits, but never turn a page solely
+					// for spaces. Leave an explicit newline for the normal handler.
+					if (code == ' ' || code == 0x3000) {
+						auto rest = string.substr(0, string.find('\n'));
+						if (sys3_text::trim_spacing(rest).empty()) {
+							string.remove_prefix(rest.size());
+							continue;
+						}
+					}
 					if (!advance_utf8_line(true))
 						break;
 				}
