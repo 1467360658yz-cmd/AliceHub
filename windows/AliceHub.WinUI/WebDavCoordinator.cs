@@ -108,6 +108,16 @@ internal sealed partial class WebDavCoordinator : IDisposable
         return await sync.SyncAsync(endpoint, bridge.OpenTarget(game, GameLibrary.ScanGames(dataRoot)), ct: ct);
     }
 
+    public async Task<IReadOnlyList<WebDavGameSyncResult>> SyncAllAsync(
+        IReadOnlyCollection<string>? selectedInstanceIds, CancellationToken ct = default)
+    {
+        var bridge = RequireIntegration();
+        using var storage = await AcquireStorageAsync(ct);
+        var endpoint = await GetEndpointAsync(preferences);
+        var library = GameLibrary.ScanGames(dataRoot);
+        return await sync.SyncAllAsync(endpoint, library, selectedInstanceIds, game => bridge.OpenTarget(game, library), ct);
+    }
+
     public async Task BeforeLaunchAsync(GameEntry game)
     {
         var config = preferences;

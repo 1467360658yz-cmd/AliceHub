@@ -20,6 +20,8 @@ public interface IWebDavSaveTarget
 }
 
 public sealed record WebDavSyncResult(int Uploaded, int Downloaded, int Conflicts);
+public sealed record WebDavGameSyncResult(GameEntry Game, WebDavSyncResult? Summary,
+    bool SkippedBusy = false, string? Error = null);
 
 public sealed class WebDavSaveSync(string dataRoot)
 {
@@ -47,6 +49,41 @@ public sealed class WebDavSaveSync(string dataRoot)
         {
             gate.Release();
         }
+    }
+
+    public async Task<IReadOnlyList<WebDavGameSyncResult>> SyncAllAsync(WebDavEndpoint endpoint,
+        IReadOnlyList<GameEntry> library, IReadOnlyCollection<string>? selectedInstanceIds,
+        Func<GameEntry, IWebDavSaveTarget> openTarget, CancellationToken ct = default)
+    {
+        var selected = selectedInstanceIds?.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var results = new List<WebDavGameSyncResult>();
+        foreach (var game in library.DistinctBy(game => game.InstanceId, StringComparer.OrdinalIgnoreCase))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (selected is not null && !selected.Contains(game.InstanceId))
+                continue;
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromMinutes(2));
+            try
+            {
+                var summary = await SyncAsync(endpoint, openTarget(game), ct: deadline.Token);
+                results.Add(new(game, summary));
+            }
+            catch (GameInstanceBusyException)
+            {
+                results.Add(new(game, null, SkippedBusy: true));
+            }
+            catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+            {
+                results.Add(new(game, null, Error: ex.Message));
+            }
+            catch (Exception ex) when (ex is IOException or HttpRequestException or
+                UnauthorizedAccessException or InvalidOperationException or ArgumentException or JsonException)
+            {
+                results.Add(new(game, null, Error: ex.Message));
+            }
+        }
+        return results;
     }
 
     private async Task<WebDavSyncResult> SyncLockedAsync(WebDavEndpoint endpoint, IWebDavSaveTarget target,

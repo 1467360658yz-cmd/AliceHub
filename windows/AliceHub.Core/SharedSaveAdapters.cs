@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 
 namespace AliceHub.Core;
 
@@ -158,7 +159,6 @@ public sealed class SharedWebDavSaveTarget : IWebDavSaveTarget
     private readonly IRunningGameTracker tracker;
     private readonly GameEntry game;
     private readonly SaveTarget target;
-    private readonly SaveImportPaths allowedPaths;
 
     public SharedWebDavSaveTarget(string dataRoot, IRunningGameTracker tracker, GameEntry game, IReadOnlyList<GameEntry> library)
     {
@@ -169,40 +169,37 @@ public sealed class SharedWebDavSaveTarget : IWebDavSaveTarget
         target = targets.FirstOrDefault(t => t.IsSelected)
             ?? targets.FirstOrDefault()
             ?? throw new IOException("No save target is available for this game.");
-        allowedPaths = new SaveImportPaths(game);
-        SaveIdentityKey = string.IsNullOrWhiteSpace(target.Id.Profile)
+        bool defaultTarget = string.Equals(target.Id.Profile, "default", StringComparison.OrdinalIgnoreCase);
+        SaveIdentityKey = defaultTarget
             ? game.SaveIdentityKey
             : $"{game.SaveIdentityKey}__{target.Id.Profile}";
-        bool uniqueTitle = library.Count(entry => string.Equals(entry.Title, game.Title, StringComparison.OrdinalIgnoreCase)) == 1;
-        RemoteAlias = uniqueTitle && string.IsNullOrWhiteSpace(target.Id.Profile) ? game.Title : SaveIdentityKey;
+        string alias = AndroidFolderName(game);
+        bool useAndroidAlias = !game.IsLinked && defaultTarget &&
+            WebDavClient.SafeSegment(alias) && !WebDavSaveSync.Ignore(alias) &&
+            !alias.StartsWith("~win-", StringComparison.OrdinalIgnoreCase) &&
+            library.Count(entry => !entry.IsLinked && string.Equals(AndroidFolderName(entry), alias,
+                StringComparison.OrdinalIgnoreCase)) <= 1;
+        RemoteAlias = useAndroidAlias ? alias :
+            "~win-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(SaveIdentityKey))).ToLowerInvariant();
     }
 
     public string InstanceId => game.InstanceId;
     public string SaveIdentityKey { get; }
     public string RemoteAlias { get; }
 
-    private bool TryNormalizeAllowedPath(string relativePath, out string normalized)
+    private static string AndroidFolderName(GameEntry entry)
     {
-        normalized = string.Empty;
-        if (string.IsNullOrWhiteSpace(relativePath))
-            return false;
-        try
-        {
-            string validated = SaveManager.ValidateRelative(relativePath);
-            if (validated.Split('/').Any(part => part.StartsWith('.')))
-                return false;
-            if (!allowedPaths.IsLooseSave(Path.GetFileName(validated)))
-                return false;
-            normalized = allowedPaths.Normalize(validated);
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or ArgumentException)
-        {
-            return false;
-        }
+        string leaf = Path.GetFileName(Path.TrimEndingDirectorySeparator(entry.FolderPath));
+        return entry.Engine == GameEngine.System4 &&
+            string.Equals(GameLibrary.ReadSystem4SaveFolder(GameLibrary.ResolveEffectiveGameDirectory(entry.FolderPath)),
+                "SaveDataDSR", StringComparison.OrdinalIgnoreCase) ? leaf + "__SaveDataDSR" : leaf;
     }
 
-    public bool IsAllowedPath(string relativePath) => TryNormalizeAllowedPath(relativePath, out _);
+    public bool IsAllowedPath(string relativePath)
+    {
+        try { _ = service.OwnedPath(game, target, relativePath); return true; }
+        catch (Exception ex) when (ex is IOException or ArgumentException) { return false; }
+    }
 
     public IDisposable AcquireSyncLock() =>
         tracker.AcquireMutationLock(game.InstanceId, game.FolderPath, target.Directory, "webdav-sync");
@@ -212,10 +209,7 @@ public sealed class SharedWebDavSaveTarget : IWebDavSaveTarget
 
     public async Task<byte[]> ReadAsync(string relativePath, CancellationToken ct)
     {
-        if (!TryNormalizeAllowedPath(relativePath, out string normalized))
-            throw new IOException($"Disallowed save path: {relativePath}");
-        string fullPath = Path.Combine(target.Directory, normalized.Replace('/', Path.DirectorySeparatorChar));
-        SaveManager.CheckLinks(fullPath);
+        string fullPath = service.OwnedPath(game, target, relativePath);
         return await File.ReadAllBytesAsync(fullPath, ct);
     }
 
@@ -228,24 +222,24 @@ public sealed class SharedWebDavSaveTarget : IWebDavSaveTarget
     public async Task ImportAsync(WebDavImport file, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(file);
-        if (!TryNormalizeAllowedPath(file.RelativePath, out string normalized))
-            throw new IOException($"Disallowed save path: {file.RelativePath}");
-        if (!string.IsNullOrWhiteSpace(file.ExpectedHash))
-        {
-            string actual = Convert.ToHexString(SHA256.HashData(file.Content)).ToLowerInvariant();
-            if (!string.Equals(actual, file.ExpectedHash, StringComparison.OrdinalIgnoreCase))
-                throw new IOException($"WebDAV payload hash mismatch for {normalized}.");
-        }
+        string destination = service.OwnedPath(game, target, file.RelativePath);
 
         string stagingDir = Path.Combine(Path.GetTempPath(), $"alicehub-webdav-{Guid.NewGuid():N}");
         Directory.CreateDirectory(stagingDir);
         try
         {
-            string stagedPath = Path.Combine(stagingDir, normalized.Replace('/', Path.DirectorySeparatorChar));
-            Directory.CreateDirectory(Path.GetDirectoryName(stagedPath)!);
+            string stagedPath = Path.Combine(stagingDir, "save");
             await File.WriteAllBytesAsync(stagedPath, file.Content, ct);
-            SaveChangePlan plan = await service.PlanImportAsync(target.Id, new SaveImportSource.Directory(stagingDir), ct);
-            service.ApplyLocked(plan, SaveConflictPolicy.Overwrite, ct);
+            SaveChangePlan plan = service.PlanSyncImport(target.Id, file.RelativePath, stagedPath);
+            SaveConflictPolicy policy = SaveConflictPolicy.Reject;
+            if (file.ExpectedHash is not null)
+            {
+                if (plan.Conflicts.Count != 1 || !string.Equals(file.ExpectedHash,
+                    WebDavSaveSync.Hash(await File.ReadAllBytesAsync(destination, ct)), StringComparison.Ordinal))
+                    throw new IOException($"The local WebDAV save changed before import: {file.RelativePath}");
+                policy = SaveConflictPolicy.Overwrite;
+            }
+            service.ApplyLocked(plan, policy, ct);
         }
         finally
         {

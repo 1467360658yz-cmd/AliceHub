@@ -71,6 +71,96 @@ internal static class WebDavSyncChecks
         try { await sync.SyncAsync(endpoint, target, ct: ct); }
         catch (InvalidOperationException) { blocked = true; }
         check(blocked, "WebDAV does not sync a running instance");
+
+        await CheckSharedTargetAsync(root, server, endpoint, check, ct);
+    }
+
+    private static async Task CheckSharedTargetAsync(string root, TestDav server, WebDavEndpoint endpoint,
+        Action<bool, string> check, CancellationToken ct)
+    {
+        string data = Path.Combine(root, "webdav-real");
+        string gamePath = Path.Combine(data, "games", "ランス03");
+        string saves = Path.Combine(gamePath, "SaveData");
+        Directory.CreateDirectory(saves);
+        var game = new GameEntry { Id = "ランス03", Title = "Rance 03 display title", FolderPath = gamePath,
+            SaveDirectory = saves, Engine = GameEngine.System4,
+            InstanceId = "games/ランス03", SaveIdentityKey = "s4:games/ランス03" };
+        var tracker = new RunningGameTracker();
+        var saveService = new SaveManagementService(data, tracker);
+        var adapter = new SharedWebDavSaveTarget(data, tracker, game, [game]);
+        var sync = new WebDavSaveSync(data);
+        const string rel = "nested/保存.asd";
+        const string remoteFolder = "/AliceHub/Saves/ランス03";
+        string local = Path.Combine(saves, rel);
+        Directory.CreateDirectory(Path.GetDirectoryName(local)!);
+        byte[] initial = [1, 0, 2], changed = [3, 0, 4];
+        await File.WriteAllBytesAsync(local, initial, ct);
+        var result = await sync.SyncAsync(endpoint, adapter, ct: ct);
+        check(adapter.RemoteAlias == "ランス03" && result.Uploaded == 1 &&
+              server.Get(remoteFolder + "/" + rel).SequenceEqual(initial),
+            "Integrated WebDAV uses the Android instance directory name, not its display title");
+
+        server.Set(remoteFolder + "/" + rel, changed);
+        result = await sync.SyncAsync(endpoint, adapter, ct: ct);
+        var target = saveService.ListTargets(game).Single(t => t.IsSelected);
+        check(result.Downloaded == 1 && (await File.ReadAllBytesAsync(local, ct)).SequenceEqual(changed) &&
+              saveService.ListBackups(target.Id).Count == 1 && !File.Exists(Path.Combine(saves, "保存.asd")),
+            "Integrated WebDAV preserves the nested path and backs up before replacing the expected local bytes");
+
+        using (adapter.AcquireSyncLock())
+        {
+            bool absentConflict = false;
+            try { await adapter.ImportAsync(new(rel, [5], null), ct); }
+            catch (IOException) { absentConflict = true; }
+            bool staleConflict = false;
+            try { await adapter.ImportAsync(new(rel, [5], WebDavSaveSync.Hash(initial)), ct); }
+            catch (IOException) { staleConflict = true; }
+            check(absentConflict && staleConflict && (await File.ReadAllBytesAsync(local, ct)).SequenceEqual(changed),
+                "Integrated WebDAV refuses both a create-only collision and a stale overwrite");
+        }
+        using (tracker.AcquireMutationLock(game.InstanceId, operation: "other save task"))
+        {
+            bool blocked = false;
+            try { await sync.SyncAsync(endpoint, adapter, ct: ct); }
+            catch (GameInstanceBusyException) { blocked = true; }
+            check(blocked, "Integrated WebDAV uses the same mutation gate as the save service");
+        }
+
+        var profile = saveService.CreateTarget(game, "Separate playthrough");
+        saveService.SelectTarget(game, profile.Id);
+        var profileAdapter = new SharedWebDavSaveTarget(data, tracker, game, [game]);
+        check(profileAdapter.RemoteAlias.StartsWith("~win-", StringComparison.Ordinal) &&
+              profileAdapter.SaveIdentityKey != adapter.SaveIdentityKey,
+            "Integrated WebDAV uses a valid isolated collection for non-default save profiles");
+
+        GameEntry OtherGame(string name)
+        {
+            string folder = Path.Combine(data, "games", name);
+            string directory = Path.Combine(folder, "SaveData");
+            Directory.CreateDirectory(directory);
+            File.WriteAllBytes(Path.Combine(directory, "slot.asd"), [7]);
+            return new() { Id = name, Title = name, FolderPath = folder, SaveDirectory = directory,
+                Engine = GameEngine.System4, InstanceId = $"games/{name}", SaveIdentityKey = $"s4:games/{name}" };
+        }
+        var first = OtherGame("BatchOne");
+        var second = OtherGame("BatchTwo");
+        var failing = OtherGame("BatchFailure");
+        GameEntry[] library = [game, first, failing, second];
+        IWebDavSaveTarget Open(GameEntry entry) => entry == failing
+            ? throw new IOException("Fixture target unavailable")
+            : new SharedWebDavSaveTarget(data, tracker, entry, library);
+        var selection = await sync.SyncAllAsync(endpoint, library, [second.InstanceId], Open, ct);
+        check(selection.Count == 1 && selection[0].Game == second && selection[0].Summary?.Uploaded == 1,
+            "WebDAV selection sync only opens checked instances");
+        server.Set("/AliceHub/Saves/BatchTwo/slot.asd", [8]);
+        using (tracker.AcquireMutationLock(game.InstanceId, operation: "other save task"))
+        {
+            var batch = await sync.SyncAllAsync(endpoint, library, null, Open, ct);
+            check(batch.Count == 4 && batch[0].SkippedBusy && batch[1].Summary?.Uploaded == 1 &&
+                batch[2].Error == "Fixture target unavailable" && batch[3].Summary?.Downloaded == 1 &&
+                File.ReadAllBytes(Path.Combine(second.SaveDirectory!, "slot.asd")).SequenceEqual(new byte[] { 8 }),
+                "WebDAV library batch skips a busy instance, reports failures and syncs two other games");
+        }
     }
 
     private sealed class Target : IWebDavSaveTarget

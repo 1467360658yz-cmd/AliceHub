@@ -29,6 +29,7 @@ public sealed partial class SavesPage : Page
         TargetBox.Header = T("存档目标", "Save target", "セーブ先");
         NewTargetButton.Content = T("新建", "New Target", "新規");
         SyncButton.Content = WebDavText.Sync;
+        BatchSyncButton.Content = T("批量同步…", "Batch Sync…", "一括同期…");
         AutoSyncCheckBox.Content = WebDavText.Automatic;
         ImportButton.Label = T("导入", "Import", "インポート");
         ExportButton.Label = T("导出", "Export", "エクスポート");
@@ -101,9 +102,65 @@ public sealed partial class SavesPage : Page
         }
     }
 
+    private async void BatchSync_Click(object sender, RoutedEventArgs e) => await Run(async () =>
+    {
+        if (GameBox.ItemsSource is not IEnumerable<GameRow> rows)
+            return;
+        var games = new ListView
+        {
+            SelectionMode = ListViewSelectionMode.Multiple,
+            IsMultiSelectCheckBoxEnabled = true,
+            ItemsSource = rows,
+            DisplayMemberPath = nameof(GameRow.Label),
+            MaxHeight = 320,
+        };
+        var picker = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = WebDavText.Title,
+            Content = games,
+            PrimaryButtonText = T("同步所选", "Sync Selected", "選択したゲームを同期"),
+            SecondaryButtonText = T("同步全库", "Sync Entire Library", "ライブラリ全体を同期"),
+            CloseButtonText = T("取消", "Cancel", "キャンセル"),
+            IsPrimaryButtonEnabled = false,
+        };
+        games.SelectionChanged += (_, _) => picker.IsPrimaryButtonEnabled = games.SelectedItems.Count > 0;
+        var choice = await picker.ShowAsync();
+        if (choice == ContentDialogResult.None)
+            return;
+        string[]? selected = choice == ContentDialogResult.Primary
+            ? games.SelectedItems.Cast<GameRow>().Select(row => row.Game.InstanceId).ToArray() : null;
+        Show(T("正在同步存档…", "Synchronizing saves…", "セーブを同期しています…"));
+        var results = await App.WebDav.SyncAllAsync(selected);
+        ReloadFiles();
+        var details = new StackPanel { Spacing = 10 };
+        foreach (var result in results)
+        {
+            string status = result.Summary is { } summary ? WebDavText.Summary(summary)
+                : result.SkippedBusy ? T("已跳过：游戏正在运行或存档正在使用。", "Skipped: game running or saves in use.",
+                    "スキップ：ゲームが実行中、またはセーブを使用中です。")
+                : T($"失败：{result.Error}", $"Failed: {result.Error}", $"失敗：{result.Error}");
+            details.Children.Add(new TextBlock
+            {
+                Text = $"{result.Game.Title} · {result.Game.InstanceId}\n{status}",
+                TextWrapping = TextWrapping.Wrap,
+            });
+        }
+        if (results.Count == 0)
+            details.Children.Add(new TextBlock { Text = T("没有可同步的游戏实例。", "No game instances to sync.", "同期対象のゲームがありません。") });
+        await new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = T("同步结果", "Sync Results", "同期結果"),
+            Content = new ScrollViewer { MaxHeight = 360, Content = details },
+            CloseButtonText = T("关闭", "Close", "閉じる"),
+        }.ShowAsync();
+    });
+
     private void UpdateButtons()
     {
         SyncButton.IsEnabled = !busy && Game is not null && App.WebDav.IntegrationAvailable;
+        BatchSyncButton.IsEnabled = !busy && GameBox.Items.Count > 0 && App.WebDav.IntegrationAvailable;
         AutoSyncCheckBox.IsEnabled = !busy && Game is not null && App.WebDav.IntegrationAvailable;
         AutoSyncCheckBox.IsChecked = Game is { } selectedGame && App.WebDav.IsAutomatic(selectedGame);
         GameBox.IsEnabled = !busy;

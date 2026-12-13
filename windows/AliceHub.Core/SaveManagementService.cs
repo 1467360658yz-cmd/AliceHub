@@ -150,7 +150,7 @@ public sealed class SaveManagementService : ISaveManagementService
         }
     }
 
-    private string OwnedPath(GameEntry game, SaveTarget target, string relative)
+    internal string OwnedPath(GameEntry game, SaveTarget target, string relative)
     {
         string rel = SaveManager.ValidateRelative(relative);
         string full = SaveManager.CheckedPath(target.Directory, rel);
@@ -262,6 +262,12 @@ public sealed class SaveManagementService : ISaveManagementService
                 throw new IOException("No save files found in the import source.");
             return Plan(game, entry, files, []);
         }, ct);
+
+    internal SaveChangePlan PlanSyncImport(SaveTargetId target, string relativePath, string stagedFile)
+    {
+        var (game, entry) = Resolve(target);
+        return Plan(game, entry, [new(SaveManager.ValidateRelative(relativePath), stagedFile)], []);
+    }
 
     public SaveChangePlan PlanFileChange(SaveTargetId target, SaveFileChange change)
     {
