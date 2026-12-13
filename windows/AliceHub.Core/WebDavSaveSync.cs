@@ -11,6 +11,8 @@ public interface IWebDavSaveTarget
     string InstanceId { get; }
     string SaveIdentityKey { get; }
     string RemoteAlias { get; }
+    IReadOnlyCollection<string> LegacyRemoteAliases => [];
+    (string InstanceId, string SaveIdentityKey)? LegacyStateIdentity => null;
     bool IsAllowedPath(string relativePath);
     IDisposable AcquireSyncLock();
     IReadOnlyCollection<string> ListFiles();
@@ -92,16 +94,30 @@ public sealed class WebDavSaveSync(string dataRoot)
         using var client = new WebDavClient(endpoint);
         if (!WebDavClient.SafeSegment(target.RemoteAlias) || Ignore(target.RemoteAlias))
             throw new IOException("Invalid WebDAV game folder name.");
-        string folder = Join(client.Root, target.RemoteAlias);
+        string remoteAlias = target.RemoteAlias;
+        if (target.LegacyRemoteAliases.Count > 0 || target.LegacyStateIdentity.HasValue)
+        {
+            var aliases = target.LegacyRemoteAliases.Append(remoteAlias).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var existing = (await client.ListAsync(client.Root, ct) ?? [])
+                .Where(entry => aliases.Contains(entry.Name)).ToArray();
+            if (existing.Length > 1 || existing.Any(entry => !entry.Directory))
+                throw new IOException("Multiple or invalid WebDAV collections match this instance; resolve the remote aliases before syncing.");
+            if (existing.Length == 1)
+                remoteAlias = existing[0].Name;
+        }
+        string folder = Join(client.Root, remoteAlias);
         string stateDir = Path.Combine(dataRoot, "webdav_sync_state");
         Directory.CreateDirectory(stateDir);
-        string scope = JsonSerializer.Serialize(new[]
-            { client.StateScope, target.InstanceId, target.SaveIdentityKey, target.RemoteAlias });
-        string stateFile = Path.Combine(stateDir, Hash(Encoding.UTF8.GetBytes(scope)) + ".json");
+        string StateFile(string instance, string identity) => Path.Combine(stateDir,
+            Hash(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new[] { client.StateScope, instance, identity, remoteAlias }))) + ".json");
+        string stateFile = StateFile(target.InstanceId, target.SaveIdentityKey);
+        string readStateFile = stateFile;
+        if (!File.Exists(stateFile) && target.LegacyStateIdentity is { } legacy)
+            readStateFile = StateFile(legacy.InstanceId, legacy.SaveIdentityKey);
         var baselines = new Dictionary<string, Baseline>(StringComparer.OrdinalIgnoreCase);
-        if (File.Exists(stateFile))
+        if (File.Exists(readStateFile))
             foreach (var entry in JsonSerializer.Deserialize<Dictionary<string, Baseline>>(
-                         await File.ReadAllTextAsync(stateFile, ct)) ?? [])
+                         await File.ReadAllTextAsync(readStateFile, ct)) ?? [])
                 baselines.Add(entry.Key, entry.Value);
 
         var local = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

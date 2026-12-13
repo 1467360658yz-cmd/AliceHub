@@ -190,18 +190,47 @@ public sealed class SharedWebDavSaveTarget : IWebDavSaveTarget
             ? game.SaveIdentityKey
             : $"{game.SaveIdentityKey}__{target.Id.Profile}";
         string alias = AndroidFolderName(game);
-        bool useAndroidAlias = !game.IsLinked && defaultTarget &&
-            WebDavClient.SafeSegment(alias) && !WebDavSaveSync.Ignore(alias) &&
-            !alias.StartsWith("~win-", StringComparison.OrdinalIgnoreCase) &&
+        bool useAndroidAlias = !game.IsLinked && defaultTarget && IsPublicAlias(alias) &&
             library.Count(entry => !entry.IsLinked && string.Equals(AndroidFolderName(entry), alias,
                 StringComparison.OrdinalIgnoreCase)) <= 1;
-        RemoteAlias = useAndroidAlias ? alias :
-            "~win-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(SaveIdentityKey))).ToLowerInvariant();
+        RemoteAlias = useAndroidAlias ? alias : HashedAlias(SaveIdentityKey);
+        var legacy = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string previousInstance = GameInstanceIdentity.ComputeLegacyWebDavInstanceId(game.FolderPath, dataRoot, game.IsLinked);
+        string identity = game.SaveIdentityKey;
+        string computed = GameInstanceIdentity.ComputeSaveIdentityKey(game.FolderPath, dataRoot, game.Engine, game.IsLinked);
+        if (string.Equals(identity, computed, StringComparison.Ordinal))
+        {
+            string previousKey = computed[..(computed.IndexOf(':') + 1)] + previousInstance;
+            if (!defaultTarget)
+                previousKey += "__" + target.Id.Profile;
+            if (previousInstance != InstanceId || previousKey != SaveIdentityKey)
+            {
+                LegacyStateIdentity = (previousInstance, previousKey);
+                if (!useAndroidAlias)
+                    legacy.Add(HashedAlias(previousKey));
+            }
+        }
+        if (!game.IsLinked && defaultTarget && IsPublicAlias(game.Title) &&
+            !library.Any(entry => !string.Equals(entry.InstanceId, game.InstanceId, StringComparison.OrdinalIgnoreCase) &&
+                (string.Equals(entry.Title, game.Title, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(AndroidFolderName(entry), game.Title, StringComparison.OrdinalIgnoreCase))))
+            legacy.Add(game.Title);
+        legacy.Remove(RemoteAlias);
+        LegacyRemoteAliases = legacy.ToArray();
     }
 
     public string InstanceId => game.InstanceId;
     public string SaveIdentityKey { get; }
     public string RemoteAlias { get; }
+    public IReadOnlyCollection<string> LegacyRemoteAliases { get; }
+    public (string InstanceId, string SaveIdentityKey)? LegacyStateIdentity { get; }
+
+    private static string HashedAlias(string key) =>
+        "~win-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))).ToLowerInvariant();
+
+    private static bool IsPublicAlias(string alias) =>
+        WebDavClient.SafeSegment(alias) && !WebDavSaveSync.Ignore(alias) &&
+        !alias.StartsWith("~win-", StringComparison.OrdinalIgnoreCase);
 
     private static string AndroidFolderName(GameEntry entry)
     {

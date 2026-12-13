@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.Json;
 using System.Xml.Linq;
 using AliceHub.Core;
 
@@ -73,6 +74,94 @@ internal static class WebDavSyncChecks
         check(blocked, "WebDAV does not sync a running instance");
 
         await CheckSharedTargetAsync(root, server, endpoint, check, ct);
+        await CheckAliasesAsync(root, server, endpoint, check, ct);
+    }
+
+    private static async Task CheckAliasesAsync(string root, TestDav server, WebDavEndpoint endpoint,
+        Action<bool, string> check, CancellationToken ct)
+    {
+        string data = Path.Combine(root, "webdav-aliases");
+        var tracker = new RunningGameTracker();
+        var service = new SaveManagementService(data, tracker);
+        var sync = new WebDavSaveSync(data);
+        GameEntry Instance(string parent, string leaf, string title, bool linked = false)
+        {
+            string folder = Path.Combine(data, parent, leaf);
+            string saves = Path.Combine(folder, "SaveData");
+            Directory.CreateDirectory(saves);
+            return new() { Id = leaf, Title = title, Engine = GameEngine.System4, FolderPath = folder,
+                SaveDirectory = saves, IsLinked = linked,
+                InstanceId = GameInstanceIdentity.ComputeInstanceId(folder, data, linked),
+                SaveIdentityKey = GameInstanceIdentity.ComputeSaveIdentityKey(folder, data, GameEngine.System4, linked) };
+        }
+        var legacy = Instance("games", "Legacy Folder", "Legacy Title");
+        var a = Instance("a", "Same", "Same", true);
+        var b = Instance("b", "Same", "Same", true);
+        var collision = Instance("games", "Other", "Legacy Folder");
+        GameEntry[] library = [legacy, a, b, collision];
+        SharedWebDavSaveTarget Open(GameEntry game) => new(data, tracker, game, library);
+        async Task Put(GameEntry game, byte value)
+        {
+            var target = service.ListTargets(game).Single(t => t.IsSelected);
+            Directory.CreateDirectory(target.Directory);
+            await File.WriteAllBytesAsync(Path.Combine(target.Directory, "slot.asd"), [value], ct);
+        }
+        const string remote = "/AliceHub/Saves/";
+        var old = Open(legacy);
+        check(old.LegacyRemoteAliases.SequenceEqual(new[] { "Legacy Title" }) &&
+            Open(collision).LegacyRemoteAliases.Count == 0, "WebDAV legacy title cannot claim another instance's Android alias");
+        server.AddCollection(remote + "Legacy Title");
+        server.Set(remote + "Legacy Title/slot.asd", [1]);
+        var download = await sync.SyncAsync(endpoint, old, ct: ct);
+        await Put(legacy, 6);
+        var upload = await sync.SyncAsync(endpoint, old, ct: ct);
+        check(download.Downloaded == 1 && upload.Uploaded == 1 &&
+            server.Get(remote + "Legacy Title/slot.asd").SequenceEqual(new byte[] { 6 }) &&
+            !server.HasCollection(remote + "Legacy Folder"),
+            "WebDAV reuses an existing legacy collection and remembers its baseline without creating a duplicate");
+        server.AddCollection(remote + "Legacy Folder");
+        bool ambiguous = false;
+        try { await sync.SyncAsync(endpoint, old, ct: ct); }
+        catch (IOException) { ambiguous = true; }
+        check(ambiguous, "WebDAV stops if canonical and historical collections both exist");
+
+        await Put(a, 2);
+        await Put(b, 3);
+        var targetA = Open(a);
+        var targetB = Open(b);
+        var profile = service.CreateTarget(a, "Alternate");
+        service.SelectTarget(a, profile.Id);
+        var alternate = Open(a);
+        await Put(a, 4);
+        string previousId = "linked/" + a.InstanceId["linked/".Length..].ToLowerInvariant();
+        string previousKey = "s4:" + previousId + "__" + profile.Id.Profile;
+        string previousAlias = "~win-" + WebDavSaveSync.Hash(Encoding.UTF8.GetBytes(previousKey));
+        server.AddCollection(remote + previousAlias);
+        server.Set(remote + previousAlias + "/slot.asd", [9]);
+        {
+            string stateDir = Path.Combine(data, "webdav_sync_state");
+            Directory.CreateDirectory(stateDir);
+            string stateScope = $"{new Uri(server.Url).AbsoluteUri}\n\nAliceHub/Saves";
+            string scope = JsonSerializer.Serialize(new[] { stateScope, previousId, previousKey, previousAlias });
+            File.WriteAllText(Path.Combine(stateDir, WebDavSaveSync.Hash(Encoding.UTF8.GetBytes(scope)) + ".json"),
+                JsonSerializer.Serialize(new Dictionary<string, object> { ["slot.asd"] = new { Hash = WebDavSaveSync.Hash([9]) } }));
+        }
+        foreach (var target in new[] { targetA, targetB })
+            await sync.SyncAsync(endpoint, target, ct: ct);
+        var migrated = await sync.SyncAsync(endpoint, alternate, ct: ct);
+        check(migrated.Uploaded == 1 && migrated.Conflicts == 0 &&
+            server.Get(remote + previousAlias + "/slot.asd").SequenceEqual(new byte[] { 4 }) &&
+            !server.HasCollection(remote + alternate.RemoteAlias),
+            "WebDAV reuses pre-be4e6644 linked profile collection and conflict baseline");
+        server.Set(remote + previousAlias + "/slot.asd", [5]);
+        await sync.SyncAsync(endpoint, alternate, ct: ct);
+        check(new[] { targetA.RemoteAlias, targetB.RemoteAlias, alternate.RemoteAlias }.Distinct().Count() == 3 &&
+            server.Get(remote + targetA.RemoteAlias + "/slot.asd").SequenceEqual(new byte[] { 2 }) &&
+            server.Get(remote + targetB.RemoteAlias + "/slot.asd").SequenceEqual(new byte[] { 3 }) &&
+            (await targetA.ReadAsync("slot.asd", ct)).SequenceEqual(new byte[] { 2 }) &&
+            (await targetB.ReadAsync("slot.asd", ct)).SequenceEqual(new byte[] { 3 }) &&
+            (await alternate.ReadAsync("slot.asd", ct)).SequenceEqual(new byte[] { 5 }),
+            "WebDAV isolates same-name linked instances and non-default profiles in both directions");
     }
 
     private static async Task CheckSharedTargetAsync(string root, TestDav server, WebDavEndpoint endpoint,
@@ -237,6 +326,8 @@ internal static class WebDavSyncChecks
         }
 
         public byte[] Get(string path) { lock (state) return files[path]; }
+        public void AddCollection(string path) { lock (state) folders.Add(path + "/"); }
+        public bool HasCollection(string path) { lock (state) return folders.Contains(path + "/"); }
         public void Set(string path, byte[] bytes) { lock (state) files[path] = bytes; }
 
         private async Task ServeAsync()

@@ -61,13 +61,19 @@ public static class GameInstanceIdentity
         return normalized;
     }
 
-    public static string ComputeInstanceId(string folderPath, string? dataRoot, bool isLinked)
+    public static string ComputeInstanceId(string folderPath, string? dataRoot, bool isLinked) =>
+        ComputeInstanceId(folderPath, dataRoot, isLinked, legacy: false);
+
+    internal static string ComputeLegacyWebDavInstanceId(string folderPath, string? dataRoot, bool isLinked) =>
+        ComputeInstanceId(folderPath, dataRoot, isLinked, legacy: true);
+
+    private static string ComputeInstanceId(string folderPath, string? dataRoot, bool isLinked, bool legacy)
     {
         string normalizedFolder = NormalizePath(folderPath);
         string leaf = Path.GetFileName(normalizedFolder);
         if (string.IsNullOrWhiteSpace(leaf))
             leaf = "game";
-        string safeLeaf = SanitizeKeySegment(leaf);
+        string safeLeaf = SanitizeKeySegment(legacy ? leaf.Trim().ToLowerInvariant() : leaf);
 
         if (isLinked)
         {
@@ -86,12 +92,12 @@ public static class GameInstanceIdentity
                     .Replace('\\', '/')
                     .Trim('/');
                 if (!string.IsNullOrWhiteSpace(rel))
-                    return rel;
+                    return legacy ? rel.ToLowerInvariant() : rel;
             }
         }
 
         string extHash = ShortHash(normalizedFolder.ToLowerInvariant());
-        return $"linked/{safeLeaf}__{extHash}";
+        return $"{(legacy ? "ext" : "linked")}/{safeLeaf}__{extHash}";
     }
 
     public static string ResolveInstanceId(GameEntry game, string? dataRoot) =>
