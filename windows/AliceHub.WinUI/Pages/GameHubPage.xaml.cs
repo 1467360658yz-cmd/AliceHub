@@ -1,4 +1,5 @@
 using AliceHub.Core;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Navigation;
@@ -372,18 +373,19 @@ public sealed partial class GameHubPage : Page
 
     private async void UninstallButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_activeInstance is null)
+        if (_activeInstance is not { } instance)
             return;
+        string dataRoot = App.DataRoot;
         string lang = Strings.ResolveLanguage(App.Settings.Language);
-        string warning = _activeInstance.IsLinked
+        string warning = instance.IsLinked
             ? Strings.T(lang,
-                $"将仅移除「{_activeInstance.Id}」的目录链接，不会删除原始目标目录中的任何文件。",
-                $"This removes only the link for '{_activeInstance.Id}'. Target files will NOT be touched.",
-                $"「{_activeInstance.Id}」のリンクのみを解除します。リンク先のファイルは削除されません。")
+                $"将仅移除「{instance.Id}」的目录链接，不会删除原始目标目录中的任何文件。",
+                $"This removes only the link for '{instance.Id}'. Target files will NOT be touched.",
+                $"「{instance.Id}」のリンクのみを解除します。リンク先のファイルは削除されません。")
             : Strings.T(lang,
-                $"确定要卸载实例「{_activeInstance.Id}」吗？\n路径：{_activeInstance.FolderPath}",
-                $"Uninstall instance '{_activeInstance.Id}'?\nPath: {_activeInstance.FolderPath}",
-                $"インスタンス「{_activeInstance.Id}」をアンインストールしますか？\nパス：{_activeInstance.FolderPath}");
+                $"确定要卸载实例「{instance.Id}」吗？\n路径：{instance.FolderPath}",
+                $"Uninstall instance '{instance.Id}'?\nPath: {instance.FolderPath}",
+                $"インスタンス「{instance.Id}」をアンインストールしますか？\nパス：{instance.FolderPath}");
 
         var dialog = new ContentDialog
         {
@@ -395,16 +397,30 @@ public sealed partial class GameHubPage : Page
             XamlRoot = XamlRoot,
         };
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        try
+        {
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+                DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => RemoveInstance(instance, dataRoot, lang));
+        }
+        catch (Exception ex)
+        {
+            ShowError(ex, "无法卸载或取消链接。", "Could not uninstall or unlink the instance.", "インスタンスをアンインストールまたはリンク解除できませんでした。");
+        }
+    }
+
+    private void RemoveInstance(GameEntry instance, string dataRoot, string lang)
+    {
+        if (!IsLoaded || !ReferenceEquals(Frame?.Content, this) || !string.Equals(dataRoot, App.DataRoot, StringComparison.OrdinalIgnoreCase))
             return;
 
         try
         {
-            if (_activeInstance.IsLinked)
-                LinkedFolders.Unlink(App.DataRoot, _activeInstance.FolderPath);
+            if (instance.IsLinked)
+                LinkedFolders.Unlink(dataRoot, instance.FolderPath);
             else
-                GameLibrary.UninstallGame(_activeInstance, RunningGameTracker.Shared);
-            App.MainAppWindow?.ShowBanner(Strings.T(lang, $"已卸载 {_activeInstance.Id}", $"Uninstalled {_activeInstance.Id}", $"{_activeInstance.Id} をアンインストールしました。"));
+                GameLibrary.UninstallGame(instance, RunningGameTracker.Shared);
+            App.Logger.Log("INFO", "GameHub", $"Removed instance {instance.InstanceId}; refreshing details.");
+            App.MainAppWindow?.ShowBanner(Strings.T(lang, $"已卸载 {instance.Id}", $"Uninstalled {instance.Id}", $"{instance.Id} をアンインストールしました。"));
             Reload();
         }
         catch (Exception ex)

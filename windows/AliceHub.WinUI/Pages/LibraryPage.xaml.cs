@@ -468,6 +468,7 @@ public sealed partial class LibraryPage : Page
             return;
         GameEntry game = card.Item.PrimaryInstance;
 
+        string dataRoot = App.DataRoot;
         string lang = Strings.ResolveLanguage(App.Settings.Language);
         string displayTitle = game.GetDisplayTitle(lang);
         string warning = game.IsLinked
@@ -489,23 +490,44 @@ public sealed partial class LibraryPage : Page
             XamlRoot = XamlRoot,
         };
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        try
+        {
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => RemoveGame(game, dataRoot));
+        }
+        catch (Exception ex)
+        {
+            ShowRemoveError(game, ex);
+        }
+    }
+
+    private void RemoveGame(GameEntry game, string dataRoot)
+    {
+        if (!IsLoaded || !ReferenceEquals(Frame?.Content, this) || !string.Equals(dataRoot, App.DataRoot, StringComparison.OrdinalIgnoreCase))
             return;
 
         try
         {
+            string displayTitle = game.GetDisplayTitle(App.Language);
             if (game.IsLinked)
-                LinkedFolders.Unlink(App.DataRoot, game.FolderPath);
+                LinkedFolders.Unlink(dataRoot, game.FolderPath);
             else
                 GameLibrary.UninstallGame(game, RunningGameTracker.Shared);
+            App.Logger.Log("INFO", "Library", $"Removed instance {game.InstanceId}; refreshing library.");
             LoadGames();
             App.MainAppWindow?.ShowBanner(App.T($"已移除 {displayTitle}。", $"Removed {displayTitle}.", $"{displayTitle} を削除しました。"));
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Trace.TraceError(ex.ToString());
-            App.MainAppWindow?.ShowBanner(App.T($"无法移除《{displayTitle}》。", $"Could not remove {displayTitle}.",
-                $"「{displayTitle}」を削除できませんでした。"), isError: true);
+            ShowRemoveError(game, ex);
         }
+    }
+
+    private static void ShowRemoveError(GameEntry game, Exception error)
+    {
+        string displayTitle = game.GetDisplayTitle(App.Language);
+        App.Logger.Log("ERROR", "Library", $"Could not remove {game.InstanceId}.", error);
+        App.MainAppWindow?.ShowBanner(App.T($"无法移除《{displayTitle}》。", $"Could not remove {displayTitle}.",
+            $"「{displayTitle}」を削除できませんでした。"), isError: true);
     }
 }
