@@ -31,7 +31,7 @@ internal static class OnlineTransfer
         }, ct, reportRetry);
 
     public static async Task DownloadAsync(HttpClient http, OnlineManifestFile file, string path,
-        Action<long> reportBytes, CancellationToken ct, Action<OnlineInstallRetry?> reportRetry)
+        Action<long> reportBytes, CancellationToken ct, Action<OnlineInstallRetry?> reportRetry, TimeProvider retryClock)
     {
         if (File.Exists(path) && file.ExpectedSha256.Length != 0 &&
             new FileInfo(path).Length == file.SizeBytes &&
@@ -133,7 +133,7 @@ internal static class OnlineTransfer
         {
             reconnecting = true;
             reportRetry(retry);
-        });
+        }, retryClock);
 
         if (file.ExpectedSha256.Length != 0 &&
             await BinaryInstaller.ComputeSha256Async(partial, ct) != file.ExpectedSha256)
@@ -257,8 +257,9 @@ internal static class OnlineTransfer
     }
 
     private static async Task<T> RetryAsync<T>(Func<CancellationTokenSource, Task<T>> operation, CancellationToken ct,
-        Action<OnlineInstallRetry>? reportRetry)
+        Action<OnlineInstallRetry>? reportRetry, TimeProvider? retryClock = null)
     {
+        var clock = retryClock ?? TimeProvider.System;
         for (int attempt = 0; ; attempt++)
         {
             ct.ThrowIfCancellationRequested();
@@ -280,11 +281,11 @@ internal static class OnlineTransfer
                 }
                 var delay = (ex as RetryableException)?.Delay ?? TimeSpan.FromSeconds(1 << Math.Min(attempt, 5));
                 reportRetry?.Invoke(new OnlineInstallRetry(attempt + 1,
-                    ex is RetryableException { LowSpeed: true }, delay));
+                    ex is RetryableException { LowSpeed: true }, delay, clock));
                 while (delay > TimeSpan.Zero)
                 {
                     var slice = delay > TimeSpan.FromMinutes(1) ? TimeSpan.FromMinutes(1) : delay;
-                    await Task.Delay(slice, ct);
+                    await Task.Delay(slice, clock, ct);
                     delay -= slice;
                 }
             }

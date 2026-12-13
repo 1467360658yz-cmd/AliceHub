@@ -226,8 +226,8 @@ internal static class OnlineHttpTests
         Guid resume = queue.Enqueue(Item("slow-resume"));
         Guid persistent = queue.Enqueue(Item("slow-persistent"));
         Guid cancelTrickle = queue.Enqueue(Item("slow-cancel-trickle"));
-        Guid cancelBackoff = queue.Enqueue(Item("slow-cancel-backoff"));
         Guid healthy = queue.Enqueue(Item("slow-healthy"));
+        Task cancelBackoff = RunBackoffCancellationAsync(Path.Combine(root, "cancel-backoff"), check);
 
         Request[] Requests(string slug) => fixture.Requests.Where(r => r.Slug == slug && r.Payload).ToArray();
         static bool HasResumeRange(Request request) =>
@@ -240,27 +240,7 @@ internal static class OnlineHttpTests
         queue.Cancel(cancelTrickle);
         await State(queue, cancelTrickle, OnlineInstallState.Canceled);
 
-        await Until(() => TaskInfo(cancelBackoff).DownloadedBytes >= 1024, "partial before backoff");
-        string partial = Directory.EnumerateFiles(PayloadDirectory(root, cancelBackoff), "*.part").Single();
-        await Until(() =>
-        {
-            try
-            {
-                using var file = File.OpenRead(partial);
-                return file.Length > 0;
-            }
-            catch (IOException) { return false; }
-        }, "partial file handle released for slow transfer backoff", TimeSpan.FromSeconds(30));
-        check(TaskInfo(cancelBackoff).State == OnlineInstallState.Reconnecting &&
-            TaskInfo(cancelBackoff).Retry is { Attempt: 1, IsLowSpeed: true, Remaining.TotalSeconds: > 0 } &&
-            Requests("slow-cancel-backoff").Length == 1, "Slow transfer is between attempts when canceled");
-        using (var journal = JsonDocument.Parse(File.ReadAllBytes(
-            Path.Combine(PayloadDirectory(root, cancelBackoff), "..", "task.json"))))
-            check(journal.RootElement.GetProperty("State").GetInt32() == (int)OnlineInstallState.Downloading &&
-                !journal.RootElement.TryGetProperty("Retry", out _), "Reconnection status is not persisted");
-        queue.Cancel(cancelBackoff);
-        await State(queue, cancelBackoff, OnlineInstallState.Canceled);
-        check(TaskInfo(cancelBackoff).Retry is null, "Cancellation clears retry status");
+        await cancelBackoff;
 
         await Until(() => Requests("slow-resume").Length == 2, "reconnecting range request");
         long bytesBeforeReconnect = TaskInfo(resume).DownloadedBytes;
@@ -307,10 +287,61 @@ internal static class OnlineHttpTests
         check(manualRetry.Length == 4 && HasResumeRange(manualRetry[3]) && !TaskInfo(persistent).FailedAtLowSpeed &&
             await BinaryInstaller.ComputeSha256Async(GameFile(root, "slow-persistent")) == Hash,
             "Manually retrying a failed slow transfer resumes and verifies the file");
-        foreach ((Guid id, string slug) in new[] { (cancelTrickle, "slow-cancel-trickle"), (cancelBackoff, "slow-cancel-backoff") })
-            check(!Directory.Exists(PayloadDirectory(root, id)) && !File.Exists(GameFile(root, slug)) &&
-                Requests(slug).Length == 1, "Cancellation during trickle/backoff removes staging and prevents reconnect");
+        check(!Directory.Exists(PayloadDirectory(root, cancelTrickle)) && !File.Exists(GameFile(root, "slow-cancel-trickle")) &&
+            Requests("slow-cancel-trickle").Length == 1, "Cancellation during trickle removes staging and prevents reconnect");
         Console.WriteLine($"Low-speed HTTP fixture: reconnect status, failure after {retries.Length} requests, manual retry, and both cancellations verified.");
+    }
+
+    private static async Task RunBackoffCancellationAsync(string root, Action<bool, string> check)
+    {
+        const string slug = "slow-cancel-backoff";
+        await using var fixture = new Fixture();
+        using var http = new HttpClient();
+        var clock = new BackoffClock();
+        var queue = new OnlineInstallQueue(clock, root, http, 1, fixture.Url);
+        queue.Start();
+        Guid id = queue.Enqueue(Item(slug));
+        string payload = PayloadDirectory(root, id);
+        OnlineInstallTask Snapshot() => queue.Snapshot().Single(task => task.Id == id);
+        int Requests() => fixture.Requests.Count(request => request.Slug == slug && request.Payload);
+
+        try
+        {
+            TimeSpan delay = await clock.DelayStarted.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            var reconnecting = Snapshot();
+            check(delay == TimeSpan.FromSeconds(1) && reconnecting.DownloadedBytes >= 1024 &&
+                reconnecting.State == OnlineInstallState.Reconnecting &&
+                reconnecting.Retry is { Attempt: 1, IsLowSpeed: true, Remaining.TotalSeconds: > 0 } &&
+                Requests() == 1, "Slow transfer is between attempts when canceled");
+            using (var partial = File.OpenRead(Directory.EnumerateFiles(payload, "*.part").Single()))
+                check(partial.Length > 0, "Partial file handle is released during backoff");
+            using var journal = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(payload, "..", "task.json")));
+            check(journal.RootElement.GetProperty("State").GetInt32() == (int)OnlineInstallState.Downloading &&
+                !journal.RootElement.TryGetProperty("Retry", out _), "Reconnection status is not persisted");
+        }
+        finally
+        {
+            queue.Cancel(id);
+        }
+
+        await State(queue, id, OnlineInstallState.Canceled);
+        check(Snapshot().Retry is null, "Cancellation clears retry status");
+        check(!Directory.Exists(payload) && !File.Exists(GameFile(root, slug)) && Requests() == 1,
+            "Cancellation during backoff removes staging and prevents reconnect");
+    }
+
+    private sealed class BackoffClock : TimeProvider
+    {
+        public TaskCompletionSource<TimeSpan> DelayStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override long GetTimestamp() => 0;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            ITimer timer = System.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            DelayStarted.TrySetResult(dueTime);
+            return timer;
+        }
     }
 
     private static string GameFile(string root, string slug) =>

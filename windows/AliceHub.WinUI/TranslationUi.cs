@@ -166,6 +166,7 @@ internal static class TranslationUi
         var client = new TranslationClient(App.DataRoot, instanceId, settings, entry, ReadKey());
         var session = new TranslationSession();
         var end = new CancellationTokenSource();
+        int finished = 0;
         SubtitleWindow? overlay = null;
         var dispatcher = App.MainAppWindow?.DispatcherQueue;
         Task listening = Task.CompletedTask;
@@ -173,7 +174,7 @@ internal static class TranslationUi
         {
             dispatcher?.TryEnqueue(() =>
             {
-                if (!end.IsCancellationRequested)
+                if (Volatile.Read(ref finished) == 0)
                     overlay?.ShowLine(source, translation);
             });
         }
@@ -232,6 +233,7 @@ internal static class TranslationUi
 
         async Task FinishAsync()
         {
+            Volatile.Write(ref finished, 1);
             await end.CancelAsync();
             overlay?.Dismiss();
             try { await listening; }

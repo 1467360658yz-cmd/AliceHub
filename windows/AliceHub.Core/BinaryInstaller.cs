@@ -338,12 +338,12 @@ public static class BinaryInstaller
         if (!Directory.Exists(oldGameDir))
             return;
 
+        bool oldIsLinked = GameLibrary.IsReparsePoint(oldGameDir);
         string oldGameFull = Path.GetFullPath(oldGameDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         string oldRootPrefix = oldGameFull + Path.DirectorySeparatorChar;
         string oldEffective = Path.GetFullPath(GameLibrary.ResolveEffectiveGameDirectory(oldGameDir))
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        if (!Directory.Exists(oldEffective))
-            return;
+        bool oldEffectiveExists = Directory.Exists(oldEffective);
 
         string newStagedFull = Path.GetFullPath(newStagedGameDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         string newStagedPrefix = newStagedFull + Path.DirectorySeparatorChar;
@@ -352,6 +352,8 @@ public static class BinaryInstaller
 
         string oldSaveDir = Path.GetFullPath(GameLibrary.ResolveSaveDirectory(oldGameDir, oldEngine, dataRoot))
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (!oldEffectiveExists && !(oldIsLinked && Directory.Exists(oldSaveDir)))
+            return;
         bool oldSaveInsideOldGame =
             string.Equals(oldSaveDir, oldGameFull, StringComparison.OrdinalIgnoreCase) ||
             oldSaveDir.StartsWith(oldRootPrefix, StringComparison.OrdinalIgnoreCase);
@@ -428,6 +430,29 @@ public static class BinaryInstaller
                 CopyLocalFile(src, Path.Combine(dstDir, rel));
             }
         }
+
+        // 0. If the replaced installation was a linked folder (NTFS junction), its active saves live
+        //    outside the game directory under <dataRoot>/linked-saves/. Copy them first so active
+        //    linked progress takes precedence over any stale saves inside the external target folder.
+        if (oldIsLinked && !oldSaveInsideOldGame && Directory.Exists(oldSaveDir))
+        {
+            if (newSaveInsideStaged && !newSameAsRoot)
+            {
+                CopyDirFiles(oldSaveDir, newSaveDir);
+            }
+            else if (newSaveInsideStaged && newSameAsRoot)
+            {
+                foreach (string src in Directory.EnumerateFiles(oldSaveDir, "*", SearchOption.TopDirectoryOnly))
+                {
+                    string fileName = Path.GetFileName(src);
+                    if (IsActualSaveFileName(fileName, oldEngine, newEngine))
+                        CopyLocalFile(src, Path.Combine(newEffective, fileName));
+                }
+            }
+        }
+
+        if (!oldEffectiveExists)
+            return;
 
         // 1. Preserve all standard base-game save folders (even if the currently selected mod's
         //    SaveFolder has not been created yet).

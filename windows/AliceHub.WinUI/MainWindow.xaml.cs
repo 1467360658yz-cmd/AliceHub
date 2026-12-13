@@ -50,6 +50,7 @@ public sealed partial class MainWindow : Window
         {
             App.Downloads.Installed -= OnlineGameInstalled;
             _onlineRequests.Cancel();
+            App.ShutdownServices();
         };
         NavigateTo("library");
     }

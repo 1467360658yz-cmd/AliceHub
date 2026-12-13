@@ -1056,6 +1056,37 @@ try
     Check(File.Exists(preservedSavePath) && (await File.ReadAllBytesAsync(preservedSavePath)).SequenceEqual(localProgress),
         "Online reinstall preserved existing local saves byte-for-byte");
 
+    // 9b-linked. Store reinstall replacing a linked game (NTFS junction) carries over progress from linked-saves/
+    string linkedReinstallRoot = Path.Combine(root, "online_reinstall_linked");
+    string linkedExternalSrc = Path.Combine(root, "external_linked_reinstall", "LinkedStoreGame");
+    Directory.CreateDirectory(Path.Combine(linkedExternalSrc, "SaveData"));
+    await File.WriteAllBytesAsync(Path.Combine(linkedExternalSrc, "AliceStart.ini"), iniV1);
+    await File.WriteAllBytesAsync(Path.Combine(linkedExternalSrc, "game.ain"), ainBytes);
+    byte[] staleExternalSave = [0x10, 0x20, 0x30];
+    await File.WriteAllBytesAsync(Path.Combine(linkedExternalSrc, "SaveData", "slot01.asd"), staleExternalSave);
+    GameEntry linkedBeforeReinstall = await GameImporter.ImportFolderAsync(linkedReinstallRoot, linkedExternalSrc, linkWithJunction: true);
+    string linkedActiveSaveDir = GameLibrary.ResolveSaveDirectory(linkedBeforeReinstall.FolderPath, GameEngine.System4, linkedReinstallRoot);
+    Directory.CreateDirectory(linkedActiveSaveDir);
+    byte[] linkedProgress = [0xCA, 0xFE, 0xBA, 0xBE, 0x09, 0x08];
+    await File.WriteAllBytesAsync(Path.Combine(linkedActiveSaveDir, "slot01.asd"), linkedProgress);
+    string linkedManifest = $$"""
+    {
+      "baseName": "LinkedStoreGame",
+      "files": [
+        { "path": "AliceStart.ini", "key": "AliceStart.ini", "size": {{iniV2.Length}}, "sha256": "" },
+        { "path": "game.ain", "key": "game.ain", "size": {{ainBytes.Length}}, "sha256": "" }
+      ]
+    }
+    """;
+    OnlineManifest linkedRm = BinaryInstaller.ParseManifestJson(linkedManifest, "linked_demo");
+    GameEntry replacedFromLink = await BinaryInstaller.InstallFromManifestAsync(linkedReinstallRoot, linkedRm, (f, _) =>
+        Task.FromResult<Stream>(new MemoryStream(f.RelativePath == "AliceStart.ini" ? iniV2 : ainBytes)));
+    string replacedSavePath = Path.Combine(replacedFromLink.SaveDirectory!, "slot01.asd");
+    Check(!GameLibrary.IsReparsePoint(replacedFromLink.FolderPath) &&
+          File.Exists(replacedSavePath) &&
+          (await File.ReadAllBytesAsync(replacedSavePath)).SequenceEqual(linkedProgress),
+        "Store reinstall replacing a linked game carries over active linked-saves progress over stale external saves");
+
     // 9c. Duplicate & case-only alias entries in save ZIP are rejected without touching existing save
     string dupSaveZip = Path.Combine(root, "dup_same_name.zip");
     using (var zfs = new FileStream(dupSaveZip, FileMode.CreateNew, FileAccess.Write))

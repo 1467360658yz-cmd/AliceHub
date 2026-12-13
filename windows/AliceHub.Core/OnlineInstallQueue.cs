@@ -1,7 +1,9 @@
-using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+
+[assembly: InternalsVisibleTo("AliceHub.Tests")]
 
 namespace AliceHub.Core;
 
@@ -12,8 +14,17 @@ public enum OnlineInstallState
 
 public sealed record OnlineInstallRetry(int Attempt, bool IsLowSpeed, TimeSpan Backoff)
 {
-    private readonly long _started = Stopwatch.GetTimestamp();
-    public TimeSpan Remaining => Backoff - Stopwatch.GetElapsedTime(_started);
+    private readonly TimeProvider _clock = TimeProvider.System;
+    private readonly long _started = TimeProvider.System.GetTimestamp();
+
+    internal OnlineInstallRetry(int attempt, bool isLowSpeed, TimeSpan backoff, TimeProvider clock)
+        : this(attempt, isLowSpeed, backoff)
+    {
+        _clock = clock;
+        _started = clock.GetTimestamp();
+    }
+
+    public TimeSpan Remaining => Backoff - _clock.GetElapsedTime(_started);
 }
 
 public sealed record OnlineInstallTask(Guid Id, string Slug, string Title, OnlineInstallState State, string? Error)
@@ -47,6 +58,7 @@ public sealed class OnlineInstallQueue
     private readonly string _dataRoot;
     private readonly string _root;
     private readonly HttpClient _http;
+    private readonly TimeProvider _payloadRetryClock;
     private readonly string? _cdnBaseUrl;
     private readonly Func<string, OnlineManifest, IDisposable>? _acquireMutationLock;
     private readonly Action<string, string, OnlineManifest>? _stageOnlineIdentity;
@@ -58,10 +70,18 @@ public sealed class OnlineInstallQueue
     public OnlineInstallQueue(string dataRoot, HttpClient http, int concurrency, string? cdnBaseUrl = null,
         Func<string, OnlineManifest, IDisposable>? acquireMutationLock = null,
         Action<string, string, OnlineManifest>? stageOnlineIdentity = null)
+        : this(TimeProvider.System, dataRoot, http, concurrency, cdnBaseUrl, acquireMutationLock, stageOnlineIdentity)
+    {
+    }
+
+    internal OnlineInstallQueue(TimeProvider payloadRetryClock, string dataRoot, HttpClient http, int concurrency,
+        string? cdnBaseUrl, Func<string, OnlineManifest, IDisposable>? acquireMutationLock = null,
+        Action<string, string, OnlineManifest>? stageOnlineIdentity = null)
     {
         _dataRoot = dataRoot;
         _root = Path.Combine(PortablePaths.GetStagingDirectory(dataRoot), TaskDirectoryName);
         _http = http;
+        _payloadRetryClock = payloadRetryClock;
         _cdnBaseUrl = cdnBaseUrl;
         _acquireMutationLock = acquireMutationLock;
         _stageOnlineIdentity = stageOnlineIdentity;
@@ -293,7 +313,7 @@ public sealed class OnlineInstallQueue
                         lock (_gate)
                             job.Task = job.Task with { DownloadedBytes = job.Task.DownloadedBytes + (bytes - previous) };
                         previous = bytes;
-                    }, token, retry);
+                    }, token, retry, _payloadRetryClock);
                     return true;
                 }, token);
             });

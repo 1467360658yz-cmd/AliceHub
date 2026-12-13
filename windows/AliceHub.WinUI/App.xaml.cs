@@ -10,6 +10,7 @@ public partial class App : Application
     internal static string Language => Strings.ResolveLanguage(Settings.Language);
 
     internal static string T(string zh, string en, string ja) => Strings.T(Language, zh, en, ja);
+    private static readonly object RuntimeWindowsLock = new();
     private static readonly Dictionary<string, RuntimeControlWindow> RuntimeWindows = new(StringComparer.Ordinal);
     private static readonly HttpClient DownloadHttp = new();
     public static string DataRoot { get; private set; } = string.Empty;
@@ -140,13 +141,19 @@ public partial class App : Application
 
     internal static void RefreshRuntimeControlLanguage(string lang)
     {
-        foreach (var window in RuntimeWindows.Values.ToArray())
+        RuntimeControlWindow[] snapshot;
+        lock (RuntimeWindowsLock)
+            snapshot = RuntimeWindows.Values.ToArray();
+        foreach (var window in snapshot)
             window.RefreshLanguage(lang);
     }
 
     public static void OpenOrFocusRuntimeControls(RuntimeGameSession session)
     {
-        if (RuntimeWindows.TryGetValue(session.LaunchId, out var existing))
+        RuntimeControlWindow? existing;
+        lock (RuntimeWindowsLock)
+            RuntimeWindows.TryGetValue(session.LaunchId, out existing);
+        if (existing is not null)
         {
             existing.Activate();
             return;
@@ -154,19 +161,45 @@ public partial class App : Application
 
         var win = new RuntimeControlWindow(session);
         win.ApplyTheme(Settings.Theme);
-        win.Closed += (_, _) => RuntimeWindows.Remove(session.LaunchId);
-        RuntimeWindows[session.LaunchId] = win;
+        win.Closed += (_, _) =>
+        {
+            lock (RuntimeWindowsLock)
+                RuntimeWindows.Remove(session.LaunchId);
+        };
+        lock (RuntimeWindowsLock)
+            RuntimeWindows[session.LaunchId] = win;
         win.Activate();
+    }
+
+    internal static void ShutdownServices()
+    {
+        RuntimeControlWindow[] snapshot;
+        lock (RuntimeWindowsLock)
+        {
+            snapshot = RuntimeWindows.Values.ToArray();
+            RuntimeWindows.Clear();
+        }
+        foreach (var win in snapshot)
+        {
+            try { win.Close(); } catch { }
+        }
+        try { WebDav?.Dispose(); } catch { }
+        try { (Pages.SavesPage.EditorStore as IDisposable)?.Dispose(); } catch { }
     }
 
     private static void OnRuntimeSessionEnded(object? sender, RuntimeGameSession session)
     {
-        if (!RuntimeWindows.TryGetValue(session.LaunchId, out var win))
-            return;
+        RuntimeControlWindow? win;
+        lock (RuntimeWindowsLock)
+        {
+            if (!RuntimeWindows.TryGetValue(session.LaunchId, out win))
+                return;
+        }
 
         win.DispatcherQueue.TryEnqueue(() =>
         {
-            RuntimeWindows.Remove(session.LaunchId);
+            lock (RuntimeWindowsLock)
+                RuntimeWindows.Remove(session.LaunchId);
             try { win.Close(); } catch { }
         });
     }
