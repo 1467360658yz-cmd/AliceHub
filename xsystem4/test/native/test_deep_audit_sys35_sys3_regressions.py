@@ -877,6 +877,7 @@ int main() {
         """Verify all remaining Legacy system3 patches in generated sources."""
         sys3_build, _ = self._require_sys3_build()
         gk = (sys3_build / "nact_gakuenking.cpp").read_text(encoding="utf-8")
+        self.assertIn("D04 = cell & 0x1f;", gk)
         self.assertIn("system3_last_key_from_pointer()", gk)
         self.assertIn("map_out_of_bounds_tile = data[SAVE_OFF_OOB_TILE];", gk)
         self.assertIn("path.clear();", gk)

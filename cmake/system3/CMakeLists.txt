@@ -2679,7 +2679,7 @@ alicehub_patch_replace(patched_dri_cpp
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/dri.cpp" CONTENT "${patched_dri_cpp}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/dri.cpp")
 
-# --- Patch sys/nact_gakuenking.cpp (cmd_n D04 bit shift, touch/D-pad input, load_game/troop fixes) ---
+# --- Patch sys/nact_gakuenking.cpp (touch/D-pad input, load_game/troop fixes) ---
 set(orig_gakuenking_cpp "${src}/sys/nact_gakuenking.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_gakuenking_cpp}")
 file(READ "${orig_gakuenking_cpp}" patched_gakuenking_cpp)
@@ -2689,12 +2689,6 @@ alicehub_patch_replace(patched_gakuenking_cpp
 
 bool system3_last_key_from_pointer();]=]
   "Gakuen KING declare system3_last_key_from_pointer")
-alicehub_patch_replace(patched_gakuenking_cpp
-  [=[			D03 = cell & 0xff;
-			D04 = cell & 0x1f;]=]
-  [=[			D03 = cell & 0xff;
-			D04 = (cell >> 8) & 0x1f;]=]
-  "Gakuen KING cmd_n D04 bit shift fix")
 alicehub_patch_replace(patched_gakuenking_cpp
   [=[			if (key & 0x30) {
 				int x, y;
