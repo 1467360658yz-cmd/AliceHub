@@ -2,6 +2,7 @@ using AliceHub.Core;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Dispatching;
 
 namespace AliceHub.WinUI;
 
@@ -12,6 +13,7 @@ public partial class App : Application
     internal static string T(string zh, string en, string ja) => Strings.T(Language, zh, en, ja);
     private static readonly object RuntimeWindowsLock = new();
     private static readonly Dictionary<string, RuntimeControlWindow> RuntimeWindows = new(StringComparer.Ordinal);
+    private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread();
     private static readonly HttpClient DownloadHttp = new();
     public static string DataRoot { get; private set; } = string.Empty;
     public static AppSettings Settings { get; private set; } = new();
@@ -159,6 +161,9 @@ public partial class App : Application
 
     public static void OpenOrFocusRuntimeControls(RuntimeGameSession session)
     {
+        if (!session.IsAlive)
+            return;
+
         RuntimeControlWindow? existing;
         lock (RuntimeWindowsLock)
             RuntimeWindows.TryGetValue(session.LaunchId, out existing);
@@ -178,6 +183,7 @@ public partial class App : Application
         lock (RuntimeWindowsLock)
             RuntimeWindows[session.LaunchId] = win;
         win.Activate();
+        win.StartPolling();
     }
 
     internal static void ShutdownServices()
@@ -196,19 +202,17 @@ public partial class App : Application
         try { (Pages.SavesPage.EditorStore as IDisposable)?.Dispose(); } catch { }
     }
 
-    private static void OnRuntimeSessionEnded(object? sender, RuntimeGameSession session)
+    private void OnRuntimeSessionEnded(object? sender, RuntimeGameSession session)
     {
-        RuntimeControlWindow? win;
-        lock (RuntimeWindowsLock)
+        _dispatcher.TryEnqueue(() =>
         {
-            if (!RuntimeWindows.TryGetValue(session.LaunchId, out win))
-                return;
-        }
-
-        win.DispatcherQueue.TryEnqueue(() =>
-        {
+            RuntimeControlWindow? win;
             lock (RuntimeWindowsLock)
+            {
+                if (!RuntimeWindows.TryGetValue(session.LaunchId, out win))
+                    return;
                 RuntimeWindows.Remove(session.LaunchId);
+            }
             try { win.Close(); } catch { }
         });
     }

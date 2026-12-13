@@ -46,8 +46,11 @@ public sealed partial class RuntimeControlWindow : Window
         _pollTimer.Tick += async (_, _) => await PollLiveStateAsync();
 
         Closed += OnWindowClosed;
+    }
 
-        if (_session.SupportsRuntimeIpc)
+    internal void StartPolling()
+    {
+        if (!_isClosed && _session.SupportsRuntimeIpc)
         {
             _pollTimer.Start();
             _ = PollLiveStateAsync();
