@@ -17,6 +17,7 @@ public sealed partial class SettingsPage : Page
     private string Lang => Strings.ResolveLanguage(App.Settings.Language);
     private Func<string, string>? _updateStatus;
     private Func<string, string>? _cacheStatus;
+    private Func<string, string>? _webDavStatus;
     private List<GameEntry> _installedGames = [];
     private AudioEnvironmentSnapshot? _lastAudioProbe;
 
@@ -453,6 +454,7 @@ public sealed partial class SettingsPage : Page
         WebDavPassword.Header = WebDavText.T("密码", "Password", "パスワード");
         WebDavTest.Content = WebDavText.T("测试连接", "Test Connection", "接続をテスト");
         WebDavSave.Content = WebDavText.T("保存", "Save", "保存");
+        WebDavStatus.Text = _webDavStatus?.Invoke(lang) ?? "";
         string commit = AliceHubBuildInfo.GitCommit;
         string shortSha = commit.Length >= 7 ? commit[..7] : commit;
         VersionText.Text = Strings.T(lang, $"AliceHub WinUI 3 · 提交 {shortSha}",
@@ -645,9 +647,9 @@ public sealed partial class SettingsPage : Page
         {
             WebDavPassword.Password = await App.WebDav.PasswordAsync();
             if (!App.WebDav.IntegrationAvailable)
-                WebDavStatus.Text = WebDavText.Unavailable;
+                SetWebDavStatus(WebDavText.UnavailableMessage);
         }
-        catch (Exception ex) { WebDavStatus.Text = WebDavText.Failed(ex); }
+        catch (Exception ex) { SetWebDavStatus(lang => WebDavSyncStatus.FailureMessage(lang, ex)); }
         finally { WebDavSave.IsEnabled = WebDavTest.IsEnabled = true; }
     }
 
@@ -661,9 +663,9 @@ public sealed partial class SettingsPage : Page
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             await App.WebDav.TestAsync(WebDavDraft(), timeout.Token);
-            WebDavStatus.Text = WebDavText.T("连接成功。", "Connection successful.", "接続しました。");
+            SetWebDavStatus(lang => Strings.T(lang, "连接成功。", "Connection successful.", "接続しました。"));
         }
-        catch (Exception ex) { WebDavStatus.Text = WebDavText.Failed(ex); }
+        catch (Exception ex) { SetWebDavStatus(lang => WebDavSyncStatus.FailureMessage(lang, ex)); }
         finally { WebDavTest.IsEnabled = true; }
     }
 
@@ -673,10 +675,16 @@ public sealed partial class SettingsPage : Page
         try
         {
             await App.WebDav.SaveAsync(WebDavDraft(), WebDavEnabled.IsOn);
-            WebDavStatus.Text = WebDavText.T("设置已保存。", "Settings saved.", "設定を保存しました。");
+            SetWebDavStatus(lang => Strings.T(lang, "设置已保存。", "Settings saved.", "設定を保存しました。"));
         }
-        catch (Exception ex) { WebDavStatus.Text = WebDavText.Failed(ex); }
+        catch (Exception ex) { SetWebDavStatus(lang => WebDavSyncStatus.FailureMessage(lang, ex)); }
         finally { WebDavSave.IsEnabled = true; }
+    }
+
+    private void SetWebDavStatus(Func<string, string> status)
+    {
+        _webDavStatus = status;
+        WebDavStatus.Text = status(Lang);
     }
 
     private void SettingsControl_Changed(object sender, RoutedEventArgs e)
