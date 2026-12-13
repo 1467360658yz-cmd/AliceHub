@@ -1,5 +1,9 @@
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 
 #include "fs_util.h"
 #include "hub_win32_compat.h"
@@ -169,13 +173,16 @@ static void test_binary_install_integrity(const char *root, const char *zip_path
         fprintf(stderr, "online_install error: %s\n", transfer.error);
     CHECK(installed, "online_install completes with binary payload + zip unpack");
 
+    char target_dir[HUB_PATH_SIZE];
+    CHECK(hub_game_path(data_root, &plan.game, target_dir), "resolve installed game target path");
+
     char installed_bin[HUB_PATH_SIZE];
-    snprintf(installed_bin, sizeof(installed_bin), "%s/games/win_test_game/payload.ain", data_root);
+    snprintf(installed_bin, sizeof(installed_bin), "%s/payload.ain", target_dir);
     CHECK(file_equals(installed_bin, payload, sizeof(payload)),
           "copied online payload matches byte-for-byte (no LF->CRLF corruption)");
 
     char installed_ain[HUB_PATH_SIZE];
-    snprintf(installed_ain, sizeof(installed_ain), "%s/games/win_test_game/test.ain", data_root);
+    snprintf(installed_ain, sizeof(installed_ain), "%s/test.ain", target_dir);
     static const unsigned char expected_ain[] = {
         'V', 'E', 'R', 'S', 0x0A, 0x00, 0x1A, 0x0A, 0x0D, 0x0A, 0x0A, 0xFF
     };
@@ -311,19 +318,19 @@ static void test_update_check(const char *expected_commit)
 
     static const char *release_json =
         "{"
-        "\"tag_name\":\"v2026.12.13\","
+        "\"tag_name\":\"1234567\","
         "\"published_at\":\"2026-12-13T00:00:00Z\","
         "\"assets\":["
         "{\"name\":\"AliceHub-1234567-linux-x86_64.AppImage\",\"size\":1000,"
-        " \"browser_download_url\":\"https://github.com/TomorrowX6/AliceHub/releases/download/v2026.12.13/AliceHub-1234567-linux-x86_64.AppImage\"},"
+        " \"browser_download_url\":\"https://github.com/TomorrowX6/AliceHub/releases/download/1234567/AliceHub-1234567-linux-x86_64.AppImage\"},"
         "{\"name\":\"AliceHub-1234567-windows-x86_64.zip\",\"size\":23456789,"
-        " \"browser_download_url\":\"https://github.com/TomorrowX6/AliceHub/releases/download/v2026.12.13/AliceHub-1234567-windows-x86_64.zip\"}"
+        " \"browser_download_url\":\"https://github.com/TomorrowX6/AliceHub/releases/download/1234567/AliceHub-1234567-windows-x86_64.zip\"}"
         "]"
         "}";
     HubUpdateRelease rel;
     CHECK(hub_update_parse_github_release(release_json, "windows-x86_64.zip", &rel),
           "hub_update_parse_github_release matches windows-x86_64.zip asset");
-    CHECK(strcmp(rel.tag, "v2026.12.13") == 0, "parsed release tag matches");
+    CHECK(strcmp(rel.tag, "1234567") == 0, "parsed release tag matches");
     CHECK(rel.size == 23456789, "parsed release size matches");
     CHECK(strstr(rel.primary_url, "windows-x86_64.zip") != NULL, "parsed download URL matches Windows ZIP");
 
