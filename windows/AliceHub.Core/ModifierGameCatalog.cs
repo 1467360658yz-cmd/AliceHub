@@ -1099,7 +1099,7 @@ public static class ModifierGameCatalog
                 Str("耐久力设为 999", "耐久力 999", "Stamina = 999", "tm1_stamina_max", highRisk: true),
                 Str("全技巧等级设为 10", "全技巧レベル10", "All Tech Lv 10", "tm1_tech_max", highRisk: true),
                 Str("女主等级设为 10", "ヒロインレベル10", "Heroine Lv 10", "tm1_heroine_max", highRisk: true),
-                Str("经验值 +500", "EXP +500", "EXP +500", "tm1_exp_add=500"),
+                Str("经验值 +500", "経験値 +500", "EXP +500", "tm1_exp_add=500"),
             ],
             SummaryFields: [F("stamina", "耐久", "耐久", "Sta"), F("lv", "Lv", "Lv", "Lv")]),
 
@@ -1266,7 +1266,7 @@ public static class ModifierGameCatalog
             [
                 Str("金钱 +10000", "所持金 +10000", "Gold +10,000", "dk_gold_add=10000"),
                 Str("金钱拉满", "所持金最大", "Max Gold", "dk_gold_max", highRisk: true),
-                Str("DIP +5000", "DIP +5000", "DIP +5,000", "dk_dip_add=5000"),
+                Str("DIP 点数 +5000", "DIPポイント +5000", "DIP +5,000", "dk_dip_add=5000"),
                 Str("全员回满 HP", "全員HP全回復", "Full Heal Party", "dk_heal"),
                 Str("敌方 HP 设为 1", "敵HPを1にする", "Enemy HP = 1", "dk_enemy_onehit"),
                 Str("回复药补满", "回復薬補充", "Max Potions", "dk_potions_max", highRisk: true),
