@@ -12,8 +12,11 @@ internal static class OnlineHttpTests
     private const string ETag = "\"fixture-v1\"";
     private const string UserAgent = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
     private const int Cut = 256 * 1024;
+    private const int SmallCut = 1024;
     private static readonly byte[] Payload = Enumerable.Range(0, 4 * Cut).Select(i => (byte)(i % 251)).ToArray();
     private static readonly string Hash = Convert.ToHexString(SHA256.HashData(Payload)).ToLowerInvariant();
+    private static readonly byte[] SmallPayload = Payload[..(4 * SmallCut)];
+    private static readonly string SmallHash = Convert.ToHexString(SHA256.HashData(SmallPayload)).ToLowerInvariant();
 
     public static OnlineCatalogItem Item(string slug) => new(slug, slug, "", "System 4", 0);
 
@@ -74,6 +77,29 @@ internal static class OnlineHttpTests
             pauseRequests[1].IfRange == ETag &&
             (await File.ReadAllBytesAsync(GameFile(root, "pause"))).SequenceEqual(Payload),
             "Paused task survives reopen; HTTP 200 after If-Range safely restarts instead of appending");
+
+        Guid small = restarted.Enqueue(Item("small"));
+        await Until(() => restarted.Snapshot().Any(task => task.Id == small && task.DownloadedBytes == SmallCut),
+            "small download reaches 25 percent");
+        restarted.Pause(small);
+        await State(restarted, small, OnlineInstallState.Paused);
+        var reopened = new OnlineInstallQueue(root, http, 1, fixture.Url);
+        reopened.Start();
+        var smallTask = reopened.Snapshot().Single(task => task.Id == small);
+        check(smallTask.State == OnlineInstallState.Paused &&
+            smallTask.DownloadedBytes == SmallCut && smallTask.TotalBytes == SmallPayload.Length &&
+            OnlineInstallMetadata.FormatSize(smallTask.DownloadedBytes) == "1 KiB" &&
+            OnlineInstallMetadata.FormatSize(smallTask.TotalBytes) == "4 KiB" &&
+            OnlineInstallMetadata.FormatSize(0) == "0 B" &&
+            OnlineInstallMetadata.FormatSize(1023) == "1023 B" &&
+            OnlineInstallMetadata.FormatSize(1024L * 1024 * 1024) == "1 GiB",
+            "Small paused download retains 25 percent and displays 1 KiB / 4 KiB after reopening");
+        reopened.Resume(small);
+        await State(reopened, small, OnlineInstallState.Installed);
+        check(fixture.Requests.Any(request => request.Slug == "small" && request.Payload &&
+                request.Range == $"bytes={SmallCut}-" && request.IfRange == ETag) &&
+            (await File.ReadAllBytesAsync(GameFile(root, "small"))).SequenceEqual(SmallPayload),
+            "Small download resumes with Range/If-Range and publishes exactly 4 KiB");
 
         Guid cancel = restarted.Enqueue(Item("cancel"));
         await Until(() => restarted.Snapshot().Any(task => task.Id == cancel && task.DownloadedBytes >= Cut), "cancel partial bytes");
@@ -274,6 +300,9 @@ internal static class OnlineHttpTests
             bool isPayload = parts[1] == "files";
             string? range = req.Headers["Range"];
             string? ifRange = req.Headers["If-Range"];
+            var payload = slug == "small" ? SmallPayload : Payload;
+            string hash = slug == "small" ? SmallHash : Hash;
+            int cut = slug == "small" ? SmallCut : Cut;
             Requests.Enqueue(new Request(slug, isPayload, range, ifRange, req.UserAgent, req.Headers["Accept-Encoding"], _clock.Elapsed));
             try
             {
@@ -288,8 +317,8 @@ internal static class OnlineHttpTests
                     byte[] json = JsonSerializer.SerializeToUtf8Bytes(new
                     {
                         version = "1.2.3", baseName = slug == "kichikuou" ? "KichikuRance" : slug,
-                        totalBytes = Payload.Length * paths.Length,
-                        files = paths.Select(path => new { path, size = Payload.Length, sha256 = slug == "bad" ? new string('0', 64) : Hash }),
+                        totalBytes = payload.Length * paths.Length,
+                        files = paths.Select(path => new { path, size = payload.Length, sha256 = slug == "bad" ? new string('0', 64) : hash }),
                     });
                     res.StatusCode = 200;
                     res.ContentLength64 = json.Length;
@@ -309,16 +338,16 @@ internal static class OnlineHttpTests
                 if (slug == "queued-first")
                     await _releaseQueue.Task.WaitAsync(_stop.Token);
 
-                int offset = slug != "pause" && ifRange == ETag && range == $"bytes={Cut}-" ? Cut : 0;
+                int offset = slug != "pause" && ifRange == ETag && range == $"bytes={cut}-" ? cut : 0;
                 res.StatusCode = offset != 0 ? 206 : 200;
                 res.AddHeader("ETag", slug == "pause" && count > 1 ? "\"fixture-v2\"" : ETag);
                 if (offset != 0)
-                    res.AddHeader("Content-Range", $"bytes {offset}-{Payload.Length - 1}/{Payload.Length}");
-                res.ContentLength64 = Payload.Length - offset;
+                    res.AddHeader("Content-Range", $"bytes {offset}-{payload.Length - 1}/{payload.Length}");
+                res.ContentLength64 = payload.Length - offset;
 
-                if ((slug == "retry" && count == 3) || (slug is "pause" or "cancel" or "crash" && count == 1))
+                if ((slug == "retry" && count == 3) || (slug is "pause" or "cancel" or "crash" or "small" && count == 1))
                 {
-                    await res.OutputStream.WriteAsync(Payload.AsMemory(0, Cut), _stop.Token);
+                    await res.OutputStream.WriteAsync(payload.AsMemory(0, cut), _stop.Token);
                     await res.OutputStream.FlushAsync(_stop.Token);
                     if (slug == "retry")
                     {
@@ -329,7 +358,7 @@ internal static class OnlineHttpTests
                         await Task.Delay(Timeout.InfiniteTimeSpan, _stop.Token);
                     return;
                 }
-                await res.OutputStream.WriteAsync(Payload.AsMemory(offset), _stop.Token);
+                await res.OutputStream.WriteAsync(payload.AsMemory(offset), _stop.Token);
             }
             catch (Exception ex) when (ex is HttpListenerException or IOException or ObjectDisposedException or OperationCanceledException)
             {

@@ -9,8 +9,13 @@ public sealed record OnlineInstallMetadata(string? Version, long SizeBytes)
     public string DisplayText => string.IsNullOrWhiteSpace(Version)
         ? FormatSize(SizeBytes) : $"v{Version} · {FormatSize(SizeBytes)}";
 
-    public static string FormatSize(long bytes) => bytes >= 1024L * 1024 * 1024
-        ? $"{bytes / (1024.0 * 1024 * 1024):0.##} GiB" : $"{bytes / (1024.0 * 1024):0.##} MiB";
+    public static string FormatSize(long bytes) => bytes switch
+    {
+        >= 1024L * 1024 * 1024 => $"{bytes / (1024.0 * 1024 * 1024):0.##} GiB",
+        >= 1024L * 1024 => $"{bytes / (1024.0 * 1024):0.##} MiB",
+        >= 1024L => $"{bytes / 1024.0:0.##} KiB",
+        _ => $"{bytes} B",
+    };
 
     internal static OnlineInstallMetadata? Read(string gameDir)
     {
