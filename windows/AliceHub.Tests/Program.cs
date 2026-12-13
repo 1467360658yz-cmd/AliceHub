@@ -679,17 +679,18 @@ try
     await File.WriteAllTextAsync(Path.Combine(reinstallEdgeGame, ".alicehub-launch-entry"), "Mod.ini\n");
     await File.WriteAllBytesAsync(Path.Combine(reinstallEdgeGame, "SaveData", "base01.asd"), new byte[] { 0xBA, 0x5E });
     await File.WriteAllBytesAsync(Path.Combine(reinstallEdgeGame, "classic01.asd"), new byte[] { 0xC1, 0xA5 });
-    string edgePayloadIni = "GameName = \"EdgeBaseV2\"\nSaveFolder = \"SaveData\"\n";
-    byte[] edgePayloadBytes = Encoding.UTF8.GetBytes(edgePayloadIni);
-    string edgePayloadSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(edgePayloadBytes)).ToLowerInvariant();
-    var edgeManifest = new OnlineManifest("ReinstallEdge", new List<OnlineManifestFile>
+    byte[] edgePayloadBytes = Encoding.UTF8.GetBytes("GameName = \"EdgeBaseV2\"\nSaveFolder = \"SaveData\"\n");
+    OnlineManifest edgeManifest = BinaryInstaller.ParseManifestJson($$"""
     {
-        new("AliceStart.ini", "mock://edge", edgePayloadBytes.Length, edgePayloadSha, false),
-    });
-    await BinaryInstaller.InstallFromManifestAsync(
-        edgeManifest,
-        reinstallEdgeRoot,
-        async (file, dest, ct) => { await File.WriteAllBytesAsync(dest, edgePayloadBytes, ct); });
+      "baseName": "ReinstallEdge",
+      "files": [
+        { "path": "AliceStart.ini", "key": "AliceStart.ini", "size": {{edgePayloadBytes.Length}}, "sha256": "" },
+        { "path": "game.ain", "key": "game.ain", "size": {{ainBytes.Length}}, "sha256": "" }
+      ]
+    }
+    """, "edge");
+    await BinaryInstaller.InstallFromManifestAsync(reinstallEdgeRoot, edgeManifest, (f, _) =>
+        Task.FromResult<Stream>(new MemoryStream(f.RelativePath == "AliceStart.ini" ? edgePayloadBytes : ainBytes)));
     Check(File.Exists(Path.Combine(reinstallEdgeGame, "SaveData", "base01.asd")) &&
           (await File.ReadAllBytesAsync(Path.Combine(reinstallEdgeGame, "SaveData", "base01.asd"))).SequenceEqual(new byte[] { 0xBA, 0x5E }),
         "Reinstall preserves base SaveData even when selected mod SaveFolder does not exist yet");
@@ -709,20 +710,23 @@ try
     await File.WriteAllBytesAsync(Path.Combine(logEdgeGame, "ModSaves", "slot01.asd"), new byte[] { 0x5A, 0x01 });
     await File.WriteAllTextAsync(Path.Combine(logEdgeGame, "NewSaves", "crash.log"), "not a save\n");
     byte[] logNewIniBytes = Encoding.UTF8.GetBytes("GameName = \"LogEdgeV2\"\nSaveFolder = \"NewSaves\"\n");
-    string logNewIniSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(logNewIniBytes)).ToLowerInvariant();
-    var logManifest = new OnlineManifest("LogEdge", new List<OnlineManifestFile>
+    OnlineManifest logManifest = BinaryInstaller.ParseManifestJson($$"""
     {
-        new("AliceStart.ini", "mock://logedge", logNewIniBytes.Length, logNewIniSha, false),
-    });
-    await BinaryInstaller.InstallFromManifestAsync(
-        logManifest,
-        logEdgeRoot,
-        async (file, dest, ct) => { await File.WriteAllBytesAsync(dest, logNewIniBytes, ct); });
+      "baseName": "LogEdge",
+      "files": [
+        { "path": "AliceStart.ini", "key": "AliceStart.ini", "size": {{logNewIniBytes.Length}}, "sha256": "" },
+        { "path": "game.ain", "key": "game.ain", "size": {{ainBytes.Length}}, "sha256": "" }
+      ]
+    }
+    """, "logedge");
+    await BinaryInstaller.InstallFromManifestAsync(logEdgeRoot, logManifest, (f, _) =>
+        Task.FromResult<Stream>(new MemoryStream(f.RelativePath == "AliceStart.ini" ? logNewIniBytes : ainBytes)));
     Check(File.Exists(Path.Combine(logEdgeGame, "NewSaves", "slot01.asd")) &&
           (await File.ReadAllBytesAsync(Path.Combine(logEdgeGame, "NewSaves", "slot01.asd"))).SequenceEqual(new byte[] { 0x5A, 0x01 }),
         "Log-only alternate SaveFolder does not block migrating active ModSaves into replacement NewSaves");
 
-    // 9n. Wrapped game outer loose save preserved on reinstall, and local loose save wins over bundled save
+    // 9n. Wrapped game outer loose save preserved on reinstall, local loose save wins over bundled save,
+    //     and nested replacement SaveFolder preserves its own carried-over local save
     string wrapReinstallRoot = Path.Combine(root, "wrap_reinstall");
     string wrapReinstallGame = Path.Combine(wrapReinstallRoot, "games", "WrapOuter");
     string wrapInner = Path.Combine(wrapReinstallGame, "Release");
@@ -730,27 +734,49 @@ try
     await File.WriteAllTextAsync(Path.Combine(wrapInner, "AliceStart.ini"), "GameName = \"WrapOuter\"\n");
     await File.WriteAllBytesAsync(Path.Combine(wrapReinstallGame, "outer01.asd"), new byte[] { 0x0A, 0x0B, 0x0C });
     byte[] wrapIniBytes = Encoding.UTF8.GetBytes("GameName = \"WrapOuterV2\"\nSaveFolder = \"SaveDataCN\"\n");
-    string wrapIniSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(wrapIniBytes)).ToLowerInvariant();
     byte[] bundledSaveBytes = new byte[] { 0xDE, 0xAD };
-    string bundledSaveSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bundledSaveBytes)).ToLowerInvariant();
-    var wrapManifest = new OnlineManifest("WrapOuter", new List<OnlineManifestFile>
+    OnlineManifest wrapManifest = BinaryInstaller.ParseManifestJson($$"""
     {
-        new("AliceStart.ini", "mock://wrapini", wrapIniBytes.Length, wrapIniSha, false),
-        new("SaveDataCN/outer01.asd", "mock://bundled", bundledSaveBytes.Length, bundledSaveSha, false),
-    });
-    await BinaryInstaller.InstallFromManifestAsync(
-        wrapManifest,
-        wrapReinstallRoot,
-        async (file, dest, ct) =>
-        {
-            byte[] payload = file.RelativePath.EndsWith(".asd", StringComparison.OrdinalIgnoreCase)
-                ? bundledSaveBytes
-                : wrapIniBytes;
-            await File.WriteAllBytesAsync(dest, payload, ct);
-        });
+      "baseName": "WrapOuter",
+      "files": [
+        { "path": "AliceStart.ini", "key": "AliceStart.ini", "size": {{wrapIniBytes.Length}}, "sha256": "" },
+        { "path": "game.ain", "key": "game.ain", "size": {{ainBytes.Length}}, "sha256": "" },
+        { "path": "SaveDataCN/outer01.asd", "key": "SaveDataCN/outer01.asd", "size": {{bundledSaveBytes.Length}}, "sha256": "" }
+      ]
+    }
+    """, "wrap");
+    await BinaryInstaller.InstallFromManifestAsync(wrapReinstallRoot, wrapManifest, (f, _) =>
+        Task.FromResult<Stream>(new MemoryStream(
+            f.RelativePath == "AliceStart.ini" ? wrapIniBytes :
+            f.RelativePath.EndsWith(".asd", StringComparison.OrdinalIgnoreCase) ? bundledSaveBytes : ainBytes)));
     Check(File.Exists(Path.Combine(wrapReinstallGame, "SaveDataCN", "outer01.asd")) &&
           (await File.ReadAllBytesAsync(Path.Combine(wrapReinstallGame, "SaveDataCN", "outer01.asd"))).SequenceEqual(new byte[] { 0x0A, 0x0B, 0x0C }),
         "Wrapped game outer loose save is preserved and overwrites bundled save in replacement SaveDataCN");
+
+    string nestedSaveRoot = Path.Combine(root, "nested_save_reinstall");
+    string nestedSaveGame = Path.Combine(nestedSaveRoot, "games", "NestedSave");
+    Directory.CreateDirectory(Path.Combine(nestedSaveGame, "ModSaves"));
+    Directory.CreateDirectory(Path.Combine(nestedSaveGame, "SaveData", "Default"));
+    await File.WriteAllTextAsync(Path.Combine(nestedSaveGame, "AliceStart.ini"), "SaveFolder = \"SaveData/Default\"\n");
+    await File.WriteAllTextAsync(Path.Combine(nestedSaveGame, "Mod.ini"), "CodeName = \"./mod.ain\"\nSaveFolder = \"ModSaves\"\n");
+    await File.WriteAllBytesAsync(Path.Combine(nestedSaveGame, "mod.ain"), ainBytes);
+    await File.WriteAllTextAsync(Path.Combine(nestedSaveGame, ".alicehub-launch-entry"), "Mod.ini\n");
+    await File.WriteAllBytesAsync(Path.Combine(nestedSaveGame, "ModSaves", "slot01.asd"), new byte[] { 0xAA, 0xAA });
+    await File.WriteAllBytesAsync(Path.Combine(nestedSaveGame, "SaveData", "Default", "slot01.asd"), new byte[] { 0xBB, 0xBB });
+    byte[] nestedIniBytes = Encoding.UTF8.GetBytes("GameName = \"NestedV2\"\nSaveFolder = \"SaveData/Default\"\n");
+    OnlineManifest nestedManifest = BinaryInstaller.ParseManifestJson($$"""
+    {
+      "baseName": "NestedSave",
+      "files": [
+        { "path": "AliceStart.ini", "key": "AliceStart.ini", "size": {{nestedIniBytes.Length}}, "sha256": "" },
+        { "path": "game.ain", "key": "game.ain", "size": {{ainBytes.Length}}, "sha256": "" }
+      ]
+    }
+    """, "nested");
+    await BinaryInstaller.InstallFromManifestAsync(nestedSaveRoot, nestedManifest, (f, _) =>
+        Task.FromResult<Stream>(new MemoryStream(f.RelativePath == "AliceStart.ini" ? nestedIniBytes : ainBytes)));
+    Check((await File.ReadAllBytesAsync(Path.Combine(nestedSaveGame, "SaveData", "Default", "slot01.asd"))).SequenceEqual(new byte[] { 0xBB, 0xBB }),
+        "Nested replacement SaveFolder preserves its own carried-over local save without ModSaves overwriting it");
 }
 finally
 {

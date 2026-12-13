@@ -327,58 +327,53 @@ public static class BinaryInstaller
             string.Equals(newSaveDir, newStagedFull, StringComparison.OrdinalIgnoreCase) ||
             string.Equals(newSaveDir, newEffective, StringComparison.OrdinalIgnoreCase);
 
-        static void CopyDirFiles(string srcDir, string dstDir, bool overwrite = true)
+        static bool IsActualSaveFileName(string name, GameEngine engineA, GameEngine engineB) =>
+            GameLibrary.IsLooseSaveFileName(name, engineA) ||
+            GameLibrary.IsLooseSaveFileName(name, engineB) ||
+            name.EndsWith(".xpe", StringComparison.OrdinalIgnoreCase) ||
+            name.EndsWith(".dat", StringComparison.OrdinalIgnoreCase);
+
+        string newSaveDirPrefix = newSaveDir + Path.DirectorySeparatorChar;
+        var copiedLocalFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool copiedLocalSaveToNewSaveDir = false;
+
+        void CopyLocalFile(string src, string dst)
+        {
+            string dstFull = Path.GetFullPath(dst);
+            if (copiedLocalFiles.Contains(dstFull))
+                return;
+            string? dstParent = Path.GetDirectoryName(dstFull);
+            if (!string.IsNullOrEmpty(dstParent))
+                Directory.CreateDirectory(dstParent);
+            File.Copy(src, dstFull, overwrite: true);
+            copiedLocalFiles.Add(dstFull);
+            if (dstFull.StartsWith(newSaveDirPrefix, StringComparison.OrdinalIgnoreCase) &&
+                IsActualSaveFileName(Path.GetFileName(dstFull), oldEngine, newEngine))
+            {
+                copiedLocalSaveToNewSaveDir = true;
+            }
+        }
+
+        void CopyDirFiles(string srcDir, string dstDir)
         {
             if (!Directory.Exists(srcDir))
                 return;
             foreach (string src in Directory.EnumerateFiles(srcDir, "*", SearchOption.AllDirectories))
             {
                 string rel = Path.GetRelativePath(srcDir, src);
-                string dst = Path.Combine(dstDir, rel);
-                if (!overwrite && File.Exists(dst))
-                    continue;
-                string? dstParent = Path.GetDirectoryName(dst);
-                if (!string.IsNullOrEmpty(dstParent))
-                    Directory.CreateDirectory(dstParent);
-                File.Copy(src, dst, overwrite);
+                CopyLocalFile(src, Path.Combine(dstDir, rel));
             }
-        }
-
-        static bool HasActualSaveFile(string dir, GameEngine engineA, GameEngine engineB)
-        {
-            if (!Directory.Exists(dir))
-                return false;
-            foreach (string f in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
-            {
-                string name = Path.GetFileName(f);
-                if (GameLibrary.IsLooseSaveFileName(name, engineA) ||
-                    GameLibrary.IsLooseSaveFileName(name, engineB) ||
-                    name.EndsWith(".xpe", StringComparison.OrdinalIgnoreCase) ||
-                    name.EndsWith(".dat", StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-            return false;
         }
 
         // 1. Preserve all standard base-game save folders (even if the currently selected mod's
         //    SaveFolder has not been created yet).
-        bool copiedLocalSaveToNewSaveDir = false;
         string[] standardSaveSubs = ["SaveData", "save", "Savedata", "SAVE"];
         foreach (string sub in standardSaveSubs)
         {
             string candidate = Path.Combine(oldEffective, sub);
             if (!Directory.Exists(candidate))
                 continue;
-            string dest = Path.Combine(newEffective, sub);
-            CopyDirFiles(candidate, dest);
-            if (string.Equals(Path.GetFullPath(dest).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                    newSaveDir, StringComparison.OrdinalIgnoreCase) &&
-                HasActualSaveFile(candidate, oldEngine, newEngine))
-            {
-                copiedLocalSaveToNewSaveDir = true;
-            }
+            CopyDirFiles(candidate, Path.Combine(newEffective, sub));
         }
 
         // 2. Preserve all INI-configured custom save subfolders (e.g. SaveDataCN / mod SaveFolder).
@@ -390,20 +385,14 @@ public static class BinaryInstaller
                 !Path.IsPathRooted(relConfigured) &&
                 relConfigured != ".")
             {
-                string dest = Path.Combine(newEffective, relConfigured);
-                CopyDirFiles(configuredDir, dest);
-                if (string.Equals(Path.GetFullPath(dest).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                        newSaveDir, StringComparison.OrdinalIgnoreCase) &&
-                    HasActualSaveFile(configuredDir, oldEngine, newEngine))
-                {
-                    copiedLocalSaveToNewSaveDir = true;
-                }
+                CopyDirFiles(configuredDir, Path.Combine(newEffective, relConfigured));
             }
         }
 
         // 3. Preserve top-level loose save files from both oldEffective and (for wrapped games) oldGameFull.
-        //    Active local loose saves always overwrite bundled files in the replacement; only another
-        //    already-copied local save in newSaveDir takes precedence over an inactive loose file.
+        //    Copy the active loose source first so it always takes precedence over the inactive source
+        //    and over any bundled replacement files, while never overwriting local saves already copied
+        //    into newSaveDir by steps 1-2.
         bool replacementUsesSubfolder = newSaveInsideStaged && !newSameAsRoot && Directory.Exists(newSaveDir);
         if (!replacementUsesSubfolder && newEngine == GameEngine.System4 && newSaveInsideStaged && !newSameAsRoot)
         {
@@ -415,9 +404,7 @@ public static class BinaryInstaller
             }
         }
         string looseDestDir = (oldSameAsRoot && replacementUsesSubfolder) ? newSaveDir : newEffective;
-        bool looseOverwrite = !string.Equals(looseDestDir, newSaveDir, StringComparison.OrdinalIgnoreCase) ||
-                              !copiedLocalSaveToNewSaveDir;
-        void CopyLooseSavesFrom(string srcDir, bool overwriteExisting)
+        void CopyLooseSavesFrom(string srcDir)
         {
             if (!Directory.Exists(srcDir))
                 return;
@@ -426,24 +413,22 @@ public static class BinaryInstaller
                 string fileName = Path.GetFileName(src);
                 if (!GameLibrary.IsLooseSaveFileName(fileName, oldEngine))
                     continue;
-                Directory.CreateDirectory(looseDestDir);
-                string dst = Path.Combine(looseDestDir, fileName);
-                if (overwriteExisting || !File.Exists(dst))
-                    File.Copy(src, dst, overwrite: overwriteExisting);
+                CopyLocalFile(src, Path.Combine(looseDestDir, fileName));
             }
         }
-        bool outerIsActive = !string.Equals(oldGameFull, oldEffective, StringComparison.OrdinalIgnoreCase) &&
+        bool hasDistinctOuter = !string.Equals(oldGameFull, oldEffective, StringComparison.OrdinalIgnoreCase);
+        bool outerIsActive = hasDistinctOuter &&
                              string.Equals(oldSaveDir, oldGameFull, StringComparison.OrdinalIgnoreCase);
         if (outerIsActive)
         {
-            CopyLooseSavesFrom(oldEffective, looseOverwrite);
-            CopyLooseSavesFrom(oldGameFull, looseOverwrite);
+            CopyLooseSavesFrom(oldGameFull);
+            CopyLooseSavesFrom(oldEffective);
         }
         else
         {
-            if (!string.Equals(oldGameFull, oldEffective, StringComparison.OrdinalIgnoreCase))
-                CopyLooseSavesFrom(oldGameFull, looseOverwrite);
-            CopyLooseSavesFrom(oldEffective, looseOverwrite);
+            CopyLooseSavesFrom(oldEffective);
+            if (hasDistinctOuter)
+                CopyLooseSavesFrom(oldGameFull);
         }
 
         // 4. Preserve the active oldSaveDir (if it is an existing subdirectory inside oldGameDir),
@@ -460,7 +445,7 @@ public static class BinaryInstaller
             }
             if (newSaveInsideStaged && !newSameAsRoot && !copiedLocalSaveToNewSaveDir)
             {
-                CopyDirFiles(oldSaveDir, newSaveDir, overwrite: true);
+                CopyDirFiles(oldSaveDir, newSaveDir);
             }
         }
     }
