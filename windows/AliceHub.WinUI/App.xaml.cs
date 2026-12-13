@@ -19,6 +19,7 @@ public partial class App : Application
     public static DeveloperConfig DevConfig { get; internal set; } = new();
     public static DeveloperLogger Logger { get; private set; } = null!;
     public static MainWindow? MainAppWindow { get; private set; }
+    private static bool _isLaunched;
     internal static SemaphoreSlim StorageOperations { get; } = new(1);
     public static UpdateCheckResult? LatestUpdateCheck { get; set; }
 
@@ -59,7 +60,8 @@ public partial class App : Application
         Settings = settings;
         DevConfig = DeveloperConfig.Load(root);
         Logger = new DeveloperLogger(root);
-        ApplyPalette();
+        if (_isLaunched)
+            ApplyPalette();
         DataRoot = root;
         Downloads = downloads;
         WebDav?.Dispose();
@@ -96,6 +98,8 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        _isLaunched = true;
+        ApplyPalette();
         MainAppWindow = new MainWindow();
         MainAppWindow.ApplyTheme(Settings.Theme);
         MainAppWindow.Activate();
@@ -107,12 +111,16 @@ public partial class App : Application
 
     internal static void ApplyPalette()
     {
+        if (!_isLaunched || Current?.Resources?.ThemeDictionaries is not { } themes)
+            return;
+
         Apply("Light", false);
         Apply("Default", true);
 
         void Apply(string key, bool dark)
         {
-            var dictionary = (ResourceDictionary)Current.Resources.ThemeDictionaries[key];
+            if (!themes.TryGetValue(key, out object? rawDict) || rawDict is not ResourceDictionary dictionary)
+                return;
             var colors = AppearancePalette.Resolve(Settings.Palette, Settings.CustomPaletteColor, dark);
             Set("HubBackgroundBrush", colors.Background);
             Set("HubSurfaceBrush", colors.Surface);
@@ -122,8 +130,11 @@ public partial class App : Application
             Set("HubChipBrush", colors.Chip);
             Set("HubChipTextBrush", colors.ChipText);
 
-            void Set(string resource, uint rgb) => ((SolidColorBrush)dictionary[resource]).Color =
-                ColorHelper.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+            void Set(string resource, uint rgb)
+            {
+                if (dictionary.TryGetValue(resource, out object? rawBrush) && rawBrush is SolidColorBrush brush)
+                    brush.Color = ColorHelper.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+            }
         }
     }
 
