@@ -1870,7 +1870,7 @@ class XSystem4Activity : SDLActivity() {
         }
         GameCatalog.writeRunningGameRoot(this, gameRoot)
         val devCfg = launchConfig
-        SDLActivity.nativeSetenv("ALICEHUB_TARGET_FPS", targetFps.toString())
+        devCfg.applyRenderSettings(SDLActivity::nativeSetenv)
         val crashLogPath = java.io.File(getExternalFilesDir(null) ?: filesDir, "crash.log").absolutePath
         SDLActivity.nativeSetenv("XSYSTEM4_CRASH_LOG_PATH", crashLogPath)
         val aiLaunchCfg = AiTranslateConfig.load(this).effectiveForGame(currentAiTranslateGameKey())
@@ -1885,14 +1885,8 @@ class XSystem4Activity : SDLActivity() {
         if (devCfg.sdlVerboseLog) {
             SDLActivity.nativeSetenv("ALICEHUB_SDL_VERBOSE", "1")
         }
-        if (devCfg.glesDebugEnabled) {
-            SDLActivity.nativeSetenv("ALICEHUB_GLES_DEBUG", "1")
-        }
         if (devCfg.resumeTraceEnabled || devCfg.fullLogEnabled) {
             SDLActivity.nativeSetenv("ALICEHUB_RESUME_TRACE", "1")
-        }
-        if (devCfg.forceRgbaFbo) {
-            SDLActivity.nativeSetenv("ALICEHUB_FORCE_RGBA_FBO", "1")
         }
         val effectiveEngineLogLv = devCfg.effectiveEngineLogLevel()
         if (effectiveEngineLogLv > 0) {
@@ -1900,9 +1894,6 @@ class XSystem4Activity : SDLActivity() {
         }
         if (devCfg.sys35RendererOverride != DeveloperConfig.RENDERER_AUTO) {
             SDLActivity.nativeSetenv("ALICEHUB_2D_RENDERER", devCfg.sys35RendererOverride)
-        }
-        if (devCfg.vsyncOverride != DeveloperConfig.VSYNC_AUTO) {
-            SDLActivity.nativeSetenv("ALICEHUB_FORCE_VSYNC", devCfg.vsyncOverride)
         }
         if (devCfg.audioDriverOverride != DeveloperConfig.AUDIO_AUTO) {
             SDLActivity.nativeSetenv("SDL_AUDIODRIVER", devCfg.audioDriverOverride)

@@ -59,6 +59,14 @@ object DeveloperConfig {
         val extraEngineArgs: String = "",
         val targetFps: Int = DEFAULT_TARGET_FPS,
     ) {
+        /** Applied on the SDL thread before both gameplay and the System 4 benchmark. */
+        internal fun applyRenderSettings(setEnv: (String, String) -> Unit) {
+            setEnv("ALICEHUB_TARGET_FPS", targetFps.toString())
+            if (vsyncOverride != VSYNC_AUTO) setEnv("ALICEHUB_FORCE_VSYNC", vsyncOverride)
+            if (forceRgbaFbo) setEnv("ALICEHUB_FORCE_RGBA_FBO", "1")
+            if (glesDebugEnabled) setEnv("ALICEHUB_GLES_DEBUG", "1")
+        }
+
         /**
          * Unified engine log level exposed via `ALICEHUB_ENGINE_LOG_LEVEL` to System 1-3 & System 4:
          * 0 = engine default, 1 = Error only, 2 = Warning+, 3 = Info+, 4 = Debug+, 5 = Verbose.

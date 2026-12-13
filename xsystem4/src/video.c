@@ -41,6 +41,12 @@
 #include <android/log.h>
 #include <jni.h>
 static volatile uint64_t android_rendered_frames = 0;
+// Render thread only. The test uses the same instant as the HUD, before limiter sleep.
+static int64_t last_swap_ns;
+int64_t gfx_android_last_swap_ns(void)
+{
+	return last_swap_ns;
+}
 #endif
 static bool effective_wait_vsync(bool requested);
 
@@ -2468,6 +2474,7 @@ void gfx_swap(void)
 
 #ifdef __ANDROID__
 	int64_t after_swap_ns = android_monotonic_ns();
+	last_swap_ns = after_swap_ns;
 	frame_stats_record(after_swap_ns);
 	s_work_start_ns = frame_pacer_after_swap(&s_pacer, wait_vsync, after_swap_ns);
 	s_work_cputime_start_ns = android_thread_cputime_ns();

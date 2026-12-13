@@ -512,11 +512,15 @@ static int simulated_sleep(clockid_t id, int flags, const struct timespec *deadl
 #define clock_nanosleep simulated_sleep
 #include "frame_pacer.h"
 static uint64_t android_rendered_frames;
+static int64_t last_swap_ns;
 static struct android_frame_pacer s_pacer;
 static int s_refresh_hz;
 static int64_t s_refresh_check_ns;
 static unsigned collected_frames;
-static void frame_stats_record(int64_t now_ns) { assert(now_ns > 0); collected_frames++; }
+static void frame_stats_record(int64_t now_ns) {
+    assert(now_ns > 0 && last_swap_ns == now_ns);
+    collected_frames++;
+}
 #define SDL_SYSWM_ANDROID 5
 #define SDL_VERSION(x) do { (x)->major = 2; } while (0)
 
@@ -778,6 +782,14 @@ int main(void) {
     next_swap_errors[1] = NULL;
     gfx_swap();
     assert(sleeps == 11 && swap_call_idx == 2 && last_swap_succeeded);
+
+    // With VSync, the test and HUD must use the successful swap timestamp,
+    // even if the limiter subsequently sleeps until the next deadline.
+    wait_vsync = true;
+    swap_call_idx = 4;
+    now_ns += 4000000LL;
+    gfx_swap();
+    assert(sleeps == 12 && last_swap_ns == submit_ns && last_swap_ns < now_ns);
     return 0;
 }
 """

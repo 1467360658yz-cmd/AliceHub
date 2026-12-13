@@ -14,6 +14,11 @@
     native <methods>;
 }
 
+# libxsystem4 returns the completed sample buffer to the SDL Activity by name.
+-keepclassmembers class io.github.kichikuou.xsystem4.System4RenderActivity {
+    public void onRenderTestComplete(int[]);
+}
+
 # XSystem4Activity methods invoked from native engines (xsystem35, system3) via JNI GetMethodID.
 -keepclassmembers class io.github.kichikuou.xsystem4.XSystem4Activity {
     public java.lang.String inputString(java.lang.String, int);

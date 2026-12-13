@@ -172,6 +172,9 @@ elseif(ALICEHUB_LINUX)
     ../cmake/switch/hub/platform_linux.c)
 else()
   add_library(xsystem4 SHARED)
+  if(ANDROID)
+    target_sources(xsystem4 PRIVATE src/render_test.c)
+  endif()
 endif()
 
 target_compile_definitions(xsystem4 PRIVATE

@@ -88,6 +88,9 @@ void gfx_set_wait_vsync(bool wait);
 void gfx_reset_frame_pacer(void);
 void gfx_android_on_background(void);
 void gfx_android_on_foreground(void);
+#ifdef __ANDROID__
+int64_t gfx_android_last_swap_ns(void);
+#endif
 void gfx_android_delay(Uint32 ms);
 void gfx_android_pump_lifecycle(void);
 void gfx_idle_frame_sleep(Uint32 ms);

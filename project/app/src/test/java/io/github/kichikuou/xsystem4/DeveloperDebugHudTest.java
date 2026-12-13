@@ -2,6 +2,7 @@ package io.github.kichikuou.xsystem4;
 
 import android.app.Activity;
 import android.os.Looper;
+import android.util.Size;
 import android.view.ViewGroup;
 import android.widget.TextView;
 
@@ -29,6 +30,21 @@ public class DeveloperDebugHudTest {
         assertNull(DeveloperDebugHud.Companion.formatFramePercentiles((32000L << 32) | 16000L));
         assertEquals("P95 16.7 ms  P99 33.3 ms",
                 DeveloperDebugHud.Companion.formatFramePercentiles((16667L << 32) | 33333L));
+    }
+
+    @Test
+    public void benchmarkDisplaysRenderSizeEvenOnADifferentScreen() {
+        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity activity = controller.get();
+            DeveloperConfig.Config config = new DeveloperConfig.Config(false, false, false, false, false, 0, true);
+            DeveloperDebugHud hud = new DeveloperDebugHud(activity, "Sys4", config, new Size(2560, 1440));
+            ViewGroup content = activity.findViewById(android.R.id.content);
+            int before = content.getChildCount();
+            hud.attach();
+            TextView text = (TextView) ((ViewGroup) content.getChildAt(before)).getChildAt(0);
+            assertTrue(text.getText().toString(), text.getText().toString().contains("2560x1440"));
+            hud.detach();
+        }
     }
 
     @Test

@@ -10,6 +10,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Debug
 import android.os.Handler
 import android.os.Looper
+import android.util.Size
 import android.util.TypedValue
 import android.view.Choreographer
 import android.view.Gravity
@@ -30,10 +31,11 @@ import kotlin.math.roundToInt
  * - Touch Debug Overlay: draws live crosshairs, pointer IDs, raw pixel coordinates, and
  *   normalized viewport coordinates on every touch event without consuming the event.
  */
-internal class DeveloperDebugHud(
+internal class DeveloperDebugHud @JvmOverloads constructor(
     private val activity: Activity,
     private val engineLabel: String,
-    private val config: DeveloperConfig.Config
+    private val config: DeveloperConfig.Config,
+    private val renderSize: Size? = null
 ) {
     companion object {
         @JvmStatic
@@ -311,8 +313,8 @@ internal class DeveloperDebugHud(
         val line2 = String.format(
             Locale.US,
             "%dx%d  Nat:%.0fM  JVM:%.0fM",
-            dm.widthPixels,
-            dm.heightPixels,
+            renderSize?.width ?: dm.widthPixels,
+            renderSize?.height ?: dm.heightPixels,
             nativeMb,
             jvmMb
         )
