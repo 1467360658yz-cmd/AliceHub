@@ -146,9 +146,8 @@
     <string name="dev_section_engine">Engine Overrides</string>
     <string name="dev_force_rgba_title">Force RGBA FBO</string>
     <string name="dev_force_rgba_desc">Workaround for broken RGB render targets</string>
-    <string name="target_fps_title">Target frame rate</string>
-    <string name="target_fps_global">Global (%1$d FPS)</string>
-    <string name="target_fps_desc">The cap defaults to 60 FPS and takes effect on the next game launch. Actual FPS depends on the device and game. Higher rates may cause compatibility issues. VSync controls display synchronization separately.</string>
+    <string name="target_fps_title">Frame rate limit</string>
+    <string name="target_fps_desc">Applies to all games on their next launch. The default is 60 FPS. Actual FPS depends on the game and device. Higher rates may cause compatibility issues.</string>
     <string name="target_fps_value">%1$d FPS</string>
     <string name="dev_vsync_title">VSync</string>
     <string name="dev_vsync_on">On</string>
@@ -774,7 +773,7 @@
     <string name="onboarding_online_intro">Download games and updates directly from AliceHub. You can enable or disable this anytime in Settings.</string>
     <string name="settings_section_appearance">Appearance</string>
     <string name="settings_section_storage">Downloads &amp; storage</string>
-    <string name="settings_section_controls">Controls</string>
+    <string name="settings_section_controls">Gameplay</string>
     <string name="settings_section_about">Other</string>
     <string name="settings_color_palette">Color palette</string>
     <string name="palette_monet">Dynamic (Monet)</string>

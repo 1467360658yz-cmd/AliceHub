@@ -6,18 +6,12 @@ import android.widget.TextView
 
 internal fun targetFpsPicker(
     context: Context,
-    gameKey: String? = null,
     onSaved: (DeveloperConfig.Config) -> Unit
 ): AlertDialog.Builder {
     val config = DeveloperConfig.load(context)
     val choices = DeveloperConfig.TARGET_FPS_OPTIONS
-    val labels = choices.map { context.getString(R.string.target_fps_value, it) }.toMutableList()
-    val selected = if (gameKey == null) {
-        choices.indexOf(config.targetFps)
-    } else {
-        labels.add(0, context.getString(R.string.target_fps_global, config.targetFps))
-        config.gameTargetFps[gameKey]?.let { choices.indexOf(it) + 1 } ?: 0
-    }
+    val labels = choices.map { context.getString(R.string.target_fps_value, it) }
+    val selected = choices.indexOf(config.targetFps)
     val hint = TextView(context).apply {
         setText(R.string.target_fps_desc)
         setTextColor(context.getColor(R.color.ui_text_secondary))
@@ -30,11 +24,7 @@ internal fun targetFpsPicker(
         .setView(hint)
         .setSingleChoiceItems(labels.toTypedArray(), selected) { dialog, which ->
             val saved = DeveloperConfig.update(context) { current ->
-                when {
-                    gameKey == null -> current.copy(targetFps = choices[which])
-                    which == 0 -> current.copy(gameTargetFps = current.gameTargetFps - gameKey)
-                    else -> current.copy(gameTargetFps = current.gameTargetFps + (gameKey to choices[which - 1]))
-                }
+                current.copy(targetFps = choices[which])
             }
             onSaved(saved)
             dialog.dismiss()

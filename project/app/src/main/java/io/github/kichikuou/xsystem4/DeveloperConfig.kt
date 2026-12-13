@@ -58,11 +58,7 @@ object DeveloperConfig {
         val sys4SaveFormatOverride: String = SAVE_FORMAT_RSM,
         val extraEngineArgs: String = "",
         val targetFps: Int = DEFAULT_TARGET_FPS,
-        val gameTargetFps: Map<String, Int> = emptyMap()
     ) {
-        fun targetFpsFor(gameKey: String?): Int =
-            gameKey?.let { gameTargetFps[it] } ?: targetFps
-
         /**
          * Unified engine log level exposed via `ALICEHUB_ENGINE_LOG_LEVEL` to System 1-3 & System 4:
          * 0 = engine default, 1 = Error only, 2 = Warning+, 3 = Info+, 4 = Debug+, 5 = Verbose.
@@ -86,7 +82,7 @@ object DeveloperConfig {
             else -> 5
         }
 
-        fun hasAnyNonDefaultOption(): Boolean = this != Config()
+        fun hasAnyNonDefaultOption(): Boolean = this != Config(targetFps = targetFps)
 
         fun activeOverrideTags(): List<String> {
             val tags = ArrayList<String>()
@@ -99,7 +95,6 @@ object DeveloperConfig {
             if (showPerfHud) tags.add("PERF_HUD")
             if (showTouchDebug) tags.add("TOUCH_DEBUG")
             if (forceRgbaFbo) tags.add("FORCE_RGBA_FBO")
-            if (targetFps != DEFAULT_TARGET_FPS) tags.add("TARGET_FPS=$targetFps")
             if (vsyncOverride != VSYNC_AUTO) tags.add("VSYNC=$vsyncOverride")
             if (audioDriverOverride != AUDIO_AUTO) tags.add("AUDIO=$audioDriverOverride")
             if (sys35RendererOverride != RENDERER_AUTO) tags.add("2D_RENDERER=$sys35RendererOverride")
@@ -211,7 +206,6 @@ object DeveloperConfig {
     fun save(context: Context, config: Config): Config = synchronized(fileLock) {
         val normalized = config.copy(
             targetFps = config.targetFps.takeIf { it in TARGET_FPS_OPTIONS } ?: DEFAULT_TARGET_FPS,
-            gameTargetFps = config.gameTargetFps.filter { (key, fps) -> key.isNotBlank() && fps in TARGET_FPS_OPTIONS },
             xsystem35DebugLevel = config.xsystem35DebugLevel.coerceIn(MIN_SYS35_DEBUG_LEVEL, MAX_SYS35_DEBUG_LEVEL),
             vsyncOverride = normalizeVsync(config.vsyncOverride),
             audioDriverOverride = normalizeAudioDriver(config.audioDriverOverride),
@@ -245,7 +239,9 @@ object DeveloperConfig {
         save(context, transform(load(context)))
     }
 
-    fun reset(context: Context): Config = save(context, Config())
+    // Keep the user's global frame rate in the original cross-process file.
+    // Resetting developer options must leave this ordinary setting intact.
+    fun reset(context: Context): Config = update(context) { Config(targetFps = it.targetFps) }
 
     internal fun toJson(config: Config): JSONObject = JSONObject().apply {
         put("full_log_enabled", config.fullLogEnabled)
@@ -258,7 +254,6 @@ object DeveloperConfig {
         put("show_touch_debug", config.showTouchDebug)
         put("force_rgba_fbo", config.forceRgbaFbo)
         put("target_fps", config.targetFps)
-        put("game_target_fps", JSONObject(config.gameTargetFps))
         put("vsync_override", config.vsyncOverride)
         put("audio_driver_override", config.audioDriverOverride)
         put("sys35_renderer_override", config.sys35RendererOverride)
@@ -278,14 +273,6 @@ object DeveloperConfig {
         showTouchDebug = root.optBoolean("show_touch_debug", false),
         forceRgbaFbo = root.optBoolean("force_rgba_fbo", false),
         targetFps = root.optInt("target_fps").takeIf { it in TARGET_FPS_OPTIONS } ?: DEFAULT_TARGET_FPS,
-        gameTargetFps = root.optJSONObject("game_target_fps")?.let { overrides ->
-            buildMap {
-                for (key in overrides.keys()) {
-                    val fps = overrides.optInt(key)
-                    if (key.isNotBlank() && fps in TARGET_FPS_OPTIONS) put(key, fps)
-                }
-            }
-        } ?: emptyMap(),
         vsyncOverride = normalizeVsync(root.optString("vsync_override", VSYNC_AUTO)),
         audioDriverOverride = normalizeAudioDriver(root.optString("audio_driver_override", AUDIO_AUTO)),
         sys35RendererOverride = normalizeSys35Renderer(root.optString("sys35_renderer_override", RENDERER_AUTO)),

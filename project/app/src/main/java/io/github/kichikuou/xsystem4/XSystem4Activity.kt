@@ -519,9 +519,7 @@ class XSystem4Activity : SDLActivity() {
             ?.takeIf { it.isNotBlank() }
         // SDL constructs the surface in super.onCreate(), before the SDL thread calls getArguments().
         // Both must use the same launch-time value, including after a surface recreation.
-        val gameKey = launchedInstanceKey ?: GameFontSettings.gameKey(this, java.io.File(root))
-        val settings = DeveloperConfig.load(this)
-        launchConfig = settings.copy(targetFps = settings.targetFpsFor(gameKey))
+        launchConfig = DeveloperConfig.load(this)
         GameCatalog.writeRunningTargetFps(this, targetFps)
         GameCatalog.writeRunningGameRoot(this, root)
         if (!isLegacySystem3Game) {

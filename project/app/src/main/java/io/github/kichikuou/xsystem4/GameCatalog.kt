@@ -11943,10 +11943,10 @@ object GameCatalog {
     }
 
     // Only check on a same-game relaunch. Older sessions may have no FPS marker.
-    private fun runningTargetFpsChanged(context: Context, instanceKey: String): Boolean {
+    private fun runningTargetFpsChanged(context: Context): Boolean {
         val runningFps = readRunningMarkerFile(context, RUNNING_TARGET_FPS_FILE)
             ?.toIntOrNull()?.takeIf { it in DeveloperConfig.TARGET_FPS_OPTIONS } ?: return false
-        return runningFps != DeveloperConfig.load(context).targetFpsFor(instanceKey)
+        return runningFps != DeveloperConfig.load(context).targetFps
     }
 
     fun clearRunningGameRoot(context: Context) {
@@ -12152,7 +12152,7 @@ object GameCatalog {
                 (!isSys3x && !isLegacySys3 && runningTarget != null && runningTarget != launchTarget.path) ||
                 (!isLegacySys3 && runningEncoding != null && runningEncoding != GameTextEncoding.runningMarkerValue(selectedEncoding)) ||
                 (!isLegacySys3 && runningFont != null && runningFont != GameFontSettings.runningMarkerValue(selectedFont)) ||
-                runningTargetFpsChanged(activity, instanceKey)
+                runningTargetFpsChanged(activity)
             )
 
         if (running && targetMismatch) {

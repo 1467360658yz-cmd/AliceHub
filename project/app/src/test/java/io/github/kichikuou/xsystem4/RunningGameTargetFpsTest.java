@@ -50,20 +50,23 @@ public class RunningGameTargetFpsTest {
         return new File(activity.getFilesDir(), ".running_target_fps");
     }
 
-    private static void setRates(Activity activity, int global, JSONObject overrides) throws Exception {
-        JSONObject config = new JSONObject().put("target_fps", global).put("game_target_fps", overrides);
+    private static void setRate(Activity activity, int global, String legacyGameKey) throws Exception {
+        JSONObject config = new JSONObject().put("target_fps", global);
+        if (legacyGameKey != null) {
+            config.put("game_target_fps", new JSONObject().put(legacyGameKey, 60));
+        }
         Files.write(new File(activity.getFilesDir(), "developer_settings.json").toPath(),
                 config.toString().getBytes(StandardCharsets.UTF_8));
     }
 
-    @Test public void changedEffectiveRateRequiresConfirmationForEveryEngine() throws Exception {
+    @Test public void changedGlobalRateRequiresConfirmationForEveryEngine() throws Exception {
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
             Activity activity = controller.get();
             for (String entry : new String[]{"Rance10.ain", "System39.ini", "ADISK.DAT"}) {
                 Item item = runningGame(activity, entry);
                 String key = GameFontSettings.INSTANCE.gameKey(activity, item.getPath());
                 GameCatalog.INSTANCE.writeRunningTargetFps(activity, 60);
-                setRates(activity, 60, new JSONObject().put(key, 120));
+                setRate(activity, 120, key);
                 GameCatalog.INSTANCE.launchGameItem(activity, item);
                 assertNull(entry, Shadows.shadowOf(activity).getNextStartedActivity());
                 AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
@@ -77,12 +80,12 @@ public class RunningGameTargetFpsTest {
         }
     }
 
-    @Test public void matchingOverrideAndMissingLegacyMarkerStillResume() throws Exception {
+    @Test public void staleGameRateAndMissingLegacyMarkerDoNotPromptForRestart() throws Exception {
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
             Activity activity = controller.get();
             Item item = runningGame(activity, "Rance10.ain");
             String key = GameFontSettings.INSTANCE.gameKey(activity, item.getPath());
-            setRates(activity, 90, new JSONObject().put(key, 120));
+            setRate(activity, 120, key);
             for (String stored : new String[]{null, "invalid", "144", "120"}) {
                 if (stored != null) Files.write(marker(activity).toPath(), stored.getBytes(StandardCharsets.UTF_8));
                 GameCatalog.INSTANCE.launchGameItem(activity, item);
@@ -92,8 +95,13 @@ public class RunningGameTargetFpsTest {
                 assertNull(ShadowAlertDialog.getLatestAlertDialog());
             }
 
-            // Removing the override switches back to the global cap on the next launch.
-            setRates(activity, 90, new JSONObject());
+            // Saving the settings drops the obsolete game key without changing the cap.
+            setRate(activity, 120, null);
+            GameCatalog.INSTANCE.launchGameItem(activity, item);
+            assertNotNull(Shadows.shadowOf(activity).getNextStartedActivity());
+            assertNull(ShadowAlertDialog.getLatestAlertDialog());
+
+            setRate(activity, 90, null);
             GameCatalog.INSTANCE.launchGameItem(activity, item);
             assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
             assertTrue(ShadowAlertDialog.getLatestAlertDialog().isShowing());

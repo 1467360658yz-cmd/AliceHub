@@ -149,11 +149,6 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         }
         findViewById<View>(R.id.btn_hub_switch_boot_entry).setOnClickListener { showBootEntryDialog() }
         findViewById<View>(R.id.btn_hub_text_encoding).setOnClickListener { showTextEncodingDialog() }
-        findViewById<View>(R.id.btn_hub_target_fps).setOnClickListener {
-            if (isFinishing || isDestroyed) return@setOnClickListener
-            val gameKey = GameFontSettings.gameKey(this, selectedItem?.path) ?: return@setOnClickListener
-            trackDialog(targetFpsPicker(this, gameKey) { updateTargetFpsRow(selectedItem, it) }.show())
-        }
         findViewById<View>(R.id.btn_hub_play).setOnClickListener { onPrimaryPlayClicked() }
         findViewById<View>(R.id.btn_hub_online_install).setOnClickListener { openOnlineInstall() }
         findViewById<View>(R.id.btn_hub_local_install).setOnClickListener { openLocalInstall() }
@@ -684,7 +679,6 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
             encodingValue.text = ""
         }
 
-        updateTargetFpsRow(curItem)
         val onlineBtn = findViewById<Button>(R.id.btn_hub_online_install)
         val localBtn = findViewById<Button>(R.id.btn_hub_local_install)
         val modMgrBtn = findViewById<Button>(R.id.btn_hub_mod_manager)
@@ -904,24 +898,6 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
                 .setNegativeButton(R.string.cancel, null)
                 .show()
         )
-    }
-
-    private fun updateTargetFpsRow(item: Item?, savedConfig: DeveloperConfig.Config? = null) {
-        val row = findViewById<View>(R.id.hub_target_fps_row)
-        if (item == null || item.error != null) {
-            row.visibility = View.GONE
-            return
-        }
-        val config = savedConfig ?: DeveloperConfig.load(this)
-        val gameFps = if (config.gameTargetFps.isEmpty()) null else {
-            GameFontSettings.gameKey(this, item.path)?.let { config.gameTargetFps[it] }
-        }
-        findViewById<TextView>(R.id.hub_target_fps_value).text = if (gameFps == null) {
-            getString(R.string.target_fps_global, config.targetFps)
-        } else {
-            getString(R.string.target_fps_value, gameFps)
-        }
-        row.visibility = View.VISIBLE
     }
 
     private fun showTextEncodingDialog() {

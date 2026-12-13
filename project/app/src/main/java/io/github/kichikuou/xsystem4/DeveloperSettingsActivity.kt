@@ -61,7 +61,6 @@ class DeveloperSettingsActivity : ThemedActivity() {
 
     private lateinit var switchForceRgba: Switch
     private lateinit var valueVsync: TextView
-    private lateinit var valueTargetFps: TextView
     private lateinit var valueAudioDriver: TextView
     private lateinit var valueSys35Renderer: TextView
     private lateinit var valueSys4SaveFormat: TextView
@@ -151,7 +150,6 @@ class DeveloperSettingsActivity : ThemedActivity() {
 
         switchForceRgba = findViewById(R.id.switch_dev_force_rgba)
         valueVsync = findViewById(R.id.value_dev_vsync)
-        valueTargetFps = findViewById(R.id.value_dev_target_fps)
         valueAudioDriver = findViewById(R.id.value_dev_audio_driver)
         valueSys35Renderer = findViewById(R.id.value_dev_sys35_renderer)
         valueSys4SaveFormat = findViewById(R.id.value_dev_sys4_save_format)
@@ -230,12 +228,6 @@ class DeveloperSettingsActivity : ThemedActivity() {
             updateConfig { it.copy(forceRgbaFbo = !it.forceRgbaFbo) }
         }
         findViewById<View>(R.id.row_dev_vsync).setOnClickListener { showVsyncPicker() }
-        findViewById<View>(R.id.row_dev_target_fps).setOnClickListener {
-            showTrackedDialog(targetFpsPicker(this) {
-                config = it
-                bindConfigToUi()
-            })
-        }
         findViewById<View>(R.id.row_dev_audio_driver).setOnClickListener { showAudioDriverPicker() }
         findViewById<View>(R.id.row_dev_sys35_renderer).setOnClickListener { showSys35RendererPicker() }
         findViewById<View>(R.id.row_dev_sys4_save_format).setOnClickListener { showSys4SaveFormatPicker() }
@@ -274,7 +266,6 @@ class DeveloperSettingsActivity : ThemedActivity() {
 
         switchForceRgba.isChecked = config.forceRgbaFbo
         valueVsync.text = vsyncLabel(config.vsyncOverride)
-        valueTargetFps.text = getString(R.string.target_fps_value, config.targetFps)
         valueAudioDriver.text = audioDriverLabel(config.audioDriverOverride)
         valueSys35Renderer.text = sys35RendererLabel(config.sys35RendererOverride)
         valueSys4SaveFormat.text = sys4SaveFormatLabel(config.sys4SaveFormatOverride)

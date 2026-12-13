@@ -10,9 +10,7 @@ import android.view.SurfaceHolder;
 import android.widget.TextView;
 
 import org.json.JSONObject;
-import org.junit.Rule;
 import org.junit.Test;
-import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.libsdl.app.SDLSurface;
 import org.robolectric.Robolectric;
@@ -30,17 +28,13 @@ import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 
-import kotlin.Unit;
-
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34)
 @ConscryptMode(ConscryptMode.Mode.OFF)
 public class TargetFpsTest {
-    @Rule public final TemporaryFolder temp = new TemporaryFolder();
-
-    @Test public void reloadsExternalSettingsAndIgnoresUnsupportedRates() throws Exception {
+    @Test public void reloadsGlobalRateAndDropsLegacyGameRatesOnSave() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
         File file = new File(context.getFilesDir(), "developer_settings.json");
         JSONObject settings = new JSONObject().put("vsync_override", "off");
@@ -52,49 +46,58 @@ public class TargetFpsTest {
         Files.write(file.toPath(), settings.toString().getBytes(StandardCharsets.UTF_8));
         DeveloperConfig.Config loaded = DeveloperConfig.INSTANCE.load(context);
         assertEquals(60, loaded.getTargetFps());
-        assertEquals(30, loaded.targetFpsFor("one"));
-        assertFalse(loaded.getGameTargetFps().containsKey("two"));
         assertEquals(DeveloperConfig.VSYNC_OFF, loaded.getVsyncOverride());
 
         settings.put("target_fps", 120);
         Files.write(file.toPath(), settings.toString().getBytes(StandardCharsets.UTF_8));
         loaded = DeveloperConfig.INSTANCE.load(context);
-        assertEquals(120, loaded.targetFpsFor("two"));
-        assertEquals(30, loaded.targetFpsFor("one"));
+        assertEquals(120, loaded.getTargetFps());
+        DeveloperConfig.INSTANCE.save(context, loaded);
+        JSONObject saved = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+        assertEquals(120, saved.getInt("target_fps"));
+        assertFalse(saved.has("game_target_fps"));
+        assertEquals(DeveloperConfig.VSYNC_OFF, saved.getString("vsync_override"));
     }
 
-    @Test public void globalAndLinkedInstallChoicesRemainIndependent() throws Exception {
+    @Test public void ordinarySettingsEditsExistingGlobalRate() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
-        DeveloperConfig.INSTANCE.reset(context);
-        String a = GameFontSettings.INSTANCE.gameKey(context, temp.newFolder("one", "Game"));
-        String b = GameFontSettings.INSTANCE.gameKey(context, temp.newFolder("two", "Game"));
-        assertNotEquals(a, b);
-        try (ActivityController<DeveloperSettingsActivity> controller =
-                     Robolectric.buildActivity(DeveloperSettingsActivity.class).setup()) {
-            DeveloperSettingsActivity activity = controller.get();
-            TextView label = activity.findViewById(R.id.value_dev_target_fps);
-            assertEquals("60 FPS", label.getText().toString());
-            activity.findViewById(R.id.row_dev_target_fps).performClick();
-            AlertDialog global = ShadowAlertDialog.getLatestAlertDialog();
-            assertEquals(4, global.getListView().getCount());
-            Shadows.shadowOf(global).clickOnItem(2);
+        File file = new File(context.getFilesDir(), "developer_settings.json");
+        JSONObject settings = new JSONObject().put("target_fps", 90).put("vsync_override", "off");
+        Files.write(file.toPath(), settings.toString().getBytes(StandardCharsets.UTF_8));
+        try (ActivityController<SettingsActivity> controller =
+                     Robolectric.buildActivity(SettingsActivity.class).setup()) {
+            SettingsActivity activity = controller.get();
+            TextView label = activity.findViewById(R.id.value_settings_target_fps);
             assertEquals("90 FPS", label.getText().toString());
-
-            AlertDialog game = TargetFpsPickerKt.targetFpsPicker(activity, a, cfg -> Unit.INSTANCE).show();
-            assertEquals(5, game.getListView().getCount());
-            Shadows.shadowOf(game).clickOnItem(4);
+            activity.findViewById(R.id.row_settings_target_fps).performClick();
+            AlertDialog picker = ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals(4, picker.getListView().getCount());
+            assertEquals(2, picker.getListView().getCheckedItemPosition());
+            Shadows.shadowOf(picker).clickOnItem(3);
+            assertEquals("120 FPS", label.getText().toString());
             DeveloperConfig.Config loaded = DeveloperConfig.INSTANCE.load(context);
-            assertEquals(120, loaded.targetFpsFor(a));
-            assertEquals(90, loaded.targetFpsFor(b));
-            assertEquals(DeveloperConfig.VSYNC_AUTO, loaded.getVsyncOverride());
-            game = TargetFpsPickerKt.targetFpsPicker(activity, a, cfg -> Unit.INSTANCE).show();
-            Shadows.shadowOf(game).clickOnItem(0);
-            loaded = DeveloperConfig.INSTANCE.load(context);
-            assertEquals(90, loaded.targetFpsFor(a));
-            assertFalse(loaded.getGameTargetFps().containsKey(a));
-        } finally {
-            DeveloperConfig.INSTANCE.reset(context);
+            assertEquals(120, loaded.getTargetFps());
+            assertEquals(DeveloperConfig.VSYNC_OFF, loaded.getVsyncOverride());
         }
+    }
+
+    @Test public void gameAndDeveloperSettingsNoLongerExposeRateControls() {
+        Context context = RuntimeEnvironment.getApplication();
+        String app = context.getResources().getResourcePackageName(R.id.row_settings_target_fps);
+        for (String id : new String[]{"hub_target_fps_row", "btn_hub_target_fps", "row_dev_target_fps"}) {
+            assertEquals(id, 0, context.getResources().getIdentifier(id, "id", app));
+        }
+    }
+
+    @Test public void resettingDeveloperOptionsPreservesGlobalRate() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        File file = new File(context.getFilesDir(), "developer_settings.json");
+        JSONObject settings = new JSONObject().put("target_fps", 120).put("vsync_override", "off");
+        Files.write(file.toPath(), settings.toString().getBytes(StandardCharsets.UTF_8));
+        DeveloperConfig.INSTANCE.reset(context);
+        DeveloperConfig.Config reset = DeveloperConfig.INSTANCE.load(context);
+        assertEquals(120, reset.getTargetFps());
+        assertEquals(DeveloperConfig.VSYNC_AUTO, reset.getVsyncOverride());
     }
 
     // Display.Mode has a hidden constructor in the SDK. Supply the modes an

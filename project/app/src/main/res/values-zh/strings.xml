@@ -145,9 +145,8 @@
     <string name="dev_section_engine">引擎覆写</string>
     <string name="dev_force_rgba_title">强制 RGBA 帧缓冲</string>
     <string name="dev_force_rgba_desc">兼容部分手机 RGB 渲染异常</string>
-    <string name="target_fps_title">目标帧率</string>
-    <string name="target_fps_global">跟随全局（%1$d FPS）</string>
-    <string name="target_fps_desc">帧率上限默认为 60 FPS，下次启动游戏时生效。实际帧率受设备和游戏限制，高帧率可能引发兼容性问题。垂直同步可单独设置。</string>
+    <string name="target_fps_title">全局帧率上限</string>
+    <string name="target_fps_desc">适用于所有游戏，下次启动游戏时生效。默认 60 FPS。实际帧率受游戏和设备限制，高帧率可能影响兼容性。</string>
     <string name="dev_vsync_title">VSync 垂直同步</string>
     <string name="dev_vsync_on">开启</string>
     <string name="dev_vsync_off">关闭</string>
@@ -772,7 +771,7 @@
     <string name="onboarding_online_intro">直接在 AliceHub 中下载游戏与更新，之后可在设置中开启或关闭。</string>
     <string name="settings_section_appearance">外观与显示</string>
     <string name="settings_section_storage">下载与储存</string>
-    <string name="settings_section_controls">操控</string>
+    <string name="settings_section_controls">游戏</string>
     <string name="settings_section_about">其他</string>
     <string name="settings_color_palette">主题配色</string>
     <string name="palette_monet">莫奈取色</string>

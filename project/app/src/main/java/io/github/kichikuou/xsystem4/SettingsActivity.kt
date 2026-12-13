@@ -128,6 +128,8 @@ class SettingsActivity : ThemedActivity() {
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_refresh, accent))
         findViewById<ImageView>(R.id.icon_settings_download_concurrency)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_download_concurrency, accent))
+        findViewById<ImageView>(R.id.icon_settings_target_fps)
+            .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_tune, accent))
         findViewById<ImageView>(R.id.icon_settings_touch_guide)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_touch_guide, accent))
         findViewById<ImageView>(R.id.icon_settings_gamepad)
@@ -185,6 +187,10 @@ class SettingsActivity : ThemedActivity() {
         }
         findViewById<View>(R.id.row_settings_download_concurrency).setOnClickListener {
             showDownloadConcurrencyDialog()
+        }
+        findViewById<View>(R.id.row_settings_target_fps).setOnClickListener {
+            if (isFinishing || isDestroyed) return@setOnClickListener
+            trackDialog(targetFpsPicker(this) { bindTargetFps(it.targetFps) }.show())
         }
         findViewById<View>(R.id.row_settings_touch_guide).setOnClickListener {
             TouchControlsGuide.showDialog(
@@ -454,7 +460,15 @@ class SettingsActivity : ThemedActivity() {
         return super.onOptionsItemSelected(item)
     }
 
+    private fun bindTargetFps(fps: Int) {
+        val label = getString(R.string.target_fps_value, fps)
+        findViewById<TextView>(R.id.value_settings_target_fps).text = label
+        findViewById<View>(R.id.row_settings_target_fps).contentDescription =
+            getString(R.string.target_fps_title) + ", " + label
+    }
+
     private fun refreshSettingsUi() {
+        bindTargetFps(DeveloperConfig.load(this).targetFps)
         val mode = AppSettings.getThemeMode(this)
         findViewById<TextView>(R.id.value_settings_theme).text = when (mode) {
             AppSettings.THEME_LIGHT -> getString(R.string.theme_light)
