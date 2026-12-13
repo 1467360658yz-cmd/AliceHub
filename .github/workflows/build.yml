@@ -476,7 +476,7 @@ jobs:
           if-no-files-found: error
 
   windows:
-    name: Build Windows x64 Installer and Portable ZIP
+    name: Build Windows x64 Installer
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -554,17 +554,13 @@ jobs:
             -p:AliceHubGitCommit=$headSha `
             -o build-windows/winui-publish
 
-      - name: Package Portable ZIP (WinUI 3 + Engines) and Verify DLLs
+      - name: Stage Windows installer files and verify DLLs
         run: |
           set -euo pipefail
-          SHORT_SHA="${GITHUB_SHA:0:7}"
-          if [ -z "${SHORT_SHA}" ]; then
-            SHORT_SHA=$(git rev-parse --short=7 HEAD 2>/dev/null || echo "unknown")
-          fi
           chmod +x cmake/windows/package-portable.sh
           ./cmake/windows/package-portable.sh \
             build-windows \
-            "AliceHub-${SHORT_SHA}-windows-x86_64.zip" \
+            - \
             build-windows/portable-stage \
             build-windows/winui-publish
 
@@ -612,6 +608,10 @@ jobs:
       - name: Build and test Windows x64 installer
         shell: pwsh
         run: |
+          $stage = "build-windows/portable-stage/AliceHub/engines/share"
+          foreach ($path in 'system3/fonts/MTLc3m.ttf', 'xsystem35/fonts/mincho.ttf', 'alicehub/xsystem4/fonts/HanaMinA.ttf', 'alicehub/xsystem35/soundfonts/TimGM6mb.sf2') {
+            if (Test-Path "$stage/$path") { throw "Redundant asset in installer input: $path" }
+          }
           $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (!(Test-Path $compiler)) {
             choco install innosetup --version=6.4.3 -y --no-progress
@@ -627,11 +627,4 @@ jobs:
           name: AliceHub-windows-x86_64-setup
           path: AliceHub-*-windows-x86_64-setup.exe
           compression-level: 0
-          if-no-files-found: error
-
-      - name: Upload Windows x64 Portable ZIP
-        uses: actions/upload-artifact@v4
-        with:
-          name: AliceHub-windows-x86_64
-          path: AliceHub-*-windows-x86_64.zip
           if-no-files-found: error

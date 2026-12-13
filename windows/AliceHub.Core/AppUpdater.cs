@@ -33,7 +33,6 @@ public static class AppUpdater
             : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(release.TagName)));
         string staging = Path.GetFullPath(Path.Combine(dataRoot, ".staging", "app-update", safeTag));
         string zip = Path.Combine(staging, release.AssetName);
-        string part = zip + ".part";
         string extracted = Path.Combine(staging, "extracted");
 
         RejectReparsePath(staging);
@@ -44,37 +43,8 @@ public static class AppUpdater
         using (File.Open(Path.Combine(staging, ".stage-lock"), FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, release.DownloadUrl);
-            request.Headers.UserAgent.ParseAdd("AliceHub-WinUI/1.0");
-            using HttpResponseMessage response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-            response.EnsureSuccessStatusCode();
-            long total = release.SizeBytes > 0 ? release.SizeBytes : response.Content.Headers.ContentLength ?? 0;
-            long received = 0;
-            using var hash = release.Sha256 is null ? null : IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            await using (Stream input = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
-            await using (var output = new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
-            {
-                byte[] buffer = new byte[81920];
-                progress?.Report(new("download", 0, total, total > 0 ? 0 : null));
-                int count;
-                while ((count = await input.ReadAsync(buffer, ct).ConfigureAwait(false)) != 0)
-                {
-                    received += count;
-                    if (release.SizeBytes > 0 && received > release.SizeBytes)
-                        throw new InvalidDataException("Update ZIP size does not match the release.");
-                    hash?.AppendData(buffer, 0, count);
-                    await output.WriteAsync(buffer.AsMemory(0, count), ct).ConfigureAwait(false);
-                    progress?.Report(new("download", received, total, total > 0 ? Math.Min(100, 100.0 * received / total) : null));
-                }
-            }
-
-            if (received == 0 || (release.SizeBytes > 0 && received != release.SizeBytes))
-                throw new InvalidDataException("Update ZIP is empty or its size does not match the release.");
-            if (hash is not null && !string.Equals(Convert.ToHexString(hash.GetHashAndReset()), release.Sha256, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("Update ZIP SHA-256 does not match the release.");
-
-            File.Move(part, zip);
-            progress?.Report(new("extract", received, total, null));
+            long received = await DownloadAsync(http, release, zip, progress, ct).ConfigureAwait(false);
+            progress?.Report(new("extract", received, received, null));
             await ExtractAsync(zip, extracted, ct).ConfigureAwait(false);
             string payload = ResolvePayloadRoot(extracted);
             return new StagedAppUpdate(release.TagName, zip, payload, staging);
@@ -84,6 +54,67 @@ public static class AppUpdater
             TryDeleteDirectory(staging);
             throw;
         }
+    }
+
+    public static async Task<string> DownloadInstallerAsync(HttpClient http, UpdateReleaseInfo release,
+        IProgress<AppUpdateProgress>? progress = null, CancellationToken ct = default)
+    {
+        string name = $"AliceHub-{release.TagName}{UpdateChecker.InstallerSuffix}";
+        string url = $"https://github.com/TomorrowX6/AliceHub/releases/download/{Uri.EscapeDataString(release.TagName)}/{name}";
+        if (!IsSafePathComponent(name) || name.Contains("..", StringComparison.Ordinal)
+            || release.AssetName != name || release.DownloadUrl != url || release.SizeBytes <= 0 || release.Sha256 is null)
+            throw new InvalidDataException("Invalid installer metadata.");
+
+        string staging = Directory.CreateTempSubdirectory("AliceHub-").FullName;
+        string installer = Path.Combine(staging, name);
+        try
+        {
+            await DownloadAsync(http, release, installer, progress, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            return installer;
+        }
+        catch
+        {
+            TryDeleteDirectory(staging);
+            throw;
+        }
+    }
+
+    private static async Task<long> DownloadAsync(HttpClient http, UpdateReleaseInfo release, string destination,
+        IProgress<AppUpdateProgress>? progress, CancellationToken ct)
+    {
+        string part = destination + ".part";
+        using var request = new HttpRequestMessage(HttpMethod.Get, release.DownloadUrl);
+        request.Headers.UserAgent.ParseAdd("AliceHub-WinUI/1.0");
+        using HttpResponseMessage response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        long total = release.SizeBytes > 0 ? release.SizeBytes : response.Content.Headers.ContentLength ?? 0;
+        long received = 0;
+        using var hash = release.Sha256 is null ? null : IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        await using (Stream input = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
+        await using (var output = new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+        {
+            byte[] buffer = new byte[81920];
+            progress?.Report(new("download", 0, total, total > 0 ? 0 : null));
+            int count;
+            while ((count = await input.ReadAsync(buffer, ct).ConfigureAwait(false)) != 0)
+            {
+                received += count;
+                if (release.SizeBytes > 0 && received > release.SizeBytes)
+                    throw new InvalidDataException("Update package size does not match the release.");
+                hash?.AppendData(buffer, 0, count);
+                await output.WriteAsync(buffer.AsMemory(0, count), ct).ConfigureAwait(false);
+                progress?.Report(new("download", received, total, total > 0 ? Math.Min(100, 100.0 * received / total) : null));
+            }
+        }
+
+        if (received == 0 || (release.SizeBytes > 0 && received != release.SizeBytes))
+            throw new InvalidDataException("Update package is empty or its size does not match the release.");
+        if (hash is not null && !string.Equals(Convert.ToHexString(hash.GetHashAndReset()), release.Sha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Update package SHA-256 does not match the release.");
+
+        File.Move(part, destination);
+        return received;
     }
 
     private static async Task ExtractAsync(string zip, string extracted, CancellationToken ct)

@@ -33,6 +33,7 @@ public sealed record UpdateCheckResult(bool UpdateAvailable, string CurrentCommi
 public static class UpdateChecker
 {
     public const string RepoApiBase = "https://api.github.com/repos/TomorrowX6/AliceHub";
+    public const string InstallerSuffix = "-windows-x86_64-setup.exe";
     public const string WindowsAssetSuffix = "windows-x86_64.zip";
 
     public static bool IsValidCommitSha(string? commit)
@@ -48,7 +49,7 @@ public static class UpdateChecker
         return true;
     }
 
-    public static UpdateReleaseInfo? ParseLatestReleaseJson(string json, string assetSuffix = WindowsAssetSuffix)
+    public static UpdateReleaseInfo? ParseLatestReleaseJson(string json, string? assetSuffix = null)
     {
         using JsonDocument doc = JsonDocument.Parse(json);
         JsonElement root = doc.RootElement;
@@ -66,10 +67,12 @@ public static class UpdateChecker
 
         if (root.TryGetProperty("assets", out JsonElement assets) && assets.ValueKind == JsonValueKind.Array)
         {
+            UpdateReleaseInfo? portable = null;
             foreach (JsonElement asset in assets.EnumerateArray())
             {
                 string? name = asset.TryGetProperty("name", out JsonElement nameEl) ? nameEl.GetString() : null;
-                if (string.IsNullOrWhiteSpace(name) || !name.EndsWith(assetSuffix, StringComparison.OrdinalIgnoreCase)
+                if (string.IsNullOrWhiteSpace(name) || !(name.EndsWith(assetSuffix ?? WindowsAssetSuffix, StringComparison.OrdinalIgnoreCase)
+                    || (assetSuffix is null && name.EndsWith(InstallerSuffix, StringComparison.OrdinalIgnoreCase)))
                     || name.Contains("..", StringComparison.Ordinal) || !AppUpdater.IsSafePathComponent(name))
                     continue;
                 string? url = ReadString(asset, "browser_download_url");
@@ -77,10 +80,15 @@ public static class UpdateChecker
                 string? digest = ReadString(asset, "digest");
                 string? sha256 = digest is not null && Regex.IsMatch(digest, @"\Asha256:[0-9a-f]{64}\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
                     ? digest[7..] : null;
-                if (IsHttpsUrl(url))
-                    return new UpdateReleaseInfo(tag, name, url!, size, htmlUrl,
-                        string.IsNullOrWhiteSpace(title) ? $"AliceHub {tag}" : title.Trim(), notes, sha256);
+                if (!IsHttpsUrl(url))
+                    continue;
+                var info = new UpdateReleaseInfo(tag, name, url!, size, htmlUrl,
+                    string.IsNullOrWhiteSpace(title) ? $"AliceHub {tag}" : title.Trim(), notes, sha256);
+                if (assetSuffix is not null || name.EndsWith(InstallerSuffix, StringComparison.OrdinalIgnoreCase))
+                    return info;
+                portable ??= info;
             }
+            return portable;
         }
 
         return null;

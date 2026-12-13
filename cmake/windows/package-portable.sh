@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [ "$#" -lt 2 ]; then
-  echo "Usage: $0 <build-dir> <output-zip> [stage-dir] [winui-publish-dir]" >&2
+  echo "Usage: $0 <build-dir> <output-zip|-> [stage-dir] [winui-publish-dir]" >&2
   exit 2
 fi
 
@@ -59,6 +59,26 @@ for asset in \
     exit 1
   fi
 done
+
+# WinUI passes the shared fonts and MIDI bank to all three engines.
+# Keep distinct engine assets, shader trees, and bundled license notices.
+if [ -n "${WINUI_PUBLISH_DIR}" ]; then
+  find "${APP_DIR}" -type f -iname '*.pdb' -delete
+  python3 - "${ENGINES_DIR}/share" <<'PYTHON'
+import filecmp
+import sys
+from pathlib import Path
+
+share = Path(sys.argv[1])
+for engine in ("alicehub/xsystem4", "alicehub/xsystem35", "system3", "xsystem35"):
+    directory = share / engine
+    for pattern in ("fonts/*.ttf", "soundfonts/*.sf2"):
+        for asset in directory.glob(pattern):
+            shared = share / "alicehub" / asset.relative_to(directory)
+            if shared.is_file() and filecmp.cmp(asset, shared, shallow=False):
+                asset.unlink()
+PYTHON
+fi
 
 # Collect runtime DLLs from MSYS2 UCRT64 recursively via ldd,
 # excluding Windows system DLLs under /c/Windows or /windows.
@@ -126,6 +146,11 @@ AliceHub for Windows (x64, WinUI 3)
    - system3.exe   (AliceSoft System 1-3)
 4. Existing Windows PC saves (SaveData\, save\, or .asd/.sav in game root) are preserved.
 EOF
+
+# The installer consumes the staging tree directly.
+if [ "$OUTPUT_ZIP" = "-" ]; then
+  exit 0
+fi
 
 python3 - "${STAGE_ROOT}" "${OUTPUT_ZIP}" <<'PY'
 import os
