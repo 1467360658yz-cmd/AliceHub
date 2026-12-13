@@ -41,6 +41,8 @@ try
     await ImportCases.RunAsync(root, packagedAppDir, Check);
     await ImportCases.CheckLinksAsync(root, Check);
     await OverlayChecks.RunAsync(root, Check);
+    await WebDavSyncChecks.RunAsync(root, Check);
+
     // 1. Binary install integrity (no LF->CRLF corruption, exact SHA-256 verification)
     byte[] binaryPayload =
     [
@@ -1003,5 +1005,5 @@ if (failures > 0)
     return 1;
 }
 
-Console.WriteLine("ALL WINUI CORE OPS TESTS PASSED (binary install, junction delete, >2GiB + zip, save rollback & migration, game detection, online catalog/manifest, fonts/encoding/MIDI/engine launch, update check)");
+Console.WriteLine("ALL WINUI CORE OPS TESTS PASSED (binary install, junction delete, >2GiB + zip, save rollback & migration, game detection, online catalog/manifest, fonts/encoding/MIDI/engine launch, update check, WebDAV sync)");
 return 0;

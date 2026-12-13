@@ -29,6 +29,52 @@ public sealed partial class SavesPage : Page
         }
     }
 
+    private void SyncButton_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button button)
+        {
+            button.Content = WebDavText.Sync;
+            button.IsEnabled = App.WebDav.IntegrationAvailable;
+        }
+    }
+
+    private async void SyncButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: GameEntry game } button)
+            return;
+        button.IsEnabled = false;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+            var result = await App.WebDav.SyncAsync(game, timeout.Token);
+            App.MainAppWindow?.ShowBanner(WebDavText.Summary(result));
+        }
+        catch (Exception ex) { App.MainAppWindow?.ShowBanner(WebDavText.Failed(ex), isError: true); }
+        finally { button.IsEnabled = true; }
+    }
+
+    private void AutoSync_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is CheckBox { Tag: GameEntry game } box)
+        {
+            box.Content = WebDavText.Automatic;
+            box.IsEnabled = App.WebDav.IntegrationAvailable;
+            box.IsChecked = App.WebDav.IsAutomatic(game);
+        }
+    }
+
+    private void AutoSync_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not CheckBox { Tag: GameEntry game } box)
+            return;
+        try { App.WebDav.SetAutomatic(game, box.IsChecked == true); }
+        catch (Exception ex)
+        {
+            box.IsChecked = App.WebDav.IsAutomatic(game);
+            App.MainAppWindow?.ShowBanner(WebDavText.Failed(ex), isError: true);
+        }
+    }
+
     private void RestoreButton_Loaded(object sender, RoutedEventArgs e)
     {
         if (sender is Button btn)

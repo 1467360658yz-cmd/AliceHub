@@ -21,6 +21,7 @@ public sealed partial class SettingsPage : Page
         ApplyLocalization();
         _loading = false;
         Loaded += async (_, _) => await RefreshCacheSizeAsync();
+        _ = LoadWebDavAsync();
     }
 
     private void LoadFromSettings()
@@ -64,6 +65,14 @@ public sealed partial class SettingsPage : Page
         UpdateHeader.Text = Strings.T(lang, "版本更新", "Updates", "アップデート");
         CheckUpdatesButton.Content = Strings.T(lang, "检查更新", "Check for Updates", "更新を確認");
         OpenReleaseButton.Content = Strings.T(lang, "打开发布页", "Open Release Page");
+        WebDavHeader.Text = WebDavText.Title;
+        WebDavEnabled.Header = WebDavText.T("启用 WebDAV", "Enable WebDAV", "WebDAV を有効化");
+        WebDavServer.Header = WebDavText.T("服务器地址", "Server URL", "サーバー URL");
+        WebDavPath.Header = WebDavText.T("远程存档目录", "Remote save folder", "リモートのセーブフォルダー");
+        WebDavUser.Header = WebDavText.T("用户名", "Username", "ユーザー名");
+        WebDavPassword.Header = WebDavText.T("密码", "Password", "パスワード");
+        WebDavTest.Content = WebDavText.T("测试连接", "Test Connection", "接続をテスト");
+        WebDavSave.Content = WebDavText.T("保存", "Save", "保存");
         LinkedFoldersTitle.Text = Strings.T(lang, "已链接文件夹", "Linked Folders", "リンク済みフォルダー");
         RefreshLinksButton.Content = Strings.T(lang, "刷新", "Refresh", "更新");
         LoadLinkedFolders();
@@ -163,6 +172,52 @@ public sealed partial class SettingsPage : Page
             }
         }
         combo.SelectedIndex = 0;
+    }
+
+    private async Task LoadWebDavAsync()
+    {
+        var settings = App.WebDav.Preferences;
+        WebDavEnabled.IsOn = settings.Enabled;
+        WebDavServer.Text = settings.Server;
+        WebDavPath.Text = settings.RemotePath;
+        WebDavUser.Text = settings.User;
+        WebDavSave.IsEnabled = WebDavTest.IsEnabled = false;
+        try
+        {
+            WebDavPassword.Password = await App.WebDav.PasswordAsync();
+            if (!App.WebDav.IntegrationAvailable)
+                WebDavStatus.Text = WebDavText.Unavailable;
+        }
+        catch (Exception ex) { WebDavStatus.Text = WebDavText.Failed(ex); }
+        finally { WebDavSave.IsEnabled = WebDavTest.IsEnabled = true; }
+    }
+
+    private WebDavEndpoint WebDavDraft() =>
+        new(WebDavServer.Text, WebDavUser.Text, WebDavPassword.Password, WebDavPath.Text);
+
+    private async void WebDavTest_Click(object sender, RoutedEventArgs e)
+    {
+        WebDavTest.IsEnabled = false;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await App.WebDav.TestAsync(WebDavDraft(), timeout.Token);
+            WebDavStatus.Text = WebDavText.T("连接成功。", "Connection successful.", "接続しました。");
+        }
+        catch (Exception ex) { WebDavStatus.Text = WebDavText.Failed(ex); }
+        finally { WebDavTest.IsEnabled = true; }
+    }
+
+    private async void WebDavSave_Click(object sender, RoutedEventArgs e)
+    {
+        WebDavSave.IsEnabled = false;
+        try
+        {
+            await App.WebDav.SaveAsync(WebDavDraft(), WebDavEnabled.IsOn);
+            WebDavStatus.Text = WebDavText.T("设置已保存。", "Settings saved.", "設定を保存しました。");
+        }
+        catch (Exception ex) { WebDavStatus.Text = WebDavText.Failed(ex); }
+        finally { WebDavSave.IsEnabled = true; }
     }
 
     private void SettingsControl_Changed(object sender, RoutedEventArgs e)

@@ -140,19 +140,25 @@ public sealed partial class LibraryPage : Page
         }
     }
 
-    private void PlayButton_Click(object sender, RoutedEventArgs e)
+    private async void PlayButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not MenuFlyoutItem { Tag: GameEntry game })
+        if (sender is not MenuFlyoutItem { Tag: GameEntry game } item)
             return;
+        item.IsEnabled = false;
+        string? syncError = null;
         try
         {
+            try { await App.WebDav.BeforeLaunchAsync(game); }
+            catch (Exception ex) { syncError = WebDavText.Failed(ex); }
             EngineLauncher.LaunchGame(game, App.Settings, App.DataRoot);
-            App.MainAppWindow?.ShowBanner($"Launched {game.Title} ({game.EngineDisplayName})");
+            App.MainAppWindow?.ShowBanner(syncError ?? $"Launched {game.Title} ({game.EngineDisplayName})",
+                isError: syncError is not null);
         }
         catch (Exception ex)
         {
             App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
         }
+        finally { item.IsEnabled = true; }
     }
 
     private void OpenFolderButton_Click(object sender, RoutedEventArgs e)

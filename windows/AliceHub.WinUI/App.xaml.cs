@@ -8,6 +8,7 @@ public partial class App : Application
     public static string DataRoot { get; private set; } = string.Empty;
     public static AppSettings Settings { get; private set; } = new();
     public static OnlineInstallQueue Downloads { get; private set; } = null!;
+    internal static WebDavCoordinator WebDav { get; private set; } = null!;
     public static MainWindow? MainAppWindow { get; private set; }
     internal static SemaphoreSlim StorageOperations { get; } = new(1);
 
@@ -26,8 +27,13 @@ public partial class App : Application
         Settings = AppSettings.Load(root);
         DataRoot = root;
         Downloads = new OnlineInstallQueue(root, new HttpClient(), Settings.DownloadConcurrency);
+        WebDav?.Dispose();
+        WebDav = new WebDavCoordinator(root);
         if (MainAppWindow is not null)
+        {
             Downloads.Start();
+            _ = WebDav.RetryPendingAsync();
+        }
     }
 
     internal static bool TryBeginStorageOperation()
@@ -46,6 +52,7 @@ public partial class App : Application
         MainAppWindow.ApplyTheme(Settings.Theme);
         MainAppWindow.Activate();
         Downloads.Start();
+        _ = WebDav.RetryPendingAsync();
     }
 
     private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)

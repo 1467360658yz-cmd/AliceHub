@@ -34,10 +34,16 @@
                                 <TextBlock Text="{Binding Title}" Style="{StaticResource HubCardTitle}" TextTrimming="CharacterEllipsis" />
                                 <TextBlock Text="{Binding SaveDirectory}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{ThemeResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" />
                             </StackPanel>
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <Button Content="Backup ZIP" Loaded="BackupButton_Loaded" Style="{StaticResource HubSecondaryButton}" Tag="{Binding}" Click="BackupButton_Click" />
-                                <Button Content="Restore ZIP" Loaded="RestoreButton_Loaded" Style="{StaticResource HubSecondaryButton}" Tag="{Binding}" Click="RestoreButton_Click" />
-                                <Button Content="Open" Loaded="OpenSaveButton_Loaded" Style="{StaticResource HubSecondaryButton}" Tag="{Binding}" Click="OpenSaveFolderButton_Click" />
+                            <StackPanel Grid.Column="1" Spacing="8" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button Content="Backup ZIP" Loaded="BackupButton_Loaded" Style="{StaticResource HubSecondaryButton}" Tag="{Binding}" Click="BackupButton_Click" />
+                                    <Button Content="Restore ZIP" Loaded="RestoreButton_Loaded" Style="{StaticResource HubSecondaryButton}" Tag="{Binding}" Click="RestoreButton_Click" />
+                                    <Button Content="Open" Loaded="OpenSaveButton_Loaded" Style="{StaticResource HubSecondaryButton}" Tag="{Binding}" Click="OpenSaveFolderButton_Click" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button Loaded="SyncButton_Loaded" Style="{StaticResource HubSecondaryButton}" Tag="{Binding}" Click="SyncButton_Click" />
+                                    <CheckBox Loaded="AutoSync_Loaded" Tag="{Binding}" Click="AutoSync_Click" />
+                                </StackPanel>
                             </StackPanel>
                         </Grid>
                     </Border>

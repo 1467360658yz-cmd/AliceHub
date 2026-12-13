@@ -1,0 +1,195 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace AliceHub.Core;
+
+public sealed record WebDavImport(string RelativePath, byte[] Content, string? ExpectedHash);
+
+public interface IWebDavSaveTarget
+{
+    string InstanceId { get; }
+    string SaveIdentityKey { get; }
+    string RemoteAlias { get; }
+    bool IsAllowedPath(string relativePath);
+    IDisposable AcquireSyncLock();
+    IReadOnlyCollection<string> ListFiles();
+    Task<byte[]> ReadAsync(string relativePath, CancellationToken ct);
+    Task CreateBackupAsync(CancellationToken ct);
+    Task ImportAsync(WebDavImport file, CancellationToken ct);
+}
+
+public sealed record WebDavSyncResult(int Uploaded, int Downloaded, int Conflicts);
+
+public sealed class WebDavSaveSync(string dataRoot)
+{
+    private readonly SemaphoreSlim gate = new(1);
+    private sealed record Baseline(string Hash, string? ConflictLocal = null, string? ConflictRemote = null);
+
+    public async Task TestConnectionAsync(WebDavEndpoint endpoint, CancellationToken ct = default)
+    {
+        using var client = new WebDavClient(endpoint);
+        await client.EnsureAsync(client.Root, ct);
+        if (await client.ListAsync(client.Root, ct) is null)
+            throw new IOException("The WebDAV collection is not accessible.");
+    }
+
+    public async Task<WebDavSyncResult> SyncAsync(WebDavEndpoint endpoint, IWebDavSaveTarget target,
+        bool uploadOnly = false, CancellationToken ct = default)
+    {
+        await gate.WaitAsync(ct);
+        try
+        {
+            using var guard = target.AcquireSyncLock();
+            return await SyncLockedAsync(endpoint, target, uploadOnly, ct);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task<WebDavSyncResult> SyncLockedAsync(WebDavEndpoint endpoint, IWebDavSaveTarget target,
+        bool uploadOnly, CancellationToken ct)
+    {
+        using var client = new WebDavClient(endpoint);
+        if (!WebDavClient.SafeSegment(target.RemoteAlias) || Ignore(target.RemoteAlias))
+            throw new IOException("Invalid WebDAV game folder name.");
+        string folder = Join(client.Root, target.RemoteAlias);
+        string stateDir = Path.Combine(dataRoot, "webdav_sync_state");
+        Directory.CreateDirectory(stateDir);
+        string scope = JsonSerializer.Serialize(new[]
+            { client.StateScope, target.InstanceId, target.SaveIdentityKey, target.RemoteAlias });
+        string stateFile = Path.Combine(stateDir, Hash(Encoding.UTF8.GetBytes(scope)) + ".json");
+        var baselines = new Dictionary<string, Baseline>(StringComparer.OrdinalIgnoreCase);
+        if (File.Exists(stateFile))
+            foreach (var entry in JsonSerializer.Deserialize<Dictionary<string, Baseline>>(
+                         await File.ReadAllTextAsync(stateFile, ct)) ?? [])
+                baselines.Add(entry.Key, entry.Value);
+
+        var local = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string path in target.ListFiles())
+            if (Allowed(path))
+                local.Add(path, path);
+
+        var remote = new Dictionary<string, (string Path, WebDavEntry Entry)>(StringComparer.OrdinalIgnoreCase);
+        await ScanAsync("", 0);
+
+        int uploaded = 0, downloaded = 0, conflicts = 0;
+        bool backedUp = false;
+        foreach (string path in local.Keys.Union(remote.Keys, StringComparer.OrdinalIgnoreCase)
+                     .OrderBy(path => path, StringComparer.Ordinal))
+        {
+            ct.ThrowIfCancellationRequested();
+            bool hasLocal = local.TryGetValue(path, out var localPath);
+            bool hasRemote = remote.TryGetValue(path, out var remoteFile);
+            if (!hasLocal && uploadOnly)
+                continue;
+            byte[]? localBytes = hasLocal ? await target.ReadAsync(localPath!, ct) : null;
+            string? localHash = localBytes is not null ? Hash(localBytes) : null;
+            byte[]? remoteBytes = hasRemote
+                ? await client.DownloadAsync(Join(folder, remoteFile.Path), remoteFile.Entry, ct) : null;
+            string? remoteHash = remoteBytes is not null ? Hash(remoteBytes) : null;
+            baselines.TryGetValue(path, out var baseline);
+
+            if (localHash == remoteHash)
+            {
+                await RememberAsync(path, new Baseline(localHash!));
+                continue;
+            }
+
+            bool localChanged = localHash != baseline?.Hash;
+            bool remoteChanged = remoteHash != baseline?.Hash;
+            if (!hasRemote || (hasLocal && localChanged && !remoteChanged))
+            {
+                var etag = hasRemote ? remoteFile.Entry.ETag : null;
+                if ((hasRemote && etag is not { IsWeak: false }) ||
+                    !await client.UploadAsync(Join(folder, hasRemote ? remoteFile.Path : path), localBytes!, etag, ct))
+                {
+                    conflicts++;
+                    continue;
+                }
+                uploaded++;
+                await RememberAsync(path, new Baseline(localHash!));
+            }
+            else if (!hasLocal || (!localChanged && remoteChanged))
+            {
+                if (uploadOnly)
+                    continue;
+                if (hasLocal && !backedUp)
+                {
+                    await target.CreateBackupAsync(ct);
+                    backedUp = true;
+                }
+                await target.ImportAsync(new WebDavImport(path, remoteBytes!, localHash), ct);
+                downloaded++;
+                await RememberAsync(path, new Baseline(remoteHash!));
+            }
+            else
+            {
+                conflicts++;
+                if (uploadOnly || (baseline is not null && baseline.ConflictLocal == localHash && baseline.ConflictRemote == remoteHash))
+                    continue;
+                string parent = path.Contains('/') ? path[..(path.LastIndexOf('/') + 1)] : "";
+                string extension = Path.GetExtension(path);
+                string stem = Path.GetFileNameWithoutExtension(path);
+                string copy = $"{parent}{stem}.conflict-{remoteHash![..12]}{extension}";
+                if (!target.ListFiles().Contains(copy, StringComparer.OrdinalIgnoreCase) ||
+                    Hash(await target.ReadAsync(copy, ct)) != remoteHash)
+                {
+                    if (target.ListFiles().Contains(copy, StringComparer.OrdinalIgnoreCase))
+                        copy = $"{parent}{stem}.conflict-{Guid.NewGuid():N}{extension}";
+                    await target.ImportAsync(new WebDavImport(copy, remoteBytes!, null), ct);
+                }
+                await RememberAsync(path, new Baseline(baseline?.Hash ?? "", localHash, remoteHash));
+            }
+        }
+        return new WebDavSyncResult(uploaded, downloaded, conflicts);
+
+        bool Allowed(string path) => path.Split('/').All(name => WebDavClient.SafeSegment(name) && !Ignore(name))
+            && target.IsAllowedPath(path);
+
+        async Task ScanAsync(string prefix, int depth)
+        {
+            if (depth > 16)
+                throw new IOException("WebDAV save folders are nested too deeply.");
+            var entries = await client.ListAsync(Join(folder, prefix), ct);
+            if (entries is null)
+                return;
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in entries)
+            {
+                if (!names.Add(entry.Name))
+                    throw new IOException("WebDAV has save names that collide on Windows.");
+                string path = Join(prefix, entry.Name);
+                if (entry.Directory)
+                    await ScanAsync(path, depth + 1);
+                else if (Allowed(path))
+                    remote.Add(path, (path, entry));
+            }
+        }
+
+        async Task RememberAsync(string path, Baseline entry)
+        {
+            if (baselines.TryGetValue(path, out var previous) && previous == entry)
+                return;
+            baselines[path] = entry;
+            string temp = stateFile + ".tmp";
+            await File.WriteAllTextAsync(temp, JsonSerializer.Serialize(baselines), CancellationToken.None);
+            File.Move(temp, stateFile, overwrite: true);
+        }
+    }
+
+    internal static bool Ignore(string name)
+    {
+        string lower = name.ToLowerInvariant();
+        return lower.StartsWith('.') || lower.Contains(".conflict-") ||
+            lower.EndsWith(".hub-edit.bak") || lower.EndsWith(".tmp") || lower.EndsWith(".part") ||
+            lower is "crash.log" or "crash_history.log" or "last_error.log";
+    }
+
+    public static string Hash(byte[] content) => Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant();
+
+    private static string Join(string parent, string name) =>
+        parent.Length == 0 ? name : name.Length == 0 ? parent : parent + "/" + name;
+}
