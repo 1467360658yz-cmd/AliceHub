@@ -19,6 +19,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.TextView
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * Click-through in-game developer debug overlay attached to [XSystem4Activity] when
@@ -317,6 +318,12 @@ internal class DeveloperDebugHud(
         )
         tv.text = buildString {
             appendLine(line1)
+            // The app-visible refresh rate may change without a surface resize.
+            append("Cap ").append(config.targetFps).append(" FPS")
+            tv.display?.refreshRate?.takeIf { it.isFinite() && it > 0f }?.let {
+                append("  App ").append(it.roundToInt()).append(" Hz")
+            }
+            appendLine()
             formatFramePercentiles(framePercentiles)?.let { appendLine(it) }
             append(line2)
             if (flags.isNotEmpty()) append("\n").append(flags.joinToString(" · "))

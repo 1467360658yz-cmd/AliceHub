@@ -36,23 +36,29 @@ public class DeveloperDebugHudTest {
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
             Activity activity = controller.get();
             DeveloperConfig.Config config = new DeveloperConfig.Config(
-                    false, false, false, false, false, 0, true);
+                    false, false, false, false, false, 0, true, false, false,
+                    "auto", "auto", "auto", "rsm", "", 120);
             DeveloperDebugHud hud = new DeveloperDebugHud(activity, "Test", config);
             ViewGroup content = activity.findViewById(android.R.id.content);
             int before = content.getChildCount();
+            Shadows.shadowOf(content.getDisplay()).setRefreshRate(60f);
             hud.attach();
             hud.onResume();
             assertEquals(before + 1, content.getChildCount());
             TextView text = (TextView) ((ViewGroup) content.getChildAt(before)).getChildAt(0);
             assertTrue(text.getText().toString().contains("UI-Hz"));
             assertFalse(text.getText().toString().contains("P95"));
+            assertTrue(text.getText().toString().contains("Cap 120 FPS"));
+            assertTrue(text.getText().toString(), text.getText().toString().contains("60 Hz"));
 
             hud.onPause();
             text.setText("paused");
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1));
             assertEquals("paused", text.getText().toString());
+            Shadows.shadowOf(text.getDisplay()).setRefreshRate(120f);
             hud.onResume();
             assertTrue(text.getText().toString().contains("UI-Hz"));
+            assertTrue(text.getText().toString(), text.getText().toString().contains("App 120 Hz"));
             hud.detach();
             assertEquals(before, content.getChildCount());
         }

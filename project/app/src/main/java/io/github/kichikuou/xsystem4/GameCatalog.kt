@@ -1622,6 +1622,7 @@ object GameCatalog {
     private const val RUNNING_LAUNCH_TARGET_FILE = ".running_launch_target"
     private const val RUNNING_TEXT_ENCODING_FILE = ".running_text_encoding"
     private const val RUNNING_GAME_FONT_FILE = ".running_game_font"
+    private const val RUNNING_TARGET_FPS_FILE = ".running_target_fps"
     private val RANCE01_CN_ALIAS_REGEX = Regex("(?<![0-9０-９])兰斯0?1(?![0-9０-９])")
     private val RANCE02_CN_ALIAS_REGEX = Regex("(?<![0-9０-９])兰斯0?2(?![0-9０-９])")
     private val RANCE03_CN_ALIAS_REGEX = Regex("(?<![0-9０-９])兰斯0?3(?![0-9０-９])")
@@ -11934,6 +11935,20 @@ object GameCatalog {
         }
     }
 
+    fun writeRunningTargetFps(context: Context, fps: Int) {
+        try {
+            File(context.filesDir, RUNNING_TARGET_FPS_FILE).writeText(fps.toString(), Charsets.UTF_8)
+        } catch (_: Throwable) {
+        }
+    }
+
+    // Only check on a same-game relaunch. Older sessions may have no FPS marker.
+    private fun runningTargetFpsChanged(context: Context, instanceKey: String): Boolean {
+        val runningFps = readRunningMarkerFile(context, RUNNING_TARGET_FPS_FILE)
+            ?.toIntOrNull()?.takeIf { it in DeveloperConfig.TARGET_FPS_OPTIONS } ?: return false
+        return runningFps != DeveloperConfig.load(context).targetFpsFor(instanceKey)
+    }
+
     fun clearRunningGameRoot(context: Context) {
         try {
             File(context.filesDir, RUNNING_GAME_FILE).delete()
@@ -11949,6 +11964,10 @@ object GameCatalog {
         }
         try {
             File(context.filesDir, RUNNING_GAME_FONT_FILE).delete()
+        } catch (_: Throwable) {
+        }
+        try {
+            File(context.filesDir, RUNNING_TARGET_FPS_FILE).delete()
         } catch (_: Throwable) {
         }
     }
@@ -12132,7 +12151,8 @@ object GameCatalog {
             runningRoot != targetRoot ||
                 (!isSys3x && !isLegacySys3 && runningTarget != null && runningTarget != launchTarget.path) ||
                 (!isLegacySys3 && runningEncoding != null && runningEncoding != GameTextEncoding.runningMarkerValue(selectedEncoding)) ||
-                (!isLegacySys3 && runningFont != null && runningFont != GameFontSettings.runningMarkerValue(selectedFont))
+                (!isLegacySys3 && runningFont != null && runningFont != GameFontSettings.runningMarkerValue(selectedFont)) ||
+                runningTargetFpsChanged(activity, instanceKey)
             )
 
         if (running && targetMismatch) {

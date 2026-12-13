@@ -522,6 +522,7 @@ class XSystem4Activity : SDLActivity() {
         val gameKey = launchedInstanceKey ?: GameFontSettings.gameKey(this, java.io.File(root))
         val settings = DeveloperConfig.load(this)
         launchConfig = settings.copy(targetFps = settings.targetFpsFor(gameKey))
+        GameCatalog.writeRunningTargetFps(this, targetFps)
         GameCatalog.writeRunningGameRoot(this, root)
         if (!isLegacySystem3Game) {
             GameCatalog.writeRunningTextEncoding(this, textEncoding)
