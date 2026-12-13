@@ -472,6 +472,19 @@ public sealed partial class MainWindow : Window
                     if (p.Stage == "extract")
                         status.Text = T("正在解压更新…", "Extracting update…", "更新を展開中…");
                 });
+                if (release.AssetName.EndsWith(UpdateChecker.InstallerSuffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    string installer = await AppUpdater.DownloadInstallerAsync(UpdateHttp, release, progress, cancellation.Token);
+                    cancellation.Token.ThrowIfCancellationRequested();
+                    using var setup = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = installer,
+                        WorkingDirectory = System.IO.Path.GetDirectoryName(installer)!,
+                        UseShellExecute = false,
+                    }) ?? throw new InvalidOperationException("Could not launch Setup.");
+                    Application.Current.Exit();
+                    return;
+                }
                 StagedAppUpdate staged = await AppUpdater.DownloadAndStageUpdateAsync(UpdateHttp, release, App.DataRoot, progress, cancellation.Token);
                 string script = AppUpdater.CreateWindowsUpdateScript(staged, PortablePaths.GetExecutableDirectory(), App.DataRoot, Environment.ProcessId);
                 AppUpdater.LaunchWindowsUpdateScript(script);

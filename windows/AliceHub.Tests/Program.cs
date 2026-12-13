@@ -2668,6 +2668,28 @@ async Task TestAppUpdaterAsync()
 
     using var http = new HttpClient(new TestUpdateHandler(zip, request =>
         Check(request.Headers.UserAgent.ToString() == "AliceHub-WinUI/1.0", "Update request sends the AliceHub user agent")));
+    const string setupName = "AliceHub-v2-windows-x86_64-setup.exe";
+    var setupAsset = new
+    {
+        name = setupName, size = zip.Length, digest = $"sha256:{sha}",
+        browser_download_url = $"https://github.com/TomorrowX6/AliceHub/releases/download/v2/{setupName}",
+    };
+    string SetupJson(params object[] assets) => JsonSerializer.Serialize(new { tag_name = "v2", assets });
+    var setup = UpdateChecker.ParseLatestReleaseJson(SetupJson(setupAsset))!;
+    Check(setup.AssetName == setupName && UpdateChecker.ParseLatestReleaseJson(SetupJson(
+        new { name = assetName, browser_download_url = release.DownloadUrl }, setupAsset))?.AssetName == setupName,
+        "EXE-only and mixed releases select the Windows installer");
+    string downloaded = await AppUpdater.DownloadInstallerAsync(http, setup);
+    Check(File.ReadAllBytes(downloaded).SequenceEqual(zip), "Verified installer is staged without ZIP extraction");
+    Directory.Delete(Path.GetDirectoryName(downloaded)!, true);
+    foreach (var invalid in new[] { setup with { Sha256 = null }, setup with { Sha256 = new string('0', 64) },
+        setup with { SizeBytes = zip.Length + 1 }, setup with { DownloadUrl = release.DownloadUrl } })
+    {
+        bool rejected = false;
+        try { await AppUpdater.DownloadInstallerAsync(http, invalid); }
+        catch (InvalidDataException) { rejected = true; }
+        Check(rejected, "Reject installer with missing or incorrect digest, size, or URL");
+    }
     StagedAppUpdate staged = await AppUpdater.DownloadAndStageUpdateAsync(http, release, dataRoot);
     Check(File.ReadAllBytes(staged.ZipPath).SequenceEqual(zip) && !File.Exists(staged.ZipPath + ".part")
         && staged.ExtractedRoot == Path.Combine(staged.StagingRoot, "extracted", "AliceHub"),

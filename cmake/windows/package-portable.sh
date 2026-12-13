@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [ "$#" -lt 2 ]; then
-  echo "Usage: $0 <build-dir> <output-zip> [stage-dir] [winui-publish-dir]" >&2
+  echo "Usage: $0 <build-dir> <output-zip|-> [stage-dir] [winui-publish-dir]" >&2
   exit 2
 fi
 
@@ -143,6 +143,11 @@ AliceHub for Windows (x64, WinUI 3)
    - system3.exe   (AliceSoft System 1-3)
 4. Existing Windows PC saves (SaveData\, save\, or .asd/.sav in game root) are preserved.
 EOF
+
+# The installer consumes the staging tree directly.
+if [ "$OUTPUT_ZIP" = "-" ]; then
+  exit 0
+fi
 
 python3 - "${STAGE_ROOT}" "${OUTPUT_ZIP}" <<'PY'
 import os
