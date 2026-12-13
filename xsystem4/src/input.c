@@ -1846,7 +1846,7 @@ static void controller_button_event(SDL_ControllerButtonEvent *e)
 #ifdef __SWITCH__
 		if (s && (button == SDL_CONTROLLER_BUTTON_A || button == SDL_CONTROLLER_BUTTON_B)) {
 			if (pressed)
-				s->face_swapped_at_press[button] = alicehub_switch_face_button(e->which, button) != button;
+				s->face_swapped_at_press[button] = alicehub_switch_face_button(s->ctrl, e->which, button) != button;
 			if (s->face_swapped_at_press[button])
 				button = button == SDL_CONTROLLER_BUTTON_A ? SDL_CONTROLLER_BUTTON_B : SDL_CONTROLLER_BUTTON_A;
 		}

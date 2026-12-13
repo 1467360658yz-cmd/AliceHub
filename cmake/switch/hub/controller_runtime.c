@@ -197,7 +197,7 @@ uint32_t switch_controls_gamecontroller(SDL_GameController *controller)
     for (size_t i = 0; i < SDL_arraysize(map); ++i) {
         SDL_GameControllerButton physical = map[i].sdl;
 #ifdef __SWITCH__
-        physical = alicehub_switch_face_button(instance, physical);
+        physical = alicehub_switch_face_button(controller, instance, physical);
 #endif
         if (SDL_GameControllerGetButton(controller, physical))
             result |= 1u << map[i].button;
