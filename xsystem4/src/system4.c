@@ -1801,6 +1801,18 @@ int main(int argc, char *argv[])
     const char *mac_ctrl = getenv("ALICEHUB_LONG_PRESS_CTRL");
     input_set_long_press_ctrl(mac_ctrl && !strcmp(mac_ctrl, "1"));
 #endif
+#ifdef ALICEHUB_WINDOWS
+    if (argc == 3 && !strcmp(argv[1], "--identify-save")) {
+        int version;
+        bool encrypted;
+        const char *kind = savedata_identify_save_file(argv[2], &version, &encrypted);
+        if (version)
+            printf("%s %d %s\n", kind, version, encrypted ? "encrypted" : "plain");
+        else
+            puts(kind);
+        return 0;
+    }
+#endif
 #ifdef __ANDROID__
 	static bool sdl_main_entered = false;
 	if (sdl_main_entered) {

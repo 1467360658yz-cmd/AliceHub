@@ -1,238 +1,241 @@
 using System.IO.Compression;
+using System.Text;
 
 namespace AliceHub.Core;
 
 public static class SaveManager
 {
-    private static readonly HashSet<string> WindowsReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "CON", "PRN", "AUX", "NUL",
-        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-    };
+    internal const string LayoutMarker = ".alicehub-save-layout-v1";
 
-    private static bool IsSameDirectory(string a, string b) =>
-        string.Equals(
-            Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-            Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+    internal static bool SamePath(string a, string b) =>
+        string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(a)),
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)), StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsWithin(string path, string root) =>
+        SamePath(path, root) || Path.GetFullPath(path).StartsWith(
+            Path.EndsInDirectorySeparator(Path.GetFullPath(root)) ? Path.GetFullPath(root) :
+                Path.GetFullPath(root) + Path.DirectorySeparatorChar,
             StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsSaveDirInsideGameRoot(string saveDir, GameEntry game)
+    internal static bool InGameRoot(string saveDir, GameEntry game) =>
+        SamePath(saveDir, SaveManagementService.ResolveKnownGameLink(game, game.FolderPath)) ||
+        SamePath(saveDir, SaveManagementService.ResolveKnownGameLink(game, GameLibrary.ResolveEffectiveGameDirectory(game.FolderPath)));
+
+    internal static string ValidateRelative(string path)
     {
-        if (IsSameDirectory(saveDir, game.FolderPath))
-            return true;
-        string effectiveDir = GameLibrary.ResolveEffectiveGameDirectory(game.FolderPath);
-        return IsSameDirectory(saveDir, effectiveDir);
+        string normalized = path.Replace('\\', '/');
+        foreach (string part in normalized.Split('/'))
+        {
+            if (string.IsNullOrWhiteSpace(part) || part is "." or ".." || part.EndsWith('.') || part.EndsWith(' ') ||
+                part.Any(c => c < 32 || "<>:\"|?*".Contains(c)) || IsDeviceName(part.Split('.')[0].TrimEnd()))
+                throw new IOException($"Unsafe Windows save path: {path}");
+        }
+        return normalized;
     }
 
-    private static bool IsSafeWindowsRelativePath(string normalized)
+    private static bool IsDeviceName(string stem)
     {
-        if (string.IsNullOrWhiteSpace(normalized) ||
-            normalized.StartsWith('/') ||
-            normalized.Contains('\0') ||
-            normalized.Contains(':'))
+        stem = stem.ToUpperInvariant();
+        return stem is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$" ||
+            (stem.Length == 4 && (stem.StartsWith("COM") || stem.StartsWith("LPT")) &&
+             "123456789¹²³".Contains(stem[3]));
+    }
+
+    internal static string CheckedPath(string root, string relative)
+    {
+        string full = Path.GetFullPath(Path.Combine(root, ValidateRelative(relative)));
+        if (!IsWithin(full, root) || SamePath(full, root))
+            throw new IOException($"Save path escapes the target: {relative}");
+        CheckLinks(full);
+        return full;
+    }
+
+    internal static void CheckLinks(string path)
+    {
+        for (string? part = Path.GetFullPath(path); part is not null; part = Path.GetDirectoryName(part))
         {
-            return false;
+            try
+            {
+                if ((File.GetAttributes(part) & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException($"Save operations do not follow links: {part}");
+            }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+        }
+    }
+
+    internal static IEnumerable<string> Files(string root, bool recursive)
+    {
+        CheckLinks(root);
+        if (!Directory.Exists(root))
+            yield break;
+        foreach (string file in Directory.EnumerateFiles(root, "*", new EnumerationOptions
+        {
+            RecurseSubdirectories = recursive,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            IgnoreInaccessible = false,
+        }))
+            yield return Path.GetRelativePath(root, file).Replace('\\', '/');
+    }
+
+    internal static ZipArchive OpenRead(string path)
+    {
+        return ZipFile.Open(path, ZipArchiveMode.Read, Encoding.Latin1);
+    }
+
+    internal static Dictionary<string, ZipArchiveEntry> ZipEntries(ZipArchive zip)
+    {
+        var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in zip.Entries)
+        {
+            string name = SaveImportPaths.DecodeZipName(entry.FullName).Replace('\\', '/');
+            string relative = ValidateRelative(name.EndsWith('/') ? name[..^1] : name);
+            if (!name.EndsWith('/') && !entries.TryAdd(relative, entry))
+                throw new IOException($"Duplicate or case-colliding archive entry: {name}");
+        }
+        return entries;
+    }
+
+    internal static void WriteZip(string path, IEnumerable<(string Source, string Relative)> files, bool marker = false)
+    {
+        using var zip = ZipFile.Open(path, ZipArchiveMode.Create);
+        if (marker)
+            zip.CreateEntry(LayoutMarker);
+        foreach (var (source, relative) in files)
+            zip.CreateEntryFromFile(source, relative, CompressionLevel.Optimal);
+    }
+
+    internal sealed class Transaction : IDisposable
+    {
+        private readonly string work, stage, rollback;
+        private bool preserve;
+        public Transaction(string destination)
+        {
+            CheckLinks(destination);
+            string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination));
+            string parent = Path.GetDirectoryName(full) ?? full;
+            work = Path.Combine(parent, $".alicehub-save-{Guid.NewGuid():N}");
+            stage = Path.Combine(work, "stage");
+            rollback = Path.Combine(work, "rollback");
+            Directory.CreateDirectory(stage);
         }
 
-        string[] segments = normalized.Split('/');
-        foreach (string seg in segments)
+        public string Stage(string relative)
         {
-            if (seg.Length == 0 || seg == "." || seg == "..")
-                return false;
-            // Reject ambiguous Windows trailing dots/spaces (silently stripped by Win32 APIs).
-            if (seg.EndsWith(' ') || seg.EndsWith('.'))
-                return false;
-            string stem = seg.Split('.')[0];
-            if (WindowsReservedDeviceNames.Contains(stem))
-                return false;
+            string path = CheckedPath(stage, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            return path;
         }
 
-        return true;
+        public void Commit(string target, IEnumerable<string> writes, IEnumerable<string> removals, bool overwrite)
+        {
+            var originals = new List<(string Backup, string Destination)>();
+            var committed = new List<string>();
+            var createdDirs = new List<string>();
+
+            void EnsureDirectory(string path)
+            {
+                if (Directory.Exists(path))
+                    return;
+                EnsureDirectory(Path.GetDirectoryName(path)!);
+                Directory.CreateDirectory(path);
+                createdDirs.Add(path);
+            }
+
+            void Preserve(string relative, string destination)
+            {
+                string old = CheckedPath(rollback, relative);
+                Directory.CreateDirectory(Path.GetDirectoryName(old)!);
+                File.Move(destination, old);
+                originals.Add((old, destination));
+            }
+
+            try
+            {
+                foreach (string relative in removals)
+                {
+                    string dst = CheckedPath(target, relative);
+                    Preserve(relative, dst);
+                }
+                foreach (string relative in writes)
+                {
+                    string dst = CheckedPath(target, relative);
+                    EnsureDirectory(Path.GetDirectoryName(dst)!);
+                    if (File.Exists(dst) && overwrite)
+                        Preserve(relative, dst);
+                    File.Move(CheckedPath(stage, relative), dst);
+                    committed.Add(dst);
+                }
+            }
+            catch (Exception failure)
+            {
+                var errors = new List<Exception> { failure };
+                foreach (string path in committed.AsEnumerable().Reverse())
+                    try { File.Delete(path); } catch (Exception error) { errors.Add(error); }
+                foreach (var (old, dst) in originals.AsEnumerable().Reverse())
+                    try { File.Move(old, dst); } catch (Exception error) { errors.Add(error); }
+                foreach (string dir in createdDirs.AsEnumerable().Reverse())
+                    try { Directory.Delete(dir); } catch (Exception error) { errors.Add(error); }
+                if (errors.Count != 1)
+                {
+                    preserve = true;
+                    throw new AggregateException($"Save rollback incomplete. Recovery files: {rollback}", errors);
+                }
+                throw;
+            }
+        }
+
+        public void Dispose()
+        {
+            if (preserve)
+                return;
+            try { GameLibrary.SafeDeleteTree(work); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
     }
 
     public static string BackupGameSaves(string dataRoot, GameEntry game)
     {
-        string saveDir = game.SaveDirectory ?? GameLibrary.ResolveSaveDirectory(game.FolderPath, game.Engine, dataRoot);
-        if (!Directory.Exists(saveDir))
-            throw new DirectoryNotFoundException($"No save directory found for {game.Title}.");
-
-        string backupDir = PortablePaths.GetSavesBackupDirectory(dataRoot);
-        string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
-        string safeId = string.Concat(game.Id.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
-        string zipPath = Path.Combine(backupDir, $"{safeId}-saves-{stamp}.zip");
-        string tempZip = zipPath + $".tmp-{Guid.NewGuid():N}";
-
-        bool sameAsGameRoot = IsSaveDirInsideGameRoot(saveDir, game);
-
-        try
+        string root = SaveManagementService.DefaultDirectory(dataRoot, game);
+        using (RunningGameTracker.Shared.AcquireMutationLock(game.InstanceId, game.FolderPath, root, "backing up saves"))
         {
-            int count = 0;
-            using (FileStream fs = new(tempZip, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            using (ZipArchive zip = new(fs, ZipArchiveMode.Create))
-            {
-                SearchOption searchOpt = sameAsGameRoot ? SearchOption.TopDirectoryOnly : SearchOption.AllDirectories;
-                foreach (string file in Directory.EnumerateFiles(saveDir, "*", searchOpt))
-                {
-                    if (sameAsGameRoot && !GameLibrary.IsLooseSaveFileName(Path.GetFileName(file), game.Engine))
-                        continue;
-
-                    string rel = Path.GetRelativePath(saveDir, file).Replace('\\', '/');
-                    zip.CreateEntryFromFile(file, rel, CompressionLevel.Optimal);
-                    count++;
-                }
-            }
-
-            if (count == 0)
+            bool loose = InGameRoot(root, game);
+            var files = Files(root, !loose)
+                .Where(rel => !loose || GameLibrary.IsAllowedRootSaveRestorePath(rel, game.Engine)).ToArray();
+            if (files.Length == 0)
                 throw new InvalidOperationException($"No save files found to back up for {game.Title}.");
 
-            File.Move(tempZip, zipPath, overwrite: true);
-            return zipPath;
-        }
-        catch
-        {
-            if (File.Exists(tempZip))
-            {
-                try { File.Delete(tempZip); } catch { }
-            }
-            throw;
+            string dir = PortablePaths.GetSavesBackupDirectory(dataRoot);
+            string safeId = string.Concat(game.Id.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
+            string name = $"{safeId}-saves-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.zip";
+            using var transaction = new Transaction(dir);
+            WriteZip(transaction.Stage(name), files.Select(rel => (CheckedPath(root, rel), rel)));
+            transaction.Commit(dir, [name], [], false);
+            return Path.Combine(dir, name);
         }
     }
 
-    /// <summary>
-    /// Restores save files from a ZIP archive with full staging, duplicate/case-alias rejection,
-    /// root-save game-file protection, and per-file rollback.
-    /// If the archive is invalid, truncated, empty, contains unsafe/duplicate paths, tries to overwrite
-    /// game files in root-save mode, or fails mid-commit, existing save files are preserved byte-for-byte.
-    /// </summary>
     public static int RestoreGameSaves(GameEntry game, string zipPath, string? dataRoot = null)
     {
-        if (!File.Exists(zipPath))
-            throw new FileNotFoundException($"Backup archive not found: {zipPath}", zipPath);
-
-        string saveDir = Path.GetFullPath(game.SaveDirectory ?? GameLibrary.ResolveSaveDirectory(game.FolderPath, game.Engine, dataRoot));
-        bool sameAsGameRoot = IsSaveDirInsideGameRoot(saveDir, game);
-        string parentDir = Path.GetDirectoryName(saveDir) ?? Path.GetTempPath();
-        Directory.CreateDirectory(parentDir);
-
-        string stageDir = Path.Combine(parentDir, $".restore-stage-{Guid.NewGuid():N}");
-        string rollbackDir = Path.Combine(parentDir, $".restore-prev-{Guid.NewGuid():N}");
-        var stagedRelativePaths = new List<string>();
-        var seenCanonicalPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var backedUpRelativePaths = new List<string>();
-        var committedNewPaths = new List<string>();
-
-        try
+        string root = SaveManagementService.DefaultDirectory(dataRoot ?? PortablePaths.ResolveDataRoot(), game);
+        using (RunningGameTracker.Shared.AcquireMutationLock(game.InstanceId, game.FolderPath, root, "restoring saves"))
         {
-            Directory.CreateDirectory(stageDir);
-            string fullStageRoot = Path.GetFullPath(stageDir) + Path.DirectorySeparatorChar;
-
-            // Phase 1: Fully validate & decompress into isolated stageDir without touching live saves.
-            using (FileStream fs = new(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read))
-            using (ZipArchive zip = new(fs, ZipArchiveMode.Read))
-            {
-                foreach (ZipArchiveEntry entry in zip.Entries)
-                {
-                    if (entry.FullName.Contains('\0'))
-                        throw new InvalidOperationException("Invalid NUL character in save archive entry.");
-
-                    string normalized = entry.FullName.Replace('\\', '/');
-                    if (string.IsNullOrWhiteSpace(normalized) || normalized.EndsWith('/'))
-                        continue;
-
-                    if (!IsSafeWindowsRelativePath(normalized))
-                        throw new InvalidOperationException($"Unsafe or ambiguous Windows path in save archive: {entry.FullName}");
-
-                    if (sameAsGameRoot && !GameLibrary.IsAllowedRootSaveRestorePath(normalized, game.Engine))
-                        throw new InvalidOperationException($"Refusing to overwrite non-save file in game directory: {entry.FullName}");
-
-                    string stagedDest = Path.GetFullPath(Path.Combine(stageDir, normalized));
-                    if (!stagedDest.StartsWith(fullStageRoot, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidOperationException($"Unsafe path in save archive: {entry.FullName}");
-
-                    string canonicalRel = Path.GetRelativePath(stageDir, stagedDest);
-                    if (!seenCanonicalPaths.Add(canonicalRel))
-                        throw new InvalidOperationException($"Duplicate or case-colliding entry in save archive: {entry.FullName}");
-
-                    string? entryParent = Path.GetDirectoryName(stagedDest);
-                    if (!string.IsNullOrEmpty(entryParent))
-                        Directory.CreateDirectory(entryParent);
-
-                    entry.ExtractToFile(stagedDest, overwrite: false);
-                    stagedRelativePaths.Add(canonicalRel);
-                }
-            }
-
-            if (stagedRelativePaths.Count == 0)
+            bool loose = InGameRoot(root, game);
+            using var zip = OpenRead(zipPath);
+            var entries = ZipEntries(zip);
+            if (entries.Count == 0)
                 throw new InvalidOperationException("Save archive contains no files to restore.");
 
-            // Phase 2: Commit staged files into live saveDir with per-file rollback snapshot.
-            Directory.CreateDirectory(saveDir);
-            Directory.CreateDirectory(rollbackDir);
-            string fullSaveRoot = saveDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-
-            try
+            using var transaction = new Transaction(root);
+            foreach (var (rel, entry) in entries)
             {
-                foreach (string rel in stagedRelativePaths)
-                {
-                    string src = Path.Combine(stageDir, rel);
-                    string dst = Path.GetFullPath(Path.Combine(saveDir, rel));
-                    if (!dst.StartsWith(fullSaveRoot, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidOperationException($"Unsafe destination path: {rel}");
-
-                    string? dstParent = Path.GetDirectoryName(dst);
-                    if (!string.IsNullOrEmpty(dstParent))
-                        Directory.CreateDirectory(dstParent);
-
-                    if (File.Exists(dst))
-                    {
-                        string bak = Path.Combine(rollbackDir, rel);
-                        string? bakParent = Path.GetDirectoryName(bak);
-                        if (!string.IsNullOrEmpty(bakParent))
-                            Directory.CreateDirectory(bakParent);
-                        File.Copy(dst, bak, overwrite: true);
-                        backedUpRelativePaths.Add(rel);
-                    }
-                    else
-                    {
-                        committedNewPaths.Add(dst);
-                    }
-
-                    File.Move(src, dst, overwrite: true);
-                }
+                if (loose && !GameLibrary.IsAllowedRootSaveRestorePath(rel, game.Engine))
+                    throw new IOException($"Refusing to overwrite non-save file in game directory: {rel}");
+                entry.ExtractToFile(transaction.Stage(rel));
             }
-            catch
-            {
-                // Roll back any newly added files and restore all overwritten original saves.
-                foreach (string created in committedNewPaths)
-                {
-                    try
-                    {
-                        if (File.Exists(created))
-                            File.Delete(created);
-                    }
-                    catch { }
-                }
-                foreach (string rel in backedUpRelativePaths)
-                {
-                    try
-                    {
-                        string bak = Path.Combine(rollbackDir, rel);
-                        string dst = Path.Combine(saveDir, rel);
-                        if (File.Exists(bak))
-                            File.Move(bak, dst, overwrite: true);
-                    }
-                    catch { }
-                }
-                throw;
-            }
-
-            return stagedRelativePaths.Count;
-        }
-        finally
-        {
-            GameLibrary.SafeDeleteTree(stageDir);
-            GameLibrary.SafeDeleteTree(rollbackDir);
+            transaction.Commit(root, entries.Keys, [], true);
+            return entries.Count;
         }
     }
 }

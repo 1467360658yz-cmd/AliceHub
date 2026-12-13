@@ -8,145 +8,447 @@ namespace AliceHub.WinUI.Pages;
 
 public sealed partial class SavesPage : Page
 {
+    private readonly ISaveManagementService saves = new SaveManagementService(App.DataRoot);
+    private readonly string lang = Strings.ResolveLanguage(App.Settings.Language);
+    private bool loading, busy;
+    private CancellationTokenSource? identification;
+    private GameEntry? Game => (GameBox.SelectedItem as GameRow)?.Game;
+    private SaveTarget? Target => TargetBox.SelectedItem as SaveTarget;
+    private SaveFileInfo? File => (FilesList.SelectedItem as FileRow)?.File;
+
+    public sealed record GameRow(GameEntry Game, string Label);
+    public sealed record FileRow(SaveFileInfo File, string Name, string Detail);
+    public sealed record BackupRow(SaveBackup Backup, string Label);
+
     public SavesPage()
     {
         InitializeComponent();
-        string lang = Strings.ResolveLanguage(App.Settings.Language);
-        HeaderTitle.Text = Strings.T(lang, "存档管理", "Save Manager", "セーブ管理");
-        DescriptionText.Text = Strings.T(
-            lang,
-            "自动兼容旧版 Windows PC 存档（SaveData / save / 游戏根目录 .asd / .sav）与 AliceHub XPE 存档。",
-            "Preserves compatibility with existing Windows PC saves (SaveData / save / game root .asd / .sav) and AliceHub XPE saves.",
-            "従来の Windows PC セーブ（SaveData、save、ゲーム直下の .asd・.sav）と AliceHub XPE セーブに対応します。");
-        SavesList.ItemsSource = GameLibrary.ScanGames(App.DataRoot);
+        HeaderTitle.Text = T("存档管理", "Save Manager", "セーブ管理");
+        GameBox.Header = T("游戏实例", "Game instance", "ゲームのインスタンス");
+        GameBox.DisplayMemberPath = nameof(GameRow.Label);
+        TargetBox.Header = T("存档目标", "Save target", "セーブ先");
+        NewTargetButton.Content = T("新建", "New Target", "新規");
+        SyncButton.Content = WebDavText.Sync;
+        AutoSyncCheckBox.Content = WebDavText.Automatic;
+        ImportButton.Label = T("导入", "Import", "インポート");
+        ExportButton.Label = T("导出", "Export", "エクスポート");
+        BackupButton.Label = T("备份", "Back Up", "バックアップ");
+        HistoryButton.Label = T("历史", "History", "履歴");
+        MigrateButton.Label = T("迁移旧版 PC 存档", "Migrate legacy PC saves", "旧PCセーブを移行");
+        ClearButton.Label = T("清空存档", "Clear saves", "セーブを消去");
+        OpenButton.Label = T("打开文件夹", "Open folder", "フォルダーを開く");
+        RefreshButton.Label = T("刷新", "Refresh", "更新");
+        FilesTitle.Text = T("存档文件", "Save files", "セーブファイル");
+        CopyButton.Label = T("复制", "Copy", "コピー");
+        RenameButton.Label = T("改名", "Rename", "名前を変更");
+        DeleteButton.Label = T("删除", "Delete", "削除");
+        FileExportButton.Label = ExportButton.Label;
+        ImportButton.Flyout = Menu(
+            (T("目录…", "Folder…", "フォルダー…"), ImportDirectory),
+            (T("文件…", "Files…", "ファイル…"), ImportFiles),
+            (T("ZIP 归档…", "ZIP archive…", "ZIP アーカイブ…"), ImportZip));
+        ExportButton.Flyout = Menu(
+            (T("目录…", "Folder…", "フォルダー…"), () => Export(SaveExportLayout.Directory)),
+            (T("ZIP 归档…", "ZIP archive…", "ZIP アーカイブ…"), () => Export(SaveExportLayout.Zip)));
+
+        GameBox.ItemsSource = GameLibrary.ScanGames(App.DataRoot)
+            .Select(game => new GameRow(game, $"{game.Title} · {game.InstanceId}")).ToArray();
+        if (GameBox.Items.Count > 0)
+            GameBox.SelectedIndex = 0;
+        UpdateButtons();
+        Unloaded += (_, _) => identification?.Cancel();
     }
 
-    private void BackupButton_Loaded(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button btn)
-        {
-            string lang = Strings.ResolveLanguage(App.Settings.Language);
-            btn.Content = Strings.T(lang, "备份 ZIP", "Backup ZIP", "ZIPバックアップ");
-        }
-    }
+    private string T(string cn, string en, string ja) => Strings.T(lang, cn, en, ja);
 
-    private void SyncButton_Loaded(object sender, RoutedEventArgs e)
+    private MenuFlyout Menu(params (string Label, Func<Task> Action)[] commands)
     {
-        if (sender is Button button)
+        var flyout = new MenuFlyout();
+        foreach (var command in commands)
         {
-            button.Content = WebDavText.Sync;
-            button.IsEnabled = App.WebDav.IntegrationAvailable;
+            var item = new MenuFlyoutItem { Text = command.Label };
+            item.Click += async (_, _) => await Run(command.Action);
+            flyout.Items.Add(item);
         }
+        return flyout;
     }
 
     private async void SyncButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: GameEntry game } button)
+        if (Game is not { } game)
             return;
-        button.IsEnabled = false;
+        SyncButton.IsEnabled = false;
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
             var result = await App.WebDav.SyncAsync(game, timeout.Token);
+            ReloadFiles();
             App.MainAppWindow?.ShowBanner(WebDavText.Summary(result));
         }
         catch (Exception ex) { App.MainAppWindow?.ShowBanner(WebDavText.Failed(ex), isError: true); }
-        finally { button.IsEnabled = true; }
-    }
-
-    private void AutoSync_Loaded(object sender, RoutedEventArgs e)
-    {
-        if (sender is CheckBox { Tag: GameEntry game } box)
-        {
-            box.Content = WebDavText.Automatic;
-            box.IsEnabled = App.WebDav.IntegrationAvailable;
-            box.IsChecked = App.WebDav.IsAutomatic(game);
-        }
+        finally { UpdateButtons(); }
     }
 
     private void AutoSync_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not CheckBox { Tag: GameEntry game } box)
+        if (Game is not { } game)
             return;
-        try { App.WebDav.SetAutomatic(game, box.IsChecked == true); }
+        try { App.WebDav.SetAutomatic(game, AutoSyncCheckBox.IsChecked == true); }
         catch (Exception ex)
         {
-            box.IsChecked = App.WebDav.IsAutomatic(game);
+            AutoSyncCheckBox.IsChecked = App.WebDav.IsAutomatic(game);
             App.MainAppWindow?.ShowBanner(WebDavText.Failed(ex), isError: true);
         }
     }
 
-    private void RestoreButton_Loaded(object sender, RoutedEventArgs e)
+    private void UpdateButtons()
     {
-        if (sender is Button btn)
+        SyncButton.IsEnabled = !busy && Game is not null && App.WebDav.IntegrationAvailable;
+        AutoSyncCheckBox.IsEnabled = !busy && Game is not null && App.WebDav.IntegrationAvailable;
+        AutoSyncCheckBox.IsChecked = Game is { } selectedGame && App.WebDav.IsAutomatic(selectedGame);
+        GameBox.IsEnabled = !busy;
+        TargetBox.IsEnabled = !busy && Game is not null;
+        NewTargetButton.IsEnabled = !busy && Game is not null;
+        EditSaveButton.IsEnabled = !busy && Game is { Engine: GameEngine.System4 } game &&
+            EditorStore is { } store && !store.IsRunning(game);
+        TargetCommands.IsEnabled = !busy && Target is not null;
+        FileCommands.IsEnabled = !busy && File is not null;
+    }
+
+    private async Task Run(Func<Task> operation)
+    {
+        if (busy)
+            return;
+        busy = true;
+        UpdateButtons();
+        try { await operation(); }
+        catch (Exception ex) { Show(ex.Message, true); }
+        finally
         {
-            string lang = Strings.ResolveLanguage(App.Settings.Language);
-            btn.Content = Strings.T(lang, "恢复 ZIP", "Restore ZIP", "ZIP復元");
+            busy = false;
+            UpdateButtons();
         }
     }
 
-    private void OpenSaveButton_Loaded(object sender, RoutedEventArgs e)
+    private static void Show(string text, bool error = false) => App.MainAppWindow?.ShowBanner(text, isError: error);
+
+    private void GameChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (sender is Button btn)
-        {
-            string lang = Strings.ResolveLanguage(App.Settings.Language);
-            btn.Content = Strings.T(lang, "打开", "Open", "開く");
-        }
+        if (loading)
+            return;
+        try { ReloadTargets(); } catch (Exception ex) { Show(ex.Message, true); }
     }
 
-    private void BackupButton_Click(object sender, RoutedEventArgs e)
+    private void ReloadTargets()
     {
-        if (sender is not Button { Tag: GameEntry game })
+        loading = true;
+        try
+        {
+            var targets = Game is { } game ? saves.ListTargets(game) : [];
+            TargetBox.ItemsSource = targets;
+            TargetBox.SelectedItem = targets.FirstOrDefault(target => target.IsSelected);
+        }
+        finally { loading = false; }
+        ReloadFiles();
+    }
+
+    private void TargetChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (loading || Game is not { } game || Target is not { } target)
             return;
         try
         {
-            string zip = SaveManager.BackupGameSaves(App.DataRoot, game);
-            string name = Path.GetFileName(zip);
-            App.MainAppWindow?.ShowBanner(App.T($"已保存备份：{name}", $"Backup saved: {name}", $"バックアップを保存しました：{name}"));
+            saves.SelectTarget(game, target.Id);
+            ReloadFiles();
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Trace.TraceError(ex.ToString());
-            App.MainAppWindow?.ShowBanner(App.T("无法备份存档。请检查可用空间和目录权限。",
-                "Could not back up saves. Check available space and folder permissions.",
-                "セーブをバックアップできませんでした。空き容量とフォルダーの権限を確認してください。"), isError: true);
+            Show(ex.Message, true);
+            try { ReloadTargets(); } catch (Exception refreshError) { Show(refreshError.Message, true); }
         }
     }
 
-    private async void RestoreButton_Click(object sender, RoutedEventArgs e)
+    private void ReloadFiles()
     {
-        if (sender is not Button { Tag: GameEntry game })
+        identification?.Cancel();
+        FileInfo.Text = "";
+        TargetPath.Text = Target?.Directory ?? T("没有可用的游戏实例。", "No game instances available.", "ゲームがありません。");
+        FilesList.ItemsSource = Target is { } target ? saves.ListFiles(target.Id).Select(file =>
+            new FileRow(file, file.RelativePath, $"{file.Size:N0} B  ·  {file.LastModifiedUtc.ToLocalTime():g}")).ToArray() : [];
+        UpdateButtons();
+    }
+
+    private async void FileChanged(object sender, SelectionChangedEventArgs e)
+    {
+        identification?.Cancel();
+        UpdateButtons();
+        FileInfo.Text = "";
+        if (Target is not { } target || File is not { } file)
             return;
-        var picker = new FileOpenPicker();
+        using var request = new CancellationTokenSource();
+        identification = request;
+        try
+        {
+            var result = await saves.IdentifyAsync(target.Id, file.RelativePath, request.Token);
+            if (request.IsCancellationRequested)
+                return;
+            string kind = result.Kind switch
+            {
+                SaveFileKind.Unknown => T("未知格式", "Unknown format", "不明な形式"),
+                SaveFileKind.Gsave => "gsave",
+                SaveFileKind.Rsm => "RSM",
+                SaveFileKind.JsonDebug => T("JSON 调试存档（不是 PC 存档）", "JSON debug save (not a PC save)", "JSON デバッグセーブ（PC 形式ではありません）"),
+                SaveFileKind.SerializeStruct => "SerializeStruct",
+                SaveFileKind.System3 => "System 3",
+                SaveFileKind.System35 => "System 3.5",
+                _ => T("引擎状态", "Engine state", "エンジン状態"),
+            };
+            FileInfo.Text = kind + (result.Version is { } version ? $" v{version}" : "") +
+                (result.Encrypted == true ? " · " + T("已加密", "Encrypted", "暗号化") : "");
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (Exception ex) { if (!request.IsCancellationRequested) FileInfo.Text = ex.Message; }
+        finally { if (identification == request) identification = null; }
+    }
+
+    private ContentDialog Dialog(string title, object content, string primary) => new()
+    {
+        XamlRoot = XamlRoot, Title = title, Content = content, PrimaryButtonText = primary,
+        CloseButtonText = T("取消", "Cancel", "キャンセル"),
+    };
+
+    private async Task<bool> Confirm(string title, string detail, string action) =>
+        await Dialog(title, new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap }, action).ShowAsync() == ContentDialogResult.Primary;
+
+    private async void NewTarget_Click(object sender, RoutedEventArgs e) => await Run(async () =>
+    {
+        if (Game is not { } game)
+            return;
+        var name = new TextBox { Header = T("目标名称", "Target name", "セーブ先の名前") };
+        if (await Dialog(T("新建存档目标", "New save target", "セーブ先を作成"), name, T("创建", "Create", "作成")).ShowAsync() != ContentDialogResult.Primary)
+            return;
+        saves.SelectTarget(game, saves.CreateTarget(game, name.Text).Id);
+        ReloadTargets();
+    });
+
+    private static TPicker Initialize<TPicker>(TPicker picker) where TPicker : class
+    {
+        var window = App.MainAppWindow ?? throw new InvalidOperationException("The main window is unavailable.");
+        InitializeWithWindow.Initialize(picker, window.WindowHandle);
+        return picker;
+    }
+
+    private static FolderPicker Folder()
+    {
+        var picker = Initialize(new FolderPicker());
+        picker.FileTypeFilter.Add("*");
+        return picker;
+    }
+
+    private async Task ImportDirectory()
+    {
+        if (await Folder().PickSingleFolderAsync() is { } path)
+            await Import(new SaveImportSource.Directory(path.Path));
+    }
+
+    private async Task ImportFiles()
+    {
+        var picker = Initialize(new FileOpenPicker());
+        picker.FileTypeFilter.Add("*");
+        var files = await picker.PickMultipleFilesAsync();
+        if (files.Count > 0)
+            await Import(new SaveImportSource.Files(files.Select(file => file.Path).ToArray()));
+    }
+
+    private async Task ImportZip()
+    {
+        var picker = Initialize(new FileOpenPicker());
         picker.FileTypeFilter.Add(".zip");
-        if (App.MainAppWindow is not null)
-            InitializeWithWindow.Initialize(picker, App.MainAppWindow.WindowHandle);
+        if (await picker.PickSingleFileAsync() is { } file)
+            await Import(new SaveImportSource.Zip(file.Path));
+    }
 
-        var file = await picker.PickSingleFileAsync();
-        if (file is null)
+    private async Task Import(SaveImportSource source)
+    {
+        if (Target is { } target)
+            await Apply(await saves.PlanImportAsync(target.Id, source, default));
+    }
+
+    private async Task Apply(SaveChangePlan plan)
+    {
+        var policy = SaveConflictPolicy.Reject;
+        if (plan.Conflicts.Count > 0)
+        {
+            string detail = string.Join(Environment.NewLine, plan.Conflicts.Take(12));
+            if (plan.Conflicts.Count > 12)
+                detail += $"\n… ({plan.Conflicts.Count})";
+            var dialog = Dialog(T("处理同名存档", "Resolve save conflicts", "同名セーブの処理"),
+                new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap },
+                T("覆盖", "Overwrite", "上書き"));
+            dialog.SecondaryButtonText = T("跳过冲突", "Skip conflicts", "競合をスキップ");
+            var answer = await dialog.ShowAsync();
+            if (answer == ContentDialogResult.None)
+                return;
+            policy = answer == ContentDialogResult.Primary ? SaveConflictPolicy.Overwrite : SaveConflictPolicy.Skip;
+        }
+        ShowResult(await saves.ApplyAsync(plan, policy, default));
+    }
+
+    private void ShowResult(SaveChangeResult result)
+    {
+        ReloadFiles();
+        Show(T($"写入 {result.Written}，移除 {result.Removed}，跳过 {result.Skipped}。",
+            $"Written: {result.Written}; removed: {result.Removed}; skipped: {result.Skipped}.",
+            $"書き込み {result.Written}、削除 {result.Removed}、スキップ {result.Skipped}。"));
+    }
+
+    private async Task Export(SaveExportLayout layout)
+    {
+        if (Target is not { } target || (layout == SaveExportLayout.File && File is null))
+            return;
+        var formatDialog = Dialog(T("导出格式", "Export format", "エクスポート形式"),
+            T("原样导出保留 AliceHub 存档。PC 格式用于原版游戏。", "Raw preserves AliceHub saves. PC format is for original games.", "そのまま出力は AliceHub 形式、PC 形式はオリジナル用です。"),
+            T("原样", "Raw", "そのまま"));
+        formatDialog.SecondaryButtonText = T("PC 格式", "PC format", "PC 形式");
+        var format = await formatDialog.ShowAsync();
+        if (format == ContentDialogResult.None)
             return;
 
-        try
+        string? destination;
+        bool overwrite = false;
+        if (layout == SaveExportLayout.Directory)
         {
-            int count = SaveManager.RestoreGameSaves(game, file.Path);
-            App.MainAppWindow?.ShowBanner(App.T($"已为《{game.Title}》恢复 {count} 个存档文件。",
-                $"Restored {count} save file(s) for {game.Title}.", $"「{game.Title}」のセーブファイルを {count} 件復元しました。"));
+            destination = (await Folder().PickSingleFolderAsync())?.Path;
+            if (destination is not null && Directory.EnumerateFileSystemEntries(destination).Any())
+            {
+                overwrite = await Confirm(T("导出到现有目录", "Export to an existing folder", "既存フォルダーに出力"),
+                    T("若有同名文件，将被覆盖。", "Files with the same name will be overwritten.", "同名ファイルは上書きされます。"),
+                    T("继续", "Continue", "続行"));
+                if (!overwrite)
+                    return;
+            }
         }
-        catch (Exception ex)
+        else
         {
-            System.Diagnostics.Trace.TraceError(ex.ToString());
-            App.MainAppWindow?.ShowBanner(App.T("无法恢复存档。请检查备份 ZIP 和目录权限。",
-                "Could not restore saves. Check the backup ZIP and folder permissions.",
-                "セーブを復元できませんでした。バックアップ ZIP とフォルダーの権限を確認してください。"), isError: true);
+            string name = layout == SaveExportLayout.Zip ? "saves.zip" : Path.GetFileName(File!.RelativePath);
+            string? folder = (await Folder().PickSingleFolderAsync())?.Path;
+            if (folder is null)
+                return;
+            var input = new TextBox { Text = name, Header = T("文件名", "File name", "ファイル名") };
+            if (await Dialog(ExportButton.Label, input, ExportButton.Label).ShowAsync() != ContentDialogResult.Primary)
+                return;
+            name = input.Text;
+            if (string.IsNullOrWhiteSpace(name) || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                name.Contains('/') || name.Contains('\\') || name is "." or "..")
+                throw new IOException(T("无效的文件名。", "Invalid file name.", "ファイル名が無効です。"));
+            if (layout == SaveExportLayout.Zip && !name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                name += ".zip";
+            destination = Path.Combine(folder, name);
+            if (System.IO.File.Exists(destination))
+            {
+                overwrite = await Confirm(T("覆盖", "Overwrite", "上書き"), name, T("覆盖", "Overwrite", "上書き"));
+                if (!overwrite)
+                    return;
+            }
         }
+        if (destination is null)
+            return;
+
+        var result = await Task.Run(() => saves.ExportAsync(target.Id,
+            new(layout, format == ContentDialogResult.Primary ? SaveExportFormat.Raw : SaveExportFormat.Pc,
+                destination, File?.RelativePath, overwrite), default));
+        Show(T($"已导出 {result.Files} 个文件，转换 {result.Converted} 个，跳过 {result.Skipped} 个。",
+            $"Exported {result.Files} file(s); converted {result.Converted}; skipped {result.Skipped}.",
+            $"{result.Files} ファイルをエクスポート（変換 {result.Converted}、スキップ {result.Skipped}）。"));
     }
 
-    private void OpenSaveFolderButton_Click(object sender, RoutedEventArgs e)
+    private async void FileExport_Click(object sender, RoutedEventArgs e) => await Run(() => Export(SaveExportLayout.File));
+
+    private async void Backup_Click(object sender, RoutedEventArgs e) => await Run(async () =>
     {
-        if (sender is Button { Tag: GameEntry game } && !string.IsNullOrWhiteSpace(game.SaveDirectory))
+        if (Target is { } target)
         {
-            Directory.CreateDirectory(game.SaveDirectory);
-            EngineLauncher.OpenInExplorer(game.SaveDirectory);
+            await saves.CreateBackupAsync(target.Id, default);
+            Show(T("已创建备份。", "Backup created.", "バックアップを作成しました。"));
         }
+    });
+
+    private async void History_Click(object sender, RoutedEventArgs e) => await Run(async () =>
+    {
+        if (Target is not { } target)
+            return;
+        var entries = saves.ListBackups(target.Id);
+        if (entries.Count == 0)
+        {
+            Show(T("没有备份。", "No backups yet.", "バックアップがありません。"));
+            return;
+        }
+        var list = new ListView
+        {
+            MaxHeight = 260, SelectedIndex = 0, DisplayMemberPath = nameof(BackupRow.Label),
+            ItemsSource = entries.Select(backup => new BackupRow(backup,
+                $"{backup.CreatedUtc.ToLocalTime():g} · {backup.Size:N0} B")).ToArray(),
+        };
+        var dialog = Dialog(T("备份历史", "Backup history", "バックアップ履歴"), list, T("恢复", "Restore", "復元"));
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary && list.SelectedItem is BackupRow entry)
+            await Apply(await saves.PlanRestoreAsync(target.Id, entry.Backup.Id, default));
+    });
+
+    private async Task ChangeFile(SaveFileAction action)
+    {
+        if (Target is not { } target || File is not { } file)
+            return;
+        string? name = null;
+        if (action is SaveFileAction.Copy or SaveFileAction.Rename)
+        {
+            string label = action == SaveFileAction.Copy ? CopyButton.Label : RenameButton.Label;
+            var input = new TextBox { Text = file.RelativePath, Header = T("目标相对路径", "Destination relative path", "保存先の相対パス") };
+            if (await Dialog(label, input, label).ShowAsync() != ContentDialogResult.Primary)
+                return;
+            name = input.Text;
+        }
+        else if (!await Confirm(DeleteButton.Label, file.RelativePath, DeleteButton.Label))
+            return;
+        await Apply(saves.PlanFileChange(target.Id, new(action, file.RelativePath, name)));
     }
+
+    private async void Copy_Click(object sender, RoutedEventArgs e) => await Run(() => ChangeFile(SaveFileAction.Copy));
+    private async void Rename_Click(object sender, RoutedEventArgs e) => await Run(() => ChangeFile(SaveFileAction.Rename));
+    private async void Delete_Click(object sender, RoutedEventArgs e) => await Run(() => ChangeFile(SaveFileAction.Delete));
+
+    private async void Clear_Click(object sender, RoutedEventArgs e) => await Run(async () =>
+    {
+        if (Target is not { } target)
+            return;
+        var plan = saves.PlanFileChange(target.Id, new(SaveFileAction.Clear));
+        if (await Confirm(ClearButton.Label, $"{target.Name} · {plan.FilesToRemove} " +
+            T("个文件将被删除。", "file(s) will be deleted.", "ファイルが削除されます。"), ClearButton.Label))
+            await Apply(plan);
+    });
+
+    private async void Migrate_Click(object sender, RoutedEventArgs e) => await Run(async () =>
+    {
+        if (Target is { } target && await Confirm(MigrateButton.Label,
+            T("复制游戏目录中的旧存档并规范化文件名，保留同名存档。",
+                "Copy legacy saves from the game folder and normalize names without overwriting saves.",
+                "ゲームフォルダーから旧セーブをコピーして名前を正規化します。同名セーブは上書きしません。"), MigrateButton.Label))
+            ShowResult(await saves.MigrateLegacyPcAsync(target.Id, default));
+    });
+
+    private async void Open_Click(object sender, RoutedEventArgs e) => await Run(() =>
+    {
+        if (Target is { } target)
+        {
+            if (!Directory.Exists(target.Directory))
+                throw new DirectoryNotFoundException(target.Directory);
+            EngineLauncher.OpenInExplorer(target.Directory);
+        }
+        return Task.CompletedTask;
+    });
+
+    private async void Refresh_Click(object sender, RoutedEventArgs e) => await Run(() =>
+    {
+        ReloadTargets();
+        return Task.CompletedTask;
+    });
 }

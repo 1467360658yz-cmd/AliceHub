@@ -139,10 +139,6 @@ public sealed class RunningGameTracker : IRunningGameTracker
     {
         string resolvedDataRoot = string.IsNullOrWhiteSpace(dataRoot) ? PortablePaths.ResolveDataRoot() : dataRoot;
         string normalizedFolder = GameInstanceIdentity.NormalizePath(game.FolderPath);
-        string resolvedSaveDir = GameInstanceIdentity.NormalizePath(
-            !string.IsNullOrWhiteSpace(game.SaveDirectory)
-                ? game.SaveDirectory
-                : GameLibrary.ResolveSaveDirectory(game.FolderPath, game.Engine, resolvedDataRoot));
 
         RunningGameState? changedTo = null;
         int? focusPid = null;
@@ -175,6 +171,7 @@ public sealed class RunningGameTracker : IRunningGameTracker
 
             if (existingSame is null)
             {
+                string resolvedSaveDir = SaveManagementService.ResolveSelectedDirectory(resolvedDataRoot, game);
                 ActiveMutation? conflict = FindConflictingMutationLocked(game.InstanceId, normalizedFolder, resolvedSaveDir);
                 if (conflict is not null)
                 {
@@ -214,10 +211,6 @@ public sealed class RunningGameTracker : IRunningGameTracker
         ProcessStartInfo? customStartInfo = null)
     {
         string normalizedFolder = GameInstanceIdentity.NormalizePath(game.FolderPath);
-        string resolvedSaveDir = GameInstanceIdentity.NormalizePath(
-            !string.IsNullOrWhiteSpace(game.SaveDirectory)
-                ? game.SaveDirectory
-                : GameLibrary.ResolveSaveDirectory(game.FolderPath, game.Engine, resolvedDataRoot));
 
         RunningGameState? changedTo = null;
         Process? started = null;
@@ -248,6 +241,7 @@ public sealed class RunningGameTracker : IRunningGameTracker
                     $"Another game is already running (PID {_state.ProcessId}). Return to or close it first.");
             }
 
+            string resolvedSaveDir = SaveManagementService.ResolveSelectedDirectory(resolvedDataRoot, game);
             ActiveMutation? conflict = FindConflictingMutationLocked(game.InstanceId, normalizedFolder, resolvedSaveDir);
             if (conflict is not null)
             {

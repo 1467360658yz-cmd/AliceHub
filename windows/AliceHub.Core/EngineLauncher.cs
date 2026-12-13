@@ -29,15 +29,14 @@ public static class EngineLauncher
         string effectiveGameDir = GameLibrary.ResolveEffectiveGameDirectory(game.FolderPath);
         if (game.Engine == GameEngine.System4 && GameLibrary.ReadPersistedSystem4LaunchEntry(effectiveGameDir) is null)
             target = new OverlayManager(game).GetModLaunchTarget() ?? target;
-        string saveDir = Path.GetFullPath(
-            !string.IsNullOrWhiteSpace(game.SaveDirectory)
-                ? game.SaveDirectory
-                : GameLibrary.ResolveSaveDirectory(game.FolderPath, game.Engine, dataRoot));
         if (game.IsLinked && settings.PreserveLegacyPcSaves)
             LinkedFolders.InitializeSaves(dataRoot, game.FolderPath, game.FolderPath, game.Engine);
+        string saveDir = SaveManagementService.ResolveSelectedDirectory(dataRoot, game);
+        SaveManager.CheckLinks(saveDir);
         Directory.CreateDirectory(saveDir);
 
-        if (game.Engine == GameEngine.System35 && settings.PreserveLegacyPcSaves)
+        if (game.Engine == GameEngine.System35 && settings.PreserveLegacyPcSaves &&
+            SaveManager.SamePath(saveDir, SaveManagementService.DefaultDirectory(dataRoot, game)))
             GameLibrary.MigrateLegacyXSystem35Saves(effectiveGameDir, saveDir);
 
         string? assetDir = PortablePaths.FindSharedAssetDirectory(baseDir);

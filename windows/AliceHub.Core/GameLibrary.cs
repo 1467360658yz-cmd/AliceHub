@@ -601,6 +601,21 @@ public static class GameLibrary
         return null;
     }
 
+    internal static string? ResolveSystem4AinForSave(string gameDirectory)
+    {
+        if (!ValidateEngineTarget(GameEngine.System4, gameDirectory, out string launch))
+            return null;
+        if (File.Exists(launch) && Path.GetExtension(launch).Equals(".ain", StringComparison.OrdinalIgnoreCase))
+            return launch;
+        string effective = ResolveEffectiveGameDirectory(gameDirectory);
+        string? ini = File.Exists(launch) ? launch : SelectSystem4Ini(effective);
+        string? codeName = ini is null ? null : ReadIniKey(ini, "CodeName");
+        if (!string.IsNullOrWhiteSpace(codeName))
+            return FindRelativeFileIgnoreCase(effective, codeName.Replace('\\', '/'));
+        var candidates = Directory.EnumerateFiles(effective, "*.ain").ToArray();
+        return candidates.Length == 1 ? candidates[0] : null;
+    }
+
     private static string? ReadIniKey(string iniPath, string targetKey)
     {
         try

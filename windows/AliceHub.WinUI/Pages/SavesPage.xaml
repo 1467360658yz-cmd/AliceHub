@@ -11,45 +11,75 @@
         </Grid.RowDefinitions>
 
         <TextBlock x:Name="HeaderTitle" Style="{StaticResource HubPageTitle}" Text="Saves" />
-        <TextBlock x:Name="DescriptionText" Grid.Row="1" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+        <Border Grid.Row="1" Style="{StaticResource HubCard}">
+            <StackPanel Spacing="10">
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ComboBox x:Name="GameBox" HorizontalAlignment="Stretch" SelectionChanged="GameChanged" />
+                    <ComboBox x:Name="TargetBox" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="TargetChanged" DisplayMemberPath="Name" />
+                    <Button x:Name="NewTargetButton" Grid.Column="2" VerticalAlignment="Bottom" Style="{StaticResource HubSecondaryButton}" Click="NewTarget_Click" />
+                </Grid>
+                <TextBlock x:Name="TargetPath" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                <StackPanel Orientation="Horizontal" Spacing="10">
+                    <Button x:Name="EditSaveButton" Loaded="EditSaveButton_Loaded" Unloaded="EditSaveButton_Unloaded" Style="{StaticResource HubSecondaryButton}" Click="EditSaveButton_Click" />
+                    <Button x:Name="SyncButton" Style="{StaticResource HubSecondaryButton}" Click="SyncButton_Click" />
+                    <CheckBox x:Name="AutoSyncCheckBox" VerticalAlignment="Center" Click="AutoSync_Click" />
+                </StackPanel>
+                <CommandBar x:Name="TargetCommands" DefaultLabelPosition="Right" IsDynamicOverflowEnabled="True">
+                    <AppBarButton x:Name="ImportButton" Icon="OpenFile" />
+                    <AppBarButton x:Name="ExportButton" Icon="SaveLocal" />
+                    <AppBarButton x:Name="BackupButton" Icon="Save" Click="Backup_Click" />
+                    <AppBarButton x:Name="HistoryButton" Icon="Clock" Click="History_Click" />
+                    <CommandBar.SecondaryCommands>
+                        <AppBarButton x:Name="MigrateButton" Click="Migrate_Click" />
+                        <AppBarButton x:Name="ClearButton" Click="Clear_Click" />
+                        <AppBarButton x:Name="OpenButton" Click="Open_Click" />
+                        <AppBarButton x:Name="RefreshButton" Click="Refresh_Click" />
+                    </CommandBar.SecondaryCommands>
+                </CommandBar>
+            </StackPanel>
+        </Border>
 
-        <ListView x:Name="SavesList" Grid.Row="2" SelectionMode="None">
-            <ListView.ItemContainerStyle>
-                <Style TargetType="ListViewItem">
-                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                    <Setter Property="Padding" Value="0" />
-                </Style>
-            </ListView.ItemContainerStyle>
-            <ListView.ItemTemplate>
-                <DataTemplate>
-                    <Border
-                        Margin="0,0,0,14"
-                        Style="{StaticResource HubCard}">
-                        <Grid ColumnSpacing="12">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Spacing="4">
-                                <TextBlock Text="{Binding Title}" Style="{StaticResource HubCardTitle}" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Text="{Binding SaveDirectory}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{ThemeResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" />
-                            </StackPanel>
-                            <StackPanel Grid.Column="1" Spacing="8" VerticalAlignment="Center">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Button Loaded="EditSaveButton_Loaded" Unloaded="EditSaveButton_Unloaded" Style="{StaticResource HubSecondaryButton}" Tag="{Binding}" Click="EditSaveButton_Click" />
-                                    <Button Content="Backup ZIP" Loaded="BackupButton_Loaded" Style="{StaticResource HubSecondaryButton}" Tag="{Binding}" Click="BackupButton_Click" />
-                                    <Button Content="Restore ZIP" Loaded="RestoreButton_Loaded" Style="{StaticResource HubSecondaryButton}" Tag="{Binding}" Click="RestoreButton_Click" />
-                                    <Button Content="Open" Loaded="OpenSaveButton_Loaded" Style="{StaticResource HubSecondaryButton}" Tag="{Binding}" Click="OpenSaveFolderButton_Click" />
-                                </StackPanel>
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Button Loaded="SyncButton_Loaded" Style="{StaticResource HubSecondaryButton}" Tag="{Binding}" Click="SyncButton_Click" />
-                                    <CheckBox Loaded="AutoSync_Loaded" Tag="{Binding}" Click="AutoSync_Click" />
-                                </StackPanel>
-                            </StackPanel>
-                        </Grid>
-                    </Border>
-                </DataTemplate>
-            </ListView.ItemTemplate>
-        </ListView>
+        <Border Grid.Row="2" Style="{StaticResource HubCard}">
+            <Grid RowSpacing="8">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock x:Name="FilesTitle" Style="{StaticResource HubCardTitle}" />
+                <ListView x:Name="FilesList" Grid.Row="1" SelectionChanged="FileChanged">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                    <ListView.ItemTemplate>
+                        <DataTemplate>
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Grid.Column="1" Text="{Binding Detail}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </Grid>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+                <TextBlock x:Name="FileInfo" Grid.Row="2" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <CommandBar x:Name="FileCommands" Grid.Row="3" DefaultLabelPosition="Right">
+                    <AppBarButton x:Name="CopyButton" Icon="Copy" Click="Copy_Click" />
+                    <AppBarButton x:Name="RenameButton" Icon="Rename" Click="Rename_Click" />
+                    <AppBarButton x:Name="DeleteButton" Icon="Delete" Click="Delete_Click" />
+                    <AppBarButton x:Name="FileExportButton" Icon="SaveLocal" Click="FileExport_Click" />
+                </CommandBar>
+            </Grid>
+        </Border>
     </Grid>
 </Page>

@@ -18,7 +18,7 @@ public sealed partial class SavesPage
 
     private void EditSaveButton_Loaded(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: GameEntry game } button)
+        if (sender is not Button button)
             return;
         button.Content = Translate("离线编辑", "Offline Edit", "オフライン編集");
         if (EditorStore is not { } store)
@@ -29,8 +29,8 @@ public sealed partial class SavesPage
         }
         EventHandler update = (_, _) => button.DispatcherQueue.TryEnqueue(() =>
         {
-            bool running = store.IsRunning(game);
-            button.IsEnabled = !running;
+            bool running = Game is { } game && store.IsRunning(game);
+            UpdateButtons();
             ToolTipService.SetToolTip(button, running ? RunningMessage() : null);
         });
         if (_editButtons.TryAdd(button, update))
@@ -49,7 +49,7 @@ public sealed partial class SavesPage
 
     private async void EditSaveButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: GameEntry game })
+        if (Game is not { } game)
             return;
         try
         {
@@ -106,7 +106,7 @@ public sealed partial class SavesPage
         if (options.Count == 0)
             throw new OfflineSaveFormatException();
         var list = new ComboBox { ItemsSource = options, DisplayMemberPath = nameof(EditorOption.Name), SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
-        var select = Dialog($"{game.Title} · {snapshot.TargetName}", list, Translate("继续", "Continue", "続行"));
+        var select = EditorDialog($"{game.Title} · {snapshot.TargetName}", list, Translate("继续", "Continue", "続行"));
         if (await ShowGuardedAsync(select, game, store) != ContentDialogResult.Primary || list.SelectedItem is not EditorOption option)
             return;
 
@@ -151,7 +151,7 @@ public sealed partial class SavesPage
         string message = Translate("写入前会备份原存档。", "Original saves will be backed up before writing.", "書き込む前に元のセーブをバックアップします。");
         if (overwrite)
             message += "\n\n" + Translate("将覆盖：", "Will overwrite:", "上書き対象:") + "\n" + string.Join("\n", plan.Conflicts);
-        var confirm = Dialog(option.Name, new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
+        var confirm = EditorDialog(option.Name, new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
             overwrite ? Translate("备份并覆盖", "Back Up and Overwrite", "バックアップして上書き") : Translate("写入", "Write", "書き込む"));
         if (await ShowGuardedAsync(confirm, game, store) != ContentDialogResult.Primary)
             return;
@@ -207,7 +207,7 @@ public sealed partial class SavesPage
         var body = new StackPanel { Spacing = 8 };
         body.Children.Add(new ScrollViewer { MaxHeight = 420, Content = fields });
         body.Children.Add(error);
-        var dialog = Dialog(title, body, Translate("检查改动", "Review Changes", "変更を確認"));
+        var dialog = EditorDialog(title, body, Translate("检查改动", "Review Changes", "変更を確認"));
         JsonElement? changes = null;
         dialog.PrimaryButtonClick += (_, args) =>
         {
@@ -253,7 +253,7 @@ public sealed partial class SavesPage
         return await ShowGuardedAsync(dialog, game, store) == ContentDialogResult.Primary ? changes : null;
     }
 
-    private ContentDialog Dialog(string title, object content, string primary) => new()
+    private ContentDialog EditorDialog(string title, object content, string primary) => new()
     {
         XamlRoot = XamlRoot, Title = title, Content = content, PrimaryButtonText = primary,
         CloseButtonText = Translate("取消", "Cancel", "キャンセル"), DefaultButton = ContentDialogButton.Close,

@@ -47,6 +47,7 @@ try
     await OverlayChecks.RunAsync(root, Check);
     await WebDavSyncChecks.RunAsync(root, Check);
     await OfflineSaveEditorCases.RunAsync(root, Check);
+    await SaveWorkflowTests.RunAsync(root, packagedAppDir, Check);
     await TranslationTests.RunAsync(root, Check);
 
     string appearanceRoot = Path.Combine(root, "appearance");

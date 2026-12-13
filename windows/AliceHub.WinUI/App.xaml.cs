@@ -53,6 +53,8 @@ public partial class App : Application
                 GameInstanceIdentity.WriteSourceMetadata(stageDir, new GameSourceMetadata(GameSourceKind.Online, manifest.Slug)));
         WebDav?.Dispose();
         WebDav = new WebDavCoordinator(root);
+        (Pages.SavesPage.EditorStore as IDisposable)?.Dispose();
+        Pages.SavesPage.EditorStore = new OfflineSaveEditorStore(root, RunningGameTracker.Shared, () => Settings.TextEncoding);
         if (MainAppWindow is not null)
         {
             Downloads.Start();
