@@ -11,15 +11,82 @@ public sealed record FrameStats(int SampleCount, double AvgFps, double OnePercen
 public enum BenchmarkPreset { Quick480p, Standard720p, High1080p }
 
 public sealed record BenchmarkResult(BenchmarkPreset Preset, int TargetFps, double Score, FrameStats Stats,
-    IReadOnlyList<double> FrameTimesMs, DateTimeOffset CompletedAtUtc, double DurationMs);
+    IReadOnlyList<double> FrameTimesMs, DateTimeOffset CompletedAtUtc, double DurationMs,
+    string Backend = "Software Fallback", string? RendererName = null);
+
+public sealed record LiveEngineTelemetry(string Engine, int Pid, string Renderer, double Fps, double AvgFrameMs,
+    double OnePercentLowFps, double P95FrameMs, double MaxFrameMs, long TotalFrames,
+    IReadOnlyList<double> RecentFrameTimesMs, DateTimeOffset UpdatedAtUtc);
 
 public sealed record ProcessPerfSnapshot(int Pid, string Name, double WorkingSetMb, int ThreadCount, TimeSpan Uptime);
 
 public static class PerformanceBenchmark
 {
     private const string LatestFileName = "benchmark_latest.json";
+    internal const string TelemetryFileName = "perf_telemetry.json";
     private static readonly string[] EngineNames = ["xsystem4", "xsystem35", "system3"];
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions NativeJsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
+
+    private sealed record TelemetryOutput(string Engine, int Pid, string Renderer, double Fps, double AvgFrameMs,
+        double OnePercentLowFps, double P95FrameMs, double MaxFrameMs, long TotalFrames, long UpdatedAtMs,
+        double[] RecentFrameTimesMs);
+
+    private sealed record NativeBenchmarkOutput(string Backend, string Engine, string Renderer, string Preset,
+        int Width, int Height, int Frames, double DurationMs, double[] FrameTimesMs);
+
+    public static LiveEngineTelemetry? ReadLiveTelemetry(string dataRoot, TimeSpan? staleAfter = null)
+    {
+        try
+        {
+            string path = Path.Combine(dataRoot, "logs", TelemetryFileName);
+            using var input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (input.Length > 64 * 1024)
+                return null;
+            var value = JsonSerializer.Deserialize<TelemetryOutput>(input, NativeJsonOptions);
+            if (value is null || !EngineNames.Contains(value.Engine) || value.Pid <= 0 ||
+                string.IsNullOrWhiteSpace(value.Renderer) || value.UpdatedAtMs <= 0 ||
+                value.RecentFrameTimesMs is not { Length: > 0 and <= 120 } samples ||
+                value.TotalFrames <= samples.Length || samples.Any(sample => !Positive(sample)) ||
+                !Positive(value.Fps) || !Positive(value.AvgFrameMs) || !Positive(value.OnePercentLowFps) ||
+                !Positive(value.P95FrameMs) || !Positive(value.MaxFrameMs))
+                return null;
+            DateTimeOffset updatedAt = DateTimeOffset.FromUnixTimeMilliseconds(value.UpdatedAtMs);
+            TimeSpan age = DateTimeOffset.UtcNow - updatedAt;
+            if (age < TimeSpan.Zero || age > (staleAfter ?? TimeSpan.FromSeconds(3)))
+                return null;
+            return new(value.Engine, value.Pid, value.Renderer, value.Fps, value.AvgFrameMs, value.OnePercentLowFps,
+                value.P95FrameMs, value.MaxFrameMs, value.TotalFrames, samples, updatedAt);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentOutOfRangeException)
+        {
+            return null;
+        }
+    }
+
+    private static bool Positive(double value) => double.IsFinite(value) && value > 0;
+
+    private static (string Name, int Width, int Height, int Frames, int Layers) PresetParameters(BenchmarkPreset preset) => preset switch
+    {
+        BenchmarkPreset.Quick480p => ("quick", 854, 480, 90, 3),
+        BenchmarkPreset.Standard720p => ("standard", 1280, 720, 150, 4),
+        BenchmarkPreset.High1080p => ("high", 1920, 1080, 210, 5),
+        _ => throw new ArgumentOutOfRangeException(nameof(preset)),
+    };
+
+    public static BenchmarkResult ParseNativeBenchmarkOutput(string json, BenchmarkPreset preset, int targetFps)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(targetFps);
+        var expected = PresetParameters(preset);
+        NativeBenchmarkOutput? output = JsonSerializer.Deserialize<NativeBenchmarkOutput>(json, NativeJsonOptions);
+        if (output is null || output.Backend != "native-opengl" || output.Engine != "xsystem4" ||
+            output.Preset != expected.Name || output.Width != expected.Width || output.Height != expected.Height ||
+            output.Frames != expected.Frames || output.FrameTimesMs?.Length != expected.Frames ||
+            output.FrameTimesMs.Any(sample => !Positive(sample)) || !Positive(output.DurationMs) ||
+            string.IsNullOrWhiteSpace(output.Renderer))
+            throw new InvalidDataException("The native render benchmark returned invalid or incomplete frame measurements.");
+        return MakeResult(preset, targetFps, output.FrameTimesMs, output.DurationMs, output.Backend, output.Renderer);
+    }
 
     public static FrameStats ComputeFrameStats(IReadOnlyList<double> frameTimesMs, int targetFps = 60)
     {
@@ -38,17 +105,24 @@ public static class PerformanceBenchmark
     }
 
     public static Task<BenchmarkResult> RunBenchmarkAsync(BenchmarkPreset preset, int targetFps,
-        IProgress<double>? progress = null, CancellationToken ct = default)
+        IProgress<double>? progress = null, CancellationToken ct = default) =>
+        RunBenchmarkAsync(preset, targetFps, progress, ct, baseDir: null);
+
+    public static async Task<BenchmarkResult> RunBenchmarkAsync(BenchmarkPreset preset, int targetFps,
+        IProgress<double>? progress, CancellationToken ct, string? baseDir, string? dataRoot = null,
+        DeveloperConfig? devConfig = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(targetFps);
-        (int width, int height, int frames, int layers) = preset switch
+        ct.ThrowIfCancellationRequested();
+        var (name, width, height, frames, layers) = PresetParameters(preset);
+        string? executable = PortablePaths.FindEngineExecutable(GameEngine.System4, baseDir);
+        if (executable is not null)
         {
-            BenchmarkPreset.Quick480p => (854, 480, 90, 3),
-            BenchmarkPreset.Standard720p => (1280, 720, 150, 4),
-            BenchmarkPreset.High1080p => (1920, 1080, 210, 5),
-            _ => throw new ArgumentOutOfRangeException(nameof(preset)),
-        };
-        return Task.Run(() =>
+            BenchmarkResult result = await RunNativeAsync(executable, name, preset, targetFps, dataRoot, devConfig, ct);
+            progress?.Report(1);
+            return result;
+        }
+        return await Task.Run(() =>
         {
             int[] surface = new int[width * height];
             for (int i = 0; i < 4; i++)
@@ -68,10 +142,65 @@ public static class PerformanceBenchmark
                 if (i % 5 == 4 || i == frames - 1)
                     progress?.Report((i + 1.0) / frames);
             }
-            FrameStats stats = ComputeFrameStats(timings, targetFps);
-            double score = Math.Round((stats.AvgFps + stats.OnePercentLowFps) * 500 / targetFps, 1);
-            return new BenchmarkResult(preset, targetFps, score, stats, timings, DateTimeOffset.UtcNow, duration.Elapsed.TotalMilliseconds);
+            return MakeResult(preset, targetFps, timings, duration.Elapsed.TotalMilliseconds,
+                "Software Fallback (xsystem4.exe not found)");
         }, ct);
+    }
+
+    private static BenchmarkResult MakeResult(BenchmarkPreset preset, int targetFps, double[] timings,
+        double duration, string backend, string? renderer = null)
+    {
+        FrameStats stats = ComputeFrameStats(timings, targetFps);
+        double score = Math.Round((stats.AvgFps + stats.OnePercentLowFps) * 500 / targetFps, 1);
+        return new(preset, targetFps, score, stats, timings, DateTimeOffset.UtcNow, duration, backend, renderer);
+    }
+
+    private static async Task<BenchmarkResult> RunNativeAsync(string executable, string name, BenchmarkPreset preset,
+        int targetFps, string? dataRoot, DeveloperConfig? devConfig, CancellationToken ct)
+    {
+        string directory = dataRoot is null ? Path.GetTempPath() : PortablePaths.GetLogsDirectory(dataRoot);
+        string output = Path.Combine(directory, $"render-benchmark-{Guid.NewGuid():N}.tmp");
+        var start = new ProcessStartInfo(executable)
+        {
+            WorkingDirectory = Path.GetDirectoryName(executable)!,
+            UseShellExecute = false,
+            RedirectStandardError = true,
+        };
+        start.ArgumentList.Add($"--render-benchmark={name}");
+        start.ArgumentList.Add("--benchmark-out");
+        start.ArgumentList.Add(output);
+        if (devConfig?.VsyncOverride is "on" or "off")
+            start.Environment["ALICEHUB_FORCE_VSYNC"] = devConfig.VsyncOverride;
+        if (devConfig?.ForceRgbaFbo == true)
+            start.Environment["ALICEHUB_FORCE_RGBA_FBO"] = "1";
+        start.Environment.Remove("ALICEHUB_PERF_TELEMETRY_FILE");
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromMinutes(2));
+        try
+        {
+            using Process process = Process.Start(start) ?? throw new InvalidOperationException("Could not start xsystem4.");
+            Task<string> error = process.StandardError.ReadToEndAsync();
+            try
+            {
+                await process.WaitForExitAsync(timeout.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                try { process.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) { }
+                await process.WaitForExitAsync();
+                ct.ThrowIfCancellationRequested();
+                throw new TimeoutException("The native render benchmark timed out.");
+            }
+            if (process.ExitCode != 0 || !File.Exists(output))
+                throw new InvalidOperationException($"Native render benchmark failed (exit code {process.ExitCode}): {(await error).Trim()}");
+            return ParseNativeBenchmarkOutput(await File.ReadAllTextAsync(output, ct), preset, targetFps);
+        }
+        finally
+        {
+            File.Delete(output);
+        }
     }
 
     public static void SaveLatest(string dataRoot, BenchmarkResult result)

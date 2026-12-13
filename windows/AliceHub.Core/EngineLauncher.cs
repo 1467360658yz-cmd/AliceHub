@@ -198,6 +198,7 @@ public static class EngineLauncher
         // Shared environment matching cmake/switch/hub/platform_win32.c
         psi.Environment["ALICEHUB_ROOT"] = Path.GetFullPath(dataRoot);
         psi.Environment["ALICEHUB_GAME_DIR"] = Path.GetFullPath(game.FolderPath);
+        psi.Environment["ALICEHUB_PERF_TELEMETRY_FILE"] = Path.Combine(PortablePaths.GetLogsDirectory(dataRoot), PerformanceBenchmark.TelemetryFileName);
         psi.Environment["ALICEHUB_WINDOWS_INPUT"] = InputProfiles.Load(dataRoot, game).EnginePayload();
         psi.Environment["ALICEHUB_INSTANCE_ID"] = resolvedInstanceId;
         if (!string.IsNullOrWhiteSpace(ipcDirectory))

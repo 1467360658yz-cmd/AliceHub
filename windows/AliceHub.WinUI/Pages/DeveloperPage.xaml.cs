@@ -10,9 +10,10 @@ namespace AliceHub.WinUI.Pages;
 public sealed partial class DeveloperPage : Page
 {
     private readonly string _language = Strings.ResolveLanguage(App.Settings.Language);
-    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private bool _loading = true;
     private BenchmarkResult? _lastBenchmark;
+    private LiveEngineTelemetry? _liveTelemetry;
     private CancellationTokenSource? _benchmarkCancellation;
 
     public DeveloperPage()
@@ -62,7 +63,7 @@ public sealed partial class DeveloperPage : Page
         HudToggle.Header = L("显示引擎进程性能", "Show Engine Performance HUD", "エンジンのパフォーマンスを表示");
         FpsCombo.Header = L("目标帧率", "Target FPS", "目標 FPS");
         FpsCombo.ItemsSource = DeveloperConfig.TargetFpsOptions;
-        PresetCombo.Header = L("基准测试预设（CPU 软件合成）", "Benchmark Preset (CPU Compositing)", "ベンチマーク設定（CPU 合成）");
+        PresetCombo.Header = L("原生渲染基准预设", "Native Render Benchmark Preset", "ネイティブ描画ベンチマーク設定");
         PresetCombo.ItemsSource = new[]
         {
             L("快速 · 480p", "Quick · 480p", "クイック · 480p"),
@@ -208,6 +209,8 @@ public sealed partial class DeveloperPage : Page
         if (!App.DevConfig.ShowPerfHud)
         {
             ProcessText.Text = L("性能监视已关闭", "Performance HUD is off", "パフォーマンス表示はオフです");
+            _liveTelemetry = null;
+            DrawChart();
             return;
         }
         var processes = PerformanceBenchmark.SampleEngineProcesses();
@@ -216,6 +219,21 @@ public sealed partial class DeveloperPage : Page
                 $"{process.Name} · PID {process.Pid} · {process.WorkingSetMb:F1} MiB · " +
                 L($"{process.ThreadCount} 线程", $"{process.ThreadCount} threads", $"{process.ThreadCount} スレッド") +
                 $" · {process.Uptime:g}"));
+        _liveTelemetry = PerformanceBenchmark.ReadLiveTelemetry(App.DataRoot);
+        if (_liveTelemetry is { } live && processes.Any(process => process.Pid == live.Pid &&
+            string.Equals(process.Name, live.Engine, StringComparison.OrdinalIgnoreCase)))
+        {
+            ProcessText.Text += $"\n{live.Engine} · PID {live.Pid} · {live.Renderer}\n" +
+                $"{live.Fps:F1} FPS · 1% low {live.OnePercentLowFps:F1} FPS\n" +
+                $"ms: avg {live.AvgFrameMs:F2} · P95 {live.P95FrameMs:F2} · max {live.MaxFrameMs:F2}";
+        }
+        else
+        {
+            _liveTelemetry = null;
+            if (processes.Count > 0)
+                ProcessText.Text += "\n" + L("暂无实时帧数据", "No fresh frame samples", "最新のフレーム測定なし");
+        }
+        DrawChart();
     }
 
     private async void ViewLog_Click(object sender, RoutedEventArgs e)
@@ -309,6 +327,7 @@ public sealed partial class DeveloperPage : Page
         _benchmarkCancellation = cancellation;
         RunButton.IsEnabled = false;
         BenchmarkProgress.Value = 0;
+        DrawChart();
         BenchmarkText.Text = L("正在运行基准测试…", "Running benchmark…", "ベンチマーク実行中…");
         try
         {
@@ -318,7 +337,8 @@ public sealed partial class DeveloperPage : Page
                     BenchmarkProgress.Value = value * 100;
             });
             BenchmarkResult result = await PerformanceBenchmark.RunBenchmarkAsync(
-                (BenchmarkPreset)PresetCombo.SelectedIndex, App.DevConfig.TargetFps, progress, cancellation.Token);
+                (BenchmarkPreset)PresetCombo.SelectedIndex, App.DevConfig.TargetFps, progress, cancellation.Token,
+                baseDir: null, dataRoot: App.DataRoot, devConfig: App.DevConfig);
             cancellation.Token.ThrowIfCancellationRequested();
             PerformanceBenchmark.SaveLatest(App.DataRoot, result);
             _lastBenchmark = result;
@@ -334,6 +354,7 @@ public sealed partial class DeveloperPage : Page
         {
             _benchmarkCancellation = null;
             RunButton.IsEnabled = true;
+            RefreshBenchmark();
         }
     }
 
@@ -346,6 +367,7 @@ public sealed partial class DeveloperPage : Page
             string preset = (int)result.Preset >= 0 && (int)result.Preset < PresetCombo.Items.Count
                 ? (string)PresetCombo.Items[(int)result.Preset] : result.Preset.ToString();
             BenchmarkText.Text = $"{preset} · {result.TargetFps} FPS · {result.CompletedAtUtc.ToLocalTime():g}\n" +
+                $"{result.Backend}{(result.RendererName is null ? "" : $" · {result.RendererName}")}\n" +
                 L($"得分 {result.Score:N1} · {stats.SampleCount} 帧 · 超预算 {stats.DroppedFrames} 帧",
                     $"Score {result.Score:N1} · {stats.SampleCount} frames · {stats.DroppedFrames} over budget",
                     $"スコア {result.Score:N1} · {stats.SampleCount} フレーム · 予算超過 {stats.DroppedFrames}") + "\n" +
@@ -365,13 +387,17 @@ public sealed partial class DeveloperPage : Page
     private void DrawChart()
     {
         FrameChart.Children.Clear();
-        if (_lastBenchmark is not { FrameTimesMs.Count: > 0 } result ||
-            FrameChart.ActualWidth <= 0 || FrameChart.ActualHeight <= 0)
+        LiveEngineTelemetry? live = _benchmarkCancellation is null ? _liveTelemetry : null;
+        IReadOnlyList<double>? times = live?.RecentFrameTimesMs ?? _lastBenchmark?.FrameTimesMs;
+        ChartTitle.Text = live is null
+            ? L("基准帧时间 (ms) · 虚线为目标", "Benchmark frame time (ms) · dashed line is the target", "ベンチマークのフレーム時間 (ms) · 破線は目標")
+            : L("游戏实时帧时间 (ms) · 虚线为目标", "Live game frame time (ms) · dashed line is the target", "ゲームのフレーム時間 (ms) · 破線は目標");
+        if (times is not { Count: > 0 } || FrameChart.ActualWidth <= 0 || FrameChart.ActualHeight <= 0)
             return;
 
         double width = FrameChart.ActualWidth, height = FrameChart.ActualHeight;
-        double target = 1000.0 / result.TargetFps;
-        double scale = Math.Max(result.Stats.MaxFrameMs, target) * 1.1;
+        double target = 1000.0 / (live is null ? _lastBenchmark!.TargetFps : App.DevConfig.TargetFps);
+        double scale = Math.Max(live?.MaxFrameMs ?? _lastBenchmark!.Stats.MaxFrameMs, target) * 1.1;
         double Y(double time) => height * (1 - Math.Clamp(time / scale, 0, 1));
         Brush accent = ChartTitle.Foreground;
         FrameChart.Children.Add(new Line
@@ -380,8 +406,8 @@ public sealed partial class DeveloperPage : Page
             StrokeThickness = 1, StrokeDashArray = new DoubleCollection { 5, 4 }, Opacity = 0.65,
         });
         var line = new Polyline { Stroke = accent, StrokeThickness = 2, Points = new PointCollection() };
-        for (int i = 0; i < result.FrameTimesMs.Count; i++)
-            line.Points.Add(new Windows.Foundation.Point(width * i / Math.Max(1, result.FrameTimesMs.Count - 1), Y(result.FrameTimesMs[i])));
+        for (int i = 0; i < times.Count; i++)
+            line.Points.Add(new Windows.Foundation.Point(width * i / Math.Max(1, times.Count - 1), Y(times[i])));
         FrameChart.Children.Add(line);
     }
 

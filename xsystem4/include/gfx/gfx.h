@@ -251,4 +251,8 @@ void gfx_draw_shape_mask(Texture *dst, int dx, int dy, int w, int h, const uint8
 void gfx_switch_drain_deleted_textures(void);
 #endif
 
+#ifdef ALICEHUB_WINDOWS
+int gfx_run_render_benchmark(const char *preset, const char *output_path);
+#endif
+
 #endif /* SYSTEM4_SDL_CORE_H */

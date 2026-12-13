@@ -43,6 +43,9 @@
 #include "nact.h"
 #include "modal.h"
 #include "debugger.h"
+#if defined(ALICEHUB_LINUX) || (defined(_WIN32) && defined(ALICEHUB_CONTROLS))
+#include "perf_telemetry.h"
+#endif
 #if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 #include "hub/controller_runtime.h"
 #endif
@@ -140,6 +143,9 @@ void gfx_updateScreen(void) {
 	switch_controls_draw_sdl(gfx_renderer);
 #endif
 	SDL_RenderPresent(gfx_renderer);
+#if defined(ALICEHUB_LINUX) || (defined(_WIN32) && defined(ALICEHUB_CONTROLS))
+	perf_record_sdl_present("xsystem35", gfx_renderer);
+#endif
 #ifdef __ANDROID__
 	__atomic_fetch_add(&s35_android_rendered_frames, 1, __ATOMIC_RELAXED);
 #endif
