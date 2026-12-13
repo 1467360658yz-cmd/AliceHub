@@ -37,6 +37,9 @@ public sealed class RuntimeControlClient : IDisposable
     private readonly string _responsePath;
     private readonly TimeSpan _timeout;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly CancellationTokenSource _shutdown = new();
+    private readonly object _lifetimeLock = new();
+    private int _activeRequests;
     private bool _disposed;
 
     public RuntimeControlClient(string ipcDirectory, TimeSpan? timeout = null)
@@ -172,13 +175,22 @@ public sealed class RuntimeControlClient : IDisposable
         Dictionary<string, object?>? extraFields,
         CancellationToken ct)
     {
-        if (_disposed || !Directory.Exists(_ipcDirectory))
-            return null;
+        lock (_lifetimeLock)
+        {
+            if (_disposed)
+                return null;
+            _activeRequests++;
+        }
 
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        bool entered = false;
         try
         {
-            if (_disposed || !Directory.Exists(_ipcDirectory))
+            using var request = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdown.Token);
+            ct = request.Token;
+            await _gate.WaitAsync(ct).ConfigureAwait(false);
+            entered = true;
+            ct.ThrowIfCancellationRequested();
+            if (!Directory.Exists(_ipcDirectory))
                 return null;
 
             var id = Guid.NewGuid().ToString("N");
@@ -229,6 +241,10 @@ public sealed class RuntimeControlClient : IDisposable
             }
             return null;
         }
+        catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+        {
+            return null;
+        }
         catch (OperationCanceledException)
         {
             throw;
@@ -239,7 +255,9 @@ public sealed class RuntimeControlClient : IDisposable
         }
         finally
         {
-            _gate.Release();
+            if (entered)
+                _gate.Release();
+            ReleaseLifetime();
         }
     }
 
@@ -322,9 +340,27 @@ public sealed class RuntimeControlClient : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
-            return;
-        _disposed = true;
-        _gate.Dispose();
+        lock (_lifetimeLock)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            // Keep the cancellation source alive until Cancel and all requests have returned.
+            _activeRequests++;
+        }
+        try { _shutdown.Cancel(); }
+        finally { ReleaseLifetime(); }
+    }
+
+    private void ReleaseLifetime()
+    {
+        lock (_lifetimeLock)
+        {
+            if (--_activeRequests == 0 && _disposed)
+            {
+                _gate.Dispose();
+                _shutdown.Dispose();
+            }
+        }
     }
 }

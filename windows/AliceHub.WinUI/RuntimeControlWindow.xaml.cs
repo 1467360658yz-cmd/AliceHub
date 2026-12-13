@@ -189,7 +189,7 @@ public sealed partial class RuntimeControlWindow : Window
 
     private async Task PollLiveStateAsync()
     {
-        if (_isClosed || _pollInFlight || _session.Client is null)
+        if (_isClosed || _session.Client is not { } client)
             return;
 
         if (!_session.IsAlive)
@@ -198,12 +198,20 @@ public sealed partial class RuntimeControlWindow : Window
             return;
         }
 
+        if (_pollInFlight)
+            return;
+
         _pollInFlight = true;
         try
         {
-            var snapshot = await _session.Client.GetStateAsync();
+            var snapshot = await client.GetStateAsync();
             if (_isClosed)
                 return;
+            if (!_session.IsAlive)
+            {
+                Close();
+                return;
+            }
 
             string lang = Strings.ResolveLanguage(App.Settings.Language);
             if (snapshot is null)
