@@ -282,6 +282,9 @@ static int g_render_flush_calls = 0;
 #define SDL_GetNumTouchFingers mock_SDL_GetNumTouchFingers
 #define SDL_GetTouchFinger mock_SDL_GetTouchFinger
 #define SDL_RenderFlush mock_SDL_RenderFlush
+#define SDL_PumpEvents() ((void)0)
+#define SDL_FlushEvent(type) ((void)0)
+#define SDL_PeepEvents mock_SDL_PeepEvents
 #define SDL_PollEvent mock_SDL_PollEvent
 #define SDL_WaitEvent mock_SDL_WaitEvent
 #define SDL_GetKeyboardState mock_SDL_GetKeyboardState
@@ -298,6 +301,14 @@ static SDL_Finger* mock_SDL_GetTouchFinger(SDL_TouchID, int idx) {{
     return &g_fake_live_fingers[static_cast<size_t>(idx)];
 }}
 static int mock_SDL_RenderFlush(SDL_Renderer*) {{ g_render_flush_calls++; return 0; }}
+static int mock_SDL_PeepEvents(SDL_Event* out, int capacity, SDL_eventaction action, Uint32 low, Uint32 high) {{
+    assert(action == SDL_PEEKEVENT);
+    int n = 0;
+    for (const auto& e : g_events)
+        if (n < capacity && low <= e.type && e.type <= high)
+            out[n++] = e;
+    return n;
+}}
 static int mock_SDL_PollEvent(SDL_Event* e) {{
     if (g_events.empty()) return 0;
     *e = g_events.front();
@@ -466,6 +477,16 @@ int main() {
     g_events.push_back(fl);
     assert(nact->call_get_key() == 0);
 
+    // A held finger can keep sending motion after focus returns, even without a new DOWN.
+    fl.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
+    g_events.push_back(fl);
+    g_events.push_back(make_finger(SDL_FINGERMOTION, 0.75f, 0.5f));
+    assert(nact->call_get_key() == 0);
+    assert(!system3_last_key_from_pointer());
+    assert(mousex == 320 && mousey == 200);
+    g_fake_num_fingers = 0; // no UP delivered
+    assert(nact->call_get_key() == 0);
+
     // Also verify 3-finger touch clears touch_state (no stale TOUCH_LBUTTON)
     g_fake_num_fingers = 1;
     g_events.push_back(make_finger(SDL_FINGERDOWN, 0.5f, 0.5f));
@@ -550,6 +571,31 @@ int main() {
     g_fake_num_fingers = 0;
     g_fake_live_fingers.clear();
     g_events.push_back(make_finger(SDL_FINGERUP, 0.6f, 0.5f, 202));
+    assert(nact->call_get_key() == 0);
+
+    // Test 8c: A fresh tap may already be over by the time the missing UP is detected.
+    g_fake_num_fingers = 1;
+    g_fake_live_fingers = { { 203, 0.4f, 0.5f, 1.0f } };
+    g_events.push_back(make_finger(SDL_FINGERDOWN, 0.4f, 0.5f, 203));
+    assert(nact->call_get_key() == 0x10);
+    g_fake_num_fingers = 0;
+    g_fake_live_fingers.clear();
+    g_events.push_back(make_finger(SDL_FINGERDOWN, 0.6f, 0.5f, 204));
+    g_events.push_back(make_finger(SDL_FINGERUP, 0.6f, 0.5f, 204));
+    assert(nact->call_get_key() == 0x10);
+    assert(nact->call_get_key() == 0);
+
+    // Test 8d: If the old finger's UP is queued after a new DOWN, the fingers did overlap.
+    g_fake_num_fingers = 1;
+    g_fake_live_fingers = { { 205, 0.4f, 0.5f, 1.0f } };
+    g_events.push_back(make_finger(SDL_FINGERDOWN, 0.4f, 0.5f, 205));
+    assert(nact->call_get_key() == 0x10);
+    g_fake_num_fingers = 0;
+    g_fake_live_fingers.clear();
+    g_events.push_back(make_finger(SDL_FINGERDOWN, 0.6f, 0.5f, 206));
+    g_events.push_back(make_finger(SDL_FINGERUP, 0.4f, 0.5f, 205));
+    g_events.push_back(make_finger(SDL_FINGERUP, 0.6f, 0.5f, 206));
+    assert(nact->call_get_key() == 0x20);
     assert(nact->call_get_key() == 0);
 
     // Test 9: Rapid quick tap queued right before/during wait_key_release MUST NOT trap wait_key_release in a loop!
@@ -888,12 +934,37 @@ int main() {
         if not sys3_build:
             self.skipTest("host-build/system3 not available")
 
-        # 1. Android APK build must not DEFLATE-compress .ttf/.otf font assets
-        gradle = (REPO / "project" / "app" / "build.gradle").read_text(encoding="utf-8")
-        self.assertRegex(gradle, r"noCompress[^\n]*'ttf'")
-
-        # 2. ags.cpp loads TTF into RAM once and uses independent per-size SDL_RWFromConstMem
+        # Assets may be compressed. Exercise the actual sequential reader with
+        # partial reads and unknown lengths, as on a non-seekable Android stream.
         ags_code = (sys3_build / "ags.cpp").read_text(encoding="utf-8")
+        reader = ags_code[ags_code.index("bool read_rwops_all("):].split("} // namespace", 1)[0]
+        harness = r"""
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <vector>
+using Sint64 = int64_t;
+struct SDL_RWops { Sint64 size; size_t offset; };
+static Sint64 SDL_RWsize(SDL_RWops *rw) { return rw->size; }
+static size_t SDL_RWread(SDL_RWops *rw, void *dest, size_t unit, size_t count) {
+    assert(unit == 1);
+    size_t n = std::min({count, size_t{513}, 20000 - rw->offset});
+    for (size_t i = 0; i < n; i++) static_cast<uint8_t *>(dest)[i] = uint8_t(rw->offset++);
+    return n;
+}
+""" + reader + r"""
+int main() {
+    for (int length : {20000, -1}) {
+        SDL_RWops stream{length, 0};
+        std::vector<uint8_t> bytes;
+        assert(read_rwops_all(&stream, bytes));
+        assert(bytes.size() == 20000);
+        for (size_t i = 0; i < bytes.size(); ++i) assert(bytes[i] == uint8_t(i));
+    }
+}
+"""
+        _compile_and_run_cpp(harness, [], [], [])
+        # Reuse the same in-memory bytes for every font size.
         self.assertIn("read_rwops_all(src_rw, g_font_data)", ags_code)
         self.assertIn("SDL_RWFromConstMem(g_font_data.data()", ags_code)
         self.assertIn("TTF_OpenFontRW(mem_rw, 1, ptsize)", ags_code)

@@ -4563,6 +4563,7 @@ alicehub_patch_replace(patched_nact_cpp
 #ifdef __ANDROID__
 #include <algorithm>
 #include <cstdlib>
+#include "translated_text.h"
 extern "C" {
 bool alicehub_sys3_is_inject_enabled(void);
 bool alicehub_sys3_is_prefetch_enabled(void);
@@ -4573,7 +4574,7 @@ void alicehub_sys3_prefetch_batch(const char *payload_utf8, size_t len, bool blo
 void system3_drain_stale_taps_after_wait(void);
 }
 bool ags_android_decode_sys3_text(std::string_view raw, bool draw_hankaku, std::string& out_utf8);
-void ags_android_draw_prebuilt_utf8(AGS* ags, std::string_view utf8, bool text_wait);
+void ags_android_draw_prebuilt_utf8(AGS* ags, std::string_view source, std::string_view utf8, bool text_wait);
 void ags_android_draw_raw_no_inject(AGS* ags, std::string_view raw, bool text_wait);
 void ags_android_clear_pending_menu_draws();
 
@@ -4587,15 +4588,17 @@ struct Sys3InjectParaBuf {
 struct Sys3AsyncSwap {
 	bool active = false;
 	std::string source_utf;
-	int win_sx = 0;
-	int win_sy = 0;
-	int win_w = 0;
-	int win_h = 0;
+	int screen = 0;
+	int first_row = 0;
+	int end_row = 0;
 	std::vector<uint8_t> saved_pixels;
 	AGS::TextContext saved_text = {};
 	Uint32 start_ticks = 0;
 };
+constexpr Uint32 kSys3TranslateTimeoutMs = 65000u;
+constexpr int kSys3VramWidth = 640;
 Sys3InjectParaBuf g_sys3_para_buf;
+sys3_text::TimedLine g_sys3_timed_line;
 Sys3AsyncSwap g_sys3_async_swap;
 int g_sys3_last_prefetch_page = -1;
 int g_sys3_last_prefetch_start = -1;
@@ -4608,12 +4611,22 @@ void sys3_cancel_async_swap()
 	g_sys3_async_swap.saved_pixels.clear();
 }
 
+void sys3_reset_inject_state()
+{
+	sys3_cancel_async_swap();
+	g_sys3_para_buf = Sys3InjectParaBuf{};
+	g_sys3_timed_line = {};
+	g_sys3_last_prefetch_page = -1;
+	g_sys3_last_prefetch_start = -1;
+	ags_android_clear_pending_menu_draws();
+}
+
 bool sys3_poll_async_swap(AGS* ags, int text_window, bool show_push)
 {
 	if (!g_sys3_async_swap.active || !ags)
 		return false;
-	if (!alicehub_sys3_is_inject_enabled() ||
-	    static_cast<Uint32>(SDL_GetTicks() - g_sys3_async_swap.start_ticks) >= 35000u) {
+	if (!alicehub_sys3_is_inject_enabled() || ags->dest_screen != g_sys3_async_swap.screen ||
+	    static_cast<Uint32>(SDL_GetTicks() - g_sys3_async_swap.start_ticks) >= kSys3TranslateTimeoutMs) {
 		sys3_cancel_async_swap();
 		return false;
 	}
@@ -4622,17 +4635,18 @@ bool sys3_poll_async_swap(AGS* ags, int text_window, bool show_push)
 	if (tr_utf && tr_utf[0] != '\0') {
 		Sys3AsyncSwap swap = std::move(g_sys3_async_swap);
 		g_sys3_async_swap = Sys3AsyncSwap{};
-		for (int dy = 0; dy < swap.win_h; ++dy) {
-			for (int dx = 0; dx < swap.win_w; ++dx) {
-				ags->set_pixel(0, swap.win_sx + dx, swap.win_sy + dy,
-					swap.saved_pixels[static_cast<size_t>(dy * swap.win_w + dx)]);
+		auto pixel = swap.saved_pixels.begin();
+		for (int y = swap.first_row; y < swap.end_row; ++y) {
+			for (int x = 0; x < kSys3VramWidth; ++x, ++pixel) {
+				// set_pixel invalidates each changed pixel on the visible screen.
+				if (ags->get_pixel(swap.screen, x, y) != *pixel)
+					ags->set_pixel(swap.screen, x, y, *pixel);
 			}
 		}
 		ags->text = swap.saved_text;
-		ags_android_draw_prebuilt_utf8(ags, tr_utf, false);
+		ags_android_draw_prebuilt_utf8(ags, swap.source_utf, tr_utf, false);
 		if (show_push)
 			ags->draw_push(text_window);
-		ags->invalidate_screen(swap.win_sx, swap.win_sy, swap.win_w, swap.win_h);
 		ags->update_screen();
 		std::free(tr_utf);
 		return true;
@@ -4707,39 +4721,29 @@ void NACT::flush_inject_paragraph(bool next_is_a)
 					// Only use live-swap when the original paragraph fits on a single page;
 					// multi-page paragraphs fall through to synchronous wait so an inner
 					// overflow cmd_a() can never prematurely swap the whole paragraph onto page 1.
-					bool fits_single_page = (ags->text.pos.y + ags->text.font_size <= ey);
-					if (fits_single_page) {
-						AGS::TextContext sim = ags->text;
-						for (size_t i = 0; i + 1 < para.raw_lines.size(); ++i) {
-							if (sim.current_line_height < sim.font_size)
-								sim.current_line_height = sim.font_size;
-							sim.newline();
-							if (sim.pos.y + sim.font_size > ey) {
-								fits_single_page = false;
-								break;
-							}
-						}
+					AGS::TextContext sim = ags->text;
+					bool fits_single_page = (sim.pos.y + sim.font_size <= ey);
+					for (size_t i = 1; fits_single_page && i < para.raw_lines.size(); ++i) {
+						sim.newline();
+						fits_single_page = (sim.pos.y + sim.font_size <= ey);
 					}
-					int c_sx = std::max(0, sx);
-					int c_sy = std::max(0, sy);
-					int c_ex = std::min(639, ex);
-					int c_ey = std::min(479, ey);
-					int w = c_ex - c_sx + 1;
-					int h = c_ey - c_sy + 1;
-					if (fits_single_page && w > 0 && h > 0) {
-						pending_swap.saved_pixels.resize(static_cast<size_t>(w * h));
-						for (int dy = 0; dy < h; ++dy) {
-							for (int dx = 0; dx < w; ++dx) {
-								pending_swap.saved_pixels[static_cast<size_t>(dy * w + dx)] =
-									ags->get_pixel(0, c_sx + dx, c_sy + dy);
-							}
+					// T can move the cursor outside the text window. Raw glyphs also
+					// extend past its right edge, so save the affected VRAM rows on
+					// the actual target screen with one em of vertical overhang.
+					const int first = std::max(0, ags->text.pos.y - sim.font_size);
+					const int end = std::min(480, sim.pos.y + 2 * sim.font_size);
+					if (fits_single_page && first < end) {
+						pending_swap.screen = ags->dest_screen;
+						pending_swap.first_row = first;
+						pending_swap.end_row = end;
+						pending_swap.saved_pixels.resize((end - first) * kSys3VramWidth);
+						auto pixel = pending_swap.saved_pixels.begin();
+						for (int y = first; y < end; ++y) {
+							for (int x = 0; x < kSys3VramWidth; ++x)
+								*pixel++ = ags->get_pixel(pending_swap.screen, x, y);
 						}
 						pending_swap.active = true;
 						pending_swap.source_utf = merged_utf;
-						pending_swap.win_sx = c_sx;
-						pending_swap.win_sy = c_sy;
-						pending_swap.win_w = w;
-						pending_swap.win_h = h;
 						pending_swap.saved_text = ags->text;
 						pending_swap.start_ticks = SDL_GetTicks();
 						armed_async_swap = true;
@@ -4749,7 +4753,7 @@ void NACT::flush_inject_paragraph(bool next_is_a)
 			if (!tr_utf && still_running && !armed_async_swap) {
 				const Uint32 wait_start = SDL_GetTicks();
 				while (alicehub_sys3_is_inject_enabled() && !terminate &&
-				       static_cast<Uint32>(SDL_GetTicks() - wait_start) < 65000u) {
+				       static_cast<Uint32>(SDL_GetTicks() - wait_start) < kSys3TranslateTimeoutMs) {
 					SDL_PumpEvents();
 					SDL_Delay(6);
 					tr_utf = alicehub_sys3_poll_inject(merged_utf.c_str(), &still_running);
@@ -4760,7 +4764,7 @@ void NACT::flush_inject_paragraph(bool next_is_a)
 			}
 		}
 		if (tr_utf && tr_utf[0] != '\0') {
-			ags_android_draw_prebuilt_utf8(ags, tr_utf, para.text_wait_enb);
+			ags_android_draw_prebuilt_utf8(ags, merged_utf, tr_utf, para.text_wait_enb);
 			drew_translated = true;
 		}
 		std::free(tr_utf);
@@ -4795,7 +4799,10 @@ void NACT::prefetch_upcoming_paragraphs()
 		return;
 	const uint8_t* data = sco.raw_data();
 	const size_t size = sco.raw_size();
-	int cur = sco.current_addr();
+	// execute() has already fetched the opcode when it flushes a paragraph.
+	// Start at the opcode so its operands never become dialogue. Jumps and
+	// loads reset both scenario addresses to the destination.
+	const int cur = sco.cmd_addr();
 	if (!data || cur < 0 || static_cast<size_t>(cur) >= size)
 		return;
 
@@ -4813,6 +4820,7 @@ void NACT::prefetch_upcoming_paragraphs()
 	std::vector<std::string> upcoming;
 	upcoming.reserve(max_items);
 	std::string cur_para;
+	bool para_active = false;
 	bool cur_translatable = false;
 	bool cur_para_trailing_r = false;
 	bool in_menu = false;
@@ -4824,6 +4832,7 @@ void NACT::prefetch_upcoming_paragraphs()
 			upcoming.push_back(std::move(cur_para));
 		}
 		cur_para.clear();
+		para_active = false;
 		cur_translatable = false;
 		cur_para_trailing_r = false;
 	};
@@ -4865,6 +4874,7 @@ void NACT::prefetch_upcoming_paragraphs()
 	};
 
 	const bool is_sys3 = (game_id.sys_ver == 3);
+	sys3_text::TimedLine timed;
 	int steps = 0;
 	while (pos < limit && upcoming.size() < max_items && steps < 800) {
 		steps++;
@@ -4878,14 +4888,28 @@ void NACT::prefetch_upcoming_paragraphs()
 				pos += static_cast<size_t>(mbl);
 			}
 			if (pos > seg_start) {
+				std::string_view segment(reinterpret_cast<const char*>(data + seg_start), pos - seg_start);
 				std::string line_utf;
-				bool tr = ags_android_decode_sys3_text(
-						std::string_view(reinterpret_cast<const char*>(data + seg_start), pos - seg_start),
-						ags->draw_hankaku, line_utf);
+				// Match message(): a timed line is its own request, even before R.
+				// Inspect the actual page so the scan limit cannot split a cache key.
+				if (is_sys3 && !in_menu && !para_active && pos < size && data[pos] == 'Y') {
+					auto raw = timed.collect(cur_page, data, size, pos, segment,
+						[&](uint8_t ch) { return encoding->mblen(ch); });
+					if (!raw.empty()) {
+						pos = timed.end_offset();
+						if (pos > limit)
+							break;
+						if (ags_android_decode_sys3_text(raw, ags->draw_hankaku, line_utf))
+							upcoming.push_back(std::move(line_utf));
+						continue;
+					}
+				}
+				bool tr = ags_android_decode_sys3_text(segment, ags->draw_hankaku, line_utf);
 				if (in_menu) {
 					if (tr) menu_translatable = true;
 					menu_item.append(line_utf);
 				} else {
+					para_active = true;
 					if (tr) cur_translatable = true;
 					if (!line_utf.empty()) {
 						if (!cur_para.empty() && cur_para_trailing_r)
@@ -4926,6 +4950,7 @@ void NACT::prefetch_upcoming_paragraphs()
 					if (tr) menu_translatable = true;
 					menu_item.append(line_utf);
 				} else {
+					para_active = true;
 					if (tr) cur_translatable = true;
 					if (!line_utf.empty()) {
 						if (!cur_para.empty() && cur_para_trailing_r)
@@ -4944,7 +4969,7 @@ void NACT::prefetch_upcoming_paragraphs()
 		if (c == 'R') {
 			// Match NACT::cmd_r(): a single R keeps lines in the same paragraph; a second
 			// consecutive R flushes the paragraph so prefetched keys match runtime keys.
-			if (!cur_para.empty()) {
+			if (para_active) {
 				if (!cur_para_trailing_r) {
 					cur_para_trailing_r = true;
 				} else {
@@ -5134,7 +5159,40 @@ alicehub_patch_replace(patched_nact_cpp
 alicehub_patch_replace(patched_nact_cpp
   [=[	ags->draw_text(buf, text_wait_enb);]=]
   [=[#ifdef __ANDROID__
-	if (!ags->draw_menu && alicehub_sys3_is_inject_enabled()) {
+	// Preserve script timing and msgskip positions even when an entire
+	// typewriter line needs to be translated as one sentence.
+	auto& timed = g_sys3_timed_line;
+	const bool inject = !ags->draw_menu && alicehub_sys3_is_inject_enabled();
+	bool handled = false;
+	if (inject && !g_sys3_para_buf.active && game_id.sys_ver == 3 && is_message(first_byte)) {
+		std::string part;
+		handled = timed.take(sco.page(), sco.current_addr(), part);
+		if (!handled) {
+			auto raw = timed.collect(sco.page(), sco.raw_data(), sco.raw_size(), sco.current_addr(),
+				buf, [&](uint8_t c) { return encoding->mblen(c); });
+			if (!raw.empty()) {
+				std::string line;
+				char *translated = ags_android_decode_sys3_text(raw, ags->draw_hankaku, line)
+					? alicehub_sys3_translate_for_inject(line.c_str(), is_msgskip_active()) : nullptr;
+				timed.distribute(translated ? translated : "", line);
+				std::free(translated);
+				handled = timed.take(sco.page(), sco.current_addr(), part);
+			}
+		}
+		if (handled) {
+			if (!timed.translated) {
+				ags_android_draw_raw_no_inject(ags, buf, text_wait_enb);
+			} else if (!part.empty()) {
+				// Layout is already applied to the whole line. A part can end in a word space.
+				ags_android_draw_prebuilt_utf8(ags, {}, part, text_wait_enb);
+			}
+		}
+	} else {
+		timed = {};
+	}
+	if (!inject) {
+		ags->draw_text(buf, text_wait_enb);
+	} else if (!handled) {
 		if (g_sys3_para_buf.active && !g_sys3_para_buf.trailing_newline && !g_sys3_para_buf.raw_lines.empty()) {
 			g_sys3_para_buf.raw_lines.back().append(buf);
 		} else {
@@ -5146,9 +5204,10 @@ alicehub_patch_replace(patched_nact_cpp
 			g_sys3_para_buf.trailing_newline = false;
 		}
 		g_sys3_para_buf.text_wait_enb = text_wait_enb;
-	} else
-#endif
-	ags->draw_text(buf, text_wait_enb);]=]
+	}
+#else
+	ags->draw_text(buf, text_wait_enb);
+#endif]=]
   "NACT::message coalesce consecutive dialogue lines for Android inject")
 alicehub_patch_replace(patched_nact_cpp
   [=[void NACT::cmd_r()
@@ -5315,11 +5374,7 @@ alicehub_patch_replace(patched_nact_cpp
 	mako->play_music(next_music);
 	return true;]=]
   [=[#ifdef __ANDROID__
-	sys3_cancel_async_swap();
-	g_sys3_para_buf = Sys3InjectParaBuf{};
-	g_sys3_last_prefetch_page = -1;
-	g_sys3_last_prefetch_start = -1;
-	ags_android_clear_pending_menu_draws();
+	sys3_reset_inject_state();
 #endif
 	sco.page_jump(next_page, next_addr);
 #ifdef __ANDROID__
@@ -5334,11 +5389,7 @@ alicehub_patch_replace(patched_nact_cpp
 	delete mako;
 	delete msgskip;]=]
   [=[#ifdef __ANDROID__
-	sys3_cancel_async_swap();
-	g_sys3_para_buf = Sys3InjectParaBuf{};
-	g_sys3_last_prefetch_page = -1;
-	g_sys3_last_prefetch_start = -1;
-	ags_android_clear_pending_menu_draws();
+	sys3_reset_inject_state();
 #endif
 	delete ags;
 	delete mako;
@@ -5967,6 +6018,7 @@ namespace {]=]
 #include <vector>
 #ifdef __ANDROID__
 #include <cstdlib>
+#include "translated_text.h"
 extern "C" {
 bool alicehub_sys3_is_inject_enabled(void);
 char *alicehub_sys3_translate_for_inject(const char *utf8, bool cache_only);
@@ -5996,6 +6048,7 @@ struct PendingMenuDraw {
 	int font_size = 16;
 	uint8 font_color = 0;
 	bool draw_hankaku = false;
+	bool continues_line = false;
 	std::string raw_string;
 	std::string decoded_utf8;
 };
@@ -6387,28 +6440,36 @@ alicehub_patch_replace(patched_ags_text
 		std::string src_utf;
 		bool translatable = ags_android_decode_sys3_text(string, draw_hankaku, src_utf);
 		if (draw_menu && !g_replay_menu_cache_only) {
-			if (translatable && !src_utf.empty()) {
-				if (!g_pending_menu_draws.empty() && g_pending_menu_draws.back().pos_y == menu.pos.y) {
-					g_pending_menu_draws.back().raw_string.append(string.data(), string.size());
-					g_pending_menu_draws.back().decoded_utf8.append(src_utf);
-				} else {
-					PendingMenuDraw item;
-					item.pos_x = menu.pos.x;
-					item.pos_y = menu.pos.y;
-					item.font_size = menu.font_size;
-					item.font_color = menu.font_color;
-					item.draw_hankaku = draw_hankaku;
-					item.raw_string.assign(string.data(), string.size());
-					item.decoded_utf8 = std::move(src_utf);
-					g_pending_menu_draws.push_back(std::move(item));
-				}
+			// Queue non-translatable fragments too. The width of a translated
+			// label is unknown until replay, so a numeric suffix must follow it.
+			if (string.empty())
 				return;
+			auto *prev = g_pending_menu_draws.empty() ? nullptr : &g_pending_menu_draws.back();
+			bool same_line = prev && prev->pos_y == menu.pos.y && prev->pos_x == menu.pos.x;
+			if (same_line && translatable && !prev->decoded_utf8.empty() &&
+			    prev->font_size == menu.font_size && prev->font_color == menu.font_color &&
+			    prev->draw_hankaku == draw_hankaku) {
+				prev->raw_string.append(string);
+				prev->decoded_utf8.append(src_utf);
+			} else {
+				PendingMenuDraw item;
+				item.pos_x = menu.pos.x;
+				item.pos_y = menu.pos.y;
+				item.font_size = menu.font_size;
+				item.font_color = menu.font_color;
+				item.draw_hankaku = draw_hankaku;
+				item.continues_line = same_line;
+				item.raw_string.assign(string);
+				if (translatable)
+					item.decoded_utf8 = std::move(src_utf);
+				g_pending_menu_draws.push_back(std::move(item));
 			}
+			return;
 		} else if (translatable && !src_utf.empty()) {
 			bool cache_only = g_replay_menu_cache_only || (!draw_menu && g_nact->is_msgskip_active());
 			char *tr_utf = alicehub_sys3_translate_for_inject(src_utf.c_str(), cache_only);
 			if (tr_utf && tr_utf[0] != '\0') {
-				injected_utf8_storage.assign(tr_utf);
+				injected_utf8_storage = sys3_text::restore_spacing(src_utf, tr_utf);
 				string = injected_utf8_storage;
 				draw_utf8 = true;
 			}
@@ -6587,6 +6648,15 @@ alicehub_patch_replace(patched_ags_text
 			if (!draw_menu) {
 				int est_adv = (code < 0x80) ? (effective_font_size / 2) : effective_font_size;
 				if (dest_x > ctx.origin_x && dest_x + est_adv > wrap_right_x) {
+					// Preserve script padding that fits, but never turn a page solely
+					// for spaces. Leave an explicit newline for the normal handler.
+					if (code == ' ' || code == 0x3000) {
+						auto rest = string.substr(0, string.find('\n'));
+						if (sys3_text::trim_spacing(rest).empty()) {
+							string.remove_prefix(rest.size());
+							continue;
+						}
+					}
 					if (!advance_utf8_line(true))
 						break;
 				}
@@ -6741,12 +6811,13 @@ bool ags_android_decode_sys3_text(std::string_view raw, bool hankaku, std::strin
 	return translatable;
 }
 
-void ags_android_draw_prebuilt_utf8(AGS* ags, std::string_view utf8, bool text_wait)
+void ags_android_draw_prebuilt_utf8(AGS* ags, std::string_view source, std::string_view utf8, bool text_wait)
 {
 	if (!ags || utf8.empty())
 		return;
+	auto positioned = sys3_text::restore_spacing(source, utf8);
 	g_prebuilt_utf8_mode = true;
-	ags->draw_text(utf8, text_wait);
+	ags->draw_text(positioned, text_wait);
 	g_prebuilt_utf8_mode = false;
 }
 
@@ -6802,7 +6873,8 @@ void ags_android_flush_pending_menu_draws(AGS* ags)
 	ags->draw_menu = true;
 	g_replay_menu_cache_only = true;
 	for (const auto& item : items) {
-		ags->menu.pos.x = item.pos_x;
+		if (!item.continues_line)
+			ags->menu.pos.x = item.pos_x;
 		ags->menu.pos.y = item.pos_y;
 		ags->menu.font_size = item.font_size;
 		ags->menu.font_color = item.font_color;
@@ -7449,14 +7521,29 @@ static void clear_touch_tracking()
 	ignore_pending_touch_tap = false;
 }
 
-static void reconcile_touch_fingers()
+static void reconcile_touch_fingers(bool before_new_press = false)
 {
 	if (active_touch_fingers.empty())
 		return;
+	// SDL's live snapshot may already exclude fingers whose UP is still queued
+	// after this DOWN. Those fingers overlap the new press and are not orphans.
+	SDL_Event releases[16];
+	int release_count = 0;
+	if (before_new_press) {
+		release_count = SDL_PeepEvents(releases, SDL_arraysize(releases), SDL_PEEKEVENT,
+		                               SDL_FINGERUP, SDL_FINGERUP);
+		if (release_count < 0 || release_count == SDL_arraysize(releases))
+			return; // Incomplete snapshot: defer pruning until after the pump.
+	}
 	const size_t before = active_touch_fingers.size();
 	active_touch_fingers.erase(
 		std::remove_if(active_touch_fingers.begin(), active_touch_fingers.end(),
-			[](const ActiveTouchFinger& f) {
+			[&](const ActiveTouchFinger& f) {
+				for (int i = 0; i < release_count; ++i) {
+					const auto& up = releases[i].tfinger;
+					if (up.touchId == f.touch_id && up.fingerId == f.finger_id)
+						return false;
+				}
 				int n = SDL_GetNumTouchFingers(f.touch_id);
 				if (n <= 0)
 					return true;
@@ -7473,8 +7560,8 @@ static void reconcile_touch_fingers()
 			}),
 		active_touch_fingers.end());
 	if (active_touch_fingers.size() != before) {
-		touch_gesture_max_fingers = static_cast<int>(active_touch_fingers.size());
-		if (touch_gesture_max_fingers == 0) {
+		// A missed UP must preserve the gesture peak until the last finger lifts.
+		if (active_touch_fingers.empty()) {
 			pending_touch_tap = TOUCH_NONE;
 		}
 		recompute_touch_state();
@@ -7607,9 +7694,16 @@ alicehub_patch_replace(patched_nact_input
   [=[	case SDL_FINGERDOWN:
 	case SDL_FINGERUP:
 	case SDL_FINGERMOTION:
-		mousex = e.tfinger.x * ags->screen_width;
-		mousey = e.tfinger.y * ags->screen_height;
 		{
+			auto it = std::find_if(active_touch_fingers.begin(), active_touch_fingers.end(),
+				[&](const ActiveTouchFinger& f) {
+					return f.touch_id == e.tfinger.touchId && f.finger_id == e.tfinger.fingerId;
+				});
+			// After focus loss, stale motion and releases cannot start a new press or move the cursor.
+			if (e.type != SDL_FINGERDOWN && it == active_touch_fingers.end())
+				break;
+			mousex = e.tfinger.x * ags->screen_width;
+			mousey = e.tfinger.y * ags->screen_height;
 			const bool is_edge = e.tfinger.x <= 0.0f || e.tfinger.x >= 1.0f ||
 				e.tfinger.y <= 0.0f || e.tfinger.y >= 1.0f;
 			const TouchState single_touch = is_edge ? TOUCH_RBUTTON : TOUCH_LBUTTON;
@@ -7620,15 +7714,7 @@ alicehub_patch_replace(patched_nact_input
 				tap_tick = now_ticks;
 			}
 
-			auto find_finger = [&]() {
-				return std::find_if(active_touch_fingers.begin(), active_touch_fingers.end(),
-					[&](const ActiveTouchFinger& f) {
-						return f.touch_id == e.tfinger.touchId && f.finger_id == e.tfinger.fingerId;
-					});
-			};
-
 			if (e.type == SDL_FINGERDOWN) {
-				auto it = find_finger();
 				if (it != active_touch_fingers.end()) {
 					it->is_edge = is_edge;
 				} else if (active_touch_fingers.size() < 16) {
@@ -7649,17 +7735,9 @@ alicehub_patch_replace(patched_nact_input
 					pending_touch_tap = TOUCH_NONE;
 				}
 			} else if (e.type == SDL_FINGERMOTION) {
-				auto it = find_finger();
-				if (it != active_touch_fingers.end()) {
-					it->is_edge = is_edge;
-				}
+				it->is_edge = is_edge;
 			} else if (e.type == SDL_FINGERUP) {
-				active_touch_fingers.erase(
-					std::remove_if(active_touch_fingers.begin(), active_touch_fingers.end(),
-						[&](const ActiveTouchFinger& f) {
-							return f.touch_id == e.tfinger.touchId && f.finger_id == e.tfinger.fingerId;
-						}),
-					active_touch_fingers.end());
+				active_touch_fingers.erase(it);
 				if (active_touch_fingers.empty()) {
 					touch_gesture_max_fingers = 0;
 				}
@@ -7678,13 +7756,6 @@ alicehub_patch_replace(patched_nact_input
 				}
 			} else {
 				recompute_touch_state();
-				if (touch_state == TOUCH_NONE && e.type != SDL_FINGERUP && touch_gesture_max_fingers < 3) {
-					if (live_fingers == 2) {
-						touch_state = TOUCH_RBUTTON;
-					} else if (touch_gesture_max_fingers < 2) {
-						touch_state = single_touch;
-					}
-				}
 			}
 		}
 		break;]=]
@@ -7700,7 +7771,14 @@ alicehub_patch_replace(patched_nact_input
   [=[void NACT::pump_events()
 {
 	SDL_Event e;
+	bool check_previous_fingers = !active_touch_fingers.empty();
 	while (SDL_PollEvent(&e)) {
+		// Prune stale IDs before a new press, but keep same-batch DOWNs together
+		// even when SDL already reports zero live fingers for a quick tap.
+		if (check_previous_fingers && e.type == SDL_FINGERDOWN) {
+			reconcile_touch_fingers(true);
+			check_previous_fingers = false;
+		}
 		handle_event(std::move(e));
 	}
 	reconcile_touch_fingers();

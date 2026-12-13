@@ -497,7 +497,19 @@ static Uint32 g_mouse_mask = 0;
 static std::deque<SDL_Event> g_events;
 static std::vector<SDL_Finger> g_live_fingers;
 
+static int mock_SDL_PeepEvents(SDL_Event* out, int capacity, SDL_eventaction action, Uint32 low, Uint32 high) {
+    assert(action == SDL_PEEKEVENT);
+    int n = 0;
+    for (const auto& e : g_events)
+        if (n < capacity && low <= e.type && e.type <= high)
+            out[n++] = e;
+    return n;
+}
+
 #define SDL_GetTicks() (g_ticks)
+#define SDL_PumpEvents() ((void)0)
+#define SDL_FlushEvent(type) ((void)0)
+#define SDL_PeepEvents mock_SDL_PeepEvents
 #define SDL_PollEvent(ev) ([&](SDL_Event* out) -> int { \
     if (g_events.empty()) return 0; \
     *out = g_events.front(); g_events.pop_front(); return 1; \
@@ -616,6 +628,24 @@ int main() {
     g_live_fingers.clear();
     g_events.push_back(make_finger(SDL_FINGERUP, 0.4f, 0.5f, 10));
     assert(nact.get_key() == 0);
+
+    // Missing UPs must suppress the same clicks as explicit releases, including on motion.
+    for (int count : {2, 3}) {
+        for (int id = 1; id <= count; ++id) {
+            g_live_fingers.push_back({id, 0.2f * id, 0.5f, 1.0f});
+            g_events.push_back(make_finger(SDL_FINGERDOWN, 0.2f * id, 0.5f, id));
+        }
+        assert(nact.get_key() == (count == 2 ? 0x20 : 0));
+        while (!g_live_fingers.empty()) {
+            g_live_fingers.pop_back();
+            assert(nact.get_key() == 0);
+            assert(!system3_last_key_from_pointer());
+            if (!g_live_fingers.empty()) {
+                g_events.push_back(make_finger(SDL_FINGERMOTION, 0.22f, 0.5f, 1));
+                assert(nact.get_key() == 0);
+            }
+        }
+    }
 
     // 3. Subsequent quick single-finger tap -> 0x10 AND system3_last_key_from_pointer() == true
     g_ticks += 10;
