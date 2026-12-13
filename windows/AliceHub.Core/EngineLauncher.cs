@@ -18,6 +18,8 @@ public static class EngineLauncher
             throw new InvalidOperationException($"No valid {game.EngineDisplayName} game data found in {game.FolderPath}.");
 
         string effectiveGameDir = GameLibrary.ResolveEffectiveGameDirectory(game.FolderPath);
+        if (game.Engine == GameEngine.System4 && GameLibrary.ReadPersistedSystem4LaunchEntry(effectiveGameDir) is null)
+            target = new OverlayManager(game).GetModLaunchTarget() ?? target;
         string saveDir = Path.GetFullPath(
             !string.IsNullOrWhiteSpace(game.SaveDirectory)
                 ? game.SaveDirectory

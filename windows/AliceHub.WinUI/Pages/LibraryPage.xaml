@@ -87,6 +87,8 @@
                                         <MenuFlyoutItem Text="Play" Tag="{Binding}" Click="PlayButton_Click" />
                                         <MenuFlyoutItem Text="Folder" Tag="{Binding}" Click="OpenFolderButton_Click" />
                                         <MenuFlyoutItem Text="Delete" Tag="{Binding}" Click="DeleteButton_Click" />
+                                        <MenuFlyoutItem Text="Manage MODs" Tag="{Binding}" Click="ManageMods_Click" />
+                                        <MenuFlyoutItem Text="Uncensored Patch" Tag="{Binding}" Click="ManagePatch_Click" />
                                     </MenuFlyout>
                                 </Button.Flyout>
                             </Button>

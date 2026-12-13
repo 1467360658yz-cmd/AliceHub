@@ -102,6 +102,42 @@ public sealed partial class LibraryPage : Page
             folderItem.Text = Strings.T(lang, "打开目录", "Folder", "フォルダ");
             deleteItem.Text = Strings.T(lang, "删除", "Delete", "削除");
         }
+
+        if (flyout.Items.Count >= 5 && flyout.Items[3] is MenuFlyoutItem modItem && flyout.Items[4] is MenuFlyoutItem patchItem)
+        {
+            modItem.Text = Strings.T(lang, "MOD 管理", "Manage MODs", "MOD 管理");
+            patchItem.Text = Strings.T(lang, "无码补丁", "Uncensored Patch", "無修正パッチ");
+            patchItem.Visibility = Visibility.Collapsed;
+            if (patchItem.Tag is GameEntry game)
+            {
+                try
+                {
+                    if (OverlayCatalog.HasUncensoredPatch(OverlayCatalog.IdentifyGame(game)))
+                        patchItem.Visibility = Visibility.Visible;
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+    }
+
+    private async void ManageMods_Click(object sender, RoutedEventArgs e) => await ManageOverlayAsync(sender, patch: false);
+
+    private async void ManagePatch_Click(object sender, RoutedEventArgs e) => await ManageOverlayAsync(sender, patch: true);
+
+    private async Task ManageOverlayAsync(object sender, bool patch)
+    {
+        if (sender is not MenuFlyoutItem { Tag: GameEntry game })
+            return;
+        try
+        {
+            await OverlayDialog.ShowAsync(game, XamlRoot, patch);
+            LoadGames();
+        }
+        catch (Exception ex)
+        {
+            App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+        }
     }
 
     private void PlayButton_Click(object sender, RoutedEventArgs e)

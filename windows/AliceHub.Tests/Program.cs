@@ -40,7 +40,7 @@ try
 {
     await ImportCases.RunAsync(root, packagedAppDir, Check);
     await ImportCases.CheckLinksAsync(root, Check);
-
+    await OverlayChecks.RunAsync(root, Check);
     // 1. Binary install integrity (no LF->CRLF corruption, exact SHA-256 verification)
     byte[] binaryPayload =
     [
