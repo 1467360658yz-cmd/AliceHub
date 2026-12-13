@@ -42,7 +42,7 @@ try
     await ImportCases.CheckLinksAsync(root, Check);
     await OverlayChecks.RunAsync(root, Check);
     await WebDavSyncChecks.RunAsync(root, Check);
-
+    await OfflineSaveEditorCases.RunAsync(root, Check);
     // 1. Binary install integrity (no LF->CRLF corruption, exact SHA-256 verification)
     byte[] binaryPayload =
     [

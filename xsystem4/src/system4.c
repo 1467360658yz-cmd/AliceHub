@@ -1763,11 +1763,11 @@ static void switch_startup_exit(int code)
 }
 #endif
 
-#ifdef ALICEHUB_MACOS
+#if defined(ALICEHUB_MACOS) || defined(ALICEHUB_WINDOWS)
 #include "modifier_api.h"
 #include "savedata.h"
 /* Offline tools reuse engine serializers without initializing a game or SDL. */
-static int mac_tool(int argc, char **argv)
+static int offline_tool(int argc, char **argv)
 {
     char *json = NULL;
     if (argc == 4 && !strcmp(argv[2], "read-local")) json = modifier_api_read_local_save_summary(argv[3]);
@@ -1776,6 +1776,10 @@ static int mac_tool(int argc, char **argv)
     else if (argc == 6 && !strcmp(argv[2], "write-global")) return modifier_api_write_global_save_mod(argv[3], argv[4], argv[5]) ? 0 : 1;
     else if (argc == 4 && !strcmp(argv[2], "has-state")) return savedata_file_has_xsystem4_only_state(argv[3]) ? 0 : 1;
     else if (argc == 6 && !strcmp(argv[2], "export-pc")) return savedata_export_pc_file_with_ain(argv[3], argv[4], *argv[5] ? argv[5] : NULL) ? 0 : 1;
+#ifdef ALICEHUB_WINDOWS
+    else if (argc == 5 && !strcmp(argv[2], "read-rsm")) json = modifier_api_read_rsm_comments(argv[3], argv[4]);
+    else if (argc == 6 && !strcmp(argv[2], "write-rsm")) return modifier_api_write_rsm_comments(argv[3], argv[4], argv[5]) ? 0 : 1;
+#endif
     if (!json) return 1;
     puts(json); free(json); return 0;
 }
@@ -1787,8 +1791,11 @@ static int run_xsystem4(int argc, char *argv[])
 int main(int argc, char *argv[])
 #endif
 {
+#ifdef ALICEHUB_WINDOWS
+    if (argc > 1 && !strcmp(argv[1], "--offline-tool")) return argc > 2 ? offline_tool(argc, argv) : 1;
+#endif
 #ifdef ALICEHUB_MACOS
-    if (argc > 2 && !strcmp(argv[1], "--mac-tool")) return mac_tool(argc, argv);
+    if (argc > 2 && !strcmp(argv[1], "--mac-tool")) return offline_tool(argc, argv);
     const char *mac_gamepad = getenv("ALICEHUB_GAMEPAD_JSON");
     if (mac_gamepad) input_set_gamepad_config_json(mac_gamepad);
     const char *mac_ctrl = getenv("ALICEHUB_LONG_PRESS_CTRL");

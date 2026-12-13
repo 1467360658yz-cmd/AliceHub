@@ -26,6 +26,10 @@ char *modifier_api_read_local_save_summary(const char *path);
 bool modifier_api_write_local_save_mod(const char *path, const char *mod_json);
 char *modifier_api_read_global_save_summary(const char *global_path, const char *collection_path);
 bool modifier_api_write_global_save_mod(const char *global_path, const char *collection_path, const char *mod_json);
+#ifdef ALICEHUB_WINDOWS
+char *modifier_api_read_rsm_comments(const char *path, const char *encoding);
+bool modifier_api_write_rsm_comments(const char *path, const char *encoding, const char *mod_json);
+#endif
 
 /* Running game ("rance10", "dohnadohna", ...), or "" before a game is identified. */
 const char *modifier_api_current_game(void);
