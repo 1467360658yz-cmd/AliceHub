@@ -39,6 +39,7 @@ public static class GameLibrary
 
     public static List<GameEntry> ScanGames(string dataRoot)
     {
+        BinaryInstaller.RecoverInterruptedReinstalls(dataRoot);
         var results = new List<GameEntry>();
         var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 

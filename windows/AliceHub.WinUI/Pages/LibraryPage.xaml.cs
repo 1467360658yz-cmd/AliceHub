@@ -1,6 +1,8 @@
 using AliceHub.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Windows.System;
 
 namespace AliceHub.WinUI.Pages;
 
@@ -37,14 +39,35 @@ public sealed partial class LibraryPage : Page
 
     private void ApplyFilter()
     {
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
         string query = SearchBox.Text?.Trim() ?? string.Empty;
         var filtered = string.IsNullOrEmpty(query)
             ? _allGames
             : _allGames.Where(g => g.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                                   g.Id.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
+                                   g.Id.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                                   g.EngineDisplayName.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
 
         GamesList.ItemsSource = filtered;
         bool isEmpty = filtered.Count == 0;
+        if (isEmpty && _allGames.Count > 0 && !string.IsNullOrEmpty(query))
+        {
+            EmptyTitle.Text = Strings.T(lang, "未找到匹配游戏", "No matching games", "一致するゲームがありません");
+            EmptySubtitle.Text = Strings.T(
+                lang,
+                $"未找到与「{query}」匹配的游戏，请尝试其他关键词或按 Esc 清空搜索。",
+                $"No games match \"{query}\". Try another keyword or press Esc to clear.",
+                $"「{query}」に一致するゲームはありません。別のキーワードを試すか Esc でクリアしてください。");
+        }
+        else if (isEmpty)
+        {
+            EmptyTitle.Text = Strings.T(lang, "暂无游戏", "No games found", "ゲームがありません");
+            EmptySubtitle.Text = Strings.T(
+                lang,
+                "请前往「导入游戏」添加本地文件夹或 ZIP 压缩包，或直接将游戏放入 AliceHub-data\\games 目录。",
+                "Use Import to add a local game folder or ZIP archive, or place games in AliceHub-data\\games.",
+                "「インポート」からフォルダやZIPを追加するか、AliceHub-data\\games に配置してください。");
+        }
+
         EmptyState.Visibility = isEmpty ? Visibility.Visible : Visibility.Collapsed;
         GamesList.Visibility = isEmpty ? Visibility.Collapsed : Visibility.Visible;
     }
@@ -52,6 +75,15 @@ public sealed partial class LibraryPage : Page
     private void RefreshButton_Click(object sender, RoutedEventArgs e) => LoadGames();
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e) => ApplyFilter();
+
+    private void SearchBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Escape && !string.IsNullOrEmpty(SearchBox.Text))
+        {
+            SearchBox.Text = string.Empty;
+            e.Handled = true;
+        }
+    }
 
     private void GameCards_SizeChanged(object sender, SizeChangedEventArgs e) =>
         GameCardLayout.Resize(GamesList, e.NewSize.Width);

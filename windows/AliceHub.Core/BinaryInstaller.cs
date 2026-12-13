@@ -13,6 +13,7 @@ public sealed record OnlineManifest(string Slug, string BaseName, IReadOnlyList<
 
 public static class BinaryInstaller
 {
+    private static int _activeInstalls;
     public const string DefaultCdnBaseUrl = "https://alicehub.000.moe";
 
     static BinaryInstaller()
@@ -178,6 +179,7 @@ public static class BinaryInstaller
         string? prevBackupDir = null;
         bool movedToTarget = false;
 
+        Interlocked.Increment(ref _activeInstalls);
         try
         {
             Directory.CreateDirectory(stagingDir);
@@ -279,6 +281,10 @@ public static class BinaryInstaller
             }
             GameLibrary.SafeDeleteTree(stagingDir);
             throw;
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _activeInstalls);
         }
     }
 
@@ -550,6 +556,61 @@ public static class BinaryInstaller
         {
             // Non-fatal: the original save directory is already preserved on disk inside the game folder.
         }
+    }
+
+    /// <summary>
+    /// Recovers any reinstall that was interrupted mid-swap (a <c>reinstall-prev-*</c>
+    /// directory exists in staging while its original game folder is missing) and cleans up
+    /// orphaned <c>online-*</c> staging directories when no install is active.
+    /// </summary>
+    public static int RecoverInterruptedReinstalls(string dataRoot)
+    {
+        if (Volatile.Read(ref _activeInstalls) > 0)
+            return 0;
+
+        string stagingRoot = PortablePaths.GetStagingDirectory(dataRoot);
+        if (!Directory.Exists(stagingRoot))
+            return 0;
+
+        string gamesDir = PortablePaths.GetGamesDirectory(dataRoot);
+        Directory.CreateDirectory(gamesDir);
+
+        int recovered = 0;
+        foreach (string dir in Directory.EnumerateDirectories(stagingRoot))
+        {
+            string name = Path.GetFileName(dir);
+            const string prevPrefix = "reinstall-prev-";
+            if (name.StartsWith(prevPrefix, StringComparison.OrdinalIgnoreCase) &&
+                name.Length > prevPrefix.Length + 33 &&
+                name[name.Length - 33] == '-')
+            {
+                string originalName = name.Substring(prevPrefix.Length, name.Length - prevPrefix.Length - 33);
+                string targetDir = Path.Combine(gamesDir, originalName);
+                try
+                {
+                    if (!Directory.Exists(targetDir))
+                    {
+                        Directory.Move(dir, targetDir);
+                        recovered++;
+                    }
+                    else
+                    {
+                        GameLibrary.SafeDeleteTree(dir);
+                    }
+                }
+                catch
+                {
+                    // Leave untouched if another process currently holds a handle.
+                }
+                continue;
+            }
+
+            if (name.StartsWith("online-", StringComparison.OrdinalIgnoreCase))
+            {
+                try { GameLibrary.SafeDeleteTree(dir); } catch { }
+            }
+        }
+        return recovered;
     }
 
     public static List<OnlineCatalogItem> ParseCatalogJson(string json)

@@ -845,6 +845,25 @@ try
           (await File.ReadAllBytesAsync(Path.Combine(childSwitchGame, "Profiles", "Classic", "slot02.asd"))).SequenceEqual(new byte[] { 0x33, 0x44 }) &&
           !File.Exists(Path.Combine(childSwitchGame, "Profiles", "Classic", "Alt", "alt01.asd")),
         "Parent-to-child SaveFolder switch writes a recoverable pre-reinstall backup ZIP excluding sibling child profiles");
+
+    // Interrupted reinstall recovery (mid-swap crash leaves reinstall-prev-<game>-<guid> in staging while target is missing)
+    string crashRoot = Path.Combine(root, "crash_reinstall_recovery");
+    string crashStaging = PortablePaths.GetStagingDirectory(crashRoot);
+    string crashPrevDir = Path.Combine(crashStaging, $"reinstall-prev-CrashGame-{Guid.NewGuid():N}");
+    string crashOrphanStage = Path.Combine(crashStaging, $"online-CrashGame-{Guid.NewGuid():N}");
+    Directory.CreateDirectory(Path.Combine(crashPrevDir, "SaveData"));
+    Directory.CreateDirectory(crashOrphanStage);
+    await File.WriteAllBytesAsync(Path.Combine(crashPrevDir, "game.ain"), ainBytes);
+    await File.WriteAllBytesAsync(Path.Combine(crashPrevDir, "SaveData", "slot01.asd"), new byte[] { 0xDE, 0xAD });
+    await File.WriteAllTextAsync(Path.Combine(crashOrphanStage, "partial.tmp"), "incomplete");
+    List<GameEntry> recoveredGames = GameLibrary.ScanGames(crashRoot);
+    string recoveredGameDir = Path.Combine(PortablePaths.GetGamesDirectory(crashRoot), "CrashGame");
+    Check(recoveredGames.Any(g => g.Id == "CrashGame") &&
+          File.Exists(Path.Combine(recoveredGameDir, "SaveData", "slot01.asd")) &&
+          (await File.ReadAllBytesAsync(Path.Combine(recoveredGameDir, "SaveData", "slot01.asd"))).SequenceEqual(new byte[] { 0xDE, 0xAD }) &&
+          !Directory.Exists(crashPrevDir) &&
+          !Directory.Exists(crashOrphanStage),
+        "ScanGames automatically recovers interrupted reinstalls and cleans up orphaned staging directories");
 }
 finally
 {
