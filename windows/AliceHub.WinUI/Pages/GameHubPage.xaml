@@ -65,6 +65,7 @@
                     <TextBlock x:Name="ActionsHeader" Style="{StaticResource HubCardTitle}" Text="Actions" />
                     <hub:WrapPanel x:Name="InstalledActionsPanel" HorizontalSpacing="10" VerticalSpacing="10">
                         <Button x:Name="PlayOrReturnButton" Style="{StaticResource HubPrimaryButton}" Click="PlayOrReturnButton_Click" />
+                        <Button x:Name="RuntimeControlsButton" Style="{StaticResource HubSecondaryButton}" Click="RuntimeControlsButton_Click" />
                         <Button x:Name="StopGameButton" Style="{StaticResource HubSecondaryButton}" Visibility="Collapsed" Click="StopGameButton_Click" />
                         <Button x:Name="OpenFolderButton" Style="{StaticResource HubSecondaryButton}" Click="OpenFolderButton_Click" />
                         <Button x:Name="UninstallButton" Style="{StaticResource HubSecondaryButton}" Click="UninstallButton_Click" />

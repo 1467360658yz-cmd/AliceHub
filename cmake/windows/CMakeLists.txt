@@ -69,12 +69,16 @@ target_sources(AliceHub PRIVATE "${alicehub_rc}")
 target_sources(xsystem4 PRIVATE "${alicehub_engine_rc}")
 target_sources(system3 PRIVATE "${alicehub_engine_rc}")
 
-# Session-local Win32 runtime control & modifier IPC mailbox for System 4 and System 3.5.
-foreach(engine xsystem4 xsystem35)
+# Session-local Win32 runtime control & modifier IPC mailbox for System 4, System 3.5, and System 1-3.
+foreach(engine xsystem4 xsystem35 system3)
   target_sources(${engine} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/game_modifier_win32.c")
 endforeach()
+target_sources(system3 PRIVATE
+  "${CMAKE_CURRENT_LIST_DIR}/game_modifier_system3_bridge.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/../../xsystem35/src/cJSON.c")
 target_compile_definitions(xsystem4 PRIVATE ALICEHUB_MODIFIER_SYSTEM4)
 target_compile_definitions(xsystem35 PRIVATE ALICEHUB_MODIFIER_SYSTEM35)
+target_compile_definitions(system3 PRIVATE ALICEHUB_MODIFIER_SYSTEM3)
 
 # Build GUI executables without flashing a console window when launched from Explorer.
 set_target_properties(AliceHub xsystem4 xsystem35 system3 PROPERTIES

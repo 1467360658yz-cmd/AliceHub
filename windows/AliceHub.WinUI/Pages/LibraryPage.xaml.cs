@@ -428,16 +428,14 @@ public sealed partial class LibraryPage : Page
             return;
         GameEntry game = card.Item.PrimaryInstance;
         item.IsEnabled = false;
-        string? syncError = null;
         try
         {
-            try { await App.WebDav.BeforeLaunchAsync(game); }
-            catch (Exception ex) { syncError = WebDavText.Failed(ex); }
-            TranslationUi.Launch(game);
-            App.Logger.Log("INFO", "Engine", $"Launched {game.Title} ({game.EngineDisplayName})");
+            GameLaunchOutcome outcome = await GameLaunchCoordinator.LaunchOrReturnAsync(game);
             string title = $"{card.Title} ({game.EngineDisplayName})";
-            App.MainAppWindow?.ShowBanner(syncError ?? App.T($"已启动 {title}。", $"Launched {title}.",
-                $"{title} を起動しました。"), isError: syncError is not null);
+            string message = outcome.SyncError ?? (outcome.FocusedExisting
+                ? App.T($"已切换到 {title}。", $"Switched to {title}.", $"{title} に切り替えました。")
+                : App.T($"已启动 {title}。", $"Launched {title}.", $"{title} を起動しました。"));
+            App.MainAppWindow?.ShowBanner(message, isError: outcome.SyncError is not null);
             LoadGames();
         }
         catch (Exception ex)
@@ -455,22 +453,7 @@ public sealed partial class LibraryPage : Page
     {
         if (sender is not MenuFlyoutItem { Tag: LibraryCardViewModel card } || card.Item.PrimaryInstance is null)
             return;
-        GameEntry game = card.Item.PrimaryInstance;
-        string lang = Strings.ResolveLanguage(App.Settings.Language);
-        string instanceId = RuntimeInstanceIdentity.ComputeInstanceId(game, App.DataRoot);
-        var session = RuntimeSessionManager.Shared.GetSessionForInstance(instanceId);
-        if (session is not null)
-        {
-            App.OpenOrFocusRuntimeControls(session);
-            return;
-        }
-
-        var prefs = RuntimeControlPreferences.Load(App.DataRoot, instanceId);
-        prefs.FloatingControlsEnabled = !prefs.FloatingControlsEnabled;
-        prefs.Save(App.DataRoot, instanceId);
-        App.MainAppWindow?.ShowBanner(prefs.FloatingControlsEnabled
-            ? Strings.T(lang, $"已为「{game.Title}」开启启动时运行时控制浮窗", $"Enabled floating runtime controls for {game.Title}", $"{game.Title} の操作フローティングウィンドウを有効にしました。")
-            : Strings.T(lang, $"已为「{game.Title}」关闭启动时运行时控制浮窗", $"Disabled floating runtime controls for {game.Title}", $"{game.Title} の操作フローティングウィンドウを無効にしました。"));
+        GameLaunchCoordinator.OpenOrToggleRuntimeControls(card.Item.PrimaryInstance);
     }
     private void OpenFolderButton_Click(object sender, RoutedEventArgs e)
     {

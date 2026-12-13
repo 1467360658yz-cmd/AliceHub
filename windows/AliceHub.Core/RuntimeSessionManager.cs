@@ -28,9 +28,18 @@ public sealed class RuntimeGameSession : IDisposable
         ModifierConfigPath = modifierConfigPath;
         Preferences = preferences;
         Process = process;
-        ProcessId = process?.Id;
+        ProcessId = TryGetPid(process);
         StartedAtUtc = DateTimeOffset.UtcNow;
-        Client = SupportsRuntimeIpc ? new RuntimeControlClient(ipcDirectory) : null;
+        Client = SupportsRuntimeIpc && !string.IsNullOrWhiteSpace(ipcDirectory)
+            ? new RuntimeControlClient(ipcDirectory)
+            : null;
+    }
+
+    private static int? TryGetPid(Process? process)
+    {
+        if (process is null)
+            return null;
+        try { return process.Id; } catch { return null; }
     }
 
     public string LaunchId { get; }
@@ -46,7 +55,7 @@ public sealed class RuntimeGameSession : IDisposable
     public RuntimeControlClient? Client { get; }
 
     public bool SupportsRuntimeIpc =>
-        Game.Engine is GameEngine.System4 or GameEngine.System35;
+        Game.Engine is GameEngine.System4 or GameEngine.System35 or GameEngine.System3;
 
     public bool SupportsSpeedAndSkip =>
         Game.Engine == GameEngine.System4;
@@ -150,44 +159,18 @@ public sealed class RuntimeSessionManager
         string dataRoot,
         string? baseDir = null)
     {
-        var instanceId = RuntimeInstanceIdentity.ComputeInstanceId(game, dataRoot);
-        var prefs = RuntimeControlPreferences.Load(dataRoot, instanceId);
-        var launchId = $"{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}-{Guid.NewGuid().ToString("N")[..8]}";
-        var ipcDir = RuntimeInstanceIdentity.CreateLaunchIpcDirectory(dataRoot, launchId);
-        var modConfigPath = RuntimeInstanceIdentity.GetInstanceModifierConfigPath(dataRoot, instanceId);
-
-        Process? process;
-        try
-        {
-            var psi = EngineLauncher.BuildLaunchInfo(
-                game,
-                settings,
-                dataRoot,
-                baseDir,
-                ipcDirectory: ipcDir,
-                instanceId: instanceId,
-                preferences: prefs);
-            process = Process.Start(psi)
-                ?? throw new InvalidOperationException("Failed to start engine process.");
-        }
-        catch
-        {
-            try { if (Directory.Exists(ipcDir)) Directory.Delete(ipcDir, recursive: true); } catch { }
-            throw;
-        }
-
-        var session = new RuntimeGameSession(
-            launchId,
-            instanceId,
+        var result = EngineLauncher.LaunchWithRuntimeSession(
             game,
+            settings,
             dataRoot,
-            ipcDir,
-            modConfigPath,
-            prefs,
-            process);
+            baseDir,
+            sessionManager: this);
+        if (result.RuntimeSession is not null)
+            return result.RuntimeSession;
 
-        RegisterSession(session);
-        return session;
+        string instanceId = RuntimeInstanceIdentity.ComputeInstanceId(game, dataRoot);
+        return GetSessionForInstance(instanceId)
+            ?? throw new InvalidOperationException("Failed to register runtime game session.");
     }
 
     public void RegisterSession(RuntimeGameSession session)

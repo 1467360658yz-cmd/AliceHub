@@ -146,6 +146,9 @@ public sealed partial class GameHubPage : Page
                 : Strings.T(lang, "启动游戏", "Play", "起動");
             PlayOrReturnButton.IsEnabled = !anotherIsRunning;
 
+            RuntimeControlsButton.Content = Strings.T(lang, "运行时控制", "Runtime Controls", "ランタイム制御");
+            RuntimeControlsButton.Visibility = Visibility.Visible;
+
             StopGameButton.Content = Strings.T(lang, "结束运行", "Stop Game", "終了");
             StopGameButton.Visibility = activeIsRunning ? Visibility.Visible : Visibility.Collapsed;
 
@@ -295,28 +298,44 @@ public sealed partial class GameHubPage : Page
         Reload();
     }
 
-    private void PlayOrReturnButton_Click(object sender, RoutedEventArgs e)
+    private async void PlayOrReturnButton_Click(object sender, RoutedEventArgs e)
     {
         if (_activeInstance is null)
             return;
+        GameEntry game = _activeInstance;
+        PlayOrReturnButton.IsEnabled = false;
         string lang = Strings.ResolveLanguage(App.Settings.Language);
         try
         {
-            RunningGameState state = RunningGameTracker.Shared.LaunchOrFocus(
-                _activeInstance,
-                App.Settings,
-                App.DataRoot);
-            App.MainAppWindow?.ShowBanner(
-                Strings.T(lang,
-                    $"已启动 / 切换到 {_activeInstance.Title} (PID {state.ProcessId})",
-                    $"Running {_activeInstance.Title} (PID {state.ProcessId})",
-                    $"{_activeInstance.Title} は実行中です (PID {state.ProcessId})"));
+            GameLaunchOutcome outcome = await GameLaunchCoordinator.LaunchOrReturnAsync(game);
+            string message = outcome.SyncError ?? (outcome.FocusedExisting
+                ? Strings.T(lang,
+                    $"已切换到 {game.Title} (PID {outcome.RunningState.ProcessId})",
+                    $"Switched to {game.Title} (PID {outcome.RunningState.ProcessId})",
+                    $"{game.Title} に切り替えました (PID {outcome.RunningState.ProcessId})")
+                : Strings.T(lang,
+                    $"已启动 {game.Title} (PID {outcome.RunningState.ProcessId})",
+                    $"Launched {game.Title} (PID {outcome.RunningState.ProcessId})",
+                    $"{game.Title} を起動しました (PID {outcome.RunningState.ProcessId})"));
+            App.MainAppWindow?.ShowBanner(message, isError: outcome.SyncError is not null);
             Reload();
         }
         catch (Exception ex)
         {
+            App.Logger.Log("ERROR", "Engine", $"Could not launch {game.Title}", ex);
             ShowError(ex, "无法启动或切换到游戏。", "Could not start or switch to the game.", "ゲームの起動または切り替えに失敗しました。");
         }
+        finally
+        {
+            Reload();
+        }
+    }
+
+    private void RuntimeControlsButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_activeInstance is null)
+            return;
+        GameLaunchCoordinator.OpenOrToggleRuntimeControls(_activeInstance);
     }
 
     private async void StopGameButton_Click(object sender, RoutedEventArgs e)

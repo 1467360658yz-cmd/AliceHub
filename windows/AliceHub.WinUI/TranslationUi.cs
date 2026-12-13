@@ -150,21 +150,19 @@ internal static class TranslationUi
         }
     }
 
-    internal static void Launch(GameEntry game)
+    internal static void Launch(GameEntry game) => _ = LaunchWithSession(game);
+
+    internal static EngineLauncher.EngineLaunchResult LaunchWithSession(GameEntry game)
     {
         if (!GameTranslation.Supports(game.Engine))
-        {
-            EngineLauncher.LaunchGame(game, App.Settings, App.DataRoot);
-            return;
-        }
+            return EngineLauncher.LaunchWithRuntimeSession(game, App.Settings, App.DataRoot);
+
         var settings = TranslationSettings.Load(App.DataRoot);
         var instanceId = GameTranslation.InstanceKey(game);
         var entry = settings.ForGame(instanceId);
         if (entry.Mode is not (TranslationMode.Subtitles or TranslationMode.InGame))
-        {
-            EngineLauncher.LaunchGame(game, App.Settings, App.DataRoot);
-            return;
-        }
+            return EngineLauncher.LaunchWithRuntimeSession(game, App.Settings, App.DataRoot);
+
         var client = new TranslationClient(App.DataRoot, instanceId, settings, entry, ReadKey());
         var session = new TranslationSession();
         var end = new CancellationTokenSource();
@@ -178,10 +176,14 @@ internal static class TranslationUi
                     overlay?.ShowLine(source, translation);
             });
         }, end.Token);
-        Process gameProcess;
+
+        EngineLauncher.EngineLaunchResult launchResult;
         try
         {
-            gameProcess = EngineLauncher.LaunchGame(game, App.Settings, App.DataRoot,
+            launchResult = EngineLauncher.LaunchWithRuntimeSession(
+                game,
+                App.Settings,
+                App.DataRoot,
                 configureLaunch: info => session.ConfigureLaunch(info, entry.Mode, settings.TimeoutSeconds));
         }
         catch
@@ -189,16 +191,35 @@ internal static class TranslationUi
             _ = FinishAsync();
             throw;
         }
-        _ = WatchAsync();
 
-        async Task WatchAsync()
+        if (launchResult.FocusedExisting)
         {
-            using var process = gameProcess;
+            _ = FinishAsync();
+            return launchResult;
+        }
+
+        _ = WatchAsync(launchResult.Process, launchResult.RunningState.ProcessId);
+        return launchResult;
+
+        async Task WatchAsync(Process gameProcess, int? trackedPid)
+        {
             try
             {
-                if (entry.Mode == TranslationMode.Subtitles)
-                    overlay = new SubtitleWindow(process.Id, settings);
-                await process.WaitForExitAsync();
+                int? pid = trackedPid;
+                if (!pid.HasValue)
+                {
+                    try { pid = gameProcess.Id; } catch { }
+                }
+                if (entry.Mode == TranslationMode.Subtitles && pid.HasValue)
+                    overlay = new SubtitleWindow(pid.Value, settings);
+                try
+                {
+                    await gameProcess.WaitForExitAsync();
+                }
+                catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException)
+                {
+                    // Process was already exited/disposed by RunningGameTracker.
+                }
             }
             catch (Exception ex) { App.MainAppWindow?.ShowBanner(ex.Message, isError: true); }
             finally { await FinishAsync(); }

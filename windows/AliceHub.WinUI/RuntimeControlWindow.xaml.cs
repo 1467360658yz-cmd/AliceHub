@@ -16,13 +16,18 @@ public sealed partial class RuntimeControlWindow : Window
     private readonly RuntimeGameSession _session;
     private readonly DispatcherTimer _pollTimer;
     private readonly Dictionary<int, ToggleSwitch> _lockToggles = new();
+    private readonly Dictionary<string, TextBox> _resourceInputs = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TextBox> _charInputs = new(StringComparer.Ordinal);
+    private readonly List<(int Index, string Label, Dictionary<string, int> Values)> _liveCharacters = new();
 
     private bool _isCollapsed;
     private bool _suppressEvents;
     private bool _pollInFlight;
     private bool _isClosed;
     private string? _renderedGameId;
+    private ModifierGameDefinition? _renderedDef;
     private int _currentLockMask;
+    private int _selectedCharTarget = -1;
 
     public RuntimeControlWindow(RuntimeGameSession session)
     {
@@ -135,12 +140,19 @@ public sealed partial class RuntimeControlWindow : Window
             ? Strings.T(lang, "正在连接运行中的游戏引擎...", "Connecting to running game engine...", "実行中のゲームエンジンに接続しています…")
             : Strings.T(lang, "System 1–3 当前仅支持基础启动，无实时内存修改。", "System 1–3 runs without live VM modifier IPC.", "System 1–3 は VM のリアルタイム変更に対応していません。");
 
-        LocksSectionTitle.Text = Strings.T(lang, "实时锁定", "Live Locks", "リアルタイム固定");
-        DisableAllLocksButton.Content = Strings.T(lang, "全部关闭", "Disable All", "すべて解除");
+        LocksSectionTitle.Text = Strings.T(lang, "实时锁定", "Live Locks", "リアルタイムロック");
+        DisableAllLocksButton.Content = Strings.T(lang, "全部关闭", "Disable All", "すべてオフ");
+
+        ResourcesSectionTitle.Text = Strings.T(lang, "数值与资源", "Resources", "数値・リソース");
+        ApplyResourcesButton.Content = Strings.T(lang, "应用", "Apply", "適用");
+
+        CharactersSectionTitle.Text = Strings.T(lang, "角色属性", "Characters", "キャラ属性");
+        BoostCharacterButton.Content = Strings.T(lang, "一键强化", "Boost", "一括強化");
+        ApplyCharacterButton.Content = Strings.T(lang, "应用角色修改", "Apply Character Changes", "キャラ変更を適用");
 
         ActionsSectionTitle.Text = Strings.T(lang, "快捷修改与作弊码", "Quick Actions & Cheat Codes", "クイック操作とチートコード");
-        CheatCodeBox.PlaceholderText = Strings.T(lang, "输入作弊码（如 whosyourdaddy）", "Enter cheat code...", "チートコードを入力…");
-        ApplyCheatCodeButton.Content = Strings.T(lang, "执行", "Apply", "適用");
+        CheatCodeBox.PlaceholderText = Strings.T(lang, "输入作弊码（如 whosyourdaddy）", "Enter cheat code...", "チートコードを入力...");
+        ApplyCheatCodeButton.Content = Strings.T(lang, "执行", "Apply", "実行");
 
         RestartGameButton.Content = Strings.T(lang, "重启游戏", "Restart Game", "ゲームを再起動");
         ConnectionStatusText.Text = _session.SupportsRuntimeIpc
@@ -233,8 +245,8 @@ public sealed partial class RuntimeControlWindow : Window
                 _suppressEvents = false;
             }
 
-            LiveStateSummaryText.Text = RuntimeControlText.FormatLiveStateSummary(snapshot, lang);
-            UpdateGameSpecificUi(snapshot.GameId, snapshot.LockMask);
+            UpdateGameSpecificUi(snapshot.GameId, snapshot.LockMask, snapshot.RawStateJson);
+            LiveStateSummaryText.Text = FormatLiveStateSummary(snapshot, _renderedDef, lang);
         }
         finally
         {
@@ -242,7 +254,7 @@ public sealed partial class RuntimeControlWindow : Window
         }
     }
 
-    private void UpdateGameSpecificUi(string? gameId, int lockMask)
+    private void UpdateGameSpecificUi(string? gameId, int lockMask, string? rawStateJson = null)
     {
         _currentLockMask = lockMask;
         var def = ModifierGameCatalog.FindByGameId(gameId);
@@ -250,6 +262,7 @@ public sealed partial class RuntimeControlWindow : Window
         if (!string.Equals(_renderedGameId, def?.GameId, StringComparison.OrdinalIgnoreCase))
         {
             _renderedGameId = def?.GameId;
+            _renderedDef = def;
             RebuildGameSpecificControls(def);
         }
 
@@ -266,17 +279,30 @@ public sealed partial class RuntimeControlWindow : Window
         {
             _suppressEvents = false;
         }
+
+        if (!string.IsNullOrWhiteSpace(rawStateJson))
+            RefreshLiveFieldsFromState(def, rawStateJson);
     }
 
     private void RebuildGameSpecificControls(ModifierGameDefinition? def)
     {
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
         _lockToggles.Clear();
+        _resourceInputs.Clear();
+        _charInputs.Clear();
+        _liveCharacters.Clear();
+        _selectedCharTarget = -1;
         LocksListPanel.Children.Clear();
+        ResourcesFieldsPanel.Children.Clear();
+        CharacterFieldsPanel.Children.Clear();
+        CharacterSelectorCombo.Items.Clear();
         QuickActionsPanel.Children.Clear();
 
         if (def is null)
         {
             LocksCard.Visibility = Visibility.Collapsed;
+            ResourcesCard.Visibility = Visibility.Collapsed;
+            CharactersCard.Visibility = Visibility.Collapsed;
             ActionsCard.Visibility = Visibility.Collapsed;
             return;
         }
@@ -291,7 +317,7 @@ public sealed partial class RuntimeControlWindow : Window
 
                 var label = new TextBlock
                 {
-                    Text = lockItem.GetTitle(App.Language),
+                    Text = lockItem.GetTitle(lang),
                     FontSize = 12,
                     TextWrapping = TextWrapping.Wrap,
                     VerticalAlignment = VerticalAlignment.Center,
@@ -321,6 +347,37 @@ public sealed partial class RuntimeControlWindow : Window
             LocksCard.Visibility = Visibility.Collapsed;
         }
 
+        if (!def.UsesStringActions && def.ResourceFields.Count > 0)
+        {
+            foreach (var field in def.ResourceFields)
+            {
+                var (row, box) = CreateFieldInputRow(field.GetLabel(lang));
+                ResourcesFieldsPanel.Children.Add(row);
+                _resourceInputs[field.Key] = box;
+            }
+            ResourcesCard.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            ResourcesCard.Visibility = Visibility.Collapsed;
+        }
+
+        if (!def.UsesStringActions && def.CharacterFields.Count > 0)
+        {
+            foreach (var field in def.CharacterFields)
+            {
+                var (row, box) = CreateFieldInputRow(field.GetLabel(lang));
+                CharacterFieldsPanel.Children.Add(row);
+                _charInputs[field.Key] = box;
+            }
+            BoostCharacterButton.Visibility = def.CharacterBoost.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            CharactersCard.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            CharactersCard.Visibility = Visibility.Collapsed;
+        }
+
         bool hasActions = def.QuickActions.Count > 0 || def.SupportsCheatCodes;
         if (hasActions)
         {
@@ -328,7 +385,7 @@ public sealed partial class RuntimeControlWindow : Window
             {
                 var btn = new Button
                 {
-                    Content = actionItem.GetTitle(App.Language),
+                    Content = actionItem.GetTitle(lang),
                     HorizontalAlignment = HorizontalAlignment.Stretch,
                     Style = (Style)Application.Current.Resources["HubSecondaryButton"],
                     Tag = actionItem,
@@ -343,6 +400,296 @@ public sealed partial class RuntimeControlWindow : Window
         {
             ActionsCard.Visibility = Visibility.Collapsed;
         }
+    }
+
+    private static (Grid Row, TextBox Input) CreateFieldInputRow(string labelText)
+    {
+        var row = new Grid { ColumnSpacing = 8 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
+
+        var label = new TextBlock
+        {
+            Text = labelText,
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Grid.SetColumn(label, 0);
+
+        var input = new TextBox
+        {
+            CornerRadius = new CornerRadius(10),
+            FontSize = 12,
+            MinHeight = 30,
+        };
+        Grid.SetColumn(input, 1);
+
+        row.Children.Add(label);
+        row.Children.Add(input);
+        return (row, input);
+    }
+
+    private void RefreshLiveFieldsFromState(ModifierGameDefinition def, string rawStateJson)
+    {
+        if (def.ResourceFields.Count == 0 && def.CharacterFields.Count == 0)
+            return;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(rawStateJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return;
+
+            foreach (var field in def.ResourceFields)
+            {
+                if (_resourceInputs.TryGetValue(field.Key, out var box) &&
+                    box.FocusState == FocusState.Unfocused &&
+                    doc.RootElement.TryGetProperty(field.Key, out var val) &&
+                    val.ValueKind == JsonValueKind.Number &&
+                    val.TryGetInt32(out int num))
+                {
+                    string next = num.ToString();
+                    if (box.Text != next)
+                        box.Text = next;
+                }
+            }
+
+            if (def.CharacterFields.Count > 0 &&
+                doc.RootElement.TryGetProperty("exCharacters", out var arr) &&
+                arr.ValueKind == JsonValueKind.Array)
+            {
+                string lang = Strings.ResolveLanguage(App.Settings.Language);
+                var updated = new List<(int Index, string Label, Dictionary<string, int> Values)>
+                {
+                    (-1, Strings.T(lang, "全体角色（批量修改）", "All Characters (Batch)", "全キャラ一括編集"), new Dictionary<string, int>(StringComparer.Ordinal)),
+                };
+                foreach (var item in arr.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object ||
+                        !item.TryGetProperty("index", out var idxProp) ||
+                        !idxProp.TryGetInt32(out int idx) ||
+                        idx < 0)
+                        continue;
+
+                    string name = item.TryGetProperty("name", out var nProp) && nProp.ValueKind == JsonValueKind.String
+                        ? (nProp.GetString() ?? string.Empty).Trim()
+                        : string.Empty;
+                    if (string.IsNullOrEmpty(name))
+                        name = $"#{idx}";
+                    string lv = item.TryGetProperty("lv", out var lvProp) && lvProp.TryGetInt32(out int lvVal)
+                        ? $" Lv{lvVal}"
+                        : string.Empty;
+                    string hp = item.TryGetProperty("hp", out var hpProp) && hpProp.TryGetInt32(out int hpVal)
+                        ? (item.TryGetProperty("hpMax", out var hpMaxProp) && hpMaxProp.TryGetInt32(out int hpMaxVal)
+                            ? $" HP {hpVal}/{hpMaxVal}"
+                            : $" HP {hpVal}")
+                        : string.Empty;
+
+                    var values = new Dictionary<string, int>(StringComparer.Ordinal);
+                    foreach (var f in def.CharacterFields)
+                    {
+                        if (item.TryGetProperty(f.Key, out var fp) && fp.TryGetInt32(out int fv))
+                            values[f.Key] = fv;
+                    }
+                    updated.Add((idx, $"{name}{lv}{hp}", values));
+                }
+
+                bool listChanged = updated.Count != _liveCharacters.Count ||
+                    updated.Where((c, i) => _liveCharacters[i].Index != c.Index || _liveCharacters[i].Label != c.Label).Any();
+
+                _liveCharacters.Clear();
+                _liveCharacters.AddRange(updated);
+
+                if (listChanged)
+                {
+                    _suppressEvents = true;
+                    try
+                    {
+                        CharacterSelectorCombo.Items.Clear();
+                        int selectedComboIdx = 0;
+                        for (int i = 0; i < _liveCharacters.Count; i++)
+                        {
+                            CharacterSelectorCombo.Items.Add(_liveCharacters[i].Label);
+                            if (_liveCharacters[i].Index == _selectedCharTarget)
+                                selectedComboIdx = i;
+                        }
+                        if (CharacterSelectorCombo.Items.Count > 0)
+                            CharacterSelectorCombo.SelectedIndex = selectedComboIdx;
+                    }
+                    finally
+                    {
+                        _suppressEvents = false;
+                    }
+                }
+
+                if (_selectedCharTarget >= 0)
+                {
+                    var selected = _liveCharacters.FirstOrDefault(c => c.Index == _selectedCharTarget);
+                    if (selected.Values is not null)
+                    {
+                        foreach (var kv in _charInputs)
+                        {
+                            if (kv.Value.FocusState == FocusState.Unfocused &&
+                                selected.Values.TryGetValue(kv.Key, out int val))
+                            {
+                                string next = val.ToString();
+                                if (kv.Value.Text != next)
+                                    kv.Value.Text = next;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Ignore malformed state JSON while polling.
+        }
+    }
+
+    private void CharacterSelectorCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents)
+            return;
+        int comboIdx = CharacterSelectorCombo.SelectedIndex;
+        if (comboIdx < 0 || comboIdx >= _liveCharacters.Count)
+            return;
+
+        var selected = _liveCharacters[comboIdx];
+        _selectedCharTarget = selected.Index;
+        foreach (var kv in _charInputs)
+        {
+            if (_selectedCharTarget < 0)
+                kv.Value.Text = string.Empty;
+            else if (selected.Values.TryGetValue(kv.Key, out int val))
+                kv.Value.Text = val.ToString();
+            else
+                kv.Value.Text = string.Empty;
+        }
+    }
+
+    private async void ApplyResourcesButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_session.Client is null || _renderedDef is null)
+            return;
+
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        var payload = new Dictionary<string, object?>();
+        foreach (var kv in _resourceInputs)
+        {
+            string text = kv.Value.Text?.Trim() ?? string.Empty;
+            if (int.TryParse(text, out int num))
+                payload[kv.Key] = num;
+        }
+        if (payload.Count == 0)
+            return;
+
+        bool ok = await _session.Client.ApplySystem4ActionAsync(payload);
+        ShowFeedback(
+            ok ? Strings.T(lang, "数值与资源已更新", "Resources updated", "数値・リソースを更新しました")
+               : Strings.T(lang, "指令发送失败，请确认游戏正在运行", "Failed to apply action", "コマンドの送信に失敗しました"),
+            ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+    }
+
+    private async void ApplyCharacterButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_session.Client is null || _renderedDef is null)
+            return;
+
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        var charEdit = new Dictionary<string, object?> { ["target"] = _selectedCharTarget };
+        int fieldCount = 0;
+        foreach (var kv in _charInputs)
+        {
+            string text = kv.Value.Text?.Trim() ?? string.Empty;
+            if (int.TryParse(text, out int num))
+            {
+                charEdit[kv.Key] = num;
+                fieldCount++;
+            }
+        }
+        if (fieldCount == 0)
+            return;
+
+        bool ok = await _session.Client.ApplySystem4ActionAsync(
+            new Dictionary<string, object?> { ["exCharEdit"] = charEdit });
+        ShowFeedback(
+            ok ? Strings.T(lang, "角色属性已更新", "Character updated", "キャラ属性を更新しました")
+               : Strings.T(lang, "指令发送失败，请确认游戏正在运行", "Failed to apply action", "コマンドの送信に失敗しました"),
+            ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+    }
+
+    private async void BoostCharacterButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_session.Client is null || _renderedDef is null || _renderedDef.CharacterBoost.Count == 0)
+            return;
+
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        var charEdit = new Dictionary<string, object?> { ["target"] = _selectedCharTarget };
+        foreach (var kv in _renderedDef.CharacterBoost)
+            charEdit[kv.Key] = kv.Value;
+
+        bool ok = await _session.Client.ApplySystem4ActionAsync(
+            new Dictionary<string, object?> { ["exCharEdit"] = charEdit });
+        ShowFeedback(
+            ok ? Strings.T(lang, "已强化角色属性", "Character boosted", "キャラ属性を強化しました")
+               : Strings.T(lang, "指令发送失败，请确认游戏正在运行", "Failed to apply action", "コマンドの送信に失敗しました"),
+            ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+    }
+
+    private static string FormatLiveStateSummary(RuntimeLiveSnapshot snapshot, ModifierGameDefinition? def, string lang)
+    {
+        if (string.IsNullOrWhiteSpace(snapshot.RawStateJson) || snapshot.RawStateJson == "{}")
+        {
+            return Strings.T(
+                lang,
+                $"引擎已连接 · 速度 {snapshot.SpeedPercent}% · Ctrl 快进 {(snapshot.CtrlSkipEnabled ? "开启" : "关闭")}",
+                $"Connected · Speed {snapshot.SpeedPercent}% · Ctrl Skip {(snapshot.CtrlSkipEnabled ? "ON" : "OFF")}",
+                $"接続済み · 速度 {snapshot.SpeedPercent}% · Ctrl 早送り {(snapshot.CtrlSkipEnabled ? "オン" : "オフ")}");
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(snapshot.RawStateJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return snapshot.RawStateJson;
+
+            var parts = new List<string>();
+            if (def is not null && def.SummarySpecFields.Count > 0)
+            {
+                foreach (var field in def.SummarySpecFields)
+                {
+                    if (doc.RootElement.TryGetProperty(field.Key, out var val) &&
+                        val.ValueKind is JsonValueKind.Number or JsonValueKind.String or JsonValueKind.True or JsonValueKind.False)
+                    {
+                        parts.Add($"{field.GetLabel(lang)}: {val}");
+                    }
+                }
+            }
+            if (parts.Count == 0)
+            {
+                foreach (var prop in doc.RootElement.EnumerateObject())
+                {
+                    if (parts.Count >= 6)
+                        break;
+                    if (prop.Value.ValueKind is JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False or JsonValueKind.String)
+                        parts.Add($"{prop.Name}: {prop.Value}");
+                }
+            }
+            if (parts.Count > 0)
+                return string.Join("  ·  ", parts);
+        }
+        catch
+        {
+            // Ignore malformed state JSON and show fallback summary.
+        }
+
+        return Strings.T(
+            lang,
+            $"引擎已连接 · 速度 {snapshot.SpeedPercent}%",
+            $"Connected · Speed {snapshot.SpeedPercent}%",
+            $"接続済み · 速度 {snapshot.SpeedPercent}%");
     }
 
     private void ShowFeedback(string message, InfoBarSeverity severity = InfoBarSeverity.Informational)
@@ -477,7 +824,7 @@ public sealed partial class RuntimeControlWindow : Window
 
         string lang = Strings.ResolveLanguage(App.Settings.Language);
         ShowFeedback(
-            ok ? item.GetDone(lang) : Strings.T(lang, "指令发送失败，请确认游戏正在运行", "Failed to apply action", "操作を適用できませんでした"),
+            ok ? item.GetDone(lang) : Strings.T(lang, "指令发送失败，请确认游戏正在运行", "Failed to apply action", "コマンドの送信に失敗しました"),
             ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
     }
 

@@ -135,72 +135,59 @@ public sealed class RunningGameTracker : IRunningGameTracker
         GameEntry game,
         AppSettings settings,
         string? dataRoot = null,
-        string? baseDir = null)
-    {
-        string resolvedDataRoot = string.IsNullOrWhiteSpace(dataRoot) ? PortablePaths.ResolveDataRoot() : dataRoot;
-        string normalizedFolder = GameInstanceIdentity.NormalizePath(game.FolderPath);
+        string? baseDir = null) =>
+        EngineLauncher.LaunchWithRuntimeSession(
+            game,
+            settings,
+            dataRoot,
+            baseDir,
+            tracker: this).RunningState;
 
+    internal bool TryFocusSameInstance(GameEntry game, out Process? existingProcess, out RunningGameState state)
+    {
+        string normalizedFolder = GameInstanceIdentity.NormalizePath(game.FolderPath);
         RunningGameState? changedTo = null;
         int? focusPid = null;
-        RunningGameState? existingSame = null;
+        existingProcess = null;
 
         lock (_gate)
         {
             if (ReconcileProcessLocked())
                 changedTo = _state;
 
-            if (_state.IsRunning)
+            if (_state.IsRunning && _activeProcess is not null)
             {
                 bool sameInstance =
                     string.Equals(_state.InstanceId, game.InstanceId, StringComparison.OrdinalIgnoreCase) ||
                     PathsOverlap(normalizedFolder, _state.FolderPath);
                 if (sameInstance)
                 {
+                    existingProcess = _activeProcess;
                     focusPid = _state.ProcessId;
-                    existingSame = _state;
+                    state = _state;
                 }
                 else
                 {
-                    throw new GameInstanceBusyException(
-                        _state.InstanceId ?? string.Empty,
-                        isRunning: true,
-                        operation: "launch",
-                        $"Another game is already running (PID {_state.ProcessId}). Return to or close it first.");
+                    state = _state;
                 }
             }
-
-            if (existingSame is null)
+            else
             {
-                string resolvedSaveDir = SaveManagementService.ResolveSelectedDirectory(resolvedDataRoot, game);
-                ActiveMutation? conflict = FindConflictingMutationLocked(game.InstanceId, normalizedFolder, resolvedSaveDir);
-                if (conflict is not null)
-                {
-                    throw new GameInstanceBusyException(
-                        game.InstanceId,
-                        isRunning: false,
-                        operation: conflict.Operation,
-                        $"Cannot launch while '{conflict.Operation ?? "file operation"}' is in progress for this instance.");
-                }
-
-                ProcessStartInfo psi = EngineLauncher.BuildLaunchInfo(game, settings, resolvedDataRoot, baseDir);
-                string launchTarget = psi.ArgumentList.Count > 0 ? psi.ArgumentList[^1] : normalizedFolder;
-                Process process = _processStarter(psi);
-                AttachProcessLocked(process, game, normalizedFolder, resolvedSaveDir, launchTarget);
-                changedTo = _state;
+                state = _state;
             }
         }
 
         if (changedTo is not null)
             RaiseStateChanged(changedTo);
 
-        if (existingSame is not null)
+        if (existingProcess is not null)
         {
             if (focusPid.HasValue)
                 _windowFocuser(focusPid.Value);
-            return existingSame;
+            return true;
         }
 
-        return GetState();
+        return false;
     }
 
     internal Process LaunchProcessInternal(
@@ -208,8 +195,18 @@ public sealed class RunningGameTracker : IRunningGameTracker
         AppSettings settings,
         string resolvedDataRoot,
         string? baseDir,
-        ProcessStartInfo? customStartInfo = null)
+        ProcessStartInfo? customStartInfo = null) =>
+        LaunchProcessInternal(game, settings, resolvedDataRoot, baseDir, customStartInfo, out _);
+
+    internal Process LaunchProcessInternal(
+        GameEntry game,
+        AppSettings settings,
+        string resolvedDataRoot,
+        string? baseDir,
+        ProcessStartInfo? customStartInfo,
+        out bool focusedExisting)
     {
+        focusedExisting = false;
         string normalizedFolder = GameInstanceIdentity.NormalizePath(game.FolderPath);
 
         RunningGameState? changedTo = null;
@@ -229,6 +226,7 @@ public sealed class RunningGameTracker : IRunningGameTracker
                 {
                     int? pid = _state.ProcessId;
                     Process existing = _activeProcess;
+                    focusedExisting = true;
                     if (pid.HasValue)
                         _windowFocuser(pid.Value);
                     return existing;

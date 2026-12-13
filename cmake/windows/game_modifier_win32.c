@@ -21,8 +21,16 @@
 #include "../../xsystem35/src/cJSON.h"
 #include "../../xsystem35/src/escalayer_modifier.h"
 #include "../../xsystem35/src/xsystem35_main.h"
+#elif defined(ALICEHUB_MODIFIER_SYSTEM3)
+#include "../../xsystem35/src/cJSON.h"
+extern const char *alicehub_s3_current_game(void);
+extern char *alicehub_s3_live_state_json(void);
+extern void alicehub_s3_set_game_locks(const char *game_id, int mask);
+extern int alicehub_s3_get_game_locks(const char *game_id);
+extern void alicehub_s3_apply_action(const char *action_spec);
+extern void alicehub_s3_request_restart(void);
 #else
-#error "game_modifier_win32.c requires ALICEHUB_MODIFIER_SYSTEM4 or ALICEHUB_MODIFIER_SYSTEM35"
+#error "game_modifier_win32.c requires ALICEHUB_MODIFIER_SYSTEM4, ALICEHUB_MODIFIER_SYSTEM35, or ALICEHUB_MODIFIER_SYSTEM3"
 #endif
 
 #define IPC_MAX_REQUEST_BYTES (1024 * 1024)
@@ -155,7 +163,7 @@ static cJSON *build_snapshot(void)
 	cJSON_AddNumberToObject(obj, "movieSeq", (double)modifier_api_movie_playback_seq());
 	cJSON_AddNumberToObject(obj, "locks", (game && game[0]) ? modifier_api_get_game_lock_mask(game) : 0);
 	free(raw);
-#else
+#elif defined(ALICEHUB_MODIFIER_SYSTEM35)
 	char *raw = xsystem35_modifier_live_state();
 	const char *game = xsystem35_modifier_current_game();
 	cJSON_AddStringToObject(obj, "engine", "system35");
@@ -166,6 +174,18 @@ static cJSON *build_snapshot(void)
 	cJSON_AddBoolToObject(obj, "movieActive", false);
 	cJSON_AddNumberToObject(obj, "movieSeq", 0);
 	cJSON_AddNumberToObject(obj, "locks", xsystem35_modifier_get_locks());
+	free(raw);
+#else
+	char *raw = alicehub_s3_live_state_json();
+	const char *game = alicehub_s3_current_game();
+	cJSON_AddStringToObject(obj, "engine", "system3");
+	cJSON_AddStringToObject(obj, "game", game ? game : "");
+	cJSON_AddStringToObject(obj, "state", raw ? raw : "{}");
+	cJSON_AddNumberToObject(obj, "speed", 100);
+	cJSON_AddBoolToObject(obj, "skip", false);
+	cJSON_AddBoolToObject(obj, "movieActive", false);
+	cJSON_AddNumberToObject(obj, "movieSeq", 0);
+	cJSON_AddNumberToObject(obj, "locks", (game && game[0]) ? alicehub_s3_get_game_locks(game) : 0);
 	free(raw);
 #endif
 	return obj;
@@ -298,7 +318,7 @@ static cJSON *handle_request(const cJSON *q)
 		return res;
 	}
 	return make_error("Unsupported operation");
-#else
+#elif defined(ALICEHUB_MODIFIER_SYSTEM35)
 	if (strcmp(op, "getControls") == 0) {
 		cJSON *res = cJSON_CreateObject();
 		const char *game = xsystem35_modifier_current_game();
@@ -332,6 +352,54 @@ static cJSON *handle_request(const cJSON *q)
 	}
 	if (strcmp(op, "restart") == 0) {
 		xsystem35_modifier_apply_action("sys35_restart_game");
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddBoolToObject(res, "value", true);
+		return res;
+	}
+	return make_error("Unsupported operation");
+#else
+	if (strcmp(op, "getControls") == 0) {
+		cJSON *res = cJSON_CreateObject();
+		const char *game = alicehub_s3_current_game();
+		cJSON_AddStringToObject(res, "engine", "system3");
+		cJSON_AddStringToObject(res, "game", game ? game : "");
+		cJSON_AddNumberToObject(res, "speed", 100);
+		cJSON_AddBoolToObject(res, "skip", false);
+		cJSON_AddBoolToObject(res, "movieActive", false);
+		cJSON_AddNumberToObject(res, "movieSeq", 0);
+		return res;
+	}
+	if (strcmp(op, "getLocks") == 0 || strcmp(op, "getGameLocks") == 0) {
+		const cJSON *j_game_id = cJSON_GetObjectItemCaseSensitive(q, "gameId");
+		const char *gid = (j_game_id && cJSON_IsString(j_game_id) && j_game_id->valuestring && j_game_id->valuestring[0])
+			? j_game_id->valuestring
+			: alicehub_s3_current_game();
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddNumberToObject(res, "value", (gid && gid[0]) ? alicehub_s3_get_game_locks(gid) : 0);
+		return res;
+	}
+	if (strcmp(op, "setLocks") == 0 || strcmp(op, "setGameLocks") == 0) {
+		const cJSON *j_game_id = cJSON_GetObjectItemCaseSensitive(q, "gameId");
+		const char *gid = (j_game_id && cJSON_IsString(j_game_id) && j_game_id->valuestring && j_game_id->valuestring[0])
+			? j_game_id->valuestring
+			: alicehub_s3_current_game();
+		if (gid && gid[0])
+			alicehub_s3_set_game_locks(gid, mask);
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddNumberToObject(res, "value", (gid && gid[0]) ? alicehub_s3_get_game_locks(gid) : 0);
+		return res;
+	}
+	if (strcmp(op, "action35") == 0) {
+		const cJSON *j_action = cJSON_GetObjectItemCaseSensitive(q, "action");
+		if (!j_action || !cJSON_IsString(j_action) || !j_action->valuestring)
+			return make_error("Invalid action");
+		alicehub_s3_apply_action(j_action->valuestring);
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddBoolToObject(res, "value", true);
+		return res;
+	}
+	if (strcmp(op, "restart") == 0) {
+		alicehub_s3_request_restart();
 		cJSON *res = cJSON_CreateObject();
 		cJSON_AddBoolToObject(res, "value", true);
 		return res;
@@ -398,7 +466,7 @@ __attribute__((constructor)) static void start_windows_modifier_ipc(void)
 	const char *env_skip = getenv("ALICEHUB_CTRL_SKIP");
 	if (env_skip && (strcmp(env_skip, "1") == 0 || strcmp(env_skip, "true") == 0))
 		modifier_api_set_ctrl_skip(true);
-#else
+#elif defined(ALICEHUB_MODIFIER_SYSTEM35)
 	const char *env_s35_locks = getenv("ALICEHUB_S35_LOCK_MASK");
 	if (env_s35_locks && env_s35_locks[0])
 		xsystem35_modifier_set_locks(atoi(env_s35_locks));

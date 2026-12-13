@@ -411,23 +411,121 @@ public static class EngineLauncher
         return psi;
     }
 
-    public static Process LaunchGame(GameEntry game, AppSettings settings, string? dataRoot = null, string? baseDir = null,
-        Action<ProcessStartInfo>? configureLaunch = null)
+    public sealed record EngineLaunchResult(
+        Process Process,
+        RuntimeGameSession? RuntimeSession,
+        RunningGameState RunningState,
+        bool FocusedExisting);
+
+    public static EngineLaunchResult LaunchWithRuntimeSession(
+        GameEntry game,
+        AppSettings settings,
+        string? dataRoot = null,
+        string? baseDir = null,
+        Action<ProcessStartInfo>? configureLaunch = null,
+        RunningGameTracker? tracker = null,
+        RuntimeSessionManager? sessionManager = null)
     {
         string resolvedDataRoot = string.IsNullOrWhiteSpace(dataRoot) ? PortablePaths.ResolveDataRoot() : dataRoot;
-        ProcessStartInfo psi = BuildLaunchInfo(game, settings, resolvedDataRoot, baseDir, out ResolvedDisplayAudioConfig resolvedConfig);
-        if (configureLaunch is not null)
+        RunningGameTracker effectiveTracker = tracker ?? RunningGameTracker.Shared;
+        RuntimeSessionManager effectiveSessions = sessionManager ?? RuntimeSessionManager.Shared;
+        string instanceId = RuntimeInstanceIdentity.ComputeInstanceId(game, resolvedDataRoot);
+
+        if (effectiveTracker.TryFocusSameInstance(game, out Process? existingProc, out RunningGameState existingState) &&
+            existingProc is not null)
         {
-            psi.Environment.Remove(TranslationSession.PipeVariable);
-            psi.Environment.Remove(TranslationSession.ModeVariable);
-            configureLaunch(psi);
+            RuntimeGameSession? existingSession = effectiveSessions.GetSessionForInstance(instanceId);
+            return new EngineLaunchResult(existingProc, existingSession, existingState, FocusedExisting: true);
         }
-        Process proc = RunningGameTracker.Shared.LaunchProcessInternal(game, settings, resolvedDataRoot, baseDir, psi);
-        RegisterRunningLaunchForPolicy(
-            new ActiveRunningLaunch(game, resolvedConfig.InstanceKey, proc.Id, resolvedConfig, DateTimeOffset.UtcNow),
+
+        RuntimeControlPreferences prefs = RuntimeControlPreferences.Load(resolvedDataRoot, instanceId);
+        string launchId = $"{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}-{Guid.NewGuid().ToString("N")[..8]}";
+        bool needsIpc = game.Engine is GameEngine.System4 or GameEngine.System35 or GameEngine.System3;
+        string ipcDir = needsIpc
+            ? RuntimeInstanceIdentity.CreateLaunchIpcDirectory(resolvedDataRoot, launchId)
+            : string.Empty;
+        string modConfigPath = RuntimeInstanceIdentity.GetInstanceModifierConfigPath(resolvedDataRoot, instanceId);
+
+        Process proc;
+        bool focusedExisting;
+        ResolvedDisplayAudioConfig resolvedConfig;
+        try
+        {
+            ProcessStartInfo psi = BuildLaunchInfo(
+                game,
+                settings,
+                resolvedDataRoot,
+                baseDir,
+                DeveloperConfig.Load(resolvedDataRoot),
+                out resolvedConfig,
+                ipcDirectory: needsIpc ? ipcDir : null,
+                instanceId: instanceId,
+                preferences: prefs);
+            if (configureLaunch is not null)
+            {
+                psi.Environment.Remove(TranslationSession.PipeVariable);
+                psi.Environment.Remove(TranslationSession.ModeVariable);
+                configureLaunch(psi);
+            }
+            proc = effectiveTracker.LaunchProcessInternal(game, settings, resolvedDataRoot, baseDir, psi, out focusedExisting);
+        }
+        catch
+        {
+            TryDeleteDirectory(ipcDir);
+            throw;
+        }
+
+        if (focusedExisting)
+        {
+            TryDeleteDirectory(ipcDir);
+            RuntimeGameSession? existingSession = effectiveSessions.GetSessionForInstance(instanceId);
+            return new EngineLaunchResult(proc, existingSession, effectiveTracker.GetState(), FocusedExisting: true);
+        }
+
+        int? pid = TryGetProcessId(proc);
+        if (pid.HasValue)
+        {
+            RegisterRunningLaunchForPolicy(
+                new ActiveRunningLaunch(game, resolvedConfig.InstanceKey, pid.Value, resolvedConfig, DateTimeOffset.UtcNow),
+                proc);
+        }
+
+        RuntimeGameSession session = new(
+            launchId,
+            instanceId,
+            game,
+            resolvedDataRoot,
+            ipcDir,
+            modConfigPath,
+            prefs,
             proc);
-        return proc;
+        effectiveSessions.RegisterSession(session);
+
+        return new EngineLaunchResult(proc, session, effectiveTracker.GetState(), FocusedExisting: false);
     }
+
+    private static int? TryGetProcessId(Process process)
+    {
+        try { return process.Id; } catch { return null; }
+    }
+
+    private static void TryDeleteDirectory(string? dir)
+    {
+        if (string.IsNullOrWhiteSpace(dir))
+            return;
+        try
+        {
+            if (Directory.Exists(dir))
+                Directory.Delete(dir, recursive: true);
+        }
+        catch
+        {
+        }
+    }
+
+    public static Process LaunchGame(GameEntry game, AppSettings settings, string? dataRoot = null, string? baseDir = null,
+        Action<ProcessStartInfo>? configureLaunch = null) =>
+        LaunchWithRuntimeSession(game, settings, dataRoot, baseDir, configureLaunch).Process;
 
     public static Process LaunchGame(GameEntry game, AppSettings settings, string? dataRoot, string? baseDir,
         DeveloperConfig? devConfig, DeveloperLogger? logger = null)

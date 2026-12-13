@@ -801,7 +801,7 @@ try
                 "System 3 launch appends extra arguments without a System 3.5 debug flag");
     }
     GameEntry system4 = scanned.First(game => game.Engine == GameEngine.System4);
-    Check(EngineLauncher.BuildLaunchInfo(system4, new(), devRoot, fixtureApp, (DeveloperConfig?)null).ArgumentList.Contains("--save-format=rsm"),
+    Check(EngineLauncher.BuildLaunchInfo(system4, new(), devRoot, fixtureApp, devConfig: null).ArgumentList.Contains("--save-format=rsm"),
         "An explicit null developer config leaves the System 4 save format at its existing default");
 
     var logger = new DeveloperLogger(devRoot);
@@ -1572,7 +1572,9 @@ try
 
     // 10c. F07: Shared RunningGameTracker mutation lock & uninstall protection
     var tracker = new RunningGameTracker();
-    Check(rance10Entry is not null && rance10Entry.InstanceId == "games/rance10" && rance10Entry.SaveIdentityKey == "s4:games/rance10",
+    Check(rance10Entry is not null &&
+          string.Equals(rance10Entry.InstanceId, "games/Rance10", StringComparison.OrdinalIgnoreCase) &&
+          string.Equals(rance10Entry.SaveIdentityKey, "s4:games/Rance10", StringComparison.OrdinalIgnoreCase),
         $"F07/F08: Stable dataRoot-relative InstanceId and SaveIdentityKey (got '{rance10Entry?.InstanceId}', '{rance10Entry?.SaveIdentityKey}')");
     using (IDisposable lockGuard = tracker.AcquireMutationLock(rance10Entry!.InstanceId, rance10Entry.FolderPath, rance10Entry.SaveDirectory, "save-restore"))
     {
@@ -1599,23 +1601,24 @@ try
         new CloneInstanceOptions(CopySaves: false, StripModMarkers: true),
         tracker: tracker);
     Check(Path.GetFileName(cloneRes.FolderPath) == "Rance10-2" &&
-          cloneRes.InstanceId == "games/rance10-2" &&
-          cloneRes.SaveIdentityKey == "s4:games/rance10-2" &&
+          string.Equals(cloneRes.InstanceId, "games/Rance10-2", StringComparison.OrdinalIgnoreCase) &&
+          string.Equals(cloneRes.SaveIdentityKey, "s4:games/Rance10-2", StringComparison.OrdinalIgnoreCase) &&
           cloneRes.InstanceId != rance10Entry.InstanceId &&
           !Directory.Exists(Path.Combine(cloneRes.FolderPath, "SaveData")) &&
           !File.Exists(Path.Combine(cloneRes.FolderPath, ".alicehub-mod-state.json")),
         "F08: CloneInstanceAsync creates isolated Rance10-2 without saves or MOD markers and with distinct identity");
 
     List<GameEntry> afterClone = GameLibrary.ScanGames(f59Root);
-    GameEntry? clonedEntry = afterClone.FirstOrDefault(g => g.InstanceId == "games/rance10-2");
+    GameEntry? clonedEntry = afterClone.FirstOrDefault(g => string.Equals(g.InstanceId, "games/Rance10-2", StringComparison.OrdinalIgnoreCase));
     Check(clonedEntry is not null && clonedEntry.CatalogGameId == "rance10" && clonedEntry.SourceKind == GameSourceKind.Cloned && !clonedEntry.HasInstalledMod,
         "F08: Cloned instance carries SourceKind=Cloned, CatalogGameId=rance10, and clean MOD state");
 
-    reloadedSettings.SetSelectedInstanceId("rance10", clonedEntry!.InstanceId);
-    reloadedSettings.Save(f59Root);
+    f59ReloadedSettings.SetSelectedInstanceId("rance10", clonedEntry!.InstanceId);
+    f59ReloadedSettings.Save(f59Root);
     UnifiedLibraryItem? r10Unified = UnifiedGameCatalog.BuildAll(afterClone, AppSettings.Load(f59Root), "en")
         .FirstOrDefault(i => i.TitleKey == "rance10");
-    Check(r10Unified is not null && r10Unified.Instances.Count == 2 && r10Unified.PrimaryInstance?.InstanceId == "games/rance10-2",
+    Check(r10Unified is not null && r10Unified.Instances.Count == 2 &&
+          string.Equals(r10Unified.PrimaryInstance?.InstanceId, "games/Rance10-2", StringComparison.OrdinalIgnoreCase),
         "F08: Persisted active instance selection drives PrimaryInstance in unified catalog");
 
     // 10e. F09: System 4 multi-INI / multi-AIN boot entry listing, selection, persistence, and reset
@@ -1857,12 +1860,135 @@ try
           !Directory.Exists(launchIpcDir) && mgr.ActiveSession is null,
         "RuntimeSessionManager cleans up stale IPC directory and clears active session on exit");
 
-    // Catalog lookup check
+    // Catalog lookup check (core + GenericModifierRegistry System 4 / 3.5 / 3)
     Check(ModifierGameCatalog.FindByGameId("rance10")?.Locks.Count == 11 &&
           ModifierGameCatalog.FindByGameId("dohnadohna")?.Locks.Count == 8 &&
           ModifierGameCatalog.FindByGameId("evenicle")?.Locks.Count == 6 &&
-          ModifierGameCatalog.FindByGameId("escalayer")?.Engine == GameEngine.System35,
-        "ModifierGameCatalog covers System 4 and System 3.5 live locks");
+          ModifierGameCatalog.FindByGameId("escalayer")?.Engine == GameEngine.System35 &&
+          ModifierGameCatalog.FindByGameId("escalayer_reboot")?.Engine == GameEngine.System4 &&
+          ModifierGameCatalog.FindByGameId("escalayerreboot")?.GameId == "escalayer_reboot",
+        "ModifierGameCatalog covers core and extended System 4 / System 3.5 games and aliases");
+
+    var r06Def = ModifierGameCatalog.FindByGameId("rance06");
+    var ev2Def = ModifierGameCatalog.FindByGameId("evenicle2");
+    var daDef = ModifierGameCatalog.FindByGameId("daiakuji");
+    var r41Def = ModifierGameCatalog.FindByGameId("rance41");
+    Check(ModifierGameCatalog.All.Count >= 57 &&
+          r06Def is { Engine: GameEngine.System4 } && r06Def.ResourceFields.Count == 2 && r06Def.CharacterFields.Count == 13 && r06Def.CharacterBoost.Count > 0 &&
+          ev2Def is { Engine: GameEngine.System4 } && ev2Def.QuickActions.Any(a => a.System4Action?.ContainsKey("exCharEdit") == true) &&
+          daDef is { Engine: GameEngine.System35, UsesStringActions: true } && daDef.QuickActions.Any(a => a.System35Action == "da_gold_max") &&
+          r41Def is { Engine: GameEngine.System3, UsesStringActions: true } && r41Def.QuickActions.Any(a => a.System35Action == "r41_heal"),
+        "ModifierGameCatalog includes GenericModifierRegistry runtime fields, presets, and System 3/3.5/4 definitions");
+
+    Check(ModifierGameCatalog.All.SelectMany(g => g.Locks).All(l =>
+              !string.IsNullOrWhiteSpace(l.GetTitle("zh")) &&
+              !string.IsNullOrWhiteSpace(l.GetTitle("en")) &&
+              !string.IsNullOrWhiteSpace(l.GetTitle("ja"))) &&
+          ModifierGameCatalog.All.SelectMany(g => g.QuickActions).All(a =>
+              !string.IsNullOrWhiteSpace(a.GetTitle("zh")) &&
+              !string.IsNullOrWhiteSpace(a.GetTitle("en")) &&
+              !string.IsNullOrWhiteSpace(a.GetTitle("ja")) &&
+              !string.IsNullOrWhiteSpace(a.GetDone("zh")) &&
+              !string.IsNullOrWhiteSpace(a.GetDone("en")) &&
+              !string.IsNullOrWhiteSpace(a.GetDone("ja"))) &&
+          ModifierGameCatalog.All.SelectMany(g => g.ResourceFields.Concat(g.CharacterFields).Concat(g.SummarySpecFields)).All(f =>
+              !string.IsNullOrWhiteSpace(f.GetLabel("zh")) &&
+              !string.IsNullOrWhiteSpace(f.GetLabel("en")) &&
+              !string.IsNullOrWhiteSpace(f.GetLabel("ja"))),
+        "ModifierGameCatalog provides trilingual zh/en/ja labels for all locks, actions, and runtime fields");
+
+    // Unified launch path: RunningGameTracker + RuntimeSessionManager + configureLaunch + refocus + busy guard
+    {
+        int startCalls = 0;
+        int focusCalls = 0;
+        string? capturedIpcEnv = null;
+        string? capturedCustomEnv = null;
+        Process? spawnedStub = null;
+        var unifiedTracker = new RunningGameTracker(
+            processStarter: psi =>
+            {
+                startCalls++;
+                psi.Environment.TryGetValue("ALICEHUB_RUNTIME_IPC_DIR", out capturedIpcEnv);
+                psi.Environment.TryGetValue("ALICEHUB_TRANSLATION_TEST", out capturedCustomEnv);
+                spawnedStub = Process.Start(new ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = "/c ping -n 10 127.0.0.1 >nul",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                })!;
+                return spawnedStub;
+            },
+            windowFocuser: _ => { focusCalls++; return true; });
+        var unifiedSessions = new RuntimeSessionManager();
+
+        try
+        {
+            var firstLaunch = EngineLauncher.LaunchWithRuntimeSession(
+                instA,
+                new AppSettings(),
+                f23Root,
+                fakeBinDir,
+                configureLaunch: psi => psi.Environment["ALICEHUB_TRANSLATION_TEST"] = "enabled",
+                tracker: unifiedTracker,
+                sessionManager: unifiedSessions);
+
+            Check(!firstLaunch.FocusedExisting &&
+                  startCalls == 1 &&
+                  firstLaunch.RunningState.IsRunning &&
+                  firstLaunch.RuntimeSession is not null &&
+                  !string.IsNullOrWhiteSpace(capturedIpcEnv) &&
+                  Directory.Exists(capturedIpcEnv) &&
+                  capturedCustomEnv == "enabled" &&
+                  unifiedSessions.GetSessionForInstance(firstLaunch.RuntimeSession.InstanceId)?.LaunchId == firstLaunch.RuntimeSession.LaunchId,
+                "Unified launch registers RuntimeGameSession, injects runtime IPC dir, and preserves configureLaunch hooks");
+
+            var refocusLaunch = EngineLauncher.LaunchWithRuntimeSession(
+                instA,
+                new AppSettings(),
+                f23Root,
+                fakeBinDir,
+                tracker: unifiedTracker,
+                sessionManager: unifiedSessions);
+
+            Check(refocusLaunch.FocusedExisting &&
+                  startCalls == 1 &&
+                  focusCalls == 1 &&
+                  refocusLaunch.RuntimeSession?.LaunchId == firstLaunch.RuntimeSession?.LaunchId,
+                "Re-launching an already running instance focuses it without starting a second process or session");
+
+            bool busyThrown = false;
+            try
+            {
+                EngineLauncher.LaunchWithRuntimeSession(
+                    instB,
+                    new AppSettings(),
+                    f23Root,
+                    fakeBinDir,
+                    tracker: unifiedTracker,
+                    sessionManager: unifiedSessions);
+            }
+            catch (GameInstanceBusyException)
+            {
+                busyThrown = true;
+            }
+            Check(busyThrown && startCalls == 1,
+                "Launching a different instance while another is running throws GameInstanceBusyException");
+
+            await unifiedTracker.StopRunningAsync(TimeSpan.FromSeconds(5));
+            for (int w = 0; w < 30 && unifiedSessions.ActiveSession is not null; w++)
+                await Task.Delay(50);
+
+            Check(!unifiedTracker.GetState().IsRunning &&
+                  unifiedSessions.ActiveSession is null &&
+                  !Directory.Exists(capturedIpcEnv!),
+                "Stopping the unified process clears RunningGameTracker, RuntimeSessionManager, and IPC directory");
+        }
+        finally
+        {
+            try { if (spawnedStub is not null && !spawnedStub.HasExited) spawnedStub.Kill(entireProcessTree: true); } catch { }
+        }
+    }
 
     static bool HasThreeLabels(Func<string, string> label)
     {

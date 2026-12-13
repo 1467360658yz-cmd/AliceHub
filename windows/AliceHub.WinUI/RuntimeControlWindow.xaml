@@ -259,6 +259,61 @@
                     </StackPanel>
                 </Border>
 
+                <!-- Live Resources Card (GenericModifierRegistry) -->
+                <Border x:Name="ResourcesCard" Style="{StaticResource HubCard}" Padding="16" Visibility="Collapsed">
+                    <StackPanel Spacing="10">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="ResourcesSectionTitle" Grid.Column="0" Style="{StaticResource HubCardTitle}" />
+                            <Button
+                                x:Name="ApplyResourcesButton"
+                                Grid.Column="1"
+                                Style="{StaticResource HubPrimaryButton}"
+                                MinHeight="28"
+                                Padding="10,2"
+                                FontSize="11"
+                                Click="ApplyResourcesButton_Click" />
+                        </Grid>
+                        <StackPanel x:Name="ResourcesFieldsPanel" Spacing="6" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Live Character Fields & Boost Card (GenericModifierRegistry) -->
+                <Border x:Name="CharactersCard" Style="{StaticResource HubCard}" Padding="16" Visibility="Collapsed">
+                    <StackPanel Spacing="10">
+                        <Grid ColumnSpacing="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="CharactersSectionTitle" Grid.Column="0" Style="{StaticResource HubCardTitle}" />
+                            <Button
+                                x:Name="BoostCharacterButton"
+                                Grid.Column="1"
+                                Style="{StaticResource HubSecondaryButton}"
+                                MinHeight="28"
+                                Padding="10,2"
+                                FontSize="11"
+                                Click="BoostCharacterButton_Click" />
+                        </Grid>
+                        <ComboBox
+                            x:Name="CharacterSelectorCombo"
+                            HorizontalAlignment="Stretch"
+                            SelectionChanged="CharacterSelectorCombo_SelectionChanged" />
+                        <StackPanel x:Name="CharacterFieldsPanel" Spacing="6" />
+                        <Button
+                            x:Name="ApplyCharacterButton"
+                            Style="{StaticResource HubPrimaryButton}"
+                            HorizontalAlignment="Stretch"
+                            MinHeight="32"
+                            FontSize="12"
+                            Click="ApplyCharacterButton_Click" />
+                    </StackPanel>
+                </Border>
+
                 <!-- Quick Actions & Cheat Codes Card -->
                 <Border x:Name="ActionsCard" Style="{StaticResource HubCard}" Padding="16" Visibility="Collapsed">
                     <StackPanel Spacing="10">

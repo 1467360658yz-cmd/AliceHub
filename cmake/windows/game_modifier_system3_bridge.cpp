@@ -1,0 +1,49 @@
+// C ABI bridge from System 1-3 C++ modifier API to game_modifier_win32.c.
+#ifdef _WIN32
+
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+#include "../system3/system3_modifier.h"
+
+extern "C" {
+
+const char *alicehub_s3_current_game(void)
+{
+	return system3_modifier_current_game();
+}
+
+char *alicehub_s3_live_state_json(void)
+{
+	std::string json = system3_modifier_get_live_state_json();
+	char *copy = static_cast<char *>(std::malloc(json.size() + 1));
+	if (!copy)
+		return nullptr;
+	std::memcpy(copy, json.c_str(), json.size() + 1);
+	return copy;
+}
+
+void alicehub_s3_set_game_locks(const char *game_id, int mask)
+{
+	system3_modifier_set_game_locks(game_id, mask);
+}
+
+int alicehub_s3_get_game_locks(const char *game_id)
+{
+	return system3_modifier_get_game_locks(game_id);
+}
+
+void alicehub_s3_apply_action(const char *action_spec)
+{
+	system3_modifier_apply_action(action_spec);
+}
+
+void alicehub_s3_request_restart(void)
+{
+	system3_modifier_request_restart();
+}
+
+} // extern "C"
+
+#endif /* _WIN32 */
