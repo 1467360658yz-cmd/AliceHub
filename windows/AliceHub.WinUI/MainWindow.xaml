@@ -21,7 +21,10 @@
                 <ColumnDefinition x:Name="RightCaptionInsetColumn" Width="138" />
             </Grid.ColumnDefinitions>
 
-            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <Border Width="22" Height="22" CornerRadius="6" Margin="0,0,4,0" VerticalAlignment="Center">
+                    <Image x:Name="TitleBarAppIcon" Width="22" Height="22" Stretch="UniformToFill" />
+                </Border>
                 <Button x:Name="NavLibraryButton" Tag="library" Style="{StaticResource HubSecondaryButton}"
                         Padding="12,6" MinHeight="34" CornerRadius="14" Click="NavTabButton_Click">
                     <StackPanel Orientation="Horizontal" Spacing="6">

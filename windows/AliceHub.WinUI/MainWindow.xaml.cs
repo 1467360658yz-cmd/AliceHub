@@ -5,6 +5,7 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace AliceHub.WinUI;
 
@@ -15,6 +16,12 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        string iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "AliceHub.ico");
+        if (File.Exists(iconPath))
+            AppWindow.SetIcon(iconPath);
+        string pngIconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "AliceHub.png");
+        if (File.Exists(pngIconPath))
+            TitleBarAppIcon.Source = new BitmapImage(new Uri(pngIconPath));
         ConfigureBorderlessTitleBar();
         ApplyLocalization();
         RootGrid.Loaded += (_, _) => UpdateTitleBarChrome();
