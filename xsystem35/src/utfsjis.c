@@ -877,6 +877,15 @@ int utf8_next_codepoint(const char **msg) {
 	return code;
 }
 
+// strGetCharType should use the same display columns as strGetLengthASCII.
+int cjk_char_width(const char *s, CharacterEncoding enc) {
+	if (!s || !*s)
+		return 0;
+	if (enc == UTF8)
+		return unicode_is_halfwidth(utf8_next_codepoint(&s)) ? 1 : 2;
+	return advance_char(s, enc) - s;
+}
+
 int cjk_display_width(const char *s, CharacterEncoding enc) {
 	if (!s)
 		return 0;

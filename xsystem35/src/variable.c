@@ -499,12 +499,7 @@ int svar_toVars(int no, vmvar_t *vars) {
 }
 
 int svar_getCharType(int no, int pos) {
-	const char *p = svar_get(no);
-	for (; *p && pos > 0; pos--)
-		p = advance_char(p, encoding);
-	if (!*p)
-		return 0;
-	return advance_char(p, encoding) - p > 1 ? 2 : 1;
+	return cjk_char_width(advance(svar_get(no), pos), encoding);
 }
 
 void svar_replaceAll(int no, int pattern, int replacement) {
