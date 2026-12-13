@@ -32,6 +32,40 @@ static class ImportCases
         using (var entry = archive.CreateEntry("包/" + jp).Open()) entry.Write(payload);
         await CheckMedia(zip, jp);
 
+        string utf8Zip = Path.Combine(fixtureDir, "flagged.zip");
+        using (var output = File.Create(utf8Zip))
+        using (var archive = new ZipArchive(output, ZipArchiveMode.Create))
+        {
+            using (var entry = archive.CreateEntry("QA.ain").Open()) entry.Write(payload);
+            using (var entry = archive.CreateEntry("資料/日本語.txt").Open()) entry.Write(payload);
+        }
+        var utf8 = await GameImporter.ImportMediaAsync(installDir, [utf8Zip]);
+        string utf8Path = Path.Combine(utf8.FolderPath, "資料", "日本語.txt");
+        check(File.Exists(utf8Path) && File.ReadAllBytes(utf8Path).SequenceEqual(payload),
+            "ZIP UTF-8 flag preserves nested CJK path and contents");
+
+        string gbkZip = Path.Combine(fixtureDir, "legacy-gbk.zip");
+        using (var output = File.Create(gbkZip))
+        using (var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: false, entryNameEncoding: Encoding.GetEncoding(936)))
+        using (var entry = archive.CreateEntry("与.ain").Open()) entry.Write(payload);
+        await CheckMedia(gbkZip, "与.ain");
+
+        string unicodeZip = Path.Combine(fixtureDir, "unicode-extra.zip");
+        // Stored fallback.ain with a version-1 0x7075 path 資料/日本語.ain and a matching filename CRC.
+        byte[] unicodeFixture = Convert.FromBase64String(
+            "UEsDBBQAAAAAAAAAIQDuQOUFBwAAAAcAAAAMAB0AZmFsbGJhY2suYWludXAZAAGl7iyU6LOH5paZL+aXpeacrOiqni5haW5maXh0dXJlUEsBAhQAFAAAAAAAAAAhAO5A5QUHAAAABwAAAAwAHQAAAAAAAAAAAIABAAAAAGZhbGxiYWNrLmFpbnVwGQABpe4slOizh+aWmS/ml6XmnKzoqp4uYWluUEsFBgAAAAABAAEAVwAAAE4AAAAAAA==");
+        File.WriteAllBytes(unicodeZip, unicodeFixture);
+        await CheckMedia(unicodeZip, jp);
+
+        string staleUnicodeZip = Path.Combine(fixtureDir, "stale-unicode-extra.zip");
+        for (int i = 0; i < unicodeFixture.Length - 5; i++)
+        {
+            if (unicodeFixture.AsSpan(i, 5).SequenceEqual(new byte[] { 0x75, 0x70, 0x19, 0, 1 }))
+                unicodeFixture[i + 5] ^= 1;
+        }
+        File.WriteAllBytes(staleUnicodeZip, unicodeFixture);
+        await CheckMedia(staleUnicodeZip, "fallback.ain");
+
         string iso = Path.Combine(fixtureDir, "disc.iso");
         string mdf = Path.Combine(fixtureDir, "disc.mdf");
         File.WriteAllBytes(iso, MakeIso(2048, 0, zh, payload));
@@ -96,7 +130,7 @@ static class ImportCases
             Console.WriteLine("Archive fixtures: RAR, 7z, TAR.GZ (native libarchive)");
         }
         else Console.WriteLine("SKIP archive fixtures: no packaged libarchive was supplied");
-        Console.WriteLine("Media fixtures: folder copy, CP932 ZIP, ISO, MDF, FDI + HDM, partitioned HDI");
+        Console.WriteLine("Media fixtures: folder copy, UTF-8/CP932/GBK/Unicode-extra ZIP, ISO, MDF, FDI + HDM, partitioned HDI");
 
         async Task MustReject(string[] source)
         {

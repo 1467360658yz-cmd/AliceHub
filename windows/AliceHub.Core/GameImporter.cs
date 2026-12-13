@@ -114,21 +114,23 @@ public static class GameImporter
 
         try
         {
-            Encoding cp932 = Encoding.GetEncoding(932);
             using FileStream fs = new(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 256, FileOptions.SequentialScan);
-            using ZipArchive archive = new(fs, ZipArchiveMode.Read, leaveOpen: false, entryNameEncoding: cp932);
+            using ZipArchive archive = new(fs, ZipArchiveMode.Read);
+            IReadOnlyList<ZipArchiveEntry> entries = archive.Entries;
+            string[] names = ZipEntryNames.Read(fs, entries.Count, ct);
 
             long totalBytes = 0;
-            foreach (ZipArchiveEntry entry in archive.Entries)
+            foreach (ZipArchiveEntry entry in entries)
                 totalBytes += Math.Max(0L, entry.Length);
 
             long extractedBytes = 0;
             string fullStageRoot = Path.GetFullPath(stageDir) + Path.DirectorySeparatorChar;
 
-            foreach (ZipArchiveEntry entry in archive.Entries)
+            for (int i = 0; i < entries.Count; i++)
             {
                 ct.ThrowIfCancellationRequested();
-                string normalized = entry.FullName.Replace('\\', '/');
+                ZipArchiveEntry entry = entries[i];
+                string normalized = names[i].Replace('\\', '/');
                 if (string.IsNullOrWhiteSpace(normalized))
                     continue;
 
@@ -136,7 +138,7 @@ public static class GameImporter
                 if (normalized.EndsWith('/') && destination == stageDir)
                     continue;
                 if (!destination.StartsWith(fullStageRoot, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException($"Unsafe archive path: {entry.FullName}");
+                    throw new InvalidDataException($"Unsafe archive path: {names[i]}");
 
                 if (normalized.EndsWith('/'))
                 {
