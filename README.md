@@ -46,9 +46,9 @@
 | :--- | :--- | :--- | :--- |
 | **Android** | Android 8.0+ · `arm64-v8a` | `*.apk` | [F-Droid](https://store.000.moe/#fdroid)：`https://store.000.moe/fdroid/repo` |
 | **iOS / iPadOS** | iOS 15+ · `arm64` | `*.ipa`（未签名） | [SideStore / AltStore](https://store.000.moe/#sidestore)：`https://store.000.moe/altstore/source.json` |
-| **macOS** | macOS 13+ · Apple Silicon (`arm64`) | `*-macos-arm64.zip` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) |
+| **macOS** | macOS 13+ · Apple Silicon (`arm64`) | `*-macos-arm64.zip` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#macos) |
 | **Nintendo Switch** | Homebrew（应用模式） | `*.zip`（4 个 NRO） | [HBAS](https://store.000.moe/#hbas)：`https://store.000.moe/hbas` |
-| **Windows** | Windows 10 (19041+) / 11 · x64 | `*-windows-x86_64-setup.exe` | [GitHub Actions](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml) · 解压 Actions 下载包，双击安装。卸载保留 `AliceHub-data`。 |
+| **Windows** | Windows 10 (19041+) / 11 · x64 | `*-windows-x86_64-setup.exe` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#windows) |
 | **Linux** | Ubuntu 22.04+ / Debian 12+ / Steam Deck · `x86_64` | `*.AppImage` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#linux) |
 
 - **F-Droid SHA-256 指纹**：`48620D9F64F02B26196550D138B7014D24B3C22C2C2DC168F0838ACC454ACDFA`

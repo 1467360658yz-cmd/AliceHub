@@ -117,6 +117,17 @@ jobs:
             exit 1
           fi
 
+          # Older releases may lack either desktop package.
+          for platform in macos windows; do
+            suffix=macos-arm64.zip
+            if [ "$platform" = windows ]; then suffix=windows-x86_64-setup.exe; fi
+            name="AliceHub-${TAG}-${suffix}"
+            if jq -e --arg name "$name" 'any(.assets[]; .name == $name)' "${RUNNER_TEMP}/release.json" >/dev/null; then
+              gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir "$DL_DIR"
+              echo "$platform=$DL_DIR/$name" >> "$GITHUB_OUTPUT"
+            fi
+          done
+
           # Optional Linux AppImage asset (non-fatal if absent on older releases)
           gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" \
             --pattern '*.AppImage' \
@@ -140,6 +151,8 @@ jobs:
           APK_PATH: ${{ steps.assets.outputs.apk }}
           IPA_PATH: ${{ steps.assets.outputs.ipa }}
           SWITCH_ZIP_PATH: ${{ steps.assets.outputs.switch_zip }}
+          MACOS_PATH: ${{ steps.assets.outputs.macos }}
+          WINDOWS_PATH: ${{ steps.assets.outputs.windows }}
           APPIMAGE_PATH: ${{ steps.assets.outputs.appimage }}
         run: |
           KS_PATH="${RUNNER_TEMP}/fdroid-repo-keystore.p12"
@@ -148,6 +161,8 @@ jobs:
 
           NOTES=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("body") or "")' "${RUNNER_TEMP}/release.json")
           EXTRA_ARGS=()
+          if [ -n "$MACOS_PATH" ]; then EXTRA_ARGS+=(--macos "$MACOS_PATH"); fi
+          if [ -n "$WINDOWS_PATH" ]; then EXTRA_ARGS+=(--windows "$WINDOWS_PATH"); fi
           if [ -n "${APPIMAGE_PATH:-}" ] && [ -f "${APPIMAGE_PATH}" ]; then
             EXTRA_ARGS+=(--appimage "${APPIMAGE_PATH}")
           fi
@@ -179,6 +194,8 @@ jobs:
         if: steps.rel.outputs.skip != 'true'
         env:
           TAG: ${{ steps.rel.outputs.tag }}
+          MACOS_PATH: ${{ steps.assets.outputs.macos }}
+          WINDOWS_PATH: ${{ steps.assets.outputs.windows }}
           APPIMAGE_PATH: ${{ steps.assets.outputs.appimage }}
         run: |
           python3 - << 'PY'
@@ -194,7 +211,7 @@ jobs:
                   assert r.status == 200, f"{path} -> {r.status}"
                   return r.read()
 
-          get("/")
+          landing = get("/").decode()
           get("/fdroid/repo/entry.jar")
           idx2 = json.loads(get("/fdroid/repo/index-v2.json"))
           assert "io.github.alicehub" in idx2["packages"]
@@ -205,9 +222,15 @@ jobs:
           hb = json.loads(get("/hbas/repo.json"))
           assert hb["packages"][0]["version"] == tag, f"Expected HBAS version {tag}, got {hb['packages'][0]['version']}"
 
-          if os.environ.get("APPIMAGE_PATH"):
-              lx = json.loads(get("/linux/latest.json"))
-              assert lx["version"] == tag, f"Expected Linux version {tag}, got {lx['version']}"
+          for platform, var in (("linux", "APPIMAGE_PATH"), ("macos", "MACOS_PATH"), ("windows", "WINDOWS_PATH")):
+              if not os.environ.get(var):
+                  continue
+              meta = json.loads(get(f"/{platform}/latest.json"))
+              assert meta["version"] == tag and meta["filename"] == os.path.basename(os.environ[var])
+              assert meta["downloadUrl"] in landing
+              req = urllib.request.Request(meta["downloadUrl"], method="HEAD")
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  assert int(r.headers["Content-Length"]) == meta["size"]
 
           print(f"Verified live https://store.000.moe for release {tag}")
           PY

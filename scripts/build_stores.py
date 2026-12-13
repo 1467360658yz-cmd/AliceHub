@@ -880,37 +880,38 @@ def build_hbas_repo(
     }
 
 
-def build_linux_appimage(
+def build_desktop_asset(
     out_root: Path,
     base_url: str,
     github_repo: str,
     tag: str,
     published_iso: str,
-    appimage_src: Path,
+    platform: str,
+    source: Path,
 ) -> dict[str, Any]:
-    linux_dir = out_root / "linux"
-    linux_dir.mkdir(parents=True, exist_ok=True)
-    filename = appimage_src.name
-    dst = linux_dir / filename
-    shutil.copy2(appimage_src, dst)
+    directory = out_root / platform
+    directory.mkdir(parents=True, exist_ok=True)
+    filename = source.name
+    dst = directory / filename
+    shutil.copy2(source, dst)
 
     size = dst.stat().st_size
     digest = sha256_file(dst)
     encoded_name = urllib.parse.quote(filename, safe="")
-    download_url = f"{base_url.rstrip('/')}/linux/{encoded_name}"
+    download_url = f"{base_url.rstrip('/')}/{platform}/{encoded_name}"
     github_url = f"https://github.com/{github_repo}/releases/download/{urllib.parse.quote(tag, safe='')}/{encoded_name}"
 
     meta = {
         "version": tag,
         "published": published_iso,
-        "arch": "x86_64",
+        "arch": "arm64" if platform == "macos" else "x86_64",
         "filename": filename,
         "size": size,
         "sha256": digest,
         "downloadUrl": download_url,
         "githubUrl": github_url,
     }
-    (linux_dir / "latest.json").write_text(
+    (directory / "latest.json").write_text(
         json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     return meta
@@ -920,24 +921,30 @@ def write_store_landing(out_root: Path, base_url: str, website_url: str, summary
     fd = summary["fdroid"]
     alt = summary["altstore"]
     hb = summary["hbas"]
-    linux = summary.get("linux")
-    title_suffix = "F-Droid / SideStore / HBAS / Linux" if linux else "F-Droid / SideStore / HBAS"
-    sub_platforms = (
-        "Android (F-Droid) · iOS / iPadOS (SideStore / AltStore) · Nintendo Switch (HBAS) · Linux (AppImage)"
-        if linux
-        else "Android (F-Droid) · iOS / iPadOS (SideStore / AltStore) · Nintendo Switch (HBAS)"
-    )
-    linux_section = ""
-    if linux:
-        size_mib = f"{linux['size'] / (1024 * 1024):.1f} MiB"
-        linux_section = f"""
-    <section class="item" id="linux">
-      <h2>Linux (x86_64) · AppImage</h2>
-      <code>{linux['downloadUrl']}</code>
-      <small>大小：{size_mib} · SHA-256：{linux['sha256']}</small>
-      <small>适用于 Ubuntu 22.04+ / Debian 12+ / Arch / Fedora / Steam Deck：下载后执行 <code>chmod +x {linux['filename']} &amp;&amp; ./{linux['filename']}</code>。</small>
-      <a class="btn" href="{linux['downloadUrl']}">下载 AppImage ↗</a>
-      <a class="btn ghost" href="{linux['githubUrl']}">GitHub Release ↗</a>
+    title_suffix = "F-Droid / SideStore / HBAS"
+    sub_platforms = "Android (F-Droid) · iOS / iPadOS (SideStore / AltStore) · Nintendo Switch (HBAS)"
+    desktop_sections = ""
+    for key, name, package, instructions in (
+        ("macos", "macOS", "ZIP", "适用于 macOS 13 及以上的 Apple Silicon 机型。解压后将 AliceHub 拖入“应用程序”文件夹。"),
+        ("windows", "Windows", "EXE", "适用于 Windows 10（内部版本 19041 及以上）和 Windows 11 x64。双击安装包，按提示安装。"),
+        ("linux", "Linux", "AppImage", "适用于 Ubuntu 22.04+ / Debian 12+ / Arch / Fedora / Steam Deck。"),
+    ):
+        asset = summary.get(key)
+        if not asset:
+            continue
+        if key == "linux":
+            instructions += f"下载后执行 <code>chmod +x {asset['filename']} &amp;&amp; ./{asset['filename']}</code>。"
+        title_suffix += f" / {name}"
+        sub_platforms += f" · {name} ({package})"
+        size_mib = f"{asset['size'] / (1024 * 1024):.1f} MiB"
+        desktop_sections += f"""
+    <section class="item" id="{key}">
+      <h2>{name} ({asset['arch']}) · {package}</h2>
+      <code>{asset['downloadUrl']}</code>
+      <small>大小：{size_mib} · SHA-256：{asset['sha256']}</small>
+      <small>{instructions}</small>
+      <a class="btn" href="{asset['downloadUrl']}">下载 {package} ↗</a>
+      <a class="btn ghost" href="{asset['githubUrl']}">GitHub Release ↗</a>
     </section>
 """
     html = f"""<!DOCTYPE html>
@@ -1004,7 +1011,7 @@ def write_store_landing(out_root: Path, base_url: str, website_url: str, summary
       <small>将仓库加入 SD 卡 <code>/switch/appstore/.get/repos.json</code>，或直接下载现成配置文件。</small>
       <a class="btn ghost" href="{hb['reposJsonUrl']}">下载 repos.json ↗</a>
     </section>
-{linux_section}
+{desktop_sections}
     <section class="item">
       <a class="btn ghost" href="{website_url}">返回 AliceHub 官网 ↗</a>
     </section>
@@ -1022,6 +1029,8 @@ def main() -> int:
     ap.add_argument("--apk", required=True, type=Path, help="Path to signed arm64-v8a APK")
     ap.add_argument("--ipa", required=True, type=Path, help="Path to unsigned iOS IPA")
     ap.add_argument("--switch-zip", required=True, type=Path, help="Path to Switch NRO zip")
+    ap.add_argument("--macos", type=Path, help="Apple Silicon ZIP")
+    ap.add_argument("--windows", type=Path, help="Windows x64 installer")
     ap.add_argument("--appimage", type=Path, default=None, help="Optional path to Linux x86_64 AppImage")
     ap.add_argument("--out", required=True, type=Path, help="Output staging directory")
     ap.add_argument("--base-url", default=DEFAULT_BASE_URL, help="Public HTTPS base URL of the store")
@@ -1090,14 +1099,17 @@ def main() -> int:
         ),
     }
 
-    if args.appimage is not None:
-        summary["linux"] = build_linux_appimage(
+    for platform, source in (("linux", args.appimage), ("macos", args.macos), ("windows", args.windows)):
+        if source is None:
+            continue
+        summary[platform] = build_desktop_asset(
             out_root=args.out,
             base_url=args.base_url,
             github_repo=args.github_repo,
             tag=args.tag,
             published_iso=args.published,
-            appimage_src=args.appimage,
+            platform=platform,
+            source=source,
         )
 
     write_store_landing(args.out, args.base_url, args.website_url, summary)

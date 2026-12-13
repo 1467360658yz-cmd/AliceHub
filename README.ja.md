@@ -32,9 +32,9 @@
 | :--- | :--- | :--- | :--- |
 | **Android** | Android 8.0+ · `arm64-v8a` | `*.apk`（そのまま導入） | [F-Droid](https://store.000.moe/#fdroid)：`https://store.000.moe/fdroid/repo` |
 | **iOS / iPadOS** | iOS 15+ · `arm64` | `*.ipa`（未署名・要サイドロード） | [SideStore / AltStore](https://store.000.moe/#sidestore)：`https://store.000.moe/altstore/source.json` |
-| **macOS** | macOS 13+ · Apple Silicon (`arm64`) | `*-macos-arm64.zip`（展開して `/Applications` へ） | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) |
+| **macOS** | macOS 13+ · Apple Silicon (`arm64`) | `*-macos-arm64.zip`（展開して `/Applications` へ） | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#macos) |
 | **Nintendo Switch** | Homebrew（アプリモード推奨） | `*.zip`（4つの NRO を `/switch/` へ） | [HBAS](https://store.000.moe/#hbas)：`https://store.000.moe/hbas`（[`repos.json`](https://store.000.moe/hbas/repos.json)） |
-| **Windows** | Windows 10 (19041+) / 11 · x64 | `*-windows-x86_64-setup.exe` | [GitHub Actions](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml) · Actions の ZIP を展開して実行します。アンインストール後も `AliceHub-data` は残ります。 |
+| **Windows** | Windows 10 (19041+) / 11 · x64 | `*-windows-x86_64-setup.exe` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#windows) |
 | **Linux** | Ubuntu 22.04+ / Debian 12+ / Arch / Fedora / Steam Deck · `x86_64`（glibc 2.35+） | `*.AppImage`（単一ファイルで直接実行） | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#linux) |
 
 - **F-Droid SHA-256 フィンガープリント**：`48620D9F64F02B26196550D138B7014D24B3C22C2C2DC168F0838ACC454ACDFA`

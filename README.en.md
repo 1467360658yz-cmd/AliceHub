@@ -32,9 +32,9 @@ Download from the [website](https://alice.000.moe/), [latest release](https://gi
 | :--- | :--- | :--- | :--- |
 | **Android** | Android 8.0+ · `arm64-v8a` | `*.apk` (ready to install) | [F-Droid](https://store.000.moe/#fdroid): `https://store.000.moe/fdroid/repo` |
 | **iOS / iPadOS** | iOS 15+ · `arm64` | `*.ipa` (unsigned; sign & sideload) | [SideStore / AltStore](https://store.000.moe/#sidestore): `https://store.000.moe/altstore/source.json` |
-| **macOS** | macOS 13+ · Apple Silicon (`arm64`) | `*-macos-arm64.zip` (drag `AliceHub.app` to `/Applications`) | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) |
+| **macOS** | macOS 13+ · Apple Silicon (`arm64`) | `*-macos-arm64.zip` (drag `AliceHub.app` to `/Applications`) | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#macos) |
 | **Nintendo Switch** | Homebrew (app mode recommended) | `*.zip` (extract 4 NROs to `/switch/`) | [HBAS](https://store.000.moe/#hbas): `https://store.000.moe/hbas` ([`repos.json`](https://store.000.moe/hbas/repos.json)) |
-| **Windows** | Windows 10 (19041+) / 11 · x64 | `*-windows-x86_64-setup.exe` | [GitHub Actions](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml) · Extract the Actions archive and run Setup. Uninstall keeps `AliceHub-data`. |
+| **Windows** | Windows 10 (19041+) / 11 · x64 | `*-windows-x86_64-setup.exe` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#windows) |
 | **Linux** | Ubuntu 22.04+ / Debian 12+ / Arch / Fedora / Steam Deck · `x86_64` (glibc 2.35+) | `*.AppImage` (portable single-file) | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#linux) |
 
 - **F-Droid SHA-256 fingerprint**: `48620D9F64F02B26196550D138B7014D24B3C22C2C2DC168F0838ACC454ACDFA`

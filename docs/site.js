@@ -2,26 +2,14 @@ import * as THREE from './vendor/three.module.min.js';
 
 const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-const RELEASE = {
-  tag: 'f0810b6',
-  assets: {
-    android: {
-      size: '44.3 MiB',
-      url: 'https://github.com/TomorrowX6/AliceHub/releases/download/f0810b6/AliceHub-f0810b6-arm64-v8a.apk',
-    },
-    ios: {
-      size: '48.6 MiB',
-      url: 'https://github.com/TomorrowX6/AliceHub/releases/download/f0810b6/AliceHub-f0810b6-ios-unsigned.ipa',
-    },
-    switch: {
-      size: '85.9 MiB',
-      url: 'https://github.com/TomorrowX6/AliceHub/releases/download/f0810b6/AliceHub-f0810b6-switch.zip',
-    },
-    linux: {
-      size: '—',
-      url: 'https://github.com/TomorrowX6/AliceHub/releases/latest',
-    },
-  },
+const RELEASE = { tag: 'Latest', assets: {} };
+const ASSET_SUFFIXES = {
+  android: '.apk',
+  ios: '.ipa',
+  macos: '-macos-arm64.zip',
+  windows: '-windows-x86_64-setup.exe',
+  switch: '-switch.zip',
+  linux: '.appimage',
 };
 
 /* 70 Unique Painted AliceSoft Covers (5 Rows × 14 Cols = 100% Zero Duplicates Anywhere!)
@@ -127,6 +115,9 @@ const I18N = {
     'dl.title': '下载',
     'dl.android': 'Android 8.0+ · 直接安装',
     'dl.ios': 'iOS 15+ · 自签侧载',
+    'dl.macos': 'macOS 13+ · Apple Silicon',
+    'dl.windows': 'Windows 10 (19041+) / 11 · 安装版',
+    'dl.mirror': '镜像',
     'dl.switch': 'Homebrew · 解压至 /switch/',
     'dl.linux': 'glibc 2.35+ / Steam Deck · 便携运行',
     'dl.qq': 'QQ 交流群',
@@ -153,6 +144,9 @@ const I18N = {
     'dl.title': 'DOWNLOAD',
     'dl.android': 'Android 8.0+ · Direct install',
     'dl.ios': 'iOS 15+ · Sideload IPA',
+    'dl.macos': 'macOS 13+ · Apple Silicon',
+    'dl.windows': 'Windows 10 (19041+) / 11 · Installer',
+    'dl.mirror': 'Mirror',
     'dl.switch': 'Homebrew · Extract to /switch/',
     'dl.linux': 'glibc 2.35+ / Steam Deck · Portable AppImage',
     'dl.qq': 'QQ Group',
@@ -179,6 +173,9 @@ const I18N = {
     'dl.title': 'ダウンロード',
     'dl.android': 'Android 8.0+ · 直接導入',
     'dl.ios': 'iOS 15+ · 署名して導入',
+    'dl.macos': 'macOS 13+ · Apple Silicon',
+    'dl.windows': 'Windows 10 (19041+) / 11 · インストーラー',
+    'dl.mirror': 'ミラー',
     'dl.switch': 'Homebrew · /switch/ へ展開',
     'dl.linux': 'glibc 2.35+ / Steam Deck · ポータブル実行',
     'dl.qq': 'QQ グループ',
@@ -693,7 +690,7 @@ function applyReleaseUI() {
   const dv = document.getElementById('dl-release-tag');
   if (hv) hv.textContent = RELEASE.tag;
   if (dv) dv.textContent = RELEASE.tag;
-  for (const k of ['android', 'ios', 'switch', 'linux']) {
+  for (const k of Object.keys(ASSET_SUFFIXES)) {
     const a = RELEASE.assets[k];
     if (!a) continue;
     const row = document.getElementById(`dl-card-${k}`);
@@ -712,12 +709,11 @@ function fetchLatestRelease() {
       if (!data || !data.tag_name || !Array.isArray(data.assets)) return;
       RELEASE.tag = data.tag_name;
       const fmt = (b) => `${(b / (1024 * 1024)).toFixed(1)} MiB`;
-      for (const a of data.assets) {
-        const n = (a.name || '').toLowerCase();
-        if (n.endsWith('.apk')) RELEASE.assets.android = { size: fmt(a.size), url: a.browser_download_url };
-        else if (n.endsWith('.ipa')) RELEASE.assets.ios = { size: fmt(a.size), url: a.browser_download_url };
-        else if (n.includes('switch') && n.endsWith('.zip')) RELEASE.assets.switch = { size: fmt(a.size), url: a.browser_download_url };
-        else if (n.endsWith('.appimage')) RELEASE.assets.linux = { size: fmt(a.size), url: a.browser_download_url };
+      for (const [platform, suffix] of Object.entries(ASSET_SUFFIXES)) {
+        const asset = data.assets.find((a) => (a.name || '').toLowerCase().endsWith(suffix));
+        if (asset?.browser_download_url) {
+          RELEASE.assets[platform] = { size: fmt(asset.size), url: asset.browser_download_url };
+        }
       }
       applyReleaseUI();
     })
