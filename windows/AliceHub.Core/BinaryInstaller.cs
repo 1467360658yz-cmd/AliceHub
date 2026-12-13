@@ -344,15 +344,14 @@ public static class BinaryInstaller
         string oldRootPrefix = oldGameFull + Path.DirectorySeparatorChar;
         string oldEffective = Path.GetFullPath(GameLibrary.ResolveEffectiveGameDirectory(oldGameDir))
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        bool oldEffectiveExists = false;
-        if (Directory.Exists(oldEffective))
+        bool oldEffectiveExists = Directory.Exists(oldEffective);
+        if (oldEffectiveExists && oldIsLinked)
         {
             try
             {
                 _ = Directory.EnumerateFileSystemEntries(oldEffective).Any();
-                oldEffectiveExists = true;
             }
-            catch
+            catch (Exception ex) when (ex is DirectoryNotFoundException or IOException)
             {
                 // Broken NTFS junction: target directory is unreachable, but linked-saves may still exist.
                 oldEffectiveExists = false;
