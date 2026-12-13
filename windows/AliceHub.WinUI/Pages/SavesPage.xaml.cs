@@ -86,9 +86,16 @@ public sealed partial class SavesPage : Page
             return;
         ShowSyncing();
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
-        var result = await App.WebDav.SyncAsync(game, timeout.Token);
-        ReloadFiles();
-        WebDavText.ShowStatus(WebDavSyncStatus.ForResult(lang, result));
+        try
+        {
+            var result = await App.WebDav.SyncAsync(game, timeout.Token);
+            ReloadFiles();
+            WebDavText.ShowStatus(WebDavSyncStatus.ForResult(lang, result));
+        }
+        catch (WebDavAmbiguousCollectionException ex)
+        {
+            await ShowSyncResultsAsync(new([new(game, null) { Failure = ex }], ex.Collections, false));
+        }
     });
 
     private void AutoSync_Click(object sender, RoutedEventArgs e)
@@ -147,6 +154,11 @@ public sealed partial class SavesPage : Page
             CancelBatchButton.Visibility = Visibility.Collapsed;
         }
         ReloadFiles();
+        await ShowSyncResultsAsync(batch);
+    });
+
+    private async Task ShowSyncResultsAsync(WebDavBatchResult batch)
+    {
         var finalStatus = WebDavSyncStatus.ForBatch(lang, batch);
         WebDavText.ShowStatus(finalStatus);
         if (XamlRoot is null)
@@ -198,7 +210,7 @@ public sealed partial class SavesPage : Page
             Content = new ScrollViewer { MaxHeight = 360, Content = details },
             CloseButtonText = T("关闭", "Close", "閉じる"),
         }.ShowAsync();
-    });
+    }
 
     private void CancelBatch_Click(object sender, RoutedEventArgs e)
     {

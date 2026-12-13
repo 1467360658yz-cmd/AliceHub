@@ -179,6 +179,8 @@ public sealed class SharedWebDavSaveTarget : IWebDavSaveTarget
     private readonly IRunningGameTracker tracker;
     private readonly GameEntry game;
     private readonly SaveTarget target;
+    private readonly Lazy<HashSet<string>> sharedAliases;
+    private readonly HashSet<string> ownershipAliases = new(StringComparer.OrdinalIgnoreCase);
 
     public SharedWebDavSaveTarget(string dataRoot, IRunningGameTracker tracker, GameEntry game, IReadOnlyList<GameEntry> library)
         : this(dataRoot, tracker, game, library, null)
@@ -186,34 +188,34 @@ public sealed class SharedWebDavSaveTarget : IWebDavSaveTarget
     }
 
     internal SharedWebDavSaveTarget(string dataRoot, IRunningGameTracker tracker, GameEntry game,
-        IReadOnlyList<GameEntry> library, string? retrievalAlias, SaveTarget? explicitTarget = null)
+        IReadOnlyList<GameEntry> library, string? retrievalAlias, SaveTarget? explicitTarget = null,
+        SaveManagementService? existingService = null, bool ownershipOnly = false)
     {
         this.dataRoot = dataRoot;
         this.library = library;
         this.tracker = tracker ?? throw new ArgumentNullException(nameof(tracker));
         this.game = game ?? throw new ArgumentNullException(nameof(game));
-        service = new SaveManagementService(dataRoot, tracker);
-        IReadOnlyList<SaveTarget> targets = service.ListTargets(game);
+        sharedAliases = new(FindSharedAliases);
+        service = existingService ?? new SaveManagementService(dataRoot, tracker);
         if (retrievalAlias is not null)
         {
-            target = targets.Single(t => t.Id.Profile == "default");
+            target = service.ListTargets(game).Single(t => t.Id.Profile == "default");
             RemoteAlias = retrievalAlias;
             SaveIdentityKey = game.SaveIdentityKey;
             LegacyRemoteAliases = [];
             return;
         }
-        target = explicitTarget ?? targets.FirstOrDefault(t => t.IsSelected)
-            ?? targets.FirstOrDefault()
-            ?? throw new IOException("No save target is available for this game.");
+        target = explicitTarget ?? service.ListTargets(game).Single(t => t.IsSelected);
         bool defaultTarget = string.Equals(target.Id.Profile, "default", StringComparison.OrdinalIgnoreCase);
         SaveIdentityKey = defaultTarget
             ? game.SaveIdentityKey
             : $"{game.SaveIdentityKey}__{target.Id.Profile}";
         string alias = AndroidFolderName(game);
-        bool useAndroidAlias = !game.IsLinked && defaultTarget && IsPublicAlias(alias) &&
+        bool useAndroidAlias = !ownershipOnly && !game.IsLinked && defaultTarget && IsPublicAlias(alias) &&
             library.Count(entry => !entry.IsLinked && string.Equals(AndroidFolderName(entry), alias,
                 StringComparison.OrdinalIgnoreCase)) <= 1;
         RemoteAlias = useAndroidAlias ? alias : HashedAlias(SaveIdentityKey);
+        ownershipAliases.Add(HashedAlias(SaveIdentityKey));
         var legacy = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string previousInstance = GameInstanceIdentity.ComputeLegacyWebDavInstanceId(game.FolderPath, dataRoot, game.IsLinked);
         string identity = game.SaveIdentityKey;
@@ -226,20 +228,29 @@ public sealed class SharedWebDavSaveTarget : IWebDavSaveTarget
             if (previousInstance != InstanceId || previousKey != SaveIdentityKey)
             {
                 LegacyStateIdentity = (previousInstance, previousKey);
+                string previousAlias = HashedAlias(previousKey);
+                ownershipAliases.Add(previousAlias);
                 if (!useAndroidAlias)
-                    legacy.Add(HashedAlias(previousKey));
+                    legacy.Add(previousAlias);
             }
         }
         if (!game.IsLinked && defaultTarget)
         {
+            if (IsPublicAlias(alias))
+                ownershipAliases.Add(alias);
             foreach (string? candidate in new[] { game.Title, game.CatalogGameId })
-                if (candidate is not null && IsPublicAlias(candidate) &&
-                    !library.Any(entry => !string.Equals(entry.InstanceId, game.InstanceId, StringComparison.OrdinalIgnoreCase) &&
+            {
+                if (candidate is null || !IsPublicAlias(candidate))
+                    continue;
+                ownershipAliases.Add(candidate);
+                if (!ownershipOnly && !library.Any(entry => !string.Equals(entry.InstanceId, game.InstanceId, StringComparison.OrdinalIgnoreCase) &&
                         (string.Equals(entry.Title, candidate, StringComparison.OrdinalIgnoreCase) ||
                          string.Equals(AndroidFolderName(entry), candidate, StringComparison.OrdinalIgnoreCase) ||
                          string.Equals(entry.CatalogGameId, candidate, StringComparison.OrdinalIgnoreCase))))
                     legacy.Add(candidate);
+            }
         }
+        ownershipAliases.UnionWith(legacy);
         legacy.Remove(RemoteAlias);
         LegacyRemoteAliases = legacy.ToArray();
     }
@@ -249,10 +260,32 @@ public sealed class SharedWebDavSaveTarget : IWebDavSaveTarget
     public string RemoteAlias { get; }
     public IReadOnlyCollection<string> LegacyRemoteAliases { get; }
     public (string InstanceId, string SaveIdentityKey)? LegacyStateIdentity { get; }
+    public IReadOnlySet<string> SharedRemoteAliases => sharedAliases.Value;
 
     public IEnumerable<IWebDavSaveTarget> InactiveTargets() => service.ListTargets(game)
         .Where(candidate => candidate.Id != target.Id)
-        .Select(candidate => new SharedWebDavSaveTarget(dataRoot, tracker, game, library, null, candidate));
+        .Select(candidate => new SharedWebDavSaveTarget(dataRoot, tracker, game, library, null, candidate, service));
+
+    private HashSet<string> FindSharedAliases()
+    {
+        var shared = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ownershipService = new SaveManagementService(dataRoot, tracker);
+        foreach (var peer in library.Append(game)
+            .DistinctBy(entry => GameInstanceIdentity.NormalizePath(entry.FolderPath), StringComparer.OrdinalIgnoreCase))
+        {
+            bool sameGame = SaveManager.SamePath(peer.FolderPath, game.FolderPath);
+            foreach (var slot in ownershipService.ListTargets(peer))
+            {
+                if (sameGame && slot.Id == target.Id)
+                    continue;
+                var candidate = new SharedWebDavSaveTarget(dataRoot, tracker, peer, library, null, slot, ownershipService, ownershipOnly: true);
+                foreach (string alias in candidate.ownershipAliases)
+                    if (ownershipAliases.Contains(alias))
+                        shared.Add(alias);
+            }
+        }
+        return shared;
+    }
 
     private static string HashedAlias(string key) =>
         "~win-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))).ToLowerInvariant();

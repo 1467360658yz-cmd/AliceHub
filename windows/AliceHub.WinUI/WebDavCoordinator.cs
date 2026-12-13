@@ -169,8 +169,17 @@ internal sealed partial class WebDavCoordinator : IDisposable
                     continue;
                 var endpoint = await GetEndpointAsync(config);
                 using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-                var result = await sync.SyncAsync(endpoint, integration.OpenTarget(game, library),
-                    uploadOnly: true, ct: timeout.Token);
+                WebDavSyncResult result;
+                try
+                {
+                    result = await sync.SyncAsync(endpoint, integration.OpenTarget(game, library),
+                        uploadOnly: true, ct: timeout.Token);
+                }
+                catch (WebDavAmbiguousCollectionException ex)
+                {
+                    WebDavText.ShowStatus(new(WebDavText.Failed(ex), WebDavStatusSeverity.Warning));
+                    continue;
+                }
                 if (result.Conflicts == 0)
                     File.Delete(path);
                 else

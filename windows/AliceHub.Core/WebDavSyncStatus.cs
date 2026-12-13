@@ -65,6 +65,10 @@ public sealed record WebDavSyncStatus(string Message, WebDavStatusSeverity Sever
         string T(string zh, string en, string ja) => Strings.T(lang, zh, en, ja);
         return error switch
         {
+            WebDavAmbiguousCollectionException =>
+                T("WebDAV 存档目录归属不明确。未同步；请取回到独立文件夹。",
+                    "WebDAV save collection ownership is ambiguous. Sync skipped; retrieve to a separate folder.",
+                    "WebDAV セーブフォルダーの対応先が不明確です。同期をスキップしました。別フォルダーに取得してください。"),
             HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden } http =>
                 T($"WebDAV 访问被拒绝（HTTP {(int)http.StatusCode.GetValueOrDefault()}）。请检查账号和权限。",
                     $"WebDAV access was denied (HTTP {(int)http.StatusCode.GetValueOrDefault()}). Check your account and permissions.",

@@ -14,6 +14,7 @@ public interface IWebDavSaveTarget
     IReadOnlyCollection<string> LegacyRemoteAliases => [];
     (string InstanceId, string SaveIdentityKey)? LegacyStateIdentity => null;
     IEnumerable<IWebDavSaveTarget> InactiveTargets() => [];
+    IReadOnlySet<string> SharedRemoteAliases => new HashSet<string>();
     bool IsAllowedPath(string relativePath);
     IDisposable AcquireSyncLock();
     IReadOnlyCollection<string> ListFiles();
@@ -29,6 +30,11 @@ public sealed record WebDavGameSyncResult(GameEntry Game, WebDavSyncResult? Summ
     public Exception? Failure { get; init; }
 }
 public sealed record WebDavRemoteCollection(string Name, string Scope);
+public sealed class WebDavAmbiguousCollectionException(IReadOnlyList<WebDavRemoteCollection> collections)
+    : IOException("WebDAV collection ownership is ambiguous.")
+{
+    public IReadOnlyList<WebDavRemoteCollection> Collections { get; } = collections;
+}
 public sealed record WebDavBatchResult(IReadOnlyList<WebDavGameSyncResult> Games,
     IReadOnlyList<WebDavRemoteCollection> RemoteOnly, bool Cancelled);
 
@@ -73,6 +79,7 @@ public sealed class WebDavSaveSync(string dataRoot)
     {
         var selected = selectedInstanceIds?.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var results = new List<WebDavGameSyncResult>();
+        var ambiguous = new List<WebDavRemoteCollection>();
         var claimed = new HashSet<string>(StringComparer.Ordinal);
         using var client = selected is null ? new WebDavClient(endpoint) : null;
         IReadOnlyList<WebDavEntry> entries = [];
@@ -122,37 +129,55 @@ public sealed class WebDavSaveSync(string dataRoot)
             {
                 results.Add(new(game, null, Error: ex.Message) { Failure = ex });
             }
+            catch (WebDavAmbiguousCollectionException ex)
+            {
+                ambiguous.AddRange(ex.Collections);
+                results.Add(new(game, null, Error: ex.Message) { Failure = ex });
+            }
             catch (Exception ex) when (ex is IOException or HttpRequestException or
                 UnauthorizedAccessException or InvalidOperationException or ArgumentException or JsonException)
             {
                 results.Add(new(game, null, Error: ex.Message) { Failure = ex });
             }
         }
-        if (client is null || ct.IsCancellationRequested)
+        if (ct.IsCancellationRequested)
             return new(results, [], ct.IsCancellationRequested);
 
-        var remoteOnly = entries.Where(entry => entry.Directory && !claimed.Contains(entry.Name))
+        IEnumerable<WebDavRemoteCollection> manualCollections = ambiguous;
+        if (client is not null)
+            manualCollections = manualCollections.Concat(entries.Where(entry => entry.Directory && !claimed.Contains(entry.Name))
+                .Select(entry => new WebDavRemoteCollection(entry.Name, client.StateScope)));
+        var remoteOnly = manualCollections
             .DistinctBy(entry => entry.Name, StringComparer.Ordinal)
             .OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(entry => new WebDavRemoteCollection(entry.Name, client.StateScope)).ToArray();
+            .ToArray();
         return new(results, remoteOnly, ct.IsCancellationRequested);
 
         string? Claim(IWebDavSaveTarget target)
         {
-            string? alias = MatchAlias(target, entries);
+            string? alias = MatchAlias(target, entries, client!.StateScope);
             if (alias is not null)
                 claimed.Add(alias);
             return alias;
         }
     }
 
-    private static string? MatchAlias(IWebDavSaveTarget target, IReadOnlyList<WebDavEntry> entries)
+    private static string? MatchAlias(IWebDavSaveTarget target, IReadOnlyList<WebDavEntry> entries, string scope)
     {
         var aliases = target.LegacyRemoteAliases.Append(target.RemoteAlias).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var existing = entries.Where(entry => aliases.Contains(entry.Name)).ToArray();
+        var sharedAliases = target.SharedRemoteAliases;
+        var shared = entries.Where(entry => sharedAliases.Contains(entry.Name)).ToArray();
+        if (shared.Length > 0)
+            throw Ambiguous(shared);
         if (existing.Length > 1 || existing.Any(entry => !entry.Directory))
-            throw new IOException("Multiple or invalid WebDAV collections match this instance; resolve the remote aliases before syncing.");
+            throw Ambiguous(existing);
+        if (existing.Length == 0 && sharedAliases.Contains(target.RemoteAlias))
+            throw Ambiguous([]);
         return existing.SingleOrDefault()?.Name;
+
+        WebDavAmbiguousCollectionException Ambiguous(IEnumerable<WebDavEntry> matches) =>
+            new(matches.Where(entry => entry.Directory).Select(entry => new WebDavRemoteCollection(entry.Name, scope)).ToArray());
     }
 
     public async Task<(WebDavSyncResult Summary, string Directory)> RetrieveAsync(
@@ -187,8 +212,8 @@ public sealed class WebDavSaveSync(string dataRoot)
         using var client = new WebDavClient(endpoint);
         if (!WebDavClient.SafeSegment(target.RemoteAlias) || Ignore(target.RemoteAlias))
             throw new IOException("Invalid WebDAV game folder name.");
-        string remoteAlias = resolvedAlias ?? (target.LegacyRemoteAliases.Count > 0 || target.LegacyStateIdentity.HasValue
-            ? MatchAlias(target, await client.ListAsync(client.Root, preflight) ?? []) : null) ?? target.RemoteAlias;
+        string remoteAlias = resolvedAlias ??
+            MatchAlias(target, await client.ListAsync(client.Root, preflight) ?? [], client.StateScope) ?? target.RemoteAlias;
         string folder = Join(client.Root, remoteAlias);
         string stateDir = Path.Combine(dataRoot, "webdav_sync_state");
         Directory.CreateDirectory(stateDir);

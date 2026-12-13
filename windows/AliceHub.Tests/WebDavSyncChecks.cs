@@ -79,6 +79,7 @@ internal static class WebDavSyncChecks
         await CheckAliasesAsync(root, server, endpoint, check, ct);
         await CheckDiscoveryAndCancellationAsync(root, check, ct);
         await CheckFullLibraryTargetsAsync(root, check, ct);
+        await CheckSharedOwnershipAsync(root, check, ct);
     }
 
     private static void CheckFinalStatus(Action<bool, string> check)
@@ -364,6 +365,7 @@ internal static class WebDavSyncChecks
               server.Get(remote + "/Unmatched #町/セーブ #1.asd").SequenceEqual(new byte[] { 2 }),
             "WebDAV retrieves unmatched saves into an isolated download-only target without overwriting remote originals");
 
+        server.RemoveCollection(remote + "/shared-id", "a.asd");
         server.AddCollection(remote + "/First");
         server.Set(remote + "/First/a.asd", [5]);
         server.Set(remote + "/First/b.asd", [6]);
@@ -460,6 +462,93 @@ internal static class WebDavSyncChecks
             "WebDAV exact-name manual retrieval separates both case-colliding collections without overwriting originals");
     }
 
+    private static async Task CheckSharedOwnershipAsync(string root, Action<bool, string> check, CancellationToken ct)
+    {
+        using var server = new TestDav();
+        string data = Path.Combine(root, "webdav-shared-alias");
+        var tracker = new RunningGameTracker();
+        var sync = new WebDavSaveSync(data);
+        var endpoint = new WebDavEndpoint(server.Url, "", "", WebDavEndpoint.DefaultRemotePath);
+        const string remote = "/AliceHub/Saves";
+        server.AddCollection(remote);
+        GameEntry Game(string leaf, string title, byte? local = null, string? sharedIdentity = null)
+        {
+            string directory = Path.Combine(data, "games", leaf, "SaveData");
+            Directory.CreateDirectory(directory);
+            if (local.HasValue)
+                File.WriteAllBytes(Path.Combine(directory, "local.asd"), [local.Value]);
+            return new() { Id = leaf, Title = title, FolderPath = Path.GetDirectoryName(directory)!, SaveDirectory = directory,
+                InstanceId = $"games/{leaf}", SaveIdentityKey = sharedIdentity ?? $"s4:games/{leaf}",
+                IsLinked = sharedIdentity is not null, Engine = GameEngine.System4 };
+        }
+        var first = Game("Shared Folder", "First", 1);
+        var second = Game("Renamed", "SHARED FOLDER", 2);
+        var other = Game("Other", "Other");
+        var linkedA = Game("LinkA", "LinkA", 4, "s4:linked/fixture");
+        var linkedB = Game("LinkB", "LinkB", 5, "s4:linked/fixture");
+        GameEntry[] library = [first, second, other, linkedA, linkedB];
+        SharedWebDavSaveTarget Open(GameEntry game) => new(data, tracker, game, library);
+        const string alias = "shared FOLDER";
+        string hashAlias = Open(linkedA).RemoteAlias;
+        void Seed(string collection, byte value)
+        {
+            server.AddCollection(remote + "/" + collection);
+            server.Set(remote + "/" + collection + "/remote.asd", [value]);
+        }
+        Seed(alias, 6);
+        Seed(hashAlias, 7);
+        Seed("Other", 8);
+        var requests = new System.Collections.Concurrent.ConcurrentQueue<(string Method, string Path)>();
+        server.OnRequest = (method, path) => requests.Enqueue((method, path));
+        var batch = await sync.SyncAllAsync(endpoint, library, null, Open, ct);
+        check(batch.Games.Count(item => item.Failure is WebDavAmbiguousCollectionException) == 4 &&
+              batch.Games.Single(item => item.Game == other).Summary?.Downloaded == 1 &&
+              batch.RemoteOnly.Select(item => item.Name).ToHashSet().SetEquals([alias, hashAlias]),
+            "WebDAV full sync blocks both owners of shared case-insensitive PC aliases and hashes while unrelated games sync");
+        var selected = await sync.SyncAllAsync(endpoint, library, [second.InstanceId], Open, ct);
+        check(selected.Games.Single().Failure is WebDavAmbiguousCollectionException &&
+              selected.RemoteOnly.Single().Name == alias,
+            "WebDAV checked sync detects an unchecked competing owner and offers only separate retrieval");
+        bool rejected = true;
+        foreach (var game in new[] { first, second, linkedA, linkedB })
+        foreach (bool uploadOnly in new[] { false, true })
+        {
+            try { await sync.SyncAsync(endpoint, Open(game), uploadOnly, ct); rejected = false; }
+            catch (WebDavAmbiguousCollectionException ex)
+            {
+                rejected &= ex.Collections.Count == 1 &&
+                    WebDavSyncStatus.FailureMessage("en", ex).Contains("ownership is ambiguous");
+            }
+        }
+        bool SharedRequest((string Method, string Path) request) => new[] { alias, hashAlias }.Any(name =>
+            request.Path.StartsWith(remote + "/" + name + "/", StringComparison.Ordinal));
+        check(rejected && !requests.Any(SharedRequest) &&
+              new[] { first, second, linkedA, linkedB }.Zip(new byte[] { 1, 2, 4, 5 }).All(pair =>
+                  Directory.GetFiles(pair.First.SaveDirectory!).Length == 1 &&
+                  File.ReadAllBytes(Path.Combine(pair.First.SaveDirectory!, "local.asd")).SequenceEqual(new[] { pair.Second })),
+            "WebDAV single, pre-launch two-way and exit upload-only modes reject shared aliases before any file requests");
+        var recovered = await sync.RetrieveAsync(endpoint, selected.RemoteOnly.Single(), tracker, ct);
+        check(recovered.Summary.Downloaded == 1 &&
+              recovered.Directory.StartsWith(Path.Combine(data, "webdav-retrieved")) &&
+              File.ReadAllBytes(Path.Combine(recovered.Directory, "remote.asd")).SequenceEqual(new byte[] { 6 }) &&
+              server.Get(remote + "/" + alias + "/remote.asd").SequenceEqual(new byte[] { 6 }) &&
+              !requests.Any(r => SharedRequest(r) && r.Method is "PUT" or "MOVE" or "DELETE" or "MKCOL"),
+            "WebDAV shared collection can only be downloaded to an independent folder without remote writes");
+
+        var saves = new SaveManagementService(data, tracker);
+        var slot = saves.CreateTarget(linkedA, "Review");
+        saves.SelectTarget(linkedA, slot.Id);
+        string slotAlias = Open(linkedA).RemoteAlias;
+        Seed(slotAlias, 9);
+        var slots = await sync.SyncAllAsync(endpoint, library, [linkedB.InstanceId], Open, ct);
+        check(Open(linkedB).RemoteAlias == slotAlias &&
+              slots.Games.Single().Failure is WebDavAmbiguousCollectionException &&
+              slots.RemoteOnly.Any(collection => collection.Name == slotAlias) &&
+              !Directory.EnumerateFiles(slot.Directory).Any() &&
+              !requests.Any(r => r.Path.StartsWith(remote + "/" + slotAlias + "/", StringComparison.Ordinal)),
+            "WebDAV checked sync refuses a shared named slot even when only one owner is selected");
+    }
+
     private sealed class Target : IWebDavSaveTarget
     {
         public string InstanceId => "games/Example";
@@ -521,6 +610,7 @@ internal static class WebDavSyncChecks
         public volatile bool FailedStage;
         public volatile byte[]? ChangeBeforeMove;
         public Action<string>? OnGet { get; set; }
+        public Action<string, string>? OnRequest { get; set; }
 
         public TestDav()
         {
@@ -536,6 +626,14 @@ internal static class WebDavSyncChecks
 
         public byte[] Get(string path) { lock (state) return files[path]; }
         public void AddCollection(string path) { lock (state) folders.Add(path + "/"); }
+        public void RemoveCollection(string path, string file)
+        {
+            lock (state)
+            {
+                folders.Remove(path + "/");
+                files.Remove(path + "/" + file);
+            }
+        }
         public bool HasCollection(string path) { lock (state) return folders.Contains(path + "/"); }
         public void Set(string path, byte[] bytes) { lock (state) files[path] = bytes; }
 
@@ -557,6 +655,7 @@ internal static class WebDavSyncChecks
             var request = context.Request;
             var response = context.Response;
             string path = Uri.UnescapeDataString(request.Url!.AbsolutePath);
+            OnRequest?.Invoke(request.HttpMethod, path);
             byte[]? body = null;
             lock (state)
             {
