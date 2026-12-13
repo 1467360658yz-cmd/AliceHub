@@ -199,7 +199,7 @@ jobs:
           APPIMAGE_PATH: ${{ steps.assets.outputs.appimage }}
         run: |
           python3 - << 'PY'
-          import json, os, time, urllib.request
+          import hashlib, json, os, time, urllib.parse, urllib.request
 
           base = "https://store.000.moe"
           tag = os.environ["TAG"]
@@ -228,9 +228,13 @@ jobs:
               meta = json.loads(get(f"/{platform}/latest.json"))
               assert meta["version"] == tag and meta["filename"] == os.path.basename(os.environ[var])
               assert meta["downloadUrl"] in landing
-              req = urllib.request.Request(meta["downloadUrl"], method="HEAD")
-              with urllib.request.urlopen(req, timeout=30) as r:
-                  assert int(r.headers["Content-Length"]) == meta["size"]
+              path = f"/{platform}/{urllib.parse.quote(meta['filename'], safe='')}"
+              assert meta["downloadUrl"] == base + path
+              req = urllib.request.Request(base + path, headers={"User-Agent": "AliceHub-CI/1.0"})
+              with urllib.request.urlopen(req, timeout=90) as r:
+                  digest = hashlib.file_digest(r, "sha256").hexdigest()
+                  assert digest == meta["sha256"], f"Invalid download for {platform}"
+              print(f"Verified {platform} download: {digest}")
 
           print(f"Verified live https://store.000.moe for release {tag}")
           PY
