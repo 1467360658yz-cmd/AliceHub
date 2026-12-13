@@ -103,7 +103,7 @@ public sealed class SaveManagementService : ISaveManagementService
         return entries;
     }
 
-    internal static string ResolveSelectedDirectory(string dataRoot, GameEntry game) =>
+    public static string ResolveSelectedDirectory(string dataRoot, GameEntry game) =>
         Targets(dataRoot, game).Single(target => target.IsSelected).Directory;
 
     public SaveTarget CreateTarget(GameEntry instance, string name)

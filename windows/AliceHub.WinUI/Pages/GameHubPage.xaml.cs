@@ -278,7 +278,8 @@ public sealed partial class GameHubPage : Page
             DetailsHeader.Text = Strings.T(lang, "实例标识与路径", "Instance Identity & Paths", "インスタンスの識別情報とパス");
             InstanceIdText.Text = $"{App.T("实例 ID", "Instance ID", "インスタンス ID")}: {_activeInstance.InstanceId}";
             SaveIdentityText.Text = $"{App.T("存档识别键", "Save identity key", "セーブ識別キー")}: {_activeInstance.SaveIdentityKey}";
-            SaveDirText.Text = $"{Strings.T(lang, "存档目录", "Save Directory", "セーブフォルダー")}: {_activeInstance.SaveDirectory}";
+            string saveDir = SaveManagementService.ResolveSelectedDirectory(App.DataRoot, _activeInstance);
+            SaveDirText.Text = $"{Strings.T(lang, "存档目录", "Save Directory", "セーブフォルダー")}: {saveDir}";
         }
         else
         {

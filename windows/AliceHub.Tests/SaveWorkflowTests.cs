@@ -26,7 +26,11 @@ internal static class SaveWorkflowTests
         saves.SelectTarget(game, alternate.Id);
         check(new SaveManagementService(data).ListTargets(game).Single(target => target.IsSelected).Id == alternate.Id,
             "Save target selection persists across service instances");
+        check(SaveManagementService.ResolveSelectedDirectory(data, game) == alternate.Directory,
+            "The launch and game detail resolver returns the newly selected custom directory");
         saves.SelectTarget(game, primary);
+        check(SaveManagementService.ResolveSelectedDirectory(data, game) == defaultRoot,
+            "The launch and game detail resolver returns to the default directory after switching back");
         check(saves.ListFiles(alternate.Id).Count == 0, "New save target starts isolated");
 
         string first = Path.Combine(inbound, "PRINCESA.ASD");
@@ -105,6 +109,32 @@ internal static class SaveWorkflowTests
         string pcm = Path.Combine(data, "pc-single.asd");
         await saves.ExportAsync(alternate.Id, new(SaveExportLayout.File, SaveExportFormat.Pc, pcm, "記録/进度.asd"), default);
         check(File.ReadAllText(pcm) == "CJK", "System 3.5 PC single-file export retains original bytes");
+        string legacyExport = Path.Combine(data, "PC export");
+        Directory.CreateDirectory(legacyExport);
+        string system35Export = Path.Combine(legacyExport, "Princesa.asd");
+        var system35Result = await saves.ExportAsync(primary,
+            new(SaveExportLayout.File, SaveExportFormat.Pc, system35Export, "Princesa.asd"), default);
+        check(system35Result is { Files: 1, Converted: 0 } &&
+            File.ReadAllBytes(system35Export).SequenceEqual(File.ReadAllBytes(installed)),
+            "System 3.5 PC export preserves the selected slot bytes at its default filename");
+
+        string system3Root = Path.Combine(data, "games", "system3");
+        string system3SaveRoot = Path.Combine(system3Root, "SaveData");
+        Directory.CreateDirectory(system3SaveRoot);
+        var system3 = new GameEntry
+        {
+            Id = "system3", InstanceId = "games/system3", Title = "System 3 fixture",
+            FolderPath = system3Root, SaveDirectory = system3SaveRoot, Engine = GameEngine.System3,
+        };
+        string system3Save = Path.Combine(system3SaveRoot, "ASLEEP_A.DAT");
+        byte[] system3Bytes = [0, 0xff, 0x0a, 0x81];
+        File.WriteAllBytes(system3Save, system3Bytes);
+        string system3Export = Path.Combine(legacyExport, Path.GetFileName(system3Save));
+        var system3Result = await saves.ExportAsync(saves.ListTargets(system3).Single().Id,
+            new(SaveExportLayout.File, SaveExportFormat.Pc, system3Export, Path.GetFileName(system3Save)), default);
+        check(system3Result is { Files: 1, Converted: 0 } &&
+            File.ReadAllBytes(system3Export).SequenceEqual(system3Bytes),
+            "System 3 PC export writes an unchanged legacy DAT slot without a System 4 codec");
 
         var copy = saves.PlanFileChange(primary, new(SaveFileAction.Copy, "Princesa.asd", "copy.asd"));
         await saves.ApplyAsync(copy, SaveConflictPolicy.Reject, default);

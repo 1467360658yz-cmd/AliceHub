@@ -195,8 +195,8 @@ internal object WebDavSettingsDialog {
         val passInput = EditText(activity).apply {
             setHint(R.string.webdav_password_hint)
             setText(initial.password)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             textSize = 14.5f
             setTextColor(activity.getColor(R.color.ui_text_primary))
             setHintTextColor(activity.getColor(R.color.ui_text_tertiary))

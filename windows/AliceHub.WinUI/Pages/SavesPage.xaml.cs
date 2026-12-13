@@ -179,7 +179,7 @@ public sealed partial class SavesPage : Page
         busy = true;
         UpdateButtons();
         try { await operation(); }
-        catch (Exception ex) { Show(ex.Message, true); }
+        catch (Exception ex) { Show(ErrorMessage(ex), true); }
         finally
         {
             busy = false;
@@ -189,11 +189,17 @@ public sealed partial class SavesPage : Page
 
     private static void Show(string text, bool error = false) => App.MainAppWindow?.ShowBanner(text, isError: error);
 
+    private string ErrorMessage(Exception error) => string.IsNullOrWhiteSpace(error.Message)
+        ? T($"操作失败（{error.GetType().Name}，0x{error.HResult:X8}）。",
+            $"The operation failed ({error.GetType().Name}, 0x{error.HResult:X8}).",
+            $"操作に失敗しました（{error.GetType().Name}、0x{error.HResult:X8}）。")
+        : error.Message;
+
     private void GameChanged(object sender, SelectionChangedEventArgs e)
     {
         if (loading)
             return;
-        try { ReloadTargets(); } catch (Exception ex) { Show(ex.Message, true); }
+        try { ReloadTargets(); } catch (Exception ex) { Show(ErrorMessage(ex), true); }
     }
 
     private void ReloadTargets()
@@ -220,8 +226,8 @@ public sealed partial class SavesPage : Page
         }
         catch (Exception ex)
         {
-            Show(ex.Message, true);
-            try { ReloadTargets(); } catch (Exception refreshError) { Show(refreshError.Message, true); }
+            Show(ErrorMessage(ex), true);
+            try { ReloadTargets(); } catch (Exception refreshError) { Show(ErrorMessage(refreshError), true); }
         }
     }
 
@@ -264,7 +270,7 @@ public sealed partial class SavesPage : Page
                 (result.Encrypted == true ? " · " + T("已加密", "Encrypted", "暗号化") : "");
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
-        catch (Exception ex) { if (!request.IsCancellationRequested) FileInfo.Text = ex.Message; }
+        catch (Exception ex) { if (!request.IsCancellationRequested) FileInfo.Text = ErrorMessage(ex); }
         finally { if (identification == request) identification = null; }
     }
 
@@ -361,7 +367,8 @@ public sealed partial class SavesPage : Page
 
     private async Task Export(SaveExportLayout layout)
     {
-        if (Target is not { } target || (layout == SaveExportLayout.File && File is null))
+        string? relativePath = layout == SaveExportLayout.File ? File?.RelativePath : null;
+        if (Target is not { } target || (layout == SaveExportLayout.File && relativePath is null))
             return;
         var formatDialog = Dialog(T("导出格式", "Export format", "エクスポート形式"),
             T("原样导出保留 AliceHub 存档。PC 格式用于原版游戏。", "Raw preserves AliceHub saves. PC format is for original games.", "そのまま出力は AliceHub 形式、PC 形式はオリジナル用です。"),
@@ -387,7 +394,7 @@ public sealed partial class SavesPage : Page
         }
         else
         {
-            string name = layout == SaveExportLayout.Zip ? "saves.zip" : Path.GetFileName(File!.RelativePath);
+            string name = layout == SaveExportLayout.Zip ? "saves.zip" : Path.GetFileName(relativePath!);
             string? folder = (await Folder().PickSingleFolderAsync())?.Path;
             if (folder is null)
                 return;
@@ -411,9 +418,9 @@ public sealed partial class SavesPage : Page
         if (destination is null)
             return;
 
-        var result = await Task.Run(() => saves.ExportAsync(target.Id,
-            new(layout, format == ContentDialogResult.Primary ? SaveExportFormat.Raw : SaveExportFormat.Pc,
-                destination, File?.RelativePath, overwrite), default));
+        var request = new SaveExportRequest(layout, format == ContentDialogResult.Primary ? SaveExportFormat.Raw : SaveExportFormat.Pc,
+            destination, relativePath, overwrite);
+        var result = await Task.Run(() => saves.ExportAsync(target.Id, request, default));
         Show(T($"已导出 {result.Files} 个文件，转换 {result.Converted} 个，跳过 {result.Skipped} 个。",
             $"Exported {result.Files} file(s); converted {result.Converted}; skipped {result.Skipped}.",
             $"{result.Files} ファイルをエクスポート（変換 {result.Converted}、スキップ {result.Skipped}）。"));
