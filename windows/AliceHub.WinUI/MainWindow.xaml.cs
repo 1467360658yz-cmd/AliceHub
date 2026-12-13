@@ -4,6 +4,7 @@ using AliceHub.WinUI.Pages;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -14,6 +15,9 @@ public sealed partial class MainWindow : Window
 {
     private const int DwmBorderColor = 34;
     private const uint DwmColorNone = 0xFFFFFFFE;
+    private const double DefaultCaptionWidth = 138;
+    private const double FullNavigationWidth = 622;
+    private const double CompactNavigationWidth = 280;
 
     [DllImport("dwmapi.dll", ExactSpelling = true)]
     private static extern int DwmSetWindowAttribute(nint hwnd, int attribute, in uint value, int size);
@@ -24,6 +28,7 @@ public sealed partial class MainWindow : Window
     private UpdateReleaseInfo? _notifiedRelease;
     private bool _showingUpdateDialog;
     private string _activeTab = "library";
+    private bool _separateNavigationRow;
 
     public MainWindow()
     {
@@ -39,7 +44,7 @@ public sealed partial class MainWindow : Window
         ApplyLocalization();
         RootGrid.Loaded += RootGrid_Loaded;
         RootGrid.ActualThemeChanged += (_, _) => UpdateTitleBarChrome();
-        SizeChanged += (_, _) => UpdateCaptionInset();
+        RootGrid.SizeChanged += (_, e) => UpdateNavigationLayout(e.NewSize.Width);
         App.Downloads.Installed += OnlineGameInstalled;
         Closed += (_, _) =>
         {
@@ -88,29 +93,42 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void UpdateCaptionInset()
+    private void UpdateNavigationLayout(double widthDip)
     {
-        double widthDip = RootGrid.ActualWidth > 0 ? RootGrid.ActualWidth : Bounds.Width;
-        bool compact = widthDip > 0 && widthDip < 760;
+        double scale = RootGrid.XamlRoot?.RasterizationScale ?? 1.0;
+        if (scale <= 0)
+            scale = 1.0;
+        double captionWidth = AppWindowTitleBar.IsCustomizationSupported()
+            ? Math.Max(DefaultCaptionWidth, Math.Ceiling(AppWindow.TitleBar.RightInset / scale))
+            : DefaultCaptionWidth;
+        RightCaptionInsetColumn.Width = new GridLength(captionWidth);
+
+        double navigationWidth = widthDip - captionWidth;
+        bool compact = navigationWidth < FullNavigationWidth;
+        bool separateRow = navigationWidth < CompactNavigationWidth;
+        bool showIcon = !separateRow || widthDip >= CompactNavigationWidth;
         Visibility labelVis = compact ? Visibility.Collapsed : Visibility.Visible;
         NavLibraryLabel.Visibility = labelVis;
         NavStoreLabel.Visibility = labelVis;
         NavDownloadsLabel.Visibility = labelVis;
         NavSavesLabel.Visibility = labelVis;
         NavSettingsLabel.Visibility = labelVis;
-
-        if (!AppWindowTitleBar.IsCustomizationSupported())
-            return;
-        double scale = RootGrid.XamlRoot?.RasterizationScale ?? 1.0;
-        if (scale <= 0)
-            scale = 1.0;
-        double rightDip = AppWindow.TitleBar.RightInset / scale;
-        RightCaptionInsetColumn.Width = new GridLength(Math.Max(138, rightDip));
+        TitleBarIconContainer.Visibility = showIcon ? Visibility.Visible : Visibility.Collapsed;
+        Thickness padding = new(compact ? 6 : 12, 6, compact ? 6 : 12, 6);
+        NavLibraryButton.Padding = NavStoreButton.Padding = NavDownloadsButton.Padding =
+            NavSavesButton.Padding = NavSettingsButton.Padding = padding;
+        if (_separateNavigationRow != separateRow)
+        {
+            _separateNavigationRow = separateRow;
+            Grid.SetRow(NavigationBar, separateRow ? 1 : 0);
+            Grid.SetColumnSpan(NavigationBar, separateRow ? 2 : 1);
+            SetTitleBar(separateRow ? NarrowTitleBar : AppTitleBar);
+        }
     }
 
     private void UpdateTitleBarChrome()
     {
-        UpdateCaptionInset();
+        UpdateNavigationLayout(RootGrid.ActualWidth > 0 ? RootGrid.ActualWidth : Bounds.Width);
         if (!AppWindowTitleBar.IsCustomizationSupported())
             return;
         bool isDark = RootGrid.ActualTheme == ElementTheme.Dark;
@@ -154,13 +172,19 @@ public sealed partial class MainWindow : Window
         NavSettingsLabel.Text = Strings.T(lang, "设置与更新", "Settings", "設定");
         UpdateBanner.Title = Strings.T(lang, "发现新版本", "Update available", "新しいバージョンがあります");
         ViewUpdateButton.Content = Strings.T(lang, "查看更新", "View Update", "更新を表示");
-        ToolTipService.SetToolTip(NavLibraryButton, NavLibraryLabel.Text);
-        ToolTipService.SetToolTip(NavStoreButton, NavStoreLabel.Text);
-        ToolTipService.SetToolTip(NavDownloadsButton, NavDownloadsLabel.Text);
-        ToolTipService.SetToolTip(NavSavesButton, NavSavesLabel.Text);
-        ToolTipService.SetToolTip(NavSettingsButton, NavSettingsLabel.Text);
+        SetNavigationName(NavLibraryButton, NavLibraryLabel.Text);
+        SetNavigationName(NavStoreButton, NavStoreLabel.Text);
+        SetNavigationName(NavDownloadsButton, NavDownloadsLabel.Text);
+        SetNavigationName(NavSavesButton, NavSavesLabel.Text);
+        SetNavigationName(NavSettingsButton, NavSettingsLabel.Text);
         ImportShortcutLabel.Text = Strings.T(lang, "导入游戏", "Import Game", "ゲームのインポート");
         StatusBanner.IsOpen = false;
+    }
+
+    private static void SetNavigationName(Button button, string name)
+    {
+        ToolTipService.SetToolTip(button, name);
+        AutomationProperties.SetName(button, name);
     }
 
     private void UpdateActiveTabStyles()

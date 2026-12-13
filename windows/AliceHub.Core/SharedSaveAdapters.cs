@@ -4,6 +4,7 @@ namespace AliceHub.Core;
 
 public sealed class OfflineSaveEditorStore : IOfflineSaveEditorStore, IDisposable
 {
+    private readonly string dataRoot;
     private readonly SaveManagementService service;
     private readonly IRunningGameTracker tracker;
     private readonly Func<string?> defaultEncoding;
@@ -15,9 +16,10 @@ public sealed class OfflineSaveEditorStore : IOfflineSaveEditorStore, IDisposabl
 
     public OfflineSaveEditorStore(string dataRoot, IRunningGameTracker tracker, Func<string?>? defaultEncoding = null)
     {
+        this.dataRoot = Path.GetFullPath(dataRoot);
         this.tracker = tracker ?? throw new ArgumentNullException(nameof(tracker));
         this.defaultEncoding = defaultEncoding ?? (() => null);
-        service = new SaveManagementService(dataRoot, tracker);
+        service = new SaveManagementService(this.dataRoot, tracker);
         stateHandler = (_, _) => RunningStateChanged?.Invoke(this, EventArgs.Empty);
         this.tracker.StateChanged += stateHandler;
     }
@@ -45,7 +47,9 @@ public sealed class OfflineSaveEditorStore : IOfflineSaveEditorStore, IDisposabl
                 files[file.RelativePath] = await File.ReadAllBytesAsync(fullPath, ct);
         }
 
-        string encoding = EngineLauncher.NormalizeEncodingCli(game.PreferredEncoding ?? defaultEncoding()) ?? "sjis";
+        string encoding = GameTextEncoding.ResolveEffectiveCliEncoding(AppSettings.Load(dataRoot), game, dataRoot)
+            ?? EngineLauncher.NormalizeEncodingCli(defaultEncoding())
+            ?? "sjis";
         bool isRance10 = string.Equals(game.CatalogGameId, "rance10", StringComparison.OrdinalIgnoreCase) ||
             game.Title.Contains("Rance 10", StringComparison.OrdinalIgnoreCase) ||
             game.Title.Contains("兰斯10", StringComparison.OrdinalIgnoreCase) ||
@@ -177,7 +181,28 @@ public sealed class SharedWebDavSaveTarget : IWebDavSaveTarget
     public string SaveIdentityKey { get; }
     public string RemoteAlias { get; }
 
-    public bool IsAllowedPath(string relativePath) => allowedPaths.TryExact(relativePath, out _);
+    private bool TryNormalizeAllowedPath(string relativePath, out string normalized)
+    {
+        normalized = string.Empty;
+        if (string.IsNullOrWhiteSpace(relativePath))
+            return false;
+        try
+        {
+            string validated = SaveManager.ValidateRelative(relativePath);
+            if (validated.Split('/').Any(part => part.StartsWith('.')))
+                return false;
+            if (!allowedPaths.IsLooseSave(Path.GetFileName(validated)))
+                return false;
+            normalized = allowedPaths.Normalize(validated);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    public bool IsAllowedPath(string relativePath) => TryNormalizeAllowedPath(relativePath, out _);
 
     public IDisposable AcquireSyncLock() =>
         tracker.AcquireMutationLock(game.InstanceId, game.FolderPath, target.Directory, "webdav-sync");
@@ -187,7 +212,7 @@ public sealed class SharedWebDavSaveTarget : IWebDavSaveTarget
 
     public async Task<byte[]> ReadAsync(string relativePath, CancellationToken ct)
     {
-        if (!allowedPaths.TryExact(relativePath, out string normalized))
+        if (!TryNormalizeAllowedPath(relativePath, out string normalized))
             throw new IOException($"Disallowed save path: {relativePath}");
         string fullPath = Path.Combine(target.Directory, normalized.Replace('/', Path.DirectorySeparatorChar));
         SaveManager.CheckLinks(fullPath);
@@ -203,7 +228,7 @@ public sealed class SharedWebDavSaveTarget : IWebDavSaveTarget
     public async Task ImportAsync(WebDavImport file, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(file);
-        if (!allowedPaths.TryExact(file.RelativePath, out string normalized))
+        if (!TryNormalizeAllowedPath(file.RelativePath, out string normalized))
             throw new IOException($"Disallowed save path: {file.RelativePath}");
         if (!string.IsNullOrWhiteSpace(file.ExpectedHash))
         {

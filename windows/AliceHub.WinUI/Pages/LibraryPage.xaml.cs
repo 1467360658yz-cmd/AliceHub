@@ -32,6 +32,8 @@ public sealed partial class LibraryPage : Page
     public LibraryPage()
     {
         InitializeComponent();
+        CategoryScrollViewer.AddHandler(PointerWheelChangedEvent,
+            new PointerEventHandler(CategoryScrollViewer_PointerWheelChanged), true);
         _activeCategory = UnifiedGameCatalog.ParseCategory(App.Settings.DefaultHomeCategory);
         _sortMode = UnifiedGameCatalog.ParseSortMode(App.Settings.LibrarySortMode);
         SelectSortCombo(_sortMode);
@@ -249,6 +251,17 @@ public sealed partial class LibraryPage : Page
         _activeCategory = UnifiedGameCatalog.ParseCategory(tag);
         UpdateCategoryButtons(Strings.ResolveLanguage(App.Settings.Language));
         ApplyFilter();
+    }
+
+    private void CategoryScrollViewer_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        var properties = e.GetCurrentPoint(CategoryScrollViewer).Properties;
+        if (properties.IsHorizontalMouseWheel || CategoryScrollViewer.ScrollableWidth <= 0)
+            return;
+
+        double offset = CategoryScrollViewer.HorizontalOffset - properties.MouseWheelDelta;
+        CategoryScrollViewer.ChangeView(Math.Clamp(offset, 0, CategoryScrollViewer.ScrollableWidth), null, null, true);
+        e.Handled = true;
     }
 
     private void SortModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)

@@ -99,7 +99,7 @@ public static class EngineLauncher
         string? ipcDirectory = null,
         string? instanceId = null,
         RuntimeControlPreferences? preferences = null) =>
-        BuildLaunchInfo(game, settings, dataRoot, baseDir, DeveloperConfig.Load(dataRoot), ipcDirectory, instanceId, preferences);
+        BuildLaunchInfo(game, settings, dataRoot, baseDir, DeveloperConfig.Load(dataRoot), out _, ipcDirectory, instanceId, preferences);
 
     public static ProcessStartInfo BuildLaunchInfo(
         GameEntry game,
@@ -109,17 +109,27 @@ public static class EngineLauncher
         DeveloperConfig? devConfig,
         string? ipcDirectory = null,
         string? instanceId = null,
-        RuntimeControlPreferences? preferences = null)
-    {
-        return BuildLaunchInfo(game, settings, dataRoot, baseDir, out _);
-    }
+        RuntimeControlPreferences? preferences = null) =>
+        BuildLaunchInfo(game, settings, dataRoot, baseDir, devConfig, out _, ipcDirectory, instanceId, preferences);
 
     public static ProcessStartInfo BuildLaunchInfo(
         GameEntry game,
         AppSettings settings,
         string dataRoot,
         string? baseDir,
-        out ResolvedDisplayAudioConfig resolvedConfig)
+        out ResolvedDisplayAudioConfig resolvedConfig) =>
+        BuildLaunchInfo(game, settings, dataRoot, baseDir, DeveloperConfig.Load(dataRoot), out resolvedConfig);
+
+    public static ProcessStartInfo BuildLaunchInfo(
+        GameEntry game,
+        AppSettings settings,
+        string dataRoot,
+        string? baseDir,
+        DeveloperConfig? devConfig,
+        out ResolvedDisplayAudioConfig resolvedConfig,
+        string? ipcDirectory = null,
+        string? instanceId = null,
+        RuntimeControlPreferences? preferences = null)
     {
         string? engineExe = PortablePaths.FindEngineExecutable(game.Engine, baseDir);
         if (string.IsNullOrWhiteSpace(engineExe))

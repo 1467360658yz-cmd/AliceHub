@@ -65,7 +65,7 @@ public partial class App : Application
         WebDav?.Dispose();
         WebDav = new WebDavCoordinator(root);
         (Pages.SavesPage.EditorStore as IDisposable)?.Dispose();
-        Pages.SavesPage.EditorStore = new OfflineSaveEditorStore(root, RunningGameTracker.Shared, () => Settings.TextEncoding);
+        Pages.SavesPage.EditorStore = new OfflineSaveEditorStore(root, RunningGameTracker.Shared, () => Settings.DefaultEncoding);
         if (MainAppWindow is not null)
         {
             Downloads.Start();
