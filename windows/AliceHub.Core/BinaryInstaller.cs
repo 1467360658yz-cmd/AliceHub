@@ -389,8 +389,20 @@ public static class BinaryInstaller
         foreach (string configuredDir in GameLibrary.DiscoverConfiguredSaveFolders(oldEffective))
         {
             string relConfigured = Path.GetRelativePath(oldEffective, configuredDir);
-            if (!relConfigured.StartsWith("..", StringComparison.Ordinal) && !Path.IsPathRooted(relConfigured))
-                CopyDirFiles(configuredDir, Path.Combine(newEffectiveDir, relConfigured));
+            if (!relConfigured.StartsWith("..", StringComparison.Ordinal) &&
+                !Path.IsPathRooted(relConfigured) &&
+                relConfigured != ".")
+            {
+                string dest = Path.Combine(newEffectiveDir, relConfigured);
+                int copied = CopyDirFiles(configuredDir, dest);
+                if (copied > 0 &&
+                    string.Equals(Path.GetFullPath(dest).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                        newSaveDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    copiedStandardToNewSave = true;
+                }
+            }
         }
 
         // Preserve active oldSaveDir under its relative folder name, and into newSaveDir if not already populated.

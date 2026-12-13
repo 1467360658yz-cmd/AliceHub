@@ -395,8 +395,15 @@ public static class GameLibrary
                 }
                 string? folder = ReadIniKey(file, "SaveFolder");
                 string? full = TryResolveConfiguredSaveFolder(effectiveDir, folder);
-                if (full is not null && Directory.Exists(full) && seen.Add(full))
+                if (full is not null &&
+                    !string.Equals(full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                        effectiveDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                        StringComparison.OrdinalIgnoreCase) &&
+                    Directory.Exists(full) &&
+                    seen.Add(full))
+                {
                     results.Add(full);
+                }
             }
         }
         catch
@@ -496,7 +503,9 @@ public static class GameLibrary
         for (int i = 0; i < segments.Length; i++)
         {
             string seg = segments[i];
-            if (seg == "." || seg == "..")
+            if (seg == ".")
+                continue;
+            if (seg == "..")
                 return null;
             bool isLast = i == segments.Length - 1;
             if (isLast)
