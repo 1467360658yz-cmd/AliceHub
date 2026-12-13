@@ -80,15 +80,16 @@ internal static class GameLaunchCoordinator
         RuntimeControlPreferences prefs = RuntimeControlPreferences.Load(App.DataRoot, instanceId);
         prefs.FloatingControlsEnabled = !prefs.FloatingControlsEnabled;
         prefs.Save(App.DataRoot, instanceId);
+        string displayTitle = game.GetDisplayTitle(lang);
         App.MainAppWindow?.ShowBanner(prefs.FloatingControlsEnabled
             ? Strings.T(lang,
-                $"已为「{game.Title}」开启启动时运行时控制浮窗",
-                $"Enabled floating runtime controls for {game.Title}",
-                $"「{game.Title}」の起動時ランタイム制御フロートを有効にしました")
+                $"已为「{displayTitle}」开启启动时运行时控制浮窗",
+                $"Enabled floating runtime controls for {displayTitle}",
+                $"「{displayTitle}」の起動時ランタイム制御フロートを有効にしました")
             : Strings.T(lang,
-                $"已为「{game.Title}」关闭启动时运行时控制浮窗",
-                $"Disabled floating runtime controls for {game.Title}",
-                $"「{game.Title}」の起動時ランタイム制御フロートを無効にしました"));
+                $"已为「{displayTitle}」关闭启动时运行时控制浮窗",
+                $"Disabled floating runtime controls for {displayTitle}",
+                $"「{displayTitle}」の起動時ランタイム制御フロートを無効にしました"));
     }
 
     private static bool PathsEqual(string? a, string? b) =>

@@ -110,7 +110,7 @@ public sealed partial class SavesPage
         if (options.Count == 0)
             throw new OfflineSaveFormatException();
         var list = new ComboBox { ItemsSource = options, DisplayMemberPath = nameof(EditorOption.Name), SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
-        var select = EditorDialog($"{game.Title} · {snapshot.TargetName}", list, Translate("继续", "Continue", "続行"));
+        var select = EditorDialog($"{game.GetDisplayTitle(lang)} · {snapshot.TargetName}", list, Translate("继续", "Continue", "続行"));
         if (await ShowGuardedAsync(select, game, store) != ContentDialogResult.Primary || list.SelectedItem is not EditorOption option)
             return;
         if (option.Restore)

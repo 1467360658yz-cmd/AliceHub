@@ -56,6 +56,8 @@ public sealed class GameEntry
         ? CatalogGameId
         : $"custom:{InstanceId}";
 
+    public string GetDisplayTitle(string lang) => GameCatalogMetadata.GetDisplayTitle(this, lang);
+
     public GameSourceKind SourceKind { get; init; }
 
     /// <summary>

@@ -56,7 +56,7 @@ public static class GameCatalogMetadata
         new("daibanchou", 17, GameEngine.System4, "Daibanchou: Big Bang Age", "大番长 -Big Bang Age-", "大番長 -Big Bang Age-", "Daibanchou", null, "https://alicehub.000.moe/daibanchou/manifest.json", true, false, "2003-12-19", 75.0),
         new("daiteikoku", 18, GameEngine.System4, "Daiteikoku", "大帝国", "大帝国", "Daiteikoku", null, "https://alicehub.000.moe/daiteikoku/manifest.json", true, false, "2011-04-28", 77.0),
         new("escalayer", 19, GameEngine.System35, "Beat Angel Escalayer", "超昂天使 艾斯卡蕾雅", "超昂天使エスカレイヤー", "Escalayer", "DOKI_SA.ALD", "https://alicehub.000.moe/escalayer/manifest.json", false, false, "2002-08-02", 71.7),
-        new("escalayerreboot", 20, GameEngine.System4, "Beat Angel Escalayer Reboot", "Beat Angel Escalayer Reboot", "Beat Angel Escalayer Reboot", "escalayerreboot", null, "https://alicehub.000.moe/escalayerreboot/manifest.json", false, false, null, null),
+        new("escalayerreboot", 20, GameEngine.System4, "Beat Angel Escalayer Reboot", "超昂天使 艾斯卡蕾雅 Reboot", "超昂天使エスカレイヤー・リブート", "escalayerreboot", null, "https://alicehub.000.moe/escalayerreboot/manifest.json", false, false, null, null),
         new("galzoo", 21, GameEngine.System4, "GALZOO Island", "GALZOO艾兰德", "GALZOOアイランド", "GALZOO", null, "https://alicehub.000.moe/galzoo/manifest.json", true, false, "2005-12-09", 76.8),
         new("ixseal", 22, GameEngine.System4, "Beat Valkyrie Ixseal", "超昂神骑", "超昂神騎エクシール", "Ixseal", "Ixseal.ain", "https://alicehub.000.moe/ixseal/manifest.json", true, false, "2017-07-28", 72.0),
         new("haruka", 23, GameEngine.System4, "Beat Blades Haruka", "超昂闪忍遥", "超昂閃忍ハルカ", "Haruka", null, "https://alicehub.000.moe/haruka/manifest.json", true, false, "2008-02-29", 67.9),
@@ -216,6 +216,34 @@ public static class GameCatalogMetadata
 
     public static CatalogGameDescriptor? FindById(string? id) =>
         !string.IsNullOrWhiteSpace(id) && ById.TryGetValue(id.Trim(), out CatalogGameDescriptor? d) ? d : null;
+
+    /// <summary>
+    /// Resolves the localized display title for a game entry according to the active UI language,
+    /// preserving custom or untranslated original titles without altering persisted identities.
+    /// </summary>
+    public static string GetDisplayTitle(GameEntry game, string lang)
+    {
+        ArgumentNullException.ThrowIfNull(game);
+        string? catalogId = !string.IsNullOrWhiteSpace(game.CatalogGameId)
+            ? game.CatalogGameId
+            : MatchCatalogGameId(game.FolderPath, game.Title, game.Engine);
+        return GetDisplayTitle(catalogId, game.Title, lang);
+    }
+
+    public static string GetDisplayTitle(string? catalogId, string fallbackTitle, string lang)
+    {
+        if (!string.IsNullOrWhiteSpace(catalogId))
+        {
+            CatalogGameDescriptor? desc = FindById(catalogId);
+            if (desc is not null)
+            {
+                string localized = desc.GetLocalizedTitle(lang);
+                if (!string.IsNullOrWhiteSpace(localized))
+                    return localized;
+            }
+        }
+        return fallbackTitle;
+    }
 
     /// <summary>
     /// Matches a scanned local game installation to an official built-in catalog ID when possible.

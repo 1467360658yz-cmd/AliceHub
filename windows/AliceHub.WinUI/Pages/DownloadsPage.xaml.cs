@@ -66,9 +66,10 @@ public sealed partial class DownloadsPage : Page
     private Row AddTask(OnlineInstallTask task, OnlineInstallQueue queue)
     {
         var body = new StackPanel { Spacing = 8 };
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
         var title = new TextBlock
         {
-            Text = task.Title,
+            Text = GameCatalogMetadata.GetDisplayTitle(task.Slug, task.Title, lang),
             TextWrapping = TextWrapping.Wrap,
             Style = (Style)Application.Current.Resources["HubCardTitle"],
         };

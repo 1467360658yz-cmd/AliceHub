@@ -304,7 +304,8 @@ public sealed partial class MainWindow : Window
         if (ContentFrame.Content is LibraryPage library)
             library.LoadGames();
         string lang = Strings.ResolveLanguage(App.Settings.Language);
-        ShowBanner(Strings.T(lang, $"已安装 {game.Title}", $"Installed {game.Title}", $"{game.Title} をインストールしました"));
+        string displayTitle = game.GetDisplayTitle(lang);
+        ShowBanner(Strings.T(lang, $"已安装 {displayTitle}", $"Installed {displayTitle}", $"{displayTitle} をインストールしました"));
     });
 
     public void NavigateToSettings() => NavigateTo("settings");

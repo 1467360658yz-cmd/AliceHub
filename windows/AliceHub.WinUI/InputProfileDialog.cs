@@ -153,7 +153,7 @@ internal static class InputProfileDialog
         var dialog = new ContentDialog
         {
             XamlRoot = root,
-            Title = game is null ? Title : $"{Title} · {game.Title}",
+            Title = game is null ? Title : $"{Title} · {game.GetDisplayTitle(Strings.ResolveLanguage(App.Settings.Language))}",
             Content = new ScrollViewer { Content = body, MaxHeight = 480 },
             PrimaryButtonText = T("保存", "Save", "保存"),
             SecondaryButtonText = game is null ? T("恢复默认", "Reset defaults", "既定に戻す") :

@@ -442,9 +442,10 @@ public sealed partial class LibraryPage : Page
         {
             App.Logger.Log("ERROR", "Engine", $"Could not launch {game.Title}", ex);
             System.Diagnostics.Trace.TraceError(ex.ToString());
-            App.MainAppWindow?.ShowBanner(App.T($"无法启动《{game.Title}》。请检查引擎和游戏文件。",
-                $"Could not launch {game.Title}. Check the engine and game files.",
-                $"「{game.Title}」を起動できませんでした。エンジンとゲームのファイルを確認してください。"), isError: true);
+            string displayTitle = game.GetDisplayTitle(Strings.ResolveLanguage(App.Settings.Language));
+            App.MainAppWindow?.ShowBanner(App.T($"无法启动《{displayTitle}》。请检查引擎和游戏文件。",
+                $"Could not launch {displayTitle}. Check the engine and game files.",
+                $"「{displayTitle}」を起動できませんでした。エンジンとゲームのファイルを確認してください。"), isError: true);
         }
         finally { item.IsEnabled = true; }
     }
@@ -468,14 +469,15 @@ public sealed partial class LibraryPage : Page
         GameEntry game = card.Item.PrimaryInstance;
 
         string lang = Strings.ResolveLanguage(App.Settings.Language);
+        string displayTitle = game.GetDisplayTitle(lang);
         string warning = game.IsLinked
             ? Strings.T(lang,
-                $"将仅移除「{game.Title}」的目录链接，不会删除原始目标目录中的任何文件。",
-                $"This removes only the link for '{game.Title}'. Target files will NOT be touched.",
-                $"「{game.Title}」のリンクのみ削除します。リンク先のファイルは変更されません。")
+                $"将仅移除「{displayTitle}」的目录链接，不会删除原始目标目录中的任何文件。",
+                $"This removes only the link for '{displayTitle}'. Target files will NOT be touched.",
+                $"「{displayTitle}」のリンクのみ削除します。リンク先のファイルは変更されません。")
             : Strings.T(lang,
-                $"确定要删除游戏目录「{game.Title}」吗？",
-                $"Delete '{game.Title}' from the library?", $"「{game.Title}」をライブラリから削除しますか？");
+                $"确定要删除游戏目录「{displayTitle}」吗？",
+                $"Delete '{displayTitle}' from the library?", $"「{displayTitle}」をライブラリから削除しますか？");
 
         var dialog = new ContentDialog
         {
@@ -501,13 +503,13 @@ public sealed partial class LibraryPage : Page
                 GameLibrary.UninstallGame(game, RunningGameTracker.Shared);
             }
             LoadGames();
-            App.MainAppWindow?.ShowBanner(App.T($"已移除 {game.Title}。", $"Removed {game.Title}.", $"{game.Title} を削除しました。"));
+            App.MainAppWindow?.ShowBanner(App.T($"已移除 {displayTitle}。", $"Removed {displayTitle}.", $"{displayTitle} を削除しました。"));
         }
         catch (Exception ex)
         {
             System.Diagnostics.Trace.TraceError(ex.ToString());
-            App.MainAppWindow?.ShowBanner(App.T($"无法移除《{game.Title}》。", $"Could not remove {game.Title}.",
-                $"「{game.Title}」を削除できませんでした。"), isError: true);
+            App.MainAppWindow?.ShowBanner(App.T($"无法移除《{displayTitle}》。", $"Could not remove {displayTitle}.",
+                $"「{displayTitle}」を削除できませんでした。"), isError: true);
         }
     }
 }

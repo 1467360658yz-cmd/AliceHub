@@ -107,8 +107,9 @@ public sealed partial class RuntimeControlWindow : Window
 
     private void ApplyLocalization(string lang)
     {
-        Title = Strings.T(lang, $"运行时控制 · {_session.Game.Title}", $"Runtime Controls · {_session.Game.Title}", $"実行時コントロール · {_session.Game.Title}");
-        GameTitleText.Text = _session.Game.Title;
+        string displayTitle = _session.Game.GetDisplayTitle(lang);
+        Title = Strings.T(lang, $"运行时控制 · {displayTitle}", $"Runtime Controls · {displayTitle}", $"実行時コントロール · {displayTitle}");
+        GameTitleText.Text = displayTitle;
         EngineBadgeText.Text = _session.Game.EngineDisplayName;
         InstanceIdText.Text = _session.InstanceId;
 

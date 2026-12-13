@@ -55,7 +55,7 @@ public sealed partial class SavesPage : Page
             (T("ZIP 归档…", "ZIP archive…", "ZIP アーカイブ…"), () => Export(SaveExportLayout.Zip)));
 
         GameBox.ItemsSource = GameLibrary.ScanGames(App.DataRoot)
-            .Select(game => new GameRow(game, $"{game.Title} · {game.InstanceId}")).ToArray();
+            .Select(game => new GameRow(game, $"{game.GetDisplayTitle(lang)} · {game.InstanceId}")).ToArray();
         if (GameBox.Items.Count > 0)
             GameBox.SelectedIndex = 0;
         UpdateButtons();
@@ -159,7 +159,7 @@ public sealed partial class SavesPage : Page
             string status = WebDavSyncStatus.ForGame(lang, result);
             details.Children.Add(new TextBlock
             {
-                Text = $"{result.Game.Title} · {result.Game.InstanceId}\n{status}",
+                Text = $"{result.Game.GetDisplayTitle(lang)} · {result.Game.InstanceId}\n{status}",
                 TextWrapping = TextWrapping.Wrap,
             });
         }

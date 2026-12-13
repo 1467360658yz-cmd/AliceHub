@@ -74,7 +74,7 @@ public sealed partial class ImportPage : Page
                 ImportProgressBar.Value = p.TotalBytes > 0 ? Math.Min(100.0, (double)p.CompletedBytes * 100.0 / p.TotalBytes) : 0;
             });
             GameEntry imported = await work(progress);
-            string title = $"{imported.Title} ({imported.GetBadgeText(App.Language)})";
+            string title = $"{imported.GetDisplayTitle(Strings.ResolveLanguage(App.Settings.Language))} ({imported.GetBadgeText(App.Language)})";
             string status = App.T($"已导入 {title}。", $"Imported {title}.", $"{title} をインポートしました。");
             ResultText.Text = $"{status}\n{imported.FolderPath}";
             App.MainAppWindow?.ShowBanner(status);

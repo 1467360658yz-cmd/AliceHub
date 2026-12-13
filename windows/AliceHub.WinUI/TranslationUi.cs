@@ -142,7 +142,8 @@ internal static class TranslationUi
         var glossary = Field(T("词汇表", "Glossary", "用語集"), entry.Glossary);
         var prompt = Field(T("自定义提示", "Custom instructions", "カスタム指示"), entry.Instructions);
         var controls = new StackPanel { Spacing = 8, Children = { mode, source, target, glossary, prompt } };
-        if (await Dialog(root, $"{Label} · {game.Title}", controls).ShowAsync() == ContentDialogResult.Primary)
+        string displayTitle = game.GetDisplayTitle(Strings.ResolveLanguage(App.Settings.Language));
+        if (await Dialog(root, $"{Label} · {displayTitle}", controls).ShowAsync() == ContentDialogResult.Primary)
         {
             settings.Games[instanceId] = new((TranslationMode)mode.SelectedIndex, source.Text.Trim(),
                 target.Text.Trim(), glossary.Text.Trim(), prompt.Text.Trim());

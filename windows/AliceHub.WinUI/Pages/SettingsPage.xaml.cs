@@ -60,7 +60,7 @@ public sealed partial class SettingsPage : Page
             EngineScopeCombo.Items.Add(new ComboBoxItem
             {
                 Tag = instanceKey,
-                Content = $"{game.Title} ({game.EngineDisplayName}){marker}",
+                Content = $"{game.GetDisplayTitle(lang)} ({game.EngineDisplayName}){marker}",
                 DataContext = game,
             });
         }
@@ -194,11 +194,12 @@ public sealed partial class SettingsPage : Page
             return;
         }
 
+        string displayTitle = game.GetDisplayTitle(lang);
         DisplayScopeHint.Text = Strings.T(
             lang,
-            $"当前作用域：{game.Title}（{game.EngineDisplayName}），不支持的选项已自动禁用。",
-            $"Active scope: {game.Title} ({game.EngineDisplayName}). Unsupported options are disabled.",
-            $"対象：{game.Title}（{game.EngineDisplayName}）。未対応項目は自動的に無効化されます。");
+            $"当前作用域：{displayTitle}（{game.EngineDisplayName}），不支持的选项已自动禁用。",
+            $"Active scope: {displayTitle} ({game.EngineDisplayName}). Unsupported options are disabled.",
+            $"対象：{displayTitle}（{game.EngineDisplayName}）。未対応項目は自動的に無効化されます。");
 
         TargetFpsHint.Text = Strings.T(
             lang,
@@ -296,7 +297,7 @@ public sealed partial class SettingsPage : Page
         }
 
         ActiveRunningLaunch? active = EngineLauncher.GetActiveRunningLaunch();
-        string gameName = active?.Game.Title ?? "";
+        string gameName = active?.Game.GetDisplayTitle(lang) ?? "";
         RunningRestartInfoBar.Title = Strings.T(lang, "运行中策略提示", "Running Game Policy", "実行中ポリシー");
         RunningRestartInfoBar.Message = Strings.T(
             lang,

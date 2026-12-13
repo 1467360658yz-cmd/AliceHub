@@ -203,7 +203,8 @@ internal static class OverlayDialog
             string status = installed is not null ? T("已启用", "Active", "有効") :
                 unmanaged ? T("非托管", "Unmanaged", "管理対象外") :
                 patch ? T("未安装", "Not installed", "未インストール") : "";
-            state.Text = string.IsNullOrEmpty(status) ? game.Title : status + " · " + game.Title;
+            string gameTitle = game.GetDisplayTitle(Strings.ResolveLanguage(App.Settings.Language));
+            state.Text = string.IsNullOrEmpty(status) ? gameTitle : status + " · " + gameTitle;
             installedName.Text = patch ? title :
                 installed is null ? T("原版游戏", "Vanilla game", "オリジナル") :
                 installed.ReleaseId < 0 ? installed.Version :

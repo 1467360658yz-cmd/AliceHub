@@ -112,7 +112,7 @@ internal static class GameFontEncodingDialog
 
         var dialog = new ContentDialog
         {
-            Title = $"{T("字体与编码", "Fonts & Encoding", "フォントと文字コード")} · {game.Title}",
+            Title = $"{T("字体与编码", "Fonts & Encoding", "フォントと文字コード")} · {game.GetDisplayTitle(Strings.ResolveLanguage(App.Settings.Language))}",
             Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
             PrimaryButtonText = T("保存", "Save", "保存"),
             CloseButtonText = T("关闭", "Close", "閉じる"),

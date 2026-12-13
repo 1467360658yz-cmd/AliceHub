@@ -309,15 +309,16 @@ public sealed partial class GameHubPage : Page
         try
         {
             GameLaunchOutcome outcome = await GameLaunchCoordinator.LaunchOrReturnAsync(game);
+            string displayTitle = game.GetDisplayTitle(lang);
             string message = outcome.SyncError ?? (outcome.FocusedExisting
                 ? Strings.T(lang,
-                    $"已切换到 {game.Title} (PID {outcome.RunningState.ProcessId})",
-                    $"Switched to {game.Title} (PID {outcome.RunningState.ProcessId})",
-                    $"{game.Title} に切り替えました (PID {outcome.RunningState.ProcessId})")
+                    $"已切换到 {displayTitle} (PID {outcome.RunningState.ProcessId})",
+                    $"Switched to {displayTitle} (PID {outcome.RunningState.ProcessId})",
+                    $"{displayTitle} に切り替えました (PID {outcome.RunningState.ProcessId})")
                 : Strings.T(lang,
-                    $"已启动 {game.Title} (PID {outcome.RunningState.ProcessId})",
-                    $"Launched {game.Title} (PID {outcome.RunningState.ProcessId})",
-                    $"{game.Title} を起動しました (PID {outcome.RunningState.ProcessId})"));
+                    $"已启动 {displayTitle} (PID {outcome.RunningState.ProcessId})",
+                    $"Launched {displayTitle} (PID {outcome.RunningState.ProcessId})",
+                    $"{displayTitle} を起動しました (PID {outcome.RunningState.ProcessId})"));
             App.MainAppWindow?.ShowBanner(message, isError: outcome.SyncError is not null);
             Reload();
         }

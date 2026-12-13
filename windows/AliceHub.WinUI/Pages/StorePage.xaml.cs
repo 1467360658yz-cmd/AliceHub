@@ -50,7 +50,10 @@ public sealed partial class StorePage : Page
 
     private void LoadBuiltInCatalog()
     {
-        _catalog = BinaryInstaller.GetBuiltInCatalog();
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        _catalog = BinaryInstaller.GetBuiltInCatalog()
+            .Select(i => i with { Title = GameCatalogMetadata.GetDisplayTitle(i.Id, i.Title, lang) })
+            .ToList();
         ApplyFilter();
     }
 
@@ -61,9 +64,17 @@ public sealed partial class StorePage : Page
         var filtered = string.IsNullOrEmpty(query)
             ? _catalog
             : _catalog.Where(i =>
-                i.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                i.Id.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                i.Engine.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
+            {
+                if (i.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    i.Id.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    i.Engine.Contains(query, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                CatalogGameDescriptor? desc = GameCatalogMetadata.FindById(i.Id);
+                return desc is not null && (
+                    desc.TitleEn.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    desc.TitleZh.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    desc.TitleJa.Contains(query, StringComparison.OrdinalIgnoreCase));
+            }).ToList();
 
         CatalogList.ItemsSource = filtered;
         StoreStatusText.Text = filtered.Count == 0 && !string.IsNullOrEmpty(query)
@@ -170,8 +181,9 @@ public sealed partial class StorePage : Page
         catch (Exception ex)
         {
             System.Diagnostics.Trace.TraceError(ex.ToString());
-            App.MainAppWindow?.ShowBanner(App.T($"无法将《{item.Title}》加入下载队列。",
-                $"Could not queue {item.Title} for download.", $"「{item.Title}」をダウンロード待ちに追加できませんでした。"), isError: true);
+            string displayTitle = GameCatalogMetadata.GetDisplayTitle(item.Id, item.Title, Strings.ResolveLanguage(App.Settings.Language));
+            App.MainAppWindow?.ShowBanner(App.T($"无法将《{displayTitle}》加入下载队列。",
+                $"Could not queue {displayTitle} for download.", $"「{displayTitle}」をダウンロード待ちに追加できませんでした。"), isError: true);
         }
     }
 }
