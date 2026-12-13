@@ -698,7 +698,15 @@ struct cg *asset_cg_load_by_name(const char *name, int *id_out) {
 }
 
 /* Include REAL production parts.c, texture.c, and save.c directly! */
+#ifdef TEST_SWITCH_DOHNA
+#define __SWITCH__
+bool game_dohnadohna = true;
+void gfx_switch_drain_deleted_textures(void) {}
+#endif
 #include "parts/parts.c"
+#ifdef TEST_SWITCH_DOHNA
+#undef __SWITCH__
+#endif
 #include "parts/texture.c"
 #include "parts/save.c"
 
@@ -1530,6 +1538,26 @@ static void test_loop_frame_prefetch(void) {
 
 int main(void) {
     render_thread = SDL_ThreadID();
+#ifdef TEST_SWITCH_DOHNA
+    reset_counters();
+    PE_Init();
+    struct string *fmt = make_string("frame_%d", 8);
+    struct string *name = make_string("async_cg_00", 11);
+    assert(PE_SetPartsCGThread(5, name, 1));
+    assert(!PE_IsThreadLoading(5, 1));
+    assert(parts_try_get(5)->states[0].common.texture.handle);
+    assert(PE_SetLoopCG(6, fmt, 0, 5, 16, 1));
+    assert(!PE_IsExistWorkerThread() && !cg_async.initialized);
+    assert(!atomic_load(&mock_worker_decodes));
+    game_dohnadohna = false;
+    assert(parts_cg_async_ensure_started() && cg_async.nr_workers == 1);
+    free_string(fmt);
+    free_string(name);
+    parts_end_session();
+    assert(!mock_live_textures);
+    puts("SWITCH_DOHNA_OK");
+    return 0;
+#endif
     test_cached_detection_mask();
     test_loop_frame_prefetch();
     test_shared_cache_lru_suspend_gl_reset();
@@ -1920,6 +1948,9 @@ class PartsCGCacheAndAsyncTests(unittest.TestCase):
             subprocess.run(cmd, check=True)
             out = subprocess.check_output([str(exe)], text=True)
             self.assertEqual(out.strip(), "PARTS_CG_CACHE_ASYNC_OK")
+            subprocess.run(cmd + ["-DTEST_SWITCH_DOHNA"], check=True)
+            out = subprocess.check_output([str(exe)], text=True, timeout=15)
+            self.assertEqual(out.strip(), "SWITCH_DOHNA_OK")
 
     def test_asset_manager_parallel_cg_decode_mmapped_and_file_io(self):
         with tempfile.TemporaryDirectory() as tmp:

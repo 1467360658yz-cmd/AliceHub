@@ -1049,6 +1049,13 @@ void parts_cg_async_shutdown(void);
 
 static bool parts_cg_async_ensure_started(void)
 {
+#ifdef __SWITCH__
+	// Dohna Dohna polls for completion during scene changes. Keep both
+	// SetPartsCGThread and loop-frame prefetch on the synchronous path
+	// so the polling VM cannot starve the single Switch decoder (#291).
+	if (game_dohnadohna)
+		return false;
+#endif
 	if (cg_async.initialized)
 		return true;
 	cg_async.mutex = SDL_CreateMutex();

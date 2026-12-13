@@ -669,6 +669,14 @@ typedef int HidNpadIdType;
 enum { SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B, SDL_CONTROLLER_BUTTON_X };
 enum { HidNpadIdType_No1 = 0, HidNpadIdType_No8 = 7, HidNpadStyleTag_NpadJoyDual = 4 };
 enum { HidDeviceTypeBits_JoyLeft = 16, HidDeviceTypeBits_JoyRight = 32 };
+#include <stddef.h>
+typedef int SDL_GameController;
+enum { SDL_CONTROLLER_BINDTYPE_BUTTON = 1 };
+typedef struct { int bindType; struct { int button; } value; } SDL_GameControllerButtonBind;
+static SDL_GameControllerButtonBind SDL_GameControllerGetBindForButton(SDL_GameController *c, int b)
+{
+    return (SDL_GameControllerButtonBind){SDL_CONTROLLER_BINDTYPE_BUTTON, {b ^ *c}};
+}
 static int style[8], type[8];
 static int hidGetNpadStyleSet(int id) { return style[id]; }
 static int hidGetNpadDeviceType(int id) { return type[id]; }
@@ -679,12 +687,18 @@ int main(void)
     type[1] = HidDeviceTypeBits_JoyLeft | HidDeviceTypeBits_JoyRight;
     type[2] = HidDeviceTypeBits_JoyLeft;
     type[3] = HidDeviceTypeBits_JoyRight;
+    SDL_GameController native = 0, xbox = 1;
+    for (int b = 0; b <= 1; ++b) {
+        assert(alicehub_switch_face_button(&native, 1, b) == b);
+        assert(alicehub_switch_face_button(&xbox, 1, b) == (b ^ 1));
+        assert(alicehub_switch_face_button(&xbox, 3, b) == b);
+    }
     for (int i = 0; i < 4; ++i) {
-        assert(alicehub_switch_face_button(i, SDL_CONTROLLER_BUTTON_A) ==
+        assert(alicehub_switch_face_button(NULL, i, SDL_CONTROLLER_BUTTON_A) ==
             (i < 2 ? SDL_CONTROLLER_BUTTON_B : SDL_CONTROLLER_BUTTON_A));
-        assert(alicehub_switch_face_button(i, SDL_CONTROLLER_BUTTON_B) ==
+        assert(alicehub_switch_face_button(NULL, i, SDL_CONTROLLER_BUTTON_B) ==
             (i < 2 ? SDL_CONTROLLER_BUTTON_A : SDL_CONTROLLER_BUTTON_B));
-        assert(alicehub_switch_face_button(i, SDL_CONTROLLER_BUTTON_X) == SDL_CONTROLLER_BUTTON_X);
+        assert(alicehub_switch_face_button(NULL, i, SDL_CONTROLLER_BUTTON_X) == SDL_CONTROLLER_BUTTON_X);
     }
 }
 """)

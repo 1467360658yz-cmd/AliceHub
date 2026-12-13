@@ -477,6 +477,13 @@ typedef struct {
     SDL_MouseButtonEvent button;
     SDL_MouseMotionEvent motion;
 } SDL_Event;
+enum { SDL_CONTROLLER_BINDTYPE_BUTTON = 1 };
+typedef struct { int bindType; struct { int button; } value; } SDL_GameControllerButtonBind;
+static inline SDL_GameControllerButtonBind SDL_GameControllerGetBindForButton(SDL_GameController *c, int b)
+{
+    (void)c;
+    return (SDL_GameControllerButtonBind){SDL_CONTROLLER_BINDTYPE_BUTTON, {b ^ 1}};
+}
 static inline SDL_Joystick *SDL_GameControllerGetJoystick(SDL_GameController *c) { return &c->joy; }
 static inline SDL_JoystickID SDL_JoystickInstanceID(SDL_Joystick *j) { return j->id; }
 static inline uint8_t SDL_GameControllerGetButton(SDL_GameController *c, SDL_GameControllerButton b) { return c->btn[b]; }
