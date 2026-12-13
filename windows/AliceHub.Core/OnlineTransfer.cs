@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 
@@ -42,6 +43,7 @@ internal static class OnlineTransfer
         File.Delete(path);
         string partial = path + ".part";
         string validator = path + ".etag";
+        var speed = new LowSpeedDetector();
         await RetryAsync(async timeout =>
         {
             var token = timeout.Token;
@@ -91,6 +93,7 @@ internal static class OnlineTransfer
                 await using var output = new FileStream(partial, FileMode.Append, FileAccess.Write, FileShare.None,
                     128 * 1024, useAsync: true);
                 var buffer = new byte[128 * 1024];
+                speed.StartConnection();
                 int read;
                 while ((read = await ReadPayloadAsync(input, buffer, token)) != 0)
                 {
@@ -105,6 +108,13 @@ internal static class OnlineTransfer
                     remaining -= read;
                     reportBytes(file.SizeBytes - remaining);
                     token.ThrowIfCancellationRequested();
+                    if (remaining > 0 && speed.Record(read))
+                    {
+                        string message = $"Download stalled at low speed: {file.RelativePath}.";
+                        if (speed.ReconnectsExhausted)
+                            throw new IOException($"{message} Retry when the connection improves.");
+                        throw new RetryableException(message);
+                    }
                     timeout.CancelAfter(ReadTimeout);
                 }
                 if (remaining != 0)
@@ -129,6 +139,82 @@ internal static class OnlineTransfer
         response.Content.Headers.ContentRange is { Unit: "bytes" } range &&
         range.From == offset && range.To == size - 1 && range.Length == size &&
         (response.Headers.ETag is null || response.Headers.ETag.Equals(etag));
+
+    private sealed class LowSpeedDetector
+    {
+        private const long Threshold = 16 * 1024;
+        private const long RecoveryThreshold = 32 * 1024;
+        private const long RecoveryMinBytes = 128 * 1024;
+        private const long GraceMs = 5_000;
+        private const long SampleMs = 1_000;
+        private static readonly long[] StallWindowsMs = [15_000, 30_000, 60_000];
+
+        private readonly Stopwatch _clock = new();
+        private long _windowStart, _windowBytes, _connectionBytes, _slowBytes;
+        private long? _slowSince;
+        private int _healthyWindows, _unrecoveredStalls;
+        private bool _recovered, _pendingRecovery;
+
+        public bool ReconnectsExhausted => _unrecoveredStalls >= StallWindowsMs.Length;
+
+        public void StartConnection()
+        {
+            _windowStart = _windowBytes = _connectionBytes = _slowBytes = 0;
+            _slowSince = null;
+            _healthyWindows = 0;
+            _recovered = _pendingRecovery = false;
+            _clock.Restart();
+        }
+
+        public bool Record(int bytes)
+        {
+            long now = _clock.ElapsedMilliseconds;
+            _windowBytes += bytes;
+            _connectionBytes += bytes;
+            long elapsed = now - _windowStart;
+            if (elapsed < SampleMs)
+                return false;
+
+            long rate = _windowBytes * 1_000 / elapsed;
+            bool recovery = rate >= RecoveryThreshold && _connectionBytes >= RecoveryMinBytes;
+            if (now > GraceMs)
+            {
+                if (_slowSince is long since)
+                {
+                    _slowBytes += _windowBytes;
+                    _healthyWindows = rate >= Threshold ? _healthyWindows + 1 : 0;
+                    _pendingRecovery = _healthyWindows > 0 && (_pendingRecovery || recovery);
+                    if (_slowBytes * 1_000 / (now - since) >= Threshold || _healthyWindows >= 2)
+                        _slowSince = null;
+                }
+                else if (rate < Threshold)
+                {
+                    _slowSince = Math.Max(_windowStart, GraceMs);
+                    _slowBytes = _windowBytes * (now - _slowSince.Value) / elapsed;
+                    _healthyWindows = 0;
+                    _pendingRecovery = false;
+                }
+            }
+
+            _windowStart = now;
+            _windowBytes = 0;
+            if (_slowSince is not long slowSince)
+            {
+                if (!_recovered && (recovery || _pendingRecovery))
+                {
+                    _recovered = true;
+                    _unrecoveredStalls = 0;
+                }
+                _pendingRecovery = false;
+                return false;
+            }
+
+            if (now - slowSince < StallWindowsMs[_unrecoveredStalls])
+                return false;
+            _unrecoveredStalls++;
+            return true;
+        }
+    }
 
     private static async ValueTask<int> ReadPayloadAsync(Stream input, Memory<byte> buffer, CancellationToken ct)
     {

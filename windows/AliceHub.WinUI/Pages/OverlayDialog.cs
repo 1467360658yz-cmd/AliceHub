@@ -48,7 +48,11 @@ internal static class OverlayDialog
         var stack = new StackPanel { Spacing = 12, Padding = new Thickness(0, 0, 14, 0) };
         stack.Children.Add(Card(hero));
         var scroller = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        var content = new Grid { MaxHeight = Math.Clamp(root.Size.Height - 168, 180, 580) };
+        var content = new Grid
+        {
+            MinWidth = Math.Clamp(root.Size.Width - 96, 0, 420),
+            MaxHeight = Math.Clamp(root.Size.Height - 168, 180, 580),
+        };
         content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         content.Children.Add(feedback);

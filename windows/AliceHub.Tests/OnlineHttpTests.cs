@@ -207,9 +207,76 @@ internal static class OnlineHttpTests
             (await File.ReadAllBytesAsync(GameFile(crashRoot, "crash"))).SequenceEqual(Payload),
             "Unclean process exit auto-recovers with validated HTTP byte resume on the next launch");
 
+        await RunSlowTransferTestsAsync(Path.Combine(root, "slow-transfers"), fixture, http, check);
+
         check(fixture.Requests.All(request => request.UserAgent == UserAgent && request.Encoding == "identity"),
             "Manifest and payload requests send Android's AliceHub CDN User-Agent and request identity encoding");
         Console.WriteLine("Completed Windows online HTTP fixture (retry, pause/resume, cancel, SHA-256, concurrency, process recovery).");
+    }
+
+    private static async Task RunSlowTransferTestsAsync(string root, Fixture fixture, HttpClient http, Action<bool, string> check)
+    {
+        var queue = new OnlineInstallQueue(root, http, 5, fixture.Url);
+        queue.Start();
+        Guid resume = queue.Enqueue(Item("slow-resume"));
+        Guid persistent = queue.Enqueue(Item("slow-persistent"));
+        Guid cancelTrickle = queue.Enqueue(Item("slow-cancel-trickle"));
+        Guid cancelBackoff = queue.Enqueue(Item("slow-cancel-backoff"));
+        Guid healthy = queue.Enqueue(Item("slow-healthy"));
+
+        Request[] Requests(string slug) => fixture.Requests.Where(r => r.Slug == slug && r.Payload).ToArray();
+        static bool HasResumeRange(Request request) =>
+            request.IfRange == ETag && request.Range is string range &&
+            range.StartsWith("bytes=", StringComparison.Ordinal) && range.EndsWith('-') &&
+            int.TryParse(range.AsSpan(6, range.Length - 7), out int offset) && offset > 0 && offset < Payload.Length;
+        OnlineInstallTask TaskInfo(Guid id) => queue.Snapshot().Single(t => t.Id == id);
+
+        await Until(() => TaskInfo(cancelTrickle).DownloadedBytes >= 1024, "cancelable trickle");
+        queue.Cancel(cancelTrickle);
+        await State(queue, cancelTrickle, OnlineInstallState.Canceled);
+
+        await Until(() => TaskInfo(cancelBackoff).DownloadedBytes >= 1024, "partial before backoff");
+        string partial = Directory.EnumerateFiles(PayloadDirectory(root, cancelBackoff), "*.part").Single();
+        await Until(() =>
+        {
+            try
+            {
+                using var file = File.OpenRead(partial);
+                return file.Length > 0;
+            }
+            catch (IOException) { return false; }
+        }, "partial file handle released for slow transfer backoff", TimeSpan.FromSeconds(30));
+        check(TaskInfo(cancelBackoff).State == OnlineInstallState.Downloading &&
+            Requests("slow-cancel-backoff").Length == 1, "Slow transfer is between attempts when canceled");
+        queue.Cancel(cancelBackoff);
+        await State(queue, cancelBackoff, OnlineInstallState.Canceled);
+
+        await State(queue, resume, OnlineInstallState.Installed);
+        var resumed = Requests("slow-resume");
+        check(resumed.Length == 2 && HasResumeRange(resumed[1]) &&
+            resumed[1].Time - resumed[0].Time >= TimeSpan.FromMilliseconds(20_900) &&
+            await BinaryInstaller.ComputeSha256Async(GameFile(root, "slow-resume")) == Hash,
+            "Trickled payload reconnects with Range/If-Range after backoff and installs with matching SHA-256");
+        if (resumed.Length == 2)
+            Console.WriteLine($"Low-speed HTTP fixture: resumed via {resumed[1].Range}, SHA-256 {Hash}.");
+
+        await State(queue, healthy, OnlineInstallState.Installed, TimeSpan.FromSeconds(50));
+        check(Requests("slow-healthy").Length == 1 &&
+            await BinaryInstaller.ComputeSha256Async(GameFile(root, "slow-healthy")) == Hash,
+            "Sustained above-threshold throughput installs without a reconnect");
+
+        await State(queue, persistent, OnlineInstallState.Failed, TimeSpan.FromSeconds(150));
+        var retries = Requests("slow-persistent");
+        check(retries.Length == 3 && retries.Skip(1).All(HasResumeRange) &&
+            retries[1].Time - retries[0].Time >= TimeSpan.FromMilliseconds(20_900) &&
+            retries[2].Time - retries[1].Time >= TimeSpan.FromMilliseconds(36_900) &&
+            TaskInfo(persistent).Error?.Contains("stalled at low speed", StringComparison.Ordinal) == true &&
+            !File.Exists(GameFile(root, "slow-persistent")),
+            "Persistent slowness backs off and fails clearly without publication");
+        foreach ((Guid id, string slug) in new[] { (cancelTrickle, "slow-cancel-trickle"), (cancelBackoff, "slow-cancel-backoff") })
+            check(!Directory.Exists(PayloadDirectory(root, id)) && !File.Exists(GameFile(root, slug)) &&
+                Requests(slug).Length == 1, "Cancellation during trickle/backoff removes staging and prevents reconnect");
+        Console.WriteLine($"Low-speed HTTP fixture: persistent trickle failed after {retries.Length} requests; healthy and both cancellation cases completed.");
     }
 
     private static string GameFile(string root, string slug) =>
@@ -218,18 +285,18 @@ internal static class OnlineHttpTests
     private static string PayloadDirectory(string root, Guid id) =>
         Path.Combine(PortablePaths.GetStagingDirectory(root), "download-tasks", id.ToString("N"), "payload");
 
-    private static Task State(OnlineInstallQueue queue, Guid id, OnlineInstallState state) =>
+    private static Task State(OnlineInstallQueue queue, Guid id, OnlineInstallState state, TimeSpan? timeout = null) =>
         Until(() =>
         {
             var task = queue.Snapshot().Single(t => t.Id == id);
             if (task.State == OnlineInstallState.Failed && state != OnlineInstallState.Failed)
                 throw new InvalidOperationException($"{task.Slug}: {task.Error}");
             return task.State == state;
-        }, $"task {id} reaches {state}");
+        }, $"task {id} reaches {state}", timeout);
 
-    private static async Task Until(Func<bool> condition, string description)
+    private static async Task Until(Func<bool> condition, string description, TimeSpan? wait = null)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(wait ?? TimeSpan.FromSeconds(20));
         try
         {
             while (!condition())
@@ -339,6 +406,10 @@ internal static class OnlineHttpTests
                     await _releaseQueue.Task.WaitAsync(_stop.Token);
 
                 int offset = slug != "pause" && ifRange == ETag && range == $"bytes={cut}-" ? cut : 0;
+                if (slug.StartsWith("slow-", StringComparison.Ordinal) && ifRange == ETag &&
+                    range is not null && range.StartsWith("bytes=", StringComparison.Ordinal) && range.EndsWith('-') &&
+                    int.TryParse(range.AsSpan(6, range.Length - 7), out int parsed) && parsed > 0 && parsed < payload.Length)
+                    offset = parsed;
                 res.StatusCode = offset != 0 ? 206 : 200;
                 res.AddHeader("ETag", slug == "pause" && count > 1 ? "\"fixture-v2\"" : ETag);
                 if (offset != 0)
@@ -356,6 +427,18 @@ internal static class OnlineHttpTests
                     }
                     else
                         await Task.Delay(Timeout.InfiniteTimeSpan, _stop.Token);
+                    return;
+                }
+                if (slug.StartsWith("slow-", StringComparison.Ordinal) && (slug != "slow-resume" || count == 1))
+                {
+                    bool healthy = slug == "slow-healthy";
+                    int chunk = healthy ? 8192 : 512;
+                    for (int pos = offset; pos < payload.Length; pos += chunk)
+                    {
+                        await res.OutputStream.WriteAsync(payload.AsMemory(pos, Math.Min(chunk, payload.Length - pos)), _stop.Token);
+                        await res.OutputStream.FlushAsync(_stop.Token);
+                        await Task.Delay(healthy ? 300 : 150, _stop.Token);
+                    }
                     return;
                 }
                 await res.OutputStream.WriteAsync(payload.AsMemory(offset), _stop.Token);
