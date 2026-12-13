@@ -3,6 +3,10 @@
 
 #include <stdbool.h>
 
+#ifdef _WIN32
+#include "hub_win32_compat.h"
+#endif
+
 /* Copy to a new path without removing the source. */
 int hub_copy_dir(const char *source, const char *destination);
 

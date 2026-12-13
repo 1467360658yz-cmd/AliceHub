@@ -58,6 +58,7 @@ struct config {
 
 	bool joypad;
 	bool echo;
+	bool fullscreen;
 	float text_x_scale;
 	bool manual_text_x_scale;
 	enum resume_save_format save_format;
@@ -188,12 +189,14 @@ bool sys_is_sdl_main_thread(void);
 bool msgskip_get_flag(int msgnum);
 bool msgskip_get_adv_flag(const char *adv_name, int version, int step);
 bool msgskip_is_active(void);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(_WIN32)
 bool text_capture_is_enabled(void);
 void text_capture_push_vm_string(const char *raw, size_t len);
 bool text_inject_is_enabled(void);
 struct string;
 struct string *text_inject_translate_vm_string(const char *raw, size_t len);
+#endif
+#ifdef __ANDROID__
 void text_inject_prefetch_vm_strings(struct string **msgs, int start_idx, int nr_messages);
 #endif
 

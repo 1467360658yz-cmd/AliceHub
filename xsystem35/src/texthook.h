@@ -36,6 +36,10 @@ void texthook_message(const char *m);
 void texthook_newline(void);
 void texthook_nextpage(void);
 void texthook_keywait(void);
+#ifdef ALICEHUB_WINDOWS
+bool texthook_windows_is_inject_enabled(void);
+char *texthook_windows_translate_for_inject(const char *utf8, bool cache_only);
+#endif
 #ifdef __ANDROID__
 void texthook_android_set_capture_enabled(bool enabled);
 uint8_t *texthook_android_poll_captured(int64_t after_seq, size_t *out_len);

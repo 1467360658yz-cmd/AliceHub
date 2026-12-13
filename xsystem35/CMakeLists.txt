@@ -198,7 +198,7 @@ else()  # non-emscripten, non-android
     endif()
   endif()
   pkg_check_modules(FREETYPE REQUIRED IMPORTED_TARGET freetype2)
-  if (WIN32 OR NINTENDO_SWITCH)
+  if ((WIN32 AND NOT ALICEHUB_WINDOWS) OR NINTENDO_SWITCH)
     add_static_library(sdl SDL)
     add_static_library(freetype2 FREETYPE)
     # harfbuzz and graphite2, which the static freetype depends on, are C++ libraries.
@@ -232,6 +232,9 @@ else()  # non-emscripten, non-android
       ALICEHUB_CONTROLS
       ALICEHUB_ENGINE="xsystem35"
     )
+    if (ALICEHUB_WINDOWS)
+      add_compile_definitions(ALICEHUB_WINDOWS SDL_MAIN_HANDLED)
+    endif()
   endif()
 
   option(ENABLE_DEBUGGER "Enable built-in debugger" ON)
@@ -256,14 +259,14 @@ else()  # non-emscripten, non-android
   optional_pkg_check_modules(WEBP IMPORTED_TARGET libwebp)
   if (WEBP_FOUND)
     set(HAVE_WEBP 1)
-    if (WIN32 OR NINTENDO_SWITCH)
+    if ((WIN32 AND NOT ALICEHUB_WINDOWS) OR NINTENDO_SWITCH)
       add_static_library(WebP WEBP)
     else()
       add_library(WebP ALIAS PkgConfig::WEBP)
     endif()
   endif()
 
-  if (WIN32)
+  if (WIN32 AND NOT ALICEHUB_WINDOWS)
     optional_pkg_check_modules(PORTMIDI IMPORTED_TARGET portmidi)
     if (PORTMIDI_FOUND)
       set(HAVE_PORTMIDI 1)

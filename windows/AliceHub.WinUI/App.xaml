@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Application
+    x:Class="AliceHub.WinUI.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+            </ResourceDictionary.MergedDictionaries>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="HubBackgroundBrush" Color="#F3F4F8" />
+                    <SolidColorBrush x:Key="HubSurfaceBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="HubVariantBrush" Color="#ECEEF5" />
+                    <SolidColorBrush x:Key="HubPrimaryBrush" Color="#3F51B5" />
+                    <SolidColorBrush x:Key="HubOnPrimaryBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="HubChipBrush" Color="#E4E7F8" />
+                    <SolidColorBrush x:Key="HubChipTextBrush" Color="#2F3FA6" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Default">
+                    <SolidColorBrush x:Key="HubBackgroundBrush" Color="#0E1014" />
+                    <SolidColorBrush x:Key="HubSurfaceBrush" Color="#181B21" />
+                    <SolidColorBrush x:Key="HubVariantBrush" Color="#242832" />
+                    <SolidColorBrush x:Key="HubPrimaryBrush" Color="#A9B6FF" />
+                    <SolidColorBrush x:Key="HubOnPrimaryBrush" Color="#0F1A5C" />
+                    <SolidColorBrush x:Key="HubChipBrush" Color="#2B3568" />
+                    <SolidColorBrush x:Key="HubChipTextBrush" Color="#C3CCFF" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="HighContrast">
+                    <SolidColorBrush x:Key="HubBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="HubSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="HubVariantBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="HubPrimaryBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="HubOnPrimaryBrush" Color="{ThemeResource SystemColorHighlightTextColor}" />
+                    <SolidColorBrush x:Key="HubChipBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
+                    <SolidColorBrush x:Key="HubChipTextBrush" Color="{ThemeResource SystemColorButtonTextColor}" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+
+            <Style x:Key="HubPageGrid" TargetType="Grid">
+                <Setter Property="MaxWidth" Value="1000" />
+            </Style>
+            <Style x:Key="HubPageTitle" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="24" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+            </Style>
+            <Style x:Key="HubCardTitle" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="16" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+            </Style>
+            <Style x:Key="HubCard" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource HubSurfaceBrush}" />
+                <Setter Property="CornerRadius" Value="22" />
+                <Setter Property="Padding" Value="20" />
+            </Style>
+            <Style x:Key="HubBadge" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource HubChipBrush}" />
+                <Setter Property="CornerRadius" Value="12" />
+                <Setter Property="Padding" Value="9,3" />
+                <Setter Property="HorizontalAlignment" Value="Left" />
+            </Style>
+            <Style x:Key="HubSearchBox" TargetType="TextBox">
+                <Setter Property="MinHeight" Value="0" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="FontSize" Value="14" />
+                <Setter Property="CornerRadius" Value="16" />
+                <Setter Property="Padding" Value="44,14,12,14" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Background" Value="{ThemeResource HubSurfaceBrush}" />
+            </Style>
+            <Style x:Key="HubSecondaryButton" TargetType="Button">
+                <Setter Property="CornerRadius" Value="18" />
+                <Setter Property="MinHeight" Value="36" />
+                <Setter Property="Padding" Value="12,5" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="Background" Value="{ThemeResource HubVariantBrush}" />
+                <Setter Property="Foreground" Value="{ThemeResource HubPrimaryBrush}" />
+            </Style>
+            <Style x:Key="HubPrimaryButton" TargetType="Button" BasedOn="{StaticResource HubSecondaryButton}">
+                <Setter Property="Background" Value="{ThemeResource HubPrimaryBrush}" />
+                <Setter Property="Foreground" Value="{ThemeResource HubOnPrimaryBrush}" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+            </Style>
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>

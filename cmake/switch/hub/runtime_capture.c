@@ -1,4 +1,7 @@
 #include "runtime_capture.h"
+#ifdef _WIN32
+#include "hub_win32_compat.h"
+#endif
 
 #include <errno.h>
 #include <stdio.h>

@@ -28,8 +28,8 @@
 
 typedef struct {
 	void *addr;
-#ifndef _WIN32
 	size_t length;
+#ifndef _WIN32
 	int fd;	 // Emscripten needs fd for mmap kept open.
 	bool writable;
 #endif

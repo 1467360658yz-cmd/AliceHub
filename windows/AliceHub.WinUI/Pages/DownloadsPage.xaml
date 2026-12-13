@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="AliceHub.WinUI.Pages.DownloadsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid RowSpacing="14" Style="{StaticResource HubPageGrid}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <TextBlock x:Name="HeaderTitle" Style="{StaticResource HubPageTitle}" />
+        <ScrollViewer Grid.Row="1">
+            <StackPanel x:Name="TaskList" Spacing="12" />
+        </ScrollViewer>
+    </Grid>
+</Page>

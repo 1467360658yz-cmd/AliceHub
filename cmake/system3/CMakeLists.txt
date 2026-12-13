@@ -2566,6 +2566,8 @@ alicehub_patch_replace(patched_nact_h
 #ifdef __ANDROID__
 	void flush_inject_paragraph(bool next_is_a = false);
 	void prefetch_upcoming_paragraphs();
+#endif
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	void handle_translated_page_break() {
 		cmd_a();
 		if (game_id.is_system1_dps()) {
@@ -2677,7 +2679,7 @@ alicehub_patch_replace(patched_dri_cpp
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/dri.cpp" CONTENT "${patched_dri_cpp}" @ONLY)
 list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/dri.cpp")
 
-# --- Patch sys/nact_gakuenking.cpp (cmd_n D04 bit shift, touch/D-pad input, load_game/troop fixes) ---
+# --- Patch sys/nact_gakuenking.cpp (touch/D-pad input, load_game/troop fixes) ---
 set(orig_gakuenking_cpp "${src}/sys/nact_gakuenking.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_gakuenking_cpp}")
 file(READ "${orig_gakuenking_cpp}" patched_gakuenking_cpp)
@@ -2687,12 +2689,6 @@ alicehub_patch_replace(patched_gakuenking_cpp
 
 bool system3_last_key_from_pointer();]=]
   "Gakuen KING declare system3_last_key_from_pointer")
-alicehub_patch_replace(patched_gakuenking_cpp
-  [=[			D03 = cell & 0xff;
-			D04 = cell & 0x1f;]=]
-  [=[			D03 = cell & 0xff;
-			D04 = (cell >> 8) & 0x1f;]=]
-  "Gakuen KING cmd_n D04 bit shift fix")
 alicehub_patch_replace(patched_gakuenking_cpp
   [=[			if (key & 0x30) {
 				int x, y;
@@ -3829,14 +3825,14 @@ alicehub_patch_replace(patched_ags_window_cpp
 
 void AGS::open_menu_window(int index)
 {]=]
-  [=[#ifdef __ANDROID__
+  [=[#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 void ags_android_clear_pending_menu_draws();
 void ags_android_flush_pending_menu_draws(AGS* ags);
 #endif
 
 void AGS::clear_menu_window()
 {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	ags_android_clear_pending_menu_draws();
 #endif
 	SDL_Rect rect = {0, 0, 640, 480};
@@ -3846,7 +3842,7 @@ void AGS::clear_menu_window()
 
 void AGS::open_menu_window(int index)
 {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	ags_android_flush_pending_menu_draws(this);
 #endif]=]
   "AGS menu batching hooks in clear_menu_window and open_menu_window")
@@ -6016,13 +6012,15 @@ namespace {]=]
 #include <string.h>
 #include <unordered_map>
 #include <vector>
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 #include <cstdlib>
 #include "translated_text.h"
 extern "C" {
 bool alicehub_sys3_is_inject_enabled(void);
 char *alicehub_sys3_translate_for_inject(const char *utf8, bool cache_only);
+#ifdef __ANDROID__
 void alicehub_sys3_prefetch_batch(const char *payload_utf8, size_t len, bool blocking);
+#endif
 }
 bool ags_android_decode_sys3_text(std::string_view raw, bool hankaku, std::string& out_utf8);
 #endif
@@ -6040,7 +6038,7 @@ struct CachedTtfGlyph {
 
 constexpr size_t MAX_TTF_GLYPH_CACHE_ENTRIES = 4096;
 std::unordered_map<uint64_t, CachedTtfGlyph> g_ttf_glyph_cache;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 std::unordered_map<int, TTF_Font*> g_android_cjk_fallback_fonts;
 struct PendingMenuDraw {
 	int pos_x = 0;
@@ -6062,6 +6060,8 @@ TTF_Font* get_android_cjk_fallback_font(int font_size)
 	auto it = g_android_cjk_fallback_fonts.find(font_size);
 	if (it != g_android_cjk_fallback_fonts.end())
 		return it->second;
+	TTF_Font* fb = nullptr;
+#ifdef __ANDROID__
 	static const char* kFallbackPaths[] = {
 		"/system/fonts/NotoSansCJK-Regular.ttc",
 		"/system/fonts/NotoSansSC-Regular.otf",
@@ -6072,12 +6072,12 @@ TTF_Font* get_android_cjk_fallback_font(int font_size)
 		"/system/fonts/HarmonyOS_Sans_SC_Regular.ttf",
 		"/system/fonts/DroidSansFallback.ttf",
 	};
-	TTF_Font* fb = nullptr;
 	for (const char* path : kFallbackPaths) {
 		fb = TTF_OpenFont(path, font_size);
 		if (fb)
 			break;
 	}
+#endif
 	if (!fb) {
 		if (SDL_RWops* rw = open_resource("HanaMinA.ttf", "fonts")) {
 			fb = TTF_OpenFontRW(rw, 1, font_size);
@@ -6200,19 +6200,22 @@ const CachedTtfGlyph& get_cached_ttf_glyph(TTF_Font* font, int font_size, uint32
 
 	CachedTtfGlyph g;
 	TTF_Font* use_font = font;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	if (code >= 0x80) {
 		if (prefer_cjk_fallback) {
 			if (TTF_Font* fb = get_android_cjk_fallback_font(font_size)) {
 				if (TTF_GlyphIsProvided32(fb, code))
 					use_font = fb;
 			}
-		} else if (use_font && !TTF_GlyphIsProvided32(use_font, code)) {
+		}
+#ifdef __ANDROID__
+		else if (use_font && !TTF_GlyphIsProvided32(use_font, code)) {
 			if (TTF_Font* fb = get_android_cjk_fallback_font(font_size)) {
 				if (TTF_GlyphIsProvided32(fb, code))
 					use_font = fb;
 			}
 		}
+#endif
 	}
 #endif
 	if (use_font) {
@@ -6431,7 +6434,7 @@ alicehub_patch_replace(patched_ags_text
 	case 48: font = hFont48; break;
 	case 64: font = hFont64; break;
 	}]=]
-  [=[#ifdef __ANDROID__
+  [=[#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	std::string injected_utf8_storage;
 	bool draw_utf8 = false;
 	if (g_prebuilt_utf8_mode) {
@@ -6478,7 +6481,7 @@ alicehub_patch_replace(patched_ags_text
 	}
 #endif
 	if (g_pc98_font.loaded && !is_utf8_encoding_name(g_nact->game_id.encoding)
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	    && !draw_utf8
 #endif
 	) {
@@ -6585,7 +6588,7 @@ alicehub_patch_replace(patched_ags_text
 		} else {
 			if (!draw_menu)
 				texthook_character(g_nact->get_scenario_page(), code);]=]
-  [=[#ifdef __ANDROID__
+  [=[#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	if (draw_utf8) {
 		if (TTF_Font* fb = get_android_cjk_fallback_font(effective_font_size)) {
 			ascent = TTF_FontAscent(fb);
@@ -6630,7 +6633,7 @@ alicehub_patch_replace(patched_ags_text
 	};
 #endif
 	while (!string.empty()) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 		int code;
 		if (draw_utf8) {
 			code = decode_utf8_next(string);
@@ -6680,7 +6683,7 @@ alicehub_patch_replace(patched_ags_text
 
 		// 文字出力
 		if (
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 		    !draw_utf8 &&
 #endif
 		    GAIJI_FIRST <= code && code <= GAIJI_LAST) {
@@ -6689,7 +6692,7 @@ alicehub_patch_replace(patched_ags_text
 			dest_x += ctx.font_size;
 		} else {
 			if (!draw_menu
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 			    && !draw_utf8
 #endif
 			)
@@ -6712,7 +6715,7 @@ alicehub_patch_replace(patched_ags_text
 				effective_font_size,
 				code < 0 ? 0u : static_cast<uint32_t>(code),
 				antialias
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 				, draw_utf8
 #endif
 			);
@@ -6766,7 +6769,7 @@ void EMSCRIPTEN_KEEPALIVE ags_setAntialiasedStringMode(int on) {
   [=[void ags_ttf_glyph_cache_clear()
 {
 	g_ttf_glyph_cache.clear();
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	g_pending_menu_draws.clear();
 	for (auto& kv : g_android_cjk_fallback_fonts) {
 		if (kv.second)
@@ -6776,7 +6779,7 @@ void EMSCRIPTEN_KEEPALIVE ags_setAntialiasedStringMode(int on) {
 #endif
 }
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 bool ags_android_decode_sys3_text(std::string_view raw, bool hankaku, std::string& out_utf8)
 {
 	out_utf8.clear();
@@ -6843,6 +6846,7 @@ void ags_android_flush_pending_menu_draws(AGS* ags)
 	g_pending_menu_draws.clear();
 
 	if (alicehub_sys3_is_inject_enabled()) {
+#ifdef __ANDROID__
 		std::string payload;
 		for (const auto& item : items) {
 			if (item.decoded_utf8.empty())
@@ -6854,12 +6858,18 @@ void ags_android_flush_pending_menu_draws(AGS* ags)
 		if (!payload.empty()) {
 			// Submit priority menu batch asynchronously (even with lookahead off), then wait while pumping SDL events.
 			alicehub_sys3_prefetch_batch(payload.data(), payload.size(), true);
-			for (const auto& item : items) {
-				if (item.decoded_utf8.empty())
-					continue;
-				char *tr = alicehub_sys3_translate_for_inject(item.decoded_utf8.c_str(), false);
-				std::free(tr);
-			}
+		}
+#endif
+		bool cache_only = false;
+		for (const auto& item : items) {
+			if (item.decoded_utf8.empty())
+				continue;
+			char *tr = alicehub_sys3_translate_for_inject(item.decoded_utf8.c_str(), cache_only);
+#ifdef ALICEHUB_WINDOWS
+			if (!tr)
+				cache_only = true;
+#endif
+			std::free(tr);
 		}
 	}
 
@@ -7057,7 +7067,8 @@ alicehub_patch_replace(patched_ags_cpp
   [=[	SDL_SetWindowSize(g_window, window_width, window_height);
 	SDL_RenderSetLogicalSize(g_renderer, window_width, window_height);]=]
   [=[#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__)
-	SDL_SetWindowSize(g_window, window_width, window_height);
+	if (!(SDL_GetWindowFlags(g_window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)))
+		SDL_SetWindowSize(g_window, window_width, window_height);
 #endif
 	SDL_RenderSetLogicalSize(g_renderer, window_width, window_height);]=]
   "AGS::AGS skip SDL_SetWindowSize on mobile")
@@ -7349,7 +7360,8 @@ alicehub_patch_replace(patched_ags_cpp
 			scanline_texture = NULL;
 		}
 #if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__)
-		SDL_SetWindowSize(g_window, window_width, window_height);
+		if (!(SDL_GetWindowFlags(g_window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)))
+			SDL_SetWindowSize(g_window, window_width, window_height);
 #endif
 		SDL_RenderSetLogicalSize(g_renderer, window_width, window_height);
 		sdlTexture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, screen_width, screen_height);
@@ -7865,6 +7877,14 @@ alicehub_patch_replace(patched_sdlmain_cpp
 	g_renderer = SDL_CreateRenderer(g_window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
 	if (!g_renderer)
 		g_renderer = SDL_CreateRenderer(g_window, -1, 0);
+#ifdef ALICEHUB_WINDOWS
+	{
+		const char *fs_env = getenv("ALICEHUB_FULLSCREEN");
+		if (fs_env && (!strcmp(fs_env, "1") || !strcmp(fs_env, "true") || !strcmp(fs_env, "on"))) {
+			SDL_SetWindowFullscreen(g_window, SDL_WINDOW_FULLSCREEN_DESKTOP);
+		}
+	}
+#endif
 #endif]=]
   "sdlmain.cpp VSync and Android developer renderer with fallback")
 alicehub_patch_replace(patched_sdlmain_cpp
@@ -8170,6 +8190,9 @@ elseif(ALICEHUB_LINUX)
     ALICEHUB_RUNTIME_MENU
     ALICEHUB_CONTROLS
     ALICEHUB_ENGINE="system3")
+  if(ALICEHUB_WINDOWS)
+    target_compile_definitions(system3 PRIVATE ALICEHUB_WINDOWS SDL_MAIN_HANDLED)
+  endif()
   target_include_directories(system3 PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../switch"
     "${CMAKE_CURRENT_SOURCE_DIR}/../switch/hub")
@@ -8191,6 +8214,30 @@ elseif(ALICEHUB_LINUX)
   string(REPLACE "if(!use_profile && SDL_GameControllerGetButton(sdl_gamecontroller, SDL_CONTROLLER_BUTTON_DPAD_" "if((!use_profile && SDL_GameControllerGetButton(sdl_gamecontroller, SDL_CONTROLLER_BUTTON_DPAD_" linux_input "${linux_input}")
   string(REPLACE ") || SDL_GameControllerGetAxis" ")) || SDL_GameControllerGetAxis" linux_input "${linux_input}")
   string(REPLACE "${return_keys}" "\tif (use_profile)\n\t\tval |= switch_controls_buttons(switch_controls_gamecontroller(sdl_gamecontroller)) & 0xff;\n${return_keys}" linux_input "${linux_input}")
+  if(ALICEHUB_WINDOWS)
+    string(REPLACE "${controller_poll}" "\tif (!windows_controls_profile() && sdl_gamecontroller) {" linux_input "${linux_input}")
+    string(REPLACE "\tif (use_profile)\n\t\tval |= switch_controls_buttons(switch_controls_gamecontroller(sdl_gamecontroller)) & 0xff;"
+      [=[	if (use_profile) {
+		uint32_t physical = switch_controls_gamecontroller(sdl_gamecontroller);
+		if (windows_controls_profile() && sdl_gamecontroller)
+			physical |= windows_controls_stick(
+				SDL_GameControllerGetAxis(sdl_gamecontroller, SDL_CONTROLLER_AXIS_LEFTX),
+				SDL_GameControllerGetAxis(sdl_gamecontroller, SDL_CONTROLLER_AXIS_LEFTY));
+		val |= switch_controls_buttons(physical) & 0xff;
+	}]=] linux_input "${linux_input}")
+    string(REPLACE "${touch_dispatch}"
+      [=[void NACT::handle_event(SDL_Event e)
+{
+	if (e.type == SDL_CONTROLLERDEVICEADDED || e.type == SDL_CONTROLLERDEVICEREMOVED) {
+		if (sdl_gamecontroller && !SDL_GameControllerGetAttached(sdl_gamecontroller)) {
+			SDL_GameControllerClose(sdl_gamecontroller);
+			sdl_gamecontroller = nullptr;
+		}
+		for (int i = 0; !sdl_gamecontroller && i < SDL_NumJoysticks(); ++i)
+			if (SDL_IsGameController(i))
+				sdl_gamecontroller = SDL_GameControllerOpen(i);
+	}]=] linux_input "${linux_input}")
+  endif()
   set(input_pump "void NACT::pump_events()\n{\n")
   string(FIND "${linux_input}" "${input_pump}" pump_offset)
   if(pump_offset EQUAL -1)
@@ -8207,8 +8254,8 @@ elseif(ALICEHUB_LINUX)
   if(offset EQUAL -1)
     message(FATAL_ERROR "Could not apply System 3 Linux overlay draw patch")
   endif()
-  string(REPLACE "${present}" "\tswitch_controls_draw_sdl(g_renderer);\n${present}" linux_ags "${linux_ags}")
-  file(CONFIGURE OUTPUT ags.cpp CONTENT "#include \"hub/controller_runtime.h\"\n${linux_ags}" @ONLY)
+  string(REPLACE "${present}" "\tswitch_controls_draw_sdl(g_renderer);\n${present}\n\tperf_record_sdl_present(\"system3\", g_renderer);" linux_ags "${linux_ags}")
+  file(CONFIGURE OUTPUT ags.cpp CONTENT "#include \"hub/controller_runtime.h\"\n#include \"perf_telemetry.h\"\n${linux_ags}" @ONLY)
   list(APPEND vm_sources "${CMAKE_CURRENT_BINARY_DIR}/ags.cpp")
   set(linux_main "${patched_sdlmain_cpp}")
   set(main_entry "int main(int argc, char *argv[])\n{")
@@ -8220,9 +8267,14 @@ elseif(ALICEHUB_LINUX)
     endif()
   endforeach()
   string(REPLACE "${main_entry}" "${main_entry}\n\t{\n\t\tconst char *game_dir = getenv(\"ALICEHUB_GAME_DIR\");\n\t\tif (game_dir && *game_dir)\n\t\t\tswitch_controls_load(\"system3\", game_dir);\n\t}" linux_main "${linux_main}")
+  if(ALICEHUB_WINDOWS)
+    string(REPLACE "switch_controls_load(\"system3\", game_dir);"
+      "switch_controls_load(\"system3\", game_dir);\n\t\tif (windows_controls_profile() && switch_controls_touch_enabled())\n\t\t\tSDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, \"0\");"
+      linux_main "${linux_main}")
+  endif()
   string(REPLACE "${fatal_dialog}" "\talicehub_switch_set_launch_error(buf);\n\t{\n\t\tconst char *err_file = getenv(\"ALICEHUB_ERROR_FILE\");\n\t\tif (!err_file || !*err_file)\n\t\t\tSDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, \"system3\", buf, g_window);\n\t}" linux_main "${linux_main}")
   set(sdlmain_source "${CMAKE_CURRENT_BINARY_DIR}/sdlmain.cpp")
-  file(CONFIGURE OUTPUT "${sdlmain_source}" CONTENT "#include <stdlib.h>\n#include \"launcher.h\"\n#include \"hub/controller_runtime.h\"\n${linux_main}" @ONLY)
+  file(CONFIGURE OUTPUT "${sdlmain_source}" CONTENT "#include <stdlib.h>\n#include <string.h>\n#include \"launcher.h\"\n#include \"hub/controller_runtime.h\"\n${linux_main}" @ONLY)
   find_package(ZLIB REQUIRED)
   find_package(Threads REQUIRED)
   target_sources(system3 PRIVATE
@@ -8231,9 +8283,14 @@ elseif(ALICEHUB_LINUX)
     ../switch/hub/runtime_capture.c
     ../switch/hub/controller_profile.c
     ../switch/hub/controller_runtime.c
-    ../switch/hub/model.c
-    ../switch/hub/platform_linux.c)
-  target_link_libraries(system3 PRIVATE ZLIB::ZLIB Threads::Threads m)
+    ../switch/hub/model.c)
+  if(ALICEHUB_WINDOWS)
+    target_sources(system3 PRIVATE ../switch/hub/platform_win32.c)
+    target_link_libraries(system3 PRIVATE ZLIB::ZLIB Iconv::Iconv Threads::Threads m shell32 ole32 uuid ws2_32)
+  else()
+    target_sources(system3 PRIVATE ../switch/hub/platform_linux.c)
+    target_link_libraries(system3 PRIVATE ZLIB::ZLIB Threads::Threads m)
+  endif()
 else()
   add_executable(system3 "${src}/generic/nact_generic.cpp")
 endif()
@@ -8246,7 +8303,7 @@ file(READ "${src}/texthook.cpp" patched_texthook_cpp)
 alicehub_patch_replace(patched_texthook_cpp
   [=[#include "texthook.h"]=]
   [=[#include "texthook.h"
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 extern "C" {
 void alicehub_sys3_texthook_char(int page, int c);
 void alicehub_sys3_texthook_newline(void);
@@ -8283,14 +8340,14 @@ void texthook_keywait(void) {
 		suppression_state = suppression_set.count(page) ? SUPPRESSING : EMITTING;
 	if (suppression_state == SUPPRESSING)
 		return;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	alicehub_sys3_texthook_char(page, c);
 #endif
 	handler->character(page, c);
 }
 
 void texthook_newline(void) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	alicehub_sys3_texthook_newline();
 #endif
 	handler->newline();
@@ -8298,7 +8355,7 @@ void texthook_newline(void) {
 }
 
 void texthook_nextpage(void) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	alicehub_sys3_texthook_nextpage();
 #endif
 	handler->nextpage();
@@ -8306,7 +8363,7 @@ void texthook_nextpage(void) {
 }
 
 void texthook_keywait(void) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	alicehub_sys3_texthook_keywait();
 #endif
 	handler->keywait();
@@ -8337,7 +8394,8 @@ target_include_directories(system3 PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${src}
   "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(system3 PRIVATE cxx_std_17)
 target_link_libraries(system3 PRIVATE SDL2::SDL2 Freetype::Freetype)
-set_target_properties(system3 PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden
+set_target_properties(system3 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
+  C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden
   VISIBILITY_INLINES_HIDDEN ON)
 
 install(TARGETS system3)

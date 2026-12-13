@@ -1110,6 +1110,23 @@ int main(void) {
             asan=True,
         )
 
+    def test_utf8_to_gbk_advances_across_multibyte_input_in_release_build(self):
+        harness = r"""
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "utfsjis.h"
+
+int main(void) {
+    uint8_t *gbk = utf2gbk((const uint8_t *)"A\xe4\xb8\xad\xe6\x96\x87\xf0\x9f\x98\x80" "Z");
+    assert(gbk != NULL && strcmp((const char *)gbk, "A\xd6\xd0\xce\xc4?Z") == 0);
+    free(gbk);
+    return 0;
+}
+"""
+        compile_and_run_c(harness, [XSYS35_SRC / "utfsjis.c"], extra_cflags=["-O3"])
+
     def test_sys35_source_audit_invariants(self):
         """Verify remaining xsystem35 module/source fixes (NFD kaerunyo, sprite_msg, cmd2F60, oujimisc, dDemo, Sh*, sactlog, profile, cdrom.mp3, iOS relaunch)."""
         esc = (XSYS35_SRC / "escalayer_modifier.c").read_text(encoding="utf-8")

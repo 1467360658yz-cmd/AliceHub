@@ -3,9 +3,12 @@ package io.github.kichikuou.xsystem4;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
+import android.text.method.PasswordTransformationMethod;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.EditText;
 
 import org.junit.After;
 import org.junit.Before;
@@ -29,6 +32,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
@@ -508,6 +512,29 @@ public class WebDavSaveSyncTest {
         assertTrue("Expected horizontal padding on Test button", btnTest.getPaddingLeft() > 0 && btnTest.getPaddingRight() > 0);
         assertTrue("Expected horizontal padding on Sync button", btnSync.getPaddingLeft() > 0 && btnSync.getPaddingRight() > 0);
         assertTrue("Expected vertical padding on Test button", btnTest.getPaddingTop() > 0 && btnTest.getPaddingBottom() > 0);
+        dlg.dismiss();
+    }
+
+    @Test
+    public void webDavPasswordStartsMaskedAndCanBeShownAndHidden() {
+        SettingsActivity activity = Robolectric.buildActivity(SettingsActivity.class).create().start().resume().get();
+        activity.findViewById(R.id.row_settings_webdav).performClick();
+        ShadowLooper.idleMainLooper();
+
+        AlertDialog dlg = ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull(dlg);
+        ArrayList<View> buttons = new ArrayList<>();
+        dlg.getWindow().getDecorView().findViewsWithText(
+                buttons, activity.getString(R.string.webdav_show_password), View.FIND_VIEWS_WITH_TEXT);
+        assertEquals(1, buttons.size());
+        View toggle = buttons.get(0);
+        EditText password = (EditText) ((ViewGroup) toggle.getParent()).getChildAt(0);
+        password.setText("fixture-password");
+        assertTrue(password.getTransformationMethod() instanceof PasswordTransformationMethod);
+        toggle.performClick();
+        assertFalse(password.getTransformationMethod() instanceof PasswordTransformationMethod);
+        toggle.performClick();
+        assertTrue(password.getTransformationMethod() instanceof PasswordTransformationMethod);
         dlg.dismiss();
     }
 

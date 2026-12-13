@@ -1873,6 +1873,10 @@ int main(int argc, char **argv) {
     gsave_free(gs);
 
     // Create a stale sidecar first to verify write_group_save_comment removes it!
+    int detected_version;
+    bool detected_encryption;
+    assert(strcmp(savedata_identify_save_file(p1, &detected_version, &detected_encryption), "gsave") == 0);
+    assert(detected_version == 8 && !detected_encryption);
     char stale[1024];
     snprintf(stale, sizeof(stale), "%s.comment", p1);
     FILE *sfp = fopen(stale, "wb");
@@ -2300,6 +2304,12 @@ int main(int argc, char **argv) {
     char *exp_rsm7 = savedir_path("exported_rsm7.asd");
     assert(savedata_export_pc_file_with_ain(enc_rsm7, exp_rsm7, NULL));
     assert(!file_is_encrypted_gd(exp_rsm7));
+    int detected_version;
+    bool detected_encryption;
+    assert(strcmp(savedata_identify_save_file(enc_rsm7, &detected_version, &detected_encryption), "rsm") == 0);
+    assert(detected_version == 7 && detected_encryption);
+    assert(strcmp(savedata_identify_save_file(exp_rsm7, &detected_version, &detected_encryption), "rsm") == 0);
+    assert(detected_version == 7 && !detected_encryption);
     free(enc_rsm7); free(exp_rsm7);
 
     // Encrypted RSM v6 with ain_path == NULL stays encrypted (AIN v4 uses RSM v6!),

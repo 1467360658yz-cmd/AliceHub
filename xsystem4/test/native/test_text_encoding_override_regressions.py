@@ -292,7 +292,10 @@ int main(void) {
         self.assertIn("TEXT_ENCODING_UTF8", sys4_c)
         self.assertIn("should_enable_utf8_for_ain(ain_path)", sys4_c)
         self.assertIn("config.text_encoding == TEXT_ENCODING_AUTO && !sys4_source_is_utf8 && ain_content_is_utf8(ain)", sys4_c)
-        self.assertIn("parts_set_allow_mixed_display_text(config.text_encoding == TEXT_ENCODING_AUTO);", sys4_c)
+        self.assertIn(
+            "parts_set_allow_mixed_display_text(!sys4_has_mai_word_table() && config.text_encoding == TEXT_ENCODING_AUTO);",
+            sys4_c,
+        )
 
         sys35_h = (XSYS35_DIR / "src" / "nact.h").read_text(encoding="utf-8")
         self.assertIn("extern void sys_resetCharacterEncoding(void);", sys35_h)

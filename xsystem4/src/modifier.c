@@ -849,7 +849,7 @@ static void persist_modifier_config_from_native(int lock_mask)
 
 #endif
 
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS) || defined(MODIFIER_STANDALONE_TEST) || defined(MODIFIER_OFFLINE_ONLY)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS) || defined(ALICEHUB_WINDOWS) || defined(MODIFIER_STANDALONE_TEST) || defined(MODIFIER_OFFLINE_ONLY)
 
 static int32_t gs_get_field_int(struct gsave *gs, int32_t rec_idx, const char *name1, const char *name2, int32_t def_val)
 {
@@ -999,6 +999,13 @@ static char *read_local_save_summary_str(const char *path)
 	enum savefile_error serr;
 	struct gsave *gs = gsave_read(path, &serr);
 	cJSON *root = cJSON_CreateObject();
+#ifdef ALICEHUB_WINDOWS
+	if (gs && !gs_find_global(gs, "g_gameContext", NULL) && !gs_find_global(gs, GBK_BATTLE_COUNT, SJIS_BATTLE_COUNT)) {
+		gsave_free(gs);
+		gs = NULL;
+		serr = SAVEFILE_UNSUPPORTED_FORMAT;
+	}
+#endif
 	if (!gs) {
 		cJSON_AddBoolToObject(root, "valid", false);
 		cJSON_AddStringToObject(root, "error", savefile_strerror(serr));
@@ -1112,6 +1119,12 @@ static bool write_local_save_mod_str(const char *path, const char *mod_json_str)
 
 	enum savefile_error serr;
 	struct gsave *gs = gsave_read(path, &serr);
+#ifdef ALICEHUB_WINDOWS
+	if (gs && !gs_find_global(gs, "g_gameContext", NULL) && !gs_find_global(gs, GBK_BATTLE_COUNT, SJIS_BATTLE_COUNT)) {
+		gsave_free(gs);
+		gs = NULL;
+	}
+#endif
 	if (!gs) {
 		cJSON_Delete(mod);
 		return false;
@@ -10264,7 +10277,7 @@ static int get_game_lock_mask(const int *target)
 #endif
 #endif
 
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS) || defined(MODIFIER_OFFLINE_ONLY)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS) || defined(ALICEHUB_WINDOWS) || defined(MODIFIER_OFFLINE_ONLY)
 char *modifier_api_read_local_save_summary(const char *path)
 {
 	if (!path)
@@ -10289,6 +10302,93 @@ bool modifier_api_write_global_save_mod(const char *global_path, const char *col
 	if (!mod_json)
 		return false;
 	return write_global_save_mod_str(global_path ? global_path : "", collection_path ? collection_path : "", mod_json);
+}
+#endif
+
+#ifdef ALICEHUB_WINDOWS
+static bool rsm_comment_encoding(const char *encoding)
+{
+	return !strcmp(encoding, "sjis") || !strcmp(encoding, "gbk") || !strcmp(encoding, "utf8");
+}
+
+char *modifier_api_read_rsm_comments(const char *path, const char *encoding)
+{
+	if (!rsm_comment_encoding(encoding))
+		return NULL;
+	enum savefile_error error;
+	struct rsave *save = rsave_read(path, RSAVE_READ_ALL, &error);
+	if (!save)
+		return NULL;
+	cJSON *root = cJSON_CreateObject();
+	cJSON_AddNumberToObject(root, "version", save->version);
+	cJSON *comments = cJSON_AddArrayToObject(root, "comments");
+	for (int i = 0; i < save->nr_comments; i++) {
+		const char *s = save->comments[i];
+		char *utf = !strcmp(encoding, "utf8") ? sanitize_utf8_alloc(s, strlen(s))
+			: mod_cjk2utf_enc_safe(s, strlen(s), !strcmp(encoding, "gbk"));
+		cJSON_AddItemToArray(comments, cJSON_CreateString(utf));
+		free(utf);
+	}
+	char *json = cJSON_PrintUnformatted(root);
+	cJSON_Delete(root);
+	rsave_free(save);
+	return json;
+}
+
+bool modifier_api_write_rsm_comments(const char *path, const char *encoding, const char *mod_json)
+{
+	if (!rsm_comment_encoding(encoding))
+		return false;
+	enum savefile_error error;
+	struct savefile *container = savefile_read(path, &error);
+	if (!container)
+		return false;
+	struct rsave *save = xcalloc(1, sizeof(struct rsave));
+	cJSON *root = cJSON_Parse(mod_json);
+	cJSON *changes = cJSON_GetObjectItemCaseSensitive(root, "comments");
+	bool ok = false;
+	if (!cJSON_IsArray(changes) || rsave_parse(container->buf, container->len, RSAVE_READ_ALL, save) != SAVEFILE_SUCCESS
+	    || save->version < 7 || cJSON_GetArraySize(changes) != save->nr_comments)
+		goto done;
+
+	int index = 0;
+	cJSON *value;
+	cJSON_ArrayForEach(value, changes) {
+		if (cJSON_IsNull(value)) {
+			index++;
+			continue;
+		}
+		if (!cJSON_IsString(value))
+			goto done;
+		bool gbk = !strcmp(encoding, "gbk");
+		bool utf8 = !strcmp(encoding, "utf8");
+		char *encoded = utf8 ? strdup(value->valuestring) : utf2cjk(value->valuestring, 0, gbk);
+		if (!encoded)
+			goto done;
+		char *roundtrip = utf8 ? sanitize_utf8_alloc(encoded, strlen(encoded)) : cjk2utf(encoded, 0, gbk);
+		bool matches = roundtrip && !strcmp(roundtrip, value->valuestring);
+		free(roundtrip);
+		if (!matches) {
+			free(encoded);
+			goto done;
+		}
+		free(save->comments[index]);
+		save->comments[index++] = encoded;
+	}
+
+	char *tmp = NULL;
+	FILE *out = atomic_save_open(path, "wb", &tmp);
+	if (out) {
+		if (rsave_write(save, out, container->encrypted, container->compression_level) == SAVEFILE_SUCCESS)
+			ok = atomic_save_commit(out, path, tmp, false);
+		else
+			atomic_save_abort(out, tmp);
+	}
+done:
+	cJSON_Delete(root);
+	rsave_free(save);
+	savefile_free(container);
+	return ok;
 }
 #endif
 
@@ -10487,6 +10587,21 @@ void modifier_api_set_ctrl_skip(bool enabled)
 bool modifier_api_get_ctrl_skip(void)
 {
 	return input_get_touch_ctrl_skip();
+}
+
+bool modifier_api_is_movie_playing(void)
+{
+	return input_is_movie_playing();
+}
+
+uint32_t modifier_api_movie_playback_seq(void)
+{
+	return input_get_movie_playback_seq();
+}
+
+bool modifier_api_request_movie_skip(void)
+{
+	return input_request_movie_skip();
 }
 
 void modifier_api_restart_game(void)

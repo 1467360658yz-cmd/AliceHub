@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="AliceHub.WinUI.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="AliceHub">
+    <Grid x:Name="RootGrid" Background="{ThemeResource HubBackgroundBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Unified borderless title bar + top navigation -->
+        <Grid Grid.Row="0">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="48" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition x:Name="RightCaptionInsetColumn" Width="138" />
+            </Grid.ColumnDefinitions>
+
+            <Border x:Name="NarrowTitleBar" Background="Transparent" />
+            <Grid x:Name="NavigationBar" Padding="16,0,8,0" ColumnSpacing="4">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Border x:Name="TitleBarIconContainer" Width="22" Height="22" CornerRadius="6" Margin="0,0,4,0" VerticalAlignment="Center">
+                        <Image x:Name="TitleBarAppIcon" Width="22" Height="22" Stretch="UniformToFill" />
+                    </Border>
+                    <Button x:Name="NavLibraryButton" Tag="library" Style="{StaticResource HubSecondaryButton}"
+                            Padding="12,6" MinHeight="34" CornerRadius="14" Click="NavTabButton_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE8F1;" FontSize="14" />
+                            <TextBlock x:Name="NavLibraryLabel" Text="Library" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="NavStoreButton" Tag="store" Style="{StaticResource HubSecondaryButton}"
+                            Padding="12,6" MinHeight="34" CornerRadius="14" Click="NavTabButton_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE719;" FontSize="14" />
+                            <TextBlock x:Name="NavStoreLabel" Text="Store" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="NavDownloadsButton" Tag="downloads" Style="{StaticResource HubSecondaryButton}"
+                            Padding="12,6" MinHeight="34" CornerRadius="14" Click="NavTabButton_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE896;" FontSize="14" />
+                            <TextBlock x:Name="NavDownloadsLabel" Text="Downloads" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="NavSavesButton" Tag="saves" Style="{StaticResource HubSecondaryButton}"
+                            Padding="12,6" MinHeight="34" CornerRadius="14" Click="NavTabButton_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE74E;" FontSize="14" />
+                            <TextBlock x:Name="NavSavesLabel" Text="Saves" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+
+                <!-- Draggable title bar region -->
+                <Border x:Name="AppTitleBar" Grid.Column="1" MinWidth="24" Background="Transparent" VerticalAlignment="Stretch" />
+
+                <Button x:Name="NavSettingsButton" Grid.Column="2" Tag="settings" Style="{StaticResource HubSecondaryButton}"
+                        Padding="12,6" MinHeight="34" CornerRadius="14" VerticalAlignment="Center"
+                        Click="NavTabButton_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon Glyph="&#xE713;" FontSize="14" />
+                        <TextBlock x:Name="NavSettingsLabel" Text="Settings" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+            </Grid>
+        </Grid>
+
+        <StackPanel Grid.Row="1" Spacing="6" MaxWidth="1000" Margin="20,6,20,0">
+            <InfoBar x:Name="StatusBanner" IsOpen="False" IsClosable="True" />
+            <InfoBar x:Name="UpdateBanner" IsOpen="False" IsClosable="True">
+                <InfoBar.ActionButton>
+                    <Button x:Name="ViewUpdateButton" Click="ViewUpdateButton_Click" />
+                </InfoBar.ActionButton>
+            </InfoBar>
+        </StackPanel>
+
+        <Border Grid.Row="2" Padding="20,12,20,0">
+            <Frame x:Name="ContentFrame" />
+        </Border>
+
+        <Button Grid.Row="3" Style="{StaticResource HubPrimaryButton}" MaxWidth="620"
+                HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                Height="44" Margin="20,12" Click="ImportShortcut_Click">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <SymbolIcon Symbol="Add" />
+                <TextBlock x:Name="ImportShortcutLabel" VerticalAlignment="Center" />
+            </StackPanel>
+        </Button>
+    </Grid>
+</Window>

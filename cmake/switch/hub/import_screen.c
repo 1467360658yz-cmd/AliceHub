@@ -30,11 +30,24 @@ static struct {
 
 static bool at_fs_root(const char *dir)
 {
-#ifdef ALICEHUB_LINUX
+#ifdef ALICEHUB_WINDOWS
+    return !dir || dir[0] == '\0';
+#elif defined(ALICEHUB_LINUX)
     return !strcmp(dir, "/");
 #else
     return !strcmp(dir, "sdmc:/");
 #endif
+}
+
+static bool can_import_dir(const char *dir)
+{
+    if (at_fs_root(dir))
+        return false;
+#ifdef ALICEHUB_WINDOWS
+    if (strlen(dir) == 3 && dir[1] == ':' && dir[2] == '/')
+        return false;
+#endif
+    return true;
 }
 
 static void clear_files(void)
@@ -55,6 +68,29 @@ static int file_order(const void *a, const void *b)
 static bool read_files(void)
 {
     clear_files();
+#ifdef ALICEHUB_WINDOWS
+    if (screen.dir[0] == '\0') {
+        for (char drv = 'A'; drv <= 'Z'; ++drv) {
+            char root[4] = {drv, ':', '/', '\0'};
+            struct stat st;
+            if (stat(root, &st) != 0 || !S_ISDIR(st.st_mode))
+                continue;
+            FileItem *files = realloc(screen.files, (screen.count + 1) * sizeof(*files));
+            if (!files) {
+                clear_files();
+                return false;
+            }
+            screen.files = files;
+            char *name = strdup(root);
+            if (!name) {
+                clear_files();
+                return false;
+            }
+            screen.files[screen.count++] = (FileItem){name, true};
+        }
+        return true;
+    }
+#endif
     DIR *d = opendir(screen.dir);
     if (!d) return false;
     size_t capacity = 0;
@@ -67,6 +103,7 @@ static bool read_files(void)
             break;
         }
         if (!import_leaf(e->d_name) || import_skip(e->d_name, true)) continue;
+#if defined(DT_DIR) && defined(DT_REG) && defined(DT_UNKNOWN)
         bool folder = e->d_type == DT_DIR;
         bool regular = e->d_type == DT_REG;
         if (e->d_type == DT_UNKNOWN) {
@@ -76,6 +113,13 @@ static bool read_files(void)
             folder = S_ISDIR(st.st_mode);
             regular = S_ISREG(st.st_mode);
         }
+#else
+        char path[HUB_PATH_SIZE];
+        struct stat st;
+        if (!import_path(path, screen.dir, e->d_name) || lstat(path, &st)) continue;
+        bool folder = S_ISDIR(st.st_mode);
+        bool regular = S_ISREG(st.st_mode);
+#endif
         if (!folder && !(regular && (import_suffix(e->d_name, ".zip") ||
                          import_suffix(e->d_name, ".iso") || import_suffix(e->d_name, ".mdf") ||
                          import_is_pc98_image(e->d_name))))
@@ -233,14 +277,16 @@ static void draw(HubApp *app, size_t *focus, const HubGame *unused)
         }
     }
     if (!screen.running) {
-        hub_heading(app, hub_tr("导入本地游戏", "ローカルゲームをインポート", "Import local game"), screen.dir);
+        const char *dir_label = screen.dir[0] ? screen.dir
+            : hub_tr("此电脑（选择磁盘）", "PC（ドライブを選択）", "This PC (Select Drive)");
+        hub_heading(app, hub_tr("导入本地游戏", "ローカルゲームをインポート", "Import local game"), dir_label);
         hub_list(app, screen.count ? screen.count : 1, *focus, file_item, NULL);
         hub_hints_extra(app,
                         screen.count ? (screen.files[*focus].folder
                             ? hub_tr("打开", "開く", "Open")
                             : hub_tr("导入", "インポート", "Import")) : NULL,
                         hub_tr("返回", "戻る", "Back"),
-                        !at_fs_root(screen.dir) ? hub_tr("导入当前目录", "このフォルダーをインポート", "Import folder") : NULL,
+                        can_import_dir(screen.dir) ? hub_tr("导入当前目录", "このフォルダーをインポート", "Import folder") : NULL,
                         NULL, screen.count > 5);
         return;
     }
@@ -280,7 +326,16 @@ static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput ev
         }
         char *slash = strrchr(screen.dir, '/');
         *focus = 0;
-#ifdef ALICEHUB_LINUX
+#ifdef ALICEHUB_WINDOWS
+        if (strlen(screen.dir) == 3 && screen.dir[1] == ':' && screen.dir[2] == '/')
+            screen.dir[0] = 0;
+        else if (slash == screen.dir + 2 && screen.dir[1] == ':')
+            slash[1] = 0;
+        else if (slash)
+            *slash = 0;
+        else
+            screen.dir[0] = 0;
+#elif defined(ALICEHUB_LINUX)
         if (slash == screen.dir)
             slash[1] = 0;
         else if (slash)
@@ -292,14 +347,23 @@ static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput ev
         if (!read_files()) hub_dialog(app, hub_tr("无法打开文件夹", "フォルダーを開けません", "Could not open folder"), screen.dir);
         return true;
     }
-    if (event == HUB_ACTION && !at_fs_root(screen.dir)) {
+    if (event == HUB_ACTION && can_import_dir(screen.dir)) {
         start(app, screen.dir);
         return true;
     }
     if (event == HUB_CONFIRM && *focus < screen.count) {
         const FileItem *item = &screen.files[*focus];
         char path[HUB_PATH_SIZE];
-        if (!import_path(path, screen.dir, item->name)) {
+        bool ok_path = false;
+#ifdef ALICEHUB_WINDOWS
+        if (screen.dir[0] == '\0')
+            ok_path = (size_t)snprintf(path, sizeof(path), "%s", item->name) < sizeof(path);
+        else
+            ok_path = import_path(path, screen.dir, item->name);
+#else
+        ok_path = import_path(path, screen.dir, item->name);
+#endif
+        if (!ok_path) {
             hub_dialog(app,
                        hub_tr("路径过长", "パスが長すぎます", "Path is too long"),
                        hub_tr("请将游戏移动到更短的路径。", "ゲームをより短いパスに移動してください。", "Move the game to a shorter path."));

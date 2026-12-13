@@ -1,5 +1,8 @@
 #include <SDL.h>
 #include <string>
+#ifdef ALICEHUB_WINDOWS
+#include "../windows/game_translation.h"
+#endif
 #if defined(__ANDROID__) || defined(ALICEHUB_LINUX)
 #include <cstdlib>
 #endif
@@ -27,6 +30,62 @@
 #include <cstring>
 #include <switch.h>
 #include <vector>
+#endif
+
+#ifdef ALICEHUB_WINDOWS
+namespace {
+std::string subtitle_line;
+
+void flush_subtitle()
+{
+    if (!subtitle_line.empty()) {
+        alicehub_translation_request('S', subtitle_line.c_str(), nullptr);
+        subtitle_line.clear();
+    }
+}
+
+bool pump_translation_events()
+{
+    SDL_PumpEvents();
+    return !SDL_HasEvent(SDL_QUIT);
+}
+}
+
+extern "C" void alicehub_sys3_texthook_char(int, int codepoint)
+{
+    if (alicehub_translation_mode() != 'S' || codepoint <= 0 || codepoint > 0x10ffff ||
+        (codepoint >= 0xd800 && codepoint <= 0xdfff))
+        return;
+    wchar_t wide[2];
+    int units = 1;
+    if (codepoint <= 0xffff) {
+        wide[0] = static_cast<wchar_t>(codepoint);
+    } else {
+        codepoint -= 0x10000;
+        wide[0] = static_cast<wchar_t>(0xd800 + (codepoint >> 10));
+        wide[1] = static_cast<wchar_t>(0xdc00 + (codepoint & 0x3ff));
+        units = 2;
+    }
+    char bytes[4];
+    int length = WideCharToMultiByte(CP_UTF8, 0, wide, units, bytes, sizeof(bytes), nullptr, nullptr);
+    if (subtitle_line.size() + length > ALICEHUB_TRANSLATION_MAX)
+        flush_subtitle();
+    subtitle_line.append(bytes, length);
+}
+
+extern "C" void alicehub_sys3_texthook_newline(void) { flush_subtitle(); }
+extern "C" void alicehub_sys3_texthook_nextpage(void) { flush_subtitle(); }
+extern "C" void alicehub_sys3_texthook_keywait(void) { flush_subtitle(); }
+
+extern "C" bool alicehub_sys3_is_inject_enabled(void)
+{
+    return alicehub_translation_mode() == 'I';
+}
+
+extern "C" char *alicehub_sys3_translate_for_inject(const char *utf8, bool cache_only)
+{
+    return alicehub_translation_request(cache_only ? 'C' : 'I', utf8, pump_translation_events);
+}
 #endif
 
 #ifdef ALICEHUB_IOS
@@ -111,6 +170,12 @@ SDL_RWops *open_resource(const char *name, const char *type)
     SDL_free(base);
 #ifdef ALICEHUB_LINUX
     if (SDL_RWops *rw = SDL_RWFromFile((path + type + "/" + name).c_str(), "rb"))
+        return rw;
+    if (SDL_RWops *rw = SDL_RWFromFile((path + "share/alicehub/system3/" + type + "/" + name).c_str(), "rb"))
+        return rw;
+    if (SDL_RWops *rw = SDL_RWFromFile((path + "share/alicehub/" + type + "/" + name).c_str(), "rb"))
+        return rw;
+    if (SDL_RWops *rw = SDL_RWFromFile((path + "share/system3/" + type + "/" + name).c_str(), "rb"))
         return rw;
     if (SDL_RWops *rw = SDL_RWFromFile((path + "../share/alicehub/system3/" + type + "/" + name).c_str(), "rb"))
         return rw;

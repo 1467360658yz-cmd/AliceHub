@@ -228,6 +228,11 @@ void switch_menu4_load_display(const char *save_dir)
         display_path[0] = 0;
         return;
     }
+#ifdef ALICEHUB_WINDOWS
+    const char *launcher_scale = getenv("XSYS4_LAUNCHER_UI_SCALE");
+    if (launcher_scale && strcmp(launcher_scale, "1") == 0)
+        return;
+#endif
     FILE *fp = fopen(display_path, "rb");
     if (!fp)
         return;

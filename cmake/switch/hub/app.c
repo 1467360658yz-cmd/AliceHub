@@ -11,6 +11,9 @@
 
 #include <curl/curl.h>
 #include <errno.h>
+#ifdef ALICEHUB_WINDOWS
+#include <locale.h>
+#endif
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -993,6 +996,20 @@ static void sync_async_dirty_state(HubApp *app)
 
 int main(int argc, char **argv)
 {
+#ifdef ALICEHUB_WINDOWS
+    setlocale(LC_ALL, ".UTF-8");
+#endif
+#ifdef ALICEHUB_LINUX
+    for (int i = 1; i < argc; ++i) {
+        if (!strcmp(argv[i], "--version") || !strcmp(argv[i], "-v")) {
+            printf("AliceHub %s\n", ALICEHUB_APP_VERSION);
+            return 0;
+        }
+    }
+#else
+    (void)argc;
+    (void)argv;
+#endif
 #ifndef ALICEHUB_LINUX
     if (R_FAILED(romfsInit()))
         return 1;

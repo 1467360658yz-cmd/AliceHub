@@ -42,6 +42,11 @@ mmap_t *map_file(const char *path) {
 							  FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, NULL);
 	if (hFile == INVALID_HANDLE_VALUE)
 		return NULL;
+	LARGE_INTEGER filesize;
+	if (!GetFileSizeEx(hFile, &filesize) || filesize.QuadPart < 0) {
+		CloseHandle(hFile);
+		return NULL;
+	}
 	HANDLE hMapping = CreateFileMapping(hFile, NULL, PAGE_READONLY, 0, 0, NULL);
 	if (!hMapping) {
 		CloseHandle(hFile);
@@ -55,6 +60,7 @@ mmap_t *map_file(const char *path) {
 
 	mmap_t *m = malloc(sizeof(mmap_t));
 	m->addr = addr;
+	m->length = (size_t)filesize.QuadPart;
 	return m;
 }
 
@@ -91,6 +97,7 @@ mmap_t *map_file_readwrite(const char *path, size_t size) {
 
 	mmap_t *m = malloc(sizeof(mmap_t));
 	m->addr = addr;
+	m->length = size;
 	return m;
 }
 

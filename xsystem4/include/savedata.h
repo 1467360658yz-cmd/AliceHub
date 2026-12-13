@@ -42,6 +42,7 @@ bool x4ss_is_container_file(const char *path);
 bool x4ss_convert_to_gdss_file(const char *src_path, const char *dst_path);
 bool savedata_export_pc_file(const char *src_path, const char *dst_path);
 bool savedata_export_pc_file_with_ain(const char *src_path, const char *dst_path, const char *ain_path);
+const char *savedata_identify_save_file(const char *path, int *version, bool *encrypted);
 bool savedata_file_has_xsystem4_only_state(const char *src_path);
 int delete_save_file(const char *filename);
 void savedata_set_background_flush_hook(void (*hook)(void));

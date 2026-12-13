@@ -7507,6 +7507,43 @@ static bool savedata_copy_file_atomic(const char *src_path, const char *dst_path
 
 #include "savedata_pc_rsm.inc"
 
+const char *savedata_identify_save_file(const char *path, int *version, bool *encrypted)
+{
+	*version = 0;
+	*encrypted = false;
+	if (x4ss_is_container_file(path))
+		return "serialize-struct";
+	uint8_t *raw = NULL;
+	uint32_t length = 0;
+	if (gd_ss_decompress_file(path, &raw, &length)) {
+		free(raw);
+		return "serialize-struct";
+	}
+	enum savefile_error error;
+	struct savefile *sf = savefile_read(path, &error);
+	if (!sf)
+		return "unknown";
+	const char *kind = "unknown";
+	if (sf->len >= 8 && !memcmp(sf->buf, "RSM\0", 4)) {
+		struct rsave *rs = xcalloc(1, sizeof(*rs));
+		if (rsave_parse(sf->buf, sf->len, RSAVE_READ_COMMENTS, rs) == SAVEFILE_SUCCESS) {
+			*version = rs->version;
+			kind = "rsm";
+		}
+		rsave_free(rs);
+	} else {
+		struct gsave *gs = xcalloc(1, sizeof(*gs));
+		if (gsave_parse(sf->buf, sf->len, gs) == SAVEFILE_SUCCESS) {
+			*version = gs->version;
+			kind = "gsave";
+		}
+		gsave_free(gs);
+	}
+	*encrypted = sf->encrypted;
+	savefile_free(sf);
+	return kind;
+}
+
 bool savedata_export_pc_file_with_ain(const char *src_path, const char *dst_path, const char *ain_path)
 {
 	if (!src_path || !dst_path)

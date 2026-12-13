@@ -1236,8 +1236,25 @@ int main(void)
     json = read_summary(modifier_api_read_global_save_summary(global, collection));
     assert(cJSON_IsFalse(cJSON_GetObjectItem(json, "hasCommonSystemData")));
     cJSON_Delete(json);
+
+    char *comments[] = {"original", "unchanged"};
+    struct rsave resume = {.version = 7, .key = "test", .comments_only = true, .nr_comments = 2, .comments = comments};
+    fp = fopen("slot.rsm", "wb");
+    assert(fp && rsave_write(&resume, fp, true, 1) == SAVEFILE_SUCCESS && !fclose(fp));
+    assert(!modifier_api_read_rsm_comments(local, "sjis"));
+    assert(!modifier_api_write_rsm_comments("slot.rsm", "sjis", "{\"comments\":[\"wrong length\"]}"));
+    assert(modifier_api_write_rsm_comments("slot.rsm", "sjis", "{\"comments\":[\"edited\",null]}"));
+    json = read_summary(modifier_api_read_rsm_comments("slot.rsm", "sjis"));
+    assert(cJSON_GetObjectItem(json, "version")->valueint == 7);
+    assert(!strcmp(cJSON_GetArrayItem(cJSON_GetObjectItem(json, "comments"), 0)->valuestring, "edited"));
+    assert(!strcmp(cJSON_GetArrayItem(cJSON_GetObjectItem(json, "comments"), 1)->valuestring, "unchanged"));
+    cJSON_Delete(json);
+    enum savefile_error error;
+    struct savefile *container = savefile_read("slot.rsm", &error);
+    assert(container && container->encrypted);
+    savefile_free(container);
 }
-""", extra=["-DMODIFIER_OFFLINE_ONLY", str(HUB / "save_presets.c"), str(HUB / "model.c"),
+""", extra=["-DMODIFIER_OFFLINE_ONLY", "-DALICEHUB_WINDOWS", str(HUB / "save_presets.c"), str(HUB / "model.c"),
                str(ENGINE / "src/modifier.c"),
                str(ENGINE / "src/cJSON.c"), *(str(SYS4 / f"src/{s}.c") for s in sources)],
             libraries=["-lz", "-lm"], setup=assets)
@@ -4328,6 +4345,5 @@ int main(void)
                 check=True,
             )
             subprocess.run([str(exe)], cwd=tmp, check=True)
-
 
 

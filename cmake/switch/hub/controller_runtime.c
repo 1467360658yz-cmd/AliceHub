@@ -4,6 +4,11 @@
 #endif
 
 #include <string.h>
+#ifdef ALICEHUB_WINDOWS
+#include <stdlib.h>
+#include <windows.h>
+#include <shellapi.h>
+#endif
 
 static ControllerProfile profile;
 static bool remapping, overlay_mouse;
@@ -13,10 +18,100 @@ static struct {
     SDL_TouchID device;
     SDL_FingerID finger;
     int slot;
+#ifdef ALICEHUB_WINDOWS
+    uint32_t directions;
+#endif
 } fingers[16];
+
+#ifdef ALICEHUB_WINDOWS
+enum { TOUCH_STICK = CP_BUTTONS + 1, TOUCH_KEYBOARD };
+static bool windows_profile;
+static unsigned deadzone, sensitivity;
+
+static bool profile_value(const char **cursor, unsigned min, unsigned max, unsigned *value)
+{
+    const char *p = *cursor;
+    unsigned n = 0, digits = 0;
+    while (*p >= '0' && *p <= '9') {
+        n = n * 10 + (unsigned)(*p++ - '0');
+        if (++digits > 3 || n > max)
+            return false;
+    }
+    if (!digits || n < min || (*p && *p != ' '))
+        return false;
+    *cursor = *p ? p + 1 : p;
+    *value = n;
+    return true;
+}
+
+static bool load_windows_profile(const char *p)
+{
+    unsigned enabled, version, zone, speed;
+    if (!p || !profile_value(&p, 1, 1, &version) || !profile_value(&p, 0, 1, &enabled) ||
+        !profile_value(&p, 0, 90, &zone) || !profile_value(&p, 25, 300, &speed))
+        return false;
+    ControllerProfile candidate = {.touch_enabled = enabled};
+    for (size_t i = 0; i < CP_BUTTONS; ++i) {
+        unsigned binding;
+        if (!profile_value(&p, 0, CP_BUTTONS, &binding))
+            return false;
+        candidate.binding[i] = binding;
+    }
+    bool occupied[CP_ROWS][CP_COLUMNS] = {{false}};
+    for (size_t i = 0; i < CP_TOUCH_BUTTONS; ++i) {
+        unsigned button, column, row;
+        if (!profile_value(&p, 0, TOUCH_KEYBOARD, &button) ||
+            !profile_value(&p, 0, CP_COLUMNS - 1, &column) ||
+            !profile_value(&p, 0, CP_ROWS - 1, &row) || occupied[row][column])
+            return false;
+        occupied[row][column] = true;
+        candidate.touch[i] = (ControllerTouchButton){button, column, row};
+    }
+    if (*p)
+        return false;
+    profile = candidate;
+    deadzone = zone;
+    sensitivity = speed;
+    return true;
+}
+
+bool windows_controls_profile(void) { return windows_profile; }
+float windows_controls_deadzone(void) { return deadzone / 100.0f; }
+float windows_controls_sensitivity(void) { return sensitivity / 100.0f; }
+
+uint32_t windows_controls_stick(int x, int y)
+{
+    if (!windows_profile)
+        return 0;
+    int threshold = 32767 * (int)deadzone / 100 + 32767 * (100 - (int)deadzone) / (4 * (int)sensitivity);
+    if (threshold > 32766)
+        threshold = 32766;
+    return (x < -threshold ? 1u << CP_LEFT : x > threshold ? 1u << CP_RIGHT : 0) |
+           (y < -threshold ? 1u << CP_UP : y > threshold ? 1u << CP_DOWN : 0);
+}
+
+static void show_windows_keyboard(void)
+{
+    WCHAR path[MAX_PATH];
+    static const WCHAR suffix[] = L"\\osk.exe";
+    UINT length = GetSystemDirectoryW(path, SDL_arraysize(path));
+    if (!length || length + SDL_arraysize(suffix) > SDL_arraysize(path))
+        return;
+    memcpy(path + length, suffix, sizeof(suffix));
+    ShellExecuteW(NULL, L"open", path, NULL, NULL, SW_SHOWNOACTIVATE);
+}
+#endif
 
 void switch_controls_load(const char *engine, const char *game_folder)
 {
+#ifdef ALICEHUB_WINDOWS
+    windows_profile = load_windows_profile(getenv("ALICEHUB_WINDOWS_INPUT"));
+    if (windows_profile) {
+        remapping = true;
+        switch_controls_release_touch();
+        return;
+    }
+#endif
     HubGame game;
     const char *name = strrchr(game_folder, '/');
     const HubGame *selected = NULL;
@@ -50,9 +145,17 @@ bool switch_controls_touch_enabled(void)
 static uint32_t held_touch_buttons(void)
 {
     uint32_t held = 0;
-    for (size_t i = 0; i < SDL_arraysize(fingers); ++i)
-        if (fingers[i].active && fingers[i].slot >= 0)
-            held |= 1u << profile.touch[fingers[i].slot].button;
+    for (size_t i = 0; i < SDL_arraysize(fingers); ++i) {
+        if (!fingers[i].active || fingers[i].slot < 0)
+            continue;
+        unsigned button = profile.touch[fingers[i].slot].button;
+        if (button < CP_BUTTONS)
+            held |= 1u << button;
+#ifdef ALICEHUB_WINDOWS
+        if (button == TOUCH_STICK)
+            held |= fingers[i].directions;
+#endif
+    }
     return held;
 }
 
@@ -117,6 +220,15 @@ uint32_t switch_controls_joystick_button(unsigned index)
 
 static int touch_hit(float x, float y)
 {
+#ifdef ALICEHUB_WINDOWS
+    if (windows_profile && x > 0 && x < 1 && y > 0 && y < 1) {
+        for (size_t i = 0; i < CP_TOUCH_BUTTONS; ++i)
+            if (profile.touch[i].button >= TOUCH_STICK &&
+                profile.touch[i].column == (unsigned)(x * CP_COLUMNS) &&
+                profile.touch[i].row == (unsigned)(y * CP_ROWS))
+                return (int)i;
+    }
+#endif
     // SDL's renderer clamps touches in the letterbox to the exact edge.
     return x > 0 && y > 0 ? controller_profile_hit(&profile, x, y) : -1;
 }
@@ -126,6 +238,13 @@ bool switch_controls_touch(const SDL_Event *event)
     if (!profile.touch_enabled)
         return false;
     switch (event->type) {
+#ifdef ALICEHUB_WINDOWS
+    case SDL_WINDOWEVENT:
+        if (event->window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
+            event->window.event == SDL_WINDOWEVENT_MINIMIZED)
+            switch_controls_release_touch();
+        return false;
+#endif
     case SDL_APP_WILLENTERBACKGROUND:
     case SDL_APP_DIDENTERBACKGROUND:
         switch_controls_release_touch();
@@ -150,6 +269,18 @@ bool switch_controls_touch(const SDL_Event *event)
         if (!fingers[i].active) {
             free_slot = i;
         } else if (fingers[i].device == touch->touchId && fingers[i].finger == touch->fingerId) {
+#ifdef ALICEHUB_WINDOWS
+            if (fingers[i].slot >= 0 && event->type == SDL_FINGERMOTION &&
+                profile.touch[fingers[i].slot].button == TOUCH_STICK) {
+                const ControllerTouchButton *stick = &profile.touch[fingers[i].slot];
+                float dx = touch->x * CP_COLUMNS - (stick->column + 0.5f);
+                float dy = touch->y * CP_ROWS - (stick->row + 0.5f);
+                const float threshold = 0.22f;
+                fingers[i].directions =
+                    (dx < -threshold ? 1u << CP_LEFT : dx > threshold ? 1u << CP_RIGHT : 0) |
+                    (dy < -threshold ? 1u << CP_UP : dy > threshold ? 1u << CP_DOWN : 0);
+            }
+#endif
             if (event->type == SDL_FINGERUP)
                 fingers[i].active = false;
             return fingers[i].slot >= 0;
@@ -162,7 +293,12 @@ bool switch_controls_touch(const SDL_Event *event)
     fingers[free_slot].device = touch->touchId;
     fingers[free_slot].finger = touch->fingerId;
     fingers[free_slot].slot = slot;
-    if (slot >= 0)
+#ifdef ALICEHUB_WINDOWS
+    fingers[free_slot].directions = 0;
+    if (slot >= 0 && profile.touch[slot].button == TOUCH_KEYBOARD)
+        show_windows_keyboard();
+#endif
+    if (slot >= 0 && profile.touch[slot].button < CP_BUTTONS)
         new_touch_buttons |= 1u << profile.touch[slot].button;
     return slot >= 0;
 }
@@ -227,9 +363,14 @@ void switch_controls_draw(int width, int height, ControllerDrawRect draw, void *
     int inset = cell / 12;
     for (size_t i = 0; i < CP_TOUCH_BUTTONS; ++i) {
         ControllerTouchButton button = profile.touch[i];
-        if (button.button >= CP_BUTTONS)
+        bool stick = false, keyboard = false;
+#ifdef ALICEHUB_WINDOWS
+        stick = button.button == TOUCH_STICK;
+        keyboard = button.button == TOUCH_KEYBOARD;
+#endif
+        if (!stick && !keyboard && button.button >= CP_BUTTONS)
             continue;
-        bool active = held & (1u << button.button);
+        bool active = stick ? (held & 15u) != 0 : (held & (1u << button.button)) != 0;
         SDL_Rect rect = {width * button.column / CP_COLUMNS + inset,
                          height * button.row / CP_ROWS + inset, w - 2 * inset, h - 2 * inset};
         draw(context, &rect, active ? (SDL_Color){127, 206, 255, 240} : (SDL_Color){164, 185, 228, 205});
@@ -243,9 +384,11 @@ void switch_controls_draw(int width, int height, ControllerDrawRect draw, void *
             scale = 1;
         int x = rect.x + (rect.w - 5 * scale) / 2;
         int y = rect.y + (rect.h - 5 * scale) / 2;
+        static const uint8_t keyboard_glyph[5] = {31, 21, 31, 17, 31};
         for (int row = 0; row < 5; ++row)
             for (int col = 0; col < 5; ++col)
-                if (glyph[button.button][row] & (16 >> col)) {
+                if (stick ? (row == 2 || col == 2) :
+                    ((keyboard ? keyboard_glyph[row] : glyph[button.button][row]) & (16 >> col))) {
                     SDL_Rect pixel = {x + col * scale, y + row * scale, scale, scale};
                     draw(context, &pixel, (SDL_Color){244, 248, 255, 255});
                 }

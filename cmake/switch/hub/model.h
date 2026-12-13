@@ -5,6 +5,10 @@
 #include <stddef.h>
 #include <stdio.h>
 
+#ifdef _WIN32
+#include "hub_win32_compat.h"
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

@@ -1,0 +1,80 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RootNamespace>AliceHub.WinUI</RootNamespace>
+    <AssemblyName>AliceHub</AssemblyName>
+    <ApplicationIcon>Assets\AliceHub.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <UseWinUI>true</UseWinUI>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>false</PublishSingleFile>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>12</LangVersion>
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AliceHub.Core\AliceHub.Core.csproj" />
+    <EmbeddedResource Include="..\..\project\app\src\main\res\raw\full_unlock_saves.zip"
+                      LogicalName="AliceHub.WinUI.full_unlock_saves.zip" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.6.250108002" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.22621.3233" />
+    <PackageReference Include="SkiaSharp" Version="3.119.4" />
+    <Content Include="$(ApplicationIcon)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\project\app\src\main\res\mipmap-xxxhdpi\ic_launcher.png"
+             Link="Assets\AliceHub.png"
+             CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\project\app\src\main\res\drawable-nodpi\ic_game_*.webp"
+             Link="Artwork\%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\LICENSE" Link="Licenses\AliceHub.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\xsystem4\COPYING" Link="Licenses\xsystem4.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\xsystem4\subprojects\libsys4\COPYING" Link="Licenses\libsys4.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\xsystem35\COPYING" Link="Licenses\xsystem35.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\xsystem35\vendor\tinysoundfont\LICENSE" Link="Licenses\TinySoundFont.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\xsystem35\soundfonts\COPYING" Link="Licenses\TimGM6mb.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\xsystem35\licenses\*.txt;..\..\licenses\vendored\*.txt;..\..\licenses\third_party\*.txt"
+             Exclude="..\..\licenses\third_party\kotlin.txt;..\..\licenses\third_party\libnx.txt"
+             Link="Licenses\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="GenerateAliceHubBuildInfo" BeforeTargets="MarkupCompilePass1;BeforeCompile;CoreCompile">
+    <Exec Command="git rev-parse HEAD"
+          WorkingDirectory="$(MSBuildProjectDirectory)"
+          ConsoleToMSBuild="true"
+          IgnoreExitCode="true"
+          Condition="'$(AliceHubGitCommit)' == ''">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_DetectedGitCommit" />
+    </Exec>
+    <PropertyGroup>
+      <_ResolvedGitCommit Condition="'$(AliceHubGitCommit)' != ''">$(AliceHubGitCommit)</_ResolvedGitCommit>
+      <_ResolvedGitCommit Condition="'$(_ResolvedGitCommit)' == '' and '$(_DetectedGitCommit)' != ''">$(_DetectedGitCommit)</_ResolvedGitCommit>
+      <_ResolvedGitCommit Condition="'$(_ResolvedGitCommit)' == ''">unknown</_ResolvedGitCommit>
+      <_BuildInfoFile>$(IntermediateOutputPath)AliceHubBuildInfo.g.cs</_BuildInfoFile>
+    </PropertyGroup>
+    <ItemGroup>
+      <_BuildInfoLines Include="// &lt;auto-generated /&gt;" />
+      <_BuildInfoLines Include="namespace AliceHub.WinUI%3B" />
+      <_BuildInfoLines Include="public static class AliceHubBuildInfo" />
+      <_BuildInfoLines Include="{" />
+      <_BuildInfoLines Include="    public const string GitCommit = &quot;$(_ResolvedGitCommit)&quot;%3B" />
+      <_BuildInfoLines Include="}" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(_BuildInfoFile)" Lines="@(_BuildInfoLines)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <Compile Include="$(_BuildInfoFile)" />
+    </ItemGroup>
+  </Target>
+</Project>

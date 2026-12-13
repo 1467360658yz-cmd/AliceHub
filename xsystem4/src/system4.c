@@ -28,10 +28,10 @@
 #include <math.h>
 #include <limits.h>
 #include <stdatomic.h>
+#include <signal.h>
 #ifndef _WIN32
 #include <fcntl.h>
 #include <unistd.h>
-#include <signal.h>
 #if !defined(__SWITCH__)
 #define HAVE_POSIX_CRASH_HANDLER
 #ifndef ALICEHUB_IOS
@@ -1112,6 +1112,11 @@ static void usage(void)
 	puts("        --save-folder    Override save folder location");
 	puts("        --save-format    Specify the resume save file format. rsm (default) or json");
 	puts("        --encoding       Override script text encoding: auto (default), sjis, gbk, or utf8");
+	puts("        --fullscreen     Start in fullscreen mode");
+#ifdef ALICEHUB_WINDOWS
+	puts("       xsystem4 --check-opengl");
+	puts("       xsystem4 --render-benchmark[=quick|standard|high] [--benchmark-out <path>]");
+#endif
 #ifdef DEBUGGER_ENABLED
 	puts("        --nodebug        Disable debugger");
 	puts("        --debug          Start in debugger");
@@ -1144,6 +1149,7 @@ enum {
 	LOPT_SAVE_FOLDER,
 	LOPT_SAVE_FORMAT,
 	LOPT_ENCODING,
+	LOPT_FULLSCREEN,
 #ifdef DEBUGGER_ENABLED
 	LOPT_NODEBUG,
 	LOPT_DEBUG,
@@ -1801,11 +1807,11 @@ static void switch_startup_exit(int code)
 }
 #endif
 
-#ifdef ALICEHUB_MACOS
+#if defined(ALICEHUB_MACOS) || defined(ALICEHUB_WINDOWS)
 #include "modifier_api.h"
 #include "savedata.h"
 /* Offline tools reuse engine serializers without initializing a game or SDL. */
-static int mac_tool(int argc, char **argv)
+static int offline_tool(int argc, char **argv)
 {
     char *json = NULL;
     if (argc == 4 && !strcmp(argv[2], "read-local")) json = modifier_api_read_local_save_summary(argv[3]);
@@ -1814,6 +1820,10 @@ static int mac_tool(int argc, char **argv)
     else if (argc == 6 && !strcmp(argv[2], "write-global")) return modifier_api_write_global_save_mod(argv[3], argv[4], argv[5]) ? 0 : 1;
     else if (argc == 4 && !strcmp(argv[2], "has-state")) return savedata_file_has_xsystem4_only_state(argv[3]) ? 0 : 1;
     else if (argc == 6 && !strcmp(argv[2], "export-pc")) return savedata_export_pc_file_with_ain(argv[3], argv[4], *argv[5] ? argv[5] : NULL) ? 0 : 1;
+#ifdef ALICEHUB_WINDOWS
+    else if (argc == 5 && !strcmp(argv[2], "read-rsm")) json = modifier_api_read_rsm_comments(argv[3], argv[4]);
+    else if (argc == 6 && !strcmp(argv[2], "write-rsm")) return modifier_api_write_rsm_comments(argv[3], argv[4], argv[5]) ? 0 : 1;
+#endif
     if (!json) return 1;
     puts(json); free(json); return 0;
 }
@@ -1825,12 +1835,37 @@ static int run_xsystem4(int argc, char *argv[])
 int main(int argc, char *argv[])
 #endif
 {
+#ifdef ALICEHUB_WINDOWS
+	if (argc == 2 && !strcmp(argv[1], "--check-opengl"))
+		return gfx_check_opengl();
+	if (argc > 1 && (!strcmp(argv[1], "--render-benchmark") || !strncmp(argv[1], "--render-benchmark=", 19))) {
+		const char *preset = argv[1][18] == '=' ? argv[1] + 19 : "quick";
+		if (argc != 2 && (argc != 4 || strcmp(argv[2], "--benchmark-out")))
+			return 2;
+		return gfx_run_render_benchmark(preset, argc == 4 ? argv[3] : NULL);
+	}
+#endif
+#ifdef ALICEHUB_WINDOWS
+    if (argc > 1 && !strcmp(argv[1], "--offline-tool")) return argc > 2 ? offline_tool(argc, argv) : 1;
+#endif
 #ifdef ALICEHUB_MACOS
-    if (argc > 2 && !strcmp(argv[1], "--mac-tool")) return mac_tool(argc, argv);
+    if (argc > 2 && !strcmp(argv[1], "--mac-tool")) return offline_tool(argc, argv);
     const char *mac_gamepad = getenv("ALICEHUB_GAMEPAD_JSON");
     if (mac_gamepad) input_set_gamepad_config_json(mac_gamepad);
     const char *mac_ctrl = getenv("ALICEHUB_LONG_PRESS_CTRL");
     input_set_long_press_ctrl(mac_ctrl && !strcmp(mac_ctrl, "1"));
+#endif
+#ifdef ALICEHUB_WINDOWS
+    if (argc == 3 && !strcmp(argv[1], "--identify-save")) {
+        int version;
+        bool encrypted;
+        const char *kind = savedata_identify_save_file(argv[2], &version, &encrypted);
+        if (version)
+            printf("%s %d %s\n", kind, version, encrypted ? "encrypted" : "plain");
+        else
+            puts(kind);
+        return 0;
+    }
 #endif
 #ifdef __ANDROID__
 	static bool sdl_main_entered = false;
@@ -1897,6 +1932,7 @@ int main(int argc, char *argv[])
 			{ "save-folder",   required_argument, 0, LOPT_SAVE_FOLDER },
 			{ "save-format",   required_argument, 0, LOPT_SAVE_FORMAT },
 			{ "encoding",      required_argument, 0, LOPT_ENCODING },
+			{ "fullscreen",    no_argument,       0, LOPT_FULLSCREEN },
 #ifdef DEBUGGER_ENABLED
 			{ "nodebug",       no_argument,       0, LOPT_NODEBUG },
 			{ "debug",         no_argument,       0, LOPT_DEBUG },
@@ -1967,6 +2003,9 @@ int main(int argc, char *argv[])
 			} else {
 				WARNING("Invalid value for --save-format option: \"%s\"", optarg);
 			}
+			break;
+		case LOPT_FULLSCREEN:
+			config.fullscreen = true;
 			break;
 		case LOPT_ENCODING:
 			if (!strcasecmp(optarg, "auto")) {

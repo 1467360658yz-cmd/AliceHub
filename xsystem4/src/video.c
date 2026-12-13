@@ -60,6 +60,12 @@ static bool effective_wait_vsync(bool requested);
 #include "icon.h"
 #include "modifier.h"
 #include "xsystem4.h"
+#ifdef ALICEHUB_LINUX
+#include "perf_telemetry.h"
+#endif
+#ifdef ALICEHUB_WINDOWS
+#include "hub/platform.h"
+#endif
 #if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 #include "hub/runtime_menu_engines.h"
 static Texture *switch_menu_surface;
@@ -1134,9 +1140,13 @@ static GLchar *read_shader_file(const char *path)
 		if (!source) {
 			char *base = SDL_GetBasePath();
 			if (base) {
-				snprintf(full_path, PATH_MAX, "%s../share/alicehub/xsystem4/%s", base, path);
-				SDL_free(base);
+				snprintf(full_path, PATH_MAX, "%sshare/alicehub/xsystem4/%s", base, path);
 				source = SDL_LoadFile(full_path, NULL);
+				if (!source) {
+					snprintf(full_path, PATH_MAX, "%s../share/alicehub/xsystem4/%s", base, path);
+					source = SDL_LoadFile(full_path, NULL);
+				}
+				SDL_free(base);
 			}
 		}
 #endif
@@ -1523,6 +1533,9 @@ void gfx_trace_resume(const char *phase)
 static void init_window_size(void)
 {
 #if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__)
+	if (SDL_GetWindowFlags(sdl.window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP))
+		return;
+
 	int display_id = SDL_GetWindowDisplayIndex(sdl.window);
 	if (display_id < 0)
 		return;
@@ -1561,6 +1574,81 @@ static void init_window_size(void)
 #endif
 }
 
+#ifdef ALICEHUB_WINDOWS
+static void windows_gl_error(char *message, size_t size, const char *reason)
+{
+	const char *renderer = NULL, *version = NULL;
+	if (SDL_GL_GetCurrentContext()) {
+		renderer = (const char *)glGetString(GL_RENDERER);
+		version = (const char *)glGetString(GL_VERSION);
+	}
+	snprintf(message, size,
+		"System 4 requires OpenGL 3.1 or newer with shader and framebuffer support. "
+		"Detected renderer: %s; OpenGL version: %s. %s\n"
+		"Install or update your GPU's OpenGL driver, or place a compatible 64-bit Mesa "
+		"opengl32.dll (llvmpipe) and its companion DLLs next to xsystem4.exe in AliceHub's engines folder.",
+		renderer ? renderer : "unavailable", version ? version : "unavailable", reason);
+}
+
+static void windows_gl_attributes(void)
+{
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+}
+
+static bool windows_gl_ready(char *message, size_t size)
+{
+	glewExperimental = GL_TRUE;
+	GLenum status = glewInit();
+	if (status != GLEW_OK) {
+		windows_gl_error(message, size, (const char *)glewGetErrorString(status));
+		return false;
+	}
+	if (!GLEW_VERSION_3_1 || !glCreateShader || !glShaderSource || !glCompileShader ||
+	    !glCreateProgram || !glLinkProgram || !glGenFramebuffers || !glBindFramebuffer ||
+	    !glFramebufferTexture2D || !glCheckFramebufferStatus || !glBlitFramebuffer ||
+	    !glGenVertexArrays || !glBindVertexArray || !glGenBuffers || !glBufferData) {
+		windows_gl_error(message, size, "Required OpenGL features are unavailable.");
+		return false;
+	}
+	return true;
+}
+
+/* Use the engine's own SDL, GLEW and DLL search path, including a bundled Mesa.
+ * No game, runtime session, audio or save directory is opened by this command. */
+int gfx_check_opengl(void)
+{
+	SDL_SetMainReady();
+	if (SDL_Init(SDL_INIT_VIDEO) < 0) {
+		fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
+		return 1;
+	}
+	windows_gl_attributes();
+	SDL_Window *window = SDL_CreateWindow("AliceHub OpenGL", SDL_WINDOWPOS_UNDEFINED,
+		SDL_WINDOWPOS_UNDEFINED, 16, 16, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+	SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
+	char message[1024];
+	if (!context)
+		windows_gl_error(message, sizeof(message), SDL_GetError());
+	bool ready = context && windows_gl_ready(message, sizeof(message));
+	if (ready) {
+		puts("ALICEHUB_GL_OK");
+	} else {
+		const char *renderer = context ? (const char *)glGetString(GL_RENDERER) : NULL;
+		const char *version = context ? (const char *)glGetString(GL_VERSION) : NULL;
+		printf("ALICEHUB_GL_FAILED\n%s\n%s\n", renderer ? renderer : "", version ? version : "");
+		fprintf(stderr, "%s\n", message);
+	}
+	if (context)
+		SDL_GL_DeleteContext(context);
+	if (window)
+		SDL_DestroyWindow(window);
+	SDL_Quit();
+	return ready ? 0 : 1;
+}
+#endif
+
 static void gfx_create_window_and_context(uint32_t window_flags)
 {
 #if defined(USE_GLES) && defined(__linux__)
@@ -1598,9 +1686,15 @@ static void gfx_create_window_and_context(uint32_t window_flags)
 			continue;
 		}
 #endif
+#ifdef ALICEHUB_WINDOWS
+		char message[1024];
+		windows_gl_error(message, sizeof(message), SDL_GetError());
+		sys_error("%s\n", message);
+#else
 		if (!sdl.window)
 			ERROR("SDL_CreateWindow failed: %s", SDL_GetError());
 		ERROR("SDL_GL_CreateContext failed: %s", SDL_GetError());
+#endif
 	}
 }
 
@@ -1626,7 +1720,9 @@ int gfx_init(void)
 	if (SDL_Init(flags) < 0)
 		ERROR("SDL_Init failed: %s", SDL_GetError());
 
-#ifdef USE_GLES
+#ifdef ALICEHUB_WINDOWS
+	windows_gl_attributes();
+#elif defined(USE_GLES)
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
@@ -1647,13 +1743,24 @@ int gfx_init(void)
 	window_flags |= SDL_WINDOW_FULLSCREEN | SDL_WINDOW_ALLOW_HIGHDPI;
 #elif defined(__SWITCH__)
 	window_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+#else
+	{
+		const char *fs_env = SDL_getenv("ALICEHUB_FULLSCREEN");
+		bool env_fullscreen = fs_env && (!strcmp(fs_env, "1") || !strcmp(fs_env, "true") || !strcmp(fs_env, "on"));
+		if (config.fullscreen || env_fullscreen)
+			window_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+	}
 #endif
 	gfx_create_window_and_context(window_flags);
 #ifdef ALICEHUB_IOS
 	alicehub_ios_prepare_window(sdl.window);
 #endif
 
-#if !defined(USE_GLES) && !defined(ALICEHUB_MACOS)
+#if defined(ALICEHUB_WINDOWS)
+	char message[1024];
+	if (!windows_gl_ready(message, sizeof(message)))
+		sys_error("%s\n", message);
+#elif !defined(USE_GLES) && !defined(ALICEHUB_MACOS)
 	glewExperimental = GL_TRUE;
 	GLenum err = glewInit();
 	if (err != GLEW_OK && err != GLEW_ERROR_NO_GLX_DISPLAY)
@@ -1675,8 +1782,179 @@ int gfx_init(void)
 	gfx_clear();
 	icon_init();
 	gfx_initialized = true;
+#ifdef ALICEHUB_WINDOWS
+	alicehub_windows_graphics_ready();
+#endif
 	return 0;
 }
+
+#ifdef ALICEHUB_WINDOWS
+static GLuint benchmark_shader(GLenum type, const char *source)
+{
+	GLuint shader = glCreateShader(type);
+	glShaderSource(shader, 1, &source, NULL);
+	glCompileShader(shader);
+	GLint compiled = 0;
+	glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+	if (compiled)
+		return shader;
+	glDeleteShader(shader);
+	return 0;
+}
+
+int gfx_run_render_benchmark(const char *preset, const char *output_path)
+{
+	int width, height, frames, layers;
+	if (!strcmp(preset, "quick")) {
+		width = 854; height = 480; frames = 90; layers = 3;
+	} else if (!strcmp(preset, "standard")) {
+		width = 1280; height = 720; frames = 150; layers = 4;
+	} else if (!strcmp(preset, "high")) {
+		width = 1920; height = 1080; frames = 210; layers = 5;
+	} else {
+		fprintf(stderr, "Unknown render benchmark preset: %s\n", preset);
+		return 2;
+	}
+
+	SDL_SetMainReady();
+	if (SDL_Init(SDL_INIT_VIDEO) < 0) {
+		fprintf(stderr, "Benchmark SDL initialization: %s\n", SDL_GetError());
+		return 1;
+	}
+	windows_gl_attributes();
+	SDL_Window *window = SDL_CreateWindow("AliceHub Render Benchmark", SDL_WINDOWPOS_CENTERED,
+		SDL_WINDOWPOS_CENTERED, width, height, SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN);
+	SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
+	int status = 1;
+	const char *stage = NULL;
+	char message[1024];
+	if (!context)
+		windows_gl_error(message, sizeof(message), SDL_GetError());
+	if (!context || !windows_gl_ready(message, sizeof(message))) {
+		fprintf(stderr, "%s\n", message);
+		alicehub_switch_set_launch_error(message);
+		goto done;
+	}
+	while (glGetError() != GL_NO_ERROR) {}
+	SDL_GL_SetSwapInterval(effective_wait_vsync(false) ? 1 : 0);
+
+	stage = "benchmark shaders";
+	GLuint vert = benchmark_shader(GL_VERTEX_SHADER,
+		"#version 140\nin vec2 position; uniform vec2 offset; out vec2 uv;\n"
+		"void main(){ uv=position; gl_Position=vec4(position*1.2+offset,0,1); }");
+	GLuint frag = benchmark_shader(GL_FRAGMENT_SHADER,
+		"#version 140\nuniform sampler2D image; uniform float alpha; in vec2 uv; out vec4 color;\n"
+		"void main(){ color=vec4(texture(image,uv).rgb,alpha); }");
+	if (!vert || !frag)
+		goto done;
+	GLuint program = glCreateProgram();
+	glAttachShader(program, vert);
+	glAttachShader(program, frag);
+	glBindAttribLocation(program, 0, "position");
+	glLinkProgram(program);
+	GLint linked = 0;
+	glGetProgramiv(program, GL_LINK_STATUS, &linked);
+	if (!linked)
+		goto done;
+	glUseProgram(program);
+	GLint offset = glGetUniformLocation(program, "offset");
+	GLint alpha = glGetUniformLocation(program, "alpha");
+	glUniform1i(glGetUniformLocation(program, "image"), 0);
+
+	GLuint vao, buffer, texture, fbo, target;
+	const GLfloat quad[] = { 0, 0, 1, 0, 0, 1, 1, 1 };
+	glGenVertexArrays(1, &vao);
+	glBindVertexArray(vao);
+	glGenBuffers(1, &buffer);
+	glBindBuffer(GL_ARRAY_BUFFER, buffer);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
+	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+	glEnableVertexAttribArray(0);
+	unsigned char pixels[64 * 64 * 4];
+	for (unsigned i = 0; i < sizeof(pixels); ++i)
+		pixels[i] = (unsigned char)(i * 17 + i / 31);
+	glGenTextures(1, &texture);
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+
+	stage = "benchmark framebuffer";
+	bool rgb = probe_rgb_fbo_support();
+	glGenTextures(1, &target);
+	glBindTexture(GL_TEXTURE_2D, target);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexImage2D(GL_TEXTURE_2D, 0, rgb ? GL_RGB8 : GL_RGBA8, width, height,
+		0, rgb ? GL_RGB : GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+	glGenFramebuffers(1, &fbo);
+	glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target, 0);
+	if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+		goto done;
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glViewport(0, 0, width, height);
+	glEnable(GL_BLEND);
+	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	glClearColor(0.08f, 0.15f, 0.22f, 1.0f);
+	int drawable_w, drawable_h;
+	SDL_GL_GetDrawableSize(window, &drawable_w, &drawable_h);
+	double samples[210], duration = 0, scale = 1000.0 / SDL_GetPerformanceFrequency();
+	for (int frame = -4; frame < frames; ++frame) {
+		SDL_Event event;
+		while (SDL_PollEvent(&event)) {
+			if (event.type == SDL_QUIT)
+				goto done;
+		}
+		Uint64 start = SDL_GetPerformanceCounter();
+		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+		glClear(GL_COLOR_BUFFER_BIT);
+		for (int layer = 0; layer < layers; ++layer) {
+			float x = ((frame + 4) * (layer + 3) + 71 * layer) % 97 / 120.0f;
+			float y = ((frame + 4) * (layer + 5) + 43 * layer) % 97 / 120.0f;
+			glUniform2f(offset, x - 1.0f, y - 1.0f);
+			glUniform1f(alpha, 0.46f + layer * 0.08f);
+			glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+		}
+		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+		glBlitFramebuffer(0, 0, width, height, 0, 0, drawable_w, drawable_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+		glFinish();
+		SDL_GL_SwapWindow(window);
+		if (frame >= 0) {
+			samples[frame] = (SDL_GetPerformanceCounter() - start) * scale;
+			duration += samples[frame];
+		}
+	}
+	stage = "benchmark rendering";
+	if (glGetError() != GL_NO_ERROR)
+		goto done;
+
+	stage = "benchmark output";
+	FILE *out = output_path ? file_open_utf8(output_path, "wb") : stdout;
+	if (!out)
+		goto done;
+	fputs("{\"backend\":\"native-opengl\",\"engine\":\"xsystem4\",\"renderer\":", out);
+	perf_json_string(out, (const char *)glGetString(GL_RENDERER));
+	fputs(",\"gl_version\":", out);
+	perf_json_string(out, (const char *)glGetString(GL_VERSION));
+	fprintf(out, ",\"preset\":\"%s\",\"width\":%d,\"height\":%d,\"frames\":%d,"
+		"\"duration_ms\":%.6f,\"frame_times_ms\":[", preset, width, height, frames, duration);
+	for (int i = 0; i < frames; ++i)
+		fprintf(out, "%s%.6f", i ? "," : "", samples[i]);
+	fputs("]}\n", out);
+	status = ferror(out) || fflush(out) != 0;
+	if (output_path && fclose(out) != 0)
+		status = 1;
+done:
+	if (status && stage)
+		fprintf(stderr, "Render benchmark failed (%s): %s\n", stage, SDL_GetError());
+	if (context)
+		SDL_GL_DeleteContext(context);
+	if (window)
+		SDL_DestroyWindow(window);
+	SDL_Quit();
+	return status;
+}
+#endif
 
 void gfx_android_fini(void)
 {
@@ -1883,6 +2161,23 @@ bool gfx_set_fullscreen(bool enable)
 		WARNING("Failed to set fullscreen mode: %s", SDL_GetError());
 		return false;
 	}
+#ifdef _WIN32
+	if (!enable) {
+		int display_id = SDL_GetWindowDisplayIndex(sdl.window);
+		SDL_Rect usable;
+		int border_top = 0;
+		int win_x = 0, win_y = 0;
+		if (display_id >= 0 &&
+				SDL_GetDisplayUsableBounds(display_id, &usable) == 0 &&
+				SDL_GetWindowBordersSize(sdl.window, &border_top, NULL, NULL, NULL) == 0) {
+			SDL_GetWindowPosition(sdl.window, &win_x, &win_y);
+			int titlebar_top = win_y - border_top;
+			if (titlebar_top < usable.y || titlebar_top >= usable.y + usable.h) {
+				SDL_SetWindowPosition(sdl.window, win_x, usable.y + border_top);
+			}
+		}
+	}
+#endif
 	return true;
 #endif
 }
@@ -2448,6 +2743,10 @@ void gfx_swap(void)
 		gfx_release_context_backup();
 #else
 	SDL_GL_SwapWindow(sdl.window);
+#ifdef ALICEHUB_LINUX
+	if (SDL_getenv("ALICEHUB_PERF_TELEMETRY_FILE"))
+		perf_record_present("xsystem4", (const char *)glGetString(GL_RENDERER));
+#endif
 	last_swap_succeeded = true;
 	if ((backup_tex_list || has_backup_main_surface) && !is_app_in_background())
 		gfx_release_context_backup();
