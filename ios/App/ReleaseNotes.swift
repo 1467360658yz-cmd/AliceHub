@@ -18,13 +18,21 @@ enum ReleaseNotes {
         return delimiter
     }
 
+    private static func indentation(_ text: Substring, from column: Int = 0) -> (rest: Substring, column: Int) {
+        var column = column
+        let prefix = text.prefix { $0 == " " || $0 == "\t" }
+        for character in prefix {
+            column += character == "\t" ? 4 - column % 4 : 1
+        }
+        return (text[prefix.endIndex...], column)
+    }
+
     static func lines(_ notes: String, sectionTitle: String? = nil) -> [Line] {
         var result: [Line] = []
         var fence: (delimiter: Substring, marker: String?, maxIndent: Int)?
         var code: [Substring] = []
         for raw in notes.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
-            let indent = raw.prefix { $0 == " " }.count
-            let start = raw.dropFirst(indent)
+            let (start, indent) = indentation(raw)
             if let opening = fence {
                 if indent <= opening.maxIndent, start.hasPrefix(opening.delimiter),
                    start.drop(while: { $0 == opening.delimiter.first }).allSatisfy(\.isWhitespace) {
@@ -64,12 +72,12 @@ enum ReleaseNotes {
             if let marker = marker, token.endIndex < text.endIndex {
                 let label = String(raw.prefix(while: \.isWhitespace)) + marker
                 let remainder = text[token.endIndex...]
-                let padding = remainder.prefix(while: \.isWhitespace).count
-                let content = remainder.dropFirst(padding)
-                if padding <= 4, let delimiter = fenceDelimiter(content) {
-                    fence = (delimiter, label, indent + token.count + padding + 3)
+                let markerEnd = indent + token.count
+                let (content, contentColumn) = indentation(remainder, from: markerEnd)
+                if contentColumn - markerEnd <= 4, let delimiter = fenceDelimiter(content) {
+                    fence = (delimiter, label, contentColumn + 3)
                 } else {
-                    result.append(Line(content: String(content), marker: label))
+                    result.append(Line(content: remainder.trimmingCharacters(in: .whitespaces), marker: label))
                 }
             } else {
                 result.append(Line(content: text))
