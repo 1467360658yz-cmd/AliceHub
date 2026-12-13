@@ -379,12 +379,17 @@ public sealed partial class SettingsPage : Page
         OpenFontsDirButton.Content = Strings.T(lang, "打开字体目录", "Open Fonts Folder", "フォントフォルダを開く");
         DefaultHomeLabel.Text = Strings.T(lang, "游戏库默认首页", "Default Library Home", "デフォルト表示");
         DefaultSortLabel.Text = Strings.T(lang, "游戏库默认排序", "Default Library Sort", "デフォルト並び替え");
+        SetItems(DefaultHomeCombo, T("全部游戏", "All Games", "すべてのゲーム"),
+            T("收藏", "Favorites", "お気に入り"), T("已安装", "Installed", "インストール済み"));
+        SetItems(DefaultSortCombo, T("目录顺序", "Catalog", "カタログ順"),
+            T("名称排序 (A-Z)", "Name (A-Z)", "名前順 (A-Z)"), T("VNDB 评分", "VNDB Rating", "VNDB 評価順"),
+            T("发售日：最新", "Release: Newest", "発売日：新しい順"), T("发售日：最早", "Release: Oldest", "発売日：古い順"));
         FullscreenToggle.Header = Strings.T(lang, "全屏启动游戏", "Launch Games Fullscreen", "全画面でゲームを起動");
         LegacySaveToggle.Header = Strings.T(lang, "兼容旧版 Windows PC 存档路径", "Preserve Legacy Windows PC Save Paths",
             "従来の Windows PC セーブ先との互換性を維持");
         OnlineFeaturesToggle.Header = Strings.T(lang, "启用在线功能（在线商店与自动更新检查）", "Enable Online Features (Store & Update Checks)", "オンライン機能を有効化（ストアと更新確認）");
         AutoCheckUpdatesToggle.Header = Strings.T(lang, "启动时自动检查更新", "Automatically Check for Updates on Startup", "起動時に自動で更新を確認");
-        foreach (ToggleSwitch toggle in new[] { FullscreenToggle, LegacySaveToggle, OnlineFeaturesToggle, AutoCheckUpdatesToggle, AudioFallbackToggle })
+        foreach (ToggleSwitch toggle in new[] { FullscreenToggle, LegacySaveToggle, OnlineFeaturesToggle, AutoCheckUpdatesToggle, AudioFallbackToggle, WebDavEnabled })
         {
             toggle.OnContent = Strings.T(lang, "开", "On", "オン");
             toggle.OffContent = Strings.T(lang, "关", "Off", "オフ");
@@ -1053,7 +1058,7 @@ public sealed partial class SettingsPage : Page
             System.Diagnostics.Trace.TraceError(ex.ToString());
             if (!ct.IsCancellationRequested)
             {
-                _updateStatus = l => Strings.T(l, $"检查更新失败：{ex.Message}", $"Update check failed: {ex.Message}", $"更新を確認できませんでした: {ex.Message}");
+                _updateStatus = l => Strings.T(l, "检查更新失败。", "Could not check for updates.", "更新を確認できませんでした。");
                 UpdateStatusText.Text = _updateStatus(lang);
             }
         }

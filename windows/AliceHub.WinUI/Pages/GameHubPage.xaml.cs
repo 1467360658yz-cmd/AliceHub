@@ -99,7 +99,7 @@ public sealed partial class GameHubPage : Page
         }
         else if (_item.Instances.Count > 1)
         {
-            StatusBadgeText.Text = Strings.T(lang, $"已安装 · {_item.Instances.Count} 个实例", $"Installed · {_item.Instances.Count} instances");
+            StatusBadgeText.Text = Strings.T(lang, $"已安装 · {_item.Instances.Count} 个实例", $"Installed · {_item.Instances.Count} instances", $"インストール済み · {_item.Instances.Count} 件のインスタンス");
         }
         else
         {
@@ -124,7 +124,7 @@ public sealed partial class GameHubPage : Page
         }
 
         SubtitlePathText.Text = _activeInstance?.FolderPath
-            ?? Strings.T(lang, "可通过在线商店下载或导入本地文件夹。", "Download from Store or import a local folder.");
+            ?? Strings.T(lang, "可通过在线商店下载或导入本地文件夹。", "Download from Store or import a local folder.", "ストアからダウンロードするか、ローカルフォルダーをインポートしてください。");
 
         // F07: Actions
         ActionsHeader.Text = Strings.T(lang, "游戏操作", "Game Actions", "操作");
@@ -154,14 +154,16 @@ public sealed partial class GameHubPage : Page
             {
                 RunningHintText.Text = Strings.T(lang,
                     "游戏正在运行：已锁定卸载、克隆与启动项修改，可点击「返回游戏窗口」切回。",
-                    "Game is running: uninstall, cloning, and boot-entry edits are locked. Click 'Return to Game' to focus.");
+                    "Game is running: uninstall, cloning, and boot-entry edits are locked. Click 'Return to Game' to focus.",
+                    "ゲームの実行中はアンインストール、複製、起動エントリの変更はできません。「ゲームに戻る」でウィンドウに切り替えられます。");
                 RunningHintText.Visibility = Visibility.Visible;
             }
             else if (anotherIsRunning)
             {
                 RunningHintText.Text = Strings.T(lang,
                     $"当前已有另一游戏实例运行中（{running.InstanceId}），请先关闭后再启动此游戏。",
-                    $"Another game instance ({running.InstanceId}) is running. Stop it before launching this game.");
+                    $"Another game instance ({running.InstanceId}) is running. Stop it before launching this game.",
+                    $"別のインスタンス（{running.InstanceId}）が実行中です。このゲームを起動する前に終了してください。");
                 RunningHintText.Visibility = Visibility.Visible;
             }
             else
@@ -182,7 +184,8 @@ public sealed partial class GameHubPage : Page
             InstancesHeader.Text = Strings.T(lang, "多实例管理", "Instances", "インスタンス管理");
             InstancesSubtitle.Text = Strings.T(lang,
                 "每个实例拥有独立的路径、存档隔离键与 MOD 状态。",
-                "Each instance keeps isolated paths, save identity, and MOD state.");
+                "Each instance keeps isolated paths, save identity, and MOD state.",
+                "インスタンスごとにパス、セーブ識別キー、MOD の状態が分かれています。");
             CloneInstanceButton.Content = Strings.T(lang, "新建克隆实例", "Clone Instance", "インスタンスを複製");
             CloneInstanceButton.IsEnabled = !activeIsRunning;
 
@@ -192,13 +195,13 @@ public sealed partial class GameHubPage : Page
                                    string.Equals(running.InstanceId, inst.InstanceId, StringComparison.OrdinalIgnoreCase);
                 string sourceTag = inst.SourceKind switch
                 {
-                    GameSourceKind.Linked => Strings.T(lang, "链接", "Linked"),
-                    GameSourceKind.Cloned => Strings.T(lang, "克隆", "Cloned"),
-                    GameSourceKind.Online => Strings.T(lang, "在线", "Online"),
-                    _ => Strings.T(lang, "本地", "Local"),
+                    GameSourceKind.Linked => Strings.T(lang, "链接", "Linked", "リンク"),
+                    GameSourceKind.Cloned => Strings.T(lang, "克隆", "Cloned", "複製"),
+                    GameSourceKind.Online => Strings.T(lang, "在线", "Online", "オンライン"),
+                    _ => Strings.T(lang, "本地", "Local", "ローカル"),
                 };
                 string status = instRunning
-                    ? Strings.T(lang, "运行中", "Running")
+                    ? Strings.T(lang, "运行中", "Running", "実行中")
                     : (inst.HasInstalledMod ? $"{sourceTag} · {inst.ModSummary ?? "MOD"}" : sourceTag);
 
                 return new InstanceRowViewModel
@@ -226,10 +229,11 @@ public sealed partial class GameHubPage : Page
             BootEntryCard.Visibility = _bootEntries.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             if (_bootEntries.Count > 0)
             {
-                BootEntryHeader.Text = Strings.T(lang, "System 4 启动入口 (.ini / .ain)", "System 4 Launch Entry (.ini / .ain)");
+                BootEntryHeader.Text = Strings.T(lang, "System 4 启动入口 (.ini / .ain)", "System 4 Launch Entry (.ini / .ain)", "System 4 の起動エントリ (.ini / .ain)");
                 BootEntryHint.Text = Strings.T(lang,
                     "选择此实例启动时使用的 INI 或 AIN 脚本（持久化到 .alicehub-launch-entry）。",
-                    "Choose the INI or AIN entry used when launching this instance (persisted to .alicehub-launch-entry).");
+                    "Choose the INI or AIN entry used when launching this instance (persisted to .alicehub-launch-entry).",
+                    "このインスタンスの起動に使う INI または AIN を選択してください（.alicehub-launch-entry に保存されます）。");
                 ResetBootEntryButton.Content = Strings.T(lang, "恢复默认", "Reset Default", "デフォルト");
                 BootEntryCombo.IsEnabled = !activeIsRunning;
                 ResetBootEntryButton.IsEnabled = !activeIsRunning;
@@ -240,7 +244,7 @@ public sealed partial class GameHubPage : Page
                 for (int i = 0; i < _bootEntries.Count; i++)
                 {
                     System4BootEntryOption opt = _bootEntries[i];
-                    string suffix = opt.IsDefault ? Strings.T(lang, " [默认]", " [Default]") : string.Empty;
+                    string suffix = opt.IsDefault ? Strings.T(lang, " [默认]", " [Default]", " [既定]") : string.Empty;
                     BootEntryCombo.Items.Add(new ComboBoxItem
                     {
                         Tag = opt.FileName,
@@ -263,10 +267,10 @@ public sealed partial class GameHubPage : Page
         if (_activeInstance is not null)
         {
             DetailsCard.Visibility = Visibility.Visible;
-            DetailsHeader.Text = Strings.T(lang, "实例标识与路径", "Instance Identity & Paths");
-            InstanceIdText.Text = $"InstanceId: {_activeInstance.InstanceId}";
-            SaveIdentityText.Text = $"SaveIdentityKey: {_activeInstance.SaveIdentityKey}";
-            SaveDirText.Text = $"{Strings.T(lang, "存档目录", "Save Directory")}: {_activeInstance.SaveDirectory}";
+            DetailsHeader.Text = Strings.T(lang, "实例标识与路径", "Instance Identity & Paths", "インスタンスの識別情報とパス");
+            InstanceIdText.Text = $"{App.T("实例 ID", "Instance ID", "インスタンス ID")}: {_activeInstance.InstanceId}";
+            SaveIdentityText.Text = $"{App.T("存档识别键", "Save identity key", "セーブ識別キー")}: {_activeInstance.SaveIdentityKey}";
+            SaveDirText.Text = $"{Strings.T(lang, "存档目录", "Save Directory", "セーブフォルダー")}: {_activeInstance.SaveDirectory}";
         }
         else
         {
@@ -300,12 +304,13 @@ public sealed partial class GameHubPage : Page
             App.MainAppWindow?.ShowBanner(
                 Strings.T(lang,
                     $"已启动 / 切换到 {_activeInstance.Title} (PID {state.ProcessId})",
-                    $"Running {_activeInstance.Title} (PID {state.ProcessId})"));
+                    $"Running {_activeInstance.Title} (PID {state.ProcessId})",
+                    $"{_activeInstance.Title} は実行中です (PID {state.ProcessId})"));
             Reload();
         }
         catch (Exception ex)
         {
-            App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+            ShowError(ex, "无法启动或切换到游戏。", "Could not start or switch to the game.", "ゲームの起動または切り替えに失敗しました。");
         }
     }
 
@@ -319,7 +324,7 @@ public sealed partial class GameHubPage : Page
         }
         catch (Exception ex)
         {
-            App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+            ShowError(ex, "无法结束游戏。", "Could not stop the game.", "ゲームを終了できませんでした。");
         }
         finally
         {
@@ -347,10 +352,12 @@ public sealed partial class GameHubPage : Page
         string warning = _activeInstance.IsLinked
             ? Strings.T(lang,
                 $"将仅移除「{_activeInstance.Id}」的目录链接，不会删除原始目标目录中的任何文件。",
-                $"This removes only the link for '{_activeInstance.Id}'. Target files will NOT be touched.")
+                $"This removes only the link for '{_activeInstance.Id}'. Target files will NOT be touched.",
+                $"「{_activeInstance.Id}」のリンクのみを解除します。リンク先のファイルは削除されません。")
             : Strings.T(lang,
                 $"确定要卸载实例「{_activeInstance.Id}」吗？\n路径：{_activeInstance.FolderPath}",
-                $"Uninstall instance '{_activeInstance.Id}'?\nPath: {_activeInstance.FolderPath}");
+                $"Uninstall instance '{_activeInstance.Id}'?\nPath: {_activeInstance.FolderPath}",
+                $"インスタンス「{_activeInstance.Id}」をアンインストールしますか？\nパス：{_activeInstance.FolderPath}");
 
         var dialog = new ContentDialog
         {
@@ -368,12 +375,12 @@ public sealed partial class GameHubPage : Page
         try
         {
             GameLibrary.UninstallGame(_activeInstance, RunningGameTracker.Shared);
-            App.MainAppWindow?.ShowBanner(Strings.T(lang, $"已卸载 {_activeInstance.Id}", $"Uninstalled {_activeInstance.Id}"));
+            App.MainAppWindow?.ShowBanner(Strings.T(lang, $"已卸载 {_activeInstance.Id}", $"Uninstalled {_activeInstance.Id}", $"{_activeInstance.Id} をアンインストールしました。"));
             Reload();
         }
         catch (Exception ex)
         {
-            App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+            ShowError(ex, "无法卸载或取消链接。", "Could not uninstall or unlink the instance.", "インスタンスをアンインストールまたはリンク解除できませんでした。");
         }
     }
 
@@ -401,17 +408,17 @@ public sealed partial class GameHubPage : Page
 
         var nameBox = new TextBox
         {
-            Header = Strings.T(lang, "新实例目录名", "New Instance Folder Name"),
+            Header = Strings.T(lang, "新实例目录名", "New Instance Folder Name", "新しいインスタンスのフォルダー名"),
             Text = suggested,
         };
         var copySavesCheck = new CheckBox
         {
-            Content = Strings.T(lang, "同时复制存档（不勾选则从独立空存档开始）", "Copy saves (uncheck for isolated fresh saves)"),
+            Content = Strings.T(lang, "同时复制存档（不勾选则从独立空存档开始）", "Copy saves (uncheck for isolated fresh saves)", "セーブをコピーする（オフの場合は独立した空のセーブから開始）"),
             IsChecked = false,
         };
         var stripModCheck = new CheckBox
         {
-            Content = Strings.T(lang, "清理 MOD 状态标记（用于多 MOD 隔离）", "Clear MOD state markers (for isolated MOD setup)"),
+            Content = Strings.T(lang, "清理 MOD 状态标记（用于多 MOD 隔离）", "Clear MOD state markers (for isolated MOD setup)", "MOD の状態マーカーを消去する（MOD の状態を分離）"),
             IsChecked = true,
         };
 
@@ -422,10 +429,10 @@ public sealed partial class GameHubPage : Page
 
         var dialog = new ContentDialog
         {
-            Title = Strings.T(lang, "新建独立实例", "Create Cloned Instance"),
+            Title = Strings.T(lang, "新建独立实例", "Create Cloned Instance", "インスタンスの複製"),
             Content = panel,
-            PrimaryButtonText = Strings.T(lang, "开始克隆", "Clone"),
-            CloseButtonText = Strings.T(lang, "取消", "Cancel"),
+            PrimaryButtonText = Strings.T(lang, "开始克隆", "Clone", "複製"),
+            CloseButtonText = Strings.T(lang, "取消", "Cancel", "キャンセル"),
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot,
         };
@@ -456,12 +463,13 @@ public sealed partial class GameHubPage : Page
             App.Settings.Save(App.DataRoot);
             App.MainAppWindow?.ShowBanner(Strings.T(lang,
                 $"已创建实例 {Path.GetFileName(result.FolderPath)}（共 {result.FilesCopied} 个文件）",
-                $"Created instance {Path.GetFileName(result.FolderPath)} ({result.FilesCopied} files)"));
+                $"Created instance {Path.GetFileName(result.FolderPath)} ({result.FilesCopied} files)",
+                $"{Path.GetFileName(result.FolderPath)} を作成しました（{result.FilesCopied} ファイル）。"));
             Reload();
         }
         catch (Exception ex)
         {
-            App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+            ShowError(ex, "无法克隆实例。", "Could not clone the instance.", "インスタンスを複製できませんでした。");
         }
         finally
         {
@@ -484,7 +492,7 @@ public sealed partial class GameHubPage : Page
         }
         catch (Exception ex)
         {
-            App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+            ShowError(ex, "无法保存启动入口。", "Could not save the launch entry.", "起動エントリを保存できませんでした。");
             Reload();
         }
     }
@@ -500,7 +508,13 @@ public sealed partial class GameHubPage : Page
         }
         catch (Exception ex)
         {
-            App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+            ShowError(ex, "无法恢复默认启动入口。", "Could not restore the default launch entry.", "既定の起動エントリに戻せませんでした。");
         }
+    }
+
+    private static void ShowError(Exception error, string zh, string en, string ja)
+    {
+        App.Logger.Log("ERROR", "GameHub", en, error);
+        App.MainAppWindow?.ShowBanner(App.T(zh, en, ja), isError: true);
     }
 }

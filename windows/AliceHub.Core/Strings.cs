@@ -17,10 +17,10 @@ public static class Strings
         };
     }
 
-    public static string T(string lang, string zh, string en, string? ja = null) => lang switch
+    public static string T(string lang, string zh, string en, string ja) => lang switch
     {
         "zh" => zh,
-        "ja" => ja ?? en,
+        "ja" => ja,
         _ => en,
     };
 }

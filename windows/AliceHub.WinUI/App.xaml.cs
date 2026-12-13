@@ -138,6 +138,12 @@ public partial class App : Application
         }
     }
 
+    internal static void RefreshRuntimeControlLanguage(string lang)
+    {
+        foreach (var window in RuntimeWindows.Values.ToArray())
+            window.RefreshLanguage(lang);
+    }
+
     public static void OpenOrFocusRuntimeControls(RuntimeGameSession session)
     {
         if (RuntimeWindows.TryGetValue(session.LaunchId, out var existing))

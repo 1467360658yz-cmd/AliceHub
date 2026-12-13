@@ -1864,6 +1864,28 @@ try
           ModifierGameCatalog.FindByGameId("escalayer")?.Engine == GameEngine.System35,
         "ModifierGameCatalog covers System 4 and System 3.5 live locks");
 
+    static bool HasThreeLabels(Func<string, string> label)
+    {
+        string[] texts = ["zh", "en", "ja"];
+        return texts.Select(label).All(text => !string.IsNullOrWhiteSpace(text)) &&
+            texts.Select(label).Distinct(StringComparer.Ordinal).Count() == texts.Length;
+    }
+
+    Check(ModifierGameCatalog.All.SelectMany(game => game.Locks).All(item => HasThreeLabels(item.GetTitle)) &&
+          ModifierGameCatalog.All.SelectMany(game => game.QuickActions).All(item =>
+              HasThreeLabels(item.GetTitle) && HasThreeLabels(item.GetDone)),
+        "Every runtime lock, action and confirmation has distinct Chinese, English and Japanese text");
+
+    var localizedSnapshot = new RuntimeLiveSnapshot("system4", "rance10",
+        """{"isRance10":true,"inBattle":false,"turn":3}""", 150, true, false, 0, 0);
+    Check(RuntimeControlText.FormatLiveStateSummary(localizedSnapshot, "zh").Contains("战斗中: 否") &&
+          RuntimeControlText.FormatLiveStateSummary(localizedSnapshot, "en").Contains("In battle: No") &&
+          RuntimeControlText.FormatLiveStateSummary(localizedSnapshot, "ja").Contains("ターン: 3") &&
+          !RuntimeControlText.FormatLiveStateSummary(localizedSnapshot, "ja").Contains("isRance10") &&
+          RuntimeControlText.FormatLiveStateSummary(localizedSnapshot with { RawStateJson = "invalid" }, "ja")
+              .Contains("Ctrl 早送り：オン"),
+        "Runtime summaries localize state, fallback and values rather than showing raw IPC keys");
+
     // 11. F29 & F30: Display/Rendering, Engine Capabilities, Per-Instance Overrides, Running Policy, Audio/MIDI Fallback & Diagnostics
     string f2930Root = Path.Combine(root, "f29_f30_data");
     string f2930BaseDir = Path.Combine(root, "f29_f30_app");

@@ -17,6 +17,10 @@ public sealed class LibraryCardViewModel
     public Visibility SecondaryBadgeVisibility =>
         string.IsNullOrWhiteSpace(SecondaryBadgeText) ? Visibility.Collapsed : Visibility.Visible;
     public string FavoriteGlyph => Item.IsFavorite ? "\uE735" : "\uE734";
+    public string FavoriteActionLabel => Item.IsFavorite
+        ? App.T("取消收藏", "Remove from Favorites", "お気に入りから削除")
+        : App.T("添加收藏", "Add to Favorites", "お気に入りに追加");
+    public string GameActionsLabel => App.T("游戏操作", "Game actions", "ゲーム操作");
     public string? OnlineInstallText => Item.PrimaryInstance?.OnlineInstall?.DisplayText;
     public Visibility OnlineInstallVisibility => OnlineInstallText is null ? Visibility.Collapsed : Visibility.Visible;
     public string TooltipText => Item.PrimaryInstance?.FolderPath ?? Item.DisplayTitle;
@@ -122,10 +126,11 @@ public sealed partial class LibraryPage : Page
         UnifiedLibraryItem? match = _allItems.FirstOrDefault(i =>
             string.Equals(i.TitleKey, running.TitleKey, StringComparison.OrdinalIgnoreCase) ||
             i.Instances.Any(inst => string.Equals(inst.InstanceId, running.InstanceId, StringComparison.OrdinalIgnoreCase)));
-        string name = match?.DisplayTitle ?? running.InstanceId ?? "Game";
+        string name = match?.DisplayTitle ?? running.InstanceId ?? App.T("游戏", "Game", "ゲーム");
         RunningBannerText.Text = Strings.T(lang,
             $"正在运行：{name} (PID {running.ProcessId})",
-            $"Running: {name} (PID {running.ProcessId})");
+            $"Running: {name} (PID {running.ProcessId})",
+            $"実行中：{name} (PID {running.ProcessId})");
         RunningBanner.Visibility = Visibility.Visible;
     }
 
@@ -188,15 +193,17 @@ public sealed partial class LibraryPage : Page
         if (isEmpty)
         {
             EmptyTitle.Text = _activeCategory == LibraryCategoryFilter.Favorites
-                ? Strings.T(lang, "暂无收藏游戏", "No favorite games yet")
+                ? Strings.T(lang, "暂无收藏游戏", "No favorite games yet", "お気に入りのゲームはまだありません")
                 : Strings.T(lang, "暂无匹配游戏", "No matching games", "ゲームがありません");
             EmptySubtitle.Text = _activeCategory == LibraryCategoryFilter.Installed
                 ? Strings.T(lang,
                     "请前往「导入游戏」或「在线商店」安装游戏，或将游戏放入 AliceHub-data\\games 目录。",
-                    "Use Import or Store to install games, or place them in AliceHub-data\\games.")
+                    "Use Import or Store to install games, or place them in AliceHub-data\\games.",
+                    "インポートまたはストアからゲームを追加するか、AliceHub-data\\games に配置してください。")
                 : Strings.T(lang,
                     "请尝试切换分类或清空搜索关键词。",
-                    "Try switching categories or clearing your search query.");
+                    "Try switching categories or clearing your search query.",
+                    "カテゴリを切り替えるか、検索語を消してみてください。");
         }
     }
 
@@ -208,13 +215,13 @@ public sealed partial class LibraryPage : Page
                 ? (item.Instances.Count > 1
                     ? $"{item.EngineDisplayName} · ×{item.Instances.Count}"
                     : (item.PrimaryInstance?.IsLinked == true
-                        ? $"{item.EngineDisplayName} · {Strings.T(lang, "链接", "Linked")}"
+                        ? $"{item.EngineDisplayName} · {Strings.T(lang, "链接", "Linked", "リンク済み")}"
                         : item.EngineDisplayName))
-                : $"{item.EngineDisplayName} · {Strings.T(lang, "未安装", "Online")}";
+                : $"{item.EngineDisplayName} · {Strings.T(lang, "未安装", "Online", "オンライン")}";
 
         string secondary = item.Rating.HasValue
             ? $"★ {item.Rating.Value:0.0}"
-            : (item.IsUnknownGame ? Strings.T(lang, "未知/自定义", "Custom") : string.Empty);
+            : (item.IsUnknownGame ? Strings.T(lang, "未知/自定义", "Custom", "カスタム") : string.Empty);
 
         return new LibraryCardViewModel
         {
@@ -437,7 +444,9 @@ public sealed partial class LibraryPage : Page
         {
             App.Logger.Log("ERROR", "Engine", $"Could not launch {game.Title}", ex);
             System.Diagnostics.Trace.TraceError(ex.ToString());
-            App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+            App.MainAppWindow?.ShowBanner(App.T($"无法启动《{game.Title}》。请检查引擎和游戏文件。",
+                $"Could not launch {game.Title}. Check the engine and game files.",
+                $"「{game.Title}」を起動できませんでした。エンジンとゲームのファイルを確認してください。"), isError: true);
         }
         finally { item.IsEnabled = true; }
     }
@@ -460,8 +469,8 @@ public sealed partial class LibraryPage : Page
         prefs.FloatingControlsEnabled = !prefs.FloatingControlsEnabled;
         prefs.Save(App.DataRoot, instanceId);
         App.MainAppWindow?.ShowBanner(prefs.FloatingControlsEnabled
-            ? Strings.T(lang, $"已为「{game.Title}」开启启动时运行时控制浮窗", $"Enabled floating runtime controls for {game.Title}")
-            : Strings.T(lang, $"已为「{game.Title}」关闭启动时运行时控制浮窗", $"Disabled floating runtime controls for {game.Title}"));
+            ? Strings.T(lang, $"已为「{game.Title}」开启启动时运行时控制浮窗", $"Enabled floating runtime controls for {game.Title}", $"{game.Title} の操作フローティングウィンドウを有効にしました。")
+            : Strings.T(lang, $"已为「{game.Title}」关闭启动时运行时控制浮窗", $"Disabled floating runtime controls for {game.Title}", $"{game.Title} の操作フローティングウィンドウを無効にしました。"));
     }
     private void OpenFolderButton_Click(object sender, RoutedEventArgs e)
     {

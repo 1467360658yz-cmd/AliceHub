@@ -179,6 +179,7 @@ public sealed partial class MainWindow : Window
         SetNavigationName(NavSettingsButton, NavSettingsLabel.Text);
         ImportShortcutLabel.Text = Strings.T(lang, "导入游戏", "Import Game", "ゲームのインポート");
         StatusBanner.IsOpen = false;
+        App.RefreshRuntimeControlLanguage(lang);
     }
 
     private static void SetNavigationName(Button button, string name)

@@ -56,7 +56,7 @@ internal static class TranslationUi
         TranslationSettings settings = TranslationSettings.Load(App.DataRoot);
         var endpoint = Field(T("接口地址", "OpenAI-compatible endpoint", "OpenAI 互換 API の URL"), settings.Endpoint);
         var model = Field(T("模型", "Model", "モデル"), settings.Model);
-        var key = new PasswordBox { Header = "API key", Password = ReadKey(), MaxLength = 256 };
+        var key = new PasswordBox { Header = T("API 密钥", "API key", "API キー"), Password = ReadKey(), MaxLength = 256 };
         var target = Field(T("目标语言", "Target language", "翻訳先の言語"), settings.Target);
         var timeout = Number(T("超时（秒）", "Timeout (seconds)", "タイムアウト（秒）"), settings.TimeoutSeconds, 5, 60);
         var context = Number(T("上下文轮数", "Context turns", "文脈に含める発言数"), settings.ContextTurns, 0, 10);

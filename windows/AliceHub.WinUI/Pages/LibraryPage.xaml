@@ -121,11 +121,11 @@
                                                TextTrimming="CharacterEllipsis" />
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Top">
                                         <Button Style="{StaticResource HubSecondaryButton}" Padding="8,6" Tag="{Binding}"
-                                                Click="FavoriteToggleButton_Click" AutomationProperties.Name="Toggle favorite">
+                                                Click="FavoriteToggleButton_Click" AutomationProperties.Name="{Binding FavoriteActionLabel}">
                                             <FontIcon Glyph="{Binding FavoriteGlyph}" FontSize="13" />
                                         </Button>
                                         <Button Style="{StaticResource HubSecondaryButton}" Padding="8,6"
-                                                AutomationProperties.Name="Game actions" Click="GameActionsButton_Click">
+                                                AutomationProperties.Name="{Binding GameActionsLabel}" Click="GameActionsButton_Click">
                                             <FontIcon Glyph="&#xE76C;" FontSize="12" />
                                         </Button>
                                     </StackPanel>
