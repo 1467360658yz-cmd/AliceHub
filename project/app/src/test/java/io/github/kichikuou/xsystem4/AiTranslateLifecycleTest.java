@@ -145,6 +145,64 @@ public class AiTranslateLifecycleTest {
         assertFalse(result.getVerifiedStateless());
     }
 
+    @Test public void completedTranslationCannotBeLostBetweenCacheAndSlotChecks() throws Exception {
+        configure(AiTranslateConfig.MODE_INJECT, 0);
+        Object lock = ReflectionHelpers.getField(overlay, "inFlightLock");
+        ExecutorService reader = Executors.newSingleThreadExecutor();
+        try {
+            Thread worker = reader.submit(Thread::currentThread).get(5, TimeUnit.SECONDS);
+            for (boolean poll : new boolean[]{true, false}) {
+                String line = poll ? "　真っ暗な道。" : "次の台詞";
+                String translated = poll ? "漆黑的路。" : "下一句";
+                Future<String> result;
+                synchronized (lock) {
+                    result = reader.submit(() -> poll
+                            ? overlay.pollTranslateForInject(line)
+                            : overlay.beginTranslateForInject(line, false));
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                    while (worker.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+                        Thread.sleep(1);
+                    }
+                    assertEquals(Thread.State.BLOCKED, worker.getState());
+                    // Finish a prefetch while SDL waits for the same lock. A finished
+                    // request has published both caches and no longer owns a slot.
+                    String normalized = AiTranslateTextPipeline.INSTANCE.normalizeCapturedText(line);
+                    seed(normalized, translated);
+                    assertEquals(translated, overlay.beginTranslateForInject(normalized, true));
+                }
+                assertEquals(translated, result.get(5, TimeUnit.SECONDS));
+            }
+            assertEquals(0, requests.get());
+        } finally {
+            reader.shutdownNow();
+        }
+    }
+
+    @Test public void pausedSubtitlesDoNotDisableInjectionAfterSwitchOrReenable() {
+        configure(AiTranslateConfig.MODE_OVERLAY, 0);
+        overlay.attach(true);
+        seed("こんにちは", "你好");
+        ReflectionHelpers.callInstanceMethod(overlay, "togglePause");
+        AiTranslateConfig.INSTANCE.updateOverlayLocked(activity, true);
+        overlay.reloadConfigAndSync();
+        overlay.onActivityPause();
+        overlay.onActivityResume();
+        assertEquals(Boolean.TRUE, ReflectionHelpers.getField(overlay, "isPausedByUser"));
+
+        AiTranslateConfig.INSTANCE.updateDisplayModeForGame(activity, GAME, AiTranslateConfig.MODE_INJECT);
+        overlay.reloadConfigAndSync();
+        byte[] line = "こんにちは".getBytes(StandardCharsets.UTF_8);
+        byte[] translation = "你好".getBytes(StandardCharsets.UTF_8);
+        assertArrayEquals(translation, AiTranslateBridge.beginTranslateForInject(line, true));
+
+        AiTranslateConfig.INSTANCE.updateEnabledForGame(activity, GAME, false);
+        overlay.reloadConfigAndSync();
+        assertNull(AiTranslateBridge.beginTranslateForInject(line, true));
+        AiTranslateConfig.INSTANCE.updateEnabledForGame(activity, GAME, true);
+        overlay.reloadConfigAndSync();
+        assertArrayEquals(translation, AiTranslateBridge.beginTranslateForInject(line, true));
+    }
+
     @Test public void queuedDialogueAndMenuCannotStartAfterDisableAndReenable() throws Exception {
         assertQueuedWorkCancelled(() -> {
             AiTranslateConfig.INSTANCE.updateEnabledForGame(activity, GAME, false);

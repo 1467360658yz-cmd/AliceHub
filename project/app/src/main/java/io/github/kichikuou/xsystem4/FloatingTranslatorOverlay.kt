@@ -394,6 +394,10 @@ internal class FloatingTranslatorOverlay(
         val next = AiTranslateConfig.load(activity).effectiveForGame(gameKey)
         val prevEnabled = config.enabled
         val changed = !next.sameTranslationAs(config)
+        // Injection hides the subtitle bar, including its only resume button.
+        if (next.enabled && next.isInjectMode && (!prevEnabled || !config.isInjectMode)) {
+            isPausedByUser = false
+        }
         config = next
         if (changed || !next.enabled) cancelInFlight()
         if (changed) {
@@ -888,8 +892,13 @@ internal class FloatingTranslatorOverlay(
         val slotToRun: PendingSlot?
         synchronized(inFlightLock) {
             if (!isInjectActive(cfg)) return null
+            // A prefetch can publish the normalized key while we wait for the lock.
+            val published = fastHitCache[source]
             val existing = inFlightSlots[key]
-            if (existing != null && !existing.completed) {
+            if (published?.key == key) {
+                completedResult = published.translated
+                slotToRun = null
+            } else if (existing != null && !existing.completed) {
                 existing.urgentRequested.set(true)
                 if (!existing.started.compareAndSet(false, true)) {
                     // Already actively running on the network; native poll will pick up result.
@@ -940,6 +949,12 @@ internal class FloatingTranslatorOverlay(
         if (source.isEmpty()) return null
 
         val key = cacheKeyFor(source, cfg)
+        // Workers publish before removing their slot. Check the slot first so a
+        // concurrent completion cannot look like both a cache miss and a failure.
+        synchronized(inFlightLock) {
+            if (!isInjectActive(cfg)) return null
+            if (inFlightSlots.containsKey(key)) return ""
+        }
         val cached = cacheGetByKey(key, source, cfg)
         if (!cached.isNullOrEmpty()) {
             putFastHit(sourceUtf8, source, key, cached)
@@ -952,8 +967,7 @@ internal class FloatingTranslatorOverlay(
                 cacheOnly = false
             )
         }
-        val stillRunning = synchronized(inFlightLock) { inFlightSlots.containsKey(key) }
-        return if (stillRunning) "" else null
+        return null
     }
 
     override fun prefetchBatchForInject(sourcesUtf8: List<String>, blocking: Boolean) {

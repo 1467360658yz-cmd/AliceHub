@@ -589,7 +589,7 @@ int main(void)
     # ------------------------------------------------------------------
     def test_item5_android_save_import_and_system3_guards(self):
         sip = (ANDROID_SRC / "SaveImportPaths.kt").read_text(encoding="utf-8")
-        self.assertIn('Regex("^ASLEEP(?:_[A-Z])?\\\\.DAT$", RegexOption.IGNORE_CASE)', sip)
+        self.assertIn('Regex("^(?:ASLEEP(?:_[A-Z])?|PSLEEP)\\\\.DAT$", RegexOption.IGNORE_CASE)', sip)
         self.assertIn('Regex("^MSGSKIP\\\\.DAT$", RegexOption.IGNORE_CASE)', sip)
         self.assertIn('name.equals("msgskip.dat", ignoreCase = true)', sip)
 
@@ -598,7 +598,10 @@ int main(void)
 
         act = (ANDROID_SRC / "XSystem4Activity.kt").read_text(encoding="utf-8")
         on_new_intent = act.split("override fun onNewIntent(", 1)[1].split("override fun onPause(", 1)[0]
-        self.assertIn("if (isLegacySystem3Game) return", on_new_intent)
+        # Legacy games sync modifiers, then return before the System 3.x/4 font/config paths.
+        legacy = on_new_intent.split("if (isLegacySystem3Game) {", 1)[1].split("if (intent.hasExtra(EXTRA_GAME_FONT))", 1)[0]
+        self.assertIn("syncAllLocksToNative()", legacy)
+        self.assertRegex(legacy, r"return\s*}\s*$")
         dispatch_key = act.split("override fun dispatchKeyEvent(", 1)[1].split("private fun restoreWindowAndFrameRate(", 1)[0]
         self.assertIn("if (isLegacySystem3Game) return super.dispatchKeyEvent(event)", dispatch_key)
         dispatch_motion = act.split("override fun dispatchGenericMotionEvent(", 1)[1].split("override fun onKeyDown(", 1)[0]
