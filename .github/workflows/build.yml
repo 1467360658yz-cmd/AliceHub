@@ -476,7 +476,7 @@ jobs:
           if-no-files-found: error
 
   windows:
-    name: Build Windows x64 Portable ZIP
+    name: Build Windows x64 Installer and Portable ZIP
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -608,6 +608,26 @@ jobs:
 
           ./build-windows/test_windows_ops.exe "$(cygpath -m "${TEST_ROOT}")" "$(cygpath -m "${TEST_ZIP}")" "${HEAD_SHA}"
           rm -rf "${TEST_ROOT}"
+
+      - name: Build and test Windows x64 installer
+        shell: pwsh
+        run: |
+          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $compiler)) {
+            choco install innosetup --version=6.4.3 -y --no-progress
+          }
+          $buildId = $env:GITHUB_SHA.Substring(0, 7)
+          & $compiler /Qp "/DBuildId=$buildId" cmake\windows\setup.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed" }
+          ./cmake/windows/test-setup.ps1 -Installer "$PWD\AliceHub-$buildId-windows-x86_64-setup.exe"
+
+      - name: Upload Windows x64 installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: AliceHub-windows-x86_64-setup
+          path: AliceHub-*-windows-x86_64-setup.exe
+          compression-level: 0
+          if-no-files-found: error
 
       - name: Upload Windows x64 Portable ZIP
         uses: actions/upload-artifact@v4
