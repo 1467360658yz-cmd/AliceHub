@@ -43,14 +43,20 @@ Filename: "{app}\AliceHub.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchPro
 // Only reclaim unmodified files shipped by 2062a19. Never scan user folders.
 procedure RemoveOldFile(RelativePath, ExpectedHash: String);
 var
-  Path: String;
+  Path, ActualHash: String;
 begin
   Path := ExpandConstant('{app}\') + RelativePath;
   if FileExists(Path) then
   begin
     try
-      if CompareText(GetSHA256OfFile(Path), ExpectedHash) = 0 then
-        DeleteFile(Path);
+      ActualHash := Lowercase(GetSHA256OfFile(Path));
+      if ActualHash <> ExpectedHash then
+      begin
+        Log('Preserving modified file: ' + RelativePath);
+        Exit;
+      end;
+      Log('Removing original duplicate: ' + RelativePath);
+      DeleteFile(Path);
     except
       Log('Skipping unreadable legacy file: ' + RelativePath);
     end;

@@ -5,7 +5,12 @@ $save = Join-Path $destination 'AliceHub-data\saves\test.sav'
 $backup = Join-Path $destination 'AliceHub-data\backups\test.zip'
 
 function Invoke-Setup([string]$Program, [string]$Options) {
+    $log = Join-Path $env:RUNNER_TEMP "setup-$([guid]::NewGuid()).log"
+    $Options += " /LOG=`"$log`""
     $process = Start-Process -FilePath $Program -Wait -PassThru -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART $Options"
+    if (Test-Path $log) {
+        Select-String -LiteralPath $log -Pattern 'Preserving modified|Removing original|Skipping unreadable' | ForEach-Object { $_.Line }
+    }
     if ($process.ExitCode -ne 0) { throw "$Program exited with $($process.ExitCode)" }
 }
 
@@ -30,12 +35,16 @@ foreach ($path in $legacy, $custom) {
     New-Item -ItemType Directory -Path (Split-Path $path) -Force | Out-Null
 }
 Copy-Item (Join-Path $share 'alicehub\fonts\MTLc3m.ttf') $legacy
-[IO.File]::WriteAllText($custom, 'custom')
+# Simulate a same-size local change to a legacy font.
+$bytes = [IO.File]::ReadAllBytes((Join-Path $share 'alicehub\fonts\mincho.ttf'))
+$bytes[-1] = $bytes[-1] -bxor 1
+[IO.File]::WriteAllBytes($custom, $bytes)
+$modifiedHash = (Get-FileHash -LiteralPath $custom).Hash
 Remove-Item (Join-Path $destination 'engines\system3.exe')
 Invoke-Setup $Installer $dirOption
 Assert-Data
 if (Test-Path $legacy) { throw 'Unmodified legacy font left behind' }
-if ([IO.File]::ReadAllText($custom) -cne 'custom') { throw 'Custom font changed' }
+if ((Get-FileHash -LiteralPath $custom).Hash -cne $modifiedHash) { throw 'Custom font changed' }
 $files = 'AliceHub.exe', 'engines\system3.exe', 'engines\xsystem35.exe', 'engines\xsystem4.exe'
 foreach ($file in $files) {
     if (!(Test-Path (Join-Path $destination $file))) { throw "Missing $file" }
