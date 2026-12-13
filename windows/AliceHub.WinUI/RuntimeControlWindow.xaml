@@ -163,6 +163,7 @@
                                 x:Name="SpeedSlider"
                                 Minimum="50"
                                 Maximum="500"
+                                SmallChange="10"
                                 StepFrequency="10"
                                 TickFrequency="50"
                                 Value="100"

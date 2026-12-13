@@ -22,7 +22,7 @@ public sealed partial class RuntimeControlWindow : Window
     private readonly List<(int Index, string Label, Dictionary<string, int> Values)> _liveCharacters = new();
 
     private bool _isCollapsed;
-    private bool _suppressEvents;
+    private bool _suppressEvents = true;
     private bool _pollInFlight;
     private bool _isClosed;
     private string? _renderedGameId;
