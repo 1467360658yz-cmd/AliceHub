@@ -355,6 +355,8 @@ static void test_update_check(const char *expected_commit)
           "hub_update_compare_url builds compare URL for embedded commit");
 }
 
+int test_windows_input(void);
+
 int main(int argc, char **argv)
 {
     if (argc < 4) {
@@ -370,6 +372,7 @@ int main(int argc, char **argv)
     test_large_file_import(root, zip_path);
     test_update_check(expected_commit);
     CHECK(open_manual_win32(manual_path), "manual reports successful shell dispatch");
+    failures += test_windows_input();
 
     if (failures == 0) {
         printf("ALL WINDOWS OPS TESTS PASSED (binary install, junction delete, >2GiB stat/seek + zip import, update check, manual opening)\n");

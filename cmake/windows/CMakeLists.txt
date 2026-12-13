@@ -81,6 +81,9 @@ install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/hub/share/alicehub/" DESTINATION 
 set(hub_src_dir "${CMAKE_CURRENT_LIST_DIR}/../switch/hub")
 add_executable(test_windows_ops EXCLUDE_FROM_ALL
   test-windows-ops.c
+  test-windows-input.c
+  "${hub_src_dir}/controller_profile.c"
+  "${hub_src_dir}/controller_runtime.c"
   "${hub_src_dir}/fs_util.c"
   "${hub_src_dir}/platform_win32.c"
   "${hub_src_dir}/install_transaction.c"

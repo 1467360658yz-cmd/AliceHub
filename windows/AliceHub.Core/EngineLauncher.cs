@@ -64,6 +64,7 @@ public static class EngineLauncher
         // Shared environment matching cmake/switch/hub/platform_win32.c
         psi.Environment["ALICEHUB_ROOT"] = Path.GetFullPath(dataRoot);
         psi.Environment["ALICEHUB_GAME_DIR"] = Path.GetFullPath(game.FolderPath);
+        psi.Environment["ALICEHUB_WINDOWS_INPUT"] = InputProfiles.Load(dataRoot, game).EnginePayload();
         if (!string.IsNullOrWhiteSpace(assetDir))
         {
             psi.Environment["ALICEHUB_ASSET_DIR"] = assetDir;

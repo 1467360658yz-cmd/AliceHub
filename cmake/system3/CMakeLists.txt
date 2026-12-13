@@ -8101,6 +8101,30 @@ elseif(ALICEHUB_LINUX)
   string(REPLACE "if(!use_profile && SDL_GameControllerGetButton(sdl_gamecontroller, SDL_CONTROLLER_BUTTON_DPAD_" "if((!use_profile && SDL_GameControllerGetButton(sdl_gamecontroller, SDL_CONTROLLER_BUTTON_DPAD_" linux_input "${linux_input}")
   string(REPLACE ") || SDL_GameControllerGetAxis" ")) || SDL_GameControllerGetAxis" linux_input "${linux_input}")
   string(REPLACE "${return_keys}" "\tif (use_profile)\n\t\tval |= switch_controls_buttons(switch_controls_gamecontroller(sdl_gamecontroller)) & 0xff;\n${return_keys}" linux_input "${linux_input}")
+  if(ALICEHUB_WINDOWS)
+    string(REPLACE "${controller_poll}" "\tif (!windows_controls_profile() && sdl_gamecontroller) {" linux_input "${linux_input}")
+    string(REPLACE "\tif (use_profile)\n\t\tval |= switch_controls_buttons(switch_controls_gamecontroller(sdl_gamecontroller)) & 0xff;"
+      [=[	if (use_profile) {
+		uint32_t physical = switch_controls_gamecontroller(sdl_gamecontroller);
+		if (windows_controls_profile() && sdl_gamecontroller)
+			physical |= windows_controls_stick(
+				SDL_GameControllerGetAxis(sdl_gamecontroller, SDL_CONTROLLER_AXIS_LEFTX),
+				SDL_GameControllerGetAxis(sdl_gamecontroller, SDL_CONTROLLER_AXIS_LEFTY));
+		val |= switch_controls_buttons(physical) & 0xff;
+	}]=] linux_input "${linux_input}")
+    string(REPLACE "${touch_dispatch}"
+      [=[void NACT::handle_event(SDL_Event e)
+{
+	if (e.type == SDL_CONTROLLERDEVICEADDED || e.type == SDL_CONTROLLERDEVICEREMOVED) {
+		if (sdl_gamecontroller && !SDL_GameControllerGetAttached(sdl_gamecontroller)) {
+			SDL_GameControllerClose(sdl_gamecontroller);
+			sdl_gamecontroller = nullptr;
+		}
+		for (int i = 0; !sdl_gamecontroller && i < SDL_NumJoysticks(); ++i)
+			if (SDL_IsGameController(i))
+				sdl_gamecontroller = SDL_GameControllerOpen(i);
+	}]=] linux_input "${linux_input}")
+  endif()
   set(input_pump "void NACT::pump_events()\n{\n")
   string(FIND "${linux_input}" "${input_pump}" pump_offset)
   if(pump_offset EQUAL -1)

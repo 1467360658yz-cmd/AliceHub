@@ -125,6 +125,8 @@ public sealed partial class LibraryPage : Page
                 catch (UnauthorizedAccessException) { }
             }
         }
+        if (flyout.Items.OfType<MenuFlyoutItem>().FirstOrDefault(item => item.Name == "InputProfileItem") is { } inputItem)
+            inputItem.Text = InputProfileDialog.Title;
     }
 
     private async void ManageMods_Click(object sender, RoutedEventArgs e) => await ManageOverlayAsync(sender, patch: false);
@@ -145,6 +147,14 @@ public sealed partial class LibraryPage : Page
             App.Logger.Log("ERROR", "Overlay", $"Could not manage overlays for {game.Title}", ex);
             App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
         }
+    }
+
+    private async void InputProfile_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuFlyoutItem { Tag: GameEntry game })
+            return;
+        try { await InputProfileDialog.ShowAsync(XamlRoot, game); }
+        catch (Exception ex) { App.MainAppWindow?.ShowBanner(ex.Message, isError: true); }
     }
 
     private async void PlayButton_Click(object sender, RoutedEventArgs e)

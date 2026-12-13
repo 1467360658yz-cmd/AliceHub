@@ -89,6 +89,7 @@
                                         <MenuFlyoutItem Text="Delete" Tag="{Binding}" Click="DeleteButton_Click" />
                                         <MenuFlyoutItem Text="Manage MODs" Tag="{Binding}" Click="ManageMods_Click" />
                                         <MenuFlyoutItem Text="Uncensored Patch" Tag="{Binding}" Click="ManagePatch_Click" />
+                                        <MenuFlyoutItem x:Name="InputProfileItem" Text="Controller &amp; touch" Tag="{Binding}" Click="InputProfile_Click" />
                                     </MenuFlyout>
                                 </Button.Flyout>
                             </Button>

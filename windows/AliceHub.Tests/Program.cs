@@ -40,6 +40,8 @@ Directory.CreateDirectory(root);
 
 try
 {
+    InputProfileChecks.Run(root, Check);
+
     await ImportCases.RunAsync(root, packagedAppDir, Check);
     await ImportCases.CheckLinksAsync(root, Check);
     await OverlayChecks.RunAsync(root, Check);

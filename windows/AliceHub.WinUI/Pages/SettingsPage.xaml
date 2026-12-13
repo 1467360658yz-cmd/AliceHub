@@ -6,6 +6,7 @@
     <ScrollViewer>
         <StackPanel Spacing="14" MaxWidth="720">
             <TextBlock x:Name="HeaderTitle" Style="{StaticResource HubPageTitle}" Text="Settings" />
+            <Button x:Name="InputProfileButton" Style="{StaticResource HubSecondaryButton}" Click="InputProfile_Click" />
 
             <Border Style="{StaticResource HubCard}">
                 <StackPanel Spacing="8">

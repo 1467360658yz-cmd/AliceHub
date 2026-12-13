@@ -49,6 +49,7 @@ public sealed partial class SettingsPage : Page
         DownloadConcurrencyLabel.Text = Strings.T(lang, "同时下载数", "Concurrent Downloads", "同時ダウンロード数");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(DownloadConcurrencyCombo, DownloadConcurrencyLabel.Text);
         HeaderTitle.Text = Strings.T(lang, "设置与更新", "Settings & Updates", "設定と更新");
+        InputProfileButton.Content = InputProfileDialog.Title;
         DataDirLabel.Text = Strings.T(lang, "数据目录", "Data Directory", "データフォルダー");
         OpenDataDirButton.Content = Strings.T(lang, "打开目录", "Open", "フォルダーを開く");
         ChangeDataDirButton.Content = T("更改并迁移…", "Change & Migrate…", "変更して移行…");
@@ -111,6 +112,12 @@ public sealed partial class SettingsPage : Page
     }
 
     private void RefreshLinksButton_Click(object sender, RoutedEventArgs e) => LoadLinkedFolders();
+
+    private async void InputProfile_Click(object sender, RoutedEventArgs e)
+    {
+        try { await InputProfileDialog.ShowAsync(XamlRoot); }
+        catch (Exception ex) { App.MainAppWindow?.ShowBanner(ex.Message, isError: true); }
+    }
 
     private void LoadLinkedFolders()
     {

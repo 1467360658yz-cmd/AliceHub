@@ -1331,6 +1331,29 @@ void event_clear_wheel(void) {
 }
 
 static int event_get_joy_nopump(void) {
+#ifdef ALICEHUB_WINDOWS
+	if (windows_controls_profile()) {
+		uint32_t physical = 0;
+		if (gc) {
+			physical = switch_controls_gamecontroller(gc);
+			physical |= windows_controls_stick(
+				SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTX),
+				SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTY));
+		} else if (js && SDL_JoystickGetAttached(js)) {
+			physical = switch_joy_buttons;
+			if (SDL_JoystickNumAxes(js) >= 2)
+				physical |= windows_controls_stick(SDL_JoystickGetAxis(js, 0), SDL_JoystickGetAxis(js, 1));
+			if (SDL_JoystickNumHats(js) > 0) {
+				Uint8 hat = SDL_JoystickGetHat(js, 0);
+				if (hat & SDL_HAT_UP) physical |= 1u << CP_UP;
+				if (hat & SDL_HAT_DOWN) physical |= 1u << CP_DOWN;
+				if (hat & SDL_HAT_LEFT) physical |= 1u << CP_LEFT;
+				if (hat & SDL_HAT_RIGHT) physical |= 1u << CP_RIGHT;
+			}
+		}
+		return switch_controls_buttons(physical) & 0xff;
+	}
+#endif
 #ifdef ALICEHUB_LINUX
 	if (gc) {
 		uint32_t physical = switch_controls_gamecontroller(gc);

@@ -23,6 +23,13 @@ typedef void (*ControllerDrawRect)(void *, const SDL_Rect *, SDL_Color);
 void switch_controls_draw(int width, int height, ControllerDrawRect, void *);
 void switch_controls_draw_sdl(SDL_Renderer *);
 
+#ifdef ALICEHUB_WINDOWS
+bool windows_controls_profile(void);
+float windows_controls_deadzone(void);
+float windows_controls_sensitivity(void);
+uint32_t windows_controls_stick(int x, int y);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

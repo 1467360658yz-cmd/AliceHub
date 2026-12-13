@@ -2371,6 +2371,13 @@ static void process_gamepad_frame(void)
 #if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 	if (use_switch_profile) {
 		uint32_t mapped = switch_controls_buttons(switch_physical);
+#ifdef ALICEHUB_WINDOWS
+		if (windows_controls_profile()) {
+			cfg.phys_enabled = true;
+			cfg.deadzone = windows_controls_deadzone();
+			cfg.cursor_speed *= windows_controls_sensitivity();
+		}
+#endif
 		has_sdl_pad |= mapped != 0;
 		for (unsigned b = 0; b < CP_BUTTONS; ++b) {
 			int slot = switch_slots[b];
@@ -3281,6 +3288,9 @@ static void handle_window_event(SDL_Event *e, bool *did_swap, bool *returned_for
 		gfx_android_on_foreground();
 		break;
 	case SDL_WINDOWEVENT_FOCUS_LOST:
+#ifdef ALICEHUB_WINDOWS
+		switch_controls_release_touch();
+#endif
 #ifndef __ANDROID__
 		keyboard_focus = false;
 #endif
