@@ -821,19 +821,28 @@ try
     LogSummary devLogSummary = logger.GetSummary();
     string logDir = PortablePaths.GetLogsDirectory(devRoot);
     string telemetryPath = Path.Combine(logDir, "perf_telemetry.json");
-    Check(PerformanceBenchmark.ReadLiveTelemetry(devRoot) is null, "Missing telemetry is not reported as live");
+    ProcessPerfSnapshot[] activeEngine = [new(123, "xsystem35", 1, 1, TimeSpan.FromMinutes(2))];
+    LiveEngineTelemetry? ReadTelemetry() => PerformanceBenchmark.ReadLiveTelemetry(devRoot, activeProcesses: activeEngine);
+    Check(ReadTelemetry() is null, "Missing telemetry is not reported as live");
     string TelemetryJson(DateTimeOffset updated) => $$"""
         {"engine":"xsystem35","pid":123,"renderer":"direct3d11","fps":50,"avg_frame_ms":20,
         "one_percent_low_fps":40,"p95_frame_ms":25,"max_frame_ms":25,"total_frames":3,
         "updated_at_ms":{{updated.ToUnixTimeMilliseconds()}},"recent_frame_times_ms":[15,25]}
         """;
     File.WriteAllText(telemetryPath, TelemetryJson(DateTimeOffset.UtcNow));
-    Check(PerformanceBenchmark.ReadLiveTelemetry(devRoot) is { Pid: 123, Fps: 50, Renderer: "direct3d11" } sample &&
+    Check(ReadTelemetry() is { Pid: 123, Fps: 50, Renderer: "direct3d11" } sample &&
           sample.RecentFrameTimesMs.SequenceEqual(new double[] { 15, 25 }), "Reads fresh native rolling frame measurements");
+    Check(PerformanceBenchmark.ReadLiveTelemetry(devRoot, activeProcesses: []) is null,
+        "A just-exited process's fresh telemetry is not reported as live");
+    Check(PerformanceBenchmark.ReadLiveTelemetry(devRoot, activeProcesses: [activeEngine[0] with { Pid = 124 }]) is null,
+        "Switching to another game does not show the previous process's fresh telemetry");
+    File.WriteAllText(telemetryPath, TelemetryJson(DateTimeOffset.UtcNow.AddSeconds(-1)));
+    Check(PerformanceBenchmark.ReadLiveTelemetry(devRoot, activeProcesses: [activeEngine[0] with { Uptime = TimeSpan.Zero }]) is null,
+        "A reused process ID cannot report telemetry written before it started");
     File.WriteAllText(telemetryPath, TelemetryJson(DateTimeOffset.UtcNow.AddMinutes(-1)));
-    Check(PerformanceBenchmark.ReadLiveTelemetry(devRoot) is null, "Ignores stale telemetry");
+    Check(ReadTelemetry() is null, "Ignores stale telemetry");
     File.WriteAllText(telemetryPath, "{broken");
-    Check(PerformanceBenchmark.ReadLiveTelemetry(devRoot) is null, "Ignores corrupt telemetry");
+    Check(ReadTelemetry() is null, "Ignores corrupt telemetry");
     Check(devLogSummary.FileCount == 4 && devLogSummary.TotalBytes > 2 * 1024 * 1024 &&
           devLogSummary.LatestCrashFile is not null && File.Exists(Path.Combine(logDir, "alicehub.prev.log")),
         "Developer logger rotates, records crashes, and summarizes its files");
@@ -888,6 +897,22 @@ try
         Check(false, "An existing invalid xsystem4 executable must not silently become a CPU benchmark");
     }
     catch (System.ComponentModel.Win32Exception) { }
+    if (Environment.GetEnvironmentVariable("ALICEHUB_TEST_UNSUPPORTED_OPENGL_APP_DIR") is { Length: > 0 } unsupportedGlAppDir)
+    {
+        try
+        {
+            await PerformanceBenchmark.RunBenchmarkAsync(BenchmarkPreset.Quick480p, 60, null, default, unsupportedGlAppDir, devRoot);
+            Check(false, "Unsupported OpenGL must not report successful native or fallback timings");
+        }
+        catch (InvalidOperationException ex)
+        {
+            Check(ex.Message.Contains("exit code 1", StringComparison.Ordinal) &&
+                  ex.Message.Contains("GDI Generic", StringComparison.Ordinal) &&
+                  ex.Message.Contains("OpenGL version: 1.1", StringComparison.Ordinal) &&
+                  ex.Message.Contains("opengl32.dll (llvmpipe)", StringComparison.Ordinal),
+                "The benchmark preserves the actionable GDI Generic OpenGL error");
+        }
+    }
     if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ALICEHUB_TEST_NATIVE_RENDER")))
     {
         var measured = await PerformanceBenchmark.RunBenchmarkAsync(BenchmarkPreset.Quick480p, 60, null, default,

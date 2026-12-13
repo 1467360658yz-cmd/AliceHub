@@ -55,6 +55,9 @@ static bool effective_wait_vsync(bool requested);
 #ifdef ALICEHUB_LINUX
 #include "perf_telemetry.h"
 #endif
+#ifdef ALICEHUB_WINDOWS
+#include "hub/platform.h"
+#endif
 #if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)
 #include "hub/runtime_menu_engines.h"
 static Texture *switch_menu_surface;
@@ -1564,6 +1567,41 @@ static void init_window_size(void)
 #endif
 }
 
+#ifdef ALICEHUB_WINDOWS
+static void windows_gl_error(char *message, size_t size, const char *reason)
+{
+	const char *renderer = NULL, *version = NULL;
+	if (SDL_GL_GetCurrentContext()) {
+		renderer = (const char *)glGetString(GL_RENDERER);
+		version = (const char *)glGetString(GL_VERSION);
+	}
+	snprintf(message, size,
+		"System 4 requires OpenGL 3.1 or newer with shader and framebuffer support. "
+		"Detected renderer: %s; OpenGL version: %s. %s\n"
+		"Install or update your GPU's OpenGL driver, or place a compatible 64-bit Mesa "
+		"opengl32.dll (llvmpipe) and its companion DLLs next to xsystem4.exe in AliceHub's engines folder.",
+		renderer ? renderer : "unavailable", version ? version : "unavailable", reason);
+}
+
+static bool windows_gl_ready(char *message, size_t size)
+{
+	glewExperimental = GL_TRUE;
+	GLenum status = glewInit();
+	if (status != GLEW_OK) {
+		windows_gl_error(message, size, (const char *)glewGetErrorString(status));
+		return false;
+	}
+	if (!GLEW_VERSION_3_1 || !glCreateShader || !glShaderSource || !glCompileShader ||
+	    !glCreateProgram || !glLinkProgram || !glGenFramebuffers || !glBindFramebuffer ||
+	    !glFramebufferTexture2D || !glCheckFramebufferStatus || !glBlitFramebuffer ||
+	    !glGenVertexArrays || !glBindVertexArray || !glGenBuffers || !glBufferData) {
+		windows_gl_error(message, size, "Required OpenGL features are unavailable.");
+		return false;
+	}
+	return true;
+}
+#endif
+
 static void gfx_create_window_and_context(uint32_t window_flags)
 {
 #if defined(USE_GLES) && defined(__linux__)
@@ -1601,9 +1639,15 @@ static void gfx_create_window_and_context(uint32_t window_flags)
 			continue;
 		}
 #endif
+#ifdef ALICEHUB_WINDOWS
+		char message[1024];
+		windows_gl_error(message, sizeof(message), SDL_GetError());
+		sys_error("%s\n", message);
+#else
 		if (!sdl.window)
 			ERROR("SDL_CreateWindow failed: %s", SDL_GetError());
 		ERROR("SDL_GL_CreateContext failed: %s", SDL_GetError());
+#endif
 	}
 }
 
@@ -1656,7 +1700,11 @@ int gfx_init(void)
 	alicehub_ios_prepare_window(sdl.window);
 #endif
 
-#if !defined(USE_GLES) && !defined(ALICEHUB_MACOS)
+#if defined(ALICEHUB_WINDOWS)
+	char message[1024];
+	if (!windows_gl_ready(message, sizeof(message)))
+		sys_error("%s\n", message);
+#elif !defined(USE_GLES) && !defined(ALICEHUB_MACOS)
 	glewExperimental = GL_TRUE;
 	GLenum err = glewInit();
 	if (err != GLEW_OK && err != GLEW_ERROR_NO_GLX_DISPLAY)
@@ -1721,17 +1769,15 @@ int gfx_run_render_benchmark(const char *preset, const char *output_path)
 		SDL_WINDOWPOS_CENTERED, width, height, SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN);
 	SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
 	int status = 1;
-	const char *stage = "OpenGL context";
+	const char *stage = NULL;
+	char message[1024];
 	if (!context)
+		windows_gl_error(message, sizeof(message), SDL_GetError());
+	if (!context || !windows_gl_ready(message, sizeof(message))) {
+		fprintf(stderr, "%s\n", message);
+		alicehub_switch_set_launch_error(message);
 		goto done;
-	stage = "OpenGL function loader";
-	glewExperimental = GL_TRUE;
-	GLenum glew_status = glewInit();
-	if (glew_status != GLEW_OK && glew_status != GLEW_ERROR_NO_GLX_DISPLAY)
-		goto done;
-	stage = "OpenGL 3.1 required";
-	if (!GLEW_VERSION_3_1)
-		goto done;
+	}
 	while (glGetError() != GL_NO_ERROR) {}
 	SDL_GL_SetSwapInterval(effective_wait_vsync(false) ? 1 : 0);
 
@@ -1842,7 +1888,7 @@ int gfx_run_render_benchmark(const char *preset, const char *output_path)
 	if (output_path && fclose(out) != 0)
 		status = 1;
 done:
-	if (status)
+	if (status && stage)
 		fprintf(stderr, "Render benchmark failed (%s): %s\n", stage, SDL_GetError());
 	if (context)
 		SDL_GL_DeleteContext(context);

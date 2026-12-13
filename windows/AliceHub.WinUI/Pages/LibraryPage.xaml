@@ -119,12 +119,19 @@
                                     <TextBlock Text="{Binding Title}" Style="{StaticResource HubCardTitle}"
                                                VerticalAlignment="Center" TextWrapping="Wrap" MaxLines="2"
                                                TextTrimming="CharacterEllipsis" />
-                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Top">
-                                        <Button Style="{StaticResource HubSecondaryButton}" Padding="8,6" Tag="{Binding}"
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Top">
+                                        <Button Style="{StaticResource HubSecondaryButton}"
+                                                Width="32" Height="32" MinWidth="32" MinHeight="32"
+                                                Padding="0" CornerRadius="16"
+                                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                                Tag="{Binding}"
                                                 Click="FavoriteToggleButton_Click" AutomationProperties.Name="{Binding FavoriteActionLabel}">
                                             <FontIcon Glyph="{Binding FavoriteGlyph}" FontSize="13" />
                                         </Button>
-                                        <Button Style="{StaticResource HubSecondaryButton}" Padding="8,6"
+                                        <Button Style="{StaticResource HubSecondaryButton}"
+                                                Width="32" Height="32" MinWidth="32" MinHeight="32"
+                                                Padding="0" CornerRadius="16"
+                                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                                                 AutomationProperties.Name="{Binding GameActionsLabel}" Click="GameActionsButton_Click">
                                             <FontIcon Glyph="&#xE76C;" FontSize="12" />
                                         </Button>

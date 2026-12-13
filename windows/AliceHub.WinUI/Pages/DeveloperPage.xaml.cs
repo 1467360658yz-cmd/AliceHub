@@ -219,9 +219,8 @@ public sealed partial class DeveloperPage : Page
                 $"{process.Name} · PID {process.Pid} · {process.WorkingSetMb:F1} MiB · " +
                 L($"{process.ThreadCount} 线程", $"{process.ThreadCount} threads", $"{process.ThreadCount} スレッド") +
                 $" · {process.Uptime:g}"));
-        _liveTelemetry = PerformanceBenchmark.ReadLiveTelemetry(App.DataRoot);
-        if (_liveTelemetry is { } live && processes.Any(process => process.Pid == live.Pid &&
-            string.Equals(process.Name, live.Engine, StringComparison.OrdinalIgnoreCase)))
+        _liveTelemetry = PerformanceBenchmark.ReadLiveTelemetry(App.DataRoot, activeProcesses: processes);
+        if (_liveTelemetry is { } live)
         {
             ProcessText.Text += $"\n{live.Engine} · PID {live.Pid} · {live.Renderer}\n" +
                 $"{live.Fps:F1} FPS · 1% low {live.OnePercentLowFps:F1} FPS\n" +
@@ -329,6 +328,7 @@ public sealed partial class DeveloperPage : Page
         BenchmarkProgress.Value = 0;
         DrawChart();
         BenchmarkText.Text = L("正在运行基准测试…", "Running benchmark…", "ベンチマーク実行中…");
+        string? benchmarkError = null;
         try
         {
             var progress = new Progress<double>(value =>
@@ -347,7 +347,7 @@ public sealed partial class DeveloperPage : Page
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            RefreshBenchmark();
+            benchmarkError = ex.Message;
             ReportFailure(ex);
         }
         finally
@@ -355,6 +355,8 @@ public sealed partial class DeveloperPage : Page
             _benchmarkCancellation = null;
             RunButton.IsEnabled = true;
             RefreshBenchmark();
+            if (benchmarkError is not null)
+                BenchmarkText.Text = benchmarkError;
         }
     }
 

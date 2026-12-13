@@ -35,8 +35,12 @@ public static class PerformanceBenchmark
     private sealed record NativeBenchmarkOutput(string Backend, string Engine, string Renderer, string Preset,
         int Width, int Height, int Frames, double DurationMs, double[] FrameTimesMs);
 
-    public static LiveEngineTelemetry? ReadLiveTelemetry(string dataRoot, TimeSpan? staleAfter = null)
+    public static LiveEngineTelemetry? ReadLiveTelemetry(string dataRoot, TimeSpan? staleAfter = null,
+        IReadOnlyList<ProcessPerfSnapshot>? activeProcesses = null)
     {
+        activeProcesses ??= SampleEngineProcesses();
+        if (activeProcesses.Count == 0)
+            return null;
         try
         {
             string path = Path.Combine(dataRoot, "logs", TelemetryFileName);
@@ -53,7 +57,9 @@ public static class PerformanceBenchmark
                 return null;
             DateTimeOffset updatedAt = DateTimeOffset.FromUnixTimeMilliseconds(value.UpdatedAtMs);
             TimeSpan age = DateTimeOffset.UtcNow - updatedAt;
-            if (age < TimeSpan.Zero || age > (staleAfter ?? TimeSpan.FromSeconds(3)))
+            if (age < TimeSpan.Zero || age > (staleAfter ?? TimeSpan.FromSeconds(3)) ||
+                !activeProcesses.Any(process => process.Pid == value.Pid && process.Uptime >= age &&
+                    string.Equals(process.Name, value.Engine, StringComparison.OrdinalIgnoreCase)))
                 return null;
             return new(value.Engine, value.Pid, value.Renderer, value.Fps, value.AvgFrameMs, value.OnePercentLowFps,
                 value.P95FrameMs, value.MaxFrameMs, value.TotalFrames, samples, updatedAt);
