@@ -200,3 +200,66 @@ int main(void) {
             subprocess.run([os.getenv("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
                             "-I", str(ROOT / "cmake/android"), str(source), "-o", str(binary)], check=True)
             subprocess.run([binary], check=True)
+
+    def test_chipmunk_sleep_does_not_double_pace_a_high_fps_swap(self):
+        def function(file, signature):
+            src = (ROOT / "xsystem4/src" / file).read_text()
+            start = src.index(signature)
+            return src[start:src.index("\n}", start) + 2]
+
+        code = r"""
+#define _POSIX_C_SOURCE 200809L
+#include <assert.h>
+#include "frame_pacer.h"
+#define __ANDROID__ 1
+static struct android_frame_pacer s_pacer;
+static uint64_t android_rendered_frames;
+static bool last_swap_succeeded;
+static int ticks, slept;
+static int vm_time(void) { return ticks; }
+static void vm_sleep(int ms) { slept += ms; }
+"""
+        code += function("video.c", "bool gfx_consume_high_fps_swap(") + "\n"
+        code += function("hll/ChipmunkSpriteEngine.c", "static void ChipmunkSpriteEngine_Sleep(")
+        code += r"""
+static void step(int fps, int elapsed, bool swapped, int expected) {
+    s_pacer.fps = fps;
+    ticks += elapsed;
+    last_swap_succeeded = swapped;
+    if (swapped) {
+        ++android_rendered_frames;
+        s_pacer.last_end_ns = ticks * 1000000LL;
+    }
+    slept = 0;
+    ChipmunkSpriteEngine_Sleep();
+    assert(slept == expected);
+}
+int main(void) {
+    step(120, 20, false, 0);
+    step(120, 8, true, 0);
+    // A second call with no new submission still throttles idle polling.
+    ticks += 2;
+    ChipmunkSpriteEngine_Sleep();
+    assert(slept == 10);
+    step(120, 8, false, 4);
+    step(90, 11, true, 0);
+    step(60, 8, true, 4);
+    step(30, 8, true, 4);
+    // Never discount the last frame across a pacer reset.
+    ++android_rendered_frames;
+    s_pacer.last_end_ns = 0;
+    s_pacer.fps = 120;
+    slept = 0;
+    ticks += 7;
+    ChipmunkSpriteEngine_Sleep();
+    assert(slept == 5);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "test.c"
+            source.write_text(code)
+            binary = Path(tmp) / "chipmunk"
+            subprocess.run([os.getenv("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
+                            "-I", str(ROOT / "cmake/android"), str(source), "-o", str(binary)], check=True)
+            subprocess.run([binary], check=True)

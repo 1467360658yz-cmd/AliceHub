@@ -2139,6 +2139,19 @@ static inline bool texture_targets_view(const Texture *t)
 	return false;
 }
 
+#ifdef __ANDROID__
+// Render thread only. At most one sprite-engine wait is redundant per swap.
+// Keep this separate from the UpdateView marker, which may already be consumed.
+bool gfx_consume_high_fps_swap(void)
+{
+	static uint64_t previous;
+	uint64_t current = __atomic_load_n(&android_rendered_frames, __ATOMIC_RELAXED);
+	bool presented = current != previous;
+	previous = current;
+	return presented && last_swap_succeeded && s_pacer.last_end_ns > 0 && s_pacer.fps > 60;
+}
+#endif
+
 void gfx_mark_frame_presented(void)
 {
 	frame_presented_for_update_view = last_swap_succeeded;

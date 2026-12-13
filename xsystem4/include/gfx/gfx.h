@@ -107,6 +107,9 @@ void gfx_switch_present_cursor(void);
 uint32_t gfx_switch_swap_generation(void);
 uint32_t gfx_switch_last_scene_swap_tick(void);
 #endif
+#ifdef __ANDROID__
+bool gfx_consume_high_fps_swap(void);
+#endif
 void gfx_mark_frame_presented(void);
 void gfx_clear_frame_presented(void);
 bool gfx_consume_frame_presented(void);
