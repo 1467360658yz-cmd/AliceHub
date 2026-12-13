@@ -65,6 +65,44 @@ public sealed class AppSettings
             SelectedInstancesByTitle[titleKey] = instanceId;
     }
 
+    private Dictionary<string, string> _perGameFonts = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, string> _perGameEncodings = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, int> _perGameFontScales = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, int> _perGameScrollbarScales = new(StringComparer.OrdinalIgnoreCase);
+
+    public Dictionary<string, string> PerGameFonts
+    {
+        get => _perGameFonts;
+        set => _perGameFonts = WithInstanceComparer(value);
+    }
+
+    public Dictionary<string, string> PerGameEncodings
+    {
+        get => _perGameEncodings;
+        set => _perGameEncodings = WithInstanceComparer(value);
+    }
+
+    public Dictionary<string, int> PerGameFontScales
+    {
+        get => _perGameFontScales;
+        set => _perGameFontScales = WithInstanceComparer(value);
+    }
+
+    public Dictionary<string, int> PerGameScrollbarScales
+    {
+        get => _perGameScrollbarScales;
+        set => _perGameScrollbarScales = WithInstanceComparer(value);
+    }
+
+    private static Dictionary<string, T> WithInstanceComparer<T>(Dictionary<string, T>? values)
+    {
+        var result = new Dictionary<string, T>(StringComparer.OrdinalIgnoreCase);
+        if (values is not null)
+            foreach (var (key, value) in values)
+                result[key] = value;
+        return result;
+    }
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,

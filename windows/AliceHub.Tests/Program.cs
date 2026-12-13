@@ -417,6 +417,182 @@ try
 
     await OnlineHttpTests.RunAsync(Path.Combine(root, "http-installs"), Check);
 
+    // Per-installation fonts, text encoding, and native System 4 scale settings.
+    string preferencesRoot = Path.Combine(root, "preferences");
+    string fontSources = Path.Combine(root, "font_sources");
+    string fontLibrary = PortablePaths.GetFontsDirectory(preferencesRoot);
+    Check(GameFontSettings.ListFonts(preferencesRoot).Count == 0, "New font library is empty");
+    Check(GameFontSettings.SanitizeFontFileName(@"C:\dir\Bad:Fo?nt.TTC") == "BadFont.TTC" &&
+          GameFontSettings.SanitizeFontFileName("face\u0001.otc") == "face.otc", "Font names are sanitized");
+    Check(new string?[] { null, "", ".hidden.ttf", "not-a-font.zip", "CON.ttf", new string('a', 117) + ".ttf" }
+        .All(name => GameFontSettings.SanitizeFontFileName(name) is null), "Unsafe font names are rejected");
+
+    string firstSource = Path.Combine(fontSources, "first", "Face.TTF");
+    string secondSource = Path.Combine(fontSources, "second", "Face.TTF");
+    string duplicateSource = Path.Combine(fontSources, "second", "Copy.otf");
+    Directory.CreateDirectory(Path.GetDirectoryName(firstSource)!);
+    Directory.CreateDirectory(Path.GetDirectoryName(secondSource)!);
+    File.WriteAllBytes(firstSource, [1, 2, 3]);
+    File.WriteAllBytes(secondSource, [4, 5, 6]);
+    File.Copy(secondSource, duplicateSource);
+    string firstFont = GameFontSettings.ImportFont(preferencesRoot, firstSource);
+    string secondFont = GameFontSettings.ImportFont(preferencesRoot, secondSource);
+    Check(firstFont == "Face.TTF" && secondFont == "Face (1).TTF", "Distinct font contents get separate collision names");
+    Check(GameFontSettings.ImportFont(preferencesRoot, firstSource) == firstFont &&
+          GameFontSettings.ImportFont(preferencesRoot, duplicateSource) == secondFont &&
+          GameFontSettings.ListFonts(preferencesRoot).SequenceEqual(new[] { secondFont, firstFont }),
+        "Font import reuses identical contents and lists only published files");
+    string emptyFont = Path.Combine(fontSources, "empty.otc");
+    File.WriteAllBytes(emptyFont, []);
+    bool emptyFontRejected = false;
+    try { GameFontSettings.ImportFont(preferencesRoot, emptyFont); } catch (IOException) { emptyFontRejected = true; }
+    bool invalidFontRejected = false;
+    try { GameFontSettings.ImportFont(preferencesRoot, Path.Combine(fontSources, "invalid.bin")); } catch (ArgumentException) { invalidFontRejected = true; }
+    Check(emptyFontRejected && invalidFontRejected && Directory.GetFiles(fontLibrary).Length == 2,
+        "Empty and unsupported imports fail without leaving temporary files");
+    string outsideFont = Path.Combine(preferencesRoot, "outside.ttf");
+    File.Copy(firstSource, outsideFont);
+    Check(!GameFontSettings.DeleteFont(preferencesRoot, "../outside.ttf") &&
+          !GameFontSettings.DeleteFont(preferencesRoot, "absent.ttf") && File.Exists(outsideFont),
+        "Deletion rejects traversal and nonexistent library files");
+
+    var local4 = scanned.Single(game => game.Engine == GameEngine.System4);
+    var local35 = scanned.Single(game => game.Engine == GameEngine.System35);
+    var local3 = scanned.Single(game => game.Engine == GameEngine.System3);
+    string localKey = GamePreferenceKey.Get(local4, detectRoot);
+    Check(localKey == "games/SjisGame", "Managed game preference key is relative to the portable root");
+    var externalA = new GameEntry { Id = "Game", Title = "A", FolderPath = Path.Combine(root, "a", "Game"), Engine = GameEngine.System4, IsLinked = true };
+    var externalB = new GameEntry { Id = "Game", Title = "B", FolderPath = Path.Combine(root, "b", "Game"), Engine = GameEngine.System4 };
+    string externalKeyA = GamePreferenceKey.Get(externalA, preferencesRoot);
+    string externalKeyB = GamePreferenceKey.Get(externalB, preferencesRoot);
+    Check(externalKeyA.StartsWith("linked/Game__") && externalKeyA.Length == "linked/Game__".Length + 12 &&
+          externalKeyB.StartsWith("linked/Game__") && externalKeyA != externalKeyB,
+        "Linked and external instances with the same folder name get different stable keys");
+    Check(GamePreferenceKey.Get(new GameEntry
+        { Id = "Game", Title = "A", FolderPath = externalA.FolderPath + Path.DirectorySeparatorChar, Engine = GameEngine.System4, IsLinked = true },
+        preferencesRoot) == externalKeyA, "Trailing directory separator does not change the linked instance key");
+
+    var preferences = new AppSettings { DefaultEncoding = "cp936" };
+    Check(GameFontSettings.ResolveFontPath(preferences, externalA, preferencesRoot) is null &&
+          GameTextEncoding.ResolveEffectiveCliEncoding(preferences, externalA, preferencesRoot) == "gbk",
+        "Unset preferences use the default font and global encoding");
+    preferences.PerGameFonts[externalKeyA] = firstFont;
+    preferences.PerGameFonts[externalKeyB] = secondFont;
+    preferences.PerGameEncodings[externalKeyA] = GameTextEncoding.Auto;
+    preferences.PerGameEncodings[externalKeyB] = GameTextEncoding.Utf8;
+    preferences.PerGameFontScales[externalKeyA] = 135;
+    preferences.PerGameScrollbarScales[externalKeyB] = 240;
+    preferences.Save(preferencesRoot);
+    preferences = AppSettings.Load(preferencesRoot);
+    Check(preferences.PerGameFonts.ContainsKey(externalKeyA.ToUpperInvariant()) &&
+          preferences.PerGameEncodings.ContainsKey(externalKeyB.ToUpperInvariant()) &&
+          preferences.PerGameFontScales.ContainsKey(externalKeyA.ToUpperInvariant()) &&
+          preferences.PerGameScrollbarScales.ContainsKey(externalKeyB.ToUpperInvariant()),
+        "All persisted preference maps retain case-insensitive instance keys");
+    Check(GameFontSettings.ResolveFontPath(preferences, externalA, preferencesRoot) == Path.Combine(fontLibrary, firstFont) &&
+          GameFontSettings.ResolveFontPath(preferences, externalB, preferencesRoot) == Path.Combine(fontLibrary, secondFont) &&
+          GameTextEncoding.ResolveEffectiveCliEncoding(preferences, externalA, preferencesRoot) is null &&
+          GameTextEncoding.ResolveEffectiveCliEncoding(preferences, externalB, preferencesRoot) == "utf8",
+        "Same-name instances resolve independent font and encoding overrides");
+    Check(GameFontSettings.DeleteFont(preferencesRoot, secondFont) &&
+          GameFontSettings.ResolveFontPath(preferences, externalB, preferencesRoot) is null &&
+          File.Exists(Path.Combine(fontLibrary, firstFont)), "Removing a font falls back to default without removing other fonts");
+
+    string maiWrapper = Path.Combine(root, "mai_wrapper");
+    string maiGame = Path.Combine(maiWrapper, "game");
+    string maiDir = Path.Combine(maiGame, "MaI");
+    Directory.CreateDirectory(maiDir);
+    File.Copy(Path.Combine(s4SjisDir, "test.ain"), Path.Combine(maiGame, "test.ain"));
+    Check(!GameTextEncoding.HasMaiRemapTable(maiWrapper), "Missing Mai table is not detected");
+    Directory.CreateDirectory(Path.Combine(maiDir, "WORD.MAI"));
+    Check(!GameTextEncoding.HasMaiRemapTable(maiWrapper), "A directory named WORD.MAI is not a Mai table");
+    Directory.Delete(Path.Combine(maiDir, "WORD.MAI"));
+    File.WriteAllText(Path.Combine(maiDir, "WORD.MAI"), "fixture");
+    Check(GameTextEncoding.HasMaiRemapTable(maiWrapper), "Mai detection is case-insensitive and searches the effective game folder");
+
+    string fixtureEngineDir = Path.Combine(root, "launch_fixtures");
+    string fixtureFonts = Path.Combine(fixtureEngineDir, "share", "alicehub", "fonts");
+    Directory.CreateDirectory(fixtureFonts);
+    foreach (string engine in new[] { "xsystem4.exe", "xsystem35.exe", "system3.exe" })
+        File.WriteAllBytes(Path.Combine(fixtureEngineDir, engine), []);
+    string bundledFallback = Path.Combine(fixtureFonts, "HanaMinA.ttf");
+    File.Copy(firstSource, bundledFallback);
+    string launchFontName = GameFontSettings.ImportFont(detectRoot, firstSource);
+    string launchFont = Path.Combine(PortablePaths.GetFontsDirectory(detectRoot), launchFontName);
+    var launchSettings = new AppSettings { DefaultEncoding = "gbk" };
+    foreach (GameEntry game in new[] { local4, local35, local3 })
+    {
+        string key = GamePreferenceKey.Get(game, detectRoot);
+        launchSettings.PerGameFonts[key] = launchFontName;
+        launchSettings.PerGameEncodings[key] = GameTextEncoding.Utf8;
+    }
+
+    string modifierPath = Path.Combine(detectRoot, "xsystem4", "modifier_config.json");
+    Directory.CreateDirectory(Path.GetDirectoryName(modifierPath)!);
+    File.WriteAllText(modifierPath, """{"lock_mask":42,"custom":{"enabled":true},"game_font_scale_pct":{"games/SjisGame":125,"games/Other":110},"game_scrollbar_scale_pct":{"games/Other":175}}""");
+    Check(GameUiScaleSettings.Read(launchSettings, local4, detectRoot) == (125, 100), "System 4 reads existing scale config and defaults");
+    launchSettings.PerGameFontScales[localKey] = 999;
+    launchSettings.PerGameScrollbarScales[localKey] = 999;
+    ProcessStartInfo custom4 = EngineLauncher.BuildLaunchInfo(local4, launchSettings, detectRoot, fixtureEngineDir);
+    Check(ArgumentValue(custom4, "--font-gothic") == launchFont && ArgumentValue(custom4, "--font-mincho") == launchFont &&
+          custom4.Environment["XSYSTEM4_FONT_GOTHIC"] == launchFont && custom4.Environment["XSYSTEM4_FONT_MINCHO"] == launchFont &&
+          custom4.Environment["XSYSTEM4_FONT_FALLBACK"] == bundledFallback && ArgumentValue(custom4, "--encoding") == "utf8",
+        "System 4 launches with the custom font, bundled fallback and explicit UTF-8 override");
+    Check(custom4.Environment["XSYS4_MOD_GAME_KEY"] == localKey && custom4.Environment["XSYS4_MOD_CONFIG_FILE"] == modifierPath &&
+          custom4.Environment["XSYS4_LAUNCHER_UI_SCALE"] == "1" &&
+          custom4.ArgumentList.Contains("--save-format=rsm") && ArgumentValue(custom4, "--save-folder") == local4.SaveDirectory,
+        "System 4 launch selects the exact native modifier key without changing its PC save format or path");
+    using (JsonDocument updated = JsonDocument.Parse(File.ReadAllText(modifierPath)))
+    {
+        JsonElement config = updated.RootElement;
+        Check(config.GetProperty("lock_mask").GetInt32() == 42 && config.GetProperty("custom").GetProperty("enabled").GetBoolean() &&
+              config.GetProperty("game_font_scale_pct").GetProperty("games/Other").GetInt32() == 110 &&
+              config.GetProperty("game_scrollbar_scale_pct").GetProperty("games/Other").GetInt32() == 175 &&
+              config.GetProperty("game_font_scale_pct").GetProperty(localKey).GetInt32() == 160 &&
+              config.GetProperty("game_scrollbar_scale_pct").GetProperty(localKey).GetInt32() == 300,
+            "Scale sync clamps settings and preserves unrelated JSON and other games");
+    }
+    launchSettings.PerGameEncodings[localKey] = GameTextEncoding.Auto;
+    Check(ArgumentValue(EngineLauncher.BuildLaunchInfo(local4, launchSettings, detectRoot, fixtureEngineDir), "--encoding") is null,
+        "Explicit System 4 auto-detect does not inherit a forced global encoding");
+    launchSettings.PerGameFontScales[localKey] = 100;
+    launchSettings.PerGameScrollbarScales[localKey] = 100;
+    GameUiScaleSettings.Sync(launchSettings, local4, detectRoot);
+    Check(EngineLauncher.BuildLaunchInfo(local4, launchSettings, detectRoot, fixtureEngineDir).Environment["XSYS4_LAUNCHER_UI_SCALE"] == "1" &&
+          !EngineLauncher.BuildLaunchInfo(local4, new AppSettings(), detectRoot, fixtureEngineDir).Environment.ContainsKey("XSYS4_LAUNCHER_UI_SCALE"),
+        "An explicit reset still takes priority over legacy display settings; an unset override does not");
+    using (JsonDocument reset = JsonDocument.Parse(File.ReadAllText(modifierPath)))
+        Check(!reset.RootElement.GetProperty("game_font_scale_pct").TryGetProperty(localKey, out _) &&
+              !reset.RootElement.GetProperty("game_scrollbar_scale_pct").TryGetProperty(localKey, out _),
+            "Resetting scale removes only the current game's entries");
+    Check(GameUiScaleSettings.ClampFontScale(0) == 75 && GameUiScaleSettings.ClampScrollbarScale(0) == 100,
+        "Windows scale settings enforce Android's slider minimums");
+
+    ProcessStartInfo custom35 = EngineLauncher.BuildLaunchInfo(local35, launchSettings, detectRoot, fixtureEngineDir);
+    Check(ArgumentValue(custom35, "-ttfont_gothic") == launchFont && ArgumentValue(custom35, "-ttfont_mincho") == launchFont &&
+          custom35.Environment["XSYSTEM35_FONT_GOTHIC"] == launchFont && custom35.Environment["XSYSTEM35_FONT_MINCHO"] == launchFont &&
+          custom35.Environment["XSYSTEM35_FONT_FALLBACK"] == bundledFallback && ArgumentValue(custom35, "-encoding") == "utf8" &&
+          ArgumentValue(custom35, "-savedir") == local35.SaveDirectory,
+        "System 3.5 launches with the custom font, bundled fallback and encoding without changing the save path");
+    string preSystem3Config = File.ReadAllText(modifierPath);
+    ProcessStartInfo unchanged3 = EngineLauncher.BuildLaunchInfo(local3, launchSettings, detectRoot, fixtureEngineDir);
+    Check(!unchanged3.ArgumentList.Any(arg => arg.Contains("font") || arg.Contains("encoding")) &&
+          !unchanged3.Environment.Values.Contains(launchFont) && File.ReadAllText(modifierPath) == preSystem3Config &&
+          ArgumentValue(unchanged3, "-savedir") == local3.SaveDirectory + "/",
+        "System 3 ignores unsupported settings and keeps its legacy save argument");
+    File.WriteAllText(modifierPath, "{ invalid JSON");
+    bool malformedScaleConfigRejected = false;
+    try { GameUiScaleSettings.Sync(launchSettings, local4, detectRoot); } catch (JsonException) { malformedScaleConfigRejected = true; }
+    Check(malformedScaleConfigRejected && File.ReadAllText(modifierPath) == "{ invalid JSON",
+        "Malformed native modifier files are not overwritten");
+    File.Delete(modifierPath);
+
+    static string? ArgumentValue(ProcessStartInfo launch, string name)
+    {
+        int index = launch.ArgumentList.IndexOf(name);
+        return index >= 0 && index + 1 < launch.ArgumentList.Count ? launch.ArgumentList[index + 1] : null;
+    }
+
     // 7. Engine launch args, default fonts, encoding, MIDI SoundFont, and REAL engine CLI execution
     if (!string.IsNullOrWhiteSpace(packagedAppDir))
     {

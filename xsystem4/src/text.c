@@ -192,6 +192,10 @@ static struct font *load_font(enum font_face type)
 			fallback = load_bundled_font(local_font_paths[type]);
 		if (fallback)
 			ft_font_set_fallback(font, fallback);
+#elif defined(ALICEHUB_WINDOWS)
+		const char *env_fallback = getenv("XSYSTEM4_FONT_FALLBACK");
+		if (env_fallback && *env_fallback && strcmp(env_fallback, config.font_paths[type]) != 0)
+			ft_font_set_fallback(font, ft_font_load(env_fallback));
 #endif
 		return font;
 	}

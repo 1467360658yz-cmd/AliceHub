@@ -32,7 +32,7 @@ public sealed partial class SettingsPage : Page
         SelectByTag(ThemeCombo, App.Settings.Theme);
         SelectByTag(PaletteCombo, App.Settings.Palette);
         CustomColorInput.Text = App.Settings.CustomPaletteColor ?? "#3F51B5";
-        SelectByTag(EncodingCombo, App.Settings.DefaultEncoding);
+        SelectByTag(EncodingCombo, EngineLauncher.NormalizeEncodingCli(App.Settings.DefaultEncoding) ?? GameTextEncoding.Auto);
         SelectByTag(DefaultHomeCombo, App.Settings.DefaultHomeCategory);
         SelectByTag(DefaultSortCombo, App.Settings.LibrarySortMode);
         FullscreenToggle.IsOn = App.Settings.Fullscreen;
@@ -71,13 +71,15 @@ public sealed partial class SettingsPage : Page
             "Enter an RGB hex color such as #3F51B5.", "#3F51B5 のような16進数の RGB 色を入力してください。");
         string automatic = Strings.T(lang, "自动", "Automatic", "自動");
         ((ComboBoxItem)LanguageCombo.Items[0]).Content = automatic;
-        ((ComboBoxItem)EncodingCombo.Items[0]).Content = automatic;
+        AutoEncodingItem.Content = Strings.T(lang, "自动检测", "Auto Detect", "自動検出");
         SetItems(ThemeCombo, Strings.T(lang, "跟随系统", "System", "システム"),
             Strings.T(lang, "浅色", "Light", "ライト"), Strings.T(lang, "深色", "Dark", "ダーク"));
         SetItems(PaletteCombo, Strings.T(lang, "默认", "Default", "既定"),
             Strings.T(lang, "玫瑰", "Rose", "ローズ"), Strings.T(lang, "翡翠", "Jade", "翡翠"),
             Strings.T(lang, "琥珀", "Amber", "琥珀"), Strings.T(lang, "自定义", "Custom", "カスタム"));
         EncodingLabel.Text = Strings.T(lang, "默认游戏编码", "Default Text Encoding", "既定のゲーム文字コード");
+        FontLibraryLabel.Text = Strings.T(lang, "字体库", "Font Library", "フォントライブラリ");
+        OpenFontsDirButton.Content = Strings.T(lang, "打开字体目录", "Open Fonts Folder", "フォントフォルダを開く");
         DefaultHomeLabel.Text = Strings.T(lang, "游戏库默认首页", "Default Library Home", "デフォルト表示");
         DefaultSortLabel.Text = Strings.T(lang, "游戏库默认排序", "Default Library Sort", "デフォルト並び替え");
         FullscreenToggle.Header = Strings.T(lang, "全屏启动游戏", "Launch Games Fullscreen", "全画面でゲームを起動");
@@ -339,6 +341,8 @@ public sealed partial class SettingsPage : Page
         catch (Exception ex) { App.MainAppWindow?.ShowBanner(ex.Message, isError: true); }
     }
 
+    private void OpenFontsDirButton_Click(object sender, RoutedEventArgs e) =>
+        EngineLauncher.OpenInExplorer(PortablePaths.GetFontsDirectory(App.DataRoot));
     private async void ChangeDataDirButton_Click(object sender, RoutedEventArgs e)
     {
         if (App.MainAppWindow is not MainWindow window || PortablePaths.GetEnvironmentDataRoot() is not null)

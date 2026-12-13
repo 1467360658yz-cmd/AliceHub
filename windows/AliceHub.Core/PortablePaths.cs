@@ -90,6 +90,7 @@ public static class PortablePaths
     }
 
     public static string GetGamesDirectory(string dataRoot) => EnsureDirectory(Path.Combine(dataRoot, "games"));
+    public static string GetFontsDirectory(string dataRoot) => EnsureDirectory(Path.Combine(dataRoot, "fonts"));
     public static string GetSavesBackupDirectory(string dataRoot) => EnsureDirectory(Path.Combine(dataRoot, "backups"));
     public static string GetStagingDirectory(string dataRoot) => EnsureDirectory(Path.Combine(dataRoot, ".staging"));
     public static string GetCacheDirectory(string dataRoot) => EnsureDirectory(Path.Combine(dataRoot, ".cache"));

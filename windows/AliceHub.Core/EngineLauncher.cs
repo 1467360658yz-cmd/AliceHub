@@ -67,6 +67,15 @@ public static class EngineLauncher
         string? xs35Mincho = PortablePaths.FindSharedAsset(Path.Combine("fonts", "mincho.ttf"), Path.Combine("fonts", "HanaMinA.ttf"), baseDir);
         string? xs35Fallback = PortablePaths.FindSharedAsset(Path.Combine("fonts", "HanaMinA.ttf"), Path.Combine("fonts", "HanaMinA.ttf.gz"), baseDir);
 
+        string? customFont = GameFontSettings.ResolveFontPath(settings, game, dataRoot);
+        if (customFont is not null)
+        {
+            if (game.Engine == GameEngine.System4)
+                xs4Gothic = xs4Mincho = customFont;
+            else if (game.Engine == GameEngine.System35)
+                xs35Gothic = xs35Mincho = customFont;
+        }
+
         var psi = new ProcessStartInfo
         {
             FileName = engineExe,
@@ -108,7 +117,7 @@ public static class EngineLauncher
         if (!string.IsNullOrWhiteSpace(xs35Fallback))
             psi.Environment["XSYSTEM35_FONT_FALLBACK"] = xs35Fallback;
 
-        string? normalizedEncoding = NormalizeEncodingCli(settings.DefaultEncoding);
+        string? normalizedEncoding = GameTextEncoding.ResolveEffectiveCliEncoding(settings, game, dataRoot);
         IReadOnlyList<string> extraArgs = DeveloperConfig.ParseExtraArgs(devConfig?.ExtraEngineArgs);
         if (devConfig is not null)
         {
@@ -135,6 +144,10 @@ public static class EngineLauncher
         switch (game.Engine)
         {
             case GameEngine.System4:
+                psi.Environment.Remove("XSYS4_LAUNCHER_UI_SCALE");
+                if (GameUiScaleSettings.Sync(settings, game, dataRoot))
+                    psi.Environment["XSYS4_LAUNCHER_UI_SCALE"] = "1";
+                psi.Environment["XSYS4_MOD_GAME_KEY"] = GamePreferenceKey.Get(game, dataRoot);
                 psi.ArgumentList.Add("--save-folder");
                 psi.ArgumentList.Add(saveDir);
                 psi.ArgumentList.Add(devConfig?.Sys4SaveFormatOverride == "json" ? "--save-format=json" : "--save-format=rsm");

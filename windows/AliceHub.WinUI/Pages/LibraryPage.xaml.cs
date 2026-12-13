@@ -324,6 +324,7 @@ public sealed partial class LibraryPage : Page
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
+            AddItem(Strings.T(lang, "字体与编码", "Fonts & Encoding", "フォントと文字コード"), FontEncodingButton_Click);
             AddItem(InputProfileDialog.Title, InputProfile_Click);
             if (GameTranslation.Supports(game.Engine))
                 AddItem(TranslationUi.Label, TranslationButton_Click);
@@ -345,6 +346,22 @@ public sealed partial class LibraryPage : Page
             App.MainAppWindow?.OpenGameHub(card.Item.TitleKey);
     }
 
+    private async void FontEncodingButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuFlyoutItem { Tag: LibraryCardViewModel card } ||
+            card.Item.PrimaryInstance is not GameEntry game ||
+            App.MainAppWindow is not { } window)
+            return;
+
+        try
+        {
+            await GameFontEncodingDialog.ShowAsync(game, XamlRoot, window.WindowHandle);
+        }
+        catch (Exception ex)
+        {
+            window.ShowBanner(ex.Message, isError: true);
+        }
+    }
     private async void ManageMods_Click(object sender, RoutedEventArgs e) => await ManageOverlayAsync(sender, patch: false);
 
     private async void ManagePatch_Click(object sender, RoutedEventArgs e) => await ManageOverlayAsync(sender, patch: true);

@@ -106,9 +106,10 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock x:Name="EncodingLabel" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                 <ComboBox Grid.Column="1" x:Name="EncodingCombo" Width="184" SelectionChanged="SettingsControl_Changed">
-                    <ComboBoxItem Tag="auto" Content="Auto" />
+                    <ComboBoxItem x:Name="AutoEncodingItem" Tag="auto" Content="Auto" />
                     <ComboBoxItem Tag="sjis" Content="Shift-JIS (CP932)" />
                     <ComboBoxItem Tag="gbk" Content="GBK (CP936)" />
+                    <ComboBoxItem Tag="utf8" Content="UTF-8" />
                 </ComboBox>
             </Grid>
 
@@ -148,6 +149,15 @@
                     <ComboBoxItem Tag="release_desc" Content="Release: Newest" />
                     <ComboBoxItem Tag="release_asc" Content="Release: Oldest" />
                 </ComboBox>
+            </Grid>
+
+            <Grid ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="FontLibraryLabel" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                <Button Grid.Column="1" x:Name="OpenFontsDirButton" Style="{StaticResource HubSecondaryButton}" Click="OpenFontsDirButton_Click" />
             </Grid>
             <ToggleSwitch x:Name="FullscreenToggle" Toggled="SettingsControl_Changed" />
             <ToggleSwitch x:Name="LegacySaveToggle" Toggled="SettingsControl_Changed" />

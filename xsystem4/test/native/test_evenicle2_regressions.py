@@ -2175,6 +2175,9 @@ void gfx_init_texture_rmap(Texture *t, int w, int h, uint8_t *bitmap) {{
 void gfx_init_texture_rgba(Texture *t, int w, int h, SDL_Color color) {{ (void)color; t->w = w; t->h = h; t->handle = 1; }}
 void gfx_delete_texture(Texture *t) {{ if (t) t->handle = 0; }}
 bool gfx_remap_texture(Texture *t) {{ return t && t->handle != 0; }}
+Texture *gfx_main_surface(void) {{ return NULL; }}
+void gfx_begin_draw_target(Texture *t) {{ (void)t; }}
+void gfx_end_draw_target(void) {{}}
 void gfx_fill(struct texture *dst, int x, int y, int w, int h, int r, int g, int b) {{ (void)dst; (void)x; (void)y; (void)w; (void)h; (void)r; (void)g; (void)b; }}
 void gfx_draw_glyph(Texture *dst, float x, int y, Texture *glyph, SDL_Color color, float scale_x, float edge_width, bool blend) {{ (void)dst; (void)x; (void)y; (void)glyph; (void)color; (void)scale_x; (void)edge_width; (void)blend; }}
 void gfx_draw_glyph_mode(Texture *dst, float x, int y, Texture *glyph, SDL_Color color, float scale_x, float edge_width, enum glyph_blend_mode mode) {{ (void)dst; (void)x; (void)y; (void)glyph; (void)color; (void)scale_x; (void)edge_width; (void)mode; }}
@@ -2193,6 +2196,10 @@ static bool cjk_is_ascii_only(const char *s) {{
 
 #ifdef TEST_IOS_FONT_DEFAULTS
 #define ALICEHUB_IOS
+void gfx_font_size_fini(struct font_size *size);
+#elif defined(TEST_WINDOWS_FONT_FALLBACK)
+#define ALICEHUB_LINUX
+#define ALICEHUB_WINDOWS
 void gfx_font_size_fini(struct font_size *size);
 #endif
 #include "font_freetype.c"
@@ -2246,7 +2253,9 @@ int main(void)
     /* save_text_gbk_bias must treat valid mai CN save strings/comments as non-GBK. */
     assert(save_text_gbk_bias(mai_cn) < 0);
 
+#ifndef TEST_WINDOWS_FONT_FALLBACK
     const char *spec = XSYS4_DATA_DIR "/fonts/VL-Gothic-Regular.ttf#VL-Gothic-Regular";
+#endif
 #ifdef ALICEHUB_IOS
     assert(setenv("XSYSTEM4_FONT_GOTHIC_SC", spec, 1) == 0);
     config.font_paths[FONT_GOTHIC] = XSYS4_DATA_DIR "/fonts/HanaMinA.ttf";
@@ -2274,6 +2283,22 @@ int main(void)
     struct font_size *fallback_size = system->fallback->super.get_size(&system->fallback->super, 24);
     assert(size->font->size_char_kerning(size, 0x3042, 'A') ==
            fallback_size->font->size_char_kerning(fallback_size, 0x3042, 0));
+#elif defined(TEST_WINDOWS_FONT_FALLBACK)
+    config.font_paths[FONT_GOTHIC] = XSYS4_DATA_DIR "/fonts/VL-Gothic-Regular.ttf";
+    assert(setenv("XSYSTEM4_FONT_FALLBACK", XSYS4_DATA_DIR "/fonts/HanaMinA.ttf", 1) == 0);
+    struct font_ft *custom = (struct font_ft *)load_font(FONT_GOTHIC);
+    assert(custom && custom->fallback);
+    assert(strcmp(FT_Get_Postscript_Name(custom->font), "VL-Gothic-Regular") == 0);
+    assert(strcmp(FT_Get_Postscript_Name(custom->fallback->font), "HanaMinA") == 0);
+    assert(FT_Select_Charmap(custom->font, FT_ENCODING_APPLE_ROMAN) == 0);
+    assert(ft_font_for_char(custom, 'A') == custom);
+    assert(ft_font_for_char(custom, 0x3042) == custom->fallback);
+    assert(setenv("XSYSTEM4_FONT_FALLBACK", config.font_paths[FONT_GOTHIC], 1) == 0);
+    struct font_ft *same = (struct font_ft *)load_font(FONT_GOTHIC);
+    assert(same && !same->fallback);
+    assert(setenv("XSYSTEM4_FONT_FALLBACK", "/missing.ttf", 1) == 0);
+    struct font_ft *missing = (struct font_ft *)load_font(FONT_GOTHIC);
+    assert(missing && !missing->fallback);
 #else
     assert(!ft_font_load(spec));
     struct font_ft *before = (struct font_ft *)font_ttf[FONT_GOTHIC];
@@ -2288,13 +2313,13 @@ int main(void)
     return 0;
 }}
 """
-        for ios in (False, True):
-            with self.subTest(ios=ios):
+        for platform_flag in ("", "-DTEST_IOS_FONT_DEFAULTS", "-DTEST_WINDOWS_FONT_FALLBACK"):
+            with self.subTest(platform_flag=platform_flag):
                 out = compile_and_run(
                     harness,
                     LIBSYS4_CORE,
                     [*ft_cflags, f'-DXSYS4_DATA_DIR="{ROOT}"',
-                     *(["-DTEST_IOS_FONT_DEFAULTS"] if ios else []), *ft_libs, "-lz", "-lm"],
+                     *([platform_flag] if platform_flag else []), *ft_libs, "-lz", "-lm"],
                 )
                 self.assertEqual(out.strip(), "OK")
 

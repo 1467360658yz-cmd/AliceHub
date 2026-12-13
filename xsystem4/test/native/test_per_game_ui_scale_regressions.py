@@ -137,6 +137,7 @@ static bool write_config_atomic_unique(const char *path, const char *data, size_
 
 static void reset_state(const char *cfg_path, const char *game_key)
 {
+	g_initial_cfg_checked = false;
 	free(g_modifier_config_path);
 	g_modifier_config_path = cfg_path ? strdup(cfg_path) : NULL;
 	free(g_ui_scale_game_key);
@@ -261,8 +262,54 @@ int main(int argc, char **argv)
 
 
 class PerGameUiScaleNativeTest(unittest.TestCase):
+    def test_windows_launch_scale_takes_priority_over_saved_runtime_display(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            src = tmp / "test_runtime_display.c"
+            exe = tmp / "test_runtime_display"
+            (tmp / ".alicehub-display.json").write_text(
+                '{"version":1,"font":150,"scrollbar":250}', encoding="utf-8")
+            harness = r"""
+#define _POSIX_C_SOURCE 200809L
+#define ALICEHUB_WINDOWS
+#include <assert.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "cJSON.h"
+static char display_path[1024];
+static int font_scale, scrollbar_scale;
+static void modifier_api_set_ui_scale(int font, int scrollbar)
+{
+    font_scale = font;
+    scrollbar_scale = scrollbar;
+}
+@LOAD@
+int main(int argc, char **argv)
+{
+    assert(argc == 2);
+    unsetenv("XSYS4_LAUNCHER_UI_SCALE");
+    switch_menu4_load_display(argv[1]);
+    assert(font_scale == 150 && scrollbar_scale == 250);
+    assert(setenv("XSYS4_LAUNCHER_UI_SCALE", "1", 1) == 0);
+    font_scale = scrollbar_scale = 0;
+    switch_menu4_load_display(argv[1]);
+    assert(font_scale == 0 && scrollbar_scale == 0);
+    assert(display_path[0] != '\0');
+    return 0;
+}
+"""
+            function = extract_function("../cmake/switch/hub/runtime_menu_system4.c", "switch_menu4_load_display")
+            src.write_text(harness.replace("@LOAD@", function), encoding="utf-8")
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                            f"-I{ROOT / 'include'}", str(src), str(ROOT / "src" / "cJSON.c"), "-o", str(exe)],
+                           check=True)
+            subprocess.run([str(exe), str(tmp)], check=True)
+
     def test_per_game_ui_scale_load_and_persist(self):
         funcs = "\n\n".join([
+            "static bool g_initial_cfg_checked;",
             extract_function(MODIFIER, "clamp_font_scale_pct"),
             extract_function(MODIFIER, "clamp_scrollbar_scale_pct"),
             extract_function(MODIFIER, "cjson_get_per_game_scale"),
