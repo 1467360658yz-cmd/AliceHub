@@ -13,6 +13,13 @@ namespace AliceHub.WinUI;
 
 internal sealed class PerfHudWindow : Window
 {
+    private const uint EventSystemForeground = 0x0003;
+    private const uint EventSystemMinimizeStart = 0x0016;
+    private const uint EventObjectDestroy = 0x8001;
+    private const uint EventObjectHide = 0x8003;
+    private const uint WinEventSkipOwnProcess = 0x0002;
+    private const uint GwOwner = 4;
+
     private readonly TextBlock _engine = TextLine();
     private readonly TextBlock _fps = TextLine();
     private readonly TextBlock _frameTimes = TextLine();
@@ -22,6 +29,13 @@ internal sealed class PerfHudWindow : Window
     };
     private RectInt32? _placement;
     private LiveEngineTelemetry? _lastFrame;
+    private readonly WinEventProc _onWindowEvent;
+    private readonly nint _foregroundHook;
+    private readonly nint _minimizeHook;
+    private nint _gameWindowHook;
+    private nint _gameWindow;
+    private bool _waitingForDialogReturn;
+    private DateTimeOffset? _dialogReturnTime;
 
     internal PerfHudWindow()
     {
@@ -45,6 +59,17 @@ internal sealed class PerfHudWindow : Window
         const int layered = 0x00080000, noActivate = 0x08000000, transparent = 0x00000020, toolWindow = 0x00000080;
         SetWindowLongPtr(hwnd, exStyle, GetWindowLongPtr(hwnd, exStyle) | layered | noActivate | transparent | toolWindow);
         SetLayeredWindowAttributes(hwnd, 0, 225, 2);
+
+        _onWindowEvent = OnWindowEvent;
+        _foregroundHook = SetWinEventHook(EventSystemForeground, EventSystemForeground, 0, _onWindowEvent, 0, 0, WinEventSkipOwnProcess);
+        _minimizeHook = SetWinEventHook(EventSystemMinimizeStart, EventSystemMinimizeStart, 0, _onWindowEvent, 0, 0, WinEventSkipOwnProcess);
+        Closed += (_, _) =>
+        {
+            _gameWindow = 0;
+            RemoveHook(_gameWindowHook);
+            RemoveHook(_minimizeHook);
+            RemoveHook(_foregroundHook);
+        };
     }
 
     internal static (nint Window, ProcessPerfSnapshot Process)? FindForegroundGame(IReadOnlyList<ProcessPerfSnapshot> processes)
@@ -59,8 +84,7 @@ internal sealed class PerfHudWindow : Window
         nint window = 0;
         EnumWindows((hwnd, _) =>
         {
-            const uint owner = 4;
-            if (hwnd != foreground || GetWindow(hwnd, owner) != 0 || !IsWindowVisible(hwnd) || IsIconic(hwnd) ||
+            if (hwnd != foreground || GetWindow(hwnd, GwOwner) != 0 || !IsWindowVisible(hwnd) || IsIconic(hwnd) ||
                 !GetClientRect(hwnd, out var client) || client.Right <= 0 || client.Bottom <= 0)
                 return true;
             window = hwnd;
@@ -79,12 +103,24 @@ internal sealed class PerfHudWindow : Window
     {
         var origin = new ClientPoint();
         var dpi = GetDpiForWindow(gameWindow);
-        if (GetForegroundWindow() != gameWindow || !IsWindowVisible(gameWindow) || IsIconic(gameWindow) ||
+        if (!WatchGameWindow(gameWindow, (uint)game.Pid) || !IsForegroundGameWindow(gameWindow) ||
             !GetClientRect(gameWindow, out var client) || !ClientToScreen(gameWindow, ref origin) ||
             client.Right <= 0 || client.Bottom <= 0 || dpi == 0)
         {
             Hide();
             return;
+        }
+
+        if (_waitingForDialogReturn)
+        {
+            _waitingForDialogReturn = false;
+            _dialogReturnTime = DateTimeOffset.UtcNow;
+        }
+        if (_dialogReturnTime is { } returned)
+        {
+            if (live is null || live.UpdatedAtUtc <= returned)
+                return;
+            _dialogReturnTime = null;
         }
 
         int Px(int dip) => (int)Math.Round(dip * dpi / 96.0);
@@ -119,8 +155,52 @@ internal sealed class PerfHudWindow : Window
         }
         _lastFrame = live;
 
-        if (!AppWindow.IsVisible)
+        if (!IsForegroundGameWindow(gameWindow))
+            Hide();
+        else if (!AppWindow.IsVisible)
             AppWindow.Show(false);
+    }
+
+    private bool WatchGameWindow(nint window, uint pid)
+    {
+        if (_foregroundHook == 0 || _minimizeHook == 0)
+            return false;
+        if (_gameWindow == window)
+            return true;
+
+        RemoveHook(_gameWindowHook);
+        _gameWindowHook = SetWinEventHook(EventObjectDestroy, EventObjectHide, 0, _onWindowEvent, pid, 0, WinEventSkipOwnProcess);
+        _gameWindow = _gameWindowHook != 0 ? window : 0;
+        _waitingForDialogReturn = false;
+        _dialogReturnTime = null;
+        return _gameWindow != 0;
+    }
+
+    private void OnWindowEvent(nint hook, uint eventId, nint window, int objectId, int childId, uint thread, uint time)
+    {
+        if (_gameWindow == 0)
+            return;
+        if (eventId == EventSystemForeground)
+        {
+            if (window != 0 && GetWindow(window, GwOwner) == _gameWindow)
+                _waitingForDialogReturn = true;
+            if (!IsForegroundGameWindow(_gameWindow))
+                Hide();
+        }
+        else if (window == _gameWindow && objectId == 0 && childId == 0 &&
+                 eventId is EventSystemMinimizeStart or EventObjectHide or EventObjectDestroy)
+        {
+            Hide();
+        }
+    }
+
+    private static bool IsForegroundGameWindow(nint window) =>
+        GetForegroundWindow() == window && IsWindowVisible(window) && !IsIconic(window);
+
+    private static void RemoveHook(nint hook)
+    {
+        if (hook != 0)
+            UnhookWinEvent(hook);
     }
 
     private static TextBlock TextLine() => new()
@@ -133,6 +213,9 @@ internal sealed class PerfHudWindow : Window
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint hwnd, out uint processId);
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint hwnd);
     private delegate bool EnumWindowsProc(nint hwnd, nint parameter);
+    private delegate void WinEventProc(nint hook, uint eventId, nint hwnd, int objectId, int childId, uint thread, uint time);
+    [DllImport("user32.dll")] private static extern nint SetWinEventHook(uint min, uint max, nint module, WinEventProc callback, uint pid, uint thread, uint flags);
+    [DllImport("user32.dll")] private static extern bool UnhookWinEvent(nint hook);
     [StructLayout(LayoutKind.Sequential)]
     private struct ClientRect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)]
