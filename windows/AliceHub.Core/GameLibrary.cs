@@ -65,16 +65,38 @@ public static class GameLibrary
                     continue;
 
                 bool isLinked = IsReparsePoint(full);
+                string detectedTitle = ReadGameTitle(full) ?? name;
+                string? catalogGameId = GameCatalogMetadata.MatchCatalogGameId(full, detectedTitle, engine);
+                GameSourceMetadata sourceMeta = GameInstanceIdentity.ReadSourceMetadata(full, isLinked);
+                string instanceId = GameInstanceIdentity.ComputeInstanceId(full, dataRoot, isLinked);
+                string saveIdentityKey = GameInstanceIdentity.ComputeSaveIdentityKey(full, dataRoot, engine, isLinked);
+                string? coverPath = FindCoverImage(full);
+                string? extractedIconPath = coverPath is null
+                    ? PEResourceExtractor.ExtractBestIconFromGameDirectory(full, PortablePaths.GetCacheDirectory(dataRoot))
+                    : null;
+                string? selectedBootEntry = engine == GameEngine.System4
+                    ? ReadPersistedSystem4LaunchEntry(full)
+                    : null;
+                (bool hasMod, string? modSummary) = ReadModMarkerSummary(full);
+
                 results.Add(new GameEntry
                 {
                     Id = name,
-                    Title = ReadGameTitle(full) ?? name,
+                    Title = detectedTitle,
                     FolderPath = full,
                     Engine = engine,
-                    CoverPath = FindCoverImage(full),
+                    CoverPath = coverPath,
+                    ExtractedIconPath = extractedIconPath,
                     SaveDirectory = ResolveSaveDirectory(full, engine, dataRoot),
                     IsLinked = isLinked,
                     LastModifiedUtc = Directory.GetLastWriteTimeUtc(full),
+                    InstanceId = instanceId,
+                    CatalogGameId = catalogGameId,
+                    SourceKind = sourceMeta.SourceKind,
+                    SaveIdentityKey = saveIdentityKey,
+                    SelectedBootEntry = selectedBootEntry is not null ? Path.GetFileName(selectedBootEntry) : null,
+                    HasInstalledMod = hasMod,
+                    ModSummary = modSummary,
                 });
             }
         }
@@ -969,5 +991,89 @@ public static class GameLibrary
         if ((attrs & FileAttributes.ReadOnly) != 0)
             File.SetAttributes(trimmed, attrs & ~FileAttributes.ReadOnly);
         Directory.Delete(trimmed, recursive: false);
+    }
+
+    /// <summary>
+    /// Safely uninstalls a game instance while holding the shared mutation lock so running games
+    /// or concurrent save/MOD operations cannot be corrupted. For linked games, removes only the
+    /// junction/symlink and never touches the external target directory.
+    /// </summary>
+    public static void UninstallGame(GameEntry game, IRunningGameTracker? tracker = null)
+    {
+        ArgumentNullException.ThrowIfNull(game);
+        IRunningGameTracker effectiveTracker = tracker ?? RunningGameTracker.Shared;
+        using IDisposable guard = effectiveTracker.AcquireMutationLock(
+            game.InstanceId,
+            game.FolderPath,
+            game.SaveDirectory,
+            operation: "uninstall");
+
+        SafeDeleteTree(game.FolderPath);
+    }
+
+    /// <summary>
+    /// Opens the game installation directory in Windows File Explorer.
+    /// </summary>
+    public static bool OpenInstallDirectory(string folderPath)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
+            return false;
+
+        try
+        {
+            string full = Path.GetFullPath(folderPath);
+            using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                Arguments = $"\"{full}\"",
+                UseShellExecute = true,
+            });
+            return proc is not null;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static (bool HasMod, string? Summary) ReadModMarkerSummary(string folderPath)
+    {
+        string effectiveDir = ResolveEffectiveGameDirectory(folderPath);
+        string[] candidateFiles =
+        [
+            Path.Combine(effectiveDir, ".alicehub-mod-state.json"),
+            Path.Combine(folderPath, ".alicehub-mod-state.json"),
+            Path.Combine(effectiveDir, ".alicehub-installed-mod.json"),
+            Path.Combine(folderPath, ".alicehub-installed-mod.json"),
+            Path.Combine(effectiveDir, ".alicehub_mod.json"),
+            Path.Combine(folderPath, ".alicehub_mod.json"),
+        ];
+
+        foreach (string path in candidateFiles)
+        {
+            if (!File.Exists(path))
+                continue;
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path, Encoding.UTF8));
+                var root = doc.RootElement;
+                if (root.ValueKind != System.Text.Json.JsonValueKind.Object)
+                    continue;
+                string? name = null;
+                if (root.TryGetProperty("modName", out var mn) && mn.ValueKind == System.Text.Json.JsonValueKind.String)
+                    name = mn.GetString();
+                else if (root.TryGetProperty("name", out var n) && n.ValueKind == System.Text.Json.JsonValueKind.String)
+                    name = n.GetString();
+                else if (root.TryGetProperty("modId", out var mid) && mid.ValueKind == System.Text.Json.JsonValueKind.String)
+                    name = mid.GetString();
+                else if (root.TryGetProperty("id", out var id) && id.ValueKind == System.Text.Json.JsonValueKind.String)
+                    name = id.GetString();
+                return (true, string.IsNullOrWhiteSpace(name) ? "MOD" : name.Trim());
+            }
+            catch
+            {
+            }
+        }
+        return (false, null);
     }
 }

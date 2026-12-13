@@ -211,6 +211,19 @@ public sealed partial class MainWindow : Window
             ContentFrame.Navigate(pageType);
     }
 
+    public void OpenGameHub(string titleKey)
+    {
+        _activeTab = "library";
+        UpdateActiveTabStyles();
+        ContentFrame.Navigate(typeof(GameHubPage), titleKey);
+    }
+
+    public void NavigateToLibrary() => NavigateTo("library");
+
+    public void NavigateToStore() => NavigateTo("store");
+
+    public void NavigateToImport() => NavigateTo("import");
+
     private void NavTabButton_Click(object sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: string tag })

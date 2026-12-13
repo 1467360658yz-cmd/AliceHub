@@ -40,7 +40,17 @@ public partial class App : Application
         Logger = new DeveloperLogger(root);
         ApplyPalette();
         DataRoot = root;
-        Downloads = new OnlineInstallQueue(root, new HttpClient(), Settings.DownloadConcurrency);
+        Downloads = new OnlineInstallQueue(
+            root,
+            new HttpClient(),
+            Settings.DownloadConcurrency,
+            acquireMutationLock: (targetDir, manifest) =>
+            {
+                string instanceId = GameInstanceIdentity.ComputeInstanceId(targetDir, root, isLinked: false);
+                return RunningGameTracker.Shared.AcquireMutationLock(instanceId, targetDir, null, "online-install");
+            },
+            stageOnlineIdentity: (stageDir, targetDir, manifest) =>
+                GameInstanceIdentity.WriteSourceMetadata(stageDir, new GameSourceMetadata(GameSourceKind.Online, manifest.Slug)));
         WebDav?.Dispose();
         WebDav = new WebDavCoordinator(root);
         if (MainAppWindow is not null)

@@ -1129,7 +1129,6 @@ try
           (await File.ReadAllBytesAsync(Path.Combine(childSwitchGame, "Profiles", "Classic", "slot02.asd"))).SequenceEqual(new byte[] { 0x33, 0x44 }) &&
           !File.Exists(Path.Combine(childSwitchGame, "Profiles", "Classic", "Alt", "alt01.asd")),
         "Parent-to-child SaveFolder switch writes a recoverable pre-reinstall backup ZIP excluding sibling child profiles");
-
     // Interrupted reinstall recovery (mid-swap crash leaves reinstall-prev-<game>-<guid> in staging while target is missing)
     string crashRoot = Path.Combine(root, "crash_reinstall_recovery");
     string crashStaging = PortablePaths.GetStagingDirectory(crashRoot);
@@ -1154,6 +1153,263 @@ try
           !Directory.Exists(crashPrevDir) &&
           !Directory.Exists(crashOrphanStage),
         "ScanGames automatically recovers interrupted reinstalls and cleans up orphaned staging directories");
+
+    // 10. F05–F09: Catalog matching, PE EXE icon extraction, unified library/favorites/sorting,
+    //     shared instance identity & running-state mutation lock, multi-instance cloning, System 4 boot entries.
+    string f59Root = Path.Combine(root, "f05_f09_suite");
+    string f59Games = PortablePaths.GetGamesDirectory(f59Root);
+    Directory.CreateDirectory(f59Games);
+
+    // 10a. F05: Catalog matching (KichikuRance -> kichikuou + bundled artwork + zh title, ALD match, unknown game)
+    string kichikuDir = Path.Combine(f59Games, "KichikuRance");
+    Directory.CreateDirectory(kichikuDir);
+    await File.WriteAllBytesAsync(Path.Combine(kichikuDir, "KichikuRanceSA.ALD"), [0x01, 0x02, 0x03, 0x04]);
+
+    string kichikuCustomFolder = Path.Combine(f59Games, "MyCustomFolderKR");
+    Directory.CreateDirectory(kichikuCustomFolder);
+    await File.WriteAllBytesAsync(Path.Combine(kichikuCustomFolder, "KichikuRanceSA.ALD"), [0x01, 0x02, 0x03, 0x04]);
+
+    string unknownDir = Path.Combine(f59Games, "UnknownHomebrewTitle");
+    Directory.CreateDirectory(unknownDir);
+    await File.WriteAllBytesAsync(Path.Combine(unknownDir, "homebrew.ain"), ainBytes);
+
+    // Build a synthetic minimal PE32 executable with RT_GROUP_ICON (14) + RT_ICON (3) in .rsrc
+    static byte[] BuildSyntheticPeWithIcon(byte[] iconBlob)
+    {
+        // DOS header (0x40) + PE/COFF (0x18) + Optional header PE32 (0xE0) + 1 Section header (0x28) = 0x160 -> pad to 0x200
+        const int rsrcFileOff = 0x200;
+        const int rsrcRva = 0x1000;
+        using var rsrc = new MemoryStream();
+        using var rw = new BinaryWriter(rsrc, Encoding.ASCII, leaveOpen: true);
+
+        // Layout inside .rsrc:
+        // 0x00: Root Dir (16 + 2*8 = 32 bytes): RT_ICON (3) -> 0x20, RT_GROUP_ICON (14) -> 0x38
+        // 0x20: RT_ICON Name Dir (16 + 1*8 = 24 bytes): ID 1 -> 0x50
+        // 0x38: RT_GROUP_ICON Name Dir (16 + 1*8 = 24 bytes): ID 1 -> 0x68
+        // 0x50: RT_ICON Lang Dir (16 + 1*8 = 24 bytes): Lang 0 -> DataEntry at 0x80
+        // 0x68: RT_GROUP_ICON Lang Dir (16 + 1*8 = 24 bytes): Lang 0 -> DataEntry at 0x90
+        // 0x80: RT_ICON DataEntry (16 bytes) -> data at 0xB8 (RVA rsrcRva + 0xB8)
+        // 0x90: RT_GROUP_ICON DataEntry (16 bytes) -> data at 0xA0 (20 bytes: 6 hdr + 14 entry)
+        // 0xA0: GRPICONDIR (20 bytes) -> padded to 0xB8 (24 bytes)
+        // 0xB8: iconBlob
+        void WriteDir(params (int Id, bool IsDir, int Off)[] entries)
+        {
+            rw.Write(new byte[12]); // Characteristics, TimeDateStamp, Major/MinorVersion
+            rw.Write((ushort)0);    // NumberOfNamedEntries
+            rw.Write((ushort)entries.Length);
+            foreach (var (id, isDir, off) in entries)
+            {
+                rw.Write(id);
+                rw.Write(isDir ? (off | unchecked((int)0x80000000)) : off);
+            }
+        }
+
+        WriteDir((PEResourceExtractor.RtIcon, true, 0x20), (PEResourceExtractor.RtGroupIcon, true, 0x38));
+        WriteDir((1, true, 0x50));
+        WriteDir((1, true, 0x68));
+        WriteDir((0, false, 0x80));
+        WriteDir((0, false, 0x90));
+
+        // 0x80: RT_ICON DataEntry
+        rw.Write(rsrcRva + 0xB8);
+        rw.Write(iconBlob.Length);
+        rw.Write(0);
+        rw.Write(0);
+
+        // 0x90: RT_GROUP_ICON DataEntry
+        rw.Write(rsrcRva + 0xA0);
+        rw.Write(20);
+        rw.Write(0);
+        rw.Write(0);
+
+        // 0xA0: GRPICONDIR (6 bytes) + GRPICONDIRENTRY (14 bytes)
+        rw.Write((ushort)0); // reserved
+        rw.Write((ushort)1); // type = icon
+        rw.Write((ushort)1); // count = 1
+        rw.Write((byte)16);  // width
+        rw.Write((byte)16);  // height
+        rw.Write((byte)0);   // colorCount
+        rw.Write((byte)0);   // reserved
+        rw.Write((ushort)1); // planes
+        rw.Write((ushort)32);// bitCount
+        rw.Write(iconBlob.Length); // bytesInRes
+        rw.Write((ushort)1); // nID = 1
+        rw.Write(new byte[4]); // pad to 0xB8
+
+        rw.Write(iconBlob);
+        byte[] rsrcBytes = rsrc.ToArray();
+
+        byte[] pe = new byte[rsrcFileOff + rsrcBytes.Length];
+        // DOS Header
+        pe[0] = (byte)'M'; pe[1] = (byte)'Z';
+        BitConverter.GetBytes(0x40).CopyTo(pe, 0x3C);
+        // PE signature + COFF
+        pe[0x40] = (byte)'P'; pe[0x41] = (byte)'E';
+        BitConverter.GetBytes((ushort)1).CopyTo(pe, 0x46);     // NumberOfSections = 1
+        BitConverter.GetBytes((ushort)0xE0).CopyTo(pe, 0x54);  // SizeOfOptionalHeader = 224
+        // Optional header (PE32)
+        const int optOff = 0x58;
+        BitConverter.GetBytes((ushort)0x010B).CopyTo(pe, optOff);
+        BitConverter.GetBytes(16u).CopyTo(pe, optOff + 92);    // NumberOfRvaAndSizes
+        BitConverter.GetBytes((uint)rsrcRva).CopyTo(pe, optOff + 96 + 2 * 8);
+        BitConverter.GetBytes((uint)rsrcBytes.Length).CopyTo(pe, optOff + 96 + 2 * 8 + 4);
+        // Section header ".rsrc"
+        const int secOff = optOff + 0xE0;
+        Encoding.ASCII.GetBytes(".rsrc").CopyTo(pe, secOff);
+        BitConverter.GetBytes((uint)rsrcBytes.Length).CopyTo(pe, secOff + 8);   // VirtualSize
+        BitConverter.GetBytes((uint)rsrcRva).CopyTo(pe, secOff + 12);           // VirtualAddress
+        BitConverter.GetBytes((uint)rsrcBytes.Length).CopyTo(pe, secOff + 16);  // SizeOfRawData
+        BitConverter.GetBytes((uint)rsrcFileOff).CopyTo(pe, secOff + 20);       // PointerToRawData
+
+        Buffer.BlockCopy(rsrcBytes, 0, pe, rsrcFileOff, rsrcBytes.Length);
+        return pe;
+    }
+
+    byte[] fakePngIcon = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D];
+    await File.WriteAllBytesAsync(Path.Combine(unknownDir, "UnknownHomebrewTitle.exe"), BuildSyntheticPeWithIcon(fakePngIcon));
+    await File.WriteAllBytesAsync(Path.Combine(unknownDir, "notape.exe"), Encoding.ASCII.GetBytes("not-a-pe"));
+
+    // Rance 10 source for F08 + F09
+    string rance10Dir = Path.Combine(f59Games, "Rance10");
+    Directory.CreateDirectory(Path.Combine(rance10Dir, "SaveData"));
+    await File.WriteAllTextAsync(Path.Combine(rance10Dir, "System40.ini"),
+        "GameName = \"Rance 10\"\nCodeName = \"Rance10.ain\"\nSaveFolder = \"SaveData\"\n");
+    await File.WriteAllTextAsync(Path.Combine(rance10Dir, "AliceStart_Mod.ini"),
+        "GameName = \"Rance 10 Mod\"\nCodeName = \"Rance10_Mod.ain\"\nSaveFolder = \"SaveDataMod\"\n");
+    await File.WriteAllTextAsync(Path.Combine(rance10Dir, "StaleMod.ini"),
+        "GameName = \"Stale\"\nCodeName = \"Missing.ain\"\n");
+    await File.WriteAllBytesAsync(Path.Combine(rance10Dir, "Rance10.ain"), ainBytes);
+    await File.WriteAllBytesAsync(Path.Combine(rance10Dir, "Rance10_Mod.ain"), ainBytes);
+    await File.WriteAllBytesAsync(Path.Combine(rance10Dir, "SaveData", "slot01.rsm"), [0x01, 0x02, 0x03]);
+    await File.WriteAllTextAsync(Path.Combine(rance10Dir, ".alicehub-mod-state.json"), "{\"modName\":\"BalanceMod\"}");
+
+    List<GameEntry> f59Scanned = GameLibrary.ScanGames(f59Root);
+    GameEntry? kichikuEntry = f59Scanned.FirstOrDefault(g => g.Id == "KichikuRance");
+    GameEntry? kichikuAldEntry = f59Scanned.FirstOrDefault(g => g.Id == "MyCustomFolderKR");
+    GameEntry? unknownEntry = f59Scanned.FirstOrDefault(g => g.Id == "UnknownHomebrewTitle");
+    GameEntry? rance10Entry = f59Scanned.FirstOrDefault(g => g.Id == "Rance10");
+
+    Check(kichikuEntry is not null && kichikuEntry.CatalogGameId == "kichikuou" &&
+          GameArtwork.GetBundledFileName(kichikuEntry.CatalogGameId!) == "ic_game_kichikuou.webp",
+        $"F05: KichikuRance maps to catalog ID 'kichikuou' & bundled artwork (got '{kichikuEntry?.CatalogGameId}')");
+    Check(kichikuAldEntry is not null && kichikuAldEntry.CatalogGameId == "kichikuou",
+        $"F05: Custom folder with KichikuRanceSA.ALD matches 'kichikuou' (got '{kichikuAldEntry?.CatalogGameId}')");
+    Check(GameCatalogMetadata.FindById("kichikuou")?.GetLocalizedTitle("zh") == "鬼畜王兰斯",
+        "F05: Built-in catalog provides localized Chinese title for kichikuou");
+    Check(unknownEntry is not null && unknownEntry.CatalogGameId is null && unknownEntry.TitleKey.StartsWith("custom:"),
+        "F05: Unknown game stays distinct with custom TitleKey");
+    Check(unknownEntry?.ExtractedIconPath is not null && File.Exists(unknownEntry.ExtractedIconPath) &&
+          new FileInfo(unknownEntry.ExtractedIconPath).Length == 6 + 16 + fakePngIcon.Length,
+        $"F05: PE EXE icon extracted and cached as valid .ico (path '{unknownEntry?.ExtractedIconPath}')");
+    Check(PEResourceExtractor.ExtractIconBytes(Path.Combine(unknownDir, "notape.exe")) is null,
+        "F05: Non-PE executable returns null safely");
+
+    // 10b. F06: Unified catalog, favorites, category filter, sorting, default home
+    var f59Settings = new AppSettings { DefaultHomeCategory = "favorites", LibrarySortMode = "rating_desc" };
+    Check(f59Settings.ToggleFavorite("kichikuou") && f59Settings.IsFavorite("kichikuou"),
+        "F06: ToggleFavorite adds favorite");
+    f59Settings.Save(f59Root);
+    AppSettings reloadedSettings = AppSettings.Load(f59Root);
+    Check(reloadedSettings.IsFavorite("kichikuou") &&
+          reloadedSettings.DefaultHomeCategory == "favorites" &&
+          reloadedSettings.LibrarySortMode == "rating_desc",
+        "F06: Favorites, default home category, and sort mode persist across reload");
+
+    List<UnifiedLibraryItem> unifiedAll = UnifiedGameCatalog.BuildAll(f59Scanned, reloadedSettings, "zh");
+    Check(unifiedAll.Count == GameCatalogMetadata.All.Count + 1,
+        $"F06: Unified catalog combines all {GameCatalogMetadata.All.Count} built-in titles + 1 unknown game (got {unifiedAll.Count})");
+    LibraryCategoryCounts counts = UnifiedGameCatalog.ComputeCounts(unifiedAll);
+    Check(counts.Favorites == 1 && counts.Installed == 3,
+        $"F06: Category counts accurate (fav={counts.Favorites}, installed={counts.Installed})");
+    List<UnifiedLibraryItem> favOnly = UnifiedGameCatalog.FilterAndSort(unifiedAll, LibraryCategoryFilter.Favorites, GameSortMode.Catalog);
+    Check(favOnly.Count == 1 && favOnly[0].TitleKey == "kichikuou" && favOnly[0].DisplayTitle == "鬼畜王兰斯" && favOnly[0].Instances.Count == 2,
+        "F06: Favorites filter returns kichikuou with localized zh title and grouped instances");
+    List<UnifiedLibraryItem> byRating = UnifiedGameCatalog.FilterAndSort(unifiedAll, LibraryCategoryFilter.All, GameSortMode.RatingDesc);
+    Check(byRating[0].Rating.HasValue && byRating[1].Rating.HasValue && byRating[0].Rating >= byRating[1].Rating &&
+          byRating[^1].Rating is null,
+        "F06: RatingDesc puts highest-rated first and unrated last");
+    List<UnifiedLibraryItem> byReleaseAsc = UnifiedGameCatalog.FilterAndSort(unifiedAll, LibraryCategoryFilter.All, GameSortMode.ReleaseAsc);
+    List<UnifiedLibraryItem> byReleaseDesc = UnifiedGameCatalog.FilterAndSort(unifiedAll, LibraryCategoryFilter.All, GameSortMode.ReleaseDesc);
+    Check(!string.IsNullOrEmpty(byReleaseAsc[0].ReleaseDate) && !string.IsNullOrEmpty(byReleaseDesc[0].ReleaseDate) &&
+          string.Compare(byReleaseAsc[0].ReleaseDate, byReleaseDesc[0].ReleaseDate, StringComparison.Ordinal) < 0,
+        "F06: ReleaseAsc / ReleaseDesc order titles chronologically");
+
+    // 10c. F07: Shared RunningGameTracker mutation lock & uninstall protection
+    var tracker = new RunningGameTracker();
+    Check(rance10Entry is not null && rance10Entry.InstanceId == "games/rance10" && rance10Entry.SaveIdentityKey == "s4:games/rance10",
+        $"F07/F08: Stable dataRoot-relative InstanceId and SaveIdentityKey (got '{rance10Entry?.InstanceId}', '{rance10Entry?.SaveIdentityKey}')");
+    using (IDisposable lockGuard = tracker.AcquireMutationLock(rance10Entry!.InstanceId, rance10Entry.FolderPath, rance10Entry.SaveDirectory, "save-restore"))
+    {
+        Check(tracker.IsMutating(rance10Entry.InstanceId), "F07: IsMutating reports active mutation lock");
+        bool blockedUninstall = false;
+        try
+        {
+            GameLibrary.UninstallGame(rance10Entry, tracker);
+        }
+        catch (GameInstanceBusyException)
+        {
+            blockedUninstall = true;
+        }
+        Check(blockedUninstall, "F07: UninstallGame is blocked while shared mutation lock is held");
+    }
+    Check(!tracker.IsMutating(rance10Entry.InstanceId), "F07: Mutation lock releases cleanly on Dispose");
+
+    // 10d. F08: Multi-instance cloning (isolated saves, stripped MOD markers, distinct identity, active instance persistence)
+    Check(rance10Entry.HasInstalledMod && rance10Entry.ModSummary == "BalanceMod",
+        "F08: Detected installed MOD marker on source instance");
+    CloneInstanceResult cloneRes = await GameInstanceManager.CloneInstanceAsync(
+        rance10Entry,
+        f59Root,
+        new CloneInstanceOptions(CopySaves: false, StripModMarkers: true),
+        tracker: tracker);
+    Check(Path.GetFileName(cloneRes.FolderPath) == "Rance10-2" &&
+          cloneRes.InstanceId == "games/rance10-2" &&
+          cloneRes.SaveIdentityKey == "s4:games/rance10-2" &&
+          cloneRes.InstanceId != rance10Entry.InstanceId &&
+          !Directory.Exists(Path.Combine(cloneRes.FolderPath, "SaveData")) &&
+          !File.Exists(Path.Combine(cloneRes.FolderPath, ".alicehub-mod-state.json")),
+        "F08: CloneInstanceAsync creates isolated Rance10-2 without saves or MOD markers and with distinct identity");
+
+    List<GameEntry> afterClone = GameLibrary.ScanGames(f59Root);
+    GameEntry? clonedEntry = afterClone.FirstOrDefault(g => g.InstanceId == "games/rance10-2");
+    Check(clonedEntry is not null && clonedEntry.CatalogGameId == "rance10" && clonedEntry.SourceKind == GameSourceKind.Cloned && !clonedEntry.HasInstalledMod,
+        "F08: Cloned instance carries SourceKind=Cloned, CatalogGameId=rance10, and clean MOD state");
+
+    reloadedSettings.SetSelectedInstanceId("rance10", clonedEntry!.InstanceId);
+    reloadedSettings.Save(f59Root);
+    UnifiedLibraryItem? r10Unified = UnifiedGameCatalog.BuildAll(afterClone, AppSettings.Load(f59Root), "en")
+        .FirstOrDefault(i => i.TitleKey == "rance10");
+    Check(r10Unified is not null && r10Unified.Instances.Count == 2 && r10Unified.PrimaryInstance?.InstanceId == "games/rance10-2",
+        "F08: Persisted active instance selection drives PrimaryInstance in unified catalog");
+
+    // 10e. F09: System 4 multi-INI / multi-AIN boot entry listing, selection, persistence, and reset
+    IReadOnlyList<System4BootEntryOption> bootEntries = System4BootEntryManager.ListEntries(rance10Entry.FolderPath);
+    Check(bootEntries.Count == 4 &&
+          bootEntries.Any(b => b.FileName == "System40.ini" && b.IsDefault) &&
+          bootEntries.Any(b => b.FileName == "AliceStart_Mod.ini") &&
+          bootEntries.Any(b => b.FileName == "Rance10_Mod.ain") &&
+          !bootEntries.Any(b => b.FileName == "StaleMod.ini"),
+        $"F09: ListEntries discovers valid INI/AIN options and skips stale INI (count={bootEntries.Count})");
+
+    System4BootEntryManager.SetSelectedEntry(rance10Entry, "Rance10_Mod.ain", tracker);
+    Check(GameLibrary.ValidateEngineTarget(GameEngine.System4, rance10Entry.FolderPath, out string selectedAinTarget) &&
+          Path.GetFileName(selectedAinTarget) == "Rance10_Mod.ain",
+        $"F09: Selected .ain persists and resolves in ValidateEngineTarget (got '{selectedAinTarget}')");
+
+    System4BootEntryManager.SetSelectedEntry(rance10Entry, "AliceStart_Mod.ini", tracker);
+    Check(GameLibrary.ValidateEngineTarget(GameEngine.System4, rance10Entry.FolderPath, out string selectedIniTarget) &&
+          Path.GetFileName(selectedIniTarget) == "AliceStart_Mod.ini" &&
+          Path.GetFileName(GameLibrary.ResolveSaveDirectory(rance10Entry.FolderPath, GameEngine.System4, f59Root)) == "SaveDataMod",
+        "F09: Selected mod INI persists and resolves its configured SaveFolder");
+
+    System4BootEntryManager.SetSelectedEntry(rance10Entry, null, tracker);
+    Check(GameLibrary.ReadPersistedSystem4LaunchEntry(rance10Entry.FolderPath) is null,
+        "F09: Resetting boot entry clears .alicehub-launch-entry override");
+
+    // Clean uninstall of cloned instance succeeds when unlocked
+    GameLibrary.UninstallGame(clonedEntry, tracker);
+    Check(!Directory.Exists(clonedEntry.FolderPath) && Directory.Exists(rance10Entry.FolderPath),
+        "F07/F08: Uninstalling cloned instance removes only the clone and leaves original intact");
 }
 finally
 {

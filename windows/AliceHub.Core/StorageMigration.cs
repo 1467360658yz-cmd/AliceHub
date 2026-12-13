@@ -30,6 +30,8 @@ public static class StorageMigration
         try
         {
             ct.ThrowIfCancellationRequested();
+            if (RunningGameTracker.Shared.GetState().IsRunning)
+                throw new IOException("Close the running game before migrating the data directory.");
             ValidateTarget(sourceRoot, targetRoot);
             string source = Normalize(sourceRoot);
             string target = Normalize(targetRoot);

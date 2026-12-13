@@ -198,17 +198,17 @@ public static class EngineLauncher
     public static Process LaunchGame(GameEntry game, AppSettings settings, string? dataRoot = null, string? baseDir = null)
     {
         string resolvedDataRoot = string.IsNullOrWhiteSpace(dataRoot) ? PortablePaths.ResolveDataRoot() : dataRoot;
-        return LaunchGame(game, settings, resolvedDataRoot, baseDir, DeveloperConfig.Load(resolvedDataRoot));
+        return RunningGameTracker.Shared.LaunchProcessInternal(game, settings, resolvedDataRoot, baseDir);
     }
 
     public static Process LaunchGame(GameEntry game, AppSettings settings, string? dataRoot, string? baseDir,
         DeveloperConfig? devConfig, DeveloperLogger? logger = null)
     {
         string resolvedDataRoot = string.IsNullOrWhiteSpace(dataRoot) ? PortablePaths.ResolveDataRoot() : dataRoot;
-        ProcessStartInfo psi = BuildLaunchInfo(game, settings, resolvedDataRoot, baseDir, devConfig);
         if (devConfig is not { FullLogEnabled: true } && devConfig is not { SdlVerboseLog: true })
-            return Process.Start(psi) ?? throw new InvalidOperationException($"Failed to start {Path.GetFileName(psi.FileName)}.");
+            return RunningGameTracker.Shared.LaunchProcessInternal(game, settings, resolvedDataRoot, baseDir);
 
+        ProcessStartInfo psi = BuildLaunchInfo(game, settings, resolvedDataRoot, baseDir, devConfig);
         DeveloperLogger captureLogger = logger ?? new(resolvedDataRoot);
         psi.RedirectStandardOutput = true;
         psi.RedirectStandardError = true;

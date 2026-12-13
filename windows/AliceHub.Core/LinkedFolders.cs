@@ -40,6 +40,8 @@ public static class LinkedFolders
     public static void Repair(string dataRoot, string linkPath, string newTarget)
     {
         LinkedFolder link = RequireLink(dataRoot, linkPath);
+        string instanceId = GameInstanceIdentity.ComputeInstanceId(link.Path, dataRoot, isLinked: true);
+        using IDisposable guard = RunningGameTracker.Shared.AcquireMutationLock(instanceId, link.Path, SavePath(dataRoot, link.Path), "relink");
         string target = ValidateTarget(dataRoot, newTarget);
         if (link.Target.Equals(target, StringComparison.OrdinalIgnoreCase)) return;
 
@@ -68,6 +70,8 @@ public static class LinkedFolders
     public static void Unlink(string dataRoot, string linkPath)
     {
         LinkedFolder link = RequireLink(dataRoot, linkPath);
+        string instanceId = GameInstanceIdentity.ComputeInstanceId(link.Path, dataRoot, isLinked: true);
+        using IDisposable guard = RunningGameTracker.Shared.AcquireMutationLock(instanceId, link.Path, SavePath(dataRoot, link.Path), "unlink");
         Directory.CreateDirectory(SavePath(dataRoot, link.Path));
         Directory.Delete(link.Path, recursive: false);
     }

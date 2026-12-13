@@ -122,6 +122,33 @@
                           SelectionChanged="DownloadConcurrency_Changed" />
             </Grid>
 
+            <Grid ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="DefaultHomeLabel" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                <ComboBox Grid.Column="1" x:Name="DefaultHomeCombo" Width="184" SelectionChanged="SettingsControl_Changed">
+                    <ComboBoxItem Tag="all" Content="All Games" />
+                    <ComboBoxItem Tag="favorites" Content="Favorites" />
+                    <ComboBoxItem Tag="installed" Content="Installed" />
+                </ComboBox>
+            </Grid>
+
+            <Grid ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="DefaultSortLabel" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                <ComboBox Grid.Column="1" x:Name="DefaultSortCombo" Width="184" SelectionChanged="SettingsControl_Changed">
+                    <ComboBoxItem Tag="catalog" Content="Catalog" />
+                    <ComboBoxItem Tag="name" Content="Name (A-Z)" />
+                    <ComboBoxItem Tag="rating_desc" Content="VNDB Rating" />
+                    <ComboBoxItem Tag="release_desc" Content="Release: Newest" />
+                    <ComboBoxItem Tag="release_asc" Content="Release: Oldest" />
+                </ComboBox>
+            </Grid>
             <ToggleSwitch x:Name="FullscreenToggle" Toggled="SettingsControl_Changed" />
             <ToggleSwitch x:Name="LegacySaveToggle" Toggled="SettingsControl_Changed" />
             </StackPanel>

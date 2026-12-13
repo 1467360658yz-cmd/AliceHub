@@ -30,19 +30,25 @@ public sealed partial class GameArtworkView : UserControl
         ArtworkImage.Source = null;
         Placeholder.Visibility = Visibility.Visible;
 
-        var (id, localPath) = DataContext switch
+        var (lookupId, localPath, extractedIconPath) = DataContext switch
         {
-            OnlineCatalogItem item => (item.Id, null),
-            GameEntry game => (game.Id, game.CoverPath),
-            _ => ((string?)null, (string?)null),
+            OnlineCatalogItem item => (item.Id, (string?)null, (string?)null),
+            GameEntry game => (game.CatalogGameId ?? game.Id, game.CoverPath, game.ExtractedIconPath),
+            UnifiedLibraryItem unified => (unified.ArtworkLookupId, unified.LocalCoverPath, unified.ExtractedIconPath),
+            Pages.LibraryCardViewModel card => (card.Item.ArtworkLookupId, card.Item.LocalCoverPath, card.Item.ExtractedIconPath),
+            _ => ((string?)null, (string?)null, (string?)null),
         };
-        if (id is null)
+        if (lookupId is null && localPath is null && extractedIconPath is null)
             return;
 
-        string bundledPath = Path.Combine(AppContext.BaseDirectory, "Artwork", GameArtwork.GetBundledFileName(id));
-        foreach (string? path in new[] { localPath, bundledPath })
+        string? bundledPath = !string.IsNullOrWhiteSpace(lookupId)
+            ? Path.Combine(AppContext.BaseDirectory, "Artwork", GameArtwork.GetBundledFileName(lookupId))
+            : null;
+
+        // Priority: explicit local cover -> bundled official artwork -> extracted PE EXE icon -> placeholder.
+        foreach (string? path in new[] { localPath, bundledPath, extractedIconPath })
         {
-            if (path is null || !File.Exists(path))
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
                 continue;
 
             try

@@ -1,20 +1,74 @@
 using AliceHub.Core;
+using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Windows.System;
 
 namespace AliceHub.WinUI.Pages;
 
+public sealed class LibraryCardViewModel
+{
+    public required UnifiedLibraryItem Item { get; init; }
+    public required string Title { get; init; }
+    public required string PrimaryBadgeText { get; init; }
+    public string SecondaryBadgeText { get; init; } = string.Empty;
+    public Visibility SecondaryBadgeVisibility =>
+        string.IsNullOrWhiteSpace(SecondaryBadgeText) ? Visibility.Collapsed : Visibility.Visible;
+    public string FavoriteGlyph => Item.IsFavorite ? "\uE735" : "\uE734";
+    public string TooltipText => Item.PrimaryInstance?.FolderPath ?? Item.DisplayTitle;
+}
+
 public sealed partial class LibraryPage : Page
 {
-    private List<GameEntry> _allGames = [];
+    private List<UnifiedLibraryItem> _allItems = [];
+    private LibraryCategoryFilter _activeCategory;
+    private GameSortMode _sortMode;
+    private bool _suppressSortEvent = true;
 
     public LibraryPage()
     {
         InitializeComponent();
+        _activeCategory = UnifiedGameCatalog.ParseCategory(App.Settings.DefaultHomeCategory);
+        _sortMode = UnifiedGameCatalog.ParseSortMode(App.Settings.LibrarySortMode);
+        SelectSortCombo(_sortMode);
+        _suppressSortEvent = false;
+        Loaded += LibraryPage_Loaded;
+        Unloaded += LibraryPage_Unloaded;
         ApplyLocalization();
         LoadGames();
+    }
+
+    private void LibraryPage_Loaded(object sender, RoutedEventArgs e)
+    {
+        RunningGameTracker.Shared.StateChanged += RunningTracker_StateChanged;
+        ApplyLocalization();
+        LoadGames();
+    }
+
+    private void LibraryPage_Unloaded(object sender, RoutedEventArgs e)
+    {
+        RunningGameTracker.Shared.StateChanged -= RunningTracker_StateChanged;
+    }
+
+    private void RunningTracker_StateChanged(object? sender, RunningGameState state)
+    {
+        DispatcherQueue.TryEnqueue(LoadGames);
+    }
+
+    private void SelectSortCombo(GameSortMode mode)
+    {
+        string tag = UnifiedGameCatalog.SerializeSortMode(mode);
+        foreach (object item in SortModeCombo.Items)
+        {
+            if (item is ComboBoxItem cbi && string.Equals(cbi.Tag as string, tag, StringComparison.OrdinalIgnoreCase))
+            {
+                SortModeCombo.SelectedItem = cbi;
+                return;
+            }
+        }
+        SortModeCombo.SelectedIndex = 0;
     }
 
     private void ApplyLocalization()
@@ -23,53 +77,148 @@ public sealed partial class LibraryPage : Page
         HeaderTitle.Text = Strings.T(lang, "游戏库", "Library", "ライブラリ");
         RefreshButton.Content = Strings.T(lang, "刷新", "Refresh", "更新");
         SearchBox.PlaceholderText = Strings.T(lang, "搜索游戏...", "Search games...", "ゲームを検索...");
-        EmptyTitle.Text = Strings.T(lang, "暂无游戏", "No games found", "ゲームがありません");
-        EmptySubtitle.Text = Strings.T(
-            lang,
-            "请前往「导入游戏」添加本地文件夹或 ZIP 压缩包，或直接将游戏放入 AliceHub-data\\games 目录。",
-            "Use Import to add a local game folder or ZIP archive, or place games in AliceHub-data\\games.",
-            "「インポート」からフォルダやZIPを追加するか、AliceHub-data\\games に配置してください。");
+        ReturnToRunningButton.Content = Strings.T(lang, "返回游戏", "Return to Game", "ゲームに戻る");
+        StopRunningButton.Content = Strings.T(lang, "结束运行", "Stop", "終了");
+
+        string[] sortLabels =
+        [
+            Strings.T(lang, "官方目录顺序", "Catalog Order", "カタログ順"),
+            Strings.T(lang, "名称排序 (A-Z)", "Name (A-Z)", "名前順 (A-Z)"),
+            Strings.T(lang, "VNDB 评分", "VNDB Rating", "VNDB 評価順"),
+            Strings.T(lang, "发售日：最新", "Release: Newest", "発売日：新しい順"),
+            Strings.T(lang, "发售日：最早", "Release: Oldest", "発売日：古い順"),
+        ];
+        for (int i = 0; i < SortModeCombo.Items.Count && i < sortLabels.Length; i++)
+        {
+            if (SortModeCombo.Items[i] is ComboBoxItem cbi)
+                cbi.Content = sortLabels[i];
+        }
     }
 
     internal void LoadGames()
     {
-        _allGames = GameLibrary.ScanGames(App.DataRoot);
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        List<GameEntry> scanned = GameLibrary.ScanGames(App.DataRoot);
+        RunningGameState running = RunningGameTracker.Shared.GetState();
+        _allItems = UnifiedGameCatalog.BuildAll(scanned, App.Settings, lang, running);
+
+        UpdateRunningBanner(lang, running);
+        UpdateCategoryButtons(lang);
         ApplyFilter();
+    }
+
+    private void UpdateRunningBanner(string lang, RunningGameState running)
+    {
+        if (!running.IsRunning)
+        {
+            RunningBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        UnifiedLibraryItem? match = _allItems.FirstOrDefault(i =>
+            string.Equals(i.TitleKey, running.TitleKey, StringComparison.OrdinalIgnoreCase) ||
+            i.Instances.Any(inst => string.Equals(inst.InstanceId, running.InstanceId, StringComparison.OrdinalIgnoreCase)));
+        string name = match?.DisplayTitle ?? running.InstanceId ?? "Game";
+        RunningBannerText.Text = Strings.T(lang,
+            $"正在运行：{name} (PID {running.ProcessId})",
+            $"Running: {name} (PID {running.ProcessId})");
+        RunningBanner.Visibility = Visibility.Visible;
+    }
+
+    private void UpdateCategoryButtons(string lang)
+    {
+        LibraryCategoryCounts counts = UnifiedGameCatalog.ComputeCounts(_allItems);
+        CatAllButton.Content = $"{Strings.T(lang, "全部", "All", "すべて")} ({counts.All})";
+        CatFavoritesButton.Content = $"{Strings.T(lang, "收藏", "Favorites", "お気に入り")} ({counts.Favorites})";
+        CatInstalledButton.Content = $"{Strings.T(lang, "已安装", "Installed", "インストール済み")} ({counts.Installed})";
+        CatSystem4Button.Content = $"System 4 ({counts.System4})";
+        CatSystem35Button.Content = $"System 3.5 ({counts.System35})";
+        CatSystem3Button.Content = $"System 1–3 ({counts.System3})";
+
+        var chipBrush = Application.Current.Resources.TryGetValue("HubChipBrush", out object? chip) ? chip as Brush : null;
+        var primaryBrush = Application.Current.Resources.TryGetValue("HubPrimaryBrush", out object? prim) ? prim as Brush : null;
+
+        (Button Btn, LibraryCategoryFilter Filter)[] buttons =
+        [
+            (CatAllButton, LibraryCategoryFilter.All),
+            (CatFavoritesButton, LibraryCategoryFilter.Favorites),
+            (CatInstalledButton, LibraryCategoryFilter.Installed),
+            (CatSystem4Button, LibraryCategoryFilter.System4),
+            (CatSystem35Button, LibraryCategoryFilter.System35),
+            (CatSystem3Button, LibraryCategoryFilter.System3),
+        ];
+
+        foreach ((Button btn, LibraryCategoryFilter filter) in buttons)
+        {
+            bool active = _activeCategory == filter;
+            if (active && chipBrush is not null)
+                btn.Background = chipBrush;
+            else
+                btn.ClearValue(Button.BackgroundProperty);
+
+            if (active && primaryBrush is not null)
+                btn.Foreground = primaryBrush;
+            else
+                btn.ClearValue(Button.ForegroundProperty);
+        }
     }
 
     private void ApplyFilter()
     {
         string lang = Strings.ResolveLanguage(App.Settings.Language);
         string query = SearchBox.Text?.Trim() ?? string.Empty;
-        var filtered = string.IsNullOrEmpty(query)
-            ? _allGames
-            : _allGames.Where(g => g.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                                   g.Id.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                                   g.EngineDisplayName.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
+        List<UnifiedLibraryItem> filtered = UnifiedGameCatalog.FilterAndSort(
+            _allItems,
+            _activeCategory,
+            _sortMode,
+            query,
+            pinInstalledFirstInCatalogMode: _activeCategory == LibraryCategoryFilter.All);
 
-        GamesList.ItemsSource = filtered;
-        bool isEmpty = filtered.Count == 0;
-        if (isEmpty && _allGames.Count > 0 && !string.IsNullOrEmpty(query))
-        {
-            EmptyTitle.Text = Strings.T(lang, "未找到匹配游戏", "No matching games", "一致するゲームがありません");
-            EmptySubtitle.Text = Strings.T(
-                lang,
-                $"未找到与「{query}」匹配的游戏，请尝试其他关键词或按 Esc 清空搜索。",
-                $"No games match \"{query}\". Try another keyword or press Esc to clear.",
-                $"「{query}」に一致するゲームはありません。別のキーワードを試すか Esc でクリアしてください。");
-        }
-        else if (isEmpty)
-        {
-            EmptyTitle.Text = Strings.T(lang, "暂无游戏", "No games found", "ゲームがありません");
-            EmptySubtitle.Text = Strings.T(
-                lang,
-                "请前往「导入游戏」添加本地文件夹或 ZIP 压缩包，或直接将游戏放入 AliceHub-data\\games 目录。",
-                "Use Import to add a local game folder or ZIP archive, or place games in AliceHub-data\\games.",
-                "「インポート」からフォルダやZIPを追加するか、AliceHub-data\\games に配置してください。");
-        }
+        var cards = filtered.Select(item => BuildCardViewModel(item, lang)).ToList();
+        GamesList.ItemsSource = cards;
 
+        bool isEmpty = cards.Count == 0;
         EmptyState.Visibility = isEmpty ? Visibility.Visible : Visibility.Collapsed;
         GamesList.Visibility = isEmpty ? Visibility.Collapsed : Visibility.Visible;
+
+        if (isEmpty)
+        {
+            EmptyTitle.Text = _activeCategory == LibraryCategoryFilter.Favorites
+                ? Strings.T(lang, "暂无收藏游戏", "No favorite games yet")
+                : Strings.T(lang, "暂无匹配游戏", "No matching games", "ゲームがありません");
+            EmptySubtitle.Text = _activeCategory == LibraryCategoryFilter.Installed
+                ? Strings.T(lang,
+                    "请前往「导入游戏」或「在线商店」安装游戏，或将游戏放入 AliceHub-data\\games 目录。",
+                    "Use Import or Store to install games, or place them in AliceHub-data\\games.")
+                : Strings.T(lang,
+                    "请尝试切换分类或清空搜索关键词。",
+                    "Try switching categories or clearing your search query.");
+        }
+    }
+
+    private static LibraryCardViewModel BuildCardViewModel(UnifiedLibraryItem item, string lang)
+    {
+        string primary = item.IsRunning
+            ? Strings.T(lang, "运行中", "Running", "実行中")
+            : item.IsInstalled
+                ? (item.Instances.Count > 1
+                    ? $"{item.EngineDisplayName} · ×{item.Instances.Count}"
+                    : (item.PrimaryInstance?.IsLinked == true
+                        ? $"{item.EngineDisplayName} · {Strings.T(lang, "链接", "Linked")}"
+                        : item.EngineDisplayName))
+                : $"{item.EngineDisplayName} · {Strings.T(lang, "未安装", "Online")}";
+
+        string secondary = item.Rating.HasValue
+            ? $"★ {item.Rating.Value:0.0}"
+            : (item.IsUnknownGame ? Strings.T(lang, "未知/自定义", "Custom") : string.Empty);
+
+        return new LibraryCardViewModel
+        {
+            Item = item,
+            Title = item.DisplayTitle,
+            PrimaryBadgeText = primary,
+            SecondaryBadgeText = secondary,
+        };
     }
 
     private void RefreshButton_Click(object sender, RoutedEventArgs e) => LoadGames();
@@ -91,42 +240,106 @@ public sealed partial class LibraryPage : Page
         }
     }
 
+    private void CategoryButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string tag })
+            return;
+        _activeCategory = UnifiedGameCatalog.ParseCategory(tag);
+        UpdateCategoryButtons(Strings.ResolveLanguage(App.Settings.Language));
+        ApplyFilter();
+    }
+
+    private void SortModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressSortEvent)
+            return;
+        string? tag = (SortModeCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        _sortMode = UnifiedGameCatalog.ParseSortMode(tag);
+        App.Settings.LibrarySortMode = UnifiedGameCatalog.SerializeSortMode(_sortMode);
+        App.Settings.Save(App.DataRoot);
+        ApplyFilter();
+    }
     private void GameCards_SizeChanged(object sender, SizeChangedEventArgs e) =>
         GameCardLayout.Resize(GamesList, e.NewSize.Width);
 
-    private void GameActionsFlyout_Opening(object? sender, object e)
+    private void GamesList_ItemClick(object sender, ItemClickEventArgs e)
     {
-        if (sender is not MenuFlyout flyout)
+        if (e.ClickedItem is LibraryCardViewModel card)
+            App.MainAppWindow?.OpenGameHub(card.Item.TitleKey);
+    }
+
+    private void FavoriteToggleButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: LibraryCardViewModel card })
             return;
-        string lang = Strings.ResolveLanguage(App.Settings.Language);
-        if (flyout.Items.Count >= 3 &&
-            flyout.Items[0] is MenuFlyoutItem playItem &&
-            flyout.Items[1] is MenuFlyoutItem folderItem &&
-            flyout.Items[2] is MenuFlyoutItem deleteItem)
+        App.Settings.ToggleFavorite(card.Item.TitleKey);
+        App.Settings.Save(App.DataRoot);
+        LoadGames();
+    }
+
+    private void ReturnToRunningButton_Click(object sender, RoutedEventArgs e)
+    {
+        RunningGameTracker.Shared.TryFocusRunningWindow();
+    }
+
+    private async void StopRunningButton_Click(object sender, RoutedEventArgs e)
+    {
+        StopRunningButton.IsEnabled = false;
+        try
         {
-            playItem.Text = Strings.T(lang, "启动", "Play", "起動");
-            folderItem.Text = Strings.T(lang, "打开目录", "Folder", "フォルダ");
-            deleteItem.Text = Strings.T(lang, "删除", "Delete", "削除");
+            await RunningGameTracker.Shared.StopRunningAsync();
+            LoadGames();
+        }
+        finally
+        {
+            StopRunningButton.IsEnabled = true;
+        }
+    }
+
+    private void GameActionsButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: LibraryCardViewModel card } button)
+            return;
+
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        var flyout = new MenuFlyout();
+        AddItem(Strings.T(lang, "游戏详情与实例", "Manage & Instances", "詳細・インスタンス"), DetailsMenuItem_Click);
+        AddItem(
+            card.Item.IsRunning
+                ? Strings.T(lang, "返回游戏窗口", "Return to Game", "ゲームに戻る")
+                : Strings.T(lang, "启动", "Play", "起動"),
+            PlayButton_Click,
+            enabled: card.Item.IsInstalled);
+        AddItem(Strings.T(lang, "打开目录", "Folder", "フォルダ"), OpenFolderButton_Click, enabled: card.Item.IsInstalled);
+        AddItem(Strings.T(lang, "卸载 / 删除", "Uninstall", "削除"), DeleteButton_Click, enabled: card.Item.IsInstalled && !card.Item.IsRunning);
+
+        if (card.Item.PrimaryInstance is GameEntry game)
+        {
+            AddItem(Strings.T(lang, "MOD 管理", "Manage MODs", "MOD 管理"), ManageMods_Click);
+            try
+            {
+                if (OverlayCatalog.HasUncensoredPatch(OverlayCatalog.IdentifyGame(game)))
+                    AddItem(Strings.T(lang, "无码补丁", "Uncensored Patch", "無修正パッチ"), ManagePatch_Click);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            AddItem(InputProfileDialog.Title, InputProfile_Click);
         }
 
-        if (flyout.Items.Count >= 5 && flyout.Items[3] is MenuFlyoutItem modItem && flyout.Items[4] is MenuFlyoutItem patchItem)
+        flyout.ShowAt(button);
+
+        void AddItem(string text, RoutedEventHandler click, bool enabled = true)
         {
-            modItem.Text = Strings.T(lang, "MOD 管理", "Manage MODs", "MOD 管理");
-            patchItem.Text = Strings.T(lang, "无码补丁", "Uncensored Patch", "無修正パッチ");
-            patchItem.Visibility = Visibility.Collapsed;
-            if (patchItem.Tag is GameEntry game)
-            {
-                try
-                {
-                    if (OverlayCatalog.HasUncensoredPatch(OverlayCatalog.IdentifyGame(game)))
-                        patchItem.Visibility = Visibility.Visible;
-                }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            }
+            var item = new MenuFlyoutItem { Text = text, Tag = card, IsEnabled = enabled };
+            item.Click += click;
+            flyout.Items.Add(item);
         }
-        if (flyout.Items.OfType<MenuFlyoutItem>().FirstOrDefault(item => item.Name == "InputProfileItem") is { } inputItem)
-            inputItem.Text = InputProfileDialog.Title;
+    }
+
+    private void DetailsMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuFlyoutItem { Tag: LibraryCardViewModel card })
+            App.MainAppWindow?.OpenGameHub(card.Item.TitleKey);
     }
 
     private async void ManageMods_Click(object sender, RoutedEventArgs e) => await ManageOverlayAsync(sender, patch: false);
@@ -135,8 +348,9 @@ public sealed partial class LibraryPage : Page
 
     private async Task ManageOverlayAsync(object sender, bool patch)
     {
-        if (sender is not MenuFlyoutItem { Tag: GameEntry game })
+        if (sender is not MenuFlyoutItem { Tag: LibraryCardViewModel card } || card.Item.PrimaryInstance is null)
             return;
+        GameEntry game = card.Item.PrimaryInstance;
         try
         {
             await OverlayDialog.ShowAsync(game, XamlRoot, patch);
@@ -151,66 +365,50 @@ public sealed partial class LibraryPage : Page
 
     private async void InputProfile_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not MenuFlyoutItem { Tag: GameEntry game })
+        if (sender is not MenuFlyoutItem { Tag: LibraryCardViewModel card } || card.Item.PrimaryInstance is null)
             return;
+        GameEntry game = card.Item.PrimaryInstance;
         try { await InputProfileDialog.ShowAsync(XamlRoot, game); }
         catch (Exception ex) { App.MainAppWindow?.ShowBanner(ex.Message, isError: true); }
     }
 
     private async void PlayButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not MenuFlyoutItem { Tag: GameEntry game } item)
+        if (sender is not MenuFlyoutItem { Tag: LibraryCardViewModel card } item || card.Item.PrimaryInstance is null)
             return;
+        GameEntry game = card.Item.PrimaryInstance;
         item.IsEnabled = false;
         string? syncError = null;
         try
         {
             try { await App.WebDav.BeforeLaunchAsync(game); }
             catch (Exception ex) { syncError = WebDavText.Failed(ex); }
-            var process = EngineLauncher.LaunchGame(game, App.Settings, App.DataRoot, null, App.DevConfig, App.Logger);
-            _ = ObserveEngineExitAsync(process);
+            RunningGameTracker.Shared.LaunchOrFocus(game, App.Settings, App.DataRoot);
             App.Logger.Log("INFO", "Engine", $"Launched {game.Title} ({game.EngineDisplayName})");
-            string title = $"{game.Title} ({game.EngineDisplayName})";
+            string title = $"{card.Title} ({game.EngineDisplayName})";
             App.MainAppWindow?.ShowBanner(syncError ?? App.T($"已启动 {title}。", $"Launched {title}.",
                 $"{title} を起動しました。"), isError: syncError is not null);
+            LoadGames();
         }
         catch (Exception ex)
         {
             App.Logger.Log("ERROR", "Engine", $"Could not launch {game.Title}", ex);
             System.Diagnostics.Trace.TraceError(ex.ToString());
-            App.MainAppWindow?.ShowBanner(App.T($"无法启动《{game.Title}》。请确认引擎和游戏文件完整。",
-                $"Could not launch {game.Title}. Check that the engine and game files are present.",
-                $"「{game.Title}」を起動できませんでした。エンジンとゲームのファイルを確認してください。"), isError: true);
+            App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
         }
         finally { item.IsEnabled = true; }
     }
-
-    private static async Task ObserveEngineExitAsync(System.Diagnostics.Process process)
-    {
-        using (process)
-        {
-            try
-            {
-                await process.WaitForExitAsync().ConfigureAwait(false);
-                int code = process.ExitCode;
-                App.Logger.Log(code == 0 ? "INFO" : "ERROR", "Engine", $"Process {process.Id} exited with code {code}.");
-            }
-            catch (Exception ex)
-            {
-                App.Logger.Log("ERROR", "Engine", "Could not monitor engine exit.", ex);
-            }
-        }
-    }
     private void OpenFolderButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is MenuFlyoutItem { Tag: GameEntry game })
-            EngineLauncher.OpenInExplorer(game.FolderPath);
+        if (sender is MenuFlyoutItem { Tag: LibraryCardViewModel card } && card.Item.PrimaryInstance is not null)
+            EngineLauncher.OpenInExplorer(card.Item.PrimaryInstance.FolderPath);
     }
 
     private async void DeleteButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not MenuFlyoutItem { Tag: GameEntry game })
+        if (sender is not MenuFlyoutItem { Tag: LibraryCardViewModel card } || card.Item.PrimaryInstance is null)
             return;
+        GameEntry game = card.Item.PrimaryInstance;
 
         string lang = Strings.ResolveLanguage(App.Settings.Language);
         string warning = game.IsLinked
@@ -238,9 +436,14 @@ public sealed partial class LibraryPage : Page
         try
         {
             if (game.IsLinked)
+            {
+                using IDisposable guard = RunningGameTracker.Shared.AcquireMutationLock(game.InstanceId, game.FolderPath, game.SaveDirectory, "unlink");
                 LinkedFolders.Unlink(App.DataRoot, game.FolderPath);
+            }
             else
-                GameLibrary.SafeDeleteTree(game.FolderPath);
+            {
+                GameLibrary.UninstallGame(game, RunningGameTracker.Shared);
+            }
             LoadGames();
             App.MainAppWindow?.ShowBanner(App.T($"已移除 {game.Title}。", $"Removed {game.Title}.", $"{game.Title} を削除しました。"));
         }

@@ -18,6 +18,53 @@ public sealed class AppSettings
     public bool OnlineInstallEnabled { get; set; }
     public string? IgnoredUpdateTag { get; set; }
 
+    // F06: Unified library favorites, category, sorting, and default home.
+    public List<string> FavoriteTitleKeys { get; set; } = [];
+    public string DefaultHomeCategory { get; set; } = "all";
+    public string LibrarySortMode { get; set; } = "catalog";
+
+    // F08: Persisted active instance selection per title (TitleKey -> InstanceId).
+    public Dictionary<string, string> SelectedInstancesByTitle { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public bool IsFavorite(string? titleKey)
+    {
+        if (string.IsNullOrWhiteSpace(titleKey))
+            return false;
+        return FavoriteTitleKeys.Any(k => string.Equals(k, titleKey, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public bool ToggleFavorite(string titleKey)
+    {
+        if (string.IsNullOrWhiteSpace(titleKey))
+            return false;
+        int idx = FavoriteTitleKeys.FindIndex(k => string.Equals(k, titleKey, StringComparison.OrdinalIgnoreCase));
+        if (idx >= 0)
+        {
+            FavoriteTitleKeys.RemoveAt(idx);
+            return false;
+        }
+        FavoriteTitleKeys.Add(titleKey);
+        return true;
+    }
+
+    public string? GetSelectedInstanceId(string? titleKey)
+    {
+        if (string.IsNullOrWhiteSpace(titleKey) || SelectedInstancesByTitle is null)
+            return null;
+        return SelectedInstancesByTitle.TryGetValue(titleKey, out string? id) ? id : null;
+    }
+
+    public void SetSelectedInstanceId(string titleKey, string? instanceId)
+    {
+        if (string.IsNullOrWhiteSpace(titleKey))
+            return;
+        SelectedInstancesByTitle ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(instanceId))
+            SelectedInstancesByTitle.Remove(titleKey);
+        else
+            SelectedInstancesByTitle[titleKey] = instanceId;
+    }
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,

@@ -33,6 +33,8 @@ public sealed partial class SettingsPage : Page
         SelectByTag(PaletteCombo, App.Settings.Palette);
         CustomColorInput.Text = App.Settings.CustomPaletteColor ?? "#3F51B5";
         SelectByTag(EncodingCombo, App.Settings.DefaultEncoding);
+        SelectByTag(DefaultHomeCombo, App.Settings.DefaultHomeCategory);
+        SelectByTag(DefaultSortCombo, App.Settings.LibrarySortMode);
         FullscreenToggle.IsOn = App.Settings.Fullscreen;
         LegacySaveToggle.IsOn = App.Settings.PreserveLegacyPcSaves;
         DownloadConcurrencyCombo.ItemsSource = Enumerable.Range(OnlineInstallQueue.MinConcurrency,
@@ -76,6 +78,8 @@ public sealed partial class SettingsPage : Page
             Strings.T(lang, "玫瑰", "Rose", "ローズ"), Strings.T(lang, "翡翠", "Jade", "翡翠"),
             Strings.T(lang, "琥珀", "Amber", "琥珀"), Strings.T(lang, "自定义", "Custom", "カスタム"));
         EncodingLabel.Text = Strings.T(lang, "默认游戏编码", "Default Text Encoding", "既定のゲーム文字コード");
+        DefaultHomeLabel.Text = Strings.T(lang, "游戏库默认首页", "Default Library Home", "デフォルト表示");
+        DefaultSortLabel.Text = Strings.T(lang, "游戏库默认排序", "Default Library Sort", "デフォルト並び替え");
         FullscreenToggle.Header = Strings.T(lang, "全屏启动游戏", "Launch Games Fullscreen", "全画面でゲームを起動");
         LegacySaveToggle.Header = Strings.T(lang, "兼容旧版 Windows PC 存档路径", "Preserve Legacy Windows PC Save Paths",
             "従来の Windows PC セーブ先との互換性を維持");
@@ -288,6 +292,8 @@ public sealed partial class SettingsPage : Page
         App.Settings.Theme = (ThemeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "system";
         App.Settings.Palette = (PaletteCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "default";
         App.Settings.DefaultEncoding = (EncodingCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "auto";
+        App.Settings.DefaultHomeCategory = (DefaultHomeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "all";
+        App.Settings.LibrarySortMode = (DefaultSortCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "catalog";
         App.Settings.Fullscreen = FullscreenToggle.IsOn;
         App.Settings.PreserveLegacyPcSaves = LegacySaveToggle.IsOn;
         App.Settings.OnlineFeaturesEnabled = OnlineFeaturesToggle.IsOn;
