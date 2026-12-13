@@ -240,7 +240,7 @@ try
     """;
     OnlineManifest parsedManifest = BinaryInstaller.ParseManifestJson(manifestJson, "rance10");
     Check(parsedManifest.BaseName == "online_test_game" && parsedManifest.Files.Count == 2, "ParseManifestJson parses real AliceHub manifest");
-    Check(parsedManifest.Files[0].DownloadUrl == "https://alicehub.000.moe/rance10/payload.ain", "Manifest download URL uses alicehub.000.moe/<slug>/<key>");
+    Check(parsedManifest.Files[0].DownloadUrl == "https://alicehub.000.moe/rance10/files/payload.ain", "Manifest download URL uses alicehub.000.moe/<slug>/files/<key>");
 
     byte[] iniBytes = Encoding.UTF8.GetBytes("GameName = \"OnlineTestGame\"\n");
     GameEntry onlineGame = await BinaryInstaller.InstallFromManifestAsync(
@@ -369,6 +369,210 @@ try
     }
     Check(UpdateChecker.IsCompareBehind("""{"status":"behind","behind_by":3}"""), "UpdateChecker detects behind");
     Check(!UpdateChecker.IsCompareBehind("""{"status":"identical","behind_by":0}"""), "UpdateChecker detects up-to-date");
+
+    // 9. Compatibility regressions (online URL escaping & reinstall save preservation,
+    //    duplicate/case-alias save rollback, root-save overwrite protection, System 3 root saves,
+    //    wrapped games after launch, translated System 4 directory launch, SaveFolder INI, legacy Hub saves)
+
+    // 9a. Online manifest URL uses /files/ prefix and escapes reserved key characters
+    const string escapedManifestJson = """
+    {
+      "baseName": "OnlineReinstallGame",
+      "files": [
+        { "path": "AliceStart.ini", "key": "sub dir/AliceStart #1.ini", "size": 26, "sha256": "" },
+        { "path": "game.ain", "key": "game.ain", "size": 4, "sha256": "" }
+      ]
+    }
+    """;
+    OnlineManifest escapedManifest = BinaryInstaller.ParseManifestJson(escapedManifestJson, "rance10");
+    Check(escapedManifest.Files[0].DownloadUrl == "https://alicehub.000.moe/rance10/files/sub%20dir/AliceStart%20%231.ini",
+        $"Online manifest payload URL includes /files/ and escapes key (got '{escapedManifest.Files[0].DownloadUrl}')");
+
+    // 9b. Online reinstall preserves local saves (subdirectory SaveData)
+    string reinstallRoot = Path.Combine(root, "reinstall_test");
+    byte[] iniV1 = Encoding.UTF8.GetBytes("GameName = \"Online V1\"\n");
+    byte[] iniV2 = Encoding.UTF8.GetBytes("GameName = \"Online V2\"\n");
+    byte[] ainBytes = [0x41, 0x49, 0x4E, 0x34];
+    string reinstallManifestV1 = $$"""
+    {
+      "baseName": "OnlineReinstallGame",
+      "files": [
+        { "path": "AliceStart.ini", "key": "AliceStart.ini", "size": {{iniV1.Length}}, "sha256": "" },
+        { "path": "game.ain", "key": "game.ain", "size": {{ainBytes.Length}}, "sha256": "" }
+      ]
+    }
+    """;
+    OnlineManifest rm1 = BinaryInstaller.ParseManifestJson(reinstallManifestV1, "demo");
+    GameEntry installedV1 = await BinaryInstaller.InstallFromManifestAsync(reinstallRoot, rm1, (f, _) =>
+        Task.FromResult<Stream>(new MemoryStream(f.RelativePath == "AliceStart.ini" ? iniV1 : ainBytes)));
+    string localSaveDir = installedV1.SaveDirectory!;
+    Directory.CreateDirectory(localSaveDir);
+    byte[] localProgress = [0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02];
+    string localSaveFile = Path.Combine(localSaveDir, "slot01.asd");
+    await File.WriteAllBytesAsync(localSaveFile, localProgress);
+
+    string reinstallManifestV2 = $$"""
+    {
+      "baseName": "OnlineReinstallGame",
+      "files": [
+        { "path": "AliceStart.ini", "key": "AliceStart.ini", "size": {{iniV2.Length}}, "sha256": "" },
+        { "path": "game.ain", "key": "game.ain", "size": {{ainBytes.Length}}, "sha256": "" }
+      ]
+    }
+    """;
+    OnlineManifest rm2 = BinaryInstaller.ParseManifestJson(reinstallManifestV2, "demo");
+    GameEntry installedV2 = await BinaryInstaller.InstallFromManifestAsync(reinstallRoot, rm2, (f, _) =>
+        Task.FromResult<Stream>(new MemoryStream(f.RelativePath == "AliceStart.ini" ? iniV2 : ainBytes)));
+    Check(installedV2.Title == "Online V2", $"Online reinstall updated game files (title '{installedV2.Title}')");
+    string preservedSavePath = Path.Combine(installedV2.SaveDirectory!, "slot01.asd");
+    Check(File.Exists(preservedSavePath) && (await File.ReadAllBytesAsync(preservedSavePath)).SequenceEqual(localProgress),
+        "Online reinstall preserved existing local saves byte-for-byte");
+
+    // 9c. Duplicate & case-only alias entries in save ZIP are rejected without touching existing save
+    string dupSaveZip = Path.Combine(root, "dup_same_name.zip");
+    using (var zfs = new FileStream(dupSaveZip, FileMode.CreateNew, FileAccess.Write))
+    using (var zip = new ZipArchive(zfs, ZipArchiveMode.Create))
+    {
+        var d1 = zip.CreateEntry("slot01.asd");
+        await using (var s = d1.Open()) await s.WriteAsync([0x11, 0x11]);
+        var d2 = zip.CreateEntry("slot01.asd");
+        await using (var s = d2.Open()) await s.WriteAsync([0x22, 0x22]);
+    }
+    bool dupRejected = false;
+    try { SaveManager.RestoreGameSaves(installedV2, dupSaveZip); } catch { dupRejected = true; }
+    Check(dupRejected, "Save restore rejects duplicate same-name archive entries");
+    Check((await File.ReadAllBytesAsync(preservedSavePath)).SequenceEqual(localProgress),
+        "Duplicate same-name restore failure leaves existing save byte-for-byte intact");
+
+    string caseAliasZip = Path.Combine(root, "dup_case_alias.zip");
+    using (var zfs = new FileStream(caseAliasZip, FileMode.CreateNew, FileAccess.Write))
+    using (var zip = new ZipArchive(zfs, ZipArchiveMode.Create))
+    {
+        var c1 = zip.CreateEntry("Slot01.asd");
+        await using (var s = c1.Open()) await s.WriteAsync([0x33, 0x33]);
+        var c2 = zip.CreateEntry("slot01.asd");
+        await using (var s = c2.Open()) await s.WriteAsync([0x44, 0x44]);
+    }
+    bool caseRejected = false;
+    try { SaveManager.RestoreGameSaves(installedV2, caseAliasZip); } catch { caseRejected = true; }
+    Check(caseRejected, "Save restore rejects case-only alias archive entries");
+    Check((await File.ReadAllBytesAsync(preservedSavePath)).SequenceEqual(localProgress),
+        "Case-alias restore failure leaves existing save byte-for-byte intact");
+
+    // 9d. System 3 root saves (ASLEEP_A.DAT / PSLEEP.DAT) detected, backed up, restored, and game files protected
+    string s3RootGame = Path.Combine(root, "s3_root_saves", "games", "Patton");
+    Directory.CreateDirectory(s3RootGame);
+    byte[] adiskBytes = new byte[1024];
+    adiskBytes[0] = 1; adiskBytes[1] = 0; adiskBytes[2] = 2; adiskBytes[3] = 0;
+    await File.WriteAllBytesAsync(Path.Combine(s3RootGame, "ADISK.DAT"), adiskBytes);
+    byte[] asleepBytes = [0x50, 0x41, 0x54, 0x31, 0x01];
+    byte[] psleepBytes = [0x50, 0x41, 0x54, 0x32, 0x02];
+    await File.WriteAllBytesAsync(Path.Combine(s3RootGame, "ASLEEP_A.DAT"), asleepBytes);
+    await File.WriteAllBytesAsync(Path.Combine(s3RootGame, "PSLEEP.DAT"), psleepBytes);
+
+    string s3ResolvedSave = GameLibrary.ResolveSaveDirectory(s3RootGame, GameEngine.System3);
+    Check(string.Equals(Path.GetFullPath(s3ResolvedSave), Path.GetFullPath(s3RootGame), StringComparison.OrdinalIgnoreCase),
+        $"System 3 root saves resolve to game root (got '{s3ResolvedSave}')");
+    var s3RootEntry = new GameEntry
+    {
+        Id = "Patton",
+        Title = "Patton",
+        FolderPath = s3RootGame,
+        Engine = GameEngine.System3,
+        SaveDirectory = s3ResolvedSave,
+    };
+    string s3BackupZip = SaveManager.BackupGameSaves(Path.Combine(root, "s3_root_saves"), s3RootEntry);
+    using (var zfs = new FileStream(s3BackupZip, FileMode.Open, FileAccess.Read))
+    using (var zip = new ZipArchive(zfs, ZipArchiveMode.Read))
+    {
+        var names = zip.Entries.Select(e => e.FullName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Check(names.Contains("ASLEEP_A.DAT") && names.Contains("PSLEEP.DAT") && !names.Contains("ADISK.DAT"),
+            "System 3 root backup includes ASLEEP_A.DAT & PSLEEP.DAT and excludes ADISK.DAT");
+    }
+    string overwriteGameZip = Path.Combine(root, "overwrite_game_file.zip");
+    using (var zfs = new FileStream(overwriteGameZip, FileMode.CreateNew, FileAccess.Write))
+    using (var zip = new ZipArchive(zfs, ZipArchiveMode.Create))
+    {
+        var bad = zip.CreateEntry("ADISK.DAT");
+        await using (var s = bad.Open()) await s.WriteAsync([0xFF, 0xFF]);
+    }
+    bool gameFileProtected = false;
+    try { SaveManager.RestoreGameSaves(s3RootEntry, overwriteGameZip); } catch { gameFileProtected = true; }
+    Check(gameFileProtected, "Root-save restore refuses to overwrite game file ADISK.DAT");
+    Check((await File.ReadAllBytesAsync(Path.Combine(s3RootGame, "ADISK.DAT"))).SequenceEqual(adiskBytes),
+        "ADISK.DAT remains intact after rejected root-save restore");
+
+    // 9e. Wrapped game stays discoverable & launchable even after sibling SaveData exists
+    string wrappedRoot = Path.Combine(root, "wrapped_test");
+    string wrappedBundle = Path.Combine(wrappedRoot, "games", "WrappedBundle");
+    string wrappedInner = Path.Combine(wrappedBundle, "Release");
+    Directory.CreateDirectory(wrappedInner);
+    await File.WriteAllTextAsync(Path.Combine(wrappedInner, "AliceStart.ini"), "GameName = \"WrappedGame\"\n");
+    Directory.CreateDirectory(Path.Combine(wrappedBundle, "SaveData")); // sibling created on launch
+    Check(GameLibrary.DetectEngine(wrappedBundle) == GameEngine.System4,
+        "Wrapped game stays detected even with sibling SaveData folder");
+    Check(GameLibrary.ValidateEngineTarget(GameEngine.System4, wrappedBundle, out string wrappedTarget) &&
+          string.Equals(Path.GetFullPath(wrappedTarget), Path.GetFullPath(wrappedInner), StringComparison.OrdinalIgnoreCase),
+        "Wrapped game validates to inner game directory");
+    Check(GameLibrary.ScanGames(wrappedRoot).Any(g => g.Id == "WrappedBundle" && g.Title == "WrappedGame"),
+        "ScanGames still lists wrapped game after SaveData sibling exists");
+
+    // 9f. Translated System 4 launchers pass directory (so xsystem4 config_init_with_dir picks Chinese launcher)
+    string chsDualDir = Path.Combine(root, "chs_dual");
+    Directory.CreateDirectory(chsDualDir);
+    await File.WriteAllTextAsync(Path.Combine(chsDualDir, "AliceStart.ini"), "GameName = \"JPOrig\"\n");
+    await File.WriteAllTextAsync(Path.Combine(chsDualDir, "AliceStart.CHS"), "GameName = \"OyakorankanCN\"\nSaveFolder = \"SaveDataCN\"\n");
+    await File.WriteAllBytesAsync(Path.Combine(chsDualDir, "CHS.TBL"), [0x01, 0x02]);
+    Check(GameLibrary.ValidateEngineTarget(GameEngine.System4, chsDualDir, out string chsTarget) &&
+          string.Equals(Path.GetFullPath(chsTarget), Path.GetFullPath(chsDualDir), StringComparison.OrdinalIgnoreCase),
+        "Dual-launcher AliceStart.CHS + CHS.TBL passes game directory to xsystem4");
+    Check(GameLibrary.ReadGameTitle(chsDualDir) == "OyakorankanCN",
+        "SelectSystem4Ini prefers AliceStart.CHS when CHS.TBL is present");
+    string chsSaveDir = GameLibrary.ResolveSaveDirectory(chsDualDir, GameEngine.System4);
+    Check(chsSaveDir.EndsWith("SaveDataCN", StringComparison.OrdinalIgnoreCase),
+        $"Configured SaveFolder='SaveDataCN' is respected (got '{chsSaveDir}')");
+
+    string haruDualDir = Path.Combine(root, "haru_dual");
+    Directory.CreateDirectory(haruDualDir);
+    await File.WriteAllTextAsync(Path.Combine(haruDualDir, "AliceStart.ini"), "GameName = \"HaruJP\"\n");
+    await File.WriteAllTextAsync(Path.Combine(haruDualDir, "AliceStart2.ini"), "GameName = \"HaruCN\"\n");
+    await File.WriteAllBytesAsync(Path.Combine(haruDualDir, "haru_c.ain"), [0x41, 0x49, 0x4E]);
+    Check(GameLibrary.ValidateEngineTarget(GameEngine.System4, haruDualDir, out string haruTarget) &&
+          string.Equals(Path.GetFullPath(haruTarget), Path.GetFullPath(haruDualDir), StringComparison.OrdinalIgnoreCase),
+        "Dual-launcher AliceStart2.ini + haru_c.ain passes game directory to xsystem4");
+    Check(GameLibrary.ReadGameTitle(haruDualDir) == "HaruCN",
+        "SelectSystem4Ini prefers AliceStart2.ini when haru_c.ain is present");
+
+    string standaloneAinDir = Path.Combine(root, "standalone_ain");
+    Directory.CreateDirectory(standaloneAinDir);
+    await File.WriteAllBytesAsync(Path.Combine(standaloneAinDir, "only.ain"), [0x41, 0x49, 0x4E]);
+    Check(GameLibrary.ValidateEngineTarget(GameEngine.System4, standaloneAinDir, out string ainTarget) &&
+          ainTarget.EndsWith("only.ain", StringComparison.OrdinalIgnoreCase),
+        "Standalone .ain without INI still passes explicit .ain file target");
+
+    // 9g. Legacy C Hub save tree (<dataRoot>/<engine>/saves/<key>) respected by ScanGames
+    string legacyHubRoot = Path.Combine(root, "legacy_hub");
+    string legacyS3Game = Path.Combine(legacyHubRoot, "system3", "games", "Ningyo");
+    string legacyS3Save = Path.Combine(legacyHubRoot, "system3", "saves", "Ningyo");
+    Directory.CreateDirectory(legacyS3Game);
+    Directory.CreateDirectory(legacyS3Save);
+    await File.WriteAllBytesAsync(Path.Combine(legacyS3Game, "ADISK.DAT"), adiskBytes);
+    await File.WriteAllBytesAsync(Path.Combine(legacyS3Save, "ASLEEP_A.DAT"), asleepBytes);
+
+    string legacyDsrGame = Path.Combine(legacyHubRoot, "xsystem4", "games", "RanceDSR");
+    Directory.CreateDirectory(legacyDsrGame);
+    await File.WriteAllTextAsync(Path.Combine(legacyDsrGame, "AliceStart.ini"), "GameName = \"RanceDSR\"\nSaveFolder = \"SaveDataDSR\"\n");
+
+    var legacyScanned = GameLibrary.ScanGames(legacyHubRoot);
+    var legacyNingyo = legacyScanned.FirstOrDefault(g => g.Id == "Ningyo");
+    var legacyDsr = legacyScanned.FirstOrDefault(g => g.Id == "RanceDSR");
+    Check(legacyNingyo is not null &&
+          string.Equals(Path.GetFullPath(legacyNingyo.SaveDirectory!), Path.GetFullPath(legacyS3Save), StringComparison.OrdinalIgnoreCase),
+        $"Legacy Hub System 3 game resolves saves to system3/saves/Ningyo (got '{legacyNingyo?.SaveDirectory}')");
+    string expectedDsrSave = Path.GetFullPath(Path.Combine(legacyHubRoot, "xsystem4", "saves", "RanceDSR__SaveDataDSR"));
+    Check(legacyDsr is not null &&
+          string.Equals(Path.GetFullPath(legacyDsr.SaveDirectory!), expectedDsrSave, StringComparison.OrdinalIgnoreCase),
+        $"Legacy Hub System 4 DSR game resolves saves to xsystem4/saves/RanceDSR__SaveDataDSR (got '{legacyDsr?.SaveDirectory}')");
 }
 finally
 {

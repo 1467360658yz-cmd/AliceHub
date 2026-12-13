@@ -35,7 +35,7 @@ public static class GameImporter
         {
             CreateDirectoryJunction(destPath, resolvedSource);
             progress?.Report(new ImportProgress("Linked", 1, 1));
-            return BuildEntry(destPath, engine);
+            return BuildEntry(destPath, engine, dataRoot);
         }
 
         string stagingRoot = PortablePaths.GetStagingDirectory(dataRoot);
@@ -65,7 +65,7 @@ public static class GameImporter
             }
 
             Directory.Move(stageDir, destPath);
-            return BuildEntry(destPath, engine);
+            return BuildEntry(destPath, engine, dataRoot);
         }
         catch
         {
@@ -144,7 +144,7 @@ public static class GameImporter
             if (!string.Equals(gameRoot, stageDir, StringComparison.OrdinalIgnoreCase))
                 GameLibrary.SafeDeleteTree(stageDir);
 
-            return BuildEntry(destPath, engine);
+            return BuildEntry(destPath, engine, dataRoot);
         }
         catch
         {
@@ -230,14 +230,14 @@ public static class GameImporter
         return string.IsNullOrWhiteSpace(result) ? "AliceGame" : result;
     }
 
-    private static GameEntry BuildEntry(string folderPath, GameEngine engine) => new()
+    private static GameEntry BuildEntry(string folderPath, GameEngine engine, string dataRoot) => new()
     {
         Id = Path.GetFileName(folderPath),
         Title = GameLibrary.ReadGameTitle(folderPath) ?? Path.GetFileName(folderPath),
         FolderPath = folderPath,
         Engine = engine,
         CoverPath = GameLibrary.FindCoverImage(folderPath),
-        SaveDirectory = GameLibrary.ResolveSaveDirectory(folderPath, engine),
+        SaveDirectory = GameLibrary.ResolveSaveDirectory(folderPath, engine, dataRoot),
         IsLinked = GameLibrary.IsReparsePoint(folderPath),
         LastModifiedUtc = Directory.GetLastWriteTimeUtc(folderPath),
     };

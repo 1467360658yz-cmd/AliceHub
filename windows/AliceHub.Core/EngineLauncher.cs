@@ -17,14 +17,15 @@ public static class EngineLauncher
         if (!GameLibrary.ValidateEngineTarget(game.Engine, game.FolderPath, out string target))
             throw new InvalidOperationException($"No valid {game.EngineDisplayName} game data found in {game.FolderPath}.");
 
+        string effectiveGameDir = GameLibrary.ResolveEffectiveGameDirectory(game.FolderPath);
         string saveDir = Path.GetFullPath(
             !string.IsNullOrWhiteSpace(game.SaveDirectory)
                 ? game.SaveDirectory
-                : GameLibrary.ResolveSaveDirectory(game.FolderPath, game.Engine));
+                : GameLibrary.ResolveSaveDirectory(game.FolderPath, game.Engine, dataRoot));
         Directory.CreateDirectory(saveDir);
 
         if (game.Engine == GameEngine.System35 && settings.PreserveLegacyPcSaves)
-            GameLibrary.MigrateLegacyXSystem35Saves(game.FolderPath, saveDir);
+            GameLibrary.MigrateLegacyXSystem35Saves(effectiveGameDir, saveDir);
 
         string? assetDir = PortablePaths.FindSharedAssetDirectory(baseDir);
         string xs4Home = Path.Combine(dataRoot, "xsystem4");
@@ -43,7 +44,7 @@ public static class EngineLauncher
         var psi = new ProcessStartInfo
         {
             FileName = engineExe,
-            WorkingDirectory = game.FolderPath,
+            WorkingDirectory = effectiveGameDir,
             UseShellExecute = false,
         };
 

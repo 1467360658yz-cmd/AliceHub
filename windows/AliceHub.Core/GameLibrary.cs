@@ -22,6 +22,16 @@ public static class GameLibrary
         ("system3", GameEngine.System3),
     ];
 
+    private static readonly HashSet<string> LooseSaveExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".asd", ".sav", ".xpe", ".rsm", ".vsf", ".msgskip",
+    };
+
+    private static readonly HashSet<string> System3KnownSaveDatNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "asleep.dat", "psleep.dat", "msgskip.dat", "keyfile.dat", "key0104.dat",
+    };
+
     static GameLibrary()
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
@@ -61,7 +71,7 @@ public static class GameLibrary
                     FolderPath = full,
                     Engine = engine,
                     CoverPath = FindCoverImage(full),
-                    SaveDirectory = ResolveSaveDirectory(full, engine),
+                    SaveDirectory = ResolveSaveDirectory(full, engine, dataRoot),
                     IsLinked = isLinked,
                     LastModifiedUtc = Directory.GetLastWriteTimeUtc(full),
                 });
@@ -79,29 +89,52 @@ public static class GameLibrary
         return results;
     }
 
-    public static GameEngine DetectEngine(string directory)
+    /// <summary>
+    /// Shared game-directory resolver used by detection, launch, metadata, and save resolution.
+    /// If the directory itself contains recognized game files, returns it.
+    /// Otherwise checks non-hidden child directories and returns the unique child with recognized
+    /// game files (so sibling SaveData folders never break wrapped-game discovery).
+    /// </summary>
+    public static string ResolveEffectiveGameDirectory(string gameDir)
     {
-        if (!Directory.Exists(directory))
-            return GameEngine.Unknown;
+        if (!Directory.Exists(gameDir))
+            return gameDir;
 
-        GameEngine direct = DetectEngineInSingleDir(directory);
-        if (direct != GameEngine.Unknown)
-            return direct;
+        if (DetectEngineInSingleDir(gameDir) != GameEngine.Unknown)
+            return gameDir;
 
-        // Check one nested subdirectory if a game archive/folder was wrapped in a single folder.
         try
         {
-            string[] subdirs = Directory.GetDirectories(directory)
-                .Where(d => !Path.GetFileName(d).StartsWith('.'))
-                .ToArray();
-            if (subdirs.Length == 1)
-                return DetectEngineInSingleDir(subdirs[0]);
+            string? uniqueMatch = null;
+            foreach (string sub in Directory.EnumerateDirectories(gameDir))
+            {
+                string subName = Path.GetFileName(sub);
+                if (string.IsNullOrWhiteSpace(subName) || subName.StartsWith('.'))
+                    continue;
+                if (DetectEngineInSingleDir(sub) != GameEngine.Unknown)
+                {
+                    if (uniqueMatch is not null)
+                        return gameDir; // Ambiguous: more than one child has game files.
+                    uniqueMatch = sub;
+                }
+            }
+            if (uniqueMatch is not null)
+                return uniqueMatch;
         }
         catch
         {
         }
 
-        return GameEngine.Unknown;
+        return gameDir;
+    }
+
+    public static GameEngine DetectEngine(string directory)
+    {
+        if (!Directory.Exists(directory))
+            return GameEngine.Unknown;
+
+        string effectiveDir = ResolveEffectiveGameDirectory(directory);
+        return DetectEngineInSingleDir(effectiveDir);
     }
 
     private static GameEngine DetectEngineInSingleDir(string directory)
@@ -202,7 +235,90 @@ public static class GameLibrary
     }
 
     /// <summary>
-    /// Resolves the actual engine target path (file or directory) for launching a game.
+    /// Engine-aware loose save filename matcher (aligned with ios/App/SaveManager.swift).
+    /// Recognizes System 3 .DAT checkpoints (ASLEEP_A.DAT, PSLEEP.DAT, etc.) while excluding scenario disks.
+    /// </summary>
+    public static bool IsLooseSaveFileName(string fileName, GameEngine engine = GameEngine.Unknown)
+    {
+        if (string.IsNullOrWhiteSpace(fileName))
+            return false;
+
+        string ext = Path.GetExtension(fileName);
+        if (LooseSaveExtensions.Contains(ext))
+            return true;
+
+        if (!ext.Equals(".dat", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (IsSystem3DiskName(fileName))
+            return false;
+
+        if (System3KnownSaveDatNames.Contains(fileName))
+            return true;
+
+        // ASLEEP_[A-Z].DAT
+        if (fileName.Length == 12 &&
+            fileName.StartsWith("asleep_", StringComparison.OrdinalIgnoreCase) &&
+            char.IsAsciiLetter(fileName[7]))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Validates whether a relative archive entry path may be written when restoring directly
+    /// into a game's installation root (prevents third-party save ZIPs from overwriting game files).
+    /// </summary>
+    public static bool IsAllowedRootSaveRestorePath(string normalizedRelPath, GameEngine engine)
+    {
+        if (string.IsNullOrWhiteSpace(normalizedRelPath))
+            return false;
+        // Root saves are flat files in the game root; disallow overwriting nested game assets.
+        if (normalizedRelPath.Contains('/') || normalizedRelPath.Contains('\\'))
+            return false;
+        return IsLooseSaveFileName(normalizedRelPath, engine);
+    }
+
+    /// <summary>
+    /// Selects the active System 4 INI file matching xsystem4/src/system4.c config_init_with_dir:
+    /// prefers AliceStart.CHS (+ CHS.TBL) and AliceStart2.ini (+ haru_c.ain) for Chinese patches.
+    /// </summary>
+    public static string? SelectSystem4Ini(string directory)
+    {
+        string effectiveDir = ResolveEffectiveGameDirectory(directory);
+
+        string? chsIni = FindFileIgnoreCase(effectiveDir, "AliceStart.CHS");
+        if (chsIni is not null && FindFileIgnoreCase(effectiveDir, "CHS.TBL") is not null)
+            return chsIni;
+
+        string? altIni = FindFileIgnoreCase(effectiveDir, "AliceStart2.ini");
+        if (altIni is not null && FindFileIgnoreCase(effectiveDir, "haru_c.ain") is not null)
+            return altIni;
+
+        foreach (string iniName in System4IniNames)
+        {
+            string? found = FindFileIgnoreCase(effectiveDir, iniName);
+            if (found is not null)
+                return found;
+        }
+
+        return null;
+    }
+
+    public static string? ReadSystem4SaveFolder(string directory)
+    {
+        string? iniPath = SelectSystem4Ini(directory);
+        if (iniPath is null)
+            return null;
+        return ReadIniKey(iniPath, "SaveFolder");
+    }
+
+    /// <summary>
+    /// Resolves the actual engine target path (directory or standalone .ain) for launching a game.
+    /// For System 4 games with any recognized INI, returns the directory so xsystem4 runs
+    /// config_init_with_dir() and selects Chinese patch launchers automatically.
     /// </summary>
     public static bool ValidateEngineTarget(GameEngine engine, string gameDir, out string resolvedTarget)
     {
@@ -210,32 +326,14 @@ public static class GameLibrary
         if (!Directory.Exists(gameDir))
             return false;
 
-        string effectiveDir = gameDir;
-        if (DetectEngineInSingleDir(gameDir) == GameEngine.Unknown)
-        {
-            try
-            {
-                string[] subdirs = Directory.GetDirectories(gameDir)
-                    .Where(d => !Path.GetFileName(d).StartsWith('.'))
-                    .ToArray();
-                if (subdirs.Length == 1 && DetectEngineInSingleDir(subdirs[0]) != GameEngine.Unknown)
-                    effectiveDir = subdirs[0];
-            }
-            catch
-            {
-            }
-        }
+        string effectiveDir = ResolveEffectiveGameDirectory(gameDir);
 
         if (engine == GameEngine.System4)
         {
-            foreach (string iniName in System4IniNames)
+            if (SelectSystem4Ini(effectiveDir) is not null)
             {
-                string? found = FindFileIgnoreCase(effectiveDir, iniName);
-                if (found is not null)
-                {
-                    resolvedTarget = found;
-                    return true;
-                }
+                resolvedTarget = effectiveDir;
+                return true;
             }
             foreach (string file in Directory.EnumerateFiles(effectiveDir))
             {
@@ -278,7 +376,8 @@ public static class GameLibrary
 
     public static string? FindXSystem35Descriptor(string gameDir)
     {
-        string? gr = FindFileIgnoreCase(gameDir, "xsystem35.gr");
+        string effectiveDir = ResolveEffectiveGameDirectory(gameDir);
+        string? gr = FindFileIgnoreCase(effectiveDir, "xsystem35.gr");
         return gr is not null ? Path.GetFileName(gr) : null;
     }
 
@@ -302,31 +401,55 @@ public static class GameLibrary
     {
         try
         {
+            string effectiveDir = ResolveEffectiveGameDirectory(directory);
+            string? activeIni = SelectSystem4Ini(effectiveDir);
+            if (activeIni is not null)
+            {
+                string? title = ReadIniKey(activeIni, "GameName");
+                if (!string.IsNullOrWhiteSpace(title))
+                    return title;
+            }
+
             foreach (string iniName in System4IniNames)
             {
-                string? file = FindFileIgnoreCase(directory, iniName);
-                if (file is null)
+                string? file = FindFileIgnoreCase(effectiveDir, iniName);
+                if (file is null || string.Equals(file, activeIni, StringComparison.OrdinalIgnoreCase))
                     continue;
+                string? title = ReadIniKey(file, "GameName");
+                if (!string.IsNullOrWhiteSpace(title))
+                    return title;
+            }
+        }
+        catch
+        {
+        }
+        return null;
+    }
 
-                byte[] bytes = File.ReadAllBytes(file);
-                string text = DecodeIniBytes(bytes);
-                foreach (string rawLine in text.Split('\n'))
-                {
-                    string line = rawLine.Trim().TrimStart('\uFEFF');
-                    if (line.Length == 0 || line.StartsWith(';') || line.StartsWith('#') || line.StartsWith("//"))
-                        continue;
-                    if (!line.StartsWith("GameName", StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    int eq = line.IndexOf('=');
-                    if (eq <= 0)
-                        continue;
-                    string key = line[..eq].Trim();
-                    if (!key.Equals("GameName", StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    string val = line[(eq + 1)..].Trim().Trim('"');
-                    if (!string.IsNullOrWhiteSpace(val))
-                        return val;
-                }
+    private static string? ReadIniKey(string iniPath, string targetKey)
+    {
+        try
+        {
+            byte[] bytes = File.ReadAllBytes(iniPath);
+            string text = DecodeIniBytes(bytes);
+            foreach (string rawLine in text.Split('\n'))
+            {
+                string line = rawLine.Trim().TrimStart('\uFEFF');
+                if (line.Length == 0 || line.StartsWith(';') || line.StartsWith('#') || line.StartsWith("//"))
+                    continue;
+                int eq = line.IndexOf('=');
+                if (eq <= 0)
+                    continue;
+                string key = line[..eq].Trim();
+                if (!key.Equals(targetKey, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string val = line[(eq + 1)..].Trim();
+                int commentIdx = val.IndexOf("//", StringComparison.Ordinal);
+                if (commentIdx >= 0 && !val.StartsWith('"'))
+                    val = val[..commentIdx].Trim();
+                val = val.Trim().Trim('"');
+                if (!string.IsNullOrWhiteSpace(val))
+                    return val;
             }
         }
         catch
@@ -366,6 +489,17 @@ public static class GameLibrary
 
     public static string? FindCoverImage(string directory)
     {
+        string effectiveDir = ResolveEffectiveGameDirectory(directory);
+        string? cover = FindCoverImageInSingleDir(effectiveDir);
+        if (cover is not null)
+            return cover;
+        if (!string.Equals(effectiveDir, directory, StringComparison.OrdinalIgnoreCase))
+            return FindCoverImageInSingleDir(directory);
+        return null;
+    }
+
+    private static string? FindCoverImageInSingleDir(string directory)
+    {
         try
         {
             foreach (string file in Directory.EnumerateFiles(directory))
@@ -384,37 +518,160 @@ public static class GameLibrary
         return null;
     }
 
-    public static string ResolveSaveDirectory(string gameDir, GameEngine engine)
+    /// <summary>
+    /// Computes the native C Hub save directory (&lt;dataRoot&gt;/&lt;engine&gt;/saves/&lt;saveKey&gt;),
+    /// matching hub_system4_save_key() in cmake/switch/hub/model.c.
+    /// </summary>
+    public static string ResolveLegacyHubSaveDirectory(string dataRoot, string gameName, GameEngine engine, string effectiveDir)
     {
-        // Preserve backwards compatibility with existing Windows PC save directories.
-        string[] legacyCandidates = ["SaveData", "save", "Savedata", "SAVE"];
-        foreach (string sub in legacyCandidates)
+        string engineId = engine switch
         {
-            string candidate = Path.Combine(gameDir, sub);
-            if (Directory.Exists(candidate))
-                return candidate;
+            GameEngine.System4 => "xsystem4",
+            GameEngine.System35 => "xsystem35",
+            GameEngine.System3 => "system3",
+            _ => "xsystem4",
+        };
+
+        string saveKey = gameName;
+        if (engine == GameEngine.System4)
+        {
+            string? configured = ReadSystem4SaveFolder(effectiveDir);
+            if (!string.IsNullOrWhiteSpace(configured))
+            {
+                if (configured.Equals("SaveDataDSR", StringComparison.OrdinalIgnoreCase))
+                {
+                    saveKey = $"{gameName}__SaveDataDSR";
+                }
+                else if (!configured.Equals("SaveData", StringComparison.OrdinalIgnoreCase))
+                {
+                    ulong hash = 14695981039346656037UL;
+                    foreach (byte b in Encoding.UTF8.GetBytes(configured))
+                        hash = (hash ^ b) * 1099511628211UL;
+                    saveKey = Path.Combine(".launch-entries", gameName, hash.ToString("x16"));
+                }
+            }
         }
 
-        // If .asd, .sav, or .xpe files already exist in game root, keep using game root for PC save interop.
+        return Path.GetFullPath(Path.Combine(dataRoot, engineId, "saves", saveKey));
+    }
+
+    private static bool IsUnderLegacyEngineGamesDir(string gameDir, string dataRoot, out string gameName)
+    {
+        gameName = Path.GetFileName(gameDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        string fullGame = Path.GetFullPath(gameDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        foreach ((string sub, _) in LegacyEngineLayouts)
+        {
+            string legacyParent = Path.GetFullPath(Path.Combine(dataRoot, sub, "games"))
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string? parent = Path.GetDirectoryName(fullGame)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (string.Equals(parent, legacyParent, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool DirectoryContainsSaveFiles(string dir, GameEngine engine)
+    {
+        if (!Directory.Exists(dir))
+            return false;
         try
         {
-            foreach (string file in Directory.EnumerateFiles(gameDir))
+            foreach (string file in Directory.EnumerateFiles(dir))
             {
-                if (file.EndsWith(".asd", StringComparison.OrdinalIgnoreCase) ||
-                    file.EndsWith(".sav", StringComparison.OrdinalIgnoreCase) ||
-                    file.EndsWith(".xpe", StringComparison.OrdinalIgnoreCase))
-                {
-                    return gameDir;
-                }
+                if (IsLooseSaveFileName(Path.GetFileName(file), engine))
+                    return true;
             }
         }
         catch
         {
         }
+        return false;
+    }
 
-        return engine == GameEngine.System4
-            ? Path.Combine(gameDir, "SaveData")
-            : Path.Combine(gameDir, "SaveData");
+    private static string? TryResolveConfiguredSaveFolder(string effectiveDir, string? configured)
+    {
+        if (string.IsNullOrWhiteSpace(configured))
+            return null;
+
+        string normalized = configured.Replace('\\', '/').Trim();
+        if (normalized.Length == 0 || normalized.StartsWith('/') || normalized.Contains('\0'))
+            return null;
+
+        // Allow safe relative SaveFolder values inside effectiveDir (e.g. "SaveDataCN", "SaveDataDSR").
+        if (Path.IsPathRooted(normalized) || normalized.Contains(':'))
+            return null;
+
+        string fullRoot = Path.GetFullPath(effectiveDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        string candidate = Path.GetFullPath(Path.Combine(effectiveDir, normalized));
+        if (!candidate.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        return candidate;
+    }
+
+    public static string ResolveSaveDirectory(string gameDir, GameEngine engine, string? dataRoot = null)
+    {
+        string effectiveDir = ResolveEffectiveGameDirectory(gameDir);
+
+        // 1. Legacy C Hub / Switch / Linux layout: <dataRoot>/<engine>/games/<name> -> <dataRoot>/<engine>/saves/<key>
+        if (!string.IsNullOrWhiteSpace(dataRoot))
+        {
+            if (IsUnderLegacyEngineGamesDir(gameDir, dataRoot, out string legacyName))
+                return ResolveLegacyHubSaveDirectory(dataRoot, legacyName, engine, effectiveDir);
+
+            // Also honor an existing populated legacy save dir if the user migrated a game folder.
+            string name = Path.GetFileName(gameDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (!string.IsNullOrWhiteSpace(name))
+            {
+                string legacyCandidate = ResolveLegacyHubSaveDirectory(dataRoot, name, engine, effectiveDir);
+                if (Directory.Exists(legacyCandidate) && Directory.EnumerateFileSystemEntries(legacyCandidate).Any())
+                    return legacyCandidate;
+            }
+        }
+
+        // 2. System 4 INI-configured SaveFolder (e.g., SaveDataCN, SaveDataDSR) takes precedence over generic fallback.
+        if (engine == GameEngine.System4)
+        {
+            string? configuredName = ReadSystem4SaveFolder(effectiveDir);
+            string? configuredPath = TryResolveConfiguredSaveFolder(effectiveDir, configuredName);
+            if (configuredPath is not null &&
+                !string.Equals(configuredName?.Trim(), "SaveData", StringComparison.OrdinalIgnoreCase))
+            {
+                return configuredPath;
+            }
+        }
+
+        // 3. Preserve backwards compatibility with existing Windows PC save directories.
+        string[] legacyCandidates = ["SaveData", "save", "Savedata", "SAVE"];
+        foreach (string sub in legacyCandidates)
+        {
+            string candidate = Path.Combine(effectiveDir, sub);
+            if (Directory.Exists(candidate))
+                return candidate;
+        }
+
+        // If the game is wrapped and already has saves in the wrapper root, preserve them.
+        bool isWrapped = !string.Equals(
+            Path.GetFullPath(effectiveDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            Path.GetFullPath(gameDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            StringComparison.OrdinalIgnoreCase);
+        if (isWrapped)
+        {
+            foreach (string sub in legacyCandidates)
+            {
+                string wrapperCandidate = Path.Combine(gameDir, sub);
+                if (Directory.Exists(wrapperCandidate))
+                    return wrapperCandidate;
+            }
+        }
+
+        // 4. If loose save files (including System 3 ASLEEP_A.DAT / PSLEEP.DAT) exist in game root, use it.
+        if (DirectoryContainsSaveFiles(effectiveDir, engine))
+            return effectiveDir;
+        if (isWrapped && DirectoryContainsSaveFiles(gameDir, engine))
+            return gameDir;
+
+        return Path.Combine(effectiveDir, "SaveData");
     }
 
     /// <summary>
@@ -423,10 +680,11 @@ public static class GameLibrary
     /// </summary>
     public static int MigrateLegacyXSystem35Saves(string gameDir, string saveDir)
     {
-        if (!Directory.Exists(gameDir))
+        string effectiveDir = ResolveEffectiveGameDirectory(gameDir);
+        if (!Directory.Exists(effectiveDir))
             return 0;
 
-        string fullGame = Path.GetFullPath(gameDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string fullGame = Path.GetFullPath(effectiveDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         string fullSave = Path.GetFullPath(saveDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         if (string.Equals(fullGame, fullSave, StringComparison.OrdinalIgnoreCase))
             return 0;

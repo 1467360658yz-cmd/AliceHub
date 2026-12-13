@@ -28,6 +28,13 @@ public static class BinaryInstaller
         return $"{baseUrl}/{slug.Trim('/')}/manifest.json";
     }
 
+    public static string BuildPayloadUrl(string slug, string key, string? cdnBaseUrl = null)
+    {
+        string baseUrl = (string.IsNullOrWhiteSpace(cdnBaseUrl) ? DefaultCdnBaseUrl : cdnBaseUrl).TrimEnd('/');
+        string encodedKey = string.Join("/", key.Split('/').Select(Uri.EscapeDataString));
+        return $"{baseUrl}/{slug.Trim('/')}/files/{encodedKey}";
+    }
+
     public static async Task<string> ComputeSha256Async(string filePath, CancellationToken ct = default)
     {
         await using FileStream fs = new(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 256, useAsync: true);
@@ -110,7 +117,6 @@ public static class BinaryInstaller
     /// </summary>
     public static OnlineManifest ParseManifestJson(string json, string slug, string? cdnBaseUrl = null)
     {
-        string baseUrl = (string.IsNullOrWhiteSpace(cdnBaseUrl) ? DefaultCdnBaseUrl : cdnBaseUrl).TrimEnd('/');
         using JsonDocument doc = JsonDocument.Parse(json);
         JsonElement root = doc.RootElement;
 
@@ -131,19 +137,23 @@ public static class BinaryInstaller
         foreach (JsonElement el in filesEl.EnumerateArray())
         {
             string relPath = el.TryGetProperty("path", out var pEl) ? (pEl.GetString() ?? "").Replace('\\', '/') : "";
-            string key = el.TryGetProperty("key", out var kEl) ? (kEl.GetString() ?? "").TrimStart('/') : relPath;
+            string key = el.TryGetProperty("key", out var kEl)
+                ? (kEl.GetString() ?? "").Replace('\\', '/').TrimStart('/')
+                : relPath;
             long size = el.TryGetProperty("size", out var szEl) && szEl.TryGetInt64(out long s) ? s : -1;
             string sha256 = el.TryGetProperty("sha256", out var shEl) ? (shEl.GetString() ?? "").Trim().ToLowerInvariant() : "";
             bool extract = el.TryGetProperty("extract", out var exEl) && exEl.ValueKind == JsonValueKind.True;
 
             if (!IsSafeRelativeManifestPath(relPath))
                 throw new InvalidOperationException($"Unsafe manifest file path: '{relPath}'.");
+            if (!IsSafeRelativeManifestPath(key))
+                throw new InvalidOperationException($"Unsafe manifest object key: '{key}'.");
             if (size < 0)
                 throw new InvalidOperationException($"Invalid file size for '{relPath}'.");
             if (!seen.Add(relPath))
                 throw new InvalidOperationException($"Duplicate manifest file path: '{relPath}'.");
 
-            string url = $"{baseUrl}/{slug.Trim('/')}/{key}";
+            string url = BuildPayloadUrl(slug, key, cdnBaseUrl);
             entries.Add(new OnlineManifestFile(relPath, key, url, size, sha256, extract));
             total += size;
         }
@@ -162,8 +172,11 @@ public static class BinaryInstaller
         CancellationToken ct = default)
     {
         string gamesDir = PortablePaths.GetGamesDirectory(dataRoot);
-        string stagingDir = Path.Combine(PortablePaths.GetStagingDirectory(dataRoot), $"online-{manifest.BaseName}-{Guid.NewGuid():N}");
+        string stagingRoot = PortablePaths.GetStagingDirectory(dataRoot);
+        string stagingDir = Path.Combine(stagingRoot, $"online-{manifest.BaseName}-{Guid.NewGuid():N}");
         string targetDir = Path.Combine(gamesDir, manifest.BaseName);
+        string? prevBackupDir = null;
+        bool movedToTarget = false;
 
         try
         {
@@ -219,10 +232,32 @@ public static class BinaryInstaller
             if (engine == GameEngine.Unknown)
                 throw new InvalidOperationException($"Installed files for '{manifest.BaseName}' do not contain a recognized AliceSoft engine marker.");
 
+            // Carry over existing local saves before replacing an existing installation.
             if (Directory.Exists(targetDir))
-                GameLibrary.SafeDeleteTree(targetDir);
+            {
+                GameEngine prevEngine = GameLibrary.DetectEngine(targetDir);
+                if (prevEngine == GameEngine.Unknown)
+                    prevEngine = engine;
+
+                if (GameLibrary.IsReparsePoint(targetDir))
+                {
+                    // Linked game: copy local saves into stagingDir before unlinking only the junction.
+                    CarryOverExistingSaves(targetDir, prevEngine, stagingDir, engine, dataRoot);
+                    GameLibrary.SafeDeleteTree(targetDir);
+                }
+                else
+                {
+                    prevBackupDir = Path.Combine(stagingRoot, $"reinstall-prev-{manifest.BaseName}-{Guid.NewGuid():N}");
+                    CarryOverExistingSaves(targetDir, prevEngine, stagingDir, engine, dataRoot);
+                    Directory.Move(targetDir, prevBackupDir);
+                }
+            }
 
             Directory.Move(stagingDir, targetDir);
+            movedToTarget = true;
+
+            if (prevBackupDir is not null)
+                GameLibrary.SafeDeleteTree(prevBackupDir);
 
             return new GameEntry
             {
@@ -231,15 +266,76 @@ public static class BinaryInstaller
                 FolderPath = targetDir,
                 Engine = engine,
                 CoverPath = GameLibrary.FindCoverImage(targetDir),
-                SaveDirectory = GameLibrary.ResolveSaveDirectory(targetDir, engine),
+                SaveDirectory = GameLibrary.ResolveSaveDirectory(targetDir, engine, dataRoot),
                 IsLinked = false,
                 LastModifiedUtc = DateTime.UtcNow,
             };
         }
         catch
         {
+            if (prevBackupDir is not null && Directory.Exists(prevBackupDir) && !movedToTarget && !Directory.Exists(targetDir))
+            {
+                try { Directory.Move(prevBackupDir, targetDir); } catch { }
+            }
             GameLibrary.SafeDeleteTree(stagingDir);
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Copies existing local saves from a previously installed game folder into the newly staged
+    /// folder before swapping, preserving both subdirectory saves (SaveData/SaveDataCN/save) and
+    /// root loose save files (.asd/.sav/.xpe/System 3 .DAT checkpoints).
+    /// </summary>
+    private static void CarryOverExistingSaves(
+        string oldGameDir,
+        GameEngine oldEngine,
+        string newStagedGameDir,
+        GameEngine newEngine,
+        string dataRoot)
+    {
+        string oldSaveDir = Path.GetFullPath(GameLibrary.ResolveSaveDirectory(oldGameDir, oldEngine, dataRoot));
+        string oldGameFull = Path.GetFullPath(oldGameDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string oldRootPrefix = oldGameFull + Path.DirectorySeparatorChar;
+
+        // If saves live outside oldGameDir (e.g. legacy <dataRoot>/<engine>/saves/<key>), they are already untouched.
+        bool isInsideOldGame =
+            string.Equals(oldSaveDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), oldGameFull, StringComparison.OrdinalIgnoreCase) ||
+            oldSaveDir.StartsWith(oldRootPrefix, StringComparison.OrdinalIgnoreCase);
+        if (!isInsideOldGame || !Directory.Exists(oldSaveDir))
+            return;
+
+        string oldEffective = Path.GetFullPath(GameLibrary.ResolveEffectiveGameDirectory(oldGameDir))
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        bool oldSameAsRoot =
+            string.Equals(oldSaveDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), oldGameFull, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(oldSaveDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), oldEffective, StringComparison.OrdinalIgnoreCase);
+
+        string newSaveDir = Path.GetFullPath(GameLibrary.ResolveSaveDirectory(newStagedGameDir, newEngine, dataRoot));
+        if (oldSameAsRoot)
+        {
+            string newEffective = Path.GetFullPath(GameLibrary.ResolveEffectiveGameDirectory(newStagedGameDir));
+            foreach (string src in Directory.EnumerateFiles(oldSaveDir, "*", SearchOption.TopDirectoryOnly))
+            {
+                string fileName = Path.GetFileName(src);
+                if (!GameLibrary.IsLooseSaveFileName(fileName, oldEngine))
+                    continue;
+                string dst = Path.Combine(newEffective, fileName);
+                File.Copy(src, dst, overwrite: true);
+            }
+            return;
+        }
+
+        // Subdirectory save folder: carry over all files into the new game's resolved save directory.
+        Directory.CreateDirectory(newSaveDir);
+        foreach (string src in Directory.EnumerateFiles(oldSaveDir, "*", SearchOption.AllDirectories))
+        {
+            string rel = Path.GetRelativePath(oldSaveDir, src);
+            string dst = Path.Combine(newSaveDir, rel);
+            string? dstParent = Path.GetDirectoryName(dst);
+            if (!string.IsNullOrEmpty(dstParent))
+                Directory.CreateDirectory(dstParent);
+            File.Copy(src, dst, overwrite: true);
         }
     }
 
