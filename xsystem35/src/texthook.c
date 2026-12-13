@@ -28,6 +28,32 @@
 #include "scenario.h"
 #include "texthook.h"
 #include "nact.h"
+#ifdef ALICEHUB_WINDOWS
+#include "../../cmake/windows/game_translation.h"
+
+static char subtitle_line[ALICEHUB_TRANSLATION_MAX + 1];
+static size_t subtitle_length;
+
+static void flush_subtitle(void) {
+	if (subtitle_length) {
+		alicehub_translation_request('S', subtitle_line, NULL);
+		subtitle_length = 0;
+	}
+}
+
+bool texthook_windows_is_inject_enabled(void) {
+	return alicehub_translation_mode() == 'I';
+}
+
+static bool pump_translation_events(void) {
+	SDL_PumpEvents();
+	return !SDL_HasEvent(SDL_QUIT);
+}
+
+char *texthook_windows_translate_for_inject(const char *utf8, bool cache_only) {
+	return alicehub_translation_request(cache_only ? 'C' : 'I', utf8, pump_translation_events);
+}
+#endif
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -354,6 +380,21 @@ void texthook_message(const char *m) {
 	if (suppression_state == SUPPRESSING)
 		return;
 
+#ifdef ALICEHUB_WINDOWS
+	if (alicehub_translation_mode() == 'S' && m && *m && strcmp(m, "\n")) {
+		char *utf8 = toUTF8(m);
+		if (utf8) {
+			size_t len = strlen(utf8);
+			if (len > ALICEHUB_TRANSLATION_MAX - subtitle_length)
+				flush_subtitle();
+			if (len <= ALICEHUB_TRANSLATION_MAX) {
+				memcpy(subtitle_line + subtitle_length, utf8, len + 1);
+				subtitle_length += len;
+			}
+			free(utf8);
+		}
+	}
+#endif
 #ifdef __ANDROID__
 	if (__atomic_load_n(&s35_cap_enabled, __ATOMIC_RELAXED) && m && !(m[0] == '\n' && m[1] == '\0')) {
 		char *utf = toUTF8(m);
@@ -383,6 +424,9 @@ void texthook_message(const char *m) {
 }
 
 void texthook_newline(void) {
+#ifdef ALICEHUB_WINDOWS
+	flush_subtitle();
+#endif
 #ifdef __ANDROID__
 	if (__atomic_load_n(&s35_cap_enabled, __ATOMIC_RELAXED))
 		s35_cap_append_newline();
@@ -405,6 +449,9 @@ void texthook_newline(void) {
 }
 
 void texthook_nextpage(void) {
+#ifdef ALICEHUB_WINDOWS
+	flush_subtitle();
+#endif
 #ifdef __ANDROID__
 	if (__atomic_load_n(&s35_cap_enabled, __ATOMIC_RELAXED))
 		s35_cap_flush();
@@ -427,6 +474,9 @@ void texthook_nextpage(void) {
 }
 
 void texthook_keywait(void) {
+#ifdef ALICEHUB_WINDOWS
+	flush_subtitle();
+#endif
 #ifdef __ANDROID__
 	if (__atomic_load_n(&s35_cap_enabled, __ATOMIC_RELAXED))
 		s35_cap_flush();

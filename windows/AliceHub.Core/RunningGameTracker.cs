@@ -210,7 +210,8 @@ public sealed class RunningGameTracker : IRunningGameTracker
         GameEntry game,
         AppSettings settings,
         string resolvedDataRoot,
-        string? baseDir)
+        string? baseDir,
+        ProcessStartInfo? customStartInfo = null)
     {
         string normalizedFolder = GameInstanceIdentity.NormalizePath(game.FolderPath);
         string resolvedSaveDir = GameInstanceIdentity.NormalizePath(
@@ -257,7 +258,7 @@ public sealed class RunningGameTracker : IRunningGameTracker
                     $"Cannot launch while '{conflict.Operation ?? "file operation"}' is in progress for this instance.");
             }
 
-            ProcessStartInfo psi = EngineLauncher.BuildLaunchInfo(game, settings, resolvedDataRoot, baseDir);
+            ProcessStartInfo psi = customStartInfo ?? EngineLauncher.BuildLaunchInfo(game, settings, resolvedDataRoot, baseDir);
             string launchTarget = psi.ArgumentList.Count > 0 ? psi.ArgumentList[^1] : normalizedFolder;
             started = _processStarter(psi);
             AttachProcessLocked(started, game, normalizedFolder, resolvedSaveDir, launchTarget);

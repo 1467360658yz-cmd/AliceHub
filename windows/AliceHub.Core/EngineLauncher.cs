@@ -195,10 +195,18 @@ public static class EngineLauncher
         return psi;
     }
 
-    public static Process LaunchGame(GameEntry game, AppSettings settings, string? dataRoot = null, string? baseDir = null)
+    public static Process LaunchGame(GameEntry game, AppSettings settings, string? dataRoot = null, string? baseDir = null,
+        Action<ProcessStartInfo>? configureLaunch = null)
     {
         string resolvedDataRoot = string.IsNullOrWhiteSpace(dataRoot) ? PortablePaths.ResolveDataRoot() : dataRoot;
-        return RunningGameTracker.Shared.LaunchProcessInternal(game, settings, resolvedDataRoot, baseDir);
+        if (configureLaunch is null)
+            return RunningGameTracker.Shared.LaunchProcessInternal(game, settings, resolvedDataRoot, baseDir);
+
+        ProcessStartInfo psi = BuildLaunchInfo(game, settings, resolvedDataRoot, baseDir);
+        psi.Environment.Remove(TranslationSession.PipeVariable);
+        psi.Environment.Remove(TranslationSession.ModeVariable);
+        configureLaunch(psi);
+        return RunningGameTracker.Shared.LaunchProcessInternal(game, settings, resolvedDataRoot, baseDir, psi);
     }
 
     public static Process LaunchGame(GameEntry game, AppSettings settings, string? dataRoot, string? baseDir,

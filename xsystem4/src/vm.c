@@ -2105,15 +2105,17 @@ static enum opcode execute_instruction(enum opcode opcode)
 			VM_ERROR("Invalid message index: %d", get_argument(0));
 		if (config.echo)
 			echo_message(get_argument(0));
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(_WIN32)
 		struct string *injected_msg = NULL;
 		if (unlikely(text_inject_is_enabled())) {
 			int msg_idx = get_argument(0);
 			struct string *msg_str = ain->messages[msg_idx];
 			if (msg_str && msg_str->size > 0) {
+#ifdef __ANDROID__
 				// Start non-blocking lookahead BEFORE waiting on the current line so
 				// line 0 and upcoming lines translate in parallel on cold scenes.
 				text_inject_prefetch_vm_strings(ain->messages, msg_idx + 1, ain->nr_messages);
+#endif
 				injected_msg = text_inject_translate_vm_string(msg_str->text, (size_t)msg_str->size);
 			}
 		} else if (unlikely(text_capture_is_enabled())) {
@@ -2123,14 +2125,14 @@ static enum opcode execute_instruction(enum opcode opcode)
 		}
 #endif
 		if (ain->msgf < 0) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(_WIN32)
 			if (injected_msg)
 				free_string(injected_msg);
 #endif
 			break;
 		}
 		if (ain->msgf >= ain->nr_functions || !ain->functions[ain->msgf].address) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(_WIN32)
 			if (injected_msg)
 				free_string(injected_msg);
 #endif
@@ -2138,7 +2140,7 @@ static enum opcode execute_instruction(enum opcode opcode)
 		}
 		stack_push(get_argument(0));
 		stack_push(ain->nr_messages);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(_WIN32)
 		stack_push_string(injected_msg ? injected_msg : string_ref(ain->messages[get_argument(0)]));
 #else
 		stack_push_string(string_ref(ain->messages[get_argument(0)]));

@@ -41,6 +41,11 @@
 #endif
 #include "vm.h"
 #include "xsystem4.h"
+#ifdef _WIN32
+#include <SDL.h>
+#include "input.h"
+#include "../../cmake/windows/game_translation.h"
+#endif
 
 /*
  * NOTE: There are two different text rendering APIs: SACT2 and DrawGraph.
@@ -287,9 +292,11 @@ static bool fnl_uses_ttf_substitute(void)
 {
 	// Only bypass a usable .fnl bitmap library when a user-picked Gothic TTF
 	// actually loaded (get_font() routes .fnl face >= 256 to font_ttf[FONT_GOTHIC]).
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(_WIN32)
 	if (text_inject_is_enabled())
 		return true;
+#endif
+#ifdef __ANDROID__
 	const char *ai_inject_env = getenv("XSYSTEM4_AI_INJECT_FONTS");
 	if (ai_inject_env && strcmp(ai_inject_env, "1") == 0)
 		return true;
@@ -510,7 +517,7 @@ struct font_size *gfx_font_get_size(unsigned face, float size)
 
 static struct font_size *text_style_font_size(struct text_style *ts)
 {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(_WIN32)
 	if (ts->font_size && text_inject_is_enabled() &&
 			ts->font_size->font && ts->font_size->font->charmap == CHARMAP_SJIS) {
 		if (fnl_substitute_count == 0)
@@ -1188,6 +1195,46 @@ int gfx_user_font_status(void)
 		return 1;
 	return __atomic_load_n(&user_font_failed, __ATOMIC_ACQUIRE) ? 3 : 2;
 }
+
+#ifdef _WIN32
+bool text_capture_is_enabled(void)
+{
+	return alicehub_translation_mode() == 'S';
+}
+
+void text_capture_push_vm_string(const char *raw, size_t len)
+{
+	char *utf8 = mai_sjis2utf(raw, len);
+	alicehub_translation_request('S', utf8, NULL);
+	free(utf8);
+}
+
+bool text_inject_is_enabled(void)
+{
+	return alicehub_translation_mode() == 'I';
+}
+
+static bool pump_translation_events(void)
+{
+	SDL_PumpEvents();
+	return !SDL_HasEvent(SDL_QUIT);
+}
+
+struct string *text_inject_translate_vm_string(const char *raw, size_t len)
+{
+	char *utf8 = mai_sjis2utf(raw, len);
+	char *translated = alicehub_translation_request(
+		key_is_down(VK_CONTROL) || msgskip_is_active() ? 'C' : 'I', utf8, pump_translation_events);
+	free(utf8);
+	if (!translated)
+		return NULL;
+	char *encoded = sys4_utf8_to_vm_inject(translated, strlen(translated));
+	free(translated);
+	struct string *result = encoded && *encoded ? make_string(encoded, strlen(encoded)) : NULL;
+	free(encoded);
+	return result;
+}
+#endif
 
 #ifdef __ANDROID__
 #define TEXT_CAPTURE_RING_CAP 64

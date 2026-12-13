@@ -151,6 +151,7 @@
             </Grid>
             <ToggleSwitch x:Name="FullscreenToggle" Toggled="SettingsControl_Changed" />
             <ToggleSwitch x:Name="LegacySaveToggle" Toggled="SettingsControl_Changed" />
+            <Button x:Name="TranslationButton" Style="{StaticResource HubSecondaryButton}" Click="TranslationButton_Click" />
             </StackPanel>
             </Border>
 

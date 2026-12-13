@@ -324,6 +324,8 @@ public sealed partial class LibraryPage : Page
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
             AddItem(InputProfileDialog.Title, InputProfile_Click);
+            if (GameTranslation.Supports(game.Engine))
+                AddItem(TranslationUi.Label, TranslationButton_Click);
         }
 
         flyout.ShowAt(button);
@@ -372,6 +374,14 @@ public sealed partial class LibraryPage : Page
         catch (Exception ex) { App.MainAppWindow?.ShowBanner(ex.Message, isError: true); }
     }
 
+    private async void TranslationButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuFlyoutItem { Tag: LibraryCardViewModel card } || card.Item.PrimaryInstance is null)
+            return;
+        try { await TranslationUi.EditGameAsync(XamlRoot, card.Item.PrimaryInstance); }
+        catch (Exception ex) { App.MainAppWindow?.ShowBanner(ex.Message, isError: true); }
+    }
+
     private async void PlayButton_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not MenuFlyoutItem { Tag: LibraryCardViewModel card } item || card.Item.PrimaryInstance is null)
@@ -383,7 +393,7 @@ public sealed partial class LibraryPage : Page
         {
             try { await App.WebDav.BeforeLaunchAsync(game); }
             catch (Exception ex) { syncError = WebDavText.Failed(ex); }
-            RunningGameTracker.Shared.LaunchOrFocus(game, App.Settings, App.DataRoot);
+            TranslationUi.Launch(game);
             App.Logger.Log("INFO", "Engine", $"Launched {game.Title} ({game.EngineDisplayName})");
             string title = $"{card.Title} ({game.EngineDisplayName})";
             App.MainAppWindow?.ShowBanner(syncError ?? App.T($"已启动 {title}。", $"Launched {title}.",

@@ -2566,6 +2566,8 @@ alicehub_patch_replace(patched_nact_h
 #ifdef __ANDROID__
 	void flush_inject_paragraph(bool next_is_a = false);
 	void prefetch_upcoming_paragraphs();
+#endif
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	void handle_translated_page_break() {
 		cmd_a();
 		if (game_id.is_system1_dps()) {
@@ -3829,14 +3831,14 @@ alicehub_patch_replace(patched_ags_window_cpp
 
 void AGS::open_menu_window(int index)
 {]=]
-  [=[#ifdef __ANDROID__
+  [=[#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 void ags_android_clear_pending_menu_draws();
 void ags_android_flush_pending_menu_draws(AGS* ags);
 #endif
 
 void AGS::clear_menu_window()
 {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	ags_android_clear_pending_menu_draws();
 #endif
 	SDL_Rect rect = {0, 0, 640, 480};
@@ -3846,7 +3848,7 @@ void AGS::clear_menu_window()
 
 void AGS::open_menu_window(int index)
 {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	ags_android_flush_pending_menu_draws(this);
 #endif]=]
   "AGS menu batching hooks in clear_menu_window and open_menu_window")
@@ -5965,12 +5967,14 @@ namespace {]=]
 #include <string.h>
 #include <unordered_map>
 #include <vector>
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 #include <cstdlib>
 extern "C" {
 bool alicehub_sys3_is_inject_enabled(void);
 char *alicehub_sys3_translate_for_inject(const char *utf8, bool cache_only);
+#ifdef __ANDROID__
 void alicehub_sys3_prefetch_batch(const char *payload_utf8, size_t len, bool blocking);
+#endif
 }
 bool ags_android_decode_sys3_text(std::string_view raw, bool hankaku, std::string& out_utf8);
 #endif
@@ -5988,7 +5992,7 @@ struct CachedTtfGlyph {
 
 constexpr size_t MAX_TTF_GLYPH_CACHE_ENTRIES = 4096;
 std::unordered_map<uint64_t, CachedTtfGlyph> g_ttf_glyph_cache;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 std::unordered_map<int, TTF_Font*> g_android_cjk_fallback_fonts;
 struct PendingMenuDraw {
 	int pos_x = 0;
@@ -6009,6 +6013,8 @@ TTF_Font* get_android_cjk_fallback_font(int font_size)
 	auto it = g_android_cjk_fallback_fonts.find(font_size);
 	if (it != g_android_cjk_fallback_fonts.end())
 		return it->second;
+	TTF_Font* fb = nullptr;
+#ifdef __ANDROID__
 	static const char* kFallbackPaths[] = {
 		"/system/fonts/NotoSansCJK-Regular.ttc",
 		"/system/fonts/NotoSansSC-Regular.otf",
@@ -6019,12 +6025,12 @@ TTF_Font* get_android_cjk_fallback_font(int font_size)
 		"/system/fonts/HarmonyOS_Sans_SC_Regular.ttf",
 		"/system/fonts/DroidSansFallback.ttf",
 	};
-	TTF_Font* fb = nullptr;
 	for (const char* path : kFallbackPaths) {
 		fb = TTF_OpenFont(path, font_size);
 		if (fb)
 			break;
 	}
+#endif
 	if (!fb) {
 		if (SDL_RWops* rw = open_resource("HanaMinA.ttf", "fonts")) {
 			fb = TTF_OpenFontRW(rw, 1, font_size);
@@ -6147,19 +6153,22 @@ const CachedTtfGlyph& get_cached_ttf_glyph(TTF_Font* font, int font_size, uint32
 
 	CachedTtfGlyph g;
 	TTF_Font* use_font = font;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	if (code >= 0x80) {
 		if (prefer_cjk_fallback) {
 			if (TTF_Font* fb = get_android_cjk_fallback_font(font_size)) {
 				if (TTF_GlyphIsProvided32(fb, code))
 					use_font = fb;
 			}
-		} else if (use_font && !TTF_GlyphIsProvided32(use_font, code)) {
+		}
+#ifdef __ANDROID__
+		else if (use_font && !TTF_GlyphIsProvided32(use_font, code)) {
 			if (TTF_Font* fb = get_android_cjk_fallback_font(font_size)) {
 				if (TTF_GlyphIsProvided32(fb, code))
 					use_font = fb;
 			}
 		}
+#endif
 	}
 #endif
 	if (use_font) {
@@ -6378,7 +6387,7 @@ alicehub_patch_replace(patched_ags_text
 	case 48: font = hFont48; break;
 	case 64: font = hFont64; break;
 	}]=]
-  [=[#ifdef __ANDROID__
+  [=[#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	std::string injected_utf8_storage;
 	bool draw_utf8 = false;
 	if (g_prebuilt_utf8_mode) {
@@ -6417,7 +6426,7 @@ alicehub_patch_replace(patched_ags_text
 	}
 #endif
 	if (g_pc98_font.loaded && !is_utf8_encoding_name(g_nact->game_id.encoding)
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	    && !draw_utf8
 #endif
 	) {
@@ -6524,7 +6533,7 @@ alicehub_patch_replace(patched_ags_text
 		} else {
 			if (!draw_menu)
 				texthook_character(g_nact->get_scenario_page(), code);]=]
-  [=[#ifdef __ANDROID__
+  [=[#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	if (draw_utf8) {
 		if (TTF_Font* fb = get_android_cjk_fallback_font(effective_font_size)) {
 			ascent = TTF_FontAscent(fb);
@@ -6569,7 +6578,7 @@ alicehub_patch_replace(patched_ags_text
 	};
 #endif
 	while (!string.empty()) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 		int code;
 		if (draw_utf8) {
 			code = decode_utf8_next(string);
@@ -6610,7 +6619,7 @@ alicehub_patch_replace(patched_ags_text
 
 		// 文字出力
 		if (
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 		    !draw_utf8 &&
 #endif
 		    GAIJI_FIRST <= code && code <= GAIJI_LAST) {
@@ -6619,7 +6628,7 @@ alicehub_patch_replace(patched_ags_text
 			dest_x += ctx.font_size;
 		} else {
 			if (!draw_menu
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 			    && !draw_utf8
 #endif
 			)
@@ -6642,7 +6651,7 @@ alicehub_patch_replace(patched_ags_text
 				effective_font_size,
 				code < 0 ? 0u : static_cast<uint32_t>(code),
 				antialias
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 				, draw_utf8
 #endif
 			);
@@ -6696,7 +6705,7 @@ void EMSCRIPTEN_KEEPALIVE ags_setAntialiasedStringMode(int on) {
   [=[void ags_ttf_glyph_cache_clear()
 {
 	g_ttf_glyph_cache.clear();
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	g_pending_menu_draws.clear();
 	for (auto& kv : g_android_cjk_fallback_fonts) {
 		if (kv.second)
@@ -6706,7 +6715,7 @@ void EMSCRIPTEN_KEEPALIVE ags_setAntialiasedStringMode(int on) {
 #endif
 }
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 bool ags_android_decode_sys3_text(std::string_view raw, bool hankaku, std::string& out_utf8)
 {
 	out_utf8.clear();
@@ -6772,6 +6781,7 @@ void ags_android_flush_pending_menu_draws(AGS* ags)
 	g_pending_menu_draws.clear();
 
 	if (alicehub_sys3_is_inject_enabled()) {
+#ifdef __ANDROID__
 		std::string payload;
 		for (const auto& item : items) {
 			if (item.decoded_utf8.empty())
@@ -6783,12 +6793,18 @@ void ags_android_flush_pending_menu_draws(AGS* ags)
 		if (!payload.empty()) {
 			// Submit priority menu batch asynchronously (even with lookahead off), then wait while pumping SDL events.
 			alicehub_sys3_prefetch_batch(payload.data(), payload.size(), true);
-			for (const auto& item : items) {
-				if (item.decoded_utf8.empty())
-					continue;
-				char *tr = alicehub_sys3_translate_for_inject(item.decoded_utf8.c_str(), false);
-				std::free(tr);
-			}
+		}
+#endif
+		bool cache_only = false;
+		for (const auto& item : items) {
+			if (item.decoded_utf8.empty())
+				continue;
+			char *tr = alicehub_sys3_translate_for_inject(item.decoded_utf8.c_str(), cache_only);
+#ifdef ALICEHUB_WINDOWS
+			if (!tr)
+				cache_only = true;
+#endif
+			std::free(tr);
 		}
 	}
 
@@ -8190,7 +8206,7 @@ file(READ "${src}/texthook.cpp" patched_texthook_cpp)
 alicehub_patch_replace(patched_texthook_cpp
   [=[#include "texthook.h"]=]
   [=[#include "texthook.h"
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 extern "C" {
 void alicehub_sys3_texthook_char(int page, int c);
 void alicehub_sys3_texthook_newline(void);
@@ -8227,14 +8243,14 @@ void texthook_keywait(void) {
 		suppression_state = suppression_set.count(page) ? SUPPRESSING : EMITTING;
 	if (suppression_state == SUPPRESSING)
 		return;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	alicehub_sys3_texthook_char(page, c);
 #endif
 	handler->character(page, c);
 }
 
 void texthook_newline(void) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	alicehub_sys3_texthook_newline();
 #endif
 	handler->newline();
@@ -8242,7 +8258,7 @@ void texthook_newline(void) {
 }
 
 void texthook_nextpage(void) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	alicehub_sys3_texthook_nextpage();
 #endif
 	handler->nextpage();
@@ -8250,7 +8266,7 @@ void texthook_nextpage(void) {
 }
 
 void texthook_keywait(void) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	alicehub_sys3_texthook_keywait();
 #endif
 	handler->keywait();

@@ -54,6 +54,9 @@ static int frameDot;
 /* 現在の文字表示位置 */
 static SDL_Point msgcur;
 static bool nextLineIsAfterKaigyou = false;
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
+static bool s35_in_utf8_wrap_page = false;
+#endif
 
 /* Private Methods */
 static void drawLineFrame(Bcom_WindowInfo *info);
@@ -553,7 +556,6 @@ typedef struct {
 } S35InjectParaBuf;
 
 static S35InjectParaBuf s35_para_buf;
-static bool s35_in_utf8_wrap_page = false;
 
 static void s35_para_buf_clear(S35InjectParaBuf *buf) {
 	if (!buf)
@@ -688,7 +690,7 @@ static void s35_draw_raw_message(const char *m) {
 	s35_draw_raw_message_ex(m, true);
 }
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 static void s35_draw_utf8_message(const char *tr_utf) {
 	if (!tr_utf || !*tr_utf)
 		return;
@@ -765,7 +767,9 @@ static void s35_draw_utf8_message(const char *tr_utf) {
 		ags_updateArea(drawn.x, drawn.y, drawn.w, drawn.h);
 	}
 }
+#endif
 
+#ifdef __ANDROID__
 bool msg_pollAsyncInjectSwap(void) {
 	if (!s35_async_swap.active)
 		return false;
@@ -1036,6 +1040,17 @@ void msg_putMessage(const char *m) {
 			return;
 		}
 	}
+#elif defined(ALICEHUB_WINDOWS)
+	if (texthook_windows_is_inject_enabled() && m && *m) {
+		char *source = toUTF8(m);
+		char *translated = texthook_windows_translate_for_inject(source, msgskip_isSkipping());
+		free(source);
+		if (translated) {
+			s35_draw_utf8_message(translated);
+			free(translated);
+			return;
+		}
+	}
 #endif
 	
 	s35_draw_raw_message(m);
@@ -1119,7 +1134,7 @@ void msg_nextPage(bool innerclear) {
 	msgcur.y = msg.win->y +  msg.LineIncrement;
 	
 	if (nextLineIsAfterKaigyou) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 		if (msg.mg_getString && !s35_in_utf8_wrap_page) msgget_at_a();
 #else
 		if (msg.mg_getString) msgget_at_a();

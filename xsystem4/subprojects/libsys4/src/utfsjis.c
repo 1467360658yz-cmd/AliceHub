@@ -1134,7 +1134,7 @@ int sjis_index(const char *_src, int index)
 	return src[i] ? i : -1;
 }
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(_WIN32)
 /*
  * Dynamic 2-byte Unicode side-table for in-place AI translation injection.
  *
@@ -1155,7 +1155,15 @@ int sjis_index(const char *_src, int index)
 #define DYN_GBK_SLOTS (6u * DYN_GBK_TRAILS - DYN_GBK_RESERVED)
 
 static int dyn_unicode_active = 0;
+#ifdef _WIN32
+static SRWLOCK dyn_unicode_lock = SRWLOCK_INIT;
+#define dyn_lock() AcquireSRWLockExclusive(&dyn_unicode_lock)
+#define dyn_unlock() ReleaseSRWLockExclusive(&dyn_unicode_lock)
+#else
 static pthread_mutex_t dyn_unicode_lock = PTHREAD_MUTEX_INITIALIZER;
+#define dyn_lock() pthread_mutex_lock(&dyn_unicode_lock)
+#define dyn_unlock() pthread_mutex_unlock(&dyn_unicode_lock)
+#endif
 static uint32_t dyn_sjis_u[DYN_SJIS_SLOTS];
 static uint32_t dyn_sjis_clock[DYN_SJIS_SLOTS];
 static uint32_t dyn_gbk_u[DYN_GBK_SLOTS];
@@ -1212,7 +1220,7 @@ static uint16_t dyn_unicode_alloc(uint32_t u, bool gbk)
 	uint32_t *clocks = gbk ? dyn_gbk_clock : dyn_sjis_clock;
 	size_t cap = gbk ? DYN_GBK_SLOTS : DYN_SJIS_SLOTS;
 
-	pthread_mutex_lock(&dyn_unicode_lock);
+	dyn_lock();
 	uint32_t tick = ++dyn_lru_tick;
 	int empty_idx = -1;
 	int oldest_idx = 0;
@@ -1220,7 +1228,7 @@ static uint16_t dyn_unicode_alloc(uint32_t u, bool gbk)
 	for (size_t i = 0; i < cap; i++) {
 		if (table[i] == u) {
 			clocks[i] = tick;
-			pthread_mutex_unlock(&dyn_unicode_lock);
+			dyn_unlock();
 			return dyn_slot_to_bytes((int)i, gbk);
 		}
 		if (table[i] == 0) {
@@ -1235,20 +1243,20 @@ static uint16_t dyn_unicode_alloc(uint32_t u, bool gbk)
 	__atomic_store_n(&table[chosen], u, __ATOMIC_RELEASE);
 	clocks[chosen] = tick;
 	__atomic_store_n(&dyn_unicode_active, 1, __ATOMIC_RELEASE);
-	pthread_mutex_unlock(&dyn_unicode_lock);
+	dyn_unlock();
 	return dyn_slot_to_bytes(chosen, gbk);
 }
 
 void sys4_dyn_unicode_reset(void)
 {
-	pthread_mutex_lock(&dyn_unicode_lock);
+	dyn_lock();
 	memset(dyn_sjis_u, 0, sizeof(dyn_sjis_u));
 	memset(dyn_sjis_clock, 0, sizeof(dyn_sjis_clock));
 	memset(dyn_gbk_u, 0, sizeof(dyn_gbk_u));
 	memset(dyn_gbk_clock, 0, sizeof(dyn_gbk_clock));
 	dyn_lru_tick = 0;
 	__atomic_store_n(&dyn_unicode_active, 0, __ATOMIC_RELEASE);
-	pthread_mutex_unlock(&dyn_unicode_lock);
+	dyn_unlock();
 }
 #endif
 
@@ -1259,7 +1267,7 @@ static char *cjk_char2unicode_impl(const char *_src, int *dst, bool gbk, bool us
 		*dst = *src;
 		return (char*)src + 1;
 	}
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(_WIN32)
 	if (__atomic_load_n(&dyn_unicode_active, __ATOMIC_RELAXED) && src[1] != '\0') {
 		uint32_t dyn_u = dyn_unicode_lookup(src[0], src[1], (!use_mai && gbk));
 		if (dyn_u) {
@@ -2498,7 +2506,7 @@ char *utf2cjk(const char *_src, size_t len, bool gbk) {
 	return utf2cjk_impl(_src, len, gbk, false);
 }
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(_WIN32)
 char *sys4_utf8_to_vm_inject(const char *_src, size_t len)
 {
 	if (!_src)

@@ -76,7 +76,7 @@ static int default_element;
 static int last_selected_element;
 /* キーボードによる選択操作用 */
 static int keymode = 0;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 /* 翻译后的选项文本缓存（用于高亮重绘及宽度截断） */
 static char *sel_tr_utf[ELEMENT_MAX];
 
@@ -360,19 +360,29 @@ static void init_selwindow() {
 		NOTICE("frameType is Default");
 		break;
 	}
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	sel_clear_translated();
+#ifdef ALICEHUB_WINDOWS
+	if (texthook_windows_is_inject_enabled() && regnum > 0) {
+		bool cache_only = false;
+#else
 	if (texthook_android_is_inject_enabled() && regnum > 0) {
+#endif
 		char *utfs[ELEMENT_MAX];
+#ifdef __ANDROID__
 		size_t total = 0;
 		int valid_cnt = 0;
+#endif
 		for (i = 0; i < regnum; i++) {
 			utfs[i] = (elm[i][0] != '\0') ? toUTF8(elm[i]) : NULL;
+#ifdef __ANDROID__
 			if (utfs[i] && utfs[i][0] != '\0') {
 				total += strlen(utfs[i]) + (valid_cnt > 0 ? 1 : 0);
 				valid_cnt++;
 			}
+#endif
 		}
+#ifdef __ANDROID__
 		if (total > 0) {
 			char *payload = (char *)malloc(total);
 			if (payload) {
@@ -392,10 +402,15 @@ static void init_selwindow() {
 				free(payload);
 			}
 		}
+#endif
 		for (i = 0; i < regnum; i++) {
 			TRACE_MESSAGE("%d:%s\n", i + 1, elm[i]);
 			char *tr_utf = (utfs[i] && utfs[i][0] != '\0')
+#ifdef ALICEHUB_WINDOWS
+				? texthook_windows_translate_for_inject(utfs[i], cache_only)
+#else
 				? texthook_android_translate_for_inject(utfs[i], false)
+#endif
 				: NULL;
 			if (tr_utf && tr_utf[0] != '\0') {
 				for (char *p = tr_utf; *p; p++) {
@@ -405,6 +420,10 @@ static void init_selwindow() {
 				sel_draw_utf8_clamped(r.x + 2, r.y + i * (sel.MsgFontSize + 2) + 2,
 						      tr_utf, sel.MsgFontColor, sel.MsgFontSize, r.w - 4);
 			} else {
+#ifdef ALICEHUB_WINDOWS
+				if (utfs[i] && *utfs[i])
+					cache_only = true;
+#endif
 				free(tr_utf);
 				ags_drawString(r.x + 2, r.y + i * (sel.MsgFontSize + 2) + 2, elm[i], sel.MsgFontColor, sel.MsgFontSize, NULL);
 			}
@@ -443,7 +462,7 @@ static void init_selwindow() {
 }
 
 static void remove_selwindow() {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 	sel_clear_translated();
 #endif
 	if (sel.win->save) {
@@ -503,7 +522,7 @@ static void encloseElement(int sw, int no) {
 			lineEncloseElement(r, 255, false); break;
 		case 2:
 			ags_fillRectangle(r->x, r->y, r->w +2, r->h +2, sel.MsgFontColor);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
 			if (no >= 0 && no < ELEMENT_MAX && sel_tr_utf[no] && sel_tr_utf[no][0] != '\0') {
 				sel_draw_utf8_clamped(r->x + 2, r->y + 2, sel_tr_utf[no],
 						      sel.WinBackgroundColor, sel.MsgFontSize, r->w - 2);

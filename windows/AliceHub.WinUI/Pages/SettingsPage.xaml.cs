@@ -90,6 +90,7 @@ public sealed partial class SettingsPage : Page
             toggle.OnContent = Strings.T(lang, "开", "On", "オン");
             toggle.OffContent = Strings.T(lang, "关", "Off", "オフ");
         }
+        TranslationButton.Content = TranslationUi.Label;
         UpdateHeader.Text = Strings.T(lang, "版本更新", "Updates", "アップデート");
         CheckUpdatesButton.Content = Strings.T(lang, "检查更新", "Check for Updates", "更新を確認");
         InstallUpdateButton.Content = Strings.T(lang, "下载并安装", "Download & Install", "ダウンロードしてインストール");
@@ -330,6 +331,12 @@ public sealed partial class SettingsPage : Page
     private void OpenDataDirButton_Click(object sender, RoutedEventArgs e)
     {
         EngineLauncher.OpenInExplorer(App.DataRoot);
+    }
+
+    private async void TranslationButton_Click(object sender, RoutedEventArgs e)
+    {
+        try { await TranslationUi.EditGlobalAsync(XamlRoot); }
+        catch (Exception ex) { App.MainAppWindow?.ShowBanner(ex.Message, isError: true); }
     }
 
     private async void ChangeDataDirButton_Click(object sender, RoutedEventArgs e)
