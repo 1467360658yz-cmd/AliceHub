@@ -1529,6 +1529,9 @@ void gfx_trace_resume(const char *phase)
 static void init_window_size(void)
 {
 #if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__)
+	if (SDL_GetWindowFlags(sdl.window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP))
+		return;
+
 	int display_id = SDL_GetWindowDisplayIndex(sdl.window);
 	if (display_id < 0)
 		return;
@@ -2111,6 +2114,23 @@ bool gfx_set_fullscreen(bool enable)
 		WARNING("Failed to set fullscreen mode: %s", SDL_GetError());
 		return false;
 	}
+#ifdef _WIN32
+	if (!enable) {
+		int display_id = SDL_GetWindowDisplayIndex(sdl.window);
+		SDL_Rect usable;
+		int border_top = 0;
+		int win_x = 0, win_y = 0;
+		if (display_id >= 0 &&
+				SDL_GetDisplayUsableBounds(display_id, &usable) == 0 &&
+				SDL_GetWindowBordersSize(sdl.window, &border_top, NULL, NULL, NULL) == 0) {
+			SDL_GetWindowPosition(sdl.window, &win_x, &win_y);
+			int titlebar_top = win_y - border_top;
+			if (titlebar_top < usable.y || titlebar_top >= usable.y + usable.h) {
+				SDL_SetWindowPosition(sdl.window, win_x, usable.y + border_top);
+			}
+		}
+	}
+#endif
 	return true;
 #endif
 }
