@@ -19,6 +19,7 @@ public sealed class OnlineInstallQueue
     public const int MinConcurrency = 1;
     public const int MaxConcurrency = 16;
     public const int DefaultConcurrency = 8;
+    internal const string TaskDirectoryName = "download-tasks";
 
     private sealed class Job(OnlineInstallTask task)
     {
@@ -46,7 +47,7 @@ public sealed class OnlineInstallQueue
         Action<string, string, OnlineManifest>? stageOnlineIdentity = null)
     {
         _dataRoot = dataRoot;
-        _root = Path.Combine(PortablePaths.GetStagingDirectory(dataRoot), "download-tasks");
+        _root = Path.Combine(PortablePaths.GetStagingDirectory(dataRoot), TaskDirectoryName);
         _http = http;
         _cdnBaseUrl = cdnBaseUrl;
         _acquireMutationLock = acquireMutationLock;
@@ -55,19 +56,11 @@ public sealed class OnlineInstallQueue
         Directory.CreateDirectory(_root);
         foreach (string directory in Directory.EnumerateDirectories(_root))
         {
-            if (!Guid.TryParseExact(Path.GetFileName(directory), "N", out Guid id))
-                continue;
-            string journal = Path.Combine(directory, "task.json");
-            if (!File.Exists(journal))
-                continue;
-            OnlineInstallTask? task;
-            try { task = JsonSerializer.Deserialize<OnlineInstallTask>(File.ReadAllText(journal)); }
-            catch (JsonException) { continue; }
-            if (task is null || task.Id != id)
+            if (ReadJournal(directory) is not { } task)
                 continue;
 
             var job = new Job(task);
-            _jobs.Add(id, job);
+            _jobs.Add(task.Id, job);
             switch (task.State)
             {
                 case OnlineInstallState.Downloading:
@@ -86,11 +79,35 @@ public sealed class OnlineInstallQueue
                     break;
             }
             if (job.Task.State is OnlineInstallState.Canceled or OnlineInstallState.Installed)
-                ClearPayload(id);
+                ClearPayload(task.Id);
         }
     }
 
+    internal static OnlineInstallTask? ReadJournal(string directory)
+    {
+        if (!Guid.TryParseExact(Path.GetFileName(directory), "N", out Guid id) || GameLibrary.IsReparsePoint(directory))
+            return null;
+        string journal = Path.Combine(directory, "task.json");
+        if (!File.Exists(journal) || GameLibrary.IsReparsePoint(journal))
+            return null;
+        try
+        {
+            OnlineInstallTask? task = JsonSerializer.Deserialize<OnlineInstallTask>(File.ReadAllText(journal));
+            return task?.Id == id ? task : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
     public event Action<GameEntry>? Installed;
+
+    public bool HasActiveWork
+    {
+        get
+        {
+            lock (_gate)
+                return _jobs.Values.Any(job => job.Stop is not null);
+        }
+    }
 
     public void Start()
     {

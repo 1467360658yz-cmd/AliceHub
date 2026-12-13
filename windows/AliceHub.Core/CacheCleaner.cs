@@ -16,7 +16,7 @@ public static class CacheCleaner
             return new(0, 0, 0);
 
         CacheCleanResult routine = Visit(Path.Combine(dataRoot, ".cache"), delete: false);
-        CacheCleanResult staging = Visit(Path.Combine(dataRoot, ".staging"), delete: false, preserveReinstallRecovery: true);
+        CacheCleanResult staging = Visit(Path.Combine(dataRoot, ".staging"), delete: false, preserveStagingData: true);
         return new(routine.FreedBytes, staging.FreedBytes, routine.DeletedFiles + staging.DeletedFiles);
     }
 
@@ -28,7 +28,7 @@ public static class CacheCleaner
 
         CacheCleanResult routine = Visit(Path.Combine(dataRoot, ".cache"), delete: true);
         CacheCleanResult staging = includeStaging
-            ? Visit(Path.Combine(dataRoot, ".staging"), delete: true, preserveReinstallRecovery: true)
+            ? Visit(Path.Combine(dataRoot, ".staging"), delete: true, preserveStagingData: true)
             : new(0, 0, 0);
         return new(routine.FreedBytes + staging.FreedBytes, routine.DeletedFiles + staging.DeletedFiles,
             routine.DeletedDirectories + staging.DeletedDirectories);
@@ -47,7 +47,7 @@ public static class CacheCleaner
         return unit == 0 ? $"{bytes} B" : $"{value:0.#} {units[unit]}";
     }
 
-    private static CacheCleanResult Visit(string path, bool delete, bool preserveReinstallRecovery = false)
+    private static CacheCleanResult Visit(string path, bool delete, bool preserveStagingData = false)
     {
         long bytes = 0, files = 0, directories = 0;
         if (StorageMigration.GetAttributesIfPresent(path)?.HasFlag(FileAttributes.Directory) == true)
@@ -63,8 +63,7 @@ public static class CacheCleaner
             {
                 foreach (string child in Directory.GetFileSystemEntries(entry))
                 {
-                    if (preserveReinstallRecovery && entry == path &&
-                        Path.GetFileName(child).StartsWith(BinaryInstaller.ReinstallRecoveryPrefix, StringComparison.OrdinalIgnoreCase))
+                    if (preserveStagingData && entry == path && StorageMigration.IsDurableStagingEntry(Path.GetFileName(child)))
                         continue;
                     VisitEntry(child);
                 }

@@ -103,17 +103,33 @@
                     <Border
                         Style="{StaticResource HubCard}"
                         Padding="14" ToolTipService.ToolTip="{Binding TooltipText}">
-                        <Grid ColumnSpacing="14">
+                        <Grid ColumnSpacing="12">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <hub:GameArtworkView />
+                            <hub:GameArtworkView VerticalAlignment="Center" />
                             <StackPanel Grid.Column="1" Spacing="6" VerticalAlignment="Center">
-                                <TextBlock Text="{Binding Title}" Style="{StaticResource HubCardTitle}"
-                                           TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
-                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding Title}" Style="{StaticResource HubCardTitle}"
+                                               VerticalAlignment="Center" TextWrapping="Wrap" MaxLines="2"
+                                               TextTrimming="CharacterEllipsis" />
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Top">
+                                        <Button Style="{StaticResource HubSecondaryButton}" Padding="8,6" Tag="{Binding}"
+                                                Click="FavoriteToggleButton_Click" AutomationProperties.Name="Toggle favorite">
+                                            <FontIcon Glyph="{Binding FavoriteGlyph}" FontSize="13" />
+                                        </Button>
+                                        <Button Style="{StaticResource HubSecondaryButton}" Padding="8,6"
+                                                AutomationProperties.Name="Game actions" Click="GameActionsButton_Click">
+                                            <FontIcon Glyph="&#xE76C;" FontSize="12" />
+                                        </Button>
+                                    </StackPanel>
+                                </Grid>
+                                <hub:WrapPanel HorizontalSpacing="6" VerticalSpacing="4">
                                     <Border Style="{StaticResource HubBadge}">
                                         <TextBlock Text="{Binding PrimaryBadgeText}" Foreground="{ThemeResource HubChipTextBrush}"
                                                    Style="{ThemeResource CaptionTextBlockStyle}" />
@@ -122,20 +138,11 @@
                                         <TextBlock Text="{Binding SecondaryBadgeText}" Foreground="{ThemeResource HubChipTextBrush}"
                                                    Style="{ThemeResource CaptionTextBlockStyle}" />
                                     </Border>
-                                </StackPanel>
+                                </hub:WrapPanel>
                                 <TextBlock Text="{Binding OnlineInstallText}" Visibility="{Binding OnlineInstallVisibility}"
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                           Style="{ThemeResource CaptionTextBlockStyle}" />
-                            </StackPanel>
-                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                                <Button Style="{StaticResource HubSecondaryButton}" Padding="8,6" Tag="{Binding}"
-                                        Click="FavoriteToggleButton_Click" AutomationProperties.Name="Toggle favorite">
-                                    <FontIcon Glyph="{Binding FavoriteGlyph}" FontSize="13" />
-                                </Button>
-                                <Button Style="{StaticResource HubSecondaryButton}" Padding="8,6"
-                                        AutomationProperties.Name="Game actions" Click="GameActionsButton_Click">
-                                    <FontIcon Glyph="&#xE76C;" FontSize="12" />
-                                </Button>
+                                           Style="{ThemeResource CaptionTextBlockStyle}"
+                                           TextTrimming="CharacterEllipsis" />
                             </StackPanel>
                         </Grid>
                     </Border>

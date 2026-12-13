@@ -333,7 +333,8 @@ internal static class OnlineHttpTests
             }
             catch (Exception ex) when (ex is HttpListenerException or IOException or ObjectDisposedException or OperationCanceledException)
             {
-                res.Abort();
+                try { res.Abort(); }
+                catch (ObjectDisposedException) { }
             }
             finally
             {

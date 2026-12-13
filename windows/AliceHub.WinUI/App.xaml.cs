@@ -11,6 +11,7 @@ public partial class App : Application
 
     internal static string T(string zh, string en, string ja) => Strings.T(Language, zh, en, ja);
     private static readonly Dictionary<string, RuntimeControlWindow> RuntimeWindows = new(StringComparer.Ordinal);
+    private static readonly HttpClient DownloadHttp = new();
     public static string DataRoot { get; private set; } = string.Empty;
     public static AppSettings Settings { get; private set; } = new();
     public static OnlineInstallQueue Downloads { get; private set; } = null!;
@@ -36,24 +37,31 @@ public partial class App : Application
     public static void UpdateDataRoot(string newDataRoot, bool persistBootstrap = true)
     {
         string root = Path.GetFullPath(newDataRoot);
+        bool sameRoot = OnboardingDialog.SameRoot(DataRoot, root);
+        AppSettings settings = AppSettings.Load(root);
+        OnlineInstallQueue downloads = sameRoot
+            ? Downloads
+            : new OnlineInstallQueue(
+                root,
+                DownloadHttp,
+                settings.DownloadConcurrency,
+                acquireMutationLock: (targetDir, manifest) =>
+                {
+                    string instanceId = GameInstanceIdentity.ComputeInstanceId(targetDir, root, GameLibrary.IsReparsePoint(targetDir));
+                    return RunningGameTracker.Shared.AcquireMutationLock(instanceId, targetDir, null, "online-install");
+                },
+                stageOnlineIdentity: (stageDir, targetDir, manifest) =>
+                    GameInstanceIdentity.WriteSourceMetadata(stageDir, new GameSourceMetadata(GameSourceKind.Online, manifest.Slug)));
         if (persistBootstrap)
-            PortablePaths.SaveConfiguredDataRoot(root);
-        Settings = AppSettings.Load(root);
+            PortablePaths.SaveConfiguredDataRoot(OnboardingDialog.SameRoot(root, PortablePaths.GetDefaultPortableDataRoot()) ? null : root);
+        if (sameRoot)
+            downloads.SetConcurrency(settings.DownloadConcurrency);
+        Settings = settings;
         DevConfig = DeveloperConfig.Load(root);
         Logger = new DeveloperLogger(root);
         ApplyPalette();
         DataRoot = root;
-        Downloads = new OnlineInstallQueue(
-            root,
-            new HttpClient(),
-            Settings.DownloadConcurrency,
-            acquireMutationLock: (targetDir, manifest) =>
-            {
-                string instanceId = GameInstanceIdentity.ComputeInstanceId(targetDir, root, GameLibrary.IsReparsePoint(targetDir));
-                return RunningGameTracker.Shared.AcquireMutationLock(instanceId, targetDir, null, "online-install");
-            },
-            stageOnlineIdentity: (stageDir, targetDir, manifest) =>
-                GameInstanceIdentity.WriteSourceMetadata(stageDir, new GameSourceMetadata(GameSourceKind.Online, manifest.Slug)));
+        Downloads = downloads;
         WebDav?.Dispose();
         WebDav = new WebDavCoordinator(root);
         (Pages.SavesPage.EditorStore as IDisposable)?.Dispose();
@@ -63,6 +71,17 @@ public partial class App : Application
             Downloads.Start();
             _ = WebDav.RetryPendingAsync();
         }
+    }
+
+    internal static void EnsureDownloadQueueIdle()
+    {
+        if (!Downloads.HasActiveWork)
+            return;
+        string lang = Strings.ResolveLanguage(Settings.Language);
+        throw new InvalidOperationException(Strings.T(lang,
+            "请先暂停正在下载的任务，或等待安装完成。",
+            "Pause active downloads or wait for installation to finish first.",
+            "進行中のダウンロードを一時停止するか、インストールの完了をお待ちください。"));
     }
 
     internal static bool TryBeginStorageOperation()

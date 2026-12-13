@@ -11,7 +11,7 @@ public sealed partial class DownloadsPage : Page
 
     private readonly DispatcherQueueTimer _timer;
     private List<Row> _rows = [];
-    private bool _rendered;
+    private OnlineInstallQueue? _renderedQueue;
 
     public DownloadsPage()
     {
@@ -29,15 +29,16 @@ public sealed partial class DownloadsPage : Page
 
     private void RefreshTasks()
     {
-        var tasks = App.Downloads.Snapshot();
-        if (!_rendered || tasks.Count != _rows.Count ||
+        OnlineInstallQueue queue = App.Downloads;
+        var tasks = queue.Snapshot();
+        if (_renderedQueue != queue || tasks.Count != _rows.Count ||
             tasks.Where((task, i) => task.Id != _rows[i].Task.Id || task.State != _rows[i].Task.State).Any())
         {
-            _rendered = true;
+            _renderedQueue = queue;
             _rows = [];
             TaskList.Children.Clear();
             foreach (var task in tasks)
-                _rows.Add(AddTask(task));
+                _rows.Add(AddTask(task, queue));
             if (tasks.Count == 0)
                 TaskList.Children.Add(new TextBlock { Text = T("暂无下载任务。", "No download tasks.", "ダウンロードはありません。") });
         }
@@ -58,7 +59,7 @@ public sealed partial class DownloadsPage : Page
         }
     }
 
-    private Row AddTask(OnlineInstallTask task)
+    private Row AddTask(OnlineInstallTask task, OnlineInstallQueue queue)
     {
         var body = new StackPanel { Spacing = 8 };
         var title = new TextBlock
@@ -77,15 +78,15 @@ public sealed partial class DownloadsPage : Page
         TaskList.Children.Add(new Border { Style = (Style)Application.Current.Resources["HubCard"], Child = body });
 
         if (task.State is OnlineInstallState.Downloading or OnlineInstallState.Queued or OnlineInstallState.Preparing)
-            AddAction(T("暂停", "Pause", "一時停止"), App.Downloads.Pause);
+            AddAction(T("暂停", "Pause", "一時停止"), queue.Pause);
         if (task.State == OnlineInstallState.Paused)
-            AddAction(T("继续", "Resume", "再開"), App.Downloads.Resume);
+            AddAction(T("继续", "Resume", "再開"), queue.Resume);
         if (task.State == OnlineInstallState.Failed)
-            AddAction(T("重试", "Retry", "再試行"), App.Downloads.Resume);
+            AddAction(T("重试", "Retry", "再試行"), queue.Resume);
         if (task.State is OnlineInstallState.Installed or OnlineInstallState.Canceled)
-            AddAction(T("移除记录", "Dismiss", "履歴から削除"), App.Downloads.Dismiss);
+            AddAction(T("移除记录", "Dismiss", "履歴から削除"), queue.Dismiss);
         else if (task.State is not (OnlineInstallState.Installing or OnlineInstallState.Canceling))
-            AddAction(T("取消", "Cancel", "キャンセル"), App.Downloads.Cancel);
+            AddAction(T("取消", "Cancel", "キャンセル"), queue.Cancel);
 
         return new Row(task, progress, status);
 
@@ -98,7 +99,12 @@ public sealed partial class DownloadsPage : Page
             };
             button.Click += (_, _) =>
             {
-                try { action(task.Id); RefreshTasks(); }
+                try
+                {
+                    if (queue == App.Downloads)
+                        action(task.Id);
+                    RefreshTasks();
+                }
                 catch (Exception ex)
                 {
                     System.Diagnostics.Trace.TraceError(ex.ToString());

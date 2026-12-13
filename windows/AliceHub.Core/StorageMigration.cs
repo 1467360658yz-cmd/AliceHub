@@ -51,6 +51,35 @@ public static class StorageMigration
                 await CopyEntryAsync(entry, destination, source).ConfigureAwait(false);
             }
 
+            string sourceStaging = Path.Combine(source, ".staging");
+            string targetStaging = Path.Combine(target, ".staging");
+            if (IsOrdinaryDirectory(sourceStaging))
+            {
+                foreach (string entry in Directory.EnumerateDirectories(sourceStaging))
+                {
+                    string name = Path.GetFileName(entry);
+                    if (!IsDurableStagingEntry(name) || !IsOrdinaryDirectory(entry))
+                        continue;
+                    if (name.Equals(OnlineInstallQueue.TaskDirectoryName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        foreach (string job in Directory.EnumerateDirectories(entry))
+                        {
+                            if (OnlineInstallQueue.ReadJournal(job) is null)
+                                continue;
+                            EnsureOrdinaryDirectory(targetStaging);
+                            string targetJobs = Path.Combine(targetStaging, OnlineInstallQueue.TaskDirectoryName);
+                            EnsureOrdinaryDirectory(targetJobs);
+                            await CopyBundleAsync(job, Path.Combine(targetJobs, Path.GetFileName(job)), source).ConfigureAwait(false);
+                        }
+                    }
+                    else
+                    {
+                        EnsureOrdinaryDirectory(targetStaging);
+                        await CopyBundleAsync(entry, Path.Combine(targetStaging, name), source).ConfigureAwait(false);
+                    }
+                }
+            }
+
             ct.ThrowIfCancellationRequested();
             if (deleteSourceAfterSuccess)
             {
@@ -67,7 +96,27 @@ public static class StorageMigration
             return new(copied, junctions, skipped, bytes, false, ex.Message);
         }
 
-        async Task CopyEntryAsync(string entry, string destination, string source)
+        async Task CopyBundleAsync(string entry, string destination, string source)
+        {
+            if (GetAttributesIfPresent(destination) is not null)
+            {
+                skipped++;
+                return;
+            }
+            string temporary = Path.Combine(Path.GetDirectoryName(destination)!, $".migration-{Guid.NewGuid():N}.tmp");
+            try
+            {
+                await CopyEntryAsync(entry, temporary, source, allowReparsePoints: false).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                Directory.Move(temporary, destination);
+            }
+            finally
+            {
+                GameLibrary.SafeDeleteTree(temporary);
+            }
+        }
+
+        async Task CopyEntryAsync(string entry, string destination, string source, bool allowReparsePoints = true)
         {
             ct.ThrowIfCancellationRequested();
             FileAttributes attributes = File.GetAttributes(entry);
@@ -87,7 +136,7 @@ public static class StorageMigration
             {
                 Directory.CreateDirectory(destination);
                 foreach (string child in Directory.EnumerateFileSystemEntries(entry))
-                    await CopyEntryAsync(child, Path.Combine(destination, Path.GetFileName(child)), source).ConfigureAwait(false);
+                    await CopyEntryAsync(child, Path.Combine(destination, Path.GetFileName(child)), source, allowReparsePoints).ConfigureAwait(false);
                 if (deleteSourceAfterSuccess)
                     migratedDirectories.Add(entry);
                 return;
@@ -95,7 +144,7 @@ public static class StorageMigration
 
             if (reparse)
             {
-                if (!directory || new DirectoryInfo(entry).LinkTarget is not string link)
+                if (!allowReparsePoints || !directory || new DirectoryInfo(entry).LinkTarget is not string link)
                     throw new IOException($"Cannot migrate the reparse point: {entry}");
                 string linkTarget = Normalize(Path.GetFullPath(link, Path.GetDirectoryName(entry)!));
                 if (deleteSourceAfterSuccess && Overlaps(source, linkTarget))
@@ -111,6 +160,21 @@ public static class StorageMigration
             if (deleteSourceAfterSuccess)
                 migratedEntries.Add(entry);
         }
+    }
+
+    internal static bool IsDurableStagingEntry(string name) =>
+        name.Equals(OnlineInstallQueue.TaskDirectoryName, StringComparison.OrdinalIgnoreCase) ||
+        name.StartsWith(BinaryInstaller.ReinstallRecoveryPrefix, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsOrdinaryDirectory(string path) =>
+        (GetAttributesIfPresent(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory;
+
+    private static void EnsureOrdinaryDirectory(string path)
+    {
+        if (GetAttributesIfPresent(path) is null)
+            Directory.CreateDirectory(path);
+        if (!IsOrdinaryDirectory(path))
+            throw new IOException($"Cannot migrate staging data into this folder: {path}");
     }
 
     private static async Task<long> CopyFileAsync(string source, string destination, CancellationToken ct)

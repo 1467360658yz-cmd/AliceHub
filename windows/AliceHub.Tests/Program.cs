@@ -158,6 +158,10 @@ try
         Environment.SetEnvironmentVariable("ALICEHUB_DATA_DIR", envData);
         Check(PortablePaths.ResolveDataRoot(bootstrapConfigPath: bootstrap) == envData, "ALICEHUB_DATA_DIR overrides ALICEHUB_ROOT");
         Check(PortablePaths.ResolveDataRoot(sourceRoot, bootstrap) == sourceRoot, "Explicit root overrides environment");
+        PortablePaths.SaveConfiguredDataRoot(null, bootstrap);
+        PortablePaths.SaveConfiguredDataRoot(null, bootstrap);
+        Check(!File.Exists(bootstrap) && PortablePaths.ReadConfiguredDataRoot(bootstrap) is null,
+            "Selecting portable clears any previous profile-wide storage pointer and can be repeated");
     }
     finally
     {
@@ -239,6 +243,60 @@ try
     try { CacheCleaner.Clear(""); }
     catch (ArgumentException) { rejectedEmptyCacheRoot = true; }
     Check(rejectedEmptyCacheRoot, "Cache cleanup rejects a blank root instead of targeting the current directory");
+
+    string queueSource = Path.Combine(root, "queue-migration-source");
+    string queueTarget = Path.Combine(root, "queue-migration-target");
+    using var queueHttp = new HttpClient();
+    var sourceQueue = new OnlineInstallQueue(queueSource, queueHttp, 1);
+    Guid pausedId = sourceQueue.Enqueue(new OnlineCatalogItem("fixture", "Offline fixture", "", "System4", binaryPayload.Length * 2));
+    sourceQueue.Pause(pausedId);
+    string queueStage = PortablePaths.GetStagingDirectory(queueSource);
+    string jobPath = Path.Combine("download-tasks", pausedId.ToString("N"));
+    string partialPath = Path.Combine(jobPath, "payload", "fixture.part");
+    string journalPath = Path.Combine(jobPath, "task.json");
+    Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(queueStage, partialPath))!);
+    File.WriteAllBytes(Path.Combine(queueStage, partialPath), binaryPayload);
+    string rollbackPath = Path.Combine($"reinstall-prev-Fixture-{Guid.NewGuid():N}", "SaveData", "save01.asd");
+    Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(queueStage, rollbackPath))!);
+    File.WriteAllBytes(Path.Combine(queueStage, rollbackPath), binaryPayload);
+    File.WriteAllBytes(Path.Combine(queueStage, "temporary.bin"), binaryPayload);
+    string orphan = Path.Combine(queueStage, "download-tasks", Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(orphan);
+    File.WriteAllText(Path.Combine(orphan, "task.json"), "not a valid journal");
+
+    StorageMigrationResult queueMigration = await StorageMigration.MigrateDataRootAsync(queueSource, queueTarget);
+    string targetStage = PortablePaths.GetStagingDirectory(queueTarget);
+    Check(queueMigration.Success && !File.Exists(Path.Combine(targetStage, "temporary.bin")) &&
+          !Directory.Exists(Path.Combine(targetStage, "download-tasks", Path.GetFileName(orphan))) &&
+          File.Exists(Path.Combine(queueStage, partialPath)) && File.Exists(Path.Combine(queueStage, rollbackPath)),
+        "Migration copies only recoverable staging data and leaves the previous data root intact");
+    var targetQueue = new OnlineInstallQueue(queueTarget, queueHttp, 1);
+    targetQueue.Start();
+    Check(targetQueue.Snapshot().SingleOrDefault() == sourceQueue.Snapshot().Single() && !targetQueue.HasActiveWork &&
+          File.ReadAllBytes(Path.Combine(targetStage, partialPath)).SequenceEqual(binaryPayload) &&
+          File.ReadAllBytes(Path.Combine(targetStage, rollbackPath)).SequenceEqual(binaryPayload),
+        "Destination queue reloads the same paused task, partial payload and recoverable legacy save");
+
+    File.WriteAllText(Path.Combine(targetStage, partialPath), "destination payload");
+    StorageMigrationResult conflictingQueue = await StorageMigration.MigrateDataRootAsync(queueSource, queueTarget);
+    Check(conflictingQueue.Success && conflictingQueue.SkippedExisting == 2 &&
+          File.ReadAllText(Path.Combine(targetStage, partialPath)) == "destination payload",
+        "Existing destination tasks and recovery folders are not overwritten or merged");
+    string blockedQueueTarget = Path.Combine(root, "blocked-queue-target");
+    Directory.CreateDirectory(blockedQueueTarget);
+    GameImporter.CreateDirectoryJunction(Path.Combine(blockedQueueTarget, ".staging"), targetDir);
+    Check(!(await StorageMigration.MigrateDataRootAsync(queueSource, blockedQueueTarget, deleteSourceAfterSuccess: true)).Success &&
+          File.Exists(Path.Combine(queueStage, journalPath)) && File.Exists(targetSave),
+        "Migration rejects a linked destination staging folder without deleting source journals or touching its target");
+
+    Check(CacheCleaner.Scan(queueSource).StagingBytes == binaryPayload.Length &&
+          CacheCleaner.Clear(queueSource).FreedBytes == binaryPayload.Length &&
+          !File.Exists(Path.Combine(queueStage, "temporary.bin")) &&
+          File.ReadAllBytes(Path.Combine(queueStage, partialPath)).SequenceEqual(binaryPayload) &&
+          File.Exists(Path.Combine(queueStage, rollbackPath)) &&
+          new OnlineInstallQueue(queueSource, queueHttp, 1).Snapshot().SingleOrDefault() == sourceQueue.Snapshot().Single() &&
+          CacheCleaner.Scan(queueSource).StagingBytes == 0,
+        "Cache scan and cleanup exclude paused journals, partial payloads and reinstall recovery data");
 
     // 3. Large file (>2 GiB) support & ZIP import integrity
     string sparsePath = Path.Combine(root, "large_sparse.afa");

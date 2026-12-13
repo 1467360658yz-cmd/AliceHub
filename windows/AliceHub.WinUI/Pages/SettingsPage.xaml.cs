@@ -850,6 +850,7 @@ public sealed partial class SettingsPage : Page
                 T("正在复制数据…", "Copying data…", "データをコピー中…"),
                 async () =>
                 {
+                    App.EnsureDownloadQueueIdle();
                     StorageMigrationResult result = await Task.Run(() => StorageMigration.MigrateDataRootAsync(source, target));
                     if (!result.Success)
                         throw new IOException(result.ErrorMessage);
@@ -891,13 +892,14 @@ public sealed partial class SettingsPage : Page
             string root = App.DataRoot;
             string? message = await ConfirmStorageActionAsync(
                 T("清理缓存", "Clear Cache", "キャッシュを消去"),
-                T("删除可重建缓存和暂存下载？游戏、备份和设置不会被删除。",
-                  "Delete rebuildable caches and staged downloads? Games, backups and settings will be kept.",
-                  "再生成可能なキャッシュと一時ダウンロードを削除しますか？ゲーム、バックアップ、設定は残ります。"),
+                T("删除可重建缓存和临时文件？游戏、备份、设置和可续传的下载不会被删除。",
+                  "Delete rebuildable caches and temporary files? Games, backups, settings and resumable downloads will be kept.",
+                  "再生成可能なキャッシュと一時ファイルを削除しますか？ゲーム、バックアップ、設定、再開可能なダウンロードは残ります。"),
                 T("清理", "Clear", "消去"),
                 T("正在清理缓存…", "Clearing cache…", "キャッシュを消去中…"),
                 async () =>
                 {
+                    App.EnsureDownloadQueueIdle();
                     CacheCleanResult result = await Task.Run(() => CacheCleaner.Clear(root));
                     string size = CacheCleaner.FormatBytes(result.FreedBytes);
                     return T($"已释放 {size}。", $"Freed {size}.", $"{size} 解放しました。");

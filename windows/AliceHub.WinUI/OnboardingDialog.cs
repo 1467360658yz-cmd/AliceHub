@@ -190,6 +190,7 @@ internal sealed class OnboardingDialog
             long skipped = 0;
             if (!SameRoot(_initialRoot, _selectedRoot))
             {
+                App.EnsureDownloadQueueIdle();
                 _status.Text = T("正在复制数据…", "Copying data…", "データをコピー中…");
                 StorageMigrationResult result = await Task.Run(() => StorageMigration.MigrateDataRootAsync(_initialRoot, _selectedRoot));
                 if (!result.Success)

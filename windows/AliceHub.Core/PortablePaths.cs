@@ -38,9 +38,15 @@ public static class PortablePaths
         }
     }
 
-    public static void SaveConfiguredDataRoot(string dataRoot, string? bootstrapConfigPath = null)
+    public static void SaveConfiguredDataRoot(string? dataRoot, string? bootstrapConfigPath = null)
     {
         string path = Path.GetFullPath(bootstrapConfigPath ?? BootstrapConfigPath);
+        if (dataRoot is null)
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+            return;
+        }
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         string tmp = path + $".{Guid.NewGuid():N}.tmp";
         try
