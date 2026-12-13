@@ -309,6 +309,7 @@ try
     const long largeSize = (2L * 1024L * 1024L * 1024L) + (128L * 1024L * 1024L);
     await using (var fs = new FileStream(sparsePath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
     {
+        NtfsSparseHelper.TrySetSparse(fs.SafeFileHandle);
         fs.SetLength(largeSize);
         fs.Seek(largeSize - 8, SeekOrigin.Begin);
         await fs.WriteAsync("ALICE64!"u8.ToArray());
@@ -2607,5 +2608,28 @@ sealed class TestUpdateHandler(byte[] body, Action<HttpRequestMessage>? inspect 
     {
         inspect?.Invoke(request);
         return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(body) });
+    }
+}
+
+static class NtfsSparseHelper
+{
+    private const uint FsctlSetSparse = 0x000900C4;
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool DeviceIoControl(
+        Microsoft.Win32.SafeHandles.SafeFileHandle hDevice,
+        uint dwIoControlCode,
+        nint lpInBuffer,
+        uint nInBufferSize,
+        nint lpOutBuffer,
+        uint nOutBufferSize,
+        out uint lpBytesReturned,
+        nint lpOverlapped);
+
+    public static void TrySetSparse(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        _ = DeviceIoControl(handle, FsctlSetSparse, 0, 0, 0, 0, out _, 0);
     }
 }
