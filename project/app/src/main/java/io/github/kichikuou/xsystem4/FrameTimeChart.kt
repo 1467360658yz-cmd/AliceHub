@@ -68,9 +68,15 @@ class FrameTimeChart(context: Context, attrs: AttributeSet?) : View(context, att
             path.lineTo(left + (right - left) * elapsed / duration, y(ms))
         }
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 1.3f * dp
+        paint.strokeWidth = 1.5f * dp
         paint.strokeJoin = Paint.Join.ROUND
         paint.color = accent
+        canvas.drawPath(path, paint)
+        path.lineTo(right, bottom)
+        path.lineTo(left, bottom)
+        path.close()
+        paint.style = Paint.Style.FILL
+        paint.color = UiKit.withAlpha(accent, 24)
         canvas.drawPath(path, paint)
     }
 }

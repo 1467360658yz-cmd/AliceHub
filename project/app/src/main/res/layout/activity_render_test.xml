@@ -40,15 +40,28 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:drawableStart="@drawable/ic_render_result"
+                android:drawablePadding="10dp"
+                android:drawableTint="?attr/uiPrimary"
+                android:fontFamily="sans-serif-medium"
+                android:gravity="center_vertical"
                 android:text="@string/dev_render_test_result"
-                android:textAppearance="@style/TextAppearance.Launcher.CardTitle" />
+                android:textColor="?attr/uiPrimary"
+                android:textSize="15sp" />
 
             <TextView
                 android:id="@+id/render_test_profile"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:textAppearance="@style/TextAppearance.Launcher.Caption" />
+                android:layout_marginTop="8dp"
+                android:textAppearance="@style/TextAppearance.Launcher.Caption"
+                android:textSize="13sp" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="14dp"
+                android:background="@color/ui_outline" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -104,6 +117,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
+                android:fontFamily="sans-serif-medium"
                 android:text="@string/dev_render_test_frame_time"
                 android:textAppearance="@style/TextAppearance.Launcher.Body" />
 
@@ -140,140 +154,196 @@
                 android:textAppearance="@style/TextAppearance.Launcher.Caption" />
         </LinearLayout>
 
+        <!-- A frame from the built-in System 4 scene. Only the preview is static. -->
+        <FrameLayout
+            android:id="@+id/render_test_preview"
+            android:layout_width="match_parent"
+            android:layout_height="172dp"
+            android:layout_marginBottom="@dimen/ui_card_gap"
+            android:background="@drawable/bg_card">
+
+            <ImageView
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:importantForAccessibility="no"
+                android:scaleType="centerCrop"
+                android:src="@drawable/render_test_scene" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@drawable/bg_render_test_scrim"
+                android:gravity="bottom"
+                android:orientation="vertical"
+                android:paddingHorizontal="18dp"
+                android:paddingVertical="16dp">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="@string/dev_render_test_scene"
+                    android:textColor="#FFFFFF"
+                    android:textSize="21sp" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:text="@string/dev_render_test_duration"
+                    android:textColor="#F1F0FF"
+                    android:textSize="13sp" />
+            </LinearLayout>
+        </FrameLayout>
+
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_card"
             android:orientation="vertical"
-            android:padding="16dp">
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/dev_render_test_hint"
-                android:textAppearance="@style/TextAppearance.Launcher.Body" />
+            android:paddingHorizontal="16dp"
+            android:paddingBottom="16dp">
 
             <TextView
                 android:id="@+id/render_test_settings"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:drawableStart="@drawable/ic_tune"
+                android:drawablePadding="10dp"
+                android:drawableTint="?attr/uiPrimary"
                 android:fontFamily="sans-serif-medium"
+                android:gravity="center_vertical"
+                android:minHeight="52dp"
                 android:textColor="?attr/uiPrimary"
                 android:textSize="14sp" />
 
-            <TextView
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:background="@color/ui_outline" />
+
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="18dp"
-                android:text="@string/dev_render_test_resolution"
-                android:textAppearance="@style/TextAppearance.Launcher.CardTitle" />
+                android:layout_marginTop="16dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="@string/dev_render_test_resolution"
+                    android:textColor="@color/ui_text_primary"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:text="16∶9"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:textAppearance="@style/TextAppearance.Launcher.Caption"
+                    android:textSize="13sp" />
+            </LinearLayout>
 
             <RadioGroup
                 android:id="@+id/render_test_resolution"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="10dp"
                 android:baselineAligned="false"
                 android:orientation="horizontal">
 
                 <RadioButton
                     android:id="@+id/render_test_720p"
-                    style="@style/Widget.Launcher.Button"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:button="@null"
+                    style="@style/RenderTestOption"
                     android:checked="true"
-                    android:minHeight="48dp"
-                    android:paddingHorizontal="4dp"
                     android:text="@string/dev_render_test_720p" />
 
                 <RadioButton
                     android:id="@+id/render_test_1080p"
-                    style="@style/Widget.Launcher.Button"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    style="@style/RenderTestOption"
                     android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:button="@null"
-                    android:minHeight="48dp"
-                    android:paddingHorizontal="4dp"
                     android:text="@string/dev_render_test_1080p" />
 
                 <RadioButton
                     android:id="@+id/render_test_1440p"
-                    style="@style/Widget.Launcher.Button"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    style="@style/RenderTestOption"
                     android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:button="@null"
-                    android:minHeight="48dp"
-                    android:paddingHorizontal="4dp"
                     android:text="@string/dev_render_test_1440p" />
             </RadioGroup>
 
-            <TextView
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="18dp"
-                android:text="@string/dev_render_test_load"
-                android:textAppearance="@style/TextAppearance.Launcher.CardTitle" />
+                android:layout_marginTop="16dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="@string/dev_render_test_load"
+                    android:textColor="@color/ui_text_primary"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:id="@+id/render_test_count"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:textAppearance="@style/TextAppearance.Launcher.Caption"
+                    android:textSize="13sp" />
+            </LinearLayout>
 
             <RadioGroup
                 android:id="@+id/render_test_load"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="10dp"
                 android:baselineAligned="false"
                 android:orientation="horizontal">
 
                 <RadioButton
                     android:id="@+id/render_test_light"
-                    style="@style/Widget.Launcher.Button"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:button="@null"
-                    android:minHeight="56dp"
-                    android:paddingHorizontal="4dp"
+                    style="@style/RenderTestOption"
                     android:text="@string/dev_render_test_light" />
 
                 <RadioButton
                     android:id="@+id/render_test_normal"
-                    style="@style/Widget.Launcher.Button"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    style="@style/RenderTestOption"
                     android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:button="@null"
                     android:checked="true"
-                    android:minHeight="56dp"
-                    android:paddingHorizontal="4dp"
                     android:text="@string/dev_render_test_normal" />
 
                 <RadioButton
                     android:id="@+id/render_test_stress"
-                    style="@style/Widget.Launcher.Button"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    style="@style/RenderTestOption"
                     android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:button="@null"
-                    android:minHeight="56dp"
-                    android:paddingHorizontal="4dp"
                     android:text="@string/dev_render_test_stress" />
             </RadioGroup>
-
-            <Button
-                android:id="@+id/render_test_start"
-                style="@style/Widget.Launcher.Button.Filled"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="20dp"
-                android:minHeight="52dp"
-                android:text="@string/dev_render_test_start" />
         </LinearLayout>
+
+        <Button
+            android:id="@+id/render_test_start"
+            style="@style/Widget.Launcher.Button.Filled"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/ui_card_gap"
+            android:minHeight="56dp"
+            android:text="@string/dev_render_test_start"
+            android:textSize="16sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:gravity="center"
+            android:paddingHorizontal="8dp"
+            android:text="@string/dev_render_test_hint"
+            android:textAppearance="@style/TextAppearance.Launcher.Caption" />
     </LinearLayout>
 </ScrollView>

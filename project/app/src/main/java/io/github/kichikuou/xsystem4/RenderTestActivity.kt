@@ -1,6 +1,9 @@
 package io.github.kichikuou.xsystem4
 
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
 import android.view.MenuItem
 import android.view.View
@@ -24,24 +27,23 @@ class RenderTestActivity : ThemedActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_render_test)
         actionBar?.setDisplayHomeAsUpEnabled(true)
+        enableScrollRefresh(findViewById(R.id.render_test_scroll))
+        findViewById<View>(R.id.render_test_preview).clipToOutline = true
 
         val resolution = bindChoices(R.id.render_test_resolution)
         val load = bindChoices(R.id.render_test_load)
-        findViewById<Button>(R.id.render_test_start).setOnClickListener { button ->
+        val start = findViewById<Button>(R.id.render_test_start)
+        start.text = UiKit.iconLabel(this, R.drawable.ic_play_arrow, UiKit.onPrimaryColor(this), start.text)
+        start.setOnClickListener { button ->
             val height = when (resolution.checkedRadioButtonId) {
                 R.id.render_test_1080p -> 1080
                 R.id.render_test_1440p -> 1440
                 else -> 720
             }
-            val sprites = when (load.checkedRadioButtonId) {
-                R.id.render_test_light -> 24
-                R.id.render_test_stress -> 384
-                else -> 96
-            }
             button.isEnabled = false
             val run = Intent(this, System4RenderActivity::class.java)
                 .putExtra(System4RenderActivity.EXTRA_HEIGHT, height)
-                .putExtra(System4RenderActivity.EXTRA_SPRITES, sprites)
+                .putExtra(System4RenderActivity.EXTRA_SPRITES, spriteCount(load))
             startActivityForResult(run, REQUEST_RENDER)
         }
 
@@ -53,12 +55,35 @@ class RenderTestActivity : ThemedActivity() {
         }
     }
 
+    private fun spriteCount(group: RadioGroup) = when (group.checkedRadioButtonId) {
+        R.id.render_test_light -> 24
+        R.id.render_test_stress -> 384
+        else -> 96
+    }
+
     private fun bindChoices(id: Int): RadioGroup {
         val group = findViewById<RadioGroup>(id)
+        val radius = resources.getDimension(R.dimen.ui_radius_button)
+        val accent = UiKit.primaryColor(this)
+        val selected = UiKit.primaryToneBgColor(this)
+        val surface = UiKit.surfaceVariantColor(this)
+        val ripple = ColorStateList.valueOf(getColor(R.color.ui_ripple))
         fun updateSelection() {
             for (i in 0 until group.childCount) {
                 val option = group.getChildAt(i) as RadioButton
-                UiKit.styleFilterChip(option, option.isChecked)
+                val checked = option.isChecked
+                val shape = GradientDrawable().apply {
+                    cornerRadius = radius
+                    setColor(if (checked) selected else surface)
+                    if (checked) setStroke(UiKit.dpInt(this@RenderTestActivity, 1), accent)
+                }
+                option.background = RippleDrawable(ripple, shape, null)
+                option.setTextColor(if (checked) UiKit.primaryToneFgColor(this) else getColor(R.color.ui_text_secondary))
+                option.isSelected = checked
+            }
+            if (id == R.id.render_test_load) {
+                findViewById<TextView>(R.id.render_test_count).text =
+                    getString(R.string.dev_render_test_count, spriteCount(group))
             }
         }
         group.setOnCheckedChangeListener { _, _ -> updateSelection() }
@@ -114,6 +139,7 @@ class RenderTestActivity : ThemedActivity() {
             visibility = if (result.refreshHz > 0f) View.VISIBLE else View.GONE
             text = getString(R.string.dev_render_test_refresh, result.refreshHz)
         }
+        findViewById<View>(R.id.render_test_preview).visibility = View.GONE
         findViewById<View>(R.id.render_test_result).visibility = View.VISIBLE
     }
 

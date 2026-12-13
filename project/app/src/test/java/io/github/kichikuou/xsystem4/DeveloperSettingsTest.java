@@ -284,6 +284,18 @@ public class DeveloperSettingsTest {
         }
     }
 
+    private static void assertRenderLoad(RenderTestActivity activity, int selected, int sprites) {
+        assertTrue(activity.findViewById(R.id.render_test_preview).getClipToOutline());
+        assertEquals(activity.getString(R.string.dev_render_test_count, sprites),
+                activity.<TextView>findViewById(R.id.render_test_count).getText().toString());
+        for (int id : new int[]{R.id.render_test_light, R.id.render_test_normal, R.id.render_test_stress}) {
+            TextView option = activity.findViewById(id);
+            assertEquals(id == selected, option.isSelected());
+            String label = option.getText().toString();
+            assertTrue(label, label.matches("[^\\p{Nd}\\r\\n]+"));
+        }
+    }
+
     private static int startRenderTest(RenderTestActivity activity, int height, int sprites) {
         View start = activity.findViewById(R.id.render_test_start);
         assertTrue(start.isEnabled());
@@ -299,13 +311,14 @@ public class DeveloperSettingsTest {
     }
 
     @Test
+    @Config(qualifiers = "port")
     public void renderTestDefaultsAndCancellationAllowRetryWithDifferentLoad() {
         try (ActivityController<RenderTestActivity> controller =
                      Robolectric.buildActivity(RenderTestActivity.class).setup()) {
             RenderTestActivity activity = controller.get();
             assertEquals(View.GONE, activity.findViewById(R.id.render_test_result).getVisibility());
             assertTrue(activity.findViewById(R.id.render_test_720p).isSelected());
-            assertTrue(activity.findViewById(R.id.render_test_normal).isSelected());
+            assertRenderLoad(activity, R.id.render_test_normal, 96);
             int request = startRenderTest(activity, 720, 96);
             activity.onActivityResult(request, Activity.RESULT_CANCELED, null);
             assertEquals(View.VISIBLE, activity.findViewById(R.id.render_test_interrupted).getVisibility());
@@ -313,7 +326,11 @@ public class DeveloperSettingsTest {
 
             activity.findViewById(R.id.render_test_1080p).performClick();
             activity.findViewById(R.id.render_test_light).performClick();
-            assertFalse(activity.findViewById(R.id.render_test_normal).isSelected());
+            assertRenderLoad(activity, R.id.render_test_light, 24);
+            controller.recreate();
+            activity = controller.get();
+            assertRenderLoad(activity, R.id.render_test_light, 24);
+            assertTrue(activity.findViewById(R.id.render_test_1080p).isSelected());
             request = startRenderTest(activity, 1080, 24);
             activity.onActivityResult(request, Activity.RESULT_OK, null);
             assertEquals(View.VISIBLE, activity.findViewById(R.id.render_test_interrupted).getVisibility());
@@ -322,12 +339,14 @@ public class DeveloperSettingsTest {
     }
 
     @Test
+    @Config(qualifiers = "land")
     public void renderTestKeepsMeasuredProfileWhenChangingNextRunAndRecreating() {
         try (ActivityController<RenderTestActivity> controller =
                      Robolectric.buildActivity(RenderTestActivity.class).setup()) {
             RenderTestActivity activity = controller.get();
             activity.findViewById(R.id.render_test_1440p).performClick();
             activity.findViewById(R.id.render_test_stress).performClick();
+            assertRenderLoad(activity, R.id.render_test_stress, 384);
             int request = startRenderTest(activity, 1440, 384);
             RenderTestResult result = new RenderTestResult(1440, 384, 90, 86.4, 73.0,
                     14.25, 20.5, 123L, 45L, 120f, new float[]{11f, 12f, 15f, 20.5f});
@@ -345,7 +364,7 @@ public class DeveloperSettingsTest {
             activity.findViewById(R.id.render_test_light).performClick();
             controller.recreate();
             activity = controller.get();
-            assertTrue(activity.findViewById(R.id.render_test_light).isSelected());
+            assertRenderLoad(activity, R.id.render_test_light, 24);
             assertTrue(activity.findViewById(R.id.render_test_1440p).isSelected());
             assertEquals(View.VISIBLE, activity.findViewById(R.id.render_test_result).getVisibility());
             assertEquals(activity.getString(R.string.dev_render_test_profile, 1440, 384, 90),

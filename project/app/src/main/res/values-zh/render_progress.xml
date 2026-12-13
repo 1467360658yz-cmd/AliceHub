@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="render_progress_preparing">准备中</string>
+    <string name="render_progress_warmup">预热中</string>
+    <string name="render_progress_measuring">测量中</string>
+    <string name="render_progress_finishing">整理结果</string>
+    <plurals name="render_progress_remaining">
+        <item quantity="other">剩余 %1$d 秒</item>
+    </plurals>
+</resources>

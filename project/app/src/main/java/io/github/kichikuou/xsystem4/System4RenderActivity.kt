@@ -10,7 +10,6 @@ import android.util.Size
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.FrameLayout
-import android.widget.ProgressBar
 import org.libsdl.app.SDLActivity
 import org.libsdl.app.SDLSurface
 
@@ -26,11 +25,15 @@ class System4RenderActivity : SDLActivity() {
     private var height = 720
     private var sprites = 96
     private var hud: DeveloperDebugHud? = null
-    private var progress: ProgressBar? = null
-    private var firstFrameMs = 0L
+    private var progress: RenderTestProgressView? = null
+    private var firstFrameMs = -1L
     @Volatile private var nativeMb = 0L
     @Volatile private var javaMb = 0L
     @Volatile private var refreshHz = 0f
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppSettings.wrapThemeContext(newBase))
+    }
 
     override fun getLibraries() = arrayOf("SDL2", "xsystem4")
 
@@ -60,13 +63,14 @@ class System4RenderActivity : SDLActivity() {
         )
         hud = DeveloperDebugHud(this, "Sys4", hudConfig, Size(height * 16 / 9, height))
             .also { it.attach() }
-        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 17_000 // Visual progress only. Native swap timestamps drive measurement.
-            addContentView(this, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM
-            ))
-            post(updateProgress)
-        }
+        val panel = RenderTestProgressView(this)
+        progress = panel
+        val inset = UiKit.dpInt(this, 20)
+        addContentView(panel, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        ).apply { setMargins(inset, 0, inset, inset) })
+        panel.post(updateProgress)
     }
 
     private val updateProgress = object : Runnable {
@@ -75,8 +79,9 @@ class System4RenderActivity : SDLActivity() {
             if (isFinishing || isDestroyed) return
             if (DeveloperDebugHud.readNativeRenderedFrameCount() > 0L) {
                 val now = SystemClock.elapsedRealtime()
-                if (firstFrameMs == 0L) firstFrameMs = now
-                bar.progress = (now - firstFrameMs).toInt()
+                if (firstFrameMs < 0L) firstFrameMs = now
+                // Only the overlay uses this clock. Native swap timestamps drive the result.
+                bar.setElapsedMs(now - firstFrameMs)
                 refreshHz = bar.display?.refreshRate ?: 0f
                 nativeMb = Debug.getNativeHeapAllocatedSize() / MB
                 val runtime = Runtime.getRuntime()
@@ -114,6 +119,8 @@ class System4RenderActivity : SDLActivity() {
     }
 
     override fun onDestroy() {
+        progress?.removeCallbacks(updateProgress)
+        progress = null
         hud?.detach()
         try {
             super.onDestroy() // SDL sends QUIT and joins its native thread.
