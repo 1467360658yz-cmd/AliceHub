@@ -1,23 +1,79 @@
 using AliceHub.Core;
 using AliceHub.WinUI.Pages;
+using Microsoft.UI;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 
 namespace AliceHub.WinUI;
 
 public sealed partial class MainWindow : Window
 {
+    private string _activeTab = "library";
+
     public MainWindow()
     {
         InitializeComponent();
-        ExtendsContentIntoTitleBar = false;
+        ConfigureBorderlessTitleBar();
         ApplyLocalization();
-        NavView.SelectedItem = NavLibrary;
-        if (ContentFrame.CurrentSourcePageType is null)
-            ContentFrame.Navigate(typeof(LibraryPage));
+        RootGrid.Loaded += (_, _) => UpdateTitleBarChrome();
+        RootGrid.ActualThemeChanged += (_, _) => UpdateTitleBarChrome();
+        SizeChanged += (_, _) => UpdateCaptionInset();
+        NavigateTo("library");
     }
 
     public nint WindowHandle => WinRT.Interop.WindowNative.GetWindowHandle(this);
+
+    private void ConfigureBorderlessTitleBar()
+    {
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(AppTitleBar);
+        if (AppWindowTitleBar.IsCustomizationSupported())
+        {
+            AppWindowTitleBar titleBar = AppWindow.TitleBar;
+            titleBar.ExtendsContentIntoTitleBar = true;
+            titleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+            titleBar.ButtonBackgroundColor = Colors.Transparent;
+            titleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
+        }
+    }
+
+    private void UpdateCaptionInset()
+    {
+        if (!AppWindowTitleBar.IsCustomizationSupported())
+            return;
+        double scale = RootGrid.XamlRoot?.RasterizationScale ?? 1.0;
+        if (scale <= 0)
+            scale = 1.0;
+        double rightDip = AppWindow.TitleBar.RightInset / scale;
+        if (rightDip > 0)
+            RightCaptionInsetColumn.Width = new GridLength(rightDip);
+    }
+
+    private void UpdateTitleBarChrome()
+    {
+        UpdateCaptionInset();
+        if (!AppWindowTitleBar.IsCustomizationSupported())
+            return;
+        bool isDark = RootGrid.ActualTheme == ElementTheme.Dark;
+        AppWindowTitleBar titleBar = AppWindow.TitleBar;
+        titleBar.ButtonBackgroundColor = Colors.Transparent;
+        titleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
+        titleBar.ButtonForegroundColor = isDark ? Colors.White : ColorHelper.FromArgb(255, 28, 30, 38);
+        titleBar.ButtonInactiveForegroundColor = isDark
+            ? ColorHelper.FromArgb(160, 255, 255, 255)
+            : ColorHelper.FromArgb(140, 28, 30, 38);
+        titleBar.ButtonHoverForegroundColor = isDark ? Colors.White : Colors.Black;
+        titleBar.ButtonHoverBackgroundColor = isDark
+            ? ColorHelper.FromArgb(24, 255, 255, 255)
+            : ColorHelper.FromArgb(16, 0, 0, 0);
+        titleBar.ButtonPressedForegroundColor = titleBar.ButtonHoverForegroundColor;
+        titleBar.ButtonPressedBackgroundColor = isDark
+            ? ColorHelper.FromArgb(40, 255, 255, 255)
+            : ColorHelper.FromArgb(28, 0, 0, 0);
+        UpdateActiveTabStyles();
+    }
 
     public void ApplyTheme(string theme)
     {
@@ -27,42 +83,55 @@ public sealed partial class MainWindow : Window
             "dark" => ElementTheme.Dark,
             _ => ElementTheme.Default,
         };
+        UpdateTitleBarChrome();
     }
 
     public void ApplyLocalization()
     {
         string lang = Strings.ResolveLanguage(App.Settings.Language);
         Title = "AliceHub";
-        NavLibrary.Content = Strings.T(lang, "游戏库", "Library", "ライブラリ");
-        NavImport.Content = Strings.T(lang, "导入游戏", "Import", "インポート");
+        NavLibraryLabel.Text = Strings.T(lang, "游戏库", "Library", "ライブラリ");
+        NavStoreLabel.Text = Strings.T(lang, "在线商店", "Store", "ストア");
+        NavSavesLabel.Text = Strings.T(lang, "存档管理", "Saves", "セーブ管理");
+        NavSettingsLabel.Text = Strings.T(lang, "设置与更新", "Settings", "設定");
         ImportShortcutLabel.Text = Strings.T(lang, "导入游戏", "Import Game", "ゲームのインポート");
-        NavStore.Content = Strings.T(lang, "在线商店", "Store", "ストア");
-        NavSaves.Content = Strings.T(lang, "存档管理", "Saves", "セーブ管理");
-        NavSettings.Content = Strings.T(lang, "设置与更新", "Settings", "設定");
     }
 
-    private void ImportShortcut_Click(object sender, RoutedEventArgs e)
+    private void UpdateActiveTabStyles()
     {
-        NavView.SelectedItem = NavImport;
-        if (ContentFrame.CurrentSourcePageType != typeof(ImportPage))
-            ContentFrame.Navigate(typeof(ImportPage));
-    }
+        var activeBrush = Application.Current.Resources.TryGetValue("HubChipBrush", out object? chip)
+            ? chip as Brush
+            : null;
+        var primaryBrush = Application.Current.Resources.TryGetValue("HubPrimaryBrush", out object? prim)
+            ? prim as Brush
+            : null;
+        var secondaryFg = Application.Current.Resources.TryGetValue("TextFillColorSecondaryBrush", out object? sec)
+            ? sec as Brush
+            : null;
 
-    public void ShowBanner(string message, bool isError = false)
-    {
-        DispatcherQueue.TryEnqueue(() =>
+        (Button Button, string Tag)[] tabs =
+        [
+            (NavLibraryButton, "library"),
+            (NavStoreButton, "store"),
+            (NavSavesButton, "saves"),
+            (NavSettingsButton, "settings"),
+        ];
+
+        foreach ((Button btn, string tag) in tabs)
         {
-            StatusBanner.Severity = isError ? InfoBarSeverity.Error : InfoBarSeverity.Success;
-            StatusBanner.Title = isError ? "Error" : "AliceHub";
-            StatusBanner.Message = message;
-            StatusBanner.IsOpen = true;
-        });
+            bool active = string.Equals(_activeTab, tag, StringComparison.OrdinalIgnoreCase);
+            btn.Background = active ? (activeBrush ?? new SolidColorBrush(ColorHelper.FromArgb(30, 63, 81, 181))) : new SolidColorBrush(Colors.Transparent);
+            if (active && primaryBrush is not null)
+                btn.Foreground = primaryBrush;
+            else if (!active && secondaryFg is not null)
+                btn.Foreground = secondaryFg;
+        }
     }
 
-    private void NavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
+    private void NavigateTo(string tag)
     {
-        if (args.SelectedItemContainer?.Tag is not string tag)
-            return;
+        _activeTab = tag;
+        UpdateActiveTabStyles();
 
         Type pageType = tag switch
         {
@@ -76,5 +145,24 @@ public sealed partial class MainWindow : Window
 
         if (ContentFrame.CurrentSourcePageType != pageType)
             ContentFrame.Navigate(pageType);
+    }
+
+    private void NavTabButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string tag })
+            NavigateTo(tag);
+    }
+
+    private void ImportShortcut_Click(object sender, RoutedEventArgs e) => NavigateTo("import");
+
+    public void ShowBanner(string message, bool isError = false)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            StatusBanner.Severity = isError ? InfoBarSeverity.Error : InfoBarSeverity.Success;
+            StatusBanner.Title = isError ? "Error" : "AliceHub";
+            StatusBanner.Message = message;
+            StatusBanner.IsOpen = true;
+        });
     }
 }

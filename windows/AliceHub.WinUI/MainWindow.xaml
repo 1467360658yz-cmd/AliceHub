@@ -6,42 +6,71 @@
     Title="AliceHub">
     <Grid x:Name="RootGrid" Background="{ThemeResource HubBackgroundBrush}">
         <Grid.RowDefinitions>
+            <RowDefinition Height="48" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
+        <!-- Unified borderless title bar + top navigation -->
+        <Grid Grid.Row="0" Padding="16,0,0,0" ColumnSpacing="4">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition x:Name="RightCaptionInsetColumn" Width="138" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                <Button x:Name="NavLibraryButton" Tag="library" Style="{StaticResource HubSecondaryButton}"
+                        Padding="12,6" MinHeight="34" CornerRadius="14" Click="NavTabButton_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon Glyph="&#xE8F1;" FontSize="14" />
+                        <TextBlock x:Name="NavLibraryLabel" Text="Library" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+                <Button x:Name="NavStoreButton" Tag="store" Style="{StaticResource HubSecondaryButton}"
+                        Padding="12,6" MinHeight="34" CornerRadius="14" Click="NavTabButton_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon Glyph="&#xE719;" FontSize="14" />
+                        <TextBlock x:Name="NavStoreLabel" Text="Store" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+                <Button x:Name="NavSavesButton" Tag="saves" Style="{StaticResource HubSecondaryButton}"
+                        Padding="12,6" MinHeight="34" CornerRadius="14" Click="NavTabButton_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon Glyph="&#xE74E;" FontSize="14" />
+                        <TextBlock x:Name="NavSavesLabel" Text="Saves" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+
+            <!-- Draggable title bar region -->
+            <Border x:Name="AppTitleBar" Grid.Column="1" Background="Transparent" VerticalAlignment="Stretch" />
+
+            <Button x:Name="NavSettingsButton" Grid.Column="2" Tag="settings" Style="{StaticResource HubSecondaryButton}"
+                    Padding="12,6" MinHeight="34" CornerRadius="14" VerticalAlignment="Center" Margin="0,0,8,0"
+                    Click="NavTabButton_Click">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <FontIcon Glyph="&#xE713;" FontSize="14" />
+                    <TextBlock x:Name="NavSettingsLabel" Text="Settings" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+        </Grid>
+
         <InfoBar
             x:Name="StatusBanner"
-            Grid.Row="0"
+            Grid.Row="1"
             IsOpen="False"
             IsClosable="True"
             MaxWidth="1000"
-            Margin="20,8,20,0" />
+            Margin="20,6,20,0" />
 
-        <NavigationView
-            x:Name="NavView"
-            Grid.Row="1"
-            IsBackButtonVisible="Collapsed"
-            IsSettingsVisible="False"
-            PaneDisplayMode="Top"
-            SelectionChanged="NavView_SelectionChanged">
-            <NavigationView.MenuItems>
-                <NavigationViewItem x:Name="NavLibrary" Tag="library" Icon="Library" Content="Library" />
-                <NavigationViewItem x:Name="NavStore" Tag="store" Icon="Shop" Content="Store" />
-                <NavigationViewItem x:Name="NavSaves" Tag="saves" Icon="Save" Content="Saves" />
-                <NavigationViewItem x:Name="NavImport" Tag="import" Icon="Add" Content="Import" Visibility="Collapsed" />
-            </NavigationView.MenuItems>
-            <NavigationView.FooterMenuItems>
-                <NavigationViewItem x:Name="NavSettings" Tag="settings" Icon="Setting" Content="Settings" />
-            </NavigationView.FooterMenuItems>
+        <Border Grid.Row="2" Padding="20,12,20,0">
+            <Frame x:Name="ContentFrame" />
+        </Border>
 
-            <Border Padding="20,16,20,0">
-                <Frame x:Name="ContentFrame" />
-            </Border>
-        </NavigationView>
-
-        <Button Grid.Row="2" Style="{StaticResource HubPrimaryButton}" MaxWidth="620"
+        <Button Grid.Row="3" Style="{StaticResource HubPrimaryButton}" MaxWidth="620"
                 HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
                 Height="44" Margin="20,12" Click="ImportShortcut_Click">
             <StackPanel Orientation="Horizontal" Spacing="8">
