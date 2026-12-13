@@ -69,6 +69,20 @@ struct LibraryChecks {
         precondition(parsedGH?.tag == "c351b0c")
         precondition(parsedGH?.ipaSize == 35590936)
         precondition(parsedGH?.ipaURLs.count == 1)
+
+        let notes = "### 更新内容\r\n\r\n- 修复卡顿\n1. 选择游戏\n2) 开始\n### 附件\n* `AliceHub.ipa`：iOS\n1.0.2"
+        let lines = ReleaseNotes.lines(notes, sectionTitle: "更新内容")
+        precondition(lines.map(\.content) == ["修复卡顿", "选择游戏", "开始", "附件", "`AliceHub.ipa`：iOS", "1.0.2"])
+        precondition(lines.map(\.marker) == ["•", "1.", "2)", nil, "•", nil])
+        precondition(lines.filter(\.heading).map(\.content) == ["附件"])
+        precondition(ReleaseNotes.lines(notes).first?.content == "更新内容")
+        precondition(ReleaseNotes.lines(" ### 更新内容\n ", sectionTitle: "更新内容").isEmpty)
+        let styled = ReleaseNotes.inline("**修复** *强调* `AliceHub.ipa` [详情](https://example.org/notes) [镜像](http://example.org/ipa) [忽略](sidestore://open) ![图片](https://example.org/image)")
+        precondition(styled.runs.compactMap { $0.link?.absoluteString } == ["https://example.org/notes", "http://example.org/ipa"])
+        precondition(styled.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
+        precondition(styled.runs.contains { $0.inlinePresentationIntent?.contains(.emphasized) == true })
+        precondition(styled.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true })
+
         let altSha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         let altData = Data("{\"apps\":[{\"bundleIdentifier\":\"io.github.alicehub\",\"versions\":[{\"buildVersion\":\"500\",\"localizedDescription\":\"Fix map\",\"downloadURL\":\"https://store.000.moe/altstore/AliceHub-c351b0c-ios-unsigned.ipa\",\"size\":35590936,\"sha256\":\"\(altSha)\"}]}]}".utf8)
         let merged = UpdateCheck.mergeAltStoreMirror(parsedGH!, sourceData: altData)
