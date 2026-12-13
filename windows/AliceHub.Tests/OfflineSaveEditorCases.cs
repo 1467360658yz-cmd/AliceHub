@@ -132,6 +132,21 @@ internal static class OfflineSaveEditorCases
         check(restore.FilesToRemove == 7 && File.ReadAllBytes(original).SequenceEqual(before) &&
             saves.ListFiles(selected.Id).Count == 2 && File.Exists(unrelated),
             "Restoring an offline-edit backup returns original bytes and removes only files introduced by the edit");
+
+        var otherGame = new GameEntry
+        {
+            Id = "rance03", CatalogGameId = "rance03", Title = "Rance 03",
+            FolderPath = Path.Combine(data, "other-game"), Engine = GameEngine.System4,
+        };
+        var other = saves.ListTargets(otherGame).Single();
+        Directory.CreateDirectory(other.Directory);
+        string otherResume = Path.Combine(other.Directory, "slot.rsm");
+        File.WriteAllBytes(otherResume, [7]);
+        var unsupported = await store.ReadSelectedTargetAsync(otherGame, default);
+        check(await ThrowsAsync<OfflineSaveFormatException>(() => store.PlanAsync(unsupported,
+                new Dictionary<string, byte[]> { ["slot.rsm"] = [8] }, default)) &&
+            File.ReadAllBytes(otherResume).SequenceEqual(new byte[] { 7 }) && saves.ListBackups(other.Id).Count == 0,
+            "The offline editor refuses any write plan, including RSM, for a title other than Rance 10");
     }
 
     private static async Task<bool> ThrowsAsync<T>(Func<Task> action) where T : Exception

@@ -80,29 +80,31 @@ public sealed partial class SavesPage
     private async Task EditSelectedSaveAsync(GameEntry game, IOfflineSaveEditorStore store)
     {
         var snapshot = await store.ReadSelectedTargetAsync(game, default);
+        if (!snapshot.IsRance10)
+        {
+            Show(Translate("离线编辑仅支持兰斯 10。", "Offline editing is only supported for Rance 10.", "オフライン編集はランス10にのみ対応しています。"), true);
+            return;
+        }
         var options = new List<EditorOption>();
         var files = new Dictionary<string, byte[]>(snapshot.Files, StringComparer.OrdinalIgnoreCase);
         string? global = FindNamed(files, "GlobalSave.asd");
         string? collection = FindNamed(files, "Collection.asd");
         string? csd = FindNamed(files, "CommonSystemData.sav");
-        if (snapshot.IsRance10)
+        if (global is not null || collection is not null || csd is not null)
         {
-            if (global is not null || collection is not null || csd is not null)
-            {
-                string anchor = collection ?? csd ?? "";
-                string fallback = anchor.Contains('/') ? anchor[..(anchor.LastIndexOf('/') + 1)] + "GlobalSave.asd" : "GlobalSave.asd";
-                options.Add(new(Translate("全局存档 / CSD", "Global Save / CSD", "全体セーブ / CSD"),
-                    OfflineSaveFormat.Global, global ?? fallback, collection));
-            }
-            options.Add(new(Translate("安装全解锁存档", "Install Full Unlock Save", "全解放セーブを適用"), null, ""));
+            string anchor = collection ?? csd ?? "";
+            string fallback = anchor.Contains('/') ? anchor[..(anchor.LastIndexOf('/') + 1)] + "GlobalSave.asd" : "GlobalSave.asd";
+            options.Add(new(Translate("全局存档 / CSD", "Global Save / CSD", "全体セーブ / CSD"),
+                OfflineSaveFormat.Global, global ?? fallback, collection));
         }
+        options.Add(new(Translate("安装全解锁存档", "Install Full Unlock Save", "全解放セーブを適用"), null, ""));
         if (Target is { } target && saves.ListBackups(target.Id).Count > 0)
             options.Add(new(Translate("恢复备份", "Restore Backup", "バックアップを復元"), null, "", Restore: true));
         foreach (string path in files.Keys.Order(StringComparer.OrdinalIgnoreCase))
         {
             if (Path.GetExtension(path).Equals(".rsm", StringComparison.OrdinalIgnoreCase))
                 options.Add(new(path, OfflineSaveFormat.Resume, path));
-            else if (snapshot.IsRance10 && LocalSlot.IsMatch(Path.GetFileName(path)))
+            else if (LocalSlot.IsMatch(Path.GetFileName(path)))
                 options.Add(new(path, OfflineSaveFormat.Slot, path));
         }
         if (options.Count == 0)

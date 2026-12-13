@@ -73,6 +73,8 @@ public sealed class OfflineSaveEditorStore : IOfflineSaveEditorStore, IDisposabl
         ArgumentNullException.ThrowIfNull(replacements);
         if (!snapshotTargets.TryGetValue(snapshot, out var resolved))
             throw new InvalidOperationException("Save snapshot is no longer bound to a selected save target.");
+        if (!snapshot.IsRance10 || resolved.Game.Engine != GameEngine.System4)
+            throw new OfflineSaveFormatException();
 
         string stagingDir = Path.Combine(PortablePaths.GetStagingDirectory(dataRoot), $"alicehub-edit-{Guid.NewGuid():N}");
         SaveManager.CheckLinks(stagingDir);
