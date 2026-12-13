@@ -220,7 +220,15 @@ internal static class TranslationUi
                 if (entry.Mode == TranslationMode.Subtitles && pid.HasValue)
                     overlay = new SubtitleWindow(pid.Value, settings,
                         paused => session.SetSubtitlePausedAsync(paused, client, ShowSubtitle, end.Token),
-                        () => session.RetranslateSubtitleAsync(client, ShowSubtitle, end.Token));
+                        () => session.RetranslateSubtitleAsync(client, ShowSubtitle, end.Token),
+                        locked =>
+                        {
+                            try { (TranslationSettings.Load(App.DataRoot) with { Locked = locked }).Save(App.DataRoot); }
+                            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                            {
+                                App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
+                            }
+                        });
                 try
                 {
                     await gameProcess.WaitForExitAsync();

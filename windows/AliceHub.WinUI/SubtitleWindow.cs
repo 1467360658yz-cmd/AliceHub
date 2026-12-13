@@ -12,27 +12,27 @@ namespace AliceHub.WinUI;
 
 internal sealed class SubtitleWindow : Window
 {
+    private const int ExtendedStyle = -20;
+    private const int TransparentStyle = 0x20;
+    private const int ToolbarHeight = 38;
     private readonly TextBlock _text;
+    private readonly Window _toolbar = new();
     private readonly DispatcherQueueTimer _visibility;
     private readonly nint _handle;
+    private readonly nint _toolbarHandle;
     private readonly int _processId;
     private readonly bool _showOriginal;
-    private readonly bool _locked;
+    private bool _locked;
     private bool _ended;
     private bool _placed;
 
-    internal SubtitleWindow(int processId, TranslationSettings settings, Func<bool, Task> setPaused, Func<Task> retranslate)
+    internal SubtitleWindow(int processId, TranslationSettings settings, Func<bool, Task> setPaused, Func<Task> retranslate,
+        Action<bool> saveLocked)
     {
         _processId = processId;
         _showOriginal = settings.ShowOriginal;
-        _locked = settings.Locked;
-        _handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        Title = TranslationUi.Label;
-        var presenter = (OverlappedPresenter)AppWindow.Presenter;
-        presenter.SetBorderAndTitleBar(false, false);
-        presenter.IsAlwaysOnTop = true;
-        presenter.IsResizable = false;
-        AppWindow.IsShownInSwitchers = false;
+        _handle = ConfigureWindow(this, settings.Opacity);
+        _toolbarHandle = ConfigureWindow(_toolbar, settings.Opacity);
 
         _text = new TextBlock
         {
@@ -41,72 +41,85 @@ internal sealed class SubtitleWindow : Window
         };
         string lang = Strings.ResolveLanguage(App.Settings.Language);
         string T(string zh, string en, string ja) => Strings.T(lang, zh, en, ja);
-        var content = new StackPanel { Spacing = 6 };
-        if (!settings.Locked)
+        var pause = MakeButton(T("暂停翻译", "Pause translation", "翻訳を一時停止"));
+        var retry = MakeButton(T("重译当前句", "Retranslate line", "現在の文を再翻訳"));
+        retry.IsEnabled = false;
+        var toggleLock = MakeButton("");
+        void UpdateLockLabel() => toggleLock.Content = _locked
+            ? T("解锁位置", "Unlock position", "ロック解除")
+            : T("锁定位置", "Lock position", "位置をロック");
+        SetLocked(settings.Locked);
+        UpdateLockLabel();
+        toggleLock.Click += (_, _) =>
         {
-            var pause = MakeButton(T("暂停翻译", "Pause translation", "翻訳を一時停止"));
-            var retry = MakeButton(T("重译当前句", "Retranslate line", "現在の文を再翻訳"));
-            retry.IsEnabled = false;
-            var status = new TextBlock { Foreground = new SolidColorBrush(Colors.White), FontSize = 12 };
-            var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { pause, retry } };
-            content.Children.Add(toolbar);
-            content.Children.Add(status);
-            bool paused = false;
-            bool retrying = false;
-            void UpdateRetry() => retry.IsEnabled = !paused && !retrying && _text.Text.Length != 0;
-            _text.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => UpdateRetry());
-            pause.Click += async (_, _) =>
+            SetLocked(!_locked);
+            UpdateLockLabel();
+            saveLocked(_locked);
+        };
+        var status = new TextBlock { Foreground = new SolidColorBrush(Colors.White), FontSize = 12, Visibility = Visibility.Collapsed };
+        bool paused = false;
+        bool retrying = false;
+        void UpdateRetry() => retry.IsEnabled = !paused && !retrying && _text.Text.Length != 0;
+        _text.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => UpdateRetry());
+        pause.Click += async (_, _) =>
+        {
+            paused = !paused;
+            pause.Content = paused
+                ? T("继续翻译", "Resume translation", "翻訳を再開")
+                : T("暂停翻译", "Pause translation", "翻訳を一時停止");
+            status.Text = paused ? T("已暂停", "Paused", "一時停止") : "";
+            status.Visibility = paused ? Visibility.Visible : Visibility.Collapsed;
+            UpdateRetry();
+            await setPaused(paused);
+        };
+        retry.Click += async (_, _) =>
+        {
+            retrying = true;
+            UpdateRetry();
+            try { await retranslate(); }
+            finally
             {
-                paused = !paused;
-                pause.Content = paused
-                    ? T("继续翻译", "Resume translation", "翻訳を再開")
-                    : T("暂停翻译", "Pause translation", "翻訳を一時停止");
-                status.Text = paused ? T("已暂停", "Paused", "一時停止") : "";
+                retrying = false;
                 UpdateRetry();
-                await setPaused(paused);
-            };
-            retry.Click += async (_, _) =>
-            {
-                retrying = true;
-                UpdateRetry();
-                try { await retranslate(); }
-                finally
-                {
-                    retrying = false;
-                    UpdateRetry();
-                }
-            };
-        }
-        content.Children.Add(_text);
+            }
+        };
+        _toolbar.Content = new Border
+        {
+            Background = new SolidColorBrush(Colors.Black), Padding = new Thickness(12, 6, 12, 0),
+            CornerRadius = new CornerRadius(10, 10, 0, 0),
+            Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { pause, retry, toggleLock } },
+        };
         var surface = new Border
         {
-            Background = new SolidColorBrush(Colors.Black), Child = content,
-            Padding = new Thickness(12, 6, 12, 6), CornerRadius = new CornerRadius(10),
+            Background = new SolidColorBrush(Colors.Black), Padding = new Thickness(12, 6, 12, 6),
+            CornerRadius = new CornerRadius(0, 0, 10, 10),
+            Child = new StackPanel { Spacing = 3, Children = { status, _text } },
         };
         Content = surface;
-        if (!settings.Locked)
-            _text.PointerPressed += (_, e) =>
-            {
-                if (!e.GetCurrentPoint(surface).Properties.IsLeftButtonPressed)
-                    return;
-                ReleaseCapture();
-                SendMessage(_handle, 0x00A1, 2, 0);
-                e.Handled = true;
-            };
-
-        const int exStyle = -20;
-        nint flags = GetWindowLongPtr(_handle, exStyle);
-        flags |= 0x00080000 | 0x08000000 | 0x00000080;
-        if (settings.Locked)
-            flags |= 0x00000020;
-        SetWindowLongPtr(_handle, exStyle, flags);
-        SetLayeredWindowAttributes(_handle, 0, (byte)(Math.Clamp(settings.Opacity, 35, 100) * 255 / 100), 2);
+        surface.PointerPressed += (_, e) =>
+        {
+            if (_locked || !e.GetCurrentPoint(surface).Properties.IsLeftButtonPressed)
+                return;
+            ReleaseCapture();
+            SendMessage(_handle, 0x00A1, 2, 0);
+            e.Handled = true;
+        };
+        AppWindow.Changed += (_, args) =>
+        {
+            if (_placed && !_ended && (args.DidPositionChange || args.DidSizeChange))
+                PositionToolbar();
+        };
 
         _visibility = DispatcherQueue.CreateTimer();
         _visibility.Interval = TimeSpan.FromMilliseconds(100);
         _visibility.Tick += (_, _) => UpdateVisibility();
         _visibility.Start();
-        Closed += (_, _) => { _ended = true; _visibility.Stop(); };
+        Closed += (_, _) =>
+        {
+            _ended = true;
+            _visibility.Stop();
+            _toolbar.Close();
+        };
 
         static Button MakeButton(string label) => new()
         {
@@ -118,6 +131,36 @@ internal sealed class SubtitleWindow : Window
             FontSize = 12,
             Padding = new Thickness(8, 4, 8, 4),
         };
+    }
+
+    private static nint ConfigureWindow(Window window, int opacity)
+    {
+        nint handle = WinRT.Interop.WindowNative.GetWindowHandle(window);
+        window.Title = TranslationUi.Label;
+        var presenter = (OverlappedPresenter)window.AppWindow.Presenter;
+        presenter.SetBorderAndTitleBar(false, false);
+        presenter.IsAlwaysOnTop = true;
+        presenter.IsResizable = false;
+        window.AppWindow.IsShownInSwitchers = false;
+        const int layeredNoActivateToolWindow = 0x00080000 | 0x08000000 | 0x00000080;
+        SetWindowLongPtr(handle, ExtendedStyle, GetWindowLongPtr(handle, ExtendedStyle) | layeredNoActivateToolWindow);
+        SetLayeredWindowAttributes(handle, 0, (byte)(Math.Clamp(opacity, 35, 100) * 255 / 100), 2);
+        return handle;
+    }
+
+    private void SetLocked(bool locked)
+    {
+        _locked = locked;
+        nint style = GetWindowLongPtr(_handle, ExtendedStyle);
+        SetWindowLongPtr(_handle, ExtendedStyle, locked ? style | TransparentStyle : style & ~TransparentStyle);
+    }
+
+    private void PositionToolbar()
+    {
+        if (!GetWindowRect(_handle, out var rect))
+            return;
+        int height = (int)(ToolbarHeight * GetDpiForWindow(_handle) / 96);
+        _toolbar.AppWindow.MoveAndResize(new RectInt32(rect.Left, rect.Top - height, rect.Right - rect.Left, height));
     }
 
     internal void ShowLine(string source, string translated)
@@ -143,8 +186,11 @@ internal sealed class SubtitleWindow : Window
         bool gameInForeground = processId == _processId;
         nint owner = gameInForeground ? GetWindow(foreground, ownerWindow) : 0;
         bool gameModalInForeground = owner != 0 && !IsWindowEnabled(owner);
-        if (_text.Text.Length == 0 || gameModalInForeground || (!gameInForeground && foreground != _handle))
+        if (_text.Text.Length == 0 || gameModalInForeground ||
+            (!gameInForeground && foreground != _handle && foreground != _toolbarHandle))
         {
+            if (_toolbar.AppWindow.IsVisible)
+                _toolbar.AppWindow.Hide();
             if (AppWindow.IsVisible)
                 AppWindow.Hide();
             return;
@@ -153,15 +199,19 @@ internal sealed class SubtitleWindow : Window
         if (!_placed && GetWindowRect(foreground, out var window))
         {
             uint dpi = GetDpiForWindow(_handle);
-            int minWidth = _locked ? 220 : Math.Min((int)(250 * dpi / 96), 760);
-            int width = Math.Clamp(window.Right - window.Left - 36, minWidth, 760);
-            int height = (int)((_locked ? 155 : 210) * dpi / 96);
+            int minWidth = (int)(350 * dpi / 96);
+            int width = Math.Clamp(window.Right - window.Left - 36, minWidth, Math.Max(760, minWidth));
+            int height = (int)((210 - ToolbarHeight) * dpi / 96);
+            int toolbarHeight = (int)(ToolbarHeight * dpi / 96);
             AppWindow.MoveAndResize(new RectInt32(window.Left + (window.Right - window.Left - width) / 2,
-                Math.Max(window.Top, window.Bottom - height - 36), width, height));
+                Math.Max(window.Top + toolbarHeight, window.Bottom - height - 36), width, height));
+            PositionToolbar();
             _placed = true;
         }
         if (!AppWindow.IsVisible)
             AppWindow.Show(false);
+        if (!_toolbar.AppWindow.IsVisible)
+            _toolbar.AppWindow.Show(false);
     }
 
     [StructLayout(LayoutKind.Sequential)]
