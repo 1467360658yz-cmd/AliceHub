@@ -428,6 +428,13 @@ struct flat_stop_motion_frames {
 	int count;
 };
 
+struct flat_regions {
+	int count;
+	Rectangle rects[16];
+};
+
+struct flat_regions *flat_regions_build(const uint8_t *rgba, int w, int h);
+
 struct parts_flat_asset {
 	char *name;
 	size_t name_len;
@@ -450,6 +457,7 @@ struct parts_flat_asset {
 	bool origin_centered;
 	struct parts_flat_asset *prev;
 	struct parts_flat_asset *next;
+	struct flat_regions **regions;
 };
 
 struct parts_flat {

@@ -160,12 +160,132 @@ static void check_alpha(void)
     gfx_delete_texture(&sprite.texture);
 }
 
+static void check_sparse(void)
+{
+    // Non-power-of-two dimensions, faint edges, mirrored coordinates and
+    // pixels crossing both internal cell borders exercise linear sampling.
+    enum { W = 513, H = 385 };
+    uint8_t *image = calloc((size_t)W * H, 4);
+    assert(image);
+    for (int y = 180; y <= 204; y++) {
+        for (int x = 239; x < 277; x++) {
+            uint8_t *p = image + (y * W + x) * 4;
+            p[0] = 235;
+            p[1] = x;
+            p[2] = y;
+            p[3] = (x * 17 + y) % 255 + 1;
+        }
+    }
+    image[3] = 1;
+    image[W * H * 4 - 1] = 255;
+    struct flat_regions *regions = flat_regions_build(image, W, H);
+    assert(regions && regions->count > 1);
+    int covered = 0;
+    for (int i = 0; i < regions->count; i++) {
+        Rectangle r = regions->rects[i];
+        assert(r.x >= 0 && r.y >= 0 && r.x+r.w <= W && r.y+r.h <= H);
+        covered += r.w*r.h;
+    }
+    assert(covered < W * H / 10);
+    for (int y=0; y<H; y++) for (int x=0; x<W; x++) {
+        int hits = 0;
+        for (int i=0; i<regions->count; i++) {
+            Rectangle r = regions->rects[i];
+            hits += (x>=r.x && x<r.x+r.w && y>=r.y && y<r.y+r.h);
+        }
+        assert(hits<=1);
+        if ((x>=238 && x<=277 && y>=179 && y<=205) ||
+            (x<=1 && y<=1) || (x>=W-2 && y>=H-2))
+            assert(hits==1);
+    }
+    Texture tex = {0}, dst = {0}, rgba = {0}, replacement = {0};
+    gfx_init_texture_with_pixels(&tex, W, H, image);
+    gfx_init_texture_rgb(&dst, 64, 64, (SDL_Color){0,0,0,255});
+    gfx_init_texture_blank(&rgba, 64, 64);
+    gfx_init_texture_with_pixels(&replacement, W, H, image);
+    struct flat_library lib = {.type=FLAT_LIB_CG};
+    struct flat_key_data_graphic key = {
+        .pos_x=-231.5f, .pos_y=-160.25f, .scale_x=1, .scale_y=1,
+        .alpha=188, .mul_r=225, .mul_g=255, .mul_b=210, .add_b=32,
+    };
+    struct flat_timeline tl = {.type=FLAT_TIMELINE_GRAPHIC,.frame_count=1};
+    tl.graphic.count=1;
+    tl.graphic.keys=&key;
+    int index = 0;
+    struct flat fl = {.nr_timelines=1,.timelines=&tl,.nr_libraries=1,.libraries=&lib};
+    struct parts_flat_asset asset = {.nr_libraries=1,.root_timeline_lib_idx=&index,
+        .base_textures=&tex, .regions=&regions};
+    struct flat_layer_state layer = {0};
+    bool owned = false;
+    Texture current = tex;
+    struct string proxy = {0};
+    struct string *override = NULL;
+    struct parts_flat f = {.asset=&asset,.flat=&fl,.textures=&current,.root_state=&layer,
+        .nr_libraries=1,.owns_texture=&owned,.proxy_cg_names=&override};
+    struct parts p = {0};
+    p.global.alpha = 255;
+    p.global.multiply_color=(SDL_Color){255,255,255,255};
+    assert(parts_shader.supports_instances);
+    for (int flip=0; flip<2; flip++) {
+        key.reverse_lr = flip;
+        key.pos_x = flip ? 281.5f : -231.5f;
+        uint8_t *ref=NULL;
+        enum { SCALAR, SPARSE, OWNED, PROXY, REPLACED, OPAQUE, OFFSCREEN };
+        for (int mode=SCALAR; mode<=OFFSCREEN; mode++) {
+            parts_shader.supports_instances = mode != SCALAR;
+            owned = mode == OWNED;
+            override = mode == PROXY ? &proxy : NULL;
+            current = mode == REPLACED ? replacement : tex;
+            current.opaque = mode == OPAQUE;
+            Texture *target = mode == OFFSCREEN ? &rgba : &dst;
+            GLuint fb = gfx_set_framebuffer(GL_DRAW_FRAMEBUFFER,target,0,0,64,64);
+            glClearColor(.1f,.2f,.3f,1);
+            glClear(GL_COLOR_BUFFER_BIT);
+            calls=quads=0;
+            parts_render_pass_begin();
+            if (mode == OFFSCREEN)
+                parts_render_flat(&p, &f);
+            else
+                parts_render_flat_target(&p, &f, true);
+            parts_render_pass_end();
+            assert(calls==1 && quads==(mode==SPARSE?4:1));
+            gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER,fb);
+            uint8_t *px=gfx_get_pixels(target);
+            assert(glGetError()==GL_NO_ERROR);
+            if (!mode) {
+                assert(px[4*(32*64+26)]!=px[0]);
+                ref=px;
+            } else if (mode == OFFSCREEN) {
+                // Alpha-zero fragments replace destination alpha on RGBA.
+                // This corner lies outside all sparse rectangles.
+                assert(px[3] == 0 && px[4*(32*64+26)+3] != 0);
+                for (int i = 0; i < 64*64; i++)
+                    assert(!memcmp(px+4*i, ref+4*i, 3));
+                free(px);
+            } else {
+                assert(!memcmp(ref,px,64*64*4));
+                free(px);
+            }
+        }
+        free(ref);
+    }
+    gfx_delete_texture(&replacement);
+    gfx_delete_texture(&rgba);
+    gfx_delete_texture(&dst);
+    gfx_delete_texture(&tex);
+    free(regions);
+    memset(image,255,W*H*4);
+    assert(!flat_regions_build(image,W,H));
+    free(image);
+}
+
 int main(void)
 {
     gfx_init();
     parts_render_init();
     check_flat(false);
     check_flat(true);
+    check_sparse();
     check_alpha();
     SDL_GLContext old = SDL_GL_GetCurrentContext();
     SDL_GLContext replacement = SDL_GL_CreateContext(sdl.window);

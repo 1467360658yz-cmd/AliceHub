@@ -319,6 +319,11 @@ static void flat_asset_destroy(struct parts_flat_asset *a)
 		}
 		free(a->base_textures);
 	}
+	if (a->regions) {
+		for (size_t i = 0; i < a->nr_libraries; i++)
+			free(a->regions[i]);
+		free(a->regions);
+	}
 	free(a->base_rects);
 	free(a->base_atlas_idx);
 	if (a->talt_atlases) {
@@ -935,6 +940,68 @@ static bool flat_asset_detect_origin_centered(const struct flat *fl, const int *
 	return nr_graphic > 0 && nr_cg > 0;
 }
 
+// A few large FLAT effects consist of small islands of nonzero alpha.
+// Find tight, disjoint rectangles once on the decoded standalone image.
+// Include neighbouring texels on BOTH sides of each cell boundary so linear
+// filtering reaches the same pixels without drawing any fragment twice.
+struct flat_regions *flat_regions_build(const uint8_t *rgba, int w, int h)
+{
+	if (!rgba || w < 128 || h < 128 || w > INT_MAX / 4 || h > INT_MAX / 4 ||
+			(size_t)w > SIZE_MAX / 4 / h || (size_t)w * h < 256 * 256)
+		return NULL;
+
+	struct flat_regions out = {0};
+	size_t area = 0;
+	for (int row = 0; row < 4; row++) {
+		int top = h * row / 4, bottom = h * (row + 1) / 4;
+		for (int col = 0; col < 4; col++) {
+			int left = w * col / 4, right = w * (col + 1) / 4;
+			int x0 = right, x1 = left, y0 = bottom, y1 = top;
+			int start = max(0, left - 1), end = min(w - 1, right);
+			for (int y = max(0, top - 1); y < min(h, bottom + 1); y++) {
+				// Only the two extremes matter. Dense rows take two probes.
+				const uint8_t *alpha = rgba + (size_t)y * w * 4 + 3;
+				int first = start, last = end;
+				while (first <= end && !alpha[first * 4])
+					first++;
+				if (first > end)
+					continue;
+				while (last > first && !alpha[last * 4])
+					last--;
+				x0 = min(x0, first - 1);
+				x1 = max(x1, last + 2);
+				y0 = min(y0, y - 1);
+				y1 = y + 2;
+			}
+			if (x0 >= x1)
+				continue;
+			x0 = max(left, x0);
+			x1 = min(right, x1);
+			y0 = max(top, y0);
+			y1 = min(bottom, y1);
+			area += (size_t)(x1 - x0) * (y1 - y0);
+			if (area > (size_t)w * h / 3)
+				return NULL;
+			out.rects[out.count++] = (Rectangle){ x0, y0, x1 - x0, y1 - y0 };
+		}
+	}
+	struct flat_regions *result = malloc(sizeof(out));
+	if (result)
+		*result = out;
+	return result;
+}
+
+static void flat_asset_set_regions(struct parts_flat_asset *asset, size_t i, struct flat_regions *regions)
+{
+	if (!asset->regions) {
+		if (!regions)
+			return;
+		asset->regions = xcalloc(asset->nr_libraries, sizeof(*asset->regions));
+	}
+	free(asset->regions[i]);
+	asset->regions[i] = regions;
+}
+
 static struct parts_flat_asset *flat_asset_load(struct string *filename)
 {
 	size_t len = (size_t)filename->size;
@@ -984,6 +1051,8 @@ static struct parts_flat_asset *flat_asset_load(struct string *filename)
 			continue;
 		}
 		gfx_init_texture_with_cg(&a->base_textures[i], cg);
+		if (cg->metrics.has_alpha && !a->base_textures[i].opaque)
+			flat_asset_set_regions(a, i, flat_regions_build(cg->pixels, cg->metrics.w, cg->metrics.h));
 		a->base_rects[i] = (Rectangle){ 0, 0, a->base_textures[i].w, a->base_textures[i].h };
 		cg_free(cg);
 		// Clear pointer into dfile->data before archive_free_data(dfile).
@@ -1115,6 +1184,10 @@ void parts_flat_recover_widget_skin(struct parts_flat *f, bool suspended)
 			if (source && (size_t)index < source->nr_libraries) {
 				*base = source->base_textures[index];
 				source->base_textures[index].handle = 0;
+				// Reload may have changed the image, even at the same size.
+				flat_asset_set_regions(f->asset, index, source->regions ? source->regions[index] : NULL);
+				if (source->regions)
+					source->regions[index] = NULL;
 			}
 		}
 		*t = *base;
