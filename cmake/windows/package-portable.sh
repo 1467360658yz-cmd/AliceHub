@@ -60,6 +60,23 @@ for asset in \
   fi
 done
 
+# WinUI passes the shared fonts and MIDI bank to all three engines.
+# Keep distinct engine assets, shader trees, and bundled license notices.
+if [ -n "${WINUI_PUBLISH_DIR}" ]; then
+  find "${APP_DIR}" -type f -iname '*.pdb' -delete
+  share="${ENGINES_DIR}/share"
+  for engine in alicehub/xsystem4 alicehub/xsystem35 system3 xsystem35; do
+    dir="${share}/${engine}"
+    for file in "$dir"/fonts/*.ttf "$dir"/soundfonts/*.sf2; do
+      [ -f "$file" ] || continue
+      shared="${share}/alicehub/${file#"$dir/"}"
+      if [ -f "$shared" ] && cmp -s "$file" "$shared"; then
+        rm -- "$file"
+      fi
+    done
+  done
+fi
+
 # Collect runtime DLLs from MSYS2 UCRT64 recursively via ldd,
 # excluding Windows system DLLs under /c/Windows or /windows.
 collect_dlls() {
