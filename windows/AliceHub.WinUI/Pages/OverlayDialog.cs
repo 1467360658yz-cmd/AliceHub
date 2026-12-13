@@ -106,24 +106,27 @@ internal static class OverlayDialog
         OverlayVersion? renderedInstalled = null;
         bool renderingReleases = false;
 
-        void SetStatus(string message, InfoBarSeverity severity = InfoBarSeverity.Informational)
+        void SetStatus(string message, InfoBarSeverity severity = InfoBarSeverity.Informational, string? details = null)
         {
             notice.Severity = severity;
             notice.Message = message;
+            ToolTipService.SetToolTip(notice, details);
             notice.IsOpen = true;
+        }
+
+        async Task RunActionAsync(Func<Task> action)
+        {
+            try { await action(); }
+            catch (Exception ex)
+            {
+                SetStatus(OverlayErrorMessage(lang, ex), InfoBarSeverity.Error, ex.Message);
+            }
         }
 
         Button ActionButton(string label, Func<Task> action, bool primary = false)
         {
             var button = new Button { Content = label, Style = ResourceStyle(primary ? "HubPrimaryButton" : "HubSecondaryButton") };
-            button.Click += async (_, _) =>
-            {
-                try { await action(); }
-                catch (Exception ex)
-                {
-                    SetStatus(T("操作失败：", "Operation failed: ", "操作に失敗しました: ") + ex.Message, InfoBarSeverity.Error);
-                }
-            };
+            button.Click += async (_, _) => await RunActionAsync(action);
             controls.Add(button);
             return button;
         }
@@ -238,6 +241,7 @@ internal static class OverlayDialog
                     planText.Text += "\n" + notes;
             }
             activity.Visibility = idle ? Visibility.Collapsed : Visibility.Visible;
+            dialog.IsSecondaryButtonEnabled = idle;
             dialog.CloseButtonText = idle ? T("关闭", "Close", "閉じる") : T("取消", "Cancel", "キャンセル");
         }
 
@@ -360,24 +364,34 @@ internal static class OverlayDialog
                 catalogCard.Children.Add(Split(installRelease, installLatest, 320));
             }
 
-            var localCard = Section(T("本地安装", "Local installation", "ローカルインストール"),
-                T("从电脑中选择 MOD 压缩包。", "Choose a MOD archive from your computer.", "PC 上の MOD アーカイブを選択します。"));
-            stack.Children.Add(Group(localCard));
-            localCard.Children.Add(ActionButton(T("安装本地压缩包…", "Install local archive…", "ローカルアーカイブをインストール…"), async () =>
+            dialog.SecondaryButtonText = T("安装本地压缩包…", "Install local archive…", "ローカルからインストール…");
+            dialog.SecondaryButtonClick += async (_, args) =>
             {
-                if (App.MainAppWindow is null)
-                    return;
-                var picker = new FileOpenPicker();
-                foreach (string extension in OverlayCatalog.ArchiveExtensions.Where(ext => ext.Count(c => c == '.') == 1))
-                    picker.FileTypeFilter.Add(extension);
-                picker.FileTypeFilter.Add(".gz");
-                picker.FileTypeFilter.Add(".xz");
-                InitializeWithWindow.Initialize(picker, App.MainAppWindow.WindowHandle);
-                var file = await picker.PickSingleFileAsync();
-                if (file is not null)
-                    await RunAsync(ct => manager.InstallLocalAsync(file.Path, ct),
-                        T("正在暂存本地文件…", "Staging local files…", "ローカルファイルを準備しています…"));
-            }));
+                args.Cancel = true;
+                dialog.IsSecondaryButtonEnabled = false;
+                try
+                {
+                    await RunActionAsync(async () =>
+                    {
+                        if (App.MainAppWindow is null)
+                            return;
+                        var picker = new FileOpenPicker();
+                        foreach (string extension in OverlayCatalog.ArchiveExtensions.Where(ext => ext.Count(c => c == '.') == 1))
+                            picker.FileTypeFilter.Add(extension);
+                        picker.FileTypeFilter.Add(".gz");
+                        picker.FileTypeFilter.Add(".xz");
+                        InitializeWithWindow.Initialize(picker, App.MainAppWindow.WindowHandle);
+                        var file = await picker.PickSingleFileAsync();
+                        if (file is not null)
+                            await RunAsync(ct => manager.InstallLocalAsync(file.Path, ct),
+                                T("正在暂存本地文件…", "Staging local files…", "ローカルファイルを準備しています…"));
+                    });
+                }
+                finally
+                {
+                    dialog.IsSecondaryButtonEnabled = operation is null;
+                }
+            };
             restore = ActionButton(T("恢复原版", "Restore vanilla", "オリジナルに戻す"), () =>
                 RunAsync(manager.RestoreVanillaAsync, restoring));
             ToolTipService.SetToolTip(restore, T("恢复原始文件并保留存档。", "Restore the original files without removing saves.",
@@ -399,6 +413,41 @@ internal static class OverlayDialog
         {
             root.Changed -= RootChanged;
         }
+    }
+
+    private static string OverlayErrorMessage(string lang, Exception error)
+    {
+        string T(string zh, string en, string ja) => Strings.T(lang, zh, en, ja);
+        if (error is AggregateException { InnerException: { } failure })
+            return OverlayErrorMessage(lang, failure) + " " + T(
+                "未能完整恢复原文件。恢复文件已保留，请查看错误详情。",
+                "The original files could not all be restored. Recovery files were kept; see error details.",
+                "元のファイルをすべて復元できませんでした。復旧用ファイルは保持されています。エラーの詳細を確認してください。");
+
+        return error switch
+        {
+            UnauthorizedAccessException or IOException { HResult: unchecked((int)0x80070005) or unchecked((int)0x80070020) or unchecked((int)0x80070021) } =>
+                T("文件被占用或没有访问权限。请关闭正在使用该文件的程序，或检查文件权限后重试。",
+                    "A file is in use or access was denied. Close the program using the file or check its permissions and try again.",
+                    "ファイルが使用中か、アクセスが拒否されました。使用中のアプリを閉じるか、アクセス権を確認して、もう一度お試しください。"),
+            FileNotFoundException or DirectoryNotFoundException =>
+                T("找不到所需的文件或文件夹。请检查路径后重试。",
+                    "A required file or folder is missing. Check the path and try again.",
+                    "必要なファイルまたはフォルダーが見つかりません。パスを確認して、もう一度お試しください。"),
+            IOException { HResult: unchecked((int)0x80070027) or unchecked((int)0x80070070) } =>
+                T("磁盘空间不足。请释放空间后重试。", "Not enough disk space. Free up space and try again.",
+                    "ディスクの空き容量が不足しています。空き容量を確保して、もう一度お試しください。"),
+            HttpRequestException or OperationCanceledException or System.Net.Sockets.SocketException =>
+                T("无法连接下载服务。请检查网络连接，稍后重试。",
+                    "Could not reach the download service. Check your connection and try again.",
+                    "ダウンロードサービスに接続できませんでした。ネットワーク接続を確認して、もう一度お試しください。"),
+            IOException when error.Message.StartsWith("SHA-256 mismatch:", StringComparison.Ordinal) =>
+                T("文件校验失败（SHA-256 不匹配）。请重新下载后重试。",
+                    "File verification failed (SHA-256 mismatch). Download the file again and retry.",
+                    "ファイルの検証に失敗しました（SHA-256 が一致しません）。再ダウンロードして、もう一度お試しください。"),
+            _ => T("操作失败。请查看错误详情。", "The operation failed. See error details.",
+                "操作に失敗しました。エラーの詳細を確認してください。"),
+        };
     }
 
     private static Style ResourceStyle(string key) => (Style)Application.Current.Resources[key];
