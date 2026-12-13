@@ -156,9 +156,7 @@ public sealed partial class SavesPage : Page
             details.Children.Add(new TextBlock { Text = finalStatus.Message, TextWrapping = TextWrapping.Wrap });
         foreach (var result in batch.Games)
         {
-            string status = result.Summary is { } summary ? WebDavSyncStatus.ForResult(lang, summary).Message
-                : result.SkippedBusy ? WebDavSyncStatus.Skipped(lang).Message
-                : T($"失败：{result.Error}", $"Failed: {result.Error}", $"失敗：{result.Error}");
+            string status = WebDavSyncStatus.ForGame(lang, result);
             details.Children.Add(new TextBlock
             {
                 Text = $"{result.Game.Title} · {result.Game.InstanceId}\n{status}",
@@ -271,7 +269,11 @@ public sealed partial class SavesPage : Page
         loading = true;
         try
         {
-            var targets = Game is { } game ? saves.ListTargets(game) : [];
+            var targets = Game is { } game
+                ? saves.ListTargets(game).Select(target => target.Id.Profile == "default"
+                    ? target with { Name = T("默认", "Default", "既定") }
+                    : target).ToArray()
+                : [];
             TargetBox.ItemsSource = targets;
             TargetBox.SelectedItem = targets.FirstOrDefault(target => target.IsSelected);
         }

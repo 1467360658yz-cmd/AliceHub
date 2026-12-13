@@ -23,7 +23,10 @@ public interface IWebDavSaveTarget
 
 public sealed record WebDavSyncResult(int Uploaded, int Downloaded, int Conflicts);
 public sealed record WebDavGameSyncResult(GameEntry Game, WebDavSyncResult? Summary,
-    bool SkippedBusy = false, string? Error = null);
+    bool SkippedBusy = false, string? Error = null)
+{
+    public Exception? Failure { get; init; }
+}
 public sealed record WebDavRemoteCollection(string Name, string Scope);
 public sealed record WebDavBatchResult(IReadOnlyList<WebDavGameSyncResult> Games,
     IReadOnlyList<WebDavRemoteCollection> RemoteOnly, bool Cancelled);
@@ -94,12 +97,12 @@ public sealed class WebDavSaveSync(string dataRoot)
             }
             catch (OperationCanceledException ex)
             {
-                results.Add(new(game, null, Error: ex.Message));
+                results.Add(new(game, null, Error: ex.Message) { Failure = ex });
             }
             catch (Exception ex) when (ex is IOException or HttpRequestException or
                 UnauthorizedAccessException or InvalidOperationException or ArgumentException or JsonException)
             {
-                results.Add(new(game, null, Error: ex.Message));
+                results.Add(new(game, null, Error: ex.Message) { Failure = ex });
             }
         }
         if (selected is not null || ct.IsCancellationRequested)

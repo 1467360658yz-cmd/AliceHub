@@ -3,8 +3,10 @@
     x:Class="AliceHub.WinUI.Pages.SettingsPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <ScrollViewer>
-        <StackPanel Spacing="14" MaxWidth="720" Padding="0,0,0,24">
+    <ScrollViewer HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                  SizeChanged="SettingsViewport_SizeChanged">
+        <StackPanel x:Name="SettingsContent" Spacing="14" MaxWidth="720" HorizontalAlignment="Center"
+                    Padding="0,0,0,24">
             <TextBlock x:Name="HeaderTitle" Style="{StaticResource HubPageTitle}" Text="Settings" />
             <Button x:Name="InputProfileButton" Style="{StaticResource HubSecondaryButton}" Click="InputProfile_Click" />
 

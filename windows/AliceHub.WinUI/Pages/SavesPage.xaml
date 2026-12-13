@@ -2,7 +2,8 @@
 <Page
     x:Class="AliceHub.WinUI.Pages.SavesPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:hub="using:AliceHub.WinUI">
     <Grid RowSpacing="16" Style="{StaticResource HubPageGrid}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -24,13 +25,13 @@
                     <Button x:Name="NewTargetButton" Grid.Column="2" VerticalAlignment="Bottom" Style="{StaticResource HubSecondaryButton}" Click="NewTarget_Click" />
                 </Grid>
                 <TextBlock x:Name="TargetPath" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
-                <StackPanel Orientation="Horizontal" Spacing="10">
+                <hub:WrapPanel HorizontalSpacing="10" VerticalSpacing="10">
                     <Button x:Name="EditSaveButton" Loaded="EditSaveButton_Loaded" Unloaded="EditSaveButton_Unloaded" Style="{StaticResource HubSecondaryButton}" Click="EditSaveButton_Click" />
                     <Button x:Name="SyncButton" Style="{StaticResource HubSecondaryButton}" Click="SyncButton_Click" />
                     <CheckBox x:Name="AutoSyncCheckBox" VerticalAlignment="Center" Click="AutoSync_Click" />
                     <Button x:Name="BatchSyncButton" Style="{StaticResource HubSecondaryButton}" Click="BatchSync_Click" />
                     <Button x:Name="CancelBatchButton" Style="{StaticResource HubSecondaryButton}" Visibility="Collapsed" Click="CancelBatch_Click" />
-                </StackPanel>
+                </hub:WrapPanel>
                 <CommandBar x:Name="TargetCommands" DefaultLabelPosition="Right" IsDynamicOverflowEnabled="True">
                     <AppBarButton x:Name="ImportButton" Icon="OpenFile" />
                     <AppBarButton x:Name="ExportButton" Icon="SaveLocal" />

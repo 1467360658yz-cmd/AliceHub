@@ -16,6 +16,7 @@ public sealed partial class SettingsPage : Page
     private int _cacheScanVersion;
     private string Lang => Strings.ResolveLanguage(App.Settings.Language);
     private Func<string, string>? _updateStatus;
+    private Func<string, string>? _cacheStatus;
     private List<GameEntry> _installedGames = [];
     private AudioEnvironmentSnapshot? _lastAudioProbe;
 
@@ -30,6 +31,11 @@ public sealed partial class SettingsPage : Page
         _loading = false;
         Loaded += async (_, _) => await RefreshCacheSizeAsync();
         _ = LoadWebDavAsync();
+    }
+
+    private void SettingsViewport_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        SettingsContent.Width = Math.Min(e.NewSize.Width, SettingsContent.MaxWidth);
     }
 
     private void PopulateEngineScopeChoices()
@@ -357,6 +363,7 @@ public sealed partial class SettingsPage : Page
         DataDirNote.Visibility = environmentOverride ? Visibility.Visible : Visibility.Collapsed;
         DataDirNote.Text = OnboardingDialog.EnvironmentOverrideMessage(lang);
         CacheLabel.Text = T("可重建缓存", "Rebuildable Cache", "再生成可能なキャッシュ");
+        CacheSizeText.Text = _cacheStatus?.Invoke(lang) ?? "";
         ClearCacheButton.Content = T("清理缓存", "Clear Cache", "キャッシュを消去");
         GeneralHeader.Text = Strings.T(lang, "通用设置", "General", "一般");
         LanguageLabel.Text = Strings.T(lang, "界面语言", "Language", "言語");
@@ -368,8 +375,8 @@ public sealed partial class SettingsPage : Page
         CustomColorError.Text = Strings.T(lang, "请输入十六进制 RGB 颜色，如 #3F51B5。",
             "Enter an RGB hex color such as #3F51B5.", "#3F51B5 のような16進数の RGB 色を入力してください。");
         string automatic = Strings.T(lang, "自动", "Automatic", "自動");
-        ((ComboBoxItem)LanguageCombo.Items[0]).Content = automatic;
-        AutoEncodingItem.Content = Strings.T(lang, "自动检测", "Auto Detect", "自動検出");
+        UpdateComboItemLabel(LanguageCombo, (ComboBoxItem)LanguageCombo.Items[0], automatic);
+        UpdateComboItemLabel(EncodingCombo, AutoEncodingItem, Strings.T(lang, "自动检测", "Auto Detect", "自動検出"));
         SetItems(ThemeCombo, Strings.T(lang, "跟随系统", "System", "システム"),
             Strings.T(lang, "浅色", "Light", "ライト"), Strings.T(lang, "深色", "Dark", "ダーク"));
         SetItems(PaletteCombo, Strings.T(lang, "默认", "Default", "既定"),
@@ -563,22 +570,41 @@ public sealed partial class SettingsPage : Page
         finally { LoadLinkedFolders(); }
     }
 
-    private static void SetItems(ComboBox combo, params string[] labels)
+    private void SetItems(ComboBox combo, params string[] labels)
     {
         for (int i = 0; i < labels.Length; i++)
-            ((ComboBoxItem)combo.Items[i]).Content = labels[i];
+            UpdateComboItemLabel(combo, (ComboBoxItem)combo.Items[i], labels[i]);
+    }
+
+    private void UpdateComboItemLabel(ComboBox combo, ComboBoxItem item, string label)
+    {
+        if (Equals(item.Content, label))
+            return;
+
+        item.Content = label;
+        if (!ReferenceEquals(combo.SelectedItem, item))
+            return;
+
+        bool wasLoading = _loading;
+        _loading = true;
+        try
+        {
+            combo.SelectedItem = null;
+            combo.SelectedItem = item;
+        }
+        finally { _loading = wasLoading; }
     }
 
     private void OpenDeveloperButton_Click(object sender, RoutedEventArgs e) =>
         App.MainAppWindow?.NavigateTo("developer");
 
-    private static void LocalizeComboItem(ComboBox combo, string tag, string content)
+    private void LocalizeComboItem(ComboBox combo, string tag, string content)
     {
         foreach (object item in combo.Items)
         {
             if (item is ComboBoxItem cbi && string.Equals(cbi.Tag as string, tag, StringComparison.OrdinalIgnoreCase))
             {
-                cbi.Content = content;
+                UpdateComboItemLabel(combo, cbi, content);
                 return;
             }
         }
@@ -1005,21 +1031,27 @@ public sealed partial class SettingsPage : Page
     {
         string root = App.DataRoot;
         int version = ++_cacheScanVersion;
-        CacheSizeText.Text = T("正在计算缓存大小…", "Measuring cache…", "キャッシュサイズを計測中…");
+        SetCacheStatus(l => Strings.T(l, "正在计算缓存大小…", "Measuring cache…", "キャッシュサイズを計測中…"));
         try
         {
             CacheScanResult result = await Task.Run(() => CacheCleaner.Scan(root));
             if (version == _cacheScanVersion && root == App.DataRoot)
             {
                 string size = CacheCleaner.FormatBytes(result.TotalBytes);
-                CacheSizeText.Text = T($"可清理：{size}", $"{size} can be cleared", $"{size} を消去できます");
+                SetCacheStatus(l => Strings.T(l, $"可清理：{size}", $"{size} can be cleared", $"{size} を消去できます"));
             }
         }
         catch (Exception)
         {
             if (version == _cacheScanVersion && root == App.DataRoot)
-                CacheSizeText.Text = T("无法计算缓存大小。", "Could not measure cache.", "キャッシュサイズを計測できませんでした。");
+                SetCacheStatus(l => Strings.T(l, "无法计算缓存大小。", "Could not measure cache.", "キャッシュサイズを計測できませんでした。"));
         }
+    }
+
+    private void SetCacheStatus(Func<string, string> status)
+    {
+        _cacheStatus = status;
+        CacheSizeText.Text = status(Lang);
     }
 
     private string T(string zh, string en, string ja) => Strings.T(Lang, zh, en, ja);

@@ -16,8 +16,7 @@ internal static class WebDavText
         "先に設定で WebDAV を有効にしてサーバーアドレスを入力してください。");
     public static string Unavailable => T("当前版本尚未接入存档同步服务。", "The save sync service is not available in this build.",
         "このビルドではセーブ同期サービスを利用できません。");
-    public static string Failed(Exception error) => T($"WebDAV 失败：{error.Message}",
-        $"WebDAV failed: {error.Message}", $"WebDAV に失敗しました：{error.Message}");
+    public static string Failed(Exception error) => WebDavSyncStatus.FailureMessage(App.Language, error);
     public static void ShowStatus(WebDavSyncStatus status) =>
         App.MainAppWindow?.ShowBanner(status.Message, status.Severity switch
         {

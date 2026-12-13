@@ -1,3 +1,4 @@
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
 namespace AliceHub.WinUI.Pages;
@@ -43,6 +44,11 @@ public sealed partial class HelpPage : Page
             .Select(path => new LicenseEntry(Path.GetFileNameWithoutExtension(path), path))
             .OrderBy(entry => entry.Title, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+    }
+
+    private void HelpViewport_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        HelpContent.Width = Math.Min(e.NewSize.Width, HelpContent.MaxWidth);
     }
 
     private void LicenseList_SelectionChanged(object sender, SelectionChangedEventArgs e)

@@ -10,6 +10,7 @@ internal static class WebDavSyncChecks
     public static async Task RunAsync(string root, Action<bool, string> check)
     {
         CheckFinalStatus(check);
+        CheckFailureMessages(check);
         using var server = new TestDav();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var ct = deadline.Token;
@@ -106,6 +107,35 @@ internal static class WebDavSyncChecks
               WebDavSyncStatus.ForBatch("en", []).Severity == WebDavStatusSeverity.Informational &&
               WebDavSyncStatus.Cancelled("en").Severity == WebDavStatusSeverity.Informational,
             "WebDAV final status distinguishes skipped, empty and canceled syncs");
+    }
+
+    private static void CheckFailureMessages(Action<bool, string> check)
+    {
+        const string raw = "Raw diagnostic text";
+        var cases = new (Exception? Error, string Zh, string En, string Ja)[]
+        {
+            (new HttpRequestException(raw, null, HttpStatusCode.Forbidden), "访问被拒绝", "access was denied", "アクセスが拒否"),
+            (new HttpRequestException(raw, null, HttpStatusCode.Conflict), "发生冲突", "reported a conflict", "競合が発生"),
+            (new HttpRequestException(raw, null, HttpStatusCode.ServiceUnavailable), "返回 HTTP 503", "returned HTTP 503", "HTTP 503 を返しました"),
+            (new HttpRequestException(raw), "无法连接", "Could not connect", "接続できません"),
+            (new OperationCanceledException(raw), "请求超时", "timed out", "タイムアウト"),
+            (new System.Xml.XmlException(raw), "有效的文件列表", "valid file listing", "有効なファイル一覧"),
+            (new ArgumentException(raw), "设置无效", "settings are invalid", "設定が無効"),
+            (new UnauthorizedAccessException(raw), "无法访问存档", "Could not access the saves", "セーブにアクセスできません"),
+            (new IOException(raw), "操作失败", "operation failed", "操作に失敗"),
+            (null, "操作失败", "operation failed", "操作に失敗"),
+        };
+        var game = new GameEntry { Id = "example", Title = "Example", FolderPath = "Example", Engine = GameEngine.System4 };
+        foreach (var (error, zh, en, ja) in cases)
+        {
+            var failed = new WebDavGameSyncResult(game, null, Error: raw) { Failure = error };
+            foreach (var (lang, expected) in new[] { ("zh", zh), ("en", en), ("ja", ja) })
+            {
+                string message = WebDavSyncStatus.ForGame(lang, failed);
+                check(message.Contains(expected, StringComparison.Ordinal) && !message.Contains(raw, StringComparison.Ordinal),
+                    $"WebDAV failure detail uses the localized {lang} message for {error?.GetType().Name ?? "unknown reason"} ({expected})");
+            }
+        }
     }
 
     private static async Task CheckAliasesAsync(string root, TestDav server, WebDavEndpoint endpoint,
@@ -280,6 +310,9 @@ internal static class WebDavSyncChecks
                 batch[2].Error == "Fixture target unavailable" && batch[3].Summary?.Downloaded == 1 &&
                 File.ReadAllBytes(Path.Combine(second.SaveDirectory!, "slot.asd")).SequenceEqual(new byte[] { 8 }),
                 "WebDAV library batch skips a busy instance, reports failures and syncs two other games");
+            check(batch.Count > 2 && batch[2].Failure is IOException &&
+                !WebDavSyncStatus.ForGame("ja", batch[2]).Contains("Fixture target unavailable", StringComparison.Ordinal),
+                "WebDAV partial batch preserves the exception type without displaying the raw failure detail");
         }
     }
 
