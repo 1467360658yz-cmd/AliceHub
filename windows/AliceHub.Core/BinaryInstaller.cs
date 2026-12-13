@@ -346,13 +346,13 @@ public static class BinaryInstaller
             return;
         }
 
-        // Subdirectory save folder: carry over both the active save folder and any standard
-        // base-game save folders (e.g. SaveData/save when reinstalling over a mod-selected copy).
-        static void CopyDirFiles(string srcDir, string dstDir)
+        // Subdirectory save folder: carry over the active save folder, any standard base-game
+        // save folders, and any INI-configured custom save folders (including stale mod folders).
+        static int CopyDirFiles(string srcDir, string dstDir)
         {
             if (!Directory.Exists(srcDir))
-                return;
-            Directory.CreateDirectory(dstDir);
+                return 0;
+            int copied = 0;
             foreach (string src in Directory.EnumerateFiles(srcDir, "*", SearchOption.AllDirectories))
             {
                 string rel = Path.GetRelativePath(srcDir, src);
@@ -361,7 +361,9 @@ public static class BinaryInstaller
                 if (!string.IsNullOrEmpty(dstParent))
                     Directory.CreateDirectory(dstParent);
                 File.Copy(src, dst, overwrite: true);
+                copied++;
             }
+            return copied;
         }
 
         string newEffectiveDir = Path.GetFullPath(GameLibrary.ResolveEffectiveGameDirectory(newStagedGameDir));
@@ -373,13 +375,22 @@ public static class BinaryInstaller
             if (!Directory.Exists(candidate))
                 continue;
             string dest = Path.Combine(newEffectiveDir, sub);
-            CopyDirFiles(candidate, dest);
-            if (string.Equals(Path.GetFullPath(dest).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                newSaveDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                StringComparison.OrdinalIgnoreCase))
+            int copied = CopyDirFiles(candidate, dest);
+            if (copied > 0 &&
+                string.Equals(Path.GetFullPath(dest).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                    newSaveDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                    StringComparison.OrdinalIgnoreCase))
             {
                 copiedStandardToNewSave = true;
             }
+        }
+
+        // Also preserve any INI-configured save folders (e.g. SaveDataCN / stale mod SaveFolder).
+        foreach (string configuredDir in GameLibrary.DiscoverConfiguredSaveFolders(oldEffective))
+        {
+            string relConfigured = Path.GetRelativePath(oldEffective, configuredDir);
+            if (!relConfigured.StartsWith("..", StringComparison.Ordinal) && !Path.IsPathRooted(relConfigured))
+                CopyDirFiles(configuredDir, Path.Combine(newEffectiveDir, relConfigured));
         }
 
         // Preserve active oldSaveDir under its relative folder name, and into newSaveDir if not already populated.

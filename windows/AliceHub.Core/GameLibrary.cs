@@ -318,8 +318,8 @@ public static class GameLibrary
                     string? codeName = ReadIniKey(resolved, "CodeName");
                     if (!string.IsNullOrWhiteSpace(codeName))
                     {
-                        string codeLeaf = Path.GetFileName(codeName.Replace('\\', '/'));
-                        if (!string.IsNullOrWhiteSpace(codeLeaf) && FindFileIgnoreCase(effectiveDir, codeLeaf) is null)
+                        string relCode = codeName.Replace('\\', '/').Trim().TrimStart('/');
+                        if (!string.IsNullOrWhiteSpace(relCode) && FindRelativeFileIgnoreCase(effectiveDir, relCode) is null)
                             return null;
                     }
                     return resolved;
@@ -374,6 +374,35 @@ public static class GameLibrary
         }
 
         return null;
+    }
+
+    public static IReadOnlyList<string> DiscoverConfiguredSaveFolders(string directory)
+    {
+        var results = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string effectiveDir = ResolveEffectiveGameDirectory(directory);
+        if (!Directory.Exists(effectiveDir))
+            return results;
+        try
+        {
+            foreach (string file in Directory.EnumerateFiles(effectiveDir))
+            {
+                string ext = Path.GetExtension(file);
+                if (!ext.Equals(".ini", StringComparison.OrdinalIgnoreCase) &&
+                    !ext.Equals(".chs", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                string? folder = ReadIniKey(file, "SaveFolder");
+                string? full = TryResolveConfiguredSaveFolder(effectiveDir, folder);
+                if (full is not null && Directory.Exists(full) && seen.Add(full))
+                    results.Add(full);
+            }
+        }
+        catch
+        {
+        }
+        return results;
     }
 
     public static string? ReadSystem4SaveFolder(string directory)
@@ -454,6 +483,45 @@ public static class GameLibrary
         string effectiveDir = ResolveEffectiveGameDirectory(gameDir);
         string? gr = FindFileIgnoreCase(effectiveDir, "xsystem35.gr");
         return gr is not null ? Path.GetFileName(gr) : null;
+    }
+
+    public static string? FindRelativeFileIgnoreCase(string rootDir, string relativePath)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath) || relativePath.Contains('\0') || relativePath.Contains(':'))
+            return null;
+        string[] segments = relativePath.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0)
+            return null;
+        string current = rootDir;
+        for (int i = 0; i < segments.Length; i++)
+        {
+            string seg = segments[i];
+            if (seg == "." || seg == "..")
+                return null;
+            bool isLast = i == segments.Length - 1;
+            if (isLast)
+                return FindFileIgnoreCase(current, seg);
+            string? nextDir = null;
+            try
+            {
+                foreach (string d in Directory.EnumerateDirectories(current))
+                {
+                    if (Path.GetFileName(d).Equals(seg, StringComparison.OrdinalIgnoreCase))
+                    {
+                        nextDir = d;
+                        break;
+                    }
+                }
+            }
+            catch
+            {
+                return null;
+            }
+            if (nextDir is null)
+                return null;
+            current = nextDir;
+        }
+        return null;
     }
 
     public static string? FindFileIgnoreCase(string directory, string fileName)
