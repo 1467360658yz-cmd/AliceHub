@@ -30,7 +30,7 @@
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.22621.3233" />
   </ItemGroup>
 
-  <Target Name="GenerateAliceHubBuildInfo" BeforeTargets="CoreCompile">
+  <Target Name="GenerateAliceHubBuildInfo" BeforeTargets="MarkupCompilePass1;BeforeCompile;CoreCompile">
     <Exec Command="git rev-parse HEAD"
           WorkingDirectory="$(MSBuildProjectDirectory)"
           ConsoleToMSBuild="true"
