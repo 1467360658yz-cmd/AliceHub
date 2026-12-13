@@ -194,8 +194,6 @@ public static class GameImporter
         string current = dir;
         for (int depth = 0; depth < 4; depth++)
         {
-            if (GameLibrary.DetectEngine(current) != GameEngine.Unknown)
-                return current;
             var files = Directory.EnumerateFiles(current).ToList();
             var dirs = Directory.EnumerateDirectories(current).ToList();
             if (files.Count == 0 && dirs.Count == 1)

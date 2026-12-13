@@ -17,9 +17,10 @@ void Check(bool condition, string message)
     }
 }
 
-string root = args.Length > 0 && !string.IsNullOrWhiteSpace(args[0])
+string baseTestRoot = args.Length > 0 && !string.IsNullOrWhiteSpace(args[0])
     ? Path.GetFullPath(args[0])
     : Path.Combine(Path.GetTempPath(), $"alicehub-winui-test-{Guid.NewGuid():N}");
+string root = Path.Combine(baseTestRoot, $"run-{Guid.NewGuid():N}");
 string expectedHeadSha = args.Length > 1 ? args[1] : "";
 string? winuiDllPath = args.Length > 2 && File.Exists(args[2]) ? Path.GetFullPath(args[2]) : null;
 string? packagedAppDir = winuiDllPath is not null ? Path.GetDirectoryName(winuiDllPath) : null;
