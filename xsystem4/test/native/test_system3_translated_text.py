@@ -65,13 +65,21 @@ int main()
     assert(first + second + third == u8"测试句子。");
     assert(!line.take(1, 19, third));
 
+    // Three ASCII letters leave half an em. A wide separator must wrap with
+    // the next word, even when the nominal reveal boundary falls after it.
+    line.collect(1, page, sizeof(page), 4, start, length);
+    line.distribute(u8"AAA　B");
+    assert(line.take(1, 4, first) && line.take(1, 11, second) && line.take(1, 19, third));
+    assert(first + second == "AAA" && third == u8"　B");
+    assert(page_breaks(first + second + third) == 1);
+
     // Keep layout on the first/last draw, never trim internal word boundaries.
     line.collect(1, page, sizeof(page), 4, start, length);
     line.distribute(" A B C ", u8"　　あいう　");
-    assert(line.take(1, 4, first) && first == u8"　　A ");
-    assert(line.take(1, 11, second) && second == "B ");
-    assert(line.take(1, 19, third) && third == u8"C　");
-    assert(restore_spacing("", second) == "B ");
+    assert(line.take(1, 4, first) && first == u8"　　A");
+    assert(line.take(1, 11, second) && second == " B");
+    assert(line.take(1, 19, third) && third == u8" C　");
+    assert(restore_spacing("", second) == " B");
 
     // Never collect through a variable expression, long delay, command or truncated glyph.
     uint8_t changed[sizeof(page)];

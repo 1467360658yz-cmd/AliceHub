@@ -10,14 +10,19 @@
 
 namespace sys3_text {
 
-inline std::string_view trim_spacing(std::string_view s)
+inline std::string_view trim_right(std::string_view s)
 {
 	constexpr std::string_view wide = u8"　";
-	while (!s.empty() && (s.front() == ' ' || s.substr(0, 3) == wide))
-		s.remove_prefix(s.front() == ' ' ? 1 : 3);
 	while (!s.empty() && (s.back() == ' ' || (s.size() >= 3 && s.substr(s.size() - 3) == wide)))
 		s.remove_suffix(s.back() == ' ' ? 1 : 3);
 	return s;
+}
+
+inline std::string_view trim_spacing(std::string_view s)
+{
+	while (!s.empty() && (s.front() == ' ' || s.substr(0, 3) == u8"　"))
+		s.remove_prefix(s.front() == ' ' ? 1 : 3);
+	return trim_right(s);
 }
 
 // The translator trims whitespace when looking up a sentence. System 1–3
@@ -118,8 +123,11 @@ public:
 		size_t start = 0;
 		for (size_t i = 0; i < parts.size(); ++i) {
 			size_t end = offsets[((i + 1) * count + parts.size() - 1) / parts.size()];
-			parts[i].text = translation.substr(start, end - start);
-			start = end;
+			// Reveal separators with the next glyph so the renderer never
+			// mistakes an interior space for disposable end-of-line padding.
+			auto chunk = trim_right(translation.substr(start, end - start));
+			parts[i].text = chunk;
+			start += chunk.size();
 		}
 		// Indentation and right padding are script positioning, not timed letters.
 		auto body = trim_spacing(source);
