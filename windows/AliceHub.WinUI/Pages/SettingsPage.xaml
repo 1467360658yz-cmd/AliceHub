@@ -171,6 +171,12 @@
             <Border Style="{StaticResource HubCard}">
                 <Button x:Name="HelpButton" Style="{StaticResource HubSecondaryButton}" Click="HelpButton_Click" />
             </Border>
+            <Border Style="{StaticResource HubCard}">
+                <StackPanel Spacing="8">
+                    <TextBlock x:Name="DeveloperHeader" Style="{StaticResource HubCardTitle}" />
+                    <Button x:Name="OpenDeveloperButton" Style="{StaticResource HubSecondaryButton}" Click="OpenDeveloperButton_Click" />
+                </StackPanel>
+            </Border>
         </StackPanel>
     </ScrollViewer>
 </Page>

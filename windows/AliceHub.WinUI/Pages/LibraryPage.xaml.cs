@@ -142,6 +142,7 @@ public sealed partial class LibraryPage : Page
         }
         catch (Exception ex)
         {
+            App.Logger.Log("ERROR", "Overlay", $"Could not manage overlays for {game.Title}", ex);
             App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
         }
     }
@@ -156,13 +157,16 @@ public sealed partial class LibraryPage : Page
         {
             try { await App.WebDav.BeforeLaunchAsync(game); }
             catch (Exception ex) { syncError = WebDavText.Failed(ex); }
-            EngineLauncher.LaunchGame(game, App.Settings, App.DataRoot);
+            var process = EngineLauncher.LaunchGame(game, App.Settings, App.DataRoot, null, App.DevConfig, App.Logger);
+            _ = ObserveEngineExitAsync(process);
+            App.Logger.Log("INFO", "Engine", $"Launched {game.Title} ({game.EngineDisplayName})");
             string title = $"{game.Title} ({game.EngineDisplayName})";
             App.MainAppWindow?.ShowBanner(syncError ?? App.T($"已启动 {title}。", $"Launched {title}.",
                 $"{title} を起動しました。"), isError: syncError is not null);
         }
         catch (Exception ex)
         {
+            App.Logger.Log("ERROR", "Engine", $"Could not launch {game.Title}", ex);
             System.Diagnostics.Trace.TraceError(ex.ToString());
             App.MainAppWindow?.ShowBanner(App.T($"无法启动《{game.Title}》。请确认引擎和游戏文件完整。",
                 $"Could not launch {game.Title}. Check that the engine and game files are present.",
@@ -171,6 +175,22 @@ public sealed partial class LibraryPage : Page
         finally { item.IsEnabled = true; }
     }
 
+    private static async Task ObserveEngineExitAsync(System.Diagnostics.Process process)
+    {
+        using (process)
+        {
+            try
+            {
+                await process.WaitForExitAsync().ConfigureAwait(false);
+                int code = process.ExitCode;
+                App.Logger.Log(code == 0 ? "INFO" : "ERROR", "Engine", $"Process {process.Id} exited with code {code}.");
+            }
+            catch (Exception ex)
+            {
+                App.Logger.Log("ERROR", "Engine", "Could not monitor engine exit.", ex);
+            }
+        }
+    }
     private void OpenFolderButton_Click(object sender, RoutedEventArgs e)
     {
         if (sender is MenuFlyoutItem { Tag: GameEntry game })

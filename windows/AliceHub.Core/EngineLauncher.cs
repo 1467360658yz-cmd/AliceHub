@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 
 namespace AliceHub.Core;
 
@@ -8,7 +9,15 @@ public static class EngineLauncher
         GameEntry game,
         AppSettings settings,
         string dataRoot,
-        string? baseDir = null)
+        string? baseDir = null) =>
+        BuildLaunchInfo(game, settings, dataRoot, baseDir, DeveloperConfig.Load(dataRoot));
+
+    public static ProcessStartInfo BuildLaunchInfo(
+        GameEntry game,
+        AppSettings settings,
+        string dataRoot,
+        string? baseDir,
+        DeveloperConfig? devConfig)
     {
         string? engineExe = PortablePaths.FindEngineExecutable(game.Engine, baseDir);
         if (string.IsNullOrWhiteSpace(engineExe))
@@ -80,14 +89,38 @@ public static class EngineLauncher
             psi.Environment["XSYSTEM35_FONT_FALLBACK"] = xs35Fallback;
 
         string? normalizedEncoding = NormalizeEncodingCli(settings.DefaultEncoding);
+        IReadOnlyList<string> extraArgs = DeveloperConfig.ParseExtraArgs(devConfig?.ExtraEngineArgs);
+        if (devConfig is not null)
+        {
+            psi.Environment["ALICEHUB_TARGET_FPS"] = devConfig.TargetFps.ToString(CultureInfo.InvariantCulture);
+            if (devConfig.VsyncOverride != "auto")
+                psi.Environment["ALICEHUB_FORCE_VSYNC"] = devConfig.VsyncOverride;
+            if (devConfig.ForceRgbaFbo)
+                psi.Environment["ALICEHUB_FORCE_RGBA_FBO"] = "1";
+            if (devConfig.GlesDebugEnabled)
+                psi.Environment["ALICEHUB_GLES_DEBUG"] = "1";
+            int level = devConfig.EffectiveEngineLogLevel();
+            if (level > 0)
+                psi.Environment["ALICEHUB_ENGINE_LOG_LEVEL"] = level.ToString(CultureInfo.InvariantCulture);
+            if (devConfig.ResumeTraceEnabled)
+                psi.Environment["ALICEHUB_RESUME_TRACE"] = "1";
+            if (devConfig.SdlVerboseLog)
+                psi.Environment["SDL_LOGGING"] = "*=verbose";
+            if (devConfig.AudioDriverOverride != "auto")
+                psi.Environment["SDL_AUDIODRIVER"] = devConfig.AudioDriverOverride;
+            if (game.Engine == GameEngine.System35 && devConfig.Sys35RendererOverride != "auto")
+                psi.Environment["SDL_RENDER_DRIVER"] = devConfig.Sys35RendererOverride;
+        }
 
         switch (game.Engine)
         {
             case GameEngine.System4:
                 psi.ArgumentList.Add("--save-folder");
                 psi.ArgumentList.Add(saveDir);
-                psi.ArgumentList.Add("--save-format=rsm");
+                psi.ArgumentList.Add(devConfig?.Sys4SaveFormatOverride == "json" ? "--save-format=json" : "--save-format=rsm");
                 psi.ArgumentList.Add("--joypad");
+                if (devConfig?.Xsystem4EchoMessages == true)
+                    psi.ArgumentList.Add("--echo");
                 if (!string.IsNullOrWhiteSpace(xs4Gothic))
                 {
                     psi.ArgumentList.Add("--font-gothic");
@@ -103,6 +136,8 @@ public static class EngineLauncher
                     psi.ArgumentList.Add("--encoding");
                     psi.ArgumentList.Add(normalizedEncoding);
                 }
+                foreach (string arg in extraArgs)
+                    psi.ArgumentList.Add(arg);
                 psi.ArgumentList.Add(target);
                 break;
 
@@ -136,6 +171,11 @@ public static class EngineLauncher
                     psi.ArgumentList.Add("-Me");
                 if (settings.Fullscreen)
                     psi.ArgumentList.Add("-fullscreen");
+                if (devConfig?.EffectiveXsystem35DebugLevel() is int debugLevel && debugLevel > 0)
+                {
+                    psi.ArgumentList.Add("-debuglv");
+                    psi.ArgumentList.Add(debugLevel.ToString(CultureInfo.InvariantCulture));
+                }
                 break;
 
             case GameEngine.System3:
@@ -147,14 +187,55 @@ public static class EngineLauncher
                 break;
         }
 
+        if (game.Engine != GameEngine.System4)
+            foreach (string arg in extraArgs)
+                psi.ArgumentList.Add(arg);
+
         return psi;
     }
 
     public static Process LaunchGame(GameEntry game, AppSettings settings, string? dataRoot = null, string? baseDir = null)
     {
         string resolvedDataRoot = string.IsNullOrWhiteSpace(dataRoot) ? PortablePaths.ResolveDataRoot() : dataRoot;
-        ProcessStartInfo psi = BuildLaunchInfo(game, settings, resolvedDataRoot, baseDir);
-        return Process.Start(psi) ?? throw new InvalidOperationException($"Failed to start {Path.GetFileName(psi.FileName)}.");
+        return LaunchGame(game, settings, resolvedDataRoot, baseDir, DeveloperConfig.Load(resolvedDataRoot));
+    }
+
+    public static Process LaunchGame(GameEntry game, AppSettings settings, string? dataRoot, string? baseDir,
+        DeveloperConfig? devConfig, DeveloperLogger? logger = null)
+    {
+        string resolvedDataRoot = string.IsNullOrWhiteSpace(dataRoot) ? PortablePaths.ResolveDataRoot() : dataRoot;
+        ProcessStartInfo psi = BuildLaunchInfo(game, settings, resolvedDataRoot, baseDir, devConfig);
+        if (devConfig is not { FullLogEnabled: true } && devConfig is not { SdlVerboseLog: true })
+            return Process.Start(psi) ?? throw new InvalidOperationException($"Failed to start {Path.GetFileName(psi.FileName)}.");
+
+        DeveloperLogger captureLogger = logger ?? new(resolvedDataRoot);
+        psi.RedirectStandardOutput = true;
+        psi.RedirectStandardError = true;
+        var process = new Process { StartInfo = psi };
+        process.OutputDataReceived += (_, e) =>
+        {
+            if (e.Data is not null)
+                captureLogger.AppendEngineOutput("stdout", e.Data);
+        };
+        process.ErrorDataReceived += (_, e) =>
+        {
+            if (e.Data is not null)
+                captureLogger.AppendEngineOutput("stderr", e.Data);
+        };
+        try
+        {
+            if (!process.Start())
+                throw new InvalidOperationException($"Failed to start {Path.GetFileName(psi.FileName)}.");
+            captureLogger.BeginEngineCapture(Path.GetFileName(psi.FileName));
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            return process;
+        }
+        catch
+        {
+            process.Dispose();
+            throw;
+        }
     }
 
     public static string? NormalizeEncodingCli(string? encoding)

@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="AliceHub.WinUI.Pages.DeveloperPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer>
+        <StackPanel Spacing="14" MaxWidth="720">
+            <TextBlock x:Name="HeaderTitle" Style="{StaticResource HubPageTitle}" />
+
+            <Border Style="{StaticResource HubCard}">
+                <StackPanel Spacing="8">
+                    <TextBlock x:Name="LoggingTitle" Style="{StaticResource HubCardTitle}" />
+                    <TextBlock x:Name="LogSummaryText" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <ToggleSwitch x:Name="FullLogToggle" Toggled="Option_Changed" />
+                    <ToggleSwitch x:Name="SdlVerboseToggle" Toggled="Option_Changed" />
+                    <ToggleSwitch x:Name="GlesDebugToggle" Toggled="Option_Changed" />
+                    <ToggleSwitch x:Name="ResumeTraceToggle" Toggled="Option_Changed" />
+                    <ToggleSwitch x:Name="EchoToggle" Toggled="Option_Changed" />
+                    <ComboBox x:Name="LogLevelCombo" MinWidth="200" SelectionChanged="Option_Changed" />
+                    <Button x:Name="ViewLogButton" Style="{StaticResource HubSecondaryButton}" Click="ViewLog_Click" />
+                    <Button x:Name="ExportButton" Style="{StaticResource HubPrimaryButton}" Click="Export_Click" />
+                    <Button x:Name="ClearLogsButton" Style="{StaticResource HubSecondaryButton}" Click="ClearLogs_Click" />
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource HubCard}">
+                <StackPanel Spacing="8">
+                    <TextBlock x:Name="PerformanceTitle" Style="{StaticResource HubCardTitle}" />
+                    <ToggleSwitch x:Name="HudToggle" Toggled="Option_Changed" />
+                    <ComboBox x:Name="FpsCombo" MinWidth="200" SelectionChanged="Option_Changed" />
+                    <TextBlock x:Name="ProcessText" FontFamily="Consolas" TextWrapping="Wrap" />
+                    <ComboBox x:Name="PresetCombo" MinWidth="200" />
+                    <Button x:Name="RunButton" Style="{StaticResource HubPrimaryButton}" Click="Run_Click" />
+                    <ProgressBar x:Name="BenchmarkProgress" Maximum="100" />
+                    <TextBlock x:Name="BenchmarkText" TextWrapping="Wrap" />
+                    <TextBlock x:Name="ChartTitle" Foreground="{ThemeResource HubPrimaryBrush}" />
+                    <Border Background="{ThemeResource ControlFillColorSecondaryBrush}" CornerRadius="8" Padding="8">
+                        <Canvas x:Name="FrameChart" Height="142" SizeChanged="FrameChart_SizeChanged" />
+                    </Border>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource HubCard}">
+                <StackPanel Spacing="8">
+                    <TextBlock x:Name="OverridesTitle" Style="{StaticResource HubCardTitle}" />
+                    <ToggleSwitch x:Name="RgbaToggle" Toggled="Option_Changed" />
+                    <ComboBox x:Name="VsyncCombo" MinWidth="200" SelectionChanged="Option_Changed" />
+                    <ComboBox x:Name="AudioCombo" MinWidth="200" SelectionChanged="Option_Changed" />
+                    <ComboBox x:Name="RendererCombo" MinWidth="200" SelectionChanged="Option_Changed" />
+                    <ComboBox x:Name="SaveFormatCombo" MinWidth="200" SelectionChanged="Option_Changed" />
+                    <TextBox x:Name="ArgsBox" TextChanged="Args_TextChanged" LostFocus="Args_LostFocus" />
+                    <TextBlock x:Name="ArgsPreview" FontFamily="Consolas" TextWrapping="Wrap" />
+                    <TextBlock x:Name="OverrideTagsText" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource HubCard}">
+                <StackPanel Spacing="8">
+                    <TextBlock x:Name="RecoveryTitle" Style="{StaticResource HubCardTitle}" />
+                    <TextBlock x:Name="EnvironmentText" FontFamily="Consolas" TextWrapping="Wrap" />
+                    <Button x:Name="TerminateButton" Style="{StaticResource HubSecondaryButton}" Click="Terminate_Click" />
+                    <Button x:Name="TestErrorButton" Style="{StaticResource HubSecondaryButton}" Click="TestError_Click" />
+                    <Button x:Name="ResetButton" Style="{StaticResource HubSecondaryButton}" Click="Reset_Click" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

@@ -14,6 +14,8 @@ public partial class App : Application
     public static AppSettings Settings { get; private set; } = new();
     public static OnlineInstallQueue Downloads { get; private set; } = null!;
     internal static WebDavCoordinator WebDav { get; private set; } = null!;
+    public static DeveloperConfig DevConfig { get; internal set; } = new();
+    public static DeveloperLogger Logger { get; private set; } = null!;
     public static MainWindow? MainAppWindow { get; private set; }
     internal static SemaphoreSlim StorageOperations { get; } = new(1);
     public static UpdateCheckResult? LatestUpdateCheck { get; set; }
@@ -23,6 +25,9 @@ public partial class App : Application
         InitializeComponent();
         UpdateDataRoot(PortablePaths.ResolveDataRoot(), persistBootstrap: false);
         UnhandledException += OnUnhandledException;
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            Logger.LogCrash("AppDomain", e.ExceptionObject as Exception ?? new Exception(e.ExceptionObject?.ToString()));
+        TaskScheduler.UnobservedTaskException += (_, e) => Logger.LogCrash("TaskScheduler", e.Exception);
     }
 
     public static void UpdateDataRoot(string newDataRoot, bool persistBootstrap = true)
@@ -31,6 +36,8 @@ public partial class App : Application
         if (persistBootstrap)
             PortablePaths.SaveConfiguredDataRoot(root);
         Settings = AppSettings.Load(root);
+        DevConfig = DeveloperConfig.Load(root);
+        Logger = new DeveloperLogger(root);
         ApplyPalette();
         DataRoot = root;
         Downloads = new OnlineInstallQueue(root, new HttpClient(), Settings.DownloadConcurrency);
@@ -88,6 +95,7 @@ public partial class App : Application
 
     private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
     {
+        Logger.LogCrash("WinUI", e.Exception);
         e.Handled = true;
         System.Diagnostics.Trace.TraceError(e.Exception.ToString());
         MainAppWindow?.ShowBanner(T("操作未能完成。", "The operation could not be completed.", "操作を完了できませんでした。"), isError: true);

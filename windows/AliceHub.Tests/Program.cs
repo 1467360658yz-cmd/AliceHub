@@ -506,6 +506,127 @@ try
             "system3 sets ALICEHUB_SYSTEM3_DATA_DIR");
     }
 
+    string devRoot = Path.Combine(root, "developer");
+    Check(!DeveloperConfig.Load(devRoot).HasAnyNonDefaultOption(), "Missing developer settings return defaults");
+    Check(DeveloperConfig.ParseExtraArgs(null).Count == 0 && DeveloperConfig.ParseExtraArgs("   ").Count == 0,
+        "Empty extra engine arguments return no tokens");
+    string cli = """--overlay "C:\Game Files\overlay" 'two words' escaped\ space "" "say \"hi\"" """;
+    Check(DeveloperConfig.ParseExtraArgs(cli).SequenceEqual(
+        new[] { "--overlay", @"C:\Game Files\overlay", "two words", "escaped space", "", "say \"hi\"" }),
+        "Extra arguments preserve Windows paths, quoted tokens, escapes, and empty arguments");
+    var dev = new DeveloperConfig
+    {
+        FullLogEnabled = true, SdlVerboseLog = true, GlesDebugEnabled = true, ResumeTraceEnabled = true,
+        Xsystem4EchoMessages = true, TargetFps = 120, ShowPerfHud = true, ForceRgbaFbo = true,
+        VsyncOverride = "false", AudioDriverOverride = "WASAPI", Sys35RendererOverride = "direct3d11",
+        Sys4SaveFormatOverride = "JSON", ExtraEngineArgs = "--option 'extra value'",
+    };
+    dev.Save(devRoot);
+    dev = DeveloperConfig.Load(devRoot);
+    Check(dev.EffectiveEngineLogLevel() == 4 && dev.EffectiveXsystem35DebugLevel() == 4 &&
+          dev.TargetFps == 120 && dev.ActiveOverrideTags().Contains("SAVE_FMT=json"),
+        "Developer settings persist normalized options and enable debug logging in Full Log mode");
+    Check(Enumerable.Range(0, 6).Select(level => new DeveloperConfig { EngineLogLevel = level }.EffectiveXsystem35DebugLevel())
+        .SequenceEqual(new[] { 0, 0, 1, 2, 4, 5 }), "System 3.5 debug levels map from the unified engine level");
+    dev.EngineLogLevel = 3;
+    dev.Save(devRoot);
+
+    string fixtureApp = Path.Combine(devRoot, "app");
+    string fixtureEngines = Path.Combine(fixtureApp, "engines");
+    Directory.CreateDirectory(fixtureEngines);
+    File.WriteAllText(Path.Combine(fixtureEngines, "xsystem4.exe"), "");
+    File.WriteAllText(Path.Combine(fixtureEngines, "xsystem35.exe"), "");
+    File.WriteAllText(Path.Combine(fixtureEngines, "system3.exe"), "");
+    foreach (GameEngine engine in new[] { GameEngine.System4, GameEngine.System35, GameEngine.System3 })
+    {
+        GameEntry entry = scanned.First(game => game.Engine == engine);
+        ProcessStartInfo launch = EngineLauncher.BuildLaunchInfo(entry, new AppSettings(), devRoot, fixtureApp);
+        Check(launch.Environment["ALICEHUB_TARGET_FPS"] == "120" && launch.Environment["ALICEHUB_FORCE_VSYNC"] == "off" &&
+              launch.Environment["ALICEHUB_FORCE_RGBA_FBO"] == "1" && launch.Environment["ALICEHUB_GLES_DEBUG"] == "1" &&
+              launch.Environment["ALICEHUB_ENGINE_LOG_LEVEL"] == "3" && launch.Environment["ALICEHUB_RESUME_TRACE"] == "1" &&
+              launch.Environment["SDL_LOGGING"] == "*=verbose" && launch.Environment["SDL_AUDIODRIVER"] == "wasapi",
+            $"{engine} launch uses persisted developer environment");
+        int extraIndex = launch.ArgumentList.IndexOf("--option");
+        Check(extraIndex >= 0 && launch.ArgumentList[extraIndex + 1] == "extra value", $"{engine} launch applies parsed extra args");
+        if (engine == GameEngine.System4)
+            Check(launch.ArgumentList.Contains("--save-format=json") && !launch.ArgumentList.Contains("--save-format=rsm") &&
+                  launch.ArgumentList.Contains("--echo") && extraIndex == launch.ArgumentList.Count - 3,
+                "System 4 launch applies save format and echo and puts extra arguments before the game target");
+        else if (engine == GameEngine.System35)
+        {
+            int index = launch.ArgumentList.IndexOf("-debuglv");
+            Check(index >= 0 && launch.ArgumentList[index + 1] == "2" && launch.Environment["SDL_RENDER_DRIVER"] == "direct3d11",
+                "System 3.5 launch applies renderer and mapped debug level");
+        }
+        else
+            Check(extraIndex == launch.ArgumentList.Count - 2 && !launch.ArgumentList.Contains("-debuglv"),
+                "System 3 launch appends extra arguments without a System 3.5 debug flag");
+    }
+    GameEntry system4 = scanned.First(game => game.Engine == GameEngine.System4);
+    Check(EngineLauncher.BuildLaunchInfo(system4, new(), devRoot, fixtureApp, null).ArgumentList.Contains("--save-format=rsm"),
+        "An explicit null developer config leaves the System 4 save format at its existing default");
+
+    var logger = new DeveloperLogger(devRoot);
+    Check(logger.GetSummary() == new LogSummary(0, 0, null) && logger.ReadRecentLogs() == "", "Log summary and viewer handle no logs");
+    logger.Log("DEBUG", "DeveloperTest", new string('a', 2 * 1024 * 1024));
+    logger.Log("INFO", "DeveloperTest", "After rotation");
+    Parallel.For(0, 12, i => logger.AppendEngineOutput("stdout", $"输出 {i:D2}"));
+    var testError = new InvalidOperationException("diagnostic test error");
+    logger.LogCrash("DeveloperTest", testError);
+    LogSummary devLogSummary = logger.GetSummary();
+    string logDir = PortablePaths.GetLogsDirectory(devRoot);
+    Check(devLogSummary.FileCount == 4 && devLogSummary.TotalBytes > 2 * 1024 * 1024 &&
+          devLogSummary.LatestCrashFile is not null && File.Exists(Path.Combine(logDir, "alicehub.prev.log")),
+        "Developer logger rotates, records crashes, and summarizes its files");
+    Check(Enumerable.Range(0, 12).All(i => File.ReadAllText(Path.Combine(logDir, "engine-latest.log")).Contains($"输出 {i:D2}")) &&
+          Encoding.UTF8.GetByteCount(logger.ReadRecentLogs(512)) <= 512 && logger.ReadRecentLogs().Contains("diagnostic test error"),
+        "Developer logger accepts concurrent output and reads a byte-bounded UTF-8 tail");
+
+    var devSettings = new AppSettings { Language = "zh" };
+    string environment = DiagnosticBundle.BuildEnvironmentSnapshot(devRoot, devSettings, dev, fixtureApp, "test-commit");
+    Check(environment.Contains("xsystem4.exe: present") && environment.Contains("Build commit: test-commit") &&
+          environment.Contains("Game count: 0") && environment.Contains("SAVE_FMT=json"),
+        "Environment records engine paths, build commit, library count, and overrides");
+    Check(DiagnosticBundle.FormatErrorReport("DeveloperTest", testError, devRoot, devSettings, dev).Contains("diagnostic test error"),
+        "Error report includes exception details");
+    FrameStats frameStats = PerformanceBenchmark.ComputeFrameStats([10, 20, 30, 40, double.NaN, 0], 60);
+    Check(frameStats.SampleCount == 4 && frameStats.AvgFps == 40 && frameStats.OnePercentLowFps == 25 &&
+          frameStats.P95FrameMs == 40 && frameStats.P99FrameMs == 40 && frameStats.DroppedFrames == 3,
+        "Frame statistics ignore invalid samples and calculate percentiles, 1% low, and frames over budget");
+    Check(PerformanceBenchmark.ComputeFrameStats([]).SampleCount == 0 && PerformanceBenchmark.LoadLatest(devRoot) is null,
+        "Frame statistics and persisted benchmark handle empty inputs");
+    using (var cancellation = new CancellationTokenSource())
+    {
+        cancellation.Cancel();
+        try
+        {
+            await PerformanceBenchmark.RunBenchmarkAsync(BenchmarkPreset.Quick480p, 60, ct: cancellation.Token);
+            Check(false, "Benchmark should honor cancellation");
+        }
+        catch (OperationCanceledException) { }
+    }
+    BenchmarkResult benchmark = await PerformanceBenchmark.RunBenchmarkAsync(BenchmarkPreset.Quick480p, 60);
+    Check(benchmark.Score > 0 && benchmark.DurationMs > 0 && benchmark.Stats.SampleCount == 90 &&
+          benchmark.FrameTimesMs.Count == 90, "Quick benchmark times actual compositing frames");
+    PerformanceBenchmark.SaveLatest(devRoot, benchmark);
+    Check(PerformanceBenchmark.LoadLatest(devRoot)?.FrameTimesMs.SequenceEqual(benchmark.FrameTimesMs) == true,
+        "Latest benchmark result persists and reloads all frame samples");
+    string bundle = Path.Combine(logDir, "diagnostic.zip");
+    DiagnosticBundle.ExportBundleZip(devRoot, bundle, devSettings, dev, baseDir: fixtureApp, gitCommit: "test-commit");
+    using (ZipArchive zip = ZipFile.OpenRead(bundle))
+    {
+        Check(new[] { "environment.txt", "settings.json", "developer_settings.json", "benchmark_latest.json",
+                       "logs/alicehub.log", "logs/alicehub.prev.log", "logs/engine-latest.log" }
+            .All(name => zip.GetEntry(name) is not null) && zip.GetEntry($"logs/{devLogSummary.LatestCrashFile}") is not null &&
+            zip.GetEntry("logs/diagnostic.zip") is null, "Diagnostic ZIP includes environment, settings, benchmark and logs, not itself");
+    }
+    logger.ClearLogs();
+    Check(logger.GetSummary().FileCount == 0 && File.Exists(bundle), "Clearing logs preserves the exported archive");
+    DeveloperConfig reset = DeveloperConfig.Reset(devRoot);
+    Check(!reset.HasAnyNonDefaultOption() && DeveloperConfig.Load(devRoot).TargetFps == 120, "Reset retains only the target FPS");
+    File.WriteAllText(PortablePaths.GetDeveloperSettingsPath(devRoot), "malformed");
+    Check(DeveloperConfig.Load(devRoot).TargetFps == 60, "Corrupt settings load safely");
+
     // 8. Update check parsing & commit metadata
     const string releaseJson = """
     {

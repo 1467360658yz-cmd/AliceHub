@@ -89,6 +89,8 @@ public sealed partial class SettingsPage : Page
         CheckUpdatesButton.Content = Strings.T(lang, "检查更新", "Check for Updates", "更新を確認");
         InstallUpdateButton.Content = Strings.T(lang, "下载并安装", "Download & Install", "ダウンロードしてインストール");
         OpenReleaseButton.Content = Strings.T(lang, "打开发布页", "Open Release Page", "リリースページを開く");
+        DeveloperHeader.Text = Strings.T(lang, "开发者与诊断", "Developer & Diagnostics", "開発者と診断");
+        OpenDeveloperButton.Content = Strings.T(lang, "打开开发者选项", "Open Developer Options", "開発者オプションを開く");
         WebDavHeader.Text = WebDavText.Title;
         WebDavEnabled.Header = WebDavText.T("启用 WebDAV", "Enable WebDAV", "WebDAV を有効化");
         WebDavServer.Header = WebDavText.T("服务器地址", "Server URL", "サーバー URL");
@@ -207,6 +209,9 @@ public sealed partial class SettingsPage : Page
         for (int i = 0; i < labels.Length; i++)
             ((ComboBoxItem)combo.Items[i]).Content = labels[i];
     }
+
+    private void OpenDeveloperButton_Click(object sender, RoutedEventArgs e) =>
+        App.MainAppWindow?.NavigateTo("developer");
 
     private static void SelectByTag(ComboBox combo, string value)
     {
