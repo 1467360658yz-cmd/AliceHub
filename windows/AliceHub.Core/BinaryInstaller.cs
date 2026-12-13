@@ -522,7 +522,7 @@ public static class BinaryInstaller
             if (!hasSave || filesToPack.Count == 0)
                 return;
 
-            string backupsDir = PortablePaths.GetBackupsDirectory(dataRoot);
+            string backupsDir = PortablePaths.GetSavesBackupDirectory(dataRoot);
             Directory.CreateDirectory(backupsDir);
             string safeName = string.Concat(gameId.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
             string zipPath = Path.Combine(backupsDir, $"{safeName}-pre-reinstall-{DateTime.UtcNow:yyyyMMdd-HHmmss}.zip");

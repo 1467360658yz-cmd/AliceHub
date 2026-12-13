@@ -835,7 +835,7 @@ try
         "Parent-to-child SaveFolder switch keeps child profile unmixed");
     Check((await File.ReadAllBytesAsync(Path.Combine(childSwitchGame, "Profiles", "slot02.asd"))).SequenceEqual(new byte[] { 0x33, 0x44 }),
         "Parent-to-child SaveFolder switch preserves original parent saves on disk");
-    string? preReinstallZip = Directory.EnumerateFiles(PortablePaths.GetBackupsDirectory(childSwitchRoot), "ChildSwitch-pre-reinstall-*.zip").FirstOrDefault();
+    string? preReinstallZip = Directory.EnumerateFiles(PortablePaths.GetSavesBackupDirectory(childSwitchRoot), "ChildSwitch-pre-reinstall-*.zip").FirstOrDefault();
     Check(preReinstallZip is not null && SaveManager.RestoreGameSaves(childInstalled, preReinstallZip) >= 2 &&
           (await File.ReadAllBytesAsync(Path.Combine(childSwitchGame, "Profiles", "Classic", "slot02.asd"))).SequenceEqual(new byte[] { 0x33, 0x44 }),
         "Parent-to-child SaveFolder switch writes a recoverable pre-reinstall backup ZIP for RestoreGameSaves");
