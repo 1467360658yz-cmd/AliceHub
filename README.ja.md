@@ -21,7 +21,7 @@
 
 ---
 
-**AliceHub** は、アリスソフトの **System 1–4** 作品を **Android・iOS / iPadOS・macOS（Apple Silicon）・Nintendo Switch（Homebrew）・Linux（Steam Deck 対応）** でネイティブ実行・管理するオープンソースランチャーです。SDL2 でネイティブ動作し、Wine・Winlator・x86 変換は不要です。**ゲームデータは含まれません**。利用権のあるゲームファイルをご用意ください。
+**AliceHub** は、アリスソフトの **System 1–4** 作品を **Android・iOS / iPadOS・macOS（Apple Silicon）・Windows x64・Nintendo Switch（Homebrew）・Linux（Steam Deck 対応）** でネイティブ実行・管理するオープンソースランチャーです。SDL2 でネイティブ動作し、Wine・Winlator・x86 変換は不要です。**ゲームデータは含まれません**。利用権のあるゲームファイルをご用意ください。
 
 ## ダウンロード・公式セルフホストストア
 
@@ -33,6 +33,7 @@
 | **iOS / iPadOS** | iOS 15+ · `arm64` | `*.ipa`（未署名・要サイドロード） | [SideStore / AltStore](https://store.000.moe/#sidestore)：`https://store.000.moe/altstore/source.json` |
 | **macOS** | macOS 13+ · Apple Silicon (`arm64`) | `*-macos-arm64.zip`（展開して `/Applications` へ） | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) |
 | **Nintendo Switch** | Homebrew（アプリモード推奨） | `*.zip`（4つの NRO を `/switch/` へ） | [HBAS](https://store.000.moe/#hbas)：`https://store.000.moe/hbas`（[`repos.json`](https://store.000.moe/hbas/repos.json)） |
+| **Windows** | Windows 10 (19041+) / 11 · x64 | `*-windows-x86_64-setup.exe` | [GitHub Actions](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml) · Actions の ZIP を展開して実行します。アンインストール後も `AliceHub-data` は残ります。 |
 | **Linux** | Ubuntu 22.04+ / Debian 12+ / Arch / Fedora / Steam Deck · `x86_64`（glibc 2.35+） | `*.AppImage`（単一ファイルで直接実行） | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#linux) |
 
 - **F-Droid SHA-256 フィンガープリント**：`48620D9F64F02B26196550D138B7014D24B3C22C2C2DC168F0838ACC454ACDFA`

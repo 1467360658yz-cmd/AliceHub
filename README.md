@@ -27,7 +27,7 @@
 
 ---
 
-**AliceHub** 是在 **Android、iOS / iPadOS、macOS（Apple Silicon）、Nintendo Switch 与 Linux（含 Steam Deck）** 上原生运行 AliceSoft **System 1–4** 作品的开源启动器。基于 SDL2 原生执行，无需 Wine、Winlator 或 x86 转译。**应用不包含任何游戏本体**，请自行准备合法取得的游戏文件。
+**AliceHub** 是在 **Android、iOS / iPadOS、macOS（Apple Silicon）、Windows x64、Nintendo Switch 与 Linux（含 Steam Deck）** 上原生运行 AliceSoft **System 1–4** 作品的开源启动器。基于 SDL2 原生执行，无需 Wine、Winlator 或 x86 转译。**应用不包含任何游戏本体**，请自行准备合法取得的游戏文件。
 
 ## 核心特性
 
@@ -47,6 +47,7 @@
 | **iOS / iPadOS** | iOS 15+ · `arm64` | `*.ipa`（未签名） | [SideStore / AltStore](https://store.000.moe/#sidestore)：`https://store.000.moe/altstore/source.json` |
 | **macOS** | macOS 13+ · Apple Silicon (`arm64`) | `*-macos-arm64.zip` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) |
 | **Nintendo Switch** | Homebrew（应用模式） | `*.zip`（4 个 NRO） | [HBAS](https://store.000.moe/#hbas)：`https://store.000.moe/hbas` |
+| **Windows** | Windows 10 (19041+) / 11 · x64 | `*-windows-x86_64-setup.exe` | [GitHub Actions](https://github.com/TomorrowX6/AliceHub/actions/workflows/build.yml) · 解压 Actions 下载包，双击安装。卸载保留 `AliceHub-data`。 |
 | **Linux** | Ubuntu 22.04+ / Debian 12+ / Steam Deck · `x86_64` | `*.AppImage` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#linux) |
 
 - **F-Droid SHA-256 指纹**：`48620D9F64F02B26196550D138B7014D24B3C22C2C2DC168F0838ACC454ACDFA`
