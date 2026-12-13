@@ -98,14 +98,11 @@ class SettingsActivity : ThemedActivity() {
         trackedDialogs.clear()
     }
 
-    private lateinit var scrollRate: ScrollRefreshRate
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingLinkAfterStoragePermission = savedInstanceState?.getBoolean(STATE_PENDING_LINK_PERMISSION) == true
         setContentView(R.layout.activity_settings)
-        scrollRate = ScrollRefreshRate(window)
-        findViewById<ScrollView>(R.id.settings_scroll_view).setOnScrollChangeListener(scrollRate)
+        enableScrollRefresh(findViewById<ScrollView>(R.id.settings_scroll_view))
         actionBar?.setDisplayHomeAsUpEnabled(true)
 
         findViewById<View>(R.id.settings_appearance_card).clipToOutline = true
@@ -437,11 +434,6 @@ class SettingsActivity : ThemedActivity() {
                 }
             }
             .show())
-    }
-
-    override fun onPause() {
-        scrollRate.stop()
-        super.onPause()
     }
 
     override fun onDestroy() {

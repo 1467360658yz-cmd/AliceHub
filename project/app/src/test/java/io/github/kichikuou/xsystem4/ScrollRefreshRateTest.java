@@ -3,6 +3,7 @@ package io.github.kichikuou.xsystem4;
 import android.app.Activity;
 import android.os.Looper;
 import android.view.Display;
+import android.view.MotionEvent;
 import android.view.WindowManager;
 import android.widget.AbsListView;
 import android.widget.LinearLayout;
@@ -57,7 +58,7 @@ public class ScrollRefreshRateTest {
             scroll.scrollBy(0, 30);
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(150, TimeUnit.MILLISECONDS);
             assertEquals(120f, attrs.preferredRefreshRate, 0f);
-            Shadows.shadowOf(Looper.getMainLooper()).idleFor(350, TimeUnit.MILLISECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(600, TimeUnit.MILLISECONDS);
             assertEquals(0f, attrs.preferredRefreshRate, 0f);
             scroll.scrollBy(0, -10);
             assertEquals(120f, attrs.preferredRefreshRate, 0f);
@@ -79,8 +80,17 @@ public class ScrollRefreshRateTest {
             assertEquals(90f, attrs.preferredRefreshRate, 0f);
             rate.onScrollStateChanged(list, AbsListView.OnScrollListener.SCROLL_STATE_FLING);
             assertEquals(90f, attrs.preferredRefreshRate, 0f);
+            assertEquals(12, attrs.preferredDisplayModeId);
             rate.onScrollStateChanged(list, AbsListView.OnScrollListener.SCROLL_STATE_IDLE);
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(300, TimeUnit.MILLISECONDS);
+            assertEquals(90f, attrs.preferredRefreshRate, 0f);
+            rate.onScrollStateChanged(list, AbsListView.OnScrollListener.SCROLL_STATE_FLING);
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(800, TimeUnit.MILLISECONDS);
+            assertEquals(90f, attrs.preferredRefreshRate, 0f);
+            rate.onScrollStateChanged(list, AbsListView.OnScrollListener.SCROLL_STATE_IDLE);
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(800, TimeUnit.MILLISECONDS);
             assertEquals(0f, attrs.preferredRefreshRate, 0f);
+            assertEquals(0, attrs.preferredDisplayModeId);
             attrs.preferredDisplayModeId = 12;
             rate.onScrollStateChanged(list, AbsListView.OnScrollListener.SCROLL_STATE_TOUCH_SCROLL);
             assertEquals(0f, attrs.preferredRefreshRate, 0f);
@@ -94,6 +104,36 @@ public class ScrollRefreshRateTest {
             attrs.preferredRefreshRate = 0;
             setModes(activity, 60f);
             rate.onScrollStateChanged(list, AbsListView.OnScrollListener.SCROLL_STATE_TOUCH_SCROLL);
+            assertEquals(0f, attrs.preferredRefreshRate, 0f);
+        }
+    }
+
+    @Test public void developerSettingsBoostsBeforeMovementAndIgnoresScrollWhilePaused() throws Exception {
+        try (ActivityController<DeveloperSettingsActivity> c =
+                     Robolectric.buildActivity(DeveloperSettingsActivity.class).setup()) {
+            DeveloperSettingsActivity activity = c.get();
+            ScrollView scroll = activity.findViewById(R.id.dev_scroll_view);
+            WindowManager.LayoutParams attrs = activity.getWindow().getAttributes();
+            setModes(activity, 120);
+            MotionEvent down = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 20f, 40f, 0);
+            activity.dispatchTouchEvent(down);
+            down.recycle();
+            assertEquals(12, attrs.preferredDisplayModeId);
+            assertEquals(120f, attrs.preferredRefreshRate, 0f);
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(800, TimeUnit.MILLISECONDS);
+            assertEquals(0, attrs.preferredDisplayModeId);
+            scroll.scrollBy(0, 40);
+            assertEquals(12, attrs.preferredDisplayModeId);
+            c.pause();
+            scroll.scrollBy(0, 20);
+            assertEquals(0, attrs.preferredDisplayModeId);
+            assertEquals(0f, attrs.preferredRefreshRate, 0f);
+            c.resume();
+            scroll.scrollBy(0, 20);
+            assertEquals(12, attrs.preferredDisplayModeId);
+            attrs.preferredDisplayModeId = 15;
+            c.pause();
+            assertEquals(15, attrs.preferredDisplayModeId);
             assertEquals(0f, attrs.preferredRefreshRate, 0f);
         }
     }

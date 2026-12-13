@@ -681,26 +681,35 @@ internal object UiKit {
      * edge. When [clickable], the card also shows a ripple bounded by its rounded shape.
      */
     fun accentCard(context: Context, accent: Int, radiusRes: Int, clickable: Boolean): Drawable =
-        accentCard(context, accent, radiusRes, clickable, colors = null)
+        AccentCard(context, accent, radiusRes, clickable).background
 
-    fun accentCard(context: Context, accent: Int, radiusRes: Int, clickable: Boolean, colors: ListColors?): Drawable {
-        val radius = context.resources.getDimension(radiusRes)
-        val fill = colors?.surface ?: surfaceColor(context)
-        val surface = GradientDrawable().apply {
-            cornerRadius = radius
-            setColor(fill)
-            setStroke(dpInt(context, 1), context.getColor(R.color.ui_outline))
+    /** One instance per row. Recolor the wash without replacing the surface or the ripple. */
+    class AccentCard(context: Context, accent: Int, radiusRes: Int, clickable: Boolean, colors: ListColors? = null) {
+        private val washAlpha = if (isNight(context)) 0x30 else 0x1C
+        private val wash = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, washColors(accent))
+        val background: Drawable
+
+        init {
+            val radius = context.resources.getDimension(radiusRes)
+            val fill = colors?.surface ?: surfaceColor(context)
+            val surface = GradientDrawable().apply {
+                cornerRadius = radius
+                setColor(fill)
+                setStroke(dpInt(context, 1), context.getColor(R.color.ui_outline))
+            }
+            wash.cornerRadius = radius
+            val layers = LayerDrawable(arrayOf<Drawable>(surface, wash))
+            background = if (clickable) {
+                RippleDrawable(ColorStateList.valueOf(context.getColor(R.color.ui_ripple)), layers, null)
+            } else {
+                layers
+            }
         }
-        val washAlpha = if (isNight(context)) 0x30 else 0x1C
-        val wash = GradientDrawable(
-            GradientDrawable.Orientation.LEFT_RIGHT,
+
+        private fun washColors(accent: Int) =
             intArrayOf(withAlpha(accent, washAlpha), withAlpha(accent, 0), withAlpha(accent, 0))
-        ).apply { cornerRadius = radius }
-        val layers = LayerDrawable(arrayOf<Drawable>(surface, wash))
-        if (!clickable) return layers
-        return RippleDrawable(
-            ColorStateList.valueOf(context.getColor(R.color.ui_ripple)), layers, null
-        )
+
+        fun setAccent(accent: Int) = wash.setColors(washColors(accent))
     }
 
     private val builtInIconCacheKb: Int = run {
@@ -772,6 +781,8 @@ internal object UiKit {
             } else {
                 decoded
             }
+            // Let RenderThread prepare the texture before the first frame that uses it.
+            finalBitmap.prepareToDraw()
             synchronized(builtInIconCache) {
                 builtInIconCache.put(cacheKey, finalBitmap)
             }
@@ -796,14 +807,18 @@ internal object UiKit {
         radiusDp: Float
     ) {
         val ctx = frame.context
-        val frameTag = "${desc.iconFrameColor}:$radiusDp"
-        if (frame.tag != frameTag) {
+        val frameShape = frame.tag as? GradientDrawable
+        val radius = dp(ctx, radiusDp)
+        if (frameShape == null || frame.background !== frameShape) {
             frame.background = GradientDrawable().apply {
-                cornerRadius = dp(ctx, radiusDp)
+                cornerRadius = radius
                 setColor(desc.iconFrameColor)
             }
             frame.clipToOutline = true
-            frame.tag = frameTag
+            frame.tag = frame.background
+        } else {
+            if (frameShape.cornerRadius != radius) frameShape.cornerRadius = radius
+            if (frameShape.color?.defaultColor != desc.iconFrameColor) frameShape.setColor(desc.iconFrameColor)
         }
 
         val builtIn = GameCatalog.isBuiltInGameId(desc.id)
