@@ -1074,6 +1074,7 @@ static void usage(void)
 	puts("        --save-folder    Override save folder location");
 	puts("        --save-format    Specify the resume save file format. rsm (default) or json");
 	puts("        --encoding       Override script text encoding: auto (default), sjis, gbk, or utf8");
+	puts("        --fullscreen     Start in fullscreen mode");
 #ifdef ALICEHUB_WINDOWS
 	puts("       xsystem4 --render-benchmark[=quick|standard|high] [--benchmark-out <path>]");
 #endif
@@ -1109,6 +1110,7 @@ enum {
 	LOPT_SAVE_FOLDER,
 	LOPT_SAVE_FORMAT,
 	LOPT_ENCODING,
+	LOPT_FULLSCREEN,
 #ifdef DEBUGGER_ENABLED
 	LOPT_NODEBUG,
 	LOPT_DEBUG,
@@ -1887,6 +1889,7 @@ int main(int argc, char *argv[])
 			{ "save-folder",   required_argument, 0, LOPT_SAVE_FOLDER },
 			{ "save-format",   required_argument, 0, LOPT_SAVE_FORMAT },
 			{ "encoding",      required_argument, 0, LOPT_ENCODING },
+			{ "fullscreen",    no_argument,       0, LOPT_FULLSCREEN },
 #ifdef DEBUGGER_ENABLED
 			{ "nodebug",       no_argument,       0, LOPT_NODEBUG },
 			{ "debug",         no_argument,       0, LOPT_DEBUG },
@@ -1957,6 +1960,9 @@ int main(int argc, char *argv[])
 			} else {
 				WARNING("Invalid value for --save-format option: \"%s\"", optarg);
 			}
+			break;
+		case LOPT_FULLSCREEN:
+			config.fullscreen = true;
 			break;
 		case LOPT_ENCODING:
 			if (!strcasecmp(optarg, "auto")) {

@@ -82,9 +82,11 @@ public sealed partial class ImportPage : Page
         catch (Exception ex)
         {
             System.Diagnostics.Trace.TraceError(ex.ToString());
-            ResultText.Text = App.T("无法导入。请确认输入包含受支持的游戏，并检查可用空间和权限。",
-                "Could not import. Make sure the selected files contain a supported game, and check free space and permissions.",
-                "インポートできませんでした。選択したファイルに対応ゲームが含まれていること、空き容量と権限を確認してください。");
+            ResultText.Text = ex is InvalidDataException
+                ? App.T($"无法导入：{ex.Message}", $"Could not import: {ex.Message}", $"インポートできませんでした：{ex.Message}")
+                : App.T("无法导入。请确认输入包含受支持的游戏，并检查可用空间和权限。",
+                    "Could not import. Make sure the selected files contain a supported game, and check free space and permissions.",
+                    "インポートできませんでした。選択したファイルに対応ゲームが含まれていること、空き容量と権限を確認してください。");
             App.MainAppWindow?.ShowBanner(ResultText.Text, isError: true);
         }
         finally

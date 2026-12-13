@@ -7001,7 +7001,8 @@ alicehub_patch_replace(patched_ags_cpp
   [=[	SDL_SetWindowSize(g_window, window_width, window_height);
 	SDL_RenderSetLogicalSize(g_renderer, window_width, window_height);]=]
   [=[#if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__)
-	SDL_SetWindowSize(g_window, window_width, window_height);
+	if (!(SDL_GetWindowFlags(g_window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)))
+		SDL_SetWindowSize(g_window, window_width, window_height);
 #endif
 	SDL_RenderSetLogicalSize(g_renderer, window_width, window_height);]=]
   "AGS::AGS skip SDL_SetWindowSize on mobile")
@@ -7289,7 +7290,8 @@ alicehub_patch_replace(patched_ags_cpp
 			scanline_texture = NULL;
 		}
 #if !defined(__ANDROID__) && !defined(ALICEHUB_IOS) && !defined(__SWITCH__)
-		SDL_SetWindowSize(g_window, window_width, window_height);
+		if (!(SDL_GetWindowFlags(g_window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)))
+			SDL_SetWindowSize(g_window, window_width, window_height);
 #endif
 		SDL_RenderSetLogicalSize(g_renderer, window_width, window_height);
 		sdlTexture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, screen_width, screen_height);
@@ -7799,6 +7801,14 @@ alicehub_patch_replace(patched_sdlmain_cpp
 	g_renderer = SDL_CreateRenderer(g_window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
 	if (!g_renderer)
 		g_renderer = SDL_CreateRenderer(g_window, -1, 0);
+#ifdef ALICEHUB_WINDOWS
+	{
+		const char *fs_env = getenv("ALICEHUB_FULLSCREEN");
+		if (fs_env && (!strcmp(fs_env, "1") || !strcmp(fs_env, "true") || !strcmp(fs_env, "on"))) {
+			SDL_SetWindowFullscreen(g_window, SDL_WINDOW_FULLSCREEN_DESKTOP);
+		}
+	}
+#endif
 #endif]=]
   "sdlmain.cpp VSync and Android developer renderer with fallback")
 alicehub_patch_replace(patched_sdlmain_cpp
@@ -8177,7 +8187,7 @@ elseif(ALICEHUB_LINUX)
   endif()
   string(REPLACE "${fatal_dialog}" "\talicehub_switch_set_launch_error(buf);\n\t{\n\t\tconst char *err_file = getenv(\"ALICEHUB_ERROR_FILE\");\n\t\tif (!err_file || !*err_file)\n\t\t\tSDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, \"system3\", buf, g_window);\n\t}" linux_main "${linux_main}")
   set(sdlmain_source "${CMAKE_CURRENT_BINARY_DIR}/sdlmain.cpp")
-  file(CONFIGURE OUTPUT "${sdlmain_source}" CONTENT "#include <stdlib.h>\n#include \"launcher.h\"\n#include \"hub/controller_runtime.h\"\n${linux_main}" @ONLY)
+  file(CONFIGURE OUTPUT "${sdlmain_source}" CONTENT "#include <stdlib.h>\n#include <string.h>\n#include \"launcher.h\"\n#include \"hub/controller_runtime.h\"\n${linux_main}" @ONLY)
   find_package(ZLIB REQUIRED)
   find_package(Threads REQUIRED)
   target_sources(system3 PRIVATE

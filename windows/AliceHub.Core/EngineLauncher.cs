@@ -244,6 +244,16 @@ public static class EngineLauncher
         // F29: Target FPS (all engines)
         SetTrackedEnv("ALICEHUB_TARGET_FPS", resolvedConfig.EffectiveTargetFps.ToString(CultureInfo.InvariantCulture));
 
+        // F29: Launch fullscreen (all three engines via ALICEHUB_FULLSCREEN + engine-specific CLI flags)
+        if (resolvedConfig.EffectiveFullscreen)
+        {
+            SetTrackedEnv("ALICEHUB_FULLSCREEN", "1");
+        }
+        else
+        {
+            psi.Environment.Remove("ALICEHUB_FULLSCREEN");
+        }
+
         // F29: VSync override (System 4 and System 3.5)
         if (resolvedConfig.Capabilities.SupportsVsyncOverride &&
             resolvedConfig.EffectiveVsyncMode != DisplayAudioSettings.VsyncAuto)
@@ -336,6 +346,8 @@ public static class EngineLauncher
                     psi.ArgumentList.Add("--encoding");
                     psi.ArgumentList.Add(normalizedEncoding);
                 }
+                if (resolvedConfig.EffectiveFullscreen)
+                    psi.ArgumentList.Add("--fullscreen");
                 foreach (string arg in extraArgs)
                     psi.ArgumentList.Add(arg);
                 psi.ArgumentList.Add(target);

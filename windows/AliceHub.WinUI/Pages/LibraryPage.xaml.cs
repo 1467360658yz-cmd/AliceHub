@@ -494,7 +494,6 @@ public sealed partial class LibraryPage : Page
         {
             if (game.IsLinked)
             {
-                using IDisposable guard = RunningGameTracker.Shared.AcquireMutationLock(game.InstanceId, game.FolderPath, game.SaveDirectory, "unlink");
                 LinkedFolders.Unlink(App.DataRoot, game.FolderPath);
             }
             else

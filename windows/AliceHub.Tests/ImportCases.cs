@@ -93,6 +93,13 @@ static class ImportCases
         File.WriteAllBytes(invalid, new byte[512]);
         int before = GameLibrary.ScanGames(installDir).Count;
         await MustReject([invalid]);
+        string corruptIso = Path.Combine(fixtureDir, "corrupt.iso");
+        File.WriteAllBytes(corruptIso, new byte[512]);
+        string? isoDiagnostic = null;
+        try { await GameImporter.ImportMediaAsync(installDir, [corruptIso]); }
+        catch (InvalidDataException ex) { isoDiagnostic = ex.Message; }
+        check(isoDiagnostic == "No supported ISO 9660 data track found in corrupt.iso.",
+            "Corrupt ISO returns a specific invalid-media diagnostic for the import UI");
         check(GameLibrary.ScanGames(installDir).Count == before &&
             !Directory.EnumerateFileSystemEntries(PortablePaths.GetStagingDirectory(installDir)).Any(),
             "Invalid disk reports an error and leaves no staged or installed data");
@@ -178,6 +185,20 @@ static class ImportCases
         GameEntry third = await GameImporter.ImportFolderAsync(profile, source, true);
         check(third.SaveDirectory != first.SaveDirectory && third.SaveDirectory != second.SaveDirectory,
             "Reusing a source after unlink allocates a fresh save identity");
+        GameEntry libraryLink = GameLibrary.ScanGames(profile).Single();
+        bool blocked = false;
+        using (RunningGameTracker.Shared.AcquireMutationLock(libraryLink.InstanceId, libraryLink.FolderPath, libraryLink.SaveDirectory))
+        {
+            try { LinkedFolders.Unlink(profile, libraryLink.FolderPath); }
+            catch (GameInstanceBusyException) { blocked = true; }
+            check(blocked && GameLibrary.IsReparsePoint(libraryLink.FolderPath),
+                "Unlink leaves the junction in place while a conflicting library operation holds the lock");
+        }
+        LinkedFolders.Unlink(profile, libraryLink.FolderPath);
+        check(GameLibrary.ScanGames(profile).Count == 0 && !GameLibrary.IsReparsePoint(libraryLink.FolderPath) &&
+            File.ReadAllText(Path.Combine(oldSaves, "slot.asd")) == "original" &&
+            Directory.Exists(libraryLink.SaveDirectory),
+            "Library unlink removes the junction with one guard and preserves the source and isolated saves");
         Console.WriteLine("Linked fixtures: independent saves, broken link discovery, relink and unlink");
     }
 

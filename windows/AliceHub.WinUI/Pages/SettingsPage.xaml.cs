@@ -172,9 +172,9 @@ public sealed partial class SettingsPage : Page
                 "System 3.5 と System 3 に適用（System 4 は OpenGL を直接使用）。");
             FullscreenHint.Text = Strings.T(
                 lang,
-                "启动时自动应用到 System 3.5（System 4 / System 3 可在运行中按 Alt+Enter 切换）。",
-                "Applied at launch for System 3.5 (System 4 / System 3 toggle fullscreen with Alt+Enter).",
-                "System 3.5 の起動時に適用（System 4 / System 3 は実行中に Alt+Enter で切替）。");
+                "适用于所有三个引擎（System 4、System 3.5 与 System 1–3），启动时直接进入全屏。",
+                "Applies to all three engines (System 4, System 3.5, and System 1–3) at launch.",
+                "3 エンジンすべて（System 4 / System 3.5 / System 1–3）の起動時にフルスクリーンを適用します。");
             AudioDriverHint.Text = Strings.T(
                 lang,
                 "适用于所有三个引擎（SDL_AUDIODRIVER），切换后下次启动生效。",
@@ -206,7 +206,7 @@ public sealed partial class SettingsPage : Page
             ? Strings.T(lang, "已启用：启动时传递 SDL 2D 渲染驱动。", "Supported: sets SDL 2D render driver at launch.", "対応：起動時に SDL 2D レンダードライバーを指定します。")
             : caps.GetUnsupportedReason("renderer2d", lang);
         FullscreenHint.Text = caps.SupportsLaunchFullscreen
-            ? Strings.T(lang, "已启用：启动时传递 -fullscreen。", "Supported: passes -fullscreen at launch.", "対応：起動時に -fullscreen を渡します。")
+            ? Strings.T(lang, "已启用：启动时直接进入全屏。", "Supported: launches directly in fullscreen.", "対応：起動時に直接フルスクリーンで開始します。")
             : caps.GetUnsupportedReason("fullscreen", lang);
         AudioDriverHint.Text = Strings.T(
             lang,

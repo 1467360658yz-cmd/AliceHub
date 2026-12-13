@@ -1694,6 +1694,13 @@ int gfx_init(void)
 	window_flags |= SDL_WINDOW_FULLSCREEN | SDL_WINDOW_ALLOW_HIGHDPI;
 #elif defined(__SWITCH__)
 	window_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+#else
+	{
+		const char *fs_env = SDL_getenv("ALICEHUB_FULLSCREEN");
+		bool env_fullscreen = fs_env && (!strcmp(fs_env, "1") || !strcmp(fs_env, "true") || !strcmp(fs_env, "on"));
+		if (config.fullscreen || env_fullscreen)
+			window_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+	}
 #endif
 	gfx_create_window_and_context(window_flags);
 #ifdef ALICEHUB_IOS

@@ -58,6 +58,7 @@ struct config {
 
 	bool joypad;
 	bool echo;
+	bool fullscreen;
 	float text_x_scale;
 	bool manual_text_x_scale;
 	enum resume_save_format save_format;

@@ -2234,12 +2234,12 @@ try
     EngineDisplayAudioCapabilities capS4 = DisplayAudioSettings.GetCapabilities(GameEngine.System4);
     EngineDisplayAudioCapabilities capS35 = DisplayAudioSettings.GetCapabilities(GameEngine.System35);
     EngineDisplayAudioCapabilities capS3 = DisplayAudioSettings.GetCapabilities(GameEngine.System3);
-    Check(!capS4.SupportsLaunchFullscreen && capS4.SupportsTargetFps && capS4.SupportsVsyncOverride && !capS4.SupportsRenderer2D && capS4.SupportsAudioDriver && !capS4.SupportsMidiSoundFont,
-        "F29/F30 capabilities for System 4 disable launch fullscreen, 2D renderer, and MIDI/SoundFont");
+    Check(capS4.SupportsLaunchFullscreen && capS4.SupportsTargetFps && capS4.SupportsVsyncOverride && !capS4.SupportsRenderer2D && capS4.SupportsAudioDriver && !capS4.SupportsMidiSoundFont,
+        "F29/F30 capabilities for System 4 enable launch fullscreen/FPS/VSync/audio and disable 2D renderer and MIDI/SoundFont");
     Check(capS35.SupportsLaunchFullscreen && capS35.SupportsTargetFps && capS35.SupportsVsyncOverride && capS35.SupportsRenderer2D && capS35.SupportsAudioDriver && capS35.SupportsMidiSoundFont,
         "F29/F30 capabilities for System 3.5 enable fullscreen, FPS, VSync, 2D renderer, audio, and MIDI/SoundFont");
-    Check(!capS3.SupportsLaunchFullscreen && capS3.SupportsTargetFps && !capS3.SupportsVsyncOverride && capS3.SupportsRenderer2D && capS3.SupportsAudioDriver && !capS3.SupportsMidiSoundFont,
-        "F29/F30 capabilities for System 3 disable launch fullscreen, VSync override, and MIDI/SoundFont");
+    Check(capS3.SupportsLaunchFullscreen && capS3.SupportsTargetFps && !capS3.SupportsVsyncOverride && capS3.SupportsRenderer2D && capS3.SupportsAudioDriver && !capS3.SupportsMidiSoundFont,
+        "F29/F30 capabilities for System 3 enable launch fullscreen/FPS/2D renderer/audio and disable VSync override and MIDI/SoundFont");
     Check(!string.IsNullOrWhiteSpace(capS4.GetUnsupportedReason("renderer2d", "zh")) &&
           !string.IsNullOrWhiteSpace(capS3.GetUnsupportedReason("vsync", "en")) &&
           !string.IsNullOrWhiteSpace(capS4.GetUnsupportedReason("midi", "ja")),
@@ -2310,19 +2310,22 @@ try
         ProcessStartInfo psiS4 = EngineLauncher.BuildLaunchInfo(f29Sys4, f29Reloaded, f2930Root, f2930BaseDir, out ResolvedDisplayAudioConfig resS4);
         Check(psiS4.Environment["ALICEHUB_TARGET_FPS"] == "120" &&
               psiS4.Environment["ALICEHUB_FORCE_VSYNC"] == "on" &&
+              psiS4.Environment["ALICEHUB_FULLSCREEN"] == "1" &&
               psiS4.Environment["SDL_AUDIODRIVER"] == "directsound" &&
               !psiS4.Environment.ContainsKey("ALICEHUB_2D_RENDERER") &&
               !psiS4.Environment.ContainsKey("SDL_RENDER_DRIVER") &&
+              psiS4.ArgumentList.Contains("--fullscreen") &&
               !psiS4.ArgumentList.Contains("-fullscreen") &&
-              !psiS4.ArgumentList.Contains("--fullscreen") &&
               !psiS4.ArgumentList.Contains("-Me") &&
+              resS4.EffectiveFullscreen &&
               resS4.HasInstanceOverride,
-            "System 4 applies per-instance FPS/VSync/AudioDriver and omits unsupported fullscreen/2D-renderer/MIDI flags");
+            "System 4 applies launch fullscreen (--fullscreen + ALICEHUB_FULLSCREEN=1) and per-instance FPS/VSync/AudioDriver while omitting 2D-renderer/MIDI");
 
         ProcessStartInfo psiS35 = EngineLauncher.BuildLaunchInfo(f29Sys35, f29Reloaded, f2930Root, f2930BaseDir, out ResolvedDisplayAudioConfig resS35);
         Check(psiS35.Environment["ALICEHUB_TARGET_FPS"] == "90" &&
               psiS35.Environment["ALICEHUB_FORCE_VSYNC"] == "off" &&
               psiS35.Environment["SDL_RENDER_VSYNC"] == "0" &&
+              psiS35.Environment["ALICEHUB_FULLSCREEN"] == "1" &&
               psiS35.Environment["ALICEHUB_2D_RENDERER"] == "direct3d11" &&
               psiS35.Environment["SDL_RENDER_DRIVER"] == "direct3d11" &&
               psiS35.Environment["SDL_AUDIODRIVER"] == "wasapi" &&
@@ -2333,15 +2336,37 @@ try
               !resS35.HasFallbacks,
             "System 3.5 applies FPS, VSync, 2D renderer, fullscreen, WASAPI audio, and custom RIFF/sfbk SoundFont (-Me)");
 
-        ProcessStartInfo psiS3 = EngineLauncher.BuildLaunchInfo(f29Sys3, f29Reloaded, f2930Root, f2930BaseDir, out _);
+        ProcessStartInfo psiS3 = EngineLauncher.BuildLaunchInfo(f29Sys3, f29Reloaded, f2930Root, f2930BaseDir, out ResolvedDisplayAudioConfig resS3);
         Check(psiS3.Environment["ALICEHUB_TARGET_FPS"] == "90" &&
+              psiS3.Environment["ALICEHUB_FULLSCREEN"] == "1" &&
               psiS3.Environment["ALICEHUB_2D_RENDERER"] == "direct3d11" &&
               psiS3.Environment["SDL_RENDER_DRIVER"] == "direct3d11" &&
               psiS3.Environment["SDL_AUDIODRIVER"] == "wasapi" &&
               !psiS3.Environment.ContainsKey("ALICEHUB_FORCE_VSYNC") &&
               !psiS3.ArgumentList.Contains("-fullscreen") &&
-              !psiS3.ArgumentList.Contains("-Me"),
-            "System 3 applies FPS, 2D renderer, and audio driver while omitting unsupported VSync/fullscreen/MIDI overrides");
+              !psiS3.ArgumentList.Contains("-Me") &&
+              resS3.EffectiveFullscreen,
+            "System 3 applies launch fullscreen (ALICEHUB_FULLSCREEN=1), FPS, 2D renderer, and audio driver while omitting unsupported VSync/MIDI overrides");
+
+        // Verify disabling fullscreen per-instance suppresses fullscreen flags/env on System 4 and System 3
+        f29Reloaded.GameDisplayAudioOverrides[f29LocalKey] = new GameDisplayAudioOverride { Fullscreen = false };
+        ProcessStartInfo psiS4Windowed = EngineLauncher.BuildLaunchInfo(f29Sys4, f29Reloaded, f2930Root, f2930BaseDir, out ResolvedDisplayAudioConfig resS4Win);
+        Check(!resS4Win.EffectiveFullscreen &&
+              !psiS4Windowed.ArgumentList.Contains("--fullscreen") &&
+              !psiS4Windowed.Environment.ContainsKey("ALICEHUB_FULLSCREEN"),
+            "System 4 per-instance Fullscreen=false override omits --fullscreen and ALICEHUB_FULLSCREEN");
+        f29Reloaded.Fullscreen = false;
+        ProcessStartInfo psiS3Windowed = EngineLauncher.BuildLaunchInfo(f29Sys3, f29Reloaded, f2930Root, f2930BaseDir, out ResolvedDisplayAudioConfig resS3Win);
+        Check(!resS3Win.EffectiveFullscreen &&
+              !psiS3Windowed.Environment.ContainsKey("ALICEHUB_FULLSCREEN"),
+            "System 3 with Fullscreen=false omits ALICEHUB_FULLSCREEN");
+        f29Reloaded.Fullscreen = true;
+        f29Reloaded.GameDisplayAudioOverrides[f29LocalKey] = new GameDisplayAudioOverride
+        {
+            TargetFps = 120,
+            VsyncMode = "on",
+            AudioDriver = "directsound",
+        };
 
         // 11e. F29 Running-game policy: detects settings drift while game is running
         EngineLauncher.RegisterRunningLaunchForPolicy(

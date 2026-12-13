@@ -236,7 +236,7 @@ public sealed record EngineDisplayAudioCapabilities(
     {
         GameEngine.System4 => new EngineDisplayAudioCapabilities(
             Engine: GameEngine.System4,
-            SupportsLaunchFullscreen: false,
+            SupportsLaunchFullscreen: true,
             SupportsTargetFps: true,
             SupportsVsyncOverride: true,
             SupportsRenderer2D: false,
@@ -252,7 +252,7 @@ public sealed record EngineDisplayAudioCapabilities(
             SupportsMidiSoundFont: true),
         GameEngine.System3 => new EngineDisplayAudioCapabilities(
             Engine: GameEngine.System3,
-            SupportsLaunchFullscreen: false,
+            SupportsLaunchFullscreen: true,
             SupportsTargetFps: true,
             SupportsVsyncOverride: false,
             SupportsRenderer2D: true,
@@ -270,16 +270,6 @@ public sealed record EngineDisplayAudioCapabilities(
 
     public string GetUnsupportedReason(string settingKey, string lang) => (Engine, settingKey) switch
     {
-        (GameEngine.System4, "fullscreen") => Strings.T(
-            lang,
-            "System 4 无启动全屏参数，运行中可按 Alt+Enter 切换全屏",
-            "System 4 has no launch fullscreen flag; press Alt+Enter while playing",
-            "System 4 には起動時フルスクリーン引数がありません（プレイ中に Alt+Enter で切替）"),
-        (GameEngine.System3, "fullscreen") => Strings.T(
-            lang,
-            "System 3 无启动全屏参数，运行中可按 Alt+Enter 切换全屏",
-            "System 3 has no launch fullscreen flag; press Alt+Enter while playing",
-            "System 3 には起動時フルスクリーン引数がありません（プレイ中に Alt+Enter で切替）"),
         (GameEngine.System3, "vsync") => Strings.T(
             lang,
             "System 3 Windows 渲染器固定开启 VSync",
