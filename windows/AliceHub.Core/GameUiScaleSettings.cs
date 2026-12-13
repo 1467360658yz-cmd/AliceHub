@@ -92,20 +92,65 @@ public static class GameUiScaleSettings
         }
     }
 
-    private static int? ReadScale(JsonObject? config, string mapName, string key) =>
-        config?[mapName] is JsonObject map && map[key] is JsonValue scale && scale.TryGetValue(out int value)
-            ? value
-            : null;
+    private static int? ReadScale(JsonObject? config, string mapName, string key)
+    {
+        if (config?[mapName] is not JsonObject map)
+            return null;
+        if (TryReadScaleExactOrIgnoreCase(map, key, out int direct))
+            return direct;
+        if (GameInstanceIdentity.TryGetLegacyExternalInstanceId(key, out string legacyKey) &&
+            TryReadScaleExactOrIgnoreCase(map, legacyKey, out int legacy))
+            return legacy;
+        return null;
+    }
+
+    private static bool TryReadScaleExactOrIgnoreCase(JsonObject map, string key, out int value)
+    {
+        if (map[key] is JsonValue exact && exact.TryGetValue(out value))
+            return true;
+        foreach (KeyValuePair<string, JsonNode?> entry in map)
+        {
+            if (string.Equals(entry.Key, key, StringComparison.OrdinalIgnoreCase) &&
+                entry.Value is JsonValue candidate && candidate.TryGetValue(out value))
+                return true;
+        }
+        value = default;
+        return false;
+    }
+
+    private static bool RemoveMatchingKeys(JsonObject map, string key, string? keepExactKey = null)
+    {
+        bool hasLegacy = GameInstanceIdentity.TryGetLegacyExternalInstanceId(key, out string legacyKey);
+        List<string>? toRemove = null;
+        foreach (KeyValuePair<string, JsonNode?> entry in map)
+        {
+            if (keepExactKey is not null && string.Equals(entry.Key, keepExactKey, StringComparison.Ordinal))
+                continue;
+            if (string.Equals(entry.Key, key, StringComparison.OrdinalIgnoreCase) ||
+                (hasLegacy && string.Equals(entry.Key, legacyKey, StringComparison.OrdinalIgnoreCase)))
+            {
+                (toRemove ??= []).Add(entry.Key);
+            }
+        }
+        if (toRemove is null)
+            return false;
+        foreach (string stale in toRemove)
+            map.Remove(stale);
+        return true;
+    }
 
     private static bool SetScale(JsonObject config, string mapName, string key, int value, int defaultValue)
     {
         if (value == defaultValue)
-            return config[mapName] is JsonObject existing && existing.Remove(key);
+            return config[mapName] is JsonObject existing && RemoveMatchingKeys(existing, key);
 
-        if (ReadScale(config, mapName, key) == value)
-            return false;
         if (config[mapName] is not JsonObject map)
             config[mapName] = map = new JsonObject();
+
+        bool removedStale = RemoveMatchingKeys(map, key, keepExactKey: key);
+        if (map[key] is JsonValue current && current.TryGetValue(out int existingValue) && existingValue == value)
+            return removedStale;
+
         map[key] = value;
         return true;
     }

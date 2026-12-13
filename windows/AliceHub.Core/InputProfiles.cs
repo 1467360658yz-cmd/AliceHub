@@ -49,11 +49,23 @@ public sealed class InputProfile
 
 public static class InputProfiles
 {
-    private static readonly System.Reflection.PropertyInfo? SharedInstanceId = typeof(GameEntry).GetProperty("InstanceId");
-
-    public static InputProfile Load(string dataRoot, GameEntry? game = null) =>
-        (game is not null ? Read(ProfilePath(dataRoot, game)) : null) ??
-        Read(ProfilePath(dataRoot, null)) ?? new InputProfile();
+    public static InputProfile Load(string dataRoot, GameEntry? game = null)
+    {
+        if (game is not null)
+        {
+            InputProfile? direct = Read(ProfilePath(dataRoot, game));
+            if (direct is not null)
+                return direct;
+            if (!game.IsLinked &&
+                GameInstanceIdentity.TryGetLegacyExternalInstanceId(InstanceId(dataRoot, game), out string legacyId))
+            {
+                InputProfile? legacy = Read(ProfilePathForInstanceId(dataRoot, legacyId));
+                if (legacy is not null)
+                    return legacy;
+            }
+        }
+        return Read(ProfilePath(dataRoot, null)) ?? new InputProfile();
+    }
 
     public static void Save(string dataRoot, InputProfile profile, GameEntry? game = null)
     {
@@ -97,29 +109,15 @@ public static class InputProfiles
     }
 
     private static string ProfilePath(string dataRoot, GameEntry? game) =>
-        Path.Combine(dataRoot, "windows-input",
-            game is null ? "default.json" : Digest(InstanceId(dataRoot, game)) + ".json");
+        game is null
+            ? Path.Combine(dataRoot, "windows-input", "default.json")
+            : ProfilePathForInstanceId(dataRoot, InstanceId(dataRoot, game));
 
-    private static string InstanceId(string dataRoot, GameEntry game)
-    {
-        if (SharedInstanceId?.GetValue(game) is string { Length: > 0 } shared)
-            return shared;
+    private static string ProfilePathForInstanceId(string dataRoot, string instanceId) =>
+        Path.Combine(dataRoot, "windows-input", Digest(instanceId.ToLowerInvariant()) + ".json");
 
-        string path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(game.FolderPath));
-        string relative = Path.GetRelativePath(dataRoot, path).Replace('\\', '/');
-        if (!game.IsLinked && !Path.IsPathRooted(relative) && relative is not "." and not ".." &&
-            !relative.StartsWith("../", StringComparison.Ordinal))
-            return relative.ToLowerInvariant();
-
-        string target = path;
-        if (game.IsLinked)
-        {
-            try { target = new DirectoryInfo(path).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? path; }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-        }
-        return $"linked/{Path.GetFileName(path).ToLowerInvariant()}__{Digest(target.ToLowerInvariant())[..12]}";
-    }
+    private static string InstanceId(string dataRoot, GameEntry game) =>
+        GameInstanceIdentity.ResolveInstanceId(game, dataRoot);
 
     private static string Digest(string text) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();

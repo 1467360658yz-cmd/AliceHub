@@ -143,9 +143,11 @@ public sealed class RunningGameTracker : IRunningGameTracker
             baseDir,
             tracker: this).RunningState;
 
-    internal bool TryFocusSameInstance(GameEntry game, out Process? existingProcess, out RunningGameState state)
+    internal bool TryFocusSameInstance(GameEntry game, out Process? existingProcess, out RunningGameState state, string? dataRoot = null)
     {
         string normalizedFolder = GameInstanceIdentity.NormalizePath(game.FolderPath);
+        string resolvedInstanceId = GameInstanceIdentity.ResolveInstanceId(game, dataRoot);
+
         RunningGameState? changedTo = null;
         int? focusPid = null;
         existingProcess = null;
@@ -158,7 +160,7 @@ public sealed class RunningGameTracker : IRunningGameTracker
             if (_state.IsRunning && _activeProcess is not null)
             {
                 bool sameInstance =
-                    string.Equals(_state.InstanceId, game.InstanceId, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(_state.InstanceId, resolvedInstanceId, StringComparison.OrdinalIgnoreCase) ||
                     PathsOverlap(normalizedFolder, _state.FolderPath);
                 if (sameInstance)
                 {
@@ -208,6 +210,7 @@ public sealed class RunningGameTracker : IRunningGameTracker
     {
         focusedExisting = false;
         string normalizedFolder = GameInstanceIdentity.NormalizePath(game.FolderPath);
+        string resolvedInstanceId = GameInstanceIdentity.ResolveInstanceId(game, resolvedDataRoot);
 
         RunningGameState? changedTo = null;
         Process? started = null;
@@ -220,7 +223,7 @@ public sealed class RunningGameTracker : IRunningGameTracker
             if (_state.IsRunning)
             {
                 bool sameInstance =
-                    string.Equals(_state.InstanceId, game.InstanceId, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(_state.InstanceId, resolvedInstanceId, StringComparison.OrdinalIgnoreCase) ||
                     PathsOverlap(normalizedFolder, _state.FolderPath);
                 if (sameInstance && _activeProcess is not null)
                 {
@@ -240,11 +243,11 @@ public sealed class RunningGameTracker : IRunningGameTracker
             }
 
             string resolvedSaveDir = SaveManagementService.ResolveSelectedDirectory(resolvedDataRoot, game);
-            ActiveMutation? conflict = FindConflictingMutationLocked(game.InstanceId, normalizedFolder, resolvedSaveDir);
+            ActiveMutation? conflict = FindConflictingMutationLocked(resolvedInstanceId, normalizedFolder, resolvedSaveDir);
             if (conflict is not null)
             {
                 throw new GameInstanceBusyException(
-                    game.InstanceId,
+                    resolvedInstanceId,
                     isRunning: false,
                     operation: conflict.Operation,
                     $"Cannot launch while '{conflict.Operation ?? "file operation"}' is in progress for this instance.");
@@ -253,7 +256,7 @@ public sealed class RunningGameTracker : IRunningGameTracker
             ProcessStartInfo psi = customStartInfo ?? EngineLauncher.BuildLaunchInfo(game, settings, resolvedDataRoot, baseDir);
             string launchTarget = psi.ArgumentList.Count > 0 ? psi.ArgumentList[^1] : normalizedFolder;
             started = _processStarter(psi);
-            AttachProcessLocked(started, game, normalizedFolder, resolvedSaveDir, launchTarget);
+            AttachProcessLocked(started, game, resolvedInstanceId, normalizedFolder, resolvedSaveDir, launchTarget);
             changedTo = _state;
         }
 
@@ -421,6 +424,7 @@ public sealed class RunningGameTracker : IRunningGameTracker
     private void AttachProcessLocked(
         Process process,
         GameEntry game,
+        string resolvedInstanceId,
         string normalizedFolder,
         string normalizedSaveDir,
         string launchTarget)
@@ -428,7 +432,7 @@ public sealed class RunningGameTracker : IRunningGameTracker
         _activeProcess = process;
         _state = new RunningGameState(
             IsRunning: true,
-            InstanceId: game.InstanceId,
+            InstanceId: resolvedInstanceId,
             TitleKey: game.TitleKey,
             FolderPath: normalizedFolder,
             SaveDirectory: normalizedSaveDir,
@@ -529,6 +533,17 @@ public sealed class RunningGameTracker : IRunningGameTracker
             return false;
         string na = GameInstanceIdentity.NormalizePath(a);
         string nb = GameInstanceIdentity.NormalizePath(b);
+        if (PathsOverlapNormalized(na, nb))
+            return true;
+        string ca = GameInstanceIdentity.ResolveCanonicalPath(na);
+        string cb = GameInstanceIdentity.ResolveCanonicalPath(nb);
+        return (!string.Equals(ca, na, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(cb, nb, StringComparison.OrdinalIgnoreCase)) &&
+               PathsOverlapNormalized(ca, cb);
+    }
+
+    private static bool PathsOverlapNormalized(string na, string nb)
+    {
         if (string.Equals(na, nb, StringComparison.OrdinalIgnoreCase))
             return true;
         string sep = Path.DirectorySeparatorChar.ToString();

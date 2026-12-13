@@ -2292,6 +2292,48 @@ try
         AudioDiagnostics.ProbeOverride = null;
         EngineLauncher.ClearRunningLaunchForPolicy();
     }
+    // 12. Legacy ext/<name>__<hash> -> linked/<name>__<hash> local upgrade compatibility & junction real-path lock
+    string upgradeRoot = Path.Combine(root, "upgrade-compat");
+    string upgradeExternal = Path.Combine(root, "upgrade-external", "RanceX");
+    Directory.CreateDirectory(upgradeExternal);
+    File.WriteAllText(Path.Combine(upgradeExternal, "System40.ini"), "GameName = \"RanceX\"\n");
+    File.WriteAllBytes(Path.Combine(upgradeExternal, "RanceX.ain"), [0x41, 0x49, 0x4E, 0x30]);
+    Directory.CreateDirectory(Path.Combine(upgradeExternal, "SaveData"));
+    File.WriteAllBytes(Path.Combine(upgradeExternal, "SaveData", "slot01.asd"), [1, 2, 3, 4]);
+
+    GameEntry linkedUpgrade = await GameImporter.ImportFolderAsync(upgradeRoot, upgradeExternal, linkWithJunction: true);
+    string newLinkedId = GameInstanceIdentity.ResolveInstanceId(linkedUpgrade, upgradeRoot);
+    Check(GameInstanceIdentity.TryGetLegacyExternalInstanceId(newLinkedId, out string legacyExtId) &&
+          legacyExtId.StartsWith("ext/", StringComparison.OrdinalIgnoreCase),
+        "Upgrade compat computes matching legacy ext/ alias for linked instance");
+
+    var legacySettings = new AppSettings();
+    legacySettings.SetSelectedInstanceId("rancex", legacyExtId);
+    legacySettings.PerGameEncodings[legacyExtId] = "gbk";
+    legacySettings.PerGameFontScales[legacyExtId] = 135;
+    legacySettings.Save(upgradeRoot);
+    AppSettings migratedSettings = AppSettings.Load(upgradeRoot);
+    Check(string.Equals(migratedSettings.GetSelectedInstanceId("rancex"), newLinkedId, StringComparison.OrdinalIgnoreCase) &&
+          migratedSettings.PerGameEncodings.TryGetValue(newLinkedId, out string? migratedEnc) && migratedEnc == "gbk" &&
+          migratedSettings.PerGameFontScales.TryGetValue(newLinkedId, out int migratedScale) && migratedScale == 135,
+        "Upgrade compat migrates legacy ext/ selection, encoding, and font scale to linked/ key without losing settings");
+
+    // Junction and its real target directory must mutually exclude mutations in RunningGameTracker
+    var junctionTracker = new RunningGameTracker();
+    using (IDisposable jLock = junctionTracker.AcquireMutationLock(newLinkedId, linkedUpgrade.FolderPath, null, "save-restore"))
+    {
+        bool realPathBlocked = !junctionTracker.TryAcquireMutationLock(
+            "other-instance", out IDisposable? conflicting, upgradeExternal, null, "mod-install");
+        conflicting?.Dispose();
+        Check(realPathBlocked, "RunningGameTracker enforces mutual exclusion between a junction and its real target path");
+    }
+
+    // Read-only library without .staging must not throw in RecoverInterruptedReinstalls
+    string noStagingRoot = Path.Combine(root, "no-staging-lib");
+    Directory.CreateDirectory(noStagingRoot);
+    Check(BinaryInstaller.RecoverInterruptedReinstalls(noStagingRoot) == 0 &&
+          !Directory.Exists(Path.Combine(noStagingRoot, ".staging")),
+        "RecoverInterruptedReinstalls does not create .staging when absent");
 }
 finally
 {

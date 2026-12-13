@@ -432,7 +432,7 @@ public static class EngineLauncher
         RuntimeSessionManager effectiveSessions = sessionManager ?? RuntimeSessionManager.Shared;
         string instanceId = RuntimeInstanceIdentity.ComputeInstanceId(game, resolvedDataRoot);
 
-        if (effectiveTracker.TryFocusSameInstance(game, out Process? existingProc, out RunningGameState existingState) &&
+        if (effectiveTracker.TryFocusSameInstance(game, out Process? existingProc, out RunningGameState existingState, resolvedDataRoot) &&
             existingProc is not null)
         {
             RuntimeGameSession? existingSession = effectiveSessions.GetSessionForInstance(instanceId);

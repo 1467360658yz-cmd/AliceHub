@@ -138,7 +138,7 @@ internal sealed class WebDavClient : IDisposable
             current = current.Length == 0 ? segment : current + "/" + segment;
             using var request = new HttpRequestMessage(new HttpMethod("MKCOL"), Address(current, true));
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
-            if (response.StatusCode == HttpStatusCode.MethodNotAllowed &&
+            if (response.StatusCode is HttpStatusCode.MethodNotAllowed or HttpStatusCode.Conflict or HttpStatusCode.BadRequest &&
                 await ListAsync(current, ct) is not null)
                 continue;
             response.EnsureSuccessStatusCode();

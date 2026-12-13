@@ -14,33 +14,11 @@ public static class RuntimeInstanceIdentity
     public static string ComputeInstanceId(GameEntry game, string dataRoot)
     {
         ArgumentNullException.ThrowIfNull(game);
-        return ComputeInstanceId(game.FolderPath, game.IsLinked, dataRoot);
+        return GameInstanceIdentity.ResolveInstanceId(game, dataRoot);
     }
 
-    public static string ComputeInstanceId(string folderPath, bool isLinked, string dataRoot)
-    {
-        var fullFolder = NormalizePath(folderPath);
-        var fullRoot = NormalizePath(dataRoot);
-
-        if (!isLinked && IsPathInsideRoot(fullFolder, fullRoot))
-        {
-            var rel = Path.GetRelativePath(fullRoot, fullFolder)
-                .Replace('\\', '/')
-                .Trim('/');
-            if (!string.IsNullOrEmpty(rel) && !rel.StartsWith("..", StringComparison.Ordinal))
-            {
-                return rel;
-            }
-        }
-
-        var leafName = Path.GetFileName(fullFolder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-        if (string.IsNullOrWhiteSpace(leafName))
-            leafName = "game";
-        leafName = SanitizeSegment(leafName);
-
-        var hash12 = ComputeShortSha256(fullFolder.ToLowerInvariant(), 12);
-        return $"linked/{leafName}__{hash12}";
-    }
+    public static string ComputeInstanceId(string folderPath, bool isLinked, string dataRoot) =>
+        GameInstanceIdentity.ComputeInstanceId(folderPath, dataRoot, isLinked);
 
     public static string GetInstanceRuntimeDirectory(string dataRoot, string instanceId)
     {
@@ -62,44 +40,6 @@ public static class RuntimeInstanceIdentity
         var dir = Path.Combine(GetRuntimeIpcRoot(dataRoot), launchId);
         Directory.CreateDirectory(dir);
         return dir;
-    }
-
-    private static string NormalizePath(string path)
-    {
-        try
-        {
-            return Path.GetFullPath(path)
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        }
-        catch
-        {
-            return path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        }
-    }
-
-    private static bool IsPathInsideRoot(string fullPath, string fullRoot)
-    {
-        if (string.IsNullOrEmpty(fullRoot))
-            return false;
-        if (string.Equals(fullPath, fullRoot, StringComparison.OrdinalIgnoreCase))
-            return true;
-        var rootWithSep = fullRoot.EndsWith(Path.DirectorySeparatorChar)
-            ? fullRoot
-            : fullRoot + Path.DirectorySeparatorChar;
-        return fullPath.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string SanitizeSegment(string value)
-    {
-        var sb = new StringBuilder(value.Length);
-        foreach (var ch in value)
-        {
-            if (char.IsLetterOrDigit(ch) || ch is '-' or '_' or '.')
-                sb.Append(ch);
-            else if (ch is ' ')
-                sb.Append('_');
-        }
-        return sb.Length > 0 ? sb.ToString() : "game";
     }
 
     private static string ComputeShortSha256(string input, int hexChars)

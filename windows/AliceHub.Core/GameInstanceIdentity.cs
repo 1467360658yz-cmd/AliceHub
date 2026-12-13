@@ -105,6 +105,48 @@ public static class GameInstanceIdentity
             ? game.InstanceId
             : ComputeInstanceId(game.FolderPath, dataRoot, game.IsLinked);
 
+    public static string ResolveSaveIdentityKey(GameEntry game, string? dataRoot) =>
+        game.HasExplicitSaveIdentityKey
+            ? game.SaveIdentityKey
+            : ComputeSaveIdentityKey(game.FolderPath, dataRoot, game.Engine, game.IsLinked);
+
+    public static string NormalizeLegacyInstanceId(string instanceId)
+    {
+        if (string.IsNullOrWhiteSpace(instanceId))
+            return instanceId;
+        string trimmed = instanceId.Trim();
+        if (trimmed.StartsWith("ext/", StringComparison.OrdinalIgnoreCase))
+            return "linked/" + trimmed[4..];
+        return trimmed;
+    }
+
+    public static bool TryGetLegacyExternalInstanceId(string instanceId, out string legacyId)
+    {
+        if (!string.IsNullOrWhiteSpace(instanceId) &&
+            instanceId.StartsWith("linked/", StringComparison.OrdinalIgnoreCase))
+        {
+            legacyId = "ext/" + instanceId[7..];
+            return true;
+        }
+        legacyId = string.Empty;
+        return false;
+    }
+
+    public static bool TryGetLegacyExternalSaveIdentityKey(string saveIdentityKey, out string legacyKey)
+    {
+        if (!string.IsNullOrWhiteSpace(saveIdentityKey))
+        {
+            int colon = saveIdentityKey.IndexOf(':');
+            if (colon > 0 && saveIdentityKey.AsSpan(colon + 1).StartsWith("linked/", StringComparison.OrdinalIgnoreCase))
+            {
+                legacyKey = saveIdentityKey[..(colon + 1)] + "ext/" + saveIdentityKey[(colon + 8)..];
+                return true;
+            }
+        }
+        legacyKey = string.Empty;
+        return false;
+    }
+
     public static string ComputeSaveIdentityKey(string folderPath, string? dataRoot, GameEngine engine, bool isLinked)
     {
         string instanceId = ComputeInstanceId(folderPath, dataRoot, isLinked);

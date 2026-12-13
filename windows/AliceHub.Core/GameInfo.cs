@@ -33,6 +33,7 @@ public sealed class GameEntry
     public OnlineInstallMetadata? OnlineInstall { get; init; }
 
     internal bool HasExplicitInstanceId => !string.IsNullOrWhiteSpace(_instanceId);
+    internal bool HasExplicitSaveIdentityKey => !string.IsNullOrWhiteSpace(_saveIdentityKey);
 
     /// <summary>
     /// Stable per-instance identity key shared across library, saves, engine settings, and running-state tracking.

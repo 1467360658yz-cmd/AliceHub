@@ -24,15 +24,27 @@ public sealed class SaveManagementService : ISaveManagementService
 
     public IReadOnlyList<SaveTarget> ListTargets(GameEntry instance)
     {
-        instances[instance.SaveIdentityKey] = instance;
+        string saveKey = GameInstanceIdentity.ResolveSaveIdentityKey(instance, dataRoot);
+        instances[saveKey] = instance;
         return Targets(dataRoot, instance);
     }
 
     private static string Key(string value) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value.ToUpperInvariant()))).ToLowerInvariant();
 
-    private static string ProfileRoot(string dataRoot, GameEntry game) =>
-        Path.Combine(dataRoot, "save-profiles", Key(game.SaveIdentityKey));
+    private static string ProfileRoot(string dataRoot, GameEntry game)
+    {
+        string saveKey = GameInstanceIdentity.ResolveSaveIdentityKey(game, dataRoot);
+        string current = Path.Combine(dataRoot, "save-profiles", Key(saveKey));
+        if (!Directory.Exists(current) && !game.IsLinked &&
+            GameInstanceIdentity.TryGetLegacyExternalSaveIdentityKey(saveKey, out string legacyKey))
+        {
+            string legacy = Path.Combine(dataRoot, "save-profiles", Key(legacyKey));
+            if (Directory.Exists(legacy))
+                return legacy;
+        }
+        return current;
+    }
 
     internal static string DefaultDirectory(string dataRoot, GameEntry game)
     {
@@ -60,7 +72,8 @@ public sealed class SaveManagementService : ISaveManagementService
         SaveManager.CheckLinks(selection);
         string selected = File.Exists(selection) ? File.ReadAllText(selection) : "default";
         string defaultDir = DefaultDirectory(dataRoot, game);
-        var entries = new List<SaveTarget> { new(new(game.SaveIdentityKey, "default"), "Default", defaultDir, false) };
+        string saveKey = GameInstanceIdentity.ResolveSaveIdentityKey(game, dataRoot);
+        var entries = new List<SaveTarget> { new(new(saveKey, "default"), "Default", defaultDir, false) };
         if (game.Engine == GameEngine.System4)
         {
             string effective = GameLibrary.ResolveEffectiveGameDirectory(game.FolderPath);
@@ -70,7 +83,7 @@ public sealed class SaveManagementService : ISaveManagementService
                 if (!SaveManager.SamePath(directory, defaultDir))
                 {
                     string relative = Path.GetRelativePath(effective, configured).Replace('\\', '/');
-                    entries.Add(new(new(game.SaveIdentityKey, "configured:" + Key(relative)), relative, directory, false));
+                    entries.Add(new(new(saveKey, "configured:" + Key(relative)), relative, directory, false));
                 }
             }
         }
@@ -81,7 +94,7 @@ public sealed class SaveManagementService : ISaveManagementService
             foreach (var info in new DirectoryInfo(profiles).EnumerateDirectories()
                          .Where(dir => (dir.Attributes & FileAttributes.ReparsePoint) == 0)
                          .OrderBy(dir => dir.Name, Paths))
-                entries.Add(new(new(game.SaveIdentityKey, "user:" + info.Name), info.Name, info.FullName, false));
+                entries.Add(new(new(saveKey, "user:" + info.Name), info.Name, info.FullName, false));
         }
         int active = entries.FindIndex(entry => Paths.Equals(entry.Id.Profile, selected));
         if (active < 0)
@@ -99,7 +112,9 @@ public sealed class SaveManagementService : ISaveManagementService
         if (name.Contains('/') || name.StartsWith('.'))
             throw new IOException("The target name must be a single visible folder name.");
         string root = ProfileRoot(dataRoot, instance);
-        using var guard = tracker.AcquireMutationLock(instance.InstanceId, instance.FolderPath,
+        string instanceId = GameInstanceIdentity.ResolveInstanceId(instance, dataRoot);
+        string saveKey = GameInstanceIdentity.ResolveSaveIdentityKey(instance, dataRoot);
+        using var guard = tracker.AcquireMutationLock(instanceId, instance.FolderPath,
             ResolveSelectedDirectory(dataRoot, instance), "creating a save target");
         var targets = ListTargets(instance);
         if (targets.Any(target => Paths.Equals(target.Name, name)))
@@ -108,7 +123,7 @@ public sealed class SaveManagementService : ISaveManagementService
         if (File.Exists(path) || Directory.Exists(path))
             throw new IOException($"A save target named '{name}' already exists.");
         Directory.CreateDirectory(path);
-        return new(new(instance.SaveIdentityKey, "user:" + name), name, path, false);
+        return new(new(saveKey, "user:" + name), name, path, false);
     }
 
     public void SelectTarget(GameEntry instance, SaveTargetId target)
@@ -384,9 +399,16 @@ public sealed class SaveManagementService : ISaveManagementService
         string root = BackupRoot(target.Id);
         foreach (string rel in SaveManager.Files(root, false).Where(path => path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)))
             yield return SaveManager.CheckedPath(root, rel);
+        if (!game.IsLinked && GameInstanceIdentity.TryGetLegacyExternalSaveIdentityKey(target.Id.Instance, out string legacyKey))
+        {
+            string legacyTargetRoot = BackupRoot(new SaveTargetId(legacyKey, target.Id.Profile));
+            foreach (string rel in SaveManager.Files(legacyTargetRoot, false).Where(path => path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)))
+                yield return SaveManager.CheckedPath(legacyTargetRoot, rel);
+        }
         // Old launcher and pre-reinstall backups identify only primary installs by folder name.
+        string instanceId = GameInstanceIdentity.ResolveInstanceId(game, dataRoot);
         if (target.Id.Profile != "default" || game.IsLinked ||
-            !Paths.Equals(game.InstanceId, "games/" + Path.GetFileName(game.FolderPath)))
+            !Paths.Equals(instanceId, "games/" + Path.GetFileName(game.FolderPath)))
             yield break;
         string legacyRoot = Path.Combine(dataRoot, "backups");
         string safeId = string.Concat(game.Id.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));

@@ -175,30 +175,54 @@ public sealed class OverlayManager
 
             string state = StateFile(patch);
             string? nextState = null;
+            string? prevStateBackup = null;
+            bool statePreCommitted = false;
             if (version is not null)
             {
                 nextState = Path.Combine(work, "next.json");
-                using var output = File.Create(nextState);
-                JsonSerializer.Serialize(output, new InstalledOverlay(version, next.Values.ToArray()));
-                output.Flush(flushToDisk: true);
-            }
-
-            foreach (var change in changes)
-            {
-                if (change.Source is null)
-                    File.Delete(change.Target);
-                else
+                using (var output = File.Create(nextState))
                 {
-                    CreateDirectories(Path.GetDirectoryName(change.Target)!, newDirectories);
-                    File.Move(change.Source, change.Target, overwrite: true);
+                    JsonSerializer.Serialize(output, new InstalledOverlay(version, next.Values.ToArray()));
+                    output.Flush(flushToDisk: true);
                 }
-                undo.Add((change.Target, change.Snapshot));
+                if (File.Exists(state))
+                    prevStateBackup = CopyToUnique(state, work);
+                File.Move(nextState, state, overwrite: true);
+                statePreCommitted = true;
             }
 
-            if (nextState is null)
-                File.Delete(state);
-            else
-                File.Move(nextState, state, overwrite: true);
+            try
+            {
+                foreach (var change in changes)
+                {
+                    if (change.Source is null)
+                        File.Delete(change.Target);
+                    else
+                    {
+                        CreateDirectories(Path.GetDirectoryName(change.Target)!, newDirectories);
+                        File.Move(change.Source, change.Target, overwrite: true);
+                    }
+                    undo.Add((change.Target, change.Snapshot));
+                }
+
+                if (nextState is null)
+                    File.Delete(state);
+            }
+            catch
+            {
+                if (statePreCommitted)
+                {
+                    try
+                    {
+                        if (prevStateBackup is not null && File.Exists(prevStateBackup))
+                            File.Move(prevStateBackup, state, overwrite: true);
+                        else if (File.Exists(state))
+                            File.Delete(state);
+                    }
+                    catch { }
+                }
+                throw;
+            }
         }
         catch (Exception failure)
         {

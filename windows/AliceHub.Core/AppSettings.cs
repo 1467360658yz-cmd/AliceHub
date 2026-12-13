@@ -33,7 +33,13 @@ public sealed class AppSettings
     public string LibrarySortMode { get; set; } = "catalog";
 
     // F08: Persisted active instance selection per title (TitleKey -> InstanceId).
-    public Dictionary<string, string> SelectedInstancesByTitle { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, string> _selectedInstancesByTitle = new(StringComparer.OrdinalIgnoreCase);
+
+    public Dictionary<string, string> SelectedInstancesByTitle
+    {
+        get => _selectedInstancesByTitle;
+        set => _selectedInstancesByTitle = WithInstanceComparer(value);
+    }
 
     public bool IsFavorite(string? titleKey)
     {
@@ -127,6 +133,43 @@ public sealed class AppSettings
         MidiMode = DisplayAudioSettings.NormalizeMidiMode(MidiMode);
         CustomSoundFontPath = DisplayAudioSettings.NormalizeSoundFontPath(CustomSoundFontPath);
 
+        _perGameFonts = MigrateLegacyInstanceMap(_perGameFonts);
+        _perGameEncodings = MigrateLegacyInstanceMap(_perGameEncodings);
+        _perGameFontScales = MigrateLegacyInstanceMap(_perGameFontScales);
+        _perGameScrollbarScales = MigrateLegacyInstanceMap(_perGameScrollbarScales);
+
+        if (FavoriteTitleKeys is not null && FavoriteTitleKeys.Count > 0)
+        {
+            var migratedFavorites = new List<string>(FavoriteTitleKeys.Count);
+            foreach (string raw in FavoriteTitleKeys)
+            {
+                if (string.IsNullOrWhiteSpace(raw))
+                    continue;
+                string migrated = MigrateLegacyTitleKey(raw);
+                if (!migratedFavorites.Any(k => string.Equals(k, migrated, StringComparison.OrdinalIgnoreCase)))
+                    migratedFavorites.Add(migrated);
+            }
+            FavoriteTitleKeys = migratedFavorites;
+        }
+
+        if (_selectedInstancesByTitle.Count > 0)
+        {
+            var migratedSelected = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach ((string rawTitleKey, string rawInstanceId) in _selectedInstancesByTitle)
+            {
+                if (string.IsNullOrWhiteSpace(rawTitleKey) || string.IsNullOrWhiteSpace(rawInstanceId))
+                    continue;
+                string titleKey = MigrateLegacyTitleKey(rawTitleKey);
+                string instanceId = GameInstanceIdentity.NormalizeLegacyInstanceId(rawInstanceId);
+                if (string.Equals(rawTitleKey.Trim(), titleKey, StringComparison.OrdinalIgnoreCase) ||
+                    !migratedSelected.ContainsKey(titleKey))
+                {
+                    migratedSelected[titleKey] = instanceId;
+                }
+            }
+            _selectedInstancesByTitle = migratedSelected;
+        }
+
         if (GameDisplayAudioOverrides is null)
         {
             GameDisplayAudioOverrides = new Dictionary<string, GameDisplayAudioOverride>(StringComparer.OrdinalIgnoreCase);
@@ -139,10 +182,43 @@ public sealed class AppSettings
             if (string.IsNullOrWhiteSpace(key) || value is null)
                 continue;
             value.Normalize();
-            if (!value.IsEmpty)
-                cleaned[key.Trim()] = value;
+            if (value.IsEmpty)
+                continue;
+            string migratedKey = GameInstanceIdentity.NormalizeLegacyInstanceId(key);
+            if (string.Equals(key.Trim(), migratedKey, StringComparison.OrdinalIgnoreCase) ||
+                !cleaned.ContainsKey(migratedKey))
+            {
+                cleaned[migratedKey] = value;
+            }
         }
         GameDisplayAudioOverrides = cleaned;
+    }
+
+    private static string MigrateLegacyTitleKey(string rawKey)
+    {
+        string trimmed = rawKey.Trim();
+        if (trimmed.StartsWith("custom:", StringComparison.OrdinalIgnoreCase))
+            return "custom:" + GameInstanceIdentity.NormalizeLegacyInstanceId(trimmed[7..]);
+        return trimmed;
+    }
+
+    private static Dictionary<string, T> MigrateLegacyInstanceMap<T>(Dictionary<string, T>? source)
+    {
+        var result = new Dictionary<string, T>(StringComparer.OrdinalIgnoreCase);
+        if (source is null)
+            return result;
+        foreach ((string key, T value) in source)
+        {
+            if (string.IsNullOrWhiteSpace(key))
+                continue;
+            string migratedKey = GameInstanceIdentity.NormalizeLegacyInstanceId(key);
+            if (string.Equals(key.Trim(), migratedKey, StringComparison.OrdinalIgnoreCase) ||
+                !result.ContainsKey(migratedKey))
+            {
+                result[migratedKey] = value;
+            }
+        }
+        return result;
     }
 
     public static AppSettings Load(string dataRoot)

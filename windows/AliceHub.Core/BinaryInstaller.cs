@@ -188,11 +188,14 @@ public static class BinaryInstaller
         string targetDir = Path.Combine(gamesDir, manifest.BaseName);
         string? prevBackupDir = null;
         IDisposable? mutationLock = null;
+        FileStream? installLock = null;
         bool movedToTarget = false;
 
         Interlocked.Increment(ref _activeInstalls);
         try
         {
+            string installLockPath = Path.Combine(stagingRoot, $".{Path.GetFileName(stagingDir)}.lock");
+            installLock = new FileStream(installLockPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
             Directory.CreateDirectory(stagingDir);
             string fullStageRoot = Path.GetFullPath(stagingDir) + Path.DirectorySeparatorChar;
 
@@ -309,7 +312,11 @@ public static class BinaryInstaller
         finally
         {
             try { mutationLock?.Dispose(); }
-            finally { Interlocked.Decrement(ref _activeInstalls); }
+            finally
+            {
+                try { installLock?.Dispose(); } catch { }
+                Interlocked.Decrement(ref _activeInstalls);
+            }
         }
     }
 
@@ -593,12 +600,11 @@ public static class BinaryInstaller
         if (Volatile.Read(ref _activeInstalls) > 0)
             return 0;
 
-        string stagingRoot = PortablePaths.GetStagingDirectory(dataRoot);
+        string stagingRoot = Path.Combine(Path.GetFullPath(dataRoot), ".staging");
         if (!Directory.Exists(stagingRoot))
             return 0;
 
-        string gamesDir = PortablePaths.GetGamesDirectory(dataRoot);
-        Directory.CreateDirectory(gamesDir);
+        string gamesDir = Path.Combine(Path.GetFullPath(dataRoot), "games");
 
         int recovered = 0;
         foreach (string dir in Directory.EnumerateDirectories(stagingRoot))
@@ -612,6 +618,7 @@ public static class BinaryInstaller
                 string targetDir = Path.Combine(gamesDir, originalName);
                 try
                 {
+                    Directory.CreateDirectory(gamesDir);
                     if (!Directory.Exists(targetDir))
                     {
                         Directory.Move(dir, targetDir);
@@ -631,10 +638,33 @@ public static class BinaryInstaller
 
             if (name.StartsWith("online-", StringComparison.OrdinalIgnoreCase))
             {
+                string lockPath = Path.Combine(stagingRoot, $".{name}.lock");
+                if (IsCrossProcessLockHeld(lockPath))
+                    continue;
                 try { GameLibrary.SafeDeleteTree(dir); } catch { }
+                try { if (File.Exists(lockPath)) File.Delete(lockPath); } catch { }
             }
         }
         return recovered;
+    }
+
+    private static bool IsCrossProcessLockHeld(string lockPath)
+    {
+        if (!File.Exists(lockPath))
+            return false;
+        try
+        {
+            using var probe = new FileStream(lockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            return false;
+        }
+        catch (IOException)
+        {
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public static List<OnlineCatalogItem> ParseCatalogJson(string json)
