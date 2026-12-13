@@ -9,10 +9,11 @@ namespace AliceHub.WinUI;
 
 public sealed partial class RuntimeControlWindow : Window
 {
-    private const int ExpandedWidth = 392;
+    private const int ExpandedWidth = 416;
     private const int ExpandedHeight = 620;
-    private const int CompactWidth = 360;
+    private const int CompactWidth = 392;
     private const int CompactHeight = 114;
+    private const double DefaultCaptionInsetWidth = 48;
 
     private readonly RuntimeGameSession _session;
     private readonly DispatcherTimer _pollTimer;
@@ -83,6 +84,17 @@ public sealed partial class RuntimeControlWindow : Window
             presenter.IsResizable = true;
         }
 
+        if (AppWindowTitleBar.IsCustomizationSupported())
+        {
+            AppWindowTitleBar titleBar = AppWindow.TitleBar;
+            titleBar.ButtonBackgroundColor = Microsoft.UI.Colors.Transparent;
+            titleBar.ButtonInactiveBackgroundColor = Microsoft.UI.Colors.Transparent;
+        }
+
+        RootGrid.Loaded += (_, _) => UpdateHeaderCaptionInset();
+        RootGrid.SizeChanged += (_, _) => UpdateHeaderCaptionInset();
+        UpdateHeaderCaptionInset();
+
         AppWindow.Resize(new SizeInt32(ExpandedWidth, ExpandedHeight));
 
         if (_session.Preferences.OverlayLeft is double left &&
@@ -97,6 +109,24 @@ public sealed partial class RuntimeControlWindow : Window
             {
                 // Ignore out-of-bounds saved position on changed monitor layout.
             }
+        }
+    }
+
+    private void UpdateHeaderCaptionInset()
+    {
+        try
+        {
+            double scale = RootGrid.XamlRoot?.RasterizationScale ?? 1.0;
+            if (scale <= 0)
+                scale = 1.0;
+            double captionWidth = AppWindowTitleBar.IsCustomizationSupported()
+                ? Math.Max(DefaultCaptionInsetWidth, Math.Ceiling(AppWindow.TitleBar.RightInset / scale))
+                : DefaultCaptionInsetWidth;
+            RightCaptionInsetColumn.Width = new GridLength(captionWidth);
+        }
+        catch
+        {
+            RightCaptionInsetColumn.Width = new GridLength(DefaultCaptionInsetWidth);
         }
     }
 
@@ -680,16 +710,6 @@ public sealed partial class RuntimeControlWindow : Window
                     }
                 }
             }
-            if (parts.Count == 0)
-            {
-                foreach (var prop in doc.RootElement.EnumerateObject())
-                {
-                    if (parts.Count >= 6)
-                        break;
-                    if (prop.Value.ValueKind is JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False or JsonValueKind.String)
-                        parts.Add($"{prop.Name}: {prop.Value}");
-                }
-            }
             if (parts.Count > 0)
                 return string.Join("  ·  ", parts);
         }
@@ -700,9 +720,9 @@ public sealed partial class RuntimeControlWindow : Window
 
         return Strings.T(
             lang,
-            $"引擎已连接 · 速度 {snapshot.SpeedPercent}%",
-            $"Connected · Speed {snapshot.SpeedPercent}%",
-            $"接続済み · 速度 {snapshot.SpeedPercent}%");
+            $"引擎已连接 · 速度 {snapshot.SpeedPercent}% · Ctrl 快进 {(snapshot.CtrlSkipEnabled ? "开启" : "关闭")}",
+            $"Connected · Speed {snapshot.SpeedPercent}% · Ctrl Skip {(snapshot.CtrlSkipEnabled ? "ON" : "OFF")}",
+            $"接続済み · 速度 {snapshot.SpeedPercent}% · Ctrl 早送り {(snapshot.CtrlSkipEnabled ? "オン" : "オフ")}");
     }
 
     private void ShowFeedback(string message, InfoBarSeverity severity = InfoBarSeverity.Informational)

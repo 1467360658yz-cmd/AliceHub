@@ -48,6 +48,26 @@ try
     InputProfileChecks.Run(root, Check);
     await RuntimeControlShutdownChecks.RunAsync(root, Check);
 
+    // GBK System40.ini GameName must not be mangled as Shift-JIS halfwidth-katakana mojibake,
+    // while authentic Shift-JIS System40.ini titles remain intact.
+    System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+    string gbkIniDir = Path.Combine(root, "gbk-ini-game");
+    Directory.CreateDirectory(gbkIniDir);
+    File.WriteAllBytes(
+        Path.Combine(gbkIniDir, "System40.ini"),
+        System.Text.Encoding.GetEncoding(936).GetBytes("GameName = \"《兰斯1》摘要版/Rance 1 Digest\"\r\n"));
+    Check(
+        GameLibrary.ReadGameTitle(gbkIniDir) == "《兰斯1》摘要版/Rance 1 Digest",
+        "GBK System40.ini GameName decodes cleanly without Shift-JIS halfwidth-katakana mojibake");
+    string sjisIniDir = Path.Combine(root, "sjis-ini-game");
+    Directory.CreateDirectory(sjisIniDir);
+    File.WriteAllBytes(
+        Path.Combine(sjisIniDir, "System40.ini"),
+        System.Text.Encoding.GetEncoding(932).GetBytes("GameName = \"ランス０２ －反逆の少女たち－\"\r\n"));
+    Check(
+        GameLibrary.ReadGameTitle(sjisIniDir) == "ランス０２ －反逆の少女たち－",
+        "Shift-JIS System40.ini GameName decodes cleanly");
+
     await ImportCases.RunAsync(root, packagedAppDir, Check);
     await ImportCases.CheckLinksAsync(root, Check);
     await OverlayChecks.RunAsync(root, Check);

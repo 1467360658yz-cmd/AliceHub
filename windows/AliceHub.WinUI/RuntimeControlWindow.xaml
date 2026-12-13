@@ -15,12 +15,13 @@
             x:Name="HeaderBar"
             Grid.Row="0"
             Background="{ThemeResource HubSurfaceBrush}"
-            Padding="14,10">
+            Padding="14,10,0,10">
             <Grid ColumnSpacing="8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition x:Name="RightCaptionInsetColumn" Width="48" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
                     <TextBlock

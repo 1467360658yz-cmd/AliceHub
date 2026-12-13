@@ -664,7 +664,8 @@ public static class GameLibrary
 
     private static string DecodeIniBytes(byte[] bytes)
     {
-        // Try strict UTF-8 first; fall back to Shift-JIS (CP932), then GBK (CP936).
+        // Try strict UTF-8 first; fall back to Shift-JIS (CP932), preferring GBK (CP936)
+        // when CP932 produces halfwidth-katakana mojibake that decodes cleanly as GBK CJK.
         try
         {
             return new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(bytes);
@@ -673,12 +674,31 @@ public static class GameLibrary
         {
         }
 
+        string? sjis = null;
         try
         {
-            return Encoding.GetEncoding(932, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback).GetString(bytes);
+            sjis = Encoding.GetEncoding(932, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback).GetString(bytes);
         }
         catch
         {
+        }
+
+        if (sjis is not null)
+        {
+            if (CountHalfwidthKatakana(sjis) < 3)
+                return sjis;
+
+            try
+            {
+                string gbk = Encoding.GetEncoding(936, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback).GetString(bytes);
+                if (CountHalfwidthKatakana(gbk) == 0 && CountCjkIdeographs(gbk) >= 2)
+                    return gbk;
+            }
+            catch
+            {
+            }
+
+            return sjis;
         }
 
         try
@@ -689,6 +709,28 @@ public static class GameLibrary
         {
             return Encoding.UTF8.GetString(bytes);
         }
+    }
+
+    private static int CountHalfwidthKatakana(string text)
+    {
+        int count = 0;
+        foreach (char c in text)
+        {
+            if (c is >= '\uFF61' and <= '\uFF9F')
+                count++;
+        }
+        return count;
+    }
+
+    private static int CountCjkIdeographs(string text)
+    {
+        int count = 0;
+        foreach (char c in text)
+        {
+            if (c is >= '\u4E00' and <= '\u9FFF')
+                count++;
+        }
+        return count;
     }
 
     public static string? FindCoverImage(string directory)
