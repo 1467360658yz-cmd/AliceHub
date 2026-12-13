@@ -168,14 +168,15 @@ internal static class TranslationUi
         var end = new CancellationTokenSource();
         SubtitleWindow? overlay = null;
         var dispatcher = App.MainAppWindow?.DispatcherQueue;
-        var listening = session.RunAsync(client, entry.Mode, (source, translation) =>
+        Task listening = Task.CompletedTask;
+        void ShowSubtitle(string source, string translation)
         {
             dispatcher?.TryEnqueue(() =>
             {
                 if (!end.IsCancellationRequested)
                     overlay?.ShowLine(source, translation);
             });
-        }, end.Token);
+        }
 
         EngineLauncher.EngineLaunchResult launchResult;
         try
@@ -184,7 +185,11 @@ internal static class TranslationUi
                 game,
                 App.Settings,
                 App.DataRoot,
-                configureLaunch: info => session.ConfigureLaunch(info, entry.Mode, settings.TimeoutSeconds));
+                configureLaunch: info =>
+                {
+                    session.ConfigureLaunch(info, entry.Mode, settings.TimeoutSeconds);
+                    listening = session.RunAsync(client, entry.Mode, ShowSubtitle, end.Token);
+                });
         }
         catch
         {

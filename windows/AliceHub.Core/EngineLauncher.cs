@@ -418,6 +418,21 @@ public static class EngineLauncher
         RunningGameState RunningState,
         bool FocusedExisting);
 
+    public static EngineLaunchResult? TryFocusRunningGame(
+        GameEntry game,
+        string dataRoot,
+        RunningGameTracker? tracker = null,
+        RuntimeSessionManager? sessionManager = null)
+    {
+        if (!(tracker ?? RunningGameTracker.Shared).TryFocusSameInstance(game, out Process? process, out RunningGameState state, dataRoot) ||
+            process is null)
+            return null;
+
+        string instanceId = RuntimeInstanceIdentity.ComputeInstanceId(game, dataRoot);
+        var session = (sessionManager ?? RuntimeSessionManager.Shared).GetSessionForInstance(instanceId);
+        return new EngineLaunchResult(process, session, state, FocusedExisting: true);
+    }
+
     public static EngineLaunchResult LaunchWithRuntimeSession(
         GameEntry game,
         AppSettings settings,
@@ -432,12 +447,8 @@ public static class EngineLauncher
         RuntimeSessionManager effectiveSessions = sessionManager ?? RuntimeSessionManager.Shared;
         string instanceId = RuntimeInstanceIdentity.ComputeInstanceId(game, resolvedDataRoot);
 
-        if (effectiveTracker.TryFocusSameInstance(game, out Process? existingProc, out RunningGameState existingState, resolvedDataRoot) &&
-            existingProc is not null)
-        {
-            RuntimeGameSession? existingSession = effectiveSessions.GetSessionForInstance(instanceId);
-            return new EngineLaunchResult(existingProc, existingSession, existingState, FocusedExisting: true);
-        }
+        if (TryFocusRunningGame(game, resolvedDataRoot, effectiveTracker, effectiveSessions) is { } focused)
+            return focused;
 
         RuntimeControlPreferences prefs = RuntimeControlPreferences.Load(resolvedDataRoot, instanceId);
         string launchId = $"{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}-{Guid.NewGuid().ToString("N")[..8]}";

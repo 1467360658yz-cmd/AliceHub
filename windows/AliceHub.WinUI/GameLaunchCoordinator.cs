@@ -27,15 +27,17 @@ internal static class GameLaunchCoordinator
                 PathsEqual(current.FolderPath, game.FolderPath);
             if (sameInstance)
             {
-                var focused = EngineLauncher.LaunchWithRuntimeSession(game, App.Settings, App.DataRoot);
-                return new GameLaunchOutcome(focused.RunningState, focused.RuntimeSession, FocusedExisting: true, SyncError: null);
+                if (EngineLauncher.TryFocusRunningGame(game, App.DataRoot) is { } focused)
+                    return new GameLaunchOutcome(focused.RunningState, focused.RuntimeSession, FocusedExisting: true, SyncError: null);
             }
-
-            throw new GameInstanceBusyException(
-                current.InstanceId ?? string.Empty,
-                isRunning: true,
-                operation: "launch",
-                $"Another game is already running (PID {current.ProcessId}). Return to or close it first.");
+            else
+            {
+                throw new GameInstanceBusyException(
+                    current.InstanceId ?? string.Empty,
+                    isRunning: true,
+                    operation: "launch",
+                    $"Another game is already running (PID {current.ProcessId}). Return to or close it first.");
+            }
         }
 
         string? syncError = null;

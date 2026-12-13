@@ -2052,6 +2052,9 @@ try
                   unifiedSessions.ActiveSession is null &&
                   !Directory.Exists(capturedIpcEnv!),
                 "Stopping the unified process clears RunningGameTracker, RuntimeSessionManager, and IPC directory");
+            Check(EngineLauncher.TryFocusRunningGame(instA, f23Root, unifiedTracker, unifiedSessions) is null &&
+                  startCalls == 1 && focusCalls == 1,
+                "A stale return-to-game request does not launch an unconfigured replacement after exit");
         }
         finally
         {
