@@ -50,9 +50,13 @@ public sealed partial class DownloadsPage : Page
             row.Progress.IsIndeterminate = task.State is OnlineInstallState.Preparing or OnlineInstallState.Installing ||
                 (task.State == OnlineInstallState.Downloading && task.TotalBytes == 0);
             row.Progress.Value = task.TotalBytes > 0 ? 100.0 * task.DownloadedBytes / task.TotalBytes : 0;
-            row.Status.Text = StateLabel(task.State) +
+            row.Status.Text = (task.Retry is { } retry ? RetryLabel(retry) : StateLabel(task.State)) +
                 (task.TotalBytes > 0 ? $" · {OnlineInstallMetadata.FormatSize(task.DownloadedBytes)} / {OnlineInstallMetadata.FormatSize(task.TotalBytes)}" : "") +
-                (task.Error is not null ? " · " + T(
+                (task.FailedAtLowSpeed ? " · " + T(
+                    "连接速度持续过低，下载已停止。请在网络好转后重试。",
+                    "The download stopped because the connection stayed too slow. Retry when it improves.",
+                    "通信速度が低い状態が続いたため、ダウンロードを停止しました。接続が改善してから再試行してください。")
+                : task.Error is not null ? " · " + T(
                     "请检查网络、可用空间和目录权限后重试。",
                     "Check your connection, available space, and folder permissions, then try again.",
                     "接続、空き容量、フォルダーの権限を確認して再試行してください。") : "");
@@ -77,7 +81,8 @@ public sealed partial class DownloadsPage : Page
         body.Children.Add(controls);
         TaskList.Children.Add(new Border { Style = (Style)Application.Current.Resources["HubCard"], Child = body });
 
-        if (task.State is OnlineInstallState.Downloading or OnlineInstallState.Queued or OnlineInstallState.Preparing)
+        if (task.State is OnlineInstallState.Downloading or OnlineInstallState.Reconnecting or
+            OnlineInstallState.Queued or OnlineInstallState.Preparing)
             AddAction(T("暂停", "Pause", "一時停止"), queue.Pause);
         if (task.State == OnlineInstallState.Paused)
             AddAction(T("继续", "Resume", "再開"), queue.Resume);
@@ -114,6 +119,15 @@ public sealed partial class DownloadsPage : Page
             };
             controls.Children.Add(button);
         }
+    }
+
+    private static string RetryLabel(OnlineInstallRetry retry)
+    {
+        double seconds = Math.Ceiling(retry.Remaining.TotalSeconds);
+        string reason = retry.IsLowSpeed ? T("连接速度过低", "Slow connection", "通信速度が低下しています") + " · " : "";
+        return reason + (seconds > 0
+            ? T($"第 {retry.Attempt} 次重连将在 {seconds:0} 秒后开始", $"Reconnect {retry.Attempt} in {seconds:0} s", $"{seconds:0} 秒後に再接続（{retry.Attempt} 回目）")
+            : T($"正在第 {retry.Attempt} 次重连", $"Reconnecting (attempt {retry.Attempt})", $"再接続中（{retry.Attempt} 回目）"));
     }
 
     private static string StateLabel(OnlineInstallState state) => state switch

@@ -103,14 +103,17 @@ public static class BinaryInstaller
         }
     }
 
-    public static async Task<OnlineManifest> FetchManifestAsync(
+    public static Task<OnlineManifest> FetchManifestAsync(
         HttpClient http,
         string slug,
         string? cdnBaseUrl = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default) => FetchManifestAsync(http, slug, cdnBaseUrl, ct, null);
+
+    internal static async Task<OnlineManifest> FetchManifestAsync(HttpClient http, string slug, string? cdnBaseUrl,
+        CancellationToken ct, Action<OnlineInstallRetry?>? reportRetry)
     {
         string url = BuildManifestUrl(slug, cdnBaseUrl);
-        string json = await OnlineTransfer.GetManifestAsync(http, url, ct);
+        string json = await OnlineTransfer.GetManifestAsync(http, url, ct, reportRetry);
         return ParseManifestJson(json, slug, cdnBaseUrl);
     }
 

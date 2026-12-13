@@ -1,17 +1,29 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace AliceHub.Core;
 
 public enum OnlineInstallState
 {
-    Queued, Downloading, Pausing, Paused, Canceling, Preparing, Installing, Installed, Failed, Canceled
+    Queued, Downloading, Pausing, Paused, Canceling, Preparing, Installing, Installed, Failed, Canceled, Reconnecting
+}
+
+public sealed record OnlineInstallRetry(int Attempt, bool IsLowSpeed, TimeSpan Backoff)
+{
+    private readonly long _started = Stopwatch.GetTimestamp();
+    public TimeSpan Remaining => Backoff - Stopwatch.GetElapsedTime(_started);
 }
 
 public sealed record OnlineInstallTask(Guid Id, string Slug, string Title, OnlineInstallState State, string? Error)
 {
     public long DownloadedBytes { get; init; }
     public long TotalBytes { get; init; }
+    [JsonIgnore]
+    public OnlineInstallRetry? Retry { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool FailedAtLowSpeed { get; init; }
 }
 
 public sealed class OnlineInstallQueue
@@ -26,6 +38,7 @@ public sealed class OnlineInstallQueue
         public OnlineInstallTask Task = task;
         public CancellationTokenSource? Stop;
         public int ActiveTransfers;
+        public readonly Dictionary<object, OnlineInstallRetry> Retries = [];
     }
 
     private readonly object _gate = new();
@@ -124,8 +137,14 @@ public sealed class OnlineInstallQueue
     public IReadOnlyList<OnlineInstallTask> Snapshot()
     {
         lock (_gate)
-            return _jobs.Values.Select(job => job.Task.State == OnlineInstallState.Downloading && job.ActiveTransfers == 0
-                ? job.Task with { State = OnlineInstallState.Queued } : job.Task).ToArray();
+            return _jobs.Values.Select(job =>
+            {
+                if (job.Task.State != OnlineInstallState.Downloading)
+                    return job.Task;
+                if (job.Retries.Values.MinBy(retry => retry.Remaining) is { } retry)
+                    return job.Task with { State = OnlineInstallState.Reconnecting, Retry = retry };
+                return job.ActiveTransfers == 0 ? job.Task with { State = OnlineInstallState.Queued } : job.Task;
+            }).ToArray();
     }
 
     public void SetConcurrency(int limit)
@@ -242,7 +261,8 @@ public sealed class OnlineInstallQueue
         Exception? failure = null;
         try
         {
-            OnlineManifest manifest = await InSlotAsync(job, () => FetchManifestAsync(task.Slug, ct), ct);
+            OnlineManifest manifest = await InSlotAsync(job, retry =>
+                BinaryInstaller.FetchManifestAsync(_http, task.Slug, _cdnBaseUrl, ct, retry), ct);
             string payload = PayloadDirectory(task.Id);
             Directory.CreateDirectory(payload);
             string identity = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(manifest)));
@@ -266,14 +286,14 @@ public sealed class OnlineInstallQueue
             }, async (file, token) =>
             {
                 long previous = 0;
-                await InSlotAsync(job, async () =>
+                await InSlotAsync(job, async retry =>
                 {
                     await OnlineTransfer.DownloadAsync(_http, file, FilePath(file), bytes =>
                     {
                         lock (_gate)
                             job.Task = job.Task with { DownloadedBytes = job.Task.DownloadedBytes + (bytes - previous) };
                         previous = bytes;
-                    }, token);
+                    }, token, retry);
                     return true;
                 }, token);
             });
@@ -327,7 +347,8 @@ public sealed class OnlineInstallQueue
             {
                 if (next == OnlineInstallState.Failed && failure is not null)
                     System.Diagnostics.Trace.TraceError(failure.ToString());
-                SetState(job, next, next == OnlineInstallState.Failed ? failure?.Message : null);
+                SetState(job, next, next == OnlineInstallState.Failed ? failure?.Message : null,
+                    next == OnlineInstallState.Failed && failure is OnlineTransfer.LowSpeedFailureException);
                 if (next is OnlineInstallState.Canceled or OnlineInstallState.Installed)
                     ClearPayload(task.Id);
             }
@@ -341,7 +362,8 @@ public sealed class OnlineInstallQueue
             Installed?.Invoke(installed);
     }
 
-    private async Task<T> InSlotAsync<T>(Job job, Func<Task<T>> operation, CancellationToken ct)
+    private async Task<T> InSlotAsync<T>(Job job, Func<Action<OnlineInstallRetry?>, Task<T>> operation,
+        CancellationToken ct)
     {
         while (true)
         {
@@ -360,13 +382,27 @@ public sealed class OnlineInstallQueue
             await changed.WaitAsync(ct);
         }
 
-        try { return await operation(); }
+        var retryKey = new object();
+        try
+        {
+            return await operation(retry =>
+            {
+                lock (_gate)
+                {
+                    if (retry is null)
+                        job.Retries.Remove(retryKey);
+                    else
+                        job.Retries[retryKey] = retry;
+                }
+            });
+        }
         finally
         {
             lock (_gate)
             {
                 _transfers--;
                 job.ActiveTransfers--;
+                job.Retries.Remove(retryKey);
                 SignalSlots();
             }
         }
@@ -386,9 +422,9 @@ public sealed class OnlineInstallQueue
 
     private void ClearPayload(Guid id) => GameLibrary.SafeDeleteTree(PayloadDirectory(id));
 
-    private void SetState(Job job, OnlineInstallState state, string? error = null)
+    private void SetState(Job job, OnlineInstallState state, string? error = null, bool failedAtLowSpeed = false)
     {
-        OnlineInstallTask next = job.Task with { State = state, Error = error };
+        OnlineInstallTask next = job.Task with { State = state, Error = error, FailedAtLowSpeed = failedAtLowSpeed };
         string directory = JobDirectory(next.Id);
         Directory.CreateDirectory(directory);
         string path = Path.Combine(directory, "task.json");

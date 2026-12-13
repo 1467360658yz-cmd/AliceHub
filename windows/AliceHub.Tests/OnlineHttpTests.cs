@@ -33,6 +33,9 @@ internal static class OnlineHttpTests
             "HTTP manifest exposes the actual payload size, version and object URL");
 
         Guid retry = queue.Enqueue(Item("retry"));
+        await Until(() => queue.Snapshot().Any(task => task.Id == retry &&
+            task.State == OnlineInstallState.Reconnecting && task.Retry is { Attempt: 1, IsLowSpeed: false }),
+            "HTTP 429 task retry status");
         await State(queue, retry, OnlineInstallState.Installed);
         var requests = fixture.Requests.Where(request => request.Slug == "retry" && request.Payload).ToArray();
         check(requests.Length == 4 && requests[1].Time - requests[0].Time >= TimeSpan.FromMilliseconds(900) &&
@@ -113,6 +116,8 @@ internal static class OnlineHttpTests
         check(!File.Exists(GameFile(root, "bad")) &&
             restarted.Snapshot().Single(task => task.Id == badHash).Error?.Contains("SHA-256 mismatch") == true,
             "Incorrect SHA-256 is rejected without publication");
+        check(!restarted.Snapshot().Single(task => task.Id == badHash).FailedAtLowSpeed,
+            "An integrity failure is not classified as low speed");
 
         string guardedRoot = Path.Combine(root, "guarded");
         bool busy = true;
@@ -246,10 +251,27 @@ internal static class OnlineHttpTests
             }
             catch (IOException) { return false; }
         }, "partial file handle released for slow transfer backoff", TimeSpan.FromSeconds(30));
-        check(TaskInfo(cancelBackoff).State == OnlineInstallState.Downloading &&
+        check(TaskInfo(cancelBackoff).State == OnlineInstallState.Reconnecting &&
+            TaskInfo(cancelBackoff).Retry is { Attempt: 1, IsLowSpeed: true, Remaining.TotalSeconds: > 0 } &&
             Requests("slow-cancel-backoff").Length == 1, "Slow transfer is between attempts when canceled");
+        using (var journal = JsonDocument.Parse(File.ReadAllBytes(
+            Path.Combine(PayloadDirectory(root, cancelBackoff), "..", "task.json"))))
+            check(journal.RootElement.GetProperty("State").GetInt32() == (int)OnlineInstallState.Downloading &&
+                !journal.RootElement.TryGetProperty("Retry", out _), "Reconnection status is not persisted");
         queue.Cancel(cancelBackoff);
         await State(queue, cancelBackoff, OnlineInstallState.Canceled);
+        check(TaskInfo(cancelBackoff).Retry is null, "Cancellation clears retry status");
+
+        await Until(() => Requests("slow-resume").Length == 2, "reconnecting range request");
+        long bytesBeforeReconnect = TaskInfo(resume).DownloadedBytes;
+        check(TaskInfo(resume).State == OnlineInstallState.Reconnecting &&
+            TaskInfo(resume).Retry is { Attempt: 1, IsLowSpeed: true, Remaining.TotalSeconds: <= 0 },
+            "Status remains Reconnecting while waiting for a resumed body");
+        fixture.AllowReconnectedBody();
+        await Until(() => TaskInfo(resume).DownloadedBytes > bytesBeforeReconnect &&
+            TaskInfo(resume).State == OnlineInstallState.Downloading && TaskInfo(resume).Retry is null,
+            "retry status clears after receiving resumed bytes");
+        fixture.ReleaseReconnectedRest();
 
         await State(queue, resume, OnlineInstallState.Installed);
         var resumed = Requests("slow-resume");
@@ -271,12 +293,24 @@ internal static class OnlineHttpTests
             retries[1].Time - retries[0].Time >= TimeSpan.FromMilliseconds(20_900) &&
             retries[2].Time - retries[1].Time >= TimeSpan.FromMilliseconds(36_900) &&
             TaskInfo(persistent).Error?.Contains("stalled at low speed", StringComparison.Ordinal) == true &&
+            TaskInfo(persistent).FailedAtLowSpeed &&
+            TaskInfo(persistent).Retry is null &&
             !File.Exists(GameFile(root, "slow-persistent")),
             "Persistent slowness backs off and fails clearly without publication");
+        var reopened = new OnlineInstallQueue(root, http, 5, fixture.Url);
+        check(reopened.Snapshot().Single(task => task.Id == persistent) is
+            { State: OnlineInstallState.Failed, FailedAtLowSpeed: true, Retry: null },
+            "A reload retains the terminal low-speed cause but no transient retry status");
+        queue.Resume(persistent);
+        await State(queue, persistent, OnlineInstallState.Installed);
+        var manualRetry = Requests("slow-persistent");
+        check(manualRetry.Length == 4 && HasResumeRange(manualRetry[3]) && !TaskInfo(persistent).FailedAtLowSpeed &&
+            await BinaryInstaller.ComputeSha256Async(GameFile(root, "slow-persistent")) == Hash,
+            "Manually retrying a failed slow transfer resumes and verifies the file");
         foreach ((Guid id, string slug) in new[] { (cancelTrickle, "slow-cancel-trickle"), (cancelBackoff, "slow-cancel-backoff") })
             check(!Directory.Exists(PayloadDirectory(root, id)) && !File.Exists(GameFile(root, slug)) &&
                 Requests(slug).Length == 1, "Cancellation during trickle/backoff removes staging and prevents reconnect");
-        Console.WriteLine($"Low-speed HTTP fixture: persistent trickle failed after {retries.Length} requests; healthy and both cancellation cases completed.");
+        Console.WriteLine($"Low-speed HTTP fixture: reconnect status, failure after {retries.Length} requests, manual retry, and both cancellations verified.");
     }
 
     private static string GameFile(string root, string slug) =>
@@ -322,6 +356,8 @@ internal static class OnlineHttpTests
         private readonly CancellationTokenSource _stop = new();
         private readonly TaskCompletionSource _releaseParallel = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _releaseQueue = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _allowReconnectedBody = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _releaseReconnectedRest = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly ConcurrentDictionary<string, int> _counts = new();
         private readonly ConcurrentBag<Task> _handlers = [];
         private readonly Stopwatch _clock = Stopwatch.StartNew();
@@ -346,6 +382,10 @@ internal static class OnlineHttpTests
         public void ReleaseParallel() => _releaseParallel.TrySetResult();
 
         public void ReleaseQueue() => _releaseQueue.TrySetResult();
+
+        public void AllowReconnectedBody() => _allowReconnectedBody.TrySetResult();
+
+        public void ReleaseReconnectedRest() => _releaseReconnectedRest.TrySetResult();
 
         private async Task ListenAsync()
         {
@@ -429,7 +469,15 @@ internal static class OnlineHttpTests
                         await Task.Delay(Timeout.InfiniteTimeSpan, _stop.Token);
                     return;
                 }
-                if (slug.StartsWith("slow-", StringComparison.Ordinal) && (slug != "slow-resume" || count == 1))
+                if (slug == "slow-resume" && count == 2)
+                {
+                    await _allowReconnectedBody.Task.WaitAsync(_stop.Token);
+                    await res.OutputStream.WriteAsync(payload.AsMemory(offset, Cut), _stop.Token);
+                    await res.OutputStream.FlushAsync(_stop.Token);
+                    await _releaseReconnectedRest.Task.WaitAsync(_stop.Token);
+                    offset += Cut;
+                }
+                else if (slug.StartsWith("slow-", StringComparison.Ordinal) && count <= (slug == "slow-persistent" ? 3 : 1))
                 {
                     bool healthy = slug == "slow-healthy";
                     int chunk = healthy ? 8192 : 512;

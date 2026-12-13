@@ -19,7 +19,8 @@ internal static class OnlineTransfer
         return request;
     }
 
-    public static Task<string> GetManifestAsync(HttpClient http, string url, CancellationToken ct) =>
+    public static Task<string> GetManifestAsync(HttpClient http, string url, CancellationToken ct,
+        Action<OnlineInstallRetry?>? reportRetry = null) =>
         RetryAsync(async timeout =>
         {
             var token = timeout.Token;
@@ -27,10 +28,10 @@ internal static class OnlineTransfer
             using var response = await http.SendAsync(request, token);
             CheckStatus(response);
             return await response.Content.ReadAsStringAsync(token);
-        }, ct);
+        }, ct, reportRetry);
 
     public static async Task DownloadAsync(HttpClient http, OnlineManifestFile file, string path,
-        Action<long> reportBytes, CancellationToken ct)
+        Action<long> reportBytes, CancellationToken ct, Action<OnlineInstallRetry?> reportRetry)
     {
         if (File.Exists(path) && file.ExpectedSha256.Length != 0 &&
             new FileInfo(path).Length == file.SizeBytes &&
@@ -44,6 +45,7 @@ internal static class OnlineTransfer
         string partial = path + ".part";
         string validator = path + ".etag";
         var speed = new LowSpeedDetector();
+        bool reconnecting = false;
         await RetryAsync(async timeout =>
         {
             var token = timeout.Token;
@@ -106,14 +108,19 @@ internal static class OnlineTransfer
                     }
                     await output.WriteAsync(buffer.AsMemory(0, read), token);
                     remaining -= read;
+                    if (reconnecting)
+                    {
+                        reportRetry(null);
+                        reconnecting = false;
+                    }
                     reportBytes(file.SizeBytes - remaining);
                     token.ThrowIfCancellationRequested();
                     if (remaining > 0 && speed.Record(read))
                     {
                         string message = $"Download stalled at low speed: {file.RelativePath}.";
                         if (speed.ReconnectsExhausted)
-                            throw new IOException($"{message} Retry when the connection improves.");
-                        throw new RetryableException(message);
+                            throw new LowSpeedFailureException($"{message} Retry when the connection improves.");
+                        throw new RetryableException(message, lowSpeed: true);
                     }
                     timeout.CancelAfter(ReadTimeout);
                 }
@@ -122,7 +129,11 @@ internal static class OnlineTransfer
                 await output.FlushAsync(token);
                 return true;
             }
-        }, ct);
+        }, ct, retry =>
+        {
+            reconnecting = true;
+            reportRetry(retry);
+        });
 
         if (file.ExpectedSha256.Length != 0 &&
             await BinaryInstaller.ComputeSha256Async(partial, ct) != file.ExpectedSha256)
@@ -234,13 +245,19 @@ internal static class OnlineTransfer
         response.EnsureSuccessStatusCode();
     }
 
-    private sealed class RetryableException(string message, TimeSpan? delay = null, Exception? inner = null)
+    internal sealed class LowSpeedFailureException(string message, Exception? inner = null)
+        : IOException(message, inner);
+
+    private sealed class RetryableException(string message, TimeSpan? delay = null, Exception? inner = null,
+        bool lowSpeed = false)
         : IOException(message, inner)
     {
         public TimeSpan? Delay { get; } = delay;
+        public bool LowSpeed { get; } = lowSpeed;
     }
 
-    private static async Task<T> RetryAsync<T>(Func<CancellationTokenSource, Task<T>> operation, CancellationToken ct)
+    private static async Task<T> RetryAsync<T>(Func<CancellationTokenSource, Task<T>> operation, CancellationToken ct,
+        Action<OnlineInstallRetry>? reportRetry)
     {
         for (int attempt = 0; ; attempt++)
         {
@@ -256,8 +273,14 @@ internal static class OnlineTransfer
                  ex is HttpRequestException { StatusCode: null }))
             {
                 if (attempt == MaxRetries)
+                {
+                    if (ex is RetryableException { LowSpeed: true })
+                        throw new LowSpeedFailureException($"{ex.Message} Retry when the connection improves.", ex);
                     throw new IOException("Download retries exhausted. Retry when the connection is available.", ex);
+                }
                 var delay = (ex as RetryableException)?.Delay ?? TimeSpan.FromSeconds(1 << Math.Min(attempt, 5));
+                reportRetry?.Invoke(new OnlineInstallRetry(attempt + 1,
+                    ex is RetryableException { LowSpeed: true }, delay));
                 while (delay > TimeSpan.Zero)
                 {
                     var slice = delay > TimeSpan.FromMinutes(1) ? TimeSpan.FromMinutes(1) : delay;
