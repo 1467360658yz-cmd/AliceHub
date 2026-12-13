@@ -334,7 +334,26 @@ public static class BinaryInstaller
             name.EndsWith(".dat", StringComparison.OrdinalIgnoreCase);
 
         string newSaveDirPrefix = newSaveDir + Path.DirectorySeparatorChar;
-        string oldSaveDirPrefix = oldSaveDir + Path.DirectorySeparatorChar;
+        var configuredDirs = GameLibrary.DiscoverConfiguredSaveFolders(oldEffective);
+
+        // Separate configured save profiles that happen to live inside newSaveDir (e.g. Profiles/Classic
+        // when newSaveDir is Profiles) must not be counted as saves belonging to newSaveDir itself.
+        var nestedChildProfilePrefixes = new List<string>();
+        void RegisterChildProfile(string oldDir)
+        {
+            string rel = Path.GetRelativePath(oldEffective, oldDir);
+            if (rel.StartsWith("..", StringComparison.Ordinal) || Path.IsPathRooted(rel) || rel == ".")
+                return;
+            string mappedNew = Path.GetFullPath(Path.Combine(newEffective, rel))
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (mappedNew.StartsWith(newSaveDirPrefix, StringComparison.OrdinalIgnoreCase))
+                nestedChildProfilePrefixes.Add(mappedNew + Path.DirectorySeparatorChar);
+        }
+        foreach (string cfg in configuredDirs)
+            RegisterChildProfile(cfg);
+        if (oldSaveInsideOldGame && !oldSameAsRoot)
+            RegisterChildProfile(oldSaveDir);
+
         var copiedLocalFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         bool copiedLocalSaveToNewSaveDir = false;
 
@@ -348,10 +367,9 @@ public static class BinaryInstaller
                 Directory.CreateDirectory(dstParent);
             File.Copy(src, dstFull, overwrite: true);
             copiedLocalFiles.Add(dstFull);
-            string srcFull = Path.GetFullPath(src);
-            bool fromOldActiveSubdir = oldSaveInsideOldGame && !oldSameAsRoot &&
-                                       srcFull.StartsWith(oldSaveDirPrefix, StringComparison.OrdinalIgnoreCase);
-            if (!fromOldActiveSubdir &&
+            bool inSeparateChildProfile = nestedChildProfilePrefixes.Any(p =>
+                dstFull.StartsWith(p, StringComparison.OrdinalIgnoreCase));
+            if (!inSeparateChildProfile &&
                 dstFull.StartsWith(newSaveDirPrefix, StringComparison.OrdinalIgnoreCase) &&
                 IsActualSaveFileName(Path.GetFileName(dstFull), oldEngine, newEngine))
             {
@@ -383,7 +401,7 @@ public static class BinaryInstaller
 
         // 2. Preserve all INI-configured custom save subfolders (e.g. SaveDataCN / mod SaveFolder).
         //    DiscoverConfiguredSaveFolders excludes oldEffective itself so old game files are never copied.
-        foreach (string configuredDir in GameLibrary.DiscoverConfiguredSaveFolders(oldEffective))
+        foreach (string configuredDir in configuredDirs)
         {
             string relConfigured = Path.GetRelativePath(oldEffective, configuredDir);
             if (!relConfigured.StartsWith("..", StringComparison.Ordinal) &&
