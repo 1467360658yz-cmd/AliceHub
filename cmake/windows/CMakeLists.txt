@@ -70,5 +70,6 @@ target_sources(system3 PRIVATE "${alicehub_engine_rc}")
 set_target_properties(AliceHub xsystem4 xsystem35 system3 PROPERTIES
   WIN32_EXECUTABLE TRUE)
 
-# Ensure install(TARGETS xsystem4) is present alongside its data files.
-install(TARGETS xsystem4 RUNTIME DESTINATION bin)
+# Ensure AliceHub, its shared assets, and xsystem4 are installed into the portable tree.
+install(TARGETS AliceHub xsystem4 RUNTIME DESTINATION bin)
+install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/hub/share/alicehub/" DESTINATION share/alicehub)
