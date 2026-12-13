@@ -38,6 +38,7 @@ Uint32 SDL_GetTicks() { return ticks; }
 void SDL_Delay(int ms) { ticks += ms; }
 void SDL_PumpEvents() {}
 void system3_drain_stale_taps_after_wait() {}
+void ags_android_clear_pending_menu_draws() {}
 bool alicehub_sys3_is_inject_enabled() { return true; }
 bool alicehub_sys3_is_prefetch_enabled() { return true; }
 char *alicehub_sys3_begin_inject(const char*, bool, bool *pending) {
@@ -134,6 +135,15 @@ int main() {
     check(584, 334, 0, 140);   // final glyphs cross the right edge
     check(24, 334, 1, 140);    // hidden drawing plane
     check(24, 334, 0, 36000);  // still within the configured 60s network limit
+    // Loading a save can land at an identical page and offset in another run.
+    const uint8_t text[] = {0xb1, 'Y', 0x43, 0x7f, 0x54, 0x7f, 0xb2,
+                           'Y', 0x43, 0x7f, 0x54, 0x7f, 0xb3};
+    assert(!g_sys3_timed_line.collect(1, text, sizeof(text), 1, "\xb1", [](uint8_t) {return 1;}).empty());
+    g_sys3_timed_line.distribute("abc");
+    std::string part;
+    assert(g_sys3_timed_line.take(1, 1, part) && part == "a");
+    sys3_reset_inject_state();
+    assert(!g_sys3_timed_line.take(1, 7, part));
     check(24, 334, 0, 66000, false);  // expired replies must leave the original intact
 }
 """

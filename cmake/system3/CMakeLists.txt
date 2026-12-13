@@ -4598,6 +4598,7 @@ struct Sys3AsyncSwap {
 constexpr Uint32 kSys3TranslateTimeoutMs = 65000u;
 constexpr int kSys3VramWidth = 640;
 Sys3InjectParaBuf g_sys3_para_buf;
+sys3_text::TimedLine g_sys3_timed_line;
 Sys3AsyncSwap g_sys3_async_swap;
 int g_sys3_last_prefetch_page = -1;
 int g_sys3_last_prefetch_start = -1;
@@ -4608,6 +4609,16 @@ void sys3_cancel_async_swap()
 	g_sys3_async_swap.active = false;
 	g_sys3_async_swap.source_utf.clear();
 	g_sys3_async_swap.saved_pixels.clear();
+}
+
+void sys3_reset_inject_state()
+{
+	sys3_cancel_async_swap();
+	g_sys3_para_buf = Sys3InjectParaBuf{};
+	g_sys3_timed_line = {};
+	g_sys3_last_prefetch_page = -1;
+	g_sys3_last_prefetch_start = -1;
+	ags_android_clear_pending_menu_draws();
 }
 
 bool sys3_poll_async_swap(AGS* ags, int text_window, bool show_push)
@@ -5150,7 +5161,7 @@ alicehub_patch_replace(patched_nact_cpp
   [=[#ifdef __ANDROID__
 	// Preserve script timing and msgskip positions even when an entire
 	// typewriter line needs to be translated as one sentence.
-	static sys3_text::TimedLine timed;
+	auto& timed = g_sys3_timed_line;
 	const bool inject = !ags->draw_menu && alicehub_sys3_is_inject_enabled();
 	bool handled = false;
 	if (inject && !g_sys3_para_buf.active && game_id.sys_ver == 3 && is_message(first_byte)) {
@@ -5363,11 +5374,7 @@ alicehub_patch_replace(patched_nact_cpp
 	mako->play_music(next_music);
 	return true;]=]
   [=[#ifdef __ANDROID__
-	sys3_cancel_async_swap();
-	g_sys3_para_buf = Sys3InjectParaBuf{};
-	g_sys3_last_prefetch_page = -1;
-	g_sys3_last_prefetch_start = -1;
-	ags_android_clear_pending_menu_draws();
+	sys3_reset_inject_state();
 #endif
 	sco.page_jump(next_page, next_addr);
 #ifdef __ANDROID__
@@ -5382,11 +5389,7 @@ alicehub_patch_replace(patched_nact_cpp
 	delete mako;
 	delete msgskip;]=]
   [=[#ifdef __ANDROID__
-	sys3_cancel_async_swap();
-	g_sys3_para_buf = Sys3InjectParaBuf{};
-	g_sys3_last_prefetch_page = -1;
-	g_sys3_last_prefetch_start = -1;
-	ags_android_clear_pending_menu_draws();
+	sys3_reset_inject_state();
 #endif
 	delete ags;
 	delete mako;
