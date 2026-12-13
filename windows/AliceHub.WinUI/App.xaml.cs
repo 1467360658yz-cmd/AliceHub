@@ -7,6 +7,7 @@ public partial class App : Application
 {
     public static string DataRoot { get; private set; } = string.Empty;
     public static AppSettings Settings { get; private set; } = new();
+    public static OnlineInstallQueue Downloads { get; private set; } = null!;
     public static MainWindow? MainAppWindow { get; private set; }
 
     public App()
@@ -14,6 +15,7 @@ public partial class App : Application
         InitializeComponent();
         DataRoot = PortablePaths.ResolveDataRoot();
         Settings = AppSettings.Load(DataRoot);
+        Downloads = new OnlineInstallQueue(DataRoot, new HttpClient(), Settings.DownloadConcurrency);
         UnhandledException += OnUnhandledException;
     }
 
@@ -22,6 +24,7 @@ public partial class App : Application
         MainAppWindow = new MainWindow();
         MainAppWindow.ApplyTheme(Settings.Theme);
         MainAppWindow.Activate();
+        Downloads.Start();
     }
 
     private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)

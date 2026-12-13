@@ -26,6 +26,10 @@ public sealed partial class SettingsPage : Page
         SelectByTag(EncodingCombo, App.Settings.DefaultEncoding);
         FullscreenToggle.IsOn = App.Settings.Fullscreen;
         LegacySaveToggle.IsOn = App.Settings.PreserveLegacyPcSaves;
+        DownloadConcurrencyCombo.ItemsSource = Enumerable.Range(OnlineInstallQueue.MinConcurrency,
+            OnlineInstallQueue.MaxConcurrency - OnlineInstallQueue.MinConcurrency + 1).ToArray();
+        DownloadConcurrencyCombo.SelectedItem = Math.Clamp(App.Settings.DownloadConcurrency,
+            OnlineInstallQueue.MinConcurrency, OnlineInstallQueue.MaxConcurrency);
 
         string commit = AliceHubBuildInfo.GitCommit;
         string shortSha = commit.Length >= 7 ? commit[..7] : commit;
@@ -35,6 +39,8 @@ public sealed partial class SettingsPage : Page
     private void ApplyLocalization()
     {
         string lang = Strings.ResolveLanguage(App.Settings.Language);
+        DownloadConcurrencyLabel.Text = Strings.T(lang, "同时下载数", "Concurrent Downloads", "同時ダウンロード数");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(DownloadConcurrencyCombo, DownloadConcurrencyLabel.Text);
         HeaderTitle.Text = Strings.T(lang, "设置与更新", "Settings & Updates", "設定と更新");
         DataDirLabel.Text = Strings.T(lang, "便携数据目录", "Portable Data Directory");
         OpenDataDirButton.Content = Strings.T(lang, "打开目录", "Open");
@@ -76,6 +82,15 @@ public sealed partial class SettingsPage : Page
         App.MainAppWindow?.ApplyTheme(App.Settings.Theme);
         App.MainAppWindow?.ApplyLocalization();
         ApplyLocalization();
+    }
+
+    private void DownloadConcurrency_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || DownloadConcurrencyCombo.SelectedItem is not int limit)
+            return;
+        App.Settings.DownloadConcurrency = limit;
+        App.Settings.Save(App.DataRoot);
+        App.Downloads.SetConcurrency(limit);
     }
 
     private void OpenDataDirButton_Click(object sender, RoutedEventArgs e)

@@ -35,6 +35,8 @@ public sealed partial class MainWindow : Window
         RootGrid.Loaded += (_, _) => UpdateTitleBarChrome();
         RootGrid.ActualThemeChanged += (_, _) => UpdateTitleBarChrome();
         SizeChanged += (_, _) => UpdateCaptionInset();
+        App.Downloads.Installed += OnlineGameInstalled;
+        Closed += (_, _) => App.Downloads.Installed -= OnlineGameInstalled;
         NavigateTo("library");
     }
 
@@ -65,10 +67,11 @@ public sealed partial class MainWindow : Window
     private void UpdateCaptionInset()
     {
         double widthDip = RootGrid.ActualWidth > 0 ? RootGrid.ActualWidth : Bounds.Width;
-        bool compact = widthDip > 0 && widthDip < 660;
+        bool compact = widthDip > 0 && widthDip < 760;
         Visibility labelVis = compact ? Visibility.Collapsed : Visibility.Visible;
         NavLibraryLabel.Visibility = labelVis;
         NavStoreLabel.Visibility = labelVis;
+        NavDownloadsLabel.Visibility = labelVis;
         NavSavesLabel.Visibility = labelVis;
         NavSettingsLabel.Visibility = labelVis;
 
@@ -122,10 +125,12 @@ public sealed partial class MainWindow : Window
         Title = "AliceHub";
         NavLibraryLabel.Text = Strings.T(lang, "游戏库", "Library", "ライブラリ");
         NavStoreLabel.Text = Strings.T(lang, "在线商店", "Store", "ストア");
+        NavDownloadsLabel.Text = Strings.T(lang, "下载任务", "Downloads", "ダウンロード");
         NavSavesLabel.Text = Strings.T(lang, "存档管理", "Saves", "セーブ管理");
         NavSettingsLabel.Text = Strings.T(lang, "设置与更新", "Settings", "設定");
         ToolTipService.SetToolTip(NavLibraryButton, NavLibraryLabel.Text);
         ToolTipService.SetToolTip(NavStoreButton, NavStoreLabel.Text);
+        ToolTipService.SetToolTip(NavDownloadsButton, NavDownloadsLabel.Text);
         ToolTipService.SetToolTip(NavSavesButton, NavSavesLabel.Text);
         ToolTipService.SetToolTip(NavSettingsButton, NavSettingsLabel.Text);
         ImportShortcutLabel.Text = Strings.T(lang, "导入游戏", "Import Game", "ゲームのインポート");
@@ -147,6 +152,7 @@ public sealed partial class MainWindow : Window
         [
             (NavLibraryButton, "library"),
             (NavStoreButton, "store"),
+            (NavDownloadsButton, "downloads"),
             (NavSavesButton, "saves"),
             (NavSettingsButton, "settings"),
         ];
@@ -172,6 +178,7 @@ public sealed partial class MainWindow : Window
             "library" => typeof(LibraryPage),
             "import" => typeof(ImportPage),
             "store" => typeof(StorePage),
+            "downloads" => typeof(DownloadsPage),
             "saves" => typeof(SavesPage),
             "settings" => typeof(SettingsPage),
             _ => typeof(LibraryPage),
@@ -188,6 +195,16 @@ public sealed partial class MainWindow : Window
     }
 
     private void ImportShortcut_Click(object sender, RoutedEventArgs e) => NavigateTo("import");
+
+    internal void OpenDownloads() => NavigateTo("downloads");
+
+    private void OnlineGameInstalled(GameEntry game) => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (ContentFrame.Content is LibraryPage library)
+            library.LoadGames();
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        ShowBanner(Strings.T(lang, $"已安装 {game.Title}", $"Installed {game.Title}", $"{game.Title} をインストールしました"));
+    });
 
     public void ShowBanner(string message, bool isError = false)
     {

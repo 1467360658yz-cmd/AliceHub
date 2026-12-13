@@ -31,7 +31,7 @@ public sealed partial class LibraryPage : Page
             "「インポート」からフォルダやZIPを追加するか、AliceHub-data\\games に配置してください。");
     }
 
-    private void LoadGames()
+    internal void LoadGames()
     {
         _allGames = GameLibrary.ScanGames(App.DataRoot);
         ApplyFilter();

@@ -39,6 +39,13 @@
                         <TextBlock x:Name="NavStoreLabel" Text="Store" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
+                <Button x:Name="NavDownloadsButton" Tag="downloads" Style="{StaticResource HubSecondaryButton}"
+                        Padding="12,6" MinHeight="34" CornerRadius="14" Click="NavTabButton_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon Glyph="&#xE896;" FontSize="14" />
+                        <TextBlock x:Name="NavDownloadsLabel" Text="Downloads" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
                 <Button x:Name="NavSavesButton" Tag="saves" Style="{StaticResource HubSecondaryButton}"
                         Padding="12,6" MinHeight="34" CornerRadius="14" Click="NavTabButton_Click">
                     <StackPanel Orientation="Horizontal" Spacing="6">

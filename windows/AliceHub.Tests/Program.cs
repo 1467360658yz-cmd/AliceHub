@@ -6,6 +6,16 @@ using AliceHub.Core;
 
 Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
+if (args is ["--online-crash-worker", string workerRoot, string fixtureUrl])
+{
+    using var http = new HttpClient();
+    var queue = new OnlineInstallQueue(workerRoot, http, 1, fixtureUrl);
+    queue.Enqueue(OnlineHttpTests.Item("crash"));
+    queue.Start();
+    await Task.Delay(Timeout.InfiniteTimeSpan);
+    return 0;
+}
+
 int failures = 0;
 
 void Check(bool condition, string message)
@@ -258,6 +268,8 @@ try
     Check(onlineGame.Engine == GameEngine.System4 && onlineGame.Title == "OnlineTestGame", "InstallFromManifestAsync installs & detects game");
     Check((await File.ReadAllBytesAsync(Path.Combine(onlineGame.FolderPath, "payload.ain"))).SequenceEqual(binaryPayload),
         "InstallFromManifestAsync preserves exact binary payload");
+
+    await OnlineHttpTests.RunAsync(Path.Combine(root, "http-installs"), Check);
 
     // 7. Engine launch args, default fonts, encoding, MIDI SoundFont, and REAL engine CLI execution
     if (!string.IsNullOrWhiteSpace(packagedAppDir))

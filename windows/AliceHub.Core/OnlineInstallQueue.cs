@@ -1,0 +1,375 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+
+namespace AliceHub.Core;
+
+public enum OnlineInstallState
+{
+    Queued, Downloading, Pausing, Paused, Canceling, Preparing, Installing, Installed, Failed, Canceled
+}
+
+public sealed record OnlineInstallTask(Guid Id, string Slug, string Title, OnlineInstallState State, string? Error)
+{
+    public long DownloadedBytes { get; init; }
+    public long TotalBytes { get; init; }
+}
+
+public sealed class OnlineInstallQueue
+{
+    public const int MinConcurrency = 1;
+    public const int MaxConcurrency = 16;
+    public const int DefaultConcurrency = 8;
+
+    private sealed class Job(OnlineInstallTask task)
+    {
+        public OnlineInstallTask Task = task;
+        public CancellationTokenSource? Stop;
+    }
+
+    private readonly object _gate = new();
+    private readonly Dictionary<Guid, Job> _jobs = [];
+    private readonly SemaphoreSlim _publish = new(1);
+    private readonly string _dataRoot;
+    private readonly string _root;
+    private readonly HttpClient _http;
+    private readonly string? _cdnBaseUrl;
+    private readonly Func<string, OnlineManifest, IDisposable>? _acquireMutationLock;
+    private readonly Action<string, string, OnlineManifest>? _stageOnlineIdentity;
+    private TaskCompletionSource _slotChanged = NewSignal();
+    private int _limit;
+    private int _transfers;
+    private bool _started;
+
+    public OnlineInstallQueue(string dataRoot, HttpClient http, int concurrency, string? cdnBaseUrl = null,
+        Func<string, OnlineManifest, IDisposable>? acquireMutationLock = null,
+        Action<string, string, OnlineManifest>? stageOnlineIdentity = null)
+    {
+        _dataRoot = dataRoot;
+        _root = Path.Combine(PortablePaths.GetStagingDirectory(dataRoot), "download-tasks");
+        _http = http;
+        _cdnBaseUrl = cdnBaseUrl;
+        _acquireMutationLock = acquireMutationLock;
+        _stageOnlineIdentity = stageOnlineIdentity;
+        _limit = Math.Clamp(concurrency, MinConcurrency, MaxConcurrency);
+        Directory.CreateDirectory(_root);
+        foreach (string directory in Directory.EnumerateDirectories(_root))
+        {
+            if (!Guid.TryParseExact(Path.GetFileName(directory), "N", out Guid id))
+                continue;
+            string journal = Path.Combine(directory, "task.json");
+            if (!File.Exists(journal))
+                continue;
+            OnlineInstallTask? task;
+            try { task = JsonSerializer.Deserialize<OnlineInstallTask>(File.ReadAllText(journal)); }
+            catch (JsonException) { continue; }
+            if (task is null || task.Id != id)
+                continue;
+
+            var job = new Job(task);
+            _jobs.Add(id, job);
+            switch (task.State)
+            {
+                case OnlineInstallState.Downloading:
+                case OnlineInstallState.Preparing:
+                    SetState(job, OnlineInstallState.Queued);
+                    break;
+                case OnlineInstallState.Pausing:
+                    SetState(job, OnlineInstallState.Paused);
+                    break;
+                case OnlineInstallState.Installing:
+                    SetState(job, OnlineInstallState.Failed,
+                        "The app closed while publishing. Check the library before retrying.");
+                    break;
+                case OnlineInstallState.Canceling:
+                    SetState(job, OnlineInstallState.Canceled);
+                    break;
+            }
+            if (job.Task.State is OnlineInstallState.Canceled or OnlineInstallState.Installed)
+                ClearPayload(id);
+        }
+    }
+
+    public event Action<GameEntry>? Installed;
+
+    public void Start()
+    {
+        lock (_gate)
+        {
+            if (_started)
+                return;
+            _started = true;
+            foreach (Job job in _jobs.Values.Where(j => j.Task.State == OnlineInstallState.Queued))
+                StartJob(job);
+        }
+    }
+
+    public IReadOnlyList<OnlineInstallTask> Snapshot()
+    {
+        lock (_gate)
+            return _jobs.Values.Select(job => job.Task).ToArray();
+    }
+
+    public void SetConcurrency(int limit)
+    {
+        lock (_gate)
+        {
+            _limit = Math.Clamp(limit, MinConcurrency, MaxConcurrency);
+            SignalSlots();
+        }
+    }
+
+    public Task<OnlineManifest> FetchManifestAsync(string slug, CancellationToken ct = default) =>
+        BinaryInstaller.FetchManifestAsync(_http, slug, _cdnBaseUrl, ct);
+
+    public Guid Enqueue(OnlineCatalogItem item)
+    {
+        lock (_gate)
+        {
+            Job? existing = _jobs.Values.FirstOrDefault(job =>
+                job.Task.Slug.Equals(item.Id, StringComparison.OrdinalIgnoreCase) &&
+                job.Task.State is not (OnlineInstallState.Installed or OnlineInstallState.Canceled));
+            if (existing is not null)
+                return existing.Task.Id;
+
+            var job = new Job(new OnlineInstallTask(Guid.NewGuid(), item.Id, item.Title, OnlineInstallState.Queued, null));
+            SetState(job, OnlineInstallState.Queued);
+            _jobs.Add(job.Task.Id, job);
+            if (_started)
+                StartJob(job);
+            return job.Task.Id;
+        }
+    }
+
+    public void Pause(Guid id)
+    {
+        lock (_gate)
+        {
+            if (!_jobs.TryGetValue(id, out Job? job))
+                return;
+            switch (job.Task.State)
+            {
+                case OnlineInstallState.Queued:
+                    SetState(job, OnlineInstallState.Paused);
+                    break;
+                case OnlineInstallState.Downloading:
+                case OnlineInstallState.Preparing:
+                    SetState(job, OnlineInstallState.Pausing);
+                    job.Stop?.Cancel();
+                    break;
+            }
+        }
+    }
+
+    public void Resume(Guid id)
+    {
+        lock (_gate)
+        {
+            if (!_jobs.TryGetValue(id, out Job? job) ||
+                job.Task.State is not (OnlineInstallState.Paused or OnlineInstallState.Failed))
+                return;
+            SetState(job, OnlineInstallState.Queued);
+            if (_started)
+                StartJob(job);
+        }
+    }
+
+    public void Cancel(Guid id)
+    {
+        lock (_gate)
+        {
+            if (!_jobs.TryGetValue(id, out Job? job) ||
+                job.Task.State is OnlineInstallState.Installing or OnlineInstallState.Installed or
+                    OnlineInstallState.Canceling or OnlineInstallState.Canceled)
+                return;
+            if (job.Stop is not null)
+            {
+                SetState(job, OnlineInstallState.Canceling);
+                job.Stop.Cancel();
+            }
+            else
+            {
+                SetState(job, OnlineInstallState.Canceled);
+                ClearPayload(id);
+            }
+        }
+    }
+
+    public void Dismiss(Guid id)
+    {
+        lock (_gate)
+        {
+            if (_jobs.TryGetValue(id, out Job? job) &&
+                job.Task.State is OnlineInstallState.Installed or OnlineInstallState.Canceled)
+            {
+                GameLibrary.SafeDeleteTree(JobDirectory(id));
+                _jobs.Remove(id);
+            }
+        }
+    }
+
+    private void StartJob(Job job)
+    {
+        SetState(job, OnlineInstallState.Downloading);
+        var stop = new CancellationTokenSource();
+        job.Stop = stop;
+        _ = Task.Run(() => RunAsync(job, stop));
+    }
+
+    private async Task RunAsync(Job job, CancellationTokenSource stop)
+    {
+        CancellationToken ct = stop.Token;
+        OnlineInstallTask task = job.Task;
+        GameEntry? installed = null;
+        Exception? failure = null;
+        try
+        {
+            OnlineManifest manifest = await InSlotAsync(() => FetchManifestAsync(task.Slug, ct), ct);
+            string payload = PayloadDirectory(task.Id);
+            Directory.CreateDirectory(payload);
+            string identity = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(manifest)));
+            string identityPath = Path.Combine(payload, "manifest.id");
+            if (!File.Exists(identityPath) || await File.ReadAllTextAsync(identityPath, ct) != identity)
+            {
+                GameLibrary.SafeDeleteTree(payload);
+                Directory.CreateDirectory(payload);
+                await File.WriteAllTextAsync(identityPath, identity, ct);
+            }
+            string FilePath(OnlineManifestFile file) => Path.Combine(payload,
+                Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(file))));
+
+            lock (_gate)
+                job.Task = job.Task with { TotalBytes = manifest.TotalBytes, DownloadedBytes = 0 };
+
+            await Parallel.ForEachAsync(manifest.Files, new ParallelOptions
+            {
+                CancellationToken = ct,
+                MaxDegreeOfParallelism = MaxConcurrency,
+            }, async (file, token) =>
+            {
+                long previous = 0;
+                await InSlotAsync(async () =>
+                {
+                    await OnlineTransfer.DownloadAsync(_http, file, FilePath(file), bytes =>
+                    {
+                        lock (_gate)
+                            job.Task = job.Task with { DownloadedBytes = job.Task.DownloadedBytes + (bytes - previous) };
+                        previous = bytes;
+                    }, token);
+                    return true;
+                }, token);
+            });
+
+            lock (_gate)
+            {
+                ct.ThrowIfCancellationRequested();
+                SetState(job, OnlineInstallState.Preparing);
+            }
+            await _publish.WaitAsync(ct);
+            try
+            {
+                installed = await BinaryInstaller.InstallFromManifestAsync(_dataRoot, manifest, (file, _) =>
+                    Task.FromResult<Stream>(new FileStream(FilePath(file), FileMode.Open, FileAccess.Read, FileShare.Read,
+                        128 * 1024, useAsync: true)), ct: ct, beforePublish: () =>
+                    {
+                        lock (_gate)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            string target = Path.Combine(PortablePaths.GetGamesDirectory(_dataRoot), manifest.BaseName);
+                            IDisposable? guard = _acquireMutationLock?.Invoke(target, manifest);
+                            try
+                            {
+                                SetState(job, OnlineInstallState.Installing);
+                                return guard;
+                            }
+                            catch
+                            {
+                                guard?.Dispose();
+                                throw;
+                            }
+                        }
+                    }, stageMetadata: _stageOnlineIdentity is null ? null :
+                        (staging, target) => _stageOnlineIdentity(staging, target, manifest));
+            }
+            finally { _publish.Release(); }
+        }
+        catch (Exception ex) { failure = ex; }
+
+        lock (_gate)
+        {
+            job.Stop = null;
+            stop.Dispose();
+            var next = job.Task.State switch
+            {
+                OnlineInstallState.Pausing => OnlineInstallState.Paused,
+                OnlineInstallState.Canceling => OnlineInstallState.Canceled,
+                _ => installed is not null ? OnlineInstallState.Installed : OnlineInstallState.Failed,
+            };
+            try
+            {
+                SetState(job, next, next == OnlineInstallState.Failed ? failure?.Message : null);
+                if (next is OnlineInstallState.Canceled or OnlineInstallState.Installed)
+                    ClearPayload(task.Id);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                job.Task = job.Task with { State = next, Error = ex.Message };
+            }
+        }
+        if (installed is not null)
+            Installed?.Invoke(installed);
+    }
+
+    private async Task<T> InSlotAsync<T>(Func<Task<T>> operation, CancellationToken ct)
+    {
+        while (true)
+        {
+            Task changed;
+            lock (_gate)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (_transfers < _limit)
+                {
+                    _transfers++;
+                    break;
+                }
+                changed = _slotChanged.Task;
+            }
+            await changed.WaitAsync(ct);
+        }
+
+        try { return await operation(); }
+        finally
+        {
+            lock (_gate)
+            {
+                _transfers--;
+                SignalSlots();
+            }
+        }
+    }
+
+    private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private void SignalSlots()
+    {
+        var old = _slotChanged;
+        _slotChanged = NewSignal();
+        old.SetResult();
+    }
+
+    private string JobDirectory(Guid id) => Path.Combine(_root, id.ToString("N"));
+    private string PayloadDirectory(Guid id) => Path.Combine(JobDirectory(id), "payload");
+
+    private void ClearPayload(Guid id) => GameLibrary.SafeDeleteTree(PayloadDirectory(id));
+
+    private void SetState(Job job, OnlineInstallState state, string? error = null)
+    {
+        OnlineInstallTask next = job.Task with { State = state, Error = error };
+        string directory = JobDirectory(next.Id);
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, "task.json");
+        File.WriteAllBytes(path + ".tmp", JsonSerializer.SerializeToUtf8Bytes(next));
+        File.Move(path + ".tmp", path, overwrite: true);
+        job.Task = next;
+    }
+}

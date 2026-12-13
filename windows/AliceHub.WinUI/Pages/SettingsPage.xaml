@@ -65,6 +65,16 @@
                 </ComboBox>
             </Grid>
 
+            <Grid ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="DownloadConcurrencyLabel" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                <ComboBox Grid.Column="1" x:Name="DownloadConcurrencyCombo" Width="184"
+                          SelectionChanged="DownloadConcurrency_Changed" />
+            </Grid>
+
             <ToggleSwitch x:Name="FullscreenToggle" Toggled="SettingsControl_Changed" />
             <ToggleSwitch x:Name="LegacySaveToggle" Toggled="SettingsControl_Changed" />
             </StackPanel>

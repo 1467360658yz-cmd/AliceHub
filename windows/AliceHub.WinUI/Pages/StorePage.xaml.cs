@@ -8,7 +8,9 @@ namespace AliceHub.WinUI.Pages;
 
 public sealed partial class StorePage : Page
 {
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(10) };
+    private readonly SemaphoreSlim _metadataSlots = new(3);
+    private readonly Dictionary<string, Task<OnlineManifest>> _metadata = [];
+    private CancellationTokenSource _metadataStop = new();
     private IReadOnlyList<OnlineCatalogItem> _catalog = [];
 
     public StorePage()
@@ -16,6 +18,7 @@ public sealed partial class StorePage : Page
         InitializeComponent();
         ApplyLocalization();
         LoadBuiltInCatalog();
+        Unloaded += (_, _) => ResetMetadata();
     }
 
     private void ApplyLocalization()
@@ -56,7 +59,12 @@ public sealed partial class StorePage : Page
                 $"Showing {filtered.Count} of {_catalog.Count} built-in online titles (manifests from alicehub.000.moe with binary-exact staging and SHA-256 verification).");
     }
 
-    private void RefreshStoreButton_Click(object sender, RoutedEventArgs e) => LoadBuiltInCatalog();
+    private void RefreshStoreButton_Click(object sender, RoutedEventArgs e)
+    {
+        ResetMetadata();
+        CatalogList.ItemsSource = null;
+        LoadBuiltInCatalog();
+    }
 
     private void StoreSearchBox_TextChanged(object sender, TextChangedEventArgs e) => ApplyFilter();
 
@@ -81,40 +89,64 @@ public sealed partial class StorePage : Page
         }
     }
 
-    private async void InstallCatalogButton_Click(object sender, RoutedEventArgs e)
+    private void ResetMetadata()
     {
-        if (sender is not Button { Tag: OnlineCatalogItem item } button)
-            return;
+        _metadataStop.Cancel();
+        _metadataStop.Dispose();
+        _metadataStop = new();
+        _metadata.Clear();
+    }
 
+    private void ManifestDetails_Loaded(object sender, RoutedEventArgs e) => LoadManifestDetails((TextBlock)sender);
+
+    private void ManifestDetails_Changed(FrameworkElement sender, DataContextChangedEventArgs e) =>
+        LoadManifestDetails((TextBlock)sender);
+
+    private async void LoadManifestDetails(TextBlock text)
+    {
+        if (text.DataContext is not OnlineCatalogItem item || !text.IsLoaded)
+            return;
         string lang = Strings.ResolveLanguage(App.Settings.Language);
-        button.IsEnabled = false;
-        StoreStatusText.Text = Strings.T(lang, $"正在获取「{item.Title}」的安装清单...", $"Fetching manifest for {item.Title}...", $"「{item.Title}」のマニフェストを取得中...");
+        text.Text = item.SizeBytes > 0 ? FormatSize(item.SizeBytes) : string.Empty;
+        CancellationToken ct = _metadataStop.Token;
         try
         {
-            OnlineManifest manifest = await BinaryInstaller.FetchManifestAsync(Http, item.Id);
-            var progress = new Progress<string>(msg => StoreStatusText.Text = $"{item.Title}: {msg}");
-            GameEntry installed = await BinaryInstaller.InstallFromManifestAsync(
-                App.DataRoot,
-                manifest,
-                async (file, ct) =>
-                {
-                    HttpResponseMessage resp = await Http.GetAsync(file.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct);
-                    resp.EnsureSuccessStatusCode();
-                    return await resp.Content.ReadAsStreamAsync(ct);
-                },
-                progress);
+            if (!_metadata.TryGetValue(item.Id, out Task<OnlineManifest>? request))
+                _metadata[item.Id] = request = FetchDetailsAsync(item.Id, ct);
+            OnlineManifest manifest = await request;
+            if (!ct.IsCancellationRequested && ReferenceEquals(text.DataContext, item))
+                text.Text = string.IsNullOrWhiteSpace(manifest.Version)
+                    ? FormatSize(manifest.TotalBytes) : $"v{manifest.Version} · {FormatSize(manifest.TotalBytes)}";
+        }
+        catch (Exception)
+        {
+            if (!ct.IsCancellationRequested && ReferenceEquals(text.DataContext, item))
+                text.Text = Strings.T(lang, "无法获取清单", "Manifest unavailable", "マニフェストを取得できません");
+        }
+    }
 
-            StoreStatusText.Text = Strings.T(lang, $"已安装「{installed.Title}」（{installed.EngineDisplayName}）。", $"Installed {installed.Title} ({installed.EngineDisplayName}).", $"「{installed.Title}」をインストールしました。");
-            App.MainAppWindow?.ShowBanner(Strings.T(lang, $"已安装「{installed.Title}」", $"Installed {installed.Title}", $"「{installed.Title}」をインストールしました"));
+    private async Task<OnlineManifest> FetchDetailsAsync(string slug, CancellationToken ct)
+    {
+        await _metadataSlots.WaitAsync(ct);
+        try { return await App.Downloads.FetchManifestAsync(slug, ct); }
+        finally { _metadataSlots.Release(); }
+    }
+
+    internal static string FormatSize(long bytes) => bytes >= 1024L * 1024 * 1024
+        ? $"{bytes / (1024.0 * 1024 * 1024):0.##} GiB" : $"{bytes / (1024.0 * 1024):0.##} MiB";
+
+    private void InstallCatalogButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: OnlineCatalogItem item })
+            return;
+        try
+        {
+            App.Downloads.Enqueue(item);
+            App.MainAppWindow?.OpenDownloads();
         }
         catch (Exception ex)
         {
-            StoreStatusText.Text = Strings.T(lang, $"安装「{item.Title}」失败：{ex.Message}", $"Install failed for {item.Title}: {ex.Message}", $"「{item.Title}」のインストールに失敗しました: {ex.Message}");
             App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
-        }
-        finally
-        {
-            button.IsEnabled = true;
         }
     }
 }

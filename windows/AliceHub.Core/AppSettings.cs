@@ -10,6 +10,7 @@ public sealed class AppSettings
     public bool Fullscreen { get; set; }
     public bool PreserveLegacyPcSaves { get; set; } = true;
     public bool AutoCheckUpdates { get; set; } = true;
+    public int DownloadConcurrency { get; set; } = OnlineInstallQueue.DefaultConcurrency;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {

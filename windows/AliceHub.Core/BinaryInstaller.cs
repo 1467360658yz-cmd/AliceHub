@@ -9,7 +9,10 @@ public sealed record OnlineCatalogItem(string Id, string Title, string Summary, 
 
 public sealed record OnlineManifestFile(string RelativePath, string Key, string DownloadUrl, long SizeBytes, string ExpectedSha256, bool ExtractZip);
 
-public sealed record OnlineManifest(string Slug, string BaseName, IReadOnlyList<OnlineManifestFile> Files, long TotalBytes);
+public sealed record OnlineManifest(string Slug, string BaseName, IReadOnlyList<OnlineManifestFile> Files, long TotalBytes)
+{
+    public string? Version { get; init; }
+}
 
 public static class BinaryInstaller
 {
@@ -106,9 +109,7 @@ public static class BinaryInstaller
         CancellationToken ct = default)
     {
         string url = BuildManifestUrl(slug, cdnBaseUrl);
-        using HttpResponseMessage resp = await http.GetAsync(url, ct);
-        resp.EnsureSuccessStatusCode();
-        string json = await resp.Content.ReadAsStringAsync(ct);
+        string json = await OnlineTransfer.GetManifestAsync(http, url, ct);
         return ParseManifestJson(json, slug, cdnBaseUrl);
     }
 
@@ -151,18 +152,24 @@ public static class BinaryInstaller
                 throw new InvalidOperationException($"Unsafe manifest object key: '{key}'.");
             if (size < 0)
                 throw new InvalidOperationException($"Invalid file size for '{relPath}'.");
+            if (sha256.Length != 0 && (sha256.Length != 64 || !sha256.All(Uri.IsHexDigit)))
+                throw new InvalidOperationException($"Invalid SHA-256 for '{relPath}'.");
             if (!seen.Add(relPath))
                 throw new InvalidOperationException($"Duplicate manifest file path: '{relPath}'.");
 
             string url = BuildPayloadUrl(slug, key, cdnBaseUrl);
             entries.Add(new OnlineManifestFile(relPath, key, url, size, sha256, extract));
-            total += size;
+            total = checked(total + size);
         }
 
         if (entries.Count == 0)
             throw new InvalidOperationException("Manifest contains no files.");
 
-        return new OnlineManifest(slug, baseName, entries, total);
+        return new OnlineManifest(slug, baseName, entries, total)
+        {
+            Version = root.TryGetProperty("version", out var version) && version.ValueKind == JsonValueKind.String
+                ? version.GetString()?.Trim() : null,
+        };
     }
 
     public static async Task<GameEntry> InstallFromManifestAsync(
@@ -170,13 +177,16 @@ public static class BinaryInstaller
         OnlineManifest manifest,
         Func<OnlineManifestFile, CancellationToken, Task<Stream>> openFileStream,
         IProgress<string>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Func<IDisposable?>? beforePublish = null,
+        Action<string, string>? stageMetadata = null)
     {
         string gamesDir = PortablePaths.GetGamesDirectory(dataRoot);
         string stagingRoot = PortablePaths.GetStagingDirectory(dataRoot);
         string stagingDir = Path.Combine(stagingRoot, $"online-{manifest.BaseName}-{Guid.NewGuid():N}");
         string targetDir = Path.Combine(gamesDir, manifest.BaseName);
         string? prevBackupDir = null;
+        IDisposable? mutationLock = null;
         bool movedToTarget = false;
 
         Interlocked.Increment(ref _activeInstalls);
@@ -234,6 +244,10 @@ public static class BinaryInstaller
             if (engine == GameEngine.Unknown)
                 throw new InvalidOperationException($"Installed files for '{manifest.BaseName}' do not contain a recognized AliceSoft engine marker.");
 
+            ct.ThrowIfCancellationRequested();
+            stageMetadata?.Invoke(stagingDir, targetDir);
+            mutationLock = beforePublish?.Invoke();
+
             // Carry over existing local saves before replacing an existing installation.
             if (Directory.Exists(targetDir))
             {
@@ -284,7 +298,8 @@ public static class BinaryInstaller
         }
         finally
         {
-            Interlocked.Decrement(ref _activeInstalls);
+            try { mutationLock?.Dispose(); }
+            finally { Interlocked.Decrement(ref _activeInstalls); }
         }
     }
 

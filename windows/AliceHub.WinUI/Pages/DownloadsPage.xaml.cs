@@ -1,0 +1,119 @@
+using AliceHub.Core;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+
+namespace AliceHub.WinUI.Pages;
+
+public sealed partial class DownloadsPage : Page
+{
+    private sealed record Row(OnlineInstallTask Task, ProgressBar Progress, TextBlock Status);
+
+    private readonly DispatcherQueueTimer _timer;
+    private List<Row> _rows = [];
+    private bool _rendered;
+
+    public DownloadsPage()
+    {
+        InitializeComponent();
+        HeaderTitle.Text = T("下载任务", "Downloads", "ダウンロード");
+        _timer = DispatcherQueue.CreateTimer();
+        _timer.Interval = TimeSpan.FromMilliseconds(500);
+        _timer.Tick += (_, _) => RefreshTasks();
+        Loaded += (_, _) => { RefreshTasks(); _timer.Start(); };
+        Unloaded += (_, _) => _timer.Stop();
+    }
+
+    private static string T(string zh, string en, string ja) =>
+        Strings.T(Strings.ResolveLanguage(App.Settings.Language), zh, en, ja);
+
+    private void RefreshTasks()
+    {
+        var tasks = App.Downloads.Snapshot();
+        if (!_rendered || tasks.Count != _rows.Count ||
+            tasks.Where((task, i) => task.Id != _rows[i].Task.Id || task.State != _rows[i].Task.State).Any())
+        {
+            _rendered = true;
+            _rows = [];
+            TaskList.Children.Clear();
+            foreach (var task in tasks)
+                _rows.Add(AddTask(task));
+            if (tasks.Count == 0)
+                TaskList.Children.Add(new TextBlock { Text = T("暂无下载任务。", "No download tasks.", "ダウンロードはありません。") });
+        }
+
+        for (int i = 0; i < tasks.Count; i++)
+        {
+            var task = tasks[i];
+            var row = _rows[i];
+            row.Progress.IsIndeterminate = task.State is OnlineInstallState.Preparing or OnlineInstallState.Installing ||
+                (task.State == OnlineInstallState.Downloading && task.TotalBytes == 0);
+            row.Progress.Value = task.TotalBytes > 0 ? 100.0 * task.DownloadedBytes / task.TotalBytes : 0;
+            row.Status.Text = StateLabel(task.State) +
+                (task.TotalBytes > 0 ? $" · {StorePage.FormatSize(task.DownloadedBytes)} / {StorePage.FormatSize(task.TotalBytes)}" : "") +
+                (task.Error is not null ? $" · {task.Error}" : "");
+        }
+    }
+
+    private Row AddTask(OnlineInstallTask task)
+    {
+        var body = new StackPanel { Spacing = 8 };
+        var title = new TextBlock
+        {
+            Text = task.Title,
+            TextWrapping = TextWrapping.Wrap,
+            Style = (Style)Application.Current.Resources["HubCardTitle"],
+        };
+        var progress = new ProgressBar();
+        var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        body.Children.Add(title);
+        body.Children.Add(progress);
+        body.Children.Add(status);
+        body.Children.Add(controls);
+        TaskList.Children.Add(new Border { Style = (Style)Application.Current.Resources["HubCard"], Child = body });
+
+        if (task.State is OnlineInstallState.Downloading or OnlineInstallState.Queued or OnlineInstallState.Preparing)
+            AddAction(T("暂停", "Pause", "一時停止"), App.Downloads.Pause);
+        if (task.State == OnlineInstallState.Paused)
+            AddAction(T("继续", "Resume", "再開"), App.Downloads.Resume);
+        if (task.State == OnlineInstallState.Failed)
+            AddAction(T("重试", "Retry", "再試行"), App.Downloads.Resume);
+        if (task.State is OnlineInstallState.Installed or OnlineInstallState.Canceled)
+            AddAction(T("移除记录", "Dismiss", "履歴から削除"), App.Downloads.Dismiss);
+        else if (task.State is not (OnlineInstallState.Installing or OnlineInstallState.Canceling))
+            AddAction(T("取消", "Cancel", "キャンセル"), App.Downloads.Cancel);
+
+        return new Row(task, progress, status);
+
+        void AddAction(string label, Action<Guid> action)
+        {
+            var button = new Button
+            {
+                Content = label,
+                Style = (Style)Application.Current.Resources["HubSecondaryButton"],
+            };
+            button.Click += (_, _) =>
+            {
+                try { action(task.Id); RefreshTasks(); }
+                catch (Exception ex) { App.MainAppWindow?.ShowBanner(ex.Message, isError: true); }
+            };
+            controls.Children.Add(button);
+        }
+    }
+
+    private static string StateLabel(OnlineInstallState state) => state switch
+    {
+        OnlineInstallState.Queued => T("已排队", "Queued", "待機中"),
+        OnlineInstallState.Downloading => T("正在下载", "Downloading", "ダウンロード中"),
+        OnlineInstallState.Pausing => T("正在暂停", "Pausing", "一時停止中"),
+        OnlineInstallState.Paused => T("已暂停", "Paused", "一時停止"),
+        OnlineInstallState.Canceling => T("正在取消", "Canceling", "キャンセル中"),
+        OnlineInstallState.Preparing => T("正在验证和解包", "Verifying and unpacking", "検証・展開中"),
+        OnlineInstallState.Installing => T("正在安装", "Installing", "インストール中"),
+        OnlineInstallState.Installed => T("已安装", "Installed", "インストール済み"),
+        OnlineInstallState.Failed => T("失败", "Failed", "失敗"),
+        OnlineInstallState.Canceled => T("已取消", "Canceled", "キャンセル済み"),
+        _ => state.ToString(),
+    };
+}

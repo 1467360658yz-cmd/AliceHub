@@ -1,0 +1,300 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text.Json;
+using AliceHub.Core;
+
+internal static class OnlineHttpTests
+{
+    private const string ETag = "\"fixture-v1\"";
+    private const string UserAgent = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
+    private const int Cut = 256 * 1024;
+    private static readonly byte[] Payload = Enumerable.Range(0, 4 * Cut).Select(i => (byte)(i % 251)).ToArray();
+    private static readonly string Hash = Convert.ToHexString(SHA256.HashData(Payload)).ToLowerInvariant();
+
+    public static OnlineCatalogItem Item(string slug) => new(slug, slug, "", "System 4", 0);
+
+    public static async Task RunAsync(string root, Action<bool, string> check)
+    {
+        await using var fixture = new Fixture();
+        using var http = new HttpClient();
+        var queue = new OnlineInstallQueue(root, http, 1, fixture.Url);
+        queue.Start();
+
+        OnlineManifest manifest = await queue.FetchManifestAsync("retry");
+        check(manifest.Version == "1.2.3" && manifest.TotalBytes == Payload.Length &&
+            manifest.Files[0].DownloadUrl == fixture.Url + "retry/files/game.ain",
+            "HTTP manifest exposes the actual payload size, version and object URL");
+
+        Guid retry = queue.Enqueue(Item("retry"));
+        await State(queue, retry, OnlineInstallState.Installed);
+        var requests = fixture.Requests.Where(request => request.Slug == "retry" && request.Payload).ToArray();
+        check(requests.Length == 4 && requests[1].Time - requests[0].Time >= TimeSpan.FromMilliseconds(900) &&
+            requests[3].Range == $"bytes={Cut}-" && requests[3].IfRange == ETag,
+            "HTTP 429 Retry-After, HTTP 503, and truncated response retry with Range/If-Range");
+        check((await File.ReadAllBytesAsync(GameFile(root, "retry"))).SequenceEqual(Payload),
+            "Resumed HTTP installation publishes exactly the manifest bytes");
+
+        Guid pause = queue.Enqueue(Item("pause"));
+        await Until(() => queue.Snapshot().Any(task => task.Id == pause && task.DownloadedBytes >= Cut), "pause partial bytes");
+        check(queue.Enqueue(Item("pause")) == pause && !File.Exists(GameFile(root, "pause")),
+            "Duplicate enqueue reuses the active task and partial bytes are outside the game library");
+        queue.Pause(pause);
+        await State(queue, pause, OnlineInstallState.Paused);
+        var restarted = new OnlineInstallQueue(root, http, 1, fixture.Url);
+        restarted.Start();
+        await State(restarted, pause, OnlineInstallState.Paused);
+        restarted.Resume(pause);
+        await State(restarted, pause, OnlineInstallState.Installed);
+        var pauseRequests = fixture.Requests.Where(request => request.Slug == "pause" && request.Payload).ToArray();
+        check(pauseRequests.Length == 2 && pauseRequests[1].Range == $"bytes={Cut}-" &&
+            pauseRequests[1].IfRange == ETag &&
+            (await File.ReadAllBytesAsync(GameFile(root, "pause"))).SequenceEqual(Payload),
+            "Paused task survives reopen; HTTP 200 after If-Range safely restarts instead of appending");
+
+        Guid cancel = restarted.Enqueue(Item("cancel"));
+        await Until(() => restarted.Snapshot().Any(task => task.Id == cancel && task.DownloadedBytes >= Cut), "cancel partial bytes");
+        restarted.Cancel(cancel);
+        await State(restarted, cancel, OnlineInstallState.Canceled);
+        check(!File.Exists(GameFile(root, "cancel")) && !Directory.Exists(PayloadDirectory(root, cancel)),
+            "Cancel removes retained payload without publishing a game");
+
+        Guid badHash = restarted.Enqueue(Item("bad"));
+        await State(restarted, badHash, OnlineInstallState.Failed);
+        check(!File.Exists(GameFile(root, "bad")) &&
+            restarted.Snapshot().Single(task => task.Id == badHash).Error?.Contains("SHA-256 mismatch") == true,
+            "Incorrect SHA-256 is rejected without publication");
+
+        string guardedRoot = Path.Combine(root, "guarded");
+        bool busy = true;
+        bool heldUntilPublished = false;
+        var guarded = new OnlineInstallQueue(guardedRoot, http, 1, fixture.Url,
+            acquireMutationLock: (target, _) =>
+            {
+                if (busy)
+                    throw new InvalidOperationException("Instance is running.");
+                return new ReleaseAction(() => heldUntilPublished = File.Exists(Path.Combine(target, "game.ain")));
+            },
+            stageOnlineIdentity: (staging, _, game) =>
+                File.WriteAllText(Path.Combine(staging, "identity.test"), "Online:" + game.Slug));
+        guarded.Start();
+        Guid guardedId = guarded.Enqueue(Item("guarded"));
+        await State(guarded, guardedId, OnlineInstallState.Failed);
+        check(!File.Exists(GameFile(guardedRoot, "guarded")), "A denied mutation guard prevents publication");
+        busy = false;
+        guarded.Resume(guardedId);
+        await State(guarded, guardedId, OnlineInstallState.Installed);
+        check(heldUntilPublished && File.ReadAllText(Path.Combine(
+            Path.GetDirectoryName(GameFile(guardedRoot, "guarded"))!, "identity.test")) == "Online:guarded" &&
+            fixture.Requests.Count(r => r.Slug == "guarded" && r.Payload) == 1,
+            "Retry reuses the verified payload, publishes staged identity, and retains the guard through publication");
+
+        Guid concurrency = restarted.Enqueue(Item("parallel"));
+        await Until(() => fixture.ParallelRequests == 1, "first parallel file");
+        await Task.Delay(150);
+        check(fixture.ParallelRequests == 1, "Download limit of one blocks other payload requests");
+        restarted.SetConcurrency(2);
+        await Until(() => fixture.ParallelRequests == 2, "second parallel file");
+        await Task.Delay(150);
+        check(fixture.ParallelRequests == 2, "Increasing the download limit permits only the newly available slot");
+        fixture.ReleaseParallel();
+        await State(restarted, concurrency, OnlineInstallState.Installed);
+
+        var settings = new AppSettings { DownloadConcurrency = 2 };
+        settings.Save(root);
+        check(AppSettings.Load(root).DownloadConcurrency == 2, "Download concurrency persists in Windows settings");
+
+        string crashRoot = Path.Combine(root, "crash-root");
+        var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
+        if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+            start.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
+        start.ArgumentList.Add("--online-crash-worker");
+        start.ArgumentList.Add(crashRoot);
+        start.ArgumentList.Add(fixture.Url);
+        using var worker = Process.Start(start)!;
+        try
+        {
+            string staging = PortablePaths.GetStagingDirectory(crashRoot);
+            await Until(() => Directory.EnumerateFiles(staging, "*.part", SearchOption.AllDirectories)
+                .Any(file => new FileInfo(file).Length >= Cut), "worker persisted partial bytes");
+        }
+        finally
+        {
+            if (!worker.HasExited)
+                worker.Kill();
+            await worker.WaitForExitAsync();
+        }
+        check(GameLibrary.ScanGames(crashRoot).Count == 0, "A killed process leaves no incomplete installation in the library");
+        var recovered = new OnlineInstallQueue(crashRoot, http, 1, fixture.Url);
+        Guid crash = recovered.Snapshot().Single(task => task.Slug == "crash").Id;
+        recovered.Start();
+        await State(recovered, crash, OnlineInstallState.Installed);
+        var crashRequests = fixture.Requests.Where(request => request.Slug == "crash" && request.Payload).ToArray();
+        check(crashRequests.Length == 2 && crashRequests[1].Range == $"bytes={Cut}-" &&
+            crashRequests[1].IfRange == ETag &&
+            (await File.ReadAllBytesAsync(GameFile(crashRoot, "crash"))).SequenceEqual(Payload),
+            "Unclean process exit auto-recovers with validated HTTP byte resume on the next launch");
+
+        check(fixture.Requests.All(request => request.UserAgent == UserAgent && request.Encoding == "identity"),
+            "Manifest and payload requests send Android's AliceHub CDN User-Agent and request identity encoding");
+        Console.WriteLine("Completed Windows online HTTP fixture (retry, pause/resume, cancel, SHA-256, concurrency, process recovery).");
+    }
+
+    private static string GameFile(string root, string slug) =>
+        Path.Combine(PortablePaths.GetGamesDirectory(root), slug, "game.ain");
+
+    private static string PayloadDirectory(string root, Guid id) =>
+        Path.Combine(PortablePaths.GetStagingDirectory(root), "download-tasks", id.ToString("N"), "payload");
+
+    private static Task State(OnlineInstallQueue queue, Guid id, OnlineInstallState state) =>
+        Until(() =>
+        {
+            var task = queue.Snapshot().Single(t => t.Id == id);
+            if (task.State == OnlineInstallState.Failed && state != OnlineInstallState.Failed)
+                throw new InvalidOperationException($"{task.Slug}: {task.Error}");
+            return task.State == state;
+        }, $"task {id} reaches {state}");
+
+    private static async Task Until(Func<bool> condition, string description)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        try
+        {
+            while (!condition())
+                await Task.Delay(20, timeout.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            throw new TimeoutException($"Timed out waiting for {description}.");
+        }
+    }
+
+    private sealed record Request(string Slug, bool Payload, string? Range, string? IfRange,
+        string? UserAgent, string? Encoding, TimeSpan Time);
+
+    private sealed class ReleaseAction(Action release) : IDisposable
+    {
+        public void Dispose() => release();
+    }
+
+    private sealed class Fixture : IAsyncDisposable
+    {
+        private readonly HttpListener _listener = new();
+        private readonly CancellationTokenSource _stop = new();
+        private readonly TaskCompletionSource _releaseParallel = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly ConcurrentDictionary<string, int> _counts = new();
+        private readonly ConcurrentBag<Task> _handlers = [];
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private readonly Task _loop;
+
+        public ConcurrentQueue<Request> Requests { get; } = new();
+        public int ParallelRequests => _counts.GetValueOrDefault("parallel");
+        public string Url { get; }
+
+        public Fixture()
+        {
+            var probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            int port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+            Url = $"http://127.0.0.1:{port}/";
+            _listener.Prefixes.Add(Url);
+            _listener.Start();
+            _loop = ListenAsync();
+        }
+
+        public void ReleaseParallel() => _releaseParallel.TrySetResult();
+
+        private async Task ListenAsync()
+        {
+            try
+            {
+                while (!_stop.IsCancellationRequested)
+                    _handlers.Add(ServeAsync(await _listener.GetContextAsync()));
+            }
+            catch (HttpListenerException) when (_stop.IsCancellationRequested) { }
+            catch (ObjectDisposedException) when (_stop.IsCancellationRequested) { }
+        }
+
+        private async Task ServeAsync(HttpListenerContext context)
+        {
+            var req = context.Request;
+            var res = context.Response;
+            string[] parts = req.Url!.AbsolutePath.Trim('/').Split('/');
+            string slug = parts[0];
+            bool isPayload = parts[1] == "files";
+            string? range = req.Headers["Range"];
+            string? ifRange = req.Headers["If-Range"];
+            Requests.Enqueue(new Request(slug, isPayload, range, ifRange, req.UserAgent, req.Headers["Accept-Encoding"], _clock.Elapsed));
+            try
+            {
+                if (!isPayload)
+                {
+                    string[] paths = slug == "parallel" ? ["game.ain", "a.bin", "b.bin"] : ["game.ain"];
+                    byte[] json = JsonSerializer.SerializeToUtf8Bytes(new
+                    {
+                        version = "1.2.3", baseName = slug, totalBytes = Payload.Length * paths.Length,
+                        files = paths.Select(path => new { path, size = Payload.Length, sha256 = slug == "bad" ? new string('0', 64) : Hash }),
+                    });
+                    res.StatusCode = 200;
+                    res.ContentLength64 = json.Length;
+                    await res.OutputStream.WriteAsync(json, _stop.Token);
+                    return;
+                }
+
+                int count = _counts.AddOrUpdate(slug, 1, (_, old) => old + 1);
+                if (slug == "retry" && count <= 2)
+                {
+                    res.StatusCode = count == 1 ? 429 : 503;
+                    res.AddHeader("Retry-After", count == 1 ? "1" : "0");
+                    return;
+                }
+                if (slug == "parallel")
+                    await _releaseParallel.Task.WaitAsync(_stop.Token);
+
+                int offset = slug != "pause" && ifRange == ETag && range == $"bytes={Cut}-" ? Cut : 0;
+                res.StatusCode = offset != 0 ? 206 : 200;
+                res.AddHeader("ETag", slug == "pause" && count > 1 ? "\"fixture-v2\"" : ETag);
+                if (offset != 0)
+                    res.AddHeader("Content-Range", $"bytes {offset}-{Payload.Length - 1}/{Payload.Length}");
+                res.ContentLength64 = Payload.Length - offset;
+
+                if ((slug == "retry" && count == 3) || (slug is "pause" or "cancel" or "crash" && count == 1))
+                {
+                    await res.OutputStream.WriteAsync(Payload.AsMemory(0, Cut), _stop.Token);
+                    await res.OutputStream.FlushAsync(_stop.Token);
+                    if (slug == "retry")
+                    {
+                        await Task.Delay(200, _stop.Token);
+                        res.Abort();
+                    }
+                    else
+                        await Task.Delay(Timeout.InfiniteTimeSpan, _stop.Token);
+                    return;
+                }
+                await res.OutputStream.WriteAsync(Payload.AsMemory(offset), _stop.Token);
+            }
+            catch (Exception ex) when (ex is HttpListenerException or IOException or ObjectDisposedException or OperationCanceledException)
+            {
+                res.Abort();
+            }
+            finally
+            {
+                try { res.Close(); }
+                catch (Exception ex) when (ex is HttpListenerException or InvalidOperationException) { }
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _stop.Cancel();
+            _listener.Close();
+            await _loop;
+            await Task.WhenAll(_handlers);
+            _stop.Dispose();
+        }
+    }
+}

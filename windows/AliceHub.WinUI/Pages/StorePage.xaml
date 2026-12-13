@@ -65,6 +65,9 @@
                                     <TextBlock Text="{Binding Engine}" Foreground="{ThemeResource HubChipTextBrush}"
                                                Style="{ThemeResource CaptionTextBlockStyle}" />
                                 </Border>
+                                <TextBlock Loaded="ManifestDetails_Loaded" DataContextChanged="ManifestDetails_Changed"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           Style="{ThemeResource CaptionTextBlockStyle}" />
                             </StackPanel>
                             <Button
                                 Grid.Column="2"
