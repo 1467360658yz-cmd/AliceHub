@@ -310,6 +310,7 @@ public sealed partial class LibraryPage : Page
                 : Strings.T(lang, "启动", "Play", "起動"),
             PlayButton_Click,
             enabled: card.Item.IsInstalled);
+        AddItem(Strings.T(lang, "运行时控制", "Runtime Controls", "ランタイム制御"), RuntimeControlsButton_Click, enabled: card.Item.IsInstalled);
         AddItem(Strings.T(lang, "打开目录", "Folder", "フォルダ"), OpenFolderButton_Click, enabled: card.Item.IsInstalled);
         AddItem(Strings.T(lang, "卸载 / 删除", "Uninstall", "削除"), DeleteButton_Click, enabled: card.Item.IsInstalled && !card.Item.IsRunning);
 
@@ -407,6 +408,28 @@ public sealed partial class LibraryPage : Page
             App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
         }
         finally { item.IsEnabled = true; }
+    }
+
+    private void RuntimeControlsButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuFlyoutItem { Tag: LibraryCardViewModel card } || card.Item.PrimaryInstance is null)
+            return;
+        GameEntry game = card.Item.PrimaryInstance;
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        string instanceId = RuntimeInstanceIdentity.ComputeInstanceId(game, App.DataRoot);
+        var session = RuntimeSessionManager.Shared.GetSessionForInstance(instanceId);
+        if (session is not null)
+        {
+            App.OpenOrFocusRuntimeControls(session);
+            return;
+        }
+
+        var prefs = RuntimeControlPreferences.Load(App.DataRoot, instanceId);
+        prefs.FloatingControlsEnabled = !prefs.FloatingControlsEnabled;
+        prefs.Save(App.DataRoot, instanceId);
+        App.MainAppWindow?.ShowBanner(prefs.FloatingControlsEnabled
+            ? Strings.T(lang, $"已为「{game.Title}」开启启动时运行时控制浮窗", $"Enabled floating runtime controls for {game.Title}")
+            : Strings.T(lang, $"已为「{game.Title}」关闭启动时运行时控制浮窗", $"Disabled floating runtime controls for {game.Title}"));
     }
     private void OpenFolderButton_Click(object sender, RoutedEventArgs e)
     {

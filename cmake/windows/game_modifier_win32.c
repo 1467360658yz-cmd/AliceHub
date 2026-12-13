@@ -1,0 +1,417 @@
+// Session-local Win32 runtime mailbox for AliceHub WinUI 3 controls.
+// All VM mutations go through the engine's thread-safe queued modifier APIs.
+#ifdef _WIN32
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#if defined(ALICEHUB_MODIFIER_SYSTEM4)
+#include "../../xsystem4/include/cJSON.h"
+#include "../../xsystem4/include/modifier_api.h"
+#elif defined(ALICEHUB_MODIFIER_SYSTEM35)
+#include "../../xsystem35/src/cJSON.h"
+#include "../../xsystem35/src/escalayer_modifier.h"
+#include "../../xsystem35/src/xsystem35_main.h"
+#else
+#error "game_modifier_win32.c requires ALICEHUB_MODIFIER_SYSTEM4 or ALICEHUB_MODIFIER_SYSTEM35"
+#endif
+
+#define IPC_MAX_REQUEST_BYTES (1024 * 1024)
+#define IPC_POLL_INTERVAL_MS 20
+
+static wchar_t g_ipc_dir[4096];
+static HANDLE g_worker_thread = NULL;
+
+static double unix_time_now_seconds(void)
+{
+	FILETIME ft;
+	GetSystemTimeAsFileTime(&ft);
+	ULARGE_INTEGER uli;
+	uli.LowPart = ft.dwLowDateTime;
+	uli.HighPart = ft.dwHighDateTime;
+	// FILETIME epoch is 1601-01-01; Unix epoch offset is 11644473600 seconds.
+	return ((double)uli.QuadPart / 10000000.0) - 11644473600.0;
+}
+
+static bool build_ipc_path(wchar_t *out, size_t out_cap, const wchar_t *filename)
+{
+	int written = _snwprintf(out, out_cap, L"%ls\\%ls", g_ipc_dir, filename);
+	return written > 0 && (size_t)written < out_cap;
+}
+
+static char *read_file_utf8_shared(const wchar_t *path, size_t max_bytes)
+{
+	HANDLE h = CreateFileW(
+		path,
+		GENERIC_READ,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		NULL,
+		OPEN_EXISTING,
+		FILE_ATTRIBUTE_NORMAL,
+		NULL);
+	if (h == INVALID_HANDLE_VALUE)
+		return NULL;
+
+	LARGE_INTEGER size;
+	if (!GetFileSizeEx(h, &size) || size.QuadPart <= 0 || (uint64_t)size.QuadPart > max_bytes) {
+		CloseHandle(h);
+		return NULL;
+	}
+
+	size_t len = (size_t)size.QuadPart;
+	char *buf = (char *)malloc(len + 1);
+	if (!buf) {
+		CloseHandle(h);
+		return NULL;
+	}
+
+	size_t total = 0;
+	while (total < len) {
+		DWORD chunk = 0;
+		DWORD to_read = (DWORD)((len - total) > 65536 ? 65536 : (len - total));
+		if (!ReadFile(h, buf + total, to_read, &chunk, NULL)) {
+			free(buf);
+			CloseHandle(h);
+			return NULL;
+		}
+		if (chunk == 0)
+			break;
+		total += chunk;
+	}
+	CloseHandle(h);
+	buf[total] = '\0';
+	return buf;
+}
+
+static bool write_file_atomic(const wchar_t *target_path, const char *data, size_t len)
+{
+	wchar_t tmp_path[4200];
+	int written = _snwprintf(tmp_path, sizeof(tmp_path) / sizeof(tmp_path[0]),
+		L"%ls.%lu.tmp", target_path, (unsigned long)GetCurrentProcessId());
+	if (written <= 0 || (size_t)written >= sizeof(tmp_path) / sizeof(tmp_path[0]))
+		return false;
+
+	HANDLE h = CreateFileW(
+		tmp_path,
+		GENERIC_WRITE,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		NULL,
+		CREATE_ALWAYS,
+		FILE_ATTRIBUTE_NORMAL,
+		NULL);
+	if (h == INVALID_HANDLE_VALUE)
+		return false;
+
+	size_t total = 0;
+	while (total < len) {
+		DWORD chunk = 0;
+		DWORD to_write = (DWORD)((len - total) > 65536 ? 65536 : (len - total));
+		if (!WriteFile(h, data + total, to_write, &chunk, NULL) || chunk == 0) {
+			CloseHandle(h);
+			DeleteFileW(tmp_path);
+			return false;
+		}
+		total += chunk;
+	}
+	CloseHandle(h);
+
+	for (int attempt = 0; attempt < 5; attempt++) {
+		if (MoveFileExW(tmp_path, target_path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+			return true;
+		Sleep(5);
+	}
+	DeleteFileW(tmp_path);
+	return false;
+}
+
+static cJSON *make_error(const char *msg)
+{
+	cJSON *obj = cJSON_CreateObject();
+	cJSON_AddStringToObject(obj, "error", msg);
+	return obj;
+}
+
+static cJSON *build_snapshot(void)
+{
+	cJSON *obj = cJSON_CreateObject();
+#if defined(ALICEHUB_MODIFIER_SYSTEM4)
+	char *raw = modifier_api_get_live_state_json();
+	const char *game = modifier_api_current_game();
+	cJSON_AddStringToObject(obj, "engine", "system4");
+	cJSON_AddStringToObject(obj, "game", game ? game : "");
+	cJSON_AddStringToObject(obj, "state", raw ? raw : "{}");
+	cJSON_AddNumberToObject(obj, "speed", modifier_api_get_game_speed());
+	cJSON_AddBoolToObject(obj, "skip", modifier_api_get_ctrl_skip());
+	cJSON_AddBoolToObject(obj, "movieActive", modifier_api_is_movie_playing());
+	cJSON_AddNumberToObject(obj, "movieSeq", (double)modifier_api_movie_playback_seq());
+	cJSON_AddNumberToObject(obj, "locks", (game && game[0]) ? modifier_api_get_game_lock_mask(game) : 0);
+	free(raw);
+#else
+	char *raw = xsystem35_modifier_live_state();
+	const char *game = xsystem35_modifier_current_game();
+	cJSON_AddStringToObject(obj, "engine", "system35");
+	cJSON_AddStringToObject(obj, "game", game ? game : "");
+	cJSON_AddStringToObject(obj, "state", raw ? raw : "{}");
+	cJSON_AddNumberToObject(obj, "speed", 100);
+	cJSON_AddBoolToObject(obj, "skip", false);
+	cJSON_AddBoolToObject(obj, "movieActive", false);
+	cJSON_AddNumberToObject(obj, "movieSeq", 0);
+	cJSON_AddNumberToObject(obj, "locks", xsystem35_modifier_get_locks());
+	free(raw);
+#endif
+	return obj;
+}
+
+static bool validate_optional_number(const cJSON *q, const char *key)
+{
+	const cJSON *item = cJSON_GetObjectItemCaseSensitive(q, key);
+	return !item || cJSON_IsNumber(item);
+}
+
+static cJSON *handle_request(const cJSON *q)
+{
+	const cJSON *j_op = cJSON_GetObjectItemCaseSensitive(q, "op");
+	if (!cJSON_IsString(j_op) || !j_op->valuestring || !j_op->valuestring[0])
+		return make_error("Missing op");
+	const char *op = j_op->valuestring;
+
+	if (!validate_optional_number(q, "mask") ||
+	    !validate_optional_number(q, "game") ||
+	    !validate_optional_number(q, "font") ||
+	    !validate_optional_number(q, "scrollbar") ||
+	    !validate_optional_number(q, "speed")) {
+		return make_error("Invalid number");
+	}
+	const cJSON *j_enabled = cJSON_GetObjectItemCaseSensitive(q, "enabled");
+	if (j_enabled && !cJSON_IsBool(j_enabled) && !cJSON_IsNumber(j_enabled))
+		return make_error("Invalid boolean");
+
+	const cJSON *j_game_id = cJSON_GetObjectItemCaseSensitive(q, "gameID");
+	if (j_game_id && !cJSON_IsString(j_game_id))
+		return make_error("Invalid game ID");
+
+	const cJSON *j_mask = cJSON_GetObjectItemCaseSensitive(q, "mask");
+	int mask = j_mask ? j_mask->valueint : 0;
+
+	if (strcmp(op, "state") == 0)
+		return build_snapshot();
+
+#if defined(ALICEHUB_MODIFIER_SYSTEM4)
+	if (strcmp(op, "getControls") == 0) {
+		cJSON *res = cJSON_CreateObject();
+		const char *game = modifier_api_current_game();
+		cJSON_AddStringToObject(res, "engine", "system4");
+		cJSON_AddStringToObject(res, "game", game ? game : "");
+		cJSON_AddNumberToObject(res, "speed", modifier_api_get_game_speed());
+		cJSON_AddBoolToObject(res, "skip", modifier_api_get_ctrl_skip());
+		cJSON_AddBoolToObject(res, "movieActive", modifier_api_is_movie_playing());
+		cJSON_AddNumberToObject(res, "movieSeq", (double)modifier_api_movie_playback_seq());
+		return res;
+	}
+	if (strcmp(op, "getLocks") == 0 || strcmp(op, "setLocks") == 0) {
+		const cJSON *j_game = cJSON_GetObjectItemCaseSensitive(q, "game");
+		if (!j_game || !cJSON_IsNumber(j_game))
+			return make_error("Missing game");
+		int game = j_game->valueint;
+		if (game < MODIFIER_LOCK_RANCE10 || game > MODIFIER_LOCK_RANCE09)
+			return make_error("Invalid game");
+		cJSON *res = cJSON_CreateObject();
+		if (strcmp(op, "getLocks") == 0) {
+			cJSON_AddNumberToObject(res, "value", modifier_api_get_lock_mask((enum modifier_lock_game)game));
+		} else {
+			modifier_api_set_lock_mask((enum modifier_lock_game)game, mask);
+			cJSON_AddNumberToObject(res, "value", modifier_api_get_lock_mask((enum modifier_lock_game)game));
+		}
+		return res;
+	}
+	if (strcmp(op, "getGameLocks") == 0 || strcmp(op, "setGameLocks") == 0) {
+		if (!j_game_id || !j_game_id->valuestring || !j_game_id->valuestring[0])
+			return make_error("Missing game ID");
+		cJSON *res = cJSON_CreateObject();
+		if (strcmp(op, "getGameLocks") == 0) {
+			cJSON_AddNumberToObject(res, "value", modifier_api_get_game_lock_mask(j_game_id->valuestring));
+		} else {
+			modifier_api_set_game_lock_mask(j_game_id->valuestring, mask);
+			cJSON_AddNumberToObject(res, "value", modifier_api_get_game_lock_mask(j_game_id->valuestring));
+		}
+		return res;
+	}
+	if (strcmp(op, "action") == 0) {
+		const cJSON *j_action = cJSON_GetObjectItemCaseSensitive(q, "action");
+		if (!j_action || !cJSON_IsObject(j_action))
+			return make_error("Invalid action");
+		char *raw = cJSON_PrintUnformatted(j_action);
+		if (!raw)
+			return make_error("Out of memory");
+		modifier_api_apply_live_action(raw);
+		free(raw);
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddBoolToObject(res, "value", true);
+		return res;
+	}
+	if (strcmp(op, "speed") == 0) {
+		const cJSON *j_speed = cJSON_GetObjectItemCaseSensitive(q, "speed");
+		if (!j_speed || !cJSON_IsNumber(j_speed))
+			return make_error("Missing speed");
+		modifier_api_set_game_speed(j_speed->valueint);
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddNumberToObject(res, "value", modifier_api_get_game_speed());
+		return res;
+	}
+	if (strcmp(op, "skip") == 0) {
+		bool enabled = j_enabled && (cJSON_IsTrue(j_enabled) || (cJSON_IsNumber(j_enabled) && j_enabled->valueint != 0));
+		modifier_api_set_ctrl_skip(enabled);
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddBoolToObject(res, "value", modifier_api_get_ctrl_skip());
+		return res;
+	}
+	if (strcmp(op, "skipMovie") == 0) {
+		bool requested = modifier_api_request_movie_skip();
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddBoolToObject(res, "value", requested);
+		cJSON_AddBoolToObject(res, "movieActive", modifier_api_is_movie_playing());
+		return res;
+	}
+	if (strcmp(op, "scale") == 0) {
+		const cJSON *j_font = cJSON_GetObjectItemCaseSensitive(q, "font");
+		const cJSON *j_sb = cJSON_GetObjectItemCaseSensitive(q, "scrollbar");
+		int font = j_font ? j_font->valueint : modifier_api_get_font_scale();
+		int sb = j_sb ? j_sb->valueint : modifier_api_get_scrollbar_scale();
+		modifier_api_set_ui_scale(font, sb);
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddBoolToObject(res, "value", true);
+		return res;
+	}
+	if (strcmp(op, "restart") == 0) {
+		modifier_api_restart_game();
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddBoolToObject(res, "value", true);
+		return res;
+	}
+	return make_error("Unsupported operation");
+#else
+	if (strcmp(op, "getControls") == 0) {
+		cJSON *res = cJSON_CreateObject();
+		const char *game = xsystem35_modifier_current_game();
+		cJSON_AddStringToObject(res, "engine", "system35");
+		cJSON_AddStringToObject(res, "game", game ? game : "");
+		cJSON_AddNumberToObject(res, "speed", 100);
+		cJSON_AddBoolToObject(res, "skip", false);
+		cJSON_AddBoolToObject(res, "movieActive", false);
+		cJSON_AddNumberToObject(res, "movieSeq", 0);
+		return res;
+	}
+	if (strcmp(op, "getLocks") == 0 || strcmp(op, "getGameLocks") == 0) {
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddNumberToObject(res, "value", xsystem35_modifier_get_locks());
+		return res;
+	}
+	if (strcmp(op, "setLocks") == 0 || strcmp(op, "setGameLocks") == 0) {
+		xsystem35_modifier_set_locks(mask);
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddNumberToObject(res, "value", xsystem35_modifier_get_locks());
+		return res;
+	}
+	if (strcmp(op, "action35") == 0) {
+		const cJSON *j_action = cJSON_GetObjectItemCaseSensitive(q, "action");
+		if (!j_action || !cJSON_IsString(j_action) || !j_action->valuestring)
+			return make_error("Invalid action");
+		xsystem35_modifier_apply_action(j_action->valuestring);
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddBoolToObject(res, "value", true);
+		return res;
+	}
+	if (strcmp(op, "restart") == 0) {
+		xsystem35_modifier_apply_action("sys35_restart_game");
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddBoolToObject(res, "value", true);
+		return res;
+	}
+	return make_error("Unsupported operation");
+#endif
+}
+
+static DWORD WINAPI modifier_ipc_worker(LPVOID unused)
+{
+	(void)unused;
+	wchar_t req_path[4200];
+	wchar_t resp_path[4200];
+	if (!build_ipc_path(req_path, sizeof(req_path) / sizeof(req_path[0]), L"modifier-request.json") ||
+	    !build_ipc_path(resp_path, sizeof(resp_path) / sizeof(resp_path[0]), L"modifier-response.json")) {
+		return 0;
+	}
+
+	char last_id[128] = {0};
+
+	for (;;) {
+		char *raw = read_file_utf8_shared(req_path, IPC_MAX_REQUEST_BYTES);
+		if (raw) {
+			cJSON *q = cJSON_Parse(raw);
+			free(raw);
+			if (q && cJSON_IsObject(q)) {
+				const cJSON *j_id = cJSON_GetObjectItemCaseSensitive(q, "id");
+				const cJSON *j_op = cJSON_GetObjectItemCaseSensitive(q, "op");
+				const cJSON *j_exp = cJSON_GetObjectItemCaseSensitive(q, "expires");
+				if (cJSON_IsString(j_id) && j_id->valuestring && j_id->valuestring[0] &&
+				    cJSON_IsString(j_op) && j_op->valuestring &&
+				    cJSON_IsNumber(j_exp) &&
+				    strncmp(j_id->valuestring, last_id, sizeof(last_id)) != 0) {
+					snprintf(last_id, sizeof(last_id), "%s", j_id->valuestring);
+					cJSON *reply = (j_exp->valuedouble < unix_time_now_seconds())
+						? make_error("Request expired")
+						: handle_request(q);
+					if (reply) {
+						cJSON_AddStringToObject(reply, "id", last_id);
+						char *out = cJSON_PrintUnformatted(reply);
+						cJSON_Delete(reply);
+						if (out) {
+							write_file_atomic(resp_path, out, strlen(out));
+							free(out);
+						}
+					}
+				}
+			}
+			cJSON_Delete(q);
+		}
+		Sleep(IPC_POLL_INTERVAL_MS);
+	}
+}
+
+__attribute__((constructor)) static void start_windows_modifier_ipc(void)
+{
+#if defined(ALICEHUB_MODIFIER_SYSTEM4)
+	const char *env_speed = getenv("ALICEHUB_GAME_SPEED");
+	if (env_speed && env_speed[0]) {
+		int speed = atoi(env_speed);
+		if (speed >= 50 && speed <= 500)
+			modifier_api_set_game_speed(speed);
+	}
+	const char *env_skip = getenv("ALICEHUB_CTRL_SKIP");
+	if (env_skip && (strcmp(env_skip, "1") == 0 || strcmp(env_skip, "true") == 0))
+		modifier_api_set_ctrl_skip(true);
+#else
+	const char *env_s35_locks = getenv("ALICEHUB_S35_LOCK_MASK");
+	if (env_s35_locks && env_s35_locks[0])
+		xsystem35_modifier_set_locks(atoi(env_s35_locks));
+#endif
+
+	DWORD len = GetEnvironmentVariableW(
+		L"ALICEHUB_RUNTIME_IPC_DIR",
+		g_ipc_dir,
+		(DWORD)(sizeof(g_ipc_dir) / sizeof(g_ipc_dir[0])));
+	if (len == 0 || len >= sizeof(g_ipc_dir) / sizeof(g_ipc_dir[0]))
+		return;
+
+	g_worker_thread = CreateThread(NULL, 0, modifier_ipc_worker, NULL, 0, NULL);
+}
+
+#endif /* _WIN32 */

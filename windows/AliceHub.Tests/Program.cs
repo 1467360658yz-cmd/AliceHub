@@ -1412,6 +1412,223 @@ try
     GameLibrary.UninstallGame(clonedEntry, tracker);
     Check(!Directory.Exists(clonedEntry.FolderPath) && Directory.Exists(rance10Entry.FolderPath),
         "F07/F08: Uninstalling cloned instance removes only the clone and leaves original intact");
+
+    // 14. F23 Runtime Controls: per-instance isolation, preferences persistence, EngineLauncher IPC env,
+    // mailbox IPC round-trip (live locks, Ctrl fast-forward, game speed, movie skip, VM feedback, restart),
+    // and exit/reopen cleanup.
+    string f23Root = Path.Combine(root, "f23_runtime");
+    string f23InternalA = Path.Combine(f23Root, "games", "Rance10-A");
+    string f23InternalB = Path.Combine(f23Root, "games", "Rance10-B");
+    string f23LinkedA = Path.Combine(root, "external_a", "Rance10");
+    string f23LinkedB = Path.Combine(root, "external_b", "Rance10");
+    foreach (string d in new[] { f23InternalA, f23InternalB, f23LinkedA, f23LinkedB })
+    {
+        Directory.CreateDirectory(d);
+        await File.WriteAllBytesAsync(Path.Combine(d, "game.ain"), ainBytes);
+    }
+
+    var instA = new GameEntry { Id = "Rance10-A", Title = "Rance 10 A", FolderPath = f23InternalA, Engine = GameEngine.System4, IsLinked = false };
+    var instB = new GameEntry { Id = "Rance10-B", Title = "Rance 10 B", FolderPath = f23InternalB, Engine = GameEngine.System4, IsLinked = false };
+    var linkA = new GameEntry { Id = "Rance10", Title = "Rance 10 Link A", FolderPath = f23LinkedA, Engine = GameEngine.System4, IsLinked = true };
+    var linkB = new GameEntry { Id = "Rance10", Title = "Rance 10 Link B", FolderPath = f23LinkedB, Engine = GameEngine.System4, IsLinked = true };
+
+    string idIntA = RuntimeInstanceIdentity.ComputeInstanceId(instA, f23Root);
+    string idIntB = RuntimeInstanceIdentity.ComputeInstanceId(instB, f23Root);
+    string idLinkA = RuntimeInstanceIdentity.ComputeInstanceId(linkA, f23Root);
+    string idLinkB = RuntimeInstanceIdentity.ComputeInstanceId(linkB, f23Root);
+    Check(idIntA == "games/Rance10-A" && idIntB == "games/Rance10-B",
+        $"Internal instance IDs use relative paths ({idIntA}, {idIntB})");
+    Check(idLinkA.StartsWith("linked/Rance10__", StringComparison.Ordinal) &&
+          idLinkB.StartsWith("linked/Rance10__", StringComparison.Ordinal) &&
+          idLinkA != idLinkB,
+        "Same-name linked folders get distinct stable instance IDs");
+    Check(RuntimeInstanceIdentity.GetInstanceModifierConfigPath(f23Root, idIntA) !=
+          RuntimeInstanceIdentity.GetInstanceModifierConfigPath(f23Root, idIntB),
+        "Distinct instances get isolated XSYS4_MOD_CONFIG_FILE paths");
+
+    // Per-instance preference persistence & clamping
+    var prefsA = new RuntimeControlPreferences
+    {
+        FloatingControlsEnabled = false,
+        GameSpeedPercent = 999, // should clamp to 500
+        System35LockMask = 0b1011,
+        OverlayLeft = 120,
+        OverlayTop = 88,
+    };
+    prefsA.Save(f23Root, idIntA);
+    var reloadedA = RuntimeControlPreferences.Load(f23Root, idIntA);
+    var reloadedB = RuntimeControlPreferences.Load(f23Root, idIntB);
+    Check(!reloadedA.FloatingControlsEnabled && reloadedA.GameSpeedPercent == 500 &&
+          reloadedA.System35LockMask == 0b1011 && reloadedA.OverlayLeft == 120 && reloadedA.OverlayTop == 88,
+        "Per-instance RuntimeControlPreferences persist and clamp speed to [50, 500]");
+    Check(reloadedB.FloatingControlsEnabled && reloadedB.GameSpeedPercent == 100 && reloadedB.System35LockMask == 0,
+        "Instance B preferences remain isolated from Instance A");
+
+    // EngineLauncher wires per-instance modifier config & runtime IPC env while preserving save/engine args
+    string fakeBinDir = Path.Combine(root, "f23_fake_bin");
+    Directory.CreateDirectory(fakeBinDir);
+    await File.WriteAllBytesAsync(Path.Combine(fakeBinDir, "xsystem4.exe"), Array.Empty<byte>());
+    string launchIpcDir = RuntimeInstanceIdentity.CreateLaunchIpcDirectory(f23Root, "test-launch-1");
+    ProcessStartInfo f23Psi = EngineLauncher.BuildLaunchInfo(
+        instA,
+        new AppSettings(),
+        f23Root,
+        baseDir: fakeBinDir,
+        ipcDirectory: launchIpcDir,
+        instanceId: idIntA,
+        preferences: reloadedA);
+    Check(f23Psi.Environment["ALICEHUB_INSTANCE_ID"] == idIntA &&
+          f23Psi.Environment["ALICEHUB_RUNTIME_IPC_DIR"] == Path.GetFullPath(launchIpcDir) &&
+          f23Psi.Environment["XSYS4_MOD_CONFIG_FILE"] == RuntimeInstanceIdentity.GetInstanceModifierConfigPath(f23Root, idIntA) &&
+          f23Psi.Environment["ALICEHUB_GAME_SPEED"] == "500" &&
+          f23Psi.ArgumentList.Contains("--save-folder") &&
+          f23Psi.ArgumentList.Contains("--save-format=rsm"),
+        "EngineLauncher.BuildLaunchInfo wires per-instance runtime IPC & modifier config while keeping save compatibility");
+
+    // Mailbox IPC round-trip with simulated engine worker
+    using var ipcCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+    int simSpeed = 100;
+    bool simSkip = false;
+    bool simMovieActive = true;
+    uint simMovieSeq = 7;
+    int simLocks = 0;
+    bool simRestarted = false;
+    string? simLastAction = null;
+
+    var simEngineTask = Task.Run(async () =>
+    {
+        string reqPath = Path.Combine(launchIpcDir, RuntimeControlClient.RequestFileName);
+        string respPath = Path.Combine(launchIpcDir, RuntimeControlClient.ResponseFileName);
+        string? lastId = null;
+        while (!ipcCts.IsCancellationRequested)
+        {
+            if (File.Exists(reqPath))
+            {
+                try
+                {
+                    string raw;
+                    using (var fs = new FileStream(reqPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var sr = new StreamReader(fs, Encoding.UTF8))
+                        raw = sr.ReadToEnd();
+                    using var doc = System.Text.Json.JsonDocument.Parse(raw);
+                    var r = doc.RootElement;
+                    string id = r.GetProperty("id").GetString() ?? "";
+                    string op = r.GetProperty("op").GetString() ?? "";
+                    if (!string.IsNullOrEmpty(id) && id != lastId)
+                    {
+                        lastId = id;
+                        object reply = op switch
+                        {
+                            "state" => new
+                            {
+                                id,
+                                engine = "system4",
+                                game = "rance10",
+                                state = "{\"inGame\":true,\"turn\":3}",
+                                speed = simSpeed,
+                                skip = simSkip,
+                                movieActive = simMovieActive,
+                                movieSeq = simMovieSeq,
+                                locks = simLocks,
+                            },
+                            "getControls" => new
+                            {
+                                id,
+                                engine = "system4",
+                                game = "rance10",
+                                speed = simSpeed,
+                                skip = simSkip,
+                                movieActive = simMovieActive,
+                                movieSeq = simMovieSeq,
+                            },
+                            "speed" => new { id, value = simSpeed = r.GetProperty("speed").GetInt32() },
+                            "skip" => new { id, value = simSkip = r.GetProperty("enabled").GetBoolean() },
+                            "skipMovie" => new { id, value = simMovieActive, movieActive = simMovieActive = false },
+                            "getGameLocks" => new { id, value = simLocks },
+                            "setGameLocks" => new { id, value = simLocks = r.GetProperty("mask").GetInt32() },
+                            "action" => new { id, value = (simLastAction = r.GetProperty("action").GetRawText()) is not null },
+                            "restart" => new { id, value = simRestarted = true },
+                            _ => new { id, error = "Unsupported" },
+                        };
+                        string respJson = System.Text.Json.JsonSerializer.Serialize(reply);
+                        string tmpResp = respPath + ".tmp";
+                        await File.WriteAllTextAsync(tmpResp, respJson, Encoding.UTF8);
+                        File.Move(tmpResp, respPath, overwrite: true);
+                    }
+                }
+                catch
+                {
+                    // Retry on concurrent write.
+                }
+            }
+            await Task.Delay(10);
+        }
+    });
+
+    using (var client = new RuntimeControlClient(launchIpcDir, TimeSpan.FromSeconds(2)))
+    {
+        var snap1 = await client.GetStateAsync();
+        Check(snap1 is not null && snap1.GameId == "rance10" && snap1.MovieActive && snap1.MoviePlaybackSeq == 7 && snap1.RawStateJson.Contains("\"turn\":3"),
+            "RuntimeControlClient.GetStateAsync returns live VM feedback & movie state");
+
+        var newSpeed = await client.SetSpeedAsync(250);
+        Check(newSpeed == 250, "RuntimeControlClient.SetSpeedAsync updates game speed");
+
+        var newSkip = await client.SetCtrlSkipAsync(true);
+        Check(newSkip == true, "RuntimeControlClient.SetCtrlSkipAsync enables Ctrl fast-forward");
+
+        var newLocks = await client.SetGameLocksAsync("rance10", (1 << 0) | (1 << 4));
+        var readLocks = await client.GetGameLocksAsync("rance10");
+        Check(newLocks == ((1 << 0) | (1 << 4)) && readLocks == ((1 << 0) | (1 << 4)),
+            "RuntimeControlClient sets and reads live lock masks");
+
+        var skipRes = await client.RequestMovieSkipAsync();
+        Check(skipRes is not null && skipRes.Requested && !skipRes.MovieActive,
+            "RuntimeControlClient.RequestMovieSkipAsync skips active movie");
+
+        bool actionOk = await client.ApplySystem4ActionAsync(new Dictionary<string, object?> { ["cheatCode"] = "血量全满" });
+        Check(actionOk && simLastAction is not null && simLastAction.Contains("cheatCode"),
+            "RuntimeControlClient.ApplySystem4ActionAsync delivers live action payload");
+
+        bool restartOk = await client.RestartGameAsync();
+        Check(restartOk && simRestarted, "RuntimeControlClient.RestartGameAsync delivers restart request");
+
+        // Disable all locks
+        var clearedLocks = await client.SetGameLocksAsync("rance10", 0);
+        Check(clearedLocks == 0, "RuntimeControlClient disables all locks cleanly");
+    }
+
+    ipcCts.Cancel();
+    try { await simEngineTask; } catch { }
+
+    // RuntimeSessionManager lifecycle: exit cleans up IPC dir & triggers SessionEnded
+    var mgr = new RuntimeSessionManager();
+    string? endedLaunchId = null;
+    mgr.SessionEnded += (_, s) => endedLaunchId = s.LaunchId;
+    var simSession = new RuntimeGameSession(
+        "test-launch-1",
+        idIntA,
+        instA,
+        f23Root,
+        launchIpcDir,
+        RuntimeInstanceIdentity.GetInstanceModifierConfigPath(f23Root, idIntA),
+        reloadedA,
+        process: null);
+    mgr.RegisterSession(simSession);
+    Check(mgr.GetSessionForInstance(idIntA)?.LaunchId == "test-launch-1" &&
+          mgr.GetSessionForInstance(idIntB) is null,
+        "RuntimeSessionManager tracks active sessions per instance without cross-instance bleed");
+
+    Check(mgr.EndSession("test-launch-1") && endedLaunchId == "test-launch-1" &&
+          !Directory.Exists(launchIpcDir) && mgr.ActiveSession is null,
+        "RuntimeSessionManager cleans up stale IPC directory and clears active session on exit");
+
+    // Catalog lookup check
+    Check(ModifierGameCatalog.FindByGameId("rance10")?.Locks.Count == 11 &&
+          ModifierGameCatalog.FindByGameId("dohnadohna")?.Locks.Count == 8 &&
+          ModifierGameCatalog.FindByGameId("evenicle")?.Locks.Count == 6 &&
+          ModifierGameCatalog.FindByGameId("escalayer")?.Engine == GameEngine.System35,
+        "ModifierGameCatalog covers System 4 and System 3.5 live locks");
 }
 finally
 {

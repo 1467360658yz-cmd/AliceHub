@@ -214,6 +214,9 @@ static uint32_t movie_key_hold_start_tick = 0;
 static bool suppressed_movie_keys[VK_NR_KEYCODES];
 static uint32_t movie_hold_token = 0;
 static bool movie_early_release_hint = false;
+static atomic_bool movie_active_cached = false;
+static atomic_uint_fast32_t movie_seq_cached = 0;
+static atomic_bool movie_skip_requested = false;
 
 static bool is_movie_skip_suppressed_key(enum sact_keycode code)
 {
@@ -373,6 +376,24 @@ void input_set_touch_ctrl_skip(bool enabled)
 bool input_get_touch_ctrl_skip(void)
 {
 	return atomic_load(&touch_ctrl_skip);
+}
+
+bool input_is_movie_playing(void)
+{
+	return atomic_load(&movie_active_cached);
+}
+
+uint32_t input_get_movie_playback_seq(void)
+{
+	return (uint32_t)atomic_load(&movie_seq_cached);
+}
+
+bool input_request_movie_skip(void)
+{
+	if (!atomic_load(&movie_active_cached))
+		return false;
+	atomic_store(&movie_skip_requested, true);
+	return true;
 }
 
 void input_set_long_press_ctrl(bool enabled)
@@ -3066,6 +3087,9 @@ static void reset_movie_hold_state(void)
 	movie_key_holding = false;
 	movie_pad_holding = false;
 	movie_early_release_hint = false;
+	atomic_store(&movie_active_cached, false);
+	atomic_store(&movie_seq_cached, 0);
+	atomic_store(&movie_skip_requested, false);
 	memset(suppressed_movie_keys, 0, sizeof(suppressed_movie_keys));
 	send_movie_skip_ui_state(0, 0, 0, 0, false);
 }
@@ -3075,8 +3099,11 @@ static void update_movie_skip_state(void)
 	uint32_t now = SDL_GetTicks();
 	bool active = movie_has_active_playback();
 	uint32_t seq = movie_get_playback_seq();
+	atomic_store(&movie_active_cached, active);
+	atomic_store(&movie_seq_cached, seq);
 
 	if (!active) {
+		atomic_store(&movie_skip_requested, false);
 		if (movie_mode_active) {
 			movie_mode_active = false;
 			movie_touch_hold_eligible = false;
@@ -3084,6 +3111,20 @@ static void update_movie_skip_state(void)
 			movie_key_holding = false;
 			movie_pad_holding = false;
 			movie_early_release_hint = false;
+			send_movie_skip_ui_state(0, seq, 0, 0, false);
+		}
+		return;
+	}
+
+	if (atomic_exchange(&movie_skip_requested, false)) {
+		movie_touch_hold_eligible = false;
+		movie_mouse_holding = false;
+		movie_key_holding = false;
+		movie_pad_holding = false;
+		movie_early_release_hint = false;
+		if (movie_skip_active()) {
+			movie_mode_active = false;
+			atomic_store(&movie_active_cached, false);
 			send_movie_skip_ui_state(0, seq, 0, 0, false);
 		}
 		return;

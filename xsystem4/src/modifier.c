@@ -10589,6 +10589,21 @@ bool modifier_api_get_ctrl_skip(void)
 	return input_get_touch_ctrl_skip();
 }
 
+bool modifier_api_is_movie_playing(void)
+{
+	return input_is_movie_playing();
+}
+
+uint32_t modifier_api_movie_playback_seq(void)
+{
+	return input_get_movie_playback_seq();
+}
+
+bool modifier_api_request_movie_skip(void)
+{
+	return input_request_movie_skip();
+}
+
 void modifier_api_restart_game(void)
 {
 	input_set_touch_ctrl_skip(false);

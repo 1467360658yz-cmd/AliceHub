@@ -10,6 +10,7 @@ public partial class App : Application
     internal static string Language => Strings.ResolveLanguage(Settings.Language);
 
     internal static string T(string zh, string en, string ja) => Strings.T(Language, zh, en, ja);
+    private static readonly Dictionary<string, RuntimeControlWindow> RuntimeWindows = new(StringComparer.Ordinal);
     public static string DataRoot { get; private set; } = string.Empty;
     public static AppSettings Settings { get; private set; } = new();
     public static OnlineInstallQueue Downloads { get; private set; } = null!;
@@ -24,6 +25,8 @@ public partial class App : Application
     {
         InitializeComponent();
         UpdateDataRoot(PortablePaths.ResolveDataRoot(), persistBootstrap: false);
+        RuntimeSessionManager.CleanupStaleIpcDirectories(DataRoot);
+        RuntimeSessionManager.Shared.SessionEnded += OnRuntimeSessionEnded;
         UnhandledException += OnUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
             Logger.LogCrash("AppDomain", e.ExceptionObject as Exception ?? new Exception(e.ExceptionObject?.ToString()));
@@ -103,6 +106,33 @@ public partial class App : Application
             void Set(string resource, uint rgb) => ((SolidColorBrush)dictionary[resource]).Color =
                 ColorHelper.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
         }
+    }
+
+    public static void OpenOrFocusRuntimeControls(RuntimeGameSession session)
+    {
+        if (RuntimeWindows.TryGetValue(session.LaunchId, out var existing))
+        {
+            existing.Activate();
+            return;
+        }
+
+        var win = new RuntimeControlWindow(session);
+        win.ApplyTheme(Settings.Theme);
+        win.Closed += (_, _) => RuntimeWindows.Remove(session.LaunchId);
+        RuntimeWindows[session.LaunchId] = win;
+        win.Activate();
+    }
+
+    private static void OnRuntimeSessionEnded(object? sender, RuntimeGameSession session)
+    {
+        if (!RuntimeWindows.TryGetValue(session.LaunchId, out var win))
+            return;
+
+        win.DispatcherQueue.TryEnqueue(() =>
+        {
+            RuntimeWindows.Remove(session.LaunchId);
+            try { win.Close(); } catch { }
+        });
     }
 
     private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)

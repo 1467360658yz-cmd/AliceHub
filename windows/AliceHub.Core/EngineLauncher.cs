@@ -9,15 +9,21 @@ public static class EngineLauncher
         GameEntry game,
         AppSettings settings,
         string dataRoot,
-        string? baseDir = null) =>
-        BuildLaunchInfo(game, settings, dataRoot, baseDir, DeveloperConfig.Load(dataRoot));
+        string? baseDir = null,
+        string? ipcDirectory = null,
+        string? instanceId = null,
+        RuntimeControlPreferences? preferences = null) =>
+        BuildLaunchInfo(game, settings, dataRoot, baseDir, DeveloperConfig.Load(dataRoot), ipcDirectory, instanceId, preferences);
 
     public static ProcessStartInfo BuildLaunchInfo(
         GameEntry game,
         AppSettings settings,
         string dataRoot,
         string? baseDir,
-        DeveloperConfig? devConfig)
+        DeveloperConfig? devConfig,
+        string? ipcDirectory = null,
+        string? instanceId = null,
+        RuntimeControlPreferences? preferences = null)
     {
         string? engineExe = PortablePaths.FindEngineExecutable(game.Engine, baseDir);
         if (string.IsNullOrWhiteSpace(engineExe))
@@ -39,10 +45,18 @@ public static class EngineLauncher
             SaveManager.SamePath(saveDir, SaveManagementService.DefaultDirectory(dataRoot, game)))
             GameLibrary.MigrateLegacyXSystem35Saves(effectiveGameDir, saveDir);
 
+        string resolvedInstanceId = !string.IsNullOrWhiteSpace(instanceId)
+            ? instanceId
+            : RuntimeInstanceIdentity.ComputeInstanceId(game, dataRoot);
+        RuntimeControlPreferences resolvedPrefs = preferences ?? RuntimeControlPreferences.Load(dataRoot, resolvedInstanceId);
+
         string? assetDir = PortablePaths.FindSharedAssetDirectory(baseDir);
         string xs4Home = Path.Combine(dataRoot, "xsystem4");
         Directory.CreateDirectory(xs4Home);
-        string xs4ModCfg = Path.Combine(xs4Home, "modifier_config.json");
+        string xs4ModCfg = RuntimeInstanceIdentity.GetInstanceModifierConfigPath(dataRoot, resolvedInstanceId);
+        string? xs4ModDir = Path.GetDirectoryName(xs4ModCfg);
+        if (!string.IsNullOrEmpty(xs4ModDir))
+            Directory.CreateDirectory(xs4ModDir);
 
         string? xs4Gothic = PortablePaths.FindSharedAsset(Path.Combine("fonts", "VL-Gothic-Regular.ttf"), null, baseDir);
         string? xs4Mincho = PortablePaths.FindSharedAsset(Path.Combine("fonts", "HanaMinA.ttf"), Path.Combine("fonts", "HanaMinA.ttf.gz"), baseDir);
@@ -64,6 +78,12 @@ public static class EngineLauncher
         psi.Environment["ALICEHUB_ROOT"] = Path.GetFullPath(dataRoot);
         psi.Environment["ALICEHUB_GAME_DIR"] = Path.GetFullPath(game.FolderPath);
         psi.Environment["ALICEHUB_WINDOWS_INPUT"] = InputProfiles.Load(dataRoot, game).EnginePayload();
+        psi.Environment["ALICEHUB_INSTANCE_ID"] = resolvedInstanceId;
+        if (!string.IsNullOrWhiteSpace(ipcDirectory))
+            psi.Environment["ALICEHUB_RUNTIME_IPC_DIR"] = Path.GetFullPath(ipcDirectory);
+        psi.Environment["ALICEHUB_GAME_SPEED"] = RuntimeControlPreferences.ClampSpeed(resolvedPrefs.GameSpeedPercent).ToString();
+        psi.Environment["ALICEHUB_CTRL_SKIP"] = "0";
+        psi.Environment["ALICEHUB_S35_LOCK_MASK"] = resolvedPrefs.System35LockMask.ToString();
         if (!string.IsNullOrWhiteSpace(assetDir))
         {
             psi.Environment["ALICEHUB_ASSET_DIR"] = assetDir;

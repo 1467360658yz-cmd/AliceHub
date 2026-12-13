@@ -1,0 +1,314 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="AliceHub.WinUI.RuntimeControlWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="AliceHub Runtime Controls">
+    <Grid x:Name="RootGrid" Background="{ThemeResource HubBackgroundBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Custom macOS-style draggable header -->
+        <Border
+            x:Name="HeaderBar"
+            Grid.Row="0"
+            Background="{ThemeResource HubSurfaceBrush}"
+            Padding="14,10">
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock
+                        x:Name="GameTitleText"
+                        FontSize="14"
+                        FontWeight="SemiBold"
+                        TextTrimming="CharacterEllipsis" />
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Border Style="{StaticResource HubBadge}" Padding="7,1">
+                            <TextBlock
+                                x:Name="EngineBadgeText"
+                                FontSize="11"
+                                Foreground="{ThemeResource HubChipTextBrush}" />
+                        </Border>
+                        <TextBlock
+                            x:Name="ConnectionStatusText"
+                            FontSize="11"
+                            Opacity="0.72"
+                            VerticalAlignment="Center" />
+                    </StackPanel>
+                </StackPanel>
+
+                <Button
+                    x:Name="CollapseToggleButton"
+                    Grid.Column="1"
+                    Style="{StaticResource HubSecondaryButton}"
+                    MinHeight="30"
+                    Padding="10,4"
+                    FontSize="12"
+                    Click="CollapseToggleButton_Click" />
+                <Button
+                    x:Name="CloseOverlayButton"
+                    Grid.Column="2"
+                    Style="{StaticResource HubSecondaryButton}"
+                    MinHeight="30"
+                    Padding="10,4"
+                    FontSize="12"
+                    Click="CloseOverlayButton_Click" />
+            </Grid>
+        </Border>
+
+        <!-- Compact Floating Pill View (when collapsed) -->
+        <Border
+            x:Name="CompactPillPanel"
+            Grid.Row="1"
+            Visibility="Collapsed"
+            Padding="12,8"
+            Background="{ThemeResource HubBackgroundBrush}">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <ToggleButton
+                    x:Name="CompactCtrlSkipButton"
+                    CornerRadius="14"
+                    Padding="10,5"
+                    FontSize="12"
+                    Click="CompactCtrlSkipButton_Click" />
+                <Button
+                    x:Name="CompactMovieSkipButton"
+                    Style="{StaticResource HubPrimaryButton}"
+                    MinHeight="30"
+                    Padding="10,4"
+                    FontSize="12"
+                    IsEnabled="False"
+                    Click="MovieSkipButton_Click" />
+                <Border Style="{StaticResource HubBadge}" VerticalAlignment="Center" Padding="8,4">
+                    <TextBlock
+                        x:Name="CompactSpeedText"
+                        FontSize="12"
+                        FontWeight="SemiBold"
+                        Foreground="{ThemeResource HubChipTextBrush}"
+                        Text="100%" />
+                </Border>
+            </StackPanel>
+        </Border>
+
+        <!-- Expanded macOS-style Control Panel -->
+        <ScrollViewer
+            x:Name="ExpandedScrollViewer"
+            Grid.Row="1"
+            Padding="12,10,12,14"
+            VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="12">
+                <!-- Status / Feedback Banner -->
+                <InfoBar
+                    x:Name="FeedbackBar"
+                    IsOpen="False"
+                    IsClosable="True"
+                    Severity="Informational" />
+
+                <!-- Core Runtime Controls (Ctrl Fast-Forward, Speed, Movie Skip) -->
+                <Border Style="{StaticResource HubCard}" Padding="16">
+                    <StackPanel Spacing="12">
+                        <TextBlock x:Name="PlaybackSectionTitle" Style="{StaticResource HubCardTitle}" />
+
+                        <!-- Ctrl Fast-Forward -->
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                                <TextBlock x:Name="CtrlSkipTitle" FontSize="13" FontWeight="SemiBold" />
+                                <TextBlock x:Name="CtrlSkipSubtitle" FontSize="11" Opacity="0.7" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleSwitch
+                                x:Name="CtrlSkipToggle"
+                                Grid.Column="1"
+                                MinWidth="0"
+                                OnContent=""
+                                OffContent=""
+                                Toggled="CtrlSkipToggle_Toggled" />
+                        </Grid>
+
+                        <!-- Game Speed Slider -->
+                        <StackPanel x:Name="SpeedPanel" Spacing="4">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="SpeedTitle" Grid.Column="0" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <TextBlock
+                                    x:Name="SpeedValueText"
+                                    Grid.Column="1"
+                                    FontSize="13"
+                                    FontWeight="SemiBold"
+                                    Margin="0,0,8,0"
+                                    VerticalAlignment="Center"
+                                    Text="100%" />
+                                <Button
+                                    x:Name="ResetSpeedButton"
+                                    Grid.Column="2"
+                                    Style="{StaticResource HubSecondaryButton}"
+                                    MinHeight="26"
+                                    Padding="8,2"
+                                    FontSize="11"
+                                    Click="ResetSpeedButton_Click" />
+                            </Grid>
+                            <Slider
+                                x:Name="SpeedSlider"
+                                Minimum="50"
+                                Maximum="500"
+                                StepFrequency="10"
+                                TickFrequency="50"
+                                Value="100"
+                                ValueChanged="SpeedSlider_ValueChanged" />
+                        </StackPanel>
+
+                        <!-- Movie Skip -->
+                        <Grid x:Name="MovieSkipPanel" ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                                <TextBlock x:Name="MovieSkipTitle" FontSize="13" FontWeight="SemiBold" />
+                                <TextBlock x:Name="MovieStatusText" FontSize="11" Opacity="0.72" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <Button
+                                x:Name="MovieSkipButton"
+                                Grid.Column="1"
+                                Style="{StaticResource HubPrimaryButton}"
+                                MinHeight="32"
+                                Padding="12,4"
+                                FontSize="12"
+                                IsEnabled="False"
+                                Click="MovieSkipButton_Click" />
+                        </Grid>
+
+                        <!-- Auto-open floating overlay preference -->
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock
+                                x:Name="AutoOpenTitle"
+                                Grid.Column="0"
+                                FontSize="12"
+                                Opacity="0.82"
+                                VerticalAlignment="Center" />
+                            <ToggleSwitch
+                                x:Name="AutoOpenToggle"
+                                Grid.Column="1"
+                                MinWidth="0"
+                                OnContent=""
+                                OffContent=""
+                                Toggled="AutoOpenToggle_Toggled" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- Live VM State Feedback -->
+                <Border Style="{StaticResource HubCard}" Padding="16">
+                    <StackPanel Spacing="8">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="LiveStateSectionTitle" Grid.Column="0" Style="{StaticResource HubCardTitle}" />
+                            <TextBlock
+                                x:Name="DetectedGameIdText"
+                                Grid.Column="1"
+                                FontSize="11"
+                                Opacity="0.68"
+                                VerticalAlignment="Center" />
+                        </Grid>
+                        <TextBlock
+                            x:Name="LiveStateSummaryText"
+                            FontSize="12"
+                            Opacity="0.84"
+                            TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Live Locks Card -->
+                <Border x:Name="LocksCard" Style="{StaticResource HubCard}" Padding="16" Visibility="Collapsed">
+                    <StackPanel Spacing="10">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="LocksSectionTitle" Grid.Column="0" Style="{StaticResource HubCardTitle}" />
+                            <Button
+                                x:Name="DisableAllLocksButton"
+                                Grid.Column="1"
+                                Style="{StaticResource HubSecondaryButton}"
+                                MinHeight="28"
+                                Padding="10,2"
+                                FontSize="11"
+                                Click="DisableAllLocksButton_Click" />
+                        </Grid>
+                        <StackPanel x:Name="LocksListPanel" Spacing="6" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Quick Actions & Cheat Codes Card -->
+                <Border x:Name="ActionsCard" Style="{StaticResource HubCard}" Padding="16" Visibility="Collapsed">
+                    <StackPanel Spacing="10">
+                        <TextBlock x:Name="ActionsSectionTitle" Style="{StaticResource HubCardTitle}" />
+                        <StackPanel x:Name="QuickActionsPanel" Spacing="6" />
+                        <Grid x:Name="CheatCodePanel" ColumnSpacing="8" Visibility="Collapsed">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox
+                                x:Name="CheatCodeBox"
+                                Grid.Column="0"
+                                CornerRadius="12"
+                                FontSize="12" />
+                            <Button
+                                x:Name="ApplyCheatCodeButton"
+                                Grid.Column="1"
+                                Style="{StaticResource HubPrimaryButton}"
+                                MinHeight="32"
+                                Padding="12,4"
+                                FontSize="12"
+                                Click="ApplyCheatCodeButton_Click" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- Session Footer -->
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock
+                        x:Name="InstanceIdText"
+                        Grid.Column="0"
+                        FontSize="11"
+                        Opacity="0.6"
+                        VerticalAlignment="Center"
+                        TextTrimming="CharacterEllipsis" />
+                    <Button
+                        x:Name="RestartGameButton"
+                        Grid.Column="1"
+                        Style="{StaticResource HubSecondaryButton}"
+                        MinHeight="32"
+                        Padding="12,4"
+                        FontSize="12"
+                        Click="RestartGameButton_Click" />
+                </Grid>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Window>
