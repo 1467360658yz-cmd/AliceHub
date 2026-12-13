@@ -12,6 +12,7 @@ public sealed partial class SavesPage : Page
     private readonly string lang = Strings.ResolveLanguage(App.Settings.Language);
     private bool loading, busy;
     private CancellationTokenSource? identification;
+    private CancellationTokenSource? batchStop;
     private GameEntry? Game => (GameBox.SelectedItem as GameRow)?.Game;
     private SaveTarget? Target => TargetBox.SelectedItem as SaveTarget;
     private SaveFileInfo? File => (FilesList.SelectedItem as FileRow)?.File;
@@ -30,6 +31,7 @@ public sealed partial class SavesPage : Page
         NewTargetButton.Content = T("新建", "New Target", "新規");
         SyncButton.Content = WebDavText.Sync;
         BatchSyncButton.Content = T("批量同步…", "Batch Sync…", "一括同期…");
+        CancelBatchButton.Content = T("取消同步", "Cancel Sync", "同期をキャンセル");
         AutoSyncCheckBox.Content = WebDavText.Automatic;
         ImportButton.Label = T("导入", "Import", "インポート");
         ExportButton.Label = T("导出", "Export", "エクスポート");
@@ -57,7 +59,11 @@ public sealed partial class SavesPage : Page
         if (GameBox.Items.Count > 0)
             GameBox.SelectedIndex = 0;
         UpdateButtons();
-        Unloaded += (_, _) => identification?.Cancel();
+        Unloaded += (_, _) =>
+        {
+            identification?.Cancel();
+            batchStop?.Cancel();
+        };
     }
 
     private string T(string cn, string en, string ja) => Strings.T(lang, cn, en, ja);
@@ -129,12 +135,26 @@ public sealed partial class SavesPage : Page
         string[]? selected = choice == ContentDialogResult.Primary
             ? games.SelectedItems.Cast<GameRow>().Select(row => row.Game.InstanceId).ToArray() : null;
         ShowSyncing();
-        var results = await App.WebDav.SyncAllAsync(selected);
+        using var stop = new CancellationTokenSource();
+        batchStop = stop;
+        CancelBatchButton.IsEnabled = true;
+        CancelBatchButton.Visibility = Visibility.Visible;
+        WebDavBatchResult batch;
+        try { batch = await App.WebDav.SyncAllAsync(selected, stop.Token); }
+        finally
+        {
+            batchStop = null;
+            CancelBatchButton.Visibility = Visibility.Collapsed;
+        }
         ReloadFiles();
-        var finalStatus = WebDavSyncStatus.ForBatch(lang, results);
+        var finalStatus = WebDavSyncStatus.ForBatch(lang, batch);
         WebDavText.ShowStatus(finalStatus);
+        if (XamlRoot is null)
+            return;
         var details = new StackPanel { Spacing = 10 };
-        foreach (var result in results)
+        if (batch.Cancelled || batch.Games.Count == 0)
+            details.Children.Add(new TextBlock { Text = finalStatus.Message, TextWrapping = TextWrapping.Wrap });
+        foreach (var result in batch.Games)
         {
             string status = result.Summary is { } summary ? WebDavSyncStatus.ForResult(lang, summary).Message
                 : result.SkippedBusy ? WebDavSyncStatus.Skipped(lang).Message
@@ -145,8 +165,34 @@ public sealed partial class SavesPage : Page
                 TextWrapping = TextWrapping.Wrap,
             });
         }
-        if (results.Count == 0)
-            details.Children.Add(new TextBlock { Text = finalStatus.Message });
+        if (batch.RemoteOnly.Count > 0)
+            details.Children.Add(new TextBlock { Text = T("仅远端存档", "Remote-only saves", "リモートにのみあるセーブ") });
+        foreach (var collection in batch.RemoteOnly)
+        {
+            var label = new TextBlock { Text = collection.Name, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+            var retrieve = new Button { Content = T("取回到独立文件夹", "Retrieve to Separate Folder", "別フォルダーに取得") };
+            retrieve.Click += async (_, _) =>
+            {
+                retrieve.IsEnabled = false;
+                try
+                {
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+                    var (summary, directory) = await App.WebDav.RetrieveAsync(collection, timeout.Token);
+                    var status = WebDavSyncStatus.ForResult(lang, summary);
+                    label.Text = $"{collection.Name}\n{status.Message}\n{directory}";
+                    WebDavText.ShowStatus(status);
+                }
+                catch (Exception ex)
+                {
+                    label.Text = $"{collection.Name}\n{WebDavText.Failed(ex)}";
+                }
+                finally { retrieve.IsEnabled = true; }
+            };
+            var row = new StackPanel { Spacing = 4 };
+            row.Children.Add(label);
+            row.Children.Add(retrieve);
+            details.Children.Add(row);
+        }
         await new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -155,6 +201,14 @@ public sealed partial class SavesPage : Page
             CloseButtonText = T("关闭", "Close", "閉じる"),
         }.ShowAsync();
     });
+
+    private void CancelBatch_Click(object sender, RoutedEventArgs e)
+    {
+        CancelBatchButton.IsEnabled = false;
+        batchStop?.Cancel();
+        App.MainAppWindow?.ShowBanner(T("正在结束当前文件…", "Finishing the current file…", "現在のファイルを完了しています…"),
+            InfoBarSeverity.Informational);
+    }
 
     private void ShowSyncing() => App.MainAppWindow?.ShowBanner(
         T("正在同步存档…", "Synchronizing saves…", "セーブを同期しています…"), InfoBarSeverity.Informational);
@@ -170,7 +224,7 @@ public sealed partial class SavesPage : Page
     private void UpdateButtons()
     {
         SyncButton.IsEnabled = !busy && Game is not null && App.WebDav.IntegrationAvailable;
-        BatchSyncButton.IsEnabled = !busy && GameBox.Items.Count > 0 && App.WebDav.IntegrationAvailable;
+        BatchSyncButton.IsEnabled = !busy && App.WebDav.IntegrationAvailable;
         AutoSyncCheckBox.IsEnabled = !busy && Game is not null && App.WebDav.IntegrationAvailable;
         AutoSyncCheckBox.IsChecked = Game is { } selectedGame && App.WebDav.IsAutomatic(selectedGame);
         GameBox.IsEnabled = !busy;

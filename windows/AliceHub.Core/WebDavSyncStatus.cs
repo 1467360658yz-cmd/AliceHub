@@ -28,6 +28,23 @@ public sealed record WebDavSyncStatus(string Message, WebDavStatusSeverity Sever
                 ? WebDavStatusSeverity.Warning : WebDavStatusSeverity.Success);
     }
 
+    public static WebDavSyncStatus ForBatch(string lang, WebDavBatchResult batch)
+    {
+        var completed = ForBatch(lang, batch.Games);
+        if (batch.Cancelled)
+        {
+            var cancelled = Cancelled(lang);
+            return batch.Games.Count == 0 ? cancelled : cancelled with { Message = $"{cancelled.Message} {completed.Message}" };
+        }
+        if (batch.RemoteOnly.Count == 0)
+            return completed;
+        int count = batch.RemoteOnly.Count;
+        string discovered = Strings.T(lang, $"发现 {count} 个仅远端存档目录。",
+            $"Found {count} remote-only save {(count == 1 ? "collection" : "collections")}.",
+            $"リモートにのみあるセーブフォルダー {count} 件を検出しました。");
+        return completed with { Message = batch.Games.Count == 0 ? discovered : $"{completed.Message} {discovered}" };
+    }
+
     public static WebDavSyncStatus Skipped(string lang) => new(
         Strings.T(lang, "已跳过：游戏正在运行或存档正在使用。", "Skipped: game running or saves in use.",
             "スキップ：ゲームが実行中、またはセーブを使用中です。"), WebDavStatusSeverity.Warning);

@@ -76,6 +76,7 @@ internal static class WebDavSyncChecks
 
         await CheckSharedTargetAsync(root, server, endpoint, check, ct);
         await CheckAliasesAsync(root, server, endpoint, check, ct);
+        await CheckDiscoveryAndCancellationAsync(root, check, ct);
     }
 
     private static void CheckFinalStatus(Action<bool, string> check)
@@ -269,17 +270,90 @@ internal static class WebDavSyncChecks
             ? throw new IOException("Fixture target unavailable")
             : new SharedWebDavSaveTarget(data, tracker, entry, library);
         var selection = await sync.SyncAllAsync(endpoint, library, [second.InstanceId], Open, ct);
-        check(selection.Count == 1 && selection[0].Game == second && selection[0].Summary?.Uploaded == 1,
+        check(selection.Games.Count == 1 && selection.Games[0].Game == second && selection.Games[0].Summary?.Uploaded == 1,
             "WebDAV selection sync only opens checked instances");
         server.Set("/AliceHub/Saves/BatchTwo/slot.asd", [8]);
         using (tracker.AcquireMutationLock(game.InstanceId, operation: "other save task"))
         {
-            var batch = await sync.SyncAllAsync(endpoint, library, null, Open, ct);
+            var batch = (await sync.SyncAllAsync(endpoint, library, null, Open, ct)).Games;
             check(batch.Count == 4 && batch[0].SkippedBusy && batch[1].Summary?.Uploaded == 1 &&
                 batch[2].Error == "Fixture target unavailable" && batch[3].Summary?.Downloaded == 1 &&
                 File.ReadAllBytes(Path.Combine(second.SaveDirectory!, "slot.asd")).SequenceEqual(new byte[] { 8 }),
                 "WebDAV library batch skips a busy instance, reports failures and syncs two other games");
         }
+    }
+
+    private static async Task CheckDiscoveryAndCancellationAsync(string root, Action<bool, string> check, CancellationToken ct)
+    {
+        using var server = new TestDav();
+        string data = Path.Combine(root, "webdav-discovery");
+        var sync = new WebDavSaveSync(data);
+        var tracker = new RunningGameTracker();
+        var endpoint = new WebDavEndpoint(server.Url, "", "", WebDavEndpoint.DefaultRemotePath);
+        const string remote = "/AliceHub/Saves";
+        server.AddCollection(remote);
+        server.AddCollection(remote + "/catalog-match");
+        server.AddCollection(remote + "/Unmatched #町");
+        server.AddCollection(remote + "/shared-id");
+        server.Set(remote + "/catalog-match/a.asd", [1]);
+        server.Set(remote + "/Unmatched #町/セーブ #1.asd", [2]);
+        server.Set(remote + "/shared-id/a.asd", [3]);
+
+        GameEntry Game(string name, string catalog) => new()
+        {
+            Id = name, Title = name, CatalogGameId = catalog, Engine = GameEngine.System4,
+            FolderPath = Path.Combine(data, "games", name), SaveDirectory = Path.Combine(data, "games", name, "SaveData"),
+            InstanceId = $"games/{name}", SaveIdentityKey = $"s4:games/{name}",
+        };
+        var mapped = Game("Renamed Instance", "catalog-match");
+        var first = Game("First", "shared-id");
+        var second = Game("Second", "shared-id");
+        GameEntry[] library = [mapped, first, second];
+        IWebDavSaveTarget Open(GameEntry game) => new SharedWebDavSaveTarget(data, tracker, game, library);
+
+        var empty = await sync.SyncAllAsync(endpoint, [], null, Open, ct);
+        check(empty.Games.Count == 0 && empty.RemoteOnly.Count == 3,
+            "WebDAV full sync discovers remote folders in an empty library");
+        var batch = await sync.SyncAllAsync(endpoint, library, null, Open, ct);
+        check(batch.Games[0].Summary?.Downloaded == 1 && File.ReadAllBytes(Path.Combine(mapped.SaveDirectory!, "a.asd")).SequenceEqual(new byte[] { 1 }) &&
+              !server.HasCollection(remote + "/Renamed Instance") && batch.RemoteOnly.Select(item => item.Name).SequenceEqual(["shared-id", "Unmatched #町"]) &&
+              !Directory.Exists(first.SaveDirectory!) && !Directory.Exists(second.SaveDirectory!),
+            "WebDAV uses a unique catalog match but never guesses between instances sharing a catalog ID");
+
+        var unmatched = batch.RemoteOnly.Single(item => item.Name == "Unmatched #町");
+        var (summary, directory) = await sync.RetrieveAsync(endpoint, unmatched, tracker, ct);
+        string restored = Path.Combine(directory, "セーブ #1.asd");
+        File.WriteAllBytes(restored, [4]);
+        var retry = await sync.RetrieveAsync(endpoint, unmatched, tracker, ct);
+        check(summary.Downloaded == 1 && directory.StartsWith(Path.Combine(data, "webdav-retrieved")) &&
+              retry.Summary.Uploaded == 0 && File.ReadAllBytes(restored).SequenceEqual(new byte[] { 4 }) &&
+              server.Get(remote + "/Unmatched #町/セーブ #1.asd").SequenceEqual(new byte[] { 2 }),
+            "WebDAV retrieves unmatched saves into an isolated download-only target without overwriting remote originals");
+
+        server.AddCollection(remote + "/First");
+        server.Set(remote + "/First/a.asd", [5]);
+        server.Set(remote + "/First/b.asd", [6]);
+        server.AddCollection(remote + "/Second");
+        server.Set(remote + "/Second/a.asd", [7]);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        server.OnGet = path =>
+        {
+            if (path == remote + "/First/a.asd")
+                stop.Cancel();
+        };
+        var selection = library.Select(game => game.InstanceId).ToArray();
+        var cancelled = await sync.SyncAllAsync(endpoint, library, selection, Open, stop.Token);
+        check(cancelled.Cancelled && cancelled.Games.Count == 2 && cancelled.Games[1].Summary?.Downloaded == 1 &&
+              File.ReadAllBytes(Path.Combine(first.SaveDirectory!, "a.asd")).SequenceEqual(new byte[] { 5 }) &&
+              !File.Exists(Path.Combine(first.SaveDirectory!, "b.asd")) && !Directory.Exists(second.SaveDirectory!) &&
+              WebDavSyncStatus.ForBatch("en", cancelled).Message.StartsWith("WebDAV sync canceled."),
+            "WebDAV cancellation finishes the active file, keeps partial results and skips the remaining files and games");
+        server.OnGet = null;
+        var resumed = await sync.SyncAllAsync(endpoint, library, selection, Open, ct);
+        check(!resumed.Cancelled && resumed.RemoteOnly.Count == 0 && resumed.Games[1].Summary?.Downloaded == 1 &&
+              File.ReadAllBytes(Path.Combine(first.SaveDirectory!, "b.asd")).SequenceEqual(new byte[] { 6 }) &&
+              File.ReadAllBytes(Path.Combine(second.SaveDirectory!, "a.asd")).SequenceEqual(new byte[] { 7 }),
+            "WebDAV selected retry resumes canceled downloads without rediscovering or duplicating files");
     }
 
     private sealed class Target : IWebDavSaveTarget
@@ -342,6 +416,7 @@ internal static class WebDavSyncChecks
         public volatile bool TruncateDownload;
         public volatile bool FailedStage;
         public volatile byte[]? ChangeBeforeMove;
+        public Action<string>? OnGet { get; set; }
 
         public TestDav()
         {
@@ -408,7 +483,10 @@ internal static class WebDavSyncChecks
                                 new XElement(dav + "status", "HTTP/1.1 200 OK")));
                 }
                 else if (request.HttpMethod == "GET" && files.TryGetValue(path, out body))
+                {
                     response.Headers["ETag"] = ETag(body);
+                    OnGet?.Invoke(path);
+                }
                 else if (request.HttpMethod == "MOVE")
                 {
                     string destination = Uri.UnescapeDataString(new Uri(request.Headers["Destination"]!).AbsolutePath);

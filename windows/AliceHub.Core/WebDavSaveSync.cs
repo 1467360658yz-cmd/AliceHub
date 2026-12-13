@@ -24,6 +24,9 @@ public interface IWebDavSaveTarget
 public sealed record WebDavSyncResult(int Uploaded, int Downloaded, int Conflicts);
 public sealed record WebDavGameSyncResult(GameEntry Game, WebDavSyncResult? Summary,
     bool SkippedBusy = false, string? Error = null);
+public sealed record WebDavRemoteCollection(string Name, string Scope);
+public sealed record WebDavBatchResult(IReadOnlyList<WebDavGameSyncResult> Games,
+    IReadOnlyList<WebDavRemoteCollection> RemoteOnly, bool Cancelled);
 
 public sealed class WebDavSaveSync(string dataRoot)
 {
@@ -39,13 +42,18 @@ public sealed class WebDavSaveSync(string dataRoot)
     }
 
     public async Task<WebDavSyncResult> SyncAsync(WebDavEndpoint endpoint, IWebDavSaveTarget target,
-        bool uploadOnly = false, CancellationToken ct = default)
+        bool uploadOnly = false, CancellationToken ct = default) =>
+        await SyncTargetAsync(endpoint, target, uploadOnly, downloadOnly: false, default, ct);
+
+    private async Task<WebDavSyncResult> SyncTargetAsync(WebDavEndpoint endpoint, IWebDavSaveTarget target,
+        bool uploadOnly, bool downloadOnly, CancellationToken stop, CancellationToken ct)
     {
-        await gate.WaitAsync(ct);
+        using var preflight = CancellationTokenSource.CreateLinkedTokenSource(stop, ct);
+        await gate.WaitAsync(preflight.Token);
         try
         {
             using var guard = target.AcquireSyncLock();
-            return await SyncLockedAsync(endpoint, target, uploadOnly, ct);
+            return await SyncLockedAsync(endpoint, target, uploadOnly, downloadOnly, stop, preflight.Token, ct);
         }
         finally
         {
@@ -53,29 +61,38 @@ public sealed class WebDavSaveSync(string dataRoot)
         }
     }
 
-    public async Task<IReadOnlyList<WebDavGameSyncResult>> SyncAllAsync(WebDavEndpoint endpoint,
+    public async Task<WebDavBatchResult> SyncAllAsync(WebDavEndpoint endpoint,
         IReadOnlyList<GameEntry> library, IReadOnlyCollection<string>? selectedInstanceIds,
         Func<GameEntry, IWebDavSaveTarget> openTarget, CancellationToken ct = default)
     {
         var selected = selectedInstanceIds?.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var results = new List<WebDavGameSyncResult>();
+        var claimed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var game in library.DistinctBy(game => game.InstanceId, StringComparer.OrdinalIgnoreCase))
         {
-            ct.ThrowIfCancellationRequested();
+            if (ct.IsCancellationRequested)
+                break;
             if (selected is not null && !selected.Contains(game.InstanceId))
                 continue;
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            deadline.CancelAfter(TimeSpan.FromMinutes(2));
+            using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
             try
             {
-                var summary = await SyncAsync(endpoint, openTarget(game), ct: deadline.Token);
+                var target = openTarget(game);
+                claimed.Add(target.RemoteAlias);
+                claimed.UnionWith(target.LegacyRemoteAliases);
+                var summary = await SyncTargetAsync(endpoint, target, uploadOnly: false,
+                    downloadOnly: false, stop: ct, ct: deadline.Token);
                 results.Add(new(game, summary));
             }
             catch (GameInstanceBusyException)
             {
                 results.Add(new(game, null, SkippedBusy: true));
             }
-            catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (OperationCanceledException ex)
             {
                 results.Add(new(game, null, Error: ex.Message));
             }
@@ -85,11 +102,51 @@ public sealed class WebDavSaveSync(string dataRoot)
                 results.Add(new(game, null, Error: ex.Message));
             }
         }
-        return results;
+        if (selected is not null || ct.IsCancellationRequested)
+            return new(results, [], ct.IsCancellationRequested);
+
+        try
+        {
+            using var client = new WebDavClient(endpoint);
+            var entries = await client.ListAsync(client.Root, ct) ?? [];
+            var remoteOnly = entries.Where(entry => entry.Directory && !claimed.Contains(entry.Name))
+                .DistinctBy(entry => entry.Name, StringComparer.Ordinal)
+                .OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(entry => new WebDavRemoteCollection(entry.Name, client.StateScope)).ToArray();
+            return new(results, remoteOnly, ct.IsCancellationRequested);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return new(results, [], true);
+        }
+    }
+
+    public async Task<(WebDavSyncResult Summary, string Directory)> RetrieveAsync(
+        WebDavEndpoint endpoint, WebDavRemoteCollection collection, IRunningGameTracker tracker, CancellationToken ct = default)
+    {
+        using var client = new WebDavClient(endpoint);
+        if (collection.Scope != client.StateScope || !WebDavClient.SafeSegment(collection.Name) || Ignore(collection.Name))
+            throw new IOException("The WebDAV collection is no longer available.");
+        var matches = (await client.ListAsync(client.Root, ct) ?? [])
+            .Where(entry => string.Equals(entry.Name, collection.Name, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (matches.Length != 1 || !matches[0].Directory || matches[0].Name != collection.Name)
+            throw new IOException("The WebDAV collection has changed or is ambiguous.");
+        string id = "webdav-retrieved/" + Hash(Encoding.UTF8.GetBytes(
+            JsonSerializer.Serialize(new[] { client.StateScope, collection.Name })));
+        string folder = Path.Combine(dataRoot, id);
+        string directory = Path.Combine(folder, "saves");
+        var game = new GameEntry
+        {
+            Id = id, Title = collection.Name, Engine = GameEngine.Unknown, FolderPath = folder,
+            SaveDirectory = directory, InstanceId = id, SaveIdentityKey = id,
+        };
+        var target = new SharedWebDavSaveTarget(dataRoot, tracker, game, [], collection.Name);
+        var result = await SyncTargetAsync(endpoint, target, uploadOnly: false, downloadOnly: true, default, ct);
+        return (result, directory);
     }
 
     private async Task<WebDavSyncResult> SyncLockedAsync(WebDavEndpoint endpoint, IWebDavSaveTarget target,
-        bool uploadOnly, CancellationToken ct)
+        bool uploadOnly, bool downloadOnly, CancellationToken stop, CancellationToken preflight, CancellationToken ct)
     {
         using var client = new WebDavClient(endpoint);
         if (!WebDavClient.SafeSegment(target.RemoteAlias) || Ignore(target.RemoteAlias))
@@ -98,7 +155,7 @@ public sealed class WebDavSaveSync(string dataRoot)
         if (target.LegacyRemoteAliases.Count > 0 || target.LegacyStateIdentity.HasValue)
         {
             var aliases = target.LegacyRemoteAliases.Append(remoteAlias).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var existing = (await client.ListAsync(client.Root, ct) ?? [])
+            var existing = (await client.ListAsync(client.Root, preflight) ?? [])
                 .Where(entry => aliases.Contains(entry.Name)).ToArray();
             if (existing.Length > 1 || existing.Any(entry => !entry.Directory))
                 throw new IOException("Multiple or invalid WebDAV collections match this instance; resolve the remote aliases before syncing.");
@@ -117,7 +174,7 @@ public sealed class WebDavSaveSync(string dataRoot)
         var baselines = new Dictionary<string, Baseline>(StringComparer.OrdinalIgnoreCase);
         if (File.Exists(readStateFile))
             foreach (var entry in JsonSerializer.Deserialize<Dictionary<string, Baseline>>(
-                         await File.ReadAllTextAsync(readStateFile, ct)) ?? [])
+                         await File.ReadAllTextAsync(readStateFile, preflight)) ?? [])
                 baselines.Add(entry.Key, entry.Value);
 
         var local = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -133,10 +190,12 @@ public sealed class WebDavSaveSync(string dataRoot)
         foreach (string path in local.Keys.Union(remote.Keys, StringComparer.OrdinalIgnoreCase)
                      .OrderBy(path => path, StringComparer.Ordinal))
         {
+            if (stop.IsCancellationRequested)
+                break;
             ct.ThrowIfCancellationRequested();
             bool hasLocal = local.TryGetValue(path, out var localPath);
             bool hasRemote = remote.TryGetValue(path, out var remoteFile);
-            if (!hasLocal && uploadOnly)
+            if ((!hasLocal && uploadOnly) || (!hasRemote && downloadOnly))
                 continue;
             byte[]? localBytes = hasLocal ? await target.ReadAsync(localPath!, ct) : null;
             string? localHash = localBytes is not null ? Hash(localBytes) : null;
@@ -155,6 +214,8 @@ public sealed class WebDavSaveSync(string dataRoot)
             bool remoteChanged = remoteHash != baseline?.Hash;
             if (!hasRemote || (hasLocal && localChanged && !remoteChanged))
             {
+                if (downloadOnly)
+                    continue;
                 var etag = hasRemote ? remoteFile.Entry.ETag : null;
                 if ((hasRemote && etag is not { IsWeak: false }) ||
                     !await client.UploadAsync(Join(folder, hasRemote ? remoteFile.Path : path), localBytes!, etag, ct))
@@ -206,12 +267,13 @@ public sealed class WebDavSaveSync(string dataRoot)
         {
             if (depth > 16)
                 throw new IOException("WebDAV save folders are nested too deeply.");
-            var entries = await client.ListAsync(Join(folder, prefix), ct);
+            var entries = await client.ListAsync(Join(folder, prefix), preflight);
             if (entries is null)
                 return;
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var entry in entries)
             {
+                preflight.ThrowIfCancellationRequested();
                 if (!names.Add(entry.Name))
                     throw new IOException("WebDAV has save names that collide on Windows.");
                 string path = Join(prefix, entry.Name);

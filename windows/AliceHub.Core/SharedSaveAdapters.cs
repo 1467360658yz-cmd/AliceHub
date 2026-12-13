@@ -179,11 +179,25 @@ public sealed class SharedWebDavSaveTarget : IWebDavSaveTarget
     private readonly SaveTarget target;
 
     public SharedWebDavSaveTarget(string dataRoot, IRunningGameTracker tracker, GameEntry game, IReadOnlyList<GameEntry> library)
+        : this(dataRoot, tracker, game, library, null)
+    {
+    }
+
+    internal SharedWebDavSaveTarget(string dataRoot, IRunningGameTracker tracker, GameEntry game,
+        IReadOnlyList<GameEntry> library, string? retrievalAlias)
     {
         this.tracker = tracker ?? throw new ArgumentNullException(nameof(tracker));
         this.game = game ?? throw new ArgumentNullException(nameof(game));
         service = new SaveManagementService(dataRoot, tracker);
         IReadOnlyList<SaveTarget> targets = service.ListTargets(game);
+        if (retrievalAlias is not null)
+        {
+            target = targets.Single(t => t.Id.Profile == "default");
+            RemoteAlias = retrievalAlias;
+            SaveIdentityKey = game.SaveIdentityKey;
+            LegacyRemoteAliases = [];
+            return;
+        }
         target = targets.FirstOrDefault(t => t.IsSelected)
             ?? targets.FirstOrDefault()
             ?? throw new IOException("No save target is available for this game.");
@@ -212,11 +226,16 @@ public sealed class SharedWebDavSaveTarget : IWebDavSaveTarget
                     legacy.Add(HashedAlias(previousKey));
             }
         }
-        if (!game.IsLinked && defaultTarget && IsPublicAlias(game.Title) &&
-            !library.Any(entry => !string.Equals(entry.InstanceId, game.InstanceId, StringComparison.OrdinalIgnoreCase) &&
-                (string.Equals(entry.Title, game.Title, StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(AndroidFolderName(entry), game.Title, StringComparison.OrdinalIgnoreCase))))
-            legacy.Add(game.Title);
+        if (!game.IsLinked && defaultTarget)
+        {
+            foreach (string? candidate in new[] { game.Title, game.CatalogGameId })
+                if (candidate is not null && IsPublicAlias(candidate) &&
+                    !library.Any(entry => !string.Equals(entry.InstanceId, game.InstanceId, StringComparison.OrdinalIgnoreCase) &&
+                        (string.Equals(entry.Title, candidate, StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(AndroidFolderName(entry), candidate, StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(entry.CatalogGameId, candidate, StringComparison.OrdinalIgnoreCase))))
+                    legacy.Add(candidate);
+        }
         legacy.Remove(RemoteAlias);
         LegacyRemoteAliases = legacy.ToArray();
     }
