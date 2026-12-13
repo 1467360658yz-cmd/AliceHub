@@ -53,9 +53,12 @@ public sealed partial class LibraryPage : Page
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e) => ApplyFilter();
 
+    private void GameCards_SizeChanged(object sender, SizeChangedEventArgs e) =>
+        GameCardLayout.Resize(GamesList, e.NewSize.Width);
+
     private void PlayButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: GameEntry game })
+        if (sender is not MenuFlyoutItem { Tag: GameEntry game })
             return;
         try
         {
@@ -70,13 +73,13 @@ public sealed partial class LibraryPage : Page
 
     private void OpenFolderButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: GameEntry game })
+        if (sender is MenuFlyoutItem { Tag: GameEntry game })
             EngineLauncher.OpenInExplorer(game.FolderPath);
     }
 
     private async void DeleteButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: GameEntry game })
+        if (sender is not MenuFlyoutItem { Tag: GameEntry game })
             return;
 
         string lang = Strings.ResolveLanguage(App.Settings.Language);

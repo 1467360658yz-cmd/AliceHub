@@ -13,7 +13,8 @@ public sealed partial class MainWindow : Window
         ExtendsContentIntoTitleBar = false;
         ApplyLocalization();
         NavView.SelectedItem = NavLibrary;
-        ContentFrame.Navigate(typeof(LibraryPage));
+        if (ContentFrame.CurrentSourcePageType is null)
+            ContentFrame.Navigate(typeof(LibraryPage));
     }
 
     public nint WindowHandle => WinRT.Interop.WindowNative.GetWindowHandle(this);
@@ -34,9 +35,17 @@ public sealed partial class MainWindow : Window
         Title = "AliceHub";
         NavLibrary.Content = Strings.T(lang, "游戏库", "Library", "ライブラリ");
         NavImport.Content = Strings.T(lang, "导入游戏", "Import", "インポート");
+        ImportShortcutLabel.Text = Strings.T(lang, "导入游戏", "Import Game", "ゲームのインポート");
         NavStore.Content = Strings.T(lang, "在线商店", "Store", "ストア");
         NavSaves.Content = Strings.T(lang, "存档管理", "Saves", "セーブ管理");
         NavSettings.Content = Strings.T(lang, "设置与更新", "Settings", "設定");
+    }
+
+    private void ImportShortcut_Click(object sender, RoutedEventArgs e)
+    {
+        NavView.SelectedItem = NavImport;
+        if (ContentFrame.CurrentSourcePageType != typeof(ImportPage))
+            ContentFrame.Navigate(typeof(ImportPage));
     }
 
     public void ShowBanner(string message, bool isError = false)

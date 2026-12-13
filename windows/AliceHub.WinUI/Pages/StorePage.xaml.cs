@@ -51,6 +51,9 @@ public sealed partial class StorePage : Page
 
     private void StoreSearchBox_TextChanged(object sender, TextChangedEventArgs e) => ApplyFilter();
 
+    private void GameCards_SizeChanged(object sender, SizeChangedEventArgs e) =>
+        GameCardLayout.Resize(CatalogList, e.NewSize.Width);
+
     private async void InstallCatalogButton_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: OnlineCatalogItem item } button)

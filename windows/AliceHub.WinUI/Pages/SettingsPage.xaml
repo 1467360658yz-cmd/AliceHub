@@ -4,57 +4,83 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <ScrollViewer>
-        <StackPanel Spacing="20" MaxWidth="720" HorizontalAlignment="Left">
-            <TextBlock x:Name="HeaderTitle" Style="{ThemeResource TitleTextBlockStyle}" Text="Settings" />
+        <StackPanel Spacing="14" MaxWidth="720">
+            <TextBlock x:Name="HeaderTitle" Style="{StaticResource HubPageTitle}" Text="Settings" />
 
-            <StackPanel Spacing="8">
-                <TextBlock x:Name="DataDirLabel" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                <StackPanel Orientation="Horizontal" Spacing="8">
-                    <TextBlock x:Name="DataDirValue" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <Button x:Name="OpenDataDirButton" Content="Open" Click="OpenDataDirButton_Click" />
+            <Border Style="{StaticResource HubCard}">
+                <StackPanel Spacing="8">
+                    <TextBlock x:Name="DataDirLabel" Style="{StaticResource HubCardTitle}" />
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="DataDirValue" VerticalAlignment="Center" TextWrapping="Wrap"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <Button Grid.Column="1" x:Name="OpenDataDirButton" Content="Open"
+                                Style="{StaticResource HubSecondaryButton}" Click="OpenDataDirButton_Click" />
+                    </Grid>
                 </StackPanel>
-            </StackPanel>
+            </Border>
 
-            <StackPanel Spacing="8">
+            <Border Style="{StaticResource HubCard}">
+            <StackPanel Spacing="14">
+            <Grid ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
                 <TextBlock x:Name="LanguageLabel" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                <ComboBox x:Name="LanguageCombo" Width="220" SelectionChanged="SettingsControl_Changed">
+                <ComboBox Grid.Column="1" x:Name="LanguageCombo" Width="184" SelectionChanged="SettingsControl_Changed">
                     <ComboBoxItem Tag="auto" Content="Auto" />
                     <ComboBoxItem Tag="zh" Content="简体中文" />
                     <ComboBoxItem Tag="en" Content="English" />
                     <ComboBoxItem Tag="ja" Content="日本語" />
                 </ComboBox>
-            </StackPanel>
+            </Grid>
 
-            <StackPanel Spacing="8">
+            <Grid ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
                 <TextBlock x:Name="ThemeLabel" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                <ComboBox x:Name="ThemeCombo" Width="220" SelectionChanged="SettingsControl_Changed">
+                <ComboBox Grid.Column="1" x:Name="ThemeCombo" Width="184" SelectionChanged="SettingsControl_Changed">
                     <ComboBoxItem Tag="system" Content="System" />
                     <ComboBoxItem Tag="light" Content="Light" />
                     <ComboBoxItem Tag="dark" Content="Dark" />
                 </ComboBox>
-            </StackPanel>
+            </Grid>
 
-            <StackPanel Spacing="8">
+            <Grid ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
                 <TextBlock x:Name="EncodingLabel" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                <ComboBox x:Name="EncodingCombo" Width="220" SelectionChanged="SettingsControl_Changed">
+                <ComboBox Grid.Column="1" x:Name="EncodingCombo" Width="184" SelectionChanged="SettingsControl_Changed">
                     <ComboBoxItem Tag="auto" Content="Auto" />
                     <ComboBoxItem Tag="sjis" Content="Shift-JIS (CP932)" />
                     <ComboBoxItem Tag="gbk" Content="GBK (CP936)" />
                 </ComboBox>
-            </StackPanel>
+            </Grid>
 
             <ToggleSwitch x:Name="FullscreenToggle" Toggled="SettingsControl_Changed" />
             <ToggleSwitch x:Name="LegacySaveToggle" Toggled="SettingsControl_Changed" />
+            </StackPanel>
+            </Border>
 
+            <Border Style="{StaticResource HubCard}">
             <StackPanel Spacing="8">
-                <TextBlock x:Name="UpdateHeader" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                <TextBlock x:Name="UpdateHeader" Style="{StaticResource HubCardTitle}" />
                 <TextBlock x:Name="VersionText" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 <StackPanel Orientation="Horizontal" Spacing="12">
-                    <Button x:Name="CheckUpdatesButton" Style="{ThemeResource AccentButtonStyle}" Click="CheckUpdatesButton_Click" />
-                    <Button x:Name="OpenReleaseButton" Visibility="Collapsed" Click="OpenReleaseButton_Click" />
+                    <Button x:Name="CheckUpdatesButton" Style="{StaticResource HubPrimaryButton}" Click="CheckUpdatesButton_Click" />
+                    <Button x:Name="OpenReleaseButton" Style="{StaticResource HubSecondaryButton}" Visibility="Collapsed" Click="OpenReleaseButton_Click" />
                 </StackPanel>
                 <TextBlock x:Name="UpdateStatusText" TextWrapping="Wrap" />
             </StackPanel>
+            </Border>
         </StackPanel>
     </ScrollViewer>
 </Page>

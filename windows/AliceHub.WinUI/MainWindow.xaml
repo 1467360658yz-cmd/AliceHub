@@ -4,14 +4,11 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Title="AliceHub">
-    <Window.SystemBackdrop>
-        <MicaBackdrop />
-    </Window.SystemBackdrop>
-
-    <Grid x:Name="RootGrid">
+    <Grid x:Name="RootGrid" Background="{ThemeResource HubBackgroundBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
         <InfoBar
@@ -19,27 +16,38 @@
             Grid.Row="0"
             IsOpen="False"
             IsClosable="True"
-            Margin="12,8,12,0" />
+            MaxWidth="1000"
+            Margin="20,8,20,0" />
 
         <NavigationView
             x:Name="NavView"
             Grid.Row="1"
             IsBackButtonVisible="Collapsed"
             IsSettingsVisible="False"
-            PaneDisplayMode="Left"
-            OpenPaneLength="210"
+            PaneDisplayMode="Top"
             SelectionChanged="NavView_SelectionChanged">
             <NavigationView.MenuItems>
                 <NavigationViewItem x:Name="NavLibrary" Tag="library" Icon="Library" Content="Library" />
-                <NavigationViewItem x:Name="NavImport" Tag="import" Icon="Add" Content="Import" />
                 <NavigationViewItem x:Name="NavStore" Tag="store" Icon="Shop" Content="Store" />
                 <NavigationViewItem x:Name="NavSaves" Tag="saves" Icon="Save" Content="Saves" />
+                <NavigationViewItem x:Name="NavImport" Tag="import" Icon="Add" Content="Import" Visibility="Collapsed" />
             </NavigationView.MenuItems>
             <NavigationView.FooterMenuItems>
                 <NavigationViewItem x:Name="NavSettings" Tag="settings" Icon="Setting" Content="Settings" />
             </NavigationView.FooterMenuItems>
 
-            <Frame x:Name="ContentFrame" Padding="24,16,24,24" />
+            <Border Padding="20,16,20,0">
+                <Frame x:Name="ContentFrame" />
+            </Border>
         </NavigationView>
+
+        <Button Grid.Row="2" Style="{StaticResource HubPrimaryButton}" MaxWidth="620"
+                HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                Height="44" Margin="20,12" Click="ImportShortcut_Click">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <SymbolIcon Symbol="Add" />
+                <TextBlock x:Name="ImportShortcutLabel" VerticalAlignment="Center" />
+            </StackPanel>
+        </Button>
     </Grid>
 </Window>

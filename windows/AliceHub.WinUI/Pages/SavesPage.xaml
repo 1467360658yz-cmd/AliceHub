@@ -3,39 +3,41 @@
     x:Class="AliceHub.WinUI.Pages.SavesPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <Grid RowSpacing="16">
+    <Grid RowSpacing="16" Style="{StaticResource HubPageGrid}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <TextBlock x:Name="HeaderTitle" Style="{ThemeResource TitleTextBlockStyle}" Text="Saves" />
+        <TextBlock x:Name="HeaderTitle" Style="{StaticResource HubPageTitle}" Text="Saves" />
         <TextBlock x:Name="DescriptionText" Grid.Row="1" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
 
         <ListView x:Name="SavesList" Grid.Row="2" SelectionMode="None">
+            <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                    <Setter Property="Padding" Value="0" />
+                </Style>
+            </ListView.ItemContainerStyle>
             <ListView.ItemTemplate>
                 <DataTemplate>
                     <Border
-                        Margin="0,4"
-                        Padding="16,12"
-                        CornerRadius="8"
-                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                        BorderThickness="1">
+                        Margin="0,0,0,14"
+                        Style="{StaticResource HubCard}">
                         <Grid ColumnSpacing="12">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel Spacing="4">
-                                <TextBlock Text="{Binding Title}" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                <TextBlock Text="{Binding Title}" Style="{StaticResource HubCardTitle}" TextTrimming="CharacterEllipsis" />
                                 <TextBlock Text="{Binding SaveDirectory}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{ThemeResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" />
                             </StackPanel>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <Button Content="Backup ZIP" Tag="{Binding}" Click="BackupButton_Click" />
-                                <Button Content="Restore ZIP" Tag="{Binding}" Click="RestoreButton_Click" />
-                                <Button Content="Open" Tag="{Binding}" Click="OpenSaveFolderButton_Click" />
+                                <Button Content="Backup ZIP" Style="{StaticResource HubSecondaryButton}" Tag="{Binding}" Click="BackupButton_Click" />
+                                <Button Content="Restore ZIP" Style="{StaticResource HubSecondaryButton}" Tag="{Binding}" Click="RestoreButton_Click" />
+                                <Button Content="Open" Style="{StaticResource HubSecondaryButton}" Tag="{Binding}" Click="OpenSaveFolderButton_Click" />
                             </StackPanel>
                         </Grid>
                     </Border>

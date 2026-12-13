@@ -228,6 +228,14 @@ try
     Check(catalog.Count >= 150, $"BuiltInOnlineCatalog has >= 150 real titles (got {catalog.Count})");
     Check(catalog.Any(c => c.Id == "rance10" && c.Summary == "https://alicehub.000.moe/rance10/manifest.json"),
         "BuiltInOnlineCatalog contains rance10 with alicehub.000.moe manifest URL");
+    string artworkSource = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,
+        "..", "..", "..", "..", "..", "project", "app", "src", "main", "res", "drawable-nodpi"));
+    string artworkDirectory = packagedAppDir is null ? artworkSource : Path.Combine(packagedAppDir, "Artwork");
+    foreach (var game in catalog)
+        Check(File.Exists(Path.Combine(artworkDirectory, GameArtwork.GetBundledFileName(game.Id))),
+            $"Game artwork exists for {game.Id}");
+    Check(GameArtwork.GetBundledFileName("Escalayer Reboot") == "ic_game_escalayer_reboot.webp",
+        "Library folder names normalize to the shared artwork key");
 
     string manifestJson = $$"""
     {

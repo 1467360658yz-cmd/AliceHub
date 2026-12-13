@@ -28,6 +28,10 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.6.250108002" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.22621.3233" />
+    <PackageReference Include="SkiaSharp" Version="3.119.4" />
+    <Content Include="..\..\project\app\src\main\res\drawable-nodpi\ic_game_*.webp"
+             Link="Artwork\%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <Target Name="GenerateAliceHubBuildInfo" BeforeTargets="MarkupCompilePass1;BeforeCompile;CoreCompile">
