@@ -258,6 +258,7 @@ static bool interrupted(void)
 
 static int measure(Texture *textures, int count, void (*on_sample)(int64_t))
 {
+	const uint32_t generation = gfx_main_surface()->ctx_gen;
 	int64_t first = -1, start = -1, previous = -1;
 #ifndef __ANDROID__
 	uint64_t origin = SDL_GetPerformanceCounter(), frequency = SDL_GetPerformanceFrequency();
@@ -275,6 +276,9 @@ static int measure(Texture *textures, int count, void (*on_sample)(int64_t))
 				return 1;
 		}
 		gfx_swap();
+		// A context rebuild invalidates both the workload and the validated target.
+		if (gfx_main_surface()->ctx_gen != generation)
+			return 1;
 #ifdef __ANDROID__
 		// Use the HUD's presentation timestamp, before any post-swap pacing wait.
 		int64_t now = gfx_android_last_swap_ns() / 1000;
@@ -321,7 +325,12 @@ int render_test_run(int height, int sprite_count, void (*on_sample)(int64_t inte
 
 	Texture textures[TEXTURE_COUNT] = {0};
 	int result = 1;
-	if (make_textures(textures))
+	// gfx_init leaves the offscreen scene target bound. A nonzero texture name
+	// alone does not guarantee that the GPU allocated the requested resolution.
+	GLint target = 0;
+	glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &target);
+	if (target && glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE &&
+	    make_textures(textures))
 		result = measure(textures, sprite_count, on_sample);
 	if (SDL_GL_GetCurrentContext()) {
 		for (int i = 0; i < TEXTURE_COUNT; i++)

@@ -17,7 +17,7 @@ HARNESS = r"""
 #include "render_test.c"
 
 struct config config;
-static enum { NORMAL, BACKGROUND, STALLED } mode;
+static enum { NORMAL, BACKGROUND, STALLED, INCOMPLETE, UNBOUND, RESET } mode;
 static int attempts, samples, textures, draws, shutdowns;
 static bool presented;
 
@@ -28,6 +28,16 @@ int SDL_PollEvent(SDL_Event *event) {
     if (mode != BACKGROUND || attempts != 2) return 0;
     event->type = SDL_APP_WILLENTERBACKGROUND;
     return 1;
+}
+static Texture target = { .handle = 16, .ctx_gen = 1 };
+Texture *gfx_main_surface(void) { return &target; }
+void glGetIntegerv(GLenum param, GLint *value) {
+    assert(param == GL_DRAW_FRAMEBUFFER_BINDING);
+    *value = mode == UNBOUND ? 0 : 1;
+}
+GLenum glCheckFramebufferStatus(GLenum binding) {
+    assert(binding == GL_DRAW_FRAMEBUFFER);
+    return mode == INCOMPLETE ? GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT : GL_FRAMEBUFFER_COMPLETE;
 }
 GLenum glGetError(void) { return GL_NO_ERROR; }
 int gfx_init(void) {
@@ -52,6 +62,7 @@ void gfx_render_quadrilateral(Texture *t, struct gfx_vertex v[4]) {
 void gfx_swap(void) {
     assert(draws == 24 + 3);  // Sprites plus three scenery layers.
     attempts++;
+    if (mode == RESET) target.ctx_gen++;
     assert(attempts < 1000);
 }
 void gfx_mark_frame_presented(void) { presented = mode != STALLED && attempts != 5; }
@@ -83,6 +94,14 @@ int main(void) {
     attempts = 0;
     assert(render_test_run(720, 24, sample) != 0);
     assert(attempts >= 200 && textures == 0 && shutdowns == 3);
+    attempts = 0;
+    mode = INCOMPLETE;
+    assert(render_test_run(720, 24, sample) != 0 && attempts == 0);
+    mode = UNBOUND;
+    assert(render_test_run(720, 24, sample) != 0 && attempts == 0);
+    mode = RESET;
+    assert(render_test_run(720, 24, sample) != 0 && attempts == 1);
+    assert(samples == 3 && textures == 0 && shutdowns == 6);
 }
 """
 
