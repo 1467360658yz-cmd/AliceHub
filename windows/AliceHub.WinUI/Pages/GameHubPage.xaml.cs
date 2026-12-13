@@ -28,6 +28,11 @@ public sealed partial class GameHubPage : Page
         Unloaded += GameHubPage_Unloaded;
     }
 
+    private void DetailsViewport_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        DetailsContent.Width = Math.Min(e.NewSize.Width, DetailsContent.MaxWidth);
+    }
+
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
