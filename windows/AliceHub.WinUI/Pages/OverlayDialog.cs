@@ -163,9 +163,12 @@ internal static class OverlayDialog
 
                     var releaseTitle = Heading(release.Version);
                     releaseTitle.VerticalAlignment = VerticalAlignment.Center;
+                    releaseTitle.HorizontalAlignment = HorizontalAlignment.Right;
+                    releaseTitle.TextAlignment = TextAlignment.Right;
+                    releaseTitle.MaxWidth = 96;
                     var item = new ListViewItem
                     {
-                        Content = Split(releaseTitle, chips, 252),
+                        Content = Split(chips, releaseTitle, 252),
                         Style = OverlayStyle("OverlayReleaseRow"),
                     };
                     AutomationProperties.SetName(item, release.Version + " · " +
