@@ -24,7 +24,7 @@
         <Grid Grid.Row="1">
             <TextBox x:Name="StoreSearchBox" Style="{StaticResource HubSearchBox}"
                      PlaceholderText="Search online catalog..." TextChanged="StoreSearchBox_TextChanged" />
-            <FontIcon Glyph="&#xE721;" FontSize="16" HorizontalAlignment="Left" Margin="16,0,0,0"
+            <FontIcon Glyph="&#xE721;" FontSize="16" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="16,0,0,0"
                       IsHitTestVisible="False" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                       AutomationProperties.AccessibilityView="Raw" />
         </Grid>
@@ -71,6 +71,7 @@
                                 VerticalAlignment="Center"
                                 Style="{StaticResource HubPrimaryButton}"
                                 Content="Install"
+                                Loaded="InstallButton_Loaded"
                                 Tag="{Binding}"
                                 Click="InstallCatalogButton_Click" />
                         </Grid>

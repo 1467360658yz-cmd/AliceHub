@@ -54,6 +54,15 @@ public sealed partial class StorePage : Page
     private void GameCards_SizeChanged(object sender, SizeChangedEventArgs e) =>
         GameCardLayout.Resize(CatalogList, e.NewSize.Width);
 
+    private void InstallButton_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn)
+        {
+            string lang = Strings.ResolveLanguage(App.Settings.Language);
+            btn.Content = Strings.T(lang, "安装", "Install", "インストール");
+        }
+    }
+
     private async void InstallCatalogButton_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: OnlineCatalogItem item } button)

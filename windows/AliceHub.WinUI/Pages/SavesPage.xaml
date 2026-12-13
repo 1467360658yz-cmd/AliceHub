@@ -35,9 +35,9 @@
                                 <TextBlock Text="{Binding SaveDirectory}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{ThemeResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" />
                             </StackPanel>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <Button Content="Backup ZIP" Style="{StaticResource HubSecondaryButton}" Tag="{Binding}" Click="BackupButton_Click" />
-                                <Button Content="Restore ZIP" Style="{StaticResource HubSecondaryButton}" Tag="{Binding}" Click="RestoreButton_Click" />
-                                <Button Content="Open" Style="{StaticResource HubSecondaryButton}" Tag="{Binding}" Click="OpenSaveFolderButton_Click" />
+                                <Button Content="Backup ZIP" Loaded="BackupButton_Loaded" Style="{StaticResource HubSecondaryButton}" Tag="{Binding}" Click="BackupButton_Click" />
+                                <Button Content="Restore ZIP" Loaded="RestoreButton_Loaded" Style="{StaticResource HubSecondaryButton}" Tag="{Binding}" Click="RestoreButton_Click" />
+                                <Button Content="Open" Loaded="OpenSaveButton_Loaded" Style="{StaticResource HubSecondaryButton}" Tag="{Binding}" Click="OpenSaveFolderButton_Click" />
                             </StackPanel>
                         </Grid>
                     </Border>

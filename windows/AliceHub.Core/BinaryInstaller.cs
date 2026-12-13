@@ -457,6 +457,9 @@ public static class BinaryInstaller
         // 4. Preserve the active oldSaveDir (if it is an existing subdirectory inside oldGameDir),
         //    and migrate it into newSaveDir when no local saves were already copied there
         //    (so non-save files like crash.log or bundled saves never block active save migration).
+        //    When switching to a different save folder that already has its own saves (e.g. parent
+        //    Profiles -> populated child Profiles/Classic), keep both folders unmixed AND write a
+        //    recoverable pre-reinstall backup ZIP into <dataRoot>/backups/ for one-click restore.
         if (oldSaveInsideOldGame && !oldSameAsRoot && Directory.Exists(oldSaveDir))
         {
             string oldRelSave = Path.GetRelativePath(oldEffective, oldSaveDir);
@@ -470,6 +473,72 @@ public static class BinaryInstaller
             {
                 CopyDirFiles(oldSaveDir, newSaveDir);
             }
+            else if (newSaveInsideStaged && !newSameAsRoot && copiedLocalSaveToNewSaveDir)
+            {
+                string newRelSave = Path.GetRelativePath(newEffective, newSaveDir);
+                if (!string.Equals(oldRelSave, newRelSave, StringComparison.OrdinalIgnoreCase))
+                {
+                    TryWritePreReinstallBackupZip(dataRoot, Path.GetFileName(oldGameFull), oldSaveDir, oldEffective, newRelSave, oldEngine, newEngine);
+                }
+            }
+        }
+    }
+
+    private static void TryWritePreReinstallBackupZip(
+        string dataRoot,
+        string gameId,
+        string oldSaveDir,
+        string oldEffective,
+        string newRelSave,
+        GameEngine oldEngine,
+        GameEngine newEngine)
+    {
+        try
+        {
+            string oldSaveFull = Path.GetFullPath(oldSaveDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string newInOld = Path.GetFullPath(Path.Combine(oldEffective, newRelSave))
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string newInOldPrefix = newInOld + Path.DirectorySeparatorChar;
+            bool newIsChildOfOld = newInOld.StartsWith(oldSaveFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+
+            var filesToPack = new List<(string FullPath, string RelPath)>();
+            bool hasSave = false;
+            foreach (string src in Directory.EnumerateFiles(oldSaveFull, "*", SearchOption.AllDirectories))
+            {
+                string srcFull = Path.GetFullPath(src);
+                if (newIsChildOfOld && srcFull.StartsWith(newInOldPrefix, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string rel = Path.GetRelativePath(oldSaveFull, srcFull).Replace('\\', '/');
+                filesToPack.Add((srcFull, rel));
+                string name = Path.GetFileName(srcFull);
+                if (GameLibrary.IsLooseSaveFileName(name, oldEngine) ||
+                    GameLibrary.IsLooseSaveFileName(name, newEngine) ||
+                    name.EndsWith(".xpe", StringComparison.OrdinalIgnoreCase) ||
+                    name.EndsWith(".dat", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasSave = true;
+                }
+            }
+            if (!hasSave || filesToPack.Count == 0)
+                return;
+
+            string backupsDir = PortablePaths.GetBackupsDirectory(dataRoot);
+            Directory.CreateDirectory(backupsDir);
+            string safeName = string.Concat(gameId.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
+            string zipPath = Path.Combine(backupsDir, $"{safeName}-pre-reinstall-{DateTime.UtcNow:yyyyMMdd-HHmmss}.zip");
+            string tmpZip = zipPath + ".tmp";
+            if (File.Exists(tmpZip))
+                File.Delete(tmpZip);
+            using (ZipArchive archive = ZipFile.Open(tmpZip, ZipArchiveMode.Create))
+            {
+                foreach ((string fullPath, string relPath) in filesToPack)
+                    archive.CreateEntryFromFile(fullPath, relPath, CompressionLevel.Optimal);
+            }
+            File.Move(tmpZip, zipPath, overwrite: true);
+        }
+        catch
+        {
+            // Non-fatal: the original save directory is already preserved on disk inside the game folder.
         }
     }
 

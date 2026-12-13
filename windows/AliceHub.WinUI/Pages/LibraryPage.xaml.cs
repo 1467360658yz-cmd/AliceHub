@@ -56,6 +56,22 @@ public sealed partial class LibraryPage : Page
     private void GameCards_SizeChanged(object sender, SizeChangedEventArgs e) =>
         GameCardLayout.Resize(GamesList, e.NewSize.Width);
 
+    private void GameActionsFlyout_Opening(object? sender, object e)
+    {
+        if (sender is not MenuFlyout flyout)
+            return;
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        if (flyout.Items.Count >= 3 &&
+            flyout.Items[0] is MenuFlyoutItem playItem &&
+            flyout.Items[1] is MenuFlyoutItem folderItem &&
+            flyout.Items[2] is MenuFlyoutItem deleteItem)
+        {
+            playItem.Text = Strings.T(lang, "启动", "Play", "起動");
+            folderItem.Text = Strings.T(lang, "打开目录", "Folder", "フォルダ");
+            deleteItem.Text = Strings.T(lang, "删除", "Delete", "削除");
+        }
+    }
+
     private void PlayButton_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not MenuFlyoutItem { Tag: GameEntry game })

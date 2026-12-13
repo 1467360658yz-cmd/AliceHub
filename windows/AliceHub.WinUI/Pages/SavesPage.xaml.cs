@@ -20,6 +20,33 @@ public sealed partial class SavesPage : Page
         SavesList.ItemsSource = GameLibrary.ScanGames(App.DataRoot);
     }
 
+    private void BackupButton_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn)
+        {
+            string lang = Strings.ResolveLanguage(App.Settings.Language);
+            btn.Content = Strings.T(lang, "备份 ZIP", "Backup ZIP", "ZIPバックアップ");
+        }
+    }
+
+    private void RestoreButton_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn)
+        {
+            string lang = Strings.ResolveLanguage(App.Settings.Language);
+            btn.Content = Strings.T(lang, "恢复 ZIP", "Restore ZIP", "ZIP復元");
+        }
+    }
+
+    private void OpenSaveButton_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn)
+        {
+            string lang = Strings.ResolveLanguage(App.Settings.Language);
+            btn.Content = Strings.T(lang, "打开", "Open", "開く");
+        }
+    }
+
     private void BackupButton_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: GameEntry game })
