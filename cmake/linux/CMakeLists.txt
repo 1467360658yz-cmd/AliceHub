@@ -25,7 +25,7 @@ add_compile_options(-ffunction-sections -fdata-sections)
 add_link_options(-Wl,--gc-sections)
 
 # Flag consumed by hub, xsystem4, xsystem35, and system3 subprojects.
-set(ALICEHUB_LINUX ON CACHE BOOL "Build AliceHub and bundled engines for Linux desktop" FORCE)
+set(ALICEHUB_LINUX ON CACHE BOOL "Build the AliceHub Steam Deck (SDL / gamepad AppImage) hub and bundled engines" FORCE)
 set(XSYSTEM35_SDL_VERSION "2" CACHE STRING "SDL major version (2 or 3)" FORCE)
 set(ENABLE_DEBUGGER OFF CACHE BOOL "Disable xsystem35 built-in debugger" FORCE)
 set(CGLM_SHARED OFF CACHE BOOL "Build cglm as a static library" FORCE)
@@ -47,7 +47,7 @@ if(NOT ALICEHUB_APP_VERSION)
     set(ALICEHUB_APP_VERSION "dev" CACHE STRING "AliceHub application version string" FORCE)
   endif()
 endif()
-message(STATUS "AliceHub Linux version: ${ALICEHUB_APP_VERSION}")
+message(STATUS "AliceHub Steam Deck version: ${ALICEHUB_APP_VERSION}")
 
 # ---------------------------------------------------------------------------
 # Minimal static third-party dependencies for a lean AppImage:
@@ -378,7 +378,7 @@ set(APPDIR "${CMAKE_BINARY_DIR}/AppDir")
 set(APPDIR_BIN "${APPDIR}/usr/bin")
 set(APPDIR_LIB "${APPDIR}/usr/lib")
 set(APPDIR_SHARE "${APPDIR}/usr/share/alicehub")
-set(DESKTOP_SRC "${CMAKE_CURRENT_LIST_DIR}/alicehub.desktop")
+set(DESKTOP_SRC "${CMAKE_CURRENT_LIST_DIR}/alicehub-steamdeck.desktop")
 set(ICON_SRC "${ANDROID_MAIN_DIR}/res/mipmap-xxxhdpi/ic_launcher.png")
 set(ICON_ROUND_SRC "${ANDROID_MAIN_DIR}/res/mipmap-xxxhdpi/ic_launcher_round.png")
 set(UNLOCK_ZIP "${ANDROID_MAIN_DIR}/res/raw/full_unlock_saves.zip")
@@ -406,8 +406,8 @@ add_custom_target(appdir ALL
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:SDL2>" "${APPDIR_LIB}/$<TARGET_SONAME_FILE_NAME:SDL2>"
 
   # Desktop entry & freedesktop app icons
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DESKTOP_SRC}" "${APPDIR}/usr/share/applications/alicehub.desktop"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DESKTOP_SRC}" "${APPDIR}/alicehub.desktop"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DESKTOP_SRC}" "${APPDIR}/usr/share/applications/alicehub-steamdeck.desktop"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DESKTOP_SRC}" "${APPDIR}/alicehub-steamdeck.desktop"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ICON_SRC}" "${APPDIR}/usr/share/icons/hicolor/256x256/apps/alicehub.png"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ICON_SRC}" "${APPDIR}/alicehub.png"
 

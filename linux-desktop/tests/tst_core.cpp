@@ -193,6 +193,20 @@ private slots:
         QCOMPARE(r.size, quint64(1234));
         QVERIFY(!Core::parseGithubRelease("{\"tag_name\":\"v1.0\"}", ".AppImage").ok);
         QVERIFY(!Core::parseGithubRelease("not json", ".AppImage").ok);
+        // Linux (desktop Flatpak) vs Steam Deck (SDL AppImage) assets after the rename.
+        const QByteArray split = "{\"tag_name\":\"0123456789abcdef0123456789abcdef01234567\",\"assets\":["
+            "{\"name\":\"AliceHub-0123456-steamdeck-x86_64.AppImage\",\"browser_download_url\":\"https://example.com/sd.AppImage\",\"size\":10},"
+            "{\"name\":\"AliceHub-0123456-linux-x86_64.flatpak\",\"browser_download_url\":\"https://example.com/linux.flatpak\",\"size\":20},"
+            "{\"name\":\"AliceHub-0123456-windows-x86_64.zip\",\"browser_download_url\":\"https://example.com/win.zip\",\"size\":30}]}";
+        QCOMPARE(Core::parseGithubRelease(split, Core::linuxAssetSuffix()).url, QString("https://example.com/linux.flatpak"));
+        QCOMPARE(Core::parseSteamDeckRelease(split).url, QString("https://example.com/sd.AppImage"));
+        QCOMPARE(Core::parseSteamDeckRelease(split).size, quint64(10));
+        // Releases from before the rename only carry AliceHub-<sha>-x86_64.AppImage: Steam Deck
+        // falls back to it, the Linux desktop client must not pick it up.
+        QCOMPARE(Core::parseSteamDeckRelease(rel).url, QString("https://example.com/a.AppImage"));
+        QVERIFY(Core::parseGithubRelease(rel, Core::linuxAssetSuffix()).url.isEmpty());
+        QVERIFY(Core::looksLikeHtml("  <!DOCTYPE html><html>"));
+        QVERIFY(!Core::looksLikeHtml(QByteArray("flatpak\0", 8)));
         QVERIFY(Core::isBehind("{\"status\":\"behind\"}"));
         QVERIFY(!Core::isBehind("{\"status\":\"identical\"}"));
         QVERIFY(Core::validCommit("0123456789abcdef0123456789abcdef01234567"));

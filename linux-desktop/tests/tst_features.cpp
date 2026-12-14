@@ -1,5 +1,5 @@
 // Mods/overlays, Rance 10 offline save editor, controller profiles, cache cleaner, storage
-// migration, diagnostic bundle, custom fonts, privacy shortcut and the AppImage updater.
+// migration, diagnostic bundle, custom fonts, privacy shortcut and the Flatpak-bundle updater.
 #include "testutil.h"
 #include "appsettings.h"
 #include "controllers.h"
@@ -82,7 +82,7 @@ public:
             connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
         });
     }
-    QString url() const { return QStringLiteral("http://127.0.0.1:%1/AliceHub.AppImage").arg(m_server.serverPort()); }
+    QString url() const { return QStringLiteral("http://127.0.0.1:%1/AliceHub-linux-x86_64.flatpak").arg(m_server.serverPort()); }
 private:
     QTcpServer m_server;
     QByteArray m_body;
@@ -395,7 +395,7 @@ private slots:
     // ------------------------------------------------------------------ updater
     void updaterDownloadsAndVerifies()
     {
-        QByteArray body("\x7f" "ELF\x02\x01\x01", 7);
+        QByteArray body("flatpak\0bundle", 14);
         body += QByteArray(4096, 'A');
         FileServer server(body);
         AppSettings s;
@@ -410,7 +410,7 @@ private slots:
         QVERIFY(waitFor([&] { return !u.downloading(); }));
         QVERIFY2(!u.downloadedPath().isEmpty(), qPrintable(u.status()));
         QCOMPARE(TestUtil::slurp(u.downloadedPath()), body);
-        QVERIFY(QFileInfo(u.downloadedPath()).isExecutable());
+        QVERIFY(u.downloadedPath().endsWith("-linux-x86_64.flatpak"));   // the Linux (desktop) asset name
 
         rel.sha256 = QString(64, '0');                                                        // tampered checksum
         u.setRelease(rel);

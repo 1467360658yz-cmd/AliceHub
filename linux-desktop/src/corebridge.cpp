@@ -359,6 +359,13 @@ Core::Release Core::parseGithubRelease(const QByteArray &json, const QString &su
     const QByteArray z = json + '\0';
     return fromRelease(hub_update_parse_github_release(z.constData(), b(suffix).constData(), &u), u);
 }
+QString Core::linuxAssetSuffix() { return QStringLiteral("linux-x86_64.flatpak"); }
+Core::Release Core::parseSteamDeckRelease(const QByteArray &json)
+{
+    HubUpdateRelease u{};
+    const QByteArray z = json + ' ';
+    return fromRelease(hub_update_parse_steamdeck_release(z.constData(), &u), u);
+}
 Core::Release Core::parseLinuxMirror(const QByteArray &json)
 {
     HubUpdateRelease u{};
@@ -570,4 +577,9 @@ bool Core::writeRsmComments(const QString &p, const QString &e, const QByteArray
 
 bool Core::onlineClearCache(const QString &id) { return online_clear_cache(b(id).constData()); }
 
+bool Core::looksLikeHtml(const QByteArray &h)
+{
+    const QByteArray t = h.trimmed().left(15).toLower();
+    return t.startsWith('<') || t.startsWith("<!doctype");
+}
 bool Core::validElfHeader(const QByteArray &h) { return hub_update_valid_elf_header(reinterpret_cast<const uint8_t *>(h.constData()), size_t(h.size())); }

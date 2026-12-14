@@ -210,6 +210,15 @@ bool hub_update_parse_github_release(const char *json, const char *asset_suffix,
     return true;
 }
 
+bool hub_update_parse_steamdeck_release(const char *json, HubUpdateRelease *out)
+{
+    if (!hub_update_parse_github_release(json, HUB_STEAMDECK_ASSET_SUFFIX, out))
+        return false;
+    if (out->primary_url[0])
+        return true;
+    return hub_update_parse_github_release(json, HUB_LEGACY_APPIMAGE_SUFFIX, out);
+}
+
 bool hub_update_parse_linux_mirror(const char *json, HubUpdateRelease *out)
 {
     if (!json || !out)

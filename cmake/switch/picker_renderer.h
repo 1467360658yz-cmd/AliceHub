@@ -660,7 +660,12 @@ static inline bool picker_open(Picker *picker)
         return false;
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
     picker->window = SDL_CreateWindow(
-        "AliceHub", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+#ifdef ALICEHUB_MACOS
+        "AliceHub",
+#else
+        "AliceHub Steam Deck",
+#endif
+        SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         PICKER_WIDTH, PICKER_HEIGHT, SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
     if (!picker->window)
         return false;

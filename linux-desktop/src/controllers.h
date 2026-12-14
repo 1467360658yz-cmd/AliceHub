@@ -194,7 +194,9 @@ public:
     bool downloading() const { return m_downloading; }
     double downloadProgress() const { return m_progress; }
     QString downloadedPath() const { return m_downloaded; }
-    // Downloads the release AppImage, verifies size + SHA-256 + ELF header, marks it executable.
+    // Downloads the release's Linux Flatpak bundle (AliceHub-<sha>-linux-x86_64.flatpak), verifies
+    // size + SHA-256, and leaves it for "flatpak install --user <file>". Never touches the
+    // Steam Deck AppImage asset of the same release.
     Q_INVOKABLE void downloadUpdate(const QString &targetDir = QString());
     static bool sandboxed();
     void setRelease(const Core::Release &r) { m_release = r; }   // tests

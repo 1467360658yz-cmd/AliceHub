@@ -512,7 +512,7 @@ bool UpdateChecker::canDownload() const { return !sandboxed() && m_release.ok &&
 void UpdateChecker::downloadUpdate(const QString &targetDir)
 {
     if (m_downloading) return;
-    if (!canDownload()) { m_status = sandboxed() ? tr("Update through your software center (Flatpak).") : tr("No downloadable release"); emit changed(); return; }
+    if (!canDownload()) { m_status = sandboxed() ? tr("Download the new .flatpak bundle from the release page and install it with flatpak install --user.") : tr("No downloadable release"); emit changed(); return; }
     if (m_release.sha256.size() != 64) { m_status = tr("The release has no SHA-256 checksum; download it manually."); emit changed(); return; }
     QString dir = targetDir;
     if (dir.isEmpty()) dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
@@ -523,7 +523,7 @@ void UpdateChecker::downloadUpdate(const QString &targetDir)
     req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AliceHub-Linux-Desktop"));
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     QNetworkReply *rep = m_net.get(req);
-    const QString name = QStringLiteral("AliceHub-%1-x86_64.AppImage").arg(m_release.tag.left(12));
+    const QString name = QStringLiteral("AliceHub-%1-").arg(m_release.tag.left(12)) + Core::linuxAssetSuffix();
     auto file = std::make_shared<QSaveFile>(dir + '/' + name);
     auto hash = std::make_shared<QCryptographicHash>(QCryptographicHash::Sha256);
     if (!file->open(QIODevice::WriteOnly)) { rep->abort(); m_downloading = false; m_status = file->errorString(); emit changed(); return; }
@@ -547,13 +547,12 @@ void UpdateChecker::downloadUpdate(const QString &targetDir)
         if (rep->error() != QNetworkReply::NoError) err = rep->errorString();
         else if (m_release.size && quint64(size) != m_release.size) err = tr("Size mismatch");
         else if (QString::fromLatin1(hash->result().toHex()) != m_release.sha256.toLower()) err = tr("SHA-256 mismatch");
-        else if (!Core::validElfHeader(*head)) err = tr("Not a Linux executable");
+        else if (Core::looksLikeHtml(*head)) err = tr("Not a Flatpak bundle");
         if (!err.isEmpty()) { file->cancelWriting(); m_status = err; emit changed(); return; }
         if (!file->commit()) { m_status = file->errorString(); emit changed(); return; }
-        QFile::setPermissions(file->fileName(), QFile::permissions(file->fileName()) | QFile::ExeOwner | QFile::ExeGroup | QFile::ExeOther);
         m_downloaded = file->fileName();
         m_progress = 1;
-        m_status = tr("Downloaded and verified: %1").arg(QFileInfo(m_downloaded).fileName());
+        m_status = tr("Downloaded and verified: %1 (install: flatpak install --user %1)").arg(QFileInfo(m_downloaded).fileName());
         emit changed();
     });
 }
@@ -570,7 +569,7 @@ void UpdateChecker::check()
     connect(rep, &QNetworkReply::finished, this, [this, rep] {
         rep->deleteLater();
         if (rep->error() != QNetworkReply::NoError) { finish(rep->errorString()); return; }
-        const Core::Release rel = Core::parseGithubRelease(rep->readAll(), QStringLiteral(".AppImage"));
+        const Core::Release rel = Core::parseGithubRelease(rep->readAll(), Core::linuxAssetSuffix());
         if (!rel.ok) { finish(tr("Unexpected release format")); return; }
         m_tag = rel.tag;
         m_release = rel;

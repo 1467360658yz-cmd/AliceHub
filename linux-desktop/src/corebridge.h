@@ -110,10 +110,16 @@ bool onlineClearCache(const QString &id);
 struct Release { bool ok = false; QString tag, url, fallbackUrl, sha256; quint64 size = 0; qint64 published = 0; };
 Release parseGithubRelease(const QByteArray &json, const QString &assetSuffix);
 Release parseLinuxMirror(const QByteArray &json);
+// Release assets after the Linux / Steam Deck split: the KDE desktop client ("Linux") ships as
+// AliceHub-<sha>-linux-x86_64.flatpak, the SDL gamepad hub ("Steam Deck") as
+// AliceHub-<sha>-steamdeck-x86_64.AppImage (older releases: AliceHub-<sha>-x86_64.AppImage).
+QString linuxAssetSuffix();
+Release parseSteamDeckRelease(const QByteArray &json);
 bool mirrorIsNewer(const Release &r, const QString &commit, qint64 buildEpoch);
 bool validCommit(const QString &commit);
 QString compareUrl(const QString &commit, const QString &tag);
 bool isBehind(const QByteArray &compareJson);
 QString updateApi();
 bool validElfHeader(const QByteArray &head);
+bool looksLikeHtml(const QByteArray &head);   // error page instead of a binary
 }

@@ -113,10 +113,10 @@ Kirigami.ScrollablePage {
         }
         RowLayout {
             visible: Updater.updateAvailable
-            QQC2.Button { visible: Updater.canDownload; text: I18n.tr("下载并校验 AppImage", "Download & verify AppImage", "AppImage をダウンロードして検証"); icon.name: "download"; enabled: !Updater.downloading; onClicked: Updater.downloadUpdate("") }
+            QQC2.Button { visible: Updater.canDownload; text: I18n.tr("下载并校验 Flatpak 包", "Download & verify Flatpak bundle", "Flatpak バンドルをダウンロードして検証"); icon.name: "download"; enabled: !Updater.downloading; onClicked: Updater.downloadUpdate("") }
             QQC2.ProgressBar { visible: Updater.downloading; from: 0; to: 1; value: Updater.downloadProgress }
             QQC2.Button { visible: Updater.downloadedPath.length > 0; text: I18n.tr("打开所在文件夹", "Show file", "フォルダーを開く"); icon.name: "folder-open"; onClicked: Launcher.openFolder(Updater.downloadedPath.substring(0, Updater.downloadedPath.lastIndexOf("/"))) }
-            QQC2.Label { visible: !Updater.canDownload; opacity: 0.75; text: I18n.tr("Flatpak / 发行版软件包请通过软件中心更新。", "Flatpak / distro packages update through your software center.", "Flatpak／ディストリビューションのパッケージはソフトウェアセンターで更新してください。") }
+            QQC2.Label { visible: !Updater.canDownload; opacity: 0.75; text: I18n.tr("Flatpak 版请从发布页下载新的 .flatpak 包，用 flatpak install --user 安装。", "In Flatpak, download the new .flatpak bundle from the release page and install it with flatpak install --user.", "Flatpak 版はリリースページから新しい .flatpak をダウンロードし、flatpak install --user でインストールしてください。") }
         }
 
         Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("WebDAV 存档同步", "WebDAV save sync", "WebDAV セーブ同期") }

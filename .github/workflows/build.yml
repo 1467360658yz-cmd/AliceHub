@@ -252,8 +252,10 @@ jobs:
           path: ios/build/AliceHub-*-ios-unsigned.ipa
           if-no-files-found: error
 
-  linux:
-    name: Build Linux AppImage
+  # Steam Deck build: the SDL / gamepad-first hub that shares its UI with Switch (formerly "Linux").
+  # The KDE desktop client in linux-desktop/ is the "Linux" build (see linux-desktop.yml).
+  steamdeck:
+    name: Build Steam Deck AppImage
     runs-on: ubuntu-latest
     container: ubuntu:22.04
     timeout-minutes: 45
@@ -281,13 +283,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Cache Linux FetchContent tarballs
+      - name: Cache Steam Deck FetchContent tarballs
         uses: actions/cache@v4
         with:
           path: build-linux/_deps/*-subbuild/*-populate-prefix/src/*.tar.*
           key: linux-fetchcontent-v2-${{ hashFiles('cmake/linux/CMakeLists.txt', 'cmake/system3/CMakeLists.txt', 'xsystem4/CMakeLists.txt') }}
 
-      - name: Configure and build Linux AppDir
+      - name: Configure and build Steam Deck AppDir
         env:
           REF_NAME: ${{ github.ref_name }}
         run: |
@@ -312,7 +314,7 @@ jobs:
       - name: Test Switch/Hub shared native model
         run: python3 -m unittest discover -s xsystem4/test/native -p test_switch_hub.py
 
-      - name: Headless Linux smoke test
+      - name: Headless Steam Deck smoke test
         run: |
           set -euo pipefail
           export SDL_VIDEODRIVER=dummy
@@ -368,7 +370,7 @@ jobs:
           path: .cache/linuxdeploy
           key: linuxdeploy-x86_64-v1
 
-      - name: Package AppImage
+      - name: Package Steam Deck AppImage
         run: |
           set -euo pipefail
           SHORT_SHA="${GITHUB_SHA:0:7}"
@@ -377,13 +379,13 @@ jobs:
           fi
           export LINUXDEPLOY_BIN="${GITHUB_WORKSPACE}/.cache/linuxdeploy/linuxdeploy-x86_64.AppImage"
           chmod +x cmake/linux/build-appimage.sh
-          ./cmake/linux/build-appimage.sh build-linux "AliceHub-${SHORT_SHA}-x86_64.AppImage"
+          ./cmake/linux/build-appimage.sh build-linux "AliceHub-${SHORT_SHA}-steamdeck-x86_64.AppImage"
 
-      - name: Upload Linux AppImage
+      - name: Upload Steam Deck AppImage
         uses: actions/upload-artifact@v4
         with:
-          name: AliceHub-linux-x86_64
-          path: AliceHub-*-x86_64.AppImage
+          name: AliceHub-steamdeck-x86_64
+          path: AliceHub-*-steamdeck-x86_64.AppImage
           if-no-files-found: error
 
   macos:

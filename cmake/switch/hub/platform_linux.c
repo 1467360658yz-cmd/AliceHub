@@ -442,7 +442,7 @@ const char *hub_platform_badge(void)
 #ifdef ALICEHUB_MACOS
     return "MACOS HUB";
 #else
-    return "LINUX HUB";
+    return "STEAM DECK HUB";
 #endif
 }
 
@@ -451,7 +451,7 @@ const char *hub_platform_name(void)
 #ifdef ALICEHUB_MACOS
     return "macOS";
 #else
-    return "Linux";
+    return "Steam Deck";
 #endif
 }
 

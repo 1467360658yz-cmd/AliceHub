@@ -56,7 +56,11 @@ modules:
     build-options:
       build-args:
         - --share=network
+      env:
+        PYTHONPATH: /run/build/alicehub-engines/.pillow
     build-commands:
+      # cover artwork is generated at build time with Pillow (build-only, not shipped)
+      - python3 -m pip install --no-cache-dir --target=.pillow pillow
       - cmake -G Ninja -S cmake/linux -B build-engines -DCMAKE_BUILD_TYPE=Release -DALICEHUB_DESKTOP_POSIX_IPC=ON
       - cmake --build build-engines --parallel
       - install -Dm755 -t /app/lib/alicehub build-engines/AppDir/usr/bin/xsystem4 build-engines/AppDir/usr/bin/xsystem35 build-engines/AppDir/usr/bin/system3

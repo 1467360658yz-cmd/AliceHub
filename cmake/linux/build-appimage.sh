@@ -7,7 +7,7 @@ Usage:
   build-appimage.sh [--verify | --no-verify] <build_dir> <output_appimage>
   build-appimage.sh --verify-only <existing_appimage>
 
-Packages a staged CMake Linux AppDir (<build_dir>/AppDir) into a portable
+Packages the Steam Deck (SDL / gamepad) build: a staged CMake AppDir (<build_dir>/AppDir) into a portable
 AppImage using linuxdeploy, bundling shared libraries for all four binaries
 (AliceHub, xsystem4, xsystem35, system3).
 
@@ -281,7 +281,7 @@ for bin in "${BINARIES[@]}"; do
   fi
 done
 
-DESKTOP_FILE="${SRC_APPDIR}/usr/share/applications/alicehub.desktop"
+DESKTOP_FILE="${SRC_APPDIR}/usr/share/applications/alicehub-steamdeck.desktop"
 ICON_FILE="${SRC_APPDIR}/usr/share/icons/hicolor/256x256/apps/alicehub.png"
 
 if [ ! -f "${DESKTOP_FILE}" ]; then
@@ -345,7 +345,7 @@ fi
 # or collide with pre-staged top-level desktop/icon files.
 WORK_APPDIR="${TMPDIR_WORK}/AppDir"
 cp -a "${SRC_APPDIR}" "${WORK_APPDIR}"
-rm -f "${WORK_APPDIR}/alicehub.desktop" "${WORK_APPDIR}/alicehub.png" "${WORK_APPDIR}/.DirIcon"
+rm -f "${WORK_APPDIR}/alicehub.desktop" "${WORK_APPDIR}/alicehub-steamdeck.desktop" "${WORK_APPDIR}/alicehub.png" "${WORK_APPDIR}/.DirIcon"
 
 OUT_STAGE="${TMPDIR_WORK}/out"
 mkdir -p "${OUT_STAGE}"

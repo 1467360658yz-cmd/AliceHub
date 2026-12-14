@@ -151,7 +151,9 @@ endif()
 install(TARGETS alicehub-linux RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES data/org.alicehub.AliceHub.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES data/org.alicehub.AliceHub.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
-install(FILES data/org.alicehub.AliceHub.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+# App icon: the upstream AliceHub launcher icon (256x256 PNG, shared with Android / Steam Deck).
+install(FILES "${ALICEHUB_REPO_ROOT}/project/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png"
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps RENAME org.alicehub.AliceHub.png)
 
 if(ALICEHUB_DESKTOP_TESTS)
     enable_testing()
