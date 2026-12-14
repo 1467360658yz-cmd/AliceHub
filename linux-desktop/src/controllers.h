@@ -1,0 +1,219 @@
+#pragma once
+#include "corebridge.h"
+#include <functional>
+#include <QNetworkAccessManager>
+#include <QObject>
+#include <QVariantList>
+#include <QVariantMap>
+#include <atomic>
+#include <memory>
+
+class AppSettings;
+class SecretStore;
+
+// ---------------------------------------------------------------- import
+class ImportController : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool busy READ busy NOTIFY changed)
+    Q_PROPERTY(QString label READ label NOTIFY changed)
+    Q_PROPERTY(double progress READ progress NOTIFY changed)   // 0..1, <0 = indeterminate
+    Q_PROPERTY(QString lastError READ lastError NOTIFY changed)
+public:
+    using QObject::QObject;
+    bool busy() const { return m_busy; }
+    QString label() const { return m_label; }
+    double progress() const { return m_progress; }
+    QString lastError() const { return m_error; }
+    // Copy / extract a folder, zip / 7z / rar, iso / mdf or PC-98 image (hub_local_import).
+    Q_INVOKABLE bool importPath(const QString &pathOrUrl);
+    // Register an external folder in place via a symlink (engine auto-detected).
+    Q_INVOKABLE QString linkFolder(const QString &pathOrUrl);
+    Q_INVOKABLE int detectEngine(const QString &pathOrUrl) const;
+    Q_INVOKABLE void cancel() { m_cancel = true; }
+signals:
+    void changed();
+    void imported(int engine, const QString &name);
+    void failed(const QString &error);
+private:
+    bool m_busy = false;
+    QString m_label, m_error;
+    double m_progress = -1;
+    std::atomic_bool m_cancel{false};
+};
+
+// ---------------------------------------------------------------- saves
+class SaveController : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool busy READ busy NOTIFY changed)
+    Q_PROPERTY(QString status READ status NOTIFY changed)
+public:
+    using QObject::QObject;
+    bool busy() const { return m_busy; }
+    QString status() const { return m_status; }
+    // op: prepare | import | export | exportPc | backup | restore | sync
+    Q_INVOKABLE bool run(int engine, const QString &name, const QString &op);
+    Q_INVOKABLE QString managerDir(int engine, const QString &name) const;
+    Q_INVOKABLE QVariantList saveFiles(const QString &saveDir) const;   // files in the live save folder
+    // Copy user-picked files/folders into <manager>/Import and run the core IMPORT step.
+    Q_INVOKABLE bool importFiles(int engine, const QString &name, const QStringList &urls);
+signals:
+    void changed();
+    void finished(const QString &op, bool ok, const QString &message);
+private:
+    bool m_busy = false;
+    QString m_status;
+};
+
+// ---------------------------------------------------------------- per-game tools
+class GameTools : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool busy READ busy NOTIFY changed)
+public:
+    using QObject::QObject;
+    bool busy() const { return m_busy; }
+    Q_INVOKABLE QStringList bootEntries(const QString &gameDir) const;
+    Q_INVOKABLE QString bootEntry(const QString &gameDir) const;
+    Q_INVOKABLE bool setBootEntry(const QString &gameDir, const QString &entry);
+    Q_INVOKABLE int encoding(const QString &gameDir) const;
+    Q_INVOKABLE bool setEncoding(const QString &gameDir, int encoding);
+    Q_INVOKABLE QVariantMap mods(const QString &gameDir, int engine) const;
+    Q_INVOKABLE QString suggestInstance(int engine, const QString &name) const;
+    Q_INVOKABLE bool copyInstance(int engine, const QString &name, const QString &newName);
+    Q_INVOKABLE QString deleteInstance(int engine, const QString &name, bool deleteSaves);
+    static QString instanceMessage(int code);
+signals:
+    void changed();
+    void instanceCopied(int engine, const QString &name, bool ok, const QString &message);
+    void libraryChanged();
+private:
+    bool m_busy = false;
+    std::atomic_bool m_cancel{false};
+};
+
+// ---------------------------------------------------------------- downloads / store
+class DownloadQueue : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(QVariantList tasks READ tasks NOTIFY tasksChanged)
+    Q_PROPERTY(int activeCount READ activeCount NOTIFY tasksChanged)
+    Q_PROPERTY(QVariantList catalog READ catalog CONSTANT)
+public:
+    explicit DownloadQueue(AppSettings *settings, QObject *parent = nullptr);
+    ~DownloadQueue() override;
+    QVariantList tasks() const;
+    int activeCount() const;
+    QVariantList catalog() const;
+    Q_INVOKABLE QString enqueue(const QString &id);   // returns error text or empty
+    Q_INVOKABLE void pause(const QString &id);
+    Q_INVOKABLE void resume(const QString &id);
+    Q_INVOKABLE void cancel(const QString &id);
+    Q_INVOKABLE void clearFinished();
+    Q_INVOKABLE bool isQueued(const QString &id) const;
+    Q_INVOKABLE QString installedId(const QString &gameDir) const;   // reads .alicehub-online-v1
+signals:
+    void tasksChanged();
+    void installed(int engine, const QString &name);
+private:
+    struct Task {
+        QString id, title, state = "queued", step, error;   // queued|running|paused|done|failed|cancelled
+        quint64 done = 0, total = 0;
+        std::shared_ptr<std::atomic_bool> stop = std::make_shared<std::atomic_bool>(false);
+        bool cancelRequested = false;
+    };
+    void pump();
+    void persist() const;
+    void restore();
+    Task *find(const QString &id);
+    AppSettings *m_settings;
+    QList<Task> m_tasks;
+    bool m_running = false;
+};
+
+// ---------------------------------------------------------------- WebDAV
+class WebDavController : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(QVariantMap config READ config NOTIFY changed)
+    Q_PROPERTY(bool hasPassword READ hasPassword NOTIFY changed)
+    Q_PROPERTY(bool busy READ busy NOTIFY changed)
+    Q_PROPERTY(QString status READ status NOTIFY changed)
+    Q_PROPERTY(bool keyringAvailable READ keyringAvailable CONSTANT)
+public:
+    WebDavController(SecretStore *secrets, QObject *parent = nullptr);
+    QVariantMap config() const { return m_cfg; }
+    bool hasPassword() const;
+    bool busy() const { return m_busy; }
+    QString status() const { return m_status; }
+    bool keyringAvailable() const;
+    Q_INVOKABLE void reload();
+    Q_INVOKABLE QString save(const QVariantMap &cfg);          // returns error or empty
+    Q_INVOKABLE void setPassword(const QString &password);
+    Q_INVOKABLE void test();
+    Q_INVOKABLE void syncNow(bool uploadOnly = false);
+    Q_INVOKABLE void stop() { m_stop = true; }
+    static QString secretKey(const QVariantMap &cfg);
+    // Automatic per-game sync around launches (hub_webdav_sync_before_launch / exit upload).
+    Q_INVOKABLE bool autoSyncActive() const;
+    Q_INVOKABLE QString gameKey(int engine, const QString &name) const;
+    Q_INVOKABLE bool gameSelected(int engine, const QString &name) const;
+    Q_INVOKABLE QString setGameSelected(int engine, const QString &name, bool selected);
+    using SyncDone = std::function<void(bool ok, const QString &message)>;
+    void syncGame(int engine, const QString &name, bool uploadOnly, SyncDone done);
+signals:
+    void changed();
+    void finished(bool ok, const QString &message);
+private:
+    QString password() const;
+    SecretStore *m_secrets;
+    QVariantMap m_cfg;
+    bool m_busy = false;
+    QString m_status;
+    std::atomic_bool m_stop{false};
+};
+
+// ---------------------------------------------------------------- update check
+class UpdateChecker : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool checking READ checking NOTIFY changed)
+    Q_PROPERTY(bool updateAvailable READ updateAvailable NOTIFY changed)
+    Q_PROPERTY(QString latestTag READ latestTag NOTIFY changed)
+    Q_PROPERTY(QString releaseUrl READ releaseUrl NOTIFY changed)
+    Q_PROPERTY(QString status READ status NOTIFY changed)
+    Q_PROPERTY(QString currentCommit READ currentCommit CONSTANT)
+    Q_PROPERTY(bool canDownload READ canDownload NOTIFY changed)          // false inside Flatpak / distro packages
+    Q_PROPERTY(bool downloading READ downloading NOTIFY changed)
+    Q_PROPERTY(double downloadProgress READ downloadProgress NOTIFY changed)
+    Q_PROPERTY(QString downloadedPath READ downloadedPath NOTIFY changed)
+public:
+    explicit UpdateChecker(AppSettings *settings, QObject *parent = nullptr);
+    bool canDownload() const;
+    bool downloading() const { return m_downloading; }
+    double downloadProgress() const { return m_progress; }
+    QString downloadedPath() const { return m_downloaded; }
+    // Downloads the release AppImage, verifies size + SHA-256 + ELF header, marks it executable.
+    Q_INVOKABLE void downloadUpdate(const QString &targetDir = QString());
+    static bool sandboxed();
+    void setRelease(const Core::Release &r) { m_release = r; }   // tests
+    bool checking() const { return m_checking; }
+    bool updateAvailable() const { return m_available; }
+    QString latestTag() const { return m_tag; }
+    QString releaseUrl() const { return m_url; }
+    QString status() const { return m_status; }
+    QString currentCommit() const;
+    Q_INVOKABLE void check();
+    void setApiBase(const QString &base) { m_api = base; }   // tests
+signals:
+    void changed();
+private:
+    void finish(const QString &status);
+    AppSettings *m_settings;
+    QNetworkAccessManager m_net;
+    QString m_api, m_tag, m_url, m_status, m_downloaded;
+    bool m_checking = false, m_available = false, m_downloading = false;
+    double m_progress = 0;
+    Core::Release m_release;
+};

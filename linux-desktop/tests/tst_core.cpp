@@ -1,0 +1,205 @@
+#include "testutil.h"
+#include "appsettings.h"
+#include "controllers.h"
+#include "corebridge.h"
+#include "paths.h"
+#include "secretstore.h"
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
+#include <QSet>
+#include <QSignalSpy>
+#include <QStandardPaths>
+
+// Adapters over the shared C core: import, saves, instances, per-game settings, online catalog,
+// WebDAV config/secrets and update parsing.
+class TstCore : public QObject
+{
+    Q_OBJECT
+private slots:
+    void importFolder()
+    {
+        QTemporaryDir src;
+        const QString dir = src.path() + "/Imported Three";
+        QVERIFY(TestUtil::makeSystem3(dir));
+        CoreGame g; QString err;
+        QVERIFY2(Core::importSource(Paths::dataRoot(), dir, {}, &g, &err), qPrintable(err));
+        QCOMPARE(g.engine, 0);
+        QCOMPARE(g.name, QString("Imported Three"));
+        QVERIFY(QFileInfo(TestUtil::gameDir(0, "Imported Three") + "/ADISK.DAT").isFile());
+        bool seen = false;
+        for (const CoreGame &c : Core::scanLibrary(Paths::dataRoot())) seen |= c.name == "Imported Three";
+        QVERIFY(seen);
+        // Importing the same folder again must not clobber the existing game.
+        CoreGame again;
+        if (Core::importSource(Paths::dataRoot(), dir, {}, &again, &err)) QVERIFY(again.name != "Imported Three");
+    }
+
+    void importZipViaController()
+    {
+        const QString py = QStandardPaths::findExecutable("python3");
+        if (py.isEmpty()) QSKIP("python3 not available to build a zip fixture");
+        QTemporaryDir src;
+        QVERIFY(TestUtil::makeSystem35(src.path() + "/Zipped 35"));
+        const QString zip = src.path() + "/Zipped 35.zip";
+        QProcess p;
+        p.start(py, {"-c", "import shutil,sys; shutil.make_archive(sys.argv[1][:-4], 'zip', sys.argv[2], 'Zipped 35')", zip, src.path()});
+        QVERIFY(p.waitForFinished(20000));
+        QCOMPARE(p.exitCode(), 0);
+        ImportController ic;
+        QSignalSpy ok(&ic, &ImportController::imported), bad(&ic, &ImportController::failed);
+        QVERIFY(ic.importPath(QUrl::fromLocalFile(zip).toString()));
+        QVERIFY(ok.wait(20000) || bad.count() > 0);
+        QVERIFY2(bad.isEmpty(), bad.isEmpty() ? "" : qPrintable(bad.at(0).at(0).toString()));
+        QCOMPARE(ok.at(0).at(0).toInt(), 1);
+        QVERIFY(!ic.busy());
+    }
+
+    void linkFolder()
+    {
+        QTemporaryDir ext;
+        QVERIFY(TestUtil::makeSystem4(ext.path() + "/Linked Four"));
+        ImportController ic;
+        QSignalSpy ok(&ic, &ImportController::imported);
+        QCOMPARE(ic.linkFolder(ext.path() + "/Linked Four"), QString());
+        QCOMPARE(ok.count(), 1);
+        QVERIFY(QFileInfo(TestUtil::gameDir(2, "Linked Four")).isSymLink());
+        QVERIFY(!ic.linkFolder(ext.path() + "/Linked Four").isEmpty());   // duplicate refused
+        QTemporaryDir notAGame;
+        QVERIFY(!ic.linkFolder(notAGame.path()).isEmpty());
+        QFile::remove(TestUtil::gameDir(2, "Linked Four"));
+    }
+
+    void saveBackupRestore()
+    {
+        QVERIFY(TestUtil::makeSystem3(TestUtil::gameDir(0, "SaveGame")));
+        const CoreGame g = Core::describe(Paths::dataRoot(), 0, "SaveGame");
+        QVERIFY(!g.savePath.isEmpty());
+        QVERIFY(TestUtil::put(g.savePath + "/ASLEEP_A.DAT", QByteArray(64, 'A')));
+        Core::SaveResult r = Core::runSave(Paths::dataRoot(), 0, "SaveGame", Core::SaveBackup);
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QVERIFY(r.copied >= 1);
+        const QString mgr = Core::saveManagerDir(Paths::dataRoot(), 0, "SaveGame");
+        QVERIFY(QFileInfo(mgr + "/Backups").isDir());
+        QVERIFY(TestUtil::put(g.savePath + "/ASLEEP_A.DAT", QByteArray(64, 'B')));
+        r = Core::runSave(Paths::dataRoot(), 0, "SaveGame", Core::SaveRestore);
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(TestUtil::slurp(g.savePath + "/ASLEEP_A.DAT"), QByteArray(64, 'A'));
+        r = Core::runSave(Paths::dataRoot(), 0, "SaveGame", Core::SaveExport);
+        QVERIFY2(r.ok, qPrintable(r.error));
+    }
+
+    void saveControllerAsync()
+    {
+        SaveController sc;
+        QSignalSpy done(&sc, &SaveController::finished);
+        QVERIFY(sc.run(0, "SaveGame", "backup"));
+        QVERIFY(sc.busy());
+        QVERIFY(done.wait(10000));
+        QVERIFY(done.at(0).at(1).toBool());
+        QVERIFY(!sc.run(0, "SaveGame", "nonsense"));
+        QVERIFY(!sc.saveFiles(Core::describe(Paths::dataRoot(), 0, "SaveGame").savePath).isEmpty());
+    }
+
+    void instances()
+    {
+        QVERIFY(TestUtil::makeSystem4(TestUtil::gameDir(2, "Inst")));
+        const QString name = Core::suggestInstance(Paths::dataRoot(), 2, "Inst");
+        QVERIFY(!name.isEmpty());
+        QVERIFY(name != "Inst");
+        QCOMPARE(Core::copyInstance(Paths::dataRoot(), 2, "Inst", name), 0);
+        QVERIFY(QFileInfo(TestUtil::gameDir(2, name) + "/Game.ain").isFile());
+        QVERIFY(Core::describe(Paths::dataRoot(), 2, name).instanceId != Core::describe(Paths::dataRoot(), 2, "Inst").instanceId);
+        QVERIFY(QFileInfo(TestUtil::gameDir(2, "Inst") + "/Game.ain").isFile());   // source untouched
+        QCOMPARE(Core::copyInstance(Paths::dataRoot(), 2, "Inst", name), 2);   // name taken
+        QCOMPARE(Core::deleteInstance(Paths::dataRoot(), 2, name, true), 0);
+        QVERIFY(!QFileInfo::exists(TestUtil::gameDir(2, name)));
+    }
+
+    void perGameSettings()
+    {
+        const QString dir = TestUtil::gameDir(2, "Multi");
+        QVERIFY(TestUtil::makeSystem4(dir, {"First.ain", "Second.ain"}));
+        const QStringList entries = Core::bootEntries(dir);
+        QVERIFY2(entries.size() == 2, qPrintable(entries.join(',')));
+        QVERIFY(Core::setBootEntry(dir, entries.at(1)));
+        QCOMPARE(Core::bootEntry(dir), entries.at(1));
+        QVERIFY(Core::setEncoding(dir, 2));
+        QCOMPARE(Core::encoding(dir), 2);
+        QCOMPARE(Core::encodingCli(2), QString("gbk"));
+        QVERIFY(!Core::modsStatus(dir, 2).value("supported").toBool());
+    }
+
+    void onlineCatalogAndConsent()
+    {
+        const auto cat = Core::onlineCatalog();
+        QVERIFY(cat.size() > 100);
+        QSet<QString> ids;
+        for (const auto &c : cat) { QVERIFY(!c.id.isEmpty()); QVERIFY(!c.title.isEmpty()); ids.insert(c.id); }
+        QCOMPARE(ids.size(), cat.size());
+        // Without consent the core must refuse before touching the network.
+        Core::setOnlineConsent(false);
+        const auto r = Core::onlineInspect(cat.first().id, [] { return false; });
+        QVERIFY(!r.ok);
+        QCOMPARE(r.error, QString("Online features are disabled"));
+        DownloadQueue q(nullptr);
+        QVERIFY(q.catalog().size() == cat.size());
+    }
+
+    void downloadQueueRequiresConsent()
+    {
+        AppSettings s;
+        s.setOnlineFeaturesEnabled(false);
+        DownloadQueue q(&s);
+        QVERIFY(!q.enqueue(Core::onlineCatalog().first().id).isEmpty());
+        QVERIFY(q.tasks().isEmpty());
+    }
+
+    void webdavConfigAndSecrets()
+    {
+        QCOMPARE(Core::webdavNormalizeUrl("https://dav.example.com/remote.php/dav/"), QString("https://dav.example.com/remote.php/dav"));
+        QVERIFY(Core::webdavNormalizeUrl("ftp://nope").isEmpty());
+        // A legacy plaintext password is migrated out of webdav.json into the secret store.
+        QVariantMap cfg{{"enabled", true}, {"serverUrl", "https://dav.example.com/dav"}, {"username", "me"}, {"remotePath", "/AliceHub/Saves"}};
+        QVERIFY(Core::webdavSave(Paths::dataRoot(), cfg));
+        QDir root(Paths::dataRoot());
+        QString cfgFile;
+        for (const QFileInfo &fi : root.entryInfoList({"*webdav*"}, QDir::Files | QDir::Hidden)) cfgFile = fi.absoluteFilePath();
+        QVERIFY2(!cfgFile.isEmpty(), "webdav config file not found");
+        QJsonObject o = QJsonDocument::fromJson(TestUtil::slurp(cfgFile)).object();
+        QVERIFY(o.value("password").toString().isEmpty());
+        o["password"] = "s3cret";
+        QVERIFY(TestUtil::put(cfgFile, QJsonDocument(o).toJson()));
+        SecretStore secrets;
+        QVERIFY(!secrets.available());   // ALICEHUB_NO_KEYRING=1 -> session-only store
+        WebDavController dav(&secrets);
+        QVERIFY(dav.hasPassword());
+        QCOMPARE(secrets.read(WebDavController::secretKey(dav.config())), QString("s3cret"));
+        QVERIFY(!TestUtil::slurp(cfgFile).contains("s3cret"));
+        QCOMPARE(dav.config().value("serverUrl").toString(), QString("https://dav.example.com/dav"));
+        QVERIFY(!dav.save({{"serverUrl", "ftp://not-webdav"}}).isEmpty());
+        QCOMPARE(dav.save({{"username", "you"}}), QString());
+        QVERIFY(dav.hasPassword());   // secret follows the account key
+        QVERIFY(!TestUtil::slurp(cfgFile).contains("s3cret"));
+    }
+
+    void updateParsing()
+    {
+        const QByteArray rel = "{\"tag_name\":\"0123456789abcdef0123456789abcdef01234567\",\"published_at\":\"2026-01-02T03:04:05Z\", \"assets\":[{\"name\":\"AliceHub-x86_64.AppImage\",\"browser_download_url\":\"https://example.com/a.AppImage\",\"size\":1234}, {\"name\":\"AliceHub.zip\",\"browser_download_url\":\"https://example.com/a.zip\",\"size\":1}]}";
+        const Core::Release r = Core::parseGithubRelease(rel, ".AppImage");
+        QVERIFY(r.ok);
+        QCOMPARE(r.tag, QString("0123456789abcdef0123456789abcdef01234567"));
+        QCOMPARE(r.url, QString("https://example.com/a.AppImage"));
+        QCOMPARE(r.size, quint64(1234));
+        QVERIFY(!Core::parseGithubRelease("{\"tag_name\":\"v1.0\"}", ".AppImage").ok);
+        QVERIFY(!Core::parseGithubRelease("not json", ".AppImage").ok);
+        QVERIFY(Core::isBehind("{\"status\":\"behind\"}"));
+        QVERIFY(!Core::isBehind("{\"status\":\"identical\"}"));
+        QVERIFY(Core::validCommit("0123456789abcdef0123456789abcdef01234567"));
+        QVERIFY(!Core::validCommit("unknown"));
+        QVERIFY(Core::compareUrl("0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef").startsWith("https://api.github.com/"));
+    }
+};
+
+ALICEHUB_TEST_MAIN(TstCore)
+#include "tst_core.moc"

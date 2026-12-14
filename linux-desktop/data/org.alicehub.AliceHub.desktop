@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Name=AliceHub
+Name[zh_CN]=AliceHub
+Name[ja]=AliceHub
+GenericName=AliceSoft game launcher
+Comment=Native AliceSoft System 1-4 game launcher (desktop client)
+Comment[zh_CN]=AliceSoft System 1–4 作品原生运行环境（桌面客户端）
+Exec=alicehub-linux %U
+Icon=org.alicehub.AliceHub
+Terminal=false
+Categories=Game;Qt;KDE;
+Keywords=AliceSoft;Rance;xsystem4;xsystem35;system3;
+StartupWMClass=org.alicehub.AliceHub
+StartupNotify=true
+X-KDE-StartupNotify=true
+Actions=Import;
+
+[Desktop Action Import]
+Name=Import game…
+Name[zh_CN]=导入游戏…
+Exec=alicehub-linux --page=import

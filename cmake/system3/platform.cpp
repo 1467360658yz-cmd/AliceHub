@@ -1,6 +1,6 @@
 #include <SDL.h>
 #include <string>
-#ifdef ALICEHUB_WINDOWS
+#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 #include "../windows/game_translation.h"
 #endif
 #if defined(__ANDROID__) || defined(ALICEHUB_LINUX)
@@ -32,7 +32,7 @@
 #include <vector>
 #endif
 
-#ifdef ALICEHUB_WINDOWS
+#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 namespace {
 std::string subtitle_line;
 
@@ -56,18 +56,27 @@ extern "C" void alicehub_sys3_texthook_char(int, int codepoint)
     if (alicehub_translation_mode() != 'S' || codepoint <= 0 || codepoint > 0x10ffff ||
         (codepoint >= 0xd800 && codepoint <= 0xdfff))
         return;
-    wchar_t wide[2];
-    int units = 1;
-    if (codepoint <= 0xffff) {
-        wide[0] = static_cast<wchar_t>(codepoint);
-    } else {
-        codepoint -= 0x10000;
-        wide[0] = static_cast<wchar_t>(0xd800 + (codepoint >> 10));
-        wide[1] = static_cast<wchar_t>(0xdc00 + (codepoint & 0x3ff));
-        units = 2;
-    }
     char bytes[4];
-    int length = WideCharToMultiByte(CP_UTF8, 0, wide, units, bytes, sizeof(bytes), nullptr, nullptr);
+    int length;
+    if (codepoint < 0x80) {
+        bytes[0] = static_cast<char>(codepoint);
+        length = 1;
+    } else if (codepoint < 0x800) {
+        bytes[0] = static_cast<char>(0xc0 | (codepoint >> 6));
+        bytes[1] = static_cast<char>(0x80 | (codepoint & 0x3f));
+        length = 2;
+    } else if (codepoint < 0x10000) {
+        bytes[0] = static_cast<char>(0xe0 | (codepoint >> 12));
+        bytes[1] = static_cast<char>(0x80 | ((codepoint >> 6) & 0x3f));
+        bytes[2] = static_cast<char>(0x80 | (codepoint & 0x3f));
+        length = 3;
+    } else {
+        bytes[0] = static_cast<char>(0xf0 | (codepoint >> 18));
+        bytes[1] = static_cast<char>(0x80 | ((codepoint >> 12) & 0x3f));
+        bytes[2] = static_cast<char>(0x80 | ((codepoint >> 6) & 0x3f));
+        bytes[3] = static_cast<char>(0x80 | (codepoint & 0x3f));
+        length = 4;
+    }
     if (subtitle_line.size() + length > ALICEHUB_TRANSLATION_MAX)
         flush_subtitle();
     subtitle_line.append(bytes, length);

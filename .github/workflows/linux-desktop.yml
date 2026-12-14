@@ -1,0 +1,106 @@
+name: Linux desktop (KDE)
+
+# Builds and tests the Qt 6 / Kirigami desktop client in linux-desktop/. Independent of the
+# AppImage / Switch jobs in build.yml; runs only when the client or the shared C core changes.
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'linux-desktop/**'
+      - 'cmake/switch/hub/**'
+      - 'cmake/switch/generate_artwork.py'
+      - 'xsystem4/subprojects/libsys4/**'
+      - 'xsystem4/src/savedata.c'
+      - 'xsystem4/src/modifier.c'
+      - 'project/app/src/main/res/drawable-nodpi/**'
+      - '.github/workflows/linux-desktop.yml'
+  pull_request:
+    paths:
+      - 'linux-desktop/**'
+      - 'cmake/switch/hub/**'
+      - 'cmake/switch/generate_artwork.py'
+      - 'xsystem4/subprojects/libsys4/**'
+      - 'xsystem4/src/savedata.c'
+      - 'xsystem4/src/modifier.c'
+      - 'project/app/src/main/res/drawable-nodpi/**'
+      - '.github/workflows/linux-desktop.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    name: Build + test (Debian 13, Qt 6.8 / KF6)
+    runs-on: ubuntu-latest
+    # Ubuntu 24.04 ships Qt 6.4 and no KF6; Debian 13 has Qt 6.8 + KF6 6.13.
+    container: debian:trixie
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install dependencies
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          for attempt in 1 2 3; do
+            apt-get update && apt-get install -y --no-install-recommends \
+              ca-certificates git cmake ninja-build g++ pkg-config python3 python3-pil \
+              extra-cmake-modules qt6-base-dev qt6-declarative-dev qt6-svg-dev \
+              libkirigami-dev libkf6i18n-dev libkf6coreaddons-dev \
+              libkf6statusnotifieritem-dev libkf6notifications-dev qtkeychain-qt6-dev \
+              qml6-module-org-kde-kirigami qml6-module-org-kde-desktop \
+              qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
+              qml6-module-qtquick-dialogs qml6-module-qtquick-templates qml6-module-qtquick-window \
+              qml6-module-qtqml-workerscript qml6-module-qt-labs-platform qml6-module-qtcore \
+              qt6-image-formats-plugins breeze-icon-theme fonts-noto-cjk \
+              libarchive-dev libcurl4-openssl-dev zlib1g-dev libsdl2-dev \
+              appstream desktop-file-utils && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep 5
+          done
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure
+        run: |
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+          cmake -S linux-desktop -B build-desktop -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+
+      - name: Build
+        run: cmake --build build-desktop --parallel
+
+      - name: Unit tests + page-load tests (ctest)
+        run: ctest --test-dir build-desktop --output-on-failure --timeout 120
+
+      - name: Validate desktop file and AppStream metadata
+        run: |
+          desktop-file-validate linux-desktop/data/org.alicehub.AliceHub.desktop
+          appstreamcli validate --no-net --explain linux-desktop/data/org.alicehub.AliceHub.metainfo.xml
+
+      - name: Offscreen screenshots of every page
+        run: |
+          set -euo pipefail
+          export QT_QPA_PLATFORM=offscreen ALICEHUB_NO_KEYRING=1
+          export ALICEHUB_DATA_DIR="$(mktemp -d)"
+          mkdir -p shots
+          for page in library store downloads saves import settings developer help; do
+            ./build-desktop/alicehub-linux --page "$page" --screenshot "shots/$page.png" 2>&1 | tee "shots/$page.log"
+            test -s "shots/$page.png"
+            if grep -E '\.qml:[0-9]+.*(Error|is not a type|Cannot assign)' "shots/$page.log"; then
+              echo "::error::QML errors on page $page"; exit 1
+            fi
+          done
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-desktop-screenshots
+          path: shots/
+          if-no-files-found: ignore

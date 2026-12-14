@@ -1,0 +1,149 @@
+#pragma once
+// Runtime controls ("modifier") for running games. Talks to the engines through the same
+// session-local file mailbox as the Windows / macOS clients (cmake/windows/game_modifier_win32.c,
+// ported to POSIX in cmake/linux/game_modifier_posix.c): the launcher writes
+// modifier-request.json {id, op, expires, ...} into $ALICEHUB_RUNTIME_IPC_DIR and the engine
+// answers in modifier-response.json. All VM changes go through the engines' queued modifier API.
+#include <QJsonObject>
+#include <QObject>
+#include <QPointer>
+#include <QQueue>
+#include <QTimer>
+#include <QVariantList>
+#include <QVariantMap>
+#include <functional>
+
+namespace Runtime {
+QString ipcRoot();                                  // $XDG_RUNTIME_DIR/alicehub (0700)
+QString createIpcDir();                             // fresh per-launch 0700 directory
+struct Prefs { int speed = 100; int system35Locks = 0; };
+QString prefsPath(const QString &root, const QString &instanceId);
+Prefs loadPrefs(const QString &root, const QString &instanceId);
+bool savePrefs(const QString &root, const QString &instanceId, const Prefs &p);
+int clampSpeed(int speed);                          // 50..500, as RuntimeControlPreferences.cs
+}
+
+// Modifier presets (locks, quick actions, resource / character fields) generated from
+// windows/AliceHub.Core/ModifierGameCatalog.cs into data/modifier-catalog.json.
+class ModifierCatalog : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(int count READ count CONSTANT)
+public:
+    static ModifierCatalog *instance();
+    int count() const { return m_games.size(); }
+    Q_INVOKABLE QVariantMap find(const QString &gameId) const;
+    Q_INVOKABLE QVariantList all() const { return m_games; }
+private:
+    explicit ModifierCatalog(QObject *parent = nullptr);
+    QVariantList m_games;
+};
+
+// Asynchronous request/response client for one engine mailbox (serialised, like the Windows client).
+class RuntimeClient : public QObject
+{
+    Q_OBJECT
+public:
+    using Callback = std::function<void(const QJsonObject &reply, const QString &error)>;
+    explicit RuntimeClient(QString dir, QObject *parent = nullptr);
+    QString dir() const { return m_dir; }
+    void send(const QString &op, const QJsonObject &params, Callback cb, int timeoutMs = 1500);
+    int pending() const { return m_queue.size() + (m_active ? 1 : 0); }
+private:
+    struct Req { QString op; QJsonObject params; Callback cb; int timeoutMs; };
+    void next();
+    void poll();
+    QString m_dir, m_id;
+    QQueue<Req> m_queue;
+    bool m_active = false;
+    Req m_cur;
+    qint64 m_deadline = 0;
+    QTimer m_timer;
+};
+
+// One running game as seen by the runtime-controls page / HUD.
+class RuntimeSession : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(QString title READ title CONSTANT)
+    Q_PROPERTY(int engine READ engine CONSTANT)
+    Q_PROPERTY(QString gameDir READ gameDir CONSTANT)
+    Q_PROPERTY(QString instanceId READ instanceId CONSTANT)
+    Q_PROPERTY(qint64 pid READ pid NOTIFY changed)
+    Q_PROPERTY(bool connected READ connected NOTIFY changed)
+    Q_PROPERTY(bool active READ active WRITE setActive NOTIFY changed)   // panel visible -> poll state
+    Q_PROPERTY(QString liveGame READ liveGame NOTIFY changed)            // modifier game id reported by the engine
+    Q_PROPERTY(QVariantMap definition READ definition NOTIFY changed)    // ModifierCatalog entry or {}
+    Q_PROPERTY(int speed READ speed NOTIFY changed)
+    Q_PROPERTY(bool ctrlSkip READ ctrlSkip NOTIFY changed)
+    Q_PROPERTY(bool movieActive READ movieActive NOTIFY changed)
+    Q_PROPERTY(int locks READ locks NOTIFY changed)
+    Q_PROPERTY(QVariantMap liveState READ liveState NOTIFY changed)       // parsed engine state JSON
+    Q_PROPERTY(QVariantList characters READ characters NOTIFY changed)   // [{index,label,values}]
+    Q_PROPERTY(QString summary READ summary NOTIFY changed)
+    Q_PROPERTY(bool hidden READ hidden NOTIFY changed)
+    Q_PROPERTY(QVariantMap perf READ perf NOTIFY perfChanged)            // fps, avgFrameMs, lowFps, renderer
+    Q_PROPERTY(QString feedback READ feedback NOTIFY feedbackChanged)
+    Q_PROPERTY(bool feedbackOk READ feedbackOk NOTIFY feedbackChanged)
+public:
+    RuntimeSession(const QString &title, int engine, const QString &gameDir, const QString &instanceId,
+                   const QString &root, const QString &ipcDir, const QString &perfFile, QObject *parent = nullptr);
+    QString title() const { return m_title; }
+    int engine() const { return m_engine; }
+    QString gameDir() const { return m_gameDir; }
+    QString instanceId() const { return m_instance; }
+    QString ipcDir() const { return m_client.dir(); }
+    qint64 pid() const { return m_pid; }
+    void setPid(qint64 p) { m_pid = p; emit changed(); }
+    bool connected() const { return m_connected; }
+    bool active() const { return m_active; }
+    void setActive(bool a);
+    QString liveGame() const { return m_liveGame; }
+    QVariantMap definition() const;
+    int speed() const { return m_speed; }
+    bool ctrlSkip() const { return m_skip; }
+    bool movieActive() const { return m_movie; }
+    int locks() const { return m_locks; }
+    QVariantMap liveState() const { return m_state; }
+    QVariantList characters() const { return m_chars; }
+    QString summary() const;
+    bool hidden() const { return m_hidden; }
+    QVariantMap perf() const { return m_perf; }
+    QString feedback() const { return m_feedback; }
+    bool feedbackOk() const { return m_feedbackOk; }
+
+    Q_INVOKABLE void refresh();
+    Q_INVOKABLE void setSpeed(int percent);
+    Q_INVOKABLE void setCtrlSkip(bool enabled);
+    Q_INVOKABLE void skipMovie();
+    Q_INVOKABLE void setLockBit(int bit, bool on);
+    Q_INVOKABLE void setLocks(int mask);
+    Q_INVOKABLE void applyQuickAction(int index);          // definition.actions[index]
+    Q_INVOKABLE void applyCheatCode(const QString &code);  // System 4 games with cheatCodes
+    Q_INVOKABLE void applyResources(const QVariantMap &values);
+    Q_INVOKABLE void applyCharacter(int target, const QVariantMap &values);   // target -1 = all
+    Q_INVOKABLE void boostCharacter(int target);
+    Q_INVOKABLE void setUiScale(int fontPercent, int scrollbarPercent);
+    Q_INVOKABLE void restartGame();
+    Q_INVOKABLE void setHidden(bool hidden);
+    void readPerf();                                       // ALICEHUB_PERF_TELEMETRY_FILE
+    void applySnapshot(const QJsonObject &o);              // public for tests
+    RuntimeClient *client() { return &m_client; }
+signals:
+    void changed();
+    void perfChanged();
+    void feedbackChanged();
+private:
+    void say(bool ok, const QString &zh, const QString &en, const QString &ja);
+    void action(const QJsonObject &action, const QString &okZh, const QString &okEn, const QString &okJa);
+    QString lang() const;
+    QString m_title, m_gameDir, m_instance, m_root, m_perfFile, m_liveGame, m_feedback;
+    int m_engine;
+    qint64 m_pid = 0;
+    RuntimeClient m_client;
+    QTimer m_poll, m_perfTimer;
+    bool m_connected = false, m_active = false, m_skip = false, m_movie = false, m_hidden = false, m_feedbackOk = true;
+    int m_speed = 100, m_locks = 0, m_failures = 0;
+    QVariantMap m_state, m_perf;
+    QVariantList m_chars;
+};

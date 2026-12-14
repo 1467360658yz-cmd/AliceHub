@@ -1,0 +1,26 @@
+# DRAFT — not built on this box. Illustrative Flatpak manifest.
+app-id: org.alicehub.AliceHub
+runtime: org.kde.Platform
+runtime-version: '6.8'
+sdk: org.kde.Sdk
+command: alicehub-linux
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --device=all            # gamepads
+  - --socket=pulseaudio
+  - --share=network
+  - --share=ipc
+  - --talk-name=org.kde.StatusNotifierWatcher
+modules:
+  - name: alicehub-engines     # upstream cmake/linux build (xsystem4/xsystem35/system3) -> /app/lib/alicehub
+    buildsystem: simple
+    build-commands:
+      - echo "TODO: build upstream cmake/linux engines and install to /app/lib/alicehub"
+    sources: []
+  - name: alicehub-linux
+    buildsystem: cmake-ninja
+    sources:
+      - type: dir
+        path: ..

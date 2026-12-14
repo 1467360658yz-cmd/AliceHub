@@ -1,5 +1,5 @@
 // C ABI bridge from System 1-3 C++ modifier API to game_modifier_win32.c.
-#ifdef _WIN32
+#if defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX)
 
 #include <cstdlib>
 #include <cstring>
@@ -46,4 +46,4 @@ void alicehub_s3_request_restart(void)
 
 } // extern "C"
 
-#endif /* _WIN32 */
+#endif /* _WIN32 || ALICEHUB_DESKTOP_POSIX */

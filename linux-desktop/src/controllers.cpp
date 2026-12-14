@@ -1,0 +1,593 @@
+#include "controllers.h"
+#include <QStandardPaths>
+#include <QCryptographicHash>
+#include "appsettings.h"
+#include "async.h"
+#include "corebridge.h"
+#include "covers.h"
+#include "launchplan.h"
+#include "paths.h"
+#include "secretstore.h"
+#include <QDateTime>
+#include <QDir>
+#include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkReply>
+#include <QSaveFile>
+#include <QUrl>
+
+#ifndef ALICEHUB_GIT_COMMIT_STR
+#define ALICEHUB_GIT_COMMIT_STR "unknown"
+#endif
+#ifndef ALICEHUB_GIT_EPOCH
+#define ALICEHUB_GIT_EPOCH 0
+#endif
+
+static QString localPath(const QString &pathOrUrl)
+{
+    const QUrl u(pathOrUrl);
+    return (u.isLocalFile() ? u.toLocalFile() : pathOrUrl);
+}
+
+// ================================================================ ImportController
+bool ImportController::importPath(const QString &pathOrUrl)
+{
+    if (m_busy) return false;
+    const QString src = QDir::cleanPath(localPath(pathOrUrl));
+    if (!QFileInfo::exists(src)) { m_error = tr("Source does not exist"); emit changed(); emit failed(m_error); return false; }
+    m_busy = true; m_cancel = false; m_error.clear(); m_label = QFileInfo(src).fileName(); m_progress = -1;
+    emit changed();
+    const QString root = Paths::dataRoot();
+    struct R { bool ok; CoreGame game; QString error; };
+    runAsync(this, [this, root, src] {
+        R r{};
+        r.ok = Core::importSource(root, src, [this](const QString &label, quint64 done, quint64 total) {
+            const double p = total ? double(done) / double(total) : -1.0;
+            QMetaObject::invokeMethod(this, [this, label, p] { m_label = label; m_progress = p; emit changed(); }, Qt::QueuedConnection);
+            return !m_cancel.load();
+        }, &r.game, &r.error);
+        return r;
+    }, [this](const R &r) {
+        m_busy = false;
+        m_progress = r.ok ? 1.0 : -1;
+        m_error = r.ok ? QString() : (m_cancel ? tr("Cancelled") : r.error);
+        emit changed();
+        if (r.ok) emit imported(r.game.engine, r.game.name);
+        else emit failed(m_error);
+    });
+    return true;
+}
+
+int ImportController::detectEngine(const QString &pathOrUrl) const
+{
+    return Launch::detectEngine(localPath(pathOrUrl));
+}
+
+QString ImportController::linkFolder(const QString &pathOrUrl)
+{
+    const QString src = QDir::cleanPath(QFileInfo(localPath(pathOrUrl)).absoluteFilePath());
+    if (!QFileInfo(src).isDir()) return tr("Not a folder");
+    const int engine = Launch::detectEngine(src);
+    if (engine < 0) return tr("No launchable System 3 / 3.5 / 4 game found in this folder");
+    const QString games = Paths::dataRoot() + '/' + Core::engineId(engine) + QStringLiteral("/games");
+    QDir().mkpath(games);
+    const QString name = QFileInfo(src).fileName();
+    const QString dest = games + '/' + name;
+    if (QFileInfo(dest).exists() || QFileInfo(dest).isSymLink()) return tr("A game named \"%1\" already exists").arg(name);
+    if (!QFile::link(src, dest)) return tr("Could not create the link");
+    emit imported(engine, name);
+    return {};
+}
+
+// ================================================================ SaveController
+static int saveOp(const QString &op)
+{
+    static const QStringList ops = {"prepare", "import", "export", "exportPc", "backup", "restore", "sync"};
+    return ops.indexOf(op);
+}
+
+bool SaveController::run(int engine, const QString &name, const QString &op)
+{
+    const int o = saveOp(op);
+    if (o < 0 || m_busy) return false;
+    m_busy = true; m_status = tr("Working…"); emit changed();
+    const QString root = Paths::dataRoot();
+    runAsync(this, [root, engine, name, o] {
+        return Core::runSave(root, engine, name, Core::SaveOp(o));
+    }, [this, op](const Core::SaveResult &r) {
+        m_busy = false;
+        m_status = r.ok ? tr("Done: %1 copied, %2 converted, %3 conflicts").arg(r.copied).arg(r.converted).arg(r.conflicts)
+                        : (r.error.isEmpty() ? tr("Failed") : r.error);
+        emit changed();
+        emit finished(op, r.ok, m_status);
+    });
+    return true;
+}
+
+QString SaveController::managerDir(int engine, const QString &name) const
+{
+    return Core::saveManagerDir(Paths::dataRoot(), engine, name);
+}
+
+QVariantList SaveController::saveFiles(const QString &saveDir) const
+{
+    QVariantList out;
+    QDirIterator it(saveDir, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QFileInfo fi(it.nextFileInfo());
+        out << QVariantMap{{"name", QDir(saveDir).relativeFilePath(fi.absoluteFilePath())},
+                           {"size", fi.size()}, {"modified", fi.lastModified()}};
+    }
+    return out;
+}
+
+static bool copyTree(const QString &src, const QString &dst)
+{
+    const QFileInfo fi(src);
+    if (fi.isDir()) {
+        if (!QDir().mkpath(dst)) return false;
+        for (const QFileInfo &c : QDir(src).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden))
+            if (!copyTree(c.absoluteFilePath(), dst + '/' + c.fileName())) return false;
+        return true;
+    }
+    QFile::remove(dst);
+    return QFile::copy(src, dst);
+}
+
+bool SaveController::importFiles(int engine, const QString &name, const QStringList &urls)
+{
+    const QString root = Paths::dataRoot();
+    if (!Core::runSave(root, engine, name, Core::SavePrepare).ok) return false;
+    const QString import = managerDir(engine, name) + QStringLiteral("/Import");
+    QDir().mkpath(import);
+    for (const QString &u : urls) {
+        const QString p = localPath(u);
+        if (!copyTree(p, import + '/' + QFileInfo(p).fileName())) return false;
+    }
+    return run(engine, name, "import");
+}
+
+// ================================================================ GameTools
+QStringList GameTools::bootEntries(const QString &d) const { return Core::bootEntries(d); }
+QString GameTools::bootEntry(const QString &d) const { return Core::bootEntry(d); }
+bool GameTools::setBootEntry(const QString &d, const QString &e) { return Core::setBootEntry(d, e); }
+int GameTools::encoding(const QString &d) const { return Core::encoding(d); }
+bool GameTools::setEncoding(const QString &d, int e) { return Core::setEncoding(d, e); }
+QVariantMap GameTools::mods(const QString &d, int engine) const { return Core::modsStatus(d, engine); }
+QString GameTools::suggestInstance(int engine, const QString &name) const { return Core::suggestInstance(Paths::dataRoot(), engine, name); }
+
+QString GameTools::instanceMessage(int code)
+{
+    switch (code) {
+    case 0: return {};
+    case 1: return tr("Invalid instance name");
+    case 2: return tr("That name is already taken");
+    case 3: return tr("Copy failed");
+    case 4: return tr("Delete failed");
+    case 5: return tr("Game removed, but its saves could not be deleted");
+    }
+    return tr("Unknown error");
+}
+
+bool GameTools::copyInstance(int engine, const QString &name, const QString &newName)
+{
+    if (m_busy) return false;
+    m_busy = true; m_cancel = false; emit changed();
+    const QString root = Paths::dataRoot();
+    runAsync(this, [this, root, engine, name, newName] {
+        return Core::copyInstance(root, engine, name, newName, &m_cancel);
+    }, [this, engine, newName](int code) {
+        m_busy = false; emit changed();
+        emit instanceCopied(engine, newName, code == 0, instanceMessage(code));
+        if (code == 0) emit libraryChanged();
+    });
+    return true;
+}
+
+QString GameTools::deleteInstance(int engine, const QString &name, bool deleteSaves)
+{
+    const int code = Core::deleteInstance(Paths::dataRoot(), engine, name, deleteSaves);
+    if (code == 0 || code == 5) emit libraryChanged();
+    return instanceMessage(code);
+}
+
+// ================================================================ DownloadQueue
+DownloadQueue::DownloadQueue(AppSettings *settings, QObject *parent) : QObject(parent), m_settings(settings)
+{
+    if (m_settings) {
+        Core::setOnlineConsent(m_settings->onlineFeaturesEnabled());
+        connect(m_settings, &AppSettings::changed, this, [this] { Core::setOnlineConsent(m_settings->onlineFeaturesEnabled()); });
+    }
+    restore();
+}
+
+DownloadQueue::~DownloadQueue()
+{
+    for (Task &t : m_tasks) t.stop->store(true);
+    persist();
+}
+
+QVariantList DownloadQueue::catalog() const
+{
+    QVariantList out;
+    for (const auto &c : Core::onlineCatalog())
+        out << QVariantMap{{"id", c.id}, {"title", c.title}, {"cover", Covers::url({}, {c.id, c.title})}};
+    return out;
+}
+
+QVariantList DownloadQueue::tasks() const
+{
+    QVariantList out;
+    for (const Task &t : m_tasks)
+        out << QVariantMap{{"id", t.id}, {"title", t.title}, {"state", t.state}, {"step", t.step}, {"error", t.error},
+                           {"done", double(t.done)}, {"total", double(t.total)},
+                           {"progress", t.total ? double(t.done) / double(t.total) : -1.0}};
+    return out;
+}
+
+int DownloadQueue::activeCount() const
+{
+    int n = 0;
+    for (const Task &t : m_tasks) n += t.state == "queued" || t.state == "running";
+    return n;
+}
+
+DownloadQueue::Task *DownloadQueue::find(const QString &id)
+{
+    for (Task &t : m_tasks) if (t.id == id) return &t;
+    return nullptr;
+}
+
+bool DownloadQueue::isQueued(const QString &id) const
+{
+    for (const Task &t : m_tasks) if (t.id == id && (t.state == "queued" || t.state == "running" || t.state == "paused")) return true;
+    return false;
+}
+
+QString DownloadQueue::enqueue(const QString &id)
+{
+    if (m_settings && !m_settings->onlineFeaturesEnabled()) return tr("Enable online features in Settings first");
+    QString title;
+    for (const auto &c : Core::onlineCatalog()) if (c.id == id) title = c.title;
+    if (title.isEmpty()) return tr("Unknown catalog entry");
+    if (Task *t = find(id)) {
+        if (t->state == "queued" || t->state == "running") return {};
+        t->state = "queued"; t->error.clear(); t->stop = std::make_shared<std::atomic_bool>(false); t->cancelRequested = false;
+    } else {
+        Task nt; nt.id = id; nt.title = title;
+        m_tasks << nt;
+    }
+    persist();
+    emit tasksChanged();
+    pump();
+    return {};
+}
+
+void DownloadQueue::pause(const QString &id)
+{
+    Task *t = find(id);
+    if (!t) return;
+    if (t->state == "running") t->stop->store(true);
+    if (t->state == "queued" || t->state == "running") t->state = t->state == "running" ? "running" : "paused";
+    if (t->state == "queued") t->state = "paused";
+    t->cancelRequested = false;
+    persist();
+    emit tasksChanged();
+}
+
+void DownloadQueue::resume(const QString &id) { if (Task *t = find(id); t && (t->state == "paused" || t->state == "failed")) enqueue(id); }
+
+void DownloadQueue::cancel(const QString &id)
+{
+    Task *t = find(id);
+    if (!t) return;
+    if (t->state == "running") { t->cancelRequested = true; t->stop->store(true); return; }
+    m_tasks.removeIf([&](const Task &x) { return x.id == id; });
+    persist();
+    emit tasksChanged();
+}
+
+void DownloadQueue::clearFinished()
+{
+    m_tasks.removeIf([](const Task &t) { return t.state == "done" || t.state == "cancelled"; });
+    persist();
+    emit tasksChanged();
+}
+
+QString DownloadQueue::installedId(const QString &gameDir) const
+{
+    QFile f(gameDir + QStringLiteral("/.alicehub-online-v1"));
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    return QString::fromUtf8(f.read(63)).section('\n', 0, 0).trimmed();
+}
+
+void DownloadQueue::pump()
+{
+    if (m_running) return;
+    Task *next = nullptr;
+    for (Task &t : m_tasks) if (t.state == "queued") { next = &t; break; }
+    if (!next) return;
+    m_running = true;
+    next->state = "running"; next->step.clear();
+    emit tasksChanged();
+    const QString id = next->id;
+    auto stop = next->stop;
+    struct R { Core::OnlinePlanInfo info; };
+    runAsync(this, [this, id, stop] {
+        R r;
+        r.info = Core::onlineInstall(id, [stop] { return stop->load(); },
+            [this, id](const QString &step, quint64 done, quint64 total) {
+                QMetaObject::invokeMethod(this, [this, id, step, done, total] {
+                    if (Task *t = find(id)) { t->step = step; t->done = done; t->total = total; emit tasksChanged(); }
+                }, Qt::QueuedConnection);
+            });
+        return r;
+    }, [this, id](const R &r) {
+        m_running = false;
+        if (Task *t = find(id)) {
+            if (r.info.ok) { t->state = "done"; t->error.clear(); }
+            else if (t->cancelRequested) t->state = "cancelled";
+            else if (t->stop->load()) t->state = "paused";       // resumable: the core keeps its cache
+            else { t->state = "failed"; t->error = r.info.error; }
+        }
+        persist();
+        emit tasksChanged();
+        if (r.info.ok) emit installed(r.info.game.engine, r.info.game.name);
+        pump();
+    });
+}
+
+void DownloadQueue::persist() const
+{
+    QJsonArray a;
+    for (const Task &t : m_tasks)
+        if (t.state != "done" && t.state != "cancelled")
+            a << QJsonObject{{"id", t.id}, {"title", t.title}, {"state", t.state == "running" ? "queued" : t.state}};
+    QSaveFile f(Paths::dataRoot() + QStringLiteral("/desktop-downloads.json"));
+    if (f.open(QIODevice::WriteOnly)) { f.write(QJsonDocument(a).toJson()); f.commit(); }
+}
+
+void DownloadQueue::restore()
+{
+    QFile f(Paths::dataRoot() + QStringLiteral("/desktop-downloads.json"));
+    if (!f.open(QIODevice::ReadOnly)) return;
+    for (const auto &v : QJsonDocument::fromJson(f.readAll()).array()) {
+        const QJsonObject o = v.toObject();
+        Task t; t.id = o.value("id").toString(); t.title = o.value("title").toString();
+        t.state = "paused";                       // never auto-start network work on launch
+        if (!t.id.isEmpty()) m_tasks << t;
+    }
+}
+
+// ================================================================ WebDavController
+WebDavController::WebDavController(SecretStore *secrets, QObject *parent) : QObject(parent), m_secrets(secrets) { reload(); }
+
+bool WebDavController::keyringAvailable() const { return m_secrets && m_secrets->available(); }
+
+QString WebDavController::secretKey(const QVariantMap &cfg)
+{
+    return QStringLiteral("webdav:%1@%2").arg(cfg.value("username").toString(), cfg.value("serverUrl").toString());
+}
+
+QString WebDavController::password() const { return m_secrets ? m_secrets->read(secretKey(m_cfg)) : QString(); }
+bool WebDavController::hasPassword() const { return !password().isEmpty(); }
+
+void WebDavController::reload()
+{
+    m_cfg = Core::webdavLoad(Paths::dataRoot());
+    const QString legacy = m_cfg.take("legacyPassword").toString();
+    if (!legacy.isEmpty() && m_secrets) {
+        // Older hub builds stored the password in webdav.json: move it to the keyring and rewrite.
+        m_secrets->write(secretKey(m_cfg), legacy);
+        Core::webdavSave(Paths::dataRoot(), m_cfg);
+    }
+    emit changed();
+}
+
+QString WebDavController::save(const QVariantMap &in)
+{
+    QVariantMap cfg = m_cfg;
+    for (auto it = in.begin(); it != in.end(); ++it) cfg[it.key()] = it.value();
+    const QString url = cfg.value("serverUrl").toString().trimmed();
+    if (!url.isEmpty()) {
+        const QString norm = Core::webdavNormalizeUrl(url);
+        if (norm.isEmpty()) return tr("Invalid server URL (https:// or http:// required)");
+        cfg["serverUrl"] = norm;
+    }
+    const QString oldKey = secretKey(m_cfg), newKey = secretKey(cfg);
+    if (oldKey != newKey && m_secrets) {
+        const QString pw = m_secrets->read(oldKey);
+        if (!pw.isEmpty()) { m_secrets->write(newKey, pw); m_secrets->remove(oldKey); }
+    }
+    if (!Core::webdavSave(Paths::dataRoot(), cfg)) return tr("Could not write WebDAV settings");
+    m_cfg = cfg;
+    emit changed();
+    return {};
+}
+
+void WebDavController::setPassword(const QString &pw)
+{
+    if (!m_secrets) return;
+    if (pw.isEmpty()) m_secrets->remove(secretKey(m_cfg));
+    else m_secrets->write(secretKey(m_cfg), pw);
+    emit changed();
+}
+
+void WebDavController::test()
+{
+    if (m_busy) return;
+    m_busy = true; m_status = tr("Testing…"); emit changed();
+    const QVariantMap cfg = m_cfg; const QString pw = password();
+    struct R { bool ok; QString error; };
+    runAsync(this, [cfg, pw] { R r; r.ok = Core::webdavTest(cfg, pw, &r.error); return r; }, [this](const R &r) {
+        m_busy = false;
+        m_status = r.ok ? tr("Connection OK") : (r.error.isEmpty() ? tr("Connection failed") : r.error);
+        emit changed();
+        emit finished(r.ok, m_status);
+    });
+}
+
+void WebDavController::syncNow(bool uploadOnly)
+{
+    if (m_busy) return;
+    m_busy = true; m_stop = false; m_status = tr("Syncing…"); emit changed();
+    const QVariantMap cfg = m_cfg; const QString pw = password(); const QString root = Paths::dataRoot();
+    runAsync(this, [this, cfg, pw, root, uploadOnly] { return Core::webdavSyncAll(root, cfg, pw, uploadOnly, &m_stop); },
+        [this](const Core::WebDavResult &r) {
+            m_busy = false;
+            m_status = r.ok ? tr("Synced: %1 pulled, %2 pushed, %3 conflicts, %4 skipped").arg(r.pulled).arg(r.pushed).arg(r.conflicts).arg(r.skipped)
+                            : (r.error.isEmpty() ? tr("Sync failed") : r.error);
+            if (r.ok) { m_cfg["lastSyncTime"] = QDateTime::currentSecsSinceEpoch(); Core::webdavSave(Paths::dataRoot(), m_cfg); }
+            emit changed();
+            emit finished(r.ok, m_status);
+        });
+}
+
+bool WebDavController::autoSyncActive() const
+{
+    return m_cfg.value("enabled").toBool() && m_cfg.value("autoSync").toBool() && !m_cfg.value("serverUrl").toString().isEmpty();
+}
+
+QString WebDavController::gameKey(int engine, const QString &name) const { return Core::webdavGameKey(Paths::dataRoot(), engine, name); }
+
+bool WebDavController::gameSelected(int engine, const QString &name) const
+{
+    if (m_cfg.value("syncAllGames", true).toBool()) return true;
+    return m_cfg.value("selectedGames").toStringList().contains(gameKey(engine, name));
+}
+
+QString WebDavController::setGameSelected(int engine, const QString &name, bool selected)
+{
+    const QString key = gameKey(engine, name);
+    if (key.isEmpty()) return tr("Cannot derive the save key for this game");
+    QVariantMap cfg = m_cfg;
+    QStringList sel = cfg.value("selectedGames").toStringList();
+    sel.removeAll(key);
+    if (selected) sel << key;
+    cfg["selectedGames"] = sel;
+    if (selected || !sel.isEmpty()) cfg["syncAllGames"] = false;
+    return save(cfg);
+}
+
+void WebDavController::syncGame(int engine, const QString &name, bool uploadOnly, SyncDone done)
+{
+    const QVariantMap cfg = m_cfg; const QString pw = password(); const QString root = Paths::dataRoot();
+    auto stop = std::make_shared<std::atomic_bool>(false);
+    struct R { Core::WebDavResult r; bool skipped = true; };
+    runAsync(this, [cfg, pw, root, engine, name, uploadOnly, stop] {
+            R out; out.r = Core::webdavSyncGame(root, cfg, pw, engine, name, uploadOnly, &out.skipped, stop.get()); return out; },
+        [this, done, name](const R &o) {
+            QString msg;
+            if (!o.skipped) {
+                msg = o.r.ok ? tr("%1: WebDAV %2 pulled, %3 pushed, %4 conflicts").arg(name).arg(o.r.pulled).arg(o.r.pushed).arg(o.r.conflicts)
+                             : tr("%1: WebDAV sync failed: %2").arg(name, o.r.error);
+                m_status = msg;
+                if (o.r.ok) { m_cfg["lastSyncTime"] = QDateTime::currentSecsSinceEpoch(); Core::webdavSave(Paths::dataRoot(), m_cfg); }
+                emit changed();
+            }
+            if (done) done(o.r.ok, msg);
+        });
+}
+
+// ================================================================ UpdateChecker
+UpdateChecker::UpdateChecker(AppSettings *settings, QObject *parent)
+    : QObject(parent), m_settings(settings), m_api(Core::updateApi()) {}
+
+QString UpdateChecker::currentCommit() const { return QStringLiteral(ALICEHUB_GIT_COMMIT_STR); }
+
+void UpdateChecker::finish(const QString &status)
+{
+    m_checking = false;
+    m_status = status;
+    emit changed();
+}
+
+bool UpdateChecker::sandboxed() { return QFileInfo::exists(QStringLiteral("/.flatpak-info")) || qEnvironmentVariableIsSet("SNAP"); }
+bool UpdateChecker::canDownload() const { return !sandboxed() && m_release.ok && !m_release.url.isEmpty(); }
+
+void UpdateChecker::downloadUpdate(const QString &targetDir)
+{
+    if (m_downloading) return;
+    if (!canDownload()) { m_status = sandboxed() ? tr("Update through your software center (Flatpak).") : tr("No downloadable release"); emit changed(); return; }
+    if (m_release.sha256.size() != 64) { m_status = tr("The release has no SHA-256 checksum; download it manually."); emit changed(); return; }
+    QString dir = targetDir;
+    if (dir.isEmpty()) dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (dir.isEmpty()) dir = QDir::homePath();
+    QDir().mkpath(dir);
+    m_downloading = true; m_progress = 0; m_downloaded.clear(); m_status = tr("Downloading %1…").arg(m_release.tag.left(7)); emit changed();
+    QNetworkRequest req{QUrl(m_release.url)};
+    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AliceHub-Linux-Desktop"));
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    QNetworkReply *rep = m_net.get(req);
+    const QString name = QStringLiteral("AliceHub-%1-x86_64.AppImage").arg(m_release.tag.left(12));
+    auto file = std::make_shared<QSaveFile>(dir + '/' + name);
+    auto hash = std::make_shared<QCryptographicHash>(QCryptographicHash::Sha256);
+    if (!file->open(QIODevice::WriteOnly)) { rep->abort(); m_downloading = false; m_status = file->errorString(); emit changed(); return; }
+    auto head = std::make_shared<QByteArray>();
+    connect(rep, &QNetworkReply::readyRead, this, [rep, file, hash, head] {
+        const QByteArray d = rep->readAll();
+        if (head->size() < 64) head->append(d.left(64 - head->size()));
+        hash->addData(d);
+        file->write(d);
+    });
+    connect(rep, &QNetworkReply::downloadProgress, this, [this](qint64 got, qint64 total) {
+        const quint64 t = total > 0 ? quint64(total) : m_release.size;
+        m_progress = t ? double(got) / double(t) : 0;
+        emit changed();
+    });
+    connect(rep, &QNetworkReply::finished, this, [this, rep, file, hash, head] {
+        rep->deleteLater();
+        m_downloading = false;
+        const qint64 size = file->size();
+        QString err;
+        if (rep->error() != QNetworkReply::NoError) err = rep->errorString();
+        else if (m_release.size && quint64(size) != m_release.size) err = tr("Size mismatch");
+        else if (QString::fromLatin1(hash->result().toHex()) != m_release.sha256.toLower()) err = tr("SHA-256 mismatch");
+        else if (!Core::validElfHeader(*head)) err = tr("Not a Linux executable");
+        if (!err.isEmpty()) { file->cancelWriting(); m_status = err; emit changed(); return; }
+        if (!file->commit()) { m_status = file->errorString(); emit changed(); return; }
+        QFile::setPermissions(file->fileName(), QFile::permissions(file->fileName()) | QFile::ExeOwner | QFile::ExeGroup | QFile::ExeOther);
+        m_downloaded = file->fileName();
+        m_progress = 1;
+        m_status = tr("Downloaded and verified: %1").arg(QFileInfo(m_downloaded).fileName());
+        emit changed();
+    });
+}
+
+void UpdateChecker::check()
+{
+    if (m_checking) return;
+    if (m_settings && !m_settings->onlineFeaturesEnabled()) { finish(tr("Online features are disabled")); return; }
+    m_checking = true; m_available = false; m_status = tr("Checking…"); emit changed();
+    QNetworkRequest req(QUrl(m_api + QStringLiteral("/releases/latest")));
+    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AliceHub-Linux-Desktop"));
+    req.setRawHeader("Accept", "application/vnd.github+json");
+    QNetworkReply *rep = m_net.get(req);
+    connect(rep, &QNetworkReply::finished, this, [this, rep] {
+        rep->deleteLater();
+        if (rep->error() != QNetworkReply::NoError) { finish(rep->errorString()); return; }
+        const Core::Release rel = Core::parseGithubRelease(rep->readAll(), QStringLiteral(".AppImage"));
+        if (!rel.ok) { finish(tr("Unexpected release format")); return; }
+        m_tag = rel.tag;
+        m_release = rel;
+        m_url = QStringLiteral("https://github.com/TomorrowX6/AliceHub/releases/tag/") + rel.tag;
+        const QString commit = currentCommit();
+        if (!Core::validCommit(commit)) { m_available = false; finish(tr("Latest release: %1 (development build)").arg(rel.tag.left(7))); return; }
+        if (commit.startsWith(rel.tag) || rel.tag.startsWith(commit)) { finish(tr("Up to date")); return; }
+        const QString cmp = Core::compareUrl(commit, rel.tag);
+        if (cmp.isEmpty()) { finish(tr("Up to date")); return; }
+        QNetworkRequest c{QUrl(cmp)};
+        c.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AliceHub-Linux-Desktop"));
+        QNetworkReply *r2 = m_net.get(c);
+        connect(r2, &QNetworkReply::finished, this, [this, r2] {
+            r2->deleteLater();
+            if (r2->error() != QNetworkReply::NoError) { finish(r2->errorString()); return; }
+            m_available = Core::isBehind(r2->readAll());
+            finish(m_available ? tr("Update available: %1").arg(m_tag.left(7)) : tr("Up to date"));
+        });
+    });
+}
