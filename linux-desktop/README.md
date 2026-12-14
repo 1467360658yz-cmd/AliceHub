@@ -20,19 +20,35 @@ ctest --test-dir build-desktop --output-on-failure
 ALICEHUB_ENGINE_DIR=/path/to/engines ./build-desktop/alicehub-linux
 ./build-desktop/alicehub-linux --page store                 # 直达某页
 ./build-desktop/alicehub-linux --game "xsystem4/<文件夹名>"  # 打开某游戏详情
+./build-desktop/alicehub-linux --game "xsystem4/<文件夹名>" --view runtime   # 启动并打开运行时控制
+#   --view: runtime | mods | saveeditor | input | translation | onboarding | migrate | cache | terms | export | delete
 QT_QPA_PLATFORM=offscreen ./build-desktop/alicehub-linux --page library --screenshot out.png
 ```
+
+功能：游戏库 / 详情 / 导入 / 存档管理与存档编辑器（Rance 10）/ 在线商店与下载队列 / MOD 与补丁 / 多实例 /
+运行时控制（倍速、跳过、锁定、快捷指令、作弊码、数值与角色修改、UI 缩放、隐藏暂停）/ 实时翻译与字幕窗 /
+性能 HUD 与 FPS 浮窗 / 手柄映射 / WebDAV 同步 / 更新下载 / 首次引导 / 隐私快捷键 / 数据迁移、缓存清理、字体、
+音频诊断 / 诊断包。完整对照表与已知限制见 DESIGN.md §3、§8。
 
 数据目录与 AppImage Hub 相同：`$ALICEHUB_DATA_DIR` > `$ALICEHUB_ROOT` > 可执行文件旁的 `AliceHub-data` > `$XDG_DATA_HOME/AliceHub`。
 
 ## 截图
 
-`docs/screenshots/` 下的截图由 `--screenshot` 离屏生成，使用的是占位游戏目录（假的 .ain / ALD / DAT 文件，不含任何游戏数据），封面来自仓库内置图标。
+`docs/screenshots/` 由 `tools/screenshots/make-screenshots.sh <alicehub-linux> <输出目录>` 离屏生成（`ctest` 的
+`ui_screenshots_all` 也会跑一遍）：占位游戏目录（假的 .ain / ALD / DAT，不含游戏数据）、仓库自带的 Rance 10 全解锁存档包、
+讲真实 IPC 协议的桩引擎（`stub_engine.py`）和本地假翻译服务（`fake_llm.py`）。
 
-| 游戏库 | 游戏详情 | 在线商店 |
+| 运行时控制 | 游戏详情 | 存档编辑器 |
 |---|---|---|
-| ![](docs/screenshots/library.png) | ![](docs/screenshots/game-detail.png) | ![](docs/screenshots/store.png) |
+| ![](docs/screenshots/runtime-rance-vi.png) | ![](docs/screenshots/game-detail-rance-x.png) | ![](docs/screenshots/save-editor-rance-x.png) |
+| MOD 与补丁 | 实时翻译 | 字幕窗 |
+| ![](docs/screenshots/mods-rance-x.png) | ![](docs/screenshots/translation-rance-x.png) | ![](docs/screenshots/runtime-rance-x-subtitleWindow.png) |
 
 ## Flatpak
 
-`packaging/org.alicehub.AliceHub.yml`（KDE 6.8 运行时）。引擎模块构建时需要联网（上游 `cmake/linux` 使用 FetchContent），因此本地构建需加 `--share=network` 的 build-args（已写在清单里），不能直接提交 Flathub。
+`packaging/org.alicehub.AliceHub.yml`（KDE 6.8 运行时）。引擎模块构建时需要联网（上游 `cmake/linux` 使用 FetchContent），因此该模块带 `--share=network` 的 build-args（已写在清单里），不能直接提交 Flathub。清单另外构建 libsecret 与 QtKeychain：
+
+```bash
+flatpak-builder --user --install --force-clean build-flatpak linux-desktop/packaging/org.alicehub.AliceHub.yml
+flatpak run org.alicehub.AliceHub
+```

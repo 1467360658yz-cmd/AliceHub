@@ -98,34 +98,35 @@ SwiftUI `LauncherView` + 与 iOS 共享的页面；桌面增强：持久化下�
 
 ## 3. 功能对齐表（Win/mac → Linux 实现）
 
-“核心”指复用 `cmake/switch/hub` 的 C 模块；阶段 P0–P5 见 §9；最后一列为 v0.2 状态。
+“核心”指复用 `cmake/switch/hub` 的 C 模块。最后两列为 v1.0 的实现与测试状态（测试名见 §8）。
 
-| # | Win / mac 功能 | Linux 实现 | 阶段 | v0.2 |
+| # | Win / mac 功能 | Linux 实现 | 状态 | 测试 |
 |---|---|---|---|---|
-| 1 | 游戏库：搜索/分类/排序/卡片 | `GameLibrary`（QAbstractListModel）+ `LibraryProxy`；`Kirigami.CardsLayout`；扫描 `<root>/<engine>/games`（与 `hub_library_scan` 同布局，和现有 AppImage 版数据互通）；QFileSystemWatcher 自动刷新 | P1 | ✅ |
-| 2 | 三引擎自动识别 + 启动目标解析 | 核心 `validate_engine_target / hub_system4_resolve` | P1 | ✅ 复刻 validate_engine_target（测试覆盖） |
-| 3 | 启动/停止、多游戏同时运行、运行条 | `EngineLauncher`（QProcess），环境变量/参数同 §1.4；SIGTERM 结束；窗口底部运行条 | P1 | ✅（桩引擎端到端测试） |
-| 4 | 游戏详情页 | `GameDetailPage`，宽屏下作为 PageRow 第二列 | P1 | ✅ |
-| 5 | 导入：文件夹复制/链接/压缩包/镜像/PC-98 | 核心 `local_import / import_zip / import_iso / import_fdi`（libarchive）；**链接 = 符号链接**（代替 NTFS Junction）；拖放导入 | P2 | ✅ 核心（文件夹/zip 有测试） |
-| 6 | 存档：备份/还原/PC 兼容导出/编辑 | 核心 `save_store / save_codec / save_editor / save_presets`；SavesPage | P2 | ✅ 备份/还原/导出/PC 导出/导入；编辑器未做 |
-| 7 | 在线商店 + 条款开关 | `online_manifest / online_download`（libcurl + TLS）；默认关闭，同意条款后启用 | P3 | ✅ 内置目录 + 条款 + 核心层拦截 |
-| 8 | 持久下载/安装队列 | `DownloadQueue` 模型 + 工作线程调用 `online_install / install_transaction`；队列状态落盘 JSON | P3 | ✅ 接核心，持久化/暂停/继续 |
-| 9 | MOD/补丁/无损卸载/System 4 多入口 | 核心 `mods_catalog / mods_install / install_transaction` | P3 | 多入口 ✅；MOD 只读状态，安装未做 |
-| 10 | 多实例（克隆/切换） | 核心 `instances.c` | P3 | ✅ 克隆/删除 |
-| 11 | 设置：语言/主题/显示/音频/存储 | `AppSettings`（JSON，**键名沿用 Windows AppSettings**） | P1 | ✅ 读-改-写保留未知键 |
-| 12 | 逐游戏覆盖设置 | 详情页表单 + settings.json 的 `GameDisplayAudioOverrides / PerGame*` | P2 | 编码/启动入口 ✅；显示音频覆盖未做 |
-| 13 | WebDAV 存档同步 | 核心 `webdav_sync.c`（2.9k 行）；密码存 libsecret/KWallet | P4 | ✅ 核心 + Secret Service |
-| 14 | 更新检查 | 核心 `update_check.c`；包管理器/Flatpak 安装时只提示，不自更新 | P4 | ✅ 仅提示 |
-| 15 | 运行时控制/修改器（锁定、倍速、Ctrl 跳过、缩放） | 需**引擎侧**新增 `game_modifier_posix.c`（把 `game_modifier_win32.c` 495 行的 Win32 线程/文件 API 换成 pthread + POSIX）；客户端 `RuntimeControlClient`（C++，协议见 §1.4）+ 独立控制窗口 | P5 | —（P5，需引擎） |
-| 16 | 实时翻译/字幕浮窗 | 引擎 → Unix 域套接字（替代命名管道）→ 客户端；字幕窗 = 无边框置顶 QQuickWindow；API Key 存 Secret Service；**可选，默认关闭** | P5 | — |
-| 17 | 性能 HUD / 基准 | 读取 `ALICEHUB_PERF_TELEMETRY_FILE`，QML 浮窗 | P5 | — |
-| 18 | 手柄/输入配置编辑 | `controller_profile.c` + 编辑器页 | P5 | — |
-| 19 | 首次引导 | Kirigami.OverlaySheet 多步向导 | P4 | — |
-| 20 | 托盘/通知 | KStatusNotifierItem / KNotification | P1 | ✅ |
-| 21 | macOS 全局隐藏/暂停快捷键 | Wayland 无全局热键 → `org.freedesktop.portal.GlobalShortcuts`（KDE 支持），不可用则隐藏功能 | P5 | — |
-| 22 | 开发者与诊断页、诊断包 | DeveloperPage + 打包 logs 为 zip | P4 | 页面 ✅（启动计划试运行）；诊断包未做 |
-| 23 | 多语言 zh/en/ja | `I18n.tr(zh,en,ja)` QML 单例，等价 `Strings.T`；系统控件用 Qt/KF 翻译；繁体后续加 | P1 | ✅ |
-| 24 | 数据目录/存储位置 | 设置页展示 + `storage-location.json`（放 XDG_CONFIG_HOME）选择 | P1 | ✅（storage-location.json 注入） |
+| 1 | 游戏库：搜索/分类/排序/卡片 | `GameLibrary` + `LibraryProxy`，扫描 `<root>/<engine>/games`，文件监视自动刷新 | ✅ | tst_library、ui_page_library |
+| 2 | 三引擎识别 + 启动目标解析 | 复刻 `validate_engine_target` / `hub_system4_resolve` | ✅ | tst_launchplan |
+| 3 | 启动/停止、多开、运行条 | `EngineLauncher`（QProcess）；底栏列出运行中游戏（FPS、打开运行时控制、隐私模式） | ✅ | tst_launchplan（桩引擎真实启动）、ui_screenshots_all |
+| 4 | 游戏详情页 | `GameDetailPage`：启动、MOD、多实例、运行时、工具、逐游戏显示/音频/字体/翻译/WebDAV | ✅ | ui_screenshots_all |
+| 5 | 导入（文件夹/链接/压缩包/镜像/PC-98） | 核心 `local_import` 等；链接 = 符号链接；拖放 | ✅ | tst_core、ui_page_import |
+| 6 | 存档备份/还原/导出/PC 兼容导出/导入 | 核心 `save_store / save_codec` | ✅ | tst_core、ui_page_saves |
+| 6b | 存档编辑器（Rance 10：全局/存档槽/中断存档备注、预设、全解锁包、备份恢复） | `SaveEditor` → 引擎侧 `modifier_api_*`（离线编译进客户端）；先整目录备份，再暂存写入，只回写变更文件 | ✅ | tst_features（targets/unlock/global 编辑/预设/恢复/变更规则）、ui_screenshots_all |
+| 7 | 在线商店 + 条款 | `online_manifest / online_download`；同意条款前核心层拒绝 | ✅ | tst_core、ui_page_store、ui_view_terms |
+| 8 | 持久下载/安装队列 | `DownloadQueue`（暂停/继续/重试/落盘） | ✅ | tst_core、ui_page_downloads |
+| 9 | MOD/补丁：在线版本列表、增量补丁自动装基础包、本地压缩包、无损卸载、System 4 多入口 | `ModsController` → 核心 `mods_catalog / mods_install`；种类按 `mods_game` 固定；无修正补丁不允许本地安装（与 Windows 一致） | ✅ | tst_features（本地安装/卸载无损、同意拦截）、ui_screenshots_all（在线列表） |
+| 10 | 多实例 | 核心 `instances.c` | ✅ | tst_core、ui_view_delete（截图） |
+| 11 | 设置：语言/主题/显示/音频/存储 | `AppSettings`（键名同 Windows，读-改-写保留未知键）；帧率 30/60/90/120、VSync、2D 渲染器、音频驱动（含 jack/dummy）、无设备静音回退、MIDI/SoundFont | ✅ | tst_settings、tst_launchplan（planDisplayAudioOverrides）、ui_page_settings |
+| 12 | 逐游戏覆盖设置 | `GameDisplayAudioOverrides`、`PerGameFonts`、编码、启动入口 | ✅ | tst_launchplan（launchUsesOverridesAndPrefs）、tst_features（字体） |
+| 13 | WebDAV 同步（含逐游戏选择、启动前拉取/退出后上传） | 核心 `webdav_sync.c`；密码存 Secret Service | ✅ | tst_core（配置/迁移）；真实服务器同步未在 CI 测 |
+| 14 | 更新检查 + 下载 | 核心 `update_check.c`；AppImage/压缩包可下载并校验大小+SHA-256+ELF 头；Flatpak/发行版只提示 | ✅ | tst_core、tst_features（下载/校验/篡改拒绝） |
+| 15 | 运行时控制（倍速、Ctrl 跳过、跳过动画、锁定、快捷指令、作弊码、数值/角色修改、一键强化、UI 缩放、重开、隐藏/显示） | 引擎侧 `cmake/linux/game_modifier_posix.c`（文件邮箱，替代 Win32 实现）；客户端 `RuntimeSession` + `RuntimePage`；预设取自 Windows `ModifierGameCatalog` 导出的 `modifier-catalog.json` | ✅ | tst_runtime（10 项，假引擎）、ui_screenshots_all（桩引擎走真实邮箱） |
+| 16 | 实时翻译 / 字幕浮窗 / 注入 | 引擎 → Unix 域套接字（`ALICEHUB_TRANSLATION_PIPE`）→ `TranslationManager` → OpenAI 兼容接口；字幕窗无边框置顶，可锁定穿透、暂停、重译；缓存；API Key 存 Secret Service | ✅ | tst_translation（8 项，含真实引擎侧帧协议探针）、ui_screenshots_all |
+| 17 | 性能 HUD | 读取 `ALICEHUB_PERF_TELEMETRY_FILE`（上游引擎已写），运行时页曲线 + 置顶 FPS 浮窗 | ✅（基准测试除外） | tst_runtime（perf）、ui_screenshots_all |
+| 18 | 手柄/输入配置 | `controller_profile.c`：16 键映射 + 8 个触屏按钮 16×9 网格；全局/逐游戏 | ✅ | tst_features、ui_view_input |
+| 19 | 首次引导 | `OnboardingDialog`（语言/主题 → 在线功能与条款 → 数据位置） | ✅ | ui_view_onboarding |
+| 20 | 托盘/通知 | KStatusNotifierItem / KNotification | ✅ | 手测 |
+| 21 | 隐私快捷键（隐藏并暂停全部游戏） | KGlobalAccel（Plasma）；其它桌面为窗口内快捷键 + 托盘/底栏按钮；引擎端 hide/show 走邮箱 | ✅ | tst_features（privacy shortcut） |
+| 22 | 开发者与诊断、诊断包 | 启动计划试运行（argv/env）、环境报告、诊断 zip（设置脱敏、日志打码） | ✅ | tst_features（脱敏）、ui_view_export |
+| 23 | 多语言 zh/en/ja | `I18n.tr(zh,en,ja)` | ✅ | 截图为中文界面 |
+| 24 | 数据目录迁移、缓存清理、字体管理、音频诊断 | `Maintenance`：复制+校验后写 `storage-location.json`，重启生效；缓存扫描/清理；字体导入/删除；SDL 音频探测 | ✅ | tst_features、ui_view_migrate、ui_view_cache |
 
 **不移植**：Android 权限/APK/SD 卡流程、iOS IPA/iCloud/文件 App、触屏虚拟按键层（桌面用键鼠/手柄；macOS 版同样未做）。
 
@@ -224,7 +225,7 @@ webdav_sync.c  controller_profile.c  support_files.c  support_text.c  runtime_ca
 | **设置** | 单页 FormLayout 分节：常规（语言/主题/托盘）、显示与音频、存储、在线（条款/自动更新/WebDAV）、关于 | ComboBox、SpinBox、CheckBox、PromptDialog（条款） | AdwPreferencesWindow |
 | **开发者与诊断** | 日志级别、SDL/GLES 调试、附加参数、引擎可用性检测、导出诊断包 | FormLayout | AdwPreferencesPage |
 | **帮助** | 快速上手、链接、F1 局内菜单说明、许可证 | Heading、UrlButton | AdwAboutDialog |
-| **运行时控制窗口**（P5） | 独立小窗：倍速、Ctrl 跳过、锁定开关、游戏专属面板（按 ModifierGameCatalog） | 独立 ApplicationWindow | AdwWindow |
+| **运行时控制**（P5） | 覆盖在主窗口上的图层页（Esc/返回关闭），可从详情页或底栏打开：倍速、Ctrl 跳过、锁定开关、游戏专属面板（按 ModifierGameCatalog） | 独立 ApplicationWindow | AdwWindow |
 | **首次引导**（P4） | OverlaySheet 多步：语言 → 数据目录 → 在线条款 → 导入 | OverlaySheet | AdwDialog / Carousel |
 
 ### 5.3 桌面交互规范
@@ -335,37 +336,34 @@ linux-desktop/
 
 ---
 
-## 8. 实现状态（v0.2）
+## 8. 实现状态（v1.0）
 
-| 功能 | 实现 | 复用的上游代码 |
+§3 的 24 项全部实现。v0.2 之后新增的模块：
+
+| 模块 | 文件 | 说明 |
 |---|---|---|
-| 数据根 | `Paths::dataRoot()` = `hub_root()`；启动前可由 `~/.config/AliceHub/storage-location.json` 注入 `ALICEHUB_DATA_DIR` | platform_linux.c |
-| 游戏库 | `GameLibrary` = `hub_library_scan` + 名称排序；搜索 / 收藏 / 按引擎筛选；文件系统监视自动刷新 | model.c |
-| 封面 | 游戏目录内 `.alicehub-cover.*` 优先，否则内置 173 张图标 + 617 条别名（构建时由 `generate_artwork.py:artwork_index()` 生成，规则与 Switch/AppImage Hub 一致） | generate_artwork.py、Android 资源 |
-| 启动 | `Launch::plan()` 复刻 `hub_launch_game`：`validate_engine_target`（System 4 用 `hub_system4_resolve`；3.5 / 3 相同的文件与文件头检查）→ `hub_system4_save_key` 存档键 + `hub_save_recover` → 同名环境变量（ALICEHUB_ROOT / GAME_DIR / ASSET_DIR / ERROR_FILE / UPSCALER、XSYSTEM4_HOME、XSYS4_MOD_CONFIG_FILE、XSYS4_DATA_DIR、字体与音色库、XSYSTEM35_MODIFIER_GAME（在线安装标记）、ALICEHUB_SYSTEM3_DATA_DIR、过滤 Steam overlay 的 LD_PRELOAD）→ 各引擎 argv；桌面附加 ALICEHUB_FULLSCREEN / TARGET_FPS / FORCE_VSYNC / SDL_AUDIODRIVER。`QProcess` 启动，退出后读取 `ALICEHUB_ERROR_FILE` 显示原因 | model.c、fs_util.c |
-| 导入 | 复制文件夹 / zip·7z·rar / iso·mdf / PC-98 镜像走 `hub_local_import`（后台线程、进度、可取消）；“链接文件夹”= 自动识别引擎后建符号链接；支持拖放 | local_import.c、import_*.c |
-| 存档 | 备份 / 还原 / 导出 / PC 兼容导出 / 导入（复制到 Import 后执行 IMPORT）均走 `hub_save_run`；列出当前存档文件 | save_store.c、save_codec.c、libsys4 |
-| 在线商店与下载 | 内置目录（`online_catalog.inc`，173 项）；队列串行执行 `online_inspect` + `online_install`，暂停 / 继续（核心缓存续传）/ 取消 / 失败重试；队列持久化，重启后为“暂停”、不自动联网；**未同意条款前在核心适配层直接拒绝** | online_*.c、install_transaction.c |
-| WebDAV | 配置读写用 `hub_webdav_config_*`，测试连接 / 全量同步用核心；**密码只存 Secret Service（QtKeychain → KWallet / GNOME Keyring）**，旧 webdav.json 中的明文密码自动迁移并抹除 | webdav_sync.c |
-| 更新检查 | GitHub `releases/latest` + compare API，解析与判定用 `hub_update_parse_github_release` / `hub_update_is_behind`（受在线开关控制） | update_check.c |
-| 逐游戏设置 | System 4 多启动入口（`hub_system4_boot_entries` / `hub_game_boot_set`）、文本编码（`hub_game_encoding_*`） | model.c |
-| 多实例 | 建议名 / 克隆（后台）/ 删除（可选连同存档） | instances.c |
-| MOD | 只读显示汉化 / 无修正 / 资源包安装状态（`mods_game` + `mods_installed`）；**下载安装 MOD 未做** | mods_catalog.c、mods_install.c |
-| 设置 | `AppSettings` 读-改-写：保存时先读磁盘上最新 JSON，只覆盖本客户端拥有的键，未知键全部保留 | — |
-| 运行时控制 | **未做（P5）**：Linux 引擎没有修改器 IPC 传输层（只有 `cmake/windows/game_modifier_win32.c` 和 `cmake/macos/game_modifier.m`），需要改引擎 | — |
+| 引擎 POSIX IPC | `cmake/linux/game_modifier_posix.c`、`cmake/linux/CMakeLists.txt`（`ALICEHUB_DESKTOP_POSIX_IPC`，默认 ON） | 修改器邮箱 + 翻译套接字；只有启动器设置 `ALICEHUB_RUNTIME_IPC_DIR` / `ALICEHUB_TRANSLATION_PIPE` 时才生效，AppImage Hub 行为不变；Switch 构建不定义该宏 |
+| 运行时控制 | `src/runtimecontrol.*`、`qml/pages/RuntimePage.qml` | IPC 目录 `$XDG_RUNTIME_DIR`（无则 `/tmp/alicehub-<uid>`，校验属主与符号链接）；System 3.5 锁定写入偏好并随启动传入 |
+| 翻译 | `src/translation.*`、`qml/components/SubtitleWindow.qml`、`qml/pages/TranslationPage.qml` | 设置与 Windows `TranslationSettings` 同名同结构 |
+| 音频探测 | `src/audioprobe.*` | 无输出设备且开启回退时以 `SDL_AUDIODRIVER=dummy` 启动 |
+| MOD / 存档编辑 / 输入 / 维护 / 快捷键 | `src/gamefeatures.*`、对应 QML 页面 | 见 §3 |
+| 截图与 UI 集成测试 | `tools/screenshots/` | 占位游戏目录 + 仓库内全解锁存档包 + 桩引擎（讲真实的邮箱/遥测/翻译协议）+ 本地假 OpenAI 服务 |
 
-其它：分类切换改用 ButtonGroup + ToolButton，消除了 qqc2-desktop-style TabBar 的 `Cannot read property 'y' of null` 警告；页面延迟到窗口场景就绪后再创建，消除 “Created graphical object was not placed in the graphics scene”；非 KDE 桌面回退 Breeze 图标主题。
+**测试**（`ctest`，23 项）：
+- 单元：tst_settings、tst_library、tst_launchplan（17）、tst_core、tst_runtime（10）、tst_translation（8）、tst_features（14）。
+- 界面：`ui_page_*`（8 页）、`ui_view_*`（输入、翻译、引导、迁移、缓存、条款、诊断导出 7 个视图/对话框），QML 报错即失败。
+- `ui_screenshots_all`：用样例数据截取全部页面、子页面和对话框（含运行时控制、字幕窗、FPS 浮窗）。
 
-**测试**（`ctest`）：
-- `tst_settings`：往返、未知键保留、加载后他人写入的键保留、损坏文件。
-- `tst_library`：扫描、筛选 / 排序 / 收藏、符号链接、封面规则。
-- `tst_launchplan`：三引擎目标校验正反例、引擎识别、xsystem35.gr、overlay 过滤、三引擎 argv / env 精确断言、**用记录 argv / env 的桩引擎经 QProcess 真实启动**、错误文件回传、无效游戏拒绝。
-- `tst_core`：文件夹导入、zip 导入、链接导入、存档备份 / 还原 / 导出、异步存档、实例复制 / 删除、启动入口与编码、在线目录与同意拦截、WebDAV 规范化与密码迁移、更新解析。
-- `ui_page_*`：8 个页面离屏加载并截图，QML 报错即失败。
+**已知限制**：
+1. 没有可再分发的游戏数据，游戏内的实际效果（锁血、改数值、注入翻译等）没有用真实游戏跑过；协议两端分别用假引擎/桩引擎和引擎侧代码探针测试。
+2. 渲染基准测试（Windows `--render-benchmark`）未移植：Linux 版 xsystem4 走 GLES，没有对应的基准入口。
+3. Windows 输入配置里的摇杆死区/灵敏度不在共享的 `controller_profile` 格式中，Linux 不提供（Switch/AppImage 同样没有）。
+4. 全局快捷键只在有 kglobalaccel 的桌面（Plasma）可用；GNOME 等只在窗口内生效（未实现 xdg-desktop-portal GlobalShortcuts）。
+5. Wayland 下字幕窗、FPS 浮窗不能保证置顶或指定位置（由合成器决定）。
+6. 在线 MOD 安装、WebDAV 真实同步依赖外部服务器，CI 只测本地安装、配置和拦截逻辑。
+7. 界面文字为内联三语，未接 .po。
 
-**未覆盖 / 已知限制**：没有用真实游戏数据测试（没有可再分发的 System 1–4 游戏）；在线安装与 WebDAV 同步的网络路径未在 CI 中跑（只测了同意拦截和配置 / 密钥）；CI 中禁用 Secret Service（`ALICEHUB_NO_KEYRING=1`，走会话内存）；界面字符串仍为内联三语（未接 .po）；无首次引导与快捷键表。
-
-截图：`docs/screenshots/`。
+截图：`docs/screenshots/`（由 `tools/screenshots/make-screenshots.sh` 生成）。
 
 ## 9. 分阶段计划
 
@@ -378,7 +376,7 @@ linux-desktop/
 | **P4 完善与分发**（~2 周） | WebDAV、更新提示、首次引导、诊断包、Flatpak/AppImage/deb、.po、无障碍 | AppStream/desktop 校验通过；Flathub 提交就绪 |
 | **P5 高级功能**（3–4 周） | 引擎侧 POSIX 修改器 IPC → 运行时控制窗口；翻译字幕；性能 HUD；输入配置；全局快捷键(portal) | 与 Windows 同游戏面板行为一致（以 `ModifierGameCatalog` 为准）；需向上游提交引擎补丁 |
 
-**进度（v0.2）**：P0 完成；P1–P4 主体完成（见 §8），剩余：MOD 下载安装、首次引导、诊断包、.po 本地化、键盘快捷键、AppImage / deb 打包。P5 未开始。
+**进度（v1.0）**：P0–P5 全部完成（见 §3 / §8）；剩余见 §8“已知限制”。
 
 **风险**：① C 核心与 HubApp 耦合比预期深 → 降级为对少数文件打补丁并向上游提 PR；② 上游迭代很快（Windows/macOS 仍在密集提交），需用 submodule 固定版本并持续对表 `macos/FEATURE_PARITY`；③ Wayland 下“聚焦游戏/全局热键/托盘”能力因合成器而异，已设计退化路径；④ 引擎侧修改器/翻译需要上游接受补丁；⑤ 估时为粗估，未含引擎构建环境排障。
 

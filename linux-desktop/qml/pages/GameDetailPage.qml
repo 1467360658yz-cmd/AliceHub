@@ -132,7 +132,7 @@ Kirigami.ScrollablePage {
                 QQC2.Label { opacity: 0.75; text: page.session ? (page.session.connected ? I18n.tr("已连接", "Connected", "接続済み") : I18n.tr("连接中…", "Connecting…", "接続中…"))
                                                                : I18n.tr("游戏运行后可用（变速、跳过、锁定、修改数值）", "Available while the game runs (speed, skip, locks, values)", "起動中に使用可（速度・スキップ・ロック・数値）") }
             }
-            QQC2.Label { Kirigami.FormData.label: I18n.tr("修改器预设", "Modifier preset", "モディファイア"); readonly property var d: ModifierCatalog.find(page.mods.id || "")
+            QQC2.Label { Kirigami.FormData.label: I18n.tr("修改器预设", "Modifier preset", "モディファイア"); readonly property var d: ModifierCatalog.find(page.mods.id || page.game.gameId || "")
                 text: d.name ? d.name + " · " + I18n.tr("锁定 %1 · 快捷指令 %2", "%1 locks · %2 quick actions", "ロック %1・クイック操作 %2").arg((d.locks || []).length).arg((d.actions || []).length) : I18n.tr("通用（变速 / 跳过）", "Generic (speed / skip)", "汎用（速度・スキップ）") }
 
             Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("工具", "Tools", "ツール") }
