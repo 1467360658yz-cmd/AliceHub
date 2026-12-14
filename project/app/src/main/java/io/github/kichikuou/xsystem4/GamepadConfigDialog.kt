@@ -359,7 +359,10 @@ class GamepadConfigController(
             .setPositiveButton(android.R.string.ok) { _, _ -> applyPreset(presetId) }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
-            .also { dlg -> accentColor?.let { UiKit.tintAlertDialog(dlg, it) } }
+            .also { dlg ->
+                HighRefreshRate.apply(dlg)
+                accentColor?.let { UiKit.tintAlertDialog(dlg, it) }
+            }
     }
 
     private fun applyPreset(presetId: String) {
@@ -804,6 +807,7 @@ object GamepadConfigDialog {
             }
             controller.stopPolling()
         }
+        HighRefreshRate.apply(built)
         built.show()
         accentColor?.let { UiKit.tintAlertDialog(built, it) }
     }

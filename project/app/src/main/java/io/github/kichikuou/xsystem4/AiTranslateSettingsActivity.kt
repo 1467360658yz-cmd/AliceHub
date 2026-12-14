@@ -175,6 +175,7 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
             if (activeDialog === dlg) activeDialog = null
             if (isUnsavedPrompt && unsavedDialog === dlg) unsavedDialog = null
         }
+        HighRefreshRate.apply(dlg)
         dlg.show()
         accentColor?.let { UiKit.tintAlertDialog(dlg, it) }
         activeDialog = dlg

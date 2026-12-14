@@ -75,6 +75,7 @@ class AboutActivity : ThemedActivity() {
     private fun <T : Dialog> trackDialog(dlg: T, applyCustomTheme: Boolean = true): T {
         trackedDialogs.removeAll { !it.isShowing }
         trackedDialogs.add(dlg)
+        HighRefreshRate.apply(dlg)
         if (applyCustomTheme) {
             CustomPalette.applyToDialog(dlg)
         }

@@ -31,3 +31,8 @@ class DocumentTypeChecks(unittest.TestCase):
             self.assertIn("public.disk-image", declaration["UTTypeConformsTo"])
             self.assertEqual(declaration["UTTypeTagSpecification"]["public.filename-extension"], ext)
             self.assertTrue(any(uti in item["LSItemContentTypes"] for item in plist["CFBundleDocumentTypes"]))
+
+    def test_promotion_high_refresh_rate_is_enabled_on_iphone(self):
+        with (Path(__file__).resolve().parents[1] / "App" / "Info.plist").open("rb") as source:
+            plist = plistlib.load(source)
+        self.assertTrue(plist.get("CADisableMinimumFrameDurationOnPhone"))

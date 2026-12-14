@@ -12121,6 +12121,7 @@ object GameCatalog {
                 .setMessage(item.error)
                 .setPositiveButton(R.string.ok, null)
                 .show()
+                .also { HighRefreshRate.apply(it) }
             return
         }
         if (item.savedir == null) return
@@ -12130,6 +12131,7 @@ object GameCatalog {
                 .setMessage(R.string.link_error_not_readable)
                 .setPositiveButton(R.string.ok, null)
                 .show()
+                .also { HighRefreshRate.apply(it) }
             return
         }
         val cachedEngine = item.cachedEngine
@@ -12205,6 +12207,7 @@ object GameCatalog {
                 }
                 .setNegativeButton(R.string.cancel, null)
                 .show()
+                .also { HighRefreshRate.apply(it) }
             return
         }
 
@@ -12288,6 +12291,7 @@ object GameCatalog {
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
+            .also { HighRefreshRate.apply(it) }
     }
 
     private fun startXSystem4Activity(

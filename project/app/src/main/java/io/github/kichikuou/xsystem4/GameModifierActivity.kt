@@ -156,6 +156,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
             currentTarget.dirName == target.dirName
 
     private fun trackDialog(dlg: android.app.Dialog) {
+        HighRefreshRate.apply(dlg)
         trackedDialogs.removeAll { !it.isShowing }
         if (!trackedDialogs.contains(dlg)) {
             trackedDialogs.add(dlg)

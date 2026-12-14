@@ -74,6 +74,7 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         if (::descriptor.isInitialized) descriptor.accentColor else null
 
     private fun <T : Dialog> trackDialog(dlg: T): T {
+        HighRefreshRate.apply(dlg)
         if (dlg is AlertDialog && ::descriptor.isInitialized) {
             UiKit.tintAlertDialog(dlg, descriptor.accentColor)
         }

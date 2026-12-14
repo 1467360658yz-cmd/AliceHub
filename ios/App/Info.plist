@@ -96,6 +96,7 @@
   <key>BGTaskSchedulerPermittedIdentifiers</key>
   <array><string>io.github.alicehub.download.*</string></array>
   <key>UIRequiresFullScreen</key><true/>
+  <key>CADisableMinimumFrameDurationOnPhone</key><true/>
   <key>UIApplicationSupportsIndirectInputEvents</key><true/>
   <key>UIStatusBarHidden</key><true/>
   <key>UIViewControllerBasedStatusBarAppearance</key><false/>

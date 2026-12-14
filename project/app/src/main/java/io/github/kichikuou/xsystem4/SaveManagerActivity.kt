@@ -232,6 +232,7 @@ internal fun ensureGameNotRunning(activity: Activity, onProceed: () -> Unit) {
         }
         .setNegativeButton(R.string.cancel, null)
         .show()
+    HighRefreshRate.apply(dlg)
     (activity as? GameAccentHost)?.activeGameAccentColor()?.let { UiKit.tintAlertDialog(dlg, it) }
 }
 
@@ -1201,6 +1202,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
         currentAccentColor ?: scopedGameId?.let { GameCatalog.descriptorFor(this, it).accentColor }
 
     private fun <T : Dialog> trackDialog(dlg: T): T {
+        HighRefreshRate.apply(dlg)
         if (dlg is AlertDialog) {
             activeGameAccentColor()?.let { UiKit.tintAlertDialog(dlg, it) }
         }
@@ -2080,6 +2082,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                 setContentView(R.layout.progress_dialog)
                 // Save operations are short and cannot be moved to the background or cancelled.
                 findViewById<View>(R.id.action_bar)?.visibility = View.GONE
+                HighRefreshRate.apply(this)
                 show()
                 activeGameAccentColor()?.let { UiKit.tintProgressDialog(this, it) }
             }

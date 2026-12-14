@@ -661,7 +661,6 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         AppSettings.clearLegacyDownloadRoutePref(this)
         AppSettings.applyPlatformNightMode(this)
         setContentView(R.layout.launcher)
-        enableScrollRefresh(findViewById<ListView>(R.id.list))
         title = getString(R.string.select_game_title)
         initialState = savedInstanceState
         availableRelease = savedInstanceState?.getString(STATE_AVAILABLE_RELEASE)
@@ -1429,6 +1428,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
                     .setMessage(state.msgId)
                     .setPositiveButton(R.string.ok, null)
                     .show()
+                    .also { HighRefreshRate.apply(it) }
             }
         }
     }
@@ -1465,6 +1465,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
                 findViewById<Button>(R.id.btn_cancel_install)?.setOnClickListener {
                     gameList.cancelInstall()
                 }
+                HighRefreshRate.apply(this)
                 show()
             }
         }

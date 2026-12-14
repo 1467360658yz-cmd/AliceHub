@@ -10,9 +10,6 @@ import android.content.res.Resources
 import android.os.Build
 import android.os.Bundle
 import android.view.ContextThemeWrapper
-import android.view.MotionEvent
-import android.view.View
-import android.widget.AbsListView
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -952,23 +949,28 @@ open class ThemedActivity : Activity() {
         private val activityLabelResCache = ConcurrentHashMap<ComponentName, Int>()
     }
 
-    private var scrollRate: ScrollRefreshRate? = null
+    private val highRefreshRate by lazy { HighRefreshRate.WindowController(this) }
 
-    protected fun enableScrollRefresh(view: View) {
-        val rate = ScrollRefreshRate(window)
-        scrollRate = rate
-        if (view is AbsListView) view.setOnScrollListener(rate)
-        else view.setOnScrollChangeListener(rate)
+    override fun onStart() {
+        super.onStart()
+        highRefreshRate.startListening()
     }
 
-    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (ev.actionMasked == MotionEvent.ACTION_DOWN) scrollRate?.onTouchDown()
-        return super.dispatchTouchEvent(ev)
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        highRefreshRate.apply()
     }
 
-    override fun onPause() {
-        scrollRate?.active = false
-        super.onPause()
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            highRefreshRate.apply()
+        }
+    }
+
+    override fun onStop() {
+        highRefreshRate.stopListening()
+        super.onStop()
     }
 
     private var appliedThemeMode: Int = AppSettings.THEME_AUTO
@@ -992,6 +994,7 @@ open class ThemedActivity : Activity() {
         appliedEffectiveLang = AppSettings.resolveLocale(this).toLanguageTag()
         setTheme(AppSettings.resolveThemeRes(this, appliedColorPalette))
         super.onCreate(savedInstanceState)
+        highRefreshRate.apply()
         try {
             val cn = componentName
             val labelRes = activityLabelResCache[cn] ?: packageManager.getActivityInfo(cn, 0).labelRes.also {
@@ -1012,6 +1015,7 @@ open class ThemedActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        highRefreshRate.apply()
         if (isFinishing || isDestroyed || ThemeTransition.hasPendingFor(this)) return
         val currentMode = AppSettings.getThemeMode(this)
         val expectedBits = AppSettings.effectiveNightBits(currentMode)
@@ -1039,7 +1043,7 @@ open class ThemedActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        scrollRate?.active = true
+        highRefreshRate.apply()
         val currentMode = AppSettings.getThemeMode(this)
         val expectedBits = AppSettings.effectiveNightBits(currentMode)
         val actualBits = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
