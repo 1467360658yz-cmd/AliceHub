@@ -36,7 +36,7 @@ void texthook_message(const char *m);
 void texthook_newline(void);
 void texthook_nextpage(void);
 void texthook_keywait(void);
-#ifdef ALICEHUB_WINDOWS
+#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 bool texthook_windows_is_inject_enabled(void);
 char *texthook_windows_translate_for_inject(const char *utf8, bool cache_only);
 #endif

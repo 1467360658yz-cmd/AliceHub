@@ -28,7 +28,7 @@
 #include "scenario.h"
 #include "texthook.h"
 #include "nact.h"
-#ifdef ALICEHUB_WINDOWS
+#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 #include "../../cmake/windows/game_translation.h"
 
 static char subtitle_line[ALICEHUB_TRANSLATION_MAX + 1];
@@ -380,7 +380,7 @@ void texthook_message(const char *m) {
 	if (suppression_state == SUPPRESSING)
 		return;
 
-#ifdef ALICEHUB_WINDOWS
+#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 	if (alicehub_translation_mode() == 'S' && m && *m && strcmp(m, "\n")) {
 		char *utf8 = toUTF8(m);
 		if (utf8) {
@@ -424,7 +424,7 @@ void texthook_message(const char *m) {
 }
 
 void texthook_newline(void) {
-#ifdef ALICEHUB_WINDOWS
+#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 	flush_subtitle();
 #endif
 #ifdef __ANDROID__
@@ -449,7 +449,7 @@ void texthook_newline(void) {
 }
 
 void texthook_nextpage(void) {
-#ifdef ALICEHUB_WINDOWS
+#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 	flush_subtitle();
 #endif
 #ifdef __ANDROID__
@@ -474,7 +474,7 @@ void texthook_nextpage(void) {
 }
 
 void texthook_keywait(void) {
-#ifdef ALICEHUB_WINDOWS
+#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 	flush_subtitle();
 #endif
 #ifdef __ANDROID__

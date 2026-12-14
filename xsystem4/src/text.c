@@ -41,7 +41,7 @@
 #endif
 #include "vm.h"
 #include "xsystem4.h"
-#ifdef _WIN32
+#if defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX)
 #include <SDL.h>
 #include "input.h"
 #include "../../cmake/windows/game_translation.h"
@@ -296,7 +296,7 @@ static bool fnl_uses_ttf_substitute(void)
 {
 	// Only bypass a usable .fnl bitmap library when a user-picked Gothic TTF
 	// actually loaded (get_font() routes .fnl face >= 256 to font_ttf[FONT_GOTHIC]).
-#if defined(__ANDROID__) || defined(_WIN32)
+#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX)
 	if (text_inject_is_enabled())
 		return true;
 #endif
@@ -521,7 +521,7 @@ struct font_size *gfx_font_get_size(unsigned face, float size)
 
 static struct font_size *text_style_font_size(struct text_style *ts)
 {
-#if defined(__ANDROID__) || defined(_WIN32)
+#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX)
 	if (ts->font_size && text_inject_is_enabled() &&
 			ts->font_size->font && ts->font_size->font->charmap == CHARMAP_SJIS) {
 		if (fnl_substitute_count == 0)
@@ -1200,7 +1200,7 @@ int gfx_user_font_status(void)
 	return __atomic_load_n(&user_font_failed, __ATOMIC_ACQUIRE) ? 3 : 2;
 }
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX)
 bool text_capture_is_enabled(void)
 {
 	return alicehub_translation_mode() == 'S';
