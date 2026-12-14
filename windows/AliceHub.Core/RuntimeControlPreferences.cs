@@ -22,7 +22,7 @@ public sealed class RuntimeControlPreferences
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
-    public bool FloatingControlsEnabled { get; set; } = true;
+    public bool FloatingControlsEnabled { get; set; }
     public int GameSpeedPercent { get; set; } = DefaultSpeedPercent;
     public bool ShowCtrlShortcutPill { get; set; } = true;
     public bool ShowMovieSkipButton { get; set; } = true;

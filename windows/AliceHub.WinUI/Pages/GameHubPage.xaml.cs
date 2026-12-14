@@ -135,6 +135,8 @@ public sealed partial class GameHubPage : Page
         // F07: Actions
         ActionsHeader.Text = Strings.T(lang, "游戏操作", "Game Actions", "操作");
         InstalledActionsPanel.Visibility = _activeInstance is not null ? Visibility.Visible : Visibility.Collapsed;
+        InstanceSettingsPanel.Visibility = InstalledActionsPanel.Visibility;
+        InstanceSettingsPanel.Children.Clear();
         NotInstalledActionsPanel.Visibility = _activeInstance is null ? Visibility.Visible : Visibility.Collapsed;
 
         GoToStoreButton.Content = Strings.T(lang, "前往在线商店安装", "Install from Store", "ストアからインストール");
@@ -158,6 +160,13 @@ public sealed partial class GameHubPage : Page
                 ? Strings.T(lang, "移除链接", "Remove Link", "リンク解除")
                 : Strings.T(lang, "卸载实例", "Uninstall", "アンインストール");
             UninstallButton.IsEnabled = !activeIsRunning;
+
+            foreach (var (label, click) in GameSettingsActions.ForInstance(_activeInstance, this, Reload))
+            {
+                var button = new Button { Content = label, Style = (Style)Application.Current.Resources["HubSecondaryButton"] };
+                button.Click += click;
+                InstanceSettingsPanel.Children.Add(button);
+            }
 
             if (activeIsRunning)
             {

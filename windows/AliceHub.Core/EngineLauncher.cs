@@ -337,15 +337,26 @@ public static class EngineLauncher
                 psi.ArgumentList.Add("--joypad");
                 if (devConfig?.Xsystem4EchoMessages == true)
                     psi.ArgumentList.Add("--echo");
-                if (!string.IsNullOrWhiteSpace(xs4Gothic))
+                // CLI font options mean a user override and bypass the engine's GBK/Mai
+                // font selection. Keep packaged defaults in the environment instead.
+                if (customFont is not null)
                 {
                     psi.ArgumentList.Add("--font-gothic");
-                    psi.ArgumentList.Add(xs4Gothic);
-                }
-                if (!string.IsNullOrWhiteSpace(xs4Mincho))
-                {
+                    psi.ArgumentList.Add(customFont);
                     psi.ArgumentList.Add("--font-mincho");
-                    psi.ArgumentList.Add(xs4Mincho);
+                    psi.ArgumentList.Add(customFont);
+                }
+                else
+                {
+                    // Use one face across Simplified Chinese text, including shared JP/CN glyphs.
+                    string fonts = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
+                    string yaHei = Path.Combine(fonts, "msyh.ttc");
+                    string? chinese = fonts.Length > 0 && File.Exists(yaHei) ? yaHei : xs4Fallback;
+                    if (chinese is not null)
+                    {
+                        psi.Environment["XSYSTEM4_FONT_GOTHIC_SC"] = chinese;
+                        psi.Environment["XSYSTEM4_FONT_MINCHO_SC"] = chinese;
+                    }
                 }
                 if (!string.IsNullOrWhiteSpace(normalizedEncoding))
                 {
@@ -370,15 +381,13 @@ public static class EngineLauncher
                     psi.ArgumentList.Add("-gamefile");
                     psi.ArgumentList.Add(grFile);
                 }
-                if (!string.IsNullOrWhiteSpace(xs35Gothic))
+                // xsystem35 likewise promotes its Chinese fallback only for default fonts.
+                if (customFont is not null)
                 {
                     psi.ArgumentList.Add("-ttfont_gothic");
-                    psi.ArgumentList.Add(xs35Gothic);
-                }
-                if (!string.IsNullOrWhiteSpace(xs35Mincho))
-                {
+                    psi.ArgumentList.Add(customFont);
                     psi.ArgumentList.Add("-ttfont_mincho");
-                    psi.ArgumentList.Add(xs35Mincho);
+                    psi.ArgumentList.Add(customFont);
                 }
                 if (!string.IsNullOrWhiteSpace(normalizedEncoding))
                 {

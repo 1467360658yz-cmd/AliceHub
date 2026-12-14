@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using AliceHub.Core;
 using Microsoft.UI.Windowing;
@@ -9,10 +10,6 @@ namespace AliceHub.WinUI;
 
 public sealed partial class RuntimeControlWindow : Window
 {
-    private const int ExpandedWidth = 416;
-    private const int ExpandedHeight = 620;
-    private const int CompactWidth = 392;
-    private const int CompactHeight = 114;
     private const double DefaultCaptionInsetWidth = 48;
 
     private readonly RuntimeGameSession _session;
@@ -95,21 +92,40 @@ public sealed partial class RuntimeControlWindow : Window
         RootGrid.SizeChanged += (_, _) => UpdateHeaderCaptionInset();
         UpdateHeaderCaptionInset();
 
-        AppWindow.Resize(new SizeInt32(ExpandedWidth, ExpandedHeight));
+        FitWindow(restorePosition: true);
+    }
 
-        if (_session.Preferences.OverlayLeft is double left &&
-            _session.Preferences.OverlayTop is double top &&
-            left >= 0 && top >= 0)
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(nint hwnd);
+
+    private void FitWindow(bool restorePosition = false)
+    {
+        var position = AppWindow.Position;
+        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest);
+        if (restorePosition && _session.Preferences.OverlayLeft is double left &&
+            _session.Preferences.OverlayTop is double top)
         {
-            try
-            {
-                AppWindow.Move(new PointInt32((int)Math.Round(left), (int)Math.Round(top)));
-            }
-            catch
-            {
-                // Ignore out-of-bounds saved position on changed monitor layout.
-            }
+            position = new PointInt32((int)Math.Round(left), (int)Math.Round(top));
+            area = DisplayArea.GetFromPoint(position, DisplayAreaFallback.Nearest);
         }
+
+        // WorkArea is display-relative, while AppWindow.Position uses screen coordinates.
+        var work = area.WorkArea;
+        var bounds = area.OuterBounds;
+        var desktop = new System.Drawing.Rectangle(bounds.X + work.X, bounds.Y + work.Y, work.Width, work.Height);
+        void Place(uint dpi)
+        {
+            var rect = RuntimeControlLayout.Fit(desktop, position.X, position.Y, dpi, _isCollapsed);
+            AppWindow.MoveAndResize(new RectInt32(rect.X, rect.Y, rect.Width, rect.Height));
+        }
+
+        // XamlRoot may not exist yet. Restoring to a different monitor can change the window DPI.
+        nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        uint dpi = GetDpiForWindow(hwnd);
+        Place(dpi);
+        uint targetDpi = GetDpiForWindow(hwnd);
+        if (targetDpi != dpi)
+            Place(targetDpi);
     }
 
     private void UpdateHeaderCaptionInset()
@@ -900,9 +916,7 @@ public sealed partial class RuntimeControlWindow : Window
         CompactPillPanel.Visibility = _isCollapsed ? Visibility.Visible : Visibility.Collapsed;
         ExpandedScrollViewer.Visibility = _isCollapsed ? Visibility.Collapsed : Visibility.Visible;
 
-        AppWindow.Resize(_isCollapsed
-            ? new SizeInt32(CompactWidth, CompactHeight)
-            : new SizeInt32(ExpandedWidth, ExpandedHeight));
+        FitWindow();
     }
 
     private void CloseOverlayButton_Click(object sender, RoutedEventArgs e)
@@ -917,12 +931,9 @@ public sealed partial class RuntimeControlWindow : Window
         try
         {
             var pos = AppWindow.Position;
-            if (pos.X >= 0 && pos.Y >= 0)
-            {
-                _session.Preferences.OverlayLeft = pos.X;
-                _session.Preferences.OverlayTop = pos.Y;
-                _session.SavePreferences();
-            }
+            _session.Preferences.OverlayLeft = pos.X;
+            _session.Preferences.OverlayTop = pos.Y;
+            _session.SavePreferences();
         }
         catch
         {
