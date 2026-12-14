@@ -1,6 +1,6 @@
 #pragma once
 // Thin C++ facade over the shared AliceHub C core (cmake/switch/hub). Everything here calls the
-// same functions the Switch / AppImage hub uses, so the on-disk layout, save formats, online
+// same functions the Switch / Steam Deck hub uses, so the on-disk layout, save formats, online
 // installer, WebDAV protocol and update rules stay identical across clients.
 #include <QByteArray>
 #include <QList>

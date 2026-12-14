@@ -1,7 +1,7 @@
 # AliceHub Linux 桌面客户端（Qt 6 / Kirigami）
 
 普通桌面窗口形态的 AliceHub Linux 客户端（KDE 技术栈，GNOME 下同样可用），页面结构对标 Windows / macOS 客户端；
-与现有的手柄 / 掌机风格 SDL Hub（AppImage）**并存**，共用同一数据目录、引擎与 C 核心。设计与实现状态见 [DESIGN.md](DESIGN.md)。
+这是 AliceHub 官方的 **Linux 版**（发布为 `AliceHub-<sha>-linux-x86_64.flatpak`）；原来手柄 / 掌机风格的 SDL Hub AppImage 现为 **Steam Deck 版**（`AliceHub-<sha>-steamdeck-x86_64.AppImage`）。两者**并存**，共用同一数据目录、引擎与 C 核心。设计与实现状态见 [DESIGN.md](DESIGN.md)。
 
 ## 构建
 
@@ -16,7 +16,7 @@ ctest --test-dir build-desktop --output-on-failure
 ## 运行
 
 ```bash
-# 引擎（xsystem4 / xsystem35 / system3）可来自上游 cmake/linux 构建或 AppImage 的 usr/bin
+# 引擎（xsystem4 / xsystem35 / system3）可来自上游 cmake/linux 构建或 Steam Deck AppImage 的 usr/bin
 ALICEHUB_ENGINE_DIR=/path/to/engines ./build-desktop/alicehub-linux
 ./build-desktop/alicehub-linux --page store                 # 直达某页
 ./build-desktop/alicehub-linux --game "xsystem4/<文件夹名>"  # 打开某游戏详情
@@ -30,7 +30,7 @@ QT_QPA_PLATFORM=offscreen ./build-desktop/alicehub-linux --page library --screen
 性能 HUD 与 FPS 浮窗 / 手柄映射 / WebDAV 同步 / 更新下载 / 首次引导 / 隐私快捷键 / 数据迁移、缓存清理、字体、
 音频诊断 / 诊断包。完整对照表与已知限制见 DESIGN.md §3、§8。
 
-数据目录与 AppImage Hub 相同：`$ALICEHUB_DATA_DIR` > `$ALICEHUB_ROOT` > 可执行文件旁的 `AliceHub-data` > `$XDG_DATA_HOME/AliceHub`。
+数据目录与 Steam Deck 版相同：`$ALICEHUB_DATA_DIR` > `$ALICEHUB_ROOT` > 可执行文件旁的 `AliceHub-data` > `$XDG_DATA_HOME/AliceHub`。
 
 ## 截图
 

@@ -11,7 +11,7 @@ struct GameEntry : CoreGame {
 };
 
 // Source model backed by hub_library_scan() from the shared C core, so the desktop client, the
-// AppImage hub and the Switch build all see one library layout (<root>/<engine>/games/<name>).
+// Steam Deck hub and the Switch build all see one library layout (<root>/<engine>/games/<name>).
 class GameLibrary : public QAbstractListModel
 {
     Q_OBJECT

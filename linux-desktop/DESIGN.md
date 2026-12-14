@@ -11,7 +11,7 @@
 | 项 | 结论 |
 |---|---|
 | AliceHub 是什么 | 开源跨平台启动器，用 SDL2 原生引擎（system3-sdl2 / xsystem35 / xsystem4）运行 AliceSoft System 1–4 游戏，不含游戏本体，GPL-2.0 |
-| 上游已有的 Linux 版 | 有，但是 **SDL 自绘、手柄导航的 C 版 Hub（与 Nintendo Switch 共用 UI，面向 Steam Deck/掌机）**，以 AppImage 发布。这正是本需求要避开的形态 |
+| 上游已有的 Linux 版（现更名为 Steam Deck 版） | 有，但是 **SDL 自绘、手柄导航的 C 版 Hub（与 Nintendo Switch 共用 UI，面向 Steam Deck/掌机）**，以 AppImage 发布。这正是本需求要避开的形态 |
 | 本设计 | 新做 **桌面窗口版**：**KDE 技术栈 — Qt 6 / QML / Kirigami + C++**；页面结构对齐 Windows WinUI 版（功能最全）；复用上游已在 Linux 编译通过的 **C 核心模块** |
 | 实现状态 | 见 §8：导入 / 存档 / 在线安装队列 / WebDAV / 更新检查 / 多实例 / 启动入口与编码 / 封面 均已接入**未修改的**上游 C 核心；引擎启动按 `platform_linux.c` 的参数与环境变量契约；QtTest + ctest 覆盖设置、库扫描、启动计划、核心适配层与全部页面加载 |
 
@@ -29,8 +29,8 @@
 | `macos/` | macOS 13+ arm64 | SwiftUI/AppKit | 由 `macos/Scripts/port-pages.py` 从 `ios/App` **生成**共享页面（README：19 个文件直接编译、24 个经适配），外加 `macos/App/*` 桌面专有部分；自述“实验性” |
 | `windows/AliceHub.Core` | Windows x64 | **C# / .NET 8 类库**（约 70 个 .cs） | 业务核心：库、导入、存档、在线安装队列、WebDAV、更新、引擎启动、运行时控制… |
 | `windows/AliceHub.WinUI` | Windows x64 | WinUI 3 (Windows App SDK 1.6) + SkiaSharp | 界面：MainWindow + 9 个 Page + 若干对话框/浮窗 |
-| `cmake/switch/hub/`（约 2.7 万行 C） | Switch **与 Linux AppImage** | C, SDL2 自绘 UI | 业务模块 + 手柄式界面；`platform_linux.c` / `platform_win32.c` / `platform_switch.c` 三套平台层 |
-| `cmake/linux/` | Linux x86_64 | CMake + linuxdeploy | 现有 AppImage 构建；`alicehub.desktop` 分类 Game;Emulator |
+| `cmake/switch/hub/`（约 2.7 万行 C） | Switch **与 Steam Deck AppImage（原 Linux AppImage）** | C, SDL2 自绘 UI | 业务模块 + 手柄式界面；`platform_linux.c` / `platform_win32.c` / `platform_switch.c` 三套平台层 |
+| `cmake/linux/` | Linux x86_64 | CMake + linuxdeploy | Steam Deck AppImage 构建（原“Linux”）；`alicehub-steamdeck.desktop`（Name=AliceHub Steam Deck） |
 | `cmake/windows/game_modifier_win32.c` | 引擎侧 | C | 引擎内“运行时修改器”IPC（文件信箱）——**我只找到 Windows（`game_modifier_win32.c`）与 macOS（`cmake/macos/game_modifier.m`）的传输实现，未发现 Linux 版**（C/C++/ObjC 源中 `ALICEHUB_RUNTIME_IPC_DIR` 仅出现在 win32 文件）；引擎内的 `modifier.c` 本身是跨平台的 |
 | `docs/` `scripts/` | 网站 / 自建软件源 | HTML/JS/Python | alice.000.moe、store.000.moe |
 
@@ -116,7 +116,7 @@ SwiftUI `LauncherView` + 与 iOS 共享的页面；桌面增强：持久化下�
 | 11 | 设置：语言/主题/显示/音频/存储 | `AppSettings`（键名同 Windows，读-改-写保留未知键）；帧率 30/60/90/120、VSync、2D 渲染器、音频驱动（含 jack/dummy）、无设备静音回退、MIDI/SoundFont | ✅ | tst_settings、tst_launchplan（planDisplayAudioOverrides）、ui_page_settings |
 | 12 | 逐游戏覆盖设置 | `GameDisplayAudioOverrides`、`PerGameFonts`、编码、启动入口 | ✅ | tst_launchplan（launchUsesOverridesAndPrefs）、tst_features（字体） |
 | 13 | WebDAV 同步（含逐游戏选择、启动前拉取/退出后上传） | 核心 `webdav_sync.c`；密码存 Secret Service | ✅ | tst_core（配置/迁移）；真实服务器同步未在 CI 测 |
-| 14 | 更新检查 + 下载 | 核心 `update_check.c`；AppImage/压缩包可下载并校验大小+SHA-256+ELF 头；Flatpak/发行版只提示 | ✅ | tst_core、tst_features（下载/校验/篡改拒绝） |
+| 14 | 更新检查 + 下载 | 核心 `update_check.c`；匹配 `*-linux-x86_64.flatpak` 资产，下载并校验大小+SHA-256（拒绝 HTML 错误页），提示 `flatpak install --user`；沙箱内只提示，不会误取 Steam Deck AppImage | ✅ | tst_core、tst_features（下载/校验/篡改拒绝） |
 | 15 | 运行时控制（倍速、Ctrl 跳过、跳过动画、锁定、快捷指令、作弊码、数值/角色修改、一键强化、UI 缩放、重开、隐藏/显示） | 引擎侧 `cmake/linux/game_modifier_posix.c`（文件邮箱，替代 Win32 实现）；客户端 `RuntimeSession` + `RuntimePage`；预设取自 Windows `ModifierGameCatalog` 导出的 `modifier-catalog.json` | ✅ | tst_runtime（10 项，假引擎）、ui_screenshots_all（桩引擎走真实邮箱） |
 | 16 | 实时翻译 / 字幕浮窗 / 注入 | 引擎 → Unix 域套接字（`ALICEHUB_TRANSLATION_PIPE`）→ `TranslationManager` → OpenAI 兼容接口；字幕窗无边框置顶，可锁定穿透、暂停、重译；缓存；API Key 存 Secret Service | ✅ | tst_translation（8 项，含真实引擎侧帧协议探针）、ui_screenshots_all |
 | 17 | 性能 HUD | 读取 `ALICEHUB_PERF_TELEMETRY_FILE`（上游引擎已写），运行时页曲线 + 置顶 FPS 浮窗 | ✅（基准测试除外） | tst_runtime（perf）、ui_screenshots_all |
@@ -155,7 +155,7 @@ SwiftUI `LauncherView` + 与 iOS 共享的页面；桌面增强：持久化下�
 └──────────────────────────────────────────────────────────────┘
 ```
 
-原则：**界面全部重写，逻辑尽量不重写，协议/数据格式不变。** Linux 客户端读写的目录、settings.json、存档格式、MOD 标记文件（`.alicehub-*`）与现有 AppImage 版兼容；与 Windows 的 `settings.json` 仅共享字段名，目录布局不同（见 §1.5）。
+原则：**界面全部重写，逻辑尽量不重写，协议/数据格式不变。** Linux 客户端读写的目录、settings.json、存档格式、MOD 标记文件（`.alicehub-*`）与 Steam Deck 版（原 Linux AppImage）兼容；与 Windows 的 `settings.json` 仅共享字段名，目录布局不同（见 §1.5）。
 
 ### 4.2 复用 / 重写清单
 
@@ -247,7 +247,7 @@ webdav_sync.c  controller_profile.c  support_files.c  support_text.c  runtime_ca
 | 引擎二进制 | `$ALICEHUB_ENGINE_DIR` ｜ `$APPDIR/usr/lib/alicehub` ｜ `<exe>/engines` ｜ `/app/lib/alicehub`（Flatpak）｜ `/usr/lib/alicehub` |
 | 共享字体/SoundFont | `ALICEHUB_ASSET_DIR` ｜ `$APPDIR/usr/share/alicehub` ｜ `/usr/share/alicehub` |
 
-Flatpak 下 `XDG_DATA_HOME` 指向 `~/.var/app/org.alicehub.AliceHub/data`；若要与 AppImage 版共用游戏库，需授权 `--filesystem=~/.local/share/AliceHub` 或在设置里改数据目录。
+Flatpak 下 `XDG_DATA_HOME` 指向 `~/.var/app/org.alicehub.AliceHub/data`；若要与 Steam Deck 版共用游戏库，需授权 `--filesystem=~/.local/share/AliceHub` 或在设置里改数据目录。
 
 ### 6.2 托盘与通知
 
@@ -332,7 +332,7 @@ linux-desktop/
 └─ data/  packaging/  docs/screenshots/
 ```
 
-不改动上游任何已有文件；AppImage（`cmake/linux`）与 Switch 构建不受影响。CI：`.github/workflows/linux-desktop.yml`（仅在 `linux-desktop/**`、`cmake/switch/hub/**` 等相关路径变化时运行）。
+除文末“Linux / Steam Deck 更名”一节所列改动外不改动上游逻辑；Steam Deck AppImage（`cmake/linux`）与 Switch 构建继续由 build.yml 构建。CI：`.github/workflows/linux-desktop.yml`（仅在 `linux-desktop/**`、`cmake/switch/hub/**` 等相关路径变化时运行）。
 
 ---
 
@@ -357,7 +357,7 @@ linux-desktop/
 **已知限制**：
 1. 没有可再分发的游戏数据，游戏内的实际效果（锁血、改数值、注入翻译等）没有用真实游戏跑过；协议两端分别用假引擎/桩引擎和引擎侧代码探针测试。
 2. 渲染基准测试（Windows `--render-benchmark`）未移植：Linux 版 xsystem4 走 GLES，没有对应的基准入口。
-3. Windows 输入配置里的摇杆死区/灵敏度不在共享的 `controller_profile` 格式中，Linux 不提供（Switch/AppImage 同样没有）。
+3. Windows 输入配置里的摇杆死区/灵敏度不在共享的 `controller_profile` 格式中，Linux 不提供（Switch/Steam Deck 同样没有）。
 4. 全局快捷键只在有 kglobalaccel 的桌面（Plasma）可用；GNOME 等只在窗口内生效（未实现 xdg-desktop-portal GlobalShortcuts）。
 5. Wayland 下字幕窗、FPS 浮窗不能保证置顶或指定位置（由合成器决定）。
 6. 在线 MOD 安装、WebDAV 真实同步依赖外部服务器，CI 只测本地安装、配置和拦截逻辑。
@@ -384,4 +384,16 @@ linux-desktop/
 
 ## 10. 与现有 Linux Hub 的关系
 
-本客户端**不替代**现有 AppImage（掌机/手柄形态仍有用户）。两者共用数据目录与引擎，可并存。命名：二进制 `alicehub-linux`、app-id `org.alicehub.AliceHub`（现有 AppImage 的 desktop 为 `alicehub.desktop`，不冲突）。
+本客户端是官方 **Linux 版**；原 SDL/手柄 AppImage 更名为 **Steam Deck 版**并继续发布（掌机/手柄形态仍有用户）。两者共用数据目录与引擎，可并存。命名：二进制 `alicehub-linux`、app-id `org.alicehub.AliceHub`；Steam Deck 版的 desktop 为 `alicehub-steamdeck.desktop`，不冲突。
+
+### Linux / Steam Deck 更名（发布与兼容）
+
+| 项目 | Linux（本客户端） | Steam Deck（原“Linux”） |
+| --- | --- | --- |
+| CI | `linux-desktop.yml`：Build + test、Build Linux Flatpak | `build.yml` 作业 `steamdeck`（Build Steam Deck AppImage） |
+| CI 产物 | `AliceHub-linux-x86_64`（`AliceHub-<sha>-linux-x86_64.flatpak`） | `AliceHub-steamdeck-x86_64`（`AliceHub-<sha>-steamdeck-x86_64.AppImage`） |
+| 自建源 | `store.000.moe/linux-flatpak/latest.json` | `store.000.moe/steamdeck/latest.json`；`linux/latest.json` 保留为兼容别名 |
+| 更新匹配 | `linux-x86_64.flatpak` | 先 `steamdeck-x86_64.AppImage`，旧发布回退 `.AppImage` |
+| 界面标识 | KDE 应用 “AliceHub” | 窗口标题 “AliceHub Steam Deck”、徽标 “STEAM DECK HUB”、平台名 “Steam Deck” |
+
+兼容性：旧版 Steam Deck（当时叫 Linux）客户端按“第一个 `.AppImage` 资产”和 `linux/latest.json` 更新，因此 Linux 版刻意不用 AppImage 格式，且 `linux/latest.json` 继续指向 Steam Deck AppImage；数据目录（`~/.local/share/AliceHub`）与 `ALICEHUB_DATA_DIR` 不变。

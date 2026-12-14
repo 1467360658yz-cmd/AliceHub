@@ -20,7 +20,8 @@
     <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-macOS%2013%2B%20%28arm64%29-000000.svg" alt="macOS 13+ Apple Silicon" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Windows%20%28x64%20EXE%29-0078D4.svg" alt="Windows x64 EXE" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Nintendo%20Switch-E60012.svg" alt="Nintendo Switch homebrew" /></a>
-    <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Linux%20%28x86__64%20AppImage%29-FCC624.svg" alt="Linux x86_64 AppImage" /></a>
+    <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Linux%20%28KDE%20Flatpak%29-FCC624.svg" alt="Linux x86_64 Flatpak (KDE desktop)" /></a>
+    <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Steam%20Deck%20%28AppImage%29-1A9FFF.svg" alt="Steam Deck x86_64 AppImage" /></a>
   </p>
   <a href="https://trendshift.io/repositories/380483?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-380483" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/380483/daily?language=C" alt="TomorrowX6/AliceHub | Trendshift" width="250" height="55" /></a>
   <p><strong>简体中文</strong> | <a href="README.en.md"><strong>English</strong></a> | <a href="README.ja.md"><strong>日本語</strong></a></p>
@@ -28,7 +29,7 @@
 
 ---
 
-**AliceHub** 是在 **Android、iOS / iPadOS、macOS（Apple Silicon）、Windows x64、Nintendo Switch 与 Linux（含 Steam Deck）** 上原生运行 AliceSoft **System 1–4** 作品的开源启动器。基于 SDL2 原生执行，无需 Wine、Winlator 或 x86 转译。**应用不包含任何游戏本体**，请自行准备合法取得的游戏文件。
+**AliceHub** 是在 **Android、iOS / iPadOS、macOS（Apple Silicon）、Windows x64、Nintendo Switch、Linux 与 Steam Deck** 上原生运行 AliceSoft **System 1–4** 作品的开源启动器。基于 SDL2 原生执行，无需 Wine、Winlator 或 x86 转译。**应用不包含任何游戏本体**，请自行准备合法取得的游戏文件。
 
 ## 核心特性
 
@@ -49,7 +50,8 @@
 | **macOS** | macOS 13+ · Apple Silicon (`arm64`) | `*-macos-arm64.zip` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#macos) |
 | **Nintendo Switch** | Homebrew（应用模式） | `*.zip`（4 个 NRO） | [HBAS](https://store.000.moe/#hbas)：`https://store.000.moe/hbas` |
 | **Windows** | Windows 10 (19041+) / 11 · x64 | `*-windows-x86_64-setup.exe` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#windows) |
-| **Linux** | Ubuntu 22.04+ / Debian 12+ / Steam Deck · `x86_64` | `*.AppImage` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#linux) |
+| **Linux**（KDE 桌面版） | 带 Flatpak 的 x86_64 桌面发行版（KDE Plasma / GNOME 等） | `*-linux-x86_64.flatpak` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#linux-flatpak) |
+| **Steam Deck**（手柄版） | Steam Deck / SteamOS 及 glibc 2.35+ 的 x86_64 Linux · 手柄界面（与 Switch 版相同） | `*-steamdeck-x86_64.AppImage` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#steamdeck) |
 
 - **F-Droid SHA-256 指纹**：`48620D9F64F02B26196550D138B7014D24B3C22C2C2DC168F0838ACC454ACDFA`
 - **Switch HBAS**：下载 [`repos.json`](https://store.000.moe/hbas/repos.json) 放至 SD 卡 `/switch/appstore/.get/repos.json` 即可在商店内安装与更新。
@@ -129,10 +131,28 @@
 </details>
 
 <details>
-<summary><strong>Linux（含 Steam Deck）详细安装教程</strong></summary>
+<summary><strong>Linux 桌面版（KDE）安装教程</strong></summary>
+
+Linux 版是基于 KDE Kirigami（Qt 6）的原生桌面客户端，功能与 Windows / macOS 版一致，详见 [`linux-desktop/README.md`](linux-desktop/README.md)。
+
+1. 在 [最新 Release](https://github.com/TomorrowX6/AliceHub/releases/latest) 下载 `AliceHub-*-linux-x86_64.flatpak`。
+2. 安装并启动（首次会从 Flathub 拉取 `org.kde.Platform//6.8` 运行时）：
+   ```bash
+   flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+   flatpak install --user AliceHub-*-linux-x86_64.flatpak
+   flatpak run org.alicehub.AliceHub
+   ```
+3. 与 Steam Deck 版共用 `~/.local/share/AliceHub` 下的游戏库与存档。
+
+</details>
+
+<details>
+<summary><strong>Steam Deck 版（手柄界面 AppImage）安装教程</strong></summary>
+
+Steam Deck 版即原来的「Linux AppImage」，手柄优先、界面与 Switch 版相同；同样可在其他 x86_64 Linux 上运行。
 
 1. **下载并运行 AppImage**
-   - 在 [最新 Release](https://github.com/TomorrowX6/AliceHub/releases/latest) 下载 `AliceHub-*-x86_64.AppImage`（需 `x86_64` 与 glibc 2.35+，如 Ubuntu 22.04+ / Debian 12+ / Arch / SteamOS）。
+   - 在 [最新 Release](https://github.com/TomorrowX6/AliceHub/releases/latest) 下载 `AliceHub-*-steamdeck-x86_64.AppImage`（旧版本发布中名为 `AliceHub-*-x86_64.AppImage`；需 `x86_64` 与 glibc 2.35+，如 SteamOS / Ubuntu 22.04+ / Debian 12+ / Arch）。
    - 赋予执行权限并启动：
      ```bash
      chmod +x AliceHub-*.AppImage
@@ -148,7 +168,7 @@
 </details>
 
 <details>
-<summary><strong>从源码构建（Android / iOS / macOS / Switch / Linux）</strong></summary>
+<summary><strong>从源码构建（Android / iOS / macOS / Switch / Linux / Steam Deck）</strong></summary>
 
 ### Android APK
 
@@ -194,15 +214,19 @@ cmake --build build-switch --parallel 2
 # 输出：build-switch/artifacts/*.nro
 ```
 
-### Linux AppImage
+### Linux 桌面版（KDE）
+
+见 [`linux-desktop/README.md`](linux-desktop/README.md)（Qt 6.8 + KF6 Kirigami，CMake 构建，`linux-desktop/packaging/org.alicehub.AliceHub.yml` 打包 Flatpak）。
+
+### Steam Deck AppImage
 
 需要 Linux（Ubuntu 22.04+ / Debian 12+，glibc 2.35+）、CMake 3.18+、Ninja、Python 3（含 Pillow）及 SDL2 / SDL2_mixer / FreeType / libarchive / libcurl / libsndfile / libxml2 / OpenGL ES 开发库：
 
 ```bash
 cmake -G Ninja -S cmake/linux -B build-linux -DCMAKE_BUILD_TYPE=Release
 cmake --build build-linux --parallel
-./cmake/linux/build-appimage.sh build-linux AliceHub-x86_64.AppImage
-# 输出：AliceHub-x86_64.AppImage
+./cmake/linux/build-appimage.sh build-linux AliceHub-steamdeck-x86_64.AppImage
+# 输出：AliceHub-steamdeck-x86_64.AppImage
 ```
 
 </details>

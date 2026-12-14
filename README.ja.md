@@ -14,7 +14,8 @@
     <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-iOS%2015%2B-007AFF.svg" alt="iOS 15+" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Windows%20%28x64%20EXE%29-0078D4.svg" alt="Windows x64 EXE" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Nintendo%20Switch-E60012.svg" alt="Nintendo Switch homebrew" /></a>
-    <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Linux%20%28x86__64%20AppImage%29-FCC624.svg" alt="Linux x86_64 AppImage" /></a>
+    <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Linux%20%28KDE%20Flatpak%29-FCC624.svg" alt="Linux x86_64 Flatpak (KDE desktop)" /></a>
+    <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Steam%20Deck%20%28AppImage%29-1A9FFF.svg" alt="Steam Deck x86_64 AppImage" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-macOS%2013%2B%20%28arm64%29-000000.svg" alt="macOS 13+ Apple Silicon" /></a>
   </p>
   <p><a href="README.md"><strong>简体中文</strong></a> | <a href="README.en.md"><strong>English</strong></a> | <strong>日本語</strong></p>
@@ -22,7 +23,7 @@
 
 ---
 
-**AliceHub** は、アリスソフトの **System 1–4** 作品を **Android・iOS / iPadOS・macOS（Apple Silicon）・Windows x64・Nintendo Switch（Homebrew）・Linux（Steam Deck 対応）** でネイティブ実行・管理するオープンソースランチャーです。SDL2 でネイティブ動作し、Wine・Winlator・x86 変換は不要です。**ゲームデータは含まれません**。利用権のあるゲームファイルをご用意ください。
+**AliceHub** は、アリスソフトの **System 1–4** 作品を **Android・iOS / iPadOS・macOS（Apple Silicon）・Windows x64・Nintendo Switch（Homebrew）・Linux・Steam Deck** でネイティブ実行・管理するオープンソースランチャーです。SDL2 でネイティブ動作し、Wine・Winlator・x86 変換は不要です。**ゲームデータは含まれません**。利用権のあるゲームファイルをご用意ください。
 
 ## ダウンロード・公式セルフホストストア
 
@@ -35,7 +36,8 @@
 | **macOS** | macOS 13+ · Apple Silicon (`arm64`) | `*-macos-arm64.zip`（展開して `/Applications` へ） | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#macos) |
 | **Nintendo Switch** | Homebrew（アプリモード推奨） | `*.zip`（4つの NRO を `/switch/` へ） | [HBAS](https://store.000.moe/#hbas)：`https://store.000.moe/hbas`（[`repos.json`](https://store.000.moe/hbas/repos.json)） |
 | **Windows** | Windows 10 (19041+) / 11 · x64 | `*-windows-x86_64-setup.exe` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#windows) |
-| **Linux** | Ubuntu 22.04+ / Debian 12+ / Arch / Fedora / Steam Deck · `x86_64`（glibc 2.35+） | `*.AppImage`（単一ファイルで直接実行） | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#linux) |
+| **Linux**（KDE デスクトップ版） | Flatpak が使える x86_64 デスクトップ（KDE Plasma / GNOME など） | `*-linux-x86_64.flatpak` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#linux-flatpak) |
+| **Steam Deck**（ゲームパッド版） | Steam Deck / SteamOS および glibc 2.35+ の x86_64 Linux・Switch 版と同じ UI | `*-steamdeck-x86_64.AppImage`（単一ファイルで直接実行） | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#steamdeck) |
 
 - **F-Droid SHA-256 フィンガープリント**：`48620D9F64F02B26196550D138B7014D24B3C22C2C2DC168F0838ACC454ACDFA`
 - **Switch HBAS**：[`repos.json`](https://store.000.moe/hbas/repos.json) を SD カードの `/switch/appstore/.get/repos.json` へ配置するか、既存ファイルへリポジトリを追加してください。
@@ -54,12 +56,13 @@
 - **Android**：APK を導入し、右上メニューからゲームを取り込んで起動します。設定でアプリ専用／共有フォルダ（`内部ストレージ → AliceHub`）を切り替えられます。
 - **iOS / iPadOS**：SideStore・AltStore・Sideloadly 等で署名してサイドロードし、アプリ内インポートまたは「ファイル」アプリで `AliceHub → Games` へ配置して起動します。
 - **Nintendo Switch**：`AliceHub.nro`・`system3.nro`・`xsystem35.nro`・`xsystem4.nro` を SD カードの `/switch/` に配置し、アプリモードで **AliceHub** を起動。**Y** で設定からローカル取り込み、または `/switch/alicehub/<system3|xsystem35|xsystem4>/games/<ゲーム>/` へ配置します。プレイ中は **L + R**（Joy-Con 横持ち時は **SL + SR**）でメニューを開けます。
-- **Linux（Steam Deck 対応）**：`AliceHub-*.AppImage` をダウンロード後、`chmod +x AliceHub-*.AppImage && ./AliceHub-*.AppImage` で起動します。データは既定で `~/.local/share/AliceHub` に保存されます（環境変数 `ALICEHUB_DATA_DIR` で変更可能）。プレイ中は **F1** またはコントローラーの **LB + RB** でゲーム内メニューを開けます。
+- **Linux（KDE デスクトップ版）**：Windows／macOS 版と同等機能の Kirigami（Qt 6）ネイティブクライアントです（[`linux-desktop/README.md`](linux-desktop/README.md)）。`flatpak install --user AliceHub-*-linux-x86_64.flatpak` でインストールし、`flatpak run org.alicehub.AliceHub` で起動します。
+- **Steam Deck**（旧「Linux AppImage」）：`AliceHub-*-steamdeck-x86_64.AppImage`（旧リリースでは `AliceHub-*-x86_64.AppImage`）をダウンロード後、`chmod +x` して起動します。データは既定で `~/.local/share/AliceHub` に保存されます（環境変数 `ALICEHUB_DATA_DIR` で変更可能）。プレイ中は **F1** またはコントローラーの **LB + RB** でゲーム内メニューを開けます。
 
 > 各プラットフォームとも**オンラインダウンロード**は初期状態で無効です。設定で規約に同意してから有効化できます。
 
 <details>
-<summary><strong>ソースからのビルド（Android / iOS / Nintendo Switch / Linux）</strong></summary>
+<summary><strong>ソースからのビルド（Android / iOS / Nintendo Switch / Linux / Steam Deck）</strong></summary>
 
 ### Android APK
 
@@ -94,15 +97,19 @@ cmake --build build-switch --parallel 2
 # 出力：build-switch/artifacts/*.nro
 ```
 
-### Linux AppImage
+### Linux デスクトップ版（KDE）
+
+[`linux-desktop/README.md`](linux-desktop/README.md) を参照（Qt 6.8 + KF6 Kirigami、CMake、Flatpak マニフェストは `linux-desktop/packaging/`）。
+
+### Steam Deck AppImage
 
 Linux（glibc 2.35+・Steam Deck 互換のため Ubuntu 22.04+ / Debian 12+ 推奨）・CMake 3.18+・Ninja・Python 3（Pillow 含む）・SDL2 / SDL2_mixer / FreeType / libarchive / libcurl / libsndfile / libxml2 / OpenGL ES の開発ライブラリが必要です：
 
 ```bash
 cmake -G Ninja -S cmake/linux -B build-linux -DCMAKE_BUILD_TYPE=Release
 cmake --build build-linux --parallel
-./cmake/linux/build-appimage.sh build-linux AliceHub-x86_64.AppImage
-# 出力：AliceHub-x86_64.AppImage
+./cmake/linux/build-appimage.sh build-linux AliceHub-steamdeck-x86_64.AppImage
+# 出力：AliceHub-steamdeck-x86_64.AppImage
 ```
 
 </details>
