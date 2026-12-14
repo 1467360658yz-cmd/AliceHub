@@ -34,10 +34,18 @@ private struct HubLocaleProbe: View {
 
 private var engineLaunches = [String]()
 private var engineSavePaths = [String]()
-private var lastEngineUpscaler: (engine: GameEngine, mode: String?)?
+private var lastEngineUpscaler: (engine: GameEngine, mode: String?, strength: String?, deblur: String?, antiRing: String?, minScale: String?)?
 
 private func recordUpscaler(for engine: GameEngine) {
-    lastEngineUpscaler = (engine, getenv("ALICEHUB_UPSCALER").map { String(cString: $0) })
+    func env(_ key: String) -> String? { getenv(key).map { String(cString: $0) } }
+    lastEngineUpscaler = (
+        engine,
+        env("ALICEHUB_UPSCALER"),
+        env("ALICEHUB_UPSCALER_STRENGTH"),
+        env("ALICEHUB_UPSCALER_DEBLUR"),
+        env("ALICEHUB_UPSCALER_ANTI_RING"),
+        env("ALICEHUB_UPSCALER_MIN_SCALE")
+    )
 }
 
 func xsystem4_main(_ argc: Int32, _ argv: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> Int32 {
@@ -1272,10 +1280,10 @@ struct LibraryChecks {
     static func checkRelaunch(_ documents: URL) throws {
         let library = GameLibrary(documents: documents)
         let originalDirectory = FileManager.default.currentDirectoryPath
-        let fixtures: [(name: String, engine: GameEngine, files: [String], upscaler: GameLibrary.GameUpscaler)] = [
-            ("First", .system4, ["First.ain"], .anime4k),
-            ("Classic", .legacySystem3, ["ADISK.DAT", "ACG.DAT"], .nearest),
-            ("Midway", .system3, ["testSA.ALD"], .lanczos),
+        let fixtures: [(name: String, engine: GameEngine, files: [String], config: GameLibrary.GameUpscalingConfig)] = [
+            ("First", .system4, ["First.ain"], GameLibrary.GameUpscalingConfig(mode: .anime4k, strength: 130, deblur: 50, antiRinging: true, minScalePercent: 110)),
+            ("Classic", .legacySystem3, ["ADISK.DAT", "ACG.DAT"], .defaults(for: .nearest)),
+            ("Midway", .system3, ["testSA.ALD"], GameLibrary.GameUpscalingConfig(mode: .cas, strength: 90, deblur: 0, antiRinging: false, minScalePercent: 100)),
             ("Second", .system4, ["Second.ain"], .standard),
         ]
         defer {
@@ -1291,7 +1299,8 @@ struct LibraryChecks {
                 try Data().write(to: folder.appendingPathComponent(filename))
             }
             let game = Game(url: folder)
-            library.setUpscaler(fixture.upscaler, for: game)
+            library.setUpscalingConfig(fixture.config, for: game)
+            precondition(library.upscalingConfig(for: game) == fixture.config.normalized())
             library.launch(game)
             precondition(library.launching)
             let deadline = Date().addingTimeInterval(2)
@@ -1300,8 +1309,14 @@ struct LibraryChecks {
             }
             precondition(!library.launching && library.error == nil)
             precondition(lastEngineUpscaler?.engine == fixture.engine)
-            precondition(lastEngineUpscaler?.mode == fixture.upscaler.rawValue)
-            precondition(getenv("ALICEHUB_UPSCALER") == nil)
+            precondition(lastEngineUpscaler?.mode == fixture.config.mode.rawValue)
+            precondition(lastEngineUpscaler?.strength == (fixture.config.mode.supportsStrength ? String(fixture.config.strength) : nil))
+            precondition(lastEngineUpscaler?.deblur == (fixture.config.mode.supportsDeblur ? String(fixture.config.deblur) : nil))
+            precondition(lastEngineUpscaler?.antiRing == (fixture.config.mode.supportsAntiRinging ? (fixture.config.antiRinging ? "1" : "0") : nil))
+            precondition(lastEngineUpscaler?.minScale == (fixture.config.mode == .standard ? nil : String(fixture.config.minScalePercent)))
+            for key in GameLibrary.GameUpscaler.allEnvironmentKeys {
+                precondition(getenv(key) == nil)
+            }
             if fixture.engine == .system4 {
                 let target = folder.appendingPathComponent(fixture.files[0])
                 let launchedTarget = engineLaunches.last.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }

@@ -2914,7 +2914,7 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                 if (unlinkedKey != null) {
                     System4BootEntry.clearSelectedEntry(appContext, item.path)
                     GameTextEncoding.clear(appContext, item.path)
-                    GameUpscaling.set(appContext, unlinkedKey, GameUpscaling.DEFAULT)
+                    GameUpscaling.clear(appContext, item.path)
                     items.removeAll { it.path.absolutePath == key }
                     removeItemSignature(key)
                     bumpDataVersion()
@@ -2935,7 +2935,7 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
                 if (deletedKey != null) {
                     System4BootEntry.clearSelectedEntry(appContext, item.path)
                     GameTextEncoding.clear(appContext, item.path)
-                    GameUpscaling.set(appContext, deletedKey, GameUpscaling.DEFAULT)
+                    GameUpscaling.clear(appContext, item.path)
                     items.removeAll { it.path.absolutePath == key }
                     removeItemSignature(key)
                     bumpDataVersion()

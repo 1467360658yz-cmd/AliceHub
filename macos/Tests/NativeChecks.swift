@@ -162,13 +162,17 @@ import Foundation
         let modernR10Game = legacyLib.games.first(where: { $0.url.standardizedFileURL.path == modernR10.standardizedFileURL.path })!
         let legacyR10Game = legacyLib.games.first(where: { $0.url.standardizedFileURL.path == legacyR10.standardizedFileURL.path })!
         precondition(modernR10Game.id == "Rance10" && legacyR10Game.id == "xsystem4/games/Rance10", "IDs: modern=\(modernR10Game.id) legacy=\(legacyR10Game.id)")
-        let modernUpscaler = legacyLib.upscaler(for: modernR10Game)
-        legacyLib.setUpscaler(.lanczos, for: legacyR10Game)
-        precondition(legacyLib.upscaler(for: modernR10Game) == modernUpscaler)
+        let modernUpscaler = legacyLib.upscalingConfig(for: modernR10Game)
+        let customLanczos = GameLibrary.GameUpscalingConfig(mode: .lanczos, strength: 35, deblur: 0, antiRinging: true, minScalePercent: 115)
+        legacyLib.setUpscalingConfig(customLanczos, for: legacyR10Game)
+        precondition(legacyLib.upscalingConfig(for: modernR10Game) == modernUpscaler)
         let legacyR10Plan = try MacLaunchPlan(game: legacyR10Game, library: legacyLib, root: legacyRoot,
             resources: legacyRoot.appendingPathComponent("Resources"), binaries: legacyRoot.appendingPathComponent("MacOS"),
             saves: legacyLib.savesDirectory(for: legacyR10Game), errorFile: legacyRoot.appendingPathComponent("error.txt"))
         precondition(legacyR10Plan.environment["ALICEHUB_UPSCALER"] == "lanczos")
+        precondition(legacyR10Plan.environment["ALICEHUB_UPSCALER_STRENGTH"] == "35")
+        precondition(legacyR10Plan.environment["ALICEHUB_UPSCALER_ANTI_RING"] == "1")
+        precondition(legacyR10Plan.environment["ALICEHUB_UPSCALER_MIN_SCALE"] == "115")
         // Unambiguous legacy launch preference migration (bootEntry + textEncoding).
         let legacyBootKey = "hub.system4BootEntry.Haruurare"
         let legacyEncKey = "hub.textEncoding.Haruurare"

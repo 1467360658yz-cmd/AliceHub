@@ -26,20 +26,75 @@ static const char *upscaler_display_label(HubUpscaler mode)
 {
     switch (mode) {
     case HUB_UPSCALER_ANIME4K: return "Anime4K";
+    case HUB_UPSCALER_CAS: return "FidelityFX CAS";
     case HUB_UPSCALER_LANCZOS: return "Lanczos";
     case HUB_UPSCALER_NEAREST: return hub_tr("最近邻", "最近傍補間", "Nearest neighbor");
     default: return hub_tr("默认", "既定", "Default");
     }
 }
 
+typedef struct {
+    const char *zh, *ja, *en;
+    HubUpscalingConfig cfg;
+} UpscalerPreset;
+
+static const UpscalerPreset upscaler_presets[] = {
+    {"默认原画", "標準原画", "Original", {HUB_UPSCALER_DEFAULT, 0, 0, false, 100}},
+    {"动漫均衡", "アニメ標準", "Anime Balanced", {HUB_UPSCALER_ANIME4K, 80, 0, true, 120}},
+    {"线条极清", "線画くっきり", "Crisp Lines", {HUB_UPSCALER_ANIME4K, 130, 50, true, 110}},
+    {"锐利文字", "文字シャープ", "Sharp Text", {HUB_UPSCALER_CAS, 85, 0, false, 100}},
+    {"高清平滑", "HD スムーズ", "HD Smooth", {HUB_UPSCALER_LANCZOS, 20, 0, true, 100}},
+    {"复古像素", "レトロドット", "Retro Pixel", {HUB_UPSCALER_NEAREST, 0, 0, false, 100}},
+};
+#define UPSCALER_PRESET_COUNT (sizeof(upscaler_presets) / sizeof(*upscaler_presets))
+
+static int upscaler_matching_preset(const HubUpscalingConfig *cfg)
+{
+    for (size_t i = 0; i < UPSCALER_PRESET_COUNT; ++i) {
+        const HubUpscalingConfig *p = &upscaler_presets[i].cfg;
+        if (cfg->mode == p->mode && cfg->strength == p->strength &&
+            cfg->deblur == p->deblur && cfg->anti_ring == p->anti_ring &&
+            cfg->min_scale_pct == p->min_scale_pct)
+            return (int)i;
+    }
+    return -1;
+}
+
 static HubBootEntries entries;
 static bool loaded;
 static size_t selected;
 static HubTextEncoding selected_encoding;
-static HubUpscaler selected_upscaler;
+static HubUpscalingConfig selected_upscaler;
+static char upscaler_summary_buf[64];
+static char upscaler_value_bufs[7][64];
 static const HubActionEntry *cached_actions[32];
 static size_t cached_action_count;
 static bool cached_actions_valid;
+
+static const char *upscaler_summary_label(const HubUpscalingConfig *cfg)
+{
+    const char *label = upscaler_display_label(cfg->mode);
+    switch (cfg->mode) {
+    case HUB_UPSCALER_ANIME4K:
+        if (cfg->deblur > 0)
+            snprintf(upscaler_summary_buf, sizeof(upscaler_summary_buf), "%s %d%% · +%d%%",
+                     label, cfg->strength, cfg->deblur);
+        else
+            snprintf(upscaler_summary_buf, sizeof(upscaler_summary_buf), "%s %d%%", label, cfg->strength);
+        return upscaler_summary_buf;
+    case HUB_UPSCALER_CAS:
+        snprintf(upscaler_summary_buf, sizeof(upscaler_summary_buf), "%s %d%%", label, cfg->strength);
+        return upscaler_summary_buf;
+    case HUB_UPSCALER_LANCZOS:
+        if (cfg->strength > 0) {
+            snprintf(upscaler_summary_buf, sizeof(upscaler_summary_buf), "%s +%d%%", label, cfg->strength);
+            return upscaler_summary_buf;
+        }
+        return label;
+    default:
+        return label;
+    }
+}
 
 void hub_details_invalidate(void)
 {
@@ -47,7 +102,7 @@ void hub_details_invalidate(void)
     loaded = false;
     selected = 0;
     selected_encoding = HUB_ENCODING_AUTO;
-    selected_upscaler = HUB_UPSCALER_DEFAULT;
+    selected_upscaler = hub_upscaler_defaults(HUB_UPSCALER_DEFAULT);
     cached_action_count = 0;
     cached_actions_valid = false;
 }
@@ -65,7 +120,7 @@ static void load_entries(const HubGame *game)
         return;
     if (supports_encoding_override(game))
         selected_encoding = hub_game_encoding_get(dir);
-    selected_upscaler = hub_game_upscaler_get(dir);
+    selected_upscaler = hub_game_upscaler_config_get(dir);
     if (game->engine != HUB_XSYSTEM4 ||
         !hub_system4_boot_entries(dir, &entries) || !hub_game_boot_get(dir, entry))
         return;
@@ -133,7 +188,7 @@ static HubItem item(const void *data, size_t index)
                 encoding_display_label(selected_encoding)
             };
         if (index == upscaler_row_index(details->game))
-            return (HubItem){upscaler_title(), upscaler_display_label(selected_upscaler)};
+            return (HubItem){upscaler_title(), upscaler_summary_label(&selected_upscaler)};
     }
     size_t action_index = index - first_action(details->game);
     const HubActionEntry *entry = action_index < cached_action_count ? cached_actions[action_index] : NULL;
@@ -279,39 +334,173 @@ static bool encoding_input(HubApp *app, size_t *focus, const HubGame *game, HubI
     return true;
 }
 
-static HubItem upscaler_item(const void *unused, size_t index)
+typedef enum {
+    UP_ROW_PRESET,
+    UP_ROW_MODE,
+    UP_ROW_STRENGTH,
+    UP_ROW_DEBLUR,
+    UP_ROW_ANTI_RING,
+    UP_ROW_MIN_SCALE,
+    UP_ROW_RESET,
+} UpscalerRowKind;
+
+static size_t upscaler_build_rows(UpscalerRowKind rows[7])
 {
-    (void)unused;
-    return (HubItem){upscaler_display_label((HubUpscaler)index),
-                     index == (size_t)selected_upscaler ? hub_tr("当前已选", "選択中", "Selected") : NULL};
+    size_t n = 0;
+    rows[n++] = UP_ROW_PRESET;
+    rows[n++] = UP_ROW_MODE;
+    if (selected_upscaler.mode != HUB_UPSCALER_DEFAULT) {
+        if (hub_upscaler_supports_strength(selected_upscaler.mode))
+            rows[n++] = UP_ROW_STRENGTH;
+        if (hub_upscaler_supports_deblur(selected_upscaler.mode))
+            rows[n++] = UP_ROW_DEBLUR;
+        if (hub_upscaler_supports_anti_ring(selected_upscaler.mode))
+            rows[n++] = UP_ROW_ANTI_RING;
+        rows[n++] = UP_ROW_MIN_SCALE;
+        rows[n++] = UP_ROW_RESET;
+    }
+    return n;
+}
+
+static HubItem upscaler_item(const void *data, size_t index)
+{
+    const UpscalerRowKind *rows = data;
+    UpscalerRowKind kind = rows[index];
+    switch (kind) {
+    case UP_ROW_PRESET: {
+        int match = upscaler_matching_preset(&selected_upscaler);
+        const char *val = match >= 0
+            ? hub_tr(upscaler_presets[match].zh, upscaler_presets[match].ja, upscaler_presets[match].en)
+            : hub_tr("自定义", "カスタム", "Custom");
+        return (HubItem){hub_tr("场景预设", "プリセット", "Scene preset"), val};
+    }
+    case UP_ROW_MODE:
+        return (HubItem){hub_tr("超分算法", "アルゴリズム", "Algorithm"),
+                         upscaler_display_label(selected_upscaler.mode)};
+    case UP_ROW_STRENGTH:
+        snprintf(upscaler_value_bufs[index], sizeof(upscaler_value_bufs[index]), "%d%%", selected_upscaler.strength);
+        return (HubItem){
+            selected_upscaler.mode == HUB_UPSCALER_LANCZOS
+                ? hub_tr("后置微锐化", "後処理シャープ化", "Post-sharpening")
+                : hub_tr("锐化增强强度", "シャープ強調強度", "Enhancement strength"),
+            upscaler_value_bufs[index]
+        };
+    case UP_ROW_DEBLUR:
+        snprintf(upscaler_value_bufs[index], sizeof(upscaler_value_bufs[index]), "%d%%", selected_upscaler.deblur);
+        return (HubItem){hub_tr("边缘去模糊", "エッジ復元 / 線細化", "Line deblur"),
+                         upscaler_value_bufs[index]};
+    case UP_ROW_ANTI_RING:
+        return (HubItem){hub_tr("抗振铃保护", "アンチリンギング保護", "Anti-ringing"),
+                         selected_upscaler.anti_ring
+                             ? hub_tr("开启", "オン", "On")
+                             : hub_tr("关闭", "オフ", "Off")};
+    case UP_ROW_MIN_SCALE:
+        snprintf(upscaler_value_bufs[index], sizeof(upscaler_value_bufs[index]), "%.2fx",
+                 selected_upscaler.min_scale_pct / 100.0);
+        return (HubItem){hub_tr("最低生效倍率", "最小適用倍率", "Min scale threshold"),
+                         upscaler_value_bufs[index]};
+    case UP_ROW_RESET:
+    default:
+        return (HubItem){hub_tr("恢复默认设置", "標準に戻す", "Restore default"),
+                         hub_tr("关闭超分", "オフ", "Disable")};
+    }
 }
 
 static void upscaler_draw(HubApp *app, size_t *focus, const HubGame *game)
 {
-    if (*focus >= HUB_UPSCALER_COUNT)
-        *focus = (size_t)selected_upscaler;
+    UpscalerRowKind rows[7];
+    size_t count = upscaler_build_rows(rows);
+    if (*focus >= count)
+        *focus = count - 1;
     hub_heading(app, upscaler_title(), game->name);
-    hub_list(app, HUB_UPSCALER_COUNT, *focus, upscaler_item, NULL);
-    hub_hints(app, hub_tr("选择", "決定", "Select"), hub_tr("返回", "戻る", "Back"), NULL);
+    hub_list(app, count, *focus, upscaler_item, rows);
+    hub_hints(app,
+              hub_tr("切换 / 调整", "変更 / 調整", "Adjust"),
+              hub_tr("返回", "戻る", "Back"),
+              hub_tr("恢复默认", "初期化", "Reset"));
+}
+
+static bool upscaler_persist(HubApp *app, const HubGame *game, const HubUpscalingConfig *next)
+{
+    char dir[HUB_PATH_SIZE];
+    if (!hub_game_path(hub_root(), game, dir) || !hub_game_upscaler_config_set(dir, next)) {
+        hub_dialog(app,
+                   hub_tr("无法保存超分辨率设置", "アップスケーリング設定を保存できません", "Could not save upscaling setting"),
+                   hub_tr("请检查存储目录是否可写。", "ストレージが書き込み可能か確認してください。", "Check that storage is writable."));
+        return false;
+    }
+    selected_upscaler = *next;
+    hub_upscaler_normalize(&selected_upscaler);
+    return true;
 }
 
 static bool upscaler_input(HubApp *app, size_t *focus, const HubGame *game, HubInput event)
 {
-    if (event != HUB_CONFIRM)
-        return hub_move_focus(focus, HUB_UPSCALER_COUNT, 1, 5, event);
-    if (*focus >= HUB_UPSCALER_COUNT)
-        return true;
-    char dir[HUB_PATH_SIZE];
-    HubUpscaler next = (HubUpscaler)*focus;
-    if (next != selected_upscaler &&
-        (!hub_game_path(hub_root(), game, dir) || !hub_game_upscaler_set(dir, next))) {
-        hub_dialog(app,
-                   hub_tr("无法保存超分辨率设置", "アップスケーリング設定を保存できません", "Could not save upscaling setting"),
-                   hub_tr("请检查存储目录是否可写。", "ストレージが書き込み可能か確認してください。", "Check that storage is writable."));
+    UpscalerRowKind rows[7];
+    size_t count = upscaler_build_rows(rows);
+    if (*focus >= count)
+        *focus = count - 1;
+
+    if (event == HUB_ACTION) {
+        HubUpscalingConfig def = hub_upscaler_defaults(HUB_UPSCALER_DEFAULT);
+        upscaler_persist(app, game, &def);
         return true;
     }
-    selected_upscaler = next;
-    hub_pop(app);
+
+    if (event != HUB_CONFIRM && event != HUB_LEFT && event != HUB_RIGHT)
+        return hub_move_focus(focus, count, 1, 7, event);
+
+    int delta = event == HUB_LEFT ? -1 : 1;
+    HubUpscalingConfig next = selected_upscaler;
+    switch (rows[*focus]) {
+    case UP_ROW_PRESET: {
+        int cur = upscaler_matching_preset(&selected_upscaler);
+        int idx = cur < 0
+            ? (delta > 0 ? 1 : (int)UPSCALER_PRESET_COUNT - 1)
+            : (cur + delta + (int)UPSCALER_PRESET_COUNT) % (int)UPSCALER_PRESET_COUNT;
+        next = upscaler_presets[idx].cfg;
+        break;
+    }
+    case UP_ROW_MODE: {
+        int m = ((int)selected_upscaler.mode + delta + (int)HUB_UPSCALER_COUNT) % (int)HUB_UPSCALER_COUNT;
+        next = hub_upscaler_defaults((HubUpscaler)m);
+        break;
+    }
+    case UP_ROW_STRENGTH: {
+        int s = selected_upscaler.strength + delta * 10;
+        if (event == HUB_CONFIRM && s > 200) s = 0;
+        if (s < 0) s = 0;
+        if (s > 200) s = 200;
+        next.strength = s;
+        break;
+    }
+    case UP_ROW_DEBLUR: {
+        int d = selected_upscaler.deblur + delta * 10;
+        if (event == HUB_CONFIRM && d > 100) d = 0;
+        if (d < 0) d = 0;
+        if (d > 100) d = 100;
+        next.deblur = d;
+        break;
+    }
+    case UP_ROW_ANTI_RING:
+        next.anti_ring = !selected_upscaler.anti_ring;
+        break;
+    case UP_ROW_MIN_SCALE: {
+        int ms = selected_upscaler.min_scale_pct + delta * 10;
+        if (event == HUB_CONFIRM && ms > 200) ms = 100;
+        if (ms < 100) ms = 100;
+        if (ms > 200) ms = 200;
+        next.min_scale_pct = ms;
+        break;
+    }
+    case UP_ROW_RESET:
+        if (event != HUB_CONFIRM)
+            return true;
+        next = hub_upscaler_defaults(HUB_UPSCALER_DEFAULT);
+        break;
+    }
+    hub_upscaler_normalize(&next);
+    upscaler_persist(app, game, &next);
     return true;
 }
 

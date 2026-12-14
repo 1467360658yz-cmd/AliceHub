@@ -159,3 +159,291 @@ private extension GameDisplayScale {
     var title: String { self == .font ? "字体大小" : "滚动条" }
     var symbol: String { self == .font ? "textformat.size" : "scroll" }
 }
+
+struct GameUpscalingSettingsView: View {
+    let game: Game
+    @ObservedObject var library: GameLibrary
+    @Environment(\.dismiss) private var dismiss
+    @HubLocalizedText private var localized
+
+    private var config: GameLibrary.GameUpscalingConfig {
+        library.upscalingConfig(for: game)
+    }
+
+    private func update(_ next: GameLibrary.GameUpscalingConfig) {
+        library.setUpscalingConfig(next.normalized(), for: game)
+    }
+
+    private var engineSummaryKey: String {
+        switch game.engine {
+        case .system4: return "System 4 · OpenGL ES / Metal 实时着色器管线"
+        case .system3: return "System 3.5–3.9 · SDL2 2× 高清重采样滤镜"
+        case .legacySystem3: return "System 1–3 · SDL2 2× 高清重采样滤镜"
+        }
+    }
+
+    var body: some View {
+        let cfg = config
+        let matchedPreset = cfg.matchingPreset
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .center, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: game.name)
+                                    .font(.headline)
+                                    .foregroundColor(HubTheme.text)
+                                    .lineLimit(1)
+                                Text(LocalizedStringKey(engineSummaryKey))
+                                    .font(.caption)
+                                    .foregroundColor(HubTheme.secondary)
+                            }
+                            Spacer(minLength: 8)
+                            Text(verbatim: cfg.shortSummary { localized($0) })
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                                .foregroundColor(cfg.mode == .standard ? HubTheme.secondary : HubTheme.primaryChip)
+                                .background(cfg.mode == .standard ? HubTheme.variant : HubTheme.primaryChipBackground)
+                                .clipShape(Capsule())
+                        }
+                        Text("修改后的超分配置将在下次启动游戏时生效。")
+                            .font(.caption)
+                            .foregroundColor(HubTheme.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .modifier(HubCard())
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("场景预设").font(.headline).foregroundColor(HubTheme.text)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 8)], spacing: 8) {
+                            ForEach(GameLibrary.GameUpscalingPreset.allCases) { preset in
+                                let selected = preset == matchedPreset
+                                Button {
+                                    update(preset.config)
+                                } label: {
+                                    Text(LocalizedStringKey(preset.labelKey))
+                                        .font(.subheadline.weight(.semibold))
+                                        .lineLimit(1)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 9)
+                                        .foregroundColor(selected ? HubTheme.onPrimary : HubTheme.text)
+                                        .background(selected ? HubTheme.primary : HubTheme.surface)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .stroke(selected ? Color.clear : HubTheme.variant, lineWidth: 1)
+                                        )
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("超分算法").font(.headline).foregroundColor(HubTheme.text)
+                        VStack(spacing: 0) {
+                            ForEach(Array(GameLibrary.GameUpscaler.allCases.enumerated()), id: \.element.id) { index, mode in
+                                let selected = cfg.mode == mode
+                                Button {
+                                    if cfg.mode != mode {
+                                        update(.defaults(for: mode))
+                                    }
+                                } label: {
+                                    HStack(alignment: .top, spacing: 12) {
+                                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                            .font(.system(size: 20))
+                                            .foregroundColor(selected ? HubTheme.primary : HubTheme.secondary)
+                                            .padding(.top, 1)
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            HStack(spacing: 8) {
+                                                Text(LocalizedStringKey(mode.labelKey))
+                                                    .font(.body.weight(.semibold))
+                                                    .foregroundColor(selected ? HubTheme.primary : HubTheme.text)
+                                                HubBadge(title: mode.badgeKey, tone: selected ? .primary : .neutral)
+                                            }
+                                            Text(LocalizedStringKey(mode.descriptionKey))
+                                                .font(.caption)
+                                                .foregroundColor(HubTheme.secondary)
+                                                .multilineTextAlignment(.leading)
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(.vertical, 10)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                if index < GameLibrary.GameUpscaler.allCases.count - 1 {
+                                    Divider()
+                                }
+                            }
+                        }
+                        .modifier(HubCard())
+                    }
+
+                    if cfg.mode != .standard {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("高级参数微调").font(.headline).foregroundColor(HubTheme.text)
+                            VStack(alignment: .leading, spacing: 16) {
+                                if cfg.mode.supportsStrength {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack {
+                                            Text(LocalizedStringKey(cfg.mode == .lanczos ? "后置微锐化" : "锐化增强强度"))
+                                                .font(.subheadline.weight(.semibold))
+                                            Spacer()
+                                            Text("\(cfg.strength)%")
+                                                .font(.subheadline.weight(.semibold))
+                                                .monospacedDigit()
+                                                .foregroundColor(HubTheme.primary)
+                                        }
+                                        Slider(
+                                            value: Binding(
+                                                get: { Double(cfg.strength) },
+                                                set: {
+                                                    var next = cfg
+                                                    next.strength = Int($0.rounded())
+                                                    update(next)
+                                                }
+                                            ),
+                                            in: 0...200,
+                                            step: 5
+                                        )
+                                        Text("控制边缘清晰度与局部对比度增强幅度（0%–200%）。")
+                                            .font(.caption)
+                                            .foregroundColor(HubTheme.secondary)
+                                    }
+                                    Divider()
+                                }
+
+                                if cfg.mode.supportsDeblur {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack {
+                                            Text("边缘去模糊 / 线条收细")
+                                                .font(.subheadline.weight(.semibold))
+                                            Spacer()
+                                            Text("\(cfg.deblur)%")
+                                                .font(.subheadline.weight(.semibold))
+                                                .monospacedDigit()
+                                                .foregroundColor(HubTheme.primary)
+                                        }
+                                        Slider(
+                                            value: Binding(
+                                                get: { Double(cfg.deblur) },
+                                                set: {
+                                                    var next = cfg
+                                                    next.deblur = Int($0.rounded())
+                                                    update(next)
+                                                }
+                                            ),
+                                            in: 0...100,
+                                            step: 5
+                                        )
+                                        Text("收紧 Anime4K 暗部描边与发丝模糊，同时保持色块柔和。")
+                                            .font(.caption)
+                                            .foregroundColor(HubTheme.secondary)
+                                    }
+                                    Divider()
+                                }
+
+                                if cfg.mode.supportsAntiRinging {
+                                    Toggle(isOn: Binding(
+                                        get: { cfg.antiRinging },
+                                        set: {
+                                            var next = cfg
+                                            next.antiRinging = $0
+                                            update(next)
+                                        }
+                                    )) {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text("抗振铃保护")
+                                                .font(.subheadline.weight(.semibold))
+                                            Text("限制局部亮度过冲，避免人物发丝与文字边缘出现白边光晕。")
+                                                .font(.caption)
+                                                .foregroundColor(HubTheme.secondary)
+                                        }
+                                    }
+                                    Divider()
+                                }
+
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack {
+                                        Text("最低生效倍率")
+                                            .font(.subheadline.weight(.semibold))
+                                        Spacer()
+                                        Text(String(format: "%.2f×", Double(cfg.minScalePercent) / 100.0))
+                                            .font(.subheadline.weight(.semibold))
+                                            .monospacedDigit()
+                                            .foregroundColor(HubTheme.primary)
+                                    }
+                                    Slider(
+                                        value: Binding(
+                                            get: { Double(cfg.minScalePercent) },
+                                            set: {
+                                                var next = cfg
+                                                next.minScalePercent = Int($0.rounded())
+                                                update(next)
+                                            }
+                                        ),
+                                        in: 100...200,
+                                        step: 5
+                                    )
+                                    Text("仅当实际显示尺寸超过原分辨率此倍率时才启用超分滤镜。")
+                                        .font(.caption)
+                                        .foregroundColor(HubTheme.secondary)
+                                }
+                            }
+                            .modifier(HubCard())
+                        }
+                    }
+
+                    HStack(spacing: 10) {
+                        Button {
+                            update(.defaults(for: cfg.mode))
+                        } label: {
+                            Label("重置算法参数", systemImage: "arrow.counterclockwise")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 42)
+                                .foregroundColor(HubTheme.primary)
+                                .background(HubTheme.variant)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(cfg.mode == .standard || cfg.isModeDefaults)
+                        .opacity((cfg.mode == .standard || cfg.isModeDefaults) ? 0.45 : 1)
+
+                        Button {
+                            update(.standard)
+                        } label: {
+                            Text("恢复默认原画")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 42)
+                                .foregroundColor(HubTheme.primary)
+                                .background(HubTheme.variant)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(cfg.mode == .standard)
+                        .opacity(cfg.mode == .standard ? 0.45 : 1)
+                    }
+                }
+                .padding(20)
+                .frame(maxWidth: 640)
+                .frame(maxWidth: .infinity)
+            }
+            .background(HubTheme.background.ignoresSafeArea())
+            .navigationTitle(hubText("画面超分"))
+
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+
+#if os(macOS)
+        .frame(minWidth: 540, minHeight: 580)
+#endif
+    }
+}

@@ -15,7 +15,11 @@ typedef struct {
 	void *scratch;
 	SDL_Rect dirty;
 	int width, height;
-	SDL_bool anime4k;
+	int mode;
+	int strength;
+	int deblur;
+	int min_scale_pct;
+	SDL_bool anti_ring;
 } SdlUpscaler;
 
 // Start with zeroed state. Reset after recreating the native texture, and

@@ -294,61 +294,26 @@ public sealed partial class GameHubPage : Page
     {
         if (_activeInstance is not { } game || !GameUpscalingSettings.IsSupported(game.Engine))
         {
-            UpscalingCard.Visibility = Visibility.Collapsed;
+            UpscalingButton.Visibility = Visibility.Collapsed;
             return;
         }
 
-        UpscalingCombo.Header = Strings.T(lang, "画面超分", "Upscaling", "アップスケーリング");
-        UpscalingHint.Text = Strings.T(lang,
-            "仅用于当前实例，下次启动时生效。",
-            "Applies to this instance the next time it launches.",
-            "このインスタンスの次回起動時に適用されます。");
-
-        string selectedMode = GameUpscalingSettings.Read(App.Settings, game, App.DataRoot);
-        _suppressSelectionEvents = true;
-        UpscalingCombo.Items.Clear();
-        foreach (string mode in GameUpscalingSettings.Options)
-        {
-            var item = new ComboBoxItem
-            {
-                Tag = mode,
-                Content = mode switch
-                {
-                    GameUpscalingSettings.Anime4K => "Anime4K",
-                    GameUpscalingSettings.Lanczos => "Lanczos",
-                    GameUpscalingSettings.Nearest => Strings.T(lang, "最近邻", "Nearest Neighbor", "最近傍補間"),
-                    _ => Strings.T(lang, "默认", "Default", "既定"),
-                },
-            };
-            UpscalingCombo.Items.Add(item);
-            if (mode == selectedMode)
-                UpscalingCombo.SelectedItem = item;
-        }
-        _suppressSelectionEvents = false;
-        UpscalingCard.Visibility = Visibility.Visible;
+        GameUpscalingConfig cfg = GameUpscalingSettings.ReadConfig(App.Settings, game, App.DataRoot);
+        string title = Strings.T(lang, "画面超分", "Upscaling", "アップスケーリング");
+        UpscalingButton.Content = cfg.Mode == GameUpscalingSettings.Default
+            ? title
+            : $"{title} · {GameUpscalingDialog.FormatShortSummary(cfg, lang)}";
+        UpscalingButton.Visibility = Visibility.Visible;
     }
 
-    private void UpscalingCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private async void UpscalingButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_suppressSelectionEvents || _activeInstance is not { } game ||
-            UpscalingCombo.SelectedItem is not ComboBoxItem { Tag: string mode })
+        if (_activeInstance is not { } game || !GameUpscalingSettings.IsSupported(game.Engine))
             return;
 
-        string previous = GameUpscalingSettings.Read(App.Settings, game, App.DataRoot);
-        if (mode == previous)
-            return;
-
-        try
-        {
-            GameUpscalingSettings.Set(App.Settings, game, App.DataRoot, mode);
-            App.Settings.Save(App.DataRoot);
-        }
-        catch (Exception ex)
-        {
-            GameUpscalingSettings.Set(App.Settings, game, App.DataRoot, previous);
+        bool saved = await GameUpscalingDialog.ShowAsync(game, XamlRoot);
+        if (saved)
             RenderUpscaling(Strings.ResolveLanguage(App.Settings.Language));
-            ShowError(ex, "无法保存超分设置。", "Could not save the upscaling setting.", "アップスケーリング設定を保存できませんでした。");
-        }
     }
 
     private void BackButton_Click(object sender, RoutedEventArgs e) =>

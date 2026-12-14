@@ -29,7 +29,12 @@ struct MacLaunchPlan {
         env["ALICEHUB_LAUNCHER_PID"] = String(ProcessInfo.processInfo.processIdentifier)
         env["ALICEHUB_MODIFIER_LABEL"] = hubText("修改器")
         env["ALICEHUB_GAME_SPEED"] = String(UserDefaults.standard.object(forKey: "modifier.speed." + game.id) as? Int ?? 100)
-        env[GameLibrary.GameUpscaler.environmentKey] = library.upscaler(for: game).rawValue
+        for key in GameLibrary.GameUpscaler.allEnvironmentKeys {
+            env.removeValue(forKey: key)
+        }
+        for (key, value) in library.upscalingConfig(for: game).environmentVariables {
+            env[key] = value
+        }
         env["ALICEHUB_ROOT"] = root.path
         env["ALICEHUB_DATA_DIR"] = root.path
         env["ALICEHUB_ASSET_DIR"] = resources.path

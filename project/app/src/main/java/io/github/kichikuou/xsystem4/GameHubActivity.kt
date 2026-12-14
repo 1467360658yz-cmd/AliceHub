@@ -149,7 +149,6 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         }
         findViewById<View>(R.id.btn_hub_switch_boot_entry).setOnClickListener { showBootEntryDialog() }
         findViewById<View>(R.id.btn_hub_text_encoding).setOnClickListener { showTextEncodingDialog() }
-        findViewById<View>(R.id.btn_hub_upscaling).setOnClickListener { showUpscalingDialog() }
         findViewById<View>(R.id.btn_hub_play).setOnClickListener { onPrimaryPlayClicked() }
         findViewById<View>(R.id.btn_hub_online_install).setOnClickListener { openOnlineInstall() }
         findViewById<View>(R.id.btn_hub_local_install).setOnClickListener { openLocalInstall() }
@@ -157,6 +156,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         findViewById<View>(R.id.btn_hub_uncensored_patch).setOnClickListener { openUncensoredPatchDialog() }
         findViewById<View>(R.id.btn_hub_save_manager).setOnClickListener { openSaveManager() }
         findViewById<View>(R.id.btn_hub_font_settings).setOnClickListener { openFontSettings() }
+        findViewById<View>(R.id.btn_hub_upscaling).setOnClickListener { openUpscalingSettings() }
         findViewById<View>(R.id.btn_hub_ai_translate).setOnClickListener { openAiTranslateSettings() }
         findViewById<View>(R.id.btn_hub_game_modifier).setOnClickListener { openGameModifier() }
         findViewById<View>(R.id.btn_hub_gamepad_settings).setOnClickListener { openGamepadSettings() }
@@ -596,8 +596,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         for (id in intArrayOf(
             R.id.btn_hub_switch_instance,
             R.id.btn_hub_switch_boot_entry,
-            R.id.btn_hub_text_encoding,
-            R.id.btn_hub_upscaling
+            R.id.btn_hub_text_encoding
         )) {
             findViewById<Button>(id)?.let { UiKit.styleTonalAccentButton(it, descriptor.accentColor) }
         }
@@ -621,18 +620,16 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         val touchEngine = resolveHubTouchEngine(curItem)
         val isLegacySystem3 = touchEngine == TouchGuideEngine.LEGACY_SYSTEM_3
         val isSys3x = isLegacySystem3 || touchEngine == TouchGuideEngine.SYSTEM_35
-        val upscaling = curItem?.takeIf { it.error == null }
-            ?.let { GameUpscaling.get(this, LinkedGameStorage.resolveSaveDirBaseName(this, it.path)) }
-        findViewById<View>(R.id.hub_upscaling_row).visibility = if (upscaling == null) View.GONE else View.VISIBLE
-        findViewById<TextView>(R.id.hub_upscaling_value).text = upscaling?.let { getString(it.labelRes) }.orEmpty()
+        val upscalingConfig = curItem?.takeIf { it.error == null }
+            ?.let { GameUpscaling.getConfig(this, it.path) }
 
         // Coalesce running-process IPC into a single call and avoid sync disk probes when not running.
         val runningState = GameCatalog.getRunningGameState(this)
         val isRunningSameRoot = curItem != null &&
             runningState.running &&
             runningState.root == curItem.path.path
-        val upscalingChanged = isRunningSameRoot && upscaling != null &&
-            upscaling != GameUpscaling.fromKey(runningState.upscaling)
+        val upscalingChanged = isRunningSameRoot && upscalingConfig != null &&
+            upscalingConfig != GameUpscalingConfig.parse(runningState.upscaling)
         val needsAsyncLaunchTargetCheck = isRunningSameRoot && !isSys3x && runningState.launchTarget != null
         val initialIsRunning = isRunningSameRoot && (
             isSys3x ||
@@ -728,14 +725,22 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         val modBtn = findViewById<Button>(R.id.btn_hub_game_modifier)
         val padBtn = findViewById<Button>(R.id.btn_hub_gamepad_settings)
         val fontBtn = findViewById<Button>(R.id.btn_hub_font_settings)
+        val upscalingBtn = findViewById<Button>(R.id.btn_hub_upscaling)
         val aiTranslateBtn = findViewById<Button>(R.id.btn_hub_ai_translate)
         modBtn.visibility = if (isLegacySystem3) View.GONE else View.VISIBLE
         padBtn.visibility = if (isLegacySystem3) View.GONE else View.VISIBLE
         fontBtn.visibility = if (isLegacySystem3) View.GONE else View.VISIBLE
+        upscalingBtn.visibility = if (upscalingConfig == null) View.GONE else View.VISIBLE
+        upscalingBtn.text = if (upscalingConfig == null || upscalingConfig.mode == GameUpscaling.DEFAULT) {
+            getString(R.string.hub_upscaling)
+        } else {
+            "${getString(R.string.hub_upscaling)} · ${upscalingConfig.shortStatus(this)}"
+        }
         aiTranslateBtn.visibility = View.VISIBLE
         aiTranslateBtn.text = getString(R.string.action_ai_translate)
         UiKit.styleActionRow(findViewById(R.id.btn_hub_save_manager), R.drawable.ic_save, rowAccent)
         UiKit.styleActionRow(fontBtn, R.drawable.ic_font, rowAccent)
+        UiKit.styleActionRow(upscalingBtn, R.drawable.ic_upscale, rowAccent)
         UiKit.styleActionRow(aiTranslateBtn, R.drawable.ic_language, rowAccent)
         UiKit.styleActionRow(modBtn, R.drawable.ic_tune, rowAccent)
         UiKit.styleActionRow(padBtn, R.drawable.ic_gamepad, rowAccent)
@@ -948,28 +953,16 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         )
     }
 
-    private fun showUpscalingDialog() {
-        if (isFinishing || isDestroyed) return
+    private fun openUpscalingSettings() {
         val item = selectedItem ?: return
         if (item.error != null) return
-        val instanceKey = LinkedGameStorage.resolveSaveDirBaseName(this, item.path)
-        val modes = GameUpscaling.values()
-        val current = GameUpscaling.get(this, instanceKey)
-        val labels = Array(modes.size) { getString(modes[it].labelRes) }
-        trackDialog(
-            AlertDialog.Builder(this)
-                .setTitle(R.string.hub_upscaling)
-                .setSingleChoiceItems(labels, modes.indexOf(current)) { dlg, which ->
-                    val chosen = modes[which]
-                    if (chosen != current) {
-                        GameUpscaling.set(this, instanceKey, chosen)
-                        refreshUi()
-                    }
-                    dlg.dismiss()
-                }
-                .setNegativeButton(R.string.cancel, null)
-                .show()
-        )
+        val displayTitle = findViewById<TextView>(R.id.hub_title).text?.toString()?.takeIf { it.isNotBlank() }
+            ?: descriptor.title
+        val intent = Intent(this, GameUpscalingActivity::class.java)
+            .putExtra(GameUpscalingActivity.EXTRA_GAME_PATH, item.path.path)
+            .putExtra(GameUpscalingActivity.EXTRA_GAME_ID, descriptor.id)
+            .putExtra(GameUpscalingActivity.EXTRA_GAME_TITLE, displayTitle)
+        startActivity(intent)
     }
 
     private fun showCreateInstanceDialog() {

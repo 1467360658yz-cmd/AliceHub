@@ -66,6 +66,7 @@
                     <hub:WrapPanel x:Name="InstalledActionsPanel" HorizontalSpacing="10" VerticalSpacing="10">
                         <Button x:Name="PlayOrReturnButton" Style="{StaticResource HubPrimaryButton}" Click="PlayOrReturnButton_Click" />
                         <Button x:Name="RuntimeControlsButton" Style="{StaticResource HubSecondaryButton}" Click="RuntimeControlsButton_Click" />
+                        <Button x:Name="UpscalingButton" Style="{StaticResource HubSecondaryButton}" Visibility="Collapsed" Click="UpscalingButton_Click" />
                         <Button x:Name="StopGameButton" Style="{StaticResource HubSecondaryButton}" Visibility="Collapsed" Click="StopGameButton_Click" />
                         <Button x:Name="OpenFolderButton" Style="{StaticResource HubSecondaryButton}" Click="OpenFolderButton_Click" />
                         <Button x:Name="UninstallButton" Style="{StaticResource HubSecondaryButton}" Click="UninstallButton_Click" />
@@ -117,15 +118,6 @@
                             </DataTemplate>
                         </ListView.ItemTemplate>
                     </ListView>
-                </StackPanel>
-            </Border>
-
-            <Border x:Name="UpscalingCard" Style="{StaticResource HubCard}" Padding="18" Visibility="Collapsed">
-                <StackPanel Spacing="8">
-                    <ComboBox x:Name="UpscalingCombo" HorizontalAlignment="Stretch"
-                              SelectionChanged="UpscalingCombo_SelectionChanged" />
-                    <TextBlock x:Name="UpscalingHint" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                               Style="{ThemeResource CaptionTextBlockStyle}" TextWrapping="Wrap" />
                 </StackPanel>
             </Border>
 

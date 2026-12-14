@@ -471,7 +471,35 @@ static int launch_game(const char *game, char *target, char *save)
 {
     SDL_SetMainReady();
     switch_controls_load(ALICEHUB_ENGINE, game);
-    setenv("ALICEHUB_UPSCALER", hub_upscaler_value(hub_game_upscaler_get(game)), 1);
+    HubUpscalingConfig upscaler = hub_game_upscaler_config_get(game);
+    setenv("ALICEHUB_UPSCALER", hub_upscaler_value(upscaler.mode), 1);
+    if (upscaler.mode != HUB_UPSCALER_DEFAULT) {
+        char num[16];
+        if (hub_upscaler_supports_strength(upscaler.mode)) {
+            snprintf(num, sizeof(num), "%d", upscaler.strength);
+            setenv("ALICEHUB_UPSCALER_STRENGTH", num, 1);
+        } else {
+            unsetenv("ALICEHUB_UPSCALER_STRENGTH");
+        }
+        if (hub_upscaler_supports_deblur(upscaler.mode)) {
+            snprintf(num, sizeof(num), "%d", upscaler.deblur);
+            setenv("ALICEHUB_UPSCALER_DEBLUR", num, 1);
+        } else {
+            unsetenv("ALICEHUB_UPSCALER_DEBLUR");
+        }
+        if (hub_upscaler_supports_anti_ring(upscaler.mode)) {
+            setenv("ALICEHUB_UPSCALER_ANTI_RING", upscaler.anti_ring ? "1" : "0", 1);
+        } else {
+            unsetenv("ALICEHUB_UPSCALER_ANTI_RING");
+        }
+        snprintf(num, sizeof(num), "%d", upscaler.min_scale_pct);
+        setenv("ALICEHUB_UPSCALER_MIN_SCALE", num, 1);
+    } else {
+        unsetenv("ALICEHUB_UPSCALER_STRENGTH");
+        unsetenv("ALICEHUB_UPSCALER_DEBLUR");
+        unsetenv("ALICEHUB_UPSCALER_ANTI_RING");
+        unsetenv("ALICEHUB_UPSCALER_MIN_SCALE");
+    }
 #if defined(ALICEHUB_SWITCH_XSYSTEM4)
     setenv("XSYSTEM4_HOME", ROOT, 1);
     setenv("XSYS4_MOD_CONFIG_FILE", ROOT "/modifier_config.json", 1);

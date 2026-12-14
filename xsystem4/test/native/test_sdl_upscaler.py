@@ -54,8 +54,12 @@ int main(void)
     sdl_upscaler_reset(&filter, native);
     assert(sdl_upscaler_texture(&filter, renderer, native, source, NULL) == native);
 
-    const char *modes[] = {"lanczos", "anime4k"};
+    const char *modes[] = {"lanczos", "cas", "anime4k"};
     for (unsigned mode = 0; mode < sizeof(modes) / sizeof(modes[0]); mode++) {
+        SDL_setenv("ALICEHUB_UPSCALER_STRENGTH", "", 1);
+        SDL_setenv("ALICEHUB_UPSCALER_DEBLUR", "", 1);
+        SDL_setenv("ALICEHUB_UPSCALER_ANTI_RING", "", 1);
+        SDL_setenv("ALICEHUB_UPSCALER_MIN_SCALE", "", 1);
         assert(SDL_FillRect(source, NULL, 0x202020) == 0);
         assert(SDL_FillRect(source, &right, 0xe0e0e0) == 0);
         assert(SDL_UpdateTexture(native, NULL, source->pixels, source->pitch) == 0);
@@ -107,6 +111,22 @@ int main(void)
         assert(crop.x == 1 && crop.y == 2 && crop.w == 5 && crop.h == 4);
         assert(SDL_RenderSetLogicalSize(renderer, SIZE, SIZE) == 0);
     }
+
+    // Exercise custom detailed parameters (strength, deblur, anti-ringing, min-scale threshold).
+    assert(SDL_FillRect(source, NULL, 0x202020) == 0);
+    assert(SDL_FillRect(source, &right, 0xe0e0e0) == 0);
+    assert(SDL_setenv("ALICEHUB_UPSCALER", "anime4k", 1) == 0);
+    assert(SDL_setenv("ALICEHUB_UPSCALER_STRENGTH", "150", 1) == 0);
+    assert(SDL_setenv("ALICEHUB_UPSCALER_DEBLUR", "60", 1) == 0);
+    assert(SDL_setenv("ALICEHUB_UPSCALER_ANTI_RING", "0", 1) == 0);
+    assert(SDL_setenv("ALICEHUB_UPSCALER_MIN_SCALE", "200", 1) == 0);
+    sdl_upscaler_reset(&filter, native);
+    assert(filter.strength == 150 && filter.deblur == 60 && !filter.anti_ring && filter.min_scale_pct == 200);
+    // At 2.0x logical scale, min_scale=200 (<= 2.0x) bypasses upscaling.
+    assert(sdl_upscaler_texture(&filter, renderer, native, source, NULL) == native);
+    assert(SDL_setenv("ALICEHUB_UPSCALER_MIN_SCALE", "150", 1) == 0);
+    sdl_upscaler_reset(&filter, native);
+    assert(sdl_upscaler_texture(&filter, renderer, native, source, NULL) != native);
 
     sdl_upscaler_reset(&filter, NULL);
     SDL_DestroyTexture(native);

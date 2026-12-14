@@ -1241,10 +1241,22 @@ final class GameLibrary: ObservableObject {
     enum GameUpscaler: String, CaseIterable, Identifiable {
         case standard = "default"
         case anime4k
+        case cas
         case lanczos
         case nearest
 
         static let environmentKey = "ALICEHUB_UPSCALER"
+        static let strengthEnvironmentKey = "ALICEHUB_UPSCALER_STRENGTH"
+        static let deblurEnvironmentKey = "ALICEHUB_UPSCALER_DEBLUR"
+        static let antiRingEnvironmentKey = "ALICEHUB_UPSCALER_ANTI_RING"
+        static let minScaleEnvironmentKey = "ALICEHUB_UPSCALER_MIN_SCALE"
+        static let allEnvironmentKeys = [
+            environmentKey,
+            strengthEnvironmentKey,
+            deblurEnvironmentKey,
+            antiRingEnvironmentKey,
+            minScaleEnvironmentKey
+        ]
 
         var id: Self { self }
 
@@ -1252,27 +1264,240 @@ final class GameLibrary: ObservableObject {
             switch self {
             case .standard: return "默认"
             case .anime4k: return "Anime4K"
+            case .cas: return "FidelityFX CAS"
             case .lanczos: return "Lanczos"
             case .nearest: return "最近邻"
+            }
+        }
+
+        var badgeKey: String {
+            switch self {
+            case .standard: return "原生"
+            case .anime4k: return "动漫线条"
+            case .cas: return "文字锐化"
+            case .lanczos: return "高清平滑"
+            case .nearest: return "像素复古"
+            }
+        }
+
+        var descriptionKey: String {
+            switch self {
+            case .standard: return "引擎默认双线性缩放，无额外显卡或处理器开销。"
+            case .anime4k: return "面向二次元立绘与 CG 的边缘重建超分，强化线条轮廓与清晰度。"
+            case .cas: return "轻量级对比度自适应锐化，有效提升对话框文字与背景细节锐度。"
+            case .lanczos: return "4×4 Sinc 高精度重采样，兼顾色彩过渡自然与边缘轮廓还原。"
+            case .nearest: return "保留原始像素硬边缘，适合低分辨率像素与复古 CG。"
+            }
+        }
+
+        var supportsStrength: Bool {
+            switch self {
+            case .anime4k, .cas, .lanczos: return true
+            case .standard, .nearest: return false
+            }
+        }
+
+        var defaultStrength: Int {
+            switch self {
+            case .anime4k: return 80
+            case .cas: return 75
+            case .standard, .lanczos, .nearest: return 0
+            }
+        }
+
+        var supportsDeblur: Bool { self == .anime4k }
+
+        var supportsAntiRinging: Bool { self == .anime4k || self == .lanczos }
+
+        var defaultMinScalePercent: Int { self == .anime4k ? 120 : 100 }
+    }
+
+    struct GameUpscalingConfig: Equatable {
+        var mode: GameUpscaler
+        var strength: Int
+        var deblur: Int
+        var antiRinging: Bool
+        var minScalePercent: Int
+
+        static let standard = GameUpscalingConfig(
+            mode: .standard, strength: 0, deblur: 0, antiRinging: false, minScalePercent: 100
+        )
+
+        static func defaults(for mode: GameUpscaler) -> GameUpscalingConfig {
+            guard mode != .standard else { return .standard }
+            return GameUpscalingConfig(
+                mode: mode,
+                strength: mode.defaultStrength,
+                deblur: 0,
+                antiRinging: mode.supportsAntiRinging,
+                minScalePercent: mode.defaultMinScalePercent
+            )
+        }
+
+        func normalized() -> GameUpscalingConfig {
+            guard mode != .standard else { return .standard }
+            return GameUpscalingConfig(
+                mode: mode,
+                strength: mode.supportsStrength ? min(max(strength, 0), 200) : 0,
+                deblur: mode.supportsDeblur ? min(max(deblur, 0), 100) : 0,
+                antiRinging: mode.supportsAntiRinging ? antiRinging : false,
+                minScalePercent: min(max(minScalePercent, 100), 200)
+            )
+        }
+
+        var isModeDefaults: Bool {
+            let n = normalized()
+            return n == .defaults(for: n.mode)
+        }
+
+        func serialized() -> String {
+            let n = normalized()
+            guard n.mode != .standard else { return GameUpscaler.standard.rawValue }
+            if n.isModeDefaults { return n.mode.rawValue }
+            var parts = [n.mode.rawValue]
+            if n.mode.supportsStrength { parts.append("strength=\(n.strength)") }
+            if n.mode.supportsDeblur { parts.append("deblur=\(n.deblur)") }
+            if n.mode.supportsAntiRinging { parts.append("ar=\(n.antiRinging ? 1 : 0)") }
+            parts.append("min=\(n.minScalePercent)")
+            return parts.joined(separator: ";")
+        }
+
+        static func parse(_ raw: String?) -> GameUpscalingConfig {
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                return .standard
+            }
+            let parts = trimmed.split(separator: ";").map { String($0).trimmingCharacters(in: .whitespaces) }
+            guard let first = parts.first?.lowercased(), let mode = GameUpscaler(rawValue: first), mode != .standard else {
+                return .standard
+            }
+            var cfg = defaults(for: mode)
+            for part in parts.dropFirst() {
+                let pair = part.split(separator: "=", maxSplits: 1)
+                guard pair.count == 2 else { continue }
+                let k = pair[0].trimmingCharacters(in: .whitespaces).lowercased()
+                let v = pair[1].trimmingCharacters(in: .whitespaces)
+                switch k {
+                case "strength":
+                    if let n = Int(v) { cfg.strength = n }
+                case "deblur":
+                    if let n = Int(v) { cfg.deblur = n }
+                case "ar", "antiring", "anti_ring":
+                    let low = v.lowercased()
+                    if low == "1" || low == "true" { cfg.antiRinging = true }
+                    else if low == "0" || low == "false" { cfg.antiRinging = false }
+                case "min", "minscale", "min_scale":
+                    if let n = Int(v) { cfg.minScalePercent = n }
+                default:
+                    break
+                }
+            }
+            return cfg.normalized()
+        }
+
+        var environmentVariables: [String: String] {
+            let n = normalized()
+            if n.mode == .standard {
+                return [GameUpscaler.environmentKey: GameUpscaler.standard.rawValue]
+            }
+            var env: [String: String] = [
+                GameUpscaler.environmentKey: n.mode.rawValue,
+                GameUpscaler.minScaleEnvironmentKey: String(n.minScalePercent)
+            ]
+            if n.mode.supportsStrength {
+                env[GameUpscaler.strengthEnvironmentKey] = String(n.strength)
+            }
+            if n.mode.supportsDeblur {
+                env[GameUpscaler.deblurEnvironmentKey] = String(n.deblur)
+            }
+            if n.mode.supportsAntiRinging {
+                env[GameUpscaler.antiRingEnvironmentKey] = n.antiRinging ? "1" : "0"
+            }
+            return env
+        }
+
+        var matchingPreset: GameUpscalingPreset? {
+            let n = normalized()
+            return GameUpscalingPreset.allCases.first { $0.config.normalized() == n }
+        }
+
+        func shortSummary(localized: (String) -> String) -> String {
+            let n = normalized()
+            let label = localized(n.mode.labelKey)
+            switch n.mode {
+            case .standard, .nearest:
+                return label
+            case .anime4k:
+                return n.deblur > 0 ? "\(label) \(n.strength)% · +\(n.deblur)%" : "\(label) \(n.strength)%"
+            case .cas:
+                return "\(label) \(n.strength)%"
+            case .lanczos:
+                return n.strength > 0 ? "\(label) +\(n.strength)%" : label
+            }
+        }
+    }
+
+    enum GameUpscalingPreset: String, CaseIterable, Identifiable {
+        case original
+        case animeBalanced
+        case animeCrisp
+        case sharpText
+        case hdSmooth
+        case retroPixel
+
+        var id: Self { self }
+
+        var labelKey: String {
+            switch self {
+            case .original: return "默认原画"
+            case .animeBalanced: return "动漫均衡"
+            case .animeCrisp: return "线条极清"
+            case .sharpText: return "锐利文字"
+            case .hdSmooth: return "高清平滑"
+            case .retroPixel: return "复古像素"
+            }
+        }
+
+        var config: GameUpscalingConfig {
+            switch self {
+            case .original:
+                return .standard
+            case .animeBalanced:
+                return GameUpscalingConfig(mode: .anime4k, strength: 80, deblur: 0, antiRinging: true, minScalePercent: 120)
+            case .animeCrisp:
+                return GameUpscalingConfig(mode: .anime4k, strength: 130, deblur: 50, antiRinging: true, minScalePercent: 110)
+            case .sharpText:
+                return GameUpscalingConfig(mode: .cas, strength: 85, deblur: 0, antiRinging: false, minScalePercent: 100)
+            case .hdSmooth:
+                return GameUpscalingConfig(mode: .lanczos, strength: 20, deblur: 0, antiRinging: true, minScalePercent: 100)
+            case .retroPixel:
+                return GameUpscalingConfig(mode: .nearest, strength: 0, deblur: 0, antiRinging: false, minScalePercent: 100)
             }
         }
     }
 
     private static func upscalerKey(_ game: Game) -> String { "hub.upscaler." + game.id }
 
+    func upscalingConfig(for game: Game) -> GameUpscalingConfig {
+        GameUpscalingConfig.parse(UserDefaults.standard.string(forKey: Self.upscalerKey(game)))
+    }
+
+    func setUpscalingConfig(_ config: GameUpscalingConfig, for game: Game) {
+        objectWillChange.send()
+        let key = Self.upscalerKey(game)
+        let normalized = config.normalized()
+        if normalized.mode == .standard {
+            UserDefaults.standard.removeObject(forKey: key)
+        } else {
+            UserDefaults.standard.set(normalized.serialized(), forKey: key)
+        }
+    }
+
     func upscaler(for game: Game) -> GameUpscaler {
-        let value = UserDefaults.standard.string(forKey: Self.upscalerKey(game))
-        return value.flatMap(GameUpscaler.init(rawValue:)) ?? .standard
+        upscalingConfig(for: game).mode
     }
 
     func setUpscaler(_ upscaler: GameUpscaler, for game: Game) {
-        objectWillChange.send()
-        let key = Self.upscalerKey(game)
-        if upscaler == .standard {
-            UserDefaults.standard.removeObject(forKey: key)
-        } else {
-            UserDefaults.standard.set(upscaler.rawValue, forKey: key)
-        }
+        setUpscalingConfig(.defaults(for: upscaler), for: game)
     }
 
     private static func bootEntryKey(_ game: Game) -> String { "hub.system4BootEntry." + game.id }
@@ -2060,7 +2285,7 @@ final class GameLibrary: ObservableObject {
             let workingDirectory = info.engine == .system4 ? resources.path : game.url.path
             let selectedEncoding: GameTextEncoding = info.engine == .legacySystem3 ? .auto : textEncoding(for: game)
             let arguments = Self.launchArguments(game.url, saves: saves, info: info, textEncoding: selectedEncoding)
-            let selectedUpscaler = upscaler(for: game)
+            let selectedUpscaling = upscalingConfig(for: game)
             setenv("XSYSTEM4_HOME", home.path, 1)
             setenv("XSYSTEM4_CRASH_LOG_PATH", logs.appendingPathComponent("crash.log").path, 1)
             Self.setSystemSansFontDefaults()
@@ -2093,8 +2318,17 @@ final class GameLibrary: ObservableObject {
                         self.error = LibraryError.logFile.localizedDescription
                         return
                     }
-                    setenv(GameUpscaler.environmentKey, selectedUpscaler.rawValue, 1)
-                    defer { unsetenv(GameUpscaler.environmentKey) }
+                    for key in GameUpscaler.allEnvironmentKeys {
+                        unsetenv(key)
+                    }
+                    for (key, value) in selectedUpscaling.environmentVariables {
+                        setenv(key, value, 1)
+                    }
+                    defer {
+                        for key in GameUpscaler.allEnvironmentKeys {
+                            unsetenv(key)
+                        }
+                    }
                     SDL_SetMainReady()
                     alicehub_ios_begin_game()
                     defer { alicehub_ios_end_game() }

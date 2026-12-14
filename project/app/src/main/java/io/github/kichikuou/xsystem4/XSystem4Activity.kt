@@ -198,7 +198,7 @@ class XSystem4Activity : SDLActivity() {
     @Volatile
     private var launchedInstanceKey: String? = null
     @Volatile
-    private var launchedUpscaling = GameUpscaling.DEFAULT
+    private var launchedUpscaling = GameUpscalingConfig.DEFAULT
 
     private external fun nativeRequestRedraw()
     private external fun nativePartsTextInputSession(): Int
@@ -521,7 +521,7 @@ class XSystem4Activity : SDLActivity() {
         launchedInstanceKey = (intent?.getStringExtra(EXTRA_INSTANCE_KEY)
             ?: savedInstanceState?.getString(EXTRA_INSTANCE_KEY))
             ?.takeIf { it.isNotBlank() }
-        launchedUpscaling = GameUpscaling.fromKey(
+        launchedUpscaling = GameUpscalingConfig.parse(
             intent?.getStringExtra(EXTRA_UPSCALING) ?: savedInstanceState?.getString(EXTRA_UPSCALING)
         )
         // SDL constructs the surface in super.onCreate(), before the SDL thread calls getArguments().
@@ -609,7 +609,7 @@ class XSystem4Activity : SDLActivity() {
         launchedTextEncoding?.let { outState.putString(EXTRA_TEXT_ENCODING, it) }
         launchedGameFont?.let { outState.putString(EXTRA_GAME_FONT, it) }
         launchedInstanceKey?.let { outState.putString(EXTRA_INSTANCE_KEY, it) }
-        outState.putString(EXTRA_UPSCALING, launchedUpscaling.key)
+        outState.putString(EXTRA_UPSCALING, launchedUpscaling.serialize())
     }
 
     fun currentGamepadProfileKey(): String? =
@@ -1880,7 +1880,9 @@ class XSystem4Activity : SDLActivity() {
         GameCatalog.writeRunningGameRoot(this, gameRoot)
         val devCfg = launchConfig
         devCfg.applyRenderSettings(SDLActivity::nativeSetenv)
-        SDLActivity.nativeSetenv("ALICEHUB_UPSCALER", launchedUpscaling.key)
+        for ((envKey, envValue) in launchedUpscaling.toEnvironmentMap()) {
+            SDLActivity.nativeSetenv(envKey, envValue)
+        }
         val crashLogPath = java.io.File(getExternalFilesDir(null) ?: filesDir, "crash.log").absolutePath
         SDLActivity.nativeSetenv("XSYSTEM4_CRASH_LOG_PATH", crashLogPath)
         val aiLaunchCfg = AiTranslateConfig.load(this).effectiveForGame(currentAiTranslateGameKey())

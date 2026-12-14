@@ -639,24 +639,42 @@ try
     }
 
     string? inheritedUpscaler = Environment.GetEnvironmentVariable("ALICEHUB_UPSCALER");
+    string? inheritedStrength = Environment.GetEnvironmentVariable("ALICEHUB_UPSCALER_STRENGTH");
     try
     {
         Environment.SetEnvironmentVariable("ALICEHUB_UPSCALER", "inherited");
+        Environment.SetEnvironmentVariable("ALICEHUB_UPSCALER_STRENGTH", "199");
         var upscalingSettings = new AppSettings();
-        foreach (var (game, mode) in new[]
+        foreach (var (game, config) in new[]
                  {
-                     (local4, GameUpscalingSettings.Anime4K),
-                     (local35, GameUpscalingSettings.Lanczos),
-                     (local3, GameUpscalingSettings.Nearest),
+                     (local4, new GameUpscalingConfig(GameUpscalingSettings.Anime4K, 130, 50, true, 110)),
+                     (local35, new GameUpscalingConfig(GameUpscalingSettings.Cas, 90, 0, false, 100)),
+                     (local3, GameUpscalingConfig.ForMode(GameUpscalingSettings.Nearest)),
                  })
         {
-            Check(!EngineLauncher.BuildLaunchInfo(game, upscalingSettings, detectRoot, fixtureEngineDir)
-                      .Environment.ContainsKey("ALICEHUB_UPSCALER"),
-                $"{game.Engine} default clears the inherited upscaler");
-            GameUpscalingSettings.Set(upscalingSettings, game, detectRoot, mode);
-            Check(EngineLauncher.BuildLaunchInfo(game, upscalingSettings, detectRoot, fixtureEngineDir)
-                      .Environment["ALICEHUB_UPSCALER"] == mode,
+            var defaultEnv = EngineLauncher.BuildLaunchInfo(game, upscalingSettings, detectRoot, fixtureEngineDir).Environment;
+            Check(!defaultEnv.ContainsKey("ALICEHUB_UPSCALER") && !defaultEnv.ContainsKey("ALICEHUB_UPSCALER_STRENGTH"),
+                $"{game.Engine} default clears inherited upscaler env vars");
+            GameUpscalingSettings.SetConfig(upscalingSettings, game, detectRoot, config);
+            Check(GameUpscalingSettings.ReadConfig(upscalingSettings, game, detectRoot) == config.Normalized(),
+                $"{game.Engine} detailed upscaling config round-trips");
+            var configuredEnv = EngineLauncher.BuildLaunchInfo(game, upscalingSettings, detectRoot, fixtureEngineDir).Environment;
+            Check(configuredEnv["ALICEHUB_UPSCALER"] == config.Mode,
                 $"{game.Engine} launches with its configured upscaler");
+            if (config.Mode == GameUpscalingSettings.Anime4K)
+            {
+                Check(configuredEnv["ALICEHUB_UPSCALER_STRENGTH"] == "130" &&
+                      configuredEnv["ALICEHUB_UPSCALER_DEBLUR"] == "50" &&
+                      configuredEnv["ALICEHUB_UPSCALER_ANTI_RING"] == "1" &&
+                      configuredEnv["ALICEHUB_UPSCALER_MIN_SCALE"] == "110",
+                    "Anime4K exports detailed strength, deblur, anti-ringing, and min-scale env vars");
+            }
+            else if (config.Mode == GameUpscalingSettings.Cas)
+            {
+                Check(configuredEnv["ALICEHUB_UPSCALER_STRENGTH"] == "90" &&
+                      !configuredEnv.ContainsKey("ALICEHUB_UPSCALER_DEBLUR"),
+                    "CAS exports strength without Anime4K-only deblur env var");
+            }
         }
 
         upscalingSettings.PerGameUpscalers[localKey] = "unknown";
@@ -667,6 +685,7 @@ try
     finally
     {
         Environment.SetEnvironmentVariable("ALICEHUB_UPSCALER", inheritedUpscaler);
+        Environment.SetEnvironmentVariable("ALICEHUB_UPSCALER_STRENGTH", inheritedStrength);
     }
 
     string modifierPath = Path.Combine(detectRoot, "xsystem4", "modifier_config.json");

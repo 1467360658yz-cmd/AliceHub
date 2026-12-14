@@ -2836,9 +2836,15 @@ int main(void)
     assert(hub_game_upscaler_get(source) == HUB_UPSCALER_DEFAULT);
     assert(hub_game_upscaler_set(source, HUB_UPSCALER_NEAREST));
     assert(hub_game_upscaler_get(source) == HUB_UPSCALER_NEAREST);
+    assert(hub_game_upscaler_set(source, HUB_UPSCALER_CAS));
+    assert(hub_game_upscaler_get(source) == HUB_UPSCALER_CAS);
     assert(hub_game_upscaler_set(source, HUB_UPSCALER_LANCZOS));
     assert(hub_game_upscaler_get(source) == HUB_UPSCALER_LANCZOS);
-    assert(hub_game_upscaler_set(source, HUB_UPSCALER_ANIME4K));
+    HubUpscalingConfig custom_up = {HUB_UPSCALER_ANIME4K, 130, 50, false, 110};
+    assert(hub_game_upscaler_config_set(source, &custom_up));
+    HubUpscalingConfig loaded_up = hub_game_upscaler_config_get(source);
+    assert(loaded_up.mode == HUB_UPSCALER_ANIME4K && loaded_up.strength == 130 &&
+           loaded_up.deblur == 50 && !loaded_up.anti_ring && loaded_up.min_scale_pct == 110);
     assert(hub_game_upscaler_get(source) == HUB_UPSCALER_ANIME4K);
     assert(!hub_game_upscaler_set(source, HUB_UPSCALER_COUNT));
     const char *other_engine = "system3/games/Rance10-2";

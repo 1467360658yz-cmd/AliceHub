@@ -83,10 +83,19 @@ typedef enum {
 typedef enum {
     HUB_UPSCALER_DEFAULT,
     HUB_UPSCALER_ANIME4K,
+    HUB_UPSCALER_CAS,
     HUB_UPSCALER_LANCZOS,
     HUB_UPSCALER_NEAREST,
     HUB_UPSCALER_COUNT
 } HubUpscaler;
+
+typedef struct {
+    HubUpscaler mode;
+    int strength;
+    int deblur;
+    bool anti_ring;
+    int min_scale_pct;
+} HubUpscalingConfig;
 
 typedef struct {
     HubGame game;
@@ -109,6 +118,13 @@ const char *hub_text_encoding_label(HubTextEncoding encoding);
 HubUpscaler hub_game_upscaler_get(const char *dir);
 bool hub_game_upscaler_set(const char *dir, HubUpscaler upscaler);
 const char *hub_upscaler_value(HubUpscaler upscaler);
+HubUpscalingConfig hub_upscaler_defaults(HubUpscaler mode);
+void hub_upscaler_normalize(HubUpscalingConfig *cfg);
+bool hub_upscaler_supports_strength(HubUpscaler mode);
+bool hub_upscaler_supports_deblur(HubUpscaler mode);
+bool hub_upscaler_supports_anti_ring(HubUpscaler mode);
+HubUpscalingConfig hub_game_upscaler_config_get(const char *dir);
+bool hub_game_upscaler_config_set(const char *dir, const HubUpscalingConfig *cfg);
 bool hub_system4_resolve(const char *dir, char target[HUB_PATH_SIZE], bool *uses_dsr);
 bool hub_system4_has_daisengoku_entry(const char *dir, bool *has_dsr);
 bool hub_system4_save_key(const char *name, const char *dir, const char *target,

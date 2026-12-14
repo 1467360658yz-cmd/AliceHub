@@ -20,7 +20,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-// Anime4K v3.2 Upscale DoG x2, adapted to work at the game's output size.
+// Anime4K v3.2 Upscale DoG x2 with configurable strength, deblur and anti-ringing,
+// adapted to work at the game's output size.
 // https://github.com/bloc97/Anime4K/blob/4029bf701ecaa15f163cdc49cffe5501c1acf410/glsl/Upscale/Anime4K_Upscale_DoG_x2.glsl
 
 uniform sampler2D tex;
@@ -68,13 +69,27 @@ void main()
 }
 #else
 uniform sampler2D gauss;
+uniform float u_strength;
+uniform float u_deblur;
+uniform float u_anti_ring;
 
 void main()
 {
     vec4 color = texture(tex, tex_coord);
     vec3 stats = texture(gauss, tex_coord).rgb;
     float y = luma(color.rgb);
-    float detail = clamp(y + 0.8 * (y - stats.x), stats.y, stats.z) - y;
+    float enhanced = y + u_strength * (y - stats.x);
+    if (u_deblur > 0.001) {
+        float span = max(stats.z - stats.y, 0.0001);
+        float mid = 0.5 * (stats.y + stats.z);
+        float edge_weight = smoothstep(0.03, 0.16, span);
+        float target = enhanced < mid ? stats.y : stats.z;
+        enhanced = mix(enhanced, target, u_deblur * 0.45 * edge_weight);
+    }
+    float final_y = u_anti_ring > 0.5
+        ? clamp(enhanced, stats.y, stats.z)
+        : clamp(enhanced, 0.0, 1.0);
+    float detail = final_y - y;
     frag_color = vec4(clamp(color.rgb + detail, 0.0, 1.0), color.a);
 }
 #endif
