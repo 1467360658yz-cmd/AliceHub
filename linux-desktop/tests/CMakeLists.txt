@@ -31,3 +31,29 @@ foreach(page IN LISTS ALICEHUB_UI_PAGES)
     set_tests_properties(ui_page_${page} PROPERTIES LABELS ui
         FAIL_REGULAR_EXPRESSION "\\.qml:[0-9]+:[0-9]*:? *(TypeError|ReferenceError|.*is not a type|Cannot assign|Unable to assign|.*Error)")
 endforeach()
+
+# Sub-pages and dialogs that need no game data (--view).
+set(ALICEHUB_UI_VIEWS "settings:input" "settings:translation" "library:onboarding" "settings:migrate"
+    "settings:cache" "settings:terms" "developer:export")
+foreach(pv IN LISTS ALICEHUB_UI_VIEWS)
+    string(REPLACE ":" ";" parts "${pv}")
+    list(GET parts 0 page)
+    list(GET parts 1 view)
+    add_test(NAME ui_view_${view}
+             COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen ALICEHUB_NO_KEYRING=1
+                     ALICEHUB_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/ui-root
+                     $<TARGET_FILE:alicehub-linux> --page ${page} --view ${view} --screenshot ${CMAKE_CURRENT_BINARY_DIR}/ui-view-${view}.png)
+    set_tests_properties(ui_view_${view} PROPERTIES LABELS ui
+        FAIL_REGULAR_EXPRESSION "\\.qml:[0-9]+:[0-9]*:? *(TypeError|ReferenceError|.*is not a type|Cannot assign|Unable to assign|.*Error)")
+endforeach()
+
+# End-to-end UI run with sample data: every page, sub-page and dialog, including runtime controls,
+# subtitles and the FPS overlay driven by the stub engine over the real mailbox / socket / telemetry.
+find_program(PYTHON3 python3)
+find_program(UNZIP unzip)
+if(PYTHON3 AND UNZIP)
+    add_test(NAME ui_screenshots_all
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/../tools/screenshots/make-screenshots.sh $<TARGET_FILE:alicehub-linux> ${CMAKE_CURRENT_BINARY_DIR}/screenshots)
+    set_tests_properties(ui_screenshots_all PROPERTIES LABELS ui TIMEOUT 600)
+endif()
+

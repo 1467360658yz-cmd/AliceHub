@@ -8,10 +8,14 @@ import org.alicehub.app
 // API key in the keyring, connection test, subtitle look, cache; with game set, per-game mode/glossary.
 Kirigami.ScrollablePage {
     id: page
+    globalToolBarStyle: Kirigami.ApplicationHeaderStyle.ToolBar
     property var game: null
     readonly property string gid: game ? game.instanceId : ""
     property var cfg: gid ? Translation.gameConfig(gid) : ({})
     function saveCfg(k, v) { const c = Object.assign({}, cfg); c[k] = v; Translation.setGameConfig(gid, c); cfg = Translation.gameConfig(gid) }
+    actions: [
+        Kirigami.Action { text: I18n.tr("返回", "Back", "戻る"); icon.name: "go-previous"; displayHint: Kirigami.DisplayHint.KeepVisible; onTriggered: applicationWindow().pageStack.layers.pop() }
+    ]
     title: I18n.tr("实时翻译", "Live translation", "リアルタイム翻訳") + (game ? " · " + game.title : "")
 
     ColumnLayout {

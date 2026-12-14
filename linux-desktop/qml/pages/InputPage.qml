@@ -8,6 +8,7 @@ import org.alicehub.app
 // logical buttons, plus 8 on-screen touch buttons placed on a 16x9 grid. game = null -> global profile.
 Kirigami.ScrollablePage {
     id: page
+    globalToolBarStyle: Kirigami.ApplicationHeaderStyle.ToolBar
     property var game: null
     readonly property int eng: game ? game.engine : -1
     readonly property string nm: game ? game.name : ""
@@ -18,6 +19,7 @@ Kirigami.ScrollablePage {
     title: I18n.tr("手柄按键映射", "Controller mapping", "コントローラー設定") + (game ? " · " + game.title : " · " + I18n.tr("全局", "Global", "全体"))
 
     actions: [
+        Kirigami.Action { text: I18n.tr("返回", "Back", "戻る"); icon.name: "go-previous"; displayHint: Kirigami.DisplayHint.KeepVisible; onTriggered: applicationWindow().pageStack.layers.pop() },
         Kirigami.Action { text: I18n.tr("保存", "Save", "保存"); icon.name: "document-save"; enabled: page.dirty
             onTriggered: { const ok = Input.save(page.eng, page.nm, page.profile); msg.ok = ok
                 msg.text = ok ? I18n.tr("已保存。", "Saved.", "保存しました。") : I18n.tr("保存失败：配置无效（触屏按钮不能重叠）。", "Save failed: invalid profile (touch buttons may not overlap).", "保存に失敗：無効な設定です（タッチボタンの重複不可）。")

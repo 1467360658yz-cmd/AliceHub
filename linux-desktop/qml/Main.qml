@@ -40,18 +40,23 @@ Kirigami.ApplicationWindow {
         input: "pages/InputPage.qml", translation: "pages/TranslationPage.qml"
     })
     function openSub(kind, props) {
-        const page = Qt.createComponent(Qt.resolvedUrl(subUrls[kind])).createObject(pageStack, props)
-        pageStack.push(page)
+        const comp = Qt.createComponent(Qt.resolvedUrl(subUrls[kind]))
+        if (comp.status !== Component.Ready) console.warn(comp.errorString())
+        // Sub-pages open as a layer over the columns (like the separate tool windows on Windows/macOS),
+        // with a back button; the library / detail columns stay where they were.
+        while (pageStack.layers.depth > 1) pageStack.layers.pop()
+        const page = comp.createObject(pageStack.layers, props)
+        pageStack.layers.push(page)
         return page
     }
     function openRuntime(session) {
         if (!session) return
-        while (pageStack.depth > 1) pageStack.pop()
         openSub("runtime", { session: session })
     }
     function sessionFor(game) { return game && game.path ? Launcher.session(game.path) : null }
 
     pageStack.globalToolBar.style: Kirigami.ApplicationHeaderStyle.ToolBar
+    pageStack.globalToolBar.showNavigationButtons: Kirigami.ApplicationHeaderStyle.ShowBackButton
     pageStack.columnView.columnResizeMode: Kirigami.ColumnView.DynamicColumns
     pageStack.defaultColumnWidth: Kirigami.Units.gridUnit * 28
 
@@ -113,6 +118,8 @@ Kirigami.ApplicationWindow {
     // Privacy hotkey: KGlobalAccel registers it system-wide when available; otherwise it works while AliceHub has focus.
     Shortcut { sequence: Shortcuts.sequence; enabled: !Shortcuts.globalAvailable && Shortcuts.sequence.length > 0; context: Qt.ApplicationShortcut; onActivated: Shortcuts.trigger() }
 
+    Shortcut { sequences: [StandardKey.Back, "Escape"]; enabled: pageStack.layers.depth > 1; onActivated: pageStack.layers.pop() }
+
     SubtitleWindow { }
     PerfOverlayWindow { }
     OnboardingDialog { id: onboarding }
@@ -150,12 +157,13 @@ Kirigami.ApplicationWindow {
         }
         }
     }
+    Timer { id: startViewTimer; interval: 400; onTriggered: root.openStartView() }
     Timer { id: waitSession; property var callback; interval: 200; onTriggered: callback() }
 
     Component.onCompleted: Qt.callLater(() => {
         navigate(StartPage)
         if (StartGame && StartGame.name) openGame(StartGame)
-        if (StartView) Qt.callLater(openStartView)
+        if (StartView) startViewTimer.start()
         else if (!Prefs.onboardingCompleted && !ScreenshotMode) showOnboarding()
     })
 }

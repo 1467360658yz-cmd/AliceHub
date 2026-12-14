@@ -151,13 +151,16 @@ Kirigami.ScrollablePage {
             QQC2.ComboBox { Kirigami.FormData.label: I18n.tr("目标帧率", "Target FPS", "目標 FPS"); enabled: useOverride.checked; model: [30, 60, 90, 120]
                 currentIndex: Math.max(0, model.indexOf(page.eff.targetFps)); onActivated: page.setOvr({ TargetFps: model[currentIndex] }) }
             QQC2.ComboBox { Kirigami.FormData.label: I18n.tr("垂直同步", "VSync", "垂直同期"); enabled: useOverride.checked; model: ["auto", "on", "off"]
-                currentIndex: Math.max(0, model.indexOf(page.eff.vsyncMode)); onActivated: page.setOvr({ VsyncMode: currentText }) }
-            QQC2.ComboBox { Kirigami.FormData.label: I18n.tr("2D 渲染器", "2D renderer", "2D レンダラー"); enabled: useOverride.checked; model: ["auto", "opengl", "opengles2", "software"]
+                currentIndex: Math.max(0, model.indexOf(page.eff.vsync)); onActivated: page.setOvr({ VsyncMode: currentText }) }
+            QQC2.ComboBox { Kirigami.FormData.label: I18n.tr("2D 渲染器", "2D renderer", "2D レンダラー"); enabled: useOverride.checked; visible: page.game.engine !== 2; model: ["auto", "opengl", "opengles2", "software"]
                 currentIndex: Math.max(0, model.indexOf(page.eff.renderer2D)); onActivated: page.setOvr({ Renderer2D: currentText }) }
             QQC2.ComboBox { Kirigami.FormData.label: I18n.tr("音频驱动", "Audio driver", "オーディオドライバー"); enabled: useOverride.checked; model: ["auto", "pipewire", "pulseaudio", "alsa", "jack", "dummy"]
                 currentIndex: Math.max(0, model.indexOf(page.eff.audioDriver)); onActivated: page.setOvr({ AudioDriver: currentText }) }
+            QQC2.CheckBox { text: I18n.tr("无可用音频设备时静音运行", "Silent (dummy) audio fallback", "出力デバイスがない場合は無音"); enabled: useOverride.checked; checked: !!page.eff.dummyFallback; onToggled: page.setOvr({ AutoFallbackToDummyAudio: checked }) }
             QQC2.ComboBox { Kirigami.FormData.label: "MIDI"; enabled: useOverride.checked && page.game.engine === 1; visible: page.game.engine === 1; model: ["auto", "soundfont", "disabled"]
                 currentIndex: Math.max(0, model.indexOf(page.eff.midiMode)); onActivated: page.setOvr({ MidiMode: currentText }) }
+            QQC2.TextField { Kirigami.FormData.label: "SoundFont"; visible: page.game.engine === 1; enabled: useOverride.checked; implicitWidth: Kirigami.Units.gridUnit * 16
+                text: page.eff.soundFont || ""; placeholderText: I18n.tr("使用全局设置", "Use global setting", "全体設定を使用"); onEditingFinished: page.setOvr({ CustomSoundFontPath: text }) }
             QQC2.ComboBox {
                 Kirigami.FormData.label: I18n.tr("游戏字体", "Game font", "ゲームフォント")
                 visible: page.game.engine === 1 || page.game.engine === 2

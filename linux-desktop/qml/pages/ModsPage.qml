@@ -9,6 +9,7 @@ import org.alicehub.app
 // online releases (patch rows resolve their base automatically), local archive install, uninstall.
 Kirigami.ScrollablePage {
     id: page
+    globalToolBarStyle: Kirigami.ApplicationHeaderStyle.ToolBar
     property var game: ({})
     property var st: Mods.state(game.engine, game.name)
     readonly property var kindNames: [I18n.tr("资源包", "Archive pack", "アーカイブ"), I18n.tr("汉化补丁", "Translation patch", "翻訳パッチ"), I18n.tr("无修正补丁", "Uncensor patch", "無修正パッチ")]
@@ -20,6 +21,7 @@ Kirigami.ScrollablePage {
     Component.onCompleted: if (st.supported && Prefs.onlineFeaturesEnabled) Mods.browse(game.engine, game.name, -1)
 
     actions: [
+        Kirigami.Action { text: I18n.tr("返回", "Back", "戻る"); icon.name: "go-previous"; displayHint: Kirigami.DisplayHint.KeepVisible; onTriggered: applicationWindow().pageStack.layers.pop() },
         Kirigami.Action { text: I18n.tr("刷新列表", "Reload list", "一覧を更新"); icon.name: "view-refresh"; enabled: !!page.st.supported && !Mods.busy && Prefs.onlineFeaturesEnabled
             onTriggered: Mods.browse(page.game.engine, page.game.name, -1) },
         Kirigami.Action { text: I18n.tr("安装本地压缩包…", "Install local archive…", "ローカルから導入…"); icon.name: "document-open"

@@ -8,6 +8,7 @@ import org.alicehub.app
 // presets, full-unlock pack, restore from the automatic backup.
 Kirigami.ScrollablePage {
     id: page
+    globalToolBarStyle: Kirigami.ApplicationHeaderStyle.ToolBar
     property var game: ({})
     property var targets: SaveEditor.targets(game.engine, game.name)
     property var options: (targets.options || []).filter(o => o.kind === "global" || o.kind === "slot" || o.kind === "resume")
@@ -24,6 +25,7 @@ Kirigami.ScrollablePage {
     Component.onCompleted: load()
 
     actions: [
+        Kirigami.Action { text: I18n.tr("返回", "Back", "戻る"); icon.name: "go-previous"; displayHint: Kirigami.DisplayHint.KeepVisible; onTriggered: applicationWindow().pageStack.layers.pop() },
         Kirigami.Action { text: I18n.tr("写入修改", "Write changes", "変更を書き込む"); icon.name: "document-save"; enabled: !page.info.error && !!page.info.format
             onTriggered: {
                 const r = SaveEditor.apply(page.game.engine, page.game.name, page.options[combo.currentIndex], page.edits,

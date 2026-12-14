@@ -37,6 +37,7 @@
 #ifdef HAVE_KGLOBALACCEL
 #include <KGlobalAccel>
 #include <QDBusConnection>
+#include <QDBusConnectionInterface>
 #include <QGuiApplication>
 #endif
 
@@ -831,8 +832,10 @@ Shortcuts::Shortcuts(AppSettings *settings, EngineLauncher *launcher, QObject *p
 bool Shortcuts::globalAvailable() const
 {
 #ifdef HAVE_KGLOBALACCEL
-    return QDBusConnection::sessionBus().isConnected() &&
-           (KGlobalAccel::isComponentActive(QStringLiteral("org.alicehub.AliceHub")) || qEnvironmentVariable("XDG_CURRENT_DESKTOP").contains("KDE"));
+    // Only when a kglobalaccel daemon is actually on the bus (Plasma); asking KGlobalAccel otherwise
+    // tries to D-Bus-activate a service that does not exist on GNOME and similar desktops.
+    const QDBusConnection bus = QDBusConnection::sessionBus();
+    return bus.isConnected() && bus.interface() && bus.interface()->isServiceRegistered(QStringLiteral("org.kde.kglobalaccel"));
 #else
     return false;
 #endif
@@ -860,7 +863,7 @@ void Shortcuts::registerGlobal()
 {
 #ifdef HAVE_KGLOBALACCEL
     // KGlobalAccel needs a GUI application and a session bus (absent in CI / unit tests): in-window shortcut only.
-    if (!qobject_cast<QGuiApplication *>(QCoreApplication::instance()) || !QDBusConnection::sessionBus().isConnected()) return;
+    if (!qobject_cast<QGuiApplication *>(QCoreApplication::instance()) || !globalAvailable()) return;
     if (!m_action) {
         auto *act = new QAction(tr("Hide and pause games"), this);
         act->setObjectName(QStringLiteral("privacy-toggle"));

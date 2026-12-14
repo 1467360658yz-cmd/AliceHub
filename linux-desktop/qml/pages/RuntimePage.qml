@@ -9,6 +9,7 @@ import "../components"
 // engine's runtime-control mailbox (ALICEHUB_RUNTIME_IPC_DIR). Presets come from ModifierCatalog.
 Kirigami.ScrollablePage {
     id: page
+    globalToolBarStyle: Kirigami.ApplicationHeaderStyle.ToolBar
     property var session: null
     readonly property var def: session ? session.definition : ({})
     readonly property bool sys4: session && session.engine === 2
@@ -18,6 +19,7 @@ Kirigami.ScrollablePage {
     Component.onDestruction: if (session) session.active = false
 
     actions: [
+        Kirigami.Action { text: I18n.tr("返回", "Back", "戻る"); icon.name: "go-previous"; displayHint: Kirigami.DisplayHint.KeepVisible; onTriggered: applicationWindow().pageStack.layers.pop() },
         Kirigami.Action { text: I18n.tr("刷新", "Refresh", "更新"); icon.name: "view-refresh"; enabled: !!page.session; onTriggered: page.session.refresh() },
         Kirigami.Action {
             text: page.session && page.session.hidden ? I18n.tr("显示并继续", "Show & resume", "表示して再開") : I18n.tr("隐藏并暂停", "Hide & pause", "隠して一時停止")
@@ -83,7 +85,9 @@ Kirigami.ScrollablePage {
                 icon.name: "media-skip-forward"; enabled: !!page.session && page.session.movieActive; onClicked: page.session.skipMovie() }
 
             Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("锁定", "Locks", "ロック"); visible: (page.def.locks || []).length > 0 }
-            Repeater {
+            ColumnLayout {
+              visible: (page.def.locks || []).length > 0
+              Repeater {
                 model: page.def.locks || []
                 QQC2.CheckBox {
                     required property var modelData
@@ -91,6 +95,7 @@ Kirigami.ScrollablePage {
                     checked: !!page.session && (page.session.locks & modelData.bit) !== 0
                     onToggled: page.session.setLockBit(modelData.bit, checked)
                 }
+              }
             }
 
             Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("快捷指令", "Quick actions", "クイック操作"); visible: (page.def.actions || []).length > 0 }
@@ -116,17 +121,25 @@ Kirigami.ScrollablePage {
             }
 
             Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("数值与资源", "Resources", "数値・リソース"); visible: (page.def.resources || []).length > 0 }
-            Repeater {
+            GridLayout {
+              columns: 2; visible: (page.def.resources || []).length > 0
+              Repeater {
+                id: resLabels; model: page.def.resources || []
+                QQC2.Label { required property var modelData; required property int index; text: page.loc(modelData); Layout.row: index; Layout.column: 0 }
+              }
+              Repeater {
                 id: resources
                 model: page.def.resources || []
                 QQC2.TextField {
                     required property var modelData
-                    Kirigami.FormData.label: page.loc(modelData)
+                    required property int index
+                    Layout.row: index; Layout.column: 1
                     placeholderText: page.session && page.session.liveState[modelData.key] !== undefined ? String(page.session.liveState[modelData.key]) : ""
                     validator: IntValidator {}
                     implicitWidth: Kirigami.Units.gridUnit * 10
                     property string key: modelData.key
                 }
+              }
             }
             QQC2.Button {
                 visible: (page.def.resources || []).length > 0
@@ -146,18 +159,26 @@ Kirigami.ScrollablePage {
                 model: page.session ? page.session.characters : []
                 textRole: "label"; implicitWidth: Kirigami.Units.gridUnit * 16
             }
-            Repeater {
+            GridLayout {
+              columns: 2; visible: (page.def.charFields || []).length > 0
+              Repeater {
+                model: page.def.charFields || []
+                QQC2.Label { required property var modelData; required property int index; text: page.loc(modelData); Layout.row: index; Layout.column: 0 }
+              }
+              Repeater {
                 id: charFields
                 model: page.def.charFields || []
                 QQC2.TextField {
                     required property var modelData
-                    Kirigami.FormData.label: page.loc(modelData)
+                    required property int index
+                    Layout.row: index; Layout.column: 1
                     readonly property var current: charBox.currentIndex >= 0 && page.session ? (page.session.characters[charBox.currentIndex] || {}).values || {} : {}
                     placeholderText: current[modelData.key] !== undefined ? String(current[modelData.key]) : ""
                     validator: IntValidator {}
                     implicitWidth: Kirigami.Units.gridUnit * 10
                     property string key: modelData.key
                 }
+              }
             }
             RowLayout {
                 visible: (page.def.charFields || []).length > 0
