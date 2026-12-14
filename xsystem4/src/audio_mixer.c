@@ -578,6 +578,19 @@ static float cb_calc_fade(struct fade *fade)
 	return gain;
 }
 
+static float mixer_internal_gain(int group)
+{
+	if (!config.mixer_has_internal_volumes || !mixers || master != &mixers[0])
+		return 1.0f;
+	if (group <= 0)
+		return 1.0f;
+	if (group == 1)
+		return config.mixer_bgm_internal_volume;
+	if (group == 2)
+		return config.mixer_se_internal_volume;
+	return config.mixer_voice_internal_volume;
+}
+
 static int refill_stream(sts_mixer_sample_t *sample, void *data)
 {
 	struct channel *ch = data;
@@ -614,7 +627,7 @@ static int refill_stream(sts_mixer_sample_t *sample, void *data)
 	// set gain for fade
 	if (ch->fade.fading) {
 		float gain = cb_calc_fade(&ch->fade);
-		mixers[ch->mixer_no].mixer.voices[ch->voice].gain = gain;
+		mixers[ch->mixer_no].mixer.voices[ch->voice].gain = gain * mixer_internal_gain(ch->mixer_no);
 		ch->volume = gain * 100.0;
 
 		ch->fade.elapsed += frames_read;
@@ -629,7 +642,7 @@ static int refill_stream(sts_mixer_sample_t *sample, void *data)
 		}
 	} else {
 		float gain = ch->volume / 100.0;
-		mixers[ch->mixer_no].mixer.voices[ch->voice].gain = gain;
+		mixers[ch->mixer_no].mixer.voices[ch->voice].gain = gain * mixer_internal_gain(ch->mixer_no);
 	}
 
 	if (r == STS_STREAM_COMPLETE) {
@@ -684,7 +697,8 @@ int channel_play(struct channel *ch)
 	}
 	ch->stream.sample.length = CHUNK_SIZE * 2;
 	memset(ch->data, 0, sizeof(ch->data));
-	ch->voice = sts_mixer_play_stream(&mixers[ch->mixer_no].mixer, &ch->stream, (float)ch->volume / 100.0f);
+	ch->voice = sts_mixer_play_stream(&mixers[ch->mixer_no].mixer, &ch->stream,
+					  ((float)ch->volume / 100.0f) * mixer_internal_gain(ch->mixer_no));
 	if (ch->fade.pending) {
 		ch->fade.pending = false;
 		if (ch->voice >= 0 && audio_clock_available()) {
@@ -792,7 +806,8 @@ int channel_fade_with_curve(struct channel *ch, int time, int volume, bool stop,
 		ch->fade.pending = false;
 		ch->volume = max(0, min(100, volume));
 		if (ch->voice >= 0 && nr_mixers > 0 && ch->mixer_no >= 0 && ch->mixer_no < nr_mixers) {
-			mixers[ch->mixer_no].mixer.voices[ch->voice].gain = (float)ch->volume / 100.0f;
+			mixers[ch->mixer_no].mixer.voices[ch->voice].gain =
+				((float)ch->volume / 100.0f) * mixer_internal_gain(ch->mixer_no);
 		}
 	} else {
 		ch->fade.stop = stop;
@@ -849,7 +864,8 @@ int channel_stop_fade(struct channel *ch)
 			ch->voice = -1;
 			ch->paused = false;
 		} else if (ch->voice >= 0 && nr_mixers > 0 && ch->mixer_no >= 0 && ch->mixer_no < nr_mixers) {
-			mixers[ch->mixer_no].mixer.voices[ch->voice].gain = ch->fade.end_volume;
+			mixers[ch->mixer_no].mixer.voices[ch->voice].gain =
+				ch->fade.end_volume * mixer_internal_gain(ch->mixer_no);
 		}
 	}
 	audio_unlock();
@@ -1354,9 +1370,10 @@ void mixer_init(void)
 		if (split_voice_mixers) {
 			// Groups 3 and 5 independently control foreground and background voices.
 			node_parent = i >= first_back_voice ? &mixers[5] : i >= 6 ? &mixers[3] : master;
-		} else if (game_rance03) {
-			// Rance 03 CGroupTree::GetParentGroup: groups 1..5 attach to Master (0),
-			// while VoiceMale (6) and VoiceFemale (7) attach to Voice (3).
+		} else if (game_rance03 || game_dohnadohna) {
+			// Rance 03 / Dohna Dohna CGroupTree::GetParentGroup:
+			// groups 1..5 attach to Master (0), while character/gender voice groups
+			// (6..7 in Rance 03; 6..8 Male/Female/MaleOther in Dohna Dohna) attach to Voice (3).
 			node_parent = (i >= 6 && nr_mixers > 3) ? &mixers[3] : master;
 		}
 		mixers[i].parent = node_parent;

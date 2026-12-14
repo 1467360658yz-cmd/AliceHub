@@ -640,6 +640,67 @@ struct ex *ex_read_file(const char *path)
 	return ex_read_file_conv(path, sys4_source_make_string);
 }
 
+static struct ex *_ex_read_matching_blocks(uint8_t *data, size_t size,
+		bool (*match_fn)(const char *name, size_t name_len, enum ex_value_type type, void *user),
+		void *user, struct string*(*conv)(const char*,size_t))
+{
+	if (!match_fn)
+		return NULL;
+	uint32_t nr_blocks = 0;
+	uint8_t *decoded = ex_decode(data, &size, &nr_blocks);
+	if (!decoded)
+		return NULL;
+
+	struct ex_reader r = {
+		.conv = conv,
+		.table_layout = TABLE_DEFAULT,
+		.intern = { .enabled = false },
+	};
+	buffer_init(&r.buf, decoded, size);
+
+	struct ex *ex = NULL;
+	uint32_t cap = 0;
+	for (uint32_t i = 0; i < nr_blocks; i++) {
+		if (buffer_remaining(&r.buf) < 8)
+			break;
+		enum ex_value_type type = buffer_read_int32(&r.buf);
+		uint32_t block_size = buffer_read_int32(&r.buf);
+		if (type < EX_INT || type > EX_TREE || block_size > buffer_remaining(&r.buf))
+			break;
+		size_t data_loc = r.buf.index;
+		struct string *name = ex_read_string(&r);
+		size_t consumed = r.buf.index - data_loc;
+		if (consumed > block_size) {
+			free_string(name);
+			break;
+		}
+		if (name->size >= 0 && match_fn(name->text, (size_t)name->size, type, user)) {
+			if (!ex) {
+				r.intern.enabled = true;
+				ex = xcalloc(1, sizeof(struct ex));
+			}
+			if (ex->nr_blocks >= cap) {
+				uint32_t new_cap = cap ? cap * 2 : 4;
+				ex->blocks = xrealloc_array(ex->blocks, cap, new_cap, sizeof(struct ex_block));
+				cap = new_cap;
+			}
+			struct ex_block *blk = &ex->blocks[ex->nr_blocks++];
+			memset(blk, 0, sizeof(*blk));
+			blk->val.type = type;
+			blk->size = block_size;
+			blk->name = name;
+			ex_read_block_body(&r, blk, data_loc);
+			continue;
+		}
+		free_string(name);
+		buffer_skip(&r.buf, block_size - consumed);
+	}
+
+	ex_str_intern_free(&r.intern);
+	free(decoded);
+	return ex;
+}
+
 struct ex *ex_read_block_file_conv(const char *path, const char *block_name,
 		struct string*(*conv)(const char*,size_t))
 {
@@ -657,6 +718,28 @@ struct ex *ex_read_block_file_conv(const char *path, const char *block_name,
 struct ex *ex_read_block_file(const char *path, const char *block_name)
 {
 	return ex_read_block_file_conv(path, block_name, sys4_source_make_string);
+}
+
+struct ex *ex_read_blocks_file_conv(const char *path,
+		bool (*match_fn)(const char *name, size_t name_len, enum ex_value_type type, void *user),
+		void *user, struct string*(*conv)(const char*,size_t))
+{
+	if (!path || !match_fn)
+		return NULL;
+	size_t size;
+	uint8_t *data = file_read(path, &size);
+	if (!data)
+		return NULL;
+	struct ex *ex = _ex_read_matching_blocks(data, size, match_fn, user, conv);
+	free(data);
+	return ex;
+}
+
+struct ex *ex_read_blocks_file(const char *path,
+		bool (*match_fn)(const char *name, size_t name_len, enum ex_value_type type, void *user),
+		void *user)
+{
+	return ex_read_blocks_file_conv(path, match_fn, user, sys4_source_make_string);
 }
 
 static void ex_copy_value(struct ex_value *out, struct ex_value *in);
