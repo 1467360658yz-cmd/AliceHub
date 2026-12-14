@@ -288,6 +288,7 @@ class OnboardingActivity : ThemedActivity() {
                     }
                     .show()
                     .applyOnlineDisclaimerTypography()
+                    .also { HighRefreshRate.apply(it) }
             }
         }
         content.addView(toggle)

@@ -345,6 +345,7 @@ internal object UiKit {
      * and standard interactive widgets inside its custom view to follow a per-game [accent] color.
      */
     fun tintAlertDialog(dialog: AlertDialog, accent: Int): AlertDialog {
+        HighRefreshRate.apply(dialog)
         val ctx = dialog.context
         val onColor = accentOnSurface(ctx, accent)
         val disabledColor = ctx.getColor(R.color.ui_text_disabled)

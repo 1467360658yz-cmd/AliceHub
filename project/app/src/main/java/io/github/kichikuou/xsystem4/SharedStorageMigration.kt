@@ -30,6 +30,7 @@ internal object SharedStorageMigration {
             .setView(UiKit.dialogContent(activity, content))
             .setCancelable(false)
             .show()
+            .also { HighRefreshRate.apply(it) }
 
         fun update(status: AppStorage.MigrationProgress?) {
             val value = status?.percent ?: 0

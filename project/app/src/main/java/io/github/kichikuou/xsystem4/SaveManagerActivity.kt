@@ -1201,6 +1201,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
         currentAccentColor ?: scopedGameId?.let { GameCatalog.descriptorFor(this, it).accentColor }
 
     private fun <T : Dialog> trackDialog(dlg: T): T {
+        HighRefreshRate.apply(dlg)
         if (dlg is AlertDialog) {
             activeGameAccentColor()?.let { UiKit.tintAlertDialog(dlg, it) }
         }

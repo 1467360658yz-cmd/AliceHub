@@ -247,6 +247,7 @@ object KeyPickerDialog {
         val dm = context.resources.displayMetrics
         val targetW = minOf(UiKit.dpInt(context, if (isLandscape) 600 else 360), (dm.widthPixels * 0.90f).toInt())
         dialog.window?.setLayout(targetW, ViewGroup.LayoutParams.WRAP_CONTENT)
+        HighRefreshRate.apply(dialog)
         dialog.show()
     }
 
@@ -355,6 +356,7 @@ object KeyPickerDialog {
         val dm = context.resources.displayMetrics
         val targetW = minOf(UiKit.dpInt(context, 420), (dm.widthPixels * 0.88f).toInt())
         dialog.window?.setLayout(targetW, ViewGroup.LayoutParams.WRAP_CONTENT)
+        HighRefreshRate.apply(dialog)
         dialog.show()
     }
 

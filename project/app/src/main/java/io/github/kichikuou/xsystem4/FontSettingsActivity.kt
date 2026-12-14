@@ -374,6 +374,7 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
             .setPositiveButton(R.string.ok) { _, _ -> deleteFont(file) }
             .setNegativeButton(R.string.cancel, null)
             .show()
+        HighRefreshRate.apply(dialog)
         accentColor?.let { UiKit.tintAlertDialog(dialog, it) }
     }
 

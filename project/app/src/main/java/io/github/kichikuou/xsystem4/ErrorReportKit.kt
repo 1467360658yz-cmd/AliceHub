@@ -1233,6 +1233,7 @@ internal object ErrorReportKit {
             return null
         }
         try {
+            HighRefreshRate.apply(dialog)
             dialog.show()
         } catch (e: WindowManager.BadTokenException) {
             Log.w(TAG, "Cannot show error report dialog: invalid window token", e)

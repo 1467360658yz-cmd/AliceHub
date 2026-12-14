@@ -27,7 +27,6 @@ class RenderTestActivity : ThemedActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_render_test)
         actionBar?.setDisplayHomeAsUpEnabled(true)
-        enableScrollRefresh(findViewById(R.id.render_test_scroll))
         findViewById<View>(R.id.render_test_preview).clipToOutline = true
 
         val resolution = bindChoices(R.id.render_test_resolution)

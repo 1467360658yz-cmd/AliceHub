@@ -80,6 +80,7 @@ class SettingsActivity : ThemedActivity() {
     private fun <T : Dialog> trackDialog(dlg: T, applyCustomTheme: Boolean = true): T {
         trackedDialogs.removeAll { !it.isShowing }
         trackedDialogs.add(dlg)
+        HighRefreshRate.apply(dlg)
         if (applyCustomTheme) {
             CustomPalette.applyToDialog(dlg)
         }
@@ -102,7 +103,6 @@ class SettingsActivity : ThemedActivity() {
         super.onCreate(savedInstanceState)
         pendingLinkAfterStoragePermission = savedInstanceState?.getBoolean(STATE_PENDING_LINK_PERMISSION) == true
         setContentView(R.layout.activity_settings)
-        enableScrollRefresh(findViewById<ScrollView>(R.id.settings_scroll_view))
         actionBar?.setDisplayHomeAsUpEnabled(true)
 
         findViewById<View>(R.id.settings_appearance_card).clipToOutline = true

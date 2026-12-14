@@ -661,7 +661,6 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         AppSettings.clearLegacyDownloadRoutePref(this)
         AppSettings.applyPlatformNightMode(this)
         setContentView(R.layout.launcher)
-        enableScrollRefresh(findViewById<ListView>(R.id.list))
         title = getString(R.string.select_game_title)
         initialState = savedInstanceState
         availableRelease = savedInstanceState?.getString(STATE_AVAILABLE_RELEASE)
