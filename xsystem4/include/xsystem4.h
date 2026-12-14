@@ -49,6 +49,10 @@ struct config {
 	char **mixer_channels;
 	int *mixer_volumes;
 	int default_volume;
+	bool mixer_has_internal_volumes;
+	float mixer_bgm_internal_volume;
+	float mixer_se_internal_volume;
+	float mixer_voice_internal_volume;
 
 	char *bgi_path;
 	char *wai_path;

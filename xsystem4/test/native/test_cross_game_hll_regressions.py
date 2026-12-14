@@ -1026,8 +1026,9 @@ static void reset_mixers(void) {
 }
 
 int main(void) {
-    // 1. Dohna Dohna: Ambient/System/Movie/Extra must parent to Master, NOT Voice!
-    static char *dd_names[] = { "Master", "BGM", "SE", "Voice", "SubVoice", "Ambient", "System", "Movie", "Extra" };
+    // 1. Dohna Dohna: groups 1..5 parent to Master (0), while character voice groups
+    //    6..8 (Male/Female/MaleOther) parent to Voice (3), matching CGroupTree::GetParentGroup.
+    static char *dd_names[] = { "Master", "BGM", "SE", "Voice", "Ambient", "BackVoice", "VoiceMale", "VoiceFemale", "VoiceOther" };
     static int dd_vols[] = { 80, 80, 80, 100, 80, 80, 80, 80, 80 };
     memset(&config, 0, sizeof(config));
     config.mixer_nr_channels = 9;
@@ -1036,10 +1037,13 @@ int main(void) {
     game_dohnadohna = true;
     mixer_init();
     assert(master == &mixers[0]);
-    for (int i = 1; i < 9; i++) {
+    for (int i = 1; i <= 5; i++) {
         assert(mixers[i].parent == &mixers[0]);
     }
-    assert(mixers[3].nr_children == 0);
+    for (int i = 6; i < 9; i++) {
+        assert(mixers[i].parent == &mixers[3]);
+    }
+    assert(mixers[3].nr_children == 3);
     reset_mixers();
     game_dohnadohna = false;
 

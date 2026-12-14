@@ -85,56 +85,234 @@ static void set_default_mixers(const char *const *names, const int *volumes, uns
 	}
 }
 
+enum ex_internal_vol_kind {
+	EX_INTERNAL_VOL_NONE = 0,
+	EX_INTERNAL_VOL_BGM,
+	EX_INTERNAL_VOL_SE,
+	EX_INTERNAL_VOL_VOICE,
+};
+
+static bool bytes_contain(const char *hay, size_t hay_len, const char *needle, size_t needle_len)
+{
+	if (!needle_len || hay_len < needle_len)
+		return false;
+	for (size_t i = 0; i + needle_len <= hay_len; i++) {
+		if (!memcmp(hay + i, needle, needle_len))
+			return true;
+	}
+	return false;
+}
+
+static bool bytes_starts_with(const char *s, size_t len, const char *prefix, size_t prefix_len)
+{
+	return len >= prefix_len && !memcmp(s, prefix, prefix_len);
+}
+
+static bool bytes_ends_with(const char *s, size_t len, const char *suffix, size_t suffix_len)
+{
+	return len >= suffix_len && !memcmp(s + (len - suffix_len), suffix, suffix_len);
+}
+
+static bool bytes_ends_with_ascii_icase(const char *s, size_t len, const char *suffix)
+{
+	size_t suffix_len = strlen(suffix);
+	if (len < suffix_len)
+		return false;
+	const char *p = s + (len - suffix_len);
+	for (size_t i = 0; i < suffix_len; i++) {
+		unsigned char a = (unsigned char)p[i];
+		unsigned char b = (unsigned char)suffix[i];
+		if (a >= 'A' && a <= 'Z') a = (unsigned char)(a - 'A' + 'a');
+		if (b >= 'A' && b <= 'Z') b = (unsigned char)(b - 'A' + 'a');
+		if (a != b)
+			return false;
+	}
+	return true;
+}
+
+static bool is_ex_sound_group_table_name(const char *name, size_t len)
+{
+	static const struct { const char *bytes; size_t len; } table_names[] = {
+		// SJIS: Ｅ＿サウンドグループ設定
+		{ "\x82\x64\x81\x51\x83\x54\x83\x45\x83\x93\x83\x68\x83\x4f\x83\x8b\x81\x5b\x83\x76\x90\xdd\x92\xe8", 24 },
+		// GBK: Ｅ＿サウンドグループ設定
+		{ "\xa3\xc5\xa3\xdf\xa5\xb5\xa5\xa6\xa5\xf3\xa5\xc9\xa5\xb0\xa5\xeb\xa9\x60\xa5\xd7\xd4\x4f\xb6\xa8", 24 },
+		// UTF-8: Ｅ＿サウンドグループ設定
+		{ "\xef\xbc\xa5\xef\xbc\xbf\xe3\x82\xb5\xe3\x82\xa6\xe3\x83\xb3\xe3\x83\x89\xe3\x82\xb0\xe3\x83\xab\xe3\x83\xbc\xe3\x83\x97\xe8\xa8\xad\xe5\xae\x9a", 36 },
+		// GBK CN (Dohna Dohna): Ｅ＿声音群组設定
+		{ "\xa3\xc5\xa3\xdf\xc9\xf9\xd2\xf4\xc8\xba\xd7\xe9\xd4\x4f\xb6\xa8", 16 },
+		// GBK CN: Ｅ＿声音群组设定
+		{ "\xa3\xc5\xa3\xdf\xc9\xf9\xd2\xf4\xc8\xba\xd7\xe9\xc9\xe8\xb6\xa8", 16 },
+		// GBK CN (Rance 10): Ｅ＿声音分组设定
+		{ "\xa3\xc5\xa3\xdf\xc9\xf9\xd2\xf4\xb7\xd6\xd7\xe9\xc9\xe8\xb6\xa8", 16 },
+		// GBK CN: Ｅ＿声音分组設定
+		{ "\xa3\xc5\xa3\xdf\xc9\xf9\xd2\xf4\xb7\xd6\xd7\xe9\xd4\x4f\xb6\xa8", 16 },
+	};
+	for (size_t i = 0; i < sizeof(table_names) / sizeof(*table_names); i++) {
+		if (len == table_names[i].len && !memcmp(name, table_names[i].bytes, len))
+			return true;
+	}
+	return false;
+}
+
+static bool has_internal_volume_suffix(const char *name, size_t len, const char *suffix, size_t suffix_len)
+{
+	if (!bytes_ends_with(name, len, suffix, suffix_len))
+		return false;
+	size_t sep_end = len - suffix_len;
+	// Require full-width '＿' (SJIS/GBK/UTF-8) or ASCII '_' immediately before the category suffix.
+	return (sep_end >= 2 && !memcmp(name + sep_end - 2, "\x81\x51", 2))
+		|| (sep_end >= 2 && !memcmp(name + sep_end - 2, "\xa3\xdf", 2))
+		|| (sep_end >= 3 && !memcmp(name + sep_end - 3, "\xef\xbc\xbf", 3))
+		|| (sep_end >= 1 && name[sep_end - 1] == '_');
+}
+
+static bool has_internal_volume_ascii_suffix(const char *name, size_t len, const char *suffix)
+{
+	size_t suffix_len = strlen(suffix);
+	if (!bytes_ends_with_ascii_icase(name, len, suffix))
+		return false;
+	size_t sep_end = len - suffix_len;
+	return (sep_end >= 2 && !memcmp(name + sep_end - 2, "\x81\x51", 2))
+		|| (sep_end >= 2 && !memcmp(name + sep_end - 2, "\xa3\xdf", 2))
+		|| (sep_end >= 3 && !memcmp(name + sep_end - 3, "\xef\xbc\xbf", 3))
+		|| (sep_end >= 1 && name[sep_end - 1] == '_');
+}
+
+static enum ex_internal_vol_kind classify_ex_internal_volume_name(const char *name, size_t len)
+{
+	// Match EX float blocks shaped like Ｅ＿サウンド＿内部ボリューム＿{ＢＧＭ|効果音|音声}
+	// across SJIS, GBK, UTF-8, and Chinese localized variants (e.g. Dohna Dohna CN / Rance 10 CN).
+	bool has_e_prefix = bytes_starts_with(name, len, "\x82\x64\x81\x51", 4)
+		|| bytes_starts_with(name, len, "\xa3\xc5\xa3\xdf", 4)
+		|| bytes_starts_with(name, len, "\xef\xbc\xa5\xef\xbc\xbf", 6);
+	if (!has_e_prefix)
+		return EX_INTERNAL_VOL_NONE;
+	bool has_internal = bytes_contain(name, len, "\x93\xe0\x95\x94", 4)
+		|| bytes_contain(name, len, "\xc4\xda\xb2\xbf", 4)
+		|| bytes_contain(name, len, "\xe5\x86\x85\xe9\x83\xa8", 6);
+	if (!has_internal)
+		return EX_INTERNAL_VOL_NONE;
+
+	if (has_internal_volume_suffix(name, len, "\x82\x61\x82\x66\x82\x6c", 6)          // SJIS ＢＧＭ
+			|| has_internal_volume_suffix(name, len, "\xa3\xc2\xa3\xc7\xa3\xcd", 6)   // GBK ＢＧＭ
+			|| has_internal_volume_suffix(name, len, "\xef\xbc\xa2\xef\xbc\xa7\xef\xbc\xad", 9) // UTF-8 ＢＧＭ
+			|| has_internal_volume_ascii_suffix(name, len, "BGM"))
+		return EX_INTERNAL_VOL_BGM;
+
+	if (has_internal_volume_suffix(name, len, "\x8c\xf8\x89\xca\x89\xb9", 6)          // SJIS 効果音
+			|| has_internal_volume_suffix(name, len, "\x84\xbf\xb9\xfb\xd2\xf4", 6)   // GBK 効果音
+			|| has_internal_volume_suffix(name, len, "\xd0\xa7\xb9\xfb\xd2\xf4", 6)   // GBK 效果音
+			|| has_internal_volume_suffix(name, len, "\xd2\xf4\xd0\xa7", 4)           // GBK 音效
+			|| has_internal_volume_suffix(name, len, "\xe5\x8a\xb9\xe6\x9e\x9c\xe9\x9f\xb3", 9) // UTF-8 効果音
+			|| has_internal_volume_suffix(name, len, "\xe6\x95\x88\xe6\x9e\x9c\xe9\x9f\xb3", 9) // UTF-8 效果音
+			|| has_internal_volume_suffix(name, len, "\xe9\x9f\xb3\xe6\x95\x88", 6)   // UTF-8 音效
+			|| has_internal_volume_suffix(name, len, "\x82\x72\x82\x64", 4)           // SJIS ＳＥ
+			|| has_internal_volume_suffix(name, len, "\xa3\xd3\xa3\xc5", 4)           // GBK ＳＥ
+			|| has_internal_volume_ascii_suffix(name, len, "SE"))
+		return EX_INTERNAL_VOL_SE;
+
+	if (has_internal_volume_suffix(name, len, "\x89\xb9\x90\xba", 4)                  // SJIS 音声
+			|| has_internal_volume_suffix(name, len, "\xd2\xf4\xc9\xf9", 4)           // GBK 音声
+			|| has_internal_volume_suffix(name, len, "\xd3\xef\xd2\xf4", 4)           // GBK 语音
+			|| has_internal_volume_suffix(name, len, "\xd5\x5a\xd2\xf4", 4)           // GBK 語音
+			|| has_internal_volume_suffix(name, len, "\xe9\x9f\xb3\xe5\xa3\xb0", 6)   // UTF-8 音声
+			|| has_internal_volume_suffix(name, len, "\xe8\xaf\xad\xe9\x9f\xb3", 6)   // UTF-8 语音
+			|| has_internal_volume_ascii_suffix(name, len, "Voice"))
+		return EX_INTERNAL_VOL_VOICE;
+
+	return EX_INTERNAL_VOL_NONE;
+}
+
+static bool match_ex_sound_config_block(const char *name, size_t name_len,
+		enum ex_value_type type, void *user)
+{
+	(void)user;
+	if (type == EX_TABLE)
+		return is_ex_sound_group_table_name(name, name_len);
+	if (type == EX_FLOAT)
+		return classify_ex_internal_volume_name(name, name_len) != EX_INTERNAL_VOL_NONE;
+	return false;
+}
+
 static void add_ex_mixers(void)
 {
-	if (!config.ex_path)
-		return;
-	// Ｅ＿サウンドグループ設定
-	static const char sound_group_block[] =
-		"\x82\x64\x81\x51\x83\x54\x83\x45\x83\x93\x83\x68\x83\x4f\x83\x8b\x81\x5b\x83\x76\x90\xdd\x92\xe8";
-	struct ex *ex = ex_read_block_file(config.ex_path, sound_group_block);
-	if (!ex)
-		return;
-	struct ex_table *table = ex_get_table(ex, sound_group_block);
-	if (!table || table->nr_columns < 3) {
-		ex_free(ex);
-		return;
+	// Match AliceSoft's CGroupTree::GetInternalVolume defaults (BGM=0.5, SE=0.5, Voice=1.0).
+	config.mixer_has_internal_volumes = false;
+	config.mixer_bgm_internal_volume = 0.5f;
+	config.mixer_se_internal_volume = 0.5f;
+	config.mixer_voice_internal_volume = 1.0f;
+
+	if (config.ex_path) {
+		struct ex *ex = ex_read_blocks_file(config.ex_path, match_ex_sound_config_block, NULL);
+		if (ex) {
+			struct ex_table *table = NULL;
+			for (unsigned b = 0; b < ex->nr_blocks; b++) {
+				struct ex_block *blk = &ex->blocks[b];
+				if (!blk->name || blk->name->size <= 0)
+					continue;
+				if (blk->val.type == EX_TABLE && !table
+						&& is_ex_sound_group_table_name(blk->name->text, (size_t)blk->name->size)) {
+					table = blk->val.t;
+				} else if (blk->val.type == EX_FLOAT && isfinite(blk->val.f)) {
+					float clamped = fmaxf(0.0f, fminf(4.0f, blk->val.f));
+					switch (classify_ex_internal_volume_name(blk->name->text, (size_t)blk->name->size)) {
+					case EX_INTERNAL_VOL_BGM:
+						config.mixer_bgm_internal_volume = clamped;
+						break;
+					case EX_INTERNAL_VOL_SE:
+						config.mixer_se_internal_volume = clamped;
+						break;
+					case EX_INTERNAL_VOL_VOICE:
+						config.mixer_voice_internal_volume = clamped;
+						break;
+					default:
+						break;
+					}
+				}
+			}
+			if (table && table->nr_columns >= 3) {
+				unsigned old_count = config.mixer_nr_channels;
+				unsigned count = old_count;
+				unsigned capacity = mixer_get_stream_capacity();
+				for (unsigned r = 0; r < table->nr_rows; r++) {
+					struct ex_value *row = table->rows[r];
+					if (row[0].type != EX_INT || row[0].i < 0) {
+						WARNING("Invalid EX sound group at row %u", r);
+						continue;
+					}
+					if ((unsigned)row[0].i >= capacity) {
+						WARNING("EX sound group %d exceeds maximum %u; skipping", row[0].i, capacity - 1);
+						continue;
+					}
+					count = max(count, (unsigned)row[0].i + 1);
+				}
+				if (count > old_count) {
+					config.mixer_channels = xrealloc_array(config.mixer_channels, old_count, count, sizeof(char *));
+					config.mixer_volumes = xrealloc_array(config.mixer_volumes, old_count, count, sizeof(int));
+					for (unsigned i = old_count; i < count; i++) {
+						static const char *const names[] = { "Master", "BGM", "SE", "Voice", "Ambient", "BackVoice" };
+						char name[32];
+						snprintf(name, sizeof(name), "Group%u", i);
+						config.mixer_channels[i] = strdup(i < 6 ? names[i] : name);
+						config.mixer_volumes[i] = config.default_volume;
+					}
+					for (unsigned r = 0; r < table->nr_rows; r++) {
+						struct ex_value *row = table->rows[r];
+						if (row[0].type != EX_INT || row[0].i < (int)old_count || (unsigned)row[0].i >= count)
+							continue;
+						if (row[2].type == EX_FLOAT && isfinite(row[2].f))
+							config.mixer_volumes[row[0].i] = lroundf(fminf(1.0f, fmaxf(0.0f, row[2].f)) * 100);
+					}
+					config.mixer_nr_channels = count;
+				}
+			}
+			ex_free(ex);
+		}
 	}
-	unsigned old_count = config.mixer_nr_channels;
-	unsigned count = old_count;
-	unsigned capacity = mixer_get_stream_capacity();
-	for (unsigned r = 0; r < table->nr_rows; r++) {
-		struct ex_value *row = table->rows[r];
-		if (row[0].type != EX_INT || row[0].i < 0) {
-			WARNING("Invalid EX sound group at row %u", r);
-			continue;
-		}
-		if ((unsigned)row[0].i >= capacity) {
-			WARNING("EX sound group %d exceeds maximum %u; skipping", row[0].i, capacity - 1);
-			continue;
-		}
-		count = max(count, (unsigned)row[0].i + 1);
-	}
-	if (count > old_count) {
-		config.mixer_channels = xrealloc_array(config.mixer_channels, old_count, count, sizeof(char *));
-		config.mixer_volumes = xrealloc_array(config.mixer_volumes, old_count, count, sizeof(int));
-		for (unsigned i = old_count; i < count; i++) {
-			static const char *const names[] = { "Master", "BGM", "SE", "Voice", "Ambient", "BackVoice" };
-			char name[32];
-			snprintf(name, sizeof(name), "Group%u", i);
-			config.mixer_channels[i] = strdup(i < 6 ? names[i] : name);
-			config.mixer_volumes[i] = config.default_volume;
-		}
-		for (unsigned r = 0; r < table->nr_rows; r++) {
-			struct ex_value *row = table->rows[r];
-			if (row[0].type != EX_INT || row[0].i < (int)old_count || (unsigned)row[0].i >= count)
-				continue;
-			if (row[2].type == EX_FLOAT && isfinite(row[2].f))
-				config.mixer_volumes[row[0].i] = lroundf(fminf(1.0f, fmaxf(0.0f, row[2].f)) * 100);
-		}
-		config.mixer_nr_channels = count;
-	}
-	ex_free(ex);
+
+	if (config.mixer_nr_channels > 0)
+		config.mixer_has_internal_volumes = true;
 }
 
 static void set_game_default_mixers(void)
@@ -146,7 +324,10 @@ static void set_game_default_mixers(void)
 		static const int vols[] = { 100, 100, 100, 100, 100, 100 };
 		set_default_mixers(names, vols, 6);
 	} else if (game_dohnadohna) {
-		static const char *const names[] = { "Master", "BGM", "SE", "Voice", "SubVoice", "Ambient", "System", "Movie", "Extra" };
+		static const char *const names[] = {
+			"Master", "BGM", "SE", "Voice", "Ambient", "BackVoice",
+			"VoiceMale", "VoiceFemale", "VoiceOther"
+		};
 		static const int vols[] = { 80, 80, 80, 100, 80, 80, 80, 80, 80 };
 		set_default_mixers(names, vols, 9);
 	} else if (game_evenicle2) {
