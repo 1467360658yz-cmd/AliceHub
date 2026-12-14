@@ -251,9 +251,13 @@ static struct shader default_shader;
 enum upscaler_mode {
 	UPSCALER_NONE = 0,
 	UPSCALER_ANIME4K = 1,
-	UPSCALER_CAS = 2,
-	UPSCALER_LANCZOS = 3,
-	UPSCALER_NEAREST = 4,
+	UPSCALER_FSR = 2,
+	UPSCALER_CAS = 3,
+	UPSCALER_LANCZOS = 4,
+	UPSCALER_CATMULL_ROM = 5,
+	UPSCALER_XBRZ = 6,
+	UPSCALER_SHARP_BILINEAR = 7,
+	UPSCALER_NEAREST = 8,
 };
 
 static struct {
@@ -262,14 +266,22 @@ static struct {
 	GLint gauss_uniform;
 	GLint strength_uniform;
 	GLint deblur_uniform;
+	GLint edge_threshold_uniform;
+	GLint softness_uniform;
 	GLint anti_ring_uniform;
+	GLint vibrance_uniform;
+	GLint gamma_uniform;
 	GLuint framebuffers[2];
 	GLuint textures[2];
 	int width, height;
 	enum upscaler_mode mode;
 	float strength;
 	float deblur;
+	float edge_threshold;
+	float softness;
 	float anti_ring;
+	float vibrance;
+	float gamma_val;
 	int min_scale_pct;
 	bool anime4k;
 } upscaler;
@@ -1306,6 +1318,36 @@ static int parse_upscaler_env_int(const char *name, int fallback, int min_v, int
 	return (int)v;
 }
 
+static void cache_upscaler_uniforms(void)
+{
+	GLuint prog = upscaler.output.program;
+	upscaler.strength_uniform = glGetUniformLocation(prog, "u_strength");
+	upscaler.deblur_uniform = glGetUniformLocation(prog, "u_deblur");
+	upscaler.edge_threshold_uniform = glGetUniformLocation(prog, "u_edge_threshold");
+	upscaler.softness_uniform = glGetUniformLocation(prog, "u_softness");
+	upscaler.anti_ring_uniform = glGetUniformLocation(prog, "u_anti_ring");
+	upscaler.vibrance_uniform = glGetUniformLocation(prog, "u_vibrance");
+	upscaler.gamma_uniform = glGetUniformLocation(prog, "u_gamma");
+}
+
+static void bind_upscaler_uniforms(void)
+{
+	if (upscaler.strength_uniform >= 0)
+		glUniform1f(upscaler.strength_uniform, upscaler.strength);
+	if (upscaler.deblur_uniform >= 0)
+		glUniform1f(upscaler.deblur_uniform, upscaler.deblur);
+	if (upscaler.edge_threshold_uniform >= 0)
+		glUniform1f(upscaler.edge_threshold_uniform, upscaler.edge_threshold);
+	if (upscaler.softness_uniform >= 0)
+		glUniform1f(upscaler.softness_uniform, upscaler.softness);
+	if (upscaler.anti_ring_uniform >= 0)
+		glUniform1f(upscaler.anti_ring_uniform, upscaler.anti_ring);
+	if (upscaler.vibrance_uniform >= 0)
+		glUniform1f(upscaler.vibrance_uniform, upscaler.vibrance);
+	if (upscaler.gamma_uniform >= 0)
+		glUniform1f(upscaler.gamma_uniform, upscaler.gamma_val);
+}
+
 static void init_upscaler(void)
 {
 	const char *mode = SDL_getenv("ALICEHUB_UPSCALER");
@@ -1315,7 +1357,13 @@ static void init_upscaler(void)
 	upscaler.gauss_uniform = -1;
 	upscaler.strength_uniform = -1;
 	upscaler.deblur_uniform = -1;
+	upscaler.edge_threshold_uniform = -1;
+	upscaler.softness_uniform = -1;
 	upscaler.anti_ring_uniform = -1;
+	upscaler.vibrance_uniform = -1;
+	upscaler.gamma_uniform = -1;
+	upscaler.vibrance = parse_upscaler_env_int("ALICEHUB_UPSCALER_VIBRANCE", 0, -50, 50) / 100.0f;
+	upscaler.gamma_val = parse_upscaler_env_int("ALICEHUB_UPSCALER_GAMMA", 100, 70, 130) / 100.0f;
 
 	const char *vertex = "shaders/render.v.glsl";
 	if (!strcmp(mode, "anime4k")) {
@@ -1324,40 +1372,86 @@ static void init_upscaler(void)
 		    load_shader_program(&upscaler.anime4k_passes[1], vertex, fragment, "#define ANIME4K_VERTICAL\n", true) &&
 		    load_shader_program(&upscaler.output, vertex, fragment, NULL, true)) {
 			upscaler.gauss_uniform = glGetUniformLocation(upscaler.output.program, "gauss");
-			upscaler.strength_uniform = glGetUniformLocation(upscaler.output.program, "u_strength");
-			upscaler.deblur_uniform = glGetUniformLocation(upscaler.output.program, "u_deblur");
-			upscaler.anti_ring_uniform = glGetUniformLocation(upscaler.output.program, "u_anti_ring");
+			cache_upscaler_uniforms();
 			upscaler.mode = UPSCALER_ANIME4K;
 			upscaler.anime4k = true;
 			upscaler.strength = parse_upscaler_env_int("ALICEHUB_UPSCALER_STRENGTH", 80, 0, 200) / 100.0f;
 			upscaler.deblur = parse_upscaler_env_int("ALICEHUB_UPSCALER_DEBLUR", 0, 0, 100) / 100.0f;
+			upscaler.edge_threshold = parse_upscaler_env_int("ALICEHUB_UPSCALER_EDGE_THRESHOLD", 15, 0, 100) / 100.0f;
+			upscaler.softness = parse_upscaler_env_int("ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
 			upscaler.anti_ring = parse_upscaler_env_int("ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) ? 1.0f : 0.0f;
 			upscaler.min_scale_pct = parse_upscaler_env_int("ALICEHUB_UPSCALER_MIN_SCALE", 120, 100, 200);
 		} else {
 			release_upscaler();
 		}
+	} else if (!strcmp(mode, "fsr")) {
+		if (load_shader_program(&upscaler.output, vertex, "shaders/upscale.f.glsl", "#define FSR\n", true)) {
+			cache_upscaler_uniforms();
+			upscaler.mode = UPSCALER_FSR;
+			upscaler.strength = parse_upscaler_env_int("ALICEHUB_UPSCALER_STRENGTH", 85, 0, 200) / 100.0f;
+			upscaler.edge_threshold = parse_upscaler_env_int("ALICEHUB_UPSCALER_EDGE_THRESHOLD", 15, 0, 100) / 100.0f;
+			upscaler.softness = parse_upscaler_env_int("ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
+			upscaler.anti_ring = parse_upscaler_env_int("ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) ? 1.0f : 0.0f;
+			upscaler.min_scale_pct = parse_upscaler_env_int("ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+		} else {
+			release_upscaler();
+		}
 	} else if (!strcmp(mode, "cas")) {
 		if (load_shader_program(&upscaler.output, vertex, "shaders/upscale.f.glsl", "#define CAS\n", true)) {
-			upscaler.strength_uniform = glGetUniformLocation(upscaler.output.program, "u_strength");
+			cache_upscaler_uniforms();
 			upscaler.mode = UPSCALER_CAS;
 			upscaler.strength = parse_upscaler_env_int("ALICEHUB_UPSCALER_STRENGTH", 75, 0, 200) / 100.0f;
+			upscaler.edge_threshold = parse_upscaler_env_int("ALICEHUB_UPSCALER_EDGE_THRESHOLD", 10, 0, 100) / 100.0f;
+			upscaler.softness = parse_upscaler_env_int("ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
 			upscaler.min_scale_pct = parse_upscaler_env_int("ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
 		} else {
 			release_upscaler();
 		}
 	} else if (!strcmp(mode, "lanczos")) {
 		if (load_shader_program(&upscaler.output, vertex, "shaders/upscale.f.glsl", "#define LANCZOS\n", true)) {
-			upscaler.strength_uniform = glGetUniformLocation(upscaler.output.program, "u_strength");
-			upscaler.anti_ring_uniform = glGetUniformLocation(upscaler.output.program, "u_anti_ring");
+			cache_upscaler_uniforms();
 			upscaler.mode = UPSCALER_LANCZOS;
 			upscaler.strength = parse_upscaler_env_int("ALICEHUB_UPSCALER_STRENGTH", 0, 0, 200) / 100.0f;
+			upscaler.softness = parse_upscaler_env_int("ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
 			upscaler.anti_ring = parse_upscaler_env_int("ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) ? 1.0f : 0.0f;
+			upscaler.min_scale_pct = parse_upscaler_env_int("ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+		} else {
+			release_upscaler();
+		}
+	} else if (!strcmp(mode, "catmull_rom")) {
+		if (load_shader_program(&upscaler.output, vertex, "shaders/upscale.f.glsl", "#define CATMULL_ROM\n", true)) {
+			cache_upscaler_uniforms();
+			upscaler.mode = UPSCALER_CATMULL_ROM;
+			upscaler.strength = parse_upscaler_env_int("ALICEHUB_UPSCALER_STRENGTH", 0, 0, 200) / 100.0f;
+			upscaler.softness = parse_upscaler_env_int("ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
+			upscaler.anti_ring = parse_upscaler_env_int("ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) ? 1.0f : 0.0f;
+			upscaler.min_scale_pct = parse_upscaler_env_int("ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+		} else {
+			release_upscaler();
+		}
+	} else if (!strcmp(mode, "xbrz")) {
+		if (load_shader_program(&upscaler.output, vertex, "shaders/upscale.f.glsl", "#define XBRZ\n", true)) {
+			cache_upscaler_uniforms();
+			upscaler.mode = UPSCALER_XBRZ;
+			upscaler.strength = parse_upscaler_env_int("ALICEHUB_UPSCALER_STRENGTH", 100, 0, 200) / 100.0f;
+			upscaler.edge_threshold = parse_upscaler_env_int("ALICEHUB_UPSCALER_EDGE_THRESHOLD", 20, 0, 100) / 100.0f;
+			upscaler.softness = parse_upscaler_env_int("ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
+			upscaler.min_scale_pct = parse_upscaler_env_int("ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+		} else {
+			release_upscaler();
+		}
+	} else if (!strcmp(mode, "sharp_bilinear")) {
+		if (load_shader_program(&upscaler.output, vertex, "shaders/upscale.f.glsl", "#define SHARP_BILINEAR\n", true)) {
+			cache_upscaler_uniforms();
+			upscaler.mode = UPSCALER_SHARP_BILINEAR;
+			upscaler.softness = parse_upscaler_env_int("ALICEHUB_UPSCALER_SOFTNESS", 25, 0, 100) / 100.0f;
 			upscaler.min_scale_pct = parse_upscaler_env_int("ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
 		} else {
 			release_upscaler();
 		}
 	} else if (!strcmp(mode, "nearest")) {
 		if (load_shader_program(&upscaler.output, vertex, "shaders/upscale.f.glsl", NULL, true)) {
+			cache_upscaler_uniforms();
 			upscaler.mode = UPSCALER_NEAREST;
 			upscaler.min_scale_pct = parse_upscaler_env_int("ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
 		} else {
@@ -2760,10 +2854,7 @@ static void render_game_view(struct gfx_render_job *job, const Texture *source)
 	if (!upscaler.anime4k) {
 		job->shader = &upscaler.output;
 		gfx_prepare_job(job);
-		if (upscaler.strength_uniform >= 0)
-			glUniform1f(upscaler.strength_uniform, upscaler.strength);
-		if (upscaler.anti_ring_uniform >= 0)
-			glUniform1f(upscaler.anti_ring_uniform, upscaler.anti_ring);
+		bind_upscaler_uniforms();
 		gfx_run_job(job);
 		return;
 	}
@@ -2797,12 +2888,7 @@ static void render_game_view(struct gfx_render_job *job, const Texture *source)
 	glBindTexture(GL_TEXTURE_2D, upscaler.textures[1]);
 	if (upscaler.gauss_uniform >= 0)
 		glUniform1i(upscaler.gauss_uniform, 1);
-	if (upscaler.strength_uniform >= 0)
-		glUniform1f(upscaler.strength_uniform, upscaler.strength);
-	if (upscaler.deblur_uniform >= 0)
-		glUniform1f(upscaler.deblur_uniform, upscaler.deblur);
-	if (upscaler.anti_ring_uniform >= 0)
-		glUniform1f(upscaler.anti_ring_uniform, upscaler.anti_ring);
+	bind_upscaler_uniforms();
 	gfx_run_job(job);
 	glBindTexture(GL_TEXTURE_2D, 0);
 	glActiveTexture(GL_TEXTURE0);

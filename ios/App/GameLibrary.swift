@@ -1241,20 +1241,32 @@ final class GameLibrary: ObservableObject {
     enum GameUpscaler: String, CaseIterable, Identifiable {
         case standard = "default"
         case anime4k
+        case fsr
         case cas
         case lanczos
+        case catmullRom = "catmull_rom"
+        case xbrz
+        case sharpBilinear = "sharp_bilinear"
         case nearest
 
         static let environmentKey = "ALICEHUB_UPSCALER"
         static let strengthEnvironmentKey = "ALICEHUB_UPSCALER_STRENGTH"
         static let deblurEnvironmentKey = "ALICEHUB_UPSCALER_DEBLUR"
+        static let edgeThresholdEnvironmentKey = "ALICEHUB_UPSCALER_EDGE_THRESHOLD"
+        static let softnessEnvironmentKey = "ALICEHUB_UPSCALER_SOFTNESS"
         static let antiRingEnvironmentKey = "ALICEHUB_UPSCALER_ANTI_RING"
+        static let vibranceEnvironmentKey = "ALICEHUB_UPSCALER_VIBRANCE"
+        static let gammaEnvironmentKey = "ALICEHUB_UPSCALER_GAMMA"
         static let minScaleEnvironmentKey = "ALICEHUB_UPSCALER_MIN_SCALE"
         static let allEnvironmentKeys = [
             environmentKey,
             strengthEnvironmentKey,
             deblurEnvironmentKey,
+            edgeThresholdEnvironmentKey,
+            softnessEnvironmentKey,
             antiRingEnvironmentKey,
+            vibranceEnvironmentKey,
+            gammaEnvironmentKey,
             minScaleEnvironmentKey
         ]
 
@@ -1264,8 +1276,12 @@ final class GameLibrary: ObservableObject {
             switch self {
             case .standard: return "默认"
             case .anime4k: return "Anime4K"
+            case .fsr: return "AMD FSR 1.0"
             case .cas: return "FidelityFX CAS"
             case .lanczos: return "Lanczos"
+            case .catmullRom: return "Catmull-Rom"
+            case .xbrz: return "xBR 矢量化"
+            case .sharpBilinear: return "锐利像素"
             case .nearest: return "最近邻"
             }
         }
@@ -1274,9 +1290,13 @@ final class GameLibrary: ObservableObject {
             switch self {
             case .standard: return "原生"
             case .anime4k: return "动漫线条"
+            case .fsr: return "空间超清"
             case .cas: return "文字锐化"
             case .lanczos: return "高清平滑"
-            case .nearest: return "像素复古"
+            case .catmullRom: return "双三次柔润"
+            case .xbrz: return "斜线矢量"
+            case .sharpBilinear: return "均匀像素"
+            case .nearest: return "复古像素"
             }
         }
 
@@ -1284,30 +1304,65 @@ final class GameLibrary: ObservableObject {
             switch self {
             case .standard: return "引擎默认双线性缩放，无额外显卡或处理器开销。"
             case .anime4k: return "面向二次元立绘与 CG 的边缘重建超分，强化线条轮廓与清晰度。"
+            case .fsr: return "边缘自适应空间超分（EASU）配合 RCAS 锐化，适合高倍率高清放大。"
             case .cas: return "轻量级对比度自适应锐化，有效提升对话框文字与背景细节锐度。"
             case .lanczos: return "4×4 Sinc 高精度重采样，兼顾色彩过渡自然与边缘轮廓还原。"
-            case .nearest: return "保留原始像素硬边缘，适合低分辨率像素与复古 CG。"
+            case .catmullRom: return "4×4 双三次样条插值，渐变柔和且过冲极小，适合厚涂与渐变 CG。"
+            case .xbrz: return "基于 YUV 感知色差的斜线边缘矢量化，显著抚平经典低分辨率立绘锯齿。"
+            case .sharpBilinear: return "亚像素级锐利双线性缩放，在非整数倍屏幕上兼顾像素锐度与比例均匀。"
+            case .nearest: return "保留原始像素硬边缘，适合原汁原味复古像素画风。"
             }
         }
 
         var supportsStrength: Bool {
             switch self {
-            case .anime4k, .cas, .lanczos: return true
-            case .standard, .nearest: return false
+            case .anime4k, .fsr, .cas, .lanczos, .catmullRom, .xbrz: return true
+            case .standard, .sharpBilinear, .nearest: return false
             }
         }
 
         var defaultStrength: Int {
             switch self {
             case .anime4k: return 80
+            case .fsr: return 85
             case .cas: return 75
-            case .standard, .lanczos, .nearest: return 0
+            case .xbrz: return 100
+            case .standard, .lanczos, .catmullRom, .sharpBilinear, .nearest: return 0
             }
         }
 
         var supportsDeblur: Bool { self == .anime4k }
 
-        var supportsAntiRinging: Bool { self == .anime4k || self == .lanczos }
+        var supportsEdgeThreshold: Bool {
+            switch self {
+            case .anime4k, .fsr, .cas, .xbrz: return true
+            default: return false
+            }
+        }
+
+        var defaultEdgeThreshold: Int {
+            switch self {
+            case .anime4k, .fsr: return 15
+            case .cas: return 10
+            case .xbrz: return 20
+            default: return 0
+            }
+        }
+
+        var supportsSoftness: Bool {
+            self != .standard && self != .nearest
+        }
+
+        var defaultSoftness: Int {
+            self == .sharpBilinear ? 25 : 0
+        }
+
+        var supportsAntiRinging: Bool {
+            switch self {
+            case .anime4k, .fsr, .lanczos, .catmullRom: return true
+            default: return false
+            }
+        }
 
         var defaultMinScalePercent: Int { self == .anime4k ? 120 : 100 }
     }
@@ -1316,11 +1371,16 @@ final class GameLibrary: ObservableObject {
         var mode: GameUpscaler
         var strength: Int
         var deblur: Int
+        var edgeThreshold: Int = 0
+        var softness: Int = 0
         var antiRinging: Bool
+        var vibrance: Int = 0
+        var gammaPercent: Int = 100
         var minScalePercent: Int
 
         static let standard = GameUpscalingConfig(
-            mode: .standard, strength: 0, deblur: 0, antiRinging: false, minScalePercent: 100
+            mode: .standard, strength: 0, deblur: 0, edgeThreshold: 0, softness: 0,
+            antiRinging: false, vibrance: 0, gammaPercent: 100, minScalePercent: 100
         )
 
         static func defaults(for mode: GameUpscaler) -> GameUpscalingConfig {
@@ -1329,7 +1389,11 @@ final class GameLibrary: ObservableObject {
                 mode: mode,
                 strength: mode.defaultStrength,
                 deblur: 0,
+                edgeThreshold: mode.defaultEdgeThreshold,
+                softness: mode.defaultSoftness,
                 antiRinging: mode.supportsAntiRinging,
+                vibrance: 0,
+                gammaPercent: 100,
                 minScalePercent: mode.defaultMinScalePercent
             )
         }
@@ -1340,7 +1404,11 @@ final class GameLibrary: ObservableObject {
                 mode: mode,
                 strength: mode.supportsStrength ? min(max(strength, 0), 200) : 0,
                 deblur: mode.supportsDeblur ? min(max(deblur, 0), 100) : 0,
+                edgeThreshold: mode.supportsEdgeThreshold ? min(max(edgeThreshold, 0), 100) : 0,
+                softness: mode.supportsSoftness ? min(max(softness, 0), 100) : 0,
                 antiRinging: mode.supportsAntiRinging ? antiRinging : false,
+                vibrance: min(max(vibrance, -50), 50),
+                gammaPercent: min(max(gammaPercent, 70), 130),
                 minScalePercent: min(max(minScalePercent, 100), 200)
             )
         }
@@ -1357,7 +1425,11 @@ final class GameLibrary: ObservableObject {
             var parts = [n.mode.rawValue]
             if n.mode.supportsStrength { parts.append("strength=\(n.strength)") }
             if n.mode.supportsDeblur { parts.append("deblur=\(n.deblur)") }
+            if n.mode.supportsEdgeThreshold { parts.append("edge=\(n.edgeThreshold)") }
+            if n.mode.supportsSoftness { parts.append("soft=\(n.softness)") }
             if n.mode.supportsAntiRinging { parts.append("ar=\(n.antiRinging ? 1 : 0)") }
+            if n.vibrance != 0 { parts.append("vib=\(n.vibrance)") }
+            if n.gammaPercent != 100 { parts.append("gamma=\(n.gammaPercent)") }
             parts.append("min=\(n.minScalePercent)")
             return parts.joined(separator: ";")
         }
@@ -1381,10 +1453,18 @@ final class GameLibrary: ObservableObject {
                     if let n = Int(v) { cfg.strength = n }
                 case "deblur":
                     if let n = Int(v) { cfg.deblur = n }
+                case "edge", "edge_threshold":
+                    if let n = Int(v) { cfg.edgeThreshold = n }
+                case "soft", "softness":
+                    if let n = Int(v) { cfg.softness = n }
                 case "ar", "antiring", "anti_ring":
                     let low = v.lowercased()
                     if low == "1" || low == "true" { cfg.antiRinging = true }
                     else if low == "0" || low == "false" { cfg.antiRinging = false }
+                case "vib", "vibrance":
+                    if let n = Int(v) { cfg.vibrance = n }
+                case "gamma":
+                    if let n = Int(v) { cfg.gammaPercent = n }
                 case "min", "minscale", "min_scale":
                     if let n = Int(v) { cfg.minScalePercent = n }
                 default:
@@ -1401,6 +1481,8 @@ final class GameLibrary: ObservableObject {
             }
             var env: [String: String] = [
                 GameUpscaler.environmentKey: n.mode.rawValue,
+                GameUpscaler.vibranceEnvironmentKey: String(n.vibrance),
+                GameUpscaler.gammaEnvironmentKey: String(n.gammaPercent),
                 GameUpscaler.minScaleEnvironmentKey: String(n.minScalePercent)
             ]
             if n.mode.supportsStrength {
@@ -1408,6 +1490,12 @@ final class GameLibrary: ObservableObject {
             }
             if n.mode.supportsDeblur {
                 env[GameUpscaler.deblurEnvironmentKey] = String(n.deblur)
+            }
+            if n.mode.supportsEdgeThreshold {
+                env[GameUpscaler.edgeThresholdEnvironmentKey] = String(n.edgeThreshold)
+            }
+            if n.mode.supportsSoftness {
+                env[GameUpscaler.softnessEnvironmentKey] = String(n.softness)
             }
             if n.mode.supportsAntiRinging {
                 env[GameUpscaler.antiRingEnvironmentKey] = n.antiRinging ? "1" : "0"
@@ -1428,10 +1516,12 @@ final class GameLibrary: ObservableObject {
                 return label
             case .anime4k:
                 return n.deblur > 0 ? "\(label) \(n.strength)% · +\(n.deblur)%" : "\(label) \(n.strength)%"
-            case .cas:
+            case .fsr, .cas, .xbrz:
                 return "\(label) \(n.strength)%"
-            case .lanczos:
+            case .lanczos, .catmullRom:
                 return n.strength > 0 ? "\(label) +\(n.strength)%" : label
+            case .sharpBilinear:
+                return "\(label) \(n.softness)%"
             }
         }
     }
@@ -1440,9 +1530,11 @@ final class GameLibrary: ObservableObject {
         case original
         case animeBalanced
         case animeCrisp
+        case fsrUltra
         case sharpText
-        case hdSmooth
-        case retroPixel
+        case softHD
+        case pixelVector
+        case retroSharp
 
         var id: Self { self }
 
@@ -1451,9 +1543,11 @@ final class GameLibrary: ObservableObject {
             case .original: return "默认原画"
             case .animeBalanced: return "动漫均衡"
             case .animeCrisp: return "线条极清"
+            case .fsrUltra: return "FSR 超清"
             case .sharpText: return "锐利文字"
-            case .hdSmooth: return "高清平滑"
-            case .retroPixel: return "复古像素"
+            case .softHD: return "柔润高清"
+            case .pixelVector: return "像素矢量"
+            case .retroSharp: return "复古锐利"
             }
         }
 
@@ -1462,15 +1556,19 @@ final class GameLibrary: ObservableObject {
             case .original:
                 return .standard
             case .animeBalanced:
-                return GameUpscalingConfig(mode: .anime4k, strength: 80, deblur: 0, antiRinging: true, minScalePercent: 120)
+                return GameUpscalingConfig(mode: .anime4k, strength: 80, deblur: 0, edgeThreshold: 15, softness: 0, antiRinging: true, vibrance: 0, gammaPercent: 100, minScalePercent: 120)
             case .animeCrisp:
-                return GameUpscalingConfig(mode: .anime4k, strength: 130, deblur: 50, antiRinging: true, minScalePercent: 110)
+                return GameUpscalingConfig(mode: .anime4k, strength: 130, deblur: 50, edgeThreshold: 20, softness: 0, antiRinging: true, vibrance: 10, gammaPercent: 100, minScalePercent: 110)
+            case .fsrUltra:
+                return GameUpscalingConfig(mode: .fsr, strength: 95, deblur: 0, edgeThreshold: 15, softness: 0, antiRinging: true, vibrance: 5, gammaPercent: 100, minScalePercent: 100)
             case .sharpText:
-                return GameUpscalingConfig(mode: .cas, strength: 85, deblur: 0, antiRinging: false, minScalePercent: 100)
-            case .hdSmooth:
-                return GameUpscalingConfig(mode: .lanczos, strength: 20, deblur: 0, antiRinging: true, minScalePercent: 100)
-            case .retroPixel:
-                return GameUpscalingConfig(mode: .nearest, strength: 0, deblur: 0, antiRinging: false, minScalePercent: 100)
+                return GameUpscalingConfig(mode: .cas, strength: 85, deblur: 0, edgeThreshold: 10, softness: 0, antiRinging: false, vibrance: 0, gammaPercent: 100, minScalePercent: 100)
+            case .softHD:
+                return GameUpscalingConfig(mode: .catmullRom, strength: 15, deblur: 0, edgeThreshold: 0, softness: 15, antiRinging: true, vibrance: 5, gammaPercent: 100, minScalePercent: 100)
+            case .pixelVector:
+                return GameUpscalingConfig(mode: .xbrz, strength: 100, deblur: 0, edgeThreshold: 20, softness: 10, antiRinging: false, vibrance: 0, gammaPercent: 100, minScalePercent: 100)
+            case .retroSharp:
+                return GameUpscalingConfig(mode: .sharpBilinear, strength: 0, deblur: 0, edgeThreshold: 0, softness: 25, antiRinging: false, vibrance: 0, gammaPercent: 100, minScalePercent: 100)
             }
         }
     }

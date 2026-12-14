@@ -647,9 +647,9 @@ try
         var upscalingSettings = new AppSettings();
         foreach (var (game, config) in new[]
                  {
-                     (local4, new GameUpscalingConfig(GameUpscalingSettings.Anime4K, 130, 50, true, 110)),
-                     (local35, new GameUpscalingConfig(GameUpscalingSettings.Cas, 90, 0, false, 100)),
-                     (local3, GameUpscalingConfig.ForMode(GameUpscalingSettings.Nearest)),
+                     (local4, new GameUpscalingConfig(GameUpscalingSettings.Fsr, 110, 0, 20, 10, true, 15, 110, 110)),
+                     (local35, new GameUpscalingConfig(GameUpscalingSettings.CatmullRom, 25, 0, 0, 15, true, -10, 95, 100)),
+                     (local3, GameUpscalingConfig.ForMode(GameUpscalingSettings.Xbrz)),
                  })
         {
             var defaultEnv = EngineLauncher.BuildLaunchInfo(game, upscalingSettings, detectRoot, fixtureEngineDir).Environment;
@@ -661,19 +661,25 @@ try
             var configuredEnv = EngineLauncher.BuildLaunchInfo(game, upscalingSettings, detectRoot, fixtureEngineDir).Environment;
             Check(configuredEnv["ALICEHUB_UPSCALER"] == config.Mode,
                 $"{game.Engine} launches with its configured upscaler");
-            if (config.Mode == GameUpscalingSettings.Anime4K)
+            if (config.Mode == GameUpscalingSettings.Fsr)
             {
-                Check(configuredEnv["ALICEHUB_UPSCALER_STRENGTH"] == "130" &&
-                      configuredEnv["ALICEHUB_UPSCALER_DEBLUR"] == "50" &&
+                Check(configuredEnv["ALICEHUB_UPSCALER_STRENGTH"] == "110" &&
+                      configuredEnv["ALICEHUB_UPSCALER_EDGE_THRESHOLD"] == "20" &&
+                      configuredEnv["ALICEHUB_UPSCALER_SOFTNESS"] == "10" &&
                       configuredEnv["ALICEHUB_UPSCALER_ANTI_RING"] == "1" &&
+                      configuredEnv["ALICEHUB_UPSCALER_VIBRANCE"] == "15" &&
+                      configuredEnv["ALICEHUB_UPSCALER_GAMMA"] == "110" &&
                       configuredEnv["ALICEHUB_UPSCALER_MIN_SCALE"] == "110",
-                    "Anime4K exports detailed strength, deblur, anti-ringing, and min-scale env vars");
+                    "FSR exports detailed strength, edge threshold, softness, anti-ringing, vibrance, gamma, and min-scale env vars");
             }
-            else if (config.Mode == GameUpscalingSettings.Cas)
+            else if (config.Mode == GameUpscalingSettings.CatmullRom)
             {
-                Check(configuredEnv["ALICEHUB_UPSCALER_STRENGTH"] == "90" &&
+                Check(configuredEnv["ALICEHUB_UPSCALER_STRENGTH"] == "25" &&
+                      configuredEnv["ALICEHUB_UPSCALER_SOFTNESS"] == "15" &&
+                      configuredEnv["ALICEHUB_UPSCALER_VIBRANCE"] == "-10" &&
+                      configuredEnv["ALICEHUB_UPSCALER_GAMMA"] == "95" &&
                       !configuredEnv.ContainsKey("ALICEHUB_UPSCALER_DEBLUR"),
-                    "CAS exports strength without Anime4K-only deblur env var");
+                    "Catmull-Rom exports strength, softness, and tone without Anime4K-only deblur env var");
             }
         }
 

@@ -57,13 +57,12 @@ public class GameUpscalingTest {
     }
 
     @Test public void configSerializationPresetsAndEnvMapRoundTrip() {
-        assertEquals("default", GameUpscalingConfig.DEFAULT.serialize());
-        assertEquals("anime4k", GameUpscalingConfig.forMode(GameUpscaling.ANIME4K).serialize());
-        assertEquals("cas", GameUpscalingConfig.forMode(GameUpscaling.CAS).serialize());
-        assertEquals("lanczos", GameUpscalingConfig.forMode(GameUpscaling.LANCZOS).serialize());
-        assertEquals("nearest", GameUpscalingConfig.forMode(GameUpscaling.NEAREST).serialize());
+        for (GameUpscaling mode : GameUpscaling.values()) {
+            assertEquals(mode.getKey(), GameUpscalingConfig.forMode(mode).serialize());
+        }
 
-        GameUpscalingConfig custom = new GameUpscalingConfig(GameUpscaling.ANIME4K, 145, 55, false, 110);
+        GameUpscalingConfig custom = new GameUpscalingConfig(
+                GameUpscaling.ANIME4K, 145, 55, 25, 20, false, 15, 110, 115);
         String wire = custom.serialize();
         assertTrue(wire.startsWith("anime4k;"));
         assertEquals(custom, GameUpscalingConfig.parse(wire));
@@ -72,13 +71,22 @@ public class GameUpscalingTest {
         assertEquals("anime4k", env.get(GameUpscaling.ENV_MODE));
         assertEquals("145", env.get(GameUpscaling.ENV_STRENGTH));
         assertEquals("55", env.get(GameUpscaling.ENV_DEBLUR));
+        assertEquals("25", env.get(GameUpscaling.ENV_EDGE_THRESHOLD));
+        assertEquals("20", env.get(GameUpscaling.ENV_SOFTNESS));
         assertEquals("0", env.get(GameUpscaling.ENV_ANTI_RING));
-        assertEquals("110", env.get(GameUpscaling.ENV_MIN_SCALE));
+        assertEquals("15", env.get(GameUpscaling.ENV_VIBRANCE));
+        assertEquals("110", env.get(GameUpscaling.ENV_GAMMA));
+        assertEquals("115", env.get(GameUpscaling.ENV_MIN_SCALE));
 
-        GameUpscalingConfig clamped = new GameUpscalingConfig(GameUpscaling.CAS, 999, 80, true, 50).normalized();
+        GameUpscalingConfig clamped = new GameUpscalingConfig(
+                GameUpscaling.FSR, 999, 80, 150, -20, true, -99, 250, 50).normalized();
         assertEquals(200, clamped.getStrength());
         assertEquals(0, clamped.getDeblur());
-        assertFalse(clamped.getAntiRinging());
+        assertEquals(100, clamped.getEdgeThreshold());
+        assertEquals(0, clamped.getSoftness());
+        assertTrue(clamped.getAntiRinging());
+        assertEquals(-50, clamped.getVibrance());
+        assertEquals(130, clamped.getGammaPercent());
         assertEquals(100, clamped.getMinScalePercent());
 
         for (GameUpscalingPreset preset : GameUpscalingPreset.values()) {
@@ -97,14 +105,14 @@ public class GameUpscalingTest {
             String secondKey = LinkedGameStorage.resolveSaveDirBaseName(activity, second.getPath());
             assertNotEquals(firstKey, secondKey);
 
-            GameUpscaling.set(activity, firstKey, GameUpscaling.ANIME4K);
-            assertEquals("anime4k", launchUpscaler(activity, first));
+            GameUpscaling.set(activity, firstKey, GameUpscaling.FSR);
+            assertEquals("fsr", launchUpscaler(activity, first));
             assertEquals("default", launchUpscaler(activity, second));
 
-            GameUpscaling.set(activity, secondKey, GameUpscaling.CAS);
+            GameUpscaling.set(activity, secondKey, GameUpscaling.XBRZ);
             GameUpscaling.set(activity, firstKey, GameUpscaling.DEFAULT);
             assertEquals("default", launchUpscaler(activity, first));
-            assertEquals("cas", launchUpscaler(activity, second));
+            assertEquals("xbrz", launchUpscaler(activity, second));
         }
     }
 
@@ -123,8 +131,10 @@ public class GameUpscalingTest {
             String keyB = GameUpscaling.resolveInstanceKey(activity, dirB, managedRoots);
             assertNotEquals(keyA, keyB);
 
-            GameUpscalingConfig cfgA = new GameUpscalingConfig(GameUpscaling.ANIME4K, 130, 50, true, 110);
-            GameUpscalingConfig cfgB = new GameUpscalingConfig(GameUpscaling.CAS, 95, 0, false, 100);
+            GameUpscalingConfig cfgA = new GameUpscalingConfig(
+                    GameUpscaling.ANIME4K, 130, 50, 20, 10, true, 10, 105, 110);
+            GameUpscalingConfig cfgB = new GameUpscalingConfig(
+                    GameUpscaling.CATMULL_ROM, 25, 0, 0, 15, true, -10, 95, 100);
             GameUpscaling.setConfig(activity, dirA, cfgA, managedRoots);
             assertEquals(cfgA, GameUpscaling.getConfig(activity, dirA, managedRoots));
             assertEquals(GameUpscalingConfig.DEFAULT, GameUpscaling.getConfig(activity, dirB, managedRoots));
@@ -161,8 +171,9 @@ public class GameUpscalingTest {
                     new ActivityManager.RunningAppProcessInfo(
                             activity.getPackageName() + ":game", pid, new String[]{activity.getPackageName()})));
             GameCatalog.INSTANCE.writeRunningGameRoot(activity, item.getPath().getPath());
-            GameUpscalingConfig initial = GameUpscalingConfig.forMode(GameUpscaling.ANIME4K);
-            GameUpscalingConfig tuned = new GameUpscalingConfig(GameUpscaling.ANIME4K, 150, 40, true, 120);
+            GameUpscalingConfig initial = GameUpscalingConfig.forMode(GameUpscaling.FSR);
+            GameUpscalingConfig tuned = new GameUpscalingConfig(
+                    GameUpscaling.FSR, 120, 0, 25, 10, true, 15, 110, 100);
             GameCatalog.INSTANCE.writeRunningUpscaling(activity, initial);
             GameUpscaling.setConfig(activity, item.getPath(), tuned);
 
@@ -179,7 +190,7 @@ public class GameUpscalingTest {
         }
     }
 
-    @Test public void standaloneUpscalingActivityPersistsPresetsAndControls() throws Exception {
+    @Test public void standaloneUpscalingActivityPersistsPresetsAlgorithmsAndTuning() throws Exception {
         Item item = game("ui_game", "Rance10.ain");
         Intent intent = new Intent()
                 .putExtra(GameUpscalingActivity.EXTRA_GAME_PATH, item.getPath().getPath())
@@ -190,17 +201,21 @@ public class GameUpscalingTest {
                      Robolectric.buildActivity(GameUpscalingActivity.class, intent).setup()) {
             GameUpscalingActivity activity = controller.get();
 
-            // Initially DEFAULT: tuning card is hidden.
+            // Initially DEFAULT: tuning & tone cards are hidden.
             assertEquals(View.GONE, activity.findViewById(R.id.upscale_tuning_card).getVisibility());
+            assertEquals(View.GONE, activity.findViewById(R.id.upscale_tone_card).getVisibility());
 
-            // Click the "Crisp Lines" preset (index 2).
+            // Click the "FSR Ultra" preset (index 3).
             LinearLayout presetsRow = activity.findViewById(R.id.upscale_presets_row);
             assertEquals(GameUpscalingPreset.values().length, presetsRow.getChildCount());
-            presetsRow.getChildAt(2).performClick();
+            presetsRow.getChildAt(3).performClick();
 
-            assertEquals(GameUpscalingPreset.ANIME_CRISP.getConfig(), GameUpscaling.getConfig(activity, item.getPath()));
+            assertEquals(GameUpscalingPreset.FSR_ULTRA.getConfig(), GameUpscaling.getConfig(activity, item.getPath()));
             assertEquals(View.VISIBLE, activity.findViewById(R.id.upscale_tuning_card).getVisibility());
-            assertEquals(View.VISIBLE, activity.findViewById(R.id.upscale_deblur_group).getVisibility());
+            assertEquals(View.VISIBLE, activity.findViewById(R.id.upscale_tone_card).getVisibility());
+            assertEquals(View.VISIBLE, activity.findViewById(R.id.upscale_edge_group).getVisibility());
+            assertEquals(View.VISIBLE, activity.findViewById(R.id.upscale_softness_group).getVisibility());
+            assertEquals(View.GONE, activity.findViewById(R.id.upscale_deblur_group).getVisibility());
 
             // Toggle anti-ringing switch off and verify persistence.
             Switch antiRing = activity.findViewById(R.id.upscale_antiring_switch);
@@ -208,23 +223,27 @@ public class GameUpscalingTest {
             antiRing.setChecked(false);
             assertFalse(GameUpscaling.getConfig(activity, item.getPath()).getAntiRinging());
 
-            // Click CAS algorithm row (index 2: DEFAULT=0, ANIME4K=1, CAS=2).
+            // Click xBR algorithm row (index 6: DEFAULT=0, ANIME4K=1, FSR=2, CAS=3, LANCZOS=4, CATMULL_ROM=5, XBRZ=6).
             LinearLayout modeCard = activity.findViewById(R.id.upscale_mode_card);
             assertEquals(GameUpscaling.values().length, modeCard.getChildCount());
-            modeCard.getChildAt(2).performClick();
-            assertEquals(GameUpscaling.CAS, GameUpscaling.getConfig(activity, item.getPath()).getMode());
-            assertEquals(View.GONE, activity.findViewById(R.id.upscale_deblur_group).getVisibility());
+            modeCard.getChildAt(6).performClick();
+            assertEquals(GameUpscaling.XBRZ, GameUpscaling.getConfig(activity, item.getPath()).getMode());
+            assertEquals(View.VISIBLE, activity.findViewById(R.id.upscale_edge_group).getVisibility());
             assertEquals(View.GONE, activity.findViewById(R.id.upscale_antiring_group).getVisibility());
 
-            // Adjust strength slider via SeekBar listener and restore default.
-            SeekBar strengthSeek = activity.findViewById(R.id.upscale_strength_seek);
-            assertEquals(15, strengthSeek.getProgress()); // 75 / 5 = 15
+            SeekBar edgeSeek = activity.findViewById(R.id.upscale_edge_seek);
+            assertEquals(4, edgeSeek.getProgress()); // 20 / 5 = 4
+            SeekBar vibranceSeek = activity.findViewById(R.id.upscale_vibrance_seek);
+            assertEquals(10, vibranceSeek.getProgress()); // (0 - (-50)) / 5 = 10
+            SeekBar gammaSeek = activity.findViewById(R.id.upscale_gamma_seek);
+            assertEquals(6, gammaSeek.getProgress()); // (100 - 70) / 5 = 6
 
             Button disableBtn = activity.findViewById(R.id.btn_upscale_disable);
             assertTrue(disableBtn.isEnabled());
             disableBtn.performClick();
             assertEquals(GameUpscalingConfig.DEFAULT, GameUpscaling.getConfig(activity, item.getPath()));
             assertEquals(View.GONE, activity.findViewById(R.id.upscale_tuning_card).getVisibility());
+            assertEquals(View.GONE, activity.findViewById(R.id.upscale_tone_card).getVisibility());
         }
     }
 

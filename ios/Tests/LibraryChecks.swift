@@ -34,7 +34,7 @@ private struct HubLocaleProbe: View {
 
 private var engineLaunches = [String]()
 private var engineSavePaths = [String]()
-private var lastEngineUpscaler: (engine: GameEngine, mode: String?, strength: String?, deblur: String?, antiRing: String?, minScale: String?)?
+private var lastEngineUpscaler: (engine: GameEngine, mode: String?, strength: String?, deblur: String?, edge: String?, soft: String?, antiRing: String?, vibrance: String?, gamma: String?, minScale: String?)?
 
 private func recordUpscaler(for engine: GameEngine) {
     func env(_ key: String) -> String? { getenv(key).map { String(cString: $0) } }
@@ -43,7 +43,11 @@ private func recordUpscaler(for engine: GameEngine) {
         env("ALICEHUB_UPSCALER"),
         env("ALICEHUB_UPSCALER_STRENGTH"),
         env("ALICEHUB_UPSCALER_DEBLUR"),
+        env("ALICEHUB_UPSCALER_EDGE_THRESHOLD"),
+        env("ALICEHUB_UPSCALER_SOFTNESS"),
         env("ALICEHUB_UPSCALER_ANTI_RING"),
+        env("ALICEHUB_UPSCALER_VIBRANCE"),
+        env("ALICEHUB_UPSCALER_GAMMA"),
         env("ALICEHUB_UPSCALER_MIN_SCALE")
     )
 }
@@ -1281,9 +1285,9 @@ struct LibraryChecks {
         let library = GameLibrary(documents: documents)
         let originalDirectory = FileManager.default.currentDirectoryPath
         let fixtures: [(name: String, engine: GameEngine, files: [String], config: GameLibrary.GameUpscalingConfig)] = [
-            ("First", .system4, ["First.ain"], GameLibrary.GameUpscalingConfig(mode: .anime4k, strength: 130, deblur: 50, antiRinging: true, minScalePercent: 110)),
-            ("Classic", .legacySystem3, ["ADISK.DAT", "ACG.DAT"], .defaults(for: .nearest)),
-            ("Midway", .system3, ["testSA.ALD"], GameLibrary.GameUpscalingConfig(mode: .cas, strength: 90, deblur: 0, antiRinging: false, minScalePercent: 100)),
+            ("First", .system4, ["First.ain"], GameLibrary.GameUpscalingConfig(mode: .fsr, strength: 110, deblur: 0, edgeThreshold: 20, softness: 10, antiRinging: true, vibrance: 15, gammaPercent: 105, minScalePercent: 110)),
+            ("Classic", .legacySystem3, ["ADISK.DAT", "ACG.DAT"], .defaults(for: .xbrz)),
+            ("Midway", .system3, ["testSA.ALD"], GameLibrary.GameUpscalingConfig(mode: .catmullRom, strength: 25, deblur: 0, edgeThreshold: 0, softness: 15, antiRinging: true, vibrance: -10, gammaPercent: 95, minScalePercent: 100)),
             ("Second", .system4, ["Second.ain"], .standard),
         ]
         defer {
@@ -1312,7 +1316,11 @@ struct LibraryChecks {
             precondition(lastEngineUpscaler?.mode == fixture.config.mode.rawValue)
             precondition(lastEngineUpscaler?.strength == (fixture.config.mode.supportsStrength ? String(fixture.config.strength) : nil))
             precondition(lastEngineUpscaler?.deblur == (fixture.config.mode.supportsDeblur ? String(fixture.config.deblur) : nil))
+            precondition(lastEngineUpscaler?.edge == (fixture.config.mode.supportsEdgeThreshold ? String(fixture.config.edgeThreshold) : nil))
+            precondition(lastEngineUpscaler?.soft == (fixture.config.mode.supportsSoftness ? String(fixture.config.softness) : nil))
             precondition(lastEngineUpscaler?.antiRing == (fixture.config.mode.supportsAntiRinging ? (fixture.config.antiRinging ? "1" : "0") : nil))
+            precondition(lastEngineUpscaler?.vibrance == (fixture.config.mode == .standard ? nil : String(fixture.config.vibrance)))
+            precondition(lastEngineUpscaler?.gamma == (fixture.config.mode == .standard ? nil : String(fixture.config.gammaPercent)))
             precondition(lastEngineUpscaler?.minScale == (fixture.config.mode == .standard ? nil : String(fixture.config.minScalePercent)))
             for key in GameLibrary.GameUpscaler.allEnvironmentKeys {
                 precondition(getenv(key) == nil)

@@ -2836,15 +2836,35 @@ int main(void)
     assert(hub_game_upscaler_get(source) == HUB_UPSCALER_DEFAULT);
     assert(hub_game_upscaler_set(source, HUB_UPSCALER_NEAREST));
     assert(hub_game_upscaler_get(source) == HUB_UPSCALER_NEAREST);
+    assert(hub_game_upscaler_set(source, HUB_UPSCALER_FSR));
+    assert(hub_game_upscaler_get(source) == HUB_UPSCALER_FSR);
     assert(hub_game_upscaler_set(source, HUB_UPSCALER_CAS));
     assert(hub_game_upscaler_get(source) == HUB_UPSCALER_CAS);
     assert(hub_game_upscaler_set(source, HUB_UPSCALER_LANCZOS));
     assert(hub_game_upscaler_get(source) == HUB_UPSCALER_LANCZOS);
-    HubUpscalingConfig custom_up = {HUB_UPSCALER_ANIME4K, 130, 50, false, 110};
+    assert(hub_game_upscaler_set(source, HUB_UPSCALER_CATMULL_ROM));
+    assert(hub_game_upscaler_get(source) == HUB_UPSCALER_CATMULL_ROM);
+    assert(hub_game_upscaler_set(source, HUB_UPSCALER_XBRZ));
+    assert(hub_game_upscaler_get(source) == HUB_UPSCALER_XBRZ);
+    assert(hub_game_upscaler_set(source, HUB_UPSCALER_SHARP_BILINEAR));
+    assert(hub_game_upscaler_get(source) == HUB_UPSCALER_SHARP_BILINEAR);
+    HubUpscalingConfig custom_up = {HUB_UPSCALER_ANIME4K, 130, 50, 25, 15, false, 20, 110, 110};
     assert(hub_game_upscaler_config_set(source, &custom_up));
     HubUpscalingConfig loaded_up = hub_game_upscaler_config_get(source);
     assert(loaded_up.mode == HUB_UPSCALER_ANIME4K && loaded_up.strength == 130 &&
-           loaded_up.deblur == 50 && !loaded_up.anti_ring && loaded_up.min_scale_pct == 110);
+           loaded_up.deblur == 50 && loaded_up.edge_threshold == 25 &&
+           loaded_up.softness == 15 && !loaded_up.anti_ring &&
+           loaded_up.vibrance == 20 && loaded_up.gamma_pct == 110 &&
+           loaded_up.min_scale_pct == 110);
+    HubUpscalingConfig custom_fsr = {HUB_UPSCALER_FSR, 115, 70, 30, 10, false, -15, 90, 105};
+    assert(hub_game_upscaler_config_set(source, &custom_fsr));
+    HubUpscalingConfig loaded_fsr = hub_game_upscaler_config_get(source);
+    assert(loaded_fsr.mode == HUB_UPSCALER_FSR && loaded_fsr.strength == 115 &&
+           loaded_fsr.deblur == 0 && loaded_fsr.edge_threshold == 30 &&
+           loaded_fsr.softness == 10 && !loaded_fsr.anti_ring &&
+           loaded_fsr.vibrance == -15 && loaded_fsr.gamma_pct == 90 &&
+           loaded_fsr.min_scale_pct == 105);
+    assert(hub_game_upscaler_config_set(source, &custom_up));
     assert(hub_game_upscaler_get(source) == HUB_UPSCALER_ANIME4K);
     assert(!hub_game_upscaler_set(source, HUB_UPSCALER_COUNT));
     const char *other_engine = "system3/games/Rance10-2";

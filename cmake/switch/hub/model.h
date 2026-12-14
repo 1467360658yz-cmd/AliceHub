@@ -83,8 +83,12 @@ typedef enum {
 typedef enum {
     HUB_UPSCALER_DEFAULT,
     HUB_UPSCALER_ANIME4K,
+    HUB_UPSCALER_FSR,
     HUB_UPSCALER_CAS,
     HUB_UPSCALER_LANCZOS,
+    HUB_UPSCALER_CATMULL_ROM,
+    HUB_UPSCALER_XBRZ,
+    HUB_UPSCALER_SHARP_BILINEAR,
     HUB_UPSCALER_NEAREST,
     HUB_UPSCALER_COUNT
 } HubUpscaler;
@@ -93,7 +97,11 @@ typedef struct {
     HubUpscaler mode;
     int strength;
     int deblur;
+    int edge_threshold;
+    int softness;
     bool anti_ring;
+    int vibrance;
+    int gamma_pct;
     int min_scale_pct;
 } HubUpscalingConfig;
 
@@ -122,6 +130,8 @@ HubUpscalingConfig hub_upscaler_defaults(HubUpscaler mode);
 void hub_upscaler_normalize(HubUpscalingConfig *cfg);
 bool hub_upscaler_supports_strength(HubUpscaler mode);
 bool hub_upscaler_supports_deblur(HubUpscaler mode);
+bool hub_upscaler_supports_edge_threshold(HubUpscaler mode);
+bool hub_upscaler_supports_softness(HubUpscaler mode);
 bool hub_upscaler_supports_anti_ring(HubUpscaler mode);
 HubUpscalingConfig hub_game_upscaler_config_get(const char *dir);
 bool hub_game_upscaler_config_set(const char *dir, const HubUpscalingConfig *cfg);

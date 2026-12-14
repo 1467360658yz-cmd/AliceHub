@@ -694,41 +694,62 @@
     <string name="hub_upscaling">Upscaling</string>
     <string name="hub_upscaling_default">Default</string>
     <string name="hub_upscaling_anime4k">Anime4K</string>
+    <string name="hub_upscaling_fsr">AMD FSR 1.0</string>
     <string name="hub_upscaling_cas">FidelityFX CAS</string>
     <string name="hub_upscaling_lanczos">Lanczos</string>
+    <string name="hub_upscaling_catmull_rom">Catmull-Rom</string>
+    <string name="hub_upscaling_xbrz">xBR Vector</string>
+    <string name="hub_upscaling_sharp_bilinear">Sharp Bilinear</string>
     <string name="hub_upscaling_nearest">Nearest neighbor</string>
     <string name="upscaling_badge_native">Native</string>
     <string name="upscaling_badge_anime">Anime Lines</string>
+    <string name="upscaling_badge_fsr">Spatial HD</string>
     <string name="upscaling_badge_sharp">Text &amp; Detail</string>
     <string name="upscaling_badge_smooth">HD Smooth</string>
+    <string name="upscaling_badge_bicubic">Soft Bicubic</string>
+    <string name="upscaling_badge_vector">Edge Vector</string>
+    <string name="upscaling_badge_crisp_pixel">Uniform Pixel</string>
     <string name="upscaling_badge_pixel">Retro Pixel</string>
     <string name="upscaling_mode_default_desc">Engine default bilinear scaling with zero extra GPU/CPU overhead.</string>
     <string name="upscaling_mode_anime4k_desc">Edge-aware DoG line reconstruction tuned for anime sprites, CGs and cel shading.</string>
+    <string name="upscaling_mode_fsr_desc">Edge-adaptive spatial upsampling (EASU) with integrated RCAS sharpening for crisp high-res CGs.</string>
     <string name="upscaling_mode_cas_desc">Lightweight contrast-adaptive sharpening that clarifies dialogue text and fine artwork.</string>
     <string name="upscaling_mode_lanczos_desc">4x4 sinc resampling that preserves smooth gradients and crisp contours.</string>
-    <string name="upscaling_mode_nearest_desc">Keeps hard pixel boundaries for crisp retro visuals and pixel art.</string>
+    <string name="upscaling_mode_catmull_rom_desc">4x4 Catmull-Rom bicubic spline for silky gradients and painterly CGs with minimal ringing.</string>
+    <string name="upscaling_mode_xbrz_desc">Perceptual YUV diagonal edge vectorization that smooths jagged outlines on classic low-res art.</string>
+    <string name="upscaling_mode_sharp_bilinear_desc">Subpixel-aware sharp scaling that keeps pixels crisp with uniform geometry on non-integer displays.</string>
+    <string name="upscaling_mode_nearest_desc">Keeps hard pixel boundaries for raw retro visuals and pixel art.</string>
     <string name="upscaling_preset_section">Scene Presets</string>
     <string name="upscaling_preset_original">Original</string>
     <string name="upscaling_preset_anime_balanced">Anime Balanced</string>
     <string name="upscaling_preset_anime_crisp">Crisp Lines</string>
+    <string name="upscaling_preset_fsr_ultra">FSR Ultra</string>
     <string name="upscaling_preset_sharp_text">Sharp Text</string>
-    <string name="upscaling_preset_hd_smooth">HD Smooth</string>
-    <string name="upscaling_preset_retro_pixel">Retro Pixel</string>
-    <string name="upscaling_section_preview">Live Comparison</string>
-    <string name="upscaling_preview_hint">Drag divider left or right to compare original vs upscaled detail</string>
-    <string name="upscaling_preview_original">Original</string>
-    <string name="upscaling_preview_inactive">Original (Upscaling Off)</string>
+    <string name="upscaling_preset_soft_hd">Soft HD</string>
+    <string name="upscaling_preset_pixel_vector">Pixel Vector</string>
+    <string name="upscaling_preset_retro_sharp">Retro Sharp</string>
     <string name="upscaling_section_algorithm">Algorithm</string>
-    <string name="upscaling_section_tuning">Fine-Tuning</string>
+    <string name="upscaling_section_tuning">Algorithm Fine-Tuning</string>
+    <string name="upscaling_section_tone">Color &amp; Tone</string>
     <string name="upscaling_strength_label">Enhancement Strength</string>
     <string name="upscaling_strength_lanczos_label">Post-Sharpening</string>
-    <string name="upscaling_strength_desc" formatted="false">Controls edge clarity and local contrast boost (0%–200%).</string>
+    <string name="upscaling_strength_xbrz_label">Edge Smoothing Strength</string>
+    <string name="upscaling_strength_desc" formatted="false">Controls edge clarity, sharpening or vector blend intensity (0%–200%).</string>
     <string name="upscaling_deblur_label">Line Deblur &amp; Thinning</string>
     <string name="upscaling_deblur_desc">Tightens soft dark outlines in Anime4K without crushing flat fills.</string>
+    <string name="upscaling_edge_label">Edge Threshold &amp; Denoise</string>
+    <string name="upscaling_edge_desc" formatted="false">Ignores low-contrast noise and smooth gradients below this threshold (0%–100%).</string>
+    <string name="upscaling_softness_label">Softness Blend</string>
+    <string name="upscaling_softness_sharp_label">Pixel Edge Softness</string>
+    <string name="upscaling_softness_desc" formatted="false">Blends gently toward bilinear or widens pixel transitions to reduce harshness (0%–100%).</string>
     <string name="upscaling_antiring_label">Anti-Ringing Clamp</string>
     <string name="upscaling_antiring_desc">Clamps local overshoot to prevent bright halos around hairlines and text.</string>
     <string name="upscaling_minscale_label">Minimum Scale Threshold</string>
     <string name="upscaling_minscale_desc">Only activates when display output exceeds the native size by this factor.</string>
+    <string name="upscaling_vibrance_label">Color Vibrance</string>
+    <string name="upscaling_vibrance_desc" formatted="false">Smart saturation that boosts or calms muted colors while protecting skin tones (-50% to +50%).</string>
+    <string name="upscaling_gamma_label">Display Gamma</string>
+    <string name="upscaling_gamma_desc">Adjusts shadow lift and midtone contrast (0.70–1.30; 1.00 = neutral).</string>
     <string name="upscaling_engine_sys4">System 4 · OpenGL ES 3.0 Shader Pipeline</string>
     <string name="upscaling_engine_sys35">System 3.5–3.9 · SDL2 2x Software/Texture Filter</string>
     <string name="upscaling_engine_sys13">System 1–3 · SDL2 2x Software/Texture Filter</string>

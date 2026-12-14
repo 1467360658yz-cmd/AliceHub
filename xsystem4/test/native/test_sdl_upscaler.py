@@ -54,11 +54,15 @@ int main(void)
     sdl_upscaler_reset(&filter, native);
     assert(sdl_upscaler_texture(&filter, renderer, native, source, NULL) == native);
 
-    const char *modes[] = {"lanczos", "cas", "anime4k"};
+    const char *modes[] = {"lanczos", "catmull_rom", "fsr", "cas", "sharp_bilinear", "anime4k"};
     for (unsigned mode = 0; mode < sizeof(modes) / sizeof(modes[0]); mode++) {
         SDL_setenv("ALICEHUB_UPSCALER_STRENGTH", "", 1);
         SDL_setenv("ALICEHUB_UPSCALER_DEBLUR", "", 1);
+        SDL_setenv("ALICEHUB_UPSCALER_EDGE_THRESHOLD", "", 1);
+        SDL_setenv("ALICEHUB_UPSCALER_SOFTNESS", "", 1);
         SDL_setenv("ALICEHUB_UPSCALER_ANTI_RING", "", 1);
+        SDL_setenv("ALICEHUB_UPSCALER_VIBRANCE", "", 1);
+        SDL_setenv("ALICEHUB_UPSCALER_GAMMA", "", 1);
         SDL_setenv("ALICEHUB_UPSCALER_MIN_SCALE", "", 1);
         assert(SDL_FillRect(source, NULL, 0x202020) == 0);
         assert(SDL_FillRect(source, &right, 0xe0e0e0) == 0);
@@ -112,21 +116,51 @@ int main(void)
         assert(SDL_RenderSetLogicalSize(renderer, SIZE, SIZE) == 0);
     }
 
-    // Exercise custom detailed parameters (strength, deblur, anti-ringing, min-scale threshold).
-    assert(SDL_FillRect(source, NULL, 0x202020) == 0);
-    assert(SDL_FillRect(source, &right, 0xe0e0e0) == 0);
+    // Exercise xbrz on a diagonal edge where it smooths corners differently from nearest.
+    for (int y = 0; y < SIZE; y++) {
+        Uint32 *row = (Uint32 *)((Uint8 *)source->pixels + (size_t)y * source->pitch);
+        for (int x = 0; x < SIZE; x++)
+            row[x] = x > y ? 0xe0d050 : 0x203080;
+    }
+    assert(SDL_UpdateTexture(native, NULL, source->pixels, source->pitch) == 0);
+    SDL_setenv("ALICEHUB_UPSCALER", "nearest", 1);
+    sdl_upscaler_reset(&filter, native);
+    capture(&filter, renderer, native, source, nearest);
+    SDL_setenv("ALICEHUB_UPSCALER", "xbrz", 1);
+    sdl_upscaler_reset(&filter, native);
+    capture(&filter, renderer, native, source, smooth);
+    assert(memcmp(nearest, smooth, sizeof(smooth)) != 0);
+
+    // Exercise all 8 detailed tuning parameters (strength, deblur, edge_threshold, softness,
+    // anti-ringing, vibrance, gamma, min-scale threshold).
     assert(SDL_setenv("ALICEHUB_UPSCALER", "anime4k", 1) == 0);
     assert(SDL_setenv("ALICEHUB_UPSCALER_STRENGTH", "150", 1) == 0);
     assert(SDL_setenv("ALICEHUB_UPSCALER_DEBLUR", "60", 1) == 0);
+    assert(SDL_setenv("ALICEHUB_UPSCALER_EDGE_THRESHOLD", "30", 1) == 0);
+    assert(SDL_setenv("ALICEHUB_UPSCALER_SOFTNESS", "25", 1) == 0);
     assert(SDL_setenv("ALICEHUB_UPSCALER_ANTI_RING", "0", 1) == 0);
+    assert(SDL_setenv("ALICEHUB_UPSCALER_VIBRANCE", "25", 1) == 0);
+    assert(SDL_setenv("ALICEHUB_UPSCALER_GAMMA", "115", 1) == 0);
     assert(SDL_setenv("ALICEHUB_UPSCALER_MIN_SCALE", "200", 1) == 0);
     sdl_upscaler_reset(&filter, native);
-    assert(filter.strength == 150 && filter.deblur == 60 && !filter.anti_ring && filter.min_scale_pct == 200);
-    // At 2.0x logical scale, min_scale=200 (<= 2.0x) bypasses upscaling.
+    assert(filter.strength == 150 && filter.deblur == 60 && filter.edge_threshold == 30 &&
+           filter.softness == 25 && !filter.anti_ring && filter.vibrance == 25 &&
+           filter.gamma_pct == 115 && filter.min_scale_pct == 200);
     assert(sdl_upscaler_texture(&filter, renderer, native, source, NULL) == native);
     assert(SDL_setenv("ALICEHUB_UPSCALER_MIN_SCALE", "150", 1) == 0);
     sdl_upscaler_reset(&filter, native);
+    capture(&filter, renderer, native, source, updated);
+    assert(memcmp(updated, smooth, sizeof(updated)) != 0);
+
+    // Nearest with custom vibrance/gamma activates tone pass.
+    assert(SDL_setenv("ALICEHUB_UPSCALER", "nearest", 1) == 0);
+    assert(SDL_setenv("ALICEHUB_UPSCALER_VIBRANCE", "30", 1) == 0);
+    assert(SDL_setenv("ALICEHUB_UPSCALER_GAMMA", "115", 1) == 0);
+    assert(SDL_setenv("ALICEHUB_UPSCALER_MIN_SCALE", "100", 1) == 0);
+    sdl_upscaler_reset(&filter, native);
     assert(sdl_upscaler_texture(&filter, renderer, native, source, NULL) != native);
+    capture(&filter, renderer, native, source, rebuilt);
+    assert(memcmp(rebuilt, nearest, sizeof(rebuilt)) != 0);
 
     sdl_upscaler_reset(&filter, NULL);
     SDL_DestroyTexture(native);

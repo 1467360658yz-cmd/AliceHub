@@ -18,8 +18,13 @@ typedef struct {
 	int mode;
 	int strength;
 	int deblur;
+	int edge_threshold;
+	int softness;
+	int vibrance;
+	int gamma_pct;
 	int min_scale_pct;
 	SDL_bool anti_ring;
+	Uint8 gamma_lut[256];
 } SdlUpscaler;
 
 // Start with zeroed state. Reset after recreating the native texture, and

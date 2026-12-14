@@ -285,12 +285,16 @@ struct GameUpscalingSettingsView: View {
 
                     if cfg.mode != .standard {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("高级参数微调").font(.headline).foregroundColor(HubTheme.text)
+                            Text("算法参数微调").font(.headline).foregroundColor(HubTheme.text)
                             VStack(alignment: .leading, spacing: 16) {
                                 if cfg.mode.supportsStrength {
                                     VStack(alignment: .leading, spacing: 6) {
                                         HStack {
-                                            Text(LocalizedStringKey(cfg.mode == .lanczos ? "后置微锐化" : "锐化增强强度"))
+                                            Text(LocalizedStringKey(
+                                                cfg.mode == .lanczos || cfg.mode == .catmullRom
+                                                    ? "后置微锐化"
+                                                    : (cfg.mode == .xbrz ? "边缘平滑强度" : "锐化增强强度")
+                                            ))
                                                 .font(.subheadline.weight(.semibold))
                                             Spacer()
                                             Text("\(cfg.strength)%")
@@ -310,7 +314,7 @@ struct GameUpscalingSettingsView: View {
                                             in: 0...200,
                                             step: 5
                                         )
-                                        Text("控制边缘清晰度与局部对比度增强幅度（0%–200%）。")
+                                        Text("控制边缘清晰度、锐化或矢量融合幅度（0%–200%）。")
                                             .font(.caption)
                                             .foregroundColor(HubTheme.secondary)
                                     }
@@ -341,6 +345,66 @@ struct GameUpscalingSettingsView: View {
                                             step: 5
                                         )
                                         Text("收紧 Anime4K 暗部描边与发丝模糊，同时保持色块柔和。")
+                                            .font(.caption)
+                                            .foregroundColor(HubTheme.secondary)
+                                    }
+                                    Divider()
+                                }
+
+                                if cfg.mode.supportsEdgeThreshold {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack {
+                                            Text("边缘检测阈值 / 噪点抑制")
+                                                .font(.subheadline.weight(.semibold))
+                                            Spacer()
+                                            Text("\(cfg.edgeThreshold)%")
+                                                .font(.subheadline.weight(.semibold))
+                                                .monospacedDigit()
+                                                .foregroundColor(HubTheme.primary)
+                                        }
+                                        Slider(
+                                            value: Binding(
+                                                get: { Double(cfg.edgeThreshold) },
+                                                set: {
+                                                    var next = cfg
+                                                    next.edgeThreshold = Int($0.rounded())
+                                                    update(next)
+                                                }
+                                            ),
+                                            in: 0...100,
+                                            step: 5
+                                        )
+                                        Text("忽略低于阈值的平滑渐变与杂色噪点，避免肤色起噪（0%–100%）。")
+                                            .font(.caption)
+                                            .foregroundColor(HubTheme.secondary)
+                                    }
+                                    Divider()
+                                }
+
+                                if cfg.mode.supportsSoftness {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack {
+                                            Text(LocalizedStringKey(cfg.mode == .sharpBilinear ? "像素边缘过渡柔度" : "画面柔和度 / 柔化混合"))
+                                                .font(.subheadline.weight(.semibold))
+                                            Spacer()
+                                            Text("\(cfg.softness)%")
+                                                .font(.subheadline.weight(.semibold))
+                                                .monospacedDigit()
+                                                .foregroundColor(HubTheme.primary)
+                                        }
+                                        Slider(
+                                            value: Binding(
+                                                get: { Double(cfg.softness) },
+                                                set: {
+                                                    var next = cfg
+                                                    next.softness = Int($0.rounded())
+                                                    update(next)
+                                                }
+                                            ),
+                                            in: 0...100,
+                                            step: 5
+                                        )
+                                        Text("适度混入平滑插值或放宽像素边界，减轻生硬感与抖动（0%–100%）。")
                                             .font(.caption)
                                             .foregroundColor(HubTheme.secondary)
                                     }
@@ -390,6 +454,66 @@ struct GameUpscalingSettingsView: View {
                                         step: 5
                                     )
                                     Text("仅当实际显示尺寸超过原分辨率此倍率时才启用超分滤镜。")
+                                        .font(.caption)
+                                        .foregroundColor(HubTheme.secondary)
+                                }
+                            }
+                            .modifier(HubCard())
+                        }
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("色彩与明暗微调").font(.headline).foregroundColor(HubTheme.text)
+                            VStack(alignment: .leading, spacing: 16) {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack {
+                                        Text("色彩鲜艳度（自然饱和度）")
+                                            .font(.subheadline.weight(.semibold))
+                                        Spacer()
+                                        Text(cfg.vibrance > 0 ? "+\(cfg.vibrance)%" : "\(cfg.vibrance)%")
+                                            .font(.subheadline.weight(.semibold))
+                                            .monospacedDigit()
+                                            .foregroundColor(HubTheme.primary)
+                                    }
+                                    Slider(
+                                        value: Binding(
+                                            get: { Double(cfg.vibrance) },
+                                            set: {
+                                                var next = cfg
+                                                next.vibrance = Int($0.rounded())
+                                                update(next)
+                                            }
+                                        ),
+                                        in: -50...50,
+                                        step: 5
+                                    )
+                                    Text("优先增强或柔和低饱和色彩，保护肤色不溢出（-50% 至 +50%）。")
+                                        .font(.caption)
+                                        .foregroundColor(HubTheme.secondary)
+                                }
+                                Divider()
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack {
+                                        Text("画面伽马 / 明暗对比")
+                                            .font(.subheadline.weight(.semibold))
+                                        Spacer()
+                                        Text(String(format: "%.2f", Double(cfg.gammaPercent) / 100.0))
+                                            .font(.subheadline.weight(.semibold))
+                                            .monospacedDigit()
+                                            .foregroundColor(HubTheme.primary)
+                                    }
+                                    Slider(
+                                        value: Binding(
+                                            get: { Double(cfg.gammaPercent) },
+                                            set: {
+                                                var next = cfg
+                                                next.gammaPercent = Int($0.rounded())
+                                                update(next)
+                                            }
+                                        ),
+                                        in: 70...130,
+                                        step: 5
+                                    )
+                                    Text("微调暗部提亮与整体层次感（0.70–1.30，1.00 为原画）。")
                                         .font(.caption)
                                         .foregroundColor(HubTheme.secondary)
                                 }

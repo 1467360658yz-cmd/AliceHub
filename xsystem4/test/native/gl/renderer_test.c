@@ -238,21 +238,28 @@ static void upscaling_test(void) {
     gfx_set_view(&source);
     gfx_initialized = true;
 
-    const char *modes[] = { "default", "nearest", "lanczos", "cas", "anime4k" };
-    unsigned char captures[5][128 * 128 * 4];
-    for (int mode = 0; mode < 5; mode++) {
+    const char *modes[] = {
+        "default", "nearest", "sharp_bilinear", "xbrz",
+        "catmull_rom", "lanczos", "cas", "fsr", "anime4k"
+    };
+    unsigned char captures[9][128 * 128 * 4];
+    for (int mode = 0; mode < 9; mode++) {
         release_upscaler();
         assert(SDL_setenv("ALICEHUB_UPSCALER", modes[mode], 1) == 0);
         assert(SDL_setenv("ALICEHUB_UPSCALER_STRENGTH", "", 1) == 0);
         assert(SDL_setenv("ALICEHUB_UPSCALER_DEBLUR", "", 1) == 0);
+        assert(SDL_setenv("ALICEHUB_UPSCALER_EDGE_THRESHOLD", "", 1) == 0);
+        assert(SDL_setenv("ALICEHUB_UPSCALER_SOFTNESS", "", 1) == 0);
         assert(SDL_setenv("ALICEHUB_UPSCALER_ANTI_RING", "", 1) == 0);
+        assert(SDL_setenv("ALICEHUB_UPSCALER_VIBRANCE", "", 1) == 0);
+        assert(SDL_setenv("ALICEHUB_UPSCALER_GAMMA", "", 1) == 0);
         assert(SDL_setenv("ALICEHUB_UPSCALER_MIN_SCALE", "", 1) == 0);
         init_upscaler();
         assert((upscaler.output.program != 0) == (mode != 0));
         upscale_capture = captures[mode];
         int draws_before = draws;
         gfx_swap();
-        assert(draws - draws_before == (mode == 4 ? 3 : 1));
+        assert(draws - draws_before == (mode == 8 ? 3 : 1));
         for (int previous = 0; previous < mode; previous++)
             assert(memcmp(captures[mode], captures[previous], sizeof(captures[mode])) != 0);
         no_error();
@@ -280,7 +287,7 @@ static void upscaling_test(void) {
     upscale_capture = captures[0];
     gfx_restore_window();
     assert(sdl.gl.context == replacement && glIsFramebuffer(upscaler.framebuffers[0]));
-    check_pixels(captures[0], captures[4], sizeof(captures[0]), 1);
+    check_pixels(captures[0], captures[8], sizeof(captures[0]), 1);
     SDL_GL_DeleteContext(old);
 
     // A 2:1 game inside a square viewport has unfiltered black bars.

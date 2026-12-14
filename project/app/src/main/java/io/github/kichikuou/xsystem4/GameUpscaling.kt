@@ -12,6 +12,10 @@ enum class GameUpscaling(
     val supportsStrength: Boolean,
     val defaultStrength: Int,
     val supportsDeblur: Boolean,
+    val supportsEdgeThreshold: Boolean,
+    val defaultEdgeThreshold: Int,
+    val supportsSoftness: Boolean,
+    val defaultSoftness: Int,
     val supportsAntiRinging: Boolean,
     val defaultMinScalePercent: Int
 ) {
@@ -23,6 +27,10 @@ enum class GameUpscaling(
         supportsStrength = false,
         defaultStrength = 0,
         supportsDeblur = false,
+        supportsEdgeThreshold = false,
+        defaultEdgeThreshold = 0,
+        supportsSoftness = false,
+        defaultSoftness = 0,
         supportsAntiRinging = false,
         defaultMinScalePercent = 100
     ),
@@ -34,8 +42,27 @@ enum class GameUpscaling(
         supportsStrength = true,
         defaultStrength = 80,
         supportsDeblur = true,
+        supportsEdgeThreshold = true,
+        defaultEdgeThreshold = 15,
+        supportsSoftness = true,
+        defaultSoftness = 0,
         supportsAntiRinging = true,
         defaultMinScalePercent = 120
+    ),
+    FSR(
+        key = "fsr",
+        labelRes = R.string.hub_upscaling_fsr,
+        descRes = R.string.upscaling_mode_fsr_desc,
+        badgeRes = R.string.upscaling_badge_fsr,
+        supportsStrength = true,
+        defaultStrength = 85,
+        supportsDeblur = false,
+        supportsEdgeThreshold = true,
+        defaultEdgeThreshold = 15,
+        supportsSoftness = true,
+        defaultSoftness = 0,
+        supportsAntiRinging = true,
+        defaultMinScalePercent = 100
     ),
     CAS(
         key = "cas",
@@ -45,6 +72,10 @@ enum class GameUpscaling(
         supportsStrength = true,
         defaultStrength = 75,
         supportsDeblur = false,
+        supportsEdgeThreshold = true,
+        defaultEdgeThreshold = 10,
+        supportsSoftness = true,
+        defaultSoftness = 0,
         supportsAntiRinging = false,
         defaultMinScalePercent = 100
     ),
@@ -56,7 +87,56 @@ enum class GameUpscaling(
         supportsStrength = true,
         defaultStrength = 0,
         supportsDeblur = false,
+        supportsEdgeThreshold = false,
+        defaultEdgeThreshold = 0,
+        supportsSoftness = true,
+        defaultSoftness = 0,
         supportsAntiRinging = true,
+        defaultMinScalePercent = 100
+    ),
+    CATMULL_ROM(
+        key = "catmull_rom",
+        labelRes = R.string.hub_upscaling_catmull_rom,
+        descRes = R.string.upscaling_mode_catmull_rom_desc,
+        badgeRes = R.string.upscaling_badge_bicubic,
+        supportsStrength = true,
+        defaultStrength = 0,
+        supportsDeblur = false,
+        supportsEdgeThreshold = false,
+        defaultEdgeThreshold = 0,
+        supportsSoftness = true,
+        defaultSoftness = 0,
+        supportsAntiRinging = true,
+        defaultMinScalePercent = 100
+    ),
+    XBRZ(
+        key = "xbrz",
+        labelRes = R.string.hub_upscaling_xbrz,
+        descRes = R.string.upscaling_mode_xbrz_desc,
+        badgeRes = R.string.upscaling_badge_vector,
+        supportsStrength = true,
+        defaultStrength = 100,
+        supportsDeblur = false,
+        supportsEdgeThreshold = true,
+        defaultEdgeThreshold = 20,
+        supportsSoftness = true,
+        defaultSoftness = 0,
+        supportsAntiRinging = false,
+        defaultMinScalePercent = 100
+    ),
+    SHARP_BILINEAR(
+        key = "sharp_bilinear",
+        labelRes = R.string.hub_upscaling_sharp_bilinear,
+        descRes = R.string.upscaling_mode_sharp_bilinear_desc,
+        badgeRes = R.string.upscaling_badge_crisp_pixel,
+        supportsStrength = false,
+        defaultStrength = 0,
+        supportsDeblur = false,
+        supportsEdgeThreshold = false,
+        defaultEdgeThreshold = 0,
+        supportsSoftness = true,
+        defaultSoftness = 25,
+        supportsAntiRinging = false,
         defaultMinScalePercent = 100
     ),
     NEAREST(
@@ -67,6 +147,10 @@ enum class GameUpscaling(
         supportsStrength = false,
         defaultStrength = 0,
         supportsDeblur = false,
+        supportsEdgeThreshold = false,
+        defaultEdgeThreshold = 0,
+        supportsSoftness = false,
+        defaultSoftness = 0,
         supportsAntiRinging = false,
         defaultMinScalePercent = 100
     );
@@ -78,13 +162,25 @@ enum class GameUpscaling(
         const val ENV_MODE = "ALICEHUB_UPSCALER"
         const val ENV_STRENGTH = "ALICEHUB_UPSCALER_STRENGTH"
         const val ENV_DEBLUR = "ALICEHUB_UPSCALER_DEBLUR"
+        const val ENV_EDGE_THRESHOLD = "ALICEHUB_UPSCALER_EDGE_THRESHOLD"
+        const val ENV_SOFTNESS = "ALICEHUB_UPSCALER_SOFTNESS"
         const val ENV_ANTI_RING = "ALICEHUB_UPSCALER_ANTI_RING"
+        const val ENV_VIBRANCE = "ALICEHUB_UPSCALER_VIBRANCE"
+        const val ENV_GAMMA = "ALICEHUB_UPSCALER_GAMMA"
         const val ENV_MIN_SCALE = "ALICEHUB_UPSCALER_MIN_SCALE"
 
         const val STRENGTH_MIN = 0
         const val STRENGTH_MAX = 200
         const val DEBLUR_MIN = 0
         const val DEBLUR_MAX = 100
+        const val EDGE_THRESHOLD_MIN = 0
+        const val EDGE_THRESHOLD_MAX = 100
+        const val SOFTNESS_MIN = 0
+        const val SOFTNESS_MAX = 100
+        const val VIBRANCE_MIN = -50
+        const val VIBRANCE_MAX = 50
+        const val GAMMA_MIN = 70
+        const val GAMMA_MAX = 130
         const val MIN_SCALE_MIN = 100
         const val MIN_SCALE_MAX = 200
 
@@ -200,7 +296,6 @@ enum class GameUpscaling(
 
             if (normalized.mode == DEFAULT) {
                 if (hasLegacy && hasOtherManagedSameName(gameDir, managedRoots)) {
-                    // Preserve another managed copy's legacy setting while explicitly overriding ours.
                     editor.putString(resolvedKey, DEFAULT.key)
                 } else {
                     editor.remove(resolvedKey)
@@ -241,7 +336,11 @@ data class GameUpscalingConfig(
     val mode: GameUpscaling = GameUpscaling.DEFAULT,
     val strength: Int = mode.defaultStrength,
     val deblur: Int = 0,
+    val edgeThreshold: Int = mode.defaultEdgeThreshold,
+    val softness: Int = mode.defaultSoftness,
     val antiRinging: Boolean = mode.supportsAntiRinging,
+    val vibrance: Int = 0,
+    val gammaPercent: Int = 100,
     val minScalePercent: Int = mode.defaultMinScalePercent
 ) {
     fun normalized(): GameUpscalingConfig {
@@ -258,7 +357,19 @@ data class GameUpscalingConfig(
             } else {
                 0
             },
+            edgeThreshold = if (mode.supportsEdgeThreshold) {
+                edgeThreshold.coerceIn(GameUpscaling.EDGE_THRESHOLD_MIN, GameUpscaling.EDGE_THRESHOLD_MAX)
+            } else {
+                0
+            },
+            softness = if (mode.supportsSoftness) {
+                softness.coerceIn(GameUpscaling.SOFTNESS_MIN, GameUpscaling.SOFTNESS_MAX)
+            } else {
+                0
+            },
             antiRinging = if (mode.supportsAntiRinging) antiRinging else false,
+            vibrance = vibrance.coerceIn(GameUpscaling.VIBRANCE_MIN, GameUpscaling.VIBRANCE_MAX),
+            gammaPercent = gammaPercent.coerceIn(GameUpscaling.GAMMA_MIN, GameUpscaling.GAMMA_MAX),
             minScalePercent = minScalePercent.coerceIn(GameUpscaling.MIN_SCALE_MIN, GameUpscaling.MIN_SCALE_MAX)
         )
     }
@@ -273,15 +384,13 @@ data class GameUpscalingConfig(
         if (n.mode == GameUpscaling.DEFAULT) return GameUpscaling.DEFAULT.key
         if (n.isModeDefaults()) return n.mode.key
         val sb = StringBuilder(n.mode.key)
-        if (n.mode.supportsStrength) {
-            sb.append(";strength=").append(n.strength)
-        }
-        if (n.mode.supportsDeblur) {
-            sb.append(";deblur=").append(n.deblur)
-        }
-        if (n.mode.supportsAntiRinging) {
-            sb.append(";ar=").append(if (n.antiRinging) 1 else 0)
-        }
+        if (n.mode.supportsStrength) sb.append(";strength=").append(n.strength)
+        if (n.mode.supportsDeblur) sb.append(";deblur=").append(n.deblur)
+        if (n.mode.supportsEdgeThreshold) sb.append(";edge=").append(n.edgeThreshold)
+        if (n.mode.supportsSoftness) sb.append(";soft=").append(n.softness)
+        if (n.mode.supportsAntiRinging) sb.append(";ar=").append(if (n.antiRinging) 1 else 0)
+        if (n.vibrance != 0) sb.append(";vib=").append(n.vibrance)
+        if (n.gammaPercent != 100) sb.append(";gamma=").append(n.gammaPercent)
         sb.append(";min=").append(n.minScalePercent)
         return sb.toString()
     }
@@ -293,7 +402,11 @@ data class GameUpscalingConfig(
                 GameUpscaling.ENV_MODE to GameUpscaling.DEFAULT.key,
                 GameUpscaling.ENV_STRENGTH to "",
                 GameUpscaling.ENV_DEBLUR to "",
+                GameUpscaling.ENV_EDGE_THRESHOLD to "",
+                GameUpscaling.ENV_SOFTNESS to "",
                 GameUpscaling.ENV_ANTI_RING to "",
+                GameUpscaling.ENV_VIBRANCE to "",
+                GameUpscaling.ENV_GAMMA to "",
                 GameUpscaling.ENV_MIN_SCALE to ""
             )
         }
@@ -301,11 +414,15 @@ data class GameUpscalingConfig(
             GameUpscaling.ENV_MODE to n.mode.key,
             GameUpscaling.ENV_STRENGTH to if (n.mode.supportsStrength) n.strength.toString() else "",
             GameUpscaling.ENV_DEBLUR to if (n.mode.supportsDeblur) n.deblur.toString() else "",
+            GameUpscaling.ENV_EDGE_THRESHOLD to if (n.mode.supportsEdgeThreshold) n.edgeThreshold.toString() else "",
+            GameUpscaling.ENV_SOFTNESS to if (n.mode.supportsSoftness) n.softness.toString() else "",
             GameUpscaling.ENV_ANTI_RING to if (n.mode.supportsAntiRinging) {
                 if (n.antiRinging) "1" else "0"
             } else {
                 ""
             },
+            GameUpscaling.ENV_VIBRANCE to n.vibrance.toString(),
+            GameUpscaling.ENV_GAMMA to n.gammaPercent.toString(),
             GameUpscaling.ENV_MIN_SCALE to n.minScalePercent.toString()
         )
     }
@@ -321,16 +438,13 @@ data class GameUpscalingConfig(
         return when (n.mode) {
             GameUpscaling.DEFAULT, GameUpscaling.NEAREST -> modeLabel
             GameUpscaling.ANIME4K -> {
-                if (n.deblur > 0) {
-                    "$modeLabel ${n.strength}% · +${n.deblur}%"
-                } else {
-                    "$modeLabel ${n.strength}%"
-                }
+                if (n.deblur > 0) "$modeLabel ${n.strength}% · +${n.deblur}%" else "$modeLabel ${n.strength}%"
             }
-            GameUpscaling.CAS -> "$modeLabel ${n.strength}%"
-            GameUpscaling.LANCZOS -> {
+            GameUpscaling.FSR, GameUpscaling.CAS, GameUpscaling.XBRZ -> "$modeLabel ${n.strength}%"
+            GameUpscaling.LANCZOS, GameUpscaling.CATMULL_ROM -> {
                 if (n.strength > 0) "$modeLabel +${n.strength}%" else modeLabel
             }
+            GameUpscaling.SHARP_BILINEAR -> "$modeLabel ${n.softness}%"
         }
     }
 
@@ -340,7 +454,11 @@ data class GameUpscalingConfig(
             mode = GameUpscaling.DEFAULT,
             strength = 0,
             deblur = 0,
+            edgeThreshold = 0,
+            softness = 0,
             antiRinging = false,
+            vibrance = 0,
+            gammaPercent = 100,
             minScalePercent = 100
         )
 
@@ -353,7 +471,11 @@ data class GameUpscalingConfig(
                     mode = mode,
                     strength = mode.defaultStrength,
                     deblur = 0,
+                    edgeThreshold = mode.defaultEdgeThreshold,
+                    softness = mode.defaultSoftness,
                     antiRinging = mode.supportsAntiRinging,
+                    vibrance = 0,
+                    gammaPercent = 100,
                     minScalePercent = mode.defaultMinScalePercent
                 )
             }
@@ -374,11 +496,15 @@ data class GameUpscalingConfig(
                 when (k) {
                     "strength" -> v.toIntOrNull()?.let { cfg = cfg.copy(strength = it) }
                     "deblur" -> v.toIntOrNull()?.let { cfg = cfg.copy(deblur = it) }
+                    "edge", "edge_threshold" -> v.toIntOrNull()?.let { cfg = cfg.copy(edgeThreshold = it) }
+                    "soft", "softness" -> v.toIntOrNull()?.let { cfg = cfg.copy(softness = it) }
                     "ar", "antiring", "anti_ring" -> {
                         val on = v == "1" || v.equals("true", ignoreCase = true)
                         val off = v == "0" || v.equals("false", ignoreCase = true)
                         if (on || off) cfg = cfg.copy(antiRinging = on)
                     }
+                    "vib", "vibrance" -> v.toIntOrNull()?.let { cfg = cfg.copy(vibrance = it) }
+                    "gamma" -> v.toIntOrNull()?.let { cfg = cfg.copy(gammaPercent = it) }
                     "min", "minscale", "min_scale" -> v.toIntOrNull()?.let { cfg = cfg.copy(minScalePercent = it) }
                 }
             }
@@ -404,7 +530,11 @@ enum class GameUpscalingPreset(
             mode = GameUpscaling.ANIME4K,
             strength = 80,
             deblur = 0,
+            edgeThreshold = 15,
+            softness = 0,
             antiRinging = true,
+            vibrance = 0,
+            gammaPercent = 100,
             minScalePercent = 120
         )
     ),
@@ -415,8 +545,27 @@ enum class GameUpscalingPreset(
             mode = GameUpscaling.ANIME4K,
             strength = 130,
             deblur = 50,
+            edgeThreshold = 20,
+            softness = 0,
             antiRinging = true,
+            vibrance = 10,
+            gammaPercent = 100,
             minScalePercent = 110
+        )
+    ),
+    FSR_ULTRA(
+        id = "fsr_ultra",
+        labelRes = R.string.upscaling_preset_fsr_ultra,
+        config = GameUpscalingConfig(
+            mode = GameUpscaling.FSR,
+            strength = 95,
+            deblur = 0,
+            edgeThreshold = 15,
+            softness = 0,
+            antiRinging = true,
+            vibrance = 5,
+            gammaPercent = 100,
+            minScalePercent = 100
         )
     ),
     SHARP_TEXT(
@@ -426,29 +575,56 @@ enum class GameUpscalingPreset(
             mode = GameUpscaling.CAS,
             strength = 85,
             deblur = 0,
+            edgeThreshold = 10,
+            softness = 0,
             antiRinging = false,
+            vibrance = 0,
+            gammaPercent = 100,
             minScalePercent = 100
         )
     ),
-    HD_SMOOTH(
-        id = "hd_smooth",
-        labelRes = R.string.upscaling_preset_hd_smooth,
+    SOFT_HD(
+        id = "soft_hd",
+        labelRes = R.string.upscaling_preset_soft_hd,
         config = GameUpscalingConfig(
-            mode = GameUpscaling.LANCZOS,
-            strength = 20,
+            mode = GameUpscaling.CATMULL_ROM,
+            strength = 15,
             deblur = 0,
+            edgeThreshold = 0,
+            softness = 15,
             antiRinging = true,
+            vibrance = 5,
+            gammaPercent = 100,
             minScalePercent = 100
         )
     ),
-    RETRO_PIXEL(
-        id = "retro_pixel",
-        labelRes = R.string.upscaling_preset_retro_pixel,
+    PIXEL_VECTOR(
+        id = "pixel_vector",
+        labelRes = R.string.upscaling_preset_pixel_vector,
         config = GameUpscalingConfig(
-            mode = GameUpscaling.NEAREST,
+            mode = GameUpscaling.XBRZ,
+            strength = 100,
+            deblur = 0,
+            edgeThreshold = 20,
+            softness = 10,
+            antiRinging = false,
+            vibrance = 0,
+            gammaPercent = 100,
+            minScalePercent = 100
+        )
+    ),
+    RETRO_SHARP(
+        id = "retro_sharp",
+        labelRes = R.string.upscaling_preset_retro_sharp,
+        config = GameUpscalingConfig(
+            mode = GameUpscaling.SHARP_BILINEAR,
             strength = 0,
             deblur = 0,
+            edgeThreshold = 0,
+            softness = 25,
             antiRinging = false,
+            vibrance = 0,
+            gammaPercent = 100,
             minScalePercent = 100
         )
     );

@@ -26,8 +26,12 @@ static const char *upscaler_display_label(HubUpscaler mode)
 {
     switch (mode) {
     case HUB_UPSCALER_ANIME4K: return "Anime4K";
+    case HUB_UPSCALER_FSR: return "AMD FSR 1.0";
     case HUB_UPSCALER_CAS: return "FidelityFX CAS";
     case HUB_UPSCALER_LANCZOS: return "Lanczos";
+    case HUB_UPSCALER_CATMULL_ROM: return "Catmull-Rom";
+    case HUB_UPSCALER_XBRZ: return "xBR";
+    case HUB_UPSCALER_SHARP_BILINEAR: return hub_tr("锐利双线性", "シャープバイリニア", "Sharp Bilinear");
     case HUB_UPSCALER_NEAREST: return hub_tr("最近邻", "最近傍補間", "Nearest neighbor");
     default: return hub_tr("默认", "既定", "Default");
     }
@@ -39,12 +43,14 @@ typedef struct {
 } UpscalerPreset;
 
 static const UpscalerPreset upscaler_presets[] = {
-    {"默认原画", "標準原画", "Original", {HUB_UPSCALER_DEFAULT, 0, 0, false, 100}},
-    {"动漫均衡", "アニメ標準", "Anime Balanced", {HUB_UPSCALER_ANIME4K, 80, 0, true, 120}},
-    {"线条极清", "線画くっきり", "Crisp Lines", {HUB_UPSCALER_ANIME4K, 130, 50, true, 110}},
-    {"锐利文字", "文字シャープ", "Sharp Text", {HUB_UPSCALER_CAS, 85, 0, false, 100}},
-    {"高清平滑", "HD スムーズ", "HD Smooth", {HUB_UPSCALER_LANCZOS, 20, 0, true, 100}},
-    {"复古像素", "レトロドット", "Retro Pixel", {HUB_UPSCALER_NEAREST, 0, 0, false, 100}},
+    {"默认原画", "標準原画", "Original", {HUB_UPSCALER_DEFAULT, 0, 0, 0, 0, false, 0, 100, 100}},
+    {"动漫均衡", "アニメ標準", "Anime Balanced", {HUB_UPSCALER_ANIME4K, 80, 0, 15, 0, true, 0, 100, 120}},
+    {"线条极清", "線画くっきり", "Crisp Lines", {HUB_UPSCALER_ANIME4K, 130, 50, 20, 0, true, 10, 100, 110}},
+    {"FSR 超清", "FSR 高精細", "FSR Ultra", {HUB_UPSCALER_FSR, 95, 0, 15, 0, true, 5, 100, 100}},
+    {"锐利文字", "文字シャープ", "Sharp Text", {HUB_UPSCALER_CAS, 85, 0, 10, 0, false, 0, 100, 100}},
+    {"柔润高清", "ソフト HD", "Soft HD", {HUB_UPSCALER_CATMULL_ROM, 15, 0, 0, 15, true, 5, 100, 100}},
+    {"像素矢量", "ピクセル補完", "Pixel Vector", {HUB_UPSCALER_XBRZ, 100, 0, 20, 10, false, 0, 100, 100}},
+    {"复古锐利", "レトロシャープ", "Retro Sharp", {HUB_UPSCALER_SHARP_BILINEAR, 0, 0, 0, 25, false, 0, 100, 100}},
 };
 #define UPSCALER_PRESET_COUNT (sizeof(upscaler_presets) / sizeof(*upscaler_presets))
 
@@ -53,20 +59,24 @@ static int upscaler_matching_preset(const HubUpscalingConfig *cfg)
     for (size_t i = 0; i < UPSCALER_PRESET_COUNT; ++i) {
         const HubUpscalingConfig *p = &upscaler_presets[i].cfg;
         if (cfg->mode == p->mode && cfg->strength == p->strength &&
-            cfg->deblur == p->deblur && cfg->anti_ring == p->anti_ring &&
+            cfg->deblur == p->deblur && cfg->edge_threshold == p->edge_threshold &&
+            cfg->softness == p->softness && cfg->anti_ring == p->anti_ring &&
+            cfg->vibrance == p->vibrance && cfg->gamma_pct == p->gamma_pct &&
             cfg->min_scale_pct == p->min_scale_pct)
             return (int)i;
     }
     return -1;
 }
 
+enum { UPSCALER_MAX_ROWS = 11 };
+
 static HubBootEntries entries;
 static bool loaded;
 static size_t selected;
 static HubTextEncoding selected_encoding;
 static HubUpscalingConfig selected_upscaler;
-static char upscaler_summary_buf[64];
-static char upscaler_value_bufs[7][64];
+static char upscaler_summary_buf[96];
+static char upscaler_value_bufs[UPSCALER_MAX_ROWS][64];
 static const HubActionEntry *cached_actions[32];
 static size_t cached_action_count;
 static bool cached_actions_valid;
@@ -74,24 +84,53 @@ static bool cached_actions_valid;
 static const char *upscaler_summary_label(const HubUpscalingConfig *cfg)
 {
     const char *label = upscaler_display_label(cfg->mode);
+    const char *tone = (cfg->mode != HUB_UPSCALER_DEFAULT &&
+                        (cfg->vibrance != 0 || cfg->gamma_pct != 100))
+        ? hub_tr(" · 调色", " · 色調", " · Tone")
+        : "";
     switch (cfg->mode) {
     case HUB_UPSCALER_ANIME4K:
         if (cfg->deblur > 0)
-            snprintf(upscaler_summary_buf, sizeof(upscaler_summary_buf), "%s %d%% · +%d%%",
-                     label, cfg->strength, cfg->deblur);
+            snprintf(upscaler_summary_buf, sizeof(upscaler_summary_buf), "%s %d%% · +%d%%%s",
+                     label, cfg->strength, cfg->deblur, tone);
         else
-            snprintf(upscaler_summary_buf, sizeof(upscaler_summary_buf), "%s %d%%", label, cfg->strength);
+            snprintf(upscaler_summary_buf, sizeof(upscaler_summary_buf), "%s %d%%%s",
+                     label, cfg->strength, tone);
         return upscaler_summary_buf;
+    case HUB_UPSCALER_FSR:
     case HUB_UPSCALER_CAS:
-        snprintf(upscaler_summary_buf, sizeof(upscaler_summary_buf), "%s %d%%", label, cfg->strength);
+    case HUB_UPSCALER_XBRZ:
+        snprintf(upscaler_summary_buf, sizeof(upscaler_summary_buf), "%s %d%%%s",
+                 label, cfg->strength, tone);
         return upscaler_summary_buf;
     case HUB_UPSCALER_LANCZOS:
+    case HUB_UPSCALER_CATMULL_ROM:
         if (cfg->strength > 0) {
-            snprintf(upscaler_summary_buf, sizeof(upscaler_summary_buf), "%s +%d%%", label, cfg->strength);
+            snprintf(upscaler_summary_buf, sizeof(upscaler_summary_buf), "%s +%d%%%s",
+                     label, cfg->strength, tone);
+            return upscaler_summary_buf;
+        }
+        if (*tone) {
+            snprintf(upscaler_summary_buf, sizeof(upscaler_summary_buf), "%s%s", label, tone);
+            return upscaler_summary_buf;
+        }
+        return label;
+    case HUB_UPSCALER_SHARP_BILINEAR:
+        if (cfg->softness > 0) {
+            snprintf(upscaler_summary_buf, sizeof(upscaler_summary_buf), "%s %d%%%s",
+                     label, cfg->softness, tone);
+            return upscaler_summary_buf;
+        }
+        if (*tone) {
+            snprintf(upscaler_summary_buf, sizeof(upscaler_summary_buf), "%s%s", label, tone);
             return upscaler_summary_buf;
         }
         return label;
     default:
+        if (*tone) {
+            snprintf(upscaler_summary_buf, sizeof(upscaler_summary_buf), "%s%s", label, tone);
+            return upscaler_summary_buf;
+        }
         return label;
     }
 }
@@ -339,12 +378,16 @@ typedef enum {
     UP_ROW_MODE,
     UP_ROW_STRENGTH,
     UP_ROW_DEBLUR,
+    UP_ROW_EDGE_THRESHOLD,
+    UP_ROW_SOFTNESS,
     UP_ROW_ANTI_RING,
+    UP_ROW_VIBRANCE,
+    UP_ROW_GAMMA,
     UP_ROW_MIN_SCALE,
     UP_ROW_RESET,
 } UpscalerRowKind;
 
-static size_t upscaler_build_rows(UpscalerRowKind rows[7])
+static size_t upscaler_build_rows(UpscalerRowKind rows[UPSCALER_MAX_ROWS])
 {
     size_t n = 0;
     rows[n++] = UP_ROW_PRESET;
@@ -354,8 +397,14 @@ static size_t upscaler_build_rows(UpscalerRowKind rows[7])
             rows[n++] = UP_ROW_STRENGTH;
         if (hub_upscaler_supports_deblur(selected_upscaler.mode))
             rows[n++] = UP_ROW_DEBLUR;
+        if (hub_upscaler_supports_edge_threshold(selected_upscaler.mode))
+            rows[n++] = UP_ROW_EDGE_THRESHOLD;
+        if (hub_upscaler_supports_softness(selected_upscaler.mode))
+            rows[n++] = UP_ROW_SOFTNESS;
         if (hub_upscaler_supports_anti_ring(selected_upscaler.mode))
             rows[n++] = UP_ROW_ANTI_RING;
+        rows[n++] = UP_ROW_VIBRANCE;
+        rows[n++] = UP_ROW_GAMMA;
         rows[n++] = UP_ROW_MIN_SCALE;
         rows[n++] = UP_ROW_RESET;
     }
@@ -377,23 +426,49 @@ static HubItem upscaler_item(const void *data, size_t index)
     case UP_ROW_MODE:
         return (HubItem){hub_tr("超分算法", "アルゴリズム", "Algorithm"),
                          upscaler_display_label(selected_upscaler.mode)};
-    case UP_ROW_STRENGTH:
+    case UP_ROW_STRENGTH: {
         snprintf(upscaler_value_bufs[index], sizeof(upscaler_value_bufs[index]), "%d%%", selected_upscaler.strength);
-        return (HubItem){
-            selected_upscaler.mode == HUB_UPSCALER_LANCZOS
-                ? hub_tr("后置微锐化", "後処理シャープ化", "Post-sharpening")
-                : hub_tr("锐化增强强度", "シャープ強調強度", "Enhancement strength"),
-            upscaler_value_bufs[index]
-        };
+        const char *title = (selected_upscaler.mode == HUB_UPSCALER_LANCZOS ||
+                             selected_upscaler.mode == HUB_UPSCALER_CATMULL_ROM)
+            ? hub_tr("后置微锐化", "後処理シャープ化", "Post-sharpening")
+            : selected_upscaler.mode == HUB_UPSCALER_XBRZ
+            ? hub_tr("矢量融合强度", "ベクター補完強度", "Vector blend strength")
+            : hub_tr("锐化增强强度", "シャープ強調強度", "Enhancement strength");
+        return (HubItem){title, upscaler_value_bufs[index]};
+    }
     case UP_ROW_DEBLUR:
         snprintf(upscaler_value_bufs[index], sizeof(upscaler_value_bufs[index]), "%d%%", selected_upscaler.deblur);
         return (HubItem){hub_tr("边缘去模糊", "エッジ復元 / 線細化", "Line deblur"),
+                         upscaler_value_bufs[index]};
+    case UP_ROW_EDGE_THRESHOLD:
+        snprintf(upscaler_value_bufs[index], sizeof(upscaler_value_bufs[index]), "%d%%",
+                 selected_upscaler.edge_threshold);
+        return (HubItem){hub_tr("边缘降噪阈值", "エッジノイズ閾値", "Edge noise threshold"),
+                         upscaler_value_bufs[index]};
+    case UP_ROW_SOFTNESS:
+        snprintf(upscaler_value_bufs[index], sizeof(upscaler_value_bufs[index]), "%d%%",
+                 selected_upscaler.softness);
+        return (HubItem){hub_tr("画面柔和度", "ソフトネス", "Softness"),
                          upscaler_value_bufs[index]};
     case UP_ROW_ANTI_RING:
         return (HubItem){hub_tr("抗振铃保护", "アンチリンギング保護", "Anti-ringing"),
                          selected_upscaler.anti_ring
                              ? hub_tr("开启", "オン", "On")
                              : hub_tr("关闭", "オフ", "Off")};
+    case UP_ROW_VIBRANCE:
+        if (selected_upscaler.vibrance > 0)
+            snprintf(upscaler_value_bufs[index], sizeof(upscaler_value_bufs[index]), "+%d%%",
+                     selected_upscaler.vibrance);
+        else
+            snprintf(upscaler_value_bufs[index], sizeof(upscaler_value_bufs[index]), "%d%%",
+                     selected_upscaler.vibrance);
+        return (HubItem){hub_tr("色彩鲜艳度", "自然な彩度", "Natural vibrance"),
+                         upscaler_value_bufs[index]};
+    case UP_ROW_GAMMA:
+        snprintf(upscaler_value_bufs[index], sizeof(upscaler_value_bufs[index]), "%.2f",
+                 selected_upscaler.gamma_pct / 100.0);
+        return (HubItem){hub_tr("伽马校正", "ガンマ補正", "Gamma"),
+                         upscaler_value_bufs[index]};
     case UP_ROW_MIN_SCALE:
         snprintf(upscaler_value_bufs[index], sizeof(upscaler_value_bufs[index]), "%.2fx",
                  selected_upscaler.min_scale_pct / 100.0);
@@ -408,16 +483,17 @@ static HubItem upscaler_item(const void *data, size_t index)
 
 static void upscaler_draw(HubApp *app, size_t *focus, const HubGame *game)
 {
-    UpscalerRowKind rows[7];
+    UpscalerRowKind rows[UPSCALER_MAX_ROWS];
     size_t count = upscaler_build_rows(rows);
     if (*focus >= count)
         *focus = count - 1;
     hub_heading(app, upscaler_title(), game->name);
     hub_list(app, count, *focus, upscaler_item, rows);
-    hub_hints(app,
-              hub_tr("切换 / 调整", "変更 / 調整", "Adjust"),
-              hub_tr("返回", "戻る", "Back"),
-              hub_tr("恢复默认", "初期化", "Reset"));
+    hub_hints_extra(app,
+                    hub_tr("切换 / 调整", "変更 / 調整", "Adjust"),
+                    hub_tr("返回", "戻る", "Back"),
+                    hub_tr("恢复默认", "初期化", "Reset"),
+                    NULL, count > 5);
 }
 
 static bool upscaler_persist(HubApp *app, const HubGame *game, const HubUpscalingConfig *next)
@@ -436,7 +512,7 @@ static bool upscaler_persist(HubApp *app, const HubGame *game, const HubUpscalin
 
 static bool upscaler_input(HubApp *app, size_t *focus, const HubGame *game, HubInput event)
 {
-    UpscalerRowKind rows[7];
+    UpscalerRowKind rows[UPSCALER_MAX_ROWS];
     size_t count = upscaler_build_rows(rows);
     if (*focus >= count)
         *focus = count - 1;
@@ -448,7 +524,7 @@ static bool upscaler_input(HubApp *app, size_t *focus, const HubGame *game, HubI
     }
 
     if (event != HUB_CONFIRM && event != HUB_LEFT && event != HUB_RIGHT)
-        return hub_move_focus(focus, count, 1, 7, event);
+        return hub_move_focus(focus, count, 1, 5, event);
 
     int delta = event == HUB_LEFT ? -1 : 1;
     HubUpscalingConfig next = selected_upscaler;
@@ -482,9 +558,41 @@ static bool upscaler_input(HubApp *app, size_t *focus, const HubGame *game, HubI
         next.deblur = d;
         break;
     }
+    case UP_ROW_EDGE_THRESHOLD: {
+        int e = selected_upscaler.edge_threshold + delta * 10;
+        if (event == HUB_CONFIRM && e > 100) e = 0;
+        if (e < 0) e = 0;
+        if (e > 100) e = 100;
+        next.edge_threshold = e;
+        break;
+    }
+    case UP_ROW_SOFTNESS: {
+        int sf = selected_upscaler.softness + delta * 10;
+        if (event == HUB_CONFIRM && sf > 100) sf = 0;
+        if (sf < 0) sf = 0;
+        if (sf > 100) sf = 100;
+        next.softness = sf;
+        break;
+    }
     case UP_ROW_ANTI_RING:
         next.anti_ring = !selected_upscaler.anti_ring;
         break;
+    case UP_ROW_VIBRANCE: {
+        int v = selected_upscaler.vibrance + delta * 5;
+        if (event == HUB_CONFIRM && v > 50) v = -50;
+        if (v < -50) v = -50;
+        if (v > 50) v = 50;
+        next.vibrance = v;
+        break;
+    }
+    case UP_ROW_GAMMA: {
+        int g = selected_upscaler.gamma_pct + delta * 5;
+        if (event == HUB_CONFIRM && g > 130) g = 70;
+        if (g < 70) g = 70;
+        if (g > 130) g = 130;
+        next.gamma_pct = g;
+        break;
+    }
     case UP_ROW_MIN_SCALE: {
         int ms = selected_upscaler.min_scale_pct + delta * 10;
         if (event == HUB_CONFIRM && ms > 200) ms = 100;

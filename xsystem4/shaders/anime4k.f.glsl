@@ -20,8 +20,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-// Anime4K v3.2 Upscale DoG x2 with configurable strength, deblur and anti-ringing,
-// adapted to work at the game's output size.
+// Anime4K v3.2 Upscale DoG x2 with configurable strength, deblur, edge threshold,
+// softness, anti-ringing, vibrance and gamma, adapted to the game's output size.
 // https://github.com/bloc97/Anime4K/blob/4029bf701ecaa15f163cdc49cffe5501c1acf410/glsl/Upscale/Anime4K_Upscale_DoG_x2.glsl
 
 uniform sampler2D tex;
@@ -71,18 +71,41 @@ void main()
 uniform sampler2D gauss;
 uniform float u_strength;
 uniform float u_deblur;
+uniform float u_edge_threshold;
+uniform float u_softness;
 uniform float u_anti_ring;
+uniform float u_vibrance;
+uniform float u_gamma;
+
+vec3 apply_tone(vec3 rgb)
+{
+    vec3 c = clamp(rgb, 0.0, 1.0);
+    if (abs(u_vibrance) > 0.001) {
+        float y = luma(c);
+        float mx = max(c.r, max(c.g, c.b));
+        float mn = min(c.r, min(c.g, c.b));
+        float sat = mx - mn;
+        float amt = u_vibrance * (1.0 - sat * (u_vibrance > 0.0 ? 0.65 : 0.25));
+        c = clamp(mix(vec3(y), c, 1.0 + amt), 0.0, 1.0);
+    }
+    if (abs(u_gamma - 1.0) > 0.001) {
+        c = pow(max(c, vec3(0.00001)), vec3(1.0 / max(u_gamma, 0.1)));
+    }
+    return clamp(c, 0.0, 1.0);
+}
 
 void main()
 {
     vec4 color = texture(tex, tex_coord);
     vec3 stats = texture(gauss, tex_coord).rgb;
     float y = luma(color.rgb);
-    float enhanced = y + u_strength * (y - stats.x);
+    float span = max(stats.z - stats.y, 0.0001);
+    float thr = u_edge_threshold * 0.20;
+    float detail_gate = thr > 0.001 ? smoothstep(thr * 0.35, thr + 0.04, span) : 1.0;
+    float enhanced = y + u_strength * detail_gate * (y - stats.x);
     if (u_deblur > 0.001) {
-        float span = max(stats.z - stats.y, 0.0001);
         float mid = 0.5 * (stats.y + stats.z);
-        float edge_weight = smoothstep(0.03, 0.16, span);
+        float edge_weight = smoothstep(max(0.03, thr), max(0.16, thr + 0.12), span);
         float target = enhanced < mid ? stats.y : stats.z;
         enhanced = mix(enhanced, target, u_deblur * 0.45 * edge_weight);
     }
@@ -90,6 +113,10 @@ void main()
         ? clamp(enhanced, stats.y, stats.z)
         : clamp(enhanced, 0.0, 1.0);
     float detail = final_y - y;
-    frag_color = vec4(clamp(color.rgb + detail, 0.0, 1.0), color.a);
+    vec3 out_rgb = clamp(color.rgb + detail, 0.0, 1.0);
+    if (u_softness > 0.001) {
+        out_rgb = mix(out_rgb, color.rgb, clamp(u_softness * 0.65, 0.0, 0.85));
+    }
+    frag_color = vec4(apply_tone(out_rgb), color.a);
 }
 #endif

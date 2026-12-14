@@ -925,8 +925,12 @@ const char *hub_upscaler_value(HubUpscaler upscaler)
     static const char *const values[HUB_UPSCALER_COUNT] = {
         [HUB_UPSCALER_DEFAULT] = "default",
         [HUB_UPSCALER_ANIME4K] = "anime4k",
+        [HUB_UPSCALER_FSR] = "fsr",
         [HUB_UPSCALER_CAS] = "cas",
         [HUB_UPSCALER_LANCZOS] = "lanczos",
+        [HUB_UPSCALER_CATMULL_ROM] = "catmull_rom",
+        [HUB_UPSCALER_XBRZ] = "xbrz",
+        [HUB_UPSCALER_SHARP_BILINEAR] = "sharp_bilinear",
         [HUB_UPSCALER_NEAREST] = "nearest",
     };
     return (unsigned)upscaler < HUB_UPSCALER_COUNT ? values[upscaler] : NULL;
@@ -934,7 +938,9 @@ const char *hub_upscaler_value(HubUpscaler upscaler)
 
 bool hub_upscaler_supports_strength(HubUpscaler mode)
 {
-    return mode == HUB_UPSCALER_ANIME4K || mode == HUB_UPSCALER_CAS || mode == HUB_UPSCALER_LANCZOS;
+    return mode == HUB_UPSCALER_ANIME4K || mode == HUB_UPSCALER_FSR ||
+           mode == HUB_UPSCALER_CAS || mode == HUB_UPSCALER_LANCZOS ||
+           mode == HUB_UPSCALER_CATMULL_ROM || mode == HUB_UPSCALER_XBRZ;
 }
 
 bool hub_upscaler_supports_deblur(HubUpscaler mode)
@@ -942,9 +948,22 @@ bool hub_upscaler_supports_deblur(HubUpscaler mode)
     return mode == HUB_UPSCALER_ANIME4K;
 }
 
+bool hub_upscaler_supports_edge_threshold(HubUpscaler mode)
+{
+    return mode == HUB_UPSCALER_ANIME4K || mode == HUB_UPSCALER_FSR ||
+           mode == HUB_UPSCALER_CAS || mode == HUB_UPSCALER_XBRZ;
+}
+
+bool hub_upscaler_supports_softness(HubUpscaler mode)
+{
+    return mode != HUB_UPSCALER_DEFAULT && mode != HUB_UPSCALER_NEAREST &&
+           (unsigned)mode < HUB_UPSCALER_COUNT;
+}
+
 bool hub_upscaler_supports_anti_ring(HubUpscaler mode)
 {
-    return mode == HUB_UPSCALER_ANIME4K || mode == HUB_UPSCALER_LANCZOS;
+    return mode == HUB_UPSCALER_ANIME4K || mode == HUB_UPSCALER_FSR ||
+           mode == HUB_UPSCALER_LANCZOS || mode == HUB_UPSCALER_CATMULL_ROM;
 }
 
 HubUpscalingConfig hub_upscaler_defaults(HubUpscaler mode)
@@ -953,21 +972,40 @@ HubUpscalingConfig hub_upscaler_defaults(HubUpscaler mode)
         .mode = (unsigned)mode < HUB_UPSCALER_COUNT ? mode : HUB_UPSCALER_DEFAULT,
         .strength = 0,
         .deblur = 0,
+        .edge_threshold = 0,
+        .softness = 0,
         .anti_ring = false,
+        .vibrance = 0,
+        .gamma_pct = 100,
         .min_scale_pct = 100,
     };
     switch (cfg.mode) {
     case HUB_UPSCALER_ANIME4K:
         cfg.strength = 80;
+        cfg.edge_threshold = 15;
         cfg.anti_ring = true;
         cfg.min_scale_pct = 120;
         break;
+    case HUB_UPSCALER_FSR:
+        cfg.strength = 85;
+        cfg.edge_threshold = 15;
+        cfg.anti_ring = true;
+        break;
     case HUB_UPSCALER_CAS:
         cfg.strength = 75;
+        cfg.edge_threshold = 10;
         break;
     case HUB_UPSCALER_LANCZOS:
+    case HUB_UPSCALER_CATMULL_ROM:
         cfg.strength = 0;
         cfg.anti_ring = true;
+        break;
+    case HUB_UPSCALER_XBRZ:
+        cfg.strength = 100;
+        cfg.edge_threshold = 20;
+        break;
+    case HUB_UPSCALER_SHARP_BILINEAR:
+        cfg.softness = 25;
         break;
     default:
         break;
@@ -995,8 +1033,24 @@ void hub_upscaler_normalize(HubUpscalingConfig *cfg)
     } else {
         cfg->deblur = 0;
     }
+    if (hub_upscaler_supports_edge_threshold(cfg->mode)) {
+        if (cfg->edge_threshold < 0) cfg->edge_threshold = 0;
+        if (cfg->edge_threshold > 100) cfg->edge_threshold = 100;
+    } else {
+        cfg->edge_threshold = 0;
+    }
+    if (hub_upscaler_supports_softness(cfg->mode)) {
+        if (cfg->softness < 0) cfg->softness = 0;
+        if (cfg->softness > 100) cfg->softness = 100;
+    } else {
+        cfg->softness = 0;
+    }
     if (!hub_upscaler_supports_anti_ring(cfg->mode))
         cfg->anti_ring = false;
+    if (cfg->vibrance < -50) cfg->vibrance = -50;
+    if (cfg->vibrance > 50) cfg->vibrance = 50;
+    if (cfg->gamma_pct < 70) cfg->gamma_pct = 70;
+    if (cfg->gamma_pct > 130) cfg->gamma_pct = 130;
     if (cfg->min_scale_pct < 100) cfg->min_scale_pct = 100;
     if (cfg->min_scale_pct > 200) cfg->min_scale_pct = 200;
 }
@@ -1009,13 +1063,17 @@ static bool upscaler_config_is_mode_defaults(const HubUpscalingConfig *cfg)
     return norm.mode == def.mode &&
            norm.strength == def.strength &&
            norm.deblur == def.deblur &&
+           norm.edge_threshold == def.edge_threshold &&
+           norm.softness == def.softness &&
            norm.anti_ring == def.anti_ring &&
+           norm.vibrance == def.vibrance &&
+           norm.gamma_pct == def.gamma_pct &&
            norm.min_scale_pct == def.min_scale_pct;
 }
 
 HubUpscalingConfig hub_game_upscaler_config_get(const char *dir)
 {
-    char saved[160];
+    char saved[256];
     if (!read_game_setting(dir, HUB_UPSCALER_SETTING, saved, sizeof(saved)))
         return hub_upscaler_defaults(HUB_UPSCALER_DEFAULT);
 
@@ -1051,10 +1109,22 @@ HubUpscalingConfig hub_game_upscaler_config_get(const char *dir)
             } else if (!strcmp(k, "deblur")) {
                 long n = strtol(v, &end, 10);
                 if (end != v && *end == '\0') cfg.deblur = (int)n;
-            } else if (!strcmp(k, "ar") || !strcmp(k, "anti_ring")) {
+            } else if (!strcmp(k, "edge") || !strcmp(k, "edge_threshold")) {
+                long n = strtol(v, &end, 10);
+                if (end != v && *end == '\0') cfg.edge_threshold = (int)n;
+            } else if (!strcmp(k, "soft") || !strcmp(k, "softness")) {
+                long n = strtol(v, &end, 10);
+                if (end != v && *end == '\0') cfg.softness = (int)n;
+            } else if (!strcmp(k, "ar") || !strcmp(k, "antiring") || !strcmp(k, "anti_ring")) {
                 if (!strcmp(v, "1") || !strcasecmp(v, "true")) cfg.anti_ring = true;
                 else if (!strcmp(v, "0") || !strcasecmp(v, "false")) cfg.anti_ring = false;
-            } else if (!strcmp(k, "min") || !strcmp(k, "min_scale")) {
+            } else if (!strcmp(k, "vib") || !strcmp(k, "vibrance")) {
+                long n = strtol(v, &end, 10);
+                if (end != v && *end == '\0') cfg.vibrance = (int)n;
+            } else if (!strcmp(k, "gamma")) {
+                long n = strtol(v, &end, 10);
+                if (end != v && *end == '\0') cfg.gamma_pct = (int)n;
+            } else if (!strcmp(k, "min") || !strcmp(k, "minscale") || !strcmp(k, "min_scale")) {
                 long n = strtol(v, &end, 10);
                 if (end != v && *end == '\0') cfg.min_scale_pct = (int)n;
             }
@@ -1075,7 +1145,7 @@ bool hub_game_upscaler_config_set(const char *dir, const HubUpscalingConfig *cfg
     if (!value)
         return false;
 
-    char record[160];
+    char record[256];
     if (norm.mode == HUB_UPSCALER_DEFAULT || upscaler_config_is_mode_defaults(&norm)) {
         snprintf(record, sizeof(record), "%s\n", value);
     } else {
@@ -1084,8 +1154,16 @@ bool hub_game_upscaler_config_set(const char *dir, const HubUpscalingConfig *cfg
             len += snprintf(record + len, sizeof(record) - (size_t)len, ";strength=%d", norm.strength);
         if (hub_upscaler_supports_deblur(norm.mode) && len > 0 && (size_t)len < sizeof(record))
             len += snprintf(record + len, sizeof(record) - (size_t)len, ";deblur=%d", norm.deblur);
+        if (hub_upscaler_supports_edge_threshold(norm.mode) && len > 0 && (size_t)len < sizeof(record))
+            len += snprintf(record + len, sizeof(record) - (size_t)len, ";edge=%d", norm.edge_threshold);
+        if (hub_upscaler_supports_softness(norm.mode) && len > 0 && (size_t)len < sizeof(record))
+            len += snprintf(record + len, sizeof(record) - (size_t)len, ";soft=%d", norm.softness);
         if (hub_upscaler_supports_anti_ring(norm.mode) && len > 0 && (size_t)len < sizeof(record))
             len += snprintf(record + len, sizeof(record) - (size_t)len, ";ar=%d", norm.anti_ring ? 1 : 0);
+        if (norm.vibrance != 0 && len > 0 && (size_t)len < sizeof(record))
+            len += snprintf(record + len, sizeof(record) - (size_t)len, ";vib=%d", norm.vibrance);
+        if (norm.gamma_pct != 100 && len > 0 && (size_t)len < sizeof(record))
+            len += snprintf(record + len, sizeof(record) - (size_t)len, ";gamma=%d", norm.gamma_pct);
         if (len > 0 && (size_t)len < sizeof(record))
             snprintf(record + len, sizeof(record) - (size_t)len, ";min=%d\n", norm.min_scale_pct);
     }
