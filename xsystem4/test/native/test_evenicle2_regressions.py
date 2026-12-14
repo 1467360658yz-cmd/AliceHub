@@ -2284,8 +2284,30 @@ int main(void)
     assert(size->font->size_char_kerning(size, 0x3042, 'A') ==
            fallback_size->font->size_char_kerning(fallback_size, 0x3042, 0));
 #elif defined(TEST_WINDOWS_FONT_FALLBACK)
-    config.font_paths[FONT_GOTHIC] = XSYS4_DATA_DIR "/fonts/VL-Gothic-Regular.ttf";
+    /* Without YaHei, AliceHub supplies HanaMinA for both Chinese faces. The
+       Japanese Gothic font would otherwise split words like 自动 across faces. */
+    assert(setenv("XSYSTEM4_FONT_GOTHIC", XSYS4_DATA_DIR "/fonts/VL-Gothic-Regular.ttf", 1) == 0);
+    assert(setenv("XSYSTEM4_FONT_GOTHIC_SC", XSYS4_DATA_DIR "/fonts/HanaMinA.ttf", 1) == 0);
+    assert(setenv("XSYSTEM4_FONT_MINCHO_SC", XSYS4_DATA_DIR "/fonts/HanaMinA.ttf", 1) == 0);
     assert(setenv("XSYSTEM4_FONT_FALLBACK", XSYS4_DATA_DIR "/fonts/HanaMinA.ttf", 1) == 0);
+    const uint32_t labels[] = {{ 0x81ea, 0x52a8, 0x8df3, 0x8fc7, 0x6e38, 0x620f }}; /* 自动 跳过 游戏 */
+    for (int face = FONT_GOTHIC; face <= FONT_MINCHO; face++) {{
+        struct font_ft *sc = (struct font_ft *)load_font(face);
+        assert(sc && !user_font_loaded[face]);
+        assert(strcmp(FT_Get_Postscript_Name(sc->font), "HanaMinA") == 0);
+        for (size_t i = 0; i < sizeof(labels) / sizeof(*labels); i++) {{
+            assert(FT_Get_Char_Index(sc->font, labels[i]));
+            assert(ft_font_for_char(sc, labels[i]) == sc);
+        }}
+    }}
+    sys4_reset_mai_word_table();
+    sys4_set_text_gbk(false);
+    struct font_ft *jp = (struct font_ft *)load_font(FONT_GOTHIC);
+    assert(jp && strcmp(FT_Get_Postscript_Name(jp->font), "VL-Gothic-Regular") == 0);
+    sys4_set_text_gbk(true);
+    struct font_ft *gbk = (struct font_ft *)load_font(FONT_GOTHIC);
+    assert(gbk && strcmp(FT_Get_Postscript_Name(gbk->font), "HanaMinA") == 0);
+    config.font_paths[FONT_GOTHIC] = XSYS4_DATA_DIR "/fonts/VL-Gothic-Regular.ttf";
     struct font_ft *custom = (struct font_ft *)load_font(FONT_GOTHIC);
     assert(custom && custom->fallback);
     assert(strcmp(FT_Get_Postscript_Name(custom->font), "VL-Gothic-Regular") == 0);

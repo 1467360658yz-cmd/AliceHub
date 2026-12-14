@@ -53,6 +53,8 @@ try
 {
     await System4GraphicsChecks.RunAsync(root, packagedAppDir, Check);
     InputProfileChecks.Run(root, Check);
+    GameFontLaunchChecks.Run(root, Check);
+    RuntimeControlChecks.Run(root, Check);
     await RuntimeControlShutdownChecks.RunAsync(root, Check);
 
     // GBK System40.ini GameName must not be mangled as Shift-JIS halfwidth-katakana mojibake,
@@ -723,8 +725,11 @@ try
         var s4Entry = scanned.First(g => g.Engine == GameEngine.System4);
         ProcessStartInfo s4Psi = EngineLauncher.BuildLaunchInfo(s4Entry, gbkSettings, detectRoot, packagedAppDir);
         Check(s4Psi.ArgumentList.Contains("--save-folder"), "xsystem4 launch passes --save-folder");
-        Check(s4Psi.ArgumentList.Contains("--font-gothic"), "xsystem4 launch passes --font-gothic");
-        Check(s4Psi.ArgumentList.Contains("--font-mincho"), "xsystem4 launch passes --font-mincho");
+        Check(!s4Psi.ArgumentList.Contains("--font-gothic") && !s4Psi.ArgumentList.Contains("--font-mincho"),
+            "Default xsystem4 fonts leave the engine's language detection in control");
+        Check(s4Psi.Environment.TryGetValue("XSYSTEM4_FONT_GOTHIC_SC", out string? chineseFace) &&
+              File.Exists(chineseFace) && s4Psi.Environment["XSYSTEM4_FONT_MINCHO_SC"] == chineseFace,
+            "Both xsystem4 simplified Chinese defaults use the same available font");
         Check(s4Psi.ArgumentList.Contains("--encoding") && s4Psi.ArgumentList.Contains("gbk"), "xsystem4 launch passes --encoding gbk");
         Check(!s4Psi.ArgumentList.Contains("--text-encoding") && !s4Psi.ArgumentList.Contains("--fullscreen"),
             "xsystem4 launch does NOT pass invalid --text-encoding or --fullscreen flags");
@@ -753,8 +758,11 @@ try
         ProcessStartInfo s35Psi = EngineLauncher.BuildLaunchInfo(s35Entry, gbkSettings, detectRoot, packagedAppDir);
         Check(s35Psi.ArgumentList.Contains("-gamedir") && s35Psi.ArgumentList.Contains("-savedir"),
             "xsystem35 launch passes -gamedir and -savedir");
-        Check(s35Psi.ArgumentList.Contains("-ttfont_gothic") && s35Psi.ArgumentList.Contains("-ttfont_mincho"),
-            "xsystem35 launch passes -ttfont_gothic and -ttfont_mincho");
+        Check(!s35Psi.ArgumentList.Contains("-ttfont_gothic") && !s35Psi.ArgumentList.Contains("-ttfont_mincho") &&
+              File.Exists(s35Psi.Environment["XSYSTEM35_FONT_GOTHIC"]) &&
+              File.Exists(s35Psi.Environment["XSYSTEM35_FONT_MINCHO"]) &&
+              File.Exists(s35Psi.Environment["XSYSTEM35_FONT_FALLBACK"]),
+            "Default xsystem35 fonts allow the engine to promote its Chinese fallback");
         Check(s35Psi.ArgumentList.Contains("-encoding") && s35Psi.ArgumentList.Contains("gbk"),
             "xsystem35 launch passes -encoding gbk");
         Check(s35Psi.ArgumentList.Contains("-Me"), "xsystem35 launch passes -Me for TinySoundFont MIDI");
@@ -1955,7 +1963,7 @@ try
     // Per-instance preference persistence & clamping
     var prefsA = new RuntimeControlPreferences
     {
-        FloatingControlsEnabled = false,
+        FloatingControlsEnabled = true,
         GameSpeedPercent = 999, // should clamp to 500
         System35LockMask = 0b1011,
         OverlayLeft = 120,
@@ -1964,10 +1972,10 @@ try
     prefsA.Save(f23Root, idIntA);
     var reloadedA = RuntimeControlPreferences.Load(f23Root, idIntA);
     var reloadedB = RuntimeControlPreferences.Load(f23Root, idIntB);
-    Check(!reloadedA.FloatingControlsEnabled && reloadedA.GameSpeedPercent == 500 &&
+    Check(reloadedA.FloatingControlsEnabled && reloadedA.GameSpeedPercent == 500 &&
           reloadedA.System35LockMask == 0b1011 && reloadedA.OverlayLeft == 120 && reloadedA.OverlayTop == 88,
         "Per-instance RuntimeControlPreferences persist and clamp speed to [50, 500]");
-    Check(reloadedB.FloatingControlsEnabled && reloadedB.GameSpeedPercent == 100 && reloadedB.System35LockMask == 0,
+    Check(!reloadedB.FloatingControlsEnabled && reloadedB.GameSpeedPercent == 100 && reloadedB.System35LockMask == 0,
         "Instance B preferences remain isolated from Instance A");
 
     // EngineLauncher wires per-instance modifier config & runtime IPC env while preserving save/engine args

@@ -338,18 +338,8 @@ public sealed partial class LibraryPage : Page
 
         if (card.Item.PrimaryInstance is GameEntry game)
         {
-            AddItem(Strings.T(lang, "MOD 管理", "Manage MODs", "MOD 管理"), ManageMods_Click);
-            try
-            {
-                if (OverlayCatalog.HasUncensoredPatch(OverlayCatalog.IdentifyGame(game)))
-                    AddItem(Strings.T(lang, "无码补丁", "Uncensored Patch", "無修正パッチ"), ManagePatch_Click);
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            AddItem(Strings.T(lang, "字体与编码", "Fonts & Encoding", "フォントと文字コード"), FontEncodingButton_Click);
-            AddItem(InputProfileDialog.Title, InputProfile_Click);
-            if (GameTranslation.Supports(game.Engine))
-                AddItem(TranslationUi.Label, TranslationButton_Click);
+            foreach (var (label, click) in GameSettingsActions.ForInstance(game, this, LoadGames))
+                AddItem(label, click);
         }
 
         flyout.ShowAt(button);
@@ -366,60 +356,6 @@ public sealed partial class LibraryPage : Page
     {
         if (sender is MenuFlyoutItem { Tag: LibraryCardViewModel card })
             App.MainAppWindow?.OpenGameHub(card.Item.TitleKey);
-    }
-
-    private async void FontEncodingButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not MenuFlyoutItem { Tag: LibraryCardViewModel card } ||
-            card.Item.PrimaryInstance is not GameEntry game ||
-            App.MainAppWindow is not { } window)
-            return;
-
-        try
-        {
-            await GameFontEncodingDialog.ShowAsync(game, XamlRoot, window.WindowHandle);
-        }
-        catch (Exception ex)
-        {
-            window.ShowBanner(ex.Message, isError: true);
-        }
-    }
-    private async void ManageMods_Click(object sender, RoutedEventArgs e) => await ManageOverlayAsync(sender, patch: false);
-
-    private async void ManagePatch_Click(object sender, RoutedEventArgs e) => await ManageOverlayAsync(sender, patch: true);
-
-    private async Task ManageOverlayAsync(object sender, bool patch)
-    {
-        if (sender is not MenuFlyoutItem { Tag: LibraryCardViewModel card } || card.Item.PrimaryInstance is null)
-            return;
-        GameEntry game = card.Item.PrimaryInstance;
-        try
-        {
-            await OverlayDialog.ShowAsync(game, XamlRoot, patch);
-            LoadGames();
-        }
-        catch (Exception ex)
-        {
-            App.Logger.Log("ERROR", "Overlay", $"Could not manage overlays for {game.Title}", ex);
-            App.MainAppWindow?.ShowBanner(ex.Message, isError: true);
-        }
-    }
-
-    private async void InputProfile_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not MenuFlyoutItem { Tag: LibraryCardViewModel card } || card.Item.PrimaryInstance is null)
-            return;
-        GameEntry game = card.Item.PrimaryInstance;
-        try { await InputProfileDialog.ShowAsync(XamlRoot, game); }
-        catch (Exception ex) { App.MainAppWindow?.ShowBanner(ex.Message, isError: true); }
-    }
-
-    private async void TranslationButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not MenuFlyoutItem { Tag: LibraryCardViewModel card } || card.Item.PrimaryInstance is null)
-            return;
-        try { await TranslationUi.EditGameAsync(XamlRoot, card.Item.PrimaryInstance); }
-        catch (Exception ex) { App.MainAppWindow?.ShowBanner(ex.Message, isError: true); }
     }
 
     private async void PlayButton_Click(object sender, RoutedEventArgs e)
