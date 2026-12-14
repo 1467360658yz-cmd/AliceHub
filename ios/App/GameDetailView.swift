@@ -190,6 +190,7 @@ struct GameDetailView: View {
 
     private enum Destination: Identifiable {
         case saves(saveDirectoryName: String)
+        case upscaling
         case gamepad
         case touchGuide
         case mods(ModGameDescriptor)
@@ -200,6 +201,7 @@ struct GameDetailView: View {
         var id: String {
             switch self {
             case .saves(let name): return "saves:\(name)"
+            case .upscaling: return "upscaling"
             case .gamepad: return "gamepad"
             case .touchGuide: return "touchGuide"
             case .mods(let descriptor): return "mods:\(descriptor.id)"
@@ -326,6 +328,8 @@ struct GameDetailView: View {
                     .buttonStyle(.plain)
                     .disabled(bootMatchedState == nil)
                     .opacity(bootMatchedState == nil ? 0.5 : 1)
+                    Divider()
+                    upscalingActionRow(for: active)
                     Divider()
                     if let descriptor = state?.modDescriptor {
                         action(descriptor.isCnPatch ? "汉化补丁" : "MOD 管理", "shippingbox", .mods(descriptor))
@@ -467,6 +471,8 @@ struct GameDetailView: View {
                 switch target {
                 case .saves(let saveDirectoryName):
                     SaveManagerView(game: active, saveDirectoryName: saveDirectoryName)
+                case .upscaling:
+                    GameUpscalingSettingsView(game: active, library: library)
                 case .gamepad:
                     GamepadEditor(game: active.id, allowsPhysicalMapping: active.engine == .system4)
                 case .touchGuide:
@@ -545,6 +551,33 @@ struct GameDetailView: View {
             }
             .padding(.top, 4)
         }
+    }
+
+    private func upscalingActionRow(for game: Game) -> some View {
+        let cfg = library.upscalingConfig(for: game)
+        let summary = cfg.shortSummary { localized($0) }
+        return Button {
+            destination = .upscaling
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "sparkles").font(.system(size: 18, weight: .medium))
+                    .foregroundColor(HubTheme.primary)
+                    .frame(width: 42, height: 42).background(HubTheme.variant)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                Text(LocalizedStringKey("画面超分"))
+                    .font(.body.weight(.semibold))
+                    .foregroundColor(HubTheme.text)
+                Spacer(minLength: 8)
+                Text(verbatim: summary)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                    .padding(.horizontal, 9).padding(.vertical, 4)
+                    .foregroundColor(cfg.mode == .standard ? HubTheme.secondary : HubTheme.primaryChip)
+                    .background(cfg.mode == .standard ? HubTheme.variant : HubTheme.primaryChipBackground)
+                    .clipShape(Capsule())
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundColor(HubTheme.secondary)
+            }.padding(.vertical, 7).contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 
     private func instanceStatusBadge(_ item: Game) -> String {

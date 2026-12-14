@@ -1298,6 +1298,10 @@
 	<string>文件：%@</string>
 	<key>文字编码</key>
 	<string>文字編碼</string>
+	<key>画面超分</key>
+	<string>畫面超解析度</string>
+	<key>最近邻</key>
+	<string>最近鄰</string>
 	<key>斗神都市</key>
 	<string>鬥神都市</string>
 	<key>斗神都市 III</key>
@@ -2394,5 +2398,133 @@
 	<string>清空</string>
 	<key>全选</key>
 	<string>全選</string>
+	<key>FidelityFX CAS</key>
+	<string>FidelityFX CAS</string>
+	<key>原生</key>
+	<string>原生</string>
+	<key>动漫线条</key>
+	<string>動漫線條</string>
+	<key>文字锐化</key>
+	<string>文字銳化</string>
+	<key>高清平滑</key>
+	<string>高畫質平滑</string>
+	<key>像素复古</key>
+	<string>像素復古</string>
+	<key>引擎默认双线性缩放，无额外显卡或处理器开销。</key>
+	<string>引擎預設雙線性縮放，無額外顯示卡或處理器開銷。</string>
+	<key>面向二次元立绘与 CG 的边缘重建超分，强化线条轮廓与清晰度。</key>
+	<string>面向二次元立繪與 CG 的邊緣重建超分，強化線條輪廓與清晰度。</string>
+	<key>轻量级对比度自适应锐化，有效提升对话框文字与背景细节锐度。</key>
+	<string>輕量級對比度自適應銳化，有效提升對話框文字與背景細節銳度。</string>
+	<key>4×4 Sinc 高精度重采样，兼顾色彩过渡自然与边缘轮廓还原。</key>
+	<string>4×4 Sinc 高精度重取樣，兼顧色彩過渡自然與邊緣輪廓還原。</string>
+	<key>保留原始像素硬边缘，适合低分辨率像素与复古 CG。</key>
+	<string>保留原始像素硬邊緣，適合低解析度像素與復古 CG。</string>
+	<key>场景预设</key>
+	<string>場景預設</string>
+	<key>默认原画</key>
+	<string>預設原畫</string>
+	<key>动漫均衡</key>
+	<string>動漫均衡</string>
+	<key>线条极清</key>
+	<string>線條極清</string>
+	<key>锐利文字</key>
+	<string>銳利文字</string>
+	<key>复古像素</key>
+	<string>復古像素</string>
+	<key>超分算法</key>
+	<string>超分演算法</string>
+	<key>高级参数微调</key>
+	<string>進階參數微調</string>
+	<key>锐化增强强度</key>
+	<string>銳化增強強度</string>
+	<key>后置微锐化</key>
+	<string>後置微銳化</string>
+	<key>控制边缘清晰度与局部对比度增强幅度（0%–200%）。</key>
+	<string>控制邊緣清晰度與局部對比度增強幅度（0%–200%）。</string>
+	<key>边缘去模糊 / 线条收细</key>
+	<string>邊緣去模糊 / 線條收細</string>
+	<key>收紧 Anime4K 暗部描边与发丝模糊，同时保持色块柔和。</key>
+	<string>收緊 Anime4K 暗部描邊與髮絲模糊，同時保持色塊柔和。</string>
+	<key>抗振铃保护</key>
+	<string>抗振鈴保護</string>
+	<key>限制局部亮度过冲，避免人物发丝与文字边缘出现白边光晕。</key>
+	<string>限制局部亮度過衝，避免人物髮絲與文字邊緣出現白邊光暈。</string>
+	<key>最低生效倍率</key>
+	<string>最低生效倍率</string>
+	<key>仅当实际显示尺寸超过原分辨率此倍率时才启用超分滤镜。</key>
+	<string>僅當實際顯示尺寸超過原解析度此倍率時才啟用超分濾鏡。</string>
+	<key>重置算法参数</key>
+	<string>重設演算法參數</string>
+	<key>恢复默认原画</key>
+	<string>恢復預設原畫</string>
+	<key>修改后的超分配置将在下次启动游戏时生效。</key>
+	<string>修改後的超分設定將在下次啟動遊戲時生效。</string>
+	<key>System 4 · OpenGL ES / Metal 实时着色器管线</key>
+	<string>System 4 · OpenGL ES / Metal 即時著色器管線</string>
+	<key>System 3.5–3.9 · SDL2 2× 高清重采样滤镜</key>
+	<string>System 3.5–3.9 · SDL2 2× 高解析重取樣濾鏡</string>
+	<key>System 1–3 · SDL2 2× 高清重采样滤镜</key>
+	<string>System 1–3 · SDL2 2× 高解析重取樣濾鏡</string>
+	<key>AMD FSR 1.0</key>
+	<string>AMD FSR 1.0</string>
+	<key>Catmull-Rom</key>
+	<string>Catmull-Rom</string>
+	<key>xBR 矢量化</key>
+	<string>xBR 向量化</string>
+	<key>锐利像素</key>
+	<string>銳利像素</string>
+	<key>空间超清</key>
+	<string>空間超清</string>
+	<key>双三次柔润</key>
+	<string>雙三次柔潤</string>
+	<key>斜线矢量</key>
+	<string>斜線向量</string>
+	<key>均匀像素</key>
+	<string>均勻像素</string>
+	<key>边缘自适应空间超分（EASU）配合 RCAS 锐化，适合高倍率高清放大。</key>
+	<string>邊緣自適應空間超分（EASU）配合 RCAS 銳化，適合高倍率高畫質放大。</string>
+	<key>4×4 双三次样条插值，渐变柔和且过冲极小，适合厚涂与渐变 CG。</key>
+	<string>4×4 雙三次樣條插值，漸層柔和且過衝極小，適合厚塗與漸層 CG。</string>
+	<key>基于 YUV 感知色差的斜线边缘矢量化，显著抚平经典低分辨率立绘锯齿。</key>
+	<string>基於 YUV 感知色差的斜線邊緣向量化，顯著撫平經典低解析度立繪鋸齒。</string>
+	<key>亚像素级锐利双线性缩放，在非整数倍屏幕上兼顾像素锐度与比例均匀。</key>
+	<string>亞像素級銳利雙線性縮放，在非整數倍螢幕上兼顧像素銳度與比例均勻。</string>
+	<key>保留原始像素硬边缘，适合原汁原味复古像素画风。</key>
+	<string>保留原始像素硬邊緣，適合原汁原味復古像素畫風。</string>
+	<key>FSR 超清</key>
+	<string>FSR 超清</string>
+	<key>柔润高清</key>
+	<string>柔潤高畫質</string>
+	<key>像素矢量</key>
+	<string>像素向量</string>
+	<key>复古锐利</key>
+	<string>復古銳利</string>
+	<key>算法参数微调</key>
+	<string>演算法參數微調</string>
+	<key>色彩与明暗微调</key>
+	<string>色彩與明暗微調</string>
+	<key>边缘平滑强度</key>
+	<string>邊緣平滑強度</string>
+	<key>控制边缘清晰度、锐化或矢量融合幅度（0%–200%）。</key>
+	<string>控制邊緣清晰度、銳化或向量融合幅度（0%–200%）。</string>
+	<key>边缘检测阈值 / 噪点抑制</key>
+	<string>邊緣偵測閾值 / 雜訊抑制</string>
+	<key>忽略低于阈值的平滑渐变与杂色噪点，避免肤色起噪（0%–100%）。</key>
+	<string>忽略低於閾值的平滑漸層與雜色雜訊，避免膚色起噪（0%–100%）。</string>
+	<key>画面柔和度 / 柔化混合</key>
+	<string>畫面柔和度 / 柔化混合</string>
+	<key>像素边缘过渡柔度</key>
+	<string>像素邊緣過渡柔度</string>
+	<key>适度混入平滑插值或放宽像素边界，减轻生硬感与抖动（0%–100%）。</key>
+	<string>適度混入平滑插值或放寬像素邊界，減輕生硬感與抖動（0%–100%）。</string>
+	<key>色彩鲜艳度（自然饱和度）</key>
+	<string>色彩鮮豔度（自然飽和度）</string>
+	<key>优先增强或柔和低饱和色彩，保护肤色不溢出（-50% 至 +50%）。</key>
+	<string>優先增強或柔和低飽和色彩，保護膚色不溢出（-50% 至 +50%）。</string>
+	<key>画面伽马 / 明暗对比</key>
+	<string>畫面伽瑪 / 明暗對比</string>
+	<key>微调暗部提亮与整体层次感（0.70–1.30，1.00 为原画）。</key>
+	<string>微調暗部提亮與整體層次感（0.70–1.30，1.00 為原畫）。</string>
 </dict>
 </plist>

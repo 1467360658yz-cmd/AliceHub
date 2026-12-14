@@ -471,6 +471,55 @@ static int launch_game(const char *game, char *target, char *save)
 {
     SDL_SetMainReady();
     switch_controls_load(ALICEHUB_ENGINE, game);
+    HubUpscalingConfig upscaler = hub_game_upscaler_config_get(game);
+    setenv("ALICEHUB_UPSCALER", hub_upscaler_value(upscaler.mode), 1);
+    if (upscaler.mode != HUB_UPSCALER_DEFAULT) {
+        char num[16];
+        if (hub_upscaler_supports_strength(upscaler.mode)) {
+            snprintf(num, sizeof(num), "%d", upscaler.strength);
+            setenv("ALICEHUB_UPSCALER_STRENGTH", num, 1);
+        } else {
+            unsetenv("ALICEHUB_UPSCALER_STRENGTH");
+        }
+        if (hub_upscaler_supports_deblur(upscaler.mode)) {
+            snprintf(num, sizeof(num), "%d", upscaler.deblur);
+            setenv("ALICEHUB_UPSCALER_DEBLUR", num, 1);
+        } else {
+            unsetenv("ALICEHUB_UPSCALER_DEBLUR");
+        }
+        if (hub_upscaler_supports_edge_threshold(upscaler.mode)) {
+            snprintf(num, sizeof(num), "%d", upscaler.edge_threshold);
+            setenv("ALICEHUB_UPSCALER_EDGE_THRESHOLD", num, 1);
+        } else {
+            unsetenv("ALICEHUB_UPSCALER_EDGE_THRESHOLD");
+        }
+        if (hub_upscaler_supports_softness(upscaler.mode)) {
+            snprintf(num, sizeof(num), "%d", upscaler.softness);
+            setenv("ALICEHUB_UPSCALER_SOFTNESS", num, 1);
+        } else {
+            unsetenv("ALICEHUB_UPSCALER_SOFTNESS");
+        }
+        if (hub_upscaler_supports_anti_ring(upscaler.mode)) {
+            setenv("ALICEHUB_UPSCALER_ANTI_RING", upscaler.anti_ring ? "1" : "0", 1);
+        } else {
+            unsetenv("ALICEHUB_UPSCALER_ANTI_RING");
+        }
+        snprintf(num, sizeof(num), "%d", upscaler.vibrance);
+        setenv("ALICEHUB_UPSCALER_VIBRANCE", num, 1);
+        snprintf(num, sizeof(num), "%d", upscaler.gamma_pct);
+        setenv("ALICEHUB_UPSCALER_GAMMA", num, 1);
+        snprintf(num, sizeof(num), "%d", upscaler.min_scale_pct);
+        setenv("ALICEHUB_UPSCALER_MIN_SCALE", num, 1);
+    } else {
+        unsetenv("ALICEHUB_UPSCALER_STRENGTH");
+        unsetenv("ALICEHUB_UPSCALER_DEBLUR");
+        unsetenv("ALICEHUB_UPSCALER_EDGE_THRESHOLD");
+        unsetenv("ALICEHUB_UPSCALER_SOFTNESS");
+        unsetenv("ALICEHUB_UPSCALER_ANTI_RING");
+        unsetenv("ALICEHUB_UPSCALER_VIBRANCE");
+        unsetenv("ALICEHUB_UPSCALER_GAMMA");
+        unsetenv("ALICEHUB_UPSCALER_MIN_SCALE");
+    }
 #if defined(ALICEHUB_SWITCH_XSYSTEM4)
     setenv("XSYSTEM4_HOME", ROOT, 1);
     setenv("XSYS4_MOD_CONFIG_FILE", ROOT "/modifier_config.json", 1);

@@ -553,6 +553,8 @@ public class LinkedGameStorageTest {
             assertNotEquals(tfRoot.getCanonicalFile(), cloneRoot.getCanonicalFile());
 
             // CRITICAL SAFETY: uninstallAsync on a linked item must ONLY unlink and NEVER delete files!
+            String instanceKey = LinkedGameStorage.resolveSaveDirBaseName(context, tfGame);
+            GameUpscaling.Companion.set(context, instanceKey, GameUpscaling.ANIME4K);
             CountDownLatch latch = new CountDownLatch(1);
             AtomicBoolean unlinkedOk = new AtomicBoolean(false);
             assertTrue(gameList.uninstallAsync(found, ok -> {
@@ -567,6 +569,7 @@ public class LinkedGameStorageTest {
             }
             assertEquals("Unlink callback timed out", 0L, latch.getCount());
             assertTrue("Unlink should report success", unlinkedOk.get());
+            assertEquals(GameUpscaling.DEFAULT, GameUpscaling.Companion.get(context, instanceKey));
 
             // Every user file on the TF card MUST still exist untouched!
             assertTrue("Linked game directory MUST NOT be deleted", tfGame.isDirectory());

@@ -244,6 +244,12 @@ public static class EngineLauncher
         // F29: Target FPS (all engines)
         SetTrackedEnv("ALICEHUB_TARGET_FPS", resolvedConfig.EffectiveTargetFps.ToString(CultureInfo.InvariantCulture));
 
+        foreach (string envKey in GameUpscalingSettings.AllEnvironmentKeys)
+            psi.Environment.Remove(envKey);
+        GameUpscalingConfig upscaling = GameUpscalingSettings.ReadConfig(settings, game, dataRoot);
+        foreach (KeyValuePair<string, string> pair in upscaling.BuildEnvironment())
+            SetTrackedEnv(pair.Key, pair.Value);
+
         // F29: Launch fullscreen (all three engines via ALICEHUB_FULLSCREEN + engine-specific CLI flags)
         if (resolvedConfig.EffectiveFullscreen)
         {

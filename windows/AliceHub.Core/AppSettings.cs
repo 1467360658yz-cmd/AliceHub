@@ -86,6 +86,7 @@ public sealed class AppSettings
 
     private Dictionary<string, string> _perGameFonts = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, string> _perGameEncodings = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, string> _perGameUpscalers = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, int> _perGameFontScales = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, int> _perGameScrollbarScales = new(StringComparer.OrdinalIgnoreCase);
 
@@ -99,6 +100,12 @@ public sealed class AppSettings
     {
         get => _perGameEncodings;
         set => _perGameEncodings = WithInstanceComparer(value);
+    }
+
+    public Dictionary<string, string> PerGameUpscalers
+    {
+        get => _perGameUpscalers;
+        set => _perGameUpscalers = WithInstanceComparer(value);
     }
 
     public Dictionary<string, int> PerGameFontScales

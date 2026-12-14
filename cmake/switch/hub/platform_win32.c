@@ -1402,11 +1402,40 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
     const char *mod_game = game->engine == HUB_XSYSTEM35
         ? resolve_xsystem35_modifier_game(game_dir, mod_game_buf) : NULL;
 
+    HubUpscalingConfig upscaler = hub_game_upscaler_config_get(game_dir);
+    char up_strength[16] = {0}, up_deblur[16] = {0}, up_edge[16] = {0}, up_soft[16] = {0};
+    char up_vibrance[16] = {0}, up_gamma[16] = {0}, up_min_scale[16] = {0};
+    const char *up_anti_ring = NULL;
+    if (upscaler.mode != HUB_UPSCALER_DEFAULT) {
+        if (hub_upscaler_supports_strength(upscaler.mode))
+            snprintf(up_strength, sizeof(up_strength), "%d", upscaler.strength);
+        if (hub_upscaler_supports_deblur(upscaler.mode))
+            snprintf(up_deblur, sizeof(up_deblur), "%d", upscaler.deblur);
+        if (hub_upscaler_supports_edge_threshold(upscaler.mode))
+            snprintf(up_edge, sizeof(up_edge), "%d", upscaler.edge_threshold);
+        if (hub_upscaler_supports_softness(upscaler.mode))
+            snprintf(up_soft, sizeof(up_soft), "%d", upscaler.softness);
+        if (hub_upscaler_supports_anti_ring(upscaler.mode))
+            up_anti_ring = upscaler.anti_ring ? "1" : "0";
+        snprintf(up_vibrance, sizeof(up_vibrance), "%d", upscaler.vibrance);
+        snprintf(up_gamma, sizeof(up_gamma), "%d", upscaler.gamma_pct);
+        snprintf(up_min_scale, sizeof(up_min_scale), "%d", upscaler.min_scale_pct);
+    }
+
     const char *asset_dir = hub_asset_base_dir();
     const EnvOverride overrides[] = {
         {"ALICEHUB_ROOT", hub_root()},
         {"ALICEHUB_ASSET_DIR", asset_dir},
         {"ALICEHUB_GAME_DIR", game_dir},
+        {"ALICEHUB_UPSCALER", hub_upscaler_value(upscaler.mode)},
+        {"ALICEHUB_UPSCALER_STRENGTH", up_strength[0] ? up_strength : NULL},
+        {"ALICEHUB_UPSCALER_DEBLUR", up_deblur[0] ? up_deblur : NULL},
+        {"ALICEHUB_UPSCALER_EDGE_THRESHOLD", up_edge[0] ? up_edge : NULL},
+        {"ALICEHUB_UPSCALER_SOFTNESS", up_soft[0] ? up_soft : NULL},
+        {"ALICEHUB_UPSCALER_ANTI_RING", up_anti_ring},
+        {"ALICEHUB_UPSCALER_VIBRANCE", up_vibrance[0] ? up_vibrance : NULL},
+        {"ALICEHUB_UPSCALER_GAMMA", up_gamma[0] ? up_gamma : NULL},
+        {"ALICEHUB_UPSCALER_MIN_SCALE", up_min_scale[0] ? up_min_scale : NULL},
         {"ALICEHUB_ERROR_FILE", err_file},
         {"XSYSTEM4_HOME", xs4_home},
         {"XSYS4_MOD_CONFIG_FILE", has_xs4_mod_cfg ? xs4_mod_cfg : NULL},

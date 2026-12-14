@@ -139,6 +139,12 @@
             android:exported="false">
         </activity>
 
+        <activity android:name="io.github.kichikuou.xsystem4.GameUpscalingActivity"
+            android:label="@string/hub_upscaling"
+            android:parentActivityName="io.github.kichikuou.xsystem4.GameHubActivity"
+            android:exported="false">
+        </activity>
+
         <activity android:name="io.github.kichikuou.xsystem4.AiTranslateSettingsActivity"
             android:label="@string/action_ai_translate"
             android:parentActivityName="io.github.kichikuou.xsystem4.GameHubActivity"

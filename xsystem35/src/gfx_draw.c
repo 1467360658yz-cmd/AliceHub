@@ -43,6 +43,10 @@
 #include "nact.h"
 #include "modal.h"
 #include "debugger.h"
+#ifdef ALICEHUB_SDL_UPSCALER
+#include "../../cmake/sdl_upscaler.h"
+static SdlUpscaler upscaler;
+#endif
 #if defined(ALICEHUB_LINUX) || (defined(_WIN32) && defined(ALICEHUB_CONTROLS))
 #include "perf_telemetry.h"
 #endif
@@ -61,6 +65,9 @@ static SDL_Rect staging_dirty_rect;
 void gfx_invalidateStaging(void) {
 	staging_texture = NULL;
 	staging_dirty = true;
+#ifdef ALICEHUB_SDL_UPSCALER
+	sdl_upscaler_reset(&upscaler, gfx_texture);
+#endif
 }
 
 static void gfx_flushStaging(void) {
@@ -93,6 +100,9 @@ static void gfx_flushStaging(void) {
 		const uint8_t *src = (const uint8_t *)staging_surface->pixels +
 			(size_t)r.y * (size_t)staging_surface->pitch + (size_t)r.x * 4u;
 		SDL_UpdateTexture(gfx_texture, &r, src, staging_surface->pitch);
+#ifdef ALICEHUB_SDL_UPSCALER
+		sdl_upscaler_dirty(&upscaler, &r);
+#endif
 	}
 	staging_dirty = false;
 }
@@ -131,10 +141,16 @@ void gfx_updateScreen(void) {
 		return;
 	gfx_flushStaging();
 	SDL_RenderClear(gfx_renderer);
-	if (redraw_handler)
+	if (redraw_handler) {
 		redraw_handler(redraw_handler_arg);
-	else
-		sdl_RenderTexture(gfx_renderer, gfx_texture, NULL, NULL);
+	} else {
+		SDL_Texture *display = gfx_texture;
+#ifdef ALICEHUB_SDL_UPSCALER
+		if (gfx_texture && staging_texture == gfx_texture)
+			display = sdl_upscaler_texture(&upscaler, gfx_renderer, gfx_texture, staging_surface, NULL);
+#endif
+		sdl_RenderTexture(gfx_renderer, display, NULL, NULL);
+	}
 	modal_render_overlay();
 #if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
 	switch_controls_draw_sdl(gfx_renderer);
@@ -166,6 +182,9 @@ void gfx_requestRedraw(void) {
 }
 
 void gfx_resetDrawState(void) {
+#ifdef ALICEHUB_SDL_UPSCALER
+	sdl_upscaler_reset(&upscaler, NULL);
+#endif
 	redraw_handler = NULL;
 	redraw_handler_arg = NULL;
 	gfx_dirty = false;

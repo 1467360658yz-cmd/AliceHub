@@ -231,6 +231,8 @@ public sealed partial class GameHubPage : Page
             _suppressSelectionEvents = false;
         }
 
+        RenderUpscaling(lang);
+
         // F09: System 4 multi-AIN / INI launch entry selector
         if (_activeInstance is { Engine: GameEngine.System4 })
         {
@@ -286,6 +288,32 @@ public sealed partial class GameHubPage : Page
         {
             DetailsCard.Visibility = Visibility.Collapsed;
         }
+    }
+
+    private void RenderUpscaling(string lang)
+    {
+        if (_activeInstance is not { } game || !GameUpscalingSettings.IsSupported(game.Engine))
+        {
+            UpscalingButton.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        GameUpscalingConfig cfg = GameUpscalingSettings.ReadConfig(App.Settings, game, App.DataRoot);
+        string title = Strings.T(lang, "画面超分", "Upscaling", "アップスケーリング");
+        UpscalingButton.Content = cfg.Mode == GameUpscalingSettings.Default
+            ? title
+            : $"{title} · {GameUpscalingDialog.FormatShortSummary(cfg, lang)}";
+        UpscalingButton.Visibility = Visibility.Visible;
+    }
+
+    private async void UpscalingButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_activeInstance is not { } game || !GameUpscalingSettings.IsSupported(game.Engine))
+            return;
+
+        bool saved = await GameUpscalingDialog.ShowAsync(game, XamlRoot);
+        if (saved)
+            RenderUpscaling(Strings.ResolveLanguage(App.Settings.Language));
     }
 
     private void BackButton_Click(object sender, RoutedEventArgs e) =>

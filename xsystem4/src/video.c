@@ -248,6 +248,44 @@ static mat4 world_view_transform = MAT4(
 
 static struct shader default_shader;
 
+enum upscaler_mode {
+	UPSCALER_NONE = 0,
+	UPSCALER_ANIME4K = 1,
+	UPSCALER_FSR = 2,
+	UPSCALER_CAS = 3,
+	UPSCALER_LANCZOS = 4,
+	UPSCALER_CATMULL_ROM = 5,
+	UPSCALER_XBRZ = 6,
+	UPSCALER_SHARP_BILINEAR = 7,
+	UPSCALER_NEAREST = 8,
+};
+
+static struct {
+	struct shader output;
+	struct shader anime4k_passes[2];
+	GLint gauss_uniform;
+	GLint strength_uniform;
+	GLint deblur_uniform;
+	GLint edge_threshold_uniform;
+	GLint softness_uniform;
+	GLint anti_ring_uniform;
+	GLint vibrance_uniform;
+	GLint gamma_uniform;
+	GLuint framebuffers[2];
+	GLuint textures[2];
+	int width, height;
+	enum upscaler_mode mode;
+	float strength;
+	float deblur;
+	float edge_threshold;
+	float softness;
+	float anti_ring;
+	float vibrance;
+	float gamma_val;
+	int min_scale_pct;
+	bool anime4k;
+} upscaler;
+
 static GLuint main_surface_fb;
 static GLuint offscreen_draw_fbo;
 static GLuint offscreen_read_fbo;
@@ -1150,41 +1188,58 @@ static GLchar *read_shader_file(const char *path)
 			}
 		}
 #endif
-		if (!source)
-			ERROR("Failed to load shader file %s", full_path, strerror(errno));
 	}
 	return source;
 }
 
-GLuint gfx_load_shader_file(const char *path, GLenum type, const char *defines)
+static GLuint load_shader_file(const char *path, GLenum type, const char *defines, bool optional)
 {
+	const GLchar *source[3] = { glsl_preamble, defines ? defines : "", read_shader_file(path) };
+	if (!source[2]) {
+		if (!optional)
+			ERROR("Failed to load shader file %s: %s", path, strerror(errno));
+		WARNING("Failed to load optional shader file %s", path);
+		return 0;
+	}
 	GLint shader_compiled;
 	GLuint shader;
-	const GLchar *source[3] = {
-		glsl_preamble,
-		defines ? defines : "",
-		read_shader_file(path)
-	};
 	shader = glCreateShader(type);
 	glShaderSource(shader, 3, source, NULL);
 	glCompileShader(shader);
 	glGetShaderiv(shader, GL_COMPILE_STATUS, &shader_compiled);
+	SDL_free((char*)source[2]);
 	if (!shader_compiled) {
 		GLint len;
 		glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &len);
-		char *infolog = xmalloc(len + 1);
+		char *infolog = xcalloc(len + 1, 1);
 		glGetShaderInfoLog(shader, len, NULL, infolog);
-		ERROR("Failed to compile shader %s: %s", path, infolog);
+		if (!optional)
+			ERROR("Failed to compile shader %s: %s", path, infolog);
+		WARNING("Failed to compile optional shader %s: %s", path, infolog);
+		free(infolog);
+		glDeleteShader(shader);
+		return 0;
 	}
-	SDL_free((char*)source[2]);
 	return shader;
 }
 
-void gfx_load_shader(struct shader *dst, const char *vertex_shader_path, const char *fragment_shader_path)
+GLuint gfx_load_shader_file(const char *path, GLenum type, const char *defines)
 {
+	return load_shader_file(path, type, defines, false);
+}
+
+static bool load_shader_program(struct shader *dst, const char *vertex_shader_path,
+		const char *fragment_shader_path, const char *defines, bool optional)
+{
+	GLuint vertex_shader = load_shader_file(vertex_shader_path, GL_VERTEX_SHADER, NULL, optional);
+	if (!vertex_shader)
+		return false;
+	GLuint fragment_shader = load_shader_file(fragment_shader_path, GL_FRAGMENT_SHADER, defines, optional);
+	if (!fragment_shader) {
+		glDeleteShader(vertex_shader);
+		return false;
+	}
 	GLuint program = glCreateProgram();
-	GLuint vertex_shader = gfx_load_shader_file(vertex_shader_path, GL_VERTEX_SHADER, NULL);
-	GLuint fragment_shader = gfx_load_shader_file(fragment_shader_path, GL_FRAGMENT_SHADER, NULL);
 
 	glAttachShader(program, vertex_shader);
 	glAttachShader(program, fragment_shader);
@@ -1203,7 +1258,12 @@ void gfx_load_shader(struct shader *dst, const char *vertex_shader_path, const c
 		glGetProgramiv(program, GL_INFO_LOG_LENGTH, &len);
 		char *infolog = xcalloc(len + 1, 1);
 		glGetProgramInfoLog(program, len, NULL, infolog);
-		ERROR("Failed to link shader %s, %s: %s", vertex_shader_path, fragment_shader_path, infolog);
+		if (!optional)
+			ERROR("Failed to link shader %s, %s: %s", vertex_shader_path, fragment_shader_path, infolog);
+		WARNING("Failed to link optional shader %s: %s", fragment_shader_path, infolog);
+		free(infolog);
+		glDeleteProgram(program);
+		return false;
 	}
 
 	dst->program = program;
@@ -1213,6 +1273,191 @@ void gfx_load_shader(struct shader *dst, const char *vertex_shader_path, const c
 	dst->vertex_pos = glGetAttribLocation(program, "vertex_pos");
 	dst->vertex_uv = glGetAttribLocation(program, "vertex_uv");
 	dst->prepare = NULL;
+	return true;
+}
+
+void gfx_load_shader(struct shader *dst, const char *vertex_shader_path, const char *fragment_shader_path)
+{
+	load_shader_program(dst, vertex_shader_path, fragment_shader_path, NULL, false);
+}
+
+static void release_upscaler_targets(void)
+{
+	glDeleteFramebuffers(2, upscaler.framebuffers);
+	glDeleteTextures(2, upscaler.textures);
+	memset(upscaler.framebuffers, 0, sizeof(upscaler.framebuffers));
+	memset(upscaler.textures, 0, sizeof(upscaler.textures));
+}
+
+static void release_upscaler(void)
+{
+	if (upscaler.output.program)
+		glDeleteProgram(upscaler.output.program);
+	for (int i = 0; i < 2; i++) {
+		if (upscaler.anime4k_passes[i].program)
+			glDeleteProgram(upscaler.anime4k_passes[i].program);
+	}
+	if (upscaler.framebuffers[0])
+		release_upscaler_targets();
+	memset(&upscaler, 0, sizeof(upscaler));
+}
+
+static int parse_upscaler_env_int(const char *name, int fallback, int min_v, int max_v)
+{
+	const char *raw = SDL_getenv(name);
+	if (!raw || !*raw)
+		return fallback;
+	char *end = NULL;
+	long v = strtol(raw, &end, 10);
+	if (end == raw || *end != '\0')
+		return fallback;
+	if (v < min_v)
+		return min_v;
+	if (v > max_v)
+		return max_v;
+	return (int)v;
+}
+
+static void cache_upscaler_uniforms(void)
+{
+	GLuint prog = upscaler.output.program;
+	upscaler.strength_uniform = glGetUniformLocation(prog, "u_strength");
+	upscaler.deblur_uniform = glGetUniformLocation(prog, "u_deblur");
+	upscaler.edge_threshold_uniform = glGetUniformLocation(prog, "u_edge_threshold");
+	upscaler.softness_uniform = glGetUniformLocation(prog, "u_softness");
+	upscaler.anti_ring_uniform = glGetUniformLocation(prog, "u_anti_ring");
+	upscaler.vibrance_uniform = glGetUniformLocation(prog, "u_vibrance");
+	upscaler.gamma_uniform = glGetUniformLocation(prog, "u_gamma");
+}
+
+static void bind_upscaler_uniforms(void)
+{
+	if (upscaler.strength_uniform >= 0)
+		glUniform1f(upscaler.strength_uniform, upscaler.strength);
+	if (upscaler.deblur_uniform >= 0)
+		glUniform1f(upscaler.deblur_uniform, upscaler.deblur);
+	if (upscaler.edge_threshold_uniform >= 0)
+		glUniform1f(upscaler.edge_threshold_uniform, upscaler.edge_threshold);
+	if (upscaler.softness_uniform >= 0)
+		glUniform1f(upscaler.softness_uniform, upscaler.softness);
+	if (upscaler.anti_ring_uniform >= 0)
+		glUniform1f(upscaler.anti_ring_uniform, upscaler.anti_ring);
+	if (upscaler.vibrance_uniform >= 0)
+		glUniform1f(upscaler.vibrance_uniform, upscaler.vibrance);
+	if (upscaler.gamma_uniform >= 0)
+		glUniform1f(upscaler.gamma_uniform, upscaler.gamma_val);
+}
+
+static void init_upscaler(void)
+{
+	const char *mode = SDL_getenv("ALICEHUB_UPSCALER");
+	if (!mode || !*mode || !strcmp(mode, "default"))
+		return;
+
+	upscaler.gauss_uniform = -1;
+	upscaler.strength_uniform = -1;
+	upscaler.deblur_uniform = -1;
+	upscaler.edge_threshold_uniform = -1;
+	upscaler.softness_uniform = -1;
+	upscaler.anti_ring_uniform = -1;
+	upscaler.vibrance_uniform = -1;
+	upscaler.gamma_uniform = -1;
+	upscaler.vibrance = parse_upscaler_env_int("ALICEHUB_UPSCALER_VIBRANCE", 0, -50, 50) / 100.0f;
+	upscaler.gamma_val = parse_upscaler_env_int("ALICEHUB_UPSCALER_GAMMA", 100, 70, 130) / 100.0f;
+
+	const char *vertex = "shaders/render.v.glsl";
+	if (!strcmp(mode, "anime4k")) {
+		const char *fragment = "shaders/anime4k.f.glsl";
+		if (load_shader_program(&upscaler.anime4k_passes[0], vertex, fragment, "#define ANIME4K_HORIZONTAL\n", true) &&
+		    load_shader_program(&upscaler.anime4k_passes[1], vertex, fragment, "#define ANIME4K_VERTICAL\n", true) &&
+		    load_shader_program(&upscaler.output, vertex, fragment, NULL, true)) {
+			upscaler.gauss_uniform = glGetUniformLocation(upscaler.output.program, "gauss");
+			cache_upscaler_uniforms();
+			upscaler.mode = UPSCALER_ANIME4K;
+			upscaler.anime4k = true;
+			upscaler.strength = parse_upscaler_env_int("ALICEHUB_UPSCALER_STRENGTH", 80, 0, 200) / 100.0f;
+			upscaler.deblur = parse_upscaler_env_int("ALICEHUB_UPSCALER_DEBLUR", 0, 0, 100) / 100.0f;
+			upscaler.edge_threshold = parse_upscaler_env_int("ALICEHUB_UPSCALER_EDGE_THRESHOLD", 15, 0, 100) / 100.0f;
+			upscaler.softness = parse_upscaler_env_int("ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
+			upscaler.anti_ring = parse_upscaler_env_int("ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) ? 1.0f : 0.0f;
+			upscaler.min_scale_pct = parse_upscaler_env_int("ALICEHUB_UPSCALER_MIN_SCALE", 120, 100, 200);
+		} else {
+			release_upscaler();
+		}
+	} else if (!strcmp(mode, "fsr")) {
+		if (load_shader_program(&upscaler.output, vertex, "shaders/upscale.f.glsl", "#define FSR\n", true)) {
+			cache_upscaler_uniforms();
+			upscaler.mode = UPSCALER_FSR;
+			upscaler.strength = parse_upscaler_env_int("ALICEHUB_UPSCALER_STRENGTH", 85, 0, 200) / 100.0f;
+			upscaler.edge_threshold = parse_upscaler_env_int("ALICEHUB_UPSCALER_EDGE_THRESHOLD", 15, 0, 100) / 100.0f;
+			upscaler.softness = parse_upscaler_env_int("ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
+			upscaler.anti_ring = parse_upscaler_env_int("ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) ? 1.0f : 0.0f;
+			upscaler.min_scale_pct = parse_upscaler_env_int("ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+		} else {
+			release_upscaler();
+		}
+	} else if (!strcmp(mode, "cas")) {
+		if (load_shader_program(&upscaler.output, vertex, "shaders/upscale.f.glsl", "#define CAS\n", true)) {
+			cache_upscaler_uniforms();
+			upscaler.mode = UPSCALER_CAS;
+			upscaler.strength = parse_upscaler_env_int("ALICEHUB_UPSCALER_STRENGTH", 75, 0, 200) / 100.0f;
+			upscaler.edge_threshold = parse_upscaler_env_int("ALICEHUB_UPSCALER_EDGE_THRESHOLD", 10, 0, 100) / 100.0f;
+			upscaler.softness = parse_upscaler_env_int("ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
+			upscaler.min_scale_pct = parse_upscaler_env_int("ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+		} else {
+			release_upscaler();
+		}
+	} else if (!strcmp(mode, "lanczos")) {
+		if (load_shader_program(&upscaler.output, vertex, "shaders/upscale.f.glsl", "#define LANCZOS\n", true)) {
+			cache_upscaler_uniforms();
+			upscaler.mode = UPSCALER_LANCZOS;
+			upscaler.strength = parse_upscaler_env_int("ALICEHUB_UPSCALER_STRENGTH", 0, 0, 200) / 100.0f;
+			upscaler.softness = parse_upscaler_env_int("ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
+			upscaler.anti_ring = parse_upscaler_env_int("ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) ? 1.0f : 0.0f;
+			upscaler.min_scale_pct = parse_upscaler_env_int("ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+		} else {
+			release_upscaler();
+		}
+	} else if (!strcmp(mode, "catmull_rom")) {
+		if (load_shader_program(&upscaler.output, vertex, "shaders/upscale.f.glsl", "#define CATMULL_ROM\n", true)) {
+			cache_upscaler_uniforms();
+			upscaler.mode = UPSCALER_CATMULL_ROM;
+			upscaler.strength = parse_upscaler_env_int("ALICEHUB_UPSCALER_STRENGTH", 0, 0, 200) / 100.0f;
+			upscaler.softness = parse_upscaler_env_int("ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
+			upscaler.anti_ring = parse_upscaler_env_int("ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) ? 1.0f : 0.0f;
+			upscaler.min_scale_pct = parse_upscaler_env_int("ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+		} else {
+			release_upscaler();
+		}
+	} else if (!strcmp(mode, "xbrz")) {
+		if (load_shader_program(&upscaler.output, vertex, "shaders/upscale.f.glsl", "#define XBRZ\n", true)) {
+			cache_upscaler_uniforms();
+			upscaler.mode = UPSCALER_XBRZ;
+			upscaler.strength = parse_upscaler_env_int("ALICEHUB_UPSCALER_STRENGTH", 100, 0, 200) / 100.0f;
+			upscaler.edge_threshold = parse_upscaler_env_int("ALICEHUB_UPSCALER_EDGE_THRESHOLD", 20, 0, 100) / 100.0f;
+			upscaler.softness = parse_upscaler_env_int("ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100) / 100.0f;
+			upscaler.min_scale_pct = parse_upscaler_env_int("ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+		} else {
+			release_upscaler();
+		}
+	} else if (!strcmp(mode, "sharp_bilinear")) {
+		if (load_shader_program(&upscaler.output, vertex, "shaders/upscale.f.glsl", "#define SHARP_BILINEAR\n", true)) {
+			cache_upscaler_uniforms();
+			upscaler.mode = UPSCALER_SHARP_BILINEAR;
+			upscaler.softness = parse_upscaler_env_int("ALICEHUB_UPSCALER_SOFTNESS", 25, 0, 100) / 100.0f;
+			upscaler.min_scale_pct = parse_upscaler_env_int("ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+		} else {
+			release_upscaler();
+		}
+	} else if (!strcmp(mode, "nearest")) {
+		if (load_shader_program(&upscaler.output, vertex, "shaders/upscale.f.glsl", NULL, true)) {
+			cache_upscaler_uniforms();
+			upscaler.mode = UPSCALER_NEAREST;
+			upscaler.min_scale_pct = parse_upscaler_env_int("ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
+		} else {
+			release_upscaler();
+		}
+	}
 }
 
 #if defined(USE_GLES) && defined(__linux__)
@@ -1408,6 +1653,7 @@ static int gl_initialize(void)
 	gl_enable_diagnostics();
 #endif
 	gfx_load_shader(&default_shader, "shaders/render.v.glsl", "shaders/render.f.glsl");
+	init_upscaler();
 
 	const struct gfx_vertex vertex_data[] = {
 		//  x,   y,   z,   w,   u,   v
@@ -1986,6 +2232,7 @@ void gfx_fini(void)
 #ifdef ALICEHUB_IOS
 	bool quit_sdl = mixer_fini();
 	if (!sdl.gl.context) {
+		memset(&upscaler, 0, sizeof(upscaler));
 		movie_end_session();
 		sengoku_rance_font_end_session();
 		system_service_end_session();
@@ -2034,6 +2281,10 @@ void gfx_fini(void)
 	pinned_draw_bound = false;
 	rgb_fbo_supported = true;
 	gfx_delete_texture(&main_surface);
+	if (SDL_GL_GetCurrentContext() == sdl.gl.context && sdl.gl.context)
+		release_upscaler();
+	else
+		memset(&upscaler, 0, sizeof(upscaler));
 	glDeleteProgram(default_shader.program);
 	gfx_release_context_backup();
 	clear_live_textures();
@@ -2543,6 +2794,106 @@ static void gfx_refresh_viewport_if_needed(void)
 	}
 }
 
+static bool prepare_anime4k_targets(int width, int height)
+{
+	if (upscaler.width == width && upscaler.height == height)
+		return upscaler.framebuffers[0] != 0;
+
+	release_upscaler_targets();
+	upscaler.width = width;
+	upscaler.height = height;
+
+	glActiveTexture(GL_TEXTURE0);
+	glGenTextures(2, upscaler.textures);
+	glGenFramebuffers(2, upscaler.framebuffers);
+	for (int i = 0; i < 2; i++) {
+		glBindTexture(GL_TEXTURE_2D, upscaler.textures[i]);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, upscaler.framebuffers[i]);
+		glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, upscaler.textures[i], 0);
+		if (!upscaler.textures[i] || !upscaler.framebuffers[i] ||
+		    glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+			WARNING("Anime4K intermediate framebuffer unavailable at %dx%d", width, height);
+			release_upscaler_targets();
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool upscaler_meets_scale(const GLint viewport[4], const Texture *source)
+{
+	int pct = upscaler.min_scale_pct > 0 ? upscaler.min_scale_pct : 100;
+	if (!upscaler.anime4k && pct <= 100)
+		return viewport[2] > source->w || viewport[3] > source->h;
+	return (int64_t)viewport[2] * 100 > (int64_t)source->w * pct &&
+	       (int64_t)viewport[3] * 100 > (int64_t)source->h * pct;
+}
+
+static void render_game_view(struct gfx_render_job *job, const Texture *source)
+{
+	if (!upscaler.output.program || source->w <= 0 || source->h <= 0) {
+		gfx_render(job);
+		return;
+	}
+
+	GLint viewport[4] = { sdl.viewport.x, sdl.viewport.y, sdl.viewport.w, sdl.viewport.h };
+#ifdef ALICEHUB_IOS
+	// The UIKit viewport is in drawable pixels, unlike the logical SDL viewport.
+	glGetIntegerv(GL_VIEWPORT, viewport);
+#endif
+	if (!upscaler_meets_scale(viewport, source)) {
+		gfx_render(job);
+		return;
+	}
+
+	if (!upscaler.anime4k) {
+		job->shader = &upscaler.output;
+		gfx_prepare_job(job);
+		bind_upscaler_uniforms();
+		gfx_run_job(job);
+		return;
+	}
+
+	GLint drawable = 0;
+#ifdef ALICEHUB_IOS
+	glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawable);
+#endif
+	if (!prepare_anime4k_targets(source->w, source->h)) {
+		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, drawable);
+		gfx_render(job);
+		return;
+	}
+
+	static mat4 identity = GLM_MAT4_IDENTITY_INIT;
+	struct gfx_render_job pass = *job;
+	pass.world_transform = identity[0];
+	glViewport(0, 0, source->w, source->h);
+	for (int i = 0; i < 2; i++) {
+		pass.shader = &upscaler.anime4k_passes[i];
+		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, upscaler.framebuffers[i]);
+		gfx_render(&pass);
+		pass.texture = upscaler.textures[i];
+	}
+
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, drawable);
+	glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+	job->shader = &upscaler.output;
+	gfx_prepare_job(job);
+	glActiveTexture(GL_TEXTURE1);
+	glBindTexture(GL_TEXTURE_2D, upscaler.textures[1]);
+	if (upscaler.gauss_uniform >= 0)
+		glUniform1i(upscaler.gauss_uniform, 1);
+	bind_upscaler_uniforms();
+	gfx_run_job(job);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	glActiveTexture(GL_TEXTURE0);
+}
+
 void gfx_swap(void)
 {
 	last_swap_succeeded = false;
@@ -2620,7 +2971,10 @@ void gfx_swap(void)
 	}
 #endif
 	glDisable(GL_BLEND);
-	gfx_render(&job);
+	if (job.data == view)
+		render_game_view(&job, view);
+	else
+		gfx_render(&job);
 	glEnable(GL_BLEND);
 	in_gfx_swap = false;
 	frame_presented_for_update_view = false;
@@ -2929,6 +3283,7 @@ bool gfx_recover_gl_if_needed(void)
 	clear_live_textures();
 
 	memset(&default_shader, 0, sizeof(default_shader));
+	memset(&upscaler, 0, sizeof(upscaler));
 	sdl.gl.vao = 0;
 	sdl.gl.vbo = 0;
 	sdl.gl.quad_vbo = 0;

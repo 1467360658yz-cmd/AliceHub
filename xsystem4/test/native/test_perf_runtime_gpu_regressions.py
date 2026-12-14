@@ -137,6 +137,7 @@ typedef char GLchar;
 #define GL_FLOAT 0x1406
 #define GL_RGB 0x1907
 #define GL_RGBA 0x1908
+#define GL_RGBA8 0x8058
 #define GL_RED 0x1903
 #define GL_R8 0x8229
 #define GL_ALPHA 0x1906
@@ -153,6 +154,7 @@ typedef char GLchar;
 
 #define GL_TEXTURE_2D 0x0DE1
 #define GL_TEXTURE0 0x84C0
+#define GL_TEXTURE1 0x84C1
 #define GL_TEXTURE_MAG_FILTER 0x2800
 #define GL_TEXTURE_MIN_FILTER 0x2801
 #define GL_TEXTURE_WRAP_S 0x2802

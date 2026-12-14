@@ -2900,37 +2900,42 @@ class GameList internal constructor(activity: Activity, initialScanAsync: Boolea
         if (item.isLinked) {
             // SAFETY: NEVER delete files on disk for externally linked games.
             backgroundCleanupScope.launch {
-                val unlinked = try {
+                val unlinkedKey = try {
                     withContext(Dispatchers.IO) {
-                        LinkedGameStorage.unlinkGamePath(appContext, item.path)
+                        val instanceKey = LinkedGameStorage.resolveSaveDirBaseName(appContext, item.path)
+                        if (LinkedGameStorage.unlinkGamePath(appContext, item.path)) instanceKey else null
                     }
                 } catch (t: Throwable) {
                     Log.w("GameList", "unlink failed: ${item.path}", t)
-                    false
+                    null
                 } finally {
                     uninstallingPaths.remove(key)
                 }
-                if (unlinked) {
+                if (unlinkedKey != null) {
                     System4BootEntry.clearSelectedEntry(appContext, item.path)
                     GameTextEncoding.clear(appContext, item.path)
+                    GameUpscaling.clear(appContext, item.path)
                     items.removeAll { it.path.absolutePath == key }
                     removeItemSignature(key)
                     bumpDataVersion()
                 }
-                onDone(unlinked)
+                onDone(unlinkedKey != null)
             }
             return true
         }
         backgroundCleanupScope.launch {
             var deleted: Boolean
             try {
-                deleted = withContext(Dispatchers.IO) {
+                val deletedKey = withContext(Dispatchers.IO) {
+                    val instanceKey = LinkedGameStorage.resolveSaveDirBaseName(appContext, item.path)
                     item.path.deleteRecursively()
-                    !item.path.exists()
+                    instanceKey.takeUnless { item.path.exists() }
                 }
-                if (deleted) {
+                deleted = deletedKey != null
+                if (deletedKey != null) {
                     System4BootEntry.clearSelectedEntry(appContext, item.path)
                     GameTextEncoding.clear(appContext, item.path)
+                    GameUpscaling.clear(appContext, item.path)
                     items.removeAll { it.path.absolutePath == key }
                     removeItemSignature(key)
                     bumpDataVersion()

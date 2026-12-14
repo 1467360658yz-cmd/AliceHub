@@ -1622,6 +1622,7 @@ object GameCatalog {
     private const val RUNNING_LAUNCH_TARGET_FILE = ".running_launch_target"
     private const val RUNNING_TEXT_ENCODING_FILE = ".running_text_encoding"
     private const val RUNNING_GAME_FONT_FILE = ".running_game_font"
+    private const val RUNNING_UPSCALING_FILE = ".running_upscaling"
     private const val RUNNING_TARGET_FPS_FILE = ".running_target_fps"
     private val RANCE01_CN_ALIAS_REGEX = Regex("(?<![0-9０-９])兰斯0?1(?![0-9０-９])")
     private val RANCE02_CN_ALIAS_REGEX = Regex("(?<![0-9０-９])兰斯0?2(?![0-9０-９])")
@@ -11935,6 +11936,17 @@ object GameCatalog {
         }
     }
 
+    fun writeRunningUpscaling(context: Context, mode: GameUpscaling) {
+        writeRunningUpscaling(context, GameUpscalingConfig.forMode(mode))
+    }
+
+    fun writeRunningUpscaling(context: Context, config: GameUpscalingConfig) {
+        try {
+            File(context.filesDir, RUNNING_UPSCALING_FILE).writeText(config.serialize(), Charsets.UTF_8)
+        } catch (_: Throwable) {
+        }
+    }
+
     fun writeRunningTargetFps(context: Context, fps: Int) {
         try {
             File(context.filesDir, RUNNING_TARGET_FPS_FILE).writeText(fps.toString(), Charsets.UTF_8)
@@ -11967,6 +11979,10 @@ object GameCatalog {
         } catch (_: Throwable) {
         }
         try {
+            File(context.filesDir, RUNNING_UPSCALING_FILE).delete()
+        } catch (_: Throwable) {
+        }
+        try {
             File(context.filesDir, RUNNING_TARGET_FPS_FILE).delete()
         } catch (_: Throwable) {
         }
@@ -11977,7 +11993,8 @@ object GameCatalog {
         val root: String?,
         val launchTarget: String?,
         val textEncoding: String?,
-        val font: String?
+        val font: String?,
+        val upscaling: String?
     )
 
     private fun readRunningMarkerFile(context: Context, fileName: String): String? {
@@ -11993,14 +12010,17 @@ object GameCatalog {
     fun getRunningGameState(context: Context): RunningGameState {
         if (!isGameProcessRunning(context)) {
             clearRunningGameRoot(context)
-            return RunningGameState(running = false, root = null, launchTarget = null, textEncoding = null, font = null)
+            return RunningGameState(
+                running = false, root = null, launchTarget = null, textEncoding = null, font = null, upscaling = null
+            )
         }
         return RunningGameState(
             running = true,
             root = readRunningMarkerFile(context, RUNNING_GAME_FILE),
             launchTarget = readRunningMarkerFile(context, RUNNING_LAUNCH_TARGET_FILE),
             textEncoding = readRunningMarkerFile(context, RUNNING_TEXT_ENCODING_FILE),
-            font = readRunningMarkerFile(context, RUNNING_GAME_FONT_FILE)
+            font = readRunningMarkerFile(context, RUNNING_GAME_FONT_FILE),
+            upscaling = readRunningMarkerFile(context, RUNNING_UPSCALING_FILE)
         )
     }
 
@@ -12140,7 +12160,20 @@ object GameCatalog {
         val selectedFont = if (isLegacySys3) null else GameFontSettings.resolveFontPath(activity, item.path)
         val saveDir = Item.resolveSaveDirForTarget(activity, item.path, launchTarget).also { it.mkdirs() }
         val instanceKey = LinkedGameStorage.resolveSaveDirBaseName(activity, item.path)
+        val upscaling = GameUpscaling.getConfig(activity, item.path)
         val targetRoot = item.path.path
+        val startGame = {
+            startXSystem4Activity(
+                context = activity,
+                gameRoot = targetRoot,
+                saveDir = saveDir.path,
+                bootEntry = effectiveBootEntry,
+                textEncoding = selectedEncoding,
+                gameFont = selectedFont,
+                instanceKey = instanceKey,
+                upscaling = upscaling
+            )
+        }
         val runningState = getRunningGameState(activity)
         val running = runningState.running
         val runningRoot = runningState.root
@@ -12152,6 +12185,7 @@ object GameCatalog {
                 (!isSys3x && !isLegacySys3 && runningTarget != null && runningTarget != launchTarget.path) ||
                 (!isLegacySys3 && runningEncoding != null && runningEncoding != GameTextEncoding.runningMarkerValue(selectedEncoding)) ||
                 (!isLegacySys3 && runningFont != null && runningFont != GameFontSettings.runningMarkerValue(selectedFont)) ||
+                GameUpscalingConfig.parse(runningState.upscaling) != upscaling ||
                 runningTargetFpsChanged(activity)
             )
 
@@ -12165,9 +12199,7 @@ object GameCatalog {
                     waitForGameProcessExit(
                         activity = activity,
                         onExited = {
-                            WebDavSettingsDialog.syncBeforeLaunch(activity, saveDir) {
-                                startXSystem4Activity(activity, targetRoot, saveDir.path, effectiveBootEntry, selectedEncoding, selectedFont, instanceKey)
-                            }
+                            WebDavSettingsDialog.syncBeforeLaunch(activity, saveDir, startGame)
                         }
                     )
                 }
@@ -12181,22 +12213,18 @@ object GameCatalog {
             waitForGameProcessExit(
                 activity = activity,
                 onExited = {
-                    WebDavSettingsDialog.syncBeforeLaunch(activity, saveDir) {
-                        startXSystem4Activity(activity, targetRoot, saveDir.path, effectiveBootEntry, selectedEncoding, selectedFont, instanceKey)
-                    }
+                    WebDavSettingsDialog.syncBeforeLaunch(activity, saveDir, startGame)
                 }
             )
             return
         }
 
         if (!running) {
-            WebDavSettingsDialog.syncBeforeLaunch(activity, saveDir) {
-                startXSystem4Activity(activity, targetRoot, saveDir.path, effectiveBootEntry, selectedEncoding, selectedFont, instanceKey)
-            }
+            WebDavSettingsDialog.syncBeforeLaunch(activity, saveDir, startGame)
             return
         }
 
-        startXSystem4Activity(activity, targetRoot, saveDir.path, effectiveBootEntry, selectedEncoding, selectedFont, instanceKey)
+        startGame()
     }
 
     fun killRunningGameProcess(context: Context) {
@@ -12269,7 +12297,8 @@ object GameCatalog {
         bootEntry: String = "",
         textEncoding: String = GameTextEncoding.AUTO,
         gameFont: String? = null,
-        instanceKey: String? = null
+        instanceKey: String? = null,
+        upscaling: GameUpscalingConfig
     ) {
         WebDavSaveSync.markGameSessionStarted(context, File(saveDir))
         val normalizedEncoding = GameTextEncoding.normalize(textEncoding)
@@ -12289,6 +12318,7 @@ object GameCatalog {
             }
             // Always present so a running game can tell "default font" from "no change".
             putExtra(XSystem4Activity.EXTRA_GAME_FONT, gameFont.orEmpty())
+            putExtra(XSystem4Activity.EXTRA_UPSCALING, upscaling.serialize())
         }
         context.startActivity(i)
     }

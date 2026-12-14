@@ -34,9 +34,28 @@ private struct HubLocaleProbe: View {
 
 private var engineLaunches = [String]()
 private var engineSavePaths = [String]()
+private var lastEngineUpscaler: (engine: GameEngine, mode: String?, strength: String?, deblur: String?, edge: String?, soft: String?, antiRing: String?, vibrance: String?, gamma: String?, minScale: String?)?
+
+private func recordUpscaler(for engine: GameEngine) {
+    func env(_ key: String) -> String? { getenv(key).map { String(cString: $0) } }
+    lastEngineUpscaler = (
+        engine,
+        env("ALICEHUB_UPSCALER"),
+        env("ALICEHUB_UPSCALER_STRENGTH"),
+        env("ALICEHUB_UPSCALER_DEBLUR"),
+        env("ALICEHUB_UPSCALER_EDGE_THRESHOLD"),
+        env("ALICEHUB_UPSCALER_SOFTNESS"),
+        env("ALICEHUB_UPSCALER_ANTI_RING"),
+        env("ALICEHUB_UPSCALER_VIBRANCE"),
+        env("ALICEHUB_UPSCALER_GAMMA"),
+        env("ALICEHUB_UPSCALER_MIN_SCALE")
+    )
+}
+
 func xsystem4_main(_ argc: Int32, _ argv: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> Int32 {
     precondition(argc > 1)
     engineLaunches.append(String(cString: argv![Int(argc) - 1]!))
+    recordUpscaler(for: .system4)
     let arguments = (0..<Int(argc)).map { String(cString: argv![$0]!) }
     if let saveOption = arguments.firstIndex(of: "--save-folder"), saveOption + 1 < arguments.count {
         engineSavePaths.append(arguments[saveOption + 1])
@@ -44,10 +63,12 @@ func xsystem4_main(_ argc: Int32, _ argv: UnsafeMutablePointer<UnsafeMutablePoin
     return 0
 }
 func xsystem35_main(_ argc: Int32, _ argv: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> Int32 {
-    fatalError("Library checks must not launch the engine")
+    recordUpscaler(for: .system3)
+    return 0
 }
 func system3_main(_ argc: Int32, _ argv: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> Int32 {
-    fatalError("Library checks must not launch the engine")
+    recordUpscaler(for: .legacySystem3)
+    return 0
 }
 
 @main
@@ -1263,20 +1284,52 @@ struct LibraryChecks {
     static func checkRelaunch(_ documents: URL) throws {
         let library = GameLibrary(documents: documents)
         let originalDirectory = FileManager.default.currentDirectoryPath
-        for name in ["First", "Second"] {
-            let folder = library.gamesDirectory.appendingPathComponent(name)
+        let fixtures: [(name: String, engine: GameEngine, files: [String], config: GameLibrary.GameUpscalingConfig)] = [
+            ("First", .system4, ["First.ain"], GameLibrary.GameUpscalingConfig(mode: .fsr, strength: 110, deblur: 0, edgeThreshold: 20, softness: 10, antiRinging: true, vibrance: 15, gammaPercent: 105, minScalePercent: 110)),
+            ("Classic", .legacySystem3, ["ADISK.DAT", "ACG.DAT"], .defaults(for: .xbrz)),
+            ("Midway", .system3, ["testSA.ALD"], GameLibrary.GameUpscalingConfig(mode: .catmullRom, strength: 25, deblur: 0, edgeThreshold: 0, softness: 15, antiRinging: true, vibrance: -10, gammaPercent: 95, minScalePercent: 100)),
+            ("Second", .system4, ["Second.ain"], .standard),
+        ]
+        defer {
+            for fixture in fixtures {
+                let folder = library.gamesDirectory.appendingPathComponent(fixture.name)
+                library.setUpscaler(.standard, for: Game(url: folder))
+            }
+        }
+        for fixture in fixtures {
+            let folder = library.gamesDirectory.appendingPathComponent(fixture.name)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let target = folder.appendingPathComponent("\(name).ain")
-            try Data().write(to: target)
-            library.launch(Game(url: folder))
+            for filename in fixture.files {
+                try Data().write(to: folder.appendingPathComponent(filename))
+            }
+            let game = Game(url: folder)
+            library.setUpscalingConfig(fixture.config, for: game)
+            precondition(library.upscalingConfig(for: game) == fixture.config.normalized())
+            library.launch(game)
             precondition(library.launching)
             let deadline = Date().addingTimeInterval(2)
             while library.launching && Date() < deadline {
                 RunLoop.main.run(until: Date().addingTimeInterval(0.02))
             }
             precondition(!library.launching && library.error == nil)
-            let launchedTarget = engineLaunches.last.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
-            precondition(launchedTarget == target.resolvingSymlinksInPath().path)
+            precondition(lastEngineUpscaler?.engine == fixture.engine)
+            precondition(lastEngineUpscaler?.mode == fixture.config.mode.rawValue)
+            precondition(lastEngineUpscaler?.strength == (fixture.config.mode.supportsStrength ? String(fixture.config.strength) : nil))
+            precondition(lastEngineUpscaler?.deblur == (fixture.config.mode.supportsDeblur ? String(fixture.config.deblur) : nil))
+            precondition(lastEngineUpscaler?.edge == (fixture.config.mode.supportsEdgeThreshold ? String(fixture.config.edgeThreshold) : nil))
+            precondition(lastEngineUpscaler?.soft == (fixture.config.mode.supportsSoftness ? String(fixture.config.softness) : nil))
+            precondition(lastEngineUpscaler?.antiRing == (fixture.config.mode.supportsAntiRinging ? (fixture.config.antiRinging ? "1" : "0") : nil))
+            precondition(lastEngineUpscaler?.vibrance == (fixture.config.mode == .standard ? nil : String(fixture.config.vibrance)))
+            precondition(lastEngineUpscaler?.gamma == (fixture.config.mode == .standard ? nil : String(fixture.config.gammaPercent)))
+            precondition(lastEngineUpscaler?.minScale == (fixture.config.mode == .standard ? nil : String(fixture.config.minScalePercent)))
+            for key in GameLibrary.GameUpscaler.allEnvironmentKeys {
+                precondition(getenv(key) == nil)
+            }
+            if fixture.engine == .system4 {
+                let target = folder.appendingPathComponent(fixture.files[0])
+                let launchedTarget = engineLaunches.last.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
+                precondition(launchedTarget == target.resolvingSymlinksInPath().path)
+            }
             precondition(FileManager.default.currentDirectoryPath == originalDirectory)
         }
         precondition(engineLaunches.count == 2)

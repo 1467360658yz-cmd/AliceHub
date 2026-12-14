@@ -836,20 +836,27 @@ static bool publish(const char *root, const char *name, const char *record)
     return true;
 }
 
-bool hub_game_boot_get(const char *dir, char entry[HUB_NAME_SIZE])
+static bool read_game_setting(const char *dir, const char *name, char *value, size_t size)
 {
-    char path[HUB_PATH_SIZE], saved[HUB_NAME_SIZE];
-    *entry = '\0';
-    if (!storage_path(path, dir, HUB_BOOT_SETTING, ""))
+    char path[HUB_PATH_SIZE];
+    if (!dir || !*dir || !storage_path(path, dir, name, ""))
         return false;
     FILE *file = boot_regular(path) ? fopen(path, "rb") : NULL;
-    if (!file && storage_path(path, dir, HUB_BOOT_SETTING, ".bak") && boot_regular(path))
+    if (!file && storage_path(path, dir, name, ".bak") && boot_regular(path))
         file = fopen(path, "rb");
     if (!file)
         return false;
-    bool ok = read_line(file, saved, sizeof(saved)) && (!*saved || boot_leaf(saved)) &&
-              fgetc(file) == EOF && !ferror(file);
+    bool ok = read_line(file, value, size) && fgetc(file) == EOF && !ferror(file);
     fclose(file);
+    return ok;
+}
+
+bool hub_game_boot_get(const char *dir, char entry[HUB_NAME_SIZE])
+{
+    char saved[HUB_NAME_SIZE];
+    *entry = '\0';
+    bool ok = read_game_setting(dir, HUB_BOOT_SETTING, saved, sizeof(saved)) &&
+              (!*saved || boot_leaf(saved));
     if (ok)
         strcpy(entry, saved);
     return ok;
@@ -886,17 +893,8 @@ const char *hub_text_encoding_label(HubTextEncoding encoding)
 
 HubTextEncoding hub_game_encoding_get(const char *dir)
 {
-    char path[HUB_PATH_SIZE], saved[32];
-    if (!dir || !*dir || !storage_path(path, dir, HUB_ENCODING_SETTING, ""))
-        return HUB_ENCODING_AUTO;
-    FILE *file = boot_regular(path) ? fopen(path, "rb") : NULL;
-    if (!file && storage_path(path, dir, HUB_ENCODING_SETTING, ".bak") && boot_regular(path))
-        file = fopen(path, "rb");
-    if (!file)
-        return HUB_ENCODING_AUTO;
-    bool ok = read_line(file, saved, sizeof(saved)) && fgetc(file) == EOF && !ferror(file);
-    fclose(file);
-    if (!ok)
+    char saved[32];
+    if (!read_game_setting(dir, HUB_ENCODING_SETTING, saved, sizeof(saved)))
         return HUB_ENCODING_AUTO;
     if (!strcasecmp(saved, "sjis") || !strcasecmp(saved, "shift_jis") ||
         !strcasecmp(saved, "shift-jis") || !strcasecmp(saved, "cp932"))
@@ -920,6 +918,269 @@ bool hub_game_encoding_set(const char *dir, HubTextEncoding encoding)
     case HUB_ENCODING_UTF8: return publish(dir, HUB_ENCODING_SETTING, "utf8\n");
     default: return false;
     }
+}
+
+const char *hub_upscaler_value(HubUpscaler upscaler)
+{
+    static const char *const values[HUB_UPSCALER_COUNT] = {
+        [HUB_UPSCALER_DEFAULT] = "default",
+        [HUB_UPSCALER_ANIME4K] = "anime4k",
+        [HUB_UPSCALER_FSR] = "fsr",
+        [HUB_UPSCALER_CAS] = "cas",
+        [HUB_UPSCALER_LANCZOS] = "lanczos",
+        [HUB_UPSCALER_CATMULL_ROM] = "catmull_rom",
+        [HUB_UPSCALER_XBRZ] = "xbrz",
+        [HUB_UPSCALER_SHARP_BILINEAR] = "sharp_bilinear",
+        [HUB_UPSCALER_NEAREST] = "nearest",
+    };
+    return (unsigned)upscaler < HUB_UPSCALER_COUNT ? values[upscaler] : NULL;
+}
+
+bool hub_upscaler_supports_strength(HubUpscaler mode)
+{
+    return mode == HUB_UPSCALER_ANIME4K || mode == HUB_UPSCALER_FSR ||
+           mode == HUB_UPSCALER_CAS || mode == HUB_UPSCALER_LANCZOS ||
+           mode == HUB_UPSCALER_CATMULL_ROM || mode == HUB_UPSCALER_XBRZ;
+}
+
+bool hub_upscaler_supports_deblur(HubUpscaler mode)
+{
+    return mode == HUB_UPSCALER_ANIME4K;
+}
+
+bool hub_upscaler_supports_edge_threshold(HubUpscaler mode)
+{
+    return mode == HUB_UPSCALER_ANIME4K || mode == HUB_UPSCALER_FSR ||
+           mode == HUB_UPSCALER_CAS || mode == HUB_UPSCALER_XBRZ;
+}
+
+bool hub_upscaler_supports_softness(HubUpscaler mode)
+{
+    return mode != HUB_UPSCALER_DEFAULT && mode != HUB_UPSCALER_NEAREST &&
+           (unsigned)mode < HUB_UPSCALER_COUNT;
+}
+
+bool hub_upscaler_supports_anti_ring(HubUpscaler mode)
+{
+    return mode == HUB_UPSCALER_ANIME4K || mode == HUB_UPSCALER_FSR ||
+           mode == HUB_UPSCALER_LANCZOS || mode == HUB_UPSCALER_CATMULL_ROM;
+}
+
+HubUpscalingConfig hub_upscaler_defaults(HubUpscaler mode)
+{
+    HubUpscalingConfig cfg = {
+        .mode = (unsigned)mode < HUB_UPSCALER_COUNT ? mode : HUB_UPSCALER_DEFAULT,
+        .strength = 0,
+        .deblur = 0,
+        .edge_threshold = 0,
+        .softness = 0,
+        .anti_ring = false,
+        .vibrance = 0,
+        .gamma_pct = 100,
+        .min_scale_pct = 100,
+    };
+    switch (cfg.mode) {
+    case HUB_UPSCALER_ANIME4K:
+        cfg.strength = 80;
+        cfg.edge_threshold = 15;
+        cfg.anti_ring = true;
+        cfg.min_scale_pct = 120;
+        break;
+    case HUB_UPSCALER_FSR:
+        cfg.strength = 85;
+        cfg.edge_threshold = 15;
+        cfg.anti_ring = true;
+        break;
+    case HUB_UPSCALER_CAS:
+        cfg.strength = 75;
+        cfg.edge_threshold = 10;
+        break;
+    case HUB_UPSCALER_LANCZOS:
+    case HUB_UPSCALER_CATMULL_ROM:
+        cfg.strength = 0;
+        cfg.anti_ring = true;
+        break;
+    case HUB_UPSCALER_XBRZ:
+        cfg.strength = 100;
+        cfg.edge_threshold = 20;
+        break;
+    case HUB_UPSCALER_SHARP_BILINEAR:
+        cfg.softness = 25;
+        break;
+    default:
+        break;
+    }
+    return cfg;
+}
+
+void hub_upscaler_normalize(HubUpscalingConfig *cfg)
+{
+    if (!cfg)
+        return;
+    if ((unsigned)cfg->mode >= HUB_UPSCALER_COUNT || cfg->mode == HUB_UPSCALER_DEFAULT) {
+        *cfg = hub_upscaler_defaults(HUB_UPSCALER_DEFAULT);
+        return;
+    }
+    if (hub_upscaler_supports_strength(cfg->mode)) {
+        if (cfg->strength < 0) cfg->strength = 0;
+        if (cfg->strength > 200) cfg->strength = 200;
+    } else {
+        cfg->strength = 0;
+    }
+    if (hub_upscaler_supports_deblur(cfg->mode)) {
+        if (cfg->deblur < 0) cfg->deblur = 0;
+        if (cfg->deblur > 100) cfg->deblur = 100;
+    } else {
+        cfg->deblur = 0;
+    }
+    if (hub_upscaler_supports_edge_threshold(cfg->mode)) {
+        if (cfg->edge_threshold < 0) cfg->edge_threshold = 0;
+        if (cfg->edge_threshold > 100) cfg->edge_threshold = 100;
+    } else {
+        cfg->edge_threshold = 0;
+    }
+    if (hub_upscaler_supports_softness(cfg->mode)) {
+        if (cfg->softness < 0) cfg->softness = 0;
+        if (cfg->softness > 100) cfg->softness = 100;
+    } else {
+        cfg->softness = 0;
+    }
+    if (!hub_upscaler_supports_anti_ring(cfg->mode))
+        cfg->anti_ring = false;
+    if (cfg->vibrance < -50) cfg->vibrance = -50;
+    if (cfg->vibrance > 50) cfg->vibrance = 50;
+    if (cfg->gamma_pct < 70) cfg->gamma_pct = 70;
+    if (cfg->gamma_pct > 130) cfg->gamma_pct = 130;
+    if (cfg->min_scale_pct < 100) cfg->min_scale_pct = 100;
+    if (cfg->min_scale_pct > 200) cfg->min_scale_pct = 200;
+}
+
+static bool upscaler_config_is_mode_defaults(const HubUpscalingConfig *cfg)
+{
+    HubUpscalingConfig norm = *cfg;
+    hub_upscaler_normalize(&norm);
+    HubUpscalingConfig def = hub_upscaler_defaults(norm.mode);
+    return norm.mode == def.mode &&
+           norm.strength == def.strength &&
+           norm.deblur == def.deblur &&
+           norm.edge_threshold == def.edge_threshold &&
+           norm.softness == def.softness &&
+           norm.anti_ring == def.anti_ring &&
+           norm.vibrance == def.vibrance &&
+           norm.gamma_pct == def.gamma_pct &&
+           norm.min_scale_pct == def.min_scale_pct;
+}
+
+HubUpscalingConfig hub_game_upscaler_config_get(const char *dir)
+{
+    char saved[256];
+    if (!read_game_setting(dir, HUB_UPSCALER_SETTING, saved, sizeof(saved)))
+        return hub_upscaler_defaults(HUB_UPSCALER_DEFAULT);
+
+    char *semi = strchr(saved, ';');
+    if (semi)
+        *semi = '\0';
+
+    HubUpscaler mode = HUB_UPSCALER_DEFAULT;
+    for (HubUpscaler m = HUB_UPSCALER_ANIME4K; m < HUB_UPSCALER_COUNT; ++m) {
+        if (!strcmp(saved, hub_upscaler_value(m))) {
+            mode = m;
+            break;
+        }
+    }
+    HubUpscalingConfig cfg = hub_upscaler_defaults(mode);
+    if (mode == HUB_UPSCALER_DEFAULT || !semi)
+        return cfg;
+
+    char *p = semi + 1;
+    while (p && *p) {
+        char *next = strchr(p, ';');
+        if (next)
+            *next++ = '\0';
+        char *eq = strchr(p, '=');
+        if (eq && eq > p && eq[1] != '\0') {
+            *eq = '\0';
+            const char *k = p;
+            const char *v = eq + 1;
+            char *end = NULL;
+            if (!strcmp(k, "strength")) {
+                long n = strtol(v, &end, 10);
+                if (end != v && *end == '\0') cfg.strength = (int)n;
+            } else if (!strcmp(k, "deblur")) {
+                long n = strtol(v, &end, 10);
+                if (end != v && *end == '\0') cfg.deblur = (int)n;
+            } else if (!strcmp(k, "edge") || !strcmp(k, "edge_threshold")) {
+                long n = strtol(v, &end, 10);
+                if (end != v && *end == '\0') cfg.edge_threshold = (int)n;
+            } else if (!strcmp(k, "soft") || !strcmp(k, "softness")) {
+                long n = strtol(v, &end, 10);
+                if (end != v && *end == '\0') cfg.softness = (int)n;
+            } else if (!strcmp(k, "ar") || !strcmp(k, "antiring") || !strcmp(k, "anti_ring")) {
+                if (!strcmp(v, "1") || !strcasecmp(v, "true")) cfg.anti_ring = true;
+                else if (!strcmp(v, "0") || !strcasecmp(v, "false")) cfg.anti_ring = false;
+            } else if (!strcmp(k, "vib") || !strcmp(k, "vibrance")) {
+                long n = strtol(v, &end, 10);
+                if (end != v && *end == '\0') cfg.vibrance = (int)n;
+            } else if (!strcmp(k, "gamma")) {
+                long n = strtol(v, &end, 10);
+                if (end != v && *end == '\0') cfg.gamma_pct = (int)n;
+            } else if (!strcmp(k, "min") || !strcmp(k, "minscale") || !strcmp(k, "min_scale")) {
+                long n = strtol(v, &end, 10);
+                if (end != v && *end == '\0') cfg.min_scale_pct = (int)n;
+            }
+        }
+        p = next;
+    }
+    hub_upscaler_normalize(&cfg);
+    return cfg;
+}
+
+bool hub_game_upscaler_config_set(const char *dir, const HubUpscalingConfig *cfg)
+{
+    if (!dir || !*dir || !cfg || (unsigned)cfg->mode >= HUB_UPSCALER_COUNT)
+        return false;
+    HubUpscalingConfig norm = *cfg;
+    hub_upscaler_normalize(&norm);
+    const char *value = hub_upscaler_value(norm.mode);
+    if (!value)
+        return false;
+
+    char record[256];
+    if (norm.mode == HUB_UPSCALER_DEFAULT || upscaler_config_is_mode_defaults(&norm)) {
+        snprintf(record, sizeof(record), "%s\n", value);
+    } else {
+        int len = snprintf(record, sizeof(record), "%s", value);
+        if (hub_upscaler_supports_strength(norm.mode) && len > 0 && (size_t)len < sizeof(record))
+            len += snprintf(record + len, sizeof(record) - (size_t)len, ";strength=%d", norm.strength);
+        if (hub_upscaler_supports_deblur(norm.mode) && len > 0 && (size_t)len < sizeof(record))
+            len += snprintf(record + len, sizeof(record) - (size_t)len, ";deblur=%d", norm.deblur);
+        if (hub_upscaler_supports_edge_threshold(norm.mode) && len > 0 && (size_t)len < sizeof(record))
+            len += snprintf(record + len, sizeof(record) - (size_t)len, ";edge=%d", norm.edge_threshold);
+        if (hub_upscaler_supports_softness(norm.mode) && len > 0 && (size_t)len < sizeof(record))
+            len += snprintf(record + len, sizeof(record) - (size_t)len, ";soft=%d", norm.softness);
+        if (hub_upscaler_supports_anti_ring(norm.mode) && len > 0 && (size_t)len < sizeof(record))
+            len += snprintf(record + len, sizeof(record) - (size_t)len, ";ar=%d", norm.anti_ring ? 1 : 0);
+        if (norm.vibrance != 0 && len > 0 && (size_t)len < sizeof(record))
+            len += snprintf(record + len, sizeof(record) - (size_t)len, ";vib=%d", norm.vibrance);
+        if (norm.gamma_pct != 100 && len > 0 && (size_t)len < sizeof(record))
+            len += snprintf(record + len, sizeof(record) - (size_t)len, ";gamma=%d", norm.gamma_pct);
+        if (len > 0 && (size_t)len < sizeof(record))
+            snprintf(record + len, sizeof(record) - (size_t)len, ";min=%d\n", norm.min_scale_pct);
+    }
+    return publish(dir, HUB_UPSCALER_SETTING, record);
+}
+
+HubUpscaler hub_game_upscaler_get(const char *dir)
+{
+    return hub_game_upscaler_config_get(dir).mode;
+}
+
+bool hub_game_upscaler_set(const char *dir, HubUpscaler mode)
+{
+    if ((unsigned)mode >= HUB_UPSCALER_COUNT)
+        return false;
+    HubUpscalingConfig cfg = hub_upscaler_defaults(mode);
+    return hub_game_upscaler_config_set(dir, &cfg);
 }
 
 static atomic_int active_language = HUB_LANG_EN;
