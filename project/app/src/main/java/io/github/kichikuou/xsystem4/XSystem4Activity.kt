@@ -55,6 +55,7 @@ import kotlin.math.abs
 // - EXTRA_SAVE_DIR (string): A path to a directory where save files are stored.
 // Optional extras: EXTRA_BOOT_ENTRY, EXTRA_TEXT_ENCODING and EXTRA_GAME_FONT (path of the
 // font file picked in the game's font settings; empty means the engine default font).
+// EXTRA_UPSCALING selects the output filter at launch.
 class XSystem4Activity : SDLActivity() {
     companion object {
         const val EXTRA_GAME_ROOT = "GAME_ROOT"
@@ -63,6 +64,7 @@ class XSystem4Activity : SDLActivity() {
         const val EXTRA_TEXT_ENCODING = "TEXT_ENCODING"
         const val EXTRA_GAME_FONT = "GAME_FONT"
         const val EXTRA_INSTANCE_KEY = "INSTANCE_KEY"
+        const val EXTRA_UPSCALING = "UPSCALING"
 
         @JvmStatic
         fun resolveSystem4LaunchArg(gameRoot: String, bootEntry: String?): String =
@@ -195,6 +197,8 @@ class XSystem4Activity : SDLActivity() {
     private var launchedGameFont: String? = null
     @Volatile
     private var launchedInstanceKey: String? = null
+    @Volatile
+    private var launchedUpscaling = GameUpscaling.DEFAULT
 
     private external fun nativeRequestRedraw()
     private external fun nativePartsTextInputSession(): Int
@@ -517,10 +521,14 @@ class XSystem4Activity : SDLActivity() {
         launchedInstanceKey = (intent?.getStringExtra(EXTRA_INSTANCE_KEY)
             ?: savedInstanceState?.getString(EXTRA_INSTANCE_KEY))
             ?.takeIf { it.isNotBlank() }
+        launchedUpscaling = GameUpscaling.fromKey(
+            intent?.getStringExtra(EXTRA_UPSCALING) ?: savedInstanceState?.getString(EXTRA_UPSCALING)
+        )
         // SDL constructs the surface in super.onCreate(), before the SDL thread calls getArguments().
         // Both must use the same launch-time value, including after a surface recreation.
         launchConfig = DeveloperConfig.load(this)
         GameCatalog.writeRunningTargetFps(this, targetFps)
+        GameCatalog.writeRunningUpscaling(this, launchedUpscaling)
         GameCatalog.writeRunningGameRoot(this, root)
         if (!isLegacySystem3Game) {
             GameCatalog.writeRunningTextEncoding(this, textEncoding)
@@ -601,6 +609,7 @@ class XSystem4Activity : SDLActivity() {
         launchedTextEncoding?.let { outState.putString(EXTRA_TEXT_ENCODING, it) }
         launchedGameFont?.let { outState.putString(EXTRA_GAME_FONT, it) }
         launchedInstanceKey?.let { outState.putString(EXTRA_INSTANCE_KEY, it) }
+        outState.putString(EXTRA_UPSCALING, launchedUpscaling.key)
     }
 
     fun currentGamepadProfileKey(): String? =
@@ -1871,6 +1880,7 @@ class XSystem4Activity : SDLActivity() {
         GameCatalog.writeRunningGameRoot(this, gameRoot)
         val devCfg = launchConfig
         devCfg.applyRenderSettings(SDLActivity::nativeSetenv)
+        SDLActivity.nativeSetenv("ALICEHUB_UPSCALER", launchedUpscaling.key)
         val crashLogPath = java.io.File(getExternalFilesDir(null) ?: filesDir, "crash.log").absolutePath
         SDLActivity.nativeSetenv("XSYSTEM4_CRASH_LOG_PATH", crashLogPath)
         val aiLaunchCfg = AiTranslateConfig.load(this).effectiveForGame(currentAiTranslateGameKey())

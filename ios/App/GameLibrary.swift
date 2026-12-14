@@ -1238,6 +1238,43 @@ final class GameLibrary: ObservableObject {
         }
     }
 
+    enum GameUpscaler: String, CaseIterable, Identifiable {
+        case standard = "default"
+        case anime4k
+        case lanczos
+        case nearest
+
+        static let environmentKey = "ALICEHUB_UPSCALER"
+
+        var id: Self { self }
+
+        var labelKey: String {
+            switch self {
+            case .standard: return "默认"
+            case .anime4k: return "Anime4K"
+            case .lanczos: return "Lanczos"
+            case .nearest: return "最近邻"
+            }
+        }
+    }
+
+    private static func upscalerKey(_ game: Game) -> String { "hub.upscaler." + game.id }
+
+    func upscaler(for game: Game) -> GameUpscaler {
+        let value = UserDefaults.standard.string(forKey: Self.upscalerKey(game))
+        return value.flatMap(GameUpscaler.init(rawValue:)) ?? .standard
+    }
+
+    func setUpscaler(_ upscaler: GameUpscaler, for game: Game) {
+        objectWillChange.send()
+        let key = Self.upscalerKey(game)
+        if upscaler == .standard {
+            UserDefaults.standard.removeObject(forKey: key)
+        } else {
+            UserDefaults.standard.set(upscaler.rawValue, forKey: key)
+        }
+    }
+
     private static func bootEntryKey(_ game: Game) -> String { "hub.system4BootEntry." + game.id }
 
     func bootEntry(for game: Game) -> String {
@@ -1700,6 +1737,7 @@ final class GameLibrary: ObservableObject {
 
         setBootEntry("", for: game)
         setTextEncoding(.auto, for: game)
+        setUpscaler(.standard, for: game)
         if let catalogID = Self.resolvedCatalogID(for: game),
            selectedInstallation(for: catalogID) == game.id {
             setSelectedInstallation(nil, for: catalogID)
@@ -2022,6 +2060,7 @@ final class GameLibrary: ObservableObject {
             let workingDirectory = info.engine == .system4 ? resources.path : game.url.path
             let selectedEncoding: GameTextEncoding = info.engine == .legacySystem3 ? .auto : textEncoding(for: game)
             let arguments = Self.launchArguments(game.url, saves: saves, info: info, textEncoding: selectedEncoding)
+            let selectedUpscaler = upscaler(for: game)
             setenv("XSYSTEM4_HOME", home.path, 1)
             setenv("XSYSTEM4_CRASH_LOG_PATH", logs.appendingPathComponent("crash.log").path, 1)
             Self.setSystemSansFontDefaults()
@@ -2054,6 +2093,8 @@ final class GameLibrary: ObservableObject {
                         self.error = LibraryError.logFile.localizedDescription
                         return
                     }
+                    setenv(GameUpscaler.environmentKey, selectedUpscaler.rawValue, 1)
+                    defer { unsetenv(GameUpscaler.environmentKey) }
                     SDL_SetMainReady()
                     alicehub_ios_begin_game()
                     defer { alicehub_ios_end_game() }

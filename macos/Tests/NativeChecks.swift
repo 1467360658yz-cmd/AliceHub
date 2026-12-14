@@ -22,12 +22,15 @@ import Foundation
         precondition(library.error == nil && library.games.count == 1, "Folder import failed")
         let game = library.games[0]
         precondition(game.engine == .system3)
+        library.setUpscaler(.nearest, for: game)
+        defer { library.setUpscaler(.standard, for: game) }
         let plan = try MacLaunchPlan(game: game, library: library, root: root,
             resources: root.appendingPathComponent("Resources"), binaries: root.appendingPathComponent("MacOS"),
             saves: root.appendingPathComponent("存檔 路徑"), errorFile: root.appendingPathComponent("error.txt"))
         precondition(plan.executable.lastPathComponent == "xsystem35")
         precondition(plan.workingDirectory == game.url)
         precondition(plan.environment["ALICEHUB_GAME_DIR"] == game.url.path)
+        precondition(plan.environment["ALICEHUB_UPSCALER"] == "nearest")
         let bytes = try Data(contentsOf: game.url.appendingPathComponent("testSA.ALD"))
         library.importFolder(source); waitForImport()
         precondition(library.error != nil && library.games.count == 1)
@@ -159,6 +162,13 @@ import Foundation
         let modernR10Game = legacyLib.games.first(where: { $0.url.standardizedFileURL.path == modernR10.standardizedFileURL.path })!
         let legacyR10Game = legacyLib.games.first(where: { $0.url.standardizedFileURL.path == legacyR10.standardizedFileURL.path })!
         precondition(modernR10Game.id == "Rance10" && legacyR10Game.id == "xsystem4/games/Rance10", "IDs: modern=\(modernR10Game.id) legacy=\(legacyR10Game.id)")
+        let modernUpscaler = legacyLib.upscaler(for: modernR10Game)
+        legacyLib.setUpscaler(.lanczos, for: legacyR10Game)
+        precondition(legacyLib.upscaler(for: modernR10Game) == modernUpscaler)
+        let legacyR10Plan = try MacLaunchPlan(game: legacyR10Game, library: legacyLib, root: legacyRoot,
+            resources: legacyRoot.appendingPathComponent("Resources"), binaries: legacyRoot.appendingPathComponent("MacOS"),
+            saves: legacyLib.savesDirectory(for: legacyR10Game), errorFile: legacyRoot.appendingPathComponent("error.txt"))
+        precondition(legacyR10Plan.environment["ALICEHUB_UPSCALER"] == "lanczos")
         // Unambiguous legacy launch preference migration (bootEntry + textEncoding).
         let legacyBootKey = "hub.system4BootEntry.Haruurare"
         let legacyEncKey = "hub.textEncoding.Haruurare"
@@ -175,6 +185,7 @@ import Foundation
         precondition(legacyLib.textEncoding(for: haruGame) == .gbk)
         legacyLib.delete(legacyR10Game)
         precondition(!fm.fileExists(atPath: legacyR10.path) && fm.fileExists(atPath: modernR10.path), "Deleting legacy copy must not delete modern copy")
+        precondition(legacyLib.upscaler(for: legacyR10Game) == .standard)
 
         // exportAllSavesZip + importAllSavesZip preserve ALL locations (modern, same-named legacy, and .launch-entries)
         // losslessly using version 2 manifest, isolate rollback backups per installation, and reject case collisions.

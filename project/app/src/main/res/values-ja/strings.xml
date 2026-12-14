@@ -684,6 +684,11 @@
     <string name="hub_text_encoding_sjis">Shift-JIS</string>
     <string name="hub_text_encoding_gbk">GBK</string>
     <string name="hub_text_encoding_utf8">UTF-8</string>
+    <string name="hub_upscaling">アップスケーリング</string>
+    <string name="hub_upscaling_default">既定</string>
+    <string name="hub_upscaling_anime4k">Anime4K</string>
+    <string name="hub_upscaling_lanczos">Lanczos</string>
+    <string name="hub_upscaling_nearest">最近傍補間</string>
     <string name="hub_instance_vanilla_tag">バニラ</string>
     <string name="hub_create_instance">新規ディレクトリ</string>
     <string name="hub_create_instance_title">ランス10 ディレクトリ新規作成</string>

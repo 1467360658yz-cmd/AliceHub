@@ -205,8 +205,11 @@ void modifier_on_frame(void) {}
 static bool expect_resumed_frame;
 static int resumed_frames;
 static unsigned char expected_resumed_rgba[4]={37,91,173,255};
+static unsigned char *upscale_capture;
 void __real_SDL_GL_SwapWindow(SDL_Window *window);
 void __wrap_SDL_GL_SwapWindow(SDL_Window *window) {
+    if (upscale_capture)
+        glReadPixels(0, 0, 128, 128, GL_RGBA, GL_UNSIGNED_BYTE, upscale_capture);
     if (expect_resumed_frame) {
         unsigned char pixels[128*128*4];
         glReadPixels(0,0,128,128,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
@@ -218,6 +221,89 @@ void __wrap_SDL_GL_SwapWindow(SDL_Window *window) {
         expect_resumed_frame=false;
     }
     __real_SDL_GL_SwapWindow(window);
+}
+static void upscaling_test(void) {
+    unsigned char pixels[8 * 8 * 4];
+    for (int y = 0; y < 8; y++) {
+        for (int x = 0; x < 8; x++) {
+            unsigned char *pixel = pixels + (y * 8 + x) * 4;
+            pixel[0] = x > y ? 212 : 53;
+            pixel[1] = 20 + 25 * y;
+            pixel[2] = 60 + 12 * x;
+            pixel[3] = 255;
+        }
+    }
+    Texture source = {0};
+    gfx_init_texture_with_pixels(&source, 8, 8, pixels);
+    gfx_set_view(&source);
+    gfx_initialized = true;
+
+    const char *modes[] = { "default", "nearest", "lanczos", "anime4k" };
+    unsigned char captures[4][128 * 128 * 4];
+    for (int mode = 0; mode < 4; mode++) {
+        release_upscaler();
+        assert(SDL_setenv("ALICEHUB_UPSCALER", modes[mode], 1) == 0);
+        init_upscaler();
+        assert((upscaler.output.program != 0) == (mode != 0));
+        upscale_capture = captures[mode];
+        int draws_before = draws;
+        gfx_swap();
+        assert(draws - draws_before == (mode == 3 ? 3 : 1));
+        for (int previous = 0; previous < mode; previous++)
+            assert(memcmp(captures[mode], captures[previous], sizeof(captures[mode])) != 0);
+        no_error();
+    }
+    upscale_capture = NULL;
+    // Nearest preserves each texel and the presenter's orientation.
+    for (int y = 0; y < 8; y++) {
+        for (int x = 0; x < 8; x++) {
+            int out = ((127 - (y * 16 + 8)) * 128 + x * 16 + 8) * 4;
+            check_pixels(captures[1] + out, pixels + (y * 8 + x) * 4, 4, 0);
+        }
+    }
+
+    GLuint target = upscaler.framebuffers[0];
+    gfx_swap();
+    assert(upscaler.framebuffers[0] == target);
+
+    // The scene can be restored on a replacement context. The intermediate
+    // textures are disposable, but must produce the same result after rebuild.
+    SDL_GLContext old = sdl.gl.context;
+    gfx_prepare_context_backup();
+    assert(SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0) == 0);
+    SDL_GLContext replacement = SDL_GL_CreateContext(sdl.window);
+    assert(replacement && old != replacement);
+    upscale_capture = captures[0];
+    gfx_restore_window();
+    assert(sdl.gl.context == replacement && glIsFramebuffer(upscaler.framebuffers[0]));
+    check_pixels(captures[0], captures[3], sizeof(captures[0]), 1);
+    SDL_GL_DeleteContext(old);
+
+    // A 2:1 game inside a square viewport has unfiltered black bars.
+    gfx_reset_view();
+    gfx_set_window_logical_size(64, 32);
+    glClearColor(0.25f, 0.5f, 0.75f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    gfx_swap();
+    assert(upscaler.width == 64 && upscaler.height == 32);
+    assert(sdl.viewport.y == 32 && sdl.viewport.h == 64);
+    const unsigned char black[] = {0, 0, 0, 255}, scene[] = {64, 128, 191, 255};
+    for (int y = 0; y < 128; y++)
+        check_pixels(captures[0] + (128 * y + 64) * 4, y < 32 || y >= 96 ? black : scene, 4, 1);
+
+    upscale_capture = NULL;
+    target = upscaler.framebuffers[0];
+    gfx_set_window_logical_size(128, 128);
+    int draws_before = draws;
+    gfx_swap();
+    assert(draws - draws_before == 1); // Anime4K is bypassed at native size.
+    release_upscaler();
+    assert(!glIsFramebuffer(target));
+    assert(SDL_setenv("ALICEHUB_UPSCALER", "default", 1) == 0);
+    gfx_delete_texture(&source);
+    gfx_initialized = false;
+    no_error();
+    puts("PASS: four upscalers, Anime4K context recovery, letterbox resize and native-size bypass");
 }
 static void resume_surface_tests(void) {
     // Keep the production context and its scene texture, but replace the real
@@ -618,8 +704,10 @@ static void sprite_tests(bool activity, bool v2) {
     gfx_init_texture_with_pixels(&c.texture,W,H,input);
     // Use an RGBA offscreen target so clear/output has exact known channels.
     Texture target={0}; gfx_init_texture_blank(&target,S,S);
+    const struct parts initial = p;
     for(int mags=0;mags<(activity?4:1);mags++)for(int flags=0;flags<4;flags++) {
         if (activity) {
+            p = initial; // Each activity loads a fresh part. HLL setters reuse the live part.
             test_activity_scale(&p, flags&1, flags&2, mags&1?-1:1, mags&2?-1:1);
             assert(p.reverse_lr == !!(flags&1) && p.reverse_tb == !!(flags&2));
             assert(p.local.scale.x == (((!v2 && (flags&1)) ^ !!(mags&1)) ? -1 : 1));
@@ -672,44 +760,46 @@ static void parts_color_order_test(void) {
     c.w = 4; c.h = 4;
     gfx_init_texture_with_pixels(&c.texture, 4, 4, white);
     Texture target = {0};
-    gfx_init_texture_blank(&target, 16, 16);
+    // The Parts projection uses the configured game size.
+    const int w = config.view_width, h = config.view_height;
+    gfx_init_texture_blank(&target, w, h);
 
     /* Case 1: Dohna Dohna EXP gauge solid recolor: mul=(0,0,0), add=(71,141,235) -> (71,141,235) */
     p.global.multiply_color = (SDL_Color){0, 0, 0, 255};
-    p.global.add_color = (SDL_Color){71, 141, 235, 0};
+    p.local.add_color = (SDL_Color){71, 141, 235, 0};
     p.sub_color_mode = false;
-    GLuint fb = gfx_set_framebuffer(GL_DRAW_FRAMEBUFFER, &target, 0, 0, 16, 16);
+    GLuint fb = gfx_set_framebuffer(GL_DRAW_FRAMEBUFFER, &target, 0, 0, w, h);
     glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
     test_render_cg(&p, &c);
     gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, fb);
     unsigned char *got = gfx_get_pixels(&target);
     const unsigned char exp1[4] = {71, 141, 235, 255};
-    check_pixels(got + (9 * 16 + 9) * 4, exp1, 4, 1);
+    check_pixels(got + (9 * w + 9) * 4, exp1, 4, 1);
     free(got);
 
     /* Case 2: Dohna Dohna unreached raid route: white * (100,40,60) + (130,130,130) -> (230,170,190) */
     p.global.multiply_color = (SDL_Color){100, 40, 60, 255};
-    p.global.add_color = (SDL_Color){130, 130, 130, 0};
-    fb = gfx_set_framebuffer(GL_DRAW_FRAMEBUFFER, &target, 0, 0, 16, 16);
+    p.local.add_color = (SDL_Color){130, 130, 130, 0};
+    fb = gfx_set_framebuffer(GL_DRAW_FRAMEBUFFER, &target, 0, 0, w, h);
     glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
     test_render_cg(&p, &c);
     gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, fb);
     got = gfx_get_pixels(&target);
     const unsigned char exp2[4] = {230, 170, 190, 255};
-    check_pixels(got + (9 * 16 + 9) * 4, exp2, 4, 1);
+    check_pixels(got + (9 * w + 9) * 4, exp2, 4, 1);
     free(got);
 
     /* Case 3: Subtractive tint: white * (255,0,186) - (0,0,128) -> (255,0,58) */
     p.global.multiply_color = (SDL_Color){255, 0, 186, 255};
-    p.global.add_color = (SDL_Color){0, 0, 128, 0};
+    p.local.add_color = (SDL_Color){0, 0, 128, 0};
     p.sub_color_mode = true;
-    fb = gfx_set_framebuffer(GL_DRAW_FRAMEBUFFER, &target, 0, 0, 16, 16);
+    fb = gfx_set_framebuffer(GL_DRAW_FRAMEBUFFER, &target, 0, 0, w, h);
     glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
     test_render_cg(&p, &c);
     gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, fb);
     got = gfx_get_pixels(&target);
     const unsigned char exp3[4] = {255, 0, 58, 255};
-    check_pixels(got + (9 * 16 + 9) * 4, exp3, 4, 1);
+    check_pixels(got + (9 * w + 9) * 4, exp3, 4, 1);
     free(got);
 
     gfx_delete_texture(&target);
@@ -806,7 +896,9 @@ int main(void) {
     printf("GL_VERSION=%s\nGL_RENDERER=%s\n",glGetString(GL_VERSION),glGetString(GL_RENDERER));
     gles_diagnostic_test();
     sdl.format=SDL_AllocFormat(SDL_PIXELFORMAT_RGBA32); sdl.w=sdl.h=128;
-    gl_initialize(); main_surface_init(128,128); gfx_draw_init(); parts_render_init(); no_error();
+    gl_initialize(); main_surface_init(128,128); no_error();
+    upscaling_test();
+    gfx_draw_init(); parts_render_init(); no_error();
     job_attribute_test();
     parts_color_order_test();
     flat_emitter_origin_tests(); shader3d_tests(); height_detector_gles3_test(); skinned_shader_gles3_test(); disabled_vertex_color_gles3_test(); blur_tests(); straight_alpha_cut_test(); gray_v14_and_fill_shader_tests(); sprite_tests(false,true);

@@ -836,20 +836,27 @@ static bool publish(const char *root, const char *name, const char *record)
     return true;
 }
 
-bool hub_game_boot_get(const char *dir, char entry[HUB_NAME_SIZE])
+static bool read_game_setting(const char *dir, const char *name, char *value, size_t size)
 {
-    char path[HUB_PATH_SIZE], saved[HUB_NAME_SIZE];
-    *entry = '\0';
-    if (!storage_path(path, dir, HUB_BOOT_SETTING, ""))
+    char path[HUB_PATH_SIZE];
+    if (!dir || !*dir || !storage_path(path, dir, name, ""))
         return false;
     FILE *file = boot_regular(path) ? fopen(path, "rb") : NULL;
-    if (!file && storage_path(path, dir, HUB_BOOT_SETTING, ".bak") && boot_regular(path))
+    if (!file && storage_path(path, dir, name, ".bak") && boot_regular(path))
         file = fopen(path, "rb");
     if (!file)
         return false;
-    bool ok = read_line(file, saved, sizeof(saved)) && (!*saved || boot_leaf(saved)) &&
-              fgetc(file) == EOF && !ferror(file);
+    bool ok = read_line(file, value, size) && fgetc(file) == EOF && !ferror(file);
     fclose(file);
+    return ok;
+}
+
+bool hub_game_boot_get(const char *dir, char entry[HUB_NAME_SIZE])
+{
+    char saved[HUB_NAME_SIZE];
+    *entry = '\0';
+    bool ok = read_game_setting(dir, HUB_BOOT_SETTING, saved, sizeof(saved)) &&
+              (!*saved || boot_leaf(saved));
     if (ok)
         strcpy(entry, saved);
     return ok;
@@ -886,17 +893,8 @@ const char *hub_text_encoding_label(HubTextEncoding encoding)
 
 HubTextEncoding hub_game_encoding_get(const char *dir)
 {
-    char path[HUB_PATH_SIZE], saved[32];
-    if (!dir || !*dir || !storage_path(path, dir, HUB_ENCODING_SETTING, ""))
-        return HUB_ENCODING_AUTO;
-    FILE *file = boot_regular(path) ? fopen(path, "rb") : NULL;
-    if (!file && storage_path(path, dir, HUB_ENCODING_SETTING, ".bak") && boot_regular(path))
-        file = fopen(path, "rb");
-    if (!file)
-        return HUB_ENCODING_AUTO;
-    bool ok = read_line(file, saved, sizeof(saved)) && fgetc(file) == EOF && !ferror(file);
-    fclose(file);
-    if (!ok)
+    char saved[32];
+    if (!read_game_setting(dir, HUB_ENCODING_SETTING, saved, sizeof(saved)))
         return HUB_ENCODING_AUTO;
     if (!strcasecmp(saved, "sjis") || !strcasecmp(saved, "shift_jis") ||
         !strcasecmp(saved, "shift-jis") || !strcasecmp(saved, "cp932"))
@@ -920,6 +918,38 @@ bool hub_game_encoding_set(const char *dir, HubTextEncoding encoding)
     case HUB_ENCODING_UTF8: return publish(dir, HUB_ENCODING_SETTING, "utf8\n");
     default: return false;
     }
+}
+
+const char *hub_upscaler_value(HubUpscaler upscaler)
+{
+    static const char *const values[HUB_UPSCALER_COUNT] = {
+        [HUB_UPSCALER_DEFAULT] = "default",
+        [HUB_UPSCALER_ANIME4K] = "anime4k",
+        [HUB_UPSCALER_LANCZOS] = "lanczos",
+        [HUB_UPSCALER_NEAREST] = "nearest",
+    };
+    return (unsigned)upscaler < HUB_UPSCALER_COUNT ? values[upscaler] : NULL;
+}
+
+HubUpscaler hub_game_upscaler_get(const char *dir)
+{
+    char saved[32];
+    if (read_game_setting(dir, HUB_UPSCALER_SETTING, saved, sizeof(saved))) {
+        for (HubUpscaler mode = HUB_UPSCALER_ANIME4K; mode < HUB_UPSCALER_COUNT; ++mode)
+            if (!strcmp(saved, hub_upscaler_value(mode)))
+                return mode;
+    }
+    return HUB_UPSCALER_DEFAULT;
+}
+
+bool hub_game_upscaler_set(const char *dir, HubUpscaler mode)
+{
+    const char *value = hub_upscaler_value(mode);
+    if (!dir || !*dir || !value)
+        return false;
+    char record[32];
+    snprintf(record, sizeof(record), "%s\n", value);
+    return publish(dir, HUB_UPSCALER_SETTING, record);
 }
 
 static atomic_int active_language = HUB_LANG_EN;

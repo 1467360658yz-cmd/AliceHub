@@ -34,9 +34,16 @@ private struct HubLocaleProbe: View {
 
 private var engineLaunches = [String]()
 private var engineSavePaths = [String]()
+private var lastEngineUpscaler: (engine: GameEngine, mode: String?)?
+
+private func recordUpscaler(for engine: GameEngine) {
+    lastEngineUpscaler = (engine, getenv("ALICEHUB_UPSCALER").map { String(cString: $0) })
+}
+
 func xsystem4_main(_ argc: Int32, _ argv: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> Int32 {
     precondition(argc > 1)
     engineLaunches.append(String(cString: argv![Int(argc) - 1]!))
+    recordUpscaler(for: .system4)
     let arguments = (0..<Int(argc)).map { String(cString: argv![$0]!) }
     if let saveOption = arguments.firstIndex(of: "--save-folder"), saveOption + 1 < arguments.count {
         engineSavePaths.append(arguments[saveOption + 1])
@@ -44,10 +51,12 @@ func xsystem4_main(_ argc: Int32, _ argv: UnsafeMutablePointer<UnsafeMutablePoin
     return 0
 }
 func xsystem35_main(_ argc: Int32, _ argv: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> Int32 {
-    fatalError("Library checks must not launch the engine")
+    recordUpscaler(for: .system3)
+    return 0
 }
 func system3_main(_ argc: Int32, _ argv: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> Int32 {
-    fatalError("Library checks must not launch the engine")
+    recordUpscaler(for: .legacySystem3)
+    return 0
 }
 
 @main
@@ -1263,20 +1272,41 @@ struct LibraryChecks {
     static func checkRelaunch(_ documents: URL) throws {
         let library = GameLibrary(documents: documents)
         let originalDirectory = FileManager.default.currentDirectoryPath
-        for name in ["First", "Second"] {
-            let folder = library.gamesDirectory.appendingPathComponent(name)
+        let fixtures: [(name: String, engine: GameEngine, files: [String], upscaler: GameLibrary.GameUpscaler)] = [
+            ("First", .system4, ["First.ain"], .anime4k),
+            ("Classic", .legacySystem3, ["ADISK.DAT", "ACG.DAT"], .nearest),
+            ("Midway", .system3, ["testSA.ALD"], .lanczos),
+            ("Second", .system4, ["Second.ain"], .standard),
+        ]
+        defer {
+            for fixture in fixtures {
+                let folder = library.gamesDirectory.appendingPathComponent(fixture.name)
+                library.setUpscaler(.standard, for: Game(url: folder))
+            }
+        }
+        for fixture in fixtures {
+            let folder = library.gamesDirectory.appendingPathComponent(fixture.name)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let target = folder.appendingPathComponent("\(name).ain")
-            try Data().write(to: target)
-            library.launch(Game(url: folder))
+            for filename in fixture.files {
+                try Data().write(to: folder.appendingPathComponent(filename))
+            }
+            let game = Game(url: folder)
+            library.setUpscaler(fixture.upscaler, for: game)
+            library.launch(game)
             precondition(library.launching)
             let deadline = Date().addingTimeInterval(2)
             while library.launching && Date() < deadline {
                 RunLoop.main.run(until: Date().addingTimeInterval(0.02))
             }
             precondition(!library.launching && library.error == nil)
-            let launchedTarget = engineLaunches.last.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
-            precondition(launchedTarget == target.resolvingSymlinksInPath().path)
+            precondition(lastEngineUpscaler?.engine == fixture.engine)
+            precondition(lastEngineUpscaler?.mode == fixture.upscaler.rawValue)
+            precondition(getenv("ALICEHUB_UPSCALER") == nil)
+            if fixture.engine == .system4 {
+                let target = folder.appendingPathComponent(fixture.files[0])
+                let launchedTarget = engineLaunches.last.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
+                precondition(launchedTarget == target.resolvingSymlinksInPath().path)
+            }
             precondition(FileManager.default.currentDirectoryPath == originalDirectory)
         }
         precondition(engineLaunches.count == 2)

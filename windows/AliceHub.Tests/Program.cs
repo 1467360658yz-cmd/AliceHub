@@ -583,6 +583,8 @@ try
     preferences.PerGameEncodings[externalKeyB] = GameTextEncoding.Utf8;
     preferences.PerGameFontScales[externalKeyA] = 135;
     preferences.PerGameScrollbarScales[externalKeyB] = 240;
+    GameUpscalingSettings.Set(preferences, externalA, preferencesRoot, GameUpscalingSettings.Anime4K);
+    GameUpscalingSettings.Set(preferences, externalB, preferencesRoot, GameUpscalingSettings.Lanczos);
     preferences.Save(preferencesRoot);
     preferences = AppSettings.Load(preferencesRoot);
     Check(preferences.PerGameFonts.ContainsKey(externalKeyA.ToUpperInvariant()) &&
@@ -595,6 +597,14 @@ try
           GameTextEncoding.ResolveEffectiveCliEncoding(preferences, externalA, preferencesRoot) is null &&
           GameTextEncoding.ResolveEffectiveCliEncoding(preferences, externalB, preferencesRoot) == "utf8",
         "Same-name instances resolve independent font and encoding overrides");
+    Check(preferences.PerGameUpscalers.ContainsKey(externalKeyA.ToUpperInvariant()) &&
+          GameUpscalingSettings.Read(preferences, externalA, preferencesRoot) == GameUpscalingSettings.Anime4K &&
+          GameUpscalingSettings.Read(preferences, externalB, preferencesRoot) == GameUpscalingSettings.Lanczos,
+        "Same-name instances keep distinct upscaling modes across settings reloads");
+    GameUpscalingSettings.Set(preferences, externalA, preferencesRoot, GameUpscalingSettings.Default);
+    Check(!preferences.PerGameUpscalers.ContainsKey(externalKeyA) &&
+          GameUpscalingSettings.Read(preferences, externalB, preferencesRoot) == GameUpscalingSettings.Lanczos,
+        "Resetting the selected instance leaves other upscaling settings intact");
     Check(GameFontSettings.DeleteFont(preferencesRoot, secondFont) &&
           GameFontSettings.ResolveFontPath(preferences, externalB, preferencesRoot) is null &&
           File.Exists(Path.Combine(fontLibrary, firstFont)), "Removing a font falls back to default without removing other fonts");
@@ -626,6 +636,37 @@ try
         string key = GamePreferenceKey.Get(game, detectRoot);
         launchSettings.PerGameFonts[key] = launchFontName;
         launchSettings.PerGameEncodings[key] = GameTextEncoding.Utf8;
+    }
+
+    string? inheritedUpscaler = Environment.GetEnvironmentVariable("ALICEHUB_UPSCALER");
+    try
+    {
+        Environment.SetEnvironmentVariable("ALICEHUB_UPSCALER", "inherited");
+        var upscalingSettings = new AppSettings();
+        foreach (var (game, mode) in new[]
+                 {
+                     (local4, GameUpscalingSettings.Anime4K),
+                     (local35, GameUpscalingSettings.Lanczos),
+                     (local3, GameUpscalingSettings.Nearest),
+                 })
+        {
+            Check(!EngineLauncher.BuildLaunchInfo(game, upscalingSettings, detectRoot, fixtureEngineDir)
+                      .Environment.ContainsKey("ALICEHUB_UPSCALER"),
+                $"{game.Engine} default clears the inherited upscaler");
+            GameUpscalingSettings.Set(upscalingSettings, game, detectRoot, mode);
+            Check(EngineLauncher.BuildLaunchInfo(game, upscalingSettings, detectRoot, fixtureEngineDir)
+                      .Environment["ALICEHUB_UPSCALER"] == mode,
+                $"{game.Engine} launches with its configured upscaler");
+        }
+
+        upscalingSettings.PerGameUpscalers[localKey] = "unknown";
+        Check(!EngineLauncher.BuildLaunchInfo(local4, upscalingSettings, detectRoot, fixtureEngineDir)
+                  .Environment.ContainsKey("ALICEHUB_UPSCALER"),
+            "An unrecognized mode clears the inherited upscaler");
+    }
+    finally
+    {
+        Environment.SetEnvironmentVariable("ALICEHUB_UPSCALER", inheritedUpscaler);
     }
 
     string modifierPath = Path.Combine(detectRoot, "xsystem4", "modifier_config.json");

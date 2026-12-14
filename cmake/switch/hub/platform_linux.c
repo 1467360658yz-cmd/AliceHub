@@ -1309,6 +1309,7 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
         {"ALICEHUB_ROOT", hub_root()},
         {"ALICEHUB_ASSET_DIR", asset_dir},
         {"ALICEHUB_GAME_DIR", game_dir},
+        {"ALICEHUB_UPSCALER", hub_upscaler_value(hub_game_upscaler_get(game_dir))},
         {"ALICEHUB_ERROR_FILE", err_file},
         {"XSYSTEM4_HOME", xs4_home},
         {"XSYS4_MOD_CONFIG_FILE", has_xs4_mod_cfg ? xs4_mod_cfg : NULL},

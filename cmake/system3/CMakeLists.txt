@@ -7058,6 +7058,7 @@ file(READ "${orig_ags_cpp}" patched_ags_cpp)
 alicehub_patch_replace(patched_ags_cpp
   [=[#include "fileio.h"]=]
   [=[#include "fileio.h"
+#include "../sdl_upscaler.h"
 #include <vector>
 #ifndef _WIN32
 #include <dirent.h>
@@ -7072,6 +7073,11 @@ alicehub_patch_replace(patched_ags_cpp
 #endif
 	SDL_RenderSetLogicalSize(g_renderer, window_width, window_height);]=]
   "AGS::AGS skip SDL_SetWindowSize on mobile")
+alicehub_patch_replace(patched_ags_cpp
+  [=[	sdlTexture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, screen_width, screen_height);]=]
+  [=[	sdlTexture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, screen_width, screen_height);
+	sdl_upscaler_reset(&upscaler, sdlTexture);]=]
+  "AGS::AGS initialize the game upscaler")
 alicehub_patch_replace(patched_ags_cpp
   [=[	// フォント
 	TTF_Init();
@@ -7183,6 +7189,7 @@ void ags_ttf_glyph_cache_clear();
 
 namespace {
 std::vector<uint8_t> g_font_data;
+SdlUpscaler upscaler = {};
 bool g_ags_force_present = true;
 bool g_ags_backgrounded = false;
 bool g_ags_textures_lost = false;
@@ -7306,6 +7313,7 @@ alicehub_patch_replace(patched_ags_cpp
 		SDL_DestroyTexture(scanline_texture);
 		scanline_texture = NULL;
 	}
+	sdl_upscaler_reset(&upscaler, NULL);
 	if (sdlTexture) {
 		SDL_DestroyTexture(sdlTexture);
 		sdlTexture = NULL;
@@ -7365,6 +7373,7 @@ alicehub_patch_replace(patched_ags_cpp
 #endif
 		SDL_RenderSetLogicalSize(g_renderer, window_width, window_height);
 		sdlTexture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, screen_width, screen_height);
+		sdl_upscaler_reset(&upscaler, sdlTexture);
 		g_ags_tex_w = sdlTexture ? screen_width : 0;
 		g_ags_tex_h = sdlTexture ? screen_height : 0;
 		if (had_scanline) {
@@ -7390,8 +7399,11 @@ alicehub_patch_replace(patched_ags_cpp
 		SDL_Surface *sf = NULL;
 		if (SDL_LockTextureToSurface(sdlTexture, &dirty_rect, &sf) != 0 || !sf)
 			return;
-		SDL_BlitSurface(hBmpScreen[0], &dirty_rect, sf, NULL);
+		const int result = SDL_BlitSurface(hBmpScreen[0], &dirty_rect, sf, NULL);
 		SDL_UnlockTexture(sdlTexture);
+		if (result != 0)
+			return;
+		sdl_upscaler_dirty(&upscaler, &dirty_rect);
 		dirty_rect = {};
 	}
 	g_ags_force_present = false;
@@ -7400,6 +7412,11 @@ alicehub_patch_replace(patched_ags_cpp
 	g_ags_last_scroll = scroll;
 	g_ags_last_scanline = scanline_texture;]=]
   "AGS::update_screen dirty-gated present, background guard, texture resize/reset recovery")
+alicehub_patch_replace(patched_ags_cpp
+  [=[	SDL_RenderCopy(g_renderer, sdlTexture, &src, &dest);]=]
+  [=[	SDL_Texture *display = sdl_upscaler_texture(&upscaler, g_renderer, sdlTexture, hBmpScreen[0], &src);
+	SDL_RenderCopy(g_renderer, display, &src, &dest);]=]
+  "AGS::update_screen upscale the scrolled game image before fades, scanlines and controls")
 alicehub_patch_replace(patched_ags_cpp
   [=[void AGS::fade_out(int duration_ms, bool white)
 {
@@ -8373,6 +8390,7 @@ void texthook_keywait(void) {
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/texthook.cpp" CONTENT "${patched_texthook_cpp}" @ONLY)
 
 target_sources(system3 PRIVATE
+  ../sdl_upscaler.c
   platform.cpp
   system3_modifier.cpp
   "${sdlmain_source}"

@@ -471,6 +471,7 @@ static int launch_game(const char *game, char *target, char *save)
 {
     SDL_SetMainReady();
     switch_controls_load(ALICEHUB_ENGINE, game);
+    setenv("ALICEHUB_UPSCALER", hub_upscaler_value(hub_game_upscaler_get(game)), 1);
 #if defined(ALICEHUB_SWITCH_XSYSTEM4)
     setenv("XSYSTEM4_HOME", ROOT, 1);
     setenv("XSYS4_MOD_CONFIG_FILE", ROOT "/modifier_config.json", 1);

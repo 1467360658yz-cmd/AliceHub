@@ -120,6 +120,15 @@
                 </StackPanel>
             </Border>
 
+            <Border x:Name="UpscalingCard" Style="{StaticResource HubCard}" Padding="18" Visibility="Collapsed">
+                <StackPanel Spacing="8">
+                    <ComboBox x:Name="UpscalingCombo" HorizontalAlignment="Stretch"
+                              SelectionChanged="UpscalingCombo_SelectionChanged" />
+                    <TextBlock x:Name="UpscalingHint" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                               Style="{ThemeResource CaptionTextBlockStyle}" TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+
             <!-- System 4 Launch Entry Card (F09) -->
             <Border x:Name="BootEntryCard" Style="{StaticResource HubCard}" Padding="18" Visibility="Collapsed">
                 <StackPanel Spacing="12">

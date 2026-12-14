@@ -1298,6 +1298,10 @@
 	<string>文件：%@</string>
 	<key>文字编码</key>
 	<string>文字編碼</string>
+	<key>画面超分</key>
+	<string>畫面超解析度</string>
+	<key>最近邻</key>
+	<string>最近鄰</string>
 	<key>斗神都市</key>
 	<string>鬥神都市</string>
 	<key>斗神都市 III</key>

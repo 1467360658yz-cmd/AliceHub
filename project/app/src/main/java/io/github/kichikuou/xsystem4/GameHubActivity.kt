@@ -149,6 +149,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         }
         findViewById<View>(R.id.btn_hub_switch_boot_entry).setOnClickListener { showBootEntryDialog() }
         findViewById<View>(R.id.btn_hub_text_encoding).setOnClickListener { showTextEncodingDialog() }
+        findViewById<View>(R.id.btn_hub_upscaling).setOnClickListener { showUpscalingDialog() }
         findViewById<View>(R.id.btn_hub_play).setOnClickListener { onPrimaryPlayClicked() }
         findViewById<View>(R.id.btn_hub_online_install).setOnClickListener { openOnlineInstall() }
         findViewById<View>(R.id.btn_hub_local_install).setOnClickListener { openLocalInstall() }
@@ -525,7 +526,12 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         uncBtn.setText(if (uncensoredInstalled) R.string.uncensored_patch_row_installed else R.string.uncensored_patch_title)
     }
 
-    private fun applyRunningStatusUi(curItem: Item?, isRunning: Boolean, isInstallingHere: Boolean) {
+    private fun applyRunningStatusUi(
+        curItem: Item?,
+        isRunning: Boolean,
+        isInstallingHere: Boolean,
+        upscalingChanged: Boolean
+    ) {
         val statusView = findViewById<TextView>(R.id.hub_status)
         val statusText: String
         val statusTone: UiKit.Tone
@@ -563,9 +569,13 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         val playFgColor = UiKit.contrastOn(playBgColor)
         playBtn.setTextColor(playFgColor)
         if (curItem != null) {
+            val labelRes = if (isRunning && !upscalingChanged) {
+                R.string.hub_btn_resume_game
+            } else {
+                R.string.hub_btn_start_game
+            }
             playBtn.text = UiKit.iconLabel(
-                this, R.drawable.ic_play_arrow, playFgColor,
-                getString(if (isRunning) R.string.hub_btn_resume_game else R.string.hub_btn_start_game)
+                this, R.drawable.ic_play_arrow, playFgColor, getString(labelRes)
             )
         } else {
             playBtn.text = UiKit.iconLabel(
@@ -586,7 +596,8 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         for (id in intArrayOf(
             R.id.btn_hub_switch_instance,
             R.id.btn_hub_switch_boot_entry,
-            R.id.btn_hub_text_encoding
+            R.id.btn_hub_text_encoding,
+            R.id.btn_hub_upscaling
         )) {
             findViewById<Button>(id)?.let { UiKit.styleTonalAccentButton(it, descriptor.accentColor) }
         }
@@ -610,12 +621,18 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         val touchEngine = resolveHubTouchEngine(curItem)
         val isLegacySystem3 = touchEngine == TouchGuideEngine.LEGACY_SYSTEM_3
         val isSys3x = isLegacySystem3 || touchEngine == TouchGuideEngine.SYSTEM_35
+        val upscaling = curItem?.takeIf { it.error == null }
+            ?.let { GameUpscaling.get(this, LinkedGameStorage.resolveSaveDirBaseName(this, it.path)) }
+        findViewById<View>(R.id.hub_upscaling_row).visibility = if (upscaling == null) View.GONE else View.VISIBLE
+        findViewById<TextView>(R.id.hub_upscaling_value).text = upscaling?.let { getString(it.labelRes) }.orEmpty()
 
         // Coalesce running-process IPC into a single call and avoid sync disk probes when not running.
         val runningState = GameCatalog.getRunningGameState(this)
         val isRunningSameRoot = curItem != null &&
             runningState.running &&
             runningState.root == curItem.path.path
+        val upscalingChanged = isRunningSameRoot && upscaling != null &&
+            upscaling != GameUpscaling.fromKey(runningState.upscaling)
         val needsAsyncLaunchTargetCheck = isRunningSameRoot && !isSys3x && runningState.launchTarget != null
         val initialIsRunning = isRunningSameRoot && (
             isSys3x ||
@@ -626,7 +643,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
                 }
             )
         val isInstallingHere = isInstallingCurrentHubGame()
-        applyRunningStatusUi(curItem, initialIsRunning, isInstallingHere)
+        applyRunningStatusUi(curItem, initialIsRunning, isInstallingHere, upscalingChanged)
 
         val translationView = findViewById<TextView>(R.id.hub_translation_badge)
         val modInfo = if (curItem != null) gameList.getInstalledModInfo(curItem) else null
@@ -764,7 +781,7 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
                 if (needsAsyncLaunchTargetCheck && freshSelectedTarget != null) {
                     val exactRunning = runningState.launchTarget == freshSelectedTarget
                     if (exactRunning != initialIsRunning) {
-                        applyRunningStatusUi(selectedItem, exactRunning, isInstallingCurrentHubGame())
+                        applyRunningStatusUi(selectedItem, exactRunning, isInstallingCurrentHubGame(), upscalingChanged)
                     }
                 }
             }
@@ -924,6 +941,30 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
                     val chosen = values.getOrElse(which) { GameTextEncoding.AUTO }
                     GameTextEncoding.set(this, item.path, chosen)
                     refreshUi()
+                    dlg.dismiss()
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        )
+    }
+
+    private fun showUpscalingDialog() {
+        if (isFinishing || isDestroyed) return
+        val item = selectedItem ?: return
+        if (item.error != null) return
+        val instanceKey = LinkedGameStorage.resolveSaveDirBaseName(this, item.path)
+        val modes = GameUpscaling.values()
+        val current = GameUpscaling.get(this, instanceKey)
+        val labels = Array(modes.size) { getString(modes[it].labelRes) }
+        trackDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.hub_upscaling)
+                .setSingleChoiceItems(labels, modes.indexOf(current)) { dlg, which ->
+                    val chosen = modes[which]
+                    if (chosen != current) {
+                        GameUpscaling.set(this, instanceKey, chosen)
+                        refreshUi()
+                    }
                     dlg.dismiss()
                 }
                 .setNegativeButton(R.string.cancel, null)

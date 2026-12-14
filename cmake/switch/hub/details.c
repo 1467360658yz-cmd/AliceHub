@@ -17,10 +17,26 @@ static const char *encoding_display_label(HubTextEncoding encoding)
     return hub_text_encoding_label(encoding);
 }
 
+static const char *upscaler_title(void)
+{
+    return hub_tr("画面超分辨率", "画面アップスケーリング", "Image upscaling");
+}
+
+static const char *upscaler_display_label(HubUpscaler mode)
+{
+    switch (mode) {
+    case HUB_UPSCALER_ANIME4K: return "Anime4K";
+    case HUB_UPSCALER_LANCZOS: return "Lanczos";
+    case HUB_UPSCALER_NEAREST: return hub_tr("最近邻", "最近傍補間", "Nearest neighbor");
+    default: return hub_tr("默认", "既定", "Default");
+    }
+}
+
 static HubBootEntries entries;
 static bool loaded;
 static size_t selected;
 static HubTextEncoding selected_encoding;
+static HubUpscaler selected_upscaler;
 static const HubActionEntry *cached_actions[32];
 static size_t cached_action_count;
 static bool cached_actions_valid;
@@ -31,6 +47,7 @@ void hub_details_invalidate(void)
     loaded = false;
     selected = 0;
     selected_encoding = HUB_ENCODING_AUTO;
+    selected_upscaler = HUB_UPSCALER_DEFAULT;
     cached_action_count = 0;
     cached_actions_valid = false;
 }
@@ -48,6 +65,7 @@ static void load_entries(const HubGame *game)
         return;
     if (supports_encoding_override(game))
         selected_encoding = hub_game_encoding_get(dir);
+    selected_upscaler = hub_game_upscaler_get(dir);
     if (game->engine != HUB_XSYSTEM4 ||
         !hub_system4_boot_entries(dir, &entries) || !hub_game_boot_get(dir, entry))
         return;
@@ -68,9 +86,14 @@ static size_t encoding_row_index(void)
     return STATIC_COUNT + (entries.count != 0);
 }
 
-static size_t first_action(const HubGame *game)
+static size_t upscaler_row_index(const HubGame *game)
 {
     return encoding_row_index() + (supports_encoding_override(game) ? 1 : 0);
+}
+
+static size_t first_action(const HubGame *game)
+{
+    return upscaler_row_index(game) + 1;
 }
 
 typedef struct {
@@ -109,6 +132,8 @@ static HubItem item(const void *data, size_t index)
                 hub_tr("文字编码", "文字コード", "Text encoding"),
                 encoding_display_label(selected_encoding)
             };
+        if (index == upscaler_row_index(details->game))
+            return (HubItem){upscaler_title(), upscaler_display_label(selected_upscaler)};
     }
     size_t action_index = index - first_action(details->game);
     const HubActionEntry *entry = action_index < cached_action_count ? cached_actions[action_index] : NULL;
@@ -168,6 +193,8 @@ static bool input(HubApp *app, size_t *focus, const HubGame *game, HubInput even
         hub_push(app, "details.boot", game);
     } else if (supports_encoding_override(game) && *focus == encoding_row_index()) {
         hub_push(app, "details.encoding", game);
+    } else if (*focus == upscaler_row_index(game)) {
+        hub_push(app, "details.upscaler", game);
     } else {
         ensure_actions(app, game);
         size_t action_index = *focus - first_action(game);
@@ -252,12 +279,50 @@ static bool encoding_input(HubApp *app, size_t *focus, const HubGame *game, HubI
     return true;
 }
 
+static HubItem upscaler_item(const void *unused, size_t index)
+{
+    (void)unused;
+    return (HubItem){upscaler_display_label((HubUpscaler)index),
+                     index == (size_t)selected_upscaler ? hub_tr("当前已选", "選択中", "Selected") : NULL};
+}
+
+static void upscaler_draw(HubApp *app, size_t *focus, const HubGame *game)
+{
+    if (*focus >= HUB_UPSCALER_COUNT)
+        *focus = (size_t)selected_upscaler;
+    hub_heading(app, upscaler_title(), game->name);
+    hub_list(app, HUB_UPSCALER_COUNT, *focus, upscaler_item, NULL);
+    hub_hints(app, hub_tr("选择", "決定", "Select"), hub_tr("返回", "戻る", "Back"), NULL);
+}
+
+static bool upscaler_input(HubApp *app, size_t *focus, const HubGame *game, HubInput event)
+{
+    if (event != HUB_CONFIRM)
+        return hub_move_focus(focus, HUB_UPSCALER_COUNT, 1, 5, event);
+    if (*focus >= HUB_UPSCALER_COUNT)
+        return true;
+    char dir[HUB_PATH_SIZE];
+    HubUpscaler next = (HubUpscaler)*focus;
+    if (next != selected_upscaler &&
+        (!hub_game_path(hub_root(), game, dir) || !hub_game_upscaler_set(dir, next))) {
+        hub_dialog(app,
+                   hub_tr("无法保存超分辨率设置", "アップスケーリング設定を保存できません", "Could not save upscaling setting"),
+                   hub_tr("请检查存储目录是否可写。", "ストレージが書き込み可能か確認してください。", "Check that storage is writable."));
+        return true;
+    }
+    selected_upscaler = next;
+    hub_pop(app);
+    return true;
+}
+
 bool hub_register_details_screen(HubApp *app)
 {
     static const HubScreen screen = {"details", draw, input};
     static const HubScreen boot = {"details.boot", boot_draw, boot_input};
     static const HubScreen encoding = {"details.encoding", encoding_draw, encoding_input};
+    static const HubScreen upscaler = {"details.upscaler", upscaler_draw, upscaler_input};
     return hub_register_screen(app, &screen) &&
            hub_register_screen(app, &boot) &&
-           hub_register_screen(app, &encoding);
+           hub_register_screen(app, &encoding) &&
+           hub_register_screen(app, &upscaler);
 }

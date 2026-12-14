@@ -691,6 +691,10 @@ static void gfx_render(struct gfx_render_job *job) {
     (void)job;
     render_saw_clean_state = (!gl_scissor && !gl_depth && !gl_cull && !gl_blend);
 }
+static void render_game_view(struct gfx_render_job *job, const Texture *source) {
+    (void)source;
+    gfx_render(job);
+}
 static bool gfx_remap_texture(Texture *t) { (void)t; return true; }
 static void gfx_refresh_viewport_if_needed(void) {}
 static void gfx_update_frame_rate_counter(void) {}

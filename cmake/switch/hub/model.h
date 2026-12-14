@@ -29,6 +29,7 @@ const char *hub_root(void);
 #define HUB_PATH_SIZE 512
 #define HUB_BOOT_SETTING ".alicehub-launch-entry"
 #define HUB_ENCODING_SETTING ".alicehub-text-encoding"
+#define HUB_UPSCALER_SETTING ".alicehub-upscaler"
 #define HUB_ENTRY_SAVES ".launch-entries"
 #define HUB_DSR_SUFFIX "__SaveDataDSR"
 
@@ -79,6 +80,13 @@ typedef enum {
     HUB_ENCODING_UTF8,
     HUB_ENCODING_COUNT
 } HubTextEncoding;
+typedef enum {
+    HUB_UPSCALER_DEFAULT,
+    HUB_UPSCALER_ANIME4K,
+    HUB_UPSCALER_LANCZOS,
+    HUB_UPSCALER_NEAREST,
+    HUB_UPSCALER_COUNT
+} HubUpscaler;
 
 typedef struct {
     HubGame game;
@@ -98,6 +106,9 @@ HubTextEncoding hub_game_encoding_get(const char *dir);
 bool hub_game_encoding_set(const char *dir, HubTextEncoding encoding);
 const char *hub_text_encoding_cli(HubTextEncoding encoding);
 const char *hub_text_encoding_label(HubTextEncoding encoding);
+HubUpscaler hub_game_upscaler_get(const char *dir);
+bool hub_game_upscaler_set(const char *dir, HubUpscaler upscaler);
+const char *hub_upscaler_value(HubUpscaler upscaler);
 bool hub_system4_resolve(const char *dir, char target[HUB_PATH_SIZE], bool *uses_dsr);
 bool hub_system4_has_daisengoku_entry(const char *dir, bool *has_dsr);
 bool hub_system4_save_key(const char *name, const char *dir, const char *target,

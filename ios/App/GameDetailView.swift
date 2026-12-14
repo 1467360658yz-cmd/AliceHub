@@ -254,6 +254,7 @@ struct GameDetailView: View {
                     }.buttonStyle(HubPrimaryButton()).padding(.top, 8)
                     bootEntryPicker(for: active, entries: state?.bootEntries ?? [])
                     textEncodingPicker(for: active)
+                    upscalerPicker(for: active)
                 }.frame(maxWidth: .infinity).modifier(HubCard())
 
                 VStack(alignment: .leading, spacing: 12) {
@@ -545,6 +546,29 @@ struct GameDetailView: View {
             }
             .padding(.top, 4)
         }
+    }
+
+    private func upscalerPicker(for game: Game) -> some View {
+        HStack(spacing: 10) {
+            Label(localized("画面超分"), systemImage: "sparkles")
+                .font(.subheadline)
+                .foregroundColor(HubTheme.text)
+                .accessibilityHidden(true)
+            Spacer()
+            Picker(selection: Binding(
+                get: { library.upscaler(for: game) },
+                set: { library.setUpscaler($0, for: game) }
+            )) {
+                ForEach(GameLibrary.GameUpscaler.allCases) { option in
+                    Text(localized(option.labelKey)).tag(option)
+                }
+            } label: {
+                Text(localized("画面超分"))
+            }
+            .pickerStyle(.menu)
+            .labelsHidden()
+        }
+        .padding(.top, 4)
     }
 
     private func instanceStatusBadge(_ item: Game) -> String {

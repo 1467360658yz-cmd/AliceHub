@@ -684,6 +684,11 @@
     <string name="hub_text_encoding_sjis">Shift-JIS</string>
     <string name="hub_text_encoding_gbk">GBK</string>
     <string name="hub_text_encoding_utf8">UTF-8</string>
+    <string name="hub_upscaling">画面超分</string>
+    <string name="hub_upscaling_default">默认</string>
+    <string name="hub_upscaling_anime4k">Anime4K</string>
+    <string name="hub_upscaling_lanczos">Lanczos</string>
+    <string name="hub_upscaling_nearest">最近邻</string>
     <string name="hub_instance_vanilla_tag">原版</string>
     <string name="hub_create_instance">新建目录</string>
     <string name="hub_create_instance_title">新建兰斯10目录</string>
