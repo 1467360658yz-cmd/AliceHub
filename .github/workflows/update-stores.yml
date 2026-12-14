@@ -128,16 +128,23 @@ jobs:
             fi
           done
 
-          # Optional Linux AppImage asset (non-fatal if absent on older releases)
+          # Optional Steam Deck AppImage (SDL / gamepad build, named "Linux" before the rename)
+          # and Linux Flatpak bundle (KDE desktop client); both non-fatal if absent on older releases.
           gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" \
             --pattern '*.AppImage' \
+            --pattern '*-linux-x86_64.flatpak' \
             --dir "${DL_DIR}" || true
-          APPIMAGE=$(ls -1 "${DL_DIR}"/*.AppImage 2>/dev/null | head -n 1 || true)
+          APPIMAGE=$(ls -1 "${DL_DIR}"/*-steamdeck-x86_64.AppImage 2>/dev/null | head -n 1 || true)
+          if [ -z "${APPIMAGE}" ]; then
+            APPIMAGE=$(ls -1 "${DL_DIR}"/*.AppImage 2>/dev/null | head -n 1 || true)
+          fi
+          LINUX_FLATPAK=$(ls -1 "${DL_DIR}"/*-linux-x86_64.flatpak 2>/dev/null | head -n 1 || true)
 
           echo "apk=${APK}" >> "$GITHUB_OUTPUT"
           echo "ipa=${IPA}" >> "$GITHUB_OUTPUT"
           echo "switch_zip=${SWZIP}" >> "$GITHUB_OUTPUT"
           echo "appimage=${APPIMAGE}" >> "$GITHUB_OUTPUT"
+          echo "linux_flatpak=${LINUX_FLATPAK}" >> "$GITHUB_OUTPUT"
 
       - name: Build F-Droid, SideStore, and HBAS repositories
         if: steps.rel.outputs.skip != 'true'
@@ -154,6 +161,7 @@ jobs:
           MACOS_PATH: ${{ steps.assets.outputs.macos }}
           WINDOWS_PATH: ${{ steps.assets.outputs.windows }}
           APPIMAGE_PATH: ${{ steps.assets.outputs.appimage }}
+          LINUX_FLATPAK_PATH: ${{ steps.assets.outputs.linux_flatpak }}
         run: |
           KS_PATH="${RUNNER_TEMP}/fdroid-repo-keystore.p12"
           printf '%s' "${FDROID_KEYSTORE_BASE64}" | base64 -d > "${KS_PATH}"
@@ -164,7 +172,10 @@ jobs:
           if [ -n "$MACOS_PATH" ]; then EXTRA_ARGS+=(--macos "$MACOS_PATH"); fi
           if [ -n "$WINDOWS_PATH" ]; then EXTRA_ARGS+=(--windows "$WINDOWS_PATH"); fi
           if [ -n "${APPIMAGE_PATH:-}" ] && [ -f "${APPIMAGE_PATH}" ]; then
-            EXTRA_ARGS+=(--appimage "${APPIMAGE_PATH}")
+            EXTRA_ARGS+=(--steamdeck-appimage "${APPIMAGE_PATH}")
+          fi
+          if [ -n "${LINUX_FLATPAK_PATH:-}" ] && [ -f "${LINUX_FLATPAK_PATH}" ]; then
+            EXTRA_ARGS+=(--linux-flatpak "${LINUX_FLATPAK_PATH}")
           fi
           python3 scripts/build_stores.py \
             --tag "${TAG}" \
@@ -197,6 +208,7 @@ jobs:
           MACOS_PATH: ${{ steps.assets.outputs.macos }}
           WINDOWS_PATH: ${{ steps.assets.outputs.windows }}
           APPIMAGE_PATH: ${{ steps.assets.outputs.appimage }}
+          LINUX_FLATPAK_PATH: ${{ steps.assets.outputs.linux_flatpak }}
         run: |
           python3 - << 'PY'
           import hashlib, json, os, time, urllib.parse, urllib.request
@@ -222,7 +234,13 @@ jobs:
           hb = json.loads(get("/hbas/repo.json"))
           assert hb["packages"][0]["version"] == tag, f"Expected HBAS version {tag}, got {hb['packages'][0]['version']}"
 
-          for platform, var in (("linux", "APPIMAGE_PATH"), ("macos", "MACOS_PATH"), ("windows", "WINDOWS_PATH")):
+          if os.environ.get("APPIMAGE_PATH"):
+              # Legacy alias for pre-rename Steam Deck hubs: same metadata as /steamdeck/latest.json.
+              legacy = json.loads(get("/linux/latest.json"))
+              assert legacy["version"] == tag and legacy["filename"] == os.path.basename(os.environ["APPIMAGE_PATH"])
+              assert legacy["filename"].endswith(".AppImage")
+              print("Verified legacy /linux/latest.json alias")
+          for platform, var in (("steamdeck", "APPIMAGE_PATH"), ("linux-flatpak", "LINUX_FLATPAK_PATH"), ("macos", "MACOS_PATH"), ("windows", "WINDOWS_PATH")):
               if not os.environ.get(var):
                   continue
               meta = json.loads(get(f"/{platform}/latest.json"))

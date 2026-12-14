@@ -917,6 +917,22 @@ def build_desktop_asset(
     return meta
 
 
+def write_legacy_linux_alias(out_root: Path, steamdeck_meta: dict[str, Any]) -> None:
+    """Keep /linux/latest.json for Steam Deck hubs released before the Linux / Steam Deck rename.
+
+    Those builds poll /linux/latest.json and expect an AppImage there, so the alias carries the
+    Steam Deck AppImage metadata (downloadUrl stays under /steamdeck/, no second copy is uploaded).
+    The KDE desktop client ("Linux") is published under /linux-flatpak/ instead.
+    """
+    directory = out_root / "linux"
+    directory.mkdir(parents=True, exist_ok=True)
+    meta = dict(steamdeck_meta)
+    meta["legacyAliasOf"] = "steamdeck"
+    (directory / "latest.json").write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+
 def write_store_landing(out_root: Path, base_url: str, website_url: str, summary: dict[str, Any]) -> None:
     fd = summary["fdroid"]
     alt = summary["altstore"]
@@ -927,13 +943,16 @@ def write_store_landing(out_root: Path, base_url: str, website_url: str, summary
     for key, name, package, instructions in (
         ("macos", "macOS", "ZIP", "适用于 macOS 13 及以上的 Apple Silicon 机型。解压后将 AliceHub 拖入“应用程序”文件夹。"),
         ("windows", "Windows", "EXE", "适用于 Windows 10（内部版本 19041 及以上）和 Windows 11 x64。双击安装包，按提示安装。"),
-        ("linux", "Linux", "AppImage", "适用于 Ubuntu 22.04+ / Debian 12+ / Arch / Fedora / Steam Deck。"),
+        ("linux-flatpak", "Linux", "Flatpak", "KDE / Kirigami 桌面客户端，功能与 Windows / macOS 版一致；适用于 x86_64 桌面发行版（需 Flatpak 及 Flathub 的 org.kde.Platform 6.8 运行时）。"),
+        ("steamdeck", "Steam Deck", "AppImage", "手柄优先的掌机界面（与 Switch 版同一套 UI），适用于 Steam Deck / SteamOS 及其他 x86_64 Linux 掌机。"),
     ):
         asset = summary.get(key)
         if not asset:
             continue
-        if key == "linux":
+        if key == "steamdeck":
             instructions += f"下载后执行 <code>chmod +x {asset['filename']} &amp;&amp; ./{asset['filename']}</code>。"
+        elif key == "linux-flatpak":
+            instructions += f"下载后执行 <code>flatpak install --user {asset['filename']}</code>。"
         title_suffix += f" / {name}"
         sub_platforms += f" · {name} ({package})"
         size_mib = f"{asset['size'] / (1024 * 1024):.1f} MiB"
@@ -1031,7 +1050,10 @@ def main() -> int:
     ap.add_argument("--switch-zip", required=True, type=Path, help="Path to Switch NRO zip")
     ap.add_argument("--macos", type=Path, help="Apple Silicon ZIP")
     ap.add_argument("--windows", type=Path, help="Windows x64 installer")
-    ap.add_argument("--appimage", type=Path, default=None, help="Optional path to Linux x86_64 AppImage")
+    ap.add_argument("--steamdeck-appimage", "--appimage", dest="steamdeck_appimage", type=Path, default=None,
+                    help="Optional Steam Deck (SDL / gamepad) x86_64 AppImage; --appimage is the pre-rename alias")
+    ap.add_argument("--linux-flatpak", type=Path, default=None,
+                    help="Optional Linux (KDE desktop client) x86_64 Flatpak bundle")
     ap.add_argument("--out", required=True, type=Path, help="Output staging directory")
     ap.add_argument("--base-url", default=DEFAULT_BASE_URL, help="Public HTTPS base URL of the store")
     ap.add_argument("--github-repo", default=DEFAULT_GITHUB_REPO)
@@ -1099,7 +1121,12 @@ def main() -> int:
         ),
     }
 
-    for platform, source in (("linux", args.appimage), ("macos", args.macos), ("windows", args.windows)):
+    for platform, source in (
+        ("steamdeck", args.steamdeck_appimage),
+        ("linux-flatpak", args.linux_flatpak),
+        ("macos", args.macos),
+        ("windows", args.windows),
+    ):
         if source is None:
             continue
         summary[platform] = build_desktop_asset(
@@ -1111,6 +1138,8 @@ def main() -> int:
             platform=platform,
             source=source,
         )
+    if "steamdeck" in summary:
+        write_legacy_linux_alias(args.out, summary["steamdeck"])
 
     write_store_landing(args.out, args.base_url, args.website_url, summary)
     (args.out / "build-summary.json").write_text(
