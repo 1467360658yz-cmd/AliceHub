@@ -1,6 +1,6 @@
-# Flatpak manifest for the KDE desktop client + the upstream Linux engines.
+# Flatpak manifest for AliceHub "Linux" (KDE desktop client) + the engines from the Steam Deck build (cmake/linux).
 #   flatpak-builder --user --install --force-clean build-flatpak linux-desktop/packaging/org.alicehub.AliceHub.yml
-# The engine module uses the same cmake/linux build as the AppImage; it downloads its pinned
+# The engine module uses the same cmake/linux build as the Steam Deck AppImage; it downloads its pinned
 # third-party sources (SDL2, SDL_mixer, libarchive, curl, mbedTLS, cglm) with CMake FetchContent,
 # so that module needs network during the build (build-args: --share=network). A Flathub
 # submission would list those archives as flatpak sources instead.
