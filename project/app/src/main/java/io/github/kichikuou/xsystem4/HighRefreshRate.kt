@@ -11,23 +11,19 @@ import android.view.Display
 import android.view.Window
 
 /**
- * Requests high refresh rate (targeting 120 Hz at the current physical resolution)
- * continuously for all UI activities and dialogs, independent of the game's FPS cap.
+ * Requests the highest available refresh rate (e.g. 90 / 120 / 144 Hz at the current physical
+ * resolution) continuously for all UI activities and dialogs, independent of the game's FPS cap.
  */
 internal object HighRefreshRate {
-    const val TARGET_REFRESH_HZ = 120f
     private const val MIN_HIGH_REFRESH_HZ = 60.5f
-    private const val TARGET_TOLERANCE_HZ = 0.5f
 
     /**
-     * Selects the best high-refresh [Display.Mode] at the display's current physical resolution:
+     * Selects the highest-refresh [Display.Mode] at the display's current physical resolution:
      * - Never changes physical width/height.
-     * - Prefers the lowest mode covering [targetHz] (119.88 Hz counts as 120 Hz, and 120 Hz is
-     *   preferred over 144 Hz when both exist at the same resolution).
-     * - Falls back to the highest mode above 60 Hz (e.g. 90 Hz, or 144 Hz if no 120 Hz mode exists).
+     * - Always picks the fastest mode above 60 Hz (e.g. 144 Hz > 120 Hz > 90 Hz).
      * - Returns null on 60 Hz-only displays.
      */
-    fun selectMode(display: Display, targetHz: Float = TARGET_REFRESH_HZ): Display.Mode? {
+    fun selectMode(display: Display): Display.Mode? {
         val current = try {
             display.mode
         } catch (_: Throwable) {
@@ -39,8 +35,7 @@ internal object HighRefreshRate {
             return null
         } ?: return null
 
-        var matching: Display.Mode? = null
-        var fastest: Display.Mode? = null
+        var peak: Display.Mode? = null
         for (mode in modes) {
             val hz = mode.refreshRate
             if (hz <= MIN_HIGH_REFRESH_HZ ||
@@ -49,16 +44,11 @@ internal object HighRefreshRate {
             ) {
                 continue
             }
-            if (hz >= targetHz - TARGET_TOLERANCE_HZ &&
-                (matching == null || hz < matching.refreshRate)
-            ) {
-                matching = mode
-            }
-            if (fastest == null || hz > fastest.refreshRate) {
-                fastest = mode
+            if (peak == null || hz > peak.refreshRate) {
+                peak = mode
             }
         }
-        return matching ?: fastest
+        return peak
     }
 
     fun resolveDisplay(window: Window, context: Context? = null): Display? {
@@ -81,7 +71,7 @@ internal object HighRefreshRate {
     }
 
     /**
-     * Applies the 120 Hz high-refresh hint to a standalone window (e.g. a Dialog),
+     * Applies the highest available refresh rate hint to a standalone window (e.g. a Dialog),
      * respecting any explicit non-zero preference already set on that window.
      */
     fun apply(window: Window?, context: Context? = null): Boolean {

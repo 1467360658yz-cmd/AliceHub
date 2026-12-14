@@ -2,7 +2,9 @@ package io.github.kichikuou.xsystem4;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Context;
+import android.graphics.Color;
 import android.hardware.display.DisplayManager;
 import android.os.Looper;
 import android.view.Display;
@@ -18,6 +20,7 @@ import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.ConscryptMode;
+import org.robolectric.shadows.ShadowAlertDialog;
 import org.robolectric.shadows.ShadowDisplayManager;
 
 import java.util.concurrent.TimeUnit;
@@ -151,19 +154,30 @@ public class HighRefreshRateTest {
 
     @Test
     @Config(sdk = {28, 34})
-    public void prefers120HzModeAtCurrentResolutionFallsBackTo90Or144AndHandles60Hz() throws Exception {
+    public void selectsHighestRefreshModeAtCurrentResolutionAndAvoidsResolutionChange() throws Exception {
         Display display = defaultDisplay();
         Display.Mode base = display.getMode();
         int w = base.getPhysicalWidth(), h = base.getPhysicalHeight();
 
-        // Prefers 119.88 Hz (120 Hz class) over 144 Hz and never changes physical resolution.
+        // Picks 144 Hz over 120 Hz / 90 Hz when available at the current physical resolution.
         setDisplayModes(
                 mode(base.getModeId(), w, h, 60f),
-                mode(11, w * 2, h * 2, 120f),
+                mode(11, w * 2, h * 2, 165f),
                 mode(12, w, h, 144f),
                 mode(13, w, h, 119.88f),
                 mode(14, w, h, 90f));
-        Display.Mode selected = HighRefreshRate.INSTANCE.selectMode(display, HighRefreshRate.TARGET_REFRESH_HZ);
+        Display.Mode selected = HighRefreshRate.INSTANCE.selectMode(display);
+        assertNotNull(selected);
+        assertEquals(12, selected.getModeId());
+        assertEquals(144f, selected.getRefreshRate(), 0f);
+
+        // Picks 119.88 Hz (120 Hz class) when 144 Hz is not available at the current resolution.
+        setDisplayModes(
+                mode(base.getModeId(), w, h, 60f),
+                mode(11, w * 2, h * 2, 144f),
+                mode(13, w, h, 119.88f),
+                mode(14, w, h, 90f));
+        selected = HighRefreshRate.INSTANCE.selectMode(display);
         assertNotNull(selected);
         assertEquals(13, selected.getModeId());
         assertEquals(119.88f, selected.getRefreshRate(), 0.01f);
@@ -171,26 +185,18 @@ public class HighRefreshRateTest {
         // Falls back to 90 Hz when max at current resolution is 90 Hz.
         setDisplayModes(
                 mode(base.getModeId(), w, h, 60f),
-                mode(11, w * 2, h * 2, 120f),
+                mode(11, w * 2, h * 2, 144f),
                 mode(14, w, h, 90f));
-        selected = HighRefreshRate.INSTANCE.selectMode(display, HighRefreshRate.TARGET_REFRESH_HZ);
+        selected = HighRefreshRate.INSTANCE.selectMode(display);
         assertNotNull(selected);
         assertEquals(14, selected.getModeId());
         assertEquals(90f, selected.getRefreshRate(), 0f);
 
-        // Uses 144 Hz when 120 Hz does not exist at current resolution.
-        setDisplayModes(
-                mode(base.getModeId(), w, h, 60f),
-                mode(12, w, h, 144f));
-        selected = HighRefreshRate.INSTANCE.selectMode(display, HighRefreshRate.TARGET_REFRESH_HZ);
-        assertNotNull(selected);
-        assertEquals(12, selected.getModeId());
-
         // Never changes resolution when high refresh only exists at another resolution.
         setDisplayModes(
                 mode(base.getModeId(), w, h, 60f),
-                mode(11, w * 2, h * 2, 120f));
-        assertNull(HighRefreshRate.INSTANCE.selectMode(display, HighRefreshRate.TARGET_REFRESH_HZ));
+                mode(11, w * 2, h * 2, 144f));
+        assertNull(HighRefreshRate.INSTANCE.selectMode(display));
     }
 
     @Test
@@ -232,10 +238,11 @@ public class HighRefreshRateTest {
     }
 
     @Test
-    public void dialogWindowsAlsoRequestHighRefreshRate() throws Exception {
-        setDefaultHighRefreshModes(120f);
+    public void dialogWindowsAlsoRequestHighestRefreshRate() throws Exception {
+        setDefaultHighRefreshModes(144f);
         try (ActivityController<SettingsActivity> c = Robolectric.buildActivity(SettingsActivity.class).setup()) {
             SettingsActivity activity = c.get();
+
             AlertDialog dialog = new AlertDialog.Builder(activity)
                     .setTitle("Test")
                     .setMessage("High refresh dialog")
@@ -243,8 +250,27 @@ public class HighRefreshRateTest {
             CustomPalette.INSTANCE.applyToDialog(dialog);
             WindowManager.LayoutParams attrs = dialog.getWindow().getAttributes();
             assertEquals(12, attrs.preferredDisplayModeId);
-            assertEquals(120f, attrs.preferredRefreshRate, 0f);
+            assertEquals(144f, attrs.preferredRefreshRate, 0f);
             dialog.dismiss();
+
+            // Direct import chooser dialog requests highest refresh rate without relying on tintAlertDialog.
+            GameCatalog.INSTANCE.showLocalGameImportDialog(activity, R.string.action_import_other_game, 1, 2);
+            AlertDialog importChooser = ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(importChooser);
+            WindowManager.LayoutParams importAttrs = importChooser.getWindow().getAttributes();
+            assertEquals(12, importAttrs.preferredDisplayModeId);
+            assertEquals(144f, importAttrs.preferredRefreshRate, 0f);
+            importChooser.dismiss();
+
+            // Progress dialogs styled via UiKit.tintProgressDialog also request highest refresh rate.
+            Dialog progress = new Dialog(activity);
+            progress.setContentView(R.layout.progress_dialog);
+            progress.show();
+            UiKit.INSTANCE.tintProgressDialog(progress, Color.BLUE);
+            WindowManager.LayoutParams progressAttrs = progress.getWindow().getAttributes();
+            assertEquals(12, progressAttrs.preferredDisplayModeId);
+            assertEquals(144f, progressAttrs.preferredRefreshRate, 0f);
+            progress.dismiss();
         }
     }
 }

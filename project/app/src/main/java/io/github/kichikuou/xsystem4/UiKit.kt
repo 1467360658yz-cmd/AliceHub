@@ -509,6 +509,7 @@ internal object UiKit {
 
     /** Tints a progress [Dialog]'s spinners, horizontal progress bars, and non-danger action buttons. */
     fun tintProgressDialog(dialog: Dialog, accent: Int): Dialog {
+        HighRefreshRate.apply(dialog)
         val ctx = dialog.context
         val onColor = accentOnSurface(ctx, accent)
         val dangerColor = ctx.getColor(R.color.tone_danger_fg)

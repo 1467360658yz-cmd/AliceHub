@@ -1428,6 +1428,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
                     .setMessage(state.msgId)
                     .setPositiveButton(R.string.ok, null)
                     .show()
+                    .also { HighRefreshRate.apply(it) }
             }
         }
     }
@@ -1464,6 +1465,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
                 findViewById<Button>(R.id.btn_cancel_install)?.setOnClickListener {
                     gameList.cancelInstall()
                 }
+                HighRefreshRate.apply(this)
                 show()
             }
         }
