@@ -9,7 +9,10 @@ const ASSET_SUFFIXES = {
   macos: '-macos-arm64.zip',
   windows: '-windows-x86_64-setup.exe',
   switch: '-switch.zip',
-  linux: '.appimage',
+  // "Linux" = KDE desktop client (Flatpak bundle). "Steam Deck" = the SDL / gamepad AppImage,
+  // which was called "Linux" before the rename; old releases only carry "*-x86_64.AppImage".
+  linux: ['-linux-x86_64.flatpak'],
+  steamdeck: ['-steamdeck-x86_64.appimage', '.appimage'],
 };
 
 /* 70 Unique Painted AliceSoft Covers (5 Rows × 14 Cols = 100% Zero Duplicates Anywhere!)
@@ -119,7 +122,13 @@ const I18N = {
     'dl.windows': 'Windows 10 (19041+) / 11 · 安装版',
     'dl.mirror': '镜像',
     'dl.switch': 'Homebrew · 解压至 /switch/',
-    'dl.linux': 'glibc 2.35+ / Steam Deck · 便携运行',
+    'dl.linux': 'KDE / GNOME 桌面 · Flatpak',
+    'dl.steamdeck': '手柄界面 · 便携 AppImage',
+    'dl.intro': '介绍',
+    'linux.title': 'Linux 桌面版',
+    'linux.lead': '基于 KDE Kirigami（Qt 6）的原生桌面客户端，功能与 Windows / macOS 版一致：游戏库、商店与导入、存档管理与编辑、运行时修改器、MOD、翻译与字幕、按键映射、WebDAV 同步、性能浮层和自动更新。',
+    'linux.note': '以 Flatpak 包发布，安装：flatpak install --user AliceHub-*-linux-x86_64.flatpak。原来的手柄界面 AppImage 现为 Steam Deck 版，两者共用同一游戏库与存档。',
+    'linux.dl': '下载 Flatpak',
     'dl.qq': 'QQ 交流群',
     'toast.qq': '已复制 QQ 群号：383917628',
     'toast.fdroid': '已复制 F-Droid 源地址：store.000.moe/fdroid/repo',
@@ -148,7 +157,13 @@ const I18N = {
     'dl.windows': 'Windows 10 (19041+) / 11 · Installer',
     'dl.mirror': 'Mirror',
     'dl.switch': 'Homebrew · Extract to /switch/',
-    'dl.linux': 'glibc 2.35+ / Steam Deck · Portable AppImage',
+    'dl.linux': 'KDE / GNOME desktop · Flatpak',
+    'dl.steamdeck': 'Gamepad UI · Portable AppImage',
+    'dl.intro': 'About',
+    'linux.title': 'Linux desktop',
+    'linux.lead': 'A native desktop client built with KDE Kirigami (Qt 6), on par with the Windows and macOS apps: library, store and import, save management and editing, runtime modifier, mods, translation and subtitles, input mapping, WebDAV sync, performance overlay and updates.',
+    'linux.note': 'Ships as a Flatpak bundle: flatpak install --user AliceHub-*-linux-x86_64.flatpak. The former gamepad AppImage is now the Steam Deck build; both share one library and save folder.',
+    'linux.dl': 'Download Flatpak',
     'dl.qq': 'QQ Group',
     'toast.qq': 'Copied QQ Group: 383917628',
     'toast.fdroid': 'Copied F-Droid repo URL: store.000.moe/fdroid/repo',
@@ -177,7 +192,13 @@ const I18N = {
     'dl.windows': 'Windows 10 (19041+) / 11 · インストーラー',
     'dl.mirror': 'ミラー',
     'dl.switch': 'Homebrew · /switch/ へ展開',
-    'dl.linux': 'glibc 2.35+ / Steam Deck · ポータブル実行',
+    'dl.linux': 'KDE / GNOME デスクトップ · Flatpak',
+    'dl.steamdeck': 'ゲームパッド UI · ポータブル AppImage',
+    'dl.intro': '紹介',
+    'linux.title': 'Linux デスクトップ版',
+    'linux.lead': 'KDE Kirigami（Qt 6）で作られたネイティブのデスクトップクライアント。Windows／macOS 版と同等の機能：ライブラリ、ストアとインポート、セーブ管理と編集、ランタイム改造、MOD、翻訳と字幕、入力割り当て、WebDAV 同期、パフォーマンス表示、自動更新。',
+    'linux.note': 'Flatpak バンドルで配布：flatpak install --user AliceHub-*-linux-x86_64.flatpak。従来のゲームパッド向け AppImage は Steam Deck 版になり、ライブラリとセーブは共通です。',
+    'linux.dl': 'Flatpak をダウンロード',
     'dl.qq': 'QQ グループ',
     'toast.qq': 'QQ 番号をコピーしました：383917628',
     'toast.fdroid': 'F-Droid リポジトリ URL をコピーしました',
@@ -618,6 +639,7 @@ function initModal() {
   const qqModal = document.getElementById('qq-modal');
   const tgModal = document.getElementById('tg-modal');
   const discordModal = document.getElementById('discord-modal');
+  const linuxModal = document.getElementById('linux-modal');
   const focusableSel = 'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])';
   let activeModal = null;
   let lastTrigger = null;
@@ -629,6 +651,7 @@ function initModal() {
     if (qqModal) qqModal.setAttribute('hidden', '');
     if (tgModal) tgModal.setAttribute('hidden', '');
     if (discordModal) discordModal.setAttribute('hidden', '');
+    if (linuxModal) linuxModal.setAttribute('hidden', '');
     if (restoreFocus && lastTrigger && typeof lastTrigger.focus === 'function') {
       lastTrigger.focus();
     }
@@ -654,6 +677,9 @@ function initModal() {
   document.querySelectorAll('[data-close-tg]').forEach((b) => b.addEventListener('click', () => closeAll(true)));
   document.querySelectorAll('[data-open-discord]').forEach((b) => b.addEventListener('click', () => openModal(discordModal, b)));
   document.querySelectorAll('[data-close-discord]').forEach((b) => b.addEventListener('click', () => closeAll(true)));
+  document.querySelectorAll('[data-open-linux]').forEach((b) => b.addEventListener('click', () => openModal(linuxModal, b)));
+  document.querySelectorAll('[data-close-linux]').forEach((b) => b.addEventListener('click', () => closeAll(true)));
+  document.querySelectorAll('[data-back-dl]').forEach((b) => b.addEventListener('click', () => openModal(dlModal, b)));
 
   window.addEventListener('keydown', (e) => {
     if (!modalOpen || !activeModal) return;
@@ -696,6 +722,7 @@ function applyReleaseUI() {
     const row = document.getElementById(`dl-card-${k}`);
     const size = document.getElementById(`dl-size-${k}`);
     if (row) row.href = a.url;
+    document.querySelectorAll('[data-asset-link="' + k + '"]').forEach((l) => { l.href = a.url; });
     if (size) size.textContent = a.size;
   }
 }
@@ -709,8 +736,12 @@ function fetchLatestRelease() {
       if (!data || !data.tag_name || !Array.isArray(data.assets)) return;
       RELEASE.tag = data.tag_name;
       const fmt = (b) => `${(b / (1024 * 1024)).toFixed(1)} MiB`;
-      for (const [platform, suffix] of Object.entries(ASSET_SUFFIXES)) {
-        const asset = data.assets.find((a) => (a.name || '').toLowerCase().endsWith(suffix));
+      for (const [platform, suffixes] of Object.entries(ASSET_SUFFIXES)) {
+        let asset = null;
+        for (const suffix of [].concat(suffixes)) {
+          asset = data.assets.find((a) => (a.name || '').toLowerCase().endsWith(suffix));
+          if (asset) break;
+        }
         if (asset?.browser_download_url) {
           RELEASE.assets[platform] = { size: fmt(asset.size), url: asset.browser_download_url };
         }
