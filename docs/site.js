@@ -124,9 +124,6 @@ const I18N = {
     'dl.switch': 'Homebrew · 解压至 /switch/',
     'dl.linux': 'KDE / GNOME 桌面 · Flatpak',
     'dl.steamdeck': '手柄界面 · 便携 AppImage',
-    'dl.intro': '介绍',
-    'linux.title': 'Linux 桌面版',
-    'linux.lead': '基于 KDE Kirigami（Qt 6）的原生桌面客户端，功能与 Windows / macOS 版一致：游戏库、商店与导入、存档管理与编辑、运行时修改器、MOD、翻译与字幕、按键映射、WebDAV 同步、性能浮层和自动更新。',
     'intro.android': 'Android 原生客户端，手机和平板都能用。在应用内浏览游戏库、在线下载并安装游戏，还能管理存档、调整手柄与触屏按键。',
     'intro.ios': 'iPhone 与 iPad 通用的原生客户端，通过自签或 SideStore 侧载安装。支持游戏库、在线下载、存档管理和手柄操作。',
     'intro.macos': 'Apple Silicon Mac 上的原生客户端，支持多游戏窗口同时运行和下载队列。游戏详情、存档与运行设置集中管理。',
@@ -135,7 +132,6 @@ const I18N = {
     'intro.linux': '基于 KDE Kirigami（Qt 6）的原生桌面客户端，适合 KDE、GNOME 等桌面环境，功能与 Windows / macOS 版一致。',
     'intro.steamdeck': '面向 Steam Deck 等掌机的手柄界面版本，以便携 AppImage 发布。全程可用手柄操作，适合接在电视或掌上使用。',
     'shot.placeholder': 'Windows 版截图待补充',
-    'linux.dl': '下载 Flatpak',
     'dl.qq': 'QQ 交流群',
     'toast.qq': '已复制 QQ 群号：383917628',
     'toast.fdroid': '已复制 F-Droid 源地址：store.000.moe/fdroid/repo',
@@ -166,9 +162,6 @@ const I18N = {
     'dl.switch': 'Homebrew · Extract to /switch/',
     'dl.linux': 'KDE / GNOME desktop · Flatpak',
     'dl.steamdeck': 'Gamepad UI · Portable AppImage',
-    'dl.intro': 'About',
-    'linux.title': 'Linux desktop',
-    'linux.lead': 'A native desktop client built with KDE Kirigami (Qt 6), on par with the Windows and macOS apps: library, store and import, save management and editing, runtime modifier, mods, translation and subtitles, input mapping, WebDAV sync, performance overlay and updates.',
     'intro.android': 'Native client for Android phones and tablets. Browse the library, download and install games in the app, manage saves and adjust gamepad and touch controls.',
     'intro.ios': 'Native client for iPhone and iPad, sideloaded with your own signature or SideStore. Library, online downloads, save management and controller support.',
     'intro.macos': 'Native client for Apple Silicon Macs, with multiple game windows at once and a download queue. Game details, saves and runtime settings in one place.',
@@ -177,7 +170,6 @@ const I18N = {
     'intro.linux': 'Native desktop client built with KDE Kirigami (Qt 6) for KDE, GNOME and other desktops, with the same features as the Windows and macOS apps.',
     'intro.steamdeck': 'Gamepad interface for Steam Deck and other handhelds, shipped as a portable AppImage. Fully controller-driven, on the couch or on the go.',
     'shot.placeholder': 'Windows screenshot coming soon',
-    'linux.dl': 'Download Flatpak',
     'dl.qq': 'QQ Group',
     'toast.qq': 'Copied QQ Group: 383917628',
     'toast.fdroid': 'Copied F-Droid repo URL: store.000.moe/fdroid/repo',
@@ -208,9 +200,6 @@ const I18N = {
     'dl.switch': 'Homebrew · /switch/ へ展開',
     'dl.linux': 'KDE / GNOME デスクトップ · Flatpak',
     'dl.steamdeck': 'ゲームパッド UI · ポータブル AppImage',
-    'dl.intro': '紹介',
-    'linux.title': 'Linux デスクトップ版',
-    'linux.lead': 'KDE Kirigami（Qt 6）で作られたネイティブのデスクトップクライアント。Windows／macOS 版と同等の機能：ライブラリ、ストアとインポート、セーブ管理と編集、ランタイム改造、MOD、翻訳と字幕、入力割り当て、WebDAV 同期、パフォーマンス表示、自動更新。',
     'intro.android': 'Android スマートフォン／タブレット向けのネイティブクライアント。アプリ内でライブラリの閲覧、ゲームのダウンロードと導入、セーブ管理、ゲームパッドやタッチ操作の調整ができます。',
     'intro.ios': 'iPhone と iPad 向けのネイティブクライアント。自己署名または SideStore でサイドロードします。ライブラリ、オンラインダウンロード、セーブ管理、コントローラー操作に対応。',
     'intro.macos': 'Apple Silicon Mac 向けのネイティブクライアント。複数のゲームウィンドウの同時実行とダウンロードキューに対応し、ゲーム詳細・セーブ・動作設定をまとめて管理できます。',
@@ -219,7 +208,6 @@ const I18N = {
     'intro.linux': 'KDE Kirigami（Qt 6）で作られたネイティブのデスクトップクライアント。KDE や GNOME などのデスクトップ環境に適し、Windows／macOS 版と同等の機能を備えます。',
     'intro.steamdeck': 'Steam Deck などの携帯機向けゲームパッド UI 版。ポータブルな AppImage で配布します。すべてコントローラーで操作でき、携帯でもテレビでも使えます。',
     'shot.placeholder': 'Windows 版のスクリーンショットは準備中',
-    'linux.dl': 'Flatpak をダウンロード',
     'dl.qq': 'QQ グループ',
     'toast.qq': 'QQ 番号をコピーしました：383917628',
     'toast.fdroid': 'F-Droid リポジトリ URL をコピーしました',
@@ -660,7 +648,6 @@ function initModal() {
   const qqModal = document.getElementById('qq-modal');
   const tgModal = document.getElementById('tg-modal');
   const discordModal = document.getElementById('discord-modal');
-  const linuxModal = document.getElementById('linux-modal');
   const focusableSel = 'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])';
   let activeModal = null;
   let lastTrigger = null;
@@ -672,7 +659,6 @@ function initModal() {
     if (qqModal) qqModal.setAttribute('hidden', '');
     if (tgModal) tgModal.setAttribute('hidden', '');
     if (discordModal) discordModal.setAttribute('hidden', '');
-    if (linuxModal) linuxModal.setAttribute('hidden', '');
     if (restoreFocus && lastTrigger && typeof lastTrigger.focus === 'function') {
       lastTrigger.focus();
     }
@@ -698,9 +684,6 @@ function initModal() {
   document.querySelectorAll('[data-close-tg]').forEach((b) => b.addEventListener('click', () => closeAll(true)));
   document.querySelectorAll('[data-open-discord]').forEach((b) => b.addEventListener('click', () => openModal(discordModal, b)));
   document.querySelectorAll('[data-close-discord]').forEach((b) => b.addEventListener('click', () => closeAll(true)));
-  document.querySelectorAll('[data-open-linux]').forEach((b) => b.addEventListener('click', () => openModal(linuxModal, b)));
-  document.querySelectorAll('[data-close-linux]').forEach((b) => b.addEventListener('click', () => closeAll(true)));
-  document.querySelectorAll('[data-back-dl]').forEach((b) => b.addEventListener('click', () => openModal(dlModal, b)));
 
   window.addEventListener('keydown', (e) => {
     if (!modalOpen || !activeModal) return;

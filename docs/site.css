@@ -528,8 +528,6 @@ img { display: block; max-width: 100%; }
 .release-row:last-child { border-bottom: 0; }
 button.rr-store { cursor: pointer; }
 
-/* Linux desktop intro */
-.linux-dialog { width: min(920px, 100%); }
 
 /* Download modal: taller, with a screenshot and intro per platform */
 #dl-modal .dl-dialog {
@@ -624,10 +622,6 @@ button.rr-store { cursor: pointer; }
   place-items: center;
   cursor: pointer;
 }
-.linux-lead { margin: 18px 0 14px; font-size: 14.5px; line-height: 1.65; color: var(--text-2); }
-.linux-shots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.linux-shots img { width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--line); background: #111; }
-.linux-foot { display: flex; justify-content: flex-end; align-items: center; gap: 16px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
 
 .qq-dialog {
   width: min(360px, 100%);
@@ -733,7 +727,6 @@ button.rr-store { cursor: pointer; }
   .shot-lightbox { padding: 14px; }
   .rr-store { min-width: 0; padding: 4px 9px; font-size: 11px; }
   .rr-ext { min-width: 44px; font-size: 12px; }
-  .linux-shots { grid-template-columns: 1fr; }
 }
 
 @media (prefers-reduced-motion: reduce) {
