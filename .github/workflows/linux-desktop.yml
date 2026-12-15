@@ -59,7 +59,7 @@ jobs:
           fetch-depth: 0
 
       - name: Add Flathub
-        run: flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpak​repo
+        run: flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 
       - name: Build + ctest in the KDE SDK (unit tests, page/view tests, sample-data UI run)
         run: |

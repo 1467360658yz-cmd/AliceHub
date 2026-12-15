@@ -12,7 +12,9 @@ OUT="${2:-$ROOT/build-desktop}"
 MANIFEST="$ROOT/linux-desktop/packaging/org.alicehub.AliceHub.yml"
 
 # 1. libsecret + qtkeychain are built by the manifest into /app of a scratch build dir ...
+# (state dir next to the build dir: flatpak-builder wants both on one filesystem)
 flatpak-builder --force-clean --disable-rofiles-fuse --stop-at=alicehub-engines \
+  --state-dir="${FB_STATE_DIR:-$DEPS-state}" \
   ${FB_ARGS:-} "$DEPS" "$MANIFEST"
 
 # 2. ... then the client is configured, built and tested inside the SDK with that /app on the prefix path.
