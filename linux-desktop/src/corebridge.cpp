@@ -363,7 +363,7 @@ QString Core::linuxAssetSuffix() { return QStringLiteral("linux-x86_64.flatpak")
 Core::Release Core::parseSteamDeckRelease(const QByteArray &json)
 {
     HubUpdateRelease u{};
-    const QByteArray z = json + ' ';
+    const QByteArray z = json + '\0';
     return fromRelease(hub_update_parse_steamdeck_release(z.constData(), &u), u);
 }
 Core::Release Core::parseLinuxMirror(const QByteArray &json)

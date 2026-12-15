@@ -41,53 +41,46 @@ permissions:
 
 jobs:
   build-test:
-    name: Build + test (Debian 13, Qt 6.8 / KF6)
+    name: "Build + test (KDE SDK 6.11, Qt 6.11 / KF6 6.32)"
     runs-on: ubuntu-latest
-    # Ubuntu 24.04 ships Qt 6.4 and no KF6; Debian 13 has Qt 6.8 + KF6 6.13.
-    container: debian:trixie
-    timeout-minutes: 40
+    # Built and tested inside the org.kde.Sdk//6.11 Flatpak SDK, i.e. against the very Qt / KF6 the shipped
+    # Flatpak uses (see linux-desktop/tools/flatpak-build-test.sh). Ubuntu runners only have Qt 6.4 / no KF6.
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.11
+      options: --privileged
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
     steps:
-      - name: Install dependencies
-        run: |
-          export DEBIAN_FRONTEND=noninteractive
-          for attempt in 1 2 3; do
-            apt-get update && apt-get install -y --no-install-recommends \
-              ca-certificates git cmake ninja-build g++ pkg-config python3 python3-pil python3-yaml \
-              extra-cmake-modules qt6-base-dev qt6-declarative-dev qt6-svg-dev \
-              libkirigami-dev libkf6i18n-dev libkf6coreaddons-dev \
-              libkf6statusnotifieritem-dev libkf6notifications-dev libkf6globalaccel-dev qtkeychain-qt6-dev \
-              qml6-module-org-kde-kirigami qml6-module-org-kde-desktop \
-              qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
-              qml6-module-qtquick-dialogs qml6-module-qtquick-templates qml6-module-qtquick-window \
-              qml6-module-qtqml-workerscript qml6-module-qt-labs-platform qml6-module-qtcore \
-              qt6-image-formats-plugins breeze-icon-theme fonts-noto-cjk \
-              libarchive-dev libcurl4-openssl-dev zlib1g-dev libsdl2-dev \
-              appstream desktop-file-utils unzip procps && break
-            if [ "$attempt" -eq 3 ]; then exit 1; fi
-            sleep 5
-          done
-
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Configure
+      - name: Add Flathub
+        run: flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpak​repo
+
+      - name: Build + ctest in the KDE SDK (unit tests, page/view tests, sample-data UI run)
         run: |
-          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
-          cmake -S linux-desktop -B build-desktop -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
-
-      - name: Build
-        run: cmake --build build-desktop --parallel
-
-      - name: Unit tests + page/view tests + sample-data UI run (ctest)
-        run: ctest --test-dir build-desktop --output-on-failure --timeout 120
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          FB_ARGS="--install-deps-from=flathub" linux-desktop/tools/flatpak-build-test.sh /tmp/alicehub-fb-deps "$GITHUB_WORKSPACE/build-desktop"
 
       - name: Validate desktop file and AppStream metadata
         run: |
-          desktop-file-validate linux-desktop/data/org.alicehub.AliceHub.desktop
-          appstreamcli validate --no-net --explain linux-desktop/data/org.alicehub.AliceHub.metainfo.xml
+          flatpak build --filesystem="$GITHUB_WORKSPACE" /tmp/alicehub-fb-deps sh -c \
+            'cd "$GITHUB_WORKSPACE" && desktop-file-validate linux-desktop/data/org.alicehub.AliceHub.desktop &&
+             appstreamcli validate --no-net --explain linux-desktop/data/org.alicehub.AliceHub.metainfo.xml'
+
+      - name: Validate Flatpak manifest
+        run: |
+          flatpak-builder --show-manifest linux-desktop/packaging/org.alicehub.AliceHub.yml | python3 -c "
+          import json, sys
+          m = json.load(sys.stdin)
+          assert (m.get('app-id') or m.get('id')) == 'org.alicehub.AliceHub'
+          assert m['runtime'] == 'org.kde.Platform' and m['runtime-version'] == '6.11', m['runtime-version']
+          assert [x['name'] for x in m['modules']] == ['libsecret', 'qtkeychain', 'alicehub-engines', 'alicehub-linux']
+          print('manifest ok')"
 
       - name: Collect screenshots (every page, sub-page and dialog; produced by ctest ui_screenshots_all)
         if: always()
@@ -96,9 +89,6 @@ jobs:
           cp -a build-desktop/tests/screenshots/. shots/ 2>/dev/null || true
           cp build-desktop/tests/ui-*.png shots/ 2>/dev/null || true
           ls shots
-
-      - name: Validate Flatpak manifest
-        run: python3 -c "import yaml,sys; m=yaml.safe_load(open('linux-desktop/packaging/org.alicehub.AliceHub.yml')); assert m['app-id']=='org.alicehub.AliceHub' and [x['name'] for x in m['modules']]==['libsecret','qtkeychain','alicehub-engines','alicehub-linux']"
 
       - name: Upload screenshots
         if: always()
@@ -112,10 +102,10 @@ jobs:
   # (AliceHub-<sha>-linux-x86_64.flatpak). The SDL / gamepad AppImage is the separate
   # "Steam Deck" build in build.yml.
   flatpak:
-    name: Build Linux Flatpak (KDE 6.8 runtime)
+    name: Build Linux Flatpak (KDE 6.11 runtime)
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.8
+      image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.11
       options: --privileged
     timeout-minutes: 75
     defaults:
@@ -132,10 +122,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /tmp/fb-state
-          key: flatpak-kde68-v1-${{ hashFiles('linux-desktop/packaging/org.alicehub.AliceHub.yml') }}-${{ github.sha }}
+          key: flatpak-kde611-v1-${{ hashFiles('linux-desktop/packaging/org.alicehub.AliceHub.yml') }}-${{ github.sha }}
           restore-keys: |
-            flatpak-kde68-v1-${{ hashFiles('linux-desktop/packaging/org.alicehub.AliceHub.yml') }}-
-            flatpak-kde68-v1-
+            flatpak-kde611-v1-${{ hashFiles('linux-desktop/packaging/org.alicehub.AliceHub.yml') }}-
+            flatpak-kde611-v1-
 
       - name: Build Flatpak
         run: |

@@ -120,8 +120,29 @@ LibraryProxy::LibraryProxy(GameLibrary *src, QObject *parent) : QSortFilterProxy
     setSortCaseSensitivity(Qt::CaseInsensitive);
     sort(0);
 }
-void LibraryProxy::setFilterText(const QString &t) { m_text = t; invalidateFilter(); emit filterChanged(); }
-void LibraryProxy::setCategory(const QString &c) { m_category = c; invalidateFilter(); emit filterChanged(); }
+// Qt 6.9 deprecates invalidateFilter() in favour of begin/endFilterChange().
+void LibraryProxy::refilter()
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+    endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
+    invalidateFilter();
+#endif
+}
+void LibraryProxy::setFilterText(const QString &t)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+    beginFilterChange();
+#endif
+    m_text = t; refilter(); emit filterChanged();
+}
+void LibraryProxy::setCategory(const QString &c)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+    beginFilterChange();
+#endif
+    m_category = c; refilter(); emit filterChanged();
+}
 void LibraryProxy::setSortMode(const QString &s) { m_sort = s; invalidate(); emit filterChanged(); }
 
 bool LibraryProxy::filterAcceptsRow(int row, const QModelIndex &parent) const

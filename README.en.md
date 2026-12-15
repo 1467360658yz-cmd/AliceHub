@@ -99,7 +99,7 @@ cmake --build build-switch --parallel 2
 
 ### Linux desktop (KDE)
 
-See [`linux-desktop/README.md`](linux-desktop/README.md) (Qt 6.8 + KF6 Kirigami, CMake; Flatpak manifest in `linux-desktop/packaging/`).
+See [`linux-desktop/README.md`](linux-desktop/README.md) (Qt 6.11 + KF6 Kirigami; min Qt 6.8, CMake; Flatpak manifest in `linux-desktop/packaging/`).
 
 ### Steam Deck AppImage
 

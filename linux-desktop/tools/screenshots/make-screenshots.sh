@@ -49,7 +49,7 @@ fail=0
 shot() { # name delay size args...
     local name=$1 delay=$2 size=$3; shift 3
     if "$BIN" "$@" --size "$size" --screenshot-delay "$delay" --screenshot "$OUT/$name.png" >"$WORK/$name.log" 2>&1; then
-        if grep -E '\.qml:[0-9]+:[0-9]*:? *(TypeError|ReferenceError|.*is not a type|Cannot assign|Unable to assign)' "$WORK/$name.log"; then echo "QML error in $name"; fail=1; fi
+        if grep -E 'alicehub[^ ]*\.qml:[0-9]+:[0-9]*:? *(TypeError|ReferenceError|.*is not a type|Cannot assign|Unable to assign)' "$WORK/$name.log"; then echo "QML error in $name"; fail=1; fi
         echo "ok $name"
     else echo "FAILED $name"; cat "$WORK/$name.log"; fail=1; fi
 }

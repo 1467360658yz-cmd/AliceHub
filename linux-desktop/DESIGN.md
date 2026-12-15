@@ -77,7 +77,7 @@ SwiftUI `LauncherView` + 与 iOS 共享的页面；桌面增强：持久化下�
 
 ### 2.1 选择与理由
 
-**选 KDE 技术栈：Qt 6.5+ / QML / Kirigami 6，后端 C++20。** 理由按分量排序：
+**选 KDE 技术栈：Qt 6 / QML / Kirigami 6，后端 C++20；最低 Qt 6.8 + KF6 6.8，官方发布与 CI 使用 KDE 6.11 运行时（Qt 6.11、KF6 6.32）。** 理由按分量排序：
 
 1. **可复用的核心是 C，不是 C# 也不是 Swift。** Win（C#/WinUI 3）与 mac（Swift/SwiftUI）的**界面层**都无法搬到 Linux；而 `cmake/switch/hub/` 里有一大批**与 UI 无关**的 C 模块（见 §4.2），且 `platform_linux.c` 已是现成的 Linux 平台层（数据根、引擎定位、AppImage 感知、fork+execve 启动）。我在本机对这批文件做了 `gcc -fsyntax-only -DALICEHUB_LINUX`：`model` `fs_util` `instances` `support_text` `install_transaction` `controller_profile` `local_import` `save_storage` `save_store` `save_presets` `online_manifest` `mods_catalog` `update_check` `save_codec` 共 14 个**全部通过**；`online_download` `online_install` `mods_install` `webdav_sync` 因本机未装 libcurl/libarchive 头文件而**未验证**。C++/Qt 调 C 零成本；这套逻辑与 Switch、现有 Linux AppImage、引擎共享同一份源码，**不会出现第四份业务实现**。
 2. **QML 与 XAML/SwiftUI 同属声明式**：Windows 的 Page 与 macOS 的 View 可逐页翻译成 QML Page，状态用 `QAbstractListModel` + `Q_PROPERTY` 暴露，与 ViewModel/ObservableObject 一一对应。
@@ -270,7 +270,7 @@ Flatpak 下 `XDG_DATA_HOME` 指向 `~/.var/app/org.alicehub.AliceHub/data`；若
 
 | 形式 | 做法 | 备注 |
 |---|---|---|
-| **Flatpak（主推）** | runtime `org.kde.Platform//6.8`；app-id `org.alicehub.AliceHub`；模块：libarchive、curl+TLS、三个引擎（沿用 `cmake/linux` 的静态依赖配置）、客户端；权限：wayland、fallback-x11、dri、手柄（`--device=all`）、pulseaudio、network、StatusNotifierWatcher；游戏目录经 portal 授权，**不申请 --filesystem=host** | `packaging/org.alicehub.AliceHub.yml`：KDE 6.8 运行时 + QtKeychain 模块 + 上游 `cmake/linux` 引擎模块 + 本客户端 |
+| **Flatpak（主推）** | runtime `org.kde.Platform//6.11`（Qt 6.11.3、KF6 6.32；6.8 已被 Flathub 标记 EOL，所以升级）；app-id `org.alicehub.AliceHub`；模块：libarchive、curl+TLS、三个引擎（沿用 `cmake/linux` 的静态依赖配置）、客户端；权限：wayland、fallback-x11、dri、手柄（`--device=all`）、pulseaudio、network、StatusNotifierWatcher；游戏目录经 portal 授权，**不申请 --filesystem=host** | `packaging/org.alicehub.AliceHub.yml`：KDE 6.8 运行时 + QtKeychain 模块 + 上游 `cmake/linux` 引擎模块 + 本客户端 |
 | **AppImage** | 沿用 `cmake/linux/build-appimage.sh`（linuxdeploy + qt 插件）；客户端放 `usr/bin`、引擎放 `usr/lib/alicehub`；glibc 2.35+ 与上游一致 | 与现有 Hub AppImage 并存：不同文件名/app-id |
 | **deb**（Debian 13 / Ubuntu 24.04+） | CMake `install()` 已含 bin/desktop/metainfo/icon；Depends 见 §7.1；`cpack -G DEB` | Ubuntu 22.04 的 Qt/KF 太旧，不在 deb 目标内（用 Flatpak） |
 | 分发渠道 | GitHub Releases 附 Flatpak bundle / AppImage / deb；可在 `scripts/` 自建源中加 flatpak repo | 与 store.000.moe 现有思路一致 |
@@ -287,7 +287,11 @@ Flatpak 下 `XDG_DATA_HOME` 指向 `~/.var/app/org.alicehub.AliceHub/data`；若
 
 ## 7. 构建
 
-### 7.1 依赖（Debian 13 / Ubuntu 24.04+）
+### 7.0 构建环境（KDE 6.11 SDK）
+
+CI 的 Build + test 作业在 `ghcr.io/flathub-infra/flatpak-github-actions:kde-6.11` 容器里运行 `linux-desktop/tools/flatpak-build-test.sh`：先用 flatpak-builder 构建清单里的 libsecret / QtKeychain 到 /app，再在 `org.kde.Sdk//6.11` 内配置、编译、跑全部 ctest（含 `ui_screenshots_all`）。这样测试环境与发布的 Flatpak 使用同一套 Qt 6.11 / KF6 6.32。适配 Qt 6.9+/KF6 6.8+ 的弃用项：`QSortFilterProxyModel::invalidateFilter` → `begin/endFilterChange`、`KLocalizedContext` → `KLocalizedQmlContext`（均按版本条件编译，Qt/KF 6.8 仍可构建）。
+
+### 7.1 依赖（Debian 13 / Ubuntu 24.04+，本地开发用）
 
 ```bash
 sudo apt install cmake ninja-build g++ pkg-config extra-cmake-modules \
@@ -390,7 +394,7 @@ linux-desktop/
 
 | 项目 | Linux（本客户端） | Steam Deck（原“Linux”） |
 | --- | --- | --- |
-| CI | `linux-desktop.yml`：Build + test、Build Linux Flatpak | `build.yml` 作业 `steamdeck`（Build Steam Deck AppImage） |
+| CI | `linux-desktop.yml`：Build + test（在 KDE 6.11 SDK 内构建并跑 ctest）、Build Linux Flatpak（KDE 6.11） | `build.yml` 作业 `steamdeck`（Build Steam Deck AppImage） |
 | CI 产物 | `AliceHub-linux-x86_64`（`AliceHub-<sha>-linux-x86_64.flatpak`） | `AliceHub-steamdeck-x86_64`（`AliceHub-<sha>-steamdeck-x86_64.AppImage`） |
 | 自建源 | `store.000.moe/linux-flatpak/latest.json` | `store.000.moe/steamdeck/latest.json`；`linux/latest.json` 保留为兼容别名 |
 | 更新匹配 | `linux-x86_64.flatpak` | 先 `steamdeck-x86_64.AppImage`，旧发布回退 `.AppImage` |

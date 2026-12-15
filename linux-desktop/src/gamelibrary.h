@@ -66,5 +66,6 @@ protected:
     bool filterAcceptsRow(int row, const QModelIndex &parent) const override;
     bool lessThan(const QModelIndex &l, const QModelIndex &r) const override;
 private:
+    void refilter();
     QString m_text, m_category = "all", m_sort = "name";
 };

@@ -99,7 +99,7 @@ cmake --build build-switch --parallel 2
 
 ### Linux デスクトップ版（KDE）
 
-[`linux-desktop/README.md`](linux-desktop/README.md) を参照（Qt 6.8 + KF6 Kirigami、CMake、Flatpak マニフェストは `linux-desktop/packaging/`）。
+[`linux-desktop/README.md`](linux-desktop/README.md) を参照（Qt 6.11 + KF6 Kirigami（最低 6.8）、CMake、Flatpak マニフェストは `linux-desktop/packaging/`）。
 
 ### Steam Deck AppImage
 

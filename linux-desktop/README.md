@@ -5,7 +5,15 @@
 
 ## 构建
 
-Debian 13 / 同等 Qt 6.8 + KF6 环境（依赖清单见 DESIGN.md §7.1 或 `.github/workflows/linux-desktop.yml`）：
+最低要求 Qt 6.8 + KF6 6.8（Debian 13 即可）；官方发布与 CI 使用 **KDE 6.11 运行时（Qt 6.11、KF6 6.32）**。依赖清单见 DESIGN.md §7.1。
+
+在与 Flatpak 完全相同的 SDK 里构建并跑 ctest（需要 flatpak、flatpak-builder 与 `org.kde.Sdk//6.11`）：
+
+```bash
+linux-desktop/tools/flatpak-build-test.sh        # 依赖构建到 /tmp/alicehub-fb-deps，输出到 build-desktop/
+```
+
+或在本机 Qt/KF6 环境直接构建：
 
 ```bash
 cmake -S linux-desktop -B build-desktop -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -46,7 +54,7 @@ QT_QPA_PLATFORM=offscreen ./build-desktop/alicehub-linux --page library --screen
 
 ## Flatpak
 
-`packaging/org.alicehub.AliceHub.yml`（KDE 6.8 运行时）。引擎模块构建时需要联网（上游 `cmake/linux` 使用 FetchContent），因此该模块带 `--share=network` 的 build-args（已写在清单里），不能直接提交 Flathub。清单另外构建 libsecret 与 QtKeychain：
+`packaging/org.alicehub.AliceHub.yml`（KDE 6.11 运行时：Qt 6.11、KF6 6.32）。引擎模块构建时需要联网（上游 `cmake/linux` 使用 FetchContent），因此该模块带 `--share=network` 的 build-args（已写在清单里），不能直接提交 Flathub。清单另外构建 libsecret 与 QtKeychain：
 
 ```bash
 flatpak-builder --user --install --force-clean build-flatpak linux-desktop/packaging/org.alicehub.AliceHub.yml

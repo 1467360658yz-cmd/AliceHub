@@ -26,9 +26,9 @@ endif()
 # Shared C core (unmodified upstream sources under cmake/switch/hub, libsys4, xsystem4 save codec).
 add_subdirectory(core)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Network Qml Quick QuickControls2)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Network Qml Quick QuickControls2)
 find_package(KF6Kirigami REQUIRED)
-find_package(KF6I18n REQUIRED)
+find_package(KF6I18n 6.8 REQUIRED)
 find_package(KF6CoreAddons REQUIRED)
 find_package(KF6StatusNotifierItem QUIET)
 find_package(KF6Notifications QUIET)
@@ -105,6 +105,11 @@ qt_add_resources(alicehub_desktop_app "artwork" PREFIX "/artwork" FILES ${ARTWOR
 qt_add_executable(alicehub-linux src/main.cpp src/tray.cpp src/tray.h)
 
 set_source_files_properties(qml/I18n.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+# Qt 6.8+: QTP0004 wants a qmldir in every QML subdirectory. Our pages/ and components/ are plain
+# resource folders resolved by file path, so keep the old behaviour explicitly instead of warning.
+if(COMMAND qt_policy)
+    qt_policy(SET QTP0004 OLD)
+endif()
 qt_add_qml_module(alicehub-linux
     URI org.alicehub.app
     VERSION 1.0
@@ -126,6 +131,7 @@ qt_add_qml_module(alicehub-linux
         qml/pages/InputPage.qml
         qml/pages/TranslationPage.qml
         qml/components/GameCard.qml
+        qml/components/Badge.qml
         qml/components/EngineBadge.qml
         qml/components/CoverImage.qml
         qml/components/PerfHud.qml
@@ -137,6 +143,10 @@ qt_add_qml_module(alicehub-linux
 target_link_libraries(alicehub-linux PRIVATE alicehub_desktop_app
     Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickControls2
     KF6::Kirigami KF6::I18n KF6::CoreAddons)
+if(TARGET KF6::I18nQml)
+    target_link_libraries(alicehub-linux PRIVATE KF6::I18nQml)
+    target_compile_definitions(alicehub-linux PRIVATE ALICEHUB_HAVE_I18NQML)
+endif()
 target_compile_definitions(alicehub-linux PRIVATE APP_VERSION_STR="${PROJECT_VERSION}"
     ALICEHUB_GIT_COMMIT_STR="${ALICEHUB_GIT_COMMIT}")
 if(TARGET KF6::StatusNotifierItem)

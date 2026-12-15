@@ -136,7 +136,7 @@
 Linux 版是基于 KDE Kirigami（Qt 6）的原生桌面客户端，功能与 Windows / macOS 版一致，详见 [`linux-desktop/README.md`](linux-desktop/README.md)。
 
 1. 在 [最新 Release](https://github.com/TomorrowX6/AliceHub/releases/latest) 下载 `AliceHub-*-linux-x86_64.flatpak`。
-2. 安装并启动（首次会从 Flathub 拉取 `org.kde.Platform//6.8` 运行时）：
+2. 安装并启动（首次会从 Flathub 拉取 `org.kde.Platform//6.11` 运行时）：
    ```bash
    flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
    flatpak install --user AliceHub-*-linux-x86_64.flatpak
@@ -216,7 +216,7 @@ cmake --build build-switch --parallel 2
 
 ### Linux 桌面版（KDE）
 
-见 [`linux-desktop/README.md`](linux-desktop/README.md)（Qt 6.8 + KF6 Kirigami，CMake 构建，`linux-desktop/packaging/org.alicehub.AliceHub.yml` 打包 Flatpak）。
+见 [`linux-desktop/README.md`](linux-desktop/README.md)（Qt 6.11 + KF6 Kirigami（最低 6.8），CMake 构建，`linux-desktop/packaging/org.alicehub.AliceHub.yml` 打包 Flatpak）。
 
 ### Steam Deck AppImage
 

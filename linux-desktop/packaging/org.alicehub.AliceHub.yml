@@ -6,7 +6,7 @@
 # submission would list those archives as flatpak sources instead.
 app-id: org.alicehub.AliceHub
 runtime: org.kde.Platform
-runtime-version: '6.8'
+runtime-version: '6.11'
 sdk: org.kde.Sdk
 command: alicehub-linux
 finish-args:

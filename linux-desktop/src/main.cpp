@@ -10,7 +10,12 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QTimer>
+#include <QtGlobal>
+#ifdef ALICEHUB_HAVE_I18NQML
+#include <KLocalizedQmlContext>   // KF6 >= 6.8 (KF6::I18nQml)
+#else
 #include <KLocalizedContext>
+#endif
 
 #include "appsettings.h"
 #include "controllers.h"
@@ -102,7 +107,12 @@ int main(int argc, char **argv)
     QStringList startGame = cli.value(gameOpt).split('/');
 
     QQmlApplicationEngine engine;
+#ifdef ALICEHUB_HAVE_I18NQML
+    auto *l10n = new KLocalizedQmlContext(&engine);
+    l10n->setTranslationDomain(QStringLiteral("alicehub-linux"));
+#else
     auto *l10n = new KLocalizedContext(&engine);
+#endif
     engine.rootContext()->setContextObject(l10n);
     QQmlContext *ctx = engine.rootContext();
     ctx->setContextProperty("Prefs", &settings);

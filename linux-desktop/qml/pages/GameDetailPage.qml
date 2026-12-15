@@ -65,7 +65,7 @@ Kirigami.ScrollablePage {
                     Flow {
                         Layout.fillWidth: true; spacing: Kirigami.Units.smallSpacing
                         EngineBadge { engine: game.engine === undefined ? 2 : game.engine }
-                        Kirigami.Chip { visible: !!game.linked; text: I18n.tr("链接文件夹", "Linked folder", "リンク済み"); checkable: false; closable: false }
+                        Badge { visible: !!game.linked; text: I18n.tr("链接文件夹", "Linked folder", "リンク済み") }
                     }
                     QQC2.Label { text: game.path || ""; opacity: 0.7; elide: Text.ElideMiddle; Layout.fillWidth: true }
                 }

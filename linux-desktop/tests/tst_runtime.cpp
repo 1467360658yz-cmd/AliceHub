@@ -39,7 +39,7 @@ private:
         else r = handle(q);
         r["id"] = id;
         QSaveFile out(m_dir + "/modifier-response.json");
-        out.open(QIODevice::WriteOnly);
+        if (!out.open(QIODevice::WriteOnly)) return;
         out.write(QJsonDocument(r).toJson(QJsonDocument::Compact));
         out.commit();
     }

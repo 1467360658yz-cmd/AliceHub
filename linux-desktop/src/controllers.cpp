@@ -506,7 +506,12 @@ void UpdateChecker::finish(const QString &status)
     emit changed();
 }
 
-bool UpdateChecker::sandboxed() { return QFileInfo::exists(QStringLiteral("/.flatpak-info")) || qEnvironmentVariableIsSet("SNAP"); }
+// ALICEHUB_ASSUME_UNSANDBOXED is a test hook: CI runs the unit tests inside the Flatpak SDK, where /.flatpak-info exists.
+bool UpdateChecker::sandboxed()
+{
+    if (qEnvironmentVariableIsSet("ALICEHUB_ASSUME_UNSANDBOXED")) return false;
+    return QFileInfo::exists(QStringLiteral("/.flatpak-info")) || qEnvironmentVariableIsSet("SNAP");
+}
 bool UpdateChecker::canDownload() const { return !sandboxed() && m_release.ok && !m_release.url.isEmpty(); }
 
 void UpdateChecker::downloadUpdate(const QString &targetDir)

@@ -13,8 +13,13 @@ QVariantMap probe(const QString &driver)
     for (int i = 0; i < SDL_GetNumAudioDrivers(); ++i) drivers << QString::fromUtf8(SDL_GetAudioDriver(i));
     m["drivers"] = drivers;
     const QByteArray want = driver.toUtf8();
-    const bool ok = SDL_InitSubSystem(SDL_INIT_AUDIO) == 0 &&
-                    (want.isEmpty() || want == "auto" || SDL_AudioInit(want.constData()) == 0);
+    // Select the driver through the hint instead of SDL_AudioInit(): with sdl2-compat (SDL 2.32 on top of
+    // SDL3, as in the KDE 6.11 runtime) the default init fails on machines without a real audio backend
+    // and SDL_AudioInit() is not a reliable way to switch drivers afterwards.
+    const bool explicitDriver = !(want.isEmpty() || want == "auto");
+    SDL_SetHint(SDL_HINT_AUDIODRIVER, explicitDriver ? want.constData() : nullptr);
+    const bool ok = SDL_InitSubSystem(SDL_INIT_AUDIO) == 0;
+    SDL_SetHint(SDL_HINT_AUDIODRIVER, nullptr);
     if (!ok) {
         m["error"] = QString::fromUtf8(SDL_GetError());
         m["canOpen"] = false;

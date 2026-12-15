@@ -18,21 +18,33 @@ Kirigami.Card {
         engine: card.game.engine === undefined ? 2 : card.game.engine
         implicitHeight: Kirigami.Units.gridUnit * 7.8
     }
-    contentItem: ColumnLayout {
-        spacing: Kirigami.Units.smallSpacing
-        Kirigami.Heading {
-            Layout.fillWidth: true
-            level: 4
-            text: card.game.title || ""
-            elide: Text.ElideRight
-            maximumLineCount: 1
-        }
-        Flow {
-            Layout.fillWidth: true
+    // Wrapped in a plain Item: Kirigami.Card (KF6 6.32) sometimes hands its contentItem the full card height,
+    // and a ColumnLayout would then spread title and badges over it, pushing the badges out of the card.
+    contentItem: Item {
+        implicitWidth: col.implicitWidth
+        implicitHeight: col.implicitHeight
+        ColumnLayout {
+            id: col
+            width: parent.width
             spacing: Kirigami.Units.smallSpacing
-            EngineBadge { engine: card.game.engine === undefined ? 2 : card.game.engine }
-            Kirigami.Chip { visible: !!card.game.linked; text: I18n.tr("链接", "Linked", "リンク"); checkable: false; closable: false }
-            Kirigami.Chip { visible: Launcher.running.indexOf(card.game.path) >= 0; text: I18n.tr("运行中", "Running", "実行中"); checkable: false; closable: false }
+            Kirigami.Heading {
+                Layout.fillWidth: true
+                Layout.alignment: Qt.AlignTop
+                level: 4
+                text: card.game.title || ""
+                elide: Text.ElideRight
+                maximumLineCount: 1
+            }
+            // RowLayout instead of Flow: with Qt 6.11 a Flow inside a ColumnLayout reports an unstable implicit
+            // height and the chips ended up outside the card.
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.alignment: Qt.AlignTop
+                spacing: Kirigami.Units.smallSpacing
+                EngineBadge { engine: card.game.engine === undefined ? 2 : card.game.engine }
+                Badge { visible: !!card.game.linked; text: I18n.tr("链接", "Linked", "リンク") }
+                Badge { visible: Launcher.running.indexOf(card.game.path) >= 0; text: I18n.tr("运行中", "Running", "実行中") }
+            }
         }
     }
     actions: [
