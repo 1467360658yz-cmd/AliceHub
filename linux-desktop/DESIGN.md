@@ -336,7 +336,7 @@ linux-desktop/
 └─ data/  packaging/  docs/screenshots/
 ```
 
-除文末“Linux / Steam Deck 更名”一节所列改动外不改动上游逻辑；Steam Deck AppImage（`cmake/linux`）与 Switch 构建继续由 build.yml 构建。CI：`.github/workflows/linux-desktop.yml`（仅在 `linux-desktop/**`、`cmake/switch/hub/**` 等相关路径变化时运行）。
+除文末“Linux / Steam Deck 更名”一节所列改动外不改动上游逻辑；Steam Deck AppImage（`cmake/linux`）与 Switch 构建继续由 build.yml 构建。CI：并入 `.github/workflows/build.yml`（作业 `changes` / `linux-test` / `linux-flatpak`；仅在 `linux-desktop/**`、`cmake/switch/hub/**` 等相关路径变化时运行，v* 标签与手动触发总是运行）。
 
 ---
 
@@ -394,7 +394,7 @@ linux-desktop/
 
 | 项目 | Linux（本客户端） | Steam Deck（原“Linux”） |
 | --- | --- | --- |
-| CI | `linux-desktop.yml`：Build + test（在 KDE 6.11 SDK 内构建并跑 ctest）、Build Linux Flatpak（KDE 6.11） | `build.yml` 作业 `steamdeck`（Build Steam Deck AppImage） |
+| CI | `build.yml` 作业 `linux-test`（Build + test，在 KDE 6.11 SDK 内构建并跑 ctest）、`linux-flatpak`（Build Linux Flatpak，KDE 6.11）；由 `changes` 路径过滤 | `build.yml` 作业 `steamdeck`（Build Steam Deck AppImage） |
 | CI 产物 | `AliceHub-linux-x86_64`（`AliceHub-<sha>-linux-x86_64.flatpak`） | `AliceHub-steamdeck-x86_64`（`AliceHub-<sha>-steamdeck-x86_64.AppImage`） |
 | 自建源 | `store.000.moe/linux-flatpak/latest.json` | `store.000.moe/steamdeck/latest.json`；`linux/latest.json` 保留为兼容别名 |
 | 更新匹配 | `linux-x86_64.flatpak` | 先 `steamdeck-x86_64.AppImage`，旧发布回退 `.AppImage` |
