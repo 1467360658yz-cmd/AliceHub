@@ -1325,6 +1325,13 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
     }
 
     const char *asset_dir = hub_asset_base_dir();
+    HubSettings hub_cfg = {0};
+    (void)hub_settings_load(hub_root(), &hub_cfg);
+    char shader_cache_dir[HUB_PATH_SIZE] = {0};
+    bool shader_cache_on = (game->engine == HUB_XSYSTEM4) && !hub_cfg.shader_cache_disabled &&
+                           hub_shader_cache_dir(hub_root(), shader_cache_dir);
+    const char *shader_cache_env = (game->engine == HUB_XSYSTEM4)
+        ? (hub_cfg.shader_cache_disabled ? "0" : "1") : NULL;
     const EnvOverride overrides[] = {
         {"ALICEHUB_ROOT", hub_root()},
         {"ALICEHUB_ASSET_DIR", asset_dir},
@@ -1351,6 +1358,8 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
         {"XSYSTEM35_FONT_FALLBACK", optional_asset(xs35_fallback, "fonts/HanaMinA.ttf", "fonts/HanaMinA.ttf.gz")},
         {"XSYSTEM35_MODIFIER_GAME", (mod_game && *mod_game) ? mod_game : NULL},
         {"ALICEHUB_SYSTEM3_DATA_DIR", asset_dir},
+        {"ALICEHUB_SHADER_CACHE", shader_cache_env},
+        {"ALICEHUB_SHADER_CACHE_DIR", shader_cache_on ? shader_cache_dir : NULL},
         {"LD_PRELOAD", filtered_preload[0] ? filtered_preload : NULL},
     };
     size_t override_count = sizeof(overrides) / sizeof(*overrides) - (override_preload ? 0u : 1u);

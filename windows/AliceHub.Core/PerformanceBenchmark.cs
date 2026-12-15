@@ -179,6 +179,12 @@ public static class PerformanceBenchmark
             start.Environment["ALICEHUB_FORCE_VSYNC"] = devConfig.VsyncOverride;
         if (devConfig?.ForceRgbaFbo == true)
             start.Environment["ALICEHUB_FORCE_RGBA_FBO"] = "1";
+        bool shaderCacheEnabled = devConfig?.GlesShaderCacheEnabled ?? true;
+        start.Environment["ALICEHUB_SHADER_CACHE"] = shaderCacheEnabled ? "1" : "0";
+        if (shaderCacheEnabled && dataRoot is not null)
+            start.Environment["ALICEHUB_SHADER_CACHE_DIR"] = PortablePaths.GetShaderCacheDirectory(dataRoot);
+        else
+            start.Environment.Remove("ALICEHUB_SHADER_CACHE_DIR");
         start.Environment.Remove("ALICEHUB_PERF_TELEMETRY_FILE");
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);

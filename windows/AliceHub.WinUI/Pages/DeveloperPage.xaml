@@ -43,6 +43,9 @@
             <Border Style="{StaticResource HubCard}">
                 <StackPanel Spacing="8">
                     <TextBlock x:Name="OverridesTitle" Style="{StaticResource HubCardTitle}" />
+                    <ToggleSwitch x:Name="ShaderCacheToggle" Toggled="Option_Changed" />
+                    <TextBlock x:Name="ShaderCacheSummaryText" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <Button x:Name="ClearShaderCacheButton" Style="{StaticResource HubSecondaryButton}" Click="ClearShaderCache_Click" />
                     <ToggleSwitch x:Name="RgbaToggle" Toggled="Option_Changed" />
                     <ComboBox x:Name="VsyncCombo" MinWidth="200" SelectionChanged="Option_Changed" />
                     <ComboBox x:Name="AudioCombo" MinWidth="200" SelectionChanged="Option_Changed" />

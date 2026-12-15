@@ -111,6 +111,9 @@ public:
     // cache cleaner: {onlineBytes, translationBytes, tempBytes, files, totalBytes}
     Q_INVOKABLE QVariantMap scanCache() const;
     Q_INVOKABLE QVariantMap clearCache();
+    // System 4 shader binary cache (<root>/.cache/shader_cache): {dir, fileCount, totalBytes}
+    Q_INVOKABLE QVariantMap shaderCacheStats() const;
+    Q_INVOKABLE int clearShaderCache();
     // storage migration: copy the data root to target, then point storage-location.json at it
     Q_INVOKABLE QString validateTarget(const QString &target) const;
     Q_INVOKABLE void migrate(const QString &target);

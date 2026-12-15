@@ -552,18 +552,42 @@ static uint32_t sc_purge_cache_files(const char *dir)
 	DIR *d = opendir(dir);
 	if (!d)
 		return 0;
+	// Collect entry names before mutating so Nintendo Switch fsdev never sees
+	// remove() while a DIR * handle is open.
+	char **names = NULL;
+	size_t count = 0;
+	size_t cap = 0;
 	struct dirent *ent;
 	while ((ent = readdir(d)) != NULL) {
 		if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
 			continue;
 		if (!sc_ends_with(ent->d_name, ".bin") && !strstr(ent->d_name, ".tmp."))
 			continue;
-		char full[PATH_MAX];
-		int pn = snprintf(full, sizeof(full), "%s/%s", dir, ent->d_name);
-		if (pn > 0 && (size_t)pn < sizeof(full) && remove(full) == 0)
-			removed++;
+		if (count == cap) {
+			size_t ncap = cap ? cap * 2 : 32;
+			char **nptr = realloc(names, ncap * sizeof(*names));
+			if (!nptr)
+				break;
+			names = nptr;
+			cap = ncap;
+		}
+		size_t nlen = strlen(ent->d_name);
+		char *copy = malloc(nlen + 1);
+		if (!copy)
+			break;
+		memcpy(copy, ent->d_name, nlen + 1);
+		names[count++] = copy;
 	}
 	closedir(d);
+
+	for (size_t i = 0; i < count; i++) {
+		char full[PATH_MAX];
+		int pn = snprintf(full, sizeof(full), "%s/%s", dir, names[i]);
+		if (pn > 0 && (size_t)pn < sizeof(full) && remove(full) == 0)
+			removed++;
+		free(names[i]);
+	}
+	free(names);
 #endif
 	return removed;
 }
@@ -768,7 +792,7 @@ static char *sc_resolve_cache_dir(void)
 	}
 #ifdef __SWITCH__
 	{
-		const char *sw = "sdmc:/switch/alicehub/shader_cache";
+		const char *sw = "sdmc:/switch/alicehub/cache/shader_cache";
 		char *copy = malloc(strlen(sw) + 1);
 		if (copy)
 			strcpy(copy, sw);

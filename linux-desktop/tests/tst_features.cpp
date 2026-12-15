@@ -285,6 +285,19 @@ private slots:
         QVERIFY(c.value("freedBytes").toLongLong() >= 1500);
         QCOMPARE(m.scanCache().value("totalBytes").toLongLong(), 0);
         QVERIFY(QFileInfo(TestUtil::gameDir(2, "Rance10") + "/Rance10.ain").exists());       // games untouched
+
+        // Dedicated shader binary cache stats & targeted clear
+        QVERIFY(TestUtil::put(root + "/.cache/shader_cache/0123456789abcdef0123456789abcdef.bin", QByteArray(128, 'a')));
+        QVERIFY(TestUtil::put(root + "/.cache/shader_cache/fedcba9876543210fedcba9876543210.bin", QByteArray(256, 'b')));
+        QVERIFY(TestUtil::put(root + "/.cache/shader_cache/driver.sig", QByteArray("0123456789abcdef\n")));
+        QVERIFY(TestUtil::put(root + "/.cache/shader_cache/partial.bin.tmp.7", QByteArray(16, 'c')));
+        const QVariantMap sc = m.shaderCacheStats();
+        QCOMPARE(sc.value("fileCount").toInt(), 2);
+        QCOMPARE(sc.value("totalBytes").toLongLong(), 384);
+        QCOMPARE(m.clearShaderCache(), 2);
+        QCOMPARE(m.shaderCacheStats().value("fileCount").toInt(), 0);
+        QVERIFY(!QFileInfo::exists(root + "/.cache/shader_cache/driver.sig"));
+        QVERIFY(!QFileInfo::exists(root + "/.cache/shader_cache/partial.bin.tmp.7"));
     }
 
     void diagnosticsBundleIsRedacted()

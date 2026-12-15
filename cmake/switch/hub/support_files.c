@@ -180,6 +180,51 @@ static bool clear_tree(const char *path)
     return ok;
 }
 
+static bool scan_shader_cache_dir(const char *dir_path, uint64_t *bytes, size_t *files)
+{
+    struct stat st;
+    if (lstat(dir_path, &st))
+        return errno == ENOENT;
+    if (!S_ISDIR(st.st_mode))
+        return false;
+    DIR *dir = opendir(dir_path);
+    if (!dir)
+        return false;
+    bool ok = true;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) {
+            if (errno)
+                ok = false;
+            break;
+        }
+        size_t len = strlen(entry->d_name);
+        if (len < 4 || strcmp(entry->d_name + len - 4, ".bin") != 0)
+            continue;
+        char child[HUB_PATH_SIZE];
+        if (!make_path(child, dir_path, entry->d_name)) {
+            ok = false;
+            continue;
+        }
+        struct stat cst;
+        if (lstat(child, &cst)) {
+            if (errno != ENOENT)
+                ok = false;
+            continue;
+        }
+        if (S_ISREG(cst.st_mode)) {
+            if (bytes && cst.st_size > 0)
+                *bytes += (uint64_t)cst.st_size;
+            if (files)
+                (*files)++;
+        }
+    }
+    if (closedir(dir))
+        ok = false;
+    return ok;
+}
+
 HubStorage hub_support_storage(const char *root)
 {
     HubStorage result = {.sizes_ok = true};
@@ -205,6 +250,9 @@ HubStorage hub_support_storage(const char *root)
     }
     if (!make_path(path, root, HUB_SUPPORT_CACHE) || !walk_size(path, &result.cache, 0))
         result.sizes_ok = false;
+    if (!hub_shader_cache_dir(root, path) ||
+        !scan_shader_cache_dir(path, &result.shader_cache, &result.shader_cache_files))
+        result.sizes_ok = false;
     struct statvfs volume;
     if (!statvfs(root, &volume)) {
         uint64_t unit = volume.f_frsize ? volume.f_frsize : volume.f_bsize;
@@ -219,6 +267,12 @@ bool hub_support_clear_cache(const char *root)
 {
     char path[HUB_PATH_SIZE];
     return make_path(path, root, HUB_SUPPORT_CACHE) && clear_tree(path);
+}
+
+bool hub_support_clear_shader_cache(const char *root)
+{
+    char path[HUB_PATH_SIZE];
+    return hub_shader_cache_dir(root, path) && clear_tree(path);
 }
 
 static bool publish_file(const char *root, const char *name, const char *text)

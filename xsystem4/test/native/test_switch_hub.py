@@ -2280,6 +2280,19 @@ int main(void)
     assert(hub_support_clear_cache("."));
     assert(access("cache/f_069.tmp", F_OK) != 0);
     assert(!access(".local-import-v1/source/companion.afa", F_OK));
+    /* Verify shader binary cache stats & targeted clear without touching sibling cache files */
+    assert(!mkdir("cache/shader_cache", 0700));
+    write_file("cache/other.dat", "keep");
+    write_file("cache/shader_cache/0123456789abcdef0123456789abcdef.bin", "binary1");
+    write_file("cache/shader_cache/fedcba9876543210fedcba9876543210.bin", "binary22");
+    write_file("cache/shader_cache/driver.sig", "0123456789abcdef\n");
+    storage = hub_support_storage(".");
+    assert(storage.sizes_ok && storage.shader_cache_files == 2 && storage.shader_cache == 15);
+    assert(hub_support_clear_shader_cache("."));
+    storage = hub_support_storage(".");
+    assert(storage.sizes_ok && storage.shader_cache_files == 0 && storage.shader_cache == 0);
+    assert(!access("cache/other.dat", F_OK));
+    assert(hub_support_clear_cache("."));
     assert(!rmdir("cache") && !symlink("system3/games", "cache"));
     assert(!hub_support_clear_cache(".") && !access("system3/games/data", F_OK));
     assert(!hub_support_export_error("."));
@@ -4383,6 +4396,24 @@ int main(void)
     HubSettings reloaded;
     assert(hub_settings_load(".", &reloaded));
     assert(reloaded.language == HUB_LANG_JA);
+    assert(!reloaded.shader_cache_disabled);
+
+    /* Shader binary cache setting persists toggle off/on */
+    reloaded.shader_cache_disabled = true;
+    assert(hub_settings_save(".", &reloaded));
+    HubSettings sc_off = {0};
+    assert(hub_settings_load(".", &sc_off));
+    assert(sc_off.language == HUB_LANG_JA && sc_off.shader_cache_disabled);
+
+    sc_off.shader_cache_disabled = false;
+    assert(hub_settings_save(".", &sc_off));
+    HubSettings sc_on = {0};
+    assert(hub_settings_load(".", &sc_on));
+    assert(sc_on.language == HUB_LANG_JA && !sc_on.shader_cache_disabled);
+
+    char sc_dir[HUB_PATH_SIZE];
+    assert(hub_shader_cache_dir(".", sc_dir));
+    assert(!strcmp(sc_dir, "./cache/shader_cache"));
     return 0;
 }
 """,

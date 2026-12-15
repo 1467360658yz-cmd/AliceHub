@@ -71,6 +71,7 @@ typedef enum {
 typedef struct {
     HubSort sort;
     HubLanguage language;
+    bool shader_cache_disabled;
 } HubSettings;
 
 typedef enum {
@@ -149,6 +150,7 @@ void hub_library_sort(HubLibrary *library, HubSort sort);
 bool hub_game_matches(const HubGame *game, const char *query);
 bool hub_settings_load(const char *root, HubSettings *settings);
 bool hub_settings_save(const char *root, const HubSettings *settings);
+bool hub_shader_cache_dir(const char *root, char path[HUB_PATH_SIZE]);
 void hub_language_apply(HubLanguage setting, int system_lang);
 HubLanguage hub_effective_language(void);
 const char *hub_tr(const char *zh, const char *ja, const char *en);

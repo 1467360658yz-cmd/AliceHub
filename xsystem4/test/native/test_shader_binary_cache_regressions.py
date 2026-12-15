@@ -910,6 +910,29 @@ int main(int argc, char **argv) {
         self.assertIn("ALICEHUB_SHADER_CACHE", dev_cfg)
         self.assertIn("glesShaderCacheEnabled", dev_cfg)
 
+        # Cross-platform parity: Windows, Linux KDE Desktop, Steam Deck, Nintendo Switch
+        win_dev = (REPO_ROOT / "windows/AliceHub.Core/DeveloperConfig.cs").read_text(encoding="utf-8")
+        win_launch = (REPO_ROOT / "windows/AliceHub.Core/EngineLauncher.cs").read_text(encoding="utf-8")
+        win_bench = (REPO_ROOT / "windows/AliceHub.Core/PerformanceBenchmark.cs").read_text(encoding="utf-8")
+        self.assertIn("GlesShaderCacheEnabled", win_dev)
+        self.assertIn("ClearShaderCache", win_dev)
+        self.assertIn("ALICEHUB_SHADER_CACHE_DIR", win_launch)
+        self.assertIn("ALICEHUB_SHADER_CACHE_DIR", win_bench)
+
+        kde_plan = (REPO_ROOT / "linux-desktop/src/launchplan.cpp").read_text(encoding="utf-8")
+        kde_set = (REPO_ROOT / "linux-desktop/src/appsettings.h").read_text(encoding="utf-8")
+        kde_qml = (REPO_ROOT / "linux-desktop/qml/pages/DeveloperPage.qml").read_text(encoding="utf-8")
+        self.assertIn("ALICEHUB_SHADER_CACHE_DIR", kde_plan)
+        self.assertIn("shaderCacheEnabled", kde_set)
+        self.assertIn("clearShaderCache", kde_qml)
+
+        deck_plat = (REPO_ROOT / "cmake/switch/hub/platform_linux.c").read_text(encoding="utf-8")
+        sw_launch = (REPO_ROOT / "cmake/switch/launcher.c").read_text(encoding="utf-8")
+        sw_store = (REPO_ROOT / "cmake/switch/hub/support_storage.c").read_text(encoding="utf-8")
+        self.assertIn("ALICEHUB_SHADER_CACHE_DIR", deck_plat)
+        self.assertIn("ALICEHUB_SHADER_CACHE_DIR", sw_launch)
+        self.assertIn("hub_support_clear_shader_cache", sw_store)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -58,6 +58,7 @@ LaunchRequest EngineLauncher::request(int engine, const QString &name) const
         r.soundFont = e.value("soundFont").toString();
         const QString font = m_settings->gameFont(g.instanceId);
         if (!font.isEmpty() && !font.contains('/') && engine != 0) r.customFont = r.root + QStringLiteral("/fonts/") + font;
+        r.shaderCacheEnabled = m_settings->shaderCacheEnabled();
     }
     const Runtime::Prefs prefs = Runtime::loadPrefs(r.root, g.instanceId);
     r.gameSpeed = prefs.speed;

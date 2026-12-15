@@ -11,7 +11,48 @@ Kirigami.ScrollablePage {
     title: I18n.tr("开发者与诊断", "Developer & Diagnostics", "開発者と診断")
     property var games: Library.all()
     property var plan: games.length > 0 && gameBox.currentIndex >= 0 ? Launcher.preview(games[gameBox.currentIndex].engine, games[gameBox.currentIndex].name) : ({})
+    property var shaderStats: Maintenance.shaderCacheStats()
+    Connections {
+        target: Maintenance
+        function onChanged() { page.shaderStats = Maintenance.shaderCacheStats() }
+    }
+    function formatBytes(b) {
+        if (b >= 1048576) return (b / 1048576).toFixed(1) + " MiB"
+        if (b >= 1024) return (b / 1024).toFixed(1) + " KiB"
+        return Math.round(b) + " B"
+    }
     Kirigami.FormLayout {
+        Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("着色器二进制缓存", "Shader binary cache", "シェーダーキャッシュ") }
+        QQC2.CheckBox {
+            Kirigami.FormData.label: I18n.tr("System 4 缓存", "System 4 cache", "System 4 キャッシュ")
+            text: I18n.tr("启用 OpenGL / OpenGL ES 着色器二进制缓存", "Enable OpenGL / OpenGL ES shader binary cache", "OpenGL / OpenGL ES シェーダーキャッシュを有効化")
+            checked: Prefs.shaderCacheEnabled
+            onToggled: Prefs.shaderCacheEnabled = checked
+        }
+        RowLayout {
+            Kirigami.FormData.label: I18n.tr("缓存状态", "Cache status", "キャッシュ状態")
+            QQC2.Label {
+                text: page.shaderStats.fileCount > 0
+                    ? I18n.tr(page.shaderStats.fileCount + " 项 · " + page.formatBytes(page.shaderStats.totalBytes),
+                              page.shaderStats.fileCount + " shaders · " + page.formatBytes(page.shaderStats.totalBytes),
+                              page.shaderStats.fileCount + " 件 · " + page.formatBytes(page.shaderStats.totalBytes))
+                    : I18n.tr("空", "Empty", "なし")
+            }
+            QQC2.Button {
+                text: I18n.tr("清空着色器缓存", "Clear shader cache", "シェーダーキャッシュを消去")
+                icon.name: "edit-clear"
+                enabled: page.shaderStats.fileCount > 0
+                onClicked: {
+                    const removed = Maintenance.clearShaderCache()
+                    page.shaderStats = Maintenance.shaderCacheStats()
+                    applicationWindow().showMessage(
+                        I18n.tr("已清空 " + removed + " 项着色器缓存",
+                                "Cleared " + removed + " cached shader(s)",
+                                "シェーダーキャッシュを " + removed + " 件削除しました"))
+                }
+            }
+        }
+
         Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("环境", "Environment", "環境") }
         QQC2.Label { Kirigami.FormData.label: I18n.tr("数据目录", "Data root", "データルート"); text: AppInfo.dataRoot }
         QQC2.Label { Kirigami.FormData.label: I18n.tr("资源目录", "Asset dir", "アセット"); text: AppInfo.assetDir || "—" }
