@@ -530,10 +530,103 @@ button.rr-store { cursor: pointer; }
 
 /* Linux desktop intro */
 .linux-dialog { width: min(920px, 100%); }
+
+/* Download modal: taller, with a screenshot and intro per platform */
+#dl-modal .dl-dialog {
+  width: min(980px, 100%);
+  min-height: min(900px, calc(100dvh - 40px));
+  display: flex;
+  flex-direction: column;
+}
+#dl-modal .release-list { flex: 1 1 auto; }
+
+#dl-modal .release-row {
+  grid-template-columns: 232px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px 24px;
+  padding: 18px 6px;
+}
+
+.rr-shot {
+  position: relative;
+  display: block;
+  width: 232px;
+  aspect-ratio: 16 / 10;
+  padding: 0;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: #0c0c11;
+  overflow: hidden;
+  cursor: zoom-in;
+  transition: border-color 0.18s, transform 0.22s var(--ease), box-shadow 0.22s var(--ease);
+}
+.rr-shot img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+}
+.rr-shot-portrait { background: #101016; }
+.rr-shot-portrait img { object-fit: cover; object-position: top center; }
+.rr-shot-placeholder { cursor: default; }
+.rr-shot-placeholder img { object-fit: contain; }
+.rr-shot:not(.rr-shot-placeholder):hover {
+  border-color: rgba(255, 255, 255, 0.32);
+  transform: translateY(-1px);
+  box-shadow: 0 10px 26px -12px rgba(0, 0, 0, 0.9);
+}
+.rr-shot:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.55); outline-offset: 2px; }
+
+.rr-body { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+#dl-modal .rr-name { display: block; }
+.rr-intro { margin: 0; font-size: 13.5px; line-height: 1.6; color: var(--text-2); }
+.rr-sub { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
+#dl-modal .rr-meta { font-size: 12.5px; }
+
+/* Screenshot lightbox */
+.shot-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: grid;
+  place-items: center;
+  padding: 28px;
+  background: rgba(3, 3, 6, 0.88);
+  backdrop-filter: blur(10px);
+  cursor: zoom-out;
+  animation: fadeIn 0.2s ease;
+}
+.shot-lightbox[hidden] { display: none; }
+.shot-lightbox img {
+  max-width: min(1280px, 100%);
+  max-height: calc(100dvh - 56px);
+  width: auto;
+  height: auto;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.95);
+  cursor: default;
+}
+.shot-lightbox-close {
+  position: absolute;
+  top: 16px;
+  right: 18px;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  font-size: 20px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
 .linux-lead { margin: 18px 0 14px; font-size: 14.5px; line-height: 1.65; color: var(--text-2); }
 .linux-shots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .linux-shots img { width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--line); background: #111; }
-.linux-note { margin: 14px 0 0; font-size: 12.5px; line-height: 1.6; color: var(--text-3); }
 .linux-foot { display: flex; justify-content: flex-end; align-items: center; gap: 16px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
 
 .qq-dialog {
@@ -618,6 +711,26 @@ button.rr-store { cursor: pointer; }
   .rr-meta { grid-column: 1 / 2; grid-row: 2; font-size: 12px; }
   .rr-size { display: none; }
   .rr-actions { grid-column: 2 / 3; grid-row: 1 / 3; gap: 8px; }
+
+  #dl-modal .dl-dialog { min-height: calc(100dvh - 24px); }
+  #dl-modal .release-row {
+    grid-template-columns: 124px minmax(0, 1fr);
+    align-items: start;
+    gap: 8px 12px;
+    padding: 14px 0;
+  }
+  #dl-modal .rr-shot { width: 124px; }
+  #dl-modal .rr-intro { font-size: 12.5px; line-height: 1.55; }
+  #dl-modal .rr-actions {
+    grid-column: 2 / 3;
+    grid-row: auto;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 4px;
+  }
+  #dl-modal .rr-size { display: inline; font-size: 11px; }
+  .shot-lightbox { padding: 14px; }
   .rr-store { min-width: 0; padding: 4px 9px; font-size: 11px; }
   .rr-ext { min-width: 44px; font-size: 12px; }
   .linux-shots { grid-template-columns: 1fr; }
