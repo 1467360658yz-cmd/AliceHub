@@ -166,15 +166,29 @@ QVariantMap GameTools::uiScale(const QString &instanceId) const
     const Runtime::Prefs p = Runtime::loadPrefs(Paths::dataRoot(), instanceId);
     return {{"fontScale", p.fontScale}, {"scrollbarScale", p.scrollbarScale}};
 }
-bool GameTools::setUiScale(const QString &instanceId, int fontScale, int scrollbarScale)
+bool GameTools::setUiScale(const QString &instanceId, int fontScale, int scrollbarScale, int engine)
 {
     if (instanceId.isEmpty()) return false;
+    bool isSystem4 = false;
+    bool isSystem35 = false;
+    if (engine >= 0) {
+        isSystem4 = (engine == 2);
+        isSystem35 = (engine == 1);
+    } else if (instanceId.startsWith(QStringLiteral("local:xsystem35:"))) {
+        isSystem35 = true;
+    } else if (instanceId.startsWith(QStringLiteral("local:system3:"))) {
+        return false;
+    } else {
+        isSystem4 = true;
+    }
+    if (!isSystem4 && !isSystem35) return false;
     const QString root = Paths::dataRoot();
     Runtime::Prefs p = Runtime::loadPrefs(root, instanceId);
     p.fontScale = Runtime::clampFontScale(fontScale);
-    p.scrollbarScale = Runtime::clampScrollbarScale(scrollbarScale);
+    p.scrollbarScale = isSystem4 ? Runtime::clampScrollbarScale(scrollbarScale) : 100;
     const bool ok = Runtime::savePrefs(root, instanceId, p);
-    Runtime::syncSystem4UiScale(root, instanceId, p.fontScale, p.scrollbarScale);
+    if (isSystem4)
+        Runtime::syncSystem4UiScale(root, instanceId, p.fontScale, p.scrollbarScale);
     return ok;
 }
 QVariantMap GameTools::mods(const QString &d, int engine) const { return Core::modsStatus(d, engine); }

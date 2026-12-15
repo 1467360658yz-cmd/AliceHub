@@ -1,13 +1,18 @@
 #ifndef ALICEHUB_SDL_UPSCALER_H
 #define ALICEHUB_SDL_UPSCALER_H
 
+#include <stdbool.h>
+#if defined(XSYSTEM35_SDL_VERSION) && XSYSTEM35_SDL_VERSION == 3
+#include <SDL3/SDL.h>
+#else
 #include <SDL.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-// Per-renderer resources shared by the two SDL2 engines. The native texture
+// Per-renderer resources shared by the SDL2/SDL3 engines. The native texture
 // stays at game resolution for effects, screenshots and fallback draws.
 typedef struct {
 	SDL_Texture *output;
@@ -23,7 +28,9 @@ typedef struct {
 	int vibrance;
 	int gamma_pct;
 	int min_scale_pct;
-	SDL_bool anti_ring;
+	bool anti_ring;
+	bool has_saved_scale_mode;
+	SDL_ScaleMode saved_scale_mode;
 	Uint8 gamma_lut[256];
 } SdlUpscaler;
 

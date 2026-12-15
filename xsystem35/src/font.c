@@ -1075,6 +1075,30 @@ bool font_get_antialias(void) {
 	return this.antialiase_on;
 }
 
+static int user_font_scale_pct = FONT_USER_SCALE_DEFAULT;
+
+void font_set_user_scale(int pct) {
+	if (pct < FONT_USER_SCALE_MIN)
+		pct = FONT_USER_SCALE_MIN;
+	if (pct > FONT_USER_SCALE_MAX)
+		pct = FONT_USER_SCALE_MAX;
+	__atomic_store_n(&user_font_scale_pct, pct, __ATOMIC_RELEASE);
+}
+
+int font_get_user_scale(void) {
+	return __atomic_load_n(&user_font_scale_pct, __ATOMIC_ACQUIRE);
+}
+
+int font_scale_size(int base_size) {
+	if (base_size <= 0)
+		return base_size;
+	int pct = font_get_user_scale();
+	if (pct == FONT_USER_SCALE_DEFAULT)
+		return base_size;
+	int scaled = (base_size * pct + 50) / 100;
+	return scaled < 6 ? 6 : scaled;
+}
+
 CacheStats font_get_cache_stats(void) {
 	return cache_get_stats(glyph_cache);
 }

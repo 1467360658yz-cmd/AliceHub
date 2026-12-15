@@ -30,6 +30,7 @@
 #include "portab.h"
 #include "system.h"
 #include "ags.h"
+#include "font.h"
 #include "gfx.h"
 #include "nact.h"
 #include "utfsjis.h"
@@ -267,6 +268,14 @@ void smsg_out(int wNum, int wSize, int wColorR, int wColorG, int wColorB, int wF
 	
 	// shortcut
 	sp = sact.sp[wNum];
+	int scale_pct = font_get_user_scale();
+	int eff_size = font_scale_size(wSize);
+	int eff_rsize = wRSize > 0 ? font_scale_size(wRSize) : 0;
+	int eff_linespace = scale_pct == FONT_USER_SCALE_DEFAULT
+		? wLineSpace
+		: (wLineSpace * scale_pct + 50) / 100;
+	if (scale_pct > FONT_USER_SCALE_DEFAULT && eff_linespace < 2 && wLineSpace >= 0)
+		eff_linespace = 2;
 	
 	// update開始Y座標 (X座標は0固定)
 	uparea.y = sp->u.msg.dspcur.y;
@@ -275,7 +284,7 @@ void smsg_out(int wNum, int wSize, int wColorR, int wColorG, int wColorB, int wF
 	msg = replacestr(sact.msgbuf);
 	
 	// 文字アラインメントの調整
-	set_align(msg, sp, wSize, wAlign);
+	set_align(msg, sp, eff_size, wAlign);
 	
 	while (*msg) {
 		char mbuf[20], rbuf[20];
@@ -288,30 +297,43 @@ void smsg_out(int wNum, int wSize, int wColorR, int wColorG, int wColorB, int wF
 		
 		if (mbuf[0] == '\n') {
 			sp->u.msg.dspcur.x = 0;
-			sp->u.msg.dspcur.y += ((unsigned char)mbuf[1] + wLineSpace + wRSize + wRLineSpace);
-			set_align(msg, sp, wSize, wAlign);
+			int nl_step = font_scale_size((unsigned char)mbuf[1]);
+			if (nl_step < eff_size)
+				nl_step = eff_size;
+			sp->u.msg.dspcur.y += (nl_step + eff_linespace + eff_rsize + wRLineSpace);
+			set_align(msg, sp, eff_size, wAlign);
 			
 			sactlog_newline();
 			
 			continue;
 		}
 		
+		if (scale_pct > FONT_USER_SCALE_DEFAULT && sp->width > eff_size && sp->u.msg.dspcur.x > 0) {
+			int est_cw = cjk_display_width(mbuf, nact->encoding) * eff_size / 2;
+			if (est_cw < 1)
+				est_cw = eff_size / 2;
+			if (sp->u.msg.dspcur.x + est_cw > sp->width) {
+				sp->u.msg.dspcur.x = 0;
+				sp->u.msg.dspcur.y += (eff_size + eff_linespace + eff_rsize + wRLineSpace);
+			}
+		}
+
 		if (rbuf[0] != '\0') {
-			int mlen = cjk_display_width(mbuf, nact->encoding) * wSize / 2;
-			int rlen = cjk_display_width(rbuf, nact->encoding) * wRSize / 2;
+			int mlen = cjk_display_width(mbuf, nact->encoding) * eff_size / 2;
+			int rlen = cjk_display_width(rbuf, nact->encoding) * eff_rsize / 2;
 			int adjx = max(0, (mlen - rlen) /2);
-			dt_setfont(wRFont, wRSize);
+			dt_setfont(wRFont, eff_rsize > 0 ? eff_rsize : wRSize);
 			dt_drawtext_col(sp->u.msg.canvas,
 					sp->u.msg.dspcur.x + adjx,
 					sp->u.msg.dspcur.y,
 					rbuf,
 					wColorR, wColorG, wColorB);
 		}
-		dt_setfont(wFont, wSize);
+		dt_setfont(wFont, eff_size);
 
 		cw = dt_drawtext_col(sp->u.msg.canvas,
 				     sp->u.msg.dspcur.x,
-				     sp->u.msg.dspcur.y + wRSize + wRLineSpace,
+				     sp->u.msg.dspcur.y + eff_rsize + wRLineSpace,
 				     mbuf,
 				     wColorR, wColorG, wColorB);
 		
@@ -324,7 +346,7 @@ void smsg_out(int wNum, int wSize, int wColorR, int wColorG, int wColorB, int wF
 					 sp->u.msg.dspcur.x,
 					 sp->u.msg.dspcur.y,
 					 cw,
-					 wSize + wRSize + wRLineSpace);
+					 eff_size + eff_rsize + wRLineSpace);
 			sp_update_clipped();
 			has_batched_output = false;
 			
@@ -350,7 +372,7 @@ void smsg_out(int wNum, int wSize, int wColorR, int wColorG, int wColorB, int wF
 	if (has_batched_output) {
 		uparea.w = sp->width;
 		uparea.h = min(sp->height - uparea.y,
-				sp->u.msg.dspcur.y - uparea.y + wSize + wRSize + wRLineSpace);
+				sp->u.msg.dspcur.y - uparea.y + eff_size + eff_rsize + wRLineSpace);
 		sp_updateme_part(sp, uparea.x, uparea.y, uparea.w, uparea.h);
 		// Present now if waiting was skipped.
 		if (flush_batched_output) {

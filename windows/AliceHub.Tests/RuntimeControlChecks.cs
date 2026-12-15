@@ -37,18 +37,31 @@ internal static class RuntimeControlChecks
         check(RuntimeControlLayout.Fit(leftDisplay, -810, 808, 192, compact: false) == new Rectangle(-960, 40, 960, 1040),
             "Expanding near the bottom edge stays on the same display");
 
-        // RuntimeGameSession capability parity across System 4 / 3.5 / 3 / Unknown
+        // RuntimeGameSession and GameTextEncoding capability parity across System 4 / 3.5 / 3 / Unknown
         using var s4Session = CreateDummySession(root, GameEngine.System4);
         using var s35Session = CreateDummySession(root, GameEngine.System35);
         using var s3Session = CreateDummySession(root, GameEngine.System3);
         using var unknownSession = CreateDummySession(root, GameEngine.Unknown);
-        check(s4Session.SupportsRuntimeIpc && s4Session.SupportsSpeedAndSkip && s4Session.SupportsMovieSkip && s4Session.SupportsUiScale,
-            "System 4 session supports runtime IPC, speed/skip, movie skip, and live UI scale");
-        check(s35Session.SupportsRuntimeIpc && s35Session.SupportsSpeedAndSkip && !s35Session.SupportsMovieSkip && !s35Session.SupportsUiScale,
-            "System 3.5 session supports runtime IPC and speed/skip without movie skip or UI scale");
-        check(s3Session.SupportsRuntimeIpc && !s3Session.SupportsSpeedAndSkip && !s3Session.SupportsMovieSkip && !s3Session.SupportsUiScale,
+        check(s4Session.SupportsRuntimeIpc && s4Session.SupportsSpeedAndSkip && s4Session.SupportsMovieSkip &&
+              s4Session.SupportsFontScale && s4Session.SupportsScrollbarScale && s4Session.SupportsUiScale &&
+              GameTextEncoding.SupportsFontScale(GameEngine.System4) &&
+              GameTextEncoding.SupportsScrollbarScale(GameEngine.System4) &&
+              GameTextEncoding.SupportsUiScale(GameEngine.System4),
+            "System 4 session supports runtime IPC, speed/skip, movie skip, font scale, and scrollbar scale");
+        check(s35Session.SupportsRuntimeIpc && s35Session.SupportsSpeedAndSkip && !s35Session.SupportsMovieSkip &&
+              s35Session.SupportsFontScale && !s35Session.SupportsScrollbarScale && s35Session.SupportsUiScale &&
+              GameTextEncoding.SupportsFontScale(GameEngine.System35) &&
+              !GameTextEncoding.SupportsScrollbarScale(GameEngine.System35) &&
+              GameTextEncoding.SupportsUiScale(GameEngine.System35),
+            "System 3.5 session supports runtime IPC, speed/skip, and live font scale without movie skip or scrollbar scale");
+        check(s3Session.SupportsRuntimeIpc && !s3Session.SupportsSpeedAndSkip && !s3Session.SupportsMovieSkip &&
+              !s3Session.SupportsFontScale && !s3Session.SupportsScrollbarScale && !s3Session.SupportsUiScale &&
+              !GameTextEncoding.SupportsFontScale(GameEngine.System3) &&
+              !GameTextEncoding.SupportsScrollbarScale(GameEngine.System3) &&
+              !GameTextEncoding.SupportsUiScale(GameEngine.System3),
             "System 3 session supports runtime IPC without speed/skip, movie skip, or UI scale");
-        check(!unknownSession.SupportsRuntimeIpc && !unknownSession.SupportsSpeedAndSkip && !unknownSession.SupportsMovieSkip && !unknownSession.SupportsUiScale,
+        check(!unknownSession.SupportsRuntimeIpc && !unknownSession.SupportsSpeedAndSkip && !unknownSession.SupportsMovieSkip &&
+              !unknownSession.SupportsFontScale && !unknownSession.SupportsScrollbarScale && !unknownSession.SupportsUiScale,
             "Unknown engine session disables all live runtime IPC capabilities");
 
         // Target FPS 144 Hz support across DeveloperConfig, DisplayAudioSettings, and EngineLauncher
@@ -101,6 +114,52 @@ internal static class RuntimeControlChecks
               !psiS35.Environment.ContainsKey("ALICEHUB_SYS3_MODIFIER_LOCKS") &&
               psiS35.Environment["ALICEHUB_S35_LOCK_MASK"] == "10",
             "EngineLauncher emits ALICEHUB_SYS3_MODIFIER_LOCKS only for System 3 while keeping ALICEHUB_S35_LOCK_MASK");
+
+        // System 3.5 XSYS35_FONT_SCALE emission, clamping, stale env cleanup, and modifier_config isolation
+        string? priorS35FontScale = Environment.GetEnvironmentVariable("XSYS35_FONT_SCALE");
+        string? priorS4FontScale = Environment.GetEnvironmentVariable("XSYS4_FONT_SCALE");
+        try
+        {
+            Environment.SetEnvironmentVariable("XSYS35_FONT_SCALE", "145");
+            Environment.SetEnvironmentVariable("XSYS4_FONT_SCALE", "150");
+            string s35Key = GamePreferenceKey.Get(s35Game, fpsRoot);
+            var s35ScaleSettings = new AppSettings();
+            ProcessStartInfo psiS35Default = EngineLauncher.BuildLaunchInfo(s35Game, s35ScaleSettings, fpsRoot, fpsBin, devConfig: null);
+            check(!psiS35Default.Environment.ContainsKey("XSYS35_FONT_SCALE") &&
+                  !psiS35Default.Environment.ContainsKey("XSYS4_FONT_SCALE"),
+                "EngineLauncher clears stale XSYS35_FONT_SCALE and XSYS4_FONT_SCALE when System 3.5 font scale is 100%");
+
+            s35ScaleSettings.PerGameFontScales[s35Key] = 135;
+            s35ScaleSettings.PerGameScrollbarScales[s35Key] = 220;
+            check(GameUiScaleSettings.Read(s35ScaleSettings, s35Game, fpsRoot) == (135, 100) &&
+                  !GameUiScaleSettings.Sync(s35ScaleSettings, s35Game, fpsRoot) &&
+                  !File.Exists(GameUiScaleSettings.GetConfigPath(fpsRoot)),
+                "GameUiScaleSettings reads clamped System 3.5 font scale with default scrollbar and skips System 4 modifier_config.json");
+
+            ProcessStartInfo psiS35Scaled = EngineLauncher.BuildLaunchInfo(s35Game, s35ScaleSettings, fpsRoot, fpsBin, devConfig: null);
+            check(psiS35Scaled.Environment.TryGetValue("XSYS35_FONT_SCALE", out string? s35ScaleVal) && s35ScaleVal == "135",
+                "EngineLauncher emits XSYS35_FONT_SCALE for System 3.5 when font scale != 100");
+
+            s35ScaleSettings.PerGameFontScales[s35Key] = 999;
+            ProcessStartInfo psiS35ClampedHigh = EngineLauncher.BuildLaunchInfo(s35Game, s35ScaleSettings, fpsRoot, fpsBin, devConfig: null);
+            s35ScaleSettings.PerGameFontScales[s35Key] = 10;
+            ProcessStartInfo psiS35ClampedLow = EngineLauncher.BuildLaunchInfo(s35Game, s35ScaleSettings, fpsRoot, fpsBin, devConfig: null);
+            check(psiS35ClampedHigh.Environment["XSYS35_FONT_SCALE"] == "160" &&
+                  psiS35ClampedLow.Environment["XSYS35_FONT_SCALE"] == "75",
+                "EngineLauncher clamps System 3.5 XSYS35_FONT_SCALE to [75..160]");
+
+            s35ScaleSettings.PerGameFontScales[s35Key] = 100;
+            ProcessStartInfo psiS35Reset = EngineLauncher.BuildLaunchInfo(s35Game, s35ScaleSettings, fpsRoot, fpsBin, devConfig: null);
+            ProcessStartInfo psiS4Clean = EngineLauncher.BuildLaunchInfo(s4Game, new AppSettings(), fpsRoot, fpsBin, devConfig: null);
+            check(!psiS35Reset.Environment.ContainsKey("XSYS35_FONT_SCALE") &&
+                  !psiS4Clean.Environment.ContainsKey("XSYS35_FONT_SCALE"),
+                "EngineLauncher omits XSYS35_FONT_SCALE when reset to 100% or launching non-System 3.5 engines");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("XSYS35_FONT_SCALE", priorS35FontScale);
+            Environment.SetEnvironmentVariable("XSYS4_FONT_SCALE", priorS4FontScale);
+        }
 
         // AI translation 15 provider presets + Temperature + PrefetchCount + TransparentSubtitles + ParsePrefetchLines
         (string Id, string Label, string Endpoint, string Model, bool RequiresKey)[] expectedPresets =
@@ -625,16 +684,18 @@ internal static class RuntimeControlChecks
             try { await worker; } catch { }
         }
 
-        // 2. System 3.5 speed, Ctrl-skip, and getControls IPC
+        // 2. System 3.5 speed, Ctrl-skip, font scale, and getControls IPC
         string s35Ipc = Directory.CreateDirectory(Path.Combine(root, "ipc-s35")).FullName;
         int s35Speed = 100;
         bool s35Skip = false;
+        int s35FontScale = 100;
         using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
         {
             var worker = RunMailboxWorkerAsync(s35Ipc, (op, r, id) => op switch
             {
                 "speed" => new { id, value = s35Speed = r.GetProperty("speed").GetInt32() },
                 "skip" => new { id, value = s35Skip = r.GetProperty("enabled").GetBoolean() },
+                "scale" => new { id, value = true, font = s35FontScale = RuntimeControlClient.ClampFontScale(r.GetProperty("font").GetInt32()) },
                 "getControls" => new { id, engine = "system35", game = "escalayer", speed = s35Speed, skip = s35Skip, movieActive = false, movieSeq = 0 },
                 _ => new { id, error = "Unsupported" },
             }, cts.Token);
@@ -642,10 +703,11 @@ internal static class RuntimeControlChecks
             using var client = new RuntimeControlClient(s35Ipc, TimeSpan.FromSeconds(2));
             int? appliedSpeed = await client.SetSpeedAsync(200);
             bool? appliedSkip = await client.SetCtrlSkipAsync(true);
+            bool appliedScale = await client.SetUiScaleAsync(130, 100);
             RuntimeControlsState? controls = await client.GetControlsAsync();
-            check(appliedSpeed == 200 && appliedSkip == true &&
+            check(appliedSpeed == 200 && appliedSkip == true && appliedScale && s35FontScale == 130 &&
                   controls is { Engine: "system35", GameId: "escalayer", SpeedPercent: 200, CtrlSkipEnabled: true, MovieActive: false },
-                "System 3.5 RuntimeControlClient supports live speed, Ctrl-skip, and getControls");
+                "System 3.5 RuntimeControlClient supports live speed, Ctrl-skip, font scale, and getControls");
 
             await cts.CancelAsync();
             try { await worker; } catch { }

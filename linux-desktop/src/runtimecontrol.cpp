@@ -204,8 +204,8 @@ RuntimeSession::RuntimeSession(const QString &title, int engine, const QString &
     const Runtime::Prefs prefs = Runtime::loadPrefs(root, instanceId);
     m_speed = prefs.speed;
     m_locks = engine == 1 ? prefs.system35Locks : engine == 0 ? prefs.system3Locks : 0;
-    m_fontScale = prefs.fontScale;
-    m_scrollbarScale = prefs.scrollbarScale;
+    m_fontScale = (engine == 2 || engine == 1) ? prefs.fontScale : 100;
+    m_scrollbarScale = (engine == 2) ? prefs.scrollbarScale : 100;
     m_audioMixer = QVariantMap{
         {"supported", false}, {"initialized", false}, {"hasVoice", false},
         {"master", 100}, {"bgm", 100}, {"se", 100}, {"voice", 100}, {"muteMask", 0},
@@ -452,8 +452,9 @@ void RuntimeSession::boostCharacter(int target)
 
 void RuntimeSession::setUiScale(int fontPercent, int scrollbarPercent)
 {
+    if (m_engine != 2 && m_engine != 1) return;
     const int fp = Runtime::clampFontScale(fontPercent);
-    const int sp = Runtime::clampScrollbarScale(scrollbarPercent);
+    const int sp = (m_engine == 2) ? Runtime::clampScrollbarScale(scrollbarPercent) : 100;
     Runtime::Prefs p = Runtime::loadPrefs(m_root, m_instance);
     p.fontScale = fp;
     p.scrollbarScale = sp;

@@ -222,7 +222,7 @@
                     </StackPanel>
                 </Border>
 
-                <!-- UI Scale Card (System 4) -->
+                <!-- UI Scale Card (System 4 & System 3.5) -->
                 <Border x:Name="UiScaleCard" Style="{StaticResource HubCard}" Padding="16" Visibility="Collapsed">
                     <StackPanel Spacing="10">
                         <Grid>
@@ -267,7 +267,7 @@
                                 ValueChanged="UiScaleSlider_ValueChanged" />
                         </StackPanel>
 
-                        <StackPanel Spacing="4">
+                        <StackPanel x:Name="ScrollbarScalePanel" Spacing="4">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />

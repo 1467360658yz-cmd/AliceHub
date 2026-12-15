@@ -755,6 +755,7 @@
     <string name="upscaling_engine_sys35">System 3.5–3.9 · SDL2 2× 高清重采样滤镜</string>
     <string name="upscaling_engine_sys13">System 1–3 · SDL2 2× 高清重采样滤镜</string>
     <string name="upscaling_restart_notice">当前游戏正在运行，修改后的超分配置将在重新启动游戏后生效。</string>
+    <string name="upscaling_live_notice">当前游戏正在运行，返回游戏后超分配置将立即实时生效（无需重启）。</string>
     <string name="upscaling_btn_reset_params">重置算法参数</string>
     <string name="upscaling_btn_disable">恢复默认原画</string>
     <string name="hub_instance_vanilla_tag">原版</string>

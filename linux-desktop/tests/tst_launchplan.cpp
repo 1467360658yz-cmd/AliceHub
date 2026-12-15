@@ -15,7 +15,7 @@ static const char *kStub = R"SH(#!/bin/sh
 out="$ALICEHUB_ROOT/stub-$(basename "$0").log"
 {
   for a in "$@"; do printf 'ARG=%s\n' "$a"; done
-  env | grep -E '^(ALICEHUB_|XSYSTEM|XSYS4_|SDL_AUDIODRIVER|SDL_RENDER_DRIVER|LD_PRELOAD)' | sort
+  env | grep -E '^(ALICEHUB_|XSYSTEM|XSYS4_|XSYS35_|SDL_AUDIODRIVER|SDL_RENDER_DRIVER|LD_PRELOAD)' | sort
   printf 'PWD=%s\n' "$(pwd)"
 } > "$out"
 if [ -n "$STUB_FAIL" ]; then printf 'stub failure: %s\n' "$STUB_FAIL" > "$ALICEHUB_ERROR_FILE"; exit 3; fi
@@ -308,11 +308,36 @@ private slots:
         QCOMPARE(pc.env.value("XSYS4_FONT_SCALE"), QString("160"));
         QCOMPARE(pc.env.value("XSYS4_SCROLLBAR_SCALE"), QString("75"));
 
-        // Non-System 4 engines do not emit XSYS4 UI scale vars.
-        const LaunchPlan p35 = Launch::plan(req(1, "ThreeFive"));
+        // Non-System 4 engines do not emit XSYS4 UI scale vars, and System 3.5 emits XSYS35_FONT_SCALE only when != 100.
+        LaunchRequest r35Default = req(1, "ThreeFive");
+        r35Default.baseEnv.insert("XSYS35_FONT_SCALE", "145");
+        r35Default.baseEnv.insert("XSYS4_FONT_SCALE", "150");
+        const LaunchPlan p35 = Launch::plan(r35Default);
         QVERIFY(!p35.env.contains("XSYS4_LAUNCHER_UI_SCALE"));
         QVERIFY(!p35.env.contains("XSYS4_FONT_SCALE"));
         QVERIFY(!p35.env.contains("XSYS4_SCROLLBAR_SCALE"));
+        QVERIFY(!p35.env.contains("XSYS35_FONT_SCALE"));
+
+        LaunchRequest r35Scaled = req(1, "ThreeFive");
+        r35Scaled.fontScale = 135;
+        const LaunchPlan p35Scaled = Launch::plan(r35Scaled);
+        QVERIFY2(p35Scaled.ok(), qPrintable(p35Scaled.error));
+        QCOMPARE(p35Scaled.env.value("XSYS35_FONT_SCALE"), QString("135"));
+        QVERIFY(!p35Scaled.env.contains("XSYS4_FONT_SCALE"));
+
+        r35Scaled.fontScale = 999;
+        QCOMPARE(Launch::plan(r35Scaled).env.value("XSYS35_FONT_SCALE"), QString("160"));
+        r35Scaled.fontScale = 10;
+        QCOMPARE(Launch::plan(r35Scaled).env.value("XSYS35_FONT_SCALE"), QString("75"));
+
+        // Non-System 3.5 engines strip stale inherited XSYS35_FONT_SCALE.
+        LaunchRequest s4Stale = req(2, "Four");
+        s4Stale.baseEnv.insert("XSYS35_FONT_SCALE", "140");
+        QVERIFY(!Launch::plan(s4Stale).env.contains("XSYS35_FONT_SCALE"));
+        LaunchRequest s3Stale = req(0, "Three");
+        s3Stale.fontScale = 130;
+        s3Stale.baseEnv.insert("XSYS35_FONT_SCALE", "140");
+        QVERIFY(!Launch::plan(s3Stale).env.contains("XSYS35_FONT_SCALE"));
     }
 
     void planDeveloperSettingsAndExtraArgs()
@@ -370,7 +395,7 @@ private slots:
         const QString key = Core::describe(Paths::dataRoot(), 1, "ThreeFive").instanceId;
         QVERIFY(!key.isEmpty());
         s.setGameOverride(key, QVariantMap{{"TargetFps", 120}, {"Renderer2D", "software"}, {"MidiMode", "disabled"}});
-        Runtime::Prefs prefs; prefs.speed = 200; prefs.system35Locks = 6;
+        Runtime::Prefs prefs; prefs.speed = 200; prefs.system35Locks = 6; prefs.fontScale = 135;
         QVERIFY(Runtime::savePrefs(Paths::dataRoot(), key, prefs));
         EngineLauncher l(&s);
         QSignalSpy done(&l, &EngineLauncher::gameFinished);
@@ -381,6 +406,7 @@ private slots:
         QCOMPARE(logValue(log, "SDL_RENDER_DRIVER"), QString("software"));
         QCOMPARE(logValue(log, "ALICEHUB_GAME_SPEED"), QString("200"));
         QCOMPARE(logValue(log, "ALICEHUB_S35_LOCK_MASK"), QString("6"));
+        QCOMPARE(logValue(log, "XSYS35_FONT_SCALE"), QString("135"));
         QCOMPARE(logValue(log, "ALICEHUB_INSTANCE_ID"), key);
         QVERIFY(logValue(log, "ALICEHUB_RUNTIME_IPC_DIR").startsWith(Runtime::ipcRoot()));
         QVERIFY(!QFileInfo::exists(logValue(log, "ALICEHUB_RUNTIME_IPC_DIR")));   // removed after exit

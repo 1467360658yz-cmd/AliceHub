@@ -720,7 +720,12 @@ void xsystem35_modifier_apply_action(const char *spec);
             )
             (mock / "gfx.h").write_text("#pragma once\n#include <stdbool.h>\nbool save_screenshot(const char *p);\n", encoding="utf-8")
             (mock / "xsystem35_main.h").write_text(
-                "#pragma once\nvoid xsystem35_set_game_speed(int speed_pct);\nint xsystem35_get_game_speed(void);\n",
+                "#pragma once\n"
+                "void xsystem35_set_game_speed(int speed_pct);\n"
+                "int xsystem35_get_game_speed(void);\n"
+                "void xsystem35_set_font_scale(int font_pct);\n"
+                "int xsystem35_get_font_scale(void);\n"
+                "void xsystem35_reload_upscaler(void);\n",
                 encoding="utf-8",
             )
             (mock / "volume.h").write_text(
@@ -915,11 +920,13 @@ int main()
                  "-I", str(mock), "-I", str(HUB), "-I", str(ENGINE / "include"),
                  str(HUB / "runtime_menu_system4.c"),
                  str(HUB / "runtime_menu_system35.c"),
+                 str(HUB / "model.c"),
                  str(ENGINE / "src/cJSON.c"),
                  "-x", "c", "-", "-o", str(exe)],
                 input=r"""
 #include "runtime_menu.h"
 #include "runtime_menu_engines.h"
+#include "model.h"
 #include "mixer.h"
 #include "modifier_api.h"
 #include "quicksave.h"
@@ -929,6 +936,7 @@ int main()
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 static const SwitchMenu *captured_menu;
 static const char *s4_game = "";
@@ -952,6 +960,8 @@ void atomic_save_abort(FILE *fp, char *t) { (void)fp;(void)t; }
 static int s4_restart_calls = 0;
 static int s4_speed = 100;
 static int s35_speed = 100;
+static int s35_font_scale = 100;
+static int s35_reload_upscaler_calls = 0;
 static char s35_last_action[64];
 static bool s4_movie_playing = false;
 static struct mixer_user_state s4_mixer = {100, 100, 100, 100, 0, true, true};
@@ -1009,6 +1019,9 @@ void xsystem35_modifier_set_locks(int m) { s35_locks = m; }
 void xsystem35_modifier_apply_action(const char *s) { snprintf(s35_last_action, sizeof(s35_last_action), "%s", s ? s : ""); }
 int xsystem35_get_game_speed(void) { return s35_speed; }
 void xsystem35_set_game_speed(int pct) { s35_speed = pct; }
+int xsystem35_get_font_scale(void) { return s35_font_scale; }
+void xsystem35_set_font_scale(int pct) { s35_font_scale = pct; }
+void xsystem35_reload_upscaler(void) { s35_reload_upscaler_calls++; }
 void volume_get_user_overrides(struct volume_user_state *out) { *out = s35_mixer; }
 void volume_set_user_overrides(int m, int b, int s, int v, unsigned mask) {
     s35_mixer.master_pct = m; s35_mixer.bgm_pct = b; s35_mixer.se_pct = s; s35_mixer.voice_pct = v; s35_mixer.mute_mask = mask;
@@ -1261,9 +1274,14 @@ int main(void)
     assert(switch_menu35_poll((SDL_Renderer *)1));
     const SwitchMenu *s35 = captured_menu;
     assert(s35);
+    unsetenv("ALICEHUB_UPSCALER");
+    unsetenv("ALICEHUB_GAME_DIR");
     memset(base, 0, sizeof(base));
-    assert(s35->options(NULL, false, base) == 3 && !base[0].confirm && !base[1].confirm);
+    assert(s35->options(NULL, false, base) == 5 &&
+           !base[0].confirm && !base[1].confirm && !base[2].confirm && !base[3].confirm);
     assert(!strcmp(base[1].label, "Game speed") && base[1].adjustable && !strcmp(base[1].value, "100%"));
+    assert(!strcmp(base[2].label, "Font size") && base[2].adjustable && !strcmp(base[2].value, "100%"));
+    assert(!strcmp(base[3].label, "Image upscaling") && base[3].adjustable && !strcmp(base[3].value, "Default"));
     {
         char gstatus[SWITCH_MENU_STATUS] = {0};
         const int up_seq[] = {125, 150, 200, 300, 400, 500, 500};
@@ -1276,14 +1294,70 @@ int main(void)
             s35->activate(NULL, base[1].action, -1, gstatus);
             assert(s35_speed == dn_seq[i]);
         }
-        assert(s35->options(NULL, false, base) == 3 && !strcmp(base[1].value, "50%"));
+        assert(s35->options(NULL, false, base) == 5 && !strcmp(base[1].value, "50%"));
         s35_speed = 100;
     }
-    assert(!strcmp(base[2].label, "Restart game") && base[2].confirm && base[2].close_after);
+    /* Verify System 3.5 Font size live adjustment + persistence via ALICEHUB_GAME_DIR */
+    {
+        assert(!mkdir("s35_game_dir", 0700));
+        setenv("ALICEHUB_GAME_DIR", "s35_game_dir", 1);
+        char fstatus[SWITCH_MENU_STATUS] = {0};
+        const int up_seq[] = {115, 130, 145, 160, 160};
+        for (size_t i = 0; i < SDL_arraysize(up_seq); ++i) {
+            s35->activate(NULL, base[2].action, 1, fstatus);
+            assert(s35_font_scale == up_seq[i]);
+            assert(hub_game_font_scale_get("s35_game_dir") == up_seq[i]);
+        }
+        const int dn_seq[] = {145, 130, 115, 100, 85, 75, 75};
+        for (size_t i = 0; i < SDL_arraysize(dn_seq); ++i) {
+            s35->activate(NULL, base[2].action, -1, fstatus);
+            assert(s35_font_scale == dn_seq[i]);
+            assert(hub_game_font_scale_get("s35_game_dir") == dn_seq[i]);
+        }
+        assert(s35->options(NULL, false, base) == 5 && !strcmp(base[2].value, "75%"));
+        /* Reset to 100% and verify default */
+        s35->activate(NULL, base[2].action, 1, fstatus);
+        s35->activate(NULL, base[2].action, 1, fstatus);
+        assert(s35_font_scale == 100 && hub_game_font_scale_get("s35_game_dir") == 100);
+    }
+    /* Verify System 3.5 Image upscaling live reload + env update + cycling all 9 modes */
+    {
+        char ustatus[SWITCH_MENU_STATUS] = {0};
+        setenv("ALICEHUB_UPSCALER_STRENGTH", "150", 1);
+        s35_reload_upscaler_calls = 0;
+        static const struct { const char *env; const char *label; } expected_modes[] = {
+            {"anime4k", "Anime4K"},
+            {"fsr", "FSR"},
+            {"cas", "CAS"},
+            {"lanczos", "Lanczos"},
+            {"catmull_rom", "Catmull-Rom"},
+            {"xbrz", "xBR"},
+            {"sharp_bilinear", "Sharp Bilinear"},
+            {"nearest", "Nearest"},
+            {"default", "Default"},
+        };
+        for (size_t i = 0; i < SDL_arraysize(expected_modes); ++i) {
+            s35->activate(NULL, base[3].action, 1, ustatus);
+            assert(s35_reload_upscaler_calls == (int)(i + 1));
+            const char *env_val = getenv("ALICEHUB_UPSCALER");
+            assert(env_val && !strcmp(env_val, expected_modes[i].env));
+            assert(getenv("ALICEHUB_UPSCALER_STRENGTH") == NULL);
+            assert(s35->options(NULL, false, base) == 5 &&
+                   !strcmp(base[3].value, expected_modes[i].label));
+        }
+        /* Wrapping backward from Default -> Nearest */
+        s35->activate(NULL, base[3].action, -1, ustatus);
+        assert(s35_reload_upscaler_calls == 10);
+        assert(!strcmp(getenv("ALICEHUB_UPSCALER"), "nearest"));
+        assert(hub_game_upscaler_get("s35_game_dir") == HUB_UPSCALER_NEAREST);
+        unsetenv("ALICEHUB_GAME_DIR");
+        unsetenv("ALICEHUB_UPSCALER");
+    }
+    assert(!strcmp(base[4].label, "Restart game") && base[4].confirm && base[4].close_after);
     {
         char rstatus[SWITCH_MENU_STATUS] = {0};
         s35_last_action[0] = 0;
-        s35->activate(NULL, base[2].action, 0, rstatus);
+        s35->activate(NULL, base[4].action, 0, rstatus);
         assert(!strcmp(s35_last_action, "sys35_restart_game"));
     }
     /* Verify System 3.5 Audio Mixer subpage (and no Quick Save). */
@@ -5220,6 +5294,250 @@ int main(void)
                     check=True,
                 )
                 subprocess.run([str(exe)], cwd=tmp, check=True)
+
+    def test_sys35_font_scale_persistence_launch_env_and_details(self):
+        launcher = (HUB.parent / "launcher.c").read_text(encoding="utf-8")
+        plat_linux = (HUB / "platform_linux.c").read_text(encoding="utf-8")
+        plat_win32 = (HUB / "platform_win32.c").read_text(encoding="utf-8")
+        details_c = (HUB / "details.c").read_text(encoding="utf-8")
+
+        for src in (launcher, plat_linux, plat_win32):
+            self.assertIn("XSYS35_FONT_SCALE", src)
+            self.assertIn("hub_game_font_scale_get(", src)
+        self.assertIn('setenv("ALICEHUB_GAME_DIR"', launcher)
+        self.assertIn('"details.font_scale"', details_c)
+        self.assertIn("hub_game_font_scale_set(dir, next)", details_c)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "test_font_scale_model"
+            subprocess.run(
+                ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                 "-I", str(HUB),
+                 str(HUB / "model.c"),
+                 str(HUB / "instances.c"),
+                 str(HUB / "fs_util.c"),
+                 "-x", "c", "-", "-o", str(exe)],
+                input=r"""
+#include "model.h"
+#include "instances.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static void put_file(const char *path, const char *text)
+{
+    FILE *fp = fopen(path, "wb");
+    assert(fp && fputs(text, fp) >= 0 && !fclose(fp));
+}
+
+int main(void)
+{
+    assert(!mkdir("root", 0700));
+    assert(!mkdir("root/xsystem35", 0700));
+    assert(!mkdir("root/xsystem35/games", 0700));
+    assert(!mkdir("root/xsystem35/games/Escalayer", 0700));
+    put_file("root/xsystem35/games/Escalayer/DOKI_SA.ALD", "x");
+
+    const char *dir = "root/xsystem35/games/Escalayer";
+    char cfg_path[HUB_PATH_SIZE];
+    snprintf(cfg_path, sizeof(cfg_path), "%s/" HUB_FONT_SCALE_SETTING, dir);
+
+    /* Missing file defaults to 100 */
+    assert(hub_game_font_scale_get(dir) == 100);
+    assert(hub_game_font_scale_get(NULL) == 100);
+    assert(hub_game_font_scale_get("root/nonexistent") == 100);
+
+    /* Invalid content falls back to 100 */
+    put_file(cfg_path, "abc\n");
+    assert(hub_game_font_scale_get(dir) == 100);
+    put_file(cfg_path, "120extra\n");
+    assert(hub_game_font_scale_get(dir) == 100);
+
+    /* Out-of-range disk values clamp to 75..160 */
+    put_file(cfg_path, "20\n");
+    assert(hub_game_font_scale_get(dir) == HUB_FONT_SCALE_MIN);
+    put_file(cfg_path, "300\n");
+    assert(hub_game_font_scale_get(dir) == HUB_FONT_SCALE_MAX);
+
+    /* Setting non-default writes atomically and reads back */
+    assert(hub_game_font_scale_set(dir, 130));
+    assert(access(cfg_path, F_OK) == 0);
+    assert(hub_game_font_scale_get(dir) == 130);
+
+    /* Setting out-of-range clamps on write */
+    assert(hub_game_font_scale_set(dir, 10));
+    assert(hub_game_font_scale_get(dir) == HUB_FONT_SCALE_MIN);
+    assert(hub_game_font_scale_set(dir, 999));
+    assert(hub_game_font_scale_get(dir) == HUB_FONT_SCALE_MAX);
+
+    /* Instance copy ignores .alicehub_font_scale (and .tmp/.bak) */
+    char tmp_path[HUB_PATH_SIZE], bak_path[HUB_PATH_SIZE];
+    snprintf(tmp_path, sizeof(tmp_path), "%s/" HUB_FONT_SCALE_SETTING ".tmp", dir);
+    snprintf(bak_path, sizeof(bak_path), "%s/" HUB_FONT_SCALE_SETTING ".bak", dir);
+    put_file(tmp_path, "90\n");
+    put_file(bak_path, "95\n");
+    HubGame src;
+    assert(hub_game_init(&src, HUB_XSYSTEM35, "Escalayer"));
+    assert(hub_instance_copy("root", &src, "Escalayer-2", NULL) == HUB_INSTANCE_OK);
+    const char *copy_dir = "root/xsystem35/games/Escalayer-2";
+    char copy_cfg[HUB_PATH_SIZE];
+    snprintf(copy_cfg, sizeof(copy_cfg), "%s/" HUB_FONT_SCALE_SETTING, copy_dir);
+    assert(access(copy_cfg, F_OK) != 0);
+    assert(hub_game_font_scale_get(copy_dir) == 100);
+
+    /* Setting default (100) removes file & .bak */
+    assert(hub_game_font_scale_set(dir, 100));
+    assert(access(cfg_path, F_OK) != 0);
+    assert(access(bak_path, F_OK) != 0);
+    assert(hub_game_font_scale_get(dir) == 100);
+    assert(!hub_game_font_scale_set("root/nonexistent", 100));
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            subprocess.run([str(exe)], cwd=tmp, check=True)
+
+            # Real compiled C test of details.c: Font size row appears ONLY for HUB_XSYSTEM35,
+            # navigates to details.font_scale, and persists the selected preset to .alicehub_font_scale.
+            details_exe = Path(tmp) / "test_details_font_scale"
+            subprocess.run(
+                ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                 "-I", str(HUB),
+                 str(HUB / "model.c"),
+                 str(HUB / "details.c"),
+                 "-x", "c", "-", "-o", str(details_exe)],
+                input=r"""
+#include "hub.h"
+#include "platform.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+
+static const HubScreen *screens[16];
+static size_t screen_count = 0;
+static char last_pushed[64] = {0};
+static int pop_calls = 0;
+static char captured_titles[16][64];
+static char captured_subtitles[16][64];
+static size_t captured_count = 0;
+
+const char *hub_root(void) { return "root"; }
+const char *hub_storage_label(void) { return "SD"; }
+bool hub_register_screen(HubApp *app, const HubScreen *s) { (void)app; screens[screen_count++] = s; return true; }
+const HubActionEntry *hub_action_entry(const HubApp *app, HubActionGroup g, const HubGame *game, size_t i) {
+    (void)app; (void)g; (void)game; (void)i; return NULL;
+}
+bool hub_push(HubApp *app, const char *id, const HubGame *game) {
+    (void)app; (void)game; snprintf(last_pushed, sizeof(last_pushed), "%s", id); return true;
+}
+bool hub_pop(HubApp *app) { (void)app; pop_calls++; return true; }
+void hub_dialog(HubApp *app, const char *t, const char *d) { (void)app; (void)t; (void)d; }
+void hub_launch(HubApp *app, const HubGame *g) { (void)app; (void)g; }
+void hub_heading(HubApp *app, const char *t, const char *s) { (void)app; (void)t; (void)s; }
+void hub_hints(HubApp *app, const char *a, const char *b, const char *c) { (void)app; (void)a; (void)b; (void)c; }
+void hub_hints_extra(HubApp *app, const char *a, const char *b, const char *c, const char *d, bool p) {
+    (void)app; (void)a; (void)b; (void)c; (void)d; (void)p;
+}
+bool hub_move_focus(size_t *focus, size_t count, size_t cols, size_t page, HubInput in) {
+    (void)cols; (void)page;
+    if (in == HUB_DOWN && *focus + 1 < count) { (*focus)++; return true; }
+    if (in == HUB_UP && *focus > 0) { (*focus)--; return true; }
+    return false;
+}
+void hub_list(HubApp *app, size_t count, size_t focus, HubItems items, const void *data) {
+    (void)app; (void)focus;
+    captured_count = count;
+    for (size_t i = 0; i < count && i < 16; ++i) {
+        HubItem it = items(data, i);
+        snprintf(captured_titles[i], sizeof(captured_titles[i]), "%s", it.title ? it.title : "");
+        snprintf(captured_subtitles[i], sizeof(captured_subtitles[i]), "%s", it.subtitle ? it.subtitle : "");
+    }
+}
+static const HubScreen *find_screen(const char *id)
+{
+    for (size_t i = 0; i < screen_count; ++i)
+        if (!strcmp(screens[i]->id, id))
+            return screens[i];
+    return NULL;
+}
+
+int main(void)
+{
+    hub_language_apply(HUB_LANG_EN, 0);
+    assert(!mkdir("root/xsystem4", 0700));
+    assert(!mkdir("root/xsystem4/games", 0700));
+    assert(!mkdir("root/xsystem4/games/Rance10", 0700));
+    assert(!mkdir("root/system3", 0700));
+    assert(!mkdir("root/system3/games", 0700));
+    assert(!mkdir("root/system3/games/Rance1", 0700));
+
+    assert(hub_register_details_screen(NULL));
+    const HubScreen *details = find_screen("details");
+    const HubScreen *font_screen = find_screen("details.font_scale");
+    assert(details != NULL && font_screen != NULL);
+
+    /* System 3.5 shows Font size row right after Image upscaling */
+    HubGame s35;
+    assert(hub_game_init(&s35, HUB_XSYSTEM35, "Escalayer"));
+    size_t focus = 0;
+    hub_details_invalidate();
+    details->draw(NULL, &focus, &s35);
+    size_t font_idx = 999;
+    for (size_t i = 0; i < captured_count; ++i) {
+        if (!strcmp(captured_titles[i], "Font size"))
+            font_idx = i;
+    }
+    assert(font_idx < captured_count);
+    assert(!strcmp(captured_titles[font_idx - 1], "Image upscaling"));
+    assert(!strcmp(captured_subtitles[font_idx], "100%"));
+
+    /* Confirming Font size row pushes details.font_scale */
+    focus = font_idx;
+    last_pushed[0] = '\0';
+    assert(details->input(NULL, &focus, &s35, HUB_CONFIRM));
+    assert(!strcmp(last_pushed, "details.font_scale"));
+
+    /* Picking index 4 (130%) persists to .alicehub_font_scale and pops */
+    size_t fs_focus = 999;
+    font_screen->draw(NULL, &fs_focus, &s35);
+    assert(fs_focus == 2); /* 100% */
+    assert(captured_count == 7);
+    fs_focus = 4; /* 130% */
+    pop_calls = 0;
+    assert(font_screen->input(NULL, &fs_focus, &s35, HUB_CONFIRM));
+    assert(pop_calls == 1);
+    assert(hub_game_font_scale_get("root/xsystem35/games/Escalayer") == 130);
+
+    /* Redrawing details shows updated 130% */
+    focus = 0;
+    details->draw(NULL, &focus, &s35);
+    assert(!strcmp(captured_subtitles[font_idx], "130%"));
+
+    /* System 4 and System 3 do NOT show Font size row */
+    HubGame s4, s3;
+    assert(hub_game_init(&s4, HUB_XSYSTEM4, "Rance10"));
+    assert(hub_game_init(&s3, HUB_SYSTEM3, "Rance1"));
+    hub_details_invalidate();
+    details->draw(NULL, &focus, &s4);
+    for (size_t i = 0; i < captured_count; ++i)
+        assert(strcmp(captured_titles[i], "Font size") != 0);
+    hub_details_invalidate();
+    details->draw(NULL, &focus, &s3);
+    for (size_t i = 0; i < captured_count; ++i)
+        assert(strcmp(captured_titles[i], "Font size") != 0);
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            subprocess.run([str(details_exe)], cwd=tmp, check=True)
+
 
 
 

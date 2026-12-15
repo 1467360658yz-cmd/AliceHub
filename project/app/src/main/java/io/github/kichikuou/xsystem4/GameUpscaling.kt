@@ -1,8 +1,11 @@
 package io.github.kichikuou.xsystem4
 
 import android.content.Context
+import android.os.Process
+import org.json.JSONObject
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 enum class GameUpscaling(
     val key: String,
@@ -158,6 +161,9 @@ enum class GameUpscaling(
     companion object {
         private const val PREFS_NAME = "alicehub_settings"
         private const val KEY_PREFIX = "hub_game_upscaling_"
+        private const val CONFIG_FILE_NAME = "upscaling_config.json"
+        private val storeLock = Any()
+        private val tmpSeq = AtomicLong(0L)
 
         const val ENV_MODE = "ALICEHUB_UPSCALER"
         const val ENV_STRENGTH = "ALICEHUB_UPSCALER_STRENGTH"
@@ -192,6 +198,53 @@ enum class GameUpscaling(
 
         private fun prefs(context: Context) =
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+        private fun configFile(context: Context): File =
+            File(context.filesDir, CONFIG_FILE_NAME)
+
+        private fun readStoreLocked(context: Context): JSONObject {
+            val file = configFile(context)
+            if (file.isFile) {
+                try {
+                    val text = file.readText(Charsets.UTF_8)
+                    if (text.isNotBlank()) {
+                        return JSONObject(text)
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            val out = JSONObject()
+            try {
+                for ((k, v) in prefs(context).all) {
+                    if (k.startsWith(KEY_PREFIX) && v is String && v.isNotBlank()) {
+                        out.put(k, v)
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+            return out
+        }
+
+        private fun writeStoreLocked(context: Context, store: JSONObject) {
+            val cfgFile = configFile(context)
+            val pid = Process.myPid()
+            val tid = Thread.currentThread().id
+            val seq = tmpSeq.incrementAndGet()
+            val tmpFile = File(context.filesDir, "$CONFIG_FILE_NAME.$pid.$tid.$seq.tmp")
+            val payload = store.toString()
+            try {
+                context.filesDir.mkdirs()
+                tmpFile.writeText(payload, Charsets.UTF_8)
+                if (!tmpFile.renameTo(cfgFile)) {
+                    cfgFile.writeText(payload, Charsets.UTF_8)
+                }
+            } catch (_: Throwable) {
+            } finally {
+                if (tmpFile.exists()) {
+                    tmpFile.delete()
+                }
+            }
+        }
 
         /**
          * Resolves a collision-free per-installation storage key for [gameDir].
@@ -241,20 +294,33 @@ enum class GameUpscaling(
         }
 
         @JvmStatic
-        fun getConfig(context: Context, instanceKey: String): GameUpscalingConfig =
-            GameUpscalingConfig.parse(prefs(context).getString(KEY_PREFIX + instanceKey, null))
+        fun getConfig(context: Context, instanceKey: String): GameUpscalingConfig {
+            val key = KEY_PREFIX + instanceKey
+            val raw = synchronized(storeLock) {
+                val store = readStoreLocked(context)
+                if (store.has(key) && !store.isNull(key)) store.optString(key) else null
+            }
+            return GameUpscalingConfig.parse(raw)
+        }
 
         @JvmStatic
         fun setConfig(context: Context, instanceKey: String, config: GameUpscalingConfig) {
             val normalized = config.normalized()
-            val editor = prefs(context).edit()
             val key = KEY_PREFIX + instanceKey
-            if (normalized.mode == DEFAULT) {
-                editor.remove(key)
-            } else {
-                editor.putString(key, normalized.serialize())
+            synchronized(storeLock) {
+                val store = readStoreLocked(context)
+                val editor = prefs(context).edit()
+                if (normalized.mode == DEFAULT) {
+                    store.remove(key)
+                    editor.remove(key)
+                } else {
+                    val serialized = normalized.serialize()
+                    store.put(key, serialized)
+                    editor.putString(key, serialized)
+                }
+                writeStoreLocked(context, store)
+                editor.apply()
             }
-            editor.apply()
         }
 
         @JvmStatic
@@ -264,18 +330,18 @@ enum class GameUpscaling(
             gameDir: File,
             managedRoots: List<File> = AppStorage.gameScanRoots(context)
         ): GameUpscalingConfig {
-            val sp = prefs(context)
             val resolvedKey = KEY_PREFIX + resolveInstanceKey(context, gameDir, managedRoots)
-            if (sp.contains(resolvedKey)) {
-                return GameUpscalingConfig.parse(sp.getString(resolvedKey, null))
-            }
-            if (LinkedGameStorage.isInsideManagedRoots(context, gameDir, managedRoots)) {
-                val legacyKey = KEY_PREFIX + gameDir.name
-                if (sp.contains(legacyKey)) {
-                    return GameUpscalingConfig.parse(sp.getString(legacyKey, null))
+            val isManaged = LinkedGameStorage.isInsideManagedRoots(context, gameDir, managedRoots)
+            val legacyKey = if (isManaged) KEY_PREFIX + gameDir.name else null
+            val raw = synchronized(storeLock) {
+                val store = readStoreLocked(context)
+                when {
+                    store.has(resolvedKey) && !store.isNull(resolvedKey) -> store.optString(resolvedKey)
+                    legacyKey != null && store.has(legacyKey) && !store.isNull(legacyKey) -> store.optString(legacyKey)
+                    else -> null
                 }
             }
-            return GameUpscalingConfig.DEFAULT
+            return GameUpscalingConfig.parse(raw)
         }
 
         @JvmStatic
@@ -287,29 +353,41 @@ enum class GameUpscaling(
             managedRoots: List<File> = AppStorage.gameScanRoots(context)
         ) {
             val normalized = config.normalized()
-            val sp = prefs(context)
-            val editor = sp.edit()
             val resolvedKey = KEY_PREFIX + resolveInstanceKey(context, gameDir, managedRoots)
             val isManaged = LinkedGameStorage.isInsideManagedRoots(context, gameDir, managedRoots)
             val legacyKey = if (isManaged) KEY_PREFIX + gameDir.name else null
-            val hasLegacy = legacyKey != null && sp.contains(legacyKey)
+            val hasOtherSameName = hasOtherManagedSameName(gameDir, managedRoots)
 
-            if (normalized.mode == DEFAULT) {
-                if (hasLegacy && hasOtherManagedSameName(gameDir, managedRoots)) {
-                    editor.putString(resolvedKey, DEFAULT.key)
+            synchronized(storeLock) {
+                val store = readStoreLocked(context)
+                val sp = prefs(context)
+                val editor = sp.edit()
+                val hasLegacy = legacyKey != null && (store.has(legacyKey) || sp.contains(legacyKey))
+
+                if (normalized.mode == DEFAULT) {
+                    if (hasLegacy && hasOtherSameName) {
+                        store.put(resolvedKey, DEFAULT.key)
+                        editor.putString(resolvedKey, DEFAULT.key)
+                    } else {
+                        store.remove(resolvedKey)
+                        editor.remove(resolvedKey)
+                        if (legacyKey != null && !hasOtherSameName) {
+                            store.remove(legacyKey)
+                            editor.remove(legacyKey)
+                        }
+                    }
                 } else {
-                    editor.remove(resolvedKey)
-                    if (legacyKey != null && !hasOtherManagedSameName(gameDir, managedRoots)) {
+                    val serialized = normalized.serialize()
+                    store.put(resolvedKey, serialized)
+                    editor.putString(resolvedKey, serialized)
+                    if (legacyKey != null && !hasOtherSameName) {
+                        store.remove(legacyKey)
                         editor.remove(legacyKey)
                     }
                 }
-            } else {
-                editor.putString(resolvedKey, normalized.serialize())
-                if (legacyKey != null && !hasOtherManagedSameName(gameDir, managedRoots)) {
-                    editor.remove(legacyKey)
-                }
+                writeStoreLocked(context, store)
+                editor.apply()
             }
-            editor.apply()
         }
 
         @JvmStatic
@@ -319,15 +397,22 @@ enum class GameUpscaling(
             gameDir: File,
             managedRoots: List<File> = AppStorage.gameScanRoots(context)
         ) {
-            val sp = prefs(context)
-            val editor = sp.edit()
-            editor.remove(KEY_PREFIX + resolveInstanceKey(context, gameDir, managedRoots))
-            if (LinkedGameStorage.isInsideManagedRoots(context, gameDir, managedRoots) &&
+            val resolvedKey = KEY_PREFIX + resolveInstanceKey(context, gameDir, managedRoots)
+            val removeLegacy = LinkedGameStorage.isInsideManagedRoots(context, gameDir, managedRoots) &&
                 !hasOtherManagedSameName(gameDir, managedRoots)
-            ) {
-                editor.remove(KEY_PREFIX + gameDir.name)
+            val legacyKey = KEY_PREFIX + gameDir.name
+            synchronized(storeLock) {
+                val store = readStoreLocked(context)
+                val editor = prefs(context).edit()
+                store.remove(resolvedKey)
+                editor.remove(resolvedKey)
+                if (removeLegacy) {
+                    store.remove(legacyKey)
+                    editor.remove(legacyKey)
+                }
+                writeStoreLocked(context, store)
+                editor.apply()
             }
-            editor.apply()
         }
     }
 }

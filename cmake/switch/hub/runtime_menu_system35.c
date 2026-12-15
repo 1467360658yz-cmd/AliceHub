@@ -1,7 +1,9 @@
 #include "runtime_menu.h"
 #include "runtime_menu_engines.h"
+#include "model.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "escalayer_modifier.h"
 #include "gfx.h"
@@ -10,11 +12,14 @@
 
 static bool ctrl_skip;
 static const int speed_steps[] = {50, 75, 100, 125, 150, 200, 300, 400, 500};
+static const int font_steps[] = {75, 85, 100, 115, 130, 145, 160};
 
 enum {
     CTRL_SKIP = 0,
     GAME_SPEED = 1,
-    RESTART_GAME = 2,
+    FONT_SCALE = 2,
+    UPSCALER = 3,
+    RESTART_GAME = 4,
     ACT_BASE = 10,
     LOCK_BASE = 30,
     MIXER_MASTER = 60,
@@ -154,19 +159,80 @@ static const Sys35GameSpec sys35_specs[] = {
      (1u << 2)},
 };
 
-static int next_speed(int current, int direction)
+static int next_step(int current, int direction, const int *steps, size_t count)
 {
-    size_t count = SDL_arraysize(speed_steps);
     if (direction > 0) {
         for (size_t i = 0; i < count; ++i)
-            if (speed_steps[i] > current)
-                return speed_steps[i];
-        return speed_steps[count - 1];
+            if (steps[i] > current)
+                return steps[i];
+        return steps[count - 1];
     }
     for (size_t i = count; i > 0; --i)
-        if (speed_steps[i - 1] < current)
-            return speed_steps[i - 1];
-    return speed_steps[0];
+        if (steps[i - 1] < current)
+            return steps[i - 1];
+    return steps[0];
+}
+
+static void set_env_var(const char *name, const char *value)
+{
+#ifdef _WIN32
+    _putenv_s(name, value ? value : "");
+#else
+    if (value)
+        setenv(name, value, 1);
+    else
+        unsetenv(name);
+#endif
+}
+
+static HubUpscaler current_upscaler_mode(void)
+{
+    const char *env = getenv("ALICEHUB_UPSCALER");
+    if (!env || !*env)
+        return HUB_UPSCALER_DEFAULT;
+    for (HubUpscaler m = HUB_UPSCALER_DEFAULT; m < HUB_UPSCALER_COUNT; ++m) {
+        const char *val = hub_upscaler_value(m);
+        if (val && !strcmp(env, val))
+            return m;
+    }
+    return HUB_UPSCALER_DEFAULT;
+}
+
+static const char *upscaler_label(HubUpscaler mode)
+{
+    switch (mode) {
+    case HUB_UPSCALER_ANIME4K: return "Anime4K";
+    case HUB_UPSCALER_FSR: return "FSR";
+    case HUB_UPSCALER_CAS: return "CAS";
+    case HUB_UPSCALER_LANCZOS: return "Lanczos";
+    case HUB_UPSCALER_CATMULL_ROM: return "Catmull-Rom";
+    case HUB_UPSCALER_XBRZ: return "xBR";
+    case HUB_UPSCALER_SHARP_BILINEAR: return "Sharp Bilinear";
+    case HUB_UPSCALER_NEAREST: return "Nearest";
+    default: return "Default";
+    }
+}
+
+static void apply_upscaler_mode(HubUpscaler mode)
+{
+    static const char *const tuning_vars[] = {
+        "ALICEHUB_UPSCALER_STRENGTH",
+        "ALICEHUB_UPSCALER_DEBLUR",
+        "ALICEHUB_UPSCALER_EDGE_THRESHOLD",
+        "ALICEHUB_UPSCALER_SOFTNESS",
+        "ALICEHUB_UPSCALER_ANTI_RING",
+        "ALICEHUB_UPSCALER_VIBRANCE",
+        "ALICEHUB_UPSCALER_GAMMA",
+        "ALICEHUB_UPSCALER_MIN_SCALE",
+    };
+    const char *val = hub_upscaler_value(mode);
+    set_env_var("ALICEHUB_UPSCALER", val ? val : "default");
+    for (size_t i = 0; i < SDL_arraysize(tuning_vars); ++i)
+        set_env_var(tuning_vars[i], NULL);
+    const char *game_dir = getenv("ALICEHUB_GAME_DIR");
+    if (game_dir && *game_dir)
+        hub_game_upscaler_set(game_dir, mode);
+    xsystem35_reload_upscaler();
 }
 
 static const Sys35GameSpec *current_spec(void)
@@ -200,9 +266,13 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
         SDL_strlcpy(rows[0].value, ctrl_skip ? "On" : "Off", sizeof(rows[0].value));
         rows[1] = (SwitchMenuRow){.label = "Game speed", .action = GAME_SPEED, .adjustable = true};
         snprintf(rows[1].value, sizeof(rows[1].value), "%d%%", xsystem35_get_game_speed());
-        rows[2] = (SwitchMenuRow){.label = "Restart game", .action = RESTART_GAME, .confirm = true, .close_after = true};
-        SDL_strlcpy(rows[2].value, "Reset", sizeof(rows[2].value));
-        return 3;
+        rows[2] = (SwitchMenuRow){.label = "Font size", .action = FONT_SCALE, .adjustable = true};
+        snprintf(rows[2].value, sizeof(rows[2].value), "%d%%", xsystem35_get_font_scale());
+        rows[3] = (SwitchMenuRow){.label = "Image upscaling", .action = UPSCALER, .adjustable = true};
+        SDL_strlcpy(rows[3].value, upscaler_label(current_upscaler_mode()), sizeof(rows[3].value));
+        rows[4] = (SwitchMenuRow){.label = "Restart game", .action = RESTART_GAME, .confirm = true, .close_after = true};
+        SDL_strlcpy(rows[4].value, "Reset", sizeof(rows[4].value));
+        return 5;
     }
     const Sys35GameSpec *spec = current_spec();
     if (!spec)
@@ -302,9 +372,27 @@ static void activate(void *context, int action, int direction, char *status)
     }
     if (action == GAME_SPEED) {
         int cur = xsystem35_get_game_speed();
-        int next = next_speed(cur, direction);
+        int next = next_step(cur, direction, speed_steps, SDL_arraysize(speed_steps));
         if (next != cur)
             xsystem35_set_game_speed(next);
+        return;
+    }
+    if (action == FONT_SCALE) {
+        int cur = xsystem35_get_font_scale();
+        int next = next_step(cur, direction, font_steps, SDL_arraysize(font_steps));
+        if (next != cur) {
+            xsystem35_set_font_scale(next);
+            const char *game_dir = getenv("ALICEHUB_GAME_DIR");
+            if (game_dir && *game_dir)
+                hub_game_font_scale_set(game_dir, next);
+        }
+        return;
+    }
+    if (action == UPSCALER) {
+        int delta = direction < 0 ? -1 : 1;
+        HubUpscaler cur = current_upscaler_mode();
+        HubUpscaler next = (HubUpscaler)(((int)cur + delta + (int)HUB_UPSCALER_COUNT) % (int)HUB_UPSCALER_COUNT);
+        apply_upscaler_mode(next);
         return;
     }
     if (action == RESTART_GAME) {

@@ -1526,6 +1526,12 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
     }
 
     const char *asset_dir = hub_asset_base_dir();
+    char xs35_font_scale[16] = {0};
+    if (game->engine == HUB_XSYSTEM35) {
+        int font_scale = hub_game_font_scale_get(game_dir);
+        if (font_scale != HUB_FONT_SCALE_DEFAULT)
+            snprintf(xs35_font_scale, sizeof(xs35_font_scale), "%d", font_scale);
+    }
     const EnvOverride overrides[] = {
         {"ALICEHUB_ROOT", hub_root()},
         {"ALICEHUB_ASSET_DIR", asset_dir},
@@ -1551,6 +1557,7 @@ bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
         {"XSYSTEM35_FONT_MINCHO", optional_asset(xs35_mincho, "fonts/mincho.ttf", "fonts/HanaMinA.ttf")},
         {"XSYSTEM35_FONT_FALLBACK", optional_asset(xs35_fallback, "fonts/HanaMinA.ttf", "fonts/HanaMinA.ttf.gz")},
         {"XSYSTEM35_MODIFIER_GAME", (mod_game && *mod_game) ? mod_game : NULL},
+        {"XSYS35_FONT_SCALE", xs35_font_scale[0] ? xs35_font_scale : NULL},
         {"ALICEHUB_SYSTEM3_DATA_DIR", asset_dir},
         {"ALICEHUB_TARGET_FPS", target_fps_str[0] ? target_fps_str : NULL},
         {"ALICEHUB_FORCE_VSYNC", force_vsync},

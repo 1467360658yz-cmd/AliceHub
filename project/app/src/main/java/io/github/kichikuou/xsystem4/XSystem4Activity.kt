@@ -281,6 +281,39 @@ class XSystem4Activity : SDLActivity() {
 
     fun currentSaveDir(): String? = launchedSaveDir
 
+    fun getCurrentUpscalingConfig(): GameUpscalingConfig = launchedUpscaling
+
+    fun getCurrentGameRootFile(): java.io.File? = effectiveGameRootFile()
+
+    fun applyLiveSystem35Upscaling(config: GameUpscalingConfig) {
+        if (!isSystem3xGame() || isLegacySystem3Game) return
+        val normalized = config.normalized()
+        val envMap = normalized.toEnvironmentMap()
+        val allKeys = arrayOf(
+            GameUpscaling.ENV_MODE,
+            GameUpscaling.ENV_STRENGTH,
+            GameUpscaling.ENV_DEBLUR,
+            GameUpscaling.ENV_EDGE_THRESHOLD,
+            GameUpscaling.ENV_SOFTNESS,
+            GameUpscaling.ENV_ANTI_RING,
+            GameUpscaling.ENV_VIBRANCE,
+            GameUpscaling.ENV_GAMMA,
+            GameUpscaling.ENV_MIN_SCALE
+        )
+        try {
+            for (envKey in allKeys) {
+                SDLActivity.nativeSetenv(envKey, "")
+            }
+            for ((envKey, envValue) in envMap) {
+                SDLActivity.nativeSetenv(envKey, envValue)
+            }
+        } catch (_: Throwable) {
+        }
+        launchedUpscaling = normalized
+        GameCatalog.writeRunningUpscaling(this, normalized)
+        GameModifierBridge.reloadUpscalerNative()
+    }
+
     private fun effectiveGameRootFile(): java.io.File? =
         (currentGameRoot() ?: intent?.getStringExtra(EXTRA_GAME_ROOT))
             ?.takeIf { it.isNotBlank() }
@@ -586,9 +619,7 @@ class XSystem4Activity : SDLActivity() {
         try {
             GameModifierBridge.syncNativeConfigPath(this)
             val scaleKey = currentUiScaleGameKey()
-            if (!sys3x) {
-                GameModifierBridge.syncUiScaleToNative(this, scaleKey)
-            }
+            GameModifierBridge.syncUiScaleToNative(this, scaleKey)
             GameModifierBridge.syncGameSpeedToNative(this, scaleKey)
             GameModifierBridge.syncAudioMixerToNative(this, scaleKey)
             syncAllLocksToNative()
@@ -1201,9 +1232,7 @@ class XSystem4Activity : SDLActivity() {
             val curSeq = GameModifierBridge.getConfigSeq(this)
             if (curSeq != lastSyncedConfigSeq) {
                 val scaleKey = currentUiScaleGameKey()
-                if (!isSystem3xGame()) {
-                    GameModifierBridge.syncUiScaleToNative(this, scaleKey)
-                }
+                GameModifierBridge.syncUiScaleToNative(this, scaleKey)
                 GameModifierBridge.syncGameSpeedToNative(this, scaleKey)
                 GameModifierBridge.syncAudioMixerToNative(this, scaleKey)
                 syncAllLocksToNative()
@@ -1279,15 +1308,19 @@ class XSystem4Activity : SDLActivity() {
         }
         if (isSystem3xGame()) {
             xsystem35Midi.onActivityResume()
+            currentGameRoot()?.let { rootPath ->
+                val latestCfg = GameUpscaling.getConfig(this, java.io.File(rootPath))
+                if (latestCfg != launchedUpscaling) {
+                    applyLiveSystem35Upscaling(latestCfg)
+                }
+            }
         }
         try {
             GameModifierBridge.syncNativeConfigPath(this)
             val curSeq = GameModifierBridge.getConfigSeq(this)
             if (curSeq != lastSyncedConfigSeq) {
                 val scaleKey = currentUiScaleGameKey()
-                if (!isSystem3xGame()) {
-                    GameModifierBridge.syncUiScaleToNative(this, scaleKey)
-                }
+                GameModifierBridge.syncUiScaleToNative(this, scaleKey)
                 GameModifierBridge.syncGameSpeedToNative(this, scaleKey)
                 GameModifierBridge.syncAudioMixerToNative(this, scaleKey)
                 syncAllLocksToNative()
@@ -1946,9 +1979,7 @@ class XSystem4Activity : SDLActivity() {
         try {
             GameModifierBridge.syncNativeConfigPath(this)
             val scaleKey = currentUiScaleGameKey()
-            if (!sys3x) {
-                GameModifierBridge.syncUiScaleToNative(this, scaleKey)
-            }
+            GameModifierBridge.syncUiScaleToNative(this, scaleKey)
             GameModifierBridge.syncGameSpeedToNative(this, scaleKey)
             GameModifierBridge.syncAudioMixerToNative(this, scaleKey)
             syncAllLocksToNative()
@@ -1957,6 +1988,11 @@ class XSystem4Activity : SDLActivity() {
         } catch (_: Throwable) {
         }
         if (sys3x) {
+            val scaleKey = currentUiScaleGameKey()
+            SDLActivity.nativeSetenv(
+                "XSYS35_FONT_SCALE",
+                GameModifierBridge.getFontScalePercent(this, scaleKey).toString()
+            )
             val s35Gid = currentSystem35ModifierId()
             val s35ModGame = s35Gid ?: if (isEscalayerGame()) "escalayer" else ""
             SDLActivity.nativeSetenv("XSYSTEM35_MODIFIER_GAME", s35ModGame)

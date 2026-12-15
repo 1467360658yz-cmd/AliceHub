@@ -1183,6 +1183,50 @@ bool hub_game_upscaler_set(const char *dir, HubUpscaler mode)
     return hub_game_upscaler_config_set(dir, &cfg);
 }
 
+int hub_game_font_scale_get(const char *dir)
+{
+    char saved[32];
+    if (!read_game_setting(dir, HUB_FONT_SCALE_SETTING, saved, sizeof(saved)) || !*saved)
+        return HUB_FONT_SCALE_DEFAULT;
+    char *end = NULL;
+    long val = strtol(saved, &end, 10);
+    if (end == saved || *end != '\0')
+        return HUB_FONT_SCALE_DEFAULT;
+    if (val < HUB_FONT_SCALE_MIN)
+        val = HUB_FONT_SCALE_MIN;
+    if (val > HUB_FONT_SCALE_MAX)
+        val = HUB_FONT_SCALE_MAX;
+    return (int)val;
+}
+
+bool hub_game_font_scale_set(const char *dir, int pct)
+{
+    if (!dir || !*dir)
+        return false;
+    if (pct < HUB_FONT_SCALE_MIN)
+        pct = HUB_FONT_SCALE_MIN;
+    if (pct > HUB_FONT_SCALE_MAX)
+        pct = HUB_FONT_SCALE_MAX;
+    if (pct == HUB_FONT_SCALE_DEFAULT) {
+        struct stat st;
+        if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode))
+            return false;
+        char path[HUB_PATH_SIZE], bak[HUB_PATH_SIZE], tmp[HUB_PATH_SIZE];
+        if (!storage_path(path, dir, HUB_FONT_SCALE_SETTING, "") ||
+            !storage_path(bak, dir, HUB_FONT_SCALE_SETTING, ".bak") ||
+            !storage_path(tmp, dir, HUB_FONT_SCALE_SETTING, ".tmp"))
+            return false;
+        bool ok = (unlink(path) == 0 || errno == ENOENT);
+        if (unlink(bak) != 0 && errno != ENOENT)
+            ok = false;
+        (void)unlink(tmp);
+        return ok;
+    }
+    char record[32];
+    snprintf(record, sizeof(record), "%d\n", pct);
+    return publish(dir, HUB_FONT_SCALE_SETTING, record);
+}
+
 static atomic_int active_language = HUB_LANG_EN;
 
 void hub_language_apply(HubLanguage setting, int system_lang)

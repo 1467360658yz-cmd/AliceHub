@@ -15,6 +15,7 @@ Kirigami.ScrollablePage {
     readonly property bool sys4: !!session && session.engine === 2
     readonly property bool sys35: !!session && session.engine === 1
     readonly property bool supportsSpeedSkip: sys4 || sys35
+    readonly property bool supportsFontScale: sys4 || sys35
     function syncUiScale() {
         fontScale.value = session ? session.fontScale : 100
         sbScale.value = session ? session.scrollbarScale : 100
@@ -438,11 +439,13 @@ Kirigami.ScrollablePage {
                     onClicked: page.session.boostCharacter(page.session.characters[charBox.currentIndex].index) }
             }
 
-            Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("界面缩放", "UI scale", "UI スケール"); visible: page.sys4 }
+            Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("界面缩放", "UI scale", "UI スケール"); visible: page.supportsFontScale }
             RowLayout {
-                Kirigami.FormData.label: I18n.tr("文字", "Text", "文字"); visible: page.sys4
+                Kirigami.FormData.label: I18n.tr("文字", "Text", "文字"); visible: page.supportsFontScale
                 QQC2.Slider { id: fontScale; from: 75; to: 160; stepSize: 5; value: 100; implicitWidth: Kirigami.Units.gridUnit * 12 }
                 QQC2.Label { text: Math.round(fontScale.value) + "%"; Layout.preferredWidth: Kirigami.Units.gridUnit * 3 }
+                QQC2.Button { visible: page.sys35; text: I18n.tr("应用", "Apply", "適用"); onClicked: page.session.setUiScale(Math.round(fontScale.value), 100) }
+                QQC2.Button { visible: page.sys35; icon.name: "edit-reset"; text: I18n.tr("重置", "Reset", "リセット"); onClicked: { fontScale.value = 100; sbScale.value = 100; page.session.setUiScale(100, 100) } }
             }
             RowLayout {
                 Kirigami.FormData.label: I18n.tr("滚动条", "Scrollbar", "スクロールバー"); visible: page.sys4

@@ -109,9 +109,9 @@ struct ModifierView: View {
                     speedAndSkipSection
                 }
 #endif
-                if engine == .system4, let gameID = ModifierBridge.displayScaleGame {
+                if (engine == .system4 || engine == .system35), let gameID = ModifierBridge.displayScaleGame {
                     Section {
-                        GameDisplayScaleRows(gameID: gameID) { scale in editScale(gameID, scale) }
+                        GameDisplayScaleRows(gameID: gameID, includeScrollbar: engine == .system4) { scale in editScale(gameID, scale) }
                     } header: { Text("显示") }
                 }
                 if engine == .system4 && quickSaveList.supported { quickSaveSection }

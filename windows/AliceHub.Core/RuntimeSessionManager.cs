@@ -63,8 +63,13 @@ public sealed class RuntimeGameSession : IDisposable
     public bool SupportsMovieSkip =>
         Game.Engine == GameEngine.System4;
 
-    public bool SupportsUiScale =>
+    public bool SupportsFontScale =>
+        Game.Engine is GameEngine.System4 or GameEngine.System35;
+
+    public bool SupportsScrollbarScale =>
         Game.Engine == GameEngine.System4;
+
+    public bool SupportsUiScale => SupportsFontScale;
 
     public bool IsAlive
     {

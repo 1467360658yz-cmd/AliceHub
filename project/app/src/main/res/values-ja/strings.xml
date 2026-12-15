@@ -755,6 +755,7 @@
     <string name="upscaling_engine_sys35">System 3.5–3.9 · SDL2 2× 高精細フィルター</string>
     <string name="upscaling_engine_sys13">System 1–3 · SDL2 2× 高精細フィルター</string>
     <string name="upscaling_restart_notice">ゲームが実行中です。変更は次回の起動時に反映されます。</string>
+    <string name="upscaling_live_notice">ゲームが実行中です。ゲーム画面に戻ると超解像設定が即座に反映されます（再起動不要）。</string>
     <string name="upscaling_btn_reset_params">アルゴリズム既定に戻す</string>
     <string name="upscaling_btn_disable">標準に戻す</string>
     <string name="hub_instance_vanilla_tag">バニラ</string>

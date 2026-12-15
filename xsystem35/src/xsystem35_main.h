@@ -23,6 +23,9 @@ void xsystem35_set_ctrl_skip(bool enabled);
 bool xsystem35_get_ctrl_skip(void);
 void xsystem35_set_audio_mixer(int master_pct, int bgm_pct, int se_pct, int voice_pct, unsigned mute_mask);
 char *xsystem35_get_audio_mixer_json(void);
+void xsystem35_set_font_scale(int font_pct);
+int xsystem35_get_font_scale(void);
+void xsystem35_reload_upscaler(void);
 #ifdef __cplusplus
 }
 #endif

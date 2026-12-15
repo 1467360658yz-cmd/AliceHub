@@ -54,6 +54,12 @@ struct MacLaunchPlan {
         let modifierID = GameLibrary.catalogIDResolver?(game) ?? game.artworkKey ?? game.id
         env["XSYSTEM35_MODIFIER_GAME"] = modifierID
         env["XSYSTEM35_MODIFIER_LOCKS"] = String(UserDefaults.standard.integer(forKey: "modifier.s35.locks.\(modifierID)"))
+        let fontScalePct = GameDisplayScale.font.percent(for: game.id)
+        if info.engine == .system3 && fontScalePct != GameDisplayScale.defaultPercent {
+            env["XSYS35_FONT_SCALE"] = String(fontScalePct)
+        } else {
+            env.removeValue(forKey: "XSYS35_FONT_SCALE")
+        }
         env["ALICEHUB_SYS3_MODIFIER_LOCKS"] = String(UserDefaults.standard.integer(forKey: "modifier.s3.locks.\(modifierID)"))
         env["XSYS4_MOD_GAME_KEY"] = game.id
         env["XSYS4_MOD_CONFIG_FILE"] = root.appendingPathComponent("xsystem4/GameConfigs").appendingPathComponent(library.saveDirectoryName(for: game)).appendingPathComponent("modifier_config.json").path

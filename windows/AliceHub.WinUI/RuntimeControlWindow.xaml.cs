@@ -336,16 +336,20 @@ public sealed partial class RuntimeControlWindow : Window
             CompactCtrlSkipButton.IsEnabled = _session.SupportsSpeedAndSkip;
             SpeedPanel.Visibility = _session.SupportsSpeedAndSkip ? Visibility.Visible : Visibility.Collapsed;
             MovieSkipPanel.Visibility = _session.SupportsMovieSkip ? Visibility.Visible : Visibility.Collapsed;
-            UiScaleCard.Visibility = _session.SupportsUiScale ? Visibility.Visible : Visibility.Collapsed;
+            UiScaleCard.Visibility = _session.SupportsFontScale ? Visibility.Visible : Visibility.Collapsed;
+            ScrollbarScalePanel.Visibility = _session.SupportsScrollbarScale ? Visibility.Visible : Visibility.Collapsed;
             RestartGameButton.IsEnabled = _session.SupportsRuntimeIpc;
 
-            if (_session.SupportsUiScale)
+            if (_session.SupportsFontScale)
             {
                 var (savedFont, savedScrollbar) = ReadSavedUiScale();
                 FontScaleSlider.Value = savedFont;
                 FontScaleValueText.Text = $"{savedFont}%";
-                ScrollbarScaleSlider.Value = savedScrollbar;
-                ScrollbarScaleValueText.Text = $"{savedScrollbar}%";
+                if (_session.SupportsScrollbarScale)
+                {
+                    ScrollbarScaleSlider.Value = savedScrollbar;
+                    ScrollbarScaleValueText.Text = $"{savedScrollbar}%";
+                }
             }
             MasterVolumeSlider.Value = _mixerMaster;
             BgmVolumeSlider.Value = _mixerBgm;
@@ -1531,32 +1535,42 @@ public sealed partial class RuntimeControlWindow : Window
     private (int Font, int Scrollbar) ReadSavedUiScale()
     {
         var (font, scrollbar) = GameUiScaleSettings.Read(App.Settings, _session.Game, _session.DataRoot);
-        string prefKey = GamePreferenceKey.Get(_session.Game, _session.DataRoot);
-        if (App.Settings.PerGameScrollbarScales.TryGetValue(prefKey, out int rawScrollbar))
-            scrollbar = RuntimeControlClient.ClampScrollbarScale(rawScrollbar);
+        if (_session.SupportsScrollbarScale)
+        {
+            string prefKey = GamePreferenceKey.Get(_session.Game, _session.DataRoot);
+            if (App.Settings.PerGameScrollbarScales.TryGetValue(prefKey, out int rawScrollbar))
+                scrollbar = RuntimeControlClient.ClampScrollbarScale(rawScrollbar);
+        }
+        else
+        {
+            scrollbar = RuntimeControlClient.DefaultUiScalePercent;
+        }
         return (RuntimeControlClient.ClampFontScale(font), RuntimeControlClient.ClampScrollbarScale(scrollbar));
     }
 
     private async void UiScaleSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
     {
-        if (_suppressEvents || !_session.SupportsUiScale)
+        if (_suppressEvents || !_session.SupportsFontScale)
             return;
 
         int font = RuntimeControlClient.ClampFontScale((int)Math.Round(FontScaleSlider.Value));
-        int scrollbar = RuntimeControlClient.ClampScrollbarScale((int)Math.Round(ScrollbarScaleSlider.Value));
+        int scrollbar = _session.SupportsScrollbarScale
+            ? RuntimeControlClient.ClampScrollbarScale((int)Math.Round(ScrollbarScaleSlider.Value))
+            : RuntimeControlClient.DefaultUiScalePercent;
         await ApplyUiScaleAsync(font, scrollbar);
     }
 
     private async void ResetUiScaleButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!_session.SupportsUiScale)
+        if (!_session.SupportsFontScale)
             return;
 
         _suppressEvents = true;
         try
         {
             FontScaleSlider.Value = RuntimeControlClient.DefaultUiScalePercent;
-            ScrollbarScaleSlider.Value = RuntimeControlClient.DefaultUiScalePercent;
+            if (_session.SupportsScrollbarScale)
+                ScrollbarScaleSlider.Value = RuntimeControlClient.DefaultUiScalePercent;
         }
         finally
         {
@@ -1568,15 +1582,19 @@ public sealed partial class RuntimeControlWindow : Window
     private async Task ApplyUiScaleAsync(int font, int scrollbar)
     {
         font = RuntimeControlClient.ClampFontScale(font);
-        scrollbar = RuntimeControlClient.ClampScrollbarScale(scrollbar);
+        scrollbar = _session.SupportsScrollbarScale
+            ? RuntimeControlClient.ClampScrollbarScale(scrollbar)
+            : RuntimeControlClient.DefaultUiScalePercent;
         FontScaleValueText.Text = $"{font}%";
-        ScrollbarScaleValueText.Text = $"{scrollbar}%";
+        if (_session.SupportsScrollbarScale)
+            ScrollbarScaleValueText.Text = $"{scrollbar}%";
 
         try
         {
             string prefKey = GamePreferenceKey.Get(_session.Game, _session.DataRoot);
             App.Settings.PerGameFontScales[prefKey] = font;
-            App.Settings.PerGameScrollbarScales[prefKey] = scrollbar;
+            if (_session.SupportsScrollbarScale)
+                App.Settings.PerGameScrollbarScales[prefKey] = scrollbar;
             App.Settings.Save(_session.DataRoot);
         }
         catch

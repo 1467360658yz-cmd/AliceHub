@@ -762,6 +762,7 @@
     <string name="upscaling_engine_sys35">System 3.5–3.9 · SDL2 2x Software/Texture Filter</string>
     <string name="upscaling_engine_sys13">System 1–3 · SDL2 2x Software/Texture Filter</string>
     <string name="upscaling_restart_notice">This game is currently running. Changes will take effect on next launch.</string>
+    <string name="upscaling_live_notice">This game is currently running. Return to the game to apply upscaling changes immediately (no restart required).</string>
     <string name="upscaling_btn_reset_params">Reset Algorithm Defaults</string>
     <string name="upscaling_btn_disable">Restore Default</string>
     <string name="hub_instance_vanilla_tag">Vanilla</string>

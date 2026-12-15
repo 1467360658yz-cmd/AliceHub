@@ -319,6 +319,7 @@ enum ModifierBridge {
     }
 
     private(set) static var displayScaleGame: String?
+    private(set) static var displayScaleEngine: ModifierEngine?
     private(set) static var activeGameID: String?
     private(set) static var activeEngine: ModifierEngine?
 
@@ -331,17 +332,25 @@ enum ModifierBridge {
         activeGameID = nil
         activeEngine = nil
         displayScaleGame = nil
+        displayScaleEngine = nil
     }
 
     static func prepareForLaunch(gameID: String) {
         modifier_api_set_config_path(configURL.path)
         displayScaleGame = gameID
+        displayScaleEngine = .system4
         activeGameID = gameID
         applyDisplayScale(for: gameID)
     }
 
+    static func setDisplayScaleGame(_ gameID: String, engine: ModifierEngine = .system4) {
+        displayScaleGame = gameID
+        displayScaleEngine = engine
+    }
+
     static func clearDisplayScaleGame() {
         displayScaleGame = nil
+        displayScaleEngine = nil
     }
 
     static func applyDisplayScale(for gameID: String, preview: (GameDisplayScale, Int)? = nil) {
@@ -350,7 +359,18 @@ enum ModifierBridge {
             if let (kind, value) = preview, kind == scale { return Int32(scale.clamped(value)) }
             return Int32(scale.percent(for: gameID))
         }
-        modifier_api_set_ui_scale(percent(.font), percent(.scrollbar))
+        switch displayScaleEngine ?? activeEngine ?? .system4 {
+        case .system35:
+            xsystem35_set_font_scale(percent(.font))
+        case .system4:
+            modifier_api_set_ui_scale(percent(.font), percent(.scrollbar))
+        case .system3:
+            break
+        }
+    }
+
+    static func reloadSystem35Upscaler() {
+        xsystem35_reload_upscaler()
     }
 
     static func gameSpeed(system35: Bool) -> Int {

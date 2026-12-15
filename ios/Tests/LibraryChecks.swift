@@ -9,11 +9,18 @@ func alicehub_ios_finish_audio_shutdown() -> Bool { audioShutdownFinished }
 func alicehub_ios_end_game() {}
 func input_set_long_press_ctrl(_ enabled: Bool) {}
 enum RuntimeGamepad { static func prepare(for game: String, engine: GameEngine) {} }
+enum ModifierEngine: String, Equatable {
+    case system4, system35, system3
+}
 enum ModifierBridge {
+    static var lastDisplayScale: (gameID: String, engine: ModifierEngine)?
     static func beginSession(gameID: String, engine: String) {}
-    static func endSession() {}
-    static func prepareForLaunch(gameID: String) {}
-    static func clearDisplayScaleGame() {}
+    static func endSession() { lastDisplayScale = nil }
+    static func prepareForLaunch(gameID: String) { lastDisplayScale = (gameID, .system4) }
+    static func setDisplayScaleGame(_ gameID: String, engine: ModifierEngine = .system4) {
+        lastDisplayScale = (gameID, engine)
+    }
+    static func clearDisplayScaleGame() { lastDisplayScale = nil }
     static func setGameSpeed(_ speed: Int, system35: Bool) {}
     static func setCtrlSkip(_ enabled: Bool, system35: Bool) {}
 }
@@ -38,7 +45,11 @@ private struct HubLocaleProbe: View {
 
 private var engineLaunches = [String]()
 private var engineSavePaths = [String]()
+private var sys35FontScaleCalls = [Int32]()
+private var lastSys35FontScaleEnv: String?
+private var lastSys35DisplayScale: (gameID: String, engine: ModifierEngine)?
 private var lastEngineUpscaler: (engine: GameEngine, mode: String?, strength: String?, deblur: String?, edge: String?, soft: String?, antiRing: String?, vibrance: String?, gamma: String?, minScale: String?)?
+func xsystem35_set_font_scale(_ font_pct: Int32) { sys35FontScaleCalls.append(font_pct) }
 
 private func recordUpscaler(for engine: GameEngine) {
     func env(_ key: String) -> String? { getenv(key).map { String(cString: $0) } }
@@ -68,6 +79,8 @@ func xsystem4_main(_ argc: Int32, _ argv: UnsafeMutablePointer<UnsafeMutablePoin
 }
 func xsystem35_main(_ argc: Int32, _ argv: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> Int32 {
     recordUpscaler(for: .system3)
+    lastSys35FontScaleEnv = getenv("XSYS35_FONT_SCALE").map { String(cString: $0) }
+    lastSys35DisplayScale = ModifierBridge.lastDisplayScale
     return 0
 }
 func system3_main(_ argc: Int32, _ argv: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> Int32 {
@@ -1299,7 +1312,10 @@ struct LibraryChecks {
                 let folder = library.gamesDirectory.appendingPathComponent(fixture.name)
                 library.setUpscaler(.standard, for: Game(url: folder))
             }
+            GameDisplayScale.font.save(GameDisplayScale.defaultPercent, for: "Midway")
         }
+        GameDisplayScale.font.save(135, for: "Midway")
+        sys35FontScaleCalls.removeAll()
         for fixture in fixtures {
             let folder = library.gamesDirectory.appendingPathComponent(fixture.name)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -1333,9 +1349,27 @@ struct LibraryChecks {
                 let target = folder.appendingPathComponent(fixture.files[0])
                 let launchedTarget = engineLaunches.last.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
                 precondition(launchedTarget == target.resolvingSymlinksInPath().path)
+            } else if fixture.engine == .system3 {
+                precondition(lastSys35FontScaleEnv == "135")
+                precondition(lastSys35DisplayScale?.gameID == fixture.name && lastSys35DisplayScale?.engine == .system35)
+                precondition(sys35FontScaleCalls == [135, 100])
+                precondition(getenv("XSYS35_FONT_SCALE") == nil)
+                precondition(ModifierBridge.lastDisplayScale == nil)
             }
             precondition(FileManager.default.currentDirectoryPath == originalDirectory)
         }
+        // Verify System 3.5 default 100% font scale leaves XSYS35_FONT_SCALE unset and sets scale to 100
+        let midwayGame = Game(url: library.gamesDirectory.appendingPathComponent("Midway"))
+        GameDisplayScale.font.save(GameDisplayScale.defaultPercent, for: midwayGame.id)
+        sys35FontScaleCalls.removeAll()
+        library.launch(midwayGame)
+        let defaultDeadline = Date().addingTimeInterval(2)
+        while library.launching && Date() < defaultDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        precondition(!library.launching && library.error == nil)
+        precondition(lastSys35FontScaleEnv == nil)
+        precondition(sys35FontScaleCalls == [100, 100])
         precondition(engineLaunches.count == 2)
         audioShutdownFinished = false
         library.launch(Game(url: library.gamesDirectory.appendingPathComponent("First")))

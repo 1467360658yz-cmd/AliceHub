@@ -95,6 +95,13 @@ class ModifierIPC(unittest.TestCase):
                     res=json.loads(send('system35',op,slot=1)['json'])
                     self.assertFalse(res['ok'])
                     self.assertEqual(res['error'],'unsupported')
+                self.assertTrue(send('system35','scale',font=135,scrollbar=100)['value'])
+                self.assertIn('error',send('system35','scale',font='bad'))
+                s35_actions_before=json.loads(send('system35','state')['state'])['actions']
+                self.assertTrue(send('system35','reloadUpscaler')['value'])
+                self.assertEqual(json.loads(send('system35','state')['state'])['actions'],s35_actions_before+1)
+                self.assertIn('error',send('system3','scale',font=120))
+                self.assertIn('error',send('system3','reloadUpscaler'))
             finally:
                 for p in procs:
                     if p.poll() is None: os.kill(p.pid,signal.SIGCONT);p.terminate()

@@ -35,14 +35,15 @@
 #include "input.h"
 #include "msgskip.h"
 #include "ags.h"
+#include "font.h"
 #include "nact.h"
 #include "texthook.h"
+#include "utfsjis.h"
 #ifdef __ANDROID__
 #include "event.h"
 #include "gfx.h"
 #include "scenario.h"
 #include "hankaku.h"
-#include "utfsjis.h"
 #endif
 
 /* Private Variables */
@@ -652,20 +653,36 @@ void msg_init() {
 #endif
 }
 
-static void s35_advance_cursor_line(void) {
-	msgcur.x  = msg.win->x;
-	msgcur.y += (msg.MsgFontSize + msg.LineIncrement);
+static int s35_effective_msg_font_size(void) {
+	return font_scale_size(msg.MsgFontSize);
+}
 
-	if ((msgcur.y + msg.MsgFontSize) > (msg.win->y + msg.win->height)) {
+static int s35_effective_line_increment(void) {
+	int pct = font_get_user_scale();
+	if (pct == FONT_USER_SCALE_DEFAULT)
+		return msg.LineIncrement;
+	int inc = (msg.LineIncrement * pct + 50) / 100;
+	if (pct > FONT_USER_SCALE_DEFAULT && inc < 2)
+		inc = 2;
+	return inc;
+}
+
+static void s35_advance_cursor_line(void) {
+	int fs = s35_effective_msg_font_size();
+	int li = s35_effective_line_increment();
+	msgcur.x  = msg.win->x;
+	msgcur.y += (fs + li);
+
+	if ((msgcur.y + fs) > (msg.win->y + msg.win->height)) {
 		nextLineIsAfterKaigyou = true;
 	}
 }
 
-static void s35_draw_raw_message_ex(const char *m, bool allow_wait) {
+static void s35_draw_raw_chunk(const char *m, int fs, bool allow_wait) {
 	if (!m || !*m)
 		return;
 	SDL_Rect drawn;
-	msgcur.x += ags_drawString(msgcur.x, msgcur.y, m, msg.MsgFontColor, msg.MsgFontSize, &drawn);
+	msgcur.x += ags_drawString(msgcur.x, msgcur.y, m, msg.MsgFontColor, fs, &drawn);
 
 	if (allow_wait && nact->messagewait_enable && nact->messagewait_time > 0 &&
 		!nact->messagewait_cancelled && !msgskip_isSkipping()) {
@@ -686,6 +703,70 @@ static void s35_draw_raw_message_ex(const char *m, bool allow_wait) {
 	}
 }
 
+static void s35_draw_raw_message_ex(const char *m, bool allow_wait) {
+	if (!m || !*m)
+		return;
+	int pct = font_get_user_scale();
+	int fs = s35_effective_msg_font_size();
+	bool wrap_in_win = pct > FONT_USER_SCALE_DEFAULT && msg.win &&
+		msg.win->width > fs && msg.win->height >= fs &&
+		msgcur.x >= msg.win->x && msgcur.x < msg.win->x + msg.win->width &&
+		msgcur.y >= msg.win->y && msgcur.y < msg.win->y + msg.win->height;
+	if (!wrap_in_win) {
+		s35_draw_raw_chunk(m, fs, allow_wait);
+		return;
+	}
+
+	int max_x = msg.win->x + msg.win->width;
+	char linebuf[1024];
+	size_t linelen = 0;
+	int est_cur_x = msgcur.x;
+	const char *p = m;
+
+	while (*p) {
+		const char *next = advance_char(p, nact->encoding);
+		if (next <= p)
+			next = p + 1;
+		size_t clen = (size_t)(next - p);
+		unsigned char b = (unsigned char)*p;
+		bool half_width = (b < 0x80) || (nact->encoding == SHIFT_JIS && b >= 0xa1 && b <= 0xdf);
+		int est_w = half_width ? max(1, (fs + 1) / 2) : fs;
+		if (est_cur_x > msg.win->x && est_cur_x + est_w > max_x) {
+			if (linelen > 0) {
+				linebuf[linelen] = '\0';
+				s35_draw_raw_chunk(linebuf, fs, allow_wait);
+				linelen = 0;
+			}
+			s35_advance_cursor_line();
+			if (nextLineIsAfterKaigyou) {
+				sys_hit_any_key();
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
+				s35_in_utf8_wrap_page = true;
+				msg_nextPage(true);
+				s35_in_utf8_wrap_page = false;
+#else
+				msg_nextPage(true);
+#endif
+			}
+			est_cur_x = msgcur.x;
+		}
+		if (linelen + clen >= sizeof(linebuf) - 1) {
+			linebuf[linelen] = '\0';
+			s35_draw_raw_chunk(linebuf, fs, allow_wait);
+			linelen = 0;
+			est_cur_x = msgcur.x;
+		}
+		memcpy(linebuf + linelen, p, clen);
+		linelen += clen;
+		est_cur_x += est_w;
+		p = next;
+	}
+	if (linelen > 0) {
+		linebuf[linelen] = '\0';
+		s35_draw_raw_chunk(linebuf, fs, allow_wait);
+	}
+}
+
 static void s35_draw_raw_message(const char *m) {
 	s35_draw_raw_message_ex(m, true);
 }
@@ -695,6 +776,7 @@ static void s35_draw_utf8_message(const char *tr_utf) {
 	if (!tr_utf || !*tr_utf)
 		return;
 	const char *p = tr_utf;
+	int fs = s35_effective_msg_font_size();
 	int max_x = msg.win->x + msg.win->width;
 	char linebuf[1024];
 	size_t linelen = 0;
@@ -709,7 +791,7 @@ static void s35_draw_utf8_message(const char *tr_utf) {
 			if (linelen > 0) {
 				linebuf[linelen] = '\0';
 				SDL_Rect drawn;
-				msgcur.x += ags_drawStringUtf8(msgcur.x, msgcur.y, linebuf, msg.MsgFontColor, msg.MsgFontSize, &drawn);
+				msgcur.x += ags_drawStringUtf8(msgcur.x, msgcur.y, linebuf, msg.MsgFontColor, fs, &drawn);
 				ags_updateArea(drawn.x, drawn.y, drawn.w, drawn.h);
 				linelen = 0;
 			}
@@ -729,12 +811,12 @@ static void s35_draw_utf8_message(const char *tr_utf) {
 		if ((b & 0xe0) == 0xc0 && p[1]) clen = 2;
 		else if ((b & 0xf0) == 0xe0 && p[1] && p[2]) clen = 3;
 		else if ((b & 0xf8) == 0xf0 && p[1] && p[2] && p[3]) clen = 4;
-		int est_w = (b < 0x80) ? (msg.MsgFontSize / 2) : msg.MsgFontSize;
+		int est_w = (b < 0x80) ? max(1, (fs + 1) / 2) : fs;
 		if (est_cur_x > msg.win->x && est_cur_x + est_w > max_x) {
 			if (linelen > 0) {
 				linebuf[linelen] = '\0';
 				SDL_Rect drawn;
-				msgcur.x += ags_drawStringUtf8(msgcur.x, msgcur.y, linebuf, msg.MsgFontColor, msg.MsgFontSize, &drawn);
+				msgcur.x += ags_drawStringUtf8(msgcur.x, msgcur.y, linebuf, msg.MsgFontColor, fs, &drawn);
 				ags_updateArea(drawn.x, drawn.y, drawn.w, drawn.h);
 				linelen = 0;
 			}
@@ -750,7 +832,7 @@ static void s35_draw_utf8_message(const char *tr_utf) {
 		if (linelen + clen >= sizeof(linebuf) - 1) {
 			linebuf[linelen] = '\0';
 			SDL_Rect drawn;
-			msgcur.x += ags_drawStringUtf8(msgcur.x, msgcur.y, linebuf, msg.MsgFontColor, msg.MsgFontSize, &drawn);
+			msgcur.x += ags_drawStringUtf8(msgcur.x, msgcur.y, linebuf, msg.MsgFontColor, fs, &drawn);
 			ags_updateArea(drawn.x, drawn.y, drawn.w, drawn.h);
 			linelen = 0;
 			est_cur_x = msgcur.x;
@@ -763,7 +845,7 @@ static void s35_draw_utf8_message(const char *tr_utf) {
 	if (linelen > 0) {
 		linebuf[linelen] = '\0';
 		SDL_Rect drawn;
-		msgcur.x += ags_drawStringUtf8(msgcur.x, msgcur.y, linebuf, msg.MsgFontColor, msg.MsgFontSize, &drawn);
+		msgcur.x += ags_drawStringUtf8(msgcur.x, msgcur.y, linebuf, msg.MsgFontColor, fs, &drawn);
 		ags_updateArea(drawn.x, drawn.y, drawn.w, drawn.h);
 	}
 }
@@ -862,15 +944,17 @@ void msg_flushInjectParagraph(bool next_is_a) {
 				if ((Uint32)(SDL_GetTicks() - join_start) >= 20U) {
 					event_drain_stale_input_after_wait();
 				}
+				int eff_fs = s35_effective_msg_font_size();
+				int eff_li = s35_effective_line_increment();
 				bool fits_single_page = !nextLineIsAfterKaigyou && msg.win &&
 				    msg.win->width > 0 && msg.win->height > 0 &&
-				    (msgcur.y + msg.MsgFontSize) <= (msg.win->y + msg.win->height) &&
-				    (para.script_cursor_y + msg.MsgFontSize) <= (msg.win->y + msg.win->height);
+				    (msgcur.y + eff_fs) <= (msg.win->y + msg.win->height) &&
+				    (para.script_cursor_y + eff_fs) <= (msg.win->y + msg.win->height);
 				if (fits_single_page) {
 					int sim_y = msgcur.y;
 					for (int i = 0; i + 1 < para.count; i++) {
-						sim_y += (msg.MsgFontSize + msg.LineIncrement);
-						if ((sim_y + msg.MsgFontSize) > (msg.win->y + msg.win->height)) {
+						sim_y += (eff_fs + eff_li);
+						if ((sim_y + eff_fs) > (msg.win->y + msg.win->height)) {
 							fits_single_page = false;
 							break;
 						}
@@ -1070,8 +1154,10 @@ void msg_nextLine() {
 #ifdef __ANDROID__
 	bool script_overflow = false;
 	if (s35_para_buf.active) {
-		int next_y = s35_para_buf.script_cursor_y + (msg.MsgFontSize + msg.LineIncrement);
-		bool overflows = (next_y + msg.MsgFontSize) > (msg.win->y + msg.win->height);
+		int eff_fs = s35_effective_msg_font_size();
+		int eff_li = s35_effective_line_increment();
+		int next_y = s35_para_buf.script_cursor_y + (eff_fs + eff_li);
+		bool overflows = (next_y + eff_fs) > (msg.win->y + msg.win->height);
 		if (!s35_para_buf.trailing_newline) {
 			if (!overflows) {
 				s35_para_buf.script_cursor_y = next_y;
@@ -1131,7 +1217,7 @@ void msg_nextPage(bool innerclear) {
 	}
 	
 	msgcur.x = msg.win->x;
-	msgcur.y = msg.win->y +  msg.LineIncrement;
+	msgcur.y = msg.win->y + s35_effective_line_increment();
 	
 	if (nextLineIsAfterKaigyou) {
 #if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
@@ -1242,9 +1328,14 @@ void msg_hitAnyKey() {
 	};
 	
 	SDL_Rect r;
-	int x = msg.win->x + msg.win->width - msg.MsgFontSize;
-	int y = msg.win->y + msg.win->height - msg.MsgFontSize;
-	ags_drawString(x, y, prompt[nact->encoding], msg.HitAnyKeyMsgColor, msg.MsgFontSize, &r);
+	int fs = s35_effective_msg_font_size();
+	if (msg.win->width > 0 && fs > msg.win->width)
+		fs = msg.win->width;
+	if (msg.win->height > 0 && fs > msg.win->height)
+		fs = msg.win->height;
+	int x = msg.win->x + msg.win->width - fs;
+	int y = msg.win->y + msg.win->height - fs;
+	ags_drawString(x, y, prompt[nact->encoding], msg.HitAnyKeyMsgColor, fs, &r);
 	ags_updateArea(r.x, r.y, r.w, r.h);
 }
 

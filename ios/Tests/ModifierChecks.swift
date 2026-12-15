@@ -31,6 +31,9 @@ var liveReplies = ["{\"inGame\":true,\"money\":5}"]
 var system35Reply: String?
 var sys4Mixer = (master: Int32(100), bgm: Int32(100), se: Int32(100), voice: Int32(100), mute: UInt32(0))
 var sys35Mixer = (master: Int32(100), bgm: Int32(100), se: Int32(100), voice: Int32(100), mute: UInt32(0))
+var sys4UiScale = (font: Int32(100), scrollbar: Int32(100))
+var sys35FontScale: Int32 = 100
+var sys35UpscalerReloadCount = 0
 var quickSaveOps: [String] = []
 func xsystem35_modifier_live_state() -> UnsafeMutablePointer<CChar>? { system35Reply.flatMap { strdup($0) } }
 func xsystem35_modifier_apply_action(_ action: UnsafePointer<CChar>!) { sys35Actions.append(String(cString: action)) }
@@ -45,6 +48,9 @@ func xsystem35_set_audio_mixer(_ master: Int32, _ bgm: Int32, _ se: Int32, _ voi
 func xsystem35_get_audio_mixer_json() -> UnsafeMutablePointer<CChar>? {
     strdup("{\"supported\":true,\"initialized\":true,\"hasVoice\":false,\"master\":\(sys35Mixer.master),\"bgm\":\(sys35Mixer.bgm),\"se\":\(sys35Mixer.se),\"voice\":\(sys35Mixer.voice),\"muteMask\":\(sys35Mixer.mute)}")
 }
+func xsystem35_set_font_scale(_ font_pct: Int32) { sys35FontScale = font_pct }
+func xsystem35_get_font_scale() -> Int32 { sys35FontScale }
+func xsystem35_reload_upscaler() { sys35UpscalerReloadCount += 1 }
 func modifier_api_restart_game() { sys4RestartCount += 1 }
 func modifier_api_set_game_speed(_ speed: Int32) { sys4Speed = speed }
 func modifier_api_get_game_speed() -> Int32 { sys4Speed }
@@ -78,7 +84,7 @@ func alicehub_s3_get_game_locks(_ gameID: UnsafePointer<CChar>!) -> Int32 { sys3
 func alicehub_s3_apply_action(_ action: UnsafePointer<CChar>!) { sys3Actions.append(String(cString: action)) }
 func alicehub_s3_request_restart() { sys3RestartCount += 1 }
 func modifier_api_set_config_path(_ path: UnsafePointer<CChar>!) {}
-func modifier_api_set_ui_scale(_ font: Int32, _ scrollbar: Int32) {}
+func modifier_api_set_ui_scale(_ font: Int32, _ scrollbar: Int32) { sys4UiScale = (font, scrollbar) }
 func modifier_api_read_global_save_summary(_ global: UnsafePointer<CChar>!, _ collection: UnsafePointer<CChar>!) -> UnsafeMutablePointer<CChar>? { nil }
 func modifier_api_write_global_save_mod(_ global: UnsafePointer<CChar>!, _ collection: UnsafePointer<CChar>!, _ json: UnsafePointer<CChar>!) -> Bool { false }
 func modifier_api_current_game() -> UnsafePointer<CChar>! { ("dohnadohna" as NSString).utf8String }
@@ -572,6 +578,48 @@ struct ModifierChecks {
         precondition(quickSaveOps == ["save:2", "load:2", "delete:2"])
         let failed = QuickSaveResult.parse("{\"ok\":false,\"slot\":3,\"error\":\"movie_playing\"}", fallbackSlot: 3)
         precondition(!failed.ok && failed.slot == 3 && failed.error == "movie_playing")
+
+        // Display scale routing for System 4 vs System 3.5 + System 3.5 upscaler reload
+        let scaleGame4 = "ScaleTestSys4-\(UUID().uuidString)"
+        let scaleGame35 = "ScaleTestSys35-\(UUID().uuidString)"
+        defer {
+            GameDisplayScale.font.save(GameDisplayScale.defaultPercent, for: scaleGame4)
+            GameDisplayScale.scrollbar.save(GameDisplayScale.defaultPercent, for: scaleGame4)
+            GameDisplayScale.font.save(GameDisplayScale.defaultPercent, for: scaleGame35)
+            ModifierBridge.endSession()
+        }
+        GameDisplayScale.font.save(125, for: scaleGame4)
+        GameDisplayScale.scrollbar.save(180, for: scaleGame4)
+        ModifierBridge.beginSession(gameID: scaleGame4, engine: "system4")
+        ModifierBridge.prepareForLaunch(gameID: scaleGame4)
+        precondition(ModifierBridge.displayScaleGame == scaleGame4 && ModifierBridge.displayScaleEngine == .system4)
+        precondition(sys4UiScale.font == 125 && sys4UiScale.scrollbar == 180)
+        ModifierBridge.applyDisplayScale(for: scaleGame4, preview: (.font, 140))
+        precondition(sys4UiScale.font == 140 && sys4UiScale.scrollbar == 180)
+
+        GameDisplayScale.font.save(135, for: scaleGame35)
+        ModifierBridge.beginSession(gameID: scaleGame35, engine: "system35")
+        ModifierBridge.setDisplayScaleGame(scaleGame35, engine: .system35)
+        precondition(ModifierBridge.displayScaleGame == scaleGame35 && ModifierBridge.displayScaleEngine == .system35)
+        sys4UiScale = (100, 100)
+        ModifierBridge.applyDisplayScale(for: scaleGame35)
+        precondition(sys35FontScale == 135 && sys4UiScale.font == 100 && sys4UiScale.scrollbar == 100)
+        ModifierBridge.applyDisplayScale(for: scaleGame35, preview: (.font, 90))
+        precondition(sys35FontScale == 90 && sys4UiScale.font == 100 && sys4UiScale.scrollbar == 100)
+        ModifierBridge.applyDisplayScale(for: scaleGame35, preview: (.font, 50))
+        precondition(sys35FontScale == 75)
+        ModifierBridge.applyDisplayScale(for: scaleGame35, preview: (.font, 250))
+        precondition(sys35FontScale == 160)
+        ModifierBridge.applyDisplayScale(for: "OtherGame", preview: (.font, 80))
+        precondition(sys35FontScale == 160)
+
+        ModifierBridge.reloadSystem35Upscaler()
+        precondition(sys35UpscalerReloadCount == 1)
+
+        ModifierBridge.clearDisplayScaleGame()
+        precondition(ModifierBridge.displayScaleGame == nil && ModifierBridge.displayScaleEngine == nil)
+        ModifierBridge.applyDisplayScale(for: scaleGame35, preview: (.font, 110))
+        precondition(sys35FontScale == 160)
 
         print("ModifierChecks passed")
     }

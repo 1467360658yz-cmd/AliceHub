@@ -32,6 +32,7 @@
 #include "nact.h"
 #include "variable.h"
 #include "ags.h"
+#include "font.h"
 #include "input.h"
 #include "sact.h"
 #include "sprite.h"
@@ -44,6 +45,32 @@ static int selected_item_cur;
 // 前のカーソルの状態
 static bool oldstate; // spriteの中か外か
 static int oldindex; // 何番目の要素か(0~)
+static int sact_sel_active_font_size;
+
+static int sact_sel_compute_font_size(const sprite_t *sp) {
+	int fs = font_scale_size(sact.sel.font_size);
+	int max_idx = 0;
+	for (int i = 1; i < SEL_ELEMENT_MAX; i++) {
+		if (sact.sel.elem[i] != NULL)
+			max_idx = i;
+	}
+	if (max_idx > 0 && sp && sp->cg1 && sp->cg1->sf) {
+		int avail_h = sp->cg1->sf->h - 2 * sact.sel.frame_dot;
+		if (avail_h > 0 && max_idx * (fs + sact.sel.linespace) > avail_h) {
+			int fit = avail_h / max_idx - sact.sel.linespace;
+			if (fit < 8)
+				fit = 8;
+			if (fit < fs)
+				fs = fit;
+		}
+	}
+	return fs > 0 ? fs : sact.sel.font_size;
+}
+
+static int sact_sel_step(void) {
+	int fs = sact_sel_active_font_size > 0 ? sact_sel_active_font_size : sact.sel.font_size;
+	return fs + sact.sel.linespace;
+}
 
 
 static bool sp_is_insprite2(sprite_t *sp, int x, int y, int margin);
@@ -81,7 +108,7 @@ static void cb_select_move(agsevent_t *e) {
 	int newindex;
 	
 	// sprite内か？
-	int step = sact.sel.font_size + sact.sel.linespace;
+	int step = sact_sel_step();
 	if (step <= 0)
 		return;
 	newstate = sp_is_insprite2(sp, x, y, sact.sel.frame_dot);
@@ -125,7 +152,7 @@ static void cb_select_release(agsevent_t *e) {
 	
 	switch (e->code) {
 	case AGSEVENT_BUTTON_LEFT: {
-		int step = sact.sel.font_size + sact.sel.linespace;
+		int step = sact_sel_step();
 		if (step <= 0)
 			return;
 		st = sp_is_insprite2(sp, x, y, sact.sel.frame_dot);
@@ -176,7 +203,7 @@ static void update_selwindow(sprite_t *sp) {
 	// 選択されている要素
 	if (selno > 0 && selno < SEL_ELEMENT_MAX && sact.sel.elem[selno] != NULL) {
 		int w = sact.sel.charcanvas->w - 2 * sact.sel.frame_dot;
-		int h = sact.sel.font_size + sact.sel.linespace;
+		int h = sact_sel_step();
 		int x = x0 + sact.sel.frame_dot;
 		int y = y0 + sact.sel.frame_dot + (selno -1) * h;
 		draw_box(main_surface, x, y, w, h);
@@ -198,7 +225,9 @@ static void setup_selwindow() {
 	sact.sel.charcanvas = sdl_CreateSurface(sp->cg1->sf->w, sp->cg1->sf->h, SDL_PIXELFORMAT_ARGB8888);
 	SDL_SetSurfaceBlendMode(sact.sel.charcanvas, SDL_BLENDMODE_BLEND);
 	
-	dt_setfont(sact.sel.font_type, sact.sel.font_size);
+	sact_sel_active_font_size = sact_sel_compute_font_size(sp);
+	int step = sact_sel_step();
+	dt_setfont(sact.sel.font_type, sact_sel_active_font_size);
 	
 	// 指定のスプライトに文字(選択肢を書く)
 	for (i = 1; i < SEL_ELEMENT_MAX; i++) {
@@ -206,7 +235,7 @@ static void setup_selwindow() {
 		if (sact.sel.elem[i] == NULL) continue;
 		// 文字の場所計算
 		x = 0; // 行そろえは無し
-		y = (i - 1) * (sact.sel.font_size + sact.sel.linespace);
+		y = (i - 1) * step;
 		dt_drawtext_col(sact.sel.charcanvas,
 			    x + sact.sel.frame_dot, y + sact.sel.frame_dot,
 			    sact.sel.elem[i], 255, 255, 255);
@@ -216,7 +245,7 @@ static void setup_selwindow() {
 	if (sact.sel.movecursor) {
 		int x = sp->cur.x + sact.sel.frame_dot + 2;
 		int y = sp->cur.y + sact.sel.frame_dot + 2 +
-			(sact.sel.font_size + sact.sel.linespace) * (sact.sel.movecursor - 1);
+			step * (sact.sel.movecursor - 1);
 		ags_setCursorLocation(x, y, true, true);
 		selected_item = (sact.sel.movecursor -1);
 		oldstate = true;

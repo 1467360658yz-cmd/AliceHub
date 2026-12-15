@@ -7,14 +7,19 @@ func alicehub_ios_finish_audio_shutdown() -> Bool { true }
 func alicehub_ios_end_game() {}
 func input_set_long_press_ctrl(_ enabled: Bool) {}
 enum RuntimeGamepad { static func prepare(for game: String, engine: GameEngine) {} }
+enum ModifierEngine: String, Equatable {
+    case system4, system35, system3
+}
 enum ModifierBridge {
     static func beginSession(gameID: String, engine: String) {}
     static func endSession() {}
     static func prepareForLaunch(gameID: String) {}
+    static func setDisplayScaleGame(_ gameID: String, engine: ModifierEngine = .system4) {}
     static func clearDisplayScaleGame() {}
     static func setGameSpeed(_ speed: Int, system35: Bool) {}
     static func setCtrlSkip(_ enabled: Bool, system35: Bool) {}
 }
+func xsystem35_set_font_scale(_ font_pct: Int32) {}
 enum SaveSyncSession {
     static func begin(game: String, ready: @escaping () -> Void) {}
     static func end() {}

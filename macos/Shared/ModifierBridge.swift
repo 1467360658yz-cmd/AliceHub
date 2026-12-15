@@ -317,6 +317,7 @@ enum ModifierBridge {
     }
 
     private(set) static var displayScaleGame: String?
+    private(set) static var displayScaleEngine: ModifierEngine?
     private(set) static var activeGameID: String?
     private(set) static var activeEngine: ModifierEngine?
 
@@ -329,19 +330,30 @@ enum ModifierBridge {
         activeGameID = nil
         activeEngine = nil
         displayScaleGame = nil
+        displayScaleEngine = nil
     }
 
-    static func prepareForLaunch(gameID: String) { displayScaleGame = gameID; activeGameID = gameID }
+    static func prepareForLaunch(gameID: String) { displayScaleGame = gameID; displayScaleEngine = .system4; activeGameID = gameID; activeEngine = .system4 }
+
+    static func setDisplayScaleGame(_ gameID: String, engine: ModifierEngine = .system4) {
+        displayScaleGame = gameID
+        displayScaleEngine = engine
+    }
 
     static func clearDisplayScaleGame() {
         displayScaleGame = nil
+        displayScaleEngine = nil
     }
 
     static func applyDisplayScale(for gameID: String, preview: (GameDisplayScale, Int)? = nil) {
         guard displayScaleGame == gameID else { return }
+        let targetEngine = displayScaleEngine ?? activeEngine ?? .system4
+        guard targetEngine == .system4 || targetEngine == .system35 else { return }
         func percent(_ scale: GameDisplayScale) -> Int { preview?.0 == scale ? scale.clamped(preview!.1) : scale.percent(for: gameID) }
         MacModifierClient.sendCoalesced(key: "scale", op: "scale", ["font": percent(.font), "scrollbar": percent(.scrollbar)])
     }
+
+    static func reloadSystem35Upscaler() { MacModifierClient.sendAsync("reloadUpscaler") }
 
     static func gameSpeed(system35: Bool) -> Int {
         guard let controls = try? MacModifierClient.current?.request("getControls"),

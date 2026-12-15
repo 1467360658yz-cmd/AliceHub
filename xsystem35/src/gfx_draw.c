@@ -46,6 +46,7 @@
 #ifdef ALICEHUB_SDL_UPSCALER
 #include "../../cmake/sdl_upscaler.h"
 static SdlUpscaler upscaler;
+static bool upscaler_reload_requested;
 #endif
 #if defined(ALICEHUB_LINUX) || (defined(_WIN32) && defined(ALICEHUB_CONTROLS))
 #include "perf_telemetry.h"
@@ -78,6 +79,10 @@ static void gfx_flushStaging(void) {
 			SDL_UpdateTexture(gfx_texture, NULL, staging_surface->pixels, staging_surface->pitch);
 			staging_texture = gfx_texture;
 			staging_dirty = false;
+#ifdef ALICEHUB_SDL_UPSCALER
+			SDL_Rect full = {0, 0, view_w, view_h};
+			sdl_upscaler_dirty(&upscaler, &full);
+#endif
 		}
 		return;
 	}
@@ -137,6 +142,13 @@ uint64_t gfx_android_get_rendered_frame_count(void) {
 #endif
 
 void gfx_updateScreen(void) {
+#ifdef ALICEHUB_SDL_UPSCALER
+	if (__atomic_exchange_n(&upscaler_reload_requested, false, __ATOMIC_ACQ_REL)) {
+		if (gfx_texture)
+			sdl_upscaler_reset(&upscaler, gfx_texture);
+		gfx_dirty = true;
+	}
+#endif
 	if (!gfx_dirty)
 		return;
 	gfx_flushStaging();
@@ -182,6 +194,13 @@ void gfx_setRedrawHandler(gfx_RedrawFunc fn, void *arg) {
 }
 
 void gfx_requestRedraw(void) {
+	gfx_dirty = true;
+}
+
+void gfx_requestUpscalerReload(void) {
+#ifdef ALICEHUB_SDL_UPSCALER
+	__atomic_store_n(&upscaler_reload_requested, true, __ATOMIC_RELEASE);
+#endif
 	gfx_dirty = true;
 }
 

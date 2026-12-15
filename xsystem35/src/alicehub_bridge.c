@@ -1226,14 +1226,15 @@ Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeRestartGame(
 JNIEXPORT void JNICALL
 Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetUiScale(
 	JNIEnv *env, jclass clazz, jint fontPct, jint scrollbarPct) {
-	(void)env; (void)clazz; (void)fontPct; (void)scrollbarPct;
+	(void)env; (void)clazz; (void)scrollbarPct;
+	xsystem35_set_font_scale((int)fontPct);
 }
 
 JNIEXPORT jint JNICALL
 Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeGetFontScale(
 	JNIEnv *env, jclass clazz) {
 	(void)env; (void)clazz;
-	return 100;
+	return (jint)xsystem35_get_font_scale();
 }
 
 JNIEXPORT jint JNICALL
@@ -1241,6 +1242,13 @@ Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeGetScrollbarScale(
 	JNIEnv *env, jclass clazz) {
 	(void)env; (void)clazz;
 	return 100;
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeReloadUpscaler(
+	JNIEnv *env, jclass clazz) {
+	(void)env; (void)clazz;
+	xsystem35_reload_upscaler();
 }
 
 JNIEXPORT void JNICALL

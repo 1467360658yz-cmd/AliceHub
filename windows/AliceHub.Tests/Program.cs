@@ -738,12 +738,21 @@ try
     Check(GameUiScaleSettings.ClampFontScale(0) == 75 && GameUiScaleSettings.ClampScrollbarScale(0) == 100,
         "Windows scale settings enforce Android's slider minimums");
 
+    string local35Key = GamePreferenceKey.Get(local35, detectRoot);
+    string preSystem35Config = File.ReadAllText(modifierPath);
+    launchSettings.PerGameFontScales[local35Key] = 125;
     ProcessStartInfo custom35 = EngineLauncher.BuildLaunchInfo(local35, launchSettings, detectRoot, fixtureEngineDir);
     Check(ArgumentValue(custom35, "-ttfont_gothic") == launchFont && ArgumentValue(custom35, "-ttfont_mincho") == launchFont &&
           custom35.Environment["XSYSTEM35_FONT_GOTHIC"] == launchFont && custom35.Environment["XSYSTEM35_FONT_MINCHO"] == launchFont &&
           custom35.Environment["XSYSTEM35_FONT_FALLBACK"] == bundledFallback && ArgumentValue(custom35, "-encoding") == "utf8" &&
-          ArgumentValue(custom35, "-savedir") == local35.SaveDirectory,
-        "System 3.5 launches with the custom font, bundled fallback and encoding without changing the save path");
+          ArgumentValue(custom35, "-savedir") == local35.SaveDirectory &&
+          custom35.Environment["XSYS35_FONT_SCALE"] == "125" &&
+          File.ReadAllText(modifierPath) == preSystem35Config,
+        "System 3.5 launches with custom font, XSYS35_FONT_SCALE, bundled fallback and encoding without touching System 4 modifier_config.json");
+    launchSettings.PerGameFontScales[local35Key] = 100;
+    Check(!EngineLauncher.BuildLaunchInfo(local35, launchSettings, detectRoot, fixtureEngineDir).Environment.ContainsKey("XSYS35_FONT_SCALE"),
+        "System 3.5 omits XSYS35_FONT_SCALE when font scale is 100%");
+    launchSettings.PerGameFontScales.Remove(local35Key);
     string preSystem3Config = File.ReadAllText(modifierPath);
     ProcessStartInfo unchanged3 = EngineLauncher.BuildLaunchInfo(local3, launchSettings, detectRoot, fixtureEngineDir);
     Check(!unchanged3.ArgumentList.Any(arg => arg.Contains("font") || arg.Contains("encoding")) &&

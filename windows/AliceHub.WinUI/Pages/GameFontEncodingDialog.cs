@@ -19,7 +19,8 @@ internal static class GameFontEncodingDialog
         string key = GamePreferenceKey.Get(game, dataRoot);
         bool supportsFont = GameTextEncoding.SupportsCustomFont(game.Engine);
         bool supportsEncoding = GameTextEncoding.SupportsTextEncoding(game.Engine);
-        bool supportsScale = GameTextEncoding.SupportsUiScale(game.Engine);
+        bool supportsFontScale = GameTextEncoding.SupportsFontScale(game.Engine);
+        bool supportsScrollbarScale = GameTextEncoding.SupportsScrollbarScale(game.Engine);
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.Add(new Border
         {
@@ -27,7 +28,7 @@ internal static class GameFontEncodingDialog
             Child = new TextBlock { Text = game.EngineDisplayName },
         });
 
-        if (supportsScale)
+        if (game.Engine == GameEngine.System4)
             panel.Children.Add(Note(GameTextEncoding.HasMaiRemapTable(game.FolderPath)
                 ? T("检测到 Mai 字符映射表 (mai/word.mai)", "Mai remap table detected (mai/word.mai)", "Mai 文字変換テーブルを検出しました (mai/word.mai)")
                 : T("未检测到 Mai 字符映射表", "No Mai remap table found", "Mai 文字変換テーブルが見つかりません")));
@@ -99,12 +100,20 @@ internal static class GameFontEncodingDialog
         string resetLabel = T("重置", "Reset", "リセット");
         Slider fontScale = AddScale(panel, T("字体大小", "Font Size Scale", "文字サイズ"), resetLabel,
             GameUiScaleSettings.MinFontScalePct, GameUiScaleSettings.MaxFontScalePct, scales.Font,
-            GameUiScaleSettings.DefaultFontScalePct, supportsScale);
+            GameUiScaleSettings.DefaultFontScalePct, supportsFontScale);
         Slider scrollbarScale = AddScale(panel, T("滚动条大小", "Scrollbar Scale", "スクロールバーのサイズ"), resetLabel,
             GameUiScaleSettings.MinScrollbarScalePct, GameUiScaleSettings.MaxScrollbarScalePct, scales.Scrollbar,
-            GameUiScaleSettings.DefaultScrollbarScalePct, supportsScale);
-        if (!supportsScale)
-            panel.Children.Add(Note(T("仅 System 4 支持缩放。", "Scaling is available only for System 4.", "拡大・縮小は System 4 のみ対応しています。")));
+            GameUiScaleSettings.DefaultScrollbarScalePct, supportsScrollbarScale);
+        if (!supportsFontScale)
+            panel.Children.Add(Note(T(
+                "仅 System 3.x 与 System 4 支持字体缩放。",
+                "Font scaling is available only for System 3.x and System 4.",
+                "文字サイズの拡大・縮小は System 3.x と System 4 のみ対応しています。")));
+        else if (!supportsScrollbarScale)
+            panel.Children.Add(Note(T(
+                "System 3.x 支持字体大小缩放；滚动条缩放仅适用于 System 4。",
+                "System 3.x supports font size scaling; scrollbar scaling is available only for System 4.",
+                "System 3.x は文字サイズの拡大・縮小に対応しています（スクロールバー倍率は System 4 のみ対応）。")));
         if (supportsEncoding)
             panel.Children.Add(Note(T("更改将在下次启动游戏时应用。", "Changes apply the next time you launch this game.",
                 "変更は次回のゲーム起動時に適用されます。")));
@@ -117,7 +126,7 @@ internal static class GameFontEncodingDialog
             PrimaryButtonText = T("保存", "Save", "保存"),
             CloseButtonText = T("关闭", "Close", "閉じる"),
             DefaultButton = ContentDialogButton.Primary,
-            IsPrimaryButtonEnabled = supportsFont || supportsEncoding || supportsScale,
+            IsPrimaryButtonEnabled = supportsFont || supportsEncoding || supportsFontScale || supportsScrollbarScale,
             XamlRoot = xamlRoot,
         };
 
@@ -176,10 +185,11 @@ internal static class GameFontEncodingDialog
                     SetSelection(settings.PerGameFonts, key, (font.SelectedItem as ComboBoxItem)?.Tag as string);
                 if (supportsEncoding)
                     SetSelection(settings.PerGameEncodings, key, encodings[encoding.SelectedIndex].Value);
-                if (supportsScale)
+                if (supportsFontScale)
+                    settings.PerGameFontScales[key] = GameUiScaleSettings.ClampFontScale((int)Math.Round(fontScale.Value));
+                if (supportsScrollbarScale)
                 {
-                    settings.PerGameFontScales[key] = (int)fontScale.Value;
-                    settings.PerGameScrollbarScales[key] = (int)scrollbarScale.Value;
+                    settings.PerGameScrollbarScales[key] = GameUiScaleSettings.ClampScrollbarScale((int)Math.Round(scrollbarScale.Value));
                     GameUiScaleSettings.Sync(settings, game, dataRoot);
                 }
                 settings.Save(dataRoot);

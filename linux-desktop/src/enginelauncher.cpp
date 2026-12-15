@@ -73,8 +73,8 @@ LaunchRequest EngineLauncher::request(int engine, const QString &name) const
     r.gameSpeed = prefs.speed;
     r.system35Locks = prefs.system35Locks;
     r.system3Locks = prefs.system3Locks;
-    r.fontScale = prefs.fontScale;
-    r.scrollbarScale = prefs.scrollbarScale;
+    r.fontScale = (engine == 2 || engine == 1) ? prefs.fontScale : 100;
+    r.scrollbarScale = (engine == 2) ? prefs.scrollbarScale : 100;
     return r;
 }
 

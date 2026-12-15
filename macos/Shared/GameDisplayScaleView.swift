@@ -4,9 +4,14 @@ import UniformTypeIdentifiers
 
 struct GameDisplayScaleRows: View {
     let gameID: String
+    var includeScrollbar: Bool = true
     var openPreview: ((GameDisplayScale) -> Void)?
     @State private var editing: GameDisplayScale?
     @State private var saved: [GameDisplayScale: Int] = [:]
+
+    private var visibleScales: [GameDisplayScale] {
+        includeScrollbar ? GameDisplayScale.allCases : [.font]
+    }
 
     var body: some View {
         if let openPreview {
@@ -23,7 +28,10 @@ struct GameDisplayScaleRows: View {
     }
 
     private func rows(select: @escaping (GameDisplayScale) -> Void) -> some View {
-        ForEach(GameDisplayScale.allCases) { scale in
+        ForEach(visibleScales) { scale in
+            if openPreview == nil && scale != visibleScales.first {
+                Divider()
+            }
             Button { select(scale) } label: {
                 HStack {
                     Label(LocalizedStringKey(scale.title), systemImage: scale.symbol)

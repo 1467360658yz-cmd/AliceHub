@@ -2270,14 +2270,14 @@ object GameModifierBridge {
     }
 
     private fun syncUiScaleToNativeIfActive(context: Context, key: String) {
-        if (!loadedEngineIsSystem4 || activeUiScaleGameKey != key) return
+        if (!loaded || loadedEngineIsSystem3 || activeUiScaleGameKey != key) return
         syncUiScaleToNative(context, key)
     }
 
     fun syncUiScaleToNative(context: Context, gameKey: String?) {
         val key = normalizeUiScaleGameKey(gameKey)
         activeUiScaleGameKey = key
-        if (!loadedEngineIsSystem4) return
+        if (!loaded || loadedEngineIsSystem3) return
         try {
             val (fontPct, sbPct) = synchronized(configLock) {
                 if (key == null) {
@@ -3554,6 +3554,18 @@ object GameModifierBridge {
 
     @JvmStatic
     external fun nativeGetScrollbarScale(): Int
+
+    @JvmStatic
+    external fun nativeReloadUpscaler()
+
+    fun reloadUpscalerNative() {
+        if (!loaded) return
+        try {
+            nativeReloadUpscaler()
+        } catch (_: UnsatisfiedLinkError) {
+        } catch (_: Throwable) {
+        }
+    }
 
     @JvmStatic
     external fun nativeSetGameSpeed(speedPct: Int)

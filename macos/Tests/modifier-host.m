@@ -35,6 +35,10 @@ bool xsystem35_get_ctrl_skip(void) { return skip; }
 void xsystem35_set_gamepad_config_json(const char *json) { (void)json; }
 void xsystem35_set_audio_mixer(int m, int b, int s, int v, unsigned mute) { modifier_api_set_audio_mixer(m, b, s, v, mute); }
 char *xsystem35_get_audio_mixer_json(void) { return modifier_api_get_audio_mixer_json(); }
+static int s35FontScale = 100;
+void xsystem35_set_font_scale(int font_pct) { s35FontScale = font_pct; }
+int xsystem35_get_font_scale(void) { return s35FontScale; }
+void xsystem35_reload_upscaler(void) { actions++; }
 const char *alicehub_s3_current_game(void) { return "rance41"; }
 char *alicehub_s3_live_state_json(void) { return strdup([[NSString stringWithFormat:@"{\"game\":\"rance41\",\"actions\":%d}", actions] UTF8String]); }
 void alicehub_s3_set_game_locks(const char *game_id, int value) { (void)game_id; mask = value; }

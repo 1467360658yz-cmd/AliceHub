@@ -237,6 +237,49 @@ public class PerGameUiScaleTest {
     }
 
     @Test
+    public void gameModifierActivityShowsFontSizeAndHidesScrollbarForSystem35() throws Exception {
+        GameModifierBridge bridge = GameModifierBridge.INSTANCE;
+        bridge.setFontScalePercent(context, "Escalayer", 130);
+
+        Intent s35Intent = new Intent(context, GameModifierActivity.class)
+                .putExtra(GameModifierActivity.EXTRA_DIR_NAME, "Escalayer")
+                .putExtra(GameModifierActivity.EXTRA_GAME_ID, GameCatalog.ID_ESCALAYER);
+        GameModifierActivity s35Act = Robolectric.buildActivity(GameModifierActivity.class, s35Intent)
+                .create().get();
+        SaveScreenLoadingTest.await(() -> s35Act.findViewById(R.id.btn_mod_font_size).isEnabled());
+        Button s35FontBtn = s35Act.findViewById(R.id.btn_mod_font_size);
+        View s35SbBtn = s35Act.findViewById(R.id.btn_mod_scrollbar);
+        View s35ScaleRow = (View) s35FontBtn.getParent();
+        assertEquals(View.VISIBLE, s35ScaleRow.getVisibility());
+        assertEquals(View.VISIBLE, s35FontBtn.getVisibility());
+        assertEquals(View.GONE, s35SbBtn.getVisibility());
+        assertTrue("Expected 130% in " + s35FontBtn.getText(), s35FontBtn.getText().toString().contains("130%"));
+
+        File scanRoot = AppStorage.INSTANCE
+                .gameScanRoots(context, AppStorage.INSTANCE.gameRoots(context)).get(0);
+        File s3Dir = new File(scanRoot, "Rance1Classic");
+        assertTrue(s3Dir.exists() || s3Dir.mkdirs());
+        File adisk = new File(s3Dir, "ADISK.DAT");
+        File acg = new File(s3Dir, "ACG.DAT");
+        try {
+            Files.write(adisk.toPath(), new byte[]{1});
+            Files.write(acg.toPath(), new byte[]{1});
+            Intent s3Intent = new Intent(context, GameModifierActivity.class)
+                    .putExtra(GameModifierActivity.EXTRA_DIR_NAME, "Rance1Classic")
+                    .putExtra(GameModifierActivity.EXTRA_GAME_ID, GameCatalog.ID_RANCE1CLASSIC);
+            GameModifierActivity s3Act = Robolectric.buildActivity(GameModifierActivity.class, s3Intent)
+                    .create().get();
+            SaveScreenLoadingTest.await(() -> s3Act.findViewById(R.id.btn_mod_font_size).isEnabled());
+            View s3ScaleRow = (View) s3Act.findViewById(R.id.btn_mod_font_size).getParent();
+            assertEquals(View.GONE, s3ScaleRow.getVisibility());
+        } finally {
+            adisk.delete();
+            acg.delete();
+            s3Dir.delete();
+        }
+    }
+
+    @Test
     public void gameSpeedIsIsolatedPerGameClampedFormattedAndPersisted() throws Exception {
         GameModifierBridge bridge = GameModifierBridge.INSTANCE;
         assertEquals(100, bridge.getGameSpeedPercent(context, "Rance10"));

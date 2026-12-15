@@ -173,6 +173,8 @@ static NSDictionary *handle(NSDictionary *q) {
     else if ([op isEqual:@"getControls"]) return @{@"speed":@(xsystem35_get_game_speed()), @"skip":@(xsystem35_get_ctrl_skip())};
     else if ([op isEqual:@"speed"]) xsystem35_set_game_speed([q[@"speed"] intValue]);
     else if ([op isEqual:@"skip"]) xsystem35_set_ctrl_skip([q[@"enabled"] boolValue]);
+    else if ([op isEqual:@"scale"]) xsystem35_set_font_scale(optInt(q, @"font", 100));
+    else if ([op isEqual:@"reloadUpscaler"]) xsystem35_reload_upscaler();
     else if ([op isEqual:@"gamepad"] && [q[@"json"] isKindOfClass:NSString.class]) xsystem35_set_gamepad_config_json([q[@"json"] UTF8String]);
     else return @{@"error":@"Unsupported operation"};
 #endif

@@ -1,10 +1,120 @@
-// SDL2 has no portable programmable shading stage. Filter the engines'
+// SDL 2D renderers have no portable programmable shading stage. Filter the engines'
 // existing CPU pixels at 2x, then let SDL fit that texture to the viewport.
 #include "sdl_upscaler.h"
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
+
+#if SDL_MAJOR_VERSION >= 3
+static inline void upscaler_destroy_surface(SDL_Surface *s)
+{
+	if (s)
+		SDL_DestroySurface(s);
+}
+static inline SDL_Surface *upscaler_create_xrgb_surface(int w, int h)
+{
+	return SDL_CreateSurface(w, h, SDL_PIXELFORMAT_XRGB8888);
+}
+static inline Uint32 upscaler_surface_format(const SDL_Surface *s)
+{
+	return s->format;
+}
+static inline bool upscaler_query_texture_size(SDL_Texture *tex, int *w, int *h)
+{
+	float fw = 0.0f, fh = 0.0f;
+	if (!SDL_GetTextureSize(tex, &fw, &fh))
+		return false;
+	*w = (int)fw;
+	*h = (int)fh;
+	return true;
+}
+static inline bool upscaler_get_scale_mode(SDL_Texture *tex, SDL_ScaleMode *mode)
+{
+	return SDL_GetTextureScaleMode(tex, mode);
+}
+static inline bool upscaler_set_scale_mode(SDL_Texture *tex, SDL_ScaleMode mode)
+{
+	return SDL_SetTextureScaleMode(tex, mode);
+}
+static inline void upscaler_union_rect(const SDL_Rect *a, const SDL_Rect *b, SDL_Rect *out)
+{
+	SDL_GetRectUnion(a, b, out);
+}
+static inline bool upscaler_blit_surface(SDL_Surface *src, const SDL_Rect *sr, SDL_Surface *dst, SDL_Rect *dr)
+{
+	return SDL_BlitSurface(src, sr, dst, dr);
+}
+static inline bool upscaler_lock_texture(SDL_Texture *tex, const SDL_Rect *rect, void **pixels, int *pitch)
+{
+	return SDL_LockTexture(tex, rect, pixels, pitch);
+}
+static inline void upscaler_effective_scale(SDL_Renderer *renderer, int w, int h, float *sx, float *sy)
+{
+	*sx = 1.0f;
+	*sy = 1.0f;
+	if (w <= 0 || h <= 0)
+		return;
+	SDL_FRect lrect;
+	if (SDL_GetRenderLogicalPresentationRect(renderer, &lrect) && lrect.w > 0.0f && lrect.h > 0.0f) {
+		*sx = lrect.w / (float)w;
+		*sy = lrect.h / (float)h;
+		return;
+	}
+	int out_w = 0, out_h = 0;
+	if (SDL_GetCurrentRenderOutputSize(renderer, &out_w, &out_h) && out_w > 0 && out_h > 0) {
+		*sx = (float)out_w / (float)w;
+		*sy = (float)out_h / (float)h;
+	}
+}
+#define UPSCALER_SCALE_NEAREST SDL_SCALEMODE_NEAREST
+#define UPSCALER_SCALE_LINEAR  SDL_SCALEMODE_LINEAR
+#else
+static inline void upscaler_destroy_surface(SDL_Surface *s)
+{
+	SDL_FreeSurface(s);
+}
+static inline SDL_Surface *upscaler_create_xrgb_surface(int w, int h)
+{
+	return SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_XRGB8888);
+}
+static inline Uint32 upscaler_surface_format(const SDL_Surface *s)
+{
+	return s->format->format;
+}
+static inline bool upscaler_query_texture_size(SDL_Texture *tex, int *w, int *h)
+{
+	return SDL_QueryTexture(tex, NULL, NULL, w, h) == 0;
+}
+static inline bool upscaler_get_scale_mode(SDL_Texture *tex, SDL_ScaleMode *mode)
+{
+	return SDL_GetTextureScaleMode(tex, mode) == 0;
+}
+static inline bool upscaler_set_scale_mode(SDL_Texture *tex, SDL_ScaleMode mode)
+{
+	return SDL_SetTextureScaleMode(tex, mode) == 0;
+}
+static inline void upscaler_union_rect(const SDL_Rect *a, const SDL_Rect *b, SDL_Rect *out)
+{
+	SDL_UnionRect(a, b, out);
+}
+static inline bool upscaler_blit_surface(SDL_Surface *src, const SDL_Rect *sr, SDL_Surface *dst, SDL_Rect *dr)
+{
+	return SDL_BlitSurface(src, sr, dst, dr) == 0;
+}
+static inline bool upscaler_lock_texture(SDL_Texture *tex, const SDL_Rect *rect, void **pixels, int *pitch)
+{
+	return SDL_LockTexture(tex, rect, pixels, pitch) == 0;
+}
+static inline void upscaler_effective_scale(SDL_Renderer *renderer, int w, int h, float *sx, float *sy)
+{
+	(void)w;
+	(void)h;
+	SDL_RenderGetScale(renderer, sx, sy);
+}
+#define UPSCALER_SCALE_NEAREST SDL_ScaleModeNearest
+#define UPSCALER_SCALE_LINEAR  SDL_ScaleModeLinear
+#endif
 
 enum {
 	SDL_UPSCALE_OFF = 0,
@@ -124,7 +234,7 @@ static int interpolate(int center, int x, int y, int diagonal)
 }
 
 static void separable_cubic_2x(const SdlUpscaler *state, SDL_Surface *screen,
-		SDL_Rect area, Uint8 *pixels, int pitch, SDL_bool use_catmull)
+		SDL_Rect area, Uint8 *pixels, int pitch, bool use_catmull)
 {
 	int stride = state->width * 2;
 	SeparablePixel *horizontal = state->scratch;
@@ -152,7 +262,7 @@ static void separable_cubic_2x(const SdlUpscaler *state, SDL_Surface *screen,
 	int strength = state->strength;
 	int softness = state->softness;
 	int sharp_scale = use_catmull ? 40 : 45;
-	SDL_bool anti_ring = state->anti_ring;
+	bool anti_ring = state->anti_ring;
 	for (int y = area.y; y < area.y + area.h; y++) {
 		const SeparablePixel *a = horizontal + (size_t)SDL_max(0, y - 2) * stride;
 		const SeparablePixel *b = horizontal + (size_t)SDL_max(0, y - 1) * stride;
@@ -487,7 +597,7 @@ static void anime4k_2x(const SdlUpscaler *state, SDL_Surface *screen,
 	int deblur = state->deblur;
 	int thr_16 = (state->edge_threshold * 816) / 100; // 0..0.20 * 4080
 	int softness = state->softness;
-	SDL_bool anti_ring = state->anti_ring;
+	bool anti_ring = state->anti_ring;
 
 	for (int dy = 0; dy < area.h * 2; dy++) {
 		int y = area.y + dy / 2;
@@ -558,13 +668,24 @@ static void init_gamma_lut(SdlUpscaler *state)
 
 void sdl_upscaler_reset(SdlUpscaler *state, SDL_Texture *native)
 {
+	bool had_saved = state->has_saved_scale_mode;
+	SDL_ScaleMode saved_mode = state->saved_scale_mode;
 	if (state->output)
 		SDL_DestroyTexture(state->output);
-	SDL_FreeSurface(state->converted);
+	upscaler_destroy_surface(state->converted);
 	SDL_free(state->scratch);
 	SDL_zero(*state);
 	if (!native)
 		return;
+
+	if (had_saved) {
+		state->has_saved_scale_mode = true;
+		state->saved_scale_mode = saved_mode;
+		upscaler_set_scale_mode(native, saved_mode);
+	} else if (upscaler_get_scale_mode(native, &saved_mode)) {
+		state->has_saved_scale_mode = true;
+		state->saved_scale_mode = saved_mode;
+	}
 
 	const char *mode = SDL_getenv("ALICEHUB_UPSCALER");
 	if (!mode || !*mode || !SDL_strcmp(mode, "default"))
@@ -575,7 +696,7 @@ void sdl_upscaler_reset(SdlUpscaler *state, SDL_Texture *native)
 
 	if (!SDL_strcmp(mode, "nearest")) {
 		if (state->vibrance == 0 && state->gamma_pct == 100) {
-			SDL_SetTextureScaleMode(native, SDL_ScaleModeNearest);
+			upscaler_set_scale_mode(native, UPSCALER_SCALE_NEAREST);
 			return;
 		}
 		state->mode = SDL_UPSCALE_NEAREST_TONE;
@@ -586,33 +707,33 @@ void sdl_upscaler_reset(SdlUpscaler *state, SDL_Texture *native)
 		state->deblur = parse_env_int("ALICEHUB_UPSCALER_DEBLUR", 0, 0, 100);
 		state->edge_threshold = parse_env_int("ALICEHUB_UPSCALER_EDGE_THRESHOLD", 15, 0, 100);
 		state->softness = parse_env_int("ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100);
-		state->anti_ring = parse_env_int("ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) ? SDL_TRUE : SDL_FALSE;
+		state->anti_ring = parse_env_int("ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) != 0;
 		state->min_scale_pct = parse_env_int("ALICEHUB_UPSCALER_MIN_SCALE", 120, 100, 200);
 	} else if (!SDL_strcmp(mode, "fsr")) {
 		state->mode = SDL_UPSCALE_FSR;
 		state->strength = parse_env_int("ALICEHUB_UPSCALER_STRENGTH", 85, 0, 200);
 		state->edge_threshold = parse_env_int("ALICEHUB_UPSCALER_EDGE_THRESHOLD", 15, 0, 100);
 		state->softness = parse_env_int("ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100);
-		state->anti_ring = parse_env_int("ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) ? SDL_TRUE : SDL_FALSE;
+		state->anti_ring = parse_env_int("ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) != 0;
 		state->min_scale_pct = parse_env_int("ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
 	} else if (!SDL_strcmp(mode, "cas")) {
 		state->mode = SDL_UPSCALE_CAS;
 		state->strength = parse_env_int("ALICEHUB_UPSCALER_STRENGTH", 75, 0, 200);
 		state->edge_threshold = parse_env_int("ALICEHUB_UPSCALER_EDGE_THRESHOLD", 10, 0, 100);
 		state->softness = parse_env_int("ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100);
-		state->anti_ring = SDL_TRUE;
+		state->anti_ring = true;
 		state->min_scale_pct = parse_env_int("ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
 	} else if (!SDL_strcmp(mode, "lanczos")) {
 		state->mode = SDL_UPSCALE_LANCZOS;
 		state->strength = parse_env_int("ALICEHUB_UPSCALER_STRENGTH", 0, 0, 200);
 		state->softness = parse_env_int("ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100);
-		state->anti_ring = parse_env_int("ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) ? SDL_TRUE : SDL_FALSE;
+		state->anti_ring = parse_env_int("ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) != 0;
 		state->min_scale_pct = parse_env_int("ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
 	} else if (!SDL_strcmp(mode, "catmull_rom")) {
 		state->mode = SDL_UPSCALE_CATMULL_ROM;
 		state->strength = parse_env_int("ALICEHUB_UPSCALER_STRENGTH", 0, 0, 200);
 		state->softness = parse_env_int("ALICEHUB_UPSCALER_SOFTNESS", 0, 0, 100);
-		state->anti_ring = parse_env_int("ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) ? SDL_TRUE : SDL_FALSE;
+		state->anti_ring = parse_env_int("ALICEHUB_UPSCALER_ANTI_RING", 1, 0, 1) != 0;
 		state->min_scale_pct = parse_env_int("ALICEHUB_UPSCALER_MIN_SCALE", 100, 100, 200);
 	} else if (!SDL_strcmp(mode, "xbrz")) {
 		state->mode = SDL_UPSCALE_XBRZ;
@@ -628,7 +749,7 @@ void sdl_upscaler_reset(SdlUpscaler *state, SDL_Texture *native)
 		return;
 	}
 	init_gamma_lut(state);
-	if (SDL_QueryTexture(native, NULL, NULL, &state->width, &state->height) < 0) {
+	if (!upscaler_query_texture_size(native, &state->width, &state->height)) {
 		state->mode = SDL_UPSCALE_OFF;
 		return;
 	}
@@ -638,14 +759,14 @@ void sdl_upscaler_reset(SdlUpscaler *state, SDL_Texture *native)
 void sdl_upscaler_dirty(SdlUpscaler *state, const SDL_Rect *area)
 {
 	if (state->width)
-		SDL_UnionRect(&state->dirty, area, &state->dirty);
+		upscaler_union_rect(&state->dirty, area, &state->dirty);
 }
 
-static SDL_bool prepare_output(SdlUpscaler *state, SDL_Renderer *renderer, SDL_Surface *source)
+static bool prepare_output(SdlUpscaler *state, SDL_Renderer *renderer, SDL_Surface *source)
 {
 	int w = state->width, h = state->height;
 	if (w <= 0 || h <= 0 || w > INT_MAX / 8 || h > INT_MAX / 2)
-		return SDL_FALSE;
+		return false;
 	if (state->mode == SDL_UPSCALE_ANIME4K ||
 	    state->mode == SDL_UPSCALE_LANCZOS ||
 	    state->mode == SDL_UPSCALE_CATMULL_ROM) {
@@ -653,22 +774,22 @@ static SDL_bool prepare_output(SdlUpscaler *state, SDL_Renderer *renderer, SDL_S
 			? sizeof(LumaPixel) * 2
 			: sizeof(SeparablePixel) * 2;
 		if ((size_t)w > SIZE_MAX / bytes / h)
-			return SDL_FALSE;
+			return false;
 		state->scratch = SDL_malloc((size_t)w * h * bytes);
 		if (!state->scratch)
-			return SDL_FALSE;
+			return false;
 	}
-	if (source->format->format != SDL_PIXELFORMAT_XRGB8888) {
-		state->converted = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_XRGB8888);
+	if (upscaler_surface_format(source) != SDL_PIXELFORMAT_XRGB8888) {
+		state->converted = upscaler_create_xrgb_surface(w, h);
 		if (!state->converted)
-			return SDL_FALSE;
+			return false;
 	}
 	state->output = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
 		SDL_TEXTUREACCESS_STREAMING, w * 2, h * 2);
 	SDL_ScaleMode scale_mode = state->mode == SDL_UPSCALE_NEAREST_TONE
-		? SDL_ScaleModeNearest
-		: SDL_ScaleModeLinear;
-	return state->output && SDL_SetTextureScaleMode(state->output, scale_mode) == 0;
+		? UPSCALER_SCALE_NEAREST
+		: UPSCALER_SCALE_LINEAR;
+	return state->output && upscaler_set_scale_mode(state->output, scale_mode);
 }
 
 SDL_Texture *sdl_upscaler_texture(SdlUpscaler *state, SDL_Renderer *renderer,
@@ -678,7 +799,7 @@ SDL_Texture *sdl_upscaler_texture(SdlUpscaler *state, SDL_Renderer *renderer,
 	    !source || source->w < state->width || source->h < state->height)
 		return native;
 	float sx, sy;
-	SDL_RenderGetScale(renderer, &sx, &sy);
+	upscaler_effective_scale(renderer, state->width, state->height, &sx, &sy);
 	float threshold = (float)state->min_scale_pct / 100.0f;
 	if (sx <= threshold || sy <= threshold)
 		return native;
@@ -691,7 +812,7 @@ SDL_Texture *sdl_upscaler_texture(SdlUpscaler *state, SDL_Renderer *renderer,
 		// Keep a converted copy only for the indexed System 1–3 framebuffer.
 		if (state->converted) {
 			SDL_Rect dest = state->dirty;
-			if (SDL_BlitSurface(source, &state->dirty, state->converted, &dest) < 0)
+			if (!upscaler_blit_surface(source, &state->dirty, state->converted, &dest))
 				return native;
 			source = state->converted;
 		}
@@ -700,7 +821,7 @@ SDL_Texture *sdl_upscaler_texture(SdlUpscaler *state, SDL_Renderer *renderer,
 		SDL_Rect output = {area.x * 2, area.y * 2, area.w * 2, area.h * 2};
 		void *pixels;
 		int pitch;
-		if (SDL_LockTexture(state->output, &output, &pixels, &pitch) < 0)
+		if (!upscaler_lock_texture(state->output, &output, &pixels, &pitch))
 			return native;
 		switch (state->mode) {
 		case SDL_UPSCALE_ANIME4K:
@@ -713,10 +834,10 @@ SDL_Texture *sdl_upscaler_texture(SdlUpscaler *state, SDL_Renderer *renderer,
 			cas_2x(state, source, area, pixels, pitch);
 			break;
 		case SDL_UPSCALE_LANCZOS:
-			separable_cubic_2x(state, source, area, pixels, pitch, SDL_FALSE);
+			separable_cubic_2x(state, source, area, pixels, pitch, false);
 			break;
 		case SDL_UPSCALE_CATMULL_ROM:
-			separable_cubic_2x(state, source, area, pixels, pitch, SDL_TRUE);
+			separable_cubic_2x(state, source, area, pixels, pitch, true);
 			break;
 		case SDL_UPSCALE_XBRZ:
 			xbrz_2x(state, source, area, pixels, pitch);

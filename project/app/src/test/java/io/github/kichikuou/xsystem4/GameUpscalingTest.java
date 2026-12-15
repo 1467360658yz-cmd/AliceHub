@@ -3,12 +3,14 @@ package io.github.kichikuou.xsystem4;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.Switch;
+import android.widget.TextView;
 
 import org.junit.Rule;
 import org.junit.Test;
@@ -244,6 +246,64 @@ public class GameUpscalingTest {
             assertEquals(GameUpscalingConfig.DEFAULT, GameUpscaling.getConfig(activity, item.getPath()));
             assertEquals(View.GONE, activity.findViewById(R.id.upscale_tuning_card).getVisibility());
             assertEquals(View.GONE, activity.findViewById(R.id.upscale_tone_card).getVisibility());
+        }
+    }
+
+    @Test public void runningNoticeIsLiveForSystem35AndRestartForSystem4AndSystem3() throws Exception {
+        assertRunningNoticeText("System39.ini", GameCatalog.ID_ESCALAYER, R.string.upscaling_live_notice);
+        assertRunningNoticeText("Rance10.ain", GameCatalog.ID_RANCE10, R.string.upscaling_restart_notice);
+        assertRunningNoticeText("ADISK.DAT", GameCatalog.ID_RANCE1CLASSIC, R.string.upscaling_restart_notice);
+    }
+
+    @Test public void crossProcessUpscalingFileStorePersistsAndFallsBackToPrefs() throws Exception {
+        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity activity = controller.get();
+            Item item = game("cross_proc", "System39.ini");
+            GameUpscalingConfig custom = new GameUpscalingConfig(
+                    GameUpscaling.ANIME4K, 130, 50, 20, 0, true, 10, 100, 110);
+            GameUpscaling.setConfig(activity, item.getPath(), custom);
+
+            File storeFile = new File(activity.getFilesDir(), "upscaling_config.json");
+            assertTrue(storeFile.isFile());
+
+            // Clearing SharedPreferences simulates another process reading fresh state from disk.
+            activity.getSharedPreferences("alicehub_settings", Context.MODE_PRIVATE).edit().clear().commit();
+            assertEquals(custom, GameUpscaling.getConfig(activity, item.getPath()));
+
+            // Re-save to repopulate SharedPreferences, then delete JSON file to verify prefs fallback.
+            GameUpscaling.setConfig(activity, item.getPath(), custom);
+            assertTrue(storeFile.delete());
+            assertEquals(custom, GameUpscaling.getConfig(activity, item.getPath()));
+        }
+    }
+
+    private void assertRunningNoticeText(String entry, String gameId, int expectedNoticeRes) throws Exception {
+        Item item = game("notice_" + gameId, entry);
+        Intent intent = new Intent()
+                .putExtra(GameUpscalingActivity.EXTRA_GAME_PATH, item.getPath().getPath())
+                .putExtra(GameUpscalingActivity.EXTRA_GAME_ID, gameId)
+                .putExtra(GameUpscalingActivity.EXTRA_GAME_TITLE, "Test");
+        try (ActivityController<GameUpscalingActivity> controller =
+                     Robolectric.buildActivity(GameUpscalingActivity.class, intent).create()) {
+            GameUpscalingActivity activity = controller.get();
+            int pid = 9410;
+            ActivityManager manager = activity.getSystemService(ActivityManager.class);
+            Shadows.shadowOf(manager).setProcesses(Collections.singletonList(
+                    new ActivityManager.RunningAppProcessInfo(
+                            activity.getPackageName() + ":game", pid, new String[]{activity.getPackageName()})));
+            GameCatalog.INSTANCE.writeRunningGameRoot(activity, item.getPath().getPath());
+            GameCatalog.INSTANCE.writeRunningUpscaling(activity, GameUpscalingConfig.DEFAULT);
+            controller.start().resume();
+
+            TextView notice = activity.findViewById(R.id.upscale_restart_banner);
+            assertEquals(View.GONE, notice.getVisibility());
+
+            LinearLayout modeCard = activity.findViewById(R.id.upscale_mode_card);
+            modeCard.getChildAt(1).performClick(); // Anime4K
+            assertEquals(View.VISIBLE, notice.getVisibility());
+            assertEquals(activity.getString(expectedNoticeRes), notice.getText().toString());
+
+            GameCatalog.INSTANCE.clearRunningGameRoot(activity);
         }
     }
 
