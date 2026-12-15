@@ -324,6 +324,26 @@ static inline float canon_zero(float v)
 	return v == 0.0f ? 0.0f : v;
 }
 
+static void parts_text_char_orig_metrics(struct text_style *ts, const char *glyph_bytes,
+		int eff_adv, int eff_h, float *out_adv, unsigned *out_h)
+{
+	if (s_modifier_font_scale_pct == 100 || ts->size <= 0.0f) {
+		*out_adv = (float)eff_adv;
+		*out_h = (unsigned)max(1, eff_h);
+		return;
+	}
+	struct text_style orig_ts = *ts;
+	float cfg_sx = config.text_x_scale > 0.0f ? config.text_x_scale : 1.0f;
+	float base_sx = glyph_bytes[0] == ' ' ? orig_ts.space_scale_x : orig_ts.scale_x;
+	if (base_sx <= 0.0f)
+		base_sx = orig_ts.scale_x > 0.0f ? orig_ts.scale_x : 1.0f;
+	orig_ts.scale_x = base_sx * cfg_sx;
+	float raw = gfx_size_char(&orig_ts, glyph_bytes);
+	ts->font_size = orig_ts.font_size;
+	*out_adv = max(1.0f, ceilf(raw + orig_ts.font_spacing));
+	*out_h = (unsigned)max(1, (int)ceilf(text_style_height(&orig_ts)));
+}
+
 static const char *parts_text_append_display_char(struct parts_text *t, const char *str, const char *display)
 {
 	struct text_style eff_ts = parts_get_effective_text_style(&t->ts);
@@ -336,6 +356,7 @@ static const char *parts_text_append_display_char(struct parts_text *t, const ch
 		t->lines = xrealloc_array(t->lines, t->nr_lines, t->nr_lines + 1,
 				sizeof(struct parts_text_line));
 		t->lines[t->nr_lines].height = text_style_height(&eff_ts);
+		t->lines[t->nr_lines].orig_height = (unsigned)max(1, (int)ceilf(text_style_height(&t->ts)));
 		t->lines[t->nr_lines].line_space = t->line_space;
 		t->nr_lines++;
 		return str + 1;
@@ -397,6 +418,11 @@ static const char *parts_text_append_display_char(struct parts_text *t, const ch
 			ch->cache_idx = idx;
 			line->width += ch->advance;
 			line->height = max(line->height, e->height);
+			float orig_adv = 0.0f;
+			unsigned orig_h = 0;
+			parts_text_char_orig_metrics(&t->ts, glyph_bytes, ch->advance, e->height, &orig_adv, &orig_h);
+			line->orig_width += orig_adv;
+			line->orig_height = max(line->orig_height, orig_h);
 			return str + len;
 		}
 	}
@@ -476,6 +502,11 @@ static const char *parts_text_append_display_char(struct parts_text *t, const ch
 	}
 	line->width += ch->advance;
 	line->height = max(line->height, height);
+	float orig_adv = 0.0f;
+	unsigned orig_h = 0;
+	parts_text_char_orig_metrics(&t->ts, glyph_bytes, ch->advance, height, &orig_adv, &orig_h);
+	line->orig_width += orig_adv;
+	line->orig_height = max(line->orig_height, orig_h);
 	return str + len;
 }
 
@@ -506,19 +537,29 @@ void parts_text_append(struct parts *parts, struct parts_text *t, struct string 
 void parts_text_update_dims(struct parts *parts, struct parts_text *t)
 {
 	if (!t->nr_lines) {
+		t->orig_w = 0;
+		t->orig_h = 0;
 		parts_set_dims(parts, &t->common, 0, 0);
 		return;
 	}
 	// calculate dimensions of the text
 	float f_width = 0;
 	int height = 0;
+	float f_orig_width = 0;
+	int orig_height = 0;
 	for (int i = 0; i < t->nr_lines; i++) {
 		f_width = max(f_width, t->lines[i].width);
-		if (i > 0)
+		f_orig_width = max(f_orig_width, t->lines[i].orig_width);
+		if (i > 0) {
 			height += t->lines[i - 1].line_space;
+			orig_height += t->lines[i - 1].line_space;
+		}
 		height += t->lines[i].height;
+		orig_height += t->lines[i].orig_height;
 	}
 	int width = ceilf(f_width);
+	t->orig_w = max(0, (int)ceilf(f_orig_width));
+	t->orig_h = max(0, orig_height);
 	if (!width || !height)
 		return;
 
@@ -633,6 +674,8 @@ static void parts_text_append_fragment(struct parts *parts, struct parts_text *t
 		parts_text_line_free(line);
 		line->width = 0;
 		line->height = 0;
+		line->orig_width = 0;
+		line->orig_height = 0;
 		offset = 0;
 	}
 	parts_text_append_bytes(t, joined->text + offset, new_display + offset);
@@ -712,6 +755,7 @@ bool PE_SetFont(int parts_no, int type, int size, int r, int g, int b, float bol
 		return true;
 	text->ts.face = type;
 	text->ts.size = size;
+	text->ts.font_size = NULL;
 	text->ts.color = color;
 	text->ts.weight = bold_weight * 1000;
 	text->ts.edge_color = edge_color;
@@ -730,6 +774,7 @@ bool PE_SetPartsFontType(int parts_no, int type, int state)
 	if (text->ts.face == type)
 		return true;
 	text->ts.face = type;
+	text->ts.font_size = NULL;
 	parts_text_rerender(parts, text);
 	return true;
 }
@@ -744,6 +789,7 @@ bool PE_SetPartsFontSize(int parts_no, int size, int state)
 	if (text->ts.size == size)
 		return true;
 	text->ts.size = size;
+	text->ts.font_size = NULL;
 	parts_text_rerender(parts, text);
 	return true;
 }
