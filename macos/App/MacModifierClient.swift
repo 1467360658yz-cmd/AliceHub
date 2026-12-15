@@ -40,13 +40,13 @@ final class MacModifierClient: @unchecked Sendable {
     static func postFailure(_ client: MacModifierClient? = nil) {
         DispatchQueue.main.async { NotificationCenter.default.post(name: failure, object: client) }
     }
-    func request(_ op: String, _ arguments: [String: Any] = [:]) throws -> [String: Any] {
+    func request(_ op: String, _ arguments: [String: Any] = [:], timeout: TimeInterval = 1.2) throws -> [String: Any] {
         lock.lock(); defer { lock.unlock() }
         let id = UUID().uuidString
         var body = arguments
-        body["id"] = id; body["op"] = op; body["expires"] = Date().timeIntervalSince1970 + 1
+        body["id"] = id; body["op"] = op; body["expires"] = Date().timeIntervalSince1970 + max(1.0, timeout)
         try JSONSerialization.data(withJSONObject: body).write(to: directory.appendingPathComponent("modifier-request.json"), options: .atomic)
-        let end = ProcessInfo.processInfo.systemUptime + 1.2
+        let end = ProcessInfo.processInfo.systemUptime + timeout
         while ProcessInfo.processInfo.systemUptime < end {
             if let data = try? Data(contentsOf: directory.appendingPathComponent("modifier-response.json")),
                let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any], reply["id"] as? String == id {
@@ -89,6 +89,46 @@ final class MacModifierClient: @unchecked Sendable {
     }
     static func number(_ op: String, _ args: [String: Any] = [:]) -> Int32 {
         readNumber(op, args) ?? 0
+    }
+    static func readJSON(_ op: String, _ args: [String: Any] = [:], timeout: TimeInterval = 1.2) -> String? {
+        guard let client = current else { postFailure(); return nil }
+        do {
+            guard let json = try client.request(op, args, timeout: timeout)["json"] as? String else {
+                throw CocoaError(.coderReadCorrupt)
+            }
+            return json
+        } catch {
+            postFailure(client)
+            return nil
+        }
+    }
+    static func readJSONAsync(_ op: String, _ args: [String: Any] = [:], timeout: TimeInterval = 1.2) async -> String? {
+        guard let client = current else { postFailure(); return nil }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+            ioQueue.async {
+                do {
+                    guard let json = try client.request(op, args, timeout: timeout)["json"] as? String else {
+                        throw CocoaError(.coderReadCorrupt)
+                    }
+                    continuation.resume(returning: json)
+                } catch {
+                    postFailure(client)
+                    continuation.resume(returning: nil)
+                }
+            }
+        }
+    }
+    static func setAudioMixer(master: Int, bgm: Int, se: Int, voice: Int, muteMask: UInt32) {
+        sendCoalesced(key: "audioMixer", op: "setAudioMixer", [
+            "master": master,
+            "bgm": bgm,
+            "se": se,
+            "voice": voice,
+            "muteMask": Int(muteMask & 0x0F),
+        ])
+    }
+    static func quickSaveOp(_ op: String, slot: Int, timeout: TimeInterval = 12.0) async -> String? {
+        await readJSONAsync(op, ["slot": slot], timeout: timeout)
     }
     static func send(_ op: String, _ args: [String: Any] = [:]) {
         guard let client = current else { postFailure(); return }

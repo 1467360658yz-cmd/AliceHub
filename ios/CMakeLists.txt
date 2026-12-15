@@ -162,7 +162,8 @@ function(isolate_engine name)
       -Wl,-exported_symbol,_xsystem35_modifier_set_locks
       -Wl,-exported_symbol,_xsystem35_modifier_apply_action)
     foreach(symbol set_gamepad_config_json set_virtual_stick set_virtual_dpad
-        set_virtual_button clear_virtual_inputs save_screenshot)
+        set_virtual_button clear_virtual_inputs save_screenshot
+        set_audio_mixer get_audio_mixer_json)
       list(APPEND exports -Wl,-exported_symbol,_xsystem35_${symbol})
     endforeach()
   endif()

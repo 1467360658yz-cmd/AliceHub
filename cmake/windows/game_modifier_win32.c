@@ -207,6 +207,20 @@ static bool validate_optional_number(const cJSON *q, const char *key)
 	return !item || cJSON_IsNumber(item);
 }
 
+static int get_optional_int(const cJSON *q, const char *key, int fallback)
+{
+	const cJSON *item = cJSON_GetObjectItemCaseSensitive(q, key);
+	return (item && cJSON_IsNumber(item)) ? item->valueint : fallback;
+}
+
+static cJSON *make_json_payload(char *raw, const char *fallback)
+{
+	cJSON *res = cJSON_CreateObject();
+	cJSON_AddStringToObject(res, "json", (raw && raw[0]) ? raw : fallback);
+	free(raw);
+	return res;
+}
+
 static cJSON *handle_request(const cJSON *q)
 {
 	const cJSON *j_op = cJSON_GetObjectItemCaseSensitive(q, "op");
@@ -218,7 +232,13 @@ static cJSON *handle_request(const cJSON *q)
 	    !validate_optional_number(q, "game") ||
 	    !validate_optional_number(q, "font") ||
 	    !validate_optional_number(q, "scrollbar") ||
-	    !validate_optional_number(q, "speed")) {
+	    !validate_optional_number(q, "speed") ||
+	    !validate_optional_number(q, "master") ||
+	    !validate_optional_number(q, "bgm") ||
+	    !validate_optional_number(q, "se") ||
+	    !validate_optional_number(q, "voice") ||
+	    !validate_optional_number(q, "muteMask") ||
+	    !validate_optional_number(q, "slot")) {
 		return make_error("Invalid number");
 	}
 	const cJSON *j_enabled = cJSON_GetObjectItemCaseSensitive(q, "enabled");
@@ -229,8 +249,7 @@ static cJSON *handle_request(const cJSON *q)
 	if (j_game_id && !cJSON_IsString(j_game_id))
 		return make_error("Invalid game ID");
 
-	const cJSON *j_mask = cJSON_GetObjectItemCaseSensitive(q, "mask");
-	int mask = j_mask ? j_mask->valueint : 0;
+	int mask = get_optional_int(q, "mask", 0);
 
 	if (strcmp(op, "state") == 0)
 		return build_snapshot();
@@ -321,6 +340,27 @@ static cJSON *handle_request(const cJSON *q)
 		cJSON_AddBoolToObject(res, "value", true);
 		return res;
 	}
+	if (strcmp(op, "getAudioMixer") == 0)
+		return make_json_payload(modifier_api_get_audio_mixer_json(), "{\"supported\":false}");
+	if (strcmp(op, "setAudioMixer") == 0) {
+		modifier_api_set_audio_mixer(
+			get_optional_int(q, "master", 100),
+			get_optional_int(q, "bgm", 100),
+			get_optional_int(q, "se", 100),
+			get_optional_int(q, "voice", 100),
+			(unsigned)get_optional_int(q, "muteMask", 0));
+		cJSON *res = make_json_payload(modifier_api_get_audio_mixer_json(), "{\"supported\":true}");
+		cJSON_AddBoolToObject(res, "value", true);
+		return res;
+	}
+	if (strcmp(op, "quicksaveList") == 0)
+		return make_json_payload(modifier_api_quicksave_list_json(), "{\"supported\":false,\"maxSlots\":0,\"slots\":[]}");
+	if (strcmp(op, "quicksaveSave") == 0)
+		return make_json_payload(modifier_api_quicksave_save(get_optional_int(q, "slot", 0)), "{\"ok\":false,\"error\":\"failed\"}");
+	if (strcmp(op, "quicksaveLoad") == 0)
+		return make_json_payload(modifier_api_quicksave_load(get_optional_int(q, "slot", 0)), "{\"ok\":false,\"error\":\"failed\"}");
+	if (strcmp(op, "quicksaveDelete") == 0)
+		return make_json_payload(modifier_api_quicksave_delete(get_optional_int(q, "slot", 0)), "{\"ok\":false,\"error\":\"failed\"}");
 	if (strcmp(op, "restart") == 0) {
 		modifier_api_restart_game();
 		cJSON *res = cJSON_CreateObject();
@@ -360,6 +400,23 @@ static cJSON *handle_request(const cJSON *q)
 		cJSON_AddBoolToObject(res, "value", true);
 		return res;
 	}
+	if (strcmp(op, "getAudioMixer") == 0)
+		return make_json_payload(xsystem35_get_audio_mixer_json(), "{\"supported\":false}");
+	if (strcmp(op, "setAudioMixer") == 0) {
+		xsystem35_set_audio_mixer(
+			get_optional_int(q, "master", 100),
+			get_optional_int(q, "bgm", 100),
+			get_optional_int(q, "se", 100),
+			get_optional_int(q, "voice", 100),
+			(unsigned)get_optional_int(q, "muteMask", 0));
+		cJSON *res = make_json_payload(xsystem35_get_audio_mixer_json(), "{\"supported\":true}");
+		cJSON_AddBoolToObject(res, "value", true);
+		return res;
+	}
+	if (strcmp(op, "quicksaveList") == 0)
+		return make_json_payload(NULL, "{\"supported\":false,\"maxSlots\":0,\"slots\":[]}");
+	if (strcmp(op, "quicksaveSave") == 0 || strcmp(op, "quicksaveLoad") == 0 || strcmp(op, "quicksaveDelete") == 0)
+		return make_json_payload(NULL, "{\"ok\":false,\"error\":\"unsupported\"}");
 	if (strcmp(op, "restart") == 0) {
 		xsystem35_modifier_apply_action("sys35_restart_game");
 		cJSON *res = cJSON_CreateObject();
@@ -408,6 +465,17 @@ static cJSON *handle_request(const cJSON *q)
 		cJSON_AddBoolToObject(res, "value", true);
 		return res;
 	}
+	if (strcmp(op, "getAudioMixer") == 0)
+		return make_json_payload(NULL, "{\"supported\":false}");
+	if (strcmp(op, "setAudioMixer") == 0) {
+		cJSON *res = make_json_payload(NULL, "{\"supported\":false}");
+		cJSON_AddBoolToObject(res, "value", false);
+		return res;
+	}
+	if (strcmp(op, "quicksaveList") == 0)
+		return make_json_payload(NULL, "{\"supported\":false,\"maxSlots\":0,\"slots\":[]}");
+	if (strcmp(op, "quicksaveSave") == 0 || strcmp(op, "quicksaveLoad") == 0 || strcmp(op, "quicksaveDelete") == 0)
+		return make_json_payload(NULL, "{\"ok\":false,\"error\":\"unsupported\"}");
 	if (strcmp(op, "restart") == 0) {
 		alicehub_s3_request_restart();
 		cJSON *res = cJSON_CreateObject();

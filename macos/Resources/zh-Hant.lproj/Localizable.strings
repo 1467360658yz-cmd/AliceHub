@@ -2526,5 +2526,71 @@
 	<string>畫面伽瑪 / 明暗對比</string>
 	<key>微调暗部提亮与整体层次感（0.70–1.30，1.00 为原画）。</key>
 	<string>微調暗部提亮與整體層次感（0.70–1.30，1.00 為原畫）。</string>
+	<key>即时存档</key>
+	<string>即時存檔</string>
+	<key>即时保存或恢复当前进度、画面与背景音乐（4 个独立槽位，不影响游戏自带存档）</key>
+	<string>即時保存或恢復當前進度、畫面與背景音樂（4 個獨立槽位，不影響遊戲自帶存檔）</string>
+	<key>槽位 %lld</key>
+	<string>槽位 %lld</string>
+	<key>尚未保存</key>
+	<string>尚未保存</string>
+	<key>版本不匹配（不可读取）</key>
+	<string>版本不匹配（不可讀取）</string>
+	<key>读取</key>
+	<string>讀取</string>
+	<key>处理中…</key>
+	<string>處理中…</string>
+	<key>正在保存到槽位 %lld…</key>
+	<string>正在保存到槽位 %lld…</string>
+	<key>已保存到槽位 %lld</key>
+	<string>已保存到槽位 %lld</string>
+	<key>正在读取槽位 %lld…</key>
+	<string>正在讀取槽位 %lld…</string>
+	<key>已读取槽位 %lld</key>
+	<string>已讀取槽位 %lld</string>
+	<key>正在删除槽位 %lld…</key>
+	<string>正在刪除槽位 %lld…</string>
+	<key>已清空槽位 %lld</key>
+	<string>已清空槽位 %lld</string>
+	<key>视频播放期间无法即时存档</key>
+	<string>視頻播放期間無法即時存檔</string>
+	<key>该存档与当前游戏版本不匹配</key>
+	<string>該存檔與當前遊戲版本不匹配</string>
+	<key>该槽位为空</key>
+	<string>該槽位為空</string>
+	<key>游戏正忙，请稍后重试</key>
+	<string>遊戲正忙，請稍後重試</string>
+	<key>操作进行中，请稍候</key>
+	<string>操作進行中，請稍候</string>
+	<key>当前引擎暂不支持即时存档</key>
+	<string>當前引擎暫不支持即時存檔</string>
+	<key>未找到存档目录</key>
+	<string>未找到存檔目錄</string>
+	<key>游戏尚未就绪，请稍后重试</key>
+	<string>遊戲尚未就緒，請稍後重試</string>
+	<key>游戏已退出</key>
+	<string>遊戲已退出</string>
+	<key>操作失败（%@）</key>
+	<string>操作失敗（%@）</string>
+	<key>独立混音器</key>
+	<string>獨立混音器</string>
+	<key>拖动滑块或切换静音实时生效，不修改游戏自带音量设置。</key>
+	<string>拖動滑塊或切換靜音實時生效，不修改遊戲自帶音量設置。</string>
+	<key>主音量</key>
+	<string>主音量</string>
+	<key>背景音乐 (BGM)</key>
+	<string>背景音樂 (BGM)</string>
+	<key>音效 (SE)</key>
+	<string>音效 (SE)</string>
+	<key>音效与语音</key>
+	<string>音效與語音</string>
+	<key>角色语音</key>
+	<string>角色語音</string>
+	<key>已静音</key>
+	<string>已靜音</string>
+	<key>静音</key>
+	<string>靜音</string>
+	<key>取消静音</key>
+	<string>取消靜音</string>
 </dict>
 </plist>

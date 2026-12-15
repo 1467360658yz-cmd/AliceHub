@@ -78,11 +78,18 @@ static SDL_cond *qs_cond = NULL;
 
 static atomic_int qs_pending_op = QS_OP_NONE;
 static bool qs_busy = false;
+static bool qs_req_async = false;
 static bool qs_req_done = false;
 static bool qs_req_ok = false;
 static int qs_req_slot = 0;
 static uint64_t qs_req_timestamp = 0;
 static char qs_req_err[128] = {0};
+
+static bool qs_last_async_ready = false;
+static bool qs_last_async_ok = false;
+static bool qs_last_async_is_load = false;
+static int qs_last_async_slot = 0;
+static char qs_last_async_err[128] = {0};
 
 static void qs_ensure_sync(void)
 {
@@ -878,10 +885,78 @@ bool quicksave_service_vm_boundary(void)
 	qs_req_timestamp = ts;
 	snprintf(qs_req_err, sizeof(qs_req_err), "%s", err);
 	qs_req_done = true;
+	if (qs_req_async) {
+		qs_last_async_ready = true;
+		qs_last_async_ok = ok;
+		qs_last_async_is_load = (op == QS_OP_LOAD);
+		qs_last_async_slot = slot;
+		snprintf(qs_last_async_err, sizeof(qs_last_async_err), "%s", err);
+		qs_req_async = false;
+		qs_busy = false;
+	}
 	SDL_CondBroadcast(qs_cond);
 	SDL_UnlockMutex(qs_mutex);
 
 	return (op == QS_OP_LOAD && ok);
+}
+
+bool quicksave_enqueue_async(bool is_load, int slot, char *err_buf, size_t err_size)
+{
+	if (slot < 1 || slot > QUICKSAVE_MAX_SLOTS) {
+		qs_set_err(err_buf, err_size, "invalid_slot");
+		return false;
+	}
+	if (!ain) {
+		qs_set_err(err_buf, err_size, "not_ready");
+		return false;
+	}
+	if (!config.save_dir || !config.save_dir[0]) {
+		qs_set_err(err_buf, err_size, "no_save_dir");
+		return false;
+	}
+	if (input_is_movie_playing()) {
+		qs_set_err(err_buf, err_size, "movie_playing");
+		return false;
+	}
+	qs_ensure_sync();
+	if (!qs_mutex || !qs_cond) {
+		qs_set_err(err_buf, err_size, "sync_init_failed");
+		return false;
+	}
+	SDL_LockMutex(qs_mutex);
+	if (qs_busy) {
+		SDL_UnlockMutex(qs_mutex);
+		qs_set_err(err_buf, err_size, "busy");
+		return false;
+	}
+	qs_busy = true;
+	qs_req_async = true;
+	qs_req_done = false;
+	qs_req_ok = false;
+	qs_req_slot = slot;
+	qs_req_timestamp = 0;
+	qs_req_err[0] = '\0';
+	atomic_store_explicit(&qs_pending_op, is_load ? QS_OP_LOAD : QS_OP_SAVE, memory_order_release);
+	SDL_UnlockMutex(qs_mutex);
+	return true;
+}
+
+bool quicksave_take_async_result(bool *ok_out, bool *is_load_out, int *slot_out, char *err_buf, size_t err_size)
+{
+	if (!qs_mutex)
+		return false;
+	SDL_LockMutex(qs_mutex);
+	bool ready = qs_last_async_ready;
+	if (ready) {
+		if (ok_out) *ok_out = qs_last_async_ok;
+		if (is_load_out) *is_load_out = qs_last_async_is_load;
+		if (slot_out) *slot_out = qs_last_async_slot;
+		if (err_buf && err_size > 0)
+			snprintf(err_buf, err_size, "%s", qs_last_async_err);
+		qs_last_async_ready = false;
+	}
+	SDL_UnlockMutex(qs_mutex);
+	return ready;
 }
 
 void quicksave_cancel_pending(void)
@@ -896,6 +971,10 @@ void quicksave_cancel_pending(void)
 		qs_req_ok = false;
 		snprintf(qs_req_err, sizeof(qs_req_err), "%s", "vm_stopped");
 		qs_req_done = true;
+		if (qs_req_async) {
+			qs_req_async = false;
+			qs_busy = false;
+		}
 		SDL_CondBroadcast(qs_cond);
 	}
 	SDL_UnlockMutex(qs_mutex);
@@ -942,6 +1021,7 @@ static char *qs_request_op_json(enum quicksave_op op, int slot)
 		return qs_make_result_json(false, slot, 0, "busy");
 	}
 	qs_busy = true;
+	qs_req_async = false;
 	qs_req_done = false;
 	qs_req_ok = false;
 	qs_req_slot = slot;

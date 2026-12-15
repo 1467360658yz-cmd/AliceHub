@@ -85,6 +85,9 @@ class RuntimeSession : public QObject
     Q_PROPERTY(QVariantMap perf READ perf NOTIFY perfChanged)            // fps, avgFrameMs, lowFps, renderer
     Q_PROPERTY(QString feedback READ feedback NOTIFY feedbackChanged)
     Q_PROPERTY(bool feedbackOk READ feedbackOk NOTIFY feedbackChanged)
+    Q_PROPERTY(QVariantMap audioMixer READ audioMixer NOTIFY changed)    // supported, initialized, hasVoice, master, bgm, se, voice, muteMask
+    Q_PROPERTY(QVariantMap quickSave READ quickSave NOTIFY changed)      // supported, maxSlots, ainSig, slots
+    Q_PROPERTY(bool quickSaveBusy READ quickSaveBusy NOTIFY changed)
 public:
     RuntimeSession(const QString &title, int engine, const QString &gameDir, const QString &instanceId,
                    const QString &root, const QString &ipcDir, const QString &perfFile, QObject *parent = nullptr);
@@ -111,6 +114,9 @@ public:
     QVariantMap perf() const { return m_perf; }
     QString feedback() const { return m_feedback; }
     bool feedbackOk() const { return m_feedbackOk; }
+    QVariantMap audioMixer() const { return m_audioMixer; }
+    QVariantMap quickSave() const { return m_quickSave; }
+    bool quickSaveBusy() const { return m_quickSaveBusy; }
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void setSpeed(int percent);
@@ -126,6 +132,13 @@ public:
     Q_INVOKABLE void setUiScale(int fontPercent, int scrollbarPercent);
     Q_INVOKABLE void restartGame();
     Q_INVOKABLE void setHidden(bool hidden);
+    Q_INVOKABLE void refreshAudioMixer();
+    Q_INVOKABLE void setAudioMixer(int master, int bgm, int se, int voice, int muteMask);
+    Q_INVOKABLE void resetAudioMixer();
+    Q_INVOKABLE void refreshQuickSaves();
+    Q_INVOKABLE void quickSaveSlot(int slot);
+    Q_INVOKABLE void quickLoadSlot(int slot);
+    Q_INVOKABLE void deleteQuickSaveSlot(int slot);
     void readPerf();                                       // ALICEHUB_PERF_TELEMETRY_FILE
     void applySnapshot(const QJsonObject &o);              // public for tests
     RuntimeClient *client() { return &m_client; }
@@ -135,6 +148,9 @@ signals:
     void feedbackChanged();
 private:
     void say(bool ok, const QString &zh, const QString &en, const QString &ja);
+    void sayQuickSaveError(const QString &code);
+    void applyAudioMixerJson(const QString &raw);
+    void applyQuickSaveJson(const QString &raw);
     void action(const QJsonObject &action, const QString &okZh, const QString &okEn, const QString &okJa);
     QString lang() const;
     QString m_title, m_gameDir, m_instance, m_root, m_perfFile, m_liveGame, m_feedback;
@@ -142,8 +158,8 @@ private:
     qint64 m_pid = 0;
     RuntimeClient m_client;
     QTimer m_poll, m_perfTimer;
-    bool m_connected = false, m_active = false, m_skip = false, m_movie = false, m_hidden = false, m_feedbackOk = true;
+    bool m_connected = false, m_active = false, m_skip = false, m_movie = false, m_hidden = false, m_feedbackOk = true, m_quickSaveBusy = false;
     int m_speed = 100, m_locks = 0, m_failures = 0;
-    QVariantMap m_state, m_perf;
+    QVariantMap m_state, m_perf, m_audioMixer, m_quickSave;
     QVariantList m_chars;
 };

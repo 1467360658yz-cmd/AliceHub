@@ -4,6 +4,7 @@ using AliceHub.Core;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Windows.Graphics;
 
 namespace AliceHub.WinUI;
@@ -12,8 +13,22 @@ public sealed partial class RuntimeControlWindow : Window
 {
     private const double DefaultCaptionInsetWidth = 48;
 
+    private sealed record QuickSaveSlotRow(
+        int Slot,
+        Border Container,
+        TextBlock TitleText,
+        TextBlock MetaText,
+        Border StatusBadge,
+        TextBlock StatusBadgeText,
+        Border IncompatibleBadge,
+        TextBlock IncompatibleBadgeText,
+        Button SaveButton,
+        Button LoadButton,
+        Button DeleteButton);
+
     private readonly RuntimeGameSession _session;
     private readonly DispatcherTimer _pollTimer;
+    private readonly QuickSaveSlotRow[] _quickSaveSlotRows;
     private readonly Dictionary<int, ToggleSwitch> _lockToggles = new();
     private readonly Dictionary<string, TextBox> _resourceInputs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TextBox> _charInputs = new(StringComparer.Ordinal);
@@ -21,8 +36,24 @@ public sealed partial class RuntimeControlWindow : Window
 
     private bool _isCollapsed;
     private bool _suppressEvents = true;
+    private bool _updatingControls = true;
     private bool _pollInFlight;
     private bool _isClosed;
+    private int _pollTickCount;
+    private bool _quickSaveLoaded;
+    private bool _quickSaveBusy;
+    private QuickSaveListState? _quickSaveList;
+    private bool _audioMixerLoaded;
+    private bool _audioMixerSupported;
+    private bool _audioMixerSyncRunning;
+    private bool _audioMixerDirty;
+    private DateTime _lastAudioMixerUserEditUtc = DateTime.MinValue;
+    private AudioMixerState? _audioMixerState;
+    private int _mixerMaster = AudioMixerState.DefaultVolume;
+    private int _mixerBgm = AudioMixerState.DefaultVolume;
+    private int _mixerSe = AudioMixerState.DefaultVolume;
+    private int _mixerVoice = AudioMixerState.DefaultVolume;
+    private int _mixerMuteMask;
     private string? _renderedGameId;
     private ModifierGameDefinition? _renderedDef;
     private int _currentLockMask;
@@ -32,6 +63,58 @@ public sealed partial class RuntimeControlWindow : Window
     {
         _session = session;
         InitializeComponent();
+
+        _quickSaveSlotRows =
+        [
+            new QuickSaveSlotRow(
+                1,
+                QuickSaveSlot1Border,
+                QuickSaveSlot1Title,
+                QuickSaveSlot1MetaText,
+                QuickSaveSlot1Badge,
+                QuickSaveSlot1BadgeText,
+                QuickSaveSlot1IncompatibleBadge,
+                QuickSaveSlot1IncompatibleBadgeText,
+                QuickSaveSlot1SaveButton,
+                QuickSaveSlot1LoadButton,
+                QuickSaveSlot1DeleteButton),
+            new QuickSaveSlotRow(
+                2,
+                QuickSaveSlot2Border,
+                QuickSaveSlot2Title,
+                QuickSaveSlot2MetaText,
+                QuickSaveSlot2Badge,
+                QuickSaveSlot2BadgeText,
+                QuickSaveSlot2IncompatibleBadge,
+                QuickSaveSlot2IncompatibleBadgeText,
+                QuickSaveSlot2SaveButton,
+                QuickSaveSlot2LoadButton,
+                QuickSaveSlot2DeleteButton),
+            new QuickSaveSlotRow(
+                3,
+                QuickSaveSlot3Border,
+                QuickSaveSlot3Title,
+                QuickSaveSlot3MetaText,
+                QuickSaveSlot3Badge,
+                QuickSaveSlot3BadgeText,
+                QuickSaveSlot3IncompatibleBadge,
+                QuickSaveSlot3IncompatibleBadgeText,
+                QuickSaveSlot3SaveButton,
+                QuickSaveSlot3LoadButton,
+                QuickSaveSlot3DeleteButton),
+            new QuickSaveSlotRow(
+                4,
+                QuickSaveSlot4Border,
+                QuickSaveSlot4Title,
+                QuickSaveSlot4MetaText,
+                QuickSaveSlot4Badge,
+                QuickSaveSlot4BadgeText,
+                QuickSaveSlot4IncompatibleBadge,
+                QuickSaveSlot4IncompatibleBadgeText,
+                QuickSaveSlot4SaveButton,
+                QuickSaveSlot4LoadButton,
+                QuickSaveSlot4DeleteButton),
+        ];
 
         ConfigureWindowChrome();
         ApplyLocalization(App.Language);
@@ -150,6 +233,8 @@ public sealed partial class RuntimeControlWindow : Window
     {
         ApplyLocalization(lang);
         FeedbackBar.IsOpen = false;
+        if (!_quickSaveBusy)
+            SetQuickSaveStatus(null);
         RebuildGameSpecificControls(ModifierGameCatalog.FindByGameId(_renderedGameId));
         _ = PollLiveStateAsync();
     }
@@ -186,6 +271,24 @@ public sealed partial class RuntimeControlWindow : Window
 
         AutoOpenTitle.Text = Strings.T(lang, "此实例启动时自动打开控制浮窗", "Auto-open controls for this instance", "このインスタンスの起動時にコントロールを自動で開く");
 
+        QuickSaveSectionTitle.Text = Strings.T(lang, "即时存档", "Quick Save", "クイックセーブ");
+        QuickSaveSubtitle.Text = Strings.T(
+            lang,
+            "即时保存或恢复当前进度、画面与背景音乐（4 个独立槽位，不影响游戏自带存档）",
+            "Save or restore current progress, visuals, and BGM (4 slots, separate from in-game saves)",
+            "現在の進行・画面・BGM を即座に保存・復元します（4 スロット、ゲーム内セーブとは独立）");
+        QuickSaveRefreshButton.Content = Strings.T(lang, "刷新", "Refresh", "更新");
+        RenderQuickSaveSlots(lang);
+
+        AudioMixerSectionTitle.Text = Strings.T(lang, "独立混音器", "Audio Mixer", "オーディオミキサー");
+        AudioMixerSubtitle.Text = Strings.T(
+            lang,
+            "仅对当前运行会话实时生效，不修改游戏自带音量设置",
+            "Live per-session mixer — applies immediately without changing in-game audio settings",
+            "実行中のセッションのみ即時適用（ゲーム内音量設定は変更しません）");
+        ResetAudioMixerButton.Content = Strings.T(lang, "恢复默认", "Reset", "標準に戻す");
+        UpdateAudioMixerLabels(lang);
+
         LiveStateSectionTitle.Text = Strings.T(lang, "实时状态反馈", "Live VM Feedback", "VM のリアルタイム状態");
         LiveStateSummaryText.Text = _session.SupportsRuntimeIpc
             ? Strings.T(lang, "正在连接运行中的游戏引擎...", "Connecting to running game engine...", "実行中のゲームエンジンに接続しています…")
@@ -214,6 +317,7 @@ public sealed partial class RuntimeControlWindow : Window
     private void InitializeControlsFromSession()
     {
         _suppressEvents = true;
+        _updatingControls = true;
         try
         {
             AutoOpenToggle.IsOn = _session.Preferences.FloatingControlsEnabled;
@@ -228,11 +332,22 @@ public sealed partial class RuntimeControlWindow : Window
             MovieSkipPanel.Visibility = _session.SupportsMovieSkip ? Visibility.Visible : Visibility.Collapsed;
             RestartGameButton.IsEnabled = _session.SupportsRuntimeIpc;
 
+            MasterVolumeSlider.Value = _mixerMaster;
+            BgmVolumeSlider.Value = _mixerBgm;
+            SeVolumeSlider.Value = _mixerSe;
+            VoiceVolumeSlider.Value = _mixerVoice;
+            MasterMuteToggle.IsChecked = false;
+            BgmMuteToggle.IsChecked = false;
+            SeMuteToggle.IsChecked = false;
+            VoiceMuteToggle.IsChecked = false;
+            UpdateAudioMixerLabels(Strings.ResolveLanguage(App.Settings.Language));
+
             if (_session.Game.Engine == GameEngine.System35)
                 _currentLockMask = _session.Preferences.System35LockMask;
         }
         finally
         {
+            _updatingControls = false;
             _suppressEvents = false;
         }
     }
@@ -248,7 +363,7 @@ public sealed partial class RuntimeControlWindow : Window
             return;
         }
 
-        if (_pollInFlight)
+        if (_pollInFlight || _quickSaveBusy)
             return;
 
         _pollInFlight = true;
@@ -306,6 +421,39 @@ public sealed partial class RuntimeControlWindow : Window
 
             UpdateGameSpecificUi(snapshot.GameId, snapshot.LockMask, snapshot.RawStateJson);
             LiveStateSummaryText.Text = FormatLiveStateSummary(snapshot, _renderedDef, lang);
+
+            _pollTickCount++;
+
+            if (!_quickSaveLoaded && !_quickSaveBusy)
+            {
+                var quickSaveList = await client.GetQuickSaveListAsync();
+                if (_isClosed)
+                    return;
+                if (quickSaveList is not null)
+                {
+                    _quickSaveLoaded = true;
+                    ApplyQuickSaveList(quickSaveList);
+                }
+            }
+
+            bool shouldPollAudioMixer = !_audioMixerLoaded ||
+                (_audioMixerSupported &&
+                 !_audioMixerSyncRunning &&
+                 !_audioMixerDirty &&
+                 (_pollTickCount % 4 == 0) &&
+                 (DateTime.UtcNow - _lastAudioMixerUserEditUtc).TotalMilliseconds >= 1000);
+
+            if (shouldPollAudioMixer && !_quickSaveBusy)
+            {
+                var mixer = await client.GetAudioMixerAsync();
+                if (_isClosed)
+                    return;
+                if (mixer is not null && !_audioMixerSyncRunning && !_audioMixerDirty)
+                {
+                    _audioMixerLoaded = true;
+                    ApplyAudioMixerState(mixer);
+                }
+            }
         }
         finally
         {
@@ -746,6 +894,543 @@ public sealed partial class RuntimeControlWindow : Window
         FeedbackBar.Message = message;
         FeedbackBar.Severity = severity;
         FeedbackBar.IsOpen = true;
+    }
+
+    private void ApplyQuickSaveList(QuickSaveListState list)
+    {
+        _quickSaveList = list;
+        QuickSaveCard.Visibility = list.Supported ? Visibility.Visible : Visibility.Collapsed;
+        RenderQuickSaveSlots(Strings.ResolveLanguage(App.Settings.Language));
+    }
+
+    private void RenderQuickSaveSlots(string lang)
+    {
+        var slotMap = new Dictionary<int, QuickSaveSlotInfo>();
+        if (_quickSaveList is not null)
+        {
+            foreach (var info in _quickSaveList.Slots)
+                slotMap[info.Slot] = info;
+        }
+
+        int visibleSlots = _quickSaveList is { MaxSlots: > 0 }
+            ? Math.Min(_quickSaveSlotRows.Length, _quickSaveList.MaxSlots)
+            : _quickSaveSlotRows.Length;
+
+        string saveLabel = Strings.T(lang, "保存", "Save", "保存");
+        string loadLabel = Strings.T(lang, "读取", "Load", "読込");
+        string deleteLabel = Strings.T(lang, "删除", "Delete", "削除");
+        string emptyBadge = Strings.T(lang, "空槽位", "Empty", "空き");
+        string savedBadge = Strings.T(lang, "已保存", "Saved", "保存済み");
+        string incompatibleBadge = Strings.T(lang, "不兼容", "Incompatible", "非互換");
+
+        foreach (var row in _quickSaveSlotRows)
+        {
+            row.Container.Visibility = row.Slot <= visibleSlots ? Visibility.Visible : Visibility.Collapsed;
+            row.TitleText.Text = Strings.T(lang, $"槽位 {row.Slot}", $"Slot {row.Slot}", $"スロット {row.Slot}");
+            row.SaveButton.Content = saveLabel;
+            row.LoadButton.Content = loadLabel;
+            row.DeleteButton.Content = deleteLabel;
+
+            slotMap.TryGetValue(row.Slot, out var info);
+            bool exists = info?.Exists == true;
+            bool compatible = info?.Compatible == true;
+
+            if (!exists)
+            {
+                row.MetaText.Text = Strings.T(lang, "尚未保存", "Empty slot", "未保存");
+                row.StatusBadge.Visibility = Visibility.Visible;
+                row.StatusBadge.Opacity = 0.72;
+                row.StatusBadgeText.Text = emptyBadge;
+                row.IncompatibleBadge.Visibility = Visibility.Collapsed;
+            }
+            else if (!compatible)
+            {
+                string ts = FormatQuickSaveTimestamp(info!.TimestampMs);
+                row.MetaText.Text = string.IsNullOrEmpty(ts)
+                    ? Strings.T(lang, "版本不匹配（不可读取）", "Version mismatch", "バージョン不一致")
+                    : ts;
+                row.StatusBadge.Visibility = Visibility.Collapsed;
+                row.IncompatibleBadge.Visibility = Visibility.Visible;
+                row.IncompatibleBadgeText.Text = incompatibleBadge;
+            }
+            else
+            {
+                string ts = FormatQuickSaveTimestamp(info!.TimestampMs);
+                row.MetaText.Text = string.IsNullOrEmpty(ts) ? savedBadge : ts;
+                row.StatusBadge.Visibility = Visibility.Visible;
+                row.StatusBadge.Opacity = 1.0;
+                row.StatusBadgeText.Text = savedBadge;
+                row.IncompatibleBadge.Visibility = Visibility.Collapsed;
+            }
+
+            row.SaveButton.IsEnabled = !_quickSaveBusy;
+            row.LoadButton.IsEnabled = !_quickSaveBusy && exists && compatible;
+            row.DeleteButton.IsEnabled = !_quickSaveBusy && exists;
+        }
+
+        QuickSaveRefreshButton.IsEnabled = !_quickSaveBusy;
+    }
+
+    private void SetQuickSaveStatus(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            QuickSaveStatusText.Text = string.Empty;
+            QuickSaveStatusText.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            QuickSaveStatusText.Text = message;
+            QuickSaveStatusText.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void SetQuickSaveBusy(bool busy, string? statusMessage = null)
+    {
+        _quickSaveBusy = busy;
+        if (statusMessage is not null)
+            SetQuickSaveStatus(statusMessage);
+        RenderQuickSaveSlots(Strings.ResolveLanguage(App.Settings.Language));
+    }
+
+    private static bool TryGetSlotTag(object sender, out int slot)
+    {
+        slot = 0;
+        if (sender is not FrameworkElement fe)
+            return false;
+        if (fe.Tag is int i)
+        {
+            slot = i;
+            return slot > 0;
+        }
+        return fe.Tag is string s && int.TryParse(s, out slot) && slot > 0;
+    }
+
+    private static string FormatQuickSaveTimestamp(long timestampMs)
+    {
+        if (timestampMs <= 0)
+            return string.Empty;
+        try
+        {
+            return DateTimeOffset.FromUnixTimeMilliseconds(timestampMs)
+                .ToLocalTime()
+                .ToString("yyyy-MM-dd HH:mm:ss");
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    private static string FormatQuickSaveError(string lang, string? error) => error switch
+    {
+        "movie_playing" => Strings.T(lang, "视频播放期间无法即时存档", "Unavailable during movie playback", "動画再生中はクイックセーブできません"),
+        "ain_mismatch" => Strings.T(lang, "该存档与当前游戏版本不匹配", "Incompatible with current game version", "現在のゲームとバージョンが一致しません"),
+        "slot_empty" => Strings.T(lang, "该槽位为空", "Slot is empty", "スロットが空です"),
+        "timeout" => Strings.T(lang, "游戏正忙，请稍后重试", "Game is busy, please try again", "ゲームがビジー状態です。再試行してください"),
+        "busy" => Strings.T(lang, "操作进行中，请稍候", "Operation in progress", "処理中です"),
+        "unsupported" => Strings.T(lang, "当前引擎不支持即时存档", "Not supported by this engine", "このエンジンでは未対応です"),
+        "no_save_dir" => Strings.T(lang, "未找到存档目录", "Save directory unavailable", "セーブフォルダが見つかりません"),
+        "not_ready" => Strings.T(lang, "游戏尚未就绪，请稍后重试", "Game is not ready yet", "ゲームの初期化が完了していません"),
+        "invalid_slot" => Strings.T(lang, "无效的存档槽位", "Invalid quick save slot", "無効なスロットです"),
+        "invalid_header" or "unsupported_version" => Strings.T(lang, "存档文件损坏或版本不兼容", "Save state is corrupted or incompatible", "セーブデータが破損しているか非対応です"),
+        "vm_stopped" => Strings.T(lang, "游戏进程已停止", "Game process has stopped", "ゲームプロセスが停止しました"),
+        null or "" => Strings.T(lang, "操作超时或无法连接游戏引擎", "Timed out or engine unavailable", "タイムアウトしたか、ゲームエンジンに接続できません"),
+        _ => Strings.T(lang, $"操作失败（{error}）", $"Operation failed ({error})", $"操作に失敗しました ({error})"),
+    };
+
+    private async void QuickSaveRefreshButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_quickSaveBusy || _isClosed || _session.Client is not { } client)
+            return;
+
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        SetQuickSaveBusy(true, Strings.T(lang, "正在刷新即时存档槽位...", "Refreshing quick save slots...", "クイックセーブ一覧を更新中…"));
+        try
+        {
+            var list = await client.GetQuickSaveListAsync();
+            if (_isClosed)
+                return;
+
+            if (list is not null)
+            {
+                _quickSaveLoaded = true;
+                ApplyQuickSaveList(list);
+                SetQuickSaveStatus(Strings.T(lang, "已刷新即时存档列表", "Quick save slots refreshed", "クイックセーブ一覧を更新しました"));
+            }
+            else
+            {
+                string errMsg = FormatQuickSaveError(lang, null);
+                SetQuickSaveStatus(errMsg);
+                ShowFeedback(errMsg, InfoBarSeverity.Warning);
+            }
+        }
+        finally
+        {
+            if (!_isClosed)
+                SetQuickSaveBusy(false);
+            else
+                _quickSaveBusy = false;
+        }
+    }
+
+    private async void QuickSaveSaveButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_quickSaveBusy || _isClosed || _session.Client is not { } client || !TryGetSlotTag(sender, out int slot))
+            return;
+
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        SetQuickSaveBusy(true, Strings.T(lang, $"正在保存到槽位 {slot}...", $"Saving to Slot {slot}...", $"スロット {slot} に保存中…"));
+        try
+        {
+            var result = await client.QuickSaveAsync(slot);
+            if (_isClosed)
+                return;
+
+            if (result is { Ok: true })
+            {
+                var list = await client.GetQuickSaveListAsync();
+                if (_isClosed)
+                    return;
+                if (list is not null)
+                {
+                    _quickSaveLoaded = true;
+                    ApplyQuickSaveList(list);
+                }
+
+                string msg = Strings.T(lang, $"已保存到槽位 {slot}", $"Saved to Slot {slot}", $"スロット {slot} に保存しました");
+                SetQuickSaveStatus(msg);
+                ShowFeedback(msg, InfoBarSeverity.Success);
+            }
+            else
+            {
+                string errMsg = FormatQuickSaveError(lang, result?.Error);
+                SetQuickSaveStatus(errMsg);
+                ShowFeedback(errMsg, InfoBarSeverity.Warning);
+            }
+        }
+        finally
+        {
+            if (!_isClosed)
+                SetQuickSaveBusy(false);
+            else
+                _quickSaveBusy = false;
+        }
+    }
+
+    private async void QuickSaveLoadButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_quickSaveBusy || _isClosed || _session.Client is not { } client || !TryGetSlotTag(sender, out int slot))
+            return;
+
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        SetQuickSaveBusy(true, Strings.T(lang, $"正在读取槽位 {slot}...", $"Loading Slot {slot}...", $"スロット {slot} を読込中…"));
+        try
+        {
+            var result = await client.QuickLoadAsync(slot);
+            if (_isClosed)
+                return;
+
+            if (result is { Ok: true })
+            {
+                string msg = Strings.T(lang, $"已读取槽位 {slot}", $"Loaded Slot {slot}", $"スロット {slot} を復元しました");
+                SetQuickSaveStatus(msg);
+                ShowFeedback(msg, InfoBarSeverity.Success);
+            }
+            else
+            {
+                string errMsg = FormatQuickSaveError(lang, result?.Error);
+                SetQuickSaveStatus(errMsg);
+                ShowFeedback(errMsg, InfoBarSeverity.Warning);
+            }
+        }
+        finally
+        {
+            if (!_isClosed)
+                SetQuickSaveBusy(false);
+            else
+                _quickSaveBusy = false;
+        }
+    }
+
+    private async void QuickSaveDeleteButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_quickSaveBusy || _isClosed || _session.Client is not { } client || !TryGetSlotTag(sender, out int slot))
+            return;
+
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        SetQuickSaveBusy(true, Strings.T(lang, $"正在删除槽位 {slot}...", $"Deleting Slot {slot}...", $"スロット {slot} を削除中…"));
+        try
+        {
+            var result = await client.DeleteQuickSaveAsync(slot);
+            if (_isClosed)
+                return;
+
+            if (result is { Ok: true })
+            {
+                var list = await client.GetQuickSaveListAsync();
+                if (_isClosed)
+                    return;
+                if (list is not null)
+                {
+                    _quickSaveLoaded = true;
+                    ApplyQuickSaveList(list);
+                }
+
+                string msg = Strings.T(lang, $"已删除槽位 {slot}", $"Deleted Slot {slot}", $"スロット {slot} を削除しました");
+                SetQuickSaveStatus(msg);
+                ShowFeedback(msg, InfoBarSeverity.Success);
+            }
+            else
+            {
+                string errMsg = FormatQuickSaveError(lang, result?.Error);
+                SetQuickSaveStatus(errMsg);
+                ShowFeedback(errMsg, InfoBarSeverity.Warning);
+            }
+        }
+        finally
+        {
+            if (!_isClosed)
+                SetQuickSaveBusy(false);
+            else
+                _quickSaveBusy = false;
+        }
+    }
+
+    private void ApplyAudioMixerState(AudioMixerState state)
+    {
+        _audioMixerState = state;
+        _audioMixerSupported = state.Supported;
+        AudioMixerCard.Visibility = state.Supported ? Visibility.Visible : Visibility.Collapsed;
+        if (!state.Supported)
+            return;
+
+        _mixerMaster = Math.Clamp(state.Master, 0, AudioMixerState.MasterMax);
+        _mixerBgm = Math.Clamp(state.Bgm, 0, AudioMixerState.ChannelMax);
+        _mixerSe = Math.Clamp(state.Se, 0, AudioMixerState.ChannelMax);
+        _mixerVoice = Math.Clamp(state.Voice, 0, AudioMixerState.ChannelMax);
+        _mixerMuteMask = state.MuteMask & AudioMixerState.MuteAllMask;
+
+        VoiceMixerRow.Visibility = state.HasVoice ? Visibility.Visible : Visibility.Collapsed;
+        SyncAudioMixerControlsFromFields();
+    }
+
+    private void SyncAudioMixerControlsFromFields()
+    {
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        _updatingControls = true;
+        try
+        {
+            if ((int)Math.Round(MasterVolumeSlider.Value) != _mixerMaster)
+                MasterVolumeSlider.Value = _mixerMaster;
+            if ((int)Math.Round(BgmVolumeSlider.Value) != _mixerBgm)
+                BgmVolumeSlider.Value = _mixerBgm;
+            if ((int)Math.Round(SeVolumeSlider.Value) != _mixerSe)
+                SeVolumeSlider.Value = _mixerSe;
+            if ((int)Math.Round(VoiceVolumeSlider.Value) != _mixerVoice)
+                VoiceVolumeSlider.Value = _mixerVoice;
+
+            MasterMuteToggle.IsChecked = (_mixerMuteMask & AudioMixerState.MuteMaster) != 0;
+            BgmMuteToggle.IsChecked = (_mixerMuteMask & AudioMixerState.MuteBgm) != 0;
+            SeMuteToggle.IsChecked = (_mixerMuteMask & AudioMixerState.MuteSe) != 0;
+            VoiceMuteToggle.IsChecked = (_mixerMuteMask & AudioMixerState.MuteVoice) != 0;
+
+            UpdateAudioMixerLabels(lang);
+        }
+        finally
+        {
+            _updatingControls = false;
+        }
+    }
+
+    private void UpdateAudioMixerLabels(string lang)
+    {
+        bool hasVoice = _audioMixerState?.HasVoice ?? false;
+        MasterVolumeTitle.Text = Strings.T(lang, "主音量", "Master", "マスター音量");
+        BgmVolumeTitle.Text = Strings.T(lang, "背景音乐 (BGM)", "BGM", "BGM");
+        SeVolumeTitle.Text = hasVoice
+            ? Strings.T(lang, "音效 (SE)", "SE", "効果音 (SE)")
+            : Strings.T(lang, "音效与语音", "SE & Voice", "効果音・音声");
+        VoiceVolumeTitle.Text = Strings.T(lang, "角色语音", "Voice", "キャラクター音声");
+
+        ApplyMixerRowState(
+            lang,
+            _mixerMaster,
+            (_mixerMuteMask & AudioMixerState.MuteMaster) != 0,
+            MasterVolumeValueText,
+            MasterMuteToggle,
+            MasterVolumeSlider);
+        ApplyMixerRowState(
+            lang,
+            _mixerBgm,
+            (_mixerMuteMask & AudioMixerState.MuteBgm) != 0,
+            BgmVolumeValueText,
+            BgmMuteToggle,
+            BgmVolumeSlider);
+        ApplyMixerRowState(
+            lang,
+            _mixerSe,
+            (_mixerMuteMask & AudioMixerState.MuteSe) != 0,
+            SeVolumeValueText,
+            SeMuteToggle,
+            SeVolumeSlider);
+        ApplyMixerRowState(
+            lang,
+            _mixerVoice,
+            (_mixerMuteMask & AudioMixerState.MuteVoice) != 0,
+            VoiceVolumeValueText,
+            VoiceMuteToggle,
+            VoiceVolumeSlider);
+    }
+
+    private static void ApplyMixerRowState(
+        string lang,
+        int volumePercent,
+        bool muted,
+        TextBlock valueText,
+        ToggleButton muteToggle,
+        Slider slider)
+    {
+        valueText.Text = $"{volumePercent}%";
+        valueText.Opacity = muted ? 0.45 : 1.0;
+        slider.Opacity = muted ? 0.45 : 1.0;
+        muteToggle.Content = muted
+            ? Strings.T(lang, "已静音", "Muted", "消音中")
+            : Strings.T(lang, "静音", "Mute", "消音");
+    }
+
+    private void ScheduleAudioMixerSync()
+    {
+        _lastAudioMixerUserEditUtc = DateTime.UtcNow;
+        _audioMixerDirty = true;
+        EnsureAudioMixerSyncAsync();
+    }
+
+    private async void EnsureAudioMixerSyncAsync()
+    {
+        if (_audioMixerSyncRunning || _isClosed || _session.Client is null)
+            return;
+
+        _audioMixerSyncRunning = true;
+        try
+        {
+            while (_audioMixerDirty && !_isClosed && _session.Client is { } client)
+            {
+                _audioMixerDirty = false;
+                int master = _mixerMaster;
+                int bgm = _mixerBgm;
+                int se = _mixerSe;
+                int voice = _mixerVoice;
+                int muteMask = _mixerMuteMask;
+
+                var updated = await client.SetAudioMixerAsync(master, bgm, se, voice, muteMask);
+                if (_isClosed)
+                    return;
+
+                if (updated is not null && !_audioMixerDirty)
+                    ApplyAudioMixerState(updated);
+            }
+        }
+        finally
+        {
+            _audioMixerSyncRunning = false;
+        }
+    }
+
+    private void AudioMixerSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_updatingControls || _suppressEvents)
+            return;
+        if (sender is not Slider slider)
+            return;
+
+        int value = (int)Math.Round(e.NewValue);
+        int muteBit;
+        if (ReferenceEquals(slider, MasterVolumeSlider))
+        {
+            _mixerMaster = Math.Clamp(value, 0, AudioMixerState.MasterMax);
+            muteBit = AudioMixerState.MuteMaster;
+        }
+        else if (ReferenceEquals(slider, BgmVolumeSlider))
+        {
+            _mixerBgm = Math.Clamp(value, 0, AudioMixerState.ChannelMax);
+            muteBit = AudioMixerState.MuteBgm;
+        }
+        else if (ReferenceEquals(slider, SeVolumeSlider))
+        {
+            _mixerSe = Math.Clamp(value, 0, AudioMixerState.ChannelMax);
+            muteBit = AudioMixerState.MuteSe;
+        }
+        else if (ReferenceEquals(slider, VoiceVolumeSlider))
+        {
+            _mixerVoice = Math.Clamp(value, 0, AudioMixerState.ChannelMax);
+            muteBit = AudioMixerState.MuteVoice;
+        }
+        else
+        {
+            return;
+        }
+
+        // Automatically unmute the channel when the user drags its slider above 0.
+        if (value > 0 && (_mixerMuteMask & muteBit) != 0)
+        {
+            _mixerMuteMask &= ~muteBit;
+            SyncAudioMixerControlsFromFields();
+        }
+        else
+        {
+            UpdateAudioMixerLabels(Strings.ResolveLanguage(App.Settings.Language));
+        }
+
+        ScheduleAudioMixerSync();
+    }
+
+    private void AudioMixerMuteToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_updatingControls || _suppressEvents)
+            return;
+        if (sender is not ToggleButton toggle)
+            return;
+
+        int muteBit;
+        if (ReferenceEquals(toggle, MasterMuteToggle))
+            muteBit = AudioMixerState.MuteMaster;
+        else if (ReferenceEquals(toggle, BgmMuteToggle))
+            muteBit = AudioMixerState.MuteBgm;
+        else if (ReferenceEquals(toggle, SeMuteToggle))
+            muteBit = AudioMixerState.MuteSe;
+        else if (ReferenceEquals(toggle, VoiceMuteToggle))
+            muteBit = AudioMixerState.MuteVoice;
+        else
+            return;
+
+        if (toggle.IsChecked == true)
+            _mixerMuteMask |= muteBit;
+        else
+            _mixerMuteMask &= ~muteBit;
+
+        UpdateAudioMixerLabels(Strings.ResolveLanguage(App.Settings.Language));
+        ScheduleAudioMixerSync();
+    }
+
+    private void ResetAudioMixerButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_updatingControls || _suppressEvents)
+            return;
+
+        _mixerMaster = AudioMixerState.DefaultVolume;
+        _mixerBgm = AudioMixerState.DefaultVolume;
+        _mixerSe = AudioMixerState.DefaultVolume;
+        _mixerVoice = AudioMixerState.DefaultVolume;
+        _mixerMuteMask = 0;
+
+        SyncAudioMixerControlsFromFields();
+        ScheduleAudioMixerSync();
+
+        string lang = Strings.ResolveLanguage(App.Settings.Language);
+        ShowFeedback(
+            Strings.T(lang, "独立混音器已恢复默认设置", "Audio mixer reset to defaults", "オーディオミキサーを標準に戻しました"),
+            InfoBarSeverity.Informational);
     }
 
     private async void CtrlSkipToggle_Toggled(object sender, RoutedEventArgs e)

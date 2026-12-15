@@ -33,6 +33,11 @@ char *quicksave_request_load_json(int slot);
 char *quicksave_list_json(void);
 char *quicksave_delete_json(int slot);
 
+// Non-blocking enqueue for in-process VM-thread callers (e.g. Switch/Steam Deck runtime_menu).
+// Executes on the next vm_execute() instruction boundary once the menu closes.
+bool quicksave_enqueue_async(bool is_load, int slot, char *err_buf, size_t err_size);
+bool quicksave_take_async_result(bool *ok_out, bool *is_load_out, int *slot_out, char *err_buf, size_t err_size);
+
 // Called from vm_execute() when vm_execute_depth == 1 (between instructions).
 // Returns true if a quickload restored VM state (caller should `continue;` immediately).
 bool quicksave_service_vm_boundary(void);

@@ -194,6 +194,27 @@ void volume_apply_user_overrides(void) {
 	apply_volume();
 }
 
+void xsystem35_set_audio_mixer(int master_pct, int bgm_pct, int se_pct, int voice_pct, unsigned mute_mask) {
+	volume_set_user_overrides(master_pct, bgm_pct, se_pct, voice_pct, mute_mask);
+}
+
+char *xsystem35_get_audio_mixer_json(void) {
+	struct volume_user_state st;
+	volume_get_user_overrides(&st);
+	char buf[256];
+	int n = snprintf(buf, sizeof(buf),
+		"{\"supported\":true,\"initialized\":%s,\"hasVoice\":%s,\"master\":%d,\"bgm\":%d,\"se\":%d,\"voice\":%d,\"muteMask\":%u}",
+		st.initialized ? "true" : "false",
+		st.has_voice ? "true" : "false",
+		st.master_pct, st.bgm_pct, st.se_pct, st.voice_pct, st.mute_mask);
+	if (n <= 0 || (size_t)n >= sizeof(buf))
+		return NULL;
+	char *out = malloc((size_t)n + 1);
+	if (out)
+		memcpy(out, buf, (size_t)n + 1);
+	return out;
+}
+
 void volume_set_mute_on_unfocus(bool enable) {
 	mute_on_unfocus = enable;
 }

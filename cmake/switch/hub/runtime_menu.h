@@ -11,6 +11,13 @@ extern "C" {
 #define SWITCH_MENU_ROWS 16
 #define SWITCH_MENU_STATUS 96
 
+typedef enum {
+    SWITCH_MENU_PAGE_MAIN = 0,
+    SWITCH_MENU_PAGE_MODIFIERS = 1,
+    SWITCH_MENU_PAGE_QUICKSAVE = 2,
+    SWITCH_MENU_PAGE_AUDIO_MIXER = 3,
+} SwitchMenuPage;
+
 typedef struct {
     const char *label;
     int action;
@@ -27,6 +34,7 @@ typedef struct {
     bool (*capture)(void *, const char *);
     size_t (*options)(void *, bool modifiers, SwitchMenuRow rows[SWITCH_MENU_ROWS]);
     void (*activate)(void *, int action, int direction, char status[SWITCH_MENU_STATUS]);
+    size_t (*page_options)(void *, SwitchMenuPage page, SwitchMenuRow rows[SWITCH_MENU_ROWS]);
 } SwitchMenu;
 
 // Runs on the engine thread; returns true if menu input was consumed.

@@ -10,6 +10,7 @@
 #include <QSaveFile>
 #include <QSignalSpy>
 #include <QTimer>
+#include <algorithm>
 
 class FakeEngine : public QObject
 {
@@ -20,10 +21,23 @@ public:
         m_timer.start(10);
     }
     QList<QJsonObject> requests;
+    QList<double> expiresMargins;
     int speed = 100, locks = 0;
     bool skip = false, hidden = false, failActions = false;
     QJsonObject lastAction;
     QString game = "rance10";
+    struct QuickSaveSlot {
+        bool exists = false;
+        bool compatible = true;
+        qint64 timestampMs = 0;
+        qint64 sizeBytes = 0;
+        QString thumbnailPath;
+    };
+    int mixerMaster = 100, mixerBgm = 100, mixerSe = 100, mixerVoice = 100, mixerMuteMask = 0;
+    bool mixerHasVoice = true, mixerInitialized = true;
+    QuickSaveSlot quickSaves[4];
+    QString quickSaveError;
+    int quickSaveLoadCount = 0;
 private:
     void poll()
     {
@@ -33,9 +47,11 @@ private:
         const QString id = q.value("id").toString();
         if (id.isEmpty() || id == m_last) return;
         m_last = id;
+        const double nowSec = QDateTime::currentMSecsSinceEpoch() / 1000.0;
         requests << q;
+        expiresMargins << (q.value("expires").toDouble() - nowSec);
         QJsonObject r;
-        if (q.value("expires").toDouble() < QDateTime::currentMSecsSinceEpoch() / 1000.0) r["error"] = "expired";
+        if (q.value("expires").toDouble() < nowSec) r["error"] = "expired";
         else r = handle(q);
         r["id"] = id;
         QSaveFile out(m_dir + "/modifier-response.json");
@@ -63,6 +79,97 @@ private:
         }
         if (op == "scale") return {{"value", true}};
         if (op == "hide" || op == "show") { hidden = op == "hide"; return {{"value", true}}; }
+        if (op == "getAudioMixer") {
+            if (m_engine == 0) return {{"json", QStringLiteral("{\"supported\":false}")}};
+            QJsonObject m{{"supported", true}, {"initialized", mixerInitialized}, {"hasVoice", mixerHasVoice},
+                          {"master", mixerMaster}, {"bgm", mixerBgm}, {"se", mixerSe}, {"voice", mixerVoice},
+                          {"muteMask", mixerMuteMask}};
+            return {{"json", QString::fromUtf8(QJsonDocument(m).toJson(QJsonDocument::Compact))}};
+        }
+        if (op == "setAudioMixer") {
+            if (m_engine == 0) return {{"value", false}, {"json", QStringLiteral("{\"supported\":false}")}};
+            mixerMaster = std::clamp(q.value("master").toInt(100), 0, 150);
+            mixerBgm = std::clamp(q.value("bgm").toInt(100), 0, 200);
+            mixerSe = std::clamp(q.value("se").toInt(100), 0, 200);
+            mixerVoice = std::clamp(q.value("voice").toInt(100), 0, 200);
+            mixerMuteMask = q.value("muteMask").toInt(0) & 0x0f;
+            QJsonObject m{{"supported", true}, {"initialized", mixerInitialized}, {"hasVoice", mixerHasVoice},
+                          {"master", mixerMaster}, {"bgm", mixerBgm}, {"se", mixerSe}, {"voice", mixerVoice},
+                          {"muteMask", mixerMuteMask}};
+            return {{"value", true}, {"json", QString::fromUtf8(QJsonDocument(m).toJson(QJsonDocument::Compact))}};
+        }
+        if (op == "quicksaveList") {
+            if (m_engine != 2) return {{"json", QStringLiteral("{\"supported\":false,\"maxSlots\":0,\"slots\":[]}")}};
+            QJsonArray slotsArr;
+            for (int i = 0; i < 4; ++i) {
+                const QuickSaveSlot &sl = quickSaves[i];
+                QJsonObject item{{"slot", i + 1}, {"exists", sl.exists}, {"compatible", sl.exists && sl.compatible},
+                                 {"timestampMs", static_cast<double>(sl.exists ? sl.timestampMs : 0)}};
+                if (sl.exists) {
+                    item["sizeBytes"] = static_cast<double>(sl.sizeBytes);
+                    if (!sl.thumbnailPath.isEmpty()) item["thumbnailPath"] = sl.thumbnailPath;
+                }
+                slotsArr << item;
+            }
+            QJsonObject root{{"supported", true}, {"maxSlots", 4}, {"ainSig", QStringLiteral("0123456789abcdef")}, {"slots", slotsArr}};
+            return {{"json", QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact))}};
+        }
+        if (op == "quicksaveSave") {
+            if (m_engine != 2) return {{"json", QStringLiteral("{\"ok\":false,\"error\":\"unsupported\"}")}};
+            const int slot = q.value("slot").toInt(0);
+            if (!quickSaveError.isEmpty()) {
+                QJsonObject errObj{{"ok", false}, {"slot", slot}, {"error", quickSaveError}};
+                return {{"json", QString::fromUtf8(QJsonDocument(errObj).toJson(QJsonDocument::Compact))}};
+            }
+            if (slot < 1 || slot > 4) {
+                QJsonObject errObj{{"ok", false}, {"slot", slot}, {"error", QStringLiteral("invalid_slot")}};
+                return {{"json", QString::fromUtf8(QJsonDocument(errObj).toJson(QJsonDocument::Compact))}};
+            }
+            const qint64 nowMs = 1700000000000LL + slot * 1000LL;
+            quickSaves[slot - 1] = QuickSaveSlot{true, true, nowMs, 12345 + slot * 100, QStringLiteral("/tmp/slot_%1.png").arg(slot)};
+            QJsonObject res{{"ok", true}, {"slot", slot}, {"timestampMs", static_cast<double>(nowMs)},
+                            {"thumbnailPath", quickSaves[slot - 1].thumbnailPath}};
+            return {{"json", QString::fromUtf8(QJsonDocument(res).toJson(QJsonDocument::Compact))}};
+        }
+        if (op == "quicksaveLoad") {
+            if (m_engine != 2) return {{"json", QStringLiteral("{\"ok\":false,\"error\":\"unsupported\"}")}};
+            const int slot = q.value("slot").toInt(0);
+            if (!quickSaveError.isEmpty()) {
+                QJsonObject errObj{{"ok", false}, {"slot", slot}, {"error", quickSaveError}};
+                return {{"json", QString::fromUtf8(QJsonDocument(errObj).toJson(QJsonDocument::Compact))}};
+            }
+            if (slot < 1 || slot > 4) {
+                QJsonObject errObj{{"ok", false}, {"slot", slot}, {"error", QStringLiteral("invalid_slot")}};
+                return {{"json", QString::fromUtf8(QJsonDocument(errObj).toJson(QJsonDocument::Compact))}};
+            }
+            const QuickSaveSlot &sl = quickSaves[slot - 1];
+            if (!sl.exists) {
+                QJsonObject errObj{{"ok", false}, {"slot", slot}, {"error", QStringLiteral("slot_empty")}};
+                return {{"json", QString::fromUtf8(QJsonDocument(errObj).toJson(QJsonDocument::Compact))}};
+            }
+            if (!sl.compatible) {
+                QJsonObject errObj{{"ok", false}, {"slot", slot}, {"error", QStringLiteral("ain_mismatch")}};
+                return {{"json", QString::fromUtf8(QJsonDocument(errObj).toJson(QJsonDocument::Compact))}};
+            }
+            ++quickSaveLoadCount;
+            QJsonObject res{{"ok", true}, {"slot", slot}};
+            return {{"json", QString::fromUtf8(QJsonDocument(res).toJson(QJsonDocument::Compact))}};
+        }
+        if (op == "quicksaveDelete") {
+            if (m_engine != 2) return {{"json", QStringLiteral("{\"ok\":false,\"error\":\"unsupported\"}")}};
+            const int slot = q.value("slot").toInt(0);
+            if (!quickSaveError.isEmpty()) {
+                QJsonObject errObj{{"ok", false}, {"slot", slot}, {"error", quickSaveError}};
+                return {{"json", QString::fromUtf8(QJsonDocument(errObj).toJson(QJsonDocument::Compact))}};
+            }
+            if (slot < 1 || slot > 4) {
+                QJsonObject errObj{{"ok", false}, {"slot", slot}, {"error", QStringLiteral("invalid_slot")}};
+                return {{"json", QString::fromUtf8(QJsonDocument(errObj).toJson(QJsonDocument::Compact))}};
+            }
+            quickSaves[slot - 1] = QuickSaveSlot{};
+            QJsonObject res{{"ok", true}, {"slot", slot}};
+            return {{"json", QString::fromUtf8(QJsonDocument(res).toJson(QJsonDocument::Compact))}};
+        }
         return {{"error", "unknown op"}};
     }
     QString m_dir, m_last;
@@ -213,6 +320,7 @@ private slots:
         RuntimeSession s("Rance", 0, "/g", "local:system3:R", TestUtil::root(), dir, QString());
         s.refresh();
         QVERIFY(waitFor([&] { return s.connected(); }));
+        QVERIFY(waitFor([&] { return s.client()->pending() == 0; }));
         delete eng;
         s.client()->send("state", {}, nullptr, 50);
         for (int i = 0; i < 3; ++i) s.refresh();
@@ -243,6 +351,180 @@ private slots:
         QCOMPARE(s.perf().value("renderer").toString(), QString("Mesa Intel(R) UHD 620"));
         QCOMPARE(s.perf().value("recent").toList().size(), 3);
         QCOMPARE(s.perf().value("totalFrames").toInt(), 3600);
+    }
+
+    void audioMixerSystem4AndSystem35()
+    {
+        // System 4: full mixer with Voice channel
+        const QString dir4 = Runtime::createIpcDir();
+        FakeEngine eng4(dir4, 2);
+        RuntimeSession s4("Rance X", 2, "/games/r10", "local:xsystem4:Rance10", TestUtil::root(), dir4, QString());
+        s4.refresh();
+        QVERIFY(waitFor([&] { return s4.connected() && s4.audioMixer().value("supported").toBool(); }));
+        QCOMPARE(s4.audioMixer().value("initialized").toBool(), true);
+        QCOMPARE(s4.audioMixer().value("hasVoice").toBool(), true);
+        QCOMPARE(s4.audioMixer().value("master").toInt(), 100);
+        QCOMPARE(s4.audioMixer().value("bgm").toInt(), 100);
+        QCOMPARE(s4.audioMixer().value("se").toInt(), 100);
+        QCOMPARE(s4.audioMixer().value("voice").toInt(), 100);
+        QCOMPARE(s4.audioMixer().value("muteMask").toInt(), 0);
+
+        s4.setAudioMixer(130, 80, 150, 200, 2 | 8);
+        QVERIFY(waitFor([&] { return eng4.mixerMaster == 130 && s4.audioMixer().value("muteMask").toInt() == 10; }));
+        QCOMPARE(eng4.mixerBgm, 80);
+        QCOMPARE(eng4.mixerSe, 150);
+        QCOMPARE(eng4.mixerVoice, 200);
+        QCOMPARE(eng4.mixerMuteMask, 10);
+        QCOMPARE(s4.audioMixer().value("master").toInt(), 130);
+        QCOMPARE(s4.audioMixer().value("bgm").toInt(), 80);
+        QCOMPARE(s4.audioMixer().value("se").toInt(), 150);
+        QCOMPARE(s4.audioMixer().value("voice").toInt(), 200);
+
+        // Out-of-range values are clamped to [0..150] / [0..200] and muteMask masked to 0x0f
+        s4.setAudioMixer(999, -50, 300, -1, 0xff);
+        QVERIFY(waitFor([&] { return s4.audioMixer().value("master").toInt() == 150 && s4.audioMixer().value("muteMask").toInt() == 15; }));
+        QCOMPARE(s4.audioMixer().value("bgm").toInt(), 0);
+        QCOMPARE(s4.audioMixer().value("se").toInt(), 200);
+        QCOMPARE(s4.audioMixer().value("voice").toInt(), 0);
+
+        s4.resetAudioMixer();
+        QVERIFY(waitFor([&] { return s4.audioMixer().value("master").toInt() == 100 && s4.audioMixer().value("muteMask").toInt() == 0; }));
+        QCOMPARE(eng4.mixerMaster, 100);
+        QCOMPARE(eng4.mixerBgm, 100);
+        QCOMPARE(eng4.mixerSe, 100);
+        QCOMPARE(eng4.mixerVoice, 100);
+        QCOMPARE(eng4.mixerMuteMask, 0);
+
+        eng4.mixerBgm = 45;
+        s4.refreshAudioMixer();
+        QVERIFY(waitFor([&] { return s4.audioMixer().value("bgm").toInt() == 45; }));
+
+        eng4.mixerSe = 65;
+        s4.setActive(true);
+        QVERIFY(waitFor([&] { return s4.audioMixer().value("se").toInt() == 65; }));
+        s4.setActive(false);
+        QDir(dir4).removeRecursively();
+
+        // System 3.5: mixer supported without Voice channel, quick save unsupported
+        const QString dir35 = Runtime::createIpcDir();
+        FakeEngine eng35(dir35, 1);
+        eng35.game = "kichikuou";
+        eng35.mixerHasVoice = false;
+        RuntimeSession s35("鬼畜王ランス", 1, "/games/k", "local:xsystem35:Kichikuou", TestUtil::root(), dir35, QString());
+        s35.refresh();
+        QVERIFY(waitFor([&] { return s35.connected() && s35.audioMixer().value("supported").toBool() && s35.client()->pending() == 0; }));
+        QCOMPARE(s35.audioMixer().value("hasVoice").toBool(), false);
+        QCOMPARE(s35.quickSave().value("supported").toBool(), false);
+        s35.setAudioMixer(90, 70, 110, 100, 4);
+        QVERIFY(waitFor([&] { return eng35.mixerMaster == 90 && s35.audioMixer().value("muteMask").toInt() == 4; }));
+        s35.resetAudioMixer();
+        QVERIFY(waitFor([&] { return s35.audioMixer().value("master").toInt() == 100 && s35.audioMixer().value("muteMask").toInt() == 0; }));
+        QDir(dir35).removeRecursively();
+
+        // System 3: neither audio mixer nor quick save supported
+        const QString dir3 = Runtime::createIpcDir();
+        FakeEngine eng3(dir3, 0);
+        RuntimeSession s3("Rance", 0, "/games/r", "local:system3:R", TestUtil::root(), dir3, QString());
+        s3.refresh();
+        QVERIFY(waitFor([&] { return s3.connected() && s3.client()->pending() == 0; }));
+        QCOMPARE(s3.audioMixer().value("supported").toBool(), false);
+        QCOMPARE(s3.quickSave().value("supported").toBool(), false);
+        QDir(dir3).removeRecursively();
+    }
+
+    void quickSaveRoundTripAndErrors()
+    {
+        const QString dir = Runtime::createIpcDir();
+        FakeEngine eng(dir, 2);
+        eng.quickSaves[2] = FakeEngine::QuickSaveSlot{true, false, 1700000003000LL, 4096, QString()};
+        RuntimeSession s("Rance X", 2, "/games/r10", "local:xsystem4:Rance10", TestUtil::root(), dir, QString());
+        s.refresh();
+        QVERIFY(waitFor([&] { return s.connected() && s.quickSave().value("supported").toBool() && s.quickSave().value("slots").toList().size() == 4; }));
+        QCOMPARE(s.quickSave().value("maxSlots").toInt(), 4);
+        QCOMPARE(s.quickSave().value("ainSig").toString(), QString("0123456789abcdef"));
+
+        auto slotAt = [&](int idx) { return s.quickSave().value("slots").toList().at(idx).toMap(); };
+        QCOMPARE(slotAt(0).value("slot").toInt(), 1);
+        QCOMPARE(slotAt(0).value("exists").toBool(), false);
+        QCOMPARE(slotAt(2).value("slot").toInt(), 3);
+        QCOMPARE(slotAt(2).value("exists").toBool(), true);
+        QCOMPARE(slotAt(2).value("compatible").toBool(), false);
+        QCOMPARE(slotAt(2).value("timestampMs").toLongLong(), 1700000003000LL);
+        QCOMPARE(slotAt(2).value("sizeBytes").toLongLong(), 4096LL);
+
+        // Save slot 1 and verify list refreshes + long expires window (>= 10s for 12000ms timeout)
+        s.quickSaveSlot(1);
+        QVERIFY(waitFor([&] { return !s.quickSaveBusy() && slotAt(0).value("exists").toBool(); }));
+        QVERIFY(s.feedbackOk());
+        QVERIFY(!s.feedback().isEmpty());
+        QCOMPARE(slotAt(0).value("compatible").toBool(), true);
+        QCOMPARE(slotAt(0).value("timestampMs").toLongLong(), 1700000001000LL);
+        QCOMPARE(slotAt(0).value("sizeBytes").toLongLong(), 12445LL);
+        QCOMPARE(slotAt(0).value("thumbnailPath").toString(), QString("/tmp/slot_1.png"));
+
+        double saveMargin = 0.0;
+        for (int i = 0; i < eng.requests.size(); ++i)
+            if (eng.requests[i].value("op").toString() == "quicksaveSave") saveMargin = eng.expiresMargins[i];
+        QVERIFY(saveMargin >= 10.0);
+
+        // Load slot 1 and verify long expires window + positive feedback
+        s.quickLoadSlot(1);
+        QVERIFY(waitFor([&] { return eng.quickSaveLoadCount == 1 && !s.quickSaveBusy() && s.client()->pending() == 0; }));
+        QVERIFY(s.feedbackOk());
+        QVERIFY(!s.feedback().isEmpty());
+
+        double loadMargin = 0.0;
+        for (int i = 0; i < eng.requests.size(); ++i)
+            if (eng.requests[i].value("op").toString() == "quicksaveLoad") loadMargin = eng.expiresMargins[i];
+        QVERIFY(loadMargin >= 10.0);
+
+        // Load empty slot 2 -> error feedback
+        QSignalSpy fbSpy(&s, &RuntimeSession::feedbackChanged);
+        s.quickLoadSlot(2);
+        QVERIFY(waitFor([&] { return fbSpy.count() >= 1 && !s.quickSaveBusy() && s.client()->pending() == 0; }));
+        QVERIFY(!s.feedbackOk());
+        const QString emptyErr = s.feedback();
+        QVERIFY(!emptyErr.isEmpty());
+        QCOMPARE(eng.quickSaveLoadCount, 1);
+
+        // Load incompatible slot 3 -> distinct error feedback
+        fbSpy.clear();
+        s.quickLoadSlot(3);
+        QVERIFY(waitFor([&] { return fbSpy.count() >= 1 && !s.quickSaveBusy() && s.client()->pending() == 0; }));
+        QVERIFY(!s.feedbackOk());
+        const QString mismatchErr = s.feedback();
+        QVERIFY(!mismatchErr.isEmpty());
+        QVERIFY(mismatchErr != emptyErr);
+        QCOMPARE(eng.quickSaveLoadCount, 1);
+
+        // Engine-reported save error (movie_playing) -> distinct error feedback
+        fbSpy.clear();
+        eng.quickSaveError = QStringLiteral("movie_playing");
+        s.quickSaveSlot(2);
+        QVERIFY(waitFor([&] { return fbSpy.count() >= 1 && !s.quickSaveBusy() && s.client()->pending() == 0; }));
+        QVERIFY(!s.feedbackOk());
+        QVERIFY(!s.feedback().isEmpty());
+        QVERIFY(s.feedback() != mismatchErr);
+        QCOMPARE(eng.quickSaves[1].exists, false);
+        eng.quickSaveError.clear();
+
+        // Delete slot 1 and slot 3 -> list refreshes and positive feedback
+        s.deleteQuickSaveSlot(1);
+        QVERIFY(waitFor([&] { return !s.quickSaveBusy() && !slotAt(0).value("exists").toBool(); }));
+        QVERIFY(s.feedbackOk());
+        QVERIFY(!s.feedback().isEmpty());
+
+        s.deleteQuickSaveSlot(3);
+        QVERIFY(waitFor([&] { return !s.quickSaveBusy() && !slotAt(2).value("exists").toBool(); }));
+        QVERIFY(s.feedbackOk());
+
+        // Explicit refreshQuickSaves() picks up external slot changes
+        eng.quickSaves[3] = FakeEngine::QuickSaveSlot{true, true, 1700000004000LL, 8192, QString()};
+        s.refreshQuickSaves();
+        QVERIFY(waitFor([&] { return slotAt(3).value("exists").toBool(); }));
+        QCOMPARE(slotAt(3).value("sizeBytes").toLongLong(), 8192LL);
+
+        QDir(dir).removeRecursively();
     }
 };
 

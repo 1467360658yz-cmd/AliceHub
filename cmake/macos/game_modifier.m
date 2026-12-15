@@ -66,10 +66,21 @@ static NSDictionary *snapshot(void) {
     return @{@"engine":engine, @"game":game, @"state":state ?: @"{}"};
 }
 
+static NSDictionary *jsonReply(char *raw, NSString *fallback) {
+    NSString *s = raw ? [NSString stringWithUTF8String:raw] : nil;
+    free(raw);
+    return @{@"json": (s && s.length > 0) ? s : fallback};
+}
+
+static int optInt(NSDictionary *q, NSString *key, int fallback) {
+    return [q[key] isKindOfClass:NSNumber.class] ? [q[key] intValue] : fallback;
+}
+
 static NSDictionary *handle(NSDictionary *q) {
     NSString *op = q[@"op"];
     // Reject malformed envelopes before calling typed C entry points.
-    for (NSString *key in @[@"mask", @"game", @"font", @"scrollbar", @"speed", @"enabled"]) {
+    for (NSString *key in @[@"mask", @"game", @"font", @"scrollbar", @"speed", @"enabled",
+                            @"master", @"bgm", @"se", @"voice", @"muteMask", @"slot"]) {
         if (q[key] && ![q[key] isKindOfClass:NSNumber.class]) return @{@"error":@"Invalid number"};
     }
     if (q[@"gameID"] && ![q[@"gameID"] isKindOfClass:NSString.class]) return @{@"error":@"Invalid game ID"};
@@ -96,11 +107,34 @@ static NSDictionary *handle(NSDictionary *q) {
     else if ([op isEqual:@"speed"]) modifier_api_set_game_speed([q[@"speed"] intValue]);
     else if ([op isEqual:@"skip"]) modifier_api_set_ctrl_skip([q[@"enabled"] boolValue]);
     else if ([op isEqual:@"scale"]) modifier_api_set_ui_scale([q[@"font"] intValue], [q[@"scrollbar"] intValue]);
+    else if ([op isEqual:@"getAudioMixer"]) return jsonReply(modifier_api_get_audio_mixer_json(), @"{\"supported\":false}");
+    else if ([op isEqual:@"setAudioMixer"]) {
+        modifier_api_set_audio_mixer(optInt(q, @"master", 100), optInt(q, @"bgm", 100),
+            optInt(q, @"se", 100), optInt(q, @"voice", 100), (unsigned)optInt(q, @"muteMask", 0));
+        NSMutableDictionary *d = [jsonReply(modifier_api_get_audio_mixer_json(), @"{\"supported\":true}") mutableCopy];
+        d[@"value"] = @YES;
+        return d;
+    }
+    else if ([op isEqual:@"quicksaveList"]) return jsonReply(modifier_api_quicksave_list_json(), @"{\"supported\":false,\"maxSlots\":0,\"slots\":[]}");
+    else if ([op isEqual:@"quicksaveSave"]) return jsonReply(modifier_api_quicksave_save(optInt(q, @"slot", 0)), @"{\"ok\":false,\"error\":\"failed\"}");
+    else if ([op isEqual:@"quicksaveLoad"]) return jsonReply(modifier_api_quicksave_load(optInt(q, @"slot", 0)), @"{\"ok\":false,\"error\":\"failed\"}");
+    else if ([op isEqual:@"quicksaveDelete"]) return jsonReply(modifier_api_quicksave_delete(optInt(q, @"slot", 0)), @"{\"ok\":false,\"error\":\"failed\"}");
     else return @{@"error":@"Unsupported operation"};
 #else
     if ([op isEqual:@"getLocks"]) value = @(xsystem35_modifier_get_locks());
     else if ([op isEqual:@"setLocks"]) xsystem35_modifier_set_locks(mask);
     else if ([op isEqual:@"action35"] && [q[@"action"] isKindOfClass:NSString.class]) xsystem35_modifier_apply_action([q[@"action"] UTF8String]);
+    else if ([op isEqual:@"getAudioMixer"]) return jsonReply(xsystem35_get_audio_mixer_json(), @"{\"supported\":false}");
+    else if ([op isEqual:@"setAudioMixer"]) {
+        xsystem35_set_audio_mixer(optInt(q, @"master", 100), optInt(q, @"bgm", 100),
+            optInt(q, @"se", 100), optInt(q, @"voice", 100), (unsigned)optInt(q, @"muteMask", 0));
+        NSMutableDictionary *d = [jsonReply(xsystem35_get_audio_mixer_json(), @"{\"supported\":true}") mutableCopy];
+        d[@"value"] = @YES;
+        return d;
+    }
+    else if ([op isEqual:@"quicksaveList"]) return @{@"json":@"{\"supported\":false,\"maxSlots\":0,\"slots\":[]}"};
+    else if ([op isEqual:@"quicksaveSave"] || [op isEqual:@"quicksaveLoad"] || [op isEqual:@"quicksaveDelete"])
+        return @{@"json":@"{\"ok\":false,\"error\":\"unsupported\"}"};
     else if ([op isEqual:@"restart"]) { xsystem35_modifier_apply_action("sys35_restart_game"); }
     else return @{@"error":@"Unsupported operation"};
 #endif
