@@ -1413,3 +1413,11 @@
 "已静音" = "Muted";
 "静音" = "Mute";
 "取消静音" = "Unmute";
+"一键纯净截图" = "One-Tap Clean Screenshot";
+"纯净截图悬浮窗" = "Floating Screenshot Button";
+"正在保存纯净截图…" = "Saving clean screenshot…";
+"纯净截图已保存" = "Clean screenshot saved";
+"纯净截图已保存：%@" = "Clean screenshot saved: %@";
+"纯净截图失败" = "Clean screenshot failed";
+"纯净截图失败（%@）" = "Clean screenshot failed (%@)";
+"无法创建截图目录" = "Could not create screenshots folder";

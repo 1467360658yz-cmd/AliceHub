@@ -71,6 +71,42 @@ public sealed class RuntimeGameSession : IDisposable
 
     public bool SupportsUiScale => SupportsFontScale;
 
+    public bool SupportsScreenshot => SupportsRuntimeIpc;
+
+    public Task<ScreenshotResult> TakeCleanScreenshotAsync(CancellationToken ct = default) =>
+        TakeCleanScreenshotAsync(preferredPicturesDir: null, ct: ct);
+
+    public async Task<ScreenshotResult> TakeCleanScreenshotAsync(
+        string? preferredPicturesDir,
+        CancellationToken ct = default)
+    {
+        if (!SupportsScreenshot)
+            return new ScreenshotResult(false, string.Empty, "unsupported");
+        if (Client is null || !IsAlive)
+            return new ScreenshotResult(false, string.Empty, "not_running");
+
+        string outputPath = RuntimeControlClient.PickScreenshotFilePath(
+            Game.Title,
+            Game.Engine,
+            DataRoot,
+            preferredPicturesDir: preferredPicturesDir);
+
+        string? parentDir = Path.GetDirectoryName(outputPath);
+        if (!string.IsNullOrEmpty(parentDir))
+        {
+            try
+            {
+                Directory.CreateDirectory(parentDir);
+            }
+            catch
+            {
+                return new ScreenshotResult(false, string.Empty, "mkdir_failed");
+            }
+        }
+
+        return await Client.TakeScreenshotAsync(outputPath, ct).ConfigureAwait(false);
+    }
+
     public bool IsAlive
     {
         get
@@ -159,6 +195,14 @@ public sealed class RuntimeSessionManager
             return _sessions.Values.FirstOrDefault(
                 s => string.Equals(s.InstanceId, instanceId, StringComparison.OrdinalIgnoreCase));
         }
+    }
+
+    public Task<ScreenshotResult> TakeCleanScreenshotAsync(CancellationToken ct = default)
+    {
+        var session = ActiveSession;
+        if (session is null)
+            return Task.FromResult(new ScreenshotResult(false, string.Empty, "no_active_session"));
+        return session.TakeCleanScreenshotAsync(ct);
     }
 
     public RuntimeGameSession LaunchGame(

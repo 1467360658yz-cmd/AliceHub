@@ -6,6 +6,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSaveFile>
@@ -108,6 +109,93 @@ bool Runtime::savePrefs(const QString &root, const QString &instanceId, const Pr
     };
     f.write(QJsonDocument(o).toJson());
     return f.commit();
+}
+
+static bool tryEnsureWritableDir(const QString &dir)
+{
+    if (dir.isEmpty()) return false;
+    const QFileInfo existing(dir);
+    if (existing.exists() && !existing.isDir()) return false;
+    if (!QDir().mkpath(dir)) return false;
+    const QFileInfo fi(dir);
+    if (!fi.isDir() || !fi.isWritable()) return false;
+    const QString probe = dir + QStringLiteral("/.alicehub-write-test-%1-%2.tmp")
+        .arg(static_cast<qulonglong>(::getpid()))
+        .arg(QUuid::createUuid().toString(QUuid::Id128));
+    QFile f(probe);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return false;
+    f.close();
+    QFile::remove(probe);
+    return true;
+}
+
+QString Runtime::sanitizeScreenshotTitle(const QString &title)
+{
+    const QString trimmed = title.trimmed();
+    if (trimmed.isEmpty()) return QStringLiteral("Game");
+    QString out;
+    out.reserve(trimmed.size());
+    bool prevUnderscore = false;
+    for (const QChar ch : trimmed) {
+        const ushort u = ch.unicode();
+        const bool replace = ch.isSpace() || u < 0x20 || u == 0x7f
+            || ch == QLatin1Char('/') || ch == QLatin1Char('\\') || ch == QLatin1Char(':')
+            || ch == QLatin1Char('*') || ch == QLatin1Char('?') || ch == QLatin1Char('"')
+            || ch == QLatin1Char('<') || ch == QLatin1Char('>') || ch == QLatin1Char('|');
+        if (replace) {
+            if (!prevUnderscore && !out.isEmpty()) {
+                out.append(QLatin1Char('_'));
+                prevUnderscore = true;
+            }
+        } else {
+            out.append(ch);
+            prevUnderscore = false;
+        }
+    }
+    while (!out.isEmpty() && (out.startsWith(QLatin1Char('_')) || out.startsWith(QLatin1Char('.'))))
+        out.remove(0, 1);
+    while (!out.isEmpty() && (out.endsWith(QLatin1Char('_')) || out.endsWith(QLatin1Char('.'))))
+        out.chop(1);
+    if (out.size() > 48) {
+        out.truncate(48);
+        while (!out.isEmpty() && (out.endsWith(QLatin1Char('_')) || out.endsWith(QLatin1Char('.'))))
+            out.chop(1);
+    }
+    return out.isEmpty() ? QStringLiteral("Game") : out;
+}
+
+QString Runtime::screenshotExtension(int engine)
+{
+    return engine == 2 ? QStringLiteral(".png") : QStringLiteral(".bmp");
+}
+
+QString Runtime::screenshotDirectory(const QString &dataRoot, const QString &preferredPicturesDir)
+{
+    const QString picturesRoot = preferredPicturesDir.isNull()
+        ? QStandardPaths::writableLocation(QStandardPaths::PicturesLocation)
+        : preferredPicturesDir;
+    if (!picturesRoot.isEmpty()) {
+        const QString picturesDir = picturesRoot + QStringLiteral("/AliceHub");
+        if (tryEnsureWritableDir(picturesDir)) return picturesDir;
+    }
+    if (!dataRoot.isEmpty()) {
+        const QString fallbackDir = dataRoot + QStringLiteral("/screenshots");
+        if (tryEnsureWritableDir(fallbackDir)) return fallbackDir;
+        return fallbackDir;
+    }
+    const QString tempDir = QDir::tempPath() + QStringLiteral("/AliceHub/screenshots");
+    tryEnsureWritableDir(tempDir);
+    return tempDir;
+}
+
+QString Runtime::screenshotOutputPath(const QString &title, int engine, const QString &dataRoot,
+                                      const QString &preferredPicturesDir, const QDateTime &timestamp)
+{
+    const QString dir = screenshotDirectory(dataRoot, preferredPicturesDir);
+    const QString safe = sanitizeScreenshotTitle(title);
+    const QDateTime ts = timestamp.isValid() ? timestamp : QDateTime::currentDateTime();
+    const QString stamp = ts.toString(QStringLiteral("yyyyMMdd_HHmmss_zzz"));
+    return dir + QStringLiteral("/AliceHub_") + safe + QLatin1Char('_') + stamp + screenshotExtension(engine);
 }
 
 // ------------------------------------------------------------------ catalog
@@ -215,7 +303,7 @@ RuntimeSession::RuntimeSession(const QString &title, int engine, const QString &
     };
     m_poll.setInterval(1000);
     connect(&m_poll, &QTimer::timeout, this, [this] {
-        if (!m_quickSaveBusy && m_client.pending() == 0) refresh();
+        if (!m_quickSaveBusy && !m_screenshotBusy && m_client.pending() == 0) refresh();
     });
     m_perfTimer.setInterval(500);
     connect(&m_perfTimer, &QTimer::timeout, this, &RuntimeSession::readPerf);
@@ -730,6 +818,122 @@ void RuntimeSession::deleteQuickSaveSlot(int slot)
         emit self->changed();
         self->refreshQuickSaves();
     });
+}
+
+void RuntimeSession::takeScreenshot()
+{
+    takeScreenshotWithPicturesDir(QString());
+}
+
+void RuntimeSession::takeScreenshotWithPicturesDir(const QString &preferredPicturesDir)
+{
+    if (m_screenshotBusy) return;
+    if (m_engine < 0 || m_engine > 2) {
+        const QString l = lang();
+        const QString zh = QStringLiteral("当前引擎不支持纯净截图");
+        const QString en = QStringLiteral("Clean screenshot is not supported by this engine");
+        const QString ja = QStringLiteral("このエンジンはクリーン撮影に対応していません");
+        const QString msg = l == "en" ? en : l == "ja" ? ja : zh;
+        m_screenshotStatus = msg;
+        emit screenshotStatusChanged();
+        say(false, zh, en, ja);
+        emit screenshotCompleted(false, msg);
+        return;
+    }
+
+    const QString outPath = Runtime::screenshotOutputPath(m_title, m_engine, m_root, preferredPicturesDir);
+    const QString parentDir = QFileInfo(outPath).absolutePath();
+    if (outPath.isEmpty() || !QDir().mkpath(parentDir)) {
+        const QString l = lang();
+        const QString zh = QStringLiteral("无法创建截图保存目录");
+        const QString en = QStringLiteral("Could not create screenshot directory");
+        const QString ja = QStringLiteral("保存先フォルダーを作成できませんでした");
+        const QString msg = l == "en" ? en : l == "ja" ? ja : zh;
+        m_screenshotStatus = msg;
+        emit screenshotStatusChanged();
+        say(false, zh, en, ja);
+        emit screenshotCompleted(false, msg);
+        return;
+    }
+
+    m_screenshotBusy = true;
+    emit screenshotBusyChanged();
+    {
+        const QString l = lang();
+        m_screenshotStatus = l == "en" ? QStringLiteral("Capturing clean screenshot...")
+                           : l == "ja" ? QStringLiteral("クリーン撮影中…")
+                                       : QStringLiteral("正在截取纯净画面……");
+        emit screenshotStatusChanged();
+    }
+
+    QPointer<RuntimeSession> self(this);
+    m_client.send(QStringLiteral("screenshot"), {{QStringLiteral("path"), outPath}},
+                  [self, outPath](const QJsonObject &o, const QString &err) {
+        if (!self) return;
+        self->m_screenshotBusy = false;
+        emit self->screenshotBusyChanged();
+
+        const QString l = self->lang();
+        auto finishError = [&](const QString &code) {
+            QString zh, en, ja;
+            if (code == QStringLiteral("busy")) {
+                zh = QStringLiteral("正在截图中，请稍候");
+                en = QStringLiteral("Screenshot already in progress");
+                ja = QStringLiteral("撮影処理中です");
+            } else if (code == QStringLiteral("timeout") || code == QStringLiteral("Timed out")) {
+                zh = QStringLiteral("截图超时，请确认游戏画面正在渲染");
+                en = QStringLiteral("Screenshot timed out — check that the game is rendering");
+                ja = QStringLiteral("タイムアウトしました。ゲームが描画中か確認してください");
+            } else if (code == QStringLiteral("mkdir_failed")) {
+                zh = QStringLiteral("无法创建截图保存目录");
+                en = QStringLiteral("Could not create screenshot directory");
+                ja = QStringLiteral("保存先フォルダーを作成できませんでした");
+            } else if (code == QStringLiteral("invalid_path") || code == QStringLiteral("Missing path")) {
+                zh = QStringLiteral("无效的截图保存路径");
+                en = QStringLiteral("Invalid screenshot path");
+                ja = QStringLiteral("無効な保存先パスです");
+            } else if (code == QStringLiteral("vm_stopped")) {
+                zh = QStringLiteral("游戏进程已停止");
+                en = QStringLiteral("Game process has stopped");
+                ja = QStringLiteral("ゲームプロセスが停止しました");
+            } else if (code == QStringLiteral("capture_failed") || code == QStringLiteral("failed") || code.isEmpty()) {
+                zh = QStringLiteral("纯净截图失败，请稍后重试");
+                en = QStringLiteral("Clean screenshot failed");
+                ja = QStringLiteral("クリーン撮影に失敗しました");
+            } else {
+                zh = QStringLiteral("纯净截图失败：") + code;
+                en = QStringLiteral("Clean screenshot failed: ") + code;
+                ja = QStringLiteral("クリーン撮影に失敗：") + code;
+            }
+            const QString msg = l == "en" ? en : l == "ja" ? ja : zh;
+            self->m_screenshotStatus = msg;
+            emit self->screenshotStatusChanged();
+            self->say(false, zh, en, ja);
+            emit self->screenshotCompleted(false, msg);
+        };
+
+        if (!err.isEmpty()) {
+            finishError(err);
+            return;
+        }
+        const QJsonObject j = QJsonDocument::fromJson(o.value(QStringLiteral("json")).toString().toUtf8()).object();
+        if (j.value(QStringLiteral("ok")).toBool()) {
+            const QString savedPath = j.value(QStringLiteral("path")).toString(outPath);
+            const QString fileName = QFileInfo(savedPath).fileName().isEmpty()
+                ? savedPath
+                : QFileInfo(savedPath).fileName();
+            const QString zh = QStringLiteral("纯净截图已保存：") + fileName;
+            const QString en = QStringLiteral("Clean screenshot saved: ") + fileName;
+            const QString ja = QStringLiteral("スクリーンショットを保存しました：") + fileName;
+            const QString msg = l == "en" ? en : l == "ja" ? ja : zh;
+            self->m_screenshotStatus = msg;
+            emit self->screenshotStatusChanged();
+            self->say(true, zh, en, ja);
+            emit self->screenshotCompleted(true, msg);
+        } else {
+            finishError(j.value(QStringLiteral("error")).toString(QStringLiteral("failed")));
+        }
+    }, 10000);
 }
 
 void RuntimeSession::readPerf()

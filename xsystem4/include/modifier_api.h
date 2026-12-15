@@ -63,6 +63,7 @@ char *modifier_api_quicksave_save(int slot);
 char *modifier_api_quicksave_load(int slot);
 char *modifier_api_quicksave_list_json(void);
 char *modifier_api_quicksave_delete(int slot);
+char *modifier_api_save_screenshot(const char *path);
 bool modifier_api_export_pc_save_file(const char *src_path, const char *dst_path);
 
 #ifdef __cplusplus

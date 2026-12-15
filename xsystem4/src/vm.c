@@ -4074,6 +4074,9 @@ static void vm_execute(void)
 			if (quicksave_service_vm_boundary())
 				continue;
 		}
+		if (unlikely(screenshot_has_pending_request())) {
+			screenshot_service_pending();
+		}
 		if (instr_ptr == VM_RETURN) {
 			vm_execute_depth--;
 			return;
@@ -4113,6 +4116,7 @@ static void vm_free(void)
 	vm_reset_armed = false;
 	atomic_store_explicit(&vm_pending_reset, false, memory_order_release);
 	quicksave_cancel_pending();
+	screenshot_cancel_pending();
 	if (game_dungeons_and_dolls) {
 		// Dungeons & Dolls saves the game state in destructors of global variables
 		call_global_destructors();
@@ -4542,7 +4546,7 @@ int vm_scale_sleep_ms(int ms)
 
 void vm_sleep(int ms)
 {
-	if (ms <= 0 || vm_reset_requested() || quicksave_has_pending_request())
+	if (ms <= 0 || vm_reset_requested() || quicksave_has_pending_request() || screenshot_has_pending_request())
 		return;
 	gfx_android_delay((Uint32)vm_scale_sleep_ms(ms));
 }

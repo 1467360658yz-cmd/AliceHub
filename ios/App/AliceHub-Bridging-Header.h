@@ -19,4 +19,5 @@ void alicehub_s3_set_game_locks(const char *game_id, int mask);
 int alicehub_s3_get_game_locks(const char *game_id);
 void alicehub_s3_apply_action(const char *action_spec);
 void alicehub_s3_request_restart(void);
+bool alicehub_s3_save_screenshot(const char *path);
 #include "modifier_api.h"

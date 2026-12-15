@@ -2672,5 +2672,21 @@
 	<string>靜音</string>
 	<key>取消静音</key>
 	<string>取消靜音</string>
+	<key>一键纯净截图</key>
+	<string>一鍵純淨截圖</string>
+	<key>纯净截图悬浮窗</key>
+	<string>純淨截圖懸浮窗</string>
+	<key>正在保存纯净截图…</key>
+	<string>正在儲存純淨截圖…</string>
+	<key>纯净截图已保存</key>
+	<string>純淨截圖已儲存</string>
+	<key>纯净截图已保存：%@</key>
+	<string>純淨截圖已儲存：%@</string>
+	<key>纯净截图失败</key>
+	<string>純淨截圖失敗</string>
+	<key>纯净截图失败（%@）</key>
+	<string>純淨截圖失敗（%@）</string>
+	<key>无法创建截图目录</key>
+	<string>無法建立截圖目錄</string>
 </dict>
 </plist>

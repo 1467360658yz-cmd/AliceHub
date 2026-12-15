@@ -22,8 +22,10 @@
 
 #include "config.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "sdl_compat.h"
 #include "../../cmake/android/frame_pacer.h"
 #ifdef __EMSCRIPTEN__
@@ -45,6 +47,7 @@
 #include "gfx.h"
 #include "gfx_private.h"
 #include "xsystem35.h"
+#include "xsystem35_main.h"
 #include "image.h"
 #ifdef ALICEHUB_IOS
 #include "EnginePlatform.h"
@@ -62,6 +65,45 @@ int view_w;
 int view_h;
 static bool gfx_fullscreen;
 static bool gfx_integer_scaling;
+
+#ifndef __EMSCRIPTEN__
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+#if XSYSTEM35_SDL_VERSION == 2
+typedef SDL_threadID s35_thread_id_t;
+static inline s35_thread_id_t s35_current_thread_id(void) { return SDL_ThreadID(); }
+static inline void s35_spin_lock(SDL_SpinLock *l) { SDL_AtomicLock(l); }
+static inline void s35_spin_unlock(SDL_SpinLock *l) { SDL_AtomicUnlock(l); }
+#else
+typedef SDL_ThreadID s35_thread_id_t;
+static inline s35_thread_id_t s35_current_thread_id(void) { return SDL_GetCurrentThreadID(); }
+static inline void s35_spin_lock(SDL_SpinLock *l) { SDL_LockSpinlock(l); }
+static inline void s35_spin_unlock(SDL_SpinLock *l) { SDL_UnlockSpinlock(l); }
+#endif
+
+static SDL_SpinLock s35_sc_init_spin = 0;
+static SDL_Mutex *s35_sc_mutex = NULL;
+static SDL_Condition *s35_sc_cond = NULL;
+static s35_thread_id_t s35_gfx_owner_thread = 0;
+static bool s35_gfx_active = false;
+static bool s35_sc_pending = false;
+static bool s35_sc_busy = false;
+static bool s35_sc_done = false;
+static bool s35_sc_ok = false;
+static char s35_sc_path[PATH_MAX];
+
+static void s35_sc_ensure_sync(void) {
+	if (s35_sc_mutex && s35_sc_cond)
+		return;
+	s35_spin_lock(&s35_sc_init_spin);
+	if (!s35_sc_mutex)
+		s35_sc_mutex = SDL_CreateMutex();
+	if (!s35_sc_cond)
+		s35_sc_cond = SDL_CreateCondition();
+	s35_spin_unlock(&s35_sc_init_spin);
+}
+#endif
 
 static void window_init(const char *render_driver);
 static void makeDIB(int width, int height, int depth);
@@ -356,11 +398,21 @@ int gfx_Initialize(const char *render_driver) {
 #else
 	desktop_perf_pacing_init();
 #endif
+#ifndef __EMSCRIPTEN__
+	s35_sc_ensure_sync();
+	if (s35_sc_mutex) {
+		SDL_LockMutex(s35_sc_mutex);
+		s35_gfx_owner_thread = s35_current_thread_id();
+		s35_gfx_active = true;
+		SDL_UnlockMutex(s35_sc_mutex);
+	}
+#endif
 
 	return 0;
 }
 
 void gfx_Remove(void) {
+	gfx_cancelPendingScreenshot();
 	gfx_resetDrawState();
 #ifdef ALICEHUB_IOS
 	alicehub_ios_set_background_hook(NULL);
@@ -655,9 +707,122 @@ void gfx_setIntegerScaling(bool enable) {
 }
 
 bool EMSCRIPTEN_KEEPALIVE save_screenshot(const char* path) {
+	if (!path || !path[0] || !main_surface || !nact)
+		return false;
 	SDL_Rect *r = &nact->ags.view_area;
+	if (r->w <= 0 || r->h <= 0 ||
+	    r->x < 0 || r->y < 0 ||
+	    r->x + r->w > main_surface->w || r->y + r->h > main_surface->h)
+		return false;
 	SDL_Surface *view = gfx_createSurfaceView(main_surface, r->x, r->y, r->w, r->h);
+	if (!view)
+		return false;
 	bool ok = sdl_SaveBMP(view, path);
 	SDL_DestroySurface(view);
 	return ok;
+}
+
+void gfx_servicePendingScreenshot(void) {
+#ifndef __EMSCRIPTEN__
+	if (!__atomic_load_n(&s35_sc_pending, __ATOMIC_ACQUIRE))
+		return;
+	if (!s35_sc_mutex || !s35_sc_cond) {
+		__atomic_store_n(&s35_sc_pending, false, __ATOMIC_RELEASE);
+		return;
+	}
+	char path[PATH_MAX];
+	SDL_LockMutex(s35_sc_mutex);
+	if (!__atomic_exchange_n(&s35_sc_pending, false, __ATOMIC_ACQ_REL)) {
+		SDL_UnlockMutex(s35_sc_mutex);
+		return;
+	}
+	snprintf(path, sizeof(path), "%s", s35_sc_path);
+	SDL_UnlockMutex(s35_sc_mutex);
+
+	bool ok = save_screenshot(path);
+
+	SDL_LockMutex(s35_sc_mutex);
+	s35_sc_ok = ok;
+	s35_sc_done = true;
+	SDL_SignalCondition(s35_sc_cond);
+	SDL_UnlockMutex(s35_sc_mutex);
+#endif
+}
+
+void gfx_cancelPendingScreenshot(void) {
+#ifndef __EMSCRIPTEN__
+	if (!s35_sc_mutex || !s35_sc_cond) {
+		__atomic_store_n(&s35_sc_pending, false, __ATOMIC_RELEASE);
+		return;
+	}
+	SDL_LockMutex(s35_sc_mutex);
+	s35_gfx_active = false;
+	s35_gfx_owner_thread = 0;
+	__atomic_store_n(&s35_sc_pending, false, __ATOMIC_RELEASE);
+	if (s35_sc_busy && !s35_sc_done) {
+		s35_sc_ok = false;
+		s35_sc_done = true;
+		SDL_SignalCondition(s35_sc_cond);
+	}
+	SDL_UnlockMutex(s35_sc_mutex);
+#endif
+}
+
+bool xsystem35_save_screenshot(const char *path) {
+	if (!path || !path[0])
+		return false;
+#ifdef __EMSCRIPTEN__
+	return save_screenshot(path);
+#else
+	if (strlen(path) >= sizeof(s35_sc_path))
+		return false;
+	s35_sc_ensure_sync();
+	if (!s35_sc_mutex || !s35_sc_cond)
+		return false;
+
+	SDL_LockMutex(s35_sc_mutex);
+	if (!s35_gfx_active) {
+		SDL_UnlockMutex(s35_sc_mutex);
+		return false;
+	}
+	if (s35_gfx_owner_thread != 0 && s35_current_thread_id() == s35_gfx_owner_thread) {
+		SDL_UnlockMutex(s35_sc_mutex);
+		return save_screenshot(path);
+	}
+	if (s35_sc_busy) {
+		SDL_UnlockMutex(s35_sc_mutex);
+		return false;
+	}
+	s35_sc_busy = true;
+	s35_sc_done = false;
+	s35_sc_ok = false;
+	snprintf(s35_sc_path, sizeof(s35_sc_path), "%s", path);
+	__atomic_store_n(&s35_sc_pending, true, __ATOMIC_RELEASE);
+
+	Uint32 start = SDL_GetTicks();
+	while (!s35_sc_done) {
+		Uint32 elapsed = SDL_GetTicks() - start;
+		if (elapsed >= 5000u) {
+			if (__atomic_exchange_n(&s35_sc_pending, false, __ATOMIC_ACQ_REL)) {
+				s35_sc_busy = false;
+				SDL_UnlockMutex(s35_sc_mutex);
+				return false;
+			}
+			Uint32 ext_start = SDL_GetTicks();
+			while (!s35_sc_done) {
+				Uint32 ext_elapsed = SDL_GetTicks() - ext_start;
+				if (ext_elapsed >= 5000u)
+					break;
+				SDL_WaitConditionTimeout(s35_sc_cond, s35_sc_mutex, (Sint32)(5000u - ext_elapsed));
+			}
+			break;
+		}
+		SDL_WaitConditionTimeout(s35_sc_cond, s35_sc_mutex, (Sint32)(5000u - elapsed));
+	}
+
+	bool ok = s35_sc_done && s35_sc_ok;
+	s35_sc_busy = false;
+	SDL_UnlockMutex(s35_sc_mutex);
+	return ok;
+#endif
 }

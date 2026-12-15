@@ -126,6 +126,11 @@ void get_date(int *year, int *month, int *mday, int *wday);
 void get_time(int *hour, int *min, int *sec, int *ms);
 
 void screenshot_save(void);
+bool gfx_save_clean_screenshot(const char *path);
+char *screenshot_request_clean_json(const char *path);
+bool screenshot_has_pending_request(void);
+void screenshot_service_pending(void);
+void screenshot_cancel_pending(void);
 
 #ifndef XSYS4_DATA_DIR
 #define XSYS4_DATA_DIR "/usr/local/share/xsystem4"

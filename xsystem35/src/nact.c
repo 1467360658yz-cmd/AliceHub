@@ -167,6 +167,7 @@ void nact_main() {
 static void nact_callback() {
 	if (sys_is_quit_requested())
 		nact_quit(false);
+	gfx_servicePendingScreenshot();
 	volume_poll_user_overrides();
 	mus_update();
 	if (nact->is_va_animation) {

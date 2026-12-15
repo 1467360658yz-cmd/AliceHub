@@ -102,6 +102,16 @@ class ModifierIPC(unittest.TestCase):
                 self.assertEqual(json.loads(send('system35','state')['state'])['actions'],s35_actions_before+1)
                 self.assertIn('error',send('system3','scale',font=120))
                 self.assertIn('error',send('system3','reloadUpscaler'))
+                for engine, ext, sig in [('system4', '.png', b'\x89PNG'), ('system35', '.bmp', b'BM'), ('system3', '.bmp', b'BM')]:
+                    self.assertIn('error',send(engine,'screenshot'))
+                    self.assertIn('error',send(engine,'screenshot',path=''))
+                    shot_path=base/f'{engine}-clean{ext}'
+                    shot_reply=send(engine,'screenshot',path=str(shot_path))
+                    shot_payload=json.loads(shot_reply['json'])
+                    self.assertTrue(shot_payload['ok'])
+                    self.assertEqual(shot_payload['path'],str(shot_path))
+                    self.assertTrue(shot_path.is_file())
+                    self.assertTrue(shot_path.read_bytes().startswith(sig))
             finally:
                 for p in procs:
                     if p.poll() is None: os.kill(p.pid,signal.SIGCONT);p.terminate()

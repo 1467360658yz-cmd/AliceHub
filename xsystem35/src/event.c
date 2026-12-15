@@ -1218,6 +1218,7 @@ static void get_event(void) {
 #endif
 	advance_touch_events();
 	alicehub_pump_events();
+	gfx_servicePendingScreenshot();
 
 	SDL_Event e;
 	while (SDL_PollEvent(&e)) {

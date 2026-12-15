@@ -3277,6 +3277,17 @@ bool gfx_switch_menu_capture(void *context, const char *path)
 }
 #endif
 
+bool gfx_save_clean_screenshot(const char *path)
+{
+	if (!path || !path[0] || !gfx_initialized || !ensure_current_gl_context(true))
+		return false;
+	Texture *texture = view ? view : &main_surface;
+	if (!texture || (!gfx_remap_texture(texture) && !texture->handle) ||
+	    texture->w <= 0 || texture->h <= 0)
+		return false;
+	return gfx_save_texture(texture, path, ALCG_PNG) != 0;
+}
+
 // SDL can recreate Android's EGL window surface while retaining the GL context
 // and our last composited frame. RESTORED does not imply EXPOSED in SDL2, so a
 // script waiting for input may otherwise leave the new surface blank forever.
@@ -4074,6 +4085,8 @@ void *gfx_get_pixels(Texture *t)
 
 int gfx_save_texture(Texture *t, const char *path, enum cg_type format)
 {
+	if (!t || t->w <= 0 || t->h <= 0 || !path || !path[0])
+		return 0;
 	void *pixels = gfx_get_pixels(t);
 	struct cg cg = {
 		.type = ALCG_UNKNOWN,

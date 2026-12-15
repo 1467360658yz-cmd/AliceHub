@@ -21,6 +21,7 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                     <ColumnDefinition x:Name="RightCaptionInsetColumn" Width="48" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
@@ -51,8 +52,21 @@
                 </StackPanel>
 
                 <Button
-                    x:Name="CollapseToggleButton"
+                    x:Name="HeaderScreenshotButton"
                     Grid.Column="1"
+                    Style="{StaticResource HubPrimaryButton}"
+                    MinHeight="30"
+                    Padding="10,4"
+                    FontSize="12"
+                    Click="ScreenshotButton_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <FontIcon Glyph="&#xE722;" FontSize="13" />
+                        <TextBlock x:Name="HeaderScreenshotButtonText" FontSize="12" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+                <Button
+                    x:Name="CollapseToggleButton"
+                    Grid.Column="2"
                     Style="{StaticResource HubSecondaryButton}"
                     MinHeight="30"
                     Padding="10,4"
@@ -60,7 +74,7 @@
                     Click="CollapseToggleButton_Click" />
                 <Button
                     x:Name="CloseOverlayButton"
-                    Grid.Column="2"
+                    Grid.Column="3"
                     Style="{StaticResource HubSecondaryButton}"
                     MinHeight="30"
                     Padding="10,4"
@@ -76,29 +90,50 @@
             Visibility="Collapsed"
             Padding="12,8"
             Background="{ThemeResource HubBackgroundBrush}">
-            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                <ToggleButton
-                    x:Name="CompactCtrlSkipButton"
-                    CornerRadius="14"
-                    Padding="10,5"
-                    FontSize="12"
-                    Click="CompactCtrlSkipButton_Click" />
-                <Button
-                    x:Name="CompactMovieSkipButton"
-                    Style="{StaticResource HubPrimaryButton}"
-                    MinHeight="30"
-                    Padding="10,4"
-                    FontSize="12"
-                    IsEnabled="False"
-                    Click="MovieSkipButton_Click" />
-                <Border Style="{StaticResource HubBadge}" VerticalAlignment="Center" Padding="8,4">
-                    <TextBlock
-                        x:Name="CompactSpeedText"
+            <StackPanel Spacing="4" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Button
+                        x:Name="CompactScreenshotButton"
+                        Style="{StaticResource HubPrimaryButton}"
+                        CornerRadius="14"
+                        MinHeight="30"
+                        Padding="10,4"
                         FontSize="12"
-                        FontWeight="SemiBold"
-                        Foreground="{ThemeResource HubChipTextBrush}"
-                        Text="100%" />
-                </Border>
+                        Click="ScreenshotButton_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xE722;" FontSize="13" />
+                            <TextBlock x:Name="CompactScreenshotButtonText" FontSize="12" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <ToggleButton
+                        x:Name="CompactCtrlSkipButton"
+                        CornerRadius="14"
+                        Padding="10,5"
+                        FontSize="12"
+                        Click="CompactCtrlSkipButton_Click" />
+                    <Button
+                        x:Name="CompactMovieSkipButton"
+                        Style="{StaticResource HubPrimaryButton}"
+                        MinHeight="30"
+                        Padding="10,4"
+                        FontSize="12"
+                        IsEnabled="False"
+                        Click="MovieSkipButton_Click" />
+                    <Border Style="{StaticResource HubBadge}" VerticalAlignment="Center" Padding="8,4">
+                        <TextBlock
+                            x:Name="CompactSpeedText"
+                            FontSize="12"
+                            FontWeight="SemiBold"
+                            Foreground="{ThemeResource HubChipTextBrush}"
+                            Text="100%" />
+                    </Border>
+                </StackPanel>
+                <TextBlock
+                    x:Name="CompactStatusText"
+                    FontSize="11"
+                    Opacity="0.86"
+                    TextTrimming="CharacterEllipsis"
+                    Visibility="Collapsed" />
             </StackPanel>
         </Border>
 

@@ -28,6 +28,7 @@ final class RuntimeGamepad: UIView {
     private var profile: GamepadProfile
     private var controls: [TouchPadControl] = []
     private var inMovie = false
+    private var lastBlockedExternalOverlays = false
     private let menuButton = UIButton(type: .system)
     private let menuPanel = UIStackView()
     private let virtualToggle = UIButton(type: .system)
@@ -198,7 +199,7 @@ final class RuntimeGamepad: UIView {
         case Int32(INPUT_EMU_TOGGLE_VPAD.rawValue): toggleVirtual()
         case Int32(INPUT_EMU_OPEN_MENU.rawValue): toggleMenu()
         case Int32(INPUT_EMU_OPEN_EDITOR.rawValue): openEditor()
-        case Int32(INPUT_EMU_SCREENSHOT.rawValue) where engine == .system3: saveScreenshot()
+        case Int32(INPUT_EMU_SCREENSHOT.rawValue): saveScreenshot()
         default: break
         }
     }
@@ -210,6 +211,15 @@ final class RuntimeGamepad: UIView {
         controls.forEach { $0.isHidden = hideControls }
         menuButton.isHidden = inMovie || modalOpen
         if !menuPanel.isHidden || modalOpen { cursorView.isHidden = true }
+        let blockExternalOverlays = inMovie || !menuPanel.isHidden || modalOpen
+        if blockExternalOverlays != lastBlockedExternalOverlays {
+            lastBlockedExternalOverlays = blockExternalOverlays
+            NotificationCenter.default.post(
+                name: .aliceHubRuntimeOverlayBlockChanged,
+                object: nil,
+                userInfo: ["blocked": blockExternalOverlays]
+            )
+        }
     }
 
     @objc private func releaseInputs() {
@@ -219,11 +229,14 @@ final class RuntimeGamepad: UIView {
     }
 
     private func saveScreenshot() {
-        guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
-        let folder = documents.appendingPathComponent("Screenshots", isDirectory: true)
-        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else { return }
-        let file = folder.appendingPathComponent("System35-\(UUID().uuidString).bmp")
-        _ = file.path.withCString { xsystem35_save_screenshot($0) }
+        NotificationCenter.default.post(
+            name: .aliceHubTriggerCleanScreenshot,
+            object: window?.rootViewController,
+            userInfo: [
+                "engine": ModifierBridge.modifierEngine(for: engine).rawValue,
+                "gameTitle": game,
+            ]
+        )
     }
 
     private func openTouchGuide() {
@@ -258,6 +271,9 @@ final class RuntimeGamepad: UIView {
             if let wand = self.window?.rootViewController?.view.viewWithTag(0x4D4F44) {
                 wand.superview?.bringSubviewToFront(wand)
             }
+            if let shot = self.window?.rootViewController?.view.viewWithTag(0x534352) {
+                shot.superview?.bringSubviewToFront(shot)
+            }
             self.refreshVisibility()
         }
     }
@@ -287,6 +303,12 @@ final class RuntimeGamepad: UIView {
             }
             self.profile = self.store.active(self.game)
             self.applyProfile()
+            if let wand = self.window?.rootViewController?.view.viewWithTag(0x4D4F44) {
+                wand.superview?.bringSubviewToFront(wand)
+            }
+            if let shot = self.window?.rootViewController?.view.viewWithTag(0x534352) {
+                shot.superview?.bringSubviewToFront(shot)
+            }
         }
     }
 
@@ -442,5 +464,23 @@ private final class TouchPadControl: UIView {
         backgroundColor = (highlighted ? UIColor.systemBlue : UIColor.black).withAlphaComponent(opacity)
         layer.borderColor = UIColor.white.withAlphaComponent(min(1, opacity * 1.4)).cgColor
         label.alpha = min(1, opacity * 1.6)
+    }
+}
+
+extension ModifierBridge {
+    static func modifierEngine(for engine: GameEngine) -> ModifierEngine {
+        switch engine {
+        case .system4: return .system4
+        case .system3: return .system35
+        case .legacySystem3: return .system3
+        }
+    }
+
+    static func captureCleanScreenshot(engine: GameEngine, gameTitle: String, directory: URL? = nil) -> CleanScreenshotResult {
+        captureCleanScreenshot(engine: modifierEngine(for: engine), gameTitle: gameTitle, directory: directory)
+    }
+
+    static func captureCleanScreenshotAsync(engine: GameEngine, gameTitle: String, directory: URL? = nil) async -> CleanScreenshotResult {
+        await captureCleanScreenshotAsync(engine: modifierEngine(for: engine), gameTitle: gameTitle, directory: directory)
     }
 }

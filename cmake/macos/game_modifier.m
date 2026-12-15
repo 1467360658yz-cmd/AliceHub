@@ -10,6 +10,7 @@ extern void alicehub_s3_set_game_locks(const char *game_id, int mask);
 extern int alicehub_s3_get_game_locks(const char *game_id);
 extern void alicehub_s3_apply_action(const char *action_spec);
 extern void alicehub_s3_request_restart(void);
+extern bool alicehub_s3_save_screenshot(const char *path);
 #else
 #include "../../xsystem35/src/xsystem35_main.h"
 #endif
@@ -85,6 +86,17 @@ static NSDictionary *jsonReply(char *raw, NSString *fallback) {
     return @{@"json": (s && s.length > 0) ? s : fallback};
 }
 
+#if !defined(ALICEHUB_MODIFIER_SYSTEM4)
+static NSDictionary *screenshotReply(bool ok, NSString *path) {
+    NSDictionary *payload = ok
+        ? @{@"ok": @YES, @"path": path ?: @""}
+        : @{@"ok": @NO, @"error": @"capture_failed"};
+    NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    NSString *json = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+    return @{@"json": json ?: @"{\"ok\":false,\"error\":\"capture_failed\"}"};
+}
+#endif
+
 static int optInt(NSDictionary *q, NSString *key, int fallback) {
     return [q[key] isKindOfClass:NSNumber.class] ? [q[key] intValue] : fallback;
 }
@@ -133,6 +145,10 @@ static NSDictionary *handle(NSDictionary *q) {
     else if ([op isEqual:@"quicksaveSave"]) return jsonReply(modifier_api_quicksave_save(optInt(q, @"slot", 0)), @"{\"ok\":false,\"error\":\"failed\"}");
     else if ([op isEqual:@"quicksaveLoad"]) return jsonReply(modifier_api_quicksave_load(optInt(q, @"slot", 0)), @"{\"ok\":false,\"error\":\"failed\"}");
     else if ([op isEqual:@"quicksaveDelete"]) return jsonReply(modifier_api_quicksave_delete(optInt(q, @"slot", 0)), @"{\"ok\":false,\"error\":\"failed\"}");
+    else if ([op isEqual:@"screenshot"]) {
+        if (![q[@"path"] isKindOfClass:NSString.class] || ![q[@"path"] length]) return @{@"error":@"Missing path"};
+        return jsonReply(modifier_api_save_screenshot([q[@"path"] UTF8String]), @"{\"ok\":false,\"error\":\"failed\"}");
+    }
     else return @{@"error":@"Unsupported operation"};
 #elif defined(ALICEHUB_MODIFIER_SYSTEM3)
     if ([op isEqual:@"getGameLocks"]) {
@@ -153,6 +169,9 @@ static NSDictionary *handle(NSDictionary *q) {
         alicehub_s3_apply_action([q[@"action"] UTF8String]);
     } else if ([op isEqual:@"restart"]) {
         alicehub_s3_request_restart();
+    } else if ([op isEqual:@"screenshot"]) {
+        if (![q[@"path"] isKindOfClass:NSString.class] || ![q[@"path"] length]) return @{@"error":@"Missing path"};
+        return screenshotReply(alicehub_s3_save_screenshot([q[@"path"] UTF8String]), q[@"path"]);
     } else return @{@"error":@"Unsupported operation"};
 #else
     if ([op isEqual:@"getLocks"]) value = @(xsystem35_modifier_get_locks());
@@ -176,6 +195,10 @@ static NSDictionary *handle(NSDictionary *q) {
     else if ([op isEqual:@"scale"]) xsystem35_set_font_scale(optInt(q, @"font", 100));
     else if ([op isEqual:@"reloadUpscaler"]) xsystem35_reload_upscaler();
     else if ([op isEqual:@"gamepad"] && [q[@"json"] isKindOfClass:NSString.class]) xsystem35_set_gamepad_config_json([q[@"json"] UTF8String]);
+    else if ([op isEqual:@"screenshot"]) {
+        if (![q[@"path"] isKindOfClass:NSString.class] || ![q[@"path"] length]) return @{@"error":@"Missing path"};
+        return screenshotReply(xsystem35_save_screenshot([q[@"path"] UTF8String]), q[@"path"]);
+    }
     else return @{@"error":@"Unsupported operation"};
 #endif
     return @{@"value":value};

@@ -4,6 +4,7 @@
 // ported to POSIX in cmake/linux/game_modifier_posix.c): the launcher writes
 // modifier-request.json {id, op, expires, ...} into $ALICEHUB_RUNTIME_IPC_DIR and the engine
 // answers in modifier-response.json. All VM changes go through the engines' queued modifier API.
+#include <QDateTime>
 #include <QJsonObject>
 #include <QObject>
 #include <QPointer>
@@ -30,6 +31,12 @@ int clampSpeed(int speed);                          // 50..500, as RuntimeContro
 int clampFontScale(int percent);                    // 75..160
 int clampScrollbarScale(int percent);               // 75..300
 bool syncSystem4UiScale(const QString &root, const QString &gameKey, int fontScale, int scrollbarScale);
+QString sanitizeScreenshotTitle(const QString &title);
+QString screenshotExtension(int engine);            // .png for system4 (2), .bmp for system35 (1) / system3 (0)
+QString screenshotDirectory(const QString &dataRoot, const QString &preferredPicturesDir = QString());
+QString screenshotOutputPath(const QString &title, int engine, const QString &dataRoot,
+                             const QString &preferredPicturesDir = QString(),
+                             const QDateTime &timestamp = QDateTime());
 }
 
 // Modifier presets (locks, quick actions, resource / character fields) generated from
@@ -99,6 +106,8 @@ class RuntimeSession : public QObject
     Q_PROPERTY(QVariantMap audioMixer READ audioMixer NOTIFY changed)    // supported, initialized, hasVoice, master, bgm, se, voice, muteMask
     Q_PROPERTY(QVariantMap quickSave READ quickSave NOTIFY changed)      // supported, maxSlots, ainSig, slots
     Q_PROPERTY(bool quickSaveBusy READ quickSaveBusy NOTIFY changed)
+    Q_PROPERTY(bool screenshotBusy READ screenshotBusy NOTIFY screenshotBusyChanged)
+    Q_PROPERTY(QString screenshotStatus READ screenshotStatus NOTIFY screenshotStatusChanged)
 public:
     RuntimeSession(const QString &title, int engine, const QString &gameDir, const QString &instanceId,
                    const QString &root, const QString &ipcDir, const QString &perfFile, QObject *parent = nullptr);
@@ -130,6 +139,8 @@ public:
     QVariantMap audioMixer() const { return m_audioMixer; }
     QVariantMap quickSave() const { return m_quickSave; }
     bool quickSaveBusy() const { return m_quickSaveBusy; }
+    bool screenshotBusy() const { return m_screenshotBusy; }
+    QString screenshotStatus() const { return m_screenshotStatus; }
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void setSpeed(int percent);
@@ -152,6 +163,8 @@ public:
     Q_INVOKABLE void quickSaveSlot(int slot);
     Q_INVOKABLE void quickLoadSlot(int slot);
     Q_INVOKABLE void deleteQuickSaveSlot(int slot);
+    Q_INVOKABLE void takeScreenshot();
+    void takeScreenshotWithPicturesDir(const QString &preferredPicturesDir);
     void readPerf();                                       // ALICEHUB_PERF_TELEMETRY_FILE
     void applySnapshot(const QJsonObject &o);              // public for tests
     RuntimeClient *client() { return &m_client; }
@@ -160,6 +173,9 @@ signals:
     void perfChanged();
     void feedbackChanged();
     void uiScaleChanged();
+    void screenshotBusyChanged();
+    void screenshotStatusChanged();
+    void screenshotCompleted(bool ok, const QString &message);
 private:
     void say(bool ok, const QString &zh, const QString &en, const QString &ja);
     void sayQuickSaveError(const QString &code);
@@ -167,12 +183,12 @@ private:
     void applyQuickSaveJson(const QString &raw);
     void action(const QJsonObject &action, const QString &okZh, const QString &okEn, const QString &okJa);
     QString lang() const;
-    QString m_title, m_gameDir, m_instance, m_root, m_perfFile, m_liveGame, m_feedback;
+    QString m_title, m_gameDir, m_instance, m_root, m_perfFile, m_liveGame, m_feedback, m_screenshotStatus;
     int m_engine;
     qint64 m_pid = 0;
     RuntimeClient m_client;
     QTimer m_poll, m_perfTimer;
-    bool m_connected = false, m_active = false, m_skip = false, m_movie = false, m_hidden = false, m_feedbackOk = true, m_quickSaveBusy = false;
+    bool m_connected = false, m_active = false, m_skip = false, m_movie = false, m_hidden = false, m_feedbackOk = true, m_quickSaveBusy = false, m_screenshotBusy = false;
     int m_speed = 100, m_locks = 0, m_failures = 0, m_fontScale = 100, m_scrollbarScale = 100;
     QVariantMap m_state, m_perf, m_audioMixer, m_quickSave;
     QVariantList m_chars;

@@ -124,10 +124,22 @@ Kirigami.ScrollablePage {
     Connections {
         target: page.session
         function onChanged() { page.syncMixer(false) }
+        function onScreenshotCompleted(ok, message) {
+            if (message && message.length > 0 && applicationWindow())
+                applicationWindow().showMessage(message)
+        }
     }
 
     actions: [
         Kirigami.Action { text: I18n.tr("返回", "Back", "戻る"); icon.name: "go-previous"; displayHint: Kirigami.DisplayHint.KeepVisible; onTriggered: applicationWindow().pageStack.layers.pop() },
+        Kirigami.Action {
+            text: I18n.tr("纯净截图", "Clean Screenshot", "クリーン撮影")
+            icon.name: "camera-photo-symbolic"
+            displayHint: Kirigami.DisplayHint.KeepVisible
+            visible: !!page.session
+            enabled: !!page.session && !page.session.screenshotBusy
+            onTriggered: if (page.session) page.session.takeScreenshot()
+        },
         Kirigami.Action {
             text: I18n.tr("刷新", "Refresh", "更新")
             icon.name: "view-refresh"
@@ -170,17 +182,47 @@ Kirigami.ScrollablePage {
         // ---- status + performance
         Kirigami.AbstractCard {
             Layout.fillWidth: true
-            contentItem: GridLayout {
-                columns: 4; columnSpacing: Kirigami.Units.largeSpacing
-                QQC2.Label { text: I18n.tr("状态", "Status", "状態"); opacity: 0.7 }
-                QQC2.Label { text: page.session && page.session.connected ? I18n.tr("已连接", "Connected", "接続済み") + (page.session.hidden ? " · " + I18n.tr("已隐藏", "hidden", "非表示") : "") : I18n.tr("未连接", "Not connected", "未接続")
-                    color: page.session && page.session.connected ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.neutralTextColor }
-                QQC2.Label { text: I18n.tr("修改器游戏", "Modifier game", "モディファイア対象"); opacity: 0.7 }
-                QQC2.Label { text: page.def.name ? page.def.name + " (" + page.session.liveGame + ")" : (page.session && page.session.liveGame) || "—" }
-                QQC2.Label { text: "PID"; opacity: 0.7 }
-                QQC2.Label { text: page.session ? String(page.session.pid) : "—" }
-                QQC2.Label { text: I18n.tr("摘要", "Summary", "概要"); opacity: 0.7 }
-                QQC2.Label { text: (page.session && page.session.summary) || "—"; Layout.fillWidth: true; elide: Text.ElideRight }
+            contentItem: ColumnLayout {
+                spacing: Kirigami.Units.smallSpacing
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 4; columnSpacing: Kirigami.Units.largeSpacing
+                    QQC2.Label { text: I18n.tr("状态", "Status", "状態"); opacity: 0.7 }
+                    QQC2.Label { text: page.session && page.session.connected ? I18n.tr("已连接", "Connected", "接続済み") + (page.session.hidden ? " · " + I18n.tr("已隐藏", "hidden", "非表示") : "") : I18n.tr("未连接", "Not connected", "未接続")
+                        color: page.session && page.session.connected ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.neutralTextColor }
+                    QQC2.Label { text: I18n.tr("修改器游戏", "Modifier game", "モディファイア対象"); opacity: 0.7 }
+                    QQC2.Label { text: page.def.name ? page.def.name + " (" + page.session.liveGame + ")" : (page.session && page.session.liveGame) || "—" }
+                    QQC2.Label { text: "PID"; opacity: 0.7 }
+                    QQC2.Label { text: page.session ? String(page.session.pid) : "—" }
+                    QQC2.Label { text: I18n.tr("摘要", "Summary", "概要"); opacity: 0.7 }
+                    QQC2.Label { text: (page.session && page.session.summary) || "—"; Layout.fillWidth: true; elide: Text.ElideRight }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.smallSpacing
+                    visible: !!page.session
+                    QQC2.Button {
+                        text: I18n.tr("纯净截图", "Clean Screenshot", "クリーン撮影")
+                        icon.name: "camera-photo-symbolic"
+                        enabled: !!page.session && !page.session.screenshotBusy
+                        QQC2.ToolTip.text: I18n.tr("一键截取纯净游戏画面（不含浮窗）", "One-tap clean screenshot (game frame only)", "ワンタップでゲーム画面のみをクリーン撮影")
+                        QQC2.ToolTip.visible: hovered
+                        onClicked: if (page.session) page.session.takeScreenshot()
+                    }
+                    QQC2.BusyIndicator {
+                        running: !!page.session && page.session.screenshotBusy
+                        visible: running
+                        implicitWidth: Kirigami.Units.iconSizes.small
+                        implicitHeight: implicitWidth
+                    }
+                    QQC2.Label {
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        opacity: 0.75
+                        visible: !!page.session && page.session.screenshotStatus.length > 0
+                        text: page.session ? page.session.screenshotStatus : ""
+                    }
+                }
             }
         }
         PerfHud { Layout.fillWidth: true; perf: page.session ? page.session.perf : ({}) ; visible: !!page.session && page.session.perf.fps !== undefined }

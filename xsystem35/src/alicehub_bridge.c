@@ -847,12 +847,6 @@ void alicehub_bridge_reset(void) {
 	pthread_mutex_unlock(&bridge_lock);
 }
 
-#ifdef ALICEHUB_IOS
-bool xsystem35_save_screenshot(const char *path) {
-	return save_screenshot(path);
-}
-#endif
-
 #ifdef __ANDROID__
 JNIEXPORT void JNICALL
 Java_io_github_kichikuou_xsystem4_GamepadBridge_nativeSetGamepadConfigJson(

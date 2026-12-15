@@ -100,7 +100,7 @@ import AppKit
                     ModifierBridge.clearDisplayScaleGame()
                 }
                 self.activeEntryID = entry.id
-                let rootView = MacModifierWindowContent(client: client, gameID: gameID) { [weak self] in
+                let rootView = MacModifierWindowContent(client: client, gameID: gameID, gameTitle: entry.name) { [weak self] in
                     self?.close()
                 }
                 let controller = NSHostingController(rootView: rootView)
@@ -150,11 +150,12 @@ import AppKit
 private struct MacModifierWindowContent: View {
     let client: MacModifierClient
     let gameID: String
+    let gameTitle: String
     let onDismiss: () -> Void
     @AppStorage(HubLanguage.storageKey) private var language = HubLanguage.system.rawValue
 
     var body: some View {
-        MacModifierPanel(client: client, gameID: gameID, onDismiss: onDismiss)
+        MacModifierPanel(client: client, gameID: gameID, gameTitle: gameTitle, onDismiss: onDismiss)
             .environment(\.locale, (HubLanguage(rawValue: language) ?? .system).locale)
     }
 }
@@ -162,15 +163,28 @@ private struct MacModifierWindowContent: View {
 struct MacModifierPanel: View {
     let client: MacModifierClient
     let gameID: String
+    var gameTitle: String = ""
     var onDismiss: () -> Void = {}
     @State private var failure = false
     @State private var speed = 100
     @State private var skip = false
     @State private var scale: GameDisplayScale?
+    @State private var capturingScreenshot = false
+    @State private var screenshotToast: String?
+    @State private var screenshotToastIsError = false
+    @State private var toastDismissTask: Task<Void, Never>?
+
+    private var resolvedGameTitle: String {
+        let trimmed = gameTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        let leaf = URL(fileURLWithPath: gameID).lastPathComponent
+        return leaf.isEmpty ? "Game" : leaf
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            if client.engine == "system4" || client.engine == "system35" {
-                HStack {
+            HStack(spacing: 12) {
+                if client.engine == "system4" || client.engine == "system35" {
                     Toggle(macLocalized("Ctrl 快進"), isOn: Binding(get: { skip }, set: { skip = $0; MacModifierClient.sendAsync("skip", ["enabled": $0]) }))
                     Spacer()
                     Text(macLocalized("遊戲倍速") + " · " + String(format: "%.2f×", Double(speed) / 100))
@@ -178,14 +192,63 @@ struct MacModifierPanel: View {
                         speed = Int($0)
                         MacModifierClient.sendCoalesced(key: "speed", op: "speed", ["speed": speed])
                         UserDefaults.standard.set(speed, forKey: "modifier.speed." + gameID)
-                    }), in: 50...500, step: 1).frame(width: 200)
-
-                }.padding()
-                Divider()
+                    }), in: 50...500, step: 1).frame(width: 180)
+                } else {
+                    Spacer()
+                }
+                Button {
+                    takeCleanScreenshot()
+                } label: {
+                    if capturingScreenshot {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text(macLocalized("正在截圖…"))
+                        }
+                    } else {
+                        Label(macLocalized("一鍵純淨截圖"), systemImage: "camera.fill")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(capturingScreenshot)
             }
+            .padding(.horizontal)
+            .padding(.vertical, 10)
+            Divider()
             ModifierView(dismiss: onDismiss, editScale: { _, value in scale = value })
         }
+            .overlay(alignment: .bottom) {
+                if let toast = screenshotToast {
+                    HStack(spacing: 8) {
+                        Image(systemName: screenshotToastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .foregroundColor(screenshotToastIsError ? .white : .green)
+                        Text(toast)
+                            .font(.callout.weight(.medium))
+                            .foregroundColor(.white)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(screenshotToastIsError ? Color.red.opacity(0.88) : Color.black.opacity(0.82))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Color.white.opacity(0.2), lineWidth: 0.5)
+                    )
+                    .shadow(radius: 6)
+                    .padding(.bottom, 16)
+                    .padding(.horizontal, 24)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                }
+            }
             .frame(width: min(900, (NSScreen.main?.visibleFrame.width ?? 1100) - 120), height: min(720, (NSScreen.main?.visibleFrame.height ?? 900) - 120))
+            .onDisappear {
+                toastDismissTask?.cancel()
+            }
             .task {
                 guard client.engine == "system4" || client.engine == "system35" else { return }
                 let controls: [String: Any]? = await withCheckedContinuation { continuation in
@@ -220,5 +283,42 @@ struct MacModifierPanel: View {
                 .modifier(HubAppearanceModifier())
                 .interactiveDismissDisabled()
             }
+    }
+
+    private func takeCleanScreenshot() {
+        guard !capturingScreenshot else { return }
+        capturingScreenshot = true
+        let targetClient = client
+        let title = resolvedGameTitle
+        Task { @MainActor in
+            let result = await targetClient.takeCleanScreenshot(gameTitle: title)
+            capturingScreenshot = false
+            if result.ok {
+                let fileName = result.fileName ?? ""
+                let msg = fileName.isEmpty
+                    ? macLocalized("純淨截圖已儲存")
+                    : macLocalized("純淨截圖已儲存") + " · " + fileName
+                showToast(msg, isError: false)
+            } else {
+                let detail = result.error.map { " (\($0))" } ?? ""
+                showToast(macLocalized("純淨截圖失敗") + detail, isError: true)
+            }
+        }
+    }
+
+    @MainActor
+    private func showToast(_ message: String, isError: Bool) {
+        toastDismissTask?.cancel()
+        withAnimation(.easeOut(duration: 0.15)) {
+            screenshotToast = message
+            screenshotToastIsError = isError
+        }
+        toastDismissTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.2)) {
+                screenshotToast = nil
+            }
+        }
     }
 }

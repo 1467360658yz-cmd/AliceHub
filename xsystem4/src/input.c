@@ -3715,6 +3715,7 @@ void input_reset_after_runtime_menu(void)
 void handle_events(void)
 {
 	mixer_flush_state(false);
+	screenshot_service_pending();
 	s_last_handle_events_tick = SDL_GetTicks();
 	s_has_handled_events = true;
 #if defined(ALICEHUB_RUNTIME_MENU) || defined(__SWITCH__)

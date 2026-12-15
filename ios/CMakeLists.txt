@@ -170,7 +170,7 @@ function(isolate_engine name)
     endforeach()
   elseif(name STREQUAL "system3")
     foreach(symbol current_game live_state_json set_game_locks get_game_locks
-        apply_action request_restart)
+        apply_action request_restart save_screenshot)
       list(APPEND exports -Wl,-exported_symbol,_alicehub_s3_${symbol})
     endforeach()
   endif()

@@ -35,6 +35,8 @@ var sys4UiScale = (font: Int32(100), scrollbar: Int32(100))
 var sys35FontScale: Int32 = 100
 var sys35UpscalerReloadCount = 0
 var quickSaveOps: [String] = []
+var screenshotCalls: [(engine: String, path: String)] = []
+var screenshotShouldFail = false
 func xsystem35_modifier_live_state() -> UnsafeMutablePointer<CChar>? { system35Reply.flatMap { strdup($0) } }
 func xsystem35_modifier_apply_action(_ action: UnsafePointer<CChar>!) { sys35Actions.append(String(cString: action)) }
 func xsystem35_clear_virtual_inputs() { sys35ClearedInputs += 1 }
@@ -51,6 +53,25 @@ func xsystem35_get_audio_mixer_json() -> UnsafeMutablePointer<CChar>? {
 func xsystem35_set_font_scale(_ font_pct: Int32) { sys35FontScale = font_pct }
 func xsystem35_get_font_scale() -> Int32 { sys35FontScale }
 func xsystem35_reload_upscaler() { sys35UpscalerReloadCount += 1 }
+func xsystem35_save_screenshot(_ path: UnsafePointer<CChar>!) -> Bool {
+    let p = String(cString: path)
+    screenshotCalls.append(("system35", p))
+    return !screenshotShouldFail
+}
+func modifier_api_save_screenshot(_ path: UnsafePointer<CChar>!) -> UnsafeMutablePointer<CChar>? {
+    let p = String(cString: path)
+    screenshotCalls.append(("system4", p))
+    if screenshotShouldFail {
+        return strdup("{\"ok\":false,\"error\":\"timeout\"}")
+    }
+    let escaped = p.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+    return strdup("{\"ok\":true,\"path\":\"\(escaped)\"}")
+}
+func alicehub_s3_save_screenshot(_ path: UnsafePointer<CChar>!) -> Bool {
+    let p = String(cString: path)
+    screenshotCalls.append(("system3", p))
+    return !screenshotShouldFail
+}
 func modifier_api_restart_game() { sys4RestartCount += 1 }
 func modifier_api_set_game_speed(_ speed: Int32) { sys4Speed = speed }
 func modifier_api_get_game_speed() -> Int32 { sys4Speed }
@@ -620,6 +641,64 @@ struct ModifierChecks {
         precondition(ModifierBridge.displayScaleGame == nil && ModifierBridge.displayScaleEngine == nil)
         ModifierBridge.applyDisplayScale(for: scaleGame35, preview: (.font, 110))
         precondition(sys35FontScale == 160)
+
+        // Clean screenshot helpers, naming, native engine dispatch, and floating overlay preferences
+        precondition(ModifierBridge.screenshotFileExtension(for: .system4) == "png")
+        precondition(ModifierBridge.screenshotFileExtension(for: .system35) == "bmp")
+        precondition(ModifierBridge.screenshotFileExtension(for: .system3) == "bmp")
+        precondition(ModifierBridge.sanitizeScreenshotTitle("  Rance X: Final / Part*1  ") == "Rance_X_Final_Part_1")
+        precondition(ModifierBridge.sanitizeScreenshotTitle("   ///   ") == "Game")
+        precondition(ModifierBridge.sanitizeScreenshotTitle("兰斯10") == "兰斯10")
+        let fixedDate = Date(timeIntervalSince1970: 1_700_000_000.123)
+        let name4 = ModifierBridge.makeScreenshotFileName(engine: .system4, gameTitle: "Rance 10", date: fixedDate)
+        let name35 = ModifierBridge.makeScreenshotFileName(engine: .system35, gameTitle: "Kichikuou", date: fixedDate)
+        let name3 = ModifierBridge.makeScreenshotFileName(engine: .system3, gameTitle: "Rance 4.1", date: fixedDate)
+        precondition(name4.hasPrefix("AliceHub_Rance_10_") && name4.hasSuffix(".png"))
+        precondition(name35.hasPrefix("AliceHub_Kichikuou_") && name35.hasSuffix(".bmp"))
+        precondition(name3.hasPrefix("AliceHub_Rance_4.1_") && name3.hasSuffix(".bmp"))
+
+        let parsedShotOk = CleanScreenshotResult.parse("{\"ok\":true,\"path\":\"/tmp/a.png\"}")
+        precondition(parsedShotOk.ok && parsedShotOk.path == "/tmp/a.png" && parsedShotOk.fileName == "a.png" && parsedShotOk.error == nil)
+        let parsedShotFail = CleanScreenshotResult.parse("{\"ok\":false,\"error\":\"busy\"}")
+        precondition(!parsedShotFail.ok && parsedShotFail.path == nil && parsedShotFail.error == "busy")
+
+        let shotDir = root.appendingPathComponent("CleanScreenshots", isDirectory: true)
+        var savedCallbacks: [String] = []
+        ModifierBridge.onCleanScreenshotSaved = { savedCallbacks.append($0) }
+        defer { ModifierBridge.onCleanScreenshotSaved = nil }
+
+        let shot4 = await ModifierBridge.captureCleanScreenshotAsync(engine: .system4, gameTitle: "Rance 10", directory: shotDir)
+        precondition(shot4.ok && shot4.error == nil && shot4.fileName?.hasSuffix(".png") == true)
+        let shot35 = await ModifierBridge.captureCleanScreenshotAsync(engine: .system35, gameTitle: "Kichikuou", directory: shotDir)
+        precondition(shot35.ok && shot35.error == nil && shot35.fileName?.hasSuffix(".bmp") == true)
+        let shot3 = await ModifierBridge.captureCleanScreenshotAsync(engine: .system3, gameTitle: "Rance 4.1", directory: shotDir)
+        precondition(shot3.ok && shot3.error == nil && shot3.fileName?.hasSuffix(".bmp") == true)
+        precondition(screenshotCalls.map(\.engine) == ["system4", "system35", "system3"])
+        precondition(FileManager.default.fileExists(atPath: shotDir.path))
+        precondition(savedCallbacks.count == 3)
+
+        screenshotShouldFail = true
+        let failedShot4 = await ModifierBridge.captureCleanScreenshotAsync(engine: .system4, gameTitle: "Rance 10", directory: shotDir)
+        precondition(!failedShot4.ok && failedShot4.error == "timeout")
+        let failedShot35 = ModifierBridge.captureCleanScreenshot(engine: .system35, gameTitle: "Kichikuou", directory: shotDir)
+        precondition(!failedShot35.ok && failedShot35.error == "capture_failed")
+        let failedShot3 = ModifierBridge.captureCleanScreenshot(engine: .system3, gameTitle: "Rance 4.1", directory: shotDir)
+        precondition(!failedShot3.ok && failedShot3.error == "capture_failed")
+        screenshotShouldFail = false
+
+        let prefSuiteName = "AliceHubScreenshotPrefCheck-\(UUID().uuidString)"
+        let prefDefaults = UserDefaults(suiteName: prefSuiteName)!
+        defer { prefDefaults.removePersistentDomain(forName: prefSuiteName) }
+        precondition(!ModifierBridge.isScreenshotOverlayEnabled(defaults: prefDefaults))
+        precondition(ModifierBridge.screenshotOverlayPosition(defaults: prefDefaults) == nil)
+        ModifierBridge.setScreenshotOverlayEnabled(true, defaults: prefDefaults)
+        precondition(ModifierBridge.isScreenshotOverlayEnabled(defaults: prefDefaults))
+        ModifierBridge.saveScreenshotOverlayPosition(x: -0.5, y: 1.8, defaults: prefDefaults)
+        let clampedPos = ModifierBridge.screenshotOverlayPosition(defaults: prefDefaults)
+        precondition(clampedPos?.x == 0.0 && clampedPos?.y == 1.0)
+        ModifierBridge.saveScreenshotOverlayPosition(x: 0.25, y: 0.75, defaults: prefDefaults)
+        let exactPos = ModifierBridge.screenshotOverlayPosition(defaults: prefDefaults)
+        precondition(exactPos?.x == 0.25 && exactPos?.y == 0.75)
 
         print("ModifierChecks passed")
     }

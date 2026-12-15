@@ -54,6 +54,21 @@ import Foundation
         let qsDel4 = parseJSON(await MacModifierClient.quickSaveOp("quicksaveDelete", slot: 2, timeout: 3.0))
         precondition(qsDel4["ok"] as? Bool == true && qsDel4["slot"] as? Int == 2)
 
+        let shotDir = FileManager.default.temporaryDirectory.appendingPathComponent("AliceHubShotCheck-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: shotDir) }
+        try FileManager.default.createDirectory(at: shotDir, withIntermediateDirectories: true)
+        let directShotPath = shotDir.appendingPathComponent("direct.png").path
+        let directShot = try await first.takeScreenshot(path: directShotPath)
+        precondition(directShot.ok && directShot.path == directShotPath && directShot.error == nil)
+        precondition(FileManager.default.fileExists(atPath: directShotPath))
+        let emptyPathShot = try await first.takeScreenshot(path: "")
+        precondition(!emptyPathShot.ok && emptyPathShot.error == "invalid_path")
+        let clean4 = await first.takeCleanScreenshot(gameTitle: "Rance X / Test", directory: shotDir)
+        precondition(clean4.ok && clean4.error == nil)
+        let clean4Name = clean4.fileName ?? ""
+        precondition(clean4Name.hasPrefix("AliceHub_Rance_X_Test_") && clean4Name.hasSuffix(".png"))
+        precondition(clean4.path.map { FileManager.default.fileExists(atPath: $0) } == true)
+
         MacModifierClient.current = second
         MacModifierClient.send("setLocks", ["mask": 12])
         precondition(MacModifierClient.number("getLocks") == 12)
@@ -113,6 +128,12 @@ import Foundation
         }
         precondition(actionsAfterReload == actionsBeforeReload + 1, "System 3.5 reloadUpscaler IPC did not converge (before=\(actionsBeforeReload), after=\(actionsAfterReload))")
 
+        let clean35 = await second.takeCleanScreenshot(gameTitle: "Kichikuou", directory: shotDir)
+        precondition(clean35.ok && clean35.error == nil)
+        let clean35Name = clean35.fileName ?? ""
+        precondition(clean35Name.hasPrefix("AliceHub_Kichikuou_") && clean35Name.hasSuffix(".bmp"))
+        precondition(clean35.path.map { FileManager.default.fileExists(atPath: $0) } == true)
+
         if CommandLine.arguments.count > 3 {
             let third = try MacModifierClient.connect(directory: URL(fileURLWithPath: CommandLine.arguments[3]))
             precondition(third.engine == "system3" && third.gameID == "rance41")
@@ -122,6 +143,11 @@ import Foundation
             precondition(MacModifierClient.number("getGameLocks", ["gameID": "rance41"]) == 3)
             MacModifierClient.send("action3", ["action": "r41_heal"])
             MacModifierClient.send("restart")
+            let clean3 = await third.takeCleanScreenshot(gameTitle: "Rance 4.1", directory: shotDir)
+            precondition(clean3.ok && clean3.error == nil)
+            let clean3Name = clean3.fileName ?? ""
+            precondition(clean3Name.hasPrefix("AliceHub_Rance_4.1_") && clean3Name.hasSuffix(".bmp"))
+            precondition(clean3.path.map { FileManager.default.fileExists(atPath: $0) } == true)
         }
 
         let retained = try first.request("getLocks", ["game": 6])
@@ -132,6 +158,8 @@ import Foundation
         precondition(MacModifierClient.readJSON("getAudioMixer") == nil)
         let nilAsyncMix = await MacModifierClient.readJSONAsync("getAudioMixer")
         precondition(nilAsyncMix == nil)
-        print("PASS: Swift client routing, System 3.5 speed/skip, System 3 modifiers, gamepad hot-reload, audio mixer & quicksave IPC, retained endpoint isolation, and closed selection")
+        let disconnectedShot = await MacModifierClient.takeCleanScreenshot(gameTitle: "Test", directory: shotDir)
+        precondition(!disconnectedShot.ok && disconnectedShot.error == "not_connected")
+        print("PASS: Swift client routing, System 3.5 speed/skip, System 3 modifiers, gamepad hot-reload, audio mixer, quicksave & clean screenshot IPC, retained endpoint isolation, and closed selection")
     }
 }
