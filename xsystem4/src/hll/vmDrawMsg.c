@@ -14,8 +14,10 @@
  * along with this program; if not, see <http://gnu.org/licenses/>.
  */
 
+#include <math.h>
 #include "system4.h"
 #include "system4/string.h"
+#include "system4/utfsjis.h"
 
 #include "gfx/font.h"
 #include "hll.h"
@@ -145,6 +147,9 @@ static int vmDrawMsg_Draw(int handle)
 
 	char *s = dm->text->text;
 	const int line_space = 2;
+#ifdef SYSTEM4_FONT_H
+	int font_pct = gfx_get_modifier_font_scale();
+#endif
 	while (*s) {
 		int skiplen = 0, a1, a2, a3, a4, a5, a6;
 		if (*s != '<') {
@@ -155,8 +160,105 @@ static int vmDrawMsg_Draw(int handle)
 			} else {
 				skiplen = strlen(s);
 			}
+#ifdef SYSTEM4_FONT_H
+			struct text_style eff_ts = gfx_effective_text_style_pct(&dm->style.ts, font_pct);
+			int eff_h = max(1, (int)ceilf(text_style_height(&eff_ts)));
+			if (font_pct > 100 && dm->w > 0 && dm->h > 0) {
+				if (dm->pos.y >= 0 && dm->h - dm->pos.y > 0 && eff_h > dm->h - dm->pos.y) {
+					float pad = text_style_height(&eff_ts) - eff_ts.size;
+					float target = max(8.0f, (float)(dm->h - dm->pos.y) - pad);
+					if (target < eff_ts.size) {
+						eff_ts.size = target;
+						eff_ts.font_size = NULL;
+						eff_h = max(1, (int)ceilf(text_style_height(&eff_ts)));
+					}
+				}
+				int right_limit = dm->w - 4;
+				bool can_wrap = right_limit > dm->initial_pos.x + eff_h
+					&& dm->pos.y + eff_h * 2 + line_space <= dm->h;
+				if (!can_wrap && dm->pos.x >= 0 && dm->w - dm->pos.x > 0) {
+					int avail_w = dm->w - dm->pos.x;
+					float w = gfx_size_text(&eff_ts, s);
+					if (w > (float)avail_w) {
+						float base_sz = dm->style.ts.size;
+						float target = floorf(eff_ts.size * ((float)avail_w / w));
+						if (target < base_sz)
+							target = base_sz;
+						if (target < 8.0f)
+							target = 8.0f;
+						eff_ts.size = target;
+						eff_ts.font_size = NULL;
+						w = gfx_size_text(&eff_ts, s);
+						while (w > (float)avail_w && eff_ts.size > base_sz && eff_ts.size > 8.0f) {
+							eff_ts.size -= 1.0f;
+							eff_ts.font_size = NULL;
+							w = gfx_size_text(&eff_ts, s);
+						}
+					}
+				}
+				if (can_wrap) {
+					char *p = s;
+					while (*p) {
+						char *seg_start = p;
+						int seg_x = dm->pos.x;
+						while (*p) {
+							char ch[3] = { 0, 0, 0 };
+							char *next = sjis_skip_char(p);
+							size_t clen = (size_t)(next - p);
+							if (clen > 2)
+								clen = 2;
+							memcpy(ch, p, clen);
+							int ch_w = lroundf(gfx_size_char(&eff_ts, ch) + eff_ts.font_spacing);
+							int code = 0;
+							if ((unsigned char)ch[0] < 0x80)
+								code = (unsigned char)ch[0];
+							else
+								mai_sjis_char2unicode(ch, &code);
+							if (seg_x > dm->initial_pos.x && seg_x + ch_w > right_limit
+									&& !gfx_is_closing_punct(code)) {
+								break;
+							}
+							seg_x += ch_w;
+							p = next;
+						}
+						if (p == seg_start)
+							p = sjis_skip_char(p);
+						char saved = *p;
+						*p = '\0';
+						if (dm->style.drop_shadow) {
+							struct text_style ts = eff_ts;
+							ts.color = dm->style.drop_shadow_color;
+							struct vm_surface *sf = vm_surface_get(dm->surfaces[SURFACE_DROP_SHADOW]);
+							int x = dm->pos.x + dm->style.drop_shadow;
+							int y = dm->pos.y + dm->style.drop_shadow;
+							gfx_render_text(&sf->texture, x, y, seg_start, &ts, false);
+						}
+						if (dm->style.bold) {
+							struct text_style ts = eff_ts;
+							ts.bold_width = dm->style.bold;
+							ts.color = dm->style.bold_color;
+							struct vm_surface *sf = vm_surface_get(dm->surfaces[SURFACE_BOLD]);
+							gfx_render_text(&sf->texture, dm->pos.x, dm->pos.y, seg_start, &ts, false);
+						}
+						struct vm_surface *sf = vm_surface_get(dm->surfaces[SURFACE_TEXT]);
+						dm->pos.x += gfx_render_text(&sf->texture, dm->pos.x, dm->pos.y, seg_start, &eff_ts, false);
+						*p = saved;
+						if (*p) {
+							dm->pos.x = dm->initial_pos.x;
+							dm->pos.y += eff_h + line_space;
+						}
+					}
+					if (lb)
+						*lb = '<';
+					s += skiplen;
+					continue;
+				}
+			}
+#else
+			struct text_style eff_ts = dm->style.ts;
+#endif
 			if (dm->style.drop_shadow) {
-				struct text_style ts = dm->style.ts;
+				struct text_style ts = eff_ts;
 				ts.color = dm->style.drop_shadow_color;
 				struct vm_surface *sf = vm_surface_get(dm->surfaces[SURFACE_DROP_SHADOW]);
 				int x = dm->pos.x + dm->style.drop_shadow;
@@ -164,14 +266,14 @@ static int vmDrawMsg_Draw(int handle)
 				gfx_render_text(&sf->texture, x, y, s, &ts, false);
 			}
 			if (dm->style.bold) {
-				struct text_style ts = dm->style.ts;
+				struct text_style ts = eff_ts;
 				ts.bold_width = dm->style.bold;
 				ts.color = dm->style.bold_color;
 				struct vm_surface *sf = vm_surface_get(dm->surfaces[SURFACE_BOLD]);
 				gfx_render_text(&sf->texture, dm->pos.x, dm->pos.y, s, &ts, false);
 			}
 			struct vm_surface *sf = vm_surface_get(dm->surfaces[SURFACE_TEXT]);
-			dm->pos.x += gfx_render_text(&sf->texture, dm->pos.x, dm->pos.y, s, &dm->style.ts, false);
+			dm->pos.x += gfx_render_text(&sf->texture, dm->pos.x, dm->pos.y, s, &eff_ts, false);
 			if (lb)
 				*lb = '<';
 		} else if (sscanf(s, "<@C%d,%d,%d,%d,%d,%d>%n", &a1, &a2, &a3, &a4, &a5, &a6, &skiplen) == 6 && skiplen > 0) {
@@ -239,7 +341,11 @@ static int vmDrawMsg_Draw(int handle)
 		} else if (!strncmp(s, "<R>", 3)) {
 			skiplen = 3;
 			dm->pos.x = dm->initial_pos.x;
+#ifdef SYSTEM4_FONT_H
+			dm->pos.y += (int)ceilf(gfx_scale_modifier_font_size_pct(dm->style.ts.size, font_pct)) + line_space;
+#else
 			dm->pos.y += dm->style.ts.size + line_space;
+#endif
 		} else {
 			char *rb = strchr(s, '>');
 			if (rb) {

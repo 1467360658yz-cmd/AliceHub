@@ -731,12 +731,32 @@ static void sact_text_metrics_to_text_style(struct text_style *ts, union vm_valu
 	};
 }
 
+static bool sact_font_refresh_cb_registered = false;
+
+static void sact_refresh_live_font_scale(void)
+{
+	if (!sprites)
+		return;
+	if (sprites[-1] && sprites[-1]->text.nr_ops > 0)
+		sprite_text_refresh_font_scale(sprites[-1]);
+	for (int i = 0; i < nr_sprites; i++) {
+		struct sact_sprite *sp = sprites[i];
+		if (sp && sp->text.nr_ops > 0)
+			sprite_text_refresh_font_scale(sp);
+	}
+	scene_dirty();
+}
+
 int _sact_SP_TextDraw(int sp_no, struct string *text, struct text_style *ts)
 {
 	// XXX: In AliceSoft's implementation, this function succeeds even with
 	//      a negative sp_no...
 	struct sact_sprite *sp = sact_get_sprite(sp_no);
 	if (!sp || !sp->rect.w || !sp->rect.h) return 0;
+	if (!sact_font_refresh_cb_registered) {
+		sact_font_refresh_cb_registered = true;
+		gfx_register_font_scale_refresh_callback(sact_refresh_live_font_scale);
+	}
 	sprite_text_draw(sp, text, ts);
 	return 1;
 }

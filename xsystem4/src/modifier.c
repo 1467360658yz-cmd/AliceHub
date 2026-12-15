@@ -42,6 +42,7 @@
 #include "vm/page.h"
 #include "input.h"
 #include "modifier.h"
+#include "gfx/font.h"
 #include "parts.h"
 #include "sact.h"
 #include "sprite.h"
@@ -3709,6 +3710,7 @@ static void maybe_load_initial_modifier_config(void)
 		s_applied_font_scale_pct = font_pct;
 		s_applied_scrollbar_scale_pct = sb_pct;
 		parts_set_modifier_font_scale(font_pct);
+		gfx_set_modifier_font_scale(font_pct);
 		parts_set_modifier_scrollbar_scale(sb_pct);
 	}
 }
@@ -4322,6 +4324,7 @@ static void vm_execute_pending_action(const char *json_str)
 			g_font_scale_pct = fp;
 			g_has_ui_scale_init = true;
 			parts_set_modifier_font_scale(fp);
+			gfx_set_modifier_font_scale(fp);
 			scale_changed = true;
 		}
 	}
@@ -5423,6 +5426,7 @@ static void vm_apply_ui_scale_from_json(cJSON *act, bool *persist_cfg, int *save
 			g_font_scale_pct = fp;
 			g_has_ui_scale_init = true;
 			parts_set_modifier_font_scale(fp);
+			gfx_set_modifier_font_scale(fp);
 			if (persist_cfg) *persist_cfg = true;
 		}
 	}
@@ -7970,6 +7974,8 @@ void modifier_end_session(void)
 	vm_reset_rcs_session_state(true);
 	s_applied_font_scale_pct = 100;
 	s_applied_scrollbar_scale_pct = 100;
+	parts_set_modifier_font_scale(100);
+	gfx_set_modifier_font_scale(100);
 	s_game_config_ready = false;
 	s_game_config_loaded = false;
 	vm_idx_cache_invalidate();
@@ -9968,7 +9974,9 @@ void modifier_on_frame(void)
 		if (s_applied_font_scale_pct != desired_font_pct) {
 			s_applied_font_scale_pct = desired_font_pct;
 			parts_set_modifier_font_scale(desired_font_pct);
+			gfx_set_modifier_font_scale(desired_font_pct);
 			parts_refresh_live_font_scale();
+			gfx_refresh_live_font_scale();
 			ui_changed = true;
 		}
 		if (s_applied_scrollbar_scale_pct != desired_sb_pct) {
@@ -10112,7 +10120,9 @@ void modifier_on_frame(void)
 	if (s_applied_font_scale_pct != desired_font_pct) {
 		s_applied_font_scale_pct = desired_font_pct;
 		parts_set_modifier_font_scale(desired_font_pct);
+		gfx_set_modifier_font_scale(desired_font_pct);
 		parts_refresh_live_font_scale();
+		gfx_refresh_live_font_scale();
 		vm_clear_card_cache();
 		s_pending_live_ui_refresh = true;
 		did_streamer_sync = true;
