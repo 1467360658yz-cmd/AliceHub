@@ -25,11 +25,14 @@ public static class GameUiScaleSettings
 
     public static (int Font, int Scrollbar) Read(AppSettings settings, GameEntry game, string dataRoot)
     {
-        if (!GameTextEncoding.SupportsUiScale(game.Engine))
+        if (!GameTextEncoding.SupportsFontScale(game.Engine))
             return (DefaultFontScalePct, DefaultScrollbarScalePct);
 
         string key = GamePreferenceKey.Get(game, dataRoot);
         bool hasFont = settings.PerGameFontScales.TryGetValue(key, out int font);
+        if (!GameTextEncoding.SupportsScrollbarScale(game.Engine))
+            return (ClampFontScale(hasFont ? font : DefaultFontScalePct), DefaultScrollbarScalePct);
+
         bool hasScrollbar = settings.PerGameScrollbarScales.TryGetValue(key, out int scrollbar);
         JsonObject? config = hasFont && hasScrollbar ? null : ReadConfig(GetConfigPath(dataRoot));
         return (
@@ -39,7 +42,7 @@ public static class GameUiScaleSettings
 
     public static bool Sync(AppSettings settings, GameEntry game, string dataRoot, string? configPath = null)
     {
-        if (!GameTextEncoding.SupportsUiScale(game.Engine))
+        if (!GameTextEncoding.SupportsScrollbarScale(game.Engine))
             return false;
 
         string key = GamePreferenceKey.Get(game, dataRoot);

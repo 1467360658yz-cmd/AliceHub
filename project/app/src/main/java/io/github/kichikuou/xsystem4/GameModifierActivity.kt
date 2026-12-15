@@ -770,7 +770,13 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         val fullUnlockBtn = findViewById<View>(R.id.btn_mod_full_unlock)
         (fullUnlockBtn.parent as? View)?.visibility = if (summary.isRance10) View.VISIBLE else View.GONE
         val scaleBtn = findViewById<View>(R.id.btn_mod_font_size)
-        (scaleBtn.parent as? View)?.visibility = if (summary.isSystem3x) View.GONE else View.VISIBLE
+        (scaleBtn.parent as? View)?.visibility = if (summary.isLegacySystem3) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.btn_mod_scrollbar).visibility =
+            if (summary.isSystem3x) View.GONE else View.VISIBLE
+        (scaleBtn.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+            lp.marginEnd = if (summary.isSystem3x) 0 else dp(4)
+            scaleBtn.layoutParams = lp
+        }
         val audioBtn = findViewById<View>(R.id.btn_mod_audio_mixer)
         audioBtn?.visibility = if (summary.isLegacySystem3) View.GONE else View.VISIBLE
         findViewById<View>(R.id.btn_mod_gamepad)?.let { gamepadBtn ->

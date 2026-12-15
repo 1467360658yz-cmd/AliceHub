@@ -57,7 +57,8 @@ Kirigami.ScrollablePage {
     }
     function saveUiScale(fontPct, sbPct) {
         if (!game.instanceId) return
-        Tools.setUiScale(game.instanceId, fontPct, sbPct)
+        const effectiveSb = game.engine === 2 ? sbPct : 100
+        Tools.setUiScale(game.instanceId, fontPct, effectiveSb, game.engine)
         uiSc = Tools.uiScale(game.instanceId)
         preFontScale.value = uiSc.fontScale
         preSbScale.value = uiSc.scrollbarScale
@@ -308,13 +309,26 @@ Kirigami.ScrollablePage {
                 QQC2.Label { text: (Math.round(upMinScale.value) / 100).toFixed(1) + "×"; Layout.preferredWidth: Kirigami.Units.gridUnit * 3.5 }
             }
 
-            Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("界面缩放（System 4）", "UI scale (System 4)", "UI スケール（System 4）"); visible: page.game.engine === 2 }
+            Kirigami.Separator {
+                Kirigami.FormData.isSection: true
+                Kirigami.FormData.label: page.game.engine === 2
+                    ? I18n.tr("界面缩放（System 4）", "UI scale (System 4)", "UI スケール（System 4）")
+                    : I18n.tr("文字缩放（System 3.5）", "Font scale (System 3.5)", "文字スケール（System 3.5）")
+                visible: page.game.engine === 1 || page.game.engine === 2
+            }
             RowLayout {
                 Kirigami.FormData.label: I18n.tr("文字缩放", "Font scale", "文字スケール")
-                visible: page.game.engine === 2
+                visible: page.game.engine === 1 || page.game.engine === 2
                 QQC2.Slider { id: preFontScale; from: 75; to: 160; stepSize: 5; value: 100; implicitWidth: Kirigami.Units.gridUnit * 12
-                    onMoved: page.saveUiScale(Math.round(value), Math.round(preSbScale.value)) }
+                    onMoved: page.saveUiScale(Math.round(value), page.game.engine === 2 ? Math.round(preSbScale.value) : 100) }
                 QQC2.Label { text: Math.round(preFontScale.value) + "%"; Layout.preferredWidth: Kirigami.Units.gridUnit * 3.5 }
+                QQC2.Button {
+                    visible: page.game.engine === 1
+                    icon.name: "edit-reset"
+                    text: I18n.tr("重置", "Reset", "リセット")
+                    enabled: page.uiSc.fontScale !== 100
+                    onClicked: page.saveUiScale(100, 100)
+                }
             }
             RowLayout {
                 Kirigami.FormData.label: I18n.tr("滚动条缩放", "Scrollbar scale", "スクロールバー")

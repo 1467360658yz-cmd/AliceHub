@@ -329,6 +329,8 @@ public static class EngineLauncher
                 SetTrackedEnv("SDL_RENDER_DRIVER", devConfig.Sys35RendererOverride);
         }
 
+        psi.Environment.Remove("XSYS35_FONT_SCALE");
+
         switch (game.Engine)
         {
             case GameEngine.System4:
@@ -382,6 +384,12 @@ public static class EngineLauncher
                 break;
 
             case GameEngine.System35:
+                psi.Environment.Remove("XSYS4_FONT_SCALE");
+                var (s35FontScale, _) = GameUiScaleSettings.Read(settings, game, dataRoot);
+                if (s35FontScale != GameUiScaleSettings.DefaultFontScalePct)
+                    psi.Environment["XSYS35_FONT_SCALE"] = s35FontScale.ToString(CultureInfo.InvariantCulture);
+                else
+                    psi.Environment.Remove("XSYS35_FONT_SCALE");
                 psi.ArgumentList.Add("-gamedir");
                 psi.ArgumentList.Add(target);
                 psi.ArgumentList.Add("-savedir");

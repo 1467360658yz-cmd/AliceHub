@@ -565,6 +565,7 @@ static const char *resolve_xsystem35_modifier_game(const char *game_dir, char bu
 static int launch_game(const char *game, char *target, char *save)
 {
     SDL_SetMainReady();
+    setenv("ALICEHUB_GAME_DIR", game, 1);
     switch_controls_load(ALICEHUB_ENGINE, game);
     HubSettings settings = {0};
     hub_settings_load(HUB_ROOT, &settings);
@@ -664,6 +665,14 @@ static int launch_game(const char *game, char *target, char *save)
         setenv("XSYSTEM35_MODIFIER_GAME", mod_game, 1);
     else
         unsetenv("XSYSTEM35_MODIFIER_GAME");
+    int font_scale = hub_game_font_scale_get(game);
+    if (font_scale != HUB_FONT_SCALE_DEFAULT) {
+        char fs_val[16];
+        snprintf(fs_val, sizeof(fs_val), "%d", font_scale);
+        setenv("XSYS35_FONT_SCALE", fs_val, 1);
+    } else {
+        unsetenv("XSYS35_FONT_SCALE");
+    }
     const char *enc = hub_text_encoding_cli(hub_game_encoding_get(game));
     char *args[10];
     int argc = 0;

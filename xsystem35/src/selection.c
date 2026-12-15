@@ -28,6 +28,8 @@
 #include "portab.h"
 #include "xsystem35.h"
 #include "ags.h"
+#include "font.h"
+#include "gfx.h"
 #include "scenario.h"
 #include "windowframe.h"
 #include "input.h"
@@ -65,6 +67,8 @@ static void *saveimg;
 static void *saveimg2;
 /* 選択時のワーク */
 static SDL_Rect *workR;
+static int sel_active_font_size = 16;
+static SDL_Rect sel_active_rect;
 /* callback functions 初期化/選択/キャンセル時に呼ばれるシナリオ内関数*/
 static int cb_select_page;
 static int cb_select_address;
@@ -325,11 +329,33 @@ void sel_fixElement() {
 static void init_selwindow() {
 	int i;
 	SDL_Rect r;
-	
+	int fs = font_scale_size(sel.MsgFontSize);
+	int vw = 0, vh = 0;
+	gfx_getViewSize(&vw, &vh);
+	if (regnum > 0 && vh > 0) {
+		int avail_h = vh - 2 * sel.Framedot - 2;
+		if (avail_h > 0 && (fs + 2) * regnum > avail_h) {
+			int fit = avail_h / regnum - 2;
+			if (fit < 8) fit = 8;
+			if (fit < fs) fs = fit;
+		}
+	}
+	sel_active_font_size = fs;
+
 	r.x = sel.win->x;
 	r.y = sel.win->y;
-	r.w = 4 + (sel.WinResizeWidth  ? sel.MsgFontSize * maxElementLength : sel.win->width);
-	r.h = 2 + (sel.WinResizeHeight ? (sel.MsgFontSize +2) * regnum     : max((sel.MsgFontSize +2) * regnum, sel.win->height));
+	r.w = 4 + (sel.WinResizeWidth  ? fs * maxElementLength : sel.win->width);
+	r.h = 2 + (sel.WinResizeHeight ? (fs + 2) * regnum     : max((fs + 2) * regnum, sel.win->height));
+	if (vw > 0 && r.x + r.w + sel.Framedot > vw) {
+		if (r.w + 2 * sel.Framedot <= vw)
+			r.x = max(sel.Framedot, vw - r.w - sel.Framedot);
+		else
+			r.w = max(16, vw - r.x - sel.Framedot);
+	}
+	if (vh > 0 && r.y + r.h + sel.Framedot > vh) {
+		r.y = max(sel.Framedot, vh - r.h - sel.Framedot);
+	}
+	sel_active_rect = r;
 	
 	if (sel.win->save) {
 		saveArea.x = r.x - sel.Framedot;
@@ -417,15 +443,15 @@ static void init_selwindow() {
 					if (*p == '\r' || *p == '\n') *p = ' ';
 				}
 				sel_tr_utf[i] = tr_utf;
-				sel_draw_utf8_clamped(r.x + 2, r.y + i * (sel.MsgFontSize + 2) + 2,
-						      tr_utf, sel.MsgFontColor, sel.MsgFontSize, r.w - 4);
+				sel_draw_utf8_clamped(r.x + 2, r.y + i * (fs + 2) + 2,
+						      tr_utf, sel.MsgFontColor, fs, r.w - 4);
 			} else {
 #if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 				if (utfs[i] && *utfs[i])
 					cache_only = true;
 #endif
 				free(tr_utf);
-				ags_drawString(r.x + 2, r.y + i * (sel.MsgFontSize + 2) + 2, elm[i], sel.MsgFontColor, sel.MsgFontSize, NULL);
+				ags_drawString(r.x + 2, r.y + i * (fs + 2) + 2, elm[i], sel.MsgFontColor, fs, NULL);
 			}
 			free(utfs[i]);
 		}
@@ -433,7 +459,7 @@ static void init_selwindow() {
 #endif
 	for (i = 0; i < regnum; i++) {
 		TRACE_MESSAGE("%d:%s\n", i +1, elm[i]);
-		ags_drawString(r.x +2, r.y + i * (sel.MsgFontSize +2) +2, elm[i], sel.MsgFontColor, sel.MsgFontSize, NULL);
+		ags_drawString(r.x +2, r.y + i * (fs +2) +2, elm[i], sel.MsgFontColor, fs, NULL);
 	}
 	ags_updateArea(saveArea.x, saveArea.y, saveArea.w, saveArea.h);
 	
@@ -443,20 +469,20 @@ static void init_selwindow() {
 		SDL_Point p;
 		sys_getMouseInfo(&p, true);
 		if (p.y < r.y) {
-			int y = r.y + (sel.MsgFontSize +2) * MOUSE_INIT_Y_RATIO/100;
+			int y = r.y + (fs +2) * MOUSE_INIT_Y_RATIO/100;
 			ags_setCursorLocation(x, y, true, true);
 		} else if (p.y > (r.y + r.h)) {
-			int y = r.y + (sel.MsgFontSize +2) * regnum * MOUSE_INIT_Y_RATIO/100;
+			int y = r.y + (fs +2) * regnum * MOUSE_INIT_Y_RATIO/100;
 			ags_setCursorLocation(x, y, true, true);
 		} else {
 			int y = p.y * MOUSE_INIT_Y_RATIO/100;
 			ags_setCursorLocation(x, y, true, true);
 		}
 	} else if (default_element < regnum) {
-		int y = r.y + (sel.MsgFontSize +2) * default_element * MOUSE_INIT_Y_RATIO/100;
+		int y = r.y + (fs +2) * default_element * MOUSE_INIT_Y_RATIO/100;
 		ags_setCursorLocation(x, y, true, true);
 	} else if (default_element < 1000) {
-		int y = r.y + (sel.MsgFontSize +2) * regnum * MOUSE_INIT_Y_RATIO/100;
+		int y = r.y + (fs +2) * regnum * MOUSE_INIT_Y_RATIO/100;
 		ags_setCursorLocation(x, y, true, true);
 	}
 }
@@ -525,10 +551,10 @@ static void encloseElement(int sw, int no) {
 #if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 			if (no >= 0 && no < ELEMENT_MAX && sel_tr_utf[no] && sel_tr_utf[no][0] != '\0') {
 				sel_draw_utf8_clamped(r->x + 2, r->y + 2, sel_tr_utf[no],
-						      sel.WinBackgroundColor, sel.MsgFontSize, r->w - 2);
+						      sel.WinBackgroundColor, sel_active_font_size, r->w - 2);
 			} else
 #endif
-			ags_drawString(r->x +2, r->y +2, elm[no], sel.WinBackgroundColor, sel.MsgFontSize, NULL);
+			ags_drawString(r->x +2, r->y +2, elm[no], sel.WinBackgroundColor, sel_active_font_size, NULL);
 			ags_updateArea(r->x, r->y, r->w +2, r->h +2);
 			break;
 		default:
@@ -571,10 +597,10 @@ void sel_select() {
 	}
 
 	for (i = 0; i < regnum; i++) {
-		workR[i].x = sel.win->x;
-		workR[i].y = sel.win->y + i * (sel.MsgFontSize +2);
-		workR[i].w = 2 + (sel.WinResizeWidth ? sel.MsgFontSize * maxElementLength : sel.win->width);
-		workR[i].h = 2 + sel.MsgFontSize;
+		workR[i].x = sel_active_rect.x;
+		workR[i].y = sel_active_rect.y + i * (sel_active_font_size + 2);
+		workR[i].w = max(2, sel_active_rect.w - 2);
+		workR[i].h = 2 + sel_active_font_size;
 	}
 	
 	sys_key_releasewait(SYS35KEY_RET, false);

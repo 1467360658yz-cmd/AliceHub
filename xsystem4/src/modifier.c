@@ -11216,6 +11216,14 @@ Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetUiScale(
 	modifier_api_set_ui_scale((int)font_pct, (int)scrollbar_pct);
 }
 
+JNIEXPORT void JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeReloadUpscaler(
+	JNIEnv *env, jclass clazz)
+{
+	(void)env;
+	(void)clazz;
+}
+
 JNIEXPORT jint JNICALL
 Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeGetFontScale(
 	JNIEnv *env, jclass clazz)

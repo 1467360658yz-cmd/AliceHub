@@ -30,7 +30,7 @@ struct LaunchRequest {
     bool shaderCacheEnabled = true; // System 4 ALICEHUB_SHADER_CACHE / ALICEHUB_SHADER_CACHE_DIR
     quint32 system35Locks = 0;     // ALICEHUB_S35_LOCK_MASK
     quint32 system3Locks = 0;      // ALICEHUB_SYS3_MODIFIER_LOCKS
-    int fontScale = 100;           // XSYS4_FONT_SCALE (75..160)
+    int fontScale = 100;           // XSYS4_FONT_SCALE / XSYS35_FONT_SCALE (75..160)
     int scrollbarScale = 100;      // XSYS4_SCROLLBAR_SCALE (75..300)
     bool fullLog = false;          // ALICEHUB_FULL_LOG_PATH + ALICEHUB_VERBOSE_LOG=1
     bool sdlVerbose = false;       // ALICEHUB_SDL_VERBOSE=1

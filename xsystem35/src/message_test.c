@@ -6,16 +6,39 @@
 #include <stdio.h>
 #include <string.h>
 #include "nact.h"
+#include "font.h"
 #include "input.h"
 #include "msgskip.h"
 #include "texthook.h"
+#include "utfsjis.h"
 #include "variable.h"
 
 static NACTINFO state;
 NACTINFO *nact = &state;
 static char strings[16][512];
 static SDL_Point drawn[16];
+static int drawn_size[16];
 static int draws, updates, waits, fills;
+static int test_font_scale_pct = FONT_USER_SCALE_DEFAULT;
+
+void font_set_user_scale(int pct) {
+	if (pct < FONT_USER_SCALE_MIN) pct = FONT_USER_SCALE_MIN;
+	if (pct > FONT_USER_SCALE_MAX) pct = FONT_USER_SCALE_MAX;
+	test_font_scale_pct = pct;
+}
+int font_get_user_scale(void) { return test_font_scale_pct; }
+int font_scale_size(int base_size) {
+	if (base_size <= 0 || test_font_scale_pct == 100) return base_size;
+	int scaled = (base_size * test_font_scale_pct + 50) / 100;
+	return scaled < 6 ? 6 : scaled;
+}
+char *advance_char(const char *s, CharacterEncoding enc) {
+	(void)enc;
+	if (!s || !*s) return (char *)s;
+	unsigned char b = (unsigned char)*s;
+	if (b >= 0x81 && s[1]) return (char *)(s + 2);
+	return (char *)(s + 1);
+}
 
 size_t svar_length(int no) { return strlen(strings[no]); }
 void svar_set(int no, const char *s) { snprintf(strings[no], sizeof(strings[no]), "%s", s ? s : ""); }
@@ -31,10 +54,14 @@ int sys_getInputInfo(void) { return 0; }
 void sys_hit_any_key(void) { waits++; }
 void sys_sleep(int ms) { (void)ms; }
 int ags_drawString(int x, int y, const char *s, int col, int size, SDL_Rect *r) {
-	(void)s; (void)col;
+	(void)col;
 	assert(draws < 16);
-	drawn[draws++] = (SDL_Point){x, y};
-	*r = (SDL_Rect){x, y, 24, size};
+	drawn[draws] = (SDL_Point){x, y};
+	drawn_size[draws] = size;
+	draws++;
+	int w = (int)strlen(s) * ((size + 1) / 2);
+	if (w < 24) w = 24;
+	*r = (SDL_Rect){x, y, w, size};
 	return r->w;
 }
 void ags_updateArea(int x, int y, int w, int h) { (void)x; (void)y; (void)w; (void)h; updates++; }
@@ -49,6 +76,7 @@ static void reset(bool capture, bool display, int policy_r) {
 	memset(&state, 0, sizeof(state));
 	memset(strings, 0, sizeof(strings));
 	draws = updates = waits = fills = 0;
+	font_set_user_scale(FONT_USER_SCALE_DEFAULT);
 	msg_init();
 	state.msg.mg_getString = capture;
 	state.msg.mg_dspMsg = display;
@@ -107,6 +135,39 @@ static void visible_page_test(bool capture) {
 	assert(!capture || !strcmp(strings[1], "beforeafter"));
 }
 
+static void font_scale_non_overlap_and_wrap_test(void) {
+	// Enlarged 150% font scales both drawn glyph size and line pitch without overlapping,
+	// while keeping msg.MsgFontSize untouched for save compatibility.
+	reset(false, true, 0);
+	state.msg.win->width = 200;
+	state.msg.win->height = 120;
+	font_set_user_scale(150);
+	msg_putMessage("line1");
+	msg_nextLine();
+	msg_putMessage("line2");
+	assert(state.msg.MsgFontSize == 16);
+	assert(draws == 2);
+	assert(drawn_size[0] == 24 && drawn_size[1] == 24);
+	assert(drawn[1].y >= drawn[0].y + drawn_size[0] + 2);
+
+	// Soft auto-wrap when an enlarged line exceeds window width.
+	reset(false, true, 0);
+	state.msg.win->width = 100;
+	state.msg.win->height = 120;
+	font_set_user_scale(160); // 16 -> 26px (half-width ~13px, 10 chars > 100px)
+	msg_putMessage("0123456789ABCDEF");
+	assert(draws >= 2);
+	assert(drawn[0].x == 40 && drawn[1].x == 40);
+	assert(drawn[1].y >= drawn[0].y + drawn_size[0] + 2);
+
+	// Shrinking to 75% scales down cleanly.
+	reset(false, true, 0);
+	font_set_user_scale(75);
+	msg_putMessage("small");
+	assert(draws == 1 && drawn_size[0] == 12);
+	font_set_user_scale(100);
+}
+
 int main(void) {
 	visible_lines_test(false, 0);
 	visible_lines_test(true, 0);
@@ -115,6 +176,7 @@ int main(void) {
 	hidden_capture_test(1);
 	visible_page_test(false);
 	visible_page_test(true);
-	puts("7 message capture/display regression cases passed");
+	font_scale_non_overlap_and_wrap_test();
+	puts("8 message capture/display/font-scale regression cases passed");
 	return 0;
 }

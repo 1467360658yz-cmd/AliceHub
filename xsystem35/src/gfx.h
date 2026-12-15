@@ -52,6 +52,7 @@ SDL_Surface *gfx_createSurfaceView(SDL_Surface *sf, int x, int y, int w, int h);
 void gfx_updateArea(SDL_Rect *src, SDL_Point *dst);
 void gfx_updateAll(SDL_Rect *view_rect);
 void gfx_requestRedraw(void);
+void gfx_requestUpscalerReload(void);
 void gfx_handleRenderReset(void);
 void gfx_resetDrawState(void);
 void gfx_updateScreen(void);

@@ -366,6 +366,20 @@ static cJSON *handle_request(const cJSON *q)
 		cJSON_AddBoolToObject(res, "value", xsystem35_get_ctrl_skip());
 		return res;
 	}
+	if (strcmp(op, "scale") == 0) {
+		int font = get_optional_int(q, "font", 100);
+		xsystem35_set_font_scale(font);
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddBoolToObject(res, "value", true);
+		cJSON_AddNumberToObject(res, "font", xsystem35_get_font_scale());
+		return res;
+	}
+	if (strcmp(op, "reloadUpscaler") == 0) {
+		xsystem35_reload_upscaler();
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddBoolToObject(res, "value", true);
+		return res;
+	}
 	if (strcmp(op, "getLocks") == 0 || strcmp(op, "getGameLocks") == 0) {
 		cJSON *res = cJSON_CreateObject();
 		cJSON_AddNumberToObject(res, "value", xsystem35_modifier_get_locks());

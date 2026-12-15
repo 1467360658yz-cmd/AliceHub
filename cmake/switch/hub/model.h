@@ -30,6 +30,10 @@ const char *hub_root(void);
 #define HUB_BOOT_SETTING ".alicehub-launch-entry"
 #define HUB_ENCODING_SETTING ".alicehub-text-encoding"
 #define HUB_UPSCALER_SETTING ".alicehub-upscaler"
+#define HUB_FONT_SCALE_SETTING ".alicehub_font_scale"
+#define HUB_FONT_SCALE_MIN 75
+#define HUB_FONT_SCALE_MAX 160
+#define HUB_FONT_SCALE_DEFAULT 100
 #define HUB_ENTRY_SAVES ".launch-entries"
 #define HUB_DSR_SUFFIX "__SaveDataDSR"
 
@@ -144,6 +148,8 @@ bool hub_upscaler_supports_softness(HubUpscaler mode);
 bool hub_upscaler_supports_anti_ring(HubUpscaler mode);
 HubUpscalingConfig hub_game_upscaler_config_get(const char *dir);
 bool hub_game_upscaler_config_set(const char *dir, const HubUpscalingConfig *cfg);
+int hub_game_font_scale_get(const char *dir);
+bool hub_game_font_scale_set(const char *dir, int pct);
 bool hub_system4_resolve(const char *dir, char target[HUB_PATH_SIZE], bool *uses_dsr);
 bool hub_system4_has_daisengoku_entry(const char *dir, bool *has_dsr);
 bool hub_system4_save_key(const char *name, const char *dir, const char *target,

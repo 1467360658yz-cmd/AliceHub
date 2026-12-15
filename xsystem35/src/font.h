@@ -58,6 +58,14 @@ extern void font_set_encoding(CharacterEncoding encoding);
 extern void font_clear_cache(void);
 extern void font_set_antialias(bool enable);
 extern bool font_get_antialias(void);
+
+#define FONT_USER_SCALE_MIN     75
+#define FONT_USER_SCALE_MAX     160
+#define FONT_USER_SCALE_DEFAULT 100
+
+extern void font_set_user_scale(int pct);
+extern int font_get_user_scale(void);
+extern int font_scale_size(int base_size);
 extern struct SDL_Surface *font_render_text(FontSpec spec, const char *str_utf8, SDL_Color color, bool antialias);
 extern void font_measure_text(FontSpec spec, const char *str_utf8, int len, bool antialias,
 			      int *w, int *h);

@@ -2,6 +2,7 @@
 // A fake engine answers the mailbox exactly like cmake/linux/game_modifier_posix.c does
 // (id echo, expiry check, atomic response file) so every RuntimeSession command is exercised.
 #include "testutil.h"
+#include "controllers.h"
 #include "corebridge.h"
 #include "paths.h"
 #include "runtimecontrol.h"
@@ -77,7 +78,11 @@ private:
             lastAction = op == "action" ? q.value("action").toObject() : QJsonObject{{"system35", q.value("action")}};
             return {{"value", !failActions}};
         }
-        if (op == "scale") return {{"value", true}};
+        if (op == "scale") {
+            if (m_engine == 1)
+                return {{"value", true}, {"font", std::clamp(q.value("font").toInt(100), 75, 160)}};
+            return {{"value", true}};
+        }
         if (op == "hide" || op == "show") { hidden = op == "hide"; return {{"value", true}}; }
         if (op == "getAudioMixer") {
             if (m_engine == 0) return {{"json", QStringLiteral("{\"supported\":false}")}};
@@ -352,6 +357,41 @@ private slots:
             s.applyQuickAction(idx);
             QVERIFY(waitFor([&] { return eng.requests.last().value("op").toString() == "action35"; }));
         }
+
+        // System 3.5 supports live font scale IPC (scrollbar stays 100) and persists prefs without touching System 4 modifier_config.json.
+        const QString modCfg = TestUtil::root() + "/xsystem4/modifier_config.json";
+        QVERIFY(TestUtil::put(modCfg, R"({"lock_mask":9})"));
+        s.setUiScale(135, 220);
+        QVERIFY(waitFor([&] { return eng.requests.last().value("op").toString() == "scale"; }));
+        QCOMPARE(eng.requests.last().value("font").toInt(), 135);
+        QCOMPARE(eng.requests.last().value("scrollbar").toInt(), 100);
+        QCOMPARE(s.fontScale(), 135);
+        QCOMPARE(s.scrollbarScale(), 100);
+        const Runtime::Prefs saved35 = Runtime::loadPrefs(TestUtil::root(), id);
+        QCOMPARE(saved35.fontScale, 135);
+        QCOMPARE(saved35.scrollbarScale, 100);
+        QCOMPARE(QJsonDocument::fromJson(TestUtil::slurp(modCfg)).object(), (QJsonObject{{"lock_mask", 9}}));
+
+        // Out-of-range clamping and reload in a fresh System 3.5 session.
+        s.setUiScale(999, 250);
+        QVERIFY(waitFor([&] { return eng.requests.last().value("op").toString() == "scale" && eng.requests.last().value("font").toInt() == 160; }));
+        QCOMPARE(eng.requests.last().value("scrollbar").toInt(), 100);
+        RuntimeSession sReload("鬼畜王ランス", 1, "/games/k", id, TestUtil::root(), QString(), QString());
+        QCOMPARE(sReload.fontScale(), 160);
+        QCOMPARE(sReload.scrollbarScale(), 100);
+
+        // GameTools::setUiScale persists System 3.5 font scale without syncing System 4 modifier_config.json, and rejects System 3.
+        GameTools tools;
+        QVERIFY(tools.setUiScale(id, 120, 200, 1));
+        QCOMPARE(tools.uiScale(id).value("fontScale").toInt(), 120);
+        QCOMPARE(tools.uiScale(id).value("scrollbarScale").toInt(), 100);
+        QCOMPARE(QJsonDocument::fromJson(TestUtil::slurp(modCfg)).object(), (QJsonObject{{"lock_mask", 9}}));
+        QVERIFY(!tools.setUiScale("local:system3:Rance1", 125, 100, 0));
+        QVERIFY(tools.setUiScale("local:xsystem4:Rance10", 115, 175, 2));
+        const QJsonObject modDoc = QJsonDocument::fromJson(TestUtil::slurp(modCfg)).object();
+        QCOMPARE(modDoc.value("game_font_scale_pct").toObject().value("local:xsystem4:Rance10").toInt(), 115);
+        QCOMPARE(modDoc.value("game_scrollbar_scale_pct").toObject().value("local:xsystem4:Rance10").toInt(), 175);
+
         QDir(dir).removeRecursively();
     }
 

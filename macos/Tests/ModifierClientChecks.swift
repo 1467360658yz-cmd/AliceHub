@@ -95,6 +95,24 @@ import Foundation
         let qsSave35 = parseJSON(await MacModifierClient.quickSaveOp("quicksaveSave", slot: 1, timeout: 12.0))
         precondition(qsSave35["ok"] as? Bool == false && qsSave35["error"] as? String == "unsupported")
 
+        let scale35Reply = try second.request("scale", ["font": 130, "scrollbar": 100])
+        precondition((scale35Reply["value"] as? NSNumber)?.boolValue == true)
+        for font in [90, 115, 145] {
+            MacModifierClient.sendCoalesced(key: "scale", op: "scale", ["font": font, "scrollbar": 100])
+        }
+        let actionsBeforeReload = parseJSON(second.state())["actions"] as? Int ?? -1
+        precondition(actionsBeforeReload >= 0)
+        MacModifierClient.sendAsync("reloadUpscaler")
+        let reloadDeadline = Date().addingTimeInterval(2.0)
+        var actionsAfterReload = actionsBeforeReload
+        while Date() < reloadDeadline {
+            if let count = parseJSON(second.state())["actions"] as? Int, count > actionsBeforeReload {
+                actionsAfterReload = count; break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        precondition(actionsAfterReload == actionsBeforeReload + 1, "System 3.5 reloadUpscaler IPC did not converge (before=\(actionsBeforeReload), after=\(actionsAfterReload))")
+
         if CommandLine.arguments.count > 3 {
             let third = try MacModifierClient.connect(directory: URL(fileURLWithPath: CommandLine.arguments[3]))
             precondition(third.engine == "system3" && third.gameID == "rance41")

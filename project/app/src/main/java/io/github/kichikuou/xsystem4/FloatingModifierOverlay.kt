@@ -2,6 +2,7 @@ package io.github.kichikuou.xsystem4
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.InputType
@@ -20,6 +21,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
+import java.io.File
 import kotlin.math.abs
 
 class FloatingModifierOverlay(private val activity: Activity) {
@@ -881,12 +883,24 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 )
             }
         }
-        if (!isSys3x && !isLegacySystem3) {
+        if (!isLegacySystem3) {
             menuEntries.add(
                 tr("字体大小 · $fontPct%…", "文字サイズ · $fontPct%…", "Font Size · $fontPct%…") to { showFontScaleDialog() }
             )
+            if (!isSys3x) {
+                menuEntries.add(
+                    tr("滚动条 · $sbPct%…", "スクロールバー · $sbPct%…", "Scrollbar · $sbPct%…") to { showScrollbarScaleDialog() }
+                )
+            }
+        }
+        val gameRootFile = xsAct?.getCurrentGameRootFile()
+        if (gameRootFile != null) {
+            val upscalingCfg = GameUpscaling.getConfig(activity, gameRootFile)
+            val upscalingLabel = upscalingCfg.shortStatus(activity)
             menuEntries.add(
-                tr("滚动条 · $sbPct%…", "スクロールバー · $sbPct%…", "Scrollbar · $sbPct%…") to { showScrollbarScaleDialog() }
+                tr("画面超分 · $upscalingLabel…", "アップスケーリング · $upscalingLabel…", "Upscaling · $upscalingLabel…") to {
+                    showUpscalingDialog(gameRootFile, isSys3x, isLegacySystem3, xsAct)
+                }
             )
         }
         if (isRance10) {
@@ -3741,6 +3755,53 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 apply()
             }
         }
+    }
+
+    private fun showUpscalingDialog(
+        gameDir: File,
+        isSys3x: Boolean,
+        isLegacySystem3: Boolean,
+        xsAct: XSystem4Activity?
+    ) {
+        val currentCfg = GameUpscaling.getConfig(activity, gameDir)
+        val modes = GameUpscaling.values()
+        val labels = modes.map { activity.getString(it.labelRes) }.toTypedArray()
+        val checkedIndex = modes.indexOf(currentCfg.mode).coerceAtLeast(0)
+        val liveApply = isSys3x && !isLegacySystem3
+
+        dialogBuilder()
+            .setTitle(tr("画面超分", "アップスケーリング", "Image Upscaling"))
+            .setSingleChoiceItems(labels, checkedIndex) { dlg, which ->
+                val mode = modes.getOrNull(which) ?: return@setSingleChoiceItems
+                val newCfg = if (mode == currentCfg.mode) currentCfg else GameUpscalingConfig.forMode(mode)
+                GameUpscaling.setConfig(activity, gameDir, newCfg)
+                if (liveApply) {
+                    xsAct?.applyLiveSystem35Upscaling(newCfg)
+                    Toast.makeText(
+                        activity,
+                        tr("画面超分已实时生效", "超解像設定をリアルタイム適用しました", "Upscaling applied live"),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        activity,
+                        tr("画面超分已保存，重启游戏后生效", "超解像設定を保存しました（再起動後に反映）", "Upscaling saved; restart game to apply"),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                dlg.dismiss()
+            }
+            .setNeutralButton(tr("高级微调…", "詳細調整…", "Fine-Tune…")) { _, _ ->
+                val gid = xsAct?.currentGamepadGameId()
+                val displayTitle = gid?.let { GameCatalog.descriptorFor(activity, it).title } ?: gameDir.name
+                val intent = Intent(activity, GameUpscalingActivity::class.java)
+                    .putExtra(GameUpscalingActivity.EXTRA_GAME_PATH, gameDir.path)
+                    .putExtra(GameUpscalingActivity.EXTRA_GAME_ID, gid)
+                    .putExtra(GameUpscalingActivity.EXTRA_GAME_TITLE, displayTitle)
+                activity.startActivity(intent)
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
     private fun showFontScaleDialog() {

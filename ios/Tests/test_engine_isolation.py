@@ -17,7 +17,10 @@ EXPORTS = {
                   '_xsystem35_set_virtual_dpad', '_xsystem35_set_virtual_stick',
                   '_xsystem35_save_screenshot',
                   '_xsystem35_set_game_speed', '_xsystem35_get_game_speed',
-                  '_xsystem35_set_ctrl_skip', '_xsystem35_get_ctrl_skip'},
+                  '_xsystem35_set_ctrl_skip', '_xsystem35_get_ctrl_skip',
+                  '_xsystem35_set_audio_mixer', '_xsystem35_get_audio_mixer_json',
+                  '_xsystem35_set_font_scale', '_xsystem35_get_font_scale',
+                  '_xsystem35_reload_upscaler'},
 
     'system3': {'_system3_main', '_alicehub_s3_current_game',
                 '_alicehub_s3_live_state_json', '_alicehub_s3_set_game_locks',

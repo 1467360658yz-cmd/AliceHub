@@ -70,11 +70,17 @@ static int upscaler_matching_preset(const HubUpscalingConfig *cfg)
 
 enum { UPSCALER_MAX_ROWS = 11 };
 
+static const int font_scale_presets[] = {75, 85, 100, 115, 130, 145, 160};
+#define FONT_SCALE_PRESET_COUNT (sizeof(font_scale_presets) / sizeof(*font_scale_presets))
+
 static HubBootEntries entries;
 static bool loaded;
 static size_t selected;
 static HubTextEncoding selected_encoding;
 static HubUpscalingConfig selected_upscaler;
+static int selected_font_scale = HUB_FONT_SCALE_DEFAULT;
+static char font_scale_buf[24];
+static char font_scale_item_bufs[FONT_SCALE_PRESET_COUNT][32];
 static char upscaler_summary_buf[96];
 static char upscaler_value_bufs[UPSCALER_MAX_ROWS][64];
 static const HubActionEntry *cached_actions[32];
@@ -142,6 +148,7 @@ void hub_details_invalidate(void)
     selected = 0;
     selected_encoding = HUB_ENCODING_AUTO;
     selected_upscaler = hub_upscaler_defaults(HUB_UPSCALER_DEFAULT);
+    selected_font_scale = HUB_FONT_SCALE_DEFAULT;
     cached_action_count = 0;
     cached_actions_valid = false;
 }
@@ -149,6 +156,11 @@ void hub_details_invalidate(void)
 static bool supports_encoding_override(const HubGame *game)
 {
     return game && (game->engine == HUB_XSYSTEM4 || game->engine == HUB_XSYSTEM35);
+}
+
+static bool supports_font_scale(const HubGame *game)
+{
+    return game && game->engine == HUB_XSYSTEM35;
 }
 
 static void load_entries(const HubGame *game)
@@ -160,6 +172,9 @@ static void load_entries(const HubGame *game)
     if (supports_encoding_override(game))
         selected_encoding = hub_game_encoding_get(dir);
     selected_upscaler = hub_game_upscaler_config_get(dir);
+    selected_font_scale = supports_font_scale(game)
+        ? hub_game_font_scale_get(dir)
+        : HUB_FONT_SCALE_DEFAULT;
     if (game->engine != HUB_XSYSTEM4 ||
         !hub_system4_boot_entries(dir, &entries) || !hub_game_boot_get(dir, entry))
         return;
@@ -185,9 +200,14 @@ static size_t upscaler_row_index(const HubGame *game)
     return encoding_row_index() + (supports_encoding_override(game) ? 1 : 0);
 }
 
-static size_t first_action(const HubGame *game)
+static size_t font_scale_row_index(const HubGame *game)
 {
     return upscaler_row_index(game) + 1;
+}
+
+static size_t first_action(const HubGame *game)
+{
+    return upscaler_row_index(game) + 1 + (supports_font_scale(game) ? 1 : 0);
 }
 
 typedef struct {
@@ -228,6 +248,10 @@ static HubItem item(const void *data, size_t index)
             };
         if (index == upscaler_row_index(details->game))
             return (HubItem){upscaler_title(), upscaler_summary_label(&selected_upscaler)};
+        if (supports_font_scale(details->game) && index == font_scale_row_index(details->game)) {
+            snprintf(font_scale_buf, sizeof(font_scale_buf), "%d%%", selected_font_scale);
+            return (HubItem){hub_tr("字体大小", "文字サイズ", "Font size"), font_scale_buf};
+        }
     }
     size_t action_index = index - first_action(details->game);
     const HubActionEntry *entry = action_index < cached_action_count ? cached_actions[action_index] : NULL;
@@ -289,6 +313,8 @@ static bool input(HubApp *app, size_t *focus, const HubGame *game, HubInput even
         hub_push(app, "details.encoding", game);
     } else if (*focus == upscaler_row_index(game)) {
         hub_push(app, "details.upscaler", game);
+    } else if (supports_font_scale(game) && *focus == font_scale_row_index(game)) {
+        hub_push(app, "details.font_scale", game);
     } else {
         ensure_actions(app, game);
         size_t action_index = *focus - first_action(game);
@@ -612,14 +638,68 @@ static bool upscaler_input(HubApp *app, size_t *focus, const HubGame *game, HubI
     return true;
 }
 
+static HubItem font_scale_item(const void *unused, size_t index)
+{
+    (void)unused;
+    int pct = font_scale_presets[index];
+    if (pct == HUB_FONT_SCALE_DEFAULT) {
+        snprintf(font_scale_item_bufs[index], sizeof(font_scale_item_bufs[index]), "%d%% (%s)",
+                 pct, hub_tr("默认", "既定", "Default"));
+    } else {
+        snprintf(font_scale_item_bufs[index], sizeof(font_scale_item_bufs[index]), "%d%%", pct);
+    }
+    return (HubItem){font_scale_item_bufs[index],
+                     pct == selected_font_scale ? hub_tr("当前已选", "選択中", "Selected") : NULL};
+}
+
+static void font_scale_draw(HubApp *app, size_t *focus, const HubGame *game)
+{
+    if (*focus >= FONT_SCALE_PRESET_COUNT) {
+        size_t def_idx = 2; /* 100% */
+        for (size_t i = 0; i < FONT_SCALE_PRESET_COUNT; ++i) {
+            if (font_scale_presets[i] == selected_font_scale) {
+                def_idx = i;
+                break;
+            }
+        }
+        *focus = def_idx;
+    }
+    hub_heading(app, hub_tr("字体大小", "文字サイズ", "Font size"), game->name);
+    hub_list(app, FONT_SCALE_PRESET_COUNT, *focus, font_scale_item, NULL);
+    hub_hints_extra(app, hub_tr("选择", "決定", "Select"), hub_tr("返回", "戻る", "Back"),
+                    NULL, NULL, FONT_SCALE_PRESET_COUNT > 5);
+}
+
+static bool font_scale_input(HubApp *app, size_t *focus, const HubGame *game, HubInput event)
+{
+    if (event != HUB_CONFIRM)
+        return hub_move_focus(focus, FONT_SCALE_PRESET_COUNT, 1, 5, event);
+    if (*focus >= FONT_SCALE_PRESET_COUNT)
+        return true;
+    char dir[HUB_PATH_SIZE];
+    int next = font_scale_presets[*focus];
+    if (next != selected_font_scale &&
+        (!hub_game_path(hub_root(), game, dir) || !hub_game_font_scale_set(dir, next))) {
+        hub_dialog(app,
+                   hub_tr("无法保存字体大小", "文字サイズを保存できません", "Could not save font size"),
+                   hub_tr("请检查存储目录是否可写。", "ストレージが書き込み可能か確認してください。", "Check that storage is writable."));
+        return true;
+    }
+    selected_font_scale = next;
+    hub_pop(app);
+    return true;
+}
+
 bool hub_register_details_screen(HubApp *app)
 {
     static const HubScreen screen = {"details", draw, input};
     static const HubScreen boot = {"details.boot", boot_draw, boot_input};
     static const HubScreen encoding = {"details.encoding", encoding_draw, encoding_input};
     static const HubScreen upscaler = {"details.upscaler", upscaler_draw, upscaler_input};
+    static const HubScreen font_scale = {"details.font_scale", font_scale_draw, font_scale_input};
     return hub_register_screen(app, &screen) &&
            hub_register_screen(app, &boot) &&
            hub_register_screen(app, &encoding) &&
-           hub_register_screen(app, &upscaler);
+           hub_register_screen(app, &upscaler) &&
+           hub_register_screen(app, &font_scale);
 }

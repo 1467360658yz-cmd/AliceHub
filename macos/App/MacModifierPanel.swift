@@ -91,7 +91,14 @@ import AppKit
                 if self.window != nil { self.close() }
                 MacModifierClient.current = client
                 let gameID = model.games.first { $0.id == entry.id }?.game.id ?? entry.id
-                ModifierBridge.prepareForLaunch(gameID: gameID)
+                ModifierBridge.beginSession(gameID: gameID, engine: client.engine)
+                if client.engine == "system4" {
+                    ModifierBridge.prepareForLaunch(gameID: gameID)
+                } else if client.engine == "system35" {
+                    ModifierBridge.setDisplayScaleGame(gameID, engine: .system35)
+                } else {
+                    ModifierBridge.clearDisplayScaleGame()
+                }
                 self.activeEntryID = entry.id
                 let rootView = MacModifierWindowContent(client: client, gameID: gameID) { [weak self] in
                     self?.close()
@@ -126,7 +133,7 @@ import AppKit
         window = nil
         activeEntryID = nil
         MacModifierClient.current = nil
-        ModifierBridge.clearDisplayScaleGame()
+        ModifierBridge.endSession()
         closing?.delegate = nil
         closing?.close()
     }
@@ -136,7 +143,7 @@ import AppKit
         window = nil
         activeEntryID = nil
         MacModifierClient.current = nil
-        ModifierBridge.clearDisplayScaleGame()
+        ModifierBridge.endSession()
     }
 }
 

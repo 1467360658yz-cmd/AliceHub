@@ -938,6 +938,12 @@ int main(int argc, char **argv) {
 		const char *spd_env = getenv("ALICEHUB_GAME_SPEED");
 		if (spd_env && spd_env[0])
 			sys_set_game_speed_percent(atoi(spd_env));
+		font_set_user_scale(FONT_USER_SCALE_DEFAULT);
+		const char *font_scale_env = getenv("XSYS35_FONT_SCALE");
+		if (!font_scale_env || !font_scale_env[0])
+			font_scale_env = getenv("XSYS4_FONT_SCALE");
+		if (font_scale_env && font_scale_env[0])
+			font_set_user_scale(atoi(font_scale_env));
 #if defined(ALICEHUB_MACOS) || defined(ALICEHUB_IOS)
 		const char *gp_env = getenv("ALICEHUB_GAMEPAD_JSON");
 		if (gp_env && gp_env[0])
@@ -992,6 +998,18 @@ void xsystem35_set_ctrl_skip(bool enabled) {
 
 bool xsystem35_get_ctrl_skip(void) {
 	return msgskip_isActivated();
+}
+
+void xsystem35_set_font_scale(int font_pct) {
+	font_set_user_scale(font_pct);
+}
+
+int xsystem35_get_font_scale(void) {
+	return font_get_user_scale();
+}
+
+void xsystem35_reload_upscaler(void) {
+	gfx_requestUpscalerReload();
 }
 
 #ifdef ALICEHUB_IOS

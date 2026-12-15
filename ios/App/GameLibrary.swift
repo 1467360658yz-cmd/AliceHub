@@ -2471,8 +2471,8 @@ final class GameLibrary: ObservableObject {
                         ModifierBridge.prepareForLaunch(gameID: game.id)
                         input_set_long_press_ctrl(UserDefaults.standard.bool(forKey: "hub.longPressCtrl"))
                     } else if info.engine == .system3 {
-                        ModifierBridge.clearDisplayScaleGame()
                         ModifierBridge.beginSession(gameID: game.id, engine: "system35")
+                        ModifierBridge.setDisplayScaleGame(game.id, engine: .system35)
                     } else {
                         ModifierBridge.clearDisplayScaleGame()
                         ModifierBridge.beginSession(gameID: game.id, engine: "system3")
@@ -2491,13 +2491,22 @@ final class GameLibrary: ObservableObject {
                         case .system3:
                             let modifierGameID = Self.resolvedCatalogID(for: game) ?? game.id
                             let savedS35Locks = UserDefaults.standard.integer(forKey: "modifier.s35.locks.\(modifierGameID)")
+                            let fontScalePct = GameDisplayScale.font.percent(for: game.id)
                             setenv("XSYSTEM35_MODIFIER_GAME", modifierGameID, 1)
                             setenv("XSYSTEM35_MODIFIER_LOCKS", String(savedS35Locks), 1)
                             setenv("ALICEHUB_GAME_SPEED", String(savedSpeed), 1)
+                            if fontScalePct != GameDisplayScale.defaultPercent {
+                                setenv("XSYS35_FONT_SCALE", String(fontScalePct), 1)
+                            } else {
+                                unsetenv("XSYS35_FONT_SCALE")
+                            }
+                            xsystem35_set_font_scale(Int32(fontScalePct))
                             ModifierBridge.setGameSpeed(savedSpeed, system35: true)
                             ModifierBridge.setCtrlSkip(false, system35: true)
                             defer {
                                 ModifierBridge.setCtrlSkip(false, system35: true)
+                                xsystem35_set_font_scale(Int32(GameDisplayScale.defaultPercent))
+                                unsetenv("XSYS35_FONT_SCALE")
                                 unsetenv("ALICEHUB_GAME_SPEED")
                                 unsetenv("XSYSTEM35_MODIFIER_GAME")
                                 unsetenv("XSYSTEM35_MODIFIER_LOCKS")

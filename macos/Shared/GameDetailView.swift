@@ -379,11 +379,11 @@ struct GameDetailView: View {
                     }
                 }.modifier(HubCard())
 
-                if active.engine == .system4 {
+                if active.engine == .system4 || active.engine == .system3 {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("显示").font(.title3.bold())
                         VStack(spacing: 0) {
-                            GameDisplayScaleRows(gameID: active.id)
+                            GameDisplayScaleRows(gameID: active.id, includeScrollbar: active.engine == .system4)
                         }.modifier(HubCard())
                     }
                 }

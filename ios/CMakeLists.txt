@@ -164,7 +164,8 @@ function(isolate_engine name)
     foreach(symbol set_gamepad_config_json set_virtual_stick set_virtual_dpad
         set_virtual_button clear_virtual_inputs save_screenshot
         set_game_speed get_game_speed set_ctrl_skip get_ctrl_skip
-        set_audio_mixer get_audio_mixer_json)
+        set_audio_mixer get_audio_mixer_json
+        set_font_scale get_font_scale reload_upscaler)
       list(APPEND exports -Wl,-exported_symbol,_xsystem35_${symbol})
     endforeach()
   elseif(name STREQUAL "system3")

@@ -9,7 +9,9 @@ public static class GameTextEncoding
     public const string Utf8 = "utf8";
 
     public static bool SupportsCustomFont(GameEngine engine) => engine is GameEngine.System4 or GameEngine.System35;
-    public static bool SupportsUiScale(GameEngine engine) => engine == GameEngine.System4;
+    public static bool SupportsFontScale(GameEngine engine) => engine is GameEngine.System4 or GameEngine.System35;
+    public static bool SupportsScrollbarScale(GameEngine engine) => engine == GameEngine.System4;
+    public static bool SupportsUiScale(GameEngine engine) => SupportsFontScale(engine);
     public static bool SupportsTextEncoding(GameEngine engine) => engine is GameEngine.System4 or GameEngine.System35;
 
     public static string GetOverride(AppSettings settings, GameEntry game, string dataRoot)

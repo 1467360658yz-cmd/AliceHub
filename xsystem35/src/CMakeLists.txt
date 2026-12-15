@@ -42,7 +42,7 @@ target_compile_options(xsystem35 PRIVATE -Wno-pointer-sign $<$<CONFIG:Debug>:-Wa
 target_include_directories(xsystem35 PRIVATE .)
 target_link_libraries(xsystem35 PRIVATE src_lib)
 
-if (XSYSTEM35_SDL_VERSION STREQUAL "2" AND NOT EMSCRIPTEN)
+if (NOT EMSCRIPTEN)
   target_sources(xsystem35 PRIVATE ../../cmake/sdl_upscaler.c)
   target_compile_definitions(xsystem35 PRIVATE ALICEHUB_SDL_UPSCALER)
 endif()

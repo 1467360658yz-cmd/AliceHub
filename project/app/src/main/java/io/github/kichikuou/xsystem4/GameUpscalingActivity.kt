@@ -475,8 +475,19 @@ class GameUpscalingActivity : ThemedActivity(), GameAccentHost {
         val running = GameCatalog.getRunningGameState(this)
         val sameRunning = running.running && running.root == dir.path
         val changed = sameRunning && GameUpscalingConfig.parse(running.upscaling) != currentConfig
-        findViewById<View>(R.id.upscale_restart_banner).visibility =
-            if (changed) View.VISIBLE else View.GONE
+        val banner = findViewById<TextView>(R.id.upscale_restart_banner)
+        if (!changed) {
+            banner.visibility = View.GONE
+            return
+        }
+        val liveApply = GameCatalog.isSystem3xGameDir(dir) && !GameCatalog.isLegacySystem3GameDir(dir)
+        banner.setText(if (liveApply) R.string.upscaling_live_notice else R.string.upscaling_restart_notice)
+        banner.setTextColor(getColor(if (liveApply) R.color.tone_info_fg else R.color.tone_warning_fg))
+        banner.background = GradientDrawable().apply {
+            cornerRadius = UiKit.dp(this@GameUpscalingActivity, 10f)
+            setColor(getColor(if (liveApply) R.color.tone_info_bg else R.color.tone_warning_bg))
+        }
+        banner.visibility = View.VISIBLE
     }
 
     private fun styleSelectablePill(view: TextView, selected: Boolean) {
