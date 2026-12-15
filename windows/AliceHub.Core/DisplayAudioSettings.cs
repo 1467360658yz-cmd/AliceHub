@@ -6,7 +6,7 @@ namespace AliceHub.Core;
 public static class DisplayAudioSettings
 {
     public const int DefaultTargetFps = 60;
-    public static readonly int[] TargetFpsOptions = [30, 60, 90, 120];
+    public static readonly int[] TargetFpsOptions = [30, 60, 90, 120, 144];
 
     public const string VsyncAuto = "auto";
     public const string VsyncOn = "on";

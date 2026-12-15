@@ -1,5 +1,6 @@
 #include <SDL.h>
 #include <string>
+#include "../android/frame_pacer.h"
 #if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 #include "../windows/game_translation.h"
 #endif
@@ -15,7 +16,6 @@
 #include <deque>
 #include <fcntl.h>
 #include <jni.h>
-#include "../android/frame_pacer.h"
 #include "../android/frame_stats.h"
 #include <limits.h>
 #include <mutex>
@@ -25,6 +25,35 @@
 #include <time.h>
 #include <unistd.h>
 #endif
+#if !defined(__ANDROID__)
+static android_frame_pacer sys3_desktop_pacer;
+static bool sys3_desktop_pacer_active = false;
+static bool sys3_desktop_vsync = true;
+
+bool alicehub_sys3_init_pacing()
+{
+    const char *rate = SDL_getenv("ALICEHUB_TARGET_FPS");
+    sys3_desktop_pacer_active = (rate && rate[0] != '\0');
+    if (sys3_desktop_pacer_active)
+        frame_pacer_init(&sys3_desktop_pacer, rate);
+    sys3_desktop_vsync = frame_pacer_vsync(SDL_getenv("ALICEHUB_FORCE_VSYNC"), true);
+    SDL_SetHint(SDL_HINT_RENDER_VSYNC, sys3_desktop_vsync ? "1" : "0");
+    return sys3_desktop_vsync;
+}
+
+void alicehub_sys3_before_present()
+{
+    if (sys3_desktop_pacer_active)
+        frame_pacer_before_swap(&sys3_desktop_pacer, sys3_desktop_vsync);
+}
+
+void alicehub_sys3_frame_presented()
+{
+    if (sys3_desktop_pacer_active)
+        frame_pacer_after_swap(&sys3_desktop_pacer, sys3_desktop_vsync, android_monotonic_ns());
+}
+#endif
+
 #if defined(__SWITCH__)
 #include <cstdint>
 #include <cstring>

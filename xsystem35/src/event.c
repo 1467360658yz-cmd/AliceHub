@@ -1357,6 +1357,11 @@ static int event_get_joy_nopump(void) {
 #ifdef ALICEHUB_LINUX
 	if (gc) {
 		uint32_t physical = switch_controls_gamecontroller(gc);
+		if (switch_controls_has_tuning()) {
+			physical |= switch_controls_stick(
+				SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTX),
+				SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTY));
+		}
 		uint32_t mapped = switch_controls_remapping()
 			? switch_controls_buttons(physical)
 			: physical;

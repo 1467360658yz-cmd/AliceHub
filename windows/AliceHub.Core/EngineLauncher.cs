@@ -203,9 +203,13 @@ public static class EngineLauncher
         psi.Environment["ALICEHUB_INSTANCE_ID"] = resolvedInstanceId;
         if (!string.IsNullOrWhiteSpace(ipcDirectory))
             psi.Environment["ALICEHUB_RUNTIME_IPC_DIR"] = Path.GetFullPath(ipcDirectory);
-        psi.Environment["ALICEHUB_GAME_SPEED"] = RuntimeControlPreferences.ClampSpeed(resolvedPrefs.GameSpeedPercent).ToString();
+        psi.Environment["ALICEHUB_GAME_SPEED"] = RuntimeControlPreferences.ClampSpeed(resolvedPrefs.GameSpeedPercent).ToString(CultureInfo.InvariantCulture);
         psi.Environment["ALICEHUB_CTRL_SKIP"] = "0";
-        psi.Environment["ALICEHUB_S35_LOCK_MASK"] = resolvedPrefs.System35LockMask.ToString();
+        psi.Environment["ALICEHUB_S35_LOCK_MASK"] = resolvedPrefs.System35LockMask.ToString(CultureInfo.InvariantCulture);
+        if (game.Engine == GameEngine.System3)
+            psi.Environment["ALICEHUB_SYS3_MODIFIER_LOCKS"] = resolvedPrefs.System3LockMask.ToString(CultureInfo.InvariantCulture);
+        else
+            psi.Environment.Remove("ALICEHUB_SYS3_MODIFIER_LOCKS");
         if (!string.IsNullOrWhiteSpace(assetDir))
         {
             psi.Environment["ALICEHUB_ASSET_DIR"] = assetDir;
@@ -303,8 +307,9 @@ public static class EngineLauncher
         IReadOnlyList<string> extraArgs = DeveloperConfig.ParseExtraArgs(devConfig?.ExtraEngineArgs);
         if (devConfig is not null)
         {
-            if (devConfig.TargetFps != 60)
-                SetTrackedEnv("ALICEHUB_TARGET_FPS", devConfig.TargetFps.ToString(CultureInfo.InvariantCulture));
+            int devTargetFps = DisplayAudioSettings.NormalizeTargetFps(devConfig.TargetFps);
+            if (devTargetFps != DeveloperConfig.DefaultTargetFps)
+                SetTrackedEnv("ALICEHUB_TARGET_FPS", devTargetFps.ToString(CultureInfo.InvariantCulture));
             if (devConfig.VsyncOverride != "auto")
                 SetTrackedEnv("ALICEHUB_FORCE_VSYNC", devConfig.VsyncOverride);
             if (devConfig.ForceRgbaFbo)

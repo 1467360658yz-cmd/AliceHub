@@ -2,6 +2,14 @@
 #import <AppKit/AppKit.h>
 #if defined(ALICEHUB_MODIFIER_SYSTEM4)
 #include "../../xsystem4/include/modifier_api.h"
+extern void input_set_gamepad_config_json(const char *json);
+#elif defined(ALICEHUB_MODIFIER_SYSTEM3)
+extern const char *alicehub_s3_current_game(void);
+extern char *alicehub_s3_live_state_json(void);
+extern void alicehub_s3_set_game_locks(const char *game_id, int mask);
+extern int alicehub_s3_get_game_locks(const char *game_id);
+extern void alicehub_s3_apply_action(const char *action_spec);
+extern void alicehub_s3_request_restart(void);
 #else
 #include "../../xsystem35/src/xsystem35_main.h"
 #endif
@@ -56,6 +64,11 @@ static NSDictionary *snapshot(void) {
     char *raw = modifier_api_get_live_state_json();
     NSString *game = @(modifier_api_current_game());
     NSString *engine = @"system4";
+#elif defined(ALICEHUB_MODIFIER_SYSTEM3)
+    char *raw = alicehub_s3_live_state_json();
+    const char *cur = alicehub_s3_current_game();
+    NSString *game = cur ? @(cur) : @"";
+    NSString *engine = @"system3";
 #else
     char *raw = xsystem35_modifier_live_state();
     NSString *game = @"";
@@ -107,6 +120,7 @@ static NSDictionary *handle(NSDictionary *q) {
     else if ([op isEqual:@"speed"]) modifier_api_set_game_speed([q[@"speed"] intValue]);
     else if ([op isEqual:@"skip"]) modifier_api_set_ctrl_skip([q[@"enabled"] boolValue]);
     else if ([op isEqual:@"scale"]) modifier_api_set_ui_scale([q[@"font"] intValue], [q[@"scrollbar"] intValue]);
+    else if ([op isEqual:@"gamepad"] && [q[@"json"] isKindOfClass:NSString.class]) input_set_gamepad_config_json([q[@"json"] UTF8String]);
     else if ([op isEqual:@"getAudioMixer"]) return jsonReply(modifier_api_get_audio_mixer_json(), @"{\"supported\":false}");
     else if ([op isEqual:@"setAudioMixer"]) {
         modifier_api_set_audio_mixer(optInt(q, @"master", 100), optInt(q, @"bgm", 100),
@@ -120,6 +134,26 @@ static NSDictionary *handle(NSDictionary *q) {
     else if ([op isEqual:@"quicksaveLoad"]) return jsonReply(modifier_api_quicksave_load(optInt(q, @"slot", 0)), @"{\"ok\":false,\"error\":\"failed\"}");
     else if ([op isEqual:@"quicksaveDelete"]) return jsonReply(modifier_api_quicksave_delete(optInt(q, @"slot", 0)), @"{\"ok\":false,\"error\":\"failed\"}");
     else return @{@"error":@"Unsupported operation"};
+#elif defined(ALICEHUB_MODIFIER_SYSTEM3)
+    if ([op isEqual:@"getGameLocks"]) {
+        const char *gid = [q[@"gameID"] UTF8String];
+        value = @((gid && gid[0]) ? alicehub_s3_get_game_locks(gid) : 0);
+    } else if ([op isEqual:@"setGameLocks"]) {
+        const char *gid = [q[@"gameID"] UTF8String];
+        if (gid && gid[0]) alicehub_s3_set_game_locks(gid, mask);
+        value = @((gid && gid[0]) ? alicehub_s3_get_game_locks(gid) : 0);
+    } else if ([op isEqual:@"getLocks"]) {
+        const char *gid = alicehub_s3_current_game();
+        value = @((gid && gid[0]) ? alicehub_s3_get_game_locks(gid) : 0);
+    } else if ([op isEqual:@"setLocks"]) {
+        const char *gid = alicehub_s3_current_game();
+        if (gid && gid[0]) alicehub_s3_set_game_locks(gid, mask);
+        value = @((gid && gid[0]) ? alicehub_s3_get_game_locks(gid) : 0);
+    } else if (([op isEqual:@"action35"] || [op isEqual:@"action3"]) && [q[@"action"] isKindOfClass:NSString.class]) {
+        alicehub_s3_apply_action([q[@"action"] UTF8String]);
+    } else if ([op isEqual:@"restart"]) {
+        alicehub_s3_request_restart();
+    } else return @{@"error":@"Unsupported operation"};
 #else
     if ([op isEqual:@"getLocks"]) value = @(xsystem35_modifier_get_locks());
     else if ([op isEqual:@"setLocks"]) xsystem35_modifier_set_locks(mask);
@@ -136,6 +170,10 @@ static NSDictionary *handle(NSDictionary *q) {
     else if ([op isEqual:@"quicksaveSave"] || [op isEqual:@"quicksaveLoad"] || [op isEqual:@"quicksaveDelete"])
         return @{@"json":@"{\"ok\":false,\"error\":\"unsupported\"}"};
     else if ([op isEqual:@"restart"]) { xsystem35_modifier_apply_action("sys35_restart_game"); }
+    else if ([op isEqual:@"getControls"]) return @{@"speed":@(xsystem35_get_game_speed()), @"skip":@(xsystem35_get_ctrl_skip())};
+    else if ([op isEqual:@"speed"]) xsystem35_set_game_speed([q[@"speed"] intValue]);
+    else if ([op isEqual:@"skip"]) xsystem35_set_ctrl_skip([q[@"enabled"] boolValue]);
+    else if ([op isEqual:@"gamepad"] && [q[@"json"] isKindOfClass:NSString.class]) xsystem35_set_gamepad_config_json([q[@"json"] UTF8String]);
     else return @{@"error":@"Unsupported operation"};
 #endif
     return @{@"value":value};
@@ -153,6 +191,8 @@ __attribute__((constructor)) static void startModifier(void) {
     dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 20*NSEC_PER_MSEC, 5*NSEC_PER_MSEC);
 #if defined(ALICEHUB_MODIFIER_SYSTEM4)
     if (getenv("ALICEHUB_GAME_SPEED")) modifier_api_set_game_speed(atoi(getenv("ALICEHUB_GAME_SPEED")));
+#elif !defined(ALICEHUB_MODIFIER_SYSTEM3)
+    if (getenv("ALICEHUB_GAME_SPEED")) xsystem35_set_game_speed(atoi(getenv("ALICEHUB_GAME_SPEED")));
 #endif
     __block NSString *last = nil;
     dispatch_source_set_event_handler(timer, ^{

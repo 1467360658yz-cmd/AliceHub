@@ -13,9 +13,43 @@ import AppKit
 
     func attach(model: MacLibrary) {
         self.model = model
+        MacModifierClient.reloadGamepadHandler = { [weak self] editedGameID in
+            Task { @MainActor in self?.reloadRunningGamepads(editedGameID: editedGameID) }
+        }
         guard pollTimer == nil else { return }
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.poll() }
+        }
+    }
+
+    private func reloadRunningGamepads(editedGameID: String?) {
+        guard let model else { return }
+        let profiles = GamepadProfiles()
+        var reloadedDirectories: Set<String> = []
+        if let client = MacModifierClient.current,
+           client.engine == "system4" || client.engine == "system35" {
+            let entryGameID = model.sessions.entries
+                .first { $0.visibilityDirectory?.standardizedFileURL == client.directory.standardizedFileURL }
+                .flatMap { entry in model.games.first { $0.id == entry.id }?.game.id ?? entry.id }
+            let targetGameID = entryGameID ?? editedGameID ?? client.gameID
+            if editedGameID == nil || editedGameID == targetGameID {
+                let json = profiles.active(targetGameID).engineJSON()
+                MacModifierClient.sendCoalesced(key: "gamepad", op: "gamepad", ["json": json])
+                reloadedDirectories.insert(client.directory.standardizedFileURL.path)
+            }
+        }
+        for entry in model.sessions.entries {
+            guard let dir = entry.visibilityDirectory,
+                  !reloadedDirectories.contains(dir.standardizedFileURL.path),
+                  let game = model.games.first(where: { $0.id == entry.id })?.game,
+                  game.engine == .system4 || game.engine == .system3 else { continue }
+            if let editedGameID, editedGameID != game.id { continue }
+            let json = profiles.active(game.id).engineJSON()
+            MacModifierClient.ioQueue.async {
+                if let sessionClient = try? MacModifierClient.connect(directory: dir) {
+                    _ = try? sessionClient.request("gamepad", ["json": json])
+                }
+            }
         }
     }
 
@@ -128,7 +162,7 @@ struct MacModifierPanel: View {
     @State private var scale: GameDisplayScale?
     var body: some View {
         VStack(spacing: 0) {
-            if client.engine == "system4" {
+            if client.engine == "system4" || client.engine == "system35" {
                 HStack {
                     Toggle(macLocalized("Ctrl 快進"), isOn: Binding(get: { skip }, set: { skip = $0; MacModifierClient.sendAsync("skip", ["enabled": $0]) }))
                     Spacer()
@@ -146,7 +180,7 @@ struct MacModifierPanel: View {
         }
             .frame(width: min(900, (NSScreen.main?.visibleFrame.width ?? 1100) - 120), height: min(720, (NSScreen.main?.visibleFrame.height ?? 900) - 120))
             .task {
-                guard client.engine == "system4" else { return }
+                guard client.engine == "system4" || client.engine == "system35" else { return }
                 let controls: [String: Any]? = await withCheckedContinuation { continuation in
                     MacModifierClient.ioQueue.async {
                         continuation.resume(returning: try? client.request("getControls"))

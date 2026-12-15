@@ -58,11 +58,23 @@ LaunchRequest EngineLauncher::request(int engine, const QString &name) const
         r.soundFont = e.value("soundFont").toString();
         const QString font = m_settings->gameFont(g.instanceId);
         if (!font.isEmpty() && !font.contains('/') && engine != 0) r.customFont = r.root + QStringLiteral("/fonts/") + font;
+        r.fullLog = m_settings->devFullLog();
+        r.sdlVerbose = m_settings->devSdlVerbose();
+        r.glesDebug = m_settings->devGlesDebug();
+        r.resumeTrace = m_settings->devResumeTrace();
+        r.sys4Echo = m_settings->devSys4Echo();
+        r.sys35LogLevel = m_settings->devSys35LogLevel();
+        r.forceRgbaFbo = m_settings->devForceRgbaFbo();
+        r.sys4SaveFormat = m_settings->devSys4SaveFormat();
+        r.extraArgs = m_settings->devExtraArgs();
         r.shaderCacheEnabled = m_settings->shaderCacheEnabled();
     }
     const Runtime::Prefs prefs = Runtime::loadPrefs(r.root, g.instanceId);
     r.gameSpeed = prefs.speed;
     r.system35Locks = prefs.system35Locks;
+    r.system3Locks = prefs.system3Locks;
+    r.fontScale = prefs.fontScale;
+    r.scrollbarScale = prefs.scrollbarScale;
     return r;
 }
 
@@ -122,6 +134,7 @@ QString EngineLauncher::start(int engine, const QString &name)
     const LaunchPlan plan = Launch::plan(req);
     if (!plan.ok()) { if (ts) m_translation->endSession(ts); if (!req.ipcDir.isEmpty()) QDir(req.ipcDir).removeRecursively(); return plan.error; }
     if (m_runs.contains(plan.gameDir)) { if (ts) m_translation->endSession(ts); return tr("Already running"); }
+    if (engine == 2) Runtime::syncSystem4UiScale(req.root, !req.instanceId.isEmpty() ? req.instanceId : name, req.fontScale, req.scrollbarScale);
 
     auto *proc = new QProcess(this);
     proc->setProgram(plan.program);
@@ -177,6 +190,12 @@ void EngineLauncher::stop(const QString &gamePath)
         p->terminate();
         if (!p->waitForFinished(3000)) p->kill();
     }
+}
+
+void EngineLauncher::stopAll()
+{
+    const QStringList keys = m_runs.keys();
+    for (const QString &k : keys) stop(k);
 }
 
 void EngineLauncher::setPrivacy(bool hidden)

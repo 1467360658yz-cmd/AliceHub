@@ -14,7 +14,16 @@ typedef enum {
     CP_BUTTONS
 } ControllerButton;
 
-enum { CP_COLUMNS = 16, CP_ROWS = 9, CP_TOUCH_BUTTONS = 8 };
+enum {
+    CP_COLUMNS = 16,
+    CP_ROWS = 9,
+    CP_TOUCH_BUTTONS = 8,
+    CP_DEADZONE_DEFAULT = 20,
+    CP_DEADZONE_MAX = 90,
+    CP_SENSITIVITY_DEFAULT = 100,
+    CP_SENSITIVITY_MIN = 25,
+    CP_SENSITIVITY_MAX = 300,
+};
 
 typedef struct {
     uint8_t button, column, row;
@@ -22,6 +31,8 @@ typedef struct {
 
 typedef struct {
     bool touch_enabled;
+    uint8_t deadzone_pct;
+    uint16_t sensitivity_pct;
     uint8_t binding[CP_BUTTONS];
     ControllerTouchButton touch[CP_TOUCH_BUTTONS];
 } ControllerProfile;

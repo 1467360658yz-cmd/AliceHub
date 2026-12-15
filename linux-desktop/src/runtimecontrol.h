@@ -16,11 +16,20 @@
 namespace Runtime {
 QString ipcRoot();                                  // $XDG_RUNTIME_DIR/alicehub (0700)
 QString createIpcDir();                             // fresh per-launch 0700 directory
-struct Prefs { int speed = 100; int system35Locks = 0; };
+struct Prefs {
+    int speed = 100;
+    int system35Locks = 0;
+    int system3Locks = 0;
+    int fontScale = 100;
+    int scrollbarScale = 100;
+};
 QString prefsPath(const QString &root, const QString &instanceId);
 Prefs loadPrefs(const QString &root, const QString &instanceId);
 bool savePrefs(const QString &root, const QString &instanceId, const Prefs &p);
 int clampSpeed(int speed);                          // 50..500, as RuntimeControlPreferences.cs
+int clampFontScale(int percent);                    // 75..160
+int clampScrollbarScale(int percent);               // 75..300
+bool syncSystem4UiScale(const QString &root, const QString &gameKey, int fontScale, int scrollbarScale);
 }
 
 // Modifier presets (locks, quick actions, resource / character fields) generated from
@@ -85,6 +94,8 @@ class RuntimeSession : public QObject
     Q_PROPERTY(QVariantMap perf READ perf NOTIFY perfChanged)            // fps, avgFrameMs, lowFps, renderer
     Q_PROPERTY(QString feedback READ feedback NOTIFY feedbackChanged)
     Q_PROPERTY(bool feedbackOk READ feedbackOk NOTIFY feedbackChanged)
+    Q_PROPERTY(int fontScale READ fontScale NOTIFY uiScaleChanged)
+    Q_PROPERTY(int scrollbarScale READ scrollbarScale NOTIFY uiScaleChanged)
     Q_PROPERTY(QVariantMap audioMixer READ audioMixer NOTIFY changed)    // supported, initialized, hasVoice, master, bgm, se, voice, muteMask
     Q_PROPERTY(QVariantMap quickSave READ quickSave NOTIFY changed)      // supported, maxSlots, ainSig, slots
     Q_PROPERTY(bool quickSaveBusy READ quickSaveBusy NOTIFY changed)
@@ -114,6 +125,8 @@ public:
     QVariantMap perf() const { return m_perf; }
     QString feedback() const { return m_feedback; }
     bool feedbackOk() const { return m_feedbackOk; }
+    int fontScale() const { return m_fontScale; }
+    int scrollbarScale() const { return m_scrollbarScale; }
     QVariantMap audioMixer() const { return m_audioMixer; }
     QVariantMap quickSave() const { return m_quickSave; }
     bool quickSaveBusy() const { return m_quickSaveBusy; }
@@ -146,6 +159,7 @@ signals:
     void changed();
     void perfChanged();
     void feedbackChanged();
+    void uiScaleChanged();
 private:
     void say(bool ok, const QString &zh, const QString &en, const QString &ja);
     void sayQuickSaveError(const QString &code);
@@ -159,7 +173,7 @@ private:
     RuntimeClient m_client;
     QTimer m_poll, m_perfTimer;
     bool m_connected = false, m_active = false, m_skip = false, m_movie = false, m_hidden = false, m_feedbackOk = true, m_quickSaveBusy = false;
-    int m_speed = 100, m_locks = 0, m_failures = 0;
+    int m_speed = 100, m_locks = 0, m_failures = 0, m_fontScale = 100, m_scrollbarScale = 100;
     QVariantMap m_state, m_perf, m_audioMixer, m_quickSave;
     QVariantList m_chars;
 };

@@ -12,7 +12,13 @@ Kirigami.ScrollablePage {
     globalToolBarStyle: Kirigami.ApplicationHeaderStyle.ToolBar
     property var session: null
     readonly property var def: session ? session.definition : ({})
-    readonly property bool sys4: session && session.engine === 2
+    readonly property bool sys4: !!session && session.engine === 2
+    readonly property bool sys35: !!session && session.engine === 1
+    readonly property bool supportsSpeedSkip: sys4 || sys35
+    function syncUiScale() {
+        fontScale.value = session ? session.fontScale : 100
+        sbScale.value = session ? session.scrollbarScale : 100
+    }
     readonly property var audioMixer: session ? session.audioMixer : ({})
     readonly property var quickSave: session ? session.quickSave : ({})
     readonly property bool quickSaveBusy: !!session && session.quickSaveBusy
@@ -30,7 +36,6 @@ Kirigami.ScrollablePage {
     property int syncedSe: 100
     property int syncedVoice: 100
     property int syncedMuteMask: 0
-
     function loc(o, base) { const k = base || ""; return I18n.tr(o[k + "zh"] || o.zh, o[k + "en"] || o.en, o[k + "ja"] || o.ja) }
     function formatBytes(bytes) {
         const n = Number(bytes || 0)
@@ -100,10 +105,15 @@ Kirigami.ScrollablePage {
 
     title: session ? I18n.tr("运行时控制", "Runtime controls", "ランタイム制御") + " · " + session.title : ""
     Component.onCompleted: {
+        syncUiScale()
         syncMixer(true)
         if (session) session.active = true
     }
     Component.onDestruction: if (session) session.active = false
+    Connections {
+        target: page.session
+        function onUiScaleChanged() { page.syncUiScale() }
+    }
 
     Timer {
         id: mixerTimer
@@ -305,9 +315,10 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             enabled: !!page.session && page.session.connected
 
-            Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("速度与跳过", "Speed & skip", "速度とスキップ") }
+            Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("速度与跳过", "Speed & skip", "速度とスキップ"); visible: page.supportsSpeedSkip }
             RowLayout {
                 Kirigami.FormData.label: I18n.tr("游戏速度", "Game speed", "ゲーム速度")
+                visible: page.supportsSpeedSkip
                 QQC2.Slider { id: speed; from: 50; to: 500; stepSize: 10; value: page.session ? page.session.speed : 100; implicitWidth: Kirigami.Units.gridUnit * 14
                     onMoved: speedTimer.restart() }
                 QQC2.Label { text: Math.round(speed.value) + "%"; Layout.preferredWidth: Kirigami.Units.gridUnit * 3 }
@@ -315,8 +326,8 @@ Kirigami.ScrollablePage {
                     QQC2.Button { required property int modelData; text: modelData + "%"; flat: true; onClicked: page.session.setSpeed(modelData) } }
                 Timer { id: speedTimer; interval: 250; onTriggered: page.session.setSpeed(Math.round(speed.value)) }
             }
-            QQC2.Switch { Kirigami.FormData.label: I18n.tr("Ctrl 快进", "Ctrl skip", "Ctrl スキップ"); checked: !!page.session && page.session.ctrlSkip; onToggled: page.session.setCtrlSkip(checked) }
-            QQC2.Button { Kirigami.FormData.label: I18n.tr("过场动画", "Movie", "ムービー"); text: I18n.tr("跳过当前动画", "Skip current movie", "再生中のムービーをスキップ")
+            QQC2.Switch { Kirigami.FormData.label: I18n.tr("Ctrl 快进", "Ctrl skip", "Ctrl スキップ"); visible: page.supportsSpeedSkip; checked: !!page.session && page.session.ctrlSkip; onToggled: page.session.setCtrlSkip(checked) }
+            QQC2.Button { Kirigami.FormData.label: I18n.tr("过场动画", "Movie", "ムービー"); visible: page.sys4; text: I18n.tr("跳过当前动画", "Skip current movie", "再生中のムービーをスキップ")
                 icon.name: "media-skip-forward"; enabled: !!page.session && page.session.movieActive; onClicked: page.session.skipMovie() }
 
             Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("锁定", "Locks", "ロック"); visible: (page.def.locks || []).length > 0 }
@@ -431,13 +442,14 @@ Kirigami.ScrollablePage {
             RowLayout {
                 Kirigami.FormData.label: I18n.tr("文字", "Text", "文字"); visible: page.sys4
                 QQC2.Slider { id: fontScale; from: 75; to: 160; stepSize: 5; value: 100; implicitWidth: Kirigami.Units.gridUnit * 12 }
-                QQC2.Label { text: Math.round(fontScale.value) + "%" }
+                QQC2.Label { text: Math.round(fontScale.value) + "%"; Layout.preferredWidth: Kirigami.Units.gridUnit * 3 }
             }
             RowLayout {
                 Kirigami.FormData.label: I18n.tr("滚动条", "Scrollbar", "スクロールバー"); visible: page.sys4
-                QQC2.Slider { id: sbScale; from: 100; to: 300; stepSize: 10; value: 100; implicitWidth: Kirigami.Units.gridUnit * 12 }
-                QQC2.Label { text: Math.round(sbScale.value) + "%" }
+                QQC2.Slider { id: sbScale; from: 75; to: 300; stepSize: 5; value: 100; implicitWidth: Kirigami.Units.gridUnit * 12 }
+                QQC2.Label { text: Math.round(sbScale.value) + "%"; Layout.preferredWidth: Kirigami.Units.gridUnit * 3 }
                 QQC2.Button { text: I18n.tr("应用", "Apply", "適用"); onClicked: page.session.setUiScale(Math.round(fontScale.value), Math.round(sbScale.value)) }
+                QQC2.Button { icon.name: "edit-reset"; text: I18n.tr("重置", "Reset", "リセット"); onClicked: { fontScale.value = 100; sbScale.value = 100; page.session.setUiScale(100, 100) } }
             }
 
             Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("其他", "Other", "その他") }

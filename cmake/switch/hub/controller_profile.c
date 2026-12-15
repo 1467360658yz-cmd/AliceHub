@@ -11,10 +11,14 @@ const char *const controller_button_names[] = {
 
 void controller_profile_defaults(ControllerProfile *profile)
 {
-    *profile = (ControllerProfile){.touch = {
-        {CP_UP, 2, 5}, {CP_DOWN, 2, 7}, {CP_LEFT, 1, 6}, {CP_RIGHT, 3, 6},
-        {CP_A, 14, 6}, {CP_B, 13, 7}, {CP_X, 13, 5}, {CP_Y, 12, 6}
-    }};
+    *profile = (ControllerProfile){
+        .deadzone_pct = CP_DEADZONE_DEFAULT,
+        .sensitivity_pct = CP_SENSITIVITY_DEFAULT,
+        .touch = {
+            {CP_UP, 2, 5}, {CP_DOWN, 2, 7}, {CP_LEFT, 1, 6}, {CP_RIGHT, 3, 6},
+            {CP_A, 14, 6}, {CP_B, 13, 7}, {CP_X, 13, 5}, {CP_Y, 12, 6}
+        },
+    };
     for (unsigned i = 0; i < CP_BUTTONS; ++i)
         profile->binding[i] = i;
 }
@@ -58,6 +62,10 @@ int controller_profile_hit(const ControllerProfile *profile, float x, float y)
 
 static bool valid_profile(const ControllerProfile *profile)
 {
+    if (profile->deadzone_pct > CP_DEADZONE_MAX ||
+        profile->sensitivity_pct < CP_SENSITIVITY_MIN ||
+        profile->sensitivity_pct > CP_SENSITIVITY_MAX)
+        return false;
     for (size_t i = 0; i < CP_BUTTONS; ++i)
         if (profile->binding[i] > CP_BUTTONS)
             return false;
@@ -97,7 +105,11 @@ static bool profile_read(FILE *file, ControllerProfile *profile)
     if (!fgets(header, sizeof(header), file) || strcmp(header, "alicehub-controller 1\n") ||
         !read_uint(file, 1, &n))
         return false;
-    ControllerProfile parsed = {.touch_enabled = n};
+    ControllerProfile parsed = {
+        .touch_enabled = n,
+        .deadzone_pct = CP_DEADZONE_DEFAULT,
+        .sensitivity_pct = CP_SENSITIVITY_DEFAULT,
+    };
     for (size_t i = 0; i < CP_BUTTONS; ++i) {
         if (!read_uint(file, CP_BUTTONS, &n))
             return false;
@@ -110,7 +122,27 @@ static bool profile_read(FILE *file, ControllerProfile *profile)
             return false;
         parsed.touch[i] = (ControllerTouchButton){button, column, row};
     }
-    if (fgetc(file) != EOF || ferror(file) || !valid_profile(&parsed))
+    int next = fgetc(file);
+    if (next != EOF) {
+        if (ungetc(next, file) == EOF)
+            return false;
+        char extra[64];
+        if (!fgets(extra, sizeof(extra), file))
+            return false;
+        unsigned dz = 0, sens = 0;
+        int consumed = 0;
+        if (sscanf(extra, "tuning %u %u%n", &dz, &sens, &consumed) != 2 ||
+            (extra[consumed] != '\n' && extra[consumed] != '\r' && extra[consumed] != '\0') ||
+            (extra[consumed] == '\r' && extra[consumed + 1] != '\n' && extra[consumed + 1] != '\0') ||
+            (extra[consumed] == '\n' && extra[consumed + 1] != '\0') ||
+            dz > CP_DEADZONE_MAX || sens < CP_SENSITIVITY_MIN || sens > CP_SENSITIVITY_MAX)
+            return false;
+        parsed.deadzone_pct = (uint8_t)dz;
+        parsed.sensitivity_pct = (uint16_t)sens;
+        if (fgetc(file) != EOF)
+            return false;
+    }
+    if (ferror(file) || !valid_profile(&parsed))
         return false;
     *profile = parsed;
     return true;
@@ -189,6 +221,8 @@ bool controller_profile_save(const char *root, const HubGame *game, const Contro
         ControllerTouchButton button = profile->touch[i];
         fprintf(file, "%u %u %u\n", button.button, button.column, button.row);
     }
+    if (profile->deadzone_pct != CP_DEADZONE_DEFAULT || profile->sensitivity_pct != CP_SENSITIVITY_DEFAULT)
+        fprintf(file, "tuning %u %u\n", (unsigned)profile->deadzone_pct, (unsigned)profile->sensitivity_pct);
     bool ok = !ferror(file);
     if (fclose(file) || !ok) {
         remove(temp);

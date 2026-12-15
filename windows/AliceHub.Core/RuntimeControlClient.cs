@@ -75,6 +75,17 @@ public sealed class RuntimeControlClient : IDisposable
 {
     public const string RequestFileName = "modifier-request.json";
     public const string ResponseFileName = "modifier-response.json";
+    public const int MinFontScalePercent = 75;
+    public const int MaxFontScalePercent = 160;
+    public const int MinScrollbarScalePercent = 75;
+    public const int MaxScrollbarScalePercent = 300;
+    public const int DefaultUiScalePercent = 100;
+
+    public static int ClampFontScale(int fontPercent) =>
+        Math.Clamp(fontPercent, MinFontScalePercent, MaxFontScalePercent);
+
+    public static int ClampScrollbarScale(int scrollbarPercent) =>
+        Math.Clamp(scrollbarPercent, MinScrollbarScalePercent, MaxScrollbarScalePercent);
     public static readonly TimeSpan QuickSaveTimeout = TimeSpan.FromSeconds(12);
 
     private readonly string _ipcDirectory;
@@ -165,6 +176,21 @@ public sealed class RuntimeControlClient : IDisposable
         return new MovieSkipResult(
             Requested: GetBool(doc.RootElement, "value"),
             MovieActive: GetBool(doc.RootElement, "movieActive"));
+    }
+
+    public async Task<bool> SetUiScaleAsync(int fontPercent, int scrollbarPercent, CancellationToken ct = default)
+    {
+        int clampedFont = ClampFontScale(fontPercent);
+        int clampedScrollbar = ClampScrollbarScale(scrollbarPercent);
+        using var doc = await SendRequestAsync(
+            "scale",
+            new Dictionary<string, object?>
+            {
+                ["font"] = clampedFont,
+                ["scrollbar"] = clampedScrollbar,
+            },
+            ct).ConfigureAwait(false);
+        return doc is not null && GetBool(doc.RootElement, "value");
     }
 
     public async Task<int?> GetGameLocksAsync(string gameId, CancellationToken ct = default)

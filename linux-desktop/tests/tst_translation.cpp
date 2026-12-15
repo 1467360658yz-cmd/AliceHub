@@ -91,14 +91,44 @@ private slots:
         }
     }
 
+    void providerPresetsMatchAndroid()
+    {
+        SecretStore secrets;
+        TranslationManager m(&secrets);
+        const QVariantList presets = m.providerPresets();
+        QCOMPARE(presets.size(), 15);
+        QCOMPARE(presets.first().toMap().value("id").toString(), QString("deepseek"));
+        QCOMPARE(presets.first().toMap().value("endpoint").toString(), QString("https://api.deepseek.com/v1"));
+        QCOMPARE(presets.first().toMap().value("model").toString(), QString("deepseek-flash"));
+        QCOMPARE(presets.at(13).toMap().value("id").toString(), QString("sakura"));
+        QCOMPARE(presets.at(13).toMap().value("requiresApiKey").toBool(), false);
+        QCOMPARE(presets.at(14).toMap().value("id").toString(), QString("ollama"));
+        QCOMPARE(presets.at(14).toMap().value("endpoint").toString(), QString("http://127.0.0.1:11434/v1"));
+        QCOMPARE(presets.at(14).toMap().value("model").toString(), QString("qwen3.5:9b"));
+        QCOMPARE(presets.at(14).toMap().value("requiresApiKey").toBool(), false);
+
+        m.applyPreset("ollama");
+        QCOMPARE(m.endpoint(), QString("http://127.0.0.1:11434/v1"));
+        QCOMPARE(m.model(), QString("qwen3.5:9b"));
+        m.applyPreset("deepseek");
+        QCOMPARE(m.endpoint(), QString("https://api.deepseek.com/v1"));
+        QCOMPARE(m.model(), QString("deepseek-flash"));
+    }
+
     void settingsUseWindowsSchema()
     {
         SecretStore secrets;
         {
             TranslationManager m(&secrets);
+            QCOMPARE(m.temperature(), 0.2);
+            QCOMPARE(m.prefetchCount(), 16);
+            QCOMPARE(m.transparentSubtitle(), false);
             m.setModel("gpt-test");
             m.setTimeoutSeconds(999);                        // clamped 5..60
             m.setOpacity(5);                                 // clamped 20..100
+            m.setTemperature(0.45);
+            m.setPrefetchCount(99);                          // clamped 0..32
+            m.setTransparentSubtitle(true);
             m.setGameConfig("local:xsystem4:Rance10", {{"mode", 2}, {"target", "English"}, {"glossary", "ランス=Rance"}});
         }
         QFile f(TranslationManager(&secrets).settingsPath());
@@ -107,12 +137,18 @@ private slots:
         QCOMPARE(o.value("Model").toString(), QString("gpt-test"));
         QCOMPARE(o.value("TimeoutSeconds").toInt(), 60);
         QCOMPARE(o.value("Opacity").toInt(), 20);
+        QCOMPARE(o.value("Temperature").toDouble(), 0.45);
+        QCOMPARE(o.value("PrefetchCount").toInt(), 32);
+        QCOMPARE(o.value("TransparentSubtitle").toBool(), true);
         const QJsonObject g = o.value("Games").toObject().value("local:xsystem4:Rance10").toObject();
         QCOMPARE(g.value("Mode").toInt(), 2);
         QCOMPARE(g.value("Target").toString(), QString("English"));
         TranslationManager again(&secrets);
         QCOMPARE(again.gameConfig("local:xsystem4:Rance10").value("glossary").toString(), QString("ランス=Rance"));
         QCOMPARE(again.model(), QString("gpt-test"));
+        QCOMPARE(again.temperature(), 0.45);
+        QCOMPARE(again.prefetchCount(), 32);
+        QCOMPARE(again.transparentSubtitle(), true);
         QVERIFY(again.startSession("local:xsystem4:Other", "Other") == nullptr);   // mode 0 -> no socket
     }
 
@@ -152,6 +188,7 @@ private slots:
         QCOMPARE(engineRequest(s, 'C', "がはは"), QString("<none>"));            // not cached yet: cache-only misses
         QCOMPARE(engineRequest(s, 'I', "がはは、グッドだ！"), QString("译:がはは、グッドだ！"));
         const QJsonObject body = llm.bodies.last();
+        QCOMPARE(body.value("temperature").toDouble(), m.temperature());
         QVERIFY(body.value("messages").toArray().first().toObject().value("content").toString().contains("ランス=Rance"));
         QVERIFY(body.value("messages").toArray().first().toObject().value("content").toString().contains("English"));
         const int calls = llm.bodies.size();
@@ -221,6 +258,51 @@ private slots:
         sock.write("I");
         sock.flush();
         QVERIFY(waitFor([&] { return sock.state() == QLocalSocket::UnconnectedState; }));
+        m.endSession(s);
+    }
+
+    void prefetchBatchThroughEngineClient()
+    {
+        FakeLlm llm;
+        SecretStore secrets;
+        TranslationManager m(&secrets);
+        m.setEndpoint(llm.url());
+        m.setModel("prefetch-model");
+        m.setPrefetchCount(16);
+        m.clearCache();
+        m.setGameConfig("local:xsystem4:PrefetchTest", {{"mode", 2}, {"target", "简体中文"}});
+        TranslationSession *s = m.startSession("local:xsystem4:PrefetchTest", "Prefetch");
+        QVERIFY(s);
+
+        const QString sep = QString(QChar(0x1e));
+        const QString batch = QStringLiteral("先読み一行目") + sep + QStringLiteral("先読み二行目") + sep + QStringLiteral("先読み三行目");
+        QCOMPARE(engineRequest(s, 'P', batch), QString("<none>"));                 // 'P' is fire-and-forget
+        QVERIFY(waitFor([&] { return llm.bodies.size() == 3; }));
+        // Subsequent cache-only ('C') lookups hit memory cache immediately without calling the LLM again.
+        QCOMPARE(engineRequest(s, 'C', QStringLiteral("先読み一行目")), QStringLiteral("译:先読み一行目"));
+        QCOMPARE(engineRequest(s, 'C', QStringLiteral("先読み二行目")), QStringLiteral("译:先読み二行目"));
+        QCOMPARE(engineRequest(s, 'C', QStringLiteral("先読み三行目")), QStringLiteral("译:先読み三行目"));
+        QCOMPARE(llm.bodies.size(), 3);
+
+        // Already-cached lines in a subsequent prefetch batch are skipped.
+        QCOMPARE(engineRequest(s, 'P', QStringLiteral("先読み一行目") + sep + QStringLiteral("先読み四行目")), QString("<none>"));
+        QVERIFY(waitFor([&] { return llm.bodies.size() == 4; }));
+        QCOMPARE(engineRequest(s, 'C', QStringLiteral("先読み四行目")), QStringLiteral("译:先読み四行目"));
+
+        // Respects prefetchCount limit (2) and disabled (0).
+        m.setPrefetchCount(2);
+        QCOMPARE(engineRequest(s, 'P', QStringLiteral("制限A") + sep + QStringLiteral("制限B") + sep + QStringLiteral("制限C")), QString("<none>"));
+        QVERIFY(waitFor([&] { return llm.bodies.size() == 6; }));
+        QTest::qWait(150);
+        QCOMPARE(llm.bodies.size(), 6);
+        QCOMPARE(engineRequest(s, 'C', QStringLiteral("制限A")), QStringLiteral("译:制限A"));
+        QCOMPARE(engineRequest(s, 'C', QStringLiteral("制限B")), QStringLiteral("译:制限B"));
+        QCOMPARE(engineRequest(s, 'C', QStringLiteral("制限C")), QString("<none>"));
+
+        m.setPrefetchCount(0);
+        QCOMPARE(engineRequest(s, 'P', QStringLiteral("無効行")), QString("<none>"));
+        QTest::qWait(150);
+        QCOMPARE(llm.bodies.size(), 6);
         m.endSession(s);
     }
 };

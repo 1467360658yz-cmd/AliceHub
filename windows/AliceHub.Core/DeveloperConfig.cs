@@ -6,7 +6,7 @@ namespace AliceHub.Core;
 public sealed class DeveloperConfig
 {
     public const int DefaultTargetFps = 60;
-    public static IReadOnlyList<int> TargetFpsOptions { get; } = Array.AsReadOnly(new[] { 30, 60, 90, 120 });
+    public static IReadOnlyList<int> TargetFpsOptions { get; } = Array.AsReadOnly(new[] { 30, 60, 90, 120, 144 });
     public static IReadOnlyList<string> VsyncOptions { get; } = Array.AsReadOnly(new[] { "auto", "on", "off" });
     public static IReadOnlyList<string> AudioDriverOptions { get; } = Array.AsReadOnly(new[] { "auto", "wasapi", "directsound", "winmm", "dummy" });
     public static IReadOnlyList<string> Sys35RendererOptions { get; } = Array.AsReadOnly(new[] { "auto", "direct3d", "direct3d11", "opengl", "software" });

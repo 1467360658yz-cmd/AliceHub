@@ -11,6 +11,7 @@ struct HubSettingsView: View {
     @AppStorage(HubLanguage.storageKey) private var language = HubLanguage.system.rawValue
     @AppStorage(LibraryHomeFilter.storageKey) private var defaultHomeFilterRaw = LibraryHomeFilter.all.rawValue
     @AppStorage(DownloadConcurrency.storageKey) private var downloadConcurrency = DownloadConcurrency.defaultValue
+    @AppStorage(HubTargetFps.storageKey) private var targetFpsRaw = HubTargetFps.auto.rawValue
     @AppStorage("hub.longPressCtrl") private var longPressCtrl = false
     @AppStorage(OnlineInstall.storageKey) private var onlineInstall = false
     @AppStorage(UpdateCheck.storageKey) private var checkForUpdates = true
@@ -185,6 +186,25 @@ struct HubSettingsView: View {
                         ForEach(LibraryHomeFilter.allCases) { filter in
                             Text(localized(filter.title)).tag(filter)
                         }
+                    }
+                }.listRowBackground(HubTheme.surface)
+                Section("显示与性能") {
+                    Picker("目标帧率", selection: Binding(
+                        get: { HubTargetFps.resolve(targetFpsRaw) },
+                        set: { targetFpsRaw = $0.rawValue }
+                    )) {
+                        ForEach(HubTargetFps.allCases) { option in
+                            Text(option == .auto ? localized(option.labelKey) : option.labelKey).tag(option)
+                        }
+                    }
+                    NavigationLink {
+                        CustomFontSettingsView(
+                            game: nil,
+                            documents: games.deletingLastPathComponent(),
+                            presentedAsSheet: false
+                        )
+                    } label: {
+                        HubActionLabel(title: "字体管理", symbol: "textformat", navigates: false)
                     }
                 }.listRowBackground(HubTheme.surface)
                 Section("操作") {

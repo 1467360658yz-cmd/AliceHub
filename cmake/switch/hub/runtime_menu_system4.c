@@ -11,7 +11,7 @@
 #include "quicksave.h"
 #include "savedata.h"
 
-enum { CTRL_SKIP, FONT_SCALE, SCROLLBAR_SCALE, RESTART_GAME, LOCK_BASE = 100, ACTION_BASE = 200 };
+enum { CTRL_SKIP, GAME_SPEED, FONT_SCALE, SCROLLBAR_SCALE, RESTART_GAME, LOCK_BASE = 100, ACTION_BASE = 200 };
 enum { STREAMER_BIT = 11 };
 enum {
     QS_SAVE_BASE = 300,
@@ -168,6 +168,24 @@ static const LiveLocks supported_locks[] = {
      {"Lock ally HP & energy", "One-hit defeats", "Max action dice (8)",
       "Lock Peace at 100", "Zero Dark Point", "Max affection"},
      0, (1u << 3) | (1u << 4) | (1u << 5)},
+    {"pastelchime2",
+     {"Lock party HP/MP/CP", "One-hit defeats", "Freeze dungeon timer"},
+     0, 0},
+    {"paschacpp",
+     {"Lock party HP/MP/CP", "One-hit defeats"},
+     0, 0},
+    {"dalkgaiden",
+     {"Lock HP, MOV & Special", "One-hit defeats"},
+     0, 0},
+    {"dungeonsdolls",
+     {"Lock HP & cure palsy", "One-hit defeats", "No encounters"},
+     0, 0},
+    {"shamanssanctuary",
+     {"Lock HP, MP & Ki", "One-hit defeats"},
+     0, 0},
+    {"harukaninja",
+     {"Lock party HP & SP", "One-hit defeats"},
+     0, 0},
 };
 
 static const LiveGameActions supported_actions[] = {
@@ -208,6 +226,7 @@ static const LiveGameActions *find_actions(const char *game)
 
 static const int font_steps[] = {75, 90, 100, 110, 125, 150, 160};
 static const int scrollbar_steps[] = {75, 100, 125, 150, 200, 250, 300};
+static const int speed_steps[] = {50, 75, 100, 125, 150, 200, 300, 400, 500};
 static char display_path[1024];
 
 static const LiveLocks *current_locks(void)
@@ -245,7 +264,7 @@ void switch_menu4_load_display(const char *save_dir)
         display_path[0] = 0;
         return;
     }
-#ifdef ALICEHUB_WINDOWS
+#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
     const char *launcher_scale = getenv("XSYS4_LAUNCHER_UI_SCALE");
     if (launcher_scale && strcmp(launcher_scale, "1") == 0)
         return;
@@ -291,13 +310,15 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
     if (!modifiers) {
         rows[0] = (SwitchMenuRow){.label = "Ctrl skip", .action = CTRL_SKIP, .adjustable = true};
         SDL_strlcpy(rows[0].value, modifier_api_get_ctrl_skip() ? "On" : "Off", sizeof(rows[0].value));
-        rows[1] = (SwitchMenuRow){.label = "Text scale (Parts UI)", .action = FONT_SCALE, .adjustable = true};
-        snprintf(rows[1].value, sizeof(rows[1].value), "%d%%", modifier_api_get_font_scale());
-        rows[2] = (SwitchMenuRow){.label = "Scrollbar scale (Parts UI)", .action = SCROLLBAR_SCALE, .adjustable = true};
-        snprintf(rows[2].value, sizeof(rows[2].value), "%d%%", modifier_api_get_scrollbar_scale());
-        rows[3] = (SwitchMenuRow){.label = "Restart game", .action = RESTART_GAME, .confirm = true, .close_after = true};
-        SDL_strlcpy(rows[3].value, "Reset", sizeof(rows[3].value));
-        return 4;
+        rows[1] = (SwitchMenuRow){.label = "Game speed", .action = GAME_SPEED, .adjustable = true};
+        snprintf(rows[1].value, sizeof(rows[1].value), "%d%%", modifier_api_get_game_speed());
+        rows[2] = (SwitchMenuRow){.label = "Text scale (Parts UI)", .action = FONT_SCALE, .adjustable = true};
+        snprintf(rows[2].value, sizeof(rows[2].value), "%d%%", modifier_api_get_font_scale());
+        rows[3] = (SwitchMenuRow){.label = "Scrollbar scale (Parts UI)", .action = SCROLLBAR_SCALE, .adjustable = true};
+        snprintf(rows[3].value, sizeof(rows[3].value), "%d%%", modifier_api_get_scrollbar_scale());
+        rows[4] = (SwitchMenuRow){.label = "Restart game", .action = RESTART_GAME, .confirm = true, .close_after = true};
+        SDL_strlcpy(rows[4].value, "Reset", sizeof(rows[4].value));
+        return 5;
     }
     const LiveLocks *locks = current_locks();
     if (!locks)
@@ -520,6 +541,11 @@ static void activate(void *context, int action, int direction, char *status)
     (void)context;
     if (action == CTRL_SKIP) {
         modifier_api_set_ctrl_skip(!modifier_api_get_ctrl_skip());
+    } else if (action == GAME_SPEED) {
+        int cur = modifier_api_get_game_speed();
+        int next = next_scale(cur, direction, speed_steps, SDL_arraysize(speed_steps));
+        if (next != cur)
+            modifier_api_set_game_speed(next);
     } else if (action == RESTART_GAME) {
         modifier_api_restart_game();
     } else if (action == FONT_SCALE || action == SCROLLBAR_SCALE) {

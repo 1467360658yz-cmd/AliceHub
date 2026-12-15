@@ -2423,15 +2423,16 @@ static void process_gamepad_frame(void)
 	pthread_mutex_unlock(&gp_mutex);
 
 #if defined(ALICEHUB_CONTROLS) || defined(__SWITCH__)
+	if (switch_controls_has_tuning()) {
+#ifdef ALICEHUB_WINDOWS
+		if (windows_controls_profile())
+			cfg.phys_enabled = true;
+#endif
+		cfg.deadzone = switch_controls_deadzone();
+		cfg.cursor_speed *= switch_controls_sensitivity();
+	}
 	if (use_switch_profile) {
 		uint32_t mapped = switch_controls_buttons(switch_physical);
-#ifdef ALICEHUB_WINDOWS
-		if (windows_controls_profile()) {
-			cfg.phys_enabled = true;
-			cfg.deadzone = windows_controls_deadzone();
-			cfg.cursor_speed *= windows_controls_sensitivity();
-		}
-#endif
 		has_sdl_pad |= mapped != 0;
 		for (unsigned b = 0; b < CP_BUTTONS; ++b) {
 			int slot = switch_slots[b];

@@ -45,18 +45,28 @@ for name in names:
  if name in ['ModifierView', 'ModifierEditor']:
   s=must_replace(s, 'Form {', 'List {', label=name)
  if name=='ModifierView':
-  s=must_replace(s, '''            if system35 {
+  s=must_replace(s, '''            switch engine {
+            case .system35:
                 mask = xsystem35_modifier_get_locks()
-            } else if let lockGame = game?.lockGame {
-                mask = ModifierBridge.lockMask(lockGame)
-            } else if let game {
-                mask = ModifierBridge.lockMask(gameID: game.id)
-            }''', '''            if system35 {
+            case .system3:
+                if let game { mask = ModifierBridge.system3LockMask(gameID: game.id) }
+            case .system4:
+                if let lockGame = game?.lockGame {
+                    mask = ModifierBridge.lockMask(lockGame)
+                } else if let game {
+                    mask = ModifierBridge.lockMask(gameID: game.id)
+                }
+            }''', '''            switch engine {
+            case .system35:
                 if let loaded = await MacModifierClient.readNumberAsync("getLocks") { mask = loaded }
-            } else if let lockGame = game?.lockGame {
-                if let loaded = await MacModifierClient.readNumberAsync("getLocks", ["game": lockGame.rawValue]) { mask = loaded }
-            } else if let game {
-                if let loaded = await MacModifierClient.readNumberAsync("getGameLocks", ["gameID": game.id]) { mask = loaded }
+            case .system3:
+                if let game, let loaded = await MacModifierClient.readNumberAsync("getGameLocks", ["gameID": game.id]) { mask = loaded }
+            case .system4:
+                if let lockGame = game?.lockGame {
+                    if let loaded = await MacModifierClient.readNumberAsync("getLocks", ["game": lockGame.rawValue]) { mask = loaded }
+                } else if let game {
+                    if let loaded = await MacModifierClient.readNumberAsync("getGameLocks", ["gameID": game.id]) { mask = loaded }
+                }
             }''', label=name)
   s=must_replace(s, '''                    ModifierBridge.setStreamerMode(!enabled)
                     mask = ModifierBridge.lockMask(MODIFIER_LOCK_RANCE10)
@@ -467,7 +477,17 @@ for name in names:
         }''', label=name)
   s=must_replace(s, '''                        let manager = SaveManager(game: game, documents: documents, support: support) { _, _ in }''', '''                        let manager = SaveManager(game: game, directoryURL: localDir, documents: documents, support: support) { _, _ in }''', label=name)
  if name=='GamepadEditor':
-  s=block(s, 'Section(header: Text(padText("Virtual Gamepad")))', 'Section { Text("macOS 使用滑鼠、鍵盤與實體手柄；手柄設定在下次啟動 System 4 遊戲時套用。其他引擎可使用遊戲內控制選單。") }')
+  s=block(s, 'Section(header: Text(padText("Virtual Gamepad")))', 'Section { Text("macOS 使用滑鼠、鍵盤與實體手柄；System 4 與 System 3.5 遊戲儲存設定後會即時生效。") }')
+  s=must_replace(s, '''                        if let game, !override { store.removeOverride(for: game) }
+                        else { store.save(profile, for: game) }
+                        close()''', '''                        if let game, !override { store.removeOverride(for: game) }
+                        else { store.save(profile, for: game) }
+                        if let handler = MacModifierClient.reloadGamepadHandler {
+                            handler(game)
+                        } else {
+                            MacModifierClient.hotReloadGamepad(json: store.active(game).engineJSON())
+                        }
+                        close()''', label=name)
  if name=='HubSettingsView':
   s=re.sub(r'Text\("在“文件”.*?\)\n', 'Text("選擇 Finder 中的同步資料夾。啟動前雙向同步，遊戲結束後上傳；發生衝突時保留兩份，覆蓋前會備份。亦可使用 ZIP 匯入與匯出。")\n', s)
  if name=='SaveManager':

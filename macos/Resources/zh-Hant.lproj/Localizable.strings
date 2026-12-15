@@ -2526,6 +2526,86 @@
 	<string>畫面伽瑪 / 明暗對比</string>
 	<key>微调暗部提亮与整体层次感（0.70–1.30，1.00 为原画）。</key>
 	<string>微調暗部提亮與整體層次感（0.70–1.30，1.00 為原畫）。</string>
+	<key>速度与快进</key>
+	<string>速度與快進</string>
+	<key>游戏倍速</key>
+	<string>遊戲倍速</string>
+	<key>Ctrl 快进</key>
+	<string>Ctrl 快進</string>
+	<key>显示与性能</key>
+	<string>顯示與效能</string>
+	<key>目标帧率</key>
+	<string>目標幀率</string>
+	<key>字体设置</key>
+	<string>字體設定</string>
+	<key>字体管理</key>
+	<string>字體管理</string>
+	<key>自定义字体</key>
+	<string>自訂字體</string>
+	<key>默认字体</key>
+	<string>預設字體</string>
+	<key>跟随系统默认字体</key>
+	<string>跟隨系統預設字體</string>
+	<key>导入字体文件</key>
+	<string>匯入字體檔案</string>
+	<key>暂无自定义字体</key>
+	<string>尚無自訂字體</string>
+	<key>删除字体</key>
+	<string>刪除字體</string>
+	<key>删除字体？</key>
+	<string>刪除字體？</string>
+	<key>确认删除字体「%@」？</key>
+	<string>確認刪除字體「%@」？</string>
+	<key>支持 TTF / OTF / TTC / OTC 字体文件，重启游戏后生效。</key>
+	<string>支援 TTF / OTF / TTC / OTC 字體檔案，重啟遊戲後生效。</string>
+	<key>不支持的字体格式，请选择 TTF、OTF、TTC 或 OTC 文件。</key>
+	<string>不支援的字體格式，請選擇 TTF、OTF、TTC 或 OTC 檔案。</string>
+	<key>所选字体文件为空。</key>
+	<string>所選字體檔案為空。</string>
+	<key>兰斯 4.1</key>
+	<string>蘭斯 4.1</string>
+	<key>兰斯 4.2</key>
+	<string>蘭斯 4.2</string>
+	<key>学园 KING</key>
+	<string>學園 KING</string>
+	<key>全员满体力/生命/气力</key>
+	<string>全員滿體力/生命/氣力</string>
+	<key>敌方 1 HP 秒杀</key>
+	<string>敵方 1 HP 秒殺</string>
+	<key>全员回满体力/生命/气力</key>
+	<string>全員回滿體力/生命/氣力</string>
+	<key>道具补满</key>
+	<string>道具補滿</string>
+	<key>经验值拉满</key>
+	<string>經驗值拉滿</string>
+	<key>全员属性强化</key>
+	<string>全員屬性強化</string>
+	<key>满兵力与必杀槽</key>
+	<string>滿兵力與必殺槽</string>
+	<key>敌方 1 兵力秒杀</key>
+	<string>敵方 1 兵力秒殺</string>
+	<key>无限资金</key>
+	<string>無限資金</string>
+	<key>补满兵力与必杀槽</key>
+	<string>補滿兵力與必殺槽</string>
+	<key>预备兵 +5000</key>
+	<string>預備兵 +5000</string>
+	<key>生命</key>
+	<string>生命</string>
+	<key>最大生命</key>
+	<string>最大生命</string>
+	<key>气力</key>
+	<string>氣力</string>
+	<key>资金</key>
+	<string>資金</string>
+	<key>兵力</key>
+	<string>兵力</string>
+	<key>预备兵</key>
+	<string>預備兵</string>
+	<key>忠诚度</key>
+	<string>忠誠度</string>
+	<key>敌方兵力</key>
+	<string>敵方兵力</string>
 	<key>即时存档</key>
 	<string>即時存檔</string>
 	<key>即时保存或恢复当前进度、画面与背景音乐（4 个独立槽位，不影响游戏自带存档）</key>

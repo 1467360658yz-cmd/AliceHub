@@ -8,8 +8,12 @@ func alicehub_ios_end_game() {}
 func input_set_long_press_ctrl(_ enabled: Bool) {}
 enum RuntimeGamepad { static func prepare(for game: String, engine: GameEngine) {} }
 enum ModifierBridge {
+    static func beginSession(gameID: String, engine: String) {}
+    static func endSession() {}
     static func prepareForLaunch(gameID: String) {}
     static func clearDisplayScaleGame() {}
+    static func setGameSpeed(_ speed: Int, system35: Bool) {}
+    static func setCtrlSkip(_ enabled: Bool, system35: Bool) {}
 }
 enum SaveSyncSession {
     static func begin(game: String, ready: @escaping () -> Void) {}

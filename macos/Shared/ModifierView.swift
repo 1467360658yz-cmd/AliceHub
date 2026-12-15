@@ -11,7 +11,7 @@ struct ModifierView: View {
     let dismiss: () -> Void
     let editScale: (String, GameDisplayScale) -> Void
     @HubLocalizedText private var localized
-    private let system35: Bool
+    private let engine: ModifierEngine
     private let system4Game: ModifierGame?
     @State private var mask: Int32 = 0
     @State private var code = ""
@@ -19,6 +19,10 @@ struct ModifierView: View {
     @State private var live: [String: Any] = [:]
     @State private var refreshID = 0
     @State private var pendingConfirmation: PendingModifierConfirmation?
+#if !os(macOS)
+    @State private var gameSpeedPct = ModifierBridge.defaultSpeedPct
+    @State private var ctrlSkip = false
+#endif
     @State private var audioMixer = AudioMixerState()
     @State private var quickSaveList = QuickSaveList.unsupported
     @State private var quickSaveBusy = false
@@ -34,19 +38,46 @@ struct ModifierView: View {
     init(dismiss: @escaping () -> Void, editScale: @escaping (String, GameDisplayScale) -> Void) {
         self.dismiss = dismiss
         self.editScale = editScale
-        let snapshot = ModifierBridge.system35LiveState()
-        system35 = snapshot != nil
-        system4Game = snapshot == nil ? ModifierBridge.currentGame() : nil
-        _live = State(initialValue: snapshot.map(ModifierBridge.parse) ?? [:])
+        if let snapshot = ModifierBridge.system35LiveState() {
+            engine = .system35
+            system4Game = nil
+            _live = State(initialValue: ModifierBridge.parse(snapshot))
+        } else if let snapshot = ModifierBridge.system3LiveState() {
+            engine = .system3
+            system4Game = nil
+            _live = State(initialValue: ModifierBridge.parse(snapshot))
+        } else {
+            engine = .system4
+            system4Game = ModifierBridge.currentGame()
+            _live = State(initialValue: [:])
+        }
     }
 
     private var system35Panel: System35ModifierPanel? {
-        guard system35, let id = live["game"] as? String else { return nil }
+        guard engine == .system35, let id = live["game"] as? String else { return nil }
         return ModifierGamePanel.system35Panels.first { $0.game.id == id }
     }
 
+    private var system3Panel: System35ModifierPanel? {
+        guard engine == .system3 else { return nil }
+        let id = (live["game"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? ModifierBridge.system3CurrentGameID()
+        return ModifierGamePanel.system3Panels.first { $0.game.id == id }
+    }
+
     private var game: ModifierGame? {
-        system35 ? system35Panel?.game : system4Game
+        switch engine {
+        case .system35: return system35Panel?.game
+        case .system3: return system3Panel?.game
+        case .system4: return system4Game
+        }
+    }
+
+    private var touchGuideEngine: TouchGuideEngine {
+        switch engine {
+        case .system35: return .system35
+        case .system3: return .legacySystem3
+        case .system4: return .system4
+        }
     }
 
     var body: some View {
@@ -57,7 +88,7 @@ struct ModifierView: View {
                 }.listRowBackground(HubTheme.surface)
                 Section {
                     NavigationLink {
-                        TouchControlsGuideView(initialEngine: system35 ? .system35 : .system4)
+                        TouchControlsGuideView(initialEngine: touchGuideEngine)
                     } label: {
                         Label("触屏操作说明", systemImage: "hand.tap")
                     }
@@ -66,7 +97,7 @@ struct ModifierView: View {
                             title: localized("快速重启游戏"),
                             message: localized("要重新开始当前游戏吗？未保存的进度将会丢失。"),
                             perform: {
-                                ModifierBridge.restartGame(system35: system35)
+                                ModifierBridge.restartGame(engine: engine)
                                 dismiss()
                             }
                         )
@@ -74,12 +105,17 @@ struct ModifierView: View {
                         Label("快速重启游戏", systemImage: "arrow.counterclockwise")
                     }
                 } header: { Text("操作") }
-                if !system35, let gameID = ModifierBridge.displayScaleGame {
+#if !os(macOS)
+                if engine == .system4 || engine == .system35 {
+                    speedAndSkipSection
+                }
+#endif
+                if engine == .system4, let gameID = ModifierBridge.displayScaleGame {
                     Section {
                         GameDisplayScaleRows(gameID: gameID) { scale in editScale(gameID, scale) }
                     } header: { Text("显示") }
                 }
-                if !system35 && quickSaveList.supported { quickSaveSection }
+                if engine == .system4 && quickSaveList.supported { quickSaveSection }
                 if audioMixer.supported { audioMixerSection }
                 if let game {
                     if game.id == "rance10" { streamerSection }
@@ -88,6 +124,7 @@ struct ModifierView: View {
                     if game.id == "dohnadohna" { dohnaBattleSection }
                     if let panel = ModifierGamePanel.all.first(where: { $0.game.id == game.id }) { gamePanels(panel) }
                     if let s35 = system35Panel { system35Section(s35) }
+                    if let s3 = system3Panel { system3Section(s3) }
                     if !game.locks.isEmpty { lockSection(game) }
                     if !game.cheats.isEmpty { cheatSection(game) }
                 } else {
@@ -116,24 +153,94 @@ struct ModifierView: View {
             await loadAuxModifierState()
         }
         .task(id: refreshID) {
-            if system35 {
-                if let loaded = await MacModifierClient.readNumberAsync("getLocks") { mask = loaded }
-            } else if let lockGame = game?.lockGame {
-                if let loaded = await MacModifierClient.readNumberAsync("getLocks", ["game": lockGame.rawValue]) { mask = loaded }
-            } else if let game {
-                if let loaded = await MacModifierClient.readNumberAsync("getGameLocks", ["gameID": game.id]) { mask = loaded }
+#if !os(macOS)
+            if engine == .system4 || engine == .system35 {
+                let isS35 = engine == .system35
+                gameSpeedPct = ModifierBridge.gameSpeed(system35: isS35)
+                ctrlSkip = ModifierBridge.ctrlSkip(system35: isS35)
             }
-            if system35 || game != nil {
-                await ModifierBridge.observeLiveState(system35: system35) { live = $0 }
+#endif
+            switch engine {
+            case .system35:
+                if let loaded = await MacModifierClient.readNumberAsync("getLocks") { mask = loaded }
+            case .system3:
+                if let game, let loaded = await MacModifierClient.readNumberAsync("getGameLocks", ["gameID": game.id]) { mask = loaded }
+            case .system4:
+                if let lockGame = game?.lockGame {
+                    if let loaded = await MacModifierClient.readNumberAsync("getLocks", ["game": lockGame.rawValue]) { mask = loaded }
+                } else if let game {
+                    if let loaded = await MacModifierClient.readNumberAsync("getGameLocks", ["gameID": game.id]) { mask = loaded }
+                }
+            }
+            if engine != .system4 || game != nil {
+                await ModifierBridge.observeLiveState(engine: engine) { live = $0 }
             }
         }
     }
 
+#if !os(macOS)
+    private var speedAndSkipSection: some View {
+        let isS35 = engine == .system35
+        return Section {
+            Toggle(localized("Ctrl 快进"), isOn: Binding(
+                get: { ctrlSkip },
+                set: { enabled in
+                    ctrlSkip = enabled
+                    ModifierBridge.setCtrlSkip(enabled, system35: isS35)
+                }
+            ))
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("游戏倍速")
+                    Spacer()
+                    Text(String(format: "%.2f×", Double(gameSpeedPct) / 100.0))
+                        .foregroundColor(.secondary)
+                        .monospacedDigit()
+                }
+                Slider(
+                    value: Binding(
+                        get: { Double(gameSpeedPct) },
+                        set: { applySpeed(Int($0.rounded()), system35: isS35) }
+                    ),
+                    in: Double(ModifierBridge.minSpeedPct)...Double(ModifierBridge.maxSpeedPct),
+                    step: 5
+                )
+                HStack(spacing: 6) {
+                    ForEach([50, 100, 150, 200, 300, 500], id: \.self) { preset in
+                        Button(String(format: "%.1f×", Double(preset) / 100.0)) {
+                            applySpeed(preset, system35: isS35)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .tint(gameSpeedPct == preset ? HubTheme.primary : .secondary)
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+        } header: { Text("速度与快进") }
+    }
+
+    private func applySpeed(_ speed: Int, system35: Bool) {
+        let clamped = ModifierBridge.clampedSpeed(speed)
+        gameSpeedPct = clamped
+        ModifierBridge.setGameSpeed(clamped, system35: system35)
+        if let key = ModifierBridge.activeGameID ?? game?.id {
+            ModifierBridge.saveSpeed(clamped, for: key)
+        }
+    }
+#endif
+
     @MainActor
     private func loadAuxModifierState() async {
-        audioMixer = await ModifierBridge.audioMixerStateAsync(isSystem35: system35)
-        if !system35 {
+        if engine == .system4 || engine == .system35 {
+            audioMixer = await ModifierBridge.audioMixerStateAsync(isSystem35: engine == .system35)
+        } else {
+            audioMixer = AudioMixerState()
+        }
+        if engine == .system4 {
             quickSaveList = await ModifierBridge.quickSaveListAsync()
+        } else {
+            quickSaveList = .unsupported
         }
     }
 
@@ -391,7 +498,7 @@ struct ModifierView: View {
         guard clamped != audioMixer else { return }
         audioMixer = clamped
         ModifierBridge.setAudioMixer(
-            isSystem35: system35,
+            isSystem35: engine == .system35,
             master: clamped.master,
             bgm: clamped.bgm,
             se: clamped.se,
@@ -588,6 +695,39 @@ struct ModifierView: View {
         } header: { Text("实时修改") }
     }
 
+    @ViewBuilder
+    private func system3Section(_ panel: System35ModifierPanel) -> some View {
+        Section {
+            if live["inGame"] as? Bool == false {
+                Text("请先进入游戏").foregroundColor(.secondary)
+            } else {
+                ForEach(panel.fields, id: \.0) { key, label in
+                    if let value = ModifierBridge.integer(live[key]) {
+                        HStack {
+                            Text(localized(label))
+                            Spacer()
+                            Text(String(value))
+                                .foregroundColor(.secondary)
+                                .monospacedDigit()
+                        }
+                    }
+                }
+            }
+        } header: { Text("实时数值") }
+        Section {
+            ForEach(panel.actions) { item in
+                Button(localized(item.label)) {
+                    let run = { ModifierBridge.applySystem3Action(item.action) }
+                    if item.highRisk {
+                        confirmHighRiskAction(label: localized(item.label), isGlobalSave: item.isGlobalSave, perform: run)
+                    } else {
+                        run()
+                    }
+                }
+            }
+        } header: { Text("常用作弊") }
+    }
+
     private var cheatCodeSection: some View {
         Section {
             TextField("如 whosyourdaddy / 打败哈尼王 / 餐券10", text: $code)
@@ -701,15 +841,23 @@ struct ModifierView: View {
     }
 
     private func setMask(_ value: Int32) {
-        if system35 {
+        switch engine {
+        case .system35:
             MacModifierClient.sendAsync("setLocks", ["mask": value])
             if let gameID = game?.id {
                 UserDefaults.standard.set(Int(value), forKey: "modifier.s35.locks.\(gameID)")
             }
-        } else if let lockGame = game?.lockGame {
-            ModifierBridge.setLockMask(lockGame, value)
-        } else if let game {
-            ModifierBridge.setLockMask(gameID: game.id, value)
+        case .system3:
+            if let game {
+                ModifierBridge.setSystem3LockMask(gameID: game.id, value)
+                UserDefaults.standard.set(Int(value), forKey: "modifier.s3.locks.\(game.id)")
+            }
+        case .system4:
+            if let lockGame = game?.lockGame {
+                ModifierBridge.setLockMask(lockGame, value)
+            } else if let game {
+                ModifierBridge.setLockMask(gameID: game.id, value)
+            }
         }
         mask = value
     }

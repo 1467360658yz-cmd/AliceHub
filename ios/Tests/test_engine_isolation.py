@@ -15,9 +15,14 @@ EXPORTS = {
                   '_xsystem35_set_gamepad_config_json',
                   '_xsystem35_clear_virtual_inputs', '_xsystem35_set_virtual_button',
                   '_xsystem35_set_virtual_dpad', '_xsystem35_set_virtual_stick',
-                  '_xsystem35_save_screenshot'},
+                  '_xsystem35_save_screenshot',
+                  '_xsystem35_set_game_speed', '_xsystem35_get_game_speed',
+                  '_xsystem35_set_ctrl_skip', '_xsystem35_get_ctrl_skip'},
 
-    'system3': {'_system3_main'},
+    'system3': {'_system3_main', '_alicehub_s3_current_game',
+                '_alicehub_s3_live_state_json', '_alicehub_s3_set_game_locks',
+                '_alicehub_s3_get_game_locks', '_alicehub_s3_apply_action',
+                '_alicehub_s3_request_restart'},
 }
 
 

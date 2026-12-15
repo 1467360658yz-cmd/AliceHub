@@ -1,5 +1,11 @@
 import Foundation
 
+enum ModifierEngine: String, Equatable {
+    case system4
+    case system35
+    case system3
+}
+
 struct ModifierLock: Identifiable {
     let bit: Int32
     let title: String
@@ -291,11 +297,46 @@ enum ModifierBridge {
             .appendingPathComponent("modifier_config.json")
     }
 
+    static let minSpeedPct = 50
+    static let maxSpeedPct = 500
+    static let defaultSpeedPct = 100
+
+    static func clampedSpeed(_ speed: Int) -> Int {
+        min(max(speed, minSpeedPct), maxSpeedPct)
+    }
+
+    static func savedSpeed(for gameID: String, defaults: UserDefaults = .standard) -> Int {
+        guard !gameID.isEmpty,
+              let value = defaults.object(forKey: "modifier.speed." + gameID) as? Int else {
+            return defaultSpeedPct
+        }
+        return clampedSpeed(value)
+    }
+
+    static func saveSpeed(_ speed: Int, for gameID: String, defaults: UserDefaults = .standard) {
+        guard !gameID.isEmpty else { return }
+        defaults.set(clampedSpeed(speed), forKey: "modifier.speed." + gameID)
+    }
+
     private(set) static var displayScaleGame: String?
+    private(set) static var activeGameID: String?
+    private(set) static var activeEngine: ModifierEngine?
+
+    static func beginSession(gameID: String, engine: String) {
+        activeGameID = gameID
+        activeEngine = ModifierEngine(rawValue: engine)
+    }
+
+    static func endSession() {
+        activeGameID = nil
+        activeEngine = nil
+        displayScaleGame = nil
+    }
 
     static func prepareForLaunch(gameID: String) {
         modifier_api_set_config_path(configURL.path)
         displayScaleGame = gameID
+        activeGameID = gameID
         applyDisplayScale(for: gameID)
     }
 
@@ -312,6 +353,32 @@ enum ModifierBridge {
         modifier_api_set_ui_scale(percent(.font), percent(.scrollbar))
     }
 
+    static func gameSpeed(system35: Bool) -> Int {
+        let raw = Int(system35 ? xsystem35_get_game_speed() : modifier_api_get_game_speed())
+        return raw > 0 ? clampedSpeed(raw) : defaultSpeedPct
+    }
+
+    static func setGameSpeed(_ speed: Int, system35: Bool) {
+        let clamped = Int32(clampedSpeed(speed))
+        if system35 {
+            xsystem35_set_game_speed(clamped)
+        } else {
+            modifier_api_set_game_speed(clamped)
+        }
+    }
+
+    static func ctrlSkip(system35: Bool) -> Bool {
+        system35 ? xsystem35_get_ctrl_skip() : modifier_api_get_ctrl_skip()
+    }
+
+    static func setCtrlSkip(_ enabled: Bool, system35: Bool) {
+        if system35 {
+            xsystem35_set_ctrl_skip(enabled)
+        } else {
+            modifier_api_set_ctrl_skip(enabled)
+        }
+    }
+
     static func currentGame() -> ModifierGame? {
         let id = String(cString: modifier_api_current_game())
         return games.first { $0.id == id }
@@ -321,6 +388,32 @@ enum ModifierBridge {
         guard let raw = xsystem35_modifier_live_state() else { return nil }
         defer { free(raw) }
         return String(cString: raw)
+    }
+
+    static func system3CurrentGameID() -> String {
+        guard let raw = alicehub_s3_current_game() else { return "" }
+        return String(cString: raw)
+    }
+
+    static func system3LiveState() -> String? {
+        guard let raw = alicehub_s3_live_state_json() else { return nil }
+        defer { free(raw) }
+        let json = String(cString: raw)
+        if activeEngine == .system3 { return json }
+        guard !json.isEmpty && json != "{}" else { return nil }
+        return json
+    }
+
+    static func system3LockMask(gameID: String) -> Int32 {
+        alicehub_s3_get_game_locks(gameID)
+    }
+
+    static func setSystem3LockMask(gameID: String, _ mask: Int32) {
+        alicehub_s3_set_game_locks(gameID, mask)
+    }
+
+    static func applySystem3Action(_ action: String) {
+        alicehub_s3_apply_action(action)
     }
 
     static func liveState() -> [String: Any] {
@@ -338,10 +431,24 @@ enum ModifierBridge {
     @MainActor
     static func observeLiveState(every interval: UInt64 = 500_000_000, system35: Bool = false,
                                  onChange: ([String: Any]) -> Void) async {
+        await observeLiveState(every: interval, engine: system35 ? .system35 : .system4, onChange: onChange)
+    }
+
+    @MainActor
+    static func observeLiveState(every interval: UInt64 = 500_000_000, engine: ModifierEngine,
+                                 onChange: ([String: Any]) -> Void) async {
         var previous: String?
         while !Task.isCancelled {
             let json = await withCheckedContinuation { continuation in
-                liveStateQueue.async { continuation.resume(returning: system35 ? system35LiveState() : liveStateJSON()) }
+                liveStateQueue.async {
+                    let snapshot: String?
+                    switch engine {
+                    case .system35: snapshot = system35LiveState()
+                    case .system3: snapshot = system3LiveState()
+                    case .system4: snapshot = liveStateJSON()
+                    }
+                    continuation.resume(returning: snapshot)
+                }
             }
             guard !Task.isCancelled else { return }
             if let json, json != previous {
@@ -375,10 +482,17 @@ enum ModifierBridge {
     }
 
     static func restartGame(system35: Bool) {
-        if system35 {
+        restartGame(engine: system35 ? .system35 : .system4)
+    }
+
+    static func restartGame(engine: ModifierEngine) {
+        switch engine {
+        case .system35:
             xsystem35_clear_virtual_inputs()
             xsystem35_modifier_apply_action("sys35_restart_game")
-        } else {
+        case .system3:
+            alicehub_s3_request_restart()
+        case .system4:
             modifier_api_restart_game()
         }
     }

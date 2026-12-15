@@ -1,6 +1,12 @@
 // Adapted from ios/App/ModifierBridge.swift by macos/Scripts/port-pages.py
 import Foundation
 
+enum ModifierEngine: String, Equatable {
+    case system4
+    case system35
+    case system3
+}
+
 struct ModifierLock: Identifiable {
     let bit: Int32
     let title: String
@@ -289,9 +295,43 @@ enum ModifierBridge {
 
     static var configURL: URL { MacPaths.root.appendingPathComponent("modifier_config.json") }
 
-    private(set) static var displayScaleGame: String?
+    static let minSpeedPct = 50
+    static let maxSpeedPct = 500
+    static let defaultSpeedPct = 100
 
-    static func prepareForLaunch(gameID: String) { displayScaleGame = gameID }
+    static func clampedSpeed(_ speed: Int) -> Int {
+        min(max(speed, minSpeedPct), maxSpeedPct)
+    }
+
+    static func savedSpeed(for gameID: String, defaults: UserDefaults = .standard) -> Int {
+        guard !gameID.isEmpty,
+              let value = defaults.object(forKey: "modifier.speed." + gameID) as? Int else {
+            return defaultSpeedPct
+        }
+        return clampedSpeed(value)
+    }
+
+    static func saveSpeed(_ speed: Int, for gameID: String, defaults: UserDefaults = .standard) {
+        guard !gameID.isEmpty else { return }
+        defaults.set(clampedSpeed(speed), forKey: "modifier.speed." + gameID)
+    }
+
+    private(set) static var displayScaleGame: String?
+    private(set) static var activeGameID: String?
+    private(set) static var activeEngine: ModifierEngine?
+
+    static func beginSession(gameID: String, engine: String) {
+        activeGameID = gameID
+        activeEngine = ModifierEngine(rawValue: engine)
+    }
+
+    static func endSession() {
+        activeGameID = nil
+        activeEngine = nil
+        displayScaleGame = nil
+    }
+
+    static func prepareForLaunch(gameID: String) { displayScaleGame = gameID; activeGameID = gameID }
 
     static func clearDisplayScaleGame() {
         displayScaleGame = nil
@@ -303,9 +343,31 @@ enum ModifierBridge {
         MacModifierClient.sendCoalesced(key: "scale", op: "scale", ["font": percent(.font), "scrollbar": percent(.scrollbar)])
     }
 
+    static func gameSpeed(system35: Bool) -> Int {
+        guard let controls = try? MacModifierClient.current?.request("getControls"),
+              let speed = controls["speed"] as? Int, speed > 0 else { return defaultSpeedPct }
+        return clampedSpeed(speed)
+    }
+
+    static func setGameSpeed(_ speed: Int, system35: Bool) { MacModifierClient.sendCoalesced(key: "speed", op: "speed", ["speed": clampedSpeed(speed)]) }
+
+    static func ctrlSkip(system35: Bool) -> Bool { (try? MacModifierClient.current?.request("getControls")["skip"] as? Bool) ?? false }
+
+    static func setCtrlSkip(_ enabled: Bool, system35: Bool) { MacModifierClient.sendAsync("skip", ["enabled": enabled]) }
+
     static func currentGame() -> ModifierGame? { games.first { $0.id == MacModifierClient.current?.gameID } }
 
     static func system35LiveState() -> String? { MacModifierClient.current?.engine == "system35" ? MacModifierClient.current?.initialStateJSON : nil }
+
+    static func system3CurrentGameID() -> String { MacModifierClient.current?.engine == "system3" ? (MacModifierClient.current?.gameID ?? "") : "" }
+
+    static func system3LiveState() -> String? { MacModifierClient.current?.engine == "system3" ? MacModifierClient.current?.initialStateJSON : nil }
+
+    static func system3LockMask(gameID: String) -> Int32 { MacModifierClient.number("getGameLocks", ["gameID": gameID]) }
+
+    static func setSystem3LockMask(gameID: String, _ mask: Int32) { MacModifierClient.sendAsync("setGameLocks", ["gameID": gameID, "mask": mask]) }
+
+    static func applySystem3Action(_ action: String) { MacModifierClient.sendAsync("action3", ["action": action]) }
 
     static func liveState() -> [String: Any] {
         liveStateJSON().map(parse) ?? [:]
@@ -318,11 +380,19 @@ enum ModifierBridge {
     @MainActor
     static func observeLiveState(every interval: UInt64 = 500_000_000, system35: Bool = false,
                                  onChange: ([String: Any]) -> Void) async {
+        await observeLiveState(every: interval, engine: system35 ? .system35 : .system4, onChange: onChange)
+    }
+
+    @MainActor
+    static func observeLiveState(every interval: UInt64 = 500_000_000, engine: ModifierEngine,
+                                 onChange: ([String: Any]) -> Void) async {
         let client = MacModifierClient.current
         var previous: String?
         while !Task.isCancelled {
             let json = await withCheckedContinuation { continuation in
-                liveStateQueue.async { continuation.resume(returning: client?.state()) }
+                liveStateQueue.async {
+                    continuation.resume(returning: client?.state())
+                }
             }
             guard !Task.isCancelled else { return }
             if let json, json != previous {
@@ -343,7 +413,11 @@ enum ModifierBridge {
 
     static func send(_ action: [String: Any]) { MacModifierClient.sendAsync("action", ["action": action]) }
 
-    static func restartGame(system35: Bool) { MacModifierClient.sendAsync("restart") }
+    static func restartGame(system35: Bool) {
+        restartGame(engine: system35 ? .system35 : .system4)
+    }
+
+    static func restartGame(engine: ModifierEngine) { MacModifierClient.sendAsync("restart") }
 
     static func audioMixerState(isSystem35: Bool) -> AudioMixerState { AudioMixerState.parse(MacModifierClient.readJSON("getAudioMixer")) }
 

@@ -56,10 +56,8 @@ import AppKit
                                             .font(.callout.weight(.medium))
                                             .lineLimit(1)
                                             .fixedSize(horizontal: true, vertical: false)
-                                        if model.games.first(where: { $0.id == entry.id })?.game.engine != .legacySystem3 {
-                                            Button { MacModifierWindowController.shared.open(entry: entry, model: model) } label: { Image(systemName: "slider.horizontal.3") }
-                                                .buttonStyle(.plain).help(hubText("修改器")).accessibilityLabel(hubText("修改器"))
-                                        }
+                                        Button { MacModifierWindowController.shared.open(entry: entry, model: model) } label: { Image(systemName: "slider.horizontal.3") }
+                                            .buttonStyle(.plain).help(hubText("修改器")).accessibilityLabel(hubText("修改器"))
                                         Button { model.stop(entry.id) } label: {
                                             Image(systemName: "xmark.circle.fill")
                                                 .foregroundStyle(.secondary)

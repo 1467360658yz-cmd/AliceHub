@@ -9,18 +9,31 @@ import org.alicehub.app
 Kirigami.ScrollablePage {
     id: page
     title: I18n.tr("开发者与诊断", "Developer & Diagnostics", "開発者と診断")
+    property int rev: 0
     property var games: Library.all()
-    property var plan: games.length > 0 && gameBox.currentIndex >= 0 ? Launcher.preview(games[gameBox.currentIndex].engine, games[gameBox.currentIndex].name) : ({})
+    readonly property var fpsValues: [0, 30, 60, 90, 120, 144]
+    readonly property var saveFormats: ["rsm", "json"]
+    property var plan: rev >= 0 && games.length > 0 && gameBox.currentIndex >= 0 ? Launcher.preview(games[gameBox.currentIndex].engine, games[gameBox.currentIndex].name) : ({})
     property var shaderStats: Maintenance.shaderCacheStats()
-    Connections {
-        target: Maintenance
-        function onChanged() { page.shaderStats = Maintenance.shaderCacheStats() }
-    }
     function formatBytes(b) {
         if (b >= 1048576) return (b / 1048576).toFixed(1) + " MiB"
         if (b >= 1024) return (b / 1024).toFixed(1) + " KiB"
         return Math.round(b) + " B"
     }
+    function syncDevControls() {
+        devFpsBox.currentIndex = Math.max(0, fpsValues.indexOf(Prefs.targetFps))
+        devFullLogBox.checked = Prefs.devFullLog
+        devSdlBox.checked = Prefs.devSdlVerbose
+        devGlesBox.checked = Prefs.devGlesDebug
+        devResumeBox.checked = Prefs.devResumeTrace
+        devFboBox.checked = Prefs.devForceRgbaFbo
+        devEchoBox.checked = Prefs.devSys4Echo
+        devSaveFmtBox.currentIndex = Math.max(0, saveFormats.indexOf(Prefs.devSys4SaveFormat))
+        devLogLvBox.currentIndex = Math.max(0, Math.min(5, Prefs.devSys35LogLevel))
+        if (!devExtraField.activeFocus) devExtraField.text = Prefs.devExtraArgs
+    }
+    Connections { target: Prefs; function onChanged() { page.rev++; page.syncDevControls() } }
+    Connections { target: Maintenance; function onChanged() { page.shaderStats = Maintenance.shaderCacheStats() } }
     Kirigami.FormLayout {
         Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("着色器二进制缓存", "Shader binary cache", "シェーダーキャッシュ") }
         QQC2.CheckBox {
@@ -49,6 +62,107 @@ Kirigami.ScrollablePage {
                         I18n.tr("已清空 " + removed + " 项着色器缓存",
                                 "Cleared " + removed + " cached shader(s)",
                                 "シェーダーキャッシュを " + removed + " 件削除しました"))
+                }
+            }
+        }
+        Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("引擎与日志覆盖", "Engine & logging overrides", "エンジン・ログ上書き") }
+        QQC2.ComboBox {
+            id: devFpsBox
+            Kirigami.FormData.label: I18n.tr("目标帧率", "Target FPS", "目標 FPS")
+            model: [I18n.tr("自动", "Auto", "自動"), "30", "60", "90", "120", "144"]
+            currentIndex: Math.max(0, page.fpsValues.indexOf(Prefs.targetFps))
+            onActivated: Prefs.targetFps = page.fpsValues[currentIndex]
+        }
+        QQC2.CheckBox {
+            id: devFullLogBox
+            Kirigami.FormData.label: I18n.tr("完整调试日志", "Full debug log", "詳細デバッグログ")
+            text: I18n.tr("写入 logs/full_debug.log（含详细日志）", "Write logs/full_debug.log (verbose)", "logs/full_debug.log に詳細ログを出力")
+            checked: Prefs.devFullLog
+            onToggled: Prefs.devFullLog = checked
+        }
+        QQC2.CheckBox {
+            id: devSdlBox
+            Kirigami.FormData.label: "SDL"
+            text: I18n.tr("SDL 详细日志 (ALICEHUB_SDL_VERBOSE)", "SDL verbose logging (ALICEHUB_SDL_VERBOSE)", "SDL 詳細ログ (ALICEHUB_SDL_VERBOSE)")
+            checked: Prefs.devSdlVerbose
+            onToggled: Prefs.devSdlVerbose = checked
+        }
+        QQC2.CheckBox {
+            id: devGlesBox
+            Kirigami.FormData.label: "GLES"
+            text: I18n.tr("OpenGL ES 调试日志 (ALICEHUB_GLES_DEBUG)", "OpenGL ES debug logging (ALICEHUB_GLES_DEBUG)", "OpenGL ES デバッグログ (ALICEHUB_GLES_DEBUG)")
+            checked: Prefs.devGlesDebug
+            onToggled: Prefs.devGlesDebug = checked
+        }
+        QQC2.CheckBox {
+            id: devResumeBox
+            Kirigami.FormData.label: I18n.tr("恢复追踪", "Resume trace", "復帰トレース")
+            text: I18n.tr("记录渲染上下文恢复追踪 (ALICEHUB_RESUME_TRACE)", "Trace renderer resume events (ALICEHUB_RESUME_TRACE)", "レンダラー復帰をトレース (ALICEHUB_RESUME_TRACE)")
+            checked: Prefs.devResumeTrace
+            onToggled: Prefs.devResumeTrace = checked
+        }
+        QQC2.CheckBox {
+            id: devFboBox
+            Kirigami.FormData.label: "FBO"
+            text: I18n.tr("强制 RGBA 帧缓冲 (ALICEHUB_FORCE_RGBA_FBO)", "Force RGBA FBO (ALICEHUB_FORCE_RGBA_FBO)", "RGBA FBO を強制 (ALICEHUB_FORCE_RGBA_FBO)")
+            checked: Prefs.devForceRgbaFbo
+            onToggled: Prefs.devForceRgbaFbo = checked
+        }
+        QQC2.CheckBox {
+            id: devEchoBox
+            Kirigami.FormData.label: "System 4"
+            text: I18n.tr("在控制台回显游戏文本 (--echo-message)", "Echo in-game messages (--echo-message)", "ゲーム内メッセージを出力 (--echo-message)")
+            checked: Prefs.devSys4Echo
+            onToggled: Prefs.devSys4Echo = checked
+        }
+        QQC2.ComboBox {
+            id: devSaveFmtBox
+            Kirigami.FormData.label: I18n.tr("System 4 存档格式", "System 4 save format", "System 4 セーブ形式")
+            model: ["rsm", "json"]
+            currentIndex: Math.max(0, page.saveFormats.indexOf(Prefs.devSys4SaveFormat))
+            onActivated: Prefs.devSys4SaveFormat = page.saveFormats[currentIndex]
+        }
+        QQC2.ComboBox {
+            id: devLogLvBox
+            Kirigami.FormData.label: I18n.tr("System 3.5 日志级别", "System 3.5 log level", "System 3.5 ログレベル")
+            model: [
+                I18n.tr("0 · 默认", "0 · Default", "0 · 既定"),
+                I18n.tr("1 · 错误 (-debuglv 1)", "1 · Error (-debuglv 1)", "1 · エラー (-debuglv 1)"),
+                I18n.tr("2 · 警告 (-debuglv 2)", "2 · Warning (-debuglv 2)", "2 · 警告 (-debuglv 2)"),
+                I18n.tr("3 · 信息 (-debuglv 3)", "3 · Info (-debuglv 3)", "3 · 情報 (-debuglv 3)"),
+                I18n.tr("4 · 调试 (-debuglv 4)", "4 · Debug (-debuglv 4)", "4 · デバッグ (-debuglv 4)"),
+                I18n.tr("5 · 详尽 (-debuglv 5)", "5 · Verbose (-debuglv 5)", "5 · 詳細 (-debuglv 5)")
+            ]
+            currentIndex: Math.max(0, Math.min(5, Prefs.devSys35LogLevel))
+            onActivated: Prefs.devSys35LogLevel = currentIndex
+        }
+        QQC2.TextField {
+            id: devExtraField
+            Kirigami.FormData.label: I18n.tr("额外命令行参数", "Extra engine args", "追加コマンド引数")
+            implicitWidth: Kirigami.Units.gridUnit * 24
+            text: Prefs.devExtraArgs
+            placeholderText: I18n.tr("按空格/引号拆分传给引擎", "Space/quote-delimited args passed to engine", "スペース・引用符区切りでエンジンに渡す引数")
+            onEditingFinished: Prefs.devExtraArgs = text
+        }
+        RowLayout {
+            Kirigami.FormData.label: I18n.tr("维护操作", "Maintenance", "メンテナンス")
+            QQC2.Button {
+                text: I18n.tr("终止所有运行中的引擎", "Terminate all running engines", "実行中のエンジンをすべて終了")
+                icon.name: "media-playback-stop"
+                enabled: Launcher.running.length > 0
+                onClicked: {
+                    Launcher.stopAll()
+                    applicationWindow().showMessage(I18n.tr("已终止所有运行中的引擎", "Terminated all running engines", "実行中のエンジンをすべて終了しました"))
+                }
+            }
+            QQC2.Button {
+                text: I18n.tr("恢复开发者默认设置", "Reset developer settings", "開発者設定をリセット")
+                icon.name: "edit-reset"
+                onClicked: {
+                    Prefs.resetDeveloperSettings()
+                    devExtraField.text = ""
+                    page.syncDevControls()
+                    applicationWindow().showMessage(I18n.tr("开发者设置已恢复默认", "Developer settings reset to defaults", "開発者設定を既定に戻しました"))
                 }
             }
         }
@@ -82,7 +196,7 @@ Kirigami.ScrollablePage {
             Kirigami.FormData.label: I18n.tr("环境变量", "Environment", "環境変数")
             readOnly: true; wrapMode: Text.WrapAnywhere; font.family: "monospace"
             implicitWidth: Kirigami.Units.gridUnit * 28
-            text: page.plan.env ? Object.keys(page.plan.env).filter(k => k.startsWith("ALICEHUB_") || k.startsWith("SDL_") || k.startsWith("XSYSTEM")).sort().map(k => k + "=" + page.plan.env[k]).join("\n") : ""
+            text: page.plan.env && page.plan.env.length ? page.plan.env.join("\n") : ""
             visible: text.length > 0
         }
 

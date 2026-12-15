@@ -199,10 +199,15 @@ private slots:
         QVERIFY(st.value("supported").toBool());
         QCOMPARE(st.value("id").toString(), QString("rance10"));
         QCOMPARE(st.value("kind").toInt(), int(ModsController::Archive));
+        QVERIFY(st.value("hasUncensored").toBool());
         QVERIFY(!mods.state(2, "Other").value("supported").toBool());
 
         QSignalSpy done(&mods, &ModsController::finished);
         mods.browse(2, "Rance10", -1);                                                      // online consent off
+        QVERIFY(done.wait(5000));
+        QCOMPARE(done.last().at(0).toBool(), false);
+        QCOMPARE(done.last().at(1).toString(), QString("Online features are disabled"));
+        mods.browse(2, "Rance10", ModsController::All);                                      // All tab (MODs + Uncensored)
         QVERIFY(done.wait(5000));
         QCOMPARE(done.last().at(0).toBool(), false);
         QCOMPARE(done.last().at(1).toString(), QString("Online features are disabled"));
@@ -228,7 +233,7 @@ private slots:
         QCOMPARE(TestUtil::slurp(game + "/Rance10.ain"), original);                         // lossless uninstall
 
         mods.installLocal(2, "Rance10", ModsController::Archive, d.path() + "/missing.zip");
-        QVERIFY(done.count() >= 4 || done.wait(2000));
+        QVERIFY(done.count() >= 5 || done.wait(2000));
         QCOMPARE(done.last().at(0).toBool(), false);
     }
 
@@ -241,16 +246,28 @@ private slots:
         QCOMPARE(in.rows(), 9);
         QVariantMap p = in.load(-1, {});
         QCOMPARE(p.value("scope").toString(), QString("defaults"));
+        QCOMPARE(p.value("deadzone").toInt(), 20);
+        QCOMPARE(p.value("sensitivity").toInt(), 100);
         QCOMPARE(p.value("binding").toList().size(), 16);
         QCOMPARE(p.value("touch").toList().size(), 8);
         QVariantList b = p.value("binding").toList();
         b.swapItemsAt(0, 1);
         p["binding"] = b;
         p["touchEnabled"] = true;
+        p["deadzone"] = 35;
+        p["sensitivity"] = 175;
         QVERIFY(in.save(-1, {}, p));
         QCOMPARE(in.load(-1, {}).value("scope").toString(), QString("global"));
         QCOMPARE(in.load(-1, {}).value("binding").toList(), b);
+        QCOMPARE(in.load(-1, {}).value("deadzone").toInt(), 35);
+        QCOMPARE(in.load(-1, {}).value("sensitivity").toInt(), 175);
         QCOMPARE(in.load(2, "Rance10").value("scope").toString(), QString("global"));        // inherits global
+        QCOMPARE(in.load(2, "Rance10").value("deadzone").toInt(), 35);
+        QCOMPARE(in.load(2, "Rance10").value("sensitivity").toInt(), 175);
+        QVariantMap badDz = p; badDz["deadzone"] = 95;
+        QVERIFY(!in.save(-1, {}, badDz));
+        QVariantMap badSens = p; badSens["sensitivity"] = 10;
+        QVERIFY(!in.save(-1, {}, badSens));
         QVariantList t = p.value("touch").toList();
         t[0] = QVariantList{3, 15, 8};
         p["touch"] = t;
@@ -264,6 +281,39 @@ private slots:
         QCOMPARE(in.load(2, "Rance10").value("scope").toString(), QString("global"));
         QVERIFY(in.reset(-1, {}));
         QCOMPARE(in.load(-1, {}).value("scope").toString(), QString("defaults"));
+        QCOMPARE(in.load(-1, {}).value("deadzone").toInt(), 20);
+        QCOMPARE(in.load(-1, {}).value("sensitivity").toInt(), 100);
+    }
+
+    void upscalerConfigRoundTrip()
+    {
+        const QString dir = TestUtil::gameDir(2, "Rance10");
+        const QVariantMap def = Core::upscalerConfig(dir);
+        QCOMPARE(def.value("mode").toInt(), 0);
+        const QVariantMap a4k = Core::upscalerDefaults(1);
+        QCOMPARE(a4k.value("mode").toInt(), 1);
+        QCOMPARE(a4k.value("strength").toInt(), 80);
+        QVERIFY(a4k.value("supportsStrength").toBool());
+        QVERIFY(a4k.value("supportsDeblur").toBool());
+        QVERIFY(a4k.value("antiRing").toBool());
+        QCOMPARE(a4k.value("minScale").toInt(), 120);
+
+        QVERIFY(Core::setUpscalerConfig(dir, QVariantMap{
+            {"mode", 2}, {"strength", 95}, {"edgeThreshold", 18}, {"softness", 12},
+            {"antiRing", false}, {"vibrance", 20}, {"gamma", 110}, {"minScale", 130}
+        }));
+        const QVariantMap loaded = Core::upscalerConfig(dir);
+        QCOMPARE(loaded.value("mode").toInt(), 2);
+        QCOMPARE(loaded.value("strength").toInt(), 95);
+        QCOMPARE(loaded.value("edgeThreshold").toInt(), 18);
+        QCOMPARE(loaded.value("softness").toInt(), 12);
+        QCOMPARE(loaded.value("antiRing").toBool(), false);
+        QCOMPARE(loaded.value("vibrance").toInt(), 20);
+        QCOMPARE(loaded.value("gamma").toInt(), 110);
+        QCOMPARE(loaded.value("minScale").toInt(), 130);
+        QVERIFY(!loaded.value("supportsDeblur").toBool());
+        QVERIFY(Core::setUpscalerConfig(dir, Core::upscalerDefaults(0)));
+        QCOMPARE(Core::upscalerConfig(dir).value("mode").toInt(), 0);
     }
 
     // ------------------------------------------------------------------ maintenance

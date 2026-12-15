@@ -137,6 +137,53 @@ QString Core::encodingCli(int e)
     return s(hub_text_encoding_cli(HubTextEncoding(e)));
 }
 
+static QVariantMap upscalerToMap(const HubUpscalingConfig &c)
+{
+    return {
+        {"mode", int(c.mode)},
+        {"strength", c.strength},
+        {"deblur", c.deblur},
+        {"edgeThreshold", c.edge_threshold},
+        {"softness", c.softness},
+        {"antiRing", c.anti_ring},
+        {"vibrance", c.vibrance},
+        {"gamma", c.gamma_pct},
+        {"minScale", c.min_scale_pct},
+        {"supportsStrength", hub_upscaler_supports_strength(c.mode)},
+        {"supportsDeblur", hub_upscaler_supports_deblur(c.mode)},
+        {"supportsEdgeThreshold", hub_upscaler_supports_edge_threshold(c.mode)},
+        {"supportsSoftness", hub_upscaler_supports_softness(c.mode)},
+        {"supportsAntiRing", hub_upscaler_supports_anti_ring(c.mode)},
+    };
+}
+
+QVariantMap Core::upscalerConfig(const QString &dir)
+{
+    return upscalerToMap(hub_game_upscaler_config_get(b(dir).constData()));
+}
+
+QVariantMap Core::upscalerDefaults(int mode)
+{
+    const HubUpscaler m = (mode >= 0 && mode < HUB_UPSCALER_COUNT) ? HubUpscaler(mode) : HUB_UPSCALER_DEFAULT;
+    return upscalerToMap(hub_upscaler_defaults(m));
+}
+
+bool Core::setUpscalerConfig(const QString &dir, const QVariantMap &m)
+{
+    const int modeInt = m.value("mode", 0).toInt();
+    if (modeInt < 0 || modeInt >= HUB_UPSCALER_COUNT) return false;
+    HubUpscalingConfig c = hub_upscaler_defaults(HubUpscaler(modeInt));
+    if (m.contains("strength")) c.strength = m.value("strength").toInt();
+    if (m.contains("deblur")) c.deblur = m.value("deblur").toInt();
+    if (m.contains("edgeThreshold")) c.edge_threshold = m.value("edgeThreshold").toInt();
+    if (m.contains("softness")) c.softness = m.value("softness").toInt();
+    if (m.contains("antiRing")) c.anti_ring = m.value("antiRing").toBool();
+    if (m.contains("vibrance")) c.vibrance = m.value("vibrance").toInt();
+    if (m.contains("gamma")) c.gamma_pct = m.value("gamma").toInt();
+    if (m.contains("minScale")) c.min_scale_pct = m.value("minScale").toInt();
+    return hub_game_upscaler_config_set(b(dir).constData(), &c);
+}
+
 QString Core::suggestInstance(const QString &root, int engine, const QString &name)
 {
     HubGame g{};
@@ -529,6 +576,8 @@ Core::InputProfile Core::loadInputProfile(const QString &root, int engine, const
     const bool game = engine >= 0 && makeHub(engine, name, &g);
     out.scope = int(controller_profile_load(b(root).constData(), game ? &g : nullptr, &p));
     out.touchEnabled = p.touch_enabled;
+    out.deadzone = int(p.deadzone_pct);
+    out.sensitivity = int(p.sensitivity_pct);
     for (int i = 0; i < CP_BUTTONS; ++i) out.binding << int(p.binding[i]);
     for (int i = 0; i < CP_TOUCH_BUTTONS; ++i) out.touch << QList<int>{p.touch[i].button, p.touch[i].column, p.touch[i].row};
     return out;
@@ -539,6 +588,10 @@ bool Core::saveInputProfile(const QString &root, int engine, const QString &name
     ControllerProfile p{};
     controller_profile_defaults(&p);
     p.touch_enabled = in.touchEnabled;
+    if (in.deadzone < 0 || in.deadzone > CP_DEADZONE_MAX) return false;
+    if (in.sensitivity < CP_SENSITIVITY_MIN || in.sensitivity > CP_SENSITIVITY_MAX) return false;
+    p.deadzone_pct = uint8_t(in.deadzone);
+    p.sensitivity_pct = uint16_t(in.sensitivity);
     for (int i = 0; i < CP_BUTTONS && i < in.binding.size(); ++i) {
         if (in.binding[i] < 0 || in.binding[i] >= CP_BUTTONS) return false;
         p.binding[i] = uint8_t(in.binding[i]);

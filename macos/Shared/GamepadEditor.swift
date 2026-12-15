@@ -42,7 +42,7 @@ struct GamepadEditor: View {
                     }
                 }
                 Group {
-                    Section { Text(macLocalized("macOS 使用滑鼠、鍵盤與實體手柄；手柄設定在下次啟動 System 4 遊戲時套用。其他引擎可使用遊戲內控制選單。")) }
+                    Section { Text(macLocalized("macOS 使用滑鼠、鍵盤與實體手柄；System 4 與 System 3.5 遊戲儲存設定後會即時生效。")) }
                     if allowsPhysicalMapping { physicalSettings }
                     Section {
                         Button(padText("Reset to Default"), role: .destructive) { resetting = true }
@@ -76,6 +76,11 @@ struct GamepadEditor: View {
                     Button(padText("Save")) {
                         if let game, !override { store.removeOverride(for: game) }
                         else { store.save(profile, for: game) }
+                        if let handler = MacModifierClient.reloadGamepadHandler {
+                            handler(game)
+                        } else {
+                            MacModifierClient.hotReloadGamepad(json: store.active(game).engineJSON())
+                        }
                         close()
                     }
                 }

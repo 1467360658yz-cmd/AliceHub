@@ -7,6 +7,7 @@
 #include "covers.h"
 #include "launchplan.h"
 #include "paths.h"
+#include "runtimecontrol.h"
 #include "secretstore.h"
 #include <QDateTime>
 #include <QDir>
@@ -157,6 +158,25 @@ QString GameTools::bootEntry(const QString &d) const { return Core::bootEntry(d)
 bool GameTools::setBootEntry(const QString &d, const QString &e) { return Core::setBootEntry(d, e); }
 int GameTools::encoding(const QString &d) const { return Core::encoding(d); }
 bool GameTools::setEncoding(const QString &d, int e) { return Core::setEncoding(d, e); }
+QVariantMap GameTools::upscalerConfig(const QString &d) const { return Core::upscalerConfig(d); }
+QVariantMap GameTools::upscalerDefaults(int mode) const { return Core::upscalerDefaults(mode); }
+bool GameTools::setUpscalerConfig(const QString &d, const QVariantMap &cfg) { return Core::setUpscalerConfig(d, cfg); }
+QVariantMap GameTools::uiScale(const QString &instanceId) const
+{
+    const Runtime::Prefs p = Runtime::loadPrefs(Paths::dataRoot(), instanceId);
+    return {{"fontScale", p.fontScale}, {"scrollbarScale", p.scrollbarScale}};
+}
+bool GameTools::setUiScale(const QString &instanceId, int fontScale, int scrollbarScale)
+{
+    if (instanceId.isEmpty()) return false;
+    const QString root = Paths::dataRoot();
+    Runtime::Prefs p = Runtime::loadPrefs(root, instanceId);
+    p.fontScale = Runtime::clampFontScale(fontScale);
+    p.scrollbarScale = Runtime::clampScrollbarScale(scrollbarScale);
+    const bool ok = Runtime::savePrefs(root, instanceId, p);
+    Runtime::syncSystem4UiScale(root, instanceId, p.fontScale, p.scrollbarScale);
+    return ok;
+}
 QVariantMap GameTools::mods(const QString &d, int engine) const { return Core::modsStatus(d, engine); }
 QString GameTools::suggestInstance(int engine, const QString &name) const { return Core::suggestInstance(Paths::dataRoot(), engine, name); }
 

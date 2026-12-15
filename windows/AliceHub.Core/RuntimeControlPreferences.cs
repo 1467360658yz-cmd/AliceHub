@@ -5,7 +5,7 @@ namespace AliceHub.Core;
 
 /// <summary>
 /// Per-instance persisted runtime control preferences (floating overlay visibility,
-/// game speed, quick buttons, System 3.5 lock mask, and saved overlay coordinates).
+/// game speed, quick buttons, System 3.5 / System 1–3 lock masks, and saved overlay coordinates).
 /// System 4 live locks are persisted natively by xsystem4 in the instance's own
 /// XSYS4_MOD_CONFIG_FILE (modifier_config.json).
 /// </summary>
@@ -27,6 +27,7 @@ public sealed class RuntimeControlPreferences
     public bool ShowCtrlShortcutPill { get; set; } = true;
     public bool ShowMovieSkipButton { get; set; } = true;
     public int System35LockMask { get; set; }
+    public int System3LockMask { get; set; }
     public double? OverlayLeft { get; set; }
     public double? OverlayTop { get; set; }
 

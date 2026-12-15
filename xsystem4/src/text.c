@@ -1449,6 +1449,58 @@ struct string *text_inject_translate_vm_string(const char *raw, size_t len)
 	free(encoded);
 	return result;
 }
+
+static struct string **desktop_prefetch_last_msgs = NULL;
+static int desktop_prefetch_last_start = -1;
+static Uint32 desktop_prefetch_last_ticks = 0;
+
+void text_inject_prefetch_vm_strings(struct string **msgs, int start_idx, int nr_messages)
+{
+	if (!msgs || start_idx < 0 || start_idx >= nr_messages || alicehub_translation_mode() != 'I')
+		return;
+	if (key_is_down(VK_CONTROL) || msgskip_is_active())
+		return;
+	Uint32 now = SDL_GetTicks();
+	if (msgs == desktop_prefetch_last_msgs &&
+	    start_idx == desktop_prefetch_last_start &&
+	    (Uint32)(now - desktop_prefetch_last_ticks) < 3000U)
+		return;
+
+	char payload[ALICEHUB_TRANSLATION_MAX + 1];
+	size_t off = 0;
+	int count = 0;
+	for (int i = start_idx; i < nr_messages && i < start_idx + 48 && count < 24; i++) {
+		struct string *s = msgs[i];
+		if (!s || s->size <= 0)
+			continue;
+		char *u = mai_sjis2utf(s->text, (size_t)s->size);
+		if (!u)
+			continue;
+		size_t ulen = strlen(u);
+		if (ulen == 0 || ulen > 1500) {
+			free(u);
+			continue;
+		}
+		size_t need = ulen + (count > 0 ? 1 : 0);
+		if (off + need > ALICEHUB_TRANSLATION_MAX) {
+			free(u);
+			break;
+		}
+		if (count > 0)
+			payload[off++] = (char)0x1e;
+		memcpy(payload + off, u, ulen);
+		off += ulen;
+		free(u);
+		count++;
+	}
+	if (count == 0 || off == 0)
+		return;
+	payload[off] = '\0';
+	desktop_prefetch_last_msgs = msgs;
+	desktop_prefetch_last_start = start_idx;
+	desktop_prefetch_last_ticks = now;
+	alicehub_translation_request('P', payload, NULL);
+}
 #endif
 
 #ifdef __ANDROID__

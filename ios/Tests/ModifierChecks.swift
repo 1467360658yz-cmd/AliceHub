@@ -17,6 +17,15 @@ var actions: [String] = []
 var sys35Actions: [String] = []
 var sys35ClearedInputs = 0
 var sys4RestartCount = 0
+var sys4Speed: Int32 = 100
+var sys4Skip = false
+var sys35Speed: Int32 = 100
+var sys35Skip = false
+var sys3CurrentGame = ""
+var sys3Reply: String?
+var sys3Locks: [String: Int32] = [:]
+var sys3Actions: [String] = []
+var sys3RestartCount = 0
 var writes: [String] = []
 var liveReplies = ["{\"inGame\":true,\"money\":5}"]
 var system35Reply: String?
@@ -26,6 +35,10 @@ var quickSaveOps: [String] = []
 func xsystem35_modifier_live_state() -> UnsafeMutablePointer<CChar>? { system35Reply.flatMap { strdup($0) } }
 func xsystem35_modifier_apply_action(_ action: UnsafePointer<CChar>!) { sys35Actions.append(String(cString: action)) }
 func xsystem35_clear_virtual_inputs() { sys35ClearedInputs += 1 }
+func xsystem35_set_game_speed(_ speed: Int32) { sys35Speed = speed }
+func xsystem35_get_game_speed() -> Int32 { sys35Speed }
+func xsystem35_set_ctrl_skip(_ enabled: Bool) { sys35Skip = enabled }
+func xsystem35_get_ctrl_skip() -> Bool { sys35Skip }
 func xsystem35_set_audio_mixer(_ master: Int32, _ bgm: Int32, _ se: Int32, _ voice: Int32, _ muteMask: UInt32) {
     sys35Mixer = (master, bgm, se, voice, muteMask)
 }
@@ -33,6 +46,10 @@ func xsystem35_get_audio_mixer_json() -> UnsafeMutablePointer<CChar>? {
     strdup("{\"supported\":true,\"initialized\":true,\"hasVoice\":false,\"master\":\(sys35Mixer.master),\"bgm\":\(sys35Mixer.bgm),\"se\":\(sys35Mixer.se),\"voice\":\(sys35Mixer.voice),\"muteMask\":\(sys35Mixer.mute)}")
 }
 func modifier_api_restart_game() { sys4RestartCount += 1 }
+func modifier_api_set_game_speed(_ speed: Int32) { sys4Speed = speed }
+func modifier_api_get_game_speed() -> Int32 { sys4Speed }
+func modifier_api_set_ctrl_skip(_ enabled: Bool) { sys4Skip = enabled }
+func modifier_api_get_ctrl_skip() -> Bool { sys4Skip }
 func modifier_api_set_audio_mixer(_ master: Int32, _ bgm: Int32, _ se: Int32, _ voice: Int32, _ muteMask: UInt32) {
     sys4Mixer = (master, bgm, se, voice, muteMask)
 }
@@ -54,6 +71,12 @@ func modifier_api_quicksave_delete(_ slot: Int32) -> UnsafeMutablePointer<CChar>
     quickSaveOps.append("delete:\(slot)")
     return strdup("{\"ok\":true,\"slot\":\(slot)}")
 }
+func alicehub_s3_current_game() -> UnsafePointer<CChar>! { (sys3CurrentGame as NSString).utf8String }
+func alicehub_s3_live_state_json() -> UnsafeMutablePointer<CChar>? { sys3Reply.flatMap { strdup($0) } }
+func alicehub_s3_set_game_locks(_ gameID: UnsafePointer<CChar>!, _ mask: Int32) { sys3Locks[String(cString: gameID)] = mask }
+func alicehub_s3_get_game_locks(_ gameID: UnsafePointer<CChar>!) -> Int32 { sys3Locks[String(cString: gameID)] ?? 0 }
+func alicehub_s3_apply_action(_ action: UnsafePointer<CChar>!) { sys3Actions.append(String(cString: action)) }
+func alicehub_s3_request_restart() { sys3RestartCount += 1 }
 func modifier_api_set_config_path(_ path: UnsafePointer<CChar>!) {}
 func modifier_api_set_ui_scale(_ font: Int32, _ scrollbar: Int32) {}
 func modifier_api_read_global_save_summary(_ global: UnsafePointer<CChar>!, _ collection: UnsafePointer<CChar>!) -> UnsafeMutablePointer<CChar>? { nil }
@@ -461,9 +484,65 @@ struct ModifierChecks {
         }
 
         ModifierBridge.restartGame(system35: false)
-        precondition(sys4RestartCount == 1 && sys35Actions.isEmpty && sys35ClearedInputs == 0)
+        precondition(sys4RestartCount == 1 && sys35Actions.isEmpty && sys35ClearedInputs == 0 && sys3RestartCount == 0)
         ModifierBridge.restartGame(system35: true)
-        precondition(sys4RestartCount == 1 && sys35Actions == ["sys35_restart_game"] && sys35ClearedInputs == 1)
+        precondition(sys4RestartCount == 1 && sys35Actions == ["sys35_restart_game"] && sys35ClearedInputs == 1 && sys3RestartCount == 0)
+        ModifierBridge.restartGame(engine: .system3)
+        precondition(sys3RestartCount == 1)
+
+        // Speed & Ctrl-Skip controls on System 4 and System 3.5
+        ModifierBridge.setGameSpeed(250, system35: false)
+        precondition(ModifierBridge.gameSpeed(system35: false) == 250 && sys4Speed == 250)
+        ModifierBridge.setGameSpeed(999, system35: false)
+        precondition(ModifierBridge.gameSpeed(system35: false) == 500)
+        ModifierBridge.setGameSpeed(10, system35: true)
+        precondition(ModifierBridge.gameSpeed(system35: true) == 50 && sys35Speed == 50)
+        ModifierBridge.setGameSpeed(325, system35: true)
+        precondition(ModifierBridge.gameSpeed(system35: true) == 325 && sys35Speed == 325)
+        ModifierBridge.setCtrlSkip(true, system35: false)
+        precondition(ModifierBridge.ctrlSkip(system35: false) && !ModifierBridge.ctrlSkip(system35: true))
+        ModifierBridge.setCtrlSkip(true, system35: true)
+        precondition(ModifierBridge.ctrlSkip(system35: true))
+        ModifierBridge.setCtrlSkip(false, system35: false)
+        ModifierBridge.setCtrlSkip(false, system35: true)
+        precondition(!ModifierBridge.ctrlSkip(system35: false) && !ModifierBridge.ctrlSkip(system35: true))
+
+        // System 3 panels, locks, actions, and live state
+        precondition(ModifierGamePanel.system3Panels.map(\.game.id) == ["rance41", "rance42", "gakuenking"])
+        func s3Panel(_ gameID: String) -> System35ModifierPanel {
+            ModifierGamePanel.system3Panels.first { $0.game.id == gameID }!
+        }
+        func s3Action(_ gameID: String, _ action: String) -> System35ModifierAction {
+            s3Panel(gameID).actions.first { $0.action == action }!
+        }
+        precondition(s3Panel("rance41").game.locks.count == 2)
+        precondition(!s3Action("rance41", "r41_heal").highRisk && !s3Action("rance41", "r41_enemy_onehit").highRisk)
+        for action in ["r41_items_max", "r41_exp_max", "r41_stats_boost"] {
+            precondition(s3Action("rance41", action).highRisk, action)
+        }
+        precondition(s3Panel("rance42").game.locks.count == 2)
+        precondition(!s3Action("rance42", "r42_heal").highRisk && !s3Action("rance42", "r42_enemy_onehit").highRisk)
+        for action in ["r42_items_max", "r42_exp_max", "r42_stats_boost"] {
+            precondition(s3Action("rance42", action).highRisk, action)
+        }
+        precondition(s3Panel("gakuenking").game.locks.count == 3)
+        for action in ["gk_money_add=10000", "gk_troops_fill", "gk_reserve_add=5000", "gk_enemy_onehit"] {
+            precondition(!s3Action("gakuenking", action).highRisk, action)
+        }
+        for action in ["gk_money_max", "gk_items_max", "gk_stats_boost"] {
+            precondition(s3Action("gakuenking", action).highRisk, action)
+        }
+        precondition(ModifierBridge.system3LiveState() == nil)
+        sys3Reply = "{}"
+        precondition(ModifierBridge.system3LiveState() == nil)
+        sys3CurrentGame = "rance41"
+        sys3Reply = "{\"game\":\"rance41\",\"ready\":true,\"inGame\":true,\"hp\":120,\"hpMax\":120}"
+        precondition(ModifierBridge.system3CurrentGameID() == "rance41")
+        precondition(ModifierBridge.system3LiveState().map(ModifierBridge.parse)?["hp"] as? Int == 120)
+        ModifierBridge.setSystem3LockMask(gameID: "rance41", 3)
+        precondition(ModifierBridge.system3LockMask(gameID: "rance41") == 3)
+        ModifierBridge.applySystem3Action("r41_heal")
+        precondition(sys3Actions == ["r41_heal"])
 
         let s4MixerInit = await ModifierBridge.audioMixerStateAsync(isSystem35: false)
         precondition(s4MixerInit.supported && s4MixerInit.initialized && s4MixerInit.hasVoice && s4MixerInit.isDefault)

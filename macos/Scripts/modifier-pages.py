@@ -3,17 +3,26 @@ from checked_replace import replace_required
 def adapt_modifier(s, block):
  replacements = {
  '    static var configURL:': '    static var configURL: URL { MacPaths.root.appendingPathComponent("modifier_config.json") }',
- '    static func prepareForLaunch(': '    static func prepareForLaunch(gameID: String) { displayScaleGame = gameID }',
+ '    static func prepareForLaunch(': '    static func prepareForLaunch(gameID: String) { displayScaleGame = gameID; activeGameID = gameID }',
  '    static func applyDisplayScale(': '    static func applyDisplayScale(for gameID: String, preview: (GameDisplayScale, Int)? = nil) {\n        guard displayScaleGame == gameID else { return }\n        func percent(_ scale: GameDisplayScale) -> Int { preview?.0 == scale ? scale.clamped(preview!.1) : scale.percent(for: gameID) }\n        MacModifierClient.sendCoalesced(key: "scale", op: "scale", ["font": percent(.font), "scrollbar": percent(.scrollbar)])\n    }',
+ '    static func gameSpeed(': '    static func gameSpeed(system35: Bool) -> Int {\n        guard let controls = try? MacModifierClient.current?.request("getControls"),\n              let speed = controls["speed"] as? Int, speed > 0 else { return defaultSpeedPct }\n        return clampedSpeed(speed)\n    }',
+ '    static func setGameSpeed(': '    static func setGameSpeed(_ speed: Int, system35: Bool) { MacModifierClient.sendCoalesced(key: "speed", op: "speed", ["speed": clampedSpeed(speed)]) }',
+ '    static func ctrlSkip(': '    static func ctrlSkip(system35: Bool) -> Bool { (try? MacModifierClient.current?.request("getControls")["skip"] as? Bool) ?? false }',
+ '    static func setCtrlSkip(': '    static func setCtrlSkip(_ enabled: Bool, system35: Bool) { MacModifierClient.sendAsync("skip", ["enabled": enabled]) }',
  '    static func currentGame(': '    static func currentGame() -> ModifierGame? { games.first { $0.id == MacModifierClient.current?.gameID } }',
  '    static func system35LiveState(': '    static func system35LiveState() -> String? { MacModifierClient.current?.engine == "system35" ? MacModifierClient.current?.initialStateJSON : nil }',
+ '    static func system3CurrentGameID(': '    static func system3CurrentGameID() -> String { MacModifierClient.current?.engine == "system3" ? (MacModifierClient.current?.gameID ?? "") : "" }',
+ '    static func system3LiveState(': '    static func system3LiveState() -> String? { MacModifierClient.current?.engine == "system3" ? MacModifierClient.current?.initialStateJSON : nil }',
+ '    static func system3LockMask(': '    static func system3LockMask(gameID: String) -> Int32 { MacModifierClient.number("getGameLocks", ["gameID": gameID]) }',
+ '    static func setSystem3LockMask(': '    static func setSystem3LockMask(gameID: String, _ mask: Int32) { MacModifierClient.sendAsync("setGameLocks", ["gameID": gameID, "mask": mask]) }',
+ '    static func applySystem3Action(': '    static func applySystem3Action(_ action: String) { MacModifierClient.sendAsync("action3", ["action": action]) }',
  '    private static func liveStateJSON(': '    private static func liveStateJSON() -> String? { MacModifierClient.state() }',
  '    static func lockMask(_ game:': '    static func lockMask(_ game: modifier_lock_game) -> Int32 { MacModifierClient.number("getLocks", ["game": game.rawValue]) }',
  '    static func setLockMask(_ game:': '    static func setLockMask(_ game: modifier_lock_game, _ mask: Int32) { MacModifierClient.sendAsync("setLocks", ["game": game.rawValue, "mask": mask]) }',
  '    static func lockMask(gameID:': '    static func lockMask(gameID: String) -> Int32 { MacModifierClient.number("getGameLocks", ["gameID": gameID]) }',
  '    static func setLockMask(gameID:': '    static func setLockMask(gameID: String, _ mask: Int32) { MacModifierClient.sendAsync("setGameLocks", ["gameID": gameID, "mask": mask]) }',
  '    static func send(': '    static func send(_ action: [String: Any]) { MacModifierClient.sendAsync("action", ["action": action]) }',
- '    static func restartGame(': '    static func restartGame(system35: Bool) { MacModifierClient.sendAsync("restart") }',
+ '    static func restartGame(engine:': '    static func restartGame(engine: ModifierEngine) { MacModifierClient.sendAsync("restart") }',
  '    static func audioMixerState(': '    static func audioMixerState(isSystem35: Bool) -> AudioMixerState { AudioMixerState.parse(MacModifierClient.readJSON("getAudioMixer")) }',
  '    static func audioMixerStateAsync(': '    static func audioMixerStateAsync(isSystem35: Bool) async -> AudioMixerState { AudioMixerState.parse(await MacModifierClient.readJSONAsync("getAudioMixer")) }',
  '    static func setAudioMixer(': '''    static func setAudioMixer(isSystem35: Bool, master: Int, bgm: Int, se: Int, voice: Int, muteMask: UInt32) {
@@ -61,5 +70,11 @@ def adapt_modifier(s, block):
  for start, replacement in replacements.items(): s=block(s,start,replacement)
  # Capture the endpoint before scheduling reads: closing/reopening never retargets a pending read.
  s=replace_required(s, '        var previous: String?', '        let client = MacModifierClient.current\n        var previous: String?')
- s=replace_required(s, 'system35 ? system35LiveState() : liveStateJSON()', 'client?.state()')
+ s=replace_required(s, '''                    let snapshot: String?
+                    switch engine {
+                    case .system35: snapshot = system35LiveState()
+                    case .system3: snapshot = system3LiveState()
+                    case .system4: snapshot = liveStateJSON()
+                    }
+                    continuation.resume(returning: snapshot)''', '                    continuation.resume(returning: client?.state())')
  return s

@@ -29,6 +29,18 @@ struct LaunchRequest {
     bool ctrlSkip = false;         // ALICEHUB_CTRL_SKIP
     bool shaderCacheEnabled = true; // System 4 ALICEHUB_SHADER_CACHE / ALICEHUB_SHADER_CACHE_DIR
     quint32 system35Locks = 0;     // ALICEHUB_S35_LOCK_MASK
+    quint32 system3Locks = 0;      // ALICEHUB_SYS3_MODIFIER_LOCKS
+    int fontScale = 100;           // XSYS4_FONT_SCALE (75..160)
+    int scrollbarScale = 100;      // XSYS4_SCROLLBAR_SCALE (75..300)
+    bool fullLog = false;          // ALICEHUB_FULL_LOG_PATH + ALICEHUB_VERBOSE_LOG=1
+    bool sdlVerbose = false;       // ALICEHUB_SDL_VERBOSE=1
+    bool glesDebug = false;        // ALICEHUB_GLES_DEBUG=1
+    bool resumeTrace = false;      // ALICEHUB_RESUME_TRACE=1
+    bool sys4Echo = false;         // xsystem4: --echo-message
+    int sys35LogLevel = 0;         // 0..5 -> xsystem35: -debuglv <N>
+    bool forceRgbaFbo = false;     // ALICEHUB_FORCE_RGBA_FBO=1
+    QString sys4SaveFormat = "rsm"; // xsystem4: --save-format=rsm|json
+    QString extraArgs;             // shell-token split extra CLI arguments
     QString translationSocket;     // ALICEHUB_TRANSLATION_PIPE (AF_UNIX path)
     QString translationMode;       // inject | subtitles
     int translationTimeout = 0;    // ALICEHUB_TRANSLATION_TIMEOUT (seconds)
@@ -52,6 +64,7 @@ QString validateTarget(int engine, const QString &gameDir, QString *target, bool
 int detectEngine(const QString &dir);              // 2, 1, 0 or -1 when nothing launchable is found
 QString xsystem35Descriptor(const QString &gameDir); // case-insensitive xsystem35.gr leaf, or empty
 QString stripSteamOverlay(const QString &preload, bool *changed);
+QStringList splitExtraArgs(const QString &raw);
 QString saveDirFor(const QString &root, int engine, const QString &name, const QString &gameDir, const QString &target);
 LaunchPlan plan(const LaunchRequest &req);
 }

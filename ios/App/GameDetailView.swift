@@ -22,6 +22,7 @@ private struct GameDetailDiskState {
     let suggestedNewDirName: String?
     let saveDirectoryName: String
     let savesDirectory: URL
+    let selectedCustomFont: String?
 
     func matchesGame(_ game: Game) -> Bool {
         gameID == game.id && gameURL == game.url
@@ -113,6 +114,7 @@ private enum GameDetailLoader {
         }
         let saveDirName = library.saveDirectoryName(for: target, bootEntry: bootEntry)
         let savesDir = library.savesDirectory(named: saveDirName)
+        let selectedCustomFont = target.engine == .legacySystem3 ? nil : library.selectedCustomFontName(for: target)
         return GameDetailDiskState(
             gameID: target.id,
             gameURL: target.url,
@@ -128,7 +130,8 @@ private enum GameDetailLoader {
             instanceSummaries: summaries,
             suggestedNewDirName: suggestedName,
             saveDirectoryName: saveDirName,
-            savesDirectory: savesDir
+            savesDirectory: savesDir,
+            selectedCustomFont: selectedCustomFont
         )
     }
 
@@ -191,6 +194,7 @@ struct GameDetailView: View {
     private enum Destination: Identifiable {
         case saves(saveDirectoryName: String)
         case upscaling
+        case customFonts
         case gamepad
         case touchGuide
         case mods(ModGameDescriptor)
@@ -202,6 +206,7 @@ struct GameDetailView: View {
             switch self {
             case .saves(let name): return "saves:\(name)"
             case .upscaling: return "upscaling"
+            case .customFonts: return "customFonts"
             case .gamepad: return "gamepad"
             case .touchGuide: return "touchGuide"
             case .mods(let descriptor): return "mods:\(descriptor.id)"
@@ -331,6 +336,10 @@ struct GameDetailView: View {
                     Divider()
                     upscalingActionRow(for: active)
                     Divider()
+                    if active.engine != .legacySystem3 {
+                        customFontsActionRow(selectedName: state?.selectedCustomFont)
+                        Divider()
+                    }
                     if let descriptor = state?.modDescriptor {
                         action(descriptor.isCnPatch ? "汉化补丁" : "MOD 管理", "shippingbox", .mods(descriptor))
                         Divider()
@@ -473,8 +482,10 @@ struct GameDetailView: View {
                     SaveManagerView(game: active, saveDirectoryName: saveDirectoryName)
                 case .upscaling:
                     GameUpscalingSettingsView(game: active, library: library)
+                case .customFonts:
+                    CustomFontSettingsView(game: active, documents: library.documentsDirectory)
                 case .gamepad:
-                    GamepadEditor(game: active.id, allowsPhysicalMapping: active.engine == .system4)
+                    GamepadEditor(game: active.id, allowsPhysicalMapping: active.engine != .legacySystem3)
                 case .touchGuide:
                     NavigationView {
                         TouchControlsGuideView(initialEngine: TouchGuideEngine.from(active.engine)) {
@@ -574,6 +585,33 @@ struct GameDetailView: View {
                     .padding(.horizontal, 9).padding(.vertical, 4)
                     .foregroundColor(cfg.mode == .standard ? HubTheme.secondary : HubTheme.primaryChip)
                     .background(cfg.mode == .standard ? HubTheme.variant : HubTheme.primaryChipBackground)
+                    .clipShape(Capsule())
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundColor(HubTheme.secondary)
+            }.padding(.vertical, 7).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    private func customFontsActionRow(selectedName: String?) -> some View {
+        let isCustom = selectedName != nil
+        let label = selectedName ?? localized("默认字体")
+        return Button {
+            destination = .customFonts
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "textformat").font(.system(size: 18, weight: .medium))
+                    .foregroundColor(HubTheme.primary)
+                    .frame(width: 42, height: 42).background(HubTheme.variant)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                Text(LocalizedStringKey("字体设置"))
+                    .font(.body.weight(.semibold))
+                    .foregroundColor(HubTheme.text)
+                Spacer(minLength: 8)
+                Text(verbatim: label)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                    .padding(.horizontal, 9).padding(.vertical, 4)
+                    .foregroundColor(isCustom ? HubTheme.primaryChip : HubTheme.secondary)
+                    .background(isCustom ? HubTheme.primaryChipBackground : HubTheme.variant)
                     .clipShape(Capsule())
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundColor(HubTheme.secondary)
             }.padding(.vertical, 7).contentShape(Rectangle())

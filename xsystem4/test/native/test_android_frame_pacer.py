@@ -72,6 +72,7 @@ int main(void) {
     test_rate("60", 60);
     test_rate("90", 90);
     test_rate("120", 120);
+    test_rate("144", 144);
     test_rate(NULL, 60);
     test_rate("0", 60);
     test_rate("120fps", 60);

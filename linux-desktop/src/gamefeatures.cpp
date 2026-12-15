@@ -52,8 +52,8 @@ QVariantList ModsController::releases() const
     QVariantList out;
     for (int i = 0; i < m_rows->size(); ++i) {
         const Core::ModRelease &r = m_rows->at(i).r;
-        out << QVariantMap{{"index", i}, {"version", r.version}, {"group", r.group}, {"name", r.name},
-                           {"size", double(r.size)}, {"patch", r.patch}};
+        out << QVariantMap{{"index", i}, {"kind", r.kind}, {"version", r.version}, {"group", r.group},
+                           {"name", r.name}, {"size", double(r.size)}, {"patch", r.patch}};
     }
     return out;
 }
@@ -67,16 +67,36 @@ QVariantMap ModsController::state(int engine, const QString &name) const
 void ModsController::browse(int engine, const QString &name, int kind)
 {
     if (m_busy) return;
-    if (kind < 0) kind = state(engine, name).value("kind", int(Translation)).toInt();
+    const QVariantMap st = state(engine, name);
+    const int primaryKind = st.value("kind", int(Translation)).toInt();
+    const bool hasUncensored = st.value("hasUncensored").toBool();
+    QList<int> kinds;
+    if (kind == All) {
+        kinds << primaryKind;
+        if (hasUncensored && primaryKind != Uncensored) kinds << int(Uncensored);
+    } else if (kind < 0) {
+        kind = primaryKind;
+        kinds << kind;
+    } else {
+        kinds << kind;
+    }
     m_busy = true; m_kind = kind; m_rows->clear(); m_progress = 0; *m_stop = false;
     m_status = tr("Loading releases…");
     emit changed();
     const QString dir = Core::describe(Paths::dataRoot(), engine, name).path;
     auto stop = m_stop;
     struct R { QList<Core::ModRelease> rows; QString error; };
-    runAsync(this, [dir, engine, kind, stop] {
+    runAsync(this, [dir, engine, kinds, stop] {
         R r;
-        r.rows = Core::modsBrowse(dir, engine, kind, &r.error, [stop] { return stop->load(); });
+        QString firstErr;
+        for (int k : kinds) {
+            if (stop->load()) break;
+            QString err;
+            const QList<Core::ModRelease> part = Core::modsBrowse(dir, engine, k, &err, [stop] { return stop->load(); });
+            if (!err.isEmpty() && firstErr.isEmpty()) firstErr = err;
+            r.rows << part;
+        }
+        if (r.rows.isEmpty()) r.error = firstErr;
         return r;
     }, [this](const R &r) {
         m_busy = false;
@@ -87,7 +107,11 @@ void ModsController::browse(int engine, const QString &name, int kind)
     });
 }
 
-void ModsController::install(int engine, const QString &name, int index) { apply(engine, name, m_kind, index, {}); }
+void ModsController::install(int engine, const QString &name, int index)
+{
+    if (index < 0 || index >= m_rows->size()) return;
+    apply(engine, name, m_rows->at(index).r.kind, index, {});
+}
 void ModsController::installLocal(int engine, const QString &name, int kind, const QString &archive)
 {
     const QString p = archive.startsWith("file:") ? QUrl(archive).toLocalFile() : archive;
@@ -106,7 +130,7 @@ void ModsController::apply(int engine, const QString &name, int kind, int index,
         if (index >= m_rows->size()) return;
         rel = m_rows->at(index).r;
         if (rel->patch)
-            for (const Row &row : *m_rows) if (row.r.fileId == rel->baseId) { base = row.r; break; }
+            for (const Row &row : *m_rows) if (row.r.kind == rel->kind && row.r.fileId == rel->baseId) { base = row.r; break; }
         if (rel->patch && !base) { emit finished(false, tr("The base release for this patch is missing.")); return; }
     }
     m_busy = true; m_progress = 0; *m_stop = false;
@@ -485,6 +509,7 @@ QVariantMap InputProfiles::load(int engine, const QString &name) const
     for (int b : p.binding) binding << b;
     for (const QList<int> &t : p.touch) touch << QVariant(QVariantList{t[0], t[1], t[2]});
     return {{"scope", QString::fromLatin1(scopes[qBound(0, p.scope, 3)])}, {"touchEnabled", p.touchEnabled},
+            {"deadzone", p.deadzone}, {"sensitivity", p.sensitivity},
             {"binding", binding}, {"touch", touch}};
 }
 
@@ -492,6 +517,8 @@ bool InputProfiles::save(int engine, const QString &name, const QVariantMap &m)
 {
     Core::InputProfile p;
     p.touchEnabled = m.value("touchEnabled").toBool();
+    p.deadzone = m.contains("deadzone") ? m.value("deadzone").toInt() : int(CP_DEADZONE_DEFAULT);
+    p.sensitivity = m.contains("sensitivity") ? m.value("sensitivity").toInt() : int(CP_SENSITIVITY_DEFAULT);
     for (const QVariant &b : m.value("binding").toList()) p.binding << b.toInt();
     for (const QVariant &t : m.value("touch").toList()) {
         const QVariantList l = t.toList();
@@ -778,7 +805,7 @@ QString Maintenance::exportDiagnostics(const QString &zipPath)
     QDir logs(Paths::logsDir());
     static const QRegularExpression crash("^crash-\\d{8}-\\d{6}\\.log$");
     for (const QString &n : logs.entryList(QDir::Files)) {
-        if (!(n == "alicehub.log" || n == "alicehub.prev.log" || n == "engine-latest.log" || n == "engine-prev.log" || crash.match(n).hasMatch())) continue;
+        if (!(n == "alicehub.log" || n == "alicehub.prev.log" || n == "engine-latest.log" || n == "engine-prev.log" || n == "full_debug.log" || crash.match(n).hasMatch())) continue;
         const QFileInfo fi(logs.filePath(n));
         if (fi.isSymLink()) continue;
         QByteArray data = slurp(fi.absoluteFilePath());

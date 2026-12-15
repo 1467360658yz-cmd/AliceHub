@@ -25,13 +25,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "sdl_compat.h"
+#include "../../cmake/android/frame_pacer.h"
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #include <emscripten/html5.h>
 #endif
 #ifdef __ANDROID__
 #include <dlfcn.h>
-#include "../../cmake/android/frame_pacer.h"
 #include "../../cmake/android/frame_stats.h"
 #include <errno.h>
 #include <time.h>
@@ -202,6 +202,27 @@ static void android_perf_pacing_fini(void) {
 	android_adpf_close_session();
 	android_reset_pacer_timestamps();
 }
+#else
+static struct android_frame_pacer s_desktop_pacer;
+static bool s_desktop_pacer_active = false;
+static bool s_desktop_vsync = true;
+
+static void desktop_perf_pacing_init(void) {
+	const char *target_fps = SDL_getenv("ALICEHUB_TARGET_FPS");
+	s_desktop_pacer_active = (target_fps && target_fps[0] != '\0');
+	if (s_desktop_pacer_active)
+		frame_pacer_init(&s_desktop_pacer, target_fps);
+}
+
+void gfx_desktop_on_pre_swap(void) {
+	if (s_desktop_pacer_active)
+		frame_pacer_before_swap(&s_desktop_pacer, s_desktop_vsync);
+}
+
+void gfx_desktop_post_present_wait(void) {
+	if (s_desktop_pacer_active)
+		frame_pacer_after_swap(&s_desktop_pacer, s_desktop_vsync, android_monotonic_ns());
+}
 #endif
 
 void gfx_reset_frame_pacer(void) {
@@ -211,6 +232,8 @@ void gfx_reset_frame_pacer(void) {
 	android_apply_render_thread_sched();
 	if (!s_android_in_background && !s_adpf_session)
 		android_adpf_open_session();
+#else
+	s_desktop_pacer.last_end_ns = 0;
 #endif
 }
 
@@ -330,6 +353,8 @@ int gfx_Initialize(const char *render_driver) {
 #endif
 #ifdef __ANDROID__
 	android_perf_pacing_init();
+#else
+	desktop_perf_pacing_init();
 #endif
 
 	return 0;
@@ -429,6 +454,13 @@ static void window_init(const char *render_driver) {
 	SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
 	// SDL3 hides the system bars only for a fullscreen window.
 	flags |= SDL_WINDOW_FULLSCREEN;
+#else
+	{
+		const char *vsync_env = SDL_getenv("ALICEHUB_FORCE_VSYNC");
+		s_desktop_vsync = frame_pacer_vsync(vsync_env, false);
+		if (vsync_env && vsync_env[0])
+			SDL_SetHint(SDL_HINT_RENDER_VSYNC, s_desktop_vsync ? "1" : "0");
+	}
 #endif
 
 	gfx_window = sdl_CreateWindow(

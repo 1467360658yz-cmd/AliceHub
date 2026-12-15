@@ -58,6 +58,8 @@ public sealed partial class RuntimeControlWindow : Window
     private ModifierGameDefinition? _renderedDef;
     private int _currentLockMask;
     private int _selectedCharTarget = -1;
+    private (int Font, int Scrollbar)? _pendingUiScale;
+    private bool _uiScaleSending;
 
     public RuntimeControlWindow(RuntimeGameSession session)
     {
@@ -271,6 +273,10 @@ public sealed partial class RuntimeControlWindow : Window
 
         AutoOpenTitle.Text = Strings.T(lang, "此实例启动时自动打开控制浮窗", "Auto-open controls for this instance", "このインスタンスの起動時にコントロールを自動で開く");
 
+        UiScaleSectionTitle.Text = Strings.T(lang, "界面缩放", "UI Scale", "UI スケール");
+        FontScaleTitle.Text = Strings.T(lang, "文本缩放", "Text Scale", "テキスト倍率");
+        ScrollbarScaleTitle.Text = Strings.T(lang, "滚动条缩放", "Scrollbar Scale", "スクロールバー倍率");
+        ResetUiScaleButton.Content = Strings.T(lang, "重置 (100%)", "Reset (100%)", "リセット (100%)");
         QuickSaveSectionTitle.Text = Strings.T(lang, "即时存档", "Quick Save", "クイックセーブ");
         QuickSaveSubtitle.Text = Strings.T(
             lang,
@@ -292,7 +298,7 @@ public sealed partial class RuntimeControlWindow : Window
         LiveStateSectionTitle.Text = Strings.T(lang, "实时状态反馈", "Live VM Feedback", "VM のリアルタイム状態");
         LiveStateSummaryText.Text = _session.SupportsRuntimeIpc
             ? Strings.T(lang, "正在连接运行中的游戏引擎...", "Connecting to running game engine...", "実行中のゲームエンジンに接続しています…")
-            : Strings.T(lang, "System 1–3 当前仅支持基础启动，无实时内存修改。", "System 1–3 runs without live VM modifier IPC.", "System 1–3 は VM のリアルタイム変更に対応していません。");
+            : Strings.T(lang, "当前引擎不支持实时控制 IPC。", "Live runtime control IPC is not available for this engine.", "このエンジンはリアルタイム制御 IPC に対応していません。");
 
         LocksSectionTitle.Text = Strings.T(lang, "实时锁定", "Live Locks", "リアルタイムロック");
         DisableAllLocksButton.Content = Strings.T(lang, "全部关闭", "Disable All", "すべてオフ");
@@ -330,8 +336,17 @@ public sealed partial class RuntimeControlWindow : Window
             CompactCtrlSkipButton.IsEnabled = _session.SupportsSpeedAndSkip;
             SpeedPanel.Visibility = _session.SupportsSpeedAndSkip ? Visibility.Visible : Visibility.Collapsed;
             MovieSkipPanel.Visibility = _session.SupportsMovieSkip ? Visibility.Visible : Visibility.Collapsed;
+            UiScaleCard.Visibility = _session.SupportsUiScale ? Visibility.Visible : Visibility.Collapsed;
             RestartGameButton.IsEnabled = _session.SupportsRuntimeIpc;
 
+            if (_session.SupportsUiScale)
+            {
+                var (savedFont, savedScrollbar) = ReadSavedUiScale();
+                FontScaleSlider.Value = savedFont;
+                FontScaleValueText.Text = $"{savedFont}%";
+                ScrollbarScaleSlider.Value = savedScrollbar;
+                ScrollbarScaleValueText.Text = $"{savedScrollbar}%";
+            }
             MasterVolumeSlider.Value = _mixerMaster;
             BgmVolumeSlider.Value = _mixerBgm;
             SeVolumeSlider.Value = _mixerSe;
@@ -344,6 +359,8 @@ public sealed partial class RuntimeControlWindow : Window
 
             if (_session.Game.Engine == GameEngine.System35)
                 _currentLockMask = _session.Preferences.System35LockMask;
+            else if (_session.Game.Engine == GameEngine.System3)
+                _currentLockMask = _session.Preferences.System3LockMask;
         }
         finally
         {
@@ -849,11 +866,7 @@ public sealed partial class RuntimeControlWindow : Window
     {
         if (string.IsNullOrWhiteSpace(snapshot.RawStateJson) || snapshot.RawStateJson == "{}")
         {
-            return Strings.T(
-                lang,
-                $"引擎已连接 · 速度 {snapshot.SpeedPercent}% · Ctrl 快进 {(snapshot.CtrlSkipEnabled ? "开启" : "关闭")}",
-                $"Connected · Speed {snapshot.SpeedPercent}% · Ctrl Skip {(snapshot.CtrlSkipEnabled ? "ON" : "OFF")}",
-                $"接続済み · 速度 {snapshot.SpeedPercent}% · Ctrl 早送り {(snapshot.CtrlSkipEnabled ? "オン" : "オフ")}");
+            return FormatConnectedFallback(snapshot, lang);
         }
 
         try
@@ -881,6 +894,14 @@ public sealed partial class RuntimeControlWindow : Window
         {
             // Ignore malformed state JSON and show fallback summary.
         }
+
+        return FormatConnectedFallback(snapshot, lang);
+    }
+
+    private static string FormatConnectedFallback(RuntimeLiveSnapshot snapshot, string lang)
+    {
+        if (string.Equals(snapshot.Engine, "system3", StringComparison.OrdinalIgnoreCase))
+            return Strings.T(lang, "引擎已连接", "Connected", "接続済み");
 
         return Strings.T(
             lang,
@@ -1507,6 +1528,84 @@ public sealed partial class RuntimeControlWindow : Window
         _session.SavePreferences();
     }
 
+    private (int Font, int Scrollbar) ReadSavedUiScale()
+    {
+        var (font, scrollbar) = GameUiScaleSettings.Read(App.Settings, _session.Game, _session.DataRoot);
+        string prefKey = GamePreferenceKey.Get(_session.Game, _session.DataRoot);
+        if (App.Settings.PerGameScrollbarScales.TryGetValue(prefKey, out int rawScrollbar))
+            scrollbar = RuntimeControlClient.ClampScrollbarScale(rawScrollbar);
+        return (RuntimeControlClient.ClampFontScale(font), RuntimeControlClient.ClampScrollbarScale(scrollbar));
+    }
+
+    private async void UiScaleSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (_suppressEvents || !_session.SupportsUiScale)
+            return;
+
+        int font = RuntimeControlClient.ClampFontScale((int)Math.Round(FontScaleSlider.Value));
+        int scrollbar = RuntimeControlClient.ClampScrollbarScale((int)Math.Round(ScrollbarScaleSlider.Value));
+        await ApplyUiScaleAsync(font, scrollbar);
+    }
+
+    private async void ResetUiScaleButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_session.SupportsUiScale)
+            return;
+
+        _suppressEvents = true;
+        try
+        {
+            FontScaleSlider.Value = RuntimeControlClient.DefaultUiScalePercent;
+            ScrollbarScaleSlider.Value = RuntimeControlClient.DefaultUiScalePercent;
+        }
+        finally
+        {
+            _suppressEvents = false;
+        }
+        await ApplyUiScaleAsync(RuntimeControlClient.DefaultUiScalePercent, RuntimeControlClient.DefaultUiScalePercent);
+    }
+
+    private async Task ApplyUiScaleAsync(int font, int scrollbar)
+    {
+        font = RuntimeControlClient.ClampFontScale(font);
+        scrollbar = RuntimeControlClient.ClampScrollbarScale(scrollbar);
+        FontScaleValueText.Text = $"{font}%";
+        ScrollbarScaleValueText.Text = $"{scrollbar}%";
+
+        try
+        {
+            string prefKey = GamePreferenceKey.Get(_session.Game, _session.DataRoot);
+            App.Settings.PerGameFontScales[prefKey] = font;
+            App.Settings.PerGameScrollbarScales[prefKey] = scrollbar;
+            App.Settings.Save(_session.DataRoot);
+        }
+        catch
+        {
+            // Best-effort persistence; still apply live scale below.
+        }
+
+        if (_session.Client is null)
+            return;
+
+        _pendingUiScale = (font, scrollbar);
+        if (_uiScaleSending)
+            return;
+
+        _uiScaleSending = true;
+        try
+        {
+            while (!_isClosed && _pendingUiScale is { } next)
+            {
+                _pendingUiScale = null;
+                await _session.Client.SetUiScaleAsync(next.Font, next.Scrollbar);
+            }
+        }
+        finally
+        {
+            _uiScaleSending = false;
+        }
+    }
+
     private async void LockToggle_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppressEvents || _session.Client is null || sender is not ToggleSwitch { Tag: int bit } toggle)
@@ -1539,6 +1638,11 @@ public sealed partial class RuntimeControlWindow : Window
             if (_session.Game.Engine == GameEngine.System35)
             {
                 _session.Preferences.System35LockMask = actual;
+                _session.SavePreferences();
+            }
+            else if (_session.Game.Engine == GameEngine.System3)
+            {
+                _session.Preferences.System3LockMask = actual;
                 _session.SavePreferences();
             }
             UpdateGameSpecificUi(gameId, actual);

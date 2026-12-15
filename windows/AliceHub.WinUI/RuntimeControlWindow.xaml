@@ -222,6 +222,79 @@
                     </StackPanel>
                 </Border>
 
+                <!-- UI Scale Card (System 4) -->
+                <Border x:Name="UiScaleCard" Style="{StaticResource HubCard}" Padding="16" Visibility="Collapsed">
+                    <StackPanel Spacing="10">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="UiScaleSectionTitle" Grid.Column="0" Style="{StaticResource HubCardTitle}" />
+                            <Button
+                                x:Name="ResetUiScaleButton"
+                                Grid.Column="1"
+                                Style="{StaticResource HubSecondaryButton}"
+                                MinHeight="26"
+                                Padding="8,2"
+                                FontSize="11"
+                                Click="ResetUiScaleButton_Click" />
+                        </Grid>
+
+                        <StackPanel Spacing="4">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="FontScaleTitle" Grid.Column="0" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <TextBlock
+                                    x:Name="FontScaleValueText"
+                                    Grid.Column="1"
+                                    FontSize="13"
+                                    FontWeight="SemiBold"
+                                    VerticalAlignment="Center"
+                                    Text="100%" />
+                            </Grid>
+                            <Slider
+                                x:Name="FontScaleSlider"
+                                Minimum="75"
+                                Maximum="160"
+                                SmallChange="5"
+                                StepFrequency="1"
+                                TickFrequency="20"
+                                Value="100"
+                                ValueChanged="UiScaleSlider_ValueChanged" />
+                        </StackPanel>
+
+                        <StackPanel Spacing="4">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="ScrollbarScaleTitle" Grid.Column="0" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <TextBlock
+                                    x:Name="ScrollbarScaleValueText"
+                                    Grid.Column="1"
+                                    FontSize="13"
+                                    FontWeight="SemiBold"
+                                    VerticalAlignment="Center"
+                                    Text="100%" />
+                            </Grid>
+                            <Slider
+                                x:Name="ScrollbarScaleSlider"
+                                Minimum="75"
+                                Maximum="300"
+                                SmallChange="5"
+                                StepFrequency="1"
+                                TickFrequency="25"
+                                Value="100"
+                                ValueChanged="UiScaleSlider_ValueChanged" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
                 <!-- Quick Save / Load State Card (System 4, 4 slots) -->
                 <Border x:Name="QuickSaveCard" Style="{StaticResource HubCard}" Padding="16" Visibility="Collapsed">
                     <StackPanel Spacing="10">

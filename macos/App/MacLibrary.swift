@@ -15,8 +15,10 @@ struct MacLaunchPlan {
     init(game: Game, library: GameLibrary, root: URL, resources: URL, binaries: URL, saves: URL, errorFile: URL) throws {
         let info = try GameLibrary.launchInfo(game.url, bootEntry: library.bootEntry(for: game))
         executable = binaries.appendingPathComponent(info.engine.executable)
+        let selectedFontPath: String? = info.engine == .legacySystem3 ? nil : library.customFontPath(for: game)
         var args = try GameLibrary.launchArguments(game.url, saves: saves,
-             bootEntry: library.bootEntry(for: game), textEncoding: library.textEncoding(for: game))
+             bootEntry: library.bootEntry(for: game), textEncoding: library.textEncoding(for: game),
+             customFontPath: selectedFontPath)
         args.removeFirst()
         if info.engine == .legacySystem3, let index = args.firstIndex(of: "-savedir"), index + 1 < args.count {
             args[index + 1] = saves.path + "/"
@@ -35,6 +37,11 @@ struct MacLaunchPlan {
         for (key, value) in library.upscalingConfig(for: game).environmentVariables {
             env[key] = value
         }
+        if let targetFps = HubTargetFps.current().envValue {
+            env[HubTargetFps.envKey] = targetFps
+        } else {
+            env.removeValue(forKey: HubTargetFps.envKey)
+        }
         env["ALICEHUB_ROOT"] = root.path
         env["ALICEHUB_DATA_DIR"] = root.path
         env["ALICEHUB_ASSET_DIR"] = resources.path
@@ -47,6 +54,7 @@ struct MacLaunchPlan {
         let modifierID = GameLibrary.catalogIDResolver?(game) ?? game.artworkKey ?? game.id
         env["XSYSTEM35_MODIFIER_GAME"] = modifierID
         env["XSYSTEM35_MODIFIER_LOCKS"] = String(UserDefaults.standard.integer(forKey: "modifier.s35.locks.\(modifierID)"))
+        env["ALICEHUB_SYS3_MODIFIER_LOCKS"] = String(UserDefaults.standard.integer(forKey: "modifier.s3.locks.\(modifierID)"))
         env["XSYS4_MOD_GAME_KEY"] = game.id
         env["XSYS4_MOD_CONFIG_FILE"] = root.appendingPathComponent("xsystem4/GameConfigs").appendingPathComponent(library.saveDirectoryName(for: game)).appendingPathComponent("modifier_config.json").path
         env["XSYS4_DATA_DIR"] = resources.path

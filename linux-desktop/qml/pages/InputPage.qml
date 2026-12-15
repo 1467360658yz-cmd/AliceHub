@@ -15,7 +15,12 @@ Kirigami.ScrollablePage {
     property var profile: Input.load(eng, nm)
     property int selected: 0
     property bool dirty: false
+    function syncSliders() {
+        deadzoneSlider.value = profile && profile.deadzone !== undefined ? profile.deadzone : 20
+        sensitivitySlider.value = profile && profile.sensitivity !== undefined ? profile.sensitivity : 100
+    }
     function edit(fn) { const p = JSON.parse(JSON.stringify(profile)); fn(p); profile = p; dirty = true }
+    Component.onCompleted: syncSliders()
     title: I18n.tr("手柄按键映射", "Controller mapping", "コントローラー設定") + (game ? " · " + game.title : " · " + I18n.tr("全局", "Global", "全体"))
 
     actions: [
@@ -23,9 +28,9 @@ Kirigami.ScrollablePage {
         Kirigami.Action { text: I18n.tr("保存", "Save", "保存"); icon.name: "document-save"; enabled: page.dirty
             onTriggered: { const ok = Input.save(page.eng, page.nm, page.profile); msg.ok = ok
                 msg.text = ok ? I18n.tr("已保存。", "Saved.", "保存しました。") : I18n.tr("保存失败：配置无效（触屏按钮不能重叠）。", "Save failed: invalid profile (touch buttons may not overlap).", "保存に失敗：無効な設定です（タッチボタンの重複不可）。")
-                if (ok) { page.profile = Input.load(page.eng, page.nm); page.dirty = false } } },
+                if (ok) { page.profile = Input.load(page.eng, page.nm); page.syncSliders(); page.dirty = false } } },
         Kirigami.Action { text: page.game ? I18n.tr("恢复为全局设置", "Revert to global", "全体設定に戻す") : I18n.tr("恢复默认", "Reset to defaults", "既定に戻す"); icon.name: "edit-reset"
-            onTriggered: { Input.reset(page.eng, page.nm); page.profile = Input.load(page.eng, page.nm); page.dirty = false } }
+            onTriggered: { Input.reset(page.eng, page.nm); page.profile = Input.load(page.eng, page.nm); page.syncSliders(); page.dirty = false } }
     ]
 
     ColumnLayout {
@@ -36,6 +41,31 @@ Kirigami.ScrollablePage {
             opacity: 0.75
             text: I18n.tr("当前来源：", "Source: ", "現在の設定元：") + ({ defaults: I18n.tr("默认", "defaults", "既定"), global: I18n.tr("全局配置", "global profile", "全体設定"),
                                                                      game: I18n.tr("本游戏专用", "this game", "このゲーム専用"), unreadable: I18n.tr("文件损坏，已使用默认", "unreadable, using defaults", "読み込めないため既定") })[page.profile.scope]
+        }
+
+        Kirigami.Heading { level: 3; text: I18n.tr("摇杆与光标", "Stick & cursor", "スティックとカーソル") }
+        Kirigami.FormLayout {
+            Layout.fillWidth: true
+            RowLayout {
+                Kirigami.FormData.label: I18n.tr("摇杆死区", "Stick deadzone", "スティックデッドゾーン")
+                QQC2.Slider {
+                    id: deadzoneSlider
+                    from: 0; to: 90; stepSize: 1; value: 20
+                    implicitWidth: Kirigami.Units.gridUnit * 14
+                    onMoved: { const v = Math.round(value); page.edit(p => p.deadzone = v) }
+                }
+                QQC2.Label { text: Math.round(deadzoneSlider.value) + "%"; Layout.preferredWidth: Kirigami.Units.gridUnit * 3.5 }
+            }
+            RowLayout {
+                Kirigami.FormData.label: I18n.tr("光标灵敏度", "Cursor sensitivity", "カーソル感度")
+                QQC2.Slider {
+                    id: sensitivitySlider
+                    from: 25; to: 300; stepSize: 5; value: 100
+                    implicitWidth: Kirigami.Units.gridUnit * 14
+                    onMoved: { const v = Math.round(value); page.edit(p => p.sensitivity = v) }
+                }
+                QQC2.Label { text: Math.round(sensitivitySlider.value) + "%"; Layout.preferredWidth: Kirigami.Units.gridUnit * 3.5 }
+            }
         }
 
         Kirigami.Heading { level: 3; text: I18n.tr("按键", "Buttons", "ボタン") }

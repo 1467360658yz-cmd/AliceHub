@@ -24,7 +24,7 @@ class ModsController : public QObject
     Q_PROPERTY(QVariantList releases READ releases NOTIFY changed)   // [{index,version,group,name,size,patch}]
     Q_PROPERTY(int kind READ kind NOTIFY changed)
 public:
-    enum Kind { Archive = 0, Translation = 1, Uncensored = 2 };
+    enum Kind { All = -2, Archive = 0, Translation = 1, Uncensored = 2 };
     Q_ENUM(Kind)
     explicit ModsController(EngineLauncher *launcher, QObject *parent = nullptr);
     bool busy() const { return m_busy; }
@@ -86,7 +86,7 @@ public:
     QStringList buttonNames() const;
     int columns() const;
     int rows() const;
-    // engine < 0: global profile. {scope: defaults|global|game|unreadable, touchEnabled, binding[16], touch[[b,c,r]x8]}
+    // engine < 0: global profile. {scope: defaults|global|game|unreadable, touchEnabled, deadzone, sensitivity, binding[16], touch[[b,c,r]x8]}
     Q_INVOKABLE QVariantMap load(int engine, const QString &name) const;
     Q_INVOKABLE bool save(int engine, const QString &name, const QVariantMap &profile);
     Q_INVOKABLE bool reset(int engine, const QString &name);
