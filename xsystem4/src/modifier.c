@@ -999,7 +999,7 @@ static char *read_local_save_summary_str(const char *path)
 	enum savefile_error serr;
 	struct gsave *gs = gsave_read(path, &serr);
 	cJSON *root = cJSON_CreateObject();
-#ifdef ALICEHUB_WINDOWS
+#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 	if (gs && !gs_find_global(gs, "g_gameContext", NULL) && !gs_find_global(gs, GBK_BATTLE_COUNT, SJIS_BATTLE_COUNT)) {
 		gsave_free(gs);
 		gs = NULL;
@@ -1119,7 +1119,7 @@ static bool write_local_save_mod_str(const char *path, const char *mod_json_str)
 
 	enum savefile_error serr;
 	struct gsave *gs = gsave_read(path, &serr);
-#ifdef ALICEHUB_WINDOWS
+#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 	if (gs && !gs_find_global(gs, "g_gameContext", NULL) && !gs_find_global(gs, GBK_BATTLE_COUNT, SJIS_BATTLE_COUNT)) {
 		gsave_free(gs);
 		gs = NULL;
@@ -10305,7 +10305,7 @@ bool modifier_api_write_global_save_mod(const char *global_path, const char *col
 }
 #endif
 
-#ifdef ALICEHUB_WINDOWS
+#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 static bool rsm_comment_encoding(const char *encoding)
 {
 	return !strcmp(encoding, "sjis") || !strcmp(encoding, "gbk") || !strcmp(encoding, "utf8");

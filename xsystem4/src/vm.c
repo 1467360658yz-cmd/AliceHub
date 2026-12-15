@@ -2105,7 +2105,7 @@ static enum opcode execute_instruction(enum opcode opcode)
 			VM_ERROR("Invalid message index: %d", get_argument(0));
 		if (config.echo)
 			echo_message(get_argument(0));
-#if defined(__ANDROID__) || defined(_WIN32)
+#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX)
 		struct string *injected_msg = NULL;
 		if (unlikely(text_inject_is_enabled())) {
 			int msg_idx = get_argument(0);
@@ -2125,14 +2125,14 @@ static enum opcode execute_instruction(enum opcode opcode)
 		}
 #endif
 		if (ain->msgf < 0) {
-#if defined(__ANDROID__) || defined(_WIN32)
+#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX)
 			if (injected_msg)
 				free_string(injected_msg);
 #endif
 			break;
 		}
 		if (ain->msgf >= ain->nr_functions || !ain->functions[ain->msgf].address) {
-#if defined(__ANDROID__) || defined(_WIN32)
+#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX)
 			if (injected_msg)
 				free_string(injected_msg);
 #endif
@@ -2140,7 +2140,7 @@ static enum opcode execute_instruction(enum opcode opcode)
 		}
 		stack_push(get_argument(0));
 		stack_push(ain->nr_messages);
-#if defined(__ANDROID__) || defined(_WIN32)
+#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX)
 		stack_push_string(injected_msg ? injected_msg : string_ref(ain->messages[get_argument(0)]));
 #else
 		stack_push_string(string_ref(ain->messages[get_argument(0)]));

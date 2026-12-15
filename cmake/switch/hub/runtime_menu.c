@@ -946,8 +946,15 @@ bool switch_menu_present_sdl(SDL_Renderer *renderer, SDL_Surface *panel)
     return ok;
 }
 
+#ifdef ALICEHUB_DESKTOP_POSIX
+void alicehub_desktop_visibility_poll(void); /* cmake/linux/game_modifier_posix.c */
+#endif
+
 bool switch_menu_poll(const SwitchMenu *menu, void *context)
 {
+#ifdef ALICEHUB_DESKTOP_POSIX
+    alicehub_desktop_visibility_poll();
+#endif
     static bool open_held;
     static uint64_t last_poll_ms;
     static bool has_polled;

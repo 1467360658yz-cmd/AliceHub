@@ -1,0 +1,8109 @@
+{
+  "source": "windows/AliceHub.Core/ModifierGameCatalog.cs",
+  "games": [
+    {
+      "id": "rance10",
+      "name": "Rance X",
+      "engine": "system4",
+      "cheatCodes": true,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "锁定我方满生命",
+          "en": "Lock party full HP",
+          "ja": "味方の HP を最大に固定"
+        },
+        {
+          "bit": 2,
+          "zh": "锁定无限 AP",
+          "en": "Lock infinite AP",
+          "ja": "AP 無限を固定"
+        },
+        {
+          "bit": 4,
+          "zh": "锁定 999 连击加成",
+          "en": "Lock 999 combo bonus",
+          "ja": "999 コンボ倍率を固定"
+        },
+        {
+          "bit": 8,
+          "zh": "锁定战斗回合为 1",
+          "en": "Lock battle turn to 1",
+          "ja": "戦闘ターンを 1 に固定"
+        },
+        {
+          "bit": 16,
+          "zh": "敌方 1 血秒杀",
+          "en": "Enemies 1 HP",
+          "ja": "敵の HP を 1 に固定"
+        },
+        {
+          "bit": 32,
+          "zh": "敌方 0 攻击 0 防御",
+          "en": "Enemies 0 ATK / 0 DEF",
+          "ja": "敵の攻撃・防御を 0 に固定"
+        },
+        {
+          "bit": 64,
+          "zh": "全员蓄力必暴连击",
+          "en": "Party charge + crit + combo",
+          "ja": "味方全員にチャージ・必殺・連撃を付与"
+        },
+        {
+          "bit": 128,
+          "zh": "技能无限使用次数",
+          "en": "Infinite skill uses",
+          "ja": "スキル使用回数を無限に固定"
+        },
+        {
+          "bit": 256,
+          "zh": "无限悔棋打火机",
+          "en": "Infinite undo lighters",
+          "ja": "巻き戻しライターを無限に固定"
+        },
+        {
+          "bit": 512,
+          "zh": "资源不低于 999",
+          "en": "Resources >= 999",
+          "ja": "資源を 999 以上に維持"
+        },
+        {
+          "bit": 1024,
+          "zh": "宝箱 100% 掉落",
+          "en": "100% treasure drop",
+          "ja": "宝箱ドロップ率を 100% に固定"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "战斗中我方血量全满",
+          "en": "Full heal in battle",
+          "ja": "戦闘中の味方 HP を全回復",
+          "doneZh": "已执行我方满血",
+          "doneEn": "Applied full heal",
+          "doneJa": "味方の HP を全回復しました",
+          "system4": {
+            "cheatCode": "血量全满"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "击杀当前敌人",
+          "en": "Defeat current enemy",
+          "ja": "現在の敵を撃破",
+          "doneZh": "已执行击杀指令",
+          "doneEn": "Applied defeat enemy",
+          "doneJa": "敵撃破コマンドを適用しました",
+          "system4": {
+            "cheatCode": "whosyourdaddy"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "部队点数 +10",
+          "en": "Party points +10",
+          "ja": "部隊ポイント +10",
+          "doneZh": "部队点数已增加 10",
+          "doneEn": "Added 10 party points",
+          "doneJa": "部隊ポイントを 10 追加しました",
+          "system4": {
+            "cheatCode": "部队点数up10"
+          },
+          "system35": null,
+          "highRisk": false
+        }
+      ],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": []
+    },
+    {
+      "id": "dohnadohna",
+      "name": "ドーナドーナ",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "战斗锁定我方全员满 HP",
+          "en": "Lock party full HP",
+          "ja": "戦闘中に味方全員の HP を最大に固定"
+        },
+        {
+          "bit": 2,
+          "zh": "战斗锁定我方全员满 MP",
+          "en": "Lock party full MP",
+          "ja": "戦闘中に味方全員の MP を最大に固定"
+        },
+        {
+          "bit": 4,
+          "zh": "战斗锁定我方全员满怒气 VP",
+          "en": "Lock party full VP",
+          "ja": "戦闘中に味方全員の VP を最大に固定"
+        },
+        {
+          "bit": 8,
+          "zh": "战斗敌方全员 1 血秒杀",
+          "en": "Enemies 1 HP in battle",
+          "ja": "戦闘中の敵全員の HP を 1 に固定"
+        },
+        {
+          "bit": 16,
+          "zh": "无限资金 · 保底 99999999",
+          "en": "Infinite money (>= 99,999,999)",
+          "ja": "資金を 99,999,999 以上に維持"
+        },
+        {
+          "bit": 32,
+          "zh": "无限调教点 · TP 不减",
+          "en": "Infinite TP",
+          "ja": "TP を減らさない"
+        },
+        {
+          "bit": 64,
+          "zh": "人材满精神满避孕药不崩溃",
+          "en": "Workers full mental / safe",
+          "ja": "人材のメンタルを最大・安全状態に維持"
+        },
+        {
+          "bit": 128,
+          "zh": "春销营业配对倒计时锁定不减",
+          "en": "Freeze shop timer",
+          "ja": "営業マッチングの残り時間を固定"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "资金增加 100 万",
+          "en": "Add 1,000,000 Money",
+          "ja": "資金を 100 万追加",
+          "doneZh": "已增加 100 万资金",
+          "doneEn": "Added 1,000,000 Money",
+          "doneJa": "資金を 100 万追加しました",
+          "system4": {
+            "ddCheatAddMoney": 1000000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "在籍战斗成员全员状态回满",
+          "en": "Full heal party HP/MP/VP",
+          "ja": "戦闘メンバー全員の HP・MP・VP を全回復",
+          "doneZh": "战斗成员状态已回满",
+          "doneEn": "Party healed",
+          "doneJa": "戦闘メンバーの状態を全回復しました",
+          "system4": {
+            "ddCheatPartyFullHeal": true
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "全体春销人材状态回满并治愈异常",
+          "en": "Heal all workers",
+          "ja": "全人材の体力回復と異常治療",
+          "doneZh": "全体人材已恢复",
+          "doneEn": "All workers healed",
+          "doneJa": "全人材の状態を回復しました",
+          "system4": {
+            "ddCheatWorkersHeal": true
+          },
+          "system35": null,
+          "highRisk": false
+        }
+      ],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": []
+    },
+    {
+      "id": "evenicle",
+      "name": "イブニクル",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "禁止随机遇敌 · 安全步数锁定满值",
+          "en": "No random encounters (safe steps locked)",
+          "ja": "ランダムエンカウントなし（安全歩数を固定）"
+        },
+        {
+          "bit": 2,
+          "zh": "我方全员满 HP 锁定",
+          "en": "Lock party full HP",
+          "ja": "味方全員の HP を最大に固定"
+        },
+        {
+          "bit": 4,
+          "zh": "无限技能点 · SkillP 至少 99",
+          "en": "Infinite SkillP (>= 99)",
+          "ja": "スキルポイントを 99 以上に維持"
+        },
+        {
+          "bit": 8,
+          "zh": "无限 BP · 战斗 BP 满 5 格",
+          "en": "Infinite battle BP (5 bars)",
+          "ja": "戦闘 BP を最大（5 ゲージ）に固定"
+        },
+        {
+          "bit": 16,
+          "zh": "战斗敌方全员 1 血秒杀",
+          "en": "Enemies 1 HP in battle",
+          "ja": "戦闘中の敵全員の HP を 1 に固定"
+        },
+        {
+          "bit": 32,
+          "zh": "无限所持金 · 保底 9999999",
+          "en": "Infinite gold (>= 9,999,999)",
+          "ja": "所持金を 9,999,999 以上に維持"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "所持金增加 10 万",
+          "en": "Add 100,000 Gold",
+          "ja": "所持金を 10 万追加",
+          "doneZh": "所持金已增加 10 万",
+          "doneEn": "Added 100,000 Gold",
+          "doneJa": "所持金を 10 万追加しました",
+          "system4": {
+            "evCheatAddMoney": 100000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "出战角色全员满 HP 与满 5 BP",
+          "en": "Full heal party HP & BP",
+          "ja": "出撃キャラ全員の HP・BP を最大回復",
+          "doneZh": "出战角色已回满 HP 与 BP",
+          "doneEn": "Party HP & BP restored",
+          "doneJa": "出撃キャラの HP・BP を回復しました",
+          "system4": {
+            "evCheatPartyFullHeal": true
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "清空当前遇敌危险度至安全状态",
+          "en": "Clear encounter danger",
+          "ja": "エンカウント危険度をリセット",
+          "doneZh": "遇敌危险度已重置",
+          "doneEn": "Encounter danger cleared",
+          "doneJa": "エンカウント危険度をリセットしました",
+          "system4": {
+            "evCheatClearEncounter": true
+          },
+          "system35": null,
+          "highRisk": false
+        }
+      ],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": []
+    },
+    {
+      "id": "eveniclerance",
+      "name": "イブニクル ランス",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "禁止随机遇敌 · 安全步数锁定满值",
+          "en": "No random encounters (safe steps locked)",
+          "ja": "ランダムエンカウントなし（安全歩数を固定）"
+        },
+        {
+          "bit": 2,
+          "zh": "我方全员满 HP 锁定",
+          "en": "Lock party full HP",
+          "ja": "味方全員の HP を最大に固定"
+        },
+        {
+          "bit": 4,
+          "zh": "无限技能点 · SkillP 至少 99",
+          "en": "Infinite SkillP (>= 99)",
+          "ja": "スキルポイントを 99 以上に維持"
+        },
+        {
+          "bit": 8,
+          "zh": "无限 BP · 战斗 BP 满 5 格",
+          "en": "Infinite battle BP (5 bars)",
+          "ja": "戦闘 BP を最大（5 ゲージ）に固定"
+        },
+        {
+          "bit": 16,
+          "zh": "战斗敌方全员 1 血秒杀",
+          "en": "Enemies 1 HP in battle",
+          "ja": "戦闘中の敵全員の HP を 1 に固定"
+        },
+        {
+          "bit": 32,
+          "zh": "无限所持金 · 保底 9999999",
+          "en": "Infinite gold (>= 9,999,999)",
+          "ja": "所持金を 9,999,999 以上に維持"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "所持金增加 10 万",
+          "en": "Add 100,000 Gold",
+          "ja": "所持金を 10 万追加",
+          "doneZh": "所持金已增加 10 万",
+          "doneEn": "Added 100,000 Gold",
+          "doneJa": "所持金を 10 万追加しました",
+          "system4": {
+            "evCheatAddMoney": 100000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "出战角色全员满 HP 与满 5 BP",
+          "en": "Full heal party HP & BP",
+          "ja": "出撃キャラ全員の HP・BP を最大回復",
+          "doneZh": "出战角色已回满 HP 与 BP",
+          "doneEn": "Party HP & BP restored",
+          "doneJa": "出撃キャラの HP・BP を回復しました",
+          "system4": {
+            "evCheatPartyFullHeal": true
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "清空当前遇敌危险度至安全状态",
+          "en": "Clear encounter danger",
+          "ja": "エンカウント危険度をリセット",
+          "doneZh": "遇敌危险度已重置",
+          "doneEn": "Encounter danger cleared",
+          "doneJa": "エンカウント危険度をリセットしました",
+          "system4": {
+            "evCheatClearEncounter": true
+          },
+          "system35": null,
+          "highRisk": false
+        }
+      ],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": []
+    },
+    {
+      "id": "eveniclegaiden",
+      "name": "イブニクル 外伝",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "禁止随机遇敌 · 安全步数锁定满值",
+          "en": "No random encounters (safe steps locked)",
+          "ja": "ランダムエンカウントなし（安全歩数を固定）"
+        },
+        {
+          "bit": 2,
+          "zh": "我方全员满 HP 锁定",
+          "en": "Lock party full HP",
+          "ja": "味方全員の HP を最大に固定"
+        },
+        {
+          "bit": 4,
+          "zh": "无限技能点 · SkillP 至少 99",
+          "en": "Infinite SkillP (>= 99)",
+          "ja": "スキルポイントを 99 以上に維持"
+        },
+        {
+          "bit": 8,
+          "zh": "无限 BP · 战斗 BP 满 5 格",
+          "en": "Infinite battle BP (5 bars)",
+          "ja": "戦闘 BP を最大（5 ゲージ）に固定"
+        },
+        {
+          "bit": 16,
+          "zh": "战斗敌方全员 1 血秒杀",
+          "en": "Enemies 1 HP in battle",
+          "ja": "戦闘中の敵全員の HP を 1 に固定"
+        },
+        {
+          "bit": 32,
+          "zh": "无限所持金 · 保底 9999999",
+          "en": "Infinite gold (>= 9,999,999)",
+          "ja": "所持金を 9,999,999 以上に維持"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "所持金增加 10 万",
+          "en": "Add 100,000 Gold",
+          "ja": "所持金を 10 万追加",
+          "doneZh": "所持金已增加 10 万",
+          "doneEn": "Added 100,000 Gold",
+          "doneJa": "所持金を 10 万追加しました",
+          "system4": {
+            "evCheatAddMoney": 100000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "出战角色全员满 HP 与满 5 BP",
+          "en": "Full heal party HP & BP",
+          "ja": "出撃キャラ全員の HP・BP を最大回復",
+          "doneZh": "出战角色已回满 HP 与 BP",
+          "doneEn": "Party HP & BP restored",
+          "doneJa": "出撃キャラの HP・BP を回復しました",
+          "system4": {
+            "evCheatPartyFullHeal": true
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "清空当前遇敌危险度至安全状态",
+          "en": "Clear encounter danger",
+          "ja": "エンカウント危険度をリセット",
+          "doneZh": "遇敌危险度已重置",
+          "doneEn": "Encounter danger cleared",
+          "doneJa": "エンカウント危険度をリセットしました",
+          "system4": {
+            "evCheatClearEncounter": true
+          },
+          "system35": null,
+          "highRisk": false
+        }
+      ],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": []
+    },
+    {
+      "id": "sengokurance",
+      "name": "戦国ランス",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "锁定无限行动次数",
+          "en": "Lock infinite actions",
+          "ja": "行動回数を無限に固定"
+        },
+        {
+          "bit": 2,
+          "zh": "锁定无限军资金",
+          "en": "Lock infinite gold",
+          "ja": "軍資金を無限に固定"
+        },
+        {
+          "bit": 4,
+          "zh": "锁定我方战斗满兵力",
+          "en": "Lock full troops in battle",
+          "ja": "戦闘中の自軍兵力を最大に固定"
+        },
+        {
+          "bit": 8,
+          "zh": "敌方战斗 1 兵秒杀",
+          "en": "Enemy 1 troop in battle",
+          "ja": "戦闘中の敵兵力を 1 に固定"
+        },
+        {
+          "bit": 16,
+          "zh": "锁定武将满行动",
+          "en": "Lock commander actions",
+          "ja": "武将の行動回数を最大に固定"
+        }
+      ],
+      "actions": [],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": []
+    },
+    {
+      "id": "rance01",
+      "name": "Rance 01",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "锁定我方满 HP",
+          "en": "Lock full HP",
+          "ja": "味方の HP を最大に固定"
+        },
+        {
+          "bit": 2,
+          "zh": "敌方 1 血秒杀",
+          "en": "Enemies 1 HP",
+          "ja": "敵の HP を 1 に固定"
+        },
+        {
+          "bit": 4,
+          "zh": "锁定无限所持金",
+          "en": "Lock infinite gold",
+          "ja": "所持金を無限に固定"
+        }
+      ],
+      "actions": [],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": []
+    },
+    {
+      "id": "rance02",
+      "name": "Rance 02",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "锁定我方满 HP",
+          "en": "Lock full HP",
+          "ja": "味方の HP を最大に固定"
+        },
+        {
+          "bit": 2,
+          "zh": "敌方 1 血秒杀",
+          "en": "Enemies 1 HP",
+          "ja": "敵の HP を 1 に固定"
+        },
+        {
+          "bit": 4,
+          "zh": "锁定无限所持金",
+          "en": "Lock infinite gold",
+          "ja": "所持金を無限に固定"
+        }
+      ],
+      "actions": [],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": []
+    },
+    {
+      "id": "rance03",
+      "name": "Rance 03",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "锁定我方满 HP",
+          "en": "Lock full HP",
+          "ja": "味方の HP を最大に固定"
+        },
+        {
+          "bit": 2,
+          "zh": "锁定技能无限次数",
+          "en": "Lock infinite skills",
+          "ja": "スキル使用回数を無限に固定"
+        },
+        {
+          "bit": 4,
+          "zh": "敌方 1 血秒杀",
+          "en": "Enemies 1 HP",
+          "ja": "敵の HP を 1 に固定"
+        },
+        {
+          "bit": 8,
+          "zh": "锁定无限所持金",
+          "en": "Lock infinite gold",
+          "ja": "所持金を無限に固定"
+        }
+      ],
+      "actions": [],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": []
+    },
+    {
+      "id": "rance08",
+      "name": "Rance Quest Magnum",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "锁定我方满 HP",
+          "en": "Lock full HP",
+          "ja": "味方の HP を最大に固定"
+        },
+        {
+          "bit": 2,
+          "zh": "锁定技能无限次数",
+          "en": "Lock infinite skills",
+          "ja": "スキル使用回数を無限に固定"
+        },
+        {
+          "bit": 4,
+          "zh": "敌方 1 血秒杀",
+          "en": "Enemies 1 HP",
+          "ja": "敵の HP を 1 に固定"
+        },
+        {
+          "bit": 8,
+          "zh": "锁定无限所持金",
+          "en": "Lock infinite gold",
+          "ja": "所持金を無限に固定"
+        }
+      ],
+      "actions": [],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": []
+    },
+    {
+      "id": "rance09",
+      "name": "Rance 09",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "锁定我方满 HP",
+          "en": "Lock full HP",
+          "ja": "味方の HP を最大に固定"
+        },
+        {
+          "bit": 2,
+          "zh": "锁定技能无限次数",
+          "en": "Lock infinite skills",
+          "ja": "スキル使用回数を無限に固定"
+        },
+        {
+          "bit": 4,
+          "zh": "敌方 1 血秒杀",
+          "en": "Enemies 1 HP",
+          "ja": "敵の HP を 1 に固定"
+        },
+        {
+          "bit": 8,
+          "zh": "锁定无限所持金",
+          "en": "Lock infinite gold",
+          "ja": "所持金を無限に固定"
+        }
+      ],
+      "actions": [],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": []
+    },
+    {
+      "id": "escalayer",
+      "name": "超昂天使 エスカレイヤー",
+      "engine": "system35",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "战斗锁定我方满 HP",
+          "en": "Lock full HP in battle",
+          "ja": "戦闘中に味方の HP を最大に固定"
+        },
+        {
+          "bit": 2,
+          "zh": "锁定满性欲值",
+          "en": "Lock max libido",
+          "ja": "リビドーを最大に固定"
+        },
+        {
+          "bit": 4,
+          "zh": "敌方 1 血秒杀",
+          "en": "One-hit KO enemies",
+          "ja": "敵の HP を 1 に固定"
+        },
+        {
+          "bit": 8,
+          "zh": "锁定满爱意值",
+          "en": "Lock max love",
+          "ja": "愛情度を最大に固定"
+        }
+      ],
+      "actions": [],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": []
+    },
+    {
+      "id": "rance06",
+      "name": "兰斯 6 / Rance 06",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "无限金钱",
+          "en": "Infinite Gold",
+          "ja": "所持金無限"
+        },
+        {
+          "bit": 2,
+          "zh": "我方满 HP 与行动力",
+          "en": "Party Full HP & AP",
+          "ja": "味方HP・活動力最大"
+        },
+        {
+          "bit": 4,
+          "zh": "敌方 1 HP 秒杀",
+          "en": "Enemy 1 HP",
+          "ja": "敵全員HP1"
+        },
+        {
+          "bit": 8,
+          "zh": "无限消耗品",
+          "en": "Infinite Items",
+          "ja": "消費アイテム無限"
+        },
+        {
+          "bit": 16,
+          "zh": "最高开运值",
+          "en": "Max Luck",
+          "ja": "開運最大"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱 +10 万",
+          "en": "Gold +100K",
+          "ja": "所持金 +10万",
+          "doneZh": "已执行：金钱 +10 万",
+          "doneEn": "Applied: Gold +100K",
+          "doneJa": "適用しました：所持金 +10万",
+          "system4": {
+            "addGold": 100000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "金钱设为 9999999",
+          "en": "Set Gold 9,999,999",
+          "ja": "所持金 9999999",
+          "doneZh": "已执行：金钱设为 9999999",
+          "doneEn": "Applied: Set Gold 9,999,999",
+          "doneJa": "適用しました：所持金 9999999",
+          "system4": {
+            "gold": 9999999
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员回满 HP 与行动力",
+          "en": "Full Heal Party",
+          "ja": "全員HP・活動力全回復",
+          "doneZh": "已执行：全员回满 HP 与行动力",
+          "doneEn": "Applied: Full Heal Party",
+          "doneJa": "適用しました：全員HP・活動力全回復",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "敌方 HP 设为 1",
+          "en": "Enemy HP = 1",
+          "ja": "敵HPを1にする",
+          "doneZh": "已执行：敌方 HP 设为 1",
+          "doneEn": "Applied: Enemy HP = 1",
+          "doneJa": "適用しました：敵HPを1にする",
+          "system4": {
+            "cheat": "enemy1Hp"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "持有道具补满 99",
+          "en": "Refill Held Items to 99",
+          "ja": "所持アイテム99補充",
+          "doneZh": "已执行：持有道具补满 99",
+          "doneEn": "Applied: Refill Held Items to 99",
+          "doneJa": "適用しました：所持アイテム99補充",
+          "system4": {
+            "cheat": "maxItems"
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "lv": 99,
+              "lvMax": 99,
+              "hp": 9999,
+              "hpMax": 9999,
+              "ap": 99,
+              "apMax": 99,
+              "atk": 999,
+              "def": 999,
+              "mag": 999,
+              "res": 999,
+              "hit": 200,
+              "eva": 100,
+              "fullHeal": true
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "gold",
+          "zh": "金钱",
+          "en": "Gold",
+          "ja": "所持金"
+        },
+        {
+          "key": "luck",
+          "zh": "开运值",
+          "en": "Luck",
+          "ja": "開運"
+        }
+      ],
+      "charFields": [
+        {
+          "key": "lv",
+          "zh": "等级",
+          "en": "Level",
+          "ja": "レベル"
+        },
+        {
+          "key": "lvMax",
+          "zh": "等级上限",
+          "en": "Level Cap",
+          "ja": "レベル上限"
+        },
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "hpMax",
+          "zh": "最大 HP",
+          "en": "Max HP",
+          "ja": "最大 HP"
+        },
+        {
+          "key": "ap",
+          "zh": "行动点",
+          "en": "AP",
+          "ja": "行動力"
+        },
+        {
+          "key": "apMax",
+          "zh": "行动上限",
+          "en": "Max AP",
+          "ja": "行動上限"
+        },
+        {
+          "key": "exp",
+          "zh": "经验",
+          "en": "EXP",
+          "ja": "経験値"
+        },
+        {
+          "key": "atk",
+          "zh": "攻击",
+          "en": "ATK",
+          "ja": "攻撃"
+        },
+        {
+          "key": "def",
+          "zh": "防御",
+          "en": "DEF",
+          "ja": "防御"
+        },
+        {
+          "key": "mag",
+          "zh": "魔力",
+          "en": "MAG",
+          "ja": "魔力"
+        },
+        {
+          "key": "res",
+          "zh": "魔防",
+          "en": "RES",
+          "ja": "魔防"
+        },
+        {
+          "key": "hit",
+          "zh": "命中",
+          "en": "HIT",
+          "ja": "命中"
+        },
+        {
+          "key": "eva",
+          "zh": "回避",
+          "en": "EVA",
+          "ja": "回避"
+        }
+      ],
+      "charBoost": {
+        "lv": 99,
+        "lvMax": 99,
+        "hp": 9999,
+        "hpMax": 9999,
+        "ap": 99,
+        "apMax": 99,
+        "atk": 999,
+        "def": 999,
+        "mag": 999,
+        "res": 999,
+        "hit": 200,
+        "eva": 100,
+        "fullHeal": true
+      },
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "luck",
+          "zh": "运",
+          "en": "Luck",
+          "ja": "運"
+        }
+      ]
+    },
+    {
+      "id": "evenicle2",
+      "name": "イブニクル2 / Evenicle 2",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "禁止随机遇敌",
+          "en": "Disable Encounters",
+          "ja": "ランダムエンカウント無効"
+        },
+        {
+          "bit": 2,
+          "zh": "我方全员满 HP",
+          "en": "Party Full HP",
+          "ja": "味方全員HP最大"
+        },
+        {
+          "bit": 4,
+          "zh": "无限技能点",
+          "en": "Infinite Skill Points",
+          "ja": "スキルP無限"
+        },
+        {
+          "bit": 8,
+          "zh": "无限 BP",
+          "en": "Infinite BP",
+          "ja": "BP無限"
+        },
+        {
+          "bit": 16,
+          "zh": "敌方 1 HP 秒杀",
+          "en": "Enemy 1 HP",
+          "ja": "敵全員HP1"
+        },
+        {
+          "bit": 32,
+          "zh": "无限所持金",
+          "en": "Infinite Gold",
+          "ja": "所持金無限"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱 +10 万",
+          "en": "Gold +100K",
+          "ja": "所持金 +10万",
+          "doneZh": "已执行：金钱 +10 万",
+          "doneEn": "Applied: Gold +100K",
+          "doneJa": "適用しました：所持金 +10万",
+          "system4": {
+            "addGold": 100000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "金钱设为 99999999",
+          "en": "Set Gold 99,999,999",
+          "ja": "所持金 99999999",
+          "doneZh": "已执行：金钱设为 99999999",
+          "doneEn": "Applied: Set Gold 99,999,999",
+          "doneJa": "適用しました：所持金 99999999",
+          "system4": {
+            "gold": 99999999
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员回满 HP 与 BP",
+          "en": "Full Heal & BP",
+          "ja": "全員HP・BP全回復",
+          "doneZh": "已执行：全员回满 HP 与 BP",
+          "doneEn": "Applied: Full Heal & BP",
+          "doneJa": "適用しました：全員HP・BP全回復",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "敌方 HP 设为 1",
+          "en": "Enemy HP = 1",
+          "ja": "敵HPを1にする",
+          "doneZh": "已执行：敌方 HP 设为 1",
+          "doneEn": "Applied: Enemy HP = 1",
+          "doneJa": "適用しました：敵HPを1にする",
+          "system4": {
+            "cheat": "enemy1Hp"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "已持有道具补满 99",
+          "en": "Refill Held Items to 99",
+          "ja": "所持アイテム99補充",
+          "doneZh": "已执行：已持有道具补满 99",
+          "doneEn": "Applied: Refill Held Items to 99",
+          "doneJa": "適用しました：所持アイテム99補充",
+          "system4": {
+            "cheat": "maxItems"
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "lv": 99,
+              "hp": 9999,
+              "hpMax": 9999,
+              "atk": 999,
+              "mag": 999,
+              "def": 999,
+              "spd": 999,
+              "skillP": 999,
+              "bp": 5,
+              "fullHeal": true
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "gold",
+          "zh": "金钱",
+          "en": "Gold",
+          "ja": "所持金"
+        }
+      ],
+      "charFields": [
+        {
+          "key": "lv",
+          "zh": "等级",
+          "en": "Level",
+          "ja": "レベル"
+        },
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "hpMax",
+          "zh": "最大 HP",
+          "en": "Max HP",
+          "ja": "最大 HP"
+        },
+        {
+          "key": "atk",
+          "zh": "攻击",
+          "en": "ATK",
+          "ja": "攻撃"
+        },
+        {
+          "key": "mag",
+          "zh": "魔力",
+          "en": "MAG",
+          "ja": "魔力"
+        },
+        {
+          "key": "def",
+          "zh": "防御",
+          "en": "DEF",
+          "ja": "防御"
+        },
+        {
+          "key": "spd",
+          "zh": "速度",
+          "en": "SPD",
+          "ja": "速度"
+        },
+        {
+          "key": "exp",
+          "zh": "经验",
+          "en": "EXP",
+          "ja": "経験値"
+        },
+        {
+          "key": "skillP",
+          "zh": "技能点",
+          "en": "Skill P",
+          "ja": "スキルP"
+        },
+        {
+          "key": "bp",
+          "zh": "BP",
+          "en": "BP",
+          "ja": "BP"
+        }
+      ],
+      "charBoost": {
+        "lv": 99,
+        "hp": 9999,
+        "hpMax": 9999,
+        "atk": 999,
+        "mag": 999,
+        "def": 999,
+        "spd": 999,
+        "skillP": 999,
+        "bp": 5,
+        "fullHeal": true
+      },
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        }
+      ]
+    },
+    {
+      "id": "evenicle2rance",
+      "name": "イブニクル2 ランス / Evenicle 2 Rance",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "禁止随机遇敌",
+          "en": "Disable Encounters",
+          "ja": "ランダムエンカウント無効"
+        },
+        {
+          "bit": 2,
+          "zh": "我方全员满 HP",
+          "en": "Party Full HP",
+          "ja": "味方全員HP最大"
+        },
+        {
+          "bit": 4,
+          "zh": "无限技能点",
+          "en": "Infinite Skill Points",
+          "ja": "スキルP無限"
+        },
+        {
+          "bit": 8,
+          "zh": "无限 BP",
+          "en": "Infinite BP",
+          "ja": "BP無限"
+        },
+        {
+          "bit": 16,
+          "zh": "敌方 1 HP 秒杀",
+          "en": "Enemy 1 HP",
+          "ja": "敵全員HP1"
+        },
+        {
+          "bit": 32,
+          "zh": "无限所持金",
+          "en": "Infinite Gold",
+          "ja": "所持金無限"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱 +10 万",
+          "en": "Gold +100K",
+          "ja": "所持金 +10万",
+          "doneZh": "已执行：金钱 +10 万",
+          "doneEn": "Applied: Gold +100K",
+          "doneJa": "適用しました：所持金 +10万",
+          "system4": {
+            "addGold": 100000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "金钱设为 99999999",
+          "en": "Set Gold 99,999,999",
+          "ja": "所持金 99999999",
+          "doneZh": "已执行：金钱设为 99999999",
+          "doneEn": "Applied: Set Gold 99,999,999",
+          "doneJa": "適用しました：所持金 99999999",
+          "system4": {
+            "gold": 99999999
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员回满 HP 与 BP",
+          "en": "Full Heal & BP",
+          "ja": "全員HP・BP全回復",
+          "doneZh": "已执行：全员回满 HP 与 BP",
+          "doneEn": "Applied: Full Heal & BP",
+          "doneJa": "適用しました：全員HP・BP全回復",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "敌方 HP 设为 1",
+          "en": "Enemy HP = 1",
+          "ja": "敵HPを1にする",
+          "doneZh": "已执行：敌方 HP 设为 1",
+          "doneEn": "Applied: Enemy HP = 1",
+          "doneJa": "適用しました：敵HPを1にする",
+          "system4": {
+            "cheat": "enemy1Hp"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "已持有道具补满 99",
+          "en": "Refill Held Items to 99",
+          "ja": "所持アイテム99補充",
+          "doneZh": "已执行：已持有道具补满 99",
+          "doneEn": "Applied: Refill Held Items to 99",
+          "doneJa": "適用しました：所持アイテム99補充",
+          "system4": {
+            "cheat": "maxItems"
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "lv": 99,
+              "hp": 9999,
+              "hpMax": 9999,
+              "atk": 999,
+              "mag": 999,
+              "def": 999,
+              "spd": 999,
+              "skillP": 999,
+              "bp": 5,
+              "fullHeal": true
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "gold",
+          "zh": "金钱",
+          "en": "Gold",
+          "ja": "所持金"
+        }
+      ],
+      "charFields": [
+        {
+          "key": "lv",
+          "zh": "等级",
+          "en": "Level",
+          "ja": "レベル"
+        },
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "hpMax",
+          "zh": "最大 HP",
+          "en": "Max HP",
+          "ja": "最大 HP"
+        },
+        {
+          "key": "atk",
+          "zh": "攻击",
+          "en": "ATK",
+          "ja": "攻撃"
+        },
+        {
+          "key": "mag",
+          "zh": "魔力",
+          "en": "MAG",
+          "ja": "魔力"
+        },
+        {
+          "key": "def",
+          "zh": "防御",
+          "en": "DEF",
+          "ja": "防御"
+        },
+        {
+          "key": "spd",
+          "zh": "速度",
+          "en": "SPD",
+          "ja": "速度"
+        },
+        {
+          "key": "exp",
+          "zh": "经验",
+          "en": "EXP",
+          "ja": "経験値"
+        },
+        {
+          "key": "skillP",
+          "zh": "技能点",
+          "en": "Skill P",
+          "ja": "スキルP"
+        },
+        {
+          "key": "bp",
+          "zh": "BP",
+          "en": "BP",
+          "ja": "BP"
+        }
+      ],
+      "charBoost": {
+        "lv": 99,
+        "hp": 9999,
+        "hpMax": 9999,
+        "atk": 999,
+        "mag": 999,
+        "def": 999,
+        "spd": 999,
+        "skillP": 999,
+        "bp": 5,
+        "fullHeal": true
+      },
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        }
+      ]
+    },
+    {
+      "id": "daibanchou",
+      "name": "大番長 / Daibanchou",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "无限资金",
+          "en": "Infinite Gold",
+          "ja": "資金無限"
+        },
+        {
+          "bit": 2,
+          "zh": "部下满体力与精力",
+          "en": "Full Servant HP & Vit",
+          "ja": "配下HP・気力最大"
+        },
+        {
+          "bit": 4,
+          "zh": "部下满忠诚度",
+          "en": "Max Loyalty",
+          "ja": "忠誠度最大"
+        },
+        {
+          "bit": 8,
+          "zh": "锁定回合为 1",
+          "en": "Lock Turn to 1",
+          "ja": "ターン1固定"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "资金 +10 万",
+          "en": "Gold +100K",
+          "ja": "資金 +10万",
+          "doneZh": "已执行：资金 +10 万",
+          "doneEn": "Applied: Gold +100K",
+          "doneJa": "適用しました：資金 +10万",
+          "system4": {
+            "addGold": 100000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "资金设为 9999999",
+          "en": "Set Gold 9,999,999",
+          "ja": "資金 9999999",
+          "doneZh": "已执行：资金设为 9999999",
+          "doneEn": "Applied: Set Gold 9,999,999",
+          "doneJa": "適用しました：資金 9999999",
+          "system4": {
+            "gold": 9999999
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "部下满状态与忠诚",
+          "en": "Full Heal & Loyalty",
+          "ja": "配下全回復・忠誠最大",
+          "doneZh": "已执行：部下满状态与忠诚",
+          "doneEn": "Applied: Full Heal & Loyalty",
+          "doneJa": "適用しました：配下全回復・忠誠最大",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "lv": 99,
+              "hp": 9999,
+              "hpMax": 9999,
+              "vit": 999,
+              "vitMax": 999,
+              "atk": 999,
+              "hit": 200,
+              "eva": 200,
+              "love": 100,
+              "fullHeal": true
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "gold",
+          "zh": "金钱",
+          "en": "Gold",
+          "ja": "所持金"
+        },
+        {
+          "key": "turn",
+          "zh": "回合",
+          "en": "Turn",
+          "ja": "ターン"
+        }
+      ],
+      "charFields": [
+        {
+          "key": "lv",
+          "zh": "等级",
+          "en": "Level",
+          "ja": "レベル"
+        },
+        {
+          "key": "exp",
+          "zh": "经验",
+          "en": "EXP",
+          "ja": "経験値"
+        },
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "hpMax",
+          "zh": "最大 HP",
+          "en": "Max HP",
+          "ja": "最大 HP"
+        },
+        {
+          "key": "vit",
+          "zh": "当前精力",
+          "en": "Vit",
+          "ja": "現在気力"
+        },
+        {
+          "key": "vitMax",
+          "zh": "最大精力",
+          "en": "Max Vit",
+          "ja": "最大気力"
+        },
+        {
+          "key": "atk",
+          "zh": "攻击",
+          "en": "ATK",
+          "ja": "攻撃"
+        },
+        {
+          "key": "hit",
+          "zh": "命中",
+          "en": "HIT",
+          "ja": "命中"
+        },
+        {
+          "key": "eva",
+          "zh": "回避",
+          "en": "EVA",
+          "ja": "回避"
+        },
+        {
+          "key": "love",
+          "zh": "忠诚度",
+          "en": "Loyalty",
+          "ja": "忠誠度"
+        }
+      ],
+      "charBoost": {
+        "lv": 99,
+        "hp": 9999,
+        "hpMax": 9999,
+        "vit": 999,
+        "vitMax": 999,
+        "atk": 999,
+        "hit": 200,
+        "eva": 200,
+        "love": 100,
+        "fullHeal": true
+      },
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "turn",
+          "zh": "T",
+          "en": "T",
+          "ja": "T"
+        }
+      ]
+    },
+    {
+      "id": "daiteikoku",
+      "name": "大帝国 / Daiteikoku",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "无限资源",
+          "en": "Infinite Resources",
+          "ja": "資源無限"
+        },
+        {
+          "bit": 2,
+          "zh": "无限技术",
+          "en": "Infinite Technology",
+          "ja": "技術無限"
+        },
+        {
+          "bit": 4,
+          "zh": "我方提督满 HP",
+          "en": "Full Admiral HP",
+          "ja": "提督HP最大"
+        },
+        {
+          "bit": 8,
+          "zh": "我方无限行动",
+          "en": "Unlimited Actions",
+          "ja": "味方無限行動"
+        },
+        {
+          "bit": 16,
+          "zh": "我方星域满治安",
+          "en": "Max Star Peace",
+          "ja": "自国治安100"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "资源 +10 万",
+          "en": "Resource +100K",
+          "ja": "資源 +10万",
+          "doneZh": "已执行：资源 +10 万",
+          "doneEn": "Applied: Resource +100K",
+          "doneJa": "適用しました：資源 +10万",
+          "system4": {
+            "addResource": 100000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "技术 +10 万",
+          "en": "Tech +100K",
+          "ja": "技術 +10万",
+          "doneZh": "已执行：技术 +10 万",
+          "doneEn": "Applied: Tech +100K",
+          "doneJa": "適用しました：技術 +10万",
+          "system4": {
+            "addTechnology": 100000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "资源与技术拉满",
+          "en": "Max Resource & Tech",
+          "ja": "資源・技術最大",
+          "doneZh": "已执行：资源与技术拉满",
+          "doneEn": "Applied: Max Resource & Tech",
+          "doneJa": "適用しました：資源・技術最大",
+          "system4": {
+            "resource": 9999999,
+            "technology": 9999999
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "提督回满 HP 并重置行动",
+          "en": "Heal & Reset Actions",
+          "ja": "提督全回復・行動リセット",
+          "doneZh": "已执行：提督回满 HP 并重置行动",
+          "doneEn": "Applied: Heal & Reset Actions",
+          "doneJa": "適用しました：提督全回復・行動リセット",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "解锁全部战舰并补满 99",
+          "en": "Unlock All Ships x99",
+          "ja": "全艦船解放・99補充",
+          "doneZh": "已执行：解锁全部战舰并补满 99",
+          "doneEn": "Applied: Unlock All Ships x99",
+          "doneJa": "適用しました：全艦船解放・99補充",
+          "system4": {
+            "cheat": "unlockShips"
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "lv": 99,
+              "hp": 9999,
+              "hpMax": 9999,
+              "atk": 999,
+              "scout": 999,
+              "fullHeal": true
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "resource",
+          "zh": "资源",
+          "en": "Resource",
+          "ja": "資源"
+        },
+        {
+          "key": "technology",
+          "zh": "技术",
+          "en": "Technology",
+          "ja": "技術"
+        }
+      ],
+      "charFields": [
+        {
+          "key": "lv",
+          "zh": "等级",
+          "en": "Level",
+          "ja": "レベル"
+        },
+        {
+          "key": "exp",
+          "zh": "经验",
+          "en": "EXP",
+          "ja": "経験値"
+        },
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "hpMax",
+          "zh": "最大 HP",
+          "en": "Max HP",
+          "ja": "最大 HP"
+        },
+        {
+          "key": "atk",
+          "zh": "攻击",
+          "en": "ATK",
+          "ja": "攻撃"
+        },
+        {
+          "key": "scout",
+          "zh": "索敌",
+          "en": "Scout",
+          "ja": "索敵"
+        }
+      ],
+      "charBoost": {
+        "lv": 99,
+        "hp": 9999,
+        "hpMax": 9999,
+        "atk": 999,
+        "scout": 999,
+        "fullHeal": true
+      },
+      "summary": [
+        {
+          "key": "resource",
+          "zh": "资源",
+          "en": "Res",
+          "ja": "資源"
+        },
+        {
+          "key": "technology",
+          "zh": "技术",
+          "en": "Tech",
+          "ja": "技術"
+        }
+      ]
+    },
+    {
+      "id": "galzoo",
+      "name": "GALZOOアイランド / Galzoo Island",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "无限金钱",
+          "en": "Infinite Gold",
+          "ja": "所持金無限"
+        },
+        {
+          "bit": 2,
+          "zh": "敌方 1 HP 秒杀",
+          "en": "Enemy 1 HP",
+          "ja": "敵全員HP1"
+        },
+        {
+          "bit": 4,
+          "zh": "100% 掉落",
+          "en": "100% Drop Rate",
+          "ja": "ドロップ率100%"
+        },
+        {
+          "bit": 8,
+          "zh": "禁止随机遇敌",
+          "en": "No Encounters",
+          "ja": "エンカウント無効"
+        },
+        {
+          "bit": 16,
+          "zh": "无限消耗品",
+          "en": "Infinite Items",
+          "ja": "消費アイテム無限"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱 +10 万",
+          "en": "Gold +100K",
+          "ja": "所持金 +10万",
+          "doneZh": "已执行：金钱 +10 万",
+          "doneEn": "Applied: Gold +100K",
+          "doneJa": "適用しました：所持金 +10万",
+          "system4": {
+            "addGold": 100000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "金钱设为 9999999",
+          "en": "Set Gold 9,999,999",
+          "ja": "所持金 9999999",
+          "doneZh": "已执行：金钱设为 9999999",
+          "doneEn": "Applied: Set Gold 9,999,999",
+          "doneJa": "適用しました：所持金 9999999",
+          "system4": {
+            "gold": 9999999
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "敌方 HP 设为 1",
+          "en": "Enemy HP = 1",
+          "ja": "敵HPを1にする",
+          "doneZh": "已执行：敌方 HP 设为 1",
+          "doneEn": "Applied: Enemy HP = 1",
+          "doneJa": "適用しました：敵HPを1にする",
+          "system4": {
+            "cheat": "enemy1Hp"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "持有道具补满 99",
+          "en": "Refill Held Items to 99",
+          "ja": "所持アイテム99補充",
+          "doneZh": "已执行：持有道具补满 99",
+          "doneEn": "Applied: Refill Held Items to 99",
+          "doneJa": "適用しました：所持アイテム99補充",
+          "system4": {
+            "cheat": "maxItems"
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "lv": 99,
+              "hp": 9999,
+              "atk": 999,
+              "def": 999,
+              "mag": 999,
+              "res": 999,
+              "eva": 100,
+              "love": 999,
+              "boostBase": 1
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "gold",
+          "zh": "金钱",
+          "en": "Gold",
+          "ja": "所持金"
+        },
+        {
+          "key": "exp",
+          "zh": "迷宫经验",
+          "en": "Dungeon EXP",
+          "ja": "迷宮EXP"
+        }
+      ],
+      "charFields": [
+        {
+          "key": "lv",
+          "zh": "等级",
+          "en": "Level",
+          "ja": "レベル"
+        },
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "atk",
+          "zh": "攻击",
+          "en": "ATK",
+          "ja": "攻撃"
+        },
+        {
+          "key": "def",
+          "zh": "防御",
+          "en": "DEF",
+          "ja": "防御"
+        },
+        {
+          "key": "mag",
+          "zh": "魔力",
+          "en": "MAG",
+          "ja": "魔力"
+        },
+        {
+          "key": "res",
+          "zh": "魔防",
+          "en": "RES",
+          "ja": "魔防"
+        },
+        {
+          "key": "eva",
+          "zh": "回避",
+          "en": "EVA",
+          "ja": "回避"
+        },
+        {
+          "key": "love",
+          "zh": "好感度",
+          "en": "Affection",
+          "ja": "好感度"
+        }
+      ],
+      "charBoost": {
+        "lv": 99,
+        "hp": 9999,
+        "atk": 999,
+        "def": 999,
+        "mag": 999,
+        "res": 999,
+        "eva": 100,
+        "love": 999,
+        "boostBase": 1
+      },
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "exp",
+          "zh": "经验",
+          "en": "EXP",
+          "ja": "EXP"
+        }
+      ]
+    },
+    {
+      "id": "toushin3",
+      "name": "闘神都市III / Toushin Toshi III",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "无限金钱",
+          "en": "Infinite Gold",
+          "ja": "所持金無限"
+        },
+        {
+          "bit": 2,
+          "zh": "主角满 HP",
+          "en": "Full Hero HP",
+          "ja": "主人公HP最大"
+        },
+        {
+          "bit": 4,
+          "zh": "敌方 1 HP 秒杀",
+          "en": "Enemy 1 HP",
+          "ja": "敵HP1"
+        },
+        {
+          "bit": 8,
+          "zh": "禁止随机遇敌",
+          "en": "No Encounters",
+          "ja": "エンカウント無効"
+        },
+        {
+          "bit": 16,
+          "zh": "无限消耗品",
+          "en": "Infinite Items",
+          "ja": "消費アイテム無限"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱 +10 万",
+          "en": "Gold +100K",
+          "ja": "所持金 +10万",
+          "doneZh": "已执行：金钱 +10 万",
+          "doneEn": "Applied: Gold +100K",
+          "doneJa": "適用しました：所持金 +10万",
+          "system4": {
+            "addGold": 100000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "金钱设为 9999999",
+          "en": "Set Gold 9,999,999",
+          "ja": "所持金 9999999",
+          "doneZh": "已执行：金钱设为 9999999",
+          "doneEn": "Applied: Set Gold 9,999,999",
+          "doneJa": "適用しました：所持金 9999999",
+          "system4": {
+            "gold": 9999999
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "主角回满 HP",
+          "en": "Full Heal Hero",
+          "ja": "主人公HP全回復",
+          "doneZh": "已执行：主角回满 HP",
+          "doneEn": "Applied: Full Heal Hero",
+          "doneJa": "適用しました：主人公HP全回復",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "敌方 HP 设为 1",
+          "en": "Enemy HP = 1",
+          "ja": "敵HPを1にする",
+          "doneZh": "已执行：敌方 HP 设为 1",
+          "doneEn": "Applied: Enemy HP = 1",
+          "doneJa": "適用しました：敵HPを1にする",
+          "system4": {
+            "cheat": "enemy1Hp"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "持有道具补满 99",
+          "en": "Refill Held Items to 99",
+          "ja": "所持アイテム99補充",
+          "doneZh": "已执行：持有道具补满 99",
+          "doneEn": "Applied: Refill Held Items to 99",
+          "doneJa": "適用しました：所持アイテム99補充",
+          "system4": {
+            "cheat": "maxItems"
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "主角一键强化",
+          "en": "Boost Hero Stats",
+          "ja": "主人公一括強化",
+          "doneZh": "已执行：主角一键强化",
+          "doneEn": "Applied: Boost Hero Stats",
+          "doneJa": "適用しました：主人公一括強化",
+          "system4": {
+            "cheat": "boostAll"
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "gold",
+          "zh": "金钱",
+          "en": "Gold",
+          "ja": "所持金"
+        },
+        {
+          "key": "lv",
+          "zh": "等级",
+          "en": "Level",
+          "ja": "レベル"
+        },
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "hpMax",
+          "zh": "最大 HP",
+          "en": "Max HP",
+          "ja": "最大 HP"
+        },
+        {
+          "key": "atk",
+          "zh": "攻击",
+          "en": "ATK",
+          "ja": "攻撃"
+        },
+        {
+          "key": "def",
+          "zh": "防御",
+          "en": "DEF",
+          "ja": "防御"
+        },
+        {
+          "key": "hit",
+          "zh": "命中",
+          "en": "HIT",
+          "ja": "命中"
+        },
+        {
+          "key": "eva",
+          "zh": "回避",
+          "en": "EVA",
+          "ja": "回避"
+        },
+        {
+          "key": "exp",
+          "zh": "经验",
+          "en": "EXP",
+          "ja": "経験値"
+        }
+      ],
+      "charFields": [],
+      "charBoost": {},
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "hp",
+          "zh": "HP",
+          "en": "HP",
+          "ja": "HP"
+        }
+      ]
+    },
+    {
+      "id": "bladebriders",
+      "name": "ブレードブライダース / Blade Briders",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "无限金钱",
+          "en": "Infinite Gold",
+          "ja": "所持金無限"
+        },
+        {
+          "bit": 2,
+          "zh": "我方满 HP",
+          "en": "Party Full HP",
+          "ja": "味方HP最大"
+        },
+        {
+          "bit": 4,
+          "zh": "敌方 1 HP 秒杀",
+          "en": "Enemy 1 HP",
+          "ja": "敵HP1"
+        },
+        {
+          "bit": 8,
+          "zh": "无限行动点数",
+          "en": "Infinite AP",
+          "ja": "行動P無限"
+        },
+        {
+          "bit": 16,
+          "zh": "开启成长加成",
+          "en": "Growth Bonus ON",
+          "ja": "成長ボーナス有効"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱 +10 万",
+          "en": "Gold +100K",
+          "ja": "所持金 +10万",
+          "doneZh": "已执行：金钱 +10 万",
+          "doneEn": "Applied: Gold +100K",
+          "doneJa": "適用しました：所持金 +10万",
+          "system4": {
+            "addGold": 100000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "金钱设为 9999999",
+          "en": "Set Gold 9,999,999",
+          "ja": "所持金 9999999",
+          "doneZh": "已执行：金钱设为 9999999",
+          "doneEn": "Applied: Set Gold 9,999,999",
+          "doneJa": "適用しました：所持金 9999999",
+          "system4": {
+            "gold": 9999999
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "我方回满 HP",
+          "en": "Full Heal Party",
+          "ja": "味方HP全回復",
+          "doneZh": "已执行：我方回满 HP",
+          "doneEn": "Applied: Full Heal Party",
+          "doneJa": "適用しました：味方HP全回復",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "敌方 HP 设为 1",
+          "en": "Enemy HP = 1",
+          "ja": "敵HPを1にする",
+          "doneZh": "已执行：敌方 HP 设为 1",
+          "doneEn": "Applied: Enemy HP = 1",
+          "doneJa": "適用しました：敵HPを1にする",
+          "system4": {
+            "cheat": "enemy1Hp"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "lv": 99,
+              "hp": 9999,
+              "hpMax": 9999,
+              "atk": 999,
+              "def": 999,
+              "hit": 200,
+              "eva": 200,
+              "move": 15,
+              "fullHeal": true
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "gold",
+          "zh": "金钱",
+          "en": "Gold",
+          "ja": "所持金"
+        },
+        {
+          "key": "ap",
+          "zh": "行动点",
+          "en": "AP",
+          "ja": "行動力"
+        }
+      ],
+      "charFields": [
+        {
+          "key": "lv",
+          "zh": "等级",
+          "en": "Level",
+          "ja": "レベル"
+        },
+        {
+          "key": "exp",
+          "zh": "经验",
+          "en": "EXP",
+          "ja": "経験値"
+        },
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "hpMax",
+          "zh": "最大 HP",
+          "en": "Max HP",
+          "ja": "最大 HP"
+        },
+        {
+          "key": "atk",
+          "zh": "攻击",
+          "en": "ATK",
+          "ja": "攻撃"
+        },
+        {
+          "key": "def",
+          "zh": "防御",
+          "en": "DEF",
+          "ja": "防御"
+        },
+        {
+          "key": "hit",
+          "zh": "命中",
+          "en": "HIT",
+          "ja": "命中"
+        },
+        {
+          "key": "eva",
+          "zh": "回避",
+          "en": "EVA",
+          "ja": "回避"
+        },
+        {
+          "key": "move",
+          "zh": "移动力",
+          "en": "Move",
+          "ja": "移動力"
+        }
+      ],
+      "charBoost": {
+        "lv": 99,
+        "hp": 9999,
+        "hpMax": 9999,
+        "atk": 999,
+        "def": 999,
+        "hit": 200,
+        "eva": 200,
+        "move": 15,
+        "fullHeal": true
+      },
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "ap",
+          "zh": "AP",
+          "en": "AP",
+          "ja": "AP"
+        }
+      ]
+    },
+    {
+      "id": "yorugakuru",
+      "name": "夜が来る！ / Yoru ga Kuru!",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "无限金钱",
+          "en": "Infinite Gold",
+          "ja": "所持金無限"
+        },
+        {
+          "bit": 2,
+          "zh": "我方满 HP",
+          "en": "Party Full HP",
+          "ja": "味方HP最大"
+        },
+        {
+          "bit": 4,
+          "zh": "免疫异常状态",
+          "en": "Debuff Immunity",
+          "ja": "状態異常無効"
+        },
+        {
+          "bit": 8,
+          "zh": "开启休闲双倍收益",
+          "en": "Casual Mode Boost",
+          "ja": "カジュアル強化有効"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱 +10 万",
+          "en": "Gold +100K",
+          "ja": "所持金 +10万",
+          "doneZh": "已执行：金钱 +10 万",
+          "doneEn": "Applied: Gold +100K",
+          "doneJa": "適用しました：所持金 +10万",
+          "system4": {
+            "addGold": 100000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "金钱设为 999999",
+          "en": "Set Gold 999,999",
+          "ja": "所持金 999999",
+          "doneZh": "已执行：金钱设为 999999",
+          "doneEn": "Applied: Set Gold 999,999",
+          "doneJa": "適用しました：所持金 999999",
+          "system4": {
+            "gold": 999999
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员回血并清除异常",
+          "en": "Full Heal & Cure",
+          "ja": "全員全回復・異常解除",
+          "doneZh": "已执行：全员回血并清除异常",
+          "doneEn": "Applied: Full Heal & Cure",
+          "doneJa": "適用しました：全員全回復・異常解除",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "lv": 99,
+              "hp": 9999,
+              "hpMax": 9999,
+              "atk": 999,
+              "spd": 999,
+              "hit": 999,
+              "mag": 999,
+              "fullHeal": true
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "gold",
+          "zh": "金钱",
+          "en": "Gold",
+          "ja": "所持金"
+        }
+      ],
+      "charFields": [
+        {
+          "key": "lv",
+          "zh": "等级",
+          "en": "Level",
+          "ja": "レベル"
+        },
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "hpMax",
+          "zh": "最大 HP",
+          "en": "Max HP",
+          "ja": "最大 HP"
+        },
+        {
+          "key": "exp",
+          "zh": "经验",
+          "en": "EXP",
+          "ja": "経験値"
+        },
+        {
+          "key": "atk",
+          "zh": "攻击",
+          "en": "ATK",
+          "ja": "攻撃"
+        },
+        {
+          "key": "spd",
+          "zh": "速度",
+          "en": "SPD",
+          "ja": "速度"
+        },
+        {
+          "key": "hit",
+          "zh": "命中",
+          "en": "HIT",
+          "ja": "命中"
+        },
+        {
+          "key": "mag",
+          "zh": "魔力",
+          "en": "MAG",
+          "ja": "魔力"
+        }
+      ],
+      "charBoost": {
+        "lv": 99,
+        "hp": 9999,
+        "hpMax": 9999,
+        "atk": 999,
+        "spd": 999,
+        "hit": 999,
+        "mag": 999,
+        "fullHeal": true
+      },
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        }
+      ]
+    },
+    {
+      "id": "waidonyo",
+      "name": "わいどにょ / Waidonyo",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "我方满 HP",
+          "en": "Party Full HP",
+          "ja": "味方HP最大"
+        },
+        {
+          "bit": 2,
+          "zh": "无限金钱",
+          "en": "Infinite Gold",
+          "ja": "所持金無限"
+        },
+        {
+          "bit": 4,
+          "zh": "敌方 1 HP 秒杀",
+          "en": "Enemy 1 HP",
+          "ja": "敵HP1"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱设为 9999999",
+          "en": "Set Gold 9,999,999",
+          "ja": "所持金 9999999",
+          "doneZh": "已执行：金钱设为 9999999",
+          "doneEn": "Applied: Set Gold 9,999,999",
+          "doneJa": "適用しました：所持金 9999999",
+          "system4": {
+            "gold": 9999999
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "我方回满 HP",
+          "en": "Full Heal Party",
+          "ja": "味方HP全回復",
+          "doneZh": "已执行：我方回满 HP",
+          "doneEn": "Applied: Full Heal Party",
+          "doneJa": "適用しました：味方HP全回復",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "敌方 HP 设为 1",
+          "en": "Enemy HP = 1",
+          "ja": "敵HPを1にする",
+          "doneZh": "已执行：敌方 HP 设为 1",
+          "doneEn": "Applied: Enemy HP = 1",
+          "doneJa": "適用しました：敵HPを1にする",
+          "system4": {
+            "cheat": "enemy1Hp"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "lv": 99,
+              "hp": 9999,
+              "hpMax": 9999,
+              "atk": 999,
+              "def": 999,
+              "mag": 999,
+              "res": 999,
+              "hit": 999,
+              "fullHeal": true
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "gold",
+          "zh": "金钱",
+          "en": "Gold",
+          "ja": "所持金"
+        }
+      ],
+      "charFields": [
+        {
+          "key": "lv",
+          "zh": "等级",
+          "en": "Level",
+          "ja": "レベル"
+        },
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "hpMax",
+          "zh": "最大 HP",
+          "en": "Max HP",
+          "ja": "最大 HP"
+        },
+        {
+          "key": "atk",
+          "zh": "攻击",
+          "en": "ATK",
+          "ja": "攻撃"
+        },
+        {
+          "key": "def",
+          "zh": "防御",
+          "en": "DEF",
+          "ja": "防御"
+        },
+        {
+          "key": "mag",
+          "zh": "魔力",
+          "en": "MAG",
+          "ja": "魔力"
+        },
+        {
+          "key": "res",
+          "zh": "魔防",
+          "en": "RES",
+          "ja": "魔防"
+        },
+        {
+          "key": "hit",
+          "zh": "命中",
+          "en": "HIT",
+          "ja": "命中"
+        }
+      ],
+      "charBoost": {
+        "lv": 99,
+        "hp": 9999,
+        "hpMax": 9999,
+        "atk": 999,
+        "def": 999,
+        "mag": 999,
+        "res": 999,
+        "hit": 999,
+        "fullHeal": true
+      },
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        }
+      ]
+    },
+    {
+      "id": "sanbiki",
+      "name": "三匹が斬る！ / Sanbiki",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "无限金钱",
+          "en": "Infinite Gold",
+          "ja": "所持金無限"
+        },
+        {
+          "bit": 2,
+          "zh": "我方满 HP",
+          "en": "Party Full HP",
+          "ja": "味方HP最大"
+        },
+        {
+          "bit": 4,
+          "zh": "满幸运且零厄运",
+          "en": "Max Luck & 0 Bad Luck",
+          "ja": "幸運最大・不運0"
+        },
+        {
+          "bit": 8,
+          "zh": "无限消耗品",
+          "en": "Infinite Items",
+          "ja": "消費アイテム無限"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱 +10 万",
+          "en": "Gold +100K",
+          "ja": "所持金 +10万",
+          "doneZh": "已执行：金钱 +10 万",
+          "doneEn": "Applied: Gold +100K",
+          "doneJa": "適用しました：所持金 +10万",
+          "system4": {
+            "addGold": 100000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "金钱设为 9999999",
+          "en": "Set Gold 9,999,999",
+          "ja": "所持金 9999999",
+          "doneZh": "已执行：金钱设为 9999999",
+          "doneEn": "Applied: Set Gold 9,999,999",
+          "doneJa": "適用しました：所持金 9999999",
+          "system4": {
+            "gold": 9999999
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员回满 HP",
+          "en": "Full Heal Party",
+          "ja": "全員HP全回復",
+          "doneZh": "已执行：全员回满 HP",
+          "doneEn": "Applied: Full Heal Party",
+          "doneJa": "適用しました：全員HP全回復",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "持有道具补满",
+          "en": "Refill Held Items",
+          "ja": "所持アイテム補充",
+          "doneZh": "已执行：持有道具补满",
+          "doneEn": "Applied: Refill Held Items",
+          "doneJa": "適用しました：所持アイテム補充",
+          "system4": {
+            "cheat": "maxItems"
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "hp": 9999,
+              "hpMax": 9999,
+              "atk": 999,
+              "def": 999,
+              "mag": 999,
+              "spd": 999,
+              "fullHeal": true
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "gold",
+          "zh": "金钱",
+          "en": "Gold",
+          "ja": "所持金"
+        },
+        {
+          "key": "luck",
+          "zh": "幸运",
+          "en": "Luck",
+          "ja": "幸運"
+        }
+      ],
+      "charFields": [
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "hpMax",
+          "zh": "最大 HP",
+          "en": "Max HP",
+          "ja": "最大 HP"
+        },
+        {
+          "key": "atk",
+          "zh": "攻击",
+          "en": "ATK",
+          "ja": "攻撃"
+        },
+        {
+          "key": "def",
+          "zh": "防御",
+          "en": "DEF",
+          "ja": "防御"
+        },
+        {
+          "key": "mag",
+          "zh": "魔力",
+          "en": "MAG",
+          "ja": "魔力"
+        },
+        {
+          "key": "spd",
+          "zh": "速度",
+          "en": "SPD",
+          "ja": "速度"
+        }
+      ],
+      "charBoost": {
+        "hp": 9999,
+        "hpMax": 9999,
+        "atk": 999,
+        "def": 999,
+        "mag": 999,
+        "spd": 999,
+        "fullHeal": true
+      },
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "luck",
+          "zh": "运",
+          "en": "Luck",
+          "ja": "運"
+        }
+      ]
+    },
+    {
+      "id": "dorapeko",
+      "name": "どらぺこ！ / Dorapeko",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "我方满 HP",
+          "en": "Party Full HP",
+          "ja": "味方HP最大"
+        },
+        {
+          "bit": 2,
+          "zh": "满好感度",
+          "en": "Max Affection",
+          "ja": "好感度最大"
+        },
+        {
+          "bit": 4,
+          "zh": "我方无限行动",
+          "en": "Unlimited Actions",
+          "ja": "味方無限行動"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "全员回满 HP 并重置行动",
+          "en": "Full Heal & Reset Actions",
+          "ja": "全員全回復・行動リセット",
+          "doneZh": "已执行：全员回满 HP 并重置行动",
+          "doneEn": "Applied: Full Heal & Reset Actions",
+          "doneJa": "適用しました：全員全回復・行動リセット",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "lv": 99,
+              "hp": 9999,
+              "hpMax": 9999,
+              "atk": 999,
+              "love": 100,
+              "fullHeal": true
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [],
+      "charFields": [
+        {
+          "key": "lv",
+          "zh": "等级",
+          "en": "Level",
+          "ja": "レベル"
+        },
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "hpMax",
+          "zh": "最大 HP",
+          "en": "Max HP",
+          "ja": "最大 HP"
+        },
+        {
+          "key": "atk",
+          "zh": "攻击",
+          "en": "ATK",
+          "ja": "攻撃"
+        },
+        {
+          "key": "love",
+          "zh": "好感度",
+          "en": "Affection",
+          "ja": "好感度"
+        },
+        {
+          "key": "exp",
+          "zh": "经验",
+          "en": "EXP",
+          "ja": "経験値"
+        }
+      ],
+      "charBoost": {
+        "lv": 99,
+        "hp": 9999,
+        "hpMax": 9999,
+        "atk": 999,
+        "love": 100,
+        "fullHeal": true
+      },
+      "summary": []
+    },
+    {
+      "id": "haruurare",
+      "name": "はるうられ / Haruurare",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "无限金钱",
+          "en": "Infinite Gold",
+          "ja": "所持金無限"
+        },
+        {
+          "bit": 2,
+          "zh": "成员满体力",
+          "en": "Full Member HP",
+          "ja": "メンバー体力最大"
+        },
+        {
+          "bit": 4,
+          "zh": "最高信用等级",
+          "en": "Max Credit",
+          "ja": "信用度最大"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱 +10 万",
+          "en": "Gold +100K",
+          "ja": "所持金 +10万",
+          "doneZh": "已执行：金钱 +10 万",
+          "doneEn": "Applied: Gold +100K",
+          "doneJa": "適用しました：所持金 +10万",
+          "system4": {
+            "addGold": 100000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "金钱设为 9999999",
+          "en": "Set Gold 9,999,999",
+          "ja": "所持金 9999999",
+          "doneZh": "已执行：金钱设为 9999999",
+          "doneEn": "Applied: Set Gold 9,999,999",
+          "doneJa": "適用しました：所持金 9999999",
+          "system4": {
+            "gold": 9999999
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "上缴额度清零",
+          "en": "Zero Quota",
+          "ja": "上納額ゼロ",
+          "doneZh": "已执行：上缴额度清零",
+          "doneEn": "Applied: Zero Quota",
+          "doneJa": "適用しました：上納額ゼロ",
+          "system4": {
+            "quota": 0
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员体力回满",
+          "en": "Full Heal Members",
+          "ja": "全員体力全回復",
+          "doneZh": "已执行：全员体力回满",
+          "doneEn": "Applied: Full Heal Members",
+          "doneJa": "適用しました：全員体力全回復",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "解锁全部商品购买",
+          "en": "Unlock All Shop Items",
+          "ja": "全アイテム購入解放",
+          "doneZh": "已执行：解锁全部商品购买",
+          "doneEn": "Applied: Unlock All Shop Items",
+          "doneJa": "適用しました：全アイテム購入解放",
+          "system4": {
+            "cheat": "unlockItems"
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "hp": 100,
+              "skill": 999,
+              "visual": 999
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "gold",
+          "zh": "金钱",
+          "en": "Gold",
+          "ja": "所持金"
+        },
+        {
+          "key": "credit",
+          "zh": "信用点数",
+          "en": "Credit",
+          "ja": "信用ポイント"
+        },
+        {
+          "key": "quota",
+          "zh": "上缴额度",
+          "en": "Quota",
+          "ja": "上納額"
+        }
+      ],
+      "charFields": [
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "skill",
+          "zh": "技巧",
+          "en": "Skill",
+          "ja": "テクニック"
+        },
+        {
+          "key": "visual",
+          "zh": "魅力",
+          "en": "Visual",
+          "ja": "ビジュアル"
+        }
+      ],
+      "charBoost": {
+        "hp": 100,
+        "skill": 999,
+        "visual": 999
+      },
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "credit",
+          "zh": "信用",
+          "en": "Credit",
+          "ja": "信用"
+        }
+      ]
+    },
+    {
+      "id": "oyakorankan",
+      "name": "母娘乱館 / Oyakorankan",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "满爱情防卫值",
+          "en": "Max Love Guard",
+          "ja": "ラブガード最大"
+        },
+        {
+          "bit": 2,
+          "zh": "满星级评价",
+          "en": "Max Stars",
+          "ja": "勝ち星最大"
+        },
+        {
+          "bit": 4,
+          "zh": "清空受孕槽",
+          "en": "Zero Fertilization",
+          "ja": "受精ゲージ0"
+        },
+        {
+          "bit": 8,
+          "zh": "敌方能力清零",
+          "en": "Weaken Enemies",
+          "ja": "敵能力ゼロ"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "全员满防卫与星级并清零受孕槽",
+          "en": "Full Guard & Clear Fert",
+          "ja": "全員全回復・受精ゼロ",
+          "doneZh": "已执行：全员满防卫与星级并清零受孕槽",
+          "doneEn": "Applied: Full Guard & Clear Fert",
+          "doneJa": "適用しました：全員全回復・受精ゼロ",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "敌方攻击与精力清零",
+          "en": "Weaken Enemies",
+          "ja": "敵の攻撃・精力ゼロ",
+          "doneZh": "已执行：敌方攻击与精力清零",
+          "doneEn": "Applied: Weaken Enemies",
+          "doneJa": "適用しました：敵の攻撃・精力ゼロ",
+          "system4": {
+            "cheat": "weakenEnemy"
+          },
+          "system35": null,
+          "highRisk": false
+        }
+      ],
+      "resources": [],
+      "charFields": [
+        {
+          "key": "hp",
+          "zh": "防卫值",
+          "en": "Love Guard",
+          "ja": "ラブガード"
+        },
+        {
+          "key": "star",
+          "zh": "星级",
+          "en": "Stars",
+          "ja": "勝ち星"
+        },
+        {
+          "key": "fert",
+          "zh": "受孕槽",
+          "en": "Fert Gauge",
+          "ja": "受精ゲージ"
+        }
+      ],
+      "charBoost": {
+        "hp": 999,
+        "star": 99,
+        "fert": 0
+      },
+      "summary": [
+        {
+          "key": "day",
+          "zh": "第",
+          "en": "Day",
+          "ja": "日"
+        }
+      ]
+    },
+    {
+      "id": "tsumashibori",
+      "name": "妻しぼり / Tsumashibori",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "无限金钱",
+          "en": "Infinite Gold",
+          "ja": "所持金無限"
+        },
+        {
+          "bit": 2,
+          "zh": "满体力与精力",
+          "en": "Full HP & SP",
+          "ja": "体力・精力最大"
+        },
+        {
+          "bit": 4,
+          "zh": "女主满好感零嫉妒",
+          "en": "Max Love & 0 Jealousy",
+          "ja": "ヒロイン愛情最大・嫉妬0"
+        },
+        {
+          "bit": 8,
+          "zh": "情敌精力清零",
+          "en": "Weaken Rivals",
+          "ja": "ライバル精力0"
+        },
+        {
+          "bit": 16,
+          "zh": "无限消耗品",
+          "en": "Infinite Items",
+          "ja": "アイテム無限"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱 +10 万",
+          "en": "Gold +100K",
+          "ja": "所持金 +10万",
+          "doneZh": "已执行：金钱 +10 万",
+          "doneEn": "Applied: Gold +100K",
+          "doneJa": "適用しました：所持金 +10万",
+          "system4": {
+            "addGold": 100000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "金钱设为 9999999",
+          "en": "Set Gold 9,999,999",
+          "ja": "所持金 9999999",
+          "doneZh": "已执行：金钱设为 9999999",
+          "doneEn": "Applied: Set Gold 9,999,999",
+          "doneJa": "適用しました：所持金 9999999",
+          "system4": {
+            "gold": 9999999
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "回满体力精力与好感",
+          "en": "Full Heal & Love",
+          "ja": "体力・精力・愛情回復",
+          "doneZh": "已执行：回满体力精力与好感",
+          "doneEn": "Applied: Full Heal & Love",
+          "doneJa": "適用しました：体力・精力・愛情回復",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "情敌精力与好感清零",
+          "en": "Weaken Rivals",
+          "ja": "ライバル無力化",
+          "doneZh": "已执行：情敌精力与好感清零",
+          "doneEn": "Applied: Weaken Rivals",
+          "doneJa": "適用しました：ライバル無力化",
+          "system4": {
+            "cheat": "weakenEnemy"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "持有道具补满 99",
+          "en": "Refill Held Items to 99",
+          "ja": "所持アイテム99補充",
+          "doneZh": "已执行：持有道具补满 99",
+          "doneEn": "Applied: Refill Held Items to 99",
+          "doneJa": "適用しました：所持アイテム99補充",
+          "system4": {
+            "cheat": "maxItems"
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "gold",
+          "zh": "金钱",
+          "en": "Gold",
+          "ja": "所持金"
+        },
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "hpMax",
+          "zh": "最大 HP",
+          "en": "Max HP",
+          "ja": "最大 HP"
+        },
+        {
+          "key": "sp",
+          "zh": "当前 SP",
+          "en": "Current SP",
+          "ja": "現在 SP"
+        },
+        {
+          "key": "spMax",
+          "zh": "最大 SP",
+          "en": "Max SP",
+          "ja": "最大 SP"
+        },
+        {
+          "key": "lv",
+          "zh": "等级",
+          "en": "Level",
+          "ja": "レベル"
+        },
+        {
+          "key": "exp",
+          "zh": "经验",
+          "en": "EXP",
+          "ja": "経験値"
+        }
+      ],
+      "charFields": [],
+      "charBoost": {},
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "hp",
+          "zh": "体力",
+          "en": "HP",
+          "ja": "体力"
+        }
+      ]
+    },
+    {
+      "id": "okusamajun",
+      "name": "奥様管理人 純愛 / Okusama Junai",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "无限金钱",
+          "en": "Infinite Gold",
+          "ja": "所持金無限"
+        },
+        {
+          "bit": 2,
+          "zh": "全员满 HP 与 MP",
+          "en": "Party Full HP & MP",
+          "ja": "全員HP・MP最大"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱 +10 万",
+          "en": "Gold +100K",
+          "ja": "所持金 +10万",
+          "doneZh": "已执行：金钱 +10 万",
+          "doneEn": "Applied: Gold +100K",
+          "doneJa": "適用しました：所持金 +10万",
+          "system4": {
+            "addGold": 100000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "金钱设为 9999999",
+          "en": "Set Gold 9,999,999",
+          "ja": "所持金 9999999",
+          "doneZh": "已执行：金钱设为 9999999",
+          "doneEn": "Applied: Set Gold 9,999,999",
+          "doneJa": "適用しました：所持金 9999999",
+          "system4": {
+            "gold": 9999999
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员回满 HP 与 MP",
+          "en": "Full Heal HP & MP",
+          "ja": "全員HP・MP全回復",
+          "doneZh": "已执行：全员回满 HP 与 MP",
+          "doneEn": "Applied: Full Heal HP & MP",
+          "doneJa": "適用しました：全員HP・MP全回復",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "lv": 99,
+              "hp": 9999,
+              "hpMax": 9999,
+              "mp": 999,
+              "mpMax": 999,
+              "atk": 999,
+              "def": 999,
+              "fullHeal": true
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "gold",
+          "zh": "金钱",
+          "en": "Gold",
+          "ja": "所持金"
+        }
+      ],
+      "charFields": [
+        {
+          "key": "lv",
+          "zh": "等级",
+          "en": "Level",
+          "ja": "レベル"
+        },
+        {
+          "key": "exp",
+          "zh": "经验",
+          "en": "EXP",
+          "ja": "経験値"
+        },
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "hpMax",
+          "zh": "最大 HP",
+          "en": "Max HP",
+          "ja": "最大 HP"
+        },
+        {
+          "key": "mp",
+          "zh": "当前 MP",
+          "en": "Current MP",
+          "ja": "現在 MP"
+        },
+        {
+          "key": "mpMax",
+          "zh": "最大 MP",
+          "en": "Max MP",
+          "ja": "最大 MP"
+        },
+        {
+          "key": "atk",
+          "zh": "攻击",
+          "en": "ATK",
+          "ja": "攻撃"
+        },
+        {
+          "key": "def",
+          "zh": "防御",
+          "en": "DEF",
+          "ja": "防御"
+        }
+      ],
+      "charBoost": {
+        "lv": 99,
+        "hp": 9999,
+        "hpMax": 9999,
+        "mp": 999,
+        "mpMax": 999,
+        "atk": 999,
+        "def": 999,
+        "fullHeal": true
+      },
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        }
+      ]
+    },
+    {
+      "id": "okusamantr",
+      "name": "奥様管理人 NTR / Okusama NTR",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "无限金钱",
+          "en": "Infinite Gold",
+          "ja": "所持金無限"
+        },
+        {
+          "bit": 2,
+          "zh": "全员满 HP 与 MP",
+          "en": "Party Full HP & MP",
+          "ja": "全員HP・MP最大"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱 +10 万",
+          "en": "Gold +100K",
+          "ja": "所持金 +10万",
+          "doneZh": "已执行：金钱 +10 万",
+          "doneEn": "Applied: Gold +100K",
+          "doneJa": "適用しました：所持金 +10万",
+          "system4": {
+            "addGold": 100000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "金钱设为 9999999",
+          "en": "Set Gold 9,999,999",
+          "ja": "所持金 9999999",
+          "doneZh": "已执行：金钱设为 9999999",
+          "doneEn": "Applied: Set Gold 9,999,999",
+          "doneJa": "適用しました：所持金 9999999",
+          "system4": {
+            "gold": 9999999
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员回满 HP 与 MP",
+          "en": "Full Heal HP & MP",
+          "ja": "全員HP・MP全回復",
+          "doneZh": "已执行：全员回满 HP 与 MP",
+          "doneEn": "Applied: Full Heal HP & MP",
+          "doneJa": "適用しました：全員HP・MP全回復",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "lv": 99,
+              "hp": 9999,
+              "hpMax": 9999,
+              "mp": 999,
+              "mpMax": 999,
+              "atk": 999,
+              "def": 999,
+              "fullHeal": true
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "gold",
+          "zh": "金钱",
+          "en": "Gold",
+          "ja": "所持金"
+        }
+      ],
+      "charFields": [
+        {
+          "key": "lv",
+          "zh": "等级",
+          "en": "Level",
+          "ja": "レベル"
+        },
+        {
+          "key": "exp",
+          "zh": "经验",
+          "en": "EXP",
+          "ja": "経験値"
+        },
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "hpMax",
+          "zh": "最大 HP",
+          "en": "Max HP",
+          "ja": "最大 HP"
+        },
+        {
+          "key": "mp",
+          "zh": "当前 MP",
+          "en": "Current MP",
+          "ja": "現在 MP"
+        },
+        {
+          "key": "mpMax",
+          "zh": "最大 MP",
+          "en": "Max MP",
+          "ja": "最大 MP"
+        },
+        {
+          "key": "atk",
+          "zh": "攻击",
+          "en": "ATK",
+          "ja": "攻撃"
+        },
+        {
+          "key": "def",
+          "zh": "防御",
+          "en": "DEF",
+          "ja": "防御"
+        }
+      ],
+      "charBoost": {
+        "lv": 99,
+        "hp": 9999,
+        "hpMax": 9999,
+        "mp": 999,
+        "mpMax": 999,
+        "atk": 999,
+        "def": 999,
+        "fullHeal": true
+      },
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        }
+      ]
+    },
+    {
+      "id": "escalayer_reboot",
+      "name": "エスカレイヤーR / Escalayer Reboot",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "满能量与 Libido",
+          "en": "Max Energy & Libido",
+          "ja": "エネルギー・リビドー最大"
+        },
+        {
+          "bit": 2,
+          "zh": "满和平点与爱情",
+          "en": "Max Peace & Love",
+          "ja": "ピース・愛情最大"
+        },
+        {
+          "bit": 4,
+          "zh": "常驻 Boost 强化",
+          "en": "Always Boosted",
+          "ja": "ブースト常時有効"
+        },
+        {
+          "bit": 8,
+          "zh": "强化护盾与攻防速",
+          "en": "Boost Combat Stats",
+          "ja": "シールド・能力強化"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "和平点 +50000",
+          "en": "Peace +50,000",
+          "ja": "ピース +50000",
+          "doneZh": "已执行：和平点 +50000",
+          "doneEn": "Applied: Peace +50,000",
+          "doneJa": "適用しました：ピース +50000",
+          "system4": {
+            "addPeace": 50000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "回满能量并开启 Boost",
+          "en": "Full Energy & Boost",
+          "ja": "エネルギー全快・ブースト",
+          "doneZh": "已执行：回满能量并开启 Boost",
+          "doneEn": "Applied: Full Energy & Boost",
+          "doneJa": "適用しました：エネルギー全快・ブースト",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "全属性一键强化",
+          "en": "Boost All Stats",
+          "ja": "全ステータス強化",
+          "doneZh": "已执行：全属性一键强化",
+          "doneEn": "Applied: Boost All Stats",
+          "doneJa": "適用しました：全ステータス強化",
+          "system4": {
+            "cheat": "boostAll"
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "peace",
+          "zh": "和平点",
+          "en": "Peace",
+          "ja": "ピース"
+        },
+        {
+          "key": "love",
+          "zh": "爱情",
+          "en": "Love",
+          "ja": "愛情"
+        },
+        {
+          "key": "libido",
+          "zh": "Libido",
+          "en": "Libido",
+          "ja": "リビドー"
+        },
+        {
+          "key": "energy",
+          "zh": "能量",
+          "en": "Energy",
+          "ja": "エネルギー"
+        },
+        {
+          "key": "shield",
+          "zh": "护盾",
+          "en": "Shield",
+          "ja": "シールド"
+        },
+        {
+          "key": "atk",
+          "zh": "攻击",
+          "en": "ATK",
+          "ja": "攻撃"
+        },
+        {
+          "key": "def",
+          "zh": "防御",
+          "en": "DEF",
+          "ja": "防御"
+        },
+        {
+          "key": "spd",
+          "zh": "速度",
+          "en": "SPD",
+          "ja": "速度"
+        }
+      ],
+      "charFields": [],
+      "charBoost": {},
+      "summary": [
+        {
+          "key": "peace",
+          "zh": "和平",
+          "en": "Peace",
+          "ja": "P"
+        },
+        {
+          "key": "energy",
+          "zh": "能量",
+          "en": "EN",
+          "ja": "EN"
+        }
+      ]
+    },
+    {
+      "id": "ixseal",
+      "name": "イクシール / Ixseal",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "女主满 HP 与能量",
+          "en": "Full HP & Energy",
+          "ja": "ヒロインHP・エネルギー最大"
+        },
+        {
+          "bit": 2,
+          "zh": "清除污染度",
+          "en": "Zero Pollution",
+          "ja": "汚染度ゼロ"
+        },
+        {
+          "bit": 4,
+          "zh": "女主满好感度",
+          "en": "Max Favorability",
+          "ja": "好感度最大"
+        },
+        {
+          "bit": 8,
+          "zh": "无限魔石板",
+          "en": "Infinite Magic Plates",
+          "ja": "マジックプレート無限"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "魔石板拉满 (12)",
+          "en": "Max Magic Plates (12)",
+          "ja": "マジックプレート最大 (12)",
+          "doneZh": "已执行：魔石板拉满 (12)",
+          "doneEn": "Applied: Max Magic Plates (12)",
+          "doneJa": "適用しました：マジックプレート最大 (12)",
+          "system4": {
+            "gold": 12
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员回满 HP/能量并清除污染",
+          "en": "Full Heal & Purify",
+          "ja": "全員全回復・汚染除去",
+          "doneZh": "已执行：全员回满 HP/能量并清除污染",
+          "doneEn": "Applied: Full Heal & Purify",
+          "doneJa": "適用しました：全員全回復・汚染除去",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "能源与魔石板拉满",
+          "en": "Max Energy & Magic Plates",
+          "ja": "エネルギー・魔石板最大",
+          "doneZh": "已执行：能源与魔石板拉满",
+          "doneEn": "Applied: Max Energy & Magic Plates",
+          "doneJa": "適用しました：エネルギー・魔石板最大",
+          "system4": {
+            "cheat": "maxItems"
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "hp": 999,
+              "hpMax": 999,
+              "atk": 999,
+              "def": 999,
+              "spd": 999,
+              "energy": 100,
+              "love": 999,
+              "pollute": 0
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "gold",
+          "zh": "魔石板",
+          "en": "Magic Plates",
+          "ja": "マジックプレート"
+        },
+        {
+          "key": "energy",
+          "zh": "能源",
+          "en": "Energy",
+          "ja": "エネルギー"
+        }
+      ],
+      "charFields": [
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "hpMax",
+          "zh": "最大 HP",
+          "en": "Max HP",
+          "ja": "最大 HP"
+        },
+        {
+          "key": "atk",
+          "zh": "攻击",
+          "en": "ATK",
+          "ja": "攻撃"
+        },
+        {
+          "key": "def",
+          "zh": "防御",
+          "en": "DEF",
+          "ja": "防御"
+        },
+        {
+          "key": "spd",
+          "zh": "速度",
+          "en": "SPD",
+          "ja": "速度"
+        },
+        {
+          "key": "energy",
+          "zh": "能量",
+          "en": "Energy",
+          "ja": "エネルギー"
+        },
+        {
+          "key": "love",
+          "zh": "好感度",
+          "en": "Affection",
+          "ja": "好感度"
+        },
+        {
+          "key": "pollute",
+          "zh": "污染度",
+          "en": "Pollution",
+          "ja": "汚染度"
+        }
+      ],
+      "charBoost": {
+        "hp": 999,
+        "hpMax": 999,
+        "atk": 999,
+        "def": 999,
+        "spd": 999,
+        "energy": 100,
+        "love": 999,
+        "pollute": 0
+      },
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "魔石",
+          "en": "Plate",
+          "ja": "板"
+        },
+        {
+          "key": "energy",
+          "zh": "能源",
+          "en": "EN",
+          "ja": "EN"
+        }
+      ]
+    },
+    {
+      "id": "pascha3",
+      "name": "パステルチャイム3 / Pastel Chime 3",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "无限金钱",
+          "en": "Infinite Gold",
+          "ja": "所持金無限"
+        },
+        {
+          "bit": 2,
+          "zh": "无限行动点数",
+          "en": "Infinite AP",
+          "ja": "行動P無限"
+        },
+        {
+          "bit": 4,
+          "zh": "全员满 HP/SP 与士气",
+          "en": "Full HP/SP & Tension",
+          "ja": "全員HP・SP・テンション最大"
+        },
+        {
+          "bit": 8,
+          "zh": "女主满好感度",
+          "en": "Max Favorability",
+          "ja": "ヒロイン好感度最大"
+        },
+        {
+          "bit": 16,
+          "zh": "无限消耗品",
+          "en": "Infinite Items",
+          "ja": "アイテム無限"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱 +10 万",
+          "en": "Gold +100K",
+          "ja": "所持金 +10万",
+          "doneZh": "已执行：金钱 +10 万",
+          "doneEn": "Applied: Gold +100K",
+          "doneJa": "適用しました：所持金 +10万",
+          "system4": {
+            "addGold": 100000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "金钱设为 9999999",
+          "en": "Set Gold 9,999,999",
+          "ja": "所持金 9999999",
+          "doneZh": "已执行：金钱设为 9999999",
+          "doneEn": "Applied: Set Gold 9,999,999",
+          "doneJa": "適用しました：所持金 9999999",
+          "system4": {
+            "gold": 9999999
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员回满 HP/SP 与 AP",
+          "en": "Full Heal & AP",
+          "ja": "全員HP・SP・AP全回復",
+          "doneZh": "已执行：全员回满 HP/SP 与 AP",
+          "doneEn": "Applied: Full Heal & AP",
+          "doneJa": "適用しました：全員HP・SP・AP全回復",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "持有道具补满 99",
+          "en": "Refill Held Items to 99",
+          "ja": "所持アイテム99補充",
+          "doneZh": "已执行：持有道具补满 99",
+          "doneEn": "Applied: Refill Held Items to 99",
+          "doneJa": "適用しました：所持アイテム99補充",
+          "system4": {
+            "cheat": "maxItems"
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "lv": 99,
+              "bp": 999,
+              "hp": 9999,
+              "sp": 999
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "gold",
+          "zh": "金钱",
+          "en": "Gold",
+          "ja": "所持金"
+        },
+        {
+          "key": "ap",
+          "zh": "行动点",
+          "en": "AP",
+          "ja": "行動力"
+        }
+      ],
+      "charFields": [
+        {
+          "key": "lv",
+          "zh": "等级",
+          "en": "Level",
+          "ja": "レベル"
+        },
+        {
+          "key": "exp",
+          "zh": "经验",
+          "en": "EXP",
+          "ja": "経験値"
+        },
+        {
+          "key": "bp",
+          "zh": "BP",
+          "en": "BP",
+          "ja": "BP"
+        },
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "sp",
+          "zh": "当前 SP",
+          "en": "Current SP",
+          "ja": "現在 SP"
+        }
+      ],
+      "charBoost": {
+        "lv": 99,
+        "bp": 999,
+        "hp": 9999,
+        "sp": 999
+      },
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "ap",
+          "zh": "AP",
+          "en": "AP",
+          "ja": "AP"
+        }
+      ]
+    },
+    {
+      "id": "haharanman",
+      "name": "母爛漫 / Haharanman",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "无限行动点数",
+          "en": "Infinite AP",
+          "ja": "行動P無限"
+        },
+        {
+          "bit": 2,
+          "zh": "满精神与恢复点",
+          "en": "Max Mental & Refresh",
+          "ja": "メンタル・回復P最大"
+        },
+        {
+          "bit": 4,
+          "zh": "开启免消耗与经验加成",
+          "en": "No Spend & EXP Boost",
+          "ja": "消費無効・経験値UP"
+        },
+        {
+          "bit": 8,
+          "zh": "解除时段与行动限制",
+          "en": "Remove Restrictions",
+          "ja": "時間帯・制限解除"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "回满行动点与精神",
+          "en": "Full AP & Mental",
+          "ja": "行動P・メンタル全回復",
+          "doneZh": "已执行：回满行动点与精神",
+          "doneEn": "Applied: Full AP & Mental",
+          "doneJa": "適用しました：行動P・メンタル全回復",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "开启全部官方辅助",
+          "en": "Enable All Assists",
+          "ja": "全アシスト機能有効化",
+          "doneZh": "已执行：开启全部官方辅助",
+          "doneEn": "Applied: Enable All Assists",
+          "doneJa": "適用しました：全アシスト機能有効化",
+          "system4": {
+            "cheat": "boostAll"
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "ap",
+          "zh": "行动点",
+          "en": "AP",
+          "ja": "行動力"
+        },
+        {
+          "key": "lv",
+          "zh": "等级",
+          "en": "Level",
+          "ja": "レベル"
+        },
+        {
+          "key": "exp",
+          "zh": "经验",
+          "en": "EXP",
+          "ja": "経験値"
+        },
+        {
+          "key": "mental",
+          "zh": "精神力",
+          "en": "Mental",
+          "ja": "メンタル"
+        },
+        {
+          "key": "refresh",
+          "zh": "恢复点数",
+          "en": "Refresh Point",
+          "ja": "リフレッシュP"
+        },
+        {
+          "key": "days",
+          "zh": "剩余天数",
+          "en": "Days Left",
+          "ja": "残り日数"
+        }
+      ],
+      "charFields": [],
+      "charBoost": {},
+      "summary": [
+        {
+          "key": "ap",
+          "zh": "AP",
+          "en": "AP",
+          "ja": "AP"
+        },
+        {
+          "key": "mental",
+          "zh": "精神",
+          "en": "Mental",
+          "ja": "心"
+        }
+      ]
+    },
+    {
+      "id": "tsumamigui3",
+      "name": "妻みぐい3 / Tsumamigui 3",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "无限金钱",
+          "en": "Infinite Gold",
+          "ja": "所持金無限"
+        },
+        {
+          "bit": 2,
+          "zh": "无限精力",
+          "en": "Infinite Energy",
+          "ja": "精力無限"
+        },
+        {
+          "bit": 4,
+          "zh": "清除情敌痕迹",
+          "en": "Clear Rival Traces",
+          "ja": "ライバル値ゼロ"
+        },
+        {
+          "bit": 8,
+          "zh": "无限消耗品",
+          "en": "Infinite Items",
+          "ja": "アイテム無限"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱 +10 万",
+          "en": "Gold +100K",
+          "ja": "所持金 +10万",
+          "doneZh": "已执行：金钱 +10 万",
+          "doneEn": "Applied: Gold +100K",
+          "doneJa": "適用しました：所持金 +10万",
+          "system4": {
+            "addGold": 100000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "金钱设为 999999",
+          "en": "Set Gold 999,999",
+          "ja": "所持金 999999",
+          "doneZh": "已执行：金钱设为 999999",
+          "doneEn": "Applied: Set Gold 999,999",
+          "doneJa": "適用しました：所持金 999999",
+          "system4": {
+            "gold": 999999
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "回满精力并清除情敌",
+          "en": "Full Energy & Clear Rival",
+          "ja": "精力全快・ライバル除去",
+          "doneZh": "已执行：回满精力并清除情敌",
+          "doneEn": "Applied: Full Energy & Clear Rival",
+          "doneJa": "適用しました：精力全快・ライバル除去",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "持有道具补满 99",
+          "en": "Refill Held Items to 99",
+          "ja": "所持アイテム99補充",
+          "doneZh": "已执行：持有道具补满 99",
+          "doneEn": "Applied: Refill Held Items to 99",
+          "doneJa": "適用しました：所持アイテム99補充",
+          "system4": {
+            "cheat": "maxItems"
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "lv": 10,
+              "love": 999,
+              "rival": 0
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "gold",
+          "zh": "金钱",
+          "en": "Gold",
+          "ja": "所持金"
+        },
+        {
+          "key": "energy",
+          "zh": "精力",
+          "en": "Energy",
+          "ja": "精力"
+        }
+      ],
+      "charFields": [
+        {
+          "key": "lv",
+          "zh": "等级",
+          "en": "Level",
+          "ja": "レベル"
+        },
+        {
+          "key": "love",
+          "zh": "好感度",
+          "en": "Affection",
+          "ja": "好感度"
+        },
+        {
+          "key": "seed",
+          "zh": "主角进度",
+          "en": "Seed",
+          "ja": "進行値"
+        },
+        {
+          "key": "rival",
+          "zh": "情敌值",
+          "en": "Rival",
+          "ja": "敵値"
+        }
+      ],
+      "charBoost": {
+        "lv": 10,
+        "love": 999,
+        "rival": 0
+      },
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "energy",
+          "zh": "精力",
+          "en": "EN",
+          "ja": "精力"
+        }
+      ]
+    },
+    {
+      "id": "maman",
+      "name": "は〜とふるママン / Heartful Maman",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "无限道具",
+          "en": "Infinite Items",
+          "ja": "アイテム無限"
+        },
+        {
+          "bit": 2,
+          "zh": "满野性与心情",
+          "en": "Max Wild & Humor",
+          "ja": "ワイルド・機嫌最大"
+        },
+        {
+          "bit": 4,
+          "zh": "女主满好感度",
+          "en": "Max Fondness",
+          "ja": "好感度最大"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "补满道具与心情",
+          "en": "Refill Items & Humor",
+          "ja": "アイテム・機嫌全快",
+          "doneZh": "已执行：补满道具与心情",
+          "doneEn": "Applied: Refill Items & Humor",
+          "doneJa": "適用しました：アイテム・機嫌全快",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全属性与好感强化",
+          "en": "Boost All & Fondness",
+          "ja": "全能力・好感度最大",
+          "doneZh": "已执行：全属性与好感强化",
+          "doneEn": "Applied: Boost All & Fondness",
+          "doneJa": "適用しました：全能力・好感度最大",
+          "system4": {
+            "cheat": "boostAll"
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "condom",
+          "zh": "道具数",
+          "en": "Items",
+          "ja": "アイテム数"
+        },
+        {
+          "key": "wild",
+          "zh": "野性度",
+          "en": "Wild",
+          "ja": "ワイルド"
+        },
+        {
+          "key": "mcon",
+          "zh": "恋母度",
+          "en": "Mother Complex",
+          "ja": "マザコン度"
+        },
+        {
+          "key": "humor",
+          "zh": "心情",
+          "en": "Humor",
+          "ja": "機嫌"
+        }
+      ],
+      "charFields": [],
+      "charBoost": {},
+      "summary": [
+        {
+          "key": "condom",
+          "zh": "道具",
+          "en": "Item",
+          "ja": "道具"
+        },
+        {
+          "key": "wild",
+          "zh": "野性",
+          "en": "Wild",
+          "ja": "W"
+        }
+      ]
+    },
+    {
+      "id": "haruka",
+      "name": "超昂閃忍ハルカ / Beat Blades Haruka",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "我方满障壁与淫力",
+          "en": "Full Barrier HP & Energy",
+          "ja": "味方障壁・淫力最大"
+        },
+        {
+          "bit": 2,
+          "zh": "敌方 1 HP 秒杀",
+          "en": "Enemy 1 HP",
+          "ja": "敵HP1・一撃撃破"
+        },
+        {
+          "bit": 4,
+          "zh": "行动骰子满 (8)",
+          "en": "Max Action Dice (8)",
+          "ja": "サイコロ数最大 (8)"
+        },
+        {
+          "bit": 8,
+          "zh": "和平度锁定 100",
+          "en": "Lock Peace at 100",
+          "ja": "ピースポイント100固定"
+        },
+        {
+          "bit": 16,
+          "zh": "鬼畜度锁定 0",
+          "en": "Lock Dark Point at 0",
+          "ja": "鬼畜度ゼロ固定"
+        },
+        {
+          "bit": 32,
+          "zh": "女主满好感度",
+          "en": "Max Affection",
+          "ja": "ヒロイン好感度最大"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "全员回满障壁与淫力",
+          "en": "Full Heal & Energy",
+          "ja": "全員障壁・淫力全回復",
+          "doneZh": "已执行：全员回满障壁与淫力",
+          "doneEn": "Applied: Full Heal & Energy",
+          "doneJa": "適用しました：全員障壁・淫力全回復",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "敌方 HP 设为 1",
+          "en": "Set Enemy HP to 1",
+          "ja": "敵HPを1にする",
+          "doneZh": "已执行：敌方 HP 设为 1",
+          "doneEn": "Applied: Set Enemy HP to 1",
+          "doneJa": "適用しました：敵HPを1にする",
+          "system4": {
+            "cheat": "enemy1Hp"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "和平度 100 且鬼畜度清零",
+          "en": "Max Peace & Zero Dark",
+          "ja": "ピース100・鬼畜度0",
+          "doneZh": "已执行：和平度 100 且鬼畜度清零",
+          "doneEn": "Applied: Max Peace & Zero Dark",
+          "doneJa": "適用しました：ピース100・鬼畜度0",
+          "system4": {
+            "peace": 100,
+            "dark": 0
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "清除败北与凌辱计数",
+          "en": "Clear Defeat & Abuse Counts",
+          "ja": "敗北・凌辱回数クリア",
+          "doneZh": "已执行：清除败北与凌辱计数",
+          "doneEn": "Applied: Clear Defeat & Abuse Counts",
+          "doneJa": "適用しました：敗北・凌辱回数クリア",
+          "system4": {
+            "cheat": "clearDefeats"
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "hp": 99,
+              "hpMax": 99,
+              "energy": 99,
+              "love": 99,
+              "atk": 99,
+              "def": 99,
+              "spd": 99,
+              "border": 10
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "sai",
+          "zh": "行动骰子",
+          "en": "Dice",
+          "ja": "サイコロ"
+        },
+        {
+          "key": "peace",
+          "zh": "和平度",
+          "en": "Peace",
+          "ja": "ピース"
+        },
+        {
+          "key": "dark",
+          "zh": "鬼畜度",
+          "en": "Dark",
+          "ja": "鬼畜度"
+        },
+        {
+          "key": "libido",
+          "zh": "欲求度",
+          "en": "Libido",
+          "ja": "リビドー"
+        },
+        {
+          "key": "days",
+          "zh": "期限天数",
+          "en": "Limit Days",
+          "ja": "リミット日数"
+        }
+      ],
+      "charFields": [
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "hpMax",
+          "zh": "最大 HP",
+          "en": "Max HP",
+          "ja": "最大 HP"
+        },
+        {
+          "key": "energy",
+          "zh": "淫力",
+          "en": "Energy",
+          "ja": "淫力"
+        },
+        {
+          "key": "love",
+          "zh": "好感度",
+          "en": "Affection",
+          "ja": "好感度"
+        },
+        {
+          "key": "atk",
+          "zh": "攻击",
+          "en": "ATK",
+          "ja": "攻撃"
+        },
+        {
+          "key": "def",
+          "zh": "防御",
+          "en": "DEF",
+          "ja": "防御"
+        },
+        {
+          "key": "spd",
+          "zh": "反应",
+          "en": "Reaction",
+          "ja": "反応力"
+        },
+        {
+          "key": "border",
+          "zh": "恋爱值",
+          "en": "Romance",
+          "ja": "恋愛値"
+        }
+      ],
+      "charBoost": {
+        "hp": 99,
+        "hpMax": 99,
+        "energy": 99,
+        "love": 99,
+        "atk": 99,
+        "def": 99,
+        "spd": 99,
+        "border": 10
+      },
+      "summary": [
+        {
+          "key": "sai",
+          "zh": "骰子",
+          "en": "Dice",
+          "ja": "賽"
+        },
+        {
+          "key": "peace",
+          "zh": "和平",
+          "en": "Peace",
+          "ja": "P"
+        },
+        {
+          "key": "dark",
+          "zh": "鬼畜",
+          "en": "Dark",
+          "ja": "鬼"
+        }
+      ]
+    },
+    {
+      "id": "pastelchime2",
+      "name": "ぱすてるチャイムContinue / Pastel Chime Continue",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "全员满 HP/MP/CP",
+          "en": "Party Full HP/MP/CP",
+          "ja": "全員HP・MP・CP最大"
+        },
+        {
+          "bit": 2,
+          "zh": "敌方 1 HP 秒杀",
+          "en": "Enemy 1 HP",
+          "ja": "敵全員HP1"
+        },
+        {
+          "bit": 4,
+          "zh": "迷宫时间冻结",
+          "en": "Freeze Dungeon Timer",
+          "ja": "迷宮時間停止"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱 +10 万",
+          "en": "Gold +100K",
+          "ja": "所持金 +10万",
+          "doneZh": "已执行：金钱 +10 万",
+          "doneEn": "Applied: Gold +100K",
+          "doneJa": "適用しました：所持金 +10万",
+          "system4": {
+            "addGold": 100000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "金钱设为 9999999",
+          "en": "Set Gold 9,999,999",
+          "ja": "所持金 9999999",
+          "doneZh": "已执行：金钱设为 9999999",
+          "doneEn": "Applied: Set Gold 9,999,999",
+          "doneJa": "適用しました：所持金 9999999",
+          "system4": {
+            "gold": 9999999
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "学分 +100",
+          "en": "Credits +100",
+          "ja": "単位 +100",
+          "doneZh": "已执行：学分 +100",
+          "doneEn": "Applied: Credits +100",
+          "doneJa": "適用しました：単位 +100",
+          "system4": {
+            "addCredits": 100
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "全员回满 HP/MP/CP",
+          "en": "Full Heal HP/MP/CP",
+          "ja": "全員HP・MP・CP全回復",
+          "doneZh": "已执行：全员回满 HP/MP/CP",
+          "doneEn": "Applied: Full Heal HP/MP/CP",
+          "doneJa": "適用しました：全員HP・MP・CP全回復",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "敌方 HP 设为 1",
+          "en": "Enemy HP = 1",
+          "ja": "敵HPを1にする",
+          "doneZh": "已执行：敌方 HP 设为 1",
+          "doneEn": "Applied: Enemy HP = 1",
+          "doneJa": "適用しました：敵HPを1にする",
+          "system4": {
+            "cheat": "enemy1Hp"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "已持有道具补满 99",
+          "en": "Refill Held Items to 99",
+          "ja": "所持アイテム99補充",
+          "doneZh": "已执行：已持有道具补满 99",
+          "doneEn": "Applied: Refill Held Items to 99",
+          "doneJa": "適用しました：所持アイテム99補充",
+          "system4": {
+            "cheat": "maxItems"
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全女主好感与恋爱值拉满",
+          "en": "Max Heroine Affection & Romance",
+          "ja": "全ヒロイン好感・恋愛値最大",
+          "doneZh": "已执行：全女主好感与恋爱值拉满",
+          "doneEn": "Applied: Max Heroine Affection & Romance",
+          "doneJa": "適用しました：全ヒロイン好感・恋愛値最大",
+          "system4": {
+            "cheat": "maxAffection"
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "lv": 50,
+              "hp": 9999,
+              "hpMax": 9999,
+              "mp": 999,
+              "mpMax": 999,
+              "cp": 999,
+              "cpMax": 999,
+              "atk": 999,
+              "spd": 999,
+              "mag": 999,
+              "hit": 999
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "gold",
+          "zh": "金钱",
+          "en": "Gold",
+          "ja": "所持金"
+        },
+        {
+          "key": "credits",
+          "zh": "学分",
+          "en": "Credits",
+          "ja": "単位"
+        }
+      ],
+      "charFields": [
+        {
+          "key": "lv",
+          "zh": "等级",
+          "en": "Level",
+          "ja": "レベル"
+        },
+        {
+          "key": "exp",
+          "zh": "经验",
+          "en": "EXP",
+          "ja": "経験値"
+        },
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "hpMax",
+          "zh": "最大 HP",
+          "en": "Max HP",
+          "ja": "最大 HP"
+        },
+        {
+          "key": "mp",
+          "zh": "当前 MP",
+          "en": "Current MP",
+          "ja": "現在 MP"
+        },
+        {
+          "key": "mpMax",
+          "zh": "最大 MP",
+          "en": "Max MP",
+          "ja": "最大 MP"
+        },
+        {
+          "key": "cp",
+          "zh": "当前 CP",
+          "en": "Current CP",
+          "ja": "現在 CP"
+        },
+        {
+          "key": "cpMax",
+          "zh": "最大 CP",
+          "en": "Max CP",
+          "ja": "最大 CP"
+        },
+        {
+          "key": "atk",
+          "zh": "攻击",
+          "en": "ATK",
+          "ja": "攻撃"
+        },
+        {
+          "key": "spd",
+          "zh": "速度",
+          "en": "SPD",
+          "ja": "速度"
+        },
+        {
+          "key": "mag",
+          "zh": "魔力",
+          "en": "MAG",
+          "ja": "魔力"
+        },
+        {
+          "key": "hit",
+          "zh": "命中",
+          "en": "HIT",
+          "ja": "命中"
+        },
+        {
+          "key": "love",
+          "zh": "好感度",
+          "en": "Affection",
+          "ja": "好感度"
+        },
+        {
+          "key": "romance",
+          "zh": "恋爱值",
+          "en": "Romance",
+          "ja": "恋愛値"
+        },
+        {
+          "key": "credits",
+          "zh": "学分",
+          "en": "Credits",
+          "ja": "単位"
+        }
+      ],
+      "charBoost": {
+        "lv": 50,
+        "hp": 9999,
+        "hpMax": 9999,
+        "mp": 999,
+        "mpMax": 999,
+        "cp": 999,
+        "cpMax": 999,
+        "atk": 999,
+        "spd": 999,
+        "mag": 999,
+        "hit": 999
+      },
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "credits",
+          "zh": "学分",
+          "en": "Credits",
+          "ja": "単位"
+        }
+      ]
+    },
+    {
+      "id": "paschacpp",
+      "name": "ぱすてるチャイムContinue++ / Pastel Chime Continue++",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "全员满 HP/MP/CP",
+          "en": "Party Full HP/MP/CP",
+          "ja": "全員HP・MP・CP最大"
+        },
+        {
+          "bit": 2,
+          "zh": "敌方 1 HP 秒杀",
+          "en": "Enemy 1 HP",
+          "ja": "敵全員HP1"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱 +10 万",
+          "en": "Gold +100K",
+          "ja": "所持金 +10万",
+          "doneZh": "已执行：金钱 +10 万",
+          "doneEn": "Applied: Gold +100K",
+          "doneJa": "適用しました：所持金 +10万",
+          "system4": {
+            "addGold": 100000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "金钱设为 9999999",
+          "en": "Set Gold 9,999,999",
+          "ja": "所持金 9999999",
+          "doneZh": "已执行：金钱设为 9999999",
+          "doneEn": "Applied: Set Gold 9,999,999",
+          "doneJa": "適用しました：所持金 9999999",
+          "system4": {
+            "gold": 9999999
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "学分 +100",
+          "en": "Credits +100",
+          "ja": "単位 +100",
+          "doneZh": "已执行：学分 +100",
+          "doneEn": "Applied: Credits +100",
+          "doneJa": "適用しました：単位 +100",
+          "system4": {
+            "addCredits": 100
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "全员回满 HP/MP/CP",
+          "en": "Full Heal HP/MP/CP",
+          "ja": "全員HP・MP・CP全回復",
+          "doneZh": "已执行：全员回满 HP/MP/CP",
+          "doneEn": "Applied: Full Heal HP/MP/CP",
+          "doneJa": "適用しました：全員HP・MP・CP全回復",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "敌方 HP 设为 1",
+          "en": "Enemy HP = 1",
+          "ja": "敵HPを1にする",
+          "doneZh": "已执行：敌方 HP 设为 1",
+          "doneEn": "Applied: Enemy HP = 1",
+          "doneJa": "適用しました：敵HPを1にする",
+          "system4": {
+            "cheat": "enemy1Hp"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "已持有道具补满 99",
+          "en": "Refill Held Items to 99",
+          "ja": "所持アイテム99補充",
+          "doneZh": "已执行：已持有道具补满 99",
+          "doneEn": "Applied: Refill Held Items to 99",
+          "doneJa": "適用しました：所持アイテム99補充",
+          "system4": {
+            "cheat": "maxItems"
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全女主好感与恋爱值拉满",
+          "en": "Max Heroine Affection & Romance",
+          "ja": "全ヒロイン好感・恋愛値最大",
+          "doneZh": "已执行：全女主好感与恋爱值拉满",
+          "doneEn": "Applied: Max Heroine Affection & Romance",
+          "doneJa": "適用しました：全ヒロイン好感・恋愛値最大",
+          "system4": {
+            "cheat": "maxAffection"
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "lv": 50,
+              "hp": 9999,
+              "hpMax": 9999,
+              "mp": 999,
+              "mpMax": 999,
+              "cp": 999,
+              "cpMax": 999,
+              "atk": 999,
+              "spd": 999,
+              "mag": 999,
+              "hit": 999
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "gold",
+          "zh": "金钱",
+          "en": "Gold",
+          "ja": "所持金"
+        },
+        {
+          "key": "credits",
+          "zh": "学分",
+          "en": "Credits",
+          "ja": "単位"
+        }
+      ],
+      "charFields": [
+        {
+          "key": "lv",
+          "zh": "等级",
+          "en": "Level",
+          "ja": "レベル"
+        },
+        {
+          "key": "exp",
+          "zh": "经验",
+          "en": "EXP",
+          "ja": "経験値"
+        },
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "hpMax",
+          "zh": "最大 HP",
+          "en": "Max HP",
+          "ja": "最大 HP"
+        },
+        {
+          "key": "mp",
+          "zh": "当前 MP",
+          "en": "Current MP",
+          "ja": "現在 MP"
+        },
+        {
+          "key": "mpMax",
+          "zh": "最大 MP",
+          "en": "Max MP",
+          "ja": "最大 MP"
+        },
+        {
+          "key": "cp",
+          "zh": "当前 CP",
+          "en": "Current CP",
+          "ja": "現在 CP"
+        },
+        {
+          "key": "cpMax",
+          "zh": "最大 CP",
+          "en": "Max CP",
+          "ja": "最大 CP"
+        },
+        {
+          "key": "atk",
+          "zh": "攻击",
+          "en": "ATK",
+          "ja": "攻撃"
+        },
+        {
+          "key": "spd",
+          "zh": "速度",
+          "en": "SPD",
+          "ja": "速度"
+        },
+        {
+          "key": "mag",
+          "zh": "魔力",
+          "en": "MAG",
+          "ja": "魔力"
+        },
+        {
+          "key": "hit",
+          "zh": "命中",
+          "en": "HIT",
+          "ja": "命中"
+        },
+        {
+          "key": "love",
+          "zh": "好感度",
+          "en": "Affection",
+          "ja": "好感度"
+        },
+        {
+          "key": "romance",
+          "zh": "恋爱值",
+          "en": "Romance",
+          "ja": "恋愛値"
+        },
+        {
+          "key": "credits",
+          "zh": "学分",
+          "en": "Credits",
+          "ja": "単位"
+        }
+      ],
+      "charBoost": {
+        "lv": 50,
+        "hp": 9999,
+        "hpMax": 9999,
+        "mp": 999,
+        "mpMax": 999,
+        "cp": 999,
+        "cpMax": 999,
+        "atk": 999,
+        "spd": 999,
+        "mag": 999,
+        "hit": 999
+      },
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "credits",
+          "zh": "学分",
+          "en": "Credits",
+          "ja": "単位"
+        }
+      ]
+    },
+    {
+      "id": "dalkgaiden",
+      "name": "DALK外伝 / DALK Gaiden",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "全员满体力/移动/必杀",
+          "en": "Full HP, MOV & Special",
+          "ja": "全員体力・移動・必殺最大"
+        },
+        {
+          "bit": 2,
+          "zh": "敌方 1 HP 秒杀",
+          "en": "Enemy 1 HP",
+          "ja": "敵全員HP1"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "全员回满体力与行动",
+          "en": "Full Heal HP & Actions",
+          "ja": "全員体力・行動全回復",
+          "doneZh": "已执行：全员回满体力与行动",
+          "doneEn": "Applied: Full Heal HP & Actions",
+          "doneJa": "適用しました：全員体力・行動全回復",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "敌方 HP 设为 1",
+          "en": "Enemy HP = 1",
+          "ja": "敵HPを1にする",
+          "doneZh": "已执行：敌方 HP 设为 1",
+          "doneEn": "Applied: Enemy HP = 1",
+          "doneJa": "適用しました：敵HPを1にする",
+          "system4": {
+            "cheat": "enemy1Hp"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "重置当前回合为 1",
+          "en": "Reset Turn to 1",
+          "ja": "現在ターンを1にリセット",
+          "doneZh": "已执行：重置当前回合为 1",
+          "doneEn": "Applied: Reset Turn to 1",
+          "doneJa": "適用しました：現在ターンを1にリセット",
+          "system4": {
+            "cheat": "resetTurn"
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "lv": 50,
+              "hp": 9999,
+              "hpMax": 9999,
+              "atk": 999,
+              "def": 999,
+              "mag": 999,
+              "mdef": 999,
+              "hit": 999,
+              "eva": 999,
+              "mov": 20,
+              "movMax": 20,
+              "special": 99
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [],
+      "charFields": [
+        {
+          "key": "lv",
+          "zh": "等级",
+          "en": "Level",
+          "ja": "レベル"
+        },
+        {
+          "key": "exp",
+          "zh": "经验",
+          "en": "EXP",
+          "ja": "経験値"
+        },
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "hpMax",
+          "zh": "最大 HP",
+          "en": "Max HP",
+          "ja": "最大 HP"
+        },
+        {
+          "key": "atk",
+          "zh": "攻击",
+          "en": "ATK",
+          "ja": "攻撃"
+        },
+        {
+          "key": "def",
+          "zh": "防御",
+          "en": "DEF",
+          "ja": "防御"
+        },
+        {
+          "key": "mag",
+          "zh": "魔力",
+          "en": "MAG",
+          "ja": "魔力"
+        },
+        {
+          "key": "mdef",
+          "zh": "魔抵",
+          "en": "MDEF",
+          "ja": "魔抵力"
+        },
+        {
+          "key": "hit",
+          "zh": "命中",
+          "en": "HIT",
+          "ja": "命中"
+        },
+        {
+          "key": "eva",
+          "zh": "回避",
+          "en": "EVA",
+          "ja": "回避"
+        },
+        {
+          "key": "mov",
+          "zh": "移动",
+          "en": "MOV",
+          "ja": "移動"
+        },
+        {
+          "key": "movMax",
+          "zh": "最大移动",
+          "en": "Max MOV",
+          "ja": "最大移動"
+        },
+        {
+          "key": "special",
+          "zh": "必杀次数",
+          "en": "Special",
+          "ja": "必殺回数"
+        }
+      ],
+      "charBoost": {
+        "lv": 50,
+        "hp": 9999,
+        "hpMax": 9999,
+        "atk": 999,
+        "def": 999,
+        "mag": 999,
+        "mdef": 999,
+        "hit": 999,
+        "eva": 999,
+        "mov": 20,
+        "movMax": 20,
+        "special": 99
+      },
+      "summary": [
+        {
+          "key": "floor",
+          "zh": "层",
+          "en": "Fl",
+          "ja": "階"
+        },
+        {
+          "key": "turn",
+          "zh": "T",
+          "en": "T",
+          "ja": "T"
+        }
+      ]
+    },
+    {
+      "id": "dungeonsdolls",
+      "name": "Dungeons & Dolls",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "全员满 HP 并解麻痹",
+          "en": "Full HP & Cure Palsy",
+          "ja": "全員HP最大・麻痺解除"
+        },
+        {
+          "bit": 2,
+          "zh": "敌方 1 HP 秒杀",
+          "en": "Enemy 1 HP",
+          "ja": "敵HP1"
+        },
+        {
+          "bit": 4,
+          "zh": "禁止随机遇敌",
+          "en": "Disable Encounters",
+          "ja": "ランダムエンカウント無効"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "全员回满 HP 与槽位",
+          "en": "Full Heal HP & Gauges",
+          "ja": "全員HP・ゲージ全回復",
+          "doneZh": "已执行：全员回满 HP 与槽位",
+          "doneEn": "Applied: Full Heal HP & Gauges",
+          "doneJa": "適用しました：全員HP・ゲージ全回復",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "敌方 HP 设为 1",
+          "en": "Enemy HP = 1",
+          "ja": "敵HPを1にする",
+          "doneZh": "已执行：敌方 HP 设为 1",
+          "doneEn": "Applied: Enemy HP = 1",
+          "doneJa": "適用しました：敵HPを1にする",
+          "system4": {
+            "cheat": "enemy1Hp"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "解锁全部人偶",
+          "en": "Unlock All Dolls",
+          "ja": "全ドール解放",
+          "doneZh": "已执行：解锁全部人偶",
+          "doneEn": "Applied: Unlock All Dolls",
+          "doneJa": "適用しました：全ドール解放",
+          "system4": {
+            "cheat": "unlockDolls"
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "lv": 99,
+              "hp": 9999,
+              "hpMax": 9999,
+              "atk": 999
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [],
+      "charFields": [
+        {
+          "key": "lv",
+          "zh": "等级",
+          "en": "Level",
+          "ja": "レベル"
+        },
+        {
+          "key": "exp",
+          "zh": "经验",
+          "en": "EXP",
+          "ja": "経験値"
+        },
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "hpMax",
+          "zh": "最大 HP",
+          "en": "Max HP",
+          "ja": "最大 HP"
+        },
+        {
+          "key": "atk",
+          "zh": "攻击",
+          "en": "ATK",
+          "ja": "攻撃"
+        }
+      ],
+      "charBoost": {
+        "lv": 99,
+        "hp": 9999,
+        "hpMax": 9999,
+        "atk": 999
+      },
+      "summary": [
+        {
+          "key": "floor",
+          "zh": "层",
+          "en": "Fl",
+          "ja": "階"
+        },
+        {
+          "key": "cleanup",
+          "zh": "扫",
+          "en": "Clean",
+          "ja": "掃"
+        },
+        {
+          "key": "detox",
+          "zh": "净",
+          "en": "Detox",
+          "ja": "浄"
+        }
+      ]
+    },
+    {
+      "id": "shamanssanctuary",
+      "name": "しゃーまんず・さんくちゅあり / Shaman's Sanctuary",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "全员满体力/精神/气合",
+          "en": "Full HP, MP & Ki",
+          "ja": "全員体力・精神・気合最大"
+        },
+        {
+          "bit": 2,
+          "zh": "敌方 1 HP 秒杀",
+          "en": "Enemy 1 HP",
+          "ja": "敵全員HP1"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "共享经验 +50000",
+          "en": "Shared EXP +50,000",
+          "ja": "共有EXP +50000",
+          "doneZh": "已执行：共享经验 +50000",
+          "doneEn": "Applied: Shared EXP +50,000",
+          "doneJa": "適用しました：共有EXP +50000",
+          "system4": {
+            "addExp": 50000
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "共享经验设为 999999",
+          "en": "Set Shared EXP 999,999",
+          "ja": "共有EXP 999999",
+          "doneZh": "已执行：共享经验设为 999999",
+          "doneEn": "Applied: Set Shared EXP 999,999",
+          "doneJa": "適用しました：共有EXP 999999",
+          "system4": {
+            "exp": 999999
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员回满体力/精神/气合",
+          "en": "Full Heal HP, MP & Ki",
+          "ja": "全員体力・精神・気合全回復",
+          "doneZh": "已执行：全员回满体力/精神/气合",
+          "doneEn": "Applied: Full Heal HP, MP & Ki",
+          "doneJa": "適用しました：全員体力・精神・気合全回復",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "敌方 HP 设为 1",
+          "en": "Enemy HP = 1",
+          "ja": "敵HPを1にする",
+          "doneZh": "已执行：敌方 HP 设为 1",
+          "doneEn": "Applied: Enemy HP = 1",
+          "doneJa": "適用しました：敵HPを1にする",
+          "system4": {
+            "cheat": "enemy1Hp"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "hp": 9999,
+              "hpMax": 9999,
+              "mp": 999,
+              "mpMax": 999,
+              "ki": 999,
+              "kiMax": 999,
+              "atk": 999,
+              "mag": 999,
+              "def": 999,
+              "mdef": 999,
+              "hit": 999,
+              "eva": 999,
+              "act": 999,
+              "pts": 999
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "exp",
+          "zh": "共享经验",
+          "en": "Shared EXP",
+          "ja": "共有EXP"
+        }
+      ],
+      "charFields": [
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "hpMax",
+          "zh": "最大 HP",
+          "en": "Max HP",
+          "ja": "最大 HP"
+        },
+        {
+          "key": "mp",
+          "zh": "当前 MP",
+          "en": "Current MP",
+          "ja": "現在 MP"
+        },
+        {
+          "key": "mpMax",
+          "zh": "最大 MP",
+          "en": "Max MP",
+          "ja": "最大 MP"
+        },
+        {
+          "key": "ki",
+          "zh": "气合",
+          "en": "Ki",
+          "ja": "気合"
+        },
+        {
+          "key": "kiMax",
+          "zh": "气合上限",
+          "en": "Max Ki",
+          "ja": "気合上限"
+        },
+        {
+          "key": "atk",
+          "zh": "攻击",
+          "en": "ATK",
+          "ja": "攻撃"
+        },
+        {
+          "key": "mag",
+          "zh": "魔力",
+          "en": "MAG",
+          "ja": "魔力"
+        },
+        {
+          "key": "def",
+          "zh": "防御",
+          "en": "DEF",
+          "ja": "防御"
+        },
+        {
+          "key": "mdef",
+          "zh": "抵抗",
+          "en": "RES",
+          "ja": "抵抗力"
+        },
+        {
+          "key": "hit",
+          "zh": "命中",
+          "en": "HIT",
+          "ja": "命中"
+        },
+        {
+          "key": "eva",
+          "zh": "回避",
+          "en": "EVA",
+          "ja": "回避"
+        },
+        {
+          "key": "act",
+          "zh": "行动",
+          "en": "ACT",
+          "ja": "行動"
+        },
+        {
+          "key": "pts",
+          "zh": "加点",
+          "en": "Pts",
+          "ja": "振り分け"
+        }
+      ],
+      "charBoost": {
+        "hp": 9999,
+        "hpMax": 9999,
+        "mp": 999,
+        "mpMax": 999,
+        "ki": 999,
+        "kiMax": 999,
+        "atk": 999,
+        "mag": 999,
+        "def": 999,
+        "mdef": 999,
+        "hit": 999,
+        "eva": 999,
+        "act": 999,
+        "pts": 999
+      },
+      "summary": [
+        {
+          "key": "exp",
+          "zh": "经验",
+          "en": "EXP",
+          "ja": "EXP"
+        },
+        {
+          "key": "day",
+          "zh": "日",
+          "en": "Day",
+          "ja": "日"
+        }
+      ]
+    },
+    {
+      "id": "harukaninja",
+      "name": "疾風！？忍者大作戦 / Shippuu!? Ninja Daisakusen",
+      "engine": "system4",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "全员满 HP 与 SP",
+          "en": "Party Full HP & SP",
+          "ja": "全員HP・SP最大"
+        },
+        {
+          "bit": 2,
+          "zh": "敌方 1 HP 秒杀",
+          "en": "Enemy 1 HP",
+          "ja": "敵全員HP1"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "技能券 +100",
+          "en": "Tickets +100",
+          "ja": "スキルチケット +100",
+          "doneZh": "已执行：技能券 +100",
+          "doneEn": "Applied: Tickets +100",
+          "doneJa": "適用しました：スキルチケット +100",
+          "system4": {
+            "addTickets": 100
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "技能券设为 9999",
+          "en": "Set Tickets 9,999",
+          "ja": "スキルチケット 9999",
+          "doneZh": "已执行：技能券设为 9999",
+          "doneEn": "Applied: Set Tickets 9,999",
+          "doneJa": "適用しました：スキルチケット 9999",
+          "system4": {
+            "tickets": 9999
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员回满 HP 与 SP",
+          "en": "Full Heal HP & SP",
+          "ja": "全員HP・SP全回復",
+          "doneZh": "已执行：全员回满 HP 与 SP",
+          "doneEn": "Applied: Full Heal HP & SP",
+          "doneJa": "適用しました：全員HP・SP全回復",
+          "system4": {
+            "cheat": "fullHeal"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "敌方 HP 设为 1",
+          "en": "Enemy HP = 1",
+          "ja": "敵HPを1にする",
+          "doneZh": "已执行：敌方 HP 设为 1",
+          "doneEn": "Applied: Enemy HP = 1",
+          "doneJa": "適用しました：敵HPを1にする",
+          "system4": {
+            "cheat": "enemy1Hp"
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "技能与被动补满",
+          "en": "Max Skills & Passives",
+          "ja": "スキル・パッシブ最大補充",
+          "doneZh": "已执行：技能与被动补满",
+          "doneEn": "Applied: Max Skills & Passives",
+          "doneJa": "適用しました：スキル・パッシブ最大補充",
+          "system4": {
+            "cheat": "maxItems"
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "全员一键强化",
+          "en": "Boost All Characters",
+          "ja": "全員一括強化",
+          "doneZh": "已执行：全员一键强化",
+          "doneEn": "Applied: Boost All Characters",
+          "doneJa": "適用しました：全員一括強化",
+          "system4": {
+            "exCharEdit": {
+              "target": -1,
+              "lv": 99,
+              "hp": 9999,
+              "hpMax": 9999,
+              "sp": 999,
+              "spMax": 999,
+              "atk": 999,
+              "def": 999,
+              "spd": 999,
+              "skillSpace": 99
+            }
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "tickets",
+          "zh": "技能券",
+          "en": "Tickets",
+          "ja": "スキルチケット"
+        }
+      ],
+      "charFields": [
+        {
+          "key": "lv",
+          "zh": "等级",
+          "en": "Level",
+          "ja": "レベル"
+        },
+        {
+          "key": "exp",
+          "zh": "经验",
+          "en": "EXP",
+          "ja": "経験値"
+        },
+        {
+          "key": "hp",
+          "zh": "当前 HP",
+          "en": "Current HP",
+          "ja": "現在 HP"
+        },
+        {
+          "key": "hpMax",
+          "zh": "最大 HP",
+          "en": "Max HP",
+          "ja": "最大 HP"
+        },
+        {
+          "key": "sp",
+          "zh": "当前 SP",
+          "en": "Current SP",
+          "ja": "現在 SP"
+        },
+        {
+          "key": "spMax",
+          "zh": "最大 SP",
+          "en": "Max SP",
+          "ja": "最大 SP"
+        },
+        {
+          "key": "atk",
+          "zh": "攻击",
+          "en": "ATK",
+          "ja": "攻撃"
+        },
+        {
+          "key": "def",
+          "zh": "防御",
+          "en": "DEF",
+          "ja": "防御"
+        },
+        {
+          "key": "spd",
+          "zh": "速度",
+          "en": "SPD",
+          "ja": "速度"
+        },
+        {
+          "key": "skillSpace",
+          "zh": "技能槽",
+          "en": "Skill Space",
+          "ja": "スキル枠"
+        }
+      ],
+      "charBoost": {
+        "lv": 99,
+        "hp": 9999,
+        "hpMax": 9999,
+        "sp": 999,
+        "spMax": 999,
+        "atk": 999,
+        "def": 999,
+        "spd": 999,
+        "skillSpace": 99
+      },
+      "summary": [
+        {
+          "key": "tickets",
+          "zh": "券",
+          "en": "Tkt",
+          "ja": "券"
+        }
+      ]
+    },
+    {
+      "id": "daiakuji",
+      "name": "大悪司 / Daiakuji",
+      "engine": "system35",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "无限资金",
+          "en": "Infinite Gold",
+          "ja": "資金無限"
+        },
+        {
+          "bit": 2,
+          "zh": "债务清零",
+          "en": "Zero Debt",
+          "ja": "借金ゼロ"
+        },
+        {
+          "bit": 4,
+          "zh": "全员高体力",
+          "en": "Keep High HP",
+          "ja": "全員HP維持"
+        },
+        {
+          "bit": 8,
+          "zh": "满忠诚与人气",
+          "en": "Max Loyalty & Popularity",
+          "ja": "忠誠・人気最大"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "资金 +10000",
+          "en": "Gold +10,000",
+          "ja": "資金 +10000",
+          "doneZh": "已执行：资金 +10000",
+          "doneEn": "Applied: Gold +10,000",
+          "doneJa": "適用しました：資金 +10000",
+          "system4": null,
+          "system35": "da_gold_add=10000",
+          "highRisk": false
+        },
+        {
+          "zh": "资金设为 60000",
+          "en": "Max Gold (60,000)",
+          "ja": "資金 60000",
+          "doneZh": "已执行：资金设为 60000",
+          "doneEn": "Applied: Max Gold (60,000)",
+          "doneJa": "適用しました：資金 60000",
+          "system4": null,
+          "system35": "da_gold_max",
+          "highRisk": true
+        },
+        {
+          "zh": "债务清零",
+          "en": "Clear Debt",
+          "ja": "借金ゼロ",
+          "doneZh": "已执行：债务清零",
+          "doneEn": "Applied: Clear Debt",
+          "doneJa": "適用しました：借金ゼロ",
+          "system4": null,
+          "system35": "da_debt_zero",
+          "highRisk": true
+        },
+        {
+          "zh": "全员体力强化 999",
+          "en": "Boost All HP to 999",
+          "ja": "全員HP999強化",
+          "doneZh": "已执行：全员体力强化 999",
+          "doneEn": "Applied: Boost All HP to 999",
+          "doneJa": "適用しました：全員HP999強化",
+          "system4": null,
+          "system35": "da_hp_boost",
+          "highRisk": true
+        },
+        {
+          "zh": "满忠诚与店铺人气",
+          "en": "Max Loyalty & Popularity",
+          "ja": "忠誠・人気最大",
+          "doneZh": "已执行：满忠诚与店铺人气",
+          "doneEn": "Applied: Max Loyalty & Popularity",
+          "doneJa": "適用しました：忠誠・人気最大",
+          "system4": null,
+          "system35": "da_love_max",
+          "highRisk": true
+        },
+        {
+          "zh": "区域治安最佳",
+          "en": "Best Region Security",
+          "ja": "地域治安良好",
+          "doneZh": "已执行：区域治安最佳",
+          "doneEn": "Applied: Best Region Security",
+          "doneJa": "適用しました：地域治安良好",
+          "system4": null,
+          "system35": "da_security_max",
+          "highRisk": true
+        },
+        {
+          "zh": "解锁全部特殊道具",
+          "en": "Unlock All Special Items",
+          "ja": "特殊アイテム全解放",
+          "doneZh": "已执行：解锁全部特殊道具",
+          "doneEn": "Applied: Unlock All Special Items",
+          "doneJa": "適用しました：特殊アイテム全解放",
+          "system4": null,
+          "system35": "da_items_unlock",
+          "highRisk": true
+        }
+      ],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "资金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "debt",
+          "zh": "债务",
+          "en": "Debt",
+          "ja": "借"
+        }
+      ]
+    },
+    {
+      "id": "rance5d",
+      "name": "ランス5D / Rance 5D",
+      "engine": "system35",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "全员满 HP",
+          "en": "Party Full HP",
+          "ja": "全員HP最大"
+        },
+        {
+          "bit": 2,
+          "zh": "无限迷宫行动",
+          "en": "Infinite Actions",
+          "ja": "迷宮行動回数無限"
+        },
+        {
+          "bit": 4,
+          "zh": "道具满耐久",
+          "en": "Max Durability",
+          "ja": "持ち物耐久最大"
+        },
+        {
+          "bit": 8,
+          "zh": "金块与经验玉满额",
+          "en": "Max Gold & EXP Orbs",
+          "ja": "金塊・超経験玉99"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "全员回满 HP",
+          "en": "Full Heal Party",
+          "ja": "全員HP全回復",
+          "doneZh": "已执行：全员回满 HP",
+          "doneEn": "Applied: Full Heal Party",
+          "doneJa": "適用しました：全員HP全回復",
+          "system4": null,
+          "system35": "r5d_heal",
+          "highRisk": false
+        },
+        {
+          "zh": "全员能力大幅强化",
+          "en": "Boost All Stats",
+          "ja": "全員ステータス強化",
+          "doneZh": "已执行：全员能力大幅强化",
+          "doneEn": "Applied: Boost All Stats",
+          "doneJa": "適用しました：全員ステータス強化",
+          "system4": null,
+          "system35": "r5d_stats_boost",
+          "highRisk": true
+        },
+        {
+          "zh": "金块与经验玉补满 99",
+          "en": "99 Gold Bars & EXP Orbs",
+          "ja": "金塊・経験玉99",
+          "doneZh": "已执行：金块与经验玉补满 99",
+          "doneEn": "Applied: 99 Gold Bars & EXP Orbs",
+          "doneJa": "適用しました：金塊・経験玉99",
+          "system4": null,
+          "system35": "r5d_gold_exp",
+          "highRisk": true
+        },
+        {
+          "zh": "全女主好感度 100",
+          "en": "Max Heroine Affection",
+          "ja": "ヒロイン愛P最大",
+          "doneZh": "已执行：全女主好感度 100",
+          "doneEn": "Applied: Max Heroine Affection",
+          "doneJa": "適用しました：ヒロイン愛P最大",
+          "system4": null,
+          "system35": "r5d_love_max",
+          "highRisk": true
+        },
+        {
+          "zh": "道具耐久度补满 99",
+          "en": "Max Item Durability",
+          "ja": "持ち物耐久99",
+          "doneZh": "已执行：道具耐久度补满 99",
+          "doneEn": "Applied: Max Item Durability",
+          "doneJa": "適用しました：持ち物耐久99",
+          "system4": null,
+          "system35": "r5d_durability",
+          "highRisk": true
+        }
+      ],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": [
+        {
+          "key": "hp",
+          "zh": "HP",
+          "en": "HP",
+          "ja": "HP"
+        },
+        {
+          "key": "ap",
+          "zh": "行动",
+          "en": "AP",
+          "ja": "行"
+        }
+      ]
+    },
+    {
+      "id": "tsumamigui",
+      "name": "妻みぐい / Tsumamigui",
+      "engine": "system35",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "无限耐久力",
+          "en": "Infinite Stamina",
+          "ja": "耐久力無限"
+        },
+        {
+          "bit": 2,
+          "zh": "技巧等级全满",
+          "en": "Max Tech Levels",
+          "ja": "技巧レベル最大"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "耐久力设为 999",
+          "en": "Stamina = 999",
+          "ja": "耐久力 999",
+          "doneZh": "已执行：耐久力设为 999",
+          "doneEn": "Applied: Stamina = 999",
+          "doneJa": "適用しました：耐久力 999",
+          "system4": null,
+          "system35": "tm1_stamina_max",
+          "highRisk": true
+        },
+        {
+          "zh": "全技巧等级设为 10",
+          "en": "All Tech Lv 10",
+          "ja": "全技巧レベル10",
+          "doneZh": "已执行：全技巧等级设为 10",
+          "doneEn": "Applied: All Tech Lv 10",
+          "doneJa": "適用しました：全技巧レベル10",
+          "system4": null,
+          "system35": "tm1_tech_max",
+          "highRisk": true
+        },
+        {
+          "zh": "女主等级设为 10",
+          "en": "Heroine Lv 10",
+          "ja": "ヒロインレベル10",
+          "doneZh": "已执行：女主等级设为 10",
+          "doneEn": "Applied: Heroine Lv 10",
+          "doneJa": "適用しました：ヒロインレベル10",
+          "system4": null,
+          "system35": "tm1_heroine_max",
+          "highRisk": true
+        },
+        {
+          "zh": "经验值 +500",
+          "en": "EXP +500",
+          "ja": "経験値 +500",
+          "doneZh": "已执行：经验值 +500",
+          "doneEn": "Applied: EXP +500",
+          "doneJa": "適用しました：経験値 +500",
+          "system4": null,
+          "system35": "tm1_exp_add=500",
+          "highRisk": false
+        }
+      ],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": [
+        {
+          "key": "stamina",
+          "zh": "耐久",
+          "en": "Sta",
+          "ja": "耐久"
+        },
+        {
+          "key": "lv",
+          "zh": "Lv",
+          "en": "Lv",
+          "ja": "Lv"
+        }
+      ]
+    },
+    {
+      "id": "kichikuou",
+      "name": "鬼畜王ランス / Kichikuou Rance",
+      "engine": "system35",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "无限资金",
+          "en": "Infinite Gold",
+          "ja": "資金無限"
+        },
+        {
+          "bit": 2,
+          "zh": "我方无限行动",
+          "en": "Unlimited Actions",
+          "ja": "味方無限行動"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "资金 +1000（×10万G）",
+          "en": "Gold +1,000",
+          "ja": "資金 +1000",
+          "doneZh": "已执行：资金 +1000（×10万G）",
+          "doneEn": "Applied: Gold +1,000",
+          "doneJa": "適用しました：資金 +1000",
+          "system4": null,
+          "system35": "kr_gold_add=1000",
+          "highRisk": false
+        },
+        {
+          "zh": "资金拉满 60000",
+          "en": "Max Gold",
+          "ja": "資金最大",
+          "doneZh": "已执行：资金拉满 60000",
+          "doneEn": "Applied: Max Gold",
+          "doneJa": "適用しました：資金最大",
+          "system4": null,
+          "system35": "kr_gold_max",
+          "highRisk": true
+        },
+        {
+          "zh": "重置部队行动",
+          "en": "Reset Unit Actions",
+          "ja": "部隊行動リセット",
+          "doneZh": "已执行：重置部队行动",
+          "doneEn": "Applied: Reset Unit Actions",
+          "doneJa": "適用しました：部隊行動リセット",
+          "system4": null,
+          "system35": "kr_reset_actions",
+          "highRisk": false
+        }
+      ],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "资金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "month",
+          "zh": "月",
+          "en": "M",
+          "ja": "月"
+        }
+      ]
+    },
+    {
+      "id": "kaerunyo",
+      "name": "かえるにょ・ぱにょ〜ん / Kaerunyo Panyon",
+      "engine": "system35",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "无限金钱",
+          "en": "Infinite Gold",
+          "ja": "所持金無限"
+        },
+        {
+          "bit": 2,
+          "zh": "无限捕获绳",
+          "en": "Infinite Ropes",
+          "ja": "捕獲ロープ無限"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱 +10000",
+          "en": "Gold +10,000",
+          "ja": "所持金 +10000",
+          "doneZh": "已执行：金钱 +10000",
+          "doneEn": "Applied: Gold +10,000",
+          "doneJa": "適用しました：所持金 +10000",
+          "system4": null,
+          "system35": "kn_gold_add=10000",
+          "highRisk": false
+        },
+        {
+          "zh": "金钱拉满 60000",
+          "en": "Max Gold",
+          "ja": "所持金最大",
+          "doneZh": "已执行：金钱拉满 60000",
+          "doneEn": "Applied: Max Gold",
+          "doneJa": "適用しました：所持金最大",
+          "system4": null,
+          "system35": "kn_gold_max",
+          "highRisk": true
+        },
+        {
+          "zh": "捕获绳与命中羽补满 99",
+          "en": "Refill Ropes & Feathers",
+          "ja": "ロープ・羽 99補充",
+          "doneZh": "已执行：捕获绳与命中羽补满 99",
+          "doneEn": "Applied: Refill Ropes & Feathers",
+          "doneJa": "適用しました：ロープ・羽 99補充",
+          "system4": null,
+          "system35": "kn_items_max",
+          "highRisk": true
+        }
+      ],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "ropes",
+          "zh": "绳",
+          "en": "Ropes",
+          "ja": "縄"
+        }
+      ]
+    },
+    {
+      "id": "rance04",
+      "name": "ランスIV / Rance IV",
+      "engine": "system35",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "全员满 HP 与气力",
+          "en": "Party Full HP & SP",
+          "ja": "全員HP・気力最大"
+        },
+        {
+          "bit": 2,
+          "zh": "敌方 1 HP 秒杀",
+          "en": "Enemy 1 HP",
+          "ja": "敵全員HP1"
+        },
+        {
+          "bit": 4,
+          "zh": "无限金钱",
+          "en": "Infinite Gold",
+          "ja": "所持金無限"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱 +10000",
+          "en": "Gold +10,000",
+          "ja": "所持金 +10000",
+          "doneZh": "已执行：金钱 +10000",
+          "doneEn": "Applied: Gold +10,000",
+          "doneJa": "適用しました：所持金 +10000",
+          "system4": null,
+          "system35": "r04_gold_add=10000",
+          "highRisk": false
+        },
+        {
+          "zh": "金钱拉满",
+          "en": "Max Gold",
+          "ja": "所持金最大",
+          "doneZh": "已执行：金钱拉满",
+          "doneEn": "Applied: Max Gold",
+          "doneJa": "適用しました：所持金最大",
+          "system4": null,
+          "system35": "r04_gold_max",
+          "highRisk": true
+        },
+        {
+          "zh": "全员回满 HP 与气力",
+          "en": "Full Heal HP & SP",
+          "ja": "全員HP・気力全回復",
+          "doneZh": "已执行：全员回满 HP 与气力",
+          "doneEn": "Applied: Full Heal HP & SP",
+          "doneJa": "適用しました：全員HP・気力全回復",
+          "system4": null,
+          "system35": "r04_heal",
+          "highRisk": false
+        },
+        {
+          "zh": "敌方 HP 设为 1",
+          "en": "Enemy HP = 1",
+          "ja": "敵HPを1にする",
+          "doneZh": "已执行：敌方 HP 设为 1",
+          "doneEn": "Applied: Enemy HP = 1",
+          "doneJa": "適用しました：敵HPを1にする",
+          "system4": null,
+          "system35": "r04_enemy_onehit",
+          "highRisk": false
+        },
+        {
+          "zh": "重置全员行动",
+          "en": "Reset Party Actions",
+          "ja": "全員行動リセット",
+          "doneZh": "已执行：重置全员行动",
+          "doneEn": "Applied: Reset Party Actions",
+          "doneJa": "適用しました：全員行動リセット",
+          "system4": null,
+          "system35": "r04_reset_actions",
+          "highRisk": false
+        },
+        {
+          "zh": "经验值 +5000",
+          "en": "EXP +5,000",
+          "ja": "EXP +5000",
+          "doneZh": "已执行：经验值 +5000",
+          "doneEn": "Applied: EXP +5,000",
+          "doneJa": "適用しました：EXP +5000",
+          "system4": null,
+          "system35": "r04_exp_add=5000",
+          "highRisk": true
+        },
+        {
+          "zh": "全员属性强化",
+          "en": "Boost All Stats",
+          "ja": "全員ステータス強化",
+          "doneZh": "已执行：全员属性强化",
+          "doneEn": "Applied: Boost All Stats",
+          "doneJa": "適用しました：全員ステータス強化",
+          "system4": null,
+          "system35": "r04_stats_boost",
+          "highRisk": true
+        }
+      ],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "hp",
+          "zh": "HP",
+          "en": "HP",
+          "ja": "HP"
+        },
+        {
+          "key": "sp",
+          "zh": "气",
+          "en": "SP",
+          "ja": "気"
+        }
+      ]
+    },
+    {
+      "id": "tsumamigui2",
+      "name": "妻みぐい2 / Tsumamigui 2",
+      "engine": "system35",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "无限体力",
+          "en": "Infinite Stamina",
+          "ja": "体力無限"
+        },
+        {
+          "bit": 2,
+          "zh": "无限金钱",
+          "en": "Infinite Gold",
+          "ja": "所持金無限"
+        },
+        {
+          "bit": 4,
+          "zh": "零惩罚与零优树不满度",
+          "en": "Zero Penalty & Discontent",
+          "ja": "ペナルティ・優樹不満度0"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "体力回满",
+          "en": "Max Stamina",
+          "ja": "体力全回復",
+          "doneZh": "已执行：体力回满",
+          "doneEn": "Applied: Max Stamina",
+          "doneJa": "適用しました：体力全回復",
+          "system4": null,
+          "system35": "tm2_stamina_max",
+          "highRisk": false
+        },
+        {
+          "zh": "金钱 +1000",
+          "en": "Gold +1,000",
+          "ja": "所持金 +1000",
+          "doneZh": "已执行：金钱 +1000",
+          "doneEn": "Applied: Gold +1,000",
+          "doneJa": "適用しました：所持金 +1000",
+          "system4": null,
+          "system35": "tm2_gold_add=1000",
+          "highRisk": false
+        },
+        {
+          "zh": "金钱拉满",
+          "en": "Max Gold",
+          "ja": "所持金最大",
+          "doneZh": "已执行：金钱拉满",
+          "doneEn": "Applied: Max Gold",
+          "doneJa": "適用しました：所持金最大",
+          "system4": null,
+          "system35": "tm2_gold_max",
+          "highRisk": true
+        },
+        {
+          "zh": "全属性拉满",
+          "en": "Max All Stats",
+          "ja": "全ステータス最大",
+          "doneZh": "已执行：全属性拉满",
+          "doneEn": "Applied: Max All Stats",
+          "doneJa": "適用しました：全ステータス最大",
+          "system4": null,
+          "system35": "tm2_stats_max",
+          "highRisk": true
+        },
+        {
+          "zh": "全女主好感拉满",
+          "en": "Max Heroine Affection",
+          "ja": "全ヒロイン好感度最大",
+          "doneZh": "已执行：全女主好感拉满",
+          "doneEn": "Applied: Max Heroine Affection",
+          "doneJa": "適用しました：全ヒロイン好感度最大",
+          "system4": null,
+          "system35": "tm2_love_max",
+          "highRisk": true
+        },
+        {
+          "zh": "清除惩罚与不满度",
+          "en": "Clear Penalty & Discontent",
+          "ja": "ペナルティ・不満度クリア",
+          "doneZh": "已执行：清除惩罚与不满度",
+          "doneEn": "Applied: Clear Penalty & Discontent",
+          "doneJa": "適用しました：ペナルティ・不満度クリア",
+          "system4": null,
+          "system35": "tm2_clear_penalty",
+          "highRisk": false
+        },
+        {
+          "zh": "解锁全回想",
+          "en": "Unlock All Recalls",
+          "ja": "全回想解放",
+          "doneZh": "已执行：解锁全回想",
+          "doneEn": "Applied: Unlock All Recalls",
+          "doneJa": "適用しました：全回想解放",
+          "system4": null,
+          "system35": "tm2_unlock_recall",
+          "highRisk": true
+        }
+      ],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": [
+        {
+          "key": "stamina",
+          "zh": "体力",
+          "en": "Sta",
+          "ja": "体"
+        },
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "penalty",
+          "zh": "罚",
+          "en": "Pen",
+          "ja": "罰"
+        }
+      ]
+    },
+    {
+      "id": "toushin1",
+      "name": "闘神都市 / Toushin Toshi",
+      "engine": "system35",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "锁定满 HP 与气力",
+          "en": "Lock Full HP & VT",
+          "ja": "HP・気力最大ロック"
+        },
+        {
+          "bit": 2,
+          "zh": "敌方 1 HP 秒杀",
+          "en": "Enemy 1 HP",
+          "ja": "敵HP1"
+        },
+        {
+          "bit": 4,
+          "zh": "无限金钱",
+          "en": "Infinite Gold",
+          "ja": "所持金無限"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱 +10000",
+          "en": "Gold +10,000",
+          "ja": "所持金 +10000",
+          "doneZh": "已执行：金钱 +10000",
+          "doneEn": "Applied: Gold +10,000",
+          "doneJa": "適用しました：所持金 +10000",
+          "system4": null,
+          "system35": "t1_gold_add=10000",
+          "highRisk": false
+        },
+        {
+          "zh": "金钱拉满",
+          "en": "Max Gold",
+          "ja": "所持金最大",
+          "doneZh": "已执行：金钱拉满",
+          "doneEn": "Applied: Max Gold",
+          "doneJa": "適用しました：所持金最大",
+          "system4": null,
+          "system35": "t1_gold_max",
+          "highRisk": true
+        },
+        {
+          "zh": "回满 HP 与气力",
+          "en": "Full Heal HP & VT",
+          "ja": "HP・気力全回復",
+          "doneZh": "已执行：回满 HP 与气力",
+          "doneEn": "Applied: Full Heal HP & VT",
+          "doneJa": "適用しました：HP・気力全回復",
+          "system4": null,
+          "system35": "t1_heal",
+          "highRisk": false
+        },
+        {
+          "zh": "敌方 HP 设为 1",
+          "en": "Enemy HP = 1",
+          "ja": "敵HPを1にする",
+          "doneZh": "已执行：敌方 HP 设为 1",
+          "doneEn": "Applied: Enemy HP = 1",
+          "doneJa": "適用しました：敵HPを1にする",
+          "system4": null,
+          "system35": "t1_enemy_onehit",
+          "highRisk": false
+        },
+        {
+          "zh": "经验值 +5000",
+          "en": "EXP +5,000",
+          "ja": "EXP +5000",
+          "doneZh": "已执行：经验值 +5000",
+          "doneEn": "Applied: EXP +5,000",
+          "doneJa": "適用しました：EXP +5000",
+          "system4": null,
+          "system35": "t1_exp_add=5000",
+          "highRisk": true
+        },
+        {
+          "zh": "消耗道具补满",
+          "en": "Max Consumable Items",
+          "ja": "消費アイテム補充",
+          "doneZh": "已执行：消耗道具补满",
+          "doneEn": "Applied: Max Consumable Items",
+          "doneJa": "適用しました：消費アイテム補充",
+          "system4": null,
+          "system35": "t1_items_max",
+          "highRisk": true
+        },
+        {
+          "zh": "角色属性强化",
+          "en": "Boost Stats",
+          "ja": "ステータス強化",
+          "doneZh": "已执行：角色属性强化",
+          "doneEn": "Applied: Boost Stats",
+          "doneJa": "適用しました：ステータス強化",
+          "system4": null,
+          "system35": "t1_stats_boost",
+          "highRisk": true
+        }
+      ],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": [
+        {
+          "key": "hp",
+          "zh": "HP",
+          "en": "HP",
+          "ja": "HP"
+        },
+        {
+          "key": "vt",
+          "zh": "气",
+          "en": "VT",
+          "ja": "気"
+        },
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        }
+      ]
+    },
+    {
+      "id": "toushin2",
+      "name": "闘神都市II / Toushin Toshi II",
+      "engine": "system35",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "锁定满 HP 与 SP",
+          "en": "Lock Full HP & SP",
+          "ja": "HP・SP最大ロック"
+        },
+        {
+          "bit": 2,
+          "zh": "敌方 1 HP 秒杀",
+          "en": "Enemy 1 HP",
+          "ja": "敵HP1"
+        },
+        {
+          "bit": 4,
+          "zh": "无限金钱",
+          "en": "Infinite Gold",
+          "ja": "所持金無限"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱 +10000",
+          "en": "Gold +10,000",
+          "ja": "所持金 +10000",
+          "doneZh": "已执行：金钱 +10000",
+          "doneEn": "Applied: Gold +10,000",
+          "doneJa": "適用しました：所持金 +10000",
+          "system4": null,
+          "system35": "t2_gold_add=10000",
+          "highRisk": false
+        },
+        {
+          "zh": "金钱拉满",
+          "en": "Max Gold",
+          "ja": "所持金最大",
+          "doneZh": "已执行：金钱拉满",
+          "doneEn": "Applied: Max Gold",
+          "doneJa": "適用しました：所持金最大",
+          "system4": null,
+          "system35": "t2_gold_max",
+          "highRisk": true
+        },
+        {
+          "zh": "回满 HP 与 SP",
+          "en": "Full Heal HP & SP",
+          "ja": "HP・SP全回復",
+          "doneZh": "已执行：回满 HP 与 SP",
+          "doneEn": "Applied: Full Heal HP & SP",
+          "doneJa": "適用しました：HP・SP全回復",
+          "system4": null,
+          "system35": "t2_heal",
+          "highRisk": false
+        },
+        {
+          "zh": "敌方 HP 设为 1",
+          "en": "Enemy HP = 1",
+          "ja": "敵HPを1にする",
+          "doneZh": "已执行：敌方 HP 设为 1",
+          "doneEn": "Applied: Enemy HP = 1",
+          "doneJa": "適用しました：敵HPを1にする",
+          "system4": null,
+          "system35": "t2_enemy_onehit",
+          "highRisk": false
+        },
+        {
+          "zh": "经验值 +5000",
+          "en": "EXP +5,000",
+          "ja": "EXP +5000",
+          "doneZh": "已执行：经验值 +5000",
+          "doneEn": "Applied: EXP +5,000",
+          "doneJa": "適用しました：EXP +5000",
+          "system4": null,
+          "system35": "t2_exp_add=5000",
+          "highRisk": true
+        },
+        {
+          "zh": "角色属性强化",
+          "en": "Boost Stats",
+          "ja": "ステータス強化",
+          "doneZh": "已执行：角色属性强化",
+          "doneEn": "Applied: Boost Stats",
+          "doneJa": "適用しました：ステータス強化",
+          "system4": null,
+          "system35": "t2_stats_boost",
+          "highRisk": true
+        }
+      ],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": [
+        {
+          "key": "hp",
+          "zh": "HP",
+          "en": "HP",
+          "ja": "HP"
+        },
+        {
+          "key": "sp",
+          "zh": "SP",
+          "en": "SP",
+          "ja": "SP"
+        },
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        }
+      ]
+    },
+    {
+      "id": "onlyyourecross",
+      "name": "Only you -リ・クルス- / Only You -Re Cross-",
+      "engine": "system35",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "全员满 HP",
+          "en": "Party Full HP",
+          "ja": "全員HP最大"
+        },
+        {
+          "bit": 2,
+          "zh": "敌方 1 HP 秒杀",
+          "en": "Enemy 1 HP",
+          "ja": "敵HP1"
+        },
+        {
+          "bit": 4,
+          "zh": "冻结大王倒计时",
+          "en": "Freeze Timer",
+          "ja": "魔王カウント停止"
+        },
+        {
+          "bit": 8,
+          "zh": "满汉值",
+          "en": "Max Otoko",
+          "ja": "漢度最大"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "全员回满 HP",
+          "en": "Full Heal Party",
+          "ja": "全員HP全回復",
+          "doneZh": "已执行：全员回满 HP",
+          "doneEn": "Applied: Full Heal Party",
+          "doneJa": "適用しました：全員HP全回復",
+          "system4": null,
+          "system35": "oyr_heal",
+          "highRisk": false
+        },
+        {
+          "zh": "敌方 HP 设为 1",
+          "en": "Enemy HP = 1",
+          "ja": "敵HPを1にする",
+          "doneZh": "已执行：敌方 HP 设为 1",
+          "doneEn": "Applied: Enemy HP = 1",
+          "doneJa": "適用しました：敵HPを1にする",
+          "system4": null,
+          "system35": "oyr_enemy_onehit",
+          "highRisk": false
+        },
+        {
+          "zh": "重置大王倒计时",
+          "en": "Max Timer",
+          "ja": "魔王カウント回復",
+          "doneZh": "已执行：重置大王倒计时",
+          "doneEn": "Applied: Max Timer",
+          "doneJa": "適用しました：魔王カウント回復",
+          "system4": null,
+          "system35": "oyr_timer_max",
+          "highRisk": false
+        },
+        {
+          "zh": "汉值拉满",
+          "en": "Max Otoko",
+          "ja": "漢度最大",
+          "doneZh": "已执行：汉值拉满",
+          "doneEn": "Applied: Max Otoko",
+          "doneJa": "適用しました：漢度最大",
+          "system4": null,
+          "system35": "oyr_otoko_max",
+          "highRisk": false
+        },
+        {
+          "zh": "全员属性强化",
+          "en": "Boost All Stats",
+          "ja": "全員ステータス強化",
+          "doneZh": "已执行：全员属性强化",
+          "doneEn": "Applied: Boost All Stats",
+          "doneJa": "適用しました：全員ステータス強化",
+          "system4": null,
+          "system35": "oyr_stats_boost",
+          "highRisk": true
+        },
+        {
+          "zh": "解锁全部技能",
+          "en": "Unlock All Skills",
+          "ja": "全スキル解放",
+          "doneZh": "已执行：解锁全部技能",
+          "doneEn": "Applied: Unlock All Skills",
+          "doneJa": "適用しました：全スキル解放",
+          "system4": null,
+          "system35": "oyr_skills_unlock",
+          "highRisk": true
+        },
+        {
+          "zh": "解锁全鉴赏",
+          "en": "Unlock All Gallery",
+          "ja": "全ギャラリー解放",
+          "doneZh": "已执行：解锁全鉴赏",
+          "doneEn": "Applied: Unlock All Gallery",
+          "doneJa": "適用しました：全ギャラリー解放",
+          "system4": null,
+          "system35": "oyr_unlock_gallery",
+          "highRisk": true
+        }
+      ],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": [
+        {
+          "key": "hp",
+          "zh": "HP",
+          "en": "HP",
+          "ja": "HP"
+        },
+        {
+          "key": "otoko",
+          "zh": "汉",
+          "en": "Otk",
+          "ja": "漢"
+        },
+        {
+          "key": "timer",
+          "zh": "时",
+          "en": "Tmr",
+          "ja": "時"
+        }
+      ]
+    },
+    {
+      "id": "pastelchime",
+      "name": "ぱすてるチャイム / Pastel Chime",
+      "engine": "system35",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "全员满 HP/MP/CP",
+          "en": "Party Full HP/MP/CP",
+          "ja": "全員HP・MP・CP最大"
+        },
+        {
+          "bit": 2,
+          "zh": "敌方 1 HP 秒杀",
+          "en": "Enemy 1 HP",
+          "ja": "敵全員HP1"
+        },
+        {
+          "bit": 4,
+          "zh": "无限金钱",
+          "en": "Infinite Gold",
+          "ja": "所持金無限"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱 +10000",
+          "en": "Gold +10,000",
+          "ja": "所持金 +10000",
+          "doneZh": "已执行：金钱 +10000",
+          "doneEn": "Applied: Gold +10,000",
+          "doneJa": "適用しました：所持金 +10000",
+          "system4": null,
+          "system35": "pc1_gold_add=10000",
+          "highRisk": false
+        },
+        {
+          "zh": "金钱拉满",
+          "en": "Max Gold",
+          "ja": "所持金最大",
+          "doneZh": "已执行：金钱拉满",
+          "doneEn": "Applied: Max Gold",
+          "doneJa": "適用しました：所持金最大",
+          "system4": null,
+          "system35": "pc1_gold_max",
+          "highRisk": true
+        },
+        {
+          "zh": "学分 +100",
+          "en": "Credits +100",
+          "ja": "単位 +100",
+          "doneZh": "已执行：学分 +100",
+          "doneEn": "Applied: Credits +100",
+          "doneJa": "適用しました：単位 +100",
+          "system4": null,
+          "system35": "pc1_credits_add=100",
+          "highRisk": false
+        },
+        {
+          "zh": "全员回满 HP/MP/CP",
+          "en": "Full Heal HP/MP/CP",
+          "ja": "全員HP・MP・CP全回復",
+          "doneZh": "已执行：全员回满 HP/MP/CP",
+          "doneEn": "Applied: Full Heal HP/MP/CP",
+          "doneJa": "適用しました：全員HP・MP・CP全回復",
+          "system4": null,
+          "system35": "pc1_heal",
+          "highRisk": false
+        },
+        {
+          "zh": "敌方 HP 设为 1",
+          "en": "Enemy HP = 1",
+          "ja": "敵HPを1にする",
+          "doneZh": "已执行：敌方 HP 设为 1",
+          "doneEn": "Applied: Enemy HP = 1",
+          "doneJa": "適用しました：敵HPを1にする",
+          "system4": null,
+          "system35": "pc1_enemy_onehit",
+          "highRisk": false
+        },
+        {
+          "zh": "经验值 +5000",
+          "en": "EXP +5,000",
+          "ja": "EXP +5000",
+          "doneZh": "已执行：经验值 +5000",
+          "doneEn": "Applied: EXP +5,000",
+          "doneJa": "適用しました：EXP +5000",
+          "system4": null,
+          "system35": "pc1_exp_add=5000",
+          "highRisk": true
+        },
+        {
+          "zh": "全女主好感拉满",
+          "en": "Max Heroine Affection",
+          "ja": "全ヒロイン好感度最大",
+          "doneZh": "已执行：全女主好感拉满",
+          "doneEn": "Applied: Max Heroine Affection",
+          "doneJa": "適用しました：全ヒロイン好感度最大",
+          "system4": null,
+          "system35": "pc1_love_max",
+          "highRisk": true
+        },
+        {
+          "zh": "全员属性强化",
+          "en": "Boost All Stats",
+          "ja": "全員ステータス強化",
+          "doneZh": "已执行：全员属性强化",
+          "doneEn": "Applied: Boost All Stats",
+          "doneJa": "適用しました：全員ステータス強化",
+          "system4": null,
+          "system35": "pc1_stats_boost",
+          "highRisk": true
+        }
+      ],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "credits",
+          "zh": "学分",
+          "en": "Cr",
+          "ja": "単位"
+        },
+        {
+          "key": "hp",
+          "zh": "HP",
+          "en": "HP",
+          "ja": "HP"
+        }
+      ]
+    },
+    {
+      "id": "dalk",
+      "name": "DALK",
+      "engine": "system35",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "全员满 HP",
+          "en": "Party Full HP",
+          "ja": "全員HP最大"
+        },
+        {
+          "bit": 2,
+          "zh": "敌方 1 HP 秒杀",
+          "en": "Enemy 1 HP",
+          "ja": "敵全員HP1"
+        },
+        {
+          "bit": 4,
+          "zh": "无限金钱",
+          "en": "Infinite Gold",
+          "ja": "所持金無限"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱 +10000",
+          "en": "Gold +10,000",
+          "ja": "所持金 +10000",
+          "doneZh": "已执行：金钱 +10000",
+          "doneEn": "Applied: Gold +10,000",
+          "doneJa": "適用しました：所持金 +10000",
+          "system4": null,
+          "system35": "dk_gold_add=10000",
+          "highRisk": false
+        },
+        {
+          "zh": "金钱拉满",
+          "en": "Max Gold",
+          "ja": "所持金最大",
+          "doneZh": "已执行：金钱拉满",
+          "doneEn": "Applied: Max Gold",
+          "doneJa": "適用しました：所持金最大",
+          "system4": null,
+          "system35": "dk_gold_max",
+          "highRisk": true
+        },
+        {
+          "zh": "DIP 点数 +5000",
+          "en": "DIP +5,000",
+          "ja": "DIP +5000 増加",
+          "doneZh": "已执行：DIP 点数 +5000",
+          "doneEn": "Applied: DIP +5,000",
+          "doneJa": "適用しました：DIP +5000 増加",
+          "system4": null,
+          "system35": "dk_dip_add=5000",
+          "highRisk": false
+        },
+        {
+          "zh": "全员回满 HP",
+          "en": "Full Heal Party",
+          "ja": "全員HP全回復",
+          "doneZh": "已执行：全员回满 HP",
+          "doneEn": "Applied: Full Heal Party",
+          "doneJa": "適用しました：全員HP全回復",
+          "system4": null,
+          "system35": "dk_heal",
+          "highRisk": false
+        },
+        {
+          "zh": "敌方 HP 设为 1",
+          "en": "Enemy HP = 1",
+          "ja": "敵HPを1にする",
+          "doneZh": "已执行：敌方 HP 设为 1",
+          "doneEn": "Applied: Enemy HP = 1",
+          "doneJa": "適用しました：敵HPを1にする",
+          "system4": null,
+          "system35": "dk_enemy_onehit",
+          "highRisk": false
+        },
+        {
+          "zh": "回复药补满",
+          "en": "Max Potions",
+          "ja": "回復薬補充",
+          "doneZh": "已执行：回复药补满",
+          "doneEn": "Applied: Max Potions",
+          "doneJa": "適用しました：回復薬補充",
+          "system4": null,
+          "system35": "dk_potions_max",
+          "highRisk": true
+        },
+        {
+          "zh": "经验值 +5000",
+          "en": "EXP +5,000",
+          "ja": "EXP +5000",
+          "doneZh": "已执行：经验值 +5000",
+          "doneEn": "Applied: EXP +5,000",
+          "doneJa": "適用しました：EXP +5000",
+          "system4": null,
+          "system35": "dk_exp_add=5000",
+          "highRisk": true
+        },
+        {
+          "zh": "全员属性强化",
+          "en": "Boost All Stats",
+          "ja": "全員ステータス強化",
+          "doneZh": "已执行：全员属性强化",
+          "doneEn": "Applied: Boost All Stats",
+          "doneJa": "適用しました：全員ステータス強化",
+          "system4": null,
+          "system35": "dk_stats_boost",
+          "highRisk": true
+        }
+      ],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "dip",
+          "zh": "DIP",
+          "en": "DIP",
+          "ja": "DIP"
+        },
+        {
+          "key": "hp",
+          "zh": "HP",
+          "en": "HP",
+          "ja": "HP"
+        }
+      ]
+    },
+    {
+      "id": "oudouyuusha",
+      "name": "王道勇者 / Oudou Yuusha",
+      "engine": "system35",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "锁定满 HP 与 MP",
+          "en": "Lock Full HP & MP",
+          "ja": "HP・MP最大ロック"
+        },
+        {
+          "bit": 2,
+          "zh": "敌方 1 HP 秒杀",
+          "en": "Enemy 1 HP",
+          "ja": "敵HP1"
+        },
+        {
+          "bit": 4,
+          "zh": "无限金钱",
+          "en": "Infinite Gold",
+          "ja": "所持金無限"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "金钱 +10000",
+          "en": "Gold +10,000",
+          "ja": "所持金 +10000",
+          "doneZh": "已执行：金钱 +10000",
+          "doneEn": "Applied: Gold +10,000",
+          "doneJa": "適用しました：所持金 +10000",
+          "system4": null,
+          "system35": "oy_gold_add=10000",
+          "highRisk": false
+        },
+        {
+          "zh": "金钱拉满",
+          "en": "Max Gold",
+          "ja": "所持金最大",
+          "doneZh": "已执行：金钱拉满",
+          "doneEn": "Applied: Max Gold",
+          "doneJa": "適用しました：所持金最大",
+          "system4": null,
+          "system35": "oy_gold_max",
+          "highRisk": true
+        },
+        {
+          "zh": "回满 HP 与 MP",
+          "en": "Full Heal HP & MP",
+          "ja": "HP・MP全回復",
+          "doneZh": "已执行：回满 HP 与 MP",
+          "doneEn": "Applied: Full Heal HP & MP",
+          "doneJa": "適用しました：HP・MP全回復",
+          "system4": null,
+          "system35": "oy_heal",
+          "highRisk": false
+        },
+        {
+          "zh": "敌方 HP 设为 1",
+          "en": "Enemy HP = 1",
+          "ja": "敵HPを1にする",
+          "doneZh": "已执行：敌方 HP 设为 1",
+          "doneEn": "Applied: Enemy HP = 1",
+          "doneJa": "適用しました：敵HPを1にする",
+          "system4": null,
+          "system35": "oy_enemy_onehit",
+          "highRisk": false
+        },
+        {
+          "zh": "经验值 +5000",
+          "en": "EXP +5,000",
+          "ja": "EXP +5000",
+          "doneZh": "已执行：经验值 +5000",
+          "doneEn": "Applied: EXP +5,000",
+          "doneJa": "適用しました：EXP +5000",
+          "system4": null,
+          "system35": "oy_exp_add=5000",
+          "highRisk": true
+        },
+        {
+          "zh": "解锁全部技能",
+          "en": "Unlock All Skills",
+          "ja": "全スキル解放",
+          "doneZh": "已执行：解锁全部技能",
+          "doneEn": "Applied: Unlock All Skills",
+          "doneJa": "適用しました：全スキル解放",
+          "system4": null,
+          "system35": "oy_skills_unlock",
+          "highRisk": true
+        },
+        {
+          "zh": "消耗道具补满",
+          "en": "Max Items",
+          "ja": "アイテム補充",
+          "doneZh": "已执行：消耗道具补满",
+          "doneEn": "Applied: Max Items",
+          "doneJa": "適用しました：アイテム補充",
+          "system4": null,
+          "system35": "oy_items_max",
+          "highRisk": true
+        },
+        {
+          "zh": "全员属性强化",
+          "en": "Boost All Stats",
+          "ja": "全員ステータス強化",
+          "doneZh": "已执行：全员属性强化",
+          "doneEn": "Applied: Boost All Stats",
+          "doneJa": "適用しました：全員ステータス強化",
+          "system4": null,
+          "system35": "oy_stats_boost",
+          "highRisk": true
+        }
+      ],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": [
+        {
+          "key": "hp",
+          "zh": "HP",
+          "en": "HP",
+          "ja": "HP"
+        },
+        {
+          "key": "mp",
+          "zh": "MP",
+          "en": "MP",
+          "ja": "MP"
+        },
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        }
+      ]
+    },
+    {
+      "id": "rance41",
+      "name": "ランス4.1 / Rance 4.1",
+      "engine": "system3",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "全员满体力/生命/气力",
+          "en": "Full HP, Life & Spirit",
+          "ja": "全員体力・生命・気力最大"
+        },
+        {
+          "bit": 2,
+          "zh": "敌方 1 HP 秒杀",
+          "en": "Enemy 1 HP",
+          "ja": "敵HP1"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "全员回满体力/生命/气力",
+          "en": "Full Heal Party",
+          "ja": "全員全回復",
+          "doneZh": "已执行：全员回满体力/生命/气力",
+          "doneEn": "Applied: Full Heal Party",
+          "doneJa": "適用しました：全員全回復",
+          "system4": null,
+          "system35": "r41_heal",
+          "highRisk": false
+        },
+        {
+          "zh": "敌方 HP 设为 1",
+          "en": "Enemy HP = 1",
+          "ja": "敵HPを1にする",
+          "doneZh": "已执行：敌方 HP 设为 1",
+          "doneEn": "Applied: Enemy HP = 1",
+          "doneJa": "適用しました：敵HPを1にする",
+          "system4": null,
+          "system35": "r41_enemy_onehit",
+          "highRisk": false
+        },
+        {
+          "zh": "道具补满",
+          "en": "Max Items",
+          "ja": "アイテム補充",
+          "doneZh": "已执行：道具补满",
+          "doneEn": "Applied: Max Items",
+          "doneJa": "適用しました：アイテム補充",
+          "system4": null,
+          "system35": "r41_items_max",
+          "highRisk": true
+        },
+        {
+          "zh": "经验值拉满",
+          "en": "Max EXP",
+          "ja": "経験値最大",
+          "doneZh": "已执行：经验值拉满",
+          "doneEn": "Applied: Max EXP",
+          "doneJa": "適用しました：経験値最大",
+          "system4": null,
+          "system35": "r41_exp_max",
+          "highRisk": true
+        },
+        {
+          "zh": "全员属性强化",
+          "en": "Boost All Stats",
+          "ja": "全員ステータス強化",
+          "doneZh": "已执行：全员属性强化",
+          "doneEn": "Applied: Boost All Stats",
+          "doneJa": "適用しました：全員ステータス強化",
+          "system4": null,
+          "system35": "r41_stats_boost",
+          "highRisk": true
+        }
+      ],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": [
+        {
+          "key": "hp",
+          "zh": "体",
+          "en": "HP",
+          "ja": "体"
+        },
+        {
+          "key": "life",
+          "zh": "命",
+          "en": "Life",
+          "ja": "命"
+        },
+        {
+          "key": "spirit",
+          "zh": "气",
+          "en": "Sp",
+          "ja": "気"
+        }
+      ]
+    },
+    {
+      "id": "rance42",
+      "name": "ランス4.2 / Rance 4.2",
+      "engine": "system3",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "全员满体力/生命/气力",
+          "en": "Full HP, Life & Spirit",
+          "ja": "全員体力・生命・気力最大"
+        },
+        {
+          "bit": 2,
+          "zh": "敌方 1 HP 秒杀",
+          "en": "Enemy 1 HP",
+          "ja": "敵HP1"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "全员回满体力/生命/气力",
+          "en": "Full Heal Party",
+          "ja": "全員全回復",
+          "doneZh": "已执行：全员回满体力/生命/气力",
+          "doneEn": "Applied: Full Heal Party",
+          "doneJa": "適用しました：全員全回復",
+          "system4": null,
+          "system35": "r42_heal",
+          "highRisk": false
+        },
+        {
+          "zh": "敌方 HP 设为 1",
+          "en": "Enemy HP = 1",
+          "ja": "敵HPを1にする",
+          "doneZh": "已执行：敌方 HP 设为 1",
+          "doneEn": "Applied: Enemy HP = 1",
+          "doneJa": "適用しました：敵HPを1にする",
+          "system4": null,
+          "system35": "r42_enemy_onehit",
+          "highRisk": false
+        },
+        {
+          "zh": "道具补满",
+          "en": "Max Items",
+          "ja": "アイテム補充",
+          "doneZh": "已执行：道具补满",
+          "doneEn": "Applied: Max Items",
+          "doneJa": "適用しました：アイテム補充",
+          "system4": null,
+          "system35": "r42_items_max",
+          "highRisk": true
+        },
+        {
+          "zh": "经验值拉满",
+          "en": "Max EXP",
+          "ja": "経験値最大",
+          "doneZh": "已执行：经验值拉满",
+          "doneEn": "Applied: Max EXP",
+          "doneJa": "適用しました：経験値最大",
+          "system4": null,
+          "system35": "r42_exp_max",
+          "highRisk": true
+        },
+        {
+          "zh": "全员属性强化",
+          "en": "Boost All Stats",
+          "ja": "全員ステータス強化",
+          "doneZh": "已执行：全员属性强化",
+          "doneEn": "Applied: Boost All Stats",
+          "doneJa": "適用しました：全員ステータス強化",
+          "system4": null,
+          "system35": "r42_stats_boost",
+          "highRisk": true
+        }
+      ],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": [
+        {
+          "key": "hp",
+          "zh": "体",
+          "en": "HP",
+          "ja": "体"
+        },
+        {
+          "key": "life",
+          "zh": "命",
+          "en": "Life",
+          "ja": "命"
+        },
+        {
+          "key": "medals",
+          "zh": "勋",
+          "en": "Med",
+          "ja": "勲"
+        }
+      ]
+    },
+    {
+      "id": "gakuenking",
+      "name": "学園KING / Gakuen King",
+      "engine": "system3",
+      "cheatCodes": false,
+      "locks": [
+        {
+          "bit": 1,
+          "zh": "满兵力与必杀槽",
+          "en": "Full Troops & Special",
+          "ja": "兵力・必殺ゲージ最大"
+        },
+        {
+          "bit": 2,
+          "zh": "敌方 1 兵力秒杀",
+          "en": "Enemy 1 Troop",
+          "ja": "敵兵力1"
+        },
+        {
+          "bit": 4,
+          "zh": "无限资金",
+          "en": "Infinite Money",
+          "ja": "資金無限"
+        }
+      ],
+      "actions": [
+        {
+          "zh": "资金 +10000",
+          "en": "Money +10,000",
+          "ja": "資金 +10000",
+          "doneZh": "已执行：资金 +10000",
+          "doneEn": "Applied: Money +10,000",
+          "doneJa": "適用しました：資金 +10000",
+          "system4": null,
+          "system35": "gk_money_add=10000",
+          "highRisk": false
+        },
+        {
+          "zh": "资金拉满",
+          "en": "Max Money",
+          "ja": "資金最大",
+          "doneZh": "已执行：资金拉满",
+          "doneEn": "Applied: Max Money",
+          "doneJa": "適用しました：資金最大",
+          "system4": null,
+          "system35": "gk_money_max",
+          "highRisk": true
+        },
+        {
+          "zh": "补满兵力与必杀槽",
+          "en": "Fill Troops & Special",
+          "ja": "兵力・必殺全回復",
+          "doneZh": "已执行：补满兵力与必杀槽",
+          "doneEn": "Applied: Fill Troops & Special",
+          "doneJa": "適用しました：兵力・必殺全回復",
+          "system4": null,
+          "system35": "gk_troops_fill",
+          "highRisk": false
+        },
+        {
+          "zh": "预备兵 +5000",
+          "en": "Reserve +5,000",
+          "ja": "予備兵 +5000",
+          "doneZh": "已执行：预备兵 +5000",
+          "doneEn": "Applied: Reserve +5,000",
+          "doneJa": "適用しました：予備兵 +5000",
+          "system4": null,
+          "system35": "gk_reserve_add=5000",
+          "highRisk": false
+        },
+        {
+          "zh": "敌方兵力设为 1",
+          "en": "Enemy Troops = 1",
+          "ja": "敵兵力を1にする",
+          "doneZh": "已执行：敌方兵力设为 1",
+          "doneEn": "Applied: Enemy Troops = 1",
+          "doneJa": "適用しました：敵兵力を1にする",
+          "system4": null,
+          "system35": "gk_enemy_onehit",
+          "highRisk": false
+        },
+        {
+          "zh": "道具补满",
+          "en": "Max Items",
+          "ja": "アイテム補充",
+          "doneZh": "已执行：道具补满",
+          "doneEn": "Applied: Max Items",
+          "doneJa": "適用しました：アイテム補充",
+          "system4": null,
+          "system35": "gk_items_max",
+          "highRisk": true
+        },
+        {
+          "zh": "全员属性强化",
+          "en": "Boost All Stats",
+          "ja": "全員ステータス強化",
+          "doneZh": "已执行：全员属性强化",
+          "doneEn": "Applied: Boost All Stats",
+          "doneJa": "適用しました：全員ステータス強化",
+          "system4": null,
+          "system35": "gk_stats_boost",
+          "highRisk": true
+        }
+      ],
+      "resources": [],
+      "charFields": [],
+      "charBoost": {},
+      "summary": [
+        {
+          "key": "money",
+          "zh": "金",
+          "en": "Money",
+          "ja": "金"
+        },
+        {
+          "key": "troops",
+          "zh": "兵",
+          "en": "Troops",
+          "ja": "兵"
+        },
+        {
+          "key": "reserve",
+          "zh": "备",
+          "en": "Res",
+          "ja": "備"
+        }
+      ]
+    }
+  ]
+}

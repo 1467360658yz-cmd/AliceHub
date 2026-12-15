@@ -232,17 +232,22 @@ static void run_check_worker(void)
     const char *asset_suffix = "windows-x86_64.zip";
     const char *mirror_url = NULL;
 #elif defined(ALICEHUB_LINUX)
-    const char *asset_suffix = ".AppImage";
-    const char *mirror_url = HUB_STORE_LINUX_URL;
+    const char *asset_suffix = HUB_STEAMDECK_ASSET_SUFFIX;   /* falls back to legacy *.AppImage */
+    const char *mirror_url = HUB_STORE_STEAMDECK_URL;
 #else
     const char *asset_suffix = "switch.zip";
     const char *mirror_url = HUB_STORE_HBAS_REPO_URL;
 #endif
+    (void)asset_suffix;
 
     HubUpdateRelease gh_rel;
     char cmp_url[HUB_UPDATE_COMPARE_URL_SIZE];
     if (fetch_json(curl, body, HUB_UPDATE_API "/releases/latest") &&
+#ifdef ALICEHUB_LINUX
+        hub_update_parse_steamdeck_release(body->data, &gh_rel) &&
+#else
         hub_update_parse_github_release(body->data, asset_suffix, &gh_rel) &&
+#endif
         hub_update_compare_url(ALICEHUB_GIT_COMMIT, gh_rel.tag, cmp_url) &&
         fetch_json(curl, body, cmp_url)) {
         worker_ok = true;

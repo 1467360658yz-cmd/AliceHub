@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=AliceHub Steam Deck
+Comment=Gamepad-first AliceSoft System 1-4 game launcher (Steam Deck / handheld build)
+Exec=AliceHub
+Icon=alicehub
+Terminal=false
+Categories=Game;Emulator;
+Keywords=AliceSoft;Rance;xsystem4;xsystem35;system3;SteamDeck;
+StartupWMClass=AliceHub

@@ -76,7 +76,7 @@ static int default_element;
 static int last_selected_element;
 /* キーボードによる選択操作用 */
 static int keymode = 0;
-#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 /* 翻译后的选项文本缓存（用于高亮重绘及宽度截断） */
 static char *sel_tr_utf[ELEMENT_MAX];
 
@@ -360,9 +360,9 @@ static void init_selwindow() {
 		NOTICE("frameType is Default");
 		break;
 	}
-#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 	sel_clear_translated();
-#ifdef ALICEHUB_WINDOWS
+#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 	if (texthook_windows_is_inject_enabled() && regnum > 0) {
 		bool cache_only = false;
 #else
@@ -406,7 +406,7 @@ static void init_selwindow() {
 		for (i = 0; i < regnum; i++) {
 			TRACE_MESSAGE("%d:%s\n", i + 1, elm[i]);
 			char *tr_utf = (utfs[i] && utfs[i][0] != '\0')
-#ifdef ALICEHUB_WINDOWS
+#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 				? texthook_windows_translate_for_inject(utfs[i], cache_only)
 #else
 				? texthook_android_translate_for_inject(utfs[i], false)
@@ -420,7 +420,7 @@ static void init_selwindow() {
 				sel_draw_utf8_clamped(r.x + 2, r.y + i * (sel.MsgFontSize + 2) + 2,
 						      tr_utf, sel.MsgFontColor, sel.MsgFontSize, r.w - 4);
 			} else {
-#ifdef ALICEHUB_WINDOWS
+#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 				if (utfs[i] && *utfs[i])
 					cache_only = true;
 #endif
@@ -462,7 +462,7 @@ static void init_selwindow() {
 }
 
 static void remove_selwindow() {
-#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 	sel_clear_translated();
 #endif
 	if (sel.win->save) {
@@ -522,7 +522,7 @@ static void encloseElement(int sw, int no) {
 			lineEncloseElement(r, 255, false); break;
 		case 2:
 			ags_fillRectangle(r->x, r->y, r->w +2, r->h +2, sel.MsgFontColor);
-#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS)
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 			if (no >= 0 && no < ELEMENT_MAX && sel_tr_utf[no] && sel_tr_utf[no][0] != '\0') {
 				sel_draw_utf8_clamped(r->x + 2, r->y + 2, sel_tr_utf[no],
 						      sel.WinBackgroundColor, sel.MsgFontSize, r->w - 2);

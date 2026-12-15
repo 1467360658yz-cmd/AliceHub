@@ -11,6 +11,8 @@ object UpdateCheck {
     const val STORE_FDROID_INDEX_URL = "https://store.000.moe/fdroid/repo/index-v1.json"
     private const val STORE_FDROID_REPO_BASE = "https://store.000.moe/fdroid/repo/"
     private val releaseTag = Regex("[0-9a-fA-F]{7,40}")
+    // versionName of a published APK: "main-<sha>" (builds up to a44b391) or the plain "<sha>" (current CI).
+    // Both name the same release, so the prefix is optional here.
     private val fdroidVersionTag = Regex("^(?:main-)?([0-9a-fA-F]{7,40})$", RegexOption.IGNORE_CASE)
     private val fdroidApkTag = Regex("""^AliceHub-([0-9a-fA-F]{7,40})(?:-.+)?\.apk$""", RegexOption.IGNORE_CASE)
     private val buildCommit = Regex("[0-9a-fA-F]{40}")

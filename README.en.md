@@ -14,7 +14,8 @@
     <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-iOS%2015%2B-007AFF.svg" alt="iOS 15+" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases/latest"><img src="https://img.shields.io/badge/Platform-Windows%20%28x64%20EXE%29-0078D4.svg" alt="Windows x64 EXE" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Nintendo%20Switch-E60012.svg" alt="Nintendo Switch homebrew" /></a>
-    <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Linux%20%28x86__64%20AppImage%29-FCC624.svg" alt="Linux x86_64 AppImage" /></a>
+    <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Linux%20%28KDE%20Flatpak%29-FCC624.svg" alt="Linux x86_64 Flatpak (KDE desktop)" /></a>
+    <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-Steam%20Deck%20%28AppImage%29-1A9FFF.svg" alt="Steam Deck x86_64 AppImage" /></a>
     <a href="https://github.com/TomorrowX6/AliceHub/releases"><img src="https://img.shields.io/badge/Platform-macOS%2013%2B%20%28arm64%29-000000.svg" alt="macOS 13+ Apple Silicon" /></a>
   </p>
   <p><a href="README.md"><strong>简体中文</strong></a> | <strong>English</strong> | <a href="README.ja.md"><strong>日本語</strong></a></p>
@@ -22,7 +23,7 @@
 
 ---
 
-**AliceHub** is an open-source launcher and game manager for running AliceSoft **System 1–4** titles natively on **Android, iOS / iPadOS, macOS (Apple Silicon), Windows x64, Nintendo Switch (homebrew), and Linux (including Steam Deck)** via SDL2 — no Wine, Winlator, or x86 translation. **No game files are included**; use files you have the right to use.
+**AliceHub** is an open-source launcher and game manager for running AliceSoft **System 1–4** titles natively on **Android, iOS / iPadOS, macOS (Apple Silicon), Windows x64, Nintendo Switch (homebrew), Linux, and Steam Deck** via SDL2 — no Wine, Winlator, or x86 translation. **No game files are included**; use files you have the right to use.
 
 ## Download & Self-Hosted Repositories
 
@@ -35,7 +36,8 @@ Download from the [website](https://alice.000.moe/), [latest release](https://gi
 | **macOS** | macOS 13+ · Apple Silicon (`arm64`) | `*-macos-arm64.zip` (drag `AliceHub.app` to `/Applications`) | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#macos) |
 | **Nintendo Switch** | Homebrew (app mode recommended) | `*.zip` (extract 4 NROs to `/switch/`) | [HBAS](https://store.000.moe/#hbas): `https://store.000.moe/hbas` ([`repos.json`](https://store.000.moe/hbas/repos.json)) |
 | **Windows** | Windows 10 (19041+) / 11 · x64 | `*-windows-x86_64-setup.exe` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#windows) |
-| **Linux** | Ubuntu 22.04+ / Debian 12+ / Arch / Fedora / Steam Deck · `x86_64` (glibc 2.35+) | `*.AppImage` (portable single-file) | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#linux) |
+| **Linux** (KDE desktop) | Any x86_64 desktop distro with Flatpak (KDE Plasma, GNOME, …) | `*-linux-x86_64.flatpak` | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#linux-flatpak) |
+| **Steam Deck** (gamepad) | Steam Deck / SteamOS and x86_64 Linux with glibc 2.35+ · gamepad UI shared with Switch | `*-steamdeck-x86_64.AppImage` (portable single-file) | [GitHub Releases](https://github.com/TomorrowX6/AliceHub/releases/latest) / [store.000.moe](https://store.000.moe/#steamdeck) |
 
 - **F-Droid SHA-256 fingerprint**: `48620D9F64F02B26196550D138B7014D24B3C22C2C2DC168F0838ACC454ACDFA`
 - **Switch HBAS**: Place [`repos.json`](https://store.000.moe/hbas/repos.json) at `/switch/appstore/.get/repos.json` on your SD card, or add the repo URL to your existing file.
@@ -54,12 +56,13 @@ Download from the [website](https://alice.000.moe/), [latest release](https://gi
 - **Android**: Install the APK, import a game from the top-right menu (or pick a catalog entry), and tap **Start Game**. Storage can be switched between app-private and shared (`Internal Storage → AliceHub`) in Settings.
 - **iOS / iPadOS**: Sideload the IPA with SideStore, AltStore, or Sideloadly, then import games in-app or copy game folders into `AliceHub → Games` via Files.
 - **Nintendo Switch**: Copy `AliceHub.nro`, `system3.nro`, `xsystem35.nro`, and `xsystem4.nro` to `/switch/`, launch **AliceHub** in application mode, and press **Y** to import from SD card (or place games under `/switch/alicehub/<system3|xsystem35|xsystem4>/games/<game>/`). Press **L + R** in-game (**SL + SR** on a sideways Joy-Con) for the menu.
-- **Linux (including Steam Deck)**: Run `chmod +x AliceHub-*.AppImage && ./AliceHub-*.AppImage` to launch directly. Data and games are stored in `~/.local/share/AliceHub` by default (override with the `ALICEHUB_DATA_DIR` environment variable). Press **F1** or **LB + RB** on a controller in-game to open the menu.
+- **Linux (KDE desktop)**: A native Kirigami (Qt 6) desktop client with the same features as the Windows and macOS apps (see [`linux-desktop/README.md`](linux-desktop/README.md)). Install with `flatpak install --user AliceHub-*-linux-x86_64.flatpak` and run `flatpak run org.alicehub.AliceHub`.
+- **Steam Deck** (formerly the "Linux AppImage"): Run `chmod +x AliceHub-*-steamdeck-x86_64.AppImage && ./AliceHub-*-steamdeck-x86_64.AppImage` (older releases name it `AliceHub-*-x86_64.AppImage`). Data and games are stored in `~/.local/share/AliceHub` by default (override with the `ALICEHUB_DATA_DIR` environment variable). Press **F1** or **LB + RB** on a controller in-game to open the menu.
 
 > **Online download** is disabled by default on all platforms and can be enabled in Settings after accepting the terms.
 
 <details>
-<summary><strong>Build from Source (Android / iOS / Nintendo Switch / Linux)</strong></summary>
+<summary><strong>Build from Source (Android / iOS / Nintendo Switch / Linux / Steam Deck)</strong></summary>
 
 ### Android APK
 
@@ -94,15 +97,19 @@ cmake --build build-switch --parallel 2
 # Output: build-switch/artifacts/*.nro
 ```
 
-### Linux AppImage
+### Linux desktop (KDE)
+
+See [`linux-desktop/README.md`](linux-desktop/README.md) (Qt 6.11 + KF6 Kirigami; min Qt 6.8, CMake; Flatpak manifest in `linux-desktop/packaging/`).
+
+### Steam Deck AppImage
 
 Requires Linux (Ubuntu 22.04+ / Debian 12+ recommended for glibc 2.35+ and Steam Deck compatibility), CMake 3.18+, Ninja, Python 3 (with Pillow), and SDL2 / SDL2_mixer / FreeType / libarchive / libcurl / libsndfile / libxml2 / OpenGL ES development libraries:
 
 ```bash
 cmake -G Ninja -S cmake/linux -B build-linux -DCMAKE_BUILD_TYPE=Release
 cmake --build build-linux --parallel
-./cmake/linux/build-appimage.sh build-linux AliceHub-x86_64.AppImage
-# Output: AliceHub-x86_64.AppImage
+./cmake/linux/build-appimage.sh build-linux AliceHub-steamdeck-x86_64.AppImage
+# Output: AliceHub-steamdeck-x86_64.AppImage
 ```
 
 </details>

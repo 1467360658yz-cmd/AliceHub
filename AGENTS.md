@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working in **AliceHub** (`TomorrowX6/AliceHub`), a multi-platform native launcher and engine suite for AliceSoft System 1–4 games across **Android, iOS/iPadOS, macOS (Apple Silicon), Nintendo Switch, and Linux**.
+Guidance for coding agents working in **AliceHub** (`TomorrowX6/AliceHub`), a multi-platform native launcher and engine suite for AliceSoft System 1–4 games across **Android, iOS/iPadOS, macOS (Apple Silicon), Nintendo Switch, Linux (KDE desktop client) and Steam Deck**.
 
 ## Repository Layout
 
@@ -11,8 +11,9 @@ Guidance for coding agents working in **AliceHub** (`TomorrowX6/AliceHub`), a mu
 - `project/` — Android app (`arm64-v8a`, Kotlin/Java, Gradle); `archive_jni/` is the native libarchive JNI bridge; `build-shared-libs.sh` builds Android `.so` libraries via NDK + CMake.
 - `ios/` — iOS/iPadOS SwiftUI app, XcodeGen spec (`ios/project.yml`), native cross-build (`ios/CMakeLists.txt`, `ios/build-app.sh`), and tests (`ios/Tests/`).
 - `macos/` & `cmake/macos/` — macOS Apple Silicon (`arm64`, macOS 13+) native SwiftUI/AppKit launcher, generated shared SwiftUI views (`macos/Shared/`, synced from `ios/App/` via `macos/Scripts/port-pages.py`), engine build (`cmake/macos/build.sh`), and tests (`macos/Tests/`).
-- `cmake/switch/` — Nintendo Switch homebrew build and shared C Hub UI (`cmake/switch/hub/`), also shared by the Linux desktop/Steam Deck Hub.
-- `cmake/linux/` — Linux `x86_64` AppImage build (`CMakeLists.txt`, `build-appimage.sh`).
+- `cmake/switch/` — Nintendo Switch homebrew build and shared C Hub UI (`cmake/switch/hub/`), also shared by the Steam Deck Hub (`cmake/linux/`).
+- `cmake/linux/` — **Steam Deck** `x86_64` AppImage build (SDL / gamepad hub, formerly called "Linux"; `CMakeLists.txt`, `build-appimage.sh`). Release asset `AliceHub-<sha>-steamdeck-x86_64.AppImage`; the hub updater still accepts legacy `*.AppImage` assets and the store keeps `linux/latest.json` as an alias of `steamdeck/latest.json`.
+- `linux-desktop/` — **Linux** KDE / Kirigami desktop client (Qt 6), shipped as `AliceHub-<sha>-linux-x86_64.flatpak`; see `linux-desktop/DESIGN.md`.
 - `docs/` — Project website (`alice.000.moe`) and design notes; `scripts/` — self-hosted store builders.
 
 ## Build & Test Commands
@@ -39,12 +40,18 @@ gcc -std=gnu11 -fsyntax-only -Wall -Wextra -Wno-unused-parameter -DUSE_GLES -D_D
   aarch64-none-elf-cmake -G Ninja -S cmake/switch -B build-switch -DCMAKE_BUILD_TYPE=Release
   cmake --build build-switch --parallel 2
   ```
-- **Linux AppImage**:
+- **Steam Deck AppImage**:
   ```bash
   cmake -G Ninja -S cmake/linux -B build-linux -DCMAKE_BUILD_TYPE=Release
   cmake --build build-linux --parallel
-  ./cmake/linux/build-appimage.sh build-linux AliceHub-x86_64.AppImage
+  ./cmake/linux/build-appimage.sh build-linux AliceHub-steamdeck-x86_64.AppImage
   ```
+
+## Releasing
+
+- One command: `gh workflow run build.yml --ref main -f release=true` (details, secrets and the job structure: `RELEASING.md`). The `release` job in `.github/workflows/build.yml` renames every platform artifact to the existing asset names (`AliceHub-<sha>-…`), writes `SHA256SUMS.txt`, publishes the GitHub Release, then `stores` calls `update-stores.yml` (self-hosted store, incl. the `linux/latest.json` alias) and `site` redeploys the website via `pages.yml`. Pull requests skip all three jobs.
+- Release tags are the 7-character commit SHA (e.g. `5690699`), never `v*`: every updater requires a hex SHA tag and compares it with its own commit. Versions are the plain short SHA (no `main-` prefix); old `main-<sha>` and new `<sha>` versionNames are equivalent for the Android F-Droid matching (`UpdateCheck.kt`, `UpdateCheckTest`).
+- Android `versionCode = 100 + GITHUB_RUN_NUMBER` of `build.yml`: keep the workflow file/name so it stays monotonic (`build_stores.py --live-fdroid-index` rejects a lower code).
 
 ## Cross-Platform & Engine Invariants
 
@@ -78,7 +85,7 @@ gcc -std=gnu11 -fsyntax-only -Wall -Wextra -Wno-unused-parameter -DUSE_GLES -D_D
 - **UIKit presentation**: Defer chained `confirmationDialog` / `sheet` transitions to `DispatchQueue.main.async`, and check `presentedViewController == nil` before presenting modals over the engine controller.
 - **Filesystem paths**: Use `URL.relativeFilePath(to:)` rather than slicing raw `.path` strings, because iOS resolves `/var` vs `/private/var` inconsistently across APIs.
 
-### Nintendo Switch & Linux Hub (`cmake/switch/`, `cmake/linux/`)
+### Nintendo Switch & Steam Deck Hub (`cmake/switch/`, `cmake/linux/`)
 - **Switch `fsdev` rule**: Never unlink, rmdir, or rename entries while iterating an open `DIR *`. Always collect entry names first, call `closedir()`, and then mutate (`fs_util.c`, `instances.c`, `save_store.c`).
 - **Resource & thread safety**: Always call `fclose()` even if `fflush()` fails (`update_screen.c`). Block game launches while background online workers are busy (`hub_online_worker_busy()`), and join background threads cleanly via `hub_lifecycle_register` / `hub_lifecycle_notify_exit()`.
 - **Atomic staging & durability**: Stage downloads/saves outside live directories and publish atomically; on Linux use a single `syncfs()` barrier before committing online installs (`online_install.c`).

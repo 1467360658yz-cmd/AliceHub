@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.alicehub.AliceHub</id>
+  <name>AliceHub</name>
+  <summary>Desktop client for running AliceSoft System 1–4 games natively</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-2.0-only</project_license>
+  <developer id="io.github.tomorrowx6">
+    <name>AliceHub contributors</name>
+  </developer>
+  <url type="homepage">https://github.com/TomorrowX6/AliceHub</url>
+  <url type="bugtracker">https://github.com/TomorrowX6/AliceHub/issues</url>
+  <description>
+    <p>AliceHub for Linux: a native desktop launcher (Qt 6 / Kirigami) for the AliceHub engines xsystem4, xsystem35 and system3, with the same features as the Windows and macOS clients. It shares its library and saves with the gamepad-first AliceHub Steam Deck build.</p>
+    <p>AliceHub ships no game data; use games you legally own.</p>
+  </description>
+  <launchable type="desktop-id">org.alicehub.AliceHub.desktop</launchable>
+  <provides><binary>alicehub-linux</binary></provides>
+  <categories><category>Game</category></categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.2.0" date="2026-12-15"/>
+    <release version="0.1.0" date="2026-12-14"/>
+  </releases>
+</component>

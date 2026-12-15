@@ -261,7 +261,7 @@ bool hub_support_record_error(const char *root, const HubGame *game, const char 
         return false;
     char text[2048];
 #ifdef ALICEHUB_LINUX
-    const char *platform = "Linux";
+    const char *platform = "Steam Deck";
 #else
     const char *platform = "Nintendo Switch";
 #endif

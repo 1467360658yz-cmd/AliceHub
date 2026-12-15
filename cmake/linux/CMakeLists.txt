@@ -25,7 +25,7 @@ add_compile_options(-ffunction-sections -fdata-sections)
 add_link_options(-Wl,--gc-sections)
 
 # Flag consumed by hub, xsystem4, xsystem35, and system3 subprojects.
-set(ALICEHUB_LINUX ON CACHE BOOL "Build AliceHub and bundled engines for Linux desktop" FORCE)
+set(ALICEHUB_LINUX ON CACHE BOOL "Build the AliceHub Steam Deck (SDL / gamepad AppImage) hub and bundled engines" FORCE)
 set(XSYSTEM35_SDL_VERSION "2" CACHE STRING "SDL major version (2 or 3)" FORCE)
 set(ENABLE_DEBUGGER OFF CACHE BOOL "Disable xsystem35 built-in debugger" FORCE)
 set(CGLM_SHARED OFF CACHE BOOL "Build cglm as a static library" FORCE)
@@ -47,7 +47,7 @@ if(NOT ALICEHUB_APP_VERSION)
     set(ALICEHUB_APP_VERSION "dev" CACHE STRING "AliceHub application version string" FORCE)
   endif()
 endif()
-message(STATUS "AliceHub Linux version: ${ALICEHUB_APP_VERSION}")
+message(STATUS "AliceHub Steam Deck version: ${ALICEHUB_APP_VERSION}")
 
 # ---------------------------------------------------------------------------
 # Minimal static third-party dependencies for a lean AppImage:
@@ -249,6 +249,28 @@ add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../../xsystem4" xsystem4)
 add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../../xsystem35" xsystem35)
 add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../system3" system3)
 
+# Runtime-control mailbox and translation socket for the KDE desktop client
+# (linux-desktop/). Inert unless the launcher sets ALICEHUB_RUNTIME_IPC_DIR or
+# ALICEHUB_TRANSLATION_PIPE, so the AppImage hub is unaffected.
+option(ALICEHUB_DESKTOP_POSIX_IPC "Build the POSIX runtime-control/translation IPC into the engines" ON)
+if(ALICEHUB_DESKTOP_POSIX_IPC)
+  find_package(Threads REQUIRED)
+  foreach(engine xsystem4 xsystem35 system3)
+    target_sources(${engine} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/game_modifier_posix.c")
+    target_compile_definitions(${engine} PRIVATE ALICEHUB_DESKTOP_POSIX)
+    target_link_libraries(${engine} PRIVATE Threads::Threads)
+  endforeach()
+  target_sources(system3 PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/../windows/game_modifier_system3_bridge.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../../xsystem35/src/cJSON.c")
+  target_compile_definitions(xsystem4 PRIVATE ALICEHUB_MODIFIER_SYSTEM4)
+  if(TARGET sys4)
+    target_compile_definitions(sys4 PRIVATE ALICEHUB_DESKTOP_POSIX)
+  endif()
+  target_compile_definitions(xsystem35 PRIVATE ALICEHUB_MODIFIER_SYSTEM35)
+  target_compile_definitions(system3 PRIVATE ALICEHUB_MODIFIER_SYSTEM3)
+endif()
+
 # Locate system3-sdl2 fetched source directory for bundled mda/.
 FetchContent_GetProperties(system3_source SOURCE_DIR SYSTEM3_SOURCE_DIR)
 if(NOT SYSTEM3_SOURCE_DIR)
@@ -356,7 +378,7 @@ set(APPDIR "${CMAKE_BINARY_DIR}/AppDir")
 set(APPDIR_BIN "${APPDIR}/usr/bin")
 set(APPDIR_LIB "${APPDIR}/usr/lib")
 set(APPDIR_SHARE "${APPDIR}/usr/share/alicehub")
-set(DESKTOP_SRC "${CMAKE_CURRENT_LIST_DIR}/alicehub.desktop")
+set(DESKTOP_SRC "${CMAKE_CURRENT_LIST_DIR}/alicehub-steamdeck.desktop")
 set(ICON_SRC "${ANDROID_MAIN_DIR}/res/mipmap-xxxhdpi/ic_launcher.png")
 set(ICON_ROUND_SRC "${ANDROID_MAIN_DIR}/res/mipmap-xxxhdpi/ic_launcher_round.png")
 set(UNLOCK_ZIP "${ANDROID_MAIN_DIR}/res/raw/full_unlock_saves.zip")
@@ -384,8 +406,8 @@ add_custom_target(appdir ALL
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:SDL2>" "${APPDIR_LIB}/$<TARGET_SONAME_FILE_NAME:SDL2>"
 
   # Desktop entry & freedesktop app icons
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DESKTOP_SRC}" "${APPDIR}/usr/share/applications/alicehub.desktop"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DESKTOP_SRC}" "${APPDIR}/alicehub.desktop"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DESKTOP_SRC}" "${APPDIR}/usr/share/applications/alicehub-steamdeck.desktop"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DESKTOP_SRC}" "${APPDIR}/alicehub-steamdeck.desktop"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ICON_SRC}" "${APPDIR}/usr/share/icons/hicolor/256x256/apps/alicehub.png"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ICON_SRC}" "${APPDIR}/alicehub.png"
 

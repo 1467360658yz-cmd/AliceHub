@@ -58,7 +58,7 @@ bundled xsystem35 fixture from the Hub and returning to the launcher.
 - Only Apple Silicon is built; macOS 13 is the deployment target, not a tested OS.
 - System 4 uses Apple's desktop OpenGL core profile (GLSL 150); this is not a
   rewritten Metal renderer. SDL's launcher rendering remains platform-selected.
-- Linux AppImage update checks and their menu entry are disabled for this build.
+- Steam Deck AppImage update checks and their menu entry are disabled for this build.
 - libarchive uses zlib and LZMA; optional BZip2/Zstd codecs are not built here.
 - `ALICEHUB_LINUX` currently selects shared POSIX code. A future upstream cleanup
   should rename this shared desktop abstraction rather than duplicate it.

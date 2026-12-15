@@ -28,6 +28,7 @@ CONTENT_TYPES = {
     ".apk": "application/vnd.android.package-archive",
     ".ipa": "application/octet-stream",
     ".zip": "application/zip",
+    ".flatpak": "application/vnd.flatpak",
     ".png": "image/png",
     ".webp": "image/webp",
     ".install": "text/plain; charset=utf-8",

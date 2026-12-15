@@ -153,7 +153,8 @@ public class UpdateCheckTest {
         assertNull(UpdateCheck.INSTANCE.parseFdroidIndex(
                 fdroid, 500, "1111111222222233333334444444555555566666", "zh"));
 
-        // Live F-Droid repo publishes versionName = "main-<tag>" (e.g. "main-fded17b")
+        // Releases up to a44b391 published versionName = "main-<tag>" (e.g. "main-fded17b"); newer ones plain "<tag>"
+        // (see mainPrefixedAndPlainVersionNamesAreEquivalent)
         JSONObject ghMain = new JSONObject()
                 .put("tag_name", "fded17b")
                 .put("name", "AliceHub fded17b")
@@ -231,6 +232,75 @@ public class UpdateCheckTest {
                                 .put("hash", sha))));
         assertNull(UpdateCheck.INSTANCE.parseFdroidIndex(
                 fdroidBadSuffix, 900, "1111111222222233333334444444555555566666", "zh"));
+    }
+
+    // The "main-" prefix was dropped from published versions ("main-<sha>" -> "<sha>"): both forms
+    // name the same release, so old and new F-Droid indexes must give the same answers.
+    private static JSONObject fdroidIndex(String sha256, JSONObject... pkgs) throws Exception {
+        JSONArray arr = new JSONArray();
+        for (JSONObject p : pkgs) arr.put(p.put("size", 31_063_765L).put("hashType", "sha256").put("hash", sha256));
+        return new JSONObject()
+                .put("apps", new JSONArray().put(new JSONObject().put("localized", new JSONObject()
+                        .put("zh-CN", new JSONObject().put("whatsNew", "notes")))))
+                .put("packages", new JSONObject().put("io.github.alicehub", arr));
+    }
+
+    private static JSONObject fdroidPkg(String versionName, int versionCode, String apkName) throws Exception {
+        return new JSONObject().put("apkName", apkName).put("versionName", versionName).put("versionCode", versionCode);
+    }
+
+    @Test
+    public void mainPrefixedAndPlainVersionNamesAreEquivalent() throws Exception {
+        String sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        String other = "1111111222222233333334444444555555566666";
+        String apk = "AliceHub-a44b391-arm64-v8a.apk";
+        // Same release published as "main-a44b391" (old CI) and "a44b391" (new CI), also with an
+        // apkName that carries no tag, so the tag has to come from versionName alone.
+        for (String versionName : new String[]{"main-a44b391", "a44b391", "MAIN-A44B391"}) {
+            for (String apkName : new String[]{apk, "app.apk"}) {
+                JSONObject idx = fdroidIndex(sha, fdroidPkg(versionName, 1400, apkName));
+                UpdateCheck.ReleaseInfo rel = UpdateCheck.INSTANCE.parseFdroidIndex(idx, 1328, other, "zh");
+                assertNotNull(versionName + " / " + apkName, rel);
+                assertEquals(versionName.toLowerCase(java.util.Locale.ROOT).replace("main-", ""), rel.getTag().toLowerCase(java.util.Locale.ROOT));
+                // installed build == published release: no update, whatever the versionName looks like
+                assertNull(UpdateCheck.INSTANCE.parseFdroidIndex(
+                        idx, 1328, "a44b391f0123456789abcdef0123456789abcdef", "zh"));
+                // versionCode not newer: no update either
+                assertNull(UpdateCheck.INSTANCE.parseFdroidIndex(idx, 1400, other, "zh"));
+            }
+        }
+
+        // An index that still lists the old "main-5690699" build next to the new plain "a44b391" one:
+        // the highest versionCode wins, independent of the naming scheme (versionCode stays monotonic).
+        JSONObject both = fdroidIndex(sha,
+                fdroidPkg("main-5690699", 1328, "AliceHub-5690699-arm64-v8a.apk"),
+                fdroidPkg("a44b391", 1400, apk));
+        UpdateCheck.ReleaseInfo newest = UpdateCheck.INSTANCE.parseFdroidIndex(both, 1328, other, "zh");
+        assertNotNull(newest);
+        assertEquals("a44b391", newest.getTag());
+        assertNull(UpdateCheck.INSTANCE.parseFdroidIndex(both, 1400, other, "zh"));
+        // a client still on the old "main-" build (same commit as the old tag) sees the new release
+        assertNotNull(UpdateCheck.INSTANCE.parseFdroidIndex(
+                both, 1328, "5690699946ad61c691ea505aacafe8210788cb66", "zh"));
+
+        // Mirror merge matches the GitHub release tag against either naming scheme
+        JSONObject gh = new JSONObject()
+                .put("tag_name", "a44b391")
+                .put("name", "AliceHub a44b391")
+                .put("body", "notes")
+                .put("html_url", "https://github.com/TomorrowX6/AliceHub/releases/tag/a44b391")
+                .put("assets", new JSONArray().put(new JSONObject()
+                        .put("name", apk).put("size", 31_063_765L)
+                        .put("browser_download_url", "https://github.com/TomorrowX6/AliceHub/releases/download/a44b391/" + apk)));
+        UpdateCheck.ReleaseInfo parsed = UpdateCheck.INSTANCE.parseGitHubRelease(gh);
+        assertNotNull(parsed);
+        for (String versionName : new String[]{"main-a44b391", "a44b391"}) {
+            UpdateCheck.ReleaseInfo merged = UpdateCheck.INSTANCE.mergeFdroidMirror(
+                    parsed, fdroidIndex(sha, fdroidPkg(versionName, 1400, apk)));
+            assertEquals(versionName, 2, merged.getDownloadUrls().size());
+            assertEquals("https://store.000.moe/fdroid/repo/" + apk, merged.getDownloadUrls().get(0));
+            assertEquals(sha, merged.getSha256());
+        }
     }
 
     @Test
