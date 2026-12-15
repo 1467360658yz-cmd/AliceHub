@@ -1058,6 +1058,41 @@ static float cproc_measure_line_width(struct text_style *ts, const char *line)
 	return gfx_size_text(ts, line) + (nchars - 1) * ts->font_spacing;
 }
 
+static bool cproc_op_is_text(enum parts_cp_op_type type)
+{
+	return type == PARTS_CP_DRAW_TEXT || type == PARTS_CP_COPY_TEXT ||
+		type == PARTS_CP_ALPHA_BLEND_TEXT || type == PARTS_CP_ONLY_ALPHA_TEXT;
+}
+
+static void cproc_measure_text_block(const char *source, struct text_style *ts,
+		int line_space, float *out_max_w, int *out_total_h, int *out_nr_lines)
+{
+	float max_w = 0.0f;
+	int nr_lines = 0;
+	char *probe = xstrdup(source);
+	for (char *ln = probe; ln;) {
+		char *nxt = strchr(ln, '\n');
+		if (nxt)
+			*nxt++ = '\0';
+		nr_lines++;
+		if (*ln) {
+			float w = cproc_measure_line_width(ts, ln);
+			if (w > max_w)
+				max_w = w;
+		}
+		ln = nxt;
+	}
+	free(probe);
+	int lh = (int)ceilf(text_style_height(ts));
+	int total_h = nr_lines > 0 ? nr_lines * lh + (nr_lines - 1) * line_space : 0;
+	if (out_max_w)
+		*out_max_w = max_w;
+	if (out_total_h)
+		*out_total_h = total_h;
+	if (out_nr_lines)
+		*out_nr_lines = nr_lines;
+}
+
 static bool build_text(struct parts_construction_process *cproc, struct parts_cp_text *op,
 		enum text_render_mode mode)
 {
@@ -1088,57 +1123,73 @@ static bool build_text(struct parts_construction_process *cproc, struct parts_cp
 			float orig_max_w = 0.0f;
 			float scaled_max_w = 0.0f;
 			int nr_lines = 0;
+			int orig_total_h = 0;
 			struct text_style orig_style = op->style;
-			char *probe = xstrdup(source);
-			for (char *ln = probe; ln;) {
-				char *nxt = strchr(ln, '\n');
-				if (nxt)
-					*nxt++ = '\0';
-				nr_lines++;
-				if (*ln) {
-					float ow = cproc_measure_line_width(&orig_style, ln);
-					float sw = cproc_measure_line_width(&style, ln);
-					if (ow > orig_max_w) orig_max_w = ow;
-					if (sw > scaled_max_w) scaled_max_w = sw;
-				}
-				ln = nxt;
-			}
-			free(probe);
+			cproc_measure_text_block(source, &orig_style, op->line_space,
+					&orig_max_w, &orig_total_h, &nr_lines);
+			cproc_measure_text_block(source, &style, line_space,
+					&scaled_max_w, NULL, NULL);
 
-			// Prevent scaled vertical overflow on multi-line fixed canvases (e.g. cards)
-			int orig_lh = (int)ceilf(text_style_height(&orig_style));
-			int orig_total_h = nr_lines > 0 ? nr_lines * orig_lh + (nr_lines - 1) * op->line_space : 0;
-			if (avail_h > 4 && nr_lines > 1 && orig_total_h <= avail_h + 4) {
+			// Also respect neighboring text ops in the same construction process so
+			// scaled text never overlaps adjacent labels/rows on the same canvas.
+			int orig_x0 = op->x;
+			int orig_y0 = op->y;
+			int orig_x1 = op->x + (int)ceilf(orig_max_w);
+			int orig_y1 = op->y + orig_total_h;
+			int scaled_x1 = op->x + (int)ceilf(scaled_max_w);
+			struct parts_cp_op *other;
+			TAILQ_FOREACH(other, &cproc->ops, entry) {
+				if (&other->text == op || !cproc_op_is_text(other->type))
+					continue;
+				struct parts_cp_text *ot = &other->text;
+				if (!ot->text || !ot->text->size || ot->style.size <= 0.0f)
+					continue;
+				struct text_style ostyle = ot->style;
+				float ow_f = 0.0f;
+				int oh = 0;
+				cproc_measure_text_block(ot->text->text, &ostyle, ot->line_space,
+						&ow_f, &oh, NULL);
+				int ox0 = ot->x;
+				int oy0 = ot->y;
+				int ox1 = ox0 + (int)ceilf(ow_f);
+				int oy1 = oy0 + oh;
+				if (min(orig_y1, oy1) > max(orig_y0, oy0) && ox0 >= orig_x1 - 1) {
+					int gap = max(0, ox0 - orig_x1);
+					int lim = ox0 - orig_x0 - min(2, gap);
+					if (lim < avail_w)
+						avail_w = lim;
+				}
+				if (min(max(orig_x1, scaled_x1), ox1) > max(orig_x0, ox0) && oy0 >= orig_y1 - 1) {
+					int gap = max(0, oy0 - orig_y1);
+					int lim = oy0 - orig_y0 - min(2, gap);
+					if (lim < avail_h)
+						avail_h = lim;
+				}
+			}
+
+			// Prevent scaled vertical overflow on fixed canvases or into sibling text ops
+			if (avail_h > 4 && nr_lines >= 1 && orig_total_h <= avail_h + 4) {
 				int cur_lh = (int)ceilf(text_style_height(&style));
 				int cur_total_h = nr_lines * cur_lh + (nr_lines - 1) * line_space;
 				if (cur_total_h > avail_h) {
-					int min_sp = min(-1, op->line_space);
-					int needed_sp = (avail_h - nr_lines * cur_lh) / (nr_lines - 1);
-					line_space = max(min_sp, min(line_space, needed_sp));
-					cur_total_h = nr_lines * cur_lh + (nr_lines - 1) * line_space;
+					if (nr_lines > 1) {
+						int min_sp = min(0, op->line_space);
+						int needed_sp = (avail_h - nr_lines * cur_lh) / (nr_lines - 1);
+						line_space = max(min_sp, min(line_space, needed_sp));
+						cur_total_h = nr_lines * cur_lh + (nr_lines - 1) * line_space;
+					}
 					while (cur_total_h > avail_h && style.size > op->style.size) {
 						style.size = max(op->style.size, style.size - 1.0f);
 						style.font_size = NULL;
 						cur_lh = (int)ceilf(text_style_height(&style));
 						cur_total_h = nr_lines * cur_lh + (nr_lines - 1) * line_space;
 					}
-					// Recompute scaled_max_w if style.size stepped down
-					scaled_max_w = 0.0f;
-					char *reprobe = xstrdup(source);
-					for (char *ln = reprobe; ln;) {
-						char *nxt = strchr(ln, '\n');
-						if (nxt) *nxt++ = '\0';
-						if (*ln) {
-							float sw = cproc_measure_line_width(&style, ln);
-							if (sw > scaled_max_w) scaled_max_w = sw;
-						}
-						ln = nxt;
-					}
-					free(reprobe);
+					cproc_measure_text_block(source, &style, line_space,
+							&scaled_max_w, NULL, NULL);
 				}
 			}
 
-			// Prevent scaled horizontal right-edge clipping on fixed canvases
+			// Prevent scaled horizontal right-edge clipping or overlap into sibling text ops
 			int limit_w = max(avail_w, (int)ceilf(orig_max_w));
 			if (avail_w > 4 && scaled_max_w > (float)limit_w && scaled_max_w > 1.0f) {
 				float ratio = (float)limit_w / scaled_max_w;

@@ -471,6 +471,685 @@ static void parts_get_effective_add_color(struct parts *parts, vec3 out)
 	out[2] = min(1.0f, max(-1.0f, b));
 }
 
+static uint64_t font_scale_layout_gen = 0;
+static struct parts_context *font_scale_layout_ctx = NULL;
+static int font_scale_layout_pct = 100;
+
+struct fs_text_item {
+	struct parts *p;
+	struct parts_text *t;
+	SDL_FPoint pos;
+	float sx, sy;
+	float orig_x0, orig_y0, orig_x1, orig_y1;
+	float eff_x0, eff_y0, eff_x1, eff_y1;
+	float orig_w, orig_h;
+	float eff_w, eff_h;
+	bool is_char_part;
+	bool in_run;
+};
+
+struct fs_text_run {
+	int start;
+	int count;
+	float orig_x0, orig_y0, orig_x1, orig_y1;
+	float orig_h, eff_h;
+};
+
+static Point fs_origin_offset(int mode, int w, int h)
+{
+	switch (mode) {
+	case 0:
+	case 1:  return (Point){    0,    0 };
+	case 2:  return (Point){ -w/2,    0 };
+	case 3:  return (Point){   -w,    0 };
+	case 4:  return (Point){    0, -h/2 };
+	case 5:  return (Point){ -w/2, -h/2 };
+	case 6:  return (Point){   -w, -h/2 };
+	case 7:  return (Point){    0,   -h };
+	case 8:  return (Point){ -w/2,   -h };
+	case 9:  return (Point){   -w,   -h };
+	default: return (Point){ mode, (3*h)/4 };
+	}
+}
+
+static bool fs_is_dash_glyph(const char *ch)
+{
+	const unsigned char *u = (const unsigned char *)ch;
+	if (!u[0])
+		return false;
+	if (u[0] == '-' && u[1] == '\0')
+		return true;
+	// SJIS '―' (81 5C), GBK '—' (A1 AA) / '―' (A8 44)
+	if ((u[0] == 0x81 && u[1] == 0x5c && u[2] == '\0') ||
+			(u[0] == 0xa1 && u[1] == 0xaa && u[2] == '\0') ||
+			(u[0] == 0xa8 && u[1] == 0x44 && u[2] == '\0'))
+		return true;
+	// UTF-8 '—' (E2 80 94) / '―' (E2 80 95)
+	if (u[0] == 0xe2 && u[1] == 0x80 && (u[2] == 0x94 || u[2] == 0x95) && u[3] == '\0')
+		return true;
+	return false;
+}
+
+static bool fs_is_char_run_part(const struct parts *p, const struct parts_text *t)
+{
+	if (p->clickable || (p->origin_mode != 0 && p->origin_mode != 1))
+		return false;
+	if (t->nr_lines != 1 || !t->lines || t->lines[0].nr_chars <= 0)
+		return false;
+	if (t->lines[0].nr_chars == 1)
+		return true;
+	// Evenicle/Rance03/Rance09 merge consecutive '―' dashes into one CMessageDrawParts.
+	for (int i = 0; i < t->lines[0].nr_chars; i++) {
+		if (!fs_is_dash_glyph(t->lines[0].chars[i].ch))
+			return false;
+	}
+	return true;
+}
+
+static bool fs_is_closing_punct(const struct parts_text *t)
+{
+	if (!t || t->nr_lines != 1 || !t->lines || t->lines[0].nr_chars != 1)
+		return false;
+	const unsigned char *u = (const unsigned char *)t->lines[0].chars[0].ch;
+	if (!u[0])
+		return false;
+	if (u[1] == '\0') {
+		return u[0] == '.' || u[0] == ',' || u[0] == '!' || u[0] == '?' ||
+			u[0] == ':' || u[0] == ';' || u[0] == ')' || u[0] == ']';
+	}
+	if (u[2] == '\0') {
+		if (u[0] == 0x81) {
+			return u[1] == 0x41 || u[1] == 0x42 || u[1] == 0x43 || u[1] == 0x44 ||
+				u[1] == 0x48 || u[1] == 0x49 || u[1] == 0x5b || u[1] == 0x6a ||
+				u[1] == 0x72 || u[1] == 0x74 || u[1] == 0x76 || u[1] == 0x78 ||
+				u[1] == 0x7a;
+		}
+		if (u[0] == 0xa1) {
+			return u[1] == 0xa2 || u[1] == 0xa3 || u[1] == 0xaf || u[1] == 0xb1 ||
+				u[1] == 0xb7 || u[1] == 0xb9 || u[1] == 0xbb || u[1] == 0xbf;
+		}
+		if (u[0] == 0xa3) {
+			return u[1] == 0xa1 || u[1] == 0xa9 || u[1] == 0xac || u[1] == 0xba ||
+				u[1] == 0xbb || u[1] == 0xbf;
+		}
+		return false;
+	}
+	if (u[3] == '\0') {
+		if (u[0] == 0xe3 && u[1] == 0x80) {
+			return u[2] == 0x81 || u[2] == 0x82 || u[2] == 0x8b ||
+				u[2] == 0x8d || u[2] == 0x8f || u[2] == 0x91;
+		}
+		if (u[0] == 0xef && u[1] == 0xbc) {
+			return u[2] == 0x81 || u[2] == 0x89 || u[2] == 0x8c ||
+				u[2] == 0x9a || u[2] == 0x9b || u[2] == 0x9f;
+		}
+		if (u[0] == 0xe2 && u[1] == 0x80)
+			return u[2] == 0x99 || u[2] == 0x9d;
+	}
+	return false;
+}
+
+static int fs_cmp_layer_key(const struct fs_text_item *a, const struct fs_text_item *b)
+{
+	if (a->p->parent != b->p->parent)
+		return (uintptr_t)a->p->parent < (uintptr_t)b->p->parent ? -1 : 1;
+	if (a->p->sp.z != b->p->sp.z)
+		return a->p->sp.z < b->p->sp.z ? -1 : 1;
+	if (a->p->controller_no != b->p->controller_no)
+		return a->p->controller_no < b->p->controller_no ? -1 : 1;
+	if (a->p->message_window != b->p->message_window)
+		return a->p->message_window < b->p->message_window ? -1 : 1;
+	if (a->p->alpha_clipper_parts_no != b->p->alpha_clipper_parts_no)
+		return a->p->alpha_clipper_parts_no < b->p->alpha_clipper_parts_no ? -1 : 1;
+	if (a->p->enable_clip_area != b->p->enable_clip_area)
+		return a->p->enable_clip_area < b->p->enable_clip_area ? -1 : 1;
+	if (a->p->enable_clip_area) {
+		if (a->p->clip_area.x != b->p->clip_area.x)
+			return a->p->clip_area.x < b->p->clip_area.x ? -1 : 1;
+		if (a->p->clip_area.y != b->p->clip_area.y)
+			return a->p->clip_area.y < b->p->clip_area.y ? -1 : 1;
+		if (a->p->clip_area.w != b->p->clip_area.w)
+			return a->p->clip_area.w < b->p->clip_area.w ? -1 : 1;
+		if (a->p->clip_area.h != b->p->clip_area.h)
+			return a->p->clip_area.h < b->p->clip_area.h ? -1 : 1;
+	}
+	int qsx_a = (int)lroundf(a->sx * 100.0f);
+	int qsx_b = (int)lroundf(b->sx * 100.0f);
+	if (qsx_a != qsx_b)
+		return qsx_a < qsx_b ? -1 : 1;
+	int qsy_a = (int)lroundf(a->sy * 100.0f);
+	int qsy_b = (int)lroundf(b->sy * 100.0f);
+	if (qsy_a != qsy_b)
+		return qsy_a < qsy_b ? -1 : 1;
+	return 0;
+}
+
+static int fs_cmp_item_group(const void *va, const void *vb)
+{
+	const struct fs_text_item *a = va;
+	const struct fs_text_item *b = vb;
+	int c = fs_cmp_layer_key(a, b);
+	if (c)
+		return c;
+	if (a->orig_y0 != b->orig_y0)
+		return a->orig_y0 < b->orig_y0 ? -1 : 1;
+	if (a->orig_x0 != b->orig_x0)
+		return a->orig_x0 < b->orig_x0 ? -1 : 1;
+	return a->p->no < b->p->no ? -1 : (a->p->no > b->p->no ? 1 : 0);
+}
+
+static int fs_cmp_item_x(const void *va, const void *vb)
+{
+	const struct fs_text_item *a = va;
+	const struct fs_text_item *b = vb;
+	if (a->orig_x0 != b->orig_x0)
+		return a->orig_x0 < b->orig_x0 ? -1 : 1;
+	if (a->orig_y0 != b->orig_y0)
+		return a->orig_y0 < b->orig_y0 ? -1 : 1;
+	return a->p->no < b->p->no ? -1 : (a->p->no > b->p->no ? 1 : 0);
+}
+
+static int fs_cmp_run_pos(const void *va, const void *vb)
+{
+	const struct fs_text_run *a = va;
+	const struct fs_text_run *b = vb;
+	if (a->orig_y0 != b->orig_y0)
+		return a->orig_y0 < b->orig_y0 ? -1 : 1;
+	if (a->orig_x0 != b->orig_x0)
+		return a->orig_x0 < b->orig_x0 ? -1 : 1;
+	return a->start < b->start ? -1 : (a->start > b->start ? 1 : 0);
+}
+
+static float fs_simulate_paragraph(const struct fs_text_item *items,
+		const struct fs_text_run *runs, int p0, int p1,
+		float para_x0, float para_y0, int pct, float right_limit,
+		float fit, bool tighten_gaps, float *out_x, float *out_y)
+{
+	float cur_y = para_y0;
+	float prev_line_h = 0.0f;
+	float total_bottom = para_y0;
+	float default_wrap_gap = 2.0f;
+	if (p1 - p0 >= 2) {
+		float g = runs[p0 + 1].orig_y0 - runs[p0].orig_y1;
+		if (g >= 0.0f)
+			default_wrap_gap = g;
+	}
+	int out_base = 0;
+
+	for (int r = p0; r < p1; r++) {
+		const struct fs_text_run *run = &runs[r];
+		float run_ratio = (run->orig_h > 0.0f ? (run->eff_h / run->orig_h) : ((float)pct / 100.0f)) * fit;
+		if (r > p0) {
+			float orig_vgap = run->orig_y0 - runs[r - 1].orig_y1;
+			float vgap = tighten_gaps ? 0.0f : fmaxf(0.0f, orig_vgap);
+			cur_y += prev_line_h + vgap;
+		}
+		float orig_indent = fmaxf(0.0f, run->orig_x0 - para_x0);
+		// Only scale small paragraph-style indents (e.g. 1-char "「" hanging indent);
+		// keep larger distinct horizontal offsets anchored at their original x.
+		float run_start_x = (orig_indent <= run->orig_h * 1.5f)
+			? (para_x0 + orig_indent * run_ratio)
+			: run->orig_x0;
+		float cur_x = run_start_x;
+		float line_h = 0.0f;
+		int line_start = 0;
+
+		for (int k = 0; k < run->count; k++) {
+			const struct fs_text_item *it = &items[run->start + k];
+			float w_k = it->eff_w * fit;
+			float h_k = it->eff_h * fit;
+			float gap = 0.0f;
+			if (k > line_start) {
+				const struct fs_text_item *prev = &items[run->start + k - 1];
+				float orig_gap = it->orig_x0 - prev->orig_x1;
+				if (orig_gap > 0.0f) {
+					gap = orig_gap <= 4.0f ? orig_gap * fit : orig_gap * run_ratio;
+				}
+			}
+
+			if (pct > 100 && k > line_start && cur_x + gap + w_k > right_limit) {
+				bool hang_punct = fs_is_closing_punct(it->t) &&
+					cur_x + gap + w_k <= right_limit + 20.0f;
+				if (!hang_punct) {
+					for (int m = line_start; m < k; m++) {
+						const struct fs_text_item *mi = &items[run->start + m];
+						float orig_rel = mi->orig_y0 - run->orig_y0;
+						float orig_slack = run->orig_h - mi->orig_h;
+						float eff_slack = line_h - mi->eff_h * fit;
+						float rel_y = (orig_slack > 0.5f && eff_slack > 0.0f)
+							? fminf(eff_slack, fmaxf(0.0f, orig_rel * eff_slack / orig_slack)) : 0.0f;
+						out_y[out_base + m] = cur_y + rel_y;
+					}
+					float wrap_gap = tighten_gaps ? 0.0f : fmaxf(2.0f, default_wrap_gap);
+					cur_y += line_h + wrap_gap;
+					cur_x = run_start_x;
+					line_h = 0.0f;
+					line_start = k;
+					gap = 0.0f;
+				}
+			}
+
+			out_x[out_base + k] = cur_x + gap;
+			cur_x = out_x[out_base + k] + w_k;
+			if (h_k > line_h)
+				line_h = h_k;
+		}
+
+		for (int m = line_start; m < run->count; m++) {
+			const struct fs_text_item *mi = &items[run->start + m];
+			float orig_rel = mi->orig_y0 - run->orig_y0;
+			float orig_slack = run->orig_h - mi->orig_h;
+			float eff_slack = line_h - mi->eff_h * fit;
+			float rel_y = (orig_slack > 0.5f && eff_slack > 0.0f)
+				? fminf(eff_slack, fmaxf(0.0f, orig_rel * eff_slack / orig_slack)) : 0.0f;
+			out_y[out_base + m] = cur_y + rel_y;
+		}
+		prev_line_h = line_h;
+		total_bottom = cur_y + line_h;
+		out_base += run->count;
+	}
+	return total_bottom;
+}
+
+static void fs_layout_layer_group(struct fs_text_item *items, int count, int pct)
+{
+	if (count < 2)
+		return;
+
+	// 1. Group items into visual rows by overlapping original vertical spans,
+	//    then sort each row left-to-right and extract per-character text runs.
+	struct fs_text_run *runs = xcalloc((size_t)count, sizeof(*runs));
+	int nr_runs = 0;
+
+	int row_start = 0;
+	while (row_start < count) {
+		float row_y0 = items[row_start].orig_y0;
+		float row_y1 = items[row_start].orig_y1;
+		int row_end = row_start + 1;
+		while (row_end < count) {
+			float y_ov = fminf(row_y1, items[row_end].orig_y1)
+				- fmaxf(row_y0, items[row_end].orig_y0);
+			float min_h = fminf(row_y1 - row_y0, items[row_end].orig_h);
+			if (min_h <= 0.0f || y_ov < min_h * 0.5f)
+				break;
+			if (items[row_end].orig_y0 < row_y0)
+				row_y0 = items[row_end].orig_y0;
+			if (items[row_end].orig_y1 > row_y1)
+				row_y1 = items[row_end].orig_y1;
+			row_end++;
+		}
+		if (row_end - row_start > 1)
+			qsort(&items[row_start], (size_t)(row_end - row_start), sizeof(*items), fs_cmp_item_x);
+
+		int i = row_start;
+		while (i < row_end) {
+			if (!items[i].is_char_part) {
+				i++;
+				continue;
+			}
+			int j = i + 1;
+			while (j < row_end && items[j].is_char_part) {
+				float orig_gap = items[j].orig_x0 - items[j - 1].orig_x1;
+				float ref_h = fmaxf(items[j - 1].orig_h, items[j].orig_h);
+				float min_h = fminf(items[j - 1].orig_h, items[j].orig_h);
+				if (orig_gap < -4.0f || orig_gap > ref_h * 1.25f + 8.0f || ref_h > min_h * 3.0f)
+					break;
+				j++;
+			}
+			if (j - i >= 2) {
+				struct fs_text_run *r = &runs[nr_runs++];
+				r->start = i;
+				r->count = j - i;
+				r->orig_x0 = items[i].orig_x0;
+				r->orig_x1 = items[j - 1].orig_x1;
+				r->orig_y0 = items[i].orig_y0;
+				r->orig_y1 = items[i].orig_y1;
+				r->orig_h = items[i].orig_h;
+				r->eff_h = items[i].eff_h;
+				for (int k = i; k < j; k++) {
+					items[k].in_run = true;
+					if (items[k].orig_y0 < r->orig_y0) r->orig_y0 = items[k].orig_y0;
+					if (items[k].orig_y1 > r->orig_y1) r->orig_y1 = items[k].orig_y1;
+					if (items[k].orig_h > r->orig_h) r->orig_h = items[k].orig_h;
+					if (items[k].eff_h > r->eff_h) r->eff_h = items[k].eff_h;
+				}
+				if (r->orig_y1 - r->orig_y0 > r->orig_h)
+					r->orig_h = r->orig_y1 - r->orig_y0;
+			}
+			i = j;
+		}
+		row_start = row_end;
+	}
+
+	// Promote single-char continuation lines directly aligned with a multi-char run
+	// (e.g. a 1-char final line like "！" or "。" in a multi-line dialogue box).
+	int base_runs = nr_runs;
+	if (base_runs > 0) {
+		for (int i = 0; i < count; i++) {
+			if (!items[i].is_char_part || items[i].in_run)
+				continue;
+			for (int r = 0; r < base_runs; r++) {
+				float ref_h = fmaxf(runs[r].orig_h, items[i].orig_h);
+				float min_h = fminf(runs[r].orig_h, items[i].orig_h);
+				if (ref_h > min_h * 3.0f)
+					continue;
+				float vgap_below = items[i].orig_y0 - runs[r].orig_y1;
+				float vgap_above = runs[r].orig_y0 - items[i].orig_y1;
+				bool vert_adj = (vgap_below >= -4.0f && vgap_below <= ref_h * 1.6f + 8.0f) ||
+					(vgap_above >= -4.0f && vgap_above <= ref_h * 1.6f + 8.0f);
+				bool x_aligned = items[i].orig_x0 >= runs[r].orig_x0 - ref_h &&
+					items[i].orig_x0 <= runs[r].orig_x0 + ref_h * 2.5f;
+				if (vert_adj && x_aligned) {
+					items[i].in_run = true;
+					struct fs_text_run *nr = &runs[nr_runs++];
+					nr->start = i;
+					nr->count = 1;
+					nr->orig_x0 = items[i].orig_x0;
+					nr->orig_x1 = items[i].orig_x1;
+					nr->orig_y0 = items[i].orig_y0;
+					nr->orig_y1 = items[i].orig_y1;
+					nr->orig_h = items[i].orig_h;
+					nr->eff_h = items[i].eff_h;
+					break;
+				}
+			}
+		}
+	}
+
+	// 2. Group runs into multi-line paragraphs and reflow each paragraph.
+	if (nr_runs > 0) {
+		if (nr_runs > 1)
+			qsort(runs, (size_t)nr_runs, sizeof(*runs), fs_cmp_run_pos);
+
+		float *out_x = xmalloc((size_t)count * sizeof(float));
+		float *out_y = xmalloc((size_t)count * sizeof(float));
+
+		int p0 = 0;
+		while (p0 < nr_runs) {
+			int p1 = p0 + 1;
+			while (p1 < nr_runs) {
+				const struct fs_text_run *prev = &runs[p1 - 1];
+				const struct fs_text_run *cur = &runs[p1];
+				float vgap = cur->orig_y0 - prev->orig_y1;
+				float ref_h = fmaxf(prev->orig_h, cur->orig_h);
+				bool horiz = (fminf(cur->orig_x1, prev->orig_x1) > fmaxf(cur->orig_x0, prev->orig_x0)) ||
+					fabsf(cur->orig_x0 - prev->orig_x0) <= ref_h * 2.5f;
+				if (vgap < -4.0f || vgap > ref_h * 1.6f + 8.0f || !horiz)
+					break;
+				p1++;
+			}
+
+			float para_x0 = runs[p0].orig_x0;
+			float para_x1 = runs[p0].orig_x1;
+			float para_y0 = runs[p0].orig_y0;
+			float para_y1 = runs[p0].orig_y1;
+			for (int r = p0 + 1; r < p1; r++) {
+				if (runs[r].orig_x0 < para_x0) para_x0 = runs[r].orig_x0;
+				if (runs[r].orig_x1 > para_x1) para_x1 = runs[r].orig_x1;
+				if (runs[r].orig_y1 > para_y1) para_y1 = runs[r].orig_y1;
+			}
+
+			struct parts *rep = items[runs[p0].start].p;
+			float bound_r = (config.view_width > 0 ? (float)config.view_width : 1280.0f) - 24.0f;
+			float bound_b = (config.view_height > 0 ? (float)config.view_height : 720.0f) - 4.0f;
+			if (rep->enable_clip_area && rep->clip_area.w > 0 && rep->clip_area.h > 0) {
+				bound_r = (float)(rep->clip_area.x + rep->clip_area.w);
+				bound_b = (float)(rep->clip_area.y + rep->clip_area.h);
+			} else if (rep->parent) {
+				int pst = (rep->parent->state >= 0 && rep->parent->state < PARTS_NR_STATES)
+					? rep->parent->state : 0;
+				struct parts_common *pc = &rep->parent->states[pst].common;
+				if (pc->w > 0 && pc->h > 0) {
+					bound_r = (float)(pc->origin_offset.x + pc->w - 4);
+					bound_b = (float)(pc->origin_offset.y + pc->h - 4);
+				} else {
+					float off_x = 0.0f, off_y = 0.0f;
+					for (struct parts *anc = rep->parent; anc; anc = anc->parent) {
+						SDL_FPoint ap = anc->local.pos;
+						if (anc->position_is_ratio) {
+							ap.x *= config.view_width;
+							ap.y *= config.view_height;
+						}
+						off_x += ap.x;
+						off_y += ap.y;
+					}
+					bound_r -= off_x;
+					bound_b -= off_y;
+				}
+			}
+			float right_limit = fmaxf(bound_r, para_x1);
+			float bottom_limit = fmaxf(bound_b, para_y1);
+
+			float fit = 1.0f;
+			bool tighten = false;
+			float bottom = fs_simulate_paragraph(items, runs, p0, p1,
+					para_x0, para_y0, pct, right_limit, fit, tighten, out_x, out_y);
+			if (pct > 100 && bottom > bottom_limit) {
+				tighten = true;
+				bottom = fs_simulate_paragraph(items, runs, p0, p1,
+						para_x0, para_y0, pct, right_limit, fit, tighten, out_x, out_y);
+				if (bottom > bottom_limit) {
+					float lo = 100.0f / (float)pct;
+					float hi = 1.0f;
+					for (int iter = 0; iter < 6; iter++) {
+						float mid = (lo + hi) * 0.5f;
+						float b = fs_simulate_paragraph(items, runs, p0, p1,
+								para_x0, para_y0, pct, right_limit, mid, true, out_x, out_y);
+						if (b <= bottom_limit)
+							lo = mid;
+						else
+							hi = mid;
+					}
+					fit = lo;
+					fs_simulate_paragraph(items, runs, p0, p1,
+							para_x0, para_y0, pct, right_limit, fit, true, out_x, out_y);
+				}
+			}
+
+			int out_base = 0;
+			for (int r = p0; r < p1; r++) {
+				for (int k = 0; k < runs[r].count; k++) {
+					struct fs_text_item *it = &items[runs[r].start + k];
+					float nx = out_x[out_base + k];
+					float ny = out_y[out_base + k];
+					it->p->font_scale_offset.x = (nx - it->orig_x0) / it->sx;
+					it->p->font_scale_offset.y = (ny - it->orig_y0) / it->sy;
+					it->p->font_scale_fit_x = fit;
+					it->p->font_scale_fit_y = fit;
+					it->eff_x0 = nx;
+					it->eff_y0 = ny;
+					it->eff_x1 = nx + it->eff_w * fit;
+					it->eff_y1 = ny + it->eff_h * fit;
+				}
+				out_base += runs[r].count;
+			}
+			p0 = p1;
+		}
+		free(out_x);
+		free(out_y);
+	}
+
+	// 3. For standalone (non-run) text labels, prevent scaled text from overlapping
+	//    adjacent siblings that did not overlap at 100% scale.
+	if (pct > 100) {
+		float min_scale = 100.0f / (float)pct;
+		for (int i = 0; i < count; i++) {
+			struct fs_text_item *a = &items[i];
+			if (a->in_run)
+				continue;
+			float fit_x = 1.0f;
+			float fit_y = 1.0f;
+			for (int j = 0; j < count; j++) {
+				if (i == j)
+					continue;
+				const struct fs_text_item *b = &items[j];
+
+				// Horizontal neighbor (originally vertically overlapping, horizontally disjoint)
+				if (fminf(a->orig_y1, b->orig_y1) > fmaxf(a->orig_y0, b->orig_y0)) {
+					if (b->orig_x0 >= a->orig_x1 - 1.0f) {
+						float orig_gap = fmaxf(0.0f, b->orig_x0 - a->orig_x1);
+						float keep_gap = fminf(2.0f, orig_gap);
+						float limit_r = (!b->in_run && b->eff_x0 < b->orig_x0)
+							? (a->orig_x1 + orig_gap * 0.5f - keep_gap * 0.5f)
+							: (b->eff_x0 - keep_gap);
+						float span_r = a->eff_x1 - a->pos.x;
+						if (a->eff_x1 > limit_r && span_r > 1.0f) {
+							float need = (limit_r - a->pos.x) / span_r;
+							if (need < fit_x)
+								fit_x = fmaxf(min_scale, need);
+						}
+					} else if (a->orig_x0 >= b->orig_x1 - 1.0f && a->eff_x0 < a->orig_x0) {
+						float orig_gap = fmaxf(0.0f, a->orig_x0 - b->orig_x1);
+						float keep_gap = fminf(2.0f, orig_gap);
+						float limit_l = (!b->in_run && b->eff_x1 > b->orig_x1)
+							? (b->orig_x1 + orig_gap * 0.5f + keep_gap * 0.5f)
+							: (b->eff_x1 + keep_gap);
+						float span_l = a->pos.x - a->eff_x0;
+						if (a->eff_x0 < limit_l && span_l > 1.0f) {
+							float need = (a->pos.x - limit_l) / span_l;
+							if (need < fit_x)
+								fit_x = fmaxf(min_scale, need);
+						}
+					}
+				}
+
+				// Vertical neighbor (horizontally overlapping, originally vertically disjoint)
+				if (fminf(a->eff_x1, b->eff_x1) > fmaxf(a->eff_x0, b->eff_x0)) {
+					if (b->orig_y0 >= a->orig_y1 - 1.0f) {
+						float orig_gap = fmaxf(0.0f, b->orig_y0 - a->orig_y1);
+						float keep_gap = fminf(2.0f, orig_gap);
+						float limit_b = (!b->in_run && b->eff_y0 < b->orig_y0)
+							? (a->orig_y1 + orig_gap * 0.5f - keep_gap * 0.5f)
+							: (b->eff_y0 - keep_gap);
+						float span_b = a->eff_y1 - a->pos.y;
+						if (a->eff_y1 > limit_b && span_b > 1.0f) {
+							float need = (limit_b - a->pos.y) / span_b;
+							if (need < fit_y)
+								fit_y = fmaxf(min_scale, need);
+						}
+					} else if (a->orig_y0 >= b->orig_y1 - 1.0f && a->eff_y0 < a->orig_y0) {
+						float orig_gap = fmaxf(0.0f, a->orig_y0 - b->orig_y1);
+						float keep_gap = fminf(2.0f, orig_gap);
+						float limit_t = (!b->in_run && b->eff_y1 > b->orig_y1)
+							? (b->orig_y1 + orig_gap * 0.5f + keep_gap * 0.5f)
+							: (b->eff_y1 + keep_gap);
+						float span_t = a->pos.y - a->eff_y0;
+						if (a->eff_y0 < limit_t && span_t > 1.0f) {
+							float need = (a->pos.y - limit_t) / span_t;
+							if (need < fit_y)
+								fit_y = fmaxf(min_scale, need);
+						}
+					}
+				}
+			}
+			if (fit_y < fit_x)
+				fit_x = fit_y;
+			a->p->font_scale_fit_x = fit_x;
+			a->p->font_scale_fit_y = fit_y;
+		}
+	}
+
+	free(runs);
+}
+
+static void parts_ensure_font_scale_layout(void)
+{
+	int pct = parts_get_modifier_font_scale();
+	if (pct <= 0 || pct == 100 || !parts_current)
+		return;
+	if (font_scale_layout_gen == parts_render_gen &&
+			font_scale_layout_ctx == parts_current &&
+			font_scale_layout_pct == pct)
+		return;
+
+	font_scale_layout_gen = parts_render_gen;
+	font_scale_layout_ctx = parts_current;
+	font_scale_layout_pct = pct;
+
+	int count = 0;
+	int cap = 0;
+	struct fs_text_item *items = NULL;
+	struct parts *p;
+	PARTS_LIST_FOREACH(p) {
+		if (p->textures_suspended || !parts_is_visible(p))
+			continue;
+		if (p->message_box || p->scrollbar || p->widget || p->panel || p->component_type == 4)
+			continue;
+		int st_idx = (p->state >= 0 && p->state < PARTS_NR_STATES) ? p->state : 0;
+		struct parts_state *st = &p->states[st_idx];
+		if (st->type != PARTS_TEXT)
+			continue;
+		struct parts_text *t = &st->text;
+		if (!t->nr_lines || t->common.w <= 0 || t->common.h <= 0 || t->orig_w <= 0 || t->orig_h <= 0)
+			continue;
+		if (p->reverse_lr || p->reverse_tb)
+			continue;
+		if (fabsf(p->local.rotation.x) > 0.01f || fabsf(p->local.rotation.y) > 0.01f ||
+				fabsf(p->local.rotation.z) > 0.01f)
+			continue;
+		float sx = p->local.scale.x;
+		float sy = p->local.scale.y;
+		if (sx <= 0.01f || sy <= 0.01f)
+			continue;
+
+		p->font_scale_offset = (SDL_FPoint){ 0.0f, 0.0f };
+		p->font_scale_fit_x = 1.0f;
+		p->font_scale_fit_y = 1.0f;
+		p->font_scale_layout_gen = parts_render_gen;
+
+		if (count >= cap) {
+			int new_cap = cap ? cap * 2 : 64;
+			items = xrealloc_array(items, (size_t)cap, (size_t)new_cap, sizeof(*items));
+			cap = new_cap;
+		}
+		SDL_FPoint pos = p->local.pos;
+		if (p->position_is_ratio) {
+			pos.x *= config.view_width;
+			pos.y *= config.view_height;
+		}
+		Point orig_off = fs_origin_offset(p->origin_mode, t->orig_w, t->orig_h);
+		Point eff_off = t->common.origin_offset;
+		struct fs_text_item *it = &items[count++];
+		memset(it, 0, sizeof(*it));
+		it->p = p;
+		it->t = t;
+		it->pos = pos;
+		it->sx = sx;
+		it->sy = sy;
+		it->orig_w = t->orig_w * sx;
+		it->orig_h = t->orig_h * sy;
+		it->eff_w = t->common.w * sx;
+		it->eff_h = t->common.h * sy;
+		it->orig_x0 = pos.x + orig_off.x * sx;
+		it->orig_y0 = pos.y + orig_off.y * sy;
+		it->orig_x1 = it->orig_x0 + it->orig_w;
+		it->orig_y1 = it->orig_y0 + it->orig_h;
+		it->eff_x0 = pos.x + eff_off.x * sx;
+		it->eff_y0 = pos.y + eff_off.y * sy;
+		it->eff_x1 = it->eff_x0 + it->eff_w;
+		it->eff_y1 = it->eff_y0 + it->eff_h;
+		it->is_char_part = fs_is_char_run_part(p, t);
+	}
+
+	if (count < 2) {
+		free(items);
+		return;
+	}
+
+	qsort(items, (size_t)count, sizeof(*items), fs_cmp_item_group);
+
+	int g0 = 0;
+	while (g0 < count) {
+		int g1 = g0 + 1;
+		while (g1 < count && fs_cmp_layer_key(&items[g0], &items[g1]) == 0)
+			g1++;
+		fs_layout_layer_group(&items[g0], g1 - g0, pct);
+		g0 = g1;
+	}
+
+	free(items);
+}
+
 static void parts_render_text(struct parts *parts, struct parts_text *t,
 		struct parts_message_window *message)
 {
@@ -486,6 +1165,26 @@ static void parts_render_text(struct parts *parts, struct parts_text *t,
 
 	mat4 base;
 	parts_world_matrix(parts, base);
+	if (!message && !parts->widget && parts->component_type != 4 &&
+			parts_get_modifier_font_scale() != 100) {
+		parts_ensure_font_scale_layout();
+		if (parts->font_scale_layout_gen == parts_render_gen) {
+			if (parts->font_scale_offset.x != 0.0f || parts->font_scale_offset.y != 0.0f) {
+				glm_translate(base, (vec3){
+					parts->font_scale_offset.x,
+					parts->font_scale_offset.y,
+					0.0f
+				});
+			}
+			if (parts->font_scale_fit_x < 0.999f || parts->font_scale_fit_y < 0.999f) {
+				glm_scale(base, (vec3){
+					parts->font_scale_fit_x,
+					parts->font_scale_fit_y,
+					1.0f
+				});
+			}
+		}
+	}
 	bool any_edge = false;
 	for (unsigned i = 0; i < t->nr_lines && !any_edge; i++) {
 		struct parts_text_line *line = &t->lines[i];
@@ -1658,6 +2357,9 @@ static void parts_render_on_gl_reset(possibly_unused void *user)
 	pass_clip_no = 0;
 	pass_clip_gen = 0;
 	pass_clip_ctx = NULL;
+	font_scale_layout_gen = 0;
+	font_scale_layout_ctx = NULL;
+	font_scale_layout_pct = 100;
 	parts_render_load_shader();
 	parts_dirty(NULL);
 }
