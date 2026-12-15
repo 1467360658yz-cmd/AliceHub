@@ -190,15 +190,27 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:baselineAligned="false"
             android:orientation="horizontal"
             android:paddingStart="16dp"
             android:paddingEnd="16dp">
 
             <Button
+                android:id="@+id/btn_mod_audio_mixer"
+                style="@style/Widget.Launcher.Button"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:text="独立混音器" />
+
+            <Button
                 android:id="@+id/btn_mod_gamepad"
                 style="@style/Widget.Launcher.Button"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="4dp"
+                android:layout_weight="1"
                 android:text="@string/settings_gamepad" />
         </LinearLayout>
     </LinearLayout>

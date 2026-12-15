@@ -44,6 +44,7 @@
 #include "menu.h"
 #include "hankaku.h"
 #include "music.h"
+#include "volume.h"
 
 /*
 
@@ -166,6 +167,7 @@ void nact_main() {
 static void nact_callback() {
 	if (sys_is_quit_requested())
 		nact_quit(false);
+	volume_poll_user_overrides();
 	mus_update();
 	if (nact->is_va_animation) {
 		va_animation();

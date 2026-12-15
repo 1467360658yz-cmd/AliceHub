@@ -2962,6 +2962,16 @@ bool PE_Init(void)
 	return true;
 }
 
+bool parts_is_initialized(void)
+{
+	return parts_engine_initialized;
+}
+
+bool parts_has_back_scene(void)
+{
+	return parts_get_back_scene() != NULL;
+}
+
 static void parts_clear(void)
 {
 	parts_cg_async_shutdown();

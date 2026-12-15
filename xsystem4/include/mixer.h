@@ -62,6 +62,25 @@ int mixer_set_volume(int n, int volume);
 int mixer_get_mute(int n, int *mute);
 int mixer_set_mute(int n, int mute);
 
+#define MIXER_USER_MUTE_MASTER (1u << 0)
+#define MIXER_USER_MUTE_BGM    (1u << 1)
+#define MIXER_USER_MUTE_SE     (1u << 2)
+#define MIXER_USER_MUTE_VOICE  (1u << 3)
+
+struct mixer_user_state {
+	int master_pct;
+	int bgm_pct;
+	int se_pct;
+	int voice_pct;
+	unsigned mute_mask;
+	bool has_voice;
+	bool initialized;
+};
+
+void mixer_set_user_volumes(int master_pct, int bgm_pct, int se_pct, int voice_pct, unsigned mute_mask);
+void mixer_get_user_volumes(struct mixer_user_state *out);
+void mixer_reset_user_volumes(void);
+
 struct sts_mixer_stream_t;
 int mixer_stream_play(struct sts_mixer_stream_t* stream, int volume);
 bool mixer_stream_set_volume(int voice, int volume);
@@ -85,7 +104,9 @@ int channel_is_playing(struct channel *ch);
 int channel_set_loop_count(struct channel *ch, int count);
 int channel_get_loop_count(struct channel *ch);
 int channel_set_loop_start_pos(struct channel *ch, int pos);
+int channel_get_loop_start_pos(struct channel *ch);
 int channel_set_loop_end_pos(struct channel *ch, int pos);
+int channel_get_loop_end_pos(struct channel *ch);
 int channel_fade(struct channel *ch, int time, int volume, bool stop);
 int channel_fade_with_curve(struct channel *ch, int time, int volume, bool stop, int curve);
 int channel_stop_fade(struct channel *ch);
@@ -98,6 +119,7 @@ int channel_get_length(struct channel *ch);
 int channel_get_sample_pos(struct channel *ch);
 int channel_get_sample_length(struct channel *ch);
 int channel_seek(struct channel *ch, int pos);
+int channel_seek_sample(struct channel *ch, int sample_pos);
 int channel_reverse_LR(struct channel *ch);
 int channel_get_volume(struct channel *ch);
 int channel_get_time_length(struct channel *ch);

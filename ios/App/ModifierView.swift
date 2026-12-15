@@ -18,6 +18,17 @@ struct ModifierView: View {
     @State private var live: [String: Any] = [:]
     @State private var refreshID = 0
     @State private var pendingConfirmation: PendingModifierConfirmation?
+    @State private var audioMixer = AudioMixerState()
+    @State private var quickSaveList = QuickSaveList.unsupported
+    @State private var quickSaveBusy = false
+    @State private var quickSaveStatus: String?
+    @State private var quickSaveIsError = false
+
+    private static let quickSaveDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter
+    }()
 
     init(dismiss: @escaping () -> Void, editScale: @escaping (String, GameDisplayScale) -> Void) {
         self.dismiss = dismiss
@@ -67,6 +78,8 @@ struct ModifierView: View {
                         GameDisplayScaleRows(gameID: gameID) { scale in editScale(gameID, scale) }
                     } header: { Text("显示") }
                 }
+                if !system35 && quickSaveList.supported { quickSaveSection }
+                if audioMixer.supported { audioMixerSection }
                 if let game {
                     if game.id == "rance10" { streamerSection }
                     if game.supportsCheatCodes { cheatCodeSection }
@@ -98,6 +111,9 @@ struct ModifierView: View {
         } message: { item in
             Text(item.message)
         }
+        .task {
+            await loadAuxModifierState()
+        }
         .task(id: refreshID) {
             if system35 {
                 mask = xsystem35_modifier_get_locks()
@@ -110,6 +126,277 @@ struct ModifierView: View {
                 await ModifierBridge.observeLiveState(system35: system35) { live = $0 }
             }
         }
+    }
+
+    @MainActor
+    private func loadAuxModifierState() async {
+        audioMixer = await ModifierBridge.audioMixerStateAsync(isSystem35: system35)
+        if !system35 {
+            quickSaveList = await ModifierBridge.quickSaveListAsync()
+        }
+    }
+
+    private var displayedQuickSaveSlots: [QuickSaveSlot] {
+        if !quickSaveList.slots.isEmpty { return quickSaveList.slots }
+        let count = max(0, quickSaveList.maxSlots)
+        guard count > 0 else { return [] }
+        return (1...count).map {
+            QuickSaveSlot(slot: $0, exists: false, compatible: false, timestampMs: 0, sizeBytes: 0, thumbnailPath: nil)
+        }
+    }
+
+    private var quickSaveSection: some View {
+        Section {
+            if quickSaveBusy {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(quickSaveStatus ?? localized("处理中…"))
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+            } else if let quickSaveStatus {
+                Text(quickSaveStatus)
+                    .font(.footnote)
+                    .foregroundColor(quickSaveIsError ? .red : .secondary)
+            }
+            ForEach(displayedQuickSaveSlots) { slot in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(localized("槽位 %lld", slot.slot))
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text(quickSaveSlotSubtitle(slot))
+                            .font(.caption)
+                            .foregroundColor(slot.exists && !slot.compatible ? .orange : .secondary)
+                            .monospacedDigit()
+                    }
+                    HStack(spacing: 8) {
+                        Button(localized("保存")) {
+                            performQuickSave(slot: slot.slot)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(quickSaveBusy)
+
+                        Button(localized("读取")) {
+                            performQuickLoad(slot: slot.slot)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(quickSaveBusy || !slot.exists || !slot.compatible)
+
+                        Spacer()
+
+                        if slot.exists {
+                            Button(role: .destructive) {
+                                performQuickSaveDelete(slot: slot.slot)
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(quickSaveBusy)
+                            .accessibilityLabel(localized("删除"))
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        } header: {
+            Text("即时存档")
+        } footer: {
+            Text("即时保存或恢复当前进度、画面与背景音乐（4 个独立槽位，不影响游戏自带存档）")
+        }
+    }
+
+    private func quickSaveSlotSubtitle(_ slot: QuickSaveSlot) -> String {
+        if !slot.exists { return localized("尚未保存") }
+        if !slot.compatible { return localized("版本不匹配（不可读取）") }
+        if slot.timestampMs > 0 {
+            return Self.quickSaveDateFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(slot.timestampMs) / 1000.0))
+        }
+        return localized("已保存")
+    }
+
+    private func quickSaveErrorMessage(_ error: String?) -> String {
+        switch error {
+        case "movie_playing": return localized("视频播放期间无法即时存档")
+        case "ain_mismatch": return localized("该存档与当前游戏版本不匹配")
+        case "slot_empty": return localized("该槽位为空")
+        case "timeout": return localized("游戏正忙，请稍后重试")
+        case "busy": return localized("操作进行中，请稍候")
+        case "unsupported": return localized("当前引擎暂不支持即时存档")
+        case "no_save_dir": return localized("未找到存档目录")
+        case "not_ready": return localized("游戏尚未就绪，请稍后重试")
+        case "vm_stopped": return localized("游戏已退出")
+        default: return localized("操作失败（%@）", error ?? localized("未知错误"))
+        }
+    }
+
+    private func performQuickSave(slot: Int) {
+        guard !quickSaveBusy else { return }
+        quickSaveBusy = true
+        quickSaveIsError = false
+        quickSaveStatus = localized("正在保存到槽位 %lld…", slot)
+        Task { @MainActor in
+            let result = await ModifierBridge.quickSave(slot: slot)
+            if result.ok {
+                quickSaveStatus = localized("已保存到槽位 %lld", slot)
+                quickSaveIsError = false
+                quickSaveList = await ModifierBridge.quickSaveListAsync()
+            } else {
+                quickSaveStatus = quickSaveErrorMessage(result.error)
+                quickSaveIsError = true
+            }
+            quickSaveBusy = false
+        }
+    }
+
+    private func performQuickLoad(slot: Int) {
+        guard !quickSaveBusy else { return }
+        quickSaveBusy = true
+        quickSaveIsError = false
+        quickSaveStatus = localized("正在读取槽位 %lld…", slot)
+        Task { @MainActor in
+            let result = await ModifierBridge.quickLoad(slot: slot)
+            if result.ok {
+                quickSaveStatus = localized("已读取槽位 %lld", slot)
+                quickSaveIsError = false
+                refreshID += 1
+            } else {
+                quickSaveStatus = quickSaveErrorMessage(result.error)
+                quickSaveIsError = true
+            }
+            quickSaveBusy = false
+        }
+    }
+
+    private func performQuickSaveDelete(slot: Int) {
+        guard !quickSaveBusy else { return }
+        quickSaveBusy = true
+        quickSaveIsError = false
+        quickSaveStatus = localized("正在删除槽位 %lld…", slot)
+        Task { @MainActor in
+            let result = await ModifierBridge.deleteQuickSaveAsync(slot: slot)
+            if result.ok {
+                quickSaveStatus = localized("已清空槽位 %lld", slot)
+                quickSaveIsError = false
+                quickSaveList = await ModifierBridge.quickSaveListAsync()
+            } else {
+                quickSaveStatus = quickSaveErrorMessage(result.error)
+                quickSaveIsError = true
+            }
+            quickSaveBusy = false
+        }
+    }
+
+    private var audioMixerSection: some View {
+        Section {
+            audioMixerRow(
+                title: "主音量",
+                value: audioMixer.master,
+                range: 0...150,
+                muteFlag: AudioMixerState.muteMaster
+            ) { state, value in state.master = value }
+            audioMixerRow(
+                title: "背景音乐 (BGM)",
+                value: audioMixer.bgm,
+                range: 0...200,
+                muteFlag: AudioMixerState.muteBgm
+            ) { state, value in state.bgm = value }
+            audioMixerRow(
+                title: audioMixer.hasVoice ? "音效 (SE)" : "音效与语音",
+                value: audioMixer.se,
+                range: 0...200,
+                muteFlag: AudioMixerState.muteSe
+            ) { state, value in state.se = value }
+            if audioMixer.hasVoice {
+                audioMixerRow(
+                    title: "角色语音",
+                    value: audioMixer.voice,
+                    range: 0...200,
+                    muteFlag: AudioMixerState.muteVoice
+                ) { state, value in state.voice = value }
+            }
+            Button("恢复默认") {
+                var reset = audioMixer
+                reset.master = 100
+                reset.bgm = 100
+                reset.se = 100
+                reset.voice = 100
+                reset.muteMask = 0
+                applyAudioMixer(reset)
+            }
+            .disabled(audioMixer.isDefault)
+        } header: {
+            Text("独立混音器")
+        } footer: {
+            Text("拖动滑块或切换静音实时生效，不修改游戏自带音量设置。")
+        }
+    }
+
+    private func audioMixerRow(
+        title: String,
+        value: Int,
+        range: ClosedRange<Int>,
+        muteFlag: UInt32,
+        updateValue: @escaping (inout AudioMixerState, Int) -> Void
+    ) -> some View {
+        let muted = audioMixer.isMuted(muteFlag)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(localized(title))
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Text(muted ? localized("已静音") : "\(value)%")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(muted ? .red : .secondary)
+                    .monospacedDigit()
+                Button {
+                    var next = audioMixer
+                    next.toggleMute(muteFlag)
+                    applyAudioMixer(next)
+                } label: {
+                    Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .foregroundColor(muted ? .red : .accentColor)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .accessibilityLabel(localized(muted ? "取消静音" : "静音"))
+            }
+            Slider(
+                value: Binding(
+                    get: { Double(value) },
+                    set: { newValue in
+                        let pct = Int(newValue.rounded())
+                        var next = audioMixer
+                        updateValue(&next, pct)
+                        if pct > 0 && next.isMuted(muteFlag) {
+                            next.setMuted(muteFlag, false)
+                        }
+                        applyAudioMixer(next)
+                    }
+                ),
+                in: Double(range.lowerBound)...Double(range.upperBound),
+                step: 5
+            )
+            .opacity(muted ? 0.45 : 1.0)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func applyAudioMixer(_ next: AudioMixerState) {
+        let clamped = next.clamped()
+        guard clamped != audioMixer else { return }
+        audioMixer = clamped
+        ModifierBridge.setAudioMixer(
+            isSystem35: system35,
+            master: clamped.master,
+            bgm: clamped.bgm,
+            se: clamped.se,
+            voice: clamped.voice,
+            muteMask: clamped.muteMask
+        )
     }
 
     private var streamerSection: some View {

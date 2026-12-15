@@ -15,9 +15,11 @@
  */
 
 #include <assert.h>
+#include <stdlib.h>
 
 #include "system4.h"
 #include "system4/archive.h"
+#include "system4/buffer.h"
 
 #include "asset_manager.h"
 #include "audio.h"
@@ -484,4 +486,105 @@ int wav_get_group_num_from_data_num(int no)
 {
 	struct wai *wai = wai_get(no);
 	return wai ? wai->channel : 0;
+}
+
+uint8_t *audio_quicksave_bgm(size_t *len_out)
+{
+	if (!len_out)
+		return NULL;
+	*len_out = 0;
+	if (!audio_initialized)
+		return NULL;
+
+	struct buffer w;
+	buffer_init(&w, NULL, 0);
+	buffer_write_int32(&w, 1); // version
+	size_t count_pos = w.index;
+	buffer_write_int32(&w, 0);
+
+	int count = 0;
+	for (int id = id_pool_get_first(&bgm); id >= 0; id = id_pool_get_next(&bgm, id)) {
+		struct channel *ch = id_pool_get(&bgm, id);
+		if (!ch)
+			continue;
+		int data_no = channel_get_data_no(ch);
+		if (data_no <= 0)
+			continue;
+		buffer_write_int32(&w, id);
+		buffer_write_int32(&w, data_no);
+		buffer_write_int32(&w, channel_is_playing(ch) ? 1 : 0);
+		buffer_write_int32(&w, channel_is_paused(ch) ? 1 : 0);
+		buffer_write_int32(&w, channel_get_volume(ch));
+		buffer_write_int32(&w, channel_get_loop_count(ch));
+		buffer_write_int32(&w, channel_get_loop_start_pos(ch));
+		buffer_write_int32(&w, channel_get_loop_end_pos(ch));
+		buffer_write_int32(&w, channel_get_sample_pos(ch));
+		count++;
+	}
+	if (count == 0) {
+		free(w.buf);
+		return NULL;
+	}
+	buffer_write_int32_at(&w, count_pos, (uint32_t)count);
+	*len_out = w.index;
+	return w.buf;
+}
+
+bool audio_quickload_bgm(const uint8_t *data, size_t len)
+{
+	if (!audio_initialized)
+		return true;
+
+	if (data && len > 0) {
+		struct buffer vr;
+		buffer_init(&vr, (uint8_t *)data, len);
+		if (buffer_remaining(&vr) < 8)
+			return false;
+		int32_t ver = buffer_read_int32(&vr);
+		int32_t count = buffer_read_int32(&vr);
+		if (ver != 1 || count < 0 || count > 1024)
+			return false;
+		if (buffer_remaining(&vr) != (size_t)count * 36)
+			return false;
+	}
+
+	audio_reset();
+	if (!data || len == 0)
+		return true;
+
+	struct buffer r;
+	buffer_init(&r, (uint8_t *)data, len);
+	(void)buffer_read_int32(&r);
+	int32_t count = buffer_read_int32(&r);
+	for (int i = 0; i < count; i++) {
+		int32_t id = buffer_read_int32(&r);
+		int32_t data_no = buffer_read_int32(&r);
+		int32_t playing = buffer_read_int32(&r);
+		int32_t paused = buffer_read_int32(&r);
+		int32_t volume = buffer_read_int32(&r);
+		int32_t loop_count = buffer_read_int32(&r);
+		int32_t loop_start = buffer_read_int32(&r);
+		int32_t loop_end = buffer_read_int32(&r);
+		int32_t sample_pos = buffer_read_int32(&r);
+
+		if (id >= 0 && data_no > 0 && bgm_prepare(id, data_no)) {
+			struct channel *ch = id_pool_get(&bgm, id);
+			if (ch) {
+				channel_set_loop_count(ch, loop_count);
+				if (loop_end > loop_start) {
+					channel_set_loop_start_pos(ch, loop_start);
+					channel_set_loop_end_pos(ch, loop_end);
+				}
+				channel_fade(ch, 0, volume, false);
+				if (sample_pos > 0)
+					channel_seek_sample(ch, sample_pos);
+				if (playing) {
+					channel_play(ch);
+					if (paused)
+						channel_pause(ch);
+				}
+			}
+		}
+	}
+	return true;
 }

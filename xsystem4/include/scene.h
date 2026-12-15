@@ -18,6 +18,8 @@
 #define SYSTEM4_SCENE_H
 
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 #include "queue.h"
 
 typedef struct cJSON cJSON;
@@ -54,6 +56,8 @@ void scene_render(void);
 int scene_set_wp(int cg_no);
 int scene_set_wp_color(int r, int g, int b);
 int scene_set_wp_texture(struct texture *tex);
+uint8_t *scene_quicksave_wp(size_t *len_out);
+bool scene_quickload_wp(const uint8_t *data, size_t len);
 void scene_set_sprite_z(struct sprite *sp, int z);
 void scene_set_sprite_z2(struct sprite *sp, int z, int z2);
 bool scene_sprite_check_z_order(struct sprite *sp, int z, int z2);

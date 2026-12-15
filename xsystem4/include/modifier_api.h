@@ -57,6 +57,12 @@ int modifier_api_get_font_scale(void);
 int modifier_api_get_scrollbar_scale(void);
 void modifier_api_set_game_speed(int speed_pct);
 int modifier_api_get_game_speed(void);
+void modifier_api_set_audio_mixer(int master_pct, int bgm_pct, int se_pct, int voice_pct, unsigned mute_mask);
+char *modifier_api_get_audio_mixer_json(void);
+char *modifier_api_quicksave_save(int slot);
+char *modifier_api_quicksave_load(int slot);
+char *modifier_api_quicksave_list_json(void);
+char *modifier_api_quicksave_delete(int slot);
 bool modifier_api_export_pc_save_file(const char *src_path, const char *dst_path);
 
 #ifdef __cplusplus

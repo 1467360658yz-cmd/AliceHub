@@ -56,6 +56,30 @@ class ModifierIPC(unittest.TestCase):
                 send('system4','speed',speed=200);send('system4','skip',enabled=True)
                 self.assertEqual(send('system4','getControls')['speed'],200)
                 self.assertTrue(send('system4','getControls')['skip'])
+                for engine in ['system4','system35']:
+                    mix=json.loads(send(engine,'getAudioMixer')['json'])
+                    self.assertTrue(mix['supported'])
+                    set_reply=send(engine,'setAudioMixer',master=85,bgm=60,se=130,voice=140,muteMask=6)
+                    self.assertTrue(set_reply['value'])
+                    updated=json.loads(set_reply['json'])
+                    self.assertEqual((updated['master'],updated['bgm'],updated['se'],updated['voice'],updated['muteMask']),(85,60,130,140,6))
+                    fetched=json.loads(send(engine,'getAudioMixer')['json'])
+                    self.assertEqual((fetched['master'],fetched['bgm'],fetched['se'],fetched['voice'],fetched['muteMask']),(85,60,130,140,6))
+                    self.assertIn('error',send(engine,'setAudioMixer',master='bad'))
+                qs4=json.loads(send('system4','quicksaveList')['json'])
+                self.assertTrue(qs4['supported'])
+                self.assertEqual(qs4['maxSlots'],4)
+                for op in ['quicksaveSave','quicksaveLoad','quicksaveDelete']:
+                    res=json.loads(send('system4',op,slot=3)['json'])
+                    self.assertTrue(res['ok'])
+                    self.assertEqual(res['slot'],3)
+                self.assertIn('error',send('system4','quicksaveSave',slot='bad'))
+                qs35=json.loads(send('system35','quicksaveList')['json'])
+                self.assertFalse(qs35['supported'])
+                for op in ['quicksaveSave','quicksaveLoad','quicksaveDelete']:
+                    res=json.loads(send('system35',op,slot=1)['json'])
+                    self.assertFalse(res['ok'])
+                    self.assertEqual(res['error'],'unsupported')
             finally:
                 for p in procs:
                     if p.poll() is None: os.kill(p.pid,signal.SIGCONT);p.terminate()

@@ -40,4 +40,28 @@ void volume_set_mute_on_unfocus(bool enable);
 // Notifies the volume controller of window focus changes.
 void volume_on_window_focus(bool focused);
 
+#define VOLUME_USER_MUTE_MASTER (1u << 0)
+#define VOLUME_USER_MUTE_BGM    (1u << 1)
+#define VOLUME_USER_MUTE_SE     (1u << 2)
+#define VOLUME_USER_MUTE_VOICE  (1u << 3)
+
+struct volume_user_state {
+	int master_pct;
+	int bgm_pct;
+	int se_pct;
+	int voice_pct;
+	unsigned mute_mask;
+	bool has_voice;
+	bool initialized;
+};
+
+// Thread-safe live user audio mixer overrides (non-destructive; never written to Volume.sav).
+void volume_set_user_overrides(int master_pct, int bgm_pct, int se_pct, int voice_pct, unsigned mute_mask);
+void volume_get_user_overrides(struct volume_user_state *out);
+void volume_reset_user_overrides(void);
+// Called on the main game thread (e.g. from nact_callback) to apply pending JNI overrides safely.
+void volume_poll_user_overrides(void);
+// Immediate apply for main-thread / unit-test callers.
+void volume_apply_user_overrides(void);
+
 #endif /* __VOLUME_H__ */

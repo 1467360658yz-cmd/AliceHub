@@ -229,6 +229,7 @@ target_sources(xsystem4 PRIVATE
   src/modifier.c
   src/msgqueue.c
   src/page.c
+  src/quicksave.c
   src/resume.c
   src/savedata.c
   src/scene.c

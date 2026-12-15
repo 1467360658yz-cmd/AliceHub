@@ -222,6 +222,622 @@
                     </StackPanel>
                 </Border>
 
+                <!-- Quick Save / Load State Card (System 4, 4 slots) -->
+                <Border x:Name="QuickSaveCard" Style="{StaticResource HubCard}" Padding="16" Visibility="Collapsed">
+                    <StackPanel Spacing="10">
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock
+                                x:Name="QuickSaveSectionTitle"
+                                Grid.Column="0"
+                                Style="{StaticResource HubCardTitle}"
+                                VerticalAlignment="Center" />
+                            <Button
+                                x:Name="QuickSaveRefreshButton"
+                                Grid.Column="1"
+                                Style="{StaticResource HubSecondaryButton}"
+                                MinHeight="28"
+                                Padding="10,2"
+                                FontSize="11"
+                                Click="QuickSaveRefreshButton_Click" />
+                        </Grid>
+                        <TextBlock
+                            x:Name="QuickSaveSubtitle"
+                            FontSize="11"
+                            Opacity="0.72"
+                            TextWrapping="Wrap" />
+                        <TextBlock
+                            x:Name="QuickSaveStatusText"
+                            FontSize="11"
+                            Opacity="0.86"
+                            TextWrapping="Wrap"
+                            Visibility="Collapsed" />
+
+                        <StackPanel Spacing="8">
+                            <!-- Slot 1 -->
+                            <Border
+                                x:Name="QuickSaveSlot1Border"
+                                Background="{ThemeResource HubVariantBrush}"
+                                CornerRadius="14"
+                                Padding="12,10">
+                                <StackPanel Spacing="8">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock
+                                            x:Name="QuickSaveSlot1Title"
+                                            Grid.Column="0"
+                                            FontSize="13"
+                                            FontWeight="SemiBold"
+                                            VerticalAlignment="Center" />
+                                        <TextBlock
+                                            x:Name="QuickSaveSlot1MetaText"
+                                            Grid.Column="1"
+                                            FontSize="11"
+                                            Opacity="0.74"
+                                            VerticalAlignment="Center"
+                                            TextTrimming="CharacterEllipsis" />
+                                        <Border
+                                            x:Name="QuickSaveSlot1Badge"
+                                            Grid.Column="2"
+                                            Style="{StaticResource HubBadge}"
+                                            Padding="8,2"
+                                            VerticalAlignment="Center">
+                                            <TextBlock
+                                                x:Name="QuickSaveSlot1BadgeText"
+                                                FontSize="11"
+                                                Foreground="{ThemeResource HubChipTextBrush}" />
+                                        </Border>
+                                        <Border
+                                            x:Name="QuickSaveSlot1IncompatibleBadge"
+                                            Grid.Column="2"
+                                            Background="#2ED84315"
+                                            CornerRadius="12"
+                                            Padding="8,2"
+                                            VerticalAlignment="Center"
+                                            Visibility="Collapsed">
+                                            <TextBlock
+                                                x:Name="QuickSaveSlot1IncompatibleBadgeText"
+                                                FontSize="11"
+                                                FontWeight="SemiBold"
+                                                Foreground="#F4511E" />
+                                        </Border>
+                                    </Grid>
+                                    <Grid ColumnSpacing="6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Button
+                                            x:Name="QuickSaveSlot1SaveButton"
+                                            Grid.Column="0"
+                                            Tag="1"
+                                            Style="{StaticResource HubPrimaryButton}"
+                                            HorizontalAlignment="Stretch"
+                                            MinHeight="30"
+                                            Padding="10,4"
+                                            FontSize="12"
+                                            Click="QuickSaveSaveButton_Click" />
+                                        <Button
+                                            x:Name="QuickSaveSlot1LoadButton"
+                                            Grid.Column="1"
+                                            Tag="1"
+                                            Style="{StaticResource HubSecondaryButton}"
+                                            HorizontalAlignment="Stretch"
+                                            MinHeight="30"
+                                            Padding="10,4"
+                                            FontSize="12"
+                                            IsEnabled="False"
+                                            Click="QuickSaveLoadButton_Click" />
+                                        <Button
+                                            x:Name="QuickSaveSlot1DeleteButton"
+                                            Grid.Column="2"
+                                            Tag="1"
+                                            Style="{StaticResource HubSecondaryButton}"
+                                            MinHeight="30"
+                                            Padding="10,4"
+                                            FontSize="12"
+                                            IsEnabled="False"
+                                            Click="QuickSaveDeleteButton_Click" />
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Slot 2 -->
+                            <Border
+                                x:Name="QuickSaveSlot2Border"
+                                Background="{ThemeResource HubVariantBrush}"
+                                CornerRadius="14"
+                                Padding="12,10">
+                                <StackPanel Spacing="8">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock
+                                            x:Name="QuickSaveSlot2Title"
+                                            Grid.Column="0"
+                                            FontSize="13"
+                                            FontWeight="SemiBold"
+                                            VerticalAlignment="Center" />
+                                        <TextBlock
+                                            x:Name="QuickSaveSlot2MetaText"
+                                            Grid.Column="1"
+                                            FontSize="11"
+                                            Opacity="0.74"
+                                            VerticalAlignment="Center"
+                                            TextTrimming="CharacterEllipsis" />
+                                        <Border
+                                            x:Name="QuickSaveSlot2Badge"
+                                            Grid.Column="2"
+                                            Style="{StaticResource HubBadge}"
+                                            Padding="8,2"
+                                            VerticalAlignment="Center">
+                                            <TextBlock
+                                                x:Name="QuickSaveSlot2BadgeText"
+                                                FontSize="11"
+                                                Foreground="{ThemeResource HubChipTextBrush}" />
+                                        </Border>
+                                        <Border
+                                            x:Name="QuickSaveSlot2IncompatibleBadge"
+                                            Grid.Column="2"
+                                            Background="#2ED84315"
+                                            CornerRadius="12"
+                                            Padding="8,2"
+                                            VerticalAlignment="Center"
+                                            Visibility="Collapsed">
+                                            <TextBlock
+                                                x:Name="QuickSaveSlot2IncompatibleBadgeText"
+                                                FontSize="11"
+                                                FontWeight="SemiBold"
+                                                Foreground="#F4511E" />
+                                        </Border>
+                                    </Grid>
+                                    <Grid ColumnSpacing="6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Button
+                                            x:Name="QuickSaveSlot2SaveButton"
+                                            Grid.Column="0"
+                                            Tag="2"
+                                            Style="{StaticResource HubPrimaryButton}"
+                                            HorizontalAlignment="Stretch"
+                                            MinHeight="30"
+                                            Padding="10,4"
+                                            FontSize="12"
+                                            Click="QuickSaveSaveButton_Click" />
+                                        <Button
+                                            x:Name="QuickSaveSlot2LoadButton"
+                                            Grid.Column="1"
+                                            Tag="2"
+                                            Style="{StaticResource HubSecondaryButton}"
+                                            HorizontalAlignment="Stretch"
+                                            MinHeight="30"
+                                            Padding="10,4"
+                                            FontSize="12"
+                                            IsEnabled="False"
+                                            Click="QuickSaveLoadButton_Click" />
+                                        <Button
+                                            x:Name="QuickSaveSlot2DeleteButton"
+                                            Grid.Column="2"
+                                            Tag="2"
+                                            Style="{StaticResource HubSecondaryButton}"
+                                            MinHeight="30"
+                                            Padding="10,4"
+                                            FontSize="12"
+                                            IsEnabled="False"
+                                            Click="QuickSaveDeleteButton_Click" />
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Slot 3 -->
+                            <Border
+                                x:Name="QuickSaveSlot3Border"
+                                Background="{ThemeResource HubVariantBrush}"
+                                CornerRadius="14"
+                                Padding="12,10">
+                                <StackPanel Spacing="8">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock
+                                            x:Name="QuickSaveSlot3Title"
+                                            Grid.Column="0"
+                                            FontSize="13"
+                                            FontWeight="SemiBold"
+                                            VerticalAlignment="Center" />
+                                        <TextBlock
+                                            x:Name="QuickSaveSlot3MetaText"
+                                            Grid.Column="1"
+                                            FontSize="11"
+                                            Opacity="0.74"
+                                            VerticalAlignment="Center"
+                                            TextTrimming="CharacterEllipsis" />
+                                        <Border
+                                            x:Name="QuickSaveSlot3Badge"
+                                            Grid.Column="2"
+                                            Style="{StaticResource HubBadge}"
+                                            Padding="8,2"
+                                            VerticalAlignment="Center">
+                                            <TextBlock
+                                                x:Name="QuickSaveSlot3BadgeText"
+                                                FontSize="11"
+                                                Foreground="{ThemeResource HubChipTextBrush}" />
+                                        </Border>
+                                        <Border
+                                            x:Name="QuickSaveSlot3IncompatibleBadge"
+                                            Grid.Column="2"
+                                            Background="#2ED84315"
+                                            CornerRadius="12"
+                                            Padding="8,2"
+                                            VerticalAlignment="Center"
+                                            Visibility="Collapsed">
+                                            <TextBlock
+                                                x:Name="QuickSaveSlot3IncompatibleBadgeText"
+                                                FontSize="11"
+                                                FontWeight="SemiBold"
+                                                Foreground="#F4511E" />
+                                        </Border>
+                                    </Grid>
+                                    <Grid ColumnSpacing="6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Button
+                                            x:Name="QuickSaveSlot3SaveButton"
+                                            Grid.Column="0"
+                                            Tag="3"
+                                            Style="{StaticResource HubPrimaryButton}"
+                                            HorizontalAlignment="Stretch"
+                                            MinHeight="30"
+                                            Padding="10,4"
+                                            FontSize="12"
+                                            Click="QuickSaveSaveButton_Click" />
+                                        <Button
+                                            x:Name="QuickSaveSlot3LoadButton"
+                                            Grid.Column="1"
+                                            Tag="3"
+                                            Style="{StaticResource HubSecondaryButton}"
+                                            HorizontalAlignment="Stretch"
+                                            MinHeight="30"
+                                            Padding="10,4"
+                                            FontSize="12"
+                                            IsEnabled="False"
+                                            Click="QuickSaveLoadButton_Click" />
+                                        <Button
+                                            x:Name="QuickSaveSlot3DeleteButton"
+                                            Grid.Column="2"
+                                            Tag="3"
+                                            Style="{StaticResource HubSecondaryButton}"
+                                            MinHeight="30"
+                                            Padding="10,4"
+                                            FontSize="12"
+                                            IsEnabled="False"
+                                            Click="QuickSaveDeleteButton_Click" />
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Slot 4 -->
+                            <Border
+                                x:Name="QuickSaveSlot4Border"
+                                Background="{ThemeResource HubVariantBrush}"
+                                CornerRadius="14"
+                                Padding="12,10">
+                                <StackPanel Spacing="8">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock
+                                            x:Name="QuickSaveSlot4Title"
+                                            Grid.Column="0"
+                                            FontSize="13"
+                                            FontWeight="SemiBold"
+                                            VerticalAlignment="Center" />
+                                        <TextBlock
+                                            x:Name="QuickSaveSlot4MetaText"
+                                            Grid.Column="1"
+                                            FontSize="11"
+                                            Opacity="0.74"
+                                            VerticalAlignment="Center"
+                                            TextTrimming="CharacterEllipsis" />
+                                        <Border
+                                            x:Name="QuickSaveSlot4Badge"
+                                            Grid.Column="2"
+                                            Style="{StaticResource HubBadge}"
+                                            Padding="8,2"
+                                            VerticalAlignment="Center">
+                                            <TextBlock
+                                                x:Name="QuickSaveSlot4BadgeText"
+                                                FontSize="11"
+                                                Foreground="{ThemeResource HubChipTextBrush}" />
+                                        </Border>
+                                        <Border
+                                            x:Name="QuickSaveSlot4IncompatibleBadge"
+                                            Grid.Column="2"
+                                            Background="#2ED84315"
+                                            CornerRadius="12"
+                                            Padding="8,2"
+                                            VerticalAlignment="Center"
+                                            Visibility="Collapsed">
+                                            <TextBlock
+                                                x:Name="QuickSaveSlot4IncompatibleBadgeText"
+                                                FontSize="11"
+                                                FontWeight="SemiBold"
+                                                Foreground="#F4511E" />
+                                        </Border>
+                                    </Grid>
+                                    <Grid ColumnSpacing="6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Button
+                                            x:Name="QuickSaveSlot4SaveButton"
+                                            Grid.Column="0"
+                                            Tag="4"
+                                            Style="{StaticResource HubPrimaryButton}"
+                                            HorizontalAlignment="Stretch"
+                                            MinHeight="30"
+                                            Padding="10,4"
+                                            FontSize="12"
+                                            Click="QuickSaveSaveButton_Click" />
+                                        <Button
+                                            x:Name="QuickSaveSlot4LoadButton"
+                                            Grid.Column="1"
+                                            Tag="4"
+                                            Style="{StaticResource HubSecondaryButton}"
+                                            HorizontalAlignment="Stretch"
+                                            MinHeight="30"
+                                            Padding="10,4"
+                                            FontSize="12"
+                                            IsEnabled="False"
+                                            Click="QuickSaveLoadButton_Click" />
+                                        <Button
+                                            x:Name="QuickSaveSlot4DeleteButton"
+                                            Grid.Column="2"
+                                            Tag="4"
+                                            Style="{StaticResource HubSecondaryButton}"
+                                            MinHeight="30"
+                                            Padding="10,4"
+                                            FontSize="12"
+                                            IsEnabled="False"
+                                            Click="QuickSaveDeleteButton_Click" />
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Independent Audio Mixer Card (System 4 & System 3.5) -->
+                <Border x:Name="AudioMixerCard" Style="{StaticResource HubCard}" Padding="16" Visibility="Collapsed">
+                    <StackPanel Spacing="10">
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock
+                                x:Name="AudioMixerSectionTitle"
+                                Grid.Column="0"
+                                Style="{StaticResource HubCardTitle}"
+                                VerticalAlignment="Center" />
+                            <Button
+                                x:Name="ResetAudioMixerButton"
+                                Grid.Column="1"
+                                Style="{StaticResource HubSecondaryButton}"
+                                MinHeight="28"
+                                Padding="10,2"
+                                FontSize="11"
+                                Click="ResetAudioMixerButton_Click" />
+                        </Grid>
+                        <TextBlock
+                            x:Name="AudioMixerSubtitle"
+                            FontSize="11"
+                            Opacity="0.72"
+                            TextWrapping="Wrap" />
+
+                        <!-- Master (0-150%) -->
+                        <StackPanel x:Name="MasterMixerRow" Spacing="2">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock
+                                    x:Name="MasterVolumeTitle"
+                                    Grid.Column="0"
+                                    FontSize="13"
+                                    FontWeight="SemiBold"
+                                    VerticalAlignment="Center"
+                                    TextTrimming="CharacterEllipsis" />
+                                <TextBlock
+                                    x:Name="MasterVolumeValueText"
+                                    Grid.Column="1"
+                                    FontSize="12"
+                                    FontWeight="SemiBold"
+                                    MinWidth="40"
+                                    TextAlignment="Right"
+                                    VerticalAlignment="Center"
+                                    Text="100%" />
+                                <ToggleButton
+                                    x:Name="MasterMuteToggle"
+                                    Grid.Column="2"
+                                    CornerRadius="12"
+                                    MinHeight="26"
+                                    Padding="10,2"
+                                    FontSize="11"
+                                    Click="AudioMixerMuteToggle_Click" />
+                            </Grid>
+                            <Slider
+                                x:Name="MasterVolumeSlider"
+                                Minimum="0"
+                                Maximum="150"
+                                SmallChange="5"
+                                StepFrequency="1"
+                                TickFrequency="25"
+                                Value="100"
+                                ValueChanged="AudioMixerSlider_ValueChanged" />
+                        </StackPanel>
+
+                        <!-- BGM (0-200%) -->
+                        <StackPanel x:Name="BgmMixerRow" Spacing="2">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock
+                                    x:Name="BgmVolumeTitle"
+                                    Grid.Column="0"
+                                    FontSize="13"
+                                    FontWeight="SemiBold"
+                                    VerticalAlignment="Center"
+                                    TextTrimming="CharacterEllipsis" />
+                                <TextBlock
+                                    x:Name="BgmVolumeValueText"
+                                    Grid.Column="1"
+                                    FontSize="12"
+                                    FontWeight="SemiBold"
+                                    MinWidth="40"
+                                    TextAlignment="Right"
+                                    VerticalAlignment="Center"
+                                    Text="100%" />
+                                <ToggleButton
+                                    x:Name="BgmMuteToggle"
+                                    Grid.Column="2"
+                                    CornerRadius="12"
+                                    MinHeight="26"
+                                    Padding="10,2"
+                                    FontSize="11"
+                                    Click="AudioMixerMuteToggle_Click" />
+                            </Grid>
+                            <Slider
+                                x:Name="BgmVolumeSlider"
+                                Minimum="0"
+                                Maximum="200"
+                                SmallChange="5"
+                                StepFrequency="1"
+                                TickFrequency="50"
+                                Value="100"
+                                ValueChanged="AudioMixerSlider_ValueChanged" />
+                        </StackPanel>
+
+                        <!-- SE (0-200%) -->
+                        <StackPanel x:Name="SeMixerRow" Spacing="2">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock
+                                    x:Name="SeVolumeTitle"
+                                    Grid.Column="0"
+                                    FontSize="13"
+                                    FontWeight="SemiBold"
+                                    VerticalAlignment="Center"
+                                    TextTrimming="CharacterEllipsis" />
+                                <TextBlock
+                                    x:Name="SeVolumeValueText"
+                                    Grid.Column="1"
+                                    FontSize="12"
+                                    FontWeight="SemiBold"
+                                    MinWidth="40"
+                                    TextAlignment="Right"
+                                    VerticalAlignment="Center"
+                                    Text="100%" />
+                                <ToggleButton
+                                    x:Name="SeMuteToggle"
+                                    Grid.Column="2"
+                                    CornerRadius="12"
+                                    MinHeight="26"
+                                    Padding="10,2"
+                                    FontSize="11"
+                                    Click="AudioMixerMuteToggle_Click" />
+                            </Grid>
+                            <Slider
+                                x:Name="SeVolumeSlider"
+                                Minimum="0"
+                                Maximum="200"
+                                SmallChange="5"
+                                StepFrequency="1"
+                                TickFrequency="50"
+                                Value="100"
+                                ValueChanged="AudioMixerSlider_ValueChanged" />
+                        </StackPanel>
+
+                        <!-- Voice (0-200%, visible when hasVoice) -->
+                        <StackPanel x:Name="VoiceMixerRow" Spacing="2" Visibility="Collapsed">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock
+                                    x:Name="VoiceVolumeTitle"
+                                    Grid.Column="0"
+                                    FontSize="13"
+                                    FontWeight="SemiBold"
+                                    VerticalAlignment="Center"
+                                    TextTrimming="CharacterEllipsis" />
+                                <TextBlock
+                                    x:Name="VoiceVolumeValueText"
+                                    Grid.Column="1"
+                                    FontSize="12"
+                                    FontWeight="SemiBold"
+                                    MinWidth="40"
+                                    TextAlignment="Right"
+                                    VerticalAlignment="Center"
+                                    Text="100%" />
+                                <ToggleButton
+                                    x:Name="VoiceMuteToggle"
+                                    Grid.Column="2"
+                                    CornerRadius="12"
+                                    MinHeight="26"
+                                    Padding="10,2"
+                                    FontSize="11"
+                                    Click="AudioMixerMuteToggle_Click" />
+                            </Grid>
+                            <Slider
+                                x:Name="VoiceVolumeSlider"
+                                Minimum="0"
+                                Maximum="200"
+                                SmallChange="5"
+                                StepFrequency="1"
+                                TickFrequency="50"
+                                Value="100"
+                                ValueChanged="AudioMixerSlider_ValueChanged" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
                 <!-- Live VM State Feedback -->
                 <Border Style="{StaticResource HubCard}" Padding="16">
                     <StackPanel Spacing="8">

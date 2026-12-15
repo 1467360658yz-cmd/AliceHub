@@ -26,6 +26,7 @@ int CharSpriteManager_CreateHandle(void);
 bool CharSpriteManager_ReleaseHandle(int handle);
 void CharSpriteManager_Clear(void);
 void CharSpriteManager_Rebuild(void);
+bool CharSpriteManager_HasActive(void);
 bool CharSpriteManager_Save(struct page **iarray);
 bool CharSpriteManager_Load(struct page **iarray);
 void CharSprite_Release(int nHandle);

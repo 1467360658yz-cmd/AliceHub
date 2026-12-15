@@ -19,11 +19,17 @@
 #include FT_FREETYPE_H
 
 enum { PANEL_W = 640, PANEL_H = 360, VISIBLE_ROWS = 6 };
-enum { MENU_RESUME = -1, MENU_CAPTURE = -2, MENU_MODIFIERS = -3 };
+enum {
+    MENU_RESUME = -1,
+    MENU_CAPTURE = -2,
+    MENU_MODIFIERS = -3,
+    MENU_QUICKSAVE = -4,
+    MENU_AUDIO_MIXER = -5,
+};
 enum { UP = 1, DOWN = 2, LEFT = 4, RIGHT = 8, ACCEPT = 16, BACK = 32, OPEN = 64 };
 
 typedef struct {
-    bool modifiers;
+    SwitchMenuPage kind;
     size_t focus;
     size_t top;
     bool confirm_armed;
@@ -814,11 +820,24 @@ static bool row_is_armed(const MenuPage *page, const SwitchMenuRow *rows, size_t
            rows[index].action == page->confirm_action && rows[index].confirm;
 }
 
-static size_t build_rows(const SwitchMenu *menu, void *context, bool modifiers, SwitchMenuRow *rows)
+static size_t build_rows(const SwitchMenu *menu, void *context, SwitchMenuPage kind, SwitchMenuRow *rows)
 {
     memset(rows, 0, SWITCH_MENU_ROWS * sizeof(*rows));
-    if (modifiers)
+    if (kind == SWITCH_MENU_PAGE_MODIFIERS)
         return menu->options(context, true, rows);
+    if (kind == SWITCH_MENU_PAGE_QUICKSAVE || kind == SWITCH_MENU_PAGE_AUDIO_MIXER)
+        return menu->page_options ? menu->page_options(context, kind, rows) : 0;
+
+    SwitchMenuRow probe[SWITCH_MENU_ROWS] = {0};
+    bool has_quicksave = menu->page_options &&
+        menu->page_options(context, SWITCH_MENU_PAGE_QUICKSAVE, probe) > 0;
+    memset(probe, 0, sizeof(probe));
+    bool has_audio_mixer = menu->page_options &&
+        menu->page_options(context, SWITCH_MENU_PAGE_AUDIO_MIXER, probe) > 0;
+    memset(probe, 0, sizeof(probe));
+    bool has_modifiers = menu->options(context, true, probe) > 0;
+    size_t reserve = (size_t)has_quicksave + (size_t)has_audio_mixer + (size_t)has_modifiers;
+
     size_t n = 0;
     rows[n++] = (SwitchMenuRow){.label = "Resume game", .action = MENU_RESUME};
 #ifdef ALICEHUB_LINUX
@@ -828,12 +847,31 @@ static size_t build_rows(const SwitchMenu *menu, void *context, bool modifiers, 
 #endif
     SwitchMenuRow extra[SWITCH_MENU_ROWS] = {0};
     size_t count = menu->options(context, false, extra);
-    for (size_t i = 0; i < count && n < SWITCH_MENU_ROWS - 1; ++i)
+    size_t limit = reserve < SWITCH_MENU_ROWS ? SWITCH_MENU_ROWS - reserve : 0;
+    for (size_t i = 0; i < count && n < limit; ++i)
         rows[n++] = extra[i];
-    memset(extra, 0, sizeof(extra));
-    if (menu->options(context, true, extra))
+    if (has_quicksave && n < SWITCH_MENU_ROWS)
+        rows[n++] = (SwitchMenuRow){.label = "Quick save", .action = MENU_QUICKSAVE};
+    if (has_audio_mixer && n < SWITCH_MENU_ROWS)
+        rows[n++] = (SwitchMenuRow){.label = "Audio mixer", .action = MENU_AUDIO_MIXER};
+    if (has_modifiers && n < SWITCH_MENU_ROWS)
         rows[n++] = (SwitchMenuRow){.label = "Live modifiers", .action = MENU_MODIFIERS};
     return n;
+}
+
+static const char *page_title(SwitchMenuPage kind)
+{
+    switch (kind) {
+    case SWITCH_MENU_PAGE_MODIFIERS:
+        return "Live modifiers";
+    case SWITCH_MENU_PAGE_QUICKSAVE:
+        return "Quick save";
+    case SWITCH_MENU_PAGE_AUDIO_MIXER:
+        return "Audio mixer";
+    case SWITCH_MENU_PAGE_MAIN:
+    default:
+        return "Game menu";
+    }
 }
 
 static void draw(SDL_Surface *panel, FT_Face face, const MenuPage *page,
@@ -842,8 +880,7 @@ static void draw(SDL_Surface *panel, FT_Face face, const MenuPage *page,
     fill(panel, 0, 0, PANEL_W, PANEL_H, 0x111827);
     fill(panel, 0, 0, PANEL_W, 72, 0x18233a);
     text(panel, face, 28, 25, 612, 14, 0x93ace0, "ALICEHUB  /  " ALICEHUB_ENGINE);
-    text(panel, face, 28, 56, 612, 27, 0xf5f7ff,
-         page->modifiers ? "Live modifiers" : "Game menu");
+    text(panel, face, 28, 56, 612, 27, 0xf5f7ff, page_title(page->kind));
     for (size_t i = page->top; i < count && i < page->top + VISIBLE_ROWS; ++i) {
         int y = 82 + (int)(i - page->top) * 36;
         bool armed = row_is_armed(page, rows, count, i);
@@ -989,7 +1026,7 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
     unsigned previous = input.keys;
     while (!switch_menu_lifecycle_pending()) {
         if (dirty && !closing) {
-            count = build_rows(menu, context, page.modifiers, rows);
+            count = build_rows(menu, context, page.kind, rows);
             if (page.focus >= count)
                 page.focus = count ? count - 1 : 0;
             if (count <= VISIBLE_ROWS)
@@ -1039,10 +1076,10 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
                 clear_confirm(&page);
                 snprintf(page.status, sizeof(page.status), "Cancelled.");
                 dirty = true;
-            } else if (!page.modifiers) {
+            } else if (page.kind == SWITCH_MENU_PAGE_MAIN) {
                 closing = true;
             } else {
-                page = (MenuPage){.focus = parent_focus, .top = parent_top};
+                page = (MenuPage){.kind = SWITCH_MENU_PAGE_MAIN, .focus = parent_focus, .top = parent_top};
                 dirty = true;
             }
         } else if (edge & UP) {
@@ -1100,10 +1137,13 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
                 page.status[0] = 0;
                 if (action == MENU_RESUME) {
                     closing = true;
-                } else if (action == MENU_MODIFIERS) {
+                } else if (action == MENU_MODIFIERS || action == MENU_QUICKSAVE || action == MENU_AUDIO_MIXER) {
                     parent_focus = page.focus;
                     parent_top = page.top;
-                    page = (MenuPage){.modifiers = true};
+                    SwitchMenuPage next_kind = action == MENU_QUICKSAVE
+                        ? SWITCH_MENU_PAGE_QUICKSAVE
+                        : (action == MENU_AUDIO_MIXER ? SWITCH_MENU_PAGE_AUDIO_MIXER : SWITCH_MENU_PAGE_MODIFIERS);
+                    page = (MenuPage){.kind = next_kind};
                 } else if (action == MENU_CAPTURE) {
                     if (!switch_menu_capture(menu, context, page.status, sizeof(page.status)))
 #ifdef ALICEHUB_LINUX

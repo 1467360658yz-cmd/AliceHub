@@ -1219,6 +1219,48 @@ static bool StoatSpriteEngine_MultiSprite_Decode(struct page **data)
 	return !in.error;
 }
 
+bool stoat_multisprite_has_active(void)
+{
+	for (int t = 0; t < NR_SP_TYPES; t++) {
+		for (int no = 0; no < sp_types[t].nr_sprites; no++) {
+			if (sp_types[t].sprites[no])
+				return true;
+		}
+	}
+	return false;
+}
+
+struct page *stoat_multisprite_quicksave_page(void)
+{
+	if (!stoat_multisprite_has_active())
+		return NULL;
+	struct page *page = NULL;
+	if (!StoatSpriteEngine_MultiSprite_Encode(&page)) {
+		if (page) {
+			delete_page_vars(page);
+			free_page(page);
+		}
+		return NULL;
+	}
+	return page;
+}
+
+bool stoat_multisprite_quickload_page(struct page *page)
+{
+	if (!page) {
+		if (stoat_multisprite_has_active()) {
+			multisprite_clear();
+			scene_dirty();
+		}
+		return true;
+	}
+	struct page *tmp = page;
+	if (!StoatSpriteEngine_MultiSprite_Decode(&tmp))
+		return false;
+	StoatSpriteEngine_MultiSprite_Rebuild();
+	return true;
+}
+
 int StoatSpriteEngine_SYSTEM_IsResetOnce(void)
 {
 	return 0;

@@ -5,6 +5,7 @@
 #include <string.h>
 #include "escalayer_modifier.h"
 #include "gfx.h"
+#include "volume.h"
 
 static bool ctrl_skip;
 
@@ -13,6 +14,15 @@ enum {
     RESTART_GAME = 1,
     ACT_BASE = 10,
     LOCK_BASE = 30,
+    MIXER_MASTER = 60,
+    MIXER_MUTE_MASTER = 61,
+    MIXER_BGM = 62,
+    MIXER_MUTE_BGM = 63,
+    MIXER_SE = 64,
+    MIXER_MUTE_SE = 65,
+    MIXER_VOICE = 66,
+    MIXER_MUTE_VOICE = 67,
+    MIXER_RESET = 68,
     SYS35_MAX_ACTIONS = 8,
     SYS35_MAX_LOCKS = 4
 };
@@ -138,10 +148,70 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
     return n;
 }
 
+static int step_mixer_pct(int current, int direction, int max_pct)
+{
+    int next = current + (direction < 0 ? -10 : 10);
+    if (next < 0)
+        next = 0;
+    if (next > max_pct)
+        next = max_pct;
+    return next;
+}
+
+static size_t page_options(void *context, SwitchMenuPage page, SwitchMenuRow *rows)
+{
+    (void)context;
+    if (page != SWITCH_MENU_PAGE_AUDIO_MIXER)
+        return 0;
+
+    struct volume_user_state st;
+    memset(&st, 0, sizeof(st));
+    volume_get_user_overrides(&st);
+    size_t n = 0;
+
+    rows[n] = (SwitchMenuRow){.label = "Master volume", .action = MIXER_MASTER, .adjustable = true};
+    snprintf(rows[n].value, sizeof(rows[n].value), "%d%%", st.master_pct);
+    ++n;
+
+    rows[n] = (SwitchMenuRow){.label = "Mute master", .action = MIXER_MUTE_MASTER, .adjustable = true};
+    SDL_strlcpy(rows[n].value, (st.mute_mask & VOLUME_USER_MUTE_MASTER) ? "On" : "Off", sizeof(rows[n].value));
+    ++n;
+
+    rows[n] = (SwitchMenuRow){.label = "BGM volume", .action = MIXER_BGM, .adjustable = true};
+    snprintf(rows[n].value, sizeof(rows[n].value), "%d%%", st.bgm_pct);
+    ++n;
+
+    rows[n] = (SwitchMenuRow){.label = "Mute BGM", .action = MIXER_MUTE_BGM, .adjustable = true};
+    SDL_strlcpy(rows[n].value, (st.mute_mask & VOLUME_USER_MUTE_BGM) ? "On" : "Off", sizeof(rows[n].value));
+    ++n;
+
+    rows[n] = (SwitchMenuRow){.label = "SE volume", .action = MIXER_SE, .adjustable = true};
+    snprintf(rows[n].value, sizeof(rows[n].value), "%d%%", st.se_pct);
+    ++n;
+
+    rows[n] = (SwitchMenuRow){.label = "Mute SE", .action = MIXER_MUTE_SE, .adjustable = true};
+    SDL_strlcpy(rows[n].value, (st.mute_mask & VOLUME_USER_MUTE_SE) ? "On" : "Off", sizeof(rows[n].value));
+    ++n;
+
+    if (st.has_voice) {
+        rows[n] = (SwitchMenuRow){.label = "Voice volume", .action = MIXER_VOICE, .adjustable = true};
+        snprintf(rows[n].value, sizeof(rows[n].value), "%d%%", st.voice_pct);
+        ++n;
+
+        rows[n] = (SwitchMenuRow){.label = "Mute voice", .action = MIXER_MUTE_VOICE, .adjustable = true};
+        SDL_strlcpy(rows[n].value, (st.mute_mask & VOLUME_USER_MUTE_VOICE) ? "On" : "Off", sizeof(rows[n].value));
+        ++n;
+    }
+
+    rows[n] = (SwitchMenuRow){.label = "Reset audio mixer", .action = MIXER_RESET};
+    SDL_strlcpy(rows[n].value, "100%", sizeof(rows[n].value));
+    ++n;
+    return n;
+}
+
 static void activate(void *context, int action, int direction, char *status)
 {
     (void)context;
-    (void)direction;
     if (action == CTRL_SKIP) {
         ctrl_skip = !ctrl_skip;
         return;
@@ -149,6 +219,38 @@ static void activate(void *context, int action, int direction, char *status)
     if (action == RESTART_GAME) {
         ctrl_skip = false;
         xsystem35_modifier_apply_action("sys35_restart_game");
+        return;
+    }
+    if (action >= MIXER_MASTER && action <= MIXER_RESET) {
+        struct volume_user_state st;
+        memset(&st, 0, sizeof(st));
+        volume_get_user_overrides(&st);
+        if (action == MIXER_MASTER)
+            st.master_pct = step_mixer_pct(st.master_pct, direction, 150);
+        else if (action == MIXER_MUTE_MASTER)
+            st.mute_mask ^= VOLUME_USER_MUTE_MASTER;
+        else if (action == MIXER_BGM)
+            st.bgm_pct = step_mixer_pct(st.bgm_pct, direction, 200);
+        else if (action == MIXER_MUTE_BGM)
+            st.mute_mask ^= VOLUME_USER_MUTE_BGM;
+        else if (action == MIXER_SE)
+            st.se_pct = step_mixer_pct(st.se_pct, direction, 200);
+        else if (action == MIXER_MUTE_SE)
+            st.mute_mask ^= VOLUME_USER_MUTE_SE;
+        else if (action == MIXER_VOICE)
+            st.voice_pct = step_mixer_pct(st.voice_pct, direction, 200);
+        else if (action == MIXER_MUTE_VOICE)
+            st.mute_mask ^= VOLUME_USER_MUTE_VOICE;
+        else if (action == MIXER_RESET) {
+            st.master_pct = 100;
+            st.bgm_pct = 100;
+            st.se_pct = 100;
+            st.voice_pct = 100;
+            st.mute_mask = 0;
+            snprintf(status, SWITCH_MENU_STATUS, "Audio mixer reset to 100%%.");
+        }
+        volume_set_user_overrides(st.master_pct, st.bgm_pct, st.se_pct, st.voice_pct, st.mute_mask);
+        volume_apply_user_overrides();
         return;
     }
     const Sys35GameSpec *spec = current_spec();
@@ -172,7 +274,7 @@ static const SwitchMenu menu = {
 #else
     "romfs:/fonts/MTLc3m.ttf",
 #endif
-    "bmp", present, capture, options, activate
+    "bmp", present, capture, options, activate, page_options
 };
 
 bool switch_menu35_poll(SDL_Renderer *renderer)

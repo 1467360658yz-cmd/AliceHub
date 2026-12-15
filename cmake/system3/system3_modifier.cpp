@@ -1051,6 +1051,53 @@ Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSaveFileHasXSystem4On
 	return JNI_FALSE;
 }
 
+JNIEXPORT void JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetAudioMixer(
+	JNIEnv *env, jclass clazz, jint masterPct, jint bgmPct, jint sePct, jint voicePct, jint muteMask)
+{
+	(void)env; (void)clazz; (void)masterPct; (void)bgmPct; (void)sePct; (void)voicePct; (void)muteMask;
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeGetAudioMixerJson(
+	JNIEnv *env, jclass clazz)
+{
+	(void)clazz;
+	return env->NewStringUTF("{\"supported\":false}");
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeQuickSave(
+	JNIEnv *env, jclass clazz, jint slot)
+{
+	(void)clazz; (void)slot;
+	return env->NewStringUTF("{\"ok\":false,\"error\":\"unsupported\"}");
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeQuickLoad(
+	JNIEnv *env, jclass clazz, jint slot)
+{
+	(void)clazz; (void)slot;
+	return env->NewStringUTF("{\"ok\":false,\"error\":\"unsupported\"}");
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeQuickSaveListJson(
+	JNIEnv *env, jclass clazz)
+{
+	(void)clazz;
+	return env->NewStringUTF("{\"supported\":false,\"maxSlots\":0,\"slots\":[]}");
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeQuickSaveDelete(
+	JNIEnv *env, jclass clazz, jint slot)
+{
+	(void)clazz; (void)slot;
+	return env->NewStringUTF("{\"ok\":false,\"error\":\"unsupported\"}");
+}
+
 } // extern "C"
 
 #endif // __ANDROID__
