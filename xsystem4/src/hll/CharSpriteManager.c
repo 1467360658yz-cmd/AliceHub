@@ -144,6 +144,15 @@ static void charsprite_manager_free(struct charsprite_manager *csm)
 	memset(csm, 0, sizeof(*csm));
 }
 
+bool CharSpriteManager_HasActive(void)
+{
+	for (unsigned i = 0; i < chars.size; i++) {
+		if (chars.sprites[i])
+			return true;
+	}
+	return false;
+}
+
 void CharSpriteManager_Clear(void)
 {
 	charsprite_manager_free(&chars);

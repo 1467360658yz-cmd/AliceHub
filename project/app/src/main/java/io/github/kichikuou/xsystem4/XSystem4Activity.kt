@@ -590,6 +590,7 @@ class XSystem4Activity : SDLActivity() {
                 GameModifierBridge.syncUiScaleToNative(this, scaleKey)
             }
             GameModifierBridge.syncGameSpeedToNative(this, scaleKey)
+            GameModifierBridge.syncAudioMixerToNative(this, scaleKey)
             syncAllLocksToNative()
             lastSyncedConfigSeq = GameModifierBridge.getConfigSeq(this)
             activeGamepadProfile = GamepadBridge.loadAndSyncToNative(this, currentGamepadProfileKey())
@@ -1204,6 +1205,7 @@ class XSystem4Activity : SDLActivity() {
                     GameModifierBridge.syncUiScaleToNative(this, scaleKey)
                 }
                 GameModifierBridge.syncGameSpeedToNative(this, scaleKey)
+                GameModifierBridge.syncAudioMixerToNative(this, scaleKey)
                 syncAllLocksToNative()
                 syncOverlayPreferences()
                 modifierOverlay?.refreshSpeedBadge()
@@ -1287,6 +1289,7 @@ class XSystem4Activity : SDLActivity() {
                     GameModifierBridge.syncUiScaleToNative(this, scaleKey)
                 }
                 GameModifierBridge.syncGameSpeedToNative(this, scaleKey)
+                GameModifierBridge.syncAudioMixerToNative(this, scaleKey)
                 syncAllLocksToNative()
                 syncOverlayPreferences()
                 modifierOverlay?.refreshSpeedBadge()
@@ -1947,6 +1950,7 @@ class XSystem4Activity : SDLActivity() {
                 GameModifierBridge.syncUiScaleToNative(this, scaleKey)
             }
             GameModifierBridge.syncGameSpeedToNative(this, scaleKey)
+            GameModifierBridge.syncAudioMixerToNative(this, scaleKey)
             syncAllLocksToNative()
             lastSyncedConfigSeq = GameModifierBridge.getConfigSeq(this)
             activeGamepadProfile = GamepadBridge.loadAndSyncToNative(this, currentGamepadProfileKey())

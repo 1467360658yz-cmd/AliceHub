@@ -15,11 +15,13 @@
  */
 
 #include <stdlib.h>
+#include <string.h>
 #include <math.h>
 #include <time.h>
 
 #include "system4.h"
 #include "system4/ain.h"
+#include "system4/buffer.h"
 #include "system4/cg.h"
 #include "system4/string.h"
 
@@ -1263,6 +1265,271 @@ bool sact_DX_GetUsePower2Texture(void)
 void sact_DX_SetUsePower2Texture(bool use)
 {
 	use_power2_texture = use;
+}
+
+uint8_t *sact_quicksave_write(size_t *len_out)
+{
+	if (!len_out)
+		return NULL;
+	*len_out = 0;
+	if (engine_type == UNINITIALIZED_SPRITE_ENGINE || !sprites)
+		return NULL;
+
+	struct buffer w;
+	buffer_init(&w, NULL, 0);
+	buffer_write_int32(&w, 1); // version
+	buffer_write_int32(&w, next_z2);
+	buffer_write_int32(&w, view_mode);
+	size_t count_pos = w.index;
+	buffer_write_int32(&w, 0);
+
+	int count = 0;
+	for (int i = 0; i < nr_sprites; i++) {
+		struct sact_sprite *sp = sprites[i];
+		if (!sp || sp->plugin)
+			continue;
+		buffer_write_int32(&w, sp->no);
+		buffer_write_int32(&w, sp->sp.z);
+		buffer_write_int32(&w, sp->sp.z2);
+		uint8_t flags = 0;
+		if (sp->sp.hidden) flags |= 1u << 0;
+		if (sp->sp.has_pixel) flags |= 1u << 1;
+		if (sp->sp.has_alpha) flags |= 1u << 2;
+		if (sp->suspended) flags |= 1u << 3;
+		buffer_write_int8(&w, flags);
+
+		buffer_write_int8(&w, sp->color.r);
+		buffer_write_int8(&w, sp->color.g);
+		buffer_write_int8(&w, sp->color.b);
+		buffer_write_int8(&w, sp->color.a);
+		buffer_write_int8(&w, sp->multiply_color.r);
+		buffer_write_int8(&w, sp->multiply_color.g);
+		buffer_write_int8(&w, sp->multiply_color.b);
+		buffer_write_int8(&w, sp->multiply_color.a);
+		buffer_write_int8(&w, sp->add_color.r);
+		buffer_write_int8(&w, sp->add_color.g);
+		buffer_write_int8(&w, sp->add_color.b);
+		buffer_write_int8(&w, sp->add_color.a);
+
+		buffer_write_int32(&w, sp->blend_rate);
+		buffer_write_int32(&w, (int32_t)sp->draw_method);
+		buffer_write_int32(&w, sp->cg_no);
+
+		buffer_write_int32(&w, sp->rect.x);
+		buffer_write_int32(&w, sp->rect.y);
+		buffer_write_int32(&w, sp->rect.w);
+		buffer_write_int32(&w, sp->rect.h);
+		buffer_write_int32(&w, sp->surface_area.x);
+		buffer_write_int32(&w, sp->surface_area.y);
+		buffer_write_int32(&w, sp->surface_area.w);
+		buffer_write_int32(&w, sp->surface_area.h);
+
+		buffer_write_int32(&w, sp->text.home.x);
+		buffer_write_int32(&w, sp->text.home.y);
+		buffer_write_int32(&w, sp->text.pos.x);
+		buffer_write_int32(&w, sp->text.pos.y);
+		buffer_write_int32(&w, sp->text.char_space);
+		buffer_write_int32(&w, sp->text.line_space);
+		buffer_write_int32(&w, sp->text.current_line_height);
+		uint32_t text_len = (sp->text.str && sp->text.str->size > 0) ? (uint32_t)sp->text.str->size : 0;
+		buffer_write_int32(&w, text_len);
+		if (text_len > 0)
+			buffer_write_bytes(&w, (const uint8_t *)sp->text.str->text, text_len);
+
+		gfx_remap_texture(&sp->texture);
+		bool has_tex = sp->texture.handle && sp->texture.w > 0 && sp->texture.h > 0 &&
+		               sp->texture.w <= 4096 && sp->texture.h <= 4096;
+		buffer_write_int8(&w, has_tex ? 1 : 0);
+		if (has_tex) {
+			void *pixels = gfx_get_pixels(&sp->texture);
+			buffer_write_int32(&w, sp->texture.w);
+			buffer_write_int32(&w, sp->texture.h);
+			buffer_write_bytes(&w, (const uint8_t *)pixels, (size_t)sp->texture.w * (size_t)sp->texture.h * 4);
+			free(pixels);
+		}
+
+		gfx_remap_texture(&sp->text.texture);
+		bool has_text_tex = sp->text.texture.handle && sp->text.texture.w > 0 && sp->text.texture.h > 0 &&
+		                    sp->text.texture.w <= 4096 && sp->text.texture.h <= 4096;
+		buffer_write_int8(&w, has_text_tex ? 1 : 0);
+		if (has_text_tex) {
+			void *pixels = gfx_get_pixels(&sp->text.texture);
+			buffer_write_int32(&w, sp->text.texture.w);
+			buffer_write_int32(&w, sp->text.texture.h);
+			buffer_write_bytes(&w, (const uint8_t *)pixels, (size_t)sp->text.texture.w * (size_t)sp->text.texture.h * 4);
+			free(pixels);
+		}
+
+		count++;
+	}
+	if (count == 0) {
+		free(w.buf);
+		return NULL;
+	}
+	buffer_write_int32_at(&w, count_pos, (uint32_t)count);
+	*len_out = w.index;
+	return w.buf;
+}
+
+bool sact_quickload_read(const uint8_t *data, size_t len)
+{
+	if (engine_type == UNINITIALIZED_SPRITE_ENGINE || !sprites)
+		return (!data || len == 0);
+
+	// Pass 1: validate entire payload before mutating live sprites
+	if (data && len > 0) {
+		struct buffer vr;
+		buffer_init(&vr, (uint8_t *)data, len);
+		if (buffer_remaining(&vr) < 16)
+			return false;
+		int32_t ver = buffer_read_int32(&vr);
+		(void)buffer_read_int32(&vr);
+		(void)buffer_read_int32(&vr);
+		int32_t count = buffer_read_int32(&vr);
+		if (ver != 1 || count < 0 || count > 65536)
+			return false;
+		for (int i = 0; i < count; i++) {
+			// 3*i32 + 13*u8 + 19*i32 = 12 + 13 + 76 = 101 bytes fixed before text bytes
+			if (buffer_remaining(&vr) < 101)
+				return false;
+			int32_t sp_no = buffer_read_int32(&vr);
+			if (sp_no < 0 || sp_no > 65536)
+				return false;
+			buffer_skip(&vr, 93);
+			uint32_t text_len = (uint32_t)buffer_read_int32(&vr);
+			if (text_len > 1024 * 1024 || buffer_remaining(&vr) < text_len + 1)
+				return false;
+			buffer_skip(&vr, text_len);
+			uint8_t has_tex = buffer_read_u8(&vr);
+			if (has_tex) {
+				if (buffer_remaining(&vr) < 8)
+					return false;
+				int32_t tw = buffer_read_int32(&vr);
+				int32_t th = buffer_read_int32(&vr);
+				if (tw <= 0 || th <= 0 || tw > 4096 || th > 4096)
+					return false;
+				size_t pbytes = (size_t)tw * (size_t)th * 4;
+				if (buffer_remaining(&vr) < pbytes)
+					return false;
+				buffer_skip(&vr, pbytes);
+			}
+			if (buffer_remaining(&vr) < 1)
+				return false;
+			uint8_t has_text_tex = buffer_read_u8(&vr);
+			if (has_text_tex) {
+				if (buffer_remaining(&vr) < 8)
+					return false;
+				int32_t tw = buffer_read_int32(&vr);
+				int32_t th = buffer_read_int32(&vr);
+				if (tw <= 0 || th <= 0 || tw > 4096 || th > 4096)
+					return false;
+				size_t pbytes = (size_t)tw * (size_t)th * 4;
+				if (buffer_remaining(&vr) < pbytes)
+					return false;
+				buffer_skip(&vr, pbytes);
+			}
+		}
+		if (buffer_remaining(&vr) != 0)
+			return false;
+	}
+
+	// Pass 2: clear existing non-plugin sprites and restore
+	for (int i = 0; i < nr_sprites; i++) {
+		if (sprites[i] && !sprites[i]->plugin)
+			sact_free_sprite(sprites[i]);
+	}
+	if (!data || len == 0) {
+		scene_dirty();
+		return true;
+	}
+
+	struct buffer r;
+	buffer_init(&r, (uint8_t *)data, len);
+	(void)buffer_read_int32(&r);
+	next_z2 = buffer_read_int32(&r);
+	view_mode = buffer_read_int32(&r);
+	int32_t count = buffer_read_int32(&r);
+
+	for (int i = 0; i < count; i++) {
+		int32_t sp_no = buffer_read_int32(&r);
+		int32_t z = buffer_read_int32(&r);
+		int32_t z2 = buffer_read_int32(&r);
+		uint8_t flags = buffer_read_u8(&r);
+
+		struct sact_sprite *sp = sact_get_sprite(sp_no);
+		if (!sp)
+			return false;
+		sprite_init_custom(sp);
+
+		sp->color.r = buffer_read_u8(&r);
+		sp->color.g = buffer_read_u8(&r);
+		sp->color.b = buffer_read_u8(&r);
+		sp->color.a = buffer_read_u8(&r);
+		sp->multiply_color.r = buffer_read_u8(&r);
+		sp->multiply_color.g = buffer_read_u8(&r);
+		sp->multiply_color.b = buffer_read_u8(&r);
+		sp->multiply_color.a = buffer_read_u8(&r);
+		sp->add_color.r = buffer_read_u8(&r);
+		sp->add_color.g = buffer_read_u8(&r);
+		sp->add_color.b = buffer_read_u8(&r);
+		sp->add_color.a = buffer_read_u8(&r);
+
+		sp->blend_rate = buffer_read_int32(&r);
+		sp->draw_method = (enum draw_method)buffer_read_int32(&r);
+		sp->cg_no = buffer_read_int32(&r);
+
+		sp->rect.x = buffer_read_int32(&r);
+		sp->rect.y = buffer_read_int32(&r);
+		sp->rect.w = buffer_read_int32(&r);
+		sp->rect.h = buffer_read_int32(&r);
+		sp->surface_area.x = buffer_read_int32(&r);
+		sp->surface_area.y = buffer_read_int32(&r);
+		sp->surface_area.w = buffer_read_int32(&r);
+		sp->surface_area.h = buffer_read_int32(&r);
+
+		sp->text.home.x = buffer_read_int32(&r);
+		sp->text.home.y = buffer_read_int32(&r);
+		sp->text.pos.x = buffer_read_int32(&r);
+		sp->text.pos.y = buffer_read_int32(&r);
+		sp->text.char_space = buffer_read_int32(&r);
+		sp->text.line_space = buffer_read_int32(&r);
+		sp->text.current_line_height = buffer_read_int32(&r);
+		uint32_t text_len = (uint32_t)buffer_read_int32(&r);
+		if (sp->text.str) {
+			free_string(sp->text.str);
+			sp->text.str = NULL;
+		}
+		if (text_len > 0) {
+			sp->text.str = make_string((const char *)buffer_data(&r), text_len);
+			buffer_skip(&r, text_len);
+		}
+
+		uint8_t has_tex = buffer_read_u8(&r);
+		if (has_tex) {
+			int32_t tw = buffer_read_int32(&r);
+			int32_t th = buffer_read_int32(&r);
+			size_t pbytes = (size_t)tw * (size_t)th * 4;
+			gfx_init_texture_with_pixels(&sp->texture, tw, th, buffer_data(&r));
+			buffer_skip(&r, pbytes);
+		}
+		uint8_t has_text_tex = buffer_read_u8(&r);
+		if (has_text_tex) {
+			int32_t tw = buffer_read_int32(&r);
+			int32_t th = buffer_read_int32(&r);
+			size_t pbytes = (size_t)tw * (size_t)th * 4;
+			gfx_init_texture_with_pixels(&sp->text.texture, tw, th, buffer_data(&r));
+			buffer_skip(&r, pbytes);
+		}
+
+		sp->sp.has_pixel = (flags & (1u << 1)) != 0;
+		sp->sp.has_alpha = (flags & (1u << 2)) != 0;
+		sp->suspended = (flags & (1u << 3)) != 0;
+		sprite_set_z2(sp, z, z2);
+		sprite_set_show(sp, (flags & (1u << 0)) == 0);
+		sprite_dirty(sp);
+	}
+	scene_dirty();
+	return true;
 }
 
 #define SACT2_EXPORTS \

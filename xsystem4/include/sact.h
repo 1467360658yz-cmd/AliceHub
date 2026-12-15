@@ -18,6 +18,8 @@
 #define SYSTEM4_SACT_H
 
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 #include "sprite.h"
 
 enum sprite_engine_type {
@@ -147,5 +149,11 @@ void StoatSpriteEngine_SYSTEM_SetConfigFrameSkipWhileMessageSkip(bool on);
 bool StoatSpriteEngine_SYSTEM_GetConfigFrameSkipWhileMessageSkip(void);
 void StoatSpriteEngine_SYSTEM_SetInvalidateFrameSkipWhileMessageSkip(bool on);
 bool StoatSpriteEngine_SYSTEM_GetInvalidateFrameSkipWhileMessageSkip(void);
+
+uint8_t *sact_quicksave_write(size_t *len_out);
+bool sact_quickload_read(const uint8_t *data, size_t len);
+bool stoat_multisprite_has_active(void);
+struct page *stoat_multisprite_quicksave_page(void);
+bool stoat_multisprite_quickload_page(struct page *page);
 
 #endif /* SYSTEM4_SACT_H */

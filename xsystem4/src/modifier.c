@@ -41,8 +41,10 @@
 #include "vm/heap.h"
 #include "vm/page.h"
 #include "input.h"
+#include "mixer.h"
 #include "modifier.h"
 #include "parts.h"
+#include "quicksave.h"
 #include "sact.h"
 #include "sprite.h"
 #include "xsystem4.h"
@@ -10659,6 +10661,49 @@ int modifier_api_get_game_speed(void)
 	return vm_get_game_speed_percent();
 }
 
+void modifier_api_set_audio_mixer(int master_pct, int bgm_pct, int se_pct, int voice_pct, unsigned mute_mask)
+{
+	mixer_set_user_volumes(master_pct, bgm_pct, se_pct, voice_pct, mute_mask);
+}
+
+char *modifier_api_get_audio_mixer_json(void)
+{
+	struct mixer_user_state st;
+	mixer_get_user_volumes(&st);
+	cJSON *root = cJSON_CreateObject();
+	cJSON_AddBoolToObject(root, "supported", true);
+	cJSON_AddBoolToObject(root, "initialized", st.initialized);
+	cJSON_AddBoolToObject(root, "hasVoice", st.has_voice);
+	cJSON_AddNumberToObject(root, "master", st.master_pct);
+	cJSON_AddNumberToObject(root, "bgm", st.bgm_pct);
+	cJSON_AddNumberToObject(root, "se", st.se_pct);
+	cJSON_AddNumberToObject(root, "voice", st.voice_pct);
+	cJSON_AddNumberToObject(root, "muteMask", (double)st.mute_mask);
+	char *out = cJSON_PrintUnformatted(root);
+	cJSON_Delete(root);
+	return out ? out : strdup("{\"supported\":true}");
+}
+
+char *modifier_api_quicksave_save(int slot)
+{
+	return quicksave_request_save_json(slot);
+}
+
+char *modifier_api_quicksave_load(int slot)
+{
+	return quicksave_request_load_json(slot);
+}
+
+char *modifier_api_quicksave_list_json(void)
+{
+	return quicksave_list_json();
+}
+
+char *modifier_api_quicksave_delete(int slot)
+{
+	return quicksave_delete_json(slot);
+}
+
 bool modifier_api_export_pc_save_file(const char *src_path, const char *dst_path)
 {
 	return (src_path && dst_path) ? savedata_export_pc_file(src_path, dst_path) : false;
@@ -11201,6 +11246,70 @@ Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeGetGameSpeed(
 	(void)env;
 	(void)clazz;
 	return (jint)modifier_api_get_game_speed();
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeSetAudioMixer(
+	JNIEnv *env, jclass clazz, jint masterPct, jint bgmPct, jint sePct, jint voicePct, jint muteMask)
+{
+	(void)env;
+	(void)clazz;
+	modifier_api_set_audio_mixer((int)masterPct, (int)bgmPct, (int)sePct, (int)voicePct, (unsigned)muteMask);
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeGetAudioMixerJson(
+	JNIEnv *env, jclass clazz)
+{
+	(void)clazz;
+	char *json = modifier_api_get_audio_mixer_json();
+	jstring ret = jni_new_string_utf8_safe(env, json ? json : "{\"supported\":false}");
+	free(json);
+	return ret;
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeQuickSave(
+	JNIEnv *env, jclass clazz, jint slot)
+{
+	(void)clazz;
+	char *json = modifier_api_quicksave_save((int)slot);
+	jstring ret = jni_new_string_utf8_safe(env, json ? json : "{\"ok\":false,\"error\":\"internal\"}");
+	free(json);
+	return ret;
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeQuickLoad(
+	JNIEnv *env, jclass clazz, jint slot)
+{
+	(void)clazz;
+	char *json = modifier_api_quicksave_load((int)slot);
+	jstring ret = jni_new_string_utf8_safe(env, json ? json : "{\"ok\":false,\"error\":\"internal\"}");
+	free(json);
+	return ret;
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeQuickSaveListJson(
+	JNIEnv *env, jclass clazz)
+{
+	(void)clazz;
+	char *json = modifier_api_quicksave_list_json();
+	jstring ret = jni_new_string_utf8_safe(env, json ? json : "{\"supported\":false,\"maxSlots\":0,\"slots\":[]}");
+	free(json);
+	return ret;
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_kichikuou_xsystem4_GameModifierBridge_nativeQuickSaveDelete(
+	JNIEnv *env, jclass clazz, jint slot)
+{
+	(void)clazz;
+	char *json = modifier_api_quicksave_delete((int)slot);
+	jstring ret = jni_new_string_utf8_safe(env, json ? json : "{\"ok\":false,\"error\":\"internal\"}");
+	free(json);
+	return ret;
 }
 
 JNIEXPORT jboolean JNICALL

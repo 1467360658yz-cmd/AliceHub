@@ -2453,3 +2453,153 @@ int vm_write_image_comments(const char *key, const char *path, struct page *comm
 	}
 	return 0;
 }
+
+static const char QUICKSAVE_RSAVE_KEY[] = "__alicehub_quicksave__";
+
+uint8_t *vm_quicksave_serialize(size_t *len_out)
+{
+	if (!len_out)
+		return NULL;
+	*len_out = 0;
+	if (!ain)
+		return NULL;
+
+	struct rsave *save = vm_image_to_rsave(QUICKSAVE_RSAVE_KEY);
+	if (!save)
+		return NULL;
+
+	// Instant savestate captures VM state between instructions at the top of
+	// vm_execute() (vm_execute_depth == 1), BEFORE executing get_opcode(instr_ptr).
+	// Record the exact instr_ptr rather than instr_ptr + instruction_width.
+	const struct ain_function *top_func = NULL;
+	if (call_stack_ptr > 0) {
+		int top_fno = call_stack[call_stack_ptr - 1].fno;
+		if (top_fno >= 0 && top_fno < ain->nr_functions)
+			top_func = &ain->functions[top_fno];
+	}
+	save->ip.return_addr = (int32_t)instr_ptr;
+	save->ip.local_addr = top_func ? (int32_t)(instr_ptr - top_func->address) : -1;
+
+	size_t len = 0;
+	uint8_t *buf = rsave_serialize(save, &len);
+	rsave_free(save);
+	if (!buf || len == 0) {
+		free(buf);
+		return NULL;
+	}
+	*len_out = len;
+	return buf;
+}
+
+bool vm_quicksave_validate(const uint8_t *buf, size_t len, struct rsave **out_rsave)
+{
+	if (!buf || len == 0 || !out_rsave || !ain)
+		return false;
+	*out_rsave = NULL;
+
+	struct rsave *save = xcalloc(1, sizeof(struct rsave));
+	enum savefile_error err = rsave_parse((uint8_t *)buf, len, RSAVE_READ_ALL, save);
+	if (err != SAVEFILE_SUCCESS) {
+		rsave_free(save);
+		return false;
+	}
+	if (!save->key || strcmp(save->key, QUICKSAVE_RSAVE_KEY) != 0) {
+		rsave_free(save);
+		return false;
+	}
+	if (save->nr_heap_objs <= 0 || !save->heap || !save->heap[0] ||
+	    *(enum rsave_heap_tag *)save->heap[0] != RSAVE_GLOBALS) {
+		rsave_free(save);
+		return false;
+	}
+	if (save->stack_size < 0 || save->stack_size > MAX_RESUME_VM_STACK_SIZE ||
+	    (save->stack_size > 0 && !save->stack)) {
+		rsave_free(save);
+		return false;
+	}
+	if (save->nr_return_records <= 0 || save->nr_call_frames <= 0 ||
+	    save->nr_call_frames > (int32_t)(sizeof(call_stack) / sizeof(call_stack[0])) ||
+	    !save->return_records || !save->call_frames ||
+	    save->return_records[0].return_addr != -1 ||
+	    (save->nr_return_records != save->nr_call_frames &&
+	     save->nr_return_records != save->nr_call_frames - 1)) {
+		rsave_free(save);
+		return false;
+	}
+
+	// Pre-validate every call frame function lookup, CRC, and final resume IP
+	// so vm_quicksave_restore() cannot abort via VM_ERROR on corrupt/mismatched data.
+	struct rsave_return_record *rr = save->return_records;
+	if (save->nr_return_records == save->nr_call_frames)
+		rr++;
+	int32_t return_address = -1;
+	int active_frames = 0;
+	for (int i = 0; i < save->nr_call_frames; i++) {
+		if (save->call_frames[i].type != RSAVE_CALL_STACK_BOTTOM) {
+			if (active_frames >= (int)(sizeof(call_stack) / sizeof(call_stack[0]))) {
+				rsave_free(save);
+				return false;
+			}
+			const char *cfunc = rr->caller_func ? rr->caller_func : "";
+			int fno = resolve_rsave_function_ex(cfunc, -1, rr->crc, true, -1, false);
+			if (fno < 0) {
+				int32_t lslot = save->call_frames[i].local_ptr;
+				if (lslot >= 0 && lslot < save->nr_heap_objs && save->heap[lslot] &&
+				    *(enum rsave_heap_tag *)save->heap[lslot] == RSAVE_LOCALS) {
+					const struct rsave_heap_frame *lf = (const struct rsave_heap_frame *)save->heap[lslot];
+					const char *lname = lf->func.name ? lf->func.name : "";
+					int cand = resolve_rsave_function_ex(lname, lf->func.id, rr->crc, true, -1, false);
+					if (cand >= 0 && ain->functions[cand].crc == rr->crc)
+						fno = cand;
+				}
+			}
+			if (fno < 0)
+				fno = resolve_rsave_function(cfunc, rr->crc, true, -1);
+			if (fno < 0)
+				fno = resolve_rsave_function(cfunc, rr->crc, false, -1);
+			if (fno < 0 || ain->functions[fno].crc != rr->crc) {
+				rsave_free(save);
+				return false;
+			}
+			int64_t next_addr = (int64_t)ain->functions[fno].address + (int64_t)rr->local_addr;
+			if (next_addr < 0 || (size_t)next_addr > ain->code_size) {
+				rsave_free(save);
+				return false;
+			}
+			return_address = (int32_t)next_addr;
+			active_frames++;
+		}
+		if (++rr == save->return_records + save->nr_return_records)
+			rr = &save->ip;
+	}
+	if (active_frames <= 0 || return_address < 0 || (size_t)return_address > ain->code_size) {
+		rsave_free(save);
+		return false;
+	}
+
+	*out_rsave = save;
+	return true;
+}
+
+bool vm_quicksave_restore(struct rsave *save)
+{
+	if (!save || !ain) {
+		if (save)
+			rsave_free(save);
+		return false;
+	}
+	dg_callbegin_pending = false;
+	vm_delegate_reset_call_stack();
+	load_rsave_heap(save, QUICKSAVE_RSAVE_KEY);
+	// Point instr_ptr at code_size so load_rsave_call_stack() computes ip_inc == 0
+	// and restores the exact saved instruction pointer without subtracting an opcode width.
+	instr_ptr = ain->code_size;
+	load_rsave_call_stack(save);
+	load_rsave_stack(save);
+	record_resumed_dg_call_frames(save);
+	rsave_free(save);
+	repair_evenicle_rance_resume_skills();
+	modifier_on_config_loaded();
+	modifier_on_globals_loaded();
+	return true;
+}

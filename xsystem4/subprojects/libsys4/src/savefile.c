@@ -1839,7 +1839,7 @@ static void write_heap_delegate(struct buffer *w, int32_t version, struct rsave_
 		buffer_write_int32(w, d->slots[i]);
 }
 
-static uint8_t *rsave_serialize(struct rsave *rs, size_t *len_out)
+uint8_t *rsave_serialize(struct rsave *rs, size_t *len_out)
 {
 	struct buffer w;
 	buffer_init(&w, NULL, 0);

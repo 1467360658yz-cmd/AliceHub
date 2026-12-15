@@ -17,8 +17,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "system4.h"
+#include "system4/buffer.h"
 #include "system4/cg.h"
 
 #include "asset_manager.h"
@@ -246,4 +248,55 @@ struct sprite *scene_get(int id)
 			return p;
 	}
 	return NULL;
+}
+
+uint8_t *scene_quicksave_wp(size_t *len_out)
+{
+	if (!len_out)
+		return NULL;
+	*len_out = 0;
+	gfx_remap_texture(&wp);
+	if (!wp.handle || wp.w <= 0 || wp.h <= 0 || wp.w > 4096 || wp.h > 4096)
+		return NULL;
+	void *pixels = gfx_get_pixels(&wp);
+	if (!pixels)
+		return NULL;
+	struct buffer w;
+	buffer_init(&w, NULL, 0);
+	buffer_write_int32(&w, 1);
+	buffer_write_int32(&w, wp.w);
+	buffer_write_int32(&w, wp.h);
+	buffer_write_bytes(&w, (const uint8_t *)pixels, (size_t)wp.w * (size_t)wp.h * 4);
+	free(pixels);
+	*len_out = w.index;
+	return w.buf;
+}
+
+bool scene_quickload_wp(const uint8_t *data, size_t len)
+{
+	if (!data || len == 0) {
+		gfx_delete_texture(&wp);
+		scene_dirty();
+		return true;
+	}
+	struct buffer r;
+	buffer_init(&r, (uint8_t *)data, len);
+	if (buffer_remaining(&r) < 12)
+		return false;
+	int32_t ver = buffer_read_int32(&r);
+	int32_t w = buffer_read_int32(&r);
+	int32_t h = buffer_read_int32(&r);
+	if (ver != 1 || w <= 0 || h <= 0 || w > 4096 || h > 4096)
+		return false;
+	size_t pixel_bytes = (size_t)w * (size_t)h * 4;
+	if (buffer_remaining(&r) != pixel_bytes)
+		return false;
+	if (!scene_reset_registered) {
+		gfx_register_reset_callback(scene_on_gl_reset, NULL);
+		scene_reset_registered = true;
+	}
+	gfx_delete_texture(&wp);
+	gfx_init_texture_with_pixels(&wp, w, h, buffer_data(&r));
+	scene_dirty();
+	return true;
 }

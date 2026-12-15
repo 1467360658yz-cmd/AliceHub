@@ -23,6 +23,7 @@
 #include "config.h"
 
 #include <limits.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,12 +56,142 @@ static struct volume_channel vval[MAXVOLCH];
 static bool mute_on_unfocus;
 static bool global_mute;
 
+static atomic_int user_master_pct = 100;
+static atomic_int user_bgm_pct = 100;
+static atomic_int user_se_pct = 100;
+static atomic_int user_voice_pct = 100;
+static atomic_uint user_mute_mask = 0;
+static atomic_bool user_overrides_dirty = false;
+static atomic_bool volume_initialized = false;
+static atomic_bool volume_has_voice = false;
+
+enum volume_channel_role {
+	VOL_ROLE_BGM = 0,
+	VOL_ROLE_SE,
+	VOL_ROLE_VOICE,
+};
+
+static int volume_clamp(int v, int lo, int hi) {
+	return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static bool volume_label_contains_ci(const char *haystack, const char *needle) {
+	if (!haystack || !needle || !needle[0])
+		return false;
+	size_t nlen = strlen(needle);
+	for (const char *p = haystack; *p; p++) {
+		size_t i = 0;
+		while (i < nlen && p[i]) {
+			unsigned char a = (unsigned char)p[i];
+			unsigned char b = (unsigned char)needle[i];
+			if (a >= 'A' && a <= 'Z') a += 'a' - 'A';
+			if (b >= 'A' && b <= 'Z') b += 'a' - 'A';
+			if (a != b)
+				break;
+			i++;
+		}
+		if (i == nlen)
+			return true;
+	}
+	return false;
+}
+
+static enum volume_channel_role classify_volume_channel(int ch) {
+	if (ch == BGM_VOLVAL_CH)
+		return VOL_ROLE_BGM;
+	const char *label = (ch >= 0 && ch < MAXVOLCH) ? vval[ch].label : NULL;
+	if (label && label[0]) {
+		if (volume_label_contains_ci(label, "voice") ||
+		    strstr(label, "\xe9\x9f\xb3\xe5\xa3\xb0") != NULL || /* 音声 */
+		    strstr(label, "\xe5\xa3\xb0") != NULL ||             /* 声 */
+		    strstr(label, "\xe8\xaf\xad\xe9\x9f\xb3") != NULL || /* 语音 */
+		    strstr(label, "\xe8\xaa\x9e\xe9\x9f\xb3") != NULL) { /* 語音 */
+			return VOL_ROLE_VOICE;
+		}
+		if (volume_label_contains_ci(label, "bgm") ||
+		    volume_label_contains_ci(label, "music") ||
+		    strstr(label, "\xe9\x9f\xb3\xe6\xa5\xbd") != NULL || /* 音楽 */
+		    strstr(label, "\xe9\x9f\xb3\xe4\xb9\x90") != NULL) { /* 音乐 */
+			return VOL_ROLE_BGM;
+		}
+	}
+	return VOL_ROLE_SE;
+}
+
 static void apply_volume(void) {
 	int vol[MAXVOLCH] = {0};
+	int u_master = atomic_load_explicit(&user_master_pct, memory_order_relaxed);
+	int u_bgm = atomic_load_explicit(&user_bgm_pct, memory_order_relaxed);
+	int u_se = atomic_load_explicit(&user_se_pct, memory_order_relaxed);
+	int u_voice = atomic_load_explicit(&user_voice_pct, memory_order_relaxed);
+	unsigned u_mask = atomic_load_explicit(&user_mute_mask, memory_order_relaxed);
+	bool master_muted = (u_mask & VOLUME_USER_MUTE_MASTER) != 0;
+
 	for (int i = 0; i < MAXVOLCH; i++) {
-		vol[i] = (global_mute || vval[i].mute) ? 0 : vval[i].vol;
+		if (global_mute || vval[i].mute || master_muted) {
+			vol[i] = 0;
+			continue;
+		}
+		enum volume_channel_role role = classify_volume_channel(i);
+		int role_pct = u_se;
+		bool role_muted = (u_mask & VOLUME_USER_MUTE_SE) != 0;
+		if (role == VOL_ROLE_BGM) {
+			role_pct = u_bgm;
+			role_muted = (u_mask & VOLUME_USER_MUTE_BGM) != 0;
+		} else if (role == VOL_ROLE_VOICE) {
+			role_pct = u_voice;
+			role_muted = (u_mask & VOLUME_USER_MUTE_VOICE) != 0;
+		}
+		if (role_muted || u_master <= 0 || role_pct <= 0) {
+			vol[i] = 0;
+			continue;
+		}
+		long long scaled = ((long long)vval[i].vol * u_master * role_pct + 5000LL) / 10000LL;
+		if (scaled < 0) scaled = 0;
+		if (scaled > 300) scaled = 300;
+		vol[i] = (int)scaled;
 	}
 	mus_vol_set_valance(vol, MAXVOLCH);
+}
+
+void volume_set_user_overrides(int master_pct, int bgm_pct, int se_pct, int voice_pct, unsigned mute_mask) {
+	atomic_store_explicit(&user_master_pct, volume_clamp(master_pct, 0, 150), memory_order_relaxed);
+	atomic_store_explicit(&user_bgm_pct, volume_clamp(bgm_pct, 0, 200), memory_order_relaxed);
+	atomic_store_explicit(&user_se_pct, volume_clamp(se_pct, 0, 200), memory_order_relaxed);
+	atomic_store_explicit(&user_voice_pct, volume_clamp(voice_pct, 0, 200), memory_order_relaxed);
+	atomic_store_explicit(&user_mute_mask, mute_mask & 0x0fu, memory_order_relaxed);
+	atomic_store_explicit(&user_overrides_dirty, true, memory_order_release);
+}
+
+void volume_get_user_overrides(struct volume_user_state *out) {
+	if (!out)
+		return;
+	out->master_pct = atomic_load_explicit(&user_master_pct, memory_order_relaxed);
+	out->bgm_pct = atomic_load_explicit(&user_bgm_pct, memory_order_relaxed);
+	out->se_pct = atomic_load_explicit(&user_se_pct, memory_order_relaxed);
+	out->voice_pct = atomic_load_explicit(&user_voice_pct, memory_order_relaxed);
+	out->mute_mask = atomic_load_explicit(&user_mute_mask, memory_order_relaxed);
+	out->has_voice = atomic_load_explicit(&volume_has_voice, memory_order_acquire);
+	out->initialized = atomic_load_explicit(&volume_initialized, memory_order_acquire);
+}
+
+void volume_reset_user_overrides(void) {
+	volume_set_user_overrides(100, 100, 100, 100, 0);
+}
+
+void volume_poll_user_overrides(void) {
+	if (!atomic_load_explicit(&volume_initialized, memory_order_acquire))
+		return;
+	if (atomic_exchange_explicit(&user_overrides_dirty, false, memory_order_acq_rel)) {
+		apply_volume();
+	}
+}
+
+void volume_apply_user_overrides(void) {
+	if (!atomic_load_explicit(&volume_initialized, memory_order_acquire))
+		return;
+	atomic_store_explicit(&user_overrides_dirty, false, memory_order_release);
+	apply_volume();
 }
 
 void volume_set_mute_on_unfocus(bool enable) {
@@ -93,6 +224,14 @@ void volume_fini(void) {
 	vval_max = 0;
 	mute_on_unfocus = false;
 	global_mute = false;
+	atomic_store_explicit(&volume_initialized, false, memory_order_release);
+	atomic_store_explicit(&volume_has_voice, false, memory_order_release);
+	atomic_store_explicit(&user_overrides_dirty, false, memory_order_release);
+	atomic_store_explicit(&user_master_pct, 100, memory_order_relaxed);
+	atomic_store_explicit(&user_bgm_pct, 100, memory_order_relaxed);
+	atomic_store_explicit(&user_se_pct, 100, memory_order_relaxed);
+	atomic_store_explicit(&user_voice_pct, 100, memory_order_relaxed);
+	atomic_store_explicit(&user_mute_mask, 0, memory_order_relaxed);
 }
 
 void volume_init(void) {
@@ -164,6 +303,16 @@ void volume_init(void) {
 		fclose(fp);
 	}
 
+	bool has_voice = false;
+	for (i = 0; i <= vval_max && i < MAXVOLCH; i++) {
+		if (vval[i].label && classify_volume_channel(i) == VOL_ROLE_VOICE) {
+			has_voice = true;
+			break;
+		}
+	}
+	atomic_store_explicit(&volume_has_voice, has_voice, memory_order_release);
+	atomic_store_explicit(&volume_initialized, true, memory_order_release);
+	atomic_store_explicit(&user_overrides_dirty, false, memory_order_release);
 	apply_volume();
 }
 

@@ -46,6 +46,7 @@ object GameModifierBridge {
     private const val KEY_GAME_FONT_SCALE_PCT = "game_font_scale_pct"
     private const val KEY_GAME_SCROLLBAR_SCALE_PCT = "game_scrollbar_scale_pct"
     private const val KEY_GAME_SPEED_PCT = "game_speed_pct"
+    private const val KEY_GAME_AUDIO_MIXER = "game_audio_mixer"
     private const val KEY_CONFIG_SEQ = "config_seq"
     private const val UNLOCK_BAK_SUFFIX = ".unlock.bak"
     private const val MOD_BAK_SUFFIX = ".mod.bak"
@@ -58,6 +59,70 @@ object GameModifierBridge {
     const val MAX_SCROLLBAR_SCALE_PCT = 300
     const val DEFAULT_GAME_SPEED_PCT = 100
     const val MIN_GAME_SPEED_PCT = 50
+    const val AUDIO_MIXER_MUTE_MASTER = 1 shl 0
+    const val AUDIO_MIXER_MUTE_BGM = 1 shl 1
+    const val AUDIO_MIXER_MUTE_SE = 1 shl 2
+    const val AUDIO_MIXER_MUTE_VOICE = 1 shl 3
+    const val AUDIO_MIXER_MASTER_MIN = 0
+    const val AUDIO_MIXER_MASTER_MAX = 150
+    const val AUDIO_MIXER_CH_MIN = 0
+    const val AUDIO_MIXER_CH_MAX = 200
+    const val AUDIO_MIXER_DEFAULT_PCT = 100
+
+    data class AudioMixerConfig @JvmOverloads constructor(
+        val masterPct: Int = AUDIO_MIXER_DEFAULT_PCT,
+        val bgmPct: Int = AUDIO_MIXER_DEFAULT_PCT,
+        val sePct: Int = AUDIO_MIXER_DEFAULT_PCT,
+        val voicePct: Int = AUDIO_MIXER_DEFAULT_PCT,
+        val muteMask: Int = 0
+    ) {
+        val isDefault: Boolean
+            get() = masterPct == AUDIO_MIXER_DEFAULT_PCT &&
+                bgmPct == AUDIO_MIXER_DEFAULT_PCT &&
+                sePct == AUDIO_MIXER_DEFAULT_PCT &&
+                voicePct == AUDIO_MIXER_DEFAULT_PCT &&
+                (muteMask and 0x0f) == 0
+
+        fun isMuted(flag: Int): Boolean = (muteMask and flag) != 0
+
+        fun clamped(): AudioMixerConfig = copy(
+            masterPct = masterPct.coerceIn(AUDIO_MIXER_MASTER_MIN, AUDIO_MIXER_MASTER_MAX),
+            bgmPct = bgmPct.coerceIn(AUDIO_MIXER_CH_MIN, AUDIO_MIXER_CH_MAX),
+            sePct = sePct.coerceIn(AUDIO_MIXER_CH_MIN, AUDIO_MIXER_CH_MAX),
+            voicePct = voicePct.coerceIn(AUDIO_MIXER_CH_MIN, AUDIO_MIXER_CH_MAX),
+            muteMask = muteMask and 0x0f
+        )
+    }
+
+    data class NativeAudioMixerState(
+        val supported: Boolean,
+        val initialized: Boolean,
+        val hasVoice: Boolean,
+        val config: AudioMixerConfig
+    )
+
+    data class QuickSaveSlotInfo(
+        val slot: Int,
+        val exists: Boolean,
+        val compatible: Boolean,
+        val timestampMs: Long,
+        val thumbnailPath: String?,
+        val sizeBytes: Long
+    )
+
+    data class QuickSaveListResult(
+        val supported: Boolean,
+        val maxSlots: Int,
+        val slots: List<QuickSaveSlotInfo>
+    )
+
+    data class QuickSaveOpResult(
+        val ok: Boolean,
+        val slot: Int,
+        val timestampMs: Long,
+        val thumbnailPath: String?,
+        val error: String?
+    )
     const val MAX_GAME_SPEED_PCT = 500
 
     const val LOCK_PARTY_MAX_HP = 1 shl 0
@@ -157,6 +222,9 @@ object GameModifierBridge {
 
     @Volatile
     private var activeGameSpeedKey: String? = null
+
+    @Volatile
+    private var activeAudioMixerKey: String? = null
 
     @JvmOverloads
     fun markAlreadyLoaded(isSystem35: Boolean = false, isSystem3: Boolean = false) {
@@ -1818,11 +1886,13 @@ object GameModifierBridge {
                         DEFAULT_GAME_SPEED_PCT,
                         ::clampGameSpeed
                     )
+                    val audioMixerMap = sanitizeAudioMixerMap(json.optJSONObject(KEY_GAME_AUDIO_MIXER))
                     json.remove(KEY_FONT_SCALE_PCT)
                     json.remove(KEY_SCROLLBAR_SCALE_PCT)
                     json.put(KEY_GAME_FONT_SCALE_PCT, fontScaleMap)
                     json.put(KEY_GAME_SCROLLBAR_SCALE_PCT, sbScaleMap)
                     json.put(KEY_GAME_SPEED_PCT, speedMap)
+                    json.put(KEY_GAME_AUDIO_MIXER, audioMixerMap)
                     var needsSave = hasLegacyUiScale
                     if (!migratedV1) {
                         json.put(KEY_FLOATING_ENABLED, true)
@@ -1894,6 +1964,7 @@ object GameModifierBridge {
                 DEFAULT_GAME_SPEED_PCT,
                 ::clampGameSpeed
             )
+            val audioMixerMap = parseAudioMixerMapFromPrefs(prefs.getString(KEY_GAME_AUDIO_MIXER, null))
             val json = JSONObject().apply {
                 put(KEY_FLOATING_ENABLED, floatingEnabled)
                 put(KEY_FLOATING_DEFAULT_ON_V1, true)
@@ -1916,6 +1987,7 @@ object GameModifierBridge {
                 put(KEY_GAME_FONT_SCALE_PCT, fontScaleMap)
                 put(KEY_GAME_SCROLLBAR_SCALE_PCT, sbScaleMap)
                 put(KEY_GAME_SPEED_PCT, speedMap)
+                put(KEY_GAME_AUDIO_MIXER, audioMixerMap)
                 put(KEY_CONFIG_SEQ, prefs.getInt(KEY_CONFIG_SEQ, 0))
             }
             if (!migratedV1 || !ctrlDefaultOffV2 ||
@@ -1967,6 +2039,7 @@ object GameModifierBridge {
                 DEFAULT_GAME_SPEED_PCT,
                 ::clampGameSpeed
             )
+            val audioMixerMap = sanitizeAudioMixerMap(json.optJSONObject(KEY_GAME_AUDIO_MIXER))
             val nextSeq = json.optInt(KEY_CONFIG_SEQ, 0) + 1
             json.put(KEY_FLOATING_ENABLED, floatingEnabled)
             json.put(KEY_FLOATING_DEFAULT_ON_V1, true)
@@ -1990,6 +2063,7 @@ object GameModifierBridge {
             json.put(KEY_GAME_FONT_SCALE_PCT, fontScaleMap)
             json.put(KEY_GAME_SCROLLBAR_SCALE_PCT, sbScaleMap)
             json.put(KEY_GAME_SPEED_PCT, speedMap)
+            json.put(KEY_GAME_AUDIO_MIXER, audioMixerMap)
             json.put(KEY_CONFIG_SEQ, nextSeq)
             val pid = Process.myPid()
             val tid = Thread.currentThread().id
@@ -2034,6 +2108,7 @@ object GameModifierBridge {
                 .putString(KEY_GAME_FONT_SCALE_PCT, fontScaleMap.toString())
                 .putString(KEY_GAME_SCROLLBAR_SCALE_PCT, sbScaleMap.toString())
                 .putString(KEY_GAME_SPEED_PCT, speedMap.toString())
+                .putString(KEY_GAME_AUDIO_MIXER, audioMixerMap.toString())
                 .putInt(KEY_CONFIG_SEQ, nextSeq)
                 .commit()
             lastWrittenConfigSeq = nextSeq
@@ -2083,6 +2158,45 @@ object GameModifierBridge {
         }
     }
 
+    private fun sanitizeAudioMixerMap(raw: JSONObject?): JSONObject {
+        val out = JSONObject()
+        if (raw == null) return out
+        val keys = raw.keys()
+        while (keys.hasNext()) {
+            val rawKey = keys.next()
+            val normKey = normalizeUiScaleGameKey(rawKey) ?: continue
+            val entry = raw.optJSONObject(rawKey) ?: continue
+            val cfg = AudioMixerConfig(
+                masterPct = entry.optInt("master", AUDIO_MIXER_DEFAULT_PCT),
+                bgmPct = entry.optInt("bgm", AUDIO_MIXER_DEFAULT_PCT),
+                sePct = entry.optInt("se", AUDIO_MIXER_DEFAULT_PCT),
+                voicePct = entry.optInt("voice", AUDIO_MIXER_DEFAULT_PCT),
+                muteMask = entry.optInt("muteMask", 0)
+            ).clamped()
+            if (!cfg.isDefault) {
+                out.put(
+                    normKey,
+                    JSONObject()
+                        .put("master", cfg.masterPct)
+                        .put("bgm", cfg.bgmPct)
+                        .put("se", cfg.sePct)
+                        .put("voice", cfg.voicePct)
+                        .put("muteMask", cfg.muteMask)
+                )
+            }
+        }
+        return out
+    }
+
+    private fun parseAudioMixerMapFromPrefs(rawStr: String?): JSONObject {
+        if (rawStr.isNullOrBlank()) return JSONObject()
+        return try {
+            sanitizeAudioMixerMap(JSONObject(rawStr))
+        } catch (_: Throwable) {
+            JSONObject()
+        }
+    }
+
     fun clampFontScale(pct: Int): Int = pct.coerceIn(MIN_FONT_SCALE_PCT, MAX_FONT_SCALE_PCT)
 
     fun clampScrollbarScale(pct: Int): Int = pct.coerceIn(MIN_SCROLLBAR_SCALE_PCT, MAX_SCROLLBAR_SCALE_PCT)
@@ -2104,6 +2218,7 @@ object GameModifierBridge {
     fun clearActiveUiScaleGameKey() {
         activeUiScaleGameKey = null
         activeGameSpeedKey = null
+        activeAudioMixerKey = null
     }
 
     fun getFontScalePercent(context: Context, gameKey: String?): Int {
@@ -2226,6 +2341,206 @@ object GameModifierBridge {
         try {
             nativeSetGameSpeed(getGameSpeedPercent(context, key))
         } catch (_: Throwable) {
+        }
+    }
+
+    fun getAudioMixerConfig(context: Context, gameKey: String?): AudioMixerConfig {
+        val key = normalizeUiScaleGameKey(gameKey) ?: return AudioMixerConfig()
+        val map = readConfigJson(context).optJSONObject(KEY_GAME_AUDIO_MIXER) ?: return AudioMixerConfig()
+        val entry = map.optJSONObject(key) ?: return AudioMixerConfig()
+        return AudioMixerConfig(
+            masterPct = entry.optInt("master", AUDIO_MIXER_DEFAULT_PCT),
+            bgmPct = entry.optInt("bgm", AUDIO_MIXER_DEFAULT_PCT),
+            sePct = entry.optInt("se", AUDIO_MIXER_DEFAULT_PCT),
+            voicePct = entry.optInt("voice", AUDIO_MIXER_DEFAULT_PCT),
+            muteMask = entry.optInt("muteMask", 0)
+        ).clamped()
+    }
+
+    fun setAudioMixerConfig(context: Context, gameKey: String?, config: AudioMixerConfig) {
+        val key = normalizeUiScaleGameKey(gameKey)
+        val clamped = config.clamped()
+        if (key != null) {
+            synchronized(configLock) {
+                val json = readConfigJson(context)
+                val map = json.optJSONObject(KEY_GAME_AUDIO_MIXER) ?: JSONObject()
+                if (clamped.isDefault) {
+                    map.remove(key)
+                } else {
+                    val obj = JSONObject()
+                        .put("master", clamped.masterPct)
+                        .put("bgm", clamped.bgmPct)
+                        .put("se", clamped.sePct)
+                        .put("voice", clamped.voicePct)
+                        .put("muteMask", clamped.muteMask)
+                    map.put(key, obj)
+                }
+                json.put(KEY_GAME_AUDIO_MIXER, map)
+                writeConfigJson(context, json)
+            }
+        }
+        if (loaded && !loadedEngineIsSystem3 && (key == null || activeAudioMixerKey == null || activeAudioMixerKey == key)) {
+            applyLiveAudioMixerPreview(clamped)
+        }
+    }
+
+    fun applyLiveAudioMixerPreview(config: AudioMixerConfig) {
+        if (!loaded || loadedEngineIsSystem3) return
+        val clamped = config.clamped()
+        try {
+            nativeSetAudioMixer(
+                clamped.masterPct,
+                clamped.bgmPct,
+                clamped.sePct,
+                clamped.voicePct,
+                clamped.muteMask
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun syncAudioMixerToNative(context: Context, gameKey: String?) {
+        val key = normalizeUiScaleGameKey(gameKey)
+        activeAudioMixerKey = key
+        if (!loaded || loadedEngineIsSystem3) return
+        applyLiveAudioMixerPreview(getAudioMixerConfig(context, key))
+    }
+
+    fun getNativeAudioMixerState(): NativeAudioMixerState {
+        if (!loaded || loadedEngineIsSystem3) {
+            return NativeAudioMixerState(false, false, false, AudioMixerConfig())
+        }
+        return try {
+            val raw = nativeGetAudioMixerJson()
+            val j = JSONObject(raw)
+            val cfg = AudioMixerConfig(
+                masterPct = j.optInt("master", AUDIO_MIXER_DEFAULT_PCT),
+                bgmPct = j.optInt("bgm", AUDIO_MIXER_DEFAULT_PCT),
+                sePct = j.optInt("se", AUDIO_MIXER_DEFAULT_PCT),
+                voicePct = j.optInt("voice", AUDIO_MIXER_DEFAULT_PCT),
+                muteMask = j.optInt("muteMask", 0)
+            ).clamped()
+            NativeAudioMixerState(
+                supported = j.optBoolean("supported", false),
+                initialized = j.optBoolean("initialized", false),
+                hasVoice = j.optBoolean("hasVoice", false),
+                config = cfg
+            )
+        } catch (_: Throwable) {
+            NativeAudioMixerState(false, false, false, AudioMixerConfig())
+        }
+    }
+
+    fun formatAudioMixerBadge(
+        cfg: AudioMixerConfig,
+        tr: (String, String, String) -> String
+    ): String {
+        val c = cfg.clamped()
+        if (c.isMuted(AUDIO_MIXER_MUTE_MASTER) || c.masterPct == 0) {
+            return tr("已静音", "ミュート", "Muted")
+        }
+        if (c.isDefault) {
+            return tr("默认", "標準", "Default")
+        }
+        val diffs = mutableListOf<String>()
+        if (c.masterPct != 100) {
+            diffs.add(tr("主${c.masterPct}%", "全体${c.masterPct}%", "Master ${c.masterPct}%"))
+        }
+        if (c.isMuted(AUDIO_MIXER_MUTE_BGM)) {
+            diffs.add(tr("BGM静音", "BGM消音", "BGM Muted"))
+        } else if (c.bgmPct != 100) {
+            diffs.add("BGM ${c.bgmPct}%")
+        }
+        if (c.isMuted(AUDIO_MIXER_MUTE_SE)) {
+            diffs.add(tr("SE静音", "SE消音", "SE Muted"))
+        } else if (c.sePct != 100) {
+            diffs.add("SE ${c.sePct}%")
+        }
+        if (c.isMuted(AUDIO_MIXER_MUTE_VOICE)) {
+            diffs.add(tr("语音静音", "音声消音", "Voice Muted"))
+        } else if (c.voicePct != 100) {
+            diffs.add(tr("语音${c.voicePct}%", "音声${c.voicePct}%", "Voice ${c.voicePct}%"))
+        }
+        return if (diffs.size == 1) diffs[0] else tr("已调音", "カスタム", "Custom")
+    }
+
+    fun listQuickSaves(): QuickSaveListResult {
+        if (!loadedEngineIsSystem4) {
+            return QuickSaveListResult(false, 0, emptyList())
+        }
+        return try {
+            val j = JSONObject(nativeQuickSaveListJson())
+            val supported = j.optBoolean("supported", false)
+            val maxSlots = j.optInt("maxSlots", 0)
+            val arr = j.optJSONArray("slots")
+            val list = mutableListOf<QuickSaveSlotInfo>()
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val thumb = item.optString("thumbnailPath", "").takeIf { it.isNotBlank() }
+                    list.add(
+                        QuickSaveSlotInfo(
+                            slot = item.optInt("slot", i + 1),
+                            exists = item.optBoolean("exists", false),
+                            compatible = item.optBoolean("compatible", false),
+                            timestampMs = item.optLong("timestampMs", 0L),
+                            thumbnailPath = thumb,
+                            sizeBytes = item.optLong("sizeBytes", 0L)
+                        )
+                    )
+                }
+            }
+            QuickSaveListResult(supported, maxSlots, list)
+        } catch (_: Throwable) {
+            QuickSaveListResult(false, 0, emptyList())
+        }
+    }
+
+    private fun parseQuickSaveOpResult(raw: String, fallbackSlot: Int): QuickSaveOpResult {
+        return try {
+            val j = JSONObject(raw)
+            QuickSaveOpResult(
+                ok = j.optBoolean("ok", false),
+                slot = j.optInt("slot", fallbackSlot),
+                timestampMs = j.optLong("timestampMs", 0L),
+                thumbnailPath = j.optString("thumbnailPath", "").takeIf { it.isNotBlank() },
+                error = j.optString("error", "").takeIf { it.isNotBlank() }
+            )
+        } catch (_: Throwable) {
+            QuickSaveOpResult(false, fallbackSlot, 0L, null, "parse_error")
+        }
+    }
+
+    fun quickSave(slot: Int): QuickSaveOpResult {
+        if (!loadedEngineIsSystem4) {
+            return QuickSaveOpResult(false, slot, 0L, null, "unsupported")
+        }
+        return try {
+            parseQuickSaveOpResult(nativeQuickSave(slot), slot)
+        } catch (_: Throwable) {
+            QuickSaveOpResult(false, slot, 0L, null, "jni_error")
+        }
+    }
+
+    fun quickLoad(slot: Int): QuickSaveOpResult {
+        if (!loadedEngineIsSystem4) {
+            return QuickSaveOpResult(false, slot, 0L, null, "unsupported")
+        }
+        return try {
+            parseQuickSaveOpResult(nativeQuickLoad(slot), slot)
+        } catch (_: Throwable) {
+            QuickSaveOpResult(false, slot, 0L, null, "jni_error")
+        }
+    }
+
+    fun quickSaveDelete(slot: Int): QuickSaveOpResult {
+        if (!loadedEngineIsSystem4) {
+            return QuickSaveOpResult(false, slot, 0L, null, "unsupported")
+        }
+        return try {
+            parseQuickSaveOpResult(nativeQuickSaveDelete(slot), slot)
+        } catch (_: Throwable) {
+            QuickSaveOpResult(false, slot, 0L, null, "jni_error")
         }
     }
 
@@ -3245,6 +3560,30 @@ object GameModifierBridge {
 
     @JvmStatic
     external fun nativeGetGameSpeed(): Int
+
+    @JvmStatic
+    external fun nativeSetAudioMixer(
+        masterPct: Int,
+        bgmPct: Int,
+        sePct: Int,
+        voicePct: Int,
+        muteMask: Int
+    )
+
+    @JvmStatic
+    external fun nativeGetAudioMixerJson(): String
+
+    @JvmStatic
+    external fun nativeQuickSave(slot: Int): String
+
+    @JvmStatic
+    external fun nativeQuickLoad(slot: Int): String
+
+    @JvmStatic
+    external fun nativeQuickSaveListJson(): String
+
+    @JvmStatic
+    external fun nativeQuickSaveDelete(slot: Int): String
 
     @JvmStatic
     external fun nativeExportPcSaveFile(srcPath: String, dstPath: String): Boolean

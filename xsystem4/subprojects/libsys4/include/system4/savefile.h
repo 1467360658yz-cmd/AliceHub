@@ -297,6 +297,7 @@ enum rsave_read_mode {
 void rsave_free(struct rsave *rs);
 struct rsave *rsave_read(const char *path, enum rsave_read_mode mode, enum savefile_error *error);
 enum savefile_error rsave_parse(uint8_t *buf, size_t len, enum rsave_read_mode mode, struct rsave *rs);
+uint8_t *rsave_serialize(struct rsave *rs, size_t *len_out);
 enum savefile_error rsave_write(struct rsave *rs, FILE *out, bool encrypt, int compression_level);
 enum savefile_error rsave_write_and_free(struct rsave *rs, FILE *out, bool encrypt, int compression_level);
 
